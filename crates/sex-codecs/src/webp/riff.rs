@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use crate::Error;
 
 /// Extended WebP container features announced in `VP8X`.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Vp8xHeader {
     pub has_icc: bool,
     pub has_alpha: bool,
@@ -19,7 +19,7 @@ pub struct Vp8xHeader {
 }
 
 /// An animation frame chunk (`ANMF`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AnmfChunk<'a> {
     pub frame_x: usize,
     pub frame_y: usize,
@@ -32,7 +32,7 @@ pub struct AnmfChunk<'a> {
 }
 
 /// Top-level WebP structure demuxed from the RIFF container.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WebpFile<'a> {
     pub vp8x: Option<Vp8xHeader>,
     pub still_bitstream: Option<&'a [u8]>,

@@ -8,7 +8,7 @@ use crate::Error;
 use crate::image::MatrixCoefficients;
 
 /// Representation of an ISOBMFF Box header.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BoxHeader {
     pub fourcc: [u8; 4],
     pub offset: usize,
