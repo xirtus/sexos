@@ -22,12 +22,16 @@ krilla = { git = "https://github.com/storytold/craft-libs", rev = "6e03f65bf4518
 [dependencies]
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1.4", features = ["derive"] }
+# 0.2.30 needs fs_set_times, which postdates the repo's pinned nightly
+# (nightly-2026-07-22). Keep the version the root Cargo.lock uses.
+filetime = "=0.2.29"
 
 # sexos master crates
 sex-archive = { path = "../crates/sex-archive" }
 vellum-edit = { path = "../crates/vellum-edit" }
 sex-image = { path = "../crates/sex-image" }
 gaze-codecs = { path = "../crates/gaze-codecs" }
+sex-codecs = { path = "../crates/sex-codecs" }
 sex-html = { path = "../crates/sex-html" }
 sex-http = { path = "../crates/sex-http" }
 sex-volumes = { path = "../crates/sex-volumes" }
@@ -75,6 +79,12 @@ doc = false
 [[bin]]
 name = "fuzz_image"
 path = "fuzz_targets/fuzz_image.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_sex_codecs"
+path = "fuzz_targets/fuzz_sex_codecs.rs"
 test = false
 doc = false
 

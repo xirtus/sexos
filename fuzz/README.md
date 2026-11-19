@@ -13,6 +13,7 @@ Uses `libfuzzer-sys` with AddressSanitizer (`-Zsanitizer=address`) and LLVM cove
 | `fuzz_pdf` | `crates/vellum-edit` | PDF lexer, cross-reference tables (`xref`), object streams, COS types, stream filters, AcroForm fields, signatures, incremental save |
 | `fuzz_volumes` | `crates/sex-volumes` | MBR and GPT partition tables, FAT12/FAT16/FAT32, exFAT, ext4, and NTFS filesystems over simulated block devices |
 | `fuzz_image` | `crates/sex-image`<br>`crates/gaze-codecs` | PNG, JPEG, GIF (including animated multi-frame), BMP, TIFF, EXIF metadata, Camera RAW embedded previews |
+| `fuzz_sex_codecs` | `crates/sex-codecs` | WebP (still, lossy/lossless, animated `ANIM`/`ANMF`), GIF87a/89a streaming animation (disposal, interlacing, loops), AVIF and HEIC decode/probe, ISOBMFF/MIAF box parsing, AV1 OBU and HEVC NAL parsers, `irot`/`imir`/`clap` transforms |
 | `fuzz_html_css` | `crates/sex-html` | HTML5 DOM tokenizer and tree builder, CSS stylesheet parser and cascade, URL resolver and fragment parser |
 | `fuzz_http_hpack` | `crates/sex-http` | HTTP/1.1 wire framing and headers, HTTP/2 HPACK header block decompression, HTTP/2 connection and stream frames |
 | `fuzz_mail` | `crates/sex-mail` | RFC 5322 email headers, MIME multipart boundaries and parts, RFC 2047 encoded words, base64 decoding |

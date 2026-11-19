@@ -15,6 +15,7 @@ if command -v cargo-fuzz >/dev/null 2>&1; then
         fuzz_pdf
         fuzz_volumes
         fuzz_image
+        fuzz_sex_codecs
         fuzz_html_css
         fuzz_http_hpack
         fuzz_mail
