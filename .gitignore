@@ -12,6 +12,7 @@ config.local.json
 /target
 Cargo.lock
 !/Cargo.lock
+!/fuzz/Cargo.lock
 *.bin
 *.iso
 *.sex

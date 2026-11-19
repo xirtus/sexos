@@ -22,6 +22,10 @@ krilla = { git = "https://github.com/storytold/craft-libs", rev = "6e03f65bf4518
 [dependencies]
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1.4", features = ["derive"] }
+# filetime 0.2.30 calls the unstable `fs::set_times`, which the pinned
+# nightly (rust-toolchain.toml: nightly-2026-07-22) does not provide; the
+# root workspace locks 0.2.29, so pin the fuzz workspace to match.
+filetime = "=0.2.29"
 
 # sexos master crates
 sex-archive = { path = "../crates/sex-archive" }
