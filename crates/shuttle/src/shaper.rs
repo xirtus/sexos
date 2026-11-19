@@ -261,12 +261,22 @@ impl Shaper {
                     .and_then(|s| s.chars().next())
                     .unwrap_or(' ');
                 let is_emoji = is_emoji_char(char_at_cluster);
+                // A glyph no font in the cascade has (`.notdef`) keeps one em of
+                // advance, so rare characters still wrap, space out and hit-test
+                // instead of collapsing into one column of tofu.
+                let adv = if is_emoji {
+                    font_size_px
+                } else if info.glyph_id == 0 {
+                    font_size_px
+                } else {
+                    pos.x_advance as f32 * scale
+                };
 
                 out.push(ShapedGlyph {
                     font_id,
                     glyph_id: info.glyph_id as u16,
                     cluster: (run.byte_range.start + info.cluster as usize) as u32,
-                    x_advance: if is_emoji { font_size_px } else { pos.x_advance as f32 * scale },
+                    x_advance: adv,
                     y_advance: pos.y_advance as f32 * scale,
                     x_offset: pos.x_offset as f32 * scale,
                     y_offset: pos.y_offset as f32 * scale,
@@ -289,6 +299,9 @@ impl Shaper {
 
             let gid = f.glyph(c as u32).unwrap_or(sex_font::GlyphId(0));
             let mut adv = if is_emoji {
+                font_size_px
+            } else if gid.0 == 0 {
+                // No font has this character: one em, as in the rustybuzz path.
                 font_size_px
             } else {
                 f.advance(gid, size_units) as f32 / 256.0
@@ -349,5 +362,20 @@ mod tests {
         assert_eq!(shaped.len(), 1);
         assert!(shaped[0].is_emoji);
         assert_eq!(shaped[0].x_advance, 24.0);
+    }
+
+    #[test]
+    fn test_shape_missing_glyph_keeps_one_em() {
+        // U+20000 (CJK Extension B) is not in the embedded CJK subset, so no
+        // cascade font has it; the run must still advance one em per character
+        // instead of collapsing to zero width.
+        let shaper = Shaper::default();
+        let text = "𠀀𠀁𠀂";
+        let paras = Paragraph::split_and_resolve(text, BaseDirection::Auto);
+        let items = itemize_paragraph(&paras[0]);
+        let shaped = shaper.shape_run(&items[0], 16.0);
+        assert_eq!(shaped.len(), 3);
+        assert!(shaped.iter().all(|g| g.x_advance > 0.0));
+        assert!((shaped[0].x_advance - 16.0).abs() < 0.01);
     }
 }

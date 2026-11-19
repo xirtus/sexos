@@ -9,7 +9,7 @@ extern crate alloc;
 
 use alloc::vec;
 use alloc::vec::Vec;
-use sex_font::fallback::Fallback;
+use sex_font::fallback::{ColorEmoji, Fallback};
 use ttf_parser::{Face, GlyphId};
 
 #[derive(Clone, Debug)]
@@ -49,6 +49,10 @@ pub fn is_emoji_char(c: char) -> bool {
 }
 
 /// Rasterizes an emoji for `scalar` at `size_px` pixels square.
+///
+/// When the colour emoji pack holds `scalar` (it covers the common pictographs),
+/// `color_pixels` carries the emoji's own colours (non-premultiplied `0xAARRGGBB`);
+/// otherwise only the shaded coverage is filled and callers tint it themselves.
 pub fn rasterize_emoji(scalar: u32, size_px: usize) -> Option<EmojiRaster> {
     if size_px == 0 || size_px > 512 {
         return None;
@@ -65,11 +69,19 @@ pub fn rasterize_emoji(scalar: u32, size_px: usize) -> Option<EmojiRaster> {
         return None;
     }
 
+    let color_pixels = ColorEmoji::embedded().and_then(|colors| {
+        if !colors.has(scalar) {
+            return None;
+        }
+        let mut px = vec![0u32; need];
+        colors.draw(scalar, size_px, &mut px).then_some(px)
+    });
+
     Some(EmojiRaster {
         scalar,
         size: size_px,
         coverage,
-        color_pixels: None,
+        color_pixels,
     })
 }
 
@@ -275,6 +287,19 @@ mod tests {
         assert_eq!(r32.coverage.len(), 1024);
         let non_zero_32 = r32.coverage.iter().filter(|&&c| c > 0).count();
         assert!(non_zero_32 > non_zero_16, "32px rocket must have more ink than 16px");
+
+        // The colour pack covers the common pictographs: colour pixels with
+        // alpha where the coverage has ink, none where it is empty.
+        if let Some(ref px) = r32.color_pixels {
+            assert_eq!(px.len(), 1024, "colour pixels match the raster size");
+            let colored = px.iter().filter(|&&p| p != 0).count();
+            assert!(colored > 10, "the rocket must have coloured pixels");
+            let opaque_colored = px
+                .iter()
+                .enumerate()
+                .any(|(i, &p)| (p >> 24) > 200 && r32.coverage[i] > 0);
+            assert!(opaque_colored, "colour alpha must follow the coverage ink");
+        }
     }
 
     #[test]

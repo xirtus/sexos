@@ -33,7 +33,7 @@ fn test_font_catalog_metadata_and_filtering() {
         ..Default::default()
     };
     let geists = catalog.query(&query_filter);
-    assert_eq!(geists.len(), 2, "Geist Sans and Geist Mono must match");
+    assert_eq!(geists.len(), 8, "all four faces of Geist Sans and Geist Mono must match");
 
     // Dynamic registration
     let dynamic_id = catalog.register(sex_font::GEIST_SANS);
@@ -78,7 +78,7 @@ fn test_font_picker_navigation_and_workflow() {
 
     // Mouse click OK button
     assert!(!picker.is_confirmed());
-    picker.handle_click(400, 330);
+    picker.handle_click(400, 330, 480, 360);
     assert!(picker.is_confirmed());
 
     let sel = picker.selection().expect("Selection must be valid");
@@ -88,7 +88,7 @@ fn test_font_picker_navigation_and_workflow() {
     // Reset and click Cancel button
     picker.reset_actions();
     assert!(!picker.is_cancelled());
-    picker.handle_click(300, 330);
+    picker.handle_click(300, 330, 480, 360);
     assert!(picker.is_cancelled());
 }
 

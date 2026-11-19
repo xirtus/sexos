@@ -12,7 +12,11 @@ use alloc::vec::Vec;
 use sex_font::fallback::{
     NOTO_ARABIC, NOTO_CJK, NOTO_DEVANAGARI, NOTO_HEBREW, NOTO_MONO, NOTO_SYMBOLS, NOTO_THAI,
 };
-use sex_font::{GEIST_MONO, GEIST_SANS};
+use sex_font::{
+    GEIST_MONO, GEIST_MONO_BOLD, GEIST_MONO_BOLD_ITALIC, GEIST_MONO_ITALIC, GEIST_SANS,
+    GEIST_SANS_BOLD, GEIST_SANS_BOLD_ITALIC, GEIST_SANS_ITALIC, JETBRAINS_MONO, JETBRAINS_MONO_BOLD,
+    JETBRAINS_MONO_BOLD_ITALIC, JETBRAINS_MONO_ITALIC,
+};
 use ttf_parser::{name_id, Face};
 
 pub mod script_mask {
@@ -67,7 +71,41 @@ impl FontCatalog {
         };
 
         catalog.register_builtin("Geist Sans", GEIST_SANS, script_mask::LATIN | script_mask::CYRILLIC);
+        catalog.register_builtin("Geist Sans Bold", GEIST_SANS_BOLD, script_mask::LATIN | script_mask::CYRILLIC);
+        catalog.register_builtin("Geist Sans Italic", GEIST_SANS_ITALIC, script_mask::LATIN | script_mask::CYRILLIC);
+        catalog.register_builtin(
+            "Geist Sans Bold Italic",
+            GEIST_SANS_BOLD_ITALIC,
+            script_mask::LATIN | script_mask::CYRILLIC,
+        );
         catalog.register_builtin("Geist Mono", GEIST_MONO, script_mask::LATIN | script_mask::CYRILLIC);
+        catalog.register_builtin("Geist Mono Bold", GEIST_MONO_BOLD, script_mask::LATIN | script_mask::CYRILLIC);
+        catalog.register_builtin("Geist Mono Italic", GEIST_MONO_ITALIC, script_mask::LATIN | script_mask::CYRILLIC);
+        catalog.register_builtin(
+            "Geist Mono Bold Italic",
+            GEIST_MONO_BOLD_ITALIC,
+            script_mask::LATIN | script_mask::CYRILLIC,
+        );
+        catalog.register_builtin(
+            "JetBrains Mono",
+            JETBRAINS_MONO,
+            script_mask::LATIN | script_mask::CYRILLIC,
+        );
+        catalog.register_builtin(
+            "JetBrains Mono Bold",
+            JETBRAINS_MONO_BOLD,
+            script_mask::LATIN | script_mask::CYRILLIC,
+        );
+        catalog.register_builtin(
+            "JetBrains Mono Italic",
+            JETBRAINS_MONO_ITALIC,
+            script_mask::LATIN | script_mask::CYRILLIC,
+        );
+        catalog.register_builtin(
+            "JetBrains Mono Bold Italic",
+            JETBRAINS_MONO_BOLD_ITALIC,
+            script_mask::LATIN | script_mask::CYRILLIC,
+        );
         catalog.register_builtin("Noto Sans Arabic", NOTO_ARABIC, script_mask::ARABIC);
         catalog.register_builtin("Noto Sans Hebrew", NOTO_HEBREW, script_mask::HEBREW);
         catalog.register_builtin("Noto Sans CJK SC", NOTO_CJK, script_mask::CJK);
@@ -236,7 +274,7 @@ mod tests {
     #[test]
     fn test_catalog_builtins() {
         let catalog = FontCatalog::new();
-        assert!(catalog.entries().len() >= 9);
+        assert!(catalog.entries().len() >= 19);
 
         // Filter monospace
         let mono_filter = FontFilter {
@@ -255,5 +293,34 @@ mod tests {
         let arabics = catalog.query(&query_filter);
         assert_eq!(arabics.len(), 1);
         assert_eq!(arabics[0].name, "Noto Sans Arabic");
+    }
+
+    #[test]
+    fn test_catalog_faces_and_weights() {
+        let catalog = FontCatalog::new();
+        let entries = catalog.entries();
+
+        // Every face of Geist and JetBrains Mono is on offer, bold and italic
+        // carried by its own metadata.
+        for family in ["Geist Sans", "Geist Mono", "JetBrains Mono"] {
+            let faces: Vec<&FontEntry> = entries.iter().filter(|e| e.name.starts_with(family)).collect();
+            assert_eq!(faces.len(), 4, "{family} must have regular, bold, italic, bold italic");
+            assert!(faces.iter().any(|e| e.weight < 600 && !e.is_italic));
+            assert!(faces.iter().any(|e| e.weight >= 600 && !e.is_italic), "{family} bold face");
+            assert!(faces.iter().any(|e| e.is_italic && e.weight < 600), "{family} italic face");
+            assert!(faces.iter().any(|e| e.is_italic && e.weight >= 600), "{family} bold italic face");
+        }
+        assert!(entries.iter().any(|e| e.name == "JetBrains Mono" && e.is_monospaced));
+
+        // Weight filters find the bold faces.
+        let bold_filter = FontFilter {
+            min_weight: Some(600),
+            ..Default::default()
+        };
+        let bolds = catalog.query(&bold_filter);
+        assert!(!bolds.is_empty());
+        assert!(bolds.iter().all(|e| e.weight >= 600));
+        assert!(bolds.iter().any(|e| e.name == "Geist Sans Bold"));
+        assert!(bolds.iter().any(|e| e.name == "JetBrains Mono Bold"));
     }
 }

@@ -85,6 +85,8 @@ pub struct VisualGlyph {
 pub struct VisualLine {
     pub y: f32,
     pub height: f32,
+    /// The font size (px per em) glyphs on this line were laid out and drawn at.
+    pub font_size: f32,
     pub baseline: f32,
     pub width: f32,
     pub glyphs: Vec<VisualGlyph>,
@@ -263,7 +265,9 @@ impl ParagraphLayout {
                 let glyph_y = baseline_y + glyph.y as i32;
 
                 if glyph.is_emoji {
-                    let side = (line.height * 0.9).max(12.0).min(512.0) as usize;
+                    // The advance of an emoji is one font size; draw it no larger, or
+                    // neighbouring emoji would overlap.
+                    let side = (line.font_size * 0.9).max(12.0).min(512.0) as usize;
                     if let Some(raster) = rasterize_emoji(glyph.scalar, side) {
                         let emoji_y = line_y + ((line.height - side as f32) * 0.5) as i32;
                         if let Some(ref color_px) = raster.color_pixels {
@@ -286,7 +290,10 @@ impl ParagraphLayout {
                 } else {
                     let font_opt = shaper.font_by_id(glyph.font_id);
                     if let Some(font) = font_opt {
-                        let size_units = (line.height * 64.0 + 0.5) as u32;
+                        // Draw at the layout's font size: the advances were computed at
+                        // `font_size`, and drawing at line height made every glyph 25%
+                        // wider than its advance, so neighbouring glyphs overlapped.
+                        let size_units = (line.font_size * 64.0 + 0.5) as u32;
                         let gid = sex_font::GlyphId(glyph.glyph_id);
                         let asc = font.ascender(size_units) / 256 + 2;
                         let desc = -font.descender(size_units) / 256 + 2;
@@ -406,7 +413,7 @@ pub fn layout_paragraph(shaper: &Shaper, text: &str, options: &LayoutOptions) ->
                     &para_glyphs[line_start..break_at],
                     current_y,
                     line_height,
-                    font_size * 0.8,
+                    font_size,
                     max_width,
                     options.align,
                     is_para_rtl,
@@ -435,7 +442,7 @@ pub fn layout_paragraph(shaper: &Shaper, text: &str, options: &LayoutOptions) ->
                 &para_glyphs[line_start..n],
                 current_y,
                 line_height,
-                font_size * 0.8,
+                font_size,
                 max_width,
                 options.align,
                 is_para_rtl,
@@ -471,16 +478,18 @@ fn build_visual_line(
     glyphs_slice: &[VisualGlyph],
     y: f32,
     height: f32,
-    baseline: f32,
+    font_size: f32,
     max_width: f32,
     align: Alignment,
     is_para_rtl: bool,
     text_len: usize,
 ) -> VisualLine {
+    let baseline = font_size * 0.8;
     if glyphs_slice.is_empty() {
         return VisualLine {
             y,
             height,
+            font_size,
             baseline,
             width: 0.0,
             glyphs: Vec::new(),
@@ -604,6 +613,7 @@ fn build_visual_line(
     VisualLine {
         y,
         height,
+        font_size,
         baseline,
         width: line_width,
         glyphs: visual_glyphs,
@@ -648,9 +658,24 @@ fn is_cjk_break_boundary(c: char) -> bool {
         s,
         0x4E00..=0x9FFF   // CJK Unified Ideographs
         | 0x3400..=0x4DBF // CJK Unified Ideographs Extension A
+        | 0x20000..=0x2A6DF // Extension B
+        | 0x2A700..=0x2B73F // Extension C
+        | 0x2B740..=0x2B81F // Extension D
+        | 0x2B820..=0x2CEAF // Extension E
+        | 0x2CEB0..=0x2EBEF // Extension F
+        | 0x2EBF0..=0x2EE5F // Extension I
+        | 0x30000..=0x3134F // Extension G
+        | 0x31350..=0x323AF // Extension H
+        | 0xF900..=0xFAFF // Compatibility Ideographs
+        | 0x2F800..=0x2FA1F // Compatibility Ideographs Supplement
         | 0x3040..=0x309F // Hiragana
         | 0x30A0..=0x30FF // Katakana
+        | 0x31F0..=0x31FF // Katakana Phonetic Extensions
+        | 0xFF66..=0xFF9F // Halfwidth Katakana
         | 0xAC00..=0xD7AF // Hangul Syllables
+        | 0x1100..=0x11FF // Hangul Jamo
+        | 0xA960..=0xA97F // Hangul Jamo Extended-A
+        | 0xD7B0..=0xD7FF // Hangul Jamo Extended-B
     )
 }
 
@@ -672,6 +697,30 @@ mod tests {
     }
 
     #[test]
+    fn test_layout_cjk_wrapping_extended_planes() {
+        // Extension B ideographs, compatibility ideographs and halfwidth
+        // katakana all count as break boundaries, not only the basic plane.
+        let shaper = Shaper::default();
+        let text = "𠀀𠀁𠀂𠀃";
+        let opts = LayoutOptions {
+            max_width: Some(40.0),
+            font_size: 16.0,
+            ..Default::default()
+        };
+        let layout = layout_paragraph(&shaper, text, &opts);
+        assert!(layout.lines.len() >= 2, "Extension B ideographs must wrap");
+        assert!(!layout.lines[0].glyphs.is_empty());
+
+        let compat = "豈更車賈";
+        let layout = layout_paragraph(&shaper, compat, &opts);
+        assert!(layout.lines.len() >= 2, "compatibility ideographs must wrap");
+
+        let kana = "ｱｲｳｴｵｶ";
+        let layout = layout_paragraph(&shaper, kana, &opts);
+        assert!(layout.lines.len() >= 2, "halfwidth katakana must wrap");
+    }
+
+    #[test]
     fn test_layout_mixed_bidi() {
         let shaper = Shaper::default();
         let text = "Order #42: السلام عليكم";
@@ -684,5 +733,37 @@ mod tests {
         assert!(!layout.lines.is_empty());
         let hit = layout.hit_test(10.0, 5.0);
         assert!(hit.byte_offset <= text.len());
+    }
+
+    #[test]
+    fn test_drawn_glyph_ink_fits_its_advance() {
+        // Regression: glyphs used to be drawn at line height (font_size * 1.25)
+        // while advances were computed at font_size, so each glyph's ink ran a
+        // quarter of its advance past its cell and neighbouring glyphs overlapped.
+        let shaper = Shaper::default();
+        let opts = LayoutOptions { font_size: 20.0, ..Default::default() };
+        let layout = layout_paragraph(&shaper, "W", &opts);
+        assert_eq!(layout.lines.len(), 1);
+        let line = &layout.lines[0];
+        assert_eq!(line.glyphs.len(), 1, "W is one glyph in Geist Sans");
+        let advance = line.glyphs[0].advance;
+        assert!(advance > 0.0);
+
+        let mut target = vec![0u32; 160 * 80];
+        layout.draw(&shaper, &mut target, 160, 160, 80, 0, 0, 0xFFFFFFFF);
+
+        let mut max_ink = 0usize;
+        for y in 0..80 {
+            for x in 0..160 {
+                if target[y * 160 + x] != 0 {
+                    max_ink = max_ink.max(x);
+                }
+            }
+        }
+        assert!(max_ink > 0, "the glyph must draw ink");
+        assert!(
+            (max_ink as f32) <= advance + 2.0,
+            "ink ends at x={max_ink}, past the advance {advance:.1}px"
+        );
     }
 }

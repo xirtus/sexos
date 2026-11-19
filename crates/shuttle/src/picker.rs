@@ -211,18 +211,18 @@ impl FontPicker {
         false
     }
 
-    pub fn handle_click(&mut self, x: i32, y: i32) -> bool {
-        // UI Layout bounds:
-        // Window: 480 x 360
-        // Search bar: (16, 16, 448, 32)
-        // Family list: (16, 60, 280, 160) - 8 items of height 20
-        // Size presets: (312, 60, 152, 160)
-        // Specimen box: (16, 232, 448, 72)
-        // Buttons: Cancel (288, 316, 80, 32), OK (384, 316, 80, 32)
+    /// Handles a pointer press at `(x, y)` in a picker window of `width` x `height`
+    /// pixels: the same geometry [`Self::render`] drew, so the click lands on what
+    /// the user sees at any window size.
+    pub fn handle_click(&mut self, x: i32, y: i32, width: usize, height: usize) -> bool {
+        if x < 0 || y < 0 {
+            return false;
+        }
+        let g = PickerGeometry::new(width, height);
 
-        // 1. Check family list click
-        if (16..=296).contains(&x) && (60..=220).contains(&y) {
-            let row = ((y - 60) / 20) as usize;
+        // 1. Check family list click (8 rows of `row_h` px each)
+        if in_rect(x, y, g.list_x, g.list_y, g.list_w, g.list_h) {
+            let row = ((y - g.list_y as i32) / g.row_h as i32) as usize;
             let target_idx = self.scroll_offset + row;
             let entries_count = self.filtered_entries().len();
             if target_idx < entries_count {
@@ -231,10 +231,10 @@ impl FontPicker {
             }
         }
 
-        // 2. Check size preset click
-        if (312..=464).contains(&x) && (60..=220).contains(&y) {
-            let col = if x < 388 { 0 } else { 1 };
-            let row = ((y - 60) / 26) as usize;
+        // 2. Check size preset click (two columns of rows)
+        if in_rect(x, y, g.size_x, g.size_y, g.size_w, g.size_h) {
+            let col = if x < (g.size_x + g.size_w / 2) as i32 { 0 } else { 1 };
+            let row = ((y - g.size_y as i32) / g.preset_row_h as i32) as usize;
             let preset_idx = row * 2 + col;
             if preset_idx < PRESET_SIZES.len() {
                 self.selected_size = PRESET_SIZES[preset_idx];
@@ -243,13 +243,13 @@ impl FontPicker {
         }
 
         // 3. Check OK button click
-        if (384..=464).contains(&x) && (316..=348).contains(&y) {
+        if in_rect(x, y, g.ok_x, g.btn_y, g.btn_w, g.btn_h) {
             self.is_confirmed = true;
             return true;
         }
 
         // 4. Check Cancel button click
-        if (288..=368).contains(&x) && (316..=348).contains(&y) {
+        if in_rect(x, y, g.cancel_x, g.btn_y, g.btn_w, g.btn_h) {
             self.is_cancelled = true;
             return true;
         }
@@ -281,6 +281,8 @@ impl FontPicker {
             return;
         }
 
+        let g = PickerGeometry::new(width, height);
+
         // Theme colors
         let bg_color = 0xFF181A20;
         let card_color = 0xFF222630;
@@ -294,33 +296,25 @@ impl FontPicker {
         // Clear background
         target.fill(bg_color);
 
-        // Fill Search Bar rect (16, 16, width - 32, 32)
+        // Search bar
         fill_rect(target, width, height, 16, 16, width.saturating_sub(32), 32, card_color);
         stroke_rect(target, width, height, 16, 16, width.saturating_sub(32), 32, border_color);
 
-        // Fill List Pane (16, 60, width * 6 / 10, 160)
-        let list_w = (width * 6 / 10).saturating_sub(20);
-        fill_rect(target, width, height, 16, 60, list_w, 160, card_color);
-        stroke_rect(target, width, height, 16, 60, list_w, 160, border_color);
+        // Family list pane
+        fill_rect(target, width, height, g.list_x, g.list_y, g.list_w, g.list_h, card_color);
+        stroke_rect(target, width, height, g.list_x, g.list_y, g.list_w, g.list_h, border_color);
 
-        // Fill Size Presets Pane (16 + list_w + 12, 60, width - (32 + list_w + 12), 160)
-        let size_x = 16 + list_w + 12;
-        let size_w = width.saturating_sub(size_x + 16);
-        fill_rect(target, width, height, size_x, 60, size_w, 160, card_color);
-        stroke_rect(target, width, height, size_x, 60, size_w, 160, border_color);
+        // Size presets pane
+        fill_rect(target, width, height, g.size_x, g.size_y, g.size_w, g.size_h, card_color);
+        stroke_rect(target, width, height, g.size_x, g.size_y, g.size_w, g.size_h, border_color);
 
-        // Fill Specimen Box (16, 230, width - 32, height.saturating_sub(280))
-        let spec_y = 230;
-        let spec_h = height.saturating_sub(spec_y + 48);
-        fill_rect(target, width, height, 16, spec_y, width.saturating_sub(32), spec_h, 0xFF12141A);
-        stroke_rect(target, width, height, 16, spec_y, width.saturating_sub(32), spec_h, border_color);
+        // Specimen box
+        fill_rect(target, width, height, 16, g.spec_y, width.saturating_sub(32), g.spec_h, 0xFF12141A);
+        stroke_rect(target, width, height, 16, g.spec_y, width.saturating_sub(32), g.spec_h, border_color);
 
-        // Fill OK & Cancel Buttons
-        let btn_y = height.saturating_sub(40);
-        let ok_x = width.saturating_sub(96);
-        let cancel_x = width.saturating_sub(184);
-        fill_rect(target, width, height, cancel_x, btn_y, 80, 30, cancel_btn_color);
-        fill_rect(target, width, height, ok_x, btn_y, 80, 30, ok_btn_color);
+        // OK & Cancel buttons
+        fill_rect(target, width, height, g.cancel_x, g.btn_y, g.btn_w, g.btn_h, cancel_btn_color);
+        fill_rect(target, width, height, g.ok_x, g.btn_y, g.btn_w, g.btn_h, ok_btn_color);
 
         // Draw font rows
         let entries = self.filtered_entries();
@@ -331,11 +325,20 @@ impl FontPicker {
         for i in 0..visible_count {
             let entry_idx = self.scroll_offset + i;
             let entry = entries[entry_idx];
-            let row_y = 62 + i * 19;
+            let row_y = g.list_y + 2 + i * g.row_h;
             let is_selected = entry_idx == self.selected_index;
 
             if is_selected {
-                fill_rect(target, width, height, 18, row_y, list_w.saturating_sub(4), 18, select_color);
+                fill_rect(
+                    target,
+                    width,
+                    height,
+                    g.list_x + 2,
+                    row_y,
+                    g.list_w.saturating_sub(4),
+                    18,
+                    select_color,
+                );
             }
 
             // Draw entry name
@@ -403,18 +406,81 @@ impl FontPicker {
                 width,
                 height,
                 24,
-                spec_y as i32 + 8,
+                g.spec_y as i32 + 8,
                 text_color,
             );
         }
 
         // Button labels
         let cancel_layout = layout_paragraph(&ui_shaper, "Cancel", &LayoutOptions { font_size: 13.0, ..Default::default() });
-        cancel_layout.draw(&ui_shaper, target, width, width, height, cancel_x as i32 + 18, btn_y as i32 + 6, text_color);
+        cancel_layout.draw(&ui_shaper, target, width, width, height, g.cancel_x as i32 + 18, g.btn_y as i32 + 6, text_color);
 
         let ok_layout = layout_paragraph(&ui_shaper, "OK", &LayoutOptions { font_size: 13.0, ..Default::default() });
-        ok_layout.draw(&ui_shaper, target, width, width, height, ok_x as i32 + 28, btn_y as i32 + 6, 0xFFFFFFFF);
+        ok_layout.draw(&ui_shaper, target, width, width, height, g.ok_x as i32 + 28, g.btn_y as i32 + 6, 0xFFFFFFFF);
     }
+}
+
+/// The picker's panel layout at a window size, one definition for [`FontPicker::render`]
+/// and [`FontPicker::handle_click`], so hit-testing matches what is drawn at any size.
+struct PickerGeometry {
+    list_x: usize,
+    list_y: usize,
+    list_w: usize,
+    list_h: usize,
+    row_h: usize,
+    size_x: usize,
+    size_y: usize,
+    size_w: usize,
+    size_h: usize,
+    preset_row_h: usize,
+    spec_y: usize,
+    spec_h: usize,
+    cancel_x: usize,
+    ok_x: usize,
+    btn_y: usize,
+    btn_w: usize,
+    btn_h: usize,
+}
+
+impl PickerGeometry {
+    fn new(width: usize, height: usize) -> Self {
+        let list_w = (width * 6 / 10).saturating_sub(20);
+        let size_x = 16 + list_w + 12;
+        let size_w = width.saturating_sub(size_x + 16);
+        let spec_y = 230;
+        let spec_h = height.saturating_sub(spec_y + 48);
+        let btn_y = height.saturating_sub(40);
+        let ok_x = width.saturating_sub(96);
+        let cancel_x = width.saturating_sub(184);
+        Self {
+            list_x: 16,
+            list_y: 60,
+            list_w,
+            list_h: 160,
+            row_h: 20,
+            size_x,
+            size_y: 60,
+            size_w,
+            size_h: 160,
+            preset_row_h: 26,
+            spec_y,
+            spec_h,
+            cancel_x,
+            ok_x,
+            btn_y,
+            btn_w: 80,
+            btn_h: 30,
+        }
+    }
+}
+
+/// Whether `(x, y)` falls inside the rectangle at `(rx, ry)` of `rw` x `rh` pixels.
+fn in_rect(x: i32, y: i32, rx: usize, ry: usize, rw: usize, rh: usize) -> bool {
+    let x = x as usize;
+    let y = y as usize;
+    let x1 = rx.saturating_add(rw);
+    let y1 = ry.saturating_add(rh);
+    x >= rx && x < x1 && y >= ry && y < y1
 }
 
 fn fill_rect(target: &mut [u32], stride: usize, height: usize, x: usize, y: usize, w: usize, h: usize, color: u32) {
@@ -497,5 +563,52 @@ mod tests {
         picker.render(&mut target, 480, 360);
         let non_zero = target.iter().filter(|&&px| px != 0).count();
         assert!(non_zero > 1000, "Picker rendered pixels must be populated");
+    }
+
+    #[test]
+    fn test_picker_clicks_match_rendered_geometry_at_any_size() {
+        // The click handler and render share one geometry, so this must hold at
+        // the classic size and at larger windows alike.
+        for (w, h) in [(480usize, 360usize), (640usize, 480usize), (1024usize, 768usize)] {
+            let mut picker = FontPicker::new();
+            let n = picker.filtered_entries().len();
+            assert!(n >= 8, "the catalog holds enough faces to test 8 rows");
+
+            // Family list: first row and fourth row.
+            assert!(picker.handle_click(24, 70, w, h), "click on row 0");
+            assert_eq!(picker.selected_index, 0);
+            assert!(picker.handle_click(24, 60 + 3 * 20 + 5, w, h), "click on row 3");
+            assert_eq!(picker.selected_index, 3);
+
+            // Size preset pane: its top-left cell is the 9.0 preset.
+            let list_w = (w * 6 / 10).saturating_sub(20);
+            let size_x = 16 + list_w + 12;
+            let size_w = w.saturating_sub(size_x + 16);
+            assert!(picker.handle_click(size_x as i32 + 4, 70, w, h), "click on size preset 9.0");
+            assert_eq!(picker.selected_size(), PRESET_SIZES[0]);
+            // Its second column, third row is the 14.0 preset (row 2, col 1).
+            assert!(picker.handle_click(
+                (size_x + size_w / 2 + 6) as i32,
+                60 + 2 * 26 + 5,
+                w,
+                h,
+            ));
+            assert_eq!(picker.selected_size(), PRESET_SIZES[5]);
+
+            // OK and Cancel buttons at the bottom right.
+            assert!(!picker.is_confirmed());
+            assert!(picker.handle_click((w - 50) as i32, (h - 20) as i32, w, h), "click OK");
+            assert!(picker.is_confirmed());
+            picker.reset_actions();
+            assert!(picker.handle_click((w - 130) as i32, (h - 20) as i32, w, h), "click Cancel");
+            assert!(picker.is_cancelled());
+
+            // The search bar and dead space are not clickable.
+            picker.reset_actions();
+            assert!(!picker.handle_click((w / 2) as i32, 30, w, h), "search bar is not a button");
+            assert!(!picker.handle_click(4, 4, w, h), "window edge is dead space");
+            assert!(!picker.is_confirmed());
+            assert!(!picker.is_cancelled());
+        }
     }
 }
