@@ -92,4 +92,18 @@ mod tests {
         assert_eq!(resolve(b"/a/../../b"), Err(Refused::AboveFolder));
         assert_eq!(resolve(b"a\0b"), Err(Refused::NotUtf8OrNul));
     }
+
+    #[test]
+    fn grant_roots_and_climbs() {
+        assert_eq!(resolve_from(b"", b"@").unwrap(), b"@");
+        assert_eq!(resolve_from(b"@", b"a").unwrap(), b"@/a");
+        assert_eq!(resolve_from(b"@/w", b"..").unwrap(), b"@");
+        assert_eq!(resolve_from(b"@", b"..").err(), Some(Refused::AboveFolder));
+        assert_eq!(resolve_from(b"notes", b"../..").err(), Some(Refused::AboveFolder));
+        // Dots and empty parts still drop out inside grants.
+        assert_eq!(resolve_from(b"@/data", b"./x//y").unwrap(), b"@/data/x/y");
+        // A climb may reach the grant root, but not pass it.
+        assert_eq!(resolve_from(b"@/a/b", b"../..").unwrap(), b"@");
+        assert_eq!(resolve_from(b"@/a/b", b"../../..").err(), Some(Refused::AboveFolder));
+    }
 }

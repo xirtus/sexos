@@ -494,4 +494,27 @@ mod tests {
         assert_eq!(n, 11);
         assert_eq!(&b, b"hello\0");
     }
+
+    #[test]
+    fn alt_forms_zero_padding_and_misc() {
+        // # prints the prefix only for non-zero values.
+        assert_eq!(f("%#x|%#X|%#o", vec![A::I(0), A::I(0), A::I(0)]), "0|0|0");
+        assert_eq!(f("%#.3x", vec![A::I(0)]), "000");
+        assert_eq!(f("%#.3x", vec![A::I(15)]), "0x00f");
+        assert_eq!(f("%#g", vec![A::F(100.0)]), "100.000");
+        assert_eq!(f("%p", vec![A::I(0)]), "0x0");
+        // Zero padding keeps the sign before the fill.
+        assert_eq!(f("%05d", vec![A::I(-7)]), "-0007");
+        assert_eq!(f("%+06.2f", vec![A::F(1.5)]), "+01.50");
+        // A precision turns the 0 flag off, as C says.
+        assert_eq!(f("%05.2d", vec![A::I(7)]), "   07");
+        // %.0g keeps one significant digit; values with an exponent >= 1 use it.
+        assert_eq!(f("%.0g", vec![A::F(100.0)]), "1e+02");
+        // Unknown conversions pass through unchanged.
+        assert_eq!(f("%m", vec![]), "%m");
+        // %s of a NULL pointer prints (null).
+        assert_eq!(f("%s", vec![A::I(0)]), "(null)");
+        // A negative * width means left-aligned.
+        assert_eq!(f("%*s|", vec![A::I(0xffff_fffc), A::S(b"ab\0")]), "ab  |");
+    }
 }

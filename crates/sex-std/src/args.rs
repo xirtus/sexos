@@ -67,4 +67,29 @@ mod tests {
         assert_eq!(split(br#""a\"b\\""#), vec![br#"a"b\"#.to_vec()]);
         assert!(split(b"").is_empty());
     }
+
+    #[test]
+    fn quotes_toggle_and_separators_split() {
+        // An unclosed quote keeps the word open to the end of the line.
+        assert_eq!(split(br#"run "a b"#), vec![b"run".to_vec(), b"a b".to_vec()]);
+        // Quotes toggle anywhere: pieces on both sides of a quoted span join one word.
+        assert_eq!(split(br#"a"b c"d"#), vec![b"ab cd".to_vec()]);
+        // A backslash outside quotes is an ordinary character.
+        assert_eq!(split(br"a\ b"), vec![br"a\"[..].to_vec(), b"b".to_vec()]);
+        assert_eq!(split(br"\x"), vec![br"\x".to_vec()]);
+        // Tabs and line ends are separators too.
+        assert_eq!(split(b"a\tb\nc\rd"), vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec(), b"d".to_vec()]);
+        // An empty quoted word is a real (empty) word.
+        assert_eq!(split(br#"a "" b"#), vec![b"a".to_vec(), b"".to_vec(), b"b".to_vec()]);
+    }
+
+    #[test]
+    fn join_quotes_only_what_must() {
+        assert_eq!(join(&[b"plain", b""]), br#"plain """#);
+        assert_eq!(join(&[b"a\"b"]), br#""a\"b""#);
+        assert_eq!(join(&[b"tab\there", b"\n"]), b"\"tab\there\" \"\n\"");
+        // A word of just a quote round-trips through split.
+        let line = join(&[br#"""#]);
+        assert_eq!(split(&line), vec![br#"""#.to_vec()]);
+    }
 }

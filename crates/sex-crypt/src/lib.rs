@@ -187,4 +187,72 @@ mod tests {
         bad[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(unlock(&bad, b"hunter2 but longer").unwrap_err(), Error::Corrupt);
     }
+
+    #[test]
+    fn cost_fields_and_corruption_paths() {
+        let c = Cost { memory_kib: 64, passes: 1, lanes: 1 };
+        let master: [u8; KEY] = core::array::from_fn(|i| (i * 13 + 5) as u8);
+        let h = header(b"pw", &[9; 32], &master, c).unwrap();
+        // The cost the header spells comes back from its bytes.
+        assert_eq!(cost(&h).unwrap(), c);
+        // Too short to hold a header, or the wrong magic: not an encrypted volume.
+        assert_eq!(cost(&h[..100]).err(), Some(Error::NotEncrypted));
+        let mut wrong_magic = h;
+        wrong_magic[0] = b'X';
+        assert_eq!(cost(&wrong_magic).err(), Some(Error::NotEncrypted));
+        assert_eq!(unlock(&wrong_magic, b"pw").err(), Some(Error::NotEncrypted));
+        // A version we cannot read is corrupt, not merely wrong.
+        let mut v2 = h;
+        v2[8..12].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(cost(&v2).err(), Some(Error::Corrupt));
+        // Cost bounds are refused before any derivation can ask for a gigabyte.
+        let mut huge = h;
+        huge[12..16].copy_from_slice(&(2u32 * 1024 * 1024).to_le_bytes());
+        assert_eq!(cost(&huge).err(), Some(Error::Corrupt));
+        let mut many_passes = h;
+        many_passes[16..20].copy_from_slice(&99u32.to_le_bytes());
+        assert_eq!(cost(&many_passes).err(), Some(Error::Corrupt));
+        let mut many_lanes = h;
+        many_lanes[20..24].copy_from_slice(&9u32.to_le_bytes());
+        assert_eq!(cost(&many_lanes).err(), Some(Error::Corrupt));
+        let mut few_memory = h;
+        few_memory[12..16].copy_from_slice(&7u32.to_le_bytes());
+        assert_eq!(cost(&few_memory).err(), Some(Error::Corrupt));
+    }
+
+    #[test]
+    fn rewrap_preserves_the_master_key() {
+        let c = Cost { memory_kib: 64, passes: 1, lanes: 1 };
+        let master: [u8; KEY] = core::array::from_fn(|i| (i * 29 + 7) as u8);
+        let h = header(b"old", &[1; 32], &master, c).unwrap();
+        let h2 = rewrap(&h, b"old", b"new", &[2; 32]).unwrap();
+        assert_eq!(unlock(&h2, b"new").unwrap(), master);
+        assert_eq!(cost(&h2).unwrap(), c);
+        assert_eq!(&h2[..8], MAGIC);
+        // A new salt went in, and the old password no longer works.
+        assert_ne!(&h2[32..64], &h[32..64]);
+        assert_eq!(unlock(&h2, b"old").err(), Some(Error::WrongPassword));
+        // header_into writes exactly the bytes header returns.
+        let mut into = [0u8; HEADER];
+        header_into(&mut into, b"old", &[1; 32], &master, c).unwrap();
+        assert_eq!(&into[..], &h[..]);
+    }
+
+    #[test]
+    fn xts_round_trips_any_number_of_blocks() {
+        let key: [u8; KEY] = core::array::from_fn(|i| (i as u8).wrapping_mul(3));
+        let x = Xts::new(&key);
+        for len in [16, 32, 48, 64] {
+            let mut d: Vec<u8> = (0..len).map(|i| (i * 11 + 1) as u8).collect();
+            let orig = d.clone();
+            x.encrypt(7, &mut d);
+            assert_ne!(d, orig);
+            // The first block matches the same unit encrypted alone.
+            let mut one = orig[..16].to_vec();
+            x.encrypt(7, &mut one);
+            assert_eq!(&d[..16], &one[..]);
+            x.decrypt(7, &mut d);
+            assert_eq!(d, orig);
+        }
+    }
 }

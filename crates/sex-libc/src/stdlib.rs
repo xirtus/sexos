@@ -298,4 +298,57 @@ mod tests {
             assert!(bsearch((&missing as *const i32).cast(), v.as_ptr().cast(), v.len(), 4, by_int).is_null());
         }
     }
+
+    #[test]
+    fn qsort_edges() {
+        unsafe {
+            // Empty, one element, zero size and all-equal inputs stay untouched.
+            let mut v: Vec<i32> = vec![3, 1, 2];
+            qsort(v.as_mut_ptr().cast(), 0, 4, by_int);
+            qsort(v.as_mut_ptr().cast(), 1, 4, by_int);
+            assert_eq!(v, [3, 1, 2]);
+            qsort(v.as_mut_ptr().cast(), 3, 0, by_int);
+            assert_eq!(v, [3, 1, 2]);
+            let mut eq = vec![7i32; 5];
+            qsort(eq.as_mut_ptr().cast(), eq.len(), 4, by_int);
+            assert_eq!(eq, vec![7i32; 5]);
+            // Already sorted input stays sorted.
+            let mut ok = vec![-3, 0, 1, 2, 9];
+            qsort(ok.as_mut_ptr().cast(), ok.len(), 4, by_int);
+            assert_eq!(ok, [-3, 0, 1, 2, 9]);
+        }
+    }
+
+    #[test]
+    fn prefixes_and_unsigned_wrap() {
+        assert_eq!(parse_int(b"  \t\n42", 10), (42, 6), "two spaces, a tab and a line end are all whitespace");
+        assert_eq!(parse_int(b"+0x1f", 16), (31, 5));
+        assert_eq!(parse_int(b"0X1a", 0), (26, 4));
+        assert_eq!(parse_int(b"-017", 0), (-15, 4));
+        assert_eq!(parse_int(b"-", 10), (0, 0));
+        assert_eq!(parse_int(b"09", 10), (9, 2));
+        assert_eq!(parse_int(b"0b101", 0), (0, 1), "no binary prefix in C");
+        assert_eq!(parse_int(b"1a", 10), (1, 1), "digits beyond the base stop the number");
+        unsafe {
+            // C's unsigned parse: a leading minus negates in the unsigned type.
+            assert_eq!(strtoull(b"-2\0".as_ptr().cast(), core::ptr::null_mut(), 10), u64::MAX - 1);
+            // Out of range sets ERANGE and clamps, and the end pointer names the digits used.
+            let mut e = core::ptr::null_mut();
+            assert_eq!(strtoll(b"-99999999999999999999x\0".as_ptr().cast(), &mut e, 10), i64::MIN);
+            assert_eq!(e.offset_from(b"-99999999999999999999x\0".as_ptr().cast()), 21);
+        }
+    }
+
+    #[test]
+    fn rand_is_seeded_and_repeatable() {
+        unsafe {
+            srand(42);
+            let a = [rand(), rand(), rand()];
+            srand(42);
+            let b = [rand(), rand(), rand()];
+            assert_eq!(a, b);
+            srand(43);
+            assert_ne!(rand(), a[0]);
+        }
+    }
 }

@@ -293,4 +293,75 @@ mod tests {
             assert_eq!(parts, [1, 1, 1]);
         }
     }
+
+    #[test]
+    fn copies_cats_and_zero_fills() {
+        unsafe {
+            // strncpy copies at most n bytes and zero-fills the rest of n.
+            let s = c("abc");
+            let mut d = [b'x' as c_char; 8];
+            let p = strncpy(d.as_mut_ptr(), s.as_ptr(), 8);
+            assert_eq!(p, d.as_mut_ptr());
+            assert_eq!(&d[..4], &c("abc")[..4]);
+            assert!(d[4..].iter().all(|&b| b == 0));
+            // A source of exactly n bytes leaves no NUL, as C says.
+            let mut d = [b'x' as c_char; 3];
+            strncpy(d.as_mut_ptr(), c("hello").as_ptr(), 3);
+            assert_eq!(&d, &[b'h' as c_char, b'e' as c_char, b'l' as c_char]);
+            // strcat appends at the first NUL and returns the destination.
+            let mut buf = c("ab");
+            buf.resize(8, 0);
+            let p = strcat(buf.as_mut_ptr(), c("cd").as_ptr());
+            assert_eq!(p, buf.as_mut_ptr());
+            assert_eq!(len(buf.as_ptr()), 4);
+            assert_eq!(core::slice::from_raw_parts(buf.as_ptr(), 5), c("abcd").as_slice());
+        }
+    }
+
+    #[test]
+    fn lengths_sets_memory_search_and_errors() {
+        unsafe {
+            let s = c("abracadabra");
+            assert_eq!(strnlen(s.as_ptr(), 4), 4);
+            assert_eq!(strnlen(s.as_ptr(), 0), 0);
+            assert_eq!(strnlen(s.as_ptr(), usize::MAX), 11);
+            // memchr stops at the first match, or n.
+            assert_eq!((memchr(s.as_ptr().cast(), b'r' as c_int, 11) as *const c_char).offset_from(s.as_ptr()), 2);
+            assert!(memchr(s.as_ptr().cast(), b'r' as c_int, 2).is_null());
+            assert!(memchr(s.as_ptr().cast(), b'z' as c_int, 11).is_null());
+            // strpbrk names the first byte of a set, or nothing.
+            assert_eq!(strpbrk(s.as_ptr(), c("cd").as_ptr()).offset_from(s.as_ptr()), 4);
+            assert!(strpbrk(s.as_ptr(), c("z").as_ptr()).is_null());
+            // strstr: empty needle is the haystack, a longer needle misses, a suffix hits.
+            assert_eq!(strstr(s.as_ptr(), c("").as_ptr()) as *const c_char, s.as_ptr());
+            assert!(strstr(s.as_ptr(), c("abracadabra!").as_ptr()).is_null());
+            assert_eq!(strstr(s.as_ptr(), c("dabra").as_ptr()).offset_from(s.as_ptr()), 6);
+            // Case folding is ASCII and bounded by n.
+            assert_eq!(strncasecmp(c("abcdef").as_ptr(), c("ABCxyz").as_ptr(), 3), 0);
+            assert!(strncasecmp(c("abcdef").as_ptr(), c("ABCxyz").as_ptr(), 4) < 0);
+            assert_eq!(strcasecmp(c("a").as_ptr(), c("A").as_ptr()), 0);
+            // strerror names what it knows and stays generic otherwise.
+            assert_eq!(strerror(2).cast::<u8>().offset(0).read(), b'N');
+            let known = core::slice::from_raw_parts(strerror(22).cast::<u8>(), 17);
+            assert_eq!(known, b"Invalid argument\0");
+            let generic = core::slice::from_raw_parts(strerror(999).cast::<u8>(), 6);
+            assert_eq!(generic, b"error\0");
+        }
+    }
+
+    #[test]
+    fn strtok_skips_empty_fields() {
+        unsafe {
+            // Leading, doubled and trailing delimiters produce no empty tokens.
+            let mut buf = c("  ,a,,b,");
+            let d = c(" ,");
+            let mut parts = alloc::vec::Vec::new();
+            let mut t = strtok(buf.as_mut_ptr(), d.as_ptr());
+            while !t.is_null() {
+                parts.push(len(t));
+                t = strtok(null_mut(), d.as_ptr());
+            }
+            assert_eq!(parts, [1, 1]);
+        }
+    }
 }

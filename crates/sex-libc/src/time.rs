@@ -290,4 +290,67 @@ mod tests {
         let s: Vec<u8> = out[..n].iter().map(|&c| c as u8).collect();
         assert_eq!(s, b"Thu Jan  1 23:59:59 1970|PM|001");
     }
+
+    fn fmt(f: &str, t: &tm) -> Vec<u8> {
+        let mut fz = f.as_bytes().to_vec();
+        fz.push(0);
+        let mut out = [0 as c_char; 96];
+        let n = unsafe { strftime(out.as_mut_ptr(), out.len(), fz.as_ptr().cast(), t) };
+        assert!(n > 0, "strftime of {f:?} came out empty (needs a bigger buffer)");
+        out[..n].iter().map(|&c| c as u8).collect()
+    }
+
+    #[test]
+    fn strftime_weeks_days_and_modifiers() {
+        let t0 = civil(0); // 1970-01-01, a Thursday
+        assert_eq!(&fmt("%a %A %b %B %U %W %u %w %y %C %e %I %p", &t0), b"Thu Thursday Jan January 00 00 4 4 70 19  1 12 AM");
+        // The first Sunday of the year moves %U (Sunday weeks) but not %W (Monday weeks).
+        let sun = civil(3 * 86400);
+        assert_eq!(&fmt("%U %W %A", &sun), b"01 00 Sunday");
+        // C99's E and O modifiers name the same fields in the C locale.
+        assert_eq!(&fmt("%Ec %Od", &t0), b"Thu Jan  1 00:00:00 1970 01");
+        // A buffer too small for the result and its NUL returns 0 and writes nothing.
+        let mut out = [0x7f as c_char; 15];
+        assert_eq!(unsafe { strftime(out.as_mut_ptr(), 15, b"%B %d %Y\0".as_ptr().cast(), &t0) }, 0);
+        assert!(out.iter().all(|&b| b == 0x7f));
+        let mut out = [0 as c_char; 16];
+        let n = unsafe { strftime(out.as_mut_ptr(), 16, b"%B %d %Y\0".as_ptr().cast(), &t0) };
+        assert_eq!(out[..n].iter().map(|&c| c as u8).collect::<Vec<_>>(), b"January 01 1970");
+    }
+
+    #[test]
+    fn pre_epoch_and_mktime_normalization() {
+        let t = civil(-1);
+        assert_eq!((t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, t.tm_wday, t.tm_yday), (1969, 12, 31, 23, 59, 59, 3, 364));
+        // mktime normalizes out-of-range fields back through the calendar.
+        let mut m = tm { tm_sec: 0, tm_min: 0, tm_hour: 0, tm_mday: 0, tm_mon: 0, tm_year: 70, tm_wday: 0, tm_yday: 0, tm_isdst: 0, tm_gmtoff: 0, tm_zone: core::ptr::null() };
+        assert_eq!(unsafe { mktime(&mut m) }, -86400);
+        assert_eq!((m.tm_year + 1900, m.tm_mon + 1, m.tm_mday), (1969, 12, 31));
+        // A day that overflows the month carries into the next year.
+        let mut m = tm { tm_sec: 0, tm_min: 0, tm_hour: 0, tm_mday: 32, tm_mon: 11, tm_year: 125, tm_wday: 0, tm_yday: 0, tm_isdst: 0, tm_gmtoff: 0, tm_zone: core::ptr::null() };
+        unsafe { mktime(&mut m) };
+        assert_eq!((m.tm_year + 1900, m.tm_mon + 1, m.tm_mday), (2026, 1, 1));
+    }
+
+    #[test]
+    fn clocks_normalize_and_tick() {
+        // One clock test keeps the global clock setting out of other tests' way.
+        set_clock(|| (-1_000_000_005, 15_000_000));
+        unsafe {
+            let mut ts = timespec { tv_sec: 0, tv_nsec: 0 };
+            assert_eq!(clock_gettime(0, &mut ts), 0);
+            assert_eq!((ts.tv_sec, ts.tv_nsec), (-2, 999_999_995), "negative seconds stay euclidean");
+            assert_eq!(clock_gettime(1, &mut ts), 0);
+            assert_eq!((ts.tv_sec, ts.tv_nsec), (0, 15_000_000), "every other clock is monotonic");
+            assert_eq!(time(core::ptr::null_mut()), -2);
+            let mut t = tms { tms_utime: 0, tms_stime: 0, tms_cutime: 0, tms_cstime: 0 };
+            assert_eq!(times(&mut t), 1, "15 ms at 10 ms ticks");
+            assert_eq!(t.tms_utime, 1);
+            assert_eq!(t.tms_stime, 0);
+            assert_eq!(clock(), 15_000, "µs");
+            let mut res = timespec { tv_sec: 0, tv_nsec: 0 };
+            clock_getres(0, &mut res);
+            assert_eq!((res.tv_sec, res.tv_nsec), (0, 1_000_000), "one millisecond");
+        }
+    }
 }

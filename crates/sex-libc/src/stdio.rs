@@ -462,4 +462,34 @@ mod tests {
         let mut g = Got::default();
         assert_eq!(scan(b"7 %", b"%d %%", &mut g), 1);
     }
+
+    #[test]
+    fn scans_widths_skips_and_more_bases() {
+        let mut g = Got::default();
+        assert_eq!(scan(b"0x1f 077 42", b"%i %o %u", &mut g), 3);
+        assert_eq!(g.ints, [31, 63, 42]);
+        // A width limits how many bytes one number may take.
+        let mut g = Got::default();
+        assert_eq!(scan(b"12345", b"%2d%d", &mut g), 2);
+        assert_eq!(g.ints, [12, 345]);
+        // %s stops at whitespace and honours the width: the rest of the word is next.
+        let mut g = Got::default();
+        assert_eq!(scan(b"abcdef tail", b"%3s %s", &mut g), 2);
+        assert_eq!((g.strs[0].as_slice(), g.strs[1].as_slice()), (&b"abc"[..], &b"def"[..]));
+        // %c takes exactly width bytes and does not skip whitespace first.
+        let mut g = Got::default();
+        assert_eq!(scan(b" xyz", b"%c%2c", &mut g), 2);
+        assert_eq!((g.strs[0].as_slice(), g.strs[1].as_slice()), (&b" "[..], &b"xy"[..]));
+        // %* consumes without assigning, and %n counts bytes but not assignments.
+        let mut g = Got::default();
+        assert_eq!(scan(b"7,8", b"%*d,%d%n", &mut g), 1);
+        assert_eq!((g.ints.as_slice(), g.n.as_slice()), (&[8][..], &[3][..]));
+        // %g and %f read floats, and a literal mismatch stops scanning there.
+        let mut g = Got::default();
+        assert_eq!(scan(b"1.5e2 3", b"%g %f", &mut g), 2);
+        assert_eq!(g.floats, [150.0, 3.0]);
+        let mut g = Got::default();
+        assert_eq!(scan(b"7/8", b"%d+%d", &mut g), 1);
+        assert_eq!(g.ints, [7]);
+    }
 }
