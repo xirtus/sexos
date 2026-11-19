@@ -562,6 +562,7 @@ fn parse_iprp(data: &[u8], iprp: &BoxHeader) -> Result<(Vec<ItemProperties>, Vec
                         let assoc_count = p[idx] as usize;
                         idx += 1;
                         let mut prop_indices = Vec::new();
+                        prop_indices.try_reserve_exact(assoc_count.min(p.len() - idx)).map_err(|_| Error::OutOfMemory)?;
                         for _ in 0..assoc_count {
                             if (flags & 1) != 0 {
                                 if idx + 2 > p.len() { break; }
@@ -577,6 +578,9 @@ fn parse_iprp(data: &[u8], iprp: &BoxHeader) -> Result<(Vec<ItemProperties>, Vec
                                 prop_indices.push(prop_idx);
                             }
                         }
+                        // A hostile ipma can name more associations than the box
+                        // holds; refuse rather than aborting the program on OOM.
+                        associations.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
                         associations.push((item_id, prop_indices));
                     }
                 }

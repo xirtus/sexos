@@ -8,10 +8,13 @@ use crate::image::MatrixCoefficients;
 pub fn read_leb128(data: &[u8], offset: &mut usize) -> Result<usize, Error> {
     let mut value = 0usize;
     let mut shift = 0;
-    while *offset < data.len() && shift < 64 {
+    while *offset < data.len() && shift < usize::BITS {
         let byte = data[*offset];
         *offset += 1;
-        value |= ((byte & 0x7f) as usize) << shift;
+        // A payload bit shifted into position `usize::BITS - 1` or beyond would
+        // overflow: refuse it instead of wrapping (or panicking in debug).
+        let add = ((byte & 0x7f) as usize).checked_shl(shift).ok_or(Error::CorruptData)?;
+        value = value.checked_add(add).ok_or(Error::CorruptData)?;
         if (byte & 0x80) == 0 {
             return Ok(value);
         }
@@ -202,4 +205,58 @@ pub fn parse_sequence_header(payload: &[u8]) -> Result<SequenceHeader, Error> {
         matrix_coefficients: matrix,
         full_range,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    extern crate alloc;
+    use alloc::vec::Vec;
+
+    #[test]
+    fn leb128_reads_plain_and_multibyte_values() {
+        let mut off = 0;
+        assert_eq!(read_leb128(&[0x7f], &mut off).unwrap(), 127);
+        assert_eq!(off, 1);
+        off = 0;
+        assert_eq!(read_leb128(&[0x80, 0x01], &mut off).unwrap(), 128);
+        off = 0;
+        assert_eq!(read_leb128(&[0xff, 0x7f], &mut off).unwrap(), 16383);
+        off = 0;
+        assert_eq!(read_leb128(&[0x85, 0x13], &mut off).unwrap(), 2437);
+    }
+
+    #[test]
+    fn leb128_refuses_values_that_overflow_usize() {
+        // Ten continuation bytes put the shift at 63, where even the 1 bit of
+        // 0x02 would not fit: the old code overflowed (panic in debug).
+        let hostile = [0x80; 10];
+        let mut off = 0;
+        assert_eq!(read_leb128(&hostile, &mut off), Err(Error::CorruptData));
+        // A final terminator byte with any payload bit set must fail too.
+        let mut bad_end = [0x80; 10].to_vec();
+        bad_end.push(0x02);
+        let mut off = 0;
+        assert_eq!(read_leb128(&bad_end, &mut off), Err(Error::CorruptData));
+        // Unterminated stream.
+        let mut off = 0;
+        assert_eq!(read_leb128(&[0x80], &mut off), Err(Error::CorruptData));
+    }
+
+    #[test]
+    fn obu_sequence_header_never_panics_on_garbage() {
+        let mut prng = 0x0bad_cafe_u64;
+        for len in 0..64usize {
+            for _ in 0..16 {
+                let bytes: Vec<u8> = (0..len).map(|_| {
+                    prng ^= prng << 13;
+                    prng ^= prng >> 7;
+                    prng ^= prng << 17;
+                    prng as u8
+                }).collect();
+                let _ = parse_sequence_header(&bytes);
+                let _ = parse_obu_header(&bytes, 0);
+            }
+        }
+    }
 }
