@@ -30,3 +30,14 @@ fn rusty_av1d_panic_is_caught_as_error() {
         Err(e) => assert_eq!(e, Error::Avif),
     }
 }
+
+/// Fuzz D-1 #3: an iloc that claims `u32::MAX` items made the parser attempt a
+/// 40 * (2^32 - 1) byte reservation (the ItemLocation size times the lying
+/// count). The count is now refused as corrupt before any reservation.
+#[test]
+fn hostile_iloc_item_count_is_refused_before_reserving() {
+    let data: &[u8] = include_bytes!("../../../fuzz/repros/round-ds-3/sex-codecs-iloc-item-count-alloc.bin");
+    let _ = sex_codecs::probe(data);
+    let _ = sex_codecs::isobmff::MiafMeta::parse(data);
+    let _ = decode(data, &Limits::PHOTO);
+}

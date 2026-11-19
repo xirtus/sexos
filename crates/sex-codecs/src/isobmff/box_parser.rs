@@ -377,6 +377,13 @@ fn parse_iloc(data: &[u8], iloc: &BoxHeader) -> Result<Vec<ItemLocation>, Error>
         c
     };
 
+    // Each item entry occupies at least 8 bytes (id + data_reference_index +
+    // extent count), so a count beyond the remaining payload is a lie; refuse
+    // it before reserving, instead of attempting a hostile allocation.
+    if item_count > (p.len() - idx) / 8 {
+        return Err(Error::CorruptData);
+    }
+
     let mut locations = Vec::new();
     locations.try_reserve_exact(item_count).map_err(|_| Error::OutOfMemory)?;
 
@@ -544,6 +551,11 @@ fn parse_iprp(data: &[u8], iprp: &BoxHeader) -> Result<(Vec<ItemProperties>, Vec
                     let ver = p[0];
                     let flags = u32::from_be_bytes([0, p[1], p[2], p[3]]);
                     let entry_count = u32::from_be_bytes([p[4], p[5], p[6], p[7]]) as usize;
+                    // Each entry is at least an item id plus its association
+                    // count, 3 bytes; a larger claim is hostile.
+                    if entry_count > (p.len() - 8) / 3 {
+                        continue;
+                    }
                     let mut idx = 8;
                     for _ in 0..entry_count {
                         if idx >= p.len() { break; }
