@@ -33,6 +33,8 @@ SexOS is fundamentally different from Linux, macOS, or Windows:
 | **BDSM** | Block Device Storage Manager | Partition management, disk lenses, RAID arrays, and volume encryption at rest. |
 | **sexnet** | Network Stack | Microkernel TCP/IP, UDP, DNS, TLS, Wi-Fi, and Ethernet communications service. |
 | **sexshop** | Application Store | Cryptographically verified package catalog and package manager (`/bin/sexshop`). |
+| **Crossdress** | Windows Compatibility | Runs unmodified 64-bit Windows programs in confined Drag cells — SexOS's own Wine. |
+| **Thread** | Program Streams | Files' console relay: the named line carrying each program's output to Spindle's panes and yarns. |
 
 ---
 
@@ -76,6 +78,9 @@ SexOS is fundamentally different from Linux, macOS, or Windows:
 - **[Burlesque (Keynote-Class Presentations)](apps/burlesque.md)**: Designer themes, live animated slide transitions, dual-pane Presenter View with speaker notes and timer, OOXML `.pptx` & OpenDocument `.odp` import/export, and vector PDF export.
 - **[Flash (Photo Booth & Camera)](apps/flash.md)**: Live 3×3 effects grid, 9 real-time Photo Booth filters, 3-second countdown timer, 4-shot burst contact sheets, Splicy WebM recording, and persistent photo library integration with **Gaze**.
 - **[Climax (Hardware Benchmark & Thermal Torture)](apps/climax.md)**: Six deterministic compute/cache/DRAM microbenchmarks, real-time scrolling thermal torture telemetry charts, and interactive **Compare with Linux** benchmark report visualization.
+
+### Compatibility & Windows Programs
+- **[Crossdress (Windows Programs)](apps/crossdress.md)**: Unmodified 64-bit Windows `.exe` files running in confined **Drag** cells with no guest operating system — PE loading, a KERNEL32 subset, and vectored exception handling, with Wine's own PE DLLs on the roadmap.
 
 ### Application Suites & Additional Tools
 - **[Creative & Professional Suite](creative-and-pro-suite.md)**: Deep dive into upcoming and parity tools: **Assuit**, **Spreadeagle**, **Burlesque** (presentations), **Batik** (raster painting), **Polyamour** (3D modeling), **Splicy** (video editing), **Flash** (UVC webcam capture), **Moan** (DAW audio editor), **Bodice** (e-books), **Corset** (disks & partitions), and **Climax** (hardware stress & benchmarking).

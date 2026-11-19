@@ -67,6 +67,8 @@ stopall                   # Gracefully end all background runs
 stopall force             # Forcibly terminate all background programs immediately
 ```
 
+Every program's output reaches its pane — or, once the window closes, its detached **yarn** — through **Thread**, Files' console relay: the named line from each program to Spindle that pipes, `&` background jobs, `attach`, and the yarn output rings all ride on.
+
 ### Hardware, Audio & Network Controls
 ```text
 volume                    # Show current audio volume

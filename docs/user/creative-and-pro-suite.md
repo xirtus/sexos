@@ -41,6 +41,7 @@ To achieve parity with class-leading professional creative software on Linux, ma
 | Application | Conceptual Role | Theme & Heritage | Description | User Manual |
 |---|---|---|---|---|
 | **Drag** | Virtual Machines | Pun / Disguise (PR #241) | Hardware-accelerated hypervisor monitor (Intel VT-x / AMD-V) enabling seamless execution of unmodified Linux and guest operating systems within confined SexOS organs. | *Virtualization Engine* |
+| **Crossdress** | Windows Programs | Compatibility / Pun (SexOS's own Wine; Andreas, 2026-11-16) | Runs unmodified 64-bit Windows `.exe` programs in confined Drag cells with no guest OS — PE loader, a KERNEL32 subset, and vectored exception handling today; Wine's own PE DLLs next (CW3). | **[Crossdress Manual](apps/crossdress.md)** |
 | **Corset** | Disks & Partitions | Fabric (shapes the body; UI of BDSM) | Graphical storage disk partitioner, GPT editor with 1 MiB alignment, filesystem formatter (sexfiles, FAT32, exFAT, ext4, NTFS), SMART diagnostics, and encrypted volume manager. | **[Corset Manual](apps/corset.md)** |
 | **Aftercare** | Backup & Recovery | Recovery / Care | Automated and manual backup tool creating atomic, differential **sexfiles** snapshots with one-click full system rollback. | *System Tool* |
 | **Climax** | Torture & Benchmark | Performance / Pun (`apps/bench`) | High-intensity CPU, memory, and GPU hardware stress testing and thermal throttling benchmarking suite. | *Benchmark Suite* |
