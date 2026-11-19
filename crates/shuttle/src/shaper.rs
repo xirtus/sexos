@@ -211,11 +211,14 @@ impl Shaper {
         if text.chars().all(is_emoji_char) {
             let mut glyphs = Vec::new();
             for (byte_offset, c) in text.char_indices() {
+                // A variation selector (VS15/VS16) modifies the emoji before it
+                // and takes no advance of its own, or "❤️" would be two em wide.
+                let is_vs = matches!(c as u32, 0xFE00..=0xFE0F | 0xE0100..=0xE01EF);
                 glyphs.push(ShapedGlyph {
                     font_id: FONT_ID_EMOJI,
                     glyph_id: 0,
                     cluster: (run.byte_range.start + byte_offset) as u32,
-                    x_advance: font_size_px,
+                    x_advance: if is_vs { 0.0 } else { font_size_px },
                     y_advance: 0.0,
                     x_offset: 0.0,
                     y_offset: 0.0,
@@ -261,10 +264,15 @@ impl Shaper {
                     .and_then(|s| s.chars().next())
                     .unwrap_or(' ');
                 let is_emoji = is_emoji_char(char_at_cluster);
+                // A variation selector modifies the emoji before it and takes no
+                // advance of its own when rustybuzz keeps it its own cluster.
+                let is_vs = matches!(char_at_cluster as u32, 0xFE00..=0xFE0F | 0xE0100..=0xE01EF);
                 // A glyph no font in the cascade has (`.notdef`) keeps one em of
                 // advance, so rare characters still wrap, space out and hit-test
                 // instead of collapsing into one column of tofu.
-                let adv = if is_emoji {
+                let adv = if is_vs {
+                    0.0
+                } else if is_emoji {
                     font_size_px
                 } else if info.glyph_id == 0 {
                     font_size_px
@@ -377,5 +385,19 @@ mod tests {
         assert_eq!(shaped.len(), 3);
         assert!(shaped.iter().all(|g| g.x_advance > 0.0));
         assert!((shaped[0].x_advance - 16.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_shape_emoji_variation_selector_takes_no_advance() {
+        // "❤️" (heavy black heart + VS16) is one emoji, not two em wide.
+        let shaper = Shaper::default();
+        let text = "❤️";
+        let paras = Paragraph::split_and_resolve(text, BaseDirection::Auto);
+        let items = itemize_paragraph(&paras[0]);
+        let shaped = shaper.shape_run(&items[0], 16.0);
+        assert_eq!(shaped.len(), 2, "heart and variation selector, each its own glyph");
+        assert!(shaped[0].is_emoji);
+        assert!((shaped[0].x_advance - 16.0).abs() < 0.01);
+        assert_eq!(shaped[1].x_advance, 0.0, "the variation selector must be zero-width");
     }
 }
