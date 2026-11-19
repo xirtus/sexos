@@ -376,7 +376,9 @@ finish_probe() {
     fi
     kill "$QEMU_PID" 2>/dev/null || true
     # Bound shutdown and reap the child before starting a second persistence boot.
-    for _ in 1 2 3; do
+    # A loaded runner can take several seconds for QEMU to tear down its NVMe
+    # device; the old 3 s grace misread a slow-but-clean exit as a forced kill.
+    for _ in $(seq 1 10); do
         if ! kill -0 "$QEMU_PID" 2>/dev/null; then break; fi
         sleep 1
     done

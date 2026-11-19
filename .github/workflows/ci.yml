@@ -239,6 +239,10 @@ jobs:
       run: cargo test --locked -p sex-hid-touch
     - name: DesignWare I2C bus (simulated controller)
       run: cargo test --locked -p sex-i2c-dw
+    - name: C and std shim libraries (sex-libc, sex-std) on the host
+      run: cargo test --locked -p sex-libc -p sex-std
+    - name: Core data models, crypto and volume parsers on the host
+      run: bash scripts/core_models_host_gate.sh
 
   truth:
     name: Host kernel-model regressions (${{ matrix.shard }}/3)
@@ -322,6 +326,41 @@ jobs:
       run: python3 scripts/lurk_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/lurk"
     - name: Needle prints to a fake IPP Everywhere printer and scans from a fake eSCL scanner
       run: python3 scripts/needle_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/needle"
+    - name: Native screenshot saved as a real PNG file
+      run: |
+        truncate -s 1G "$RUNNER_TEMP/capture-source.img"
+        python3 scripts/desktop_capture_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/capture-source.img" --out "$RUNNER_TEMP/sexos-runtime/capture"
+    - name: USB input paths
+      run: GATE_DIR="$RUNNER_TEMP/sexos-usb" SKIP_BUILD=1 bash scripts/usb_path_gate.sh
+    - name: Kernel cycles on KVM, real CPU (kernel study Phase 0; 1 core with and without PKU, 4 cores)
+      run: |
+        if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm || true; fi
+        if [ ! -w /dev/kvm ]; then echo "[bench.kvm] no usable /dev/kvm on this runner; skipped"; exit 0; fi
+        grep -m1 'model name' /proc/cpuinfo; grep -qw pku /proc/cpuinfo && echo "[bench.kvm] host pku=yes" || echo "[bench.kvm] host pku=no"
+        out="$RUNNER_TEMP/sexos-runtime/kvm-bench"
+        python3 scripts/program_bench_gate.py --accel kvm --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/1core-pku"
+        python3 scripts/program_bench_gate.py --accel kvm --no-pku --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/1core-nopku"
+        SEXOS_GATE_CORES=4 python3 scripts/program_bench_gate.py --accel kvm --no-pku --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/4core-nopku"
+        for f in "$out"/*/bench.json; do echo "$f"; cat "$f"; echo; done
+    - name: Preserve runtime evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sexos-runtime-proof
+        path: |
+          ${{ runner.temp }}/sexos-runtime
+          ${{ runner.temp }}/sexos-usb
+        if-no-files-found: ignore
+
+  boot-web:
+    name: Browser gates in QEMU (sharded off the boot job)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+    - name: Build the image
+      run: ./scripts/entrypoint_build.sh > "$RUNNER_TEMP/build.log" 2>&1 || (tail -80 "$RUNNER_TEMP/build.log"; exit 1)
     - name: Web page JavaScript (native QuickJS tier)
       run: |
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3-pil
@@ -355,30 +394,12 @@ jobs:
       run: python3 scripts/program_web_extensions_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-daily.img" --out "$RUNNER_TEMP/sexos-runtime/web-extensions"
     - name: Browser site suite (encyclopedia, news, links, GitHub, webmail sign-in)
       run: python3 scripts/browser_sites_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-daily.img" --out "$RUNNER_TEMP/sexos-runtime/web-sites"
-    - name: Native screenshot saved as a real PNG file
-      run: |
-        truncate -s 1G "$RUNNER_TEMP/capture-source.img"
-        python3 scripts/desktop_capture_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/capture-source.img" --out "$RUNNER_TEMP/sexos-runtime/capture"
-    - name: USB input paths
-      run: GATE_DIR="$RUNNER_TEMP/sexos-usb" SKIP_BUILD=1 bash scripts/usb_path_gate.sh
-    - name: Kernel cycles on KVM, real CPU (kernel study Phase 0; 1 core with and without PKU, 4 cores)
-      run: |
-        if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm || true; fi
-        if [ ! -w /dev/kvm ]; then echo "[bench.kvm] no usable /dev/kvm on this runner; skipped"; exit 0; fi
-        grep -m1 'model name' /proc/cpuinfo; grep -qw pku /proc/cpuinfo && echo "[bench.kvm] host pku=yes" || echo "[bench.kvm] host pku=no"
-        out="$RUNNER_TEMP/sexos-runtime/kvm-bench"
-        python3 scripts/program_bench_gate.py --accel kvm --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/1core-pku"
-        python3 scripts/program_bench_gate.py --accel kvm --no-pku --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/1core-nopku"
-        SEXOS_GATE_CORES=4 python3 scripts/program_bench_gate.py --accel kvm --no-pku --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$out/4core-nopku"
-        for f in "$out"/*/bench.json; do echo "$f"; cat "$f"; echo; done
-    - name: Preserve runtime evidence
+    - name: Preserve browser evidence
       if: always()
       uses: actions/upload-artifact@v4
       with:
-        name: sexos-runtime-proof
-        path: |
-          ${{ runner.temp }}/sexos-runtime
-          ${{ runner.temp }}/sexos-usb
+        name: sexos-web-proof
+        path: ${{ runner.temp }}/sexos-runtime
         if-no-files-found: ignore
 
   devices:
@@ -791,7 +812,7 @@ jobs:
 
   build:
     if: always()
-    needs: [host, truth, boot, desktop, devices, programs, media, editor, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks]
+    needs: [host, truth, boot, boot-web, desktop, devices, programs, media, editor, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks]
     runs-on: ubuntu-latest
     steps:
     - run: |
