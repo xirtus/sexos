@@ -2,6 +2,13 @@
 
 Fast, memory-bounded, fuzzed image decoders for **WebP**, **AVIF**, **HEIC**, and **GIF animation** in SexOS.
 
+Fuzzing: the repository's fuzz workspace has a `fuzz_sex_codecs` libFuzzer
+target (ASan) covering every decoder, the streaming animation paths, the
+ISOBMFF/AV1 OBU/HEVC NAL parsers and the `irot`/`imir`/`clap` transforms,
+seeded with this crate's fixtures. Run it with
+`cargo fuzz run fuzz_sex_codecs -- -max_total_time=300`; inputs it finds are
+kept in `fuzz/repros/` and pinned by `tests/fuzz_repros.rs`.
+
 ## Overview
 `sex-codecs` is a pure `#![no_std]` + `alloc` library crate providing zero-copy, memory-safe image decoding for SexOS confined user applications (such as the **Gaze** picture viewer and the **Kaleidoscope** browser).
 
