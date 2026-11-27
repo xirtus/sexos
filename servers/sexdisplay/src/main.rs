@@ -1242,18 +1242,34 @@ fn module_rect(bar: &SilkBar, slot: ModuleSlot) -> (usize, usize, usize, usize) 
     (lb.x, lb.y, lb.w, lb.h)
 }
 
-/// Smooth candy-lavender SilkBar background with frosted rounded pills around
+/// Resolves the live macOS Noir accent for SilkBar pills and indicators: honors explicit
+/// custom Settings accents, otherwise maps `bar.phase1.accent_tint_idx` across the four
+/// curated Noir Accent Tints (Crimson, Graphite, Noir Lavender, Ice Cyan).
+#[inline]
+fn noir_bar_accent(bar: &SilkBar, scene: &scene::SceneSnapshot) -> u32 {
+    if scene.tokens.mode_id == chrome_candy::MODE_HIGH_CONTRAST {
+        return scene.tokens.bar.active;
+    }
+    if desk_theme::current().accent == sex_theme::DEFAULT_ACCENT {
+        chrome_candy::noir_accent(bar.phase1.accent_tint_idx)
+    } else {
+        scene.tokens.bar.active
+    }
+}
+
+/// Smooth macOS Noir Obsidian / Light Pearl SilkBar background with frosted rounded pills around
 /// the launcher, active window badge, workspace strip, status cluster, and clock.
 fn bar_pill_bg(x: usize, y: usize, bar: &SilkBar, scene: &scene::SceneSnapshot) -> u32 {
     let body = bar_body(x, y, scene);
     let scale = scene.metrics.scale().max(1) as usize;
     let mode_id = scene.tokens.mode_id;
+    let accent_rgb = noir_bar_accent(bar, scene);
 
     // 1. Launcher pill.
     let launch = &bar.layout[ModuleSlot::Launcher as usize];
     if launch.w > 0 && in_rect(x, y, launch.x, launch.y, launch.w, launch.h) {
-        return chrome_candy::candy_pill_pixel(
-            x, y, launch.x, launch.y, launch.w, launch.h, scale, mode_id, false, body,
+        return chrome_candy::candy_pill_pixel_tinted(
+            x, y, launch.x, launch.y, launch.w, launch.h, scale, mode_id, false, accent_rgb, body,
         );
     }
 
@@ -1275,8 +1291,8 @@ fn bar_pill_bg(x: usize, y: usize, bar: &SilkBar, scene: &scene::SceneSnapshot) 
             let right = (52 * scale + text_w + 8 * scale).min(max_end);
             app_pill_right = right;
             if right > bx + 8 * scale && in_rect(x, y, bx, ws0.y, right - bx, ws0.h) {
-                return chrome_candy::candy_pill_pixel(
-                    x, y, bx, ws0.y, right - bx, ws0.h, scale, mode_id, is_notice, body,
+                return chrome_candy::candy_pill_pixel_tinted(
+                    x, y, bx, ws0.y, right - bx, ws0.h, scale, mode_id, is_notice, accent_rgb, body,
                 );
             }
         }
@@ -1286,15 +1302,15 @@ fn bar_pill_bg(x: usize, y: usize, bar: &SilkBar, scene: &scene::SceneSnapshot) 
             if r.2 > 0 && in_rect(x, y, r.0, r.1, r.2, r.3) {
                 let active = open_kind == Some(trig.menu_kind());
                 if active {
-                    return chrome_candy::candy_pill_pixel(
-                        x, y, r.0, r.1, r.2, r.3, scale, mode_id, true, body,
+                    return chrome_candy::candy_pill_pixel_tinted(
+                        x, y, r.0, r.1, r.2, r.3, scale, mode_id, true, accent_rgb, body,
                     );
                 }
             }
         }
     }
 
-    // 3. Workspace cluster pill (unified frosted lavender capsule behind workspace dots).
+    // 3. Workspace cluster pill (unified frosted obsidian capsule behind workspace dots).
     if ws0.w > 0 {
         let ws_last = if bar.layout[ModuleSlot::Workspace1 as usize].w > 0 {
             &bar.layout[ModuleSlot::Workspace8 as usize]
@@ -1305,8 +1321,8 @@ fn bar_pill_bg(x: usize, y: usize, bar: &SilkBar, scene: &scene::SceneSnapshot) 
         let bx = ws0.x.saturating_sub(pad);
         let bw = (ws_last.x + ws_last.w + pad).saturating_sub(bx);
         if bw > 0 && in_rect(x, y, bx, ws0.y, bw, ws0.h) {
-            return chrome_candy::candy_pill_pixel(
-                x, y, bx, ws0.y, bw, ws0.h, scale, mode_id, false, body,
+            return chrome_candy::candy_pill_pixel_tinted(
+                x, y, bx, ws0.y, bw, ws0.h, scale, mode_id, false, accent_rgb, body,
             );
         }
     }
@@ -1329,16 +1345,16 @@ fn bar_pill_bg(x: usize, y: usize, bar: &SilkBar, scene: &scene::SceneSnapshot) 
             raw_right
         };
         if right > bx && in_rect(x, y, bx, chip0.y, right - bx, chip0.h) {
-            return chrome_candy::candy_pill_pixel(
-                x, y, bx, chip0.y, right - bx, chip0.h, scale, mode_id, false, body,
+            return chrome_candy::candy_pill_pixel_tinted(
+                x, y, bx, chip0.y, right - bx, chip0.h, scale, mode_id, false, accent_rgb, body,
             );
         }
     }
 
-    // 5. Clock pill (soft orchid-kissed frosted candy-lavender pill).
+    // 5. Clock pill (soft accent-kissed frosted Noir pill).
     if clock.w > 0 && in_rect(x, y, clock.x, clock.y, clock.w, clock.h) {
-        return chrome_candy::candy_pill_pixel(
-            x, y, clock.x, clock.y, clock.w, clock.h, scale, mode_id, true, body,
+        return chrome_candy::candy_pill_pixel_tinted(
+            x, y, clock.x, clock.y, clock.w, clock.h, scale, mode_id, true, accent_rgb, body,
         );
     }
 
@@ -1349,11 +1365,12 @@ fn bar_slot_bg(x: usize, y: usize, slot_idx: usize, b: &silkbar_model::LayoutBox
     let body = bar_pill_bg(x, y, bar, scene);
     if slot_idx >= silkbar_anim::SLOT_COUNT || b.w == 0 { return body; }
     let anim = unsafe { (*core::ptr::addr_of!(SILKBAR_ANIM)).snapshot() };
+    let bar_accent = noir_bar_accent(bar, scene);
     silkbar_anim::slot_capsule_pixel(
         x, y, b.x, b.y, b.w, b.h,
         scene.metrics.scale() as usize,
         scene.tokens.mode_id,
-        scene.tokens.bar.active,
+        bar_accent,
         anim.hover_alpha[slot_idx],
         anim.active_alpha[slot_idx],
         anim.press_slot == Some(slot_idx as u8),
@@ -1363,6 +1380,7 @@ fn bar_slot_bg(x: usize, y: usize, slot_idx: usize, b: &silkbar_model::LayoutBox
 
 fn workspace_color(x:usize,y:usize,bar:&SilkBar,scene: &scene::SceneSnapshot)->Option<u32>{
     let anim = unsafe { (*core::ptr::addr_of!(SILKBAR_ANIM)).snapshot() };
+    let bar_accent = noir_bar_accent(bar, scene);
     for i in 0..silkbar_model::WORKSPACE_COUNT {
         let slot_idx = 1 + i;
         let b=&bar.layout[slot_idx];
@@ -1372,14 +1390,14 @@ fn workspace_color(x:usize,y:usize,bar:&SilkBar,scene: &scene::SceneSnapshot)->O
         if i==0&&bar.layout[ModuleSlot::Workspace1 as usize].w==0 {
             let left=b.x+(b.w-10*scale)/2;let top=b.y+(b.h-10*scale)/2;
             if in_rect(x,y,left,top,10*scale,10*scale)
-                &&((x-left)/scale)%4<2&&((y-top)/scale)%4<2{return Some(scene.tokens.bar.active);}
+                &&((x-left)/scale)%4<2&&((y-top)/scale)%4<2{return Some(bar_accent);}
             return Some(bg);
         }
         let expand = if bar.workspaces[i].active { anim.ws_expand[i].max(1) } else { anim.ws_expand[i] };
         let pill = silkbar_anim::animated_workspace_pill_pixel(
             x, y, b.x, b.y, b.w, b.h, scale,
             expand, anim.hover_alpha[slot_idx], bar.workspaces[i].urgent,
-            scene.tokens.bar.active, scene.tokens.bar.muted, scene.tokens.bar.urgent,
+            bar_accent, scene.tokens.bar.muted, scene.tokens.bar.urgent,
             bg,
         );
         return Some(pill.unwrap_or(bg));
@@ -1427,19 +1445,9 @@ const fn app_indicator_color(sid: u32) -> Option<u32> {
     }
 }
 
-/// Accent index → RGB color (Atlas 8-accent palette).
+/// Accent index → RGB color (curated macOS Noir 4-tint palette: Crimson, Graphite, Lavender, IceCyan).
 const fn accent_swatch_color(idx: u8) -> u32 {
-    const ACCENT: [u32; 8] = [
-        0x0089B4FA, // 0: Blue
-        0x00A6E3A1, // 1: Green
-        0x00F9E2AF, // 2: Yellow
-        0x00FAB387, // 3: Peach
-        0x00F38BA8, // 4: Red
-        0x00CBA6F7, // 5: Mauve
-        0x00F5C2E7, // 6: Pink
-        0x0094E2D5, // 7: Teal
-    ];
-    if (idx as usize) < 8 { ACCENT[idx as usize] } else { 0x00444444 }
+    chrome_candy::noir_accent(idx)
 }
 
 /// Phase 5: active app indicator — 4x4 colored dot near launcher.
@@ -3803,16 +3811,24 @@ fn switcher_frost(fb: *mut u32, w: usize, h: usize, total: usize, r: glass::Rect
     true
 }
 
-/// Text at (x0, y0) over `bg`, cut at `max_w`; returns its width.
-fn tray_text(fb: *mut u32, w: usize, h: usize, total: usize, text: &[u8], x0: usize, y0: usize, bg: u32, scale: u32, max_w: usize) -> usize {
-    let tw = glyphs::ui_width(text, scale).unwrap_or(0).min(max_w);
+fn tray_text_weight(fb: *mut u32, w: usize, h: usize, total: usize, text: &[u8], x0: usize, y0: usize, bg: u32, scale: u32, max_w: usize, body: bool) -> usize {
+    let tw = if body {
+        glyphs::ui_body_width(text, scale)
+    } else {
+        glyphs::ui_width(text, scale)
+    }.unwrap_or(0).min(max_w);
     let line = glyphs::UI_H * scale as usize;
     // The ink reads on `bg`; its edges blend with what is drawn there, which
     // on frosted glass (S6b) is not one flat colour.
     let ink = sex_pdx::desktop_style::contrast_ink(bg);
     for y in 0..line {
         for x in 0..tw {
-            let Some(alpha) = glyphs::ui_coverage(text, x as i32, y, scale) else { continue };
+            let cov = if body {
+                glyphs::ui_body_coverage(text, x as i32, y, scale)
+            } else {
+                glyphs::ui_coverage(text, x as i32, y, scale)
+            };
+            let Some(alpha) = cov else { continue };
             if alpha == 0 { continue; }
             let (px, py) = (x0 + x, y0 + y);
             let i = py * w + px;
@@ -3823,6 +3839,15 @@ fn tray_text(fb: *mut u32, w: usize, h: usize, total: usize, text: &[u8], x0: us
         }
     }
     tw
+}
+
+/// Text at (x0, y0) over `bg`, cut at `max_w`; returns its width.
+fn tray_text(fb: *mut u32, w: usize, h: usize, total: usize, text: &[u8], x0: usize, y0: usize, bg: u32, scale: u32, max_w: usize) -> usize {
+    tray_text_weight(fb, w, h, total, text, x0, y0, bg, scale, max_w, false)
+}
+
+fn tray_body_text(fb: *mut u32, w: usize, h: usize, total: usize, text: &[u8], x0: usize, y0: usize, bg: u32, scale: u32, max_w: usize) -> usize {
+    tray_text_weight(fb, w, h, total, text, x0, y0, bg, scale, max_w, true)
 }
 fn tray_fill(fb: *mut u32, w: usize, h: usize, total: usize, r: (usize, usize, usize, usize), c: u32) {
     for y in r.1..(r.1 + r.3).min(h) {
@@ -3859,18 +3884,19 @@ fn draw_tray_menu(fb: *mut u32, w: usize, h: usize, total: usize, scene: &scene:
     let y_bar = bar.saturating_add(slide);
     let line = glyphs::UI_H * s;
     let d = desk_theme::current();
+    let active_ring = desk_theme::resolved_accent();
     let (bg, rim, track, ring) = match d.mode {
         sex_theme::Mode::Dark => (
-            sex_theme::candy_lavender::DARK_MENU_BG & 0x00FF_FFFF,
-            sex_theme::candy_lavender::DARK_MENU_RIM & 0x00FF_FFFF,
-            sex_theme::candy_lavender::DARK_MENU_HOVER & 0x00FF_FFFF,
-            sex_theme::candy_lavender::ORCHID_ACCENT & 0x00FF_FFFF,
+            sex_theme::noir::DARK_MENU_BG & 0x00FF_FFFF,
+            sex_theme::noir::DARK_MENU_RIM & 0x00FF_FFFF,
+            sex_theme::noir::DARK_MENU_HOVER & 0x00FF_FFFF,
+            active_ring,
         ),
         sex_theme::Mode::Light => (
-            sex_theme::candy_lavender::LIGHT_MENU_BG & 0x00FF_FFFF,
-            sex_theme::candy_lavender::LIGHT_MENU_RIM & 0x00FF_FFFF,
-            sex_theme::candy_lavender::LIGHT_MENU_HOVER & 0x00FF_FFFF,
-            sex_theme::candy_lavender::ORCHID_ACCENT & 0x00FF_FFFF,
+            sex_theme::noir::LIGHT_MENU_BG & 0x00FF_FFFF,
+            sex_theme::noir::LIGHT_MENU_RIM & 0x00FF_FFFF,
+            sex_theme::noir::LIGHT_MENU_HOVER & 0x00FF_FFFF,
+            active_ring,
         ),
         sex_theme::Mode::HighContrast => (d.menu, d.menu_rim, d.menu_picked, d.focus),
     };
@@ -3909,7 +3935,7 @@ fn draw_tray_menu(fb: *mut u32, w: usize, h: usize, total: usize, scene: &scene:
             let ln = tray::label_decode(unsafe { TRAY_LABEL }, &mut label);
             let x = r3.0 + tray_text(fb, w, h, total, b"Keyboard: ", r3.0, mid(r3), bg, scale, r3.2);
             let x = x + tray_text(fb, w, h, total, &label[..ln], x, mid(r3), bg, scale, r3.2);
-            tray_text(fb, w, h, total, b"  (click to switch)", x, mid(r3), bg, scale, (r3.0 + r3.2).saturating_sub(x));
+            tray_body_text(fb, w, h, total, b"  (click to switch)", x, mid(r3), bg, scale, (r3.0 + r3.2).saturating_sub(x));
             for r in &q.rows[1..] { tray_fill(fb, w, h, total, (r.0, r.1, r.2, s), track); }
         }
         Menu::Calendar => {
@@ -3941,8 +3967,8 @@ fn draw_tray_menu(fb: *mut u32, w: usize, h: usize, total: usize, scene: &scene:
             }
             let (cw, ch) = c.cell;
             for (i, d) in tray::WEEKDAYS.iter().enumerate() {
-                let tw = glyphs::ui_width(d.as_bytes(), scale).unwrap_or(0);
-                tray_text(fb, w, h, total, d.as_bytes(), c.grid.0 + i * cw + cw.saturating_sub(tw) / 2, c.grid.1 - ch + ch.saturating_sub(line) / 2, bg, scale, cw);
+                let tw = glyphs::ui_body_width(d.as_bytes(), scale).unwrap_or(0);
+                tray_body_text(fb, w, h, total, d.as_bytes(), c.grid.0 + i * cw + cw.saturating_sub(tw) / 2, c.grid.1 - ch + ch.saturating_sub(line) / 2, bg, scale, cw);
             }
             let first = tray::weekday(year, month, 1);
             let days = tray::days_in_month(year, month);
@@ -5563,6 +5589,7 @@ pub extern "C" fn _start() -> ! {
                     let (applied, kind) = handle_silkbar_update(&mut bar, msg.arg0, msg.arg1, msg.arg2);
                     let mut should_redraw_top_strip = kind != UpdateKind::SetClock as u32;
                     if applied {
+                        desk_theme::set_tint_idx(bar.phase1.accent_tint_idx);
                         if kind == UpdateKind::SetClock as u32 {
                             silkbar_clock_seen = true;
                             unsafe {
