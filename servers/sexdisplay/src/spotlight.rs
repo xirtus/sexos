@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Frosted Candy Lavender renderer for the OLauncher / macOS Spotlight-style
-//! App Launcher & Search overlay.
+//! macOS Noir Frosted Obsidian & Light renderer for the OLauncher / macOS
+//! Spotlight-style App Launcher & Search overlay.
 //!
 //! Shell drives state via `OP_SPOTLIGHT_QUERY` + `OP_SPOTLIGHT`; Display renders
 //! using the shared `sex_pdx::spotlight::Layout` so pointer clicks match drawn pixels.
@@ -11,6 +11,23 @@ use sex_pdx::spotlight::{
 };
 use sex_theme::{candy_lavender as cl, Mode};
 use crate::desk_theme::current as desk;
+
+/// macOS Noir Frosted Obsidian dark palette tokens (`0x00RRGGBB`).
+mod noir_obsidian {
+    pub const PANEL_BG: u32 = 0x000E_1118;
+    pub const PANEL_RIM: u32 = 0x002B_3346;
+    pub const SPECULAR: u32 = 0x0064_748B;
+    pub const INPUT_BG: u32 = 0x0013_1722;
+    pub const TILE_BG: u32 = 0x0017_1B26;
+    pub const TILE_HOVER: u32 = 0x0023_2A3B;
+    pub const TILE_SEL: u32 = 0x0023_2A3B;
+    pub const PILL_BG: u32 = 0x0017_1B26;
+    pub const ROSE_ACTIVE: u32 = 0x00F4_3F5E;
+    pub const ON_ACTIVE: u32 = 0x00FF_FFFF;
+    pub const DIVIDER: u32 = 0x0023_2A3B;
+    pub const INK: u32 = 0x00F1_F5F9;
+    pub const SUBTEXT: u32 = 0x0094_A3B8;
+}
 
 const SHELL_PD: u32 = 3;
 
@@ -210,20 +227,20 @@ fn palette() -> Palette {
             accent: d.focus,
         },
         Mode::Dark => Palette {
-            bg: cl::DARK_MENU_BG & 0x00FF_FFFF,
-            rim: cl::DARK_MENU_RIM & 0x00FF_FFFF,
-            specular: cl::DARK_SPECULAR & 0x00FF_FFFF,
-            input_bg: cl::DARK_SPOTLIGHT_INPUT & 0x00FF_FFFF,
-            tile_bg: cl::DARK_SPOTLIGHT_TILE & 0x00FF_FFFF,
-            tile_sel: cl::DARK_SPOTLIGHT_SELECTED & 0x00FF_FFFF,
-            tile_hover: cl::DARK_MENU_HOVER & 0x00FF_FFFF,
-            pill_bg: cl::DARK_SPOTLIGHT_PILL & 0x00FF_FFFF,
-            pill_active: cl::ORCHID_PILL_ACTIVE & 0x00FF_FFFF,
-            on_active: cl::ON_ORCHID_ACTIVE & 0x00FF_FFFF,
-            divider: cl::DARK_MENU_DIVIDER & 0x00FF_FFFF,
-            ink: cl::DARK_TEXT & 0x00FF_FFFF,
-            subtext: cl::DARK_MENU_SUBTEXT & 0x00FF_FFFF,
-            accent: cl::ORCHID_ACCENT & 0x00FF_FFFF,
+            bg: noir_obsidian::PANEL_BG,
+            rim: noir_obsidian::PANEL_RIM,
+            specular: noir_obsidian::SPECULAR,
+            input_bg: noir_obsidian::INPUT_BG,
+            tile_bg: noir_obsidian::TILE_BG,
+            tile_sel: noir_obsidian::TILE_SEL,
+            tile_hover: noir_obsidian::TILE_HOVER,
+            pill_bg: noir_obsidian::PILL_BG,
+            pill_active: noir_obsidian::ROSE_ACTIVE,
+            on_active: noir_obsidian::ON_ACTIVE,
+            divider: noir_obsidian::DIVIDER,
+            ink: noir_obsidian::INK,
+            subtext: noir_obsidian::SUBTEXT,
+            accent: noir_obsidian::ROSE_ACTIVE,
         },
         Mode::Light => Palette {
             bg: cl::LIGHT_MENU_BG & 0x00FF_FFFF,
@@ -409,7 +426,7 @@ fn draw_search_icon(fb: *mut u32, w: usize, h: usize, total: usize, cx: usize, c
     }
 }
 
-/// Renders the centered Frosted Candy Lavender Spotlight Launcher overlay.
+/// Renders the centered Spotlight Launcher overlay (macOS Noir Obsidian in Dark mode).
 pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usize) {
     let st = unsafe { STATE };
     if !st.open {
@@ -423,11 +440,13 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
     let p = palette();
     let inner = crate::frost::inside(l.panel, s);
 
-    // 1. Frosted Candy Lavender glass backdrop + specular top sheen + orchid rim.
+    // 1. Frosted glass backdrop + specular top sheen + rim.
     crate::frost::glass_or(fb, w, h, total, crate::frost::Panel::Spotlight, inner, sc, bar, p.bg);
     if desk().mode != Mode::HighContrast {
-        tint_glass(fb, w, h, total, inner, p.bg, 84);
-        tint_glass(fb, w, h, total, (inner.0, inner.1, inner.2, 2 * s), p.specular, 80);
+        let bg_alpha = if desk().mode == Mode::Dark { 180 } else { 84 };
+        let spec_alpha = if desk().mode == Mode::Dark { 40 } else { 80 };
+        tint_glass(fb, w, h, total, inner, p.bg, bg_alpha);
+        tint_glass(fb, w, h, total, (inner.0, inner.1, inner.2, 2 * s), p.specular, spec_alpha);
     }
     crate::frost::rim(fb, w, h, total, l.panel, s, p.rim);
 

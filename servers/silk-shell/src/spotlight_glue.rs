@@ -7,6 +7,7 @@
 
 use sex_pdx::spotlight::{
     ClickOutcome, Controller, KeyOutcome, LaunchTarget, OP_SPOTLIGHT, OP_SPOTLIGHT_QUERY,
+    resolve_program_alias,
 };
 
 static mut CTRL: Controller = Controller::new();
@@ -87,6 +88,7 @@ fn program_needs_network(name: &str) -> bool {
             | "hookup"
             | "lurk"
             | "needle"
+            | "moan-studio"
     )
 }
 
@@ -122,12 +124,20 @@ unsafe fn dispatch_launch(target: LaunchTarget) {
             }
         }
         LaunchTarget::Program(name) => {
-            let _ = launch_named_program(name, program_needs_network(name));
+            let resolved = resolve_program_alias(name);
+            if !launch_named_program(resolved, program_needs_network(resolved))
+                && resolved == "moan-studio"
+            {
+                let _ = launch_named_program("moan", program_needs_network("moan"));
+            }
         }
         LaunchTarget::QueryProgram(query) => {
-            let name = query.as_str().trim();
-            if !name.is_empty() {
-                let _ = launch_named_program(name, true);
+            let name = resolve_program_alias(query.as_str());
+            if !name.is_empty()
+                && !launch_named_program(name, true)
+                && name == "moan-studio"
+            {
+                let _ = launch_named_program("moan", true);
             }
         }
     }

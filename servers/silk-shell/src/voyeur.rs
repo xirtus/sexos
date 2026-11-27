@@ -40,7 +40,7 @@ const WEIGHTS: [u8; 6] = [100, 100, 60, 90, 60, 50];
 const PROGRAM_WEIGHT: u8 = 80;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Payload { None, Command(u8), Window(u64), Clip(u8), Emoji(u8), Setting(u8), Answer, Program { slot: u8, index: u8, key: u64 } }
+enum Payload { None, Command(u8), Window(u64), Clip(u8), Emoji(u8), Setting(u8), CatalogApp(u8), Answer, Program { slot: u8, index: u8, key: u64 } }
 
 #[derive(Clone, Copy)]
 struct Hit { title: [u8; TEXT], tlen: u8, provider: u8, kind: u8, action: u8, score: u32, payload: Payload, status: [u8; STATUS], slen: u8 }
@@ -177,6 +177,24 @@ unsafe fn merge() {
     for (i, item) in COMMAND_LIST.iter().enumerate() {
         push!(cand(APPS, Kind::App, item.name, crate::command_words(item.command)), Payload::Command(i as u8));
     }
+    // Canonical human alias -> Spotlight catalog app when an alias is typed.
+    let trimmed = query.trim();
+    let resolved = sex_pdx::spotlight::resolve_program_alias(trimmed);
+    if !trimmed.is_empty() && !resolved.eq_ignore_ascii_case(trimmed) {
+        if let Some(cat_idx) = sex_pdx::spotlight::CATALOG
+            .iter()
+            .position(|app| app.target.program_name() == Some(resolved))
+        {
+            let app = &sex_pdx::spotlight::CATALOG[cat_idx];
+            push!(
+                rank::Candidate {
+                    hint: rank::KEYWORD_EXACT as u16,
+                    ..cand(APPS, Kind::App, app.name, app.keywords)
+                },
+                Payload::CatalogApp(cat_idx as u8)
+            );
+        }
+    }
     // Windows of this workspace, most recent first.
     let mut ordered = [0u64; sex_pdx::window_switcher::MAX_ENTRIES];
     let windows = crate::switcher_windows(&mut ordered);
@@ -269,6 +287,7 @@ pub unsafe fn rows<'a, const N: usize>(apps: &[launcher::Row<'a>], out: &mut [la
                 Payload::Answer => "ABACUS / ENTER SHOWS",
                 Payload::Window(_) => "WINDOW / ENTER FOCUSES",
                 Payload::Setting(_) => "SETTINGS PAGE",
+                Payload::CatalogApp(_) => "APP / ENTER OPENS",
                 Payload::Clip(_) => "CLIPBOARD / ENTER RESTORES",
                 Payload::Emoji(_) => "EMOJI",
                 Payload::Program { .. } if hit.slen != 0 => hit.status(),
@@ -309,6 +328,18 @@ pub unsafe fn cycle() -> bool {
 
 pub enum Enter { NotShowing, Command(u8), Done }
 
+/// Starts a SexOS program from Voyeur with optional network grant.
+unsafe fn launch_program(name: &str, network: bool) -> bool {
+    let Some(packed) = sex_pdx::program_store::pack_name(name.as_bytes()) else {
+        return false;
+    };
+    let ok = crate::program_start_own(packed);
+    if ok && network {
+        crate::PROGRAM_NETWORK = true;
+    }
+    ok
+}
+
 /// Enter on the selected row. A command row goes back to the launcher's own
 /// checked activation path; the rest are carried out here.
 pub unsafe fn enter() -> Enter {
@@ -324,8 +355,35 @@ pub unsafe fn enter() -> Enter {
         Payload::Command(i) => return Enter::Command(i),
         Payload::Setting(i) => match setting_command(title) {
             Some(cmd) => return Enter::Command(cmd),
-            None => { put(b"No settings program yet for "); put(tables::SETTINGS[i as usize].name.as_bytes()); (true, "no_settings_program") }
+            None => {
+                let target = sex_pdx::spotlight::resolve_program_alias("settings");
+                let ok = launch_program(target, true);
+                if !ok {
+                    put(b"Could not start tatami for ");
+                    put(tables::SETTINGS[i as usize].name.as_bytes());
+                }
+                (ok, "tatami")
+            }
         },
+        Payload::CatalogApp(idx) => {
+            use sex_pdx::spotlight::{CATALOG, LaunchTarget, resolve_program_alias};
+            let target = CATALOG[idx as usize].target;
+            let ok = match target {
+                LaunchTarget::Browser => launch_program("kaleidoscope", true) || crate::open_browser_in_active_scene(),
+                LaunchTarget::Spindle => crate::open_spindle_in_active_scene(),
+                LaunchTarget::Quil => crate::open_quil_in_active_scene(),
+                LaunchTarget::PdGraph => crate::open_mesh_in_active_scene(),
+                LaunchTarget::Files => launch_program("loom", false) || crate::open_linen_in_active_scene(),
+                LaunchTarget::Settings => launch_program("tatami", true),
+                LaunchTarget::Audio => launch_program("qupid", true),
+                LaunchTarget::Program(name) => {
+                    let resolved = resolve_program_alias(name);
+                    launch_program(resolved, true) || (resolved == "moan-studio" && launch_program("moan", true))
+                }
+                LaunchTarget::QueryProgram(_) => false,
+            };
+            (ok, "catalog_app")
+        }
         Payload::Window(sid) => (crate::try_set_focus(sid), "focus"),
         Payload::Clip(u8::MAX) => { put(b"Already on the clipboard"); (true, "current") }
         Payload::Clip(i) => {
