@@ -43,6 +43,7 @@ mod decorations_glue;
 mod silkbar_menus_glue;
 mod wifi_popover_glue;
 mod spotlight_glue;
+mod bg_apps_glue;
 mod tray_items;
 mod tray_items_glue;
 mod layouts;
@@ -5740,7 +5741,7 @@ unsafe fn desktop_state_poll() {
 /// again, panes come back, and programs get a resize so they draw again.
 unsafe fn lay_out_windows_again() -> u32 {
     let mut shown = 0u32;
-    for frame in FRAMES.iter().flatten().filter(|f| f.scene_id == ACTIVE_SCENE_IDX && f.flags & FRAME_FLAG_MINIMIZED == 0) {
+    for frame in FRAMES.iter().flatten().filter(|f| f.scene_id == ACTIVE_SCENE_IDX && f.flags & FRAME_HIDDEN_FLAGS == 0) {
         for tab in frame.tabs.iter().flatten() {
             let sid = tab.surface_id;
             let Some((x, y, w, h)) = get_surface_bounds(sid).filter(|_| surface_is_alive(sid)) else { continue };
@@ -7235,7 +7236,7 @@ unsafe fn mesh_is_visible_in_active_scene() -> bool {
         if let Some(frame) = f {
             if frame.frame_id == MESH_FRAME_ID
                 && frame.scene_id == ACTIVE_SCENE_IDX
-                && (frame.flags & FRAME_FLAG_MINIMIZED) == 0
+                && (frame.flags & FRAME_HIDDEN_FLAGS) == 0
             {
                 if let Some(sid) = active_surface_for_frame(MESH_FRAME_ID) {
                     if surface_is_alive(sid) {
@@ -8791,8 +8792,8 @@ unsafe fn tile_active_scene_frames() {
         if let Some(frame) = frame_slot {
             // Only tile frames in the active scene.
             if frame.scene_id != ACTIVE_SCENE_IDX { continue; }
-            // Minimized frames are hidden via 0xEE — skip tiling.
-            if (frame.flags & FRAME_FLAG_MINIMIZED) != 0 { continue; }
+            // Minimized or background-parked frames are hidden via 0xEE — skip tiling.
+            if (frame.flags & FRAME_HIDDEN_FLAGS) != 0 { continue; }
             // Zoomed frames occupy full content area via layout_maximize().
             // Tiling would overwrite the zoomed position.
             if (frame.flags & FRAME_FLAG_ZOOMED) != 0 { continue; }
@@ -9155,6 +9156,9 @@ const FRAME_FLAG_ZOOMED: u32 = 1 << 1;
 const FRAME_FLAG_TOP_BAR: u32 = 1 << 2;
 /// Moved by the person: tiling leaves it where it was put, until zoom tiles it again.
 const FRAME_FLAG_FLOATING: u32 = 1 << 3;
+/// Window closed to SilkBar background while its protection domain continues running.
+const FRAME_FLAG_PARKED: u32 = 1 << 5;
+const FRAME_HIDDEN_FLAGS: u32 = FRAME_FLAG_MINIMIZED | FRAME_FLAG_PARKED;
 
 // ── D2: Accessibility Node Model ──────────────────────────────────────────
 /// Maximum semantic nodes in V1 flat tree. 64 covers ~32 frames+tabs +
@@ -9304,7 +9308,7 @@ unsafe fn access_emit_frame_node(nodes: &mut [Option<AccessNode>; MAX_ACCESS_NOD
 
     let fid = frame.frame_id;
     let sid = active_surface_for_frame(fid).unwrap_or(0);
-    let minimized = (frame.flags & FRAME_FLAG_MINIMIZED) != 0;
+    let minimized = (frame.flags & FRAME_HIDDEN_FLAGS) != 0;
     let zoomed = (frame.flags & FRAME_FLAG_ZOOMED) != 0;
     let in_active_scene = frame.scene_id == ACTIVE_SCENE_IDX;
     let is_focused = sid != 0 && FOCUSED_SURFACE_ID == sid;
@@ -10660,7 +10664,7 @@ fn wm_work_area() -> wm::Rect {
 unsafe fn wm_visible_frames(out: &mut [(u32, u64, wm::Rect); MAX_FRAMES], tiled_only: bool) -> usize {
     let mut n = 0;
     for f in FRAMES.iter().flatten() {
-        if f.scene_id != ACTIVE_SCENE_IDX || f.flags & FRAME_FLAG_MINIMIZED != 0 { continue; }
+        if f.scene_id != ACTIVE_SCENE_IDX || f.flags & FRAME_HIDDEN_FLAGS != 0 { continue; }
         if tiled_only && f.flags & (FRAME_FLAG_FLOATING | FRAME_FLAG_ZOOMED) != 0 { continue; }
         let Some(tab) = &f.tabs[f.active_tab as usize] else { continue };
         let sid = tab.surface_id;
@@ -10721,20 +10725,25 @@ unsafe fn wm_action(action: wm::WmAction) -> bool {
         },
         A::NextWorkspace => atlas_cycle_scene(1, "super_next"),
         A::PrevWorkspace => atlas_cycle_scene(-1, "super_prev"),
-        A::Focus(dir) => match wm_neighbour(dir, false) {
-            Some((_, _, sid)) => try_set_focus(sid),
-            // Monocle: every window has the same place, so walk the order.
-            None if wm_tiling().layout == wm::Layout::Monocle => {
-                if matches!(dir, wm::Dir::Left | wm::Dir::Up) { focus_prev_frame(); } else { focus_next_frame(); }
-                true
+        A::Focus(dir) => if matches!(dir, wm::Dir::Right) && (*core::ptr::addr_of!(APP_MODIFIERS)).key(0).alt {
+            lock::lock()
+        } else {
+            match wm_neighbour(dir, false) {
+                Some((_, _, sid)) => try_set_focus(sid),
+                // Monocle: every window has the same place, so walk the order.
+                None if wm_tiling().layout == wm::Layout::Monocle => {
+                    if matches!(dir, wm::Dir::Left | wm::Dir::Up) { focus_prev_frame(); } else { focus_next_frame(); }
+                    true
+                }
+                None => false,
             }
-            None => false,
         },
         A::Swap(dir) => match wm_neighbour(dir, true) {
             Some((a, b, _)) if WM_ORDER.swap(a, b) => { layouts_glue::swapped(a, b); tile_active_scene_frames(); true }
             _ => false,
         },
-        A::Close => close_focused_tab_or_frame_safe(),
+        A::Close => bg_apps_glue::quit_focused_or_close(),
+        A::CloseWindow => FOCUSED_SURFACE_ID != 0 && is_closeable_surface(FOCUSED_SURFACE_ID) && bg_apps_glue::close_window(FOCUSED_SURFACE_ID),
         A::Fullscreen => toggle_zoom_focused_frame(),
         A::ToggleFloating => match selected_frame_id() {
             Some(fid) => {
@@ -10768,11 +10777,12 @@ unsafe fn wm_action(action: wm::WmAction) -> bool {
         A::Animations => { let (look, on) = animations::cycle(); MOTION_ON = look == animations::Look::Full; motion_hint(0); if notify_panel(on) { NOTIFY_NOTICE_UNTIL = sex_pdx::get_ticks() + NOTIFY_SHOW_TICKS; } true }
         A::FrameMeter => { let (_, notice) = animations::toggle_frame_meter(); motion_hint(0); if notify_panel(notice) { NOTIFY_NOTICE_UNTIL = sex_pdx::get_ticks() + NOTIFY_SHOW_TICKS; } true }
         A::NightLight => desktop_look_step(0, 1),
-        A::Lock => lock::lock(),
+        A::Lock => if (*core::ptr::addr_of!(APP_MODIFIERS)).key(0).alt { bg_apps_glue::open_force_quit(); true } else { lock::lock() },
         A::KeyboardLayout => { let (label, title) = keyboard_layout::next(); keyboard_layout_notice(label, title) }
         A::Bluetooth => bt_panel::toggle(),
         A::Widgets => widgets_glue::toggle(),
-        A::Group | A::Ungroup | A::NextTab | A::PrevTab | A::ToggleDwindle => layouts_glue::action(action),
+        A::PrevTab => if layouts_glue::action(action) { true } else { silkbar_menus_glue::open_settings_from_ui() },
+        A::Group | A::Ungroup | A::NextTab | A::ToggleDwindle => layouts_glue::action(action),
         A::CycleWindowTint => cycle_focused_window_tint(),
         A::ToggleThemeMode => toggle_theme_mode(),
     };
@@ -10884,7 +10894,7 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
         desktop_keys::Action::Volume(step)=>{volume_key(step);true}
         desktop_keys::Action::Close=>{
             let sid=FOCUSED_SURFACE_ID;
-            if sid!=0 && is_closeable_surface(sid){let _=close_surface_from_frame_light(sid);}
+            if sid!=0 && is_closeable_surface(sid){let _=bg_apps_glue::close_window(sid);}
             true
         }
         desktop_keys::Action::ToggleMaximize=>{
@@ -11056,6 +11066,7 @@ unsafe fn screenshot_key(code: u8, value: u64) -> bool {
 }
 /// A button while the selection shows: true when the selection took it.
 unsafe fn screenshot_button(button: u8, pressed: bool) -> bool {
+    if bg_apps_glue::button(button, pressed) { return true; }
     // The window menu: a right click on a title bar opens it (slice S1).
     if decorations_glue::button(button, pressed) { return true; }
     // Desktop right-click context menu & open SilkBar menu dismissal.
@@ -12024,8 +12035,9 @@ unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
             shell_interaction_contract_try_done();
         }
     } else if event_class == EV_BTN {
-        let button = arg0 as u8;
+        let raw_button = arg0 as u8;
         let pressed = arg1 != 0;
+        let button = bg_apps_glue::translate_button(raw_button, pressed);
         if pressed {
             POINTER_BUTTONS |= 1u8.checked_shl(button.saturating_sub(1) as u32).unwrap_or(0);
         } else {
@@ -12892,7 +12904,7 @@ unsafe fn sync_lifecycle_scene_visibility() {
     for f in FRAMES.iter() {
         if let Some(frame) = f {
             let in_active = frame.scene_id == ACTIVE_SCENE_IDX;
-            let minimized = (frame.flags & FRAME_FLAG_MINIMIZED) != 0;
+            let minimized = (frame.flags & FRAME_HIDDEN_FLAGS) != 0;
             for tab in frame.tabs.iter() {
                 if let Some(t) = tab {
                     let sid = t.surface_id;
@@ -12934,7 +12946,7 @@ unsafe fn sync_scene_visibility() {
                     let sid = t.surface_id;
                     // A group's background tabs stay hidden (slice S3).
                     let behind = layouts_glue::tab_hidden(frame.frame_id, ti);
-                    if surface_is_alive(sid) && in_active && frame.flags & FRAME_FLAG_MINIMIZED == 0 && !behind {
+                    if surface_is_alive(sid) && in_active && frame.flags & FRAME_HIDDEN_FLAGS == 0 && !behind {
                         // Re-activate surface on display.
                         let bounds = get_surface_bounds(sid);
                         if let Some((rx, ry, rw, rh)) = bounds {
@@ -12942,7 +12954,7 @@ unsafe fn sync_scene_visibility() {
                                 (ry as u64) << 32 | rx as u64,
                                 (rh as u64) << 32 | rw as u64);
                         }
-                    } else if surface_is_alive(sid) && (!in_active || frame.flags & FRAME_FLAG_MINIMIZED != 0 || behind) {
+                    } else if surface_is_alive(sid) && (!in_active || frame.flags & FRAME_HIDDEN_FLAGS != 0 || behind) {
                         // Hide surface on display.
                         pdx_call(SLOT_DISPLAY, 0xEE, sid, 0, 0);
                     }
@@ -13044,7 +13056,7 @@ unsafe fn scene_update_flags(scene_idx: u8) {
 
             has_frames = true;
 
-            if (frame.flags & FRAME_FLAG_MINIMIZED) != 0 {
+            if (frame.flags & FRAME_HIDDEN_FLAGS) != 0 {
                 flags |= SCENE_FLAG_HAS_MINIMIZED;
             }
 
@@ -13153,8 +13165,8 @@ unsafe fn atlas_capture_snapshot() {
         for f in FRAMES.iter() {
             if let Some(frame) = f {
                 if frame.scene_id as usize != scene_idx { continue; }
-                // C1: Skip minimized frames — hidden via 0xEE, not visible in tiling.
-                if (frame.flags & FRAME_FLAG_MINIMIZED) != 0 {
+                // C1: Skip minimized or parked frames — hidden via 0xEE, not visible in tiling.
+                if (frame.flags & FRAME_HIDDEN_FLAGS) != 0 {
                     serial_println!("[atlas.snapshot.skip] scene={} frame={} reason=minimized", scene_idx, frame.frame_id);
                     continue;
                 }
@@ -13945,7 +13957,7 @@ unsafe fn next_frame_in_scene(start_frame_id: u32, forward: bool) -> Option<u32>
         for f in FRAMES.iter() {
             if let Some(frame) = f {
                 if frame.scene_id != ACTIVE_SCENE_IDX { continue; }
-                if (frame.flags & FRAME_FLAG_MINIMIZED) != 0 { continue; }
+                if (frame.flags & FRAME_HIDDEN_FLAGS) != 0 { continue; }
                 if let Some(tab) = &frame.tabs[frame.active_tab as usize] {
                     if !surface_is_alive(tab.surface_id) { continue; }
                     if is_tombstoned(tab.surface_id) { continue; }
@@ -13961,7 +13973,7 @@ unsafe fn next_frame_in_scene(start_frame_id: u32, forward: bool) -> Option<u32>
             for f in FRAMES.iter() {
                 if let Some(frame) = f {
                     if frame.scene_id != ACTIVE_SCENE_IDX { continue; }
-                    if (frame.flags & FRAME_FLAG_MINIMIZED) != 0 { continue; }
+                    if (frame.flags & FRAME_HIDDEN_FLAGS) != 0 { continue; }
                     if let Some(tab) = &frame.tabs[frame.active_tab as usize] {
                         if !surface_is_alive(tab.surface_id) { continue; }
                         if is_tombstoned(tab.surface_id) { continue; }
@@ -13978,7 +13990,7 @@ unsafe fn next_frame_in_scene(start_frame_id: u32, forward: bool) -> Option<u32>
         for f in FRAMES.iter() {
             if let Some(frame) = f {
                 if frame.scene_id != ACTIVE_SCENE_IDX { continue; }
-                if (frame.flags & FRAME_FLAG_MINIMIZED) != 0 { continue; }
+                if (frame.flags & FRAME_HIDDEN_FLAGS) != 0 { continue; }
                 if let Some(tab) = &frame.tabs[frame.active_tab as usize] {
                     if !surface_is_alive(tab.surface_id) { continue; }
                     if is_tombstoned(tab.surface_id) { continue; }
@@ -13994,7 +14006,7 @@ unsafe fn next_frame_in_scene(start_frame_id: u32, forward: bool) -> Option<u32>
             for f in FRAMES.iter() {
                 if let Some(frame) = f {
                     if frame.scene_id != ACTIVE_SCENE_IDX { continue; }
-                    if (frame.flags & FRAME_FLAG_MINIMIZED) != 0 { continue; }
+                    if (frame.flags & FRAME_HIDDEN_FLAGS) != 0 { continue; }
                     if let Some(tab) = &frame.tabs[frame.active_tab as usize] {
                         if !surface_is_alive(tab.surface_id) { continue; }
                         if is_tombstoned(tab.surface_id) { continue; }
@@ -14821,7 +14833,7 @@ unsafe fn open_mesh_in_active_scene() -> bool {
         if let Some(frame) = f {
             if frame.frame_id == MESH_FRAME_ID
                 && frame.scene_id == ACTIVE_SCENE_IDX
-                && (frame.flags & FRAME_FLAG_MINIMIZED) == 0
+                && (frame.flags & FRAME_HIDDEN_FLAGS) == 0
             {
                 serial_println!("[mesh.placeholder.reject.duplicate] frame={} scene={}", MESH_FRAME_ID, ACTIVE_SCENE_IDX);
                 // Focus existing Mesh instead.
@@ -14899,7 +14911,7 @@ unsafe fn focus_or_open_mesh() -> bool {
         if let Some(frame) = f {
             if frame.frame_id == MESH_FRAME_ID
                 && frame.scene_id == ACTIVE_SCENE_IDX
-                && (frame.flags & FRAME_FLAG_MINIMIZED) == 0
+                && (frame.flags & FRAME_HIDDEN_FLAGS) == 0
             {
                 if let Some(sid) = active_surface_for_frame(MESH_FRAME_ID) {
                     if try_set_focus(sid) {
@@ -14922,7 +14934,7 @@ unsafe fn toggle_mesh() -> bool {
         if let Some(frame) = f {
             if frame.frame_id == MESH_FRAME_ID
                 && frame.scene_id == ACTIVE_SCENE_IDX
-                && (frame.flags & FRAME_FLAG_MINIMIZED) == 0
+                && (frame.flags & FRAME_HIDDEN_FLAGS) == 0
             {
                 if minimize_frame(MESH_FRAME_ID) {
                     static mut MESH_TOGGLE_BUDGET: u32 = 4;
@@ -17876,7 +17888,7 @@ static mut PROGRAM_NETWORK: bool = false;
 /// Files may then serve the program its own folder, and the network service talk to
 /// it if the person asked, for this run alone.
 fn program_bind(target:u32,task:u32){
-    unsafe{autofill_routes::bound(target,task); }
+    unsafe{autofill_routes::bound(target,task); bg_apps_glue::note_bound_target(target); }
     attached_record(target,task);
     let _=pdx_call(sex_pdx::program_store::SHELL_ROUTE_SLOT,sex_pdx::program_store::OP_BIND,target as u64,task as u64,0);
     program_notify::bound(target);
@@ -18101,6 +18113,7 @@ unsafe fn program_start_own(name:[u64;2])->bool{
     use sex_pdx::program_store as store;
     if PROGRAM_READING||restricted_routes::busy()||PROGRAM_REBIRTH.is_some()||LAUNCH_ASKER.is_some()||RECORD_SPAWN_WANTED!=0||program_free_row().is_none(){return false}
     PROGRAM_READING=pdx_call(store::SHELL_ROUTE_SLOT,store::OP,name[0],name[1],0).0==0;
+    if PROGRAM_READING { bg_apps_glue::note_own_launch(name); }
     PROGRAM_NETWORK=false;PROGRAM_LAUNCHER=None;PROGRAM_TICKET=0;PROGRAM_SCENE=None;
     PROGRAM_READING
 }
@@ -22142,6 +22155,18 @@ unsafe fn frame_is_minimized(frame_id: u32) -> bool {
     false
 }
 
+/// Returns true if the given frame is currently parked in the SilkBar background tray.
+pub(crate) unsafe fn frame_is_parked(frame_id: u32) -> bool {
+    for f in FRAMES.iter() {
+        if let Some(frame) = f {
+            if frame.frame_id == frame_id && (frame.flags & FRAME_FLAG_PARKED) != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Returns true if the given frame should receive pointer/keyboard input.
 /// Guards: must be in active scene, non-minimized, and have alive/non-tombstoned active tab.
 unsafe fn frame_accepts_input(frame_id: u32) -> bool {
@@ -22180,7 +22205,7 @@ unsafe fn frame_chrome_visible(frame_id: u32) -> bool {
         if let Some(frame) = f {
             if frame.frame_id == frame_id {
                 if frame.scene_id != ACTIVE_SCENE_IDX { return false; }
-                if (frame.flags & FRAME_FLAG_MINIMIZED) != 0 { return false; }
+                if (frame.flags & FRAME_HIDDEN_FLAGS) != 0 { return false; }
                 break;
             }
         }
@@ -22487,6 +22512,114 @@ unsafe fn native_child_geometry(frame:u64,x:i32,y:i32,w:u32,h:u32) {
             ((child.h as u64)<<32)|child.w as u64);}
         sex_pdx::serial_record!("[shell.app.viewport] target={} sid={} x={} y={} w={} h={}",APP_CUSTODY.iter().flatten().find(|e|!e.dead&&!e.close_pending&&e.owns_surface(frame)).map_or(0,|e|e.target),child.sid,child.x,child.y,child.w,child.h);
     }
+}
+
+/// Hide a window frame from the active Desktop Space without ending its domain/task
+/// (`FRAME_FLAG_PARKED`), keeping background work alive and showing a SilkBar tray badge.
+pub(crate) unsafe fn park_frame_by_surface(surface_id: u64) -> bool {
+    let Some(frame_id) = frame_for_surface(surface_id) else {
+        return false;
+    };
+    if !surface_is_alive(surface_id) || !DESKTOP_RECORDING.before_hide(surface_id) {
+        return false;
+    }
+    let mut prev_scene = ACTIVE_SCENE_IDX;
+    let mut changed = false;
+    for f in FRAMES.iter_mut().flatten() {
+        if f.frame_id == frame_id {
+            if (f.flags & FRAME_FLAG_PARKED) != 0 {
+                return false;
+            }
+            prev_scene = f.scene_id;
+            f.flags |= FRAME_FLAG_PARKED;
+            changed = true;
+            break;
+        }
+    }
+    if !changed {
+        return false;
+    }
+    set_lifecycle_state(surface_id, LifecycleState::Minimized);
+    if matches!(INTERACTION, InteractionState::Dragging { surface_id: s, .. } | InteractionState::Resizing { surface_id: s, .. } if s == surface_id)
+        || matches!(INTERACTION, InteractionState::TabDragging { frame_id: f, .. } if f == frame_id)
+    {
+        try_transition(InteractionState::Idle);
+    }
+    pdx_call(SLOT_DISPLAY, OP_SURFACE_DEACTIVATE, surface_id, 0, 0);
+    for child in desktop_content::children(surface_id, 0, 0, 0, 0).iter().flatten() {
+        pdx_call(SLOT_DISPLAY, OP_SURFACE_DEACTIVATE, child.sid, 0, 0);
+    }
+    if HOVERED_FRAME_ID == frame_id {
+        HOVERED_FRAME_ID = 0;
+        HOVER_KIND = HOVER_NONE;
+        HOVERED_FRAME_LIGHT = FRAME_LIGHT_NONE;
+    }
+    clear_drag_if_dead();
+    clear_focus_if_dead();
+    scene_update_flags(prev_scene);
+    tile_active_scene_frames();
+    snap_capture_layout();
+    true
+}
+
+/// Restores a parked background app window into the current active Desktop Space and focuses it.
+pub(crate) unsafe fn reopen_parked_surface(surface_id: u64) -> bool {
+    let Some(frame_id) = frame_for_surface(surface_id) else {
+        return false;
+    };
+    if !surface_is_alive(surface_id) {
+        return false;
+    }
+    if let Some(state) = lifecycle_state(surface_id) {
+        if matches!(state, LifecycleState::Tombstoned | LifecycleState::Destroyed | LifecycleState::Closing) {
+            return false;
+        }
+    }
+    for (index, frame) in app_catalog::document_views().map(|i| i.frame()).enumerate() {
+        if surface_id == frame {
+            DOCUMENT_VIEWS[index].refresh();
+        }
+    }
+    for (index, frame) in app_catalog::spindle_views().map(|i| i.frame()).enumerate() {
+        if surface_id == frame {
+            SPINDLE_VIEWS[index].refresh();
+        }
+    }
+    let mut old_scene = ACTIVE_SCENE_IDX;
+    let mut was_parked = false;
+    for f in FRAMES.iter_mut().flatten() {
+        if f.frame_id == frame_id {
+            was_parked = (f.flags & FRAME_FLAG_PARKED) != 0;
+            old_scene = f.scene_id;
+            f.flags &= !(FRAME_FLAG_PARKED | FRAME_FLAG_MINIMIZED);
+            f.scene_id = ACTIVE_SCENE_IDX;
+            break;
+        }
+    }
+    if !was_parked {
+        return false;
+    }
+    session_placed(surface_id, ACTIVE_SCENE_IDX);
+    set_lifecycle_state(surface_id, LifecycleState::Visible);
+    if frame_is_zoomed(frame_id) {
+        let (zx, zy, zw, zh) = layout_maximize();
+        pdx_call(SLOT_DISPLAY, 0xEC, surface_id, (zy as u64) << 32 | zx as u64, (zh as u64) << 32 | zw as u64);
+        update_local_geometry(surface_id, zx, zy, zw, zh);
+        program_resize_note(surface_id, zw, zh);
+    } else if let Some((rx, ry, rw, rh)) = get_surface_bounds(surface_id) {
+        pdx_call(SLOT_DISPLAY, 0xEC, surface_id, (ry as u64) << 32 | rx as u64, (rh as u64) << 32 | rw as u64);
+        native_child_geometry(surface_id, rx, ry, rw, rh);
+        program_resize_note(surface_id, rw, rh);
+    } else {
+        return false;
+    }
+    send_frame_tab_info(frame_id);
+    let _ = try_set_focus(surface_id);
+    scene_update_flags(old_scene);
+    scene_update_flags(ACTIVE_SCENE_IDX);
+    tile_active_scene_frames();
+    snap_capture_layout();
+    true
 }
 
 /// Update local shell geometry statics to match a 0xEC update sent to sexdisplay.
@@ -25122,8 +25255,9 @@ unsafe fn hit_test_surface_chrome(x: i32, y: i32, sid: u64) -> Option<HitTarget>
 /// SilkBar intercept is handled separately by handle_silkbar_click().
 unsafe fn hit_test_at(x: i32, y: i32) -> HitTarget {
     let focused = FOCUSED_SURFACE_ID;
+    let is_parked_sid = |sid: u64| frame_for_surface(sid).is_some_and(|fid| frame_is_parked(fid));
     // A group's background tab keeps its old bounds but is not on screen.
-    if point_in_surface(x, y, focused) && shaped(x, y, focused) && layouts_glue::behind(focused).is_none() {
+    if !is_parked_sid(focused) && point_in_surface(x, y, focused) && shaped(x, y, focused) && layouts_glue::behind(focused).is_none() {
         // Chrome check: rim/tab-strip takes priority over content area.
         if let Some(chrome_target) = hit_test_surface_chrome(x, y, focused) {
             if let HitTarget::FrameChrome { frame_id, kind } = chrome_target {
@@ -25152,7 +25286,7 @@ unsafe fn hit_test_at(x: i32, y: i32) -> HitTarget {
     }
     for entry in APP_CUSTODY.iter().flatten() {
         let sid=entry.shell_surface().unwrap_or(entry.surface);
-        if entry.dead || sid == focused || !point_in_surface(x,y,sid) || !shaped(x,y,sid) || layouts_glue::behind(sid).is_some() { continue; }
+        if entry.dead || sid == focused || is_parked_sid(sid) || !point_in_surface(x,y,sid) || !shaped(x,y,sid) || layouts_glue::behind(sid).is_some() { continue; }
         if let Some(fid) = frame_for_surface(sid) {
             if frame_accepts_input(fid) {
                 if let Some(chrome) = hit_test_surface_chrome(x,y,sid) { return chrome; }
@@ -25163,7 +25297,7 @@ unsafe fn hit_test_at(x: i32, y: i32) -> HitTarget {
     let z_order = [SURFACE_ID_QUIL, SURFACE_ID_MESH, SURFACE_ID_COLLAR, SURFACE_ID_BELL_PLACEHOLDER, SURFACE_ID_LINEN, SURFACE_ID_TEST4,
                    SURFACE_ID_TEST3, SURFACE_ID_STATIC, SURFACE_ID_APP];
     for &sid in &z_order {
-        if sid == focused || layouts_glue::behind(sid).is_some() { continue; }
+        if sid == focused || is_parked_sid(sid) || layouts_glue::behind(sid).is_some() { continue; }
         if !surface_is_alive(sid) {
             serial_println!("[shell.hit_test.skip] id={} reason=dead", sid);
             continue;
@@ -25241,6 +25375,7 @@ unsafe fn click_hit_test_and_focus(px: i32, py: i32, buttons_val: u8) -> (HitTar
     if TRAY_VIEW.menu != sex_pdx::tray::Menu::None && py >= desktop_bar_height() { tray_click(px, py); return (HitTarget::None, true); }
     if spotlight_glue::press(px, py) { return (HitTarget::None, true); }
     if silkbar_menus_glue::press(px, py) { return (HitTarget::None, true); }
+    if bg_apps_glue::press(px, py) { return (HitTarget::None, true); }
     if bt_panel::click(px, py, desktop_width(), desktop_bar_height()) { return (HitTarget::None, true); }
     // Program tray items, their menus and notification cards (slice S2).
     if tray_items_glue::press(px, py) { return (HitTarget::None, true); }
@@ -25481,7 +25616,7 @@ unsafe fn click_hit_test_and_focus(px: i32, py: i32, buttons_val: u8) -> (HitTar
                         if let Some(frame) = f {
                             if frame.frame_id == frame_id {
                                 if frame.scene_id != ACTIVE_SCENE_IDX { reject = true; reason = "inactive_scene"; break; }
-                                if (frame.flags & FRAME_FLAG_MINIMIZED) != 0 { reject = true; reason = "minimized"; break; }
+                                if (frame.flags & FRAME_HIDDEN_FLAGS) != 0 { reject = true; reason = "minimized"; break; }
                                 if let Some(sid) = active_surface_for_frame(frame_id) {
                                     if !surface_is_alive(sid) { reject = true; reason = "dead"; break; }
                                     if is_tombstoned(sid) { reject = true; reason = "tombstoned"; break; }
@@ -25507,7 +25642,7 @@ unsafe fn click_hit_test_and_focus(px: i32, py: i32, buttons_val: u8) -> (HitTar
                     // ── CLOSE action: destroy active surface ──
                     if let Some(surface_id) = active_surface_for_frame(frame_id) {
                         if is_closeable_surface(surface_id) {
-                            if close_surface_from_frame_light(surface_id) {
+                            if bg_apps_glue::close_window(surface_id) {
                                 unsafe {
                                     static mut FRAME_LIGHT_CLOSE_BUDGET: u32 = 8;
                                     let b = &mut FRAME_LIGHT_CLOSE_BUDGET;
@@ -25878,6 +26013,9 @@ fn handle_silkbar_click(px: i32, py: i32) -> bool {
     if unsafe { silkbar_menus_glue::handle_top_bar_click(px, py) } {
         return true;
     }
+    if unsafe { bg_apps_glue::handle_top_bar_click(px, py) } {
+        return true;
+    }
     let ux = px as usize;
     let uy = py as usize;
     let m=chrome_metrics();let mut bar=DEFAULT_SILK_BAR;
@@ -26081,7 +26219,7 @@ fn snap_validate(snap: &SceneLayoutSnapshot) -> bool {
         if fs.tab_count as usize > MAX_TABS_PER_FRAME as usize { return false; }
         if fs.active_tab as usize >= fs.tab_count as usize { return false; }
         // Flags must not contain reserved bits (only MINIMIZED | ZOOMED | TOP_BAR).
-        let known_flags = FRAME_FLAG_MINIMIZED | FRAME_FLAG_ZOOMED | FRAME_FLAG_TOP_BAR | FRAME_FLAG_FLOATING | FRAME_FLAG_SCRATCH;
+        let known_flags = FRAME_FLAG_MINIMIZED | FRAME_FLAG_PARKED | FRAME_FLAG_ZOOMED | FRAME_FLAG_TOP_BAR | FRAME_FLAG_FLOATING | FRAME_FLAG_SCRATCH;
         if fs.flags & !known_flags != 0 { return false; }
     }
     // Verify checksum.
@@ -26131,7 +26269,7 @@ unsafe fn snap_restore_layout() -> bool {
             tab_count: valid_count,
             tabs,
             scene_id: fs.scene_id.min(WORKSPACE_COUNT - 1),
-            flags: fs.flags & (FRAME_FLAG_MINIMIZED | FRAME_FLAG_ZOOMED | FRAME_FLAG_TOP_BAR),
+            flags: fs.flags & (FRAME_FLAG_MINIMIZED | FRAME_FLAG_PARKED | FRAME_FLAG_ZOOMED | FRAME_FLAG_TOP_BAR),
             normal_x: cx,
             normal_y: cy,
             normal_w: cw,
@@ -26580,7 +26718,7 @@ pub extern "C" fn _start() -> ! {
         unsafe { workspace_refresh_poll(); shell_lifecycle_poll(); display_scale_poll(); shell_close_poll(); shell_memory_poll(); shell_registration_reply_poll(); clipboard_intake_poll(); clipboard_poll(); app_input_poll(); desktop_state_poll(); launcher_focus_poll(); spindle_view_poll(); document_view_poll(); palette_visibility_poll(); palette_text_poll(); linen_text_poll(); linen_async_poll(); notification_poll(); }
         unsafe { workspace_refresh_poll(); shell_lifecycle_poll(); display_scale_poll(); shell_close_poll(); shell_memory_poll(); shell_registration_reply_poll(); clipboard_intake_poll(); clipboard_poll(); autofill_routes::poll(); app_input_poll(); desktop_state_poll(); launcher_focus_poll(); spindle_view_poll(); document_view_poll(); palette_visibility_poll(); palette_text_poll(); linen_text_poll(); linen_async_poll(); notification_poll(); tray_tick(); laptop_poll(); }
         bt_panel::poll();
-        unsafe { decorations_glue::poll(); silkbar_menus_glue::poll(); spotlight_glue::poll(); tray_items_glue::poll(); layouts_glue::poll(); silk_ctl_glue::poll(); hot_corners_glue::poll(); widgets_glue::poll(); weather_glue::poll(); layout_plugin_glue::poll(); startup::poll(); boot_windows::poll(); }
+        unsafe { decorations_glue::poll(); silkbar_menus_glue::poll(); bg_apps_glue::poll(); spotlight_glue::poll(); tray_items_glue::poll(); layouts_glue::poll(); silk_ctl_glue::poll(); hot_corners_glue::poll(); widgets_glue::poll(); weather_glue::poll(); layout_plugin_glue::poll(); startup::poll(); boot_windows::poll(); }
         unsafe { sound_panel_poll(); }
         // Retain failed notification attempts while continuing normal receives.
         // Success means enqueue only; sexinput validates caller and version.
@@ -27275,7 +27413,7 @@ pub extern "C" fn _start() -> ! {
             }
         };
         // Display started again after a crash: it knows nothing of the desktop, so show it again.
-        if sex_pdx::display_ready::is_display_ready(&msg) { unsafe { display_came_back(); } config_watch::display_restarted(); lock::display_restarted(); bt_panel::display_restarted(); tray_items_glue::display_restarted(); widgets_glue::display_restarted(); weather_glue::display_restarted(); unsafe { silkbar_menus_glue::display_restarted(); wifi_popover_glue::display_restarted(); } continue; }
+        if sex_pdx::display_ready::is_display_ready(&msg) { unsafe { display_came_back(); } config_watch::display_restarted(); lock::display_restarted(); bt_panel::display_restarted(); tray_items_glue::display_restarted(); bg_apps_glue::display_restarted(); widgets_glue::display_restarted(); weather_glue::display_restarted(); unsafe { silkbar_menus_glue::display_restarted(); wifi_popover_glue::display_restarted(); } continue; }
         // The kernel: the power button or the lid. Read the sensors now.
         if msg.type_id == sex_pdx::power::OP_EVENT && msg.caller_pd == 0 { unsafe { LAPTOP_NEXT_POLL = 0; laptop_poll(); } continue; }
         // The kernel's critical-memory word: the poll above acts on it.
@@ -29033,8 +29171,9 @@ pub extern "C" fn _start() -> ! {
                                 }
                             }
                         } else if event_class == EV_BTN {
-                            let button = msg.arg0 as u8;
+                            let raw_button = msg.arg0 as u8;
                             let pressed = msg.arg1 != 0;
+                            let button = bg_apps_glue::translate_button(raw_button, pressed);
                             if pressed {
                                 POINTER_BUTTONS |= 1u8.checked_shl(button.saturating_sub(1) as u32).unwrap_or(0);
                             } else {

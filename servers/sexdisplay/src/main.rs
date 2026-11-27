@@ -150,6 +150,7 @@ mod window_menu;
 mod silkbar_menus;
 mod wifi_popover;
 mod spotlight;
+mod bg_apps;
 mod program_tray;
 mod tray_icons;
 mod bitmap_binding;
@@ -1358,6 +1359,11 @@ fn bar_pill_bg(x: usize, y: usize, bar: &SilkBar, scene: &scene::SceneSnapshot) 
         );
     }
 
+    // 6. Top-right Parked App Badges & Open/Background Switcher Pill.
+    if let Some(c) = bg_apps::bar_bg_at(x, y, bar, scene, body) {
+        return c;
+    }
+
     body
 }
 
@@ -1570,6 +1576,7 @@ fn top_strip_pixel(x: usize, y: usize, bar: &SilkBar, lines: &[u8;20], scene: &s
     else if let Some(fg) = phase5_active_app_at(x, y, bar, scene) { fg }
     else if let Some(fg) = panel_title_fg_at(x, y, bar, scene, background) { fg }
     else if let Some(fg) = top_bar_menu_fg_at(x, y, bar, scene, background) { fg }
+    else if let Some(fg) = bg_apps::bar_fg_at(x, y, bar, scene, background) { fg }
     else if let Some(fg) = phase5_tint_swatch_at(x, y, bar) { fg }
     else if let Some(fg) = phase5_palette_dot_at(x, y, bar) { fg }
     else { background }
@@ -1735,13 +1742,23 @@ fn bar_color(x: usize, y: usize, bar: &SilkBar, scene: &scene::SceneSnapshot) ->
     if clock_box.w > 0 && in_rect(x, y, clock_box.x, clock_box.y, clock_box.w, clock_box.h) {
         return bar_slot_bg(x, y, clock_slot, clock_box, bar, scene);
     }
-    // Launcher button: the SexOS lips (sex_pdx::brand) over animated capsule.
+    // Launcher button: sculpted crimson/rose SexOS lips (sex_pdx::brand) over animated capsule.
     let launch_slot = ModuleSlot::Launcher as usize;
     let launch_box = &bar.layout[launch_slot];
     if launch_box.w > 0 && in_rect(x, y, launch_box.x, launch_box.y, launch_box.w, launch_box.h) {
         let body = bar_slot_bg(x, y, launch_slot, launch_box, bar, scene);
-        return launcher_mark_at(x - launch_box.x, y - launch_box.y, launch_box.w, launch_box.h)
-            .map_or(body, |(color, cover)| sex_pdx::brand::blend(color, body, cover));
+        let anim = unsafe { (*core::ptr::addr_of!(SILKBAR_ANIM)).snapshot() };
+        let boost = (anim.hover_alpha[launch_slot] as u16 / 2 + anim.active_alpha[launch_slot] as u16 / 2)
+            .min(255) as u8;
+        let active_tint = anim.hover_alpha[launch_slot] > 0 || anim.active_alpha[launch_slot] > 0;
+        let capsule = if active_tint && scene.tokens.mode_id != 2 {
+            let wt = ((anim.hover_alpha[launch_slot].max(anim.active_alpha[launch_slot]) as u32) * 52 / 255) as u8;
+            chrome_candy::mix_u8(body, 0x00E1_1D48, wt)
+        } else {
+            body
+        };
+        return launcher_mark_at(x - launch_box.x, y - launch_box.y, launch_box.w, launch_box.h, boost)
+            .map_or(capsule, |(color, cover)| sex_pdx::brand::blend(color, capsule, cover));
     }
     bar_pill_bg(x, y, bar, scene)
 }
@@ -1752,7 +1769,7 @@ const LAUNCHER_MARK_CAP: usize = 64;
 static mut LAUNCHER_MARK: [u8; LAUNCHER_MARK_CAP * LAUNCHER_MARK_CAP] = [0; LAUNCHER_MARK_CAP * LAUNCHER_MARK_CAP];
 static mut LAUNCHER_MARK_KEY: (usize, usize) = (0, 0);
 #[allow(static_mut_refs)]
-fn launcher_mark_at(x: usize, y: usize, bw: usize, bh: usize) -> Option<(u32, u8)> {
+fn launcher_mark_at(x: usize, y: usize, bw: usize, bh: usize, boost: u8) -> Option<(u32, u8)> {
     use sex_pdx::brand;
     let mw = (sex_pdx::brand::fit_width(bw as u32 * 5 / 6, bh as u32) as usize).min(LAUNCHER_MARK_CAP);
     let mh = brand::height_for(mw as u32) as usize;
@@ -1765,7 +1782,10 @@ fn launcher_mark_at(x: usize, y: usize, bw: usize, bh: usize) -> Option<(u32, u8
         let (left, top) = ((bw - mw) / 2, (bh - mh) / 2);
         if x < left || y < top || x >= left + mw || y >= top + mh { return None; }
         let cover = LAUNCHER_MARK[(y - top) * mw + (x - left)];
-        (cover != 0).then(|| (brand::color_at(brand::Tone::Bright, (x - left) as u32, mw as u32), cover))
+        (cover != 0).then(|| (
+            brand::color_at_sculpted(brand::Tone::Crimson, (x - left) as u32, (y - top) as u32, mw as u32, mh as u32, boost),
+            cover,
+        ))
     }
 }
 
@@ -2715,7 +2735,7 @@ fn gpu_present(first:usize,end:usize)->bool{
 /// with its whole rectangle, in drawing order.
 fn glass_panels(w:usize,h:usize,scene:&scene::SceneSnapshot)->frost::Shown{
     let (bar,scale)=(scene.metrics.bar()as usize,scene.metrics.scale());
-    let mut shown:frost::Shown=[None;9];
+    let mut shown:frost::Shown=frost::EMPTY_SHOWN;
     let mut n=0;
     let mut add=|p:frost::Panel,r:Option<glass::Rect>|{if let Some(r)=r.filter(|r|r.2!=0&&r.3!=0){if n<shown.len(){shown[n]=Some((p,r));n+=1;}}};
     // The launcher panel (0x92) is a compositor surface: its own fill is the
@@ -2729,6 +2749,7 @@ fn glass_panels(w:usize,h:usize,scene:&scene::SceneSnapshot)->frost::Shown{
     add(frost::Panel::WindowMenu,window_menu::glass_rect(w,h,scale));
     add(frost::Panel::SilkBarMenu,silkbar_menus::glass_rect(w,h,scale));
     add(frost::Panel::Spotlight,spotlight::glass_rect(w,h,bar,scale));
+    add(frost::Panel::BgApps,bg_apps::glass_rect(&scene.bar,w,h,scale,bar));
     shown
 }
 
@@ -2858,6 +2879,7 @@ fn raster_batch(target:&frame_output::Target<'_>,scene: &scene::SceneSnapshot,pl
         draw_window_switcher(fb,w,h,total,scene);
         window_menu::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
         silkbar_menus::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize,scene);
+        bg_apps::draw(fb,w,h,total,&scene.bar,scene.metrics.scale(),scene.metrics.bar()as usize);
         spotlight::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
         draw_screenshot_ui(fb,w,h,total,scene);
         draw_frame_meter_hud(fb,w,h,total,scene);
@@ -5408,8 +5430,9 @@ pub extern "C" fn _start() -> ! {
                 sex_pdx::desktop_widgets::OP_DESKTOP_WIDGETS => { if desktop_widgets::receive(msg.caller_pd, msg.arg0) { needs_full_redraw = true; } }
                 sex_pdx::desktop_widgets::OP_WEATHER => desktop_widgets::weather(msg.caller_pd, msg.arg0, msg.arg1),
                 sex_pdx::window_menu::OP_WINDOW_MENU => { if window_menu::receive(msg.caller_pd, msg.arg0) { needs_full_redraw = true; } }
-                sex_pdx::silkbar_menus::OP_SILKBAR_MENU => { if silkbar_menus::receive(msg.caller_pd, msg.arg0, msg.arg1) { needs_full_redraw = true; } }
-                sex_pdx::wifi_popover::OP_WIFI_POPOVER => { if wifi_popover::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
+                sex_pdx::silkbar_menus::OP_SILKBAR_MENU => { if silkbar_menus::receive(msg.caller_pd, msg.arg0, msg.arg1) { needs_full_redraw = true; needs_top_strip_redraw = true; } }
+                sex_pdx::wifi_popover::OP_WIFI_POPOVER => { if wifi_popover::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; needs_top_strip_redraw = true; } }
+                sex_pdx::bg_apps::OP_BG_APPS => { if bg_apps::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; needs_top_strip_redraw = true; } }
                 sex_pdx::spotlight::OP_SPOTLIGHT_QUERY => { if spotlight::receive_query(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
                 sex_pdx::spotlight::OP_SPOTLIGHT => { if spotlight::receive(msg.caller_pd, msg.arg0) { needs_full_redraw = true; } }
                 sex_pdx::program_tray::OP_TRAY_VIEW => { if program_tray::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
@@ -6454,7 +6477,14 @@ pub extern "C" fn _start() -> ! {
             let open_menu_slot = match tray_menu {
                 sex_pdx::tray::Menu::Quick => Some(ModuleSlot::Chip1 as usize),
                 sex_pdx::tray::Menu::Calendar => Some(ModuleSlot::Clock as usize),
-                sex_pdx::tray::Menu::None => if launcher_open { Some(ModuleSlot::Launcher as usize) } else { None },
+                sex_pdx::tray::Menu::None => match silkbar_menus::active_kind() {
+                    Some(sex_pdx::silkbar_menus::MenuKind::System) => Some(ModuleSlot::Launcher as usize),
+                    Some(sex_pdx::silkbar_menus::MenuKind::WifiPopover) => Some(ModuleSlot::Chip0 as usize),
+                    Some(sex_pdx::silkbar_menus::MenuKind::VolumePopover) => Some(ModuleSlot::Chip1 as usize),
+                    Some(sex_pdx::silkbar_menus::MenuKind::BatteryPopover) => Some(ModuleSlot::Chip2 as usize),
+                    Some(sex_pdx::silkbar_menus::MenuKind::ClockPopover) => Some(ModuleSlot::Clock as usize),
+                    _ => if launcher_open { Some(ModuleSlot::Launcher as usize) } else { None },
+                },
             };
             let anim_on = (*core::ptr::addr_of!(MOTION)).enabled();
             (*core::ptr::addr_of_mut!(SILKBAR_ANIM)).step(

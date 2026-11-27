@@ -136,12 +136,17 @@ pub mod id {
     pub const BOUNCE_KEYS: u16 = 45;
     pub const SCREEN_READER: u16 = 46;
     pub const REDUCE_TRANSPARENCY: u16 = 47;
+    pub const CLOSE_KEEP: u16 = 48;
+    pub const CLOSE_QUIT: u16 = 49;
 }
 
 /// Programs (program store names) the Shell may start at login and whose
 /// notifications the person may hide: one bit each in `startup.programs` and
 /// `notifications.hidden`. Append-only, at most 31.
-pub const PROGRAMS: &[&str] = &["jot", "loom", "mesh", "abacus", "gaze", "qupid", "vellum", "date", "quil", "gossip", "chastity"];
+pub const PROGRAMS: &[&str] = &[
+    "jot", "loom", "mesh", "abacus", "gaze", "qupid", "vellum", "date", "quil", "gossip", "chastity",
+    "tether", "tailor", "swingers", "tatami", "sexshop", "kaleidoscope", "flash", "aftercare",
+];
 /// The place of a program store name in [`PROGRAMS`].
 pub fn program_index(name: &[u8]) -> Option<usize> { PROGRAMS.iter().position(|p| p.as_bytes() == name) }
 
@@ -228,6 +233,8 @@ pub const KEYS: &[Key] = &[
     Key { id: id::LOCK_AFTER, name: "session.lock_after_min", label: "Lock after (minutes, 0 never)", kind: int(0, 240), default: 0 },
     Key { id: id::BLANK_AFTER, name: "session.blank_after_min", label: "Screen off after (minutes, 0 never)", kind: int(0, 240), default: 0 },
     Key { id: id::LOCK_ON_IDLE, name: "session.lock_on_idle", label: "Lock when idle", kind: Kind::Bool, default: 1 },
+    Key { id: id::CLOSE_KEEP, name: "session.close_keep", label: "Keep running in SilkBar mask", kind: int(0, i32::MAX), default: 0 },
+    Key { id: id::CLOSE_QUIT, name: "session.close_quit", label: "Quit app on close mask", kind: int(0, i32::MAX), default: 0 },
     Key { id: id::MAGNIFIER_ZOOM, name: "accessibility.magnifier_zoom", label: "Magnifier zoom in quarters (4 off, 8 is 2x)", kind: int(4, 32), default: 4 },
     Key { id: id::COLOUR_FILTER, name: "accessibility.colour_filter", label: "Colour filter", kind: Kind::Choice(COLOUR_FILTERS), default: 0 },
     Key { id: id::STICKY_KEYS, name: "accessibility.sticky_keys", label: "Sticky keys", kind: Kind::Bool, default: 0 },
