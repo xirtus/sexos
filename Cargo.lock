@@ -123,7 +123,9 @@ dependencies = [
  "aftercare-core",
  "rand_chacha",
  "rand_core 0.6.4",
+ "sex-font",
  "sex-std",
+ "sex-theme",
  "sha2 0.10.9",
 ]
 
@@ -1381,7 +1383,9 @@ version = "0.1.0"
 dependencies = [
  "corset-core",
  "sex-app",
+ "sex-font",
  "sex-pdx",
+ "sex-theme",
  "sex-volumes",
  "sha2 0.10.9",
 ]
@@ -1865,7 +1869,9 @@ dependencies = [
  "drag-vmm",
  "sex-app",
  "sex-crossdress",
+ "sex-font",
  "sex-pdx",
+ "sex-theme",
 ]
 
 [[package]]
@@ -2167,7 +2173,9 @@ version = "0.1.0"
 dependencies = [
  "drag-vmm",
  "sex-app",
+ "sex-font",
  "sex-pdx",
+ "sex-theme",
 ]
 
 [[package]]
@@ -8308,7 +8316,9 @@ name = "shuttle-app"
 version = "0.1.0"
 dependencies = [
  "sex-app",
+ "sex-font",
  "sex-pdx",
+ "sex-theme",
 ]
 
 [[package]]
