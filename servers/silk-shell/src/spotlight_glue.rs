@@ -101,7 +101,9 @@ unsafe fn dispatch_launch(target: LaunchTarget) {
             }
         }
         LaunchTarget::Spindle => {
-            let _ = crate::open_spindle_in_active_scene();
+            if !launch_named_program("spindle", true) {
+                let _ = crate::open_spindle_in_active_scene();
+            }
         }
         LaunchTarget::Quil => {
             let _ = crate::open_quil_in_active_scene();
