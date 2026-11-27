@@ -105,13 +105,14 @@ impl MenuKind {
     /// Base logical width of the panel at 1x scale.
     pub const fn base_width(self) -> usize {
         match self {
-            Self::System => 236,
-            Self::AppFile | Self::AppEdit => 196,
+            Self::System => 316,
+            Self::AppFile => 224,
+            Self::AppEdit => 196,
             Self::AppView | Self::AppWindow => 228,
             Self::WifiPopover | Self::BatteryPopover | Self::ClockPopover => 256,
             Self::VolumePopover => 264,
             Self::DesktopContext => 216,
-            Self::WindowContext => 208,
+            Self::WindowContext => 216,
         }
     }
 }
@@ -200,6 +201,11 @@ pub enum MenuAction {
     PowerProfilePerformance,
     OpenCalendar,
     OpenSpotlight,
+    LaunchAppStore,
+    OpenAppsSwitcher,
+    ForceQuitApps,
+    LockScreen,
+    QuitApp,
 }
 
 impl MenuAction {
@@ -242,6 +248,11 @@ impl MenuAction {
             Self::PowerProfilePerformance => "profile_performance",
             Self::OpenCalendar => "open_calendar",
             Self::OpenSpotlight => "open_spotlight",
+            Self::LaunchAppStore => "launch_app_store",
+            Self::OpenAppsSwitcher => "open_apps_switcher",
+            Self::ForceQuitApps => "force_quit_apps",
+            Self::LockScreen => "lock_screen",
+            Self::QuitApp => "quit_app",
         }
     }
 
@@ -340,8 +351,8 @@ impl MenuState {
     /// Number of rows in this menu/popover.
     pub const fn row_count(&self) -> usize {
         match self.kind {
-            MenuKind::System => 12,
-            MenuKind::AppFile => 3,
+            MenuKind::System => 9,
+            MenuKind::AppFile => 4,
             MenuKind::AppEdit => 3,
             MenuKind::AppView => 4,
             MenuKind::AppWindow => 7,
@@ -360,24 +371,22 @@ impl MenuState {
         let float_lbl = if self.floating() { "Tile Window" } else { "Float Window" };
         let prof = self.power_profile();
         Some(match (self.kind, index) {
-            // Left SexOS / System pill dropdown
-            (MenuKind::System, 0) => RowSpec::item("About SexOS", MenuAction::AboutSexOs),
-            (MenuKind::System, 1) => RowSpec::item("Spotlight Search", MenuAction::OpenSpotlight).key("Super+Spc").sep(),
-            (MenuKind::System, 2) => RowSpec::item("Kaleidoscope Browser", MenuAction::LaunchBrowser).sep(),
-            (MenuKind::System, 3) => RowSpec::item("Spindle Terminal", MenuAction::LaunchTerminal).key("Super+Ret"),
-            (MenuKind::System, 4) => RowSpec::item("Tailor AI", MenuAction::LaunchTailor),
-            (MenuKind::System, 5) => RowSpec::item("Flash Webcam", MenuAction::LaunchFlash),
-            (MenuKind::System, 6) => RowSpec::item("PD Graph", MenuAction::LaunchPdGraph),
-            (MenuKind::System, 7) => RowSpec::item("Files", MenuAction::LaunchFiles),
-            (MenuKind::System, 8) => RowSpec::item("Settings", MenuAction::LaunchSettings),
-            (MenuKind::System, 9) => RowSpec::item("Refresh Desktop", MenuAction::RefreshDesktop).sep(),
-            (MenuKind::System, 10) => RowSpec::item("Reboot", MenuAction::Reboot).danger(),
-            (MenuKind::System, 11) => RowSpec::item("Shutdown", MenuAction::Shutdown).danger(),
+            // Left SexOS Lips / System menu (Apple  + KDE polish)
+            (MenuKind::System, 0) => RowSpec::item("About This SexOS", MenuAction::AboutSexOs),
+            (MenuKind::System, 1) => RowSpec::item("System Settings...", MenuAction::LaunchSettings).key("Super+,").sep(),
+            (MenuKind::System, 2) => RowSpec::item("App Store (SexShop)...", MenuAction::LaunchAppStore),
+            (MenuKind::System, 3) => RowSpec::item("Spotlight Search...", MenuAction::OpenSpotlight).key("Super+Spc").sep(),
+            (MenuKind::System, 4) => RowSpec::item("Active & Background Apps...", MenuAction::OpenAppsSwitcher),
+            (MenuKind::System, 5) => RowSpec::item("Force Quit Applications...", MenuAction::ForceQuitApps).key("Super+Alt+Esc").sep(),
+            (MenuKind::System, 6) => RowSpec::item("Lock Screen", MenuAction::LockScreen).key("Super+L").sep(),
+            (MenuKind::System, 7) => RowSpec::item("Restart...", MenuAction::Reboot).danger(),
+            (MenuKind::System, 8) => RowSpec::item("Shut Down...", MenuAction::Shutdown).danger(),
 
             // App contextual menus (with macOS Finder / KDE-style right-aligned shortcut hints)
             (MenuKind::AppFile, 0) => RowSpec::item("New Window", MenuAction::NewWindow).key("Super+Ret"),
             (MenuKind::AppFile, 1) => RowSpec::item("Open Files", MenuAction::LaunchFiles),
-            (MenuKind::AppFile, 2) => RowSpec::item("Close Window", MenuAction::CloseWindow).key("Super+Q").sep().danger(),
+            (MenuKind::AppFile, 2) => RowSpec::item("Close Window", MenuAction::CloseWindow).key("Super+W").sep(),
+            (MenuKind::AppFile, 3) => RowSpec::item("Quit App", MenuAction::QuitApp).key("Super+Q").danger(),
 
             (MenuKind::AppEdit, 0) => RowSpec::item("Copy", MenuAction::EditCopy).key("Ctrl+C"),
             (MenuKind::AppEdit, 1) => RowSpec::item("Paste", MenuAction::EditPaste).key("Ctrl+V"),
@@ -397,7 +406,7 @@ impl MenuState {
                 if self.grouped() { MenuAction::UngroupTab } else { MenuAction::NextTab },
             ).key(if self.grouped() { "Shift+G" } else { "Super+." }),
             (MenuKind::AppWindow, 5) => RowSpec::item("Bring to Front", MenuAction::BringToFront),
-            (MenuKind::AppWindow, 6) => RowSpec::item("Close Window", MenuAction::CloseWindow).key("Alt+F4").sep().danger(),
+            (MenuKind::AppWindow, 6) => RowSpec::item("Close Window", MenuAction::CloseWindow).key("Super+W").sep().danger(),
 
             // Right-side Wi-Fi popover
             (MenuKind::WifiPopover, 0) => RowSpec::header(wifi_status_label(self.wifi_phase)),
@@ -445,7 +454,7 @@ impl MenuState {
             (MenuKind::WindowContext, 0) => RowSpec::item("Minimize", MenuAction::MinimizeWindow),
             (MenuKind::WindowContext, 1) => RowSpec::item(max_lbl, MenuAction::ToggleMaximizeWindow).key("Super+F"),
             (MenuKind::WindowContext, 2) => RowSpec::item("Bring to Front", MenuAction::BringToFront),
-            (MenuKind::WindowContext, 3) => RowSpec::item("Close", MenuAction::CloseWindow).key("Alt+F4").sep().danger(),
+            (MenuKind::WindowContext, 3) => RowSpec::item("Close Window", MenuAction::CloseWindow).key("Super+W").sep().danger(),
 
             _ => return None,
         })

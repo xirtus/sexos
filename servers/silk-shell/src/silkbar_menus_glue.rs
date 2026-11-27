@@ -72,6 +72,7 @@ unsafe fn build_state(kind: MenuKind, anchor_x: i32, anchor_y: i32) -> MenuState
 
 /// Opens (or toggles closed if already open) a top-bar dropdown or status popover.
 pub unsafe fn open_or_toggle_top(kind: MenuKind, anchor_x: i32) {
+    crate::bg_apps_glue::close("menu");
     let cur = (*core::ptr::addr_of!(CTRL)).state();
     if cur.is_some_and(|s| s.kind == kind) {
         close("toggle");
@@ -169,13 +170,20 @@ unsafe fn launch_named_program(name: &str, network: bool) -> bool {
     ok
 }
 
+pub unsafe fn open_settings_from_ui() -> bool {
+    if !launch_named_program("tatami", true) {
+        crate::toggle_scene_settings_panel();
+    }
+    true
+}
+
 unsafe fn dispatch_action(action: MenuAction) {
     use sex_pdx::sound_mixer as mixer;
     match action {
         MenuAction::None => {}
         MenuAction::AboutSexOs => {
             sex_pdx::serial_record!("[shell.silkbar_menu.action] action=about_sexos");
-            let _ = crate::open_mesh_in_active_scene();
+            crate::bg_apps_glue::open_about();
         }
         MenuAction::LaunchBrowser => {
             if !launch_named_program("kaleidoscope", true) {
@@ -200,9 +208,23 @@ unsafe fn dispatch_action(action: MenuAction) {
             }
         }
         MenuAction::LaunchSettings | MenuAction::DisplaySettings | MenuAction::NetworkSettings => {
-            if !launch_named_program("tatami", false) {
-                crate::toggle_scene_settings_panel();
-            }
+            let _ = open_settings_from_ui();
+        }
+        MenuAction::LaunchAppStore => {
+            sex_pdx::serial_record!("[shell.silkbar_menu.action] action=app_store");
+            let _ = launch_named_program("sexshop", true);
+        }
+        MenuAction::OpenAppsSwitcher => {
+            sex_pdx::serial_record!("[shell.silkbar_menu.action] action=apps_switcher");
+            crate::bg_apps_glue::open_switcher();
+        }
+        MenuAction::ForceQuitApps => {
+            sex_pdx::serial_record!("[shell.silkbar_menu.action] action=force_quit");
+            crate::bg_apps_glue::open_force_quit();
+        }
+        MenuAction::LockScreen => {
+            sex_pdx::serial_record!("[shell.silkbar_menu.action] action=lock_screen");
+            let _ = crate::lock::lock();
         }
         MenuAction::RefreshDesktop => {
             crate::sync_scene_visibility();
@@ -217,7 +239,13 @@ unsafe fn dispatch_action(action: MenuAction) {
         MenuAction::CloseWindow => {
             let sid = crate::FOCUSED_SURFACE_ID;
             if sid != 0 && crate::is_closeable_surface(sid) {
-                let _ = crate::close_surface_from_frame_light(sid);
+                let _ = crate::bg_apps_glue::close_window(sid);
+            }
+        }
+        MenuAction::QuitApp => {
+            let sid = crate::FOCUSED_SURFACE_ID;
+            if sid != 0 {
+                let _ = crate::bg_apps_glue::quit_surface(sid);
             }
         }
         MenuAction::MinimizeWindow => {
@@ -381,8 +409,9 @@ pub unsafe fn button(button: u8, pressed: bool) -> bool {
         {
             return open;
         }
-        // Right-clicking the desktop background opens the frosted Candy Lavender Desktop Context Menu.
+        // Right-clicking the desktop background opens the frosted Noir Desktop Context Menu.
         if y >= crate::desktop_bar_height() && matches!(crate::hit_test_at(x, y), crate::HitTarget::None) {
+            crate::bg_apps_glue::close("desktop_context");
             if crate::TRAY_VIEW.menu != sex_pdx::tray::Menu::None {
                 crate::tray_close();
             }
@@ -400,8 +429,11 @@ pub unsafe fn button(button: u8, pressed: bool) -> bool {
     open
 }
 
-/// Escape dismisses an open SilkBar dropdown, popover, or context menu.
+/// Escape dismisses an open SilkBar dropdown, popover, or context menu (after checking Noir sheets).
 pub unsafe fn key(code: u8, value: u64) -> bool {
+    if crate::bg_apps_glue::key(code, value) {
+        return true;
+    }
     if !is_open() || code != 0x01 {
         return false;
     }

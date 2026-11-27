@@ -147,6 +147,7 @@ mod shell {
     mod tray_items_glue{pub unsafe fn key(_:u8,_:u64)->bool{false}}
     mod spotlight_glue{pub unsafe fn key(_:u8,_:u64)->bool{false} pub unsafe fn toggle(){}}
     mod silkbar_menus_glue{pub unsafe fn key(_:u8,_:u64)->bool{false}}
+    mod bg_apps_glue{pub unsafe fn close_window(_:u64)->bool{false}}
     unsafe fn is_closeable_surface(_:u64)->bool{false}
     unsafe fn close_surface_from_frame_light(_:u64)->bool{false}
     unsafe fn selected_frame_id()->Option<usize>{None}

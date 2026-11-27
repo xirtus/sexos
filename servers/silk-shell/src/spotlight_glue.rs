@@ -30,6 +30,7 @@ pub unsafe fn is_open() -> bool {
 pub unsafe fn open() {
     // Dismiss any open SilkBar dropdown or tray popup before showing Spotlight.
     crate::silkbar_menus_glue::close("spotlight");
+    crate::bg_apps_glue::close("spotlight");
     if crate::TRAY_VIEW.menu != sex_pdx::tray::Menu::None {
         crate::tray_close();
     }

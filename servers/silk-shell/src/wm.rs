@@ -113,6 +113,8 @@ pub enum WmAction {
     Swap(Dir),
     /// Super+Q.
     Close,
+    /// Super+Ctrl+W: close window (honors per-app Background Parking policy).
+    CloseWindow,
     /// Super+F.
     Fullscreen,
     /// Super+Shift+V or Super+Shift+Space.
@@ -191,6 +193,7 @@ pub fn binding(key: u8, m: Mods) -> Option<WmAction> {
             code::RIGHT | code::L => Some(WmAction::NextWorkspace),
             code::LEFT | code::H => Some(WmAction::PrevWorkspace),
             code::SPACE => Some(WmAction::KeyboardLayout),
+            code::W => Some(WmAction::CloseWindow),
             _ => None,
         };
     }
