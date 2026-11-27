@@ -235,7 +235,9 @@ unsafe fn dispatch_action(action: MenuAction) {
             }
         }
         MenuAction::LaunchTerminal | MenuAction::NewWindow => {
-            let _ = crate::open_spindle_in_active_scene();
+            if !launch_named_program("spindle", true) {
+                let _ = crate::open_spindle_in_active_scene();
+            }
         }
         MenuAction::LaunchTailor => {
             let _ = launch_named_program("tailor", true);
