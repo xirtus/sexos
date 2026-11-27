@@ -31,7 +31,7 @@ const FRAME: Duration = Duration::from_millis(16);
 fn run_inner(options: Options, frame: &mut dyn FnMut(&egui::Context, egui::RawInput) -> egui::FullOutput) -> ! {
     let window = sex_std::window();
     window.title(options.title.as_bytes());
-    let ctx = egui::Context::default();
+    let ctx = crate::new_context();
     let mut painter = Painter::new();
     let start = Instant::now();
     let mut clipboard = String::new();

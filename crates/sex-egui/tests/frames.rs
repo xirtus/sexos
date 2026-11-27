@@ -10,7 +10,7 @@ const H: usize = 200;
 struct Rig { ctx: egui::Context, painter: Painter, pixels: Vec<u32>, time: f64 }
 
 impl Rig {
-    fn new() -> Self { Self { ctx: egui::Context::default(), painter: Painter::new(), pixels: vec![0; W * H], time: 0.0 } }
+    fn new() -> Self { Self { ctx: sex_egui::new_context(), painter: Painter::new(), pixels: vec![0; W * H], time: 0.0 } }
     fn frame(&mut self, events: Vec<egui::Event>, ui: &mut dyn FnMut(&mut egui::Ui)) {
         self.time += 0.1;
         let out = self.ctx.run_ui(raw_input(W, H, 1.0, 1.0, self.time, events), |u| ui(u));
@@ -139,4 +139,41 @@ fn wheel_steps_scroll_a_scroll_area_under_the_pointer() {
     for _ in 0..20 { rig.frame(vec![], &mut ui); }
     drop(ui);
     assert!(first.get() > 0, "first visible line stayed {}", first.get());
+}
+
+#[test]
+fn noir_fonts_and_obsidian_visuals_apply_cleanly() {
+    let defs = sex_egui::noir_font_definitions();
+    let prop = &defs.families[&egui::FontFamily::Proportional];
+    let semibold = &defs.families[&egui::FontFamily::Name("SemiBold".into())];
+    let mono = &defs.families[&egui::FontFamily::Monospace];
+    assert_eq!(prop.first().map(String::as_str), Some("Geist-Medium"));
+    assert_eq!(semibold.first().map(String::as_str), Some("Geist-SemiBold"));
+    assert_eq!(mono.first().map(String::as_str), Some("GeistMono-Medium"));
+    assert!(prop.iter().any(|f| f == "egui-icons"));
+
+    let ctx = sex_egui::new_context();
+    let style = ctx.global_style();
+    assert_eq!(style.visuals.panel_fill, egui::Color32::from_rgb(0x0B, 0x0D, 0x12));
+    assert_eq!(style.visuals.window_fill, egui::Color32::from_rgb(0x13, 0x16, 0x1F));
+    assert_eq!(style.visuals.extreme_bg_color, egui::Color32::from_rgb(0x08, 0x0A, 0x0E));
+    assert_eq!(style.visuals.widgets.inactive.bg_fill, egui::Color32::from_rgb(0x1B, 0x20, 0x2C));
+    assert_eq!(style.visuals.widgets.hovered.bg_fill, egui::Color32::from_rgb(0x23, 0x29, 0x38));
+    assert_eq!(style.text_styles[&egui::TextStyle::Button].family, egui::FontFamily::Name("SemiBold".into()));
+    assert_eq!(style.text_styles[&egui::TextStyle::Heading].family, egui::FontFamily::Name("SemiBold".into()));
+    assert_eq!(style.text_styles[&egui::TextStyle::Body].family, egui::FontFamily::Proportional);
+
+    // Distinct active fills across all 4 NoirAccent variants.
+    let actives: Vec<_> = sex_egui::NoirAccent::ALL
+        .into_iter()
+        .map(|a| {
+            sex_egui::apply_noir_theme_with_accent(&ctx, a);
+            ctx.global_style().visuals.widgets.active.bg_fill
+        })
+        .collect();
+    for i in 0..4 {
+        for j in (i + 1)..4 {
+            assert_ne!(actives[i], actives[j]);
+        }
+    }
 }

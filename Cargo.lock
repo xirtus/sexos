@@ -7512,7 +7512,9 @@ dependencies = [
  "egui_extras",
  "image",
  "png 0.18.1",
+ "sex-font",
  "sex-std",
+ "sex-theme",
 ]
 
 [[package]]
@@ -7930,6 +7932,7 @@ name = "sex-theme"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "sex-font",
 ]
 
 [[package]]
