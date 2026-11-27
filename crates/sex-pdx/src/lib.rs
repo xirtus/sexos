@@ -1380,3 +1380,4 @@ pub mod stream;
 pub mod console_relay;
 pub mod file_chooser;
 pub mod facts;
+pub mod space_slide;
