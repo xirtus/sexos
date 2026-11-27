@@ -40,7 +40,7 @@ const WEIGHTS: [u8; 6] = [100, 100, 60, 90, 60, 50];
 const PROGRAM_WEIGHT: u8 = 80;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Payload { None, Command(u8), Window(u64), Clip(u8), Emoji(u8), Setting(u8), CatalogApp(u8), Answer, Program { slot: u8, index: u8, key: u64 } }
+enum Payload { None, Command(u8), Window(u64), Clip(u8), Emoji(u8), Setting(u8), CatalogApp(u8), QuickControl(sex_pdx::meta_hub::QuickCommand), Answer, Program { slot: u8, index: u8, key: u64 } }
 
 #[derive(Clone, Copy)]
 struct Hit { title: [u8; TEXT], tlen: u8, provider: u8, kind: u8, action: u8, score: u32, payload: Payload, status: [u8; STATUS], slen: u8 }
@@ -172,6 +172,19 @@ unsafe fn merge() {
     let alen = abacus::evaluate(query).map_or(0, |v| v.format(&mut answer));
     let answer_str = core::str::from_utf8(&answer[..alen]).unwrap_or("");
     if alen != 0 { push!(rank::Candidate { hint: rank::HINT_CAP_BUILTIN, ..cand(ABACUS, Kind::Calculator, answer_str, "") }, Payload::Answer); }
+    let mut quick_title = [0u8; TEXT];
+    let quick_cmd = sex_pdx::meta_hub::parse_quick_command(query);
+    if let Some(qcmd) = quick_cmd {
+        let qlen = sex_pdx::meta_hub::format_quick_command(qcmd, &mut quick_title);
+        let qtitle = core::str::from_utf8(&quick_title[..qlen]).unwrap_or("Quick Control");
+        push!(
+            rank::Candidate {
+                hint: rank::HINT_CAP_BUILTIN,
+                ..cand(APPS, Kind::Setting, qtitle, sex_pdx::meta_hub::quick_command_keywords(qcmd))
+            },
+            Payload::QuickControl(qcmd)
+        );
+    }
     // Apps and actions: the stable command names, so frecency survives a
     // row's live title changing (Open/Focus/Restore).
     for (i, item) in COMMAND_LIST.iter().enumerate() {
@@ -237,7 +250,7 @@ unsafe fn merge() {
             action: match payloads[r.index] {
                 Payload::Window(_) => Action::Focus as u8,
                 Payload::Answer | Payload::Emoji(_) | Payload::Clip(_) => Action::Copy as u8,
-                Payload::Command(_) => Action::Run as u8,
+                Payload::Command(_) | Payload::QuickControl(_) => Action::Run as u8,
                 Payload::Program { slot, index, .. } => st.programs[slot as usize].as_ref()
                     .and_then(|p| p.answer.records().get(index as usize)).map_or(Action::Open as u8, |r| r.action),
                 _ => Action::Open as u8,
@@ -288,6 +301,7 @@ pub unsafe fn rows<'a, const N: usize>(apps: &[launcher::Row<'a>], out: &mut [la
                 Payload::Window(_) => "WINDOW / ENTER FOCUSES",
                 Payload::Setting(_) => "SETTINGS PAGE",
                 Payload::CatalogApp(_) => "APP / ENTER OPENS",
+                Payload::QuickControl(_) => "CONTROL / ENTER APPLIES",
                 Payload::Clip(_) => "CLIPBOARD / ENTER RESTORES",
                 Payload::Emoji(_) => "EMOJI",
                 Payload::Program { .. } if hit.slen != 0 => hit.status(),
@@ -383,6 +397,10 @@ pub unsafe fn enter() -> Enter {
                 LaunchTarget::QueryProgram(_) => false,
             };
             (ok, "catalog_app")
+        }
+        Payload::QuickControl(qcmd) => {
+            let ok = crate::meta_hub_glue::execute_quick_command(qcmd);
+            (ok, "quick_control")
         }
         Payload::Window(sid) => (crate::try_set_focus(sid), "focus"),
         Payload::Clip(u8::MAX) => { put(b"Already on the clipboard"); (true, "current") }

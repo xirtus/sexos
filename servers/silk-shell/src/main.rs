@@ -43,6 +43,7 @@ mod decorations_glue;
 mod silkbar_menus_glue;
 mod wifi_popover_glue;
 mod spotlight_glue;
+mod meta_hub_glue;
 mod bg_apps_glue;
 mod tray_items;
 mod tray_items_glue;
@@ -10617,6 +10618,7 @@ unsafe fn program_pointer_button(button:u8,pressed:bool){
 }
 /// Wheel steps over a program window that is not the built-in Browser (or SilkBar Space pills).
 unsafe fn program_pointer_wheel(steps:i8)->bool{
+    if crate::meta_hub_glue::wheel(steps) { return true; }
     if space_slide_glue::wheel_steps(steps) { return true; }
     match program_pointer_target(){
         Some((_,p,x,y,true)) => program_pointer_send(p,x,y,sex_pdx::app_pointer::Kind::Wheel{steps}),
@@ -11096,6 +11098,7 @@ unsafe fn screenshot_button(button: u8, pressed: bool) -> bool {
     if bg_apps_glue::button(button, pressed) { return true; }
     // The window menu: a right click on a title bar opens it (slice S1).
     if decorations_glue::button(button, pressed) { return true; }
+    if meta_hub_glue::button(button, pressed) { return true; }
     // Desktop right-click context menu & open SilkBar menu dismissal.
     if silkbar_menus_glue::button(button, pressed) { return true; }
     if !SCREENSHOT.is_open() { return false; }
@@ -11259,10 +11262,11 @@ unsafe fn net_time_receive(msg: &sex_pdx::PdxMessage) -> bool {
 /// Sends a waiting volume or mute click once nothing else is owed.
 unsafe fn tray_send_owed() {
     if tray_answer_owed() { return; }
-    let (action, a) = if let Some(v) = TRAY_OWED_VOLUME.take() { (sex_pdx::sound_mixer::SET_MASTER, v as u64) }
-        else if core::mem::take(&mut TRAY_OWED_MUTE) { (sex_pdx::sound_mixer::MUTE_MASTER, 2) }
+    let (action, a, ask) = if let Some(v) = TRAY_OWED_VOLUME.take() { (sex_pdx::sound_mixer::SET_MASTER, v as u64, media_keys::Ask::Tray) }
+        else if core::mem::take(&mut TRAY_OWED_MUTE) { (sex_pdx::sound_mixer::MUTE_MASTER, 2, media_keys::Ask::Tray) }
+        else if let Some(mic_mute) = meta_hub_glue::take_owed_mic_mute() { (sex_pdx::sound_mixer::MUTE_MIC, mic_mute as u64, media_keys::Ask::MicVolume) }
         else { return };
-    if pdx_call(SLOT_BELL, sex_pdx::sound_mixer::OP_MIXER, action, a, 0).0 == 0 { MEDIA_ASKS.push(media_keys::Ask::Tray); }
+    if pdx_call(SLOT_BELL, sex_pdx::sound_mixer::OP_MIXER, action, a, 0).0 == 0 { MEDIA_ASKS.push(ask); }
     sex_pdx::serial_record!("[shell.tray.owed.sent] action={} arg={}", action, a);
 }
 /// sexnet's PD, which answers Wi-Fi state.
@@ -11319,6 +11323,7 @@ unsafe fn tray_volume(word: u64) {
     if TRAY_OWED_VOLUME.is_none() { TRAY.volume = mixer::state_volume(word).min(100); }
     if !TRAY_OWED_MUTE { TRAY.muted = mixer::state_muted(word); }
     TRAY.sound = true;
+    meta_hub_glue::sync_mixer_word(word);
     tray_publish();
     tray_send_owed();
     tray_ask_wifi();
@@ -11428,6 +11433,7 @@ unsafe fn media_keys_receive(msg:&sex_pdx::PdxMessage)->bool{
             config_watch::changed_here(sex_config::id::VOLUME,sex_pdx::sound_mixer::state_volume(word) as i32);
         }
         Some(media_keys::Ask::MicVolume) if !media_keys::refused(word)=>{
+            meta_hub_glue::sync_mixer_word(word);
             let mut text=[0u8;48];let n=media_keys::mic_osd_text(word,&mut text);
             let shown=notify_panel(&text[..n]);
             if shown{NOTIFY_NOTICE_UNTIL=sex_pdx::get_ticks()+media_keys::OSD_TICKS;}
@@ -11441,6 +11447,7 @@ unsafe fn media_keys_receive(msg:&sex_pdx::PdxMessage)->bool{
             sex_pdx::serial_record!("[shell.media.route] code={:#x} pd={} sent={}",code,pd,sent as u8);
         }
         Some(ask@(media_keys::Ask::Master|media_keys::Ask::Row(_)))=>{
+            if matches!(ask, media_keys::Ask::Master) { meta_hub_glue::sync_mixer_word(word); }
             SOUND_PANEL.answer(ask,word);
             // The whole refresh is in: show it.
             if !MEDIA_ASKS.pending()&&SOUND_PANEL_NEXT.is_none()&&bell_frame_id().is_some(){bell_render_lane_text();}
@@ -12007,6 +12014,7 @@ unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
         process_abs_tablet(arg0 as i32, arg1 as i32);
         program_pointer_motion();
         space_slide_glue::on_pointer_move(POINTER_X, POINTER_Y);
+        meta_hub_glue::on_pointer_move(POINTER_X, POINTER_Y);
         if SHELL_INTERACTION_CONTRACT_PROOF_ENABLED {
             let new_focus = FOCUSED_SURFACE_ID;
             let ok = (old_focus == new_focus) as u8;
@@ -12057,6 +12065,7 @@ unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
             mutated = true;
         }
         space_slide_glue::on_pointer_move(POINTER_X, POINTER_Y);
+        meta_hub_glue::on_pointer_move(POINTER_X, POINTER_Y);
         if resize_accumulate_delta(dx, dy) {
             mutated = true;
         }
@@ -13922,6 +13931,7 @@ unsafe fn switch_scene(scene_idx: u8) {
     if *b > 0 { *b -= 1; serial_println!("[shell.scene.shortcut.switch] from={} to={}", prev, ACTIVE_SCENE_IDX); }
     serial_println!("[scene.switch] from={} to={}", prev, idx);
     serial_println!("[shell.interact.scene.switch] from={} to={}", prev, idx);
+    meta_hub_glue::mark_dirty();
 }
 
 /// Advance to the next workspace (wraps around).
@@ -17032,7 +17042,7 @@ unsafe fn desktop_look_apply(wallpaper: u8, night: u8) -> bool {
     let next = (wallpaper % look::WALLPAPERS.len() as u8, night % look::NIGHT_LEVELS);
     let theme = theme_glue::word();
     let ok = pdx_call(SLOT_DISPLAY, look::OP_DESKTOP_LOOK, next.0 as u64, next.1 as u64, theme).0 == 0;
-    if ok { DESKTOP_LOOK = next; }
+    if ok { DESKTOP_LOOK = next; meta_hub_glue::mark_dirty(); }
     theme_glue::sent(theme, ok);
     sex_pdx::serial_record!("[shell.look] wallpaper={} name={} night={} ok={}", next.0, look::WALLPAPERS[next.0 as usize].0, next.1, ok as u8);
     ok
@@ -17160,8 +17170,12 @@ unsafe fn notification_receive(msg: &sex_pdx::PdxMessage) -> bool {
     for &b in name.as_bytes().iter().chain(b": ").chain(text.summary()) {
         if n < line.len() { line[n] = b; n += 1; }
     }
-    notify_panel(&line[..n]);
-    NOTIFY_NOTICE_UNTIL = sex_pdx::get_ticks() + NOTIFY_SHOW_TICKS;
+    if meta_hub_glue::dnd_suppress_banner(text.urgency) {
+        sex_pdx::serial_record!("[shell.notify.dnd] id={} suppressed=1 urgency={}", text.id, text.urgency);
+    } else {
+        notify_panel(&line[..n]);
+        NOTIFY_NOTICE_UNTIL = sex_pdx::get_ticks() + NOTIFY_SHOW_TICKS;
+    }
     sex_pdx::serial_record!("[shell.notify.show] id={} sender={} app={} urgency={} summary={} body_len={} history={}",
         text.id, text.sender, name, text.urgency, core::str::from_utf8(text.summary()).unwrap_or("?"),
         text.body().len(), NOTIFY_TOTAL.min(NOTIFY_HISTORY));
@@ -17478,6 +17492,7 @@ unsafe fn toggle_command_palette() -> bool {
             opcode:0xEE, surface:SURFACE_ID_COMMAND_PALETTE, packed:0, control:0 });
         // If frame doesn't exist yet, just mark closed.
         sex_pdx::serial_record!("[command_palette.close]");
+        meta_hub_glue::sync_visibility();
         true
     } else {
         // Open palette — show the frame and render.
@@ -17542,6 +17557,7 @@ unsafe fn toggle_command_palette() -> bool {
             }
         }
         serial_println!("[command_palette.open]");
+        meta_hub_glue::sync_visibility();
         true
     }
 }
@@ -25379,6 +25395,7 @@ unsafe fn click_hit_test_and_focus(px: i32, py: i32, buttons_val: u8) -> (HitTar
     if space_slide_glue::overview_press(px, py) { return (HitTarget::None, true); }
     if SCREENSHOT.is_open() { return (HitTarget::None, true); }
     if TRAY_VIEW.menu != sex_pdx::tray::Menu::None && py >= desktop_bar_height() { tray_click(px, py); return (HitTarget::None, true); }
+    if buttons_val & 1 != 0 && meta_hub_glue::press(px, py) { return (HitTarget::None, true); }
     if spotlight_glue::press(px, py) { return (HitTarget::None, true); }
     if silkbar_menus_glue::press(px, py) { return (HitTarget::None, true); }
     if bg_apps_glue::press(px, py) { return (HitTarget::None, true); }
@@ -26728,7 +26745,7 @@ pub extern "C" fn _start() -> ! {
         unsafe { workspace_refresh_poll(); shell_lifecycle_poll(); display_scale_poll(); shell_close_poll(); shell_memory_poll(); shell_registration_reply_poll(); clipboard_intake_poll(); clipboard_poll(); app_input_poll(); desktop_state_poll(); launcher_focus_poll(); spindle_view_poll(); document_view_poll(); palette_visibility_poll(); palette_text_poll(); linen_text_poll(); linen_async_poll(); notification_poll(); }
         unsafe { workspace_refresh_poll(); shell_lifecycle_poll(); display_scale_poll(); shell_close_poll(); shell_memory_poll(); shell_registration_reply_poll(); clipboard_intake_poll(); clipboard_poll(); autofill_routes::poll(); app_input_poll(); desktop_state_poll(); launcher_focus_poll(); spindle_view_poll(); document_view_poll(); palette_visibility_poll(); palette_text_poll(); linen_text_poll(); linen_async_poll(); notification_poll(); tray_tick(); laptop_poll(); }
         bt_panel::poll();
-        unsafe { decorations_glue::poll(); silkbar_menus_glue::poll(); bg_apps_glue::poll(); spotlight_glue::poll(); tray_items_glue::poll(); layouts_glue::poll(); silk_ctl_glue::poll(); hot_corners_glue::poll(); widgets_glue::poll(); weather_glue::poll(); layout_plugin_glue::poll(); space_slide_glue::poll(); startup::poll(); boot_windows::poll(); }
+        unsafe { decorations_glue::poll(); silkbar_menus_glue::poll(); bg_apps_glue::poll(); spotlight_glue::poll(); meta_hub_glue::poll(); tray_items_glue::poll(); layouts_glue::poll(); silk_ctl_glue::poll(); hot_corners_glue::poll(); widgets_glue::poll(); weather_glue::poll(); layout_plugin_glue::poll(); space_slide_glue::poll(); startup::poll(); boot_windows::poll(); }
         unsafe { sound_panel_poll(); }
         // Retain failed notification attempts while continuing normal receives.
         // Success means enqueue only; sexinput validates caller and version.
@@ -27423,7 +27440,7 @@ pub extern "C" fn _start() -> ! {
             }
         };
         // Display started again after a crash: it knows nothing of the desktop, so show it again.
-        if sex_pdx::display_ready::is_display_ready(&msg) { unsafe { display_came_back(); } config_watch::display_restarted(); lock::display_restarted(); bt_panel::display_restarted(); tray_items_glue::display_restarted(); bg_apps_glue::display_restarted(); widgets_glue::display_restarted(); weather_glue::display_restarted(); unsafe { silkbar_menus_glue::display_restarted(); wifi_popover_glue::display_restarted(); } continue; }
+        if sex_pdx::display_ready::is_display_ready(&msg) { unsafe { display_came_back(); } config_watch::display_restarted(); lock::display_restarted(); bt_panel::display_restarted(); tray_items_glue::display_restarted(); bg_apps_glue::display_restarted(); widgets_glue::display_restarted(); weather_glue::display_restarted(); unsafe { silkbar_menus_glue::display_restarted(); wifi_popover_glue::display_restarted(); meta_hub_glue::display_restarted(); } continue; }
         // The kernel: the power button or the lid. Read the sensors now.
         if msg.type_id == sex_pdx::power::OP_EVENT && msg.caller_pd == 0 { unsafe { LAPTOP_NEXT_POLL = 0; laptop_poll(); } continue; }
         // The kernel's critical-memory word: the poll above acts on it.
@@ -27624,6 +27641,7 @@ pub extern "C" fn _start() -> ! {
                                 }
                             }
                         } else if !left_held {
+                            let _ = meta_hub_glue::release(POINTER_X, POINTER_Y);
                             match INTERACTION {
                                 InteractionState::ClickPending => {
                                     let _ = space_slide_glue::overview_release(POINTER_X, POINTER_Y);
@@ -27670,6 +27688,7 @@ pub extern "C" fn _start() -> ! {
                             mutated = true;
                         }
                         space_slide_glue::on_pointer_move(POINTER_X, POINTER_Y);
+        meta_hub_glue::on_pointer_move(POINTER_X, POINTER_Y);
                         if resize_accumulate_delta(dx as i32, dy as i32) {
                             mutated = true;
                         }
@@ -28955,6 +28974,7 @@ pub extern "C" fn _start() -> ! {
                             process_abs_tablet(msg.arg0 as i32, msg.arg1 as i32);
                             program_pointer_motion();
                             space_slide_glue::on_pointer_move(POINTER_X, POINTER_Y);
+        meta_hub_glue::on_pointer_move(POINTER_X, POINTER_Y);
                             if matches!(INTERACTION, InteractionState::ClickPending) && DRAG_PENDING_ACTIVE {
                                 let dx = POINTER_X - DRAG_PENDING_START_X;
                                 let dy = POINTER_Y - DRAG_PENDING_START_Y;
@@ -29149,6 +29169,7 @@ pub extern "C" fn _start() -> ! {
                                 mutated = true;
                             }
                             space_slide_glue::on_pointer_move(POINTER_X, POINTER_Y);
+        meta_hub_glue::on_pointer_move(POINTER_X, POINTER_Y);
                             if resize_accumulate_delta(dx, dy) {
                                 mutated = true;
                             }
