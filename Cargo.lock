@@ -7393,8 +7393,12 @@ dependencies = [
 name = "sex-app"
 version = "0.1.0"
 dependencies = [
+ "sex-config",
  "sex-fetch",
+ "sex-font",
  "sex-pdx",
+ "sex-spell",
+ "sex-textedit",
  "sex-theme",
  "talc",
  "zeroize",
@@ -7512,6 +7516,8 @@ dependencies = [
  "egui_extras",
  "image",
  "png 0.18.1",
+ "sex-config",
+ "sex-spell",
  "sex-std",
 ]
 
@@ -7898,6 +7904,10 @@ name = "sex-speech"
 version = "0.1.0"
 
 [[package]]
+name = "sex-spell"
+version = "0.1.0"
+
+[[package]]
 name = "sex-splice"
 version = "0.1.0"
 
@@ -7924,6 +7934,9 @@ dependencies = [
 [[package]]
 name = "sex-textedit"
 version = "0.1.0"
+dependencies = [
+ "sex-spell",
+]
 
 [[package]]
 name = "sex-theme"

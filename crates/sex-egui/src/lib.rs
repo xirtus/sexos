@@ -34,10 +34,27 @@ pub fn record(line: &str) {
 
 pub mod keys;
 pub mod raster;
+pub mod text_edit;
 #[cfg(target_os = "hermit")]
 mod run;
 #[cfg(target_os = "hermit")]
 pub use run::{run_ctx, run_frames, run_ui};
+
+pub use text_edit::{NoirTextEdit, SexUiExt, TextEdit, TextMode};
+
+fn clipboard_id() -> egui::Id {
+    egui::Id::NULL.with("sex_egui::clipboard")
+}
+
+/// Reads the window-local clipboard mirrored into egui context storage.
+pub fn clipboard_text(ctx: &egui::Context) -> String {
+    ctx.data(|d| d.get_temp::<String>(clipboard_id())).unwrap_or_default()
+}
+
+/// Stores the latest clipboard text in egui context storage for context-menu Paste.
+pub fn set_clipboard(ctx: &egui::Context, text: &str) {
+    ctx.data_mut(|d| d.insert_temp(clipboard_id(), text.to_owned()));
+}
 
 /// How the window starts.
 #[derive(Clone, Debug)]

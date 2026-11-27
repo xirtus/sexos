@@ -136,6 +136,9 @@ pub mod id {
     pub const BOUNCE_KEYS: u16 = 45;
     pub const SCREEN_READER: u16 = 46;
     pub const REDUCE_TRANSPARENCY: u16 = 47;
+    pub const AUTOCORRECT: u16 = 48;
+    pub const SPELLCHECK: u16 = 49;
+    pub const INLINE_PREDICT: u16 = 50;
 }
 
 /// Programs (program store names) the Shell may start at login and whose
@@ -220,6 +223,9 @@ pub const KEYS: &[Key] = &[
     Key { id: id::REPEAT_DELAY, name: "keyboard.repeat_delay_ms", label: "Repeat delay (ms)", kind: int(150, 1000), default: 400 },
     Key { id: id::REPEAT_RATE, name: "keyboard.repeat_rate", label: "Repeat rate (per second)", kind: int(2, 60), default: 25 },
     Key { id: id::CAPS_AS_CTRL, name: "keyboard.caps_as_ctrl", label: "Caps Lock is Ctrl", kind: Kind::Bool, default: 0 },
+    Key { id: id::AUTOCORRECT, name: "keyboard.autocorrect", label: "Auto-correct spelling on Space", kind: Kind::Bool, default: 1 },
+    Key { id: id::SPELLCHECK, name: "keyboard.spellcheck", label: "Check spelling as you type", kind: Kind::Bool, default: 1 },
+    Key { id: id::INLINE_PREDICT, name: "keyboard.inline_predict", label: "Inline text prediction", kind: Kind::Bool, default: 1 },
     Key { id: id::VOLUME, name: "sound.volume", label: "Volume (%)", kind: int(0, 100), default: 100 },
     Key { id: id::ZONE, name: "time.zone", label: "Time zone", kind: Kind::Choice(ZONES), default: 0 },
     Key { id: id::NTP, name: "time.network_time", label: "Set time from the network", kind: Kind::Bool, default: 1 },
