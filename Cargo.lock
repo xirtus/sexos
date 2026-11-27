@@ -3992,6 +3992,7 @@ dependencies = [
  "sex-font",
  "sex-kdeconnect",
  "sex-std",
+ "sex-theme",
 ]
 
 [[package]]
@@ -9254,7 +9255,9 @@ name = "talk"
 version = "0.1.0"
 dependencies = [
  "sex-app",
+ "sex-font",
  "sex-pdx",
+ "sex-theme",
 ]
 
 [[package]]
