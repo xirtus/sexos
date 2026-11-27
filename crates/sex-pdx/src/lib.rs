@@ -1319,6 +1319,7 @@ pub mod window_switcher;
 pub mod window_menu;
 pub mod silkbar_menus;
 pub mod spotlight;
+pub mod wifi_popover;
 pub mod screenshot;
 pub mod tray;
 pub mod program_tray;

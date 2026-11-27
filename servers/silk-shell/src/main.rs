@@ -41,6 +41,7 @@ mod bt_panel;
 mod decorations;
 mod decorations_glue;
 mod silkbar_menus_glue;
+mod wifi_popover_glue;
 mod spotlight_glue;
 mod tray_items;
 mod tray_items_glue;
@@ -10761,7 +10762,7 @@ unsafe fn wm_action(action: wm::WmAction) -> bool {
         },
         A::Scratchpad => wm_scratchpad_toggle(),
         A::Overview => overview_toggle(),
-        A::ClipboardHistory => clipboard_history_step(),
+        A::ClipboardHistory => wifi_popover_glue::paste_from_clipboard() || clipboard_history_step(),
         A::Notifications => toggle_bell(),
         A::Wallpaper => desktop_look_step(1, 0),
         A::Animations => { let (look, on) = animations::cycle(); MOTION_ON = look == animations::Look::Full; motion_hint(0); if notify_panel(on) { NOTIFY_NOTICE_UNTIL = sex_pdx::get_ticks() + NOTIFY_SHOW_TICKS; } true }
@@ -11148,7 +11149,7 @@ pub unsafe fn media_streaming_ask()->bool{
 }
 /// The volume from settings to Bell; false if Bell did not take the request.
 pub unsafe fn volume_restore(volume:u8)->bool{
-    if net_time_owed()||TRAY_WIFI_ASKED.is_some_and(|t| sex_pdx::get_ticks().saturating_sub(t) < 5_000){return false}
+    if net_time_owed()||wifi_popover_glue::answer_owed()||TRAY_WIFI_ASKED.is_some_and(|t| sex_pdx::get_ticks().saturating_sub(t) < 5_000){return false}
     let (status,_)=pdx_call(SLOT_BELL,sex_pdx::sound_mixer::OP_MIXER,sex_pdx::sound_mixer::SET_MASTER,volume.min(100) as u64,0);
     status==0&&MEDIA_ASKS.push(media_keys::Ask::Restore)
 }
@@ -11184,7 +11185,7 @@ pub unsafe fn tray_wake() -> Option<u64> {
     let now = sex_pdx::get_ticks();
     if let Some(t) = TRAY_WIFI_ASKED { return Some((t + 5_000).saturating_sub(now).clamp(1, 1_000)); }
     if TRAY_WIFI_DUE { return Some(TRAY_WIFI_RETRY.saturating_sub(now).clamp(1, 1_000)); }
-    [tray_items_glue::wake(), weather_glue::wake(), layout_plugin_glue::wake()].into_iter().flatten().min()
+    [tray_items_glue::wake(), weather_glue::wake(), layout_plugin_glue::wake(), wifi_popover_glue::wake()].into_iter().flatten().min()
 }
 /// A volume or mute click made while another answer was owed to Shell: sent once that
 /// answer is in. The kernel keeps one unread reply per domain, so a second answer
@@ -11193,7 +11194,7 @@ static mut TRAY_OWED_VOLUME: Option<u8> = None;
 static mut TRAY_OWED_MUTE: bool = false;
 /// Whether an answer from Bell or sexnet may still be on its way to Shell.
 unsafe fn tray_answer_owed() -> bool {
-    MEDIA_ASKS.pending() || TRAY_WIFI_ASKED.is_some_and(|t| sex_pdx::get_ticks().saturating_sub(t) < 5_000) || net_time_owed()
+    MEDIA_ASKS.pending() || wifi_popover_glue::answer_owed() || TRAY_WIFI_ASKED.is_some_and(|t| sex_pdx::get_ticks().saturating_sub(t) < 5_000) || net_time_owed()
 }
 /// sexnet still owes the answer to network time on/off (`config_watch`).
 pub static mut NET_TIME_ASKED: Option<u64> = None;
@@ -11238,7 +11239,7 @@ unsafe fn tray_refresh() {
 }
 unsafe fn tray_ask_wifi() {
     let now = sex_pdx::get_ticks();
-    if !TRAY_WIFI_DUE || now < TRAY_WIFI_RETRY || MEDIA_ASKS.pending() || net_time_owed() || TRAY_WIFI_ASKED.is_some_and(|t| now.saturating_sub(t) < 5_000) { return; }
+    if !TRAY_WIFI_DUE || now < TRAY_WIFI_RETRY || MEDIA_ASKS.pending() || wifi_popover_glue::answer_owed() || net_time_owed() || TRAY_WIFI_ASKED.is_some_and(|t| now.saturating_sub(t) < 5_000) { return; }
     TRAY_WIFI_DUE = false;
     let status = pdx_call(sex_pdx::SLOT_NET, sex_pdx::wifi_status::OP, sex_pdx::wifi_status::STATE, 0, 0).0;
     TRAY_WIFI_ASKED = (status == 0).then_some(now);
@@ -11286,6 +11287,7 @@ unsafe fn tray_receive(msg: &sex_pdx::PdxMessage) -> bool {
 /// Opens (or closes) a tray menu on its OS panel surface, closing the other one.
 unsafe fn tray_toggle(menu: sex_pdx::tray::Menu) {
     use sex_pdx::tray::{self, Menu};
+    silkbar_menus_glue::close("tray");
     let (w, bar, s) = (desktop_width() as usize, desktop_bar_height() as usize, sex_pdx::desktop_style::ui_scale() as usize);
     let rect = match menu {
         Menu::Quick => tray::Quick::new(w, bar, s).map(|q| q.panel),
@@ -27273,7 +27275,7 @@ pub extern "C" fn _start() -> ! {
             }
         };
         // Display started again after a crash: it knows nothing of the desktop, so show it again.
-        if sex_pdx::display_ready::is_display_ready(&msg) { unsafe { display_came_back(); } config_watch::display_restarted(); lock::display_restarted(); bt_panel::display_restarted(); tray_items_glue::display_restarted(); widgets_glue::display_restarted(); weather_glue::display_restarted(); continue; }
+        if sex_pdx::display_ready::is_display_ready(&msg) { unsafe { display_came_back(); } config_watch::display_restarted(); lock::display_restarted(); bt_panel::display_restarted(); tray_items_glue::display_restarted(); widgets_glue::display_restarted(); weather_glue::display_restarted(); unsafe { silkbar_menus_glue::display_restarted(); wifi_popover_glue::display_restarted(); } continue; }
         // The kernel: the power button or the lid. Read the sensors now.
         if msg.type_id == sex_pdx::power::OP_EVENT && msg.caller_pd == 0 { unsafe { LAPTOP_NEXT_POLL = 0; laptop_poll(); } continue; }
         // The kernel's critical-memory word: the poll above acts on it.
@@ -27303,6 +27305,7 @@ pub extern "C" fn _start() -> ! {
             if voyeur::receive(&msg) { continue; }
             if notification_receive(&msg) { continue; }
             if media_keys_receive(&msg) { continue; }
+            if wifi_popover_glue::receive(&msg) { continue; }
             if tray_receive(&msg) { continue; }
             if net_time_receive(&msg) { continue; }
             if spindle_history_status_receive(&msg) {continue;}
