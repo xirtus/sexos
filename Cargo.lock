@@ -4467,9 +4467,10 @@ name = "jot"
 version = "0.1.0"
 dependencies = [
  "sex-app",
+ "sex-font",
  "sex-pdx",
  "sex-textedit",
- "sex-vt",
+ "sex-theme",
  "spellbook",
 ]
 
@@ -5991,7 +5992,9 @@ name = "peek"
 version = "0.1.0"
 dependencies = [
  "sex-app",
+ "sex-font",
  "sex-pdx",
+ "sex-theme",
 ]
 
 [[package]]
