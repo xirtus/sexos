@@ -10907,6 +10907,7 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
         }
         desktop_keys::Action::SwitchEnd(keep)=>{switcher_end(keep);true}
         desktop_keys::Action::Volume(step)=>{volume_key(step);true}
+        desktop_keys::Action::MicVolume(step)=>{mic_volume_key(step);true}
         desktop_keys::Action::Close=>{
             let sid=FOCUSED_SURFACE_ID;
             if sid!=0 && is_closeable_surface(sid){let _=bg_apps_glue::close_window(sid);}
@@ -11173,6 +11174,15 @@ unsafe fn volume_key(step:i8) {
     if status==0{MEDIA_ASKS.push(media_keys::Ask::Volume);}
     sex_pdx::serial_record!("[shell.volume] step={} status={:#x}",step,status);
 }
+/// A microphone mute or gain key: Bell updates the mic state and answers with the
+/// master state word, shown in the panel OSD. `step` 0 toggles mic mute.
+unsafe fn mic_volume_key(step:i8) {
+    use sex_pdx::sound_mixer as mixer;
+    let (action,a)=if step==0{(mixer::MUTE_MIC,2)}else{(mixer::STEP_MIC,step as i64 as u64)};
+    let (status,_)=pdx_call(SLOT_BELL,mixer::OP_MIXER,action,a,0);
+    if status==0{MEDIA_ASKS.push(media_keys::Ask::MicVolume);}
+    sex_pdx::serial_record!("[shell.mic.volume] step={} status={:#x}",step,status);
+}
 /// Key repeat and Caps Lock as Ctrl from settings (repeat rate is per second).
 pub unsafe fn keyboard_settings(delay_ms:u64,rate:u64,caps_as_ctrl:bool){
     KEY_REPEAT.configure(delay_ms,if rate==0{0}else{1000/rate});
@@ -11416,6 +11426,12 @@ unsafe fn media_keys_receive(msg:&sex_pdx::PdxMessage)->bool{
             sex_pdx::serial_record!("[shell.osd] text={} shown={}",core::str::from_utf8(&text[..n]).unwrap_or("?"),shown as u8);
             // Kept in settings, so the volume lasts across restarts.
             config_watch::changed_here(sex_config::id::VOLUME,sex_pdx::sound_mixer::state_volume(word) as i32);
+        }
+        Some(media_keys::Ask::MicVolume) if !media_keys::refused(word)=>{
+            let mut text=[0u8;48];let n=media_keys::mic_osd_text(word,&mut text);
+            let shown=notify_panel(&text[..n]);
+            if shown{NOTIFY_NOTICE_UNTIL=sex_pdx::get_ticks()+media_keys::OSD_TICKS;}
+            sex_pdx::serial_record!("[shell.osd] text={} shown={}",core::str::from_utf8(&text[..n]).unwrap_or("?"),shown as u8);
         }
         Some(media_keys::Ask::Player(code)) if !media_keys::refused(word)=>{
             let pd=media_keys::stream_pd(word);
@@ -18332,6 +18348,7 @@ fn laptop_command(cmd: Command) -> bool {
 static mut LAPTOP_NEXT_POLL: u64 = 0;
 static mut LAPTOP_CLAIMED: bool = false;
 static mut LAPTOP_LID: Option<bool> = None;
+static mut LAPTOP_MIC_MUTE_EVENTS: Option<u8> = None;
 unsafe fn laptop_poll() {
     let now = sex_pdx::get_ticks();
     if now < LAPTOP_NEXT_POLL { return; }
@@ -18347,6 +18364,15 @@ unsafe fn laptop_poll() {
             if was != open { lid_changed(open); }
         }
         LAPTOP_LID = s.lid_open;
+    }
+    match LAPTOP_MIC_MUTE_EVENTS {
+        None => LAPTOP_MIC_MUTE_EVENTS = Some(s.mic_mute_events),
+        Some(prev) if prev != s.mic_mute_events => {
+            let delta = s.mic_mute_events.wrapping_sub(prev);
+            LAPTOP_MIC_MUTE_EVENTS = Some(s.mic_mute_events);
+            for _ in 0..delta.min(4) { mic_volume_key(0); }
+        }
+        Some(_) => {}
     }
     if s.button_pressed {
         if LAPTOP_SLEEPING { sleep_exit("power_button"); } else { power_button_dialog(); }

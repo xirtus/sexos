@@ -310,11 +310,12 @@ impl KeyboardOutbox {
         // Numpad: 7 8 9 - 4 5 6 + 1 2 3 0 . and * plain; / and Enter after E0.
         edge.keypad=if extended {matches!(edge.code,0x35|0x1C)} else {matches!(edge.code,0x37|0x47..=0x53)};
         // Media keys share their byte with D, C and B: give them their own codes
-        // (sex_pdx::app_key::KEY_MUTE, KEY_VOLUME_DOWN, KEY_VOLUME_UP), and the player
-        // keys share G, J, P and Q's (KEY_PLAY_PAUSE, KEY_STOP, KEY_NEXT, KEY_PREVIOUS).
+        // (sex_pdx::app_key::KEY_MUTE, KEY_VOLUME_DOWN, KEY_VOLUME_UP), the player
+        // keys share G, J, P and Q's (KEY_PLAY_PAUSE, KEY_STOP, KEY_NEXT, KEY_PREVIOUS),
+        // and unused extended E0 6B / E0 7B carry KEY_MIC_MUTE (`0x79`).
         // Right Ctrl and right Alt (AltGr) get the codes USB keyboards give them, so
         // layouts can tell AltGr from Alt whichever keyboard it is.
-        if extended {edge.code=match edge.code {0x37=>0x54,0x20=>0x75,0x2E=>0x76,0x30=>0x77,0x22=>0x78,0x24=>0x7A,0x19=>0x7C,0x10=>0x7F,0x1D=>0x61,0x38=>0x64,c=>c};}
+        if extended {edge.code=match edge.code {0x37=>0x54,0x20=>0x75,0x2E=>0x76,0x30=>0x77,0x22=>0x78,0x6B|0x7B=>0x79,0x24=>0x7A,0x19=>0x7C,0x10=>0x7F,0x1D=>0x61,0x38=>0x64,c=>c};}
         self.push(&[edge])
     }
     /// One USB keyboard snapshot: modifiers plus up to six pressed usages packed one per
@@ -613,13 +614,14 @@ fn hid_to_ps2(hid: u8) -> Option<u8> {
         0x64 => 0x56, // non-US \ |
         0x65 => 0x5D, // Menu (E0 5D)
         0x67 => 0x0D, // keypad =
+        0x6F => 0x79, // F20 / XF86AudioMicMute: sex_pdx::app_key::KEY_MIC_MUTE
         0x7F => 0x75, // Mute: sex_pdx::app_key::KEY_MUTE
         0x80 => 0x77, // Volume Up: KEY_VOLUME_UP
         0x81 => 0x76, // Volume Down: KEY_VOLUME_DOWN
-        // The player keys, as the reserved usages keyboards (and Cufflinks, for a
-        // Bluetooth headset's AVRCP buttons) send them: KEY_PLAY_PAUSE, KEY_STOP,
-        // KEY_PREVIOUS, KEY_NEXT.
-        0xE8 => 0x78, 0xE9 => 0x7A, 0xEA => 0x7F, 0xEB => 0x7C,
+        // The player keys and mic mute, as the reserved usages keyboards (and
+        // Cufflinks / SexUSB media endpoints) send them: KEY_PLAY_PAUSE, KEY_STOP,
+        // KEY_PREVIOUS, KEY_NEXT, KEY_MIC_MUTE.
+        0xE8 => 0x78, 0xE9 => 0x7A, 0xEA => 0x7F, 0xEB => 0x7C, 0xEC => 0x79,
         _ => return None,
     })
 }
