@@ -134,6 +134,14 @@ pub unsafe fn press(x: i32, y: i32) -> bool {
             true
         }
         TitleHit::Title => {
+            if crate::APP_MODIFIERS.key(0).control {
+                if let Some(sid) = crate::active_surface_for_frame(frame) {
+                    if crate::FOCUSED_SURFACE_ID != sid { let _ = crate::try_set_focus(sid); }
+                }
+                (*core::ptr::addr_of_mut!(DOUBLE)).reset();
+                crate::silkbar_menus_glue::open_window_context(x, y);
+                return true;
+            }
             let slop = crate::chrome_metrics().px(decorations::DOUBLE_CLICK_SLOP as u32) as i32;
             if (*core::ptr::addr_of_mut!(DOUBLE)).press(frame, sex_pdx::get_ticks(), x, y, slop) {
                 act(frame, Action::ToggleMaximise, "double_click");
@@ -146,7 +154,8 @@ pub unsafe fn press(x: i32, y: i32) -> bool {
 }
 
 /// Every pointer button, before programs see it. A right press on a title
-/// bar opens the window menu; while the menu shows, programs get no button.
+/// bar opens the window menu (or Space/Tile context menu when Ctrl is held);
+/// while the menu shows, programs get no button.
 pub unsafe fn button(button: u8, pressed: bool) -> bool {
     let open = (*core::ptr::addr_of!(MENU)).is_open();
     if button == 2 && pressed {
@@ -154,7 +163,11 @@ pub unsafe fn button(button: u8, pressed: bool) -> bool {
         let (x, y) = (crate::POINTER_X, crate::POINTER_Y);
         let Some((frame, sid, _)) = title_at(x, y) else { return false };
         if crate::FOCUSED_SURFACE_ID != sid { let _ = crate::try_set_focus(sid); }
-        menu_open(frame, sid, x, y);
+        if crate::APP_MODIFIERS.key(0).control {
+            crate::silkbar_menus_glue::open_window_context(x, y);
+        } else {
+            menu_open(frame, sid, x, y);
+        }
         return true;
     }
     open

@@ -80,7 +80,23 @@ unsafe fn build_state(kind: MenuKind, anchor_x: i32, anchor_y: i32) -> MenuState
     st.battery = tray.battery.unwrap_or(0xFF);
     st.wifi_phase = tray.wifi;
     st.uptime_mins = (sex_pdx::get_ticks() / 60_000) as u32;
+    st.active_space = crate::ACTIVE_SCENE_IDX.min(7);
     st
+}
+
+/// Opens the Noir WindowContext menu at `(x, y)` (from Ctrl+Click / Ctrl+RightClick on titlebar).
+pub unsafe fn open_window_context(x: i32, y: i32) {
+    if crate::TRAY_VIEW.menu != sex_pdx::tray::Menu::None {
+        crate::tray_close();
+    }
+    let st = build_state(MenuKind::WindowContext, x, y);
+    (*core::ptr::addr_of_mut!(CTRL)).open(st);
+    send_menu();
+    sex_pdx::serial_record!(
+        "[shell.silkbar_menu] open=1 kind=window_context x={} y={}",
+        st.x,
+        st.y
+    );
 }
 
 /// Opens (or toggles closed if already open) a top-bar dropdown or status popover.
@@ -298,6 +314,21 @@ unsafe fn dispatch_action(action: MenuAction) {
                 }
                 crate::tile_active_scene_frames();
             }
+        }
+        MenuAction::TileLeft => {
+            let _ = crate::space_slide_glue::snap_focused(sex_pdx::space_slide::SnapZone::Left);
+        }
+        MenuAction::TileRight => {
+            let _ = crate::space_slide_glue::snap_focused(sex_pdx::space_slide::SnapZone::Right);
+        }
+        MenuAction::MoveToNextSpace => {
+            let _ = crate::space_slide_glue::move_focused_step(1, true);
+        }
+        MenuAction::MoveToPrevSpace => {
+            let _ = crate::space_slide_glue::move_focused_step(-1, true);
+        }
+        MenuAction::MoveToSpace(n) => {
+            let _ = crate::space_slide_glue::move_focused_to_space(n, true);
         }
         MenuAction::BringToFront => {
             if let Some(fid) = crate::selected_frame_id() {

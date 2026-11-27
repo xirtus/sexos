@@ -164,6 +164,7 @@ mod desk_theme;
 mod chrome_candy;
 mod silkbar_anim;
 static mut SILKBAR_ANIM: silkbar_anim::SilkBarAnim = silkbar_anim::SilkBarAnim::new();
+mod noir_spaces;
 mod glass;
 mod frost;
 mod pacing;
@@ -1760,7 +1761,11 @@ fn bar_color(x: usize, y: usize, bar: &SilkBar, scene: &scene::SceneSnapshot) ->
         return launcher_mark_at(x - launch_box.x, y - launch_box.y, launch_box.w, launch_box.h, boost)
             .map_or(capsule, |(color, cover)| sex_pdx::brand::blend(color, capsule, cover));
     }
-    bar_pill_bg(x, y, bar, scene)
+    let bg = bar_pill_bg(x, y, bar, scene);
+    if let Some(ql) = noir_spaces::quick_layout_bar_pixel(x, y, bar, scene, bg) {
+        return ql;
+    }
+    bg
 }
 
 /// The lips in the launcher button, cached for the button's size: 5/6 of its
@@ -2903,6 +2908,7 @@ fn render_prepared(fb:*mut u32,w:usize,h:usize,bar:&SilkBar,requested:Plan)->Opt
     let backup=OutputBackup::capture();
     let Some(store)=(unsafe{FRAME_OUTPUT.as_mut()})else{return None;};
     if store.layout().width()!=w||store.layout().height()!=h{return None;}
+    noir_spaces::flush_pending_capture(store.front_pixels(), w, h, bar_height());
     if store.front_pixels().is_none(){plan=Plan::full();}
     let settle_only=plan.settle_only();
     let started=if plan.cursor_only()||settle_only{0}else{repaint_begin()};
@@ -3720,7 +3726,9 @@ fn draw_window_switcher(fb: *mut u32, w: usize, h: usize, total_pixels: usize, s
     let state = unsafe { WINDOW_SWITCHER };
     if !state.visible() { return; }
     let scale = scene.metrics.scale();
-    let layout = if state.grid { Layout::grid(w, h, scene.metrics.bar() as usize, state.count as usize, scale) }
+    let grid_top = sex_pdx::space_slide::MissionControlLayout::new(w, h, scene.metrics.bar() as usize, scale)
+        .map_or(scene.metrics.bar() as usize, |mc| mc.content_top);
+    let layout = if state.grid { Layout::grid(w, h, grid_top, state.count as usize, scale) }
         else { Layout::new(w, h, state.count as usize, scale) };
     let Some(layout) = layout else { return; };
     let d = desk_theme::current();
@@ -3790,6 +3798,9 @@ fn draw_window_switcher(fb: *mut u32, w: usize, h: usize, total_pixels: usize, s
                 }
             }
         }
+    }
+    if state.grid {
+        noir_spaces::draw_mission_control(fb, w, h, total_pixels, scene);
     }
     unsafe {
         static mut SWITCHER_DRAW_BUDGET: u32 = 16;
@@ -4116,6 +4127,11 @@ fn draw_launcher_panel(fb: *mut u32, w: usize, h: usize, total_pixels: usize, sc
             }
             break;
         }
+    }
+    noir_spaces::apply_slide_to_fb(fb, w, h, total_pixels, scene, sex_pdx::get_ticks());
+    noir_spaces::draw_snap_preview(fb, w, h, total_pixels, scene);
+    if noir_spaces::mission_only_open(unsafe { WINDOW_SWITCHER.visible() }) {
+        noir_spaces::draw_mission_control(fb, w, h, total_pixels, scene);
     }
 }
 
@@ -5433,6 +5449,45 @@ pub extern "C" fn _start() -> ! {
                 sex_pdx::silkbar_menus::OP_SILKBAR_MENU => { if silkbar_menus::receive(msg.caller_pd, msg.arg0, msg.arg1) { needs_full_redraw = true; needs_top_strip_redraw = true; } }
                 sex_pdx::wifi_popover::OP_WIFI_POPOVER => { if wifi_popover::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; needs_top_strip_redraw = true; } }
                 sex_pdx::bg_apps::OP_BG_APPS => { if bg_apps::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; needs_top_strip_redraw = true; } }
+                sex_pdx::space_slide::OP_SPACE_SLIDE => {
+                    let (redraw, cap) = noir_spaces::receive_slide(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2);
+                    if cap.is_some() {
+                        if let Some(store) = unsafe { (*core::ptr::addr_of!(FRAME_OUTPUT)).as_ref() } {
+                            noir_spaces::flush_pending_capture(
+                                store.front_pixels(),
+                                unsafe { FB_W as usize },
+                                unsafe { FB_H as usize },
+                                bar_height(),
+                            );
+                        }
+                    }
+                    if redraw {
+                        needs_surface_redraw = true;
+                    }
+                }
+                sex_pdx::space_slide::OP_SNAP_PREVIEW => {
+                    if noir_spaces::receive_snap_preview(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) {
+                        needs_surface_redraw = true;
+                    }
+                }
+                sex_pdx::space_slide::OP_OVERVIEW_SPACES => {
+                    if noir_spaces::receive_overview_spaces(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) {
+                        if msg.arg0 != 0 {
+                            if let Some(store) = unsafe { (*core::ptr::addr_of!(FRAME_OUTPUT)).as_ref() } {
+                                if let Some(px) = store.front_pixels() {
+                                    noir_spaces::capture_from_front(
+                                        (msg.arg0 & 0xF) as u8,
+                                        px,
+                                        unsafe { FB_W as usize },
+                                        unsafe { FB_H as usize },
+                                        bar_height(),
+                                    );
+                                }
+                            }
+                        }
+                        needs_surface_redraw = true;
+                    }
+                }
                 sex_pdx::spotlight::OP_SPOTLIGHT_QUERY => { if spotlight::receive_query(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
                 sex_pdx::spotlight::OP_SPOTLIGHT => { if spotlight::receive(msg.caller_pd, msg.arg0) { needs_full_redraw = true; } }
                 sex_pdx::program_tray::OP_TRAY_VIEW => { if program_tray::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
@@ -6502,15 +6557,19 @@ pub extern "C" fn _start() -> ! {
         // pass, and the frame after the last tween ends lands them exactly.
         let motion = unsafe { &mut *core::ptr::addr_of_mut!(MOTION) };
         let pacer = unsafe { &mut *core::ptr::addr_of_mut!(PACER) };
-        let animating = motion.active(motion_now) || sb_step.animating;
+        let motion_active = motion.active(motion_now);
+        let (slide_active, slide_settled) = noir_spaces::poll_step(w, motion_now);
+        let animating = motion_active || sb_step.animating || slide_active;
         // 60 Hz: between paced frames the moving windows are not redrawn.
         let paced = !animating || pacer.due(motion_now);
+        if slide_active && paced { needs_surface_redraw = true; }
+        if slide_settled { needs_full_redraw = true; }
         let motion_damage = motion.span().filter(|_| paced).map(|(l, t, r, b)| {
             let pad = 16;
             damage::Rect { x: (l - pad).max(0) as usize, y: (t - pad).max(0) as usize, right: (r + pad).max(0) as usize, bottom: (b + pad).max(0) as usize }
         });
         if let Some(rect) = motion_damage { pending_paint.request_damage(decor::grow(rect, w, h, bar_height(), chrome_metrics().scale()), w, h, bar_height()); }
-        if animating {
+        if motion_active {
             if paced {
             static mut MOTION_FRAME_BUDGET: u32 = 96;
             unsafe { if MOTION_FRAME_BUDGET > 0 { MOTION_FRAME_BUDGET -= 1; sex_pdx::serial_record!("[display.motion.frame] tick={} progress={}", motion_now, motion.progress(motion_now).unwrap_or(1024)); } }

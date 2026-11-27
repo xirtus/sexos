@@ -15,7 +15,7 @@
 pub const OP_SILKBAR_MENU: u64 = 0x2FC;
 
 /// Maximum rows in any single menu or popover.
-pub const MAX_ROWS: usize = 12;
+pub const MAX_ROWS: usize = 16;
 
 /// Power profile identifiers packed into `MenuState::flags`.
 pub const PROFILE_BALANCED: u8 = 0;
@@ -108,11 +108,12 @@ impl MenuKind {
             Self::System => 316,
             Self::AppFile => 224,
             Self::AppEdit => 196,
-            Self::AppView | Self::AppWindow => 228,
+            Self::AppView => 228,
+            Self::AppWindow => 256,
             Self::WifiPopover | Self::BatteryPopover | Self::ClockPopover => 256,
             Self::VolumePopover => 264,
             Self::DesktopContext => 216,
-            Self::WindowContext => 216,
+            Self::WindowContext => 240,
         }
     }
 }
@@ -181,6 +182,11 @@ pub enum MenuAction {
     MinimizeWindow,
     ToggleMaximizeWindow,
     ToggleFloatWindow,
+    TileLeft,
+    TileRight,
+    MoveToNextSpace,
+    MoveToPrevSpace,
+    MoveToSpace(u8),
     BringToFront,
     GroupWindow,
     UngroupTab,
@@ -228,6 +234,11 @@ impl MenuAction {
             Self::MinimizeWindow => "minimize_window",
             Self::ToggleMaximizeWindow => "toggle_maximize",
             Self::ToggleFloatWindow => "toggle_float",
+            Self::TileLeft => "tile_left",
+            Self::TileRight => "tile_right",
+            Self::MoveToNextSpace => "move_next_space",
+            Self::MoveToPrevSpace => "move_prev_space",
+            Self::MoveToSpace(_) => "move_to_space",
             Self::BringToFront => "bring_to_front",
             Self::GroupWindow => "group_window",
             Self::UngroupTab => "ungroup_tab",
@@ -316,6 +327,8 @@ pub struct MenuState {
     pub wifi_phase: u8,
     /// System uptime in minutes (for Clock popover).
     pub uptime_mins: u32,
+    /// Active Desktop Space index (0..=4) for Space-move indicators.
+    pub active_space: u8,
 }
 
 impl MenuState {
@@ -332,6 +345,7 @@ impl MenuState {
             battery: 0xFF,
             wifi_phase: 0xFF,
             uptime_mins: 0,
+            active_space: 0,
         }
     }
 
@@ -355,13 +369,13 @@ impl MenuState {
             MenuKind::AppFile => 4,
             MenuKind::AppEdit => 3,
             MenuKind::AppView => 4,
-            MenuKind::AppWindow => 7,
+            MenuKind::AppWindow => 16,
             MenuKind::WifiPopover => 4,
             MenuKind::VolumePopover => 3,
             MenuKind::BatteryPopover => 5,
             MenuKind::ClockPopover => 4,
             MenuKind::DesktopContext => 6,
-            MenuKind::WindowContext => 4,
+            MenuKind::WindowContext => 13,
         }
     }
 
@@ -400,13 +414,22 @@ impl MenuState {
             (MenuKind::AppWindow, 0) => RowSpec::item("Minimize", MenuAction::MinimizeWindow),
             (MenuKind::AppWindow, 1) => RowSpec::item(max_lbl, MenuAction::ToggleMaximizeWindow).key("Super+F"),
             (MenuKind::AppWindow, 2) => RowSpec::item(float_lbl, MenuAction::ToggleFloatWindow).key("Super+V"),
-            (MenuKind::AppWindow, 3) => RowSpec::item("Group Tab", MenuAction::GroupWindow).key("Super+G").sep(),
-            (MenuKind::AppWindow, 4) => RowSpec::item(
+            (MenuKind::AppWindow, 3) => RowSpec::item("Tile Left", MenuAction::TileLeft).key("Super+H").sep(),
+            (MenuKind::AppWindow, 4) => RowSpec::item("Tile Right", MenuAction::TileRight).key("Super+L"),
+            (MenuKind::AppWindow, 5) => RowSpec::item("Move to Next Space", MenuAction::MoveToNextSpace).sep(),
+            (MenuKind::AppWindow, 6) => RowSpec::item("Move to Prev Space", MenuAction::MoveToPrevSpace),
+            (MenuKind::AppWindow, 7) => RowSpec::item("Move to Space 1", MenuAction::MoveToSpace(0)).active(self.active_space == 0),
+            (MenuKind::AppWindow, 8) => RowSpec::item("Move to Space 2", MenuAction::MoveToSpace(1)).active(self.active_space == 1),
+            (MenuKind::AppWindow, 9) => RowSpec::item("Move to Space 3", MenuAction::MoveToSpace(2)).active(self.active_space == 2),
+            (MenuKind::AppWindow, 10) => RowSpec::item("Move to Space 4", MenuAction::MoveToSpace(3)).active(self.active_space == 3),
+            (MenuKind::AppWindow, 11) => RowSpec::item("Move to Space 5", MenuAction::MoveToSpace(4)).active(self.active_space == 4),
+            (MenuKind::AppWindow, 12) => RowSpec::item("Group Tab", MenuAction::GroupWindow).key("Super+G").sep(),
+            (MenuKind::AppWindow, 13) => RowSpec::item(
                 if self.grouped() { "Ungroup Tab" } else { "Next Tab" },
                 if self.grouped() { MenuAction::UngroupTab } else { MenuAction::NextTab },
             ).key(if self.grouped() { "Shift+G" } else { "Super+." }),
-            (MenuKind::AppWindow, 5) => RowSpec::item("Bring to Front", MenuAction::BringToFront),
-            (MenuKind::AppWindow, 6) => RowSpec::item("Close Window", MenuAction::CloseWindow).key("Super+W").sep().danger(),
+            (MenuKind::AppWindow, 14) => RowSpec::item("Bring to Front", MenuAction::BringToFront),
+            (MenuKind::AppWindow, 15) => RowSpec::item("Close Window", MenuAction::CloseWindow).key("Super+W").sep().danger(),
 
             // Right-side Wi-Fi popover
             (MenuKind::WifiPopover, 0) => RowSpec::header(wifi_status_label(self.wifi_phase)),
@@ -450,11 +473,20 @@ impl MenuState {
             (MenuKind::DesktopContext, 4) => RowSpec::item("Refresh Desktop", MenuAction::RefreshDesktop).sep(),
             (MenuKind::DesktopContext, 5) => RowSpec::item("Display Settings", MenuAction::DisplaySettings),
 
-            // Window titlebar right-click context menu
-            (MenuKind::WindowContext, 0) => RowSpec::item("Minimize", MenuAction::MinimizeWindow),
-            (MenuKind::WindowContext, 1) => RowSpec::item(max_lbl, MenuAction::ToggleMaximizeWindow).key("Super+F"),
-            (MenuKind::WindowContext, 2) => RowSpec::item("Bring to Front", MenuAction::BringToFront),
-            (MenuKind::WindowContext, 3) => RowSpec::item("Close Window", MenuAction::CloseWindow).key("Super+W").sep().danger(),
+            // Window titlebar right-click / Ctrl+Click context menu
+            (MenuKind::WindowContext, 0) => RowSpec::item("Tile Left", MenuAction::TileLeft),
+            (MenuKind::WindowContext, 1) => RowSpec::item("Tile Right", MenuAction::TileRight),
+            (MenuKind::WindowContext, 2) => RowSpec::item(max_lbl, MenuAction::ToggleMaximizeWindow).key("Super+F"),
+            (MenuKind::WindowContext, 3) => RowSpec::item(float_lbl, MenuAction::ToggleFloatWindow).key("Super+V"),
+            (MenuKind::WindowContext, 4) => RowSpec::item("Move to Next Space", MenuAction::MoveToNextSpace).sep(),
+            (MenuKind::WindowContext, 5) => RowSpec::item("Move to Prev Space", MenuAction::MoveToPrevSpace),
+            (MenuKind::WindowContext, 6) => RowSpec::item("Move to Space 1", MenuAction::MoveToSpace(0)).active(self.active_space == 0),
+            (MenuKind::WindowContext, 7) => RowSpec::item("Move to Space 2", MenuAction::MoveToSpace(1)).active(self.active_space == 1),
+            (MenuKind::WindowContext, 8) => RowSpec::item("Move to Space 3", MenuAction::MoveToSpace(2)).active(self.active_space == 2),
+            (MenuKind::WindowContext, 9) => RowSpec::item("Move to Space 4", MenuAction::MoveToSpace(3)).active(self.active_space == 3),
+            (MenuKind::WindowContext, 10) => RowSpec::item("Move to Space 5", MenuAction::MoveToSpace(4)).active(self.active_space == 4),
+            (MenuKind::WindowContext, 11) => RowSpec::item("Minimize", MenuAction::MinimizeWindow).sep(),
+            (MenuKind::WindowContext, 12) => RowSpec::item("Close Window", MenuAction::CloseWindow).key("Super+W").sep().danger(),
 
             _ => return None,
         })
@@ -473,10 +505,12 @@ impl MenuState {
             | ((self.flags as u64) << 41)
             | (1u64 << 63);
         let vol = if self.volume > 100 { 100 } else { self.volume };
+        let active = if self.active_space <= 7 { self.active_space } else { 0 };
         let w1 = (vol as u64)
             | ((self.battery as u64) << 8)
             | ((self.wifi_phase as u64) << 16)
-            | (((self.uptime_mins & 0x00FF_FFFF) as u64) << 24);
+            | (((self.uptime_mins & 0x00FF_FFFF) as u64) << 24)
+            | ((active as u64) << 48);
         (w0, w1)
     }
 
@@ -486,7 +520,11 @@ impl MenuState {
             return None;
         }
         // Reserved bits 49..63 must be zero.
-        if ((w0 >> 49) & 0x3FFF) != 0 {
+        if ((w0 >> 49) & 0x3FFF) != 0 || (w1 >> 52) != 0 {
+            return None;
+        }
+        let active_space = ((w1 >> 48) & 0xF) as u8;
+        if active_space > 7 {
             return None;
         }
         let kind = MenuKind::from_u8(((w0 >> 32) & 0xF) as u8)?;
@@ -501,6 +539,7 @@ impl MenuState {
             battery: ((w1 >> 8) & 0xFF) as u8,
             wifi_phase: ((w1 >> 16) & 0xFF) as u8,
             uptime_mins: ((w1 >> 24) & 0x00FF_FFFF) as u32,
+            active_space,
         };
         if raw_hover != 31 && raw_hover as usize >= state.row_count() {
             return None;
@@ -758,6 +797,7 @@ impl Controller {
         next.battery = cur.battery;
         next.wifi_phase = cur.wifi_phase;
         next.uptime_mins = cur.uptime_mins;
+        next.active_space = cur.active_space;
         self.open = Some(next);
         true
     }

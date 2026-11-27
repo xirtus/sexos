@@ -64,6 +64,7 @@ mod weather_glue;
 mod layout_plugin;
 mod layout_plugin_glue;
 mod theme_glue;
+mod space_slide_glue;
 use alloc::vec::Vec;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -10614,8 +10615,9 @@ unsafe fn program_pointer_button(button:u8,pressed:bool){
     program_pointer_send(p,x,y,kind);
     if POINTER_BUTTONS&7==0 {POINTER_CAPTURE=0;}
 }
-/// Wheel steps over a program window that is not the built-in Browser.
+/// Wheel steps over a program window that is not the built-in Browser (or SilkBar Space pills).
 unsafe fn program_pointer_wheel(steps:i8)->bool{
+    if space_slide_glue::wheel_steps(steps) { return true; }
     match program_pointer_target(){
         Some((_,p,x,y,true)) => program_pointer_send(p,x,y,sex_pdx::app_pointer::Kind::Wheel{steps}),
         _ => false,
@@ -10718,11 +10720,24 @@ unsafe fn wm_action(action: wm::WmAction) -> bool {
         A::Launcher => toggle_command_palette(),
         A::Spotlight => spotlight_glue::toggle(),
         A::Terminal => toggle_spindle(),
-        A::Workspace(n) => { if n < WORKSPACE_COUNT { switch_scene(n); } n < WORKSPACE_COUNT }
+        A::Workspace(n) => {
+            if n < WORKSPACE_COUNT {
+                if matches!(INTERACTION, InteractionState::Dragging { .. }) {
+                    space_slide_glue::carry_drag_to_space(n)
+                } else {
+                    switch_scene(n);
+                    true
+                }
+            } else {
+                false
+            }
+        }
         A::MoveToWorkspace(n) => match selected_frame_id() {
             Some(fid) if n < WORKSPACE_COUNT => reparent_frame_to_scene(fid, n, "super_shift_digit"),
             _ => false,
         },
+        A::MoveToNextWorkspace => space_slide_glue::move_focused_step(1, true),
+        A::MoveToPrevWorkspace => space_slide_glue::move_focused_step(-1, true),
         A::NextWorkspace => atlas_cycle_scene(1, "super_next"),
         A::PrevWorkspace => atlas_cycle_scene(-1, "super_prev"),
         A::Focus(dir) => if matches!(dir, wm::Dir::Right) && (*core::ptr::addr_of!(APP_MODIFIERS)).key(0).alt {
@@ -10946,16 +10961,23 @@ unsafe fn switcher_windows(ordered: &mut [u64; sex_pdx::window_switcher::MAX_ENT
 static mut OVERVIEW: sex_pdx::window_switcher::Session = sex_pdx::window_switcher::Session::new();
 unsafe fn overview_layout() -> Option<sex_pdx::window_switcher::Layout> {
     let count = OVERVIEW.state().count as usize;
-    sex_pdx::window_switcher::Layout::grid(desktop_width() as usize, desktop_height() as usize,
-        desktop_bar_height() as usize, count, sex_pdx::desktop_style::ui_scale())
+    let w = desktop_width() as usize;
+    let h = desktop_height() as usize;
+    let bar = desktop_bar_height() as usize;
+    let scale = sex_pdx::desktop_style::ui_scale();
+    let top = space_slide_glue::overview_top(w, h, bar, scale);
+    sex_pdx::window_switcher::Layout::grid(w, h, top, count, scale)
 }
 unsafe fn overview_toggle() -> bool {
     if OVERVIEW.is_open() { overview_close(false); return true; }
+    if space_slide_glue::is_mission_open() { space_slide_glue::close_mission_only(); return true; }
     if SWITCHER.is_open() { switcher_end(true); }
     if COMMAND_PALETTE_OPEN { toggle_command_palette(); }
     let mut ordered = [0u64; sex_pdx::window_switcher::MAX_ENTRIES];
     let count = switcher_windows(&mut ordered);
-    if !OVERVIEW.open_grid(&ordered[..count], FOCUSED_SURFACE_ID) { return false; }
+    if !OVERVIEW.open_grid(&ordered[..count], FOCUSED_SURFACE_ID) {
+        return space_slide_glue::open_empty_overview();
+    }
     switcher_send(OVERVIEW.state());
     sex_pdx::serial_record!("[shell.overview.open] windows={}", count);
     if let Some(l) = overview_layout() {
@@ -10964,6 +10986,7 @@ unsafe fn overview_toggle() -> bool {
             sex_pdx::serial_record!("[shell.overview.card] index={} sid={} x={} y={} w={} h={}", i, sid, x, y, w, h);
         }
     }
+    space_slide_glue::publish_overview_spaces();
     true
 }
 /// `keep`: go to the selected window; otherwise stay where focus was.
@@ -10971,10 +10994,12 @@ unsafe fn overview_close(keep: bool) {
     let Some(sid) = OVERVIEW.end(keep) else { return };
     if keep && sid != FOCUSED_SURFACE_ID { try_set_focus(sid); }
     switcher_send(sex_pdx::window_switcher::State::HIDDEN);
+    space_slide_glue::on_overview_closed();
     sex_pdx::serial_record!("[shell.overview.close] keep={} focus={}", keep as u8, FOCUSED_SURFACE_ID);
 }
 /// Keys while the overview is open; modifiers pass so their state stays true.
 unsafe fn overview_key(code: u8, value: u64) -> bool {
+    if space_slide_glue::overview_key(code, value) { return true; }
     if !OVERVIEW.is_open() || matches!(code, 0x1D | 0x2A | 0x36 | 0x38 | 0x5B | 0x5C | 0x61 | 0x64) { return false; }
     if value == 0 { return true; }
     let cols = overview_layout().map_or(1, |l| l.cols) as isize;
@@ -10991,6 +11016,7 @@ unsafe fn overview_key(code: u8, value: u64) -> bool {
     true
 }
 /// A click while the overview is open: a card goes there, anywhere else closes.
+#[allow(dead_code)]
 unsafe fn overview_click(px: i32, py: i32) {
     let hit = overview_layout().and_then(|l| if px < 0 || py < 0 { None } else { l.card_at(px as usize, py as usize) });
     match hit.and_then(|i| OVERVIEW.select(i)) {
@@ -11196,7 +11222,7 @@ pub unsafe fn tray_wake() -> Option<u64> {
     let now = sex_pdx::get_ticks();
     if let Some(t) = TRAY_WIFI_ASKED { return Some((t + 5_000).saturating_sub(now).clamp(1, 1_000)); }
     if TRAY_WIFI_DUE { return Some(TRAY_WIFI_RETRY.saturating_sub(now).clamp(1, 1_000)); }
-    [tray_items_glue::wake(), weather_glue::wake(), layout_plugin_glue::wake(), wifi_popover_glue::wake()].into_iter().flatten().min()
+    [tray_items_glue::wake(), weather_glue::wake(), layout_plugin_glue::wake(), wifi_popover_glue::wake(), space_slide_glue::wake()].into_iter().flatten().min()
 }
 /// A volume or mute click made while another answer was owed to Shell: sent once that
 /// answer is in. The kernel keeps one unread reply per domain, so a second answer
@@ -11964,6 +11990,7 @@ unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
         let old_focus = FOCUSED_SURFACE_ID;
         process_abs_tablet(arg0 as i32, arg1 as i32);
         program_pointer_motion();
+        space_slide_glue::on_pointer_move(POINTER_X, POINTER_Y);
         if SHELL_INTERACTION_CONTRACT_PROOF_ENABLED {
             let new_focus = FOCUSED_SURFACE_ID;
             let ok = (old_focus == new_focus) as u8;
@@ -12013,6 +12040,7 @@ unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
         if drag_move_focused(dx, dy) {
             mutated = true;
         }
+        space_slide_glue::on_pointer_move(POINTER_X, POINTER_Y);
         if resize_accumulate_delta(dx, dy) {
             mutated = true;
         }
@@ -12161,6 +12189,7 @@ unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
                             DRAG_CAPTURE_MOVE_SEEN = false;
                         }
                         DRAG_PENDING_ACTIVE = false;
+                        let _ = space_slide_glue::overview_release(POINTER_X, POINTER_Y);
                         try_transition(InteractionState::Idle);
                     }
                     InteractionState::Dragging { surface_id, .. } => {
@@ -12239,6 +12268,8 @@ unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
                 input_negative_mark_done();
             }
         }
+    } else if event_class == EV_WHEEL {
+        browser_wheel_input(arg0, arg1);
     } else {
         // Unknown/unrecognized HID event class — safely ignored.
         // This is the primary negative-path guard: malformed/unknown opcodes
@@ -13839,6 +13870,7 @@ unsafe fn switch_scene(scene_idx: u8) {
     let idx = scene_idx.min(WORKSPACE_COUNT - 1);
     if idx == ACTIVE_SCENE_IDX { return; }
     let prev = ACTIVE_SCENE_IDX;
+    space_slide_glue::before_switch_scene(prev, idx);
     motion_hint(if idx > prev { 1 } else { -1 });
     // Each workspace remembers the window that had focus there.
     WM_SCENE_FOCUS[(prev as usize).min(ATLAS_MAX_SCENES - 1)] = FOCUSED_SURFACE_ID;
@@ -24848,6 +24880,9 @@ unsafe fn silk_drag_end_mark(surface_id: u64) {
 /// so keyboard focus changes during drag do not corrupt the target.
 unsafe fn drag_move_focused(dx: i32, dy: i32) -> bool {
     if let InteractionState::Dragging { surface_id, .. } = INTERACTION {
+        if dx != 0 || dy != 0 {
+            let _ = space_slide_glue::maybe_unsnap_on_drag_move(surface_id, POINTER_X, POINTER_Y);
+        }
         let move_result = move_surface_by(surface_id, dx, dy);
         let moved = move_result.is_some();
         if let Some((nx, ny, clamped)) = move_result {
@@ -24975,66 +25010,11 @@ unsafe fn clear_resize_if_dead() {
     }
 }
 
-/// Evaluate drag-to-snap at pointer release. Applies SnapLeft, SnapRight, or zoom
+/// Evaluate drag-to-snap at pointer release. Applies SnapLeft, SnapRight, corners, or zoom
 /// based on final pointer position. Uses existing 0xEC display path. Frame-only.
 /// Returns true if snap was applied (caller should set mutated).
 unsafe fn try_snap_on_drag_release(surface_id: u64, px: i32, py: i32) -> bool {
-    if !surface_is_alive(surface_id) || is_tombstoned(surface_id) {
-        serial_println!("[silk.snap.reject.dead] sid={} reason=dead", surface_id);
-        return false;
-    }
-    let frame_id = match frame_for_surface(surface_id) {
-        Some(fid) => fid,
-        None => {
-            serial_println!("[silk.snap.none] sid={} reason=no_frame x={} y={}", surface_id, px, py);
-            return false;
-        }
-    };
-    if frame_is_minimized(frame_id) {
-        serial_println!("[silk.snap.reject.dead] sid={} reason=minimized", surface_id);
-        return false;
-    }
-    // Top snap needs the pointer pushed up into the bar: a title bar dragged sideways
-    // stays in the top band and must not maximize its window.
-    let near_top   = py < desktop_bar_height().saturating_sub(SNAP_TOP_PX / 2).max(1);
-    let near_left  = px < SNAP_EDGE_PX;
-    let near_right = px >= desktop_width() - SNAP_EDGE_PX;
-    if near_top {
-        serial_println!("[silk.snap.hit.top] sid={} frame={} x={} y={}", surface_id, frame_id, px, py);
-        if !frame_is_zoomed(frame_id) && zoom_frame(frame_id) {
-            serial_println!("[silk.snap.apply] sid={} frame={} kind=top", surface_id, frame_id);
-            return true;
-        }
-        serial_println!("[silk.snap.none] sid={} reason=top_zoom_skip x={} y={}", surface_id, px, py);
-        return false;
-    }
-    if near_left {
-        serial_println!("[silk.snap.hit.left] sid={} frame={} x={} y={}", surface_id, frame_id, px, py);
-        let cw = desktop_width() as u32;
-        let ch = (desktop_height() - desktop_bar_height()) as u32;
-        let (nx, ny, nw, nh) = (0i32, desktop_bar_height(), cw / 2, ch);
-        pdx_call(SLOT_DISPLAY, 0xEC, surface_id,
-            (ny as u64) << 32 | nx as u64,
-            (nh as u64) << 32 | nw as u64);
-        update_local_geometry(surface_id, nx, ny, nw, nh);
-        serial_println!("[silk.snap.apply] sid={} frame={} kind=left x={} y={} w={} h={}", surface_id, frame_id, nx, ny, nw, nh);
-        return true;
-    }
-    if near_right {
-        serial_println!("[silk.snap.hit.right] sid={} frame={} x={} y={}", surface_id, frame_id, px, py);
-        let cw = desktop_width() as u32;
-        let ch = (desktop_height() - desktop_bar_height()) as u32;
-        let half_w = cw / 2;
-        let (nx, ny, nw, nh) = (half_w as i32, desktop_bar_height(), cw - half_w, ch);
-        pdx_call(SLOT_DISPLAY, 0xEC, surface_id,
-            (ny as u64) << 32 | nx as u64,
-            (nh as u64) << 32 | nw as u64);
-        update_local_geometry(surface_id, nx, ny, nw, nh);
-        serial_println!("[silk.snap.apply] sid={} frame={} kind=right x={} y={} w={} h={}", surface_id, frame_id, nx, ny, nw, nh);
-        return true;
-    }
-    serial_println!("[silk.snap.none] sid={} x={} y={}", surface_id, px, py);
-    false
+    space_slide_glue::on_drag_release(surface_id, px, py)
 }
 
 /// Compute new surface geometry from current bounds, edge, and pointer delta.
@@ -25369,8 +25349,8 @@ fn hit_target_label(target: HitTarget, silkbar_handled: bool) -> (&'static str, 
 /// Emits [shell.frame.rim.drag.start] for rim drag, [shell.frame.chrome.capture] for other chrome.
 unsafe fn click_hit_test_and_focus(px: i32, py: i32, buttons_val: u8) -> (HitTarget, bool) {
     if buttons_val&1!=0&&recording_stop_hit(px,py){return(HitTarget::None,true);}
-    // The overview takes every click while it is open.
-    if OVERVIEW.is_open() { overview_click(px, py); return (HitTarget::None, true); }
+    // The overview / Mission Control takes every click while it is open.
+    if space_slide_glue::overview_press(px, py) { return (HitTarget::None, true); }
     if SCREENSHOT.is_open() { return (HitTarget::None, true); }
     if TRAY_VIEW.menu != sex_pdx::tray::Menu::None && py >= desktop_bar_height() { tray_click(px, py); return (HitTarget::None, true); }
     if spotlight_glue::press(px, py) { return (HitTarget::None, true); }
@@ -26016,6 +25996,9 @@ fn handle_silkbar_click(px: i32, py: i32) -> bool {
     if unsafe { bg_apps_glue::handle_top_bar_click(px, py) } {
         return true;
     }
+    if unsafe { space_slide_glue::handle_silkbar_click(px, py) } {
+        return true;
+    }
     let ux = px as usize;
     let uy = py as usize;
     let m=chrome_metrics();let mut bar=DEFAULT_SILK_BAR;
@@ -26030,6 +26013,7 @@ fn handle_silkbar_click(px: i32, py: i32) -> bool {
             unsafe {
                 let prev = ACTIVE_SCENE_IDX;
                 if prev != ws_idx as u8 {
+                    space_slide_glue::before_switch_scene(prev, ws_idx as u8);
                     motion_hint(if ws_idx as u8 > prev { 1 } else { -1 });
                     ACTIVE_SCENE_IDX = ws_idx as u8;
                     sync_scene_visibility();
@@ -26718,7 +26702,7 @@ pub extern "C" fn _start() -> ! {
         unsafe { workspace_refresh_poll(); shell_lifecycle_poll(); display_scale_poll(); shell_close_poll(); shell_memory_poll(); shell_registration_reply_poll(); clipboard_intake_poll(); clipboard_poll(); app_input_poll(); desktop_state_poll(); launcher_focus_poll(); spindle_view_poll(); document_view_poll(); palette_visibility_poll(); palette_text_poll(); linen_text_poll(); linen_async_poll(); notification_poll(); }
         unsafe { workspace_refresh_poll(); shell_lifecycle_poll(); display_scale_poll(); shell_close_poll(); shell_memory_poll(); shell_registration_reply_poll(); clipboard_intake_poll(); clipboard_poll(); autofill_routes::poll(); app_input_poll(); desktop_state_poll(); launcher_focus_poll(); spindle_view_poll(); document_view_poll(); palette_visibility_poll(); palette_text_poll(); linen_text_poll(); linen_async_poll(); notification_poll(); tray_tick(); laptop_poll(); }
         bt_panel::poll();
-        unsafe { decorations_glue::poll(); silkbar_menus_glue::poll(); bg_apps_glue::poll(); spotlight_glue::poll(); tray_items_glue::poll(); layouts_glue::poll(); silk_ctl_glue::poll(); hot_corners_glue::poll(); widgets_glue::poll(); weather_glue::poll(); layout_plugin_glue::poll(); startup::poll(); boot_windows::poll(); }
+        unsafe { decorations_glue::poll(); silkbar_menus_glue::poll(); bg_apps_glue::poll(); spotlight_glue::poll(); tray_items_glue::poll(); layouts_glue::poll(); silk_ctl_glue::poll(); hot_corners_glue::poll(); widgets_glue::poll(); weather_glue::poll(); layout_plugin_glue::poll(); space_slide_glue::poll(); startup::poll(); boot_windows::poll(); }
         unsafe { sound_panel_poll(); }
         // Retain failed notification attempts while continuing normal receives.
         // Success means enqueue only; sexinput validates caller and version.
@@ -27616,6 +27600,7 @@ pub extern "C" fn _start() -> ! {
                         } else if !left_held {
                             match INTERACTION {
                                 InteractionState::ClickPending => {
+                                    let _ = space_slide_glue::overview_release(POINTER_X, POINTER_Y);
                                     try_transition(InteractionState::Idle);
                                 }
                                 InteractionState::Dragging { surface_id, .. } => {
@@ -27658,6 +27643,7 @@ pub extern "C" fn _start() -> ! {
                         if drag_move_focused(dx as i32, dy as i32) {
                             mutated = true;
                         }
+                        space_slide_glue::on_pointer_move(POINTER_X, POINTER_Y);
                         if resize_accumulate_delta(dx as i32, dy as i32) {
                             mutated = true;
                         }
@@ -28942,6 +28928,7 @@ pub extern "C" fn _start() -> ! {
                             }
                             process_abs_tablet(msg.arg0 as i32, msg.arg1 as i32);
                             program_pointer_motion();
+                            space_slide_glue::on_pointer_move(POINTER_X, POINTER_Y);
                             if matches!(INTERACTION, InteractionState::ClickPending) && DRAG_PENDING_ACTIVE {
                                 let dx = POINTER_X - DRAG_PENDING_START_X;
                                 let dy = POINTER_Y - DRAG_PENDING_START_Y;
@@ -29135,6 +29122,7 @@ pub extern "C" fn _start() -> ! {
                             if drag_move_focused(dx, dy) {
                                 mutated = true;
                             }
+                            space_slide_glue::on_pointer_move(POINTER_X, POINTER_Y);
                             if resize_accumulate_delta(dx, dy) {
                                 mutated = true;
                             }
@@ -29227,6 +29215,7 @@ pub extern "C" fn _start() -> ! {
                                             serial_println!("[silk-shell.click.up] btn={} x={} y={}",
                                                 button, POINTER_X, POINTER_Y);
                                             DRAG_PENDING_ACTIVE = false;
+                                            let _ = space_slide_glue::overview_release(POINTER_X, POINTER_Y);
                                             try_transition(InteractionState::Idle);
                                         }
                                         InteractionState::Dragging { surface_id, .. } => {
@@ -29262,6 +29251,11 @@ pub extern "C" fn _start() -> ! {
                         }
                     }
                 }
+            sex_pdx::space_slide::OP_TOUCHPAD_GESTURE => {
+                unsafe {
+                    let _ = space_slide_glue::handle_gesture(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2);
+                }
+            }
             OP_SCENE_SETTINGS_CMD => {
                 // Scene Settings protocol command.
                 // Dispatch is synchronous, non-blocking, no reply wait.
