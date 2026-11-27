@@ -58,11 +58,17 @@ pub fn receive(caller: u32, w0: u64, w1: u64) -> bool {
 
 /// Currently open menu kind, if any (used to highlight the active top-bar trigger).
 pub fn active_kind() -> Option<MenuKind> {
+    if crate::wifi_popover::is_open() {
+        return Some(MenuKind::WifiPopover);
+    }
     unsafe { SHOWN.map(|m| m.kind) }
 }
 
 /// Panel rectangle for `frost::glass_panels`.
 pub fn glass_rect(w: usize, h: usize, scale: u32) -> Option<(usize, usize, usize, usize)> {
+    if let Some(r) = crate::wifi_popover::glass_rect(w, h, scale) {
+        return Some(r);
+    }
     let m = (unsafe { SHOWN })?;
     Layout::new(&m, w, h, scale).map(|l| l.panel)
 }
@@ -200,6 +206,9 @@ fn put_bytes(s: &[u8], out: &mut [u8], pos: &mut usize) {
 
 /// Renders the open SilkBar dropdown, status popover, or right-click context menu.
 pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usize, scene: &crate::scene::SceneSnapshot) {
+    if crate::wifi_popover::draw(fb, w, h, total, scale, bar) {
+        return;
+    }
     let Some(m) = (unsafe { SHOWN }) else { return };
     let Some(l) = Layout::new(&m, w, h, scale) else { return };
     let sc = l.scale;

@@ -26,13 +26,26 @@ unsafe fn send_menu() {
 }
 
 pub unsafe fn is_open() -> bool {
-    (*core::ptr::addr_of!(CTRL)).is_open()
+    (*core::ptr::addr_of!(CTRL)).is_open() || crate::wifi_popover_glue::is_open()
 }
 
 pub unsafe fn close(reason: &str) {
     if (*core::ptr::addr_of_mut!(CTRL)).close() {
         send_menu();
         sex_pdx::serial_record!("[shell.silkbar_menu] open=0 reason={}", reason);
+    }
+    crate::wifi_popover_glue::close(reason);
+}
+
+pub unsafe fn display_restarted() {
+    if (*core::ptr::addr_of!(CTRL)).is_open() {
+        send_menu();
+    }
+}
+
+pub unsafe fn launch_settings_view() {
+    if !launch_named_program("tatami", true) {
+        crate::toggle_scene_settings_panel();
     }
 }
 
@@ -72,6 +85,22 @@ unsafe fn build_state(kind: MenuKind, anchor_x: i32, anchor_y: i32) -> MenuState
 
 /// Opens (or toggles closed if already open) a top-bar dropdown or status popover.
 pub unsafe fn open_or_toggle_top(kind: MenuKind, anchor_x: i32) {
+    let y = crate::desktop_bar_height() + 4 * scale() as i32;
+    if kind == MenuKind::WifiPopover {
+        if crate::wifi_popover_glue::is_open() {
+            close("toggle");
+            return;
+        }
+        if (*core::ptr::addr_of_mut!(CTRL)).close() {
+            send_menu();
+        }
+        if crate::TRAY_VIEW.menu != sex_pdx::tray::Menu::None {
+            crate::tray_close();
+        }
+        crate::wifi_popover_glue::open(anchor_x, y);
+        return;
+    }
+    crate::wifi_popover_glue::close("switch");
     let cur = (*core::ptr::addr_of!(CTRL)).state();
     if cur.is_some_and(|s| s.kind == kind) {
         close("toggle");
@@ -80,7 +109,6 @@ pub unsafe fn open_or_toggle_top(kind: MenuKind, anchor_x: i32) {
     if crate::TRAY_VIEW.menu != sex_pdx::tray::Menu::None {
         crate::tray_close();
     }
-    let y = crate::desktop_bar_height() + 4 * scale() as i32;
     let st = build_state(kind, anchor_x, y);
     (*core::ptr::addr_of_mut!(CTRL)).open(st);
     send_menu();
@@ -200,9 +228,7 @@ unsafe fn dispatch_action(action: MenuAction) {
             }
         }
         MenuAction::LaunchSettings | MenuAction::DisplaySettings | MenuAction::NetworkSettings => {
-            if !launch_named_program("tatami", false) {
-                crate::toggle_scene_settings_panel();
-            }
+            launch_settings_view();
         }
         MenuAction::RefreshDesktop => {
             crate::sync_scene_visibility();
@@ -342,6 +368,9 @@ unsafe fn dispatch_action(action: MenuAction) {
 
 /// Handles a left press below the bar while a SilkBar menu/popover/context menu is open.
 pub unsafe fn press(px: i32, py: i32) -> bool {
+    if crate::wifi_popover_glue::is_open() {
+        return crate::wifi_popover_glue::press(px, py);
+    }
     let ctrl = &mut *core::ptr::addr_of_mut!(CTRL);
     if !ctrl.is_open() {
         return false;
@@ -386,6 +415,7 @@ pub unsafe fn button(button: u8, pressed: bool) -> bool {
             if crate::TRAY_VIEW.menu != sex_pdx::tray::Menu::None {
                 crate::tray_close();
             }
+            crate::wifi_popover_glue::close("right_click");
             let st = build_state(MenuKind::DesktopContext, x, y);
             (*core::ptr::addr_of_mut!(CTRL)).open(st);
             send_menu();
@@ -400,8 +430,11 @@ pub unsafe fn button(button: u8, pressed: bool) -> bool {
     open
 }
 
-/// Escape dismisses an open SilkBar dropdown, popover, or context menu.
+/// Keyboard input while a SilkBar dropdown, Wi-Fi popover, or context menu is open.
 pub unsafe fn key(code: u8, value: u64) -> bool {
+    if crate::wifi_popover_glue::key(code, value) {
+        return true;
+    }
     if !is_open() || code != 0x01 {
         return false;
     }
@@ -413,15 +446,38 @@ pub unsafe fn key(code: u8, value: u64) -> bool {
 
 /// Main loop poll: updates row hover highlight and performs macOS-style top-bar hover switching.
 pub unsafe fn poll() {
+    crate::wifi_popover_glue::poll();
+    let (px, py) = (crate::POINTER_X, crate::POINTER_Y);
+    let bar_h = crate::desktop_bar_height();
+    if crate::wifi_popover_glue::is_open() {
+        if py >= 0 && py < bar_h && px >= 0 && !crate::wifi_popover_glue::is_password_focused() {
+            if let Some((trig, anchor_x)) = top_bar_trigger_at(px as usize, py as usize) {
+                if trig != TopBarTrigger::Wifi {
+                    crate::wifi_popover_glue::close("hover");
+                    let y = bar_h + 4 * scale() as i32;
+                    let st = build_state(trig.menu_kind(), anchor_x, y);
+                    (*core::ptr::addr_of_mut!(CTRL)).open(st);
+                    send_menu();
+                }
+            }
+        }
+        return;
+    }
     let ctrl = &mut *core::ptr::addr_of_mut!(CTRL);
     if !ctrl.is_open() {
         return;
     }
-    let (px, py) = (crate::POINTER_X, crate::POINTER_Y);
-    let bar_h = crate::desktop_bar_height();
     // macOS-style hover-switching across top-bar menu items while a top-bar menu is open.
     if py >= 0 && py < bar_h && px >= 0 {
         if let Some((trig, anchor_x)) = top_bar_trigger_at(px as usize, py as usize) {
+            if trig == TopBarTrigger::Wifi {
+                if ctrl.close() {
+                    send_menu();
+                }
+                let y = bar_h + 4 * scale() as i32;
+                crate::wifi_popover_glue::open(anchor_x, y);
+                return;
+            }
             if ctrl.hover_top_bar(trig, anchor_x, bar_h, scale()) {
                 send_menu();
                 return;
