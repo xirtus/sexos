@@ -758,6 +758,12 @@ unsafe fn force_quit_item(idx: usize) {
     sex_pdx::serial_record!("[shell.bg_apps.force_quit] idx={} sid={}", idx, sid);
 }
 
+/// Live `(open_windows, parked_apps)` summary for the Meta Control Hub.
+pub unsafe fn summary_counts() -> (u8, u8) {
+    let st = collect_state();
+    (st.open_count, st.parked_count)
+}
+
 /// Handles left clicks below the bar while a `bg_apps` overlay/sheet is open.
 pub unsafe fn press(px: i32, py: i32) -> bool {
     if ctrl().overlay == OverlayKind::None {

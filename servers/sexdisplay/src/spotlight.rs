@@ -460,6 +460,11 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
     draw_search_icon(fb, w, h, total, sb.0 + 20 * s, sb.1 + sb.3 / 2 - s, s, p.accent);
 
     let calc = eval_calc(st.query.as_str());
+    let quick_cmd = if calc.is_none() {
+        sex_pdx::meta_hub::parse_quick_command(st.query.as_str())
+    } else {
+        None
+    };
     let mut calc_pill_w = 0usize;
     if let Some(res) = calc {
         let rb = res.as_str().as_bytes();
@@ -471,6 +476,23 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
         fill_rounded(fb, w, h, total, (px, py, pw, ph), 8 * s, p.pill_active);
         let ty = py + ph.saturating_sub(line_h) / 2;
         draw_text(fb, w, h, total, rb, px + 10 * s, ty, p.on_active, sc, tw);
+        calc_pill_w = pw + 16 * s;
+    } else if let Some(cmd) = quick_cmd {
+        let mut qbuf = [0u8; 48];
+        qbuf[0] = b'>';
+        qbuf[1] = b' ';
+        let mut tbuf = [0u8; 48];
+        let tlen = sex_pdx::meta_hub::format_quick_command(cmd, &mut tbuf).min(46);
+        qbuf[2..2 + tlen].copy_from_slice(&tbuf[..tlen]);
+        let rb = &qbuf[..2 + tlen];
+        let tw = super::glyphs::ui_width(rb, sc).unwrap_or(0);
+        let pw = (tw + 20 * s).min(sb.2 / 2);
+        let ph = sb.3.saturating_sub(14 * s);
+        let px = sb.0 + sb.2.saturating_sub(pw + 8 * s);
+        let py = sb.1 + (sb.3.saturating_sub(ph)) / 2;
+        fill_rounded(fb, w, h, total, (px, py, pw, ph), 8 * s, p.pill_active);
+        let ty = py + ph.saturating_sub(line_h) / 2;
+        draw_text(fb, w, h, total, rb, px + 10 * s, ty, p.on_active, sc, pw.saturating_sub(16 * s));
         calc_pill_w = pw + 16 * s;
     }
 
@@ -520,6 +542,8 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
     if shown == 0 {
         let msg: &[u8] = if calc.is_some() {
             b"Calculator result ready above"
+        } else if quick_cmd.is_some() {
+            b"Press Enter to apply quick control"
         } else if !st.query.as_str().trim().is_empty() {
             b"Press Enter to run program directly"
         } else {

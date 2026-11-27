@@ -161,6 +161,104 @@ pub unsafe fn is_password_focused() -> bool {
     glue().ctrl.is_password_focused()
 }
 
+fn rssi_to_bars(rssi: i8) -> u8 {
+    if rssi == 0 {
+        4
+    } else if rssi >= -55 {
+        4
+    } else if rssi >= -67 {
+        3
+    } else if rssi >= -77 {
+        2
+    } else if rssi >= -88 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Live Wi-Fi summary `(enabled, connected, rssi_bars, ssid_bytes)` for the Meta Control Hub.
+pub unsafe fn summary() -> (bool, bool, u8, &'static [u8]) {
+    let g = glue();
+    let phase = if g.has_state {
+        g.fetched_state.phase
+    } else {
+        crate::TRAY.wifi
+    };
+    let connected = phase == ws::CONNECTED;
+    let enabled = if g.has_state {
+        phase != ws::OFF && phase != ws::NONE
+    } else if phase == ws::NONE {
+        g.want_radio.unwrap_or(false)
+    } else {
+        phase != ws::OFF
+    };
+    let bars = if connected && g.has_active_info {
+        rssi_to_bars(g.active_info.rssi)
+    } else if connected {
+        4
+    } else {
+        0
+    };
+    let ssid: &'static [u8] = if connected && g.has_active_info && g.active_ssid_len > 0 {
+        &g.active_ssid[..g.active_ssid_len]
+    } else {
+        &[]
+    };
+    (enabled, connected, bars, ssid)
+}
+
+/// Sets Wi-Fi radio power directly from the Meta Control Hub or Spotlight quick command.
+pub unsafe fn set_radio(on: bool) {
+    let g = glue();
+    let now = sex_pdx::get_ticks();
+    g.want_leave = false;
+    if let Some(mut j) = g.want_join.take() {
+        j.scrub();
+    }
+    g.want_scan = false;
+    g.want_radio = Some(on);
+    if on {
+        g.force_fetch_scan = true;
+        g.last_spin_at = now;
+    }
+    if !g.has_state {
+        crate::TRAY.wifi = if on { ws::READY } else { ws::OFF };
+    }
+    sync_display();
+    pump_net(now);
+    sex_pdx::serial_record!("[shell.meta_hub.wifi] radio={}", on as u8);
+}
+
+/// Toggles Wi-Fi radio state from the Meta Control Hub quick pill.
+pub unsafe fn toggle_radio() {
+    let (enabled, _, _, _) = summary();
+    set_radio(!enabled);
+}
+
+/// Triggers a quiet background Wi-Fi status fetch once if SSID has not yet been read.
+pub unsafe fn refresh_background() {
+    let g = glue();
+    let now = sex_pdx::get_ticks();
+    if !g.has_state && g.waiting == Waiting::None && !other_reply_owed(now) {
+        g.want_poll = true;
+        pump_net(now);
+    }
+}
+
+/// Opens the interactive Wi-Fi Scanner Popover from the Meta Control Hub.
+pub unsafe fn open_from_meta_hub() {
+    if crate::COMMAND_PALETTE_OPEN {
+        crate::toggle_command_palette();
+    }
+    if crate::spotlight_glue::is_open() {
+        crate::spotlight_glue::close("wifi_scanner");
+    }
+    let anchor_x = (crate::desktop_width() - 320).max(16);
+    let bar_h = crate::desktop_bar_height();
+    open(anchor_x, bar_h);
+}
+
 /// True while waiting on `sexnet` (`SLOT_NET`) for a Wi-Fi popover reply.
 pub unsafe fn answer_owed() -> bool {
     let g = glue();
