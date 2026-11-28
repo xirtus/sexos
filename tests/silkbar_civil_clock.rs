@@ -101,8 +101,11 @@ fn text(line:&[u8])->&str{core::str::from_utf8(line).unwrap().trim_end()}
  let mut c=CivilClock::new();receive(&mut c,wire(State::Snapshot,MIN+86_399,1),0).unwrap();assert_eq!(text(&civil_clock_lines(&c)[0]),"UTC 23:59:59");
  receive(&mut c,wire(State::Snapshot,MIN+86_400,2),0).unwrap();assert_eq!(text(&civil_clock_lines(&c)[0]),"UTC 00:00:00");
  for(sequence,state)in[(3,State::Unknown),(4,State::Unavailable)]{receive(&mut c,wire(state,0,sequence),0).unwrap();assert_eq!(c.seconds(),0);assert_eq!(c.high_water(),MIN+86_400);}
- receive(&mut c,wire(State::Snapshot,MIN+86_399,5),0).unwrap();assert_eq!(c.state(),State::Rollback);assert_eq!(c.seconds(),0);assert_eq!(text(&civil_clock_lines(&c)[0]),"UTC blocked");
- assert_eq!(receive(&mut c,wire(State::Snapshot,MAX,6),0),Err(Reject::Terminal));assert_eq!(c.high_water(),MIN+86_400);
+ // A lower snapshot is the time keeper correcting a wrong hardware clock: shown.
+ receive(&mut c,wire(State::Snapshot,MIN+86_399,5),0).unwrap();assert_eq!(c.state(),State::Snapshot);assert_eq!(c.high_water(),MIN+86_399);assert_eq!(text(&civil_clock_lines(&c)[0]),"UTC 23:59:59");
+ // Only the producer's own Rollback blocks it, for good.
+ receive(&mut c,wire(State::Rollback,0,6),0).unwrap();assert_eq!(c.seconds(),0);assert_eq!(text(&civil_clock_lines(&c)[0]),"UTC blocked");
+ assert_eq!(receive(&mut c,wire(State::Snapshot,MAX,7),0),Err(Reject::Terminal));assert_eq!(c.high_water(),MIN+86_399);
 }
 #[test]fn explicit_rollback_and_finite_sequence_exhaustion_are_permanent_and_nonnumeric(){
  for(state,sequence)in[(State::Rollback,2),(State::Exhausted,2),(State::Snapshot,u32::MAX)]{
