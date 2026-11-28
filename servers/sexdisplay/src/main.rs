@@ -4912,7 +4912,7 @@ pub extern "C" fn _start() -> ! {
     // Intel display engine: receipt of what firmware lit, then take the
     // panel over with our own flipped buffers (slice L3). Any refusal keeps
     // the firmware framebuffer exactly as it was.
-    if intel::report()&&unsafe{(*core::ptr::addr_of!(GPU)).is_none()}{
+    if intel::report()&&intel::TAKEOVER&&unsafe{(*core::ptr::addr_of!(GPU)).is_none()}{
         match intel::take_over(geometry.width,geometry.height,address,geometry.pitch/4){
             Ok(gpu)=>unsafe{FB_PTR=gpu.front_address();FB_PITCH=gpu.pitch() as u32;INTEL=Some(gpu);},
             Err(reason)=>sex_pdx::serial_record!("[display.intel.takeover] takeover=0 reason={}",reason),
