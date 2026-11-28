@@ -21,6 +21,10 @@ pub mod uuid {
     pub const AV_REMOTE_CONTROL_TARGET: u16 = 0x110C;
     pub const AV_REMOTE_CONTROL: u16 = 0x110E;
     pub const AV_REMOTE_CONTROL_CONTROLLER: u16 = 0x110F;
+    pub const RFCOMM: u16 = 0x0003;
+    pub const HANDSFREE: u16 = 0x111E;
+    pub const HANDSFREE_AG: u16 = 0x111F;
+    pub const GENERIC_AUDIO: u16 = 0x1203;
 }
 
 pub mod attr {
@@ -226,6 +230,44 @@ pub fn a2dp_sink(records: &[Record]) -> Option<A2dpSink> {
     })
 }
 
+/// What HFP needs from a headset's Hands-Free record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Handsfree { pub channel: u8, pub version: u16, pub features: u16 }
+
+/// The first record that is a Hands-Free unit with RFCOMM on a server channel.
+pub fn handsfree(records: &[Record]) -> Option<Handsfree> {
+    records.iter().find_map(|r| {
+        if !r.get(attr::SERVICE_CLASS_ID_LIST)?.has_uuid(uuid::HANDSFREE) { return None; }
+        let (_, channel) = r.protocol(uuid::RFCOMM)?;
+        if !(1..=30).contains(&channel) { return None; }
+        Some(Handsfree { channel: channel as u8, version: r.profile_version(uuid::HANDSFREE).unwrap_or(0),
+            features: r.get(attr::SUPPORTED_FEATURES).and_then(|e| e.as_uint()).unwrap_or(0) as u16 })
+    })
+}
+
+/// Our RFCOMM server channel for the Hands-Free Audio Gateway.
+pub const AG_CHANNEL: u8 = 13;
+
+/// Our own HFP Audio Gateway record (HFP 1.8, RFCOMM channel `AG_CHANNEL`). `features`:
+/// the SDP feature bits (three-way, EC/NR, voice recognition, in-band ring, voice tag,
+/// wide band speech at bit 5).
+pub fn handsfree_ag_record(features: u16) -> Record {
+    use Element as E;
+    Record(alloc::vec![
+        (attr::SERVICE_RECORD_HANDLE, E::u32(0x0001_0004)),
+        (attr::SERVICE_CLASS_ID_LIST, E::Seq(alloc::vec![E::uuid(uuid::HANDSFREE_AG), E::uuid(uuid::GENERIC_AUDIO)])),
+        (attr::PROTOCOL_DESCRIPTOR_LIST, E::Seq(alloc::vec![
+            E::Seq(alloc::vec![E::uuid(uuid::L2CAP)]),
+            E::Seq(alloc::vec![E::uuid(uuid::RFCOMM), E::Uint(AG_CHANNEL as u64, 1)]),
+        ])),
+        (attr::BROWSE_GROUP_LIST, E::Seq(alloc::vec![E::uuid(uuid::PUBLIC_BROWSE_ROOT)])),
+        (attr::PROFILE_DESCRIPTOR_LIST, E::Seq(alloc::vec![E::Seq(alloc::vec![E::uuid(uuid::HANDSFREE), E::u16(0x0108)])])),
+        // Network: 1 means "able to reject a call"; we have no network, so 0.
+        (0x0301, E::Uint(0, 1)),
+        (attr::SUPPORTED_FEATURES, E::u16(features)),
+    ])
+}
+
 fn header(id: u8, tid: u16, params: &[u8]) -> Vec<u8> {
     let mut p = alloc::vec![id];
     p.extend_from_slice(&tid.to_be_bytes());
@@ -259,6 +301,10 @@ impl Client {
     /// (keep it under the channel's MTU).
     pub fn new(class: u16, attrs: &[u16], max_bytes: u16) -> Client {
         Client { class, attrs: attrs.to_vec(), tid: 0, got: Vec::new(), rounds: 0, max_bytes: max_bytes.max(7) }
+    }
+    /// The Hands-Free search (a headset's HFP record).
+    pub fn handsfree() -> Client {
+        Client::new(uuid::HANDSFREE, &[attr::SERVICE_CLASS_ID_LIST, attr::PROTOCOL_DESCRIPTOR_LIST, attr::PROFILE_DESCRIPTOR_LIST, attr::SUPPORTED_FEATURES], 600)
     }
     /// The A2DP Sink search.
     pub fn a2dp_sink() -> Client {

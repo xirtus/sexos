@@ -14,6 +14,8 @@ extern crate alloc;
 
 #[cfg(feature = "baseline-jit")]
 pub mod baseline;
+pub mod capture;
+pub mod recorder;
 pub mod code_cache;
 pub mod document;
 pub mod storage;
@@ -21,6 +23,8 @@ pub mod webgl;
 #[cfg(sexjs_native)]
 mod native;
 pub use document::{ClassicScript, Document, FetchAsk, WsAsk};
+pub use capture::{Capture, CaptureAsk, Decision};
+pub use recorder::Recorders;
 pub use code_cache::CodeCache;
 
 use alloc::{format, string::String, vec::Vec};
@@ -148,6 +152,39 @@ pub mod op {
     /// over the quota), `remove` or `keys` (the keys starting with `key`, that part cut,
     /// one per line).
     pub const EXTENSION: u32 = 39;
+    /// Camera and microphone (`navigator.mediaDevices`), by verb: (`secure`) `1` when
+    /// the page may ask at all; (`ask`, id, audio 0/1, video 0/1, audio device, video
+    /// device) a `getUserMedia` call, which the browser answers with
+    /// `capture\tID\tRESULT\tAUDIO_LABEL\tAUDIO_ID\tVIDEO_LABEL\tVIDEO_ID\tW\tH\tFPS`,
+    /// RESULT `ok`, `denied`, `none` or `busy`; (`display`, id) a `getDisplayMedia`
+    /// call, which the Shell asks the person about and the browser answers the same
+    /// way, with `\tSURFACE` (`monitor` or `window`) after FPS and `screen` as the
+    /// video id; (`use`, audio 0/1, video 0/1, screen 0/1) which kinds the page's live
+    /// tracks still use, so the browser can let the others go; (`devices`) the
+    /// `enumerateDevices` lines; (`state`, `camera` or `microphone`) the permission
+    /// state. The browser also dispatches `capturegone\tKIND` (KIND `audio`, `video` or
+    /// `screen`) when a device stops (unplugged, the person took it back, or stopped
+    /// sharing), `capturemute\tKIND\t0|1`, and `devicechange`.
+    pub const CAPTURE: u32 = 40;
+    /// WebRTC peer connections (`RTCPeerConnection`), run by the browser (sex-rtc): (`new`,
+    /// ICE servers as `url\tusername\tcredential` lines, `all` or `relay`) answers
+    /// `{"id":N,...}`; then (verb, id, ...) with verb `offer`, `answer`, `local`/`remote`
+    /// (type, sdp; an empty sdp is made by the browser), `addtrack`/`addtransceiver`
+    /// (kind, direction, source, stream ids, track id, encodings), `removetrack`,
+    /// `direction`, `stop`, `prefs`, `replace`, `params` (transceiver, ...), `candidate`
+    /// (line, mid), `desc`, `stats`, `close`, `restart`. Answers JSON with the peer's
+    /// `state`, or `!Name\tmessage` for an error. The browser dispatches
+    /// `rtc\tID\tcandidate\tMID\tLINE` (empty LINE: gathering done), `rtc\tID\tgathering|ice|connection\tSTATE`
+    /// and `rtc\tID\tunmute\tTRANSCEIVER`. A remote track's pictures are the live source `rtc:ID:N`.
+    pub const RTC: u32 = 42;
+    /// Web Audio (`AudioContext` and its nodes): a text verb of
+    /// `sex_webaudio::Hub::call` (new, node, connect, connectparam, disconnect, param,
+    /// get, set, start, stop, state, time, reduction). The graph runs in the browser;
+    /// it dispatches `audio\tended\tCTX\tNODE` when a source node finishes.
+    pub const AUDIO: u32 = 41;
+    /// Web Audio's bytes (`sex_webaudio::Hub::call_bytes`): analyser data, buffers,
+    /// periodic waves, filter responses, offline renders and `decodeAudioData`.
+    pub const AUDIO_DATA: u32 = 77;
     /// (id): the oldest message not yet taken (text, or with bit 16 an ArrayBuffer).
     pub const WS_TAKE: u32 = 74;
     /// (name, source, kind+provenance): compiled bytecode for it, if the browser's code
@@ -156,6 +193,14 @@ pub mod op {
     pub const CODE_GET: u32 = 75;
     /// (bytecode): the answer to the last CODE_GET that came back empty.
     pub const CODE_PUT: u32 = 76;
+    /// `MediaRecorder`, by verb (see [`crate::recorder`]): (`type`, mime) `1` when the
+    /// browser records it; (`start`, id, video source, sound source, mime, video bits/s,
+    /// sound bits/s, timeslice ms, fps) the type it writes, or nothing when it cannot;
+    /// (`sources`, id, video, sound) the tracks changed; (`pause` | `resume` | `data` |
+    /// `stop`, id); (`take`, id) the oldest recorded piece (bytes). The browser
+    /// dispatches `recorder\tID\tstart`, `recorder\tID\tdata\tBYTES` (a piece to take),
+    /// `recorder\tID\terror\tNAME` and `recorder\tID\tstop` (after the last piece).
+    pub const RECORDER: u32 = 80;
 }
 
 /// What scripts act on. A `None` result is JavaScript `null`.

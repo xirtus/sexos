@@ -28,7 +28,7 @@
   delete globalThis.__host;
   const OP = { LOG: 1, BY_ID: 2, QUERY: 3, INFO: 4, GET_ATTR: 5, SET_ATTR: 6, REMOVE_ATTR: 7, GET_TEXT: 8, SET_TEXT: 9,
     GET_HTML: 10, SET_HTML: 11, CREATE_ELEMENT: 12, CREATE_TEXT: 13, INSERT: 14, DETACH: 15, PARENT: 16, CHILDREN: 17,
-    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74 };
+    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74 };
   const nodes = new Map();
   const defaultChecked = new WeakMap();
 
@@ -1085,6 +1085,11 @@
       return (this._gl = v2 ? new WebGL2RenderingContext(this, attrs) : new WebGLRenderingContext(this, attrs));
     }
     toDataURL() { return 'data:,'; }
+    // A stream of what the canvas draws, at most `fps` pictures a second (default 30).
+    captureStream(fps) {
+      const rate = fps === undefined ? 30 : Math.min(60, Math.max(0, +fps || 0));
+      return new MediaStream([new CanvasCaptureMediaStreamTrack(this, rate)]);
+    }
   }
 
   // ---- Canvas 2D ----
@@ -1213,6 +1218,10 @@
         name = 'canvas:' + src._id; w = src.width; h = src.height;
       } else if (src && src.tagName === 'IMG') {
         name = src.getAttribute('src') || ''; w = src.naturalWidth || 0; h = src.naturalHeight || 0;
+      } else if (src && src.tagName === 'VIDEO') {
+        // The picture the video shows now (a file, a stream or the camera).
+        name = 'video:' + src._id; w = src.videoWidth; h = src.videoHeight;
+        if (!(w > 0 && h > 0)) return;
       } else return;
       let sx = 0, sy = 0, sw = w, sh = h, dx, dy, dw, dh;
       if (a.length >= 8) [sx, sy, sw, sh, dx, dy, dw, dh] = a;
@@ -1245,8 +1254,13 @@
       if (this._ms) { this._ms._detach(); this._ms = null; }
       // A MediaSource's object URL or srcObject: the page feeds the bytes (Media Source Extensions).
       if (this._srcObject instanceof MediaSource) { this._ms = this._srcObject; this._ms._attach(this); return; }
+      // A camera or microphone stream: the browser shows the camera's pictures itself.
+      if (this._srcObject instanceof MediaStream) { liveElements.add(this); this._live(); return; }
+      liveElements.delete(this);
       const ms = blobUrls.get(this.getAttribute('src') || '');
       if (ms instanceof MediaSource) { this._ms = ms; ms._attach(this); return; }
+      // A Blob (a MediaRecorder's recording, a file the page made): its bytes play as a file.
+      if (ms instanceof Blob) { this._ask('blob'); H(OP.MEDIA_APPEND, this._id, 'file', ms._b.slice().buffer); return; }
       this._ask('load');
     }
     canPlayType(type) {
@@ -1257,8 +1271,23 @@
       }
       return MEDIA_TYPES.test(s) ? 'maybe' : '';
     }
+    // What a stream element shows now: 'video' while its stream has a live, enabled
+    // camera track, 'screen' for a shared screen or window, 'canvas:N' for a canvas's
+    // captureStream, else nothing (a microphone alone is not played back: it would echo).
+    _live() {
+      const st = this._srcObject;
+      const live = t => t.readyState === 'live' && t.enabled;
+      const v = st instanceof MediaStream && st.getVideoTracks().find(live);
+      // The far side's sound plays; a local microphone is not played back.
+      const a = st instanceof MediaStream && st.getAudioTracks().find(t => live(t) && t._src.startsWith('rtc:'));
+      const vk = !v ? '' : v._src === 'camera' ? 'video' : v._src === 'screen' ? 'screen' : v._src.startsWith('canvas:') || v._src.startsWith('rtc:') ? v._src : '';
+      const key = vk || a ? (vk || '-') + (a ? ' ' + a._src : '') : '';
+      if (this._liveKey === key) return;
+      this._liveKey = key;
+      this._ask('live', key);
+    }
     get srcObject() { return this._srcObject || null; }
-    set srcObject(v) { this._srcObject = v === undefined ? null : v; this.load(); }
+    set srcObject(v) { this._srcObject = v === undefined ? null : v; this._liveKey = undefined; this.load(); }
     get src() { const h = this.getAttribute('src'); return h === null ? '' : resolveUrl(h); }
     set src(v) { this.setAttribute('src', v); this.load(); }
     get currentSrc() { return this.src; }
@@ -1306,6 +1335,1145 @@
     const a = document.createElement('audio');
     if (src !== undefined) a.src = src;
     return a;
+  }
+  // ---- Camera and microphone (Media Capture and Streams) ----
+  // getUserMedia asks the browser, which asks the person in its own bar (pages cannot
+  // draw over it) and keeps the answer for the site. The browser runs the devices; a
+  // page holds tracks, and tells the browser which kinds it still uses.
+  const captureAsks = new Map();
+  let captureSeq = 0;
+  const liveTracks = new Set();
+  const liveElements = new Set();
+  const trackId = () => crypto.randomUUID();
+  const GROUP = 'sexos';
+  function captureUse() {
+    let a = false, v = false, s = false;
+    // Only the devices' own tracks hold them (not a canvas's or a Web Audio node's).
+    for (const t of liveTracks) if (t.enabled) { if (t._src === 'mic') a = true; else if (t._src === 'camera') v = true; else if (t._src === 'screen') s = true; }
+    H(OP.CAPTURE, 'use', a ? '1' : '0', v ? '1' : '0', s ? '1' : '0');
+    for (const el of liveElements) el._live();
+  }
+  class MediaStreamTrack extends EventTarget {
+    // `src` names what the browser takes the track's pictures or sound from: 'camera',
+    // 'mic', 'canvas:N' (captureStream) or 'audio:N' (a Web Audio destination node).
+    constructor(kind, label, deviceId, settings, src) {
+      super();
+      this.kind = kind; this.label = label || ''; this.id = trackId(); this.contentHint = ''; this._src = src || '';
+      this._dev = deviceId || ''; this._settings = settings || {}; this._c = {};
+      this._enabled = true; this._muted = false; this.readyState = 'live';
+      this.onended = null; this.onmute = null; this.onunmute = null;
+      liveTracks.add(this);
+    }
+    get enabled() { return this._enabled; }
+    set enabled(v) { v = !!v; if (v === this._enabled) return; this._enabled = v; if (this.readyState === 'live') { captureUse(); recorderTracks(); } }
+    get muted() { return this._muted; }
+    stop() {
+      if (this.readyState === 'ended') return;
+      this.readyState = 'ended'; liveTracks.delete(this); captureUse(); recorderTracks();
+    }
+    clone() {
+      const t = new MediaStreamTrack(this.kind, this.label, this._dev, this._settings, this._src);
+      t._c = Object.assign({}, this._c); t._enabled = this._enabled; t._muted = this._muted;
+      if (this.readyState === 'ended') { t.readyState = 'ended'; liveTracks.delete(t); }
+      // A Web Audio stream's track is not a device.
+      if (this._tap !== undefined) { t._tap = this._tap; liveTracks.delete(t); }
+      return t;
+    }
+    getSettings() {
+      const s = this._settings;
+      if (this.kind === 'video' && this._src === 'screen') {
+        const w = s.width || 0, h = s.height || 0;
+        return { deviceId: this._dev, groupId: GROUP, width: w, height: h, aspectRatio: h ? w / h : 0, frameRate: s.frameRate || 15, resizeMode: 'crop-and-scale',
+          displaySurface: s.displaySurface || 'monitor', logicalSurface: true, cursor: 'always' };
+      }
+      if (this.kind === 'video') {
+        const w = s.width || 0, h = s.height || 0;
+        return { deviceId: this._dev, groupId: GROUP, width: w, height: h, aspectRatio: h ? w / h : 0, frameRate: s.frameRate || 30, facingMode: 'user', resizeMode: 'none' };
+      }
+      return { deviceId: this._dev, groupId: GROUP, sampleRate: 48000, sampleSize: 16, channelCount: 2, latency: 0.01,
+        echoCancellation: this._c.echoCancellation === true, autoGainControl: this._c.autoGainControl === true, noiseSuppression: this._c.noiseSuppression === true };
+    }
+    getConstraints() { return Object.assign({}, this._c); }
+    getCapabilities() {
+      const s = this._settings;
+      if (this.kind === 'video') return { deviceId: this._dev, groupId: GROUP, width: { min: 1, max: s.width || 0 }, height: { min: 1, max: s.height || 0 },
+        aspectRatio: { min: 0.001, max: s.width || 1 }, frameRate: { min: 1, max: s.frameRate || 30 }, facingMode: ['user'], resizeMode: ['none'] };
+      return { deviceId: this._dev, groupId: GROUP, sampleRate: { min: 48000, max: 48000 }, sampleSize: { min: 16, max: 16 }, channelCount: { min: 1, max: 2 },
+        echoCancellation: [false], autoGainControl: [false], noiseSuppression: [false], latency: { min: 0.01, max: 0.01 } };
+    }
+    applyConstraints(c) { this._c = Object.assign({}, c && typeof c === 'object' ? c : {}); return Promise.resolve(); }
+    // The browser ended it (device gone, permission taken back, page hid it).
+    _end() {
+      if (this.readyState === 'ended') return;
+      this.readyState = 'ended'; liveTracks.delete(this);
+      this.dispatchEvent(new Event('ended'));
+      for (const el of liveElements) el._live();
+      recorderTracks();
+    }
+    _mute(on) {
+      if (this._muted === on || this.readyState === 'ended') return;
+      this._muted = on; this.dispatchEvent(new Event(on ? 'mute' : 'unmute'));
+    }
+  }
+  class MediaStreamTrackEvent extends Event {
+    constructor(type, init) { super(type, init); this.track = init && init.track || null; }
+  }
+  class MediaStream extends EventTarget {
+    constructor(arg) {
+      super();
+      this.id = trackId(); this._t = [];
+      this.onaddtrack = null; this.onremovetrack = null; this.onactive = null; this.oninactive = null;
+      const list = arg instanceof MediaStream ? arg.getTracks() : (arg && typeof arg[Symbol.iterator] === 'function') ? Array.from(arg) : [];
+      for (const t of list) if (t instanceof MediaStreamTrack && !this._t.includes(t)) this._t.push(t);
+    }
+    get active() { return this._t.some(t => t.readyState === 'live'); }
+    getTracks() { return this._t.slice(); }
+    getAudioTracks() { return this._t.filter(t => t.kind === 'audio'); }
+    getVideoTracks() { return this._t.filter(t => t.kind === 'video'); }
+    getTrackById(id) { return this._t.find(t => t.id === String(id)) || null; }
+    addTrack(t) {
+      if (!(t instanceof MediaStreamTrack)) throw new TypeError("Failed to execute 'addTrack' on 'MediaStream': parameter 1 is not of type 'MediaStreamTrack'.");
+      if (this._t.includes(t)) return;
+      this._t.push(t); for (const el of liveElements) if (el._srcObject === this) el._live();
+    }
+    removeTrack(t) {
+      const i = this._t.indexOf(t); if (i < 0) return;
+      this._t.splice(i, 1); for (const el of liveElements) if (el._srcObject === this) el._live();
+    }
+    clone() { return new MediaStream(this._t.map(t => t.clone())); }
+  }
+  class MediaDeviceInfo {
+    constructor(kind, label, deviceId, groupId) { this.kind = kind; this.label = label; this.deviceId = deviceId; this.groupId = groupId; }
+    toJSON() { return { deviceId: this.deviceId, kind: this.kind, label: this.label, groupId: this.groupId }; }
+  }
+  class InputDeviceInfo extends MediaDeviceInfo {
+    getCapabilities() { return { deviceId: this.deviceId, groupId: this.groupId }; }
+  }
+  // A constraint names a device exactly: { deviceId: { exact: id } } or 'id' or ['id'].
+  function wantedDevice(c) {
+    if (!c || typeof c !== 'object') return '';
+    let d = c.deviceId;
+    if (d && typeof d === 'object' && !Array.isArray(d)) d = d.exact !== undefined ? d.exact : d.ideal;
+    if (Array.isArray(d)) d = d[0];
+    return d === undefined || d === null ? '' : String(d).replace(/[\t\n]/g, ' ');
+  }
+  const CAPTURE_ERRORS = {
+    denied: ['Permission denied', 'NotAllowedError'],
+    none: ['Requested device not found', 'NotFoundError'],
+    busy: ['Could not start video source', 'NotReadableError'],
+  };
+  class MediaDevices extends EventTarget {
+    constructor() { super(); this.ondevicechange = null; }
+    enumerateDevices() {
+      const text = H(OP.CAPTURE, 'devices') || '';
+      const list = [];
+      for (const line of text.split('\n')) {
+        if (!line) continue;
+        const [kind, id, label, group] = line.split('\t');
+        list.push(kind === 'audiooutput' ? new MediaDeviceInfo(kind, label || '', id || '', group || '') : new InputDeviceInfo(kind, label || '', id || '', group || ''));
+      }
+      return Promise.resolve(list);
+    }
+    getSupportedConstraints() {
+      return { deviceId: true, groupId: true, width: true, height: true, aspectRatio: true, frameRate: true, facingMode: true, resizeMode: true,
+        sampleRate: true, sampleSize: true, channelCount: true, echoCancellation: true, autoGainControl: true, noiseSuppression: true, latency: true };
+    }
+    getUserMedia(c) {
+      if (c === undefined || c === null || typeof c !== 'object') c = {};
+      const want = k => c[k] !== undefined && c[k] !== false && c[k] !== null;
+      const a = want('audio'), v = want('video');
+      if (!a && !v) return Promise.reject(new TypeError("Failed to execute 'getUserMedia' on 'MediaDevices': At least one of audio and video must be requested"));
+      if (H(OP.CAPTURE, 'secure') !== '1') return Promise.reject(domError('Permission denied', 'NotAllowedError'));
+      const id = ++captureSeq;
+      return new Promise((resolve, reject) => {
+        captureAsks.set(id, { resolve, reject, a, v, c });
+        H(OP.CAPTURE, 'ask', String(id), a ? '1' : '0', v ? '1' : '0', wantedDevice(c.audio), wantedDevice(c.video));
+      });
+    }
+    // The Shell asks the person, in its own picker over the desktop (the page and the
+    // browser only ask): one window, or the entire screen. No sound is shared yet.
+    getDisplayMedia(c) {
+      if (c === undefined || c === null) c = {};
+      if (typeof c !== 'object') return Promise.reject(new TypeError("Failed to execute 'getDisplayMedia' on 'MediaDevices': The provided value is not of type 'DisplayMediaStreamOptions'."));
+      if (c.video === false) return Promise.reject(new TypeError("Failed to execute 'getDisplayMedia' on 'MediaDevices': video must be requested"));
+      const exact = v => v && typeof v === 'object' && (v.min !== undefined || v.exact !== undefined);
+      if (c.video && typeof c.video === 'object' && Object.values(c.video).some(exact)) return Promise.reject(new TypeError("Failed to execute 'getDisplayMedia' on 'MediaDevices': min and exact are not allowed"));
+      if (H(OP.CAPTURE, 'secure') !== '1') return Promise.reject(domError('Permission denied', 'NotAllowedError'));
+      const id = ++captureSeq;
+      return new Promise((resolve, reject) => {
+        captureAsks.set(id, { resolve, reject, a: false, v: true, c: { video: c.video }, screen: true });
+        H(OP.CAPTURE, 'display', String(id));
+      });
+    }
+  }
+  const mediaDevices = new MediaDevices();
+  // 'capture\tID\tRESULT\tAUDIO_LABEL\tAUDIO_ID\tVIDEO_LABEL\tVIDEO_ID\tW\tH\tFPS'
+  function captureAnswer(f) {
+    const id = +f[1], ask = captureAsks.get(id);
+    if (!ask) return;
+    captureAsks.delete(id);
+    if (f[2] !== 'ok') { const [m, n] = CAPTURE_ERRORS[f[2]] || CAPTURE_ERRORS.denied; ask.reject(domError(m, n)); return; }
+    const tracks = [];
+    if (ask.a) { const t = new MediaStreamTrack('audio', f[3], f[4], {}, 'mic'); t._c = typeof ask.c.audio === 'object' ? Object.assign({}, ask.c.audio) : {}; tracks.push(t); }
+    if (ask.v) { const t = new MediaStreamTrack('video', f[5], f[6], { width: +f[7] || 0, height: +f[8] || 0, frameRate: +f[9] || 30, displaySurface: f[10] }, ask.screen ? 'screen' : 'camera'); if (ask.screen) t.contentHint = 'detail'; t._c = typeof ask.c.video === 'object' ? Object.assign({}, ask.c.video) : {}; tracks.push(t); }
+    captureUse();
+    ask.resolve(new MediaStream(tracks));
+  }
+  // KIND 'audio', 'video' (the camera) or 'screen' (the person stopped sharing).
+  const deviceOf = kind => kind === 'audio' ? 'mic' : kind === 'screen' ? 'screen' : 'camera';
+  function captureGone(kind) { for (const t of Array.from(liveTracks)) if (t._src === deviceOf(kind)) t._end(); }
+  function captureMute(kind, on) { for (const t of liveTracks) if (t._src === deviceOf(kind)) t._mute(on); }
+  class PermissionStatus extends EventTarget {
+    constructor(name, state) { super(); this.name = name; this.state = state; this.onchange = null; }
+  }
+  function permissionQuery(d) {
+    const name = d && d.name;
+    if (name === undefined) return Promise.reject(new TypeError("Failed to execute 'query' on 'Permissions': required member name is undefined."));
+    const state = name === 'camera' || name === 'microphone' ? (H(OP.CAPTURE, 'state', name) || 'prompt') : 'prompt';
+    return Promise.resolve(new PermissionStatus(String(name), state));
+  }
+  // ---- WebRTC (RTCPeerConnection) ----
+  // The browser runs ICE, DTLS-SRTP, RTP and the codecs (sex-rtc); the page holds the
+  // objects and their state, and hears what happens as `rtc\tID\t...` dispatches.
+  // A remote track's pictures are the live source `rtc:ID:N`, which a <video> shows.
+  // Data channels need SCTP, which is not here yet: createDataChannel gives a channel
+  // that stays 'connecting'.
+  const peers = new Map();
+  function rtcCall(...a) {
+    const r = H(OP.RTC, ...a.map(x => x === undefined || x === null ? '' : String(x)));
+    if (r === null || r === undefined) throw domError('The peer connection is gone.', 'InvalidStateError');
+    if (r[0] === '!') {
+      const t = r.indexOf('\t'), n = r.slice(1, t), m = r.slice(t + 1);
+      throw n === 'TypeError' ? new TypeError(m) : domError(m, n);
+    }
+    return JSON.parse(r);
+  }
+  const rtcTry = f => { try { return Promise.resolve(f()); } catch (e) { return Promise.reject(e); } };
+  // What the browser sends for a local track: the camera, the microphone, or nothing
+  // (a remote track is not forwarded).
+  function rtcSource(t) {
+    if (!t) return '';
+    if (t._src === 'camera' || t._src === 'screen' || t._src === 'mic') return t._src;
+    if (t._tap !== undefined) return 'tap:' + t._tap;
+    return '';
+  }
+  const rtcEncodings = list => (list || []).map(e => [e.rid || '', e.active === false ? 0 : 1, e.maxBitrate || '', e.scaleResolutionDownBy || '', e.maxFramerate || ''].join(',')).join(';');
+  const RTC_DIRECTIONS = ['sendrecv', 'sendonly', 'recvonly', 'inactive'];
+  const RTC_CODECS = {
+    audio: [['audio/opus', 48000, 2, 'minptime=10;useinbandfec=1'], ['audio/PCMU', 8000, 1], ['audio/PCMA', 8000, 1]],
+    video: [['video/VP8', 90000], ['video/VP9', 90000], ['video/H264', 90000, 0, 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f']],
+  };
+  function rtcCapabilities(kind) {
+    const list = RTC_CODECS[kind];
+    if (!list) return null;
+    return {
+      codecs: list.map(([mimeType, clockRate, channels, sdpFmtpLine]) => Object.assign({ mimeType, clockRate }, channels ? { channels } : {}, sdpFmtpLine ? { sdpFmtpLine } : {})),
+      headerExtensions: [{ uri: 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time' }, { uri: 'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01' }, { uri: 'urn:ietf:params:rtp-hdrext:sdes:mid' }],
+    };
+  }
+  class RTCSessionDescription {
+    constructor(init) {
+      init = init || {};
+      this.type = init.type === undefined ? '' : String(init.type);
+      this.sdp = init.sdp === undefined || init.sdp === null ? '' : String(init.sdp);
+    }
+    toJSON() { return { type: this.type, sdp: this.sdp }; }
+  }
+  class RTCIceCandidate {
+    constructor(init) {
+      init = init || {};
+      const mid = init.sdpMid === undefined ? null : init.sdpMid, index = init.sdpMLineIndex === undefined ? null : init.sdpMLineIndex;
+      if (mid === null && index === null) throw new TypeError("Failed to construct 'RTCIceCandidate': sdpMid and sdpMLineIndex are both null.");
+      this.candidate = init.candidate === undefined || init.candidate === null ? '' : String(init.candidate);
+      this.sdpMid = mid === null ? null : String(mid); this.sdpMLineIndex = index === null ? null : +index;
+      this.usernameFragment = init.usernameFragment === undefined ? null : init.usernameFragment;
+      const w = this.candidate.replace(/^(a=)?candidate:/, '').split(/\s+/);
+      const at = k => { const i = w.indexOf(k); return i >= 8 && i + 1 < w.length ? w[i + 1] : null; };
+      const ok = w.length >= 8 && w[6] === 'typ';
+      this.foundation = ok ? w[0] : null; this.component = ok ? (w[1] === '1' ? 'rtp' : 'rtcp') : null;
+      this.protocol = ok ? w[2].toLowerCase() : null; this.priority = ok ? +w[3] : null;
+      this.address = ok ? w[4] : null; this.port = ok ? +w[5] : null; this.type = ok ? w[7] : null;
+      this.relatedAddress = at('raddr'); this.relatedPort = at('rport') === null ? null : +at('rport'); this.tcpType = at('tcptype');
+    }
+    toJSON() { return { candidate: this.candidate, sdpMid: this.sdpMid, sdpMLineIndex: this.sdpMLineIndex, usernameFragment: this.usernameFragment }; }
+  }
+  class RTCPeerConnectionIceEvent extends Event {
+    constructor(type, init) { super(type, init); this.candidate = init && init.candidate || null; this.url = init && init.url || null; }
+  }
+  class RTCPeerConnectionIceErrorEvent extends Event {
+    constructor(type, init) { super(type, init); init = init || {}; this.address = init.address || null; this.port = init.port || null; this.url = init.url || ''; this.errorCode = init.errorCode || 0; this.errorText = init.errorText || ''; }
+  }
+  class RTCTrackEvent extends Event {
+    constructor(type, init) { super(type, init); init = init || {}; this.receiver = init.receiver || null; this.track = init.track || null; this.streams = init.streams || []; this.transceiver = init.transceiver || null; }
+  }
+  class RTCDataChannelEvent extends Event {
+    constructor(type, init) { super(type, init); this.channel = init && init.channel || null; }
+  }
+  class RTCStatsReport extends Map {}
+  class RTCCertificate {
+    constructor(fp) { this.expires = Date.now() + 30 * 86400000; this._fp = fp; }
+    getFingerprints() { return this._fp ? [{ algorithm: 'sha-256', value: this._fp }] : []; }
+  }
+  class RTCRtpSender {
+    constructor(tr, track) { this._tr = tr; this.track = track || null; this.transport = null; this.rtcpTransport = null; this.dtmf = null; this._enc = [{ active: true }]; this._tid = 0; }
+    replaceTrack(t) {
+      return rtcTry(() => {
+        const tr = this._tr;
+        if (tr._pc._closed) throw domError("The RTCPeerConnection's signalingState is 'closed'.", 'InvalidStateError');
+        if (t && t.kind !== tr._kind) throw new TypeError("Failed to execute 'replaceTrack' on 'RTCRtpSender': The track kind does not match the sender kind.");
+        this.track = t || null;
+        rtcCall('replace', tr._pc._id, tr._i, rtcSource(t), t ? t.id : '');
+      });
+    }
+    getParameters() {
+      return { transactionId: String(++this._tid), encodings: this._enc.map(e => Object.assign({}, e)), headerExtensions: [], rtcp: { cname: '', reducedSize: true },
+        codecs: this._tr._codecs.slice(), degradationPreference: 'balanced' };
+    }
+    setParameters(p) {
+      return rtcTry(() => {
+        const enc = p && p.encodings;
+        if (!Array.isArray(enc) || enc.length !== this._enc.length) throw domError("Failed to execute 'setParameters' on 'RTCRtpSender': Read-only field modified in setParameters().", 'InvalidModificationError');
+        for (const e of enc) if (e.scaleResolutionDownBy !== undefined && !(e.scaleResolutionDownBy >= 1)) throw new RangeError("Failed to execute 'setParameters' on 'RTCRtpSender': Attempted to set RtpParameters scaleResolutionDownBy to an invalid value. scaleResolutionDownBy must be >= 1.0");
+        this._enc = enc.map((e, i) => Object.assign({}, e, { rid: this._enc[i].rid }));
+        if (this._enc.length === 1 && !this._enc[0].rid) delete this._enc[0].rid;
+        rtcCall('params', this._tr._pc._id, this._tr._i, rtcEncodings(this._enc));
+      });
+    }
+    setStreams(...streams) { this._tr._streams = streams; }
+    getStats() { return this._tr._pc.getStats(this.track); }
+    static getCapabilities(kind) { return rtcCapabilities(kind); }
+  }
+  class RTCRtpReceiver {
+    constructor(tr, track) { this._tr = tr; this.track = track; this.transport = null; this.rtcpTransport = null; this.jitterBufferTarget = null; }
+    getParameters() { return { headerExtensions: [], rtcp: { cname: '', reducedSize: true }, codecs: this._tr._codecs.slice() }; }
+    getContributingSources() { return []; }
+    getSynchronizationSources() { return []; }
+    getStats() { return this._tr._pc.getStats(this.track); }
+    static getCapabilities(kind) { return rtcCapabilities(kind); }
+  }
+  class RTCRtpTransceiver {
+    constructor(pc, i, kind, track) {
+      this._pc = pc; this._i = i; this._kind = kind; this._mid = null; this._dir = 'sendrecv'; this._cur = null; this._stopped = false; this._codecs = [];
+      // The track the far side sends: muted until its media comes.
+      const rt = new MediaStreamTrack(kind, 'remote ' + kind, '', kind === 'video' ? { width: 0, height: 0, frameRate: 30 } : {});
+      liveTracks.delete(rt); rt._src = 'rtc:' + pc._id + ':' + i; rt._muted = true;
+      this.sender = new RTCRtpSender(this, track); this.receiver = new RTCRtpReceiver(this, rt);
+    }
+    get mid() { return this._mid; }
+    get direction() { return this._dir; }
+    set direction(d) {
+      if (!RTC_DIRECTIONS.includes(d)) throw new TypeError("The provided value '" + d + "' is not a valid enum value of type RTCRtpTransceiverDirection.");
+      if (this._pc._closed || this._stopped) throw domError('The transceiver is stopped.', 'InvalidStateError');
+      if (d === this._dir) return;
+      this._dir = d; rtcCall('direction', this._pc._id, this._i, d); this._pc._needed();
+    }
+    get currentDirection() { return this._stopped ? 'stopped' : this._cur; }
+    get stopped() { return this._stopped; }
+    stop() {
+      if (this._stopped) return;
+      rtcCall('stop', this._pc._id, this._i); this._stopped = true; this._dir = 'stopped';
+      this.receiver.track._end(); this._pc._needed();
+    }
+    setCodecPreferences(codecs) {
+      const list = Array.from(codecs || []);
+      const known = (RTC_CODECS[this._kind] || []).map(c => c[0].toLowerCase());
+      for (const c of list) if (!c || !known.includes(String(c.mimeType).toLowerCase()) && !/\/(rtx|red|ulpfec)$/i.test(c.mimeType))
+        throw domError("Failed to execute 'setCodecPreferences' on 'RTCRtpTransceiver': Invalid codec preferences: Missing codec from codec capabilities.", 'InvalidModificationError');
+      rtcCall('prefs', this._pc._id, this._i, list.map(c => c.mimeType).join(','));
+    }
+  }
+  class RTCDataChannel extends EventTarget {
+    constructor(label, o) {
+      super(); o = o || {};
+      this.label = String(label); this.ordered = o.ordered !== false; this.maxPacketLifeTime = o.maxPacketLifeTime ?? null; this.maxRetransmits = o.maxRetransmits ?? null;
+      this.protocol = o.protocol || ''; this.negotiated = !!o.negotiated; this.id = o.id ?? null; this.readyState = 'connecting';
+      this.bufferedAmount = 0; this.bufferedAmountLowThreshold = 0; this.binaryType = 'arraybuffer';
+      this.onopen = this.onclose = this.onclosing = this.onerror = this.onmessage = this.onbufferedamountlow = null;
+    }
+    send() { throw domError("Failed to execute 'send' on 'RTCDataChannel': RTCDataChannel.readyState is not 'open'", 'InvalidStateError'); }
+    close() { if (this.readyState === 'closed') return; this.readyState = 'closed'; setTimeout(() => this.dispatchEvent(new Event('close')), 0); }
+  }
+  const RTC_EVENTS = ['icecandidate', 'icecandidateerror', 'icegatheringstatechange', 'iceconnectionstatechange', 'connectionstatechange', 'signalingstatechange', 'negotiationneeded', 'track', 'datachannel'];
+  class RTCPeerConnection extends EventTarget {
+    constructor(config) {
+      super();
+      config = config === undefined || config === null ? {} : config;
+      const servers = [];
+      for (const s of config.iceServers || []) {
+        const urls = s.urls !== undefined ? s.urls : s.url;
+        for (const u of typeof urls === 'string' ? [urls] : Array.from(urls || [])) {
+          if (/^turns?:/i.test(u) && (s.username === undefined || s.credential === undefined)) throw domError("Failed to construct 'RTCPeerConnection': Both username and credential are required when the URL scheme is \"turn\" or \"turns\".", 'InvalidAccessError');
+          servers.push([String(u).replace(/[\t\n]/g, ''), String(s.username || '').replace(/[\t\n]/g, ''), String(s.credential || '').replace(/[\t\n]/g, '')].join('\t'));
+        }
+      }
+      const r = rtcCall('new', servers.join('\n'), config.iceTransportPolicy === 'relay' ? 'relay' : 'all');
+      this._id = r.id; this._fp = r.fingerprint;
+      this._cfg = Object.assign({ iceServers: [], iceTransportPolicy: 'all', bundlePolicy: 'balanced', rtcpMuxPolicy: 'require', iceCandidatePoolSize: 0 }, config);
+      this._tr = []; this._st = { sig: 'stable', ice: 'new', gather: 'new', conn: 'new' }; this._closed = false; this._neg = false; this._streams = new Map();
+      for (const e of RTC_EVENTS) this['on' + e] = null;
+      this.canTrickleIceCandidates = true; this.sctp = null;
+      peers.set(this._id, this);
+    }
+    static generateCertificate(alg) {
+      const name = alg && (typeof alg === 'string' ? alg : alg.name);
+      if (name && !/^(ECDSA|RSASSA-PKCS1-v1_5)$/i.test(name)) return Promise.reject(domError('The algorithm is not supported.', 'NotSupportedError'));
+      return Promise.resolve(new RTCCertificate(''));
+    }
+    get signalingState() { return this._closed ? 'closed' : this._st.sig; }
+    get iceConnectionState() { return this._closed ? 'closed' : this._st.ice; }
+    get iceGatheringState() { return this._st.gather; }
+    get connectionState() { return this._closed ? 'closed' : this._st.conn; }
+    _desc(k) {
+      if (this._closed && !this._lastDesc) return null;
+      const d = this._closed ? this._lastDesc : (this._lastDesc = rtcCall('desc', this._id));
+      return d[k] ? new RTCSessionDescription(d[k]) : null;
+    }
+    get localDescription() { return this._desc('local'); }
+    get remoteDescription() { return this._desc('remote'); }
+    get currentLocalDescription() { return this._desc('currentLocal'); }
+    get currentRemoteDescription() { return this._desc('currentRemote'); }
+    get pendingLocalDescription() { return this._desc('pendingLocal'); }
+    get pendingRemoteDescription() { return this._desc('pendingRemote'); }
+    getConfiguration() { return Object.assign({}, this._cfg); }
+    setConfiguration(c) { if (this._closed) throw domError("The RTCPeerConnection's signalingState is 'closed'.", 'InvalidStateError'); this._cfg = Object.assign({}, this._cfg, c || {}); }
+    _live() { if (this._closed) throw domError("Failed to execute on 'RTCPeerConnection': The RTCPeerConnection's signalingState is 'closed'.", 'InvalidStateError'); }
+    // The browser's state: transceivers and the four states, firing what changed.
+    _sync(st) {
+      if (!st) return;
+      st.t.forEach(t => {
+        let tr = this._tr[t.i];
+        if (!tr) { tr = this._tr[t.i] = new RTCRtpTransceiver(this, t.i, t.kind, null); }
+        tr._mid = t.mid; tr._cur = t.cur; tr._codecs = t.codecs;
+        if (!tr._stopped) tr._dir = t.dir;
+        if (t.stopped && !tr._stopped) { tr._stopped = true; tr._dir = 'stopped'; tr.receiver.track._end(); }
+      });
+      this._needState = st.needed;
+      if (st.sig !== this._st.sig) {
+        this._st.sig = st.sig; this.dispatchEvent(new Event('signalingstatechange'));
+        if (st.sig === 'stable' && st.needed) this._needed();
+      }
+      this._set('gather', st.gather, 'icegatheringstatechange');
+      this._set('ice', st.ice, 'iceconnectionstatechange');
+      this._set('conn', st.conn, 'connectionstatechange');
+    }
+    _set(k, v, ev) { if (this._st[k] !== v && !this._closed) { this._st[k] = v; this.dispatchEvent(new Event(ev)); } }
+    // negotiationneeded: once per change, in a task, while stable.
+    _needed() {
+      if (this._neg || this._closed) return;
+      this._neg = true;
+      setTimeout(() => {
+        this._neg = false;
+        if (this._closed || this._st.sig !== 'stable') return;
+        const st = rtcCall('state', this._id);
+        if (st.needed) this.dispatchEvent(new Event('negotiationneeded'));
+      }, 0);
+    }
+    _sdp(verb, legacy) {
+      const p = rtcTry(() => { this._live(); const r = rtcCall(verb, this._id); this._sync(r.state); return new RTCSessionDescription({ type: verb, sdp: r.sdp }); });
+      if (typeof legacy[0] === 'function') { p.then(legacy[0], legacy[1]); return Promise.resolve(); }
+      return p;
+    }
+    createOffer(...a) { return this._sdp('offer', a); }
+    createAnswer(...a) { return this._sdp('answer', a); }
+    _set_desc(verb, d, cb) {
+      const p = rtcTry(() => {
+        this._live();
+        d = d || {};
+        let type = d.type;
+        if (verb === 'local' && !type) type = this._st.sig === 'have-remote-offer' || this._st.sig === 'have-local-pranswer' ? 'answer' : 'offer';
+        if (verb === 'remote' && !type) throw new TypeError("Failed to execute 'setRemoteDescription' on 'RTCPeerConnection': Failed to read the 'type' property from 'RTCSessionDescriptionInit': Required member is undefined.");
+        const r = rtcCall(verb, this._id, type, d.sdp || '');
+        this._lastDesc = null;
+        this._sync(r.state);
+        // Tracks the far side now sends: `track` events, with their streams.
+        for (const i of r.tracks || []) {
+          const tr = this._tr[i], st = r.state.t[i], track = tr.receiver.track;
+          const streams = (st.rstreams || []).map(id => {
+            let s = this._streams.get(id);
+            if (!s) { s = new MediaStream(); s.id = id; this._streams.set(id, s); }
+            if (!s._t.includes(track)) { s._t.push(track); s.dispatchEvent(new MediaStreamTrackEvent('addtrack', { track })); }
+            return s;
+          });
+          this.dispatchEvent(new RTCTrackEvent('track', { receiver: tr.receiver, track, streams, transceiver: tr }));
+        }
+      });
+      if (typeof cb[0] === 'function') { p.then(cb[0], cb[1]); return Promise.resolve(); }
+      return p;
+    }
+    setLocalDescription(d, ...cb) { return this._set_desc('local', d, cb); }
+    setRemoteDescription(d, ...cb) { return this._set_desc('remote', d, cb); }
+    addIceCandidate(c, ...cb) {
+      const p = rtcTry(() => {
+        this._live();
+        if (c && c.sdpMid === null && c.sdpMLineIndex === null && c.candidate) throw new TypeError("Failed to execute 'addIceCandidate' on 'RTCPeerConnection': Candidate missing values for both sdpMid and sdpMLineIndex");
+        const line = c && c.candidate ? String(c.candidate) : '';
+        rtcCall('candidate', this._id, line, c && c.sdpMid);
+      });
+      if (typeof cb[0] === 'function') { p.then(cb[0], cb[1]); return Promise.resolve(); }
+      return p;
+    }
+    _candidate(mid, line) {
+      const index = Math.max(0, this._tr.findIndex(t => t._mid === mid));
+      const candidate = line ? new RTCIceCandidate({ candidate: line, sdpMid: mid, sdpMLineIndex: index }) : null;
+      this._lastDesc = null;
+      this.dispatchEvent(new RTCPeerConnectionIceEvent('icecandidate', { candidate }));
+    }
+    getTransceivers() { return this._tr.slice(); }
+    getSenders() { return this._tr.filter(t => !t._stopped).map(t => t.sender); }
+    getReceivers() { return this._tr.filter(t => !t._stopped).map(t => t.receiver); }
+    addTrack(track, ...streams) {
+      this._live();
+      if (!(track instanceof MediaStreamTrack)) throw new TypeError("Failed to execute 'addTrack' on 'RTCPeerConnection': parameter 1 is not of type 'MediaStreamTrack'.");
+      if (this._tr.some(t => !t._stopped && t.sender.track === track)) throw domError("Failed to execute 'addTrack' on 'RTCPeerConnection': A sender already exists for the track.", 'InvalidAccessError');
+      const r = rtcCall('addtrack', this._id, track.kind, 'sendrecv', rtcSource(track), streams.map(s => s.id).join(','), track.id, '');
+      this._sync(r.state);
+      const tr = this._tr[r.index];
+      tr.sender.track = track; tr._streams = streams;
+      this._needed();
+      return tr.sender;
+    }
+    removeTrack(sender) {
+      this._live();
+      if (!(sender instanceof RTCRtpSender)) throw new TypeError("Failed to execute 'removeTrack' on 'RTCPeerConnection': parameter 1 is not of type 'RTCRtpSender'.");
+      const tr = this._tr.find(t => t.sender === sender);
+      if (!tr) throw domError("Failed to execute 'removeTrack' on 'RTCPeerConnection': The sender was not created by this peer connection.", 'InvalidAccessError');
+      if (!sender.track) return;
+      sender.track = null;
+      this._sync(rtcCall('removetrack', this._id, tr._i).state);
+      this._needed();
+    }
+    addTransceiver(what, init) {
+      this._live();
+      init = init || {};
+      const track = what instanceof MediaStreamTrack ? what : null;
+      const kind = track ? track.kind : String(what);
+      if (kind !== 'audio' && kind !== 'video') throw new TypeError("Failed to execute 'addTransceiver' on 'RTCPeerConnection': The provided value '" + kind + "' is not a valid enum value of type MediaStreamTrackKind.");
+      const dir = init.direction || 'sendrecv';
+      if (!RTC_DIRECTIONS.includes(dir)) throw new TypeError("The provided value '" + dir + "' is not a valid enum value of type RTCRtpTransceiverDirection.");
+      const enc = Array.isArray(init.sendEncodings) && init.sendEncodings.length ? init.sendEncodings : [{ active: true }];
+      for (const e of enc) if (e.scaleResolutionDownBy !== undefined && !(e.scaleResolutionDownBy >= 1)) throw new RangeError("Failed to execute 'addTransceiver' on 'RTCPeerConnection': Attempted to set RtpParameters scaleResolutionDownBy to an invalid value. scaleResolutionDownBy must be >= 1.0");
+      const streams = Array.from(init.streams || []);
+      const r = rtcCall('addtransceiver', this._id, kind, dir, rtcSource(track), streams.map(s => s.id).join(','), track ? track.id : crypto.randomUUID(), rtcEncodings(enc));
+      this._sync(r.state);
+      const tr = this._tr[r.index];
+      tr.sender.track = track; tr.sender._enc = enc.map(e => Object.assign({ active: true }, e)); tr._streams = streams;
+      this._needed();
+      return tr;
+    }
+    createDataChannel(label, o) {
+      this._live();
+      if (o && o.id !== undefined && (o.id < 0 || o.id > 65534)) throw new TypeError("Failed to execute 'createDataChannel' on 'RTCPeerConnection': RTCDataChannelInit.id is out of range.");
+      if (o && o.maxPacketLifeTime !== undefined && o.maxRetransmits !== undefined) throw new TypeError("Failed to execute 'createDataChannel' on 'RTCPeerConnection': RTCDataChannelInit can not have both maxPacketLifeTime and maxRetransmits set.");
+      return new RTCDataChannel(label === undefined ? '' : label, o);
+    }
+    restartIce() { if (!this._closed) { rtcCall('restart', this._id); this._needed(); } }
+    getStats(selector) {
+      return rtcTry(() => {
+        const list = this._closed ? [] : rtcCall('stats', this._id).stats;
+        const now = performance.now();
+        return new RTCStatsReport(list.map(s => { s.timestamp = now; return [s.id, s]; }));
+      });
+    }
+    close() {
+      if (this._closed) return;
+      try { this._lastDesc = rtcCall('desc', this._id); } catch (e) {}
+      try { rtcCall('close', this._id); } catch (e) {}
+      this._closed = true; this._st.ice = 'closed'; this._st.conn = 'closed'; this._st.sig = 'closed';
+      for (const t of this._tr) { t._stopped = true; t._dir = 'stopped'; t.receiver.track._end(); }
+      peers.delete(this._id);
+    }
+  }
+  function rtcEvent(f) {
+    const pc = peers.get(+f[1]);
+    if (!pc || pc._closed) return;
+    switch (f[2]) {
+      case 'candidate': pc._candidate(f[3], f.slice(4).join('\t')); break;
+      case 'gathering': pc._set('gather', f[3], 'icegatheringstatechange'); break;
+      case 'ice': pc._set('ice', f[3], 'iceconnectionstatechange'); break;
+      case 'connection': pc._set('conn', f[3], 'connectionstatechange'); break;
+      case 'unmute': { const tr = pc._tr[+f[3]]; if (tr) { tr.receiver.track._mute(false); for (const el of liveElements) el._live(); } break; }
+    }
+  }
+  // ---- Web Audio ----
+  // The graph runs in the browser (crates/sex-webaudio), not here: script builds it
+  // over OP.AUDIO and reads analysers, renders and decodes over OP.AUDIO_DATA. Node
+  // and context ids are the browser's.
+  const AH = (...a) => H(OP.AUDIO, ...a.map(String));
+  const AB = (...a) => H(OP.AUDIO_DATA | 0x10000, ...a.map(x => x instanceof ArrayBuffer ? x : String(x)));
+  const audioContexts = new Map();
+  const f32Bytes = a => { const f = a instanceof Float32Array ? a : Float32Array.from(a); return f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength); };
+  const finite = (v, what) => { v = +v; if (!Number.isFinite(v)) throw new TypeError(`Failed to set the '${what}' property: The provided float value is non-finite.`); return v; };
+  const notNegative = (v, what) => { v = finite(v, what); if (v < 0) throw new RangeError(`The ${what} provided (${v}) is less than the minimum bound (0).`); return v; };
+  class AudioParam {
+    constructor(node, index, def, min, max, rate) {
+      this._n = node; this._i = index; this._v = def; this._auto = false;
+      this.defaultValue = def; this.minValue = min; this.maxValue = max; this.automationRate = rate || 'a-rate';
+    }
+    _ask(verb, ...a) { this._auto = this._auto || verb !== 'value'; AH('param', this._n._ctx._id, this._n._id, this._i, verb, ...a); return this; }
+    get value() { if (this._auto) { const v = AH('get', this._n._ctx._id, this._n._id, this._i); if (v !== null) return +v; } return Math.fround(this._v); }
+    set value(v) { v = finite(v, 'value'); this._v = v; this._ask('value', v); }
+    setValueAtTime(v, t) { return this._ask('set', finite(v, 'value'), notNegative(t, 'startTime')); }
+    linearRampToValueAtTime(v, t) { return this._ask('linear', finite(v, 'value'), notNegative(t, 'endTime')); }
+    exponentialRampToValueAtTime(v, t) {
+      v = finite(v, 'value');
+      if (v === 0) throw new RangeError("Failed to execute 'exponentialRampToValueAtTime' on 'AudioParam': The float target value provided (0) should not be in the range (-1.40130e-45, 1.40130e-45).");
+      return this._ask('exp', v, notNegative(t, 'endTime'));
+    }
+    setTargetAtTime(v, t, c) { return this._ask('target', finite(v, 'target'), notNegative(t, 'startTime'), notNegative(c, 'timeConstant')); }
+    setValueCurveAtTime(values, t, d) {
+      const list = Array.from(values || [], Number);
+      if (list.length < 2) throw domError("Failed to execute 'setValueCurveAtTime' on 'AudioParam': The curve length provided (" + list.length + ') is less than the minimum bound (2).', 'InvalidStateError');
+      return this._ask('curve', '', notNegative(t, 'startTime'), list.join(','), notNegative(d, 'duration'));
+    }
+    cancelScheduledValues(t) { return this._ask('cancel', notNegative(t, 'cancelTime')); }
+    cancelAndHoldAtTime(t) { return this._ask('hold', notNegative(t, 'cancelTime')); }
+  }
+  const BIG = 3.4028234663852886e38;
+  class AudioNode extends EventTarget {
+    constructor(ctx, kind, opt, inputs, outputs, cc, cm, ci) {
+      super();
+      if (!(ctx instanceof BaseAudioContext)) throw new TypeError("Failed to construct 'AudioNode': parameter 1 is not of type 'BaseAudioContext'.");
+      this._ctx = ctx;
+      if (kind === null) this._id = 0;
+      else {
+        const r = AH('node', ctx._id, kind, opt === undefined ? '' : opt);
+        if (r === null) throw domError('The audio graph is full or this node is not supported', 'NotSupportedError');
+        const [id, tap] = r.split('\t'); this._id = +id; if (tap !== undefined) this._tap = +tap;
+      }
+      this.numberOfInputs = inputs; this.numberOfOutputs = outputs;
+      this._cc = cc; this._cm = cm; this._ci = ci;
+    }
+    get context() { return this._ctx; }
+    get channelCount() { return this._cc; }
+    set channelCount(v) {
+      v = v >>> 0;
+      if (AH('set', this._ctx._id, this._id, 'count', v) !== '1') throw domError(`The channel count provided (${v}) is outside the range [1, 32].`, 'NotSupportedError');
+      this._cc = v;
+    }
+    get channelCountMode() { return this._cm; }
+    set channelCountMode(v) { if (!['max', 'clamped-max', 'explicit'].includes(v)) return; AH('set', this._ctx._id, this._id, 'mode', v); this._cm = v; }
+    get channelInterpretation() { return this._ci; }
+    set channelInterpretation(v) { if (!['speakers', 'discrete'].includes(v)) return; AH('set', this._ctx._id, this._id, 'interp', v); this._ci = v; }
+    _opts(o) {
+      if (!o) return this;
+      if (o.channelCount !== undefined) this.channelCount = o.channelCount;
+      if (o.channelCountMode !== undefined) this.channelCountMode = o.channelCountMode;
+      if (o.channelInterpretation !== undefined) this.channelInterpretation = o.channelInterpretation;
+      return this;
+    }
+    connect(dest, output, input) {
+      output = output === undefined ? 0 : output >>> 0; input = input === undefined ? 0 : input >>> 0;
+      if (dest instanceof AudioParam) {
+        if (dest._n._ctx !== this._ctx) throw domError("Failed to execute 'connect' on 'AudioNode': cannot connect to an AudioParam belonging to a different audio context.", 'InvalidAccessError');
+        if (AH('connectparam', this._ctx._id, this._id, output, dest._n._id, dest._i) !== '1') throw domError(`Failed to execute 'connect' on 'AudioNode': output index (${output}) exceeds number of outputs (${this.numberOfOutputs}).`, 'IndexSizeError');
+        return undefined;
+      }
+      if (!(dest instanceof AudioNode)) throw new TypeError("Failed to execute 'connect' on 'AudioNode': Overload resolution failed.");
+      if (dest._ctx !== this._ctx) throw domError("Failed to execute 'connect' on 'AudioNode': cannot connect to an AudioNode belonging to a different audio context.", 'InvalidAccessError');
+      if (AH('connect', this._ctx._id, this._id, output, dest._id, input) !== '1') throw domError(`Failed to execute 'connect' on 'AudioNode': output index (${output}) or input index (${input}) is out of range.`, 'IndexSizeError');
+      return dest;
+    }
+    disconnect(a, b, c) {
+      const o = v => v === undefined ? '' : v >>> 0;
+      if (a === undefined) AH('disconnect', this._ctx._id, this._id, '', '', '', '');
+      else if (typeof a === 'number') AH('disconnect', this._ctx._id, this._id, o(a), '', '', '');
+      else if (a instanceof AudioParam) AH('disconnect', this._ctx._id, this._id, o(b), a._n._id, '', a._i);
+      else if (a instanceof AudioNode) AH('disconnect', this._ctx._id, this._id, o(b), a._id, o(c), '');
+      else throw new TypeError("Failed to execute 'disconnect' on 'AudioNode': Overload resolution failed.");
+    }
+  }
+  class AudioDestinationNode extends AudioNode {
+    constructor(ctx, channels) { super(ctx, null, '', 1, 0, channels, 'explicit', 'speakers'); this.maxChannelCount = channels; }
+  }
+  class AudioScheduledSourceNode extends AudioNode {
+    constructor(ctx, kind, opt) { super(ctx, kind, opt, 0, 1, 2, 'max', 'speakers'); this.onended = null; this._started = false; }
+    start(when, ...rest) {
+      if (this._started) throw domError("Failed to execute 'start' on 'AudioScheduledSourceNode': cannot call start more than once.", 'InvalidStateError');
+      when = when === undefined ? 0 : notNegative(when, 'when');
+      this._started = true; this._ctx._sources.set(this._id, this);
+      this._start(when, ...rest);
+    }
+    _start(when) { AH('start', this._ctx._id, this._id, when); }
+    stop(when) {
+      if (!this._started) throw domError("Failed to execute 'stop' on 'AudioScheduledSourceNode': cannot call stop without calling start first.", 'InvalidStateError');
+      AH('stop', this._ctx._id, this._id, when === undefined ? 0 : notNegative(when, 'when'));
+    }
+  }
+  class GainNode extends AudioNode {
+    constructor(ctx, o) { super(ctx, 'gain', '', 1, 1, 2, 'max', 'speakers'); this.gain = new AudioParam(this, 0, 1, -BIG, BIG); if (o && o.gain !== undefined) this.gain.value = o.gain; this._opts(o); }
+  }
+  const OSC_TYPES = ['sine', 'square', 'sawtooth', 'triangle'];
+  class OscillatorNode extends AudioScheduledSourceNode {
+    constructor(ctx, o) {
+      super(ctx, 'oscillator');
+      const nyq = ctx.sampleRate / 2;
+      this.frequency = new AudioParam(this, 0, 440, -nyq, nyq); this.detune = new AudioParam(this, 1, 0, -153600, 153600);
+      this._type = 'sine';
+      if (o) {
+        if (o.frequency !== undefined) this.frequency.value = o.frequency;
+        if (o.detune !== undefined) this.detune.value = o.detune;
+        if (o.periodicWave) this.setPeriodicWave(o.periodicWave); else if (o.type !== undefined) this.type = o.type;
+        this._opts(o);
+      }
+    }
+    get type() { return this._type; }
+    set type(v) {
+      if (v === 'custom') throw domError("Failed to set the 'type' property on 'OscillatorNode': 'type' cannot be set directly to 'custom'.  Use setPeriodicWave() to create a custom Oscillator type.", 'InvalidStateError');
+      if (!OSC_TYPES.includes(v)) return;
+      this._type = v; AH('set', this._ctx._id, this._id, 'type', v);
+    }
+    setPeriodicWave(w) {
+      if (!(w instanceof PeriodicWave)) throw new TypeError("Failed to execute 'setPeriodicWave' on 'OscillatorNode': parameter 1 is not of type 'PeriodicWave'.");
+      AB('wave', this._ctx._id, this._id, f32Bytes(w._real), f32Bytes(w._imag), w._normalize ? '1' : '0');
+      this._type = 'custom';
+    }
+  }
+  class PeriodicWave {
+    constructor(ctx, o) {
+      o = o || {};
+      const n = Math.max(o.real ? o.real.length : 0, o.imag ? o.imag.length : 0, 2);
+      if (o.real && o.imag && o.real.length !== o.imag.length) throw domError("Failed to construct 'PeriodicWave': length of real array and imag array must match.", 'IndexSizeError');
+      this._real = new Float32Array(n); this._imag = new Float32Array(n);
+      if (o.real) this._real.set(o.real); else if (!o.imag) this._imag[1] = 1;
+      if (o.imag) this._imag.set(o.imag);
+      this._normalize = !o.disableNormalization;
+    }
+  }
+  class AudioBuffer {
+    constructor(o) {
+      o = o || {};
+      const ch = o.numberOfChannels === undefined ? 1 : o.numberOfChannels >>> 0, len = o.length >>> 0, rate = +o.sampleRate;
+      if (ch < 1 || ch > 32) throw domError(`Failed to construct 'AudioBuffer': The number of channels provided (${ch}) is outside the range [1, 32].`, 'NotSupportedError');
+      if (len < 1) throw domError(`Failed to construct 'AudioBuffer': The number of frames provided (${len}) is less than or equal to the minimum bound (0).`, 'NotSupportedError');
+      if (!(rate >= 3000 && rate <= 768000)) throw domError(`Failed to construct 'AudioBuffer': The sample rate provided (${rate}) is outside the range [3000, 768000].`, 'NotSupportedError');
+      this.numberOfChannels = ch; this.length = len; this.sampleRate = rate;
+      this._ch = o._planes || Array.from({ length: ch }, () => new Float32Array(len));
+      this._ver = 0;
+    }
+    get duration() { return this.length / this.sampleRate; }
+    getChannelData(i) {
+      if (!(i >= 0 && i < this.numberOfChannels)) throw domError(`Failed to execute 'getChannelData' on 'AudioBuffer': channel index (${i}) exceeds number of channels (${this.numberOfChannels})`, 'IndexSizeError');
+      this._ver++; return this._ch[i | 0];
+    }
+    copyFromChannel(dest, ch, start) {
+      if (!(ch >= 0 && ch < this.numberOfChannels)) throw domError('channel index out of range', 'IndexSizeError');
+      start = start >>> 0; const src = this._ch[ch | 0];
+      if (start < src.length) dest.set(src.subarray(start, start + dest.length));
+    }
+    copyToChannel(src, ch, start) {
+      if (!(ch >= 0 && ch < this.numberOfChannels)) throw domError('channel index out of range', 'IndexSizeError');
+      start = start >>> 0; const dst = this._ch[ch | 0];
+      if (start < dst.length) dst.set(src.subarray(0, dst.length - start), start);
+      this._ver++;
+    }
+    _bytes() {
+      const all = new Float32Array(this.numberOfChannels * this.length);
+      for (let k = 0; k < this.numberOfChannels; k++) all.set(this._ch[k], k * this.length);
+      return all.buffer;
+    }
+  }
+  class AudioBufferSourceNode extends AudioScheduledSourceNode {
+    constructor(ctx, o) {
+      super(ctx, 'buffersource');
+      this.playbackRate = new AudioParam(this, 0, 1, -BIG, BIG, 'k-rate'); this.detune = new AudioParam(this, 1, 0, -BIG, BIG, 'k-rate');
+      this._buffer = null; this._sent = -1; this._loop = false; this._ls = 0; this._le = 0;
+      if (o) {
+        if (o.buffer !== undefined) this.buffer = o.buffer;
+        if (o.playbackRate !== undefined) this.playbackRate.value = o.playbackRate;
+        if (o.detune !== undefined) this.detune.value = o.detune;
+        if (o.loop !== undefined) this.loop = o.loop;
+        if (o.loopStart !== undefined) this.loopStart = o.loopStart;
+        if (o.loopEnd !== undefined) this.loopEnd = o.loopEnd;
+      }
+    }
+    get buffer() { return this._buffer; }
+    set buffer(b) {
+      if (b !== null && !(b instanceof AudioBuffer)) throw new TypeError("Failed to set the 'buffer' property on 'AudioBufferSourceNode': The provided value is not of type 'AudioBuffer'.");
+      this._buffer = b; this._sent = -1; this._send();
+    }
+    // The browser gets the buffer's samples when it is set and again if the page
+    // may have changed them since (getChannelData, copyToChannel).
+    _send() {
+      const b = this._buffer;
+      if (!b || this._sent === b._ver) return;
+      AB('buffer', this._ctx._id, this._id, b.numberOfChannels, b.sampleRate, b._bytes());
+      this._sent = b._ver;
+    }
+    get loop() { return this._loop; }
+    set loop(v) { this._loop = !!v; AH('set', this._ctx._id, this._id, 'loop', this._loop ? 1 : 0); }
+    get loopStart() { return this._ls; }
+    set loopStart(v) { this._ls = finite(v, 'loopStart'); AH('set', this._ctx._id, this._id, 'loopStart', this._ls); }
+    get loopEnd() { return this._le; }
+    set loopEnd(v) { this._le = finite(v, 'loopEnd'); AH('set', this._ctx._id, this._id, 'loopEnd', this._le); }
+    _start(when, offset, duration) {
+      this._send();
+      AH('start', this._ctx._id, this._id, when, offset === undefined ? 0 : notNegative(offset, 'offset'), duration === undefined ? '' : notNegative(duration, 'duration'));
+    }
+  }
+  class ConstantSourceNode extends AudioScheduledSourceNode {
+    constructor(ctx, o) { super(ctx, 'constant'); this.offset = new AudioParam(this, 0, 1, -BIG, BIG); if (o && o.offset !== undefined) this.offset.value = o.offset; }
+  }
+  const FILTER_TYPES = ['lowpass', 'highpass', 'bandpass', 'lowshelf', 'highshelf', 'peaking', 'notch', 'allpass'];
+  class BiquadFilterNode extends AudioNode {
+    constructor(ctx, o) {
+      super(ctx, 'biquad', '', 1, 1, 2, 'max', 'speakers');
+      this.frequency = new AudioParam(this, 0, 350, 0, ctx.sampleRate / 2); this.detune = new AudioParam(this, 1, 0, -153600, 153600);
+      this.Q = new AudioParam(this, 2, 1, -BIG, BIG); this.gain = new AudioParam(this, 3, 0, -BIG, 1541);
+      this._type = 'lowpass';
+      if (o) {
+        if (o.type !== undefined) this.type = o.type;
+        for (const k of ['frequency', 'detune', 'Q', 'gain']) if (o[k] !== undefined) this[k].value = o[k];
+        this._opts(o);
+      }
+    }
+    get type() { return this._type; }
+    set type(v) { if (!FILTER_TYPES.includes(v)) return; this._type = v; AH('set', this._ctx._id, this._id, 'type', v); }
+    getFrequencyResponse(hz, mag, phase) {
+      if (!(hz instanceof Float32Array) || !(mag instanceof Float32Array) || !(phase instanceof Float32Array)) throw new TypeError("Failed to execute 'getFrequencyResponse' on 'BiquadFilterNode': parameters must be Float32Arrays.");
+      if (mag.length < hz.length || phase.length < hz.length) throw domError('array lengths do not match', 'InvalidAccessError');
+      const r = AB('response', this._ctx._id, this._id, f32Bytes(hz));
+      if (!r) return;
+      const f = new Float32Array(r), n = hz.length;
+      mag.set(f.subarray(0, n)); phase.set(f.subarray(n, 2 * n));
+    }
+  }
+  class DelayNode extends AudioNode {
+    constructor(ctx, o) {
+      const max = o && o.maxDelayTime !== undefined ? +o.maxDelayTime : 1;
+      if (!(max > 0 && max < 180)) throw domError(`Failed to construct 'DelayNode': The max delay time provided (${max}) is outside the range (0, 180).`, 'NotSupportedError');
+      super(ctx, 'delay', max, 1, 1, 2, 'max', 'speakers');
+      this.delayTime = new AudioParam(this, 0, 0, 0, max);
+      if (o && o.delayTime !== undefined) this.delayTime.value = o.delayTime;
+      this._opts(o);
+    }
+  }
+  class StereoPannerNode extends AudioNode {
+    constructor(ctx, o) { super(ctx, 'panner', '', 1, 1, 2, 'clamped-max', 'speakers'); this.pan = new AudioParam(this, 0, 0, -1, 1); if (o && o.pan !== undefined) this.pan.value = o.pan; this._opts(o); }
+  }
+  class ChannelSplitterNode extends AudioNode {
+    constructor(ctx, o) {
+      const n = o && o.numberOfOutputs !== undefined ? o.numberOfOutputs >>> 0 : 6;
+      if (n < 1 || n > 32) throw domError(`Failed to construct 'ChannelSplitterNode': The number of outputs provided (${n}) is outside the range [1, 32].`, 'IndexSizeError');
+      super(ctx, 'splitter', n, 1, n, n, 'explicit', 'discrete');
+    }
+  }
+  class ChannelMergerNode extends AudioNode {
+    constructor(ctx, o) {
+      const n = o && o.numberOfInputs !== undefined ? o.numberOfInputs >>> 0 : 6;
+      if (n < 1 || n > 32) throw domError(`Failed to construct 'ChannelMergerNode': The number of inputs provided (${n}) is outside the range [1, 32].`, 'IndexSizeError');
+      super(ctx, 'merger', n, n, 1, 1, 'explicit', 'speakers');
+    }
+  }
+  class DynamicsCompressorNode extends AudioNode {
+    constructor(ctx, o) {
+      super(ctx, 'compressor', '', 1, 1, 2, 'clamped-max', 'speakers');
+      this.threshold = new AudioParam(this, 0, -24, -100, 0, 'k-rate'); this.knee = new AudioParam(this, 1, 30, 0, 40, 'k-rate');
+      this.ratio = new AudioParam(this, 2, 12, 1, 20, 'k-rate'); this.attack = new AudioParam(this, 3, 0.003, 0, 1, 'k-rate');
+      this.release = new AudioParam(this, 4, 0.25, 0, 1, 'k-rate');
+      if (o) for (const k of ['threshold', 'knee', 'ratio', 'attack', 'release']) if (o[k] !== undefined) this[k].value = o[k];
+    }
+    get reduction() { return +(AH('reduction', this._ctx._id, this._id) || 0); }
+  }
+  class AnalyserNode extends AudioNode {
+    constructor(ctx, o) {
+      super(ctx, 'analyser', '', 1, 1, 2, 'max', 'speakers');
+      this._fft = 2048; this._min = -100; this._max = -30; this._smooth = 0.8;
+      if (o) {
+        if (o.fftSize !== undefined) this.fftSize = o.fftSize;
+        if (o.maxDecibels !== undefined) this.maxDecibels = o.maxDecibels;
+        if (o.minDecibels !== undefined) this.minDecibels = o.minDecibels;
+        if (o.smoothingTimeConstant !== undefined) this.smoothingTimeConstant = o.smoothingTimeConstant;
+        this._opts(o);
+      }
+    }
+    get fftSize() { return this._fft; }
+    set fftSize(v) {
+      v = v >>> 0;
+      if (AH('set', this._ctx._id, this._id, 'fftSize', v) !== '1') throw domError(`Failed to set the 'fftSize' property on 'AnalyserNode': The value provided (${v}) is not a power of two, or is outside the range [32, 32768].`, 'IndexSizeError');
+      this._fft = v;
+    }
+    get frequencyBinCount() { return this._fft / 2; }
+    get minDecibels() { return this._min; }
+    set minDecibels(v) { v = finite(v, 'minDecibels'); if (AH('set', this._ctx._id, this._id, 'minDb', v) !== '1') throw domError(`Failed to set the 'minDecibels' property on 'AnalyserNode': The minDecibels provided (${v}) is greater than or equal to the maximum bound (${this._max}).`, 'IndexSizeError'); this._min = v; }
+    get maxDecibels() { return this._max; }
+    set maxDecibels(v) { v = finite(v, 'maxDecibels'); if (AH('set', this._ctx._id, this._id, 'maxDb', v) !== '1') throw domError(`Failed to set the 'maxDecibels' property on 'AnalyserNode': The maxDecibels provided (${v}) is less than or equal to the minimum bound (${this._min}).`, 'IndexSizeError'); this._max = v; }
+    get smoothingTimeConstant() { return this._smooth; }
+    set smoothingTimeConstant(v) { v = finite(v, 'smoothingTimeConstant'); if (AH('set', this._ctx._id, this._id, 'smoothing', v) !== '1') throw domError(`Failed to set the 'smoothingTimeConstant' property on 'AnalyserNode': The smoothing value provided (${v}) is outside the range [0, 1].`, 'IndexSizeError'); this._smooth = v; }
+    _read(kind, arr, T) {
+      if (!(arr instanceof T)) throw new TypeError(`Failed to execute on 'AnalyserNode': parameter 1 is not of type '${T.name}'.`);
+      const r = AB('analyser', this._ctx._id, this._id, kind);
+      if (!r) return;
+      const src = new T(r);
+      arr.set(src.length > arr.length ? src.subarray(0, arr.length) : src);
+    }
+    getByteFrequencyData(a) { this._read('bf', a, Uint8Array); }
+    getFloatFrequencyData(a) { this._read('ff', a, Float32Array); }
+    getByteTimeDomainData(a) { this._read('bt', a, Uint8Array); }
+    getFloatTimeDomainData(a) { this._read('ft', a, Float32Array); }
+  }
+  class MediaStreamAudioSourceNode extends AudioNode {
+    constructor(ctx, o) {
+      const st = o && o.mediaStream;
+      if (!(st instanceof MediaStream)) throw new TypeError("Failed to construct 'MediaStreamAudioSourceNode': required member mediaStream is undefined.");
+      const t = st.getAudioTracks()[0];
+      if (!t) throw domError("Failed to construct 'MediaStreamAudioSourceNode': MediaStream has no audio track", 'InvalidStateError');
+      // The microphone is tap 0; a MediaStreamAudioDestinationNode's track names its own.
+      super(ctx, 'streamsource', t._tap === undefined ? 0 : t._tap, 0, 1, 2, 'max', 'speakers');
+      this.mediaStream = st;
+    }
+  }
+  class MediaElementAudioSourceNode extends AudioNode {
+    constructor(ctx, o) {
+      const el = o && o.mediaElement;
+      if (!(el instanceof HTMLMediaElement)) throw new TypeError("Failed to construct 'MediaElementAudioSourceNode': required member mediaElement is undefined.");
+      if (el._audioSource) throw domError("Failed to construct 'MediaElementAudioSourceNode': HTMLMediaElement already connected previously to a different MediaElementSourceNode.", 'InvalidStateError');
+      super(ctx, 'elementsource', '', 0, 1, 2, 'max', 'speakers');
+      el._audioSource = this; this.mediaElement = el;
+    }
+  }
+  class MediaStreamAudioDestinationNode extends AudioNode {
+    constructor(ctx, o) {
+      super(ctx, 'streamdestination', '', 1, 0, 2, 'explicit', 'speakers');
+      const t = new MediaStreamTrack('audio', 'MediaStreamAudioDestinationNode', '', {});
+      // Not the microphone: the browser's capture does not count it. Recording and
+      // WebRTC read its sound from the browser's tap `_tap`.
+      liveTracks.delete(t); t._tap = this._tap;
+      this.stream = new MediaStream([t]);
+      this._opts(o);
+    }
+  }
+  class AudioListener {
+    constructor(ctx) {
+      const p = (i, v) => new AudioParam({ _ctx: ctx, _id: -1 }, i, v, -BIG, BIG);
+      this.positionX = p(0, 0); this.positionY = p(1, 0); this.positionZ = p(2, 0);
+      this.forwardX = p(3, 0); this.forwardY = p(4, 0); this.forwardZ = p(5, -1); this.upX = p(6, 0); this.upY = p(7, 1); this.upZ = p(8, 0);
+    }
+    setPosition() {} setOrientation() {}
+  }
+  class BaseAudioContext extends EventTarget {
+    constructor(spec) {
+      super();
+      if (new.target === BaseAudioContext) throw new TypeError('Illegal constructor');
+      const r = spec ? AH('new', '1', spec[0], spec[1], spec[2]) : AH('new', '0');
+      if (r === null) throw domError("Failed to construct 'AudioContext': The number of hardware contexts provided (64) is greater than or equal to the maximum bound (64).", 'NotSupportedError');
+      const [id, rate] = r.split('\t');
+      this._id = +id; this.sampleRate = +rate; this._sources = new Map();
+      this._state = spec ? 'suspended' : 'running';
+      this.onstatechange = null;
+      this.destination = new AudioDestinationNode(this, spec ? spec[0] : 2);
+      this.listener = new AudioListener(this);
+      audioContexts.set(this._id, this);
+    }
+    get currentTime() { return +(AH('time', this._id) || 0); }
+    get state() { return this._state; }
+    _setState(s) { if (s && s !== this._state) { this._state = s; this.dispatchEvent(new Event('statechange')); } }
+    createGain() { return new GainNode(this); }
+    createOscillator() { return new OscillatorNode(this); }
+    createBufferSource() { return new AudioBufferSourceNode(this); }
+    createConstantSource() { return new ConstantSourceNode(this); }
+    createBiquadFilter() { return new BiquadFilterNode(this); }
+    createDelay(max) { return new DelayNode(this, { maxDelayTime: max === undefined ? 1 : max }); }
+    createStereoPanner() { return new StereoPannerNode(this); }
+    createChannelSplitter(n) { return new ChannelSplitterNode(this, { numberOfOutputs: n === undefined ? 6 : n }); }
+    createChannelMerger(n) { return new ChannelMergerNode(this, { numberOfInputs: n === undefined ? 6 : n }); }
+    createDynamicsCompressor() { return new DynamicsCompressorNode(this); }
+    createAnalyser() { return new AnalyserNode(this); }
+    createPeriodicWave(real, imag, o) { return new PeriodicWave(this, Object.assign({ real, imag }, o || {})); }
+    createBuffer(ch, len, rate) { return new AudioBuffer({ numberOfChannels: ch, length: len, sampleRate: rate }); }
+    decodeAudioData(data, ok, fail) {
+      return new Promise((resolve, reject) => {
+        const no = (m, n) => { const e = domError(m, n); if (typeof fail === 'function') { try { fail(e); } catch (x) { report(x); } } reject(e); };
+        if (!(data instanceof ArrayBuffer)) return no("Failed to execute 'decodeAudioData' on 'BaseAudioContext': parameter 1 is not of type 'ArrayBuffer'.", 'TypeError');
+        // The bytes belong to the decoder now (the spec detaches them).
+        const bytes = data.slice(0);
+        setTimeout(() => {
+          const r = AB('decode', this.sampleRate, bytes);
+          if (!r || r.byteLength < 12) return no('Unable to decode audio data', 'EncodingError');
+          const head = new Uint32Array(r, 0, 3), ch = head[0], rate = head[1], len = head[2];
+          if (!len) return no('Unable to decode audio data', 'EncodingError');
+          const planes = [];
+          for (let k = 0; k < ch; k++) planes.push(new Float32Array(r.slice(12 + k * len * 4, 12 + (k + 1) * len * 4)));
+          const buf = new AudioBuffer({ numberOfChannels: ch, length: len, sampleRate: rate, _planes: planes });
+          if (typeof ok === 'function') { try { ok(buf); } catch (x) { report(x); } }
+          resolve(buf);
+        }, 0);
+      });
+    }
+    // The browser said source node `node` finished.
+    _ended(node) {
+      const n = this._sources.get(node);
+      if (!n) return;
+      this._sources.delete(node);
+      n.dispatchEvent(new Event('ended'));
+    }
+  }
+  class AudioContext extends BaseAudioContext {
+    constructor(o) {
+      super(null);
+      this.baseLatency = 0.005; this.outputLatency = 0.15; this.sinkId = ''; this.onsinkchange = null;
+      this._latencyHint = o && o.latencyHint || 'interactive';
+    }
+    _ask(verb) {
+      if (this._state === 'closed') return Promise.reject(domError(`Failed to execute '${verb}' on 'AudioContext': Cannot ${verb} a closed AudioContext.`, 'InvalidStateError'));
+      const s = AH('state', this._id, verb);
+      return new Promise(resolve => setTimeout(() => { this._setState(s); resolve(); }, 0));
+    }
+    resume() { return this._ask('resume'); }
+    suspend() { return this._ask('suspend'); }
+    close() { const p = this._ask('close'); audioContexts.delete(this._id); return p; }
+    getOutputTimestamp() { const t = this.currentTime; return { contextTime: Math.max(0, t - this.outputLatency), performanceTime: performance.now() - this.outputLatency * 1000 }; }
+    setSinkId(id) { this.sinkId = id; return Promise.resolve(); }
+    createMediaStreamSource(st) { return new MediaStreamAudioSourceNode(this, { mediaStream: st }); }
+    createMediaElementSource(el) { return new MediaElementAudioSourceNode(this, { mediaElement: el }); }
+    createMediaStreamDestination() { return new MediaStreamAudioDestinationNode(this); }
+  }
+  class OfflineAudioCompletionEvent extends Event {
+    constructor(type, init) { super(type, init); this.renderedBuffer = init && init.renderedBuffer || null; }
+  }
+  class OfflineAudioContext extends BaseAudioContext {
+    constructor(a, len, rate) {
+      const o = typeof a === 'object' && a !== null ? a : { numberOfChannels: a, length: len, sampleRate: rate };
+      const ch = o.numberOfChannels === undefined ? 1 : o.numberOfChannels >>> 0, n = o.length >>> 0, r = +o.sampleRate;
+      if (ch < 1 || ch > 32 || n < 1 || !(r >= 3000 && r <= 768000)) throw domError("Failed to construct 'OfflineAudioContext': invalid numberOfChannels, length or sampleRate.", 'NotSupportedError');
+      super([ch, n, r]);
+      this.length = n; this.oncomplete = null; this._rendering = false;
+    }
+    startRendering() {
+      if (this._rendering) return Promise.reject(domError("Failed to execute 'startRendering' on 'OfflineAudioContext': cannot call startRendering more than once", 'InvalidStateError'));
+      this._rendering = true;
+      return new Promise((resolve, reject) => setTimeout(() => {
+        this._setState('running');
+        const r = AB('render', this._id);
+        if (!r) { reject(domError('Rendering failed', 'InvalidStateError')); return; }
+        const ch = this.destination.channelCount, n = this.length, planes = [];
+        for (let k = 0; k < ch; k++) planes.push(new Float32Array(r.slice(k * n * 4, (k + 1) * n * 4)));
+        const buf = new AudioBuffer({ numberOfChannels: ch, length: n, sampleRate: this.sampleRate, _planes: planes });
+        for (const [id, node] of this._sources) { this._sources.delete(id); node.dispatchEvent(new Event('ended')); }
+        this._setState('closed');
+        this.dispatchEvent(new OfflineAudioCompletionEvent('complete', { renderedBuffer: buf }));
+        resolve(buf);
+      }, 0));
+    }
+    resume() { return Promise.reject(domError('cannot resume an offline context that has not started', 'InvalidStateError')); }
+    suspend() { return Promise.reject(domError('suspend is not supported here', 'NotSupportedError')); }
+  }
+  // 'audio\tended\tCTX\tNODE'
+  function audioEvent(f) {
+    const c = audioContexts.get(+f[2]);
+    if (c && f[1] === 'ended') c._ended(+f[3]);
+  }
+  // ---- MediaRecorder ----
+  // The browser records (WebM: VP8 or VP9 pictures, Opus sound) from the sources the
+  // stream's tracks name (MediaStreamTrack `src`); pieces come back as Blobs. A Web
+  // Audio MediaStreamAudioDestinationNode's track records once it is made with src
+  // 'audio:N' and the browser feeds that node's sound (apps/web recorder.rs feed_audio).
+  const recorders = new Map();
+  let recorderSeq = 0;
+  // A track's source for the browser: '' for none, '-' before it while disabled.
+  const trackSource = t => !t || t.readyState !== 'live' || !t._src ? '' : (t.enabled ? '' : '-') + t._src;
+  class CanvasCaptureMediaStreamTrack extends MediaStreamTrack {
+    constructor(canvas, fps) {
+      super('video', '', '', { width: canvas.width, height: canvas.height, frameRate: fps || 30 }, 'canvas:' + canvas._id);
+      this.canvas = canvas; this._fps = fps;
+    }
+    getSettings() { return Object.assign(super.getSettings(), { width: this.canvas.width, height: this.canvas.height, deviceId: '', groupId: '' }); }
+    // Pictures go as the canvas draws; asking for one changes nothing.
+    requestFrame() {}
+  }
+  class BlobEvent extends Event {
+    constructor(type, init) {
+      super(type, init);
+      if (!init || !(init.data instanceof Blob)) throw new TypeError("Failed to construct 'BlobEvent': required member data is undefined.");
+      this.data = init.data; this.timecode = +init.timecode || 0;
+    }
+  }
+  const recorderState = (r, verb) => domError(`Failed to execute '${verb}' on 'MediaRecorder': The MediaRecorder's state is '${r.state}'.`, 'InvalidStateError');
+  class MediaRecorder extends EventTarget {
+    constructor(stream, options) {
+      super();
+      if (!(stream instanceof MediaStream)) throw new TypeError("Failed to construct 'MediaRecorder': parameter 1 is not of type 'MediaStream'.");
+      const o = options && typeof options === 'object' ? options : {};
+      const mime = o.mimeType === undefined ? '' : String(o.mimeType);
+      if (mime && !MediaRecorder.isTypeSupported(mime)) throw domError(`Failed to construct 'MediaRecorder': Unsupported mimeType: ${mime}`, 'NotSupportedError');
+      const bits = +o.bitsPerSecond || 0;
+      this._stream = stream; this._mime = mime; this._state = 'inactive'; this._id = 0;
+      this._abps = Math.round(+o.audioBitsPerSecond || (bits ? Math.min(128000, Math.max(6000, bits / 10)) : 128000));
+      this._vbps = Math.round(+o.videoBitsPerSecond || (bits ? Math.max(100000, bits - this._abps) : 2500000));
+      this.ondataavailable = this.onstart = this.onstop = this.onpause = this.onresume = this.onerror = null;
+    }
+    static isTypeSupported(type) { type = String(type); return type === '' || H(OP.RECORDER, 'type', type) === '1'; }
+    get stream() { return this._stream; }
+    get mimeType() { return this._mime; }
+    get state() { return this._state; }
+    get videoBitsPerSecond() { return this._vbps; }
+    get audioBitsPerSecond() { return this._abps; }
+    get audioBitrateMode() { return 'variable'; }
+    _sources() {
+      const st = this._stream;
+      return [trackSource(st.getVideoTracks().find(t => t.readyState === 'live')), trackSource(st.getAudioTracks().find(t => t.readyState === 'live'))];
+    }
+    start(timeslice) {
+      if (this._state !== 'inactive') throw recorderState(this, 'start');
+      if (!this._stream.active) throw domError("Failed to execute 'start' on 'MediaRecorder': The MediaRecorder cannot start because there are no audio or video tracks available.", 'NotSupportedError');
+      const [v, a] = this._sources();
+      const vt = this._stream.getVideoTracks().find(t => t.readyState === 'live');
+      const fps = vt ? (vt._fps !== undefined ? vt._fps : vt.getSettings().frameRate) || 30 : 0;
+      const slice = timeslice === undefined ? 0 : Math.max(0, Math.round(+timeslice || 0));
+      const id = ++recorderSeq;
+      const mime = H(OP.RECORDER, 'start', String(id), v, a, this._mime, String(this._vbps), String(this._abps), String(slice), String(Math.round(fps)));
+      if (!mime) throw domError("Failed to execute 'start' on 'MediaRecorder': There was an error starting the MediaRecorder.", 'NotSupportedError');
+      this._id = id; this._mime = mime; this._state = 'recording'; this._seen = [v, a].join('\t');
+      recorders.set(id, this);
+    }
+    stop() {
+      if (this._state === 'inactive') return;
+      this._state = 'inactive';
+      H(OP.RECORDER, 'stop', String(this._id));
+    }
+    pause() {
+      if (this._state === 'inactive') throw recorderState(this, 'pause');
+      if (this._state === 'paused') return;
+      this._state = 'paused'; H(OP.RECORDER, 'pause', String(this._id));
+      setTimeout(() => this.dispatchEvent(new Event('pause')), 0);
+    }
+    resume() {
+      if (this._state === 'inactive') throw recorderState(this, 'resume');
+      if (this._state === 'recording') return;
+      this._state = 'recording'; H(OP.RECORDER, 'resume', String(this._id));
+      setTimeout(() => this.dispatchEvent(new Event('resume')), 0);
+    }
+    requestData() {
+      if (this._state === 'inactive') throw recorderState(this, 'requestData');
+      H(OP.RECORDER, 'data', String(this._id));
+    }
+  }
+  // A track was disabled, enabled or ended: recorders hear of it, and stop once
+  // their stream has no live track left (as the specification says).
+  function recorderTracks() {
+    for (const r of recorders.values()) {
+      if (r._state === 'inactive') continue;
+      if (!r._stream.active) { r.stop(); continue; }
+      const [v, a] = r._sources(), seen = v + '\t' + a;
+      if (seen !== r._seen) { r._seen = seen; H(OP.RECORDER, 'sources', String(r._id), v, a); }
+    }
+  }
+  // 'recorder\tID\tstart' | 'data\tBYTES' | 'error\tNAME' | 'stop'
+  function recorderEvent(f) {
+    const r = recorders.get(+f[1]);
+    if (!r) return;
+    if (f[2] === 'start') r.dispatchEvent(new Event('start'));
+    else if (f[2] === 'data') {
+      const bytes = H(OP.RECORDER | 0x10000, 'take', f[1]) || new ArrayBuffer(0);
+      r.dispatchEvent(new BlobEvent('dataavailable', { data: new Blob([bytes], { type: r._mime }), timecode: performance.now() }));
+    } else if (f[2] === 'error') {
+      r._state = 'inactive';
+      const e = new Event('error');
+      e.error = domError(f[3] === 'NotSupportedError' ? 'This browser cannot record this stream' : 'Recording failed', f[3] || 'UnknownError');
+      r.dispatchEvent(e);
+    } else if (f[2] === 'stop') {
+      recorders.delete(+f[1]); r._state = 'inactive';
+      r.dispatchEvent(new Event('stop'));
+    }
   }
   function timeRanges(r) {
     const range = i => { if (!(i >= 0 && i < r.length)) throw domError('IndexSizeError'); return r[i]; };
@@ -4499,7 +5667,7 @@
       vendor: '', vendorSub: '', language: 'en-US', languages: ['en-US', 'en'], platform: 'SexOS', onLine: true, cookieEnabled: true, doNotTrack: null, globalPrivacyControl: true,
       hardwareConcurrency: 4, maxTouchPoints: 0, pdfViewerEnabled: false, webdriver: false, plugins: [], mimeTypes: [], javaEnabled: () => false,
       mediaCapabilities, sendBeacon, gpu: new GPU(),
-      permissions: { query: d => Promise.resolve(Object.assign(new EventTarget(), { name: d && d.name, state: 'prompt', onchange: null })) } },
+      mediaDevices, permissions: { query: permissionQuery } },
     screen: { get width() { return view()[0]; }, get height() { return view()[1]; } },
     history: { length: 1, state: null, pushState() {}, replaceState() {}, back() {}, forward() {}, go() {} },
     localStorage: lastingStorage(), sessionStorage: storage(), Storage,
@@ -4518,6 +5686,14 @@
     Event, UIEvent, MouseEvent, PointerEvent, WheelEvent, FocusEvent, KeyboardEvent, CustomEvent, PromiseRejectionEvent, EventTarget, Node, Text, Comment, CDATASection, ProcessingInstruction, CharacterData, Element, HTMLElement,
     HTMLAnchorElement, HTMLImageElement, HTMLInputElement, HTMLButtonElement, HTMLCanvasElement, HTMLTemplateElement,
     HTMLMediaElement, HTMLVideoElement, HTMLAudioElement, Audio, MediaSource, SourceBuffer, SourceBufferList,
+    MediaStream, MediaStreamTrack, MediaStreamTrackEvent, MediaDevices, MediaRecorder, BlobEvent, CanvasCaptureMediaStreamTrack, MediaDeviceInfo, InputDeviceInfo, PermissionStatus,
+    BaseAudioContext, AudioContext, webkitAudioContext: AudioContext, OfflineAudioContext, OfflineAudioCompletionEvent, AudioNode, AudioParam,
+    AudioDestinationNode, AudioScheduledSourceNode, AudioBuffer, AudioBufferSourceNode, AudioListener, GainNode, OscillatorNode, PeriodicWave,
+    ConstantSourceNode, BiquadFilterNode, DelayNode, StereoPannerNode, ChannelSplitterNode, ChannelMergerNode, DynamicsCompressorNode,
+    AnalyserNode, MediaStreamAudioSourceNode, MediaElementAudioSourceNode, MediaStreamAudioDestinationNode,
+    RTCPeerConnection, RTCSessionDescription, RTCIceCandidate, RTCRtpSender, RTCRtpReceiver, RTCRtpTransceiver, RTCDataChannel,
+    RTCPeerConnectionIceEvent, RTCPeerConnectionIceErrorEvent, RTCTrackEvent, RTCDataChannelEvent, RTCStatsReport, RTCCertificate,
+    webkitRTCPeerConnection: RTCPeerConnection,
     HTMLTextAreaElement, HTMLSelectElement, HTMLOptionElement, HTMLFormElement, HTMLLabelElement, FormData, InputEvent, SubmitEvent,
     Document, DocumentFragment, DOMTokenList, CanvasRenderingContext2D, CanvasGradient, CanvasPattern,
     WebGLRenderingContext, WebGL2RenderingContext, WebGLBuffer, WebGLTexture, WebGLProgram, WebGLShader, WebGLFramebuffer,
@@ -4690,6 +5866,13 @@
       case 'ws': wsEvent(f); return 0;
       case 'media': mediaState(f); return 0;
       case 'mse': mseState(f); return 0;
+      case 'capture': captureAnswer(f); return 0;
+      case 'capturegone': captureGone(f[1]); return 0;
+      case 'capturemute': captureMute(f[1], f[2] === '1'); return 0;
+      case 'rtc': rtcEvent(f); return 0;
+      case 'audio': audioEvent(f); return 0;
+      case 'devicechange': mediaDevices.dispatchEvent(new Event('devicechange')); return 0;
+      case 'recorder': recorderEvent(f); return 0;
       // An extension's message or event: `ext\tJSON` (extensions.js).
       case 'ext': return extEvent ? (extEvent(f.slice(1).join('\t')) || 0) : 0;
       // A change another world made to the document (see mutation()).

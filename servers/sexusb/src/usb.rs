@@ -22,6 +22,10 @@ use crate::hid::{PointerLayout, Pointer};
 mod ether;
 #[path = "bt.rs"]
 mod bt;
+#[path = "sco.rs"]
+mod sco;
+#[path = "bt_sco.rs"]
+mod bt_sco;
 #[path = "audio.rs"]
 mod audio;
 #[path = "uvc_stream.rs"]
@@ -179,6 +183,8 @@ pub struct Usb {
     bt: Option<bt::Bt>,
     pub bt_region: u64,
     bt_buffers: ((u64, u64), (u64, u64), (u64, u64)),
+    /// The isochronous IN and OUT rings and their buffers (Bluetooth audio links).
+    bt_sco_mem: ((u64, u64), (u64, u64), (u64, u64)),
     /// Bluetooth keyboards' held keys (device, modifiers, keys), from Cufflinks; merged
     /// with USB keyboards' in `send_keys`.
     bt_keys: [(u8, u8, u64); 8],
@@ -221,7 +227,7 @@ impl Usb {
         Usb { x, ctl: 0, controllers: 1, parked: [None, None, None, None], dev: [Device::empty(); MAX_DEVICES], slot_dev: [[0; 256]; MAX_CTL], root_pending: [0; MAX_CTL], sent_keys: 0,
             sent_modifiers: 0, stats: Stats::default(), bounce: (0, 0), disks: [0; sex_pdx::usb_disk::MAX_DISKS as usize],
             generation: 0, changed: false, freed: 0, ether: None, net_region: 0, ether_buffers: ((0, 0), (0, 0)),
-            bt: None, bt_region: 0, bt_buffers: ((0, 0), (0, 0), (0, 0)), bt_keys: [(0, 0, 0); 8], bt_buttons: [(0, 0); 8],
+            bt: None, bt_region: 0, bt_buffers: ((0, 0), (0, 0), (0, 0)), bt_sco_mem: ((0, 0), (0, 0), (0, 0)), bt_keys: [(0, 0, 0); 8], bt_buttons: [(0, 0); 8],
             audio: None, audio_region: 0, audio_buffers: (0, 0), audio_ring: (0, 0), mic: None, mic_buffers: (0, 0),
             uvc: None, uvc_region: 0, uvc_ring: (0, 0), uvc_buffers: (0, 0), media: [(0, 0, crate::hid::MediaLayout { fields: [crate::hid::MediaField { report_id: 0, bit: 0, size: 0, key: 0, array: false, umin: 0, umax: 0, lmin: 0 }; crate::hid::MEDIA_FIELDS], n: 0, ids: false }); 8], suspended: [0; MAX_CTL] }
     }

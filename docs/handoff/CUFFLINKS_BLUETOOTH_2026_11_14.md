@@ -448,3 +448,118 @@ x17 receipt (after section 18), with bonded headphones that do AVRCP 1.4:
    the Shell's volume OSD moves 5%, then `… set=…`. Press the keyboard's volume keys:
    the headset gets louder or quieter (`… set=…`), without the OSD bouncing back.
 4. Send the lines if the volume jumps around (a loop) or a button does nothing.
+
+## 22. Bluetooth on/off, the Bluetooth key and the bar icon (2026-11-28)
+
+| Piece | Where | What |
+|---|---|---|
+| Level | `sex_pdx::bt_ui` word 28 (`Shared::set_off` / `wants_off`) | The Shell writes 1 while the person wants Bluetooth off. A level, not a command: it is set before Cufflinks starts and survives a Cufflinks restart (`cufflinks_start` leaves it) |
+| Phase | `bt_ui::OFF` (5) | A controller is there and Bluetooth is off. `Snapshot::decode` accepts it; `has_power` names the phases with a switch (READY, OFF, STARTING, FAILED) |
+| Cufflinks | `servers/cufflinks/src/main.rs` | Off: every link gets HCI Disconnect, scans stop, then HCI Reset once links and commands are done (or after 1.5 s); the controller stays reset and idle with its firmware. Cufflinks then looks at the level four times a second (no route from the Shell). On: a new host session (bring-up, bonds loaded, bonded devices reconnect). A controller found while off is loaded and left off. Phase changes now wake an attached Shell (for the icon), and so does a device coming into or out of use |
+| Panel | `bt_ui::Ui` | First row "Turn Bluetooth off" / "Turn Bluetooth on" (Enter, click or B); while off only the switch shows ("Bluetooth is off"); a controller-less machine shows "Bluetooth None", no switch. `Action::Power(on)` |
+| Setting | `sex_config::id::BLUETOOTH` (53), `bluetooth.on`, default 1; its own Settings page "Bluetooth" (after Privacy) | The Shell keeps the choice (`config_watch::changed_here`) and follows a change from Settings (`config_watch::take` -> `bt_panel::set_power`) |
+| Key | Shell `desktop_keys::KEY_BLUETOOTH` (0x74), Input usage 0xEF -> 0x74 | One toggle per press (also with the panel open); the bar says "Bluetooth on/off" for 1.5 s |
+| Bar icon | `sex_pdx::tray::Status::bluetooth` (bits 40..47: `BT_NONE`, `BT_OFF`, `BT_ON`, `BT_IN_USE`), `tray::bluetooth_rect`, `bt_ui::tray_icon` | One chip left of the network chip inside the status pill (the pill and the battery text move over, program tray icons too). Dim when off or failed, normal when on, green while a device is in use; hidden with no controller (so QEMU's bar is unchanged). Click: the Bluetooth panel. Display draws it from the icon set's `bluetooth` |
+
+Logs: `[cufflinks.power] off=1 links=…`, `[cufflinks.power] off=1 reset=1 waited_ms=… links_left=…`,
+`[cufflinks.power] off=1 state=idle`, `[cufflinks.power] off=0`; Shell `[shell.bt.power] on=… region=…`,
+`[shell.bt.power.key] on=… osd=…`, `[shell.bar.bluetooth] click=1`; Display `[display.tray] … bt=…`.
+
+Tests: `bt_ui` (switch rows, keys, clicks, OFF round trip, the level across `cufflinks_start`, icon
+choice), `tray` (status word), `tests/desktop_keys.rs` (one toggle per press), `sex-config` schema.
+
+Not done: what the x17's F9 sends is not known yet. Its keyboard (USB 0d62:babc) has a
+vendor page 0xFF89 report and a consumer report; Dell's WMI radio code (0xE008/0x0153) is
+logged by sexacpi as `[sexacpi.hotkey] key=radio` but not routed. Whichever it is, the
+producer sends usage 0xEF (or the Shell code 0x74) and the rest works. HFP (headset mic) next.
+
+## 23. Headset microphone, stage 1: RFCOMM and HFP call control (2026-11-28)
+
+A headset's microphone only runs during a "call", which is set up by the Hands-Free
+Profile (HFP 1.8). SexOS plays the Audio Gateway (AG) side, the role a phone plays.
+Stage 1 is the control path, host-tested only:
+
+- `crates/sex-bt/src/rfcomm.rs`: RFCOMM (the TS 07.10 subset Bluetooth uses) over
+  L2CAP PSM 3. It covers the session on DLCI 0, PN with credit-based flow control
+  (we always ask for it and accept it), MSC, and replies to RPN, RLS, TEST and
+  FCON/FCOFF. Unknown multiplexer commands get NSC. The FCS is CRC-8 (reflected 0xE0)
+  and is checked on every frame. A channel is accepted only when its direction bit
+  says it is on our side and the caller allows that server channel. Each channel
+  queues at most 32 frames while it waits for credits, and gives the peer more
+  credits once it has 3 or fewer left.
+- `crates/sex-bt/src/hfp.rs`: the AG's AT command handler. The Service Level
+  Connection is BRSF, BAC, CIND=?, CIND?, then CMER, and it is up once CMER turns
+  events on. Codec negotiation uses +BCS/AT+BCS (mSBC=2 when both sides offer it,
+  otherwise CVSD=1). It handles speaker and mic gain (VGS/VGM 0..15), and answer,
+  hang-up and voice-recognition buttons become `Event::Button`. Lines are limited to
+  128 bytes, and anything it does not know gets ERROR.
+- `crates/sex-bt/src/sdp.rs`: finds the headset's Hands-Free record and its RFCOMM
+  channel (`Client::handsfree`), and builds our own AG record on channel 13
+  (`handsfree_ag_record`).
+- Tests: `crates/sex-bt/tests/hfp_rfcomm.rs` covers two sessions talking with
+  credits, a headset opening our channel, golden frames, 20,000 random and hostile
+  frames, a full SLC with a wide-band call, a CVSD-only headset, and the SDP records.
+  `scripts/bt_host_gate.sh` runs them through `cargo test -p sex-bt`.
+
+Next (stage 2): SCO/eSCO audio over the controller's USB isochronous endpoints, and
+Cufflinks wiring (SDP search, open RFCOMM to the headset, accept it on channel 13, and
+publish the AG record). Stage 3: the headset mic in Bell's input list, call audio out,
+and an mSBC decoder.
+
+## 24. Headset microphone, stage 2: the audio link (2026-11-28)
+
+The host (`crates/sex-bt/src/host/voice.rs`):
+- When a headset's A2DP stream is ready, the host searches SDP for its Hands-Free
+  unit. If it finds one, it opens L2CAP PSM 3, starts RFCOMM and opens the headset's
+  Hands-Free channel. A headset may instead open our channel 13 (our SDP server now
+  lists the AG record). Headphones with no Hands-Free record keep their stream, and the
+  host notes `Note::VoiceFailed`.
+- `Host::start_voice` raises the `call` indicator, agrees the codec (CVSD for now) and
+  sends Setup Synchronous Connection. The first try is eSCO S3 (EV3/2-EV3, 10 ms,
+  voice setting 0x0060: 16-bit linear PCM at 8 kHz). If the headset refuses, it falls
+  back once to SCO D1 (HV3). `stop_voice` ends the call and disconnects the link.
+- A headset's own request for an audio link is accepted only on a bonded, encrypted
+  link with the Service Level Connection up. Everything else is rejected.
+- Microphone samples wait in a 1 s buffer (`Host::mic`). `Host::speak` sends 24-sample
+  (48-byte) SCO packets, at most 20 queued.
+- Notes: `VoiceReady`, `VoiceOpen { sco, air_mode }`, `VoiceClosed`, `VoiceFailed`,
+  `VoiceButton`, `VoiceGain`.
+
+Transport (`sex_pdx::bt_hci` and SexUSB):
+- SCO packets use the existing rings with type `bt_hci::SCO` (0x03).
+- Cufflinks writes the wanted isochronous alternate setting with `set_sco_wanted`
+  (2 for one 16-bit CVSD channel), and 0 when the link goes. SexUSB reports the
+  setting it selected with `set_sco_alt`.
+- `servers/sexusb/src/sco.rs` finds interface 1's alternate settings and splits the
+  IN byte stream back into packets. `bt_sco.rs` reconfigures the two isochronous
+  endpoints with one Configure Endpoint (drop and add), sends SET_INTERFACE, and keeps
+  16 one-packet IN transfers queued. OUT packets are cut to the endpoint's size (a
+  51-byte packet is three 17-byte packets), with at most 24 in flight. Newer packets
+  are dropped rather than blocking.
+
+Cufflinks (`servers/cufflinks/src/voice.rs`):
+- It follows the notes and switches the USB setting.
+- It logs `[cufflinks.voice.mic] ... samples= peak=` once a second while the link is up.
+- Receipt: the first time a Service Level Connection comes up in a run, the mic opens
+  for 3 s and Cufflinks logs `[cufflinks.voice.receipt] ... samples= peak= done=1`.
+  This shows the whole path on hardware before Bell listens.
+
+Boot log on a real headset, in order:
+`[cufflinks.voice] slc=1`, `[cufflinks.voice.receipt] ms=3000`,
+`[cufflinks.voice.open] air_mode=2`, `[sexusb.bt.sco] alt=2 ... ok=1`,
+`[sexusb.bt.sco.in] first=1`, `[cufflinks.voice.mic] ... samples=` (about 8000 a second),
+then `done=1` and `[sexusb.bt.sco] closing`.
+
+Tests: `crates/sex-bt/tests/a2dp_peers.rs` simulates a headset with a Hands-Free unit:
+- SDP, RFCOMM and the SLC script; the eSCO parameters; mic packets (including
+  "no data" and stray ones); speaker packets; stop.
+- eSCO refused, then SCO with HV3.
+- Headphones without a mic; audio-link requests refused before the SLC and accepted
+  after it.
+
+`tests/sexusb_isoch.rs` covers interface parsing and stream reassembly.
+
+Still to do (stage 3, after PR #862 lands):
+- The headset mic becomes Bell's "headset" input, and Bell opening it calls `start_voice`.
+- Call audio out through `speak`.
+- mSBC (wide band) with an SBC decoder, on alt setting 6 or the 24-byte alt 1 framing.

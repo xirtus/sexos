@@ -30,9 +30,11 @@ pub mod subtitles;
 pub use source::{Source, Growing, AHEAD, NEAR};
 pub mod recording;
 pub mod export;
+pub mod live;
 pub use sex_episodes::{episodes, segments};
 pub mod audio_dsp;
 pub mod bench;
+pub mod frames;
 
 /// FFmpeg's error number, with its text through [`Error::text`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

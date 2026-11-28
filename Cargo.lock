@@ -2194,6 +2194,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "dreamroot-core"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/dreamroot?rev=40ffa2d72cbcda868436c5ddbb9b07fd716802ea#40ffa2d72cbcda868436c5ddbb9b07fd716802ea"
+
+[[package]]
 name = "driftspark"
 version = "0.1.0"
 dependencies = [
@@ -7512,6 +7517,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-dtls"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "hmac 0.12.1",
+ "p256",
+ "rand_chacha",
+ "rand_core 0.6.4",
+ "sex-rtp",
+ "sex-srtp",
+ "sha2 0.10.9",
+ "subtle",
+]
+
+[[package]]
 name = "sex-ebook"
 version = "0.1.0"
 dependencies = [
@@ -7641,9 +7661,21 @@ name = "sex-i2c-dw"
 version = "0.1.0"
 
 [[package]]
+name = "sex-ice"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "hmac 0.12.1",
+ "md-5 0.10.6",
+ "sex-sdp",
+ "sha1 0.10.7",
+]
+
+[[package]]
 name = "sex-icons"
 version = "0.1.0"
 dependencies = [
+ "dreamroot-core",
  "libm",
  "sex-font",
 ]
@@ -7683,7 +7715,10 @@ dependencies = [
  "sex-fetch",
  "sex-gl",
  "sex-html",
+ "sex-ice",
  "sex-image",
+ "sex-rtc",
+ "sex-webaudio",
  "sha2 0.10.9",
  "wasmi",
 ]
@@ -7891,12 +7926,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-rtc"
+version = "0.1.0"
+dependencies = [
+ "image-webp 0.2.4 (registry+https://github.com/rust-lang/crates.io-index)",
+ "rand_chacha",
+ "rand_core 0.6.4",
+ "serde_json",
+ "sex-dtls",
+ "sex-ice",
+ "sex-rtp",
+ "sex-sdp",
+ "sex-srtp",
+]
+
+[[package]]
+name = "sex-rtp"
+version = "0.1.0"
+
+[[package]]
 name = "sex-sdl"
 version = "0.1.0"
 dependencies = [
  "sex-libc",
  "sex-std",
 ]
+
+[[package]]
+name = "sex-sdp"
+version = "0.1.0"
 
 [[package]]
 name = "sex-shape"
@@ -7929,6 +7987,17 @@ version = "0.1.0"
 [[package]]
 name = "sex-splice"
 version = "0.1.0"
+
+[[package]]
+name = "sex-srtp"
+version = "0.1.0"
+dependencies = [
+ "aes 0.8.4",
+ "aes-gcm",
+ "hmac 0.12.1",
+ "sha1 0.10.7",
+ "subtle",
+]
 
 [[package]]
 name = "sex-ssh"
@@ -7973,6 +8042,7 @@ version = "0.1.0"
 name = "sex-time"
 version = "0.1.0"
 dependencies = [
+ "dreamroot-core",
  "sex-config",
 ]
 
@@ -8071,6 +8141,13 @@ dependencies = [
  "sex-html",
  "sex-image",
  "sex-js",
+]
+
+[[package]]
+name = "sex-webaudio"
+version = "0.1.0"
+dependencies = [
+ "libm",
 ]
 
 [[package]]
@@ -10944,11 +11021,16 @@ dependencies = [
  "sex-extensions",
  "sex-fetch",
  "sex-gl",
+ "sex-ice",
+ "sex-image",
  "sex-js",
  "sex-media",
  "sex-pdx",
+ "sex-rtc",
  "sex-shields",
+ "sex-uvc",
  "sex-web",
+ "sex-webaudio",
 ]
 
 [[package]]

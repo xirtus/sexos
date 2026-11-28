@@ -30,6 +30,7 @@ use crate::avdtp::{self, Source};
 use crate::avrcp::{self, Remote};
 use crate::sbc;
 use crate::sdp;
+use crate::rfcomm;
 use crate::bonds::{Bonds, LeBond};
 use crate::controller::{self, Bringup, Info};
 use crate::gatt::{self, Hogp};
@@ -43,6 +44,9 @@ use crate::ssp::{Ssp, Step};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
+
+mod voice;
+pub use voice::{MIC_BUFFER, SCO, SCO_PAYLOAD, VOICE_SETTING_CVSD};
 
 /// HCI codes this module adds to `hci`.
 pub mod code {
@@ -106,6 +110,18 @@ pub enum Note {
     /// The headset does no absolute volume (its volume buttons come as keys, if at all).
     RemoteNoVolume { handle: u16 },
     RemoteClosed { handle: u16 },
+    /// The headset's Hands-Free Service Level Connection is up: its microphone can open.
+    VoiceReady { handle: u16, addr: Addr },
+    /// The audio link (SCO/eSCO) is up: `air_mode` 2 is CVSD, 3 transparent (mSBC).
+    VoiceOpen { handle: u16, sco: u16, air_mode: u8 },
+    /// The audio link, or the whole Hands-Free connection, went.
+    VoiceClosed { handle: u16 },
+    /// No Hands-Free (SDP error code), or the audio link was refused (HCI status).
+    VoiceFailed { handle: u16, code: u16 },
+    /// The headset's call or voice-recognition button.
+    VoiceButton { handle: u16, button: crate::hfp::Button },
+    /// The headset changed its speaker or microphone gain (0..=15).
+    VoiceGain { handle: u16, mic: bool, gain: u8 },
 }
 
 /// Media packets a stream may have queued or in the controller at once (about 100 ms
@@ -154,12 +170,14 @@ struct Conn {
     outstanding: u16,
     /// The AVCTP control channel (our cid) and its AVRCP.
     remote: Option<(u16, Remote)>,
+    /// Hands-Free (the headset's microphone).
+    voice: Option<Box<voice::Voice>>,
 }
 
 impl Conn {
     fn new(handle: u16, addr: Addr, addr_type: u8, le: bool, central: bool, hid: bool) -> Conn {
         Conn { handle, addr, addr_type, le, central, rx: Reassembly::default(), smp: None, ltk: None, encrypted: false, hid,
-            chans: Channels::default(), gatt: None, hid_ready: false, audio_wanted: false, audio: None, outstanding: 0, remote: None }
+            chans: Channels::default(), gatt: None, hid_ready: false, audio_wanted: false, audio: None, outstanding: 0, remote: None, voice: None }
     }
 }
 
@@ -187,6 +205,8 @@ pub struct Host {
     wanted: Vec<Addr>,
     /// The LE connection being created (one at a time).
     le_connecting: Option<Addr>,
+    /// Synchronous (SCO) packets for the controller; not flow controlled.
+    sco_out: VecDeque<Vec<u8>>,
 }
 
 impl Host {
@@ -194,7 +214,7 @@ impl Host {
     pub fn new(rng: Box<dyn FnMut(&mut [u8])>) -> Host {
         Host { bringup: Bringup::new(), ssp: Ssp::new(smp::io::DISPLAY_YES_NO, 0x03), io: smp::io::DISPLAY_YES_NO,
             auth: smp::AUTH_BONDING | smp::AUTH_MITM, bonds: Bonds::default(), commands: VecDeque::new(), acl: VecDeque::new(), credits: 1, free: [0; 2], audio_wanted: Vec::new(),
-            notes: VecDeque::new(), conns: Vec::new(), seen: Vec::new(), rng, ready_noted: false, wanted: Vec::new(), le_connecting: None }
+            notes: VecDeque::new(), conns: Vec::new(), seen: Vec::new(), rng, ready_noted: false, wanted: Vec::new(), le_connecting: None, sco_out: VecDeque::new() }
     }
 
     pub fn ready(&self) -> bool { self.bringup.ready() }
@@ -231,6 +251,7 @@ impl Host {
 
     /// The next packet (with its type byte) to send to the controller.
     pub fn poll(&mut self) -> Option<Vec<u8>> {
+        if let Some(p) = self.sco_out.pop_front() { return Some(p); }
         // ACL first, while the controller has a buffer for it; packets for a link that
         // went away are dropped.
         while let Some(front) = self.acl.front() {
@@ -249,6 +270,8 @@ impl Host {
     }
 
     fn send_command(&mut self, c: Vec<u8>) { self.commands.push_back(c); }
+    /// No command waiting to go and none the controller still owes an answer for.
+    pub fn commands_idle(&self) -> bool { self.commands.is_empty() && self.credits > 0 }
 
     /// Start discovery: classic inquiry (`length` x 1.28 s) and an LE active scan.
     pub fn scan(&mut self, length: u8) {
@@ -558,6 +581,7 @@ impl Host {
 
     /// One packet (with its type byte) from the controller.
     pub fn on_packet(&mut self, p: &[u8]) {
+        if p.first() == Some(&SCO) { self.on_sco(p); return; }
         if let Some((handle, pb, data)) = hci::parse_acl(p) { self.on_acl(handle, pb, data); return; }
         let Some(e) = hci::parse_event(p) else { return };
         match e {
@@ -598,6 +622,7 @@ impl Host {
         match e {
             Event::CommandStatus { status, opcode, .. } if status != 0 => {
                 if opcode == op::LE_CREATE_CONNECTION { self.le_connecting = None; }
+                if opcode == voice::code::SETUP_SYNCHRONOUS_CONNECTION { self.sco_setup_refused(status); }
                 if opcode == op::CREATE_CONNECTION || opcode == op::LE_CREATE_CONNECTION { self.wanted.clear(); }
                 self.notes.push_back(Note::Refused { opcode, status })
             }
@@ -664,6 +689,7 @@ impl Host {
                 self.next_le();
             }
             Event::DisconnectionComplete { status: 0, handle, reason } => {
+                if self.sco_gone(handle) { return; }
                 if let Some(c) = self.conns.iter().find(|c| c.handle == handle) {
                     let (a, le, out, audio) = (c.addr, c.le, c.outstanding, c.audio.is_some());
                     self.wanted.retain(|w| *w != a);
@@ -672,6 +698,7 @@ impl Host {
                     let pool = self.pool(le);
                     self.free[pool] = self.free[pool].saturating_add(out);
                     if audio { self.notes.push_back(Note::AudioClosed { handle }); }
+                    if c.voice.is_some() { self.notes.push_back(Note::VoiceClosed { handle }); }
                 }
                 self.conns.retain(|c| c.handle != handle);
                 self.notes.push_back(Note::Disconnected { handle, reason });
@@ -707,6 +734,7 @@ impl Host {
             }
             Event::Other { code: code::EV_CONNECTION_REQUEST, params } if params.len() >= 10 => {
                 let addr = Addr(params[..6].try_into().unwrap());
+                if self.sco_request(addr, params[9]) { return; }
                 // Classic devices may page us only if bonded (a keyboard reconnecting).
                 if params[9] == 1 && self.bonds.classic_for(&addr).is_some() {
                     let mut p = addr.0.to_vec();
@@ -718,6 +746,7 @@ impl Host {
                     self.send_command(hci::command(code::REJECT_CONNECTION_REQUEST, &p));
                 }
             }
+            Event::Other { code: voice::code::EV_SYNCHRONOUS_CONNECTION_COMPLETE, params } => self.sco_complete(params),
             Event::Other { code: code::EV_AUTHENTICATION_COMPLETE, params } if params.len() >= 3 => {
                 let handle = u16::from_le_bytes([params[1], params[2]]) & 0xFFF;
                 if params[0] == 0 {
@@ -787,6 +816,10 @@ impl Host {
         for e in events {
             match e {
                 ChanEvent::Send(p) => self.send_l2cap(handle, l2cap::CID_SIGNALING, &p),
+                ChanEvent::Open { psm, local } if psm == sdp::PSM && self.voice_sdp(handle, local) => self.voice_sdp_open(handle, local),
+                ChanEvent::Closed { psm, local } if psm == sdp::PSM && self.voice_sdp(handle, local) => self.voice_sdp_closed(handle),
+                ChanEvent::Open { psm: rfcomm::PSM, local } => self.voice_chan_open(handle, local),
+                ChanEvent::Closed { psm: rfcomm::PSM, local } => self.voice_chan_closed(handle, local),
                 ChanEvent::Open { psm, local } if psm == sdp::PSM || psm == avdtp::PSM => self.audio_chan_open(handle, psm, local),
                 ChanEvent::Closed { psm, local } if psm == sdp::PSM || psm == avdtp::PSM => self.audio_chan_closed(handle, local),
                 ChanEvent::Open { psm: avrcp::PSM, local } => {
@@ -866,6 +899,8 @@ impl Host {
                 self.notes.push_back(Note::AudioReady { handle, addr, config, frames_per_packet: frames });
                 if let Some(p) = control { self.send_l2cap(handle, l2cap::CID_SIGNALING, &p); }
                 self.avdtp_out(handle, out);
+                // The headset's microphone: find its Hands-Free unit.
+                self.voice_search(handle);
             }
             None => {
                 let out = a.source.close();
@@ -907,10 +942,11 @@ impl Host {
 
     /// SDP on a channel: answers from our search, or a peer's requests to our server.
     fn on_sdp(&mut self, handle: u16, cid: u16, remote: u16, payload: &[u8]) {
+        if self.voice_sdp(handle, cid) { return self.voice_sdp_pdu(handle, cid, remote, payload); }
         let Some(c) = self.conn(handle) else { return };
         let ours = c.audio.as_mut().and_then(|a| a.sdp.as_mut()).filter(|(l, _)| *l == cid);
         let Some((_, client)) = ours else {
-            let r = sdp::serve(payload, &[sdp::a2dp_source_record(), sdp::avrcp_target_record(), sdp::avrcp_controller_record()]);
+            let r = sdp::serve(payload, &voice::our_records());
             self.send_l2cap(handle, remote, &r);
             return;
         };
@@ -1026,7 +1062,7 @@ impl Host {
                 // offer) is open to any link we let in.
                 let allow = move |psm: u16| -> Result<(), u16> {
                     if psm == sdp::PSM { return Ok(()); }
-                    if psm != hidp::PSM_CONTROL && psm != hidp::PSM_INTERRUPT && psm != avdtp::PSM && psm != avrcp::PSM { return Err(l2cap::PSM_NOT_SUPPORTED); }
+                    if psm != hidp::PSM_CONTROL && psm != hidp::PSM_INTERRUPT && psm != avdtp::PSM && psm != avrcp::PSM && psm != rfcomm::PSM { return Err(l2cap::PSM_NOT_SUPPORTED); }
                     if bonded || encrypted { Ok(()) } else { Err(l2cap::SECURITY_BLOCK) }
                 };
                 for (code, id, data) in l2cap::commands(payload) {
@@ -1078,6 +1114,7 @@ impl Host {
                 match ch.psm {
                     avdtp::PSM => self.on_avdtp(handle, cid, payload),
                     avrcp::PSM => self.on_avctp(handle, cid, payload),
+                    rfcomm::PSM => self.voice_data(handle, cid, payload),
                     hidp::PSM_INTERRUPT => {
                         if let Some(input) = hidp::input(payload) { self.notes.push_back(Note::Input { handle, input }); }
                     }
