@@ -840,6 +840,13 @@ impl<'a> Engine<'a>{
             let b=&frame.bytes[..frame.length];
             let is_self_arp=b.len()>=42&&b[12..14]==[8,6]&&b[20..22]==[0,1]&&(b[38..42]==local||b[38]==127);
             let is_self_v4=b.len()>=34&&b[12..14]==[8,0]&&b[14]>>4==4&&(b[30..34]==local||b[30]==127);
+            // IPv6 to one of our own addresses, and the neighbor solicitation that looks one
+            // up: the solicitation comes back in and fills the neighbor cache with our own
+            // link address. Unanswered, it would hold every later datagram of that socket.
+            let own6=|a:&[u8]|a.len()==16&&(a==Ipv6Address::LOCALHOST.octets()||self.iface.ip_addrs().iter().any(|c|matches!(c,IpCidr::Ipv6(c) if c.address().octets()==a)));
+            let is_v6=b.len()>=54&&b[12..14]==[0x86,0xdd]&&b[14]>>4==6;
+            let is_self_v6=is_v6&&(own6(&b[38..54])||(b.len()>=78&&b[20]==58&&b[54]==135&&own6(&b[62..78])));
+            let is_self_v4=is_self_v4||is_self_v6;
             if (is_self_arp||is_self_v4)&&self.adapter.rx_is_full(){self.looped[2]+=1;}
             if !(is_self_arp||is_self_v4){self.looped[3]+=1;}
             if (is_self_arp||is_self_v4)&&!self.adapter.rx_is_full(){
@@ -853,7 +860,7 @@ impl<'a> Engine<'a>{
                     frame.bytes[28..32].copy_from_slice(&target_ip);
                     frame.bytes[32..38].copy_from_slice(&mac.0);
                     frame.bytes[38..42].copy_from_slice(&local);
-                }else{
+                }else if !is_self_v6||own6(&frame.bytes[38..54]){
                     frame.bytes[0..6].copy_from_slice(&mac.0);
                 }
                 let _=self.adapter.push_rx(frame);

@@ -812,6 +812,25 @@ fn queries(e:&mut Engine<'static>,now:&mut u64)->Vec<(u16,Vec<u8>)>{let mut v=Ve
 }
 
 
+// The browser's ICE checks go to its own IPv6 link-local address first, then its IPv4
+// one, from the same socket: the first must not hold the second.
+#[test]fn loopback_udp_to_own_link_local_then_v4(){
+ let(mut e,mut now,_)=resolving();
+ let a=e.open_add_udp().unwrap();let b=e.open_add_udp().unwrap();
+ let pa=e.open_udp_bind(a,0).unwrap();let pb=e.open_udp_bind(b,0).unwrap();
+ let v6=e.iface.ip_addrs().iter().find_map(|c|match c{IpCidr::Ipv6(c)=>Some(c.address().octets()),_=>None}).expect("link-local address");
+ let local=e.network.local;
+ assert_eq!(e.open_udp_send(a,Address::V6(v6),pb,b"six"),Ok(true));
+ assert_eq!(e.open_udp_send(a,Address::V4(local),pb,b"four"),Ok(true));
+ let mut out=[0u8;16];let mut got=alloc::vec::Vec::new();
+ for _ in 0..32{
+  now+=1;e.advance(now);
+  while e.take_frame().is_some(){}
+  while let Ok(Some((from,port,n)))=e.open_udp_receive(b,&mut out){got.push((from,port,out[..n].to_vec()));}
+  if got.len()==2{break;}
+ }
+ assert_eq!(got,alloc::vec![(Address::V6(v6),pa,b"six".to_vec()),(Address::V4(local),pa,b"four".to_vec())]);
+}
 #[test]fn loopback_udp_to_own_leased_address(){
  let(mut e,mut now,_)=resolving();
  let a=e.open_add_udp().unwrap();let b=e.open_add_udp().unwrap();
