@@ -42,6 +42,7 @@ mod pairing;
 mod remote;
 mod store;
 mod ui;
+mod voice;
 
 use alloc::boxed::Box;
 use sex_bt::hci::{self, Addr, Event};
@@ -322,6 +323,8 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
     ring.set_hid_links(0);
     let mut sound = audio::Audio::new();
     let mut buttons = remote::Remote::new();
+    let mut mic = voice::Voice::new();
+    ring.set_sco_wanted(0);
     // Whether the headset applies the master volume itself, as last told to Bell.
     let mut headset_volume = false;
     // Classic links from bonded devices that may be headsets: if one opens AVDTP but
@@ -469,6 +472,7 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                 Note::Disconnected { handle, reason } => {
                     log!("[cufflinks.disconnected] handle={:#06x} reason={:#04x}", handle, reason);
                     sound.gone(handle);
+                    mic.gone(ring, handle);
                     remote_gone(ring, &mut hid, &mut buttons, handle);
                     quiet.retain(|q| q.0 != handle);
                     if let Some(at) = links.iter().position(|l| l.0 == handle) {
@@ -590,6 +594,15 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                 }
                 Note::RemoteNoVolume { handle } => { log!("[cufflinks.remote.volume] handle={:#06x} absolute=0", handle); buttons.no_volume(handle); }
                 Note::RemoteClosed { handle } => { log!("[cufflinks.remote.closed] handle={:#06x}", handle); remote_gone(ring, &mut hid, &mut buttons, handle); }
+                Note::VoiceReady { handle, addr } => { log!("[cufflinks.voice] addr={} handle={:#06x} slc=1", addr, handle); if mic.ready(handle, now) { h.start_voice(handle); } }
+                Note::VoiceOpen { handle, sco, air_mode } => {
+                    log!("[cufflinks.voice.open] handle={:#06x} sco={:#06x} air_mode={}", handle, sco, air_mode);
+                    mic.open(ring, handle, sco, now);
+                }
+                Note::VoiceClosed { handle } => { log!("[cufflinks.voice.closed] handle={:#06x}", handle); mic.closed(ring, handle); }
+                Note::VoiceFailed { handle, code } => log!("[cufflinks.voice.failed] handle={:#06x} code={:#06x}", handle, code),
+                Note::VoiceButton { handle, button } => log!("[cufflinks.voice.button] handle={:#06x} button={:?}", handle, button),
+                Note::VoiceGain { handle, mic: is_mic, gain } => log!("[cufflinks.voice.gain] handle={:#06x} mic={} gain={}", handle, is_mic as u8, gain),
                 Note::Input { handle, input } => {
                     let Some(device) = hid.id(handle) else { continue };
                     push_input(ring, match input {
@@ -640,9 +653,11 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
         let applies = buttons.absolute && buttons.handle.is_some() && buttons.handle == sound.handle();
         if applies != headset_volume { headset_volume = applies; sound.headset_volume(applies); }
         if sound.pump(&mut h, now) { moved = true; }
+        if mic.pump(ring, &mut h, now) { moved = true; }
         if !moved { serve(); let _ = sex_pdx::sys_wait_self_ticks(1); }
     }
     if let Some(handle) = sound.handle() { sound.gone(handle); }
+    ring.set_sco_wanted(0);
     sound.headset_volume(false);
     for device in 1..=8 { if hid.slots[device as usize - 1].is_some() { push_input(ring, HidInput::Gone { device }); } }
     ring.set_hid_links(0);

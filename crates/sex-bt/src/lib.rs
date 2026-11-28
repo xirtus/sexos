@@ -24,6 +24,8 @@
 //! - `a2dp`: SBC frames in RTP media packets.
 //! - `avrcp`: AVRCP over AVCTP: headset buttons (we are target) and absolute volume
 //!   (we are controller).
+//! - `rfcomm`: RFCOMM multiplexer sessions and channels (credit-based flow control).
+//! - `hfp`: Hands-Free Profile, Audio Gateway side: the headset's AT commands.
 //! - `host`: all of the above composed into one packet-in/packet-out host stack.
 #![no_std]
 extern crate alloc;
@@ -38,12 +40,14 @@ pub mod crypto;
 pub mod hci;
 pub mod gatt;
 pub mod hid;
+pub mod hfp;
 pub mod hidp;
 pub mod host;
 pub mod intel;
 pub mod l2cap;
 pub mod pack;
 pub mod report;
+pub mod rfcomm;
 pub mod sbc;
 pub mod sdp;
 pub mod smp;

@@ -50,6 +50,8 @@ pub const MAX_PACKET: usize = SLOT_BYTES - 4;
 /// Packet types (the first byte of every packet).
 pub const COMMAND: u8 = 0x01;
 pub const ACL: u8 = 0x02;
+/// Synchronous (SCO/eSCO) audio: on the isochronous endpoints, both ways.
+pub const SCO: u8 = 0x03;
 pub const EVENT: u8 = 0x04;
 /// An HCI command (opcode, length, parameters follow) to send on bulk OUT.
 pub const COMMAND_BULK: u8 = 0x81;
@@ -72,6 +74,10 @@ const W_HID_PROD: usize = 36;
 const W_HID_CONS: usize = 40;
 /// Bluetooth HID devices connected now (Cufflinks writes it; SexUSB polls faster while non-zero).
 const W_HID_LINKS: usize = 44;
+/// The isochronous alternate setting Cufflinks wants (0: no audio link), and the one
+/// SexUSB has selected.
+const W_SCO_WANTED: usize = 48;
+const W_SCO_ALT: usize = 52;
 const HID_RING: usize = 512;
 /// HID records the mailbox holds.
 pub const HID_SLOTS: u32 = 32;
@@ -129,7 +135,7 @@ impl Shared {
     /// SexUSB: a controller is ready (`Some((vendor, product))`) or gone (`None`). Rings start empty.
     pub fn set_link(&self, ids: Option<(u16, u16)>) {
         self.store(W_LINK, 0);
-        for w in [W_RX_PROD, W_RX_CONS, W_TX_PROD, W_TX_CONS] { self.store(w, 0); }
+        for w in [W_RX_PROD, W_RX_CONS, W_TX_PROD, W_TX_CONS, W_SCO_WANTED, W_SCO_ALT] { self.store(w, 0); }
         if let Some((vendor, product)) = ids {
             self.store(W_IDS, vendor as u32 | (product as u32) << 16);
             self.store(W_GENERATION, self.load(W_GENERATION).wrapping_add(1));
@@ -211,6 +217,15 @@ impl Shared {
     /// SexUSB: whether Bluetooth input may arrive (poll the mailbox often).
     pub fn hid_active(&self) -> bool { self.load(W_MAGIC) == MAGIC && self.load(W_HID_LINKS) != 0 }
 
+    /// Cufflinks: the isochronous alternate setting an audio link needs (0 when none is up).
+    pub fn set_sco_wanted(&self, alt: u8) { self.store(W_SCO_WANTED, alt as u32); }
+    /// SexUSB: the alternate setting Cufflinks wants.
+    pub fn sco_wanted(&self) -> u8 { self.load(W_SCO_WANTED) as u8 }
+    /// SexUSB: the alternate setting now selected (0 when off or not available).
+    pub fn set_sco_alt(&self, alt: u8) { self.store(W_SCO_ALT, alt as u32); }
+    /// Cufflinks: the alternate setting SexUSB has selected.
+    pub fn sco_alt(&self) -> u8 { self.load(W_SCO_ALT) as u8 }
+
     /// Cufflinks: the next packet from the controller; its length.
     pub fn rx_pop(&self, out: &mut [u8]) -> Option<usize> { self.pop(RX, W_RX_PROD, W_RX_CONS, out) }
     /// Cufflinks: queue a packet for the controller. False when the ring is full.
@@ -237,8 +252,12 @@ mod tests {
         for n in 0..3 * SLOTS { assert!(s.tx_push(&[COMMAND, 0x03, 0x0c, n as u8])); assert_eq!(s.tx_pop(&mut out), Some(4)); assert_eq!(out[3], n as u8); }
         assert!(!s.tx_push(&[0; MAX_PACKET + 1]) && !s.tx_push(&[COMMAND]));
         assert!(s.tx_push(&[ACL; MAX_PACKET]));
+        s.set_sco_wanted(2);
+        s.set_sco_alt(2);
+        assert_eq!((s.sco_wanted(), s.sco_alt()), (2, 2));
         s.set_link(None);
         assert!(s.link().is_none());
+        assert_eq!((s.sco_wanted(), s.sco_alt()), (0, 0), "a new link starts without audio");
         s.set_link(Some((0x8087, 0x0026)));
         assert_eq!(s.link().unwrap().1, 2);
     }

@@ -29,9 +29,9 @@ const STREAM: usize = 1024;
 /// The controller being driven.
 pub(super) struct Bt {
     pub(super) dev: usize,
-    intr_dci: u32,
-    in_dci: u32,
-    out_dci: u32,
+    pub(super) intr_dci: u32,
+    pub(super) in_dci: u32,
+    pub(super) out_dci: u32,
     intr_ring: Ring,
     in_ring: Ring,
     out_ring: Ring,
@@ -41,6 +41,10 @@ pub(super) struct Bt {
     /// Interrupt bytes not yet a whole event.
     stream: [u8; STREAM],
     stream_len: usize,
+    /// The port speed (for the isochronous endpoints).
+    pub(super) speed: u32,
+    /// The isochronous interface for audio links, when the controller has one.
+    pub(super) sco: Option<super::bt_sco::Sco>,
 }
 
 /// What the configuration descriptor says about a Bluetooth HCI interface.
@@ -120,13 +124,19 @@ impl Usb {
         self.x.command_ok(mem.in_ctx.0 as u32, (mem.in_ctx.0 >> 32) as u32, 0, (trb::CONFIGURE_ENDPOINT << 10) | (slot << 24))?;
         self.set(i, 0x00, 9, config as u16, 0)?;
         self.bt = Some(Bt { dev: i, intr_dci, in_dci, out_dci, intr_ring: rings[0], in_ring: rings[1], out_ring: rings[2],
-            out_in_flight: 0, errors: 0, events: 0, stream: [0; STREAM], stream_len: 0 });
+            out_in_flight: 0, errors: 0, events: 0, stream: [0; STREAM], stream_len: 0, speed,
+            sco: super::sco::parse(cfg, f.iface).map(super::bt_sco::Sco::new) });
         for _ in 0..IN_FLIGHT { self.bt_arm(true); self.bt_arm(false); }
         self.x.doorbell(slot, intr_dci);
         self.x.doorbell(slot, in_dci);
         let route = self.bt_region != 0;
         log!("[sexusb.bt] vendor={:#06x} product={:#06x} slot={} iface={} intr_ep={:#04x} bulk_in={:#04x} bulk_out={:#04x} route={}",
             vendor, product, slot, f.iface, f.intr.0, f.input.0, f.output.0, route as u8);
+        if let Some(s) = self.bt.as_ref().and_then(|b| b.sco) {
+            let a = s.iface.alt(super::sco::ALT_ONE_16BIT);
+            log!("[sexusb.bt.sco.iface] iface={} alts={} alt2_in={:#04x} alt2_mps={}", s.iface.iface, s.iface.n,
+                a.map_or(0, |a| a.input), a.map_or(0, |a| a.in_mps));
+        }
         if route {
             unsafe { Shared::at(self.bt_region as *mut u8) }.set_link(Some((vendor, product)));
             notify(true);
@@ -166,6 +176,8 @@ impl Usb {
 
     /// A transfer event on the controller's endpoints. False: not the controller's.
     pub(super) fn bt_event(&mut self, i: usize, e: xhci::Event) -> bool {
+        if !self.bt.as_ref().is_some_and(|b| b.dev == i) { return false; }
+        if self.sco_event(e) { return true; }
         let Some(b) = self.bt.as_ref().filter(|b| b.dev == i) else { return false };
         let (dci, code) = (e.endpoint(), e.code());
         let ok = code == CC_SUCCESS || code == CC_SHORT_PACKET;
@@ -256,7 +268,7 @@ impl Usb {
         let (dev, out_dci) = (b.dev, b.out_dci);
         let shared = unsafe { Shared::at(self.bt_region as *mut u8) };
         let (_, _, out) = self.bt_buffers;
-        let mut moved = false;
+        let mut moved = self.sco_follow(&shared);
         let mut packet = [0u8; bt_hci::MAX_PACKET];
         loop {
             if self.bt.as_ref().is_some_and(|b| b.out_in_flight >= IN_FLIGHT) { break; }
@@ -269,6 +281,7 @@ impl Usb {
                         log!("[sexusb.bt.command.fail] opcode={:#06x} reason={:?}", u16::from_le_bytes([packet[1], *packet.get(2).unwrap_or(&0)]), e);
                     }
                 }
+                bt_hci::SCO => self.sco_send(&packet[1..n]),
                 bt_hci::ACL | bt_hci::COMMAND_BULK => {
                     let b = self.bt.as_mut().unwrap();
                     let pos = b.out_ring.idx % IN_FLIGHT;

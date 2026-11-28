@@ -2194,6 +2194,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "dreamroot-core"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/dreamroot?rev=40ffa2d72cbcda868436c5ddbb9b07fd716802ea#40ffa2d72cbcda868436c5ddbb9b07fd716802ea"
+
+[[package]]
 name = "driftspark"
 version = "0.1.0"
 dependencies = [
@@ -7670,6 +7675,7 @@ dependencies = [
 name = "sex-icons"
 version = "0.1.0"
 dependencies = [
+ "dreamroot-core",
  "libm",
  "sex-font",
 ]
@@ -7710,6 +7716,7 @@ dependencies = [
  "sex-gl",
  "sex-html",
  "sex-image",
+ "sex-webaudio",
  "sha2 0.10.9",
  "wasmi",
 ]
@@ -8018,6 +8025,7 @@ version = "0.1.0"
 name = "sex-time"
 version = "0.1.0"
 dependencies = [
+ "dreamroot-core",
  "sex-config",
 ]
 
@@ -8116,6 +8124,13 @@ dependencies = [
  "sex-html",
  "sex-image",
  "sex-js",
+]
+
+[[package]]
+name = "sex-webaudio"
+version = "0.1.0"
+dependencies = [
+ "libm",
 ]
 
 [[package]]
@@ -10996,6 +11011,7 @@ dependencies = [
  "sex-shields",
  "sex-uvc",
  "sex-web",
+ "sex-webaudio",
 ]
 
 [[package]]
