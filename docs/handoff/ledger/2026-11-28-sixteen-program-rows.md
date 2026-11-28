@@ -19,3 +19,13 @@ domains are made at launch instead of at BOOT (see the runtime program slots pla
   rows past 8 only when program memory is at least 2 GiB. The 512 MiB and 1 GiB QEMU
   gates otherwise lost about 44 MiB to eight idle windows (leak gate `no_memory`,
   heap gate under twice the RAM). Lazy pixel pages (plan stage 3) lift this.
+
+## Display frame cost no longer grows with the table (2026-11-28)
+
+Raising Display's surface table from 32 to 48 slots slowed the web recorder gate's
+browser from 9 camera pictures in 3 s to 4: every frame scrubbed, copied and scrubbed
+again the whole table (about 19 KiB a slot, so megabytes a frame), which also pushed the
+browser's work out of the shared caches. A timing run with the old sizes got 14.
+`SceneSnapshot` now copies only bound slots (active, or with a surface or owner id),
+remembers them in a 64-bit mask, and scrubs only those; a failed capture still scrubs
+every slot. A frame now costs what the open windows need, whatever the table holds.
