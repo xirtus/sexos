@@ -10835,7 +10835,7 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
         wm::Chord::Consume=>return true,
         wm::Chord::Act(action)=>{
             if COMMAND_PALETTE_OPEN && action!=wm::WmAction::CommandPalette {toggle_command_palette();}
-            if spotlight_glue::is_open() && !matches!(action,wm::WmAction::Launcher|wm::WmAction::Spotlight|wm::WmAction::CommandPalette) {spotlight_glue::close("chord");}
+            if spotlight_glue::is_open() && !matches!(action,wm::WmAction::Launcher|wm::WmAction::Spotlight) {spotlight_glue::close("chord");}
             wm_action(action);return true;
         }
     }
