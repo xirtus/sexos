@@ -13,6 +13,9 @@
 //! - the headset goes away and pages us later: the stored link key, the headset sets
 //!   the stream up itself (we are acceptor) and audio flows again;
 //! - malformed SDP and AVDTP from the peer: rejects and failures, never a panic;
+//! - a headset with a microphone (Hands-Free unit): SDP finds it, RFCOMM and the HFP
+//!   Service Level Connection come up, the desktop opens the microphone as a "call",
+//!   eSCO (or SCO after a refusal) carries 16-bit PCM both ways, and it closes again;
 //! - once the stream is ready the host opens AVRCP's control channel and registers for
 //!   the headset's volume (the AVRCP side itself is in `avrcp_peers.rs`).
 mod common;
@@ -26,6 +29,8 @@ use sex_bt::l2cap::{self, ChanEvent, Channels, Reassembly};
 use sex_bt::report::{Found, Transport};
 use sex_bt::sbc::{self, Allocation, Mode};
 use sex_bt::sdp;
+use sex_bt::hfp;
+use sex_bt::rfcomm::{self, Session};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -74,13 +79,60 @@ struct Headset {
     quiet: bool,
     /// AVCTP packets it got on the control channel.
     avctp: Vec<Vec<u8>>,
+    /// Its Hands-Free unit (a microphone), if it has one.
+    hf: Option<Hf>,
+}
+
+/// The headset's Hands-Free side: RFCOMM server channel `HF_CHANNEL`, a scripted
+/// Service Level Connection, and its end of the audio link.
+struct Hf {
+    mux: Session,
+    open: bool,
+    /// What the AG sent, line by line.
+    lines: Vec<String>,
+    partial: Vec<u8>,
+    /// Commands still to send, one per OK.
+    script: VecDeque<&'static str>,
+    /// Refuse eSCO (only SCO), as older headsets do.
+    sco_only: bool,
+    /// Setup Synchronous Connection parameters it got.
+    setups: Vec<Vec<u8>>,
+    sco: Option<u16>,
+    /// Speaker samples that came in SCO packets.
+    speaker: Vec<i16>,
+}
+
+const HF_CHANNEL: u8 = 3;
+const SCO_HANDLE: u16 = 0x0101;
+/// EC/NR, CLI, voice recognition, remote volume: no codec negotiation (CVSD only).
+const HF_FEATURES: u32 = hfp::hf::EC_NR | hfp::hf::CLI | hfp::hf::VOICE_RECOGNITION | hfp::hf::REMOTE_VOLUME;
+
+impl Hf {
+    fn new() -> Hf {
+        Hf { mux: Session::new(false, 672), open: false, lines: vec![], partial: vec![], script: VecDeque::new(), sco_only: false,
+            setups: vec![], sco: None, speaker: vec![] }
+    }
+}
+
+fn hf_record() -> sdp::Record {
+    use sdp::Element as E;
+    sdp::Record(vec![
+        (sdp::attr::SERVICE_RECORD_HANDLE, E::u32(0x0001_0002)),
+        (sdp::attr::SERVICE_CLASS_ID_LIST, E::Seq(vec![E::uuid(sdp::uuid::HANDSFREE), E::uuid(sdp::uuid::GENERIC_AUDIO)])),
+        (sdp::attr::PROTOCOL_DESCRIPTOR_LIST, E::Seq(vec![
+            E::Seq(vec![E::uuid(sdp::uuid::L2CAP)]),
+            E::Seq(vec![E::uuid(sdp::uuid::RFCOMM), E::Uint(HF_CHANNEL as u64, 1)]),
+        ])),
+        (sdp::attr::PROFILE_DESCRIPTOR_LIST, E::Seq(vec![E::Seq(vec![E::uuid(sdp::uuid::HANDSFREE), E::u16(0x0107)])])),
+        (sdp::attr::SUPPORTED_FEATURES, E::u16(0x001D)),
+    ])
 }
 
 impl Headset {
     fn new() -> Headset {
         Headset { chans: Channels::default(), link_key: None, signal: None, media: None, commands: vec![], config: None, streaming: false,
             decoder: Decoder::new(), left: vec![], right: vec![], seqs: vec![], stamps: vec![], frames: 0, initiator: false, label: 0,
-            replies: vec![], raw: vec![], sdp_requests: 0, quiet: false, avctp: vec![] }
+            replies: vec![], raw: vec![], sdp_requests: 0, quiet: false, avctp: vec![], hf: None }
     }
 }
 
@@ -161,6 +213,19 @@ impl Controller {
         self.hs.sdp_requests += 1;
         assert_eq!(req[0], sdp::pdu::SERVICE_SEARCH_ATTRIBUTE_REQ);
         let tid = [req[1], req[2]];
+        if req[5..10] == [0x35, 0x03, 0x19, 0x11, 0x1E] && self.hs.hf.is_some() {
+            self.hs.sdp_requests -= 1;
+            let r = sdp::serve(req, &[hf_record()]);
+            self.send(remote, &r);
+            return;
+        }
+        if req[5..10] == [0x35, 0x03, 0x19, 0x11, 0x1E] {
+            // The Hands-Free search: these headphones have no microphone (no records).
+            self.hs.sdp_requests -= 1;
+            let r = vec![sdp::pdu::SERVICE_SEARCH_ATTRIBUTE_RSP, tid[0], tid[1], 0, 5, 0, 2, 0x35, 0x00, 0];
+            self.send(remote, &r);
+            return;
+        }
         // Pattern: one UUID16, 0x110B.
         assert_eq!(&req[5..10], &[0x35, 0x03, 0x19, 0x11, 0x0B]);
         let cont_len = *req.last().unwrap();
@@ -259,7 +324,47 @@ impl Controller {
         assert!(data.is_empty(), "frame count matches the payload");
     }
 
+    /// RFCOMM to the headset's Hands-Free unit.
+    fn hf_rfcomm(&mut self, remote: u16, payload: &[u8]) {
+        let Some(hf) = self.hs.hf.as_mut() else { panic!("RFCOMM to headphones without Hands-Free") };
+        let mut todo = hf.mux.on_payload(payload, &|ch| ch == HF_CHANNEL);
+        while let Some(e) = (!todo.is_empty()).then(|| todo.remove(0)) {
+            let hf = self.hs.hf.as_mut().unwrap();
+            match e {
+                rfcomm::Event::Send(p) => self.send(remote, &p),
+                rfcomm::Event::Open { channel } => {
+                    assert_eq!(channel, HF_CHANNEL);
+                    hf.open = true;
+                    let first = format!("AT+BRSF={HF_FEATURES}\r");
+                    hf.script = ["AT+CIND=?\r", "AT+CIND?\r", "AT+CMER=3,0,0,1\r", "AT+VGS=9\r"].into_iter().collect();
+                    todo.extend(hf.mux.send(HF_CHANNEL, first.as_bytes()));
+                }
+                rfcomm::Event::Data { data, .. } => {
+                    hf.partial.extend_from_slice(&data);
+                    while let Some(at) = hf.partial.windows(2).position(|w| w == b"\r\n") {
+                        let line = String::from_utf8(hf.partial[..at].to_vec()).unwrap();
+                        hf.partial.drain(..at + 2);
+                        if line.is_empty() { continue; }
+                        let ok = line == "OK";
+                        hf.lines.push(line);
+                        if ok { if let Some(next) = hf.script.pop_front() { todo.extend(hf.mux.send(HF_CHANNEL, next.as_bytes())); } }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn take(&mut self, p: &[u8]) {
+        if p[0] == 0x03 {
+            // SCO to the headset's speaker: only on its audio link, whole 48-byte packets.
+            let hf = self.hs.hf.as_mut().expect("SCO to a headset without Hands-Free");
+            assert_eq!(u16::from_le_bytes([p[1], p[2]]), hf.sco.expect("an audio link"));
+            assert_eq!(p[3] as usize, 48);
+            assert_eq!(p.len(), 52);
+            for b in p[4..].chunks(2) { hf.speaker.push(i16::from_le_bytes([b[0], b[1]])); }
+            return;
+        }
         if let Some((h, pb, data)) = hci::parse_acl(p) {
             assert_eq!(h, self.handle);
             self.outstanding += 1;
@@ -270,7 +375,7 @@ impl Controller {
             let (cid, payload) = l2cap::parse_frame(&f).unwrap();
             if cid == l2cap::CID_SIGNALING {
                 for (c, id, d) in l2cap::commands(payload) {
-                    let allow = |psm: u16| if psm == avdtp::PSM || psm == sdp::PSM || psm == avrcp::PSM { Ok(()) } else { Err(l2cap::PSM_NOT_SUPPORTED) };
+                    let allow = |psm: u16| if psm == avdtp::PSM || psm == sdp::PSM || psm == avrcp::PSM || psm == rfcomm::PSM { Ok(()) } else { Err(l2cap::PSM_NOT_SUPPORTED) };
                     let e = self.hs.chans.on_command(c, id, d, &allow).unwrap_or_default();
                     self.chan_events(e);
                 }
@@ -282,6 +387,7 @@ impl Controller {
                 avdtp::PSM if Some(cid) == self.hs.signal => self.hs_signal(payload),
                 avdtp::PSM => self.hs_media(payload),
                 avrcp::PSM => self.hs.avctp.push(payload.to_vec()),
+                rfcomm::PSM => self.hf_rfcomm(ch.remote, payload),
                 psm => panic!("psm {psm:#x}"),
             }
             return;
@@ -347,6 +453,24 @@ impl Controller {
                     let p = self.hs.chans.connect(avdtp::PSM);
                     self.send(l2cap::CID_SIGNALING, &p);
                 }
+            }
+            0x0428 => {
+                // Setup Synchronous Connection.
+                self.status(opcode);
+                let hf = self.hs.hf.as_mut().expect("audio link to headphones without Hands-Free");
+                hf.setups.push(params.clone());
+                let esco = u16::from_le_bytes([params[15], params[16]]) & 0x0038 != 0;
+                let mut r = vec![if hf.sco_only && hf.setups.len() == 1 { 0x1A } else { 0 }];
+                r.extend_from_slice(&SCO_HANDLE.to_le_bytes());
+                r.extend_from_slice(&HEADSET.0);
+                r.extend_from_slice(&[if esco && !hf.sco_only { 2 } else { 0 }, 6, 2, 30, 0, 30, 0, 2]);
+                if r[0] == 0 { hf.sco = Some(SCO_HANDLE); }
+                self.ev(0x2C, &r);
+            }
+            code::DISCONNECT if u16::from_le_bytes([params[0], params[1]]) == SCO_HANDLE => {
+                self.status(opcode);
+                if let Some(hf) = self.hs.hf.as_mut() { hf.sco = None; }
+                self.ev(hci::ev::DISCONNECTION_COMPLETE, &[0, SCO_HANDLE as u8, (SCO_HANDLE >> 8) as u8, 0x16]);
             }
             _ => self.cc(opcode, &[0]),
         }
@@ -422,8 +546,11 @@ fn snr(want: &[f64], got: &[f64]) -> f64 {
 }
 
 /// Connect, pair and start streaming to the headset; the stream's handle.
-fn streaming() -> (Host, Controller, u16) {
+fn streaming() -> (Host, Controller, u16) { streaming_with(None) }
+
+fn streaming_with(hf: Option<Hf>) -> (Host, Controller, u16) {
     let (mut h, mut c) = ready();
+    c.hs.hf = hf;
     assert!(Host::is_audio(&headset()));
     assert!(!Host::is_hid(&headset()));
     h.connect_audio(&headset());
@@ -798,4 +925,119 @@ fn media_waiting_for_buffers_is_dropped_when_encryption_goes_off() {
     c.hold = false;
     for _ in 0..5 { c.release(); pump(&mut h, &mut c); }
     assert_eq!(c.hs.frames, frames, "no media after encryption went off");
+}
+
+/// A headset with a microphone, streaming, its Service Level Connection up.
+fn with_microphone(sco_only: bool) -> (Host, Controller, u16) {
+    let mut hf = Hf::new();
+    hf.sco_only = sco_only;
+    let (mut h, mut c, handle) = streaming_with(Some(hf));
+    pump(&mut h, &mut c);
+    assert!(h.voice_ready(handle));
+    let hf = c.hs.hf.as_ref().unwrap();
+    assert!(hf.open && hf.script.is_empty(), "the whole SLC script ran: {:?}", hf.lines);
+    assert!(hf.lines.iter().any(|l| l.starts_with("+BRSF: ")), "{:?}", hf.lines);
+    assert!(hf.lines.iter().any(|l| l.starts_with("+CIND: (\"service\"")), "{:?}", hf.lines);
+    assert!(hf.lines.iter().any(|l| l.starts_with("+CIND: ")  && !l.contains('(')), "{:?}", hf.lines);
+    (h, c, handle)
+}
+
+#[test]
+fn headset_microphone_over_hands_free() {
+    let mut hf = Hf::new();
+    hf.sco_only = false;
+    let (mut h, mut c, handle) = streaming_with(Some(hf));
+    let notes = pump(&mut h, &mut c);
+    assert!(h.voice_ready(handle), "{notes:?}");
+    let (mut h, mut c, handle) = (h, c, handle);
+    let hf = c.hs.hf.as_ref().unwrap();
+    assert!(hf.script.is_empty() && hf.lines.iter().filter(|l| *l == "OK").count() == 5, "{:?}", hf.lines);
+    assert!(h.voice_link(handle).is_none(), "no audio link until the desktop listens");
+
+    // The desktop listens: a "call" starts, eSCO (S3) comes up with 16-bit CVSD.
+    h.start_voice(handle);
+    let notes = pump(&mut h, &mut c);
+    assert!(notes.contains(&Note::VoiceOpen { handle, sco: SCO_HANDLE, air_mode: 2 }), "{notes:?}");
+    let hf = c.hs.hf.as_ref().unwrap();
+    assert!(hf.lines.contains(&"+CIEV: 2,1".to_string()), "{:?}", hf.lines);
+    assert_eq!(hf.setups.len(), 1);
+    let s = &hf.setups[0];
+    assert_eq!(u16::from_le_bytes([s[0], s[1]]), handle);
+    assert_eq!(u32::from_le_bytes(s[2..6].try_into().unwrap()), 8000);
+    assert_eq!(u16::from_le_bytes([s[12], s[13]]), 0x0060, "CVSD, 16-bit linear PCM");
+    assert_eq!(u16::from_le_bytes([s[15], s[16]]), 0x0388, "EV3 or 2-EV3");
+    assert_eq!(h.voice_link(handle), Some(SCO_HANDLE));
+
+    // Microphone: three SCO packets in, the third flagged "no data" (silence).
+    for (k, status) in [(0u16, 0u16), (1, 0), (2, 2)] {
+        let mut p = vec![0x03];
+        p.extend_from_slice(&(SCO_HANDLE | status << 12).to_le_bytes());
+        p.push(48);
+        for i in 0..24i16 { p.extend_from_slice(&(k as i16 * 100 + i).to_le_bytes()); }
+        c.out.push_back(p);
+    }
+    // A packet for another handle and a short one are ignored.
+    c.out.push_back(vec![0x03, 0x99, 0x00, 2, 1, 2]);
+    c.out.push_back(vec![0x03, 0x01, 0x01, 48, 1]);
+    pump(&mut h, &mut c);
+    let mut got = [0i16; 100];
+    let n = h.mic(handle, &mut got);
+    assert_eq!(n, 72);
+    assert_eq!(&got[..3], &[0, 1, 2]);
+    assert_eq!(got[24], 100);
+    assert!(got[48..72].iter().all(|&s| s == 0));
+    assert_eq!(h.mic(handle, &mut got), 0);
+
+    // Speaker: whole 24-sample packets go out, the rest waits.
+    let pcm: Vec<i16> = (0..60).map(|i| i * 3).collect();
+    assert_eq!(h.speak(handle, &pcm), 48);
+    pump(&mut h, &mut c);
+    assert_eq!(c.hs.hf.as_ref().unwrap().speaker, pcm[..48]);
+
+    // The desktop stops: the call ends, the audio link goes.
+    h.stop_voice(handle);
+    let notes = pump(&mut h, &mut c);
+    assert!(notes.contains(&Note::VoiceClosed { handle }), "{notes:?}");
+    assert!(c.hs.hf.as_ref().unwrap().lines.contains(&"+CIEV: 2,0".to_string()));
+    assert_eq!(h.voice_link(handle), None);
+    assert!(h.voice_ready(handle), "the Service Level Connection stays");
+    assert_eq!(h.speak(handle, &pcm), 0);
+}
+
+#[test]
+fn refused_esco_falls_back_to_sco() {
+    let (mut h, mut c, handle) = with_microphone(true);
+    h.start_voice(handle);
+    let notes = pump(&mut h, &mut c);
+    let hf = c.hs.hf.as_ref().unwrap();
+    assert_eq!(hf.setups.len(), 2);
+    assert_eq!(u16::from_le_bytes([hf.setups[1][15], hf.setups[1][16]]), 0x03C4, "HV3 only");
+    assert!(notes.contains(&Note::VoiceOpen { handle, sco: SCO_HANDLE, air_mode: 2 }), "{notes:?}");
+}
+
+#[test]
+fn headphones_without_a_microphone_keep_their_stream() {
+    let (mut h, mut c, handle) = streaming();
+    pump(&mut h, &mut c);
+    assert!(!h.voice_ready(handle));
+    h.start_voice(handle);
+    pump(&mut h, &mut c);
+    assert_eq!(h.voice_link(handle), None);
+    assert_eq!(h.streaming().collect::<Vec<_>>(), [handle]);
+}
+
+#[test]
+fn headset_audio_link_requests() {
+    // Headphones without Hands-Free asking for an audio link: refused.
+    let (mut h, mut c, _) = streaming();
+    let mut r = HEADSET.0.to_vec();
+    r.extend_from_slice(&[0x04, 0x04, 0x24, 2]);
+    c.ev(code::EV_CONNECTION_REQUEST, &r);
+    pump(&mut h, &mut c);
+    assert_eq!(c.opcodes.last(), Some(&0x042A));
+    // With the Service Level Connection up: accepted.
+    let (mut h, mut c, _) = with_microphone(false);
+    c.ev(code::EV_CONNECTION_REQUEST, &r);
+    pump(&mut h, &mut c);
+    assert_eq!(c.opcodes.last(), Some(&0x0429));
 }

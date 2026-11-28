@@ -17,6 +17,8 @@
 # volume mapping (tests/cufflinks_remote.rs) and the bt_audio master-volume words.
 # Headset mic stage 1: RFCOMM sessions with credits, golden and hostile frames, and an
 # HFP Audio Gateway call setup (crates/sex-bt/tests/hfp_rfcomm.rs).
+# Stage 2: a simulated headset with a Hands-Free unit end to end in a2dp_peers.rs (SDP,
+# RFCOMM, SLC, eSCO then SCO fallback, mic and speaker packets).
 # No radio here: the controller itself is only proven on hardware (x17 receipt).
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

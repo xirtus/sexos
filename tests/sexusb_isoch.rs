@@ -99,3 +99,51 @@ fn not_a_camera_and_truncation() {
     let w = webcam();
     for cut in 0..w.len() { let _ = uvc_scan::scan(&w[..cut]); }
 }
+
+#[path = "../servers/sexusb/src/sco.rs"]
+mod sco;
+
+#[test]
+fn bluetooth_sco_interface_and_stream() {
+    // HCI interface 0, then interface 1 with alternate settings 0..2 (0 bytes, 9, 17).
+    let cfg = [9, 2, 0, 0, 2, 1, 0, 0xe0, 50,
+        9, 4, 0, 0, 3, 0xe0, 1, 1, 0,
+        7, 5, 0x81, 3, 16, 0, 1,
+        9, 4, 1, 0, 2, 0xe0, 1, 1, 0,
+        7, 5, 0x03, 1, 0, 0, 1,
+        7, 5, 0x83, 1, 0, 0, 1,
+        9, 4, 1, 1, 2, 0xe0, 1, 1, 0,
+        7, 5, 0x03, 1, 9, 0, 1,
+        7, 5, 0x83, 1, 9, 0, 1,
+        9, 4, 1, 2, 2, 0xe0, 1, 1, 0,
+        7, 5, 0x03, 1, 17, 0, 1,
+        7, 5, 0x83, 1, 17, 0, 1,
+        // Another class's interface after it: ignored.
+        9, 4, 2, 0, 1, 0x03, 0, 0, 0,
+        7, 5, 0x84, 1, 64, 0, 1];
+    let f = sco::parse(&cfg, 0).unwrap();
+    assert_eq!((f.iface, f.n), (1, 3));
+    assert_eq!(f.alt(sco::ALT_ONE_16BIT), Some(sco::Alt { alt: 2, input: 0x83, in_mps: 17, output: 0x03, out_mps: 17, interval: 1 }));
+    assert!(f.alt(5).is_none());
+    assert!(sco::parse(&cfg[..18], 0).is_none(), "no isochronous interface");
+    // Full speed, every frame: 17 bytes a millisecond.
+    let ep = Endpoint::new(FULL, 17, 1, None);
+    assert_eq!((ep.esit_payload(), ep.interval), (17, 3));
+    // A 48-byte CVSD packet (51 with its header) is three 17-byte packets.
+    assert_eq!(sco::pieces(51, 17), 3);
+
+    // The IN stream, cut at odd places, comes back as whole packets.
+    let mut stream = vec![];
+    for k in 0..4u8 { stream.extend_from_slice(&[0x01, 0x01, 48]); stream.extend((0..48).map(|i| i ^ k)); }
+    stream.extend_from_slice(&[0x01, 0x01, 0]); // an empty one
+    let mut r = sco::Reassembly::default();
+    let mut got: Vec<Vec<u8>> = vec![];
+    for piece in stream.chunks(17) { r.feed(piece, |p| got.push(p.to_vec())); }
+    assert_eq!(got.len(), 5);
+    assert_eq!(got[3][3..], (0..48).map(|i| i ^ 3).collect::<Vec<u8>>()[..]);
+    assert_eq!(got[4], [1, 1, 0]);
+    let mut odd = sco::Reassembly::default();
+    let mut n = 0;
+    for piece in stream.chunks(5) { odd.feed(piece, |_| n += 1); }
+    assert_eq!(n, 5);
+}

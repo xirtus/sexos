@@ -505,3 +505,61 @@ Next (stage 2): SCO/eSCO audio over the controller's USB isochronous endpoints, 
 Cufflinks wiring (SDP search, open RFCOMM to the headset, accept it on channel 13, and
 publish the AG record). Stage 3: the headset mic in Bell's input list, call audio out,
 and an mSBC decoder.
+
+## 24. Headset microphone, stage 2: the audio link (2026-11-28)
+
+The host (`crates/sex-bt/src/host/voice.rs`):
+- When a headset's A2DP stream is ready, the host searches SDP for its Hands-Free
+  unit. If it finds one, it opens L2CAP PSM 3, starts RFCOMM and opens the headset's
+  Hands-Free channel. A headset may instead open our channel 13 (our SDP server now
+  lists the AG record). Headphones with no Hands-Free record keep their stream, and the
+  host notes `Note::VoiceFailed`.
+- `Host::start_voice` raises the `call` indicator, agrees the codec (CVSD for now) and
+  sends Setup Synchronous Connection. The first try is eSCO S3 (EV3/2-EV3, 10 ms,
+  voice setting 0x0060: 16-bit linear PCM at 8 kHz). If the headset refuses, it falls
+  back once to SCO D1 (HV3). `stop_voice` ends the call and disconnects the link.
+- A headset's own request for an audio link is accepted only on a bonded, encrypted
+  link with the Service Level Connection up. Everything else is rejected.
+- Microphone samples wait in a 1 s buffer (`Host::mic`). `Host::speak` sends 24-sample
+  (48-byte) SCO packets, at most 20 queued.
+- Notes: `VoiceReady`, `VoiceOpen { sco, air_mode }`, `VoiceClosed`, `VoiceFailed`,
+  `VoiceButton`, `VoiceGain`.
+
+Transport (`sex_pdx::bt_hci` and SexUSB):
+- SCO packets use the existing rings with type `bt_hci::SCO` (0x03).
+- Cufflinks writes the wanted isochronous alternate setting with `set_sco_wanted`
+  (2 for one 16-bit CVSD channel), and 0 when the link goes. SexUSB reports the
+  setting it selected with `set_sco_alt`.
+- `servers/sexusb/src/sco.rs` finds interface 1's alternate settings and splits the
+  IN byte stream back into packets. `bt_sco.rs` reconfigures the two isochronous
+  endpoints with one Configure Endpoint (drop and add), sends SET_INTERFACE, and keeps
+  16 one-packet IN transfers queued. OUT packets are cut to the endpoint's size (a
+  51-byte packet is three 17-byte packets), with at most 24 in flight. Newer packets
+  are dropped rather than blocking.
+
+Cufflinks (`servers/cufflinks/src/voice.rs`):
+- It follows the notes and switches the USB setting.
+- It logs `[cufflinks.voice.mic] ... samples= peak=` once a second while the link is up.
+- Receipt: the first time a Service Level Connection comes up in a run, the mic opens
+  for 3 s and Cufflinks logs `[cufflinks.voice.receipt] ... samples= peak= done=1`.
+  This shows the whole path on hardware before Bell listens.
+
+Boot log on a real headset, in order:
+`[cufflinks.voice] slc=1`, `[cufflinks.voice.receipt] ms=3000`,
+`[cufflinks.voice.open] air_mode=2`, `[sexusb.bt.sco] alt=2 ... ok=1`,
+`[sexusb.bt.sco.in] first=1`, `[cufflinks.voice.mic] ... samples=` (about 8000 a second),
+then `done=1` and `[sexusb.bt.sco] closing`.
+
+Tests: `crates/sex-bt/tests/a2dp_peers.rs` simulates a headset with a Hands-Free unit:
+- SDP, RFCOMM and the SLC script; the eSCO parameters; mic packets (including
+  "no data" and stray ones); speaker packets; stop.
+- eSCO refused, then SCO with HV3.
+- Headphones without a mic; audio-link requests refused before the SLC and accepted
+  after it.
+
+`tests/sexusb_isoch.rs` covers interface parsing and stream reassembly.
+
+Still to do (stage 3, after PR #862 lands):
+- The headset mic becomes Bell's "headset" input, and Bell opening it calls `start_voice`.
+- Call audio out through `speak`.
+- mSBC (wide band) with an SBC decoder, on alt setting 6 or the 24-byte alt 1 framing.
