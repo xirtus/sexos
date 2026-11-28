@@ -84,6 +84,8 @@ def main():
     p.add_argument('--host', default='192.168.1.177', help="this Mac's address as the x17 sees it")
     p.add_argument('--port', type=int, default=8792)
     p.add_argument('--skip-update', action='store_true', help='only push the programs')
+    p.add_argument('--no-programs', action='store_true',
+                   help="test images: leave the x17's /bin alone (only the boot slot changes)")
     p.add_argument('--nvidia', action='store_true',
                    help='afterwards start the "SexOS with NVIDIA GPU" entry once and print its receipt')
     a = p.parse_args()
@@ -130,6 +132,12 @@ def main():
         print(f'[release] version {a.version} is running and accepted', flush=True)
         server.shutdown()
 
+    if a.no_programs:
+        shutil.rmtree(work, ignore_errors=True)
+        print('[release] done: boot slot only (--no-programs)', flush=True)
+        if a.nvidia:
+            nvidia_receipt()
+        return
     programs = sorted((work / 'iso_root/programs').iterdir())
     use_bridge = BRIDGE.exists() and bridge('status', {}).get('result', {}).get('connected')
     print(f'[release] writing {len(programs)} programs to /bin via {"the Tether bridge" if use_bridge else "Spindle push-file"}', flush=True)
