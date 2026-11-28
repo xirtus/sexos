@@ -41,7 +41,8 @@ use sex_vt::{Parser, Screen};
 mod shell_host;
 use spindle_panes::{Divider, PaneId, Rect, Split, Tabs, Toward};
 use spindle_shell::ergonomics::SHELL_EXTRA_CMDS;
-use spindle_shell::shell_ui::{self, FuzzyMatch};
+use spindle_shell::history::{self, Filter, Hit, History};
+use spindle_shell::shell_ui;
 use spindle_shell::tui::{ActiveTui, BarsApp, BarsMode, BtopApp, TuiExit, TuiKey, TuiOutput, YaziApp};
 use spindle_shell::{Completion, Host};
 
@@ -50,6 +51,58 @@ const GREET: &[u8] = include_bytes!("../../../crates/sex-wasm/tests/greet.wasm")
 const MODULE_MAX: usize = 8 << 20;
 /// Spindle's settings, in its folder.
 const CONFIG: &[u8] = b"spindle.conf";
+/// Every command run in any Spindle pane (see `spindle_shell::history`).
+const HISTORY_FILE: &[u8] = b"spindle.history";
+/// Records kept (the file is compacted at a quarter more).
+const HISTORY_MAX: usize = 10_000;
+/// Records the file may be read up to (with room for the not yet compacted quarter).
+const HISTORY_READ_MAX: usize = 4 << 20;
+
+/// The window's history store, shared by every pane: loaded from `HISTORY_FILE` on first
+/// use (Spindle is one thread, like `CACHE`).
+static mut HISTORY: Option<History> = None;
+fn history_store() -> &'static mut History {
+    let h = unsafe { &mut *core::ptr::addr_of_mut!(HISTORY) };
+    h.get_or_insert_with(|| {
+        let text = read_all_direct(HISTORY_FILE, HISTORY_READ_MAX).unwrap_or_default();
+        let h = History::parse(&String::from_utf8_lossy(&text), HISTORY_MAX);
+        sex_pdx::serial_record!("[spindle.history.loaded] entries={}", h.len());
+        h
+    })
+}
+/// Appends one record, or rewrites the file when it grew past what is kept.
+fn history_save(record: &str) {
+    let h = history_store();
+    if h.wants_compaction() {
+        let text = h.encode_all();
+        let _ = files::direct::create(HISTORY_FILE);
+        if files::direct::truncate(HISTORY_FILE, 0).and_then(|_| files::direct::write_at(HISTORY_FILE, 0, text.as_bytes())).is_ok() { h.compacted(); }
+        return;
+    }
+    let end = match files::direct::stat(HISTORY_FILE) {
+        Ok(st) => st.size,
+        Err(_) => { let _ = files::direct::create(HISTORY_FILE); 0 }
+    };
+    if files::direct::write_at(HISTORY_FILE, end, record.as_bytes()).is_err() {
+        sex_pdx::serial_record!("[spindle.history.save] ok=0");
+    }
+}
+fn civil_ms() -> u64 { sex_pdx::civil_time_ms().unwrap_or(0) }
+static mut NEXT_SESSION: u32 = 0;
+/// A number for a pane's session, different for every pane of every window.
+fn new_session() -> u32 {
+    let n = unsafe { &mut *core::ptr::addr_of_mut!(NEXT_SESSION) };
+    *n += 1;
+    (sex_pdx::get_ticks() as u32).wrapping_mul(2_654_435_761).wrapping_add(*n)
+}
+
+/// A command the pane started and has not finished yet, for the history.
+struct Running {
+    command: String,
+    cwd: String,
+    ticks: u64,
+    civil: u64,
+}
 const STREAM_RING: usize = 64 * 1024;
 static mut CACHE: Cache = Cache::new();
 /// Each font family's cuts (regular, bold, italic) and the Noto fallbacks (CJK, emoji,
@@ -149,7 +202,8 @@ struct CompletionDrawer {
 /// Active `Ctrl+R` fuzzy reverse history search drawer below the prompt.
 struct RevSearchDrawer {
     query: String,
-    matches: Vec<FuzzyMatch>,
+    filter: Filter,
+    matches: Vec<Hit>,
     selected: usize,
     saved_line: Vec<u8>,
     saved_at: usize,
@@ -178,6 +232,9 @@ struct Pane {
     tui: Option<ActiveTui>,
     last_cmd_ms: Option<u64>,
     last_exit: i32,
+    /// This pane's session in the history, and the command it is running.
+    session: u32,
+    running: Option<Running>,
     job: Option<Job>,
     /// Where a mouse drag started.
     drag: Option<sex_vt::Point>,
@@ -215,8 +272,8 @@ impl Pane {
         let (cols, rows) = painter.grid(width, height);
         Pane {
             screen: Screen::new(cols, rows), parser: Parser::new(), painter, width, height, buf: vec![0; width * height], cell_h, closed: false,
-            cwd: Vec::new(), line: Vec::new(), at: 0, history: Vec::new(), recall: None, recall_prefix: Vec::new(),
-            complete_menu: None, rev_search: None, tui: None, last_cmd_ms: None, last_exit: 0,
+            cwd: Vec::new(), line: Vec::new(), at: 0, history: recent_history(), recall: None, recall_prefix: Vec::new(),
+            complete_menu: None, rev_search: None, tui: None, last_cmd_ms: None, last_exit: 0, session: new_session(), running: None,
             job: None, drag: None, focused_drawn: false, osc_title: None, osc_cwd: None, progress: None, mode: Mode::Normal, prompt_at: (0, 0), slot: 0, engine: spindle_shell::Engine::new(), shell_wait: None, last_click: (0, usize::MAX, usize::MAX), after_cr: false, glide: Glide::default(),
         }
     }
@@ -451,7 +508,7 @@ impl Pane {
             "\x1b[1;38;2;244;63;94m✗\x1b[0m"
         };
         let dur = match self.last_cmd_ms {
-            Some(ms) if ms >= 5 => format!(" \x1b[38;2;245;158;11m{}ms\x1b[0m", ms),
+            Some(ms) if ms >= 5 => format!(" \x1b[38;2;245;158;11m{}\x1b[0m", history::human_duration(ms)),
             _ => String::new(),
         };
         let job_badge = if jobs_n > 0 { format!(" \x1b[38;2;192;132;252m⚙{}\x1b[0m", jobs_n) } else { String::new() };
@@ -473,6 +530,11 @@ impl Pane {
         8 + spindle_shell::width::str_width(cwd)
     }
 
+    fn search_history(&self, query: &str, filter: Filter) -> Vec<Hit> {
+        let cwd = core::str::from_utf8(&self.cwd).unwrap_or("");
+        history_store().search(query, filter, cwd, self.session, 64)
+    }
+
     fn history_strings(&self) -> Vec<String> {
         self.history.iter().map(|l| String::from_utf8_lossy(l).into_owned()).collect()
     }
@@ -482,10 +544,12 @@ impl Pane {
             return None;
         }
         let text = core::str::from_utf8(&self.line).ok()?;
-        let hist = self.history_strings();
+        // fish: the folder's newest success first, then any success; never a "not found".
+        let cwd = core::str::from_utf8(&self.cwd).unwrap_or("");
+        if let Some(rest) = history_store().suggest(text, cwd) { return Some(String::from(rest)); }
         let mut cwd_copy = self.cwd.clone();
         let host = shell_host::TermHost { cwd: &mut cwd_copy, slot: self.slot };
-        shell_ui::ghost_suggestion(text, self.at, &hist, &host, &self.engine, SHELL_EXTRA_CMDS, &spindle_panes::config::THEME_NAMES)
+        shell_ui::ghost_suggestion(text, self.at, &[], &host, &self.engine, SHELL_EXTRA_CMDS, &spindle_panes::config::THEME_NAMES)
     }
 
     /// The line being typed, coloured with Fish/Void TrueColor syntax highlighting.
@@ -524,7 +588,7 @@ impl Pane {
         let drawer = if let Some(menu) = &self.complete_menu {
             shell_ui::format_completion_menu(&menu.hits, menu.selected, cols, rows_left.min(8), true).0
         } else if let Some(rs) = &self.rev_search {
-            shell_ui::format_reverse_search(&rs.query, &rs.matches, rs.selected, cols, rows_left.min(8), true).0
+            history::format_search(&rs.query, rs.filter, &rs.matches, history_store(), rs.selected, cols, rows_left.min(10), civil_ms(), true).0
         } else {
             String::new()
         };
@@ -544,6 +608,7 @@ impl Pane {
     /// The prompt, marked for shell integration (OSC 133): jumping between prompts and
     /// selecting a command's output work for Spindle's own command line too.
     fn show_prompt(&mut self) {
+        self.finish_running();
         self.line.clear();
         self.at = 0;
         self.recall = None;
@@ -634,10 +699,30 @@ impl Pane {
         }
     }
 
+    /// The command the pane ran has finished (its prompt is back): into the history.
+    fn finish_running(&mut self) {
+        let Some(r) = self.running.take() else { return };
+        let ms = sex_pdx::get_ticks().saturating_sub(r.ticks);
+        self.last_cmd_ms = Some(ms);
+        let e = history::Entry { command: r.command, cwd: r.cwd, exit: self.last_exit, duration_ms: ms, started_ms: r.civil, session: self.session };
+        if let Some(record) = history_store().push(e) { history_save(&record); }
+    }
+
     fn run_line(&mut self, window: &mut Window, line: &[u8]) {
+        // ` cmd` (leading space) stays out of the history, as in bash and zsh.
+        let private = line.first() == Some(&b' ');
         let line = line.trim_ascii();
         if line.is_empty() { return; }
-        if self.history.last().map(|l| l.as_slice()) != Some(line) { self.history.push(line.to_vec()); }
+        self.last_exit = 0;
+        if !private {
+            self.running = Some(Running {
+                command: String::from_utf8_lossy(line).into_owned(),
+                cwd: String::from_utf8_lossy(&self.cwd).into_owned(),
+                ticks: sex_pdx::get_ticks(),
+                civil: civil_ms(),
+            });
+        }
+        if !private && self.history.last().map(|l| l.as_slice()) != Some(line) { self.history.push(line.to_vec()); }
         if self.history.len() > 500 { self.history.remove(0); }
         let raw_text = String::from_utf8_lossy(line).into_owned();
         let expanded = self.engine.expand_aliases(&raw_text);
@@ -686,9 +771,25 @@ impl Pane {
             b"clear" => self.say("\x1b[H\x1b[2J\x1b[3J"),
             b"pwd" => { let p = format!("/{}\n", core::str::from_utf8(&self.cwd).unwrap_or("?")); self.say(&p); }
             b"echo" => { let t = args.join(&b' '); self.out(&t); self.say("\n"); }
+            b"history" if args.first() == Some(&&b"stats"[..]) => {
+                let h = history_store();
+                let mut out = format!("\x1b[1m{} commands\x1b[0m in history (spindle.history)\n", h.len());
+                for s in h.stats(10) {
+                    let fail = if s.failed > 0 { format!("  \x1b[38;2;244;63;94m{} failed\x1b[0m", s.failed) } else { String::new() };
+                    out.push_str(&format!("{:6}  {}{}\n", s.runs, s.command, fail));
+                }
+                self.say(&out);
+            }
             b"history" => {
-                let lines: Vec<String> = self.history.iter().enumerate().map(|(i, l)| format!("{:4}  {}\n", i + 1, String::from_utf8_lossy(l))).collect();
-                for l in lines { self.say(&l); }
+                let h = history_store();
+                let now = civil_ms();
+                let from = h.len().saturating_sub(100);
+                let mut out = String::new();
+                for (i, e) in h.entries().iter().enumerate().skip(from) {
+                    let mark = if e.exit == 0 { "\x1b[38;2;16;185;129m●\x1b[0m" } else { "\x1b[38;2;244;63;94m●\x1b[0m" };
+                    out.push_str(&format!("{:5} {} \x1b[38;2;100;116;139m{:>4} {:>8}\x1b[0m  {}\n", i + 1, mark, history::human_age(e.started_ms, now), history::human_duration(e.duration_ms), e.command));
+                }
+                self.say(&out);
             }
             b"cd" => {
                 let target = self.resolve(args.first().copied().unwrap_or(b"/"));
@@ -944,6 +1045,7 @@ impl Pane {
                 Err(files::NOT_FOUND) => {
                     let n = String::from_utf8_lossy(cmd).into_owned();
                     self.say(&format!("\x1b[31m{}: no such command or program\x1b[0m (type help)\n", n));
+                    self.last_exit = history::NOT_FOUND;
                     return;
                 }
                 Err(e) => { self.fail("run", e); return; }
@@ -1061,7 +1163,7 @@ impl Pane {
                 self.native_size();
             }
             Err(e) if { sex_pdx::serial_record!("[term.native.refused] name={} status={}", n, e); false } => {}
-            Err(files::NOT_FOUND) => self.say(&format!("\x1b[31m{}: no such command or program\x1b[0m (type help)\n", n)),
+            Err(files::NOT_FOUND) => { self.say(&format!("\x1b[31m{}: no such command or program\x1b[0m (type help)\n", n)); self.last_exit = history::NOT_FOUND; }
             Err(sex_pdx::fs::DENIED) => self.say(&format!("\x1b[31m{}: this window may not start programs\x1b[0m (open it with Spindle's \x1b[1mspindle\x1b[0m command)\n", n)),
             Err(sex_pdx::fs::PENDING) => self.say("\x1b[31mrun: a program is still running here\x1b[0m\n"),
             Err(e) => self.fail(&n, e),
@@ -1081,7 +1183,7 @@ impl Pane {
         let ended = match status.state {
             c::ENDED if status.code == c::NOT_STARTED => {
                 self.say(&format!("\x1b[31m{}: no such command or program\x1b[0m (type help)\n", name));
-                Some(-2)
+                Some(history::NOT_FOUND as i64)
             }
             // Stopped on the person's second Ctrl+C: 128 + 9, as a killed Unix program.
             c::ENDED if status.code == c::CRASHED && stopping => Some(137),
@@ -1167,14 +1269,18 @@ impl Pane {
             }
             (_, 0x1C, _) | (_, 0x0F, _) | (_, _, Some(Nav::Right)) => {
                 if let Some(hit) = rs.matches.get(rs.selected) {
-                    self.line = hit.text.clone().into_bytes();
+                    self.line = hit.m.text.clone().into_bytes();
                     self.at = self.line.len();
                 }
                 self.rev_search = None;
                 self.redraw_line();
                 return true;
             }
-            (true, 0x13, _) | (_, _, Some(Nav::Down)) => {
+            // Ctrl+R again: all, this folder, this pane (atuin's filter modes).
+            (true, 0x13, _) => {
+                rs.filter = rs.filter.next();
+            }
+            (_, _, Some(Nav::Down)) => {
                 if !rs.matches.is_empty() {
                     rs.selected = (rs.selected + 1) % rs.matches.len();
                 }
@@ -1200,9 +1306,8 @@ impl Pane {
             }
             _ => return true,
         }
-        let q = self.rev_search.as_ref().unwrap().query.clone();
-        let hist = self.history_strings();
-        let matches = shell_ui::fuzzy_search_history(&hist, &q, 16);
+        let (q, filter) = { let rs = self.rev_search.as_ref().unwrap(); (rs.query.clone(), rs.filter) };
+        let matches = self.search_history(&q, filter);
         if let Some(rs) = self.rev_search.as_mut() {
             rs.matches = matches;
             rs.selected = 0;
@@ -1304,10 +1409,11 @@ impl Pane {
             (true, 0x20, ..) if self.line.is_empty() => { sex_pdx::serial_record!("[term.pane.closed] how=ctrl-d"); self.closed = true; return; }
             // Ctrl+R: fuzzy reverse history search TUI.
             (true, 0x13, ..) => {
-                let hist = self.history_strings();
-                let matches = shell_ui::fuzzy_search_history(&hist, "", 16);
+                let query = String::from_utf8_lossy(&self.line).into_owned();
+                let matches = self.search_history(&query, Filter::All);
                 self.rev_search = Some(RevSearchDrawer {
-                    query: String::new(),
+                    query,
+                    filter: Filter::All,
                     matches,
                     selected: 0,
                     saved_line: self.line.clone(),
@@ -1801,6 +1907,13 @@ fn nav_key(key: sex_pdx::app_key::Key) -> Option<Key> {
     })
 }
 
+/// What a new pane's Up/Down starts with: the newest 500 commands of every session.
+fn recent_history() -> Vec<Vec<u8>> {
+    let all = history_store().commands();
+    let from = all.len().saturating_sub(500);
+    all.into_iter().skip(from).map(String::into_bytes).collect()
+}
+
 fn read_all_direct(path: &[u8], max: usize) -> Result<Vec<u8>, files::Error> {
     let st = files::direct::stat(path)?;
     if st.dir { return Err(sex_pdx::fs::IS_DIR); }
@@ -1852,7 +1965,8 @@ const HELP: &str = "\x1b[1;38;2;244;63;94m● Spindle\x1b[0m: SexOS Noir Termina
   \x1b[38;2;34;211;238mPrograms\x1b[0m       NAME [ARGS] runs NAME.wasm or /bin/NAME · greet [NAME] · NAME &\n\
                  jobs · fg N · attach [N] · kill N · ssh USER@HOST · clear colors vtcheck exit\n\
 \x1b[38;2;192;132;252mFish/Zsh Keys\x1b[0m  Tab menu · → / Ctrl+E accept ghost · Ctrl+F / Alt+→ accept word\n\
-               Up/Down prefix history · Ctrl+R fuzzy reverse history · Ctrl+W delete word\n\
+               Up/Down prefix history · Ctrl+R history search (again: this folder, this pane) · Ctrl+W delete word\n\
+               history · history stats · start a command with a space to keep it out of history\n\
                Ctrl+Shift+C/V copy/paste · Ctrl+=/- font size · Ctrl+C stop · Ctrl+L clear\n\
 \x1b[38;2;192;132;252mTabs & Panes\x1b[0m   Ctrl+Shift+T tab · Ctrl+PgUp/Dn switch · Ctrl+Shift+E/O split · Ctrl+Shift+Z zoom\n\
                Ctrl+Shift+arrows focus · Ctrl+Shift+F find · Ctrl+Shift+Space hints · Ctrl+Shift+X copy · F11 close\n";
