@@ -29,6 +29,8 @@ servers=[Quiet(('127.0.0.1',0),Handler)]
 for sv in servers:threading.Thread(target=sv.serve_forever,daemon=True).start()
 PORT=servers[0].server_address[1]
 os.environ['SEXOS_GATE_NIC']='-netdev user,id=n0 -device e1000e,netdev=n0'
+# A sound card, so Bell brings up a stream the browser's sound ring plays into.
+os.environ['SEXOS_GATE_DEVICES']='-audiodev none,id=snd0 -device virtio-sound-pci,audiodev=snd0'
 from quil_autosave_gate import boot
 KEYS={' ':'spc','/':'slash','.':'dot','-':'minus','?':'slash','=':'equal'}
 def main():
