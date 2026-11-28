@@ -126,6 +126,8 @@ fn hash(mut value:u64,bytes:&[u8])->u64{for b in bytes{value=(value^*b as u64).w
 pub struct Engine<'a>{network:sex_net_config::Config,seed:u64,iface:Interface,flows:SocketSet<'a>,handle:SocketHandle,client_handle:SocketHandle,dns_handle:SocketHandle,adapter:Adapter,last:u64,
     stopped:bool,failed:Option<Error>,pending:[u8;TURN_BYTES],pending_length:usize,pending_offset:usize,
     active_flow:bool,stats:Statistics,open:Option<Open>,
+    /// Self-addressed frames looped back: (ARP answered, IPv4 looped, IPv4 left on the NIC because RX was full, other frames to the NIC).
+    looped:[u64;4],
     /// Flows owing a reset, and since when (see `forget_unsent_resets`).
     owed:alloc::vec::Vec<(SocketHandle,u64)>}
 /// How long a reset may wait for its peer's link address before it is dropped.
@@ -251,7 +253,7 @@ impl<'a> Engine<'a>{
         let dns=udp::Socket::new(udp::PacketBuffer::new(&mut dns_rxmeta[..],&mut dns_rx[..]),
             udp::PacketBuffer::new(&mut dns_txmeta[..],&mut dns_tx[..]));
         let dns_handle=flows.add(dns);
-        Ok(Self{network,seed,iface,flows,handle,client_handle,dns_handle,open:None,adapter,last:now,stopped:false,failed:None,pending:[0;TURN_BYTES],pending_length:0,pending_offset:0,active_flow:false,stats:Statistics::new(),owed:alloc::vec::Vec::new()})
+        Ok(Self{network,seed,iface,flows,handle,client_handle,dns_handle,open:None,adapter,last:now,stopped:false,failed:None,pending:[0;TURN_BYTES],pending_length:0,pending_offset:0,active_flow:false,stats:Statistics::new(),looped:[0;4],owed:alloc::vec::Vec::new()})
     }
     pub fn state(&self)->State{self.flows.get::<tcp::Socket>(self.handle).state()}
     /// Start the open-internet side. Asks for an address on the local network.
@@ -651,6 +653,8 @@ impl<'a> Engine<'a>{
     }
     pub fn open_udp_close(&mut self,i:usize){if let Ok(h)=self.udp_handle(i){self.flows.get_mut::<udp::Socket>(h).close();}}
     pub fn statistics(&self)->Statistics{self.stats}
+    /// See `looped`: diagnostics for program traffic to the machine's own address.
+    pub fn loopback_counts(&self)->[u64;4]{self.looped}
     pub fn failure(&self)->Option<Error>{self.failed}
     pub fn can_receive(&self)->bool{!self.stopped&&!self.adapter.rx_is_full()}
     pub fn burst_capacity(&self)->usize{self.adapter.capacity()}
@@ -836,7 +840,10 @@ impl<'a> Engine<'a>{
             let b=&frame.bytes[..frame.length];
             let is_self_arp=b.len()>=42&&b[12..14]==[8,6]&&b[20..22]==[0,1]&&(b[38..42]==local||b[38]==127);
             let is_self_v4=b.len()>=34&&b[12..14]==[8,0]&&b[14]>>4==4&&(b[30..34]==local||b[30]==127);
+            if (is_self_arp||is_self_v4)&&self.adapter.rx_is_full(){self.looped[2]+=1;}
+            if !(is_self_arp||is_self_v4){self.looped[3]+=1;}
             if (is_self_arp||is_self_v4)&&!self.adapter.rx_is_full(){
+                self.looped[if is_self_arp{0}else{1}]+=1;
                 if is_self_arp{
                     let target_ip:[u8;4]=[b[38],b[39],b[40],b[41]];
                     frame.bytes[0..6].copy_from_slice(&mac.0);

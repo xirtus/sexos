@@ -93,6 +93,9 @@ pub struct Service {
     bound: [u32; PROGRAM_ROWS],
     slots: Vec<Slot>,
     sockets: Vec<Option<(Identity, u8)>>,
+    /// Program UDP sends and receipts logged so far (diagnostics).
+    udp_logged: u32,
+    udp_got: u32,
     resolving: Option<(Identity, u64)>,
     secure_resolve: Option<SecureResolve>,
     secure_dns_seq: u16,
@@ -144,6 +147,8 @@ impl Service {
         Self {
             bound: [0; PROGRAM_ROWS],
             slots: Vec::new(),
+            udp_logged: 0,
+            udp_got: 0,
             sockets: Vec::new(),
             resolving: None,
             secure_resolve: None,
@@ -392,7 +397,13 @@ impl Service {
                 let Some((family, bytes, port)) = w::endpoint_of(&region[..w::ENDPOINT_BYTES]) else { return w::reply(seq, w::INVALID, 0) };
                 let Some(to) = address(family, bytes) else { return w::reply(seq, w::INVALID, 0) };
                 let payload = &region[w::ENDPOINT_BYTES..w::ENDPOINT_BYTES + len];
-                return match engine.open_udp_send(k, to, port, payload) {
+                let sent = engine.open_udp_send(k, to, port, payload);
+                self.udp_logged = self.udp_logged.saturating_add(1);
+                if self.udp_logged <= 24 || self.udp_logged.is_power_of_two() {
+                    let l = engine.loopback_counts();
+                    sex_pdx::serial_record!("[sexnet.udp.send] n={} socket={} to={:?}:{} bytes={} result={:?} local={:?} looped_arp={} looped_v4={} rx_full={} out={}", self.udp_logged, k, to, port, len, sent, engine.open_lease().map(|l| l.address), l[0], l[1], l[2], l[3]);
+                }
+                return match sent {
                     Ok(true) => w::reply(seq, w::OK, len as u32), Ok(false) => w::reply(seq, w::WAIT, 0),
                     Err(sex_net::Error::Length) => w::reply(seq, w::INVALID, 0), Err(_) => w::reply(seq, w::FAILED, 0),
                 };
@@ -401,7 +412,12 @@ impl Service {
                 let Some(k) = socket else { return w::reply(seq, w::FAILED, 0) };
                 let room = (value as usize).min(w::REGION_BYTES - w::ENDPOINT_BYTES);
                 let (head, body) = region.split_at_mut(w::ENDPOINT_BYTES);
-                return match engine.open_udp_receive(k, &mut body[..room]) {
+                let got = engine.open_udp_receive(k, &mut body[..room]);
+                if !matches!(got, Ok(None)) {
+                    self.udp_got = self.udp_got.saturating_add(1);
+                    if self.udp_got <= 24 || self.udp_got.is_power_of_two() { sex_pdx::serial_record!("[sexnet.udp.receive] n={} socket={} result={:?}", self.udp_got, k, got.map(|g| g.map(|(a, p, n)| (a, p, n)))); }
+                }
+                return match got {
                     Ok(Some((from, port, n))) => { put(head, from); head[17..19].copy_from_slice(&port.to_be_bytes()); w::reply(seq, w::OK, n as u32) }
                     Ok(None) => w::reply(seq, w::WAIT, 0),
                     Err(_) => w::reply(seq, w::FAILED, 0),

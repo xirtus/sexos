@@ -159,7 +159,11 @@ impl Rtc {
         for k in 0..self.sockets.len() {
             for _ in 0..256 {
                 let s = &mut self.sockets[k];
-                let Ok(Some((n, from, port))) = s.socket.recv_from(window, &mut self.buf) else { break };
+                let (n, from, port) = match s.socket.recv_from(window, &mut self.buf) {
+                    Ok(Some(d)) => d,
+                    Ok(None) => break,
+                    Err(e) => { s.dropped += 1; if s.dropped <= 4 { sex_pdx::serial_record!("[web.rtc.recv] peer={} error={:?}", s.peer, e); } break }
+                };
                 let from = SocketAddr::new(to_core(&from), port);
                 let Some(local) = s.hosts.iter().find(|h| h.is_ipv4() == from.is_ipv4()).copied() else { s.dropped += 1; continue };
                 s.got += 1;
