@@ -12,3 +12,13 @@
   (pipes, link M/N, watermarks, ports, backlight, DPCD, EDID timings) runs on every boot.
 - `intel::TAKEOVER = false`: the native takeover and boot-time refresh change wait for an
   x17 test image (15-19) receipt, since neither has ever run on hardware.
+
+## Shell: Control Hub hide could be lost (found by this PR's payload proof)
+- CI capture: `[display.meta_hub] visible=1` arrived after the Shell had already hidden the
+  hub and no `visible=0` ever followed, so the hub stayed over Kaleidoscope's TLS tile
+  (64,016 mismatched pixels). `sync_display` only records `last_sent` when the show's final
+  call returns 0, so a show Display applied but replied to with an error left the Shell
+  believing the hub was hidden, and the hide was skipped; `poll` then stopped while hidden.
+- Fix (`servers/silk-shell/src/meta_hub_glue.rs`): `shown` is set as soon as a show goes out
+  and cleared only when Display accepts a hide; while it is set the hide is owed and `poll`
+  keeps retrying it.

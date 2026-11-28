@@ -23,6 +23,9 @@ struct Glue {
     state: MetaHubState,
     last_sent: MetaHubState,
     sent_once: bool,
+    /// A show went out and no hide has been accepted since: Display may be drawing
+    /// the hub even when the show's reply was a failure, so the hide must still go.
+    shown: bool,
     dirty: bool,
     last_sensor_poll: u64,
     brightness_hold_until: u64,
@@ -36,6 +39,7 @@ static mut GLUE: Glue = Glue {
     state: MetaHubState::DEFAULT,
     last_sent: MetaHubState::DEFAULT,
     sent_once: false,
+    shown: false,
     dirty: true,
     last_sensor_poll: 0,
     brightness_hold_until: 0,
@@ -189,22 +193,25 @@ unsafe fn refresh_state(force_sensors: bool) {
 
 unsafe fn sync_display(force: bool) {
     let g = glue();
-    if !force && g.sent_once && g.state == g.last_sent {
+    let hide_owed = g.shown && !g.state.visible;
+    if !force && g.sent_once && g.state == g.last_sent && !hide_owed {
         return;
     }
 
     if !g.state.visible {
-        if g.sent_once && !g.last_sent.visible && !force {
+        if g.sent_once && !g.last_sent.visible && !hide_owed && !force {
             return;
         }
         let (w0, w1, w2) = g.state.pack_state();
         if crate::pdx_call(sex_pdx::SLOT_DISPLAY, OP_META_HUB, w0, w1, w2).0 == 0 {
             g.last_sent = g.state;
             g.sent_once = true;
+            g.shown = false;
             g.dirty = false;
         }
         return;
     }
+    g.shown = true;
 
     let need_anchor = force
         || !g.sent_once
@@ -271,7 +278,7 @@ pub unsafe fn display_restarted() {
 pub unsafe fn poll() {
     let g = glue();
     let (visible, _, _) = current_anchor();
-    if !visible && !g.state.visible {
+    if !visible && !g.state.visible && !g.shown {
         return;
     }
     refresh_state(false);
