@@ -15,6 +15,7 @@ extern crate alloc;
 #[cfg(feature = "baseline-jit")]
 pub mod baseline;
 pub mod capture;
+pub mod recorder;
 pub mod code_cache;
 pub mod document;
 pub mod storage;
@@ -23,6 +24,7 @@ pub mod webgl;
 mod native;
 pub use document::{ClassicScript, Document, FetchAsk, WsAsk};
 pub use capture::{Capture, CaptureAsk, Decision};
+pub use recorder::Recorders;
 pub use code_cache::CodeCache;
 
 use alloc::{format, string::String, vec::Vec};
@@ -172,6 +174,14 @@ pub mod op {
     /// `rtc\tID\tcandidate\tMID\tLINE` (empty LINE: gathering done), `rtc\tID\tgathering|ice|connection\tSTATE`
     /// and `rtc\tID\tunmute\tTRANSCEIVER`. A remote track's pictures are the live source `rtc:ID:N`.
     pub const RTC: u32 = 42;
+    /// Web Audio (`AudioContext` and its nodes): a text verb of
+    /// `sex_webaudio::Hub::call` (new, node, connect, connectparam, disconnect, param,
+    /// get, set, start, stop, state, time, reduction). The graph runs in the browser;
+    /// it dispatches `audio\tended\tCTX\tNODE` when a source node finishes.
+    pub const AUDIO: u32 = 41;
+    /// Web Audio's bytes (`sex_webaudio::Hub::call_bytes`): analyser data, buffers,
+    /// periodic waves, filter responses, offline renders and `decodeAudioData`.
+    pub const AUDIO_DATA: u32 = 77;
     /// (id): the oldest message not yet taken (text, or with bit 16 an ArrayBuffer).
     pub const WS_TAKE: u32 = 74;
     /// (name, source, kind+provenance): compiled bytecode for it, if the browser's code
@@ -180,6 +190,14 @@ pub mod op {
     pub const CODE_GET: u32 = 75;
     /// (bytecode): the answer to the last CODE_GET that came back empty.
     pub const CODE_PUT: u32 = 76;
+    /// `MediaRecorder`, by verb (see [`crate::recorder`]): (`type`, mime) `1` when the
+    /// browser records it; (`start`, id, video source, sound source, mime, video bits/s,
+    /// sound bits/s, timeslice ms, fps) the type it writes, or nothing when it cannot;
+    /// (`sources`, id, video, sound) the tracks changed; (`pause` | `resume` | `data` |
+    /// `stop`, id); (`take`, id) the oldest recorded piece (bytes). The browser
+    /// dispatches `recorder\tID\tstart`, `recorder\tID\tdata\tBYTES` (a piece to take),
+    /// `recorder\tID\terror\tNAME` and `recorder\tID\tstop` (after the last piece).
+    pub const RECORDER: u32 = 80;
 }
 
 /// What scripts act on. A `None` result is JavaScript `null`.

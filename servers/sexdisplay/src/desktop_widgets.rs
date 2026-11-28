@@ -112,7 +112,7 @@ pub fn tick(clock: &silkbar_model::civil_clock::CivilClock, w: usize, h: usize) 
         let (t, d) = dw::clock_lines(local, true);
         // The same local day in SexTime's Maya calendar.
         let mut m = Line::EMPTY;
-        if let Some(day) = sex_time::MayaDate::from_unix(local) { m.len = day.write_full(&mut m.bytes); }
+        if let Some(day) = sex_time::MayaDate::from_unix_seconds(local) { m.len = day.write_full(&mut m.bytes); }
         (t, d, m)
     } else {
         let mut t = Line::EMPTY; t.bytes[..5].copy_from_slice(b"--:--"); t.len = 5;

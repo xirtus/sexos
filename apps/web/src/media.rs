@@ -223,6 +223,18 @@ impl Media {
                     _ => if let Some(b) = arg.parse::<usize>().ok().and_then(|i| m.buffers.get_mut(i)) { b.dropped = true; },
                 }
             }
+            // A Blob's object URL: its bytes come next (sex-js MEDIA_FILE) and play as a file.
+            "blob" => {
+                self.blank |= self.live.take().is_some();
+                self.player = None;
+                self.mse = None;
+                self.pending = None;
+                self.frames = 0;
+                self.src = String::from("blob");
+                self.state = State::Loading;
+                self.events.extend_from_slice(&["emptied", "loadstart"]);
+                self.want_play |= dom.attr(self.node, "autoplay").is_some();
+            }
             "load" => {
                 self.blank |= self.live.take().is_some();
                 self.player = None;
@@ -381,6 +393,9 @@ impl Media {
     pub fn stopped(&self) -> bool {
         self.player.as_ref().map_or(true, |p| p.paused() || p.ended())
     }
+
+    /// Whether it plays sound through the program's ring now.
+    pub fn sounding(&self) -> bool { self.player.as_ref().is_some_and(|p| p.has_sound() && !p.paused() && !p.ended()) }
 
     /// Another element is about to play: give up the program's one sound ring, and
     /// pause if playing (only one element plays sound at a time).
