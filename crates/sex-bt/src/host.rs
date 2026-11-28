@@ -622,6 +622,7 @@ impl Host {
         match e {
             Event::CommandStatus { status, opcode, .. } if status != 0 => {
                 if opcode == op::LE_CREATE_CONNECTION { self.le_connecting = None; }
+                if opcode == voice::code::SETUP_SYNCHRONOUS_CONNECTION { self.sco_setup_refused(status); }
                 if opcode == op::CREATE_CONNECTION || opcode == op::LE_CREATE_CONNECTION { self.wanted.clear(); }
                 self.notes.push_back(Note::Refused { opcode, status })
             }

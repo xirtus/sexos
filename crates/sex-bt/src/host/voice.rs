@@ -55,6 +55,9 @@ pub(super) struct Voice {
     mux: Session,
     /// The headset's server channel we open, from SDP.
     hf_channel: Option<u8>,
+    /// The RFCOMM L2CAP channel we opened ourselves (our cid): its opener starts the
+    /// RFCOMM session, whichever side paged the ACL link.
+    outgoing: Option<u16>,
     /// The DLC the AT commands use (the first that opened).
     dlc: Option<u8>,
     ag: Ag,
@@ -69,7 +72,7 @@ pub(super) struct Voice {
 
 impl Voice {
     fn new(initiator: bool) -> Voice {
-        Voice { sdp: None, l2cap: None, mux: Session::new(initiator, l2cap::DEFAULT_MTU), hf_channel: None, dlc: None,
+        Voice { sdp: None, l2cap: None, mux: Session::new(initiator, l2cap::DEFAULT_MTU), hf_channel: None, outgoing: None, dlc: None,
             ag: Ag::new(false), wanted: false, sco: None, attempt: None, mic: VecDeque::new() }
     }
 }
@@ -126,6 +129,8 @@ impl Host {
                         let Some(c) = self.conn(handle) else { return };
                         if c.chans.by_psm(rfcomm::PSM).is_some() { return; }
                         let p = c.chans.connect(rfcomm::PSM);
+                        let local = c.chans.chans.last().map(|ch| ch.local);
+                        if let Some(v) = c.voice.as_mut() { v.outgoing = local; }
                         self.send_l2cap(handle, l2cap::CID_SIGNALING, &p);
                     }
                     None => self.voice_failed(handle, sdp::error::INVALID_SYNTAX),
@@ -148,13 +153,12 @@ impl Host {
     /// The RFCOMM channel opened (ours, or the headset's to us).
     pub(super) fn voice_chan_open(&mut self, handle: u16, local: u16) {
         let Some(c) = self.conn(handle) else { return };
-        let central = c.central;
         let Some(mtu) = c.chans.by_local(local).map(|ch| ch.mtu) else { return };
         let v = c.voice.get_or_insert_with(|| Box::new(Voice::new(false)));
         if v.l2cap.is_some_and(|l| l != local) { return; }
         v.l2cap = Some(local);
         // Whoever opened the L2CAP channel starts the session.
-        let ours = central && v.hf_channel.is_some();
+        let ours = v.outgoing == Some(local) && v.hf_channel.is_some();
         v.mux = Session::new(ours, mtu);
         let mut out = Vec::new();
         if ours {
@@ -231,6 +235,8 @@ impl Host {
                 hfp::Event::SpeakerGain(g) => self.notes.push_back(Note::VoiceGain { handle, mic: false, gain: g }),
                 hfp::Event::MicGain(g) => self.notes.push_back(Note::VoiceGain { handle, mic: true, gain: g }),
                 hfp::Event::CodecReady(_) | hfp::Event::AudioWanted => {
+                    // The headset asking for audio (AT+BCC) wants the link kept, too.
+                    if matches!(e, hfp::Event::AudioWanted) { v.wanted = true; }
                     if v.sco.is_none() && v.attempt.is_none() { self.setup_sco(handle, 0); }
                 }
                 hfp::Event::Button(button) => self.notes.push_back(Note::VoiceButton { handle, button }),
@@ -316,6 +322,16 @@ impl Host {
             taken += per;
         }
         taken
+    }
+
+    /// The controller refused Setup Synchronous Connection outright (Command Status):
+    /// no Synchronous Connection Complete follows, so fall back or give up here.
+    pub(super) fn sco_setup_refused(&mut self, status: u8) {
+        let Some(c) = self.conns.iter_mut().find(|c| c.voice.as_ref().is_some_and(|v| v.attempt.is_some())) else { return };
+        let handle = c.handle;
+        let Some(a) = c.voice.as_mut().and_then(|v| v.attempt.take()) else { return };
+        if a + 1 < SETTINGS.len() { self.setup_sco(handle, a + 1); }
+        else { self.notes.push_back(Note::VoiceFailed { handle, code: status as u16 }); }
     }
 
     /// A synchronous data packet (with its type byte) from the controller.

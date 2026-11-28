@@ -100,6 +100,9 @@ struct Hf {
     sco: Option<u16>,
     /// Speaker samples that came in SCO packets.
     speaker: Vec<i16>,
+    /// The controller refuses this many Setup Synchronous Connection commands with a
+    /// Command Status (0x0D), and no Synchronous Connection Complete follows.
+    refuse_setups: usize,
 }
 
 const HF_CHANNEL: u8 = 3;
@@ -110,7 +113,7 @@ const HF_FEATURES: u32 = hfp::hf::EC_NR | hfp::hf::CLI | hfp::hf::VOICE_RECOGNIT
 impl Hf {
     fn new() -> Hf {
         Hf { mux: Session::new(false, 672), open: false, lines: vec![], partial: vec![], script: VecDeque::new(), sco_only: false,
-            setups: vec![], sco: None, speaker: vec![] }
+            setups: vec![], sco: None, speaker: vec![], refuse_setups: 0 }
     }
 }
 
@@ -456,9 +459,15 @@ impl Controller {
             }
             0x0428 => {
                 // Setup Synchronous Connection.
-                self.status(opcode);
                 let hf = self.hs.hf.as_mut().expect("audio link to headphones without Hands-Free");
                 hf.setups.push(params.clone());
+                if hf.refuse_setups > 0 {
+                    hf.refuse_setups -= 1;
+                    self.out.push_back(hci::command_status(opcode, 0x0D));
+                    return;
+                }
+                self.status(opcode);
+                let hf = self.hs.hf.as_mut().unwrap();
                 let esco = u16::from_le_bytes([params[15], params[16]]) & 0x0038 != 0;
                 let mut r = vec![if hf.sco_only && hf.setups.len() == 1 { 0x1A } else { 0 }];
                 r.extend_from_slice(&SCO_HANDLE.to_le_bytes());
@@ -1040,4 +1049,63 @@ fn headset_audio_link_requests() {
     c.ev(code::EV_CONNECTION_REQUEST, &r);
     pump(&mut h, &mut c);
     assert_eq!(c.opcodes.last(), Some(&0x0429));
+}
+
+#[test]
+fn refused_setup_command_falls_back_and_can_retry() {
+    // The controller refuses the eSCO setup with a Command Status: SCO is tried next.
+    let mut hf = Hf::new();
+    hf.refuse_setups = 1;
+    let (mut h, mut c, handle) = streaming_with(Some(hf));
+    pump(&mut h, &mut c);
+    assert!(h.voice_ready(handle));
+    h.start_voice(handle);
+    let notes = pump(&mut h, &mut c);
+    let hf = c.hs.hf.as_ref().unwrap();
+    assert_eq!(hf.setups.len(), 2, "fell back after the refusal");
+    assert_eq!(u16::from_le_bytes([hf.setups[1][15], hf.setups[1][16]]), 0x03C4);
+    assert!(notes.contains(&Note::VoiceOpen { handle, sco: SCO_HANDLE, air_mode: 2 }), "{notes:?}");
+    // Both settings refused: VoiceFailed, and a later start tries again.
+    let (mut h, mut c, handle) = with_microphone(false);
+    c.hs.hf.as_mut().unwrap().refuse_setups = 2;
+    h.start_voice(handle);
+    let notes = pump(&mut h, &mut c);
+    assert!(notes.iter().any(|n| matches!(n, Note::VoiceFailed { handle: h2, .. } if *h2 == handle)), "{notes:?}");
+    assert_eq!(h.voice_link(handle), None);
+    h.stop_voice(handle);
+    pump(&mut h, &mut c);
+    h.start_voice(handle);
+    let notes = pump(&mut h, &mut c);
+    assert!(notes.iter().any(|n| matches!(n, Note::VoiceOpen { .. })), "not stuck after a failure: {notes:?}");
+}
+
+#[test]
+fn headset_asks_for_audio_and_keeps_it() {
+    let (mut h, mut c, handle) = with_microphone(false);
+    // AT+BCC from an idle headset: the audio link comes up and stays.
+    let remote = c.hs.chans.by_psm(rfcomm::PSM).map(|ch| ch.remote).expect("RFCOMM open");
+    let out = c.hs.hf.as_mut().unwrap().mux.send(HF_CHANNEL, b"AT+BCC\r");
+    for e in out { if let rfcomm::Event::Send(p) = e { c.send(remote, &p); } }
+    let notes = pump(&mut h, &mut c);
+    assert!(notes.contains(&Note::VoiceOpen { handle, sco: SCO_HANDLE, air_mode: 2 }), "{notes:?}");
+    assert_eq!(h.voice_link(handle), Some(SCO_HANDLE));
+    assert!(c.hs.hf.as_ref().unwrap().sco.is_some(), "not hung up right away");
+}
+
+#[test]
+fn headset_that_paged_us_gets_hands_free_too() {
+    let (mut h, mut c, _) = streaming_with(Some(Hf::new()));
+    c.ev(hci::ev::DISCONNECTION_COMPLETE, &[0, 0x0b, 0x00, 0x13]);
+    pump(&mut h, &mut c);
+    // The bonded headset pages us: we are not central, but we open RFCOMM, so we start it.
+    c.handle = 0x000c;
+    c.hs.initiator = true;
+    c.hs.hf = Some(Hf::new());
+    let mut req = HEADSET.0.to_vec();
+    req.extend_from_slice(&[0x04, 0x04, 0x24, 0x01]);
+    c.ev(code::EV_CONNECTION_REQUEST, &req);
+    let notes = pump(&mut h, &mut c);
+    let notes = [notes, pump(&mut h, &mut c)].concat();
+    assert!(notes.iter().any(|n| matches!(n, Note::AudioReady { handle: 0x000c, .. })), "{notes:?}");
+    assert!(h.voice_ready(0x000c), "{notes:?}");
 }
