@@ -153,6 +153,11 @@ def main():
   text=t();assert 'KERNEL PANIC' not in text and '[web.fatal]' not in text and 'panicked' not in text
   report['ok']=True
   print(report)
+ except (AssertionError,TimeoutError):
+  # Artifacts cannot always be fetched: put the recorder's evidence in the job log.
+  keep=re.compile(r'\[(?:web\.(?:recorder|capture|camera|media|ready)|shell\.program\.(?:launch|denied)|display\.frame\.meter|sched\.pair|boot\.pixel)|PANIC|panic')
+  print('--- webrecorder serial excerpt ---');print('\n'.join([l for l in t().splitlines() if keep.search(l)][-150:]))
+  raise
  finally:
   (a.out/'report.json').write_text(json.dumps(report,indent=1))
   g['stop']()
