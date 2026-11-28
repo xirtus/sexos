@@ -20,6 +20,7 @@ pub const ERR_SERVICE_NOT_READY:u64=u64::MAX-1;
 #[path="../crates/sex-pdx/src/desktop_look.rs"]pub mod desktop_look;
 #[path="../crates/sex-pdx/src/access_view.rs"]pub mod access_view;
 #[path="../crates/sex-pdx/src/notify.rs"]pub mod notify;
+#[path="../crates/sex-pdx/src/tray.rs"]pub mod tray;
 pub const SLOT_BELL:u64=12;
 pub fn pdx_call(_:u64,_:u64,_:u64,_:u64,_:u64)->(u64,u64){unreachable!("display never posts")}
 #[path="../servers/sexdisplay/src/glyphs.rs"]mod glyphs;
@@ -385,6 +386,10 @@ mod lock_screen{pub fn draw(_: *mut u32,_:usize,_:usize,_:usize)->bool{false}}
 mod bt_panel{pub fn draw(_: *mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
 mod window_menu{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
 mod silkbar_menus{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize,_:&crate::scene::SceneSnapshot){}}
+mod bg_apps{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:&silkbar_model::SilkBar,_:u32,_:usize){}pub fn bar_fg_at(_:usize,_:usize,_:&silkbar_model::SilkBar,_:&crate::scene::SceneSnapshot,_:u32)->Option<u32>{None}}
+mod meta_hub{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
+mod noir_spaces{pub fn flush_pending_capture(_:Option<&[u32]>,_:usize,_:usize,_:usize){}}
+mod wifi_popover{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
 mod spotlight{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
 fn top_bar_menu_fg_at(_:usize,_:usize,_:&silkbar_model::SilkBar,_:&scene::SceneSnapshot,_:u32)->Option<u32>{None}
 #[path="../servers/sexdisplay/src/chrome_candy.rs"]mod chrome_candy;
@@ -403,7 +408,7 @@ use paint_batch::{Content,Plan};
 static mut ATLAS_CALLS:usize=0;
 fn draw_atlas_cards_pass(_:*mut u32,_:usize,_:usize,_:usize,_:&scene::SceneSnapshot){unsafe{ATLAS_CALLS+=1;}}
 fn draw_atlas_frame_previews_pass(_:*mut u32,_:usize,_:usize,_:usize,_:&scene::SceneSnapshot){unsafe{ATLAS_CALLS+=1;}}
-fn civil_clock_caption(_:&silkbar_model::civil_clock::CivilClock)->[u8;20]{TEST_CLOCK_LINES}
+fn civil_clock_caption(_:&silkbar_model::civil_clock::CivilClock)->[u8;48]{TEST_CLOCK_LINES}
 #[test]
 fn glyph_footprint_covers_all_actual_ink_and_erases_empty_or_shorter_replacements(){
  for (x,y,w,h) in [(-30,-30,144,90),(0,0,220,150),(100,100,624,331),(950,750,624,331)] {
@@ -510,8 +515,8 @@ fn normal_app_indicator_uses_actual_focus_and_clears_with_it(){unsafe{
 
 fn repaint_begin()->u64{0}
 fn repaint_end(_kind:&str,_started:u64){}
-const TEST_CLOCK_LINES:[u8;20]=[b'C';20];
-fn clock_fg_at_scaled(x:usize,y:usize,_:&SilkBar,lines:&[u8;20],_:u32,_:u32)->Option<u32>{assert_eq!(*lines,TEST_CLOCK_LINES);(x==0&&y==0).then_some(1)}
+const TEST_CLOCK_LINES:[u8;48]=[b'C';48];
+fn clock_fg_at_scaled(x:usize,y:usize,_:&SilkBar,lines:&[u8;48],_:u32,_:u32)->Option<u32>{assert_eq!(*lines,TEST_CLOCK_LINES);(x==0&&y==0).then_some(1)}
 fn bell_badge_at_scaled(x:usize,y:usize,_:&SilkBar,_:u32,_:u32)->Option<u32>{(x==1&&y==0).then_some(2)}
 fn phase5_tint_swatch_at(x:usize,y:usize,_:&SilkBar)->Option<u32>{(x==2&&y==0).then_some(3)}
 fn phase5_palette_dot_at(x:usize,y:usize,_:&SilkBar)->Option<u32>{(x==3&&y==0).then_some(4)}

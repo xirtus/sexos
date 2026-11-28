@@ -99,10 +99,14 @@ jobs:
       run: bash scripts/raid_host_gate.sh
     - name: Hardware census table (names, owners, VMD warning) on the host
       run: bash scripts/hwdb_host_gate.sh
+    - name: Intel audio DSP (SOF) boot, IPC3 and DMIC graph on the host
+      run: bash scripts/sof_host_gate.sh
     - name: Driver SDK (Harness), its edu template driver, fuzz hooks and the hardware list on the host
       run: bash scripts/driver_sdk_host_gate.sh
     - name: USB isochronous endpoints and UVC camera detection on the host
       run: bash scripts/usb_isoch_host_gate.sh
+    - name: WebRTC DTLS-SRTP, SRTP, RTP/RTCP, payload formats, jitter buffer and bandwidth estimate on the host
+      run: bash scripts/rtc_host_gate.sh
     - name: Rounded window corners and soft shadows (Display decoration pass) on the host
       run: bash scripts/display_decor_host_gate.sh
     - name: Deadline scheduling class (earliest first, share of each window) on the host
@@ -217,6 +221,10 @@ jobs:
       run: |
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg pkg-config libavcodec-dev libavformat-dev libavutil-dev libswscale-dev
         python3 scripts/splicy_export_host_gate.py "$RUNNER_TEMP/splicy-export"
+    - name: Kaleidoscope MediaRecorder encoder (WebM VP8/VP9 + Opus in pieces, decoded back) through system FFmpeg
+      run: |
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends pkg-config libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
+        SEXOS_MEDIA_HOST_FFMPEG=1 cargo test --locked -p sex-media --test live
     - name: RFB (VNC) client and server codec, byte-exact goldens
       run: cargo test --locked -p sex-rfb
     - name: Serenade audio recorder engine (VOX, dBFS meters, waveform mipmaps, WAV/cue) on the host
@@ -237,6 +245,8 @@ jobs:
       run: cargo test --locked -p corset --lib
     - name: Network stack (IPv6 resolvers, accept backlog, UDP queues) on the host
       run: cargo test --locked -p sex-net --lib
+    - name: WebRTC SDP (Chrome, Firefox, SFU round trips) and STUN/ICE/TURN (RFC 5769 vectors, agents over NAT and relays) on the host
+      run: cargo test --locked -p sex-sdp -p sex-ice
     - name: HTTP/2 client (HPACK, 50 streams) against a real h2 server, plain and over TLS
       run: |
         python3 -m pip install --quiet --user --break-system-packages h2==4.4.1
@@ -1329,6 +1339,10 @@ jobs:
       run: |
         truncate -s 1G "$RUNNER_TEMP/flash-source.img"
         python3 scripts/flash_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/flash-source.img" --require-video --out "$RUNNER_TEMP/recording/flash"
+    - name: Kaleidoscope MediaRecorder (3 s camera+mic VP8, 3 s canvas.captureStream VP9, Blob played back)
+      run: |
+        truncate -s 1G "$RUNNER_TEMP/web-recorder-source.img"
+        python3 scripts/program_web_recorder_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/web-recorder-source.img" --out "$RUNNER_TEMP/recording/web-recorder"
     - name: Splicy editor opens a clip, shows filmstrip and waveform, cuts a sentence and exports
       run: |
         bash scripts/build_splicy.sh
