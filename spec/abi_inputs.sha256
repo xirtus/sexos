@@ -1,6 +1,6 @@
 6a4e23e3d56f1a718841266e907341d2f0c3551d392c003403ad6d93545fbd3a  crates/sex-net-config/src/lib.rs
 
-07b846017c83b1662fc66dbdffd14dd09374b7a58454ebf0cbbc06954757e0f3  crates/sex-pdx/src/app_catalog.rs
+f513161fbd83ce19525cfe3d8bc94992ee96a6b48f7f8dafefe999c8fae60b92  crates/sex-pdx/src/app_catalog.rs
 
 9e40722cefd710f23b9647baaf41addef3f6cad67cffc248cc467642a2d6f1f9  crates/sex-pdx/src/app_key.rs
 
@@ -104,7 +104,7 @@ a85e05125e915a7610427b185ee00972ec8a4ff3b888b442119147f550760c9b  crates/sex-pdx
 
 89e66abfe30c397ba4dd6d86b39d22a211363144e717d03bd17cfadced250ecb  crates/sex-pdx/src/text_encoding.rs
 
-dac6c303922c9abe8dc1ccdf25ae44bf5cde10efed0ddca9a5f2c374da5651f7  crates/sex-pdx/src/text_region.rs
+0208d40c45c3b1cb9bd10086d2633aca8480111c7af05d5122827dd2793c988e  crates/sex-pdx/src/text_region.rs
 
 4873d5820488135640ed4be6f25dd10ff76118df36f88cbdd087a2bd7908abf2  crates/sex-pdx/src/text_selection.rs
 

@@ -102,7 +102,7 @@ cases=len(re.findall(r'#\[test\]',fixture_path.read_text()));assert cases>=11,'s
 def compile_run(name,scene,lease,exact=None,rejected=False):
     f=out/(name+'.rs');f.write_text(fixture(scene,lease));binary=out/name;env=os.environ.copy();env.update(DISPLAY_SCENE_PARENT=str(parent_path),DISPLAY_SCENE_LEASE=str(lease))
     r=invoke(['rustc','--edition=2021','--extern','silkbar_model='+str(lib),'--test',str(f),'-o',str(binary)],name+'.compile',env);assert r.returncode==0,name+' must compile: '+r.stderr
-    args=[str(binary),'--test-threads=1','--nocapture']+(['--exact',exact]if exact else[]);r=invoke(args,name+'.runtime');text=r.stdout+r.stderr
+    args=[str(binary),'--test-threads=1','--nocapture']+(['--exact',exact]if exact else[]);r=invoke(args,name+'.runtime',dict(os.environ,RUST_MIN_STACK='33554432'));text=r.stdout+r.stderr
     assert r.returncode==(101 if rejected else 0),name+': '+text
     if exact:assert 'running 1 test'in text and re.search(r'^test '+re.escape(exact)+r' \.\.\. '+('FAILED'if rejected else'ok')+r'$',text,re.M),name+' exact runtime case not executed'
     else:assert f'test result: ok. {cases} passed; 0 failed;'in text;print(text,end='')

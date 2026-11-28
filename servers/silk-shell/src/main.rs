@@ -8937,7 +8937,7 @@ struct WindowState {
 /// Maximum tabs per frame (overkill for 4 app surfaces, allows future Chrome tabs).
 const MAX_TABS_PER_FRAME: u8 = 8;
 /// Maximum concurrent frames: room for the built-in apps and every program row.
-const MAX_FRAMES: usize = 24;
+const MAX_FRAMES: usize = 40;
 
 /// A tab wraps an existing surface_id with shell-level metadata.
 /// The surface remains the app/display object; the tab is shell policy only.
@@ -10461,7 +10461,7 @@ fn dnd_send(route:u64,op:u64,m:sex_pdx::dnd::Message)->bool{
 // ── The clipboard for ordinary programs (sex_pdx::program_clipboard) ─────
 /// The program the person last pressed a key or clicked in, and when.
 /// The extra keys each program run asked for (`app_key::OP_KEYS`), by pd and task.
-static mut PROGRAM_KEYS:[Option<(sex_pdx::clipboard::Subject,u64)>;16]=[None;16];
+static mut PROGRAM_KEYS:[Option<(sex_pdx::clipboard::Subject,u64)>;sex_pdx::app_catalog::count(sex_pdx::app_catalog::App::Program)]=[None;sex_pdx::app_catalog::count(sex_pdx::app_catalog::App::Program)];
 /// The key edge being handled came from the numpad (sexinput sets arg0 bit 8).
 static mut KEY_KEYPAD:bool=false;
 /// Keys held down in a program: the physical code, the key word its press delivered
