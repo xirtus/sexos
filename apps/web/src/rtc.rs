@@ -23,7 +23,7 @@ use sex_web::Image;
 const MAX_W: usize = crate::media::MAX_W;
 const MAX_H: usize = crate::media::MAX_H;
 
-struct Socket { peer: u32, socket: UdpSocket, hosts: Vec<SocketAddr> }
+struct Socket { peer: u32, socket: UdpSocket, hosts: Vec<SocketAddr>, sent: u32, unsent: u32, got: u32, dropped: u32 }
 
 enum Decoder { Media(sex_media::frames::FrameDecoder), Ulaw, Alaw, None }
 
@@ -144,7 +144,7 @@ impl Rtc {
         r.now = sex_pdx::get_ticks();
         r.start_transport(id, &hosts, &resolved);
         drop(r);
-        self.sockets.push(Socket { peer: id, socket, hosts });
+        self.sockets.push(Socket { peer: id, socket, hosts, sent: 0, unsent: 0, got: 0, dropped: 0 });
     }
 
     /// Moves everything along. `camera`: a new camera picture to send, if one came;
@@ -161,7 +161,8 @@ impl Rtc {
                 let s = &mut self.sockets[k];
                 let Ok(Some((n, from, port))) = s.socket.recv_from(window, &mut self.buf) else { break };
                 let from = SocketAddr::new(to_core(&from), port);
-                let Some(local) = s.hosts.iter().find(|h| h.is_ipv4() == from.is_ipv4()).copied() else { continue };
+                let Some(local) = s.hosts.iter().find(|h| h.is_ipv4() == from.is_ipv4()).copied() else { s.dropped += 1; continue };
+                s.got += 1;
                 let id = s.peer;
                 let mut r = self.shared.borrow_mut();
                 r.now = sex_pdx::get_ticks();
@@ -196,6 +197,10 @@ impl Rtc {
                 let v = |send: bool| p.transceivers.iter().filter(|t| t.kind == sex_rtc::Kind::Video).map(|t| if send { t.sent.bytes } else { t.received.bytes }).sum::<u64>();
                 sex_pdx::serial_record!("[web.rtc.stats] peer={} connection={} ice={} sent={} received={} video_sent={} video_received={} target={}",
                     e.id, p.connection, p.ice_state, p.bytes_sent, p.bytes_received, v(true), v(false), p.bwe.target_bps());
+                let (locals, remotes, pairs) = p.ice_counts().unwrap_or((0, 0, [0; 4]));
+                let (dg_out, dg_unsent, dg_in, dg_dropped) = self.sockets.iter().filter(|s| s.peer == e.id).fold((0, 0, 0, 0), |a, s| (a.0 + s.sent, a.1 + s.unsent, a.2 + s.got, a.3 + s.dropped));
+                sex_pdx::serial_record!("[web.rtc.ice] peer={} locals={} remotes={} waiting={} checking={} succeeded={} failed={} datagrams_out={} unsent={} in={} dropped={} last={}",
+                    e.id, locals, remotes, pairs[0], pairs[1], pairs[2], pairs[3], dg_out, dg_unsent, dg_in, dg_dropped, p.log.last().map_or("-", |l| l.as_str()));
             }
         }
         let mut r = self.shared.borrow_mut();
@@ -216,7 +221,10 @@ impl Rtc {
                 let Some((route, data)) = t else { break };
                 let sex_ice::Route::Udp { to, .. } = route else { continue };
                 if let Some(s) = self.sockets.iter_mut().find(|s| s.peer == id) {
-                    let _ = s.socket.send_to(window, &data, &to_app(to.ip()), to.port());
+                    match s.socket.send_to(window, &data, &to_app(to.ip()), to.port()) {
+                        Ok(true) => s.sent += 1,
+                        r => { s.unsent += 1; if s.unsent <= 4 { sex_pdx::serial_record!("[web.rtc.unsent] peer={} to={} bytes={} result={:?}", id, to, data.len(), r); } }
+                    }
                 }
             }
         }

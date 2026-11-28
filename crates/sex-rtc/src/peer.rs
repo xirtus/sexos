@@ -1049,6 +1049,8 @@ impl Peer {
     /// A datagram to send: from the host socket at `from` to `to`, or on TURN stream N.
     pub fn poll_transmit(&mut self) -> Option<(Route, Vec<u8>)> { self.out.pop_front() }
 
+    /// The ICE agent's candidate and pair counts, for diagnostics (see sex-ice).
+    pub fn ice_counts(&self) -> Option<(usize, usize, [usize; 4])> { self.agent.as_ref().map(|a| a.pair_counts()) }
     pub fn poll_timeout(&self) -> Option<u64> {
         let mut t = self.agent.as_ref().and_then(|a| a.poll_timeout());
         let d = self.dtls.as_ref().and_then(|d| d.poll_timeout());

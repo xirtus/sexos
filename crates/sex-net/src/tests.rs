@@ -812,3 +812,17 @@ fn queries(e:&mut Engine<'static>,now:&mut u64)->Vec<(u16,Vec<u8>)>{let mut v=Ve
 }
 
 
+#[test]fn loopback_udp_to_own_leased_address(){
+ let(mut e,mut now,_)=resolving();
+ let a=e.open_add_udp().unwrap();let b=e.open_add_udp().unwrap();
+ let pa=e.open_udp_bind(a,0).unwrap();let pb=e.open_udp_bind(b,0).unwrap();
+ let local=e.network.local;
+ assert_eq!(e.open_udp_send(a,Address::V4(local),pb,b"ping"),Ok(true));
+ let mut out=[0u8;16];let mut got=None;
+ for _ in 0..16{
+  now+=1;e.advance(now);
+  while let Some(f)=e.take_frame(){let bb=&f.bytes[..f.length];if bb.len()>=34&&bb[12..14]==[8,0]{assert_ne!(&bb[30..34],&local,"self-addressed UDP left on the NIC");}}
+  if let Ok(Some(r))=e.open_udp_receive(b,&mut out){got=Some(r);break;}
+ }
+ assert_eq!(got,Some((Address::V4(local),pa,4)));assert_eq!(&out[..4],b"ping");
+}
