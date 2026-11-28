@@ -99,10 +99,14 @@ jobs:
       run: bash scripts/raid_host_gate.sh
     - name: Hardware census table (names, owners, VMD warning) on the host
       run: bash scripts/hwdb_host_gate.sh
+    - name: Intel audio DSP (SOF) boot, IPC3 and DMIC graph on the host
+      run: bash scripts/sof_host_gate.sh
     - name: Driver SDK (Harness), its edu template driver, fuzz hooks and the hardware list on the host
       run: bash scripts/driver_sdk_host_gate.sh
     - name: USB isochronous endpoints and UVC camera detection on the host
       run: bash scripts/usb_isoch_host_gate.sh
+    - name: WebRTC DTLS-SRTP, SRTP, RTP/RTCP, payload formats, jitter buffer and bandwidth estimate on the host
+      run: bash scripts/rtc_host_gate.sh
     - name: Rounded window corners and soft shadows (Display decoration pass) on the host
       run: bash scripts/display_decor_host_gate.sh
     - name: Deadline scheduling class (earliest first, share of each window) on the host
@@ -237,6 +241,8 @@ jobs:
       run: cargo test --locked -p corset --lib
     - name: Network stack (IPv6 resolvers, accept backlog, UDP queues) on the host
       run: cargo test --locked -p sex-net --lib
+    - name: WebRTC SDP (Chrome, Firefox, SFU round trips) and STUN/ICE/TURN (RFC 5769 vectors, agents over NAT and relays) on the host
+      run: cargo test --locked -p sex-sdp -p sex-ice
     - name: HTTP/2 client (HPACK, 50 streams) against a real h2 server, plain and over TLS
       run: |
         python3 -m pip install --quiet --user --break-system-packages h2==4.4.1

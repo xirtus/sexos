@@ -13,6 +13,18 @@ pub const OP_TRAY: u64 = 0x2E4;
 /// No Wi-Fi state known (no chip, or no answer yet).
 pub const WIFI_UNKNOWN: u8 = 0xFF;
 
+/// The bar's Bluetooth icon ([`Status::bluetooth`]): none (no controller or no
+/// Cufflinks: no icon), off (dim), on, or on with a device in use (headphones playing,
+/// a keyboard typing). The Shell picks one with `sex_pdx::bt_ui::tray_icon`.
+pub const BT_NONE: u8 = 0;
+pub const BT_OFF: u8 = 1;
+pub const BT_ON: u8 = 2;
+pub const BT_IN_USE: u8 = 3;
+
+/// Where the Bluetooth icon sits: one chip left of the network chip (`chip0`, as
+/// x, y, w, h), inside the same status pill. Shell's clicks and Display's drawing use it.
+pub fn bluetooth_rect(chip0: Rect) -> Rect { (chip0.0.saturating_sub(chip0.2), chip0.1, chip0.2, chip0.3) }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
     /// Master volume 0..=100 and mute; `sound` once Bell has answered.
@@ -25,15 +37,17 @@ pub struct Status {
     pub on_ac: Option<bool>,
     /// `sex_pdx::wifi_status` phase, or `WIFI_UNKNOWN`.
     pub wifi: u8,
+    /// `BT_NONE`, `BT_OFF`, `BT_ON` or `BT_IN_USE`.
+    pub bluetooth: u8,
 }
 
 impl Status {
-    pub const UNKNOWN: Self = Self { volume: 0, muted: false, sound: false, battery: None, charging: false, on_ac: None, wifi: WIFI_UNKNOWN };
+    pub const UNKNOWN: Self = Self { volume: 0, muted: false, sound: false, battery: None, charging: false, on_ac: None, wifi: WIFI_UNKNOWN, bluetooth: BT_NONE };
     pub fn wire(&self) -> u64 {
         let (b, has) = match self.battery { Some(p) => (p.min(100) as u64, 1u64), None => (0, 0) };
         let ac = match self.on_ac { Some(v) => 1 | (v as u64) << 1, None => 0 };
         self.volume.min(100) as u64 | (self.muted as u64) << 8 | (self.sound as u64) << 9
-            | b << 16 | has << 24 | (self.charging as u64) << 25 | ac << 26 | (self.wifi as u64) << 32
+            | b << 16 | has << 24 | (self.charging as u64) << 25 | ac << 26 | (self.wifi as u64) << 32 | (self.bluetooth.min(BT_IN_USE) as u64) << 40
     }
     pub fn decode(w: u64) -> Self {
         Self {
@@ -42,6 +56,7 @@ impl Status {
             charging: w & 1 << 25 != 0,
             on_ac: (w & 1 << 26 != 0).then_some(w & 1 << 27 != 0),
             wifi: (w >> 32) as u8,
+            bluetooth: ((w >> 40) as u8).min(BT_IN_USE),
         }
     }
 }
@@ -120,7 +135,65 @@ impl Quick {
 
 /// The clock's month calendar: a header with previous/next, weekday names, six weeks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Calendar { pub panel: Rect, pub header: Rect, pub prev: Rect, pub next: Rect, pub grid: (usize, usize), pub cell: (usize, usize) }
+/// `oracle` is the band above the month: the day's Dreamspell kin, its wave
+/// spell and oracle cross. `maya` is the footer row under the weeks: the day in
+/// SexTime's Maya calendar (Long Count and Calendar Round).
+pub struct Calendar { pub panel: Rect, pub oracle: Rect, pub header: Rect, pub prev: Rect, pub next: Rect, pub grid: (usize, usize), pub cell: (usize, usize), pub maya: Rect }
+
+/// Height of the oracle band, logical pixels: the wave spell's five rows,
+/// a gap, and three lines of words.
+pub const ORACLE_H: usize = 5 * WAVE_CELL + 6 + 3 * ORACLE_LINE;
+/// One oracle cross cell and one wave spell cell, logical pixels.
+pub const CROSS_CELL: usize = 38;
+pub const WAVE_CELL: usize = 26;
+/// One line of words under the cross, logical pixels.
+pub const ORACLE_LINE: usize = 17;
+
+/// Where day `tone` 1..=13 of a wave spell sits on its 5 x 5 grid, (column,
+/// row), the way the 13 Moon oracle charts draw it: down the left side (1-5),
+/// along the bottom (6-9), up the right side (10-12), and 13 back in beside 12.
+pub const fn wave_slot(tone: u8) -> (usize, usize) {
+    match tone {
+        1..=5 => (0, tone as usize - 1),
+        6..=9 => (tone as usize - 5, 4),
+        10..=12 => (4, 13 - tone as usize),
+        _ => (3, 1),
+    }
+}
+
+/// The oracle band's parts: the cross (guide, antipode, destiny, analog,
+/// occult) on the left; the wave spell's 13 days (by tone) on the right, with
+/// two labels inside its U (`wave_label` on its top row, `kin_label` in its
+/// middle); and the lines of words under both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Oracle { pub cross: [Rect; 5], pub wave: [Rect; 13], pub wave_label: Rect, pub kin_label: Rect, pub words: Rect }
+
+impl Oracle {
+    pub const GUIDE: usize = 0;
+    pub const ANTIPODE: usize = 1;
+    pub const DESTINY: usize = 2;
+    pub const ANALOG: usize = 3;
+    pub const OCCULT: usize = 4;
+
+    /// The parts of `band` (a [`Calendar::oracle`]) at `scale`.
+    pub fn new(band: Rect, scale: usize) -> Self {
+        let s = scale.max(1);
+        let (c, t) = (CROSS_CELL * s, WAVE_CELL * s);
+        let wave_h = 5 * t;
+        let (cx, cy) = (band.0, band.1 + (wave_h - 3 * c) / 2);
+        let cross = [(cx + c, cy, c, c), (cx, cy + c, c, c), (cx + c, cy + c, c, c), (cx + 2 * c, cy + c, c, c), (cx + c, cy + 2 * c, c, c)];
+        let wx = band.0 + band.2 - 5 * t;
+        let mut wave = [(0, 0, 0, 0); 13];
+        for (i, r) in wave.iter_mut().enumerate() {
+            let (col, row) = wave_slot(i as u8 + 1);
+            *r = (wx + col * t, band.1 + row * t, t, t);
+        }
+        let wave_label = (wx + t, band.1, 4 * t, t);
+        let kin_label = (wx + t, band.1 + 2 * t, 3 * t, 2 * t);
+        let words = (band.0, band.1 + wave_h + 6 * s, band.2, 3 * ORACLE_LINE * s);
+        Self { cross, wave, wave_label, kin_label, words }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CalendarHit { Prev, Next, Today, Inside, Outside }
@@ -128,14 +201,19 @@ pub enum CalendarHit { Prev, Next, Today, Inside, Outside }
 impl Calendar {
     pub fn new(width: usize, bar: usize, scale: usize) -> Option<Self> {
         let s = scale.max(1);
-        let (cw, ch, pad, head, names) = (36 * s, 28 * s, 12 * s, 32 * s, 24 * s);
-        let (w, h) = (7 * cw + 2 * pad, 2 * pad + head + names + 6 * ch);
+        let (cw, ch, pad, head, names, foot) = (36 * s, 28 * s, 12 * s, 32 * s, 24 * s, 28 * s);
+        let oracle_h = ORACLE_H * s;
+        let (w, h) = (7 * cw + 2 * pad, 2 * pad + oracle_h + pad + head + names + 6 * ch + foot);
         if width < w + 16 * s { return None; }
         let (x, y) = (width - w - 8 * s, bar + 6 * s);
+        let oracle = (x + pad, y + pad, 7 * cw, oracle_h);
+        let y = y + oracle_h + pad;
         let header = (x + pad, y + pad, 7 * cw, head);
         let prev = (header.0, header.1, head, head);
         let next = (header.0 + header.2 - head, header.1, head, head);
-        Some(Self { panel: (x, y, w, h), header, prev, next, grid: (x + pad, y + pad + head + names), cell: (cw, ch) })
+        let grid = (x + pad, y + pad + head + names);
+        let maya = (grid.0, grid.1 + 6 * ch, 7 * cw, foot);
+        Some(Self { panel: (x, oracle.1 - pad, w, h), oracle, header, prev, next, grid, cell: (cw, ch), maya })
     }
     /// The cell for `day` of a month starting on weekday `first` (0 = Monday).
     pub fn day_cell(&self, first: u8, day: u8) -> Rect {
@@ -203,4 +281,23 @@ pub fn battery_text(s: &Status, out: &mut [u8; 32]) -> usize {
         None => put(if s.on_ac == Some(false) { b"On battery" } else { b"On AC power" }, &mut n),
     }
     n
+}
+
+#[cfg(test)]
+mod bluetooth_tests {
+    use super::*;
+
+    #[test]
+    fn bluetooth_icon_rides_the_status_word() {
+        let mut s = Status::UNKNOWN;
+        assert_eq!(Status::decode(s.wire()).bluetooth, BT_NONE);
+        for v in [BT_OFF, BT_ON, BT_IN_USE] {
+            s.bluetooth = v;
+            s.wifi = 10;
+            let d = Status::decode(s.wire());
+            assert_eq!((d.bluetooth, d.wifi), (v, 10));
+        }
+        assert_eq!(Status::decode(7 << 40).bluetooth, BT_IN_USE, "out of range is clamped");
+        assert_eq!(bluetooth_rect((300, 2, 24, 24)), (276, 2, 24, 24));
+    }
 }
