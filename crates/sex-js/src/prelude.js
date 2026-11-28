@@ -1272,15 +1272,15 @@
       return MEDIA_TYPES.test(s) ? 'maybe' : '';
     }
     // What a stream element shows now: 'video' while its stream has a live, enabled
-    // camera track, 'canvas:N' for a canvas's captureStream, else nothing (a microphone
-    // alone is not played back: it would echo).
+    // camera track, 'screen' for a shared screen or window, 'canvas:N' for a canvas's
+    // captureStream, else nothing (a microphone alone is not played back: it would echo).
     _live() {
       const st = this._srcObject;
       const live = t => t.readyState === 'live' && t.enabled;
       const v = st instanceof MediaStream && st.getVideoTracks().find(live);
       // The far side's sound plays; a local microphone is not played back.
       const a = st instanceof MediaStream && st.getAudioTracks().find(t => live(t) && t._src.startsWith('rtc:'));
-      const vk = !v ? '' : v._src === 'camera' ? 'video' : v._src.startsWith('canvas:') || v._src.startsWith('rtc:') ? v._src : '';
+      const vk = !v ? '' : v._src === 'camera' ? 'video' : v._src === 'screen' ? 'screen' : v._src.startsWith('canvas:') || v._src.startsWith('rtc:') ? v._src : '';
       const key = vk || a ? (vk || '-') + (a ? ' ' + a._src : '') : '';
       if (this._liveKey === key) return;
       this._liveKey = key;
@@ -1347,10 +1347,10 @@
   const trackId = () => crypto.randomUUID();
   const GROUP = 'sexos';
   function captureUse() {
-    let a = false, v = false;
+    let a = false, v = false, s = false;
     // Only the devices' own tracks hold them (not a canvas's or a Web Audio node's).
-    for (const t of liveTracks) if (t.enabled) { if (t._src === 'mic') a = true; else if (t._src === 'camera') v = true; }
-    H(OP.CAPTURE, 'use', a ? '1' : '0', v ? '1' : '0');
+    for (const t of liveTracks) if (t.enabled) { if (t._src === 'mic') a = true; else if (t._src === 'camera') v = true; else if (t._src === 'screen') s = true; }
+    H(OP.CAPTURE, 'use', a ? '1' : '0', v ? '1' : '0', s ? '1' : '0');
     for (const el of liveElements) el._live();
   }
   class MediaStreamTrack extends EventTarget {
@@ -1381,6 +1381,11 @@
     }
     getSettings() {
       const s = this._settings;
+      if (this.kind === 'video' && this._src === 'screen') {
+        const w = s.width || 0, h = s.height || 0;
+        return { deviceId: this._dev, groupId: GROUP, width: w, height: h, aspectRatio: h ? w / h : 0, frameRate: s.frameRate || 15, resizeMode: 'crop-and-scale',
+          displaySurface: s.displaySurface || 'monitor', logicalSurface: true, cursor: 'always' };
+      }
       if (this.kind === 'video') {
         const w = s.width || 0, h = s.height || 0;
         return { deviceId: this._dev, groupId: GROUP, width: w, height: h, aspectRatio: h ? w / h : 0, frameRate: s.frameRate || 30, facingMode: 'user', resizeMode: 'none' };
@@ -1485,7 +1490,21 @@
         H(OP.CAPTURE, 'ask', String(id), a ? '1' : '0', v ? '1' : '0', wantedDevice(c.audio), wantedDevice(c.video));
       });
     }
-    getDisplayMedia() { return Promise.reject(domError('Screen sharing is not available yet', 'NotSupportedError')); }
+    // The Shell asks the person, in its own picker over the desktop (the page and the
+    // browser only ask): one window, or the entire screen. No sound is shared yet.
+    getDisplayMedia(c) {
+      if (c === undefined || c === null) c = {};
+      if (typeof c !== 'object') return Promise.reject(new TypeError("Failed to execute 'getDisplayMedia' on 'MediaDevices': The provided value is not of type 'DisplayMediaStreamOptions'."));
+      if (c.video === false) return Promise.reject(new TypeError("Failed to execute 'getDisplayMedia' on 'MediaDevices': video must be requested"));
+      const exact = v => v && typeof v === 'object' && (v.min !== undefined || v.exact !== undefined);
+      if (c.video && typeof c.video === 'object' && Object.values(c.video).some(exact)) return Promise.reject(new TypeError("Failed to execute 'getDisplayMedia' on 'MediaDevices': min and exact are not allowed"));
+      if (H(OP.CAPTURE, 'secure') !== '1') return Promise.reject(domError('Permission denied', 'NotAllowedError'));
+      const id = ++captureSeq;
+      return new Promise((resolve, reject) => {
+        captureAsks.set(id, { resolve, reject, a: false, v: true, c: { video: c.video }, screen: true });
+        H(OP.CAPTURE, 'display', String(id));
+      });
+    }
   }
   const mediaDevices = new MediaDevices();
   // 'capture\tID\tRESULT\tAUDIO_LABEL\tAUDIO_ID\tVIDEO_LABEL\tVIDEO_ID\tW\tH\tFPS'
@@ -1496,11 +1515,12 @@
     if (f[2] !== 'ok') { const [m, n] = CAPTURE_ERRORS[f[2]] || CAPTURE_ERRORS.denied; ask.reject(domError(m, n)); return; }
     const tracks = [];
     if (ask.a) { const t = new MediaStreamTrack('audio', f[3], f[4], {}, 'mic'); t._c = typeof ask.c.audio === 'object' ? Object.assign({}, ask.c.audio) : {}; tracks.push(t); }
-    if (ask.v) { const t = new MediaStreamTrack('video', f[5], f[6], { width: +f[7] || 0, height: +f[8] || 0, frameRate: +f[9] || 30 }, 'camera'); t._c = typeof ask.c.video === 'object' ? Object.assign({}, ask.c.video) : {}; tracks.push(t); }
+    if (ask.v) { const t = new MediaStreamTrack('video', f[5], f[6], { width: +f[7] || 0, height: +f[8] || 0, frameRate: +f[9] || 30, displaySurface: f[10] }, ask.screen ? 'screen' : 'camera'); if (ask.screen) t.contentHint = 'detail'; t._c = typeof ask.c.video === 'object' ? Object.assign({}, ask.c.video) : {}; tracks.push(t); }
     captureUse();
     ask.resolve(new MediaStream(tracks));
   }
-  const deviceOf = kind => kind === 'audio' ? 'mic' : 'camera';
+  // KIND 'audio', 'video' (the camera) or 'screen' (the person stopped sharing).
+  const deviceOf = kind => kind === 'audio' ? 'mic' : kind === 'screen' ? 'screen' : 'camera';
   function captureGone(kind) { for (const t of Array.from(liveTracks)) if (t._src === deviceOf(kind)) t._end(); }
   function captureMute(kind, on) { for (const t of liveTracks) if (t._src === deviceOf(kind)) t._mute(on); }
   class PermissionStatus extends EventTarget {
@@ -1533,7 +1553,7 @@
   // (a remote track is not forwarded).
   function rtcSource(t) {
     if (!t) return '';
-    if (t._src === 'camera' || t._src === 'mic') return t._src;
+    if (t._src === 'camera' || t._src === 'screen' || t._src === 'mic') return t._src;
     if (t._tap !== undefined) return 'tap:' + t._tap;
     return '';
   }

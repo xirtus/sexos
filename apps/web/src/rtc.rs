@@ -150,7 +150,7 @@ impl Rtc {
     /// Moves everything along. `camera`: a new camera picture to send, if one came;
     /// `mic`: microphone sound since the last tick. Returns the dispatches for pages
     /// (owner, text) and how soon to come back.
-    pub fn tick(&mut self, window: &mut Window, camera: Option<&Rc<Image>>, mic: &[[i16; 2]]) -> (Vec<(u64, String)>, Option<u64>) {
+    pub fn tick(&mut self, window: &mut Window, camera: Option<&Rc<Image>>, screen: Option<&Rc<Image>>, mic: &[[i16; 2]]) -> (Vec<(u64, String)>, Option<u64>) {
         if self.idle() && self.sockets.is_empty() { return (Vec::new(), None); }
         let now = sex_pdx::get_ticks();
         let want = { let mut r = self.shared.borrow_mut(); r.now = now; r.wants_transport() };
@@ -178,6 +178,7 @@ impl Rtc {
             r.now = sex_pdx::get_ticks();
             r.handle_timeout();
             if let Some(pic) = camera { r.send_picture("camera", &pic.pixels, pic.width, pic.height); }
+            if let Some(pic) = screen { r.send_picture("screen", &pic.pixels, pic.width, pic.height); }
             if !mic.is_empty() { r.send_sound("mic", mic); }
         }
         self.flush(window);
