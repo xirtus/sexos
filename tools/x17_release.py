@@ -49,6 +49,16 @@ def log_text():
     return c.read_text(errors='replace') if c.exists() else ''
 
 
+def session_name():
+    """The tether session file current.log names (a reconnect starts a new one)."""
+    c = TETHER / 'logs/current.log'
+    try:
+        return os.readlink(c)
+    except OSError:
+        t = TETHER / 'logs/current.txt'
+        return t.read_text().strip() if t.exists() else ''
+
+
 def wait_log(pattern, since, timeout):
     end = time.time() + timeout
     while time.time() < end:
@@ -157,10 +167,18 @@ def nvidia_receipt():
     m = wait_log(r'The next start runs[^\n]*|Not changed[^\n]*', since, 120)
     if not m or 'next start runs' not in m[0]:
         sys.exit(f'[release] nvidia: {m[0] if m else "no answer to boot once"}')
+    before = session_name()
     since = len(log_text())
     tether('send', 'restart')
     print('[release] nvidia: restarting into "SexOS with NVIDIA GPU"', flush=True)
-    m = wait_log(NVIDIA_DONE, since, 900)
+    # The restart reconnects as a new tether session (tether_host.py points current.log at
+    # a new file): read that one from its start, not from the old log's offset.
+    end = time.time() + 900
+    while time.time() < end and session_name() == before:
+        time.sleep(2)
+    if session_name() != before:
+        since = 0
+    m = wait_log(NVIDIA_DONE, since, max(60, end - time.time()))
     lines = [l for l in log_text()[since:].splitlines() if '[nvidia' in l or '[sexgpu-nv' in l or 'kind=NvidiaGpu' in l]
     for l in lines:
         print(f'[release] {l}', flush=True)
