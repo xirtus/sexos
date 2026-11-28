@@ -8,7 +8,7 @@ own encoder, at half size) and the test tone (G.711); pc2's remote video track s
 a <video>. The gate checks the offer's SDP, both connections reach `connected`, getStats
 bytes rise, the remote frames are decoded, and the remote <video>'s pixels show the
 moving test pattern (two screenshots differ, and the picture is not flat)."""
-import argparse,http.server,os,re,shutil,threading,time
+import argparse,http.server,os,re,shutil,sys,threading,time
 from pathlib import Path
 from PIL import Image
 from browser_gate_viewport import live_viewport
@@ -74,7 +74,9 @@ def main():
   assert wait(r'\[web.console\] level=0 webrtc negotiated (\S+ \S+)',s,60)[1]=='stable stable'
   wait(r'\[web.rtc.socket\] peer=\d+ ok=1 port=\d+ hosts=[1-9]',s,60)
   wait(r'\[web.console\] level=0 webrtc candidate host udp',s,60)
-  wait(r'\[web.console\] level=0 webrtc pc1 connection connected',s,120)
+  try:wait(r'\[web.console\] level=0 webrtc pc1 connection connected',s,120)
+  except TimeoutError:
+   print('--- webrtc: network trace ---',*re.findall(r'^.*\[(?:sexnet\.udp\S*|sexnet\.net\S*|web\.rtc\.(?:socket|ice|unsent|recv)|net\.\S+)\].*$',t()[s:],re.M)[:200],sep='\n',file=sys.stderr,flush=True);raise
   wait(r'\[web.console\] level=0 webrtc pc2 connection connected',s,60)
   wait(r'\[web.console\] level=0 webrtc track video 1',s,10)
   wait(r'\[web.rtc.frame\] key=rtc:\d+:1 n=1 w=320 h=240 key_frame=1',s,120)
