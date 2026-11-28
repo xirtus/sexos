@@ -472,3 +472,36 @@ Not done: what the x17's F9 sends is not known yet. Its keyboard (USB 0d62:babc)
 vendor page 0xFF89 report and a consumer report; Dell's WMI radio code (0xE008/0x0153) is
 logged by sexacpi as `[sexacpi.hotkey] key=radio` but not routed. Whichever it is, the
 producer sends usage 0xEF (or the Shell code 0x74) and the rest works. HFP (headset mic) next.
+
+## 23. Headset microphone, stage 1: RFCOMM and HFP call control (2026-11-28)
+
+A headset's microphone only runs during a "call", which is set up by the Hands-Free
+Profile (HFP 1.8). SexOS plays the Audio Gateway (AG) side, the role a phone plays.
+Stage 1 is the control path, host-tested only:
+
+- `crates/sex-bt/src/rfcomm.rs`: RFCOMM (the TS 07.10 subset Bluetooth uses) over
+  L2CAP PSM 3. It covers the session on DLCI 0, PN with credit-based flow control
+  (we always ask for it and accept it), MSC, and replies to RPN, RLS, TEST and
+  FCON/FCOFF. Unknown multiplexer commands get NSC. The FCS is CRC-8 (reflected 0xE0)
+  and is checked on every frame. A channel is accepted only when its direction bit
+  says it is on our side and the caller allows that server channel. Each channel
+  queues at most 32 frames while it waits for credits, and gives the peer more
+  credits once it has 3 or fewer left.
+- `crates/sex-bt/src/hfp.rs`: the AG's AT command handler. The Service Level
+  Connection is BRSF, BAC, CIND=?, CIND?, then CMER, and it is up once CMER turns
+  events on. Codec negotiation uses +BCS/AT+BCS (mSBC=2 when both sides offer it,
+  otherwise CVSD=1). It handles speaker and mic gain (VGS/VGM 0..15), and answer,
+  hang-up and voice-recognition buttons become `Event::Button`. Lines are limited to
+  128 bytes, and anything it does not know gets ERROR.
+- `crates/sex-bt/src/sdp.rs`: finds the headset's Hands-Free record and its RFCOMM
+  channel (`Client::handsfree`), and builds our own AG record on channel 13
+  (`handsfree_ag_record`).
+- Tests: `crates/sex-bt/tests/hfp_rfcomm.rs` covers two sessions talking with
+  credits, a headset opening our channel, golden frames, 20,000 random and hostile
+  frames, a full SLC with a wide-band call, a CVSD-only headset, and the SDP records.
+  `scripts/bt_host_gate.sh` runs them through `cargo test -p sex-bt`.
+
+Next (stage 2): SCO/eSCO audio over the controller's USB isochronous endpoints, and
+Cufflinks wiring (SDP search, open RFCOMM to the headset, accept it on channel 13, and
+publish the AG record). Stage 3: the headset mic in Bell's input list, call audio out,
+and an mSBC decoder.

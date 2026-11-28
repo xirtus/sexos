@@ -15,6 +15,8 @@
 # (buttons as keys, absolute volume both ways, unencrypted links ignored, hostile and
 # random AVCTP frames; crates/sex-bt/tests/avrcp_peers.rs), Cufflinks's button and
 # volume mapping (tests/cufflinks_remote.rs) and the bt_audio master-volume words.
+# Headset mic stage 1: RFCOMM sessions with credits, golden and hostile frames, and an
+# HFP Audio Gateway call setup (crates/sex-bt/tests/hfp_rfcomm.rs).
 # No radio here: the controller itself is only proven on hardware (x17 receipt).
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
