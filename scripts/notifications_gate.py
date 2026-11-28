@@ -25,7 +25,7 @@ def main():
  try:
   g['wait'](r'\[app.private.retired\] target=41 ',0,120);time.sleep(3)
   # Focus Spindle through the launcher.
-  s=len(t());press('meta_l');g['wait'](r'\[shell.palette.open\]',s,30);time.sleep(.5)
+  s=len(t());press('meta_l','shift','d');g['wait'](r'\[shell.palette.open\]',s,30);time.sleep(.5)
   type_text('term');press('ret');g['wait'](r'\[command_palette.execute\] cmd=0 ',s,30);time.sleep(2)
   m=notify('Build done','3 warnings in sexnet');assert m[1]=='Spindle' and m[2]=='Build done' and m[3]=='20' and m[4]=='1',m.groups()
   shot('01-panel-notice')

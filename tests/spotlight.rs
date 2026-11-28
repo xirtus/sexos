@@ -103,6 +103,11 @@ fn live_search_filtering_and_backspace() {
 fn every_catalog_app_maps_to_real_sex_icons_app_icon() {
     let icons_txt = include_str!("../assets/icons/icons.txt");
     for app in &CATALOG {
+        // Command tiles (power, windows, battery) deliberately draw their monogram badge.
+        if matches!(app.target, LaunchTarget::Command(_)) {
+            assert!(app.icon.is_empty() && app.monogram.len() == 2 && app.category == Category::System, "{}", app.id);
+            continue;
+        }
         let found = icons_txt.lines().any(|line| {
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("app ") {
@@ -254,8 +259,9 @@ fn spotlight_hotkeys_super_space_super_d_and_alt_space() {
     let plain = wm::Mods { shift: false, ctrl: false };
     let shift = wm::Mods { shift: true, ctrl: false };
     assert_eq!(wm::binding(wm::code::SPACE, plain), Some(wm::WmAction::CycleLayout));
-    assert_eq!(wm::binding(wm::code::D, plain), Some(wm::WmAction::Spotlight));
-    assert_eq!(wm::binding(wm::code::D, shift), Some(wm::WmAction::Launcher));
+    // Super+D is the one launcher (Spotlight + Control Hub); Super+Shift+D the classic palette.
+    assert_eq!(wm::binding(wm::code::D, plain), Some(wm::WmAction::Launcher));
+    assert_eq!(wm::binding(wm::code::D, shift), Some(wm::WmAction::CommandPalette));
     assert_eq!(wm::binding(wm::code::SPACE, shift), Some(wm::WmAction::ToggleFloating));
 
     let mut k = desktop_keys::Keys::new();
@@ -332,4 +338,21 @@ fn human_aliases_and_keyword_priority_rank_exact_tile_first() {
         assert!(n >= 1, "expected match for {}", query);
         assert_eq!(CATALOG[order[0]].id, expected_id, "query={}", query);
     }
+}
+
+#[test]
+fn palette_commands_are_searchable_in_spotlight() {
+    for (query, name) in [("shut", "Shut Down"), ("restart", "Restart"), ("sleep", "Sleep"), ("restore", "Restore Minimized"), ("overview", "Open Atlas"), ("80", "Battery Stop at 80%")] {
+        let (order, n) = filter_catalog(Category::All, query);
+        assert!(n >= 1, "{query}");
+        assert_eq!(CATALOG[order[0]].target, LaunchTarget::Command(name), "{query}");
+    }
+    // The default grid stays apps: commands come after every app in the catalog.
+    let (order, n) = filter_catalog(Category::All, "");
+    assert!(order[..n.min(GRID_COLS * GRID_ROWS)].iter().all(|&i| !matches!(CATALOG[i].target, LaunchTarget::Command(_))));
+    // Enter on a command tile hands the Shell its palette name.
+    let mut ctrl = Controller::new();
+    ctrl.open();
+    for c in [0x1F, 0x23, 0x16, 0x14] { ctrl.handle_key(c, 1, false, false); } // "shut"
+    assert_eq!(ctrl.handle_key(0x1C, 1, false, false), KeyOutcome::Launch(LaunchTarget::Command("Shut Down")));
 }

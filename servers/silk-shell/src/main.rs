@@ -10722,8 +10722,9 @@ unsafe fn wm_action(action: wm::WmAction) -> bool {
     use wm::WmAction as A;
     let before = (ACTIVE_SCENE_IDX, FOCUSED_SURFACE_ID);
     let done = match action {
-        A::Launcher => toggle_command_palette(),
-        A::Spotlight => spotlight_glue::toggle(),
+        // Super alone and Super+D: one launcher (Spotlight search with the Control Hub docked).
+        A::Launcher | A::Spotlight => spotlight_glue::toggle(),
+        A::CommandPalette => toggle_command_palette(),
         A::Terminal => toggle_spindle(),
         A::Workspace(n) => {
             if n < WORKSPACE_COUNT {
@@ -10833,7 +10834,8 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
         wm::Chord::Pass=>{}
         wm::Chord::Consume=>return true,
         wm::Chord::Act(action)=>{
-            if COMMAND_PALETTE_OPEN && action!=wm::WmAction::Launcher {toggle_command_palette();}
+            if COMMAND_PALETTE_OPEN && action!=wm::WmAction::CommandPalette {toggle_command_palette();}
+            if spotlight_glue::is_open() && !matches!(action,wm::WmAction::Launcher|wm::WmAction::Spotlight|wm::WmAction::CommandPalette) {spotlight_glue::close("chord");}
             wm_action(action);return true;
         }
     }
@@ -18576,6 +18578,25 @@ unsafe fn power_button_dialog() {
 
 /// Set while the palette runs a command because the user pressed Enter.
 static mut PALETTE_FROM_KEY: bool = false;
+/// Runs a command palette row from the unified launcher (Spotlight's System
+/// tiles) by its palette name, as if the person pressed Enter on that row.
+unsafe fn launcher_command(name: &str) -> bool {
+    let Some(idx) = COMMAND_LIST.iter().position(|c| c.name == name) else {
+        sex_pdx::serial_record!("[shell.launcher.command] name={} ok=0 reason=unknown", name);
+        return false;
+    };
+    let (available, status, _) = palette_item_status(COMMAND_LIST[idx].command);
+    if !available {
+        sex_pdx::serial_record!("[shell.launcher.command] name={} ok=0 reason={}", name, status);
+        notify_panel(status.as_bytes());
+        return false;
+    }
+    COMMAND_PALETTE_SELECTED = idx as u8;
+    let ok = palette_execute_from_key();
+    COMMAND_PALETTE_SELECTED = 0;
+    sex_pdx::serial_record!("[shell.launcher.command] name={} ok={}", name, ok as u8);
+    ok
+}
 unsafe fn palette_execute_from_key() -> bool {
     PALETTE_FROM_KEY = true;
     let ok = palette_execute_selected();

@@ -30,7 +30,7 @@ pub const GRID_COLS: usize = 5;
 pub const GRID_ROWS: usize = 4;
 
 /// Search bar placeholder text.
-pub const PLACEHOLDER: &str = "Search apps, calculate, or run...";
+pub const PLACEHOLDER: &str = "Search apps, commands, wifi, vol 50, 2+2...";
 /// Footer shortcut bar text.
 pub const FOOTER_HINTS: &str = "Arrows Select   Enter Open   Tab Filter   Esc Close";
 
@@ -125,6 +125,9 @@ pub enum LaunchTarget {
     Program(&'static str),
     /// Direct custom program launch using the typed query when no catalog app matched.
     QueryProgram(Query),
+    /// A Shell command-palette row, by its palette name (power, windows, battery).
+    /// Spotlight is the one Super launcher, so the palette's actions live here too.
+    Command(&'static str),
 }
 
 impl LaunchTarget {
@@ -139,7 +142,7 @@ impl LaunchTarget {
             Self::Settings => Some("tatami"),
             Self::Audio => Some("qupid"),
             Self::Program(name) => Some(name),
-            Self::QueryProgram(_) => None,
+            Self::QueryProgram(_) | Self::Command(_) => None,
         }
     }
 }
@@ -228,7 +231,7 @@ pub struct SpotlightApp {
 /// Curated SexOS Spotlight catalog — every tile launches a real shipped SexOS program.
 /// First 20 entries populate the default 5x4 "All" grid; all entries are searchable and
 /// browsable via category pills.
-pub const CATALOG: [SpotlightApp; 42] = [
+pub const CATALOG: [SpotlightApp; 59] = [
     SpotlightApp {
         id: "tailor",
         name: "Tailor AI",
@@ -648,6 +651,177 @@ pub const CATALOG: [SpotlightApp; 42] = [
         badge_rgb: 0x00F9_7316,
         keywords: "driftspark game arcade racing sdl2",
         target: LaunchTarget::Program("driftspark"),
+    },
+    // Command rows from the Shell palette (after the apps, so the default grid stays apps).
+    SpotlightApp {
+        id: "do-shutdown",
+        name: "Shut Down",
+        icon: "",
+        monogram: "SD",
+        category: Category::System,
+        badge_rgb: 0x00E11D48,
+        keywords: "shut down shutdown power off halt",
+        target: LaunchTarget::Command("Shut Down"),
+    },
+    SpotlightApp {
+        id: "do-restart",
+        name: "Restart",
+        icon: "",
+        monogram: "RS",
+        category: Category::System,
+        badge_rgb: 0x00F97316,
+        keywords: "restart reboot power",
+        target: LaunchTarget::Command("Restart"),
+    },
+    SpotlightApp {
+        id: "do-sleep",
+        name: "Sleep",
+        icon: "",
+        monogram: "ZZ",
+        category: Category::System,
+        badge_rgb: 0x006366F1,
+        keywords: "sleep suspend standby lid power",
+        target: LaunchTarget::Command("Sleep"),
+    },
+    SpotlightApp {
+        id: "do-restore",
+        name: "Restore Window",
+        icon: "",
+        monogram: "RW",
+        category: Category::System,
+        badge_rgb: 0x000EA5E9,
+        keywords: "restore minimized unhide show window",
+        target: LaunchTarget::Command("Restore Minimized"),
+    },
+    SpotlightApp {
+        id: "do-minimize",
+        name: "Minimize Window",
+        icon: "",
+        monogram: "MW",
+        category: Category::System,
+        badge_rgb: 0x0064748B,
+        keywords: "minimize hide window",
+        target: LaunchTarget::Command("Minimize Focused"),
+    },
+    SpotlightApp {
+        id: "do-zoom",
+        name: "Zoom Window",
+        icon: "",
+        monogram: "ZW",
+        category: Category::System,
+        badge_rgb: 0x0014B8A6,
+        keywords: "zoom maximize fullscreen resize window",
+        target: LaunchTarget::Command("Zoom Toggle"),
+    },
+    SpotlightApp {
+        id: "do-overview",
+        name: "Desktop Overview",
+        icon: "",
+        monogram: "OV",
+        category: Category::System,
+        badge_rgb: 0x008B5CF6,
+        keywords: "atlas overview workspaces desktops spaces",
+        target: LaunchTarget::Command("Open Atlas"),
+    },
+    SpotlightApp {
+        id: "do-notifications",
+        name: "Notifications",
+        icon: "",
+        monogram: "NT",
+        category: Category::System,
+        badge_rgb: 0x00EAB308,
+        keywords: "bell notifications alerts history",
+        target: LaunchTarget::Command("Open Bell"),
+    },
+    SpotlightApp {
+        id: "do-privacy",
+        name: "Privacy",
+        icon: "",
+        monogram: "PV",
+        category: Category::System,
+        badge_rgb: 0x00DC2626,
+        keywords: "collar permissions privacy security",
+        target: LaunchTarget::Command("Open Collar"),
+    },
+    SpotlightApp {
+        id: "do-bright-up",
+        name: "Brightness Up",
+        icon: "",
+        monogram: "BU",
+        category: Category::System,
+        badge_rgb: 0x00FACC15,
+        keywords: "brightness up screen backlight brighter display",
+        target: LaunchTarget::Command("Brightness Up"),
+    },
+    SpotlightApp {
+        id: "do-bright-down",
+        name: "Brightness Down",
+        icon: "",
+        monogram: "BD",
+        category: Category::System,
+        badge_rgb: 0x00A16207,
+        keywords: "brightness down screen backlight dimmer darker display",
+        target: LaunchTarget::Command("Brightness Down"),
+    },
+    SpotlightApp {
+        id: "do-power-saver",
+        name: "Power Saver",
+        icon: "",
+        monogram: "PS",
+        category: Category::System,
+        badge_rgb: 0x0022C55E,
+        keywords: "power saver battery profile energy quiet",
+        target: LaunchTarget::Command("Power Saver"),
+    },
+    SpotlightApp {
+        id: "do-power-balanced",
+        name: "Balanced Power",
+        icon: "",
+        monogram: "PB",
+        category: Category::System,
+        badge_rgb: 0x0006B6D4,
+        keywords: "balanced power battery profile energy normal",
+        target: LaunchTarget::Command("Balanced Power"),
+    },
+    SpotlightApp {
+        id: "do-power-perf",
+        name: "Performance Power",
+        icon: "",
+        monogram: "PP",
+        category: Category::System,
+        badge_rgb: 0x00EF4444,
+        keywords: "performance power battery profile fast speed",
+        target: LaunchTarget::Command("Performance Power"),
+    },
+    SpotlightApp {
+        id: "do-charge-full",
+        name: "Battery Full Charge",
+        icon: "",
+        monogram: "BF",
+        category: Category::System,
+        badge_rgb: 0x0016A34A,
+        keywords: "battery charging charge mode standard full 100",
+        target: LaunchTarget::Command("Battery Full Charge"),
+    },
+    SpotlightApp {
+        id: "do-charge-adaptive",
+        name: "Battery Adaptive Charge",
+        icon: "",
+        monogram: "BA",
+        category: Category::System,
+        badge_rgb: 0x0065A30D,
+        keywords: "battery charging charge mode adaptive health",
+        target: LaunchTarget::Command("Battery Adaptive Charge"),
+    },
+    SpotlightApp {
+        id: "do-charge-80",
+        name: "Battery Stop at 80%",
+        icon: "",
+        monogram: "BL",
+        category: Category::System,
+        badge_rgb: 0x004D7C0F,
+        keywords: "battery charging charge limit threshold health 80",
+        target: LaunchTarget::Command("Battery Stop at 80%"),
     },
 ];
 

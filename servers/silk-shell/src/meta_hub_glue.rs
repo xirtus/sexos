@@ -11,7 +11,7 @@
 use sex_config::id;
 use sex_pdx::desktop_look as look;
 use sex_pdx::meta_hub::{
-    self, DragSlider, HitTarget, Layout, MODE_COMMAND_PALETTE, MODE_SPOTLIGHT, MetaHubState,
+    self, DragSlider, HitTarget, Layout, MODE_SPOTLIGHT, MetaHubState,
     OP_META_HUB, POWER_BALANCED, POWER_GMODE, POWER_NAMES, POWER_PERFORMANCE, POWER_SAVER,
     QuickCommand,
 };
@@ -55,17 +55,12 @@ fn scale() -> u32 {
 }
 
 unsafe fn current_anchor() -> (bool, u8, (i16, i16, u16, u16)) {
+    // The hub docks only beside Spotlight, the one Super launcher. The classic text
+    // palette (Super+Shift+D) stands alone, so Super never shows two launchers at once.
     if crate::spotlight_glue::is_open() {
         (true, MODE_SPOTLIGHT, crate::spotlight_glue::panel_rect())
-    } else if crate::COMMAND_PALETTE_OPEN {
-        let r = crate::command_palette_geometry();
-        (
-            true,
-            MODE_COMMAND_PALETTE,
-            (r.x as i16, r.y as i16, r.w as u16, r.h as u16),
-        )
     } else {
-        (false, MODE_COMMAND_PALETTE, (0, 0, 0, 0))
+        (false, MODE_SPOTLIGHT, (0, 0, 0, 0))
     }
 }
 

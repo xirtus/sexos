@@ -21,7 +21,11 @@ def main():
  results={}
  try:
   g['wait'](r'\[app.private.retired\] target=41 ',0,120);time.sleep(3)
-  s=len(t());tap('meta_l');g['wait'](r'\[shell.palette.open\]',s,30);time.sleep(1)
+  # Super+Shift+D: the classic text palette (Super alone is Spotlight + Control Hub).
+  s=len(t())
+  for k in ['meta_l','shift','d']:send(True,[k])
+  for k in ['d','shift','meta_l']:send(False,[k])
+  g['wait'](r'\[shell.palette.open\]',s,30);time.sleep(1)
   n,top=typed(['w','e','b'],'web');assert top=='Open Browser',(n,top);results['web']=(n,top)
   shot('01-search-web')
   for _ in range(3):tap('backspace')

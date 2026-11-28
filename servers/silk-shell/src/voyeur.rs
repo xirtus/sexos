@@ -394,6 +394,7 @@ pub unsafe fn enter() -> Enter {
                     let resolved = resolve_program_alias(name);
                     launch_program(resolved, true) || (resolved == "moan-studio" && launch_program("moan", true))
                 }
+                LaunchTarget::Command(name) => crate::launcher_command(name),
                 LaunchTarget::QueryProgram(_) => false,
             };
             (ok, "catalog_app")

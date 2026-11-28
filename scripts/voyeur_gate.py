@@ -59,7 +59,12 @@ def main():
   return {'providers':int(m[1]),'answered':m[2],'results':int(m[3]),'first':title,'kind':kind,'provider':provider}
  def clear(n):
   for _ in range(n):tap('backspace')
- def launcher():s=len(t());tap('meta_l');g['wait'](r'\[shell.palette.open\]',s,30);time.sleep(1)
+ def launcher():
+  # Super+Shift+D: the classic text palette, where Voyeur's file results show.
+  s=len(t())
+  for k in ['meta_l','shift','d']:send(True,[k])
+  for k in ['d','shift','meta_l']:send(False,[k])
+  g['wait'](r'\[shell.palette.open\]',s,30);time.sleep(1)
  def shot(name):time.sleep(1.5);q.cmd('screendump',{'filename':str(a.out/f'{name}.ppm')});time.sleep(.5)
  results={}
  try:

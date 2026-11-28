@@ -148,6 +148,9 @@ unsafe fn dispatch_launch(target: LaunchTarget) {
                 let _ = launch_named_program("moan", program_needs_network("moan"));
             }
         }
+        LaunchTarget::Command(name) => {
+            let _ = crate::launcher_command(name);
+        }
         LaunchTarget::QueryProgram(query) => {
             let name = resolve_program_alias(query.as_str());
             if !name.is_empty()
