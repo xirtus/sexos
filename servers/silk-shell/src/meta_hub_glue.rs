@@ -26,6 +26,8 @@ struct Glue {
     /// A show went out and no hide has been accepted since: Display may be drawing
     /// the hub even when the show's reply was a failure, so the hide must still go.
     shown: bool,
+    /// Earliest tick for the next owed-hide retry, so a busy Display is not flooded.
+    hide_retry_at: u64,
     dirty: bool,
     last_sensor_poll: u64,
     brightness_hold_until: u64,
@@ -40,6 +42,7 @@ static mut GLUE: Glue = Glue {
     last_sent: MetaHubState::DEFAULT,
     sent_once: false,
     shown: false,
+    hide_retry_at: 0,
     dirty: true,
     last_sensor_poll: 0,
     brightness_hold_until: 0,
@@ -278,8 +281,12 @@ pub unsafe fn display_restarted() {
 pub unsafe fn poll() {
     let g = glue();
     let (visible, _, _) = current_anchor();
-    if !visible && !g.state.visible && !g.shown {
-        return;
+    if !visible && !g.state.visible {
+        let now = sex_pdx::get_ticks();
+        if !g.shown || now < g.hide_retry_at {
+            return;
+        }
+        g.hide_retry_at = now + 50;
     }
     refresh_state(false);
     if g.state.visible {

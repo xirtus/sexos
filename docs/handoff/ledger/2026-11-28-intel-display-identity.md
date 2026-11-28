@@ -21,4 +21,4 @@
   believing the hub was hidden, and the hide was skipped; `poll` then stopped while hidden.
 - Fix (`servers/silk-shell/src/meta_hub_glue.rs`): `shown` is set as soon as a show goes out
   and cleared only when Display accepts a hide; while it is set the hide is owed and `poll`
-  keeps retrying it.
+  keeps retrying it, at most every 50 ticks so a busy Display is not flooded.
