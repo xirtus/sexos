@@ -12,3 +12,9 @@ Change: NONE/FAILED now count as "not yet": a fresh scan is asked for and pollin
 a failed join is retried from that scan. One budget of 80 polls (about two minutes) covers
 every attempt. `[spindle.wifi.auto] phase= polls= joined= retry=1` and `... gave_up` say
 what happened, readable over the tether after the fact (`hw spindle.wifi.auto`).
+
+Tether after a restart (Andreas: "it always takes about 4 times"): the logs showed every
+failed `tether HOST` ending on "no network" (Wi-Fi still joining) within a few seconds,
+three attempts 1.75 s apart. Now an outbound tether that hears "no network" waits for it
+inside the attempt's 20 s, up to eight attempts with growing pauses, and the saved
+tether waits 150 s for the boot Wi-Fi join before it starts.
