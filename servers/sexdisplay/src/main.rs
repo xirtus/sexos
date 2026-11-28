@@ -5563,6 +5563,7 @@ pub extern "C" fn _start() -> ! {
                 }
                 sex_pdx::spotlight::OP_SPOTLIGHT_QUERY => { if spotlight::receive_query(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
                 sex_pdx::spotlight::OP_SPOTLIGHT => { if spotlight::receive(msg.caller_pd, msg.arg0) { needs_full_redraw = true; } }
+                sex_pdx::spotlight::OP_SPOTLIGHT_ROW => { if spotlight::receive_row(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
                 sex_pdx::meta_hub::OP_META_HUB => { if meta_hub::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
                 sex_pdx::program_tray::OP_TRAY_VIEW => { if program_tray::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
                 sex_pdx::window_motion::OP_MOTION => {

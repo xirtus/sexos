@@ -7,16 +7,97 @@
 
 use sex_pdx::spotlight::{
     ClickOutcome, Controller, KeyOutcome, LaunchTarget, OP_SPOTLIGHT, OP_SPOTLIGHT_QUERY,
-    resolve_program_alias,
+    OP_SPOTLIGHT_ROW, Query, RESULT_ROWS, resolve_program_alias, row_part,
 };
+use crate::voyeur::{self, SpotRow};
 
 static mut CTRL: Controller = Controller::new();
+/// The query Voyeur last searched for Spotlight (kept after close so Enter on a
+/// result row can still carry it out).
+static mut LAST_QUERY: Query = Query::new();
+static mut LOGGED_QUERY: Query = Query::new();
+/// Result rows Display holds, so only changed rows are sent again.
+static mut ROWS: [SpotRow; RESULT_ROWS] = [SpotRow::EMPTY; RESULT_ROWS];
+static mut ROWS_SENT: [bool; RESULT_ROWS] = [false; RESULT_ROWS];
+
+/// Spotlight's current search text (what Voyeur's results answer).
+pub unsafe fn query() -> Query {
+    *core::ptr::addr_of!(LAST_QUERY)
+}
+
+/// Asks Voyeur again when the typed query changed, and sends Display the
+/// result rows for it (files, windows, settings, clipboard, emoji, answers).
+unsafe fn sync_results() {
+    let ctrl = &mut *core::ptr::addr_of_mut!(CTRL);
+    if !ctrl.is_open() {
+        return;
+    }
+    let q = ctrl.state().query;
+    if q != *core::ptr::addr_of!(LAST_QUERY) {
+        LAST_QUERY = q;
+        if !q.as_str().trim().is_empty() {
+            voyeur::refresh(q.as_str());
+        }
+    }
+    let mut rows = [SpotRow::EMPTY; RESULT_ROWS];
+    let n = if q.as_str().trim().is_empty() { 0 } else { voyeur::spotlight_rows(&mut rows) };
+    let held = &mut *core::ptr::addr_of_mut!(ROWS);
+    let sent = &mut *core::ptr::addr_of_mut!(ROWS_SENT);
+    for i in 0..n {
+        let r = rows[i];
+        let same = sent[i] && held[i].title[..held[i].tlen as usize] == r.title[..r.tlen as usize]
+            && held[i].sub[..held[i].slen as usize] == r.sub[..r.slen as usize] && held[i].badge == r.badge;
+        held[i] = r;
+        if same {
+            continue;
+        }
+        let mut ok = true;
+        for (field, text) in [(0u8, &r.title[..r.tlen as usize]), (1, &r.sub[..r.slen as usize]), (2, &r.badge[..])] {
+            for part in 0..(if text.len() > 16 { 2 } else { 1 }) {
+                let (a0, a1, a2) = row_part(i as u8, field, part, text);
+                ok &= crate::pdx_call(sex_pdx::SLOT_DISPLAY, OP_SPOTLIGHT_ROW, a0, a1, a2).0 == 0;
+            }
+        }
+        sent[i] = ok;
+    }
+    ctrl.set_results(n);
+    if q != *core::ptr::addr_of!(LOGGED_QUERY) {
+        LOGGED_QUERY = q;
+        let (order, tiles) = ctrl.filtered();
+        sex_pdx::serial_record!("[shell.spotlight.search] query={} tiles={} top={} results={} first={}", q.as_str(), tiles,
+            if tiles == 0 { "-" } else { sex_pdx::spotlight::CATALOG[order[0]].id }, n,
+            if n == 0 { "-" } else { core::str::from_utf8(&rows[0].title[..rows[0].tlen as usize]).unwrap_or("?") });
+    }
+}
+
+/// Voyeur merged a program's late answer (Loom files, Kaleidoscope history).
+pub unsafe fn results_changed() {
+    if is_open() {
+        sync_display();
+    }
+}
+
+/// Carries out result row `row` (Enter or a click) through Voyeur.
+unsafe fn run_result(row: u8) {
+    let r = (*core::ptr::addr_of!(ROWS))[(row as usize).min(RESULT_ROWS - 1)];
+    if !voyeur::select_hit(r.hit) {
+        sex_pdx::serial_record!("[shell.spotlight.result] row={} ok=0 reason=stale", row);
+        return;
+    }
+    let ok = match voyeur::enter() {
+        voyeur::Enter::Command(i) => crate::launcher_command_at(i),
+        voyeur::Enter::Done => true,
+        voyeur::Enter::NotShowing => false,
+    };
+    sex_pdx::serial_record!("[shell.spotlight.result] row={} hit={} ok={}", row, r.hit, ok as u8);
+}
 
 fn scale() -> u32 {
     crate::chrome_metrics().scale()
 }
 
 unsafe fn sync_display() {
+    sync_results();
     let ctrl = &*core::ptr::addr_of!(CTRL);
     let (q0, q1, q2) = ctrl.wire_query();
     let _ = crate::pdx_call(sex_pdx::SLOT_DISPLAY, OP_SPOTLIGHT_QUERY, q0, q1, q2);
@@ -51,6 +132,9 @@ pub unsafe fn open() {
         crate::toggle_command_palette();
     }
     (*core::ptr::addr_of_mut!(CTRL)).open();
+    LAST_QUERY = Query::new();
+    LOGGED_QUERY = Query::new();
+    ROWS_SENT = [false; RESULT_ROWS];
     sync_display();
     crate::meta_hub_glue::sync_visibility();
     sex_pdx::serial_record!("[shell.spotlight] open=1");
@@ -123,7 +207,10 @@ unsafe fn dispatch_launch(target: LaunchTarget) {
             let _ = crate::open_quil_in_active_scene();
         }
         LaunchTarget::PdGraph => {
-            let _ = crate::open_mesh_in_active_scene();
+            // The Mesh program (system monitor); the Shell's text view only if it cannot start.
+            if !launch_named_program("mesh", false) {
+                let _ = crate::open_mesh_in_active_scene();
+            }
         }
         LaunchTarget::Files => {
             if !launch_named_program("loom", false) {
@@ -169,7 +256,7 @@ pub unsafe fn key(code: u8, value: u64) -> bool {
     if !ctrl.is_open() {
         return false;
     }
-    if (code == 0x1C || code == 0x9C) && value == 1 {
+    if (code == 0x1C || code == 0x9C) && value == 1 && ctrl.state().result_sel.is_none() {
         let q = ctrl.state().query;
         if let Some(qcmd) = sex_pdx::meta_hub::parse_quick_command(q.as_str()) {
             ctrl.close();
@@ -199,6 +286,20 @@ pub unsafe fn key(code: u8, value: u64) -> bool {
             crate::meta_hub_glue::sync_visibility();
             sex_pdx::serial_record!("[shell.spotlight] open=0 reason=enter");
             dispatch_launch(target);
+            true
+        }
+        KeyOutcome::Result(row) => {
+            sync_display();
+            crate::meta_hub_glue::sync_visibility();
+            sex_pdx::serial_record!("[shell.spotlight] open=0 reason=result");
+            run_result(row);
+            true
+        }
+        KeyOutcome::ResultTab(row) => {
+            let r = (*core::ptr::addr_of!(ROWS))[(row as usize).min(RESULT_ROWS - 1)];
+            if voyeur::select_hit(r.hit) {
+                voyeur::cycle();
+            }
             true
         }
     }
@@ -233,6 +334,13 @@ pub unsafe fn press(px: i32, py: i32) -> bool {
             crate::meta_hub_glue::sync_visibility();
             sex_pdx::serial_record!("[shell.spotlight] open=0 reason=click");
             dispatch_launch(target);
+            true
+        }
+        ClickOutcome::Result(row) => {
+            sync_display();
+            crate::meta_hub_glue::sync_visibility();
+            sex_pdx::serial_record!("[shell.spotlight] open=0 reason=result_click");
+            run_result(row);
             true
         }
     }

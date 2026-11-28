@@ -18,6 +18,37 @@ pub const OP_SPOTLIGHT: u64 = 0x2FD;
 /// Shell -> Display PDX opcode for the 24-byte live search query text.
 pub const OP_SPOTLIGHT_QUERY: u64 = 0x2FE;
 
+/// Shell -> Display PDX opcode for one search result row (Voyeur's files, windows,
+/// settings, clipboard, emoji, answers): `arg0 = row | field << 3 | part << 5 | len << 8`,
+/// `arg1..arg2` = 16 text bytes of that part. Fields: 0 title, 1 subtitle, 2 badge.
+pub const OP_SPOTLIGHT_ROW: u64 = 0x303;
+/// Result rows shown under the best app tiles while a search is typed.
+pub const RESULT_ROWS: usize = 5;
+/// Bytes kept per result title or subtitle (two 16-byte parts).
+pub const ROW_TEXT: usize = 32;
+/// Footer hints while search results are listed.
+pub const FOOTER_RESULTS: &str = "Down Results   Enter Open   Tab More   Esc Close";
+
+/// Encodes one `OP_SPOTLIGHT_ROW` part. `text` is the whole field (cut to `ROW_TEXT`).
+pub fn row_part(row: u8, field: u8, part: u8, text: &[u8]) -> (u64, u64, u64) {
+    let len = text.len().min(ROW_TEXT);
+    let mut b = [0u8; 16];
+    let start = (part as usize * 16).min(len);
+    let end = (start + 16).min(len);
+    b[..end - start].copy_from_slice(&text[start..end]);
+    let w = |c: &[u8]| c.iter().enumerate().fold(0u64, |a, (i, &x)| a | (x as u64) << (i * 8));
+    ((row as u64 & 7) | (field as u64 & 3) << 3 | (part as u64 & 1) << 5 | (len as u64) << 8, w(&b[..8]), w(&b[8..]))
+}
+
+/// Decodes `OP_SPOTLIGHT_ROW`: `(row, field, part, total_len, 16 bytes)`.
+pub fn decode_row_part(a0: u64, a1: u64, a2: u64) -> Option<(usize, usize, usize, usize, [u8; 16])> {
+    let (row, field, part, len) = ((a0 & 7) as usize, ((a0 >> 3) & 3) as usize, ((a0 >> 5) & 1) as usize, ((a0 >> 8) & 0xFF) as usize);
+    if row >= RESULT_ROWS || field > 2 || len > ROW_TEXT || a0 >> 16 != 0 { return None; }
+    let mut b = [0u8; 16];
+    for i in 0..8 { b[i] = (a1 >> (i * 8)) as u8; b[8 + i] = (a2 >> (i * 8)) as u8; }
+    Some((row, field, part, len, b))
+}
+
 /// Maximum ASCII characters kept in the Spotlight search input.
 pub const QUERY_MAX: usize = 24;
 
@@ -231,7 +262,7 @@ pub struct SpotlightApp {
 /// Curated SexOS Spotlight catalog — every tile launches a real shipped SexOS program.
 /// First 20 entries populate the default 5x4 "All" grid; all entries are searchable and
 /// browsable via category pills.
-pub const CATALOG: [SpotlightApp; 59] = [
+pub const CATALOG: [SpotlightApp; 58] = [
     SpotlightApp {
         id: "tailor",
         name: "Tailor AI",
@@ -721,7 +752,7 @@ pub const CATALOG: [SpotlightApp; 59] = [
         category: Category::System,
         badge_rgb: 0x008B5CF6,
         keywords: "atlas overview workspaces desktops spaces",
-        target: LaunchTarget::Command("Open Atlas"),
+        target: LaunchTarget::Command("Desktop Overview"),
     },
     SpotlightApp {
         id: "do-notifications",
@@ -732,16 +763,6 @@ pub const CATALOG: [SpotlightApp; 59] = [
         badge_rgb: 0x00EAB308,
         keywords: "bell notifications alerts history",
         target: LaunchTarget::Command("Open Bell"),
-    },
-    SpotlightApp {
-        id: "do-privacy",
-        name: "Privacy",
-        icon: "",
-        monogram: "PV",
-        category: Category::System,
-        badge_rgb: 0x00DC2626,
-        keywords: "collar permissions privacy security",
-        target: LaunchTarget::Command("Open Collar"),
     },
     SpotlightApp {
         id: "do-bright-up",
@@ -1253,6 +1274,10 @@ pub struct SpotlightState {
     pub hover_tile: Option<u8>,
     pub hover_cat: Option<u8>,
     pub query: Query,
+    /// Search result rows listed under the tiles (`0` = the full app grid).
+    pub results: u8,
+    /// Selected result row; `None` while the tiles have the selection.
+    pub result_sel: Option<u8>,
 }
 
 impl SpotlightState {
@@ -1264,6 +1289,8 @@ impl SpotlightState {
             hover_tile: None,
             hover_cat: None,
             query: Query::new(),
+            results: 0,
+            result_sel: None,
         }
     }
 
@@ -1279,7 +1306,9 @@ impl SpotlightState {
             | ((self.selected as u64) << 8)
             | (ht << 16)
             | ((self.query.len() as u64 & 0xFF) << 24)
-            | (hc << 32);
+            | (hc << 32)
+            | ((self.results.min(RESULT_ROWS as u8) as u64) << 40)
+            | ((self.result_sel.unwrap_or(0xFF) as u64) << 48);
         (w0, 0, 0)
     }
 
@@ -1288,9 +1317,15 @@ impl SpotlightState {
         if w0 == 0 {
             return Some(Self::closed());
         }
-        if (w0 & 1) == 0 || (w0 >> 40) != 0 {
+        if (w0 & 1) == 0 || (w0 >> 56) != 0 {
             return None;
         }
+        let results = ((w0 >> 40) & 0xFF) as u8;
+        let rs = ((w0 >> 48) & 0xFF) as u8;
+        if results as usize > RESULT_ROWS || (rs != 0xFF && rs >= results) {
+            return None;
+        }
+        let result_sel = if rs == 0xFF { None } else { Some(rs) };
         let cat = Category::from_u8(((w0 >> 1) & 0x7) as u8)?;
         let selected = ((w0 >> 8) & 0xFF) as u8;
         let ht_raw = ((w0 >> 16) & 0xFF) as u8;
@@ -1315,6 +1350,8 @@ impl SpotlightState {
             hover_tile,
             hover_cat,
             query,
+            results,
+            result_sel,
         })
     }
 }
@@ -1426,6 +1463,22 @@ impl Layout {
         Some((x, y, self.tile_w, self.tile_h))
     }
 
+    /// Area for search result rows: every grid row below the first.
+    pub fn results_area(&self) -> Rect {
+        let y = self.grid_area.1 + self.tile_h + self.tile_gap_y;
+        (self.grid_area.0, y, self.grid_area.2, (self.grid_area.1 + self.grid_area.3).saturating_sub(y))
+    }
+
+    /// Rectangle of result row `i` (`0..RESULT_ROWS`).
+    pub fn result_rect(&self, i: usize) -> Option<Rect> {
+        if i >= RESULT_ROWS {
+            return None;
+        }
+        let a = self.results_area();
+        let h = a.3 / RESULT_ROWS;
+        Some((a.0, a.1 + i * h, a.2, h.saturating_sub(4 * self.scale as usize)))
+    }
+
     /// Hit-tests `(px, py)` against the Spotlight layout for `visible_tiles` shown tiles.
     pub fn hit(&self, px: i32, py: i32, visible_tiles: usize) -> Hit {
         if px < 0 || py < 0 {
@@ -1468,6 +1521,10 @@ pub enum KeyOutcome {
     Close,
     /// User pressed Enter on a tile; Spotlight closed and Shell should launch `target`.
     Launch(LaunchTarget),
+    /// Enter on search result row `n` (Shell carries it out and closes Spotlight).
+    Result(u8),
+    /// Tab on search result row `n`: its next action.
+    ResultTab(u8),
 }
 
 /// Outcome of handling a left mouse press inside Spotlight.
@@ -1478,6 +1535,8 @@ pub enum ClickOutcome {
     Redraw,
     Dismiss,
     Launch(LaunchTarget),
+    /// Click on search result row `n`.
+    Result(u8),
 }
 
 /// Pure Spotlight controller state machine.
@@ -1506,6 +1565,8 @@ impl Controller {
             hover_tile: None,
             hover_cat: None,
             query: Query::new(),
+            results: 0,
+            result_sel: None,
         };
     }
 
@@ -1525,6 +1586,25 @@ impl Controller {
             self.open();
             true
         }
+    }
+
+    /// Tiles a person can reach: one row while result rows are listed, else the grid.
+    pub fn tile_cap(&self) -> usize {
+        if self.state.results > 0 { GRID_COLS } else { GRID_COLS * GRID_ROWS }
+    }
+
+    /// Shell sets how many result rows it sent for the current query.
+    pub fn set_results(&mut self, n: usize) -> bool {
+        let n = n.min(RESULT_ROWS) as u8;
+        let sel = match self.state.result_sel { Some(s) if s < n => Some(s), _ => None };
+        // Nothing to pick among the tiles: the first result takes the selection.
+        let (_, count) = self.filtered();
+        let sel = if sel.is_none() && n > 0 && count == 0 { Some(0) } else { sel };
+        let changed = self.state.results != n || self.state.result_sel != sel;
+        self.state.results = n;
+        self.state.result_sel = sel;
+        if self.state.selected as usize >= self.tile_cap() { self.state.selected = 0; }
+        changed
     }
 
     pub fn filtered(&self) -> ([usize; CATALOG_LEN], usize) {
@@ -1562,13 +1642,38 @@ impl Controller {
             return KeyOutcome::Consumed;
         }
 
+        // Result rows: Enter, Tab and the arrows act on the selected row.
+        if let Some(row) = self.state.result_sel {
+            match code {
+                0x1C | 0x9C => {
+                    if value == 1 { self.close(); return KeyOutcome::Result(row); }
+                    return KeyOutcome::Consumed;
+                }
+                0x0F => return KeyOutcome::ResultTab(row),
+                0x50 | 0x6C => {
+                    if row + 1 < self.state.results { self.state.result_sel = Some(row + 1); return KeyOutcome::Redraw; }
+                    return KeyOutcome::Consumed;
+                }
+                0x48 | 0x67 => {
+                    let (_, count) = self.filtered();
+                    self.state.result_sel = if row > 0 { Some(row - 1) } else if count > 0 { None } else { Some(0) };
+                    return KeyOutcome::Redraw;
+                }
+                0x4B | 0x69 | 0x4D | 0x6A if !ctrl => return KeyOutcome::Consumed,
+                _ => {}
+            }
+        } else if self.state.results > 0 && matches!(code, 0x50 | 0x6C) {
+            self.state.result_sel = Some(0);
+            return KeyOutcome::Redraw;
+        }
+
         // Enter launches the currently selected tile (if any), or runs the typed query
         // directly as a program name when there are 0 catalog matches, and closes Spotlight.
         if code == 0x1C || code == 0x9C {
             if value == 1 {
                 let (order, count) = self.filtered();
                 if count > 0 {
-                    let shown = count.min(GRID_COLS * GRID_ROWS);
+                    let shown = count.min(self.tile_cap());
                     let sel = (self.state.selected as usize).min(shown - 1);
                     let target = CATALOG[order[sel]].target;
                     self.close();
@@ -1604,7 +1709,7 @@ impl Controller {
 
         // Arrow keys navigate the visible 2D app grid.
         let (_, count) = self.filtered();
-        let shown = count.min(GRID_COLS * GRID_ROWS);
+        let shown = count.min(self.tile_cap());
         let is_left = matches!(code, 0x4B | 0x69);
         let is_right = matches!(code, 0x4D | 0x6A);
         let is_up = matches!(code, 0x48 | 0x67);
@@ -1635,6 +1740,7 @@ impl Controller {
         if code == 0x0E {
             if self.state.query.pop() {
                 self.state.selected = 0;
+                self.state.result_sel = None;
                 return KeyOutcome::Redraw;
             }
             return KeyOutcome::Consumed;
@@ -1645,6 +1751,7 @@ impl Controller {
             if let Some(ch) = key_char(code, shift) {
                 if self.state.query.push(ch) {
                     self.state.selected = 0;
+                    self.state.result_sel = None;
                     return KeyOutcome::Redraw;
                 }
             }
@@ -1662,7 +1769,15 @@ impl Controller {
             return ClickOutcome::Dismiss;
         };
         let (order, count) = self.filtered();
-        let shown = count.min(GRID_COLS * GRID_ROWS);
+        let shown = count.min(self.tile_cap());
+        for i in 0..self.state.results as usize {
+            if let Some(r) = layout.result_rect(i) {
+                if px >= 0 && py >= 0 && rect_contains(r, px as usize, py as usize) {
+                    self.close();
+                    return ClickOutcome::Result(i as u8);
+                }
+            }
+        }
         match layout.hit(px, py, shown) {
             Hit::Outside => {
                 self.close();
@@ -1699,7 +1814,7 @@ impl Controller {
             return false;
         };
         let (_, count) = self.filtered();
-        let (next_tile, next_cat) = match layout.hit(px, py, count) {
+        let (next_tile, next_cat) = match layout.hit(px, py, count.min(self.tile_cap())) {
             Hit::Tile(i) => (Some(i as u8), None),
             Hit::Category(c) => (None, Some(c as u8)),
             _ => (None, None),
@@ -1757,6 +1872,8 @@ mod tests {
                 hover_tile: Some(idx as u8),
                 hover_cat: None,
                 query: q,
+                results: (idx % (RESULT_ROWS + 1)) as u8,
+                result_sel: if idx % (RESULT_ROWS + 1) == 0 { None } else { Some(0) },
             };
             let (w0, _, _) = st.wire();
             assert_eq!(SpotlightState::decode(w0, q0, q1, q2), Some(st));

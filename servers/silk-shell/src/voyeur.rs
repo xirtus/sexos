@@ -126,7 +126,8 @@ fn window_name(sid: u64) -> &'static str {
 
 /// Settings pages that an existing Shell action already opens.
 fn setting_command(name: &str) -> Option<u8> {
-    match name { "Privacy" => Some(5), "Notifications" => Some(4), "Workspaces" => Some(3), "Storage" => Some(2), _ => None }
+    // Privacy, Workspaces and Storage open in Tatami, not the Shell's old text views.
+    match name { "Notifications" => Some(4), _ => None }
 }
 
 /// The query changed: ask every provider again and merge what is known now.
@@ -282,7 +283,9 @@ unsafe fn merge() {
 unsafe fn current() -> bool {
     let st = state();
     let q = (*core::ptr::addr_of!(crate::PALETTE_QUERY)).as_str().as_bytes();
-    st.count != 0 && !q.is_empty() && q == &st.query[..st.qlen as usize]
+    let spot = crate::spotlight_glue::query();
+    let mine = &st.query[..st.qlen as usize];
+    st.count != 0 && !mine.is_empty() && (q == mine || spot.as_str().as_bytes() == mine)
 }
 
 /// The launcher rows for the current query: an app row keeps the live
@@ -311,6 +314,69 @@ pub unsafe fn rows<'a, const N: usize>(apps: &[launcher::Row<'a>], out: &mut [la
         };
     }
     Some((count, (st.selected as usize).min(count.saturating_sub(1))))
+}
+
+/// One result row as Spotlight lists it: which hit, its words and a badge.
+#[derive(Clone, Copy)]
+pub struct SpotRow { pub hit: u8, pub title: [u8; 32], pub tlen: u8, pub sub: [u8; 32], pub slen: u8, pub badge: [u8; 2] }
+impl SpotRow { pub const EMPTY: Self = Self { hit: 0, title: [0; 32], tlen: 0, sub: [0; 32], slen: 0, badge: [0; 2] }; }
+
+/// Copies printable ASCII (anything else shows as '?'), cut to `out`.
+fn ascii_into(text: &[u8], out: &mut [u8; 32]) -> u8 {
+    let mut n = 0;
+    for &b in text {
+        if n == out.len() { break; }
+        if b & 0xC0 == 0x80 { continue; }
+        out[n] = if (32..=126).contains(&b) { b } else { b'?' };
+        n += 1;
+    }
+    n as u8
+}
+
+/// Spotlight's result rows for its query: everything Voyeur found except apps
+/// and launcher commands, which Spotlight already shows as tiles.
+pub unsafe fn spotlight_rows(out: &mut [SpotRow]) -> usize {
+    if !current() { return 0; }
+    let st = state();
+    let mut n = 0;
+    for (i, hit) in st.hits[..st.count as usize].iter().enumerate() {
+        if n == out.len() { break; }
+        if matches!(hit.payload, Payload::Command(_) | Payload::CatalogApp(_) | Payload::None) { continue; }
+        let mut row = SpotRow::EMPTY;
+        row.hit = i as u8;
+        row.tlen = ascii_into(hit.title().as_bytes(), &mut row.title);
+        let program_sub = record(hit.payload).map(|r| r.subtitle()).filter(|s| !s.is_empty());
+        let sub: &str = match hit.payload {
+            Payload::Answer => "Calculator  -  Enter shows the answer",
+            Payload::Window(_) => "Open window  -  Enter switches to it",
+            Payload::Setting(_) => "Settings page",
+            Payload::QuickControl(_) => "Quick control  -  Enter applies it",
+            Payload::Clip(_) => "Clipboard  -  Enter restores it",
+            Payload::Emoji(_) => "Emoji",
+            Payload::Program { .. } => program_sub.unwrap_or(provider_name(hit.provider)),
+            _ => "",
+        };
+        row.slen = ascii_into(sub.as_bytes(), &mut row.sub);
+        let badge: &[u8; 2] = match hit.payload {
+            Payload::Answer => b"=?", Payload::Window(_) => b"WN", Payload::Setting(_) => b"ST",
+            Payload::QuickControl(_) => b"QC", Payload::Clip(_) => b"CB", Payload::Emoji(_) => b"EM",
+            _ => match Kind::decode(hit.kind) {
+                Some(Kind::File) | Some(Kind::Content) => b"FL", Some(Kind::History) => b"HI",
+                Some(Kind::Bookmark) => b"BM", Some(Kind::Web) => b"WB", _ => b"GO",
+            },
+        };
+        row.badge = if badge == b"=?" { *b"= " } else { *badge };
+        out[n] = row;
+        n += 1;
+    }
+    n
+}
+
+/// Points Voyeur's selection at hit `index` (a Spotlight row's `hit`).
+pub unsafe fn select_hit(index: u8) -> bool {
+    if !current() || index >= state().count { return false; }
+    state().selected = index;
+    true
 }
 
 /// Arrow keys over Voyeur's rows; false when they are not showing.
@@ -386,7 +452,7 @@ pub unsafe fn enter() -> Enter {
                 LaunchTarget::Browser => launch_program("kaleidoscope", true) || crate::open_browser_in_active_scene(),
                 LaunchTarget::Spindle => crate::open_spindle_in_active_scene(),
                 LaunchTarget::Quil => crate::open_quil_in_active_scene(),
-                LaunchTarget::PdGraph => crate::open_mesh_in_active_scene(),
+                LaunchTarget::PdGraph => launch_program("mesh", false) || crate::open_mesh_in_active_scene(),
                 LaunchTarget::Files => launch_program("loom", false) || crate::open_linen_in_active_scene(),
                 LaunchTarget::Settings => launch_program("tatami", true),
                 LaunchTarget::Audio => launch_program("qupid", true),
@@ -492,6 +558,7 @@ pub unsafe fn receive(msg: &sex_pdx::PdxMessage) -> bool {
             sex_pdx::serial_record!("[voyeur.provider.answer] name={} ticket={} results={}", p.registration.name(), p.answer.ticket(), count);
             merge();
             if crate::COMMAND_PALETTE_OPEN { crate::palette_render_list(); }
+            crate::spotlight_glue::results_changed();
         }
         Ok(wire::Collect::Pending) | Err(wire::CollectError::StaleTicket) => {}
         Err(e) => sex_pdx::serial_record!("[voyeur.provider.dropped] name={} reason={:?}", p.registration.name(), e),

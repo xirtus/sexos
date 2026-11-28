@@ -60,11 +60,8 @@ def main():
  def clear(n):
   for _ in range(n):tap('backspace')
  def launcher():
-  # Super+Shift+D: the classic text palette, where Voyeur's file results show.
-  s=len(t())
-  for k in ['meta_l','shift','d']:send(True,[k])
-  for k in ['d','shift','meta_l']:send(False,[k])
-  g['wait'](r'\[shell.palette.open\]',s,30);time.sleep(1)
+  # Super: Spotlight, which lists Voyeur's results under the app tiles.
+  s=len(t());tap('meta_l');g['wait'](r'\[shell.spotlight\] open=1',s,30);time.sleep(1)
  def shot(name):time.sleep(1.5);q.cmd('screendump',{'filename':str(a.out/f'{name}.ppm')});time.sleep(.5)
  results={}
  try:
@@ -84,7 +81,8 @@ def main():
   _,r=query(['b','e','l','l'],'bell');assert r['providers']>=2 and r['first']=='Open Bell',r;results['bell']=r
   shot('02-bell-merged');clear(4)
   _,r=query(list('wallpaper'),'wallpaper');assert (r['first'],r['kind'])==('Wallpaper','setting'),r;results['wallpaper']=r
-  s=len(t());tap('ret');g['wait'](r'\[voyeur.activate\] provider=settings kind=setting',s,30)
+  # Down picks the first result row (Wallpaper) below the tiles.
+  s=len(t());tap('down');tap('ret');g['wait'](r'\[voyeur.activate\] provider=settings kind=setting',s,30)
   # A word inside a file: Loom's index answers; Tab picks open with, then reveal.
   launcher()
   s,_=query(list(WORD),WORD);results[WORD]=first(s,WORD,'notes.txt','content','loom')

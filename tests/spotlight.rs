@@ -28,7 +28,9 @@ fn wire_round_trip_and_invalid_rejection() {
     // Hidden word decodes to closed state.
     assert_eq!(SpotlightState::decode(0, 0, 0, 0), Some(SpotlightState::closed()));
     // Reserved upper bits rejected.
-    assert_eq!(SpotlightState::decode(w0 | (1 << 50), q0, q1, q2), None);
+    assert_eq!(SpotlightState::decode(w0 | (1 << 58), q0, q1, q2), None);
+    // A selected result row past the listed rows is rejected.
+    assert_eq!(SpotlightState::decode((w0 & !(0xFFFF << 40)) | (2 << 40) | (3 << 48), q0, q1, q2), None);
     // Query length > QUERY_MAX rejected.
     let bad_qlen = (w0 & !(0xFF << 24)) | (40u64 << 24);
     assert_eq!(SpotlightState::decode(bad_qlen, q0, q1, q2), None);
@@ -342,7 +344,7 @@ fn human_aliases_and_keyword_priority_rank_exact_tile_first() {
 
 #[test]
 fn palette_commands_are_searchable_in_spotlight() {
-    for (query, name) in [("shut", "Shut Down"), ("restart", "Restart"), ("sleep", "Sleep"), ("restore", "Restore Minimized"), ("overview", "Open Atlas"), ("80", "Battery Stop at 80%")] {
+    for (query, name) in [("shut", "Shut Down"), ("restart", "Restart"), ("sleep", "Sleep"), ("restore", "Restore Minimized"), ("overview", "Desktop Overview"), ("80", "Battery Stop at 80%")] {
         let (order, n) = filter_catalog(Category::All, query);
         assert!(n >= 1, "{query}");
         assert_eq!(CATALOG[order[0]].target, LaunchTarget::Command(name), "{query}");
@@ -355,4 +357,58 @@ fn palette_commands_are_searchable_in_spotlight() {
     ctrl.open();
     for c in [0x1F, 0x23, 0x16, 0x14] { ctrl.handle_key(c, 1, false, false); } // "shut"
     assert_eq!(ctrl.handle_key(0x1C, 1, false, false), KeyOutcome::Launch(LaunchTarget::Command("Shut Down")));
+}
+
+#[test]
+fn search_results_take_rows_under_one_line_of_tiles() {
+    let mut ctrl = Controller::new();
+    ctrl.open();
+    for c in [0x14u8, 0x12, 0x13, 0x32] { ctrl.handle_key(c, 1, false, false); } // "term"
+    assert_eq!(ctrl.tile_cap(), GRID_COLS * GRID_ROWS);
+    assert!(ctrl.set_results(3));
+    assert_eq!(ctrl.tile_cap(), GRID_COLS);
+    // Down moves from the tiles into the results, then along them; Up walks back.
+    assert_eq!(ctrl.handle_key(0x50, 1, false, false), KeyOutcome::Redraw);
+    assert_eq!(ctrl.state().result_sel, Some(0));
+    assert_eq!(ctrl.handle_key(0x50, 1, false, false), KeyOutcome::Redraw);
+    assert_eq!(ctrl.handle_key(0x50, 1, false, false), KeyOutcome::Redraw);
+    assert_eq!(ctrl.handle_key(0x50, 1, false, false), KeyOutcome::Consumed);
+    assert_eq!(ctrl.state().result_sel, Some(2));
+    assert_eq!(ctrl.handle_key(0x0F, 1, false, false), KeyOutcome::ResultTab(2));
+    let (w0, _, _) = ctrl.wire();
+    let (q0, q1, q2) = ctrl.wire_query();
+    assert_eq!(SpotlightState::decode(w0, q0, q1, q2), Some(ctrl.state()));
+    for _ in 0..3 { ctrl.handle_key(0x48, 1, false, false); }
+    assert_eq!(ctrl.state().result_sel, None);
+    // Typing again hands the selection back to the tiles.
+    ctrl.handle_key(0x50, 1, false, false);
+    ctrl.handle_key(0x1F, 1, false, false);
+    assert_eq!(ctrl.state().result_sel, None);
+    // Enter on a row is the Shell's to carry out.
+    ctrl.handle_key(0x0E, 1, false, false); // back to "term"
+    ctrl.set_results(2);
+    ctrl.handle_key(0x50, 1, false, false);
+    assert_eq!(ctrl.handle_key(0x1C, 1, false, false), KeyOutcome::Result(0));
+    assert!(!ctrl.is_open());
+    // With no app matching, the first result is selected straight away.
+    ctrl.open();
+    for c in [0x10u8, 0x10, 0x10, 0x10, 0x10] { ctrl.handle_key(c, 1, false, false); } // "qqqqq"
+    ctrl.set_results(1);
+    assert_eq!(ctrl.state().result_sel, Some(0));
+    assert_eq!(ctrl.handle_key(0x1C, 1, false, false), KeyOutcome::Result(0));
+}
+
+#[test]
+fn result_row_parts_round_trip() {
+    let text = b"Screenshot-3.png in /Pictures!";
+    for part in 0..2u8 {
+        let (a0, a1, a2) = row_part(4, 1, part, text);
+        let (row, field, p, len, bytes) = decode_row_part(a0, a1, a2).unwrap();
+        assert_eq!((row, field, p as u8, len), (4, 1, part, text.len()));
+        let start = part as usize * 16;
+        let end = (start + 16).min(text.len());
+        assert_eq!(&bytes[..end - start], &text[start..end]);
+    }
+    assert_eq!(decode_row_part(5, 0, 0), None);
+    assert_eq!(decode_row_part(0 | (40 << 8), 0, 0), None);
 }

@@ -15,3 +15,20 @@
 - Any other Super chord closes Spotlight first, as it already did for the palette.
 - Gates: launcher_search, notifications and voyeur QEMU gates open the palette with
   Super+Shift+D; window_manager_gate expects `[shell.spotlight] open=1` on a Super tap.
+
+## Round 2: the old launcher folded into Spotlight (same PR)
+- Andreas (x17 test 41 photo): nothing that looks like the old text UI should remain (Spindle aside).
+- Voyeur (files via Loom, browser history, open windows, settings pages, clipboard, emoji, answers,
+  quick controls) now lists under Spotlight's tiles while typing: one row of best app tiles, up to
+  `RESULT_ROWS` = 5 result rows (badge, title, subtitle). `OP_SPOTLIGHT_ROW` 0x303 carries row text
+  (`row_part`/`decode_row_part`); `OP_SPOTLIGHT` w0 bits 40-47 = result count, 48-55 = selected row.
+  Down enters the rows, Up returns to the tiles, Enter/click runs the row through `voyeur::enter`,
+  Tab picks its next action. With no tile matching, the first row is selected at once.
+- Super+Shift+D opens the same launcher; the text palette is no longer shown to people (proofs
+  still drive it directly).
+- Tiles avoid old text views: Mesh starts the Mesh program first; Desktop Overview opens the live
+  window grid (Super+W); Privacy/Workspaces/Storage settings rows open Tatami.
+- Still old-style, next: Bell (notifications/sound window), Shell Mesh/Collar fallbacks, Linen
+  fallback, Atlas stub (F10).
+- Gates: launcher_search_gate and voyeur_gate drive Spotlight (`[shell.spotlight.search]` log);
+  notifications_gate opens Spindle with Super+Enter.

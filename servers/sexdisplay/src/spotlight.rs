@@ -6,8 +6,8 @@
 //! using the shared `sex_pdx::spotlight::Layout` so pointer clicks match drawn pixels.
 
 use sex_pdx::spotlight::{
-    self, CATALOG, Category, FOOTER_HINTS, Layout, PLACEHOLDER, Rect, SpotlightState, eval_calc,
-    filter_catalog,
+    self, CATALOG, Category, FOOTER_HINTS, FOOTER_RESULTS, Layout, PLACEHOLDER, RESULT_ROWS, ROW_TEXT,
+    Rect, SpotlightState, eval_calc, filter_catalog,
 };
 use sex_theme::{noir as nr, Mode};
 use crate::desk_theme::{current as desk, resolved_accent, resolved_fill_and_ink};
@@ -113,6 +113,66 @@ fn blit_icon(
 }
 
 static mut QUERY_WORDS: (u64, u64, u64) = (0, 0, 0);
+/// Search result rows from Shell: (title, subtitle, badge) bytes and lengths.
+static mut ROW_TEXTS: [[[u8; ROW_TEXT]; 3]; RESULT_ROWS] = [[[0; ROW_TEXT]; 3]; RESULT_ROWS];
+static mut ROW_LENS: [[u8; 3]; RESULT_ROWS] = [[0; 3]; RESULT_ROWS];
+
+/// Handle `OP_SPOTLIGHT_ROW` from Shell: one part of one result row's text.
+pub fn receive_row(caller: u32, a0: u64, a1: u64, a2: u64) -> bool {
+    if caller != SHELL_PD {
+        return false;
+    }
+    let Some((row, field, part, len, bytes)) = spotlight::decode_row_part(a0, a1, a2) else {
+        return false;
+    };
+    unsafe {
+        let start = part * 16;
+        let end = (start + 16).min(ROW_TEXT);
+        ROW_TEXTS[row][field][start..end].copy_from_slice(&bytes[..end - start]);
+        ROW_LENS[row][field] = len as u8;
+        STATE.open && (STATE.results as usize) > row
+    }
+}
+
+fn row_text(row: usize, field: usize) -> &'static [u8] {
+    unsafe {
+        let t = &*core::ptr::addr_of!(ROW_TEXTS[row][field]);
+        &t[..(ROW_LENS[row][field] as usize).min(ROW_TEXT)]
+    }
+}
+
+/// Raycast-style result rows under the best app tiles: badge, title, subtitle.
+fn draw_results(fb: *mut u32, w: usize, h: usize, total: usize, l: &Layout, st: &SpotlightState, p: &Palette) {
+    let sc = l.scale;
+    let s = sc as usize;
+    let line_h = super::glyphs::UI_H * s;
+    let area = l.results_area();
+    fill(fb, w, h, total, (area.0, area.1.saturating_sub(5 * s), area.2, s), p.divider);
+    for i in 0..(st.results as usize).min(RESULT_ROWS) {
+        let Some(r) = l.result_rect(i) else { break };
+        let selected = st.result_sel == Some(i as u8);
+        if selected {
+            fill_rounded(fb, w, h, total, r, 10 * s, p.tile_sel);
+            stroke_rounded(fb, w, h, total, r, 10 * s, 2 * s, p.accent);
+        }
+        // Rounded badge with the result's kind.
+        let bsz = r.3.saturating_sub(12 * s).min(36 * s);
+        let bx = r.0 + 10 * s;
+        let by = r.1 + r.3.saturating_sub(bsz) / 2;
+        fill_rounded(fb, w, h, total, (bx, by, bsz, bsz), 9 * s, if selected { p.pill_active } else { p.pill_bg });
+        let badge = row_text(i, 2);
+        let bw = super::glyphs::ui_width(badge, sc).unwrap_or(0);
+        draw_text(fb, w, h, total, badge, bx + bsz.saturating_sub(bw) / 2, by + bsz.saturating_sub(line_h) / 2,
+            if selected { p.on_active } else { p.ink }, sc, bsz);
+        // Title over a dimmer subtitle.
+        let tx = bx + bsz + 12 * s;
+        let tw = (r.0 + r.2).saturating_sub(tx + 10 * s);
+        let two = 2 * line_h + 2 * s;
+        let ty = r.1 + r.3.saturating_sub(two) / 2;
+        draw_text(fb, w, h, total, row_text(i, 0), tx, ty, p.ink, sc, tw);
+        draw_body_text(fb, w, h, total, row_text(i, 1), tx, ty + line_h + 2 * s, p.subtext, sc, tw);
+    }
+}
 static mut STATE: SpotlightState = SpotlightState::closed();
 
 /// Handle `OP_SPOTLIGHT_QUERY` from Shell (24 ASCII query bytes).
@@ -538,8 +598,14 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
 
     // 4. App Icon Grid (5 columns x 4 rows)
     let (order, count) = filter_catalog(st.category, st.query.as_str());
-    let shown = count.min(spotlight::GRID_COLS * spotlight::GRID_ROWS);
-    if shown == 0 {
+    let cap = if st.results > 0 { spotlight::GRID_COLS } else { spotlight::GRID_COLS * spotlight::GRID_ROWS };
+    let shown = count.min(cap);
+    if st.results > 0 {
+        draw_results(fb, w, h, total, &l, &st, &p);
+    }
+    if shown == 0 && st.results > 0 {
+        // Only result rows match: they have the whole list.
+    } else if shown == 0 {
         let msg: &[u8] = if calc.is_some() {
             b"Calculator result ready above"
         } else if quick_cmd.is_some() {
@@ -554,7 +620,7 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
         let ty = l.grid_area.1 + l.grid_area.3.saturating_sub(line_h) / 2;
         draw_body_text(fb, w, h, total, msg, tx, ty, p.subtext, sc, l.grid_area.2);
     } else {
-        let sel_idx = (st.selected as usize).min(shown - 1);
+        let sel_idx = if st.result_sel.is_some() { usize::MAX } else { (st.selected as usize).min(shown - 1) };
         for i in 0..shown {
             let Some(tr) = l.tile_rect(i) else { break };
             let cat_idx = order[i];
@@ -621,7 +687,7 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
     // 5. Footer Shortcut Bar: "Arrows Select   Enter Open   Tab Filter   Esc Close"
     let ft = l.footer;
     fill(fb, w, h, total, (ft.0, ft.1, ft.2, s), p.divider);
-    let hints = FOOTER_HINTS.as_bytes();
+    let hints = if st.results > 0 { FOOTER_RESULTS.as_bytes() } else { FOOTER_HINTS.as_bytes() };
     let hw = super::glyphs::ui_body_width(hints, sc).unwrap_or(0);
     let hx = ft.0 + ft.2.saturating_sub(hw.min(ft.2)) / 2;
     let hy = ft.1 + ft.3.saturating_sub(line_h) / 2;

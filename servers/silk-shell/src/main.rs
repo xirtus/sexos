@@ -10722,9 +10722,10 @@ unsafe fn wm_action(action: wm::WmAction) -> bool {
     use wm::WmAction as A;
     let before = (ACTIVE_SCENE_IDX, FOCUSED_SURFACE_ID);
     let done = match action {
-        // Super alone and Super+D: one launcher (Spotlight search with the Control Hub docked).
-        A::Launcher | A::Spotlight => spotlight_glue::toggle(),
-        A::CommandPalette => toggle_command_palette(),
+        // Super alone, Super+D and Super+Shift+D: one launcher (Spotlight search with
+        // Voyeur's results and the Control Hub docked). The old text palette is no
+        // longer shown to people; proofs still drive it directly.
+        A::Launcher | A::Spotlight | A::CommandPalette => spotlight_glue::toggle(),
         A::Terminal => toggle_spindle(),
         A::Workspace(n) => {
             if n < WORKSPACE_COUNT {
@@ -10835,7 +10836,7 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
         wm::Chord::Consume=>return true,
         wm::Chord::Act(action)=>{
             if COMMAND_PALETTE_OPEN && action!=wm::WmAction::CommandPalette {toggle_command_palette();}
-            if spotlight_glue::is_open() && !matches!(action,wm::WmAction::Launcher|wm::WmAction::Spotlight) {spotlight_glue::close("chord");}
+            if spotlight_glue::is_open() && !matches!(action,wm::WmAction::Launcher|wm::WmAction::Spotlight|wm::WmAction::CommandPalette) {spotlight_glue::close("chord");}
             wm_action(action);return true;
         }
     }
@@ -18578,9 +18579,19 @@ unsafe fn power_button_dialog() {
 
 /// Set while the palette runs a command because the user pressed Enter.
 static mut PALETTE_FROM_KEY: bool = false;
+/// Runs palette row `index` (a Voyeur result Spotlight carried out).
+unsafe fn launcher_command_at(index: u8) -> bool {
+    COMMAND_LIST.get(index as usize).map_or(false, |c| launcher_command(c.name))
+}
 /// Runs a command palette row from the unified launcher (Spotlight's System
 /// tiles) by its palette name, as if the person pressed Enter on that row.
 unsafe fn launcher_command(name: &str) -> bool {
+    // Launcher tiles that open the modern view rather than a palette row.
+    if name == "Desktop Overview" {
+        let ok = overview_toggle();
+        sex_pdx::serial_record!("[shell.launcher.command] name={} ok={}", name, ok as u8);
+        return ok;
+    }
     let Some(idx) = COMMAND_LIST.iter().position(|c| c.name == name) else {
         sex_pdx::serial_record!("[shell.launcher.command] name={} ok=0 reason=unknown", name);
         return false;

@@ -25,8 +25,8 @@ def main():
  try:
   g['wait'](r'\[app.private.retired\] target=41 ',0,120);time.sleep(3)
   # Focus Spindle through the launcher.
-  s=len(t());press('meta_l','shift','d');g['wait'](r'\[shell.palette.open\]',s,30);time.sleep(.5)
-  type_text('term');press('ret');g['wait'](r'\[command_palette.execute\] cmd=0 ',s,30);time.sleep(2)
+  # Super+Enter: the terminal (the launcher is Spotlight now; its Enter starts the Spindle program).
+  s=len(t());press('meta_l','ret');g['wait'](r'\[shell.wm.action\] action=Terminal done=1',s,30);time.sleep(2)
   m=notify('Build done','3 warnings in sexnet');assert m[1]=='Spindle' and m[2]=='Build done' and m[3]=='20' and m[4]=='1',m.groups()
   shot('01-panel-notice')
   s=len(t());g['wait'](r'\[shell.notify.hide\] history=1',s,20)
