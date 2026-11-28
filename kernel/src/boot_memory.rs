@@ -498,7 +498,9 @@ pub fn init_pixel_regions(display: u32) {
     // each block is the size eight single ones were.
     let group: usize = if roomy { 4 } else { 8 };
     let mut base = 0u64;
+    let rows = if roomy { rows } else { programs().filter(|r| r.ordinal <= sex_pdx::pixel_region::SMALL_MACHINE_ROWS).count() };
     for (k, row) in programs().enumerate() {
+        if k >= rows { break; }
         if k % group == 0 { base = backing(length * group.min(rows - k) as u64); }
         if row.target == 0 { continue; }
         let physical = base + (k % group) as u64 * length;
@@ -510,7 +512,7 @@ pub fn init_pixel_regions(display: u32) {
         grant(second, display_slot(k), RegionGrant { region_id: region_id(k), virtual_base: second_va, length,
             rights: QUERY_VIEW | READ, dma_base: None, peer_pd: Some(first.id) });
     }
-    crate::serial_println!("[boot.pixel.regions] display={} bytes={} whole_pages={} runtime_mint=0", display, length, roomy as u8);
+    crate::serial_println!("[boot.pixel.regions] display={} bytes={} whole_pages={} rows={} runtime_mint=0", display, length, roomy as u8, rows);
 }
 
 /// One sound ring per program row: the program writes sound, Bell mixes and plays it

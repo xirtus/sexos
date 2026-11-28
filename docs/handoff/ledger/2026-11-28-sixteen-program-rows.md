@@ -14,3 +14,8 @@ domains are made at launch instead of at BOOT (see the runtime program slots pla
 - The display scene host gate runs its test binary with a 32 MiB stack,
   because the larger scene snapshot overflowed the default 8 MiB test stack.
 - Goldens updated for 45 catalog rows and 83 desktop surfaces.
+- Machines with less than `pixel_region::ROOMY_BYTES` (1.5 GiB) free at boot give
+  pixels to the first `SMALL_MACHINE_ROWS` (8) program rows only, and Shell offers
+  rows past 8 only when program memory is at least 2 GiB. The 512 MiB and 1 GiB QEMU
+  gates otherwise lost about 44 MiB to eight idle windows (leak gate `no_memory`,
+  heap gate under twice the RAM). Lazy pixel pages (plan stage 3) lift this.
