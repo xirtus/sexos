@@ -7715,7 +7715,9 @@ dependencies = [
  "sex-fetch",
  "sex-gl",
  "sex-html",
+ "sex-ice",
  "sex-image",
+ "sex-rtc",
  "sex-webaudio",
  "sha2 0.10.9",
  "wasmi",
@@ -7921,6 +7923,21 @@ dependencies = [
  "serde",
  "sex-pdx",
  "spin",
+]
+
+[[package]]
+name = "sex-rtc"
+version = "0.1.0"
+dependencies = [
+ "image-webp 0.2.4 (registry+https://github.com/rust-lang/crates.io-index)",
+ "rand_chacha",
+ "rand_core 0.6.4",
+ "serde_json",
+ "sex-dtls",
+ "sex-ice",
+ "sex-rtp",
+ "sex-sdp",
+ "sex-srtp",
 ]
 
 [[package]]
@@ -11004,10 +11021,12 @@ dependencies = [
  "sex-extensions",
  "sex-fetch",
  "sex-gl",
+ "sex-ice",
  "sex-image",
  "sex-js",
  "sex-media",
  "sex-pdx",
+ "sex-rtc",
  "sex-shields",
  "sex-uvc",
  "sex-web",

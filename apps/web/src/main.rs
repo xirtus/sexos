@@ -18,6 +18,7 @@ mod download;
 mod webfont;
 mod media;
 mod capture;
+mod rtc;
 mod webaudio;
 mod recorder;
 mod mse;
@@ -332,6 +333,11 @@ struct Browser {
     extensions: extensions::Extensions,
     /// The camera and microphone pages asked for, and the question card.
     capture: capture::Capture,
+    /// Pages' WebRTC peer connections: their sockets and codecs.
+    rtc: rtc::Rtc,
+    /// The camera picture last given to the senders (`capture.seq`).
+    rtc_camera_seq: u32,
+    rtc_screen_seq: u32,
     /// The pages' Web Audio graphs, and the sound ring when they play.
     webaudio: webaudio::WebAudio,
     /// Pages' MediaRecorders, and what this build can record (sex-js `Recorders::codecs`).
@@ -1299,8 +1305,9 @@ impl Browser {
         doc.capture = Some(self.capture.shared.clone());
         doc.audio = Some(self.webaudio.hub.clone());
         doc.recorders.codecs = self.recorder_codecs;
-        // The page before lets go of the camera and microphone, its recorders end and its sound stops.
-        if self.in_frame.is_none() { let old = self.doc.get().owner(); self.capture.page_left(old); self.recorders.page_left(old); self.webaudio.hub.borrow_mut().page_left(old); }
+        // The page before lets go of the camera and microphone, its recorders end, its sound stops and its peer connections close.
+        if self.in_frame.is_none() { let old = self.doc.get().owner(); self.capture.page_left(old); self.recorders.page_left(old); self.webaudio.hub.borrow_mut().page_left(old); self.rtc.page_left(old); }
+        doc.rtc = Some(self.rtc.hook());
         doc.wall = wall;
         doc.referrer = referrer;
         doc.parent_origin = self.parent.as_deref().and_then(|p| sex_fetch::Url::parse(p).ok()).map(|u| u.origin());
@@ -1566,7 +1573,8 @@ impl Browser {
         let capture_next = self.capture_tick();
         let audio_next = self.webaudio_tick();
         let recorder_next = self.recorder_tick();
-        let capture_next = match (recorder_next, capture_next) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) };
+        let rtc_next = self.rtc_tick();
+        let capture_next = [recorder_next, rtc_next].into_iter().flatten().fold(capture_next, |c, n| Some(c.map_or(n, |c| c.min(n))));
         let media_next = self.media_tick();
         let soonest = |a: Option<u64>, b: Option<u64>| match (a, b) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) };
         let media_next = soonest(soonest(media_next, capture_next), audio_next);
@@ -1610,8 +1618,10 @@ impl Browser {
         let owner = doc.owner();
         let asks = core::mem::take(&mut doc.capture_asks);
         let uses = doc.capture_use.take();
+        let screen = doc.screen_use.take();
         if let Some((a, v)) = uses { self.capture.uses(owner, a, v); }
-        if asks.is_empty() && uses.is_none() { return; }
+        if let Some(on) = screen { self.capture.uses_screen(owner, on); }
+        if asks.is_empty() && uses.is_none() && screen.is_none() { return; }
         let shown = self.capture.take(owner, asks, framed);
         if let Some(card) = self.capture.prompt().filter(|_| shown) {
             let (r, b) = sex_web::permission_rects(&card, self.surface.w, self.show_bookmarks_bar);
@@ -1626,7 +1636,7 @@ impl Browser {
     /// microphone flowing. Returns how soon to come back.
     #[inline(never)]
     fn capture_tick(&mut self) -> Option<u64> {
-        let (fresh, card, next) = self.capture.tick(sex_pdx::get_ticks());
+        let ((fresh, fresh_screen), card, next) = self.capture.tick(sex_pdx::get_ticks());
         if card { self.frame_dirty = true; }
         let owner = self.doc.get().owner();
         let answers: Vec<String> = self.capture.answers.drain(..).filter(|(o, _)| *o == owner).map(|(_, t)| t).collect();
@@ -1649,13 +1659,15 @@ impl Browser {
             }
         }
         let mut changed: Vec<String> = Vec::new();
-        if fresh && self.capture.owner() == owner {
-            if let Some(pic) = self.capture.picture.clone() {
-                let seq = self.capture.seq;
-                for m in self.media.iter_mut() {
-                    if m.live_step(&mut self.fonts, &pic, seq) { changed.push(m.picture_name()); }
-                    relayout |= core::mem::take(&mut m.resized);
-                }
+        // Each stream element shows its own source: the camera or the shared screen.
+        if (fresh || fresh_screen) && self.capture.owner() == owner {
+            let camera = self.capture.picture.clone().filter(|_| fresh).map(|p| (p, self.capture.seq));
+            let screen = self.capture.screen_picture.clone().filter(|_| fresh_screen).map(|p| (p, self.capture.screen_seq));
+            for m in self.media.iter_mut() {
+                if m.live_src != "video" && m.live_src != "screen" { continue; }
+                let Some((pic, seq)) = (if m.live_screen { screen.as_ref() } else { camera.as_ref() }) else { continue };
+                if m.live_step(&mut self.fonts, pic, *seq) { changed.push(m.picture_name()); }
+                relayout |= core::mem::take(&mut m.resized);
             }
         }
         if !changed.is_empty() { self.doc.get().pictures = self.fonts.images.clone(); }
@@ -1743,6 +1755,58 @@ impl Browser {
             self.after_script(true);
         }
         Some(next.map_or(0, |n| n.min(10)))
+    }
+
+    /// Peer connections: sockets, the camera and microphone to the senders, and remote
+    /// pictures into the stream elements that show them. Returns how soon to come back.
+    #[inline(never)]
+    fn rtc_tick(&mut self) -> Option<u64> {
+        let idle = self.rtc.idle();
+        self.capture.keep_heard = !idle;
+        if idle { self.capture.heard.clear(); }
+        let camera = if self.capture.seq != self.rtc_camera_seq { self.rtc_camera_seq = self.capture.seq; self.capture.picture.clone() } else { None };
+        let screen = if self.capture.screen_seq != self.rtc_screen_seq { self.rtc_screen_seq = self.capture.screen_seq; self.capture.screen_picture.clone() } else { None };
+        let mic = core::mem::take(&mut self.capture.heard);
+        self.rtc.audible = self.media.iter().filter(|m| !m.live_sound.is_empty() && !m.muted && m.want_play).map(|m| m.live_sound.clone()).collect();
+        let (events, next) = self.rtc.tick(&mut self.window, camera.as_ref(), screen.as_ref(), &mic);
+        let owner = self.doc.get().owner();
+        let mine: Vec<String> = events.into_iter().filter(|(o, _)| *o == owner).map(|(_, t)| t).collect();
+        if !mine.is_empty() {
+            if let Some(script) = self.doc.script() {
+                for e in &mine {
+                    if let Err(sex_js::Error::Trapped(why)) = script.dispatch(e) { sex_pdx::serial_record!("[web.script] trapped={}", why); break; }
+                }
+                self.after_script(true);
+            }
+        }
+        // Remote pictures into the elements showing them.
+        let mut changed: Vec<String> = Vec::new();
+        let mut relayout = false;
+        for m in self.media.iter_mut() {
+            if m.live.is_none() || !m.live_src.starts_with("rtc:") { continue; }
+            if let Some((pic, seq)) = self.rtc.picture(&m.live_src) {
+                if m.live_step(&mut self.fonts, &pic, seq) { changed.push(m.picture_name()); }
+                relayout |= core::mem::take(&mut m.resized);
+            }
+        }
+        if !changed.is_empty() {
+            self.doc.get().pictures = self.fonts.images.clone();
+            if relayout {
+                self.relayout();
+                self.draw();
+            } else {
+                let (px, pw) = self.pane();
+                let pixels = &mut self.window.pixels()[..self.surface.pixels];
+                if !self.full_redraw && self.in_frame.is_none() && !self.surface.empty() && sex_web::repaint_pictures(&self.page, &mut self.fonts, pixels, self.surface.w, self.surface.h, self.scroll, px, pw, &changed) {
+                    self.window.show_pixels(self.surface.w as usize, self.surface.h as usize);
+                } else {
+                    self.draw();
+                }
+            }
+            self.media_asked = true;
+        }
+        if !mine.is_empty() { self.media_asked = true; }
+        next
     }
 
     /// The person answered the browser's question card (None: Escape).
@@ -2722,7 +2786,7 @@ pub extern "C" fn _start() -> ! {
     let mut b = Browser { #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::Canvases::new(), media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, nav_from: None, frames_check: false,
         tabs: Vec::new(), active: 0, forward: Vec::new(), profile: Default::default(), code_store: Default::default(), suggestions: Vec::new(), chosen: None,
         find: None, find_at: 0, marks: Vec::new(), finding: false, laid_zoom: 100, sockets: Vec::new(), downloads: Vec::new(), download_status: None, web_fonts: Vec::new(),
-        shields: shields::Shields::empty(), extensions: Default::default(), blocked: 0, next_kind: None, http_ok: Vec::new(), last_selftest_failed: None, context_menu: None, show_bookmarks_bar: false, vertical: false, split: None, groups: Vec::new(), panel: false, keep_session: env!("CARGO_BIN_NAME") == "web", visiting: false, naming: None, session_saved: String::new(), capture: capture::Capture::empty(), recorders: Default::default(), recorder_codecs: recorder::codecs(), webaudio: webaudio::WebAudio::new() };
+        shields: shields::Shields::empty(), extensions: Default::default(), blocked: 0, next_kind: None, http_ok: Vec::new(), last_selftest_failed: None, context_menu: None, show_bookmarks_bar: false, vertical: false, split: None, groups: Vec::new(), panel: false, keep_session: env!("CARGO_BIN_NAME") == "web", visiting: false, naming: None, session_saved: String::new(), capture: capture::Capture::empty(), rtc: rtc::Rtc::new(), rtc_camera_seq: 0, rtc_screen_seq: 0, recorders: Default::default(), recorder_codecs: recorder::codecs(), webaudio: webaudio::WebAudio::new() };
     b.profile = profile::Profile::load(&mut b.window, wall());
     b.vertical = profile::vertical_tabs(&mut b.window);
     b.view = b.page_view();
@@ -2732,7 +2796,8 @@ pub extern "C" fn _start() -> ! {
     (b.jar, b.storage) = b.profile.store(&mut b.window, b.jarbox, wall());
     b.shields = shields::Shields::load(&mut b.window);
     b.extensions = extensions::Extensions::load(&mut b.window);
-    b.capture = capture::Capture::new(&mut b.window, given.split_ascii_whitespace().any(|a| a == "--fake-media"), b.jarbox == profile::Jarbox::Private);
+    let flag = |f: &str| given.split_ascii_whitespace().any(|a| a == f);
+    b.capture = capture::Capture::new(&mut b.window, flag("--fake-media"), flag("--fake-screen"), b.jarbox == profile::Jarbox::Private);
     b.capture.mic_tap = Some(b.webaudio.hub.clone());
     let first_tab = tabs::Tab::blank(&b);
     b.tabs.push(first_tab);

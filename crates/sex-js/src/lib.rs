@@ -156,13 +156,27 @@ pub mod op {
     /// the page may ask at all; (`ask`, id, audio 0/1, video 0/1, audio device, video
     /// device) a `getUserMedia` call, which the browser answers with
     /// `capture\tID\tRESULT\tAUDIO_LABEL\tAUDIO_ID\tVIDEO_LABEL\tVIDEO_ID\tW\tH\tFPS`,
-    /// RESULT `ok`, `denied`, `none` or `busy`; (`use`, audio 0/1, video 0/1) which
-    /// kinds the page's live tracks still use, so the browser can let the others go;
-    /// (`devices`) the `enumerateDevices` lines; (`state`, `camera` or `microphone`) the
-    /// permission state. The browser also dispatches `capturegone\tKIND` when a device
-    /// stops (unplugged, or the person took it back), `capturemute\tKIND\t0|1`, and
-    /// `devicechange`.
+    /// RESULT `ok`, `denied`, `none` or `busy`; (`display`, id) a `getDisplayMedia`
+    /// call, which the Shell asks the person about and the browser answers the same
+    /// way, with `\tSURFACE` (`monitor` or `window`) after FPS and `screen` as the
+    /// video id; (`use`, audio 0/1, video 0/1, screen 0/1) which kinds the page's live
+    /// tracks still use, so the browser can let the others go; (`devices`) the
+    /// `enumerateDevices` lines; (`state`, `camera` or `microphone`) the permission
+    /// state. The browser also dispatches `capturegone\tKIND` (KIND `audio`, `video` or
+    /// `screen`) when a device stops (unplugged, the person took it back, or stopped
+    /// sharing), `capturemute\tKIND\t0|1`, and `devicechange`.
     pub const CAPTURE: u32 = 40;
+    /// WebRTC peer connections (`RTCPeerConnection`), run by the browser (sex-rtc): (`new`,
+    /// ICE servers as `url\tusername\tcredential` lines, `all` or `relay`) answers
+    /// `{"id":N,...}`; then (verb, id, ...) with verb `offer`, `answer`, `local`/`remote`
+    /// (type, sdp; an empty sdp is made by the browser), `addtrack`/`addtransceiver`
+    /// (kind, direction, source, stream ids, track id, encodings), `removetrack`,
+    /// `direction`, `stop`, `prefs`, `replace`, `params` (transceiver, ...), `candidate`
+    /// (line, mid), `desc`, `stats`, `close`, `restart`. Answers JSON with the peer's
+    /// `state`, or `!Name\tmessage` for an error. The browser dispatches
+    /// `rtc\tID\tcandidate\tMID\tLINE` (empty LINE: gathering done), `rtc\tID\tgathering|ice|connection\tSTATE`
+    /// and `rtc\tID\tunmute\tTRANSCEIVER`. A remote track's pictures are the live source `rtc:ID:N`.
+    pub const RTC: u32 = 42;
     /// Web Audio (`AudioContext` and its nodes): a text verb of
     /// `sex_webaudio::Hub::call` (new, node, connect, connectparam, disconnect, param,
     /// get, set, start, stop, state, time, reduction). The graph runs in the browser;

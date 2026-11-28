@@ -225,6 +225,13 @@ impl Agent {
     pub fn controlling(&self) -> bool { self.controlling }
     pub fn state(&self) -> State { self.state }
     pub fn local_candidates(&self) -> &[Candidate] { &self.locals }
+    /// Counts for diagnostics: (local candidates, remote candidates, pairs waiting,
+    /// in progress, succeeded, failed).
+    pub fn pair_counts(&self) -> (usize, usize, [usize; 4]) {
+        let mut c = [0usize; 4];
+        for p in &self.pairs { c[match p.state { PairState::Waiting => 0, PairState::InProgress => 1, PairState::Succeeded => 2, PairState::Failed => 3 }] += 1; }
+        (self.locals.len(), self.remotes.len(), c)
+    }
     /// The selected pair: local base (or relayed address) and peer.
     pub fn selected(&self) -> Option<(SocketAddr, SocketAddr)> {
         let p = &self.pairs[self.selected?];
