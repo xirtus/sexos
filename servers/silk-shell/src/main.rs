@@ -10912,11 +10912,7 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
         }
         desktop_keys::Action::SwitchEnd(keep)=>{switcher_end(keep);true}
         desktop_keys::Action::Volume(step)=>{volume_key(step);true}
-        desktop_keys::Action::Brightness(up)=>{
-            // The GPU's own backlight (Intel eDP: ACPI only asks a graphics driver), and
-            // ACPI for panels the firmware drives itself.
-            let _=pdx_call(SLOT_DISPLAY,sex_pdx::power::OP_DISPLAY_BACKLIGHT,up as u64,0,0);
-            let _=laptop_command(if up{Command::BrightnessUp}else{Command::BrightnessDown});true}
+        desktop_keys::Action::Brightness(up)=>{brightness_key(up);true}
         desktop_keys::Action::MicVolume(step)=>{mic_volume_key(step);true}
         desktop_keys::Action::Bluetooth=>bt_panel::toggle_power(),
         desktop_keys::Action::Close=>{
@@ -11312,6 +11308,12 @@ unsafe fn volume_key(step:i8) {
 }
 /// A microphone mute or gain key: Bell updates the mic state and answers with the
 /// master state word, shown in the panel OSD. `step` 0 toggles mic mute.
+/// A brightness key: the GPU's own backlight (Intel eDP: ACPI only asks a graphics
+/// driver), and ACPI for panels the firmware drives itself.
+unsafe fn brightness_key(up:bool) {
+    let _=pdx_call(SLOT_DISPLAY,sex_pdx::power::OP_DISPLAY_BACKLIGHT,up as u64,0,0);
+    let _=laptop_command(if up{Command::BrightnessUp}else{Command::BrightnessDown});
+}
 unsafe fn mic_volume_key(step:i8) {
     use sex_pdx::sound_mixer as mixer;
     let (action,a)=if step==0{(mixer::MUTE_MIC,2)}else{(mixer::STEP_MIC,step as i64 as u64)};
