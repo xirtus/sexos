@@ -55,6 +55,10 @@ pub const QUERY_MAX: usize = 24;
 /// Logical overlay dimensions at 1x scale (`~720x540`).
 pub const PANEL_W: usize = 720;
 pub const PANEL_H: usize = 540;
+/// Logical width the Control Hub takes beside Spotlight (`meta_hub::Layout`), and the
+/// least it needs to dock there.
+pub const HUB_DOCK_W: usize = 348;
+pub const HUB_DOCK_MIN_W: usize = 216;
 
 /// Grid dimensions: 5 columns x 4 rows = 20 visible SexOS apps per view.
 pub const GRID_COLS: usize = 5;
@@ -1395,7 +1399,11 @@ impl Layout {
 
         let pw = (PANEL_W * s).min(avail_w);
         let ph = (PANEL_H * s).min(avail_h);
-        let px = (screen_w.saturating_sub(pw)) / 2;
+        // The Control Hub docks flush to the right as one panel (Super opens both): the
+        // pair is centred together when the screen has room for the hub's width.
+        let room = avail_w.saturating_sub(pw);
+        let dock = if room >= HUB_DOCK_MIN_W * s { room.min(HUB_DOCK_W * s) } else { 0 };
+        let px = margin + (avail_w.saturating_sub(pw + dock)) / 2;
         let py = (bar_h + margin + avail_h.saturating_sub(ph) / 3)
             .min(screen_h.saturating_sub(ph + margin))
             .max(bar_h + margin);

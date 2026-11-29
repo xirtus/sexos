@@ -488,9 +488,19 @@ impl Layout {
 
         let mut panel: Option<Rect> = None;
 
+        // 0. Beside Spotlight: one panel. Flush against its right edge, same top and
+        // height, so the two read as a single launcher (Andreas, x17 test 48: two
+        // windows of different shapes looked disjointed).
+        if mode == MODE_SPOTLIGHT && aw > 0 && ah >= min_h && ay >= top_min && ay + ah <= bot_max {
+            let x = ax + aw;
+            if right_max > x && right_max - x >= min_w {
+                panel = Some((x, ay, (right_max - x).min(pref_w), ah));
+            }
+        }
+
         // 1. Preferred side-by-side: cleanly to the RIGHT of Command Palette / Spotlight.
         let right_x = ax.saturating_add(aw).saturating_add(gap);
-        if right_max > right_x && right_max - right_x >= min_w && avail_h >= min_h {
+        if panel.is_none() && right_max > right_x && right_max - right_x >= min_w && avail_h >= min_h {
             let pw = (right_max - right_x).min(pref_w);
             let ph = avail_h.min(pref_h);
             let py = pick_y(ph);
@@ -548,7 +558,8 @@ impl Layout {
         let dock_h = if ph < 380 * s { 40 * s } else { 48 * s };
         let fixed_sum = pad_y * 2 + hdr_h + gap_y * 6 + tile_gap * 2 + slider_h * 2 + media_h + dock_h;
         let rem_for_tiles = ph.saturating_sub(fixed_sum);
-        let tile_h = (rem_for_tiles / 3).clamp(36 * s, 54 * s);
+        // Taller tiles when docked to Spotlight's full height, so the column has no empty foot.
+        let tile_h = (rem_for_tiles / 3).clamp(36 * s, 76 * s);
 
         let mut cy = py + pad_y;
         let header = (inner_x, cy, inner_w, hdr_h);

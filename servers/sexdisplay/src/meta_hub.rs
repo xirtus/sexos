@@ -142,16 +142,17 @@ fn palette(st: &MetaHubState) -> Palette {
             accent_fill,
             on_accent,
         },
+        // The hub and Spotlight are one panel: the same glass, rim, tiles and text.
         Mode::Dark => Palette {
-            bg: 0x000B_0C10,
-            tile_bg: 0x0016_1821,
-            tile_hover: 0x0021_2533,
-            trough: 0x0013_1620,
-            rim: 0x002A_2D37,
+            bg: nr::DARK_MENU_BG & 0x00FF_FFFF,
+            tile_bg: nr::DARK_SPOTLIGHT_TILE & 0x00FF_FFFF,
+            tile_hover: nr::DARK_MENU_HOVER & 0x00FF_FFFF,
+            trough: nr::DARK_SPOTLIGHT_INPUT & 0x00FF_FFFF,
+            rim: nr::DARK_MENU_RIM & 0x00FF_FFFF,
             specular: nr::DARK_SPECULAR & 0x00FF_FFFF,
-            divider: 0x0023_2734,
-            ink: 0x00F1_F5F9,
-            subtext: 0x0094_A3B8,
+            divider: nr::DARK_MENU_DIVIDER & 0x00FF_FFFF,
+            ink: nr::DARK_TEXT & 0x00FF_FFFF,
+            subtext: nr::DARK_MENU_SUBTEXT & 0x00FF_FFFF,
             accent,
             accent_fill,
             on_accent,
@@ -606,7 +607,7 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
             total,
             inner,
             p.bg,
-            if desk().mode == Mode::Dark { 120 } else { 88 },
+            if desk().mode == Mode::Dark { 104 } else { 84 },
         );
         tint_glass(
             fb,
@@ -615,7 +616,7 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
             total,
             (inner.0, inner.1, inner.2, s),
             p.specular,
-            if desk().mode == Mode::Dark { 44 } else { 90 },
+            if desk().mode == Mode::Dark { 34 } else { 80 },
         );
     }
     crate::frost::rim(fb, w, h, total, l.panel, s, p.rim);
