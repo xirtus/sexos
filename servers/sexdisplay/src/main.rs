@@ -5727,8 +5727,14 @@ pub extern "C" fn _start() -> ! {
                         let pixels = sex_pdx::pixel_region::page_span(unsafe { PIXEL_BYTES[k] }, page).1 as usize / 4;
                         let w = ((msg.arg1 >> 32) as usize).min(pixels);
                         let h = if w == 0 { 0 } else { ((msg.arg1 & 0xFFFF_FFFF) as usize).min(pixels / w) };
+                        let same_shape = unsafe { PIXEL_SIZE[k] } == (w, h) && w != 0;
                         unsafe { PIXEL_SIZE[k] = (w, h); PIXEL_PAGE[k] = page; }
-                        needs_full_redraw = true;
+                        // A new picture of the same size changes only that window: redraw its
+                        // rectangle, not the desktop, wallpaper and every other window's frame
+                        // and shadow (a tiled window's every frame used to cost a full screen).
+                        let (fw, fh) = unsafe { (FB_W as usize, FB_H as usize) };
+                        let rect = same_shape.then(|| unsafe { SURFACES.iter().find(|s| s.active && s.surface_id == msg.arg0).map(|s| FRAME_GROUPS.rect(s, fw, fh)) }).flatten();
+                        match rect { Some(r) if r.2 != 0 && r.3 != 0 => text_damage.add(r, fw, fh), _ => needs_full_redraw = true }
                         sex_pdx::serial_record!("[display.app.pixels] target={} surface={} w={} h={}", msg.caller_pd, msg.arg0, w, h);
                     }
                     // From here on only `page` is read: the program may paint the other.
