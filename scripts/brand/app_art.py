@@ -114,7 +114,7 @@ def line(name, tone, width, *pts):
 
 # ---- The drawings (96-unit square; the tile spans 4..92) -------------------
 
-def spindle(n="spindle"):
+def spinning_wheel(n="loom"):
     cx, cy = 58, 36
     art(n, "shade", P().poly([(30, 52), (22, 82), (26, 82), (34, 54)]).poly([(60, 62), (70, 82), (74, 82), (64, 60)]).rrect(24, 77, 46, 3.4, 1.5))
     art(n, "light", P().circle(cx, cy, 24).circle(cx, cy, 19, hole=True))
@@ -213,12 +213,18 @@ def tatami(n="tatami"):
     art(n, "deep", weave)
 
 
-def loom(n="loom"):
-    art(n, "shade", P().M(14, 28).Q(14, 22, 20, 22).L(38, 22).L(44, 28).L(76, 28).Q(82, 28, 82, 34).L(82, 72).L(14, 72).Z())
-    art(n, "light", P().M(12, 38).Q(12, 34, 16, 34).L(80, 34).Q(84, 34, 84, 38).L(84, 72).Q(84, 78, 78, 78).L(18, 78).Q(12, 78, 12, 72).Z())
-    # a woven band across the front
-    art(n, "e2b04a", P().rrect(12, 50, 72, 4, 0))
-    art(n, "cut", P().rrect(12, 56, 72, 2.5, 0))
+def spindle(n="spindle"):
+    # A kite-string spindle: white thread wound between two red discs on a red handle.
+    red, redk = "e0452f", "b8321f"
+    rot = lambda p: p.rotated(-45, 48, 48)
+    art(n, red, rot(P().M(6, 48).Q(6, 45, 10, 45).L(86, 45.6).Q(90, 46, 90, 48).Q(90, 50, 86, 50.4).L(10, 51).Q(6, 51, 6, 48).Z()))
+    art(n, "light", rot(P().rrect(33, 30, 30, 36, 4)))
+    bands = P()
+    for x in (39, 45, 51, 57): bands.M(x, 31).Q(x + 3, 48, x, 65)
+    art(n, "shade", rot(bands), 1.2)
+    art(n, redk, rot(P().rrect(27.5, 25, 7, 46, 3.5).rrect(61.5, 25, 7, 46, 3.5)))
+    art(n, red, rot(P().rrect(29, 25, 5.5, 46, 2.75).rrect(63, 25, 5.5, 46, 2.75)))
+    art(n, "ffffff66", rot(P().rrect(35, 33, 26, 4, 2)))
 
 
 def assuit(n="assuit"):
@@ -378,7 +384,7 @@ def mirror(n="mirror"):
     art(n, "ffffffaa", P().poly([(34, 34), (44, 24), (48, 26), (36, 38)]))
 
 
-DRAW = [spindle, moan, voyeur, jot, vellum, splicy, tatami, loom, assuit, quil, kaleidoscope, qupid, abacus, bell, flirt,
+DRAW = [spinning_wheel, spindle, moan, voyeur, jot, vellum, splicy, tatami, assuit, quil, kaleidoscope, qupid, abacus, bell, flirt,
         spreadeagle, mesh, gaze, gestalt, sexshop, polyamour, mirror]
 
 
