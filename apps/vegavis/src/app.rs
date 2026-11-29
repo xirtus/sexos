@@ -248,12 +248,13 @@ impl App {
 
     fn execute(&mut self, _chat: u64, name: &str, args: &str) -> String {
         let a = match tools::arguments(args) { Ok(a) => a, Err(e) => return e };
-        let path = || tools::safe_path(a.str_of("path")).map(|p| format!("files/{p}"));
+        let _ = std::fs::create_dir_all("files");
+        let path = || confined("files", a.str_of("path"), name == "write_file");
         let r = match name {
             "current_time" => platform::time_text(platform::now()),
             "calculate" => match tools::calculate(a.str_of("expression")) { Ok(v) => tools::format_number(v), Err(e) => e },
             "list_folder" => match path() {
-                Ok(p) => { let _ = std::fs::create_dir_all("files"); match std::fs::read_dir(&p) {
+                Ok(p) => { match std::fs::read_dir(&p) {
                     Ok(d) => { let mut v: Vec<String> = d.flatten().map(|e| { let dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false); format!("{}{}", e.file_name().to_string_lossy(), if dir { "/" } else { "" }) }).collect(); v.sort(); if v.is_empty() { "(empty folder)".into() } else { v.join("\n") } }
                     Err(e) => format!("Can't list {p}: {e}"),
                 } }
@@ -718,6 +719,23 @@ fn assistant(ui: &mut egui::Ui, m: &Message, chat: &Chat, p: &Palette, size: f32
             }
         });
     });
+}
+
+/// `rel` inside the tools' folder `root`, refusing any path through a symbolic link (one
+/// could point outside it). `create`: the last parts may not exist yet.
+fn confined(root: &str, rel: &str, create: bool) -> Result<String, String> {
+    let rel = tools::safe_path(rel)?;
+    let mut at = std::path::PathBuf::from(root);
+    for part in rel.split('/').filter(|p| !p.is_empty()) {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_symlink() => return Err(format!("{rel} goes through a link; file tools stay inside Vegavis's files folder.")),
+            Ok(_) => {}
+            Err(_) if create => break,
+            Err(e) => return Err(format!("{rel}: {e}")),
+        }
+    }
+    Ok(if rel.is_empty() { root.to_string() } else { format!("{root}/{rel}") })
 }
 
 /// Vegavis's mark beside each answer: a small accent disc with a V.
