@@ -22,6 +22,8 @@ mod fs_service;
 pub mod page_cache;
 pub mod ipc_v2;
 mod organize;
+mod layout;
+mod layout_core;
 mod config_store;
 mod password_store;
 mod account_store;

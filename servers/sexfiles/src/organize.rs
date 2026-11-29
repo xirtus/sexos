@@ -202,6 +202,15 @@ fn place(fs: &mut F, path: &[u8], expected: Option<u64>, report: bool) -> (Outco
         Plan::Conflict { first, second } => return (Outcome::Conflict(first, second), 0, dest, 0),
         Plan::Ignore => return (Outcome::Stayed("not organized"), 0, dest, 0),
     };
+    // Destinations are spelled inside the person's home (`/Documents`): a file in
+    // `/Home/<handle>/Inbox` goes to `/Home/<handle>/Documents`.
+    let mut inside = [0u8; PATH_MAX];
+    let (home, _) = sex_organize::split_home(path);
+    let folder = if home.is_empty() || folder.starts_with(b"/Home/") || home.len() + folder.len() > PATH_MAX { folder } else {
+        inside[..home.len()].copy_from_slice(home);
+        inside[home.len()..home.len() + folder.len()].copy_from_slice(folder);
+        &inside[..home.len() + folder.len()]
+    };
     let Ok(n) = sex_organize::join_destination(folder, file_name(path), &mut dest) else { return (Outcome::Failed(w::NAME), rule, dest, 0) };
     if report { return (Outcome::Waiting, rule, dest, n); }
     let result = make_folders(fs, folder).and_then(|_| store::move_and_record(fs, path, &dest[..n], st.id)).and_then(|_| fs.commit());
@@ -240,6 +249,9 @@ fn make_folders(fs: &mut F, folder: &[u8]) -> Result<(), Error> {
 fn scan(fs: &mut F, report: bool, say: &mut dyn FnMut(&str)) -> (u32, u32) {
     let (mut moved, mut looked) = (0, 0);
     for dir in [&b"/Inbox"[..], b"/Downloads", b"/Desktop"] {
+        // After the folder layout's move these live in the person's home (`layout`).
+        let mut inside = [0u8; PATH_MAX];
+        let dir = match crate::layout::alias(dir, &mut inside) { Some(n) => &inside[..n], None => dir };
         scan_dir(fs, dir, report, say, &mut moved, &mut looked);
     }
     // Programs' own Downloads folders.

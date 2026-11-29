@@ -77,6 +77,20 @@ pub fn heal_idle() {
     }
 }
 /// Between requests: the Organizer's next event, once nothing waits to be committed.
+/// The folder layout's move-once (`layout`) waits for its turn between requests.
+pub fn layout_pending() -> bool {
+    crate::layout::pending() && !heal_pending() && matches!(unsafe { &*core::ptr::addr_of!(STATE) }, State::Ready(_))
+}
+/// Between requests, once the store has healed: the folder layout's move-once.
+pub fn layout_idle() {
+    if writes_pending() || !layout_pending() { return; }
+    let mut handle = [0u8; 32];
+    let n = crate::account_store::first_handle(&mut handle);
+    let State::Ready(fs) = (unsafe { &mut *core::ptr::addr_of_mut!(STATE) }) else { return };
+    let now = sex_pdx::civil_time_ms().map(|ms| ms / 1000).unwrap_or(0);
+    crate::layout::step(fs, n.map(|n| &handle[..n]), now);
+    forget_stats(None);
+}
 pub fn organize_idle() {
     if writes_pending() { return; }
     match unsafe { &mut *core::ptr::addr_of_mut!(STATE) } {
@@ -1298,6 +1312,24 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
             n
         };
         path = own; path_len = n;
+    }
+    // The person's folders moved into `/Home/<handle>` (`layout`): an old name is an
+    // alias for its new place, for every caller, both halves of a rename too.
+    if crate::layout::home().is_some() && r.kind != w::PREPARE {
+        let mut moved = [0u8; w::PATH_BYTES];
+        let split = if matches!(r.kind, w::RENAME | w::MOVE_IF_ID | w::ORGANIZE_MOVE) { path[..path_len].iter().position(|b| *b == 0) } else { None };
+        let (a, b) = match split { Some(i) => (&path[..i], Some(&path[i + 1..path_len])), None => (&path[..path_len], None) };
+        let n = match crate::layout::alias(a, &mut moved) { Some(n) => n, None if a.len() <= moved.len() => { moved[..a.len()].copy_from_slice(a); a.len() } None => return w::reply(r.seq, w::NAME, 0) };
+        let n = match b {
+            None => n,
+            Some(b) => {
+                if n + 1 > moved.len() { return w::reply(r.seq, w::NAME, 0); }
+                moved[n] = 0;
+                let tail = &mut moved[n + 1..];
+                match crate::layout::alias(b, tail) { Some(m) => n + 1 + m, None if b.len() <= tail.len() => { tail[..b.len()].copy_from_slice(b); n + 1 + b.len() } None => return w::reply(r.seq, w::NAME, 0) }
+            }
+        };
+        path = moved; path_len = n;
     }
     // The client's spelling, for its cache; `path` is what it resolves to.
     let mut spelled = [0u8; w::PATH_BYTES];
