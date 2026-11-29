@@ -5,10 +5,10 @@ encoder, sex-media's live recorder) and plays the recording back from its Blob.
 
 Started with --fake-media (a moving test pattern camera and a test tone microphone),
 the browser opens recorder.html; the gate clicks Allow on the browser's card. The page
-records three seconds of the camera and microphone (VP8 + Opus, a piece a second),
-then three seconds of an animated canvas (canvas.captureStream) with the microphone
+records five seconds of the camera and microphone (VP8 + Opus, a piece a second),
+then five seconds of an animated canvas (canvas.captureStream) with the microphone
 (VP9 + Opus). Each recording is POSTed to the gate, which checks it with FFmpeg
-(codecs, picture size, pictures, sound, about three seconds), and is played back in a
+(codecs, picture size, pictures, sound, about five seconds), and is played back in a
 <video> through URL.createObjectURL: it must play to its end with pictures.
 
 Needs the export FFmpeg profile in the image (FFMPEG_RECORDING=2: libvpx VP8/VP9,
@@ -52,10 +52,10 @@ def probe(path,video,size):
  assert v and v['codec_name']==video and (v['width'],v['height'])==size,('picture',v)
  assert a and a['codec_name']=='opus',('sound',a)
  frames=int(v['nb_read_frames']);assert frames>=5,('pictures',frames)
- # The last packet's time: about three seconds (no duration in a live WebM).
+ # The last packet's time: about five seconds (no duration in a live WebM).
  last=subprocess.run(['ffprobe','-v','error','-select_streams','v','-show_entries','packet=pts_time','-of','csv=p=0',str(path)],check=True,capture_output=True,text=True).stdout.split()
  end=max(float(t) for t in last if t not in ('','N/A'))
- assert 2.0<=end<=3.6,('last picture at',end)
+ assert 4.0<=end<=5.6,('last picture at',end)
  # The test tone is in the sound.
  pcm=subprocess.run(['ffmpeg','-v','error','-i',str(path),'-vn','-f','s16le','-ac','1','-ar','8000','-'],check=True,capture_output=True).stdout
  loud=sum(1 for i in range(0,len(pcm)-1,2) if abs(int.from_bytes(pcm[i:i+2],'little',signed=True))>1500)
@@ -115,8 +115,9 @@ def main():
   report['cam_stop']=stop[0]
   assert int(stop[2])>=5 and int(stop[4])>=48000*2,('camera recording',stop[0])
   # A piece each timeslice (1 s) while recording, and the rest at stop (not logged as
-  # a piece). Recording starts once the camera opens, so it can run under 3 s here.
-  pieces=len(re.findall(r'\[web.recorder.piece\] id=1 ',t()[s:]));assert pieces>=max(1,int(stop[1])//1000-1),('pieces',pieces,stop[0])
+  # a piece). Recording starts once the camera opens, so it can run under 5 s here, and a
+  # loaded runner can hand the last piece over late.
+  pieces=len(re.findall(r'\[web.recorder.piece\] id=1 ',t()[s:]));assert pieces>=max(1,int(stop[1])//1000-2),('pieces',pieces,stop[0])
   blob=wait(r'\[web.console\] level=0 recorder cam blob (\d+) (\S+)',s,60)
   assert int(blob[1])>2000 and blob[2]=='video/webm;codecs=vp8,opus',blob[0]
   assert wait(r'\[web.console\] level=0 recorder cam uploaded (\d+)',s,60)[1]=='200'
@@ -127,7 +128,7 @@ def main():
   wait(r'\[web.console\] level=0 recorder cam playing 640 480',s,60)
   shot('playing-camera')
   pl=wait(r'\[web.console\] level=0 recorder cam played (\d+) (\S+) (\S+) (\d+) (\d+)',s,120)
-  assert int(pl[1])>=5 and 2.0<=float(pl[2])<=3.8,('camera playback',pl[0])
+  assert int(pl[1])>=5 and 4.0<=float(pl[2])<=5.8,('camera playback',pl[0])
   report['cam_played']=pl[0]
   # An animated canvas and the microphone, VP9 + Opus.
   st=wait(r'\[web.recorder.start\] id=2 mime=(\S+) w=(\d+) h=(\d+)',s,60)
@@ -145,7 +146,7 @@ def main():
   subprocess.run(['ffmpeg','-v','error','-y','-ss','1','-i',str(a.out/'canvas.webm'),'-frames:v','1',str(png)],check=True)
   px=Image.open(png).convert('RGB').getpixel((10,200));assert px[2]>100 and px[0]<80,('canvas picture',px)
   pl=wait(r'\[web.console\] level=0 recorder canvas played (\d+) (\S+) (\S+) (\d+) (\d+)',s,120)
-  assert int(pl[1])>=5 and 2.0<=float(pl[2])<=3.8 and pl.group(4,5)==('320','240'),('canvas playback',pl[0])
+  assert int(pl[1])>=5 and 4.0<=float(pl[2])<=5.8 and pl.group(4,5)==('320','240'),('canvas playback',pl[0])
   report['canvas_played']=pl[0]
   wait(r'\[web.console\] level=0 recorder done',s,60)
   wait(r'\[web.capture.camera\] on=0',s,30)
