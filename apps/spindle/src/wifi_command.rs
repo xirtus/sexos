@@ -601,8 +601,10 @@ impl Wifi {
                     if self.auto_multi && self.join_best_known(sb) {
                         return true;
                     }
-                    // Target SSID not in this scan; retry on next poll if budget remains.
-                    self.auto_next_at = sex_pdx::get_ticks() + AUTO_POLL_MS;
+                    // No saved network in this scan (a first scan can miss one): scan again.
+                    sex_pdx::serial_record!("[spindle.wifi.auto] no_match listed={} polls={} rescan=1", index, self.auto_polls);
+                    let _ = send(ws::SCAN, 0, 0);
+                    self.auto_next_at = sex_pdx::get_ticks() + AUTO_POLL_MS * 2;
                     return true;
                 }
                 match part {
@@ -647,7 +649,9 @@ impl Wifi {
                 } else if self.auto_multi && self.join_best_known(sb) {
                     return true;
                 } else {
-                    self.auto_next_at = sex_pdx::get_ticks() + AUTO_POLL_MS;
+                    sex_pdx::serial_record!("[spindle.wifi.auto] no_match listed={} polls={} rescan=1", index + 1, self.auto_polls);
+                    let _ = send(ws::SCAN, 0, 0);
+                    self.auto_next_at = sex_pdx::get_ticks() + AUTO_POLL_MS * 2;
                 }
             }
             Waiting::State { scan, join, leave } => {
