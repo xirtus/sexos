@@ -391,7 +391,7 @@ impl InstallState {
             n += take;
         };
         let Some(row) = self.selected_row() else {
-            push(b"Select a replaceable partition (>= 1.5 GiB) or Free Space. ESP & tiny partitions are locked.");
+            push(b"Select a replaceable partition (>= 1.5 GiB) or Free Space. ESP, SexOS and tiny partitions are locked.");
             return (n, false);
         };
         let mut sz = [0u8; 16];

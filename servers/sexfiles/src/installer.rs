@@ -247,7 +247,7 @@ pub fn run(fs: Option<&mut Fs<'static, crate::fs_service::Disk>>, image: &[u8], 
             text.push_str("Not grafted. ");
             if replace {
                 match e {
-                    Error::Invalid => text.push_str("That partition is protected (EFI System Partition or Microsoft Reserved) and cannot be replaced."),
+                    Error::Invalid => text.push_str("That partition is protected (EFI System Partition, Microsoft Reserved, or SexOS's own system or store) and cannot be replaced."),
                     Error::NotFound => text.push_str(&format!("Partition #{} was not found on this disk. Run `graft parts` to see valid numbers.", arg)),
                     Error::NoSpace => text.push_str("That partition is smaller than 1.5 GiB (SexOS needs 256 MiB Slot A + 256 MiB Slot B + at least 1 GiB Store)."),
                     _ => text.push_str(why(e)),

@@ -30,3 +30,11 @@ Held back to stay clear of open PRs: the Tatami sidebar label "Storage & Disk In
 (#892 renames it to "Storage"), and three lines #884 also edits for "Reboot" (Tatami's
 "Install completed", the storage fact "the installer changed it", sexfiles "Installed.
 Restart and pick SexOS"). A follow-up changes those once #884 merges.
+
+Safety fix found while proving this on the x17 (test 49): `graft parts` listed the running
+SexOS store (#9, 97 GiB, holding /bin and /data) as "replaceable", and the A/B slots were
+locked only by the 1.5 GiB size rule. Replacing was already refused at plan time (a SexOS
+disk plans as `Exists`), but the listing and Tatami offered it. Now SexOS's own partitions
+are protected like the ESP and MSR: listed as `LOCKED (SexOS system or store)`, refused by
+`plan` with `Invalid`, and not selectable in Tatami. Host test:
+crates/sex-disk installs_beside_windows_without_touching_it.
