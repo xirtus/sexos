@@ -67,9 +67,28 @@ fn delay_us(us: u32) {
 }
 
 /// Print the receipt. Returns false when no Intel display engine was leased.
+/// Native takeover (own flipped buffers, refresh and mode changes) on real
+/// Intel hardware. Off until an x17 test image's `[display.intel.*]` receipt
+/// is checked: until 2026-11-28 the kernel refused Display's identity query on
+/// this lease, so neither the receipt nor the takeover had ever run on hardware.
+/// `report()` (read-only registers plus AUX/EDID reads) always runs.
+pub const TAKEOVER: bool = false;
+
 pub fn report() -> bool {
-    let Ok(id) = sex_pdx::device_identity(df::INTEL_SLOT) else { return false };
-    if !sex_gpu_intel::supported(id.vendor, id.product) { return false; }
+    let id = match sex_pdx::device_identity(df::INTEL_SLOT) {
+        Ok(id) => id,
+        Err(e) => {
+            // Silent before: a refused identity looked exactly like "no Intel GPU".
+            if sex_pdx::memory_region_full_view(df::INTEL_SLOT, m::QUERY_VIEW | m::READ | m::WRITE).is_ok() {
+                sex_pdx::serial_record!("[display.intel] identity=0 error={}", e);
+            }
+            return false;
+        }
+    };
+    if !sex_gpu_intel::supported(id.vendor, id.product) {
+        sex_pdx::serial_record!("[display.intel] device={:04x} supported=0", id.product);
+        return false;
+    }
     let Ok(view) = sex_pdx::memory_region_full_view(df::INTEL_SLOT, m::QUERY_VIEW | m::READ | m::WRITE) else {
         sex_pdx::serial_record!("[display.intel] device={:04x} view=0", id.product);
         return false;
