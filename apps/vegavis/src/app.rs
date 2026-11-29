@@ -55,6 +55,8 @@ pub struct App {
     worker: Option<Worker>,
     live: Option<Live>,
     turn: Turn,
+    /// Tools the person allowed for the rest of each chat ("Always Allow in This Chat").
+    always: std::collections::HashMap<u64, Vec<String>>,
     waiting: Option<Waiting>,
     next_job: u64,
     pub models: Vec<ModelInfo>,
@@ -84,11 +86,20 @@ impl App {
         let mut app = App {
             settings, draft_settings: None, entries, current, composer: String::new(), search: String::new(),
             focus_search: false, focus_composer: true, worker: if network { Some(Worker::start()) } else { None },
-            live: None, turn: Turn::new(), waiting: None, next_job: 1, models: Vec::new(), models_state: String::new(),
+            live: None, turn: Turn::new(), always: Default::default(), waiting: None, next_job: 1, models: Vec::new(), models_state: String::new(),
             status: String::new(), last_usage: None, stick_to_bottom: true, editing: None,
         };
         app.refresh_models();
         app
+    }
+
+    /// Points Vegavis at another server (and keeps it in the settings).
+    #[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
+    pub fn set_server(&mut self, url: &str) {
+        if Endpoint::parse(url).is_none() { self.status = format!("{url} isn't a server address."); return; }
+        self.settings.endpoint = url.into();
+        let _ = self.settings.save();
+        self.refresh_models();
     }
 
     fn endpoint(&self) -> Option<Endpoint> { Endpoint::parse(&self.settings.endpoint) }
@@ -125,7 +136,11 @@ impl App {
         id
     }
 
+    /// A fresh tool loop for chat `id`, keeping what the person always allowed there.
+    fn turn_for(&self, id: u64) -> Turn { Turn { rounds: 0, always: self.always.get(&id).cloned().unwrap_or_default() } }
+
     fn busy(&self) -> bool { self.live.is_some() || self.waiting.is_some() }
+    #[cfg_attr(target_os = "hermit", allow(dead_code))]
     pub fn is_busy(&self) -> bool { self.busy() }
 
     /// Sends the composer's text as the next question.
@@ -140,7 +155,7 @@ impl App {
         e.chat.messages.push(m);
         e.unsaved = true;
         e.touched = platform::now();
-        self.turn = Turn::new();
+        self.turn = self.turn_for(id);
         self.stick_to_bottom = true;
         self.ask(id);
     }
@@ -161,8 +176,14 @@ impl App {
         self.live = Some(Live { id: job, chat: id, asm: Assembler::new(), cancel, started: 0.0, first_token: None });
     }
 
+    /// Esc or Stop: the answer ends now with what has arrived, even if the server is
+    /// stalled mid-read (its thread finishes on its own and is ignored).
     pub fn stop(&mut self) {
-        if let Some(l) = &self.live { l.cancel.store(true, Ordering::Relaxed); }
+        if let Some(l) = self.live.take() {
+            l.cancel.store(true, Ordering::Relaxed);
+            let time = l.started;
+            self.finish(l, Ok(()), time, true);
+        }
         if let Some(w) = self.waiting.take() {
             let now = platform::now();
             if let Some(e) = self.entry(w.chat) {
@@ -189,27 +210,39 @@ impl App {
                     if (c.text || c.reasoning) && l.first_token.is_none() { l.first_token = Some(time); }
                 },
                 Reply::Finished(id, result) => {
-                    let Some(mut l) = self.live.take_if(|l| l.id == id) else { continue };
-                    if let Err(e) = result { if l.asm.error.is_none() { l.asm.error = Some(e); } }
-                    let usage = l.asm.usage;
-                    let now = platform::now();
-                    let chat_id = l.chat;
-                    let mut turn = std::mem::take(&mut self.turn);
-                    let next = match self.entries.iter_mut().find(|e| e.id == chat_id) {
-                        Some(e) => { let n = turn.answered(&mut e.chat, l.asm, now); e.unsaved = true; e.touched = now; e.keep(); n }
-                        None => Next::Done,
-                    };
-                    self.turn = turn;
-                    if let (Some(u), Some(t0)) = (usage, l.first_token) { self.last_usage = Some((u, (time - t0).max(0.001))); }
-                    match next {
-                        Next::Done => {}
-                        Next::Truncated => self.status = "The answer reached the token limit. Ask it to go on, or raise the limit in Settings.".into(),
-                        Next::Failed(e) => self.status = e,
-                        Next::RoundLimit => self.status = format!("Vegavis stopped after {} rounds of tool calls. Ask it to continue if you want more.", vegavis_core::agent::MAX_ROUNDS),
-                        Next::Tools(calls) => { self.waiting = Some(Waiting { chat: chat_id, calls }); self.run_tools(); }
-                    }
+                    let Some(l) = self.live.take_if(|l| l.id == id) else { continue };
+                    self.finish(l, result, time, false);
                 }
             }
+        }
+    }
+
+    /// The answer is complete (or stopped): keep it, and run the tools it called unless
+    /// the person stopped it.
+    fn finish(&mut self, mut l: Live, result: Result<(), String>, time: f64, stopped: bool) {
+        if let Err(e) = result { if l.asm.error.is_none() { l.asm.error = Some(e); } }
+        let usage = l.asm.usage;
+        let now = platform::now();
+        let chat_id = l.chat;
+        let mut turn = std::mem::take(&mut self.turn);
+        let next = match self.entries.iter_mut().find(|e| e.id == chat_id) {
+            Some(e) => { let n = turn.answered(&mut e.chat, l.asm, now); e.unsaved = true; e.touched = now; e.keep(); n }
+            None => Next::Done,
+        };
+        self.turn = turn;
+        if let (Some(u), Some(t0)) = (usage, l.first_token) { self.last_usage = Some((u, (time - t0).max(0.001))); }
+        match next {
+            Next::Done => {}
+            Next::Truncated => self.status = "The answer reached the token limit. Ask it to go on, or raise the limit in Settings.".into(),
+            Next::Failed(e) => self.status = e,
+            Next::RoundLimit => self.status = format!("Vegavis stopped after {} rounds of tool calls. Ask it to continue if you want more.", vegavis_core::agent::MAX_ROUNDS),
+            Next::Tools(calls) if stopped => {
+                if let Some(e) = self.entry(chat_id) {
+                    for p in calls { Turn::result(&mut e.chat, &p.call.id, "Not run: the person stopped the answer.", now); }
+                    e.keep();
+                }
+            }
+            Next::Tools(calls) => { self.waiting = Some(Waiting { chat: chat_id, calls }); self.run_tools(); }
         }
     }
 
@@ -237,7 +270,7 @@ impl App {
         if w.calls.is_empty() { return; }
         let p = w.calls.remove(0);
         let chat = w.chat;
-        if always { self.turn.allow_always(&p.call.name); }
+        if always { self.turn.allow_always(&p.call.name); self.always.entry(chat).or_default().push(p.call.name.clone()); }
         let out = if allow { self.execute(chat, &p.call.name, &p.call.arguments) } else { "The person declined this call. Don't retry it; ask them or try another way.".into() };
         if let Some(e) = self.entry(chat) { Turn::result(&mut e.chat, &p.call.id, &out, platform::now()); }
         if always {
@@ -286,7 +319,7 @@ impl App {
         let Some(q) = e.chat.messages.iter().rposition(|m| m.role == Role::User) else { return };
         e.chat.messages.truncate(q + 1);
         e.unsaved = true;
-        self.turn = Turn::new();
+        self.turn = self.turn_for(id);
         self.ask(id);
     }
 
@@ -410,8 +443,8 @@ impl App {
                 });
             });
         });
-        if let Some(id) = open { if !self.busy() || self.current == Some(id) { self.current = Some(id); self.turn = Turn::new(); self.focus_composer = true; } }
-        if let Some(id) = delete { if !self.busy() { self.delete(id); } }
+        if let Some(id) = open { self.current = Some(id); self.focus_composer = true; }
+        if let Some(id) = delete { if self.live.as_ref().map(|l| l.chat) != Some(id) && self.waiting.as_ref().map(|w| w.chat) != Some(id) { self.delete(id); } }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.horizontal(|ui| {
                 if ui.button("\u{2699}  Settings").on_hover_text("Settings (Ctrl+,)").clicked() { self.draft_settings = Some(self.settings.clone()); }
