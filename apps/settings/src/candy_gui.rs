@@ -3672,13 +3672,24 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
         gui.push_hit(x, by, bw, 32, act);
     };
     if s.step != Step::Done {
-        button(buf, g, gui, px, 120, b"Set Up Later", ButtonStyle::Normal, UiAction::SetupSkip);
-        let next: &[u8] = match s.step {
+        let mut next: &[u8] = match s.step {
             Step::Idle => b"Finish",
             Step::Account if s.password_len == 0 => b"Continue Without Password",
             _ => b"Continue",
         };
-        let nw = (g.measure(0, 13, next) + 36).max(112);
+        let back_w = if s.step != Step::Layout { 88 + 8 } else { 0 };
+        let mut nw = (g.measure(0, 13, next) + 36).max(112);
+        // Narrow windows: the short label first, then Set Up Later above the row,
+        // so no two buttons ever overlap.
+        if 120 + 8 + back_w + nw > pw && s.step == Step::Account {
+            next = b"Continue";
+            nw = 112;
+        }
+        let later_y = if 120 + 8 + back_w + nw > pw { by - 40 } else { by };
+        draw_candy_button(buf, w, h, px, later_y, 120, 32, 9, ButtonStyle::Normal, gui.btn_state(UiAction::SetupSkip), &pal);
+        let lw = g.measure(0, 13, b"Set Up Later").min(108);
+        draw_sans(buf, w, h, g, px + (120 - lw) / 2, later_y + 8, 108, b"Set Up Later", button_text_color(ButtonStyle::Normal, &pal));
+        gui.push_hit(px, later_y, 120, 32, UiAction::SetupSkip);
         let blocked = s.needs() == setup::Needs::Zone;
         button(buf, g, gui, px + pw - nw, nw, next, if blocked { ButtonStyle::Disabled } else { ButtonStyle::Primary }, UiAction::SetupNext);
         if s.step != Step::Layout {
@@ -3947,6 +3958,29 @@ mod snapshots {
         for p in buf { out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]); }
         std::fs::write(format!("{}/{}.ppm", dir, name), out).unwrap();
     }
+    #[test]
+    fn setup_buttons_never_overlap() {
+        let mut g = Glyphs::new();
+        let mut gui = GuiState::new();
+        for w in (300..1300).step_by(25) {
+            let h = 560;
+            let mut buf = vec![0u32; w * h];
+            let mut s = Setup::new();
+            for _ in 0..4 {
+                render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
+                let hits: Vec<_> = gui.hits[..gui.hit_count].iter().flatten()
+                    .filter(|x| matches!(x.action, UiAction::SetupSkip | UiAction::SetupBack | UiAction::SetupNext)).copied().collect();
+                for (i, a) in hits.iter().enumerate() {
+                    for b in &hits[i + 1..] {
+                        let apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+                        assert!(apart, "w={w} step={:?}: {:?} overlaps {:?}", s.step, a.action, b.action);
+                    }
+                }
+                let _ = s.next();
+            }
+        }
+    }
+
     #[test]
     fn snapshot_every_page() {
         let (w, h) = (1280, 800);
