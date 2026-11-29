@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Q4_K -> f32, one invocation per element. Straight-line code plus ifs (Bobbin V1).
+#version 460
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0, std430) readonly buffer Src { uint w[]; };   // Q4_K blocks, 36 words each
+layout(set = 0, binding = 1, std430) writeonly buffer Dst { float y[]; };
+layout(push_constant) uniform P { uint n; } p;                             // element count
+
+uint byte_at(uint base_word, uint b) {
+    return (w[base_word + (b >> 2)] >> ((b & 3u) * 8u)) & 0xffu;
+}
+
+void main() {
+    uint e = gl_GlobalInvocationID.x;
+    if (e >= p.n) return;
+    uint blk = e >> 8, within = e & 255u;
+    uint j = within >> 6, hi = (within >> 5) & 1u, l = within & 31u;
+    uint base = blk * 36u;
+    vec2 dm = unpackHalf2x16(w[base]);                  // d, dmin
+    uint is = 2u * j + hi;                              // sub-block 0..7
+    uint sc, mn;
+    if (is < 4u) {
+        sc = byte_at(base, 4u + is) & 63u;
+        mn = byte_at(base, 8u + is) & 63u;
+    } else {
+        sc = (byte_at(base, 8u + is) & 0xfu) | ((byte_at(base, is) >> 6) << 4);
+        mn = (byte_at(base, 8u + is) >> 4) | ((byte_at(base, 4u + is) >> 6) << 4);
+    }
+    uint qb = byte_at(base, 16u + 32u * j + l);
+    uint q = hi == 1u ? (qb >> 4) : (qb & 0xfu);
+    y[e] = dm.x * float(sc) * float(q) - dm.y * float(mn);
+}

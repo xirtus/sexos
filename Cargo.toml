@@ -83,6 +83,8 @@ members = [
     "crates/sex-gpu-amd",
     "crates/sex-hotplug",
     "crates/sex-gpu-nv",
+    "crates/sex-bobbin",
+    "crates/sex-satin",
     "crates/sex-vmd",
     "crates/sex-imsm",
     "crates/sex-font",
