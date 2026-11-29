@@ -240,3 +240,17 @@ fn boot_once_starts_an_entry_one_time() {
     assert!(State { trial: Trial::Started, ..st }.boot_once(3).is_none());
     assert!(st.boot_once(0).is_none());
 }
+
+#[test]
+fn esp_files_and_compose_keep_esp_paths() {
+    let menu = b"# SexOS boot menu\n:SexOS\n    MODULE_PATH=guid://x/servers/a\n:SexOS with NVIDIA GPU\n    MODULE_PATH=guid://x/servers/sexgpu-nv\n    MODULE_PATH=boot:///EFI/SEXOS/NVGSP.PAK\n:Other\n";
+    assert!(esp_files(menu, 1).is_empty());
+    assert_eq!(esp_files(menu, 2), vec![String::from("/EFI/SEXOS/NVGSP.PAK")]);
+    assert!(esp_files(menu, 3).is_empty());
+    let cfg = ":SexOS\n    MODULE_PATH=boot:///servers/a\n:SexOS with NVIDIA GPU\n    MODULE_PATH=boot:///EFI/SEXOS/NVGSP.PAK\n";
+    let slot = crate::gpt::Guid([7; 16]);
+    let out = install::compose(cfg, slot, &[], &State::fresh()).unwrap();
+    let text = core::str::from_utf8(&out).unwrap();
+    assert!(text.contains("MODULE_PATH=boot:///EFI/SEXOS/NVGSP.PAK\n"));
+    assert!(!text.contains("boot:///servers/a"));
+}

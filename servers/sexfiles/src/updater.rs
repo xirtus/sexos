@@ -123,6 +123,55 @@ fn update_why(e: Error) -> &'static str {
 /// next start only (Spindle `boot once TITLE`, e.g. the NVIDIA test entry over the tether).
 pub const ONCE: &[u8] = b"once\0";
 
+/// `UPDATE` with this path prefix, then a store path: copy that firmware file onto the EFI
+/// system partition, where boot entries load it with `boot:///EFI/SEXOS/NAME` (Spindle
+/// `firmware nvidia [PATH]`). Only known packs, by their header: today the NVIDIA GSP pack.
+pub const ESP_FIRMWARE: &[u8] = b"espfw\0";
+
+fn esp_has(disk: &mut RawDisk, sys: &System, path: &str) -> bool {
+    let Ok(mut win) = sex_disk::Window::new(disk, sys.esp.first, sys.esp.sectors) else { return false };
+    let Ok(f) = sex_disk::fat::Fat::open(&mut win) else { return false };
+    f.find(&mut win, path).is_ok_and(|e| !e.is_dir)
+}
+
+/// The ESP file name a firmware pack goes to, from its first bytes.
+fn esp_name(head: &[u8]) -> Option<&'static str> {
+    let files = |at: usize| head.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).unwrap_or(0);
+    match head.get(..7) {
+        Some(m) if m == b"SEXNVFW" && files(8) > 0 => Some(sex_pdx::nvidia_gpu::FIRMWARE_MODULE),
+        _ => None,
+    }
+}
+
+fn esp_firmware(fs: &mut Fs<'static, crate::fs_service::Disk>, path: &[u8]) -> (u8, String) {
+    let Some((mut disk, sys, _, _)) = installed() else {
+        return (w::DENIED, String::from("Not copied: this system was not started from an installed slot.\n"));
+    };
+    let st = match fs.open(path) { Ok(s) if s.kind != Kind::Dir => s, _ => return (w::DENIED, String::from("Not copied: the firmware file is not in the store (fetch it first).\n")) };
+    let mut head = [0u8; 16];
+    if fs.read(st.id, 0, &mut head).ok() != Some(16) { return (w::DENIED, String::from("Not copied: the file could not be read.\n")); }
+    let Some(name) = esp_name(&head) else { return (w::DENIED, String::from("Not copied: not a firmware pack SexOS knows (or an empty one).\n")) };
+    let dest = format!("{}/{}", sex_disk::install::ESP_FIRMWARE_DIR, name);
+    let (id, size) = (st.id, st.size);
+    let result = (|| {
+        let mut win = sex_disk::Window::new(&mut disk, sys.esp.first, sys.esp.sectors)?;
+        let f = sex_disk::fat::Fat::open(&mut win)?;
+        f.mkdir_p(&mut win, sex_disk::install::ESP_FIRMWARE_DIR)?;
+        f.write_file_with(&mut win, &dest, size, &mut |off, b| match fs.read(id, off, b) {
+            Ok(n) if n == b.len() => Ok(()),
+            _ => Err(Error::Io),
+        })
+    })();
+    let synced = DiskFs::diskfs_block_sync() == 0;
+    sex_pdx::serial_record!("[files.update.esp_firmware] dest={} bytes={} ok={}", dest, size, (result.is_ok() && synced) as u8);
+    match result {
+        Ok(_) if synced => (w::OK, format!("Firmware copied to {} on the EFI system partition ({} MiB).\n", dest, size >> 20)),
+        Ok(_) => (w::DENIED, String::from("Not copied: the disk did not confirm the write.\n")),
+        Err(Error::NoSpace) => (w::DENIED, format!("Not copied: the EFI system partition has no free {} MiB run for {}.\n", (size >> 20) + 1, dest)),
+        Err(e) => (w::DENIED, format!("Not copied: {}\n", why(e))),
+    }
+}
+
 /// Points the menu's default at `title` for one start; Files' own start puts it back.
 fn boot_once(title: &[u8]) -> (u8, String) {
     let Ok(title) = core::str::from_utf8(title) else { return (w::DENIED, String::from("Not changed: the entry name is not text.\n")) };
@@ -133,6 +182,12 @@ fn boot_once(title: &[u8]) -> (u8, String) {
     let Some(entry) = update::entry_number(&menu, title) else {
         return (w::DENIED, format!("Not changed: the boot menu has no entry called \"{}\".\n", title.trim()));
     };
+    // Limine stops at an entry whose ESP files are missing, and Files would never start to
+    // put the default back: refuse it here.
+    let missing: alloc::vec::Vec<String> = update::esp_files(&menu, entry).into_iter().filter(|p| !esp_has(&mut disk, &sys, p)).collect();
+    if let Some(p) = missing.first() {
+        return (w::DENIED, format!("Not changed: \"{}\" needs {} on the EFI system partition, which is missing. For the NVIDIA entry run `firmware nvidia` first.\n", title.trim(), p));
+    }
     let Some(new) = st.boot_once(entry) else {
         return (w::DENIED, String::from("Not changed: an update is on trial; let it pass first.\n"));
     };
@@ -151,6 +206,10 @@ pub fn run(fs: &mut Fs<'static, crate::fs_service::Disk>, paths: &[u8], out: &mu
     let finish = |status: u8, text: String, out: &mut [u8]| { let n = text.len().min(out.len()); out[..n].copy_from_slice(&text.as_bytes()[..n]); Ok((status, n as u32)) };
     if let Some(title) = paths.strip_prefix(ONCE) {
         let (status, report) = boot_once(title);
+        return finish(status, report, out);
+    }
+    if let Some(path) = paths.strip_prefix(ESP_FIRMWARE) {
+        let (status, report) = esp_firmware(fs, path);
         return finish(status, report, out);
     }
     let mut parts = paths.split(|b| *b == 0);

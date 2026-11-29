@@ -1,0 +1,18 @@
+[package]
+name = "leeloo-accounts"
+version = "0.1.0"
+edition = "2021"
+# Shared with other systems that adopt Leeloo Multipass accounts.
+license = "GPL-2.0-or-later OR MIT"
+description = "Leeloo Multipass accounts on a device: account records, 2-step codes (TOTP), recovery codes, phone passkeys, sign-in policy; no_std, no I/O"
+
+[dependencies]
+leeloo-wink = { path = "../leeloo-wink", default-features = false }
+sha1 = { version = "=0.10.7", default-features = false, features = ["force-soft"] }
+sha2 = { version = "=0.10.9", default-features = false, features = ["force-soft"] }
+hmac = { version = "=0.12.1", default-features = false }
+
+[features]
+default = ["wink"]
+# Phone sign-in checks (leeloo-wink crypto). Files keeps records without it.
+wink = ["leeloo-wink/crypto"]

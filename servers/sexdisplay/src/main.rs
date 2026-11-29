@@ -5488,6 +5488,18 @@ pub extern "C" fn _start() -> ! {
                         }
                     }
                 }
+                sex_pdx::screen_state::OP_LOCK_NAME => {
+                    // Only the Shell names the lock card's account.
+                    if msg.caller_pd == 3 {
+                        match sex_pdx::screen_state::set_name(msg.arg0, msg.arg1, msg.arg2) {
+                            Some(changed) => {
+                                if changed && sex_pdx::screen_state::lock().locked { needs_full_redraw = true; }
+                                if changed { sex_pdx::serial_record!("[display.lock.name] len={}", msg.arg0 >> 8); }
+                            }
+                            None => sex_pdx::serial_record!("[display.lock.name.refused] word={:#x}", msg.arg0),
+                        }
+                    }
+                }
                 sex_pdx::clock_zone::OP_CLOCK_ZONE => {
                     // Only the Shell picks the bar clock's time zone (from settings).
                     if msg.caller_pd == 3 && sex_pdx::clock_zone::set(msg.arg0) {
