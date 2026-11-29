@@ -99,6 +99,8 @@ members = [
     "crates/shibari",
     "crates/chastity-core",
     "crates/sex-multipass",
+    "crates/leeloo-wink",
+    "crates/leeloo-accounts",
     "crates/sex-mail",
     "crates/sexfs",
     "crates/sex-volumes",
