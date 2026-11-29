@@ -4,7 +4,8 @@
 * `run polyamour` opens the window on the Layout workspace with the startup scene.
 * Ctrl+Page Down switches to Modeling and Ctrl+Page Up back to Layout (workspace tabs).
 * Ctrl+Shift+R (F12's stand-in: the Shell keeps F12) path-traces the startup scene with sex-3d and shows the Rendering workspace.
-* Ctrl+S saves the scene as untitled.poly (polyops text) in the program's folder.
+* Ctrl+S on the never-saved scene opens the Save As browser (as KDE and macOS do);
+  Enter takes the suggested untitled.poly in the program's folder (polyops text).
 * Ctrl+Page Up twice goes from Rendering through Animation to Shading, whose Shader Editor shows the startup material's node tree.
 * F11 closes it.
 * With a real python program on the disk: `run polyamour --python-expr "..."` starts the
@@ -47,7 +48,8 @@ def main():
   g['wait'](r'\[polyamour\.report\] Rendered 960x540, \d+ samples(?:, \d+ pass(?:es)?)?\n',s,900)
   g['wait'](r'\[polyamour\.workspace\] Rendering\n',s,60)
   time.sleep(1);q.cmd('screendump',{'filename':str(a.out/'polyamour-render.ppm')})
-  s=len(t());chord('ctrl','s');g['wait'](r'\[polyamour\.report\] Saved "untitled\.poly"\n',s,120)
+  s=len(t());chord('ctrl','s');g['wait'](r'\[polyamour\.op\] wm\.save_mainfile\n',s,120);time.sleep(1);q.key('ret')
+  g['wait'](r'\[polyamour\.report\] Saved "(?:[^"\n]*/)?untitled\.poly"\n',s,120)
   s=len(t());chord('ctrl','pgup');g['wait'](r'\[polyamour\.workspace\] Animation\n',s,120)
   s=len(t());chord('ctrl','pgup');g['wait'](r'\[polyamour\.workspace\] Shading\n',s,120)
   time.sleep(1);q.cmd('screendump',{'filename':str(a.out/'polyamour-shading.ppm')})

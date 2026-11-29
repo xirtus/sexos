@@ -169,12 +169,12 @@ impl Editor {
     pub fn draw(&mut self, doc: &mut Doc, ui: &mut Ui, r: Rect, area_id: u32) {
         let (hr, body) = r.take_top(t::HEADER_H);
         ui.p.push_clip(r);
-        // Areas have rounded corners in Blender's 2.8+ UI.
-        ui.p.round_rect(r, 6, body_color(self.kind()));
-        ui.p.round_rect(Rect::new(hr.x, hr.y, hr.w, hr.h + 6), 6, t::HEADER);
-        ui.p.fill(Rect::new(hr.x, hr.bottom(), hr.w, 1), 0x262626);
-        let tr = Rect::new(hr.x + 4, hr.y + 3, 46, hr.h - 6);
-        if ui.dropdown(tr, editor_glyph(self.kind())) {
+        // Areas are rounded cards (the window masks the corners after drawing).
+        ui.p.fill(r, body_color(self.kind()));
+        ui.p.fill(hr, t::HEADER);
+        ui.p.fill(Rect::new(hr.x, hr.bottom(), hr.w, 1), t::HAIRLINE);
+        let tr = Rect::new(hr.x + 5, hr.y + 3, 38, hr.h - 6);
+        if editor_type_button(ui, tr, self.kind()) {
             ui.open_menu(tr, "Editor Type", EditorKind::menu());
             if let Some(p) = &mut ui.st.open_popup {
                 // The area the editor-type menu belongs to rides in each op's argument.
@@ -266,6 +266,80 @@ fn body_color(k: EditorKind) -> u32 {
         K::TextEditor | K::PythonConsole | K::Info => t::TEXT_EDITOR,
         K::ShaderEditor | K::CompositorEditor | K::GeometryNodeEditor => t::NODE_BG,
         _ => t::REGION,
+    }
+}
+
+/// The editor-type button: the editor's icon and a small chevron.
+fn editor_type_button(ui: &mut Ui, r: Rect, k: EditorKind) -> bool {
+    let hover = ui.hovered(r);
+    ui.p.round_rect(r, 6, if hover { t::BUTTON_HOVER } else { t::BUTTON });
+    editor_icon(ui.p, k, r.x + 5, r.y + (r.h - 16) / 2, if hover { t::TEXT_HI } else { t::TEXT });
+    ui.p.arrow((r.right() - 8) as f32, (r.y + r.h / 2) as f32, 6.0, true, t::TEXT_DIM);
+    ui.clicked(r)
+}
+
+/// A 16 px icon for an editor type, top-left at (x, y): the SexOS line icons
+/// where one fits, drawn strokes for the 3D-specific editors.
+pub fn editor_icon(p: &mut crate::draw::Painter, k: EditorKind, x: i32, y: i32, ink: u32) {
+    use EditorKind as K;
+    let named = match k {
+        K::ImageEditor => Some("image"),
+        K::UvEditor | K::Spreadsheet => Some("grid"),
+        K::TextEditor => Some("file-text"),
+        K::PythonConsole => Some("terminal"),
+        K::Info => Some("info"),
+        K::Outliner => Some("list"),
+        K::Properties | K::Preferences => Some("settings"),
+        K::FileBrowser => Some("folder"),
+        K::Sequencer => Some("video"),
+        _ => None,
+    };
+    if let Some(n) = named {
+        return p.icon(n, x, y, 16, ink);
+    }
+    let (fx, fy) = (x as f32, y as f32);
+    let l = |p: &mut crate::draw::Painter, a: (f32, f32), b: (f32, f32)| p.line(fx + a.0, fy + a.1, fx + b.0, fy + b.1, ink);
+    match k {
+        K::View3D => {
+            // An isometric cube.
+            let (t, m, b) = ((8.0, 2.0), (8.0, 8.5), (8.0, 14.5));
+            let (lt, lb, rt, rb) = ((2.5, 5.2), (2.5, 11.5), (13.5, 5.2), (13.5, 11.5));
+            for (a, c) in [(t, lt), (t, rt), (lt, lb), (rt, rb), (lb, b), (rb, b), (lt, m), (rt, m), (m, b)] {
+                l(p, a, c);
+            }
+        }
+        K::ShaderEditor | K::CompositorEditor | K::GeometryNodeEditor => {
+            // Two nodes and a link.
+            p.round_frame(Rect::new(x + 1, y + 2, 6, 6), 2, ink);
+            p.round_frame(Rect::new(x + 9, y + 8, 6, 6), 2, ink);
+            l(p, (7.0, 5.0), (9.0, 11.0));
+        }
+        K::Timeline => {
+            l(p, (1.0, 11.0), (15.0, 11.0));
+            for tx in [3.0, 7.0, 11.0] {
+                l(p, (tx, 9.0), (tx, 13.0));
+            }
+            p.fill(Rect::new(x + 9, y + 2, 2, 12), crate::theme::ACCENT);
+        }
+        K::DopeSheet => {
+            for (cx, cy) in [(4.0, 5.0), (11.0, 5.0), (7.5, 11.0)] {
+                p.diamond(fx + cx, fy + cy, 3.0, ink);
+            }
+        }
+        K::GraphEditor | K::Drivers => {
+            let mut prev = (1.0f32, 13.0f32);
+            for i in 1..=14 {
+                let u = i as f32 / 14.0;
+                let next = (1.0 + u * 14.0, 13.0 - 10.0 * (u * u * (3.0 - 2.0 * u)));
+                l(p, prev, next);
+                prev = next;
+            }
+        }
+        K::NlaEditor => {
+            p.round_rect(Rect::new(x + 1, y + 3, 9, 4), 2, ink);
+            p.round_rect(Rect::new(x + 6, y + 9, 9, 4), 2, ink);
+        }
+        _ => p.round_frame(Rect::new(x + 2, y + 2, 12, 12), 3, ink),
     }
 }
 

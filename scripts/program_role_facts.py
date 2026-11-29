@@ -58,9 +58,14 @@ def program_rows(root, serial):
         observed[target] = fields
     expected = {row['target'] for row in catalog.values() if row['ordinal']>0}
     assert observed.keys()==expected, ('missing BOOT successor facts',sorted(expected-observed.keys()))
+    # A small machine backs only the first program rows with pixels (kernel
+    # boot_memory::init_pixel_regions); Shell offers no others there.
+    pixels = re.findall(r'^\[boot\.pixel\.regions\] display=\d+ bytes=\d+ whole_pages=[01] rows=(\d+) ', prefix, re.M)
+    assert len(pixels)<=1, 'ambiguous BOOT pixel rows'
+    backed = int(pixels[0]) if pixels else None
     return [dict(row, key=observed[row['target']]['key'], source_pinned=bool(observed[row['target']]['source_pinned']))
             for row in sorted(catalog.values(),key=lambda row:row['ordinal'])
-            if row['app']=='Program' and row['ordinal']>0]
+            if row['app']=='Program' and row['ordinal']>0 and (backed is None or row['ordinal']<backed)]
 
 
 def ordinary_rows(root, serial):
