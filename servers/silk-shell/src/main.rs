@@ -10983,7 +10983,33 @@ unsafe fn overview_layout() -> Option<sex_pdx::window_switcher::Layout> {
     let top = space_slide_glue::overview_top(w, h, bar, scale);
     sex_pdx::window_switcher::Layout::grid(w, h, top, count, scale)
 }
+/// The overview from a hot corner or a three-finger swipe up. Nothing opens it in the first
+/// `BOOT_QUIET_MS` after the Shell starts (x17 test 45 came up in the strip with no input).
+/// A swipe up is deliberate, as on a Mac: it opens the overview, or the Desktop strip when
+/// no windows are open. A hot corner can fire by itself (a resting pointer), so it never
+/// opens the empty strip and stays quiet for a while after a close. Either closes what is open.
+pub unsafe fn overview_open_ambient(by: &str) -> bool {
+    const BOOT_QUIET_MS: u64 = 15_000;
+    if OVERVIEW.is_open() || space_slide_glue::is_mission_open() { return overview_toggle(); }
+    if space_slide_glue::shell_age_ms() < BOOT_QUIET_MS {
+        sex_pdx::serial_record!("[shell.overview.skip] by={} reason=starting", by);
+        return false;
+    }
+    if by == "hot_corner" {
+        if !space_slide_glue::ambient_allowed() {
+            sex_pdx::serial_record!("[shell.overview.skip] by={} reason=just_closed", by);
+            return false;
+        }
+        let mut ordered = [0u64; sex_pdx::window_switcher::MAX_ENTRIES];
+        if switcher_windows(&mut ordered) == 0 {
+            sex_pdx::serial_record!("[shell.overview.skip] by={} reason=no_windows", by);
+            return false;
+        }
+    }
+    overview_toggle()
+}
 unsafe fn overview_toggle() -> bool {
+    space_slide_glue::note_activity();
     if OVERVIEW.is_open() { overview_close(false); return true; }
     if space_slide_glue::is_mission_open() { space_slide_glue::close_mission_only(); return true; }
     if SWITCHER.is_open() { switcher_end(true); }
@@ -11014,7 +11040,7 @@ unsafe fn overview_unstick() {
     INTERACTION = InteractionState::Idle;
 }
 /// Leaves the overview, the share picker or the empty Desktop strip, whichever is open.
-unsafe fn overview_leave() {
+pub unsafe fn overview_leave() {
     if OVERVIEW.is_open() || SHARE.picking.is_some() { overview_close(false); }
     space_slide_glue::close_mission_only();
 }
@@ -11030,6 +11056,7 @@ unsafe fn overview_close(keep: bool) {
 }
 /// Keys while the overview is open; modifiers pass so their state stays true.
 unsafe fn overview_key(code: u8, value: u64) -> bool {
+    if value == 1 && (OVERVIEW.is_open() || space_slide_glue::is_mission_open()) { space_slide_glue::note_activity(); }
     if space_slide_glue::overview_key(code, value) { return true; }
     if !OVERVIEW.is_open() || matches!(code, 0x1D | 0x2A | 0x36 | 0x38 | 0x5B | 0x5C | 0x61 | 0x64) { return false; }
     if value == 0 { return true; }

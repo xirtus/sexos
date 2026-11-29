@@ -29,6 +29,10 @@ pub unsafe fn poll() {
         Action::Notifications => Some(WmAction::Notifications),
         Action::Lock => Some(WmAction::Lock),
     };
-    let done = wm.is_some_and(|a| crate::wm_action(a));
+    let done = match wm {
+        Some(WmAction::Overview) => crate::overview_open_ambient("hot_corner"),
+        Some(a) => crate::wm_action(a),
+        None => false,
+    };
     sex_pdx::serial_record!("[shell.hot_corner] corner={} action={} done={}", corner.name(), action.name(), done as u8);
 }
