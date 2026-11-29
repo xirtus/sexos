@@ -661,6 +661,16 @@ fn show(window: &mut Window, m: &Model, gui: &mut GuiState) {
     window.show_pixels(w, h);
 }
 
+fn show_setup(window: &mut Window, gui: &mut GuiState, s: &setup::Setup, status: &[u8]) {
+    let (w, h) = window.size();
+    let px = window.pixels();
+    let w = w.clamp(64, 4096);
+    let h = h.clamp(64, px.len() / w);
+    let g = unsafe { &mut *core::ptr::addr_of_mut!(GLYPHS) };
+    candy_gui::render_setup_gui(&mut px[..w * h], w, h, g, gui, s, status);
+    window.show_pixels(w, h);
+}
+
 fn persist_setting(m: &mut Model, key_id: u16, value: i32, generation: &mut u64) -> bool {
     let result = settings::set(key_id, value);
     sex_pdx::serial_record!("[settings.set] key={} value={} status={}", key_id, value, result.err().unwrap_or(0));
@@ -702,6 +712,77 @@ fn sync_page_for_view(m: &mut Model, v: SidebarView) {
     }
 }
 
+/// Saves what a setup step answered; false if Files did not take it.
+fn setup_out(out: setup::Out) -> bool {
+    match out {
+        setup::Out::Nothing | setup::Out::Stay => true,
+        setup::Out::Values(values) => values.iter().filter(|(k, _)| *k != 0).all(|(k, v)| settings::set(*k, *v).is_ok()),
+        setup::Out::Password(mut p, n) => {
+            let r = settings::password(sex_config::secret::SET, &p[..n]);
+            for b in p.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) }; }
+            r == Ok(sex_config::secret::OK)
+        }
+    }
+}
+
+/// The setup assistant: runs until its last step, "Set Up Later", or until the
+/// window closes. Every choice is a click (or the keys: Up/Down, Tab, Enter, Esc).
+fn first_start(window: &mut Window) {
+    let gui = unsafe { &mut *core::ptr::addr_of_mut!(GUI) };
+    let mut s = setup::Setup::new();
+    let mut status: &[u8] = b"";
+    sex_pdx::serial_record!("[settings.setup] step=start");
+    loop {
+        show_setup(window, gui, &s, status);
+        if s.step == setup::Step::Done { return; }
+        let event = window.next();
+        let step = s.step;
+        let out = match event {
+            Event::Close => window_close(),
+            Event::Pointer(p) => {
+                let hit = gui.hit_at(p.x as i32, p.y as i32);
+                match p.kind {
+                    PointerKind::Move => { gui.hovered = hit; continue; }
+                    PointerKind::Up { button: 0 } => { gui.pressed = None; continue; }
+                    PointerKind::Down { button: 0 } => {
+                        gui.pressed = hit;
+                        status = b"";
+                        match hit {
+                            Some(UiAction::SetupPick(i)) => { s.pick(i); continue; }
+                            Some(UiAction::SetupBack) => { s.back(); continue; }
+                            Some(UiAction::SetupNext) => s.next(),
+                            Some(UiAction::SetupSkip) => s.later(),
+                            Some(UiAction::SetupFocus(f)) => { s.focus(if f == 0 { setup::Field::Password } else { setup::Field::Confirm }); continue; }
+                            Some(UiAction::SetupGoto(i)) => { s.goto(i); continue; }
+                            _ => continue,
+                        }
+                    }
+                    _ => continue,
+                }
+            }
+            Event::Key(key) => {
+                status = b"";
+                match (sex_app::nav(key), key.code) {
+                    (Some(Nav::Up), _) => { s.up_down(false); continue; }
+                    (Some(Nav::Down), _) => { s.up_down(true); continue; }
+                    (_, ESC) => { s.back(); continue; }
+                    (_, BACKSPACE) => { s.backspace(); continue; }
+                    (_, ENTER) => s.next(),
+                    (_, TAB) => { s.up_down(s.field == setup::Field::Password); continue; }
+                    _ => { if let Some(c) = sex_app::typed(key) { s.typed(c) } continue; }
+                }
+            }
+            _ => continue,
+        };
+        if matches!(out, setup::Out::Stay) { continue; }
+        let mut ok = setup_out(out);
+        if s.step == setup::Step::Done && step == setup::Step::Idle {
+            ok &= settings::set(setup::FINISHED.0, setup::FINISHED.1).is_ok();
+        }
+        sex_pdx::serial_record!("[settings.setup] step={:?} ok={}", step, ok as u8);
+        if !ok { status = b"That could not be saved; it can be changed later in Settings."; }
+    }
+}
 fn window_close() -> ! { sex_pdx::task_finish(0) }
 
 #[cfg(not(test))]
@@ -709,24 +790,19 @@ fn window_close() -> ! { sex_pdx::task_finish(0) }
 pub extern "C" fn _start() -> ! {
     let mut window = Window::open();
     window.title(b"Tatami");
+    if settings::get(sex_config::id::SETUP_DONE).is_ok_and(|done| done == 0) { first_start(&mut window); }
     let (values, mut generation) = load();
     let mut m = Model::new(values);
-    // First start asks nothing: a time zone if none was chosen, and on to the panes.
-    if m.values.value(sex_config::id::SETUP_DONE) == 0 {
-        let (sets, n) = setup::first_run(m.values.value(sex_config::id::ZONE));
-        let mut ok = true;
-        for &(k, v) in &sets[..n] {
-            ok &= settings::set(k, v).is_ok();
-            let _ = m.values.set(k, v);
-        }
-        generation = settings::generation().unwrap_or(generation);
-        sex_pdx::serial_record!("[settings.setup] step=auto zone={} ok={}", m.values.value(sex_config::id::ZONE), ok as u8);
-        if n == 2 { m.say("Time zone set to America/Chicago. Change it in Date & Time."); }
-    }
     let gui = unsafe { &mut *core::ptr::addr_of_mut!(GUI) };
     gui.about.kernel = collect_kernel_facts();
     let mut rows = [grants::Row::EMPTY; grants::ROWS_MAX];
     let mut hashing = false;
+    gui.clear_for_window();
+    sync_page_for_view(&mut m, gui.view);
+    if gui.view == SidebarView::Wifi {
+        load_wifi_conf(&mut window, gui);
+        refresh_wifi_live(gui);
+    }
     sex_pdx::serial_record!("[settings.open] generation={}", generation);
     show(&mut window, &m, gui);
     loop {
@@ -917,7 +993,14 @@ pub extern "C" fn _start() -> ! {
                             UiAction::OpenMenu(kid) => {
                                 gui.open_menu(kid, m.values.value(kid));
                             }
-                            UiAction::CloseMenu => {}
+                            UiAction::CloseMenu | UiAction::SetupPick(_) | UiAction::SetupNext | UiAction::SetupBack | UiAction::SetupSkip | UiAction::SetupFocus(_) | UiAction::SetupGoto(_) => {}
+                            UiAction::ResumeSetup => {
+                                first_start(&mut window);
+                                let (values, g2) = load();
+                                m.values = values;
+                                generation = g2;
+                                gui.clear_for_window();
+                            }
                             UiAction::ApplyProfile(idx) => {
                                 let pairs = gui.apply_profile(idx, &m.values);
                                 for (k, v) in pairs {

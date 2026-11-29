@@ -149,6 +149,8 @@ pub mod id {
     pub const TAP_TO_CLICK: u16 = 58;
     pub const GESTURES: u16 = 59;
     pub const MOUSE_SPEED: u16 = 60;
+    /// Setup was put off ("Set Up Later"): Tatami shows a "Finish setting up" banner.
+    pub const SETUP_LATER: u16 = 61;
 }
 
 /// Programs (program store names) the Shell may start at login and whose
@@ -265,6 +267,7 @@ pub const KEYS: &[Key] = &[
     Key { id: id::SCREEN_READER, name: "accessibility.screen_reader", label: "Screen reader (Whisper)", kind: Kind::Bool, default: 0 },
     Key { id: id::REDUCE_TRANSPARENCY, name: "accessibility.reduce_transparency", label: "Reduce transparency (opaque menus and panels)", kind: Kind::Bool, default: 0 },
     Key { id: id::SETUP_DONE, name: "setup.done", label: "First-start setup finished", kind: Kind::Bool, default: 0 },
+    Key { id: id::SETUP_LATER, name: "setup.later", label: "Setup left to finish later", kind: Kind::Bool, default: 0 },
     Key { id: id::OPEN_PDF, name: "open.pdf", label: "Open PDF documents with", kind: Kind::Choice(PDF_PROGRAMS), default: 0 },
     Key { id: id::OPEN_IMAGE, name: "open.image", label: "Open pictures with", kind: Kind::Choice(IMAGE_PROGRAMS), default: 0 },
     Key { id: id::OPEN_VIDEO, name: "open.video", label: "Open videos with", kind: Kind::Choice(VIDEO_PROGRAMS), default: 0 },

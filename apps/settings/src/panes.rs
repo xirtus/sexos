@@ -399,7 +399,7 @@ fn draw_chevrons(buf: &mut [u32], w: usize, h: usize, x: i32, y: i32, color: u32
 }
 
 /// A small check mark (the chosen menu item).
-fn draw_check(buf: &mut [u32], w: usize, h: usize, x: i32, y: i32, color: u32) {
+pub fn draw_check(buf: &mut [u32], w: usize, h: usize, x: i32, y: i32, color: u32) {
     for i in 0..4 { fill_solid(buf, w, h, x + i, y + 5 + i, 2, 2, color); }
     for i in 0..7 { fill_solid(buf, w, h, x + 4 + i, y + 8 - i, 2, 2, color); }
 }
