@@ -42,6 +42,12 @@ pub struct Settings {
     pub text_size: f32,
     /// Local time's minutes from UTC, for daily routines; None until the person sets it.
     pub utc_offset: Option<i32>,
+    /// This computer's graphics and main memory in GB, for the model hub's fit check;
+    /// None until the person enters them.
+    pub vram_gb: Option<f32>,
+    pub ram_gb: Option<f32>,
+    /// The context Zebra is started with from the model hub, in tokens.
+    pub context: u32,
 }
 
 /// Zebra's `zebra serve` on this computer.
@@ -52,6 +58,7 @@ impl Default for Settings {
         Settings {
             providers: Vec::new(), mcp: Vec::new(), endpoint: DEFAULT_ENDPOINT.into(), key: String::new(), model: String::new(),
             system: vegavis_core::chat::DEFAULT_SYSTEM.into(), temperature: 0.7, max_tokens: 4096, text_size: 14.5, utc_offset: None,
+            vram_gb: None, ram_gb: None, context: 8192,
         }
     }
 }
@@ -76,6 +83,9 @@ impl Settings {
             max_tokens: v.get("max_tokens").and_then(Value::as_u64).map(|x| x as u32).unwrap_or(d.max_tokens),
             text_size: v.get("text_size").and_then(Value::as_f64).map(|x| (x as f32).clamp(10.0, 24.0)).unwrap_or(d.text_size),
             utc_offset: v.get("utc_offset").and_then(Value::as_f64).map(|x| (x as i32).clamp(-14 * 60, 14 * 60)),
+            vram_gb: v.get("vram_gb").and_then(Value::as_f64).map(|x| x as f32).filter(|x| *x > 0.0),
+            ram_gb: v.get("ram_gb").and_then(Value::as_f64).map(|x| x as f32).filter(|x| *x > 0.0),
+            context: v.get("context").and_then(Value::as_u64).map(|x| (x as u32).clamp(2048, 262_144)).unwrap_or(d.context),
         }
     }
     pub fn save(&self) -> Result<(), String> {
@@ -84,6 +94,8 @@ impl Settings {
             ("system", self.system.as_str().into()), ("temperature", self.temperature.into()), ("max_tokens", self.max_tokens.into()),
             ("text_size", self.text_size.into()),
             ("utc_offset", match self.utc_offset { Some(o) => Value::from(o as f64), None => Value::Null }),
+            ("vram_gb", self.vram_gb.map_or(Value::Null, Value::from)), ("ram_gb", self.ram_gb.map_or(Value::Null, Value::from)),
+            ("context", self.context.into()),
             ("providers", Value::Array(self.providers.iter().map(|p| obj([("name", p.name.as_str().into()), ("kind", p.kind.name().into()), ("url", p.url.as_str().into()), ("key", p.key.as_str().into()), ("enabled", p.enabled.into())])).collect())),
             ("mcp", Value::Array(self.mcp.iter().map(|m| obj([("name", m.name.as_str().into()), ("url", m.url.as_str().into()), ("key", m.key.as_str().into()), ("enabled", m.enabled.into())])).collect())),
         ]);

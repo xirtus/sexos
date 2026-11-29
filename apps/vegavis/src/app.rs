@@ -12,6 +12,7 @@
 //! | Ctrl+W | close the chat (it stays in the sidebar's history) |
 //! | Ctrl+F | search chats |
 //! | Ctrl+, | settings |
+//! | Ctrl+Shift+M | models (download from Hugging Face) |
 //! | Enter / Shift+Enter | send / new line |
 //! | Esc | stop the answer |
 //! | Ctrl+R | regenerate the last answer |
@@ -95,6 +96,8 @@ pub struct App {
     draft_secrets: Option<Vec<vegavis_core::vault::Secret>>,
     /// A soul or memory file open for editing: its name and text.
     soul_editor: Option<(&'static str, String)>,
+    /// The Models window (Hugging Face search and downloads).
+    pub hub: crate::hub::Hub,
 }
 
 fn palette(ctx: &egui::Context) -> Palette {
@@ -120,7 +123,7 @@ impl App {
             server: String::new(), fallbacks: Vec::new(), models_job: 0,
             provider_models: Vec::new(), provider_state: Vec::new(), last_pick: None,
             mcp_tools: Vec::new(), mcp_state: Vec::new(), tool_running: None,
-            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None,
+            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(),
         };
         app.refresh_models();
         app.refresh_providers();
@@ -411,6 +414,25 @@ impl App {
         let replies: Vec<Reply> = w.replies.try_iter().collect();
         for r in replies {
             match r {
+                Reply::HubRepos(r) => match r {
+                    Ok(list) => { self.hub.repos_state = if list.is_empty() { "No GGUF models found.".into() } else { String::new() }; self.hub.repos = list; }
+                    Err(e) => self.hub.repos_state = e,
+                },
+                Reply::HubFiles(repo, r) => if repo == self.hub.repo {
+                    match r {
+                        Ok(list) => { self.hub.files_state = if list.is_empty() { "No GGUF files in this repository.".into() } else { String::new() }; self.hub.files = list; }
+                        Err(e) => self.hub.files_state = e,
+                    }
+                },
+                Reply::Progress(done, total) => if let Some(d) = self.hub.download.as_mut() { d.done = done; d.total = total; },
+                Reply::Downloaded(r) => {
+                    let d = self.hub.download.take();
+                    self.hub.note = match r {
+                        Ok(name) => format!("Downloaded {name}. Press Use with Zebra to run it."),
+                        Err(e) if e == "Download stopped." => "Stopped. Download again to carry on where it stopped.".into(),
+                        Err(e) => format!("{}: {e}", d.map(|d| d.path).unwrap_or_default()),
+                    };
+                }
                 Reply::McpTools(i, r) => {
                     let state = match r {
                         Ok((info, tools)) => {
@@ -736,6 +758,11 @@ impl App {
     /// Host screenshots: a soul file open for editing.
     #[cfg(not(target_os = "hermit"))]
     pub fn sample_soul_editor(&mut self, file: &'static str) { let _ = store::soul(); self.soul_editor = Some((file, std::fs::read_to_string(file).unwrap_or_default())); }
+    /// Host screenshots: the last answer's token counts, the chat's effort level.
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_usage(&mut self, prompt: u64, completion: u64, secs: f64) { self.last_usage = Some((Usage { prompt, completion }, secs)); }
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_effort(&mut self, effort: &str) { if let Some(e) = self.current_entry() { e.chat.sampling.effort = effort.into(); } }
     /// Host screenshots: the Settings window open.
     #[cfg(not(target_os = "hermit"))]
     pub fn sample_settings(&mut self) { self.draft_settings = Some(self.settings.clone()); }
@@ -815,6 +842,7 @@ impl App {
         if k(Modifiers::COMMAND, Key::O) { if let Some(p) = platform::pick_open() { self.open_path(&p); } }
         if k(Modifiers::COMMAND, Key::W) { self.current = None; }
         if k(Modifiers::COMMAND, Key::F) { self.focus_search = true; }
+        if k(cs, Key::M) { self.hub.open = true; }
         if k(Modifiers::COMMAND, Key::Comma) { self.draft_settings = Some(self.settings.clone()); }
         if k(Modifiers::COMMAND, Key::R) { self.regenerate(); }
         if self.busy() && k(Modifiers::NONE, Key::Escape) { self.stop(); }
@@ -847,6 +875,27 @@ impl App {
             .show(ui, |ui| self.conversation(ui, &p));
         self.settings_window(&ctx);
         self.soul_window(&ctx);
+        self.hub_window(&ctx);
+    }
+
+    fn hub_window(&mut self, ctx: &egui::Context) {
+        if self.hub.download.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
+        for a in self.hub.ui(ctx, &mut self.settings) {
+            match a {
+                crate::hub::Action::Job(j) => match &self.worker { Some(w) => w.send(j), None => self.hub.repos_state = "No network in this build.".into() },
+                crate::hub::Action::SaveSettings => { let _ = self.settings.save(); }
+                crate::hub::Action::UseWithZebra(name) => {
+                    let arg = format!("serve {} -c {}", crate::hub::full_path(&name), self.settings.context);
+                    match platform::open_program("zebra", &arg) {
+                        Ok(()) => {
+                            self.hub.note = format!("Zebra is starting with {name}. Once it has loaded, press \u{21BB} beside the model to use it.");
+                            self.refresh_models();
+                        }
+                        Err(e) => self.hub.note = format!("Couldn't start Zebra: {e}"),
+                    }
+                }
+            }
+        }
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -916,6 +965,7 @@ impl App {
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.horizontal(|ui| {
                 if ui.button("\u{2699}  Settings").on_hover_text("Settings (Ctrl+,)").clicked() { self.draft_settings = Some(self.settings.clone()); }
+                if ui.button("\u{2B07}  Models").on_hover_text("Find and download models for Zebra (Ctrl+Shift+M)").clicked() { self.hub.open = true; }
                 let (dot, tip) = if self.models.is_empty() { (Color32::from_rgb(0xE5, 0x6B, 0x6F), if self.models_state.is_empty() { "Not connected".to_string() } else { self.models_state.clone() }) } else { (Color32::from_rgb(0x4A, 0xDE, 0x80), format!("{} ({})", self.server_label(), self.server)) };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new("\u{25CF}").color(dot)).on_hover_text(tip); });
             });
@@ -933,6 +983,11 @@ impl App {
         let mut pick: Option<(String, String)> = None;
         let mut refresh = false;
         let usage = self.last_usage;
+        let context_window = |chat: &Chat| -> u64 {
+            let list = if chat.provider.is_empty() { Some(&self.models) } else { self.settings.providers.iter().position(|p| p.name == chat.provider).and_then(|i| self.provider_models.get(i)) };
+            let found = list.and_then(|l| l.iter().find(|m| m.id == chat.model || (chat.model.is_empty() && l.len() == 1))).map_or(0, |m| m.context);
+            if found == 0 && chat.provider.is_empty() { u64::from(self.settings.context) } else { found }
+        };
         let Some(id) = self.current else {
             ui.centered_and_justified(|ui| { ui.label(RichText::new("Vegavis").size(15.0).color(p.dim)); });
             return;
@@ -940,9 +995,13 @@ impl App {
         let busy = self.busy();
         let undo_n = self.checkpoints.get(&id).map_or(0, |c| c.pending());
         let (mut choose, mut undo) = (false, false);
+        let window = self.entries.iter().find(|e| e.id == id).map_or(0, |e| context_window(&e.chat));
         let Some(e) = self.entry(id) else { return };
+        let mut effort = e.chat.sampling.effort.clone();
         ui.horizontal_centered(|ui| {
-            ui.label(RichText::new(e.chat.display_title()).size(15.0).strong().color(p.text));
+            let title = e.chat.display_title();
+            let short_title: String = if title.chars().count() > 34 { format!("{}\u{2026}", title.chars().take(33).collect::<String>()) } else { title.clone() };
+            ui.label(RichText::new(short_title).size(15.0).strong().color(p.text)).on_hover_text(title);
             if let Some(path) = &e.path { ui.label(RichText::new(short_path(path)).size(11.5).color(p.dim)); }
             let folder = if e.chat.project.is_empty() { "none".to_string() } else { short_path(&e.chat.project) };
             if ui.add_enabled(!busy, egui::Button::new(RichText::new(format!("Folder: {folder}")).size(12.5))).on_hover_text("The project folder Vegavis may read, search and edit in this chat (Ctrl+Shift+O)").clicked() { choose = true; }
@@ -964,11 +1023,29 @@ impl App {
                         }
                     });
                 });
+                // How hard a thinking model works.
+                ui.add_enabled_ui(!busy, |ui| {
+                    let shown = if effort.is_empty() { "Effort: auto".to_string() } else { format!("Effort: {effort}") };
+                    egui::ComboBox::from_id_salt("effort").selected_text(RichText::new(shown).size(12.5)).width(118.0).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut effort, String::new(), "Auto (the server decides)");
+                        for l in vegavis_core::chat::EFFORTS { ui.selectable_value(&mut effort, l.to_string(), l); }
+                    }).response.on_hover_text("How much a thinking model reasons before it answers");
+                });
                 if let Some((u, secs)) = usage {
-                    ui.label(RichText::new(format!("{:.1} tok/s  \u{2022}  {} in / {} out", u.completion as f64 / secs, u.prompt, u.completion)).size(11.5).color(p.dim));
+                    let used = vegavis_core::openai::context_used(u);
+                    let mut pct = String::new();
+                    if window > 0 {
+                        let f = (used as f32 / window as f32).min(1.0);
+                        pct = format!("  \u{2022}  {:.0}% context", f * 100.0);
+                        let c = if f > 0.9 { Color32::from_rgb(0xE5, 0x6B, 0x6F) } else if f > 0.7 { Color32::from_rgb(0xF5, 0x9E, 0x0B) } else { p.accent };
+                        ui.add(egui::ProgressBar::new(f).desired_width(70.0).desired_height(6.0).fill(c))
+                            .on_hover_text(format!("Context: {} of {} tokens ({:.0}%)", used, window, f * 100.0));
+                    }
+                    ui.label(RichText::new(format!("{:.1} tok/s{pct}", u.completion as f64 / secs)).size(11.5).color(p.dim)).on_hover_text(format!("Last answer: {} tokens in, {} out", u.prompt, u.completion));
                 }
             });
         });
+        if let Some(e) = self.entry(id).filter(|e| e.chat.sampling.effort != effort) { e.chat.sampling.effort = effort; e.unsaved = true; }
         if let Some((prov, m)) = pick {
             if let Some(e) = self.entry(id) {
                 // Thinking signatures belong to the model that wrote them.

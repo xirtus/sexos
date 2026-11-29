@@ -62,6 +62,12 @@ pub enum Job {
     Web { search: bool, arg: String, call: String },
     /// http_request for the model's call `call`: secrets are filled in here, as it leaves.
     Http { method: String, url: String, headers: Vec<(String, String)>, body: String, secrets: Vec<vegavis_core::vault::Secret>, call: String },
+    /// Search Hugging Face for GGUF models.
+    HubSearch { query: String },
+    /// A repository's GGUF files.
+    HubFiles { repo: String },
+    /// Download a model into the models folder as `name` (resuming a `.part` file).
+    Download { url: String, name: String, cancel: Arc<AtomicBool> },
     /// Run `original` on a tool server for the model's call `call`.
     McpCall { name: String, endpoint: Endpoint, key: String, original: String, arguments: String, call: String },
 }
@@ -73,6 +79,12 @@ pub enum Reply {
     Models(u64, Result<Vec<ModelInfo>, String>),
     ProviderModels(usize, Result<Vec<ModelInfo>, String>),
     McpTools(usize, Result<(String, Vec<McpTool>), String>),
+    HubRepos(Result<Vec<vegavis_core::hub::Repo>, String>),
+    HubFiles(String, Result<Vec<vegavis_core::hub::File>, String>),
+    /// Bytes downloaded so far, and the whole size when the server says.
+    Progress(u64, Option<u64>),
+    /// The download finished (the file's name) or failed.
+    Downloaded(Result<String, String>),
     /// A tool call that ran off the window's thread finished: its call id and result.
     ToolDone(String, String),
 }
@@ -111,6 +123,18 @@ impl Worker {
             }
             Job::Http { method, url, headers, body, secrets, call } => {
                 let _ = tx.send(Reply::ToolDone(call, http(&method, &url, &headers, &body, &secrets)));
+            }
+            Job::HubSearch { query } => {
+                let r = get_text(&vegavis_core::hub::search_url(&query)).and_then(|t| vegavis_core::hub::parse_search(&t));
+                let _ = tx.send(Reply::HubRepos(r));
+            }
+            Job::HubFiles { repo } => {
+                let r = get_text(&vegavis_core::hub::tree_url(&repo)).and_then(|t| vegavis_core::hub::parse_tree(&t));
+                let _ = tx.send(Reply::HubFiles(repo, r));
+            }
+            Job::Download { url, name, cancel } => {
+                let r = download(&url, &name, &cancel, &tx);
+                let _ = tx.send(Reply::Downloaded(r.map(|_| name)));
             }
             Job::McpList { server, name, endpoint, key } => {
                 let mut c = McpClient::new(&name, endpoint, &key, Net);
@@ -171,5 +195,95 @@ fn http(method: &str, url: &str, headers: &[(String, String)], body: &str, secre
             vault::redact(&format!("{} {}\n{}", p.status, p.content_type, text), secrets)
         }
         Err(e) => vault::redact(&e, secrets),
+    }
+}
+
+/// A JSON answer from Hugging Face's API as text.
+fn get_text(url: &str) -> Result<String, String> {
+    let p = vegavis_core::web::request(&mut Net, "GET", url, &[("Accept", "application/json")], None)?;
+    if p.status >= 400 { return Err(format!("Hugging Face answered {}.", p.status)); }
+    Ok(String::from_utf8_lossy(&p.body).into_owned())
+}
+
+/// Downloads into `models/NAME.part`, carrying on from what is already there, and
+/// renames it to `NAME` when it is whole.
+fn download(url: &str, name: &str, cancel: &AtomicBool, tx: &Sender<Reply>) -> Result<(), String> {
+    use std::io::{Seek, SeekFrom};
+    std::fs::create_dir_all(crate::hub::MODELS).map_err(|e| e.to_string())?;
+    let (part, whole) = (format!("{}/{name}.part", crate::hub::MODELS), format!("{}/{name}", crate::hub::MODELS));
+    let mut f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&part).map_err(|e| format!("Can't write {part}: {e}"))?;
+    let from = f.metadata().map(|m| m.len()).unwrap_or(0);
+    f.seek(SeekFrom::Start(from)).map_err(|e| e.to_string())?;
+    crate::platform::log(&format!("[vegavis.download] {url} from {from}"));
+    let mut first = true;
+    let mut last_report = 0u64;
+    let mut failed: Option<String> = None;
+    let r = vegavis_core::web::download(&mut Net, url, from, &mut |bytes, p| {
+        if cancel.load(Ordering::Relaxed) { return Flow::Stop; }
+        if first {
+            first = false;
+            // The server sent the whole file again: start the part file over.
+            if p.done == bytes.len() as u64 && from > 0 {
+                if let Err(e) = f.set_len(0).and_then(|_| f.seek(SeekFrom::Start(0)).map(|_| ())) { failed = Some(e.to_string()); return Flow::Stop; }
+            }
+        }
+        if let Err(e) = f.write_all(bytes) { failed = Some(format!("Can't write {part}: {e}")); return Flow::Stop; }
+        if p.done - last_report >= 1 << 20 || p.total == Some(p.done) {
+            last_report = p.done;
+            let _ = tx.send(Reply::Progress(p.done, p.total));
+        }
+        Flow::More
+    });
+    if let Some(e) = failed { return Err(e); }
+    r?;
+    drop(f);
+    std::fs::rename(&part, &whole).map_err(|e| format!("Downloaded, but can't rename {part}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// A server that sends the first 10 bytes, then (asked with Range) the rest.
+    #[test]
+    fn downloads_resume_into_the_models_folder() {
+        let dir = std::env::temp_dir().join(format!("vegavis-dl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let data: Vec<u8> = (0..40u8).collect();
+        let d2 = data.clone();
+        let server = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for (i, s) in l.incoming().take(2).enumerate() {
+                let mut s = s.unwrap();
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                asked.push(req.lines().find(|l| l.starts_with("Range")).unwrap_or("").to_string());
+                if i == 0 {
+                    // Cut off after 10 of 40 bytes.
+                    s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n").unwrap();
+                    s.write_all(&d2[..10]).unwrap();
+                } else {
+                    s.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 30\r\n\r\n").unwrap();
+                    s.write_all(&d2[10..]).unwrap();
+                }
+            }
+            asked
+        });
+        let (tx, rx) = channel();
+        let url = format!("http://127.0.0.1:{port}/m.gguf");
+        let stop = AtomicBool::new(false);
+        let e = download(&url, "m.gguf", &stop, &tx).unwrap_err();
+        assert!(e.contains("cut off at 10 of 40"), "{e}");
+        download(&url, "m.gguf", &stop, &tx).unwrap();
+        assert_eq!(std::fs::read(dir.join("models/m.gguf")).unwrap(), data);
+        assert!(!dir.join("models/m.gguf.part").exists());
+        assert_eq!(server.join().unwrap(), vec![String::new(), "Range: bytes=10-".into()]);
+        assert!(rx.try_iter().any(|r| matches!(r, Reply::Progress(40, Some(40)))));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

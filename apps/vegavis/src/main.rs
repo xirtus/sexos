@@ -8,6 +8,7 @@
 //! `run +net vegavis` on SexOS. On a host, `cargo run -p vegavis -- shot.png` paints a
 //! sample chat into a PNG (the same drawing the program does).
 mod app;
+mod hub;
 mod md;
 mod net;
 mod platform;
@@ -73,6 +74,27 @@ fn main() {
         let _ = std::fs::write("MEMORY.md", "# Memory\n\n- 2026-11-28: Andreas uses an Alienware x17 R1 with an RTX 3070.\n- 2026-11-29: Andreas likes app icons white on black.\n- 2026-11-29: Says \"graft\" for install and \"prune\" for remove.\n");
         a.sample_soul_editor(vegavis_core::soul::MEMORY);
     }
+    if which == "models" {
+        use vegavis_core::hub::{File, Repo};
+        sample(&mut a);
+        a.sample_usage(5_210, 640, 9.0);
+        a.settings.vram_gb = Some(8.0);
+        a.settings.ram_gb = Some(32.0);
+        let gb = 1u64 << 30;
+        a.hub.open = true;
+        a.hub.query = "qwen3 8b".into();
+        a.hub.repos = [("bartowski/Qwen_Qwen3-8B-GGUF", 412_000, 96), ("unsloth/Qwen3-8B-GGUF", 388_000, 210), ("Qwen/Qwen3-8B-GGUF", 251_000, 180), ("lmstudio-community/Qwen3-8B-GGUF", 120_400, 31), ("mradermacher/Qwen3-8B-i1-GGUF", 18_300, 7)]
+            .iter().map(|(id, d, l)| Repo { id: (*id).into(), downloads: *d, likes: *l }).collect();
+        a.hub.repo = "unsloth/Qwen3-8B-GGUF".into();
+        a.hub.files = [("Q2_K", 3.06), ("Q3_K_M", 3.84), ("IQ4_XS", 4.26), ("Q4_K_M", 4.68), ("Q5_K_M", 5.45), ("Q6_K", 6.26), ("Q8_0", 8.11), ("BF16", 15.26), ("F32", 30.5)]
+            .iter().map(|(q, g)| File { path: format!("Qwen3-8B-{q}.gguf"), size: (*g * gb as f64) as u64, quant: (*q).into() }).collect();
+        std::fs::create_dir_all("models").unwrap();
+        let f = std::fs::File::create("models/unsloth--Qwen3-8B-GGUF--Qwen3-8B-Q4_K_M.gguf").unwrap();
+        f.set_len(a.hub.files[3].size).unwrap();
+        a.hub.download = Some(hub::Download { repo: a.hub.repo.clone(), path: "Qwen3-8B-Q6_K.gguf".into(), size: a.hub.files[5].size, done: a.hub.files[5].size * 37 / 100, total: Some(a.hub.files[5].size), cancel: Default::default() });
+        a.sample_effort("high");
+        a.hub.open = std::env::var("VEGAVIS_HUB_CLOSED").is_err();
+    }
     let ctx = sex_egui::new_context();
     let mut painter = sex_egui::Painter::new();
     let mut pixels = vec![0u32; w * h];
@@ -118,7 +140,7 @@ fn main() {
 #[cfg(not(target_os = "hermit"))]
 fn sample(a: &mut app::App) {
     use vegavis_core::chat::{Message, Role, ToolCall};
-    a.models = vec![vegavis_core::openai::ModelInfo { id: "qwen3-8b-q4_k_m".into(), owned_by: "zebra".into() }];
+    a.models = vec![vegavis_core::openai::ModelInfo { id: "qwen3-8b-q4_k_m".into(), owned_by: "zebra".into(), context: 32768 }];
     for (title, q) in [("Trip to Mexico City", "Plan a three-day trip"), ("Rust lifetimes", "Explain lifetimes"), ("Dinner invitation", "Write a note")] {
         let id = a.new_chat();
         let e = a.entries.iter_mut().find(|e| e.id == id).unwrap();
@@ -149,7 +171,7 @@ fn project_sample(a: &mut app::App, dir: &std::path::Path) {
     std::fs::create_dir_all(proj.join("src")).unwrap();
     std::fs::write(proj.join("src/main.rs"), "fn main() {\n    let days = 3;\n    println!(\"Planning {} days\", days);\n    // TODO: budget\n}\n").unwrap();
     std::fs::write(proj.join("README.md"), "# Trip planner\n\nPlans a short trip.\n").unwrap();
-    a.models = vec![vegavis_core::openai::ModelInfo { id: "llama-3.2-3b-instruct-q4_k_m".into(), owned_by: "zebra".into() }];
+    a.models = vec![vegavis_core::openai::ModelInfo { id: "llama-3.2-3b-instruct-q4_k_m".into(), owned_by: "zebra".into(), context: 32768 }];
     let id = a.new_chat();
     let e = a.entries.iter_mut().find(|e| e.id == id).unwrap();
     e.chat.title = "Add a budget to the trip planner".into();
