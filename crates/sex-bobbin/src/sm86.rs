@@ -420,10 +420,12 @@ pub fn encode(i: &Instr) -> u128 {
             base = 0x021;
             w.set(16, 8, d as u64);
             w.set(24, 8, a as u64);
-            // FADD's immediate form is 0x421 (form 2), not the 0x8xx the other ALU ops use;
-            // nvdisasm rejects 0x821.
+            // FADD takes its second operand in FFMA's `c` slot, so its forms are the c-slot
+            // ones: immediate 0x421 (form 2) and constant 0x621 (form 3), not the 0x8xx/0xaxx
+            // the other ALU ops use; nvdisasm rejects 0x821 and 0xa21.
             form = match src_b(&mut w, b) {
                 4 => 2,
+                5 => 3,
                 f => f,
             };
             if !matches!(b, SrcR::Imm(_)) {
@@ -626,7 +628,10 @@ fn float_text(f: f32) -> String {
         if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').into() } else { t }
     };
     if x.abs() >= 1e-4 && x.abs() < 1e16 {
-        return trim(alloc::format!("{x:.20}"));
+        // At or above 1 it keeps 20 significant digits: 1.4426950216293334961.
+        let whole = if x.abs() >= 1.0 { alloc::format!("{}", x.abs() as u64).len() } else { 0 };
+        let places = 20usize.saturating_sub(whole);
+        return trim(alloc::format!("{x:.places$}"));
     }
     let e = alloc::format!("{x:.20e}");
     let (m, exp) = e.split_once('e').unwrap_or((&e, "0"));
@@ -661,7 +666,8 @@ fn addr(r: u8, off: i32) -> String {
 /// A shared-memory address (32-bit): `[R3]`, `[R3+0x400]`, or `[0x400]` from RZ.
 fn saddr(r: u8, off: i32) -> String {
     match (r == RZ, off) {
-        (true, o) => alloc::format!("[{o:#x}]"),
+        (true, 0) => "[RZ]".into(),
+        (true, o) => alloc::format!("[RZ+{o:#x}]"),
         (false, 0) => alloc::format!("[{}]", reg(r)),
         (false, o) if o > 0 => alloc::format!("[{}+{o:#x}]", reg(r)),
         (false, o) => alloc::format!("[{}-{:#x}]", reg(r), -o),

@@ -18,3 +18,11 @@
 - Zebra's `rms_norm`, `softmax` and `matvec_q4k` (xirtus/zebra b921c906 fixtures in
   `crates/sex-satin/tests/zebra/`) match the CPU reference, worst relative error
   under 1e-6. All three go to the nvdisasm oracle.
+
+## Oracle fix-up (PR #931 CI)
+
+nvdisasm 13.5 accepted every new V2 opcode (BSSY, BSYNC, BAR, LDS, STS, SHFL.BFLY,
+FMNMX) on the first run. Three fixes: FADD with a constant operand uses form 3 (0x621,
+FFMA's c-slot form, like its immediate form 2), not 0xa21, which nvdisasm refuses; a
+shared load at address zero prints `[RZ]`; floats at or above 1 print 20 significant
+digits (`1.4426950216293334961`). All 10 kernels now match nvdisasm.

@@ -227,18 +227,19 @@ impl Gpu {
             let base = opc & 0x1ff;
             let form = opc >> 9;
             let reg = |r: &[u32; 256], n: u64| if n == 255 { 0 } else { r[n as usize] };
+            let cbuf = |gpu: &Gpu| -> u32 {
+                let off = f(38, 16) as u32;
+                assert_eq!(f(54, 5), 0, "only c[0x0]");
+                assert!(off + 4 <= cb0_size, "cbuf read past the root table");
+                gpu.r32(cb0 + off as u64)
+            };
             let src_b = |r: &[u32; 256], gpu: &Gpu| -> u32 {
-                match form {
-                    1 => reg(r, f(32, 8)),
-                    4 => f(32, 32) as u32,
-                    // FADD's immediate form.
-                    2 if base == 0x021 => f(32, 32) as u32,
-                    5 => {
-                        let off = f(38, 16) as u32;
-                        assert_eq!(f(54, 5), 0, "only c[0x0]");
-                        assert!(off + 4 <= cb0_size, "cbuf read past the root table");
-                        gpu.r32(cb0 + off as u64)
-                    }
+                match (form, base == 0x021) {
+                    (1, _) => reg(r, f(32, 8)),
+                    (4, false) => f(32, 32) as u32,
+                    // FADD uses the c-slot forms: immediate 2, constant 3.
+                    (2, true) => f(32, 32) as u32,
+                    (3, true) | (5, false) => cbuf(gpu),
                     _ => panic!("form {form} of {opc:#x}"),
                 }
             };
@@ -357,7 +358,7 @@ impl Gpu {
                 }
                 (0x021, _) => {
                     let mut b = fl(src_b(&r, self));
-                    if (form == 1 || form == 5) && bit(63) {
+                    if (form == 1 || form == 3) && bit(63) {
                         b = -b;
                     }
                     set(&mut r, d, (fl(a) + b).to_bits());
