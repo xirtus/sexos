@@ -436,7 +436,7 @@ struct BuiltinApp {
 
 const BUILTIN_PREVIEW: [BuiltinApp; 9] = [
     BuiltinApp { name: "Spindle", category: "System", tab: SidebarTab::System, summary: "Capability terminal, package & system CLI" },
-    BuiltinApp { name: "Tatami", category: "System", tab: SidebarTab::System, summary: "macOS Noir System Settings & partition installer" },
+    BuiltinApp { name: "Tatami", category: "System", tab: SidebarTab::System, summary: "macOS Noir System Settings & partition grafting" },
     BuiltinApp { name: "Loom", category: "Productivity", tab: SidebarTab::Productivity, summary: "Hardware-accelerated SexOS web browser" },
     BuiltinApp { name: "Jot", category: "Productivity", tab: SidebarTab::Productivity, summary: "Rich text writer & collaborative markdown pad" },
     BuiltinApp { name: "Tailor", category: "Productivity", tab: SidebarTab::Productivity, summary: "Syntax-aware code editor & workspace tool" },
@@ -981,7 +981,7 @@ impl View {
 
         let hints = match self.mode {
             Mode::List => "Enter Open   •   R Refresh   •   U Update All   •   P Repos   •   / Search   •   Wheel Scroll",
-            Mode::Page(_) => "Enter Install / Update   •   Delete Uninstall   •   Esc Back",
+            Mode::Page(_) => "Enter Graft / Update   •   Delete Remove   •   Esc Back",
             Mode::Repos => "Delete Remove Repository   •   Esc Back",
         };
         draw_sans_sm(self.canvas.px, w, h, &mut self.canvas.glyphs, cx, fy + 24, cw, hints, pal.text_dim);
@@ -1302,7 +1302,7 @@ impl View {
                 x + 48,
                 y + 58,
                 cw - 190,
-                "All pre-installed desktop applications below remain ready to launch offline.",
+                "All built-in desktop applications below remain ready to launch offline.",
                 NOIR_MINT,
             );
             let push = y + 36 >= body_top && y + 68 <= body_bot;
@@ -1321,7 +1321,7 @@ impl View {
                 y,
                 cw,
                 12,
-                "Built-In SexOS App Directory (Pre-Installed on System)",
+                "Built-In SexOS App Directory (Grafted with the System)",
                 pal.text_dim,
             );
         }
@@ -1405,13 +1405,13 @@ impl View {
             draw_icon(self.canvas.px, w, h, &mut self.canvas.glyphs, tx + 6, y + 85, StoreIcon::Shield, NOIR_MINT);
             draw_mono(self.canvas.px, w, h, &mut self.canvas.glyphs, tx + 24, y + 85, sbw - 28, &sha_lbl, NOIR_MINT);
 
-            // Install / Update / Uninstall buttons.
+            // Graft / Update / Remove buttons.
             let mut bx = tx;
             let by = y + 110;
             let (lbl, pstyle, can_install) = match (l.installed, l.newer) {
-                (None, _) => ("Install", ButtonStyle::Primary, true),
+                (None, _) => ("Graft", ButtonStyle::Primary, true),
                 (Some(_), true) => ("Update", ButtonStyle::Primary, true),
-                (Some(_), false) => ("Installed", ButtonStyle::Disabled, false),
+                (Some(_), false) => ("Grafted", ButtonStyle::Disabled, false),
             };
             let bw = 96;
             let push_inst = can_install && by >= body_top && by + 28 <= body_bot;
@@ -1835,7 +1835,7 @@ fn command(mut window: Window, line: &[u8]) -> ! {
     let done = match op {
         b"refresh" => refresh(window),
         b"search" => just(ask(window, p::SEARCH, rest)),
-        b"get" | b"install" if !rest.is_empty() => get(window, rest),
+        b"get" | b"graft" | b"install" if !rest.is_empty() => get(window, rest),
         b"upgrade" => get(window, b""),
         b"remove" if !rest.is_empty() => just(ask(window, p::REMOVE, rest)),
         b"page" if !rest.is_empty() => page(window, rest),
@@ -1926,7 +1926,7 @@ pub extern "C" fn _start() -> ! {
     };
     if !packages {
         view.say(vec![
-            b"This run cannot install packages. Launch with `sexshop` for package grants.".to_vec(),
+            b"This run cannot graft packages. Launch with `sexshop` for package grants.".to_vec(),
         ]);
     }
     view.reload(&mut window);
@@ -2057,7 +2057,7 @@ pub extern "C" fn _start() -> ! {
                 (_, ENTER) if i < view.all.len() => {
                     if view.all[i].installed.is_some() && !view.all[i].newer {
                         view.say(vec![
-                            format!("{} is installed and up to date.", view.all[i].full_name())
+                            format!("{} is grafted and up to date.", view.all[i].full_name())
                                 .into_bytes(),
                         ]);
                     } else {

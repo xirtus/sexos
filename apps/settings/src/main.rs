@@ -316,7 +316,7 @@ fn install_system_update(gui: &mut GuiState, m: &mut Model) {
                 let msg = format!("Spindle launched - run: update {}", gui.updates.config.feed_url_str());
                 gui.updates.set_system_status(msg.as_bytes());
             } else {
-                gui.updates.set_system_status(b"Spindle launched! Run 'update' to install the new SexOS release.");
+                gui.updates.set_system_status(b"Spindle launched! Run 'update' to graft the new SexOS release.");
             }
             sex_pdx::serial_record!("[settings.updates.install] launched=spindle");
             m.say("Spindle launched for SexOS update.");
@@ -471,7 +471,7 @@ fn run_install_action(window: &mut Window, gui: &mut GuiState, m: &mut Model, go
     };
     if go {
         flags |= sex_pdx::fs::INSTALL_GO;
-        m.say("Installing SexOS... Do not power off.");
+        m.say("Grafting SexOS... Do not power off.");
         show(window, m, gui);
     }
     let mut out = [0u8; 2048];
@@ -483,9 +483,9 @@ fn run_install_action(window: &mut Window, gui: &mut GuiState, m: &mut Model, go
             m.say(if go { "Install completed. Reboot to boot SexOS." } else { "Dry-run plan ready. Nothing written yet." });
         }
         Err(e) => {
-            gui.install.set_report(b"Installer request was refused by Files.");
+            gui.install.set_report(b"Graft request was refused by Files.");
             sex_pdx::serial_record!("[settings.install.run] go={} part={} error={}", go as u8, offset, e);
-            m.say("Install request failed.");
+            m.say("Graft request failed.");
         }
     }
 }
@@ -1048,7 +1048,7 @@ pub extern "C" fn _start() -> ! {
                             }
                             UiAction::SelectInstallPart(idx) => {
                                 if gui.install.select_part(idx) {
-                                    m.say("Install target selected.");
+                                    m.say("Graft target selected.");
                                 } else {
                                     m.say("That partition is protected and cannot be replaced.");
                                 }

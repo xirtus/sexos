@@ -7,10 +7,10 @@ the [feature ledger](handoff/SEXOS_FEATURE_LEDGER_2026_11_02.md) says what each 
 
 - **From the ISO.** Boot `sexos-v1.0.0.iso` from a USB stick or in QEMU. The desktop opens
   with Quil (editor), Linen, the Browser and Spindle (terminal).
-- **Installing to the disk.** In Spindle, type `install`. It writes the system you booted to
+- **Grafting onto the disk.** In Spindle, type `graft` (`install` still works as its old name). It writes the system you booted to
   the disk's boot slot and makes the disk bootable under UEFI. Take the stick out and the
-  machine starts from the disk, with your files. `install FILE` writes a boot image you
-  fetched instead. Install replaces the disk's partition table.
+  machine starts from the disk, with your files. `graft FILE` writes a boot image you
+  fetched instead. Grafting replaces the disk's partition table.
 
 ## The desktop
 
@@ -41,12 +41,12 @@ Type `help` for the full list.
 | `run +net NAME ...` | The same, and let that run use the network |
 | `run NAME @FILE` | Give the program that one file of yours |
 | `spawn NAME COUNT`, `records`, `stopall [force]` | Background programs, thousands at once |
-| `install [FILE]` | Make this disk start SexOS |
+| `graft [FILE]` | Make this disk start SexOS |
 | `beep [HZ] [MS] [VOL]` | Play a note on the sound card (virtio sound in QEMU) |
 
 ## Programs
 
-A program is a file. Install one by downloading it into `/bin`, then run it by name:
+A program is a file. Graft one by downloading it into `/bin`, then run it by name:
 
 ```
 fetch https://example.org/jot /bin/jot

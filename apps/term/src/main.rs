@@ -650,7 +650,7 @@ impl Pane {
         let mut tui = match cmd {
             "bars" | "spin" => ActiveTui::Bars(BarsApp::new(BarsMode::Demo, &args, now)),
             "update" => ActiveTui::Bars(BarsApp::new(BarsMode::Update, &args, now)),
-            "install" => ActiveTui::Bars(BarsApp::new(BarsMode::Install, &args, now)),
+            "graft" | "install" => ActiveTui::Bars(BarsApp::new(BarsMode::Install, &args, now)),
             "remove" => ActiveTui::Bars(BarsApp::new(BarsMode::Remove, &args, now)),
             "btop" | "htop" | "top" => ActiveTui::Btop(BtopApp::new(now)),
             "yazi" | "y" | "fm" | "ranger" => {

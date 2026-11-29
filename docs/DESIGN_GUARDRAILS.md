@@ -137,6 +137,20 @@ keeps the themed name and absorbs the other's features and plans. The loser is r
 not kept beside it. Renamed programs keep their old command as an alias in Spindle for a
 while, so scripts and habits keep working; aliases are dropped once nothing uses them.
 
+### Words for putting software on and upgrading it
+
+Set by Andreas on 2026-11-29. What the person sees uses these words; code, ABI and
+on-disk names may keep older ones until a rename is cheap and safe.
+
+- **Graft** replaces "install" everywhere: putting SexOS on a disk, adding a program or
+  package, a browser extension, a Kodi add-on. "Graft" is what an arborist does in a living
+  system: join a new part to what is already growing. Forms: graft, grafted, grafting.
+  Taking something off is **Remove** (not "uninstall"). The old `install` commands stay as
+  aliases.
+- **Hotswap** is a kernel or system upgrade that needs no reboot.
+- Not used: "inject", "hotwire".
+- Say **Reboot**, not "Restart".
+
 ### Canon names and roles
 
 | Name | What it is | Code |

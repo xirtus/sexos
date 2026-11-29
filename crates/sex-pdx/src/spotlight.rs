@@ -390,7 +390,7 @@ pub const CATALOG: [SpotlightApp; 58] = [
         monogram: "SS",
         category: Category::System,
         badge_rgb: 0x0014_B8A6,
-        keywords: "store appstore app-store sexshop shop packages pkg install apps software",
+        keywords: "store appstore app-store sexshop shop packages pkg graft install apps software",
         target: LaunchTarget::Program("sexshop"),
     },
     SpotlightApp {
