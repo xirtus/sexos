@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! SPIR-V compute shaders to Ampere instructions.
 //!
-//! Stage V1 (this file): one entry point, straight-line code plus `if` blocks (run as
-//! predicated code, and `if (...) return;` as an early `EXIT`), 32-bit integer and
-//! float arithmetic, storage buffers, push constants and the compute built-ins.
-//! Loops (BSSY/BSYNC reconvergence), shared memory, barriers, subgroups and 16-bit
-//! types are later stages in `docs/SATIN_VULKAN_COMPUTE_PLAN_2026_11_29.md`.
+//! One entry point (calls inlined). `if` blocks run as predicated code (`if (...)
+//! return;` as an early `EXIT`); structured loops are real branches, each wrapped in a
+//! BSSY/BSYNC convergence barrier so the warp reconverges before barriers and shuffles.
+//! 32-bit integer and float arithmetic, storage buffers, push constants, shared memory,
+//! `barrier()`, `subgroupAdd` and the compute built-ins. Nested `if`, break/continue,
+//! phis, atomics and 16-bit types are later stages in
+//! `docs/SATIN_VULKAN_COMPUTE_PLAN_2026_11_29.md`.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::abi;
 use crate::sm86::{self, Cmp, Ctl, Instr, Mem, Mufu, OpR, SrcR};
-use crate::spirv::{builtin, deco, op, storage, Error, Module, EXEC_MODEL_GL_COMPUTE, EXEC_MODE_LOCAL_SIZE, GLSL_COS, GLSL_FMA, GLSL_SIN, GLSL_UNPACK_HALF_2X16};
+use crate::spirv::{builtin, deco, op, storage, Error, Module, EXEC_MODEL_GL_COMPUTE, EXEC_MODE_LOCAL_SIZE, GLSL_COS, GLSL_EXP, GLSL_FMA, GLSL_FMAX, GLSL_INVERSE_SQRT, GLSL_SIN, GLSL_UNPACK_HALF_2X16};
 
 /// A virtual register: a value and which 32-bit word of it.
 pub type VReg = (u32, u8);
@@ -46,18 +48,26 @@ enum Val {
     BuiltinVec { kind: u32 },
     /// A function-local variable (or one component of it; `ALL` for the whole).
     VarPtr { var: u32, comp: u32 },
+    /// A shared-memory array, or one 32-bit element of it (byte offset + index * 4).
+    SharedArr { var: u32 },
+    SharedPtr { base: u32, index: Opnd },
     /// A vector of up to four 32-bit values.
     Vec { n: u8, r: [VReg; 4] },
 }
 
 const ALL: u32 = u32::MAX;
 
-/// SPIR-V conditions get P0..P3; P4..P6 belong to sequences the compiler expands
-/// (division), which never outlive the instruction they implement.
+/// Predicates are virtual until allocation. SPIR-V conditions get ids from 0 and share
+/// P0..P3 by live range; the ids below are fixed: P4..P6 belong to sequences the
+/// compiler expands (division), which never outlive the instruction they implement.
+const VP_USER_MAX: u8 = 252;
+const P_DIV: u8 = 254;
+const P_DIV_BIG: u8 = 253;
+const P_DIV_FIX: u8 = 252;
+const VPT: u8 = 255;
 const USER_PREDS: u8 = 4;
-const P_DIV: u8 = 6;
-const P_DIV_BIG: u8 = 5;
-const P_DIV_FIX: u8 = 4;
+/// log2(e), for exp(x) = 2^(x log2 e).
+const LOG2E: u32 = 0x3fb8_aa3b;
 /// 1 / (2 pi): MUFU.SIN and MUFU.COS take revolutions.
 const INV_2PI: u32 = 0x3e22_f983;
 
@@ -81,11 +91,16 @@ pub struct Kernel {
     pub bindings: Vec<u32>,
     /// Bytes of push constants read.
     pub push_bytes: u32,
+    /// Shared memory per workgroup, and named barriers used (0 or 1).
+    pub shared_bytes: u32,
+    pub barriers: u32,
 }
 
 struct VInstr {
     pred: Option<(u8, bool)>,
     op: OpR<VReg>,
+    /// For BRA and BSSY: the label whose position becomes the offset.
+    target: Option<u32>,
 }
 
 #[derive(Default)]
@@ -118,6 +133,15 @@ struct Lower {
     /// Registers of function-local variables, one per component.
     fvars: BTreeMap<u32, Vec<VReg>>,
     depth: u32,
+    /// Workgroup (shared) arrays: id -> byte offset; and the bytes used.
+    shared: BTreeMap<u32, u32>,
+    shared_bytes: u32,
+    barriers: u32,
+    array_len: BTreeMap<u32, u32>,
+    /// Code position of each label, and the loops as (first, last) code positions.
+    label_at: BTreeMap<u32, usize>,
+    loops: Vec<(usize, usize)>,
+    loop_depth: u32,
 }
 
 impl Lower {
@@ -128,14 +152,14 @@ impl Lower {
         v
     }
     fn emit(&mut self, op: OpR<VReg>) {
-        self.code.push(VInstr { pred: self.pred, op });
+        self.code.push(VInstr { pred: self.pred, op, target: None });
     }
     fn emit_unpredicated(&mut self, op: OpR<VReg>) {
-        self.code.push(VInstr { pred: None, op });
+        self.code.push(VInstr { pred: None, op, target: None });
     }
     /// Under one of the compiler's own predicates (`P_DIV..`), whatever the current `if`.
     fn emit_pred(&mut self, p: u8, op: OpR<VReg>) {
-        self.code.push(VInstr { pred: Some((p, false)), op });
+        self.code.push(VInstr { pred: Some((p, false)), op, target: None });
     }
     fn get(&self, id: u32) -> Result<Val, Error> {
         if let Some(k) = self.consts.get(&id) {
@@ -174,8 +198,8 @@ impl Lower {
         Ok((self.reg(x)?, self.src(y)?))
     }
     fn new_pred(&mut self) -> Result<u8, Error> {
-        if self.next_pred >= USER_PREDS {
-            return Err(Error::Shape("more than 4 conditions (predicate reuse is stage V2)"));
+        if self.next_pred >= VP_USER_MAX {
+            return Err(Error::Shape("too many conditions"));
         }
         let p = self.next_pred;
         self.next_pred += 1;
@@ -306,12 +330,30 @@ impl Lower {
                 d
             }
             builtin::NUM_WORKGROUPS => return Ok(Val::Cb(abi::NUM_GROUPS + 4 * comp as u16)),
+            builtin::SUBGROUP_LOCAL_INVOCATION_ID => {
+                let d = (self.val(1), 0);
+                self.emit(OpR::S2r { d, sr: sm86::SR_LANEID });
+                d
+            }
             _ => return Err(Error::Shape("unsupported built-in")),
         };
-        if self.pred.is_none() {
+        // A value made inside a loop or an `if` may not exist on every path after it.
+        if self.pred.is_none() && self.loop_depth == 0 {
             self.builtin_cache.insert((kind, comp), v);
         }
         Ok(Val::R(v))
+    }
+
+    /// A shared-memory element: register and displacement for LDS/STS.
+    fn shared_address(&mut self, base: u32, index: Opnd) -> (VReg, i32) {
+        match index {
+            Opnd::K(k) => (VRZ, (base + 4 * k) as i32),
+            Opnd::R(r) => {
+                let a = (self.val(1), 0);
+                self.emit(OpR::Imad { d: a, a: r, b: SrcR::Imm(4), c: VRZ, signed: true });
+                (a, base as i32)
+            }
+        }
     }
 
     /// The 64-bit address of a storage-buffer element.
@@ -416,11 +458,11 @@ fn udiv(l: &mut Lower, x: Val, y: Val, rem: bool) -> Result<Val, Error> {
         l.emit(OpR::Shf { d: t, a: q, s: SrcR::Imm(31), right: true, signed: false });
         l.emit(OpR::Imad { d: r, a: r, b: SrcR::Imm(2), c: t, signed: true });
         l.emit(OpR::Iadd3 { d: q, a: q, b: SrcR::Reg(q), c: VRZ, neg_b: false });
-        l.emit(OpR::Isetp { p: P_DIV, a: r, b: SrcR::Reg(dv), cmp: Cmp::Ge, signed: false, acc: sm86::PT });
+        l.emit(OpR::Isetp { p: P_DIV, a: r, b: SrcR::Reg(dv), cmp: Cmp::Ge, signed: false, acc: VPT });
         l.emit_pred(P_DIV, OpR::Iadd3 { d: r, a: r, b: SrcR::Reg(dv), c: VRZ, neg_b: true });
         l.emit_pred(P_DIV, OpR::Iadd3 { d: q, a: q, b: SrcR::Imm(1), c: VRZ, neg_b: false });
     }
-    l.emit(OpR::Isetp { p: P_DIV_BIG, a: dv, b: SrcR::Imm(0x8000_0000), cmp: Cmp::Ge, signed: false, acc: sm86::PT });
+    l.emit(OpR::Isetp { p: P_DIV_BIG, a: dv, b: SrcR::Imm(0x8000_0000), cmp: Cmp::Ge, signed: false, acc: VPT });
     l.emit(OpR::Isetp { p: P_DIV_FIX, a: n, b: SrcR::Reg(dv), cmp: Cmp::Ge, signed: false, acc: P_DIV_BIG });
     l.emit_pred(P_DIV_BIG, OpR::Mov { d: q, s: SrcR::Reg(VRZ) });
     l.emit_pred(P_DIV_FIX, OpR::Mov { d: q, s: SrcR::Imm(1) });
@@ -483,7 +525,7 @@ fn compare(l: &mut Lower, opc: u16, x: Val, y: Val) -> Result<Val, Error> {
     if float {
         l.emit(OpR::Fsetp { p, a, b, cmp });
     } else {
-        l.emit(OpR::Isetp { p, a, b, cmp, signed, acc: sm86::PT });
+        l.emit(OpR::Isetp { p, a, b, cmp, signed, acc: VPT });
     }
     Ok(Val::P(p))
 }
@@ -506,6 +548,13 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
         pred: None,
         label_pred: BTreeMap::new(),
         pending_merge: None,
+        shared: BTreeMap::new(),
+        shared_bytes: 0,
+        barriers: 0,
+        array_len: BTreeMap::new(),
+        label_at: BTreeMap::new(),
+        loops: Vec::new(),
+        loop_depth: 0,
         bases: BTreeMap::new(),
         builtin_cache: BTreeMap::new(),
         push_bytes: 0,
@@ -578,6 +627,10 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
             }
             op::TYPE_ARRAY | op::TYPE_RUNTIME_ARRAY => {
                 l.tys.insert(arg(0)?, Ty::Array { elem: arg(1)? });
+                if i.op == op::TYPE_ARRAY {
+                    let n = *l.consts.get(&arg(2)?).ok_or(Error::Shape("array length"))?;
+                    l.array_len.insert(arg(0)?, n);
+                }
             }
             op::TYPE_STRUCT => {
                 l.tys.insert(arg(0)?, Ty::Struct { members: a[1..].to_vec() });
@@ -646,6 +699,16 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
                 let kind = d.and_then(|d| d.builtin).ok_or(Error::Shape("input without BuiltIn"))?;
                 l.vals.insert(id, Val::BuiltinPtr { kind });
             }
+            storage::WORKGROUP => {
+                let (elem, n) = match l.tys.get(&pointee) {
+                    Some(Ty::Array { elem }) => (*elem, *l.array_len.get(&pointee).ok_or(Error::Shape("shared array length"))?),
+                    _ => return Err(Error::Shape("shared variable (stage V2: arrays of 32-bit scalars)")),
+                };
+                l.scalar32(elem)?;
+                l.shared.insert(id, l.shared_bytes);
+                l.shared_bytes = (l.shared_bytes + 4 * n + 15) & !15;
+                l.vals.insert(id, Val::SharedArr { var: id });
+            }
             _ => return Err(Error::Shape("unsupported variable storage class")),
         }
     }
@@ -653,61 +716,145 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
     // Pass 2: the entry function's body, with calls inlined.
     let (_, body) = funcs.get(&entry.unwrap_or(0)).ok_or(Error::NoComputeEntry)?;
     run_body(&mut l, &funcs, body, false)?;
-    l.code.push(VInstr { pred: None, op: OpR::Exit });
+    l.code.push(VInstr { pred: None, op: OpR::Exit, target: None });
 
-    let (code, regs) = allocate(&l.code, &l.widths)?;
+    let (mut code, regs) = allocate(&l.code, &l.widths, &l.loops)?;
+    for (i, vi) in l.code.iter().enumerate() {
+        if let Some(t) = vi.target {
+            let at = *l.label_at.get(&t).ok_or(Error::BadId(t))?;
+            let rel = (at as i64 - (i as i64 + 1)) * 16;
+            code[i].op = match code[i].op {
+                OpR::Bra { .. } => OpR::Bra { rel },
+                OpR::Bssy { b, .. } => OpR::Bssy { b, rel },
+                other => other,
+            };
+        }
+    }
     let code = schedule(code);
     let bytes = sm86::assemble(&code);
     bindings.sort_unstable();
-    Ok(Kernel { code, bytes, regs, local_size: l.local, bindings, push_bytes: l.push_bytes })
+    Ok(Kernel {
+        code,
+        bytes,
+        regs,
+        local_size: l.local,
+        bindings,
+        push_bytes: l.push_bytes,
+        shared_bytes: l.shared_bytes,
+        barriers: l.barriers,
+    })
 }
 
 /// Lowers one function body. `callee` bodies are inlined at their call: a single block,
 /// run under the caller's predicate, ending in `OpReturn` or `OpReturnValue`.
 fn run_body(l: &mut Lower, funcs: &Funcs, body: &[(u16, Vec<u32>)], callee: bool) -> Result<Option<Val>, Error> {
+    // Block order and loop structure, so branches know which block comes next and loop
+    // headers get their BSSY before the header's code.
+    let order: Vec<u32> = body.iter().filter(|(o, _)| *o == op::LABEL).filter_map(|(_, a)| a.first().copied()).collect();
+    let mut headers: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut cur_label = 0u32;
+    for (o, a) in body {
+        match *o {
+            op::LABEL => cur_label = a.first().copied().unwrap_or(0),
+            op::LOOP_MERGE => {
+                headers.insert(cur_label, a.first().copied().ok_or(Error::Truncated)?);
+            }
+            _ => {}
+        }
+    }
+    // Open loops: (merge label, convergence barrier, BSSY position).
+    let mut open: Vec<(u32, u8, usize)> = Vec::new();
+    let mut block = 0usize;
     let mut first_label = true;
     for (opc, a) in body {
         let opc = *opc;
         let arg = |n: usize| a.get(n).copied().ok_or(Error::Truncated);
+        let next = order.get(block).copied();
         match opc {
             op::LABEL => {
                 let id = arg(0)?;
+                block += 1;
                 if first_label {
                     first_label = false;
                     if !callee {
                         l.pred = None;
                     }
-                } else if callee {
-                    return Err(Error::Shape("called function with branches (stage V2)"));
-                } else {
-                    l.pred = *l.label_pred.get(&id).ok_or(Error::Shape("unstructured or loop block (stage V2)"))?;
+                    continue;
                 }
+                if callee {
+                    return Err(Error::Shape("called function with branches (stage V2)"));
+                }
+                if let Some(&merge) = headers.get(&id) {
+                    if l.pred.is_some() {
+                        return Err(Error::Shape("loop inside an if"));
+                    }
+                    let b = open.len() as u8;
+                    if b >= 16 {
+                        return Err(Error::Shape("loops nested more than 16 deep"));
+                    }
+                    open.push((merge, b, l.code.len()));
+                    l.code.push(VInstr { pred: None, op: OpR::Bssy { b, rel: 0 }, target: Some(merge) });
+                    l.loop_depth += 1;
+                }
+                l.label_at.insert(id, l.code.len());
+                if open.last().map(|o| o.0) == Some(id) {
+                    let (_, b, start) = open.pop().unwrap_or((0, 0, 0));
+                    l.code.push(VInstr { pred: None, op: OpR::Bsync { b }, target: None });
+                    l.loops.push((start, l.code.len() - 1));
+                    l.loop_depth -= 1;
+                }
+                l.pred = l.label_pred.get(&id).copied().flatten();
             }
+            op::LOOP_MERGE => {}
             op::SELECTION_MERGE => {
                 if l.pred.is_some() {
-                    return Err(Error::Shape("nested if (stage V2)"));
+                    return Err(Error::Shape("nested if (stage V3)"));
                 }
                 l.pending_merge = Some(arg(0)?);
             }
             op::BRANCH_CONDITIONAL => {
-                let merge = l.pending_merge.take().ok_or(Error::Shape("branch without merge"))?;
                 let p = match l.get(arg(0)?)? {
                     Val::P(p) => p,
                     _ => return Err(Error::Shape("condition")),
                 };
                 let (t, f) = (arg(1)?, arg(2)?);
-                if t != merge {
-                    l.label_pred.insert(t, Some((p, false)));
+                if let Some(merge) = l.pending_merge.take() {
+                    // A selection: both arms run as predicated code.
+                    if t != merge {
+                        l.label_pred.insert(t, Some((p, false)));
+                    }
+                    if f != merge {
+                        l.label_pred.insert(f, Some((p, true)));
+                    }
+                    l.label_pred.insert(merge, None);
+                } else {
+                    // A loop's exit test: a real branch.
+                    if l.pred.is_some() {
+                        return Err(Error::Shape("loop test inside an if"));
+                    }
+                    if Some(t) == next {
+                        l.code.push(VInstr { pred: Some((p, true)), op: OpR::Bra { rel: 0 }, target: Some(f) });
+                    } else {
+                        l.code.push(VInstr { pred: Some((p, false)), op: OpR::Bra { rel: 0 }, target: Some(t) });
+                        if Some(f) != next {
+                            l.code.push(VInstr { pred: None, op: OpR::Bra { rel: 0 }, target: Some(f) });
+                        }
+                    }
                 }
-                if f != merge {
-                    l.label_pred.insert(f, Some((p, true)));
-                }
-                l.label_pred.insert(merge, None);
             }
             op::BRANCH => {
                 let target = arg(0)?;
-                if l.label_pred.get(&target) != Some(&None) {
-                    return Err(Error::Shape("branch to a non-merge block (stage V2)"));
+                if l.pred.is_some() {
+                    // The end of a predicated arm: only to its merge.
+                    if l.label_pred.get(&target) != Some(&None) {
+                        return Err(Error::Shape("branch out of an if (break/continue are stage V3)"));
+                    }
+                } else if Some(target) != next {
+                    // Backward only to a loop header (the continue block's back edge).
+                    if l.label_at.contains_key(&target) && !headers.contains_key(&target) {
+                        return Err(Error::Shape("unstructured back edge"));
+                    }
+                    l.code.push(VInstr { pred: None, op: OpR::Bra { rel: 0 }, target: Some(target) });
                 }
             }
             op::RETURN if callee => return Ok(None),
@@ -718,9 +865,38 @@ fn run_body(l: &mut Lower, funcs: &Funcs, body: &[(u16, Vec<u32>)], callee: bool
                 return Ok(Some(l.get(arg(0)?)?));
             }
             op::RETURN => {
-                if let Some((p, n)) = l.pred {
-                    l.code.push(VInstr { pred: Some((p, n)), op: OpR::Exit });
+                if !open.is_empty() {
+                    return Err(Error::Shape("return inside a loop (stage V3)"));
                 }
+                match l.pred {
+                    Some((p, n)) => l.code.push(VInstr { pred: Some((p, n)), op: OpR::Exit, target: None }),
+                    // The last block falls into the final EXIT.
+                    None if next.is_some() => l.code.push(VInstr { pred: None, op: OpR::Exit, target: None }),
+                    None => {}
+                }
+            }
+            op::CONTROL_BARRIER => {
+                if l.pred.is_some() {
+                    return Err(Error::Shape("barrier() inside an if"));
+                }
+                l.emit_unpredicated(OpR::BarSync);
+                l.barriers = 1;
+            }
+            op::GROUP_NON_UNIFORM_F_ADD => {
+                let (scope, group) = (l.consts.get(&arg(2)?).copied(), arg(3)?);
+                if scope != Some(3) || group != 0 {
+                    return Err(Error::Shape("subgroup add (stage V2: subgroup scope, reduce)"));
+                }
+                let x = l.get(arg(4)?)?;
+                let mut v = l.reg(x)?;
+                for lane in [16u8, 8, 4, 2, 1] {
+                    let t = (l.val(1), 0);
+                    l.emit(OpR::ShflBfly { d: t, a: v, lane });
+                    let n = (l.val(1), 0);
+                    l.emit(OpR::Fadd { d: n, a: v, b: SrcR::Reg(t), neg_b: false });
+                    v = n;
+                }
+                l.vals.insert(arg(1)?, Val::R(v));
             }
             op::LOAD => {
                 let (ty, id, ptr) = (arg(0)?, arg(1)?, arg(2)?);
@@ -740,7 +916,16 @@ fn run_body(l: &mut Lower, funcs: &Funcs, body: &[(u16, Vec<u32>)], callee: bool
                         l.push_bytes = l.push_bytes.max(offset + 4);
                         Val::Cb(abi::PUSH + offset as u16)
                     }
+                    Val::BuiltinPtr { kind: builtin::SUBGROUP_LOCAL_INVOCATION_ID } => {
+                        l.builtin_comp(builtin::SUBGROUP_LOCAL_INVOCATION_ID, 0)?
+                    }
                     Val::BuiltinPtr { kind } => Val::BuiltinVec { kind },
+                    Val::SharedPtr { base, index } => {
+                        let (addr, off) = l.shared_address(base, index);
+                        let d = (l.val(1), 0);
+                        l.emit(OpR::Lds { d, addr, off });
+                        Val::R(d)
+                    }
                     Val::BuiltinCompPtr { kind, comp } => l.builtin_comp(kind, comp)?,
                     Val::VarPtr { var, comp } => l.load_var(var, comp)?,
                     _ => return Err(Error::Shape("load")),
@@ -759,6 +944,12 @@ fn run_body(l: &mut Lower, funcs: &Funcs, body: &[(u16, Vec<u32>)], callee: bool
                     Val::VarPtr { var, comp } => {
                         let v = l.get(obj)?;
                         l.store_var(var, comp, v)?;
+                    }
+                    Val::SharedPtr { base, index } => {
+                        let v = l.get(obj)?;
+                        let data = l.reg(v)?;
+                        let (addr, off) = l.shared_address(base, index);
+                        l.emit(OpR::Sts { addr, data, off });
                     }
                     _ => return Err(Error::Shape("store target")),
                 }
@@ -802,6 +993,14 @@ fn run_body(l: &mut Lower, funcs: &Funcs, body: &[(u16, Vec<u32>)], callee: bool
                         let comp = *idx.first().and_then(|i| l.consts.get(i)).ok_or(Error::Shape("built-in index"))?;
                         Val::BuiltinCompPtr { kind, comp }
                     }
+                    Val::SharedArr { var } if idx.len() == 1 => {
+                        let base = *l.shared.get(&var).ok_or(Error::BadId(var))?;
+                        let index = match l.get(idx[0])? {
+                            Val::K(k) => Opnd::K(k),
+                            other => Opnd::R(l.reg(other)?),
+                        };
+                        Val::SharedPtr { base, index }
+                    }
                     Val::VarPtr { var, comp: ALL } if idx.len() == 1 => {
                         let comp = *l.consts.get(&idx[0]).ok_or(Error::Shape("dynamic index into a local vector"))?;
                         Val::VarPtr { var, comp }
@@ -836,6 +1035,41 @@ fn run_body(l: &mut Lower, funcs: &Funcs, body: &[(u16, Vec<u32>)], callee: bool
                 let v = binop_int(l, opc, ty, x, y)?;
                 let _ = l.is_signed(ty);
                 l.vals.insert(arg(1)?, v);
+            }
+            op::F_DIV => {
+                let (x, y) = (l.get(arg(2)?)?, l.get(arg(3)?)?);
+                let yr = l.reg(y)?;
+                let r = (l.val(1), 0);
+                l.emit(OpR::Mufu { d: r, s: yr, f: Mufu::Rcp });
+                let v = if matches!(x, Val::K(0x3f80_0000)) {
+                    r
+                } else {
+                    let xr = l.reg(x)?;
+                    let d = (l.val(1), 0);
+                    l.emit(OpR::Fmul { d, a: xr, b: SrcR::Reg(r) });
+                    d
+                };
+                l.vals.insert(arg(1)?, Val::R(v));
+            }
+            op::EXT_INST if l.glsl == Some(arg(2)?) && matches!(arg(3)?, GLSL_EXP | GLSL_INVERSE_SQRT) => {
+                let v = l.get(arg(4)?)?;
+                let x = l.reg(v)?;
+                let d = (l.val(1), 0);
+                if arg(3)? == GLSL_EXP {
+                    let t = (l.val(1), 0);
+                    l.emit(OpR::Fmul { d: t, a: x, b: SrcR::Imm(LOG2E) });
+                    l.emit(OpR::Mufu { d, s: t, f: Mufu::Ex2 });
+                } else {
+                    l.emit(OpR::Mufu { d, s: x, f: Mufu::Rsq });
+                }
+                l.vals.insert(arg(1)?, Val::R(d));
+            }
+            op::EXT_INST if l.glsl == Some(arg(2)?) && arg(3)? == GLSL_FMAX => {
+                let (x, y) = (l.get(arg(4)?)?, l.get(arg(5)?)?);
+                let (a, b) = l.ab(x, y)?;
+                let d = (l.val(1), 0);
+                l.emit(OpR::Fmnmx { d, a, b, max: true });
+                l.vals.insert(arg(1)?, Val::R(d));
             }
             op::F_ADD | op::F_SUB | op::F_MUL => {
                 if !l.is_float(arg(0)?) {
@@ -936,81 +1170,168 @@ fn run_body(l: &mut Lower, funcs: &Funcs, body: &[(u16, Vec<u32>)], callee: bool
 }
 
 
-/// Linear-scan register allocation over the (branch-free) program. Multi-word values
-/// get an aligned run of registers.
-fn allocate(code: &[VInstr], widths: &[u8]) -> Result<(Vec<Instr>, u32), Error> {
-    const LIMIT: usize = 253;
-    let n = widths.len();
-    let mut last = alloc::vec![0usize; n];
-    for (i, vi) in code.iter().enumerate() {
-        // Defs count too: a local variable is written again after its last read.
-        vi.op.regs(&mut |r: VReg, _def, _w| {
-            if r != VRZ {
-                last[r.0 as usize] = i;
-            }
-        });
+/// A reference to a value: (value, position, reads it). Uses at a position come
+/// before its defs, so `r = r * 2 + t` reads the old `r`.
+type Ref = (usize, usize, bool);
+
+/// Live ranges as (first, last) code positions. Loops widen only what crosses their
+/// back edge: a value made before the loop and used in it lives to the loop's end; one
+/// read in the loop before it is written there (carried from the last iteration) lives
+/// through the whole loop. Temporaries of one iteration keep their short range.
+fn ranges(n: usize, refs: &mut [Ref], loops: &[(usize, usize)]) -> Vec<Option<(usize, usize)>> {
+    refs.sort_by_key(|&(v, i, read)| (v, i, !read));
+    let mut r: Vec<Option<(usize, usize)>> = alloc::vec![None; n];
+    let mut spans: Vec<(usize, usize)> = alloc::vec![(0, 0); n];
+    let mut k = 0;
+    while k < refs.len() {
+        let v = refs[k].0;
+        let start = k;
+        while k < refs.len() && refs[k].0 == v {
+            k += 1;
+        }
+        spans[v] = (start, k);
+        r[v] = Some((refs[start].1, refs[k - 1].1));
     }
-    let mut phys: Vec<Option<u8>> = alloc::vec![None; n];
-    let mut busy = [false; LIMIT];
-    let mut owner: Vec<Option<u32>> = alloc::vec![None; LIMIT];
-    let mut high = 0usize;
-    let mut out = Vec::with_capacity(code.len() + 2);
-    for (i, vi) in code.iter().enumerate() {
-        let mut defs: Vec<u32> = Vec::new();
-        vi.op.regs(&mut |r: VReg, def, _w| {
-            if def && r != VRZ && phys[r.0 as usize].is_none() && !defs.contains(&r.0) {
-                defs.push(r.0);
+    // Inner loops first (they end earlier for the same start, and start later).
+    let mut ls: Vec<(usize, usize)> = loops.to_vec();
+    ls.sort_by_key(|&(s, e)| (e - s, s));
+    for &(s, e) in &ls {
+        for v in 0..n {
+            let Some((first, last)) = r[v] else { continue };
+            if last < s || first > e {
+                continue;
             }
-        });
-        // Values last read here (or earlier) give up their registers; the result may reuse them.
-        for r in 0..LIMIT {
-            if let Some(v) = owner[r] {
-                if last[v as usize] <= i && !defs.contains(&v) {
-                    busy[r] = false;
-                    owner[r] = None;
+            let (a, b) = spans[v];
+            let Some(inside) = refs[a..b].iter().find(|x| x.1 >= s && x.1 <= e) else { continue };
+            if first < s {
+                r[v] = Some((first, last.max(e)));
+            } else if inside.2 {
+                r[v] = Some((s, last.max(e)));
+            }
+        }
+    }
+    r
+}
+
+/// Predicates an instruction names, as references.
+fn pred_refs(vi: &VInstr, i: usize, out: &mut Vec<Ref>) {
+    let mut add = |p: u8, read: bool| {
+        if p < VP_USER_MAX {
+            out.push((p as usize, i, read))
+        }
+    };
+    if let Some((p, _)) = vi.pred {
+        add(p, true);
+    }
+    match vi.op {
+        OpR::Isetp { p, acc, .. } => {
+            add(acc, true);
+            add(p, false);
+        }
+        OpR::Fsetp { p, .. } => add(p, false),
+        _ => {}
+    }
+}
+
+fn phys_pred(map: &[u8], p: u8) -> u8 {
+    match p {
+        VPT => sm86::PT,
+        P_DIV => 6,
+        P_DIV_BIG => 5,
+        P_DIV_FIX => 4,
+        v => map[v as usize],
+    }
+}
+
+/// Linear scan over `first..=last` ranges, `slots` registers wide. Returns each
+/// value's first register and the highest register used.
+fn scan(ranges: &[Option<(usize, usize)>], widths: &dyn Fn(usize) -> usize, slots: usize, len: usize) -> Result<(Vec<u8>, usize), Error> {
+    let mut starts: Vec<Vec<usize>> = alloc::vec![Vec::new(); len + 1];
+    for (v, r) in ranges.iter().enumerate() {
+        if let Some((a, _)) = r {
+            starts[*a].push(v);
+        }
+    }
+    let mut phys = alloc::vec![0u8; ranges.len()];
+    let mut owner: Vec<Option<usize>> = alloc::vec![None; slots];
+    let mut high = 0usize;
+    for (i, st) in starts.iter().enumerate() {
+        // Values last used here (or earlier) give up their registers; one starting here may
+        // reuse them, as an instruction reads its sources before writing its result.
+        for o in owner.iter_mut() {
+            if let Some(v) = *o {
+                if ranges[v].map_or(true, |r| r.1 <= i && r.0 != i) {
+                    *o = None;
                 }
             }
         }
-        for v in defs {
-            let w = widths[v as usize] as usize;
+        for &v in st {
+            let w = widths(v);
             let align = if w >= 2 { w.min(4) } else { 1 };
-            let mut found = None;
             let mut r = 0;
-            while r + w <= LIMIT {
-                if (r..r + w).all(|x| !busy[x]) {
+            let mut found = None;
+            while r + w <= slots {
+                if (r..r + w).all(|x| owner[x].is_none()) {
                     found = Some(r);
                     break;
                 }
                 r += align;
             }
-            let r = found.ok_or(Error::Shape("out of registers (no spilling in stage V1)"))?;
+            let r = found.ok_or(Error::Shape("out of registers (no spilling yet)"))?;
             for x in r..r + w {
-                busy[x] = true;
                 owner[x] = Some(v);
             }
-            phys[v as usize] = Some(r as u8);
+            phys[v] = r as u8;
             high = high.max(r + w);
         }
-        let mut undefined = false;
-        let op = vi.op.map(|r: VReg| {
-            if r == VRZ {
-                sm86::RZ
-            } else {
-                match phys[r.0 as usize] {
-                    Some(p) => p + r.1,
-                    None => {
-                        undefined = true;
-                        sm86::RZ
-                    }
-                }
+    }
+    Ok((phys, high))
+}
+
+/// Register and predicate allocation by linear scan over live ranges, with loops
+/// keeping everything they name alive throughout. Multi-word values get an aligned run.
+fn allocate(code: &[VInstr], widths: &[u8], loops: &[(usize, usize)]) -> Result<(Vec<Instr>, u32), Error> {
+    const LIMIT: usize = 253;
+    // Values written more than once (local variables, the division's running values):
+    // a predicated write to those keeps the old value in the other lanes, so it reads it.
+    let mut defs = alloc::vec![0u32; widths.len()];
+    for vi in code {
+        vi.op.regs(&mut |r: VReg, def, _w| {
+            if def && r != VRZ && r.1 == 0 {
+                defs[r.0 as usize] += 1;
             }
         });
-        if undefined {
-            return Err(Error::Shape("value read before it is written"));
-        }
+    }
+    let mut refs: Vec<Ref> = Vec::new();
+    let mut prefs: Vec<Ref> = Vec::new();
+    for (i, vi) in code.iter().enumerate() {
+        vi.op.regs(&mut |r: VReg, def, _w| {
+            if r != VRZ {
+                let v = r.0 as usize;
+                let partial = def && vi.pred.is_some() && defs[v] > 1;
+                refs.push((v, i, !def || partial));
+            }
+        });
+        pred_refs(vi, i, &mut prefs);
+    }
+    let vr = ranges(widths.len(), &mut refs, loops);
+    let (phys, high) = scan(&vr, &|v| widths[v] as usize, LIMIT, code.len())?;
+    let pr = ranges(VP_USER_MAX as usize, &mut prefs, loops);
+    let (pmap, _) = scan(&pr, &|_| 1, USER_PREDS as usize, code.len()).map_err(|_| Error::Shape("more than 4 conditions live at once"))?;
+
+    let mut out = Vec::with_capacity(code.len() + 2);
+    for vi in code {
+        let mut op = vi.op.map(|r: VReg| if r == VRZ { sm86::RZ } else { phys[r.0 as usize] + r.1 });
+        op = match op {
+            OpR::Isetp { p, a, b, cmp, signed, acc } => {
+                OpR::Isetp { p: phys_pred(&pmap, p), a, b, cmp, signed, acc: phys_pred(&pmap, acc) }
+            }
+            OpR::Fsetp { p, a, b, cmp } => OpR::Fsetp { p: phys_pred(&pmap, p), a, b, cmp },
+            other => other,
+        };
         let mut ins = Instr::new(op);
         if let Some((p, not)) = vi.pred {
-            ins.pred = p;
+            ins.pred = phys_pred(&pmap, p);
             ins.pred_not = not;
         }
         out.push(ins);
