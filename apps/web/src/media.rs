@@ -59,6 +59,9 @@ pub struct Media {
     pub pending: Option<f64>,
     /// It was playing when that seek came: play on after it.
     resume: bool,
+    /// Where the last seek landed, until the report that carries its `seeked`: the
+    /// page sees that time with the event, however long playing on took to report.
+    seeked_at: Option<f64>,
     /// Shows the camera (a `MediaStream` as `srcObject`), from when (ticks).
     pub live: Option<u64>,
     /// Which live picture: `video` (the camera), `rtc:ID:N` (a remote track), or `-`.
@@ -80,7 +83,7 @@ impl Media {
         // A MediaSource's object URL is not loaded: the page attaches it ("mse").
         let waits = !src.is_empty() && !src.starts_with("blob:");
         Media {
-            node, audio, state: if waits { State::Waiting } else { State::Empty }, src, player: None, mse: None, resized: false, pending: None, resume: false, live: None, live_src: String::new(), live_sound: String::new(), live_screen: false, live_seq: 0, blank: false,
+            node, audio, state: if waits { State::Waiting } else { State::Empty }, src, player: None, mse: None, resized: false, pending: None, resume: false, seeked_at: None, live: None, live_src: String::new(), live_sound: String::new(), live_screen: false, live_seq: 0, blank: false,
             want_play: dom.attr(node, "autoplay").is_some(), looped: dom.attr(node, "loop").is_some(),
             controls: dom.attr(node, "controls").is_some(), muted: dom.attr(node, "muted").is_some(), volume: 100,
             events: Vec::new(), last_report: 0, size: (0, 0), frames: 0,
@@ -191,6 +194,7 @@ impl Media {
                     self.events.push("seeking");
                 } else if let Some(p) = self.player.as_mut() {
                     p.seek((s.max(0.0) * 1000.0) as u64);
+                    self.seeked_at = Some(s.max(0.0));
                     self.events.extend_from_slice(&["seeking", "seeked", "timeupdate"]);
                 }
             }
@@ -320,7 +324,7 @@ impl Media {
                 }
             }
             if t > 0.0 { if let Some(p) = self.player.as_mut() { p.seek(ms(t)); } }
-            if self.pending.take().is_some() { self.events.extend_from_slice(&["seeked", "timeupdate"]); }
+            if self.pending.take().is_some() { self.seeked_at = Some(t); self.events.extend_from_slice(&["seeked", "timeupdate"]); }
             return;
         }
         let p = self.player.as_mut().unwrap();
@@ -330,6 +334,7 @@ impl Media {
                 p.seek(ms(t));
                 if core::mem::take(&mut self.resume) { p.play(); }
                 self.pending = None;
+                self.seeked_at = Some(t);
                 self.events.extend_from_slice(&["seeked", "timeupdate"]);
             }
         }
@@ -374,6 +379,7 @@ impl Media {
     pub fn report(&mut self) -> Option<String> {
         if self.events.is_empty() { return None; }
         let events = self.events.join(",");
+        let seeked_at = self.seeked_at.take().filter(|_| self.events.contains(&"seeked"));
         self.events.clear();
         if let Some(from) = self.live {
             let t = sex_pdx::get_ticks().saturating_sub(from) as f64 / 1000.0;
@@ -383,7 +389,7 @@ impl Media {
         let (t, d, paused, ended, w, h, ready) = match self.player.as_mut() {
             Some(p) => {
                 let d = p.duration_ms();
-                (self.pending.unwrap_or_else(|| p.time_ms().max(0) as f64 / 1000.0), if d > 0 { alloc::format!("{}", d as f64 / 1000.0) } else { String::new() },
+                (self.pending.or(seeked_at).unwrap_or_else(|| p.time_ms().max(0) as f64 / 1000.0), if d > 0 { alloc::format!("{}", d as f64 / 1000.0) } else { String::new() },
                  p.paused() || p.ended(), p.ended(), self.size.0, self.size.1, 4)
             }
             None => (0.0, String::new(), true, false, 0, 0, 0),

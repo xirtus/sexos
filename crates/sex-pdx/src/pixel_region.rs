@@ -35,6 +35,10 @@ pub const fn region_for_screen(width: u64, height: u64, roomy: bool) -> u64 {
 }
 /// Machines with at least this much free memory at boot get whole-screen pages.
 pub const ROOMY_BYTES: u64 = 1536 << 20;
+/// Program rows a machine below [`ROOMY_BYTES`] gives pixels to at boot. Rows past it
+/// wait for pixel pages made at first present, so a small machine is not spent on
+/// windows nobody opens; Shell does not offer them there.
+pub const SMALL_MACHINE_ROWS: u8 = 8;
 /// [`OP`]'s page for the whole region from its start, painted in place: for a frame
 /// bigger than a page.
 pub const WHOLE: u64 = 2;
