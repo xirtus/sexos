@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Rotary position embedding in place, one invocation per (head, pair).
+// mode 0 = adjacent pairs (Llama, Mistral), 1 = halves (Qwen, NeoX).
+#version 460
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer X { float x[]; };              // heads * head_dim
+layout(set = 0, binding = 1, std430) readonly buffer F { float freq[]; };   // rot/2 inverse frequencies
+layout(push_constant) uniform P { uint heads; uint head_dim; uint rot; uint pos; uint mode; } p;
+
+void main() {
+    uint g = gl_GlobalInvocationID.x;
+    uint half_rot = p.rot >> 1;
+    if (g >= p.heads * half_rot) return;
+    uint h = g / half_rot, i = g - h * half_rot;
+    uint a = p.mode == 0u ? 2u * i : i;
+    uint b = p.mode == 0u ? 2u * i + 1u : i + half_rot;
+    float t = float(p.pos) * freq[i];
+    float c = cos(t), s = sin(t);
+    uint o = h * p.head_dim;
+    float x0 = x[o + a], x1 = x[o + b];
+    x[o + a] = x0 * c - x1 * s;
+    x[o + b] = x0 * s + x1 * c;
+}

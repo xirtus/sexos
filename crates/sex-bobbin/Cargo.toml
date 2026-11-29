@@ -1,0 +1,11 @@
+[package]
+name = "sex-bobbin"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later OR MIT"
+description = "Bobbin: SPIR-V compute to NVIDIA Ampere (sm_86) machine code for SexOS's Satin Vulkan driver"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
