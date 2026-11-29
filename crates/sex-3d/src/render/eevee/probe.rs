@@ -26,9 +26,36 @@ pub(crate) struct EqMap {
 /// (u, v) with v = 0 at the bottom.
 #[inline]
 pub(crate) fn dir_to_uv(d: Vec3) -> (f32, f32) {
-    let u = -d.y.atan2(d.x) / TAU + 0.5;
-    let v = d.z.atan2((d.x * d.x + d.y * d.y).sqrt()) / PI + 0.5;
+    let u = -fast_atan2(d.y, d.x) / TAU + 0.5;
+    let v = fast_atan2(d.z, (d.x * d.x + d.y * d.y).sqrt()) / PI + 0.5;
     (u, v)
+}
+
+/// `y.atan2(x)` to within about 1e-5 radians (a thousandth of a texel of a
+/// 4K map), several times faster than libm's: environment lookups run it for
+/// every background and reflection pixel of every sample.
+#[inline]
+pub(crate) fn fast_atan2(y: f32, x: f32) -> f32 {
+    let (ax, ay) = (x.abs(), y.abs());
+    let (lo, hi) = if ax < ay { (ax, ay) } else { (ay, ax) };
+    if hi == 0.0 || !hi.is_finite() || lo.is_nan() {
+        return y.atan2(x);
+    }
+    let t = lo / hi;
+    let t2 = t * t;
+    // Minimax polynomial for atan on [0, 1].
+    let mut r = t * (0.999_977_26 + t2 * (-0.332_623_47 + t2 * (0.193_543_46 + t2 * (-0.116_432_87 + t2 * (0.052_653_32 + t2 * -0.011_721_2)))));
+    if ay > ax {
+        r = core::f32::consts::FRAC_PI_2 - r;
+    }
+    if x < 0.0 {
+        r = PI - r;
+    }
+    if y < 0.0 {
+        -r
+    } else {
+        r
+    }
 }
 
 #[inline]
@@ -348,5 +375,23 @@ mod tests {
         assert!(p.specular(-sun, 1.0).x < p.specular(sun, 1.0).x);
         // Irradiance towards the sun beats away from it.
         assert!(p.irradiance(sun).x > p.irradiance(-sun).x * 2.0);
+    }
+}
+
+#[cfg(test)]
+mod fast_atan2_tests {
+    #[test]
+    fn close_to_libm_everywhere() {
+        let mut worst = 0.0f32;
+        for i in 0..2000 {
+            let a = i as f32 / 2000.0 * core::f32::consts::TAU;
+            for r in [1e-3f32, 0.5, 1.0, 7.0] {
+                let (y, x) = (a.sin() * r, a.cos() * r);
+                worst = worst.max((super::fast_atan2(y, x) - y.atan2(x)).abs().min(core::f32::consts::TAU - (super::fast_atan2(y, x) - y.atan2(x)).abs()));
+            }
+        }
+        assert!(worst < 2e-5, "worst error {worst}");
+        assert_eq!(super::fast_atan2(0.0, 0.0), 0.0f32.atan2(0.0));
+        assert_eq!(super::fast_atan2(0.0, -1.0), core::f32::consts::PI);
     }
 }

@@ -290,12 +290,17 @@ fn main() {
     let mut last_ws = String::from("Layout");
     // A Ctrl+left press stands in for the middle button until it is released.
     let mut emulated_middle = false;
+    // Every frame repaints the whole window, so take the page without having
+    // the last frame copied in first (`frame`, not `pixels`).
     let show = |app: &App, window: &mut sex_std::sex_app::Window| {
-        let px = window.pixels();
+        let (w, h) = (app.painter.width, app.painter.height);
+        let px = window.frame(w, h);
         let n = app.painter.pixels.len().min(px.len());
         px[..n].copy_from_slice(&app.painter.pixels[..n]);
-        window.show_pixels(app.painter.width, app.painter.height);
+        window.show_frame(w, h);
     };
+    // An event read while coalescing pointer moves, handled next.
+    let mut pending: Option<Event> = None;
     app.frame(Input::Tick);
     show(&app, window);
     let (target, task) = sex_std::identity();
@@ -315,13 +320,33 @@ fn main() {
         show(&app, window);
     }
     while !app.quit {
-        let ev = if app.doc.playing {
+        let ev = if let Some(e) = pending.take() {
+            Some(e)
+        } else if app.doc.playing {
             window.next_within(1000 / 24)
         } else if app.wants_tick() {
             // A viewport is refining its render: wake up soon if nothing happens.
             window.next_within(10)
         } else {
             Some(window.next())
+        };
+        // Pointer moves arrive faster than a frame draws: keep only the newest
+        // of a run of moves, so the view follows the pointer instead of
+        // working through a backlog.
+        let ev = match ev {
+            Some(Event::Pointer(mut p)) if matches!(p.kind, Kind::Move) => {
+                while let Some(next) = window.poll() {
+                    match next {
+                        Event::Pointer(q) if matches!(q.kind, Kind::Move) => p = q,
+                        other => {
+                            pending = Some(other);
+                            break;
+                        }
+                    }
+                }
+                Some(Event::Pointer(p))
+            }
+            other => other,
         };
         let input = match ev {
             None => {

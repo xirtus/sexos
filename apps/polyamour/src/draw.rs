@@ -151,39 +151,35 @@ impl Painter {
     }
     pub fn round_rect_alpha(&mut self, r: Rect, radius: i32, color: u32, alpha: u32) {
         let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
-        if rad == 0 {
+        let solid = |p: &mut Painter, q: Rect| {
             if alpha >= 255 {
-                self.fill(r, color)
+                p.fill(q, color)
             } else {
-                self.fill_alpha(r, color, alpha)
+                p.fill_alpha(q, color, alpha)
             }
-            return;
+        };
+        if rad == 0 {
+            return solid(self, r);
         }
-        let c = r.intersect(&self.clip);
+        // The middle band and the straight parts of the corner rows are plain
+        // fills; only the corner squares need coverage.
+        solid(self, Rect::new(r.x, r.y + rad, r.w, r.h - 2 * rad));
         let rf = rad as f32;
-        for y in c.y..c.bottom() {
-            let dy = if y < r.y + rad {
-                (r.y + rad) as f32 - (y as f32 + 0.5)
-            } else if y >= r.bottom() - rad {
-                (y as f32 + 0.5) - (r.bottom() - rad) as f32
-            } else {
-                -1.0
-            };
-            for x in c.x..c.right() {
-                let dx = if x < r.x + rad {
-                    (r.x + rad) as f32 - (x as f32 + 0.5)
-                } else if x >= r.right() - rad {
-                    (x as f32 + 0.5) - (r.right() - rad) as f32
-                } else {
-                    -1.0
-                };
-                let a = if dx > 0.0 && dy > 0.0 {
-                    let d = (dx * dx + dy * dy).sqrt();
-                    ((rf - d + 0.5).clamp(0.0, 1.0) * alpha as f32) as u32
-                } else {
-                    alpha
-                };
-                self.put(x, y, color, a);
+        for (y0, cy) in [(r.y, (r.y + rad) as f32), (r.bottom() - rad, (r.bottom() - rad) as f32)] {
+            solid(self, Rect::new(r.x + rad, y0, r.w - 2 * rad, rad));
+            for y in y0..y0 + rad {
+                if y < self.clip.y || y >= self.clip.bottom() {
+                    continue;
+                }
+                let dy = (y as f32 + 0.5 - cy).abs();
+                for (x0, cx) in [(r.x, (r.x + rad) as f32), (r.right() - rad, (r.right() - rad) as f32)] {
+                    for x in x0..x0 + rad {
+                        let dx = (x as f32 + 0.5 - cx).abs();
+                        let d = (dx * dx + dy * dy).sqrt();
+                        let a = ((rf - d + 0.5).clamp(0.0, 1.0) * alpha as f32) as u32;
+                        self.put(x, y, color, a);
+                    }
+                }
             }
         }
     }
@@ -368,19 +364,20 @@ impl Painter {
     /// Copy an RGBA8 image (e.g. the 3D viewport) into `r`.
     pub fn blit_rgba(&mut self, r: Rect, rgba: &[u8], w: usize, h: usize) {
         let c = r.intersect(&self.clip);
+        if c.is_empty() {
+            return;
+        }
+        let sx0 = (c.x - r.x) as usize;
+        let n = (c.w as usize).min(w.saturating_sub(sx0));
         for y in c.y..c.bottom() {
             let sy = (y - r.y) as usize;
             if sy >= h {
                 break;
             }
-            let row = y as usize * self.width;
-            for x in c.x..c.right() {
-                let sx = (x - r.x) as usize;
-                if sx >= w {
-                    break;
-                }
-                let i = (sy * w + sx) * 4;
-                self.pixels[row + x as usize] = (rgba[i] as u32) << 16 | (rgba[i + 1] as u32) << 8 | rgba[i + 2] as u32;
+            let row = y as usize * self.width + c.x as usize;
+            let src = &rgba[(sy * w + sx0) * 4..(sy * w + sx0 + n) * 4];
+            for (d, p) in self.pixels[row..row + n].iter_mut().zip(src.chunks_exact(4)) {
+                *d = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
             }
         }
     }

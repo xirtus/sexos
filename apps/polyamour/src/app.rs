@@ -416,6 +416,8 @@ impl App {
                     self.doc.report = "New file".into();
                 }
                 "wm.quit_blender" => self.quit = true,
+                // A file never saved has no place yet: Save asks where, as Save As does.
+                "wm.save_mainfile" if self.doc.path.is_none() => self.browse(Purpose::SaveAs),
                 "wm.save_mainfile" => self.save(None),
                 // Save As with a file name: `.blend` writes a .blend file.
                 "wm.save_as_mainfile" if !op.arg.is_empty() => self.save_as(&op.arg),
@@ -811,6 +813,16 @@ mod tests {
         assert_eq!(app.doc.scene.objects[app.doc.active().unwrap()].name, "Sphere");
         app.frame(Input::key_mods(Key::Char('z'), Mods::CTRL));
         assert_eq!(app.doc.scene.objects.len(), n);
+    }
+
+    #[test]
+    fn ctrl_s_on_a_new_file_asks_where_to_save() {
+        let mut app = App::new(1280, 720);
+        app.frame(Input::Tick);
+        assert!(app.doc.path.is_none());
+        app.frame(Input::key_mods(Key::Char('s'), Mods::CTRL));
+        let b = app.browser.as_ref().expect("Save As browser open");
+        assert!(matches!(b.purpose, Purpose::SaveAs));
     }
 
     #[test]

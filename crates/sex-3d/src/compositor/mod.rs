@@ -557,16 +557,12 @@ pub fn par_rows<T: Send>(data: &mut [T], w: usize, threads: usize, f: impl Fn(us
     let per = rows.div_ceil(threads * 4).max(1);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let chunks: Vec<std::sync::Mutex<Option<(usize, &mut [T])>>> = data.chunks_mut(w * per).enumerate().map(|(i, c)| std::sync::Mutex::new(Some((i * per, c)))).collect();
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| loop {
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(slot) = chunks.get(i) else { break };
-                let Some((y0, chunk)) = slot.lock().unwrap().take() else { continue };
-                for (k, row) in chunk.chunks_mut(w).enumerate() {
-                    f(y0 + k, row);
-                }
-            });
+    crate::pool::run(threads, &|| loop {
+        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(slot) = chunks.get(i) else { break };
+        let Some((y0, chunk)) = slot.lock().unwrap().take() else { continue };
+        for (k, row) in chunk.chunks_mut(w).enumerate() {
+            f(y0 + k, row);
         }
     });
 }

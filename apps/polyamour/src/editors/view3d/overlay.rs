@@ -38,18 +38,28 @@ pub fn scene_image(s: &mut State, d: &mut Doc, ui: &mut Ui, r: Rect) {
     match s.shading {
         Shading::Solid => {
             ensure_cache(s, d);
-            let Some((_, full, _)) = &s.cache else { return };
-            full.draw_into(&s.cam, &settings, &mut s.buf);
-            // Grease Pencil over the shaded image, depth tested (in object order).
-            s.gp_depth = sex_3d::grease_pencil::raster::viewport_depth_to_distance(&full.last_depth(), s.cam.ortho);
-            let mut buf = core::mem::take(&mut s.buf);
-            let depth = core::mem::take(&mut s.gp_depth);
-            super::gpview::composite(s, d, &mut buf, r.w as u32, r.h as u32, (!s.xray).then_some(depth.as_slice()));
-            s.gp_depth = depth;
-            s.buf = buf;
+            let has_gp = d.scene.objects.iter().any(|o| matches!(o.data, sex_3d::scene::ObjectData::GreasePencil(_)));
+            let key = (d.generation, s.cam, settings, d.frame, d.mode as u8);
+            // Grease Pencil drawings change while drawing without a new
+            // generation, so a scene with any is always redrawn.
+            if has_gp || s.solid_key != Some(key) || s.buf.len() != (r.w * r.h * 4) as usize {
+                let Some((_, full, _)) = &s.cache else { return };
+                full.draw_into(&s.cam, &settings, &mut s.buf);
+                if has_gp {
+                    // Grease Pencil over the shaded image, depth tested (in object order).
+                    s.gp_depth = sex_3d::grease_pencil::raster::viewport_depth_to_distance(&full.last_depth(), s.cam.ortho);
+                    let mut buf = core::mem::take(&mut s.buf);
+                    let depth = core::mem::take(&mut s.gp_depth);
+                    super::gpview::composite(s, d, &mut buf, r.w as u32, r.h as u32, (!s.xray).then_some(depth.as_slice()));
+                    s.gp_depth = depth;
+                    s.buf = buf;
+                }
+                s.solid_key = (!has_gp).then_some(key);
+            }
             ui.p.blit_rgba(r, &s.buf, r.w as usize, r.h as usize);
         }
         Shading::Wireframe => {
+            s.solid_key = None;
             ensure_cache(s, d);
             ensure_world(s, d);
             let Some((_, _, shell)) = &s.cache else { return };
@@ -81,6 +91,7 @@ pub fn scene_image(s: &mut State, d: &mut Doc, ui: &mut Ui, r: Rect) {
             }
         }
         Shading::Material | Shading::Rendered => {
+            s.solid_key = None;
             ui.p.fill(r, t::VIEWPORT);
             if s.show_overlays && s.render.is_some() {
                 // Grid, gizmos, wires and selection outlines over the render,

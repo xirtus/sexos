@@ -39,7 +39,7 @@ use crate::input::{Button, Input, Key, Mods};
 use crate::transform::{self, Constraint, KeyResult, TMode};
 use crate::ui::{Id, MenuItem, Op, Popup, Ui};
 use proj::Proj;
-use sex_3d::render::viewport::{ViewCamera, ViewportScene};
+use sex_3d::render::viewport::{ViewCamera, ViewportScene, ViewportSettings};
 use sex_3d::scene::{ObjectData, Scene};
 use sex_3d::{Aabb, Mesh, Vec3};
 
@@ -144,6 +144,9 @@ pub struct State {
     /// World-space points and edges of every visible mesh object.
     world: Option<(u64, Vec<WorldObj>)>,
     buf: Vec<u8>,
+    /// What `buf` holds when it is a finished Solid image: redrawn only when
+    /// this changes (pointer moves and widget hovers reuse it).
+    pub(super) solid_key: Option<SolidKey>,
     edit_view: Option<(u64, [u32; 8], Rect, raster::EditView)>,
     render: Option<render::RenderView>,
     /// Solid shading options (lighting, colour, shadow, cavity, outline).
@@ -208,6 +211,7 @@ impl Default for State {
             cache: None,
             world: None,
             buf: Vec::new(),
+            solid_key: None,
             edit_view: None,
             render: None,
             solid: sex_3d::render::Workbench::viewport_defaults(),
@@ -489,8 +493,13 @@ fn camera_to_view(s: &State, d: &mut Doc) {
 
 // ---------------------------------------------------------------- caches
 
+/// Everything a Solid viewport image depends on, besides the cached geometry.
+pub(super) type SolidKey = (u64, ViewCamera, ViewportSettings, i32, u8);
+
 fn ensure_cache(s: &mut State, d: &mut Doc) {
     if !d.sculpt.live.is_empty() || d.sculpt.live_full {
+        // Live sculpt strokes patch the geometry without a new generation.
+        s.solid_key = None;
         let patched = match &mut s.cache {
             Some((g, full, _)) if *g == d.generation => crate::sculpt::take_live(d, |oi, pos, nrm, verts| full.patch_object(oi, pos, nrm, verts)),
             _ => crate::sculpt::take_live(d, |_, _, _, _| false),
