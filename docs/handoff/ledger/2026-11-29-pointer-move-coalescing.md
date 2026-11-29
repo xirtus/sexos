@@ -20,3 +20,9 @@
   `[display.frame.cost]`/`[display.motion.start]` lines are spent at boot, so Display now
   prints `[display.run.stats]` once per 2 s window that had a frame >= 20 ms: frames, slow,
   slow_paced, max_ms, opens (+ last_open sid), app pictures (+ most frequent sid), cursor moves.
+- ROOT CAUSE (Andreas: "better full screen, bad as a quarter tile"): every app picture
+  (`pixel_region::OP`) set `needs_full_redraw`, so each app frame recomposited the whole
+  desktop (wallpaper, every window's chrome and shadows) with the software cursor stuck
+  behind it. A full-screen window covers all of that; a tile does not. Now a picture of
+  the same size damages only that surface's rectangle (`text_damage`, plan "text"); a size
+  change or the first picture still redraws in full.
