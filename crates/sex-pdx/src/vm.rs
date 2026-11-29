@@ -46,6 +46,10 @@ pub const OP_VCPU_SET_REGS: u64 = 6;
 pub const OP_INJECT: u64 = 7;
 /// rsi = vm. Ends the VM; its pages stay the caller's.
 pub const OP_DESTROY: u64 = 8;
+/// rsi = vm, rdx = vcpu, r10 = `*mut SyscallMsrs` (get) or `*const SyscallMsrs` (set),
+/// r8 = 0 get, 1 set. The kernel switches these per vCPU around every entry, so the
+/// guest's own `syscall`/`sysret`/`swapgs` run without exits (Crossdress Linux, L1).
+pub const OP_VCPU_MSRS: u64 = 9;
 
 /// `OP_VCPU_RUN` flag: first load `Exit::regs` (as the caller changed them) into the vCPU.
 pub const RUN_LOAD_REGS: u64 = 1;
@@ -185,6 +189,32 @@ impl State {
             gdtr_limit: 0xFFFF, idtr_limit: 0xFFFF,
             ..State::default()
         }
+    }
+}
+
+/// The guest's SYSCALL MSRs (STAR, LSTAR, CSTAR, SFMASK) and KERNEL_GS_BASE, which the
+/// guest's `swapgs` changes without an exit. `OP_VCPU_MSRS` moves them.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SyscallMsrs { pub star: u64, pub lstar: u64, pub cstar: u64, pub sfmask: u64, pub kernel_gs_base: u64 }
+
+impl SyscallMsrs {
+    pub const STAR: u32 = 0xC000_0081;
+    pub const LSTAR: u32 = 0xC000_0082;
+    pub const CSTAR: u32 = 0xC000_0083;
+    pub const SFMASK: u32 = 0xC000_0084;
+    pub const KERNEL_GS_BASE: u32 = 0xC000_0102;
+    /// The field for an MSR index, if it is one of these five.
+    pub fn field(&mut self, index: u32) -> Option<&mut u64> {
+        match index {
+            Self::STAR => Some(&mut self.star), Self::LSTAR => Some(&mut self.lstar), Self::CSTAR => Some(&mut self.cstar),
+            Self::SFMASK => Some(&mut self.sfmask), Self::KERNEL_GS_BASE => Some(&mut self.kernel_gs_base), _ => None,
+        }
+    }
+    /// SYSCALL targets must be canonical, or the host would fault entering the guest (#GP on WRMSR).
+    pub fn valid(&self) -> bool {
+        let canonical = |v: u64| ((v as i64) << 16 >> 16) as u64 == v;
+        canonical(self.lstar) && canonical(self.cstar) && canonical(self.kernel_gs_base) && self.sfmask >> 32 == 0
     }
 }
 
@@ -416,6 +446,12 @@ pub fn set_state(vm: u64, vcpu: u64, state: &State) -> Result<(), u64> {
 pub fn inject(vm: u64, vcpu: u64, vector: u8, kind: u32, error: Option<u32>) -> Result<(), u64> {
     let event = vector as u64 | (kind as u64) << 8 | (error.is_some() as u64) << 11;
     ok(call(OP_INJECT, vm, vcpu, event, error.unwrap_or(0) as u64)).map(|_| ())
+}
+pub fn get_msrs(vm: u64, vcpu: u64, msrs: &mut SyscallMsrs) -> Result<(), u64> {
+    ok(call(OP_VCPU_MSRS, vm, vcpu, msrs as *mut SyscallMsrs as u64, 0)).map(|_| ())
+}
+pub fn set_msrs(vm: u64, vcpu: u64, msrs: &SyscallMsrs) -> Result<(), u64> {
+    ok(call(OP_VCPU_MSRS, vm, vcpu, msrs as *const SyscallMsrs as u64, 1)).map(|_| ())
 }
 pub fn destroy(vm: u64) -> Result<(), u64> { ok(call(OP_DESTROY, vm, 0, 0, 0)).map(|_| ()) }
 

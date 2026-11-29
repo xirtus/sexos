@@ -80,6 +80,8 @@ impl Vcpu for KernelVcpu {
     fn get_state(&mut self, st: &mut State) -> Result<(), u64> { vm::get_state(self.vm, self.cpu, st) }
     fn set_state(&mut self, st: &State) -> Result<(), u64> { vm::set_state(self.vm, self.cpu, st) }
     fn inject(&mut self, vector: u8, kind: u32, error: Option<u32>) -> Result<(), u64> { vm::inject(self.vm, self.cpu, vector, kind, error) }
+    fn get_msrs(&mut self, m: &mut vm::SyscallMsrs) -> Result<(), u64> { vm::get_msrs(self.vm, self.cpu, m) }
+    fn set_msrs(&mut self, m: &vm::SyscallMsrs) -> Result<(), u64> { vm::set_msrs(self.vm, self.cpu, m) }
 }
 
 struct FileDisk { path: Vec<u8>, size: u64, read_only: bool }

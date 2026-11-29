@@ -718,6 +718,30 @@ jobs:
       if: always()
       run: python3 scripts/smap_sites.py --kernel iso_root/sexos-kernel "$RUNNER_TEMP" || true
 
+  crossdress-linux:
+    name: Crossdress Linux in a Drag VM
+    runs-on: ubuntu-latest
+    needs: image
+    if: needs.image.outputs.full == 'true'
+    timeout-minutes: 50
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+    - uses: ./.github/actions/image
+    - name: Crossdress Linux L1, a stock Alpine Linux kernel and its userspace in a Drag VM (SVM under QEMU TCG)
+      run: |
+        truncate -s 1G "$RUNNER_TEMP/crossdress-linux-source.img"
+        python3 scripts/crossdress_linux_gate.py --require-guest --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/crossdress-linux-source.img" --out "$RUNNER_TEMP/sexos-crossdress-linux"
+    - name: Preserve evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sexos-crossdress-linux-proof
+        path: |
+          ${{ runner.temp }}/sexos-crossdress-linux/*.log
+          ${{ runner.temp }}/sexos-crossdress-linux/*.txt
+        if-no-files-found: ignore
+
   media:
     name: Browser media streaming and seeking
     runs-on: ubuntu-latest
@@ -1261,7 +1285,7 @@ jobs:
 
   build:
     if: always()
-    needs: [changes, host, truth, image, boot, web, desktop, devices, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double]
+    needs: [changes, host, truth, image, boot, web, desktop, devices, crossdress-linux, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double]
     runs-on: ubuntu-latest
     steps:
     # Every job must pass. A job may be skipped only when the scope leaves it out:
