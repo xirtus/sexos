@@ -116,6 +116,8 @@ struct Track {
     meter: f32,
     synth_phase: f32,
     synth_env: f32,
+    /// The last note's pitch in Hz, so the tone keeps turning while it fades out.
+    synth_hz: f32,
 }
 
 impl Track {
@@ -139,6 +141,7 @@ impl Track {
             meter: 0.0,
             synth_phase: 0.0,
             synth_env: 0.0,
+            synth_hz: 0.0,
         }
     }
 }
@@ -303,6 +306,10 @@ struct StudioApp {
     sound: Option<sex_app::sound::Sound>,
     #[cfg(target_os = "hermit")]
     feed: AudioFeed,
+    /// The playhead as the sound last set it; another value means the person moved it
+    /// (or play just started), so the sound jumps there.
+    #[cfg(target_os = "hermit")]
+    heard_beat: Option<f32>,
 }
 
 /// How far ahead of Bell Moan Studio keeps its sound ring. Sound is mixed once per
@@ -385,6 +392,7 @@ impl StudioApp {
                 meter: 0.42,
                 synth_phase: 0.0,
                 synth_env: 0.0,
+            synth_hz: 0.0,
             },
             Track {
                 name: "Steinway Grand Piano".into(),
@@ -404,6 +412,7 @@ impl StudioApp {
                 meter: 0.36,
                 synth_phase: 0.0,
                 synth_env: 0.0,
+            synth_hz: 0.0,
             },
             Track {
                 name: "Analog Pad".into(),
@@ -423,6 +432,7 @@ impl StudioApp {
                 meter: 0.28,
                 synth_phase: 0.0,
                 synth_env: 0.0,
+            synth_hz: 0.0,
             },
             Track {
                 name: "Drummer".into(),
@@ -442,6 +452,7 @@ impl StudioApp {
                 meter: 0.55,
                 synth_phase: 0.0,
                 synth_env: 0.0,
+            synth_hz: 0.0,
             },
             Track::from_audio(
                 "Electric Bass",
@@ -456,7 +467,6 @@ impl StudioApp {
                 vocal_pcm,
             ),
         ];
-
         let rack_patch = FactoryPatch::EuclideanAcidBassline;
         let rack_graph = rack_patch.build().unwrap_or_else(|_| PatchGraph::new());
 
@@ -510,6 +520,8 @@ impl StudioApp {
             sound: sex_app::sound::Sound::open(),
             #[cfg(target_os = "hermit")]
             feed: AudioFeed::default(),
+            #[cfg(target_os = "hermit")]
+            heard_beat: None,
         }
     }
 
@@ -724,11 +736,16 @@ impl StudioApp {
         let live_typing = self.typing.has_sound();
         if !self.playing && !live_typing {
             #[cfg(target_os = "hermit")]
-            self.feed.rest();
+            {
+                self.feed.rest();
+                self.heard_beat = None;
+            }
             return;
         }
-        let dt = ctx.input(|i| i.stable_dt).clamp(0.008, 0.05);
+        // On SexOS the sound clock drives the playhead (below); elsewhere the frame clock.
+        #[cfg(not(target_os = "hermit"))]
         if self.playing {
+            let dt = ctx.input(|i| i.stable_dt).clamp(0.008, 0.05);
             self.playhead_beats += dt * (self.tempo / 60.0);
             let loop_end = if self.cycle { 16.0 } else { 48.0 };
             if self.playhead_beats >= loop_end {
@@ -742,12 +759,24 @@ impl StudioApp {
             if let Some(sound) = &mut self.sound {
                 // Top the ring up to a lead that follows the frame rate. A fixed
                 // 6144 frames per UI frame ran dry below ~8 frames a second (x17).
+                let rate_f = RATE as f32;
+                let beats_per_frame = self.tempo.max(1.0) / (60.0 * rate_f);
+                let loop_beats = if self.cycle { 16.0 } else { 48.0 };
+                let loop_frames = ((loop_beats / beats_per_frame) as usize).max(1);
+                if !self.playing {
+                    self.heard_beat = None;
+                } else if self.heard_beat != Some(self.playhead_beats) {
+                    // Play started or the person moved the playhead: sound from there on,
+                    // dropping what was queued from the old place.
+                    self.play_frame = (self.playhead_beats.rem_euclid(loop_beats) / beats_per_frame) as usize % loop_frames;
+                    sound.skip();
+                }
                 let want = self.feed.want(sound.pending(), sound.room(), self.playing);
                 if want >= 256 {
                     let mut mix = vec![[0i32; 2]; want];
-                    let rate_f = RATE as f32;
-                    let beats_per_frame = self.tempo / (60.0 * rate_f);
                     let tau = std::f32::consts::TAU;
+                    let base = self.play_frame;
+                    let at = |i: usize| (base + i) % loop_frames;
 
                     if self.playing {
                         for t in &mut self.tracks {
@@ -765,7 +794,7 @@ impl StudioApp {
                                 if !pcm.is_empty() {
                                     let len = pcm.len();
                                     for i in 0..want {
-                                        let f = pcm[(self.play_frame + i) % len];
+                                        let f = pcm[at(i) % len];
                                         let l = (f[0] as f32 * gain * pan_l) as i32;
                                         let r = (f[1] as f32 * gain * pan_r) as i32;
                                         mix[i][0] += l;
@@ -775,9 +804,8 @@ impl StudioApp {
                                 }
                             } else {
                                 // Click-free continuous-phase poly-harmonic synth with smooth 10ms envelope
-                                let start_beat = self.play_frame as f32 * beats_per_frame;
                                 for i in 0..want {
-                                    let beat = (start_beat + i as f32 * beats_per_frame) % 48.0;
+                                    let beat = at(i) as f32 * beats_per_frame;
                                     let active_note = t.notes.iter().find(|n| {
                                         beat >= n.start_beat && beat < n.start_beat + n.len_beats
                                     });
@@ -787,9 +815,9 @@ impl StudioApp {
                                     t.synth_env += (target_env - t.synth_env) * coeff;
                                     if t.synth_env > 0.001 {
                                         if let Some(n) = active_note {
-                                            let freq = 440.0 * 2.0f32.powf((n.pitch as f32 - 69.0) / 12.0);
-                                            t.synth_phase = (t.synth_phase + freq / rate_f) % 1.0;
+                                            t.synth_hz = 440.0 * 2.0f32.powf((n.pitch as f32 - 69.0) / 12.0);
                                         }
+                                        t.synth_phase = (t.synth_phase + t.synth_hz / rate_f) % 1.0;
                                         let ph = t.synth_phase * tau;
                                         let sig = ph.sin() * 0.72 + (ph * 2.0).sin() * 0.20 + (ph * 3.0).sin() * 0.08;
                                         let amp = sig * t.synth_env * 3800.0 * gain;
@@ -825,8 +853,16 @@ impl StudioApp {
                         .collect();
                     let written = sound.write(&frames);
                     if self.playing {
-                        self.play_frame = self.play_frame.wrapping_add(written);
+                        self.play_frame = (self.play_frame + written) % loop_frames;
                     }
+                }
+                if self.playing {
+                    // The playhead shows what is heard now: the write head less what
+                    // Bell still holds.
+                    let behind = (sound.pending() % loop_frames as u64) as usize;
+                    let heard = (self.play_frame + loop_frames - behind) % loop_frames;
+                    self.playhead_beats = heard as f32 * beats_per_frame;
+                    self.heard_beat = Some(self.playhead_beats);
                 }
             }
         }
@@ -899,6 +935,7 @@ impl StudioApp {
                         meter: 0.0,
                         synth_phase: 0.0,
                         synth_env: 0.0,
+            synth_hz: 0.0,
                     });
                     self.selected = self.tracks.len() - 1;
                     ui.close();
@@ -1470,6 +1507,7 @@ impl StudioApp {
                 meter: 0.0,
                 synth_phase: 0.0,
                 synth_env: 0.0,
+            synth_hz: 0.0,
             });
             self.selected = self.tracks.len() - 1;
         }
@@ -2213,6 +2251,9 @@ fn draw_channel_strip(
 fn main() {
     #[cfg(target_os = "hermit")]
     {
+        std::panic::set_hook(Box::new(|info| {
+            sex_pdx::serial_record!("[moan.studio.panic] {}", info);
+        }));
         let mut app = StudioApp::new();
         let options = sex_egui::Options::new("Moan Studio");
         sex_egui::run_ui(options, move |ui| {
@@ -2231,7 +2272,7 @@ fn main() {
             ..Default::default()
         };
         let out = ctx.run_ui(raw, |ui| app.ui(ui));
-        let mut target = sex_egui::raster::Target { pixels: &mut buf, width: 1280, height: 720 };
+        let mut target = sex_egui::raster::Target { pixels: &mut buf, width: 1280, height: 720, stride: 1280 };
         let stats = painter.paint(&ctx, out, &mut target);
         println!("Moan Studio SexOS host smoke OK: {} tris", stats.triangles);
     }

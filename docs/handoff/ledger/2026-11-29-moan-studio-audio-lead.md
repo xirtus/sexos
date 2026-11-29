@@ -22,3 +22,22 @@ up. Every 5 s while sound plays it logs
 **Check on the x17.** Play the demo project; `dry` should stay 0 and `gap_max_ms` shows how
 slow frames are. If `gap_max_ms` is above ~330 the lead hits its 1 s cap and the real fix is
 moving mixing off the UI thread.
+
+## Same day: Moan Studio would not open, and a skip each loop
+
+- **8 MiB stack starved the heap.** `apps/moan-studio/build.rs` (#848) linked an 8 MiB
+  stack. The kernel reserves a program's stack out of the same arena as its heap
+  (`kernel/src/app_resources.rs`: growth fails once `first+want+1+stack_pages >
+  arena_pages`). In a launched program row (5,458 pages) that left ~7 MB of heap after
+  1,659 code pages, and Moan's startup (synthesised vocal, demo audio, egui) ran out: the
+  failed allocation aborts with no panic and no exit word, at a point that varies. Now
+  2 MiB (Quil uses 1 MiB). A panic hook now puts `[moan.studio.panic]` on the record.
+- **Broken /bin overwrites.** On the x17, overwriting a /bin file in place left damaged
+  entries (six programs had size-0 entries that failed stat). Replace a program with
+  delete, then write, then stat. That is a Files/sexfs bug of its own.
+- **Sound clock drives the playhead.** The playhead advanced by frame time and, at the loop
+  end, reset the sound position to 0 while a quarter second was already queued from
+  elsewhere (and it started at beat 16 while sound started at beat 0): a jump each loop.
+  Now the sound position wraps at the loop end itself, the playhead shows what is heard
+  (write head less `pending`), and a playhead the person moves makes the sound jump there
+  (`skip`). The synth's tone also keeps turning while a note fades out (no DC thump).
