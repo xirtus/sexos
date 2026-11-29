@@ -2,7 +2,8 @@
 //! The session lock and the idle policy (workstream B6/B7).
 //!
 //! Super+Esc locks. While locked, every key, click and pointer move stays here: no
-//! program sees input, and Display paints only the lock surface. Typed characters go
+//! program sees input, and Display paints only the lock surface and the cursor (which
+//! still follows the pointer). Typed characters go
 //! to a buffer this module wipes after each try; Enter sends them to Files, which
 //! answers whether they match the stored Argon2id hash (`sex_config::secret`). With no
 //! password set, Enter unlocks.
@@ -41,11 +42,13 @@ struct Session {
     last_input: u64,
     /// (mode, lock word) Display last took; None until it took one.
     shown: Option<(u8, u64)>,
+    /// This lock already logged a pointer move.
+    pointer_logged: bool,
 }
 
 static mut SESSION: Session = Session {
     lock: Lock { locked: false, typed: 0, say: s::SAY_PROMPT },
-    typed: [0; p::MAX], asked: Asked::Nothing, asked_at: 0, shift: false, ctrl: false, mode: s::NORMAL, last_input: 0, shown: None,
+    typed: [0; p::MAX], asked: Asked::Nothing, asked_at: 0, shift: false, ctrl: false, mode: s::NORMAL, last_input: 0, shown: None, pointer_logged: false,
 };
 fn session() -> &'static mut Session { unsafe { &mut *core::ptr::addr_of_mut!(SESSION) } }
 
@@ -81,6 +84,7 @@ pub fn lock() -> bool {
     let se = session();
     if !se.lock.locked {
         se.lock = Lock { locked: true, typed: 0, say: s::SAY_PROMPT };
+        se.pointer_logged = false;
         se.shift = false;
         se.ctrl = false;
         wipe(se);
@@ -189,9 +193,18 @@ fn key(se: &mut Session, code: u8, value: u64) {
     show(se);
 }
 
+/// The first pointer move of each lock says so (the lock gate's proof).
+fn moved(se: &mut Session) {
+    if se.pointer_logged { return; }
+    se.pointer_logged = true;
+    let (x, y) = unsafe { (crate::POINTER_X, crate::POINTER_Y) };
+    sex_pdx::serial_record!("[shell.lock.pointer] x={} y={}", x, y);
+}
+
 /// Every HID event passes here first. True when it is the session's (locked, or the
 /// key or move that wakes a dimmed screen) and must go no further.
-pub fn input(class: u64, code: u8, value: u64) -> bool {
+pub fn input(class: u64, arg0: u64, value: u64) -> bool {
+    let code = arg0 as u8;
     let se = session();
     se.last_input = sex_pdx::get_ticks();
     let woke = se.mode != s::NORMAL;
@@ -201,7 +214,14 @@ pub fn input(class: u64, code: u8, value: u64) -> bool {
         show(se);
     }
     if se.lock.locked {
-        if class == sex_pdx::EV_KEY { key(se, code, value); }
+        // The pointer still moves over the lock surface (the trackpad must not look
+        // dead); clicks and the wheel reach nothing under it.
+        match class {
+            sex_pdx::EV_KEY => key(se, code, value),
+            sex_pdx::EV_REL => { unsafe { let _ = crate::apply_rel_pointer(arg0 as i32, value as i32); } moved(se); }
+            sex_pdx::EV_ABS => { unsafe { crate::process_abs_tablet(arg0 as i32, value as i32); } moved(se); }
+            _ => {}
+        }
         return true;
     }
     // A key release after waking still goes on, so nothing stays held.
