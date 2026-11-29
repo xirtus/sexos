@@ -940,10 +940,21 @@ fn first_start(window: &mut Window) {
     sex_pdx::serial_record!("[settings.setup] step=start");
     let mut dirty = true;
     loop {
-        if dirty { show_setup(window, gui, &s, status); }
-        if s.step == setup::Step::Done { return; }
-        let event = window.next();
-        dirty = matches!(event, Event::Key(_) | Event::Resize { .. });
+        // Draw once the queued events are taken (a burst of moves is one frame).
+        let event = if dirty {
+            match window.poll() {
+                Some(e) => e,
+                None => {
+                    show_setup(window, gui, &s, status);
+                    dirty = false;
+                    if s.step == setup::Step::Done { return; }
+                    continue;
+                }
+            }
+        } else {
+            window.next()
+        };
+        if matches!(event, Event::Key(_) | Event::Resize { .. }) { dirty = true; }
         let step = s.step;
         let out = match event {
             Event::Close => window_close(),
@@ -1011,12 +1022,23 @@ pub extern "C" fn _start() -> ! {
     let mut hashing = false;
     sex_pdx::serial_record!("[settings.open] generation={}", generation);
     show(&mut window, &m, gui);
+    // Pointer motion only marks the window stale; it is drawn once the queued
+    // events are taken, so a burst of moves costs one frame, not one per move.
+    let mut stale = false;
     loop {
         // Adding a phone: one step of the Wink session on every pass, so a moving
         // pointer (a steady stream of events) never stalls the tunnel.
         let winking = unsafe { (*core::ptr::addr_of!(WINK)).as_ref().is_some_and(|w| w.running()) };
-        if winking && wink_poll(&mut window, gui) { show(&mut window, &m, gui); }
-        let Some(event) = window.next_within(if winking { wink::POLL_MS } else if hashing { 100 } else { 1000 }) else {
+        if winking && wink_poll(&mut window, gui) { stale = true; }
+        let next = if stale {
+            match window.poll() {
+                Some(e) => Some(e),
+                None => { stale = false; show(&mut window, &m, gui); continue; }
+            }
+        } else {
+            window.next_within(if winking { wink::POLL_MS } else if hashing { 100 } else { 1000 })
+        };
+        let Some(event) = next else {
             if winking { continue; }
             // About is open and Files has more of the boot image to hash.
             if let Some(info) = m.info_page().filter(|_| hashing) {
@@ -1048,7 +1070,7 @@ pub extern "C" fn _start() -> ! {
                         } else {
                             gui.scroll_by(-steps as i32 * 28);
                         }
-                        show(&mut window, &m, gui);
+                        stale = true;
                         continue;
                     }
                     PointerKind::Move => {
@@ -1056,13 +1078,13 @@ pub extern "C" fn _start() -> ! {
                             let v = candy_gui::panes::slider_value(&t, p.x as i32);
                             if v != gui.drag_value {
                                 gui.drag_value = v;
-                                show(&mut window, &m, gui);
+                                stale = true;
                             }
                             continue;
                         }
                         if gui.hovered != hit {
                             gui.hovered = hit;
-                            show(&mut window, &m, gui);
+                            stale = true;
                         }
                         continue;
                     }
