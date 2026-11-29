@@ -14,3 +14,16 @@
 - Next: the tunnel WebSocket on SexOS (`sex_app::net::Duplex`), Files verbs that make the
   challenge and check the phone's answer, Tatami "Add your phone", lock screen "Sign in
   with phone".
+
+## Files checks the phone (same day)
+
+- `sex_config::account` new verbs: BLOB_PUT 6 (8-byte chunks, no reply), ADD_PHONE 7
+  (Settings only: the phone's makeCredential answer becomes a Device on the account),
+  CHALLENGE 8 (piece 0 makes a fresh one; 6 pieces of the client data hash), SIGN_IN 9
+  (the getAssertion answer, verified with `leeloo_wink::webauthn::verify_assertion`
+  against the account's passkeys; the challenge is used once, 180 s). Statuses WRONG 5,
+  STALE 6. RP `passport.xirtus.com`, so one passkey serves SexOS and Passport on the web.
+- Callers: Settings (`tatami`) and the Shell (lock screen, PD 3). `serve` takes `lock`.
+- The `accounts` feature now pulls leeloo-wink crypto into Files (P-256 verify).
+- Proven against a real Android on the Mac (`tools/wink-mac`); the QR look is
+  `leeloo_wink::qr_art` (square modules on ivory, gold frame on navy).

@@ -7511,6 +7511,7 @@ dependencies = [
  "argon2",
  "leeloo-accounts",
  "leeloo-trousseau",
+ "leeloo-wink",
 ]
 
 [[package]]
