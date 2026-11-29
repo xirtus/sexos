@@ -16,6 +16,7 @@ mod store;
 #[cfg(target_os = "hermit")]
 fn main() {
     let mut app = app::App::new(true);
+    platform::log(&format!("[vegavis.start] args={:?}", std::env::args().skip(1).collect::<Vec<_>>()));
     // `vegavis --server=http://HOST:PORT/v1 [--model=ID] [CHAT.vegavis]`: the OTA test
     // and Spindle can point it at a server without opening Settings.
     for a in std::env::args().skip(1) {
@@ -59,7 +60,7 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let e = a.entries.iter().find(|e| Some(e.id) == a.current);
-        eprintln!("[live] frames={frames} models={:?} messages={:?}", a.models.iter().map(|m| &m.id).collect::<Vec<_>>(), e.map(|e| e.chat.messages.iter().map(|m| (m.role.name(), m.content.chars().take(40).collect::<String>())).collect::<Vec<_>>()));
+        eprintln!("[live] server={} frames={frames} models={:?} messages={:?}", a.server, a.models.iter().map(|m| &m.id).collect::<Vec<_>>(), e.map(|e| e.chat.messages.iter().map(|m| (m.role.name(), m.content.chars().take(40).collect::<String>())).collect::<Vec<_>>()));
     }
     for i in 0..4 {
         let out = ctx.run_ui(sex_egui::raw_input(w, h, 1.0, 1.0, i as f64 * 0.1, vec![]), |ui| a.ui(ui));

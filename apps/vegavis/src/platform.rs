@@ -40,6 +40,28 @@ pub fn ago(then: u64, now: u64) -> String {
     }
 }
 
+/// One line in the system log (the serial record on SexOS, stderr on a PC).
+pub fn log(line: &str) {
+    #[cfg(target_os = "hermit")]
+    sex_std::sex_pdx::serial_record!("{}", line);
+    #[cfg(not(target_os = "hermit"))]
+    eprintln!("{line}");
+}
+
+/// Model servers worth trying when none answers on this computer: Zebra's port on the
+/// computer the Tether connects to (`/data/tether.conf`, `HOST[:PORT]`, written by
+/// Spindle's `tether`), which is the Mac that runs `zebra serve` while SexOS is tested.
+pub fn nearby_servers() -> Vec<String> {
+    std::fs::read_to_string("/data/tether.conf").ok().and_then(|t| tether_server(&t)).into_iter().collect()
+}
+
+fn tether_server(conf: &str) -> Option<String> {
+    let line = conf.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let host = match line.rsplit_once(':') { Some((h, p)) if p.parse::<u16>().is_ok() => h, _ => line };
+    let ok = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    ok.then(|| format!("http://{host}:8080/v1"))
+}
+
 #[cfg(target_os = "hermit")]
 mod sexos {
     use sex_std::sex_app::files::{pick, Pick};
@@ -78,6 +100,14 @@ pub use host::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tether_conf_names_the_server() {
+        assert_eq!(tether_server("192.168.1.177:7177\n").as_deref(), Some("http://192.168.1.177:8080/v1"));
+        assert_eq!(tether_server("  mac.local\n").as_deref(), Some("http://mac.local:8080/v1"));
+        assert_eq!(tether_server("").as_deref(), None);
+        assert_eq!(tether_server("bad host/x:1").as_deref(), None);
+    }
     #[test]
     fn clock() {
         assert_eq!(civil(0), (1970, 1, 1));

@@ -61,6 +61,13 @@ pub struct App {
     next_job: u64,
     pub models: Vec<ModelInfo>,
     models_state: String,
+    /// The server in use: Zebra on this computer when it answers, else the settings'
+    /// address, else one found nearby (`platform::nearby_servers`).
+    pub server: String,
+    /// Addresses still to try before saying no server answered.
+    fallbacks: Vec<String>,
+    /// The id of the model list asked last; replies to older asks are ignored.
+    models_job: u64,
     status: String,
     last_usage: Option<(Usage, f64)>,
     stick_to_bottom: bool,
@@ -87,6 +94,7 @@ impl App {
             settings, draft_settings: None, entries, current, composer: String::new(), search: String::new(),
             focus_search: false, focus_composer: true, worker: if network { Some(Worker::start()) } else { None },
             live: None, turn: Turn::new(), always: Default::default(), waiting: None, next_job: 1, models: Vec::new(), models_state: String::new(),
+            server: String::new(), fallbacks: Vec::new(), models_job: 0,
             status: String::new(), last_usage: None, stick_to_bottom: true, editing: None,
         };
         app.refresh_models();
@@ -102,13 +110,36 @@ impl App {
         self.refresh_models();
     }
 
-    fn endpoint(&self) -> Option<Endpoint> { Endpoint::parse(&self.settings.endpoint) }
+    fn endpoint(&self) -> Option<Endpoint> { Endpoint::parse(&self.server) }
 
+    /// Finds a server and asks it for its models, in this order: Zebra on this
+    /// computer (the fastest and most private), the server in the settings, then the
+    /// computers Vegavis knows nearby (the Tether's Mac), so Zebra on the Mac answers
+    /// without any setup. The first that answers is used; the settings stay as they are.
     pub fn refresh_models(&mut self) {
+        let mut order = vec![store::DEFAULT_ENDPOINT.to_string(), self.settings.endpoint.clone()];
+        order.extend(platform::nearby_servers());
+        let mut seen = Vec::new();
+        order.retain(|u| { let fresh = !seen.contains(u); seen.push(u.clone()); fresh });
+        self.server = order.remove(0);
+        self.fallbacks = order;
+        self.ask_models();
+    }
+
+    /// Where answers come from, in words: "Zebra on this computer", "Zebra on 192.168.1.177".
+    fn server_label(&self) -> String {
+        let host = Endpoint::parse(&self.server).map(|e| e.host).unwrap_or_default();
+        let what = if self.models.iter().any(|m| m.owned_by.eq_ignore_ascii_case("zebra")) { "Zebra" } else { "Model server" };
+        if host == "127.0.0.1" || host == "localhost" || host == "::1" { format!("{what} on this computer") } else { format!("{what} on {host}") }
+    }
+
+    fn ask_models(&mut self) {
         let Some(endpoint) = self.endpoint() else { self.models_state = "The server address isn't valid.".into(); return };
         if let Some(w) = &self.worker {
-            self.models_state = "Connecting\u{2026}".into();
-            w.send(Job::Models { endpoint, key: self.settings.key.clone() });
+            self.models_state = format!("Connecting to {}\u{2026}", endpoint.url());
+            self.next_job += 1;
+            self.models_job = self.next_job;
+            w.send(Job::Models { endpoint, key: self.settings.key.clone(), id: self.models_job });
         }
     }
 
@@ -199,11 +230,24 @@ impl App {
         let replies: Vec<Reply> = w.replies.try_iter().collect();
         for r in replies {
             match r {
-                Reply::Models(Ok(m)) => {
+                Reply::Models(id, _) if id != self.models_job => {}
+                Reply::Models(_, Ok(m)) => {
+                    platform::log(&format!("[vegavis.server] {} models={}", self.server, m.len()));
                     self.models_state = if m.is_empty() { "The server offers no models.".into() } else { String::new() };
                     self.models = m;
                 }
-                Reply::Models(Err(e)) => { self.models_state = e; self.models.clear(); }
+                Reply::Models(_, Err(e)) => {
+                    platform::log(&format!("[vegavis.server.fail] {} {e}", self.server));
+                    self.models.clear();
+                    if !self.fallbacks.is_empty() {
+                        self.server = self.fallbacks.remove(0);
+                        self.ask_models();
+                    } else if self.settings.endpoint == store::DEFAULT_ENDPOINT {
+                        self.models_state = format!("No model server answered. Start Zebra (zebra serve) on this computer or your Mac, or set the server in Settings. ({e})");
+                    } else {
+                        self.models_state = e;
+                    }
+                }
                 Reply::Event(id, d) => if let Some(l) = self.live.as_mut().filter(|l| l.id == id) {
                     if l.started == 0.0 { l.started = time; }
                     let c = l.asm.event(&d);
@@ -211,6 +255,8 @@ impl App {
                 },
                 Reply::Finished(id, result) => {
                     let Some(l) = self.live.take_if(|l| l.id == id) else { continue };
+                    // A server that went away: look again (this computer first) for the next question.
+                    if matches!(&result, Err(e) if e.starts_with("Can't reach") || e.contains("closed the connection")) { self.refresh_models(); }
                     self.finish(l, result, time, false);
                 }
             }
@@ -448,7 +494,7 @@ impl App {
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.horizontal(|ui| {
                 if ui.button("\u{2699}  Settings").on_hover_text("Settings (Ctrl+,)").clicked() { self.draft_settings = Some(self.settings.clone()); }
-                let (dot, tip) = if self.models.is_empty() { (Color32::from_rgb(0xE5, 0x6B, 0x6F), if self.models_state.is_empty() { "Not connected".to_string() } else { self.models_state.clone() }) } else { (Color32::from_rgb(0x4A, 0xDE, 0x80), format!("Connected to {}", self.settings.endpoint)) };
+                let (dot, tip) = if self.models.is_empty() { (Color32::from_rgb(0xE5, 0x6B, 0x6F), if self.models_state.is_empty() { "Not connected".to_string() } else { self.models_state.clone() }) } else { (Color32::from_rgb(0x4A, 0xDE, 0x80), format!("{} ({})", self.server_label(), self.server)) };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new("\u{25CF}").color(dot)).on_hover_text(tip); });
             });
         });
@@ -632,15 +678,13 @@ impl App {
         let mut pick: Option<&str> = None;
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.22).max(20.0));
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(64.0), egui::Sense::hover());
-            ui.painter().circle_filled(r.center(), 30.0, p.accent);
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "V", egui::FontId::new(30.0, egui::FontFamily::Name("SemiBold".into())), Color32::WHITE);
+            mark(ui, 64.0);
             ui.add_space(6.0);
             ui.label(RichText::new("What can I help with?").size(26.0).strong().color(p.text));
             ui.add_space(6.0);
             let line = if self.models.is_empty() {
-                if self.models_state.is_empty() { format!("Server: {}", self.settings.endpoint) } else { self.models_state.clone() }
-            } else { format!("{} model{} ready on {}", self.models.len(), if self.models.len() == 1 { "" } else { "s" }, self.settings.endpoint) };
+                if self.models_state.is_empty() { format!("Server: {}", self.server) } else { self.models_state.clone() }
+            } else { format!("{} model{} ready, {}", self.models.len(), if self.models.len() == 1 { "" } else { "s" }, self.server_label()) };
             ui.label(RichText::new(line).size(13.0).color(p.dim));
             ui.add_space(22.0);
             const IDEAS: [(&str, &str); 4] = [
@@ -771,11 +815,23 @@ fn confined(root: &str, rel: &str, create: bool) -> Result<String, String> {
     Ok(if rel.is_empty() { root.to_string() } else { format!("{root}/{rel}") })
 }
 
-/// Vegavis's mark beside each answer: a small accent disc with a V.
-fn avatar(ui: &mut egui::Ui, p: &Palette) {
-    let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::hover());
-    ui.painter().circle_filled(r.center(), 11.0, p.accent);
-    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "V", egui::FontId::new(12.5, egui::FontFamily::Name("SemiBold".into())), Color32::WHITE);
+/// Vegavis's mark beside each answer: the bird on a charcoal disc.
+fn avatar(ui: &mut egui::Ui, _p: &Palette) { mark(ui, 24.0); }
+
+/// The Vegavis mark, `side` points across. `scripts/brand/vegavis.py` writes the
+/// pixels from the vector mark; the larger copy serves anything over 24 points.
+fn mark(ui: &mut egui::Ui, side: f32) {
+    static SMALL: &[u8; 48 * 48 * 4] = include_bytes!("../assets/avatar-48.rgba");
+    static LARGE: &[u8; 128 * 128 * 4] = include_bytes!("../assets/avatar-128.rgba");
+    let (n, pixels): (usize, &[u8]) = if side <= 24.0 { (48, SMALL) } else { (128, LARGE) };
+    let id = egui::Id::unique(("vegavis-mark", n));
+    let tex = ui.ctx().data_mut(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let t = ui.ctx().load_texture(format!("vegavis-mark-{n}"), egui::ColorImage::from_rgba_unmultiplied([n, n], pixels), egui::TextureOptions::LINEAR);
+        ui.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
+        t
+    });
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
+    ui.painter().image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
 }
 
 fn short_path(p: &str) -> String {

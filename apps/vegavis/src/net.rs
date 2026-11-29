@@ -22,6 +22,7 @@ impl Transport for Tcp {
 struct Net;
 impl Connector for Net {
     fn connect(&mut self, e: &Endpoint) -> Result<Box<dyn Transport>, String> {
+        crate::platform::log(&format!("[vegavis.dial] {}", e.url()));
         if e.tls { return Err("https servers come with TLS in a later Vegavis; use an http:// address for now.".into()); }
         let s = TcpStream::connect((e.host.as_str(), e.port)).map_err(|err| format!("Can't reach {}: {err}", e.url()))?;
         // A big model's first token can take a while; a dead server can't hang forever.
@@ -33,13 +34,14 @@ impl Connector for Net {
 
 pub enum Job {
     Chat { endpoint: Endpoint, key: String, body: String, cancel: Arc<AtomicBool>, id: u64 },
-    Models { endpoint: Endpoint, key: String },
+    Models { endpoint: Endpoint, key: String, id: u64 },
 }
 
 pub enum Reply {
     Event(u64, String),
     Finished(u64, Result<(), String>),
-    Models(Result<Vec<ModelInfo>, String>),
+    /// The answer to the model list asked with this id (older asks are stale).
+    Models(u64, Result<Vec<ModelInfo>, String>),
 }
 
 pub struct Worker { tx: Sender<Reply>, pub replies: Receiver<Reply> }
@@ -65,8 +67,8 @@ impl Worker {
                 });
                 let _ = tx.send(Reply::Finished(id, r));
             }
-            Job::Models { endpoint, key } => {
-                let _ = tx.send(Reply::Models(HttpBackend::new(endpoint, &key, Net).models()));
+            Job::Models { endpoint, key, id } => {
+                let _ = tx.send(Reply::Models(id, HttpBackend::new(endpoint, &key, Net).models()));
             }
         });
     }
