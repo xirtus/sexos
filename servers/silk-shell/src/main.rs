@@ -11330,6 +11330,7 @@ unsafe fn volume_key(step:i8) {
 /// A brightness key: the GPU's own backlight (Intel eDP: ACPI only asks a graphics
 /// driver), and ACPI for panels the firmware drives itself.
 unsafe fn brightness_key(up:bool) {
+    sex_pdx::serial_record!("[shell.key.brightness] up={}",up as u8);
     let _=pdx_call(SLOT_DISPLAY,sex_pdx::power::OP_DISPLAY_BACKLIGHT,up as u64,0,0);
     let _=laptop_command(if up{Command::BrightnessUp}else{Command::BrightnessDown});
 }
