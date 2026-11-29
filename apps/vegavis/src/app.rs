@@ -632,9 +632,7 @@ impl App {
         let mut pick: Option<&str> = None;
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.22).max(20.0));
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(64.0), egui::Sense::hover());
-            ui.painter().circle_filled(r.center(), 30.0, p.accent);
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "V", egui::FontId::new(30.0, egui::FontFamily::Name("SemiBold".into())), Color32::WHITE);
+            mark(ui, 64.0);
             ui.add_space(6.0);
             ui.label(RichText::new("What can I help with?").size(26.0).strong().color(p.text));
             ui.add_space(6.0);
@@ -771,11 +769,23 @@ fn confined(root: &str, rel: &str, create: bool) -> Result<String, String> {
     Ok(if rel.is_empty() { root.to_string() } else { format!("{root}/{rel}") })
 }
 
-/// Vegavis's mark beside each answer: a small accent disc with a V.
-fn avatar(ui: &mut egui::Ui, p: &Palette) {
-    let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::hover());
-    ui.painter().circle_filled(r.center(), 11.0, p.accent);
-    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "V", egui::FontId::new(12.5, egui::FontFamily::Name("SemiBold".into())), Color32::WHITE);
+/// Vegavis's mark beside each answer: the bird on a charcoal disc.
+fn avatar(ui: &mut egui::Ui, _p: &Palette) { mark(ui, 24.0); }
+
+/// The Vegavis mark, `side` points across. `scripts/brand/vegavis.py` writes the
+/// pixels from the vector mark; the larger copy serves anything over 24 points.
+fn mark(ui: &mut egui::Ui, side: f32) {
+    static SMALL: &[u8; 48 * 48 * 4] = include_bytes!("../assets/avatar-48.rgba");
+    static LARGE: &[u8; 128 * 128 * 4] = include_bytes!("../assets/avatar-128.rgba");
+    let (n, pixels): (usize, &[u8]) = if side <= 24.0 { (48, SMALL) } else { (128, LARGE) };
+    let id = egui::Id::unique(("vegavis-mark", n));
+    let tex = ui.ctx().data_mut(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let t = ui.ctx().load_texture(format!("vegavis-mark-{n}"), egui::ColorImage::from_rgba_unmultiplied([n, n], pixels), egui::TextureOptions::LINEAR);
+        ui.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
+        t
+    });
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
+    ui.painter().image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
 }
 
 fn short_path(p: &str) -> String {

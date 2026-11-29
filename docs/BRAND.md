@@ -18,3 +18,16 @@ Rules:
 - Our programs show only our own branding (see `DESIGN_GUARDRAILS.md`): the lips go where other systems put their own mark.
 
 Where it shows: the Silkbar launcher button, the default wallpaper ("SexOS"), the kernel's boot screen header, the lock screen, the README and the website.
+
+## Vegavis
+
+Vegavis, the assistant, has its own mark: Vegavis iaai, the Cretaceous diving bird it is named after, in profile, in the same rose gold. Its wing is the upper lip of the SexOS mark (which also reads as a bird in flight), and its beak is lip rose (`#d9606c` to `#ff9486`).
+
+| File | Use |
+| --- | --- |
+| `assets/brand/vegavis.svg` | The mark, transparent. The master. |
+| `assets/brand/vegavis-mono.svg` | One colour (`currentColor`), wing and eye cut out. |
+| `assets/brand/vegavis-badge.svg`, `-badge-N.png` | The mark on a charcoal rounded square. |
+| `apps/vegavis/assets/avatar-N.rgba` | The mark on a charcoal disc, drawn by the app beside answers and on its welcome screen. |
+
+`scripts/brand/vegavis.py` is the one source (it reads the wing from `sexos-lips.svg`); run it with `--png` after any change. The launcher icon is the line glyph `app vegavis` in `assets/icons/icons.txt`, in the same pose.
