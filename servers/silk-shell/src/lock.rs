@@ -7,11 +7,16 @@
 //! answers whether they match the stored Argon2id hash (`sex_config::secret`). With no
 //! password set, Enter unlocks.
 //!
+//! The lock card shows the account's name: after the password state, the Shell asks
+//! Files for the account (`sex_config::account`) one answer at a time and hands the
+//! name to Display (`screen_state::OP_LOCK_NAME`). Enter cuts that short, since Files
+//! keeps one unsent reply per caller and the password check matters more.
+//!
 //! Idle: with no input for the times in settings (`session.*`), the screen dims, then
 //! locks (if `session.lock_on_idle`), then goes off. Any input brings it back; the
 //! input that wakes a dimmed or dark screen does nothing else. While a program's sound
 //! plays (Bell says so), idle starts again instead (`idle_media`).
-use sex_config::{id, secret as p};
+use sex_config::{account as acct, id, secret as p};
 use sex_pdx::screen_state::{self as s, Lock};
 use crate::idle_media::{Inhibit, Step};
 
@@ -27,7 +32,7 @@ const CTRL_L: u8 = 0x1D;
 const CTRL_R: u8 = 0x61;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Asked { Nothing, State, Check }
+enum Asked { Nothing, State, Check, Info, Name(u8) }
 
 struct Session {
     lock: Lock,
@@ -41,11 +46,18 @@ struct Session {
     last_input: u64,
     /// (mode, lock word) Display last took; None until it took one.
     shown: Option<(u8, u64)>,
+    name: [u8; acct::NAME_MAX],
+    name_len: u8,
+    /// Display has the name in `name`.
+    name_shown: bool,
+    /// Enter was pressed while another answer was on its way.
+    enter_waiting: bool,
 }
 
 static mut SESSION: Session = Session {
     lock: Lock { locked: false, typed: 0, say: s::SAY_PROMPT },
     typed: [0; p::MAX], asked: Asked::Nothing, asked_at: 0, shift: false, ctrl: false, mode: s::NORMAL, last_input: 0, shown: None,
+    name: [0; acct::NAME_MAX], name_len: 0, name_shown: false, enter_waiting: false,
 };
 fn session() -> &'static mut Session { unsafe { &mut *core::ptr::addr_of_mut!(SESSION) } }
 
@@ -67,13 +79,29 @@ fn show(se: &mut Session) {
     sex_pdx::serial_record!("[shell.screen] mode={} locked={} typed={} say={} ok={}", se.mode, se.lock.locked as u8, se.lock.typed, se.lock.say, ok as u8);
 }
 
+fn show_name(se: &mut Session) {
+    if se.name_shown { return; }
+    let n = (se.name_len as usize).min(acct::NAME_MAX);
+    let mut ok = true;
+    for (a, b, c) in s::name_messages(&se.name[..n]) {
+        ok &= sex_pdx::pdx_call(sex_pdx::SLOT_DISPLAY, s::OP_LOCK_NAME, a, b, c).0 == 0;
+    }
+    se.name_shown = ok;
+    sex_pdx::serial_record!("[shell.lock.name] len={} ok={}", n, ok as u8);
+}
+
+fn ask_account(se: &mut Session, verb: u8, key: u16, next: Asked) {
+    if files_op(acct::OP, sex_config::wire::request(verb, key), 0) { se.asked = next; se.asked_at = sex_pdx::get_ticks(); }
+}
+
 fn wipe(se: &mut Session) {
     for b in se.typed.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) }; }
     se.lock.typed = 0;
 }
 
-fn files(arg0: u64, arg1: u64) -> bool {
-    sex_pdx::pdx_call(sex_pdx::program_store::SHELL_ROUTE_SLOT, p::OP, arg0, arg1, 0).0 == 0
+fn files(arg0: u64, arg1: u64) -> bool { files_op(p::OP, arg0, arg1) }
+fn files_op(op: u64, arg0: u64, arg1: u64) -> bool {
+    sex_pdx::pdx_call(sex_pdx::program_store::SHELL_ROUTE_SLOT, op, arg0, arg1, 0).0 == 0
 }
 
 /// Locks the session now (Super+Esc, or idle).
@@ -105,12 +133,37 @@ fn unlock(se: &mut Session) {
 /// Files' answer to a password request; false for any other message.
 pub fn receive(msg: &sex_pdx::PdxMessage) -> bool {
     if msg.type_id != 1 || msg.caller_pd != FILES_PD { return false; }
-    let Some(status) = p::decode_reply(msg.arg0) else { return false };
     let se = session();
+    if let Some((status, value)) = acct::decode_reply(msg.arg0) {
+        match se.asked {
+            Asked::Info => {
+                se.asked = Asked::Nothing;
+                let len = if status == acct::OK { (acct::Info::decode(value).name_len as usize).min(acct::NAME_MAX) } else { 0 };
+                se.name_len = len as u8;
+                se.name_shown = false;
+                if len > 0 && se.lock.locked { ask_account(se, acct::NAME, 0, Asked::Name(0)); }
+                settle(se);
+            }
+            Asked::Name(k) => {
+                se.asked = Asked::Nothing;
+                let len = se.name_len as usize;
+                if status != acct::OK { se.name_len = 0; } else {
+                    acct::take_piece(&mut se.name, len, k as usize, value);
+                    if (k as usize + 1) < acct::pieces(len) && se.lock.locked { ask_account(se, acct::NAME, k as u16 + 1, Asked::Name(k + 1)); }
+                }
+                settle(se);
+            }
+            _ => {}
+        }
+        return true;
+    }
+    let Some(status) = p::decode_reply(msg.arg0) else { return false };
     match se.asked {
         Asked::State => {
             se.asked = Asked::Nothing;
             if se.lock.locked && status == p::NO_PASSWORD { se.lock.say = s::SAY_NO_PASSWORD; show(se); }
+            if se.lock.locked && !se.enter_waiting { ask_account(se, acct::INFO, 0, Asked::Info); }
+            settle(se);
         }
         Asked::Check => {
             se.asked = Asked::Nothing;
@@ -120,7 +173,7 @@ pub fn receive(msg: &sex_pdx::PdxMessage) -> bool {
                 _ => { se.lock.say = s::SAY_WRONG; show(se); }
             }
         }
-        Asked::Nothing => {}
+        _ => {}
     }
     true
 }
@@ -169,16 +222,12 @@ fn key(se: &mut Session, code: u8, value: u64) {
     if matches!(code, SHIFT_L | SHIFT_R) { se.shift = value != 0; return; }
     // Desktop chords must see releases, or Super would stay held after unlocking.
     if value == 0 { unsafe { let _ = (*core::ptr::addr_of_mut!(crate::WM_CHORDS)).event(code, 0); } return; }
-    if se.asked != Asked::Nothing && !matches!(se.asked, Asked::State) { return; }
+    if se.asked == Asked::Check { return; }
     match code {
-        ENTER | ENTER_PAD => {
-            let n = se.lock.typed as usize;
-            let mut all = true;
-            // Only the CHECK at the end is answered (`secret::answered`).
-            for (a, b) in p::requests(&se.typed[..n], p::CHECK) { all &= files(a, b); }
-            wipe(se);
-            if all { se.asked = Asked::Check; se.asked_at = sex_pdx::get_ticks(); se.lock.say = s::SAY_CHECKING; } else { se.lock.say = s::SAY_WRONG; }
-        }
+        // Another answer is on its way: check once it is in, so no answer is taken for
+        // another (a STATE "OK" is not a CHECK "OK").
+        ENTER | ENTER_PAD if se.asked != Asked::Nothing => { se.enter_waiting = true; se.lock.say = s::SAY_CHECKING; }
+        ENTER | ENTER_PAD => submit(se),
         BACKSPACE => { if se.lock.typed > 0 { se.lock.typed -= 1; se.typed[se.lock.typed as usize] = 0; } }
         ESC => wipe(se),
         _ => if let Some(c) = typed(code, se.shift) {
@@ -187,6 +236,22 @@ fn key(se: &mut Session, code: u8, value: u64) {
         },
     }
     show(se);
+}
+
+fn submit(se: &mut Session) {
+    se.enter_waiting = false;
+    let n = se.lock.typed as usize;
+    let mut all = true;
+    // Only the CHECK at the end is answered (`secret::answered`).
+    for (a, b) in p::requests(&se.typed[..n], p::CHECK) { all &= files(a, b); }
+    wipe(se);
+    if all { se.asked = Asked::Check; se.asked_at = sex_pdx::get_ticks(); se.lock.say = s::SAY_CHECKING; } else { se.lock.say = s::SAY_WRONG; }
+}
+
+/// After an answer: a waiting Enter goes now, else the name goes to Display.
+fn settle(se: &mut Session) {
+    if se.asked != Asked::Nothing { return; }
+    if se.enter_waiting && se.lock.locked { submit(se); show(se); } else { se.enter_waiting = false; show_name(se); }
 }
 
 /// Every HID event passes here first. True when it is the session's (locked, or the
@@ -230,6 +295,7 @@ pub fn poll() {
         sex_pdx::serial_record!("[shell.lock.check] status=timeout");
         if se.asked == Asked::Check { se.lock.say = s::SAY_WRONG; show(se); }
         se.asked = Asked::Nothing;
+        settle(se);
     }
     if se.last_input == 0 { se.last_input = now; }
     let idle = now.saturating_sub(se.last_input);
@@ -250,6 +316,7 @@ pub fn poll() {
     }
     // Display may have refused or restarted: keep offering what it should show.
     if se.shown != Some((se.mode, se.lock.word())) { show(se); }
+    if se.lock.locked && se.asked == Asked::Nothing && !se.name_shown { show_name(se); }
 }
 
 /// Ticks until the idle policy next has something to do, for the Shell's wait.
@@ -264,4 +331,4 @@ pub fn next_wake() -> Option<u64> {
 }
 
 /// Display started again: show it the lock and screen state.
-pub fn display_restarted() { session().shown = None; }
+pub fn display_restarted() { let se = session(); se.shown = None; se.name_shown = false; }
