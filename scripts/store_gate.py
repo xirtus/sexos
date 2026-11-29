@@ -87,15 +87,15 @@ def main():
   g['wait'](r'\[app.private.retired\] target=41 ',0,120)
   do(f'pkg trust {key}',r'\[files\.pkg\.trusted\] key='+key[:16])
   do(f'pkg refresh {base}store',r'\[files\.pkg\.catalog\] packages=1\n')
-  # Without +pkg: refused, nothing installed.
-  status,text,granted=store_run('run +net store get chello','get')
-  assert granted=='0' and status=='denied',f'a run without +pkg was not refused: status={status}'
-  assert re.search(r'\[files\.pkg\.denied\] target=\d+ op=8 why=no_grant',text),'Files did not log the refusal'
-  assert '[files.pkg.installed]' not in text and '[files.pkg.locate]' not in text,'Files acted for a run without +pkg'
-  # A typed `+packages` is not the grant: Spindle drops it.
-  status,text,granted=store_run('run +net store +packages get chello','get')
-  assert granted=='0' and status=='denied',f'a typed +packages was taken as the grant: status={status}'
-  out['refused_without_pkg']=True
+  # The system's own sexshop (as the launcher starts it) needs no +pkg: Files knows it by
+  # its folder. A typed `+packages` is still not the grant: Spindle drops it.
+  status,text,granted=store_run('run +net store +packages search C library','search')
+  assert granted=='0' and status=='ok',f'the system sexshop without +pkg could not search: status={status}'
+  assert not re.search(r'\[files\.pkg\.denied\]',text),'Files refused the system sexshop'
+  # Trusting a repository is never taken from the command line, even from the system sexshop.
+  status,text,_=store_run('run +net store repo add evil https://example.org/ '+'0'*64,'repo')
+  assert status=='denied' and '[files.pkg.repo] added' not in text,f'a command line added a repository: status={status}'
+  out['system_store_without_pkg']=True
   status,text,granted=store_run('run +net +pkg sexshop refresh','refresh')
   assert granted=='1' and status=='ok' and '[files.pkg.catalog] packages=1' in text,f'refresh: {status}'
   status,text,_=store_run('run +pkg +net sexshop search C library','search')
