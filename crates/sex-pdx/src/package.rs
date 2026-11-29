@@ -12,7 +12,9 @@
 //! (the system's `tatami` (Settings) program, run from `/data/tatami`, the identity Files already
 //! trusts with settings and the lock password) may send [`GRANTS`], LIST and CONSENT, and
 //! nothing else, so the person can review and revoke grants from its Privacy page. No
-//! other program can. A program's package paths, [`DOWNLOAD`], [`CATALOG_DOWNLOAD`] and
+//! other program can. The system's sexshop (run from `/data/sexshop`) may use what a
+//! `+pkg` run may without holding it, and REPO_ADD too: its window asks the person
+//! whether they trust the publisher's key before it sends one. A program's package paths, [`DOWNLOAD`], [`CATALOG_DOWNLOAD`] and
 //! [`SIG_DOWNLOAD`] are inside its own folder, as all its paths are.
 //!
 //! Installed packages are recorded under `/system/packages/PROGRAM/`: `manifest` (as

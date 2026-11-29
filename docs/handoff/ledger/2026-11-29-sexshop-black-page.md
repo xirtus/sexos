@@ -14,3 +14,18 @@ then Shell's size event), so it opened on the black page.
 Fix: `View::render` fetches `window.pixels()` at the start of every frame (as
 Quil does). Display and Shell are not involved; other apps fetch the page per
 frame already. The graft rename (#897) only changes labels and is unrelated.
+
+## Add repositories from the sexshop window (same PR)
+
+Andreas: adding a third-party repository should be a working GUI, not Spindle only.
+sexshop's Repositories page now has an "Add a Repository" form (name, address,
+publisher key; missing or wrong fields turn red with the reason). Add asks
+"Trust the publisher of NAME?" with the address and the key in groups of 8, and
+only "Trust and Add" sends `package::REPO_ADD`, then refreshes catalogs.
+
+Files: the system sexshop (`binding.system` and `/data/sexshop`, now in
+`packages::RESERVED` so no package can replace it) may do what a `+pkg` run may
+without the token, plus REPO_ADD. Launcher-started sexshop could not graft at all
+before (no `+pkg`). TRUST, CONSENT and ROLLBACK stay Spindle's; other copies of the
+store (`run store`) are still refused (`store_gate.py` checks that).
+When Keyholders/Collar land, REPO_ADD becomes a Keyholder-approved grant.
