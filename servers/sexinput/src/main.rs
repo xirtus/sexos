@@ -87,6 +87,25 @@ const OP_AUTODEMO_TICK: u64 = 0x2A0;
 static mut SYNTHETIC_DRAG_PROOF_DONE: bool = false;
 static mut SYNTHETIC_SILKBAR_CLICK_PROOF_DONE: bool = false;
 
+/// Tatami's mouse tracking speed in tenths (10 as shipped) and its sub-pixel remainder.
+static mut MOUSE_SPEED: u8 = sex_pdx::pointer_settings::SPEED_DEFAULT;
+static mut MOUSE_GAIN: sex_pdx::pointer_settings::MouseGain = sex_pdx::pointer_settings::MouseGain::new();
+
+/// The Shell's word with Tatami's pointer settings: the trackpad's go to its
+/// recognizer, the mouse speed to USB mice.
+fn pointer_settings(word: u64) {
+    let Some(s) = sex_pdx::pointer_settings::Settings::decode(word) else {
+        sex_pdx::serial_record!("[sexinput.pointer.settings.reject] word={:#x} reason=invalid", word);
+        return;
+    };
+    unsafe { MOUSE_SPEED = s.mouse_speed; }
+    touchpad::tune(sex_hid_touch::gesture::Tuning {
+        speed: s.trackpad_speed, accel: s.trackpad_accel, scroll: s.scroll_speed,
+        tap: s.tap_to_click, natural_scroll: s.natural_scroll, gestures: s.gestures,
+    });
+    sex_pdx::serial_record!("[sexinput.pointer.settings] mouse_speed={}", s.mouse_speed);
+}
+
 #[derive(Copy, Clone)]
 struct HidPointerRawReport {
     dx: i16,
@@ -743,6 +762,11 @@ pub extern "C" fn _start() -> ! {
                 touchpad::device_sleep(req.arg0 == 1, sex_pdx::get_ticks());
                 break 'input_message;
             }
+            if req.type_id == sex_pdx::pointer_settings::OP_POINTER_SETTINGS {
+                if req.caller_pd == sex_pdx::shell_ready::SHELL_PD_ID { pointer_settings(req.arg0); }
+                else { sex_pdx::serial_record!("[sexinput.pointer.settings.reject] caller={} reason=sender", req.caller_pd); }
+                break 'input_message;
+            }
             if req.type_id == sex_pdx::touchpad::OP_FOUND {
                 if req.caller_pd == sex_pdx::power::ACPI_SERVICE_PD { touchpad::found([req.arg0, req.arg1, req.arg2]); }
                 else { sex_pdx::serial_record!("[sexinput.touchpad.reject] caller={} reason=sender", req.caller_pd); }
@@ -927,6 +951,8 @@ pub extern "C" fn _start() -> ! {
                     }
                 }
                 if mouse_verbose() { serial_println!("[sexinput.usb_mouse.normalize.start]"); }
+                // Tatami's mouse tracking speed (relative motion only).
+                let (dx, dy) = if is_abs { (dx, dy) } else { unsafe { (*core::ptr::addr_of_mut!(MOUSE_GAIN)).scale(MOUSE_SPEED, dx, dy) } };
                 let report = HidPointerRawReport {
                     dx,
                     dy,

@@ -73,6 +73,22 @@ impl Setup {
             _ => {}
         }
     }
+    /// A click on a row: layout, zone or idle choice by its index.
+    pub fn pick(&mut self, index: usize) {
+        match self.step {
+            Step::Layout if index < LAYOUTS.len() => self.layout = index,
+            Step::Zone if index < ZONES.len() => self.zone = index,
+            Step::Idle if index < IDLE.len() => self.idle = index,
+            _ => {}
+        }
+    }
+    /// Skip: leave every setting as it is and finish (`setup.done` on).
+    pub fn skip(&mut self) -> Out {
+        self.step = Step::Done;
+        self.password = [0; 64];
+        self.password_len = 0;
+        Out::Values([(id::SETUP_DONE, 1), (0, 0), (0, 0), (0, 0)])
+    }
     pub fn backspace(&mut self) {
         match self.step {
             Step::Zone => { self.filter_len = self.filter_len.saturating_sub(1); self.fix_zone(); }

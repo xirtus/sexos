@@ -40,6 +40,8 @@ struct Watch {
     volume_owed: bool,
     /// Network time on/off still has to reach sexnet.
     time_owed: bool,
+    /// Tatami's trackpad and mouse settings still have to reach Input.
+    pointer_owed: bool,
     /// A whole walk has finished: `copy` holds the person's settings, not defaults.
     walked: bool,
     /// Rows just bound to a run, to ask Files which program it is (`c::PROGRAM`).
@@ -49,7 +51,7 @@ struct Watch {
 
 static mut WATCH: Watch = Watch {
     copy: Config::new(), seen: None, target: 0, asked: Asked::Nothing, asked_at: 0, last_poll: 0,
-    queue: [(0, 0); QUEUE], queued: 0, look_owed: false, zone_owed: false, volume_owed: false, time_owed: false,
+    queue: [(0, 0); QUEUE], queued: 0, look_owed: false, zone_owed: false, volume_owed: false, time_owed: false, pointer_owed: false,
     walked: false, rows: [0; ROWS], row_count: 0,
 };
 
@@ -82,6 +84,7 @@ pub fn poll() {
     if w.zone_owed { show_zone(w); }
     if w.volume_owed { give_volume(w); }
     if w.time_owed { give_network_time(w); }
+    if w.pointer_owed { give_pointer(w); }
     // Files restarted or lost the request: ask again after a while.
     if w.asked != Asked::Nothing && now.saturating_sub(w.asked_at) > 5 * POLL_TICKS { w.asked = Asked::Nothing; }
     if w.asked != Asked::Nothing { return; }
@@ -125,7 +128,7 @@ pub fn receive(msg: &sex_pdx::PdxMessage) -> bool {
             } else {
                 // A walk from the start (the first, or Files restarted): the keyboard
                 // settings hold even where none changed from their defaults.
-                if w.seen == Some(0) { keyboard(w); }
+                if w.seen == Some(0) { keyboard(w); give_pointer(w); }
                 // The first walk: Display may hold another theme than the
                 // person's (the Shell restarted), so show the look once.
                 if !w.walked { w.look_owed = true; }
@@ -166,6 +169,7 @@ fn take(w: &mut Watch, key: u16, value: i32) {
         id::NTP => give_network_time(w),
         id::REPEAT_DELAY | id::REPEAT_RATE | id::CAPS_AS_CTRL => keyboard(w),
         id::BLUETOOTH => crate::bt_panel::set_power(value != 0),
+        id::TRACKPAD_SPEED | id::TRACKPAD_ACCEL | id::SCROLL_SPEED | id::NATURAL_SCROLL | id::TAP_TO_CLICK | id::GESTURES | id::MOUSE_SPEED => give_pointer(w),
         id::WIDGETS => unsafe { crate::widgets_glue::set(value != 0) },
         id::WEATHER => unsafe { crate::widgets_glue::weather(value != 0) },
         id::MAGNIFIER_ZOOM | id::COLOUR_FILTER | id::STICKY_KEYS | id::SLOW_KEYS | id::BOUNCE_KEYS | id::SCREEN_READER => unsafe { crate::access_glue::setting(key, value) },
@@ -187,6 +191,21 @@ fn show_zone(w: &mut Watch) {
 fn keyboard(w: &mut Watch) {
     let v = |k| w.copy.value(k).max(0) as u64;
     unsafe { crate::keyboard_settings(v(id::REPEAT_DELAY), v(id::REPEAT_RATE), v(id::CAPS_AS_CTRL) != 0) };
+}
+
+/// Tatami's trackpad and mouse settings, all at once, to Input (no reply).
+fn give_pointer(w: &mut Watch) {
+    use sex_pdx::pointer_settings::Settings;
+    let v = |k| w.copy.value(k).clamp(0, 255) as u8;
+    let s = Settings {
+        trackpad_speed: v(id::TRACKPAD_SPEED), trackpad_accel: v(id::TRACKPAD_ACCEL), scroll_speed: v(id::SCROLL_SPEED),
+        mouse_speed: v(id::MOUSE_SPEED), natural_scroll: v(id::NATURAL_SCROLL) != 0, tap_to_click: v(id::TAP_TO_CLICK) != 0,
+        gestures: v(id::GESTURES) != 0,
+    };
+    let status = sex_pdx::pdx_call(sex_pdx::shell_ready::SLOT_SHELL_INPUT_READY, sex_pdx::pointer_settings::OP_POINTER_SETTINGS, s.encode(), 0, 0).0;
+    w.pointer_owed = status != 0;
+    sex_pdx::serial_record!("[shell.pointer.settings] speed={} accel={} scroll={} mouse={} natural={} tap={} gestures={} ok={}",
+        s.trackpad_speed, s.trackpad_accel, s.scroll_speed, s.mouse_speed, s.natural_scroll as u8, s.tap_to_click as u8, s.gestures as u8, (status == 0) as u8);
 }
 
 /// sexnet sets the clock from the network unless the person turned it off.

@@ -142,6 +142,13 @@ pub mod id {
     pub const SPELLCHECK: u16 = 51;
     pub const INLINE_PREDICT: u16 = 52;
     pub const BLUETOOTH: u16 = 53;
+    pub const TRACKPAD_SPEED: u16 = 54;
+    pub const TRACKPAD_ACCEL: u16 = 55;
+    pub const SCROLL_SPEED: u16 = 56;
+    pub const NATURAL_SCROLL: u16 = 57;
+    pub const TAP_TO_CLICK: u16 = 58;
+    pub const GESTURES: u16 = 59;
+    pub const MOUSE_SPEED: u16 = 60;
 }
 
 /// Programs (program store names) the Shell may start at login and whose
@@ -232,6 +239,14 @@ pub const KEYS: &[Key] = &[
     Key { id: id::AUTOCORRECT, name: "keyboard.autocorrect", label: "Auto-correct spelling on Space", kind: Kind::Bool, default: 1 },
     Key { id: id::SPELLCHECK, name: "keyboard.spellcheck", label: "Check spelling as you type", kind: Kind::Bool, default: 1 },
     Key { id: id::INLINE_PREDICT, name: "keyboard.inline_predict", label: "Inline text prediction", kind: Kind::Bool, default: 1 },
+    // Pointer: tenths of the shipped speed (10 as shipped); see `sex_pdx::pointer_settings`.
+    Key { id: id::TRACKPAD_SPEED, name: "pointer.trackpad_speed", label: "Trackpad tracking speed", kind: int(1, 20), default: 10 },
+    Key { id: id::TRACKPAD_ACCEL, name: "pointer.trackpad_accel", label: "Trackpad acceleration (0 off)", kind: int(0, 10), default: 5 },
+    Key { id: id::SCROLL_SPEED, name: "pointer.scroll_speed", label: "Two-finger scrolling speed", kind: int(1, 20), default: 10 },
+    Key { id: id::NATURAL_SCROLL, name: "pointer.natural_scroll", label: "Natural scrolling (content follows fingers)", kind: Kind::Bool, default: 1 },
+    Key { id: id::TAP_TO_CLICK, name: "pointer.tap_to_click", label: "Tap to click", kind: Kind::Bool, default: 1 },
+    Key { id: id::GESTURES, name: "pointer.gestures", label: "Three-finger swipes and pinch to zoom", kind: Kind::Bool, default: 1 },
+    Key { id: id::MOUSE_SPEED, name: "pointer.mouse_speed", label: "Mouse tracking speed", kind: int(1, 20), default: 10 },
     Key { id: id::VOLUME, name: "sound.volume", label: "Volume (%)", kind: int(0, 100), default: 100 },
     Key { id: id::ZONE, name: "time.zone", label: "Time zone", kind: Kind::Choice(ZONES), default: 0 },
     Key { id: id::NTP, name: "time.network_time", label: "Set time from the network", kind: Kind::Bool, default: 1 },

@@ -5,8 +5,8 @@
 //! Right change the chosen value and Files saves it at once; the Shell and other
 //! parts of the system pick the change up from Files. Files lets this program, run
 //! from `/data/settings`, change settings; any other program may only read them.
-#![no_std]
-#![no_main]
+#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(test), no_main)]
 
 extern crate alloc;
 
@@ -31,6 +31,7 @@ use sex_pdx::package as pkg;
 
 const _: () = assert!(grants::GRANTS[0].0 == pkg::NETWORK && grants::GRANTS[1].0 == pkg::MICROPHONE && grants::MACHINE == pkg::MACHINE);
 
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     sex_pdx::serial_record!("[settings.fatal] {}", info);
@@ -660,13 +661,13 @@ fn show(window: &mut Window, m: &Model, gui: &mut GuiState) {
     window.show_pixels(w, h);
 }
 
-fn show_setup(window: &mut Window, s: &setup::Setup, status: &[u8]) {
+fn show_setup(window: &mut Window, gui: &mut GuiState, s: &setup::Setup, status: &[u8]) {
     let (w, h) = window.size();
     let px = window.pixels();
     let w = w.clamp(64, 4096);
     let h = h.clamp(64, px.len() / w);
     let g = unsafe { &mut *core::ptr::addr_of_mut!(GLYPHS) };
-    candy_gui::render_setup_gui(&mut px[..w * h], w, h, g, s, status);
+    candy_gui::render_setup_gui(&mut px[..w * h], w, h, g, gui, s, status);
     window.show_pixels(w, h);
 }
 
@@ -711,47 +712,73 @@ fn sync_page_for_view(m: &mut Model, v: SidebarView) {
     }
 }
 
-/// First-start setup: runs until its last step or until the window closes.
+/// Saves what a setup step answered; false if Files did not take it.
+fn setup_out(out: setup::Out) -> bool {
+    match out {
+        setup::Out::Nothing => true,
+        setup::Out::Values(values) => values.iter().filter(|(k, _)| *k != 0).all(|(k, v)| settings::set(*k, *v).is_ok()),
+        setup::Out::Password(mut p, n) => {
+            let r = settings::password(sex_config::secret::SET, &p[..n]);
+            for b in p.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) }; }
+            r == Ok(sex_config::secret::OK)
+        }
+    }
+}
+
+/// First-start setup: runs until its last step or until the window closes. Every
+/// choice is a click (or the keys: Up/Down, Enter, Esc).
 fn first_start(window: &mut Window) {
+    let gui = unsafe { &mut *core::ptr::addr_of_mut!(GUI) };
     let mut s = setup::Setup::new();
     let mut status: &[u8] = b"";
     sex_pdx::serial_record!("[settings.setup] step=start");
     loop {
-        show_setup(window, &s, status);
+        show_setup(window, gui, &s, status);
         if s.step == setup::Step::Done { return; }
         let event = window.next();
-        let key = match event {
+        let step = s.step;
+        let out = match event {
             Event::Close => window_close(),
-            Event::Resize { .. } => continue,
-            Event::Key(k) => k,
+            Event::Pointer(p) => {
+                let hit = gui.hit_at(p.x as i32, p.y as i32);
+                match p.kind {
+                    PointerKind::Move => { gui.hovered = hit; continue; }
+                    PointerKind::Up { button: 0 } => { gui.pressed = None; continue; }
+                    PointerKind::Down { button: 0 } => {
+                        gui.pressed = hit;
+                        status = b"";
+                        match hit {
+                            Some(UiAction::SetupPick(i)) => { s.pick(i); continue; }
+                            Some(UiAction::SetupBack) => { s.back(); continue; }
+                            Some(UiAction::SetupNext) => s.next(),
+                            Some(UiAction::SetupSkip) => s.skip(),
+                            _ => continue,
+                        }
+                    }
+                    _ => continue,
+                }
+            }
+            Event::Key(key) => {
+                status = b"";
+                match (sex_app::nav(key), key.code) {
+                    (Some(Nav::Up), _) => { s.up_down(false); continue; }
+                    (Some(Nav::Down), _) => { s.up_down(true); continue; }
+                    (_, ESC) => { s.back(); continue; }
+                    (_, BACKSPACE) => { s.backspace(); continue; }
+                    (_, ENTER) => s.next(),
+                    _ => { if let Some(c) = sex_app::typed(key) { s.typed(c) } continue; }
+                }
+            }
             _ => continue,
         };
-        status = b"";
-        match (sex_app::nav(key), key.code) {
-            (Some(Nav::Up), _) => s.up_down(false),
-            (Some(Nav::Down), _) => s.up_down(true),
-            (_, ESC) => s.back(),
-            (_, BACKSPACE) => s.backspace(),
-            (_, ENTER) => {
-                let step = s.step;
-                let ok = match s.next() {
-                    setup::Out::Nothing => true,
-                    setup::Out::Values(values) => values.iter().filter(|(k, _)| *k != 0).all(|(k, v)| settings::set(*k, *v).is_ok()),
-                    setup::Out::Password(mut p, n) => {
-                        let r = settings::password(sex_config::secret::SET, &p[..n]);
-                        for b in p.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) }; }
-                        r == Ok(sex_config::secret::OK)
-                    }
-                };
-                sex_pdx::serial_record!("[settings.setup] step={:?} ok={}", step, ok as u8);
-                if !ok { status = b"That could not be saved; it can be changed later in Settings."; }
-            }
-            _ => if let Some(c) = sex_app::typed(key) { s.typed(c) },
-        }
+        let ok = setup_out(out);
+        sex_pdx::serial_record!("[settings.setup] step={:?} ok={}", step, ok as u8);
+        if !ok { status = b"That could not be saved; it can be changed later in Settings."; }
     }
 }
 fn window_close() -> ! { sex_pdx::task_finish(0) }
 
+#[cfg(not(test))]
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     let mut window = Window::open();
@@ -763,6 +790,12 @@ pub extern "C" fn _start() -> ! {
     gui.about.kernel = collect_kernel_facts();
     let mut rows = [grants::Row::EMPTY; grants::ROWS_MAX];
     let mut hashing = false;
+    gui.clear_for_window();
+    sync_page_for_view(&mut m, gui.view);
+    if gui.view == SidebarView::Wifi {
+        load_wifi_conf(&mut window, gui);
+        refresh_wifi_live(gui);
+    }
     sex_pdx::serial_record!("[settings.open] generation={}", generation);
     show(&mut window, &m, gui);
     loop {
@@ -792,11 +825,23 @@ pub extern "C" fn _start() -> ! {
                 let hit = gui.hit_at(p.x as i32, p.y as i32);
                 match p.kind {
                     PointerKind::Wheel { steps } => {
-                        gui.scroll_by(-steps as i32 * 28);
+                        if gui.menu.is_some() {
+                            gui.menu_scroll = (gui.menu_scroll as i32 - steps as i32).max(0) as usize;
+                        } else {
+                            gui.scroll_by(-steps as i32 * 28);
+                        }
                         show(&mut window, &m, gui);
                         continue;
                     }
                     PointerKind::Move => {
+                        if let Some(t) = gui.drag {
+                            let v = candy_gui::panes::slider_value(&t, p.x as i32);
+                            if v != gui.drag_value {
+                                gui.drag_value = v;
+                                show(&mut window, &m, gui);
+                            }
+                            continue;
+                        }
                         if gui.hovered != hit {
                             gui.hovered = hit;
                             show(&mut window, &m, gui);
@@ -804,6 +849,16 @@ pub extern "C" fn _start() -> ! {
                         continue;
                     }
                     PointerKind::Up { button: 0 } => {
+                        // A slider is saved once, where it was let go.
+                        if let Some(t) = gui.drag.take() {
+                            if gui.drag_value != m.values.value(t.key) {
+                                persist_setting(&mut m, t.key, gui.drag_value, &mut generation);
+                            }
+                            gui.pressed = None;
+                            gui.hovered = hit;
+                            show(&mut window, &m, gui);
+                            continue;
+                        }
                         if gui.pressed.is_some() || gui.hovered != hit {
                             gui.pressed = None;
                             gui.hovered = hit;
@@ -812,6 +867,17 @@ pub extern "C" fn _start() -> ! {
                         continue;
                     }
                     PointerKind::Down { button: 0 } => {
+                        // An open menu takes the press: a choice, or closing it.
+                        if gui.menu.is_some() {
+                            let inside = gui.in_menu(p.x as i32, p.y as i32);
+                            gui.menu = None;
+                            if let (true, Some(UiAction::SetSettingValue(kid, val))) = (inside, hit) {
+                                persist_setting(&mut m, kid, val, &mut generation);
+                            }
+                            gui.hovered = None;
+                            show(&mut window, &m, gui);
+                            continue;
+                        }
                         gui.hovered = hit;
                         gui.pressed = hit;
                         let Some(act) = hit else {
@@ -911,54 +977,16 @@ pub extern "C" fn _start() -> ! {
                                 let next = cur ^ (1i32 << (bit as u32));
                                 persist_setting(&mut m, kid, next, &mut generation);
                             }
-                            UiAction::SetCornerRadius(idx) => {
-                                gui.save_undo(&m.values);
-                                gui.corner_radius_idx = idx;
-                                gui.active_profile = None;
-                                m.say("Corner radius updated.");
-                            }
-                            UiAction::SetTabBar(style) => {
-                                gui.save_undo(&m.values);
-                                gui.tab_bar = style;
-                                gui.active_profile = None;
-                                m.say("Tab bar style updated.");
-                            }
-                            UiAction::SetTiling(tiling) => {
-                                gui.save_undo(&m.values);
-                                gui.tiling = tiling;
-                                gui.active_profile = None;
-                                m.say("Tiling default updated.");
-                            }
-                            UiAction::SetCloseBehavior(cb) => {
-                                gui.close_behavior = cb;
-                                m.say("SilkBar close behavior updated.");
-                            }
-                            UiAction::SetKeybinds(prof) => {
-                                gui.save_undo(&m.values);
-                                gui.keybinds = prof;
-                                gui.active_profile = None;
-                                m.say("Hotkey profile updated.");
-                            }
-                            UiAction::ToggleTrackpad(which) => {
-                                match which {
-                                    0 => gui.trackpad_tap_click = !gui.trackpad_tap_click,
-                                    1 => gui.trackpad_natural_scroll = !gui.trackpad_natural_scroll,
-                                    2 => gui.trackpad_three_finger_spaces = !gui.trackpad_three_finger_spaces,
-                                    _ => gui.trackpad_four_finger_overview = !gui.trackpad_four_finger_overview,
+                            UiAction::Slider(kid) => {
+                                if let Some(t) = gui.track(kid) {
+                                    gui.drag = Some(t);
+                                    gui.drag_value = candy_gui::panes::slider_value(&t, p.x as i32);
                                 }
-                                m.say("Trackpad gesture updated.");
                             }
-                            UiAction::TogglePrediction(which) => {
-                                match which {
-                                    0 => gui.text_prediction = !gui.text_prediction,
-                                    _ => gui.text_autocorrect = !gui.text_autocorrect,
-                                }
-                                m.say("Text prediction updated.");
+                            UiAction::OpenMenu(kid) => {
+                                gui.open_menu(kid, m.values.value(kid));
                             }
-                            UiAction::ToggleWifiRadio => {
-                                gui.wifi_enabled = !gui.wifi_enabled;
-                                m.say(if gui.wifi_enabled { "Wi-Fi radio enabled." } else { "Wi-Fi radio disabled." });
-                            }
+                            UiAction::CloseMenu | UiAction::SetupPick(_) | UiAction::SetupNext | UiAction::SetupBack | UiAction::SetupSkip => {}
                             UiAction::ApplyProfile(idx) => {
                                 let pairs = gui.apply_profile(idx, &m.values);
                                 for (k, v) in pairs {
