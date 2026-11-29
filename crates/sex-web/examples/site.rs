@@ -109,7 +109,7 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_millis(next.clamp(0, 10) as u64));
     }
     eprintln!("scripts took {} ms", started.elapsed().as_millis());
-    for (l, t) in script.page_mut().log.drain(..) { eprintln!("console {l}: {}", t.lines().take(4).collect::<Vec<_>>().join(" | ")); }
+    for (l, t) in script.page_mut().log.drain(..) { eprintln!("console {l}: {}", t.lines().take(usize::MAX.min(std::env::var("SITE_LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(4))).collect::<Vec<_>>().join(" | ")); }
     let sheet_refs: Vec<&str> = sheets.iter().map(|s| s.as_str()).collect();
     let styles = sex_html::styles_at(&script.page().dom, &sheet_refs, w, h, 0, &mut sex_html::Timeline::starting_at(0)).0;
     let page = sex_html::layout::layout_in(&script.page().dom, &styles, w, h, &mut fonts);

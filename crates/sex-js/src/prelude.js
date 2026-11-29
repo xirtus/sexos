@@ -38,7 +38,10 @@
     if (v instanceof Node) return '<' + v.nodeName.toLowerCase() + '>';
     try { const s = JSON.stringify(v); return s === undefined ? String(v) : s; } catch (e) { return String(v); }
   }
-  function log(level, args) { H(OP.LOG, level, Array.prototype.map.call(args, fmt).join(' ')); }
+  // Errors logged as errors carry their stack, as in other browsers' consoles: a
+  // custom element's connectedCallback failing inside a big site is otherwise untraceable.
+  function fmtError(v) { return v instanceof Error && v.stack ? v.name + ': ' + v.message + '\n' + v.stack : fmt(v); }
+  function log(level, args) { H(OP.LOG, level, Array.prototype.map.call(args, level === 2 ? fmtError : fmt).join(' ')); }
   const DOM_CODES = { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NotFoundError: 8,
     NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15,
     TypeMismatchError: 17, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22,
@@ -167,6 +170,40 @@
     }
   }
   class CustomEvent extends Event { constructor(type, init) { super(type, init); this.detail = init && init.detail !== undefined ? init.detail : null; } }
+  // The rest of the standard event interfaces. Sites name them as values even when they
+  // never fire (YouTube's decorators list `AnimationEvent` as a parameter type, so its
+  // whole app stopped at a ReferenceError and the page stayed blank).
+  function eventKind(name, base, fields) {
+    const k = class extends base {
+      constructor(type, init) {
+        super(type, init); init = init || {};
+        for (const f in fields) this[f] = init[f] !== undefined ? init[f] : fields[f];
+      }
+    };
+    defineOwn(k, 'name', { value: name, configurable: true });
+    return k;
+  }
+  const AnimationEvent = eventKind('AnimationEvent', Event, { animationName: '', elapsedTime: 0, pseudoElement: '' });
+  const TransitionEvent = eventKind('TransitionEvent', Event, { propertyName: '', elapsedTime: 0, pseudoElement: '' });
+  const ErrorEvent = eventKind('ErrorEvent', Event, { message: '', filename: '', lineno: 0, colno: 0, error: null });
+  const HashChangeEvent = eventKind('HashChangeEvent', Event, { oldURL: '', newURL: '' });
+  const PopStateEvent = eventKind('PopStateEvent', Event, { state: null });
+  const PageTransitionEvent = eventKind('PageTransitionEvent', Event, { persisted: false });
+  const StorageEvent = eventKind('StorageEvent', Event, { key: null, oldValue: null, newValue: null, url: '', storageArea: null });
+  const ProgressEvent = eventKind('ProgressEvent', Event, { lengthComputable: false, loaded: 0, total: 0 });
+  const BeforeUnloadEvent = eventKind('BeforeUnloadEvent', Event, {});
+  const SecurityPolicyViolationEvent = eventKind('SecurityPolicyViolationEvent', Event, { blockedURI: '', violatedDirective: '', effectiveDirective: '', originalPolicy: '', disposition: 'enforce', statusCode: 0 });
+  const FormDataEvent = eventKind('FormDataEvent', Event, { formData: null });
+  const ToggleEvent = eventKind('ToggleEvent', Event, { oldState: '', newState: '' });
+  const TrackEvent = eventKind('TrackEvent', Event, { track: null });
+  const MediaQueryListEvent = eventKind('MediaQueryListEvent', Event, { media: '', matches: false });
+  const DeviceOrientationEvent = eventKind('DeviceOrientationEvent', Event, { alpha: null, beta: null, gamma: null, absolute: false });
+  const DeviceMotionEvent = eventKind('DeviceMotionEvent', Event, { acceleration: null, accelerationIncludingGravity: null, rotationRate: null, interval: 0 });
+  const GamepadEvent = eventKind('GamepadEvent', Event, { gamepad: null });
+  const CompositionEvent = eventKind('CompositionEvent', UIEvent, { data: '' });
+  const TouchEvent = eventKind('TouchEvent', UIEvent, { touches: [], targetTouches: [], changedTouches: [], ctrlKey: false, shiftKey: false, altKey: false, metaKey: false });
+  const ClipboardEvent = eventKind('ClipboardEvent', Event, { clipboardData: null });
+  const DragEvent = eventKind('DragEvent', MouseEvent, { dataTransfer: null });
 
   class EventTarget {
     addEventListener(type, fn, opts) {
@@ -344,25 +381,34 @@
   }
 
   // ---- Nodes ----
+  let nodeRemove, nodeInsert;
+  const realShadows = new WeakSet();
+  function kids(n) { if (n instanceof HTMLTemplateElement && !n._sxContent) n.content; const c = list(H(OP.CHILDREN, n._id)); return n._shadow ? c.filter(x => x !== n._shadow) : c; }
+  function parentOf(n) { return n._id === undefined ? null : wrap(H(OP.PARENT, n._id)); }
   class Node extends EventTarget {
     constructor(id) { super(); this._id = id; }
     get nodeType() { return 1; }
     get ownerDocument() { return document; }
     get baseURI() { return document.baseURI; }
-    get parentNode() { return wrap(H(OP.PARENT, this._id)); }
-    get parentElement() { const p = this.parentNode; return p && p.nodeType === 1 ? p : null; }
-    get childNodes() { const c = list(H(OP.CHILDREN, this._id)); return this._shadow ? c.filter(x => x !== this._shadow) : c; }
-    get firstChild() { const c = this.childNodes; return c[0] || null; }
-    get lastChild() { const c = this.childNodes; return c[c.length - 1] || null; }
-    hasChildNodes() { return this.childNodes.length > 0; }
+    // These read the tree itself, never another overridable property: ShadyDOM
+    // (YouTube) copies them as the "native" accessors and then gives shadow roots
+    // and hosts their own childNodes, so a getter built on this.childNodes walked
+    // ShadyDOM's logical tree instead of the real one and drew nothing.
+    get parentNode() { return parentOf(this); }
+    get parentElement() { const p = parentOf(this); return p && p.nodeType === 1 ? p : null; }
+    get childNodes() { return kids(this); }
+    get firstChild() { return kids(this)[0] || null; }
+    get lastChild() { const c = kids(this); return c[c.length - 1] || null; }
+    hasChildNodes() { return kids(this).length > 0; }
     _sibling(d, elementsOnly) {
-      const p = this.parentNode; if (!p) return null;
-      const c = elementsOnly ? p.children : p.childNodes; const i = c.indexOf(this);
+      const p = parentOf(this); if (!p) return null;
+      let c = kids(p); if (elementsOnly) c = c.filter(n => n.nodeType === 1);
+      const i = c.indexOf(this);
       return c[i + d] || null;
     }
     get nextSibling() { return this._sibling(1, false); }
     get previousSibling() { return this._sibling(-1, false); }
-    get isConnected() { for (let n = this; n; n = n instanceof ShadowRoot ? n.host : n.parentNode) if (n === document) return true; return false; }
+    get isConnected() { for (let n = this; n; n = realShadows.has(n) ? n.host : parentOf(n)) if (n === document) return true; return false; }
     get textContent() { return H(OP.GET_TEXT, this._id); }
     set textContent(v) {
       v = v === null || v === undefined ? '' : String(v);
@@ -378,16 +424,18 @@
     }
     get nodeValue() { return null; }
     set nodeValue(v) {}
-    appendChild(c) { return this.insertBefore(c, null); }
+    appendChild(c) { return nodeInsert.call(this, c, null); }
     insertBefore(c, ref) {
-      if (c instanceof DocumentFragment && !(c instanceof ShadowRoot)) { for (const k of c.childNodes) this.insertBefore(k, ref); return c; }
+      if (c instanceof DocumentFragment && !realShadows.has(c)) { for (const k of list(H(OP.CHILDREN, c._id))) nodeInsert.call(this, k, ref); return c; }
       if (ref === undefined) ref = null;
       if (ref === c) return c;
       if (c.contains(this) || (this instanceof ShadowRoot && c.contains(this.host))) throw domError('The new child element contains the parent.', 'HierarchyRequestError');
       if (ref && ref.parentNode !== this) throw domError('The node before which the new node is to be inserted is not a child of this node.', 'NotFoundError');
       const old = c.parentNode;
       const watched = mutWatched();
-      if (old && (watched || customByName.size)) old.removeChild(c);
+      // The DOM's own removal: a page or polyfill (ShadyDOM) may have replaced the
+      // parent's removeChild with its own bookkeeping.
+      if (old && (watched || customByName.size)) nodeRemove.call(old, c);
       const prev = watched ? (ref ? ref.previousSibling : this.lastChild) : null;
       check(H(OP.INSERT, this._id, c._id, ref ? ref._id : ''));
       if (customByName.size && c.nodeType === 1 && c.isConnected) connected(c);
@@ -412,6 +460,19 @@
       holder.innerHTML = this.outerHTML;
       const c = holder.firstChild;
       if (c) { H(OP.DETACH, c._id); if (!deep) c.textContent = ''; }
+      // Templates keep their content in a fragment (see HTMLTemplateElement), which
+      // markup leaves out: copy each one the page has read into its twin.
+      if (c && deep && this.nodeType === 1) {
+        const from = this.localName === 'template' ? [this] : this.querySelectorAll('template');
+        if (from.length) {
+          const to = c.localName === 'template' ? [c] : c.querySelectorAll('template');
+          for (let i = 0; i < from.length && i < to.length; i++) {
+            const f = from[i]._sxContent;
+            if (f && to[i] !== from[i]) to[i].content.appendChild(f.cloneNode(true));
+          }
+        }
+        upgradeTree(c);
+      }
       return c;
     }
     getRootNode(o) { let n = this; for (;;) { while (n.parentNode) n = n.parentNode; if (o && o.composed && n instanceof ShadowRoot) n = n.host; else return n; } }
@@ -425,6 +486,7 @@
       return +H(OP.POSITION, this._id, o._id);
     }
   }
+  nodeRemove = Node.prototype.removeChild; nodeInsert = Node.prototype.insertBefore;
   // Inserting into a host never puts nodes before its (flattened) shadow root, and
   // replacing all its children keeps the shadow root.
   function keepShadow(n) {
@@ -482,7 +544,7 @@
 
   // Shared by Element, Document and DocumentFragment.
   const ParentMixin = {
-    get children() { return this.childNodes.filter(n => n.nodeType === 1); },
+    get children() { return kids(this).filter(n => n.nodeType === 1); },
     get childElementCount() { return this.children.length; },
     get firstElementChild() { return this.children[0] || null; },
     get lastElementChild() { const c = this.children; return c[c.length - 1] || null; },
@@ -611,7 +673,19 @@
       return want;
     }
     getAttributeNames() { const s = H(OP.ATTR_NAMES, this._id); return s ? s.split('\n') : []; }
-    get attributes() { return this.getAttributeNames().map(name => ({ name, value: this.getAttribute(name) })); }
+    // A snapshot NamedNodeMap: a list of { name, value } with its lookup methods
+    // (YouTube's Wiz components ask attributes.getNamedItem).
+    get attributes() {
+      const el = this, list = this.getAttributeNames().map(name => ({ name, localName: name, value: this.getAttribute(name), ownerElement: el, namespaceURI: null, prefix: null, specified: true }));
+      const named = n => list.find(a => a.name === String(n).toLowerCase()) || list.find(a => a.name === String(n)) || null;
+      defineOwn(list, 'getNamedItem', { value: named });
+      defineOwn(list, 'getNamedItemNS', { value: (ns, n) => named(n) });
+      defineOwn(list, 'item', { value: i => list[i] || null });
+      defineOwn(list, 'setNamedItem', { value: a => { const old = named(a.name); el.setAttribute(a.name, a.value); return old; } });
+      defineOwn(list, 'removeNamedItem', { value: n => { const old = named(n); if (!old) throw domError('No such attribute', 'NotFoundError'); el.removeAttribute(n); return old; } });
+      for (const a of list) if (!/^\d/.test(a.name) && !(a.name in list)) defineOwn(list, a.name, { value: a, configurable: true });
+      return list;
+    }
     get id() { return this.getAttribute('id') || ''; }
     set id(v) { this.setAttribute('id', v); }
     get className() { return this.getAttribute('class') || ''; }
@@ -628,7 +702,7 @@
       if (customByName.size) for (const c of this.childNodes) disconnected(c);
       replacingChildren(this, () => H(OP.SET_HTML, this._id, String(v)));
       keepShadow(this);
-      if (customByName.size && this.isConnected) connected(this);
+      if (customByName.size) { if (this.isConnected) connected(this); else upgradeTree(this); }
     }
     get outerHTML() {
       const s = H(OP.GET_HTML, this._id, '1');
@@ -735,6 +809,16 @@
   class HTMLAnchorElement extends HTMLElement {
     get href() { const h = this.getAttribute('href'); return h === null ? '' : resolveUrl(h); }
     set href(v) { this.setAttribute('href', v); }
+    toString() { return this.href; }
+  }
+  // The URL parts of a link (pathname, search, ...), read and written through its
+  // href, as sites use an <a> to parse URLs (YouTube's router does).
+  for (const part of ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin', 'username', 'password']) {
+    Object.defineProperty(HTMLAnchorElement.prototype, part, {
+      get() { let u; try { u = new URL(this.href); } catch (_) { return part === 'origin' ? 'null' : ''; } return u[part]; },
+      set(v) { if (part === 'origin') return; let u; try { u = new URL(this.href); } catch (_) { return; } u[part] = v; this.setAttribute('href', u.href); },
+      configurable: true, enumerable: true,
+    });
   }
   reflect(HTMLAnchorElement, ['target', 'rel', 'download']);
   class HTMLImageElement extends HTMLElement {
@@ -1061,7 +1145,28 @@
   }
   reflect(HTMLButtonElement, ['name', 'value']);
   class HTMLTemplateElement extends HTMLElement {
-    get content() { const f = document.createDocumentFragment(); f.innerHTML = this.innerHTML; return f; }
+    // One fragment per template, kept: pages change it and stamp it later. A new
+    // fragment parsed on every read made Polymer (YouTube) prepare one copy and stamp
+    // another, so its node indexes missed and the app died with a blank page. The
+    // parser puts a template's children under the element; the first read moves them
+    // into the fragment, so selectors and custom element upgrades skip them, as the
+    // spec has it.
+    get content() {
+      let f = this._sxContent;
+      if (!f) {
+        f = document.createDocumentFragment();
+        defineOwn(this, '_sxContent', { value: f, configurable: true });
+        while (this.firstChild) f.appendChild(this.firstChild);
+      }
+      return f;
+    }
+    get innerHTML() { return this.content.innerHTML; }
+    set innerHTML(v) { this.content.innerHTML = v; }
+    cloneNode(deep) {
+      const copy = super.cloneNode(false);
+      if (deep) copy.content.appendChild(this.content.cloneNode(true));
+      return copy;
+    }
   }
   class HTMLCanvasElement extends HTMLElement {
     get width() { return +(this.getAttribute('width') || 300); }
@@ -2867,9 +2972,13 @@
     getElementById(id) { return this.querySelector('#' + CSS.escape(String(id))); }
   }
   mix(DocumentFragment, ParentMixin);
+  // Shadow roots this prelude made. A fragment that ShadyDOM (YouTube) turns into a
+  // "shadow root" by swapping its prototype is still a fragment to the DOM: inserting
+  // it moves its children, which is how its shadow content reaches the page.
   class ShadowRoot extends DocumentFragment {
     constructor(host, init) {
       super('sx-shadow');
+      realShadows.add(this);
       nodes.set(this._id, this);
       this.host = host; this.mode = init.mode; this.delegatesFocus = !!init.delegatesFocus;
       this.slotAssignment = init.slotAssignment || 'named'; this.clonable = !!init.clonable; this.serializable = !!init.serializable;
@@ -2881,7 +2990,7 @@
     set innerHTML(v) {
       if (customByName.size) for (const c of this.childNodes) disconnected(c);
       replacingChildren(this, () => H(OP.SET_HTML, this._id, String(v)));
-      if (customByName.size && this.isConnected) connected(this);
+      if (customByName.size) { if (this.isConnected) connected(this); else upgradeTree(this); }
     }
     set textContent(v) {
       if (customByName.size) for (const c of this.childNodes) disconnected(c);
@@ -4935,7 +5044,22 @@
   // ---- Custom elements ----
   const customByName = new Map(), customByClass = new Map(), customWaiting = new Map();
   let upgrading = null;
+  // Builds every custom element under `root` now, in tree order, as a browser does at
+  // the end of importNode/cloneNode/innerHTML. Built lazily (when a script first
+  // touched one), Polymer elements met the wrong host: YouTube's buttons registered
+  // with whichever element was stamping at the time and became ready before they had
+  // any content. Template contents are inert and stay unbuilt.
+  function inertTemplates(root) {
+    if (root.localName === 'template') { root.content; return; }
+    if (root.querySelectorAll) for (const t of root.querySelectorAll('template')) t.content;
+  }
+  function upgradeTree(root) {
+    if (!customByName.size || !root || !root.querySelectorAll) return;
+    inertTemplates(root);
+    root.querySelectorAll('*');
+  }
   function connected(root) {
+    inertTemplates(root);
     const all = [root, ...(root.querySelectorAll ? root.querySelectorAll('*') : [])];
     for (const el of all) if (customByName.has(el.localName) && typeof el.connectedCallback === 'function' && !el._sxConnected) {
       el._sxConnected = true;
@@ -5683,7 +5807,10 @@
     getComputedStyle: el => el.style,
     matchMedia: q => ({ matches: false, media: q, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }),
     scrollTo() {}, scrollBy() {}, scroll() {}, focus() {}, blur() {},
-    Event, UIEvent, MouseEvent, PointerEvent, WheelEvent, FocusEvent, KeyboardEvent, CustomEvent, PromiseRejectionEvent, EventTarget, Node, Text, Comment, CDATASection, ProcessingInstruction, CharacterData, Element, HTMLElement,
+    Event, UIEvent, MouseEvent, PointerEvent, WheelEvent, FocusEvent, KeyboardEvent, CustomEvent, PromiseRejectionEvent,
+    AnimationEvent, TransitionEvent, ErrorEvent, HashChangeEvent, PopStateEvent, PageTransitionEvent, StorageEvent, ProgressEvent,
+    BeforeUnloadEvent, SecurityPolicyViolationEvent, FormDataEvent, ToggleEvent, TrackEvent, MediaQueryListEvent,
+    DeviceOrientationEvent, DeviceMotionEvent, GamepadEvent, CompositionEvent, TouchEvent, ClipboardEvent, DragEvent, EventTarget, Node, Text, Comment, CDATASection, ProcessingInstruction, CharacterData, Element, HTMLElement,
     HTMLAnchorElement, HTMLImageElement, HTMLInputElement, HTMLButtonElement, HTMLCanvasElement, HTMLTemplateElement,
     HTMLMediaElement, HTMLVideoElement, HTMLAudioElement, Audio, MediaSource, SourceBuffer, SourceBufferList,
     MediaStream, MediaStreamTrack, MediaStreamTrackEvent, MediaDevices, MediaRecorder, BlobEvent, CanvasCaptureMediaStreamTrack, MediaDeviceInfo, InputDeviceInfo, PermissionStatus,
