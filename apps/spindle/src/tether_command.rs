@@ -54,7 +54,10 @@ const STATE_EVERY: u32 = 25;
 /// Connecting gives up after this long.
 const CONNECT_MS: u64 = 20_000;
 /// Automatic outbound connect attempts before failing (handles post-Wi-Fi-join ARP/DHCP warm-up).
-const CONNECT_MAX_ATTEMPTS: u8 = 3;
+/// After a restart the Wi-Fi join and DHCP can take a minute or two: up to eight
+/// attempts (each waits for the network while it is still coming up), with pauses that
+/// grow, before `tether HOST` gives up.
+const CONNECT_MAX_ATTEMPTS: u8 = 8;
 /// Short backoff between automatic outbound connect retries.
 const CONNECT_RETRY_MS: u64 = 1_750;
 /// An answer not back by then is taken as lost.
@@ -649,7 +652,7 @@ impl Tether {
                 self.next_at = 0;
             } else {
                 self.phase = Phase::RetryWait;
-                self.next_at = sex_pdx::get_ticks() + CONNECT_RETRY_MS;
+                self.next_at = sex_pdx::get_ticks() + CONNECT_RETRY_MS * self.connect_attempt as u64;
             }
             return;
         }
@@ -847,6 +850,13 @@ impl Tether {
         }
         // Listening, the network may come up late (DHCP on a cable plugged in later).
         if self.listening && self.phase == Phase::Up && status == w::OFFLINE { self.next_at = now + 2_000; return true; }
+        // Connecting, the network may still be coming up (Wi-Fi joining after a restart):
+        // wait for it inside this attempt's time instead of failing at once.
+        if !self.listening && self.phase == Phase::Up && status == w::OFFLINE {
+            if !self.told_v4 { self.told_v4 = true; sb.push(b"tether: waiting for the network (Wi-Fi is still joining)..."); }
+            self.next_at = now + 1_000;
+            return true;
+        }
         if status == w::BUSY && self.phase == Phase::ResolveAsk { self.next_at = now + POLL_MS * 5; return true; }
         if !matches!(status, w::OK | w::WAIT) {
             let reason = match status {
