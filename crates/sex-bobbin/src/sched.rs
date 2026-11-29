@@ -317,3 +317,122 @@ pub fn verify(code: &[Instr]) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Expected cycles until a result can be used, for ordering only (the stalls and
+/// scoreboards [`schedule`] sets are what make the code correct).
+fn expected_latency(op: &Op) -> u32 {
+    match op {
+        OpR::Ldg { .. } => 300,
+        OpR::Lds { .. } | OpR::ShflBfly { .. } => 30,
+        o if o.variable_latency() => 20,
+        o => latency(o) as u32,
+    }
+}
+
+/// Instructions that stay where they are: control flow, convergence and barriers.
+fn pinned(i: &Instr) -> bool {
+    matches!(i.op, OpR::Bra { .. } | OpR::Exit | OpR::Bssy { .. } | OpR::Bsync { .. } | OpR::BarSync | OpR::Nop)
+}
+
+/// Global (0) or shared (1) memory, and whether the op writes it.
+fn memory(op: &Op) -> Option<(u8, bool)> {
+    match op {
+        OpR::Ldg { .. } => Some((0, false)),
+        OpR::Stg { .. } => Some((0, true)),
+        OpR::Lds { .. } => Some((1, false)),
+        OpR::Sts { .. } => Some((1, true)),
+        _ => None,
+    }
+}
+
+/// List scheduling inside each basic block: instructions move earlier when their
+/// inputs are ready, longest remaining path first, so independent work fills the
+/// cycles a dependent chain would stall. Register, predicate and memory order is kept
+/// (physical registers, after allocation). Block boundaries and branches stay put, so
+/// branch offsets do not change.
+pub fn reorder(code: Vec<Instr>) -> Vec<Instr> {
+    let targets = labels(&code);
+    let mut out = Vec::with_capacity(code.len());
+    let mut start = 0;
+    while start < code.len() {
+        if pinned(&code[start]) {
+            out.push(code[start]);
+            start += 1;
+            continue;
+        }
+        let mut end = start + 1;
+        while end < code.len() && !pinned(&code[end]) && !targets.contains(&end) {
+            end += 1;
+        }
+        out.extend(reorder_block(&code[start..end]));
+        start = end;
+    }
+    out
+}
+
+fn reorder_block(b: &[Instr]) -> Vec<Instr> {
+    let n = b.len();
+    if n < 2 {
+        return b.to_vec();
+    }
+    let u: Vec<Uses> = b.iter().map(uses).collect();
+    // succ[i]: (j, cycles j must wait after i issues).
+    let mut succ: Vec<Vec<(usize, u32)>> = vec![Vec::new(); n];
+    let mut preds = vec![0usize; n];
+    for j in 0..n {
+        for i in 0..j {
+            let raw = u[j].reads.iter().any(|r| u[i].writes.contains(r))
+                || u[j].pred_reads.iter().any(|p| u[i].pred_writes.contains(p));
+            let war = u[j].writes.iter().any(|r| u[i].reads.contains(r))
+                || u[j].pred_writes.iter().any(|p| u[i].pred_reads.contains(p));
+            let waw = u[j].writes.iter().any(|r| u[i].writes.contains(r))
+                || u[j].pred_writes.iter().any(|p| u[i].pred_writes.contains(p));
+            let mem = match (memory(&b[i].op), memory(&b[j].op)) {
+                (Some((si, wi)), Some((sj, wj))) => si == sj && (wi || wj),
+                _ => false,
+            };
+            // Predicated writes keep the old value in other lanes: they read it too.
+            let partial = b[j].pred != PT && u[j].writes.iter().any(|r| u[i].writes.contains(r));
+            if raw || war || waw || mem || partial {
+                let lat = if raw {
+                    if u[j].pred_reads.iter().any(|p| u[i].pred_writes.contains(p)) {
+                        PRED_LATENCY as u32
+                    } else {
+                        expected_latency(&b[i].op)
+                    }
+                } else {
+                    1
+                };
+                succ[i].push((j, lat));
+                preds[j] += 1;
+            }
+        }
+    }
+    // Priority: the longest latency path from each instruction to the block's end.
+    let mut height = vec![0u32; n];
+    for i in (0..n).rev() {
+        height[i] = succ[i].iter().map(|&(j, l)| l + height[j]).max().unwrap_or(0) + 1;
+    }
+    let mut earliest = vec![0u32; n];
+    let mut done = vec![false; n];
+    let mut order = Vec::with_capacity(n);
+    let mut t = 0u32;
+    while order.len() < n {
+        let ready = (0..n).filter(|&i| !done[i] && preds[i] == 0);
+        // Among those ready, the ones that can issue now; else the soonest.
+        let pick = ready
+            .clone()
+            .filter(|&i| earliest[i] <= t)
+            .max_by_key(|&i| (height[i], core::cmp::Reverse(i)))
+            .or_else(|| ready.min_by_key(|&i| (earliest[i], core::cmp::Reverse(height[i]), i)))
+            .unwrap();
+        t = t.max(earliest[pick]) + 1;
+        done[pick] = true;
+        order.push(pick);
+        for &(j, l) in &succ[pick] {
+            preds[j] -= 1;
+            earliest[j] = earliest[j].max(t - 1 + l);
+        }
+    }
+    order.into_iter().map(|i| b[i]).collect()
+}

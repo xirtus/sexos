@@ -158,27 +158,35 @@ def main():
             src = bench / f"{name}.cu"
             if not src.exists():
                 continue
-            ptx, cubin = tmp / f"{name}.ptx", tmp / f"{name}.cubin"
-            run([clang, "-x", "cuda", "--cuda-device-only", "-nocudainc", "-nocudalib", "--cuda-gpu-arch=sm_86",
-                 "-Xclang", "-target-feature", "-Xclang", "+ptx80", "-I", str(bench), "-O3", "-S", str(src), "-o", str(ptx)])
-            v = run([ptxas, "-arch=sm_86", "-O3", "-v", str(ptx), "-o", str(cubin)])
-            m = re.search(r"Used (\d+) registers", v.stderr + v.stdout)
-            their_regs = int(m.group(1)) if m else 0
             ours = measure(parse(run([nvdisasm, "--binary", "SM86", "-hex", str(b)]).stdout))
-            theirs = measure(parse(run([nvdisasm, "-hex", str(cubin)]).stdout))
-            rows.append((name, ours, theirs, their_regs))
+            # Twice: with clang's loop unrolling off, so the loops have Bobbin's shape and
+            # the numbers compare code quality; and at full -O3 for what ptxas reaches.
+            builds = {}
+            for tag, extra in (("same", ["-fno-unroll-loops"]), ("o3", [])):
+                ptx, cubin = tmp / f"{name}.{tag}.ptx", tmp / f"{name}.{tag}.cubin"
+                run([clang, "-x", "cuda", "--cuda-device-only", "-nocudainc", "-nocudalib", "--cuda-gpu-arch=sm_86",
+                     "-Xclang", "-target-feature", "-Xclang", "+ptx80", "-I", str(bench), "-O3", *extra,
+                     "-S", str(src), "-o", str(ptx)])
+                v = run([ptxas, "-arch=sm_86", "-O3", "-v", str(ptx), "-o", str(cubin)])
+                m = re.search(r"Used (\d+) registers", v.stderr + v.stdout)
+                builds[tag] = (measure(parse(run([nvdisasm, "-hex", str(cubin)]).stdout)), int(m.group(1)) if m else 0)
+            rows.append((name, ours, builds))
     if not rows:
         print("[satin.ptxas] no kernels in both Bobbin's output and the bench directory")
         return 0
-    for name, o, t, treg in rows:
+    for name, o, builds in rows:
+        t, treg = builds["same"]
+        u, _ = builds["o3"]
         whole = " (no loop: whole kernel)" if o["whole"] or t["whole"] else ""
         print(f"[satin.ptxas] {name}: instrs {o['instrs']} vs {t['instrs']} ({ratio(o['instrs'], t['instrs'])}), "
               f"regs {o['regs']} vs {treg} ({ratio(o['regs'], treg)}), "
               f"loop {o['loop']} vs {t['loop']} ({ratio(o['loop'], t['loop'])}), "
               f"issue cyc {o['issue']} vs {t['issue']} ({ratio(o['issue'], t['issue'])}), "
-              f"latency cyc {o['latency']} vs {t['latency']} ({ratio(o['latency'], t['latency'])}){whole}")
-    print("[satin.ptxas] columns are ours vs ptxas -O3; loop = innermost loop's instruction count; "
-          "cycles are per hot-loop iteration (single warp, sum of stalls / scoreboard walk)")
+              f"latency cyc {o['latency']} vs {t['latency']} ({ratio(o['latency'], t['latency'])}){whole}"
+              f" | unrolled -O3: instrs {u['instrs']}, loop {u['loop']}, issue {u['issue']}, latency {u['latency']}")
+    print("[satin.ptxas] columns are ours vs ptxas with loop unrolling off (same loop shape); loop = innermost "
+          "loop's instruction count; cycles are per hot-loop iteration (single warp, sum of stalls / scoreboard "
+          "walk); the unrolled -O3 build shows what unrolling adds")
     return 0
 
 
