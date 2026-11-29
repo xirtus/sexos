@@ -42,7 +42,11 @@ def main():
   # Down in order, up in reverse, as separate events (send-key can leave Shift held here).
   q.cmd('input-send-event',{'events':[{'type':'key','data':{'down':dn,'key':{'type':'qcode','data':x}}}for dn,ks in((True,keys),(False,keys[::-1]))for x in ks]});time.sleep(.3)
  def close(o):
-  s=len(t());q.key('f11');g['wait'](r'\[assuit\.closed\]\n',s,120)
+  # Unsaved changes: the window asks Save / Discard / Cancel first; D discards.
+  s=len(t());q.key('f11');m=g['wait'](r'\[assuit\.(closed|unsaved\.asked) ?[^\n]*\]?\n',s,120)
+  if 'unsaved' in m[1]:
+   time.sleep(.5);q.cmd('screendump',{'filename':str(a.out/'assuit-unsaved.ppm')})
+   q.key('d');g['wait'](r'\[assuit\.unsaved\.answer\] Discard\n',s,60);g['wait'](r'\[assuit\.closed\]\n',s,120)
   g['wait'](rf'\[app\.private\.retired\] target={o[1]} task={o[2]} ',s,180)
  try:
   g['wait'](r'\[app.private.retired\] target=41 ',0,120)
