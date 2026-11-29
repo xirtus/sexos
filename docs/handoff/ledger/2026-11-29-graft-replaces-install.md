@@ -8,13 +8,14 @@ docs/DESIGN_GUARDRAILS.md section 6.
 Changed: UI text in Tatami (storage pane: Plan Graft, Graft Now, Graft Update,
 facts), sexshop (Graft / Grafted buttons, Prune instead of Uninstall), Spindle help and
 messages, sexfiles graft/package/update replies, Kaleidoscope extensions page, Qupid Kodi
-add-ons, Brootlite, Filigree, Corset refusals, Loom "isn't grafted", the Spindle bars TUI,
+add-ons, Brootlite, Filigree, Corset refusals, Loom "isn't grafted",
 and the user docs (docs/USING_SEXOS.md, docs/user/; installation-and-updates.md is now
 grafting-and-updates.md).
 
 New commands, old ones kept as aliases: Spindle `graft` (= `install`, including
 `graft parts` and `graft replace N`), `pkg graft`, `store graft`, `qupid --graft`,
-`filigree graft-check`, TUI `graft`. The tether refuses `graft ... go` exactly as it
+`filigree graft-check`. (The Spindle window's demo bars TUI for install/remove is left to
+#888, which hands those commands to Whorl; #888 already sends `graft` there.) The tether refuses `graft ... go` exactly as it
 refuses `install ... go`.
 
 Left alone (ABI, on-disk or log names): serial tags `[files.install.*]`,

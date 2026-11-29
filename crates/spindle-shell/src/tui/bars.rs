@@ -66,14 +66,14 @@ impl BarsApp {
                     .take(5)
                     .enumerate()
                     .map(|(i, p)| Track {
-                        label: format!("Grafting {}", p),
+                        label: format!("Installing {}", p),
                         total_kb: 8_400 + (i as u64 + 1) * 4_200,
                         pct: 90,
                         rate_kbs: 9_600 + (i as u32) * 1_400,
                         speed_step: 45usize.saturating_sub(i * 4).max(24) as u16,
                     })
                     .collect();
-                (String::from("sexshop · Grafting Packages (-S)"), tracks)
+                (String::from("sexshop · Installing Packages (-S)"), tracks)
             }
             BarsMode::Remove => {
                 let names = if pkgs.is_empty() { alloc::vec![String::from("orphan-cache")] } else { pkgs.to_vec() };
@@ -82,14 +82,14 @@ impl BarsApp {
                     .take(5)
                     .enumerate()
                     .map(|(i, p)| Track {
-                        label: format!("Pruning {}", p),
+                        label: format!("Removing {}", p),
                         total_kb: 3_200 + (i as u64) * 1_800,
                         pct: 140,
                         rate_kbs: 18_500,
                         speed_step: 58usize.saturating_sub(i * 4).max(30) as u16,
                     })
                     .collect();
-                (String::from("sexshop · Pruning Packages (-R)"), tracks)
+                (String::from("sexshop · Removing Packages (-R)"), tracks)
             }
         };
         Self { mode, title, tracks, frame: 0, last_ms: now_ms, drawn_lines: 0, paused: false }
@@ -99,8 +99,8 @@ impl BarsApp {
         match self.mode {
             BarsMode::Demo => "bars",
             BarsMode::Update => "update",
-            BarsMode::Install => "graft",
-            BarsMode::Remove => "prune",
+            BarsMode::Install => "install",
+            BarsMode::Remove => "remove",
         }
     }
 
@@ -222,8 +222,8 @@ impl BarsApp {
         let footer = if all_done {
             match self.mode {
                 BarsMode::Update => "✓ SexOS packages & services up to date",
-                BarsMode::Install => "✓ package graft verified",
-                BarsMode::Remove => "✓ packages cleanly pruned",
+                BarsMode::Install => "✓ package installation verified",
+                BarsMode::Remove => "✓ packages cleanly removed",
                 BarsMode::Demo => "✓ all tasks complete",
             }
         } else {
