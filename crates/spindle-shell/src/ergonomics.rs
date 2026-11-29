@@ -481,7 +481,7 @@ fn is_code_keyword(w: &str) -> bool {
 pub type MarkCell = (char, u32);
 
 /// Characters from faint to solid, for a cell's share of the mark.
-const RAMP: &[char] = &[' ', '.', ',', ':', ';', 'c', 'l', 'o', 'x', 'k', 'O', '0', 'K', 'X', 'N', 'W', 'M'];
+const RAMP: &[char] = &[' ', '.', ',', ':', ';', 'c', 'l', 'o', 'x', 'k', 'O', '0', 'K', 'X'];
 /// Written across the bottom of the upper lip, at its middle (Andreas).
 const SIGNATURE: [char; 5] = [':', 'S', 'e', 'X', ':'];
 

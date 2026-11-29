@@ -225,10 +225,10 @@ fn fetch_lips_from_coverage_side_by_side_or_stacked() {
     let m = mark_cells(&cov, &col);
     assert_eq!(m.len(), 4, "blank rows trimmed");
     let text = |r: &Vec<(char, u32)>| r.iter().map(|c| c.0).collect::<String>();
-    assert_eq!(text(&m[0]), "MMMMMMMMM");
-    assert_eq!(text(&m[1]), "MM:SeX: M", "the upper lip's bottom reads :SeX:");
-    assert_eq!(text(&m[0]), "MMMMMMMMM");
-    assert_eq!(text(&m[3]), "MMMMMMMMM");
+    assert_eq!(text(&m[0]), "XXXXXXXXX");
+    assert_eq!(text(&m[1]), "XX:SeX: X", "the upper lip's bottom reads :SeX:");
+    assert_eq!(text(&m[0]), "XXXXXXXXX");
+    assert_eq!(text(&m[3]), "XXXXXXXXX");
     let h = host();
     let wide = render_fetch(&h, "noir", "geist-mono", "Qlue", false, 120);
     let first = wide.lines().find(|l| l.contains("Shell")).unwrap();
