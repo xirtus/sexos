@@ -8942,7 +8942,7 @@ struct WindowState {
 /// Maximum tabs per frame (overkill for 4 app surfaces, allows future Chrome tabs).
 const MAX_TABS_PER_FRAME: u8 = 8;
 /// Maximum concurrent frames: room for the built-in apps and every program row.
-const MAX_FRAMES: usize = 24;
+const MAX_FRAMES: usize = 40;
 
 /// A tab wraps an existing surface_id with shell-level metadata.
 /// The surface remains the app/display object; the tab is shell policy only.
@@ -10466,7 +10466,7 @@ fn dnd_send(route:u64,op:u64,m:sex_pdx::dnd::Message)->bool{
 // ── The clipboard for ordinary programs (sex_pdx::program_clipboard) ─────
 /// The program the person last pressed a key or clicked in, and when.
 /// The extra keys each program run asked for (`app_key::OP_KEYS`), by pd and task.
-static mut PROGRAM_KEYS:[Option<(sex_pdx::clipboard::Subject,u64)>;16]=[None;16];
+static mut PROGRAM_KEYS:[Option<(sex_pdx::clipboard::Subject,u64)>;sex_pdx::app_catalog::count(sex_pdx::app_catalog::App::Program)]=[None;sex_pdx::app_catalog::count(sex_pdx::app_catalog::App::Program)];
 /// The key edge being handled came from the numpad (sexinput sets arg0 bit 8).
 static mut KEY_KEYPAD:bool=false;
 /// Keys held down in a program: the physical code, the key word its press delivered
@@ -18101,6 +18101,7 @@ fn program_rows()->impl Iterator<Item=(&'static app_catalog::Incarnation,usize,u
     app_catalog::INCARNATIONS.iter().filter(|row|row.app==app_catalog::App::Program&&row.ordinal!=0)
         .filter(|row|restricted_pool::normal()&&!restricted_routes::busy()&&!restricted_pool::reserved(row.target)||!restricted_routes::busy()&&restricted_pool::fresh_when_lost(row.target))
         .filter(|row|!sex_pdx::desktop_recording::ENABLED||row.target!=sex_pdx::desktop_recording::TARGET)
+        .filter(|row|row.ordinal<=sex_pdx::pixel_region::SMALL_MACHINE_ROWS||roomy_machine())
         .filter_map(|row|{let slot=row.activation_slot?;let info=sex_pdx::app_lifecycle::activation(slot,false).ok()?;Some((row,slot,info.state))})
 }
 fn program_launcher_status()->(bool,&'static str,&'static str){
@@ -18132,6 +18133,19 @@ unsafe fn open_program_in_active_scene()->bool{
         return launcher_focus_existing(row.target,row.frame(),None).unwrap_or(true);
     }
     false
+}
+/// Rows past `SMALL_MACHINE_ROWS` have pixels only where BOOT found room for them
+/// (`pixel_region::ROOMY_BYTES` free). Program memory free now is less than BOOT saw,
+/// and a 512 MiB margin covers memory BOOT hands back later, so this never offers a row
+/// BOOT gave no pixels. Asked once: the answer cannot change.
+fn roomy_machine()->bool{
+    static ROOMY:core::sync::atomic::AtomicU8=core::sync::atomic::AtomicU8::new(0);
+    use core::sync::atomic::Ordering::Relaxed;
+    if ROOMY.load(Relaxed)==0{
+        let roomy=sex_pdx::system_stats::overview().is_some_and(|o|o.free_pages.saturating_mul(4096)>=sex_pdx::pixel_region::ROOMY_BYTES+(512<<20));
+        ROOMY.store(1+roomy as u8,Relaxed);
+    }
+    ROOMY.load(Relaxed)==2
 }
 /// Why no row is free, row by row, for the log a refusal leaves.
 fn program_rows_record(){

@@ -40,9 +40,9 @@ use ui::{
 
 const TRAY_ID: u8 = 0;
 /// The agents the host bridge can run behind ACP (`tether/agent`): its own names, and
-/// what the toolbar shows. Claude and Antigravity both drive SexOS through the bridge's
-/// MCP tools, gated by this app's capability tier and kill switch.
-const AGENTS: [(&str, &str); 2] = [("antigravity", "Antigravity"), ("claude", "Claude")];
+/// what the toolbar shows. Antigravity (Gemini), Claude and Codex all drive SexOS through
+/// the bridge's MCP tools, gated by this app's capability tier and kill switch.
+const AGENTS: [(&str, &str); 3] = [("antigravity", "Antigravity"), ("claude", "Claude"), ("codex", "Codex")];
 const MAX_READ_BYTES: usize = 256 * 1024;
 const CONFIG_PATH: &[u8] = b"tether.cfg";
 /// Send a Ping every 10s so `sexnet`'s 30s smoltcp inactivity timeout never drops an idle link.
@@ -1137,9 +1137,11 @@ impl TetherApp {
 
         if let Some(rest) = text.strip_prefix("/agent") {
             let want = rest.trim();
+            // "gemini" is Antigravity's model; "chatgpt" and "openai" mean Codex.
+            let want = match want.to_ascii_lowercase().as_str() { "gemini" => "antigravity", "chatgpt" | "openai" => "codex", _ => want };
             match AGENTS.iter().position(|(k, n)| want.eq_ignore_ascii_case(k) || want.eq_ignore_ascii_case(n)) {
                 Some(i) => self.select_agent(window, i),
-                None => self.push_chat("Usage: /agent claude | /agent antigravity"),
+                None => self.push_chat("Usage: /agent claude | /agent codex | /agent antigravity"),
             }
             return;
         }
@@ -1479,7 +1481,7 @@ pub extern "C" fn _start() -> ! {
         app.save_config(&mut window);
     }
     app.push_chat("SexOS Tether v2 — Antigravity / Claude ACP client & remote machine control");
-    app.push_chat("Agent: click the agent pill or type /agent claude | /agent antigravity");
+    app.push_chat("Agent: click the agent pill or type /agent claude | /agent codex | /agent antigravity");
     app.push_chat("On your Mac/host:  tether-bridge serve");
     app.push_chat("Here:              /connect <HOST_IP> <6_DIGIT_PIN>   (or click Host pill)");
     app.update_tray();
