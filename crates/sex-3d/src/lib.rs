@@ -33,6 +33,7 @@ pub mod nodes;
 pub mod ops;
 pub mod ops2;
 pub mod render;
+pub mod pool;
 pub mod io;
 pub mod script;
 pub mod uv;

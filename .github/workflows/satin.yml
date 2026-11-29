@@ -1,0 +1,22 @@
+# Fast feedback for the NVIDIA Vulkan compute stack (Satin + Bobbin): the same gate the
+# `build` workflow runs, alone, in about two minutes. NVIDIA's nvdisasm (pip wheel
+# nvidia-cuda-nvdisasm) checks every instruction word Bobbin emits.
+name: satin
+on:
+  pull_request:
+    paths:
+    - "crates/sex-bobbin/**"
+    - "crates/sex-satin/**"
+    - "scripts/satin_*"
+    - ".github/workflows/satin.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  oracle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v4
+    - name: Satin + Bobbin host tests and nvdisasm oracle
+      run: SATIN_ORACLE=required bash scripts/satin_host_gate.sh
