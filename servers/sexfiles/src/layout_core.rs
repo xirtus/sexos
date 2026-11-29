@@ -4,8 +4,9 @@
 //!
 //! The person's folders that grew at the root (`/Inbox`, `/Documents`, ...) move into
 //! `/Home/<handle>` (`super::places::LEGACY`). A folder moves whole when its new place is
-//! free; otherwise its entries move one by one and any name already taken stays where it
-//! was, so nothing is ever replaced. After the move the old names are aliases (`alias`).
+//! free; otherwise its entries move one by one, and any name already taken there is kept,
+//! with the rest of the old folder, in `<new>/Older copies`, so nothing is ever replaced
+//! and nothing is hidden by the alias. After the move the old names are aliases (`alias`).
 use sexfs::{Device, Error, Fs, Kind, NAME_MAX};
 
 /// Old root folders that belong to the person, in the order they move.
@@ -85,7 +86,15 @@ pub fn migrate<D: Device>(fs: &mut Fs<'_, D>, home: &[u8], folders: &[&[u8]], no
             }
             Ok(dst) if dst.kind == Kind::Dir => {
                 let (moved, stayed) = merge(fs, old, st.id, &to[..n])?;
-                if stayed == 0 { fs.remove_path(old)?; }
+                if stayed == 0 {
+                    fs.remove_path(old)?;
+                } else {
+                    // What could not move (a name already taken in the home) goes, still
+                    // in its folder, to `<new>/Older copies`, so the alias hides nothing.
+                    let mut kept = [0u8; PATH_MAX];
+                    let k = free_name(fs, &to[..n], KEPT, &mut kept)?;
+                    fs.rename(old, &kept[..k])?;
+                }
                 say(Moved::Merged(old, moved, stayed));
             }
             Ok(_) => return Err(Error::NotDir),
@@ -130,6 +139,27 @@ fn merge<D: Device>(fs: &mut Fs<'_, D>, from: &[u8], id: u64, to: &[u8]) -> Resu
     let (mut stayed, mut cursor) = (0usize, 0u64);
     while let Some((_, _, _, next)) = fs.read_dir(id, cursor, &mut names[0])? { cursor = next; stayed += 1; }
     Ok((moved, stayed))
+}
+
+/// Where the entries that could not move are kept, inside the new folder.
+pub const KEPT: &[u8] = b"Older copies";
+
+/// `dir/name`, or `dir/name 2`, `dir/name 3`, ... whichever is free first.
+fn free_name<D: Device>(fs: &mut Fs<'_, D>, dir: &[u8], name: &[u8], out: &mut [u8; PATH_MAX]) -> Result<usize, Error> {
+    for i in 1..1000u32 {
+        let mut n = join(dir, name, out).ok_or(Error::Name)?;
+        if i > 1 {
+            let mut d = [0u8; 10];
+            let mut v = i; let mut l = 0;
+            while v > 0 { d[l] = b'0' + (v % 10) as u8; v /= 10; l += 1; }
+            if n + 1 + l > PATH_MAX { return Err(Error::Name); }
+            out[n] = b' '; n += 1;
+            for j in 0..l { out[n + j] = d[l - 1 - j]; }
+            n += l;
+        }
+        match fs.open(&out[..n]) { Err(Error::NotFound) => return Ok(n), Ok(_) => {}, Err(e) => return Err(e) }
+    }
+    Err(Error::Name)
 }
 
 /// `dir/name`, or None when it does not fit.

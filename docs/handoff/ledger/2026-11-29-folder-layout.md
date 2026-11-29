@@ -22,14 +22,17 @@ Step 2 moves real files, so it waits for the sexfs overwrite fix (#909).
   (to `Videos/Recordings`) into `/Home/<handle>` in one transaction, makes the home's
   standard folders, `/Machine/Settings` and `/Shared`, and writes the marker
   `/Machine/Settings/layout` (the home path). A folder whose new place exists is merged
-  entry by entry; a name already taken stays where it was (sexfs `rename` would
-  replace a file). Serial: `[files.layout.moved]`, `[files.layout.merged]`,
+  entry by entry; whatever could not move (a name already taken, since sexfs `rename`
+  would replace a file) goes, still in its old folder, to `<new folder>/Older copies`
+  (`Older copies 2`, ... if taken), so the alias never hides a file. Serial: `[files.layout.moved]`, `[files.layout.merged]`,
   `[files.layout.done]`, `[files.layout.ready]` on later boots, `[files.layout.failed]`
   (rolled back, retried next boot).
 - After the move every request's path is aliased: `/Documents/a.pdf` is served from
   `/Home/<handle>/Documents/a.pdf`, both halves of a rename too. PREPARE is untouched.
 - Organizer: `sex_organize::split_home`; ingress folders and built-in destinations are
   spelled inside the home, so `/Home/<h>/Inbox/a.pdf` files to `/Home/<h>/Documents`.
+  A source outside any home (`/data/<app>/Downloads`) files into the migrated home too,
+  so the root `/Music` is never made again.
   Destinations under `Dresser`, `Apps`, `/Machine`, `/System`, `/Drives` are refused.
 - Host test: `cargo test -p sexfs --test layout_migration` runs `layout_core.rs` on a
   RAM disk (whole-folder move, merge without replacing, remount, aliases).

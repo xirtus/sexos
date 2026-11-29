@@ -61,10 +61,11 @@ fn moves_person_folders_into_home_and_never_replaces() {
     assert_eq!(body(&mut fs, b"/Home/andreas/Inbox/a.pdf"), b"pdf");
     assert_eq!(body(&mut fs, b"/Home/andreas/Videos/Recordings/take.mp4"), b"video");
     for gone in [&b"/Documents"[..], b"/Inbox", b"/recordings"] { assert_eq!(fs.open(gone), Err(Error::NotFound)); }
-    // Merged: the free name moved, the taken one stayed, nothing replaced.
+    // Merged: the free name moved; the taken one is kept in Older copies, nothing replaced.
     assert_eq!(body(&mut fs, b"/Home/andreas/Pictures/dog.png"), b"dog");
     assert_eq!(body(&mut fs, b"/Home/andreas/Pictures/cat.png"), b"new cat");
-    assert_eq!(body(&mut fs, b"/Pictures/cat.png"), b"old cat");
+    assert_eq!(body(&mut fs, b"/Home/andreas/Pictures/Older copies/cat.png"), b"old cat");
+    assert_eq!(fs.open(b"/Pictures"), Err(Error::NotFound));
     assert!(log.contains(&"/Pictures 1+1".to_string()), "{log:?}");
     // Standard folders made; other roots untouched.
     for f in [&b"/Home/andreas/Music"[..], b"/Home/andreas/Projects", b"/Home/andreas/Dresser"] { assert!(fs.open(f).is_ok()); }

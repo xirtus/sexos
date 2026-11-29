@@ -206,6 +206,9 @@ fn place(fs: &mut F, path: &[u8], expected: Option<u64>, report: bool) -> (Outco
     // `/Home/<handle>/Inbox` goes to `/Home/<handle>/Documents`.
     let mut inside = [0u8; PATH_MAX];
     let (home, _) = sex_organize::split_home(path);
+    // A file outside any home (an app's `/data/<app>/Downloads`) goes into the home the
+    // layout moved into, so `/Music` is never made again at the root.
+    let home = if home.is_empty() && !path.starts_with(b"/Home/") { crate::layout::home().unwrap_or(b"") } else { home };
     let folder = if home.is_empty() || folder.starts_with(b"/Home/") || home.len() + folder.len() > PATH_MAX { folder } else {
         inside[..home.len()].copy_from_slice(home);
         inside[home.len()..home.len() + folder.len()].copy_from_slice(folder);
