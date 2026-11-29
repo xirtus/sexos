@@ -68,11 +68,16 @@ mechanism. Syscall 86, one lease per IOMMU group:
   register for every function in the group, unmap the BAR views and the DMA region from the
   holder, and switch the group's IOMMU domain to blocked (no DMA reaches memory). The lease is
   then free but **dirty**.
-- `LEASE_CLAIM(bdf)`: refused with BUSY while held, and refused with DIRTY until the GPU has
-  been through D3cold. The kernel knows this already: `Off.cold` is set by `DGPU_DONE`, and
-  `RESTORE` brings it back. So a claim only works after park and wake, and a reset cannot be
-  skipped.
-- When the holder dies, the kernel does `LEASE_RELEASE` for it in the PD retire path. The
+- `LEASE_CLAIM(bdf)`: takes the whole IOMMU group, so the GPU and its HDA function 10de:228b
+  move together. It is refused with BUSY while the lease is held, and refused with DIRTY until
+  the GPU has been through a power cycle that started **after** the release. The kernel keeps a
+  `cold_generation` counter per GPU in `dgpu::Off`. `DGPU_DONE` with power really cut bumps it,
+  and `RESTORE` clears `Off.cold`. Release records `dirty_at = cold_generation`, and a claim
+  needs `cold_generation > dirty_at`. An older cycle can never vouch for a newer owner's leftovers.
+- A claimed group starts in an empty IOMMU domain. Crossdress then attaches it to the VM's
+  guest-physical map with a SYS_VM op (G1).
+- When the holder dies, the kernel does `LEASE_RELEASE` for it in the PD retire path. It tears
+  down the guest domain and the BAR mappings before the lease counts as released. The
   GPU stays dirty and the next claimer must park and wake it first. Nothing can inherit a GPU
   that is still doing DMA.
 - Rights: PD 53 (`GPU_KEY`) for Native; the Machine cap and a Collar consent for Guest.
