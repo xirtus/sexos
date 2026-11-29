@@ -125,6 +125,9 @@ def main():
   # The usual tail is mostly clock noise: show what the shell, loader and program said.
   keep=re.compile(r'splicy|shell\.program|spindle|program\.|loader|app\.|fatal|panic|fault|denied|refused|oom|limit|files\.fs|files\.program',re.I)
   print('--- splicy: program lines ---',*[l for l in t().splitlines() if keep.search(l) and 'civil' not in l][-120:],sep='\n',file=__import__('sys').stderr)
+  # Files' own view of /bin: the disk, its seed from the image, tickets and program reads.
+  files=re.compile(r'\[files\.(?!app\.)|ticket|fetch\.(line|done|saved)|volume|media',re.I)
+  print('--- splicy: Files lines ---',*[l for l in t().splitlines() if files.search(l)][-150:],sep='\n',file=__import__('sys').stderr)
   raise
  finally:g['stop']()
 if __name__=='__main__':main()
