@@ -762,7 +762,8 @@ fn allocate(code: &[VInstr], widths: &[u8]) -> Result<(Vec<Instr>, u32), Error> 
 fn schedule(mut code: Vec<Instr>) -> Vec<Instr> {
     let mut wait = 0u8;
     for i in code.iter_mut() {
-        let mut c = Ctl::fixed(15);
+        // nvdisasm rejects stall 15 with the yield bit set (0x1f); CUDA issues long stalls with it clear.
+        let mut c = Ctl { yield_: false, ..Ctl::fixed(15) };
         c.wait = wait;
         wait = 0;
         if i.op.variable_latency() {

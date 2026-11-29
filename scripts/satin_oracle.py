@@ -21,10 +21,11 @@ def normalise(line: str) -> str:
     return line
 
 
-def disassemble(tool: str, path: pathlib.Path) -> list[str]:
+def disassemble(tool: str, path: pathlib.Path) -> list[str] | None:
     out = subprocess.run([tool, "--binary", "SM86", str(path)], capture_output=True, text=True)
     if out.returncode != 0:
-        raise SystemExit(f"[satin.oracle] nvdisasm failed on {path.name}:\n{out.stderr}")
+        print(f"[satin.oracle] {path.stem}: nvdisasm refused the code:\n{out.stderr}")
+        return None
     lines = []
     for raw in out.stdout.splitlines():
         if "/*" not in raw or not re.search(r"/\*[0-9a-f]{4,}\*/", raw):
@@ -45,6 +46,9 @@ def main() -> int:
     for b in bins:
         ours = [normalise(l) for l in b.with_suffix(".sass").read_text().splitlines() if l.strip()]
         theirs = disassemble(tool, b)
+        if theirs is None:
+            bad += 1
+            continue
         if ours == theirs:
             print(f"[satin.oracle] {b.stem}: {len(ours)} instructions match nvdisasm")
             continue
