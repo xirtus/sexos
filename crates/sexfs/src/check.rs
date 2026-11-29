@@ -39,6 +39,10 @@ pub struct Report {
     pub stray_blocks: u64,
     pub shared_blocks: u64,
     pub bad_data: u64,
+    /// Records outside the key range their parents give them ([`Fs::verify`]): a lookup
+    /// could miss them. Repair puts each one back where lookups find it; where a lookup
+    /// finds a newer copy of the same key, that copy wins.
+    pub misplaced: u64,
     pub files: u64,
     pub dirs: u64,
 }
@@ -46,7 +50,7 @@ impl Report {
     /// Nothing to repair.
     pub fn clean(&self) -> bool {
         self.bad_nodes + self.bad_superblocks + self.bad_inodes + self.dangling_entries + self.duplicate_names + self.wrong_kinds
-            + self.orphans + self.stray_blocks + self.shared_blocks + self.bad_data == 0
+            + self.orphans + self.stray_blocks + self.shared_blocks + self.bad_data + self.misplaced == 0
     }
 }
 
@@ -69,12 +73,17 @@ fn superblocks<D: Device>(dev: &mut D, report: &mut Report) -> Result<Vec<Super>
 }
 
 /// Every leaf record readable under `root`. Unreadable nodes are counted, not followed.
-struct Salvage { records: BTreeMap<Key, Vec<u8>>, nodes: BTreeSet<u64>, bad: u64 }
+/// Where one key is held twice (a record a lookup could not reach, then written again),
+/// the copy a lookup reaches wins.
+struct Salvage { records: BTreeMap<Key, Vec<u8>>, nodes: BTreeSet<u64>, bad: u64, misplaced: u64 }
+type Range = (Option<Key>, Option<Key>);
 fn salvage<D: Device>(dev: &mut D, total: u64, root: u64) -> Salvage {
-    let mut s = Salvage { records: BTreeMap::new(), nodes: BTreeSet::new(), bad: 0 };
+    let mut s = Salvage { records: BTreeMap::new(), nodes: BTreeSet::new(), bad: 0, misplaced: 0 };
+    let mut reached: BTreeSet<Key> = BTreeSet::new();
     let mut n = [0u8; BLOCK];
-    let mut stack = vec![(root, 0usize, None::<u8>)];
-    while let Some((block, depth, expect)) = stack.pop() {
+    // (block, depth, level expected, strict range, range a lookup routes here)
+    let mut stack: Vec<(u64, usize, Option<u8>, Range, Range)> = vec![(root, 0usize, None::<u8>, (None, None), (None, None))];
+    while let Some((block, depth, expect, strict, route)) = stack.pop() {
         if depth > MAX_DEPTH || block < SB_SLOTS || block >= total || !s.nodes.insert(block) { s.bad += 1; continue; }
         if dev.read(block, &mut n).is_err() || u32::from_le_bytes(n[..4].try_into().unwrap()) != MAGIC_NODE || get_u64(&n, OFF_OWNER) != block
             || get_u64(&n, OFF_SUM) != node_sum(&n) || expect.is_some_and(|e| e != level(&n)) || OFF_SLOTS + 2 * count(&n) > BLOCK {
@@ -87,9 +96,19 @@ fn salvage<D: Device>(dev: &mut D, total: u64, root: u64) -> Salvage {
             if at + REC_HEAD > BLOCK || at + REC_HEAD + get_u16(&n, at + KEY_BYTES) > BLOCK { s.bad += 1; break; }
             if lvl > 0 {
                 if val_at(&n, i).len() < 8 { s.bad += 1; break; }
-                stack.push((child_at(&n, i), depth + 1, Some(lvl - 1)));
+                // A lookup takes the first child for anything below the second separator.
+                let mut routed = child_range(&n, i, route);
+                if i == 0 { routed.0 = route.0; }
+                stack.push((child_at(&n, i), depth + 1, Some(lvl - 1), child_range(&n, i, strict), routed));
             } else {
-                s.records.entry(key_at(&n, i)).or_insert_with(|| val_at(&n, i).to_vec());
+                let k = key_at(&n, i);
+                if !in_range(k, strict) { s.misplaced += 1; }
+                let v = val_at(&n, i).to_vec();
+                if in_range(k, route) {
+                    if reached.insert(k) { s.records.insert(k, v); }
+                } else if !reached.contains(&k) {
+                    s.records.entry(k).or_insert(v);
+                }
             }
         }
     }
@@ -123,6 +142,7 @@ fn plan<D: Device>(dev: &mut D, deep: bool, report: &mut Report) -> Result<Plan>
     let main = salvage(dev, total, newest.root);
     report.nodes = main.nodes.len() as u64;
     report.bad_nodes = main.bad;
+    report.misplaced = main.misplaced;
     let mut old_nodes = main.nodes.clone();
     let mut records = main.records;
     let mut next_id = newest.next;
@@ -519,6 +539,67 @@ mod tests {
             found += 1;
         }
         assert!(found >= 250, "only {} of 300 files survived one bad leaf", found);
+    }
+
+    /// What the x17's /bin refresh left (an older sexfs): a separator above a record its
+    /// child holds, so lookups go past it (a name whose inode "is not found"). Mount
+    /// counts it, and heal (in place) or repair (a new tree) puts the record back where lookups find it.
+    #[test]
+    fn a_record_lookups_cannot_reach_is_put_back() {
+        let mut store = Store::new();
+        let mut fs = Fs::format(Ram(vec![[0; BLOCK]; BLOCKS]), store.mem()).unwrap();
+        fs.mkdir(b"/many", 1).unwrap();
+        for i in 0..300 {
+            let id = fs.create(format!("/many/file-{:03}.txt", i).as_bytes(), 1).unwrap();
+            fs.write(id, 0, format!("content {}", i).as_bytes(), 1).unwrap();
+        }
+        fs.commit().unwrap();
+        let root = fs.root;
+        let mut dev = fs.into_parts().0;
+        // Raise the root's second separator just past the first record of its child.
+        let n = &mut dev.0[root as usize];
+        assert!(level(n) > 0 && count(n) > 2, "tree too small");
+        let child = child_at(n, 1);
+        let first = { let c = &dev.0[child as usize]; let mut c = *c; while level(&c) > 0 { c = dev.0[child_at(&c, 0) as usize]; } key_at(&c, 0) };
+        let n = &mut dev.0[root as usize];
+        let raised = Key { off: first.off + 1, ..first };
+        assert!(raised < key_at(n, 2));
+        let rec = rec_at(n, 1);
+        n[rec..rec + KEY_BYTES].copy_from_slice(&raised.bytes());
+        let sum = node_sum(n);
+        put_u64(n, OFF_SUM, sum);
+        let healed = {
+            let mut copy = Ram(dev.0.clone());
+            let mut store = Store::new();
+            let mut fs = Fs::mount(&mut copy, store.mem()).unwrap();
+            assert_eq!(fs.misplaced(), 1);
+            // The x17's symptom: the name lists, its record is not found.
+            let lost = (0..300).filter(|i| read(&mut fs, format!("/many/file-{:03}.txt", i).as_bytes()).is_none()).count();
+            assert!(lost >= 1 || fs.verify().is_err(), "the tamper hid nothing");
+            assert!(fs.heal().unwrap() >= 1);
+            fs.commit().unwrap();
+            assert_eq!(fs.misplaced(), 0);
+            fs.verify().unwrap();
+            for i in 0..300 {
+                let got = read(&mut fs, format!("/many/file-{:03}.txt", i).as_bytes());
+                assert_eq!(got.as_deref(), Some(format!("content {}", i).as_bytes()), "healed file {}", i);
+            }
+            drop(fs);
+            let fs = Fs::mount(&mut copy, store.mem()).unwrap();
+            assert_eq!(fs.misplaced(), 0);
+            drop(fs);
+            check(&mut copy, true).unwrap()
+        };
+        assert!(healed.clean(), "{:?}", healed);
+        let r = check(&mut dev, false).unwrap();
+        assert_eq!(r.misplaced, 1, "{:?}", r);
+        let (mut fs, r) = repair(dev, store.mem(), false).unwrap();
+        assert_eq!((r.misplaced, r.dangling_entries, r.orphans), (1, 0, 0), "{:?}", r);
+        for i in 0..300 {
+            let got = read(&mut fs, format!("/many/file-{:03}.txt", i).as_bytes());
+            assert_eq!(got.as_deref(), Some(format!("content {}", i).as_bytes()), "file {}", i);
+        }
+        assert!(check(fs.device(), true).unwrap().clean());
     }
 
     #[test]

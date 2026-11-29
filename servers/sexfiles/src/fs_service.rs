@@ -418,7 +418,16 @@ fn bring_up_on(sectors: u64) -> State {
     match Fs::mount(Disk { blocks }, memory()) {
         Ok(mut fs) => {
             let s = fs.statfs();
-            sex_pdx::serial_record!("[files.fs.mounted] total={} free={} generation={}", s.total, s.free, s.generation);
+            sex_pdx::serial_record!("[files.fs.mounted] total={} free={} generation={} misplaced={}", s.total, s.free, s.generation, fs.misplaced());
+            // Records an older sexfs left where lookups miss them (files whose name
+            // stayed but whose inode or blocks were "not found"): put back in place.
+            if fs.misplaced() > 0 {
+                let found = fs.misplaced();
+                match fs.heal().and_then(|moved| fs.commit().map(|_| moved)) {
+                    Ok(moved) => sex_pdx::serial_record!("[files.fs.healed] misplaced={} moved={}", found, moved),
+                    Err(e) => { let _ = fs.rollback(); sex_pdx::serial_record!("[files.fs.heal.failed] misplaced={} error={:?}", found, e); }
+                }
+            }
             if bin_needs_seed(&mut fs) {
                 unsafe { NEEDS_MEDIA_SEED = true; }
                 if seed_bin_from_media(&mut fs) > 0 {
@@ -446,8 +455,8 @@ fn bring_up_on(sectors: u64) -> State {
             sex_pdx::serial_record!("[files.fs.repair.start] blocks={}", blocks);
             match sexfs::check::repair(Disk { blocks }, memory(), false) {
                 Ok((fs, r)) => {
-                    sex_pdx::serial_record!("[files.fs.repaired] generation={} bad_nodes={} from_older={} orphans={} dangling={} stray_blocks={} shared_blocks={} files={} dirs={}",
-                        r.generation, r.bad_nodes, r.from_older, r.orphans, r.dangling_entries, r.stray_blocks, r.shared_blocks, r.files, r.dirs);
+                    sex_pdx::serial_record!("[files.fs.repaired] generation={} bad_nodes={} misplaced={} from_older={} orphans={} dangling={} stray_blocks={} shared_blocks={} files={} dirs={}",
+                        r.generation, r.bad_nodes, r.misplaced, r.from_older, r.orphans, r.dangling_entries, r.stray_blocks, r.shared_blocks, r.files, r.dirs);
                     State::Ready(fs)
                 }
                 Err(e) => { sex_pdx::serial_record!("[files.fs.mount.failed] error={:?}", e); State::Absent }
