@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-//! The firmware pack sexgpu-nv reads (`nvidia-gsp.pack`), and carving its DMA pool.
+//! The firmware pack sexgpu-nv reads (`NVGSP.PAK`), and carving its DMA pool.
 use sex_gpu_nv::pack::{self, Pack};
 use sex_gpu_nv::{boot, chip::Chip, Error};
 mod common;

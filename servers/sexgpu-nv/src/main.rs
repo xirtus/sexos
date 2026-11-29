@@ -8,7 +8,7 @@
 //! - the GPU's lease: all 16 MiB of BAR0, the memory and bus-master command bits, and
 //!   the BAR addresses GSP-RM must be told;
 //! - a 64 MiB DMA pool, inside the service's IOMMU domain;
-//! - the firmware pack (`nvidia-gsp.pack`, the four pinned 535.113.01 files).
+//! - the firmware pack (`NVGSP.PAK`, the four pinned 535.113.01 files).
 //!
 //! Boot log, one line per step so a run on the x17 says how far it got:
 //! `[sexgpu-nv.start]`, `[nvidia.gpu] vendor= device= bar0= bar1= bar3= bus=`,
