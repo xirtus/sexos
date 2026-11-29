@@ -116,6 +116,31 @@ Large models are mostly a copy from the Samsung NVMe to VRAM. Plan:
    NVMe root port is routed by the TGL-H host bridge, and the throughput of each path
    (PCIe 4.0 x4 SSD, about 7 GB/s, is the ceiling).
 
+## First consumers and what they need from Satin
+
+Andreas (2026-11-29) pointed at several engines. Every one needs a Vulkan driver under it,
+so Satin stays the foundation; the engines decide what V4/V5 must cover.
+
+| Engine | Language, licence | GPU path | Fit |
+|---|---|---|---|
+| **Magnitude** (magnitudedev/magnitude, "Seismic" compute layer) | Rust engine, Apache-2.0 | CPU, Metal, CUDA, **Vulkan 1.3** (`ash`) | **First target**: Rust, Vulkan-native, and it streams MoE experts across VRAM, RAM and SSD (pairs with M1). Its runtime links the `glslang` and `spirv-tools` crates (C++) to build kernels; to check whether kernels can be built ahead of time instead. "2x faster than Ollama" is their own benchmark (per-chip kernel tuning + speculative decoding), unverified. |
+| llama.cpp (via `llama-cpp-4` safe Rust bindings) | C/C++, MIT | Vulkan backend | Broad model coverage; still compiles llama.cpp's C++ (the open question below). |
+| candle (Hugging Face) | Rust, MIT/Apache | CUDA, Metal; no Vulkan | Reference and CPU path, not the GPU engine. |
+| Frink | Rust | Metal, CUDA (CUDA prefill 25-43x behind by its author) | Does not fit (no Vulkan). |
+
+**Magnitude's Vulkan floor** (`inference/docs/compatibility.md`), which becomes Satin's V4/V5
+checklist: Vulkan 1.3 device; buffer device address, the Vulkan memory model at device scope,
+timeline semaphores, synchronization2, maintenance4, pipeline creation cache control; subgroup
+size control with full subgroups (32 wide on NVIDIA); integer dot product; 8/16/64-bit integer
+types; 8- and 16-bit storage; scalar block layout; extended subgroup types; subgroup basic,
+vote, arithmetic, ballot, shuffle, shuffle-relative, clustered and quad ops in compute;
+`VK_KHR_workgroup_memory_explicit_layout` (8-bit, 16-bit, scalar); `VK_EXT_memory_budget`;
+fp32 RTE, signed zero, Inf/NaN preservation; 32 KiB shared memory, 1024 invocations per
+workgroup, 65535 workgroups per axis, 128 bytes of push constants (Satin's root table already
+reserves exactly 128); a compute queue with timestamps, a device-local heap and host-visible
+coherent memory. On sm_86 the subgroup ops are `SHFL`, `VOTE`, `REDUX`, `MATCH`; integer dot
+product is `IDP4A`/`IDP2A`; 64-bit integers lower to `IADD3.X`/`IMAD.WIDE` pairs.
+
 ## Reference sources and licences
 
 - Mesa NVK and NAK (MIT): the design reference for the compiler and the driver. Not
@@ -143,6 +168,7 @@ Large models are mostly a copy from the Samsung NVMe to VRAM. Plan:
 
 ## Open question for Andreas
 
+Magnitude (Rust) is the first engine target. For llama.cpp as the broad-coverage fallback:
 llama.cpp is C++ (ggml is C). SexOS already runs C++ programs (`cpp`, the browser), but the
 earlier rule kept C++ to the browser domain. H3 assumes llama.cpp runs as an ordinary
 SexOS program in its own domain against Satin; the alternative is a Rust inference runner
