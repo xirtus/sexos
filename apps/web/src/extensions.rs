@@ -428,7 +428,7 @@ impl Browser {
             }
             rows.push_str(&alloc::format!(
                 "<li style='margin:10px 0'><b>{}</b> {} <span style='color:#5f6368'>MV{}</span><br>{}<br><span style='color:#5f6368'>{}</span><br>\
-                 <a href='about:extensions?toggle={}'>{}</a>{} · <a href='about:extensions?remove={}'>Remove</a></li>",
+                 <a href='about:extensions?toggle={}'>{}</a>{} · <a href='about:extensions?remove={}'>Prune</a></li>",
                 esc(&m.name), esc(&m.extension_version), m.version, esc(&m.description), what, esc(&e.id), if e.enabled { "Turn off" } else { "Turn on" }, pages, esc(&e.id)));
         }
         if rows.is_empty() { rows.push_str("<li>None yet.</li>"); }

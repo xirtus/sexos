@@ -981,7 +981,7 @@ impl View {
 
         let hints = match self.mode {
             Mode::List => "Enter Open   •   R Refresh   •   U Update All   •   P Repos   •   / Search   •   Wheel Scroll",
-            Mode::Page(_) => "Enter Graft / Update   •   Delete Remove   •   Esc Back",
+            Mode::Page(_) => "Enter Graft / Update   •   Delete Prune   •   Esc Back",
             Mode::Repos => "Delete Remove Repository   •   Esc Back",
         };
         draw_sans_sm(self.canvas.px, w, h, &mut self.canvas.glyphs, cx, fy + 24, cw, hints, pal.text_dim);
@@ -1405,7 +1405,7 @@ impl View {
             draw_icon(self.canvas.px, w, h, &mut self.canvas.glyphs, tx + 6, y + 85, StoreIcon::Shield, NOIR_MINT);
             draw_mono(self.canvas.px, w, h, &mut self.canvas.glyphs, tx + 24, y + 85, sbw - 28, &sha_lbl, NOIR_MINT);
 
-            // Graft / Update / Remove buttons.
+            // Graft / Update / Prune buttons.
             let mut bx = tx;
             let by = y + 110;
             let (lbl, pstyle, can_install) = match (l.installed, l.newer) {
@@ -1421,7 +1421,7 @@ impl View {
             if l.installed.is_some() {
                 let rw = 96;
                 let push_rm = by >= body_top && by + 28 <= body_bot;
-                self.draw_button_hit(bx, by, rw, 28, "Uninstall", ButtonStyle::Danger, Some(Hit::Remove), push_rm);
+                self.draw_button_hit(bx, by, rw, 28, "Prune", ButtonStyle::Danger, Some(Hit::Remove), push_rm);
                 bx += rw + 10;
             }
             if let Some(prev) = l.previous {
@@ -1619,7 +1619,7 @@ impl View {
         }
         let name = self.all[i].item.name.clone();
         let full = self.all[i].full_name();
-        self.job(window, &format!("Removing {name}..."), |win| {
+        self.job(window, &format!("Pruning {name}..."), |win| {
             just(ask(win, p::REMOVE, name.as_bytes()))
         });
         self.repage(&full);
@@ -1837,7 +1837,7 @@ fn command(mut window: Window, line: &[u8]) -> ! {
         b"search" => just(ask(window, p::SEARCH, rest)),
         b"get" | b"graft" | b"install" if !rest.is_empty() => get(window, rest),
         b"upgrade" => get(window, b""),
-        b"remove" if !rest.is_empty() => just(ask(window, p::REMOVE, rest)),
+        b"prune" | b"remove" if !rest.is_empty() => just(ask(window, p::REMOVE, rest)),
         b"page" if !rest.is_empty() => page(window, rest),
         b"repos" => just(ask(window, p::REPOS, b"")),
         b"repo" if rest.starts_with(b"remove ") => {

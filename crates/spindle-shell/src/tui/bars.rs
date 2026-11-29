@@ -82,14 +82,14 @@ impl BarsApp {
                     .take(5)
                     .enumerate()
                     .map(|(i, p)| Track {
-                        label: format!("Removing {}", p),
+                        label: format!("Pruning {}", p),
                         total_kb: 3_200 + (i as u64) * 1_800,
                         pct: 140,
                         rate_kbs: 18_500,
                         speed_step: 58usize.saturating_sub(i * 4).max(30) as u16,
                     })
                     .collect();
-                (String::from("sexshop · Removing Packages (-R)"), tracks)
+                (String::from("sexshop · Pruning Packages (-R)"), tracks)
             }
         };
         Self { mode, title, tracks, frame: 0, last_ms: now_ms, drawn_lines: 0, paused: false }
@@ -100,7 +100,7 @@ impl BarsApp {
             BarsMode::Demo => "bars",
             BarsMode::Update => "update",
             BarsMode::Install => "graft",
-            BarsMode::Remove => "remove",
+            BarsMode::Remove => "prune",
         }
     }
 
@@ -223,7 +223,7 @@ impl BarsApp {
             match self.mode {
                 BarsMode::Update => "✓ SexOS packages & services up to date",
                 BarsMode::Install => "✓ package graft verified",
-                BarsMode::Remove => "✓ packages cleanly removed",
+                BarsMode::Remove => "✓ packages cleanly pruned",
                 BarsMode::Demo => "✓ all tasks complete",
             }
         } else {
