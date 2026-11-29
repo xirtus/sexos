@@ -10,7 +10,7 @@
   and fifty Enters push the text onto page 2, which the view draws below page 1.
 * Before that, Ctrl+F and "assuit" with Enter select a match and Enter again the next one;
   Esc closes the prompt and Ctrl+C copies the match, which Ctrl+V pastes on page 2.
-* Ctrl+H replaces every "assuit" with "assuit writer"; Ctrl+Home and Ctrl+Shift+S open the
+* Ctrl+H replaces every "assuit" with "assuit writer"; Ctrl+Home and Ctrl+Shift+Y open the
   style list on the title's style, Up and Enter make the title a Heading 1.
 
 No kernel panic, page fault or std abort anywhere in the record."""
@@ -86,7 +86,7 @@ def main():
   assert int(r[1])>=3,r[0]
   q.key('esc');time.sleep(.3)
   q.cmd('send-key',{'keys':[{'type':'qcode','data':'ctrl'},{'type':'qcode','data':'home'}],'hold-time':80});time.sleep(.5)
-  s=len(t());keys=('ctrl','shift','s')
+  s=len(t());keys=('ctrl','shift','y')
   q.cmd('input-send-event',{'events':[{'type':'key','data':{'down':dn,'key':{'type':'qcode','data':x}}}for dn,ks in((True,keys),(False,keys[::-1]))for x in ks]})
   g['wait'](r'\[assuit\.styles\] count=\d+ current=Title\n',s,120)
   time.sleep(.5);q.cmd('screendump',{'filename':str(a.out/'assuit-styles.ppm')})

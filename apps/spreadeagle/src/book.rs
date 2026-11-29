@@ -484,7 +484,14 @@ pub const LAST_ROW: u32 = 1_048_575;
 pub const LAST_COL: u32 = 16_383;
 
 /// Where unsaved changes to `path` are kept: `report.ods` -> `report.ods.recovered.xlsx`.
-pub fn recovery_path(path: &str) -> String { format!("{path}.recovered.xlsx") }
+/// Beside the workbook, or in Spreadeagle's own folder for a file the person chose in
+/// Loom (`@/...`: only that file itself is Spreadeagle's to write).
+pub fn recovery_path(path: &str) -> String {
+    match path.strip_prefix('@') {
+        Some(abs) => format!("recovered{}.xlsx", abs.replace('/', "_")),
+        None => format!("{path}.recovered.xlsx"),
+    }
+}
 
 /// `A`, `B`, … `Z`, `AA`, … for column `col` counted from 0.
 pub fn column_name(col: u32) -> String {

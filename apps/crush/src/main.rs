@@ -7,7 +7,7 @@
 //!
 //! Keys in the list: typing searches (Backspace, Esc clears), Up/Down pick, Enter
 //! edits, Delete removes, Ctrl+N a new card, Ctrl+S syncs, Ctrl+E exports every card
-//! to `crush-export.vcf`. Editing: Tab or Up/Down move between fields, Enter saves,
+//! to `crush-export.vcf`, Ctrl+Shift+S exports and Ctrl+O imports through Loom. Editing: Tab or Up/Down move between fields, Enter saves,
 //! Esc leaves without saving. The mouse picks a card or a field.
 #![no_std]
 #![no_main]
@@ -42,6 +42,7 @@ const FIELD: u32 = 0x0022_252C;
 const KEY_N: u8 = 0x31;
 const KEY_S: u8 = 0x1F;
 const KEY_E: u8 = 0x12;
+const KEY_O: u8 = 0x18;
 const FIELDS: [&str; 7] = ["Name", "Email", "Phone", "Organization", "Address", "Birthday", "Note"];
 
 #[panic_handler]
@@ -183,6 +184,27 @@ impl App {
             Err(e) => self.status = format!("Not written: {}", core::str::from_utf8(files::message(e)).unwrap_or("?")),
         }
     }
+    /// Ctrl+Shift+S: every card as one vCard file wherever the person chooses in Loom.
+    fn export_to(&mut self, window: &mut Window) {
+        let path = match sex_app::doc::save_as_target(window, b"contacts.vcf") {
+            Ok(p) => p,
+            Err(_) => { self.status = String::from("Export cancelled."); return; }
+        };
+        let cards: Vec<&Contact> = self.book.contacts.iter().filter(|c| c.state != SyncState::Deleted).collect();
+        let text = sex_vcard::export(cards.iter().copied());
+        let name = String::from_utf8_lossy(sex_app::doc::file_name(&path)).into_owned();
+        match files::write(window, &path, text.as_bytes()) {
+            Ok(()) => { sex_pdx::serial_record!("[crush.exported] cards={} bytes={}", cards.len(), text.len()); self.status = format!("Wrote {} cards to {name}.", cards.len()); }
+            Err(e) => self.status = format!("Not written: {}", core::str::from_utf8(files::message(e)).unwrap_or("?")),
+        }
+    }
+    /// Ctrl+O: cards (or a CardDAV account file) from a file the person chooses in Loom.
+    fn import_from(&mut self, window: &mut Window) {
+        match sex_app::doc::open_target(window) {
+            Ok(path) => self.import(window, &path),
+            Err(_) => self.status = String::from("Import cancelled."),
+        }
+    }
     fn sync(&mut self, window: &mut Window) {
         let account = self.read(window, ACCOUNT).and_then(|t| FileAccount::parse(&t));
         let Some(account) = account else {
@@ -254,7 +276,14 @@ impl App {
             return;
         }
         if key.control {
-            match key.code { KEY_N => self.start_edit(None), KEY_S => self.sync(window), KEY_E => self.export(window), _ => {} }
+            match key.code {
+                KEY_N => self.start_edit(None),
+                KEY_S if key.shift => self.export_to(window),
+                KEY_S => self.sync(window),
+                KEY_E => self.export(window),
+                KEY_O => self.import_from(window),
+                _ => {}
+            }
             return;
         }
         match (key.code, sex_app::nav(key)) {

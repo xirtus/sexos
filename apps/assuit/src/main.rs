@@ -11,10 +11,13 @@
 //!
 //! Keys are WordCraft's (Word's): arrows, Home/End, Ctrl+arrows, Shift to select,
 //! Enter, Backspace, Delete, Ctrl+B/I/U, Ctrl+Z/Y, Ctrl+A. Ctrl+S saves (a .doc beside
-//! itself as .docx), Ctrl+Shift+E saves as (the extension picks docx, odt, rtf, html, md,
-//! txt or pdf), Ctrl+P writes a PDF beside the file, Ctrl+G goes to a page, Ctrl+= and
+//! itself as .docx), Ctrl+Shift+S saves as and Ctrl+O opens through Loom, the system
+//! file dialog (`sex_app::doc`); Ctrl+Shift+E writes a copy in Assuit's own folder (the
+//! extension picks docx, odt, rtf, html, md, txt or pdf), Ctrl+Shift+Y applies a
+//! paragraph style, Ctrl+P writes a PDF beside the file, Ctrl+G goes to a page, Ctrl+= and
 //! Ctrl+- zoom. A click places the caret; the wheel scrolls. Unsaved changes are kept
-//! aside on close and after a quiet moment, and come back the next time the file opens.
+//! aside after a quiet moment, and come back the next time the file opens; closing with
+//! unsaved changes asks Save, Discard or Cancel.
 #![cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod book;
 #[cfg(target_os = "hermit")]

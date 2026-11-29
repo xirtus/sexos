@@ -14,6 +14,7 @@ pub mod mailbox;
 pub mod autofill;
 pub mod settings;
 pub mod text_field;
+pub mod doc;
 
 pub use text_field::{
     RichTextInput, TextFieldEvent, TextFieldPalette, TextFieldRect, TextMode,
