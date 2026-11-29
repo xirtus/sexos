@@ -22,7 +22,8 @@ pub fn handle(caller: u32, arg0: u64, arg1: u64) -> Option<u64> {
     let (status, _) = sex_config::account::decode_reply(word).unwrap_or((0xFF, 0));
     let verb = sex_config::wire::decode_request(arg0).map_or(0, |(v, _)| v);
     sex_pdx::serial_record!("[files.account] caller={} verb={} status={}", caller, verb, status);
-    crate::layout::account_changed();
+    // A new or renamed account: the folder layout may move into its home now.
+    if verb == sex_config::account::SET_NAME && status == sex_config::account::OK { crate::layout::account_changed(); }
     Some(word)
 }
 
