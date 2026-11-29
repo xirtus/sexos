@@ -66,6 +66,11 @@ fn main() {
         ];
         a.sample_settings();
     }
+    if which == "soul" {
+        sample(&mut a);
+        let _ = std::fs::write("MEMORY.md", "# Memory\n\n- 2026-11-28: Andreas uses an Alienware x17 R1 with an RTX 3070.\n- 2026-11-29: Andreas likes app icons white on black.\n- 2026-11-29: Says \"graft\" for install and \"prune\" for remove.\n");
+        a.sample_soul_editor(vegavis_core::soul::MEMORY);
+    }
     let ctx = sex_egui::new_context();
     let mut painter = sex_egui::Painter::new();
     let mut pixels = vec![0u32; w * h];
@@ -93,7 +98,7 @@ fn main() {
         let e = a.entries.iter().find(|e| Some(e.id) == a.current);
         eprintln!("[live] server={} frames={frames} models={:?} messages={:?}", a.server, a.models.iter().map(|m| &m.id).collect::<Vec<_>>(), e.map(|e| e.chat.messages.iter().map(|m| (m.role.name(), m.content.chars().take(60).collect::<String>())).collect::<Vec<_>>()));
     }
-    for i in 0..4 {
+    for i in 0..8 {
         let out = ctx.run_ui(sex_egui::raw_input(w, h, 1.0, 1.0, i as f64 * 0.1, vec![]), |ui| a.ui(ui));
         painter.paint(&ctx, out, &mut sex_egui::raster::Target { pixels: &mut pixels, width: w, height: h, stride: w });
     }

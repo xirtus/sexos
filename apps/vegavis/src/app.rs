@@ -89,6 +89,8 @@ pub struct App {
     last_usage: Option<(Usage, f64)>,
     stick_to_bottom: bool,
     editing: Option<(usize, String)>,
+    /// A soul or memory file open for editing: its name and text.
+    soul_editor: Option<(&'static str, String)>,
 }
 
 fn palette(ctx: &egui::Context) -> Palette {
@@ -114,7 +116,7 @@ impl App {
             server: String::new(), fallbacks: Vec::new(), models_job: 0,
             provider_models: Vec::new(), provider_state: Vec::new(), last_pick: None,
             mcp_tools: Vec::new(), mcp_state: Vec::new(), tool_running: None,
-            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None,
+            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None,
         };
         app.refresh_models();
         app.refresh_providers();
@@ -283,6 +285,11 @@ impl App {
         let extra: Vec<tools::Tool> = self.mcp_tools.iter().map(|(_, t)| t.tool.clone()).collect();
         let body = {
             let mut c = e.chat.clone();
+            // Who Vegavis is and what it remembers (SOUL.md and the rest).
+            let soul = store::soul();
+            let me = soul.name();
+            if me != "Vegavis" { c.system = c.system.replace("You are Vegavis,", &format!("You are {me},")); }
+            c.system.push_str(&soul.prompt());
             c.system.push_str(&vegavis_core::skills::index(&skills));
             // `@name` in the question loads those skills at once.
             if let Some(q) = c.messages.iter().rev().find(|m| m.role == Role::User) {
@@ -525,11 +532,35 @@ impl App {
                 }
                 Err(e) => e,
             },
+            "remember" | "forget" | "update_soul" | "set_name" => self.change_self(chat, name, &a),
             "open_program" => match platform::open_program(a.str_of("name"), a.str_of("argument")) { Ok(()) => format!("Opened {}.", a.str_of("name")), Err(e) => format!("Couldn't open {}: {e}", a.str_of("name")) },
             other => format!("Vegavis has no tool named {other}."),
         };
         eprintln!("[vegavis.tool] {name} -> {} bytes", r.len());
         r
+    }
+
+    /// The soul and memory tools: change one of Vegavis's own files, keep what it held
+    /// (so Undo puts it back) and answer with the diff.
+    fn change_self(&mut self, chat: u64, name: &str, a: &vegavis_core::json::Value) -> String {
+        use vegavis_core::soul;
+        let file = match name { "remember" | "forget" => soul::MEMORY, "update_soul" => soul::SOUL, _ => soul::IDENTITY };
+        let before = std::fs::read_to_string(file).unwrap_or_else(|_| soul::default_text(file).into());
+        let after = match name {
+            "remember" => soul::remember(&before, a.str_of("fact"), platform::now()),
+            "forget" => match soul::forget(&before, a.str_of("text")) {
+                (_, 0) => Err(format!("No memory contains {:?}.", a.str_of("text"))),
+                (m, _) => Ok(m),
+            },
+            "update_soul" => soul::check_soul(a.str_of("soul")),
+            _ => soul::with_name(&before, a.str_of("name")),
+        };
+        let after = match after { Ok(t) => t, Err(e) => return e };
+        self.keep_before(chat, file, Some(before.clone()));
+        if let Err(e) = std::fs::write(file, &after) { return format!("Can't write {file}: {e}"); }
+        platform::log(&format!("[vegavis.self] {name} {file}"));
+        if name == "set_name" { self.status = format!("Vegavis now goes by {}.", soul::name(&after)); }
+        edit::unified(file, &edit::diff(&before, &after), 60)
     }
 
     /// Keeps what a file held before a tool first changes it in this answer.
@@ -596,6 +627,9 @@ impl App {
         self.last_pick = Some(pick);
         true
     }
+    /// Host screenshots: a soul file open for editing.
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_soul_editor(&mut self, file: &'static str) { let _ = store::soul(); self.soul_editor = Some((file, std::fs::read_to_string(file).unwrap_or_default())); }
     /// Host screenshots: the Settings window open.
     #[cfg(not(target_os = "hermit"))]
     pub fn sample_settings(&mut self) { self.draft_settings = Some(self.settings.clone()); }
@@ -704,6 +738,7 @@ impl App {
             .frame(egui::Frame::new().fill(v.window_fill).inner_margin(egui::Margin::symmetric(0, 0)))
             .show(ui, |ui| self.conversation(ui, &p));
         self.settings_window(&ctx);
+        self.soul_window(&ctx);
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -969,6 +1004,8 @@ impl App {
             ui.add_space((ui.available_height() * 0.22).max(20.0));
             mark(ui, 64.0);
             ui.add_space(6.0);
+            let me = vegavis_core::soul::name(&std::fs::read_to_string(vegavis_core::soul::IDENTITY).unwrap_or_default());
+            if me != "Vegavis" { ui.label(RichText::new(format!("Hi, I'm {me}.")).size(15.0).color(p.dim)); }
             ui.label(RichText::new("What can I help with?").size(26.0).strong().color(p.text));
             ui.add_space(6.0);
             let line = if self.models.is_empty() {
@@ -1003,15 +1040,52 @@ impl App {
         if let Some(t) = pick { self.composer = t.into(); self.send(); }
     }
 
+    /// SOUL.md and the others, edited as text.
+    fn soul_window(&mut self, ctx: &egui::Context) {
+        let Some((file, mut text)) = self.soul_editor.take() else { return };
+        let mut open = true;
+        let mut done: Option<bool> = None;
+        egui::Window::new(file).open(&mut open).collapsible(false).resizable(true).default_size([620.0, 460.0]).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            let hint = match file {
+                vegavis_core::soul::SOUL => "Who Vegavis is: its voice, values and limits.",
+                vegavis_core::soul::IDENTITY => "Its name (the Name: line) and how it introduces itself.",
+                vegavis_core::soul::USER => "What Vegavis should know about you.",
+                vegavis_core::soul::INSTRUCTIONS => "Rules for every chat.",
+                _ => "What Vegavis remembers, one dated line each. Delete a line to make it forget.",
+            };
+            ui.label(RichText::new(hint).size(11.5).weak());
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                ui.add(egui::TextEdit::multiline(&mut text).code_editor().desired_width(f32::INFINITY).desired_rows(18));
+            });
+            ui.add_space(6.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Save").clicked() { done = Some(true); }
+                if ui.button("Cancel").clicked() { done = Some(false); }
+                if ui.button("Reset to Default").clicked() { text = vegavis_core::soul::default_text(file).into(); }
+            });
+        });
+        match (open, done) {
+            (_, Some(true)) => { if let Err(e) = std::fs::write(file, &text) { self.status = format!("Couldn't save {file}: {e}"); } }
+            (false, _) | (_, Some(false)) => {}
+            (true, None) => self.soul_editor = Some((file, text)),
+        }
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.draft_settings.take() else { return };
         let mut open = true;
         let mut done: Option<bool> = None;
         let states = self.mcp_state.clone();
         let provider_states = self.provider_state.clone();
+        let soul = store::soul();
+        let soul_name = soul.name();
+        let memories = vegavis_core::soul::facts(&soul.memory).count();
+        let mut edit_file: Option<&'static str> = None;
         let skills = store::skills("");
         let mut import = false;
         egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(520.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            let tall = (ctx.content_rect().height() - 300.0).max(240.0);
+            egui::ScrollArea::vertical().max_height(tall).show(ui, |ui| {
             egui::Grid::new("settings").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
                 ui.label("Server");
                 let bad = Endpoint::parse(&d.endpoint).is_none();
@@ -1041,6 +1115,15 @@ impl App {
             });
             ui.add_space(8.0);
             ui.label(RichText::new("Server, model, temperature, length and instructions apply to new chats.").size(11.5).weak());
+            ui.separator();
+            ui.label(RichText::new("Soul & Memory").strong());
+            ui.label(RichText::new(format!("{} is who these files say. Every chat starts with them; it may rewrite its soul, change its name and remember or forget things itself, and every change shows as a diff you can undo.", soul_name)).size(11.5).weak());
+            ui.horizontal_wrapped(|ui| {
+                for (f, label) in [(vegavis_core::soul::SOUL, "Soul"), (vegavis_core::soul::IDENTITY, "Name"), (vegavis_core::soul::USER, "About You"), (vegavis_core::soul::INSTRUCTIONS, "Instructions"), (vegavis_core::soul::MEMORY, "Memory")] {
+                    let tip = if f == vegavis_core::soul::MEMORY { format!("{f}: {memories} memories") } else { f.to_string() };
+                    if ui.button(format!("{label}\u{2026}")).on_hover_text(tip).clicked() { edit_file = Some(f); }
+                }
+            });
             ui.separator();
             ui.label(RichText::new("Providers").strong());
             ui.label(RichText::new("Other places a chat can ask: cloud services and other servers. Each chat picks its model from the list on the toolbar. Zebra on this computer or your Mac needs no entry.").size(11.5).weak());
@@ -1093,12 +1176,14 @@ impl App {
             if skills.is_empty() { ui.label(RichText::new("No skills yet.").size(12.0).weak()); }
             for k in &skills { ui.label(RichText::new(format!("@{}  \u{2014}  {}", k.name, k.description.chars().take(90).collect::<String>())).size(12.0)); }
             if ui.button("Add Skill\u{2026}").on_hover_text("Choose a SKILL.md in Loom").clicked() { import = true; }
+            });
             ui.add_space(8.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("OK").clicked() { done = Some(true); }
                 if ui.button("Cancel").clicked() { done = Some(false); }
             });
         });
+        if let Some(f) = edit_file { self.soul_editor = Some((f, std::fs::read_to_string(f).unwrap_or_default())); }
         if import {
             if let Some(path) = platform::pick_open() {
                 self.status = match store::import_skill(&path) { Ok(n) => format!("Added the skill @{n}."), Err(e) => e };
@@ -1128,7 +1213,7 @@ fn assistant(ui: &mut egui::Ui, m: &Message, chat: &Chat, p: &Palette, size: f32
         avatar(ui, p);
         ui.vertical(|ui| {
             if !m.reasoning.trim().is_empty() {
-                egui::CollapsingHeader::new(RichText::new("Thoughts").size(12.5).color(p.dim)).id_salt(("think", m.at, m.reasoning.len().min(8))).show(ui, |ui| {
+                egui::CollapsingHeader::new(RichText::new("Thoughts").size(12.5).color(p.dim)).id_salt(("think", m.at, m.reasoning.len(), m.content.len(), m.tool_calls.first().map(|c| c.id.as_str()))).show(ui, |ui| {
                     ui.label(RichText::new(m.reasoning.trim()).size(size * 0.9).color(p.dim).italics());
                 });
             }
@@ -1141,7 +1226,7 @@ fn assistant(ui: &mut egui::Ui, m: &Message, chat: &Chat, p: &Palette, size: f32
                     let mut head = egui::text::LayoutJob::default();
                     head.append(mark, 0.0, egui::TextFormat { color: colour, font_id: egui::FontId::proportional(10.0), ..Default::default() });
                     head.append(&format!("  {}", tools::describe(&c.name, &c.arguments)), 0.0, egui::TextFormat { color: p.text, font_id: egui::FontId::proportional(12.5), ..Default::default() });
-                    let shows_diff = matches!(c.name.as_str(), "edit_file" | "write_file") && result.is_some_and(|r| r.content.contains(": +"));
+                    let shows_diff = matches!(c.name.as_str(), "edit_file" | "write_file" | "remember" | "forget" | "update_soul" | "set_name") && result.is_some_and(|r| r.content.contains(": +"));
                     egui::CollapsingHeader::new(head).id_salt(("tool", c.id.as_str())).default_open(shows_diff).show(ui, |ui| {
                         if !shows_diff { ui.label(RichText::new(&c.arguments).monospace().size(11.5).color(p.dim)); }
                         if let Some(r) = result {
@@ -1161,7 +1246,7 @@ fn assistant(ui: &mut egui::Ui, m: &Message, chat: &Chat, p: &Palette, size: f32
 fn chat_tools(chat: &Chat) -> Vec<String> {
     let mut v = chat.tools.clone();
     if v.iter().any(|t| t == "write_file") {
-        for t in ["search_files", "edit_file", "use_skill"] { if !v.iter().any(|x| x == t) { v.push(t.into()); } }
+        for t in ["search_files", "edit_file", "use_skill", "remember", "forget", "update_soul", "set_name"] { if !v.iter().any(|x| x == t) { v.push(t.into()); } }
     }
     v
 }

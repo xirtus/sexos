@@ -157,3 +157,12 @@ pub fn import_skill(path: &str) -> Result<String, String> {
     std::fs::write(format!("{dir}/SKILL.md"), text).map_err(|e| e.to_string())?;
     Ok(k.name)
 }
+
+/// Vegavis's soul and memory files (in its own folder), made with their defaults the
+/// first time so the person can find and edit them.
+pub fn soul() -> vegavis_core::soul::Soul {
+    for f in vegavis_core::soul::FILES {
+        if std::fs::metadata(f).is_err() { let _ = std::fs::write(f, vegavis_core::soul::default_text(f)); }
+    }
+    vegavis_core::soul::Soul::read(|f| std::fs::read_to_string(f).ok())
+}
