@@ -160,6 +160,8 @@ impl Gpu {
                 match form {
                     1 => reg(r, f(32, 8)),
                     4 => f(32, 32) as u32,
+                    // FADD's immediate form.
+                    2 if base == 0x021 => f(32, 32) as u32,
                     5 => {
                         let off = f(38, 16) as u32;
                         assert_eq!(f(54, 5), 0, "only c[0x0]");
@@ -244,7 +246,7 @@ impl Gpu {
                 }
                 (0x021, _) => {
                     let mut b = fl(src_b(&r, self));
-                    if form != 4 && bit(63) {
+                    if (form == 1 || form == 5) && bit(63) {
                         b = -b;
                     }
                     set(&mut r, d, (fl(a) + b).to_bits());

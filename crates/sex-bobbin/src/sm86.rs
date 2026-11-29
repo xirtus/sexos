@@ -375,7 +375,12 @@ pub fn encode(i: &Instr) -> u128 {
             base = 0x021;
             w.set(16, 8, d as u64);
             w.set(24, 8, a as u64);
-            form = src_b(&mut w, b);
+            // FADD's immediate form is 0x421 (form 2), not the 0x8xx the other ALU ops use;
+            // nvdisasm rejects 0x821.
+            form = match src_b(&mut w, b) {
+                4 => 2,
+                f => f,
+            };
             if !matches!(b, SrcR::Imm(_)) {
                 // Bit 63 is the immediate's sign bit in the immediate form: negate the value instead.
                 w.bit(63, neg_b);
@@ -539,7 +544,7 @@ fn addr(r: u8, off: i32) -> String {
     }
 }
 
-/// IADD3 prints its 32-bit immediate as signed (`-0x5`, not `0xfffffffb`).
+/// IADD3 and ISETP print their 32-bit immediate as signed (`-0x5`, not `0xfffffffb`).
 fn ssrc(s: Src) -> String {
     match s {
         Src::Imm(i) if (i as i32) < 0 => alloc::format!("-{:#x}", (i as i32).unsigned_abs()),
@@ -598,7 +603,7 @@ pub fn text(i: &Instr, pc: u64) -> String {
             if signed { "" } else { ".U32" },
             pred(p),
             reg(a),
-            src(b),
+            ssrc(b),
             pred(acc)
         ),
         Op::Mufu { d, s, f } => alloc::format!("MUFU.{} {}, {}", f.name(), reg(d), reg(s)),

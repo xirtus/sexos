@@ -47,3 +47,11 @@ fn predicate_guard() {
     i.pred_not = true;
     assert_eq!(encode(&i) as u64 & 0xffff, 0x894d);
 }
+
+#[test]
+fn fadd_immediate_uses_its_own_form() {
+    // FADD R0, R0, -8388608: opcode 0x421, the float in bits 32..64 with its sign bit.
+    let w = encode(&Instr::new(Op::Fadd { d: 0, a: 0, b: Src::Imm(0xcb00_0000), neg_b: false }));
+    assert_eq!(w as u64 & 0xfff, 0x421);
+    assert_eq!((w >> 32) as u32, 0xcb00_0000);
+}
