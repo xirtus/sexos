@@ -9,7 +9,7 @@
 //! phis, atomics and 16-bit types are later stages in
 //! `docs/SATIN_VULKAN_COMPUTE_PLAN_2026_11_29.md`.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use crate::abi;
@@ -718,11 +718,27 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
     run_body(&mut l, &funcs, body, false)?;
     l.code.push(VInstr { pred: None, op: OpR::Exit, target: None });
 
+    copy_propagate(&mut l.code, l.widths.len(), &l.label_at);
     let (mut code, regs) = allocate(&l.code, &l.widths, &l.loops)?;
+    // Drop the copies propagated away and the moves allocation made no-ops, then point
+    // branches at the compacted positions.
+    let keep: Vec<bool> = l
+        .code
+        .iter()
+        .zip(&code)
+        .map(|(vi, ins)| !matches!(vi.op, OpR::Nop) && !matches!(ins.op, OpR::Mov { d, s: SrcR::Reg(s) } if d == s))
+        .collect();
+    let mut new_at = Vec::with_capacity(keep.len() + 1);
+    let mut kept = 0usize;
+    for &k in &keep {
+        new_at.push(kept);
+        kept += k as usize;
+    }
+    new_at.push(kept);
     for (i, vi) in l.code.iter().enumerate() {
         if let Some(t) = vi.target {
-            let at = *l.label_at.get(&t).ok_or(Error::BadId(t))?;
-            let rel = (at as i64 - (i as i64 + 1)) * 16;
+            let at = new_at[*l.label_at.get(&t).ok_or(Error::BadId(t))?];
+            let rel = (at as i64 - (new_at[i] as i64 + 1)) * 16;
             code[i].op = match code[i].op {
                 OpR::Bra { .. } => OpR::Bra { rel },
                 OpR::Bssy { b, .. } => OpR::Bssy { b, rel },
@@ -730,6 +746,7 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
             };
         }
     }
+    let code: Vec<Instr> = code.into_iter().zip(&keep).filter(|(_, &k)| k).map(|(c, _)| c).collect();
     let code = schedule(code);
     let bytes = sm86::assemble(&code);
     bindings.sort_unstable();
@@ -1296,6 +1313,75 @@ fn scan(ranges: &[Option<(usize, usize)>], widths: &dyn Fn(usize) -> usize, slot
         }
     }
     Ok((phys, high))
+}
+
+/// Copy propagation: `MOV d, s` where `d` is written only there goes away and every
+/// read of `d` reads `s` instead. Safe when `s` cannot change in between: `s` is written
+/// once, before the copy, or (written more than once) not again before the read, with
+/// no branch target in between. Dead copies become `Nop`.
+fn copy_propagate(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>) {
+    let mut defs = alloc::vec![0u32; nvals];
+    let mut first_def = alloc::vec![usize::MAX; nvals];
+    let mut wide = alloc::vec![false; nvals];
+    for (i, vi) in code.iter().enumerate() {
+        vi.op.regs(&mut |r: VReg, def, w| {
+            if r != VRZ {
+                if w > 1 || r.1 > 0 {
+                    wide[r.0 as usize] = true;
+                }
+                if def {
+                    defs[r.0 as usize] += 1;
+                    first_def[r.0 as usize] = first_def[r.0 as usize].min(i);
+                }
+            }
+        });
+    }
+    let labels: BTreeSet<usize> = label_at.values().copied().collect();
+    for m in 0..code.len() {
+        let OpR::Mov { d, s: SrcR::Reg(s) } = code[m].op else { continue };
+        if d == VRZ || s == VRZ || d.1 != 0 || wide[d.0 as usize] || defs[d.0 as usize] != 1 || s.0 == d.0 {
+            continue;
+        }
+        let s_once = defs[s.0 as usize] == 1 && first_def[s.0 as usize] < m;
+        // Every read of d, and whether s survives until it.
+        let mut ok = true;
+        let mut reads = Vec::new();
+        for (i, vi) in code.iter().enumerate() {
+            let mut reads_d = false;
+            vi.op.regs(&mut |r: VReg, def, _| {
+                if r.0 == d.0 && !def {
+                    reads_d = true;
+                }
+            });
+            if !reads_d {
+                continue;
+            }
+            if i <= m {
+                ok = false;
+                break;
+            }
+            if !s_once {
+                let clobbered = (m + 1..i).any(|k| {
+                    let mut w = false;
+                    code[k].op.regs(&mut |r: VReg, def, _| w |= def && r.0 == s.0);
+                    w || labels.contains(&k)
+                }) || labels.contains(&i);
+                if clobbered {
+                    ok = false;
+                    break;
+                }
+            }
+            reads.push(i);
+        }
+        if !ok {
+            continue;
+        }
+        for i in reads {
+            code[i].op = code[i].op.map(|r: VReg| if r == d { s } else { r });
+        }
+        code[m] = VInstr { pred: None, op: OpR::Nop, target: None };
+        defs[d.0 as usize] = 0;
+    }
 }
 
 /// Register and predicate allocation by linear scan over live ranges, with loops
