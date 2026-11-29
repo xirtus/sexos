@@ -234,9 +234,14 @@ def session(d: Path, conn, peer: str, auto: list, quiet: bool, listener=None):
             watch = [conn] + ([listener] if listener is not None else [])
             readable, writable, _ = select.select(watch, [conn] if pending else [], [], 0.2)
             if listener is not None and listener in readable:
-                replaced = listener.accept()
-                print(f'\ntether: new connection from {replaced[1][0]}; ending the old session', flush=True)
-                break
+                newcomer = listener.accept()
+                if newcomer[1][0] == peer:
+                    replaced = newcomer
+                    print(f'\ntether: new connection from {peer}; ending the old session', flush=True)
+                    break
+                # Someone else (a port probe, another tool): the live session stays.
+                print(f'\ntether: refused a second connection from {newcomer[1][0]} while {peer} is live', flush=True)
+                newcomer[0].close()
             if conn in readable:
                 try:
                     data = conn.recv(65536)
