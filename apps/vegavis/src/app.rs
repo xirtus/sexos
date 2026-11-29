@@ -596,6 +596,11 @@ impl App {
                 Ok(p) => match std::fs::read(&p) { Ok(b) => String::from_utf8_lossy(&b[..b.len().min(64 * 1024)]).into_owned(), Err(e) => format!("Can't read {p}: {e}") },
                 Err(e) => e,
             },
+            "qlue" | "qlue_write" => {
+                let (out, before) = crate::qlue::run(&root, a.str_of("command"), name == "qlue_write");
+                for (p, text) in before { self.keep_before(chat, &p, text); }
+                out
+            }
             "write_file" => match path() {
                 Ok(p) => {
                     let before = std::fs::read_to_string(&p).ok();
@@ -701,7 +706,11 @@ impl App {
         let Some(cp) = self.checkpoints.get_mut(&chat).and_then(|c| c.undo()) else { return };
         let mut failed = Vec::new();
         for f in &cp.files {
-            let r = match &f.text { Some(t) => std::fs::write(&f.path, t), None => std::fs::remove_file(&f.path) };
+            let r = match &f.text {
+                // A file a command removed with its folder needs the folder back first.
+                Some(t) => std::path::Path::new(&f.path).parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&f.path, t)),
+                None => std::fs::remove_file(&f.path),
+            };
             if let Err(e) = r { failed.push(format!("{}: {e}", short_path(&f.path))); }
         }
         let n = cp.files.len();
@@ -1498,7 +1507,7 @@ fn assistant(ui: &mut egui::Ui, m: &Message, chat: &Chat, p: &Palette, size: f32
 fn chat_tools(chat: &Chat) -> Vec<String> {
     let mut v = chat.tools.clone();
     if v.iter().any(|t| t == "write_file") {
-        for t in ["search_files", "edit_file", "use_skill", "remember", "forget", "update_soul", "set_name", "create_routine", "list_routines", "cancel_routine", "notify", "web_search", "web_fetch", "http_request", "list_secrets"] { if !v.iter().any(|x| x == t) { v.push(t.into()); } }
+        for t in ["search_files", "edit_file", "qlue", "qlue_write", "use_skill", "remember", "forget", "update_soul", "set_name", "create_routine", "list_routines", "cancel_routine", "notify", "web_search", "web_fetch", "http_request", "list_secrets"] { if !v.iter().any(|x| x == t) { v.push(t.into()); } }
     }
     v
 }
