@@ -7,8 +7,9 @@
 //! ([`crate::shell_ready::SLOT_SHELL_INPUT_READY`]). Input takes it from the Shell
 //! alone and applies it to the touchpad's gesture recognizer and to USB mice at once.
 
-/// Shell → Input: arg0 = [`Settings::encode`]. No reply.
-pub const OP_POINTER_SETTINGS: u64 = 0x50F3;
+/// Shell → Input: arg0 = [`Settings::encode`]. No reply. (0x50F3 is `power::OP_DEVICE_SLEEP`,
+/// 0x50F4 `power::OP_DISPLAY_BACKLIGHT`.)
+pub const OP_POINTER_SETTINGS: u64 = 0x50F5;
 
 /// Speeds are tenths of the built-in default (10 = as shipped, 1..=20).
 pub const SPEED_DEFAULT: u8 = 10;
