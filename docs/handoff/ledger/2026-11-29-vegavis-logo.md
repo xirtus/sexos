@@ -9,3 +9,4 @@ Andreas asked for a vector logo for Vegavis that suits the SexOS style, with ref
 - `app vegavis` in `assets/icons/icons.txt` is a line-drawn bird in the same pose. The thread "Give every app its own color" owns the launcher colours.
 - The app draws the mark beside each answer and on its welcome screen, replacing the "V" disc.
 - `docs/BRAND.md` has a Vegavis section.
+- Andreas then chose white on black for the app icon: `vegavis-badge.svg` and the avatar are the ivory bird on a black tile (`#1c1b1b`, the app colours palette), and the colour bird stays as `vegavis-badge-color.svg`.

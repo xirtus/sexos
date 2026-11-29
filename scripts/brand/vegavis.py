@@ -7,8 +7,9 @@ back, pale throat and breast, coral-red beak, orange webbed feet, on Antarctic i
 This file is the one source of the mark. It writes:
   assets/brand/vegavis.svg          the bird, transparent (the master)
   assets/brand/vegavis-mono.svg     one colour (currentColor) silhouette, eye cut out
-  assets/brand/vegavis-badge.svg    the bird on an ice rounded square
-  apps/vegavis/assets/avatar-N.rgba N x N RGBA (48, 128), the bird on an ice disc:
+  assets/brand/vegavis-badge.svg    the app icon: the bird in ivory on a black tile
+  assets/brand/vegavis-badge-color.svg  the colour bird on an ice rounded square
+  apps/vegavis/assets/avatar-N.rgba N x N RGBA (48, 128), the ivory bird on a black disc:
                                     the avatar beside each answer and the welcome
                                     screen's logo (needs cairosvg and pillow)
 With --png it also renders assets/brand/vegavis-badge-N.png (needs cairosvg).
@@ -60,12 +61,33 @@ def mono():
     return doc(body, cut)
 
 
+TILE, IVORY = "#1c1b1b", "#f4f1ea"   # the app's tile (app colours palette) and its bird
+
+
+WING = re.search(r'<path fill="url\(#wing\)" d="([^"]+)"', BIRD).group(1)
+FEATHERS = re.search(r'<path fill="none" stroke="#5b6370"[^>]*d="([^"]+)"', BIRD).group(1)
+
+
+def white(transform):
+    """The bird in ivory, its folded wing a shade darker, the eye in the tile colour."""
+    return ('<g transform="%s">%s<path fill="#d8d2c6" d="%s"/>'
+            '<path fill="none" stroke="%s" stroke-opacity="0.35" stroke-width="0.7" stroke-linecap="round" d="%s"/>'
+            '%s<circle cx="71.4" cy="15.7" r="1.4" fill="%s"/></g>') % (
+        transform, "".join('<path fill="%s" d="%s"/>' % (IVORY, d) for d in SILHOUETTE), WING, TILE, FEATHERS,
+        LEGS.replace("url(#leg)", IVORY), TILE)
+
+
 def badge():
+    """The app icon: the bird in ivory on a black tile (Andreas, 2026-11-29)."""
+    return doc('<rect width="100" height="100" rx="22" fill="%s"/>%s' % (TILE, white(FIT)))
+
+
+def badge_color():
     return doc('<rect width="100" height="100" rx="22" fill="url(#bg)"/><g transform="%s">%s</g>' % (FIT, BIRD), DEFS)
 
 
 def avatar():
-    return doc('<circle cx="50" cy="50" r="50" fill="url(#bg)"/><g transform="translate(10 9) scale(0.8)">%s</g>' % BIRD, DEFS)
+    return doc('<circle cx="50" cy="50" r="50" fill="%s"/>%s' % (TILE, white("translate(10 9) scale(0.8)")))
 
 
 def main():
@@ -73,7 +95,7 @@ def main():
     ap.add_argument("--png", action="store_true", help="also render the badge PNGs")
     args = ap.parse_args()
     out = ROOT / "assets/brand"
-    for name, text in (("vegavis.svg", mark()), ("vegavis-mono.svg", mono()), ("vegavis-badge.svg", badge())):
+    for name, text in (("vegavis.svg", mark()), ("vegavis-mono.svg", mono()), ("vegavis-badge.svg", badge()), ("vegavis-badge-color.svg", badge_color())):
         (out / name).write_text(text)
     try:
         import cairosvg, io
