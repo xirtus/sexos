@@ -41,6 +41,13 @@ pub fn ago(then: u64, now: u64) -> String {
 }
 
 /// One line in the system log (the serial record on SexOS, stderr on a PC).
+/// A notification through Bell (on a PC: the log).
+pub fn notify(summary: &str, body: &str) {
+    #[cfg(target_os = "hermit")]
+    { let _ = sex_std::sex_pdx::notify::post(summary.as_bytes(), body.as_bytes(), 1); }
+    log(&format!("[vegavis.notify] {summary} | {body}"));
+}
+
 pub fn log(line: &str) {
     #[cfg(target_os = "hermit")]
     sex_std::sex_pdx::serial_record!("{}", line);

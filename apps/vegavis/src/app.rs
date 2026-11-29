@@ -89,6 +89,8 @@ pub struct App {
     last_usage: Option<(Usage, f64)>,
     stick_to_bottom: bool,
     editing: Option<(usize, String)>,
+    /// Standing goals that run on a schedule, each in its own chat.
+    pub routines: Vec<vegavis_core::routine::Routine>,
     /// A soul or memory file open for editing: its name and text.
     soul_editor: Option<(&'static str, String)>,
 }
@@ -116,7 +118,7 @@ impl App {
             server: String::new(), fallbacks: Vec::new(), models_job: 0,
             provider_models: Vec::new(), provider_state: Vec::new(), last_pick: None,
             mcp_tools: Vec::new(), mcp_state: Vec::new(), tool_running: None,
-            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None,
+            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(),
         };
         app.refresh_models();
         app.refresh_providers();
@@ -231,6 +233,15 @@ impl App {
         if let Some(e) = self.current.and_then(|id| self.entries.iter().find(|e| e.id == id)) {
             if e.chat.messages.is_empty() { self.focus_composer = true; return e.id; }
         }
+        let id = self.add_chat();
+        self.current = Some(id);
+        self.turn = Turn::new();
+        self.focus_composer = true;
+        id
+    }
+
+    /// A new chat with the settings' defaults at the top of the sidebar; its id.
+    fn add_chat(&mut self) -> u64 {
         let now = platform::now();
         let id = self.entries.iter().map(|e| e.id).max().unwrap_or(0).max(now * 1000) + 1;
         let mut chat = Chat::new();
@@ -242,10 +253,48 @@ impl App {
         chat.sampling.max_tokens = Some(self.settings.max_tokens);
         chat.tools = tools::default_set();
         self.entries.insert(0, Entry { chat, id, path: None, unsaved: false, touched: now });
-        self.current = Some(id);
-        self.turn = Turn::new();
-        self.focus_composer = true;
         id
+    }
+
+    fn offset(&self) -> i32 { self.settings.utc_offset.unwrap_or(0) }
+
+    /// Starts the first routine that is due, when nothing else is running.
+    fn run_due_routines(&mut self) {
+        if self.busy() || self.worker.is_none() { return; }
+        let now = platform::now();
+        let offset = self.offset();
+        let Some(i) = self.routines.iter().position(|r| r.due(now, offset)) else { return };
+        self.run_routine(i);
+    }
+
+    /// One run of routine `i`, in its chat (made the first time).
+    fn run_routine(&mut self, i: usize) {
+        let now = platform::now();
+        let chat = self.routines[i].chat;
+        let chat = if chat != 0 && self.entries.iter().any(|e| e.id == chat) { chat } else {
+            let id = self.add_chat();
+            if let Some(e) = self.entry(id) { e.chat.title = format!("Routine: {}", e.chat.title); }
+            self.routines[i].chat = id;
+            id
+        };
+        let title = self.routines[i].title.clone();
+        if let Some(e) = self.entry(chat) { e.chat.title = format!("Routine: {title}"); }
+        let local = now as i64 + i64::from(self.offset()) * 60;
+        let when = platform::time_text(local.max(0) as u64);
+        let when = if self.settings.utc_offset.is_some() { when.replace(" UTC", "") } else { when };
+        let text = self.routines[i].prompt(&when);
+        self.routines[i].last = now;
+        self.routines[i].runs += 1;
+        store::save_routines(&self.routines);
+        platform::log(&format!("[vegavis.routine] {title} run {}", self.routines[i].runs));
+        let Some(e) = self.entry(chat) else { return };
+        let mut m = Message::new(Role::User, &text);
+        m.at = now;
+        e.chat.messages.push(m);
+        e.touched = now;
+        self.checkpoints.entry(chat).or_default().begin(&format!("Routine {title}"), now);
+        self.turn = self.turn_for(chat);
+        self.ask(chat);
     }
 
     /// A fresh tool loop for chat `id`, keeping what the person always allowed there.
@@ -428,7 +477,14 @@ impl App {
                     e.keep();
                 }
             }
-            Next::Tools(calls) => { self.waiting = Some(Waiting { chat: chat_id, calls }); self.run_tools(); }
+            Next::Tools(calls) => {
+                self.waiting = Some(Waiting { chat: chat_id, calls });
+                self.run_tools();
+                if self.waiting.as_ref().is_some_and(|w| w.chat == chat_id) && self.current != Some(chat_id) {
+                    let title = self.entries.iter().find(|e| e.id == chat_id).map(|e| e.chat.display_title()).unwrap_or_default();
+                    platform::notify(&format!("{title} needs your OK"), "Open Vegavis to allow or deny the next step.");
+                }
+            }
         }
     }
 
@@ -533,6 +589,28 @@ impl App {
                 Err(e) => e,
             },
             "remember" | "forget" | "update_soul" | "set_name" => self.change_self(chat, name, &a),
+            "create_routine" => match vegavis_core::routine::Every::parse(a.str_of("every")) {
+                Ok(every) => {
+                    let title = if a.str_of("title").trim().is_empty() { "Routine" } else { a.str_of("title") };
+                    let id = self.routines.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+                    let r = vegavis_core::routine::Routine::new(id, title, a.str_of("task"), every, platform::now());
+                    if r.task.is_empty() { return "Say what the routine should do each time (task).".into(); }
+                    let note = if matches!(every, vegavis_core::routine::Every::Daily(_)) && self.settings.utc_offset.is_none() { " Its time is UTC until the person sets their time zone in Settings." } else { "" };
+                    let out = format!("Made the routine \"{}\", {}. It runs in its own chat, listed under Routines in the sidebar.{note}", r.title, every.describe());
+                    self.routines.push(r);
+                    store::save_routines(&self.routines);
+                    out
+                }
+                Err(e) => e,
+            },
+            "list_routines" => vegavis_core::routine::list_text(&self.routines),
+            "cancel_routine" => {
+                let want = a.str_of("title").trim().to_lowercase();
+                let n = self.routines.len();
+                self.routines.retain(|r| r.title.to_lowercase() != want);
+                if self.routines.len() == n { format!("No routine is called {:?}.", a.str_of("title")) } else { store::save_routines(&self.routines); format!("Stopped the routine {:?}.", a.str_of("title")) }
+            }
+            "notify" => { platform::notify(a.str_of("title"), a.str_of("text")); format!("Notified the person: {}", a.str_of("title")) }
             "open_program" => match platform::open_program(a.str_of("name"), a.str_of("argument")) { Ok(()) => format!("Opened {}.", a.str_of("name")), Err(e) => format!("Couldn't open {}: {e}", a.str_of("name")) },
             other => format!("Vegavis has no tool named {other}."),
         };
@@ -618,6 +696,9 @@ impl App {
         if let Some(e) = self.entry(chat) { let mut m = Message::new(Role::Assistant, ""); m.tool_calls.push(call.clone()); e.chat.messages.push(m); }
         self.dispatch_mcp(chat, &call.id, &call.name, &call.arguments)
     }
+    #[cfg(not(target_os = "hermit"))]
+    /// Host live test: allows the waiting call, as if the person pressed Allow.
+    pub fn sample_approve(&mut self) { if self.waiting.is_some() { self.approve(true, false); } }
     #[cfg(not(target_os = "hermit"))]
     /// Host live test: once the first provider has listed its models, picks its first one; whether it has.
     pub fn sample_provider_ready(&mut self) -> bool {
@@ -718,6 +799,8 @@ impl App {
         let ctx = ui.ctx().clone();
         let time = ctx.input(|i| i.time);
         self.pump(time);
+        self.run_due_routines();
+        if !self.routines.is_empty() { ctx.request_repaint_after(std::time::Duration::from_secs(15)); }
         self.shortcuts(&ctx);
         if self.live.is_some() || (self.models.is_empty() && self.models_state.starts_with("Connecting")) {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
@@ -757,8 +840,32 @@ impl App {
         let mut open = None;
         let mut delete = None;
         let mut last_group = String::new();
+        let (mut run_now, mut remove_routine, mut toggled) = (None, None, false);
         egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 40.0).show(ui, |ui| {
+            if !self.routines.is_empty() {
+                ui.label(RichText::new("Routines").size(11.0).color(p.dim));
+                let offset = self.offset();
+                for (i, r) in self.routines.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        toggled |= ui.checkbox(&mut r.enabled, "").on_hover_text("On or paused").changed();
+                        let next = r.next(offset);
+                        let when = if !r.enabled { "paused".to_string() } else if next <= now { "now".into() } else { format!("in {}", short_wait(next - now)) };
+                        let b = ui.add(egui::Button::selectable(self.current == Some(r.chat) && r.chat != 0, RichText::new(&r.title).size(13.0)).wrap_mode(egui::TextWrapMode::Truncate))
+                            .on_hover_text(format!("{}, {}. Next run {when}. {} runs so far.\n{}", r.every.describe(), if r.enabled { "on" } else { "paused" }, r.runs, r.task));
+                        if b.clicked() && r.chat != 0 { open = Some(r.chat); }
+                        b.context_menu(|ui| {
+                            if ui.button("Run Now").clicked() { run_now = Some(i); ui.close(); }
+                            if ui.button("Delete Routine").clicked() { remove_routine = Some(i); ui.close(); }
+                        });
+                        ui.label(RichText::new(when).size(11.0).color(p.dim));
+                    });
+                }
+                ui.add_space(6.0);
+            }
+            let routine_chats: Vec<u64> = self.routines.iter().map(|r| r.chat).collect();
             ui.with_layout(Layout::top_down_justified(Align::Min), |ui| for e in &self.entries {
+                // Routine chats are listed under Routines.
+                if routine_chats.contains(&e.id) && q.is_empty() { continue; }
                 let title = e.chat.display_title();
                 if !q.is_empty() && !title.to_lowercase().contains(&q) && !e.chat.messages.iter().any(|m| m.content.to_lowercase().contains(&q)) { continue; }
                 let group = platform::ago(e.touched, now);
@@ -777,6 +884,9 @@ impl App {
             });
         });
         if let Some(id) = open { self.current = Some(id); self.focus_composer = true; }
+        if toggled { store::save_routines(&self.routines); }
+        if let Some(i) = remove_routine { self.routines.remove(i); store::save_routines(&self.routines); }
+        if let Some(i) = run_now { if !self.busy() { self.run_routine(i); } else { self.status = "Vegavis is busy; the routine runs when it is free.".into(); self.routines[i].last = 0; self.routines[i].created = 0; } }
         if let Some(id) = delete { if self.live.as_ref().map(|l| l.chat) != Some(id) && self.waiting.as_ref().map(|w| w.chat) != Some(id) { self.delete(id); } }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.horizontal(|ui| {
@@ -1106,6 +1216,16 @@ impl App {
                 ui.label("Answer length");
                 ui.add(egui::Slider::new(&mut d.max_tokens, 64..=32768).logarithmic(true).suffix(" tokens"));
                 ui.end_row();
+                ui.label("Time zone");
+                ui.horizontal(|ui| {
+                    let mut set = d.utc_offset.is_some();
+                    let mut hours = d.utc_offset.unwrap_or(0) as f32 / 60.0;
+                    let r = ui.add(egui::Slider::new(&mut hours, -12.0..=14.0).step_by(0.5).prefix("UTC ").custom_formatter(|h, _| format!("{}{:02}:{:02}", if h < 0.0 { '-' } else { '+' }, h.abs() as i32, ((h.abs() * 60.0) as i32) % 60)));
+                    if r.changed() { set = true; }
+                    if !set { ui.label(RichText::new("Not set: daily routines use UTC").size(11.5).color(Color32::from_rgb(0xF5, 0x9E, 0x0B))); }
+                    d.utc_offset = set.then_some((hours * 60.0).round() as i32);
+                });
+                ui.end_row();
                 ui.label("Text size");
                 ui.add(egui::Slider::new(&mut d.text_size, 11.0..=22.0).step_by(0.5));
                 ui.end_row();
@@ -1246,7 +1366,7 @@ fn assistant(ui: &mut egui::Ui, m: &Message, chat: &Chat, p: &Palette, size: f32
 fn chat_tools(chat: &Chat) -> Vec<String> {
     let mut v = chat.tools.clone();
     if v.iter().any(|t| t == "write_file") {
-        for t in ["search_files", "edit_file", "use_skill", "remember", "forget", "update_soul", "set_name"] { if !v.iter().any(|x| x == t) { v.push(t.into()); } }
+        for t in ["search_files", "edit_file", "use_skill", "remember", "forget", "update_soul", "set_name", "create_routine", "list_routines", "cancel_routine", "notify"] { if !v.iter().any(|x| x == t) { v.push(t.into()); } }
     }
     v
 }
@@ -1367,4 +1487,10 @@ fn short_path(p: &str) -> String {
     let p = p.trim_start_matches('@');
     let parts: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
     if parts.len() <= 2 { parts.join("/") } else { format!("\u{2026}/{}", parts[parts.len() - 2..].join("/")) }
+}
+
+/// "5 min", "3 h", "2 days".
+fn short_wait(secs: u64) -> String {
+    let m = secs.div_ceil(60);
+    if m < 60 { format!("{m} min") } else if m < 48 * 60 { format!("{} h", m.div_ceil(60)) } else { format!("{} days", m / (24 * 60)) }
 }

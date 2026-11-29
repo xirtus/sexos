@@ -85,6 +85,7 @@ fn main() {
             frames += 1;
             let ready = if std::env::var("VEGAVIS_PROVIDER").is_ok() { a.sample_provider_ready() } else { !a.models.is_empty() };
             if !asked && ready { a.composer = args.get(4).cloned().unwrap_or_else(|| "Hello".into()); a.send(); asked = true; }
+            if std::env::var("VEGAVIS_APPROVE").is_ok() { a.sample_approve(); }
             if asked && !a.is_busy() {
                 if let (Ok(c), false) = (std::env::var("VEGAVIS_MCP_CALL"), a.sample_mcp_done()) {
                     let (tool, args) = c.split_once(' ').unwrap_or((&c, "{}"));

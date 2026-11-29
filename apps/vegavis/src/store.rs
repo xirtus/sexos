@@ -34,6 +34,8 @@ pub struct Settings {
     pub max_tokens: u32,
     /// Text size in points.
     pub text_size: f32,
+    /// Local time's minutes from UTC, for daily routines; None until the person sets it.
+    pub utc_offset: Option<i32>,
 }
 
 /// Zebra's `zebra serve` on this computer.
@@ -43,7 +45,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             providers: Vec::new(), mcp: Vec::new(), endpoint: DEFAULT_ENDPOINT.into(), key: String::new(), model: String::new(),
-            system: vegavis_core::chat::DEFAULT_SYSTEM.into(), temperature: 0.7, max_tokens: 4096, text_size: 14.5,
+            system: vegavis_core::chat::DEFAULT_SYSTEM.into(), temperature: 0.7, max_tokens: 4096, text_size: 14.5, utc_offset: None,
         }
     }
 }
@@ -67,6 +69,7 @@ impl Settings {
             temperature: v.get("temperature").and_then(Value::as_f64).map(|x| x as f32).unwrap_or(d.temperature),
             max_tokens: v.get("max_tokens").and_then(Value::as_u64).map(|x| x as u32).unwrap_or(d.max_tokens),
             text_size: v.get("text_size").and_then(Value::as_f64).map(|x| (x as f32).clamp(10.0, 24.0)).unwrap_or(d.text_size),
+            utc_offset: v.get("utc_offset").and_then(Value::as_f64).map(|x| (x as i32).clamp(-14 * 60, 14 * 60)),
         }
     }
     pub fn save(&self) -> Result<(), String> {
@@ -74,6 +77,7 @@ impl Settings {
             ("endpoint", self.endpoint.as_str().into()), ("key", self.key.as_str().into()), ("model", self.model.as_str().into()),
             ("system", self.system.as_str().into()), ("temperature", self.temperature.into()), ("max_tokens", self.max_tokens.into()),
             ("text_size", self.text_size.into()),
+            ("utc_offset", match self.utc_offset { Some(o) => Value::from(o as f64), None => Value::Null }),
             ("providers", Value::Array(self.providers.iter().map(|p| obj([("name", p.name.as_str().into()), ("kind", p.kind.name().into()), ("url", p.url.as_str().into()), ("key", p.key.as_str().into()), ("enabled", p.enabled.into())])).collect())),
             ("mcp", Value::Array(self.mcp.iter().map(|m| obj([("name", m.name.as_str().into()), ("url", m.url.as_str().into()), ("key", m.key.as_str().into()), ("enabled", m.enabled.into())])).collect())),
         ]);
@@ -165,4 +169,18 @@ pub fn soul() -> vegavis_core::soul::Soul {
         if std::fs::metadata(f).is_err() { let _ = std::fs::write(f, vegavis_core::soul::default_text(f)); }
     }
     vegavis_core::soul::Soul::read(|f| std::fs::read_to_string(f).ok())
+}
+
+/// Routines (standing goals), kept in `routines.json`.
+const ROUTINES: &str = "routines.json";
+
+pub fn routines() -> Vec<vegavis_core::routine::Routine> {
+    let Ok(text) = std::fs::read_to_string(ROUTINES) else { return Vec::new() };
+    let Ok(v) = json::parse(&text) else { return Vec::new() };
+    v.as_array().map(|a| a.iter().filter_map(vegavis_core::routine::Routine::from_value).collect()).unwrap_or_default()
+}
+
+pub fn save_routines(list: &[vegavis_core::routine::Routine]) {
+    let v = Value::Array(list.iter().map(|r| r.to_value()).collect());
+    if let Err(e) = std::fs::write(ROUTINES, v.to_json()) { eprintln!("[vegavis.routines] {e}"); }
 }
