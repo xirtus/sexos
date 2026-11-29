@@ -70,6 +70,8 @@ def app_tones(c, dark):
 def app_svg(name, data, dark):
     top, bottom, rim, tones = app_tones(TINTS[name], dark)
     named = dict(zip(("light", "shade", "deep", "cut"), tones))
+    named["ink"] = GLYPH_IVORY if dark else "#1c1b1b"
+    named["paper"] = CHARCOAL_CUT if dark else GLYPH_IVORY
     out = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><title>%s</title>' % name,
            '<defs><linearGradient id="b" gradientUnits="userSpaceOnUse" x1="0" y1="1" x2="0" y2="23">'
            '<stop offset="0" stop-color="%s"/><stop offset="1" stop-color="%s"/></linearGradient></defs>' % (top, bottom),

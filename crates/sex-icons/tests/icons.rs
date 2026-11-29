@@ -110,7 +110,7 @@ fn app_icons_follow_the_theme_and_draw_their_artwork() {
         if has_art(name) {
             with_art += 1;
             for (t, w, d) in art(name) {
-                assert!(matches!(t, "light" | "shade" | "deep" | "cut") || t.len() == 6 || t.len() == 8, "{name}: tone {t}");
+                assert!(matches!(t, "light" | "shade" | "deep" | "cut" | "ink" | "paper") || t.len() == 6 || t.len() == 8, "{name}: tone {t}");
                 assert!(w >= 0.0 && !d.is_empty());
             }
         }

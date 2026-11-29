@@ -47,7 +47,7 @@ A new app picks a colour that is clearly apart from the others (sex-theme's test
 | Polyamour | 3D suite | Violet | `#7a3fd0` |
 | Splicy | Video editor | Plum | `#9a3488` |
 | Vellum | PDF reader | Oxblood | `#7c2731` |
-| Qupid | Media player | Ruby | `#b8263f` |
+| Qupid | Media player | Coral | `#e8583e` |
 | Date | Calendar | Sage | `#5c8a68` |
 | Moan | Audio studio | Ember | `#c4641c` |
 | Kaleidoscope | Browser | Tangerine | `#ee8a1c` |
@@ -55,7 +55,7 @@ A new app picks a colour that is clearly apart from the others (sex-theme's test
 | Jot | Notes | Cork | `#a67a4c` |
 | Bell | Notifications | Brass | `#b88a1e` |
 | Flirt | Chat | Lime | `#79b52c` |
-| Spreadeagle | Spreadsheet | Green | `#2c9a48` |
+| Spreadeagle | Spreadsheet | Crimson | `#b3262f` |
 | Mesh | System monitor | Forest | `#1d6a3a` |
 | Zebra | AI engine | Ivory | `#f4f1ea` |
 | Gaze | Pictures | Aqua | `#17aac0` |

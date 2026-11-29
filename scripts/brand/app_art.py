@@ -10,9 +10,10 @@ written into assets/icons/icons.txt as `art` lines (24-unit grid) between the
     art NAME TONE PATH          filled (nonzero winding: reversed subpaths are holes)
     art NAME TONE/WIDTH PATH    stroked WIDTH grid units, round caps and joins
 
-TONE is `light`, `shade`, `deep` or `cut` (the style decides the colour: on a
+TONE is `light`, `shade`, `deep`, `cut`, `ink` or `paper` (the style decides the colour: on a
 coloured tile light is ivory and cut is the tile; on charcoal light is the app's
-colour lifted and cut is the charcoal) or a fixed RRGGBB / RRGGBBAA. Layers draw
+colour lifted and cut is the charcoal; ink and paper are near-black and
+ivory on a tile, swapped on charcoal) or a fixed RRGGBB / RRGGBBAA. Layers draw
 in order. Run this, then scripts/brand/icons.py.
 """
 import math, pathlib, re
@@ -203,21 +204,13 @@ def splicy(n="splicy"):
 
 
 def tatami(n="tatami"):
-    g = P()
-    teeth = 8
-    pts = []
-    for i in range(teeth * 4):
-        a = i * math.pi * 2 / (teeth * 4)
-        r = 34 if (i % 4) in (0, 1) else 27
-        pts.append((48 + r * math.cos(a), 48 + r * math.sin(a)))
-    g.poly(pts).circle(48, 48, 15, hole=True)
-    art(n, "light", g)
-    art(n, "shade", P().circle(48, 48, 22).circle(48, 48, 15, hole=True))
-    # the woven mat in the gear's eye
-    w = P()
-    for i in range(3):
-        w.rrect(39, 41 + i * 5, 18, 3, 1.2)
-    art(n, "light", w)
+    # Tatami mats laid in a room: panels of woven straw.
+    art(n, "light", P().rrect(16, 16, 31, 30, 4).rrect(51, 46, 13, 34, 4).rrect(68, 46, 12, 34, 4))
+    art(n, "shade", P().rrect(16, 50, 31, 30, 4).rrect(51, 16, 29, 26, 4))
+    weave = P()
+    for y in (24, 31, 38): weave.rrect(21, y - 0.8, 21, 1.6, 0.8)
+    for x in (59, 66, 73): weave.rrect(x - 0.8, 21, 1.6, 16, 0.8)
+    art(n, "deep", weave)
 
 
 def loom(n="loom"):
@@ -290,25 +283,50 @@ def flirt(n="flirt"):
 
 
 def spreadeagle(n="spreadeagle"):
-    # A heraldic spread eagle: wings raised, head turned, the spreadsheet as its breast shield.
-    mirror = lambda pts: [(96 - x, y) for x, y in pts]
-    art(n, "shade", P().poly([(41, 68), (55, 68), (64, 88), (56, 84), (48, 90), (40, 84), (32, 88)]))
-    wing = [(40, 44), (30, 32), (20, 20), (9, 9), (11, 18), (4, 21), (10, 28), (3, 33), (11, 38), (5, 44), (14, 47), (10, 53), (21, 54), (20, 60), (31, 58), (40, 54)]
-    art(n, "light", P().poly(wing).poly(mirror(wing)))
-    feathers = P()
-    for a, b in [((28, 38), (11, 18)), ((28, 42), (10, 28)), ((29, 45), (11, 38)), ((30, 48), (14, 47)), ((32, 51), (21, 54))]:
-        feathers.poly([a, b], close=False).poly(mirror([a, b]), close=False)
-    art(n, "shade", feathers, 1.5)
-    art(n, "light", P().M(39, 38).Q(36, 62, 48, 72).Q(60, 62, 57, 38).Q(48, 30, 39, 38).Z())
-    art(n, "deep", P().poly([(43, 68), (38, 78)], close=False).poly([(53, 68), (58, 78)], close=False), 2.6)
-    art(n, "deep", P().poly([(34, 79), (38, 78), (40, 81)], close=False).poly([(62, 79), (58, 78), (56, 81)], close=False), 1.8)
-    # head in profile, facing left, with a hooked beak and a hard brow
-    art(n, "light", P().M(42, 26).Q(46, 18, 54, 19).Q(59, 21, 58, 28).Q(57, 34, 55, 38).L(42, 38).Q(41, 32, 42, 26).Z())
-    art(n, "e2b04a", P().M(43, 23).L(32, 24).Q(27, 25, 28, 31).Q(30, 29, 32, 29).L(36, 30).L(43, 30).Z())
-    art(n, "deep", P().poly([(41, 23.5), (50, 22.5)], close=False), 2)
-    art(n, "deep", P().circle(46, 26, 1.6))
-    art(n, "cut", P().rrect(41.5, 44, 13, 17, 2.5))
-    art(n, "light", P().poly([(48, 45), (48, 60)], close=False).poly([(42.5, 49.5), (53.5, 49.5)], close=False).poly([(42.5, 55), (53.5, 55)], close=False), 1)
+    # A bold black, red and white spread eagle: wings out, head in profile,
+    # red breast with white scallops, a fanned tail. Our own drawing.
+    K, R, W = "ink", "c8323c", "paper"
+
+    def feather(px, py, deg, dist, length, wid):
+        a = math.radians(deg)
+        cx, cy = px + dist * math.cos(a), py + dist * math.sin(a)
+        rot = deg
+        art(n, K, P().rrect(cx - length / 2, cy - wid / 2, length, wid, wid / 2).rotated(rot, cx, cy))
+        art(n, W, P().rrect(cx - length / 2 + 3, cy - wid / 2 + 1.6, length - 6.5, wid - 3.2, (wid - 3.2) / 2).rotated(rot, cx, cy))
+        art(n, R, P().rrect(cx - length / 2 + 5.5, cy - 1.1, length - 12, 2.2, 1.1).rotated(rot, cx, cy))
+
+    for d in (60, 75, 90, 105, 120):
+        feather(48, 64, d, 15, 18, 7.5)
+    for side in (1, -1):
+        for k, d in enumerate((174, 158, 142, 126, 110)):
+            dd = d if side == 1 else 180 - d
+            feather(40 if side == 1 else 56, 40, dd, 23 - k * 2.2, 25 - k * 2.4, 8)
+    # upper wing bars
+    for side in (1, -1):
+        x = 8 if side == 1 else 56
+        art(n, K, P().rrect(x, 33, 32, 9, 4.5))
+        art(n, W, P().rrect(x + 3, 35, 26, 5, 2.5))
+        art(n, R, P().rrect(x + 6, 36.4, 13, 2.2, 1.1))
+    # talons
+    for side in (1, -1):
+        f = (lambda x: x) if side == 1 else (lambda x: 96 - x)
+        line(n, K, 3.4, (f(42), 63), (f(35), 70))
+        line(n, K, 2, (f(35), 70), (f(30), 70), (f(28), 73))
+        line(n, K, 2, (f(35), 70), (f(33), 75))
+    # body and breast
+    art(n, K, P().M(37, 38).Q(35, 66, 48, 72).Q(61, 66, 59, 38).Q(48, 32, 37, 38).Z())
+    art(n, W, P().poly([(40, 44), (42.5, 40), (45, 44), (48, 40), (51, 44), (53.5, 40), (56, 44), (55, 46.5), (41, 46.5)]))
+    art(n, R, P().M(41, 48).L(55, 48).Q(56, 62, 48, 67).Q(40, 62, 41, 48).Z())
+    sc = P()
+    for y, w in ((53, 6), (58, 6), (63, 3.5)):
+        sc.M(48 - w, y).Q(48 - w / 2, y + 2.4, 48, y).Q(48 + w / 2, y + 2.4, 48 + w, y)
+    art(n, W, sc, 1.1)
+    # head in profile, facing left
+    art(n, K, P().M(39, 38).Q(37, 30, 41, 24).Q(46, 16, 55, 18).Q(59, 21, 58, 30).L(57, 38).Z())
+    art(n, W, P().M(44, 21.5).L(32, 23).Q(26, 25, 28.5, 31.5).Q(31, 29, 34, 28.5).L(44, 28.5).Z())
+    art(n, R, P().M(43, 22.6).L(32.5, 24).Q(28.5, 25.5, 29.8, 29.4).Q(31.5, 27.8, 34, 27.5).L(43, 27.5).Z())
+    art(n, W, P().M(45, 23.5).Q(49.5, 20, 54, 23).Q(49.5, 27, 45, 23.5).Z())
+    art(n, K, P().circle(49.5, 23.4, 1.4))
 
 
 def mesh(n="mesh"):

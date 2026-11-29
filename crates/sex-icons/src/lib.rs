@@ -391,6 +391,8 @@ impl Palette {
 pub const CHARCOAL_TOP: u32 = 0x3a3536;
 pub const CHARCOAL_BOTTOM: u32 = 0x1f1c1d;
 pub const CHARCOAL_CUT: u32 = 0x2b2728;
+/// Ink (near-black) artwork on a coloured tile.
+pub const ART_INK: u32 = 0x1c1b1b;
 /// The shade tone of ivory artwork.
 pub const ART_SHADE: u32 = 0xd8d2c6;
 
@@ -477,6 +479,9 @@ fn tone(t: &str, palette: &Palette) -> Option<(u32, u32)> {
     Some(match t {
         "light" => (palette.art[0], 255), "shade" => (palette.art[1], 255),
         "deep" => (palette.art[2], 255), "cut" => (palette.art[3], 255),
+        // Ink and paper: black on ivory on a coloured tile, swapped on charcoal.
+        "ink" => (if palette.badge_top == CHARCOAL_TOP { GLYPH_IVORY } else { ART_INK }, 255),
+        "paper" => (if palette.badge_top == CHARCOAL_TOP { CHARCOAL_CUT } else { GLYPH_IVORY }, 255),
         hex if hex.len() == 6 => (u32::from_str_radix(hex, 16).ok()?, 255),
         hex if hex.len() == 8 => { let v = u32::from_str_radix(hex, 16).ok()?; (v >> 8, v & 0xff) }
         _ => return None,
