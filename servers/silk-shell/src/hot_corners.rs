@@ -39,7 +39,9 @@ impl Corner {
 }
 
 /// Pixels the pointer must move away from every corner before one fires again.
-pub const REARM: i32 = 8;
+/// 32, not 8: a trackpad finger resting by the corner wobbles a few pixels and must
+/// not fire it again and again (x17, 2026-11-29).
+pub const REARM: i32 = 32;
 
 /// The corner whose pixel the pointer is on.
 pub fn at(x: i32, y: i32, w: i32, h: i32) -> Option<Corner> {

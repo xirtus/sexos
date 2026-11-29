@@ -31,3 +31,18 @@ Shell's own empty strip dims the desktop; its overview grid draws cards).
   (`[shell.overview.unstick] from=..`) instead of the click being swallowed by it.
 - Hot corners: the pointer must rest `DWELL_MS` = 300 ms in the corner, and a press there (a
   click on the SilkBar logo) disarms it until the pointer leaves.
+
+## Round 3 (test 45, 03:22 UTC): booted straight into the strip, twice
+The photo shows the dimmed empty strip (Shell's MISSION_ONLY mode) with no input after boot;
+test 45 was rolled back to 44. Whatever opens it, it can no longer hold the screen:
+- Display lease: `noir_spaces` shows the strip only while the Shell's active
+  `OP_OVERVIEW_SPACES` arrived within `STRIP_LEASE_MS` = 2.5 s (Shell repeats it every 1 s
+  while open); `expire_overview` drops it and repaints (`[display.overview.expired]`).
+- Shell idle close: no key, press or desktop hover for `IDLE_CLOSE_MS` = 10 s closes the
+  overview/strip (`[shell.overview.idle_close]`).
+- Hot corner and three-finger swipe up go through `overview_open_ambient`: nothing opens in
+  the first 15 s after the Shell starts (`reason=starting`). A swipe up is deliberate (Andreas:
+  Mac-style, up opens, down closes) and opens the empty strip too; the hot corner never opens
+  the empty strip and is quiet for `AMBIENT_QUIET_MS` = 5 s after a close
+  (`[shell.overview.skip] reason=no_windows|just_closed`). Corner `REARM` 8 -> 32 px.
+- The Shell repeats the closed state only for 10 s after a close (steady state stays silent).

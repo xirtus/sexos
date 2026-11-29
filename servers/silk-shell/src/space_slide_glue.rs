@@ -41,6 +41,33 @@ static mut OVERVIEW_SHOWN: bool = true;
 static mut LAST_HIDE_TRY_MS: u64 = 0;
 /// Last time Display was told the strip's state, open or closed.
 static mut LAST_SYNC_MS: u64 = 0;
+/// Last time the person did something in the overview or Desktop strip (opened it, a key,
+/// a press, the pointer onto another desktop). After `IDLE_CLOSE_MS` of nothing it closes
+/// itself, so it can never hold the screen however it was opened.
+static mut LAST_ACTIVITY_MS: u64 = 0;
+const IDLE_CLOSE_MS: u64 = 10_000;
+/// When the overview or strip last closed: a hot corner or swipe cannot open it again for
+/// `AMBIENT_QUIET_MS`, so a resting pointer or a noisy trackpad cannot keep reopening it.
+static mut LAST_CLOSE_MS: u64 = 0;
+const AMBIENT_QUIET_MS: u64 = 5_000;
+
+static mut SHELL_START_MS: u64 = 0;
+/// Milliseconds since the Shell's first poll.
+pub unsafe fn shell_age_ms() -> u64 {
+    let now = sex_pdx::get_ticks();
+    let start = &mut *core::ptr::addr_of_mut!(SHELL_START_MS);
+    if *start == 0 { *start = now.max(1); }
+    now.saturating_sub(*start)
+}
+
+pub unsafe fn ambient_allowed() -> bool {
+    let last = *core::ptr::addr_of!(LAST_CLOSE_MS);
+    last == 0 || sex_pdx::get_ticks().saturating_sub(last) >= AMBIENT_QUIET_MS
+}
+
+pub unsafe fn note_activity() {
+    *core::ptr::addr_of_mut!(LAST_ACTIVITY_MS) = sex_pdx::get_ticks();
+}
 /// Display is re-told the strip's state this often, so a lost message heals.
 const RESYNC_MS: u64 = 1000;
 static mut LAST_BAR_WHEEL_MS: u64 = 0;
@@ -160,7 +187,11 @@ pub unsafe fn publish_overview_spaces() {
             if status == 0 {
                 *core::ptr::addr_of_mut!(OVERVIEW_SHOWN) = false;
             } else {
-                sex_pdx::serial_record!("[shell.overview.hide] status={:#x} retry=1", status);
+                static mut HIDE_LOG_BUDGET: u32 = 4;
+                if HIDE_LOG_BUDGET > 0 {
+                    HIDE_LOG_BUDGET -= 1;
+                    sex_pdx::serial_record!("[shell.overview.hide] status={:#x} retry=1", status);
+                }
             }
         }
         return;
@@ -182,6 +213,7 @@ pub unsafe fn publish_overview_spaces() {
 
 /// Opens empty Mission Control strip when active Space has 0 windows so users can still jump Spaces.
 pub unsafe fn open_empty_overview() -> bool {
+    note_activity();
     *core::ptr::addr_of_mut!(MISSION_ONLY) = true;
     *core::ptr::addr_of_mut!(OVERVIEW_DRAG) = None;
     *core::ptr::addr_of_mut!(OVERVIEW_HOVER_SPACE) = None;
@@ -194,12 +226,14 @@ pub unsafe fn close_mission_only() {
     if core::mem::replace(&mut *core::ptr::addr_of_mut!(MISSION_ONLY), false) {
         *core::ptr::addr_of_mut!(OVERVIEW_DRAG) = None;
         *core::ptr::addr_of_mut!(OVERVIEW_HOVER_SPACE) = None;
+        *core::ptr::addr_of_mut!(LAST_CLOSE_MS) = sex_pdx::get_ticks();
         publish_overview_spaces();
         sex_pdx::serial_record!("[shell.overview.close] keep=0 focus={}", crate::FOCUSED_SURFACE_ID);
     }
 }
 
 pub unsafe fn on_overview_closed() {
+    *core::ptr::addr_of_mut!(LAST_CLOSE_MS) = sex_pdx::get_ticks();
     *core::ptr::addr_of_mut!(OVERVIEW_DRAG) = None;
     *core::ptr::addr_of_mut!(OVERVIEW_HOVER_SPACE) = None;
     *core::ptr::addr_of_mut!(MISSION_ONLY) = false;
@@ -244,6 +278,7 @@ pub unsafe fn overview_press(px: i32, py: i32) -> bool {
     if !is_mission_open() {
         return false;
     }
+    note_activity();
     let ov_open = (*core::ptr::addr_of!(crate::OVERVIEW)).is_open();
     let (w, h, bar, scale) = screen_dims();
     if px >= 0 && py >= 0 {
@@ -435,7 +470,7 @@ pub unsafe fn handle_gesture(caller_pd: u32, arg0: u64, arg1: u64, arg2: u64) ->
         }
         GestureMsg::SwipeUp => {
             if !is_mission_open() {
-                let _ = crate::overview_toggle();
+                let _ = crate::overview_open_ambient("swipe");
             }
         }
         GestureMsg::SwipeDown => {
@@ -760,6 +795,7 @@ pub unsafe fn on_pointer_move(px: i32, py: i32) {
         let prev_hover = &mut *core::ptr::addr_of_mut!(OVERVIEW_HOVER_SPACE);
         if *prev_hover != next_hover {
             *prev_hover = next_hover;
+            note_activity();
             dirty = true;
         }
         if let Some(d) = &mut *core::ptr::addr_of_mut!(OVERVIEW_DRAG) {
@@ -863,6 +899,7 @@ pub unsafe fn on_drag_release(surface_id: u64, px: i32, py: i32) -> bool {
 /// Main loop tick: advances Space slide physics settle & fires edge-carry spring-load timer.
 pub unsafe fn poll() {
     let now = sex_pdx::get_ticks();
+    let _ = shell_age_ms();
     // A strip Display still shows after the Shell closed it: tell Display again.
     if *core::ptr::addr_of!(OVERVIEW_SHOWN)
         && !is_mission_open()
@@ -870,12 +907,20 @@ pub unsafe fn poll() {
     {
         publish_overview_spaces();
     }
+    // Nobody has used it for a while: it closes itself (x17: the strip held the screen).
+    if is_mission_open()
+        && now.saturating_sub(*core::ptr::addr_of!(LAST_ACTIVITY_MS)) >= IDLE_CLOSE_MS
+    {
+        sex_pdx::serial_record!("[shell.overview.idle_close] after_ms={}", IDLE_CLOSE_MS);
+        crate::overview_leave();
+    }
     // And every second whatever happened: Display draws the strip only while the
     // Shell has it open, even if a message was lost under load (x17, 2026-11-29).
     if now.saturating_sub(*core::ptr::addr_of!(LAST_SYNC_MS)) >= RESYNC_MS {
         if is_mission_open() {
             publish_overview_spaces();
-        } else {
+        } else if now.saturating_sub(*core::ptr::addr_of!(LAST_CLOSE_MS)) < IDLE_CLOSE_MS {
+            // For a while after a close only: the hide is repeated in case it was lost.
             *core::ptr::addr_of_mut!(OVERVIEW_SHOWN) = true;
             publish_overview_spaces();
         }

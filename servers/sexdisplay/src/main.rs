@@ -5563,9 +5563,7 @@ pub extern "C" fn _start() -> ! {
                                 }
                             }
                         }
-                        // The strip sits over the bar's edge and every window: repaint it all, so
-                        // no buffer keeps a strip the Shell already closed.
-                        needs_full_redraw = true;
+                        needs_surface_redraw = true;
                     }
                 }
                 sex_pdx::spotlight::OP_SPOTLIGHT_QUERY => { if spotlight::receive_query(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
@@ -6652,6 +6650,7 @@ pub extern "C" fn _start() -> ! {
         let paced = !animating || pacer.due(motion_now);
         if slide_active && paced { needs_surface_redraw = true; }
         if slide_settled { needs_full_redraw = true; }
+        if noir_spaces::expire_overview(motion_now) { needs_full_redraw = true; }
         let motion_damage = motion.span().filter(|_| paced).map(|(l, t, r, b)| {
             let pad = 16;
             damage::Rect { x: (l - pad).max(0) as usize, y: (t - pad).max(0) as usize, right: (r + pad).max(0) as usize, bottom: (b + pad).max(0) as usize }

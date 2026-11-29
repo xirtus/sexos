@@ -21,6 +21,23 @@ static mut PENDING_CAPTURE_SPACE: Option<u8> = None;
 static mut SNAP_PREVIEW: SnapPreviewState = SnapPreviewState::HIDDEN;
 static mut OVERVIEW_SPACES: OverviewSpacesState = OverviewSpacesState::EMPTY;
 static mut OVERVIEW_ACTIVE: bool = false;
+/// When the Shell last said the strip is open. The Shell repeats that every second while it
+/// is; without it for `STRIP_LEASE_MS` the strip goes, so Display never shows a strip the
+/// Shell does not hold open (x17 tests 42-45: a strip nothing could close).
+static mut OVERVIEW_LEASE_MS: u64 = 0;
+pub const STRIP_LEASE_MS: u64 = 2500;
+
+/// Main loop: drops a strip whose lease ran out. True when it did (repaint).
+pub fn expire_overview(now_ms: u64) -> bool {
+    unsafe {
+        if !*core::ptr::addr_of!(OVERVIEW_ACTIVE) { return false; }
+        if now_ms.saturating_sub(*core::ptr::addr_of!(OVERVIEW_LEASE_MS)) < STRIP_LEASE_MS { return false; }
+        *core::ptr::addr_of_mut!(OVERVIEW_ACTIVE) = false;
+        *core::ptr::addr_of_mut!(OVERVIEW_SPACES) = OverviewSpacesState::EMPTY;
+    }
+    sex_pdx::serial_record!("[display.overview.expired] lease_ms={}", STRIP_LEASE_MS);
+    true
+}
 
 static mut SPACE_SNAP_VALID: [bool; SPACE_CAP] = [false; SPACE_CAP];
 static mut SPACE_SNAPS: [[u32; SNAP_W * SNAP_H]; SPACE_CAP] = [[0; SNAP_W * SNAP_H]; SPACE_CAP];
@@ -115,6 +132,9 @@ pub fn receive_overview_spaces(caller_pd: u32, a0: u64, a1: u64, a2: u64) -> boo
         return false;
     };
     unsafe {
+        if next_active {
+            *core::ptr::addr_of_mut!(OVERVIEW_LEASE_MS) = sex_pdx::get_ticks();
+        }
         let cur = &mut *core::ptr::addr_of_mut!(OVERVIEW_SPACES);
         let was_active = *core::ptr::addr_of!(OVERVIEW_ACTIVE);
         if was_active == next_active && *cur == next {
