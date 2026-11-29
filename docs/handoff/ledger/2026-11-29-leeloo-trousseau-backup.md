@@ -16,6 +16,8 @@ the account.
   - The bundle holds settings, password, account order and records, wifi, tether.conf,
     tether's own tether.cfg (host and PIN), and dotfiles. Restore writes back only those
     paths.
+  - Restoring tether.cfg keeps host, PIN and agent but resets `capability=` to Observe (0),
+    so a new computer never comes back at Dev or Full Control (OTA thread's ask).
   - Files puts the sealed bundle in Tatami's own folder (`/data/tatami/trousseau.ltr`).
   - Caps: 16 KiB per item and a 64 KiB bundle, read through a static buffer.
 - Tatami, Users & Accounts: a "Backup & Restore • Leeloo Passport" card.

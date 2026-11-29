@@ -211,6 +211,22 @@ mod serve {
         items
     }
 
+    /// Tether's own settings as restored: host, PIN and agent come back, but the
+    /// capability starts at Observe (0), so a new computer is never handed Dev or Full
+    /// Control without its owner choosing it again.
+    pub fn tether_restored(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(data.len() + 13);
+        let mut had = false;
+        for line in data.split_inclusive(|c| *c == b'\n') {
+            if line.starts_with(b"capability=") { out.extend_from_slice(b"capability=0\n"); had = true; } else { out.extend_from_slice(line); }
+        }
+        if !had && !data.is_empty() {
+            if !out.ends_with(b"\n") { out.push(b'\n'); }
+            out.extend_from_slice(b"capability=0\n");
+        }
+        out
+    }
+
     /// Files' trousseau service; the phrase being restored is staged here.
     pub struct Trousseau { words: [u16; lt::WORDS], put: u32 }
     impl Default for Trousseau { fn default() -> Self { Self::new() } }
@@ -304,7 +320,8 @@ mod serve {
                         let mut p = [0u8; 64];
                         let Some(n) = item_path(&it.name, &mut p) else { continue };
                         let Ok(path) = core::str::from_utf8(&p[..n]) else { continue };
-                        if it.data.len() <= ITEM_MAX && disk.write(path, &it.data) { restored += 1; }
+                        let data = if it.name == b"tether.app" { tether_restored(&it.data) } else { it.data.clone() };
+                        if data.len() <= ITEM_MAX && disk.write(path, &data) { restored += 1; }
                     }
                     let mut raw = *k.bytes();
                     let kept = disk.write(KEY_PATH, &raw);
@@ -349,7 +366,7 @@ mod serve {
         fn backs_up_and_restores_on_a_fresh_disk() {
             let mut old = Mem::default();
             old.files.insert("/data/wifi.conf".into(), b"home\tsecret\n".to_vec());
-            old.files.insert("/data/tether/tether.cfg".into(), b"host=192.168.1.177\npin=123456\n".to_vec());
+            old.files.insert("/data/tether/tether.cfg".into(), b"host=192.168.1.177\npin=123456\ncapability=2\nagent=claude\n".to_vec());
             old.files.insert("/system/password".into(), b"argon2id$...".to_vec());
             let id = "0123456789abcdef0123456789abcdef";
             old.files.insert("/system/accounts/order".into(), std::format!("{id}\n").into_bytes());
@@ -380,7 +397,8 @@ mod serve {
             let (s, n) = ask(&mut t2, &mut new, RESTORE, 0);
             assert_eq!((s, n), (OK, 5));
             assert_eq!(new.files["/data/wifi.conf"], b"home\tsecret\n");
-            assert_eq!(new.files["/data/tether/tether.cfg"], old.files["/data/tether/tether.cfg"]);
+            assert_eq!(new.files["/data/tether/tether.cfg"], b"host=192.168.1.177\npin=123456\ncapability=0\nagent=claude\n", "Full Control is not restored");
+            assert_eq!(tether_restored(b"host=h\npin=1"), b"host=h\npin=1\ncapability=0\n");
             assert_eq!(new.files[&std::format!("/system/accounts/{id}")], b"name=Andreas\n");
             assert_eq!(new.files[KEY_PATH], old.files[KEY_PATH], "the key comes back with it");
             assert!(State::decode(ask(&mut t2, &mut new, STATE, 0).1).confirmed);
