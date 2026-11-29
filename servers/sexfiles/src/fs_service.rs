@@ -1018,6 +1018,10 @@ pub fn handle(caller: u32, caller_task: u32, a: u64, offset: u64, length: u64) -
             if !crate::spindle_history::live(caller) { return w::reply(r.seq, w::DENIED, 0); }
             // The desktop's terminal is up and talking: a system on trial passes.
             crate::updater::on_healthy();
+            // The console's desk: lines a terminal handed it to run (`console_relay::CONSOLE_ASK`).
+            if r.kind == sex_pdx::console_relay::KIND {
+                return crate::console_relay::console_desk(r, w::PROVIDER_SLOT_BASE + index as u64);
+            }
             index
         }
         (None, Some(k)) => {

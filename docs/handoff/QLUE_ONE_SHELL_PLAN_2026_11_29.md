@@ -56,3 +56,6 @@ keep it. New shape: **one shell language (Qlue), two hosts.**
 - **Spindle**: the everyday terminal (apps/term, /bin/spindle).
 - **Whorl**: the recovery console (apps/spindle today, BOOT). Code rename of the crate/app
   comes with the bridge work; UI text says Whorl from now on.
+
+## Bridge built (2026-11-29)
+See docs/handoff/ledger/2026-11-29-whorl-desk-bridge.md.

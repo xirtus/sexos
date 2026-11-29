@@ -106,6 +106,7 @@ mod wifi_command;
 mod tui_commands;
 mod hw_command;
 mod tether_command;
+mod desk;
 mod autoconf;
 mod calc_command;
 mod complete;
@@ -2924,6 +2925,13 @@ pub extern "C" fn _start() -> ! {
             serial_println!("[spindle.cmd.held.run] len={} ok={}",held.1,ok as u8);
             unsafe{content_render(&line,sb);}
         }
+        {
+            // Spindle's lines for Whorl (`desk`): run here, their output goes back.
+            let files_free=unsafe{!session_command::SESSION.io_busy()&&!autoconf::AUTOCONF.io_busy()&&!play_command::PLAY.busy()&&!capture_command::CAPTURE.busy()&&!record_command::RECORD.sending()};
+            let settled=unsafe{!fs_commands::FS.busy()&&!fetch_command::FETCH.busy()&&!update_command::UPDATE.busy()&&!pkg_command::PKG.busy()&&HELD_LEN==0};
+            let ran=unsafe{(*core::ptr::addr_of_mut!(desk::DESK)).step(sb,files_free,settled,sex_pdx::get_ticks(),|l,sb|dispatch(l,sb,hist,&mut ev))};
+            if ran{unsafe{content_render(&line,sb);}}
+        }
         if unsafe{fs_commands::FS.expired(sex_pdx::get_ticks(),sb)}{unsafe{content_render(&line,sb);}}
         if unsafe{play_command::PLAY.step(sb)}{unsafe{content_render(&line,sb);}}
         if unsafe{fetch_command::FETCH.step(sb,tether_command::TETHER.in_call())}{unsafe{content_render(&line,sb);}}
@@ -2943,7 +2951,7 @@ pub extern "C" fn _start() -> ! {
             }
             if sb.total_lines!=before{unsafe{content_render(&line,sb);}}
         }
-        let msg=if registration_pending || presentation_pending || storage_owner!=0 || unsafe{DISPLAY_IO.pending() || HISTORY_STATUS.pending() || NETWORK_PROBE.busy()} || unsafe{fs_commands::FS.busy()||play_command::PLAY.busy()||fetch_command::FETCH.busy()||update_command::UPDATE.busy()||pkg_command::PKG.busy()} || unsafe{capture_command::CAPTURE.busy()||record_command::RECORD.sending()||session_command::SESSION.wants_turn()||autoconf::AUTOCONF.busy()||HELD_LEN!=0} || unsafe{tether_command::TETHER.active()||hw_command::recording()||(*core::ptr::addr_of!(wifi_command::WIFI)).busy()}{
+        let msg=if registration_pending || presentation_pending || storage_owner!=0 || unsafe{DISPLAY_IO.pending() || HISTORY_STATUS.pending() || NETWORK_PROBE.busy()} || unsafe{fs_commands::FS.busy()||play_command::PLAY.busy()||fetch_command::FETCH.busy()||update_command::UPDATE.busy()||pkg_command::PKG.busy()} || unsafe{capture_command::CAPTURE.busy()||record_command::RECORD.sending()||session_command::SESSION.wants_turn()||autoconf::AUTOCONF.busy()||HELD_LEN!=0} || unsafe{tether_command::TETHER.active()||hw_command::recording()||(*core::ptr::addr_of!(wifi_command::WIFI)).busy()||(*core::ptr::addr_of!(desk::DESK)).busy()}{
             match sex_pdx::pdx_try_listen_raw(0){Some(msg)=>msg,None=>{sex_pdx::sys_yield();continue}}
         }else{sex_pdx::pdx_listen_raw(0)};
         let capture_lines=sb.total_lines;
@@ -2963,6 +2971,10 @@ pub extern "C" fn _start() -> ! {
             let region=sex_pdx::screenshot::Rect::decode(msg.arg0);
             sex_pdx::serial_record!("[spindle.screenshot.take] x={} y={} w={} h={} full={}",region.x,region.y,region.w,region.h,region.is_full() as u8);
             unsafe{capture_command::CAPTURE.take(region,sb);content_render(&line,sb);}
+            continue;
+        }
+        if msg.type_id==sex_pdx::console_relay::OP_CONSOLE_WAKE&&msg.caller_pd==3{
+            unsafe{(*core::ptr::addr_of_mut!(desk::DESK)).wake();}
             continue;
         }
         if msg.type_id==sex_pdx::session_restore::OP_SESSION&&msg.caller_pd==3{

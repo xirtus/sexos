@@ -26,7 +26,7 @@ const FROST: &str = "\x1b[38;2;236;239;244m";
 /// Commands handled directly by Spindle / session host rather than external binaries.
 pub const SHELL_EXTRA_CMDS: &[&str] = &[
     "alias", "attach", "bars", "btop", "clear", "colors", "exit", "export", "fm", "help",
-    "history", "htop", "install", "ranger", "remove", "snapshot", "spin", "theme", "top",
+    "history", "htop", "ranger", "snapshot", "spin", "theme", "top",
     "unalias", "update", "vtcheck", "which", "write", "y", "yazi",
 ];
 
