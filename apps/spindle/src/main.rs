@@ -1079,8 +1079,9 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             unsafe{fs_commands::FS.submit_program_granted(b"kaleidoscope",args,sex_pdx::program_store::RUN_NETWORK,0,b"",sb);}
             true
         }
-        // sexshop (formerly Store): the package catalog in a window, allowed the network and packages.
-        b"sexshop" | b"store" => {
+        // Patchwork (program `sexshop`, formerly Store): the package catalog in a window,
+        // allowed the network and packages. `patchwork` is its name; `sexshop`, `store` stay.
+        b"patchwork" | b"sexshop" | b"store" => {
             unsafe{fs_commands::FS.submit_program_granted(b"sexshop",args,sex_pdx::program_store::RUN_NETWORK,0,sex_pdx::package::GRANT_TOKEN,sb);}
             true
         }

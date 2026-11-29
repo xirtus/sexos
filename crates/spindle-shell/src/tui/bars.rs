@@ -51,7 +51,7 @@ impl BarsApp {
                 ],
             ),
             BarsMode::Update => (
-                String::from("sexshop · Void-style SexOS System Sync (Su)"),
+                String::from("Patchwork · SexOS System Sync (Su)"),
                 alloc::vec![
                     Track { label: String::from("Fetching sexos-noir repo index"), total_kb: 4_250, pct: 220, rate_kbs: 7_400, speed_step: 60 },
                     Track { label: String::from("Checking /bin ELF + Wasm signatures"), total_kb: 24_900, pct: 100, rate_kbs: 11_200, speed_step: 42 },
@@ -66,14 +66,14 @@ impl BarsApp {
                     .take(5)
                     .enumerate()
                     .map(|(i, p)| Track {
-                        label: format!("Installing {}", p),
+                        label: format!("Grafting {}", p),
                         total_kb: 8_400 + (i as u64 + 1) * 4_200,
                         pct: 90,
                         rate_kbs: 9_600 + (i as u32) * 1_400,
                         speed_step: 45usize.saturating_sub(i * 4).max(24) as u16,
                     })
                     .collect();
-                (String::from("sexshop · Installing Packages (-S)"), tracks)
+                (String::from("Patchwork · Grafting Packages (-S)"), tracks)
             }
             BarsMode::Remove => {
                 let names = if pkgs.is_empty() { alloc::vec![String::from("orphan-cache")] } else { pkgs.to_vec() };
@@ -82,14 +82,14 @@ impl BarsApp {
                     .take(5)
                     .enumerate()
                     .map(|(i, p)| Track {
-                        label: format!("Removing {}", p),
+                        label: format!("Pruning {}", p),
                         total_kb: 3_200 + (i as u64) * 1_800,
                         pct: 140,
                         rate_kbs: 18_500,
                         speed_step: 58usize.saturating_sub(i * 4).max(30) as u16,
                     })
                     .collect();
-                (String::from("sexshop · Removing Packages (-R)"), tracks)
+                (String::from("Patchwork · Pruning Packages (-R)"), tracks)
             }
         };
         Self { mode, title, tracks, frame: 0, last_ms: now_ms, drawn_lines: 0, paused: false }

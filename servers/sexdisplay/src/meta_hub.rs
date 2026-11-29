@@ -447,7 +447,7 @@ fn draw_mic_icon(
     }
 }
 
-/// Crisp shopping-bag vector mark for SexShop quick launcher.
+/// Crisp shopping-bag vector mark for the Patchwork quick launcher.
 fn draw_shop_icon(
     fb: *mut u32,
     w: usize,
@@ -1148,7 +1148,7 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
         );
     }
 
-    // 7. Super-Launcher Quick Actions Dock Row (6 tiles: Spindle, Settings, SexShop, Wi-Fi, Lock, Snip).
+    // 7. Super-Launcher Quick Actions Dock Row (6 tiles: Spindle, Settings, Patchwork, Wi-Fi, Lock, Snip).
     let q_labels_full: [&[u8]; QUICK_LAUNCH_COUNT] = [b"Spindle", b"Prefs", b"Shop", b"Wi-Fi", b"Lock", b"Snip"];
     let q_labels_short: [&[u8]; QUICK_LAUNCH_COUNT] = [b"Term", b"Prefs", b"Shop", b"Wi-Fi", b"Lock", b"Snip"];
     for i in 0..QUICK_LAUNCH_COUNT {

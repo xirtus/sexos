@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! sexshop (formerly Store): macOS App Store Dark-Mode Noir GUI + CLI package client.
+//! Patchwork (program `sexshop`, formerly Store): macOS App Store Dark-Mode Noir GUI + CLI package client.
 //!
 //! Starts as `run +net +pkg sexshop` in Spindle for network downloads and package
 //! installs. Files verifies every catalog and package Ed25519 signature + SHA-256
@@ -98,7 +98,7 @@ fn ask(window: &mut Window, op: u64, arg: &[u8]) -> Said {
     }
     if status == w::DENIED && said.lines.is_empty() {
         said.lines.push(
-            b"Not allowed: start sexshop with `sexshop` (run +net +pkg sexshop).".to_vec(),
+            b"Not allowed: start Patchwork with `patchwork` (run +net +pkg sexshop).".to_vec(),
         );
         sex_pdx::serial_record!("[store.line] not allowed op={}", op);
     }
@@ -827,7 +827,7 @@ impl View {
 
         // App Store Brand Header.
         draw_sidebar_badge(self.canvas.px, w, h, &mut self.canvas.glyphs, sx, 13, NOIR_ROSE, StoreIcon::Discover);
-        draw_sans_bold(self.canvas.px, w, h, &mut self.canvas.glyphs, sx + 28, 12, sw - 32, 15, "sexshop", pal.text);
+        draw_sans_bold(self.canvas.px, w, h, &mut self.canvas.glyphs, sx + 28, 12, sw - 32, 15, "Patchwork", pal.text);
         draw_sans_sm(self.canvas.px, w, h, &mut self.canvas.glyphs, sx + 28, 30, sw - 32, "SexOS App Store", pal.text_dim);
 
         // Search Input Pill (`/` or click to type).
@@ -1883,7 +1883,7 @@ fn command(mut window: Window, line: &[u8]) -> ! {
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     let mut window = Window::open();
-    window.title(b"sexshop");
+    window.title(b"Patchwork");
     let mut raw = [0u8; w::ARGS_MAX];
     let args = files::args(&mut window, &mut raw);
     let packages = args.split(|b| *b == b' ').any(|t| t == p::GRANT_TOKEN);
@@ -1926,7 +1926,7 @@ pub extern "C" fn _start() -> ! {
     };
     if !packages {
         view.say(vec![
-            b"This run cannot install packages. Launch with `sexshop` for package grants.".to_vec(),
+            b"This run cannot graft packages. Launch with `patchwork` for package grants.".to_vec(),
         ]);
     }
     view.reload(&mut window);

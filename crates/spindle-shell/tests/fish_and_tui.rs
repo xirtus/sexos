@@ -130,7 +130,7 @@ fn bars_app_animates_to_completion_and_cancels() {
     let mut app = BarsApp::new(BarsMode::Update, &[], 0);
     let init = app.init(80, 0);
     assert!(init.exit.is_none());
-    assert!(init.bytes.contains("╭─") && init.bytes.contains("sexshop"));
+    assert!(init.bytes.contains("╭─") && init.bytes.contains("Patchwork"));
 
     let mut now = 40u64;
     let mut done = false;

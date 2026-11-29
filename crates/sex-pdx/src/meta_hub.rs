@@ -36,7 +36,7 @@ pub const NIGHT_NAMES: [&str; 4] = ["Off", "Warm", "Amber", "Deep"];
 /// Quick-launch dock action count and labels.
 pub const QUICK_LAUNCH_COUNT: usize = 6;
 pub const QUICK_LAUNCH_LABELS: [&str; QUICK_LAUNCH_COUNT] = [
-    "Spindle", "Settings", "SexShop", "Wi-Fi", "Lock", "Snip",
+    "Spindle", "Settings", "Patchwork", "Wi-Fi", "Lock", "Snip",
 ];
 
 /// Screen rectangle `(x, y, width, height)` in device pixels.

@@ -95,6 +95,7 @@ pub const COMMANDS: &[&[u8]] = &[
     b"object-search",
     b"object-tag",
     b"organize",
+    b"patchwork",
     b"pd",
     b"pkg",
     b"power",
