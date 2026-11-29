@@ -85,7 +85,10 @@ pub struct App {
     /// Each tool server's state, by index: "Connecting...", "notes 1.2: 4 tools", an error.
     mcp_state: Vec<String>,
     /// A tool call running off the window's thread (a tool server's): chat and call id.
-    tool_running: Option<(u64, String)>,
+    /// Tool calls running off the window's thread (tool servers, web, helpers): chat and call id.
+    tool_running: Vec<(u64, String)>,
+    /// Stops running helpers when the person presses Stop.
+    helpers_cancel: Arc<AtomicBool>,
     status: String,
     last_usage: Option<(Usage, f64)>,
     stick_to_bottom: bool,
@@ -125,7 +128,7 @@ impl App {
             live: None, turn: Turn::new(), always: Default::default(), checkpoints: Default::default(), waiting: None, next_job: 1, models: Vec::new(), models_state: String::new(),
             server: String::new(), fallbacks: Vec::new(), models_job: 0,
             provider_models: Vec::new(), provider_state: Vec::new(), last_pick: None,
-            mcp_tools: Vec::new(), mcp_state: Vec::new(), tool_running: None,
+            mcp_tools: Vec::new(), mcp_state: Vec::new(), tool_running: Vec::new(), helpers_cancel: Arc::new(AtomicBool::new(false)),
             status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(), personas: store::personas(), draft_personas: None,
         };
         app.refresh_models();
@@ -162,7 +165,27 @@ impl App {
             let arg = if tool == "web_search" { a.str_of("query") } else { a.str_of("url") };
             if arg.trim().is_empty() { return false; }
             w.send(Job::Web { search: tool == "web_search", arg: arg.into(), call: call_id.into() });
-            self.tool_running = Some((chat, call_id.into()));
+            self.tool_running.push((chat, call_id.into()));
+            return true;
+        }
+        if tool == "delegate" {
+            let Some(e) = self.entries.iter().find(|e| e.id == chat) else { return false };
+            let Ok((endpoint, key, kind)) = self.target(&e.chat) else { return false };
+            let a = tools::arguments(arguments).unwrap_or(vegavis_core::json::Value::Null);
+            let mut c = Chat::new();
+            c.provider = e.chat.provider.clone();
+            c.model = e.chat.model.clone();
+            if c.model.is_empty() {
+                if let Some(m) = self.settings.providers.iter().position(|p| p.name == c.provider).and_then(|i| self.provider_models.get(i)).and_then(|m| m.first()) { c.model = m.id.clone(); }
+            }
+            c.sampling = e.chat.sampling.clone();
+            if let Some(p) = self.personas.iter().find(|p| p.name.eq_ignore_ascii_case(a.str_of("persona").trim())) { p.apply(&mut c); }
+            c.system = format!("{}\n\nYou are a helper of {}, working on one task another assistant handed you. Use your tools (web_search, web_fetch, calculate) as much as the task needs, then answer with your findings only: facts, numbers and the addresses of your sources, briefly. You can't ask questions; if something is unclear, say what you assumed.", c.system, store::soul().name());
+            c.messages.push(Message::new(Role::User, a.str_of("task")));
+            let Some(w) = &self.worker else { return false };
+            if self.tool_running.is_empty() { self.helpers_cancel = Arc::new(AtomicBool::new(false)); }
+            w.send(Job::SubAgent { endpoint, key, kind, chat: c, call: call_id.into(), cancel: self.helpers_cancel.clone() });
+            self.tool_running.push((chat, call_id.into()));
             return true;
         }
         if tool == "http_request" {
@@ -173,7 +196,7 @@ impl App {
                 _ => Vec::new(),
             };
             w.send(Job::Http { method: a.str_of("method").into(), url: a.str_of("url").into(), headers, body: a.str_of("body").into(), secrets: store::secrets(), call: call_id.into() });
-            self.tool_running = Some((chat, call_id.into()));
+            self.tool_running.push((chat, call_id.into()));
             return true;
         }
         let Some((i, original)) = self.mcp_target(tool) else { return false };
@@ -181,7 +204,7 @@ impl App {
         let (Some(endpoint), Some(w)) = (Endpoint::parse(&s.url), &self.worker) else { return false };
         let name = if s.name.trim().is_empty() { format!("server{}", i + 1) } else { s.name.trim().to_string() };
         w.send(Job::McpCall { name, endpoint, key: mcp_key(s), original, arguments: arguments.into(), call: call_id.into() });
-        self.tool_running = Some((chat, call_id.into()));
+        self.tool_running.push((chat, call_id.into()));
         true
     }
 
@@ -358,7 +381,7 @@ impl App {
         Turn { rounds: 0, always: self.always.get(&id).cloned().unwrap_or_default(), extra: self.mcp_tools.iter().map(|(_, t)| t.tool.clone()).collect() }
     }
 
-    fn busy(&self) -> bool { self.live.is_some() || self.waiting.is_some() || self.tool_running.is_some() }
+    fn busy(&self) -> bool { self.live.is_some() || self.waiting.is_some() || !self.tool_running.is_empty() }
     #[cfg_attr(target_os = "hermit", allow(dead_code))]
     pub fn is_busy(&self) -> bool { self.busy() }
 
@@ -424,6 +447,11 @@ impl App {
     /// Esc or Stop: the answer ends now with what has arrived, even if the server is
     /// stalled mid-read (its thread finishes on its own and is ignored).
     pub fn stop(&mut self) {
+        self.helpers_cancel.store(true, Ordering::Relaxed);
+        let now = platform::now();
+        for (chat, call) in std::mem::take(&mut self.tool_running) {
+            if let Some(e) = self.entry(chat) { Turn::result(&mut e.chat, &call, "Not finished: the person stopped the answer.", now); e.keep(); }
+        }
         if let Some(l) = self.live.take() {
             l.cancel.store(true, Ordering::Relaxed);
             let time = l.started;
@@ -479,9 +507,10 @@ impl App {
                     self.turn.extra = extra;
                 }
                 Reply::ToolDone(call, out) => {
-                    if let Some((chat, _)) = self.tool_running.take_if(|(_, c)| *c == call) {
+                    if let Some(i) = self.tool_running.iter().position(|(_, c)| *c == call) {
+                        let (chat, _) = self.tool_running.remove(i);
                         if let Some(e) = self.entry(chat) { Turn::result(&mut e.chat, &call, &out, platform::now()); }
-                        self.run_tools();
+                        if self.tool_running.is_empty() { self.run_tools(); }
                     }
                 }
                 Reply::ProviderModels(i, r) => {
@@ -574,6 +603,19 @@ impl App {
                 return;
             };
             if p.gate == Gate::Ask { return; }
+            // Helpers run side by side: start every delegate call waiting in a row.
+            if p.call.name == "delegate" && !matches!(p.gate, Gate::Refuse(_)) {
+                let chat = w.chat;
+                let n = w.calls.iter().take_while(|c| c.call.name == "delegate" && !matches!(c.gate, Gate::Refuse(_) | Gate::Ask)).count();
+                let batch: Vec<Pending> = w.calls.drain(..n).collect();
+                let mut started = false;
+                for c in batch {
+                    if self.dispatch_mcp(chat, &c.call.id, &c.call.name, &c.call.arguments) { started = true; }
+                    else if let Some(e) = self.entry(chat) { Turn::result(&mut e.chat, &c.call.id, "No helper could start (no model or no network).", platform::now()); }
+                }
+                if started { return; }
+                continue;
+            }
             let p = w.calls.remove(0);
             let chat = w.chat;
             if !matches!(p.gate, Gate::Refuse(_)) && self.dispatch_mcp(chat, &p.call.id, &p.call.name, &p.call.arguments) { return; }
@@ -1217,7 +1259,7 @@ impl App {
                                 ui.horizontal(|ui| {
                                     if ui.small_button("Copy").clicked() { ui.ctx().copy_text(m.content.clone()); }
                                     if ui.small_button("\u{21BB} Regenerate").on_hover_text("Ctrl+R").clicked() { regenerate = true; }
-                                    if ui.small_button("\u{2442} Branch").on_hover_text("A new chat from here, to try another direction").clicked() { branch = Some((Some(i), None)); }
+                                    if ui.small_button("Branch").on_hover_text("A new chat from here, to try another direction").clicked() { branch = Some((Some(i), None)); }
                                 });
                             }
                             ui.add_space(14.0);
@@ -1587,7 +1629,7 @@ fn assistant(ui: &mut egui::Ui, m: &Message, chat: &Chat, p: &Palette, size: f32
 fn chat_tools(chat: &Chat) -> Vec<String> {
     let mut v = chat.tools.clone();
     if v.iter().any(|t| t == "write_file") {
-        for t in ["search_files", "edit_file", "qlue", "qlue_write", "use_skill", "remember", "forget", "update_soul", "set_name", "create_routine", "list_routines", "cancel_routine", "notify", "web_search", "web_fetch", "http_request", "list_secrets"] { if !v.iter().any(|x| x == t) { v.push(t.into()); } }
+        for t in ["search_files", "edit_file", "qlue", "qlue_write", "delegate", "use_skill", "remember", "forget", "update_soul", "set_name", "create_routine", "list_routines", "cancel_routine", "notify", "web_search", "web_fetch", "http_request", "list_secrets"] { if !v.iter().any(|x| x == t) { v.push(t.into()); } }
     }
     v
 }

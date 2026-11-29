@@ -68,6 +68,9 @@ pub enum Job {
     HubFiles { repo: String },
     /// Download a model into the models folder as `name` (resuming a `.part` file).
     Download { url: String, name: String, cancel: Arc<AtomicBool> },
+    /// A helper agent (`delegate`): `chat` holds its instructions and the task; it runs
+    /// its own tool loop with read-only tools and answers its findings to call `call`.
+    SubAgent { endpoint: Endpoint, key: String, kind: Kind, chat: vegavis_core::chat::Chat, call: String, cancel: Arc<AtomicBool> },
     /// Run `original` on a tool server for the model's call `call`.
     McpCall { name: String, endpoint: Endpoint, key: String, original: String, arguments: String, call: String },
 }
@@ -135,6 +138,9 @@ impl Worker {
             Job::Download { url, name, cancel } => {
                 let r = download(&url, &name, &cancel, &tx);
                 let _ = tx.send(Reply::Downloaded(r.map(|_| name)));
+            }
+            Job::SubAgent { endpoint, key, kind, chat, call, cancel } => {
+                let _ = tx.send(Reply::ToolDone(call, subagent(endpoint, &key, kind, chat, &cancel)));
             }
             Job::McpList { server, name, endpoint, key } => {
                 let mut c = McpClient::new(&name, endpoint, &key, Net);
@@ -286,4 +292,45 @@ mod tests {
         assert!(rx.try_iter().any(|r| matches!(r, Reply::Progress(40, Some(40)))));
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// The tools a helper may use: reading the web and arithmetic, nothing that changes anything.
+pub const HELPER_TOOLS: [&str; 4] = ["web_search", "web_fetch", "calculate", "current_time"];
+
+/// A helper's whole run: ask, run its tool calls, ask again, until it answers in words
+/// (at most 8 rounds); its last answer is the result.
+fn subagent(endpoint: Endpoint, key: &str, kind: Kind, mut chat: vegavis_core::chat::Chat, cancel: &AtomicBool) -> String {
+    use vegavis_core::agent::{Next, Turn};
+    use vegavis_core::openai::Assembler;
+    let specs = vegavis_core::tools::specs_for(&HELPER_TOOLS.map(String::from));
+    let mut turn = Turn::new();
+    for _ in 0..8 {
+        if cancel.load(Ordering::Relaxed) { return "The helper was stopped.".into(); }
+        let body = vegavis_core::provider::chat_body(kind, &chat, &specs, &[], true);
+        let mut asm = Assembler::new();
+        let mut b = HttpBackend::new(endpoint.clone(), key, Net).with_kind(kind);
+        if let Err(e) = b.chat(&body, &mut |d| { if cancel.load(Ordering::Relaxed) { return Flow::Stop; } asm.event(d); Flow::More }) {
+            return format!("The helper couldn't reach its model: {e}");
+        }
+        match turn.answered(&mut chat, asm, crate::platform::now()) {
+            Next::Tools(calls) => for p in calls {
+                let a = vegavis_core::tools::arguments(&p.call.arguments).unwrap_or(vegavis_core::json::Value::Null);
+                let out = match p.call.name.as_str() {
+                    "web_search" => web(true, a.str_of("query")),
+                    "web_fetch" => web(false, a.str_of("url")),
+                    "calculate" => vegavis_core::tools::calculate(a.str_of("expression")).map(vegavis_core::tools::format_number).unwrap_or_else(|e| e),
+                    "current_time" => crate::platform::time_text(crate::platform::now()),
+                    other => format!("{other} isn't available to a helper."),
+                };
+                Turn::result(&mut chat, &p.call.id, &out, crate::platform::now());
+            },
+            Next::Failed(e) => return format!("The helper failed: {e}"),
+            _ => {
+                let answer = chat.messages.iter().rev().find(|m| m.role == vegavis_core::chat::Role::Assistant).map(|m| m.content.trim().to_string()).unwrap_or_default();
+                return if answer.is_empty() { "The helper found nothing to report.".into() } else { answer };
+            }
+        }
+    }
+    let last = chat.messages.iter().rev().find(|m| m.role == vegavis_core::chat::Role::Assistant && !m.content.trim().is_empty()).map(|m| m.content.clone()).unwrap_or_default();
+    format!("The helper ran out of rounds. Its last notes: {last}")
 }
