@@ -23,6 +23,28 @@ fn file_for(root: &Path, url: &str) -> Option<PathBuf> {
 
 fn load(root: &Path, url: &str) -> Option<Vec<u8>> { std::fs::read(file_for(root, url)?).ok() }
 
+/// One request on the real network (curl), for SITE_LIVE runs.
+fn live(url: &str, ask: &sex_js::FetchAsk) -> (u16, Vec<u8>) {
+    let dir = std::env::temp_dir();
+    let (body_file, out_file) = (dir.join(format!("site-body-{}", ask.id)), dir.join(format!("site-out-{}", ask.id)));
+    let mut c = std::process::Command::new("curl");
+    c.args(["-sS", "--compressed", "-o"]).arg(&out_file).args(["-w", "%{http_code}", "-X", if ask.method.is_empty() { "GET" } else { &ask.method }]);
+    c.args(["-A", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"]);
+    for (k, v) in ask.header_pairs() { c.arg("-H").arg(format!("{k}: {v}")); }
+    if !ask.body.is_empty() { std::fs::write(&body_file, &ask.body).unwrap(); c.arg("--data-binary").arg(format!("@{}", body_file.display())); }
+    c.arg(url);
+    let _ = std::fs::remove_file(&out_file);
+    let out = c.output().ok();
+    let status = out.as_ref().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).unwrap_or(0);
+    let body = std::fs::read(&out_file).unwrap_or_default();
+    eprintln!("live {status} {} bytes {} {url}", body.len(), if ask.method.is_empty() { "GET" } else { &ask.method });
+    if status == 0 || status >= 400 {
+        eprintln!("  live reply: {} | curl: {}", String::from_utf8_lossy(&body[..body.len().min(400)]).replace('\n', " "), out.map(|o| String::from_utf8_lossy(&o.stderr).into_owned()).unwrap_or_default());
+        if !ask.body.is_empty() { eprintln!("  asked with: {} | {}", ask.headers.replace('\n', " ; "), String::from_utf8_lossy(&ask.body[..ask.body.len().min(600)])); }
+    }
+    (status, body)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = PathBuf::from(&args[0]);
@@ -85,15 +107,49 @@ fn main() {
     }
     script.dispatch("ready").unwrap();
     // Timers, frames and fetches (answered from ROOT) for up to two seconds of page time.
-    for _ in 0..200 {
+    let ticks: usize = std::env::var("SITE_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
+    // SITE_EVAL=file.js runs a probe in the page once it settles; with SITE_AFTER=N
+    // the page then runs N more ticks (a probe that clicks, then what follows).
+    let after: usize = std::env::var("SITE_AFTER").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    for round in 0..2 {
+    if round == 1 {
+        if let Ok(probe) = std::env::var("SITE_EVAL") { let r = script.eval(&std::fs::read_to_string(probe).unwrap(), "probe.js"); eprintln!("probe {:?}", r.err()); }
+        if after == 0 { break; }
+        script.dispatch("tick").unwrap();
+    }
+    for _ in 0..(if round == 0 { ticks } else { after }) {
         let asked = std::mem::take(&mut script.page_mut().fetches);
         for ask in &asked {
             let abs = sex_html::url::resolve(&url, &ask.url).unwrap_or(ask.url.clone());
-            let (status, body) = match load(&root, &abs) { Some(b) => (200, b), None => (404, Vec::new()) };
+            let (status, body) = match load(&root, &abs) {
+                Some(b) if ask.method.is_empty() || ask.method == "GET" => (200, b),
+                // SITE_LIVE=1: what the snapshot lacks (and every POST) goes to the network.
+                _ if std::env::var("SITE_LIVE").is_ok() => live(&abs, ask),
+                Some(b) => (200, b),
+                None => (404, Vec::new()),
+            };
             eprintln!("fetch {status} {abs}");
             let n = body.len();
             script.page_mut().keep_body(ask.id, status, body);
             script.dispatch(&format!("fetched\t{}\t{status}\t{n}", ask.id)).unwrap();
+        }
+        // <script src> the page added (YouTube's player), as Kaleidoscope serves them.
+        let classic = std::mem::take(&mut script.page_mut().classic_scripts);
+        for ask in classic {
+            let abs = sex_html::url::resolve(&url, &ask.url).unwrap_or(ask.url.clone());
+            let body = load(&root, &abs).or_else(|| if std::env::var("SITE_LIVE").is_ok() {
+                let (st, b) = live(&abs, &sex_js::FetchAsk { url: abs.clone(), ..Default::default() });
+                (200..300).contains(&st).then_some(b)
+            } else { None });
+            eprintln!("classic script {} {abs}", if body.is_some() { "ok" } else { "MISSING" });
+            if let Some(b) = &body {
+                let _ = script.dispatch(&format!("script\t{}", ask.node));
+                let t = std::time::Instant::now();
+                let r = script.eval_resource(&String::from_utf8_lossy(b), &abs, false);
+                eprintln!("ran classic {:?} in {} ms", r.err(), t.elapsed().as_millis());
+                let _ = script.dispatch("script\t");
+            }
+            let _ = script.dispatch(&format!("scriptend\t{}\t{}", ask.node, body.is_some() as u8));
         }
         // Modules that import() calls wait for.
         let wanted = script.modules_wanted();
@@ -110,9 +166,8 @@ fn main() {
         if next < 0 && script.page().fetches.is_empty() && script.page().modules_wanted.is_empty() { break; }
         std::thread::sleep(std::time::Duration::from_millis(next.clamp(0, 10) as u64));
     }
-    eprintln!("scripts took {} ms", started.elapsed().as_millis());
-    // SITE_EVAL=file.js runs a probe in the page once it settles (its console.log shows below).
-    if let Ok(probe) = std::env::var("SITE_EVAL") { let _ = script.eval(&std::fs::read_to_string(probe).unwrap(), "probe.js"); }
+    }
+    eprintln!("scripts took {} ms, navigate={:?}", started.elapsed().as_millis(), script.page().navigate);
     for (l, t) in script.page_mut().log.drain(..) { eprintln!("console {l}: {}", t.lines().take(usize::MAX.min(std::env::var("SITE_LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(4))).collect::<Vec<_>>().join(" | ")); }
     let sheet_refs: Vec<&str> = sheets.iter().map(|s| s.as_str()).collect();
     let lt = std::time::Instant::now();

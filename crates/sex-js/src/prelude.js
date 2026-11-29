@@ -4789,14 +4789,32 @@
   function fetch(input, init) {
     init = init || {};
     const isReq = input instanceof Request;
+    const slots = isReq ? requestSlots.get(input) : undefined;
     const like = isReq || (input && typeof input === 'object' && 'url' in input);
-    const url = String(like ? input.url : input);
-    const method = String(init.method || (like && input.method) || 'GET').toUpperCase();
-    const headers = new Headers(init.headers || (like && input.headers) || undefined);
+    const from = slots || input;
+    const url = String(like ? from.url : input);
+    const method = String(init.method || (like && from.method) || 'GET').toUpperCase();
+    const headers = new Headers(init.headers || (like && from.headers) || undefined);
     const body = init.body !== undefined ? init.body : isReq ? input._src : like ? input.body : undefined;
-    const signal = init.signal || (like ? input.signal : undefined);
-    const credentials = String(init.credentials || (like && input.credentials) || 'same-origin') === 'include';
+    const signal = init.signal || (like ? from.signal : undefined);
+    const credentials = String(init.credentials || (like && from.credentials) || 'same-origin') === 'include';
     if (signal && signal.aborted) return Promise.reject(signal.reason);
+    // data: addresses are answered here, as a browser does, without the network.
+    if (/^data:/i.test(url)) {
+      const comma = url.indexOf(',');
+      if (comma < 0) return Promise.reject(new TypeError('Failed to fetch'));
+      const meta = url.slice(5, comma), payload = url.slice(comma + 1);
+      const b64 = /;base64$/i.test(meta);
+      let bytes;
+      try {
+        if (b64) { const bin = atob(decodeURIComponent(payload).replace(/\s+/g, '')); bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); }
+        else bytes = new TextEncoder().encode(decodeURIComponent(payload));
+      } catch (e) { return Promise.reject(new TypeError('Failed to fetch')); }
+      const type = (b64 ? meta.slice(0, -7) : meta) || 'text/plain;charset=US-ASCII';
+      const r = new Response(bytes, { status: 200, statusText: 'OK', headers: { 'content-type': type } });
+      try { Object.defineProperty(r, 'url', { value: url, configurable: true }); } catch (e) {}
+      return Promise.resolve(r);
+    }
     const send = body => new Promise((resolve, reject) => {
       let id = null;
       // An aborted load is forgotten; the browser drops its body when it comes.
@@ -4814,6 +4832,11 @@
     });
     return body instanceof ReadableStream ? readAll(body).then(send) : send(body);
   }
+  // What a Request was made with, out of the page's reach: fetch uses these, as a
+  // browser uses its internal slots. YouTube checks for a patched fetch by redefining
+  // url/method on a data: Request and expecting the data: answer; reading the
+  // properties instead POSTed to its player address, failed, and played nothing.
+  const requestSlots = new WeakMap();
   class Request {
     constructor(input, init) {
       init = init || {};
@@ -4830,11 +4853,14 @@
       if (body !== null && body !== undefined && (this.method === 'GET' || this.method === 'HEAD')) throw new TypeError('Request with GET/HEAD method cannot have body.');
       this._src = body === undefined || body === null ? null : body instanceof URLSearchParams ? body.toString() : body;
       if (this._src !== null) bodyType(body, this.headers);
+      requestSlots.set(this, { url: this.url, method: this.method, headers: this.headers, signal: this.signal, credentials: this.credentials });
     }
     clone() {
       const c = Object.create(Request.prototype);
       Object.assign(c, this, { headers: new Headers(this.headers), _used: false, _stream: null, _id: null });
       c._src = this._split();
+      const slots = requestSlots.get(this);
+      if (slots) requestSlots.set(c, Object.assign({}, slots, { headers: c.headers }));
       return c;
     }
   }
