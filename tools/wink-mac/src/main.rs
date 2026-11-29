@@ -173,7 +173,10 @@ async fn transact(ws: &mut Ws, c: &mut Crypter, command: u8, cbor: &[u8]) -> Res
 }
 
 async fn finish(mut ws: Ws, mut c: Crypter) {
+    // Say goodbye, then let the phone close the tunnel itself: hanging up first makes the
+    // phone report "couldn't connect" even though it finished.
     if let Ok(f) = c.encrypt(&hybrid::shutdown_frame()) { let _ = ws.send(Message::Binary(f)).await; }
+    let _ = tokio::time::timeout(Duration::from_secs(5), async { while let Some(Ok(m)) = ws.next().await { if m.is_close() { break } } }).await;
     let _ = ws.close(None).await;
 }
 
