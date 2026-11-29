@@ -95,6 +95,57 @@ mod program {
         }
     }
 
+    /// The file the painting is (one the person chose in Loom, `@/...`), once it has one.
+    static mut DOC: Option<alloc::vec::Vec<u8>> = None;
+
+    /// The format a file's name asks for.
+    fn format_of(path: &[u8]) -> Option<&'static str> {
+        let ext = path.rsplit(|b| *b == b'.').next()?.to_ascii_lowercase();
+        Some(match ext.as_slice() { b"png" => "png", b"jpg" | b"jpeg" => "jpg", b"webp" => "webp", b"psd" => "psd", b"ora" => "ora", _ => return None })
+    }
+
+    /// Ctrl+S writes the painting's own file; with none yet (or Ctrl+Shift+S) Loom's Save
+    /// As dialog asks where. The name's extension picks the format; OpenRaster keeps layers.
+    fn save_doc(app: &mut App, b: &Batik, ask: bool) {
+        let current = if ask { None } else { unsafe { (*core::ptr::addr_of!(DOC)).clone() } };
+        let suggestion: &[u8] = b"painting.ora";
+        let path = match sex_app::doc::save_target(&mut app.window, current.as_deref(), suggestion) {
+            Ok(p) => p,
+            Err(e) => { sex_pdx::serial_record!("[batik.pick.refused] status={}", e); return; }
+        };
+        let fmt = format_of(&path).unwrap_or("ora");
+        let encoded = match fmt { "png" => b.encode_png(), "jpg" => b.encode_jpeg(90), "webp" => b.encode_webp(), "psd" => b.encode_psd(), _ => b.encode_ora() };
+        let bytes = match encoded { Ok(bytes) => bytes, Err(e) => { sex_pdx::serial_record!("[batik.export_err] fmt={} encode error={:?}", fmt, e); return; } };
+        match sex_app::files::write(&mut app.window, &path, &bytes).and_then(|_| sex_app::files::sync(&mut app.window)) {
+            Ok(()) => {
+                sex_pdx::serial_record!("[batik.saved] file={} fmt={} bytes={}", core::str::from_utf8(&path).unwrap_or("?"), fmt, bytes.len());
+                unsafe { *core::ptr::addr_of_mut!(DOC) = Some(path); }
+            }
+            Err(e) => sex_pdx::serial_record!("[batik.export_err] fmt={} write error={}", fmt, e),
+        }
+    }
+
+    /// Ctrl+O: Loom's Open dialog; the chosen picture or OpenRaster file becomes the painting.
+    fn open_doc(app: &mut App, b: &mut Batik) {
+        let path = match sex_app::doc::open_target(&mut app.window) {
+            Ok(p) => p,
+            Err(e) => { sex_pdx::serial_record!("[batik.pick.refused] status={}", e); return; }
+        };
+        let size = sex_app::files::size(&mut app.window, &path).unwrap_or(0) as usize;
+        if size == 0 || size > 64 * 1024 * 1024 { sex_pdx::serial_record!("[batik.import_err] size={}", size); return; }
+        let mut buf = alloc::vec![0u8; size];
+        match sex_app::files::read(&mut app.window, &path, &mut buf) {
+            Ok(n) => match b.import_bytes(&buf[..n], &mut app.ui) {
+                Ok(()) => {
+                    sex_pdx::serial_record!("[batik.opened] file={} layers={} w={} h={}", core::str::from_utf8(&path).unwrap_or("?"), b.doc.layers.len(), b.doc.width, b.doc.height);
+                    unsafe { *core::ptr::addr_of_mut!(DOC) = format_of(&path).map(|_| path); }
+                }
+                Err(e) => sex_pdx::serial_record!("[batik.import_err] decode error={:?}", e),
+            },
+            Err(e) => sex_pdx::serial_record!("[batik.import_err] read error={}", e),
+        }
+    }
+
     fn import_file(app: &mut App, b: &mut Batik, fmt: &str) {
         let filename: &[u8] = match fmt {
             "png" => b"painting.png",
@@ -183,7 +234,15 @@ mod program {
                 }
             }
             if let Response::Command(ref cmd) = r {
-                if cmd == "batik.export-png" {
+                if cmd == "batik.save" || cmd == "batik.save-as" {
+                    save_doc(app, batik, cmd == "batik.save-as");
+                    changed = true;
+                    continue;
+                } else if cmd == "batik.open" {
+                    open_doc(app, batik);
+                    changed = true;
+                    continue;
+                } else if cmd == "batik.export-png" {
                     export_file(app, batik, "png");
                     changed = true;
                     continue;

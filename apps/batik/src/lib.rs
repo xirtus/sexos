@@ -212,7 +212,10 @@ impl Batik {
 
         // Register commands and shortcuts
         for c in [
-            Command::new("batik.export-png", "Export PNG").shortcut("Ctrl+S"),
+            Command::new("batik.save", "Save").shortcut("Ctrl+S"),
+            Command::new("batik.save-as", "Save As\u{2026}").shortcut("Ctrl+Shift+S"),
+            Command::new("batik.open", "Open\u{2026}").shortcut("Ctrl+O"),
+            Command::new("batik.export-png", "Export PNG"),
             Command::new("batik.export-jpg", "Export JPEG"),
             Command::new("batik.export-webp", "Export WebP"),
             Command::new("batik.export-psd", "Export PSD"),
