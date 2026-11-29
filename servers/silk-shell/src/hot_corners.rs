@@ -65,6 +65,11 @@ impl Tracker {
     /// Disarmed until the pointer is first seen away from the corners.
     pub const fn new() -> Self { Tracker { armed: false, since: None } }
     pub fn armed(&self) -> bool { self.armed }
+    /// Milliseconds until a corner the pointer rests in fires, if one is counting down:
+    /// a still pointer sends no input, so the Shell must wake by itself to see it.
+    pub fn pending_ms(&self, now_ms: u64) -> Option<u64> {
+        self.since.map(|t| DWELL_MS.saturating_sub(now_ms.saturating_sub(t)).max(1))
+    }
     /// The pointer is at `x`,`y` on a `w`×`h` screen at `now_ms`; `held`: a button
     /// is down or something holds the pointer. The corner that fires now, if one
     /// does. A press while in the corner (a click meant for what is there) or a

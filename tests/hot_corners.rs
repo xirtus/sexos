@@ -92,3 +92,15 @@ fn settings_map_to_actions() {
     let names: Vec<&str> = ACTIONS.iter().map(|a| a.name()).collect();
     assert_eq!(names, ["none", "overview", "launcher", "notifications", "lock"], "sex_config::CORNER_ACTIONS order");
 }
+
+#[test]
+fn resting_in_a_corner_asks_for_a_wake() {
+    let mut t = Tracker::new();
+    assert_eq!(t.update(400, 300, W, H, false, 0), None);
+    assert_eq!(t.pending_ms(0), None);
+    assert_eq!(t.update(0, 0, W, H, false, 100), None);
+    assert_eq!(t.pending_ms(100), Some(DWELL_MS));
+    assert_eq!(t.pending_ms(100 + DWELL_MS - 50), Some(50));
+    assert_eq!(t.update(0, 0, W, H, false, 100 + DWELL_MS), Some(Corner::TopLeft));
+    assert_eq!(t.pending_ms(100 + DWELL_MS), None);
+}
