@@ -320,22 +320,29 @@ pub fn verify(code: &[Instr]) -> Result<(), String> {
 
 /// Expected cycles until a result can be used, for ordering only (the stalls and
 /// scoreboards [`schedule`] sets are what make the code correct).
-fn expected_latency(op: &Op) -> u32 {
+fn expected_latency<R: Copy>(op: &OpR<R>) -> u32 {
     match op {
         OpR::Ldg { .. } => 300,
         OpR::Lds { .. } | OpR::ShflBfly { .. } => 30,
         o if o.variable_latency() => 20,
-        o => latency(o) as u32,
+        OpR::Fadd { .. } | OpR::Fmul { .. } | OpR::Ffma { .. } | OpR::Fmnmx { .. } => 4,
+        OpR::ImadWide { .. } | OpR::ImadHi { .. } => 6,
+        _ => 5,
     }
 }
 
 /// Instructions that stay where they are: control flow, convergence and barriers.
 fn pinned(i: &Instr) -> bool {
-    matches!(i.op, OpR::Bra { .. } | OpR::Exit | OpR::Bssy { .. } | OpR::Bsync { .. } | OpR::BarSync | OpR::Nop)
+    pinned_op(&i.op)
+}
+
+/// Control flow, convergence and barriers never move.
+pub fn pinned_op<R>(op: &OpR<R>) -> bool {
+    matches!(op, OpR::Bra { .. } | OpR::Exit | OpR::Bssy { .. } | OpR::Bsync { .. } | OpR::BarSync)
 }
 
 /// Global (0) or shared (1) memory, and whether the op writes it.
-fn memory(op: &Op) -> Option<(u8, bool)> {
+fn memory<R>(op: &OpR<R>) -> Option<(u8, bool)> {
     match op {
         OpR::Ldg { .. } => Some((0, false)),
         OpR::Stg { .. } => Some((0, true)),
@@ -371,35 +378,70 @@ pub fn reorder(code: Vec<Instr>) -> Vec<Instr> {
 }
 
 fn reorder_block(b: &[Instr]) -> Vec<Instr> {
-    let n = b.len();
-    if n < 2 {
-        return b.to_vec();
+    let g: Vec<Node> = b
+        .iter()
+        .map(|i| {
+            let u = uses(i);
+            Node {
+                reads: u.reads.iter().map(|&r| r as u64).collect(),
+                writes: u.writes.iter().map(|&r| r as u64).collect(),
+                pred_reads: u.pred_reads.iter().map(|&p| p as u64).collect(),
+                pred_writes: u.pred_writes.iter().map(|&p| p as u64).collect(),
+                predicated: i.pred != PT,
+                mem: memory(&i.op),
+                lat: expected_latency(&i.op),
+            }
+        })
+        .collect();
+    order(&g).into_iter().map(|i| b[i]).collect()
+}
+
+/// One instruction as the list scheduler sees it: registers and predicates by any
+/// name (physical, or virtual before allocation).
+pub struct Node {
+    pub reads: Vec<u64>,
+    pub writes: Vec<u64>,
+    pub pred_reads: Vec<u64>,
+    pub pred_writes: Vec<u64>,
+    pub predicated: bool,
+    pub mem: Option<(u8, bool)>,
+    pub lat: u32,
+}
+
+impl Node {
+    pub fn new<R: Copy>(op: &OpR<R>) -> Node {
+        Node { reads: Vec::new(), writes: Vec::new(), pred_reads: Vec::new(), pred_writes: Vec::new(), predicated: false, mem: memory(op), lat: expected_latency(op) }
     }
-    let u: Vec<Uses> = b.iter().map(uses).collect();
+}
+
+/// The issue order for one basic block (a permutation of `0..g.len()`).
+pub fn order(g: &[Node]) -> Vec<usize> {
+    let n = g.len();
+    if n < 2 {
+        return (0..n).collect();
+    }
     // succ[i]: (j, cycles j must wait after i issues).
     let mut succ: Vec<Vec<(usize, u32)>> = vec![Vec::new(); n];
     let mut preds = vec![0usize; n];
+    let hit = |a: &[u64], b: &[u64]| a.iter().any(|x| b.contains(x));
     for j in 0..n {
         for i in 0..j {
-            let raw = u[j].reads.iter().any(|r| u[i].writes.contains(r))
-                || u[j].pred_reads.iter().any(|p| u[i].pred_writes.contains(p));
-            let war = u[j].writes.iter().any(|r| u[i].reads.contains(r))
-                || u[j].pred_writes.iter().any(|p| u[i].pred_reads.contains(p));
-            let waw = u[j].writes.iter().any(|r| u[i].writes.contains(r))
-                || u[j].pred_writes.iter().any(|p| u[i].pred_writes.contains(p));
-            let mem = match (memory(&b[i].op), memory(&b[j].op)) {
+            let (x, y) = (&g[i], &g[j]);
+            let raw_r = hit(&y.reads, &x.writes);
+            let raw_p = hit(&y.pred_reads, &x.pred_writes);
+            let war = hit(&y.writes, &x.reads) || hit(&y.pred_writes, &x.pred_reads);
+            let waw = hit(&y.writes, &x.writes) || hit(&y.pred_writes, &x.pred_writes);
+            let mem = match (x.mem, y.mem) {
                 (Some((si, wi)), Some((sj, wj))) => si == sj && (wi || wj),
                 _ => false,
             };
-            // Predicated writes keep the old value in other lanes: they read it too.
-            let partial = b[j].pred != PT && u[j].writes.iter().any(|r| u[i].writes.contains(r));
-            if raw || war || waw || mem || partial {
-                let lat = if raw {
-                    if u[j].pred_reads.iter().any(|p| u[i].pred_writes.contains(p)) {
-                        PRED_LATENCY as u32
-                    } else {
-                        expected_latency(&b[i].op)
-                    }
+            // A predicated write keeps the old value in other lanes: it reads it too.
+            let partial = y.predicated && hit(&y.writes, &x.writes);
+            if raw_r || raw_p || war || waw || mem || partial {
+                let lat = if raw_p {
+                    PRED_LATENCY as u32
+                } else if raw_r || partial {
+                    x.lat
                 } else {
                     1
                 };
@@ -415,9 +457,9 @@ fn reorder_block(b: &[Instr]) -> Vec<Instr> {
     }
     let mut earliest = vec![0u32; n];
     let mut done = vec![false; n];
-    let mut order = Vec::with_capacity(n);
+    let mut out = Vec::with_capacity(n);
     let mut t = 0u32;
-    while order.len() < n {
+    while out.len() < n {
         let ready = (0..n).filter(|&i| !done[i] && preds[i] == 0);
         // Among those ready, the ones that can issue now; else the soonest.
         let pick = ready
@@ -428,11 +470,11 @@ fn reorder_block(b: &[Instr]) -> Vec<Instr> {
             .unwrap();
         t = t.max(earliest[pick]) + 1;
         done[pick] = true;
-        order.push(pick);
+        out.push(pick);
         for &(j, l) in &succ[pick] {
             preds[j] -= 1;
             earliest[j] = earliest[j].max(t - 1 + l);
         }
     }
-    order.into_iter().map(|i| b[i]).collect()
+    out
 }

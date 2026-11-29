@@ -13,6 +13,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use crate::abi;
+use crate::sched;
 use crate::sm86::{self, Cmp, Ctl, Instr, Mem, Mufu, OpR, SrcR};
 use crate::spirv::{builtin, deco, op, storage, Error, Module, EXEC_MODEL_GL_COMPUTE, EXEC_MODE_LOCAL_SIZE, GLSL_COS, GLSL_EXP, GLSL_FMA, GLSL_FMAX, GLSL_INVERSE_SQRT, GLSL_SIN, GLSL_UNPACK_HALF_2X16};
 
@@ -96,6 +97,7 @@ pub struct Kernel {
     pub barriers: u32,
 }
 
+#[derive(Clone, Copy)]
 struct VInstr {
     pred: Option<(u8, bool)>,
     op: OpR<VReg>,
@@ -709,6 +711,7 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
     l.code.push(VInstr { pred: None, op: OpR::Exit, target: None });
 
     copy_propagate(&mut l.code, l.widths.len(), &l.label_at);
+    reorder_virtual(&mut l.code, &l.label_at);
     let (mut code, regs) = allocate(&l.code, &l.widths, &l.loops)?;
     // Drop the copies propagated away and the moves allocation made no-ops, then point
     // branches at the compacted positions.
@@ -1303,6 +1306,57 @@ fn scan(ranges: &[Option<(usize, usize)>], widths: &dyn Fn(usize) -> usize, slot
         }
     }
     Ok((phys, high))
+}
+
+/// List scheduling before allocation, where only true dependences constrain the
+/// order (after allocation, reused registers add false ones). Blocks are the runs
+/// between branch targets and control flow, so positions of labels and loops stay.
+fn reorder_virtual(code: &mut [VInstr], label_at: &BTreeMap<u32, usize>) {
+    let labels: BTreeSet<usize> = label_at.values().copied().collect();
+    let key = |r: VReg, k: u8| (r.0 as u64) << 8 | (r.1 + k) as u64;
+    let mut start = 0;
+    while start < code.len() {
+        if sched::pinned_op(&code[start].op) {
+            start += 1;
+            continue;
+        }
+        let mut end = start + 1;
+        while end < code.len() && !sched::pinned_op(&code[end].op) && !labels.contains(&end) {
+            end += 1;
+        }
+        let nodes: Vec<sched::Node> = code[start..end]
+            .iter()
+            .map(|vi| {
+                let mut n = sched::Node::new(&vi.op);
+                vi.op.regs(&mut |r: VReg, def, w| {
+                    if r != VRZ {
+                        for k in 0..w {
+                            if def { n.writes.push(key(r, k)) } else { n.reads.push(key(r, k)) }
+                        }
+                    }
+                });
+                if let Some((p, _)) = vi.pred {
+                    n.predicated = true;
+                    n.pred_reads.push(p as u64);
+                }
+                match vi.op {
+                    OpR::Isetp { p, acc, .. } => {
+                        if acc != VPT {
+                            n.pred_reads.push(acc as u64);
+                        }
+                        n.pred_writes.push(p as u64);
+                    }
+                    OpR::Fsetp { p, .. } => n.pred_writes.push(p as u64),
+                    _ => {}
+                }
+                n
+            })
+            .collect();
+        let order = sched::order(&nodes);
+        let block: Vec<VInstr> = order.iter().map(|&i| code[start + i]).collect();
+        code[start..end].copy_from_slice(&block);
+        start = end;
+    }
 }
 
 /// Copy propagation: `MOV d, s` where `d` is written only there goes away and every

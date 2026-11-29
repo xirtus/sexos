@@ -34,24 +34,24 @@ fn vector_add_listing() {
     assert_eq!(k.push_bytes, 4);
     assert_eq!(k.regs, 16);
     let want = "\
-S2R R6, SR_TID.X
-S2R R7, SR_CTAID.X
-MOV R0, c[0x0][0x100]
-MOV R1, c[0x0][0x104]
-MOV R2, c[0x0][0x108]
-MOV R3, c[0x0][0x10c]
-MOV R4, c[0x0][0x110]
-MOV R5, c[0x0][0x114]
-IMAD R6, R7, 0x40, R6
-ISETP.GE.U32.AND P0, PT, R6, c[0x0][0x10], PT
+S2R R0, SR_TID.X
+S2R R1, SR_CTAID.X
+MOV R2, c[0x0][0x100]
+MOV R3, c[0x0][0x104]
+MOV R4, c[0x0][0x108]
+MOV R5, c[0x0][0x10c]
+MOV R6, c[0x0][0x110]
+MOV R7, c[0x0][0x114]
+IMAD R0, R1, 0x40, R0
+ISETP.GE.U32.AND P0, PT, R0, c[0x0][0x10], PT
 @P0 EXIT
-IMAD.WIDE.U32 R0, R6, 0x4, R0
-IMAD.WIDE.U32 R2, R6, 0x4, R2
-LDG.E R0, [R0]
-LDG.E R1, [R2]
-IMAD.WIDE.U32 R2, R6, 0x4, R4
-FADD R0, R0, R1
-STG.E [R2], R0
+IMAD.WIDE.U32 R2, R0, 0x4, R2
+IMAD.WIDE.U32 R4, R0, 0x4, R4
+IMAD.WIDE.U32 R0, R0, 0x4, R6
+LDG.E R2, [R2]
+LDG.E R3, [R4]
+FADD R2, R2, R3
+STG.E [R0], R2
 EXIT
 ";
     assert_eq!(listing_body(&k), want);
@@ -66,22 +66,22 @@ fn saxpy_listing() {
     let k = compile(&saxpy()).unwrap();
     assert_eq!(k.push_bytes, 8);
     let want = "\
-S2R R4, SR_TID.X
-S2R R5, SR_CTAID.X
-MOV R0, c[0x0][0x100]
-MOV R1, c[0x0][0x104]
-MOV R2, c[0x0][0x108]
-MOV R3, c[0x0][0x10c]
-IMAD R4, R5, 0x80, R4
-ISETP.GE.U32.AND P0, PT, R4, c[0x0][0x10], PT
+S2R R0, SR_TID.X
+S2R R1, SR_CTAID.X
+MOV R2, c[0x0][0x100]
+MOV R3, c[0x0][0x104]
+MOV R4, c[0x0][0x108]
+MOV R5, c[0x0][0x10c]
+IMAD R0, R1, 0x80, R0
+ISETP.GE.U32.AND P0, PT, R0, c[0x0][0x10], PT
 @P0 EXIT
-IMAD.WIDE.U32 R0, R4, 0x4, R0
-IMAD.WIDE.U32 R6, R4, 0x4, R2
-IMAD.WIDE.U32 R2, R4, 0x4, R2
-LDG.E R0, [R0]
-LDG.E R1, [R6]
-FFMA R0, R0, c[0x0][0x14], R1
-STG.E [R2], R0
+IMAD.WIDE.U32 R2, R0, 0x4, R2
+IMAD.WIDE.U32 R6, R0, 0x4, R4
+IMAD.WIDE.U32 R0, R0, 0x4, R4
+LDG.E R2, [R2]
+LDG.E R3, [R6]
+FFMA R2, R2, c[0x0][0x14], R3
+STG.E [R0], R2
 EXIT
 ";
     assert_eq!(listing_body(&k), want);
@@ -93,24 +93,24 @@ EXIT
 fn int_mix_listing() {
     let k = compile(&int_mix()).unwrap();
     let want = "\
-S2R R4, SR_TID.X
-S2R R5, SR_CTAID.X
-MOV R0, c[0x0][0x100]
-MOV R1, c[0x0][0x104]
-MOV R2, c[0x0][0x108]
-MOV R3, c[0x0][0x10c]
-IMAD R4, R5, 0x20, R4
-IMAD.WIDE.U32 R0, R4, 0x4, R0
-IMAD.WIDE.U32 R2, R4, 0x4, R2
-LDG.E R0, [R0]
-SHF.L.U32 R1, R0, 0x3, RZ
-SHF.R.U32.HI R5, RZ, 0x1, R0
-IMAD R0, R0, 0x7, RZ
-LOP3.LUT R1, R1, R5, RZ, 0x3c, !PT
-IADD3 R0, R0, -0x5, RZ
-LOP3.LUT R1, R1, 0xff, RZ, 0xc0, !PT
-LOP3.LUT R0, R1, R0, RZ, 0xfc, !PT
-STG.E [R2], R0
+S2R R0, SR_TID.X
+S2R R1, SR_CTAID.X
+MOV R2, c[0x0][0x100]
+MOV R3, c[0x0][0x104]
+MOV R4, c[0x0][0x108]
+MOV R5, c[0x0][0x10c]
+IMAD R0, R1, 0x20, R0
+IMAD.WIDE.U32 R2, R0, 0x4, R2
+IMAD.WIDE.U32 R0, R0, 0x4, R4
+LDG.E R2, [R2]
+SHF.L.U32 R3, R2, 0x3, RZ
+SHF.R.U32.HI R4, RZ, 0x1, R2
+IMAD R2, R2, 0x7, RZ
+LOP3.LUT R3, R3, R4, RZ, 0x3c, !PT
+IADD3 R2, R2, -0x5, RZ
+LOP3.LUT R3, R3, 0xff, RZ, 0xc0, !PT
+LOP3.LUT R2, R3, R2, RZ, 0xfc, !PT
+STG.E [R0], R2
 EXIT
 ";
     assert_eq!(listing_body(&k), want);
