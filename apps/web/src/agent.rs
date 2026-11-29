@@ -37,7 +37,7 @@ const SUMMARY_CHARS: usize = 2_500;
 struct Conn { id: u32, stream: TcpStream, buf: Vec<u8>, out: Vec<u8>, close_after: bool, last: u64 }
 
 /// An open handoff: who is waiting for the answer, and what the person was asked.
-pub struct Handoff { conn: u32, rpc: Value, pub reason: String, until: u64 }
+pub struct Handoff { conn: u32, rpc: Value, pub reason: String, until: u64, values: Vec<(usize, String)> }
 
 #[derive(Default)]
 pub struct Agent {
@@ -51,6 +51,11 @@ pub struct Agent {
     elements_url: String,
     /// This machine's own addresses: a loopback connection comes from one of them.
     locals: Vec<IpAddr>,
+    /// Text fields the person changed during a handoff, on the page they were on (its
+    /// document owner): their values stay hidden from snapshots, and screenshots wait
+    /// until the page changes.
+    redacted: Vec<usize>,
+    redacted_page: u64,
     /// `--agent-selftest`: the browser as its own client.
     pub test: Option<super::agent_selftest::SelfTest>,
 }
@@ -221,7 +226,9 @@ impl Browser {
                     Err(_) => close = true,
                 }
             }
-            if c.close_after && c.out.is_empty() { close = true; }
+            // A handoff's answer is still owed: the connection stays until it is sent.
+            let owed = self.agent.handoff.as_ref().is_some_and(|h| h.conn == c.id);
+            if c.close_after && c.out.is_empty() && !owed { close = true; }
             if close {
                 let c = self.agent.conns.remove(i);
                 if self.agent.handoff.as_ref().is_some_and(|h| h.conn == c.id) { self.agent.handoff = None; self.draw(); }
@@ -285,6 +292,9 @@ impl Browser {
             }
         };
         if i != self.active { self.show_tab(i); }
+        // The agent sees its tab alone: no other tab or panel beside it.
+        if self.panel { self.close_panel(); }
+        if self.split.take().is_some() { self.refit(); }
         Ok(())
     }
 
@@ -295,7 +305,8 @@ impl Browser {
 
     /// A fresh snapshot: its numbers replace the old ones.
     fn agent_snapshot(&mut self, max: usize) -> String {
-        let s = snapshot::snapshot(&self.doc.get_ref().dom, &self.page.boxes, max);
+        let hidden = self.agent_redacted();
+        let s = snapshot::snapshot_hiding(&self.doc.get_ref().dom, &self.page.boxes, max, &hidden);
         self.agent.elements = s.elements;
         self.agent.elements_url = self.url.clone();
         let mut out = alloc::format!("{}\nScrolled to {} of {} pixels.\n\n{}", self.agent_where(), self.scroll, self.page.height, s.text);
@@ -371,6 +382,12 @@ impl Browser {
                     snapshot::Control::Text => {}
                     _ => return Some(mcp::failed(&id, "That element is not a text field.")),
                 }
+                // Its type may have changed since the snapshot (a field turned password).
+                match snapshot::control(&self.doc.get_ref().dom, e.node) {
+                    Some(snapshot::Control::Text) => {}
+                    Some(snapshot::Control::Password) => return Some(mcp::failed(&id, "Password fields are the person's to fill. Call browser_handoff with a reason.")),
+                    _ => return Some(mcp::failed(&id, "The page changed since the snapshot. Take a new browser_snapshot.")),
+                }
                 let Some(script) = self.doc.script() else { return Some(mcp::failed(&id, "This page can't be typed into.")) };
                 let typed = script.dispatch(&alloc::format!("agent\ttype\t{}\t{}\t{}", e.node, submit as u8, text)).map_or(false, |r| r == 1);
                 self.after_script(true);
@@ -404,6 +421,7 @@ impl Browser {
                 mcp::text(&id, &self.agent_where())
             }
             Tool::Screenshot => {
+                if !self.agent_redacted().is_empty() { return Some(mcp::failed(&id, "No screenshot while the page shows what the person typed during the handoff. Use browser_snapshot, or go on to another page.")); }
                 self.draw();
                 let (w, h) = (self.surface.w as usize, self.surface.h as usize);
                 let pixels = &self.window.pixels()[..self.surface.pixels];
@@ -414,7 +432,9 @@ impl Browser {
                 let reason = if reason.trim().is_empty() { String::from("Vegavis needs you here.") } else { reason };
                 let _ = sex_pdx::notify::post(alloc::format!("{NAME} needs you in Kaleidoscope").as_bytes(), reason.as_bytes(), sex_pdx::notify::URGENCY_NORMAL);
                 sex_pdx::serial_record!("[web.agent.handoff] open=1 conn={}", conn);
-                self.agent.handoff = Some(Handoff { conn, rpc: id, reason, until: sex_pdx::get_ticks() + HANDOFF_MS });
+                let dom = &self.doc.get_ref().dom;
+                let values = dom.descendants(sex_html::dom::Dom::ROOT).into_iter().filter(|&n| matches!(snapshot::control(dom, n), Some(snapshot::Control::Text | snapshot::Control::Password))).map(|n| (n, dom.control_value(n))).collect();
+                self.agent.handoff = Some(Handoff { conn, rpc: id, reason, until: sex_pdx::get_ticks() + HANDOFF_MS, values });
                 self.agent.elements.clear();
                 self.full_redraw = true;
                 self.draw();
@@ -423,9 +443,30 @@ impl Browser {
         })
     }
 
+    /// Fields hidden from the agent on the page shown now.
+    fn agent_redacted(&self) -> Vec<usize> {
+        if self.agent.redacted.is_empty() || self.doc.get_ref().owner() != self.agent.redacted_page { return Vec::new(); }
+        self.agent.redacted.clone()
+    }
+
     /// Ends the handoff and tells the agent `answer` ("returned", "timed out").
     pub(super) fn agent_give_back(&mut self, answer: &str) {
         let Some(h) = self.agent.handoff.take() else { return };
+        // What the person typed stays theirs: every text field changed (or new) since
+        // the handoff began is hidden from the agent on this page.
+        if self.agent_tab().is_some() {
+            if self.agent_shown() {
+                let dom = &self.doc.get_ref().dom;
+                let changed: Vec<usize> = dom.descendants(sex_html::dom::Dom::ROOT).into_iter()
+                    .filter(|&n| matches!(snapshot::control(dom, n), Some(snapshot::Control::Text)))
+                    .filter(|&n| h.values.iter().find(|(m, _)| *m == n).map_or(true, |(_, v)| *v != dom.control_value(n)))
+                    .collect();
+                let page = self.doc.get_ref().owner();
+                if page != self.agent.redacted_page { self.agent.redacted.clear(); }
+                self.agent.redacted.extend(changed);
+                self.agent.redacted_page = page;
+            }
+        }
         sex_pdx::serial_record!("[web.agent.handoff] open=0 answer={}", answer);
         let body = mcp::text(&h.rpc, answer);
         let r = http::response(200, "application/json", &[], &body);

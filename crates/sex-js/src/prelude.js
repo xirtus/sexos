@@ -5929,7 +5929,8 @@
         const el = wrap(f[2]);
         if (!el || el.nodeType !== 1 || disabledControl(el)) return 0;
         if (f[1] === 'type') {
-          if (!isText(el) || el.hasAttribute('readonly')) return 0;
+          // Never a password field, whatever it was when the agent looked.
+          if (!isText(el) || el.hasAttribute('readonly') || (el.getAttribute('type') || '').trim().toLowerCase() === 'password') return 0;
           const text = f.slice(4).join('\t');
           setFocus(el);
           if (!fire(el, 'beforeinput', InputEvent, { cancelable: true, data: text, inputType: 'insertReplacementText' }).defaultPrevented) {

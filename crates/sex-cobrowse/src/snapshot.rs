@@ -75,6 +75,7 @@ struct Walk<'a> {
     boxes: &'a [Option<[i32; 4]>],
     labels: BTreeMap<String, String>,
     max: usize,
+    hidden: &'a [NodeId],
     out: Snapshot,
 }
 
@@ -136,6 +137,7 @@ impl Walk<'_> {
             Control::Text => {
                 let what = if d.tag(n) == Some("textarea") { "textarea" } else { "input" };
                 let ty = if what == "input" && ty != "text" { alloc::format!(" type={ty}") } else { String::new() };
+                if self.hidden.contains(&n) { return self.mark(alloc::format!("[{k} {what}{ty} \"{label}\" value hidden: the person typed it]")); }
                 alloc::format!("[{k} {what}{ty} \"{label}\" value=\"{}\"]", quoted(&collapse(&d.control_value(n), VALUE_MAX)))
             }
             Control::Check => alloc::format!("[{k} {ty} \"{label}\" {}]", if d.attr(n, "checked").is_some() { "checked" } else { "unchecked" }),
@@ -150,6 +152,9 @@ impl Walk<'_> {
             Control::File => alloc::format!("[{k} file picker \"{label}\" (the person's to use)]"),
             Control::Other => alloc::format!("[{k} input type={ty} \"{label}\"]"),
         };
+        self.mark(mark);
+    }
+    fn mark(&mut self, mark: String) {
         let last = self.out.text.chars().last();
         if last.is_some_and(|c| c != '\n' && c != ' ') { self.out.text.push(' '); }
         self.out.text.push_str(&mark);
@@ -190,14 +195,18 @@ impl Walk<'_> {
 
 /// The page under `dom`, laid out in `boxes` (`Page::boxes`), cut after about
 /// `max_chars` characters.
-pub fn snapshot(dom: &Dom, boxes: &[Option<[i32; 4]>], max_chars: usize) -> Snapshot {
+pub fn snapshot(dom: &Dom, boxes: &[Option<[i32; 4]>], max_chars: usize) -> Snapshot { snapshot_hiding(dom, boxes, max_chars, &[]) }
+
+/// [`snapshot`], with the values of the text fields `hidden` left out (what the person
+/// typed during a handoff).
+pub fn snapshot_hiding(dom: &Dom, boxes: &[Option<[i32; 4]>], max_chars: usize, hidden: &[NodeId]) -> Snapshot {
     let mut labels = BTreeMap::new();
     for n in dom.descendants(Dom::ROOT) {
         if dom.tag(n) == Some("label") {
             if let Some(f) = dom.attr(n, "for") { labels.insert(String::from(f), collapse(&dom.text_content(n), LABEL_MAX)); }
         }
     }
-    let mut w = Walk { dom, boxes, labels, max: max_chars, out: Snapshot::default() };
+    let mut w = Walk { dom, boxes, labels, max: max_chars, hidden, out: Snapshot::default() };
     w.walk(Dom::ROOT);
     while w.out.text.ends_with(['\n', ' ']) { w.out.text.pop(); }
     w.out
@@ -244,6 +253,15 @@ mod tests {
         boxes[gone] = None;
         let s = snapshot(&dom, &boxes, 1000);
         assert_eq!(s.text, "seen");
+    }
+    #[test]
+    fn hides_what_the_person_typed() {
+        let mut dom = sex_html::parse::parse(r#"<input id=c aria-label="Code"><input id=n aria-label="Name" value="Ann">"#);
+        let code = dom.by_id(Dom::ROOT, "c").unwrap();
+        dom.values.insert(code, String::from("482913"));
+        let s = snapshot_hiding(&dom, &[], 1000, &[code]);
+        assert!(s.text.contains("[1 input \"Code\" value hidden: the person typed it]") && !s.text.contains("482913"), "{}", s.text);
+        assert!(s.text.contains("value=\"Ann\""));
     }
     #[test]
     fn cuts_long_pages() {
