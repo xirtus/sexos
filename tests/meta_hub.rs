@@ -34,6 +34,12 @@ fn meta_hub_never_overlaps_actual_spotlight_layout() {
             assert!(mh.panel.0 + mh.panel.2 <= w);
             assert!(mh.panel.1 >= bar);
             assert!(mh.panel.1 + mh.panel.3 <= h);
+            // One panel: flush against Spotlight's right edge, same top and height, and
+            // the pair centred on the screen.
+            assert_eq!(mh.panel.0, sp.panel.0 + sp.panel.2, "not flush on {}x{}@{}", w, h, sc);
+            assert_eq!((mh.panel.1, mh.panel.3), (sp.panel.1, sp.panel.3), "not level on {}x{}@{}", w, h, sc);
+            let (left, right) = (sp.panel.0, w - (mh.panel.0 + mh.panel.2));
+            assert!(left.abs_diff(right) <= 2, "pair off centre on {}x{}@{}: {} vs {}", w, h, sc, left, right);
         } else if let Some(mh) = res {
             assert!(rects_disjoint(mh.panel, sp.panel), "overlap on {}x{}@{}", w, h, sc);
         }
