@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Wink in Tatami: "Add your phone". Shows a QR code, waits for the phone's Bluetooth
+//! advert (Cufflinks hands it to Files, Files to us), opens the tunnel the phone chose,
+//! runs the Noise handshake and asks the phone to make a passkey for this account. Files
+//! checks the answer and keeps the passkey ([`sex_app::settings::wink_add_phone`]).
+//!
+//! The same steps were proven against a real Android with `tools/wink-mac`. Every step is
+//! one non-blocking [`Session::poll`], called from Tatami's event loop.
+
+extern crate alloc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use leeloo_wink::ctap::{self, Info, MakeCredential};
+use leeloo_wink::hybrid::{self, Advert, PostHandshake, QrOffer, Request, WEBSOCKET_PROTOCOL};
+use leeloo_wink::noise::{Crypter, Initiator};
+use leeloo_wink::{qr, webauthn};
+use sex_app::net::Duplex;
+use sex_app::Window;
+use sex_fetch::ws;
+
+use sex_pdx::config::schema::account::{ORIGIN, RP_ID};
+
+/// How often the advert is looked for while the code shows (ms).
+pub const POLL_MS: u64 = 150;
+/// How long the phone may take for each step once the tunnel is open (ms).
+const STEP_MS: u64 = 90_000;
+/// How long the phone gets to close the tunnel after our goodbye (ms).
+const GOODBYE_MS: u64 = 3_000;
+
+/// Fresh random bytes: RDRAND, mixed with the time stamp counter.
+pub fn random<const N: usize>() -> [u8; N] {
+    let mut out = [0u8; N];
+    for chunk in out.chunks_mut(8) {
+        let mut v: u64 = 0;
+        let mut ok: u8 = 0;
+        for _ in 0..10 {
+            unsafe { core::arch::asm!("rdrand {v}", "setc {ok}", v = out(reg) v, ok = out(reg_byte) ok); }
+            if ok != 0 { break; }
+        }
+        let t = unsafe { core::arch::x86_64::_rdtsc() };
+        v ^= t.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
+        chunk.copy_from_slice(&v.to_le_bytes()[..chunk.len()]);
+    }
+    out
+}
+
+/// What Tatami shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// The QR code: scan it.
+    Code,
+    /// The phone was heard; the tunnel and handshake are under way.
+    Connecting,
+    /// Waiting for the person to approve on the phone.
+    Approve,
+    /// Done: the account has this many phones.
+    Added(u64),
+    /// It did not work; a short reason for the log, the screen says "Try again".
+    Failed(&'static str),
+}
+
+enum Step {
+    Code { last_advert: u32 },
+    Opening { link: Duplex, key: String, head: Vec<u8>, advert: Advert, since: u64 },
+    Handshake { link: Duplex, reader: ws::Reader, initiator: Option<Initiator>, since: u64 },
+    Post { link: Duplex, reader: ws::Reader, crypter: Crypter, since: u64 },
+    Reply { link: Duplex, reader: ws::Reader, crypter: Crypter, since: u64 },
+    Goodbye { link: Duplex, since: u64, result: Shown },
+    Over(Shown),
+}
+
+/// The next whole binary message from the tunnel, None while none has come. The error
+/// says why, and whether the link is already closed.
+fn next_binary(window: &mut Window, link: &mut Duplex, reader: &mut ws::Reader, since: u64) -> Result<Option<Vec<u8>>, (&'static str, bool)> {
+    let mut got = Vec::new();
+    match link.poll(window, &mut got) {
+        Ok(_) => reader.push(&got),
+        Err(_) => return Err(("tunnel closed", true)),
+    }
+    loop {
+        match reader.next() {
+            Ok(Some(ws::Event::Binary(b))) => return Ok(Some(b)),
+            Ok(Some(ws::Event::Close(..))) => return Err(("phone left", false)),
+            Ok(Some(_)) => continue,
+            Ok(None) => break,
+            Err(_) => return Err(("tunnel frame", false)),
+        }
+    }
+    if sex_pdx::get_ticks().saturating_sub(since) > STEP_MS { return Err(("phone slow", false)) }
+    Ok(None)
+}
+
+/// Turns a [`next_binary`] error into a failed step, keeping the link to close.
+macro_rules! read {
+    ($window:expr, $link:ident, $reader:ident, $since:expr) => {
+        match next_binary($window, &mut $link, &mut $reader, $since) {
+            Ok(v) => v,
+            Err((why, true)) => return Err((why, None)),
+            Err((why, false)) => return Err((why, Some($link))),
+        }
+    };
+}
+
+
+
+pub struct Session {
+    offer: QrOffer,
+    created: u64,
+    code: qr::QrCode,
+    step: Step,
+    user_id: [u8; 16],
+    name: String,
+    mask: u32,
+}
+
+fn now_s() -> u64 { sex_pdx::civil_time_ms().map(|ms| ms / 1000).unwrap_or(0) }
+
+impl Session {
+    /// A new "Add your phone" code for the account called `name` (`user_id`: its stable
+    /// passkey handle).
+    pub fn add_phone(user_id: [u8; 16], name: &str) -> Option<Session> {
+        let (offer, code) = fresh(Request::MakeCredential)?;
+        sex_pdx::serial_record!("[settings.wink] add=start version={}", code.version);
+        Some(Session { offer, created: now_s(), code, step: Step::Code { last_advert: 0 }, user_id, name: String::from(name), mask: random::<4>().iter().fold(0, |a, b| a << 8 | *b as u32) | 1 })
+    }
+
+    pub fn code(&self) -> &qr::QrCode { &self.code }
+
+    /// Seconds until the code is replaced by a fresh one.
+    pub fn seconds_left(&self) -> u64 {
+        hybrid::OFFER_LIFETIME.saturating_sub(now_s().saturating_sub(self.created()))
+    }
+    fn created(&self) -> u64 { self.created }
+
+    pub fn shown(&self) -> Shown {
+        match &self.step {
+            Step::Code { .. } => Shown::Code,
+            Step::Opening { .. } | Step::Handshake { .. } | Step::Post { .. } => Shown::Connecting,
+            Step::Reply { .. } => Shown::Approve,
+            Step::Goodbye { result, .. } | Step::Over(result) => *result,
+        }
+    }
+
+    pub fn running(&self) -> bool { !matches!(self.step, Step::Over(_)) }
+
+    /// Ends the session (the person closed the sheet).
+    pub fn cancel(&mut self, window: &mut Window) {
+        let step = core::mem::replace(&mut self.step, Step::Over(Shown::Failed("cancelled")));
+        if let Some(mut link) = link_of(step) { link.close(window); }
+    }
+
+    /// One step. True when what is shown changed (Tatami redraws).
+    pub fn poll(&mut self, window: &mut Window) -> bool {
+        let before = self.shown();
+        let code_before = self.code.version;
+        let step = core::mem::replace(&mut self.step, Step::Over(Shown::Failed("busy")));
+        self.step = match self.advance(window, step) {
+            Ok(s) => s,
+            Err((why, link)) => {
+                sex_pdx::serial_record!("[settings.wink] failed={}", why);
+                if let Some(mut l) = link { l.close(window); }
+                Step::Over(Shown::Failed(why))
+            }
+        };
+        self.shown() != before || self.code.version != code_before
+    }
+
+    fn advance(&mut self, window: &mut Window, step: Step) -> Result<Step, (&'static str, Option<Duplex>)> {
+        let t = sex_pdx::get_ticks();
+        match step {
+            Step::Code { last_advert } => {
+                if self.offer.expired(now_s()) {
+                    // A fresh code; the old one is no good to anyone now.
+                    let (offer, code) = fresh(Request::MakeCredential).ok_or(("qr", None))?;
+                    self.offer = offer;
+                    self.code = code;
+                    self.created = now_s();
+                    return Ok(Step::Code { last_advert });
+                }
+                let Some((seq, bytes)) = sex_app::settings::wink_advert(last_advert) else { return Ok(Step::Code { last_advert }) };
+                let Ok(advert) = self.offer.match_advert(&bytes, now_s()) else { return Ok(Step::Code { last_advert: seq }) };
+                let url = self.offer.connect_url(&advert);
+                let target = ws::parse(&url).ok_or(("url", None))?;
+                let (req, key) = ws::handshake(&target, &random::<16>(), ORIGIN, &[WEBSOCKET_PROTOCOL], None);
+                let link = Duplex::start(window, &target.host, target.port, target.secure, req).map_err(|_| ("connect", None))?;
+                sex_pdx::serial_record!("[settings.wink] heard=1 tunnel={}", target.host);
+                Ok(Step::Opening { link, key, head: Vec::new(), advert, since: t })
+            }
+            Step::Opening { mut link, key, mut head, advert, since } => {
+                if t.saturating_sub(since) > 30_000 { return Err(("tunnel slow", Some(link))) }
+                if link.poll(window, &mut head).is_err() { return Err(("tunnel", None)) }
+                let Ok(Some((h, at))) = sex_fetch::parse_head(&head) else { return Ok(Step::Opening { link, key, head, advert, since }) };
+                if ws::check(&h, &key, &[WEBSOCKET_PROTOCOL]).is_err() { return Err(("tunnel refused", Some(link))) }
+                let mut reader = ws::Reader::default();
+                reader.push(&head[at..]);
+                let Ok((initiator, first)) = self.offer.start_handshake(&advert, &random::<32>()) else { return Err(("handshake", Some(link))) };
+                let frame = ws::frame(ws::BINARY, &first, self.mask.to_le_bytes());
+                if link.send(window, &frame).is_err() { return Err(("send", Some(link))) }
+                Ok(Step::Handshake { link, reader, initiator: Some(initiator), since: t })
+            }
+            Step::Handshake { mut link, mut reader, mut initiator, since } => {
+                match read!(window, link, reader, since) {
+                    // Some tunnels send one byte when the phone is there.
+                    Some(b) if b.len() == 1 => Ok(Step::Handshake { link, reader, initiator, since }),
+                    Some(b) => {
+                        let Ok(session) = initiator.take().unwrap().finish(&b) else { return Err(("handshake", Some(link))) };
+                        Ok(Step::Post { link, reader, crypter: session.crypter, since: t })
+                    }
+                    None => Ok(Step::Handshake { link, reader, initiator, since }),
+                }
+            }
+            Step::Post { mut link, mut reader, mut crypter, since } => {
+                let Some(b) = read!(window, link, reader, since) else { return Ok(Step::Post { link, reader, crypter, since }) };
+                let Ok(plain) = crypter.decrypt(&b) else { return Err(("decrypt", Some(link))) };
+                let Ok(ph) = PostHandshake::parse(&plain) else { return Err(("phone hello", Some(link))) };
+                let info = Info::parse(&ph.get_info).unwrap_or_default();
+                sex_pdx::serial_record!("[settings.wink] channel=1 prf={}", info.prf as u8);
+                let cdh = webauthn::client_data_hash(&webauthn::client_data_json("webauthn.create", &random::<32>(), ORIGIN));
+                let mc = MakeCredential { client_data_hash: cdh, rp_id: RP_ID, rp_name: "Leeloo Multipass", user_id: &self.user_id, user_name: &self.name, display_name: &self.name, exclude: &[] };
+                let Ok(sealed) = crypter.encrypt(&hybrid::ctap_frame(ctap::MAKE_CREDENTIAL, &mc.encode())) else { return Err(("encrypt", Some(link))) };
+                if link.send(window, &ws::frame(ws::BINARY, &sealed, self.mask.to_le_bytes())).is_err() { return Err(("send", Some(link))) }
+                Ok(Step::Reply { link, reader, crypter, since: t })
+            }
+            Step::Reply { mut link, mut reader, mut crypter, since } => {
+                let Some(b) = read!(window, link, reader, since) else { return Ok(Step::Reply { link, reader, crypter, since }) };
+                let Ok(plain) = crypter.decrypt(&b) else { return Err(("decrypt", Some(link))) };
+                let Ok((kind, body)) = hybrid::split_frame(&plain) else { return Err(("frame", Some(link))) };
+                if kind != hybrid::Frame::Ctap { return Ok(Step::Reply { link, reader, crypter, since }) }
+                let result = match sex_app::settings::wink_add_phone(body) {
+                    Ok(n) => Shown::Added(n),
+                    Err(_) => Shown::Failed("not added"),
+                };
+                sex_pdx::serial_record!("[settings.wink] added={}", matches!(result, Shown::Added(_)) as u8);
+                // Goodbye, then let the phone hang up (hanging up first makes it say it failed).
+                if let Ok(bye) = crypter.encrypt(&hybrid::shutdown_frame()) { let _ = link.send(window, &ws::frame(ws::BINARY, &bye, self.mask.to_le_bytes())); }
+                Ok(Step::Goodbye { link, since: t, result })
+            }
+            Step::Goodbye { mut link, since, result } => {
+                let mut sink = Vec::new();
+                let gone = link.poll(window, &mut sink).is_err();
+                if gone { return Ok(Step::Over(result)) }
+                if t.saturating_sub(since) > GOODBYE_MS {
+                    let _ = link.send(window, &ws::frame(ws::CLOSE, &ws::close_payload(1000, ""), self.mask.to_le_bytes()));
+                    link.close(window);
+                    return Ok(Step::Over(result));
+                }
+                Ok(Step::Goodbye { link, since, result })
+            }
+            Step::Over(s) => Ok(Step::Over(s)),
+        }
+    }
+}
+
+fn fresh(request: Request) -> Option<(QrOffer, qr::QrCode)> {
+    for _ in 0..4 {
+        if let Ok(offer) = QrOffer::new(&random::<32>(), random::<16>(), now_s(), request) {
+            let code = qr::fido_code(&offer.url()).ok()?;
+            return Some((offer, code));
+        }
+    }
+    None
+}
+
+fn link_of(step: Step) -> Option<Duplex> {
+    match step {
+        Step::Opening { link, .. } | Step::Handshake { link, .. } | Step::Post { link, .. } | Step::Reply { link, .. } | Step::Goodbye { link, .. } => Some(link),
+        _ => None,
+    }
+}

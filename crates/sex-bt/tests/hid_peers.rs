@@ -407,7 +407,7 @@ fn ble_keyboard_pairs_types_and_comes_back() {
     let (mut h, mut c) = ready();
     let first = c.kb_addr;
     let found = Found { addr: first, transport: Transport::Le, addr_type: 1, rssi: Some(-50), class: None,
-        name: Some("Silk BLE Keyboard".into()), appearance: Some(0x03c1), flags: Some(0x05), connectable: true };
+        name: Some("Silk BLE Keyboard".into()), appearance: Some(0x03c1), flags: Some(0x05), connectable: true, hybrid: None };
     assert!(Host::is_hid(&found));
     h.connect_hid(&found);
     let notes = pump(&mut h, &mut c);
@@ -470,7 +470,7 @@ fn unknown_le_device_is_not_reconnected() {
 fn classic_mouse_pairs_moves_and_reconnects() {
     let (mut h, mut c) = ready();
     let found = Found { addr: MOUSE, transport: Transport::Classic, addr_type: 0, rssi: Some(-40), class: Some(0x002580),
-        name: Some("Cuff Classic Mouse".into()), appearance: None, flags: None, connectable: true };
+        name: Some("Cuff Classic Mouse".into()), appearance: None, flags: None, connectable: true, hybrid: None };
     assert!(Host::is_hid(&found));
     h.connect_hid(&found);
     let notes = pump(&mut h, &mut c);
@@ -508,7 +508,7 @@ fn classic_mouse_pairs_moves_and_reconnects() {
 fn a_page_that_fails_is_noted_and_can_be_retried() {
     let (mut h, mut c) = ready();
     let found = Found { addr: MOUSE, transport: Transport::Classic, addr_type: 0, rssi: Some(-40), class: Some(0x002580),
-        name: Some("Cuff Classic Mouse".into()), appearance: None, flags: None, connectable: true };
+        name: Some("Cuff Classic Mouse".into()), appearance: None, flags: None, connectable: true, hybrid: None };
     h.connect_hid(&found);
     let page = h.poll().expect("the page");
     assert_eq!(u16::from_le_bytes([page[1], page[2]]), hop::CREATE_CONNECTION);
@@ -544,7 +544,7 @@ fn stranger_paging_us_is_refused() {
 fn spoofed_bonded_address_injects_nothing() {
     let (mut h, mut c) = ready();
     let found = Found { addr: MOUSE, transport: Transport::Classic, addr_type: 0, rssi: Some(-40), class: Some(0x002580),
-        name: Some("Cuff Classic Mouse".into()), appearance: None, flags: None, connectable: true };
+        name: Some("Cuff Classic Mouse".into()), appearance: None, flags: None, connectable: true, hybrid: None };
     h.connect_hid(&found);
     pump(&mut h, &mut c);
     assert!(h.bonds.classic_for(&MOUSE).is_some());
@@ -571,7 +571,7 @@ fn spoofed_bonded_address_injects_nothing() {
 fn le_parameter_update_reaches_the_controller() {
     let (mut h, mut c) = ready();
     let found = Found { addr: c.kb_addr, transport: Transport::Le, addr_type: 1, rssi: Some(-50), class: None,
-        name: Some("Silk BLE Keyboard".into()), appearance: Some(0x03c1), flags: Some(0x05), connectable: true };
+        name: Some("Silk BLE Keyboard".into()), appearance: Some(0x03c1), flags: Some(0x05), connectable: true, hybrid: None };
     h.connect_hid(&found);
     pump(&mut h, &mut c);
     // The keyboard (peripheral) asks for 30-45 ms, latency 4, timeout 4 s.

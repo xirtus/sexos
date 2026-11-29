@@ -518,7 +518,7 @@ fn ready() -> (Host, Controller) {
 fn headset() -> Found {
     // Class of device 0x240404: Audio service, Audio/Video major class, headphones.
     Found { addr: HEADSET, transport: Transport::Classic, addr_type: 0, rssi: Some(-45), class: Some(0x240404),
-        name: Some("Cuff Headphones".into()), appearance: None, flags: None, connectable: true }
+        name: Some("Cuff Headphones".into()), appearance: None, flags: None, connectable: true, hybrid: None }
 }
 
 /// A 1 kHz tone left, 1.5 kHz right.

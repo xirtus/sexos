@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Accounts on this computer (`sex_config::account`): Leeloo Multipass records in
-//! `/system/accounts/`. The lock screen reads the name it shows; only the program run
-//! from `/data/settings` may name the account.
+//! `/system/accounts/`. The lock screen reads the name it shows and signs in with a
+//! phone (Wink); only Settings may name the account or add a phone.
 use sex_config::account::{Accounts, Disk};
 
 struct Own;
@@ -18,7 +18,8 @@ static mut ACCOUNTS: Accounts = Accounts::new();
 /// Serves one request; the reply word, or None for a PUT (which gets none).
 pub fn handle(caller: u32, arg0: u64, arg1: u64) -> Option<u64> {
     let settings = crate::fs_service::program_is(caller, b"tatami");
-    let word = unsafe { (*core::ptr::addr_of_mut!(ACCOUNTS)).serve(&mut Own, settings, arg0, arg1) }?;
+    let lock = caller == sex_pdx::shell_ready::SHELL_PD_ID;
+    let word = unsafe { (*core::ptr::addr_of_mut!(ACCOUNTS)).serve(&mut Own, settings, lock, arg0, arg1) }?;
     let (status, _) = sex_config::account::decode_reply(word).unwrap_or((0xFF, 0));
     let verb = sex_config::wire::decode_request(arg0).map_or(0, |(v, _)| v);
     sex_pdx::serial_record!("[files.account] caller={} verb={} status={}", caller, verb, status);

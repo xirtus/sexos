@@ -242,7 +242,7 @@ jobs:
     - name: Web Audio graph (mixing, params, filters, analyser FFT, microphone and stream taps) on the host
       run: cargo test --locked -p sex-webaudio
     - name: Multipass accounts, Shibari keeper (link fixtures, tokens never leave)
-      run: cargo test --locked -p shibari -p sex-multipass -p leeloo-wink -p leeloo-accounts && cargo test --locked -p leeloo-accounts --no-default-features && cargo test --locked -p sex-config --features accounts && cargo test --locked -p sex-pdx --test lock_name
+      run: cargo test --locked -p shibari -p sex-multipass -p leeloo-wink -p leeloo-accounts -p leeloo-trousseau && cargo test --locked -p leeloo-accounts --no-default-features && cargo test --locked -p sex-config --features accounts,trousseau && cargo test --locked -p sex-pdx --test lock_name --test wink_advert
     - name: Valentine mail (IMAP IDLE + SMTP send-then-receive fixture, MIME, threads)
       run: cargo test --locked -p sex-mail
     - name: SexOS filesystem check and repair (injected faults)

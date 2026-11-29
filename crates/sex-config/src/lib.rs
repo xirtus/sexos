@@ -21,6 +21,7 @@
 pub mod wire;
 pub mod secret;
 pub mod account;
+pub mod trousseau;
 
 /// What values a key takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
