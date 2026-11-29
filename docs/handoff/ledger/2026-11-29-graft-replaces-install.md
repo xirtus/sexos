@@ -24,9 +24,17 @@ Left alone (ABI, on-disk or log names): serial tags `[files.install.*]`,
 boot menu header "Written by SexOS install"; the browser extension API's `onInstalled`
 reason "install" and the extensions form field name; Rust identifiers such as
 `SidebarView::Install`, `Cmd::Install`, `servers/sexfiles/src/installer.rs`,
-`crates/sex-disk/src/install.rs`; the gate scripts, which still send `install go`.
+`crates/sex-disk/src/install.rs`; the gate scripts, which still send `install go` (store_gate.py now looks for "grafted 1.0, newer here").
 
 Held back to stay clear of open PRs: the Tatami sidebar label "Storage & Disk Installer"
 (#892 renames it to "Storage"), and three lines #884 also edits for "Reboot" (Tatami's
 "Install completed", the storage fact "the installer changed it", sexfiles "Installed.
 Restart and pick SexOS"). A follow-up changes those once #884 merges.
+
+Safety fix found while proving this on the x17 (test 49): `graft parts` listed the running
+SexOS store (#9, 97 GiB, holding /bin and /data) as "replaceable", and the A/B slots were
+locked only by the 1.5 GiB size rule. Replacing was already refused at plan time (a SexOS
+disk plans as `Exists`), but the listing and Tatami offered it. Now SexOS's own partitions
+are protected like the ESP and MSR: listed as `LOCKED (SexOS system or store)`, refused by
+`plan` with `Invalid`, and not selectable in Tatami. Host test:
+crates/sex-disk installs_beside_windows_without_touching_it.
