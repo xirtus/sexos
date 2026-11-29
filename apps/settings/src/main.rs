@@ -939,18 +939,25 @@ fn first_start(window: &mut Window) {
     let mut status: &[u8] = b"";
     sex_pdx::serial_record!("[settings.setup] step=start");
     let mut dirty = true;
+    let mut hover_due: Option<u64> = None;
     loop {
-        // Draw once the queued events are taken (a burst of moves is one frame).
+        // Draw once the queued events are taken (a burst of moves is one frame);
+        // a hover change waits for the pointer to rest.
         let event = if dirty {
             match window.poll() {
                 Some(e) => e,
                 None => {
                     show_setup(window, gui, &s, status);
                     dirty = false;
+                    hover_due = None;
                     if s.step == setup::Step::Done { return; }
                     continue;
                 }
             }
+        } else if let Some(due) = hover_due {
+            let now = sex_pdx::get_ticks();
+            if now >= due { dirty = true; continue; }
+            match window.next_within(due - now) { Some(e) => e, None => continue }
         } else {
             window.next()
         };
@@ -962,7 +969,7 @@ fn first_start(window: &mut Window) {
                 let hit = gui.hit_at(p.x as i32, p.y as i32);
                 match p.kind {
                     // Redraw only when the hovered button changes (not per motion).
-                    PointerKind::Move => { if gui.hovered != hit { gui.hovered = hit; dirty = true; } continue; }
+                    PointerKind::Move => { if gui.hovered != hit { gui.hovered = hit; hover_due = Some(sex_pdx::get_ticks() + HOVER_SETTLE_MS); } else if hover_due.is_some() { hover_due = Some(sex_pdx::get_ticks() + HOVER_SETTLE_MS); } continue; }
                     PointerKind::Up { button: 0 } => { if gui.pressed.take().is_some() { dirty = true; } continue; }
                     PointerKind::Down { button: 0 } => {
                         dirty = true;
@@ -1004,6 +1011,8 @@ fn first_start(window: &mut Window) {
         if !ok { status = b"That could not be saved; it can be changed later in Settings."; }
     }
 }
+/// How long the pointer rests before a hover highlight is drawn.
+const HOVER_SETTLE_MS: u64 = 60;
 fn window_close() -> ! { sex_pdx::task_finish(0) }
 
 #[cfg(not(test))]
@@ -1025,6 +1034,9 @@ pub extern "C" fn _start() -> ! {
     // Pointer motion only marks the window stale; it is drawn once the queued
     // events are taken, so a burst of moves costs one frame, not one per move.
     let mut stale = false;
+    // A hover change is drawn once the pointer rests (HOVER_SETTLE_MS without a
+    // move), so sweeping across the sidebar costs no frames at all.
+    let mut hover_due: Option<u64> = None;
     loop {
         // Adding a phone: one step of the Wink session on every pass, so a moving
         // pointer (a steady stream of events) never stalls the tunnel.
@@ -1033,8 +1045,16 @@ pub extern "C" fn _start() -> ! {
         let next = if stale {
             match window.poll() {
                 Some(e) => Some(e),
-                None => { stale = false; show(&mut window, &m, gui); continue; }
+                None => { stale = false; hover_due = None; show(&mut window, &m, gui); continue; }
             }
+        } else if let Some(due) = hover_due {
+            let now = sex_pdx::get_ticks();
+            if now >= due {
+                hover_due = None;
+                show(&mut window, &m, gui);
+                continue;
+            }
+            match window.next_within(due - now) { Some(e) => Some(e), None => continue }
         } else {
             window.next_within(if winking { wink::POLL_MS } else if hashing { 100 } else { 1000 })
         };
@@ -1084,7 +1104,9 @@ pub extern "C" fn _start() -> ! {
                         }
                         if gui.hovered != hit {
                             gui.hovered = hit;
-                            stale = true;
+                            hover_due = Some(sex_pdx::get_ticks() + HOVER_SETTLE_MS);
+                        } else if hover_due.is_some() {
+                            hover_due = Some(sex_pdx::get_ticks() + HOVER_SETTLE_MS);
                         }
                         continue;
                     }

@@ -1699,7 +1699,7 @@ pub fn render_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut
         }
         draw_sidebar_badge(buf, w, h, g, sbx + 6, sy + (row_h - 20) / 2, item.badge_color, item.icon);
         draw_sans(buf, w, h, g, sbx + 34, sy + (row_h - 16) / 2, sbw - 40, item.label.as_bytes(), if active { pal.text } else { pal.text_dim });
-        gui.push_hit(sbx, sy, sbw, row_h, act);
+        gui.push_hit(sbx, sy - (pitch - row_h) / 2, sbw, pitch, act);
         sy += pitch;
     }
 
