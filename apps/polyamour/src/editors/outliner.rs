@@ -1279,12 +1279,14 @@ pub fn body(s: &mut State, d: &mut Doc, ui: &mut Ui, r: Rect) {
         let sel = row_selected(s, d, row);
         let act = row_active(s, d, row);
         ui.p.fill(rr, if i % 2 == 1 { t::OUTLINER_ALT } else { t::OUTLINER });
+        // Selection as an inset rounded row, as in Loom's sidebar.
+        let pill = Rect::new(rr.x + 4, rr.y + 1, rr.w - 8, rr.h - 2);
         if act {
-            ui.p.fill(rr, 0x4b6ca8);
+            ui.p.round_rect(pill, 5, t::OUTLINER_ACTIVE);
         } else if sel {
-            ui.p.fill(rr, t::OUTLINER_SEL);
+            ui.p.round_rect(pill, 5, t::OUTLINER_SEL);
         } else if ui.hovered(rr) {
-            ui.p.fill_alpha(rr, 0xffffff, 10);
+            ui.p.round_rect_alpha(pill, 5, 0xffffff, 12);
         }
         if drop_target == Some(row.key) {
             ui.p.round_frame(rr.shrink(1), 3, t::SELECTED_HOVER);

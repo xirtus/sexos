@@ -13,7 +13,7 @@ then five seconds of an animated canvas (canvas.captureStream) with the micropho
 
 Needs the export FFmpeg profile in the image (FFMPEG_RECORDING=2: libvpx VP8/VP9,
 Opus, WebM), as the CI recording job builds it, and ffprobe on the host."""
-import argparse,http.server,json,os,re,shutil,subprocess,threading,time
+import collections,argparse,http.server,json,os,re,shutil,subprocess,threading,time
 from pathlib import Path
 from PIL import Image
 from browser_gate_viewport import live_viewport
@@ -42,7 +42,7 @@ os.environ['SEXOS_GATE_NIC']='-netdev user,id=n0 -device e1000e,netdev=n0'
 from quil_autosave_gate import boot
 KEYS={' ':'spc','/':'slash','.':'dot','-':'minus','?':'slash','=':'equal'}
 
-def probe(path,video,size):
+def probe(path,video,size,ms):
  """FFmpeg reads the recording: its codecs, size, pictures and sound."""
  info=json.loads(subprocess.run(['ffprobe','-v','error','-count_frames','-show_entries','stream=codec_name,codec_type,width,height,nb_read_frames:format=format_name',
   '-of','json',str(path)],check=True,capture_output=True,text=True).stdout)
@@ -52,10 +52,11 @@ def probe(path,video,size):
  assert v and v['codec_name']==video and (v['width'],v['height'])==size,('picture',v)
  assert a and a['codec_name']=='opus',('sound',a)
  frames=int(v['nb_read_frames']);assert frames>=5,('pictures',frames)
- # The last packet's time: about five seconds (no duration in a live WebM).
+ # The last packet's time: the recording's own length, as the browser counted it
+ # (a loaded runner fires the page's 5 s stop timer late; no duration in a live WebM).
  last=subprocess.run(['ffprobe','-v','error','-select_streams','v','-show_entries','packet=pts_time','-of','csv=p=0',str(path)],check=True,capture_output=True,text=True).stdout.split()
  end=max(float(t) for t in last if t not in ('','N/A'))
- assert 4.0<=end<=5.6,('last picture at',end)
+ assert ms/1000-0.4<=end<=ms/1000+0.2,('last picture at',end,'recorded ms',ms)
  # The test tone is in the sound.
  pcm=subprocess.run(['ffmpeg','-v','error','-i',str(path),'-vn','-f','s16le','-ac','1','-ar','8000','-'],check=True,capture_output=True).stdout
  loud=sum(1 for i in range(0,len(pcm)-1,2) if abs(int.from_bytes(pcm[i:i+2],'little',signed=True))>1500)
@@ -122,13 +123,13 @@ def main():
   assert int(blob[1])>2000 and blob[2]=='video/webm;codecs=vp8,opus',blob[0]
   assert wait(r'\[web.console\] level=0 recorder cam uploaded (\d+)',s,60)[1]=='200'
   (a.out/'cam.webm').write_bytes(UPLOADS['cam']);assert len(UPLOADS['cam'])==int(blob[1])
-  report['cam']=probe(a.out/'cam.webm','vp8',(640,480))
+  cam_ms=int(stop[1]);report['cam']=probe(a.out/'cam.webm','vp8',(640,480),cam_ms)
   # The Blob plays back in a video element.
   wait(r'\[web.media.blob\] node=\d+ bytes=\d+',s,60)
   wait(r'\[web.console\] level=0 recorder cam playing 640 480',s,60)
   shot('playing-camera')
   pl=wait(r'\[web.console\] level=0 recorder cam played (\d+) (\S+) (\S+) (\d+) (\d+)',s,120)
-  assert int(pl[1])>=5 and 4.0<=float(pl[2])<=5.8,('camera playback',pl[0])
+  assert int(pl[1])>=5 and cam_ms/1000-0.5<=float(pl[2])<=cam_ms/1000+0.4,('camera playback',pl[0])
   report['cam_played']=pl[0]
   # An animated canvas and the microphone, VP9 + Opus.
   st=wait(r'\[web.recorder.start\] id=2 mime=(\S+) w=(\d+) h=(\d+)',s,60)
@@ -140,13 +141,13 @@ def main():
   assert blob[2]=='video/webm;codecs=vp9,opus',blob[0]
   assert wait(r'\[web.console\] level=0 recorder canvas uploaded (\d+)',s,60)[1]=='200'
   (a.out/'canvas.webm').write_bytes(UPLOADS['canvas'])
-  report['canvas']=probe(a.out/'canvas.webm','vp9',(320,240))
+  canvas_ms=int(stop[1]);report['canvas']=probe(a.out/'canvas.webm','vp9',(320,240),canvas_ms)
   # The canvas's pictures were recorded, not the camera's: mostly its blue.
   png=a.out/'canvas-frame.png'
   subprocess.run(['ffmpeg','-v','error','-y','-ss','1','-i',str(a.out/'canvas.webm'),'-frames:v','1',str(png)],check=True)
   px=Image.open(png).convert('RGB').getpixel((10,200));assert px[2]>100 and px[0]<80,('canvas picture',px)
   pl=wait(r'\[web.console\] level=0 recorder canvas played (\d+) (\S+) (\S+) (\d+) (\d+)',s,120)
-  assert int(pl[1])>=5 and 4.0<=float(pl[2])<=5.8 and pl.group(4,5)==('320','240'),('canvas playback',pl[0])
+  assert int(pl[1])>=5 and canvas_ms/1000-0.5<=float(pl[2])<=canvas_ms/1000+0.4 and pl.group(4,5)==('320','240'),('canvas playback',pl[0])
   report['canvas_played']=pl[0]
   wait(r'\[web.console\] level=0 recorder done',s,60)
   wait(r'\[web.capture.camera\] on=0',s,30)
@@ -154,6 +155,18 @@ def main():
   text=t();assert 'KERNEL PANIC' not in text and '[web.fatal]' not in text and 'panicked' not in text
   report['ok']=True
   print(report)
+  print('--- host cpu ---',next((l.split(':',1)[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')),'?'),os.cpu_count())
+  print('--- serial tags ---');print('\n'.join(f'{n} {k}' for k,n in collections.Counter(m.group(1) for m in re.finditer(r'^\[([a-z0-9_.]+)\]',t(),re.M)).most_common(100)))
+ except (AssertionError,TimeoutError):
+  # Artifacts cannot always be fetched: put the recorder's evidence in the job log.
+  keep=re.compile(r'\[(?:web\.(?:recorder|capture|camera|media|ready)|shell\.program\.(?:launch|denied)|display\.frame\.meter|sched\.pair|boot\.pixel|shell\.surface\.unknown|shell\.app\.)|PANIC|panic')
+  print('--- host cpu ---',next((l.split(':',1)[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')),'?'),os.cpu_count())
+  print('--- webrecorder serial excerpt ---');print('\n'.join([l for l in t().splitlines() if keep.search(l)][-150:]))
+  # What else the machine was busy with: the most frequent serial tags, and the boot lines.
+  tags=collections.Counter(m.group(1) for m in re.finditer(r'^\[([a-z0-9_.]+)\]',t(),re.M))
+  print('--- serial tags ---');print('\n'.join(f'{n} {k}' for k,n in tags.most_common(100)))
+  print('--- boot lines ---');print('\n'.join([l for l in t().splitlines() if l.startswith(('[boot.views','[boot.program','[boot.memory','[boot.pixel','[sched','[stats'))][:80]))
+  raise
  finally:
   (a.out/'report.json').write_text(json.dumps(report,indent=1))
   g['stop']()

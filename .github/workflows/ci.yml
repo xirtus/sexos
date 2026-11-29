@@ -91,6 +91,8 @@ jobs:
       run: bash scripts/kms_host_gate.sh
     - name: NVIDIA GSP-RM boot (GA104 firmware, VBIOS/FWSEC, WPR2 layout, RPC queues, simulated GPU) on the host
       run: bash scripts/nvidia_gsp_host_gate.sh
+    - name: Satin Vulkan compute and Bobbin sm_86 compiler (simulated GA104, nvdisasm oracle) on the host
+      run: SATIN_ORACLE=required bash scripts/satin_host_gate.sh
     - name: Hot-plug slots and window planning for docks and eGPUs on the host
       run: bash scripts/hotplug_host_gate.sh
     - name: sexdrive DMA lifetime and zero-copy reads on the host
@@ -245,6 +247,8 @@ jobs:
       run: cargo test --locked -p sex-mail
     - name: SexOS filesystem check and repair (injected faults)
       run: cargo test --locked --release -p sexfs --features repair --lib
+    - name: SexOS filesystem against a model, power cuts and the overwrite regression (negative controls)
+      run: bash scripts/sexfs_host_gate.sh
     - name: Corset disks, GPT editor, FAT32/exFAT/SexFS formatters, SMART and BDSM encryption on the host
       run: bash scripts/corset_host_gate.sh
     - name: Corset plans (step sentences, typed-name confirmation, re-read before apply, write order) on the host

@@ -85,7 +85,9 @@ impl RenderView {
         let engine = if preview { Engine::Eevee } else { settings.engine };
         let (vw, vh) = (vw.max(1) as u32, vh.max(1) as u32);
         // Half resolution while the view moves (EEVEE), full once it stops.
-        let navigating = engine == Engine::Eevee && settings.viewport_half_res_navigation && slot.as_ref().is_some_and(|r| r.view_key.0 != cam_key(view));
+        // Material Preview always does: it is shaded on the CPU, and a quarter
+        // of the pixels keeps orbiting smooth.
+        let navigating = engine == Engine::Eevee && (settings.viewport_half_res_navigation || preview) && slot.as_ref().is_some_and(|r| r.view_key.0 != cam_key(view));
         let (w, h) = match engine {
             Engine::PathTracer => ((vw / DOWNSCALE).max(1), (vh / DOWNSCALE).max(1)),
             _ if navigating => (vw.div_ceil(2), vh.div_ceil(2)),

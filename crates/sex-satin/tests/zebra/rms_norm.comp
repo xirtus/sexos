@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// y = x / sqrt(mean(x^2) + eps) * w. One workgroup of 256 per vector (gl_WorkGroupID.x).
+#version 460
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0, std430) readonly buffer X { float x[]; };
+layout(set = 0, binding = 1, std430) readonly buffer W { float wt[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Y { float y[]; };
+layout(push_constant) uniform P { uint n; float eps; } p;
+shared float part[256];
+
+void main() {
+    uint t = gl_LocalInvocationID.x, base = gl_WorkGroupID.x * p.n;
+    float s = 0.0;
+    for (uint i = t; i < p.n; i += 256u) { float v = x[base + i]; s += v * v; }
+    part[t] = s;
+    barrier();
+    for (uint k = 128u; k > 0u; k >>= 1) {
+        if (t < k) part[t] += part[t + k];
+        barrier();
+    }
+    float scale = inversesqrt(part[0] / float(p.n) + p.eps);
+    for (uint i = t; i < p.n; i += 256u) y[base + i] = x[base + i] * scale * wt[i];
+}
