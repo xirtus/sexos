@@ -28,6 +28,8 @@ use tether_proto::rpc::{
 const HOTSWAP_MAX_BYTES: usize = 8 * 1024 * 1024;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+/// A session that sent something this recently counts as live (the app pings every 10 s).
+const DUPLICATE_LIVE: Duration = Duration::from_secs(12);
 
 pub struct BridgeConfig {
     pub listen_addr: String,
@@ -71,6 +73,10 @@ pub struct BridgeState {
     pub snapshots: Mutex<Vec<String>>,
     /// The agent behind ACP now ("antigravity", "claude" or "codex").
     pub agent: Mutex<String>,
+    /// The live session's peer IP and when it last sent anything after authenticating:
+    /// a second Tether app on the same machine must not take its place (two copies
+    /// preempting each other every few seconds made the link flap on the x17).
+    pub live_peer: Mutex<Option<(String, Instant)>>,
 }
 
 impl BridgeState {
@@ -91,6 +97,7 @@ impl BridgeState {
             recent_logs: Mutex::new(Vec::new()),
             snapshots: Mutex::new(Vec::new()),
             agent: Mutex::new(String::from("antigravity")),
+            live_peer: Mutex::new(None),
         })
     }
 
@@ -1314,6 +1321,17 @@ pub fn handle_sexos_session(
         }
     };
 
+    // A live session from the same machine (another copy of the app) keeps the link;
+    // this one is refused instead of preempting it. A session that has gone quiet (no
+    // frame for DUPLICATE_LIVE) is taken over as before: that is a reconnect.
+    let ip = peer.rsplit_once(':').map(|(h, _)| String::from(h)).unwrap_or_else(|| peer.clone());
+    if let Some((live_ip, at)) = state.live_peer.lock().unwrap().clone() {
+        if live_ip == ip && at.elapsed() < DUPLICATE_LIVE && state.connected.load(Ordering::SeqCst) {
+            eprintln!("tether-bridge: refused {}: another Tether on that machine is connected and live", peer);
+            let _ = stream.shutdown(Shutdown::Both);
+            return;
+        }
+    }
     let my_gen = state.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let stream = Arc::new(stream);
 
@@ -1418,6 +1436,10 @@ pub fn handle_sexos_session(
             }
             Ok(n) => {
                 last_rx = Instant::now();
+                if state.session_gen.load(Ordering::SeqCst) == my_gen {
+                    let ip = peer.rsplit_once(':').map(|(h, _)| String::from(h)).unwrap_or_else(|| peer.clone());
+                    *state.live_peer.lock().unwrap() = Some((ip, last_rx));
+                }
                 if let Err(e) = dec.push(&tmp[..n]) {
                     disconnect_reason = format!("buffer error: {:?}", e);
                     break;
@@ -1453,6 +1475,7 @@ pub fn handle_sexos_session(
         *state.peer_addr.lock().unwrap() = None;
         *state.out_tx.lock().unwrap() = None;
         *state.active_stream.lock().unwrap() = None;
+        *state.live_peer.lock().unwrap() = None;
     }
 
     // CRITICAL: drop `acp` (kills child & closes its stdout reader's `out_tx` clone)
