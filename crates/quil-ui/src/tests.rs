@@ -297,3 +297,21 @@ fn quit_with_unsaved_work_asks() {
     a.key(KeyIn::ctrl('d'), &mut h);
     assert!(h.quit, "Ctrl+D (Discard) quits");
 }
+
+#[test]
+fn window_close_with_unsaved_work_asks_first() {
+    let (mut a, mut h, mut px) = app_with(&[]);
+    assert!(a.close_requested(), "nothing unsaved: the window may close");
+    typed(&mut a, &mut h, "draft");
+    assert!(!a.close_requested(), "unsaved: Close is declined and the question is up");
+    assert!(a.dialog.as_ref().is_some_and(|d| d.quit));
+    a.draw(&mut px, W, H);
+    assert_eq!(a.lay.dialog_btns.len(), 3);
+    a.key(KeyIn::named(Named::Esc), &mut h);
+    assert!(a.dialog.is_none() && !h.quit, "Esc cancels and keeps the work");
+    assert!(!a.close_requested());
+    h.picked = Some(b"draft.txt".to_vec());
+    a.key(KeyIn::ch('s'), &mut h);
+    assert!(h.quit, "S saves through the Save As dialog, then closes");
+    assert_eq!(h.files.get(b"draft.txt".as_slice()).map(|v| v.as_slice()), Some(b"draft".as_slice()));
+}

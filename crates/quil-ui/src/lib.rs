@@ -340,6 +340,18 @@ impl App {
         let _ = h;
     }
 
+    /// Shell asked the window to close. True when nothing is unsaved and the window may
+    /// go; otherwise the Close Document question is up and the caller declines the close
+    /// once (`sex_app::doc::decline_close`), as KDE programs do.
+    pub fn close_requested(&mut self) -> bool {
+        let Some(i) = self.tabs.list.iter().position(|t| t.ed.modified()) else { return true };
+        self.menu = None;
+        self.overlay = Overlay::None;
+        self.tabs.active = i;
+        self.dialog = Some(Dialog { tab: i, quit: true });
+        false
+    }
+
     fn quit(&mut self, h: &mut dyn Host) {
         if let Some(i) = self.tabs.list.iter().position(|t| t.ed.modified()) {
             self.tabs.active = i;
@@ -580,7 +592,10 @@ impl App {
             match p.k {
                 K::Named(Named::Enter) => self.answer(0, h),
                 K::Named(Named::Esc) => self.answer(2, h),
-                K::Char('d') | K::Char('D') if p.alt || p.ctrl => self.answer(1, h),
+                // sex_app::doc::unsaved_key: Enter or S saves, Esc or C cancels, D discards.
+                K::Char('s') | K::Char('S') => self.answer(0, h),
+                K::Char('d') | K::Char('D') => self.answer(1, h),
+                K::Char('c') | K::Char('C') if !p.ctrl => self.answer(2, h),
                 _ => {}
             }
             return;

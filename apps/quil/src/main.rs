@@ -182,7 +182,10 @@ extern "C" fn main() -> ! {
     let mut super_down = 0u8;
     loop {
         let redraw = match window.next_within(100) {
-            Some(Event::Close) => { sex_pdx::serial_record!("[quil.code.closed] target={} task={}", window.target, window.task); window.close() }
+            Some(Event::Close) => {
+                if app.close_requested() { sex_pdx::serial_record!("[quil.code.closed] target={} task={}", window.target, window.task); window.close() }
+                else { decline_close(&window); sex_pdx::serial_record!("[quil.code.close_asked] target={} task={}", window.target, window.task); true }
+            }
             Some(Event::Resize { .. }) => true,
             Some(Event::Drop { kind, .. }) => {
                 let bytes = dnd::dropped().to_vec();
@@ -220,3 +223,15 @@ extern "C" fn main() -> ! {
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! { main() }
+
+/// Unsaved work: keep the window open this once so the Close Document question can be
+/// answered (Shell's next Close is final). Same call as `sex_app::doc::decline_close`.
+fn decline_close(window: &Window) {
+    for _ in 0..200 {
+        match sex_pdx::pdx_call_checked(sex_pdx::SLOT_SHELL, sex_pdx::app_lifecycle::OP_APP_CLOSE_DECLINED,
+            window.target as u64, window.task as u64, sex_pdx::app_lifecycle::DECLINE_UNSAVED) {
+            Err(sex_pdx::ERR_SERVICE_NOT_READY) => sex_pdx::sys_yield(),
+            _ => return,
+        }
+    }
+}
