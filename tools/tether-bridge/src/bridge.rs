@@ -171,6 +171,8 @@ impl BridgeState {
         let timeout = timeout.max(match method {
             RpcMethod::FsWrite | RpcMethod::Hotswap => Duration::from_secs(600),
             RpcMethod::OtaPush => Duration::from_secs(900),
+            // The app waits up to 300 s for the console line to end.
+            RpcMethod::Console => Duration::from_secs(330),
             _ => Duration::from_secs(0),
         });
 
@@ -596,10 +598,10 @@ fn acp_text_chunk(session: &str, text: &str) -> Frame {
 }
 
 /// What the Codex agent is told about where it is (sent with its first message).
-const CODEX_CONTEXT: &str = "You are Codex, connected from the SexOS Tether app (a native SexOS GUI) through tether-bridge on the developer's host. SexOS is a pure-Rust single-address-space microkernel OS, not Unix/POSIX. Act on the live SexOS machine only through the sexos-tether MCP tools (sysinfo, logs, fs_read/fs_write, exec, hotswap, screenshot, ota_push); the person at SexOS gates them with the capability tier (Observe/Dev/Full Control) and the F12 kill switch, and SexOS refuses disk and boot writes from remote callers. Keep replies short: they show in a small chat pane on SexOS.";
+const CODEX_CONTEXT: &str = "You are Codex, connected from the SexOS Tether app (a native SexOS GUI) through tether-bridge on the developer's host. SexOS is a pure-Rust single-address-space microkernel OS, not Unix/POSIX. Act on the live SexOS machine only through the sexos-tether MCP tools (sysinfo, logs, fs_read/fs_write, exec, console for system commands such as update, restart and hw, hotswap, screenshot, ota_push); the person at SexOS gates them with the capability tier (Observe/Dev/Full Control) and the F12 kill switch, and SexOS refuses disk and boot writes from remote callers. Keep replies short: they show in a small chat pane on SexOS.";
 
 /// What the Claude agent is told about where it is.
-const CLAUDE_CONTEXT: &str = "You are Claude, connected from the SexOS Tether app (a native SexOS GUI) through tether-bridge on the developer's host. SexOS is a pure-Rust single-address-space microkernel OS, not Unix/POSIX. The sexos-tether MCP tools act on the live SexOS machine (sysinfo, logs, fs_read/fs_write, exec, hotswap of servers, screenshot, ota_push for signed A/B updates); the person at SexOS gates them with the capability tier (Observe/Dev/Full Control) and the F12 kill switch. Keep replies short: they show in a small chat pane on SexOS.";
+const CLAUDE_CONTEXT: &str = "You are Claude, connected from the SexOS Tether app (a native SexOS GUI) through tether-bridge on the developer's host. SexOS is a pure-Rust single-address-space microkernel OS, not Unix/POSIX. The sexos-tether MCP tools act on the live SexOS machine (sysinfo, logs, fs_read/fs_write, exec, console for system commands such as update, restart and hw, hotswap of servers, screenshot, ota_push for signed A/B updates); the person at SexOS gates them with the capability tier (Observe/Dev/Full Control) and the F12 kill switch. Keep replies short: they show in a small chat pane on SexOS.";
 
 impl AcpBackend {
     /// The backend for `agent` ("claude", else the configured Antigravity/ACP command).
