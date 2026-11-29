@@ -40,7 +40,6 @@ pub fn ago(then: u64, now: u64) -> String {
     }
 }
 
-/// One line in the system log (the serial record on SexOS, stderr on a PC).
 /// A notification through Bell (on a PC: the log).
 pub fn notify(summary: &str, body: &str) {
     #[cfg(target_os = "hermit")]
@@ -48,11 +47,104 @@ pub fn notify(summary: &str, body: &str) {
     log(&format!("[vegavis.notify] {summary} | {body}"));
 }
 
+/// One line in the system log (the serial record on SexOS, stderr on a PC).
 pub fn log(line: &str) {
     #[cfg(target_os = "hermit")]
     sex_std::sex_pdx::serial_record!("{}", line);
     #[cfg(not(target_os = "hermit"))]
     eprintln!("{line}");
+}
+
+/// The microphone while Vegavis listens, through Bell (which asks the person before
+/// any program hears it). 48 kHz stereo frames gather in `frames`.
+pub struct Mic {
+    #[cfg(target_os = "hermit")]
+    l: sex_std::sex_app::sound::Listener,
+    pub frames: Vec<[i16; 2]>,
+}
+
+/// The longest question Vegavis records: two minutes.
+pub const MAX_RECORDING: usize = 48_000 * 120;
+
+impl Mic {
+    #[cfg(target_os = "hermit")]
+    pub fn open() -> Result<Mic, String> {
+        let l = sex_std::sex_app::sound::Listener::open().ok_or_else(|| String::from("This window has no sound ring."))?;
+        Ok(Mic { l, frames: Vec::new() })
+    }
+    /// On a PC, `VEGAVIS_MIC_WAV=FILE` plays a recording in as if it were heard.
+    #[cfg(not(target_os = "hermit"))]
+    pub fn open() -> Result<Mic, String> {
+        let path = std::env::var("VEGAVIS_MIC_WAV").map_err(|_| String::from("The microphone needs SexOS."))?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+        let (frames, _) = vegavis_core::voice::read_wav(&bytes)?;
+        Ok(Mic { frames })
+    }
+    /// Takes what was heard since last time; a note when Bell is still waiting for
+    /// the person or there is no microphone.
+    pub fn take(&mut self) -> Option<&'static str> {
+        #[cfg(target_os = "hermit")]
+        {
+            use sex_std::sex_pdx::sound_ring as ring;
+            self.l.keep();
+            let mut buf = vec![[0i16; 2]; 4800];
+            loop {
+                let n = self.l.hear(&mut buf);
+                if n == 0 || self.frames.len() >= MAX_RECORDING { break; }
+                self.frames.extend_from_slice(&buf[..n]);
+            }
+            return match self.l.state() {
+                ring::MIC_WAITING => Some("Allow Vegavis to use the microphone in Bell."),
+                ring::MIC_NONE => Some("No microphone found."),
+                ring::MIC_OFF => Some("The microphone is off."),
+                _ => None,
+            };
+        }
+        #[cfg(not(target_os = "hermit"))]
+        None
+    }
+    /// Seconds recorded.
+    pub fn seconds(&self) -> f32 { self.frames.len() as f32 / 48_000.0 }
+}
+
+/// An answer being read aloud: frames go into the program's sound ring as it has room.
+pub struct Speaker {
+    #[cfg(target_os = "hermit")]
+    s: sex_std::sex_app::sound::Sound,
+    queue: Vec<[i16; 2]>,
+    at: usize,
+}
+
+impl Speaker {
+    pub fn play(frames: Vec<[i16; 2]>, hz: u32) -> Option<Speaker> {
+        #[cfg(target_os = "hermit")]
+        {
+            let mut s = sex_std::sex_app::sound::Sound::open()?;
+            s.set_rate(hz);
+            return Some(Speaker { s, queue: frames, at: 0 });
+        }
+        #[cfg(not(target_os = "hermit"))]
+        { log(&format!("[vegavis.speak] {} frames at {hz} Hz (no speaker on a PC)", frames.len())); let _ = hz; Some(Speaker { queue: frames, at: 0 }) }
+    }
+    /// Feeds the ring; false once everything has played.
+    pub fn feed(&mut self) -> bool {
+        #[cfg(target_os = "hermit")]
+        {
+            if self.at < self.queue.len() {
+                let n = self.s.write(&self.queue[self.at..]);
+                self.at += n;
+                self.s.kick();
+            }
+            return self.at < self.queue.len() || self.s.playing();
+        }
+        #[cfg(not(target_os = "hermit"))]
+        { self.at = self.queue.len(); false }
+    }
+    pub fn stop(&mut self) {
+        #[cfg(target_os = "hermit")]
+        { self.s.skip(); self.s.close(); }
+        self.at = self.queue.len();
+    }
 }
 
 /// Model servers worth trying when none answers on this computer: Zebra's port on the

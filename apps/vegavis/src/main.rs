@@ -116,9 +116,21 @@ fn main() {
             painter.paint(&ctx, out, &mut sex_egui::raster::Target { pixels: &mut pixels, width: w, height: h, stride: w });
             frames += 1;
             let ready = if std::env::var("VEGAVIS_PROVIDER").is_ok() { a.sample_provider_ready() } else { !a.models.is_empty() };
-            if !asked && ready { a.composer = args.get(4).cloned().unwrap_or_else(|| "Hello".into()); a.send(); asked = true; }
+            if !asked && ready {
+                // VEGAVIS_VOICE="STT|TTS" asks out loud instead (the recording is VEGAVIS_MIC_WAV).
+                if let Ok(v) = std::env::var("VEGAVIS_VOICE") {
+                    let (stt, tts) = v.split_once('|').unwrap_or((&v, ""));
+                    a.settings.voice_provider = a.settings.providers.first().map(|p| p.name.clone()).unwrap_or_default();
+                    (a.settings.stt_model, a.settings.tts_model) = (stt.into(), tts.into());
+                    a.talk();
+                    for _ in 0..3 { let out = ctx.run_ui(sex_egui::raw_input(w, h, 1.0, 1.0, t, vec![]), |ui| a.ui(ui)); painter.paint(&ctx, out, &mut sex_egui::raster::Target { pixels: &mut pixels, width: w, height: h, stride: w }); }
+                    a.talk();
+                    eprintln!("[live] voice {}", a.sample_voice_state());
+                } else { a.composer = args.get(4).cloned().unwrap_or_else(|| "Hello".into()); a.send(); }
+                asked = true;
+            }
             if std::env::var("VEGAVIS_APPROVE").is_ok() { a.sample_approve(); }
-            if asked && !a.is_busy() {
+            if asked && !a.is_busy() && !a.sample_voice_busy() {
                 if let (Ok(c), false) = (std::env::var("VEGAVIS_MCP_CALL"), a.sample_mcp_done()) {
                     let (tool, args) = c.split_once(' ').unwrap_or((&c, "{}"));
                     if a.sample_mcp_call(tool, args) { continue; }
@@ -128,11 +140,15 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         eprintln!("[live] mcp {}", a.mcp_summary());
+        eprintln!("[live] voice state {:?}", a.sample_voice_state());
         let e = a.entries.iter().find(|e| Some(e.id) == a.current);
         eprintln!("[live] server={} frames={frames} models={:?} messages={:?}", a.server, a.models.iter().map(|m| &m.id).collect::<Vec<_>>(), e.map(|e| e.chat.messages.iter().map(|m| (m.role.name(), m.content.chars().take(60).collect::<String>())).collect::<Vec<_>>()));
     }
     for i in 0..8 {
-        let out = ctx.run_ui(sex_egui::raw_input(w, h, 1.0, 1.0, i as f64 * 0.1, vec![]), |ui| a.ui(ui));
+        // VEGAVIS_SCROLL=PIXELS scrolls what is under the middle of the screen (long windows).
+        let scroll = std::env::var("VEGAVIS_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()).filter(|_| i == 4);
+        let events = scroll.map(|y| vec![egui::Event::PointerMoved(egui::pos2(w as f32 / 2.0, h as f32 / 2.0)), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -y), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown }]).unwrap_or_default();
+        let out = ctx.run_ui(sex_egui::raw_input(w, h, 1.0, 1.0, i as f64 * 0.1, events), |ui| a.ui(ui));
         painter.paint(&ctx, out, &mut sex_egui::raster::Target { pixels: &mut pixels, width: w, height: h, stride: w });
     }
     let file = std::fs::File::create(&out).expect("create");

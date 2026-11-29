@@ -106,6 +106,13 @@ pub struct App {
     draft_personas: Option<Vec<vegavis_core::persona::Persona>>,
     /// Model servers Lugosi found on the fleet, or what went wrong.
     fleet: Result<Vec<vegavis_core::lugosi::ModelServer>, String>,
+    /// Voice: the microphone while recording, the answer being read aloud, what is
+    /// happening ("Listening... 4 s", "Writing it out..."), and the chat whose question
+    /// was spoken (its answer is read aloud).
+    mic: Option<platform::Mic>,
+    speaker: Option<platform::Speaker>,
+    voice_state: String,
+    spoken: Option<u64>,
 }
 
 fn palette(ctx: &egui::Context) -> Palette {
@@ -131,7 +138,7 @@ impl App {
             server: String::new(), fallbacks: Vec::new(), models_job: 0,
             provider_models: Vec::new(), provider_state: Vec::new(), last_pick: None,
             mcp_tools: Vec::new(), mcp_state: Vec::new(), tool_running: Vec::new(), helpers_cancel: Arc::new(AtomicBool::new(false)),
-            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(), personas: store::personas(), draft_personas: None, fleet: Ok(Vec::new()),
+            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(), personas: store::personas(), draft_personas: None, fleet: Ok(Vec::new()), mic: None, speaker: None, voice_state: String::new(), spoken: None,
         };
         app.refresh_models();
         app.refresh_providers();
@@ -294,6 +301,52 @@ impl App {
         id
     }
 
+    /// The voice provider's address for `path` (`/audio/transcriptions`) and its key, or
+    /// what is missing.
+    fn voice_target(&self, path: &str, model: &str) -> Result<(String, String), String> {
+        let p = self.settings.providers.iter().find(|p| p.name == self.settings.voice_provider && p.enabled)
+            .ok_or_else(|| String::from("Choose a voice provider in Settings > Voice."))?;
+        if model.trim().is_empty() { return Err("Enter the speech model in Settings > Voice.".into()); }
+        Ok((format!("{}{path}", p.url.trim_end_matches('/')), p.key.clone()))
+    }
+
+    /// Starts or stops listening; stopping sends the recording to be written out.
+    pub fn talk(&mut self) {
+        if let Some(mut m) = self.mic.take() {
+            m.take();
+            if m.frames.len() < 48_000 / 3 { self.voice_state = "That was too short to hear.".into(); return; }
+            let wav = vegavis_core::voice::wav(&vegavis_core::voice::to_speech(&m.frames), vegavis_core::voice::SPEECH_HZ);
+            match (self.voice_target("/audio/transcriptions", &self.settings.stt_model.clone()), &self.worker) {
+                (Ok((url, key)), Some(w)) => {
+                    w.send(Job::Transcribe { url, key, wav, model: self.settings.stt_model.clone(), language: self.settings.voice_language.clone() });
+                    self.voice_state = "Writing it out\u{2026}".into();
+                }
+                (Err(e), _) => self.voice_state = e,
+                (_, None) => self.voice_state = "This window has no network.".into(),
+            }
+            return;
+        }
+        if let Err(e) = self.voice_target("/audio/transcriptions", &self.settings.stt_model.clone()) { self.voice_state = e; return; }
+        if let Some(s) = self.speaker.as_mut() { s.stop(); }
+        self.speaker = None;
+        match platform::Mic::open() {
+            Ok(m) => { self.mic = Some(m); self.voice_state = "Listening\u{2026}".into(); }
+            Err(e) => self.voice_state = e,
+        }
+    }
+
+    /// Reads chat `id`'s last answer aloud.
+    fn speak_answer(&mut self, id: u64) {
+        if self.settings.tts_model.trim().is_empty() { return; }
+        let Some(text) = self.entries.iter().find(|e| e.id == id).and_then(|e| e.chat.messages.iter().rev().find(|m| m.role == Role::Assistant && !m.content.trim().is_empty())).map(|m| vegavis_core::voice::speakable(&m.content, 600)) else { return };
+        if text.is_empty() { return; }
+        match (self.voice_target("/audio/speech", &self.settings.tts_model.clone()), &self.worker) {
+            (Ok((url, key)), Some(w)) => { w.send(Job::Speak { url, key, text, model: self.settings.tts_model.clone(), voice: self.settings.voice.clone() }); self.voice_state = "Speaking\u{2026}".into(); }
+            (Err(e), _) => self.voice_state = e,
+            _ => {}
+        }
+    }
+
     /// A new chat that starts as persona `i`.
     pub fn new_chat_as(&mut self, i: usize) {
         let Some(p) = self.personas.get(i).cloned() else { return };
@@ -386,6 +439,11 @@ impl App {
     fn busy(&self) -> bool { self.live.is_some() || self.waiting.is_some() || !self.tool_running.is_empty() }
     #[cfg_attr(target_os = "hermit", allow(dead_code))]
     pub fn is_busy(&self) -> bool { self.busy() }
+    /// Listening, writing out, or about to speak (for the live test).
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_voice_busy(&self) -> bool { self.mic.is_some() || self.speaker.is_some() || self.voice_state.ends_with('\u{2026}') }
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_voice_state(&self) -> String { self.voice_state.clone() }
 
     /// Sends the composer's text as the next question.
     pub fn send(&mut self) {
@@ -493,6 +551,24 @@ impl App {
                         Err(e) => format!("{}: {e}", d.map(|d| d.path).unwrap_or_default()),
                     };
                 }
+                Reply::Transcript(r) => match r {
+                    Ok(text) if text.is_empty() => self.voice_state = "Vegavis heard nothing. Try again closer to the microphone.".into(),
+                    Ok(text) => {
+                        self.voice_state.clear();
+                        if !self.composer.trim().is_empty() { self.composer.push(' '); }
+                        self.composer.push_str(&text);
+                        if self.settings.voice_send && !self.busy() {
+                            self.spoken = self.current;
+                            self.send();
+                            if self.spoken.is_none() { self.spoken = self.current; }
+                        } else { self.focus_composer = true; }
+                    }
+                    Err(e) => self.voice_state = e,
+                },
+                Reply::Speech(r) => match r {
+                    Ok((frames, hz)) => { self.voice_state.clear(); self.speaker = platform::Speaker::play(frames, hz); }
+                    Err(e) => self.voice_state = e,
+                },
                 Reply::FleetModels(r) => {
                     self.fleet = match r { Ok(v) if v.is_empty() => Err("Lugosi knows no model servers on the fleet.".into()), other => other };
                 }
@@ -576,7 +652,10 @@ impl App {
         self.turn = turn;
         if let (Some(u), Some(t0)) = (usage, l.first_token) { self.last_usage = Some((u, (time - t0).max(0.001))); }
         match next {
-            Next::Done => {}
+            Next::Done => if self.spoken == Some(chat_id) {
+                self.spoken = None;
+                if self.settings.voice_speak { self.speak_answer(chat_id); }
+            },
             Next::Truncated => self.status = "The answer reached the token limit. Ask it to go on, or raise the limit in Settings.".into(),
             Next::Failed(e) => self.status = e,
             Next::RoundLimit => self.status = format!("Vegavis stopped after {} rounds of tool calls. Ask it to continue if you want more.", vegavis_core::agent::MAX_ROUNDS),
@@ -929,6 +1008,7 @@ impl App {
         if k(Modifiers::COMMAND, Key::W) { self.current = None; }
         if k(Modifiers::COMMAND, Key::F) { self.focus_search = true; }
         if k(cs, Key::M) { self.hub.open = true; }
+        if k(cs, Key::Space) && (!self.busy() || self.mic.is_some()) { self.talk(); }
         if k(Modifiers::COMMAND, Key::Comma) { self.draft_settings = Some(self.settings.clone()); }
         if k(Modifiers::COMMAND, Key::R) { self.regenerate(); }
         if self.busy() && k(Modifiers::NONE, Key::Escape) { self.stop(); }
@@ -938,6 +1018,15 @@ impl App {
         let ctx = ui.ctx().clone();
         let time = ctx.input(|i| i.time);
         self.pump(time);
+        if let Some(m) = self.mic.as_mut() {
+            let note = m.take();
+            self.voice_state = note.map(String::from).unwrap_or_else(|| format!("Listening\u{2026} {:.0} s  (press Stop when you're done)", m.seconds()));
+            if m.frames.len() >= platform::MAX_RECORDING { self.talk(); }
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if let Some(s) = self.speaker.as_mut() {
+            if s.feed() { ctx.request_repaint_after(std::time::Duration::from_millis(50)); } else { self.speaker = None; if self.voice_state.starts_with("Speaking") { self.voice_state.clear(); } }
+        }
         self.run_due_routines();
         if !self.routines.is_empty() { ctx.request_repaint_after(std::time::Duration::from_secs(15)); }
         self.shortcuts(&ctx);
@@ -1175,10 +1264,20 @@ impl App {
             });
             ui.add_space(4.0);
         }
+        if !self.voice_state.is_empty() {
+            ui.horizontal(|ui| {
+                let live = self.mic.is_some();
+                ui.label(RichText::new(format!("{}  {}", if live { "\u{25CF}" } else { "\u{266A}" }, self.voice_state)).size(12.5).color(if live { Color32::from_rgb(0xE5, 0x6B, 0x6F) } else { p.dim }));
+                if self.speaker.is_some() && ui.small_button("Stop Speaking").clicked() { if let Some(s) = self.speaker.as_mut() { s.stop(); } self.speaker = None; self.voice_state.clear(); }
+                if !live && self.speaker.is_none() && ui.small_button("\u{2715}").clicked() { self.voice_state.clear(); }
+            });
+            ui.add_space(4.0);
+        }
         let busy = self.busy();
         egui::Frame::new().fill(ui.visuals().extreme_bg_color).corner_radius(14.0).stroke(Stroke::new(1.0, p.rule)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let send_w = 84.0;
+                let talk_w = 78.0;
+                let send_w = 84.0 + talk_w;
                 // Enter sends; Shift+Enter makes a new line.
                 let enter = ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift && !i.modifiers.ctrl);
                 let edit = egui::TextEdit::multiline(&mut self.composer)
@@ -1191,12 +1290,17 @@ impl App {
                 let send_now = r.has_focus() && enter;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if busy {
-                        if ui.add_sized([send_w - 8.0, 32.0], egui::Button::new(RichText::new("\u{25A0}  Stop").size(13.0))).on_hover_text("Stop (Esc)").clicked() { self.stop(); }
+                        if ui.add_sized([84.0 - 8.0, 32.0], egui::Button::new(RichText::new("\u{25A0}  Stop").size(13.0))).on_hover_text("Stop (Esc)").clicked() { self.stop(); }
                     } else {
                         let can = !self.composer.trim().is_empty();
                         let b = egui::Button::new(RichText::new("Send  \u{2191}").size(13.0).color(Color32::WHITE)).fill(if can { p.accent } else { p.accent.gamma_multiply(0.4) });
-                        if ui.add_enabled_ui(can, |ui| ui.add_sized([send_w - 8.0, 32.0], b)).inner.clicked() || (send_now && can) { self.send(); }
+                        if ui.add_enabled_ui(can, |ui| ui.add_sized([84.0 - 8.0, 32.0], b)).inner.clicked() || (send_now && can) { self.send(); }
                     }
+                    let listening = self.mic.is_some();
+                    let t = egui::Button::new(RichText::new(if listening { "\u{25A0}  Done" } else { "Talk" }).size(13.0).color(if listening { Color32::WHITE } else { ui.visuals().text_color() }))
+                        .fill(if listening { Color32::from_rgb(0xE5, 0x6B, 0x6F) } else { ui.visuals().widgets.inactive.weak_bg_fill });
+                    if ui.add_enabled_ui(!busy || listening, |ui| ui.add_sized([talk_w - 8.0, 32.0], t)).inner
+                        .on_hover_text(if listening { "Stop listening and write out what you said (Ctrl+Shift+Space)" } else { "Ask out loud (Ctrl+Shift+Space)" }).clicked() { self.talk(); }
                 });
             });
         });
@@ -1574,6 +1678,35 @@ impl App {
                     else { d.mcp.retain(|m| m.name != store::KALEIDOSCOPE); }
                 }
             });
+            ui.separator();
+            ui.label(RichText::new("Voice").strong());
+            ui.label(RichText::new("Talk asks out loud and Vegavis reads its answer back. Any provider with OpenAI's audio API works: OpenAI, Groq, a local whisper.cpp or Speaches server.").size(11.5).weak());
+            egui::Grid::new("voice").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                let red = Color32::from_rgb(0xE5, 0x6B, 0x6F).gamma_multiply(0.25);
+                ui.label("Provider");
+                let names: Vec<String> = d.providers.iter().filter(|p| p.enabled && p.kind == Kind::OpenAi).map(|p| p.name.clone()).collect();
+                let missing = !names.contains(&d.voice_provider);
+                let shown = if d.voice_provider.is_empty() { "Choose\u{2026}".to_string() } else { d.voice_provider.clone() };
+                egui::Frame::new().fill(if missing { red } else { Color32::TRANSPARENT }).stroke(if missing { Stroke::new(1.5, Color32::from_rgb(0xE5, 0x6B, 0x6F)) } else { Stroke::NONE }).corner_radius(4.0).show(ui, |ui| {
+                    egui::ComboBox::from_id_salt("voice_provider").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                        if names.is_empty() { ui.label("Add an OpenAI-style provider above first."); }
+                        for n in &names { ui.selectable_value(&mut d.voice_provider, n.clone(), n); }
+                    });
+                });
+                ui.end_row();
+                let field = |ui: &mut egui::Ui, label: &str, v: &mut String, hint: &str, tip: &str, need: bool| {
+                    ui.label(label);
+                    let bg = if need && v.trim().is_empty() { red } else { ui.visuals().extreme_bg_color };
+                    ui.add(egui::TextEdit::singleline(v).hint_text(hint).desired_width(220.0).background_color(bg)).on_hover_text(tip);
+                    ui.end_row();
+                };
+                field(ui, "Speech to text", &mut d.stt_model, "e.g. whisper-1", "The transcription model, as the provider names it", true);
+                field(ui, "Text to speech", &mut d.tts_model, "e.g. tts-1 (empty: silent)", "The speech model, as the provider names it", false);
+                field(ui, "Voice", &mut d.voice, "e.g. alloy", "The voice the answer is read in", false);
+                field(ui, "Language", &mut d.voice_language, "e.g. en (empty: detect)", "The language you speak, as a two-letter code", false);
+            });
+            ui.checkbox(&mut d.voice_send, "Send the question as soon as it is written out");
+            ui.add_enabled(!d.tts_model.trim().is_empty(), egui::Checkbox::new(&mut d.voice_speak, "Read answers to spoken questions aloud"));
             ui.separator();
             ui.label(RichText::new("Skills").strong());
             ui.label(RichText::new("SKILL.md instructions the model loads for a kind of task, or that you name with @name in a question. Skills made for Claude Code, Codex or LM Studio Bionic work as they are; a project's .claude/skills folder is read too.").size(11.5).weak());

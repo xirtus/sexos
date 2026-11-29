@@ -73,6 +73,10 @@ pub enum Job {
     SubAgent { endpoint: Endpoint, key: String, kind: Kind, chat: vegavis_core::chat::Chat, call: String, cancel: Arc<AtomicBool> },
     /// Run `original` on a tool server for the model's call `call`.
     McpCall { name: String, endpoint: Endpoint, key: String, original: String, arguments: String, call: String, lugosi: bool },
+    /// Speech to text: a WAV to `url` (`.../audio/transcriptions`).
+    Transcribe { url: String, key: String, wav: Vec<u8>, model: String, language: String },
+    /// Text to speech (`.../audio/speech`), for chat `chat`.
+    Speak { url: String, key: String, text: String, model: String, voice: String },
     /// Model servers on the Lugosi fleet (its service and device lists).
     FleetModels { endpoint: Endpoint, key: String },
 }
@@ -91,6 +95,9 @@ pub enum Reply {
     /// The download finished (the file's name) or failed.
     Downloaded(Result<String, String>),
     FleetModels(Result<Vec<vegavis_core::lugosi::ModelServer>, String>),
+    Transcript(Result<String, String>),
+    /// Speech to play: stereo frames and their rate.
+    Speech(Result<(Vec<[i16; 2]>, u32), String>),
     /// A tool call that ran off the window's thread finished: its call id and result.
     ToolDone(String, String),
 }
@@ -159,6 +166,24 @@ impl Worker {
                     Err(e) => e,
                 };
                 let _ = tx.send(Reply::ToolDone(call, out));
+            }
+            Job::Transcribe { url, key, wav, model, language } => {
+                use vegavis_core::voice;
+                let bearer = format!("Bearer {key}");
+                let ct = voice::content_type();
+                let mut h: Vec<(&str, &str)> = vec![("Content-Type", &ct), ("Accept", "application/json")];
+                if !key.is_empty() { h.push(("Authorization", &bearer)); }
+                let r = vegavis_core::web::send(&mut Net, "POST", &url, &h, Some(&voice::transcription_body(&wav, &model, &language)))
+                    .and_then(|p| voice::transcript(p.status, &String::from_utf8_lossy(&p.body)));
+                let _ = tx.send(Reply::Transcript(r));
+            }
+            Job::Speak { url, key, text, model, voice } => {
+                let bearer = format!("Bearer {key}");
+                let mut h: Vec<(&str, &str)> = vec![("Accept", "audio/wav")];
+                if !key.is_empty() { h.push(("Authorization", &bearer)); }
+                let r = vegavis_core::web::request(&mut Net, "POST", &url, &h, Some(&vegavis_core::voice::speech_body(&text, &model, &voice)))
+                    .and_then(|p| if p.status >= 400 { Err(format!("Text to speech failed ({}): {}", p.status, String::from_utf8_lossy(&p.body).chars().take(200).collect::<String>())) } else { vegavis_core::voice::read_wav(&p.body) });
+                let _ = tx.send(Reply::Speech(r));
             }
             Job::FleetModels { endpoint, key } => {
                 let r = lugosi_get(&endpoint, &key, vegavis_core::lugosi::SERVICES_PATH).map(|svc| {
