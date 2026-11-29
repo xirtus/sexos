@@ -480,16 +480,17 @@ fn is_code_keyword(w: &str) -> bool {
 /// One cell of the lips mark: a character and its colour (0xRRGGBB).
 pub type MarkCell = (char, u32);
 
-/// Characters from faint to solid, for a cell's share of the mark.
-const RAMP: &[char] = &[' ', '.', ',', ':', ';', 'c', 'l', 'o', 'x', 'k', 'O', '0', 'K', 'X', 'N', 'W', 'M'];
+/// The lips are written in `SeX`, edged with `:` and `.`.
+const WORD: [char; 3] = ['S', 'e', 'X'];
 
 /// The lips as text: `coverage[row][col]` (0..=255, each cell's share of the mark) and the
-/// mark's colour per cell. Blank rows at the top and bottom are left out.
+/// mark's colour per cell. A cell the mark fills carries the next letter of `SeX` along
+/// the row; the edges fade through `:` and `.`. Blank rows at the top and bottom go.
 pub fn mark_cells(coverage: &[Vec<u8>], colors: &[Vec<u32>]) -> Vec<Vec<MarkCell>> {
     let mut rows: Vec<Vec<MarkCell>> = coverage.iter().zip(colors.iter()).map(|(cov, col)| {
-        cov.iter().zip(col.iter()).map(|(c, rgb)| {
-            let i = if *c < 12 { 0 } else { 1 + (*c as usize - 12) * (RAMP.len() - 2) / (255 - 12) };
-            (RAMP[i.min(RAMP.len() - 1)], *rgb)
+        cov.iter().zip(col.iter()).enumerate().map(|(x, (c, rgb))| {
+            let ch = match *c { 0..=24 => ' ', 25..=84 => '.', 85..=149 => ':', _ => WORD[x % 3] };
+            (ch, *rgb)
         }).collect()
     }).collect();
     while rows.first().is_some_and(|r| r.iter().all(|c| c.0 == ' ')) { rows.remove(0); }

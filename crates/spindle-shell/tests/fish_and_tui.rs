@@ -220,8 +220,7 @@ fn fetch_lips_from_coverage_side_by_side_or_stacked() {
     let m = mark_cells(&cov, &col);
     assert_eq!(m.len(), 1, "blank rows trimmed");
     assert_eq!(m[0][0].0, ' ');
-    assert_eq!(m[0][2].0, 'M');
-    assert!(m[0][1].0 != ' ' && m[0][1].0 != 'M');
+    assert_eq!((m[0][1].0, m[0][2].0, m[0][3].0, m[0][4].0), ('.', 'X', 'S', ':'), "SeX by column, edges fade");
     let h = host();
     let wide = render_fetch(&h, "noir", "geist-mono", "Qlue", false, 120);
     let first = wide.lines().find(|l| l.contains("Shell")).unwrap();
