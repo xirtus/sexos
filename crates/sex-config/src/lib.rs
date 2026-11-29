@@ -218,7 +218,7 @@ pub const KEYS: &[Key] = &[
     Key { id: id::THEME, name: "appearance.theme", label: "Theme", kind: Kind::Choice(THEMES), default: 0 },
     Key { id: id::WALLPAPER, name: "desktop.wallpaper", label: "Wallpaper", kind: Kind::Choice(WALLPAPERS), default: 0 },
     Key { id: id::NIGHT_LIGHT, name: "desktop.night_light", label: "Night light (0 off to 3 warmest)", kind: int(0, 3), default: 0 },
-    Key { id: id::CORNER_TOP_LEFT, name: "desktop.corner_top_left", label: "Top-left corner", kind: Kind::Choice(CORNER_ACTIONS), default: 1 },
+    Key { id: id::CORNER_TOP_LEFT, name: "desktop.corner_top_left", label: "Top-left corner", kind: Kind::Choice(CORNER_ACTIONS), default: 0 },
     Key { id: id::CORNER_TOP_RIGHT, name: "desktop.corner_top_right", label: "Top-right corner", kind: Kind::Choice(CORNER_ACTIONS), default: 0 },
     Key { id: id::CORNER_BOTTOM_LEFT, name: "desktop.corner_bottom_left", label: "Bottom-left corner", kind: Kind::Choice(CORNER_ACTIONS), default: 0 },
     Key { id: id::CORNER_BOTTOM_RIGHT, name: "desktop.corner_bottom_right", label: "Bottom-right corner", kind: Kind::Choice(CORNER_ACTIONS), default: 0 },

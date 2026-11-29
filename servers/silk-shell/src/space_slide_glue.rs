@@ -952,6 +952,13 @@ pub unsafe fn poll() {
 /// Optional idle wake interval (hooked into `tray_wake()`): ensures edge-carry spring-load
 /// triggers cleanly within ~350ms even if the user holds the mouse stationary against the screen edge.
 pub unsafe fn wake() -> Option<u64> {
+    // An idle Shell sleeps until input: while the strip is up (or its hide is owed) it
+    // must still wake to re-tell Display and to close an unused strip. Without this,
+    // Display's lease dropped the strip after ~5 s while the Shell still held it open
+    // and swallowed keys (x17 test 47, 2026-11-29).
+    if is_mission_open() || *core::ptr::addr_of!(OVERVIEW_SHOWN) {
+        return Some(if is_mission_open() { RESYNC_MS / 2 } else { 250 });
+    }
     if matches!(crate::INTERACTION, crate::InteractionState::Dragging { .. }) {
         let (w, _, _, scale) = screen_dims();
         let thresh = (3 * scale.clamp(1, 3) as i32).max(2);
