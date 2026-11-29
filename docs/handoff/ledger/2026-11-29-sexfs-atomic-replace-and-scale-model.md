@@ -53,3 +53,6 @@ end everything is removed and every free block must come back.
 Host: gate passes. x17: to be proven over the Tether OTA before merge (test image from
 the OTA thread): save in Quil/Jot, overwrite /bin programs, check nothing is lost and no
 `.saving` names stay behind.
+
+ABI: `sex_pdx::fs` gains the `saving` module (names only; no request kind, status or
+layout changes). spec/abi_inputs.sha256 re-pinned for crates/sex-pdx/src/fs.rs.
