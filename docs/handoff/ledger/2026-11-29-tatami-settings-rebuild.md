@@ -27,3 +27,10 @@ What changed:
 Not done: battery and power-profile controls (Tatami has no SENSE/PROFILE grant),
 Bluetooth device list in Tatami (pairing stays in the SilkBar menu). If Input
 restarts it keeps defaults until the next pointer setting changes.
+
+Follow-up (x17 test 44): the first-start setup screen is gone. The first time Tatami
+opens (`setup.done` off) it sets America/Chicago when no zone was chosen, turns
+`setup.done` on, logs `[settings.setup] step=auto zone=N ok=1` and opens on its panes.
+The QEMU gates' `first_start` helpers wait for that line; the weather gate steps the
+zone to Europe/Berlin through Tatami's search, the persist gate expects America/Denver
+one step on from Chicago.

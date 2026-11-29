@@ -20,7 +20,7 @@ pub use noir_ui::{
 #[cfg(test)]
 pub use noir_ui::{NOIR_CANVAS, NOIR_CARD, NOIR_SIDEBAR, NOIR_TOP_SPECULAR};
 
-use sex_config::{id, Config, Key, Kind, KEYS, LAYOUTS, ZONES};
+use sex_config::{id, Config, Key, Kind, KEYS};
 use sex_theme::candy_ui::{
     button_text_color, draw_candy_badge, draw_candy_button, draw_candy_panel, draw_candy_selection_row, draw_candy_toggle,
     draw_candy_swatch, fill_rounded_rect, mix_rgb, ButtonState, ButtonStyle, CandyPalette,
@@ -31,7 +31,6 @@ use crate::about::Facts as KernelFacts;
 use crate::facts;
 use crate::grants;
 use crate::model::{self, Model};
-use crate::setup::{self, Setup, Step};
 use crate::updates::{self, DotfilesConfig, UpdateCheckResult, DOTFILES_PLACEHOLDER};
 
 /// Monospace cell of the Updates text fields (from the Candy Updates panel).
@@ -1196,11 +1195,6 @@ pub enum UiAction {
     OpenMenu(u16),
     /// A press outside the open menu.
     CloseMenu,
-    /// The first-start setup's row (`Setup::pick`).
-    SetupPick(usize),
-    SetupNext,
-    SetupBack,
-    SetupSkip,
     ApplyProfile(usize),
     Undo,
     ResetDefaults,
@@ -1311,7 +1305,7 @@ pub struct GuiState {
 impl GuiState {
     pub const fn new() -> Self {
         Self {
-            view: SidebarView::Wifi,
+            view: SidebarView::Appearance,
             tracks: [None; MAX_TRACKS],
             track_count: 0,
             anchors: [None; MAX_TRACKS],
@@ -1398,13 +1392,6 @@ impl GuiState {
 
     fn push_anchor(&mut self, key: u16, x: i32, y: i32, w: i32) {
         if self.anchor_count < MAX_TRACKS { self.anchors[self.anchor_count] = Some(MenuAnchor { key, x, y, w }); self.anchor_count += 1; }
-    }
-
-    /// Leaves the setup screen's pressed and hovered buttons behind.
-    pub fn clear_for_window(&mut self) {
-        self.hovered = None;
-        self.pressed = None;
-        self.clear_hits();
     }
 
     /// The slider track drawn for `key` in the last frame.
@@ -3127,124 +3114,6 @@ fn render_password_modal(
     gui.push_hit(mx + mw - 98, my + mh - 38, 80, 26, cancel_act);
 }
 
-/// Renders the First-Start macOS Noir Setup Assistant (`setup::Setup`).
-pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut GuiState, s: &Setup, status: &[u8]) {
-    if w < 200 || h < 200 || buf.len() < w * h {
-        return;
-    }
-    gui.clear_hits();
-    let pal = noir_palette(Mode::Dark, 0x00F4_3F5E);
-    let (wi, hi) = (w as i32, h as i32);
-    fill_solid(buf, w, h, 0, 0, wi, hi, pal.bg);
-
-    let cw = (wi - 64).clamp(320, 560);
-    let ch = (hi - 64).clamp(280, 440);
-    let cx = (wi - cw) / 2;
-    let cy = (hi - ch) / 2;
-    draw_noir_card(buf, w, h, cx, cy, cw, ch, 14, &pal);
-
-    // Lips Emblem + Title.
-    draw_sexos_lips(buf, w, h, cx + cw / 2, cy + 36, 72, false);
-    let heading = b"Welcome to SexOS";
-    let hw = g.measure(1, 18, heading);
-    draw_sans_bold(buf, w, h, g, cx + (cw - hw) / 2, cy + 64, cw - 32, 18, heading, pal.text);
-
-    // 4 step dots.
-    let step_idx = match s.step { Step::Layout => 0, Step::Zone => 1, Step::Password => 2, Step::Idle => 3, Step::Done => 4 };
-    let dots_x = cx + (cw - 4 * 18) / 2;
-    for i in 0..4 {
-        fill_rounded_rect(buf, w, h, dots_x + i * 18, cy + 92, 10, 6, 3, if i as usize == step_idx { pal.accent } else { pal.control });
-    }
-
-    let step_title: &[u8] = match s.step {
-        Step::Layout => b"Step 1 of 4: Choose Keyboard Layout",
-        Step::Zone => b"Step 2 of 4: Select Time Zone (type to filter)",
-        Step::Password => b"Step 3 of 4: Set Lock Password (optional)",
-        Step::Idle => b"Step 4 of 4: Idle & Screen Lock Behavior",
-        Step::Done => b"Setup Complete",
-    };
-    draw_sans_bold(buf, w, h, g, cx + 24, cy + 114, cw - 48, 13, step_title, pal.text);
-
-    let mut ry = cy + 142;
-    match s.step {
-        Step::Layout => {
-            for (i, l) in LAYOUTS.iter().enumerate() {
-                let sel = i == s.layout;
-                fill_rounded_rect(buf, w, h, cx + 24, ry, cw - 48, 32, 7, if sel { pal.selection } else { pal.well });
-                draw_sans(buf, w, h, g, cx + 36, ry + 8, cw - 72, panes::pretty(l).as_bytes(), if sel { pal.text } else { pal.text_dim });
-                gui.push_hit(cx + 24, ry, cw - 48, 32, UiAction::SetupPick(i));
-                ry += 38;
-            }
-        }
-        Step::Zone => {
-            draw_noir_well(buf, w, h, cx + 24, ry, cw - 48, 30, 8, pal.accent, &pal);
-            if s.filter_len > 0 {
-                draw_sans(buf, w, h, g, cx + 34, ry + 7, cw - 68, &s.filter[..s.filter_len], pal.text);
-            } else {
-                draw_sans(buf, w, h, g, cx + 34, ry + 7, cw - 68, b"Type city or region...", pal.text_dim);
-            }
-            ry += 38;
-            let mut list = [0usize; 64];
-            let mut n = 0;
-            for z in s.zones().take(64) { list[n] = z; n += 1; }
-            if n == 0 {
-                draw_sans(buf, w, h, g, cx + 30, ry + 6, cw - 60, b"Nothing matches.", pal.text_dim);
-            }
-            let at_sel = list[..n].iter().position(|z| *z == s.zone).unwrap_or(0);
-            let first = at_sel.saturating_sub(2).min(n.saturating_sub(6));
-            for &z in &list[first..(first + 6).min(n)] {
-                let sel = z == s.zone;
-                fill_rounded_rect(buf, w, h, cx + 24, ry, cw - 48, 26, 6, if sel { pal.selection } else { pal.well });
-                draw_sans_sm(buf, w, h, g, cx + 34, ry + 6, cw - 68, ZONES[z].as_bytes(), if sel { pal.text } else { pal.text_dim });
-                gui.push_hit(cx + 24, ry, cw - 48, 26, UiAction::SetupPick(z));
-                ry += 29;
-            }
-        }
-        Step::Password => {
-            draw_noir_well(buf, w, h, cx + 24, ry, cw - 48, 34, 8, pal.accent, &pal);
-            let stars = [b'*'; 32];
-            let sl = s.password_len.min(32);
-            if sl > 0 {
-                draw_mono(buf, w, h, g, cx + 34, ry + 9, cw - 68, &stars[..sl], pal.text);
-            } else {
-                draw_sans(buf, w, h, g, cx + 34, ry + 9, cw - 68, b"Leave empty for no lock password", pal.text_dim);
-            }
-        }
-        Step::Idle => {
-            for (i, (label, ..)) in setup::IDLE.iter().enumerate() {
-                let sel = i == s.idle;
-                fill_rounded_rect(buf, w, h, cx + 24, ry, cw - 48, 34, 7, if sel { pal.selection } else { pal.well });
-                draw_sans_sm(buf, w, h, g, cx + 34, ry + 10, cw - 68, label.as_bytes(), if sel { pal.text } else { pal.text_dim });
-                gui.push_hit(cx + 24, ry, cw - 48, 34, UiAction::SetupPick(i));
-                ry += 40;
-            }
-        }
-        Step::Done => {
-            draw_sans(buf, w, h, g, cx + 24, ry + 8, cw - 48, b"All set. Opening Tatami Settings...", pal.text);
-        }
-    }
-
-    if !status.is_empty() {
-        draw_sans_sm(buf, w, h, g, cx + 24, cy + ch - 66, cw - 48, status, pal.accent);
-    }
-    // Buttons: Skip on the left; Back and Continue on the right.
-    let by = cy + ch - 44;
-    let button = |buf: &mut [u32], g: &mut Glyphs, gui: &mut GuiState, x: i32, bw: i32, label: &[u8], style: ButtonStyle, act: UiAction| {
-        draw_candy_button(buf, w, h, x, by, bw, 30, 8, style, gui.btn_state(act), &pal);
-        let tw = g.measure(0, 13, label).min(bw - 12);
-        draw_sans(buf, w, h, g, x + (bw - tw) / 2, by + 7, bw - 12, label, button_text_color(style, &pal));
-        gui.push_hit(x, by, bw, 30, act);
-    };
-    if s.step != Step::Done {
-        button(buf, g, gui, cx + 24, 96, b"Skip setup", ButtonStyle::Normal, UiAction::SetupSkip);
-        let next: &[u8] = if s.step == Step::Idle { b"Finish" } else { b"Continue" };
-        button(buf, g, gui, cx + cw - 24 - 112, 112, next, ButtonStyle::Primary, UiAction::SetupNext);
-        if s.step != Step::Layout {
-            button(buf, g, gui, cx + cw - 24 - 112 - 8 - 88, 88, b"Back", ButtonStyle::Normal, UiAction::SetupBack);
-        }
-    }
-}
-
 fn format_i32_ascii(mut v: i32, out: &mut [u8]) -> usize {
     let mut n = 0usize;
     if v < 0 && n < out.len() {
@@ -3339,12 +3208,6 @@ mod tests {
             render_gui(&mut buf, 920, 640, &mut g, &mut gui, &m);
             assert!(gui.hit_count >= SIDEBAR_ITEMS.len());
         }
-        let mut s = Setup::new();
-        for _ in 0..4 {
-            render_setup_gui(&mut buf, 920, 640, &mut g, &mut gui, &s, b"");
-            s.next();
-        }
-        render_setup_gui(&mut buf, 920, 640, &mut g, &mut gui, &s, b"Done");
     }
 
     #[test]
@@ -3507,12 +3370,6 @@ mod snapshots {
         render_gui(&mut buf, w, h, &mut g, &mut gui, &m);
         dump("menu", &buf, w, h);
         gui.menu = None;
-        let mut s = Setup::new();
-        render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
-        dump("setup", &buf, w, h);
-        s.next();
-        render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
-        dump("setup2", &buf, w, h);
         // A short window: the sidebar still fits every pane.
         let (sw, sh) = (900, 520);
         gui.view = SidebarView::Trackpad;
