@@ -24,7 +24,7 @@ Left alone (ABI, on-disk or log names): serial tags `[files.install.*]`,
 boot menu header "Written by SexOS install"; the browser extension API's `onInstalled`
 reason "install" and the extensions form field name; Rust identifiers such as
 `SidebarView::Install`, `Cmd::Install`, `servers/sexfiles/src/installer.rs`,
-`crates/sex-disk/src/install.rs`; the gate scripts, which still send `install go`.
+`crates/sex-disk/src/install.rs`; the gate scripts, which still send `install go` (store_gate.py now looks for "grafted 1.0, newer here").
 
 Held back to stay clear of open PRs: the Tatami sidebar label "Storage & Disk Installer"
 (#892 renames it to "Storage"), and three lines #884 also edits for "Reboot" (Tatami's
