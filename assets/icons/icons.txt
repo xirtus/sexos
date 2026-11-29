@@ -119,13 +119,13 @@ tint tatami 7b7066  # Taupe
 tint loom 2a74d4  # Azure
 tint voyeur 3a9fe0  # Sky
 tint assuit 2a43a6  # Cobalt
-tint quil 3f4fcf  # Indigo
+tint quil e2b42a  # Gold
 tint polyamour 7a3fd0  # Violet
 tint splicy 9a3488  # Plum
 tint vellum 7c2731  # Oxblood
 tint qupid e8583e  # Coral
 tint date 5c8a68  # Sage
-tint moan c4641c  # Ember
+tint moan c8283a  # Red
 tint kaleidoscope ee8a1c  # Tangerine
 tint abacus 3b4350  # Graphite
 tint jot a67a4c  # Cork
