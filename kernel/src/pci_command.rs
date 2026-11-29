@@ -36,11 +36,12 @@ pub fn identity(pd:&ProtectionDomain,slot:u64,a:u64,b:u64,c:u64,d:u64)->[u64;5] 
     if a==w::QUERY_SUBSYSTEM && b|c|d==0 { return subsystem(pd,slot); }
     if a==sex_pdx::nvidia_gpu::QUERY_BARS && b|c|d==0 { return nvidia_bars(pd,slot); }
     if a|b|c|d!=0{return fail;}
-    let Some((slot,update))=held(pd,slot,0,0)else{return fail;};
-    let grant=update.grant();
-    crate::serial_println!("[pci.device.identity] pd={} slot={} vendor={} product={} runtime_mint=0",pd.id,slot,grant.vendor_id,grant.device_id);
-    [0,grant.vendor_id as u64,grant.device_id as u64,0,0]
+    let Some((slot,vendor,product))=held(pd,slot,0,0).map(|(s,u)|(s,u.grant().vendor_id,u.grant().device_id)).or_else(||display_registers(pd,slot))else{return fail;};
+    crate::serial_println!("[pci.device.identity] pd={} slot={} vendor={} product={} runtime_mint=0",pd.id,slot,vendor,product);[0,vendor as u64,product as u64,0,0]
 }
+
+fn display_registers(pd:&ProtectionDomain,raw:u64)->Option<(u32,u16,u16)>{use sex_pdx::display_frames as df;let max=match raw{df::INTEL_SLOT=>df::INTEL_REGISTERS,df::AMD_SLOT=>df::AMD_REGISTERS,_=>return None};let slot=crate::capability_slot::decode_capability_slot(raw)?;let CapabilityData::Pci(d)=pd.find_capability(slot)?.data else {return None;};let v=d.bar0_view?;
+    (d.command.is_none()&&d.virtio.is_none()&&d.class>>16==0x03&&!matches!(d.vendor_id,0|0xffff)&&v.region_id==pd.id*1024+0x10000+slot&&m::resolve_info(Some(&v)).is_ok()&&v.rights==m::QUERY_VIEW|m::READ|m::WRITE&&v.dma_base.is_none()&&v.peer_pd.is_none()&&v.length>0&&v.length<=max).then_some((slot,d.vendor_id,d.device_id))} // command-less Intel/AMD display register lease, which held_device refuses
 
 /// Where the held virtio device's register blocks sit inside its leased view.
 pub fn virtio_layout(pd:&ProtectionDomain,slot:u64,page:u64,a:u64,b:u64,c:u64)->[u64;5]{
