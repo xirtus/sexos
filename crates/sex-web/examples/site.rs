@@ -64,6 +64,8 @@ fn main() {
     doc.import_map = map;
     let mut script = sex_js::Script::new(doc, sex_js::Limits::default()).unwrap();
     let started = std::time::Instant::now();
+    // SITE_PRE=file.js runs before the page's own scripts (to hook or trace them).
+    if let Ok(pre) = std::env::var("SITE_PRE") { let _ = script.eval(&std::fs::read_to_string(pre).unwrap(), "pre.js"); }
     for (src, name, module) in &now {
         let t = std::time::Instant::now();
         let r = if *module {
@@ -109,6 +111,8 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_millis(next.clamp(0, 10) as u64));
     }
     eprintln!("scripts took {} ms", started.elapsed().as_millis());
+    // SITE_EVAL=file.js runs a probe in the page once it settles (its console.log shows below).
+    if let Ok(probe) = std::env::var("SITE_EVAL") { let _ = script.eval(&std::fs::read_to_string(probe).unwrap(), "probe.js"); }
     for (l, t) in script.page_mut().log.drain(..) { eprintln!("console {l}: {}", t.lines().take(usize::MAX.min(std::env::var("SITE_LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(4))).collect::<Vec<_>>().join(" | ")); }
     let sheet_refs: Vec<&str> = sheets.iter().map(|s| s.as_str()).collect();
     let styles = sex_html::styles_at(&script.page().dom, &sheet_refs, w, h, 0, &mut sex_html::Timeline::starting_at(0)).0;

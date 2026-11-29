@@ -2881,6 +2881,23 @@ impl Browser {
     }
 }
 
+/// Test builds: a prelude.js pushed over the Tether (`/bin/kaleidoscope-prelude.js`, or
+/// `Kaleidoscope/dev/prelude.js`) replaces the built-in one, so a DOM fix is tried on
+/// the machine in seconds instead of a rebuild and a 25 MB install. Removing the file
+/// goes back to the built-in prelude.
+fn dev_prelude(window: &mut Window) {
+    for path in [&b"/bin/kaleidoscope-prelude.js"[..], b"Kaleidoscope/dev/prelude.js"] {
+        let Ok(size) = files::size(window, path) else { continue };
+        if size == 0 || size > 4 << 20 { continue; }
+        let mut buf = alloc::vec![0u8; size as usize];
+        let Ok(n) = files::read(window, path, &mut buf) else { continue };
+        let Ok(text) = core::str::from_utf8(&buf[..n]) else { continue };
+        sex_js::set_prelude_js(text);
+        sex_pdx::serial_record!("[web.dev] prelude from {} bytes={}", core::str::from_utf8(path).unwrap_or("?"), n);
+        return;
+    }
+}
+
 // The stack size is linked in (build.rs): layout recurses per nesting level, and
 // scripts call back into it.
 #[no_mangle]
@@ -2888,6 +2905,7 @@ pub extern "C" fn _start() -> ! {
     let mut window = Window::open();
     window.title(b"Kaleidoscope");
     sex_web::set_avif_decoder(media::decode_avif);
+    dev_prelude(&mut window);
     let mut args = [0u8; sex_pdx::fs::ARGS_MAX];
     let given = String::from(core::str::from_utf8(files::args(&mut window, &mut args)).unwrap_or("").trim());
     let Some(fonts) = Fonts::new() else { window.show(b"Kaleidoscope: the fonts could not be loaded."); loop { if let Event::Close = window.next() { window.close() } } };

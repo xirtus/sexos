@@ -3085,6 +3085,12 @@
     get images() { return this.querySelectorAll('img'); }
     get links() { return this.querySelectorAll('a[href]'); }
     get scripts() { return this.querySelectorAll('script'); }
+    // In a browser document.all is an odd collection that tests as undefined yet is not
+    // === undefined. Code relies on both (Polymer's sanitizer: v || v === document.all
+    // decides what to check, so undefined compared equal and every unset binding, such as
+    // YouTube's hidden="[[data.hideContents]]", became "zClosurez" and hid the results).
+    // null keeps both: falsy, == undefined, !== undefined.
+    get all() { return null; }
     get implementation() { return implementation; }
     get fonts() { return fonts; }
     createTreeWalker(root, what, filter) { return new TreeWalker(root, what, filter); }

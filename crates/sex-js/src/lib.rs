@@ -35,6 +35,24 @@ pub static QUICKJS_WASM: &[u8] = include_bytes!("../quickjs.wasm");
 /// The DOM and browser API, written in JavaScript over `__host`.
 pub static PRELUDE: &str = concat!(include_str!("prelude.js"), "\n", include_str!("indexeddb.js"), "\n", include_str!("extensions.js"));
 
+/// A prelude.js given at run time (Kaleidoscope's test builds read one from disk) in
+/// place of the built-in one, so a DOM fix can be tried on a machine without a rebuild.
+static PRELUDE_OVERRIDE: core::sync::atomic::AtomicPtr<String> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// Uses `prelude_js` instead of the built-in prelude.js for every engine started after
+/// this (indexeddb.js and extensions.js stay the built-in ones).
+pub fn set_prelude_js(prelude_js: &str) {
+    let full = format!("{prelude_js}\n{}\n{}", include_str!("indexeddb.js"), include_str!("extensions.js"));
+    let leaked: &'static mut String = alloc::boxed::Box::leak(alloc::boxed::Box::new(full));
+    PRELUDE_OVERRIDE.store(leaked, core::sync::atomic::Ordering::SeqCst);
+}
+
+fn prelude() -> &'static str {
+    let p = PRELUDE_OVERRIDE.load(core::sync::atomic::Ordering::SeqCst);
+    // SAFETY: set only from a leaked Box that is never freed.
+    if p.is_null() { PRELUDE } else { unsafe { (*p).as_str() } }
+}
+
 /// Page operations, `__host`'s first argument. Node ids travel as decimal strings.
 pub mod op {
     /// (level 0..=2, text): console output.
@@ -377,7 +395,7 @@ impl<P: Page + 'static> Script<P> {
         // The prelude is ours: no time budget, which a slow machine could exceed.
         #[cfg(feature = "baseline-jit")]
         script.set_jit_enabled(false);
-        script.eval(PRELUDE, "prelude.js")?;
+        script.eval(prelude(), "prelude.js")?;
         #[cfg(feature = "baseline-jit")]
         script.set_jit_enabled(true);
         script.budget_ms = limits.budget_ms as i32;
@@ -520,7 +538,7 @@ impl<P: Page + 'static> Script<P> {
             1 => {
                 self.worlds |= 1 << (world & 15);
                 prepare(self.vm.page_mut());
-                let r = self.eval(PRELUDE, "prelude.js");
+                let r = self.eval(prelude(), "prelude.js");
                 if let Err(e) = r { let _ = self.vm.world(0); return Err(e); }
                 true
             }
