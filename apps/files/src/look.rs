@@ -446,7 +446,8 @@ impl Painter {
         c.fill(Rect::new(0, 0, w, h), CANVAS);
         let tool_h = 52 * k;
         let status_h = 28 * k;
-        let side_w = if s.sidebar && w >= 520 * k { 208 * k } else { 0 };
+        // Like Finder, a narrow window gives its room to the files: the sidebar needs 480 px of content beside it.
+        let side_w = if s.sidebar && w >= 688 * k { 208 * k } else { 0 };
         let banner_h = if s.banner.is_some() { 44 * k } else { 0 };
         let prev_w = if s.preview_on && w - side_w >= 640 * k && s.tool.is_none() { 248 * k } else { 0 };
 
@@ -543,7 +544,10 @@ impl Painter {
         let mut right = r.x + r.w - 10 * k;
         right -= 32 * k;
         self.tool_button(c, s, l, Rect::new(right, by, 32 * k, 30 * k), "more", Hit::More, true, false);
-        let search_w = if r.w > 900 * k { 200 * k } else { 150 * k };
+        // A narrow window keeps the path bar readable: search folds to a button (it widens
+        // while typing) and the preview toggle goes, since there is no room for the panel.
+        let narrow = r.w < 720 * k;
+        let search_w = if r.w > 900 * k { 200 * k } else if !narrow || s.search.is_some() { 150 * k } else { 32 * k };
         right -= search_w + 8 * k;
         let sr = Rect::new(right, by, search_w, 30 * k);
         match &s.search {
@@ -555,13 +559,17 @@ impl Painter {
             None => {
                 c.framed(sr, 8 * k, if Self::hover(s, Hit::Search) { CONTROL_HOVER } else { CONTROL }, HAIRLINE);
                 self.icon(c, 0, "search", (14 * k) as usize, DIM, sr.x + 10 * k, sr.y + 8 * k);
-                let label = self.fit(s.search_label, 13 * k, false, sr.w - 40 * k);
-                self.text(c, sr.x + 30 * k, sr.y + 7 * k, 13 * k, false, FAINT, &label, sr);
+                if sr.w > 60 * k {
+                    let label = self.fit(s.search_label, 13 * k, false, sr.w - 40 * k);
+                    self.text(c, sr.x + 30 * k, sr.y + 7 * k, 13 * k, false, FAINT, &label, sr);
+                }
             }
         }
         l.hits.push((sr, Hit::Search));
-        right -= 40 * k;
-        self.tool_button(c, s, l, Rect::new(right, by, 32 * k, 30 * k), "eye", Hit::Preview, true, s.preview_on);
+        if !narrow {
+            right -= 40 * k;
+            self.tool_button(c, s, l, Rect::new(right, by, 32 * k, 30 * k), "eye", Hit::Preview, true, s.preview_on);
+        }
         // Icons | Details | Columns.
         let seg_w = 34 * k;
         right -= 3 * seg_w + 12 * k;
