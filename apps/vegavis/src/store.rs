@@ -225,3 +225,16 @@ pub fn save_secrets(list: &[vegavis_core::vault::Secret]) -> Result<(), String> 
     ])).collect());
     std::fs::write(SECRETS, v.to_json()).map_err(|e| e.to_string())
 }
+
+/// Personas (vegavis-core `persona`), kept in `personas.json`; the defaults the first time.
+const PERSONAS: &str = "personas.json";
+
+pub fn personas() -> Vec<vegavis_core::persona::Persona> {
+    let Ok(text) = std::fs::read_to_string(PERSONAS) else { return vegavis_core::persona::defaults() };
+    let Ok(v) = json::parse(&text) else { return vegavis_core::persona::defaults() };
+    v.as_array().map(|a| a.iter().filter_map(vegavis_core::persona::Persona::from_value).collect()).unwrap_or_default()
+}
+
+pub fn save_personas(list: &[vegavis_core::persona::Persona]) -> Result<(), String> {
+    std::fs::write(PERSONAS, Value::Array(list.iter().map(|p| p.to_value()).collect()).to_json()).map_err(|e| e.to_string())
+}

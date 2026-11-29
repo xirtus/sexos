@@ -98,6 +98,9 @@ pub struct App {
     soul_editor: Option<(&'static str, String)>,
     /// The Models window (Hugging Face search and downloads).
     pub hub: crate::hub::Hub,
+    /// Saved starting points for new chats.
+    pub personas: Vec<vegavis_core::persona::Persona>,
+    draft_personas: Option<Vec<vegavis_core::persona::Persona>>,
 }
 
 fn palette(ctx: &egui::Context) -> Palette {
@@ -123,7 +126,7 @@ impl App {
             server: String::new(), fallbacks: Vec::new(), models_job: 0,
             provider_models: Vec::new(), provider_state: Vec::new(), last_pick: None,
             mcp_tools: Vec::new(), mcp_state: Vec::new(), tool_running: None,
-            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(),
+            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(), personas: store::personas(), draft_personas: None,
         };
         app.refresh_models();
         app.refresh_providers();
@@ -264,6 +267,33 @@ impl App {
         self.turn = Turn::new();
         self.focus_composer = true;
         id
+    }
+
+    /// A new chat that starts as persona `i`.
+    pub fn new_chat_as(&mut self, i: usize) {
+        let Some(p) = self.personas.get(i).cloned() else { return };
+        let id = self.add_chat();
+        if let Some(e) = self.entry(id) { p.apply(&mut e.chat); }
+        self.current = Some(id);
+        self.turn = Turn::new();
+        self.focus_composer = true;
+    }
+
+    /// A new chat with `id`'s messages up to `index`, to try another way from there;
+    /// `draft` goes into the composer (a question to ask differently).
+    fn branch(&mut self, id: u64, index: Option<usize>, draft: Option<String>) {
+        let Some(src) = self.entries.iter().find(|e| e.id == id) else { return };
+        let mut chat = match index { Some(i) => src.chat.fork(i), None => { let mut c = src.chat.fork(0); c.messages.clear(); c } };
+        let now = platform::now();
+        chat.created = now;
+        let new_id = self.entries.iter().map(|e| e.id).max().unwrap_or(0).max(now * 1000) + 1;
+        let e = Entry { chat, id: new_id, path: None, unsaved: false, touched: now };
+        e.keep();
+        self.entries.insert(0, e);
+        self.current = Some(new_id);
+        self.turn = Turn::new();
+        if let Some(d) = draft { self.composer = d; }
+        self.focus_composer = true;
     }
 
     /// A new chat with the settings' defaults at the top of the sidebar; its id.
@@ -911,7 +941,16 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Vegavis").size(18.0).strong().color(p.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(RichText::new("+  New Chat").size(13.0)).on_hover_text("New chat (Ctrl+N)").clicked() { self.new_chat(); }
+                let mut as_persona = None;
+                ui.menu_button(RichText::new("As\u{2026}").size(12.5), |ui| {
+                    ui.label(RichText::new("New chat as").size(11.5).weak());
+                    for (i, p) in self.personas.iter().enumerate() {
+                        if ui.button(&p.name).on_hover_text(p.system.chars().take(160).collect::<String>()).clicked() { as_persona = Some(i); ui.close(); }
+                    }
+                    if self.personas.is_empty() { ui.label(RichText::new("No personas; add them in Settings.").size(12.0).weak()); }
+                }).response.on_hover_text("New chat with a persona");
+                if let Some(i) = as_persona { self.new_chat_as(i); }
+                if ui.button(RichText::new("+ New Chat").size(13.0)).on_hover_text("New chat (Ctrl+N)").clicked() { self.new_chat(); }
             });
         });
         ui.add_space(10.0);
@@ -922,6 +961,7 @@ impl App {
         let q = self.search.to_lowercase();
         let mut open = None;
         let mut delete = None;
+        let (mut pin, mut duplicate) = (None, None);
         let mut last_group = String::new();
         let (mut run_now, mut remove_routine, mut toggled) = (None, None, false);
         egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 40.0).show(ui, |ui| {
@@ -946,12 +986,14 @@ impl App {
                 ui.add_space(6.0);
             }
             let routine_chats: Vec<u64> = self.routines.iter().map(|r| r.chat).collect();
-            ui.with_layout(Layout::top_down_justified(Align::Min), |ui| for e in &self.entries {
+            // Pinned chats first, then the rest by time.
+            let order: Vec<&Entry> = self.entries.iter().filter(|e| e.chat.pinned).chain(self.entries.iter().filter(|e| !e.chat.pinned)).collect();
+            ui.with_layout(Layout::top_down_justified(Align::Min), |ui| for e in order {
                 // Routine chats are listed under Routines.
                 if routine_chats.contains(&e.id) && q.is_empty() { continue; }
                 let title = e.chat.display_title();
                 if !q.is_empty() && !title.to_lowercase().contains(&q) && !e.chat.messages.iter().any(|m| m.content.to_lowercase().contains(&q)) { continue; }
-                let group = platform::ago(e.touched, now);
+                let group = if e.chat.pinned { "Pinned".to_string() } else { platform::ago(e.touched, now) };
                 if group != last_group {
                     ui.add_space(6.0);
                     ui.label(RichText::new(&group).size(11.0).color(p.dim));
@@ -962,11 +1004,19 @@ impl App {
                 let r = ui.add(egui::Button::selectable(selected, RichText::new(label).size(13.5)).wrap_mode(egui::TextWrapMode::Truncate).min_size(Vec2::new(0.0, 28.0)));
                 if r.clicked() { open = Some(e.id); }
                 r.context_menu(|ui| {
+                    if ui.button(if e.chat.pinned { "Unpin" } else { "Pin to Top" }).clicked() { pin = Some(e.id); ui.close(); }
+                    if ui.button("Duplicate").on_hover_text("A copy of the whole chat").clicked() { duplicate = Some(e.id); ui.close(); }
                     if ui.button("Delete Chat").clicked() { delete = Some(e.id); ui.close(); }
                 });
             });
         });
         if let Some(id) = open { self.current = Some(id); self.focus_composer = true; }
+        if let Some(e) = pin.and_then(|id| self.entry(id)) { e.chat.pinned = !e.chat.pinned; e.keep(); }
+        if let Some(id) = duplicate {
+            let n = self.entries.iter().find(|e| e.id == id).map_or(0, |e| e.chat.messages.len());
+            self.branch(id, n.checked_sub(1), None);
+            if let Some(e) = self.current_entry() { e.chat.title = e.chat.title.replace(" (branch)", " (copy)"); e.keep(); }
+        }
         if toggled { store::save_routines(&self.routines); }
         if let Some(i) = remove_routine { self.routines.remove(i); store::save_routines(&self.routines); }
         if let Some(i) = run_now { if !self.busy() { self.run_routine(i); } else { self.status = "Vegavis is busy; the routine runs when it is free.".into(); self.routines[i].last = 0; self.routines[i].created = 0; } }
@@ -1115,6 +1165,7 @@ impl App {
         let mut approve: Option<(bool, bool)> = None;
         let mut edit_send: Option<(usize, String)> = None;
         let mut regenerate = false;
+        let mut branch: Option<(Option<usize>, Option<String>)> = None;
         let live_here = self.live.as_ref().filter(|l| l.chat == id).map(|l| (l.asm.message.clone(), l.first_token.is_none()));
         let waiting: Vec<Pending> = self.waiting.as_ref().filter(|w| w.chat == id).map(|w| w.calls.clone()).unwrap_or_default();
         // What an edit or write waiting for the person's OK would change, as a diff.
@@ -1153,6 +1204,7 @@ impl App {
                                     }).response;
                                     if !busy { r.context_menu(|ui| {
                                         if ui.button("Edit and Resend").clicked() { *editing = Some((i, m.content.clone())); ui.close(); }
+                                        if ui.button("Branch From Here").on_hover_text("A new chat with everything before this question, to ask it another way").clicked() { branch = Some((i.checked_sub(1), Some(m.content.clone()))); ui.close(); }
                                         if ui.button("Copy").clicked() { ui.ctx().copy_text(m.content.clone()); ui.close(); } }); }
                                 });
                             }
@@ -1165,6 +1217,7 @@ impl App {
                                 ui.horizontal(|ui| {
                                     if ui.small_button("Copy").clicked() { ui.ctx().copy_text(m.content.clone()); }
                                     if ui.small_button("\u{21BB} Regenerate").on_hover_text("Ctrl+R").clicked() { regenerate = true; }
+                                    if ui.small_button("\u{2442} Branch").on_hover_text("A new chat from here, to try another direction").clicked() { branch = Some((Some(i), None)); }
                                 });
                             }
                             ui.add_space(14.0);
@@ -1208,6 +1261,7 @@ impl App {
         });
         if let Some((allow, always)) = approve { self.approve(allow, always); }
         if regenerate { self.regenerate(); }
+        if let Some((at, draft)) = branch { self.branch(id, at, draft); }
         if let Some((at, text)) = edit_send {
             self.editing = None;
             if let Some(e) = self.entry(id) {
@@ -1299,6 +1353,7 @@ impl App {
         let states = self.mcp_state.clone();
         let provider_states = self.provider_state.clone();
         let mut secrets = self.draft_secrets.take().unwrap_or_else(store::secrets);
+        let mut personas = self.draft_personas.take().unwrap_or_else(|| self.personas.clone());
         let soul = store::soul();
         let soul_name = soul.name();
         let memories = vegavis_core::soul::facts(&soul.memory).count();
@@ -1356,6 +1411,25 @@ impl App {
                     if ui.button(format!("{label}\u{2026}")).on_hover_text(tip).clicked() { edit_file = Some(f); }
                 }
             });
+            ui.separator();
+            ui.label(RichText::new("Personas").strong());
+            ui.label(RichText::new("Starting points for new chats (New Chat's As\u{2026} menu): instructions, model and effort. The soul and memory still come first.").size(11.5).weak());
+            let mut remove = None;
+            for (i, pe) in personas.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    let bad = pe.name.trim().is_empty();
+                    ui.add(egui::TextEdit::singleline(&mut pe.name).desired_width(100.0).hint_text("name").background_color(if bad { Color32::from_rgb(0xE5, 0x6B, 0x6F).gamma_multiply(0.25) } else { ui.visuals().extreme_bg_color }));
+                    egui::ComboBox::from_id_salt(("persona-effort", i)).selected_text(RichText::new(if pe.effort.is_empty() { "Effort: auto".to_string() } else { format!("Effort: {}", pe.effort) }).size(12.0)).width(110.0).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut pe.effort, String::new(), "auto");
+                        for l in vegavis_core::chat::EFFORTS { ui.selectable_value(&mut pe.effort, l.to_string(), l); }
+                    });
+                    ui.add(egui::TextEdit::singleline(&mut pe.model).desired_width(150.0).hint_text("model (the default)"));
+                    if ui.small_button("Remove").clicked() { remove = Some(i); }
+                });
+                ui.add(egui::TextEdit::multiline(&mut pe.system).desired_width(470.0).desired_rows(2).hint_text("Who to be in these chats"));
+            }
+            if let Some(i) = remove { personas.remove(i); }
+            if ui.button("Add Persona").clicked() { personas.push(vegavis_core::persona::Persona { name: "New persona".into(), ..Default::default() }); }
             ui.separator();
             ui.label(RichText::new("Providers").strong());
             ui.label(RichText::new("Other places a chat can ask: cloud services and other servers. Each chat picks its model from the list on the toolbar. Zebra on this computer or your Mac needs no entry.").size(11.5).weak());
@@ -1456,13 +1530,19 @@ impl App {
                 if let Err(e) = self.settings.save() { self.status = format!("Couldn't keep the settings: {e}"); }
                 if reconnect { self.refresh_models(); }
                 if providers_changed { self.refresh_providers(); }
+                if personas != self.personas {
+                    personas.retain(|p| !p.name.trim().is_empty());
+                    for p in &mut personas { p.name = p.name.trim().into(); }
+                    if let Err(e) = store::save_personas(&personas) { self.status = format!("Couldn't keep the personas: {e}"); }
+                    self.personas = personas;
+                }
                 if secrets_changed {
                     let keep: Vec<_> = secrets.into_iter().filter(|s| !s.name.trim().is_empty()).map(|mut s| { s.name = s.name.trim().replace(' ', "_"); s }).collect();
                     if let Err(e) = store::save_secrets(&keep) { self.status = format!("Couldn't keep the secrets: {e}"); }
                 }
             }
             (false, _) | (_, Some(false)) => {}
-            (true, None) => { self.draft_settings = Some(d); self.draft_secrets = Some(secrets); }
+            (true, None) => { self.draft_settings = Some(d); self.draft_secrets = Some(secrets); self.draft_personas = Some(personas); }
         }
     }
 }

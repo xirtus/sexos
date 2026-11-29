@@ -75,6 +75,11 @@ fn main() {
         let _ = std::fs::write("MEMORY.md", "# Memory\n\n- 2026-11-28: Andreas uses an Alienware x17 R1 with an RTX 3070.\n- 2026-11-29: Andreas likes app icons white on black.\n- 2026-11-29: Says \"graft\" for install and \"prune\" for remove.\n");
         a.sample_soul_editor(vegavis_core::soul::MEMORY);
     }
+    if which == "sessions" {
+        sample(&mut a);
+        for e in a.entries.iter_mut().skip(2).take(1) { e.chat.pinned = true; }
+        a.sample_settings();
+    }
     if which == "models" {
         use vegavis_core::hub::{File, Repo};
         sample(&mut a);
