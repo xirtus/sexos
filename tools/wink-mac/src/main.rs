@@ -9,6 +9,11 @@
 //! The same `leeloo-wink` crate SexOS uses does every protocol step; this file only adds a
 //! terminal QR code, the Mac's Bluetooth (to hear the phone's advert) and a WebSocket to the
 //! tunnel server the phone chose (Google's or Apple's).
+//!
+//! On macOS a program may only use Bluetooth from inside an app bundle whose Info.plist has
+//! `NSBluetoothAlwaysUsageDescription` (started straight from a shell, macOS kills it):
+//! put the binary in `WinkTest.app/Contents/MacOS/`, add that Info.plist, sign it ad hoc
+//! (`codesign -s - WinkTest.app`) and start it with `open`. The Mac's Bluetooth must be on.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -222,6 +227,7 @@ async fn sign_in() -> Result<(), String> {
 
 #[tokio::main]
 async fn main() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let r = match std::env::args().nth(1).as_deref() {
         Some("add") => add().await,
         Some("sign-in") => sign_in().await,
