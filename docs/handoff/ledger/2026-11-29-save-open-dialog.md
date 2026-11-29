@@ -13,5 +13,14 @@ The picker portal worked end to end (`sex_app::files::pick` -> Files `PICK` -> L
 - Loom: a Save question opens the Save As name sheet at once with the program's suggestion; Esc on that sheet cancels the question (file-dialog behaviour). The two hunks also apply cleanly on top of #900.
 - `scripts/files_save_picker_gate.py` checks the two Shell lines.
 
-## Next
-Shared document helper (KDE Ctrl+N/O/S/Shift+S, dirty flag, unsaved-changes close prompt) and wiring Assuit, Spreadeagle, Gestalt, Vellum, Batik, Crush onto the picker.
+## Shared document helper and apps (same PR)
+- `sex_app::doc`: KDE shortcuts (`command`: Ctrl+N/O/S, Ctrl+Shift+S, Ctrl+W/Q), `save_target` / `save_as_target` / `open_target` through Loom, `decline_close`, the unsaved-changes question (KDE wording: Discard, Cancel, Save; Enter saves, Esc cancels, D discards).
+- `sex_office::dialog`: the question card (dimmed window, title, wrapped message, buttons, accent default), with hit-testing.
+- Assuit, Spreadeagle, Gestalt, Vellum: Ctrl+Shift+S Save As and Ctrl+O Open through Loom; closing or opening with unsaved changes asks Save / Discard / Cancel (Shell's close declined once). Ctrl+S on a Loom file in a format the app only reads goes to Save As. Kept-changes (recovery) copies of Loom files live in the app's own folder (`recovered_<path>.docx|xlsx`), since only the chosen file itself is granted. Gestalt exports of Loom files go to its own folder for the same reason.
+- Assuit's paragraph-style list moves from Ctrl+Shift+S to Ctrl+Shift+Y (gate updated); Ctrl+Shift+E stays a copy in Assuit's own folder.
+- Batik: Save (Ctrl+S, was Export PNG), Save As (Ctrl+Shift+S), Open (Ctrl+O); the name's extension picks png/jpg/webp/psd/ora (ora default, keeps layers).
+- Crush (contacts, autosaving): Ctrl+O imports and Ctrl+Shift+S exports a vCard through Loom; Ctrl+S stays Sync.
+- Jot already had Save As/Open through the picker; its hint now says Loom. Quil's picker calls are on master; its GUI is #901.
+
+## Not yet
+- Batik has no dirty tracking, so no unsaved prompt yet. Polyamour and Moan Studio are owned by their threads (they get `sex_app::doc` + Loom). Splicy Studio, Calendar, Qupid have no document save.
