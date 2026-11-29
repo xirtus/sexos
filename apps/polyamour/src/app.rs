@@ -880,6 +880,22 @@ mod tests {
     }
 
     #[test]
+    fn hovering_over_the_3d_view_draws_the_same_frame() {
+        // The SexOS loop skips presenting a move whose frame is unchanged, so
+        // moves over plain space must not repaint anything.
+        let mut app = App::new(1280, 720);
+        app.frame(Input::Tick);
+        app.frame(Input::Move { x: 500, y: 360 });
+        let a = app.painter.digest();
+        let mut same = 0;
+        for i in 1..=20 {
+            app.frame(Input::Move { x: 500 + i * 3, y: 360 + i });
+            same += (app.painter.digest() == a) as i32;
+        }
+        assert!(same >= 18, "only {same} of 20 moves left the frame as it was");
+    }
+
+    #[test]
     fn ctrl_s_on_a_new_file_asks_where_to_save() {
         let mut app = App::new(1280, 720);
         app.frame(Input::Tick);

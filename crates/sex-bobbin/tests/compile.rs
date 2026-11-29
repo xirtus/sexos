@@ -126,20 +126,41 @@ fn scheduling_waits_for_memory() {
 }
 
 #[test]
-fn rejects_what_v1_cannot_run() {
+fn rejects_what_bobbin_cannot_run() {
     // No compute entry point.
     let mut b = Builder::new();
     b.head(op::CAPABILITY, &[1]);
     assert_eq!(compile(&b.finish()).err(), Some(Error::NoComputeEntry));
     // Not SPIR-V.
     assert_eq!(compile(&[1, 2, 3, 4, 5]).err(), Some(Error::BadMagic));
-    // A loop (back edge to an earlier block) is stage V2.
+    // A back edge without OpLoopMerge is not structured control flow.
     let mut c = common(1);
     begin(&mut c);
     let l = c.b.id();
     c.b.code(op::BRANCH, &[l]);
     c.b.code(op::LABEL, &[l]);
+    c.b.code(op::BRANCH, &[l]);
+    let after = c.b.id();
+    c.b.code(op::LABEL, &[after]);
     assert!(matches!(compile(&end(c)), Err(Error::Shape(_))));
+}
+
+#[test]
+fn subgroup_add_needs_every_lane_of_the_warp() {
+    // `subgroupAdd(1.0)`: the butterfly reads all 32 lanes, so a 16-lane workgroup would
+    // read lanes that do not exist. Bobbin refuses it instead of returning garbage.
+    let add = |lx: u32| {
+        let mut c = common(lx);
+        let (uint, float) = (c.uint, c.float);
+        let one = c.b.constant(float, 1.0f32.to_bits());
+        let scope = c.b.constant(uint, 3);
+        begin(&mut c);
+        c.b.val(op::GROUP_NON_UNIFORM_F_ADD, float, &[scope, 0, one]);
+        compile(&end(c))
+    };
+    assert!(matches!(add(16), Err(Error::Shape(_))));
+    assert!(add(32).is_ok());
+    assert!(add(64).is_ok());
 }
 
 #[test]
@@ -204,4 +225,27 @@ fn division_by_a_power_of_two_is_a_shift_and_the_rest_a_loop() {
     let own = k.code.iter().filter(|i| matches!(i.op, sm86::Op::Isetp { p: 4..=6, .. })).count();
     assert_eq!(own, setp);
     save("udiv_umod", &k);
+}
+
+/// Zebra's V2 kernels (xirtus/zebra b921c906): loops, shared memory, barrier() and
+/// subgroupAdd. Results are checked on Satin's simulated GPU; here they compile and go
+/// to the nvdisasm oracle.
+#[test]
+fn zebra_v2_kernels_compile() {
+    let k = |b: &[u8]| compile(&sex_bobbin::spirv::words_from_bytes(b).unwrap()).unwrap();
+    let rms = k(include_bytes!("../../sex-satin/tests/zebra/rms_norm.spv"));
+    let soft = k(include_bytes!("../../sex-satin/tests/zebra/softmax.spv"));
+    let mv = k(include_bytes!("../../sex-satin/tests/zebra/matvec_q4k.spv"));
+    for (name, kern, loops) in [("zebra_rms_norm", &rms, 3), ("zebra_softmax", &soft, 5), ("zebra_matvec_q4k", &mv, 2)] {
+        let bssy = kern.code.iter().filter(|i| matches!(i.op, sm86::Op::Bssy { .. })).count();
+        let bsync = kern.code.iter().filter(|i| matches!(i.op, sm86::Op::Bsync { .. })).count();
+        assert_eq!((bssy, bsync), (loops, loops), "{name}: one convergence barrier per loop");
+        save(name, kern);
+    }
+    assert_eq!((rms.shared_bytes, rms.barriers), (1024, 1));
+    assert_eq!((mv.shared_bytes, mv.barriers), (0, 0));
+    let shfl = mv.code.iter().filter(|i| matches!(i.op, sm86::Op::ShflBfly { .. })).count();
+    assert_eq!(shfl, 5, "subgroupAdd over 32 lanes is five butterfly steps");
+    // The inner loop of matvec nests in the outer one: B1 inside B0.
+    assert!(mv.code.iter().any(|i| matches!(i.op, sm86::Op::Bssy { b: 1, .. })));
 }
