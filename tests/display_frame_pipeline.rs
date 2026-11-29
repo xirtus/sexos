@@ -199,7 +199,7 @@ impl Harness{
   MODE=mode;RASTERS=0;COPY_ATTEMPTS=0;PUBLICATIONS=0;TARGET_ADDR=0;CAPTURES=0;CURSORS=0;SCENE_ADDR=0;EVENTS.clear();BEFORE=self.scanout.clone();
   let effective=if FRAME_OUTPUT.as_ref().unwrap().front_pixels().is_none(){Plan::full()}else{p};
   EXPECTED_PLAN=Some(effective);AFTER=expected_pixels(BEFORE.clone(),effective);FB_W=W as u32;FB_H=H as u32;
-  SURFACES.fill(SURFACE_EMPTY);SURFACES[0].color=0x1234;SURFACES[0].surface_id=0x1234;TEXT_STAGES.fill(text_transaction::Stage::EMPTY);
+  SURFACES.fill(SURFACE_EMPTY);SURFACES[0].color=0x1234;TEXT_STAGES.fill(text_transaction::Stage::EMPTY);
   CURSOR_UNDER_SAVED.fill(0x44);CURSOR_UNDER_X=2;CURSOR_UNDER_Y=3;CURSOR_UNDER_VALID=true;
   APP_PRESENT_BITS=7;PREPARED_CURSOR=Some(PreparedCursor{x:4,y:5,seq:6,shell_tick:7});RENDER_FRAME_COUNTER.store(42,Ordering::Relaxed);
  }}

@@ -2073,7 +2073,7 @@ fn ascii_glyph_index(byte: u8) -> Option<usize> {
 }
 
 /// Titles programs gave their own windows, by surface. Empty means the catalog's name.
-static mut PROGRAM_TITLES: [(u64, [u8; 16], u8); sex_pdx::app_catalog::count(sex_pdx::app_catalog::App::Program)] = [(0, [0; 16], 0); sex_pdx::app_catalog::count(sex_pdx::app_catalog::App::Program)];
+static mut PROGRAM_TITLES: [(u64, [u8; 16], u8); 16] = [(0, [0; 16], 0); 16];
 fn program_title(surface_id: u64) -> Option<&'static [u8]> {
     let titles = unsafe { &*core::ptr::addr_of!(PROGRAM_TITLES) };
     titles.iter().find(|t| t.0 == surface_id && t.2 != 0).map(|t| &t.1[..t.2 as usize])

@@ -43,7 +43,7 @@ const fn quil(ordinal: u8, target: u32, surface: u64, shell_surface: Option<u64>
 }
 
 /// Every BOOT-reserved app incarnation, in activation order per app.
-pub const INCARNATIONS: [Incarnation; 45] = [
+pub const INCARNATIONS: [Incarnation; 37] = [
     quil(0, 9, 156, Some(201), 38, 41, None, 11),
     Incarnation { app: App::Spindle, ordinal: 0, target: 12, surface: 154, shell_surface: Some(153), lifecycle_slot: 39, close_slot: 42, activation_slot: None, route_slot: 14, children: &[160, 161, 162] },
     // Browser's document notices share its BOOT close route.
@@ -83,15 +83,6 @@ pub const INCARNATIONS: [Incarnation; 45] = [
     Incarnation { app: App::Program, ordinal: 6, target: 47, surface: 364, shell_surface: None, lifecycle_slot: 428, close_slot: 429, activation_slot: Some(430), route_slot: 431, children: &[] },
     Incarnation { app: App::Program, ordinal: 7, target: 48, surface: 365, shell_surface: None, lifecycle_slot: 432, close_slot: 433, activation_slot: Some(434), route_slot: 435, children: &[] },
     Incarnation { app: App::Program, ordinal: 8, target: 49, surface: 366, shell_surface: None, lifecycle_slot: 436, close_slot: 437, activation_slot: Some(438), route_slot: 439, children: &[] },
-    // Rows 9 to 16 (targets 56 to 63): sixteen program windows open at once.
-    Incarnation { app: App::Program, ordinal: 9, target: 56, surface: 367, shell_surface: None, lifecycle_slot: 440, close_slot: 441, activation_slot: Some(442), route_slot: 443, children: &[] },
-    Incarnation { app: App::Program, ordinal: 10, target: 57, surface: 368, shell_surface: None, lifecycle_slot: 444, close_slot: 445, activation_slot: Some(446), route_slot: 447, children: &[] },
-    Incarnation { app: App::Program, ordinal: 11, target: 58, surface: 369, shell_surface: None, lifecycle_slot: 448, close_slot: 449, activation_slot: Some(450), route_slot: 451, children: &[] },
-    Incarnation { app: App::Program, ordinal: 12, target: 59, surface: 370, shell_surface: None, lifecycle_slot: 452, close_slot: 453, activation_slot: Some(454), route_slot: 455, children: &[] },
-    Incarnation { app: App::Program, ordinal: 13, target: 60, surface: 371, shell_surface: None, lifecycle_slot: 456, close_slot: 457, activation_slot: Some(458), route_slot: 459, children: &[] },
-    Incarnation { app: App::Program, ordinal: 14, target: 61, surface: 372, shell_surface: None, lifecycle_slot: 460, close_slot: 461, activation_slot: Some(462), route_slot: 463, children: &[] },
-    Incarnation { app: App::Program, ordinal: 15, target: 62, surface: 373, shell_surface: None, lifecycle_slot: 464, close_slot: 465, activation_slot: Some(466), route_slot: 467, children: &[] },
-    Incarnation { app: App::Program, ordinal: 16, target: 63, surface: 374, shell_surface: None, lifecycle_slot: 468, close_slot: 469, activation_slot: Some(470), route_slot: 471, children: &[] },
 ];
 
 /// Compile-time storage sizing; descriptive catalog data never grants authority.
