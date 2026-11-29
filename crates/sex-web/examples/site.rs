@@ -115,8 +115,10 @@ fn main() {
     if let Ok(probe) = std::env::var("SITE_EVAL") { let _ = script.eval(&std::fs::read_to_string(probe).unwrap(), "probe.js"); }
     for (l, t) in script.page_mut().log.drain(..) { eprintln!("console {l}: {}", t.lines().take(usize::MAX.min(std::env::var("SITE_LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(4))).collect::<Vec<_>>().join(" | ")); }
     let sheet_refs: Vec<&str> = sheets.iter().map(|s| s.as_str()).collect();
+    let lt = std::time::Instant::now();
     let styles = sex_html::styles_at(&script.page().dom, &sheet_refs, w, h, 0, &mut sex_html::Timeline::starting_at(0)).0;
     let page = sex_html::layout::layout_in(&script.page().dom, &styles, w, h, &mut fonts);
+    eprintln!("styles+layout {} ms", lt.elapsed().as_millis());
     eprintln!("{} items, {} links, height {}, {} sheets", page.items.len(), page.links.len(), page.height, sheets.len());
     if let Some(out) = args.get(2) {
         let mut buf = vec![0u32; (w * h) as usize];

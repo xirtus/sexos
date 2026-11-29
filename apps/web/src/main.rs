@@ -307,6 +307,16 @@ struct Browser {
     finding: bool,
     /// The zoom the shown page was laid out at.
     laid_zoom: u32,
+    /// When the last layout finished and how long it took: while a page is loading,
+    /// a big page (YouTube: ~2,000 boxes, ~300 ms on the x17) is laid out again at
+    /// most every couple of layouts' time, not after each icon or reply that lands,
+    /// so its requests and the person's typing are not stuck behind layouts.
+    layout_at: u64,
+    layout_ms: u64,
+    /// A layout put off by that; done on a later tick.
+    layout_owed: bool,
+    /// Inside `tick` (timers, landed requests), where layouts may wait.
+    in_tick: bool,
     /// Every page's WebSockets (each knows its page).
     sockets: Vec<websocket::Conn>,
     /// This window's finished downloads, and the one running (for the bar).
@@ -1626,6 +1636,15 @@ impl Browser {
         let mut changed: Vec<usize> = core::mem::take(&mut self.canvases.drew);
         changed.extend(sex_web::canvas::present_gl_nodes(&mut self.fonts, &mut doc.gl));
         if !changed.is_empty() { self.recorders.drawn(&changed); }
+        let mut dirty = dirty || self.layout_owed;
+        if dirty && self.in_tick && self.layout_ms > 16 {
+            let due = self.layout_at + 2 * self.layout_ms;
+            if sex_pdx::get_ticks() < due {
+                self.layout_owed = true;
+                self.timer = Some(self.timer.map_or(due, |t| t.min(due)));
+                dirty = false;
+            }
+        }
         if dirty { self.relayout(); }
         if !draw || (!dirty && changed.is_empty()) { return false; }
         // Only canvases drew: put just them over the last frame when that is enough.
@@ -1647,6 +1666,15 @@ impl Browser {
     /// Styles and lays the page out again from the tree.
     #[inline(never)]
     fn relayout(&mut self) {
+        let began = sex_pdx::get_ticks();
+        self.layout_owed = false;
+        self.relayout_now();
+        self.layout_at = sex_pdx::get_ticks();
+        self.layout_ms = self.layout_at - began;
+        if self.layout_ms > 50 { sex_pdx::serial_record!("[web.layout] ms={} items={}", self.layout_ms, self.page.items.len()); }
+    }
+
+    fn relayout_now(&mut self) {
         let sheet_refs: Vec<&str> = self.sheets.iter().map(|s| s.as_str()).collect();
         let doc = match &mut self.doc { Doc::Plain(d) => d, Doc::Scripted(s) => s.page_mut() };
         let (styles, animating) = sex_html::styles_at(&doc.dom, &sheet_refs, self.view.0, self.view.1, sex_pdx::get_ticks(), &mut self.timeline);
@@ -1678,6 +1706,12 @@ impl Browser {
     /// Runs due timers and animation frames.
     #[inline(never)]
     fn tick(&mut self) {
+        self.in_tick = true;
+        self.tick_inner();
+        self.in_tick = false;
+    }
+
+    fn tick_inner(&mut self) {
         self.ws_asks();
         self.serve_imports();
         self.serve_fetches();
@@ -2917,7 +2951,7 @@ pub extern "C" fn _start() -> ! {
     let doc = Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", view, clock));
     let mut b = Browser { #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::Canvases::new(), media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, nav_from: None, frames_check: false,
         tabs: Vec::new(), active: 0, forward: Vec::new(), profile: Default::default(), code_store: Default::default(), http_cache: Default::default(), prefetched: Vec::new(), suggestions: Vec::new(), chosen: None,
-        find: None, find_at: 0, marks: Vec::new(), finding: false, laid_zoom: 100, sockets: Vec::new(), downloads: Vec::new(), download_status: None, web_fonts: Vec::new(),
+        find: None, find_at: 0, marks: Vec::new(), finding: false, laid_zoom: 100, layout_at: 0, layout_ms: 0, layout_owed: false, in_tick: false, sockets: Vec::new(), downloads: Vec::new(), download_status: None, web_fonts: Vec::new(),
         shields: shields::Shields::empty(), extensions: Default::default(), blocked: 0, next_kind: None, http_ok: Vec::new(), last_selftest_failed: None, context_menu: None, show_bookmarks_bar: false, vertical: false, split: None, groups: Vec::new(), panel: false, keep_session: env!("CARGO_BIN_NAME") == "web", visiting: false, naming: None, session_saved: String::new(), capture: capture::Capture::empty(), rtc: rtc::Rtc::new(), rtc_camera_seq: 0, rtc_screen_seq: 0, recorders: Default::default(), recorder_codecs: recorder::codecs(), webaudio: webaudio::WebAudio::new() };
     b.profile = profile::Profile::load(&mut b.window, wall());
     b.vertical = profile::vertical_tabs(&mut b.window);

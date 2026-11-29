@@ -1059,7 +1059,7 @@ impl<'a> Layout<'a> {
                 if w > 0 && h > 0 { self.items.push(Item::Image { x: s.border[LEFT], y: s.border[TOP], w, h, src, alt }); }
                 (w + s.border[LEFT] + s.border[RIGHT], h + s.border[TOP] + s.border[BOTTOM])
             }
-            "input" | "select" | "textarea" if s.display != Display::None => self.control(n, s, tag),
+            "input" | "select" | "textarea" if s.display != Display::None => self.control(n, s, tag, Some(cw)),
             _ => {
                 let (min, max) = self.intrinsic(n);
                 let (_, bp, _) = sum_h(s, 0);
@@ -1092,7 +1092,9 @@ impl<'a> Layout<'a> {
         }
     }
 
-    fn control(&mut self, n: NodeId, s: &Style, tag: &str) -> (i32, i32) {
+    /// `cw` is the containing block's width (None while measuring, where a percentage
+    /// width counts as auto).
+    fn control(&mut self, n: NodeId, s: &Style, tag: &str, cw: Option<i32>) -> (i32, i32) {
         let font = font_of(s);
         let kind = self.dom.attr(n, "type").unwrap_or("text").to_ascii_lowercase();
         if matches!(kind.as_str(), "checkbox" | "radio") {
@@ -1124,7 +1126,14 @@ impl<'a> Layout<'a> {
         let button = matches!(kind.as_str(), "submit" | "button" | "reset") || tag == "select";
         let chars: i32 = self.dom.attr(n, "size").and_then(|v| v.trim().parse().ok()).unwrap_or(20);
         let text_w = self.host.text_width(&label, font);
-        let inner_w = match s.width.resolve(0) { Some(w) => w, None => if button { text_w } else { (chars * s.font_size / 2).max(text_w.min(400)) } };
+        // A percentage is of the containing block and sizes the whole box (YouTube's search
+        // field is width:100%; resolved against 0 it had no room and showed nothing).
+        let width = match (s.width, cw) {
+            (Len::Pct(_) | Len::Mix(..), None) => None,
+            (Len::Pct(_) | Len::Mix(..), Some(cw)) => s.width.resolve(cw).map(|w| (w - 2 * pad - 2).max(0)),
+            (w, _) => w.resolve(0),
+        };
+        let inner_w = match width { Some(w) => w, None => if button { text_w } else { (chars * s.font_size / 2).max(text_w.min(400)) } };
         let rows = if tag == "textarea" { self.dom.attr(n, "rows").and_then(|v| v.trim().parse().ok()).unwrap_or(2) } else { 1 };
         let inner_h = match s.height.resolve(0) { Some(h) => h, None => (asc + desc + 2) * rows };
         let (w, h) = (inner_w + 2 * pad + 2, inner_h + 6);
@@ -1792,7 +1801,7 @@ impl<'a> Layout<'a> {
                 }
                 if matches!(tag, "input" | "select" | "textarea") {
                     let saved = core::mem::take(&mut self.items);
-                    let (w, _) = self.control(n, s, tag);
+                    let (w, _) = self.control(n, s, tag, None);
                     self.items = saved;
                     return (w + m, w + m);
                 }
