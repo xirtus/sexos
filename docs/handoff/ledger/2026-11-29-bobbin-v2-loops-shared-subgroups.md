@@ -26,3 +26,10 @@ FMNMX) on the first run. Three fixes: FADD with a constant operand uses form 3 (
 FFMA's c-slot form, like its immediate form 2), not 0xa21, which nvdisasm refuses; a
 shared load at address zero prints `[RZ]`; floats at or above 1 print 20 significant
 digits (`1.4426950216293334961`). All 10 kernels now match nvdisasm.
+
+## Review fix: subgroup add needs whole warps
+
+The butterfly reads all 32 lanes. Bobbin now refuses `subgroupAdd` when the workgroup
+is not a whole number of 32-lane warps, or when it sits inside an `if`. An earlier
+`return` must be warp-uniform (Zebra's matvec returns whole rows, one warp each);
+proving that is V2.1 work.

@@ -887,6 +887,16 @@ fn run_body(l: &mut Lower, funcs: &Funcs, body: &[(u16, Vec<u32>)], callee: bool
                 if scope != Some(3) || group != 0 {
                     return Err(Error::Shape("subgroup add (stage V2: subgroup scope, reduce)"));
                 }
+                // The butterfly reads all 32 lanes, so every lane of the warp must be here:
+                // full warps only, and not inside an `if`. An earlier `return` must be
+                // warp-uniform (Zebra's matvec returns whole rows, one warp each); Bobbin
+                // cannot prove that yet, so it is the shader's contract until V2.1.
+                if l.local.iter().product::<u32>() % 32 != 0 {
+                    return Err(Error::Shape("subgroup add needs a workgroup of whole 32-lane warps"));
+                }
+                if l.pred.is_some() {
+                    return Err(Error::Shape("subgroup add where some lanes are inactive"));
+                }
                 let x = l.get(arg(4)?)?;
                 let mut v = l.reg(x)?;
                 for lane in [16u8, 8, 4, 2, 1] {

@@ -146,6 +146,24 @@ fn rejects_what_bobbin_cannot_run() {
 }
 
 #[test]
+fn subgroup_add_needs_every_lane_of_the_warp() {
+    // `subgroupAdd(1.0)`: the butterfly reads all 32 lanes, so a 16-lane workgroup would
+    // read lanes that do not exist. Bobbin refuses it instead of returning garbage.
+    let add = |lx: u32| {
+        let mut c = common(lx);
+        let (uint, float) = (c.uint, c.float);
+        let one = c.b.constant(float, 1.0f32.to_bits());
+        let scope = c.b.constant(uint, 3);
+        begin(&mut c);
+        c.b.val(op::GROUP_NON_UNIFORM_F_ADD, float, &[scope, 0, one]);
+        compile(&end(c))
+    };
+    assert!(matches!(add(16), Err(Error::Shape(_))));
+    assert!(add(32).is_ok());
+    assert!(add(64).is_ok());
+}
+
+#[test]
 fn refuses_member_offsets_past_the_displacement() {
     use sex_bobbin::spirv::{deco, storage};
     let mut c = common(1);
