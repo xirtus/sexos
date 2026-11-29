@@ -23,6 +23,8 @@ use vegavis_core::agent::{Gate, Next, Pending, Turn};
 use vegavis_core::chat::{Chat, Message, Role};
 use vegavis_core::http::Endpoint;
 use vegavis_core::openai::{chat_request, Assembler, ModelInfo, Usage};
+use vegavis_core::checkpoint::Checkpoints;
+use vegavis_core::edit::{self, Change};
 use vegavis_core::{file, tools};
 
 use crate::md::{self, Palette};
@@ -57,6 +59,8 @@ pub struct App {
     turn: Turn,
     /// Tools the person allowed for the rest of each chat ("Always Allow in This Chat").
     always: std::collections::HashMap<u64, Vec<String>>,
+    /// Each chat's file changes, by question, so they can be rolled back.
+    checkpoints: std::collections::HashMap<u64, Checkpoints>,
     waiting: Option<Waiting>,
     next_job: u64,
     pub models: Vec<ModelInfo>,
@@ -93,7 +97,7 @@ impl App {
         let mut app = App {
             settings, draft_settings: None, entries, current, composer: String::new(), search: String::new(),
             focus_search: false, focus_composer: true, worker: if network { Some(Worker::start()) } else { None },
-            live: None, turn: Turn::new(), always: Default::default(), waiting: None, next_job: 1, models: Vec::new(), models_state: String::new(),
+            live: None, turn: Turn::new(), always: Default::default(), checkpoints: Default::default(), waiting: None, next_job: 1, models: Vec::new(), models_state: String::new(),
             server: String::new(), fallbacks: Vec::new(), models_job: 0,
             status: String::new(), last_usage: None, stick_to_bottom: true, editing: None,
         };
@@ -184,6 +188,8 @@ impl App {
         let mut m = Message::new(Role::User, &text);
         m.at = platform::now();
         e.chat.messages.push(m);
+        self.checkpoints.entry(id).or_default().begin(&text, platform::now());
+        let e = self.entry(id).unwrap();
         e.unsaved = true;
         e.touched = platform::now();
         self.turn = self.turn_for(id);
@@ -195,7 +201,12 @@ impl App {
     fn ask(&mut self, id: u64) {
         let Some(endpoint) = self.endpoint() else { self.status = "The server address in Settings isn't valid.".into(); return };
         let Some(e) = self.entries.iter().find(|e| e.id == id) else { return };
-        let body = chat_request(&e.chat, &tools::specs_for(&e.chat.tools), true);
+        let body = if e.chat.project.is_empty() { chat_request(&e.chat, &tools::specs_for(&chat_tools(&e.chat)), true) } else {
+            // Working in a project: say where, and how to change files safely.
+            let mut c = e.chat.clone();
+            c.system.push_str(&format!("\n\nYou are working in the project folder {}. File tool paths are relative to it. Look before you change anything: list_folder and search_files to find code, read_file before edit_file. Prefer edit_file with a small exact old_text over rewriting whole files. Every change is shown to the person as a diff, and they can roll an answer's changes back.", short_path(&c.project)));
+            chat_request(&c, &tools::specs_for(&chat_tools(&c)), true)
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         let job = self.next_job;
         self.next_job += 1;
@@ -325,10 +336,16 @@ impl App {
         self.run_tools();
     }
 
-    fn execute(&mut self, _chat: u64, name: &str, args: &str) -> String {
+    /// The folder a chat's file tools work in: its project, or Vegavis's `files`.
+    fn tool_root(&self, chat: u64) -> String {
+        self.entries.iter().find(|e| e.id == chat).map(|e| e.chat.project.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| "files".into())
+    }
+
+    fn execute(&mut self, chat: u64, name: &str, args: &str) -> String {
         let a = match tools::arguments(args) { Ok(a) => a, Err(e) => return e };
-        let _ = std::fs::create_dir_all("files");
-        let path = || confined("files", a.str_of("path"), name == "write_file");
+        let root = self.tool_root(chat);
+        if root == "files" { let _ = std::fs::create_dir_all("files"); }
+        let path = || confined(&root, a.str_of("path"), name == "write_file");
         let r = match name {
             "current_time" => platform::time_text(platform::now()),
             "calculate" => match tools::calculate(a.str_of("expression")) { Ok(v) => tools::format_number(v), Err(e) => e },
@@ -345,8 +362,38 @@ impl App {
             },
             "write_file" => match path() {
                 Ok(p) => {
+                    let before = std::fs::read_to_string(&p).ok();
+                    self.keep_before(chat, &p, before.clone());
                     if let Some(dir) = std::path::Path::new(&p).parent() { let _ = std::fs::create_dir_all(dir); }
-                    match std::fs::write(&p, a.str_of("content")) { Ok(()) => format!("Wrote {} bytes to {p}.", a.str_of("content").len()), Err(e) => format!("Can't write {p}: {e}") }
+                    let content = a.str_of("content");
+                    match std::fs::write(&p, content) {
+                        Ok(()) => edit::unified(a.str_of("path"), &edit::diff(before.as_deref().unwrap_or(""), content), 60),
+                        Err(e) => format!("Can't write {p}: {e}"),
+                    }
+                }
+                Err(e) => e,
+            },
+            "edit_file" => match path() {
+                Ok(p) => match std::fs::read_to_string(&p) {
+                    Ok(before) => match edit::apply_edit(&before, a.str_of("old_text"), a.str_of("new_text"), a.get("replace_all").and_then(|v| v.as_bool()).unwrap_or(false)) {
+                        Ok((after, _)) => {
+                            self.keep_before(chat, &p, Some(before.clone()));
+                            match std::fs::write(&p, &after) {
+                                Ok(()) => edit::unified(a.str_of("path"), &edit::diff(&before, &after), 60),
+                                Err(e) => format!("Can't write {p}: {e}"),
+                            }
+                        }
+                        Err(e) => e,
+                    },
+                    Err(e) => format!("Can't read {p}: {e}"),
+                },
+                Err(e) => e,
+            },
+            "search_files" => match confined(&root, a.str_of("path"), false) {
+                Ok(p) => {
+                    let mut out = Vec::new();
+                    search_dir(std::path::Path::new(&p), &root, a.str_of("pattern"), &mut out, &mut 0);
+                    if out.is_empty() { format!("No matches for {:?}.", a.str_of("pattern")) } else { out.join("\n") }
                 }
                 Err(e) => e,
             },
@@ -356,6 +403,56 @@ impl App {
         eprintln!("[vegavis.tool] {name} -> {} bytes", r.len());
         r
     }
+
+    /// Keeps what a file held before a tool first changes it in this answer.
+    fn keep_before(&mut self, chat: u64, path: &str, text: Option<String>) {
+        let c = self.checkpoints.entry(chat).or_default();
+        if c.has(path) { return; }
+        let text = text.filter(|t| t.len() <= vegavis_core::checkpoint::MAX_FILE);
+        c.keep(path, text);
+    }
+
+    /// Rolls back the file changes of the latest answer that made any.
+    fn undo_changes(&mut self, chat: u64) {
+        let Some(cp) = self.checkpoints.get_mut(&chat).and_then(|c| c.undo()) else { return };
+        let mut failed = Vec::new();
+        for f in &cp.files {
+            let r = match &f.text { Some(t) => std::fs::write(&f.path, t), None => std::fs::remove_file(&f.path) };
+            if let Err(e) = r { failed.push(format!("{}: {e}", short_path(&f.path))); }
+        }
+        let n = cp.files.len();
+        self.status = if failed.is_empty() { format!("Rolled back {n} file{} changed for \u{201C}{}\u{201D}.", if n == 1 { "" } else { "s" }, cp.label) } else { format!("Couldn't roll back {}", failed.join(", ")) };
+        if let Some(e) = self.entry(chat) {
+            let mut m = Message::new(Role::User, &format!("(I rolled back your file changes for \u{201C}{}\u{201D}; those files are as they were before.)", cp.label));
+            m.at = platform::now();
+            e.chat.messages.push(m);
+            e.unsaved = true;
+            e.keep();
+        }
+    }
+
+    /// Opens a folder for this chat's file tools (Loom's folder chooser).
+    fn choose_project(&mut self) {
+        let Some(id) = self.current else { return };
+        let Some(folder) = platform::pick_folder() else { return };
+        if let Some(e) = self.entry(id) { e.chat.project = folder.clone(); e.unsaved = true; e.keep(); }
+        self.status = format!("Vegavis works in {} for this chat.", short_path(&folder));
+    }
+
+    /// Host screenshots: runs a tool call at once, as an allowed call would.
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_run(&mut self, chat: u64, name: &str, args: &str) -> String { self.execute(chat, name, args) }
+
+    /// Host screenshots: a call waiting for the person's OK.
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_wait(&mut self, chat: u64, call: vegavis_core::chat::ToolCall) {
+        let risk = tools::find(&call.name).map_or(tools::Risk::Run, |t| t.risk);
+        self.waiting = Some(Waiting { chat, calls: vec![Pending { call, gate: Gate::Ask, risk }] });
+    }
+
+    /// Host screenshots: a checkpoint for the question that starts a sample.
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_begin(&mut self, chat: u64, label: &str) { self.checkpoints.entry(chat).or_default().begin(label, 0); }
 
     /// Ctrl+R: drop the last answer (and its tool rounds) and ask again.
     pub fn regenerate(&mut self) {
@@ -420,6 +517,7 @@ impl App {
         if k(cs, Key::E) { self.export_markdown(); }
         if k(Modifiers::COMMAND, Key::S) { self.save(false); }
         if k(Modifiers::COMMAND, Key::N) { self.new_chat(); }
+        if k(Modifiers::COMMAND | Modifiers::SHIFT, Key::O) { self.choose_project(); }
         if k(Modifiers::COMMAND, Key::O) { if let Some(p) = platform::pick_open() { self.open_path(&p); } }
         if k(Modifiers::COMMAND, Key::W) { self.current = None; }
         if k(Modifiers::COMMAND, Key::F) { self.focus_search = true; }
@@ -510,10 +608,15 @@ impl App {
             return;
         };
         let busy = self.busy();
+        let undo_n = self.checkpoints.get(&id).map_or(0, |c| c.pending());
+        let (mut choose, mut undo) = (false, false);
         let Some(e) = self.entry(id) else { return };
         ui.horizontal_centered(|ui| {
             ui.label(RichText::new(e.chat.display_title()).size(15.0).strong().color(p.text));
             if let Some(path) = &e.path { ui.label(RichText::new(short_path(path)).size(11.5).color(p.dim)); }
+            let folder = if e.chat.project.is_empty() { "none".to_string() } else { short_path(&e.chat.project) };
+            if ui.add_enabled(!busy, egui::Button::new(RichText::new(format!("Folder: {folder}")).size(12.5))).on_hover_text("The project folder Vegavis may read, search and edit in this chat (Ctrl+Shift+O)").clicked() { choose = true; }
+            if undo_n > 0 && ui.add_enabled(!busy, egui::Button::new(RichText::new(format!("Undo changes ({undo_n})")).size(12.5))).on_hover_text("Put back the files the last answer changed").clicked() { undo = true; }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("\u{21BB}").on_hover_text("Reload the server's models").clicked() { refresh = true; }
                 let shown = if e.chat.model.is_empty() { models.first().cloned().unwrap_or_else(|| "Server default".into()) } else { e.chat.model.clone() };
@@ -529,6 +632,8 @@ impl App {
             });
         });
         if refresh { self.refresh_models(); }
+        if choose { self.choose_project(); }
+        if undo { self.undo_changes(id); }
     }
 
     fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -578,6 +683,8 @@ impl App {
         let mut regenerate = false;
         let live_here = self.live.as_ref().filter(|l| l.chat == id).map(|l| (l.asm.message.clone(), l.first_token.is_none()));
         let waiting: Vec<Pending> = self.waiting.as_ref().filter(|w| w.chat == id).map(|w| w.calls.clone()).unwrap_or_default();
+        // What an edit or write waiting for the person's OK would change, as a diff.
+        let preview = waiting.first().filter(|w| w.gate == Gate::Ask).and_then(|w| proposed_diff(&self.tool_root(id), &w.call.name, &w.call.arguments));
         let busy = self.busy();
         let editing = &mut self.editing;
         let chat = &self.entries[idx].chat;
@@ -644,9 +751,13 @@ impl App {
                         egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(12.0).stroke(Stroke::new(1.0, p.accent)).inner_margin(12.0).show(ui, |ui| {
                             ui.label(RichText::new("Vegavis wants to:").size(12.5).color(p.dim));
                             ui.label(RichText::new(tools::describe(&first.call.name, &first.call.arguments)).size(size).strong());
-                            if let Ok(a) = tools::arguments(&first.call.arguments) {
-                                let c = a.str_of("content");
-                                if !c.is_empty() { ui.label(RichText::new(c.chars().take(600).collect::<String>()).monospace().size(size * 0.85).color(p.dim)); }
+                            match preview.as_ref() {
+                                Some(Ok(d)) => diff_view(ui, d, p, size * 0.85),
+                                Some(Err(e)) => { ui.label(RichText::new(e).size(size * 0.85).color(p.dim)); }
+                                None => if let Ok(a) = tools::arguments(&first.call.arguments) {
+                                    let c = a.str_of("content");
+                                    if !c.is_empty() { ui.label(RichText::new(c.chars().take(600).collect::<String>()).monospace().size(size * 0.85).color(p.dim)); }
+                                },
                             }
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
@@ -787,15 +898,105 @@ fn assistant(ui: &mut egui::Ui, m: &Message, chat: &Chat, p: &Palette, size: f32
                     let mut head = egui::text::LayoutJob::default();
                     head.append(mark, 0.0, egui::TextFormat { color: colour, font_id: egui::FontId::proportional(10.0), ..Default::default() });
                     head.append(&format!("  {}", tools::describe(&c.name, &c.arguments)), 0.0, egui::TextFormat { color: p.text, font_id: egui::FontId::proportional(12.5), ..Default::default() });
-                    egui::CollapsingHeader::new(head).id_salt(("tool", c.id.as_str())).show(ui, |ui| {
-                        ui.label(RichText::new(&c.arguments).monospace().size(11.5).color(p.dim));
-                        if let Some(r) = result { ui.separator(); ui.label(RichText::new(r.content.chars().take(4000).collect::<String>()).monospace().size(11.5)); }
+                    let shows_diff = matches!(c.name.as_str(), "edit_file" | "write_file") && result.is_some_and(|r| r.content.contains(": +"));
+                    egui::CollapsingHeader::new(head).id_salt(("tool", c.id.as_str())).default_open(shows_diff).show(ui, |ui| {
+                        if !shows_diff { ui.label(RichText::new(&c.arguments).monospace().size(11.5).color(p.dim)); }
+                        if let Some(r) = result {
+                            if shows_diff { unified_view(ui, &r.content, p); }
+                            else { ui.separator(); ui.label(RichText::new(r.content.chars().take(4000).collect::<String>()).monospace().size(11.5)); }
+                        }
                     });
                 });
                 ui.add_space(4.0);
             }
         });
     });
+}
+
+/// The tools a chat offers the model: its own list, plus the project tools for chats
+/// made before they existed.
+fn chat_tools(chat: &Chat) -> Vec<String> {
+    let mut v = chat.tools.clone();
+    if v.iter().any(|t| t == "write_file") {
+        for t in ["search_files", "edit_file"] { if !v.iter().any(|x| x == t) { v.push(t.into()); } }
+    }
+    v
+}
+
+/// The change an `edit_file` or `write_file` call would make, for the approval card.
+fn proposed_diff(root: &str, name: &str, args: &str) -> Option<Result<Vec<edit::DiffLine>, String>> {
+    if !matches!(name, "edit_file" | "write_file") { return None; }
+    let a = tools::arguments(args).ok()?;
+    let p = match confined(root, a.str_of("path"), name == "write_file") { Ok(p) => p, Err(e) => return Some(Err(e)) };
+    let before = std::fs::read_to_string(&p).ok();
+    Some(match name {
+        "write_file" => Ok(edit::diff(before.as_deref().unwrap_or(""), a.str_of("content"))),
+        _ => match before {
+            None => Err(format!("{} can't be read.", a.str_of("path"))),
+            Some(b) => edit::apply_edit(&b, a.str_of("old_text"), a.str_of("new_text"), a.get("replace_all").and_then(|v| v.as_bool()).unwrap_or(false))
+                .map(|(after, _)| edit::diff(&b, &after)),
+        },
+    })
+}
+
+const ADDED_BG: Color32 = Color32::from_rgba_premultiplied(0x16, 0x3d, 0x24, 0xc0);
+const REMOVED_BG: Color32 = Color32::from_rgba_premultiplied(0x4a, 0x1a, 0x1e, 0xc0);
+
+/// One diff line in a monospace row: green for added, red for removed.
+fn diff_row(ui: &mut egui::Ui, mark: char, number: Option<usize>, text: &str, p: &Palette, size: f32) {
+    let (bg, ink) = match mark { '+' => (ADDED_BG, Color32::from_rgb(0x86, 0xEF, 0xAC)), '-' => (REMOVED_BG, Color32::from_rgb(0xFC, 0xA5, 0xA5)), _ => (Color32::TRANSPARENT, p.dim) };
+    egui::Frame::new().fill(bg).inner_margin(egui::Margin::symmetric(6, 0)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let n = number.map(|n| format!("{n:>4} ")).unwrap_or_else(|| "     ".into());
+        ui.label(RichText::new(format!("{n}{mark} {text}")).monospace().size(size).color(ink));
+    });
+}
+
+/// A diff with its changes and two lines around each, for the approval card.
+fn diff_view(ui: &mut egui::Ui, d: &[edit::DiffLine], p: &Palette, size: f32) {
+    let (add, del) = edit::counts(d);
+    ui.label(RichText::new(format!("+{add}  \u{2212}{del}")).size(size).color(p.dim));
+    egui::ScrollArea::vertical().max_height(320.0).id_salt("diff").show(ui, |ui| {
+        for l in edit::hunks(d, 2) {
+            match l {
+                None => { ui.label(RichText::new("     \u{22EF}").monospace().size(size).color(p.dim)); }
+                Some(l) => diff_row(ui, match l.change { Change::Added => '+', Change::Removed => '-', Change::Same => ' ' }, Some(l.line), &l.text, p, size),
+            }
+        }
+    });
+}
+
+/// The diff text a file tool answered with (`edit::unified`), coloured.
+fn unified_view(ui: &mut egui::Ui, text: &str, p: &Palette) {
+    for (i, l) in text.lines().take(200).enumerate() {
+        if i == 0 { ui.label(RichText::new(l).size(11.5).strong()); continue; }
+        let mut c = l.chars();
+        let mark = c.next().unwrap_or(' ');
+        if l == "..." || !matches!(mark, '+' | '-' | ' ') { ui.label(RichText::new(l).monospace().size(11.5).color(p.dim)); continue; }
+        diff_row(ui, mark, None, c.as_str(), p, 11.5);
+    }
+}
+
+/// `search_files` over a folder: at most 2,000 files and 200 hits, skipping build output
+/// and links. Paths are shown relative to `root`.
+fn search_dir(dir: &std::path::Path, root: &str, pattern: &str, out: &mut Vec<String>, files: &mut usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        if out.len() >= 200 || *files >= 2000 { return; }
+        let Ok(t) = e.file_type() else { continue };
+        let name = e.file_name().to_string_lossy().into_owned();
+        if t.is_symlink() { continue; }
+        if t.is_dir() { if !edit::skip_folder(&name) { search_dir(&e.path(), root, pattern, out, files); } continue; }
+        *files += 1;
+        let Ok(bytes) = std::fs::read(e.path()) else { continue };
+        if bytes.len() > 1 << 20 || bytes.contains(&0) { continue; }
+        let text = String::from_utf8_lossy(&bytes);
+        let full = e.path().to_string_lossy().into_owned();
+        let shown = full.strip_prefix(root).unwrap_or(&full).trim_start_matches('/').to_string();
+        for h in edit::search(&text, pattern, 200 - out.len()) { out.push(format!("{shown}:{}: {}", h.line, h.text)); }
+    }
 }
 
 /// `rel` inside the tools' folder `root`, refusing any path through a symbolic link (one
@@ -806,7 +1007,7 @@ fn confined(root: &str, rel: &str, create: bool) -> Result<String, String> {
     for part in rel.split('/').filter(|p| !p.is_empty()) {
         at.push(part);
         match std::fs::symlink_metadata(&at) {
-            Ok(m) if m.file_type().is_symlink() => return Err(format!("{rel} goes through a link; file tools stay inside Vegavis's files folder.")),
+            Ok(m) if m.file_type().is_symlink() => return Err(format!("{rel} goes through a link; file tools stay inside their folder.")),
             Ok(_) => {}
             Err(_) if create => break,
             Err(e) => return Err(format!("{rel}: {e}")),

@@ -77,6 +77,8 @@ mod sexos {
     pub fn pick_save(suggestion: &str) -> Option<String> { ask(Pick::Save, suggestion) }
     /// Loom's Open dialog.
     pub fn pick_open() -> Option<String> { ask(Pick::Open, "") }
+    /// Loom's folder chooser, for a chat's project folder.
+    pub fn pick_folder() -> Option<String> { ask(Pick::Folder, "") }
     pub fn open_program(name: &str, argument: &str) -> Result<(), String> {
         static COOKIE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x7E6A_0000);
         let cookie = COOKIE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -89,6 +91,7 @@ mod host {
     // Host builds draw screenshots and run tests; dialogs answer "cancelled".
     pub fn pick_save(_suggestion: &str) -> Option<String> { None }
     pub fn pick_open() -> Option<String> { None }
+    pub fn pick_folder() -> Option<String> { None }
     pub fn open_program(name: &str, _argument: &str) -> Result<(), String> { Err(format!("{name} is a SexOS program.")) }
 }
 

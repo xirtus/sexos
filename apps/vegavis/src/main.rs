@@ -43,6 +43,7 @@ fn main() {
     if live { let _ = std::fs::write("settings.json", format!("{{\"endpoint\":\"{}\",\"max_tokens\":24}}", args.get(3).cloned().unwrap_or_default())); }
     let mut a = app::App::new(live);
     if which == "chat" { sample(&mut a); }
+    if which == "project" { project_sample(&mut a, &dir); }
     let ctx = sex_egui::new_context();
     let mut painter = sex_egui::Painter::new();
     let mut pixels = vec![0u32; w * h];
@@ -99,4 +100,39 @@ fn sample(a: &mut app::App) {
     e.chat.messages.push(Message::new(Role::Assistant, "**15% of 2,340** is **351**, which over 12 months is:\n\n- **29.25** per month\n- **351** for the year\n\n```text\n2340 \u{00d7} 0.15 / 12 = 29.25\n```"));
     e.chat.messages.push(Message::new(Role::User, "Thanks! Now write a haiku about the x17."));
     e.chat.messages.push(Message::new(Role::Assistant, "Fans hum, keys glow red,\nseventeen inches of night\u{2014}\nthe kernel wakes up.\n\n> Written with *Zebra* on your RTX 3070."));
+}
+
+/// A chat working in a project folder: a search, an edit already made (its diff), and
+/// a second edit waiting for the person's OK.
+#[cfg(not(target_os = "hermit"))]
+fn project_sample(a: &mut app::App, dir: &std::path::Path) {
+    use vegavis_core::chat::{Message, Role, ToolCall};
+    let proj = dir.join("trip-planner");
+    std::fs::create_dir_all(proj.join("src")).unwrap();
+    std::fs::write(proj.join("src/main.rs"), "fn main() {\n    let days = 3;\n    println!(\"Planning {} days\", days);\n    // TODO: budget\n}\n").unwrap();
+    std::fs::write(proj.join("README.md"), "# Trip planner\n\nPlans a short trip.\n").unwrap();
+    a.models = vec![vegavis_core::openai::ModelInfo { id: "llama-3.2-3b-instruct-q4_k_m".into(), owned_by: "zebra".into() }];
+    let id = a.new_chat();
+    let e = a.entries.iter_mut().find(|e| e.id == id).unwrap();
+    e.chat.title = "Add a budget to the trip planner".into();
+    e.chat.project = proj.to_string_lossy().into_owned();
+    e.chat.messages.push(Message::new(Role::User, "Add a daily budget to the planner and print the total."));
+    a.sample_begin(id, "Add a daily budget to the planner and print the total.");
+    let calls = [
+        ("c1", "search_files", "{\"pattern\":\"todo\"}"),
+        ("c2", "edit_file", "{\"path\":\"src/main.rs\",\"old_text\":\"    // TODO: budget\\n\",\"new_text\":\"    let per_day = 120.0;\\n    println!(\\\"Budget: {:.2}\\\", per_day * days as f64);\\n\"}"),
+    ];
+    let mut m = Message::new(Role::Assistant, "");
+    m.reasoning = "Find the TODO, then replace it with the budget lines.".into();
+    for (cid, name, args) in calls { m.tool_calls.push(ToolCall { id: cid.into(), name: name.into(), arguments: args.into() }); }
+    a.entries.iter_mut().find(|e| e.id == id).unwrap().chat.messages.push(m);
+    for (cid, name, args) in calls {
+        let out = a.sample_run(id, name, args);
+        a.entries.iter_mut().find(|e| e.id == id).unwrap().chat.messages.push(Message::tool_result(cid, &out));
+    }
+    let e = a.entries.iter_mut().find(|e| e.id == id).unwrap();
+    let mut m = Message::new(Role::Assistant, "Done: `src/main.rs` now prints a **$360.00** budget for 3 days. I'll note it in the README too.");
+    m.tool_calls.push(ToolCall { id: "c3".into(), name: "edit_file".into(), arguments: "{\"path\":\"README.md\",\"old_text\":\"Plans a short trip.\",\"new_text\":\"Plans a short trip and its daily budget.\"}".into() });
+    e.chat.messages.push(m);
+    a.sample_wait(id, ToolCall { id: "c3".into(), name: "edit_file".into(), arguments: "{\"path\":\"README.md\",\"old_text\":\"Plans a short trip.\",\"new_text\":\"Plans a short trip and its daily budget.\"}".into() });
 }
