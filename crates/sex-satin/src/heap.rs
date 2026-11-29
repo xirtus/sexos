@@ -62,6 +62,7 @@ impl Heap {
             return Err(Error::BadAlign);
         }
         let size = (size + 255) & !255;
+        let mut fragmented = false;
         for i in 0..self.n {
             let (start, len) = self.free[i];
             let at = (start + align - 1) & !(align - 1);
@@ -70,6 +71,11 @@ impl Heap {
                 continue;
             }
             let tail = (at + size, len - pad - size);
+            // A split needs a new slot: check before touching the free list.
+            if pad > 0 && tail.1 > 0 && self.n == SLOTS {
+                fragmented = true;
+                continue;
+            }
             match (pad > 0, tail.1 > 0) {
                 (false, false) => self.remove(i),
                 (false, true) => self.free[i] = tail,
@@ -82,7 +88,7 @@ impl Heap {
             self.used += size;
             return Ok(at);
         }
-        Err(Error::OutOfMemory)
+        Err(if fragmented { Error::TooFragmented } else { Error::OutOfMemory })
     }
 
     pub fn free(&mut self, at: u64, size: u64) -> Result<(), Error> {

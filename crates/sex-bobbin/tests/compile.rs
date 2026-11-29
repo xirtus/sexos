@@ -141,3 +141,28 @@ fn rejects_what_v1_cannot_run() {
     c.b.code(op::LABEL, &[l]);
     assert!(matches!(compile(&end(c)), Err(Error::Shape(_))));
 }
+
+#[test]
+fn refuses_member_offsets_past_the_displacement() {
+    use sex_bobbin::spirv::{deco, storage};
+    let mut c = common(1);
+    let uint = c.uint;
+    let rta = c.b.ty(op::TYPE_RUNTIME_ARRAY, &[uint]);
+    c.b.deco(op::DECORATE, &[rta, deco::ARRAY_STRIDE, 4]);
+    let st = c.b.ty(op::TYPE_STRUCT, &[uint, rta]);
+    c.b.deco(op::DECORATE, &[st, deco::BLOCK]);
+    c.b.deco(op::MEMBER_DECORATE, &[st, 0, deco::OFFSET, 0]);
+    c.b.deco(op::MEMBER_DECORATE, &[st, 1, deco::OFFSET, 0x100_0000]);
+    let ptr = c.b.ty(op::TYPE_POINTER, &[storage::STORAGE_BUFFER, st]);
+    let var = c.b.id();
+    c.b.global(op::VARIABLE, &[ptr, var, storage::STORAGE_BUFFER]);
+    c.b.deco(op::DECORATE, &[var, deco::BINDING, 0]);
+    let k1 = c.b.constant(uint, 1);
+    begin(&mut c);
+    let sb = c.ptr_sb_scalar[0];
+    let c0 = c.c0;
+    let p = c.b.val(op::ACCESS_CHAIN, sb, &[var, k1, c0]);
+    let v = c.b.val(op::LOAD, uint, &[p]);
+    c.b.code(op::STORE, &[p, v]);
+    assert!(matches!(compile(&end(c)), Err(Error::Shape(_))));
+}

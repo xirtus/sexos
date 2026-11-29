@@ -100,3 +100,19 @@ fn heap_allocates_frees_and_merges() {
     assert_eq!(h.alloc(256, 256), Err(HeapError::OutOfMemory));
     assert_eq!(Kind::VramMapped.vk_flags(), 0x7);
 }
+
+#[test]
+fn heap_full_free_list_fails_without_losing_memory() {
+    // 127 holes plus the tail fill all 128 free-list slots.
+    let mut h = Heap::new(Kind::Vram, 0, 1 << 20);
+    let blocks: Vec<u64> = (0..254).map(|_| h.alloc(256, 256).unwrap()).collect();
+    for b in blocks.iter().step_by(2) {
+        h.free(*b, 256).unwrap();
+    }
+    let used = h.used();
+    // Only the tail fits, and only by splitting it: there is no slot for that.
+    assert_eq!(h.alloc(512, 4096), Err(HeapError::TooFragmented));
+    assert_eq!(h.used(), used);
+    // Nothing was lost: the tail still serves an allocation that needs no split.
+    assert!(h.alloc(128 * 1024, 256).is_ok());
+}

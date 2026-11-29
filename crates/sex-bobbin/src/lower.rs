@@ -204,6 +204,11 @@ impl Lower {
     /// The 64-bit address of a storage-buffer element.
     fn address(&mut self, binding: u32, index: Opnd, stride: u32, offset: u32) -> Result<(VReg, i32), Error> {
         let base = *self.bases.get(&binding).ok_or(Error::Shape("buffer base"))?;
+        // LDG/STG carry a signed 24-bit displacement; larger member offsets are refused
+        // rather than silently truncated (folding them into the address is stage V2).
+        if offset >= 1 << 23 {
+            return Err(Error::Shape("buffer member offset of 8 MiB or more (stage V2)"));
+        }
         match index {
             Opnd::K(k) => {
                 let off = (k as u64) * stride as u64 + offset as u64;
