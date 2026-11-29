@@ -3738,13 +3738,20 @@ fn draw_cursor_z_top(fb: *mut u32, w: usize, h: usize, total_pixels: usize, save
 /// Show the pointer on the Intel cursor plane; false when it must be drawn
 /// into the frame (no plane, magnifier zooming it, screen off shading it).
 fn hw_cursor(x: usize, y: usize, scale: usize) -> bool {
+    unsafe { HW_CURSOR_SCALE = 0; }
     let Some(gpu) = (unsafe { (*core::ptr::addr_of_mut!(INTEL)).as_mut() }) else { return false };
     if x == usize::MAX || sex_pdx::access_view::active() || sex_pdx::screen_state::mode() == sex_pdx::screen_state::OFF {
         gpu.hide_cursor();
         return false;
     }
-    gpu.cursor(x, y, scale, &CURSOR_ARROW_BITMAP, CURSOR_ARROW_COLOR)
+    let shown = gpu.cursor(x, y, scale, &CURSOR_ARROW_BITMAP, CURSOR_ARROW_COLOR);
+    if shown { unsafe { HW_CURSOR_SCALE = scale; } }
+    shown
 }
+/// The cursor plane's scale while the last frame showed the pointer on it, else 0.
+/// A pointer move then goes straight to the plane as it arrives, so the cursor
+/// never waits behind a frame of app pixels still being composed.
+static mut HW_CURSOR_SCALE: usize = 0;
 
 /// Pass 4: draw launcher panel surface (LAUNCHER_PANEL_SURFACE_ID) on top of all
 /// app surfaces but under the cursor. Renders a solid rect with a thin border.
@@ -6137,6 +6144,9 @@ pub extern "C" fn _start() -> ! {
                                 found = slot.x != new_x || slot.y != new_y || target_id == CURSOR_SURFACE_ID;
                                 slot.x = new_x;
                                 slot.y = new_y;
+                                if target_id == CURSOR_SURFACE_ID && HW_CURSOR_SCALE != 0 && fb_live {
+                                    hw_cursor(new_x.max(0) as usize, new_y.max(0) as usize, HW_CURSOR_SCALE);
+                                }
                                 break;
                             }
                         }
