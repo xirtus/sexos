@@ -43,6 +43,7 @@ mod decorations_glue;
 mod silkbar_menus_glue;
 mod wifi_popover_glue;
 mod spotlight_glue;
+mod notify_center_glue;
 mod meta_hub_glue;
 mod bg_apps_glue;
 mod tray_items;
@@ -10794,7 +10795,7 @@ unsafe fn wm_action(action: wm::WmAction) -> bool {
         A::Scratchpad => wm_scratchpad_toggle(),
         A::Overview => overview_toggle(),
         A::ClipboardHistory => wifi_popover_glue::paste_from_clipboard() || clipboard_history_step(),
-        A::Notifications => toggle_bell(),
+        A::Notifications => notify_center_glue::toggle(),
         A::Wallpaper => desktop_look_step(1, 0),
         A::Animations => { let (look, on) = animations::cycle(); MOTION_ON = look == animations::Look::Full; motion_hint(0); if notify_panel(on) { NOTIFY_NOTICE_UNTIL = sex_pdx::get_ticks() + NOTIFY_SHOW_TICKS; } true }
         A::FrameMeter => { let (_, notice) = animations::toggle_frame_meter(); motion_hint(0); if notify_panel(notice) { NOTIFY_NOTICE_UNTIL = sex_pdx::get_ticks() + NOTIFY_SHOW_TICKS; } true }
@@ -10837,6 +10838,7 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
         wm::Chord::Act(action)=>{
             if COMMAND_PALETTE_OPEN && action!=wm::WmAction::CommandPalette {toggle_command_palette();}
             if spotlight_glue::is_open() && !matches!(action,wm::WmAction::Launcher|wm::WmAction::Spotlight|wm::WmAction::CommandPalette) {spotlight_glue::close("chord");}
+            if notify_center_glue::is_open() && action!=wm::WmAction::Notifications {notify_center_glue::close("chord");}
             wm_action(action);return true;
         }
     }
@@ -10846,6 +10848,7 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
     if FOCUSED_SURFACE_ID==SURFACE_ID_BELL_PLACEHOLDER&&sound_panel_key(code,value){return true;}
     let modifier=APP_MODIFIERS.observe(code,value)|keyboard_layout::observe(code,value);
     if screenshot_key(code,value) {return true;}
+    if notify_center_glue::key(code,value) {return true;}
     if spotlight_glue::key(code,value) {return true;}
     if silkbar_menus_glue::key(code,value) {return true;}
     if tray_key(code,value) {return true;}
@@ -17126,6 +17129,11 @@ fn notify_sender_name(pd: u16) -> &'static str {
         None => "System",
     }
 }
+/// Forgets every kept notification (the Notification Center's Clear all).
+unsafe fn notify_clear_history() {
+    NOTIFY_TOTAL = 0;
+    NOTIFY_RING = [sex_pdx::notify::Text::EMPTY; NOTIFY_HISTORY];
+}
 /// Newest first.
 unsafe fn notify_history() -> impl Iterator<Item = &'static sex_pdx::notify::Text> {
     let ring = &*core::ptr::addr_of!(NOTIFY_RING);
@@ -17228,6 +17236,7 @@ unsafe fn shell_notice(text: &[u8], urgency: u8) {
     t.len = n as u8; t.urgency = urgency;
     NOTIFY_RING[NOTIFY_TOTAL % NOTIFY_HISTORY] = t;
     NOTIFY_TOTAL += 1;
+    notify_center_glue::history_changed();
     let mut line = [0u8; sex_pdx::notify::TEXT_MAX];
     let mut k = 0;
     for &b in b"System: ".iter().chain(t.summary()) { if k < line.len() { line[k] = b; k += 1; } }
@@ -17292,6 +17301,7 @@ unsafe fn notification_receive(msg: &sex_pdx::PdxMessage) -> bool {
     if program_notify::hidden(text.sender) { sex_pdx::serial_record!("[shell.notify.hidden] id={} sender={}", text.id, text.sender); return true; }
     NOTIFY_RING[NOTIFY_TOTAL % NOTIFY_HISTORY] = text;
     NOTIFY_TOTAL += 1;
+    notify_center_glue::history_changed();
     // Buttons and a reply field its program gave for it (slice S2).
     tray_items_glue::notification(&text);
     // Panel line: "Sender: summary".
@@ -18587,9 +18597,17 @@ unsafe fn launcher_command_at(index: u8) -> bool {
 /// tiles) by its palette name, as if the person pressed Enter on that row.
 unsafe fn launcher_command(name: &str) -> bool {
     // Launcher tiles that open the modern view rather than a palette row.
-    if name == "Desktop Overview" {
-        let ok = overview_toggle();
-        sex_pdx::serial_record!("[shell.launcher.command] name={} ok={}", name, ok as u8);
+    // The palette's old text views are not shown from the launcher: each has a modern home.
+    let modern = match name {
+        "Desktop Overview" | "Open Atlas" => Some(overview_toggle()),
+        "Notifications" | "Open Bell" => Some(notify_center_glue::toggle()),
+        "Open Mesh" => Some(spotlight_glue::start_program("mesh") || open_mesh_in_active_scene()),
+        "Open Linen" => Some(spotlight_glue::start_program("loom") || open_linen_in_active_scene()),
+        "Open Collar" => Some(spotlight_glue::start_program("tatami")),
+        _ => None,
+    };
+    if let Some(ok) = modern {
+        sex_pdx::serial_record!("[shell.launcher.command] name={} ok={} view=modern", name, ok as u8);
         return ok;
     }
     let Some(idx) = COMMAND_LIST.iter().position(|c| c.name == name) else {
@@ -25576,6 +25594,7 @@ unsafe fn click_hit_test_and_focus(px: i32, py: i32, buttons_val: u8) -> (HitTar
     if TRAY_VIEW.menu != sex_pdx::tray::Menu::None && py >= desktop_bar_height() { tray_click(px, py); return (HitTarget::None, true); }
     if buttons_val & 1 != 0 && meta_hub_glue::press(px, py) { return (HitTarget::None, true); }
     if spotlight_glue::press(px, py) { return (HitTarget::None, true); }
+    if notify_center_glue::press(px, py) { return (HitTarget::None, true); }
     if silkbar_menus_glue::press(px, py) { return (HitTarget::None, true); }
     if bg_apps_glue::press(px, py) { return (HitTarget::None, true); }
     if bt_panel::click(px, py, desktop_width(), desktop_bar_height()) { return (HitTarget::None, true); }
@@ -26275,7 +26294,7 @@ fn handle_silkbar_click(px: i32, py: i32) -> bool {
         Action::OpenBell => {
             serial_println!("[shell.silkbar.click] target=bell x={} y={}", ux, uy);
             unsafe {
-                if !toggle_bell() {
+                if !notify_center_glue::toggle() {
                     serial_println!("[shell.silkbar.click.reject] target=bell reason=collar_deny");
                     return false;
                 }

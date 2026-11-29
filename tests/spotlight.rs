@@ -412,3 +412,20 @@ fn result_row_parts_round_trip() {
     assert_eq!(decode_row_part(5, 0, 0), None);
     assert_eq!(decode_row_part(0 | (40 << 8), 0, 0), None);
 }
+
+#[test]
+fn notify_center_wire_and_layout() {
+    use notify_center::*;
+    let st = State { open: true, count: 3, selected: 2, total: 9 };
+    assert_eq!(State::decode(st.wire()), Some(st));
+    assert_eq!(State::decode(0), Some(State::CLOSED));
+    assert_eq!(State::decode(1 | 3 << 8 | 3 << 16 | 9 << 24), None);
+    assert_eq!(State::decode(st.wire() | 1 << 45), None);
+    let empty = State { open: true, count: 0, selected: 0, total: 0 };
+    assert_eq!(State::decode(empty.wire()), Some(empty));
+    for &(w, h, s) in &[(1280usize, 800usize, 1u32), (2560, 1600, 2), (3840, 2160, 3)] {
+        let l = Layout::new(w, h, 28 * s as usize, s).unwrap();
+        assert!(l.panel.0 + l.panel.2 <= w && l.panel.1 + l.panel.3 <= h);
+        for r in l.rows { assert!(r.1 >= l.header.1 + l.header.3 && r.1 + r.3 <= l.footer.1); }
+    }
+}

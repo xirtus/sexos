@@ -169,7 +169,7 @@ mod bg_apps{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:&silkbar_model::Sil
 mod meta_hub{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
 mod noir_spaces{pub fn flush_pending_capture(_:Option<&[u32]>,_:usize,_:usize,_:usize){}}
 mod wifi_popover{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
-mod spotlight{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
+mod spotlight{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){} pub fn draw_center(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){} pub fn glass_rect(_:usize,_:usize,_:usize,_:u32)->Option<(usize,usize,usize,usize)>{None} pub fn center_glass_rect(_:usize,_:usize,_:usize,_:u32)->Option<(usize,usize,usize,usize)>{None}}
 // Frosted panels (S6b): no popup shows in this fixture, so no body is repainted under one.
 fn glass_body(_:*mut u32,_:usize,_:usize,_:&scene::SceneSnapshot,_:Plan){}
 mod program_tray{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}

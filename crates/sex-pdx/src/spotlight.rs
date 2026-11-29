@@ -762,7 +762,7 @@ pub const CATALOG: [SpotlightApp; 58] = [
         category: Category::System,
         badge_rgb: 0x00EAB308,
         keywords: "bell notifications alerts history",
-        target: LaunchTarget::Command("Open Bell"),
+        target: LaunchTarget::Command("Notifications"),
     },
     SpotlightApp {
         id: "do-bright-up",
@@ -1983,6 +1983,66 @@ mod tests {
             let (order, n) = filter_catalog(Category::All, query);
             assert!(n >= 1, "expected match for {}", query);
             assert_eq!(CATALOG[order[0]].id, expected_id, "query={}", query);
+        }
+    }
+}
+
+/// Notification Center: the newest notifications as cards in one frosted panel
+/// under the SilkBar (Super+N, the bell chip, the Notifications tile). It shares
+/// Spotlight's row wire (`row_part`): field 0 summary, 1 app and body, 2 badge.
+pub mod notify_center {
+    use super::{Rect, RESULT_ROWS};
+
+    /// Shell -> Display: `arg0 = open | count << 8 | selected << 16 | total << 24`.
+    pub const OP_NOTIFY_CENTER: u64 = 0x304;
+    /// Shell -> Display: one part of one card's text (`super::row_part` encoding).
+    pub const OP_NOTIFY_CENTER_ROW: u64 = 0x305;
+    /// Cards shown at once (the newest).
+    pub const ROWS: usize = RESULT_ROWS;
+    pub const PANEL_W: usize = 400;
+    pub const TITLE: &str = "Notifications";
+    pub const EMPTY: &str = "You're all caught up";
+    pub const FOOTER: &str = "Up/Down Select   Del Clear all   Esc Close";
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct State { pub open: bool, pub count: u8, pub selected: u8, pub total: u16 }
+
+    impl State {
+        pub const CLOSED: Self = Self { open: false, count: 0, selected: 0, total: 0 };
+        pub fn wire(&self) -> u64 {
+            if !self.open { return 0; }
+            1 | (self.count.min(ROWS as u8) as u64) << 8 | (self.selected as u64) << 16 | (self.total as u64) << 24
+        }
+        pub fn decode(w: u64) -> Option<Self> {
+            if w == 0 { return Some(Self::CLOSED); }
+            let (count, selected, total) = (((w >> 8) & 0xFF) as u8, ((w >> 16) & 0xFF) as u8, ((w >> 24) & 0xFFFF) as u16);
+            if w & 0xFE != 0 || w >> 40 != 0 || count as usize > ROWS || (count > 0 && selected >= count) || (count as u16) > total.max(count as u16) {
+                return None;
+            }
+            Some(Self { open: true, count, selected, total })
+        }
+    }
+
+    /// Shared geometry: top-right under the SilkBar.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Layout { pub scale: u32, pub panel: Rect, pub header: Rect, pub rows: [Rect; ROWS], pub footer: Rect }
+
+    impl Layout {
+        pub fn new(screen_w: usize, screen_h: usize, bar_h: usize, scale: u32) -> Option<Self> {
+            let s = scale.clamp(1, 3) as usize;
+            let margin = 10 * s;
+            let pw = (PANEL_W * s).min(screen_w.saturating_sub(2 * margin));
+            let (header_h, row_h, gap, footer_h, pad) = (48 * s, 66 * s, 8 * s, 32 * s, 12 * s);
+            let ph = header_h + ROWS * (row_h + gap) + footer_h + pad;
+            if pw < 220 * s || screen_h < bar_h + ph + 2 * margin { return None; }
+            let panel = (screen_w - pw - margin, bar_h + margin, pw, ph);
+            let header = (panel.0 + pad, panel.1, pw - 2 * pad, header_h);
+            let mut rows = [(0, 0, 0, 0); ROWS];
+            for (i, r) in rows.iter_mut().enumerate() {
+                *r = (panel.0 + pad, panel.1 + header_h + i * (row_h + gap), pw - 2 * pad, row_h);
+            }
+            let footer = (panel.0 + pad, panel.1 + ph - footer_h, pw - 2 * pad, footer_h);
+            Some(Self { scale: s as u32, panel, header, rows, footer })
         }
     }
 }

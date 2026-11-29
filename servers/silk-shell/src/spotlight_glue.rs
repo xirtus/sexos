@@ -131,6 +131,7 @@ pub unsafe fn open() {
     if crate::COMMAND_PALETTE_OPEN {
         crate::toggle_command_palette();
     }
+    crate::notify_center_glue::close("spotlight");
     (*core::ptr::addr_of_mut!(CTRL)).open();
     LAST_QUERY = Query::new();
     LOGGED_QUERY = Query::new();
@@ -156,6 +157,11 @@ pub unsafe fn toggle() -> bool {
         open();
         true
     }
+}
+
+/// Starts a shipped program by name (network granted where the program needs it).
+pub unsafe fn start_program(name: &str) -> bool {
+    launch_named_program(name, program_needs_network(name))
 }
 
 unsafe fn launch_named_program(name: &str, network: bool) -> bool {

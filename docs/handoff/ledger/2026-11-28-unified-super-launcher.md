@@ -32,3 +32,15 @@
   fallback, Atlas stub (F10).
 - Gates: launcher_search_gate and voyeur_gate drive Spotlight (`[shell.spotlight.search]` log);
   notifications_gate opens Spindle with Super+Enter.
+
+## Round 3: Notification Center replaces the Bell window (same PR)
+- Super+N, the SilkBar bell chip and the Notifications tile open a frosted Notification Center
+  panel (top right, under the SilkBar) drawn by sexdisplay, not the old Bell text window.
+- Wire (nested in `sex_pdx::spotlight::notify_center`, no ABI hash change): `OP_NOTIFY_CENTER`
+  0x304 (arg0 = open | count<<8 | selected<<16 | total<<24), `OP_NOTIFY_CENTER_ROW` 0x305 (same
+  row packing as Spotlight rows; fields summary, "App  -  body", 2-letter badge). Newest 5 cards.
+- Keys: Up/Down select, Delete/Backspace clears all (`notify_clear_history`), Enter/Esc close.
+  A click outside closes it. Opening it closes Spotlight and the reverse.
+- Logs `[shell.notify_center] open=1` and keeps `[shell.notify.history] count=N bytes=0 view=center`.
+- Still old-style, next: Bell sound panel (PageDown, bg_apps quick action), Mesh/Collar/Linen
+  fallbacks, Atlas stub (F10), bare F12/Insert/PageDown keys.
