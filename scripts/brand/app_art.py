@@ -114,7 +114,7 @@ def line(name, tone, width, *pts):
 
 # ---- The drawings (96-unit square; the tile spans 4..92) -------------------
 
-def spinning_wheel(n="loom"):
+def spindle(n="spindle"):
     cx, cy = 58, 36
     art(n, "shade", P().poly([(30, 52), (22, 82), (26, 82), (34, 54)]).poly([(60, 62), (70, 82), (74, 82), (64, 60)]).rrect(24, 77, 46, 3.4, 1.5))
     art(n, "light", P().circle(cx, cy, 24).circle(cx, cy, 19, hole=True))
@@ -213,8 +213,31 @@ def tatami(n="tatami"):
     art(n, "deep", weave)
 
 
-def spindle(n="spindle"):
-    # A kite-string spindle: white thread wound between two red discs on a red handle.
+def loom(n="loom"):
+    # A rigid-heddle table loom: wooden sides, the warp beam with red warp threads,
+    # the heddle bar and a band of finished cloth at the front beam.
+    reds = ["c8323c", "9e2240", "e0452f", "b8263f"]
+    art(n, "light", P().rrect(18, 12, 9, 76, 4.5).rrect(69, 12, 9, 76, 4.5))
+    art(n, "shade", P().rrect(22, 12, 5, 76, 2.5).rrect(73, 12, 5, 76, 2.5))
+    art(n, "light", P().rrect(24, 14, 48, 10, 5))
+    warp = P()
+    for k in range(10):
+        x = 29.5 + k * 4.1
+        art(n, reds[k % 4], P().rrect(x - 1, 20, 2, 54, 1))
+    art(n, "light", P().rrect(20, 33, 56, 5, 2.5))
+    art(n, "shade", P().rrect(20, 44, 56, 4, 2))
+    cloth = P()
+    for r in range(4):
+        cloth.rrect(28, 58 + r * 3.6, 40, 2.4, 1.2)
+    art(n, "c8323c", cloth)
+    art(n, "9e2240", P().M(28, 56).L(68, 56).L(68, 57.4).L(28, 57.4).Z())
+    art(n, "light", P().rrect(20, 72, 56, 7, 3.5))
+    art(n, "deep", P().circle(80, 18, 5.5).circle(80, 18, 2.2, hole=True))
+    art(n, "deep", P().circle(80, 76, 5.5).circle(80, 76, 2.2, hole=True))
+
+
+def kite_spool(n="spindle"):
+    # (Unused alternative) a kite-string spindle: white thread wound between two red discs on a red handle.
     red, redk = "e0452f", "b8321f"
     rot = lambda p: p.rotated(-45, 48, 48)
     art(n, red, rot(P().M(6, 48).Q(6, 45, 10, 45).L(86, 45.6).Q(90, 46, 90, 48).Q(90, 50, 86, 50.4).L(10, 51).Q(6, 51, 6, 48).Z()))
@@ -384,7 +407,7 @@ def mirror(n="mirror"):
     art(n, "ffffffaa", P().poly([(34, 34), (44, 24), (48, 26), (36, 38)]))
 
 
-DRAW = [spinning_wheel, spindle, moan, voyeur, jot, vellum, splicy, tatami, assuit, quil, kaleidoscope, qupid, abacus, bell, flirt,
+DRAW = [spindle, loom, moan, voyeur, jot, vellum, splicy, tatami, assuit, quil, kaleidoscope, qupid, abacus, bell, flirt,
         spreadeagle, mesh, gaze, gestalt, sexshop, polyamour, mirror]
 
 
