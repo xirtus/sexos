@@ -16,23 +16,28 @@ impl Store for Disk {
         crate::fs_service::read_own(PATH, out).filter(|n| *n > 0)
     }
     fn save(&mut self, text: &[u8]) -> bool { crate::fs_service::replace_own(PATH, text) }
-    /// A salt need only be unique: the CPU's RDRAND, mixed with time and a counter.
-    fn salt(&mut self) -> [u8; 16] {
-        static mut COUNT: u64 = 0;
-        let mut out = [0u8; 16];
-        for half in out.chunks_mut(8) {
-            let mut r: u64 = 0;
-            let mut ok: u8 = 0;
-            for _ in 0..10 {
-                unsafe { core::arch::asm!("rdrand {r}", "setc {ok}", r = out(reg) r, ok = out(reg_byte) ok, options(nomem, nostack)); }
-                if ok != 0 { break; }
-            }
-            let count = unsafe { COUNT += 1; COUNT };
-            let mixed = r ^ sex_pdx::get_ticks().rotate_left(17) ^ count.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            half.copy_from_slice(&mixed.to_le_bytes());
+    fn salt(&mut self) -> [u8; 16] { random16() }
+}
+
+/// Whether `/system/password` holds a password.
+pub fn is_set() -> bool { let mut out = [0u8; STORED_MAX]; Disk.load(&mut out).is_some() }
+
+/// A salt need only be unique: the CPU's RDRAND, mixed with time and a counter.
+pub fn random16() -> [u8; 16] {
+    static mut COUNT: u64 = 0;
+    let mut out = [0u8; 16];
+    for half in out.chunks_mut(8) {
+        let mut r: u64 = 0;
+        let mut ok: u8 = 0;
+        for _ in 0..10 {
+            unsafe { core::arch::asm!("rdrand {r}", "setc {ok}", r = out(reg) r, ok = out(reg_byte) ok, options(nomem, nostack)); }
+            if ok != 0 { break; }
         }
-        out
+        let count = unsafe { COUNT += 1; COUNT };
+        let mixed = r ^ sex_pdx::get_ticks().rotate_left(17) ^ count.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        half.copy_from_slice(&mixed.to_le_bytes());
     }
+    out
 }
 
 fn stage(caller: u32) -> &'static mut Staging {

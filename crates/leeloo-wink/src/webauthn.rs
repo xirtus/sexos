@@ -4,11 +4,14 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+#[cfg(feature = "crypto")]
 use p256::ecdsa::signature::Verifier;
 use sha2::{Digest, Sha256};
 
 use crate::cbor::Value;
-use crate::ctap::{Assertion, Attestation, EDDSA, ES256};
+#[cfg(feature = "crypto")]
+use crate::ctap::Assertion;
+use crate::ctap::{Attestation, EDDSA, ES256};
 use crate::{Error, Result};
 
 pub const FLAG_UP: u8 = 0x01;
@@ -60,7 +63,9 @@ impl PublicKey {
                 let mut p = [4u8; 65];
                 p[1..33].copy_from_slice(x);
                 p[33..].copy_from_slice(y);
-                crate::noise::parse_point(&p)?; // on the curve
+                // On the curve (checked again by every verify).
+                #[cfg(feature = "crypto")]
+                crate::noise::parse_point(&p)?;
                 Ok(PublicKey::Es256(p))
             }
             (Some(1), Some(EDDSA), Some(6)) => {
@@ -88,6 +93,7 @@ impl PublicKey {
         }
     }
 
+    #[cfg(feature = "crypto")]
     pub fn verify(&self, message: &[u8], signature: &[u8]) -> Result<()> {
         match self {
             PublicKey::Es256(p) => {
@@ -193,6 +199,7 @@ pub struct SignIn {
 /// Decides a sign-in: the assertion must be for one of `saved`, for `rp_id`, with the person
 /// verified on the phone, over exactly `client_data_hash` (which carries our challenge), and
 /// the signature counter must move forward unless the passkey does not keep one.
+#[cfg(feature = "crypto")]
 pub fn verify_assertion(saved: &[Passkey], rp_id: &str, client_data_hash: &[u8; 32], a: &Assertion) -> Result<(usize, SignIn)> {
     let idx = saved.iter().position(|p| p.credential_id == a.credential_id).ok_or(Error::NotOurs)?;
     let key = &saved[idx];

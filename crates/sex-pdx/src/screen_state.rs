@@ -30,6 +30,41 @@ impl Lock {
     }
 }
 
+/// `OP_LOCK_NAME` (Shell -> Display): the account name on the lock card, 16 bytes a
+/// message. arg0 = part (0 or 1) | length << 8, arg1 and arg2 = the part's bytes,
+/// little-endian. Length 0 clears it (no account yet: the card shows no name).
+pub const OP_LOCK_NAME: u64 = 0x2DC;
+pub const NAME_MAX: usize = 32;
+
+static NAME: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static NAME_LEN: AtomicU8 = AtomicU8::new(0);
+
+/// The words that send `name` (at most [`NAME_MAX`] bytes): (arg0, arg1, arg2) per message.
+pub fn name_messages(name: &[u8]) -> impl Iterator<Item = (u64, u64, u64)> + '_ {
+    let n = name.len().min(NAME_MAX);
+    let word = move |at: usize| {
+        let mut b = [0u8; 8];
+        let (a, e) = (at.min(n), (at + 8).min(n));
+        b[..e - a].copy_from_slice(&name[a..e]);
+        u64::from_le_bytes(b)
+    };
+    (0..if n > 16 { 2 } else { 1 }).map(move |part| (part as u64 | (n as u64) << 8, word(16 * part), word(16 * part + 8)))
+}
+/// Takes one name message; whether it changed what the card shows.
+pub fn set_name(arg0: u64, arg1: u64, arg2: u64) -> Option<bool> {
+    let (part, len) = ((arg0 & 0xFF) as usize, (arg0 >> 8) as usize);
+    if part > 1 || len > NAME_MAX || arg0 >> 16 != 0 { return None; }
+    let a = NAME[2 * part].swap(arg1, Ordering::Relaxed) != arg1;
+    let b = NAME[2 * part + 1].swap(arg2, Ordering::Relaxed) != arg2;
+    let c = NAME_LEN.swap(len as u8, Ordering::Relaxed) != len as u8;
+    Some(a || b || c)
+}
+/// The name the card shows, copied into `out`; its length (0 = none).
+pub fn name(out: &mut [u8; NAME_MAX]) -> usize {
+    for (i, w) in NAME.iter().enumerate() { out[8 * i..8 * i + 8].copy_from_slice(&w.load(Ordering::Relaxed).to_le_bytes()); }
+    NAME_LEN.load(Ordering::Relaxed) as usize
+}
+
 static MODE: AtomicU8 = AtomicU8::new(NORMAL);
 static LOCK: AtomicU64 = AtomicU64::new(0);
 static PUBLISHED_MODE: AtomicU8 = AtomicU8::new(NORMAL);
@@ -53,3 +88,4 @@ pub fn take_mode_change() -> bool {
 pub fn shade(pixel: u32, mode: u8) -> u32 {
     match mode { DIM => (pixel >> 1) & 0x007F_7F7F, OFF => 0, _ => pixel }
 }
+
