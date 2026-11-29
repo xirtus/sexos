@@ -31,6 +31,25 @@ APP_GLYPH_SCALE = 0.64   # the glyph's share of the badge
 # Must match crates/sex-icons Palette::app: tile lit from above, pale or ink glyph.
 GLYPH_IVORY, GLYPH_INK = "#f8f5ef", "#1b1a1a"
 TINTS = {}               # app name -> "#rrggbb", from the `tint` lines
+MAYA_GLYPH_SCALE = 0.74  # crates/sex-icons MAYA_GLYPH_SCALE
+
+
+def maya_sign(seal):
+    """(back, ink) paths of Maya day sign `seal` from dreamroot's day-signs.txt
+    (the crate sex-icons draws from; $DREAMROOT or a checkout beside sexos)."""
+    import glob, os
+    cands = [os.environ.get("DREAMROOT", ""), str(ROOT.parent / "dreamroot")] + sorted(
+        glob.glob(os.path.expanduser("~/.cargo/git/checkouts/dreamroot-*/*")))
+    for c in cands:
+        f = pathlib.Path(c) / "assets/maya/day-signs.txt"
+        if c and f.exists():
+            layers = {}
+            for line in f.read_text().splitlines():
+                w = line.split(" ", 3)
+                if len(w) == 4 and w[0].isdigit() and int(w[0]) == seal:
+                    layers[w[2]] = w[3]
+            return layers["back"], layers["ink"]
+    raise SystemExit("icons.py: dreamroot's assets/maya/day-signs.txt not found (set DREAMROOT)")
 
 
 def mixhex(a, b, t256):
@@ -148,7 +167,12 @@ def svg(kind, name, data):
                 '<rect x="1" y="1" width="22" height="22" rx="5.5" fill="url(#b)"/>'
                 '<rect x="1.25" y="1.25" width="21.5" height="21.5" rx="5.25" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="0.5"/>'
                 '<g transform="translate(12 12) scale(%g) translate(-12 -12)">%s</g>') % (
-                    mixhex(c, "#ffffff", 36), mixhex(c, "#000000", 36), APP_GLYPH_SCALE, elements(data, glyph))
+                    mixhex(c, "#ffffff", 36), mixhex(c, "#000000", 36), APP_GLYPH_SCALE, "" if data.startswith("@maya ") else elements(data, glyph))
+        if data.startswith("@maya "):
+            back, ink = maya_sign(int(data.split()[1]))
+            cut = mixhex(mixhex(c, "#ffffff", 36), mixhex(c, "#000000", 36), 128)
+            g = '<g transform="translate(12 12) scale(%g) translate(-12 -12)">' % MAYA_GLYPH_SCALE
+            body = body[:body.rindex('<g transform')] + g + '<path d="%s" fill="%s"/><path d="%s" fill="%s"/></g>' % (back, glyph, ink, cut)
         return head + body + "</svg>\n"
     if kind == "app":
         k = APP_GLYPH_SCALE
@@ -171,7 +195,8 @@ def main():
     a = ap.parse_args()
     icons = load()
     for kind, name, data in icons:
-        parts(data)
+        if not data.startswith("@maya "):
+            parts(data)
     if a.check:
         print("icons: %d parse" % len(icons))
         return

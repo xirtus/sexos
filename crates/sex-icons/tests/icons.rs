@@ -17,7 +17,7 @@ fn every_icon_parses_and_draws_with_ink_at_small_and_large_sizes() {
                 fn close(&mut self) {}
                 fn circle(&mut self, _: f32, _: f32, _: f32, _: bool) {}
             }
-            assert!(walk(data, &mut Nop), "{name} does not parse");
+            assert!(data.starts_with("@maya ") || walk(data, &mut Nop), "{name} does not parse");
             assert!(draw(kind, name, side, &Palette::BRAND, &mut acc, &mut mask, &mut px), "{name}");
             let ink = px.iter().filter(|p| **p >> 24 > 128).count();
             assert!(ink * 100 >= side * side, "{name} at {side}px has almost no ink");

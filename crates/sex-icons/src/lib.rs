@@ -415,6 +415,19 @@ const SHEET_FOLD: &str = "M15 2 V7 H20";
 /// The app glyph's share of its badge.
 pub const APP_GLYPH_SCALE: f32 = 0.64;
 
+/// A Maya day sign fills more of its grid than a line glyph, so it sits smaller.
+pub const MAYA_GLYPH_SCALE: f32 = 0.74;
+
+fn maya_glyph(seal: u8, place: Place, side: usize, palette: &Palette, acc: &mut [i32], mask: &mut [u8], out: &mut [u32]) -> bool {
+    let Some((back, ink)) = maya::sign(seal) else { return false };
+    let cut = lerp(palette.badge_top, palette.badge_bottom, 128);
+    for (data, c) in [(back, palette.glyph[1]), (ink, cut)] {
+        if !maya::coverage(data, place, side, side, acc, mask) { return false; }
+        for (o, &a) in out[..side * side].iter_mut().zip(&mask[..side * side]) { *o = over(*o, c, a as u32); }
+    }
+    true
+}
+
 /// Bytes of scratch [`draw`] needs for a `side` pixel icon: (acc cells, mask bytes).
 pub const fn scratch(side: usize) -> (usize, usize) { (scratch_len(side, side), side * side) }
 
@@ -434,7 +447,12 @@ pub fn draw(kind: Kind, name: &str, side: usize, palette: &Palette, acc: &mut [i
             let glyph = place.inner(APP_GLYPH_SCALE);
             layer(BADGE, place, 0.0, side, Fill::Vertical(palette.badge_top, palette.badge_bottom, 1.0, 23.0), acc, mask, out)
                 && layer(BADGE_RIM, place, stroke(0.5, place).min(1.0 / place.scale), side, Fill::Solid(palette.rim, 56), acc, mask, out)
-                && layer(data, glyph, stroke(2.0, glyph), side, Fill::Sweep(palette.glyph, 2.0, 22.0), acc, mask, out)
+                && match data.strip_prefix("@maya ").and_then(|n| n.trim().parse::<u8>().ok()) {
+                    // A Maya day sign (Date is Cimi, the Worldbridger): the cartouche in
+                    // the glyph colour, its drawing cut back to the tile colour.
+                    Some(seal) => maya_glyph(seal, place.inner(MAYA_GLYPH_SCALE), side, palette, acc, mask, out),
+                    None => layer(data, glyph, stroke(2.0, glyph), side, Fill::Sweep(palette.glyph, 2.0, 22.0), acc, mask, out),
+                }
         }
         Kind::File if name == "folder" => {
             layer(FOLDER, place, 0.0, side, Fill::Sweep(palette.folder, 3.0, 21.0), acc, mask, out)

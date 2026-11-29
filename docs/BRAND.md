@@ -23,7 +23,7 @@ Where it shows: the Silkbar launcher button, the default wallpaper ("SexOS"), th
 
 Every app has its own colour (Andreas, 2026-11-29): refined, distinct, and not pink by default. Only the lips mark keeps rose gold.
 
-An app icon is a rounded tile in the app's colour, lit slightly from above, with a pale ivory (`#f8f5ef`) stencil glyph; on light tiles (Jot, Kaleidoscope, Flirt, Mirror) the glyph is near-black `#1b1a1a` so it reads. Zebra's black stencil mark sits on its jade tile the same way, and Vegavis's bird on its coral.
+An app icon is a rounded tile in the app's colour, lit slightly from above, with a pale ivory (`#f8f5ef`) stencil glyph; on light tiles (Jot, Kaleidoscope, Flirt, Mirror) the glyph is near-black `#1b1a1a` so it reads. Zebra is the only white tile (its black stencil on ivory); Vegavis is its mirror, an ivory bird on black. Date's glyph is the Maya Worldbridger (Cimi) from Dreamroot's day signs.
 
 The one source is the `tint NAME RRGGBB` lines in `assets/icons/icons.txt`:
 - `sex_icons::Palette::app(name)` draws the tile (launcher, dock, Voyeur search, Weft `Icons::draw_app`).
@@ -34,7 +34,7 @@ A new app picks a colour that is clearly apart from the others (sex-theme's test
 
 | App | What | Colour | Hex |
 | --- | --- | --- | --- |
-| Spindle | Terminal | Graphite | `#3b4350` |
+| Spindle | Terminal | Oak | `#5c3b26` |
 | Tatami | Settings | Taupe | `#7b7066` |
 | Loom | Files | Azure | `#2a74d4` |
 | Voyeur | Search | Sky | `#3a9fe0` |
@@ -47,15 +47,15 @@ A new app picks a colour that is clearly apart from the others (sex-theme's test
 | Date | Calendar | Sage | `#5c8a68` |
 | Moan | Audio studio | Ember | `#c4641c` |
 | Kaleidoscope | Browser | Tangerine | `#ee8a1c` |
-| Abacus | Calculator | Walnut | `#6b4a30` |
+| Abacus | Calculator | Graphite | `#3b4350` |
 | Jot | Notes | Butter | `#efd060` |
 | Bell | Notifications | Brass | `#b88a1e` |
 | Flirt | Chat | Lime | `#79b52c` |
 | Spreadeagle | Spreadsheet | Green | `#2c9a48` |
 | Mesh | System monitor | Forest | `#1d6a3a` |
-| Zebra | AI engine | Jade | `#2bb3a3` |
+| Zebra | AI engine | Ivory | `#f4f1ea` |
 | Gaze | Pictures | Aqua | `#17aac0` |
 | Gestalt | Drawing | Petrol | `#0e5f78` |
 | sexshop | App store (sex-shop) | Navy | `#1c2c5e` |
 | Mirror | Screenshots | Silver | `#9aa3ad` |
-| Vegavis | AI assistant | Coral | `#e8583e` |
+| Vegavis | AI assistant | Black | `#1c1b1b` |
