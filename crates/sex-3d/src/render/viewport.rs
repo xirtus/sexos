@@ -767,13 +767,21 @@ impl ViewportScene {
             let (objs, depth) = (&sc.obj, &sc.depth);
             parallel_for_each(out.chunks_mut(w * 4 * band_h).enumerate(), threads, |(b, rgba)| {
                 let y0 = b * band_h;
-                for (k, px) in rgba.chunks_exact_mut(4).enumerate() {
-                    let (x, y) = (k % w, y0 + k / w);
-                    if object_edge(objs, depth, &layout, w, h, x, y) {
-                        for c in px.iter_mut().take(3) {
-                            *c = (*c as u32 * 64 / 255) as u8;
+                for (ry, row) in rgba.chunks_exact_mut(w * 4).enumerate() {
+                    let y = y0 + ry;
+                    let (line, up, dn) = rows3(objs, w, h, y);
+                    for (x, px) in row.chunks_exact_mut(4).enumerate() {
+                        let id = line[x];
+                        // Inside a region or the background: not an edge (most pixels).
+                        if id == 0 || (up[x] == id && dn[x] == id && (x == 0 || line[x - 1] == id) && (x + 1 == w || line[x + 1] == id)) {
+                            continue;
                         }
-                        px[3] = 255;
+                        if object_edge(objs, depth, &layout, w, h, x, y) {
+                            for c in px.iter_mut().take(3) {
+                                *c = (*c as u32 * 64 / 255) as u8;
+                            }
+                            px[3] = 255;
+                        }
                     }
                 }
             });
@@ -859,11 +867,22 @@ impl ViewportScene {
             let ids = &sc.obj;
             parallel_for_each(out.chunks_mut(w * 4 * band_h).enumerate(), threads, |(b, rgba)| {
                 let y0 = b * band_h;
-                for (k, px) in rgba.chunks_exact_mut(4).enumerate() {
-                    let (x, y) = (k % w, y0 + k / w);
-                    if let Some(c) = self.outline(ids, w, h, x, y) {
-                        px[..3].copy_from_slice(&c.map(to_byte));
-                        px[3] = 255;
+                for (ry, row) in rgba.chunks_exact_mut(w * 4).enumerate() {
+                    let y = y0 + ry;
+                    let (line, up, dn) = rows3(ids, w, h, y);
+                    // A row whose ids match its neighbours' has no outline pixels.
+                    if line == up && line == dn && line.windows(2).all(|p| p[0] == p[1]) {
+                        continue;
+                    }
+                    for (x, px) in row.chunks_exact_mut(4).enumerate() {
+                        let id = line[x];
+                        if up[x] == id && dn[x] == id && (x == 0 || line[x - 1] == id) && (x + 1 == w || line[x + 1] == id) {
+                            continue;
+                        }
+                        if let Some(c) = self.outline(ids, w, h, x, y) {
+                            px[..3].copy_from_slice(&c.map(to_byte));
+                            px[3] = 255;
+                        }
                     }
                 }
             });
@@ -1218,6 +1237,16 @@ fn cavity_factor(wb: &Workbench, normals: &[Vec3], depth: &[f32], l: &Layout, ca
         }
     }
     f
+}
+
+/// Row `y` of a `w`-wide id buffer with the rows above and below (the row
+/// itself stands in past the top and bottom edges).
+#[inline]
+fn rows3(ids: &[u32], w: usize, h: usize, y: usize) -> (&[u32], &[u32], &[u32]) {
+    let line = &ids[y * w..(y + 1) * w];
+    let up = if y > 0 { &ids[(y - 1) * w..y * w] } else { line };
+    let dn = if y + 1 < h { &ids[(y + 1) * w..(y + 2) * w] } else { line };
+    (line, up, dn)
 }
 
 /// Whether a pixel is on the near side of an object's silhouette.

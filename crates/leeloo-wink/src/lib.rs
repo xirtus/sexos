@@ -25,8 +25,10 @@ extern crate alloc;
 pub mod cbor;
 pub mod ctap;
 pub mod digits;
+#[cfg(feature = "crypto")]
 pub mod hybrid;
 pub mod kdf;
+#[cfg(feature = "crypto")]
 pub mod noise;
 #[cfg(feature = "software-phone")]
 pub mod phone;
