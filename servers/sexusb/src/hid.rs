@@ -271,7 +271,12 @@ impl MediaLayout {
 /// when its reports carry IDs: such a keyboard (the Alienware x17's built-in Darfon
 /// `0d62:babc`) sends its media keys under another ID, in report protocol only.
 pub fn keyboard_report_id(desc: &[u8]) -> Option<u8> {
+    // Only a report laid out as the boot report is (eight modifier bits from bit 0,
+    // a reserved byte, then an array of at least six 8-bit keys from bit 16) is taken:
+    // that is what `report_keyboard` reads. Any other keyboard stays in boot protocol.
     let (mut page, mut usage, mut depth, mut in_kbd) = (0u32, 0u32, 0usize, None::<usize>);
+    let (mut size, mut count, mut umin, mut umax) = (0u32, 0u32, 0u32, 0u32);
+    let (mut id, mut bit, mut mods, mut keys) = (0u32, 0u32, false, false);
     let mut i = 0usize;
     while i < desc.len() {
         let prefix = desc[i];
@@ -282,12 +287,28 @@ pub fn keyboard_report_id(desc: &[u8]) -> Option<u8> {
         i += 1 + len;
         match prefix & 0xFC {
             0x04 => page = raw,
+            0x74 => size = raw,
+            0x94 => count = raw,
             0x08 => usage = if len == 4 { raw } else { (page << 16) | raw },
+            0x18 => umin = raw,
+            0x28 => umax = raw,
             0xA0 => { depth += 1; if raw == 1 && usage == 0x0001_0006 && in_kbd.is_none() { in_kbd = Some(depth); } }
-            0xC0 => { if in_kbd == Some(depth) { in_kbd = None; } depth = depth.saturating_sub(1); }
-            0x84 if in_kbd.is_some() => return (raw != 0).then_some(raw as u8),
+            0xC0 => {
+                if in_kbd == Some(depth) {
+                    if id != 0 && mods && keys { return Some(id as u8); }
+                    in_kbd = None;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            0x84 if in_kbd.is_some() => { if id != 0 && mods && keys { return Some(id as u8); } id = raw; bit = 0; mods = false; keys = false; }
+            0x80 if in_kbd.is_some() => {
+                if bit == 0 && page == 7 && size == 1 && count == 8 && umin == 0xE0 && umax == 0xE7 { mods = true; }
+                if bit == 16 && page == 7 && raw & 2 == 0 && size == 8 && count >= 6 { keys = true; }
+                bit += size * count;
+            }
             _ => {}
         }
+        if matches!(prefix & 0xFC, 0x80 | 0x90 | 0xB0 | 0xA0 | 0xC0) { usage = 0; umin = 0; umax = 0; }
     }
     None
 }
@@ -446,6 +467,16 @@ mod tests {
         0x05,0x07,0x19,0x00,0x29,0xdf,0x15,0x00,0x25,0x01,0x95,0xe0,0x75,0x01,0x81,0x02,0xc0,
         0x05,0x0c,0x09,0x01,0xa1,0x01,0x85,0x02,0x19,0x00,0x2a,0x3c,0x02,0x15,0x00,0x26,0x3c,0x02,0x75,0x10,0x95,0x01,0x81,0x00,0xc0,
     ];
+    #[test] fn bitmap_only_keyboard_stays_in_boot_protocol() {
+        // Report 1: modifiers, then a 224-bit key bitmap, no six-key array.
+        const NKRO: &[u8] = &[
+            0x05,0x01,0x09,0x06,0xa1,0x01,0x85,0x01,0x75,0x01,0x95,0x08,0x05,0x07,0x19,0xe0,0x29,0xe7,0x15,0x00,0x25,0x01,0x81,0x02,
+            0x05,0x07,0x19,0x00,0x29,0xdf,0x15,0x00,0x25,0x01,0x95,0xe0,0x75,0x01,0x81,0x02,0xc0,
+        ];
+        assert_eq!(keyboard_report_id(NKRO), None);
+        // The x17's has the six-key array before its bitmap.
+        assert_eq!(keyboard_report_id(X17_KEYBOARD), Some(1));
+    }
     #[test] fn x17_keyboard_media_keys() {
         assert_eq!(keyboard_report_id(X17_KEYBOARD), Some(1));
         let m = parse_media(X17_KEYBOARD).unwrap();
