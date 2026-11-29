@@ -11122,6 +11122,8 @@ unsafe fn share_effect(e: sex_pdx::screen_share::Effect<sex_pdx::clipboard::Part
         }
     }
 }
+/// The screen-share picker is open on the overview.
+pub unsafe fn share_picking() -> bool { SHARE.picking.is_some() }
 /// The picker closes: `choice` is (kind, window), or None when the person said no.
 unsafe fn share_finish(choice: Option<(u64, u64)>) {
     let _ = OVERVIEW.end(false);
@@ -11181,6 +11183,7 @@ unsafe fn shell_share_message(msg: &sex_pdx::PdxMessage) -> bool {
                 let mut ordered = [0u64; sex_pdx::window_switcher::MAX_ENTRIES];
                 let count = switcher_windows(&mut ordered);
                 if !OVERVIEW.open_grid(&ordered[..count], FOCUSED_SURFACE_ID) { share_finish(None); return true; }
+                space_slide_glue::note_activity();
                 switcher_send(OVERVIEW.state());
                 share_view(s::View::Picking { asker: p.surface });
                 if let Some(l) = overview_layout() {

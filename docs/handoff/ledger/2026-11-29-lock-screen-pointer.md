@@ -12,3 +12,6 @@ x17 test 54 (Andreas): "trackpad doesnt work at all when lock screen enabled but
   buttons ran click hit-tests against the windows under the lock surface.
 - `scripts/lock_screen_gate.py`: while locked, moves the tablet and waits for
   `[shell.lock.pointer]`, then clicks and checks that nothing unlocked or was clicked.
+
+## Gate fix
+`scripts/power_acpi_gate.py` picks the palette row by its command (`Command::Restart`), not its label, so it must still say `'Restart'`; the label is "Reboot".
