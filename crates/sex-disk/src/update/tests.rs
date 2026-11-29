@@ -17,7 +17,7 @@ fn sign(index: &[u8]) -> Vec<u8> {
 
 #[test]
 fn state_line_round_trip_and_steps() {
-    let st = State { version: 3, candidate: 4, current: Slot::B, trial: Trial::Pending, prev: 3 };
+    let st = State { version: 3, candidate: 4, current: Slot::B, trial: Trial::Pending, prev: 3, once: 0 };
     let mut menu = String::from(MENU_MARK);
     menu.push('\n');
     menu.push_str(&st.line());
@@ -84,7 +84,7 @@ fn update_tries_the_other_slot_once() {
     let menu = sys.read_menu(&mut d).unwrap();
     let text = std::str::from_utf8(&menu).unwrap();
     let st = State::parse(&menu).unwrap();
-    assert_eq!(st, State { version: 0, candidate: 5, current: Slot::B, trial: Trial::Pending, prev: 2 });
+    assert_eq!(st, State { version: 0, candidate: 5, current: Slot::B, trial: Trial::Pending, prev: 2, once: 0 });
     let a_text = std::str::from_utf8(&p.slot_a_guid.text()).unwrap().to_string();
     let b_text = std::str::from_utf8(&p.slot_b_guid.text()).unwrap().to_string();
     assert!(text.contains(&format!(":SexOS\n    PROTOCOL=limine\n    KERNEL_PATH=guid://{b_text}/sexos-kernel")), "{text}");
@@ -212,4 +212,31 @@ fn legacy_16k_menu_upgrades_to_64k_on_large_dual_slot_update() {
     assert_eq!(restated_64k.len(), MENU_BYTES);
     sys_new.write_menu(&mut d, &restated_64k).unwrap();
     assert_eq!(State::parse(&sys_new.read_menu(&mut d).unwrap()).unwrap().trial, Trial::Started);
+}
+
+#[test]
+fn boot_once_starts_an_entry_one_time() {
+    let menu = b"# SexOS boot menu\n# sexos-state version=6 candidate=6 current=a trial=none prev=9\nDEFAULT_ENTRY=1\n:SexOS\n    PROTOCOL=limine\n::sub\n:SexOS safe start\n:SexOS with NVIDIA GPU\n:SexOS previous system\n";
+    assert_eq!(entry_number(menu, "SexOS with NVIDIA GPU"), Some(3));
+    assert_eq!(entry_number(menu, "sexos with nvidia gpu"), Some(3));
+    assert_eq!(entry_number(menu, "SexOS"), Some(1));
+    assert_eq!(entry_number(menu, "sub"), None);
+    assert_eq!(entry_number(menu, "nothing"), None);
+    let st = State { version: 6, candidate: 6, current: Slot::A, trial: Trial::None, prev: 9, once: 0 };
+    let once = st.boot_once(3).unwrap();
+    assert_eq!(once.default_entry(), 3);
+    assert!(once.line().ends_with(" once=3\n"));
+    // An old line has no `once`, and a written one reads back.
+    let text = format!("{}\n{}", MENU_MARK, once.line());
+    assert_eq!(State::parse(text.as_bytes()).unwrap(), once);
+    assert!(!st.line().contains("once"));
+    // The start that follows uses it up.
+    let after = once.on_start(Slot::A).unwrap();
+    assert_eq!(after, st);
+    assert_eq!(after.default_entry(), 1);
+    assert_eq!(st.on_start(Slot::A), None);
+    // Never during a trial, never entry 0.
+    assert!(State { trial: Trial::Pending, ..st }.boot_once(3).is_none());
+    assert!(State { trial: Trial::Started, ..st }.boot_once(3).is_none());
+    assert!(st.boot_once(0).is_none());
 }

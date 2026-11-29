@@ -119,6 +119,29 @@ fn update_why(e: Error) -> &'static str {
     }
 }
 
+/// `UPDATE` with this path prefix, then a boot menu entry's title: start that entry on the
+/// next start only (Spindle `boot once TITLE`, e.g. the NVIDIA test entry over the tether).
+pub const ONCE: &[u8] = b"once\0";
+
+/// Points the menu's default at `title` for one start; Files' own start puts it back.
+fn boot_once(title: &[u8]) -> (u8, String) {
+    let Ok(title) = core::str::from_utf8(title) else { return (w::DENIED, String::from("Not changed: the entry name is not text.\n")) };
+    let Some((mut disk, sys, slot, st)) = installed() else {
+        return (w::DENIED, String::from("Not changed: this system was not started from an installed slot.\n"));
+    };
+    let Ok(menu) = sys.read_menu(&mut disk) else { return (w::DENIED, String::from("Not changed: the boot menu could not be read.\n")) };
+    let Some(entry) = update::entry_number(&menu, title) else {
+        return (w::DENIED, format!("Not changed: the boot menu has no entry called \"{}\".\n", title.trim()));
+    };
+    let Some(new) = st.boot_once(entry) else {
+        return (w::DENIED, String::from("Not changed: an update is on trial; let it pass first.\n"));
+    };
+    let ok = restate(&menu, &new).and_then(|m| sys.write_menu(&mut disk, &m)).is_ok() && DiskFs::diskfs_block_sync() == 0;
+    sex_pdx::serial_record!("[files.update.once] slot={:?} entry={} title={} ok={}", slot, entry, title.trim(), ok as u8);
+    if !ok { return (w::DENIED, String::from("Not changed: the boot menu could not be written.\n")); }
+    (w::OK, format!("The next start runs \"{}\" (entry {}) once; the one after is the usual one. Restart to use it.\n", title.trim(), entry))
+}
+
 /// Checks an update, and with an image writes it. `paths` holds the index, signature and
 /// image file paths, separated by NUL; without the image it only says whether the index
 /// is good and newer. Writes a report into `out`; returns the reply status (OK: go on,
@@ -126,6 +149,10 @@ fn update_why(e: Error) -> &'static str {
 pub fn run(fs: &mut Fs<'static, crate::fs_service::Disk>, paths: &[u8], out: &mut [u8]) -> Result<(u8, u32), sexfs::Error> {
     let mut text = String::new();
     let finish = |status: u8, text: String, out: &mut [u8]| { let n = text.len().min(out.len()); out[..n].copy_from_slice(&text.as_bytes()[..n]); Ok((status, n as u32)) };
+    if let Some(title) = paths.strip_prefix(ONCE) {
+        let (status, report) = boot_once(title);
+        return finish(status, report, out);
+    }
     let mut parts = paths.split(|b| *b == 0);
     let (Some(index_path), Some(sig_path)) = (parts.next(), parts.next()) else { return Err(sexfs::Error::Name) };
     let image_path = parts.next().unwrap_or(&[]);

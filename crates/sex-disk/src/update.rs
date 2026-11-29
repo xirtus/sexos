@@ -23,6 +23,10 @@
 //! trial marks it failed. Limine cannot count tries itself, so a failure before Files
 //! starts repeats until someone picks "SexOS previous system" in the menu, which the menu
 //! always shows.
+//!
+//! `once=N` (written only while set) starts entry N on the next start alone, for a test
+//! boot asked for remotely (`boot once TITLE` in Spindle): Files clears it as soon as it
+//! starts, so the start after that is the usual one again.
 use crate::fat::{self, Fat};
 use crate::gpt::{Extent, Gpt, Guid, TYPE_ESP, TYPE_SEXOS_BOOT};
 use crate::install::{compose, pad, pad_to, LEGACY_MENU_BYTES, MENU_BYTES, MENU_MARK, MENU_PATH};
@@ -59,14 +63,18 @@ pub struct State {
     pub trial: Trial,
     /// The number of the entry that starts the other slot (0: it holds no system).
     pub prev: u32,
+    /// The entry to start on the next start only (0: none).
+    pub once: u32,
 }
 impl State {
-    pub fn fresh() -> Self { Self { version: 0, candidate: 0, current: Slot::A, trial: Trial::None, prev: 0 } }
+    pub fn fresh() -> Self { Self { version: 0, candidate: 0, current: Slot::A, trial: Trial::None, prev: 0, once: 0 } }
     pub fn line(&self) -> String {
-        format!("{STATE_TAG}version={} candidate={} current={} trial={} prev={}\n", self.version, self.candidate, self.current.letter(), self.trial.word(), self.prev)
+        let once = if self.once != 0 { format!(" once={}", self.once) } else { String::new() };
+        format!("{STATE_TAG}version={} candidate={} current={} trial={} prev={}{}\n", self.version, self.candidate, self.current.letter(), self.trial.word(), self.prev, once)
     }
     /// The entry Limine starts unasked.
     pub fn default_entry(&self) -> u32 {
+        if self.once != 0 { return self.once; }
         match self.trial { Trial::Started | Trial::Failed if self.prev != 0 => self.prev, _ => 1 }
     }
     pub fn parse(menu: &[u8]) -> Result<Self, Error> {
@@ -82,6 +90,7 @@ impl State {
                 "version" => st.version = num()?,
                 "candidate" => st.candidate = num()?,
                 "prev" => st.prev = num()? as u32,
+                "once" => st.once = num()? as u32,
                 "current" => { st.current = match v { "a" => Slot::A, "b" => Slot::B, _ => return Err(Error::Corrupt) }; cur = true; }
                 "trial" => { st.trial = match v { "none" => Trial::None, "pending" => Trial::Pending, "started" => Trial::Started, "failed" => Trial::Failed, _ => return Err(Error::Corrupt) }; tri = true; }
                 _ => {}
@@ -90,21 +99,37 @@ impl State {
         if !cur || !tri { return Err(Error::Corrupt); }
         Ok(st)
     }
-    /// What a start in `booted` changes, if anything.
+    /// What a start in `booted` changes, if anything. A one-time entry is used up.
     pub fn on_start(&self, booted: Slot) -> Option<State> {
-        let mut next = *self;
+        let mut next = State { once: 0, ..*self };
         match self.trial {
             Trial::Pending if booted == self.current => next.trial = Trial::Started,
             Trial::Pending | Trial::Started if booted != self.current => next.trial = Trial::Failed,
+            _ if self.once != 0 => {}
             _ => return None,
         }
         Some(next)
+    }
+    /// The state that starts `entry` (a number from [`entry_number`]) on the next start only.
+    /// Refused during a trial, whose own default must not be overridden.
+    pub fn boot_once(&self, entry: u32) -> Option<State> {
+        if entry == 0 || matches!(self.trial, Trial::Pending | Trial::Started) { return None; }
+        Some(State { once: entry, ..*self })
     }
     /// What a working desktop in `booted` changes, if anything.
     pub fn on_healthy(&self, booted: Slot) -> Option<State> {
         if !matches!(self.trial, Trial::Started | Trial::Pending) || booted != self.current { return None; }
         Some(State { version: self.version.max(self.candidate), trial: Trial::None, ..*self })
     }
+}
+
+/// The number Limine gives the menu entry titled `title` (top-level entries from 1, as
+/// `DEFAULT_ENTRY` counts them), matched without case.
+pub fn entry_number(menu: &[u8], title: &str) -> Option<u32> {
+    let text = core::str::from_utf8(menu).ok()?;
+    let want = title.trim();
+    text.lines().filter_map(|l| { let t = l.trim_start(); (t.starts_with(':') && !t.starts_with("::")).then(|| t[1..].trim()) })
+        .position(|t| t.eq_ignore_ascii_case(want)).map(|i| i as u32 + 1)
 }
 
 fn valid_menu_size(len: usize) -> bool {
@@ -246,7 +271,7 @@ pub fn update_menu(old: &[u8], image_cfg: &str, target: (Slot, Guid), booted: Gu
     let mut extra = vec![prev];
     extra.extend(all.into_iter().filter(|b| b.contains("PROTOCOL=efi_chainload")));
     let entries = image_cfg.lines().filter(|l| { let t = l.trim_start(); t.starts_with(':') && !t.starts_with("::") }).count() as u32;
-    let state = State { version: st.version, candidate: version, current: target.0, trial: Trial::Pending, prev: entries + 1 };
+    let state = State { version: st.version, candidate: version, current: target.0, trial: Trial::Pending, prev: entries + 1, once: 0 };
     compose(image_cfg, target.1, &extra, &state)
 }
 

@@ -4,8 +4,9 @@
 
   tools/x17_release.py --run CI_RUN_ID --version N [--host 192.168.1.177] [--port 8792]
 
-1. Downloads the run's `sexos-image` artifact and takes `iso_root/boot.img` and every
-   program in `iso_root/programs/`.
+1. Downloads the run's `sexos-image` artifact and takes the update image
+   `sexos-update-boot.img` (boot.img plus the NVIDIA GSP pack and its boot entry; older
+   runs without it fall back to `iso_root/boot.img`) and every program in `iso_root/programs/`.
 2. Signs the boot image as release N with ~/sexos-release-key/release.key and serves it.
 3. Over the Spindle tether (`sexwork/tether`, tether_host.py serve must be running and the
    x17 connected): `update URL`, then `restart`; waits for the x17 to come back and for
@@ -48,6 +49,16 @@ def log_text():
     return c.read_text(errors='replace') if c.exists() else ''
 
 
+def session_name():
+    """The tether session file current.log names (a reconnect starts a new one)."""
+    c = TETHER / 'logs/current.log'
+    try:
+        return os.readlink(c)
+    except OSError:
+        t = TETHER / 'logs/current.txt'
+        return t.read_text().strip() if t.exists() else ''
+
+
 def wait_log(pattern, since, timeout):
     end = time.time() + timeout
     while time.time() < end:
@@ -73,18 +84,29 @@ def main():
     p.add_argument('--host', default='192.168.1.177', help="this Mac's address as the x17 sees it")
     p.add_argument('--port', type=int, default=8792)
     p.add_argument('--skip-update', action='store_true', help='only push the programs')
+    p.add_argument('--no-programs', action='store_true',
+                   help="test images: leave the x17's /bin alone (only the boot slot changes)")
+    p.add_argument('--nvidia', action='store_true',
+                   help='afterwards start the "SexOS with NVIDIA GPU" entry once and print its receipt')
     a = p.parse_args()
 
     work = Path(tempfile.mkdtemp(prefix='x17-release-'))
     print(f'[release] work dir {work}', flush=True)
     sh('gh', 'run', 'download', a.run, '-R', 'xirtus/sexos', '-n', 'sexos-image', '-D', str(work))
     sh('tar', '--zstd', '-xf', str(work / 'image.tar.zst'), '-C', str(work), 'iso_root/boot.img', 'iso_root/programs')
+    # The update image, when this run built one (tar fails on a missing member).
+    subprocess.run(['tar', '--zstd', '-xf', str(work / 'image.tar.zst'), '-C', str(work), 'sexos-update-boot.img'],
+                   capture_output=True)
     (work / 'image.tar.zst').unlink()
+    image = work / 'sexos-update-boot.img'
+    if not image.is_file():
+        image = work / 'iso_root/boot.img'
+        print('[release] note: run has no sexos-update-boot.img; shipping iso_root/boot.img (no NVIDIA entry)', flush=True)
     ota = work / 'ota'
     ota.mkdir()
     sh('cargo', 'run', '-q', '--release', '--manifest-path', str(ROOT / 'tools/sexos-release/Cargo.toml'), '--',
-       'sign', str(KEY), str(a.version), str(work / 'iso_root/boot.img'), str(ota))
-    shutil.copyfile(work / 'iso_root/boot.img', ota / 'sexos-boot.img')
+       'sign', str(KEY), str(a.version), str(image), str(ota))
+    shutil.copyfile(image, ota / 'sexos-boot.img')
     print('[release] ' + (ota / 'sexos-update.txt').read_text().replace('\n', ' '), flush=True)
 
     if not a.skip_update:
@@ -110,6 +132,12 @@ def main():
         print(f'[release] version {a.version} is running and accepted', flush=True)
         server.shutdown()
 
+    if a.no_programs:
+        shutil.rmtree(work, ignore_errors=True)
+        print('[release] done: boot slot only (--no-programs)', flush=True)
+        if a.nvidia:
+            nvidia_receipt()
+        return
     programs = sorted((work / 'iso_root/programs').iterdir())
     use_bridge = BRIDGE.exists() and bridge('status', {}).get('result', {}).get('connected')
     print(f'[release] writing {len(programs)} programs to /bin via {"the Tether bridge" if use_bridge else "Spindle push-file"}', flush=True)
@@ -132,6 +160,39 @@ def main():
     if failed:
         sys.exit(f'[release] programs not written: {", ".join(failed)}')
     print('[release] done: system and every app are from one build', flush=True)
+    if a.nvidia:
+        nvidia_receipt()
+
+
+NVIDIA_DONE = r'\[nvidia\.(?:rm\.ready|rm\.failed|gsp\.failed)\][^\n]*|\[sexgpu-nv\.(?:idle|panic)\][^\n]*'
+
+
+def nvidia_receipt():
+    """One start of the NVIDIA GPU entry (Files puts the usual default back as it starts),
+    then every [nvidia.*] / [sexgpu-nv.*] line of that start."""
+    since = len(log_text())
+    tether('send', 'boot once nvidia')
+    m = wait_log(r'The next start runs[^\n]*|Not changed[^\n]*', since, 120)
+    if not m or 'next start runs' not in m[0]:
+        sys.exit(f'[release] nvidia: {m[0] if m else "no answer to boot once"}')
+    before = session_name()
+    since = len(log_text())
+    tether('send', 'restart')
+    print('[release] nvidia: restarting into "SexOS with NVIDIA GPU"', flush=True)
+    # The restart reconnects as a new tether session (tether_host.py points current.log at
+    # a new file): read that one from its start, not from the old log's offset.
+    end = time.time() + 900
+    while time.time() < end and session_name() == before:
+        time.sleep(2)
+    if session_name() != before:
+        since = 0
+    m = wait_log(NVIDIA_DONE, since, max(60, end - time.time()))
+    lines = [l for l in log_text()[since:].splitlines() if '[nvidia' in l or '[sexgpu-nv' in l or 'kind=NvidiaGpu' in l]
+    for l in lines:
+        print(f'[release] {l}', flush=True)
+    if not m:
+        sys.exit('[release] nvidia: no receipt within 15 minutes (did it start that entry? is the tether back?)')
+    print(f'[release] nvidia receipt done: {m[0]}', flush=True)
 
 
 if __name__ == '__main__':
