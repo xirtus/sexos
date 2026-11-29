@@ -91,6 +91,8 @@ jobs:
       run: bash scripts/kms_host_gate.sh
     - name: NVIDIA GSP-RM boot (GA104 firmware, VBIOS/FWSEC, WPR2 layout, RPC queues, simulated GPU) on the host
       run: bash scripts/nvidia_gsp_host_gate.sh
+    - name: Satin Vulkan compute and Bobbin sm_86 compiler (simulated GA104, nvdisasm oracle) on the host
+      run: SATIN_ORACLE=required bash scripts/satin_host_gate.sh
     - name: Hot-plug slots and window planning for docks and eGPUs on the host
       run: bash scripts/hotplug_host_gate.sh
     - name: sexdrive DMA lifetime and zero-copy reads on the host

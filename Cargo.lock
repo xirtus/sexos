@@ -7459,6 +7459,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-bobbin"
+version = "0.1.0"
+
+[[package]]
 name = "sex-bt"
 version = "0.1.0"
 dependencies = [
@@ -7970,6 +7974,13 @@ dependencies = [
 [[package]]
 name = "sex-rtp"
 version = "0.1.0"
+
+[[package]]
+name = "sex-satin"
+version = "0.1.0"
+dependencies = [
+ "sex-bobbin",
+]
 
 [[package]]
 name = "sex-sdl"
