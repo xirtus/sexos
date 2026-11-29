@@ -118,16 +118,13 @@ impl Gpu {
         let local = [q.get(qmd::CTA_THREAD_DIMENSION0) as u32, q.get(qmd::CTA_THREAD_DIMENSION1) as u32, q.get(qmd::CTA_THREAD_DIMENSION2) as u32];
         let groups = [q.get(qmd::CTA_RASTER_WIDTH) as u32, q.get(qmd::CTA_RASTER_HEIGHT) as u32, q.get(qmd::CTA_RASTER_DEPTH) as u32];
         let regs = q.get(qmd::REGISTER_COUNT_V) as u32;
+        let shared_bytes = q.get(qmd::SHARED_MEMORY_SIZE) as usize;
+        let uses_bar = q.get(qmd::BARRIER_COUNT) > 0;
         for gz in 0..groups[2] {
             for gy in 0..groups[1] {
                 for gx in 0..groups[0] {
-                    for tz in 0..local[2] {
-                        for ty in 0..local[1] {
-                            for tx in 0..local[0] {
-                                self.thread(prog, cb0, cb0_size, regs, [tx, ty, tz], [gx, gy, gz]);
-                            }
-                        }
-                    }
+                    let env = Env { prog, cb0, cb0_size, regs, ctaid: [gx, gy, gz], uses_bar };
+                    self.workgroup(&env, local, shared_bytes);
                 }
             }
         }
@@ -138,12 +135,86 @@ impl Gpu {
         }
     }
 
-    fn thread(&mut self, prog: u64, cb0: u64, cb0_size: u32, regs: u32, tid: [u32; 3], ctaid: [u32; 3]) {
-        let mut r = [0u32; 256];
-        let mut p = [false; 8];
-        p[7] = true;
-        let mut pc = prog;
-        for _ in 0..10_000 {
+    /// Runs one workgroup: every thread runs until it exits or reaches BAR.SYNC or a
+    /// warp shuffle; barriers release when every live thread has arrived, shuffles when
+    /// every live lane of the warp is at the same one. Shared memory lives per workgroup.
+    fn workgroup(&mut self, env: &Env, local: [u32; 3], shared_bytes: usize) {
+        let mut shared = vec![0u8; shared_bytes];
+        let mut ths: Vec<Th> = Vec::new();
+        for tz in 0..local[2] {
+            for ty in 0..local[1] {
+                for tx in 0..local[0] {
+                    let n = ths.len() as u32;
+                    let mut p = [false; 8];
+                    p[7] = true;
+                    ths.push(Th { r: [0; 256], p, pc: env.prog, tid: [tx, ty, tz], lane: n % 32, at: None, done: false });
+                }
+            }
+        }
+        loop {
+            for t in ths.iter_mut().filter(|t| !t.done && t.at.is_none()) {
+                match self.step(t, env, &mut shared) {
+                    Ev::Exit => t.done = true,
+                    ev => t.at = Some(ev),
+                }
+            }
+            if ths.iter().all(|t| t.done) {
+                return;
+            }
+            let mut moved = false;
+            // Shuffles, warp by warp.
+            for w in 0..ths.len().div_ceil(32) {
+                let n = ths.len();
+                let warp = &mut ths[w * 32..((w + 1) * 32).min(n)];
+                let live: Vec<usize> = (0..warp.len()).filter(|&i| !warp[i].done).collect();
+                let Some(&first) = live.first() else { continue };
+                let Some(Ev::Shfl { pc, .. }) = warp[first].at else { continue };
+                if !live.iter().all(|&i| matches!(warp[i].at, Some(Ev::Shfl { pc: q, .. }) if q == pc)) {
+                    continue;
+                }
+                let vals: Vec<Option<u32>> = warp.iter().map(|t| match t.at {
+                    Some(Ev::Shfl { val, .. }) if !t.done => Some(val),
+                    _ => None,
+                }).collect();
+                for &i in &live {
+                    let Some(Ev::Shfl { d, lane, .. }) = warp[i].at else { unreachable!() };
+                    let src = (i as u32 ^ lane) as usize;
+                    let v = vals.get(src).copied().flatten().unwrap_or_else(|| panic!("SHFL from inactive lane {src}"));
+                    if d != 255 {
+                        warp[i].r[d as usize] = v;
+                    }
+                    warp[i].at = None;
+                }
+                moved = true;
+            }
+            // The workgroup barrier.
+            let live: Vec<usize> = (0..ths.len()).filter(|&i| !ths[i].done).collect();
+            if !moved && live.iter().all(|&i| matches!(ths[i].at, Some(Ev::Bar))) {
+                assert!(env.uses_bar, "BAR.SYNC without BARRIER_COUNT in the QMD");
+                for &i in &live {
+                    ths[i].at = None;
+                }
+                moved = true;
+            }
+            assert!(moved, "workgroup deadlock: threads wait on different barriers or shuffles");
+        }
+    }
+
+    fn step(&mut self, th: &mut Th, env: &Env, shared: &mut [u8]) -> Ev {
+        let (prog, cb0, cb0_size, regs, ctaid, tid) = (env.prog, env.cb0, env.cb0_size, env.regs, env.ctaid, th.tid);
+        let _ = prog;
+        let mut r = th.r;
+        let mut p = th.p;
+        let mut pc = th.pc;
+        macro_rules! out {
+            ($e:expr) => {{
+                th.r = r;
+                th.p = p;
+                th.pc = pc;
+                return $e;
+            }};
+        }
+        for _ in 0..2_000_000 {
             let lo = self.r32(pc) as u64 | (self.r32(pc + 4) as u64) << 32;
             let hi = self.r32(pc + 8) as u64 | (self.r32(pc + 12) as u64) << 32;
             let w = (hi as u128) << 64 | lo as u128;
@@ -156,18 +227,19 @@ impl Gpu {
             let base = opc & 0x1ff;
             let form = opc >> 9;
             let reg = |r: &[u32; 256], n: u64| if n == 255 { 0 } else { r[n as usize] };
+            let cbuf = |gpu: &Gpu| -> u32 {
+                let off = f(38, 16) as u32;
+                assert_eq!(f(54, 5), 0, "only c[0x0]");
+                assert!(off + 4 <= cb0_size, "cbuf read past the root table");
+                gpu.r32(cb0 + off as u64)
+            };
             let src_b = |r: &[u32; 256], gpu: &Gpu| -> u32 {
-                match form {
-                    1 => reg(r, f(32, 8)),
-                    4 => f(32, 32) as u32,
-                    // FADD's immediate form.
-                    2 if base == 0x021 => f(32, 32) as u32,
-                    5 => {
-                        let off = f(38, 16) as u32;
-                        assert_eq!(f(54, 5), 0, "only c[0x0]");
-                        assert!(off + 4 <= cb0_size, "cbuf read past the root table");
-                        gpu.r32(cb0 + off as u64)
-                    }
+                match (form, base == 0x021) {
+                    (1, _) => reg(r, f(32, 8)),
+                    (4, false) => f(32, 32) as u32,
+                    // FADD uses the c-slot forms: immediate 2, constant 3.
+                    (2, true) => f(32, 32) as u32,
+                    (3, true) | (5, false) => cbuf(gpu),
                     _ => panic!("form {form} of {opc:#x}"),
                 }
             };
@@ -186,12 +258,52 @@ impl Gpu {
             }
             let fl = f32::from_bits;
             match (base, opc) {
-                (_, 0x94d) => return,
+                (_, 0x94d) => out!(Ev::Exit),
                 (_, 0x918) => {}
-                (_, 0x947) => panic!("branch (stage V2)"),
+                (_, 0x947) => {
+                    let rel = ((f(34, 48) as i64) << 16 >> 16) * 4;
+                    assert!(rel != -16, "ran into the trailing self-branch");
+                    pc = (pc as i64 + rel) as u64;
+                }
+                (_, 0x945) => {
+                    // BSSY: the target must be the matching BSYNC.
+                    let rel = ((f(34, 30) as i64) << 34 >> 34) * 4;
+                    let t = (pc as i64 + rel) as u64;
+                    let tw = self.r32(t) & 0xfff;
+                    assert_eq!(tw, 0x941, "BSSY target is not a BSYNC");
+                    assert_eq!((self.r32(t) >> 16) & 0xf, f(16, 4) as u32, "BSSY/BSYNC barrier");
+                }
+                (_, 0x941) => {}
+                (_, 0xb1d) => out!(Ev::Bar),
+                (_, 0xf89) => {
+                    assert_eq!(f(58, 2), 3, "BFLY only");
+                    assert_eq!(f(40, 13), 0x1f, "whole-warp clamp");
+                    let val = reg(&r, f(24, 8));
+                    out!(Ev::Shfl { pc, d, val, lane: f(53, 5) as u32 })
+                }
+                (_, 0x984) | (_, 0x388) => {
+                    assert_eq!(f(73, 3), 4, "32-bit shared access");
+                    let off = ((f(40, 24) as i64) << 40 >> 40) as i64;
+                    let ad = (reg(&r, f(24, 8)) as i64 + off) as usize;
+                    assert!(ad % 4 == 0 && ad + 4 <= shared.len(), "shared access {ad:#x} outside {} bytes", shared.len());
+                    if opc == 0x984 {
+                        let v = u32::from_le_bytes(shared[ad..ad + 4].try_into().unwrap());
+                        set(&mut r, d, v);
+                    } else {
+                        let v = reg(&r, f(32, 8));
+                        shared[ad..ad + 4].copy_from_slice(&v.to_le_bytes());
+                    }
+                }
+                (0x009, _) => {
+                    let b = fl(src_b(&r, self));
+                    let min = p[f(87, 3) as usize] != bit(90);
+                    let v = if min { fl(a).min(b) } else { fl(a).max(b) };
+                    set(&mut r, d, v.to_bits());
+                }
                 (_, 0x919) => {
                     let sr = f(72, 8) as u32;
                     let v = match sr {
+                        0x00 => th.lane,
                         0x21..=0x23 => tid[(sr - 0x21) as usize],
                         0x25..=0x27 => ctaid[(sr - 0x25) as usize],
                         _ => panic!("SR {sr:#x}"),
@@ -246,7 +358,7 @@ impl Gpu {
                 }
                 (0x021, _) => {
                     let mut b = fl(src_b(&r, self));
-                    if (form == 1 || form == 5) && bit(63) {
+                    if (form == 1 || form == 3) && bit(63) {
                         b = -b;
                     }
                     set(&mut r, d, (fl(a) + b).to_bits());
@@ -323,8 +435,35 @@ impl Gpu {
                 _ => panic!("unknown instruction {opc:#x} at {:#x}", pc - 16),
             }
         }
-        panic!("thread did not exit");
+        panic!("thread ran 2,000,000 instructions without an event");
     }
+}
+
+struct Env {
+    prog: u64,
+    cb0: u64,
+    cb0_size: u32,
+    regs: u32,
+    ctaid: [u32; 3],
+    uses_bar: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Ev {
+    Exit,
+    Bar,
+    /// At a shuffle: its address, destination register, this lane's value, the lane xor.
+    Shfl { pc: u64, d: u64, val: u32, lane: u32 },
+}
+
+struct Th {
+    r: [u32; 256],
+    p: [bool; 8],
+    pc: u64,
+    tid: [u32; 3],
+    lane: u32,
+    at: Option<Ev>,
+    done: bool,
 }
 
 /// The channel memory as the simulated GPU sees it: GPFIFO entries pointing at push
@@ -609,4 +748,86 @@ fn unsigned_division_covers_the_edges() {
         assert_eq!(o[i], a / b, "{a:#x} / {b:#x}");
         assert_eq!(o[i + 64], a % b, "{a:#x} % {b:#x}");
     }
+}
+
+fn words(b: &[u8]) -> Vec<u32> {
+    b.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()
+}
+
+/// Reductions add in a different order than the CPU, and MUFU is approximate.
+fn assert_close(name: &str, got: &[u32], want: &[u32]) {
+    assert_eq!(got.len(), want.len());
+    let mut worst = 0f32;
+    for i in 0..got.len() {
+        let (g, w) = (f32::from_bits(got[i]), f32::from_bits(want[i]));
+        let err = (g - w).abs() / w.abs().max(1e-3);
+        worst = worst.max(err);
+        assert!(err <= 1e-5, "{name}[{i}]: {g} vs {w} (relative {err:e})");
+    }
+    println!("{name}: {} values, worst relative error {worst:e}", got.len());
+}
+
+fn zebra(k: &[u8]) -> Kernel {
+    compile(&sex_bobbin::spirv::words_from_bytes(k).unwrap()).unwrap()
+}
+
+/// Zebra's RMS norm (xirtus/zebra b921c906): loops, shared memory and barrier().
+#[test]
+fn zebra_rms_norm_matches_the_cpu_reference() {
+    let k = zebra(include_bytes!("zebra/rms_norm.spv"));
+    assert_eq!((k.shared_bytes, k.barriers), (1024, 1));
+    let x = words(include_bytes!("zebra/rms_norm.x.in.bin"));
+    let w = words(include_bytes!("zebra/rms_norm.w.in.bin"));
+    let want = words(include_bytes!("zebra/rms_norm.out.bin"));
+    let mut cx = Ctx::new();
+    let (vx, vw, vy) = (cx.buffer_u32(&x), cx.buffer_u32(&w), cx.buffer_u32(&vec![0; x.len()]));
+    let mut root = Root::default();
+    root.set_buffer(0, vx, (x.len() * 4) as u32).unwrap();
+    root.set_buffer(1, vw, (w.len() * 4) as u32).unwrap();
+    root.set_buffer(2, vy, (x.len() * 4) as u32).unwrap();
+    root.set_push(0, &[1000, 1e-5f32.to_bits()]).unwrap();
+    cx.run(&k, &mut root, [2, 1, 1]);
+    assert_close("rms_norm", &cx.read(vy, x.len()), &want);
+}
+
+/// Zebra's softmax: two reductions (max, then sum) through shared memory, exp(), and
+/// the row padding past `len` left untouched.
+#[test]
+fn zebra_softmax_matches_the_cpu_reference() {
+    let k = zebra(include_bytes!("zebra/softmax.spv"));
+    let s = words(include_bytes!("zebra/softmax.in.bin"));
+    let want = words(include_bytes!("zebra/softmax.out.bin"));
+    let mut cx = Ctx::new();
+    let vs = cx.buffer_u32(&s);
+    let mut root = Root::default();
+    root.set_buffer(0, vs, (s.len() * 4) as u32).unwrap();
+    root.set_push(0, &[700, 768]).unwrap();
+    cx.run(&k, &mut root, [3, 1, 1]);
+    let got = cx.read(vs, s.len());
+    for row in 0..3 {
+        assert_eq!(&got[row * 768 + 700..row * 768 + 768], &s[row * 768 + 700..row * 768 + 768], "row {row} padding");
+    }
+    assert_close("softmax", &got, &want);
+}
+
+/// Zebra's Q4_K matrix-vector product: nested loops, if/else with calls inside a loop,
+/// a 32 x 4 workgroup, and subgroupAdd as a SHFL.BFLY butterfly.
+#[test]
+fn zebra_matvec_q4k_matches_the_cpu_reference() {
+    let k = zebra(include_bytes!("zebra/matvec_q4k.spv"));
+    assert_eq!(k.local_size, [32, 4, 1]);
+    let w = words(include_bytes!("zebra/matvec_q4k.w.in.bin"));
+    let x = words(include_bytes!("zebra/matvec_q4k.x.in.bin"));
+    let want = words(include_bytes!("zebra/matvec_q4k.out.bin"));
+    let mut cx = Ctx::new();
+    let (vw, vx, vo) = (cx.buffer_u32(&w), cx.buffer_u32(&x), cx.buffer_u32(&[0; 8]));
+    let mut root = Root::default();
+    root.set_buffer(0, vw, (w.len() * 4) as u32).unwrap();
+    root.set_buffer(1, vx, (x.len() * 4) as u32).unwrap();
+    root.set_buffer(2, vo, 24).unwrap();
+    root.set_push(0, &[512, 6]).unwrap();
+    cx.run(&k, &mut root, [2, 1, 1]);
+    let got = cx.read(vo, 8);
+    assert_close("matvec_q4k", &got[..6], &want);
+    assert_eq!(&got[6..], &[0, 0], "rows past 6 untouched");
 }
