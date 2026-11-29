@@ -21,6 +21,7 @@ const ICON_CAP: usize = 36;
 struct IconScratch {
     cat_id: u16,
     side: usize,
+    style: sex_icons::Style,
     valid: bool,
     pixels: [u32; ICON_CAP * ICON_CAP],
     acc: [i32; sex_font::raster::scratch_len(ICON_CAP, ICON_CAP)],
@@ -30,6 +31,7 @@ struct IconScratch {
 static mut ICON_SCRATCH: IconScratch = IconScratch {
     cat_id: u16::MAX,
     side: 0,
+    style: sex_icons::Style::Tile,
     valid: false,
     pixels: [0; ICON_CAP * ICON_CAP],
     acc: [0; sex_font::raster::scratch_len(ICON_CAP, ICON_CAP)],
@@ -45,7 +47,7 @@ fn cached_app_icon(cat_idx: usize, icon_name: &str, side: usize) -> Option<(&'st
         return None;
     }
     let c = unsafe { &mut ICON_SCRATCH };
-    if c.cat_id as usize != cat_idx || c.side != side {
+    if c.cat_id as usize != cat_idx || c.side != side || c.style != sex_icons::style() {
         let ok = sex_icons::find(sex_icons::Kind::App, icon_name).is_some()
             && sex_icons::draw(
                 sex_icons::Kind::App,
@@ -58,6 +60,7 @@ fn cached_app_icon(cat_idx: usize, icon_name: &str, side: usize) -> Option<(&'st
             );
         c.cat_id = cat_idx as u16;
         c.side = side;
+        c.style = sex_icons::style();
         c.valid = ok;
     }
     if c.valid {

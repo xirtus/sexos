@@ -29,8 +29,11 @@ FOLDER = [(0.0, "#9c6e5e"), (0.55, "#e2a084"), (1.0, "#f5aa8d")]
 STROKE = 2.0
 APP_GLYPH_SCALE = 0.64   # the glyph's share of the badge
 # Must match crates/sex-icons Palette::app: tile lit from above, pale or ink glyph.
-GLYPH_IVORY, GLYPH_INK = "#f8f5ef", "#1b1a1a"
+GLYPH_IVORY, GLYPH_INK = "#f4f1ea", "#1b1a1a"
+ART_SHADE = "#d8d2c6"
+CHARCOAL_TOP, CHARCOAL_BOTTOM, CHARCOAL_CUT = "#3a3536", "#1f1c1d", "#2b2728"
 TINTS = {}               # app name -> "#rrggbb", from the `tint` lines
+ART = {}                 # app name -> [(tone, width or None, path)], from the `art` lines
 MAYA_GLYPH_SCALE = 0.74  # crates/sex-icons MAYA_GLYPH_SCALE
 
 
@@ -52,6 +55,46 @@ def maya_sign(seal):
     raise SystemExit("icons.py: dreamroot's assets/maya/day-signs.txt not found (set DREAMROOT)")
 
 
+def app_tones(c, dark):
+    """(tile top, tile bottom, rim, [light, shade, deep, cut]); must match Palette::app_in."""
+    if not dark:
+        top, bottom = mixhex(c, "#ffffff", 36), mixhex(c, "#000000", 36)
+        light = GLYPH_INK if luminance(c) > 0.355 else GLYPH_IVORY
+        shade = "#4a4644" if light == GLYPH_INK else ART_SHADE
+        return top, bottom, "#ffffff", [light, shade, mixhex(c, "#000000", 90), mixhex(top, bottom, 128)]
+    base = mixhex(c, "#ffffff", 77) if luminance(c) < 0.08 else c
+    light = mixhex(base, "#ffffff", 90)
+    return CHARCOAL_TOP, CHARCOAL_BOTTOM, light, [light, base, mixhex(base, "#000000", 64), CHARCOAL_CUT]
+
+
+def app_svg(name, data, dark):
+    top, bottom, rim, tones = app_tones(TINTS[name], dark)
+    named = dict(zip(("light", "shade", "deep", "cut"), tones))
+    out = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><title>%s</title>' % name,
+           '<defs><linearGradient id="b" gradientUnits="userSpaceOnUse" x1="0" y1="1" x2="0" y2="23">'
+           '<stop offset="0" stop-color="%s"/><stop offset="1" stop-color="%s"/></linearGradient></defs>' % (top, bottom),
+           '<rect x="1" y="1" width="22" height="22" rx="5.5" fill="url(#b)"/>',
+           '<rect x="1.25" y="1.25" width="21.5" height="21.5" rx="5.25" fill="none" stroke="%s" stroke-opacity="0.22" stroke-width="0.5"/>' % rim]
+    def paint(tone):
+        if tone in named: return named[tone], 1.0
+        if len(tone) == 8: return "#" + tone[:6], int(tone[6:], 16) / 255
+        return "#" + tone, 1.0
+    if name in ART:
+        for tone, w, path in ART[name]:
+            col, op = paint(tone)
+            if w:
+                out.append('<path d="%s" fill="none" stroke="%s" stroke-opacity="%.3g" stroke-width="%g" stroke-linecap="round" stroke-linejoin="round"/>' % (path, col, op, w))
+            else:
+                out.append('<path d="%s" fill="%s" fill-opacity="%.3g"/>' % (path, col, op))
+    elif data.startswith("@maya "):
+        back, ink = maya_sign(int(data.split()[1]))
+        out.append('<g transform="translate(12 12) scale(%g) translate(-12 -12)"><path d="%s" fill="%s"/><path d="%s" fill="%s"/></g>'
+                   % (MAYA_GLYPH_SCALE, back, named["light"], ink, named["cut"]))
+    else:
+        out.append('<g transform="translate(12 12) scale(%g) translate(-12 -12)">%s</g>' % (APP_GLYPH_SCALE, elements(data, named["light"])))
+    return "".join(out) + "</svg>\n"
+
+
 def mixhex(a, b, t256):
     x, y = int(a[1:], 16), int(b[1:], 16)
     ch = lambda s: ((((x >> s) & 255) * (256 - t256) + ((y >> s) & 255) * t256) >> 8) << s
@@ -71,6 +114,11 @@ def load():
         if not line or line.startswith("#"):
             continue
         kind, name, data = line.split(" ", 2)
+        if kind == "art":
+            tone, path = data.split(" ", 1)
+            tone, _, w = tone.partition("/")
+            ART.setdefault(name, []).append((tone, float(w) if w else None, path))
+            continue
         if kind == "tint":
             TINTS[name] = "#" + data.split()[0].lower()
             assert re.fullmatch(r"#[0-9a-f]{6}", TINTS[name]), name
@@ -144,7 +192,7 @@ def elements(data, ink, width=STROKE):
     return "".join(els)
 
 
-def svg(kind, name, data):
+def svg(kind, name, data, dark=False):
     head = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><title>%s</title>' % name
     if kind == "line":
         return head + elements(data, "currentColor") + "</svg>\n"
@@ -160,20 +208,7 @@ def svg(kind, name, data):
             '</defs>') % ("".join('<stop offset="%g" stop-color="%s"/>' % s for s in GLYPH), BADGE_TOP, BADGE_BOTTOM,
                          SHEET_TOP, SHEET_BOTTOM, "".join('<stop offset="%g" stop-color="%s"/>' % s for s in FOLDER))
     if kind == "app" and name in TINTS:
-        c = TINTS[name]
-        glyph = GLYPH_INK if luminance(c) > 0.355 else GLYPH_IVORY
-        body = ('<defs><linearGradient id="b" gradientUnits="userSpaceOnUse" x1="0" y1="1" x2="0" y2="23">'
-                '<stop offset="0" stop-color="%s"/><stop offset="1" stop-color="%s"/></linearGradient></defs>'
-                '<rect x="1" y="1" width="22" height="22" rx="5.5" fill="url(#b)"/>'
-                '<rect x="1.25" y="1.25" width="21.5" height="21.5" rx="5.25" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="0.5"/>'
-                '<g transform="translate(12 12) scale(%g) translate(-12 -12)">%s</g>') % (
-                    mixhex(c, "#ffffff", 36), mixhex(c, "#000000", 36), APP_GLYPH_SCALE, "" if data.startswith("@maya ") else elements(data, glyph))
-        if data.startswith("@maya "):
-            back, ink = maya_sign(int(data.split()[1]))
-            cut = mixhex(mixhex(c, "#ffffff", 36), mixhex(c, "#000000", 36), 128)
-            g = '<g transform="translate(12 12) scale(%g) translate(-12 -12)">' % MAYA_GLYPH_SCALE
-            body = body[:body.rindex('<g transform')] + g + '<path d="%s" fill="%s"/><path d="%s" fill="%s"/></g>' % (back, glyph, ink, cut)
-        return head + body + "</svg>\n"
+        return app_svg(name, data, dark)
     if kind == "app":
         k = APP_GLYPH_SCALE
         body = ('<rect x="1" y="1" width="22" height="22" rx="5.5" fill="url(#b)"/>'
@@ -197,6 +232,10 @@ def main():
     for kind, name, data in icons:
         if not data.startswith("@maya "):
             parts(data)
+    for name, layers in ART.items():
+        assert name in TINTS, "art for %s needs a tint" % name
+        for tone, w, path in layers:
+            parts(path)
     if a.check:
         print("icons: %d parse" % len(icons))
         return
@@ -209,19 +248,32 @@ def main():
         (d / (name + ".svg")).write_text(text)
         if kind == "line":
             continue
-        for px in SIZES:
-            p = OUT / "png" / str(px)
-            p.mkdir(parents=True, exist_ok=True)
-            cairosvg.svg2png(bytestring=text.encode(), write_to=str(p / (name + ".png")), output_width=px, output_height=px)
+        variants = [("", text)]
+        if kind == "app" and name in TINTS:
+            dark = svg(kind, name, data, dark=True)
+            dd = OUT / "svg" / "app-dark"
+            dd.mkdir(parents=True, exist_ok=True)
+            (dd / (name + ".svg")).write_text(dark)
+            variants.append(("-dark", dark))
+        for suffix, t in variants:
+            for px in SIZES:
+                p = OUT / ("png" + suffix) / str(px)
+                p.mkdir(parents=True, exist_ok=True)
+                cairosvg.svg2png(bytestring=t.encode(), write_to=str(p / (name + ".png")), output_width=px, output_height=px)
     # One sheet: app and file icons at 64 px, line icons at 32 px in rose gold on charcoal.
     shown = [i for i in icons if i[0] != "line"]
+    darks = [i for i in icons if i[0] == "app" and i[1] in TINTS]
     lines = [i for i in icons if i[0] == "line"]
     cols = 10
-    rows_a, rows_l = -(-len(shown) // cols), -(-len(lines) // (cols * 2))
+    rows_a, rows_l = -(-len(shown) // cols) + -(-len(darks) // cols), -(-len(lines) // (cols * 2))
     sheet = Image.new("RGBA", (cols * 80 + 16, rows_a * 80 + rows_l * 40 + 32), BADGE_BOTTOM)
     for n, (kind, name, data) in enumerate(shown):
         im = Image.open(OUT / "png" / "64" / (name + ".png"))
         sheet.alpha_composite(im, (16 + (n % cols) * 80, 16 + (n // cols) * 80))
+    first = -(-len(shown) // cols)
+    for n, (kind, name, data) in enumerate(darks):
+        im = Image.open(OUT / "png-dark" / "64" / (name + ".png"))
+        sheet.alpha_composite(im, (16 + (n % cols) * 80, 16 + (first + n // cols) * 80))
     import io
     for n, (kind, name, data) in enumerate(lines):
         text = svg(kind, name, data).replace("currentColor", "#e2a084")

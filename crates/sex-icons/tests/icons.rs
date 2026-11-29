@@ -76,7 +76,7 @@ fn every_app_icon_has_its_own_tinted_tile() {
     for (kind, name, _) in all() {
         if kind != Kind::App { continue; }
         let tint = sex_theme::app_accent(name).unwrap_or_else(|| panic!("{name} needs a tint line in icons.txt"));
-        let pal = Palette::app(name);
+        let pal = Palette::app_in(name, Style::Tile);
         assert_ne!(pal, Palette::BRAND, "{name}");
         assert!(seen.insert(tint), "{name} shares its colour");
         assert!(draw(kind, name, side, &pal, &mut acc, &mut mask, &mut px));
@@ -86,7 +86,42 @@ fn every_app_icon_has_its_own_tinted_tile() {
         assert!(near(p, tint), "{name}: tile {p:06x} vs tint {tint:06x}");
     }
     // Aliases find the same colours; programs without a tint keep the brand badge.
-    assert_eq!(Palette::app("files"), Palette::app("loom"));
-    assert_eq!(Palette::app("nonesuch"), Palette::BRAND);
+    assert_eq!(Palette::app_in("files", Style::Tile), Palette::app_in("loom", Style::Tile));
+    assert_eq!(Palette::app_in("nonesuch", Style::Charcoal), Palette::BRAND);
     assert_eq!(Palette::for_icon(Kind::File, "loom"), Palette::BRAND);
+}
+
+#[test]
+fn app_icons_follow_the_theme_and_draw_their_artwork() {
+    let side = 48;
+    let (a, m) = scratch(side);
+    let (mut acc, mut mask, mut px) = (vec![0; a], vec![0; m], vec![0u32; side * side]);
+    let mut with_art = 0;
+    for (kind, name, _) in all() {
+        if kind != Kind::App { continue; }
+        for style in [Style::Tile, Style::Charcoal] {
+            let pal = Palette::app_in(name, style);
+            assert!(draw(kind, name, side, &pal, &mut acc, &mut mask, &mut px), "{name} {style:?}");
+            // The artwork shows: some pixels are the light tone, not just the tile.
+            let light = pal.art[0];
+            let near = |p: u32| (0..3).all(|s| ((p >> (s * 8)) & 0xff).abs_diff((light >> (s * 8)) & 0xff) <= 24);
+            assert!(px.iter().filter(|p| near(**p & 0xff_ffff)).count() >= 6, "{name} {style:?} shows no artwork");
+        }
+        if has_art(name) {
+            with_art += 1;
+            for (t, w, d) in art(name) {
+                assert!(matches!(t, "light" | "shade" | "deep" | "cut") || t.len() == 6 || t.len() == 8, "{name}: tone {t}");
+                assert!(w >= 0.0 && !d.is_empty());
+            }
+        }
+    }
+    assert!(with_art >= 20, "{with_art} apps drawn from artwork");
+    // Dark theme: charcoal tiles.
+    let dark = Palette::app_in("loom", Style::Charcoal);
+    assert_eq!((dark.badge_top, dark.badge_bottom), (CHARCOAL_TOP, CHARCOAL_BOTTOM));
+    set_dark(true);
+    assert_eq!(style(), Style::Charcoal);
+    assert_eq!(Palette::app("loom"), dark);
+    set_dark(false);
+    assert_eq!(Palette::app("loom"), Palette::app_in("loom", Style::Tile));
 }

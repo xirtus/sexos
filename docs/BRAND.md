@@ -23,12 +23,16 @@ Where it shows: the Silkbar launcher button, the default wallpaper ("SexOS"), th
 
 Every app has its own colour (Andreas, 2026-11-29): refined, distinct, and not pink by default. Only the lips mark keeps rose gold.
 
-An app icon is a rounded tile in the app's colour, lit slightly from above, with a pale ivory (`#f8f5ef`) stencil glyph; on light tiles (Jot, Kaleidoscope, Flirt, Mirror) the glyph is near-black `#1b1a1a` so it reads. Zebra is the only white tile (its black stencil on ivory); Vegavis is its mirror, an ivory bird on black. Date's glyph is the Maya Worldbridger (Cimi) from Dreamroot's day signs.
+App icons are small illustrations in the style of the Vegavis bird and the Zebra mark (Andreas, 2026-11-29): filled, softly shaded shapes in two or three tones with at most one small colour detail, never thin line drawings. They follow the theme:
+- Light theme: a rounded tile in the app's colour, lit slightly from above, with the artwork in ivory `#f4f1ea` and shade `#d8d2c6` (near-black on the light tiles: Kaleidoscope, Flirt, Mirror).
+- Dark theme: a charcoal tile (`#3a3536` to `#1f1c1d`) with the artwork in the app's own colour, lifted for very dark colours.
+
+Zebra is the only white tile (its black stencil on ivory); Vegavis is its mirror, an ivory bird on black. Date's artwork is the Maya Worldbridger (Cimi) from Dreamroot's day signs. The drawings live in `scripts/brand/app_art.py`, which writes them into icons.txt as `art` lines.
 
 The one source is the `tint NAME RRGGBB` lines in `assets/icons/icons.txt`:
-- `sex_icons::Palette::app(name)` draws the tile (launcher, dock, Voyeur search, Weft `Icons::draw_app`).
+- `sex_icons::Palette::app(name)` draws the icon in the current theme's style (`sex_icons::set_dark`, set by Display and Weft from the theme) for the launcher, dock, Voyeur search and Weft `Icons::draw_app`; `Palette::app_in(name, Style)` picks a style.
 - `sex_theme::app_accent(name)` and `app_tokens(mode, name, user_accent)` give an app's windows its colour as their accent (buttons, selection, focus), still following the light, dark and high-contrast setting.
-- `scripts/brand/icons.py` writes the same tiles as SVG and PNG.
+- `scripts/brand/icons.py` writes the same icons as SVG and PNG: `svg/app` and `png/N` for light, `svg/app-dark` and `png-dark/N` for dark.
 
 A new app picks a colour that is clearly apart from the others (sex-theme's test refuses duplicates) and adds its `tint` line with its `app` line.
 
@@ -48,7 +52,7 @@ A new app picks a colour that is clearly apart from the others (sex-theme's test
 | Moan | Audio studio | Ember | `#c4641c` |
 | Kaleidoscope | Browser | Tangerine | `#ee8a1c` |
 | Abacus | Calculator | Graphite | `#3b4350` |
-| Jot | Notes | Butter | `#efd060` |
+| Jot | Notes | Cork | `#a67a4c` |
 | Bell | Notifications | Brass | `#b88a1e` |
 | Flirt | Chat | Lime | `#79b52c` |
 | Spreadeagle | Spreadsheet | Green | `#2c9a48` |

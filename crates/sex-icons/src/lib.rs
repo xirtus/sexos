@@ -326,7 +326,26 @@ pub struct Palette {
     pub sheet_top: u32,
     pub sheet_bottom: u32,
     pub folder: [u32; 3],
+    /// App artwork tones (`art` lines): light, shade, deep, cut.
+    pub art: [u32; 4],
 }
+
+/// How app icons look (docs/BRAND.md, App icons): the theme picks one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    /// Light theme: a tile in the app's colour, artwork in ivory.
+    Tile,
+    /// Dark theme: a charcoal tile, artwork in the app's colour.
+    Charcoal,
+}
+
+static DARK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Follows the theme: `true` (dark) draws app icons on charcoal from now on.
+pub fn set_dark(dark: bool) { DARK.store(dark, core::sync::atomic::Ordering::Relaxed); }
+
+/// The app icon style for the current theme.
+pub fn style() -> Style { if DARK.load(core::sync::atomic::Ordering::Relaxed) { Style::Charcoal } else { Style::Tile } }
 
 impl Palette {
     /// The lips brand (docs/BRAND.md): charcoal badges, the bright rose-gold sweep.
@@ -336,23 +355,47 @@ impl Palette {
         glyph: [0xb07a66, 0xe2a084, 0xffcaae],
         sheet_top: 0x423b3c, sheet_bottom: 0x2e2a2b,
         folder: [0x9c6e5e, 0xe2a084, 0xf5aa8d],
+        art: [0xffcaae, 0xe2a084, 0x9c6e5e, 0x2e2a2b],
     };
     /// The brand palette with line icons in `ink` (a theme's text colour).
     pub const fn with_ink(ink: u32) -> Palette { Palette { ink, ..Palette::BRAND } }
 
-    /// App `name`'s icon colours (docs/BRAND.md, App colours): a tile in the app's
-    /// own colour (`sex_theme::app_accent`, a `tint` line in icons.txt), lit from
-    /// above, with a pale stencil glyph, or a near-black one on light tiles. A
-    /// program without a tint keeps the charcoal brand badge.
-    pub fn app(name: &str) -> Palette {
+    /// App `name`'s icon colours in the current theme's [`style`].
+    pub fn app(name: &str) -> Palette { Palette::app_in(name, style()) }
+
+    /// App `name`'s icon colours (docs/BRAND.md, App icons) in `style`, from its
+    /// own colour (`sex_theme::app_accent`, a `tint` line in icons.txt). A program
+    /// without a tint keeps the charcoal brand badge. Must match scripts/brand/icons.py.
+    pub fn app_in(name: &str, style: Style) -> Palette {
         let Some(c) = sex_theme::app_accent(app_for(name).unwrap_or(name)) else { return Palette::BRAND };
-        let g = if sex_theme::luminance(c) > 0.355 { GLYPH_INK } else { GLYPH_IVORY };
-        Palette { badge_top: lerp(c, 0xffffff, 36), badge_bottom: lerp(c, 0x000000, 36), rim: 0xffffff, glyph: [g; 3], ..Palette::BRAND }
+        match style {
+            Style::Tile => {
+                let (top, bottom) = (lerp(c, 0xffffff, 36), lerp(c, 0x000000, 36));
+                let light = if sex_theme::luminance(c) > 0.355 { GLYPH_INK } else { GLYPH_IVORY };
+                let shade = if light == GLYPH_INK { 0x4a4644 } else { ART_SHADE };
+                Palette { badge_top: top, badge_bottom: bottom, rim: 0xffffff, glyph: [light; 3],
+                          art: [light, shade, lerp(c, 0x000000, 90), lerp(top, bottom, 128)], ..Palette::BRAND }
+            }
+            Style::Charcoal => {
+                // Very dark app colours are lifted so they read on charcoal.
+                let base = if sex_theme::luminance(c) < 0.08 { lerp(c, 0xffffff, 77) } else { c };
+                let light = lerp(base, 0xffffff, 90);
+                Palette { badge_top: CHARCOAL_TOP, badge_bottom: CHARCOAL_BOTTOM, rim: light, glyph: [light; 3],
+                          art: [light, base, lerp(base, 0x000000, 64), CHARCOAL_CUT], ..Palette::BRAND }
+            }
+        }
     }
 }
 
+/// Charcoal tiles (dark theme).
+pub const CHARCOAL_TOP: u32 = 0x3a3536;
+pub const CHARCOAL_BOTTOM: u32 = 0x1f1c1d;
+pub const CHARCOAL_CUT: u32 = 0x2b2728;
+/// The shade tone of ivory artwork.
+pub const ART_SHADE: u32 = 0xd8d2c6;
+
 /// App glyphs on coloured tiles: ivory, or this ink on light tiles.
-pub const GLYPH_IVORY: u32 = 0xf8f5ef;
+pub const GLYPH_IVORY: u32 = 0xf4f1ea;
 pub const GLYPH_INK: u32 = 0x1b1a1a;
 
 impl Palette {
@@ -415,13 +458,50 @@ const SHEET_FOLD: &str = "M15 2 V7 H20";
 /// The app glyph's share of its badge.
 pub const APP_GLYPH_SCALE: f32 = 0.64;
 
+/// App `name`'s artwork layers: (tone, stroke width or 0 for a fill, path).
+pub fn art(name: &str) -> impl Iterator<Item = (&'static str, f32, &'static str)> + '_ {
+    SOURCE.lines().filter_map(move |l| {
+        let rest = l.strip_prefix("art ")?;
+        let (n, rest) = rest.split_once(' ')?;
+        if n != name { return None; }
+        let (tone, path) = rest.split_once(' ')?;
+        let (tone, w) = match tone.split_once('/') { Some((t, w)) => (t, w.parse().ok()?), None => (tone, 0.0) };
+        Some((tone, w, path))
+    })
+}
+
+/// True when app `name` is drawn from `art` layers.
+pub fn has_art(name: &str) -> bool { art(name).next().is_some() }
+
+fn tone(t: &str, palette: &Palette) -> Option<(u32, u32)> {
+    Some(match t {
+        "light" => (palette.art[0], 255), "shade" => (palette.art[1], 255),
+        "deep" => (palette.art[2], 255), "cut" => (palette.art[3], 255),
+        hex if hex.len() == 6 => (u32::from_str_radix(hex, 16).ok()?, 255),
+        hex if hex.len() == 8 => { let v = u32::from_str_radix(hex, 16).ok()?; (v >> 8, v & 0xff) }
+        _ => return None,
+    })
+}
+
+fn draw_art(name: &str, place: Place, side: usize, palette: &Palette, acc: &mut [i32], mask: &mut [u8], out: &mut [u32]) -> bool {
+    for (t, w, data) in art(name) {
+        let Some((c, alpha)) = tone(t, palette) else { return false };
+        if w > 0.0 {
+            if !layer(data, place, w, side, Fill::Solid(c, alpha), acc, mask, out) { return false; }
+        } else {
+            if !maya::coverage(data, place, side, side, acc, mask) { return false; }
+            for (o, &a) in out[..side * side].iter_mut().zip(&mask[..side * side]) { *o = over(*o, c, a as u32 * alpha / 255); }
+        }
+    }
+    true
+}
+
 /// A Maya day sign fills more of its grid than a line glyph, so it sits smaller.
 pub const MAYA_GLYPH_SCALE: f32 = 0.74;
 
 fn maya_glyph(seal: u8, place: Place, side: usize, palette: &Palette, acc: &mut [i32], mask: &mut [u8], out: &mut [u32]) -> bool {
     let Some((back, ink)) = maya::sign(seal) else { return false };
-    let cut = lerp(palette.badge_top, palette.badge_bottom, 128);
-    for (data, c) in [(back, palette.glyph[1]), (ink, cut)] {
+    for (data, c) in [(back, palette.art[0]), (ink, palette.art[3])] {
         if !maya::coverage(data, place, side, side, acc, mask) { return false; }
         for (o, &a) in out[..side * side].iter_mut().zip(&mask[..side * side]) { *o = over(*o, c, a as u32); }
     }
@@ -447,12 +527,12 @@ pub fn draw(kind: Kind, name: &str, side: usize, palette: &Palette, acc: &mut [i
             let glyph = place.inner(APP_GLYPH_SCALE);
             layer(BADGE, place, 0.0, side, Fill::Vertical(palette.badge_top, palette.badge_bottom, 1.0, 23.0), acc, mask, out)
                 && layer(BADGE_RIM, place, stroke(0.5, place).min(1.0 / place.scale), side, Fill::Solid(palette.rim, 56), acc, mask, out)
-                && match data.strip_prefix("@maya ").and_then(|n| n.trim().parse::<u8>().ok()) {
+                && if has_art(name) { draw_art(name, place, side, palette, acc, mask, out) } else { match data.strip_prefix("@maya ").and_then(|n| n.trim().parse::<u8>().ok()) {
                     // A Maya day sign (Date is Cimi, the Worldbridger): the cartouche in
                     // the glyph colour, its drawing cut back to the tile colour.
                     Some(seal) => maya_glyph(seal, place.inner(MAYA_GLYPH_SCALE), side, palette, acc, mask, out),
                     None => layer(data, glyph, stroke(2.0, glyph), side, Fill::Sweep(palette.glyph, 2.0, 22.0), acc, mask, out),
-                }
+                } }
         }
         Kind::File if name == "folder" => {
             layer(FOLDER, place, 0.0, side, Fill::Sweep(palette.folder, 3.0, 21.0), acc, mask, out)
