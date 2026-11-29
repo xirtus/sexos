@@ -774,6 +774,10 @@ impl View {
     }
 
     fn render(&mut self, window: &mut Window, working: Option<&str>) {
+        // Paint the page Display is not reading, fetched fresh every frame: the window
+        // flips between two pages, so a page kept from an earlier frame is the one on
+        // screen, and the page shown next would stay black (or a frame behind).
+        self.canvas.px = window.pixels();
         self.canvas.size(window);
         let (w, h) = (self.canvas.w, self.canvas.h);
         let (wi, hi) = (w as i32, h as i32);
