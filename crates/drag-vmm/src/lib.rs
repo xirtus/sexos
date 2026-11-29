@@ -71,7 +71,9 @@ pub const MEM_MIB_TEST: u32 = 8;
 pub const MEM_MIB_MAX: u32 = 2048;
 
 impl Args {
-    /// `kernel=PATH initrd=PATH disk=PATH ro mem=MIB -- words for the kernel`.
+    /// `kernel=PATH initrd=PATH disk=PATH ro mem=MIB -- words for the kernel`. Files the
+    /// person gave from Spindle (`run drag @vmlinuz @initrd`, which arrive as `@/path`) fill
+    /// kernel, initrd and disk in that order; the `@` stays, Files reads granted files by it.
     pub fn parse(line: &[u8]) -> Result<Args, &'static str> {
         let mut a = Args { kernel: None, initrd: None, disk: None, read_only: false, mem_mib: 0, cmdline: Vec::new() };
         let mut words = line.split(|&c| c == b' ').filter(|w| !w.is_empty());
@@ -80,6 +82,11 @@ impl Args {
                 let rest: Vec<&[u8]> = words.by_ref().collect();
                 a.cmdline = rest.join(&b' ');
                 break;
+            }
+            if w.first() == Some(&b'@') && w.len() > 1 {
+                let slot = [&mut a.kernel, &mut a.initrd, &mut a.disk].into_iter().find(|s| s.is_none()).ok_or("too many files")?;
+                *slot = Some(w.to_vec());
+                continue;
             }
             let (key, value) = match w.iter().position(|&c| c == b'=') { Some(i) => (&w[..i], &w[i + 1..]), None => (w, &b""[..]) };
             match key {
@@ -116,6 +123,9 @@ mod tests {
         assert_eq!((a.read_only, a.mem_mib), (true, 512));
         assert_eq!(a.cmdline, b"root=/dev/vda quiet");
         assert_eq!(Args::parse(b"kernel=k").unwrap().mem_mib, MEM_MIB_DEFAULT);
+        let g = Args::parse(b"@/home/vmlinuz @/home/initrd mem=128").unwrap();
+        assert_eq!((g.kernel.as_deref(), g.initrd.as_deref(), g.disk, g.mem_mib), (Some(&b"@/home/vmlinuz"[..]), Some(&b"@/home/initrd"[..]), None, 128));
+        assert!(Args::parse(b"@/a @/b @/c @/d").is_err());
         assert!(Args::parse(b"mem=99999").is_err());
         assert!(Args::parse(b"mem=x").is_err());
         assert!(Args::parse(b"kernel=").is_err());
