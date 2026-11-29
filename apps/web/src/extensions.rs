@@ -283,6 +283,11 @@ impl Extensions {
     }
 
     /// The extension whose rules block this request, if one does.
+    /// Whether some extension blocks the request, without logging it.
+    pub fn would_block(&self, url: &str, page: &str, kind: Kind) -> bool {
+        page.starts_with("http") && self.list.iter().filter(|e| e.enabled).any(|e| e.rules.as_ref().is_some_and(|r| matches!(r.check(&Request { url, page, kind }), Verdict::Block(_))))
+    }
+
     pub fn blocks(&self, url: &str, page: &str, kind: Kind) -> Option<&str> {
         if !page.starts_with("http") { return None; }
         for e in self.list.iter().filter(|e| e.enabled) {

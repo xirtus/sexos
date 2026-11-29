@@ -945,11 +945,11 @@ impl Browser {
     /// Whether replies may be kept on disk (not in a private tab).
     fn caching(&self) -> bool { self.jarbox != profile::Jarbox::Private }
 
-    /// Whether Shields or an extension blocks `url` as the next request's kind.
-    fn blocked_now(&mut self, url: &str, kind: Option<sex_shields::Kind>) -> bool {
+    /// Whether Shields or an extension would block `url` as the next request's kind.
+    /// Quiet: the request is logged and counted once, when it is actually made.
+    fn blocked_now(&self, url: &str, kind: Option<sex_shields::Kind>) -> bool {
         let Some(kind) = kind.filter(|k| *k != sex_shields::Kind::Document) else { return false };
-        let page = self.url.clone();
-        self.shields.blocks(url, &page, kind) || self.extensions.blocks(url, &page, kind).is_some()
+        self.shields.would_block(url, &self.url, kind) || self.extensions.would_block(url, &self.url, kind)
     }
 
     /// A GET for the page's own loading: from what was fetched ahead, else a fresh kept
