@@ -75,6 +75,13 @@ pub struct Painter {
     clips: Vec<Rect>,
     pub pen: Pen,
     pub mono: Pen,
+    /// Draw colours exactly as given (colour swatches, pickers), skipping the
+    /// Noir chrome ramp; see [`crate::theme::chrome`].
+    pub exact: bool,
+    /// Rasterised SexOS line icons by (name, side, ink): ARGB, drawn once.
+    icons: std::collections::HashMap<(&'static str, usize, u32), Vec<u32>>,
+    /// The lips mark by (width, background): (dx, dy, colour) of covered pixels.
+    lips: Option<(u32, u32, Vec<(u32, u32, u32)>)>,
 }
 
 impl Painter {
@@ -87,6 +94,9 @@ impl Painter {
             clips: Vec::new(),
             pen: Pen::sans(crate::theme::FONT_PX),
             mono: Pen::mono(crate::theme::FONT_PX),
+            exact: false,
+            icons: std::collections::HashMap::new(),
+            lips: None,
         }
     }
     pub fn resize(&mut self, width: usize, height: usize) {
@@ -114,6 +124,25 @@ impl Painter {
         self.clip
     }
 
+    /// A UI colour as the window shows it: neutral greys go through the Noir
+    /// chrome ramp unless [`Painter::exact`] is set.
+    #[inline]
+    pub fn ink(&self, c: u32) -> u32 {
+        if self.exact {
+            c
+        } else {
+            crate::theme::chrome(c)
+        }
+    }
+
+    /// Run `f` with colours drawn exactly as given.
+    pub fn exactly<R>(&mut self, f: impl FnOnce(&mut Painter) -> R) -> R {
+        let was = core::mem::replace(&mut self.exact, true);
+        let r = f(self);
+        self.exact = was;
+        r
+    }
+
     #[inline]
     fn put(&mut self, x: i32, y: i32, color: u32, alpha: u32) {
         if !self.clip.contains(x, y) || alpha == 0 {
@@ -124,6 +153,7 @@ impl Painter {
     }
 
     pub fn fill(&mut self, r: Rect, color: u32) {
+        let color = self.ink(color);
         let c = r.intersect(&self.clip);
         for y in c.y..c.bottom() {
             let row = y as usize * self.width;
@@ -131,6 +161,7 @@ impl Painter {
         }
     }
     pub fn fill_alpha(&mut self, r: Rect, color: u32, alpha: u32) {
+        let color = self.ink(color);
         let c = r.intersect(&self.clip);
         for y in c.y..c.bottom() {
             for x in c.x..c.right() {
@@ -150,45 +181,43 @@ impl Painter {
         self.round_rect_alpha(r, radius, color, 255);
     }
     pub fn round_rect_alpha(&mut self, r: Rect, radius: i32, color: u32, alpha: u32) {
+        let color = self.ink(color);
         let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
-        if rad == 0 {
+        let solid = |p: &mut Painter, q: Rect| {
             if alpha >= 255 {
-                self.fill(r, color)
+                p.fill(q, color)
             } else {
-                self.fill_alpha(r, color, alpha)
+                p.fill_alpha(q, color, alpha)
             }
-            return;
+        };
+        if rad == 0 {
+            return solid(self, r);
         }
-        let c = r.intersect(&self.clip);
+        // The middle band and the straight parts of the corner rows are plain
+        // fills; only the corner squares need coverage.
+        solid(self, Rect::new(r.x, r.y + rad, r.w, r.h - 2 * rad));
         let rf = rad as f32;
-        for y in c.y..c.bottom() {
-            let dy = if y < r.y + rad {
-                (r.y + rad) as f32 - (y as f32 + 0.5)
-            } else if y >= r.bottom() - rad {
-                (y as f32 + 0.5) - (r.bottom() - rad) as f32
-            } else {
-                -1.0
-            };
-            for x in c.x..c.right() {
-                let dx = if x < r.x + rad {
-                    (r.x + rad) as f32 - (x as f32 + 0.5)
-                } else if x >= r.right() - rad {
-                    (x as f32 + 0.5) - (r.right() - rad) as f32
-                } else {
-                    -1.0
-                };
-                let a = if dx > 0.0 && dy > 0.0 {
-                    let d = (dx * dx + dy * dy).sqrt();
-                    ((rf - d + 0.5).clamp(0.0, 1.0) * alpha as f32) as u32
-                } else {
-                    alpha
-                };
-                self.put(x, y, color, a);
+        for (y0, cy) in [(r.y, (r.y + rad) as f32), (r.bottom() - rad, (r.bottom() - rad) as f32)] {
+            solid(self, Rect::new(r.x + rad, y0, r.w - 2 * rad, rad));
+            for y in y0..y0 + rad {
+                if y < self.clip.y || y >= self.clip.bottom() {
+                    continue;
+                }
+                let dy = (y as f32 + 0.5 - cy).abs();
+                for (x0, cx) in [(r.x, (r.x + rad) as f32), (r.right() - rad, (r.right() - rad) as f32)] {
+                    for x in x0..x0 + rad {
+                        let dx = (x as f32 + 0.5 - cx).abs();
+                        let d = (dx * dx + dy * dy).sqrt();
+                        let a = ((rf - d + 0.5).clamp(0.0, 1.0) * alpha as f32) as u32;
+                        self.put(x, y, color, a);
+                    }
+                }
             }
         }
     }
     /// Rounded outline one pixel wide.
     pub fn round_frame(&mut self, r: Rect, radius: i32, color: u32) {
+        let color = self.ink(color);
         // Ring = outer minus inner, approximated by drawing the outer and refilling inside.
         let rad = radius.min(r.w / 2).min(r.h / 2).max(0) as f32;
         let c = r.intersect(&self.clip);
@@ -212,6 +241,7 @@ impl Painter {
         self.line_alpha(x0, y0, x1, y1, color, 255);
     }
     pub fn line_alpha(&mut self, mut x0: f32, mut y0: f32, mut x1: f32, mut y1: f32, color: u32, alpha: u32) {
+        let color = self.ink(color);
         if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
             return;
         }
@@ -248,6 +278,7 @@ impl Painter {
 
     /// Filled anti-aliased circle.
     pub fn circle(&mut self, cx: f32, cy: f32, r: f32, color: u32) {
+        let color = self.ink(color);
         let x0 = (cx - r - 1.0).floor() as i32;
         let y0 = (cy - r - 1.0).floor() as i32;
         let x1 = (cx + r + 1.0).ceil() as i32;
@@ -263,6 +294,7 @@ impl Painter {
         }
     }
     pub fn ring(&mut self, cx: f32, cy: f32, r: f32, color: u32) {
+        let color = self.ink(color);
         let x0 = (cx - r - 2.0).floor() as i32;
         let y0 = (cy - r - 2.0).floor() as i32;
         for y in y0..=(cy + r + 2.0).ceil() as i32 {
@@ -279,6 +311,7 @@ impl Painter {
     /// A small filled triangle pointing down (`down`) or right, centred at (cx, cy).
     /// Used for dropdown arrows, panel disclosure and submenu markers.
     pub fn arrow(&mut self, cx: f32, cy: f32, size: f32, down: bool, color: u32) {
+        let color = self.ink(color);
         let h = size * 0.5;
         let (a, b, c) = if down { ((cx - h, cy - h * 0.5), (cx + h, cy - h * 0.5), (cx, cy + h * 0.6)) } else { ((cx - h * 0.5, cy - h), (cx - h * 0.5, cy + h), (cx + h * 0.6, cy)) };
         let (x0, x1) = (a.0.min(b.0).min(c.0).floor() as i32, a.0.max(b.0).max(c.0).ceil() as i32);
@@ -304,6 +337,7 @@ impl Painter {
     }
     /// A diamond (the app menu's mark).
     pub fn diamond(&mut self, cx: f32, cy: f32, r: f32, color: u32) {
+        let color = self.ink(color);
         for y in (cy - r).floor() as i32..=(cy + r).ceil() as i32 {
             for x in (cx - r).floor() as i32..=(cx + r).ceil() as i32 {
                 let d = (x as f32 + 0.5 - cx).abs() + (y as f32 + 0.5 - cy).abs();
@@ -322,6 +356,7 @@ impl Painter {
 
     /// Text with its top-left at (x, y). Returns the end x.
     pub fn text(&mut self, x: i32, y: i32, s: &str, color: u32) -> i32 {
+        let color = self.ink(color);
         let clip = self.clip;
         if clip.is_empty() || y > clip.bottom() || y + self.pen.line_height() < clip.y {
             return x;
@@ -334,6 +369,7 @@ impl Painter {
         self.pen.text(&mut canvas, x, y, s, color, Some((clip.x, clip.w)))
     }
     pub fn mono_text(&mut self, x: i32, y: i32, s: &str, color: u32) -> i32 {
+        let color = self.ink(color);
         let clip = self.clip;
         if clip.is_empty() || y > clip.bottom() || y + self.mono.line_height() < clip.y {
             return x;
@@ -368,19 +404,90 @@ impl Painter {
     /// Copy an RGBA8 image (e.g. the 3D viewport) into `r`.
     pub fn blit_rgba(&mut self, r: Rect, rgba: &[u8], w: usize, h: usize) {
         let c = r.intersect(&self.clip);
+        if c.is_empty() {
+            return;
+        }
+        let sx0 = (c.x - r.x) as usize;
+        let n = (c.w as usize).min(w.saturating_sub(sx0));
         for y in c.y..c.bottom() {
             let sy = (y - r.y) as usize;
             if sy >= h {
                 break;
             }
-            let row = y as usize * self.width;
-            for x in c.x..c.right() {
-                let sx = (x - r.x) as usize;
-                if sx >= w {
-                    break;
+            let row = y as usize * self.width + c.x as usize;
+            let src = &rgba[(sy * w + sx0) * 4..(sy * w + sx0 + n) * 4];
+            for (d, p) in self.pixels[row..row + n].iter_mut().zip(src.chunks_exact(4)) {
+                *d = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+            }
+        }
+    }
+
+    /// A SexOS line icon (`assets/icons/icons.txt`) `side` pixels square with
+    /// its top-left at (x, y), in `ink`. Unknown names draw nothing.
+    pub fn icon(&mut self, name: &'static str, x: i32, y: i32, side: usize, ink: u32) {
+        let ink = self.ink(ink);
+        let key = (name, side, ink);
+        if !self.icons.contains_key(&key) {
+            let (a, m) = sex_icons::scratch(side);
+            let (mut acc, mut mask, mut out) = (vec![0i32; a], vec![0u8; m], vec![0u32; side * side]);
+            if !sex_icons::draw(sex_icons::Kind::Line, name, side, &sex_icons::Palette::with_ink(ink), &mut acc, &mut mask, &mut out) {
+                out.clear();
+            }
+            self.icons.insert(key, out);
+        }
+        let px = &self.icons[&key];
+        if px.is_empty() {
+            return;
+        }
+        let clip = self.clip;
+        for dy in 0..side as i32 {
+            for dx in 0..side as i32 {
+                let (xx, yy) = (x + dx, y + dy);
+                let c = px[(dy * side as i32 + dx) as usize];
+                let a = c >> 24;
+                if a == 0 || !clip.contains(xx, yy) {
+                    continue;
                 }
-                let i = (sy * w + sx) * 4;
-                self.pixels[row + x as usize] = (rgba[i] as u32) << 16 | (rgba[i + 1] as u32) << 8 | rgba[i + 2] as u32;
+                let i = yy as usize * self.width + xx as usize;
+                self.pixels[i] = if a >= 255 { c & 0xffffff } else { mix(self.pixels[i], c & 0xffffff, a) };
+            }
+        }
+    }
+
+    /// The SexOS lips mark `width` pixels wide, top-left at (x, y), over a
+    /// plain `background` (the mark is cached for that pair).
+    pub fn lips(&mut self, x: i32, y: i32, width: u32, background: u32) {
+        if !matches!(&self.lips, Some((w, b, _)) if *w == width && *b == background) {
+            let mut pts = Vec::new();
+            sex_pdx::brand::draw(width, sex_pdx::brand::Tone::Bright, |_, _| background, |dx, dy, c| pts.push((dx, dy, c)));
+            self.lips = Some((width, background, pts));
+        }
+        let clip = self.clip;
+        if let Some((_, _, pts)) = &self.lips {
+            for &(dx, dy, c) in pts {
+                let (xx, yy) = (x + dx as i32, y + dy as i32);
+                if clip.contains(xx, yy) {
+                    self.pixels[yy as usize * self.width + xx as usize] = c;
+                }
+            }
+        }
+    }
+
+    /// Round the corners of `r` by painting `color` outside a `radius` arc
+    /// (anti-aliased): an area card on the window base, whatever its editor drew.
+    pub fn mask_corners(&mut self, r: Rect, radius: i32, color: u32) {
+        let color = self.ink(color);
+        let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
+        let rf = rad as f32;
+        for (x0, cx) in [(r.x, (r.x + rad) as f32), (r.right() - rad, (r.right() - rad) as f32)] {
+            for (y0, cy) in [(r.y, (r.y + rad) as f32), (r.bottom() - rad, (r.bottom() - rad) as f32)] {
+                for y in y0..y0 + rad {
+                    for x in x0..x0 + rad {
+                        let (dx, dy) = ((x as f32 + 0.5 - cx).abs(), (y as f32 + 0.5 - cy).abs());
+                        let inside = (rf - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
+                        self.put(x, y, color, ((1.0 - inside) * 255.0) as u32);
+                    }
+                }
             }
         }
     }

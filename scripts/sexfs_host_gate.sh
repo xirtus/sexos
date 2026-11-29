@@ -49,4 +49,24 @@ mutant no_flush_before_superblock 'for i in 0..self.mem.slots.len() {
         }'
 mutant overwrite_in_place 'if gen_of(&self.mem.cache[i]) == self.tx { self.mem.slots[i].dirty = true; return Ok((block, i)); }' 'self.mem.slots[i].dirty = true; return Ok((block, i));'
 mutant one_superblock 'self.dev.write(generation % SB_SLOTS, self.mem.scratch)' 'self.dev.write(0, self.mem.scratch)'
+# The overwrite regression (x17 /bin refresh, 2026-11-29): with neither separator
+# rule, replacing every file of a full folder must lose records and fail.
+mkdir -p "$TEST_DIR/no_floor/tests" "$TEST_DIR/no_floor/crates/sexfs/src"
+cp "$ROOT_DIR/tests/sexfs.rs" "$TEST_DIR/no_floor/tests/"
+cp "$ROOT_DIR"/crates/sexfs/src/*.rs "$TEST_DIR/no_floor/crates/sexfs/src/"
+python3 - "$ROOT_DIR/crates/sexfs/src/lib.rs" "$TEST_DIR/no_floor/crates/sexfs/src/lib.rs" <<'PY'
+import sys
+s=open(sys.argv[1]).read()
+for old in ('if at == 0 && count(n) > 0 /* keep floor */ {','if at == 0 && k < key_at(&self.mem.cache[i], 0) {'):
+    assert s.count(old)==1,old
+    s=s.replace(old,'if false {')
+open(sys.argv[2],'w').write(s)
+PY
+rustc --edition=2021 --test -O -A dead_code -A warnings "$TEST_DIR/no_floor/tests/sexfs.rs" -o "$TEST_DIR/no_floor/t" 2>/dev/null
+if "$TEST_DIR/no_floor/t" replacing_every_file >/dev/null 2>&1; then echo "[sexfs.negative] FAIL survived=no_separator_floor"; exit 1; fi
+echo "[sexfs.negative] rejected=no_separator_floor"
+# A volume that build leaves is healed in place by today's (what Files does at mount).
+SEXFS_WRITE_OVERWRITE_IMAGE="$TEST_DIR/overwrite.img" "$TEST_DIR/no_floor/t" --exact sexfs::overwrite_tests::overwrite_damage_image_is_written_when_asked >/dev/null
+SEXFS_OVERWRITE_IMAGE="$TEST_DIR/overwrite.img" "$TEST_DIR/tests" --exact sexfs::overwrite_tests::an_overwrite_damaged_volume_heals --nocapture 2>&1 | grep -E '^\[sexfs\.overwrite\.heal\]'
+SEXFS_OVERWRITE_IMAGE="$TEST_DIR/overwrite.img" "$TEST_DIR/tests" --exact sexfs::overwrite_tests::an_overwrite_damaged_volume_heals >/dev/null
 echo "[sexfs.host.gate] PASS scope=model_crash_damage_host_not_real_disk"

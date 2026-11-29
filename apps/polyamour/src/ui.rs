@@ -122,7 +122,7 @@ impl Popup {
         let r = self.rect(p);
         p.round_rect_alpha(Rect::new(r.x + 2, r.y + 3, r.w, r.h), 6, 0x000000, 90);
         p.round_rect(r, 6, t::MENU_BG);
-        p.round_frame(r, 6, 0x2a2a2a);
+        p.round_frame(r, 6, t::MENU_RIM);
         if !self.title.is_empty() {
             p.label(Rect::new(r.x + 12, r.y + 2, r.w - 24, ITEM_H), &self.title, t::TEXT_DIM, Align::Left);
             p.fill(Rect::new(r.x + 6, r.y + ITEM_H + 2, r.w - 12, 1), t::MENU_SEP);
@@ -506,7 +506,7 @@ impl<'a> Ui<'a> {
     pub fn swatch(&mut self, r: Rect, rgb: [f32; 3]) -> bool {
         let enc = |c: f32| (sex_3d::render::srgb_encode(c.clamp(0.0, 1.0)) * 255.0).round() as u32;
         let c = enc(rgb[0]) << 16 | enc(rgb[1]) << 8 | enc(rgb[2]);
-        self.p.round_rect(r, 4, c);
+        self.p.exactly(|p| p.round_rect(r, 4, c));
         self.p.round_frame(r, 4, if self.hovered(r) { t::BUTTON_HOVER } else { 0x1d1d1d });
         self.clicked(r)
     }
