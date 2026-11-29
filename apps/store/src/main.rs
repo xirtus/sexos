@@ -23,7 +23,7 @@ use noir_ui::{
     draw_sans, draw_sans_bold, draw_sans_sm, draw_mono, draw_sidebar_badge, fill_solid,
     noir_palette, Glyphs, StoreIcon, NOIR_AMBER, NOIR_INDIGO, NOIR_MINT, NOIR_PURPLE, NOIR_ROSE,
 };
-use sex_app::{clipboard, files, nav, net, typed, Event, Nav, Window};
+use sex_app::{clipboard, files, nav, net, typed, Event, Nav, RichTextInput, TextFieldPalette, TextFieldRect, TextMode, Window};
 use sex_pdx::app_pointer::Kind as PointerKind;
 use sex_pdx::fs as w;
 use sex_pdx::package as p;
@@ -98,7 +98,7 @@ fn ask(window: &mut Window, op: u64, arg: &[u8]) -> Said {
     }
     if status == w::DENIED && said.lines.is_empty() {
         said.lines.push(
-            b"Not allowed: start sexshop with `sexshop` (run +net +pkg sexshop).".to_vec(),
+            b"Not allowed: this copy of sexshop is not the system's, so it may not change packages.".to_vec(),
         );
         sex_pdx::serial_record!("[store.line] not allowed op={}", op);
     }
@@ -549,6 +549,81 @@ enum Hit {
     UpgradeAll,
     RepoRow(usize),
     RemoveRepo,
+    /// The Add Repository form: a field (name, address, key), the Add button, and the
+    /// two answers on the trust question.
+    RepoField(usize),
+    RepoAdd,
+    RepoTrust,
+    RepoCancel,
+}
+
+/// The Add Repository form. Adding a repository means trusting its publisher's key, so
+/// the form first asks the person, in words, whether they trust it; only their "Trust
+/// and Add" sends the request (Files accepts it from the system sexshop only).
+struct RepoForm {
+    fields: [RichTextInput; 3],
+    focus: Option<usize>,
+    /// What is missing or wrong in each field, shown once the person pressed Add.
+    errors: [Option<&'static str>; 3],
+    /// The checked request (`NAME URL KEY`) waiting for the person's answer.
+    confirm: Option<(String, String, String)>,
+}
+
+const FIELD_LABELS: [&str; 3] = ["Name", "Address (URL)", "Publisher key"];
+
+impl RepoForm {
+    fn new() -> Self {
+        let field = |hint: &str, max: usize| RichTextInput::new("", TextMode::Url).with_placeholder(hint).with_max_bytes(max);
+        RepoForm {
+            fields: [
+                field("e.g. friends (lowercase letters, digits, - or _)", 16),
+                field("https://example.org/sexos/", 200),
+                field("64 hex digits from the publisher", 160),
+            ],
+            focus: None,
+            errors: [None; 3],
+            confirm: None,
+        }
+    }
+    fn clear(&mut self) {
+        for f in self.fields.iter_mut() { f.clear(); }
+        self.focus = None;
+        self.errors = [None; 3];
+        self.confirm = None;
+    }
+    /// Checks every field; on success the request's three words.
+    fn check(&mut self) -> Option<(String, String, String)> {
+        let name = self.fields[0].text().trim().to_string();
+        let url = self.fields[1].text().trim().to_string();
+        // Keys are often pasted grouped ("ab12 cd34" or "ab:12"): keep the hex digits.
+        let key: String = self.fields[2].text().chars().filter(|c| !matches!(c, ' ' | ':' | '-')).collect::<String>().to_ascii_lowercase();
+        self.errors[0] = if name.is_empty() {
+            Some("Give the repository a short name.")
+        } else if name == "main" {
+            Some("'main' is the main store's name. Pick another.")
+        } else if name.len() > 16 || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
+            Some("Use 1 to 16 lowercase letters, digits, - or _.")
+        } else { None };
+        self.errors[1] = if url.is_empty() {
+            Some("Enter the repository's address.")
+        } else if !(url.starts_with("https://") || url.starts_with("http://")) || url.contains(' ') {
+            Some("The address starts with https:// (or http://).")
+        } else { None };
+        self.errors[2] = if key.is_empty() {
+            Some("Paste the publisher's key.")
+        } else if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            Some("A publisher key is 64 hex digits (0-9, a-f).")
+        } else { None };
+        if let Some(first) = self.errors.iter().position(|e| e.is_some()) {
+            self.focus = Some(first);
+            return None;
+        }
+        let line = format!("{name} {url} {key}");
+        match sex_pkg::repo::parse_add(&line) {
+            Ok(_) => Some((name, url, key)),
+            Err(why) => { self.errors[1] = Some(why); self.focus = Some(1); None }
+        }
+    }
 }
 
 struct HitBox {
@@ -587,6 +662,7 @@ struct View {
     shots: Vec<Pic>,
     repos: Vec<Vec<u8>>,
     repo_selected: usize,
+    form: RepoForm,
     canvas: Canvas,
 }
 
@@ -604,6 +680,21 @@ impl View {
     fn push_hit(&mut self, x: i32, y: i32, w: i32, h: i32, hit: Hit) {
         if w > 0 && h > 0 {
             self.hits.push(HitBox { x, y, w, h, hit });
+        }
+    }
+
+    /// The form field a pointer event belongs to: the one with an open menu, the one
+    /// pressed, or the focused one (for drags and releases).
+    fn form_target(&self, pt: sex_pdx::app_pointer::Pointer) -> Option<usize> {
+        if let Some(k) = (0..3).find(|k| self.form.fields[*k].has_context_menu()) {
+            return Some(k);
+        }
+        let (x, y) = (pt.x as i32, pt.y as i32);
+        let inside = (0..3).find(|k| matches!(self.hit_at(x, y), Some(Hit::RepoField(j)) if j == *k));
+        match pt.kind {
+            PointerKind::Down { .. } => inside,
+            PointerKind::Wheel { .. } => None,
+            _ => self.form.focus,
         }
     }
 
@@ -986,7 +1077,7 @@ impl View {
         let hints = match self.mode {
             Mode::List => "Enter Open   •   R Refresh   •   U Update All   •   P Repos   •   / Search   •   Wheel Scroll",
             Mode::Page(_) => "Enter Install / Update   •   Delete Uninstall   •   Esc Back",
-            Mode::Repos => "Delete Remove Repository   •   Esc Back",
+            Mode::Repos => "Click a field to type   •   Enter Next Field   •   Delete Remove Repository   •   Esc Back",
         };
         draw_sans_sm(self.canvas.px, w, h, &mut self.canvas.glyphs, cx, fy + 24, cw, hints, pal.text_dim);
     }
@@ -1517,25 +1608,7 @@ impl View {
         let start_y = body_top + 6 - self.scroll_y;
         let mut y = start_y;
 
-        // Guidance card.
-        let gh = 78;
-        if y + gh >= body_top && y <= body_bot {
-            draw_noir_card(self.canvas.px, w, h, cx, y, cw, gh, 10, &pal, None);
-            draw_sans_bold(self.canvas.px, w, h, &mut self.canvas.glyphs, cx + 16, y + 12, cw - 32, 13, "Adding Third-Party Repositories", pal.text);
-            draw_sans_sm(
-                self.canvas.px,
-                w,
-                h,
-                &mut self.canvas.glyphs,
-                cx + 16,
-                y + 34,
-                cw - 32,
-                "Repository publisher trust is configured explicitly in Spindle:",
-                pal.text_dim,
-            );
-            draw_mono(self.canvas.px, w, h, &mut self.canvas.glyphs, cx + 16, y + 52, cw - 32, "pkg repo add NAME URL ED25519_PUBLIC_KEY", pal.accent);
-        }
-        y += gh + 12;
+        y = self.render_repo_form(cx, cw, y, body_top, body_bot);
 
         let repos = self.repos.clone();
         if repos.is_empty() {
@@ -1565,6 +1638,85 @@ impl View {
             }
             y += rh + 8;
         }
+    }
+
+    /// The Add Repository card (or, once checked, the trust question); returns the y below it.
+    fn render_repo_form(&mut self, cx: i32, cw: i32, y: i32, body_top: i32, body_bot: i32) -> i32 {
+        let (w, h) = (self.canvas.w, self.canvas.h);
+        let pal = self.canvas.pal;
+        if let Some((name, url, key)) = self.form.confirm.clone() {
+            let ch = 172;
+            if y + ch >= body_top && y <= body_bot {
+                draw_noir_card(self.canvas.px, w, h, cx, y, cw, ch, 10, &pal, Some(NOIR_AMBER));
+                draw_icon(self.canvas.px, w, h, &mut self.canvas.glyphs, cx + 16, y + 14, StoreIcon::Shield, NOIR_AMBER);
+                draw_sans_bold(self.canvas.px, w, h, &mut self.canvas.glyphs, cx + 38, y + 13, cw - 54, 14, &format!("Trust the publisher of \"{name}\"?"), pal.text);
+                draw_sans_sm(self.canvas.px, w, h, &mut self.canvas.glyphs, cx + 16, y + 40, cw - 32, &format!("Address: {url}"), pal.text_dim);
+                let grouped: Vec<&str> = (0..64).step_by(8).map(|i| &key[i..i + 8]).collect();
+                draw_mono(self.canvas.px, w, h, &mut self.canvas.glyphs, cx + 16, y + 60, cw - 32, &grouped.join(" "), NOIR_AMBER);
+                draw_sans_sm(self.canvas.px, w, h, &mut self.canvas.glyphs, cx + 16, y + 84, cw - 32, "Programs signed with this key can then be grafted and updated from this repository.", pal.text_dim);
+                draw_sans_sm(self.canvas.px, w, h, &mut self.canvas.glyphs, cx + 16, y + 102, cw - 32, "Check the key with the publisher. Only trust publishers you know.", pal.text_dim);
+                let by = y + ch - 44;
+                let push = by >= body_top && by + 28 <= body_bot;
+                self.draw_button_hit(cx + 16, by, 130, 28, "Trust and Add", ButtonStyle::Primary, Some(Hit::RepoTrust), push);
+                self.draw_button_hit(cx + 156, by, 90, 28, "Cancel", ButtonStyle::Normal, Some(Hit::RepoCancel), push);
+            }
+            return y + ch + 12;
+        }
+        let row_h = 58;
+        let ch = 44 + row_h * 3 + 44;
+        if y + ch >= body_top && y <= body_bot {
+            draw_noir_card(self.canvas.px, w, h, cx, y, cw, ch, 10, &pal, None);
+            draw_sans_bold(self.canvas.px, w, h, &mut self.canvas.glyphs, cx + 16, y + 12, cw - 32, 13, "Add a Repository", pal.text);
+            draw_sans_sm(self.canvas.px, w, h, &mut self.canvas.glyphs, cx + 16, y + 30, cw - 32, "A repository is another publisher's catalog. You'll be asked to confirm its key.", pal.text_dim);
+            let fw = (cw - 32).min(560);
+            let mut tp = TextFieldPalette::from_candy(&pal);
+            for k in 0..3 {
+                let fy = y + 52 + row_h as i32 * k as i32;
+                let err = self.form.errors[k];
+                draw_sans_sm(self.canvas.px, w, h, &mut self.canvas.glyphs, cx + 16, fy, fw, FIELD_LABELS[k], if err.is_some() { NOIR_ROSE } else { pal.text_dim });
+                let rect = TextFieldRect::new(cx + 16, fy + 16, fw, 26);
+                tp.border = if err.is_some() { NOIR_ROSE } else { pal.rim };
+                let focused = self.form.focus == Some(k);
+                self.form.fields[k].render(self.canvas.px, w, h, rect, focused, &tp);
+                if fy + 16 >= body_top && fy + 42 <= body_bot {
+                    self.push_hit(rect.x, rect.y, rect.w, rect.h, Hit::RepoField(k));
+                }
+                if let Some(e) = err {
+                    draw_sans_sm(self.canvas.px, w, h, &mut self.canvas.glyphs, cx + 16 + fw + 10, fy + 21, (cw - fw - 42).max(0), e, NOIR_ROSE);
+                }
+            }
+            let by = y + ch - 40;
+            let push = by >= body_top && by + 28 <= body_bot;
+            self.draw_button_hit(cx + 16, by, 150, 28, "Add Repository...", ButtonStyle::Primary, Some(Hit::RepoAdd), push);
+            if self.form.errors.iter().any(|e| e.is_some()) {
+                draw_sans_sm(self.canvas.px, w, h, &mut self.canvas.glyphs, cx + 178, by + 7, cw - 194, "Fix the fields marked in red.", NOIR_ROSE);
+            }
+            if let Some(k) = self.form.focus {
+                self.form.fields[k].render_context_menu(self.canvas.px, w, h, &tp);
+            }
+        }
+        y + ch + 12
+    }
+
+    /// Adds the repository the person just trusted, then gets its catalog.
+    fn add_repo(&mut self, window: &mut Window) {
+        let Some((name, url, key)) = self.form.confirm.take() else { return };
+        let line = format!("{name} {url} {key}");
+        sex_pdx::serial_record!("[store.repo.add] name={} key={}", name, &key[..16]);
+        let mut added = false;
+        self.job(window, &format!("Adding repository {name}..."), |win| {
+            let done = just(ask(win, p::REPO_ADD, line.as_bytes()));
+            if done.status != w::OK { return done; }
+            added = true;
+            let mut more = refresh(win);
+            let mut lines = done.lines;
+            lines.append(&mut more.lines);
+            Done { status: more.status, lines }
+        });
+        if added { self.form.clear(); }
+        self.load_repos(window);
+        self.mode = Mode::Repos;
+        self.render(window, None);
     }
 
     fn job(&mut self, window: &mut Window, what: &str, run: impl FnOnce(&mut Window) -> Done) {
@@ -1721,6 +1873,20 @@ impl View {
                 self.remove_repo(window);
                 return;
             }
+            Hit::RepoField(k) => {
+                self.form.focus = Some(k);
+            }
+            Hit::RepoAdd => {
+                self.form.focus = None;
+                self.form.confirm = self.form.check();
+            }
+            Hit::RepoTrust => {
+                self.add_repo(window);
+                return;
+            }
+            Hit::RepoCancel => {
+                self.form.confirm = None;
+            }
         }
         self.render(window, None);
     }
@@ -1849,7 +2015,7 @@ fn command(mut window: Window, line: &[u8]) -> ! {
         }
         b"repo" | b"rollback" => {
             let line = if op == b"repo" {
-                "Adding a repository is your trust decision: in Spindle, pkg repo add NAME URL KEY"
+                "Adding a repository asks you to trust its key: use Repositories in the sexshop window"
             } else {
                 "Going back a version is done in Spindle: pkg rollback NAME"
             };
@@ -1926,13 +2092,11 @@ pub extern "C" fn _start() -> ! {
         shots: Vec::new(),
         repos: Vec::new(),
         repo_selected: 0,
+        form: RepoForm::new(),
         canvas,
     };
-    if !packages {
-        view.say(vec![
-            b"This run cannot install packages. Launch with `sexshop` for package grants.".to_vec(),
-        ]);
-    }
+    // The system's own sexshop may graft without `+pkg` (Files knows it by its folder);
+    // a copy elsewhere is told so by Files' answer when it asks.
     view.reload(&mut window);
     sex_pdx::serial_record!("[store.updates] count={}", view.updates());
     view.render(&mut window, None);
@@ -1946,7 +2110,23 @@ pub extern "C" fn _start() -> ! {
                 continue;
             }
             Event::Pointer(pt) => {
+                // The Add Repository fields take their own clicks, drags and menus.
+                if view.mode == Mode::Repos && view.form.confirm.is_none() {
+                    if let Some(k) = view.form_target(pt) {
+                        let fe = view.form.fields[k].handle_pointer(&mut window, pt);
+                        if fe.handled {
+                            if matches!(pt.kind, PointerKind::Down { .. }) {
+                                view.form.focus = Some(k);
+                            }
+                            view.render(&mut window, None);
+                            continue;
+                        }
+                    }
+                }
                 let hit = view.hit_at(pt.x as i32, pt.y as i32);
+                if matches!(pt.kind, PointerKind::Down { button: 0 }) && !matches!(hit, Some(Hit::RepoField(_))) {
+                    view.form.focus = None;
+                }
                 match pt.kind {
                     PointerKind::Move => {
                         if view.hovered != hit {
@@ -1984,6 +2164,37 @@ pub extern "C" fn _start() -> ! {
             }
             _ => continue,
         };
+
+        if view.mode == Mode::Repos {
+            if view.form.confirm.is_some() {
+                // The trust question is answered with its buttons; Esc says no.
+                if key.code == ESC {
+                    view.form.confirm = None;
+                    view.render(&mut window, None);
+                }
+                continue;
+            }
+            if let Some(k) = view.form.focus {
+                if key.code == ESC {
+                    view.form.focus = None;
+                } else {
+                    let fe = view.form.fields[k].handle_key(&mut window, key);
+                    if fe.changed {
+                        view.form.errors[k] = None;
+                    }
+                    if fe.submitted {
+                        if k < 2 {
+                            view.form.focus = Some(k + 1);
+                        } else {
+                            view.form.focus = None;
+                            view.form.confirm = view.form.check();
+                        }
+                    }
+                }
+                view.render(&mut window, None);
+                continue;
+            }
+        }
 
         if key.control && key.code == KEY_A && !view.filter.is_empty() {
             view.typing = true;
