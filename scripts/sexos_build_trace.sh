@@ -121,11 +121,13 @@ run_stage() {
       # Programs and BOOT services alike: the loaders refuse code holding WRPKRU/XRSTOR
       # bytes at any offset. A displacement that holds them by chance moves when the
       # binary links with its sections in another order: programs read SEX_LAYOUT_SEED
-      # in build.rs, services get the same shuffle as link arguments.
+      # in build.rs, services get the same shuffle as link arguments. A big program
+      # (Gestalt: 44 MiB of code) averages 2-5 chance hits per layout, so a clean one can
+      # take a few hundred tries; each relink takes about 3 s.
       local seed=0 shuffle=""
       while ! python3 scripts/key_bytes.py "$src"; do
           seed=$((seed + 1))
-          [[ $seed -le 64 ]] || { echo "[FAIL] $src holds a refused instruction at every layout tried"; exit 1; }
+          [[ $seed -le 512 ]] || { echo "[FAIL] $src holds a refused instruction at every layout tried"; exit 1; }
           echo "[layout] $src: linking again with SEX_LAYOUT_SEED=$seed"
           if [[ ${stage_target:-$TARGET} != x86_64-sex-app.json && ${stage_target:-$TARGET} != x86_64-sex-std.json ]]; then
             shuffle="-C link-arg=--shuffle-sections=.rodata*=$seed -C link-arg=--shuffle-sections=.text*=$seed"
