@@ -117,7 +117,14 @@ fn main() {
         if after == 0 { break; }
         script.dispatch("tick").unwrap();
     }
-    for _ in 0..(if round == 0 { ticks } else { after }) {
+    for t in 0..(if round == 0 { ticks } else { after }) {
+        // Lay out now and then, as the browser does, so scripts see real boxes.
+        if t % 40 == 39 {
+            let sheet_refs: Vec<&str> = sheets.iter().map(|s| s.as_str()).collect();
+            let st = sex_html::styles_at(&script.page().dom, &sheet_refs, w, h, 0, &mut sex_html::Timeline::starting_at(0)).0;
+            let laid = sex_html::layout::layout_in(&script.page().dom, &st, w, h, &mut fonts);
+            script.page_mut().set_boxes(&laid.boxes);
+        }
         let asked = std::mem::take(&mut script.page_mut().fetches);
         for ask in &asked {
             let abs = sex_html::url::resolve(&url, &ask.url).unwrap_or(ask.url.clone());

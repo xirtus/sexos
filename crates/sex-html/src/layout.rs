@@ -740,7 +740,9 @@ impl<'a> Layout<'a> {
             if let Some(base) = first_baseline { self.marker(n, s, cx, base); }
         }
         if s.hidden { self.items.truncate(bg_index); }
-        if !s.hidden { self.boxes.push((n, [bx, by, used, height])); }
+        // visibility:hidden still takes room and has a box (pages measure it: YouTube's
+        // thumbnails stay hidden until they load, and load only once they have a size).
+        self.boxes.push((n, [bx, by, used, height]));
         BlockResult { height, margin_top: mt, margin_bottom: mb, first_baseline, width: used + ml + mr }
     }
 
@@ -1055,6 +1057,10 @@ impl<'a> Layout<'a> {
                     (None, Some(h), _) => (if tag == "img" { h } else { 300 }, h),
                     _ => if tag == "img" { (0, 0) } else { (300, 150) },
                 };
+                // min-width/min-height hold for replaced elements too (YouTube's
+                // thumbnails: min-height:1px, so they count as in view and load).
+                let w = w.max(s.min_width.resolve(cw).unwrap_or(0));
+                let h = h.max(match s.min_height { Len::Pct(_) | Len::Mix(..) => self.def_h.and_then(|d| s.min_height.resolve(d)).unwrap_or(0), m => m.resolve(0).unwrap_or(0) });
                 let alt = String::from(self.dom.attr(n, "alt").unwrap_or(""));
                 if w > 0 && h > 0 { self.items.push(Item::Image { x: s.border[LEFT], y: s.border[TOP], w, h, src, alt }); }
                 (w + s.border[LEFT] + s.border[RIGHT], h + s.border[TOP] + s.border[BOTTOM])
@@ -1075,7 +1081,6 @@ impl<'a> Layout<'a> {
         let mut boxes = core::mem::replace(&mut self.boxes, saved_boxes);
         if !boxes.iter().any(|(b, _)| *b == n) { boxes.push((n, [0, 0, w, h])); }
         for (_, r) in &mut boxes { r[0] += m_l; r[1] += m_t; }
-        if s.hidden { boxes.clear(); }
         for i in &mut items { i.offset(m_l, m_t); }
         let mut links = links;
         for l in &mut links { l.x += m_l; l.y += m_t; }

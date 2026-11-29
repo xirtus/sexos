@@ -5654,19 +5654,75 @@
   class File extends Blob { constructor(parts, name, opts) { super(parts, opts); this.name = String(name); this.lastModified = Date.now(); } }
   // Observers: everything counts as on screen and at its laid-out size, once, soon after
   // it is observed (pages use them to start lazy loading and animations).
+  // Watched elements are checked against the viewport after layouts (every 100 ms while
+  // any are watched): an entry goes out when one first has a box and whenever it moves
+  // in or out of view. Pages act only on entries with a real size: YouTube's
+  // thumbnails ask for intersectionRect.height > 0 before they set a src, so the old
+  // "everything intersects at once, before layout" answer left them empty.
+  const ioAll = new Set(), ioSince = new WeakMap();
+  let ioTimer = null;
+  function ioMargin(m, w, h) {
+    const p = String(m || '0px').trim().split(/\s+/).map((v, i) => { const n = parseFloat(v) || 0; return /%$/.test(v) ? n / 100 * (i % 2 ? w : h) : n; });
+    const [t, r = t, b = t, l = r] = p;
+    return { t, r, b, l };
+  }
+  function ioSweep() {
+    ioTimer = null;
+    const vw = view(), W = +vw[0] || 0, Hh = +vw[1] || 0;
+    // Before any layout (or without one, as in tests) entries go out at once.
+    const de = document.documentElement, laidOut = !!de && de.getBoundingClientRect().height > 0;
+    for (const io of ioAll) {
+      const m = ioMargin(io.rootMargin, W, Hh);
+      const rootR = io.root && io.root.getBoundingClientRect ? io.root.getBoundingClientRect() : { left: 0, top: 0, right: W, bottom: Hh, width: W, height: Hh };
+      const out = [];
+      for (const [el, was] of io._els) {
+        if (!el.isConnected) continue;
+        const r = el.getBoundingClientRect();
+        // Not laid out yet: wait for a layout (up to a second) before the first entry.
+        if (was === undefined && r.width === 0 && r.height === 0 && laidOut && performance.now() - (ioSince.get(el) || 0) < 1000) continue;
+        const L = Math.max(r.left, rootR.left - m.l), T = Math.max(r.top, rootR.top - m.t);
+        const R = Math.min(r.right, rootR.right + m.r), B = Math.min(r.bottom, rootR.bottom + m.b);
+        const iw = Math.max(0, R - L), ih = Math.max(0, B - T);
+        const inside = R >= L && B >= T && (iw > 0 || ih > 0 || (r.width === 0 && r.height === 0));
+        const area = r.width * r.height;
+        const ratio = inside ? (area > 0 ? iw * ih / area : 1) : 0;
+        // An element seen at zero size is reported again once it has an area in view.
+        const state = inside ? (iw > 0 && ih > 0 ? 2 : 1) : 0;
+        if (was !== undefined && was === state) continue;
+        io._els.set(el, state);
+        const ir = inside ? new DOMRectReadOnly(L, T, iw, ih) : new DOMRectReadOnly(0, 0, 0, 0);
+        out.push(new IntersectionObserverEntry({ target: el, isIntersecting: inside, intersectionRatio: ratio, boundingClientRect: r, intersectionRect: ir, rootBounds: rootR, time: performance.now(), isVisible: inside }));
+      }
+      if (out.length) { try { io._cb(out, io); } catch (e) { log(2, [e]); } }
+    }
+    if (ioAll.size && !ioTimer) ioTimer = setTimeout(ioSweep, 100);
+  }
+  // Pages test 'isIntersecting' in IntersectionObserverEntry.prototype; without it
+  // YouTube loads a polyfill that measures with documentElement.clientHeight and
+  // never sees anything in view.
+  class IntersectionObserverEntry {
+    constructor(init) { this._i = init || {}; }
+    get target() { return this._i.target; }
+    get isIntersecting() { return !!this._i.isIntersecting; }
+    get intersectionRatio() { return this._i.intersectionRatio || 0; }
+    get boundingClientRect() { return this._i.boundingClientRect; }
+    get intersectionRect() { return this._i.intersectionRect; }
+    get rootBounds() { return this._i.rootBounds; }
+    get time() { return this._i.time; }
+    get isVisible() { return !!this._i.isVisible; }
+  }
+  function ioSoon() { if (!ioTimer) ioTimer = setTimeout(ioSweep, 0); }
   class IntersectionObserver {
-    constructor(cb, opts) { this._cb = cb; this._els = new Set(); this.root = (opts && opts.root) || null; this.rootMargin = (opts && opts.rootMargin) || '0px'; this.thresholds = [].concat((opts && opts.threshold) || 0); }
+    constructor(cb, opts) { this._cb = cb; this._els = new Map(); this.root = (opts && opts.root) || null; this.rootMargin = (opts && opts.rootMargin) || '0px'; this.thresholds = [].concat((opts && opts.threshold) || 0); }
     observe(el) {
       if (!el || this._els.has(el)) return;
-      this._els.add(el);
-      setTimeout(() => {
-        if (!this._els.has(el)) return;
-        const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 };
-        try { this._cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r, rootBounds: null, time: performance.now() }], this); } catch (e) { log(2, [e]); }
-      }, 0);
+      this._els.set(el, undefined);
+      ioSince.set(el, performance.now());
+      ioAll.add(this);
+      ioSoon();
     }
-    unobserve(el) { this._els.delete(el); }
-    disconnect() { this._els.clear(); }
+    unobserve(el) { this._els.delete(el); if (!this._els.size) ioAll.delete(this); }
+    disconnect() { this._els.clear(); ioAll.delete(this); }
     takeRecords() { return []; }
   }
   class ResizeObserver {
@@ -5868,7 +5924,7 @@
     DOMException, DOMRect, DOMRectReadOnly, Range, Animation, KeyframeEffect, ShadowRoot, HTMLSlotElement, CSSStyleSheet,
     MessageEvent, MessagePort, MessageChannel, BroadcastChannel, postMessage, DOMParser, XMLSerializer, Intl,
     customElements, atob, btoa, TextEncoder, TextDecoder, structuredClone, AbortController, AbortSignal, Blob, File,
-    IntersectionObserver, ResizeObserver, MutationObserver, PerformanceObserver, Image, Option, crypto, CSS,
+    IntersectionObserver, IntersectionObserverEntry, ResizeObserver, MutationObserver, PerformanceObserver, Image, Option, crypto, CSS,
     requestIdleCallback, cancelIdleCallback: id => { timers.delete(id); },
     HTMLDivElement, HTMLSpanElement, HTMLParagraphElement, HTMLHeadingElement,
     HTMLScriptElement, HTMLStyleElement, HTMLLinkElement, HTMLIFrameElement, HTMLUListElement, HTMLOListElement, HTMLLIElement,

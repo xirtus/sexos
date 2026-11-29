@@ -238,7 +238,8 @@ impl Document {
     }
     pub fn set_pointer_styles(&mut self, styles: &[Option<sex_html::style::Style>]) {
         self.pointer_events.clear();
-        self.pointer_events.extend(styles.iter().map(|s| s.as_ref().is_some_and(|s| s.pointer_events)));
+        // A visibility:hidden element has a box but takes no clicks.
+        self.pointer_events.extend(styles.iter().map(|s| s.as_ref().is_some_and(|s| s.pointer_events && !s.hidden)));
     }
     pub fn accepts_pointer(&self, node: NodeId) -> bool {
         self.pointer_events.get(node).copied().unwrap_or(true)
