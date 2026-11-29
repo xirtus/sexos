@@ -145,7 +145,8 @@ mod shell {
     mod access_glue{pub unsafe fn key(_:u8,_:u64)->bool{false}}
     // Program tray items and notification replies (tray_items.rs) have their own host test.
     mod tray_items_glue{pub unsafe fn key(_:u8,_:u64)->bool{false}}
-    mod spotlight_glue{pub unsafe fn key(_:u8,_:u64)->bool{false} pub unsafe fn toggle(){}}
+    mod spotlight_glue{pub unsafe fn key(_:u8,_:u64)->bool{false} pub unsafe fn toggle(){} pub unsafe fn is_open()->bool{false} pub unsafe fn close(_:&str){}}
+    mod notify_center_glue{pub unsafe fn key(_:u8,_:u64)->bool{false} pub unsafe fn is_open()->bool{false} pub unsafe fn close(_:&str){}}
     mod silkbar_menus_glue{pub unsafe fn key(_:u8,_:u64)->bool{false}}
     mod bg_apps_glue{pub unsafe fn close_window(_:u64)->bool{false}}
     unsafe fn is_closeable_surface(_:u64)->bool{false}
