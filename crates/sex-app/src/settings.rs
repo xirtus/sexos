@@ -110,3 +110,67 @@ pub fn password_set() -> Result<bool, Error> {
     use sex_pdx::config::schema::secret as s;
     password(s::STATE, b"").map(|status| status == s::OK)
 }
+
+fn account_reply(m: &sex_pdx::PdxMessage) -> bool {
+    m.type_id == 1 && m.caller_pd == FILES && sex_pdx::config::schema::account::decode_reply(m.arg0).is_some()
+}
+
+/// Sends account words to Files (`sex_config::account`) and waits for the one answer
+/// the last of them gets: (status, value).
+fn account_call(words: &[(u64, u64)]) -> Result<(u8, u64), Error> {
+    use sex_pdx::config::schema::account as a;
+    for &(x, y) in words {
+        let answered = a::answered(x as u8);
+        loop {
+            let call = if answered { sex_pdx::pdx_call_wait } else { sex_pdx::pdx_call };
+            match call(sex_pdx::SLOT_STORAGE, a::OP, x, y, 0) {
+                (0, _) => break,
+                (sex_pdx::ERR_SERVICE_NOT_READY, _) => sex_pdx::sys_yield(),
+                _ => return Err(UNAVAILABLE),
+            }
+        }
+    }
+    let give_up = sex_pdx::get_ticks().saturating_add(5_000);
+    loop {
+        let m = match mailbox::take(account_reply).or_else(|| sex_pdx::pdx_try_listen_raw(0)) {
+            Some(m) => m,
+            None => {
+                if sex_pdx::get_ticks() > give_up { return Err(UNAVAILABLE); }
+                let _ = sex_pdx::sys_wait_self_ticks(2);
+                continue;
+            }
+        };
+        if account_reply(&m) { return a::decode_reply(m.arg0).ok_or(UNAVAILABLE); }
+        if is_answer(&m) || m.caller_pd == super::SHELL { mailbox::put(m); }
+    }
+}
+
+/// This computer's account as the lock screen shows it: its name (copied into `name`,
+/// its length returned) and what it can sign in with. None when no account is named yet.
+pub fn account(name: &mut [u8; sex_pdx::config::schema::account::NAME_MAX]) -> Result<Option<(usize, sex_pdx::config::schema::account::Info)>, Error> {
+    use sex_pdx::config::schema::{account as a, wire};
+    let (status, value) = account_call(&[(wire::request(a::INFO, 0), 0)])?;
+    if status == a::NONE { return Ok(None); }
+    if status != a::OK { return Err(status); }
+    let info = a::Info::decode(value);
+    let len = info.name_len as usize;
+    for k in 0..a::pieces(len) {
+        let (s, piece) = account_call(&[(wire::request(a::NAME, k as u16), 0)])?;
+        if s != a::OK { return Err(s); }
+        a::take_piece(name, len, k, piece);
+    }
+    Ok(Some((len.min(a::NAME_MAX), info)))
+}
+/// Names the account (Settings only); the first name makes the account.
+pub fn set_account_name(name: &[u8]) -> Result<(), Error> {
+    use sex_pdx::config::schema::account as a;
+    let mut words = [(0u64, 0u64); a::NAME_MAX / 8 + 1];
+    let mut n = 0;
+    for w in a::name_requests(name) { words[n] = w; n += 1; }
+    match account_call(&words[..n])?.0 { a::OK => Ok(()), s => Err(s) }
+}
+/// Sets the account's picture (Settings only).
+pub fn set_account_picture(picture: sex_pdx::config::schema::account::Picture) -> Result<(), Error> {
+    use sex_pdx::config::schema::{account as a, wire};
+    match account_call(&[(wire::request(a::SET_PICTURE, 0), picture.code() as u64)])?.0 { a::OK => Ok(()), s => Err(s) }
+}

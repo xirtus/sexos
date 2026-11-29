@@ -20,6 +20,7 @@ pub use noir_ui::{
 #[cfg(test)]
 pub use noir_ui::{NOIR_CANVAS, NOIR_CARD, NOIR_SIDEBAR, NOIR_TOP_SPECULAR};
 
+use sex_config::account::{Picture, COLOURS as AVATAR_COLOURS, NAME_MAX};
 use sex_config::{id, Config, Key, Kind, KEYS, LAYOUTS, ZONES};
 use sex_theme::candy_ui::{
     button_text_color, draw_candy_badge, draw_candy_button, draw_candy_panel, draw_candy_selection_row, draw_candy_toggle,
@@ -486,6 +487,8 @@ fn format_size_short(sectors: u64, out: &mut [u8; 16]) -> usize {
 /// Top-level macOS Noir System Settings sidebar categories + fallback schema view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidebarView {
+    /// The person's own account: picture, name, password, sign-in options, Leeloo Passport.
+    Accounts,
     Appearance,
     Network,
     Wifi,
@@ -876,7 +879,7 @@ pub struct SidebarItem {
     pub gap: bool,
 }
 
-pub const SIDEBAR_ITEMS: [SidebarItem; 16] = [
+pub const SIDEBAR_ITEMS: [SidebarItem; 17] = [
     SidebarItem { label: "Wi-Fi", view: SidebarView::Wifi, icon: Icon::Network, badge_color: 0x003B_82F6, schema_section: "privacy", gap: false },
     SidebarItem { label: "Bluetooth", view: SidebarView::Bluetooth, icon: Icon::Bluetooth, badge_color: 0x0025_63EB, schema_section: "bluetooth", gap: false },
     SidebarItem { label: "Appearance", view: SidebarView::Appearance, icon: Icon::Appearance, badge_color: 0x0033_3A4D, schema_section: "appearance", gap: true },
@@ -887,6 +890,7 @@ pub const SIDEBAR_ITEMS: [SidebarItem; 16] = [
     SidebarItem { label: "Keyboard", view: SidebarView::Keyboard, icon: Icon::Keyboard, badge_color: 0x0063_66F1, schema_section: "keyboard", gap: false },
     SidebarItem { label: "Accessibility", view: SidebarView::Accessibility, icon: Icon::Accessibility, badge_color: 0x0022_77F6, schema_section: "accessibility", gap: false },
     SidebarItem { label: "Lock Screen & Power", view: SidebarView::Power, icon: Icon::Power, badge_color: 0x0016_A34A, schema_section: "session", gap: true },
+    SidebarItem { label: "Users & Accounts", view: SidebarView::Accounts, icon: Icon::Person, badge_color: 0x00DB_2777, schema_section: "privacy", gap: false },
     SidebarItem { label: "Date & Time", view: SidebarView::DateTime, icon: Icon::Clock, badge_color: 0x0071_7A8C, schema_section: "time", gap: false },
     SidebarItem { label: "Privacy & Security", view: SidebarView::Privacy, icon: Icon::Privacy, badge_color: 0x0010_B981, schema_section: "privacy", gap: false },
     SidebarItem { label: "Apps & Notifications", view: SidebarView::Apps, icon: Icon::Apps, badge_color: 0x00A8_55F7, schema_section: "open", gap: false },
@@ -1235,6 +1239,10 @@ pub enum UiAction {
     WifiFocusSsid,
     WifiFocusPass,
     WifiJoinSubmit,
+    FocusAccountName,
+    SaveAccountName,
+    SetAvatarColour(u8),
+    SetAvatarLips(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1249,6 +1257,51 @@ pub struct HitRect {
 impl HitRect {
     pub const fn contains(self, px: i32, py: i32) -> bool {
         px >= self.x && py >= self.y && px < self.x + self.w && py < self.y + self.h
+    }
+}
+
+/// The account as Files keeps it (`sex_config::account`), and the name being typed.
+pub struct AccountState {
+    /// Files answered; false until then (or when it could not be asked).
+    pub loaded: bool,
+    /// An account exists (it has a name).
+    pub exists: bool,
+    pub name: [u8; NAME_MAX],
+    pub name_len: usize,
+    pub picture: Picture,
+    pub password_set: bool,
+    pub phone: bool,
+    pub two_step: bool,
+    /// The name field while it has the keys.
+    pub editing: bool,
+    pub edit: [u8; NAME_MAX],
+    pub edit_len: usize,
+}
+
+impl AccountState {
+    pub const fn new() -> Self {
+        Self {
+            loaded: false, exists: false, name: [0; NAME_MAX], name_len: 0, picture: Picture { colour: 0, lips: false },
+            password_set: false, phone: false, two_step: false, editing: false, edit: [0; NAME_MAX], edit_len: 0,
+        }
+    }
+    pub fn name(&self) -> &[u8] { &self.name[..self.name_len] }
+    pub fn edit_bytes(&self) -> &[u8] { &self.edit[..self.edit_len] }
+    /// Starts typing in the name field, from the saved name.
+    pub fn start_edit(&mut self) {
+        self.edit = self.name;
+        self.edit_len = self.name_len;
+        self.editing = true;
+    }
+    pub fn type_char(&mut self, c: u8) {
+        if self.edit_len < NAME_MAX && (0x20..0x7F).contains(&c) { self.edit[self.edit_len] = c; self.edit_len += 1; }
+    }
+    /// Removes the last character (a whole UTF-8 character).
+    pub fn backspace(&mut self) {
+        while self.edit_len > 0 {
+            self.edit_len -= 1;
+            if self.edit[self.edit_len] & 0xC0 != 0x80 { break; }
+        }
     }
 }
 
@@ -1313,6 +1366,7 @@ pub struct GuiState {
     pub about: AboutState,
     pub grant_rows: [grants::Row; grants::ROWS_MAX],
     pub grant_count: usize,
+    pub account: AccountState,
 }
 
 impl GuiState {
@@ -1355,6 +1409,7 @@ impl GuiState {
             about: AboutState::new(),
             grant_rows: [grants::Row::EMPTY; grants::ROWS_MAX],
             grant_count: 0,
+            account: AccountState::new(),
         }
     }
 
@@ -1535,21 +1590,28 @@ pub fn render_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut
     }
     gui.push_hit(sbx, sby, if m.query_len > 0 { sbw - 24 } else { sbw }, sbh, UiAction::FocusSearch);
 
-    // The machine card (About), when the window is tall enough for it and every pane.
+    // The person's account card, as on a Mac: picture, name, and what it is. It opens
+    // Users & Accounts. Shown when the window is tall enough for it and every pane.
     let gaps = SIDEBAR_ITEMS.iter().filter(|it| it.gap).count() as i32;
     let rows_n = SIDEBAR_ITEMS.len() as i32;
     let with_card = hi >= 52 + 58 + rows_n * 30 + gaps * 12 + 12;
     let mut sy = 52;
     if with_card {
         let prof_h = 48;
+        if gui.view == SidebarView::Accounts && !m.searching() {
+            fill_rounded_rect(buf, w, h, sbx - 2, sy - 2, sbw + 4, prof_h + 4, 12, pal.accent);
+        }
         draw_noir_card(buf, w, h, sbx, sy, sbw, prof_h, 10, &pal);
-        fill_rounded_rect(buf, w, h, sbx + 8, sy + 9, 30, 30, 8, 0x0026_2122);
-        draw_sexos_lips(buf, w, h, sbx + 23, sy + 24, 22, true);
-        draw_sans_bold(buf, w, h, g, sbx + 45, sy + 8, sbw - 54, 13, b"SexOS", pal.text);
-        let badge = gui.about.slot_badge();
-        let sub: &[u8] = if gui.about.slot_len > 0 { badge } else { b"This computer" };
-        draw_sans_sm(buf, w, h, g, sbx + 45, sy + 25, sbw - 54, sub, pal.text_dim);
-        gui.push_hit(sbx, sy, sbw, prof_h, UiAction::SelectView(SidebarView::About));
+        let account_name = if gui.account.exists { gui.account.name() } else { &b""[..] };
+        draw_avatar(buf, w, h, g, sbx + 24, sy + 24, 16, gui.account.picture, account_name, 13);
+        if gui.account.exists {
+            draw_sans_bold(buf, w, h, g, sbx + 48, sy + 8, sbw - 56, 13, account_name, pal.text);
+            draw_sans_sm(buf, w, h, g, sbx + 48, sy + 25, sbw - 56, b"Leeloo Multipass account", pal.text_dim);
+        } else {
+            draw_sans_bold(buf, w, h, g, sbx + 48, sy + 8, sbw - 56, 13, b"Add your name", pal.accent);
+            draw_sans_sm(buf, w, h, g, sbx + 48, sy + 25, sbw - 56, b"Picture, password, sign-in", pal.text_dim);
+        }
+        gui.push_hit(sbx, sy, sbw, prof_h, UiAction::SelectView(SidebarView::Accounts));
         sy += prof_h + 10;
     }
     // Pane rows, as tall as fit (30 px down to 22 px), grouped by small gaps.
@@ -1625,6 +1687,7 @@ pub fn render_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut
             SidebarView::Privacy => render_privacy(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
             SidebarView::Install => render_storage_install(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
             SidebarView::Updates => render_updates(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
+            SidebarView::Accounts => render_accounts(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
             SidebarView::About => render_about(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
             _ => render_system_page(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
         }
@@ -2798,6 +2861,241 @@ fn render_wifi(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn render_accounts(
+    buf: &mut [u32],
+    w: usize,
+    h: usize,
+    g: &mut Glyphs,
+    gui: &mut GuiState,
+    _m: &Model,
+    pal: &CandyPalette,
+    x: i32,
+    mut y: i32,
+    cw: i32,
+    _top: i32,
+    _bot: i32,
+) -> i32 {
+    let start_y = y;
+    let acct_name: [u8; NAME_MAX] = gui.account.name;
+    let shown_name = if gui.account.editing { gui.account.edit_bytes() } else { &acct_name[..gui.account.name_len] };
+    let mut shown = [0u8; NAME_MAX];
+    let shown_len = shown_name.len();
+    shown[..shown_len].copy_from_slice(shown_name);
+    let picture = gui.account.picture;
+
+    // The picture, large, with the name under it.
+    let card_h = 250;
+    draw_noir_card(buf, w, h, x, y, cw, card_h, 12, pal);
+    let acx = x + cw / 2;
+    draw_avatar(buf, w, h, g, acx, y + 62, 44, picture, &shown[..shown_len], 26);
+    if gui.account.exists {
+        let nw = g.measure(1, 20, &acct_name[..gui.account.name_len]).min(cw - 40);
+        draw_sans_bold(buf, w, h, g, acx - nw / 2, y + 116, cw - 40, 20, &acct_name[..gui.account.name_len], pal.text);
+        let sub: &[u8] = b"Keyholder \xE2\x80\xA2 signs in at the lock screen";
+        let sw = g.measure(0, 11, sub).min(cw - 40);
+        draw_sans_sm(buf, w, h, g, acx - sw / 2, y + 144, cw - 40, sub, pal.text_dim);
+    } else {
+        let msg: &[u8] = b"This computer has no account name yet. Type your name below.";
+        let mw = g.measure(0, 13, msg).min(cw - 40);
+        draw_sans(buf, w, h, g, acx - mw / 2, y + 120, cw - 40, msg, pal.accent);
+    }
+    // Picture colours, then the lips instead of the initial.
+    let dot = 22;
+    let gap = 8;
+    let n = AVATAR_COLOURS.len() as i32;
+    let row_w = n * dot + (n - 1) * gap + gap * 3 + 2 * dot;
+    let mut dx = acx - row_w / 2;
+    let dy = y + 176;
+    for (i, _) in AVATAR_COLOURS.iter().enumerate() {
+        let act = UiAction::SetAvatarColour(i as u8);
+        let p = Picture { colour: i as u8, lips: false };
+        if picture.colour as usize == i {
+            fill_circle(buf, w, h, dx + dot / 2, dy + dot / 2, dot / 2 + 3, pal.accent);
+            fill_circle(buf, w, h, dx + dot / 2, dy + dot / 2, dot / 2 + 1, pal.panel);
+        } else if gui.hovered == Some(act) {
+            fill_circle(buf, w, h, dx + dot / 2, dy + dot / 2, dot / 2 + 2, pal.hairline);
+        }
+        draw_avatar(buf, w, h, g, dx + dot / 2, dy + dot / 2, dot / 2, p, b"", 11);
+        gui.push_hit(dx, dy, dot, dot, act);
+        dx += dot + gap;
+    }
+    dx += gap * 2;
+    for lips in [false, true] {
+        let act = UiAction::SetAvatarLips(lips);
+        let p = Picture { colour: picture.colour, lips };
+        if picture.lips == lips {
+            fill_circle(buf, w, h, dx + dot / 2, dy + dot / 2, dot / 2 + 3, pal.accent);
+            fill_circle(buf, w, h, dx + dot / 2, dy + dot / 2, dot / 2 + 1, pal.panel);
+        }
+        draw_avatar(buf, w, h, g, dx + dot / 2, dy + dot / 2, dot / 2, p, if shown_len > 0 { &shown[..shown_len] } else { b"A" }, 11);
+        gui.push_hit(dx, dy, dot, dot, act);
+        dx += dot + gap;
+    }
+    let hint: &[u8] = b"Pick a colour, and your initial or the lips. Photos come with Leeloo Passport sync.";
+    let hw = g.measure(0, 11, hint).min(cw - 40);
+    draw_sans_sm(buf, w, h, g, acx - hw / 2, y + 212, cw - 40, hint, pal.text_dim);
+    y += card_h + 12;
+
+    // Name.
+    let missing = !gui.account.exists;
+    draw_noir_card(buf, w, h, x, y, cw, 86, 10, pal);
+    if missing && !gui.account.editing {
+        // Setup and Settings never fill this in: show where it goes.
+        fill_rounded_rect(buf, w, h, x + 10, y + 34, cw - 20, 40, 9, pal.accent);
+    }
+    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 13, b"Name", pal.text);
+    let field_w = cw - 28 - 96;
+    draw_account_name_field(buf, w, h, g, gui, pal, x + 14, y + 38, field_w, 32, &shown[..shown_len]);
+    let save_act = UiAction::SaveAccountName;
+    let can_save = gui.account.editing && gui.account.edit_len > 0;
+    let style = if can_save { ButtonStyle::Primary } else { ButtonStyle::Disabled };
+    draw_candy_button(buf, w, h, x + cw - 98, y + 41, 84, 26, 7, style, if can_save { gui.btn_state(save_act) } else { ButtonState::Rest }, pal);
+    draw_sans_bold(buf, w, h, g, x + cw - 82, y + 47, 70, 11, b"Save", button_text_color(style, pal));
+    if can_save { gui.push_hit(x + cw - 98, y + 41, 84, 26, save_act); }
+    y += 98;
+
+    // Password.
+    draw_noir_card(buf, w, h, x, y, cw, 64, 10, pal);
+    draw_sans_bold(buf, w, h, g, x + 14, y + 12, cw - 200, 13, b"Password", pal.text);
+    let pw_note: &[u8] = if gui.account.password_set { b"Set. Used at the lock screen and to open your encrypted home." } else { b"Not set: anyone at this computer can unlock it." };
+    draw_sans_sm(buf, w, h, g, x + 14, y + 34, cw - 200, pw_note, if gui.account.password_set { pal.text_dim } else { pal.accent });
+    let pw_act = UiAction::StartPassword;
+    let pw_label: &[u8] = if gui.account.password_set { b"Change Password..." } else { b"Set Password..." };
+    draw_candy_button(buf, w, h, x + cw - 166, y + 19, 152, 26, 7, ButtonStyle::Primary, gui.btn_state(pw_act), pal);
+    draw_sans_bold(buf, w, h, g, x + cw - 154, y + 25, 132, 11, pw_label, pal.text_on_accent);
+    gui.push_hit(x + cw - 166, y + 19, 152, 26, pw_act);
+    y += 76;
+
+    // Sign-in options and the Passport: what exists today, and what is on its way.
+    let rows: [(&[u8], &[u8], bool); 4] = [
+        (b"Sign in with your phone", b"Scan the lock screen's QR code with your iPhone or Android phone (Wink).", gui.account.phone),
+        (b"2-step verification", b"A 6-digit code from an authenticator app after your password.", gui.account.two_step),
+        (b"Recovery", b"Recovery phrase, your other devices, or Passport backup: no root needed.", false),
+        (b"Leeloo Passport", b"passport.xirtus.com: one account for this computer, your phone and the web.", false),
+    ];
+    let opts_h = 40 + rows.len() as i32 * 52;
+    draw_noir_card(buf, w, h, x, y, cw, opts_h, 10, pal);
+    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 13, b"Sign-in Options & Leeloo Passport", pal.text);
+    for (i, (title, note, on)) in rows.iter().enumerate() {
+        let ry = y + 36 + i as i32 * 52;
+        if i > 0 { fill_solid(buf, w, h, x + 14, ry, cw - 28, 1, pal.hairline); }
+        draw_sans(buf, w, h, g, x + 14, ry + 9, cw - 150, title, pal.text);
+        draw_sans_sm(buf, w, h, g, x + 14, ry + 29, cw - 150, note, pal.text_dim);
+        let (lbl, col): (&[u8], u32) = if *on { (b"On", pal.mint) } else { (b"Coming soon", pal.control) };
+        draw_candy_badge(buf, w, h, x + cw - 112, ry + 14, 98, 22, col, pal);
+        let lw = g.measure(1, 11, lbl);
+        draw_sans_bold(buf, w, h, g, x + cw - 63 - lw / 2, ry + 18, 90, 11, lbl, if *on { 0x000B_0D12 } else { pal.text_dim });
+    }
+    y += opts_h + 12;
+    y - start_y
+}
+
+/// The account name field: a click starts typing; Enter saves, Esc puts the saved name back.
+#[allow(clippy::too_many_arguments)]
+fn draw_account_name_field(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut GuiState, pal: &CandyPalette, x: i32, y: i32, iw: i32, ih: i32, value: &[u8]) {
+    let act = UiAction::FocusAccountName;
+    let focused = gui.account.editing;
+    let rim = if focused { pal.accent } else if gui.hovered == Some(act) { pal.rim_accent } else { pal.hairline };
+    fill_rounded_rect(buf, w, h, x, y, iw, ih, 7, rim);
+    fill_rounded_rect(buf, w, h, x + 1, y + 1, iw - 2, ih - 2, 6, pal.control);
+    let ty = y + (ih - CELL_H as i32) / 2;
+    if value.is_empty() && !focused {
+        draw_sans(buf, w, h, g, x + 10, ty, iw - 20, b"Your name", pal.text_dim);
+    } else {
+        draw_sans(buf, w, h, g, x + 10, ty, iw - 20, value, pal.text);
+        if focused {
+            let cx = x + 11 + g.measure(0, 13, value).min(iw - 24);
+            fill_solid(buf, w, h, cx, ty + 1, 1, 15, pal.accent);
+        }
+    }
+    gui.push_hit(x, y, iw, ih, act);
+}
+
+/// A filled anti-aliased circle.
+fn fill_circle(buf: &mut [u32], w: usize, h: usize, cx: i32, cy: i32, r: i32, color: u32) {
+    shade_circle(buf, w, h, cx, cy, r, color, color);
+}
+
+/// A disc shaded from `top` to `bottom`, its edge anti-aliased (4x4 samples a pixel).
+fn shade_circle(buf: &mut [u32], w: usize, h: usize, cx: i32, cy: i32, r: i32, top: u32, bottom: u32) {
+    if r <= 0 { return; }
+    let r16 = (r * 16) as i64;
+    for py in (cy - r - 1).max(0)..(cy + r + 1).min(h as i32) {
+        let t = (((py - (cy - r)).clamp(0, 2 * r)) * 255 / (2 * r).max(1)) as u32;
+        let color = blend_rgb(top, bottom, t);
+        for px in (cx - r - 1).max(0)..(cx + r + 1).min(w as i32) {
+            let mut n = 0u32;
+            for sy in 0..4 { for sx in 0..4 {
+                let (dx, dy) = ((px * 16 + sx * 4 + 2 - cx * 16) as i64, (py * 16 + sy * 4 + 2 - cy * 16) as i64);
+                if dx * dx + dy * dy <= r16 * r16 { n += 1; }
+            } }
+            if n == 0 { continue; }
+            let at = py as usize * w + px as usize;
+            buf[at] = blend_rgb(buf[at], color, n * 255 / 16);
+        }
+    }
+}
+
+/// `a` toward `b` by `t` of 255.
+fn blend_rgb(a: u32, b: u32, t: u32) -> u32 {
+    let ch = |s: u32| ((((a >> s) & 0xFF) * (255 - t) + ((b >> s) & 0xFF) * t) / 255) << s;
+    ch(16) | ch(8) | ch(0)
+}
+
+/// The account picture (`sex_config::account::Picture`) as the lock card draws it: a
+/// shaded disc with the name's first letter or the lips; a silhouette with no name.
+#[allow(clippy::too_many_arguments)]
+fn draw_avatar(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, cx: i32, cy: i32, r: i32, picture: Picture, name: &[u8], px: i32) {
+    let (top, bottom) = picture.shades();
+    shade_circle(buf, w, h, cx, cy, r, top, bottom);
+    if r < 12 && name.is_empty() { return; }
+    if picture.lips && !name.is_empty() {
+        draw_white_lips(buf, w, h, cx, cy, (r * 13 / 10) as u32);
+    } else if let Some(first) = core::str::from_utf8(name).ok().and_then(|s| s.chars().next()) {
+        let mut b = [0u8; 4];
+        let letter = first.to_uppercase().next().unwrap_or(first).encode_utf8(&mut b).as_bytes();
+        let lw = g.measure(1, px, letter);
+        g.draw_text(buf, w, h, cx - lw / 2 - 1, cy - px * 7 / 10, lw + 8, px, 1, letter, 0x00FF_FFFF);
+    } else {
+        // Head and shoulders.
+        fill_circle(buf, w, h, cx, cy - r / 4, r * 2 / 7, 0x00DD_E2EC);
+        let sr = r * 4 / 7;
+        let scy = cy + r * 3 / 5;
+        for py in (scy - sr).max(0)..(cy + r).min(h as i32) {
+            for px2 in (cx - sr).max(0)..(cx + sr).min(w as i32) {
+                let (dx, dy) = (px2 - cx, py - scy);
+                let (ex, ey) = (px2 - cx, py - cy);
+                if dx * dx + dy * dy <= sr * sr && ex * ex + ey * ey <= (r - 1) * (r - 1) {
+                    let at = py as usize * w + px2 as usize;
+                    buf[at] = 0x00DD_E2EC;
+                }
+            }
+        }
+    }
+}
+
+/// The brand lips in white, `width` wide, centred on (cx, cy).
+fn draw_white_lips(buf: &mut [u32], w: usize, h: usize, cx: i32, cy: i32, width: u32) {
+    let width = width.clamp(8, 256);
+    let mh = sex_pdx::brand::height_for(width) as i32;
+    let (x0, y0) = (cx - width as i32 / 2, cy - mh / 2);
+    let mut row = [0u8; 256];
+    for y in 0..mh {
+        sex_pdx::brand::coverage_row(width, y as u32, &mut row);
+        let py = y0 + y;
+        if py < 0 || py as usize >= h { continue; }
+        for x in 0..width as i32 {
+            let px = x0 + x;
+            let c = row[x as usize];
+            if c == 0 || px < 0 || px as usize >= w { continue; }
+            let at = py as usize * w + px as usize;
+            buf[at] = blend_rgb(buf[at], 0x00FF_FFFF, c as u32);
+        }
+    }
+}
+
+
+#[allow(clippy::too_many_arguments)]
 fn render_about(
     buf: &mut [u32],
     w: usize,
@@ -3201,7 +3499,7 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
     let (title, sub): (&[u8], &[u8]) = match s.step {
         Step::Layout => (b"Welcome to SexOS", b"A few quick choices and the desktop is yours. First, your keyboard layout."),
         Step::Zone => (b"Choose Your Time Zone", b"Type a city or region to narrow the list, then pick yours."),
-        Step::Account => (b"Create Your Account", b"A password locks your screen and protects your files."),
+        Step::Account => (b"Create Your Account", b"Your name greets you on the lock screen; a password locks it and protects your files."),
         Step::Idle => (b"Screen & Lock", b"What the computer does when you step away."),
         Step::Done => (b"You're All Set", b"Everything here can be changed later in Tatami."),
     };
@@ -3270,6 +3568,22 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
             }
         }
         Step::Account => {
+            // Your name, as the lock screen and Users & Accounts show it.
+            let name_focus = s.field == setup::Field::Name;
+            let empty = s.name_len == 0;
+            draw_sans_sm(buf, w, h, g, px + 2, ry, pw, if empty { b"Your name (still to fill in)" } else { b"Your name" }, if empty { pal.accent } else { pal.text_dim });
+            draw_noir_well(buf, w, h, px, ry + 20, pw, 34, 9, if name_focus || empty { pal.accent } else { pal.hairline }, &pal);
+            if empty && !name_focus {
+                draw_sans(buf, w, h, g, px + 14, ry + 29, pw - 28, b"Shown on the lock screen", pal.text_dim);
+            } else {
+                draw_sans(buf, w, h, g, px + 14, ry + 29, pw - 28, s.name(), pal.text);
+            }
+            if name_focus {
+                let tw = g.measure(0, 13, s.name()).min(pw - 30);
+                fill_solid(buf, w, h, px + 15 + tw, ry + 29, 2, 16, pal.accent);
+            }
+            gui.push_hit(px, ry + 20, pw, 34, UiAction::SetupFocus(0));
+            ry += 66;
             let boxes: [(setup::Field, &[u8], usize); 2] = [
                 (setup::Field::Password, b"Password", s.password_len),
                 (setup::Field::Confirm, b"Confirm password", s.confirm_len),
@@ -3286,7 +3600,7 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                 let dots = (*len).min(24) as i32;
                 for d in 0..dots { fill_rounded_rect(buf, w, h, bx + 14 + d * 12, ry + 33, 8, 8, 4, pal.text); }
                 if focused { fill_solid(buf, w, h, bx + 14 + dots * 12, ry + 29, 2, 16, pal.accent); }
-                gui.push_hit(bx, ry + 20, half, 34, UiAction::SetupFocus(k as u8));
+                gui.push_hit(bx, ry + 20, half, 34, UiAction::SetupFocus(k as u8 + 1));
             }
             ry += 66;
             let (hint, col): (&[u8], u32) = match (problem, s.needs()) {
@@ -3317,7 +3631,7 @@ pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui
                 b"Leeloo Multipass sign-in is coming soon: scan a code with your phone."
             };
             draw_sans_sm(buf, w, h, g, tx, ry + 38, pw - q - 40, line, pal.text_dim);
-            draw_sans_sm(buf, w, h, g, tx, ry + 58, pw - q - 40, b"Add it later in Privacy & Security.", pal.text_dim);
+            draw_sans_sm(buf, w, h, g, tx, ry + 58, pw - q - 40, b"Add it later in Users & Accounts.", pal.text_dim);
         }
         Step::Idle => {
             for (i, (label, ..)) in setup::IDLE.iter().enumerate() {
@@ -3646,6 +3960,17 @@ mod snapshots {
             render_gui(&mut buf, w, h, &mut g, &mut gui, &m);
             dump(&format!("page{:02}", i), &buf, w, h);
         }
+        // Users & Accounts with an account that has a name, a picture and a password.
+        gui.account.exists = true;
+        gui.account.loaded = true;
+        gui.account.name[..7].copy_from_slice(b"Andreas");
+        gui.account.name_len = 7;
+        gui.account.picture = Picture { colour: 1, lips: true };
+        gui.account.password_set = true;
+        gui.view = SidebarView::Accounts;
+        render_gui(&mut buf, w, h, &mut g, &mut gui, &m);
+        dump("accounts-named", &buf, w, h);
+        gui.account = AccountState::new();
         gui.view = SidebarView::Apps;
         render_gui(&mut buf, w, h, &mut g, &mut gui, &m);
         gui.open_menu(id::OPEN_PAGE, 0);
@@ -3659,6 +3984,10 @@ mod snapshots {
         render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
         dump("setup2-zone", &buf, w, h);
         s.next();
+        render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
+        dump("setup3-account-empty", &buf, w, h);
+        for c in b"Andreas" { s.typed(*c); }
+        s.enter();
         for c in b"secret" { s.typed(*c); }
         s.next();
         render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
