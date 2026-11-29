@@ -908,7 +908,9 @@ pub unsafe fn poll() {
         publish_overview_spaces();
     }
     // Nobody has used it for a while: it closes itself (x17: the strip held the screen).
+    // Not the screen-share picker: a program is waiting for the person's choice there.
     if is_mission_open()
+        && !crate::share_picking()
         && now.saturating_sub(*core::ptr::addr_of!(LAST_ACTIVITY_MS)) >= IDLE_CLOSE_MS
     {
         sex_pdx::serial_record!("[shell.overview.idle_close] after_ms={}", IDLE_CLOSE_MS);

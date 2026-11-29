@@ -84,3 +84,12 @@ test 45 was rolled back to 44. Whatever opens it, it can no longer hold the scre
   A still pointer sends no input, so the idle Shell never polled again after the 300 ms dwell.
   `Tracker::pending_ms` + `hot_corners_glue::wake()` (in `tray_wake`) wake it when the dwell ends.
   Host test `resting_in_a_corner_asks_for_a_wake`.
+
+## Round 7: the share picker is not idle-closed
+
+CI "Browser gates" (program_web_screenshare_gate) on 754fb1ee: the picker vanished
+before the person's click. A program's share request opens the overview grid through
+`OVERVIEW.open_grid` directly, which never called `note_activity()`, so the 10 s idle
+close saw a stale time and closed it at once (`share_finish(None)`). The share path now
+notes activity, and the idle close skips an open share picker (`share_picking()`), since
+a program is waiting on the person's choice; Esc or a click elsewhere still says no.
