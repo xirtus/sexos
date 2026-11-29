@@ -666,6 +666,14 @@ fn program_target(k: usize) -> u32 {
 fn program_index(target: u32) -> Option<usize> {
     sex_pdx::app_catalog::INCARNATIONS.iter().filter(|i| i.app == sex_pdx::app_catalog::App::Program).position(|i| i.target == target)
 }
+/// The program just read is the system terminal Shell opened for the person: its run
+/// holds `+launch` (console relay authority), as Spindle's `spindle` command gives it.
+pub fn grant_terminal_launch() {
+    let args = unsafe { &mut *core::ptr::addr_of_mut!(LOADED_ARGS) };
+    let token = sex_pdx::console_relay::GRANT_TOKEN;
+    args.0[..token.len()].copy_from_slice(token);
+    args.1 = token.len();
+}
 pub fn loaded(path: &[u8]) {
     let system = path.strip_prefix(sex_pdx::program_store::BIN).is_some_and(|n| !n.is_empty() && !n.contains(&b'/'));
     loaded_from(path, system);
@@ -1010,6 +1018,10 @@ pub fn handle(caller: u32, caller_task: u32, a: u64, offset: u64, length: u64) -
             if !crate::spindle_history::live(caller) { return w::reply(r.seq, w::DENIED, 0); }
             // The desktop's terminal is up and talking: a system on trial passes.
             crate::updater::on_healthy();
+            // The console's desk: lines a terminal handed it to run (`console_relay::CONSOLE_ASK`).
+            if r.kind == sex_pdx::console_relay::KIND {
+                return crate::console_relay::console_desk(r, w::PROVIDER_SLOT_BASE + index as u64);
+            }
             index
         }
         (None, Some(k)) => {

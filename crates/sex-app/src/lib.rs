@@ -1401,6 +1401,24 @@ pub mod files {
             }
             /// Terminal: yarn `name` becomes the run in `slot`; TAKE gives its screen and output.
             pub fn adopt_at(slot: usize, name: u32) -> Result<(), Error> { op(c::at_slot(c::ADOPT, slot), name as u64).map(|_| ()) }
+            /// Terminal: hands `line` to the system console (Whorl) to run with its own
+            /// authority, for `slot`, and asks Shell to wake it. `PENDING` while another
+            /// terminal's line has the console. Needs the `+launch` grant.
+            pub fn console_ask_at(slot: usize, line: &[u8]) -> Result<(), Error> {
+                let n = line.len().min(c::DESK_LINE_BYTES);
+                exchange(None, c::KIND, b"", c::at_slot(c::CONSOLE_ASK, slot), n as u64, |d| d[..n].copy_from_slice(&line[..n]), |_, _| ())?;
+                sex_pdx::pdx_call_checked(sex_pdx::SLOT_SHELL, c::OP_CONSOLE_WAKE, 0, 0, 0).map(|_| ()).map_err(|_| w::UNAVAILABLE)
+            }
+            /// Terminal: the console's line for `slot`: its state (`c::STARTING` not yet
+            /// picked up, `c::RUNNING`, `c::ENDED`, `c::NONE`), exit code, and output since.
+            pub fn console_take_at(slot: usize) -> Result<(u8, i32, alloc::vec::Vec<u8>), Error> {
+                let want = c::DESK_STATUS_BYTES + c::DESK_OUTPUT_BYTES;
+                exchange(None, c::KIND, b"", c::at_slot(c::CONSOLE_TAKE, slot), want as u64, |_| {}, |n, d| {
+                    let n = (n as usize).min(c::DESK_OUTPUT_BYTES);
+                    let code = i32::from_le_bytes([d[4], d[5], d[6], d[7]]);
+                    (d[0], code, d[c::DESK_STATUS_BYTES..c::DESK_STATUS_BYTES + n].to_vec())
+                })
+            }
             /// Terminal: every yarn, oldest first.
             pub fn yarns() -> Result<alloc::vec::Vec<c::Yarn>, Error> {
                 const MAX: usize = 64;
