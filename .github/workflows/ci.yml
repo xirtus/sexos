@@ -376,7 +376,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.scope != 'docs'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 90: an uncached Splicy Studio build alone takes ~18 min.
+    timeout-minutes: 90
     outputs:
       # The jobs that test this image run only when every gate runs.
       full: ${{ needs.changes.outputs.scope == 'full' }}
