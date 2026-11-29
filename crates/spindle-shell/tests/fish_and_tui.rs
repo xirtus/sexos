@@ -215,12 +215,20 @@ fn yazi_app_navigates_previews_and_cd_exits() {
 #[test]
 fn fetch_lips_from_coverage_side_by_side_or_stacked() {
     use spindle_shell::ergonomics::{mark_cells, render_fetch};
-    let cov = vec![vec![0u8; 6], vec![0, 40, 255, 255, 120, 0], vec![0u8; 6]];
-    let col = vec![vec![0xFFC4A6u32; 6]; 3];
+    // An upper lip (rows 0-1 at the middle), the mouth (row 2), a lower lip (row 3).
+    let full = vec![255u8; 9];
+    let mut open = vec![255u8; 9];
+    open[4] = 0;
+    let parted = vec![255u8, 255, 0, 255, 255, 255, 255, 0, 255];
+    let cov = vec![vec![0u8; 9], full.clone(), parted, open, full];
+    let col = vec![vec![0xFFC4A6u32; 9]; 5];
     let m = mark_cells(&cov, &col);
-    assert_eq!(m.len(), 1, "blank rows trimmed");
-    assert_eq!(m[0][0].0, ' ');
-    assert_eq!((m[0][1].0, m[0][2].0, m[0][3].0, m[0][4].0), ('.', 'X', 'S', ':'), "SeX by column, edges fade");
+    assert_eq!(m.len(), 4, "blank rows trimmed");
+    let text = |r: &Vec<(char, u32)>| r.iter().map(|c| c.0).collect::<String>();
+    assert_eq!(text(&m[0]), "MMMMMMMMM");
+    assert_eq!(text(&m[1]), "MM:SeX:MM", "the upper lip's bottom reads :SeX:");
+    assert_eq!(text(&m[0]), "MMMMMMMMM");
+    assert_eq!(text(&m[3]), "MMMMMMMMM");
     let h = host();
     let wide = render_fetch(&h, "noir", "geist-mono", "Qlue", false, 120);
     let first = wide.lines().find(|l| l.contains("Shell")).unwrap();
