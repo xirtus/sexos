@@ -342,6 +342,10 @@ impl App {
             let r = area.rect;
             area.editor.draw(doc, &mut ui, r, area.id);
         }
+        // Every area is a rounded card on the window base, whatever its editor drew.
+        for area in ws.areas_mut() {
+            ui.p.mask_corners(area.rect, t::AREA_RADIUS, t::AREA_GAP);
+        }
         statusbar(&mut ui, doc, status);
         ui.input
     }
@@ -395,6 +399,11 @@ impl App {
                     let (mx, my) = self.ui.mouse;
                     let ws = &mut self.workspaces[self.active_ws];
                     ws.maximized = if ws.maximized.is_some() { None } else { ws.area_at(mx, my) };
+                }
+                "screen.workspace_set" => {
+                    if let Some(i) = self.workspaces.iter().position(|w| w.name == op.arg) {
+                        self.active_ws = i;
+                    }
                 }
                 "screen.workspace_cycle" => {
                     let n = self.workspaces.len();
@@ -721,50 +730,105 @@ fn help_menu(_d: &Doc) -> Vec<MenuItem> {
 
 fn topbar(ui: &mut Ui, doc: &Doc, workspaces: &[Workspace], active: &mut usize, r: Rect) {
     ui.p.fill(r, t::TOPBAR);
-    // App menu button where Blender shows its logo: ours is a plain diamond.
-    let logo = Rect::new(r.x + 4, r.y + 3, 26, r.h - 6);
-    let (lx, ly) = logo.center();
-    let open_app_menu = ui.menu_title(logo, "");
-    ui.p.diamond(lx as f32, ly as f32, 7.0, 0xff7a3d);
+    ui.p.fill(Rect::new(r.x, r.bottom() - 1, r.w, 1), t::HAIRLINE);
+    let (bar_y, bar_h) = (r.y + 4, r.h - 8);
+    // The app menu: the SexOS lips and the program's name, where Blender has its logo.
+    let name_w = ui.p.text_width("Polyamour");
+    let app = Rect::new(r.x + 6, bar_y, 22 + 8 + name_w + 12, bar_h);
+    let open_app_menu = ui.menu_title(app, "");
+    let lips_w = 22u32;
+    let lips_h = sex_pdx::brand::height_for(lips_w) as i32;
+    let bg = if ui.hovered(app) { t::BUTTON_DARK_HOVER } else { t::TOPBAR };
+    ui.p.lips(app.x + 6, app.y + (app.h - lips_h) / 2, lips_w, ui.p.ink(bg));
+    ui.p.label(Rect::new(app.x + 6 + lips_w as i32 + 8, app.y, name_w + 4, app.h), "Polyamour", t::TEXT_HI, Align::Left);
     if open_app_menu {
-        ui.open_menu(logo, "Polyamour", help_menu(doc));
+        ui.open_menu(app, "Polyamour", help_menu(doc));
     }
     let menus: [(&str, fn(&Doc) -> Vec<MenuItem>); 5] = [("File", file_menu), ("Edit", edit_menu), ("Render", render_menu), ("Window", window_menu), ("Help", help_menu)];
-    let mut x = logo.right() + 4;
+    let mut x = app.right() + 4;
     for (title, items) in menus {
-        let w = ui.p.text_width(title) + 14;
-        let mr = Rect::new(x, r.y + 3, w, r.h - 6);
+        let w = ui.p.text_width(title) + 16;
+        let mr = Rect::new(x, bar_y, w, bar_h);
         if ui.menu_title(mr, title) {
             ui.open_menu(mr, "", items(doc));
         }
         x += w + 2;
     }
-    x += 12;
-    for (i, ws) in workspaces.iter().enumerate() {
-        let w = ui.p.text_width(&ws.name) + 20;
-        let tr = Rect::new(x, r.y + 2, w, r.h - 2);
+    // Scene and view layer selectors at the right.
+    let vr = Rect::new(r.right() - 146, bar_y, 136, bar_h);
+    ui.dropdown(vr, "ViewLayer");
+    let sr = Rect::new(vr.x - 144, bar_y, 136, bar_h);
+    ui.dropdown(sr, &doc.scene.name);
+    // Workspace tabs: pills in a track between the menus and the selectors.
+    // Tabs that don't fit go in a "More" menu, so nothing ever overlaps.
+    let track = Rect::new(x + 14, bar_y, (sr.x - 14 - (x + 14)).max(0), bar_h);
+    if track.w < 60 {
+        return;
+    }
+    let widths: Vec<i32> = workspaces.iter().map(|w| ui.p.text_width(&w.name) + 22).collect();
+    let more_w = 34;
+    let total: i32 = widths.iter().sum::<i32>() + 4;
+    let room = if total <= track.w { track.w } else { track.w - more_w - 4 };
+    let mut shown = Vec::new();
+    let mut used = 4;
+    // The active tab is always shown; the others fill in order while they fit.
+    for (i, &w) in widths.iter().enumerate() {
+        let need = if i == *active || shown.contains(active) { w } else { w + widths[*active] };
+        if used + need <= room {
+            shown.push(i);
+            used += w;
+        }
+    }
+    if !shown.contains(active) {
+        shown.push(*active);
+        shown.sort_unstable();
+    }
+    let tw: i32 = shown.iter().map(|&i| widths[i]).sum::<i32>() + 4;
+    let pill = Rect::new(track.x, track.y, tw.min(track.w), track.h);
+    ui.p.round_rect(pill, pill.h / 2, t::BUTTON_DARK);
+    ui.p.push_clip(pill);
+    let mut tx = pill.x + 2;
+    for &i in &shown {
+        let tr = Rect::new(tx, pill.y + 2, widths[i], pill.h - 4);
         let on = i == *active;
         let hover = ui.hovered(tr);
         if on || hover {
-            ui.p.round_rect(Rect::new(tr.x, tr.y, tr.w, tr.h + 6), 5, if on { t::TAB_ACTIVE } else { 0x282828 });
+            ui.p.round_rect(tr, tr.h / 2, if on { t::SELECTED } else { t::BUTTON_DARK_HOVER });
         }
-        ui.p.label(tr, &ws.name, if on { t::TEXT_HI } else { t::TEXT_DIM }, Align::Center);
+        ui.p.label(tr, &workspaces[i].name, if on { t::TEXT_HI } else { t::TEXT_DIM }, Align::Center);
         if ui.clicked(tr) {
             *active = i;
         }
-        x += w + 1;
+        tx += widths[i];
     }
-    // Scene and view layer selectors at the right.
-    let vr = Rect::new(r.right() - 150, r.y + 3, 140, r.h - 6);
-    ui.dropdown(vr, "ViewLayer");
-    let sr = Rect::new(vr.x - 150, r.y + 3, 140, r.h - 6);
-    ui.dropdown(sr, &doc.scene.name);
+    ui.p.pop_clip();
+    if shown.len() < workspaces.len() {
+        let mr = Rect::new(pill.right() + 4, bar_y, more_w, bar_h);
+        if ui.menu_title(mr, "") {
+            let items = (0..workspaces.len()).filter(|i| !shown.contains(i)).map(|i| MenuItem::op(&workspaces[i].name, "", Op::with("screen.workspace_set", &workspaces[i].name))).collect();
+            ui.open_menu(mr, "Workspaces", items);
+        }
+        let (cx, cy) = mr.center();
+        for k in -1..=1 {
+            ui.p.circle((cx + k * 6) as f32, cy as f32, 1.6, t::TEXT_DIM);
+        }
+    }
 }
 
 fn statusbar(ui: &mut Ui, doc: &Doc, r: Rect) {
     ui.p.fill(r, t::STATUSBAR);
-    let hints = "Select    Pan View    Context Menu";
-    ui.p.label(Rect::new(r.x + 10, r.y, r.w / 2, r.h), hints, t::TEXT_DIM, Align::Left);
+    ui.p.fill(Rect::new(r.x, r.y, r.w, 1), t::HAIRLINE);
+    // Mouse hints as small key caps: what the left, middle and right buttons do.
+    let mut hx = r.x + 10;
+    for (cap, what) in [("L", "Select"), ("M", "Pan View"), ("R", "Context Menu")] {
+        let cw = 16;
+        let kr = Rect::new(hx, r.y + (r.h - 16) / 2, cw, 16);
+        ui.p.round_rect(kr, 4, t::BUTTON);
+        ui.p.label(kr, cap, t::TEXT_DIM, Align::Center);
+        let ww = ui.p.text_width(what);
+        ui.p.label(Rect::new(kr.right() + 6, r.y, ww + 2, r.h), what, t::TEXT_DIM, Align::Left);
+        hx = kr.right() + 6 + ww + 18;
+    }
     let s = &doc.scene;
     let mut stats = String::new();
     if let Some(a) = doc.active() {
@@ -775,7 +839,7 @@ fn statusbar(ui: &mut Ui, doc: &Doc, r: Rect) {
         }
         stats.push_str(" | ");
     }
-    stats.push_str(&format!("Objects {}/{} | Polyamour 0.1", s.selected.len(), s.objects.len()));
+    stats.push_str(&format!("Objects {}/{}", s.selected.len(), s.objects.len()));
     if !doc.report.is_empty() {
         stats = format!("{}    {}", doc.report, stats);
     }

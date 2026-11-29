@@ -12,8 +12,8 @@ use crate::ui::Ui;
 use sex_3d::render::viewport::ViewportSettings;
 use sex_3d::Vec3;
 
-/// Blender 4.x's flat viewport background (#3d3d3d).
-const BG: [f32; 3] = [0x3d as f32 / 255.0; 3];
+/// The viewport backdrop (theme `VIEWPORT`, a cool Noir slate), display-encoded.
+const BG: [f32; 3] = [((t::VIEWPORT >> 16) & 0xff) as f32 / 255.0, ((t::VIEWPORT >> 8) & 0xff) as f32 / 255.0, (t::VIEWPORT & 0xff) as f32 / 255.0];
 const EDGE_SEL: u32 = 0xffa000;
 const VERT_SEL: u32 = 0xff7a00;
 const FACE_SEL: u32 = 0xffa733;
