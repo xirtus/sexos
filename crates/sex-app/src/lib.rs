@@ -1185,8 +1185,48 @@ pub mod files {
         direct::read_at_held(Some(window), path, offset, out)
     }
     /// Replaces the file with `data`, of any size: it goes over in pieces as big as the
-    /// shared region holds. Creates it if needed.
+    /// shared region holds. Creates it if needed. The bytes go to the file's saving name
+    /// (`sex_pdx::fs::saving`) and are renamed over it in one commit, so a crash, a full
+    /// disk or a failed piece leaves the old file whole. Only where the saving name or
+    /// the rename is refused is the file cut short and written in place, as before.
     pub fn write(window: &mut Window, path: &[u8], data: &[u8]) -> Result<(), Error> {
+        let mut temp = [0u8; w::PATH_BYTES];
+        if let Some(n) = w::saving::name(path, &mut temp) {
+            if let Some(done) = replace(window, path, &temp[..n], data) { return done; }
+        }
+        write_in_place(window, path, data)
+    }
+    /// `write` through `temp`. None: the saving name was refused before anything about
+    /// `path` changed, so the caller writes in place instead.
+    fn replace(window: &mut Window, path: &[u8], temp: &[u8], data: &[u8]) -> Option<Result<(), Error>> {
+        // A saving name left by a crash is the only thing in the way: it goes first.
+        let _ = exchange_tries(Some(&mut *window), w::REMOVE, temp, 0, 0, 0, |_| {}, |_, _| ());
+        if exchange_tries(Some(&mut *window), w::CREATE, temp, 0, 0, 0, |_| {}, |_, _| ()).is_err() { return None; }
+        let drop_temp = |window: &mut Window| { let _ = exchange_tries(Some(window), w::REMOVE, temp, 0, 0, 0, |_| {}, |_, _| ()); };
+        match direct::write_at_held(Some(&mut *window), temp, 0, data) {
+            Ok(n) if n == data.len() => {}
+            Ok(_) => { drop_temp(window); return Some(Err(w::NO_SPACE)); }
+            Err(e) => { drop_temp(window); return Some(Err(e)); }
+        }
+        let rename = |window: &mut Window| -> Result<(), Error> {
+            let mut both = [0u8; w::PATH_BYTES];
+            both[..temp.len()].copy_from_slice(temp);
+            both[temp.len() + 1..temp.len() + 1 + path.len()].copy_from_slice(path);
+            exchange(Some(window), w::RENAME, &both[..temp.len() + 1 + path.len()], 0, 0, |_| {}, |_, _| ())
+        };
+        match rename(window) {
+            Ok(()) => Some(Ok(())),
+            // FAT, exFAT and ext4 under /media rename onto no existing name: the old
+            // file goes, then the new one takes its name. Only that moment is unsafe, and
+            // the new bytes are whole under the saving name throughout.
+            Err(w::EXISTS) if exchange(Some(&mut *window), w::STAT, path, 0, 0, |_| {}, |_, d| !direct::Stat::decode(d).dir) == Ok(true) =>
+                Some(exchange(Some(&mut *window), w::REMOVE, path, 0, 0, |_| {}, |_, _| ()).and_then(|_| rename(window))),
+            // `path` is a folder, or the rename itself is refused: nothing of `path`
+            // changed, so the plain write decides (and reports a folder as before).
+            Err(_) => { drop_temp(window); None }
+        }
+    }
+    fn write_in_place(window: &mut Window, path: &[u8], data: &[u8]) -> Result<(), Error> {
         match exchange(Some(&mut *window), w::STAT, path, 0, 0, |_| {}, |_, _| ()) {
             Ok(_) => { exchange(Some(&mut *window), w::TRUNCATE, path, 0, 0, |_| {}, |_, _| ())?; }
             Err(w::NOT_FOUND) => { exchange(Some(&mut *window), w::CREATE, path, 0, 0, |_| {}, |_, _| ())?; }

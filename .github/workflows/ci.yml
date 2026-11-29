@@ -247,7 +247,7 @@ jobs:
       run: cargo test --locked -p sex-mail
     - name: SexOS filesystem check and repair (injected faults)
       run: cargo test --locked --release -p sexfs --features repair --lib
-    - name: SexOS filesystem against a model, power cuts and the overwrite regression (negative controls)
+    - name: SexOS filesystem against a model (small and at scale, verify after every operation), power cuts, atomic replace and the overwrite regression (negative controls)
       run: bash scripts/sexfs_host_gate.sh
     - name: Corset disks, GPT editor, FAT32/exFAT/SexFS formatters, SMART and BDSM encryption on the host
       run: bash scripts/corset_host_gate.sh
@@ -1443,7 +1443,7 @@ jobs:
     - uses: actions/checkout@v4
     - uses: ./.github/actions/setup
     - name: Calendar model and terminal on the host
-      run: cargo test --locked -p sex-calendar -p sex-dav -p sex-vcard -p sex-vt -p spindle-panes -p spindle-shell -p sex-textedit -p sex-wasm && cargo test --locked -p sex-pdx --test stream --test console_relay && cargo test --locked --release -p sex-vt --features render,ligatures render_tests
+      run: cargo test --locked -p sex-calendar -p sex-dav -p sex-vcard -p sex-vt -p spindle-panes -p spindle-shell -p sex-textedit -p sex-wasm && cargo test --locked -p sex-pdx --test stream --test console_relay --test fs_saving && cargo test --locked --release -p sex-vt --features render,ligatures render_tests
     - uses: ./.github/actions/image
     - name: Abacus typed, clicked, remembered and recalled
       run: |

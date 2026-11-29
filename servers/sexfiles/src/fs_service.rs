@@ -825,6 +825,9 @@ fn confine(binding: &Binding, path: &[u8], out: &mut [u8; w::PATH_BYTES]) -> Opt
         let tether_sys = binding.system && root == b"/data/tether";
         let granted = own || tether_sys || binding.args[..binding.args_len].split(|b| *b == b' ').chain(binding.picked[..binding.picked_len].split(|b| *b == b' ')).filter(|t| t.len() > 1 && t[0] == b'@').any(|token| {
             token == path || path.starts_with(token) && (token.ends_with(b"/") || path[token.len()] == b'/')
+                // A run given one file may replace it whole (`w::saving`): the bytes go
+                // beside it under its saving name first.
+                || w::saving::is_saving_of(path, token)
         });
         let abs = &path[1..];
         if !granted || abs.first() != Some(&b'/') || abs.split(|b| *b == b'/').any(|p| p == b".." || p == b".") || abs.len() > out.len() { return None; }
