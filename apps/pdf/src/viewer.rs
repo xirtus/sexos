@@ -5,7 +5,7 @@ use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{render, PixmapSettings, RenderCache, RenderSettings};
-use sex_std::sex_app::{self, Event, Nav};
+use sex_std::sex_app::{self, doc, Event, Nav};
 use sex_std::sex_pdx::app_pointer::Kind;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -189,7 +189,25 @@ struct Viewer {
     annots: Vec<AnnotInfo>,
     /// A line of news in the bar until the next key: saved, refused, ...
     status: Option<String>,
+    /// A Loom dialog to show once the key is handled (it needs the window).
+    want: Option<Want>,
+    /// The unsaved-changes question, and what follows it.
+    unsaved: Option<Then>,
+    /// Where the question's buttons were drawn.
+    dialog: Option<sex_office::dialog::Drawn>,
+    /// Shell's close was declined once for the question: the next Close is final.
+    close_declined: bool,
+    /// Quit after this key or click (the question answered for a close).
+    quit: bool,
 }
+
+/// A Loom dialog the window will show.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Want { SaveAs, Open, SaveThenClose, SaveThenOpen }
+
+/// What the unsaved-changes question decides.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then { Close, Open }
 
 /// Where each part of the window is.
 struct Layout { panel: usize, bar: usize, x0: usize, y0: usize, aw: usize, ah: usize }
@@ -327,6 +345,11 @@ impl Viewer {
         }
         if l.panel > 0 { self.draw_panel(out, width, height); }
         if l.bar > 0 { self.draw_bar(out, width, l.bar); }
+        self.dialog = self.unsaved.map(|_| {
+            let mut canvas = sex_office::Canvas::new(&mut out[..width * height], width, height);
+            let labels: Vec<&str> = doc::UNSAVED_BUTTONS.iter().map(|b| b.0).collect();
+            sex_office::dialog::draw(&mut canvas, doc::UNSAVED_TITLE, &doc::unsaved_message(&self.name), &labels, labels.len() - 1)
+        });
         window.show_pixels(width, height);
         let short: String = self.name.chars().take(9).collect();
         let changed = if self.editor.as_ref().is_ok_and(|e| e.is_modified()) { "*" } else { "" };
@@ -483,6 +506,7 @@ impl Viewer {
 
     /// A key; true when something changed and the window should be drawn again.
     fn key(&mut self, key: sex_std::sex_pdx::app_key::Key, size: (usize, usize)) -> bool {
+        if self.unsaved.is_some() { if let Some(a) = doc::unsaved_key(key) { self.answer(a); } return true; }
         let had_status = self.status.take().is_some();
         if self.edit_key(key) { return true; }
         self.view_key(key, size) || had_status
@@ -550,6 +574,12 @@ impl Viewer {
 
     /// A click in the panel chooses a page; the wheel scrolls the page.
     fn pointer(&mut self, p: sex_std::sex_pdx::app_pointer::Pointer, size: (usize, usize)) -> bool {
+        if self.unsaved.is_some() {
+            if let (Kind::Down { button: 0 }, Some(d)) = (p.kind, &self.dialog) {
+                if let Some(i) = d.hit(p.x as i32, p.y as i32) { self.answer(doc::UNSAVED_BUTTONS[i].1); return true; }
+            }
+            return false;
+        }
         let l = self.layout(size);
         let (x, y) = (p.x.max(0) as usize, p.y.max(0) as usize);
         match p.kind {
@@ -591,6 +621,15 @@ impl Viewer {
     /// An editing key; true when it was one (and the window should be drawn again).
     fn edit_key(&mut self, key: sex_std::sex_pdx::app_key::Key) -> bool {
         let ctrl = |code: u8| key.control && key.code == code;
+        match doc::command(key) {
+            Some(doc::Command::SaveAs) => { self.commit_field(); self.want = Some(Want::SaveAs); return true; }
+            Some(doc::Command::Open) => {
+                self.commit_field();
+                if self.modified() { self.unsaved = Some(Then::Open); } else { self.want = Some(Want::Open); }
+                return true;
+            }
+            _ => {}
+        }
         if ctrl(KEY_S) { self.save(); return true; }
         if ctrl(KEY_H) { self.highlight(); return true; }
         if ctrl(KEY_R) {
@@ -882,6 +921,108 @@ impl Viewer {
         true
     }
 
+    fn modified(&self) -> bool { self.editor.as_ref().is_ok_and(|e| e.is_modified()) }
+
+    /// The person answered the unsaved-changes question.
+    fn answer(&mut self, a: doc::Answer) {
+        let Some(then) = self.unsaved.take() else { return };
+        sex_std::record(&format!("[pdf.unsaved.answer] {a:?}"));
+        match (a, then) {
+            (doc::Answer::Cancel, _) => { self.close_declined = false; self.status = Some("Kept open.".into()); }
+            (doc::Answer::Discard, Then::Close) => self.quit = true,
+            (doc::Answer::Discard, Then::Open) => self.want = Some(Want::Open),
+            (doc::Answer::Save, Then::Close) => self.want = Some(Want::SaveThenClose),
+            (doc::Answer::Save, Then::Open) => self.want = Some(Want::SaveThenOpen),
+        }
+    }
+
+    /// Shows the Loom dialog a key asked for, and does what it answers.
+    fn files(&mut self, window: &mut sex_app::Window) {
+        let Some(want) = self.want.take() else { return };
+        if matches!(want, Want::SaveThenClose | Want::SaveThenOpen) {
+            self.save();
+            if self.modified() { return; }
+            if want == Want::SaveThenClose { self.quit = true; return; }
+        }
+        match want {
+            Want::SaveAs => self.save_as(window),
+            Want::Open | Want::SaveThenOpen => self.open_other(window),
+            Want::SaveThenClose => {}
+        }
+        self.draw(window);
+    }
+
+    /// The document as it is now, with every change, as the bytes of a whole file.
+    fn current_bytes(&mut self) -> Result<Vec<u8>, String> {
+        match &mut self.editor {
+            Ok(editor) if editor.is_modified() => editor.save_incremental().map_err(|e| e.to_string()),
+            Ok(editor) => Ok(editor.original().to_vec()),
+            Err(_) => std::fs::read(&self.path).map_err(|e| e.to_string()),
+        }
+    }
+
+    /// Ctrl+Shift+S: Loom's Save As dialog; the copy has every change, and Vellum goes on
+    /// in it.
+    fn save_as(&mut self, window: &mut sex_app::Window) {
+        let bytes = match self.current_bytes() {
+            Ok(b) => b,
+            Err(e) => { self.status = Some(format!("Could not save: {e}")); return; }
+        };
+        let picked = match doc::save_as_target(window, self.name.as_bytes()) {
+            Ok(p) => String::from_utf8_lossy(&p).into_owned(),
+            Err(e) => { sex_std::record(&format!("[pdf.pick.refused] status={e}")); self.status = Some("Save As cancelled".into()); return; }
+        };
+        if let Err(e) = std::fs::write(&picked, &bytes) {
+            sex_std::record(&format!("[pdf.save.failed] {e}"));
+            self.status = Some(format!("Could not save {picked}: {e}"));
+            return;
+        }
+        let _ = sex_std::sex_app::files::direct::sync();
+        sex_std::record(&format!("[pdf.saved-as] path={picked} bytes={}", bytes.len()));
+        self.load(&picked);
+        self.status = Some(format!("Saved {} ({} bytes)", self.name, bytes.len()));
+    }
+
+    /// Ctrl+O: Loom's Open dialog, then the chosen PDF replaces this one.
+    fn open_other(&mut self, window: &mut sex_app::Window) {
+        match doc::open_target(window) {
+            Ok(p) => { let picked = String::from_utf8_lossy(&p).into_owned(); self.load(&picked); }
+            Err(e) => { sex_std::record(&format!("[pdf.pick.refused] status={e}")); self.status = Some("Open cancelled".into()); }
+        }
+    }
+
+    /// Shows the PDF at `path` (one this run holds) from its first page.
+    fn load(&mut self, path: &str) {
+        let (bytes, pdf) = match open(path) {
+            Ok(opened) => opened,
+            Err(e) => { sex_std::record(&format!("[pdf.open-failed] {e}")); self.status = Some(e); return; }
+        };
+        self.editor = Editor::open(bytes).map_err(|e| e.to_string());
+        let pages = pdf.pages().len();
+        self.pdf = pdf;
+        self.path = path.to_string();
+        self.name = path.rsplit('/').next().unwrap_or(path).to_string();
+        self.page = 0;
+        self.scroll = 0;
+        self.hscroll = 0;
+        self.shown = None;
+        self.thumbs = vec![None; pages];
+        self.thumb_top = 0;
+        self.outline = None;
+        self.chosen = 0;
+        self.finding = false;
+        self.hits.clear();
+        self.hit = None;
+        self.texts = None;
+        self.region = None;
+        self.note = None;
+        self.form = None;
+        self.annots.clear();
+        self.close_declined = false;
+        sex_std::record(&format!("[pdf.opened] name={} pages={pages}", self.name));
+        self.status = Some(format!("Opened {}", self.name));
+    }
+
     /// Ctrl+S: every change appended to the file as one incremental update, then the
     /// file read back and shown as it now is.
     fn save(&mut self) {
@@ -999,18 +1140,35 @@ pub fn main() {
         finding: false, term: String::new(), searched: String::new(), hits: Vec::new(), hit: None, found_none: false,
         texts: None, reveal: None, letters: Letters::new(),
         path: name, editor, region: None, note: None, form: None, annots: Vec::new(), status: None,
+        want: None, unsaved: None, dialog: None, close_declined: false, quit: false,
     };
     viewer.draw(window);
     loop {
         let changed = match window.next() {
-            Event::Close => break,
+            Event::Close => {
+                // Unsaved changes: ask first (Shell's next Close is final).
+                if viewer.modified() && !viewer.close_declined {
+                    doc::decline_close(window);
+                    viewer.close_declined = true;
+                    viewer.unsaved = Some(Then::Close);
+                    sex_std::record("[pdf.unsaved.asked] then=close");
+                    true
+                } else { break }
+            }
             Event::Resize { .. } => true,
             Event::Key(key) => {
                 let changed = viewer.key(key, window.size());
                 if viewer.panel == Panel::Annots { viewer.load_annots(false); }
+                viewer.files(window);
+                if viewer.quit { break; }
                 changed
             }
-            Event::Pointer(p) => viewer.pointer(p, window.size()),
+            Event::Pointer(p) => {
+                let changed = viewer.pointer(p, window.size());
+                viewer.files(window);
+                if viewer.quit { break; }
+                changed
+            }
             Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) => false,
         };
         if changed { viewer.draw(window); }

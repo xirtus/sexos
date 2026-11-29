@@ -1179,7 +1179,7 @@ fn handle_ask(window: &mut Window, jot: &mut Jot, ask: Ask) -> bool {
         }
         ask @ (Ask::SaveAs | Ask::Open) => {
             let open = matches!(ask, Ask::Open);
-            jot.status = "Choose the file in Files...".into();
+            jot.status = "Choose the file in Loom\u{2026}".into();
             jot.draw(window);
             let mut out = [0u8; sex_pdx::fs::PATH_BYTES];
             let suggestion = base_name(&jot.tabs[jot.active].path).to_vec();
