@@ -2073,7 +2073,7 @@ fn ascii_glyph_index(byte: u8) -> Option<usize> {
 }
 
 /// Titles programs gave their own windows, by surface. Empty means the catalog's name.
-static mut PROGRAM_TITLES: [(u64, [u8; 16], u8); 16] = [(0, [0; 16], 0); 16];
+static mut PROGRAM_TITLES: [(u64, [u8; 16], u8); sex_pdx::app_catalog::count(sex_pdx::app_catalog::App::Program)] = [(0, [0; 16], 0); sex_pdx::app_catalog::count(sex_pdx::app_catalog::App::Program)];
 fn program_title(surface_id: u64) -> Option<&'static [u8]> {
     let titles = unsafe { &*core::ptr::addr_of!(PROGRAM_TITLES) };
     titles.iter().find(|t| t.0 == surface_id && t.2 != 0).map(|t| &t.1[..t.2 as usize])
@@ -5480,6 +5480,18 @@ pub extern "C" fn _start() -> ! {
                             }
                             Some(false) => {}
                             None => sex_pdx::serial_record!("[display.screen.refused] mode={} lock={:#x}", msg.arg0, msg.arg1),
+                        }
+                    }
+                }
+                sex_pdx::screen_state::OP_LOCK_NAME => {
+                    // Only the Shell names the lock card's account.
+                    if msg.caller_pd == 3 {
+                        match sex_pdx::screen_state::set_name(msg.arg0, msg.arg1, msg.arg2) {
+                            Some(changed) => {
+                                if changed && sex_pdx::screen_state::lock().locked { needs_full_redraw = true; }
+                                if changed { sex_pdx::serial_record!("[display.lock.name] len={}", msg.arg0 >> 8); }
+                            }
+                            None => sex_pdx::serial_record!("[display.lock.name.refused] word={:#x}", msg.arg0),
                         }
                     }
                 }

@@ -37,14 +37,19 @@ pub struct SceneSnapshot {
     pub(super) blur_rows:[u32;crate::BAR_BG_H],
     pub(super) width:usize,
     pub(super) height:usize,
+    /// Slots `capture` wrote since the last scrub; every other slot is SURFACE_EMPTY.
+    /// Copying and scrubbing only these keeps a frame's cost to the windows in use,
+    /// not the table's size (whole-table passes were megabytes a frame at 48 slots).
+    filled:u64,
     valid:bool,
 }
+const _:()=assert!(MAX_SURFACES<=64);
 impl SceneSnapshot {
     /// Initialize existing static storage directly; never return a captured
     /// aggregate or construct a second large image on the service stack.
     pub const EMPTY:Self=Self{recording:None,surfaces:[SURFACE_EMPTY;MAX_SURFACES],text_projections:[None;MAX_SURFACES],groups:FrameGroups::new(),
         bitmaps:PublishedStores::EMPTY,bar:DEFAULT_SILK_BAR,metrics:sex_pdx::desktop_style::chrome::Metrics::new(1),tokens:DEFAULT_RENDER_TOKENS,
-        focus:0,frame:0,blur_rows:[0;crate::BAR_BG_H],width:0,height:0,valid:false};
+        focus:0,frame:0,blur_rows:[0;crate::BAR_BG_H],width:0,height:0,filled:0,valid:false};
 
     /// Inputs are already committed/admitted Display data; sealed unreleased
     /// text is projected into this owned candidate without changing canonical data. Copying does not
@@ -55,18 +60,21 @@ impl SceneSnapshot {
         focus:u64,frame:u64,width:usize,height:usize)->bool{
         self.scrub();
         if width==0||height==0||width>MAX_FB_W||height>MAX_FB_H
-            ||width.checked_mul(height).is_none(){return false;}
+            ||width.checked_mul(height).is_none(){self.scrub_all();return false;}
         self.blur_rows=crate::scene_bar_blur_rows(height);
-        if !bitmaps.snapshot_into(&mut self.bitmaps){self.scrub();return false;}
-        // Slice copy writes the existing owned array directly. It does not
-        // materialize/return a [Surface;16] temporary or borrow producer storage.
-        self.surfaces.copy_from_slice(surfaces);
+        if !bitmaps.snapshot_into(&mut self.bitmaps){self.scrub_all();return false;}
+        // Copies into the existing owned array directly, never a temporary. Slots that
+        // were never bound stay as scrub left them, SURFACE_EMPTY.
+        for (index,surface) in surfaces.iter().enumerate()
+            .filter(|(_,s)|s.active||s.surface_id!=0||s.owner_pd!=0){
+            self.surfaces[index]=*surface;self.filled|=1<<index;
+        }
         for (index,stage) in texts.iter().enumerate(){
             if let Some(pending)=stage.pending(){
                 let context=pending.context();
                 let surface=&mut self.surfaces[index];
                 if !surface.active||surface.owner_pd!=context.owner()||surface.surface_id!=context.surface()
-                    ||!crate::apply_pending_text(surface,&pending){self.scrub();return false;}
+                    ||!crate::apply_pending_text(surface,&pending){self.scrub_all();return false;}
                 let coverage=crate::text_projection_requirement(&surfaces[index],surface,width,height);
                 self.text_projections[index]=Some(TextProjection{context,coverage});
             }
@@ -100,13 +108,20 @@ impl SceneSnapshot {
     pub fn scrub(&mut self){
         self.recording=None;
         unsafe{core::ptr::write_volatile(&mut self.valid,false);}
-        for surface in &mut self.surfaces{
-            unsafe{core::ptr::write_volatile(surface,SURFACE_EMPTY);}
-        }
+        self.scrub_slots(self.filled);
         for context in &mut self.text_projections{unsafe{core::ptr::write_volatile(context,None);}}
         self.bitmaps.scrub();
         self.groups=FrameGroups::new();self.metrics=sex_pdx::desktop_style::chrome::Metrics::new(1);self.bar=DEFAULT_SILK_BAR;
         self.tokens=DEFAULT_RENDER_TOKENS;self.focus=0;self.frame=0;self.width=0;self.height=0;
         for row in &mut self.blur_rows{unsafe{core::ptr::write_volatile(row,0);}}
+    }
+    /// Every slot, written or not: for failed captures, which may leave anything.
+    pub fn scrub_all(&mut self){self.filled=u64::MAX>>(64-MAX_SURFACES);self.scrub();}
+    fn scrub_slots(&mut self,mut slots:u64){
+        while slots!=0{
+            let index=slots.trailing_zeros() as usize;slots&=slots-1;
+            unsafe{core::ptr::write_volatile(&mut self.surfaces[index],SURFACE_EMPTY);}
+        }
+        self.filled=0;
     }
 }

@@ -103,3 +103,18 @@ pub fn boot_once(args: &[u8], sb: &mut Scrollback) {
     sex_pdx::serial_record!("[spindle.boot.once] entry={}", core::str::from_utf8(title).unwrap_or("?"));
     if !unsafe { FS.start_update(&[b"once", title], sb) } { sb.push(b"The disk is busy; try again."); }
 }
+
+/// Where `firmware nvidia` takes the pack from by default (`fetch URL /NVGSP.PAK` first).
+pub const NVIDIA_PACK_PATH: &[u8] = b"/NVGSP.PAK";
+
+/// `firmware nvidia [PATH]`: Files copies the NVIDIA GSP pack from the store onto the EFI
+/// system partition (`/EFI/SEXOS/NVGSP.PAK`), where the "SexOS with NVIDIA GPU" entry loads
+/// it. The pack is too big for a system slot, so updates never carry it.
+pub fn firmware(args: &[u8], sb: &mut Scrollback) {
+    let mut words = args.trim_ascii().splitn(2, |b| *b == b' ');
+    if !words.next().is_some_and(|w| w.eq_ignore_ascii_case(b"nvidia")) { sb.push(b"Usage: firmware nvidia [PATH]  (fetch URL /NVGSP.PAK first)"); return; }
+    let path = words.next().map(|p| p.trim_ascii()).filter(|p| !p.is_empty()).unwrap_or(NVIDIA_PACK_PATH);
+    if unsafe { UPDATE.busy() } { sb.push(b"An update is running; try again when it is done."); return; }
+    sex_pdx::serial_record!("[spindle.firmware] kind=nvidia path={}", core::str::from_utf8(path).unwrap_or("?"));
+    if !unsafe { FS.start_update(&[b"espfw", path], sb) } { sb.push(b"The disk is busy; try again."); }
+}

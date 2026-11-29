@@ -906,6 +906,7 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"  install replace N [go]   safely replace ONLY partition #N with SexOS A/B + Store");
             sb.push(b"  update [URL]           get the newest signed release into the other system slot, tried once");
             sb.push(b"  boot once ENTRY|nvidia start a boot menu entry on the next start only, then restart");
+            sb.push(b"  firmware nvidia [PATH] put the NVIDIA GPU firmware (fetched to /NVGSP.PAK) on the EFI partition");
             sb.push(b"  spawn N C    start C background copies of program N");
             sb.push(b"  records      count background programs; stopall [force]");
             sb.push(b"  ls cd pwd mkdir rm mv cat write append touch df   files");
@@ -1544,6 +1545,7 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
         b"fetch" => {unsafe{let fs=&*core::ptr::addr_of!(fs_commands::FS);fetch_command::FETCH.start(args,sb,|p,o|fs.join(p,o));}true},
         b"update" => {unsafe{update_command::UPDATE.start(args,sb);}true},
         b"boot" => {unsafe{update_command::boot_once(args,sb);}true},
+        b"firmware" => {unsafe{update_command::firmware(args,sb);}true},
         b"pkg" => {unsafe{pkg_command::PKG.command(args,sb);}true},
         b"silk" => {unsafe{(*core::ptr::addr_of_mut!(silk_command::SILK)).command(args,sb);}true},
         b"cd"|b"pwd"|b"mkdir"|b"rm"|b"mv"|b"cat"|b"sum"|b"write"|b"append"|b"touch"|b"df"|b"install"|b"mount"|b"unmount"|b"organize" => unsafe{fs_commands::FS.submit_line(cmd,args,sb)},

@@ -162,7 +162,7 @@ run_stage() {
       # offline build packs nothing; the NVIDIA entry then logs "pack_empty".
       bash scripts/fetch_nvidia_gsp_firmware.sh target/nvidia-firmware \
         || echo "[nvidia.firmware] note: fetch incomplete; the pack is empty"
-      python3 scripts/make_nvidia_firmware_pack.py --firmware target/nvidia-firmware --out iso_root/firmware/nvidia-gsp.pack
+      python3 scripts/make_nvidia_firmware_pack.py --firmware target/nvidia-firmware --out iso_root/firmware/NVGSP.PAK
       ;;
     boot_image)
       if [[ "${SEXOS_RECORDER:-0}" == "1" ]]; then
@@ -181,10 +181,6 @@ PY_RECORD
       fi
       # The disk image `install` writes, built from this ISO's own files.
       python3 scripts/make_boot_image.py --root iso_root --out iso_root/boot.img
-      # The image an over-the-air update writes: the same files plus the NVIDIA GSP pack
-      # and its boot entry (too big for the ISO's in-RAM copy above). Kept beside the ISO,
-      # not in it; tools/x17_release.py ships it.
-      python3 scripts/make_boot_image.py --root iso_root --with-nvidia --out sexos-update-boot.img
       ;;
     package_iso)
       rm -f sexos-v1.0.0.iso

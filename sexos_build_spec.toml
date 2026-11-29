@@ -1154,7 +1154,7 @@ artifacts = ["iso_root/firmware/wifi.pack"]
 [[stage]]
 id = "nvidia_firmware"
 action = "nvidia_firmware"
-artifacts = ["iso_root/firmware/nvidia-gsp.pack"]
+artifacts = ["iso_root/firmware/NVGSP.PAK"]
 
 [[stage]]
 id = "boot_image"

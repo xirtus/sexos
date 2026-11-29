@@ -102,7 +102,7 @@ fn extract_arguments_object(json: &str) -> &str {
     "{}"
 }
 
-pub fn run_mcp_stdio(control_addr: &str) -> Result<(), String> {
+pub fn run_mcp_stdio(control_addr: &str, caller: &str) -> Result<(), String> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     for line in stdin.lock().lines() {
@@ -133,8 +133,8 @@ pub fn run_mcp_stdio(control_addr: &str) -> Result<(), String> {
                 let text = match map_tool_to_rpc(&tool) {
                     Some(rpc_method) => {
                         let req = format!(
-                            "{{\"method\":\"{}\",\"caller\":\"mcp\",\"params\":{}}}",
-                            rpc_method, args
+                            "{{\"method\":\"{}\",\"caller\":\"{}\",\"params\":{}}}",
+                            rpc_method, caller, args
                         );
                         match control_call(control_addr, &req) {
                             Ok(reply) => reply,
