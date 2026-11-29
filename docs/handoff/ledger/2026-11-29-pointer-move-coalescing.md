@@ -15,3 +15,8 @@
 - Sweep of apps/ for redraw-per-move: native apps draw on hover *changes* only (corset,
   shuttle, aftercare, store, monitor, talk, hookup, spreadeagle, gestalt, quil, jot, assuit).
   Tether (#920) and Tatami (#892, hit-box gaps) were the per-move/flip-flop offenders.
+- x17 has no cursor plane yet (intel::TAKEOVER=false): the cursor is software, drawn in
+  Display frames, so slow frames (54b: p95 34 ms, max 77) stall it. Boot-budgeted
+  `[display.frame.cost]`/`[display.motion.start]` lines are spent at boot, so Display now
+  prints `[display.run.stats]` once per 2 s window that had a frame >= 20 ms: frames, slow,
+  slow_paced, max_ms, opens (+ last_open sid), app pictures (+ most frequent sid), cursor moves.
