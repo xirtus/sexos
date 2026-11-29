@@ -2426,7 +2426,7 @@ impl Browser {
             if let Some(card) = self.handoff_card() {
                 let (w, bb) = (self.surface.w, self.show_bookmarks_bar);
                 if sex_web::permission_contains(&card, w, bb, wx, wy) {
-                    if let (Kind::Down { button: 0 }, Some(_)) = (p.kind, sex_web::permission_hit(&card, w, bb, wx, wy)) { self.agent_give_back("returned"); }
+                    if let (Kind::Down { button: 0 }, Some(b)) = (p.kind, sex_web::permission_hit(&card, w, bb, wx, wy)) { self.agent_card_pressed(b); }
                     return;
                 }
             }

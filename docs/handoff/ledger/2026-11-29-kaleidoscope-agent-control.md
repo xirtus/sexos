@@ -11,8 +11,11 @@ person watches, and hands it over for logins, CAPTCHAs and 2FA. Spec:
   controls (password fields never carry a value), PNG screenshots (miniz_oxide).
 - `apps/web/src/agent.rs`: off by default. Menu "Let Vegavis Use This Window", or
   `run +net kaleidoscope --agent`. Listens on 9223; refuses peers that aren't this
-  machine (127/8, ::1 or its own addresses); token (RDRAND) in
-  `/data/kaleidoscope-agent.token`, sent as `Authorization: Bearer`; Origin must be
+  machine (127/8, ::1 or its own addresses); token (RDRAND) kept in Kaleidoscope's own
+  folder (`Kaleidoscope/agent.token`; programs can't read each other's folders), handed
+  out by pairing: `POST /pair {"name":"Vegavis"}` shows "“Vegavis” wants to use
+  Kaleidoscope [Allow] [Don't Allow]"; Allow answers `{"token","endpoint"}`. Sent as
+  `Authorization: Bearer`; Origin must be
   local or absent. One agent tab (Tab.agent, stays with the slot): coral frame,
   "Vegavis is using this tab" in the bar, "Vegavis ·" on the tab. Replies are queued
   and sent as the connection takes them, never blocking the window. Not in private windows.
@@ -23,7 +26,7 @@ person watches, and hands it over for logins, CAPTCHAs and 2FA. Spec:
   posts a Bell notice, and answers `returned` / `timed out` (10 min) / closed tab.
   Every other tool answers an error while the person has the tab.
 - Gate: scripts/program_web_agent_gate.py (`--agent-selftest`: Kaleidoscope is its own
-  loopback client through 19 steps; a forwarded connection from the host is refused).
+  loopback client through 20 steps; a forwarded connection from the host is refused).
 
 Next: Vegavis's built-in "Kaleidoscope" tool server entry (Vegavis thread); scoped
 grants via Collar/Keyholders later; iframes are shown as `[frame]` (not driven yet).

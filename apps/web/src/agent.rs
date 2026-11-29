@@ -7,8 +7,9 @@
 //!
 //! What never crosses: passwords, cookies, the autofill vault, and anything the
 //! person does while they have the tab. Password fields show as `[password field]`
-//! with no value and can't be typed into. Every request needs the token kept in
-//! `/data/kaleidoscope-agent.token`, and only this machine may connect.
+//! with no value and can't be typed into. Every request needs the token, kept in
+//! Kaleidoscope's own folder; a program gets it by pairing (`POST /pair`, the person
+//! presses Allow on the card). Only this machine may connect.
 //!
 //! The wire and page pieces are `sex_cobrowse` (tested on the host); this file holds
 //! the listener, the agent's tab and the handoff.
@@ -36,6 +37,9 @@ const SUMMARY_CHARS: usize = 2_500;
 /// and has not taken yet (sent as the connection makes room, never blocking the window).
 struct Conn { id: u32, stream: TcpStream, buf: Vec<u8>, out: Vec<u8>, close_after: bool, last: u64 }
 
+/// A program asking to pair (to be given the token): its connection and the name it gave.
+pub struct Pairing { conn: u32, name: String }
+
 /// An open handoff: who is waiting for the answer, and what the person was asked.
 pub struct Handoff { conn: u32, rpc: Value, pub reason: String, until: u64, values: Vec<(usize, String)> }
 
@@ -46,6 +50,7 @@ pub struct Agent {
     conns: Vec<Conn>,
     next_id: u32,
     pub handoff: Option<Handoff>,
+    pub pairing: Option<Pairing>,
     /// The numbers of the last snapshot, and the address they were taken on.
     elements: Vec<snapshot::Element>,
     elements_url: String,
@@ -98,8 +103,15 @@ impl Browser {
         if self.agent.on() { return Ok(()); }
         if self.jarbox == profile::Jarbox::Private { return Err(b"Agent control is off in private windows."); }
         let listener = TcpListener::bind(&mut self.window, sex_cobrowse::PORT).map_err(net::message)?;
-        self.agent.token = token();
-        let kept = files::write(&mut self.window, sex_cobrowse::TOKEN_PATH, self.agent.token.as_bytes()).is_ok();
+        // The token lasts across runs, so a paired program keeps working.
+        let mut buf = [0u8; 128];
+        let n = files::read(&mut self.window, sex_cobrowse::TOKEN_PATH, &mut buf).unwrap_or(0);
+        let kept_token = core::str::from_utf8(&buf[..n]).unwrap_or("").trim();
+        let kept = if kept_token.len() == 64 && kept_token.bytes().all(|b| b.is_ascii_hexdigit()) { self.agent.token = String::from(kept_token); true } else {
+            self.agent.token = token();
+            let _ = files::mkdir(&mut self.window, b"Kaleidoscope");
+            files::write(&mut self.window, sex_cobrowse::TOKEN_PATH, self.agent.token.as_bytes()).is_ok()
+        };
         self.agent.locals = net::addresses(&mut self.window).map(|a| a.into_iter().map(|(ip, _)| ip).collect()).unwrap_or_default();
         self.agent.listener = Some(listener);
         sex_pdx::serial_record!("[web.agent] on=1 port={} token_kept={} locals={}", sex_cobrowse::PORT, kept as u8, self.agent.locals.len());
@@ -111,9 +123,9 @@ impl Browser {
     pub(super) fn agent_stop(&mut self) {
         let Some(listener) = self.agent.listener.take() else { return };
         if self.agent.handoff.is_some() { self.agent_give_back("Agent control was turned off."); }
+        self.agent.pairing = None;
         listener.close(&mut self.window);
         for c in core::mem::take(&mut self.agent.conns) { c.stream.close(&mut self.window); }
-        let _ = files::remove(&mut self.window, sex_cobrowse::TOKEN_PATH);
         self.agent.token.clear();
         for t in self.tabs.iter_mut() { t.agent = false; }
         sex_pdx::serial_record!("[web.agent] on=0");
@@ -134,8 +146,15 @@ impl Browser {
     /// The agent's tab is the one shown.
     pub(super) fn agent_shown(&self) -> bool { self.agent_tab() == Some(self.active) }
 
-    /// The handoff's question card, while one is open.
+    /// The agent's question card: a program asking to pair, or an open handoff.
     pub(super) fn handoff_card(&self) -> Option<sex_web::PermissionPrompt> {
+        if let Some(p) = self.agent.pairing.as_ref() {
+            return Some(sex_web::PermissionPrompt {
+                title: alloc::format!("\u{201C}{}\u{201D} wants to use Kaleidoscope", p.name),
+                detail: String::from("Allow only a program you just started. It can read and click pages in its own tab; passwords stay yours."),
+                buttons: alloc::vec![String::from("Allow"), String::from("Don't Allow")],
+            });
+        }
         let h = self.agent.handoff.as_ref()?;
         Some(sex_web::PermissionPrompt {
             title: alloc::format!("{NAME} handed you this tab"),
@@ -190,10 +209,11 @@ impl Browser {
                     Err(_) => { gone = true; break; }
                 }
             }
-            let waiting = self.agent.handoff.as_ref().is_some_and(|h| h.conn == self.agent.conns[i].id);
+            let id = self.agent.conns[i].id;
+            let waiting = self.agent.handoff.as_ref().is_some_and(|h| h.conn == id) || self.agent.pairing.as_ref().is_some_and(|p| p.conn == id);
             let mut close = gone || (!waiting && now.saturating_sub(self.agent.conns[i].last) > IDLE_MS);
             // One request at a time per connection; a handoff's waits for its answer.
-            while !close && !waiting && self.agent.handoff.as_ref().map_or(true, |h| h.conn != self.agent.conns[i].id) {
+            while !close && !waiting && self.agent.handoff.as_ref().map_or(true, |h| h.conn != self.agent.conns[i].id) && self.agent.pairing.as_ref().map_or(true, |p| p.conn != self.agent.conns[i].id) {
                 match http::parse(&self.agent.conns[i].buf) {
                     http::Parse::More => break,
                     http::Parse::Bad(status) => {
@@ -227,11 +247,12 @@ impl Browser {
                 }
             }
             // A handoff's answer is still owed: the connection stays until it is sent.
-            let owed = self.agent.handoff.as_ref().is_some_and(|h| h.conn == c.id);
+            let owed = self.agent.handoff.as_ref().is_some_and(|h| h.conn == c.id) || self.agent.pairing.as_ref().is_some_and(|p| p.conn == c.id);
             if c.close_after && c.out.is_empty() && !owed { close = true; }
             if close {
                 let c = self.agent.conns.remove(i);
                 if self.agent.handoff.as_ref().is_some_and(|h| h.conn == c.id) { self.agent.handoff = None; self.draw(); }
+                if self.agent.pairing.as_ref().is_some_and(|p| p.conn == c.id) { self.agent.pairing = None; self.draw(); }
                 c.stream.close(&mut self.window);
                 sex_pdx::serial_record!("[web.agent.conn] closed={} open={}", c.id, self.agent.conns.len());
             } else { i += 1; }
@@ -244,8 +265,20 @@ impl Browser {
     /// Answers one HTTP request; `None` when the answer comes later (a handoff).
     fn agent_request(&mut self, conn: u32, req: &http::Request) -> Option<Vec<u8>> {
         let plain = |status: u16, extra: &[(&str, &str)]| Some(http::response(status, "text/plain", extra, http::reason(status).as_bytes()));
-        if req.path != "/mcp" { return plain(404, &[]); }
+        if req.path != "/mcp" && req.path != sex_cobrowse::PAIR_PATH { return plain(404, &[]); }
         if !http::origin_ok(req.header("origin")) { return plain(403, &[]); }
+        if req.path == sex_cobrowse::PAIR_PATH {
+            if req.method != "POST" { return plain(405, &[("Allow", "POST")]); }
+            // One question at a time, and never over a handoff.
+            if self.agent.pairing.is_some() || self.agent.handoff.is_some() { return plain(409, &[]); }
+            let name = sex_cobrowse::client_name(&req.body);
+            sex_pdx::serial_record!("[web.agent.pair] asked=1 conn={}", conn);
+            let _ = sex_pdx::notify::post(b"Kaleidoscope", alloc::format!("{name} wants to use this window").as_bytes(), sex_pdx::notify::URGENCY_NORMAL);
+            self.agent.pairing = Some(Pairing { conn, name });
+            self.full_redraw = true;
+            self.draw();
+            return None;
+        }
         if !req.bearer().is_some_and(|t| sex_cobrowse::same_secret(t.as_bytes(), self.agent.token.as_bytes())) {
             sex_pdx::serial_record!("[web.agent.auth] refused=1");
             return plain(401, &[("WWW-Authenticate", "Bearer realm=\"kaleidoscope\"")]);
@@ -447,6 +480,22 @@ impl Browser {
     fn agent_redacted(&self) -> Vec<usize> {
         if self.agent.redacted.is_empty() || self.doc.get_ref().owner() != self.agent.redacted_page { return Vec::new(); }
         self.agent.redacted.clone()
+    }
+
+    /// The person answered the card: button 0 is Allow (pairing) or Give Back.
+    pub(super) fn agent_card_pressed(&mut self, button: usize) {
+        if let Some(p) = self.agent.pairing.take() {
+            let allowed = button == 0;
+            sex_pdx::serial_record!("[web.agent.pair] allowed={}", allowed as u8);
+            let r = if allowed {
+                let body = serde_json::json!({"token": self.agent.token, "endpoint": alloc::format!("http://127.0.0.1:{}/mcp", sex_cobrowse::PORT)}).to_string();
+                http::response(200, "application/json", &[], body.as_bytes())
+            } else { http::response(403, "text/plain", &[], b"The person did not allow it.") };
+            if let Some(c) = self.agent.conns.iter_mut().find(|c| c.id == p.conn) { c.out.extend_from_slice(&r); c.last = sex_pdx::get_ticks(); }
+            self.full_redraw = true;
+            return self.draw();
+        }
+        if button == 0 { self.agent_give_back("returned"); }
     }
 
     /// Ends the handoff and tells the agent `answer` ("returned", "timed out").

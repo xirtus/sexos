@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Kaleidoscope agent control (Vegavis co-browsing): `run +net kaleidoscope
 --agent-selftest URL` turns on the MCP server on 127.0.0.1:9223 and is its own client
-over loopback, driving scripts/web_site/agent.html through every tool: token checks,
+over loopback, driving scripts/web_site/agent.html through every tool: pairing (the
+card's Allow hands over the token), token checks,
 initialize, tools/list, open, snapshot (the password field's value never shows),
 typing (refused for the password field), a pick, a click, a submit, a handoff
 answered by the card's Give Back button, a stale element number and a screenshot.
@@ -11,7 +12,7 @@ import argparse,http.server,os,shutil,socket,threading,time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 SITE=ROOT/'scripts/web_site'
-STEPS=19
+STEPS=20
 class Handler(http.server.BaseHTTPRequestHandler):
  def do_GET(self):
   if self.path=='/web':body=(ROOT/'iso_root/programs/kaleidoscope').read_bytes()
@@ -56,6 +57,7 @@ def main():
   for tool in ['browser_open','browser_snapshot','browser_type','browser_select','browser_click','browser_handoff','browser_screenshot','browser_tabs']:
    assert f'[web.agent.call] tool={tool} ' in text[s:],tool
   assert '[web.agent.handoff] open=0 answer=returned' in text[s:]
+  assert '[web.agent.pair] allowed=1' in text[s:]
   # Another machine (this host, through the forward) is turned away unanswered.
   s=len(t())
   with socket.create_connection(('127.0.0.1',FORWARD),timeout=20) as c:

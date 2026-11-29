@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! `--agent-selftest URL`: Kaleidoscope turns agent control on and is its own MCP
 //! client over loopback, driving the agent fixture page (scripts/web_site/agent.html)
-//! through every tool as Vegavis would: the token, initialize, tools/list, open,
+//! through every tool as Vegavis would: pairing (the person's Allow on the card), the token, initialize, tools/list, open,
 //! snapshot (no password value), typing (refused for the password field), a pick, a
 //! click, a submit, a handoff answered with the card's Give Back button, a stale number,
 //! a screenshot. Both ends step without blocking, so one thread runs them. The gate
@@ -25,12 +25,14 @@ pub struct SelfTest {
     /// Element numbers from the snapshot: email, password, select, button.
     numbers: [usize; 4],
     pressed: bool,
+    /// The pairing card was answered Allow.
+    paired: bool,
     began: u64,
 }
 
 impl SelfTest {
     pub fn new(url: &str) -> SelfTest {
-        SelfTest { url: String::from(url), step: 0, stream: None, sent: None, got: Vec::new(), passed: 0, total: 0, token: String::new(), numbers: [0; 4], pressed: false, began: sex_pdx::get_ticks() }
+        SelfTest { url: String::from(url), step: 0, stream: None, sent: None, got: Vec::new(), passed: 0, total: 0, token: String::new(), numbers: [0; 4], pressed: false, paired: false, began: sex_pdx::get_ticks() }
     }
 }
 
@@ -71,24 +73,25 @@ impl Browser {
         let [email, password, select, button] = t.numbers;
         Some(match n {
             0 => b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:9223\r\n\r\n".to_vec(),
-            1 => post("wrong", json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})),
-            2 => post(tok, json!({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "kaleidoscope-selftest", "version": "1"}}})),
-            3 => post(tok, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})),
-            4 => post(tok, json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"})),
-            5 => call(tok, n, "browser_open", json!({"url": t.url})),
-            6 => call(tok, n, "browser_snapshot", json!({})),
-            7 => call(tok, n, "browser_type", json!({"element": email, "text": "vegavis@example.com"})),
-            8 => call(tok, n, "browser_type", json!({"element": password, "text": "guess"})),
-            9 => call(tok, n, "browser_select", json!({"element": select, "option": "Two"})),
-            10 => call(tok, n, "browser_click", json!({"element": button})),
-            11 => call(tok, n, "browser_snapshot", json!({})),
-            12 => call(tok, n, "browser_type", json!({"element": t.numbers[0], "text": "again@example.com", "submit": true})),
-            13 => call(tok, n, "browser_snapshot", json!({})),
-            14 => call(tok, n, "browser_handoff", json!({"reason": "Please sign in"})),
-            15 => call(tok, n, "browser_click", json!({"element": button})),
-            16 => call(tok, n, "browser_screenshot", json!({})),
-            17 => call(tok, n, "browser_tabs", json!({})),
-            18 => alloc::format!("DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:9223\r\nAuthorization: Bearer {tok}\r\nContent-Length: 0\r\n\r\n").into_bytes(),
+            1 => b"POST /pair HTTP/1.1\r\nHost: 127.0.0.1:9223\r\nContent-Type: application/json\r\nContent-Length: 33\r\n\r\n{\"name\":\"Kaleidoscope self-test\"}".to_vec(),
+            2 => post("wrong", json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})),
+            3 => post(tok, json!({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "kaleidoscope-selftest", "version": "1"}}})),
+            4 => post(tok, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})),
+            5 => post(tok, json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"})),
+            6 => call(tok, n, "browser_open", json!({"url": t.url})),
+            7 => call(tok, n, "browser_snapshot", json!({})),
+            8 => call(tok, n, "browser_type", json!({"element": email, "text": "vegavis@example.com"})),
+            9 => call(tok, n, "browser_type", json!({"element": password, "text": "guess"})),
+            10 => call(tok, n, "browser_select", json!({"element": select, "option": "Two"})),
+            11 => call(tok, n, "browser_click", json!({"element": button})),
+            12 => call(tok, n, "browser_snapshot", json!({})),
+            13 => call(tok, n, "browser_type", json!({"element": t.numbers[0], "text": "again@example.com", "submit": true})),
+            14 => call(tok, n, "browser_snapshot", json!({})),
+            15 => call(tok, n, "browser_handoff", json!({"reason": "Please sign in"})),
+            16 => call(tok, n, "browser_click", json!({"element": button})),
+            17 => call(tok, n, "browser_screenshot", json!({})),
+            18 => call(tok, n, "browser_tabs", json!({})),
+            19 => alloc::format!("DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:9223\r\nAuthorization: Bearer {tok}\r\nContent-Length: 0\r\n\r\n").into_bytes(),
             _ => return None,
         })
     }
@@ -98,28 +101,34 @@ impl Browser {
         let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         let text = text_of(&v);
         let ok = match n {
-            0 | 1 => status == 401,
-            2 => status == 200 && v["result"]["protocolVersion"] == "2025-06-18" && head.contains("mcp-session-id:"),
-            3 => status == 202,
-            4 => v["result"]["tools"].as_array().is_some_and(|t| t.len() == 10),
-            5 => text.contains("Agent fixture"),
-            6 => {
+            0 | 2 => status == 401,
+            1 => {
+                let token = v["token"].as_str().unwrap_or("");
+                let t = self.agent.test.as_mut().unwrap();
+                t.token = String::from(token);
+                status == 200 && token.len() == 64 && v["endpoint"] == "http://127.0.0.1:9223/mcp" && t.paired
+            }
+            3 => status == 200 && v["result"]["protocolVersion"] == "2025-06-18" && head.contains("mcp-session-id:"),
+            4 => status == 202,
+            5 => v["result"]["tools"].as_array().is_some_and(|t| t.len() == 10),
+            6 => text.contains("Agent fixture"),
+            7 => {
                 let t = self.agent.test.as_mut().unwrap();
                 t.numbers = [number(&text, " input type=email \"Email\""), number(&text, " password field"), number(&text, " select \"Count\""), number(&text, " button \"Next\"")];
                 sex_pdx::serial_record!("[web.agent.selftest.numbers] email={} password={} select={} button={}", t.numbers[0], t.numbers[1], t.numbers[2], t.numbers[3]);
                 t.numbers.iter().all(|&k| k > 0) && !text.contains("hunter2")
             }
-            7 => text == "Typed.",
-            8 => is_error(&v) && text.contains("browser_handoff"),
-            9 => text == "Picked.",
-            10 | 11 => text.contains("Clicked vegavis@example.com Two"),
-            12 => text.starts_with("Typed and submitted."),
-            13 => text.contains("Submitted again@example.com"),
-            14 => text == "returned" && self.agent.test.as_ref().is_some_and(|t| t.pressed),
-            15 => is_error(&v) && text.contains("snapshot"),
-            16 => v["result"]["content"][0]["mimeType"] == "image/png" && v["result"]["content"][0]["data"].as_str().is_some_and(|d| d.starts_with("iVBOR")),
-            17 => text.contains("The person has it: no"),
-            18 => status == 200,
+            8 => text == "Typed.",
+            9 => is_error(&v) && text.contains("browser_handoff"),
+            10 => text == "Picked.",
+            11 | 12 => text.contains("Clicked vegavis@example.com Two"),
+            13 => text.starts_with("Typed and submitted."),
+            14 => text.contains("Submitted again@example.com"),
+            15 => text == "returned" && self.agent.test.as_ref().is_some_and(|t| t.pressed),
+            16 => is_error(&v) && text.contains("snapshot"),
+            17 => v["result"]["content"][0]["mimeType"] == "image/png" && v["result"]["content"][0]["data"].as_str().is_some_and(|d| d.starts_with("iVBOR")),
+            18 => text.contains("The person has it: no"),
+            19 => status == 200,
             _ => false,
         };
         if !ok { sex_pdx::serial_record!("[web.agent.selftest.fail] step={} status={} text={}", n, status, text.chars().take(300).collect::<String>()); }
@@ -131,12 +140,6 @@ impl Browser {
         let Some(mut t) = self.agent.test.take() else { return };
         let now = sex_pdx::get_ticks();
         let done = 'tick: {
-            if t.token.is_empty() {
-                let mut buf = [0u8; 128];
-                let n = files::read(&mut self.window, sex_cobrowse::TOKEN_PATH, &mut buf).unwrap_or(0);
-                t.token = String::from(core::str::from_utf8(&buf[..n]).unwrap_or("").trim());
-                if t.token.is_empty() { sex_pdx::serial_record!("[web.agent.selftest.fail] step=token"); break 'tick true; }
-            }
             if t.stream.is_none() {
                 match TcpStream::begin(&mut self.window, &IpAddr::V4([127, 0, 0, 1]), sex_cobrowse::PORT) {
                     Ok(s) => t.stream = Some(s),
@@ -158,11 +161,11 @@ impl Browser {
             let mut chunk = [0u8; 16 * 1024];
             while let Ok(k) = s.read(&mut self.window, &mut chunk) { if k == 0 { break; } t.got.extend_from_slice(&chunk[..k]); }
             // The handoff: press the card's Give Back as the person would.
-            if t.step == 14 && !t.pressed {
+            if (t.step == 15 && !t.pressed) || (t.step == 1 && !t.paired) {
                 if let Some(card) = self.handoff_card() {
                     let (_, buttons) = sex_web::permission_rects(&card, self.surface.w, self.show_bookmarks_bar);
                     let [x, y, w, h] = buttons[0];
-                    t.pressed = true;
+                    if t.step == 1 { t.paired = true; } else { t.pressed = true; }
                     self.agent.test = Some(t);
                     use sex_pdx::app_pointer::{Kind, Pointer};
                     self.pointer(Pointer { x: (x + w / 2) as i16, y: (y + h / 2) as i16, buttons: 1, kind: Kind::Down { button: 0 }, mods: 0 });
