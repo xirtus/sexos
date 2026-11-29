@@ -7483,6 +7483,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-cobrowse"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "serde_json",
+ "sex-html",
+]
+
+[[package]]
 name = "sex-codecs"
 version = "0.1.0"
 dependencies = [
@@ -11056,6 +11065,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "sex-app",
+ "sex-cobrowse",
  "sex-extensions",
  "sex-fetch",
  "sex-gl",

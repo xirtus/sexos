@@ -5921,6 +5921,42 @@
         if (a && (ev.key === ' ' || ev.key === 'Enter') && a.localName === 'button') { a.click(); return 1; }
         return 0;
       }
+      // Agent control (Kaleidoscope's MCP server) fills a control as the person would:
+      // `agent\ttype\tNODE\tSUBMIT\tTEXT` replaces a text field's value (never a
+      // password field's), `agent\tselect\tNODE\tOPTION` picks by text or value.
+      case 'agent': {
+        if (ISOLATED) return 0;
+        const el = wrap(f[2]);
+        if (!el || el.nodeType !== 1 || disabledControl(el)) return 0;
+        if (f[1] === 'type') {
+          if (!isText(el) || el.hasAttribute('readonly')) return 0;
+          const text = f.slice(4).join('\t');
+          setFocus(el);
+          if (!fire(el, 'beforeinput', InputEvent, { cancelable: true, data: text, inputType: 'insertReplacementText' }).defaultPrevented) {
+            H(OP.VALUE, el._id, text);
+            edit.caret = Array.from(text).length;
+            fire(el, 'input', InputEvent, { data: text, inputType: 'insertReplacementText' });
+          }
+          showCaret();
+          if (f[3] === '1') {
+            if (el.value !== edit.start) { edit.start = el.value; fire(el, 'change'); }
+            const form = formOf(el);
+            if (form) submitForm(form, null, true);
+          }
+          return 1;
+        }
+        if (f[1] === 'select') {
+          if (el.localName !== 'select') return 0;
+          const want = f.slice(3).join('\t').trim();
+          const i = el.options.findIndex(o => o.value === want || o.textContent.trim() === want);
+          if (i < 0) return 0;
+          el.selectedIndex = i;
+          fire(el, 'input', InputEvent);
+          fire(el, 'change');
+          return 1;
+        }
+        return 0;
+      }
       case 'ready': {
         document.readyState = 'interactive';
         document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }));
