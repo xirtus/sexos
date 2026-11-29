@@ -10599,6 +10599,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "vegavis"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "png 0.18.1",
+ "sex-egui",
+ "sex-std",
+ "vegavis-core",
+]
+
+[[package]]
+name = "vegavis-core"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/Vegavis?rev=89a6ad6a166bbcc75699c88e87dbd00e35e7c0a4#89a6ad6a166bbcc75699c88e87dbd00e35e7c0a4"
+
+[[package]]
 name = "vello_common"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
