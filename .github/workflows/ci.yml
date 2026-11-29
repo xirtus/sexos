@@ -382,6 +382,10 @@ jobs:
       full: ${{ needs.changes.outputs.scope == 'full' }}
     steps:
     - uses: actions/checkout@v4
+      with:
+        # Splicy Studio (xirtus/Splicy, at apps/splicy-studio) ships in the image as
+        # /bin/splicy-studio, the launcher's Splicy.
+        submodules: true
     - uses: ./.github/actions/setup
       with:
         save-cache: "true"

@@ -234,10 +234,22 @@ const PROGRAM_ALIASES: &[(&str, &str)] = &[
     ("p2p", "swingers"),
     ("webcam", "flash"),
     ("camera", "flash"),
+    ("splicy", "splicy-studio"),
+    ("video-editor", "splicy-studio"),
 ];
 
 /// Zero-alloc lookup mapping human-friendly app aliases (case-insensitive) to
 /// canonical SexOS program names. Unrecognized names are returned trimmed as-is.
+/// The program to start when `name` is not on the disk: the studio editions of Moan and
+/// Splicy fall back to their smaller programs.
+pub fn program_fallback(name: &str) -> Option<&'static str> {
+    match name {
+        "moan-studio" => Some("moan"),
+        "splicy-studio" => Some("splicy"),
+        _ => None,
+    }
+}
+
 pub fn resolve_program_alias(name: &str) -> &str {
     let trimmed = name.trim();
     for &(alias, target) in PROGRAM_ALIASES {
@@ -415,8 +427,8 @@ pub const CATALOG: [SpotlightApp; 58] = [
         monogram: "SP",
         category: Category::Media,
         badge_rgb: 0x00FF_2D7A,
-        keywords: "splicy video editor fcp premiere film cut timeline transcript nle",
-        target: LaunchTarget::Program("splicy"),
+        keywords: "splicy splicy-studio video editor fcp premiere film cut timeline transcript nle",
+        target: LaunchTarget::Program("splicy-studio"),
     },
     SpotlightApp {
         id: "cabaret",
@@ -1847,7 +1859,7 @@ mod tests {
             ("brootlite", Category::Media, "brootlite", LaunchTarget::Program("brootlite")),
             ("qupid", Category::Media, "qupid", LaunchTarget::Audio),
             ("flash", Category::Media, "flash", LaunchTarget::Program("flash")),
-            ("splicy", Category::Media, "splicy", LaunchTarget::Program("splicy")),
+            ("splicy", Category::Media, "splicy", LaunchTarget::Program("splicy-studio")),
             ("tailor", Category::AiDev, "tailor", LaunchTarget::Program("tailor")),
             ("kaleidoscope", Category::Apps, "kaleidoscope", LaunchTarget::Browser),
             ("tatami", Category::System, "settings", LaunchTarget::Settings),
