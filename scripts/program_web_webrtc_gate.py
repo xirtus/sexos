@@ -92,7 +92,12 @@ def main():
   rect=wait(r'\[web.console\] level=0 webrtc rect (-?\d+) (-?\d+) (\d+) (\d+)',s,60);vx,vy,vw,vh=map(int,rect.group(1,2,3,4))
   # The remote video shows the fake camera's moving picture.
   def video_pixels(img):return [img.getpixel((ox+vx+x,oy+BAR+vy+y)) for y in range(8,vh-8,12) for x in range(8,vw-8,12)]
+  # A loaded runner can repaint the video less than once a second: look again for up
+  # to six seconds before calling the picture missing or still.
   one=video_pixels(shot('webrtc-remote-1'));time.sleep(1.5);two=video_pixels(shot('webrtc-remote-2'))
+  for _ in range(6):
+   if len(set(one))>=4 and sum(p!=q for p,q in zip(one,two))>=8:break
+   time.sleep(1);one,two=two,video_pixels(shot('webrtc-remote-2'))
   assert len(set(one))>=4,('remote video shows no picture',len(set(one)))
   assert sum(p!=q for p,q in zip(one,two))>=8,'remote picture does not move'
   assert all(max(p)>16 for p in one[:4]) or len(set(one))>8,'remote video is black'

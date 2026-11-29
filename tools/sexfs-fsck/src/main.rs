@@ -33,6 +33,7 @@ fn show(r: &Report) {
         (r.bad_inodes, "damaged inode(s)"), (r.dangling_entries, "folder entr(ies) naming nothing, or a second name"), (r.duplicate_names, "duplicate name(s)"),
         (r.wrong_kinds, "entr(ies) of the wrong kind"), (r.orphans, "unnamed file(s) or folder(s), for /lost+found"),
         (r.stray_blocks, "block record(s) outside their file or the disk"), (r.shared_blocks, "block(s) claimed twice"), (r.bad_data, "data block(s) failing their checksum"),
+        (r.misplaced, "record(s) lookups could not reach (put back by repair)"),
     ];
     for (n, what) in lines { if n > 0 { println!("  {} {}", n, what); } }
     if r.clean() { println!("clean"); }
