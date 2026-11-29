@@ -560,13 +560,15 @@ impl App {
         let Some(d) = &self.dialog else { return };
         let pal = self.pal;
         c.tint(Rect::new(0, 0, self.lay.w, self.lay.h), 0x000000, 130);
-        let (w, h) = (440, 168);
+        let (w, h) = (460, 184);
         let r = Rect::new((self.lay.w - w) / 2, (self.lay.h - h) / 3, w, h);
         ui::panel(c, &pal, r);
         let name = self.tabs.list.get(d.tab).map(|t| lossy(t.name())).unwrap_or_default();
+        // KDE's wording (sex_app::doc::UNSAVED_TITLE / unsaved_message).
         ink.icon(c, sex_icons::Kind::Line, "warning", r.x + 22, r.y + 24, 22, pal.honey);
-        ink.label(c, Rect::new(r.x + 56, r.y + 18, w - 72, 32), 0, 15, Face::SemiBold, pal.text, &format!("Save changes to “{name}”?"));
-        ink.label(c, Rect::new(r.x + 56, r.y + 48, w - 72, 22), 0, 13, Face::Regular, pal.text_dim, "Your changes are lost if you don't save them.");
+        ink.label(c, Rect::new(r.x + 56, r.y + 18, w - 72, 32), 0, 15, Face::SemiBold, pal.text, "Close Document");
+        ink.label(c, Rect::new(r.x + 56, r.y + 50, w - 72, 22), 0, 13, Face::Regular, pal.text_dim, &format!("The document “{name}” has been modified."));
+        ink.label(c, Rect::new(r.x + 56, r.y + 72, w - 72, 22), 0, 13, Face::Regular, pal.text_dim, "Do you want to save your changes or discard them?");
         let by = r.bottom() - 48;
         let mut btns = Vec::new();
         let mut x = r.right() - 16;
