@@ -43,6 +43,18 @@ which is why delete-then-write never hit it.
   refresh leaves, and today's build mounts it, heals it and reads every file back:
   `[sexfs.overwrite.heal] misplaced=135 moved=135 files_whole=40`.
 
+## Test 51 regression and fix
+The first version healed inside mount: `Fs::heal` re-walked the whole tree from the
+root for every misplaced leaf, and Files answered nothing until it was done. On the
+x17's 97 GiB store that held up Files at boot (Tether and Tatami never opened; 51 was
+rolled back to 49). Now mount never heals: `[files.fs.mounted] ... misplaced=N` is
+logged at once, and `heal_idle` (Files' idle loop, only when no writes wait) runs
+`Fs::heal_step(4)`, each step its own commit, logging `[files.fs.heal.progress]` and
+finally `[files.fs.healed] steps= moved=`. A step resumes its scan where the last one
+stopped (subtrees wholly before it are skipped), so a whole heal is one pass over the
+tree. Mount's walk also reads each leaf with one cache lookup instead of one per record.
+The gate heals one leaf per step with ordinary writes in between.
+
 ## x17
 Not proven on the x17 yet (prove-before-merge). Expect the first boot of the fixed
 Files to log `[files.fs.healed]` and the six files' old copies (if still damaged) to

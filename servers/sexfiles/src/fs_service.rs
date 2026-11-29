@@ -47,6 +47,35 @@ fn commit_writes(fs: &mut Fs<'static, Disk>) {
     if let Err(e) = fs.commit() { forget_stats(None); sex_pdx::serial_record!("[files.fs.commit.failed] bytes={} error={:?}", bytes, e); }
     crate::organize::committed(fs);
 }
+static mut HEAL: (u64, u64, bool) = (0, 0, false); // (steps, records moved, gave up)
+/// Misplaced records wait to be healed: the server polls rather than blocks.
+pub fn heal_pending() -> bool {
+    match unsafe { &*core::ptr::addr_of!(STATE) } { State::Ready(fs) => fs.misplaced() > 0 && !unsafe { HEAL.2 }, _ => false }
+}
+/// Between requests: a few leaves of records an older sexfs misplaced (names whose
+/// inode or blocks "were not found") put back where lookups find them, each step its own
+/// commit, so requests are answered all the while.
+pub fn heal_idle() {
+    if writes_pending() || !heal_pending() { return; }
+    let State::Ready(fs) = (unsafe { &mut *core::ptr::addr_of_mut!(STATE) }) else { return };
+    let heal = unsafe { &mut *core::ptr::addr_of_mut!(HEAL) };
+    let found = fs.misplaced();
+    match fs.heal_step(4).and_then(|(moved, done)| fs.commit().map(|_| (moved, done))) {
+        Ok((moved, done)) => {
+            heal.0 += 1;
+            heal.1 += moved;
+            if moved != 0 { forget_stats(None); }
+            if done { sex_pdx::serial_record!("[files.fs.healed] steps={} moved={}", heal.0, heal.1); }
+            else if heal.0.is_power_of_two() { sex_pdx::serial_record!("[files.fs.heal.progress] steps={} moved={} misplaced_at_mount={}", heal.0, heal.1, found); }
+        }
+        Err(e) => {
+            heal.2 = true;
+            let _ = fs.rollback();
+            forget_stats(None);
+            sex_pdx::serial_record!("[files.fs.heal.failed] steps={} moved={} error={:?}", heal.0, heal.1, e);
+        }
+    }
+}
 /// Between requests: the Organizer's next event, once nothing waits to be committed.
 pub fn organize_idle() {
     if writes_pending() { return; }
@@ -419,15 +448,8 @@ fn bring_up_on(sectors: u64) -> State {
         Ok(mut fs) => {
             let s = fs.statfs();
             sex_pdx::serial_record!("[files.fs.mounted] total={} free={} generation={} misplaced={}", s.total, s.free, s.generation, fs.misplaced());
-            // Records an older sexfs left where lookups miss them (files whose name
-            // stayed but whose inode or blocks were "not found"): put back in place.
-            if fs.misplaced() > 0 {
-                let found = fs.misplaced();
-                match fs.heal().and_then(|moved| fs.commit().map(|_| moved)) {
-                    Ok(moved) => sex_pdx::serial_record!("[files.fs.healed] misplaced={} moved={}", found, moved),
-                    Err(e) => { let _ = fs.rollback(); sex_pdx::serial_record!("[files.fs.heal.failed] misplaced={} error={:?}", found, e); }
-                }
-            }
+            // Records an older sexfs left where lookups miss them are put back between
+            // requests (`heal_idle`), never here: on a big disk that takes a while.
             if bin_needs_seed(&mut fs) {
                 unsafe { NEEDS_MEDIA_SEED = true; }
                 if seed_bin_from_media(&mut fs) > 0 {
