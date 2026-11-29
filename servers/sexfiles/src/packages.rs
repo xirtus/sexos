@@ -249,7 +249,7 @@ fn install(fs: &mut F, path: &[u8], go: bool, downgrade: bool, r: &mut Report) -
     let program = m.program.as_str();
     // Files trusts the program run from /data/tatami with settings, the lock password
     // and grants: no package may become it.
-    if RESERVED.contains(&program) { return refused(r, &format!("A package may not graft over the system program {program}.")); }
+    if RESERVED.contains(&program) { return refused(r, &format!("A package may not install the system program {program}.")); }
     sex_pdx::serial_record!("[files.pkg.verified] name={} version={} program={} grants={} files={} key={} repo={}", m.name, m.version, program, m.grant_words(), layout.entries.len(), &sex_pkg::hex(&key)[..16], from);
     // What is there now: this package (an upgrade), another one, or a program no package put there.
     let old = manifest_at(fs, &record(program, "manifest"));

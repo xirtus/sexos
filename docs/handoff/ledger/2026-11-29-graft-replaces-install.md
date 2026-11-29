@@ -30,7 +30,8 @@ reason "install" and the extensions form field name; Rust identifiers such as
 Held back to stay clear of open PRs: the Tatami sidebar label "Storage & Disk Installer"
 (#892 renames it to "Storage"), and three lines #884 also edits for "Reboot" (Tatami's
 "Install completed", the storage fact "the installer changed it", sexfiles "Installed.
-Restart and pick SexOS"). A follow-up changes those once #884 merges.
+Restart and pick SexOS"), and sexfiles "A package may not install the system program" (#888
+edits the line above it). A follow-up changes those once #884 and #888 merge.
 
 Safety fix found while proving this on the x17 (test 49): `graft parts` listed the running
 SexOS store (#9, 97 GiB, holding /bin and /data) as "replaceable", and the A/B slots were
