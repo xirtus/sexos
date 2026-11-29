@@ -864,3 +864,22 @@ fn zebra_matvec_q4k_matches_the_cpu_reference() {
     assert_close("matvec_q4k", &got[..6], &want);
     assert_eq!(&got[6..], &[0, 0], "rows past 6 untouched");
 }
+
+#[test]
+fn a_copy_under_an_if_in_a_loop_keeps_its_iteration() {
+    let spv = sex_bobbin::spirv::words_from_bytes(include_bytes!("regress/pred_copy_in_loop.spv")).unwrap();
+    let k = compile(&spv).unwrap();
+    sex_bobbin::sched::verify(&k.code).unwrap();
+    let mut cx = Ctx::new();
+    let o = cx.buffer_u32(&[0u32; 32 * 4]);
+    let mut root = Root::default();
+    root.set_buffer(0, o, 32 * 4 * 4).unwrap();
+    cx.run(&k, &mut root, [1, 1, 1]);
+    let got = cx.read(o, 32 * 4);
+    for g in 0..32u32 {
+        assert_eq!(got[g as usize], 10 + g, "x for invocation {g}");
+        for i in 0..3u32 {
+            assert_eq!(got[(32 + g * 3 + i) as usize], i + 10 + g);
+        }
+    }
+}

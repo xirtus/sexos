@@ -711,7 +711,7 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
     l.code.push(VInstr { pred: None, op: OpR::Exit, target: None });
 
     common_subexpressions(&mut l.code, l.widths.len(), &l.label_at);
-    copy_propagate(&mut l.code, l.widths.len(), &l.label_at);
+    copy_propagate(&mut l.code, l.widths.len(), &l.label_at, &l.loops);
     coalesce_moves(&mut l.code, l.widths.len(), &l.label_at);
     reorder_virtual(&mut l.code, &l.label_at);
     let (mut code, regs) = allocate(&l.code, &l.widths, &l.loops)?;
@@ -1487,7 +1487,7 @@ fn coalesce_moves(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, us
 /// read of `d` reads `s` instead. Safe when `s` cannot change in between: `s` is written
 /// once, before the copy, or (written more than once) not again before the read, with
 /// no branch target in between. Dead copies become `Nop`.
-fn copy_propagate(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>) {
+fn copy_propagate(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>, loops: &[(usize, usize)]) {
     let mut defs = alloc::vec![0u32; nvals];
     let mut first_def = alloc::vec![usize::MAX; nvals];
     let mut wide = alloc::vec![false; nvals];
@@ -1508,6 +1508,12 @@ fn copy_propagate(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, us
     for m in 0..code.len() {
         let OpR::Mov { d, s: SrcR::Reg(s) } = code[m].op else { continue };
         if d == VRZ || s == VRZ || d.1 != 0 || wide[d.0 as usize] || defs[d.0 as usize] != 1 || s.0 == d.0 {
+            continue;
+        }
+        // A predicated copy keeps d's old value where it does not run: in a loop that is
+        // an earlier iteration's s, which s itself no longer holds. (Outside loops the
+        // lanes it skips never had a value of d to keep.)
+        if code[m].pred.is_some() && loops.iter().any(|&(a, b)| a <= m && m <= b) {
             continue;
         }
         let s_once = defs[s.0 as usize] == 1 && first_def[s.0 as usize] < m;
