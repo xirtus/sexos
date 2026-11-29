@@ -272,6 +272,17 @@ pub fn ui_body_coverage(text:&[u8],x:i32,y:usize,scale:u32)->Option<u8>{
     sans_coverage(text,x,y,sex_pdx::desktop_style::chrome::UI_FONT*64*scale,UI_H*scale as usize,sex_pdx::desktop_style::chrome::UI_FONT as i32*256*scale as i32,WEIGHT_MEDIUM)
 }
 
+/// SemiBold text at any pixel size (a monogram, a big clock): width, and coverage at
+/// (`x`, `y`) from its top left, the line being `px * 16 / 13` tall like UI text.
+pub fn sized_width(text: &[u8], px: u32) -> Option<usize> {
+    let l = text_layout(text, px * 64, WEIGHT_SEMIBOLD)?;
+    Some(((l.end + 255).max(0) >> 8) as usize)
+}
+pub fn sized_height(px: u32) -> usize { (px as usize * 16).div_ceil(13) }
+pub fn sized_coverage(text: &[u8], x: i32, y: usize, px: u32) -> Option<u8> {
+    sans_coverage(text, x, y, px * 64, sized_height(px), px as i32 * 256, WEIGHT_SEMIBOLD)
+}
+
 /// Title coverage at (`x`, `y`) pixels from the title's top left.
 pub fn title_coverage(title: &[u8], x: i32, y: usize) -> u8 {
     sans_coverage(title, x, y, TITLE_SIZE, TITLE_H, TITLE_BASELINE, WEIGHT_SEMIBOLD).unwrap_or(0)

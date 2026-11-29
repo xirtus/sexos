@@ -37,6 +37,10 @@ pub const MIN_STORE_SECTORS: u64 = 1024 * MIB;
 pub const MIN_REPLACE_SECTORS: u64 = 2 * SLOT_SECTORS + MIN_STORE_SECTORS;
 /// The menu Limine reads, at a fixed size so updates can rewrite it in place.
 pub const MENU_PATH: &str = "/EFI/BOOT/LIMINE.CFG";
+/// A menu path on the EFI system partition itself rather than in a system slot.
+pub const ESP_PATH_PREFIX: &str = "boot:///EFI/";
+/// Where SexOS keeps firmware on the ESP (8.3 names only).
+pub const ESP_FIRMWARE_DIR: &str = "/EFI/SEXOS";
 pub const MENU_BYTES: usize = 64 * 1024;
 /// Previous fixed menu size (16 KiB), accepted when updating already-installed disks.
 pub const LEGACY_MENU_BYTES: usize = 16 * 1024;
@@ -587,7 +591,9 @@ pub fn compose(image_cfg: &str, slot: Guid, extra: &[String], state: &crate::upd
         if t.starts_with(':') { entries = true; }
         if !entries && (t.starts_with("DEFAULT_ENTRY") || t.starts_with('#')) { continue; }
         if t.contains("boot.img") { continue; }
-        out.push_str(&line.replace("boot:///", &target));
+        // `boot:///EFI/...` names a file on the ESP Limine started from (firmware too big for
+        // a slot, e.g. the NVIDIA GSP pack): it stays as it is. Everything else is the slot's.
+        if line.contains(ESP_PATH_PREFIX) { out.push_str(line); } else { out.push_str(&line.replace("boot:///", &target)); }
         out.push('\n');
     }
     if !entries { return Err(Error::Corrupt); }

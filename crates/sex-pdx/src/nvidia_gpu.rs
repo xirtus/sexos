@@ -13,7 +13,9 @@ pub const GPU_PD: u32 = 53;
 pub const GPU_KEY: u8 = 1;
 /// Boot module names.
 pub const SERVICE_MODULE: &str = "/sexgpu-nv";
-pub const FIRMWARE_MODULE: &str = "nvidia-gsp.pack";
+/// An 8.3 name: installed systems keep it on the EFI system partition
+/// (`/EFI/SEXOS/NVGSP.PAK`), where SexOS writes short names only.
+pub const FIRMWARE_MODULE: &str = "NVGSP.PAK";
 /// The GPU's lease (also `sex_hwdb::manifest::GPU`'s slot).
 pub const SLOT: u64 = 16;
 /// The DMA pool: the service's ordinary pool slot.

@@ -4805,6 +4805,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
+name = "leeloo-accounts"
+version = "0.1.0"
+dependencies = [
+ "hmac 0.12.1",
+ "leeloo-wink",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "leeloo-wink"
+version = "0.1.0"
+dependencies = [
+ "aes 0.8.4",
+ "aes-gcm",
+ "ed25519-compact",
+ "hmac 0.12.1",
+ "leeloo-wink",
+ "p256",
+ "sha2 0.10.9",
+ "zeroize",
+]
+
+[[package]]
 name = "lexopt"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7475,6 +7499,7 @@ name = "sex-config"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "leeloo-accounts",
 ]
 
 [[package]]

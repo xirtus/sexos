@@ -13,7 +13,5 @@ test -f sexos-v1.0.0.iso || { echo "[ci.image] no sexos-v1.0.0.iso: build first"
 mapfile -t outputs < <(find target -mindepth 2 -maxdepth 3 -type f \
   \( -path 'target/*/release/*' -o -path 'target/release/*' -o -path 'target/*/debug/*' \) \
   ! -name '*.d' ! -name '*.rlib' ! -name '*.rmeta' ! -name '.cargo-lock' | sort)
-# The over-the-air update image (boot.img plus the NVIDIA GSP pack), when built.
-extra=(); [ -f sexos-update-boot.img ] && extra=(sexos-update-boot.img)
-tar -I 'zstd -T0 -3' -cf "$out" sexos-v1.0.0.iso "${extra[@]}" iso_root "${outputs[@]}"
+tar -I 'zstd -T0 -3' -cf "$out" sexos-v1.0.0.iso iso_root "${outputs[@]}"
 echo "[ci.image] packed $(du -h "$out" | cut -f1): ISO, iso_root and ${#outputs[@]} target outputs"

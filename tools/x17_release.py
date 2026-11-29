@@ -4,9 +4,8 @@
 
   tools/x17_release.py --run CI_RUN_ID --version N [--host 192.168.1.177] [--port 8792]
 
-1. Downloads the run's `sexos-image` artifact and takes the update image
-   `sexos-update-boot.img` (boot.img plus the NVIDIA GSP pack and its boot entry; older
-   runs without it fall back to `iso_root/boot.img`) and every program in `iso_root/programs/`.
+1. Downloads the run's `sexos-image` artifact and takes `iso_root/boot.img`, every program
+   in `iso_root/programs/`, and (for --nvidia) the NVIDIA GSP pack `iso_root/firmware/NVGSP.PAK`.
 2. Signs the boot image as release N with ~/sexos-release-key/release.key and serves it.
 3. Over the Spindle tether (`sexwork/tether`, tether_host.py serve must be running and the
    x17 connected): `update URL`, then `restart`; waits for the x17 to come back and for
@@ -87,32 +86,31 @@ def main():
     p.add_argument('--no-programs', action='store_true',
                    help="test images: leave the x17's /bin alone (only the boot slot changes)")
     p.add_argument('--nvidia', action='store_true',
-                   help='afterwards start the "SexOS with NVIDIA GPU" entry once and print its receipt')
+                   help='afterwards put the GSP pack on the ESP (firmware nvidia), start the "SexOS with NVIDIA GPU" entry once and print its receipt')
     a = p.parse_args()
 
     work = Path(tempfile.mkdtemp(prefix='x17-release-'))
     print(f'[release] work dir {work}', flush=True)
     sh('gh', 'run', 'download', a.run, '-R', 'xirtus/sexos', '-n', 'sexos-image', '-D', str(work))
-    sh('tar', '--zstd', '-xf', str(work / 'image.tar.zst'), '-C', str(work), 'iso_root/boot.img', 'iso_root/programs')
-    # The update image, when this run built one (tar fails on a missing member).
-    subprocess.run(['tar', '--zstd', '-xf', str(work / 'image.tar.zst'), '-C', str(work), 'sexos-update-boot.img'],
-                   capture_output=True)
+    members = ['iso_root/boot.img', 'iso_root/programs'] + (['iso_root/firmware/NVGSP.PAK'] if a.nvidia else [])
+    sh('tar', '--zstd', '-xf', str(work / 'image.tar.zst'), '-C', str(work), *members)
     (work / 'image.tar.zst').unlink()
-    image = work / 'sexos-update-boot.img'
-    if not image.is_file():
-        image = work / 'iso_root/boot.img'
-        print('[release] note: run has no sexos-update-boot.img; shipping iso_root/boot.img (no NVIDIA entry)', flush=True)
+    image = work / 'iso_root/boot.img'
     ota = work / 'ota'
     ota.mkdir()
     sh('cargo', 'run', '-q', '--release', '--manifest-path', str(ROOT / 'tools/sexos-release/Cargo.toml'), '--',
        'sign', str(KEY), str(a.version), str(image), str(ota))
     shutil.copyfile(image, ota / 'sexos-boot.img')
+    if a.nvidia:
+        shutil.copyfile(work / 'iso_root/firmware/NVGSP.PAK', ota / 'NVGSP.PAK')
     print('[release] ' + (ota / 'sexos-update.txt').read_text().replace('\n', ' '), flush=True)
 
-    if not a.skip_update:
+    server = None
+    if not a.skip_update or a.nvidia:
         handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(ota))
         server = http.server.ThreadingHTTPServer(('0.0.0.0', a.port), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
+    if not a.skip_update:
         if not state().get('connected'):
             sys.exit('[release] the x17 is not on the Spindle tether (tether HOST in Spindle)')
         since = len(log_text())
@@ -130,13 +128,10 @@ def main():
         if not re.search(rf'\[files\.update\.healthy\] slot=\w trial=None version={a.version} ', log_text()):
             sys.exit('[release] version did not come up healthy within 15 minutes; the next start falls back by itself')
         print(f'[release] version {a.version} is running and accepted', flush=True)
-        server.shutdown()
 
     if a.no_programs:
-        shutil.rmtree(work, ignore_errors=True)
         print('[release] done: boot slot only (--no-programs)', flush=True)
-        if a.nvidia:
-            nvidia_receipt()
+        finish(a, server, work)
         return
     programs = sorted((work / 'iso_root/programs').iterdir())
     use_bridge = BRIDGE.exists() and bridge('status', {}).get('result', {}).get('connected')
@@ -156,20 +151,42 @@ def main():
         print(f'[release]   {prog.name}: {"ok" if ok else "FAILED " + str(r)[:200]}', flush=True)
         if not ok:
             failed.append(prog.name)
-    shutil.rmtree(work, ignore_errors=True)
     if failed:
+        shutil.rmtree(work, ignore_errors=True)
         sys.exit(f'[release] programs not written: {", ".join(failed)}')
     print('[release] done: system and every app are from one build', flush=True)
-    if a.nvidia:
-        nvidia_receipt()
+    finish(a, server, work)
+
+
+def finish(a, server, work):
+    """The NVIDIA run when asked (it still needs the server and the pack), then clean up."""
+    try:
+        if a.nvidia:
+            nvidia_receipt(a)
+    finally:
+        if server:
+            server.shutdown()
+        shutil.rmtree(work, ignore_errors=True)
 
 
 NVIDIA_DONE = r'\[nvidia\.(?:rm\.ready|rm\.failed|gsp\.failed)\][^\n]*|\[sexgpu-nv\.(?:idle|panic)\][^\n]*'
 
 
-def nvidia_receipt():
-    """One start of the NVIDIA GPU entry (Files puts the usual default back as it starts),
-    then every [nvidia.*] / [sexgpu-nv.*] line of that start."""
+def nvidia_receipt(a):
+    """The GSP pack onto the x17's EFI system partition (served by this script's HTTP server,
+    still up), then one start of the NVIDIA GPU entry (Files puts the usual default back as
+    it starts), then every [nvidia.*] / [sexgpu-nv.*] line of that start."""
+    since = len(log_text())
+    tether('send', f'fetch http://{a.host}:{a.port}/NVGSP.PAK /NVGSP.PAK')
+    m = wait_log(r'Saved \d+ bytes|fetch[^\n]*(?:fail|refus|error)[^\n]*', since, 1800)
+    if not m or not m[0].startswith('Saved'):
+        sys.exit(f'[release] nvidia: pack download: {m[0] if m else "no answer in 30 minutes"}')
+    since = len(log_text())
+    tether('send', 'firmware nvidia')
+    m = wait_log(r'Firmware copied to[^\n]*|Not copied[^\n]*', since, 300)
+    if not m or 'Firmware copied' not in m[0]:
+        sys.exit(f'[release] nvidia: {m[0] if m else "no answer to firmware nvidia"}')
+    print(f'[release] {m[0]}', flush=True)
     since = len(log_text())
     tether('send', 'boot once nvidia')
     m = wait_log(r'The next start runs[^\n]*|Not changed[^\n]*', since, 120)
