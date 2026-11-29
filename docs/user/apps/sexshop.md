@@ -2,7 +2,7 @@
 
 > **Identity Note**: **sexshop** (`apps/store`, `/bin/sexshop`) is the official application store and package manager for SexOS, named under the project's sex-pun theme (`docs/DESIGN_GUARDRAILS.md` §6).
 
-**sexshop** is a package distribution and application discovery manager. Every package distributed through sexshop is cryptographically signed, sandboxed, and verified before installation. It provides both a graphical catalog browser and direct command-line operations in Spindle.
+**sexshop** is a package distribution and application discovery manager. Every package distributed through sexshop is cryptographically signed, sandboxed, and verified before it is grafted. It provides both a graphical catalog browser and direct command-line operations in Spindle.
 
 ---
 
@@ -23,8 +23,8 @@ Spindle includes built-in commands for controlling sexshop:
 ```text
 store refresh                 # Fetch newest signed package catalogs from trusted mirrors
 store search audio            # Search packages matching "audio"
-store get moan                # Download, verify cryptographic signature, and install Moan
-store upgrade                 # Upgrade all installed packages to their latest signed versions
+store get moan                # Download, verify cryptographic signature, and graft Moan
+store upgrade                 # Upgrade all grafted packages to their latest signed versions
 store remove oldapp           # Safely remove an application and clear its binary
 pkg rollback moan             # Roll back an application immediately to its previous version
 ```
@@ -37,7 +37,7 @@ pkg rollback moan             # Roll back an application immediately to its prev
 All SexOS packages (`.pkg`) are verified using Ed25519 signatures and SHA-256 digests. If a package has been tampered with or contains invalid checksums, sexshop refuses extraction.
 
 ### 2. First-Run Grant Review
-When an application is installed and launched for the first time, sexshop and **Collar** present a clear grant request summary:
+When an application is grafted and launched for the first time, sexshop and **Collar** present a clear grant request summary:
 - Does this app ask for network communication?
 - Does this app require microphone or camera access?
 - You have complete control to approve or permanently decline any requested authority.

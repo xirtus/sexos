@@ -249,7 +249,7 @@ fn install(fs: &mut F, path: &[u8], go: bool, downgrade: bool, r: &mut Report) -
     let program = m.program.as_str();
     // Files trusts the program run from /data/tatami with settings, the lock password
     // and grants: no package may become it.
-    if RESERVED.contains(&program) { return refused(r, &format!("A package may not install the system program {program}.")); }
+    if RESERVED.contains(&program) { return refused(r, &format!("A package may not graft over the system program {program}.")); }
     sex_pdx::serial_record!("[files.pkg.verified] name={} version={} program={} grants={} files={} key={} repo={}", m.name, m.version, program, m.grant_words(), layout.entries.len(), &sex_pkg::hex(&key)[..16], from);
     // What is there now: this package (an upgrade), another one, or a program no package put there.
     let old = manifest_at(fs, &record(program, "manifest"));
@@ -257,8 +257,8 @@ fn install(fs: &mut F, path: &[u8], go: bool, downgrade: bool, r: &mut Report) -
     match &old {
         Some(o) if o.name != m.name => return refused(r, &format!("/bin/{program} belongs to the package {}. Remove it first.", o.name)),
         Some(o) if !repo::may_replace(&old_repo, &from) => return refused(r, &format!("{} came from the repository {}; this one is from {}. Remove it first.", o.name, old_repo, from)),
-        Some(o) if o.version > m.version && !downgrade => return refused(r, &format!("{} {} is installed, newer than {}. Not downgraded.", o.name, o.version, m.version)),
-        None if fs.open(&bin(program)).is_ok() => return refused(r, &format!("/bin/{program} exists and no package installed it. Not replaced.")),
+        Some(o) if o.version > m.version && !downgrade => return refused(r, &format!("{} {} is grafted, newer than {}. Not downgraded.", o.name, o.version, m.version)),
+        None if fs.open(&bin(program)).is_ok() => return refused(r, &format!("/bin/{program} exists and no package grafted it. Not replaced.")),
         _ => {}
     }
     let summary = if m.summary.is_empty() { String::new() } else { format!(": {}", m.summary) };
@@ -305,14 +305,14 @@ fn install(fs: &mut F, path: &[u8], go: bool, downgrade: bool, r: &mut Report) -
     match result {
         Ok(()) => {
             sex_pdx::serial_record!("[files.pkg.installed] name={} version={} program={} upgrade={} repo={} kept={}", m.name, m.version, program, old.is_some() as u8, from, old.as_ref().filter(|_| keep).map(|o| o.version.to_string()).unwrap_or_else(|| "-".into()));
-            r.line(&match &old { Some(o) => format!("Upgraded {} from {} to {}. Run it with: run {}", m.name, o.version, m.version, program), None => format!("Installed {}. Run it with: run {}", m.name, program) });
+            r.line(&match &old { Some(o) => format!("Upgraded {} from {} to {}. Run it with: run {}", m.name, o.version, m.version, program), None => format!("Grafted {}. Run it with: run {}", m.name, program) });
             if let Some(o) = old.as_ref().filter(|_| keep) { r.line(&format!("{} {} is kept: pkg rollback {} puts it back.", o.name, o.version, m.name)); }
             w::OK
         }
         Err(e) => {
             let _ = fs.rollback();
             sex_pdx::serial_record!("[files.pkg.failed] name={} error={:?}", m.name, e);
-            r.line(&format!("Not installed: {}. Nothing was changed.", core::str::from_utf8(w::message(crate::fs_service::status(e))).unwrap_or("?")));
+            r.line(&format!("Not grafted: {}. Nothing was changed.", core::str::from_utf8(w::message(crate::fs_service::status(e))).unwrap_or("?")));
             crate::fs_service::status(e)
         }
     }
@@ -346,7 +346,7 @@ fn have(fs: &mut F) -> Vec<(String, Have)> {
 
 fn remove(fs: &mut F, arg: &[u8], r: &mut Report) -> u8 {
     let name = core::str::from_utf8(arg).unwrap_or("");
-    let Some((program, m)) = resolve(fs, name) else { r.line(&format!("No installed package {name}.")); return w::NOT_FOUND };
+    let Some((program, m)) = resolve(fs, name) else { r.line(&format!("No grafted package {name}.")); return w::NOT_FOUND };
     if crate::fs_service::writes_pending() { if fs.commit().is_err() { let _ = fs.rollback(); return w::IO; } }
     let files = read_all(fs, &record(&program, "files"), 1 << 20).unwrap_or_default();
     for rel in rollback::data_files(&files) { let _ = fs.remove_path(&data_path(&program, rel)); }
@@ -364,7 +364,7 @@ fn remove(fs: &mut F, arg: &[u8], r: &mut Report) -> u8 {
 /// `pkg rollback NAME`: the kept version goes back in, the current one is kept instead.
 fn roll_back(fs: &mut F, arg: &[u8], r: &mut Report) -> u8 {
     let name = core::str::from_utf8(arg).unwrap_or("").trim();
-    let Some((program, cur)) = resolve(fs, name) else { r.line(&format!("No installed package {name}.")); return w::NOT_FOUND };
+    let Some((program, cur)) = resolve(fs, name) else { r.line(&format!("No grafted package {name}.")); return w::NOT_FOUND };
     let prev_dir = format!("{}/{}/{}/", root(), program, rollback::PREV);
     let Some(prev) = manifest_at(fs, format!("{prev_dir}manifest").as_bytes()) else { r.line(&format!("No earlier version of {} is kept. One is kept when it is upgraded.", cur.name)); return w::NOT_FOUND };
     if prev.name != cur.name || prev.program != cur.program { return refused(r, "The kept version is another package's. Not rolled back."); }
@@ -397,7 +397,7 @@ fn roll_back(fs: &mut F, arg: &[u8], r: &mut Report) -> u8 {
 
 fn list(fs: &mut F, r: &mut Report) -> u8 {
     let all = installed(fs);
-    if all.is_empty() { r.line("No packages installed."); }
+    if all.is_empty() { r.line("No packages grafted."); }
     for (program, m) in &all {
         let note = note(fs, program.as_bytes()).unwrap_or_default();
         let mut grants = String::new();
@@ -447,7 +447,7 @@ fn trust(fs: &mut F, arg: &[u8], r: &mut Report) -> u8 {
 }
 
 fn consent(fs: &mut F, arg: &[u8], length: u64, r: &mut Report) -> u8 {
-    let Some(n) = note(fs, arg) else { r.line("No package installed that program."); return w::NOT_FOUND };
+    let Some(n) = note(fs, arg) else { r.line("No package grafted that program."); return w::NOT_FOUND };
     let program = core::str::from_utf8(arg).unwrap_or("");
     let (answered, allowed) = ((length >> 16) as u32 & n.asked, length as u32 & 0xFFFF & n.asked);
     let answered_all = n.answered | answered;
@@ -544,7 +544,7 @@ fn search(fs: &mut F, query: &[u8], r: &mut Report) -> u8 {
     for s in &all {
         for i in sex_pkg::index::search(&s.items, q) {
             let ours = have.iter().find(|(_, h)| h.name == i.name && h.repo == s.repo).map(|(_, h)| h.version);
-            let mark = match ours { Some(v) if v < i.version => format!("  (installed {}, newer here)", v), Some(_) => "  (installed)".into(), None => String::new() };
+            let mark = match ours { Some(v) if v < i.version => format!("  (grafted {}, newer here)", v), Some(_) => "  (grafted)".into(), None => String::new() };
             let grants = if i.grants == 0 { String::new() } else { format!("  asks for: {}", sex_pkg::index::grant_words(i.grants)) };
             let name = if s.repo == MAIN { i.name.clone() } else { format!("{}/{}", s.repo, i.name) };
             r.line(&format!("{} {}  {}{}{}", name, i.version, i.summary, grants, mark));
@@ -589,7 +589,7 @@ fn repo_remove(fs: &mut F, arg: &[u8], r: &mut Report) -> u8 {
     if write_file(fs, p::REPOS_FILE, repo::text(&list).as_bytes()).is_err() { r.line("The disk failed."); return w::IO; }
     let _ = fs.remove_path(&catalog_file(name));
     sex_pdx::serial_record!("[files.pkg.repo] removed name={}", name);
-    r.line(&format!("Repository {name} removed. Packages installed from it stay, without updates."));
+    r.line(&format!("Repository {name} removed. Packages grafted from it stay, without updates."));
     w::OK
 }
 fn repo_list(fs: &mut F, r: &mut Report) -> u8 {

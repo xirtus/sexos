@@ -66,14 +66,14 @@ impl BarsApp {
                     .take(5)
                     .enumerate()
                     .map(|(i, p)| Track {
-                        label: format!("Installing {}", p),
+                        label: format!("Grafting {}", p),
                         total_kb: 8_400 + (i as u64 + 1) * 4_200,
                         pct: 90,
                         rate_kbs: 9_600 + (i as u32) * 1_400,
                         speed_step: 45usize.saturating_sub(i * 4).max(24) as u16,
                     })
                     .collect();
-                (String::from("sexshop · Installing Packages (-S)"), tracks)
+                (String::from("sexshop · Grafting Packages (-S)"), tracks)
             }
             BarsMode::Remove => {
                 let names = if pkgs.is_empty() { alloc::vec![String::from("orphan-cache")] } else { pkgs.to_vec() };
@@ -99,7 +99,7 @@ impl BarsApp {
         match self.mode {
             BarsMode::Demo => "bars",
             BarsMode::Update => "update",
-            BarsMode::Install => "install",
+            BarsMode::Install => "graft",
             BarsMode::Remove => "remove",
         }
     }
@@ -222,7 +222,7 @@ impl BarsApp {
         let footer = if all_done {
             match self.mode {
                 BarsMode::Update => "✓ SexOS packages & services up to date",
-                BarsMode::Install => "✓ package installation verified",
+                BarsMode::Install => "✓ package graft verified",
                 BarsMode::Remove => "✓ packages cleanly removed",
                 BarsMode::Demo => "✓ all tasks complete",
             }

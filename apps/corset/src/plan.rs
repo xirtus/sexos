@@ -188,8 +188,8 @@ impl Refusal {
         match self {
             Refusal::NoTable => "The disk has no partition table: create one first.".into(),
             Refusal::SystemDisk => "This disk holds a SexOS system; Corset does not replace its table.".into(),
-            Refusal::SystemPartition(s) => format!("Partition {} belongs to the SexOS system; only the installer and updater change it.", s + 1),
-            Refusal::SystemType => "SexOS system slots and stores are made by the installer, not by Corset.".into(),
+            Refusal::SystemPartition(s) => format!("Partition {} belongs to the SexOS system; only grafting and updates change it.", s + 1),
+            Refusal::SystemType => "SexOS system slots and stores are made by grafting, not by Corset.".into(),
             Refusal::NoSuchPartition(s) => format!("There is no partition {}.", s + 1),
             Refusal::Unaligned => "Partitions start and end on whole MiB.".into(),
             Refusal::Empty => "A partition needs at least 1 MiB.".into(),

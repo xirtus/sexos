@@ -372,7 +372,7 @@ impl InstallState {
                     DiskPartRow::new(0, DiskPartKind::FreeSpace, first, sectors, true, b"Unallocated Free Space");
                 self.part_count += 1;
             } else if line.starts_with(b"ERR ") {
-                self.set_report(b"No GPT partition table found. Use Spindle `install` for blank disks.");
+                self.set_report(b"No GPT partition table found. Use Spindle `graft` for blank disks.");
             }
         }
         for i in 0..self.part_count {
@@ -397,7 +397,7 @@ impl InstallState {
         let mut sz = [0u8; 16];
         let sz_len = format_size_short(row.sectors, &mut sz);
         if row.kind == DiskPartKind::FreeSpace {
-            push(b"Will install SexOS A/B + Store into Free Space (");
+            push(b"Will graft SexOS A/B + Store into Free Space (");
             push(&sz[..sz_len]);
             push(b"). All existing partitions remain untouched.");
             (n, false)
@@ -2448,7 +2448,7 @@ fn render_privacy(
     draw_noir_card(buf, w, h, x, y, cw, rows_h, 10, pal);
     draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 13, b"Application Permissions", pal.text);
     if gui.grant_count == 0 {
-        draw_sans_sm(buf, w, h, g, x + 14, y + 34, cw - 28, b"No installed packages currently request Network or Microphone grants.", pal.text_dim);
+        draw_sans_sm(buf, w, h, g, x + 14, y + 34, cw - 28, b"No grafted packages currently request Network or Microphone grants.", pal.text_dim);
     } else {
         for i in 0..gui.grant_count {
             let row = gui.grant_rows[i];
@@ -2589,7 +2589,7 @@ fn render_storage_install(
         }
     } else {
         let msg: &[u8] = if gui.install.loaded {
-            b"No GPT partitions detected (click Refresh or use Spindle `install`)."
+            b"No GPT partitions detected (click Refresh or use Spindle `graft`)."
         } else {
             b"Click Refresh to scan GPT partitions."
         };
@@ -2683,7 +2683,7 @@ fn render_storage_install(
             ry += 15;
         }
     } else {
-        draw_sans_sm(buf, w, h, g, x + 14, y + 54, cw - 28, b"Click 'Plan Install' for a dry-run preview before writing anything.", pal.text_dim);
+        draw_sans_sm(buf, w, h, g, x + 14, y + 54, cw - 28, b"Click 'Plan Graft' for a dry-run preview before writing anything.", pal.text_dim);
     }
     y += summary_h + 10;
 
@@ -2692,14 +2692,14 @@ fn render_storage_install(
     let plan_style = if has_target { ButtonStyle::Normal } else { ButtonStyle::Disabled };
     let plan_act = UiAction::InstallPlan;
     draw_candy_button(buf, w, h, x, y, plan_w, 30, 8, plan_style, if has_target { gui.btn_state(plan_act) } else { ButtonState::Rest }, pal);
-    draw_sans_bold(buf, w, h, g, x + 26, y + 8, plan_w - 20, 12, b"Plan Install", button_text_color(plan_style, pal));
+    draw_sans_bold(buf, w, h, g, x + 26, y + 8, plan_w - 20, 12, b"Plan Graft", button_text_color(plan_style, pal));
     if has_target { gui.push_hit(x, y, plan_w, 30, plan_act); }
 
     let go_x = x + plan_w + 12;
     let go_style = if has_target { ButtonStyle::Primary } else { ButtonStyle::Disabled };
     let go_act = UiAction::InstallExecute;
     draw_candy_button(buf, w, h, go_x, y, go_w, 30, 8, go_style, if has_target { gui.btn_state(go_act) } else { ButtonState::Rest }, pal);
-    draw_sans_bold(buf, w, h, g, go_x + 28, y + 8, go_w - 20, 12, b"Install Now", button_text_color(go_style, pal));
+    draw_sans_bold(buf, w, h, g, go_x + 28, y + 8, go_w - 20, 12, b"Graft Now", button_text_color(go_style, pal));
     if has_target { gui.push_hit(go_x, y, go_w, 30, go_act); }
     y += 40;
     y - start_y
@@ -2950,7 +2950,7 @@ fn render_updates(
         inst_x + 14,
         sys_btn_y + 5,
         inst_w - 20,
-        b"Install Update",
+        b"Graft Update",
         button_text_color(inst_style, pal),
     );
     gui.push_hit(inst_x, sys_btn_y, inst_w, 26, inst_act);
@@ -3948,7 +3948,7 @@ mod tests {
         assert!(has(UiAction::FocusUpdatesField(UpdatesField::DotfilesBranch)), "missing Branch input hitbox");
         assert!(has(UiAction::FocusUpdatesField(UpdatesField::DotfilesToken)), "missing Token input hitbox");
         assert!(has(UiAction::CheckSystemUpdate), "missing Check for Updates hitbox");
-        assert!(has(UiAction::InstallSystemUpdate), "missing Install Update hitbox");
+        assert!(has(UiAction::InstallSystemUpdate), "missing Graft Update hitbox");
         assert!(has(UiAction::RefreshUpdates), "missing Refresh Slot hitbox");
         assert!(has(UiAction::SaveDotfilesConfig), "missing Save Config hitbox");
         assert!(has(UiAction::SyncDotfiles), "missing Sync Dotfiles Now hitbox");

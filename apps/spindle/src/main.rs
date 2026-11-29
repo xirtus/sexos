@@ -900,9 +900,9 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"  store [refresh|search WORDS|get NAME|upgrade|remove NAME]  the package Store");
             sb.push(b"  spindle  a terminal window: runs programs (python, lua, rg...) inside it");
             sb.push(b"  edit FILE    open a file in Jot; @FILE gives any program that file");
-            sb.push(b"  install [go] [GIB] [IMG] put SexOS beside the other systems on this disk; without go, only plans");
-            sb.push(b"  install parts            list GPT partitions (type, size, replaceable status)");
-            sb.push(b"  install replace N [go]   safely replace ONLY partition #N with SexOS A/B + Store");
+            sb.push(b"  graft [go] [GIB] [IMG]   put SexOS beside the other systems on this disk; without go, only plans");
+            sb.push(b"  graft parts              list GPT partitions (type, size, replaceable status)");
+            sb.push(b"  graft replace N [go]     safely replace ONLY partition #N with SexOS A/B + Store");
             sb.push(b"  update [URL]           get the newest signed release into the other system slot, tried once");
             sb.push(b"  boot once ENTRY|nvidia start a boot menu entry on the next start only, then restart");
             sb.push(b"  spawn N C    start C background copies of program N");
@@ -1545,7 +1545,7 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
         b"boot" => {unsafe{update_command::boot_once(args,sb);}true},
         b"pkg" => {unsafe{pkg_command::PKG.command(args,sb);}true},
         b"silk" => {unsafe{(*core::ptr::addr_of_mut!(silk_command::SILK)).command(args,sb);}true},
-        b"cd"|b"pwd"|b"mkdir"|b"rm"|b"mv"|b"cat"|b"sum"|b"write"|b"append"|b"touch"|b"df"|b"install"|b"mount"|b"unmount"|b"organize" => unsafe{fs_commands::FS.submit_line(cmd,args,sb)},
+        b"cd"|b"pwd"|b"mkdir"|b"rm"|b"mv"|b"cat"|b"sum"|b"write"|b"append"|b"touch"|b"df"|b"graft"|b"install"|b"mount"|b"unmount"|b"organize" => unsafe{fs_commands::FS.submit_line(cmd,args,sb)},
         // Loom (formerly Files), given a folder (the whole filesystem by default) to look after.
         b"loom" | b"files" => {
             let mut given = [0u8; 256];

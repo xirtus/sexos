@@ -75,8 +75,8 @@ impl Pkg {
         let mut it = args.splitn(2, |b| *b == b' ');
         let (sub, rest) = (it.next().unwrap_or(b""), it.next().unwrap_or(b"").trim_ascii());
         match sub {
-            b"install" | b"check" if !rest.is_empty() => {
-                let op = if sub == b"install" { p::INSTALL } else { p::CHECK };
+            b"graft" | b"install" | b"check" if !rest.is_empty() => {
+                let op = if sub == b"check" { p::CHECK } else { p::INSTALL };
                 if rest.starts_with(b"https://") || rest.starts_with(b"http://") {
                     self.plan_len = 0; self.plan_at = 0;
                     if !self.push_fetch(rest, b"", DOWNLOAD) { sb.push(b"pkg: address too long"); return; }
@@ -124,7 +124,7 @@ impl Pkg {
                 self.queue(p::CONSENT, program, (bit as u64) << 16 | if sub == b"allow" { bit as u64 } else { 0 });
             }
             _ => {
-                sb.push(b"pkg install FILE|URL   install or upgrade a signed package");
+                sb.push(b"pkg graft FILE|URL   graft or upgrade a signed package");
                 sb.push(b"pkg check FILE   pkg remove NAME   pkg list   pkg trust KEY");
                 sb.push(b"pkg allow|deny PROGRAM network|microphone");
                 sb.push(b"pkg refresh [URL]   pkg search WORDS   pkg get [REPO/]NAME   pkg upgrade");

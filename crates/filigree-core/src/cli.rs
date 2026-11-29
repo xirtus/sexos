@@ -81,13 +81,13 @@ impl<'a> FiligreeCli<'a> {
     /// Execute one CLI invocation. `args` should begin with the subcommand (no argv[0]).
     pub fn run(&mut self, args: &[&str], install_bytes: Option<&[u8]>) -> CliOutput {
         let Some((&cmd, rest)) = args.split_first() else {
-            return CliOutput::err(2, "usage: filigree <list|info|install-check|activate|deactivate|dupes|compare|spindle-hand-off> [--json]");
+            return CliOutput::err(2, "usage: filigree <list|info|graft-check|activate|deactivate|dupes|compare|spindle-hand-off> [--json]");
         };
 
         match cmd {
             "list" => self.cmd_list(rest),
             "info" => self.cmd_info(rest),
-            "install-check" => self.cmd_install_check(rest, install_bytes),
+            "graft-check" | "install-check" => self.cmd_install_check(rest, install_bytes),
             "activate" => self.cmd_set_active(rest, true),
             "deactivate" => self.cmd_set_active(rest, false),
             "dupes" => self.cmd_dupes(rest),

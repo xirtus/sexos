@@ -298,11 +298,11 @@ impl Client {
             if self.cwd_len == 0 { say!(sb, "/"); } else { say!(sb, "{}", shown(&self.cwd[..self.cwd_len])); }
             return true;
         }
-        if cmd == b"install" {
-            // Omarchy-style fast installer:
-            //   install parts | install list       list GPT partitions (type, size, replaceable)
-            //   install replace <N> [go] [IMAGE]   safely replace ONLY partition #N
-            //   install [go] [GIB] [IMAGE]         install into free space (or whole blank disk)
+        // `graft` puts SexOS on this disk; `install` is its old name, kept as an alias.
+        if cmd == b"graft" || cmd == b"install" {
+            //   graft parts | graft list         list GPT partitions (type, size, replaceable)
+            //   graft replace <N> [go] [IMAGE]   safely replace ONLY partition #N
+            //   graft [go] [GIB] [IMAGE]         graft into free space (or whole blank disk)
             if first == b"parts" || first == b"list" {
                 say!(sb, "Scanning GPT partitions...");
                 self.start(Cmd::Install, w::INSTALL, 0, 0, w::INSTALL_LIST);
@@ -311,14 +311,14 @@ impl Client {
             if first == b"replace" {
                 let (part_word, mut more) = split(rest);
                 if part_word.is_empty() || !part_word.iter().all(u8::is_ascii_digit) {
-                    say!(sb, "Usage: install replace <N> [go] [IMAGE]  (run 'install parts' to list partitions)");
+                    say!(sb, "Usage: graft replace <N> [go] [IMAGE]  (run 'graft parts' to list partitions)");
                     return true;
                 }
                 let part_num = part_word
                     .iter()
                     .fold(0u64, |n, d| n.saturating_mul(10).saturating_add((d - b'0') as u64));
                 if part_num == 0 || part_num > 1024 {
-                    say!(sb, "Partition number must be 1..=1024. Run 'install parts' to see valid numbers.");
+                    say!(sb, "Partition number must be 1..=1024. Run 'graft parts' to see valid numbers.");
                     return true;
                 }
                 let (mut go, mut image): (bool, &[u8]) = (false, b"");
@@ -343,7 +343,7 @@ impl Client {
                 };
                 region[..n].copy_from_slice(&path[..n]);
                 if go {
-                    say!(sb, "Installing into partition #{}. Don't turn the machine off.", part_num);
+                    say!(sb, "Grafting into partition #{}. Don't turn the machine off.", part_num);
                 } else {
                     say!(sb, "Planning safe replacement of partition #{}...", part_num);
                 }
@@ -363,7 +363,7 @@ impl Client {
             let mut path = [0u8; w::PATH_BYTES];
             let n = if image.is_empty() { 0 } else { let Some(n) = self.join(image, &mut path) else { sb.push(b"Path too long."); return true }; n };
             region[..n].copy_from_slice(&path[..n]);
-            if go { say!(sb, "Installing. Don't turn the machine off."); } else { say!(sb, "Looking at the disk..."); }
+            if go { say!(sb, "Grafting. Don't turn the machine off."); } else { say!(sb, "Looking at the disk..."); }
             self.start(Cmd::Install, w::INSTALL, n, gib.saturating_mul(1024), if go { w::INSTALL_GO } else { 0 });
             return true;
         }
