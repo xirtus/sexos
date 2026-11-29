@@ -252,7 +252,14 @@ impl Book {
 }
 
 /// Where unsaved changes to `path` are kept: `letter.odt` -> `letter.odt.recovered.docx`.
-pub fn recovery_path(path: &str) -> String { format!("{path}.recovered.docx") }
+/// Beside the document, or in Assuit's own folder for a file the person chose in Loom
+/// (`@/...`: only that file itself is Assuit's to write).
+pub fn recovery_path(path: &str) -> String {
+    match path.strip_prefix('@') {
+        Some(abs) => format!("recovered{}.docx", abs.replace('/', "_")),
+        None => format!("{path}.recovered.docx"),
+    }
+}
 
 #[cfg(test)]
 mod tests {
