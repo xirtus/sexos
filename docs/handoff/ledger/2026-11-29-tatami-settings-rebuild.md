@@ -34,3 +34,17 @@ opens (`setup.done` off) it sets America/Chicago when no zone was chosen, turns
 The QEMU gates' `first_start` helpers wait for that line; the weather gate steps the
 zone to Europe/Berlin through Tatami's search, the persist gate expects America/Denver
 one step on from Chicago.
+
+## Follow-up 2 (Andreas: don't auto-set; a GUI process that highlights what's left)
+- The auto-set of America/Chicago is gone. Tatami's first window is a setup
+  assistant: side rail (Welcome, Time Zone, Account, Screen & Lock) with check
+  marks, the current step's missing input highlighted, Back/Continue, and
+  "Set Up Later". The zone list starts on America/Chicago marked "Suggested",
+  saved only on Continue.
+- Account: password + confirm (mismatch/missing confirm glows red, Continue
+  stays), and a "Sign in with your phone" card: the Leeloo Multipass hook
+  (`setup::SignIn`, `multipass_ready()`); Leeloo owns the Accounts page.
+- New key `setup.later` (id 61): "Set Up Later" sets it; Tatami shows a "Finish
+  setting up SexOS" banner whose button reopens the assistant; finishing clears it.
+- Gates: step name Password -> Account; persist gate expects zone 23 Denver
+  (one step on from the confirmed Chicago).
