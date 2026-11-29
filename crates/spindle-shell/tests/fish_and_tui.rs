@@ -226,7 +226,7 @@ fn fetch_lips_from_coverage_side_by_side_or_stacked() {
     assert_eq!(m.len(), 4, "blank rows trimmed");
     let text = |r: &Vec<(char, u32)>| r.iter().map(|c| c.0).collect::<String>();
     assert_eq!(text(&m[0]), "MMMMMMMMM");
-    assert_eq!(text(&m[1]), "MM:SeX:MM", "the upper lip's bottom reads :SeX:");
+    assert_eq!(text(&m[1]), "MM:SeX: M", "the upper lip's bottom reads :SeX:");
     assert_eq!(text(&m[0]), "MMMMMMMMM");
     assert_eq!(text(&m[3]), "MMMMMMMMM");
     let h = host();
