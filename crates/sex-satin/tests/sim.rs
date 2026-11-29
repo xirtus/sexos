@@ -506,3 +506,29 @@ fn ring_wraps_and_backs_off() {
     s.0[ring::USERD_GP_GET / 4] = 3;
     r.submit(&mut s, &[0, 0, 0]).unwrap();
 }
+
+/// Zebra's first GPU kernel (xirtus/zebra 92714cc, `kernels/vulkan/dequant_q4k.comp`):
+/// Q4_K blocks to f32, compiled by glslang with no optimizer, so it brings function
+/// calls, local variables, if/else, `uint -> float` and `unpackHalf2x16`. The expected
+/// output is Zebra's CPU reference (checked bit for bit against gguf-py).
+#[test]
+fn zebra_dequant_q4k_matches_the_cpu_reference() {
+    let spv = sex_bobbin::spirv::words_from_bytes(include_bytes!("zebra/dequant_q4k.spv")).unwrap();
+    let k = compile(&spv).unwrap();
+    let input = include_bytes!("zebra/dequant_q4k.in.bin");
+    let want: Vec<u32> = include_bytes!("zebra/dequant_q4k.out.bin").chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+    let words: Vec<u32> = input.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+    let n = want.len();
+    let mut cx = Ctx::new();
+    let src = cx.buffer_u32(&words);
+    let dst = cx.buffer_u32(&vec![0; n]);
+    let mut root = Root::default();
+    root.set_buffer(0, src, input.len() as u32).unwrap();
+    root.set_buffer(1, dst, (n * 4) as u32).unwrap();
+    root.set_push(0, &[n as u32]).unwrap();
+    cx.run(&k, &mut root, [(n as u32).div_ceil(k.local_size[0]), 1, 1]);
+    let got = cx.read(dst, n);
+    for i in 0..n {
+        assert_eq!(got[i], want[i], "y[{i}]: {} vs {}", f32::from_bits(got[i]), f32::from_bits(want[i]));
+    }
+}

@@ -89,6 +89,8 @@ descriptor heaps arrive with stage V4.
 | Stage | What | Needs | Gate |
 |---|---|---|---|
 | **V1** | Bobbin straight-line + `if`; Satin QMD/push/ring/heap; simulated GPU | nothing | host + nvdisasm (this PR) |
+| **V1.1** | Function inlining, local variables, `uint -> float`, `unpackHalf2x16`: Zebra's `dequant_q4k` bit-exact on the sim | nothing | host + nvdisasm + sim (Zebra fixture) |
+| V1.2 | Integer division/modulo, `MUFU` (sin, cos, exp2, log2, rcp, rsqrt) with range reduction, `F2F`/`I2F`: Zebra's `rope` | nothing | host + nvdisasm + sim |
 | V2 | Control flow: loops and nested `if` with BSSY/BSYNC reconvergence, `OpPhi`, `OpLoopMerge`; shared memory (`STS`/`LDS`), `barrier()` (`BAR.SYNC`), atomics (`ATOMG`, `ATOMS`), local-memory spills | nothing | host + nvdisasm + sim |
 | V3 | A real scheduler (Ampere latency table, dual issue, register reuse cache), copy propagation, constant folding, CSE, `IMAD.SHL`/`LEA`/`LOP3` folding | nothing | cycle-count comparisons against ptxas output for the same kernels |
 | V4 | Vulkan 1.2 compute API: `sex-vulkan` loader + Satin ICD (instance, physical device with limits/features, device, queues, memory, buffers, descriptor sets, pipelines with specialization constants, command buffers, fences, timeline semaphores, pipeline cache keyed by SPIR-V hash) | V2 | Vulkan CTS compute subset on the sim |

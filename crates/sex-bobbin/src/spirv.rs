@@ -9,6 +9,13 @@ use alloc::vec::Vec;
 pub const MAGIC: u32 = 0x0723_0203;
 
 pub mod op {
+    pub const SOURCE_CONTINUED: u16 = 2;
+    pub const SOURCE: u16 = 3;
+    pub const SOURCE_EXTENSION: u16 = 4;
+    pub const NAME: u16 = 5;
+    pub const MEMBER_NAME: u16 = 6;
+    pub const LINE: u16 = 8;
+    pub const NO_LINE: u16 = 317;
     pub const EXT_INST_IMPORT: u16 = 11;
     pub const MEMORY_MODEL: u16 = 14;
     pub const ENTRY_POINT: u16 = 15;
@@ -28,7 +35,12 @@ pub mod op {
     pub const CONSTANT_FALSE: u16 = 42;
     pub const CONSTANT: u16 = 43;
     pub const FUNCTION: u16 = 54;
+    pub const FUNCTION_PARAMETER: u16 = 55;
     pub const FUNCTION_END: u16 = 56;
+    pub const FUNCTION_CALL: u16 = 57;
+    pub const CONSTANT_COMPOSITE: u16 = 44;
+    pub const CONVERT_U_TO_F: u16 = 112;
+    pub const RETURN_VALUE: u16 = 254;
     pub const VARIABLE: u16 = 59;
     pub const LOAD: u16 = 61;
     pub const STORE: u16 = 62;
@@ -100,6 +112,8 @@ pub const EXEC_MODEL_GL_COMPUTE: u32 = 5;
 pub const EXEC_MODE_LOCAL_SIZE: u32 = 17;
 /// GLSL.std.450 `Fma`.
 pub const GLSL_FMA: u32 = 50;
+/// GLSL.std.450 `UnpackHalf2x16`.
+pub const GLSL_UNPACK_HALF_2X16: u32 = 62;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {

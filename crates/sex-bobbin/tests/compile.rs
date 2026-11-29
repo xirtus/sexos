@@ -166,3 +166,17 @@ fn refuses_member_offsets_past_the_displacement() {
     c.b.code(op::STORE, &[p, v]);
     assert!(matches!(compile(&end(c)), Err(Error::Shape(_))));
 }
+
+/// Zebra's Q4_K dequant kernel as glslang emits it (no optimizer): calls, local
+/// variables, if/else, `uint -> float`, `unpackHalf2x16`. Results are checked on Satin's
+/// simulated GPU (`sex-satin/tests/sim.rs`); here it only has to compile, and its machine
+/// code goes to the nvdisasm oracle.
+#[test]
+fn zebra_dequant_q4k_compiles() {
+    let spv = sex_bobbin::spirv::words_from_bytes(include_bytes!("../../sex-satin/tests/zebra/dequant_q4k.spv")).unwrap();
+    let k = compile(&spv).unwrap();
+    assert_eq!(k.local_size, [256, 1, 1]);
+    assert_eq!(k.bindings, vec![0, 1]);
+    assert_eq!(k.push_bytes, 4);
+    save("zebra_dequant_q4k", &k);
+}
