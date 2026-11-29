@@ -5227,6 +5227,7 @@ dependencies = [
  "sex-app",
  "sex-egui",
  "sex-pdx",
+ "sex-std",
 ]
 
 [[package]]
