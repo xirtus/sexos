@@ -1,0 +1,24 @@
+[package]
+name = "leeloo-wink"
+version = "0.1.0"
+edition = "2021"
+# Shared with other systems that adopt Leeloo Multipass sign-in.
+license = "GPL-2.0-or-later OR MIT"
+description = "Wink: Leeloo Multipass phone sign-in by QR code (FIDO CTAP 2.2 hybrid transport), QR encoder, CTAP2 and WebAuthn checks; no_std, no I/O"
+
+[features]
+default = []
+# A software phone (passkey authenticator on the far side of the hybrid tunnel), for tests and QEMU gates.
+software-phone = []
+
+[dependencies]
+sha2 = { version = "=0.10.9", default-features = false, features = ["force-soft"] }
+hmac = { version = "=0.12.1", default-features = false }
+aes = { version = "=0.8.4", default-features = false }
+aes-gcm = { version = "=0.10.3", default-features = false, features = ["aes", "alloc"] }
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "ecdh"] }
+ed25519-compact = { version = "2.6", default-features = false }
+zeroize = { version = "=1.9.1", default-features = false }
+
+[dev-dependencies]
+leeloo-wink = { path = ".", features = ["software-phone"] }

@@ -1,5 +1,7 @@
-"""The install image (loaded into RAM on every boot entry) never carries the 38 MB NVIDIA
-GSP pack, and installs get no NVIDIA entry, whose firmware lives only on the ISO."""
+"""The install/update image never carries the 38 MB NVIDIA GSP pack (Limine loads it into RAM
+on every ISO entry, and older installs have 32 MiB system slots). Its NVIDIA entry reads the
+pack from the EFI system partition instead (/EFI/SEXOS/NVGSP.PAK, put there by Spindle
+`firmware nvidia`), so installed systems get the NVIDIA driver over the air."""
 import importlib.util
 import unittest
 from pathlib import Path
@@ -14,14 +16,24 @@ class InstalledConfig(unittest.TestCase):
         self.iso=(ROOT/'limine.cfg').read_text()
         self.cfg=mod.installed_cfg(self.iso,True)
 
-    def test_no_nvidia_entry_or_pack(self):
+    def test_nvidia_entry_reads_the_pack_from_the_esp(self):
         self.assertIn(mod.NVIDIA_ENTRY+'\n',self.iso)
-        self.assertNotIn('NVIDIA',self.cfg)
-        self.assertNotIn('nvidia-gsp.pack',self.cfg)
-        self.assertNotIn('sexgpu-nv',self.cfg)
+        self.assertIn(mod.NV_ISO_PACK,self.iso)
+        self.assertIn(mod.NVIDIA_ENTRY+'\n',self.cfg)
+        self.assertIn('MODULE_PATH='+mod.NV_ESP_PACK,self.cfg)
+        self.assertNotIn(mod.NV_ISO_PACK,self.cfg)
+        self.assertIn('boot:///servers/sexgpu-nv',self.cfg)
+        # It stays after the main entry, so an update never makes it the default.
+        titles=[l for l in self.cfg.splitlines() if l.startswith(':')]
+        self.assertEqual(titles[0],':SexOS')
+        self.assertEqual(titles[-1],mod.NVIDIA_ENTRY)
+        # The ESP keeps short (8.3) names only; the kernel finds the module by this suffix.
+        pdx=(ROOT/'crates/sex-pdx/src/nvidia_gpu.rs').read_text()
+        self.assertIn('FIRMWARE_MODULE: &str = "NVGSP.PAK"',pdx)
+        self.assertTrue(mod.NV_ESP_PACK.endswith('/NVGSP.PAK'))
 
     def test_other_entries_kept_whole(self):
-        iso_entries=[l for l in self.iso.splitlines() if l.startswith(':') and l!=mod.NVIDIA_ENTRY]
+        iso_entries=[l for l in self.iso.splitlines() if l.startswith(':')]
         self.assertEqual(iso_entries,[l for l in self.cfg.splitlines() if l.startswith(':')])
         self.assertNotIn('boot:///boot.img',self.cfg)
         self.assertIn('boot:///firmware/wifi.pack',self.cfg)
@@ -29,7 +41,8 @@ class InstalledConfig(unittest.TestCase):
 
     def test_image_never_copies_the_pack(self):
         src=(ROOT/'scripts'/'make_boot_image.py').read_text()
-        self.assertNotIn("'nvidia-gsp.pack'",src)
+        self.assertNotIn('NVGSP.PAK)',src)
+        self.assertNotIn('nvidia-gsp',src)
 
 
 if __name__=='__main__':unittest.main()

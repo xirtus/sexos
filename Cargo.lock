@@ -4805,6 +4805,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
+name = "leeloo-accounts"
+version = "0.1.0"
+dependencies = [
+ "hmac 0.12.1",
+ "leeloo-wink",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "leeloo-wink"
+version = "0.1.0"
+dependencies = [
+ "aes 0.8.4",
+ "aes-gcm",
+ "ed25519-compact",
+ "hmac 0.12.1",
+ "leeloo-wink",
+ "p256",
+ "sha2 0.10.9",
+ "zeroize",
+]
+
+[[package]]
 name = "lexopt"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7715,7 +7739,9 @@ dependencies = [
  "sex-fetch",
  "sex-gl",
  "sex-html",
+ "sex-ice",
  "sex-image",
+ "sex-rtc",
  "sex-webaudio",
  "sha2 0.10.9",
  "wasmi",
@@ -7921,6 +7947,21 @@ dependencies = [
  "serde",
  "sex-pdx",
  "spin",
+]
+
+[[package]]
+name = "sex-rtc"
+version = "0.1.0"
+dependencies = [
+ "image-webp 0.2.4 (registry+https://github.com/rust-lang/crates.io-index)",
+ "rand_chacha",
+ "rand_core 0.6.4",
+ "serde_json",
+ "sex-dtls",
+ "sex-ice",
+ "sex-rtp",
+ "sex-sdp",
+ "sex-srtp",
 ]
 
 [[package]]
@@ -11004,10 +11045,12 @@ dependencies = [
  "sex-extensions",
  "sex-fetch",
  "sex-gl",
+ "sex-ice",
  "sex-image",
  "sex-js",
  "sex-media",
  "sex-pdx",
+ "sex-rtc",
  "sex-shields",
  "sex-uvc",
  "sex-web",

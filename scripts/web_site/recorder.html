@@ -35,7 +35,8 @@ function record(stream, mimeType, name) {
     r.onerror = e => reject(e.error);
     r.onstop = () => resolve(new Blob(parts, { type: r.mimeType }));
     r.start(1000);
-    setTimeout(() => r.stop(), 3000);
+    // Five seconds: enough pictures even when a loaded runner encodes slowly.
+    setTimeout(() => r.stop(), 5000);
   }).then(b => { say(name, 'blob', b.size, b.type); return b; });
 }
 function play(blob, name) {
