@@ -10839,6 +10839,8 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
             if COMMAND_PALETTE_OPEN && action!=wm::WmAction::CommandPalette {toggle_command_palette();}
             if spotlight_glue::is_open() && !matches!(action,wm::WmAction::Launcher|wm::WmAction::Spotlight|wm::WmAction::CommandPalette) {spotlight_glue::close("chord");}
             if notify_center_glue::is_open() && action!=wm::WmAction::Notifications {notify_center_glue::close("chord");}
+            // Any other Super chord (Super alone too) leaves the overview / Desktop strip first.
+            if action!=wm::WmAction::Overview {overview_leave();}
             wm_action(action);return true;
         }
     }
@@ -11002,11 +11004,16 @@ unsafe fn overview_toggle() -> bool {
     space_slide_glue::publish_overview_spaces();
     true
 }
+/// Leaves the overview, the share picker or the empty Desktop strip, whichever is open.
+unsafe fn overview_leave() {
+    if OVERVIEW.is_open() || SHARE.picking.is_some() { overview_close(false); }
+    space_slide_glue::close_mission_only();
+}
 /// `keep`: go to the selected window; otherwise stay where focus was.
 unsafe fn overview_close(keep: bool) {
     // The share picker closed by anything but a pick: the program hears no.
     if SHARE.picking.is_some() { share_finish(None); return; }
-    let Some(sid) = OVERVIEW.end(keep) else { return };
+    let Some(sid) = OVERVIEW.end(keep) else { space_slide_glue::on_overview_closed(); return };
     if keep && sid != FOCUSED_SURFACE_ID { try_set_focus(sid); }
     switcher_send(sex_pdx::window_switcher::State::HIDDEN);
     space_slide_glue::on_overview_closed();
@@ -11081,6 +11088,9 @@ unsafe fn share_finish(choice: Option<(u64, u64)>) {
     sex_pdx::serial_record!("[shell.share.picked] kind={} surface={}", choice.map_or(0, |c| c.0), choice.map_or(0, |c| c.1));
     let e = SHARE.picked(choice, target);
     share_effect(e);
+    // The picker is the overview: its Desktop strip goes too (it stayed drawn before).
+    space_slide_glue::on_overview_closed();
+    sex_pdx::serial_record!("[shell.overview.close] keep=0 focus={} by=share", FOCUSED_SURFACE_ID);
 }
 unsafe fn share_click(px: i32, py: i32) {
     if px < 0 || py < 0 { return; }
@@ -11088,8 +11098,11 @@ unsafe fn share_click(px: i32, py: i32) {
     let picker = sex_pdx::screen_share::Picker::new(desktop_width() as usize, desktop_bar_height() as usize, sex_pdx::desktop_style::ui_scale());
     if picker.is_some_and(|p| p.on_button(x, y)) { share_finish(Some((sex_pdx::screen_share::SCREEN, 0))); return; }
     let hit = overview_layout().and_then(|l| l.card_at(x, y));
-    // Anywhere else does nothing: only a pick or Escape closes the picker.
-    if let Some(sid) = hit.and_then(|i| OVERVIEW.select(i)) { share_finish(Some((sex_pdx::screen_share::WINDOW, sid))); }
+    // A window card shares it; anywhere else cancels (the program hears no), as Esc does.
+    match hit.and_then(|i| OVERVIEW.select(i)) {
+        Some(sid) => share_finish(Some((sex_pdx::screen_share::WINDOW, sid))),
+        None => share_finish(None),
+    }
 }
 /// A left press on the "Stop sharing" pill.
 unsafe fn share_stop_hit(px: i32, py: i32) -> bool {
