@@ -884,7 +884,8 @@ impl App {
     pub(crate) fn gui_render(&mut self, window: &mut Window) {
         self.gui_observe(window);
         let (w, h) = window.size();
-        let (w, h) = (w.max(320), h.max(240));
+        // The window's real size: a short tile gets the compact layout, never a cropped one.
+        let (w, h) = (w.max(240), h.max(48));
         if w * h > window.room() { return; }
         let k = 1i32;
         // Modified times for the rows that can show, once per folder.

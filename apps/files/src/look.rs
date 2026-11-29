@@ -444,8 +444,11 @@ impl Painter {
         let mut l = Layout { across: 1, page: 1, scroll: s.scroll, ..Layout::default() };
         let (w, h) = (c.w as i32, c.h as i32);
         c.fill(Rect::new(0, 0, w, h), CANVAS);
-        let tool_h = 52 * k;
-        let status_h = 28 * k;
+        // A very short window (a tile squeezed under another) keeps only the files:
+        // no toolbar, status bar or column header, so what is left is all rows.
+        let compact = h < 160 * k;
+        let tool_h = if compact { 0 } else { 52 * k };
+        let status_h = if compact { 0 } else { 28 * k };
         // Like Finder, a narrow window gives its room to the files: the sidebar needs 480 px of content beside it.
         let side_w = if s.sidebar && w >= 688 * k { 208 * k } else { 0 };
         let banner_h = if s.banner.is_some() { 44 * k } else { 0 };
@@ -454,7 +457,7 @@ impl Painter {
         // Sidebar, full height, like Finder.
         if side_w > 0 { self.sidebar(c, s, &mut l, Rect::new(0, 0, side_w, h - status_h)); }
         let main = Rect::new(side_w, 0, w - side_w, h);
-        self.toolbar(c, s, &mut l, Rect::new(main.x, 0, main.w, tool_h));
+        if tool_h > 0 { self.toolbar(c, s, &mut l, Rect::new(main.x, 0, main.w, tool_h)); }
         if let Some(b) = &s.banner { self.banner(c, s, &mut l, b, Rect::new(main.x, tool_h, main.w, banner_h)); }
         let body = Rect::new(main.x, tool_h + banner_h, main.w - prev_w, h - tool_h - banner_h - status_h);
         l.content = body;
@@ -469,7 +472,7 @@ impl Painter {
             if s.rows.is_empty() && s.view != View::Columns { self.empty(c, s, body); }
         }
         if prev_w > 0 { self.preview(c, s, Rect::new(body.x + body.w, body.y, prev_w, body.h)); }
-        self.status(c, s, &mut l, Rect::new(0, h - status_h, w, status_h));
+        if status_h > 0 { self.status(c, s, &mut l, Rect::new(0, h - status_h, w, status_h)); }
         if let Some(sheet) = &s.sheet { self.sheet(c, s, &mut l, sheet); }
         if let Some(menu) = &s.menu { self.menu(c, s, &mut l, menu); }
         l
@@ -691,7 +694,7 @@ impl Painter {
 
     fn details(&mut self, c: &mut Canvas, s: &Scene, l: &mut Layout, r: Rect) {
         let k = s.scale;
-        let head_h = 28 * k;
+        let head_h = if r.h < 132 * k { 0 } else { 28 * k };
         let row_h = 28 * k;
         // Columns: name grows, then Size, Kind, Modified when there is room.
         let show_mod = r.w >= 620 * k;
@@ -700,10 +703,12 @@ impl Painter {
         let name_w = r.w - size_w - kind_w - mod_w - 24 * k;
         let cols = [(Sort::Name, "Name", r.x + 12 * k, name_w), (Sort::Size, "Size", r.x + 12 * k + name_w, size_w),
                     (Sort::Kind, "Kind", r.x + 12 * k + name_w + size_w, kind_w), (Sort::Modified, "Modified", r.x + 12 * k + name_w + size_w + kind_w, mod_w)];
-        c.fill(Rect::new(r.x, r.y, r.w, head_h), CANVAS);
-        c.fill(Rect::new(r.x + 8 * k, r.y + head_h - 1, r.w - 16 * k, 1), HAIRLINE);
+        if head_h > 0 {
+            c.fill(Rect::new(r.x, r.y, r.w, head_h), CANVAS);
+            c.fill(Rect::new(r.x + 8 * k, r.y + head_h - 1, r.w - 16 * k, 1), HAIRLINE);
+        }
         for (sort, label, x, cw) in cols {
-            if cw == 0 { continue; }
+            if cw == 0 || head_h == 0 { continue; }
             let hr = Rect::new(x, r.y, cw, head_h);
             if Self::hover(s, Hit::Header(sort)) { c.round(Rect::new(hr.x, hr.y + 3 * k, hr.w - 4 * k, hr.h - 6 * k), 5 * k, CONTROL); }
             let on = s.sort.0 == sort;
