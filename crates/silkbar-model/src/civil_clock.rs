@@ -52,10 +52,11 @@ impl CivilClock {
         self.last=Some(update);self.sequence=update.sequence;self.stale=false;
         self.admitted_tick=now;self.observed_tick=now;self.stagnant=0;self.turns=0;
         self.state=update.state;self.seconds=0;
-        if update.state==State::Snapshot {
-            if update.seconds<self.high_water {self.state=State::Rollback;}
-            else {self.high_water=update.seconds;self.seconds=update.seconds;}
-        }
+        // The sanctioned producer (Silkbar) guards the hardware clock itself and says
+        // Rollback when that reading goes back. A Snapshot below an earlier one is the
+        // time keeper's correction (network time stepping a wrong CMOS back), not a
+        // rollback: it is shown, and the high-water follows it.
+        if update.state==State::Snapshot {self.high_water=update.seconds;self.seconds=update.seconds;}
         // Reserve the final sequence as a terminal fence even if a producer
         // mistakenly spends it on a sample. No last numeric date lives forever.
         if update.sequence==u32::MAX && self.state!=State::Rollback {self.state=State::Exhausted;self.seconds=0;}
