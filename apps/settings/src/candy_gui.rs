@@ -1318,7 +1318,7 @@ pub struct GuiState {
 impl GuiState {
     pub const fn new() -> Self {
         Self {
-            view: SidebarView::Wifi,
+            view: SidebarView::Appearance,
             tracks: [None; MAX_TRACKS],
             track_count: 0,
             anchors: [None; MAX_TRACKS],

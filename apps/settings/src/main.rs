@@ -797,12 +797,6 @@ pub extern "C" fn _start() -> ! {
     gui.about.kernel = collect_kernel_facts();
     let mut rows = [grants::Row::EMPTY; grants::ROWS_MAX];
     let mut hashing = false;
-    gui.clear_for_window();
-    sync_page_for_view(&mut m, gui.view);
-    if gui.view == SidebarView::Wifi {
-        load_wifi_conf(&mut window, gui);
-        refresh_wifi_live(gui);
-    }
     sex_pdx::serial_record!("[settings.open] generation={}", generation);
     show(&mut window, &m, gui);
     loop {
