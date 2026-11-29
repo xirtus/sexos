@@ -148,13 +148,18 @@ capture_production_sources() {
 import hashlib,json,os,pathlib,re,subprocess,sys,tomllib
 root=pathlib.Path('.').resolve()
 files=[]
+# Splicy Studio is its own repository (a submodule, pinned by its commit), built in its
+# own workspace with its own lock file: its build updates that lock, and its test-only
+# include paths are not shipped. The submodule commit is its production input.
+studio=root/'apps'/'splicy-studio'
 # libsys is a live workspace path dependency despite its historical parent
 # directory. Omitting it prevents a frozen build from resolving its own graph.
 for directory in ['kernel','crates','servers','apps','sex-rt','sex-src/lib/libsys','purple-scanout','sexc','.cargo','targets']:
     base=root/directory
     if base.is_dir():
         files += [p for p in base.rglob('*') if p.is_file() and 'target' not in p.parts
-                  and p.suffix in ['.rs','.toml','.ld','.json','.S','.asm']]
+                  and p.suffix in ['.rs','.toml','.ld','.json','.S','.asm']
+                  and not p.is_relative_to(studio)]
 for name in ['Cargo.toml','Cargo.lock','rust-toolchain.toml','limine.cfg','sexos_contract.toml','sexos_build_spec.toml','ARCHITECTURE.md','x86_64-sex.json','aarch64-sex.json']:
     p=root/name
     if p.is_file():files.append(p)
