@@ -1354,24 +1354,8 @@ fn allocate(code: &[VInstr], widths: &[u8], loops: &[(usize, usize)]) -> Result<
 /// Conservative scheduling: fixed-latency ops stall long enough for any consumer;
 /// variable-latency ops (S2R, memory) post scoreboards that the next instruction waits on.
 /// A latency-table scheduler replaces this in stage V3.
-fn schedule(mut code: Vec<Instr>) -> Vec<Instr> {
-    let mut wait = 0u8;
-    for i in code.iter_mut() {
-        // nvdisasm rejects stall 15 with the yield bit set (0x1f); CUDA issues long stalls with it clear.
-        let mut c = Ctl { yield_: false, ..Ctl::fixed(15) };
-        c.wait = wait;
-        wait = 0;
-        if i.op.variable_latency() {
-            c.stall = 2;
-            if i.op.writes_reg() {
-                c.wr = 0;
-                wait |= 1;
-            }
-            c.rd = 1;
-            wait |= 2;
-        }
-        i.ctl = c;
-    }
+fn schedule(code: Vec<Instr>) -> Vec<Instr> {
+    let mut code = crate::sched::schedule(code);
     // CUDA's tail: a branch to itself, then NOPs to a 128-byte boundary.
     // Stall 0 with the yield bit set is not a valid encoding (nvdisasm rejects it);
     // CUDA's padding uses stall 0, yield clear.

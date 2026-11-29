@@ -14,6 +14,10 @@ fn listing_body(k: &sex_bobbin::Kernel) -> String {
 }
 
 fn save(name: &str, k: &sex_bobbin::Kernel) {
+    // Every kernel that reaches the oracle also has provably safe control bits.
+    if let Err(e) = sex_bobbin::sched::verify(&k.code) {
+        panic!("{name}: unsafe schedule: {e}");
+    }
     if let Ok(dir) = std::env::var("BOBBIN_OUT") {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(format!("{dir}/{name}.bin"), &k.bytes).unwrap();
@@ -116,13 +120,38 @@ EXIT
 #[test]
 fn scheduling_waits_for_memory() {
     let k = compile(&vector_add()).unwrap();
-    // The FADD after two loads waits on the load scoreboard; each LDG sets it.
+    // The two loads count on different scoreboards; the FADD waits on both.
     let ldg: Vec<_> = k.code.iter().filter(|i| matches!(i.op, sm86::Op::Ldg { .. })).collect();
-    assert!(ldg.iter().all(|i| i.ctl.wr == 0 && i.ctl.rd == 1));
+    assert_eq!(ldg.len(), 2);
+    assert_ne!(ldg[0].ctl.wr, ldg[1].ctl.wr);
+    assert!(ldg.iter().all(|i| i.ctl.wr < 4 && i.ctl.rd >= 4 && i.ctl.rd < 6));
     let fadd = k.code.iter().position(|i| matches!(i.op, sm86::Op::Fadd { .. })).unwrap();
-    assert_eq!(k.code[fadd].ctl.wait & 1, 1);
-    // Fixed-latency instructions never set a scoreboard.
+    let both = (1 << ldg[0].ctl.wr) | (1 << ldg[1].ctl.wr);
+    assert_eq!(k.code[fadd].ctl.wait & both, both);
+    // Fixed-latency instructions never set a scoreboard, and most issue back to back
+    // instead of stalling 15 cycles each.
     assert!(k.code.iter().filter(|i| !i.op.variable_latency()).all(|i| i.ctl.wr == 7 && i.ctl.rd == 7));
+    let body = k.code.iter().rposition(|i| matches!(i.op, sm86::Op::Exit)).unwrap();
+    assert!(k.code[..body].iter().all(|i| i.ctl.stall <= 13));
+    sex_bobbin::sched::verify(&k.code).unwrap();
+}
+
+#[test]
+fn the_schedule_checker_catches_short_stalls_and_missing_waits() {
+    let k = compile(&saxpy()).unwrap();
+    // Find a fixed-latency result read by the very next instruction and cut the stall.
+    let mut bad = k.code.clone();
+    let n = (0..bad.len() - 1)
+        .find(|&n| !bad[n].op.variable_latency() && bad[n].op.writes_reg() && bad[n].ctl.stall >= 4)
+        .unwrap();
+    bad[n].ctl.stall = 1;
+    assert!(sex_bobbin::sched::verify(&bad).is_err());
+    // Drop every wait mask.
+    let mut bad = k.code.clone();
+    for i in bad.iter_mut() {
+        i.ctl.wait = 0;
+    }
+    assert!(sex_bobbin::sched::verify(&bad).is_err());
 }
 
 #[test]
