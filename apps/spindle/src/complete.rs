@@ -58,6 +58,7 @@ pub const COMMANDS: &[&[u8]] = &[
     b"frame-lights",
     b"frame-lights-keys",
     b"frame-rim",
+    b"gpu",
     b"help",
     b"history",
     b"history-cancel",
