@@ -43,6 +43,8 @@ fn main() {
     if live {
         // VEGAVIS_MCP=URL adds a tool server; VEGAVIS_MCP_CALL="TOOL {json}" runs one of its tools.
         let mcp = std::env::var("VEGAVIS_MCP").map(|u| format!(",\"mcp\":[{{\"name\":\"test\",\"url\":\"{u}\"}}]")).unwrap_or_default();
+        // VEGAVIS_SECRETS=JSON writes secrets.json (the vault) for the run.
+        if let Ok(v) = std::env::var("VEGAVIS_SECRETS") { let _ = std::fs::write("secrets.json", v); }
         // VEGAVIS_PROVIDER="NAME|KIND|URL|KEY" adds a provider and asks its first model.
         let provider = std::env::var("VEGAVIS_PROVIDER").map(|p| {
             let f: Vec<&str> = p.split('|').collect();

@@ -60,6 +60,8 @@ pub enum Job {
     McpList { server: usize, name: String, endpoint: Endpoint, key: String },
     /// web_search (`search`) or web_fetch for the model's call `call`.
     Web { search: bool, arg: String, call: String },
+    /// http_request for the model's call `call`: secrets are filled in here, as it leaves.
+    Http { method: String, url: String, headers: Vec<(String, String)>, body: String, secrets: Vec<vegavis_core::vault::Secret>, call: String },
     /// Run `original` on a tool server for the model's call `call`.
     McpCall { name: String, endpoint: Endpoint, key: String, original: String, arguments: String, call: String },
 }
@@ -107,6 +109,9 @@ impl Worker {
             Job::Web { search, arg, call } => {
                 let _ = tx.send(Reply::ToolDone(call, web(search, &arg)));
             }
+            Job::Http { method, url, headers, body, secrets, call } => {
+                let _ = tx.send(Reply::ToolDone(call, http(&method, &url, &headers, &body, &secrets)));
+            }
             Job::McpList { server, name, endpoint, key } => {
                 let mut c = McpClient::new(&name, endpoint, &key, Net);
                 let r = c.connect().and_then(|info| c.list_tools().map(|t| (info, t)));
@@ -145,5 +150,26 @@ fn web(search: bool, arg: &str) -> String {
         text.chars().take(24_000).collect()
     } else {
         format!("{} is {} ({} bytes), not text.", page.url, page.content_type, page.body.len())
+    }
+}
+
+/// What http_request answers: the status, the content type and the body, with any
+/// secret's value taken back out.
+fn http(method: &str, url: &str, headers: &[(String, String)], body: &str, secrets: &[vegavis_core::vault::Secret]) -> String {
+    use vegavis_core::vault;
+    let Some(host) = Endpoint::parse(url).map(|e| e.host) else { return format!("{url} isn't a web address.") };
+    let fill = |t: &str| vault::fill(t, secrets, &host);
+    let url = match fill(url) { Ok(u) => u, Err(e) => return e };
+    let mut filled: Vec<(String, String)> = Vec::new();
+    for (k, v) in headers { match fill(v) { Ok(v) => filled.push((k.clone(), v)), Err(e) => return e } }
+    let body = match fill(body) { Ok(b) => b, Err(e) => return e };
+    crate::platform::log(&format!("[vegavis.http] {method} {host}"));
+    let h: Vec<(&str, &str)> = filled.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    match vegavis_core::web::request(&mut Net, method, &url, &h, if body.is_empty() { None } else { Some(body.as_str()) }) {
+        Ok(p) => {
+            let text: String = String::from_utf8_lossy(&p.body).chars().take(24_000).collect();
+            vault::redact(&format!("{} {}\n{}", p.status, p.content_type, text), secrets)
+        }
+        Err(e) => vault::redact(&e, secrets),
     }
 }

@@ -190,3 +190,26 @@ pub fn save_routines(list: &[vegavis_core::routine::Routine]) {
     let v = Value::Array(list.iter().map(|r| r.to_value()).collect());
     if let Err(e) = std::fs::write(ROUTINES, v.to_json()) { eprintln!("[vegavis.routines] {e}"); }
 }
+
+/// The person's secrets (vegavis-core `vault`), kept in Vegavis's own folder, which
+/// only Vegavis can read; never in chats or settings.
+const SECRETS: &str = "secrets.json";
+
+pub fn secrets() -> Vec<vegavis_core::vault::Secret> {
+    let Ok(text) = std::fs::read_to_string(SECRETS) else { return Vec::new() };
+    let Ok(v) = json::parse(&text) else { return Vec::new() };
+    v.as_array().map(|a| a.iter().map(|s| vegavis_core::vault::Secret {
+        name: s.str_of("name").into(),
+        hosts: s.get("hosts").and_then(Value::as_array).map(|h| h.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default(),
+        value: s.str_of("value").into(),
+    }).collect()).unwrap_or_default()
+}
+
+pub fn save_secrets(list: &[vegavis_core::vault::Secret]) -> Result<(), String> {
+    let v = Value::Array(list.iter().map(|s| obj([
+        ("name", s.name.as_str().into()),
+        ("hosts", Value::Array(s.hosts.iter().map(|h| h.as_str().into()).collect())),
+        ("value", s.value.as_str().into()),
+    ])).collect());
+    std::fs::write(SECRETS, v.to_json()).map_err(|e| e.to_string())
+}

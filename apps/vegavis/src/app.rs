@@ -91,6 +91,8 @@ pub struct App {
     editing: Option<(usize, String)>,
     /// Standing goals that run on a schedule, each in its own chat.
     pub routines: Vec<vegavis_core::routine::Routine>,
+    /// Secrets being edited in Settings.
+    draft_secrets: Option<Vec<vegavis_core::vault::Secret>>,
     /// A soul or memory file open for editing: its name and text.
     soul_editor: Option<(&'static str, String)>,
 }
@@ -118,7 +120,7 @@ impl App {
             server: String::new(), fallbacks: Vec::new(), models_job: 0,
             provider_models: Vec::new(), provider_state: Vec::new(), last_pick: None,
             mcp_tools: Vec::new(), mcp_state: Vec::new(), tool_running: None,
-            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(),
+            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None,
         };
         app.refresh_models();
         app.refresh_providers();
@@ -154,6 +156,17 @@ impl App {
             let arg = if tool == "web_search" { a.str_of("query") } else { a.str_of("url") };
             if arg.trim().is_empty() { return false; }
             w.send(Job::Web { search: tool == "web_search", arg: arg.into(), call: call_id.into() });
+            self.tool_running = Some((chat, call_id.into()));
+            return true;
+        }
+        if tool == "http_request" {
+            let Some(w) = &self.worker else { return false };
+            let a = tools::arguments(arguments).unwrap_or(vegavis_core::json::Value::Null);
+            let headers = match a.get("headers") {
+                Some(vegavis_core::json::Value::Object(o)) => o.iter().map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_json()))).collect(),
+                _ => Vec::new(),
+            };
+            w.send(Job::Http { method: a.str_of("method").into(), url: a.str_of("url").into(), headers, body: a.str_of("body").into(), secrets: store::secrets(), call: call_id.into() });
             self.tool_running = Some((chat, call_id.into()));
             return true;
         }
@@ -620,7 +633,8 @@ impl App {
                 self.routines.retain(|r| r.title.to_lowercase() != want);
                 if self.routines.len() == n { format!("No routine is called {:?}.", a.str_of("title")) } else { store::save_routines(&self.routines); format!("Stopped the routine {:?}.", a.str_of("title")) }
             }
-            "web_search" | "web_fetch" => "The web tools need the network; this window has none.".into(),
+            "web_search" | "web_fetch" | "http_request" => "The web tools need the network; this window has none.".into(),
+            "list_secrets" => format!("Secrets (use them as {{{{secret NAME}}}}): {}.", vegavis_core::vault::names(&store::secrets())),
             "notify" => { platform::notify(a.str_of("title"), a.str_of("text")); format!("Notified the person: {}", a.str_of("title")) }
             "open_program" => match platform::open_program(a.str_of("name"), a.str_of("argument")) { Ok(()) => format!("Opened {}.", a.str_of("name")), Err(e) => format!("Couldn't open {}: {e}", a.str_of("name")) },
             other => format!("Vegavis has no tool named {other}."),
@@ -1198,6 +1212,7 @@ impl App {
         let mut done: Option<bool> = None;
         let states = self.mcp_state.clone();
         let provider_states = self.provider_state.clone();
+        let mut secrets = self.draft_secrets.take().unwrap_or_else(store::secrets);
         let soul = store::soul();
         let soul_name = soul.name();
         let memories = vegavis_core::soul::facts(&soul.memory).count();
@@ -1285,6 +1300,23 @@ impl App {
                 if ui.button("Other Server\u{2026}").clicked() { d.providers.push(store::Provider { enabled: true, ..Default::default() }); ui.close(); }
             });
             ui.separator();
+            ui.label(RichText::new("Secrets").strong());
+            ui.label(RichText::new("Tokens and passwords Vegavis can use but never see: it writes {{secret NAME}} and Vegavis fills the value in only for the hosts you list. Kept in Vegavis's own folder, never in chats.").size(11.5).weak());
+            let mut remove = None;
+            for (i, sec) in secrets.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut sec.name).desired_width(110.0).hint_text("NAME"));
+                    let mut hosts = sec.hosts.join(", ");
+                    if ui.add(egui::TextEdit::singleline(&mut hosts).desired_width(200.0).hint_text("api.example.com, *.example.org")).changed() {
+                        sec.hosts = hosts.split(',').map(|h| h.trim().to_string()).filter(|h| !h.is_empty()).collect();
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut sec.value).password(true).desired_width(140.0).hint_text("value"));
+                    if ui.small_button("Remove").clicked() { remove = Some(i); }
+                });
+            }
+            if let Some(i) = remove { secrets.remove(i); }
+            if ui.button("Add Secret").clicked() { secrets.push(Default::default()); }
+            ui.separator();
             ui.label(RichText::new("Tool servers (MCP)").strong());
             ui.label(RichText::new("Their tools join every chat. Tools a server marks read-only run at once; the others ask you first. Streamable HTTP addresses, such as http://192.168.1.177:8931/mcp.").size(11.5).weak());
             let mut remove = None;
@@ -1321,6 +1353,7 @@ impl App {
                 if ui.button("Cancel").clicked() { done = Some(false); }
             });
         });
+        let secrets_changed = secrets != store::secrets();
         if let Some(f) = edit_file { self.soul_editor = Some((f, std::fs::read_to_string(f).unwrap_or_default())); }
         if import {
             if let Some(path) = platform::pick_open() {
@@ -1337,9 +1370,13 @@ impl App {
                 if let Err(e) = self.settings.save() { self.status = format!("Couldn't keep the settings: {e}"); }
                 if reconnect { self.refresh_models(); }
                 if providers_changed { self.refresh_providers(); }
+                if secrets_changed {
+                    let keep: Vec<_> = secrets.into_iter().filter(|s| !s.name.trim().is_empty()).map(|mut s| { s.name = s.name.trim().replace(' ', "_"); s }).collect();
+                    if let Err(e) = store::save_secrets(&keep) { self.status = format!("Couldn't keep the secrets: {e}"); }
+                }
             }
             (false, _) | (_, Some(false)) => {}
-            (true, None) => self.draft_settings = Some(d),
+            (true, None) => { self.draft_settings = Some(d); self.draft_secrets = Some(secrets); }
         }
     }
 }
@@ -1384,7 +1421,7 @@ fn assistant(ui: &mut egui::Ui, m: &Message, chat: &Chat, p: &Palette, size: f32
 fn chat_tools(chat: &Chat) -> Vec<String> {
     let mut v = chat.tools.clone();
     if v.iter().any(|t| t == "write_file") {
-        for t in ["search_files", "edit_file", "use_skill", "remember", "forget", "update_soul", "set_name", "create_routine", "list_routines", "cancel_routine", "notify", "web_search", "web_fetch"] { if !v.iter().any(|x| x == t) { v.push(t.into()); } }
+        for t in ["search_files", "edit_file", "use_skill", "remember", "forget", "update_soul", "set_name", "create_routine", "list_routines", "cancel_routine", "notify", "web_search", "web_fetch", "http_request", "list_secrets"] { if !v.iter().any(|x| x == t) { v.push(t.into()); } }
     }
     v
 }
