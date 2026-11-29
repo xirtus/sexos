@@ -23,5 +23,15 @@ pub fn handle(caller: u32, arg0: u64, arg1: u64) -> Option<u64> {
     let (status, _) = sex_config::account::decode_reply(word).unwrap_or((0xFF, 0));
     let verb = sex_config::wire::decode_request(arg0).map_or(0, |(v, _)| v);
     sex_pdx::serial_record!("[files.account] caller={} verb={} status={}", caller, verb, status);
+    crate::layout::account_changed();
     Some(word)
+}
+
+/// The first account's handle (`andreas`), the name of its folder under `/Home`.
+pub fn first_handle(out: &mut [u8; 32]) -> Option<usize> {
+    let a = Accounts::first(&mut Own)?;
+    let h = a.handle.as_bytes();
+    if h.is_empty() || h.len() > out.len() { return None; }
+    out[..h.len()].copy_from_slice(h);
+    Some(h.len())
 }

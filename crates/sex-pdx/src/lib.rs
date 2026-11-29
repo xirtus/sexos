@@ -1329,6 +1329,7 @@ pub mod silk_ctl;
 pub mod wasm_layout;
 pub mod window_motion;
 pub mod launch;
+pub mod places;
 pub mod restricted_helper;
 pub mod restricted_job;
 pub mod restricted_helper_journal;
