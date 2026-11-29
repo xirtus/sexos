@@ -12,9 +12,13 @@ style; Save on an unsaved project asks where, like Save As.
 - **Not the old `.moan`.** The older Moan app's `MOANPRJ` format is built on its clip
   and effect model (moan_core Track/Clip, effect configs), which Moan Studio doesn't
   have; mapping between them would lose most of either. A converter can come later.
-- **Files.** The Files app's picker chooses the place (`sex_app::files::pick`). A save
-  writes `NAME.part`, removes the old file and renames, so a failed save keeps the old
-  project; if only the picked name may be written it removes the old file and writes the
-  new one in its place. It never overwrites in place, since in-place overwrites broke
-  /bin files on the x17 today. `[moan.studio.saved] bytes= via=part|replace`.
+- **Moan's own dialogs, not the Files picker.** On the x17 the Files picker never
+  appeared (nothing opens Loom on request yet; the "Give every app working Save and
+  Open" thread is fixing that centrally), so Save As just hung. Moan Studio now asks for
+  a name in its own Save Project dialog (Enter saves, Esc cancels; the name is cleaned of
+  folders and dots) and lists saved projects in an Open Project dialog. Projects live in
+  Moan Studio's own folder (its data root, /data/moan-studio). A save writes `NAME.part`,
+  removes the old file and renames, so a failed save keeps the old project; it never
+  overwrites in place, since in-place overwrites broke /bin files on the x17 today.
+  `[moan.studio.saved] bytes=`. Switch to the Files picker once Loom opens as a dialog.
 - The window title shows the project's name (it holds 16 bytes).

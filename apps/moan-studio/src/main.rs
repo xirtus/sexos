@@ -318,6 +318,13 @@ struct StudioApp {
     /// A File menu choice or shortcut, done at the start of the next frame (the picker
     /// waits for the person, so not inside a menu).
     file_action: Option<FileAction>,
+    dialog: Option<FileDialog>,
+}
+
+enum FileDialog {
+    SaveAs { name: String, focus: bool },
+    /// Saved projects: file name and size in bytes.
+    Open { list: Vec<(String, u64)> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -541,6 +548,7 @@ impl StudioApp {
             project_path: None,
             project_title: "Untitled".into(),
             file_action: None,
+            dialog: None,
         }
     }
 
@@ -560,46 +568,101 @@ impl StudioApp {
                 self.status = "New project".into();
                 self.show_title();
             }
-            FileAction::Open => match files::pick(files::Pick::Open, b"") {
-                Some(path) => match files::read(&path).and_then(|b| project::decode(&b).map_err(project::Error::message)) {
-                    Ok(p) => {
-                        self.load_project(p);
-                        self.project_title = project::title_of(&path);
-                        self.project_path = Some(path);
-                        self.status = format!("Opened {}", self.project_title);
-                        self.show_title();
-                    }
-                    Err(e) => self.status = e.into(),
-                },
-                None => self.status = "Open cancelled".into(),
+            FileAction::Open => match files::projects() {
+                Ok(list) if list.is_empty() => self.status = "No saved projects yet (Ctrl+S saves one)".into(),
+                Ok(list) => self.dialog = Some(FileDialog::Open { list }),
+                Err(e) => self.status = e.into(),
             },
+            FileAction::Save if self.project_path.is_some() => {
+                let path = self.project_path.clone().unwrap();
+                self.save_to(path);
+            }
             FileAction::Save | FileAction::SaveAs => {
-                let path = match (&self.project_path, action) {
-                    (Some(p), FileAction::Save) => Some(p.clone()),
-                    _ => {
-                        let hint = format!("{}.{}", self.project_title, project::EXTENSION);
-                        files::pick(files::Pick::Save, hint.as_bytes()).map(|mut p| {
-                            let ext = format!(".{}", project::EXTENSION);
-                            if !p.to_ascii_lowercase().ends_with(ext.as_bytes()) {
-                                p.extend_from_slice(ext.as_bytes());
-                            }
-                            p
-                        })
+                self.dialog = Some(FileDialog::SaveAs { name: self.project_title.clone(), focus: true });
+            }
+        }
+    }
+
+    fn save_to(&mut self, path: Vec<u8>) {
+        match project::encode(&self.to_project()).map_err(project::Error::message).and_then(|b| files::write(&path, &b)) {
+            Ok(()) => {
+                self.project_title = project::title_of(&path);
+                self.project_path = Some(path);
+                self.status = format!("Saved {}", self.project_title);
+                self.show_title();
+            }
+            Err(e) => self.status = e.into(),
+        }
+    }
+
+    fn open_from(&mut self, path: Vec<u8>) {
+        match files::read(&path).and_then(|b| project::decode(&b).map_err(project::Error::message)) {
+            Ok(p) => {
+                self.load_project(p);
+                self.project_title = project::title_of(&path);
+                self.project_path = Some(path);
+                self.status = format!("Opened {}", self.project_title);
+                self.show_title();
+            }
+            Err(e) => self.status = e.into(),
+        }
+    }
+
+    /// Save As asks for a name; Open lists the saved projects. Enter saves or opens,
+    /// Esc cancels, like a KDE dialog.
+    fn draw_file_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.dialog.as_mut() else { return };
+        let (enter, esc) = ctx.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        let mut done: Option<Option<Vec<u8>>> = None;
+        let mut save = true;
+        let title = match dialog { FileDialog::SaveAs { .. } => "Save Project", FileDialog::Open { .. } => "Open Project" };
+        egui::Window::new(RichText::new(title).color(Color32::WHITE).strong())
+            .id(egui::Id::new("moan_file_dialog"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .frame(egui::Frame::window(&ctx.global_style()).fill(PANEL).stroke(Stroke::new(1.0, ACCENT_BLUE)))
+            .show(ctx, |ui| match dialog {
+                FileDialog::SaveAs { name, focus } => {
+                    ui.label(RichText::new("Name").color(TEXT));
+                    let edit = ui.add(egui::TextEdit::singleline(name).desired_width(280.0));
+                    if std::mem::take(focus) { edit.request_focus(); }
+                    let clean = files::clean_name(name);
+                    let empty = clean.is_empty();
+                    if empty {
+                        ui.label(RichText::new("Type a name for the project").color(Color32::from_rgb(0xff, 0x8a, 0x8a)));
+                    } else {
+                        ui.label(RichText::new(format!("Saves as {}.{}", clean, project::EXTENSION)).color(TEXT_DIM).size(10.5));
                     }
-                };
-                let Some(path) = path else {
-                    self.status = "Save cancelled".into();
-                    return;
-                };
-                match project::encode(&self.to_project()).map_err(project::Error::message).and_then(|b| files::write(&path, &b)) {
-                    Ok(()) => {
-                        self.project_title = project::title_of(&path);
-                        self.project_path = Some(path);
-                        self.status = format!("Saved {}", self.project_title);
-                        self.show_title();
-                    }
-                    Err(e) => self.status = e.into(),
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() || esc { done = Some(None); }
+                        let ok = ui.add_enabled(!empty, egui::Button::new("Save"));
+                        if !empty && (ok.clicked() || enter) {
+                            done = Some(Some(format!("{}.{}", clean, project::EXTENSION).into_bytes()));
+                        }
+                    });
                 }
+                FileDialog::Open { list } => {
+                    save = false;
+                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        for (name, size) in list.iter() {
+                            let label = format!("{}    {} KB", project::title_of(name.as_bytes()), (size + 1023) / 1024);
+                            if ui.add_sized([300.0, 22.0], egui::Button::new(label)).clicked() {
+                                done = Some(Some(name.clone().into_bytes()));
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    if ui.button("Cancel").clicked() || esc { done = Some(None); }
+                }
+            });
+        if let Some(choice) = done {
+            self.dialog = None;
+            match choice {
+                Some(path) if save => self.save_to(path),
+                Some(path) => self.open_from(path),
+                None => self.status = if save { "Save cancelled" } else { "Open cancelled" }.into(),
             }
         }
     }
@@ -1238,6 +1301,7 @@ impl StudioApp {
         self.draw_muse_window(&ctx);
         self.draw_ariel_window(&ctx);
         self.draw_rack_window(&ctx);
+        self.draw_file_dialog(&ctx);
 
         let mut recorded = Vec::new();
         extras::draw_musical_typing_window(&ctx, &mut self.typing, &mut |pitch, vel| {
@@ -2437,63 +2501,75 @@ fn main() {
     }
 }
 
-/// Files for the project: the Files app's picker and its file calls on SexOS; on the
-/// host build there is no picker, so saving and opening say so.
+/// Files for the project. Projects live in Moan Studio's own folder (its data root),
+/// listed by its Open dialog; the Files picker can take over once Loom opens as a dialog
+/// for any program.
 mod files {
     pub use self::imp::*;
-    #[derive(Clone, Copy)]
-    pub enum Pick {
-        Open,
-        Save,
+
+    /// A project name as a file name: no folders, no dots at the ends, at most 64 bytes.
+    pub fn clean_name(name: &str) -> String {
+        let s: String = name.chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '\0') && !c.is_control()).collect();
+        let s = s.trim().trim_matches('.').trim();
+        let n = (0..=s.len().min(64)).rev().find(|&n| s.is_char_boundary(n)).unwrap_or(0);
+        s[..n].trim_end().to_string()
     }
 
     #[cfg(target_os = "hermit")]
     mod imp {
-        use super::Pick;
-        use sex_app::files as f;
+        use sex_app::files::direct as d;
 
-        /// Asks the person, in the Files app, where to open or save. None when cancelled.
-        pub fn pick(mode: Pick, hint: &[u8]) -> Option<Vec<u8>> {
-            let mut out = [0u8; sex_pdx::fs::PATH_BYTES];
-            let mode = match mode { Pick::Open => f::Pick::Open, Pick::Save => f::Pick::Save };
-            f::pick(sex_std::window(), mode, hint, &mut out).ok().map(|p| p.to_vec())
+        /// Saved projects in Moan Studio's folder, newest names last as the disk keeps them.
+        pub fn projects() -> Result<Vec<(String, u64)>, &'static str> {
+            let ext = format!(".{}", crate::project::EXTENSION);
+            let list = d::list(b"").or_else(|_| d::list(b".")).map_err(|_| "Can't list saved projects")?;
+            Ok(list
+                .into_iter()
+                .filter(|e| !e.dir && e.name.to_ascii_lowercase().ends_with(ext.as_bytes()))
+                .map(|e| (String::from_utf8_lossy(&e.name).into_owned(), e.size))
+                .collect())
         }
 
         pub fn read(path: &[u8]) -> Result<Vec<u8>, &'static str> {
-            let w = sex_std::window();
-            let size = f::stat(w, path).map_err(|_| "Can't read that file")?.size as usize;
+            let size = d::stat(path).map_err(|_| "Can't read that project")?.size as usize;
             if size > crate::project::MAX_BYTES { return Err(crate::project::Error::TooBig.message()); }
             let mut out = vec![0u8; size];
             let mut at = 0;
             while at < size {
-                let n = f::read_at(w, path, at as u64, &mut out[at..]).map_err(|_| "Can't read that file")?;
+                let n = d::read_at(path, at as u64, &mut out[at..]).map_err(|_| "Can't read that project")?;
                 if n == 0 { return Err(crate::project::Error::Damaged.message()); }
                 at += n;
             }
             Ok(out)
         }
 
-        /// Replaces the file at `path` with `data`. It goes to a new file next to it
-        /// first, so a failed save keeps the old project; where only the picked name may
-        /// be written, the old file is removed and the new one written in its place
-        /// (never overwritten in place).
+        fn write_new(path: &[u8], data: &[u8]) -> Result<(), ()> {
+            d::create(path).map_err(|_| ())?;
+            let mut at = 0;
+            while at < data.len() {
+                let n = (data.len() - at).min(sex_pdx::fs::IO_MAX);
+                let wrote = d::write_at(path, at as u64, &data[at..at + n]).map_err(|_| ())?;
+                if wrote == 0 { return Err(()); }
+                at += wrote;
+            }
+            d::sync().map_err(|_| ())
+        }
+
+        /// Replaces the project at `path` with `data`: written to a new file next to it
+        /// first, then renamed over, so a failed save keeps the old project. Never
+        /// overwritten in place.
         pub fn write(path: &[u8], data: &[u8]) -> Result<(), &'static str> {
-            let w = sex_std::window();
             let mut part = path.to_vec();
             part.extend_from_slice(b".part");
-            let _ = f::remove(w, &part);
-            if f::write_new(w, &part, data).is_ok() {
-                let _ = f::remove(w, path);
-                if f::rename(w, &part, path).is_ok() {
-                    let _ = f::sync(w);
-                    sex_pdx::serial_record!("[moan.studio.saved] bytes={} via=part", data.len());
-                    return Ok(());
-                }
-                let _ = f::remove(w, &part);
+            let _ = d::remove(&part);
+            if write_new(&part, data).is_err() {
+                let _ = d::remove(&part);
+                return Err("Couldn't save the project (is the disk full?)");
             }
-            let _ = f::remove(w, path);
-            f::write_new(w, path, data).map_err(|_| "Couldn't save there (no room, or not allowed)")?;
-            sex_pdx::serial_record!("[moan.studio.saved] bytes={} via=replace", data.len());
+            let _ = d::remove(path);
+            d::rename(&part, path).map_err(|_| "Couldn't finish saving (the project is in a .part file)")?;
+            let _ = d::sync();
+            sex_pdx::serial_record!("[moan.studio.saved] bytes={}", data.len());
             Ok(())
         }
 
@@ -2504,8 +2580,7 @@ mod files {
 
     #[cfg(not(target_os = "hermit"))]
     mod imp {
-        use super::Pick;
-        pub fn pick(_: Pick, _: &[u8]) -> Option<Vec<u8>> { None }
+        pub fn projects() -> Result<Vec<(String, u64)>, &'static str> { Err("Opening projects needs SexOS") }
         pub fn read(_: &[u8]) -> Result<Vec<u8>, &'static str> { Err("Opening projects needs SexOS") }
         pub fn write(_: &[u8], _: &[u8]) -> Result<(), &'static str> { Err("Saving projects needs SexOS") }
         pub fn title(_: &str) {}
