@@ -108,7 +108,7 @@ fn installs_beside_windows_without_touching_it() {
     for q in &ours {
         assert!(!q.replaceable, "{q:?}");
         assert_eq!(q.protect_reason, Some("SexOS system or store"));
-        assert!(plan(&mut d, Mode::ReplacePartition(q.index), &seeds(3)).is_err());
+        assert_eq!(plan(&mut d, Mode::ReplacePartition(q.index), &seeds(3)).unwrap_err(), Error::Invalid);
     }
     std::fs::remove_dir_all(&dir).ok();
 }
