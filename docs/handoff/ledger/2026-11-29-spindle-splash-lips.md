@@ -9,7 +9,8 @@ left, the machine on the right, the palette below.
   out when the system does not say.
 - The lips are drawn from the brand's own shape (`sex_pdx::brand::coverage_row`, per
   docs/BRAND.md, never a copied bitmap): each cell is 4 x 8 pixels of the mark, filled cells
-  spell `SeX` along each row (Andreas), edges fade through `:` and `.`, its colour the Bright gradient. 24 to 44 cells
+  spell `SeX` along each row and the bottom of the upper lip
+  reads `SeX.OS` (Andreas), edges fade through `:` and `.`, its colour the Bright gradient. 24 to 44 cells
   wide, whatever the facts leave; too narrow for both, the facts go below.
 - Spindle shows it when it opens (`[term.splash] rows=N` on serial); `splash = off` in
   spindle.conf turns it off.

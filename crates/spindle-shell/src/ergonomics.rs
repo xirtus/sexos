@@ -495,7 +495,29 @@ pub fn mark_cells(coverage: &[Vec<u8>], colors: &[Vec<u32>]) -> Vec<Vec<MarkCell
     }).collect();
     while rows.first().is_some_and(|r| r.iter().all(|c| c.0 == ' ')) { rows.remove(0); }
     while rows.last().is_some_and(|r| r.iter().all(|c| c.0 == ' ')) { rows.pop(); }
+    sign(&mut rows);
     rows
+}
+
+/// Written across the bottom of the upper lip, at its middle (Andreas).
+const SIGNATURE: &str = "SeX.OS";
+
+/// The upper lip's last row at the middle column (where the mouth opens): its run of
+/// marks around the middle gives way to `SeX.OS`, centred on that run.
+fn sign(rows: &mut [Vec<MarkCell>]) {
+    let width = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    if width < SIGNATURE.len() { return; }
+    let mid = width / 2;
+    let marked = |r: &Vec<MarkCell>| r.get(mid).is_some_and(|c| c.0 != ' ');
+    let Some(first) = rows.iter().position(marked) else { return };
+    let last = first + rows[first..].iter().take_while(|r| marked(r)).count() - 1;
+    let row = &mut rows[last];
+    let (mut a, mut b) = (mid, mid);
+    while a > 0 && row[a - 1].0 != ' ' { a -= 1; }
+    while b + 1 < row.len() && row[b + 1].0 != ' ' { b += 1; }
+    for cell in &mut row[a..=b] { cell.0 = ' '; }
+    let start = ((a + b + 1) / 2).saturating_sub(SIGNATURE.len() / 2).min(row.len().saturating_sub(SIGNATURE.len()));
+    for (i, ch) in SIGNATURE.chars().enumerate() { row[start + i].0 = ch; }
 }
 
 /// Used when the host draws no mark (tests, other hosts): the lips in blocks.
