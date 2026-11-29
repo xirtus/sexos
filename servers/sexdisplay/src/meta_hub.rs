@@ -875,13 +875,26 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
         ACCENT_NAMES[acc_idx].as_bytes(),
         14 * s,
     );
-    // Live accent swatch dot on right side of Accent tile
+    // Live accent swatch dot, left of the Light/Dark button.
     let t4 = l.tiles[4];
     let dot_sz = (12 * s).min(t4.3 / 3);
-    let dx = t4.0 + t4.2.saturating_sub(dot_sz + 8 * s);
+    let dx = l.btn_theme.0.saturating_sub(dot_sz + 6 * s).max(t4.0);
     let dy = t4.1 + t4.3.saturating_sub(dot_sz) / 2;
     fill_rounded(fb, w, h, total, (dx, dy, dot_sz, dot_sz), dot_sz / 2, acc_col);
     stroke_rounded(fb, w, h, total, (dx, dy, dot_sz, dot_sz), dot_sz / 2, s, 0x00FF_FFFF);
+
+    // Light/Dark button: shows the mode it switches to (sun in Dark, moon in Light).
+    {
+        let br = l.btn_theme;
+        let bhov = hov == HitTarget::BtnTheme.hover_code();
+        let m_bg = if bhov { p.accent_fill } else { mix_u8(p.tile_bg, 0x00FF_FFFF, 24) };
+        let m_ink = if bhov { p.on_accent } else { p.ink };
+        fill_rounded(fb, w, h, total, br, 6 * s, m_bg);
+        stroke_rounded(fb, w, h, total, br, 6 * s, s, if bhov { p.accent } else { p.divider });
+        let b_ico = br.3.saturating_sub(6 * s).clamp(10, ICON_CAP);
+        let slot = if desk().mode == Mode::Light { 4 } else { 5 };
+        draw_icon(fb, w, h, total, slot, br.0 + br.2.saturating_sub(b_ico) / 2, br.1 + br.3.saturating_sub(b_ico) / 2, b_ico, m_ink);
+    }
 
     // Tile 5: Focus / DND + mini Lock & Snip utility buttons
     let t5 = l.tiles[5];
