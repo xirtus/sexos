@@ -219,6 +219,11 @@ pub mod op {
     /// dispatches `recorder\tID\tstart`, `recorder\tID\tdata\tBYTES` (a piece to take),
     /// `recorder\tID\terror\tNAME` and `recorder\tID\tstop` (after the last piece).
     pub const RECORDER: u32 = 80;
+    /// (src): load the picture an `<img>` not in the document asks for (`new Image()`);
+    /// pictures in the document are found by the browser itself. The browser then
+    /// dispatches `pictures\n` + one `SRC\tOK\tWIDTH\tHEIGHT` line per picture that
+    /// landed or failed, and their elements hear `load` or `error`.
+    pub const PICTURE: u32 = 81;
 }
 
 /// What scripts act on. A `None` result is JavaScript `null`.

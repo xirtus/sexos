@@ -110,6 +110,11 @@ struct Loaded { url: String, status: u16, headers: String, body: Vec<u8> }
 /// Network requests a page's scripts may have going at once. The network service makes
 /// flows as they are asked for; this keeps one page from asking for hundreds.
 const PARALLEL: usize = 16;
+/// Pictures scripts add after loading: at most this many per page, this many at once.
+const MAX_LATE_PICTURES: usize = 512;
+const PICTURES_PARALLEL: usize = 8;
+/// The size a late picture is fitted within when where it shows is not known yet.
+const LATE_PICTURE_FIT: (usize, usize) = (640, 640);
 /// `send`'s word that the service has no flow free right now.
 const BUSY: &[u8] = b"busy";
 fn pause() { let until = sex_pdx::get_ticks() + 5; while sex_pdx::get_ticks() < until { sex_pdx::sys_yield(); } }
@@ -239,6 +244,13 @@ struct Browser {
     fetch_waiting: Vec<Pending>,
     /// Script `fetch`/XHR requests currently in flight, polled incrementally per tick.
     fetch_going: Vec<(Pending, net::Exchange)>,
+    /// Pictures the page's scripts put in after it loaded (YouTube's thumbnails): each
+    /// `src` as written, once; waiting for a flow, and on their way. `pictures_scan`
+    /// asks for the document to be looked through after a layout.
+    pictures_asked: Vec<String>,
+    pictures_waiting: Vec<(String, (usize, usize), Pending)>,
+    pictures_going: Vec<(String, (usize, usize), Pending, net::Exchange)>,
+    pictures_scan: bool,
     url: String,
     history: Vec<String>,
     scroll: i32,
@@ -1331,6 +1343,7 @@ impl Browser {
         let mut sheets: Vec<String> = Vec::new();
         let mut faces: Vec<(String, sex_html::css::FontFace)> = Vec::new();
         self.fonts.images.clear();
+        if self.in_frame.is_none() { self.cancel_pictures(); }
         self.fonts.svgs.clear();
         self.fonts.moving.clear();
         self.fonts.frames_shown = 0;
@@ -1686,7 +1699,7 @@ impl Browser {
         doc.set_boxes(&self.page.boxes);
         doc.set_layers(&self.page.layers);
         doc.set_pointer_styles(&styles);
-        if self.in_frame.is_none() { self.frames_check = true; }
+        if self.in_frame.is_none() { self.frames_check = true; self.pictures_scan = true; }
         self.scroll = self.scroll.min(self.max_scroll());
         if self.focus.map_or(false, |f| f >= self.page.links.len()) { self.focus = None; }
         if self.in_frame.is_none() { self.laid_zoom = sex_html::style::zoom(); if self.find.is_some() { self.refind(); } }
@@ -1715,6 +1728,7 @@ impl Browser {
         self.ws_asks();
         self.serve_imports();
         self.serve_fetches();
+        self.serve_pictures();
         self.serve_classic_scripts();
         self.sync_scroll();
         self.media_requests();
@@ -1750,7 +1764,8 @@ impl Browser {
         let waiting = self.media.iter().any(|m| m.state == media::State::Waiting);
         // Downloads still coming (media or script fetches) are polled every couple of milliseconds.
         let loading = self.media_loads.iter().any(|l| !l.idle || l.body.borrow().want.is_some())
-            || !self.fetch_going.is_empty() || !self.fetch_waiting.is_empty();
+            || !self.fetch_going.is_empty() || !self.fetch_waiting.is_empty()
+            || (self.in_frame.is_none() && (!self.pictures_going.is_empty() || !self.pictures_waiting.is_empty()));
         if let Some(ms) = if waiting || asked { Some(0) } else if loading { Some(media_next.map_or(2, |n| n.min(2))) } else { media_next } {
             let due = sex_pdx::get_ticks() + ms;
             self.timer = Some(self.timer.map_or(due, |t| t.min(due)));
@@ -2416,6 +2431,118 @@ impl Browser {
     /// Lets go of every request still going, when the page that asked is gone.
     fn cancel_all(&mut self, going: Vec<(Pending, net::Exchange)>) { for (_, mut ex) in going { ex.cancel(&mut self.window); } }
 
+    /// Drops the pictures still coming for the page being left.
+    fn cancel_pictures(&mut self) {
+        self.pictures_asked.clear();
+        self.pictures_waiting.clear();
+        self.pictures_scan = false;
+        for (_, _, _, mut ex) in core::mem::take(&mut self.pictures_going) { ex.cancel(&mut self.window); }
+    }
+
+    /// Loads the pictures scripts put into the page after it loaded, side by side, and
+    /// tells the page which landed (their elements hear `load` or `error`). The page is
+    /// laid out again with them on a later tick (see `after_script`).
+    #[inline(never)]
+    fn serve_pictures(&mut self) {
+        if self.in_frame.is_some() { return; }
+        let Doc::Scripted(s) = &mut self.doc else { return };
+        let doc = s.page_mut();
+        // Each wanted with the size it is shown at, to decode it no bigger than that
+        // (a page of full-size thumbnails would take hundreds of megabytes).
+        let mut wanted: Vec<(String, (usize, usize))> = core::mem::take(&mut doc.picture_asks).into_iter().map(|s| (s, LATE_PICTURE_FIT)).collect();
+        if core::mem::take(&mut self.pictures_scan) {
+            let dom = &doc.dom;
+            for n in dom.descendants(sex_html::dom::Dom::ROOT) {
+                if dom.tag(n) != Some("img") { continue; }
+                let Some(src) = dom.attr(n, "src") else { continue };
+                if src.is_empty() || self.pictures_asked.iter().any(|a| a == src) { continue; }
+                let fit = match self.page.boxes.get(n).copied().flatten() {
+                    // Twice the box: a picture cropped to fill it (object-fit: cover) keeps its detail.
+                    Some([_, _, w, h]) if w > 1 && h > 1 => ((w as usize * 2).clamp(64, self.view.0.max(64) as usize), (h as usize * 2).clamp(64, 2000)),
+                    _ => LATE_PICTURE_FIT,
+                };
+                wanted.push((String::from(src), fit));
+            }
+        }
+        let mut told: Vec<String> = Vec::new();
+        for (src, fit) in wanted {
+            if src.is_empty() || self.pictures_asked.iter().any(|a| *a == src) { continue; }
+            if self.pictures_asked.len() >= MAX_LATE_PICTURES { break; }
+            self.pictures_asked.push(src.clone());
+            // Loaded with the page: only the page needs telling.
+            if let Some((_, img)) = self.fonts.images.iter().find(|(s, _)| *s == src) {
+                told.push(alloc::format!("{src}\t1\t{}\t{}", img.width, img.height));
+                continue;
+            }
+            match sex_html::url::resolve(&self.url, &src).filter(|u| u.starts_with("http")) {
+                Some(abs) => {
+                    let mut p = Pending::new(0, "GET", &abs, &[], &[], SOURCE_MAX, None);
+                    p.kind = Some(sex_shields::Kind::Image);
+                    self.pictures_waiting.push((src, fit, p));
+                }
+                None => told.push(alloc::format!("{src}\t0\t0\t0")),
+            }
+        }
+        let budget = sex_pdx::get_ticks() + FETCH_BUDGET_MS;
+        let mut added = false;
+        // Kept replies first; the rest over the network, a few at a time.
+        while self.pictures_going.len() < PICTURES_PARALLEL && !self.pictures_waiting.is_empty() {
+            let (src, fit, mut p) = self.pictures_waiting.remove(0);
+            if p.hops == 0 && self.caching() && !self.blocked_now(&p.asked, p.kind) {
+                if let Some((_, _, _, body)) = self.http_cache.get(&mut self.window, &p.asked) {
+                    added |= self.picture_landed(&src, fit, &body, &mut told);
+                    continue;
+                }
+            }
+            match self.send(&mut p, false) {
+                Ok(ex) => self.pictures_going.push((src, fit, p, ex)),
+                Err(BUSY) => { self.pictures_waiting.insert(0, (src, fit, p)); break; }
+                Err(_) => told.push(alloc::format!("{src}\t0\t0\t0")),
+            }
+        }
+        let mut i = 0;
+        while i < self.pictures_going.len() && sex_pdx::get_ticks() < budget {
+            let step = self.pictures_going[i].3.poll(&mut self.window);
+            if let Ok(false) = step { i += 1; continue; }
+            let (src, fit, mut p, ex) = self.pictures_going.remove(i);
+            let landed = match step {
+                Ok(_) => match ex.finish() { Ok(r) => self.landed(&mut p, r), Err(_) => Some(Err(&b""[..])) },
+                Err(_) => Some(Err(&b""[..])),
+            };
+            match landed {
+                // Redirected: its next hop waits its turn.
+                None => self.pictures_waiting.insert(0, (src, fit, p)),
+                Some(Ok(l)) if (200..300).contains(&l.status) => {
+                    if self.caching() && l.body.len() < p.max { self.http_cache.put(&mut self.window, &p.asked, &l.url, l.status, &l.headers, &l.body); }
+                    added |= self.picture_landed(&src, fit, &l.body, &mut told);
+                }
+                Some(_) => told.push(alloc::format!("{src}\t0\t0\t0")),
+            }
+        }
+        if added {
+            self.doc.get().pictures = self.fonts.images.clone();
+            // Laid out with the new pictures once layouts allow (see `after_script`).
+            self.layout_owed = true;
+        }
+        if !told.is_empty() {
+            sex_pdx::serial_record!("[web.pictures.late] told={} going={} waiting={} asked={}", told.len(), self.pictures_going.len(), self.pictures_waiting.len(), self.pictures_asked.len());
+            let msg = alloc::format!("pictures\n{}", told.join("\n"));
+            if let Some(script) = self.doc.script() {
+                if let Err(sex_js::Error::Trapped(why)) = script.dispatch(&msg) { sex_pdx::serial_record!("[web.script] trapped={}", why); }
+            }
+        }
+    }
+
+    /// Decodes a picture that landed; true when it decoded.
+    fn picture_landed(&mut self, src: &str, fit: (usize, usize), body: &[u8], told: &mut Vec<String>) -> bool {
+        let before = self.fonts.images.len();
+        self.fonts.add_picture(src, body, fit.0, fit.1);
+        match self.fonts.images.get(before) {
+            Some((_, img)) => { told.push(alloc::format!("{src}\t1\t{}\t{}", img.width, img.height)); true }
+            None => { told.push(alloc::format!("{src}\t0\t0\t0")); false }
+        }
+    }
+
     /// Cancels all queued and in-flight script fetches for the current page.
     pub(crate) fn cancel_fetches(&mut self) {
         self.fetch_waiting.clear();
@@ -2949,7 +3076,7 @@ pub extern "C" fn _start() -> ! {
     let view = surface.document(BAR);
     let page = sex_html::render("", view.0, view.1, &fonts as &dyn Host);
     let doc = Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", view, clock));
-    let mut b = Browser { #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::Canvases::new(), media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, nav_from: None, frames_check: false,
+    let mut b = Browser { #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::Canvases::new(), media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures_asked: Vec::new(), pictures_waiting: Vec::new(), pictures_going: Vec::new(), pictures_scan: false, url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, nav_from: None, frames_check: false,
         tabs: Vec::new(), active: 0, forward: Vec::new(), profile: Default::default(), code_store: Default::default(), http_cache: Default::default(), prefetched: Vec::new(), suggestions: Vec::new(), chosen: None,
         find: None, find_at: 0, marks: Vec::new(), finding: false, laid_zoom: 100, layout_at: 0, layout_ms: 0, layout_owed: false, in_tick: false, sockets: Vec::new(), downloads: Vec::new(), download_status: None, web_fonts: Vec::new(),
         shields: shields::Shields::empty(), extensions: Default::default(), blocked: 0, next_kind: None, http_ok: Vec::new(), last_selftest_failed: None, context_menu: None, show_bookmarks_bar: false, vertical: false, split: None, groups: Vec::new(), panel: false, keep_session: env!("CARGO_BIN_NAME") == "web", visiting: false, naming: None, session_saved: String::new(), capture: capture::Capture::empty(), rtc: rtc::Rtc::new(), rtc_camera_seq: 0, rtc_screen_seq: 0, recorders: Default::default(), recorder_codecs: recorder::codecs(), webaudio: webaudio::WebAudio::new() };

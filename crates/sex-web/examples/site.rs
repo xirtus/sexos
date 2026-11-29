@@ -111,6 +111,7 @@ fn main() {
     // SITE_EVAL=file.js runs a probe in the page once it settles; with SITE_AFTER=N
     // the page then runs N more ticks (a probe that clicks, then what follows).
     let after: usize = std::env::var("SITE_AFTER").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut told: Vec<String> = Vec::new();
     for round in 0..2 {
     if round == 1 {
         if let Ok(probe) = std::env::var("SITE_EVAL") { let r = script.eval(&std::fs::read_to_string(probe).unwrap(), "probe.js"); eprintln!("probe {:?}", r.err()); }
@@ -168,6 +169,20 @@ fn main() {
                     script.page_mut().modules.insert(u, body.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or(failed));
             }
             script.modules_ready().unwrap();
+        }
+        // Pictures: every <img> src (and new Image()) "lands" at once as 100x100,
+        // as Kaleidoscope tells the page (load events).
+        {
+            let doc = script.page_mut();
+            let mut srcs: Vec<String> = std::mem::take(&mut doc.picture_asks);
+            srcs.extend(sex_html::image_sources(&doc.dom).into_iter().map(String::from));
+            srcs.retain(|s| !s.is_empty() && !told.contains(s));
+            srcs.sort(); srcs.dedup();
+            if !srcs.is_empty() {
+                told.extend(srcs.iter().cloned());
+                let msg = format!("pictures\n{}", srcs.iter().map(|s| format!("{s}\t1\t100\t100")).collect::<Vec<_>>().join("\n"));
+                script.dispatch(&msg).unwrap();
+            }
         }
         let next = script.dispatch("tick").unwrap();
         if next < 0 && script.page().fetches.is_empty() && script.page().modules_wanted.is_empty() { break; }

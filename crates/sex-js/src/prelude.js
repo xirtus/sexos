@@ -28,7 +28,7 @@
   delete globalThis.__host;
   const OP = { LOG: 1, BY_ID: 2, QUERY: 3, INFO: 4, GET_ATTR: 5, SET_ATTR: 6, REMOVE_ATTR: 7, GET_TEXT: 8, SET_TEXT: 9,
     GET_HTML: 10, SET_HTML: 11, CREATE_ELEMENT: 12, CREATE_TEXT: 13, INSERT: 14, DETACH: 15, PARENT: 16, CHILDREN: 17,
-    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91 };
+    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91 };
   const nodes = new Map();
   const defaultChecked = new WeakMap();
 
@@ -653,6 +653,7 @@
       const old = watched ? this.getAttribute(n) : null;
       check(H(OP.SET_ATTR, this._id, n, v));
       if (watched) { mutation('attributes', this, { attributeName: n, oldValue: old }); attributeChanged(this, n, old, v); }
+      if (this instanceof HTMLImageElement && n.toLowerCase() === 'src') pictureAsked(this, v);
     }
     removeAttribute(n) {
       n = String(n);
@@ -821,12 +822,55 @@
     });
   }
   reflect(HTMLAnchorElement, ['target', 'rel', 'download']);
+  // Pictures as the browser loaded them, by `src` as written: [ok, width, height].
+  // Elements hear `load` (or `error`) when theirs lands; sites show a picture only
+  // then (YouTube keeps each one hidden until its load event).
+  const pictureState = new Map();
+  const pictureWaiting = new Map();
+  function pictureAsked(img, src) {
+    if (!src) return;
+    const st = pictureState.get(src);
+    if (st) { setTimeout(() => { if (img.getAttribute('src') === src) img.dispatchEvent(new Event(st[0] ? 'load' : 'error')); }, 0); return; }
+    // The browser finds pictures in the document itself; others it is told about.
+    if (!img.isConnected) {
+      let list = pictureWaiting.get(src);
+      if (!list) { list = []; pictureWaiting.set(src, list); H(OP.PICTURE, src); }
+      if (list.length < 64 && !list.includes(img)) list.push(img);
+    }
+  }
+  function picturesLanded(lines) {
+    const landed = new Map();
+    for (const line of lines) {
+      const f = line.split('\t');
+      if (!f[0]) continue;
+      pictureState.set(f[0], [f[1] === '1', +f[2] || 0, +f[3] || 0]);
+      landed.set(f[0], f[1] === '1');
+    }
+    if (!landed.size) return;
+    const els = [];
+    for (const img of document.querySelectorAll('img')) { const src = img.getAttribute('src'); if (landed.has(src)) els.push([img, src]); }
+    for (const [src, list] of pictureWaiting) {
+      if (!landed.has(src)) continue;
+      pictureWaiting.delete(src);
+      for (const img of list) if (!els.some(e => e[0] === img)) els.push([img, src]);
+    }
+    for (const [img, src] of els) img.dispatchEvent(new Event(landed.get(src) ? 'load' : 'error'));
+  }
   class HTMLImageElement extends HTMLElement {
     get src() { const h = this.getAttribute('src'); return h === null ? '' : resolveUrl(h); }
     set src(v) { this.setAttribute('src', v); }
-    get complete() { return true; }
-    get naturalWidth() { return this.offsetWidth; }
-    get naturalHeight() { return this.offsetHeight; }
+    get currentSrc() { return this.src; }
+    get complete() { const s = this.getAttribute('src'); return !s || pictureState.has(s); }
+    get naturalWidth() { const st = pictureState.get(this.getAttribute('src')); return st && st[0] ? st[1] : 0; }
+    get naturalHeight() { const st = pictureState.get(this.getAttribute('src')); return st && st[0] ? st[2] : 0; }
+    decode() {
+      return new Promise((resolve, reject) => {
+        const s = this.getAttribute('src'), st = pictureState.get(s);
+        if (st) { st[0] ? resolve() : reject(domError('The source image cannot be decoded.', 'EncodingError')); return; }
+        const done = e => { this.removeEventListener('load', done); this.removeEventListener('error', done); e.type === 'load' ? resolve() : reject(domError('The source image cannot be decoded.', 'EncodingError')); };
+        this.addEventListener('load', done); this.addEventListener('error', done);
+      });
+    }
   }
   reflect(HTMLImageElement, ['alt', 'width', 'height']);
   // ---- Forms ----
@@ -6084,6 +6128,7 @@
   }
   let extEvent = null;
   function dispatch(msg, detail) {
+    if (String(msg).startsWith('pictures\n')) { picturesLanded(String(msg).split('\n').slice(1)); return 0; }
     const f = String(msg).split('\t');
     switch (f[0]) {
       case 'mouse': return mouseInput(f);
