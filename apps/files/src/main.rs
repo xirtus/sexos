@@ -896,7 +896,7 @@ pub extern "C" fn _start() -> ! {
     let mut app = App { cwd: root.clone(), root, entries: Vec::new(), cursor: 0, top: 0, clip: None, undo: Vec::new(), input: None, status: String::new(), question: None, disk_ask: None, portal,
                         job: None, job_undo: None, job_select: None, last_drawn: 0, last_pct: 0, confirm: None, origins: Vec::new(), watching: None, last_look: 0, index: Index::new(), search: None, crawl: None, found: None, thumbs: Thumbs::new(), showing_pixels: false, loom: loom::Loom::new(), opening: None, gui: gui::Gui::new() };
     // Dolphin's keys: F2, F5, F9, F10 and Tab come here rather than to the desktop.
-    let _ = window.want_keys(sex_pdx::app_key::DESKTOP_KEYS);
+    let _ = window.want_keys(sex_pdx::app_key::FUNCTION_KEYS);
     app.gui.load_look(&mut window);
     app.thumbs.on = app.gui.view == look::View::Icons;
     app.meta_load(&mut window);
