@@ -662,7 +662,16 @@ pub extern "C" fn _start() -> ! {
         let mut refresh = laptop::controls(aml, &mut light, &mut awcc, &mut charge);
         for event in laptop::notifications(aml, &devices, &light, hotkeys.as_ref()) {
             match event {
-                laptop::Event::Brightness(up) => { light.step(aml, up, "key"); refresh = true; }
+                laptop::Event::Brightness(up) => {
+                    // Through Input to Shell, which steps the GPU's own backlight and ACPI's
+                    // (on Intel, `_BCM` alone only asks a graphics driver). ACPI's alone
+                    // when Input does not take it.
+                    let usage = if up { 0xEE } else { 0xED };
+                    let (status, _) = sex_pdx::pdx_call(sex_pdx::touchpad::ROUTE_SLOT, sex_pdx::touchpad::OP_HOTKEY, usage, 0, 0);
+                    serial_println!("[sexacpi.hotkey.brightness] up={} input_status={}", up as u8, status);
+                    if status != 0 { light.step(aml, up, "key"); }
+                    refresh = true;
+                }
                 laptop::Event::GModeToggle => {
                     if let Some(a) = awcc.as_mut() {
                         let next = match a.last.profile.and_then(sex_laptop::awcc::kind) {
