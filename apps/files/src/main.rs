@@ -960,7 +960,7 @@ pub extern "C" fn _start() -> ! {
                 Some(sex_app::launch::Event::Refused { code, .. }) => {
                     app.opening = None;
                     sex_pdx::serial_record!("[files.app.open.refused] program={} code={}", shown(&program), code);
-                    app.status = if code == sex_pdx::program_store::NOT_FOUND { format!("{} isn't installed.", shown(&program)) } else { format!("{} couldn't start.", shown(&program)) };
+                    app.status = if code == sex_pdx::program_store::NOT_FOUND { format!("{} isn't grafted.", shown(&program)) } else { format!("{} couldn't start.", shown(&program)) };
                     app.render(&mut window);
                 }
                 Some(_) => app.opening = None,

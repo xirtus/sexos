@@ -436,7 +436,7 @@ struct BuiltinApp {
 
 const BUILTIN_PREVIEW: [BuiltinApp; 9] = [
     BuiltinApp { name: "Spindle", category: "System", tab: SidebarTab::System, summary: "Capability terminal, package & system CLI" },
-    BuiltinApp { name: "Tatami", category: "System", tab: SidebarTab::System, summary: "macOS Noir System Settings & partition installer" },
+    BuiltinApp { name: "Tatami", category: "System", tab: SidebarTab::System, summary: "macOS Noir System Settings & partition grafting" },
     BuiltinApp { name: "Loom", category: "Productivity", tab: SidebarTab::Productivity, summary: "Hardware-accelerated SexOS web browser" },
     BuiltinApp { name: "Jot", category: "Productivity", tab: SidebarTab::Productivity, summary: "Rich text writer & collaborative markdown pad" },
     BuiltinApp { name: "Tailor", category: "Productivity", tab: SidebarTab::Productivity, summary: "Syntax-aware code editor & workspace tool" },
@@ -1076,7 +1076,7 @@ impl View {
 
         let hints = match self.mode {
             Mode::List => "Enter Open   •   R Refresh   •   U Update All   •   P Repos   •   / Search   •   Wheel Scroll",
-            Mode::Page(_) => "Enter Install / Update   •   Delete Uninstall   •   Esc Back",
+            Mode::Page(_) => "Enter Graft / Update   •   Delete Prune   •   Esc Back",
             Mode::Repos => "Click a field to type   •   Enter Next Field   •   Delete Remove Repository   •   Esc Back",
         };
         draw_sans_sm(self.canvas.px, w, h, &mut self.canvas.glyphs, cx, fy + 24, cw, hints, pal.text_dim);
@@ -1397,7 +1397,7 @@ impl View {
                 x + 48,
                 y + 58,
                 cw - 190,
-                "All pre-installed desktop applications below remain ready to launch offline.",
+                "All built-in desktop applications below remain ready to launch offline.",
                 NOIR_MINT,
             );
             let push = y + 36 >= body_top && y + 68 <= body_bot;
@@ -1416,7 +1416,7 @@ impl View {
                 y,
                 cw,
                 12,
-                "Built-In SexOS App Directory (Pre-Installed on System)",
+                "Built-In SexOS App Directory (Grafted with the System)",
                 pal.text_dim,
             );
         }
@@ -1500,13 +1500,13 @@ impl View {
             draw_icon(self.canvas.px, w, h, &mut self.canvas.glyphs, tx + 6, y + 85, StoreIcon::Shield, NOIR_MINT);
             draw_mono(self.canvas.px, w, h, &mut self.canvas.glyphs, tx + 24, y + 85, sbw - 28, &sha_lbl, NOIR_MINT);
 
-            // Install / Update / Uninstall buttons.
+            // Graft / Update / Prune buttons.
             let mut bx = tx;
             let by = y + 110;
             let (lbl, pstyle, can_install) = match (l.installed, l.newer) {
-                (None, _) => ("Install", ButtonStyle::Primary, true),
+                (None, _) => ("Graft", ButtonStyle::Primary, true),
                 (Some(_), true) => ("Update", ButtonStyle::Primary, true),
-                (Some(_), false) => ("Installed", ButtonStyle::Disabled, false),
+                (Some(_), false) => ("Grafted", ButtonStyle::Disabled, false),
             };
             let bw = 96;
             let push_inst = can_install && by >= body_top && by + 28 <= body_bot;
@@ -1516,7 +1516,7 @@ impl View {
             if l.installed.is_some() {
                 let rw = 96;
                 let push_rm = by >= body_top && by + 28 <= body_bot;
-                self.draw_button_hit(bx, by, rw, 28, "Uninstall", ButtonStyle::Danger, Some(Hit::Remove), push_rm);
+                self.draw_button_hit(bx, by, rw, 28, "Prune", ButtonStyle::Danger, Some(Hit::Remove), push_rm);
                 bx += rw + 10;
             }
             if let Some(prev) = l.previous {
@@ -1775,7 +1775,7 @@ impl View {
         }
         let name = self.all[i].item.name.clone();
         let full = self.all[i].full_name();
-        self.job(window, &format!("Removing {name}..."), |win| {
+        self.job(window, &format!("Pruning {name}..."), |win| {
             just(ask(win, p::REMOVE, name.as_bytes()))
         });
         self.repage(&full);
@@ -2005,9 +2005,9 @@ fn command(mut window: Window, line: &[u8]) -> ! {
     let done = match op {
         b"refresh" => refresh(window),
         b"search" => just(ask(window, p::SEARCH, rest)),
-        b"get" | b"install" if !rest.is_empty() => get(window, rest),
+        b"get" | b"graft" | b"install" if !rest.is_empty() => get(window, rest),
         b"upgrade" => get(window, b""),
-        b"remove" if !rest.is_empty() => just(ask(window, p::REMOVE, rest)),
+        b"prune" | b"remove" if !rest.is_empty() => just(ask(window, p::REMOVE, rest)),
         b"page" if !rest.is_empty() => page(window, rest),
         b"repos" => just(ask(window, p::REPOS, b"")),
         b"repo" if rest.starts_with(b"remove ") => {
@@ -2272,7 +2272,7 @@ pub extern "C" fn _start() -> ! {
                 (_, ENTER) if i < view.all.len() => {
                     if view.all[i].installed.is_some() && !view.all[i].newer {
                         view.say(vec![
-                            format!("{} is installed and up to date.", view.all[i].full_name())
+                            format!("{} is grafted and up to date.", view.all[i].full_name())
                                 .into_bytes(),
                         ]);
                     } else {

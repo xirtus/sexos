@@ -159,7 +159,7 @@ def main():
   assert int(m[1])==sizes['1.0'],f'rollback left the 1.1 program: {m[0]}'
   m,_=do('pkg list',r'\[files\.pkg\.listed\] program=hello2 name=hello2 version=(\S+) repo=(\S+) previous=(\S+)\n')
   assert (m[1],m[2],m[3])==('1.0','extra','1.1'),m[0]
-  status,text,_=store_run('store search hello2','search');assert 'installed 1.0, newer here' in text,'after rollback the catalog does not offer 1.1'
+  status,text,_=store_run('store search hello2','search');assert 'grafted 1.0, newer here' in text,'after rollback the catalog does not offer 1.1'
   out['rollback']='hello2 1.1 -> 1.0'
   status,text,_=store_run('store remove hello2','remove');assert status=='ok'
   do('pkg repo remove extra',r'\[files\.pkg\.repo\] removed name=extra\n')

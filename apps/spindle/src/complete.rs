@@ -66,6 +66,7 @@ pub const COMMANDS: &[&[u8]] = &[
     b"history-status",
     b"hw",
     b"input",
+    b"graft",
     b"install",
     b"kaleidoscope",
     b"keys",

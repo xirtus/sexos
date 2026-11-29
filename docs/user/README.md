@@ -43,7 +43,7 @@ SexOS is fundamentally different from Linux, macOS, or Windows:
 - **[Security, Capabilities & Collar](security-and-capabilities.md)**: Understanding PKU domain isolation, Collar capability grants, Shibari volatile secrets, and the Mesh capability graph.
 - **[Settings & Lock Screen](settings-and-lock-screen.md)**: Persistent settings (`/system/settings.toml`), typematic controls, night light, wallpaper switching, idle dimming, and the secure desktop lock screen (`Super+Esc`).
 - **[Laptop Power & Mobile Hardware](laptop-power.md)**: ACPI battery telemetry, SilkBar battery indicators, dynamic power profiles (PowerSaver, Balanced, Performance), backlight stepping, touchpad gestures/palm rejection, and lid-close LPS0 suspend.
-- **[Installation, Boot & Updates](installation-and-updates.md)**: Booting the live ISO, UEFI installation beside other operating systems, and atomic A/B system updates.
+- **[Grafting, Boot & Updates](grafting-and-updates.md)**: Booting the live ISO, grafting SexOS beside other operating systems, and atomic A/B system updates.
 
 ### Core Application Manuals
 - **[Spindle (Terminal & Shell)](apps/spindle.md)**: The command surface, built-in commands, background task management, pipelines, and split panes.
@@ -89,7 +89,7 @@ SexOS is fundamentally different from Linux, macOS, or Windows:
 Press **`Super+Enter`** anywhere on the desktop to summon **Spindle**. Alternatively, tap the **`Super`** key alone or press **`` ` ``** (backtick) to trigger the **Voyeur** launcher overlay.
 
 ### Launching Programs
-Programs in SexOS run with strictly zero ambient authority. To run an installed program from Spindle:
+Programs in SexOS run with strictly zero ambient authority. To run a grafted program from Spindle:
 ```text
 run jot                     # Launch Jot notepad with local sandbox
 run +net kaleidoscope       # Launch Kaleidoscope with explicit network authority
