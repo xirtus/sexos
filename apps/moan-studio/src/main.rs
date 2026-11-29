@@ -301,6 +301,60 @@ struct StudioApp {
 
     #[cfg(target_os = "hermit")]
     sound: Option<sex_app::sound::Sound>,
+    #[cfg(target_os = "hermit")]
+    feed: AudioFeed,
+}
+
+/// How far ahead of Bell Moan Studio keeps its sound ring. Sound is mixed once per
+/// UI frame, so the lead follows the time between frames: a slow repaint (a big
+/// screen, a busy window) must not let the ring run dry, which sounds scratchy.
+#[cfg(target_os = "hermit")]
+#[derive(Default)]
+struct AudioFeed {
+    at: Option<std::time::Instant>,
+    lead: u64,
+    gap_max_ms: u32,
+    dry: u32,
+    report_at: Option<std::time::Instant>,
+}
+
+#[cfg(target_os = "hermit")]
+impl AudioFeed {
+    /// At least 250 ms, three frame gaps when frames are slower, at most 1 s (the
+    /// ring holds about 1.3 s). Shrinks slowly once frames speed up again.
+    const MIN_LEAD: u64 = RATE as u64 / 4;
+    const MAX_LEAD: u64 = RATE as u64;
+
+    /// Frames to mix now, given what Bell has not played yet and the ring's room.
+    fn want(&mut self, pending: u64, room: usize, playing: bool) -> usize {
+        let now = std::time::Instant::now();
+        let gap = self.at.map_or(0.0, |t| now.duration_since(t).as_secs_f64());
+        self.at = Some(now);
+        self.gap_max_ms = self.gap_max_ms.max((gap * 1000.0) as u32);
+        let lead = ((gap * 3.0 * RATE as f64) as u64).clamp(Self::MIN_LEAD, Self::MAX_LEAD);
+        self.lead = lead.max(self.lead.saturating_sub(RATE as u64 / 200)).max(Self::MIN_LEAD);
+        if playing && gap > 0.0 && pending == 0 {
+            self.dry += 1;
+        }
+        if self.report_at.map_or(true, |t| now.duration_since(t).as_secs() >= 5) {
+            if self.report_at.is_some() {
+                sex_pdx::serial_record!(
+                    "[moan.studio.audio] lead_ms={} gap_max_ms={} dry={}",
+                    self.lead * 1000 / RATE as u64,
+                    self.gap_max_ms,
+                    self.dry
+                );
+            }
+            self.report_at = Some(now);
+            self.gap_max_ms = 0;
+        }
+        (self.lead.saturating_sub(pending) as usize).min(room)
+    }
+
+    /// Sound stopped: the next start measures frame gaps afresh.
+    fn rest(&mut self) {
+        self.at = None;
+    }
 }
 
 impl StudioApp {
@@ -454,6 +508,8 @@ impl StudioApp {
             rack_root: 48,
             #[cfg(target_os = "hermit")]
             sound: sex_app::sound::Sound::open(),
+            #[cfg(target_os = "hermit")]
+            feed: AudioFeed::default(),
         }
     }
 
@@ -667,6 +723,8 @@ impl StudioApp {
     fn pump_audio(&mut self, ctx: &egui::Context) {
         let live_typing = self.typing.has_sound();
         if !self.playing && !live_typing {
+            #[cfg(target_os = "hermit")]
+            self.feed.rest();
             return;
         }
         let dt = ctx.input(|i| i.stable_dt).clamp(0.008, 0.05);
@@ -682,11 +740,10 @@ impl StudioApp {
         #[cfg(target_os = "hermit")]
         {
             if let Some(sound) = &mut self.sound {
-                // Keep a generous 6144-frame (~128 ms) cushion in Bell's ring so UI repaints
-                // never underrun or click.
-                let room = sound.room();
-                let want = if room > 4096 { room.min(6144) } else { 0 };
-                if want > 0 {
+                // Top the ring up to a lead that follows the frame rate. A fixed
+                // 6144 frames per UI frame ran dry below ~8 frames a second (x17).
+                let want = self.feed.want(sound.pending(), sound.room(), self.playing);
+                if want >= 256 {
                     let mut mix = vec![[0i32; 2]; want];
                     let rate_f = RATE as f32;
                     let beats_per_frame = self.tempo / (60.0 * rate_f);
