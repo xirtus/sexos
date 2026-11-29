@@ -6,7 +6,7 @@ with no reboot, and neither "inject" nor "hotwire" is used. Written into
 docs/DESIGN_GUARDRAILS.md section 6.
 
 Changed: UI text in Tatami (storage pane: Plan Graft, Graft Now, Graft Update,
-facts), sexshop (Graft / Grafted buttons, Remove instead of Uninstall), Spindle help and
+facts), sexshop (Graft / Grafted buttons, Prune instead of Uninstall), Spindle help and
 messages, sexfiles graft/package/update replies, Kaleidoscope extensions page, Qupid Kodi
 add-ons, Brootlite, Filigree, Corset refusals, Loom "isn't grafted", the Spindle bars TUI,
 and the user docs (docs/USING_SEXOS.md, docs/user/; installation-and-updates.md is now

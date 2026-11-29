@@ -25,7 +25,7 @@ store refresh                 # Fetch newest signed package catalogs from truste
 store search audio            # Search packages matching "audio"
 store get moan                # Download, verify cryptographic signature, and graft Moan
 store upgrade                 # Upgrade all grafted packages to their latest signed versions
-store remove oldapp           # Safely remove an application and clear its binary
+store prune oldapp            # Safely prune an application and clear its binary
 pkg rollback moan             # Roll back an application immediately to its previous version
 ```
 

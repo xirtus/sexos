@@ -651,7 +651,7 @@ impl Pane {
             "bars" | "spin" => ActiveTui::Bars(BarsApp::new(BarsMode::Demo, &args, now)),
             "update" => ActiveTui::Bars(BarsApp::new(BarsMode::Update, &args, now)),
             "graft" | "install" => ActiveTui::Bars(BarsApp::new(BarsMode::Install, &args, now)),
-            "remove" => ActiveTui::Bars(BarsApp::new(BarsMode::Remove, &args, now)),
+            "prune" | "remove" => ActiveTui::Bars(BarsApp::new(BarsMode::Remove, &args, now)),
             "btop" | "htop" | "top" => ActiveTui::Btop(BtopApp::new(now)),
             "yazi" | "y" | "fm" | "ranger" => {
                 let host = shell_host::TermHost { cwd: &mut self.cwd, slot: self.slot };

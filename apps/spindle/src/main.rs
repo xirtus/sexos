@@ -897,7 +897,7 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             sb.push(b"  calc 255 in hex   also in bin / in oct");
             sb.push(b"  calc ln(2)   exp ln log sin cos tan, 2**0.5");
             sb.push(b"  run [+net] [+pkg] NAME [ARGS]  start a program from /bin or a path");
-            sb.push(b"  store [refresh|search WORDS|get NAME|upgrade|remove NAME]  the package Store");
+            sb.push(b"  store [refresh|search WORDS|get NAME|upgrade|prune NAME]  the package Store");
             sb.push(b"  spindle  a terminal window: runs programs (python, lua, rg...) inside it");
             sb.push(b"  edit FILE    open a file in Jot; @FILE gives any program that file");
             sb.push(b"  graft [go] [GIB] [IMG]   put SexOS beside the other systems on this disk; without go, only plans");

@@ -88,7 +88,7 @@ impl Pkg {
                 let Some(n) = (unsafe { FS.join(rest, &mut path) }) else { sb.push(b"Path too long."); return };
                 self.queue(op, &path[..n], 0);
             }
-            b"remove" | b"uninstall" if !rest.is_empty() => self.queue(p::REMOVE, rest, 0),
+            b"prune" | b"remove" | b"uninstall" if !rest.is_empty() => self.queue(p::REMOVE, rest, 0),
             b"list" | b"" => self.queue(p::LIST, b"", 0),
             b"trust" if !rest.is_empty() => self.queue(p::TRUST, rest, 0),
             // The store: a signed catalog of packages at a folder URL.
@@ -125,7 +125,7 @@ impl Pkg {
             }
             _ => {
                 sb.push(b"pkg graft FILE|URL   graft or upgrade a signed package");
-                sb.push(b"pkg check FILE   pkg remove NAME   pkg list   pkg trust KEY");
+                sb.push(b"pkg check FILE   pkg prune NAME   pkg list   pkg trust KEY");
                 sb.push(b"pkg allow|deny PROGRAM network|microphone");
                 sb.push(b"pkg refresh [URL]   pkg search WORDS   pkg get [REPO/]NAME   pkg upgrade");
                 sb.push(b"pkg rollback NAME   pkg repo [add NAME URL KEY | remove NAME]");

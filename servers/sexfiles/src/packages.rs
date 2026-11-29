@@ -255,7 +255,7 @@ fn install(fs: &mut F, path: &[u8], go: bool, downgrade: bool, r: &mut Report) -
     let old = manifest_at(fs, &record(program, "manifest"));
     let old_repo = origin_of(fs, program, "repo");
     match &old {
-        Some(o) if o.name != m.name => return refused(r, &format!("/bin/{program} belongs to the package {}. Remove it first.", o.name)),
+        Some(o) if o.name != m.name => return refused(r, &format!("/bin/{program} belongs to the package {}. Prune it first.", o.name)),
         Some(o) if !repo::may_replace(&old_repo, &from) => return refused(r, &format!("{} came from the repository {}; this one is from {}. Remove it first.", o.name, old_repo, from)),
         Some(o) if o.version > m.version && !downgrade => return refused(r, &format!("{} {} is grafted, newer than {}. Not downgraded.", o.name, o.version, m.version)),
         None if fs.open(&bin(program)).is_ok() => return refused(r, &format!("/bin/{program} exists and no package grafted it. Not replaced.")),
@@ -357,7 +357,7 @@ fn remove(fs: &mut F, arg: &[u8], r: &mut Report) -> u8 {
     let dir = format!("{}/{}", root(), program);
     let _ = fs.remove_path(dir.as_bytes());
     sex_pdx::serial_record!("[files.pkg.removed] name={} program={}", m.name, program);
-    r.line(&format!("Removed {} {}. Its folder /data/{} keeps what the program saved there.", m.name, m.version, program));
+    r.line(&format!("Pruned {} {}. Its folder /data/{} keeps what the program saved there.", m.name, m.version, program));
     w::OK
 }
 
