@@ -116,7 +116,7 @@ mod tests {
     use leeloo_wink::webauthn::{Passkey, PublicKey};
 
     fn account() -> Account {
-        let mut a = Account::new([1; 16], "andreas", "Andreas", Role::Admin, 0).unwrap();
+        let mut a = Account::new([1; 16], "andreas", "Andreas", Role::Keyholder, 0).unwrap();
         a.password = Some("argon2id$...".into());
         a
     }
@@ -172,7 +172,7 @@ mod tests {
 
     #[test]
     fn an_account_without_password_or_phone_is_open() {
-        let a = Account::new([2; 16], "guest", "Guest", Role::Standard, 0).unwrap();
+        let a = Account::new([2; 16], "guest", "Guest", Role::Guest, 0).unwrap();
         assert_eq!(SignIn::new(&a, Occasion::Start).step(), Step::Done);
     }
 }
