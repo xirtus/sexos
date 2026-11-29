@@ -126,6 +126,7 @@ so Satin stays the foundation; the engines decide what V4/V5 must cover.
 | **Magnitude** (magnitudedev/magnitude, "Seismic" compute layer) | Rust engine, Apache-2.0 | CPU, Metal, CUDA, **Vulkan 1.3** (`ash`) | **First target**: Rust, Vulkan-native, and it streams MoE experts across VRAM, RAM and SSD (pairs with M1). Its runtime links the `glslang` and `spirv-tools` crates (C++) to build kernels; to check whether kernels can be built ahead of time instead. "2x faster than Ollama" is their own benchmark (per-chip kernel tuning + speculative decoding), unverified. |
 | llama.cpp (via `llama-cpp-4` safe Rust bindings) | C/C++, MIT | Vulkan backend | Broad model coverage; still compiles llama.cpp's C++ (the open question below). |
 | candle (Hugging Face) | Rust, MIT/Apache | CUDA, Metal; no Vulkan | Reference and CPU path, not the GPU engine. |
+| mistral.rs | Rust (built on candle) | CUDA (FlashAttention, PagedAttention), Metal, CPU; no Vulkan | Strong serving features; GPU use on SexOS would need a candle Vulkan backend on Satin (a later option, not V-stage work). |
 | Frink | Rust | Metal, CUDA (CUDA prefill 25-43x behind by its author) | Does not fit (no Vulkan). |
 
 **Magnitude's Vulkan floor** (`inference/docs/compatibility.md`), which becomes Satin's V4/V5
