@@ -64,13 +64,7 @@ pub(crate) fn run(ctx: &mut Ctx, call: &Call, input: Value) -> Result<Value, She
                 .map(Value::String)
                 .map_err(|(idx, e)| host_err("can't open", &paths[idx].0, paths[idx].1, e))
         }
-        "fastfetch" | "neofetch" => Ok(Value::String(ergonomics::render_fetch(
-            ctx.host,
-            ctx.theme,
-            ctx.font,
-            "Qlue",
-            ctx.color,
-        ))),
+        "fetch" => Ok(Value::String(ergonomics::render_fetch(ctx.host, ctx.theme, ctx.font, "Qlue", ctx.color, ctx.cols))),
         "cd" => cd(ctx, &a, &input),
         "pwd" => Ok(Value::String(ctx.host.cwd())),
         "mkdir" => {

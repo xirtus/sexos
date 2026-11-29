@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Void-inspired aliases and rich Linux terminal builtins (`ll`, `tree`, `bat`,
-//! `fastfetch`/`fetch`, `which`, `alias`).
+//! `fetch`, `which`, `alias`).
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -37,7 +37,6 @@ pub fn default_aliases() -> BTreeMap<String, String> {
         ("..", "cd .."),
         ("...", "cd ../.."),
         ("la", "ls -a"),
-        ("fetch", "fastfetch"),
         ("cls", "clear"),
         ("y", "yazi"),
         ("fm", "yazi"),
@@ -478,36 +477,29 @@ fn is_code_keyword(w: &str) -> bool {
     )
 }
 
-/// Sculpted SexOS Noir Lips `fastfetch` / `neofetch` / `fetch` banner + live system telemetry.
-pub fn render_fetch(host: &dyn Host, theme: &str, font: &str, shell_label: &str, color: bool) -> String {
-    let sys = host.sys_info();
-    let rec = match &sys {
-        Value::Record(r) => Some(r),
-        _ => None,
-    };
-    let os_name = rec.and_then(|r| r.get("system")).map(|v| v.to_text()).unwrap_or_else(|| String::from("SexOS"));
-    let host_name = rec.and_then(|r| r.get("host")).map(|v| v.to_text()).unwrap_or_else(|| String::from("sexos-noir"));
-    let cpus = rec.and_then(|r| match r.get("cpus") { Some(Value::Int(n)) => Some(*n), _ => None }).unwrap_or(1);
-    let uptime_str = rec.and_then(|r| match r.get("uptime") { Some(Value::Duration(ns)) => Some(format_uptime(*ns)), _ => None }).unwrap_or_else(|| String::from("0m 0s"));
-    let free_pages = rec.and_then(|r| match r.get("free_pages") { Some(Value::Int(n)) => Some(*n as u64), _ => None });
-    let total_mem = rec.and_then(|r| match r.get("memory") { Some(Value::Filesize(n)) => Some(*n as u64), _ => None });
-    let lent_pages = rec.and_then(|r| match r.get("lent_pages") { Some(Value::Int(n)) => Some(*n as u64), _ => None });
-    let limit_pages = rec.and_then(|r| match r.get("limit_pages") { Some(Value::Int(n)) => Some(*n as u64), _ => None });
-    let procs = host.processes().len();
+/// One cell of the lips mark: a character and its colour (0xRRGGBB).
+pub type MarkCell = (char, u32);
 
-    let mem_line = match (lent_pages, limit_pages, free_pages, total_mem) {
-        (Some(lent), Some(limit), _, _) if limit > 0 => {
-            let used = lent * 4096;
-            let cap = limit * 4096;
-            let pct = ((lent * 100) / limit).min(100) as usize;
-            format!("{} / {} ({}%)", human_size(used), human_size(cap), pct)
-        }
-        (_, _, Some(free), _) => format!("{} free", human_size(free * 4096)),
-        (_, _, _, Some(total)) => human_size(total),
-        _ => String::from("managed"),
-    };
+/// Characters from faint to solid, for a cell's share of the mark.
+const RAMP: &[char] = &[' ', '.', ',', ':', ';', 'c', 'l', 'o', 'x', 'k', 'O', '0', 'K', 'X', 'N', 'W', 'M'];
 
-    let art_plain: [&str; 9] = [
+/// The lips as text: `coverage[row][col]` (0..=255, each cell's share of the mark) and the
+/// mark's colour per cell. Blank rows at the top and bottom are left out.
+pub fn mark_cells(coverage: &[Vec<u8>], colors: &[Vec<u32>]) -> Vec<Vec<MarkCell>> {
+    let mut rows: Vec<Vec<MarkCell>> = coverage.iter().zip(colors.iter()).map(|(cov, col)| {
+        cov.iter().zip(col.iter()).map(|(c, rgb)| {
+            let i = if *c < 12 { 0 } else { 1 + (*c as usize - 12) * (RAMP.len() - 2) / (255 - 12) };
+            (RAMP[i.min(RAMP.len() - 1)], *rgb)
+        }).collect()
+    }).collect();
+    while rows.first().is_some_and(|r| r.iter().all(|c| c.0 == ' ')) { rows.remove(0); }
+    while rows.last().is_some_and(|r| r.iter().all(|c| c.0 == ' ')) { rows.pop(); }
+    rows
+}
+
+/// Used when the host draws no mark (tests, other hosts): the lips in blocks.
+fn block_mark() -> Vec<Vec<MarkCell>> {
+    const ART: [&str; 9] = [
         "    ▄▄████▄▄   ▄▄████▄▄    ",
         "  ▄██████████▄██████████▄  ",
         " █████████████████████████ ",
@@ -518,50 +510,125 @@ pub fn render_fetch(host: &dyn Host, theme: &str, font: &str, shell_label: &str,
         "       ▀███████████▀       ",
         "          ▀▀▀▀▀▀▀          ",
     ];
-    let info: [(&str, String); 9] = [
-        ("Header", format!("root@{}", host_name)),
-        ("OS", format!("{} 0.1.0-noir x86_64", os_name)),
-        ("Kernel", String::from("SexOS Microkernel (PKU + PDX)")),
-        ("Uptime", uptime_str),
-        ("CPU", format!("{} core{} active", cpus, if cpus == 1 { "" } else { "s" })),
-        ("Memory", mem_line),
-        ("Shell", String::from(shell_label)),
-        ("Term", format!("Spindle · {} · {}", font, theme)),
-        ("Tasks", format!("{} domains/yarns", procs)),
-    ];
+    ART.iter().enumerate().map(|(y, l)| {
+        let rgb = match y { 0..=2 => 0xF43F5E, 3..=5 => 0xFB7185, _ => 0xC084FC };
+        l.chars().map(|c| (c, rgb)).collect()
+    }).collect()
+}
 
-    let mut out = String::new();
-    for (idx, (art, (k, v))) in art_plain.iter().zip(info.iter()).enumerate() {
-        if color {
-            let art_col = match idx {
-                0..=2 => "\x1b[38;2;244;63;94m",
-                3..=5 => "\x1b[38;2;251;113;133m",
-                _ => "\x1b[38;2;192;132;252m",
-            };
-            if idx == 0 {
-                out.push_str(&format!("{}{}{}  {}{}{}\n", art_col, art, RST, ROSE, v, RST));
-            } else {
-                out.push_str(&format!("{}{}{}  {}{:<8}{} {}{}{}\n", art_col, art, RST, CYAN, k, RST, FROST, v, RST));
-            }
-        } else if idx == 0 {
-            out.push_str(&format!("{}  {}\n", art, v));
-        } else {
-            out.push_str(&format!("{}  {:<8} {}\n", art, k, v));
-        }
+/// `fetch`: the lips on the left and the machine on the right, then the palette.
+/// `cols` is the terminal's width: narrower than both side by side, the facts go below.
+pub fn render_fetch(host: &dyn Host, theme: &str, font: &str, shell_label: &str, color: bool, cols: usize) -> String {
+    let sys = host.sys_info();
+    let rec = match &sys { Value::Record(r) => Some(r), _ => None };
+    let text = |k: &str| rec.and_then(|r| r.get(k)).map(|v| v.to_text()).filter(|t| !t.is_empty());
+    let int = |k: &str| rec.and_then(|r| match r.get(k) { Some(Value::Int(n)) => Some(*n as u64), _ => None });
+
+    let host_name = text("host").unwrap_or_else(|| String::from("sexos"));
+    let cpus = int("cpus").unwrap_or(1);
+    let uptime = rec.and_then(|r| match r.get("uptime") { Some(Value::Duration(ns)) => Some(format_uptime(*ns)), _ => None });
+    let total_mem = rec.and_then(|r| match r.get("memory") { Some(Value::Filesize(n)) => Some(*n as u64), _ => None });
+    let mem = match (int("lent_pages"), int("limit_pages"), int("free_pages"), total_mem) {
+        (Some(lent), Some(limit), _, _) if limit > 0 => format!("{} / {} ({}%)", human_size(lent * 4096), human_size(limit * 4096), ((lent * 100) / limit).min(100)),
+        (_, _, Some(free), _) => format!("{} free", human_size(free * 4096)),
+        (_, _, _, Some(total)) => human_size(total),
+        _ => String::from("managed"),
+    };
+    let programs = host.external_names().len();
+
+    let mut info: Vec<(String, String)> = Vec::new();
+    let mut put = |k: &str, v: String| info.push((String::from(k), v));
+    put("OS", format!("{} x86_64", text("system").unwrap_or_else(|| String::from("SexOS"))));
+    if let Some(m) = text("model") { put("Host", m); }
+    put("Kernel", String::from("SexOS microkernel"));
+    if let Some(u) = uptime { put("Uptime", u); }
+    if programs > 0 { put("Programs", format!("{}", programs)); }
+    put("Shell", String::from(shell_label));
+    put("Terminal", format!("Spindle ({}, {})", font, theme));
+    let cores = format!("{} core{}", cpus, if cpus == 1 { "" } else { "s" });
+    put("CPU", match text("cpu_model") { Some(m) => format!("{} ({})", m, cores), None => cores });
+    if let Some(g) = text("gpu") { put("GPU", g); }
+    put("Memory", mem);
+    for i in 0..8 {
+        if let Some(d) = text(&format!("disk{}", i)) { put("Disk", d); }
+    }
+    if let Some(b) = text("battery") { put("Battery", b); }
+    if let Some(ip) = text("ip") { put("Local IP", ip); }
+
+    let paint = |rgb: u32| format!("\x1b[38;2;{};{};{}m", rgb >> 16, (rgb >> 8) & 0xFF, rgb & 0xFF);
+    let key_w = info.iter().map(|(k, _)| str_width(k)).max().unwrap_or(0);
+    let mut right: Vec<String> = Vec::new();
+    let rule = "─".repeat(str_width(&host_name));
+    if color {
+        right.push(format!("{}{}{}", ROSE, host_name, RST));
+        right.push(format!("{}{}{}", DIM, rule, RST));
+    } else {
+        right.push(host_name.clone());
+        right.push(rule);
+    }
+    for (k, v) in &info {
+        let pad = " ".repeat(key_w - str_width(k));
+        if color { right.push(format!("{}{}{}{}  {}{}{}", CYAN, k, RST, pad, FROST, v, RST)); }
+        else { right.push(format!("{}{}  {}", k, pad, v)); }
     }
     if color {
-        let mut swatches = String::from("                             ");
-        for i in 0..8 {
-            swatches.push_str(&format!("\x1b[4{}m   ", i));
+        right.push(String::new());
+        let mut a = String::new();
+        let mut b = String::new();
+        for i in 0..8 { a.push_str(&format!("\x1b[4{}m   ", i)); b.push_str(&format!("\x1b[10{}m   ", i)); }
+        right.push(format!("{}{}", a, RST));
+        right.push(format!("{}{}", b, RST));
+    }
+
+    let right_w = right.iter().map(|l| visible_width(l)).max().unwrap_or(0);
+    // The lips take what the facts leave, 24 to 44 cells.
+    let room = if cols == 0 { 34 } else { cols.saturating_sub(right_w + 3).clamp(24, 44) };
+    let mut mark = host.fetch_mark(room);
+    if mark.is_empty() { mark = block_mark(); }
+    let mark_w = mark.iter().map(|r| r.len()).max().unwrap_or(0);
+    let draw = |row: &[MarkCell]| -> String {
+        let mut out = String::new();
+        let mut last = u32::MAX;
+        for (ch, rgb) in row {
+            if color && *ch != ' ' && *rgb != last { out.push_str(&paint(*rgb)); last = *rgb; }
+            out.push(*ch);
         }
-        swatches.push_str("\x1b[0m\n                             ");
-        for i in 0..8 {
-            swatches.push_str(&format!("\x1b[10{}m   ", i));
+        for _ in row.len()..mark_w { out.push(' '); }
+        if color && last != u32::MAX { out.push_str(RST); }
+        out
+    };
+    let mut out = String::new();
+    if cols != 0 && mark_w + 3 + right_w > cols {
+        for row in &mark { out.push_str(draw(row).trim_end()); out.push('\n'); }
+        out.push('\n');
+        for l in &right { out.push_str(l); out.push('\n'); }
+        return out;
+    }
+    let rows = mark.len().max(right.len());
+    let top = (rows - mark.len()) / 2;
+    for y in 0..rows {
+        match y.checked_sub(top).and_then(|i| mark.get(i)) {
+            Some(row) => out.push_str(&draw(row)),
+            None => out.push_str(&" ".repeat(mark_w)),
         }
-        swatches.push_str("\x1b[0m\n");
-        out.push_str(&swatches);
+        if let Some(l) = right.get(y) { out.push_str("   "); out.push_str(l); }
+        let trimmed = out.trim_end_matches(' ').len();
+        out.truncate(trimmed);
+        out.push('\n');
     }
     out
+}
+
+/// Width on screen of `s`, not counting colour escapes.
+fn visible_width(s: &str) -> usize {
+    let mut plain = String::new();
+    let mut esc = false;
+    for c in s.chars() {
+        if esc { if c.is_ascii_alphabetic() { esc = false; } continue; }
+        if c == '\x1b' { esc = true; continue; }
+        plain.push(c);
+    }
+    str_width(&plain)
 }
 
 fn format_uptime(ns: i64) -> String {

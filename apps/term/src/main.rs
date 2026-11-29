@@ -1957,7 +1957,7 @@ fn colors() -> String {
     s
 }
 
-const BUILTINS: &[&[u8]] = &[b"attach", b"bars", b"bat", b"btop", b"cat", b"cd", b"clear", b"colors", b"echo", b"exit", b"fastfetch", b"fetch", b"greet", b"help", b"history", b"ll", b"ls", b"mkdir", b"mv", b"pwd", b"rm", b"snapshot", b"touch", b"tree", b"update", b"vtcheck", b"which", b"write", b"y", b"yazi"];
+const BUILTINS: &[&[u8]] = &[b"attach", b"bars", b"bat", b"btop", b"cat", b"cd", b"clear", b"colors", b"echo", b"exit", b"fetch", b"greet", b"help", b"history", b"ll", b"ls", b"mkdir", b"mv", b"pwd", b"rm", b"snapshot", b"touch", b"tree", b"update", b"vtcheck", b"which", b"write", b"y", b"yazi"];
 const HELP: &str = "\x1b[1;38;2;244;63;94m● Spindle\x1b[0m: the SexOS terminal, running the Qlue shell.\n\
   \x1b[38;2;34;211;238mShell & Files\x1b[0m  ls ll la tree bat cat mkdir rm mv touch cd .. ... pwd which alias\n\
   \x1b[38;2;34;211;238mFull screen\x1b[0m    \x1b[1mbtop\x1b[0m system monitor · \x1b[1my\x1b[0m/\x1b[1myazi\x1b[0m 3-pane file manager (q cd+quit) · \x1b[1mbars\x1b[0m/\x1b[1mupdate\x1b[0m · \x1b[1mfetch\x1b[0m\n\
@@ -2401,8 +2401,23 @@ extern "C" fn main() -> ! {
     window.title(b"Spindle");
     let (w, h) = window.size();
     let mut spindle = Spindle::new(w, h);
+    shell_host::learn_machine(&mut window);
+    let splash = spindle.config.splash;
     let term = spindle.focused();
-    term.say("\x1b[1;38;2;244;63;94m● Spindle\x1b[0m \x1b[38;2;100;116;139m· the SexOS terminal · Qlue shell\x1b[0m\n");
+    if splash {
+        // The lips and the machine, like other terminals greet with their own mark.
+        let cols = term.screen.cols();
+        let (theme, font) = (term.engine.theme_name.clone(), term.engine.font_name.clone());
+        let mut cwd = term.cwd.clone();
+        let host = shell_host::TermHost { cwd: &mut cwd, slot: term.slot };
+        let text = spindle_shell::ergonomics::render_fetch(&host, &theme, &font, "Qlue", true, cols);
+        term.say("\n");
+        term.say(&text);
+        term.say("\n");
+        sex_pdx::serial_record!("[term.splash] rows={}", text.lines().count());
+    } else {
+        term.say("\x1b[1;38;2;244;63;94m● Spindle\x1b[0m \x1b[38;2;100;116;139m· the SexOS terminal · Qlue shell\x1b[0m\n");
+    }
     term.say("Type \x1b[1;38;2;34;211;238mhelp\x1b[0m for commands · \x1b[38;2;16;185;129mTab\x1b[0m menu · \x1b[38;2;45;180;196m→/Ctrl+F\x1b[0m ghost · \x1b[38;2;192;132;252mbtop\x1b[0m · \x1b[38;2;245;158;11my\x1b[0m files · \x1b[38;2;244;63;94mfetch/bars\x1b[0m\n");
     // `run term CMD...` runs that command first.
     let mut args = [0u8; sex_pdx::fs::ARGS_MAX];
