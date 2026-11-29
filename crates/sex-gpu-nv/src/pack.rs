@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-//! The GSP firmware pack: NVIDIA's files as one boot module (`nvidia-gsp.pack`),
+//! The GSP firmware pack: NVIDIA's files as one boot module (`NVGSP.PAK`),
 //! built by `scripts/make_nvidia_firmware_pack.py` from the pinned linux-firmware files.
 //!
 //! Layout (little endian): `SEXNVFW1`, file count (u32), 0 (u32), then one 88-byte

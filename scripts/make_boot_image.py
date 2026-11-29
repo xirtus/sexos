@@ -8,11 +8,12 @@ ROOT=Path(__file__).resolve().parents[1]
 # 32 MiB, and more in whole MiB once kernel, modules and pack outgrow that. Installs write
 # it into a 256 MiB GPT system slot (sex_disk::install::SLOT_SECTORS); the old 32 MiB
 # legacy slot (sex_pdx::fs::BOOT_SECTORS) is only ever replaced by a GPT install now.
-# The NVIDIA GSP pack (38 MB) stays out of iso_root/boot.img: Limine loads that image into
-# RAM on every ISO entry (boot:///boot.img), and the kernel takes at most 64 MiB of it.
-# `--with-nvidia` builds the update image instead (sexos-update-boot.img, what an
-# over-the-air update writes into a system slot): the same files plus the pack, with the
-# "SexOS with NVIDIA GPU" entry kept, so installed systems get the NVIDIA driver by OTA.
+# The NVIDIA GSP pack (38 MB) never goes in this image: Limine loads it into RAM on every
+# ISO entry (boot:///boot.img, at most 64 MiB), and older installs have 32 MiB slots. An
+# installed system keeps the pack on its EFI system partition instead (/EFI/SEXOS/NVGSP.PAK,
+# written by Spindle `firmware nvidia`); its "SexOS with NVIDIA GPU" entry loads it from
+# there (boot:/// is the ESP Limine started from; sex_disk::install::compose leaves
+# boot:///EFI/ paths alone).
 SECTORS=24576
 SECTORS_WITH_FIRMWARE=65536
 SLOT_SECTORS=256*2048
@@ -26,23 +27,15 @@ def sectors_for(sizes,pack_bytes):
  if sectors>SLOT_SECTORS:raise SystemExit(f'boot image needs {need} bytes, more than the {SLOT_SECTORS*512}-byte system slot')
  return sectors
 NVIDIA_ENTRY=':SexOS with NVIDIA GPU'
-NV_PACK='nvidia-gsp.pack'
-def nvidia_pack_usable(path):
- """A pack with files in it (an offline build writes an empty one)."""
- if not path.is_file():return False
- head=path.read_bytes()[:12]
- return len(head)==12 and head[:6]==b'SEXNVF' and int.from_bytes(head[8:12],'little')>0
-def installed_cfg(text,wifi,nvidia=False):
+NV_ISO_PACK='boot:///firmware/NVGSP.PAK'
+NV_ESP_PACK='boot:///EFI/SEXOS/NVGSP.PAK'
+def installed_cfg(text,wifi):
  """The ISO's limine.cfg as an installed system boots it: no install image, no Wi-Fi line
- without the pack, and the NVIDIA entry only when its pack is in the image (`nvidia`)."""
- out=[];skip=False
+ without the pack, and the NVIDIA entry's firmware read from the ESP."""
+ out=[]
  for l in text.splitlines(True):
-  if l.startswith(':'):
-   skip=l.strip()==NVIDIA_ENTRY and not nvidia
-   # The comment block introducing the NVIDIA entry goes with it.
-   while skip and out and out[-1].startswith('#'):out.pop()
-  if skip or 'boot:///boot.img' in l or (not wifi and 'boot:///firmware/wifi.pack' in l):continue
-  out.append(l)
+  if 'boot:///boot.img' in l or (not wifi and 'boot:///firmware/wifi.pack' in l):continue
+  out.append(l.replace(NV_ISO_PACK,NV_ESP_PACK))
  return ''.join(out)
 
 def recorder_module(root, config):
@@ -63,18 +56,14 @@ def recorder_module(root, config):
  if not record.is_file():raise FileNotFoundError('configured recorder module is missing')
  return record
 def main():
- p=argparse.ArgumentParser();p.add_argument('--root',type=Path,default=ROOT/'iso_root');p.add_argument('--out',type=Path,required=True)
- p.add_argument('--with-nvidia',action='store_true',help='the update image: add the NVIDIA GSP pack and keep its entry');a=p.parse_args()
+ p=argparse.ArgumentParser();p.add_argument('--root',type=Path,default=ROOT/'iso_root');p.add_argument('--out',type=Path,required=True);a=p.parse_args()
  img=a.out;img.parent.mkdir(parents=True,exist_ok=True)
  pack=a.root/'firmware'/'wifi.pack'
- nv_pack=a.root/'firmware'/'nvidia-gsp.pack'
- nvidia=a.with_nvidia and nvidia_pack_usable(nv_pack)
- if a.with_nvidia and not nvidia:print(f'[boot.image] note: {nv_pack} missing or empty; update image has no NVIDIA entry')
- installed=installed_cfg((a.root/'limine.cfg').read_text(),pack.is_file(),nvidia)
+ installed=installed_cfg((a.root/'limine.cfg').read_text(),pack.is_file())
  record=recorder_module(a.root,installed)
  # Everything copied in, plus room for FAT tables and the loader.
- files=[a.root/'sexos-kernel']+[f for sub in ('servers','apps') for f in (a.root/sub).iterdir() if f.is_file()]+([pack] if pack.is_file() else [])+([record] if record is not None else [])+([nv_pack] if nvidia else [])
- firmware_bytes=(pack.stat().st_size if pack.is_file() else 0)+(nv_pack.stat().st_size if nvidia else 0)
+ files=[a.root/'sexos-kernel']+[f for sub in ('servers','apps') for f in (a.root/sub).iterdir() if f.is_file()]+([pack] if pack.is_file() else [])+([record] if record is not None else [])
+ firmware_bytes=pack.stat().st_size if pack.is_file() else 0
  sectors=sectors_for([f.stat().st_size for f in files],firmware_bytes)
  with img.open('wb') as f:f.truncate(sectors*512)
  def run(*c):
@@ -97,6 +86,5 @@ def main():
   run('mmd','-i',str(img),'::/programs')
   run('mcopy','-i',str(img),str(record),'::/programs/record')
  if pack.is_file():run('mcopy','-i',str(img),str(pack),'::/firmware/wifi.pack')
- if nvidia:run('mcopy','-i',str(img),str(nv_pack),'::/firmware/'+NV_PACK)
  print(img,img.stat().st_size)
 if __name__=='__main__':main()

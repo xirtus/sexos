@@ -132,6 +132,23 @@ pub fn entry_number(menu: &[u8], title: &str) -> Option<u32> {
         .position(|t| t.eq_ignore_ascii_case(want)).map(|i| i as u32 + 1)
 }
 
+/// The ESP files (paths from the ESP's root, e.g. `/EFI/SEXOS/NVGSP.PAK`) that menu entry
+/// `entry` loads; Limine cannot start the entry without them.
+pub fn esp_files(menu: &[u8], entry: u32) -> Vec<String> {
+    let Ok(text) = core::str::from_utf8(menu) else { return Vec::new() };
+    let mut n = 0u32;
+    let mut out = Vec::new();
+    for l in text.lines() {
+        let t = l.trim_start();
+        if t.starts_with(':') && !t.starts_with("::") { n += 1; continue; }
+        if n != entry { continue; }
+        if let Some(at) = t.find(crate::install::ESP_PATH_PREFIX) {
+            out.push(String::from(t[at + "boot://".len()..].trim()));
+        }
+    }
+    out
+}
+
 fn valid_menu_size(len: usize) -> bool {
     len == MENU_BYTES || len == LEGACY_MENU_BYTES
 }
