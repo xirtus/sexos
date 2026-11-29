@@ -20,7 +20,7 @@ def first_start(g,q,t,s):
  """Settings opens with first-start setup on a fresh disk: keep the defaults, no
  password, never idle."""
  g['wait'](r'\[settings.setup\] step=start',s,120);time.sleep(1)
- for step in ('Layout','Zone','Password'):
+ for step in ('Layout','Zone','Account'):
   q.key('ret');g['wait'](rf'\[settings.setup\] step={step} ok=1',s,120)
  q.key('down');time.sleep(.2);q.key('down');time.sleep(.2);q.key('ret');g['wait'](r'\[settings.setup\] step=Idle ok=1',s,60)
 def main():
@@ -70,11 +70,11 @@ def main():
   g['wait'](r'\[files.config.set\] caller=\d+ key=3 value=1 status=0',s,30)
   # Any key wakes the Shell, which then sees the new generation.
   time.sleep(.6);q.key('down');g['wait'](r'\[shell.look\] wallpaper=1 name=Dusk night=1 ok=1',s,30)
-  # Search finds the time zone; one step on is Europe/London, and the bar follows.
+  # Search finds the time zone; setup confirmed the suggested America/Chicago, one step on is America/Denver, and the bar follows.
   s=len(t())
   for k in 'zone':q.key(k);time.sleep(.1)
-  q.key('right');g['wait'](r'\[settings.set\] key=11 value=1 status=0',s,30)
-  time.sleep(.6);q.key('esc');g['wait'](r'\[display.clock.zone\] zone=1 name=Europe/London',s,30)
+  q.key('right');g['wait'](r'\[settings.set\] key=11 value=23 status=0',s,30)
+  time.sleep(.6);q.key('esc');g['wait'](r'\[display.clock.zone\] zone=23 name=America/Denver',s,30)
   # Search finds the repeat delay; one step longer, and the Shell's key repeat follows.
   s=len(t())
   for k in 'delay':q.key(k);time.sleep(.1)
@@ -86,7 +86,7 @@ def main():
  g=boot(a.iso,disk,a.out,'settings-3',a.resolution);t=g['text']
  try:
   g['wait'](r'\[shell.look\] wallpaper=1 name=Dusk night=1 ok=1',0,120)
-  g['wait'](r'\[display.clock.zone\] zone=1 name=Europe/London',0,60)
+  g['wait'](r'\[display.clock.zone\] zone=23 name=America/Denver',0,60)
   # The volume came back from settings: Bell set to 90% with no key pressed.
   g['wait'](rf'\[shell.keyboard.settings\] delay_ms={delay} ',0,60)
   g['wait'](r'\[shell.volume.restore\] volume=90 ok=1',0,60);g['wait'](r'\[bell.mixer\] action=1 master=90 ',0,60)

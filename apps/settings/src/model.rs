@@ -29,7 +29,7 @@ pub const ROWS_MAX: usize = COUNT + 96;
 pub fn page_title(section: &str) -> &str {
     match section {
         "appearance" => "Appearance", "desktop" => "Desktop", "display" => "Display",
-        "keyboard" => "Keyboard", "sound" => "Sound", "time" => "Date & time",
+        "keyboard" => "Keyboard", "pointer" => "Trackpad & mouse", "sound" => "Sound", "time" => "Date & time",
         "session" => "Lock & idle", "setup" => "About", "open" => "Default apps",
         "startup" => "Startup programs", "shortcuts" => "Shortcuts", "notifications" => "Notifications",
         "accessibility" => "Accessibility",
@@ -348,7 +348,7 @@ mod tests {
     #[test]
     fn pages_follow_the_schema() {
         let (p, n) = pages();
-        assert_eq!(&p[..n], &["appearance", "desktop", "display", "keyboard", "sound", "time", "session", "accessibility", "setup", "open", "startup", "shortcuts", "notifications", "privacy", "bluetooth", "updates", "storage"]);
+        assert_eq!(&p[..n], &["appearance", "desktop", "display", "keyboard", "pointer", "sound", "time", "session", "accessibility", "setup", "open", "startup", "shortcuts", "notifications", "privacy", "bluetooth", "updates", "storage"]);
     }
 
     #[test]
