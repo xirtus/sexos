@@ -416,7 +416,13 @@ pub fn plan<D: BlockDev + ?Sized>(dev: &mut D, mode: Mode, seeds: &Seeds) -> Res
         (Mode::FreeSpace(_), Layout::Blank | Layout::LegacySexos) => (Gpt::new_empty(total, Guid::random(seeds.0[0]))?, true),
         (Mode::FreeSpace(_), _) => return Err(Error::Unsupported),
         (Mode::ReplacePartition(_), Layout::Foreign(Foreign::Gpt)) => (Gpt::read(dev)?, false),
-        (Mode::ReplacePartition(_), Layout::Sexos { .. }) => return Err(Error::Exists),
+        // On a SexOS disk, naming one of SexOS's own partitions says so first (it is
+        // protected, like the ESP); any other partition there is refused as Exists.
+        (Mode::ReplacePartition(idx), Layout::Sexos { .. }) => {
+            let gpt = Gpt::read(dev)?;
+            let ours = gpt.entries.get(idx).filter(|e| e.is_used()).is_some_and(|e| PartKind::from_type(e.type_guid()).is_protected());
+            return Err(if ours { Error::Invalid } else { Error::Exists });
+        }
         (Mode::ReplacePartition(_), _) => return Err(Error::Unsupported),
     };
     // A table recovered from its backup would need repairing first; that is the other
