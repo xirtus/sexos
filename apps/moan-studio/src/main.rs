@@ -79,6 +79,10 @@ fn apply_noir_theme(ctx: &egui::Context) {
             .insert(egui::TextStyle::Body, FontId::proportional(12.0));
         s.text_styles
             .insert(egui::TextStyle::Button, FontId::proportional(11.5));
+        // install_geist_fonts replaces the font set, so the shared "SemiBold" family the
+        // Heading style names is gone: dialog titles drew as empty boxes on the x17.
+        s.text_styles
+            .insert(egui::TextStyle::Heading, FontId::proportional(14.0));
     });
 }
 
