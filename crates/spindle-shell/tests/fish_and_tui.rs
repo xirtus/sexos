@@ -23,7 +23,7 @@ fn void_aliases_and_session_commands() {
     assert_eq!(run(&mut e, &mut h, "$EDITOR").value, Value::string("bat"));
 
     let w_fetch = run(&mut e, &mut h, "which fetch");
-    assert!(w_fetch.text.contains("aliased to 'fastfetch'"), "{}", w_fetch.text);
+    assert!(!w_fetch.text.contains("fastfetch"), "{}", w_fetch.text);
     assert_eq!(w_fetch.exit_code, 0);
 
     let w_miss = run(&mut e, &mut h, "which definitely_missing");
@@ -50,7 +50,7 @@ fn rich_linux_builtins_ll_tree_bat_fetch() {
 
     let fetch = run(&mut e, &mut h, "fetch");
     assert!(fetch.error.is_none(), "{}", fetch.text);
-    assert!(fetch.text.contains("root@") && fetch.text.contains("Kernel") && fetch.text.contains("Spindle"), "{}", fetch.text);
+    assert!(!fetch.text.contains("root@") && fetch.text.contains("Kernel") && fetch.text.contains("Qlue") && fetch.text.contains("Spindle"), "{}", fetch.text);
 }
 
 #[test]
@@ -58,7 +58,7 @@ fn host_aware_syntax_highlighting() {
     let e = Engine::new();
     let h = host();
 
-    let spans = e.highlight_with("fetch notes.txt", &h, SHELL_EXTRA_CMDS);
+    let spans = e.highlight_with("la notes.txt", &h, SHELL_EXTRA_CMDS);
     assert_eq!(spans[0].1, Style::Alias);
     assert_eq!(spans[1].1, Style::Path);
     assert!(Style::Alias.ansi_truecolor().contains("38;2;"));
@@ -210,4 +210,30 @@ fn yazi_app_navigates_previews_and_cd_exits() {
     let mut app2 = YaziApp::new(&h, Some("docs")).unwrap();
     let esc_out = app2.key(TuiKey::Escape, &h, 100, 24);
     assert_eq!(esc_out.exit, Some(TuiExit::Cancel));
+}
+
+#[test]
+fn fetch_lips_from_coverage_side_by_side_or_stacked() {
+    use spindle_shell::ergonomics::{mark_cells, render_fetch};
+    // Upper lip (rows 1-2 at the middle), the mouth (row 3), lower lip (row 4).
+    let full = vec![255u8; 12];
+    let edge = vec![0u8, 40, 120, 255, 255, 255, 255, 255, 255, 120, 40, 0];
+    let parted = vec![255u8, 255, 0, 0, 40, 120, 120, 40, 0, 0, 255, 255];
+    let mut open = full.clone();
+    open[5] = 0;
+    open[6] = 0;
+    let cov = vec![vec![0u8; 12], edge, parted, open, full];
+    let col = vec![vec![0xFFC4A6u32; 12]; 5];
+    let m = mark_cells(&cov, &col);
+    let text = |r: &Vec<(char, u32)>| r.iter().map(|c| c.0).collect::<String>();
+    assert_eq!(m.len(), 4, "blank rows trimmed");
+    assert_eq!(text(&m[0]), " .:SeXSeX:. ", "SeX by column, edges fade");
+    assert_eq!(text(&m[1]), "Se SeX.OS eX", "the upper lip's bottom reads SeX.OS");
+    assert_eq!(text(&m[3]), "SeXSeXSeXSeX");
+    let h = host();
+    let wide = render_fetch(&h, "noir", "geist-mono", "Qlue", false, 120);
+    let first = wide.lines().find(|l| l.contains("Shell")).unwrap();
+    assert!(first.contains("Qlue") && first.contains("█"), "facts sit beside the lips: {}", wide);
+    let narrow = render_fetch(&h, "noir", "geist-mono", "Qlue", false, 30);
+    assert!(narrow.lines().find(|l| l.contains("Shell")).is_some_and(|l| !l.contains("█")), "{}", narrow);
 }
