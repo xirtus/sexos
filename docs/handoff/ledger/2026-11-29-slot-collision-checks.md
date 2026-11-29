@@ -7,5 +7,5 @@
 - A kernel-wide "grant replaced a taken slot" tripwire was tried and dropped: BOOT replaces
   slots on purpose (SLOT_SEXT placeholder from grant_initial_rights replaced for Kaleidoscope
   and Bell in init.rs), so it fired on good boots.
-- Added: `pixel_region` const-asserts Display's pixel views (600+k) clear its text views
+- Added: sexdisplay main.rs const-asserts Display's pixel views (600+k) clear its text views
   (700+k) and every row's lifecycle slot, so moving a range fails the build, not the boot.

@@ -75,13 +75,6 @@ pub const CLIENT_SLOT: u64 = 97;
 /// Display's read-only views, one per program row.
 pub const DISPLAY_FIRST_SLOT: u64 = 600;
 pub const fn display_slot(index: usize) -> u64 { DISPLAY_FIRST_SLOT + index as u64 }
-// Display holds these, its text views and every lifecycle slot in one table.
-const _: () = assert!({
-    let (n, t) = (crate::app_catalog::INCARNATIONS.len() as u64, crate::text_region::DISPLAY_FIRST_SLOT);
-    let mut i = 0; let mut clear = DISPLAY_FIRST_SLOT + n <= t || t + n <= DISPLAY_FIRST_SLOT;
-    while i < n as usize { let l = crate::app_catalog::INCARNATIONS[i].lifecycle_slot as u64; if l >= DISPLAY_FIRST_SLOT && l < DISPLAY_FIRST_SLOT + n { clear = false; } i += 1; }
-    clear
-});
 pub const fn region_id(index: usize) -> u32 { 0x4200 + index as u32 }
 /// Program to Display: show `arg1 >> 32` by `arg1 & 0xFFFF_FFFF` pixels of page `arg2`
 /// (0, 1 or [`WHOLE`]) of its region (0x00RRGGBB, row-major) in surface `arg0`. A size of zero
