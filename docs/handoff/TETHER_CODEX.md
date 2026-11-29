@@ -10,7 +10,9 @@ same bridge and under the same rules. Nothing here lets an agent around SexOS's 
   app and a local control port (127.0.0.1:7179); `mcp` is an MCP server over stdio that
   turns tool calls into SexOS RPCs; `call` is the same from a shell.
 - **Spindle tether** (`sexwork/tether/tether_host.py`) is the older text channel into the
-  Spindle terminal, used for `update`, `restart` and `hw`.
+  system console. The app's `console` RPC (MCP `sexos_console`) now runs the same command
+  lines (`update URL`, `restart`, `hw TEXT`, `wifi`...) through Files' console desk, so the
+  app alone is enough; the script stays as a fallback.
 
 ## Rules every agent keeps
 - SexOS decides. Every RPC is checked against the tier the person set in the app; F12
@@ -40,7 +42,15 @@ snapshot_restore and wave_review. `call` also reaches RPCs with no MCP tool yet,
 tether-bridge call status --caller codex
 tether-bridge call fs_stat '{"path":"/bin/loom"}' --caller codex
 tether-bridge call exec '{"command":"quil"}' --caller codex
+tether-bridge call console '{"line":"hw wifi"}' --caller codex
+tether-bridge call console '{"line":"update http://192.168.1.177:8151/"}' --caller codex
+tether-bridge call console '{"line":"restart"}' --caller codex
 ```
+
+`console` needs Full Control and a running system console (Whorl; Super+Enter opens
+it). It answers `{"code":N,"output":"..."}`, or `still_running` with the output so far
+after `timeout_ms` (default 120 s, at most 300 s). On SexOS the same lines work in the
+app's chat as `/run LINE` (or `$ LINE`), `/update URL`, `/restart`, `/hw TEXT`.
 
 ## 2. Codex inside the Tether app (chat on SexOS)
 Start the bridge with Codex as the default agent, or pick it in the app:

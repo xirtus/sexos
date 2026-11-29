@@ -1089,7 +1089,7 @@ pub fn handle(caller: u32, caller_task: u32, a: u64, offset: u64, length: u64) -
             // (`sex_pdx::launch`); `program_prepare` lets it pass on only what it holds.
             if r.kind == sex_pdx::console_relay::KIND {
                 let Some(b) = bound else { return w::reply(r.seq, w::DENIED, 0) };
-                return crate::console_relay::handle(k, holds_launch(&b), r, PROGRAM_INDEX_BASE_PLUS(k), |path, out| held_folder(&b, path, out));
+                return crate::console_relay::handle(k, holds_launch(&b), is_system_tether(&b), r, PROGRAM_INDEX_BASE_PLUS(k), |path, out| held_folder(&b, path, out));
             }
             // Packages only for a run the person started with `run +pkg` (see `program_package`).
             if r.kind == sex_pdx::package::KIND && !bound.is_some_and(|b| holds_packages(&b) || is_settings(&b) || is_system_store(&b)) {
