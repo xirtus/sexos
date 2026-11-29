@@ -201,6 +201,8 @@ impl ProtectionDomain {
 
     pub fn grant_capability(&self, slot: u64, data: CapabilityData) {
         if let Some(slot) = crate::capability_slot::decode_capability_slot(slot) {
+            // A BOOT grant replacing a different one in a taken slot (boot gates fail on this line).
+            if crate::ipc::BOOT_PHASE.load(core::sync::atomic::Ordering::Relaxed) == crate::ipc::BootPhase::RegistryBuild as u8 { if let Some(old) = unsafe { (*self.cap_table).find(slot) } { if !matches!((old.data, data), (CapabilityData::Domain(a), CapabilityData::Domain(b)) if a == b) { crate::serial_println!("[cap.slot.collision] pd={} slot={}", self.id, slot); } } }
             unsafe { (*self.cap_table).insert_at(slot, data) }
         }
     }
