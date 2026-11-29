@@ -710,7 +710,9 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
     run_body(&mut l, &funcs, body, false)?;
     l.code.push(VInstr { pred: None, op: OpR::Exit, target: None });
 
+    common_subexpressions(&mut l.code, l.widths.len(), &l.label_at);
     copy_propagate(&mut l.code, l.widths.len(), &l.label_at);
+    coalesce_moves(&mut l.code, l.widths.len(), &l.label_at);
     reorder_virtual(&mut l.code, &l.label_at);
     let (mut code, regs) = allocate(&l.code, &l.widths, &l.loops)?;
     // Drop the copies propagated away and the moves allocation made no-ops, then point
@@ -1356,6 +1358,128 @@ fn reorder_virtual(code: &mut [VInstr], label_at: &BTreeMap<u32, usize>) {
         let block: Vec<VInstr> = order.iter().map(|&i| code[start + i]).collect();
         code[start..end].copy_from_slice(&block);
         start = end;
+    }
+}
+
+fn def_counts(code: &[VInstr], nvals: usize) -> (Vec<u32>, Vec<u32>, Vec<bool>) {
+    let (mut defs, mut reads, mut wide) = (alloc::vec![0u32; nvals], alloc::vec![0u32; nvals], alloc::vec![false; nvals]);
+    for vi in code {
+        vi.op.regs(&mut |r: VReg, def, w| {
+            if r != VRZ {
+                let v = r.0 as usize;
+                wide[v] |= w > 1 || r.1 > 0;
+                if def { defs[v] += 1 } else { reads[v] += 1 }
+            }
+        });
+    }
+    (defs, reads, wide)
+}
+
+fn touches(vi: &VInstr, v: u32, want_def: bool) -> bool {
+    let mut hit = false;
+    vi.op.regs(&mut |r: VReg, def, _| hit |= r.0 == v && r != VRZ && def == want_def);
+    hit
+}
+
+/// Pure fixed-latency ALU work, the same op on the same inputs, computed twice in one
+/// block: the second becomes a copy of the first (copy propagation then removes it).
+fn common_subexpressions(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>) {
+    let labels: BTreeSet<usize> = label_at.values().copied().collect();
+    let (defs, _, wide) = def_counts(code, nvals);
+    let dst = |op: &OpR<VReg>| -> Option<VReg> {
+        let mut d = None;
+        let mut n = 0;
+        op.regs(&mut |r, def, _| {
+            if def {
+                d = Some(r);
+                n += 1;
+            }
+        });
+        if n == 1 { d } else { None }
+    };
+    let pure = |op: &OpR<VReg>| {
+        matches!(
+            op,
+            OpR::Mov { .. }
+                | OpR::Imad { .. }
+                | OpR::Iadd3 { .. }
+                | OpR::Lop3 { .. }
+                | OpR::Shf { .. }
+                | OpR::Fadd { .. }
+                | OpR::Fmul { .. }
+                | OpR::Ffma { .. }
+                | OpR::Fmnmx { .. }
+                | OpR::I2fp { .. }
+                | OpR::ImadHi { .. }
+        )
+    };
+    for j in 0..code.len() {
+        if code[j].pred.is_some() || !pure(&code[j].op) {
+            continue;
+        }
+        let Some(dj) = dst(&code[j].op) else { continue };
+        if dj.1 != 0 || wide[dj.0 as usize] || defs[dj.0 as usize] != 1 {
+            continue;
+        }
+        let mut i = j;
+        while i > 0 && !labels.contains(&i) && !sched::pinned_op(&code[i - 1].op) {
+            i -= 1;
+            let ci = code[i];
+            if ci.pred.is_some() || !pure(&ci.op) {
+                continue;
+            }
+            let Some(di) = dst(&ci.op) else { continue };
+            if di.1 != 0 || wide[di.0 as usize] || defs[di.0 as usize] != 1 {
+                continue;
+            }
+            // Same op once the destination is renamed, and no input written in between.
+            let same = ci.op.map(|r: VReg| if r == di { dj } else { r }) == code[j].op;
+            if !same {
+                continue;
+            }
+            let mut inputs = Vec::new();
+            code[j].op.regs(&mut |r, def, _| if !def && r != VRZ { inputs.push(r.0) });
+            if (i + 1..j).any(|k| inputs.iter().any(|&v| touches(&code[k], v, true))) {
+                continue;
+            }
+            code[j].op = OpR::Mov { d: dj, s: SrcR::Reg(di) };
+            break;
+        }
+    }
+}
+
+/// `t = f(...); MOV d, t` with `t` used only by the copy: `f` writes `d` directly
+/// (an accumulator updated in a loop, a variable assigned a fresh value).
+fn coalesce_moves(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>) {
+    let labels: BTreeSet<usize> = label_at.values().copied().collect();
+    let (defs, reads, wide) = def_counts(code, nvals);
+    for m in 0..code.len() {
+        let OpR::Mov { d, s: SrcR::Reg(t) } = code[m].op else { continue };
+        if d == VRZ || t == VRZ || d.1 != 0 || t.1 != 0 || wide[d.0 as usize] || wide[t.0 as usize] {
+            continue;
+        }
+        if defs[t.0 as usize] != 1 || reads[t.0 as usize] != 1 || d.0 == t.0 {
+            continue;
+        }
+        // The def of t: in the same block, same predicate, its only result.
+        let Some(k) = (0..m).rev().take_while(|&k| !labels.contains(&(k + 1)) || k + 1 > m).find(|&k| touches(&code[k], t.0, true))
+        else {
+            continue;
+        };
+        if (k + 1..=m).any(|x| labels.contains(&x)) || code[k].pred != code[m].pred || code[k].op.variable_latency() {
+            continue;
+        }
+        let mut ndefs = 0;
+        code[k].op.regs(&mut |_, def, _| ndefs += def as u32);
+        if ndefs != 1 {
+            continue;
+        }
+        // d must not be read or written between the def and the copy.
+        if (k + 1..m).any(|x| touches(&code[x], d.0, true) || touches(&code[x], d.0, false)) {
+            continue;
+        }
+        code[k].op = code[k].op.map(|r: VReg| if r == t { d } else { r });
+        code[m] = VInstr { pred: None, op: OpR::Nop, target: None };
     }
 }
 
