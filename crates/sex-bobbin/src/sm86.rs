@@ -1,0 +1,576 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+//! Ampere (sm_86, GA10x) machine code: 128-bit instructions, scheduling control bits,
+//! and nvdisasm-style text for the same instructions.
+//!
+//! Field positions follow the Volta-and-later layout as Mesa's NAK documents it (MIT),
+//! cross-checked against CUDA-built kernels. Every instruction this module emits is
+//! disassembled by NVIDIA's own `nvdisasm` in the CI oracle gate
+//! (`scripts/satin_host_gate.sh`), so a wrong bit fails CI before it ever reaches a GPU.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::Write;
+
+/// The zero register.
+pub const RZ: u8 = 255;
+/// The always-true predicate.
+pub const PT: u8 = 7;
+
+/// Special registers read by S2R.
+pub const SR_TID_X: u8 = 0x21;
+pub const SR_CTAID_X: u8 = 0x25;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SrcR<R> {
+    Reg(R),
+    Imm(u32),
+    /// `c[idx][off]`, byte offset, 4-aligned.
+    Cbuf { idx: u8, off: u16 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cmp {
+    Lt = 1,
+    Eq = 2,
+    Le = 3,
+    Gt = 4,
+    Ne = 5,
+    Ge = 6,
+}
+
+impl Cmp {
+    fn name(self) -> &'static str {
+        match self {
+            Cmp::Lt => "LT",
+            Cmp::Eq => "EQ",
+            Cmp::Le => "LE",
+            Cmp::Gt => "GT",
+            Cmp::Ne => "NE",
+            Cmp::Ge => "GE",
+        }
+    }
+}
+
+/// Memory access width for LDG/STG.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mem {
+    B32 = 4,
+    B64 = 5,
+    B128 = 6,
+}
+
+impl Mem {
+    pub fn words(self) -> u8 {
+        match self {
+            Mem::B32 => 1,
+            Mem::B64 => 2,
+            Mem::B128 => 4,
+        }
+    }
+}
+
+pub type Src = SrcR<u8>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpR<R> {
+    Mov { d: R, s: SrcR<R> },
+    S2r { d: R, sr: u8 },
+    /// `d = a * b + c` (low 32 bits).
+    Imad { d: R, a: R, b: SrcR<R>, c: R, signed: bool },
+    /// `d:d+1 = a * b + c:c+1` (64-bit result).
+    ImadWide { d: R, a: R, b: SrcR<R>, c: R, signed: bool },
+    /// `d = a + b + c`; `neg_b` subtracts b.
+    Iadd3 { d: R, a: R, b: SrcR<R>, c: R, neg_b: bool },
+    Lop3 { d: R, a: R, b: SrcR<R>, c: R, lut: u8 },
+    /// Left: `d = a << s`. Right: `d = a >> s` (logical or arithmetic).
+    Shf { d: R, a: R, s: SrcR<R>, right: bool, signed: bool },
+    Fadd { d: R, a: R, b: SrcR<R>, neg_b: bool },
+    Fmul { d: R, a: R, b: SrcR<R> },
+    Ffma { d: R, a: R, b: SrcR<R>, c: R },
+    Isetp { p: u8, a: R, b: SrcR<R>, cmp: Cmp, signed: bool },
+    Fsetp { p: u8, a: R, b: SrcR<R>, cmp: Cmp },
+    Ldg { d: R, addr: R, off: i32, mem: Mem },
+    Stg { addr: R, data: R, off: i32, mem: Mem },
+    Exit,
+    /// Branch, offset in bytes relative to the next instruction.
+    Bra { rel: i64 },
+    Nop,
+}
+
+pub type Op = OpR<u8>;
+
+impl<R: Copy> OpR<R> {
+    /// Results arrive late (memory, special registers): a scoreboard covers them.
+    pub fn variable_latency(&self) -> bool {
+        matches!(self, OpR::S2r { .. } | OpR::Ldg { .. } | OpR::Stg { .. })
+    }
+    pub fn writes_reg(&self) -> bool {
+        !matches!(self, OpR::Stg { .. } | OpR::Exit | OpR::Bra { .. } | OpR::Nop | OpR::Isetp { .. } | OpR::Fsetp { .. })
+    }
+
+    /// Every register the op names: `(reg, is_def, width_in_registers)`.
+    pub fn regs(&self, f: &mut dyn FnMut(R, bool, u8)) {
+        let b = |s: &SrcR<R>, f: &mut dyn FnMut(R, bool, u8)| {
+            if let SrcR::Reg(r) = s {
+                f(*r, false, 1)
+            }
+        };
+        match self {
+            OpR::Mov { d, s } => {
+                b(s, f);
+                f(*d, true, 1)
+            }
+            OpR::S2r { d, .. } => f(*d, true, 1),
+            OpR::Imad { d, a, b: x, c, .. } | OpR::Iadd3 { d, a, b: x, c, .. } | OpR::Lop3 { d, a, b: x, c, .. } | OpR::Ffma { d, a, b: x, c } => {
+                f(*a, false, 1);
+                b(x, f);
+                f(*c, false, 1);
+                f(*d, true, 1)
+            }
+            OpR::ImadWide { d, a, b: x, c, .. } => {
+                f(*a, false, 1);
+                b(x, f);
+                f(*c, false, 2);
+                f(*d, true, 2)
+            }
+            OpR::Shf { d, a, s, .. } => {
+                f(*a, false, 1);
+                b(s, f);
+                f(*d, true, 1)
+            }
+            OpR::Fadd { d, a, b: x, .. } | OpR::Fmul { d, a, b: x } => {
+                f(*a, false, 1);
+                b(x, f);
+                f(*d, true, 1)
+            }
+            OpR::Isetp { a, b: x, .. } | OpR::Fsetp { a, b: x, .. } => {
+                f(*a, false, 1);
+                b(x, f)
+            }
+            OpR::Ldg { d, addr, mem, .. } => {
+                f(*addr, false, 2);
+                f(*d, true, mem.words())
+            }
+            OpR::Stg { addr, data, mem, .. } => {
+                f(*addr, false, 2);
+                f(*data, false, mem.words())
+            }
+            OpR::Exit | OpR::Bra { .. } | OpR::Nop => {}
+        }
+    }
+
+    /// The same op with every register renamed.
+    pub fn map<S: Copy>(self, mut f: impl FnMut(R) -> S) -> OpR<S> {
+        let m = |s: SrcR<R>, f: &mut dyn FnMut(R) -> S| match s {
+            SrcR::Reg(r) => SrcR::Reg(f(r)),
+            SrcR::Imm(i) => SrcR::Imm(i),
+            SrcR::Cbuf { idx, off } => SrcR::Cbuf { idx, off },
+        };
+        match self {
+            OpR::Mov { d, s } => OpR::Mov { s: m(s, &mut f), d: f(d) },
+            OpR::S2r { d, sr } => OpR::S2r { d: f(d), sr },
+            OpR::Imad { d, a, b, c, signed } => OpR::Imad { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), signed },
+            OpR::ImadWide { d, a, b, c, signed } => OpR::ImadWide { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), signed },
+            OpR::Iadd3 { d, a, b, c, neg_b } => OpR::Iadd3 { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), neg_b },
+            OpR::Lop3 { d, a, b, c, lut } => OpR::Lop3 { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), lut },
+            OpR::Shf { d, a, s, right, signed } => OpR::Shf { a: f(a), s: m(s, &mut f), d: f(d), right, signed },
+            OpR::Fadd { d, a, b, neg_b } => OpR::Fadd { a: f(a), b: m(b, &mut f), d: f(d), neg_b },
+            OpR::Fmul { d, a, b } => OpR::Fmul { a: f(a), b: m(b, &mut f), d: f(d) },
+            OpR::Ffma { d, a, b, c } => OpR::Ffma { a: f(a), b: m(b, &mut f), c: f(c), d: f(d) },
+            OpR::Isetp { p, a, b, cmp, signed } => OpR::Isetp { p, a: f(a), b: m(b, &mut f), cmp, signed },
+            OpR::Fsetp { p, a, b, cmp } => OpR::Fsetp { p, a: f(a), b: m(b, &mut f), cmp },
+            OpR::Ldg { d, addr, off, mem } => OpR::Ldg { addr: f(addr), d: f(d), off, mem },
+            OpR::Stg { addr, data, off, mem } => OpR::Stg { addr: f(addr), data: f(data), off, mem },
+            OpR::Exit => OpR::Exit,
+            OpR::Bra { rel } => OpR::Bra { rel },
+            OpR::Nop => OpR::Nop,
+        }
+    }
+}
+
+/// Scheduling control (bits 105..126 of every instruction).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ctl {
+    pub stall: u8,
+    pub yield_: bool,
+    /// Scoreboard set when the result is written (7 = none).
+    pub wr: u8,
+    /// Scoreboard set when the sources have been read (7 = none).
+    pub rd: u8,
+    /// Scoreboards to wait on before issuing.
+    pub wait: u8,
+    pub reuse: u8,
+}
+
+impl Ctl {
+    pub const fn fixed(stall: u8) -> Ctl {
+        Ctl { stall, yield_: true, wr: 7, rd: 7, wait: 0, reuse: 0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Instr {
+    /// Guard predicate and whether it is negated (`@!P0`).
+    pub pred: u8,
+    pub pred_not: bool,
+    pub op: Op,
+    pub ctl: Ctl,
+}
+
+impl Instr {
+    pub fn new(op: Op) -> Instr {
+        Instr { pred: PT, pred_not: false, op, ctl: Ctl::fixed(15) }
+    }
+}
+
+struct W(u128);
+
+impl W {
+    fn set(&mut self, lo: u32, bits: u32, v: u64) {
+        let mask: u128 = (1u128 << bits) - 1;
+        debug_assert!((v as u128) <= mask, "field {lo}+{bits} overflow {v:#x}");
+        self.0 &= !(mask << lo);
+        self.0 |= ((v as u128) & mask) << lo;
+    }
+    fn bit(&mut self, b: u32, on: bool) {
+        self.set(b, 1, on as u64)
+    }
+}
+
+/// Puts operand B (bits 32..63) and returns the opcode form (reg 1, imm 4, cbuf 5).
+fn src_b(w: &mut W, s: Src) -> u64 {
+    match s {
+        Src::Reg(r) => {
+            w.set(32, 8, r as u64);
+            1
+        }
+        Src::Imm(i) => {
+            w.set(32, 32, i as u64);
+            4
+        }
+        Src::Cbuf { idx, off } => {
+            debug_assert!(off % 4 == 0);
+            w.set(38, 16, off as u64);
+            w.set(54, 5, idx as u64);
+            5
+        }
+    }
+}
+
+/// Predicate output fields that must read PT when unused, and the `!PT` carry input.
+fn pt_dst(w: &mut W) {
+    w.set(81, 3, PT as u64);
+}
+fn not_pt_src(w: &mut W, at: u32) {
+    w.set(at, 3, PT as u64);
+    w.bit(at + 3, true);
+}
+
+pub fn encode(i: &Instr) -> u128 {
+    let mut w = W(0);
+    w.set(12, 3, i.pred as u64);
+    w.bit(15, i.pred_not);
+    let base: u64;
+    let form: u64;
+    match i.op {
+        Op::Mov { d, s } => {
+            base = 0x002;
+            w.set(16, 8, d as u64);
+            form = src_b(&mut w, s);
+            w.set(72, 4, 0xf);
+        }
+        Op::S2r { d, sr } => {
+            base = 0x119;
+            form = 4;
+            w.set(16, 8, d as u64);
+            w.set(72, 8, sr as u64);
+        }
+        Op::Imad { d, a, b, c, signed } | Op::ImadWide { d, a, b, c, signed } => {
+            base = if matches!(i.op, Op::Imad { .. }) { 0x024 } else { 0x025 };
+            w.set(16, 8, d as u64);
+            w.set(24, 8, a as u64);
+            form = src_b(&mut w, b);
+            w.set(64, 8, c as u64);
+            w.bit(73, signed);
+            pt_dst(&mut w);
+            not_pt_src(&mut w, 87);
+        }
+        Op::Iadd3 { d, a, b, c, neg_b } => {
+            base = 0x010;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, a as u64);
+            form = src_b(&mut w, b);
+            if !matches!(b, SrcR::Imm(_)) {
+                // Bit 63 is the immediate's sign bit in the immediate form: negate the value instead.
+                w.bit(63, neg_b);
+            } else {
+                debug_assert!(!neg_b, "negate immediates before encoding");
+            }
+            w.set(64, 8, c as u64);
+            not_pt_src(&mut w, 77);
+            pt_dst(&mut w);
+            w.set(84, 3, PT as u64);
+            not_pt_src(&mut w, 87);
+        }
+        Op::Lop3 { d, a, b, c, lut } => {
+            base = 0x012;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, a as u64);
+            form = src_b(&mut w, b);
+            w.set(64, 8, c as u64);
+            w.set(72, 8, lut as u64);
+            pt_dst(&mut w);
+            not_pt_src(&mut w, 87);
+        }
+        Op::Shf { d, a, s, right, signed } => {
+            base = 0x019;
+            w.set(16, 8, d as u64);
+            form = src_b(&mut w, s);
+            // Funnel shift of {hi:lo}. Left takes lo = a, hi = RZ (low word);
+            // right takes lo = RZ, hi = a and keeps the high word.
+            if right {
+                w.set(24, 8, RZ as u64);
+                w.set(64, 8, a as u64);
+                w.bit(80, true);
+            } else {
+                w.set(24, 8, a as u64);
+                w.set(64, 8, RZ as u64);
+            }
+            w.set(73, 3, if signed { 2 } else { 3 });
+            w.bit(76, right);
+        }
+        Op::Fadd { d, a, b, neg_b } => {
+            base = 0x021;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, a as u64);
+            form = src_b(&mut w, b);
+            if !matches!(b, SrcR::Imm(_)) {
+                // Bit 63 is the immediate's sign bit in the immediate form: negate the value instead.
+                w.bit(63, neg_b);
+            } else {
+                debug_assert!(!neg_b, "negate immediates before encoding");
+            }
+        }
+        Op::Fmul { d, a, b } => {
+            base = 0x020;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, a as u64);
+            form = src_b(&mut w, b);
+        }
+        Op::Ffma { d, a, b, c } => {
+            base = 0x023;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, a as u64);
+            form = src_b(&mut w, b);
+            w.set(64, 8, c as u64);
+        }
+        Op::Isetp { p, a, b, cmp, signed } => {
+            base = 0x00c;
+            w.set(24, 8, a as u64);
+            form = src_b(&mut w, b);
+            w.set(68, 3, PT as u64);
+            w.bit(73, signed);
+            w.set(76, 3, cmp as u64);
+            w.set(81, 3, p as u64);
+            w.set(84, 3, PT as u64);
+            w.set(87, 3, PT as u64);
+        }
+        Op::Fsetp { p, a, b, cmp } => {
+            base = 0x00b;
+            w.set(24, 8, a as u64);
+            form = src_b(&mut w, b);
+            w.set(76, 4, cmp as u64);
+            w.set(81, 3, p as u64);
+            w.set(84, 3, PT as u64);
+            w.set(87, 3, PT as u64);
+        }
+        Op::Ldg { d, addr, off, mem } => {
+            base = 0x181;
+            form = 1;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, addr as u64);
+            w.set(40, 24, (off as u32 & 0xff_ffff) as u64);
+            w.bit(72, true);
+            w.set(73, 3, mem as u64);
+            w.bit(76, true);
+            w.set(81, 3, PT as u64);
+            w.bit(84, true);
+        }
+        Op::Stg { addr, data, off, mem } => {
+            base = 0x186;
+            form = 1;
+            w.set(24, 8, addr as u64);
+            w.set(32, 8, data as u64);
+            w.set(40, 24, (off as u32 & 0xff_ffff) as u64);
+            w.bit(72, true);
+            w.set(73, 3, mem as u64);
+            w.bit(76, true);
+            w.bit(84, true);
+        }
+        Op::Exit => {
+            base = 0x14d;
+            form = 4;
+            w.set(87, 3, PT as u64);
+        }
+        Op::Bra { rel } => {
+            base = 0x147;
+            form = 4;
+            debug_assert!(rel % 4 == 0);
+            w.set(34, 48, ((rel >> 2) as u64) & ((1u64 << 48) - 1));
+            w.set(87, 3, PT as u64);
+        }
+        Op::Nop => {
+            base = 0x118;
+            form = 4;
+        }
+    }
+    w.set(0, 12, (form << 9) | base);
+    let c = i.ctl;
+    w.set(105, 4, c.stall as u64);
+    w.bit(109, c.yield_);
+    w.set(110, 3, c.wr as u64);
+    w.set(113, 3, c.rd as u64);
+    w.set(116, 6, c.wait as u64);
+    w.set(122, 4, c.reuse as u64);
+    w.0
+}
+
+/// Little-endian bytes for a list of instructions (what the GPU fetches).
+pub fn assemble(code: &[Instr]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(code.len() * 16);
+    for i in code {
+        out.extend_from_slice(&encode(i).to_le_bytes());
+    }
+    out
+}
+
+fn reg(r: u8) -> String {
+    if r == RZ { "RZ".into() } else { alloc::format!("R{r}") }
+}
+
+fn src(s: Src) -> String {
+    match s {
+        Src::Reg(r) => reg(r),
+        Src::Imm(i) => alloc::format!("{i:#x}"),
+        Src::Cbuf { idx, off } => alloc::format!("c[{idx:#x}][{off:#x}]"),
+    }
+}
+
+fn fsrc(s: Src) -> String {
+    match s {
+        // nvdisasm prints float immediates as decimal floats.
+        Src::Imm(i) => float_text(f32::from_bits(i)),
+        other => src(other),
+    }
+}
+
+fn float_text(f: f32) -> String {
+    if f == f32::INFINITY {
+        return "+INF".into();
+    }
+    if f == f32::NEG_INFINITY {
+        return "-INF".into();
+    }
+    if f == (f as i32) as f32 && f.abs() < 1e7 {
+        return alloc::format!("{}", f as i32);
+    }
+    alloc::format!("{f}")
+}
+
+fn pred(p: u8) -> String {
+    if p == PT { "PT".into() } else { alloc::format!("P{p}") }
+}
+
+fn mem_suffix(m: Mem) -> &'static str {
+    match m {
+        Mem::B32 => "",
+        Mem::B64 => ".64",
+        Mem::B128 => ".128",
+    }
+}
+
+fn addr(r: u8, off: i32) -> String {
+    if off == 0 {
+        alloc::format!("[{}.64]", reg(r))
+    } else if off > 0 {
+        alloc::format!("[{}.64+{off:#x}]", reg(r))
+    } else {
+        alloc::format!("[{}.64-{:#x}]", reg(r), -off)
+    }
+}
+
+/// nvdisasm's text for one instruction at byte address `pc` (no trailing `;`).
+pub fn text(i: &Instr, pc: u64) -> String {
+    let mut s = String::new();
+    if i.pred != PT || i.pred_not {
+        let _ = write!(s, "@{}{} ", if i.pred_not { "!" } else { "" }, pred(i.pred));
+    }
+    let body = match i.op {
+        Op::Mov { d, s } => alloc::format!("MOV {}, {}", reg(d), src(s)),
+        Op::S2r { d, sr } => {
+            let name = match sr {
+                0x21 => "SR_TID.X",
+                0x22 => "SR_TID.Y",
+                0x23 => "SR_TID.Z",
+                0x25 => "SR_CTAID.X",
+                0x26 => "SR_CTAID.Y",
+                0x27 => "SR_CTAID.Z",
+                _ => "SR_?",
+            };
+            alloc::format!("S2R {}, {name}", reg(d))
+        }
+        Op::Imad { d, a, b, c, signed } => {
+            alloc::format!("IMAD{} {}, {}, {}, {}", if signed { "" } else { ".U32" }, reg(d), reg(a), src(b), reg(c))
+        }
+        Op::ImadWide { d, a, b, c, signed } => {
+            alloc::format!("IMAD.WIDE{} {}, {}, {}, {}", if signed { "" } else { ".U32" }, reg(d), reg(a), src(b), reg(c))
+        }
+        Op::Iadd3 { d, a, b, c, neg_b } => {
+            alloc::format!("IADD3 {}, {}, {}{}, {}", reg(d), reg(a), if neg_b { "-" } else { "" }, src(b), reg(c))
+        }
+        Op::Lop3 { d, a, b, c, lut } => {
+            alloc::format!("LOP3.LUT {}, {}, {}, {}, {lut:#x}, !PT", reg(d), reg(a), src(b), reg(c))
+        }
+        Op::Shf { d, a, s, right, signed } => {
+            let ty = if signed { "S32" } else { "U32" };
+            if right {
+                alloc::format!("SHF.R.{ty}.HI {}, RZ, {}, {}", reg(d), src(s), reg(a))
+            } else {
+                alloc::format!("SHF.L.{ty} {}, {}, {}, RZ", reg(d), reg(a), src(s))
+            }
+        }
+        Op::Fadd { d, a, b, neg_b } => {
+            alloc::format!("FADD {}, {}, {}{}", reg(d), reg(a), if neg_b { "-" } else { "" }, fsrc(b))
+        }
+        Op::Fmul { d, a, b } => alloc::format!("FMUL {}, {}, {}", reg(d), reg(a), fsrc(b)),
+        Op::Ffma { d, a, b, c } => alloc::format!("FFMA {}, {}, {}, {}", reg(d), reg(a), fsrc(b), reg(c)),
+        Op::Isetp { p, a, b, cmp, signed } => alloc::format!(
+            "ISETP.{}{}.AND {}, PT, {}, {}, PT",
+            cmp.name(),
+            if signed { "" } else { ".U32" },
+            pred(p),
+            reg(a),
+            src(b)
+        ),
+        Op::Fsetp { p, a, b, cmp } => {
+            alloc::format!("FSETP.{}.AND {}, PT, {}, {}, PT", cmp.name(), pred(p), reg(a), fsrc(b))
+        }
+        Op::Ldg { d, addr: a, off, mem } => alloc::format!("LDG.E{} {}, {}", mem_suffix(mem), reg(d), addr(a, off)),
+        Op::Stg { addr: a, data, off, mem } => alloc::format!("STG.E{} {}, {}", mem_suffix(mem), addr(a, off), reg(data)),
+        Op::Exit => "EXIT".into(),
+        Op::Bra { rel } => alloc::format!("BRA {:#x}", (pc as i64 + 16 + rel) as u64),
+        Op::Nop => "NOP".into(),
+    };
+    s.push_str(&body);
+    s
+}
+
+/// The whole listing, one instruction per line, as the oracle gate compares it.
+pub fn listing(code: &[Instr]) -> String {
+    let mut out = String::new();
+    for (n, i) in code.iter().enumerate() {
+        out.push_str(&text(i, n as u64 * 16));
+        out.push('\n');
+    }
+    out
+}
