@@ -77,6 +77,8 @@ pub enum Job {
     Transcribe { url: String, key: String, wav: Vec<u8>, model: String, language: String },
     /// Text to speech (`.../audio/speech`), for chat `chat`.
     Speak { url: String, key: String, text: String, model: String, voice: String },
+    /// Asks Kaleidoscope for a token; the person answers its Allow card.
+    Pair,
     /// Model servers on the Lugosi fleet (its service and device lists).
     FleetModels { endpoint: Endpoint, key: String },
 }
@@ -98,6 +100,8 @@ pub enum Reply {
     Transcript(Result<String, String>),
     /// Speech to play: stereo frames and their rate.
     Speech(Result<(Vec<[i16; 2]>, u32), String>),
+    /// Kaleidoscope's token, or why there is none.
+    Paired(Result<String, String>),
     /// A tool call that ran off the window's thread finished: its call id and result.
     ToolDone(String, String),
 }
@@ -184,6 +188,21 @@ impl Worker {
                 let r = vegavis_core::web::request(&mut Net, "POST", &url, &h, Some(&vegavis_core::voice::speech_body(&text, &model, &voice)))
                     .and_then(|p| if p.status >= 400 { Err(format!("Text to speech failed ({}): {}", p.status, String::from_utf8_lossy(&p.body).chars().take(200).collect::<String>())) } else { vegavis_core::voice::read_wav(&p.body) });
                 let _ = tx.send(Reply::Speech(r));
+            }
+            Job::Pair => {
+                let body = vegavis_core::json::obj([("name", "Vegavis".into())]).to_json();
+                let r = match vegavis_core::web::request(&mut Net, "POST", crate::store::KALEIDOSCOPE_PAIR, &[("Content-Type", "application/json"), ("Accept", "application/json")], Some(&body)) {
+                    Err(_) => Err("Kaleidoscope isn't open, or \u{201C}Let Vegavis Use This Window\u{201D} is off in its menu.".into()),
+                    Ok(p) => match p.status {
+                        200 => vegavis_core::json::parse(String::from_utf8_lossy(&p.body).trim()).ok()
+                            .map(|v| v.str_of("token").to_string()).filter(|t| !t.is_empty())
+                            .ok_or_else(|| String::from("Kaleidoscope's answer had no token.")),
+                        403 => Err("You chose Don't Allow in Kaleidoscope.".into()),
+                        409 => Err("Kaleidoscope is already asking: answer its card.".into()),
+                        s => Err(format!("Kaleidoscope answered {s}.")),
+                    },
+                };
+                let _ = tx.send(Reply::Paired(r));
             }
             Job::FleetModels { endpoint, key } => {
                 let r = lugosi_get(&endpoint, &key, vegavis_core::lugosi::SERVICES_PATH).map(|svc| {

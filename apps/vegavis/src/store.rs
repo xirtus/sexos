@@ -10,10 +10,11 @@ pub const CHATS: &str = "chats";
 const SETTINGS: &str = "settings.json";
 
 /// Kaleidoscope's agent control (docs/vegavis/KALEIDOSCOPE_AGENT_CONTROL.md): a tool
-/// server on this computer while the person lets Vegavis use a tab.
+/// server on this computer while the person lets Vegavis use a tab. Vegavis pairs once
+/// (Kaleidoscope asks the person) and keeps the token in its own settings.
 pub const KALEIDOSCOPE: &str = "kaleidoscope";
 pub const KALEIDOSCOPE_URL: &str = "http://127.0.0.1:9223/mcp";
-pub const KALEIDOSCOPE_TOKEN: &str = "/data/kaleidoscope-agent.token";
+pub const KALEIDOSCOPE_PAIR: &str = "http://127.0.0.1:9223/pair";
 
 /// A Model Context Protocol tool server (Streamable HTTP).
 #[derive(Clone, Debug, PartialEq, Default)]

@@ -106,6 +106,8 @@ pub struct App {
     draft_personas: Option<Vec<vegavis_core::persona::Persona>>,
     /// Model servers Lugosi found on the fleet, or what went wrong.
     fleet: Result<Vec<vegavis_core::lugosi::ModelServer>, String>,
+    /// Pairing with Kaleidoscope: what is happening, or empty.
+    pairing: String,
     /// Voice: the microphone while recording, the answer being read aloud, what is
     /// happening ("Listening... 4 s", "Writing it out..."), and the chat whose question
     /// was spoken (its answer is read aloud).
@@ -138,7 +140,7 @@ impl App {
             server: String::new(), fallbacks: Vec::new(), models_job: 0,
             provider_models: Vec::new(), provider_state: Vec::new(), last_pick: None,
             mcp_tools: Vec::new(), mcp_state: Vec::new(), tool_running: Vec::new(), helpers_cancel: Arc::new(AtomicBool::new(false)),
-            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(), personas: store::personas(), draft_personas: None, fleet: Ok(Vec::new()), mic: None, speaker: None, voice_state: String::new(), spoken: None,
+            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(), personas: store::personas(), draft_personas: None, fleet: Ok(Vec::new()), pairing: String::new(), mic: None, speaker: None, voice_state: String::new(), spoken: None,
         };
         app.refresh_models();
         app.refresh_providers();
@@ -153,6 +155,7 @@ impl App {
         let Some(w) = &self.worker else { return };
         for (i, s) in self.settings.mcp.iter().enumerate() {
             if !s.enabled { self.mcp_state[i] = "Off".into(); continue; }
+            if s.name == store::KALEIDOSCOPE && s.key.is_empty() { self.mcp_state[i] = "Not paired yet".into(); continue; }
             let Some(endpoint) = Endpoint::parse(&s.url) else { self.mcp_state[i] = "The address isn't valid.".into(); continue };
             self.mcp_state[i] = "Connecting\u{2026}".into();
             let name = if s.name.trim().is_empty() { format!("server{}", i + 1) } else { s.name.trim().to_string() };
@@ -444,6 +447,14 @@ impl App {
     pub fn sample_voice_busy(&self) -> bool { self.mic.is_some() || self.speaker.is_some() || self.voice_state.ends_with('\u{2026}') }
     #[cfg(not(target_os = "hermit"))]
     pub fn sample_voice_state(&self) -> String { self.voice_state.clone() }
+    /// Live test: pairs with Kaleidoscope as the Settings button does; whether it is still asking.
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_pair(&mut self, start: bool) -> bool {
+        if start { if let Some(w) = &self.worker { w.send(Job::Pair); self.pairing = "Asking\u{2026}".into(); } }
+        self.pairing.ends_with('\u{2026}')
+    }
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_pairing(&self) -> &str { &self.pairing }
 
     /// Sends the composer's text as the next question.
     pub fn send(&mut self) {
@@ -569,6 +580,19 @@ impl App {
                     Ok((frames, hz)) => { self.voice_state.clear(); self.speaker = platform::Speaker::play(frames, hz); }
                     Err(e) => self.voice_state = e,
                 },
+                Reply::Paired(r) => match r {
+                    Ok(token) => {
+                        self.pairing = "Paired. Vegavis can use the Kaleidoscope window you share.".into();
+                        if let Some(d) = self.draft_settings.as_mut() { for m in d.mcp.iter_mut().filter(|m| m.name == store::KALEIDOSCOPE) { m.key = token.clone(); } }
+                        let mut found = false;
+                        for m in self.settings.mcp.iter_mut().filter(|m| m.name == store::KALEIDOSCOPE) { m.key = token.clone(); found = true; }
+                        if found {
+                            if let Err(e) = self.settings.save() { self.status = format!("Couldn't keep the settings: {e}"); }
+                            self.refresh_mcp();
+                        }
+                    }
+                    Err(e) => self.pairing = e,
+                },
                 Reply::FleetModels(r) => {
                     self.fleet = match r { Ok(v) if v.is_empty() => Err("Lugosi knows no model servers on the fleet.".into()), other => other };
                 }
@@ -580,7 +604,15 @@ impl App {
                             self.mcp_tools.extend(tools.into_iter().map(|t| (i, t)));
                             format!("{}{n} tool{}", if info.is_empty() { String::new() } else { format!("{info}: ") }, if n == 1 { "" } else { "s" })
                         }
-                        Err(e) => e,
+                        Err(e) => {
+                            // Kaleidoscope forgot the token: pair again from Settings.
+                            if e.contains("401") && self.settings.mcp.get(i).is_some_and(|m| m.name == store::KALEIDOSCOPE && !m.key.is_empty()) {
+                                self.settings.mcp[i].key.clear();
+                                let _ = self.settings.save();
+                                self.status = "Kaleidoscope no longer knows Vegavis. Pair again in Settings > Tool servers.".into();
+                            }
+                            e
+                        }
                     };
                     platform::log(&format!("[vegavis.mcp] {i} {state}"));
                     if let Some(s) = self.mcp_state.get_mut(i) { *s = state; }
@@ -1513,6 +1545,7 @@ impl App {
         let mut edit_file: Option<&'static str> = None;
         let skills = store::skills("");
         let mut import = false;
+        let mut pair = false;
         egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(520.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             let tall = (ctx.content_rect().height() - 300.0).max(240.0);
             egui::ScrollArea::vertical().max_height(tall).show(ui, |ui| {
@@ -1674,10 +1707,23 @@ impl App {
                 }
                 let mut shared = d.mcp.iter().any(|m| m.name == store::KALEIDOSCOPE);
                 if ui.checkbox(&mut shared, "Shared browsing in Kaleidoscope").on_hover_text("Vegavis may open, read and use a Kaleidoscope tab you can watch, and hands it to you for logins and CAPTCHAs. Kaleidoscope's \"Let Vegavis use this window\" must be on too.").changed() {
-                    if shared { d.mcp.push(store::McpServer { name: store::KALEIDOSCOPE.into(), url: store::KALEIDOSCOPE_URL.into(), key: String::new(), enabled: true, lugosi: false }); }
-                    else { d.mcp.retain(|m| m.name != store::KALEIDOSCOPE); }
+                    if shared { d.mcp.push(store::McpServer { name: store::KALEIDOSCOPE.into(), url: store::KALEIDOSCOPE_URL.into(), key: String::new(), enabled: true, lugosi: false }); pair = true; }
+                    else { d.mcp.retain(|m| m.name != store::KALEIDOSCOPE); self.pairing.clear(); }
                 }
             });
+            if let Some(k) = d.mcp.iter().find(|m| m.name == store::KALEIDOSCOPE) {
+                ui.horizontal(|ui| {
+                    let paired = !k.key.is_empty();
+                    let asking = self.pairing.ends_with('\u{2026}');
+                    if !paired {
+                        egui::Frame::new().stroke(Stroke::new(1.5, Color32::from_rgb(0xE5, 0x6B, 0x6F))).corner_radius(4.0).show(ui, |ui| {
+                            if ui.add_enabled(!asking, egui::Button::new("Pair With Kaleidoscope")).on_hover_text("Kaleidoscope asks you to allow Vegavis once; the pairing lasts").clicked() { pair = true; }
+                        });
+                    } else if ui.add_enabled(!asking, egui::Button::new("Pair Again").small()).clicked() { pair = true; }
+                    let note = if !self.pairing.is_empty() { self.pairing.as_str() } else if paired { "Paired." } else { "Not paired yet." };
+                    ui.label(RichText::new(note).size(11.5).weak());
+                });
+            }
             ui.separator();
             ui.label(RichText::new("Voice").strong());
             ui.label(RichText::new("Talk asks out loud and Vegavis reads its answer back. Any provider with OpenAI's audio API works: OpenAI, Groq, a local whisper.cpp or Speaches server.").size(11.5).weak());
@@ -1720,6 +1766,9 @@ impl App {
                 if ui.button("Cancel").clicked() { done = Some(false); }
             });
         });
+        if pair {
+            if let Some(w) = &self.worker { w.send(Job::Pair); self.pairing = "Answer Kaleidoscope's card to let Vegavis in\u{2026}".into(); }
+        }
         let secrets_changed = secrets != store::secrets();
         if let Some((endpoint, key)) = find_fleet {
             if let Some(w) = &self.worker { w.send(Job::FleetModels { endpoint, key }); self.fleet = Err("Asking Lugosi\u{2026}".into()); }
@@ -1926,7 +1975,5 @@ fn short_wait(secs: u64) -> String {
     if m < 60 { format!("{m} min") } else if m < 48 * 60 { format!("{} h", m.div_ceil(60)) } else { format!("{} days", m / (24 * 60)) }
 }
 
-/// A tool server's token: Kaleidoscope's comes from the file it writes.
-fn mcp_key(s: &store::McpServer) -> String {
-    if s.key.is_empty() && s.name == store::KALEIDOSCOPE { std::fs::read_to_string(store::KALEIDOSCOPE_TOKEN).map(|t| t.trim().to_string()).unwrap_or_default() } else { s.key.clone() }
-}
+/// A tool server's token (Kaleidoscope's comes from pairing).
+fn mcp_key(s: &store::McpServer) -> String { s.key.clone() }

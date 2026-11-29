@@ -14,8 +14,12 @@ needs no new transport, and any other MCP client can use the browser too.
 
 - Loopback only; refuses other addresses. One agent tab at a time, marked with a
   coloured frame and "Vegavis is using this tab" in the address bar.
-- Every request needs the token Kaleidoscope writes to `/data/kaleidoscope-agent.token`
-  (Vegavis reads it and sends it as `Authorization: Bearer`).
+- Every request needs a token from pairing (programs can't read each other's folders):
+  `POST /pair {"name":"Vegavis"}` shows the person a "Vegavis wants to use
+  Kaleidoscope [Allow] [Don't Allow]" card. Allow answers 200
+  `{"token":"<64 hex>","endpoint":"http://127.0.0.1:9223/mcp"}`, Don't Allow 403, a
+  pairing already open 409. Vegavis keeps the token in its own settings and sends it as
+  `Authorization: Bearer`; it lasts across Kaleidoscope runs, and a 401 means pair again.
 - Passwords, cookies and the autofill vault never cross this interface. Fields of
   type password are reported as `[password field]` with no value.
 
@@ -46,6 +50,8 @@ and posts a Bell notification. Vegavis's chat shows "Waiting for you in Kaleidos
 ## Vegavis side (done in apps/vegavis)
 
 Settings > Tool servers gets a built-in "Kaleidoscope" entry (off until the person
-turns it on) pointing at `http://127.0.0.1:9223/mcp` with the token file. Tools
+turns it on) pointing at `http://127.0.0.1:9223/mcp`. Turning it on pairs (and
+"Pair With Kaleidoscope" / "Pair Again" do it later); until paired the button is
+highlighted and Vegavis doesn't connect. A 401 clears the token and says to pair again. Tools
 without `readOnlyHint` ask the person before running, as for any MCP server; the person
 can "Always allow in this chat".

@@ -46,6 +46,8 @@ fn main() {
         // VEGAVIS_MCP=URL adds a tool server; VEGAVIS_MCP_CALL="TOOL {json}" runs one of its tools.
         let mcp = std::env::var("VEGAVIS_MCP").map(|u| format!(",\"mcp\":[{{\"name\":\"test\",\"url\":\"{u}\"}}]")).unwrap_or_default();
         // VEGAVIS_LUGOSI=URL|TOKEN adds a Lugosi control plane instead.
+        // VEGAVIS_PAIR=1 adds Kaleidoscope (unpaired) and pairs with it.
+        let mcp = if std::env::var("VEGAVIS_PAIR").is_ok() { format!(",\"mcp\":[{{\"name\":\"{}\",\"url\":\"{}\"}}]", store::KALEIDOSCOPE, store::KALEIDOSCOPE_URL) } else { mcp };
         let mcp = std::env::var("VEGAVIS_LUGOSI").map(|l| { let (u, t) = l.split_once('|').unwrap_or((&l, "")); format!(",\"mcp\":[{{\"name\":\"lugosi\",\"url\":\"{u}\",\"key\":\"{t}\",\"kind\":\"lugosi\"}}]") }).unwrap_or(mcp);
         // VEGAVIS_SECRETS=JSON writes secrets.json (the vault) for the run.
         if let Ok(v) = std::env::var("VEGAVIS_SECRETS") { let _ = std::fs::write("secrets.json", v); }
@@ -130,7 +132,8 @@ fn main() {
                 asked = true;
             }
             if std::env::var("VEGAVIS_APPROVE").is_ok() { a.sample_approve(); }
-            if asked && !a.is_busy() && !a.sample_voice_busy() {
+            let pairing = std::env::var("VEGAVIS_PAIR").is_ok() && a.sample_pair(frames == 1);
+            if asked && !a.is_busy() && !a.sample_voice_busy() && !pairing && (std::env::var("VEGAVIS_PAIR").is_err() || frames > 40) {
                 if let (Ok(c), false) = (std::env::var("VEGAVIS_MCP_CALL"), a.sample_mcp_done()) {
                     let (tool, args) = c.split_once(' ').unwrap_or((&c, "{}"));
                     if a.sample_mcp_call(tool, args) { continue; }
@@ -141,6 +144,7 @@ fn main() {
         }
         eprintln!("[live] mcp {}", a.mcp_summary());
         eprintln!("[live] voice state {:?}", a.sample_voice_state());
+        eprintln!("[live] pairing {:?} settings.json kaleidoscope key set: {}", a.sample_pairing(), std::fs::read_to_string("settings.json").unwrap_or_default().contains("k-token-123"));
         let e = a.entries.iter().find(|e| Some(e.id) == a.current);
         eprintln!("[live] server={} frames={frames} models={:?} messages={:?}", a.server, a.models.iter().map(|m| &m.id).collect::<Vec<_>>(), e.map(|e| e.chat.messages.iter().map(|m| (m.role.name(), m.content.chars().take(60).collect::<String>())).collect::<Vec<_>>()));
     }
