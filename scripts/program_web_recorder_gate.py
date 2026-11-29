@@ -153,13 +153,14 @@ def main():
   text=t();assert 'KERNEL PANIC' not in text and '[web.fatal]' not in text and 'panicked' not in text
   report['ok']=True
   print(report)
+  print('--- serial tags ---');print('\n'.join(f'{n} {k}' for k,n in collections.Counter(m.group(1) for m in re.finditer(r'^\[([a-z0-9_.]+)\]',t(),re.M)).most_common(100)))
  except (AssertionError,TimeoutError):
   # Artifacts cannot always be fetched: put the recorder's evidence in the job log.
-  keep=re.compile(r'\[(?:web\.(?:recorder|capture|camera|media|ready)|shell\.program\.(?:launch|denied)|display\.frame\.meter|sched\.pair|boot\.pixel)|PANIC|panic')
+  keep=re.compile(r'\[(?:web\.(?:recorder|capture|camera|media|ready)|shell\.program\.(?:launch|denied)|display\.frame\.meter|sched\.pair|boot\.pixel|shell\.surface\.unknown|shell\.app\.)|PANIC|panic')
   print('--- webrecorder serial excerpt ---');print('\n'.join([l for l in t().splitlines() if keep.search(l)][-150:]))
   # What else the machine was busy with: the most frequent serial tags, and the boot lines.
   tags=collections.Counter(m.group(1) for m in re.finditer(r'^\[([a-z0-9_.]+)\]',t(),re.M))
-  print('--- serial tags ---');print('\n'.join(f'{n} {k}' for k,n in tags.most_common(40)))
+  print('--- serial tags ---');print('\n'.join(f'{n} {k}' for k,n in tags.most_common(100)))
   print('--- boot lines ---');print('\n'.join([l for l in t().splitlines() if l.startswith(('[boot.views','[boot.program','[boot.memory','[boot.pixel','[sched','[stats'))][:80]))
   raise
  finally:
