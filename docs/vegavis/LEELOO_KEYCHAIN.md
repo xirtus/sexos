@@ -1,6 +1,6 @@
 # Leeloo keychain (one secrets store for every app and agent)
 
-Status: proposal from the Vegavis thread, 2026-11-29. Andreas agreed: the secrets
+Status: agreed 2026-11-29; the Leeloo thread builds it after Wink sign-in at the lock screen. Andreas agreed: the secrets
 vault belongs to Leeloo, kept on the device, with Passport holding only an
 encrypted sync copy. It replaces Vegavis's own `secrets.json`.
 
@@ -8,9 +8,9 @@ encrypted sync copy. It replaces Vegavis's own `secrets.json`.
 
 | place | holds | can read values |
 |---|---|---|
-| Leeloo Multipass on the device | the keychain (master copy), sealed with the device key | the keychain service only |
+| Leeloo Multipass on the device (Files, beside the account store, sealed like the encrypted home) | the keychain (master copy) | the keychain service only |
 | Collar | who may use which entry, for which hosts, until when (grants) | no |
-| Leeloo Passport (opt-in sync) | the keychain encrypted on the device, plus its version | no (end-to-end encrypted) |
+| Leeloo Passport (opt-in sync) | one more small record in the Trousseau backup (#906); no new endpoint | no (end-to-end encrypted) |
 
 Passport stays small on purpose: only small encrypted records (keys, keychain,
 recovery shares, the device list). Files, chats and models never go to Passport; they
@@ -23,25 +23,22 @@ sync between the person's own devices or to storage the person chooses.
 Names are what agents see (`GITHUB_TOKEN`); values never leave the keychain service
 except into the outgoing request.
 
-## Interface (IPC to the keychain service, brokered by Collar)
+## Interface: `sex_pdx::keychain` (op 0x2DC, to be confirmed by the Leeloo thread)
 
-- `list(app)`: names, kinds, hosts and notes the app may use; never values.
-- `fill(app, request_bytes, host)`: replaces `{{secret NAME}}` in an outgoing request
-  for a host the entry allows, and returns the bytes for the network service to send
-  (or sends them itself, so the app never holds the filled request). Each use is
-  logged with app, name, host and time.
-- `redact(app, answer_bytes)`: takes any echoed value back out.
-- `add/update/prune(name, ...)`: only from Tatami's Keychain page or an app's own
-  "Save to keychain" prompt, which the person confirms with a passkey.
+- `LIST(app)`: names, kinds, hosts and notes the app may use; never values.
+- `FILL_SEND(app, request_bytes, host)`: fills `{{secret NAME}}` for a host the entry
+  allows and hands the bytes straight to the network service; no app ever holds a
+  filled request. The answer comes back already redacted (redaction is internal).
+- `ADD / UPDATE / PRUNE`: only from Tatami's Keychain page, confirmed with the passkey
+  or Wink. An app's "Save to keychain" asks Tatami to show that prompt.
+- `USES`: the log of every use (app, name, host, time).
 - Grants: first use of an entry by an app asks the person (Keyholder flow): once,
-  for this chat or task, or until a date. Spending entries (kind `card`) always ask,
-  with the amount and the merchant.
+  for this chat or task, or until a date. Card entries always ask, with amount and merchant.
 
 ## Vegavis side
 
 Nothing the model sees changes: it writes `{{secret NAME}}` and calls `list_secrets`.
-`apps/vegavis/src/net.rs http()` calls `fill`/`redact` instead of vegavis-core
-`vault`, and Settings > Secrets opens the Tatami Keychain page. Until the service
+`apps/vegavis/src/net.rs http()` calls `FILL_SEND` instead of vegavis-core `vault`, and Settings > Secrets opens the Tatami Keychain page. Until the service
 exists, Vegavis keeps its local vault and imports it once on first run.
 
 ## Kaleidoscope

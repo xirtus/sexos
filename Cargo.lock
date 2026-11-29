@@ -10612,7 +10612,7 @@ dependencies = [
 [[package]]
 name = "vegavis-core"
 version = "0.1.0"
-source = "git+https://github.com/xirtus/Vegavis?rev=612c881525ba90f33b63b96e2891c3cde7f86885#612c881525ba90f33b63b96e2891c3cde7f86885"
+source = "git+https://github.com/xirtus/Vegavis?rev=f1e4f37b97a63d32c15975e4f5aad63ebfb66a88#612c881525ba90f33b63b96e2891c3cde7f86885"
 
 [[package]]
 name = "vello_common"
