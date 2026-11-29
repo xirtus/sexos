@@ -29,3 +29,12 @@ browser's work out of the shared caches. A timing run with the old sizes got 14.
 `SceneSnapshot` now copies only bound slots (active, or with a surface or owner id),
 remembers them in a 64-bit mask, and scrubs only those; a failed capture still scrubs
 every slot. A frame now costs what the open windows need, whatever the table holds.
+
+## `seeked` reports the time the seek landed on (2026-11-29)
+
+The MSE gate's seek test saw `seeked 7.5` for a seek to 6.0 on this branch's slower
+runs: Kaleidoscope sends a media report only when its loop comes round, and by then
+playback had run on for a second and a half. The media element now keeps where a seek
+landed and sends that time in the report that carries `seeked`, as other browsers give
+`currentTime` as the seek target in the `seeked` handler. Later reports carry the
+playing time again.
