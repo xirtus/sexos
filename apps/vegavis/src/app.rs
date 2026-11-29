@@ -22,7 +22,8 @@ use egui::{Align, Color32, Key, KeyboardShortcut, Layout, Modifiers, RichText, S
 use vegavis_core::agent::{Gate, Next, Pending, Turn};
 use vegavis_core::chat::{Chat, Message, Role};
 use vegavis_core::http::Endpoint;
-use vegavis_core::openai::{chat_request_with, Assembler, ModelInfo, Usage};
+use vegavis_core::openai::{Assembler, ModelInfo, Usage};
+use vegavis_core::provider::{self, Kind};
 use vegavis_core::checkpoint::Checkpoints;
 use vegavis_core::mcp::McpTool;
 use vegavis_core::edit::{self, Change};
@@ -73,6 +74,11 @@ pub struct App {
     fallbacks: Vec<String>,
     /// The id of the model list asked last; replies to older asks are ignored.
     models_job: u64,
+    /// Each provider's models and state, by its index in the settings.
+    provider_models: Vec<Vec<ModelInfo>>,
+    provider_state: Vec<String>,
+    /// The provider and model picked last: new chats start with them.
+    last_pick: Option<(String, String)>,
     /// Tool servers' tools, with the index of their server in the settings.
     mcp_tools: Vec<(usize, McpTool)>,
     /// Each tool server's state, by index: "Connecting...", "notes 1.2: 4 tools", an error.
@@ -106,10 +112,12 @@ impl App {
             focus_search: false, focus_composer: true, worker: if network { Some(Worker::start()) } else { None },
             live: None, turn: Turn::new(), always: Default::default(), checkpoints: Default::default(), waiting: None, next_job: 1, models: Vec::new(), models_state: String::new(),
             server: String::new(), fallbacks: Vec::new(), models_job: 0,
+            provider_models: Vec::new(), provider_state: Vec::new(), last_pick: None,
             mcp_tools: Vec::new(), mcp_state: Vec::new(), tool_running: None,
             status: String::new(), last_usage: None, stick_to_bottom: true, editing: None,
         };
         app.refresh_models();
+        app.refresh_providers();
         app.refresh_mcp();
         app
     }
@@ -155,6 +163,33 @@ impl App {
 
     fn endpoint(&self) -> Option<Endpoint> { Endpoint::parse(&self.server) }
 
+    /// Asks every enabled provider for its models.
+    pub fn refresh_providers(&mut self) {
+        let n = self.settings.providers.len();
+        self.provider_models = vec![Vec::new(); n];
+        self.provider_state = vec![String::new(); n];
+        for (i, p) in self.settings.providers.iter().enumerate() {
+            if !p.enabled { self.provider_state[i] = "Off".into(); continue; }
+            let Some(endpoint) = Endpoint::parse(&p.url) else { self.provider_state[i] = "The address isn't valid.".into(); continue };
+            let Some(w) = &self.worker else { continue };
+            self.provider_state[i] = "Connecting\u{2026}".into();
+            w.send(Job::ProviderModels { index: i, endpoint, key: p.key.clone(), kind: p.kind });
+        }
+    }
+
+    /// Where chat `chat`'s answers come from: its provider, or the server found by itself.
+    fn target(&self, chat: &Chat) -> Result<(Endpoint, String, Kind), String> {
+        if chat.provider.is_empty() {
+            let e = self.endpoint().ok_or_else(|| String::from("The server address in Settings isn't valid."))?;
+            return Ok((e, self.settings.key.clone(), Kind::OpenAi));
+        }
+        let p = self.settings.providers.iter().find(|p| p.name == chat.provider)
+            .ok_or_else(|| format!("This chat uses {}, which isn't in Settings any more. Pick another model.", chat.provider))?;
+        if !p.enabled { return Err(format!("{} is turned off in Settings.", p.name)); }
+        let e = Endpoint::parse(&p.url).ok_or_else(|| format!("The address of {} isn't valid.", p.name))?;
+        Ok((e, p.key.clone(), p.kind))
+    }
+
     /// Finds a server and asks it for its models, in this order: Zebra on this
     /// computer (the fastest and most private), the server in the settings, then the
     /// computers Vegavis knows nearby (the Tether's Mac), so Zebra on the Mac answers
@@ -199,6 +234,7 @@ impl App {
         let mut chat = Chat::new();
         chat.created = now;
         chat.model = self.settings.model.clone();
+        if let Some((p, m)) = &self.last_pick { chat.provider = p.clone(); chat.model = m.clone(); }
         chat.system = self.settings.system.clone();
         chat.sampling.temperature = Some(self.settings.temperature);
         chat.sampling.max_tokens = Some(self.settings.max_tokens);
@@ -240,8 +276,9 @@ impl App {
 
     /// Sends the chat as it stands and starts taking the answer.
     fn ask(&mut self, id: u64) {
-        let Some(endpoint) = self.endpoint() else { self.status = "The server address in Settings isn't valid.".into(); return };
         let Some(e) = self.entries.iter().find(|e| e.id == id) else { return };
+        let (endpoint, key, kind) = match self.target(&e.chat) { Ok(t) => t, Err(err) => { self.status = err; return } };
+        let provider_index = self.settings.providers.iter().position(|p| p.name == e.chat.provider);
         let skills = store::skills(&e.chat.project);
         let extra: Vec<tools::Tool> = self.mcp_tools.iter().map(|(_, t)| t.tool.clone()).collect();
         let body = {
@@ -253,14 +290,20 @@ impl App {
             }
             // Working in a project: say where, and how to change files safely.
             if !c.project.is_empty() { c.system.push_str(&format!("\n\nYou are working in the project folder {}. File tool paths are relative to it. Look before you change anything: list_folder and search_files to find code, read_file before edit_file. Prefer edit_file with a small exact old_text over rewriting whole files. Every change is shown to the person as a diff, and they can roll an answer's changes back.", short_path(&c.project))); }
-            chat_request_with(&c, &tools::specs_for(&chat_tools(&c)), &extra, true)
+            // Anthropic-style servers have no default model: take the provider's first.
+            if c.model.is_empty() {
+                if let Some(m) = provider_index.and_then(|i| self.provider_models.get(i)).and_then(|m| m.first()) { c.model = m.id.clone(); }
+            }
+            if kind == Kind::Anthropic && c.model.is_empty() { self.status = format!("{} hasn't listed its models yet. Pick one, or check its key in Settings.", c.provider); return; }
+            provider::chat_body(kind, &c, &tools::specs_for(&chat_tools(&c)), &extra, true)
         };
+        platform::log(&format!("[vegavis.ask] provider={} kind={} model={}", if e.chat.provider.is_empty() { "found" } else { &e.chat.provider }, kind.name(), e.chat.model));
         let cancel = Arc::new(AtomicBool::new(false));
         let job = self.next_job;
         self.next_job += 1;
         self.status.clear();
         match &self.worker {
-            Some(w) => w.send(Job::Chat { endpoint, key: self.settings.key.clone(), body, cancel: cancel.clone(), id: job }),
+            Some(w) => w.send(Job::Chat { endpoint, key, kind, body, cancel: cancel.clone(), id: job }),
             None => { self.status = "This window has no network.".into(); return; }
         }
         self.live = Some(Live { id: job, chat: id, asm: Assembler::new(), cancel, started: 0.0, first_token: None });
@@ -310,6 +353,15 @@ impl App {
                         self.run_tools();
                     }
                 }
+                Reply::ProviderModels(i, r) => {
+                    let name = self.settings.providers.get(i).map(|p| p.name.clone()).unwrap_or_default();
+                    let state = match r {
+                        Ok(m) => { let n = m.len(); if let Some(slot) = self.provider_models.get_mut(i) { *slot = m; } format!("{n} model{}", if n == 1 { "" } else { "s" }) }
+                        Err(e) => e,
+                    };
+                    platform::log(&format!("[vegavis.provider] {name} {state}"));
+                    if let Some(s) = self.provider_state.get_mut(i) { *s = state; }
+                }
                 Reply::Models(id, _) if id != self.models_job => {}
                 Reply::Models(_, Ok(m)) => {
                     platform::log(&format!("[vegavis.server] {} models={}", self.server, m.len()));
@@ -336,7 +388,8 @@ impl App {
                 Reply::Finished(id, result) => {
                     let Some(l) = self.live.take_if(|l| l.id == id) else { continue };
                     // A server that went away: look again (this computer first) for the next question.
-                    if matches!(&result, Err(e) if e.starts_with("Can't reach") || e.contains("closed the connection")) { self.refresh_models(); }
+                    let found = self.entries.iter().find(|e| e.id == l.chat).is_none_or(|e| e.chat.provider.is_empty());
+                    if found && matches!(&result, Err(e) if e.starts_with("Can't reach") || e.contains("closed the connection")) { self.refresh_models(); }
                     self.finish(l, result, time, false);
                 }
             }
@@ -534,6 +587,15 @@ impl App {
         if let Some(e) = self.entry(chat) { let mut m = Message::new(Role::Assistant, ""); m.tool_calls.push(call.clone()); e.chat.messages.push(m); }
         self.dispatch_mcp(chat, &call.id, &call.name, &call.arguments)
     }
+    #[cfg(not(target_os = "hermit"))]
+    /// Host live test: once the first provider has listed its models, picks its first one; whether it has.
+    pub fn sample_provider_ready(&mut self) -> bool {
+        let Some(m) = self.provider_models.first().and_then(|m| m.first()) else { return false };
+        let pick = (self.settings.providers[0].name.clone(), m.id.clone());
+        if let Some(e) = self.current_entry() { e.chat.provider = pick.0.clone(); e.chat.model = pick.1.clone(); }
+        self.last_pick = Some(pick);
+        true
+    }
     /// Host screenshots: the Settings window open.
     #[cfg(not(target_os = "hermit"))]
     pub fn sample_settings(&mut self) { self.draft_settings = Some(self.settings.clone()); }
@@ -693,6 +755,12 @@ impl App {
     fn toolbar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let models: Vec<String> = self.models.iter().map(|m| m.id.clone()).collect();
         let models_state = self.models_state.clone();
+        let local = self.server_label();
+        // The other providers' models, grouped under their names.
+        let groups: Vec<(String, String, Vec<String>)> = self.settings.providers.iter().enumerate().filter(|(_, p)| p.enabled).map(|(i, p)| {
+            (p.name.clone(), self.provider_state.get(i).cloned().unwrap_or_default(), self.provider_models.get(i).map(|m| m.iter().map(|x| x.id.clone()).collect()).unwrap_or_default())
+        }).collect();
+        let mut pick: Option<(String, String)> = None;
         let mut refresh = false;
         let usage = self.last_usage;
         let Some(id) = self.current else {
@@ -710,12 +778,20 @@ impl App {
             if ui.add_enabled(!busy, egui::Button::new(RichText::new(format!("Folder: {folder}")).size(12.5))).on_hover_text("The project folder Vegavis may read, search and edit in this chat (Ctrl+Shift+O)").clicked() { choose = true; }
             if undo_n > 0 && ui.add_enabled(!busy, egui::Button::new(RichText::new(format!("Undo changes ({undo_n})")).size(12.5))).on_hover_text("Put back the files the last answer changed").clicked() { undo = true; }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("\u{21BB}").on_hover_text("Reload the server's models").clicked() { refresh = true; }
-                let shown = if e.chat.model.is_empty() { models.first().cloned().unwrap_or_else(|| "Server default".into()) } else { e.chat.model.clone() };
+                if ui.button("\u{21BB}").on_hover_text("Reload the models").clicked() { refresh = true; }
+                let model = if e.chat.model.is_empty() { if e.chat.provider.is_empty() { models.first().cloned().unwrap_or_else(|| "Server default".into()) } else { "Default model".into() } } else { e.chat.model.clone() };
+                let shown = if e.chat.provider.is_empty() { model } else { format!("{model}  \u{00B7}  {}", e.chat.provider) };
                 ui.add_enabled_ui(!busy, |ui| {
-                    egui::ComboBox::from_id_salt("model").selected_text(RichText::new(shown).size(13.0)).width(240.0).show_ui(ui, |ui| {
-                        if models.is_empty() { ui.label(if models_state.is_empty() { "No models".into() } else { models_state.clone() }); }
-                        for m in &models { if ui.selectable_label(e.chat.model == *m, m).clicked() { e.chat.model = m.clone(); } }
+                    egui::ComboBox::from_id_salt("model").selected_text(RichText::new(shown).size(13.0)).width(300.0).height(420.0).show_ui(ui, |ui| {
+                        ui.label(RichText::new(&local).size(11.5).strong().color(p.dim));
+                        if models.is_empty() { ui.label(RichText::new(if models_state.is_empty() { "No models".into() } else { models_state.clone() }).size(12.0).weak()); }
+                        for m in &models { if ui.selectable_label(e.chat.provider.is_empty() && e.chat.model == *m, m).clicked() { pick = Some((String::new(), m.clone())); } }
+                        for (name, state, list) in &groups {
+                            ui.separator();
+                            ui.label(RichText::new(name).size(11.5).strong().color(p.dim));
+                            if list.is_empty() { ui.label(RichText::new(if state.is_empty() { "No models" } else { state.as_str() }).size(12.0).weak()); }
+                            for m in list { if ui.selectable_label(e.chat.provider == *name && e.chat.model == *m, m).clicked() { pick = Some((name.clone(), m.clone())); } }
+                        }
                     });
                 });
                 if let Some((u, secs)) = usage {
@@ -723,7 +799,17 @@ impl App {
                 }
             });
         });
-        if refresh { self.refresh_models(); }
+        if let Some((prov, m)) = pick {
+            if let Some(e) = self.entry(id) {
+                // Thinking signatures belong to the model that wrote them.
+                if e.chat.provider != prov { for msg in &mut e.chat.messages { msg.blocks.clear(); } }
+                e.chat.provider = prov.clone();
+                e.chat.model = m.clone();
+                e.unsaved = true;
+            }
+            self.last_pick = Some((prov, m));
+        }
+        if refresh { self.refresh_models(); self.refresh_providers(); }
         if choose { self.choose_project(); }
         if undo { self.undo_changes(id); }
     }
@@ -922,6 +1008,7 @@ impl App {
         let mut open = true;
         let mut done: Option<bool> = None;
         let states = self.mcp_state.clone();
+        let provider_states = self.provider_state.clone();
         let skills = store::skills("");
         let mut import = false;
         egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(520.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
@@ -954,6 +1041,35 @@ impl App {
             });
             ui.add_space(8.0);
             ui.label(RichText::new("Server, model, temperature, length and instructions apply to new chats.").size(11.5).weak());
+            ui.separator();
+            ui.label(RichText::new("Providers").strong());
+            ui.label(RichText::new("Other places a chat can ask: cloud services and other servers. Each chat picks its model from the list on the toolbar. Zebra on this computer or your Mac needs no entry.").size(11.5).weak());
+            let mut remove = None;
+            for (i, pr) in d.providers.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut pr.enabled, "");
+                    ui.add(egui::TextEdit::singleline(&mut pr.name).desired_width(90.0).hint_text("name"));
+                    egui::ComboBox::from_id_salt(("kind", i)).selected_text(RichText::new(pr.kind.label()).size(12.0)).width(130.0).show_ui(ui, |ui| {
+                        for k in [Kind::OpenAi, Kind::Anthropic] { ui.selectable_value(&mut pr.kind, k, k.label()); }
+                    });
+                    let bad = !pr.url.is_empty() && Endpoint::parse(&pr.url).is_none();
+                    ui.add(egui::TextEdit::singleline(&mut pr.url).desired_width(170.0).hint_text("https://host/v1").text_color_opt(bad.then_some(Color32::from_rgb(0xE5, 0x6B, 0x6F))));
+                    ui.add(egui::TextEdit::singleline(&mut pr.key).password(true).desired_width(80.0).hint_text("API key"));
+                    if ui.small_button("Remove").clicked() { remove = Some(i); }
+                });
+                if let Some(st) = provider_states.get(i).filter(|s| !s.is_empty()) { ui.label(RichText::new(st).size(11.0).weak()); }
+            }
+            if let Some(i) = remove { d.providers.remove(i); }
+            ui.menu_button("Add Provider", |ui| {
+                for pr in provider::PRESETS {
+                    if ui.button(pr.name).clicked() {
+                        d.providers.push(store::Provider { name: pr.name.into(), kind: pr.kind, url: pr.url.into(), key: String::new(), enabled: true });
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button("Other Server\u{2026}").clicked() { d.providers.push(store::Provider { enabled: true, ..Default::default() }); ui.close(); }
+            });
             ui.separator();
             ui.label(RichText::new("Tool servers (MCP)").strong());
             ui.label(RichText::new("Their tools join every chat. Tools a server marks read-only run at once; the others ask you first. Streamable HTTP addresses, such as http://192.168.1.177:8931/mcp.").size(11.5).weak());
@@ -992,10 +1108,12 @@ impl App {
             (_, Some(true)) => {
                 let reconnect = d.endpoint != self.settings.endpoint || d.key != self.settings.key;
                 let tools_changed = d.mcp != self.settings.mcp;
+                let providers_changed = d.providers != self.settings.providers;
                 self.settings = d;
                 if tools_changed { self.refresh_mcp(); }
                 if let Err(e) = self.settings.save() { self.status = format!("Couldn't keep the settings: {e}"); }
                 if reconnect { self.refresh_models(); }
+                if providers_changed { self.refresh_providers(); }
             }
             (false, _) | (_, Some(false)) => {}
             (true, None) => self.draft_settings = Some(d),

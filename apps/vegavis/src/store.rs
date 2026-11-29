@@ -4,6 +4,7 @@
 use vegavis_core::chat::Chat;
 use vegavis_core::file;
 use vegavis_core::json::{self, obj, Value};
+use vegavis_core::provider::Kind;
 
 pub const CHATS: &str = "chats";
 const SETTINGS: &str = "settings.json";
@@ -12,8 +13,15 @@ const SETTINGS: &str = "settings.json";
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct McpServer { pub name: String, pub url: String, pub key: String, pub enabled: bool }
 
+/// Somewhere else answers can come from: another server, a cloud service. Zebra on
+/// this computer (or the Mac) is found by itself and needs no entry.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Provider { pub name: String, pub kind: Kind, pub url: String, pub key: String, pub enabled: bool }
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    /// Providers each chat may pick from, besides the server found by itself.
+    pub providers: Vec<Provider>,
     /// Tool servers whose tools every chat may use.
     pub mcp: Vec<McpServer>,
     /// The server: Zebra's `zebra serve` by default.
@@ -34,7 +42,7 @@ pub const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:8080/v1";
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            mcp: Vec::new(), endpoint: DEFAULT_ENDPOINT.into(), key: String::new(), model: String::new(),
+            providers: Vec::new(), mcp: Vec::new(), endpoint: DEFAULT_ENDPOINT.into(), key: String::new(), model: String::new(),
             system: vegavis_core::chat::DEFAULT_SYSTEM.into(), temperature: 0.7, max_tokens: 4096, text_size: 14.5,
         }
     }
@@ -50,8 +58,12 @@ impl Settings {
             name: m.str_of("name").into(), url: m.str_of("url").into(), key: m.str_of("key").into(),
             enabled: m.get("enabled").and_then(Value::as_bool).unwrap_or(true),
         }).collect()).unwrap_or_default();
+        let providers = v.get("providers").and_then(Value::as_array).map(|a| a.iter().map(|p| Provider {
+            name: p.str_of("name").into(), kind: Kind::from_name(p.str_of("kind")), url: p.str_of("url").into(), key: p.str_of("key").into(),
+            enabled: p.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+        }).collect()).unwrap_or_default();
         Settings {
-            mcp, endpoint: s("endpoint", &d.endpoint), key: s("key", ""), model: s("model", ""), system: s("system", &d.system),
+            providers, mcp, endpoint: s("endpoint", &d.endpoint), key: s("key", ""), model: s("model", ""), system: s("system", &d.system),
             temperature: v.get("temperature").and_then(Value::as_f64).map(|x| x as f32).unwrap_or(d.temperature),
             max_tokens: v.get("max_tokens").and_then(Value::as_u64).map(|x| x as u32).unwrap_or(d.max_tokens),
             text_size: v.get("text_size").and_then(Value::as_f64).map(|x| (x as f32).clamp(10.0, 24.0)).unwrap_or(d.text_size),
@@ -62,6 +74,7 @@ impl Settings {
             ("endpoint", self.endpoint.as_str().into()), ("key", self.key.as_str().into()), ("model", self.model.as_str().into()),
             ("system", self.system.as_str().into()), ("temperature", self.temperature.into()), ("max_tokens", self.max_tokens.into()),
             ("text_size", self.text_size.into()),
+            ("providers", Value::Array(self.providers.iter().map(|p| obj([("name", p.name.as_str().into()), ("kind", p.kind.name().into()), ("url", p.url.as_str().into()), ("key", p.key.as_str().into()), ("enabled", p.enabled.into())])).collect())),
             ("mcp", Value::Array(self.mcp.iter().map(|m| obj([("name", m.name.as_str().into()), ("url", m.url.as_str().into()), ("key", m.key.as_str().into()), ("enabled", m.enabled.into())])).collect())),
         ]);
         std::fs::write(SETTINGS, v.to_json()).map_err(|e| e.to_string())

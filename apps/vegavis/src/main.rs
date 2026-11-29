@@ -43,7 +43,12 @@ fn main() {
     if live {
         // VEGAVIS_MCP=URL adds a tool server; VEGAVIS_MCP_CALL="TOOL {json}" runs one of its tools.
         let mcp = std::env::var("VEGAVIS_MCP").map(|u| format!(",\"mcp\":[{{\"name\":\"test\",\"url\":\"{u}\"}}]")).unwrap_or_default();
-        let _ = std::fs::write("settings.json", format!("{{\"endpoint\":\"{}\",\"max_tokens\":24{mcp}}}", args.get(3).cloned().unwrap_or_default()));
+        // VEGAVIS_PROVIDER="NAME|KIND|URL|KEY" adds a provider and asks its first model.
+        let provider = std::env::var("VEGAVIS_PROVIDER").map(|p| {
+            let f: Vec<&str> = p.split('|').collect();
+            format!(",\"providers\":[{{\"name\":\"{}\",\"kind\":\"{}\",\"url\":\"{}\",\"key\":\"{}\"}}]", f[0], f.get(1).unwrap_or(&""), f.get(2).unwrap_or(&""), f.get(3).unwrap_or(&""))
+        }).unwrap_or_default();
+        let _ = std::fs::write("settings.json", format!("{{\"endpoint\":\"{}\",\"max_tokens\":24{mcp}{provider}}}", args.get(3).cloned().unwrap_or_default()));
     }
     let mut a = app::App::new(live);
     if which == "chat" { sample(&mut a); }
@@ -55,6 +60,10 @@ fn main() {
         std::fs::create_dir_all("skills/release-notes").unwrap();
         std::fs::write("skills/release-notes/SKILL.md", "---\nname: release-notes\ndescription: Write release notes from a list of merged changes, grouped by what people notice.\n---\nSteps...").unwrap();
         a.settings.mcp = vec![store::McpServer { name: "github".into(), url: "http://192.168.1.177:8931/mcp".into(), key: "x".into(), enabled: true }];
+        a.settings.providers = vec![
+            store::Provider { name: "Anthropic".into(), kind: vegavis_core::provider::Kind::Anthropic, url: "https://api.anthropic.com/v1".into(), key: "sk-ant-x".into(), enabled: true },
+            store::Provider { name: "Ollama on the Mac".into(), kind: vegavis_core::provider::Kind::OpenAi, url: "http://192.168.1.177:11434/v1".into(), key: String::new(), enabled: true },
+        ];
         a.sample_settings();
     }
     let ctx = sex_egui::new_context();
@@ -69,7 +78,8 @@ fn main() {
             let out = ctx.run_ui(sex_egui::raw_input(w, h, 1.0, 1.0, t, vec![]), |ui| a.ui(ui));
             painter.paint(&ctx, out, &mut sex_egui::raster::Target { pixels: &mut pixels, width: w, height: h, stride: w });
             frames += 1;
-            if !asked && !a.models.is_empty() { a.composer = args.get(4).cloned().unwrap_or_else(|| "Hello".into()); a.send(); asked = true; }
+            let ready = if std::env::var("VEGAVIS_PROVIDER").is_ok() { a.sample_provider_ready() } else { !a.models.is_empty() };
+            if !asked && ready { a.composer = args.get(4).cloned().unwrap_or_else(|| "Hello".into()); a.send(); asked = true; }
             if asked && !a.is_busy() {
                 if let (Ok(c), false) = (std::env::var("VEGAVIS_MCP_CALL"), a.sample_mcp_done()) {
                     let (tool, args) = c.split_once(' ').unwrap_or((&c, "{}"));

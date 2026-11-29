@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The network side, on its own thread so the window never waits: it takes jobs
 //! (a chat request, a model list) and sends back each streamed payload as it arrives.
-//! Connections are SexOS TCP through `std::net` (sex-std), or the host's on a PC.
+//! Connections are SexOS TCP through `std::net` (sex-std), with TLS from SexOS's network
+//! service for https providers, or the host's TCP on a PC.
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,6 +14,7 @@ use vegavis_core::backend::{Backend, Connector, Flow, HttpBackend, Transport};
 use vegavis_core::http::Endpoint;
 use vegavis_core::mcp::{McpClient, McpTool};
 use vegavis_core::openai::ModelInfo;
+use vegavis_core::provider::Kind;
 
 struct Tcp(TcpStream);
 impl Transport for Tcp {
@@ -24,8 +26,8 @@ struct Net;
 impl Connector for Net {
     fn connect(&mut self, e: &Endpoint) -> Result<Box<dyn Transport>, String> {
         crate::platform::log(&format!("[vegavis.dial] {}", e.url()));
-        if e.tls { return Err("https servers come with TLS in a later Vegavis; use an http:// address for now.".into()); }
         let s = TcpStream::connect((e.host.as_str(), e.port)).map_err(|err| format!("Can't reach {}: {err}", e.url()))?;
+        if e.tls { tls(&s, &e.host).map_err(|err| format!("Can't make a secure connection to {}: {err}", e.url()))?; }
         // A big model's first token can take a while; a dead server can't hang forever.
         let _ = s.set_read_timeout(Some(Duration::from_secs(600)));
         let _ = s.set_nodelay(true);
@@ -33,9 +35,27 @@ impl Connector for Net {
     }
 }
 
+/// Turns the connected stream into TLS to `host`: SexOS's network service runs the
+/// session and checks the certificate; the stream keeps carrying plain bytes.
+#[cfg(target_os = "hermit")]
+fn tls(s: &TcpStream, host: &str) -> Result<(), String> {
+    use std::os::hermit::io::AsRawFd;
+    match unsafe { sex_std::sys::sys_tls_start(s.as_raw_fd(), host.as_ptr(), host.len()) } {
+        0 => Ok(()),
+        -129 => Err("its certificate isn't trusted".into()),
+        e => Err(format!("TLS failed ({e})")),
+    }
+}
+
+/// The host build talks plain HTTP only (a local Zebra, a test server).
+#[cfg(not(target_os = "hermit"))]
+fn tls(_: &TcpStream, _: &str) -> Result<(), String> { Err("https needs the SexOS build of Vegavis".into()) }
+
 pub enum Job {
-    Chat { endpoint: Endpoint, key: String, body: String, cancel: Arc<AtomicBool>, id: u64 },
+    Chat { endpoint: Endpoint, key: String, kind: Kind, body: String, cancel: Arc<AtomicBool>, id: u64 },
     Models { endpoint: Endpoint, key: String, id: u64 },
+    /// The models of provider `index` (its place in the settings).
+    ProviderModels { index: usize, endpoint: Endpoint, key: String, kind: Kind },
     /// Connect to tool server `server` (its index in the settings) and list its tools.
     McpList { server: usize, name: String, endpoint: Endpoint, key: String },
     /// Run `original` on a tool server for the model's call `call`.
@@ -47,6 +67,7 @@ pub enum Reply {
     Finished(u64, Result<(), String>),
     /// The answer to the model list asked with this id (older asks are stale).
     Models(u64, Result<Vec<ModelInfo>, String>),
+    ProviderModels(usize, Result<Vec<ModelInfo>, String>),
     McpTools(usize, Result<(String, Vec<McpTool>), String>),
     /// A tool call that ran off the window's thread finished: its call id and result.
     ToolDone(String, String),
@@ -66,8 +87,8 @@ impl Worker {
     pub fn send(&self, job: Job) {
         let tx = self.tx.clone();
         std::thread::spawn(move || match job {
-            Job::Chat { endpoint, key, body, cancel, id } => {
-                let mut b = HttpBackend::new(endpoint, &key, Net);
+            Job::Chat { endpoint, key, kind, body, cancel, id } => {
+                let mut b = HttpBackend::new(endpoint, &key, Net).with_kind(kind);
                 let r = b.chat(&body, &mut |d| {
                     if cancel.load(Ordering::Relaxed) { return Flow::Stop; }
                     let _ = tx.send(Reply::Event(id, d.into()));
@@ -77,6 +98,9 @@ impl Worker {
             }
             Job::Models { endpoint, key, id } => {
                 let _ = tx.send(Reply::Models(id, HttpBackend::new(endpoint, &key, Net).models()));
+            }
+            Job::ProviderModels { index, endpoint, key, kind } => {
+                let _ = tx.send(Reply::ProviderModels(index, HttpBackend::new(endpoint, &key, Net).with_kind(kind).models()));
             }
             Job::McpList { server, name, endpoint, key } => {
                 let mut c = McpClient::new(&name, endpoint, &key, Net);
