@@ -23,8 +23,8 @@ pub enum Text {
 /// Program -> Shell: which keys this program wants besides the usual ones (arg0 =
 /// [`DESKTOP_KEYS`] | [`KEYPAD`]). Shell keeps it for this run of the program.
 pub const OP_KEYS: u64 = 0x62;
-/// Tab, backtick, F1-F10, F12, Scroll Lock and Insert reach the program while it has
-/// focus, instead of Shell. F11 and every Super chord stay Shell's.
+/// Tab, backtick, F1-F10, F12 and Insert reach the program while it has focus,
+/// instead of Shell. F11, Scroll Lock (summon Spindle) and every Super chord stay Shell's.
 pub const DESKTOP_KEYS: u64 = 1;
 /// Numpad keys arrive with [`Key::keypad`] set, so they differ from the grey arrows,
 /// Home/End, Page Up/Down, Insert and Delete that share their codes.
