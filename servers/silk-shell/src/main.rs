@@ -11005,6 +11005,15 @@ unsafe fn overview_toggle() -> bool {
     space_slide_glue::publish_overview_spaces();
     true
 }
+/// A press while the overview, share picker or Desktop strip is open always reaches
+/// it: a pointer state left over from before (a drag or click never released) is
+/// dropped instead of swallowing every click.
+unsafe fn overview_unstick() {
+    if !(space_slide_glue::is_mission_open() || SHARE.picking.is_some()) { return; }
+    if matches!(INTERACTION, InteractionState::Idle | InteractionState::PanelActive { .. }) { return; }
+    sex_pdx::serial_record!("[shell.overview.unstick] from={:?}", INTERACTION);
+    INTERACTION = InteractionState::Idle;
+}
 /// Leaves the overview, the share picker or the empty Desktop strip, whichever is open.
 unsafe fn overview_leave() {
     if OVERVIEW.is_open() || SHARE.picking.is_some() { overview_close(false); }
@@ -12325,6 +12334,7 @@ unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
                 return;
             }
 
+            if pressed { overview_unstick(); }
             let pointer_ready = ABS_SEEN_VALID || POINTER_USB_STATE_INIT;
             if pressed && (INTERACTION == InteractionState::Idle || matches!(INTERACTION, InteractionState::PanelActive { .. })) {
                 if !pointer_ready {
@@ -15648,7 +15658,7 @@ const COMMAND_LIST: [CommandDef; 23] = [
     CommandDef { command: Command::FocusBrowser, name: "Open Browser" },
     CommandDef { command: Command::FocusProgram, name: "Run Hello" },
     CommandDef { command: Command::ShutDown, name: "Shut Down" },
-    CommandDef { command: Command::Restart, name: "Restart" },
+    CommandDef { command: Command::Restart, name: "Reboot" },
     CommandDef { command: Command::BrightnessUp, name: "Brightness Up" },
     CommandDef { command: Command::BrightnessDown, name: "Brightness Down" },
     CommandDef { command: Command::PowerSaver, name: "Power Saver" },
@@ -15682,7 +15692,7 @@ fn command_words(cmd: Command) -> &'static str {
         Command::FocusBrowser => "web internet html",
         Command::FocusProgram => "hello app program",
         Command::ShutDown => "power off halt",
-        Command::Restart => "power reboot",
+        Command::Restart => "power restart",
         Command::BrightnessUp => "screen backlight brighter display",
         Command::BrightnessDown => "screen backlight dimmer darker display",
         Command::PowerSaver => "battery profile energy quiet",
@@ -29458,6 +29468,7 @@ pub extern "C" fn _start() -> ! {
 
                             // ── Click-to-focus: left-button press edge (0→1 transition only) ──
                             if button == 1 {
+                                if pressed { overview_unstick(); }
                                 let pointer_ready = ABS_SEEN_VALID || POINTER_USB_STATE_INIT;
                                 if pressed && (INTERACTION == InteractionState::Idle || matches!(INTERACTION, InteractionState::PanelActive { .. })) {
                                     if !pointer_ready {

@@ -35,8 +35,14 @@ static mut PRE_SNAP: [Option<(u32, u32, u32)>; crate::MAX_FRAMES] = [None; crate
 static mut OVERVIEW_DRAG: Option<OverviewDrag> = None;
 static mut OVERVIEW_HOVER_SPACE: Option<u8> = None;
 static mut MISSION_ONLY: bool = false;
-static mut OVERVIEW_SHOWN: bool = false;
+/// Display may be showing the strip. True at start: a Shell that restarted while
+/// the strip was up must take it down (Display keeps it until told).
+static mut OVERVIEW_SHOWN: bool = true;
 static mut LAST_HIDE_TRY_MS: u64 = 0;
+/// Last time Display was told the strip's state, open or closed.
+static mut LAST_SYNC_MS: u64 = 0;
+/// Display is re-told the strip's state this often, so a lost message heals.
+const RESYNC_MS: u64 = 1000;
 static mut LAST_BAR_WHEEL_MS: u64 = 0;
 static mut LAST_BAR_WHEEL_DIR: i8 = 0;
 
@@ -143,6 +149,7 @@ unsafe fn occupied_spaces_mask() -> u16 {
 pub unsafe fn publish_overview_spaces() {
     let active_ui = (*core::ptr::addr_of!(crate::OVERVIEW)).is_open() || *core::ptr::addr_of!(MISSION_ONLY);
     if !active_ui {
+        *core::ptr::addr_of_mut!(LAST_SYNC_MS) = sex_pdx::get_ticks();
         if *core::ptr::addr_of!(OVERVIEW_SHOWN) {
             // Display must hear the strip is gone, or it keeps drawing it over a desktop
             // the Shell no longer treats as Mission Control (clicks and keys then miss it).
@@ -159,6 +166,7 @@ pub unsafe fn publish_overview_spaces() {
         return;
     }
     *core::ptr::addr_of_mut!(OVERVIEW_SHOWN) = true;
+    *core::ptr::addr_of_mut!(LAST_SYNC_MS) = sex_pdx::get_ticks();
     let drag = *core::ptr::addr_of!(OVERVIEW_DRAG);
     let state = OverviewSpacesState {
         active_space: crate::ACTIVE_SCENE_IDX.min(crate::WORKSPACE_COUNT.saturating_sub(1)),
@@ -861,6 +869,16 @@ pub unsafe fn poll() {
         && now.saturating_sub(*core::ptr::addr_of!(LAST_HIDE_TRY_MS)) >= 250
     {
         publish_overview_spaces();
+    }
+    // And every second whatever happened: Display draws the strip only while the
+    // Shell has it open, even if a message was lost under load (x17, 2026-11-29).
+    if now.saturating_sub(*core::ptr::addr_of!(LAST_SYNC_MS)) >= RESYNC_MS {
+        if is_mission_open() {
+            publish_overview_spaces();
+        } else {
+            *core::ptr::addr_of_mut!(OVERVIEW_SHOWN) = true;
+            publish_overview_spaces();
+        }
     }
     let _ = (*core::ptr::addr_of_mut!(SLIDE)).step(now);
 

@@ -81,7 +81,7 @@ def main():
   desktop(g)
   def key(code,pattern):s=len(g['text']());g['q'].key(code);return g['wait'](pattern,s,30)
   boots=len(re.findall(r'\[acpi\.power\] s5=1 ',g['text']()))
-  s=len(g['text']());palette_select(key,'Restart',commands);g['q'].key('ret')
+  s=len(g['text']());palette_select(key,'Reboot',commands);g['q'].key('ret')
   g['wait'](r'\[shell\.power\.request\] op=restart ok=1',s,30)
   g['wait'](r'\[files\.power\.flush\] op=3 flushed=\d document_saves_done=1',s,30)
   g['wait'](r'\[acpi\.power\.restart\] method=fadt_reset_register',s,30)

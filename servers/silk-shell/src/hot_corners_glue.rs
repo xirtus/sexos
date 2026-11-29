@@ -20,7 +20,7 @@ pub unsafe fn poll() {
     if crate::lock::locked() { return; }
     let held = crate::POINTER_BUTTONS != 0 || crate::POINTER_CAPTURE != 0
         || !matches!(crate::INTERACTION, crate::InteractionState::Idle);
-    let Some(corner) = tracker().update(crate::POINTER_X, crate::POINTER_Y, crate::desktop_width(), crate::desktop_height(), held) else { return };
+    let Some(corner) = tracker().update(crate::POINTER_X, crate::POINTER_Y, crate::desktop_width(), crate::desktop_height(), held, sex_pdx::get_ticks()) else { return };
     let action = Action::from_setting(crate::config_watch::value(setting(corner)));
     let wm = match action {
         Action::Nothing => None,
