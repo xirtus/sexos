@@ -1506,6 +1506,7 @@ pub extern "C" fn _start() -> ! {
         }
 
         if let Some(ev) = window.next_within(40) {
+            let was_dirty = dirty;
             dirty = true;
             app.input.observe_event(&ev);
             match ev {
@@ -1522,6 +1523,9 @@ pub extern "C" fn _start() -> ! {
                         sex_app::TextFieldEvent::default()
                     };
                     app.sync_input_mode();
+                    // Tether draws no hover: a move the text field ignored changes nothing,
+                    // and a whole-window frame per move made the cursor stutter over it.
+                    if p.kind == sex_pdx::app_pointer::Kind::Move && !pf.handled && !pf.changed { dirty = was_dirty; }
                     if !pf.handled {
                         if let sex_pdx::app_pointer::Kind::Down { button: 0 } = p.kind {
                             if let Some(act) = app.ui.hit_test(p.x as i32, p.y as i32) {

@@ -396,7 +396,20 @@ impl Window {
         }
     }
     /// The next key or close if one is already waiting, otherwise `None` at once.
+    /// Pointer moves already queued behind a move are folded into the newest one, so a
+    /// program that draws on each event draws once per burst, not once per move.
     pub fn poll(&mut self) -> Option<Event> {
+        let mut event = self.poll_one()?;
+        while is_move(&event) {
+            match self.poll_one() {
+                Some(next) if is_move(&next) => event = next,
+                Some(next) => { if let Some(slot) = self.held.iter_mut().find(|e| e.is_none()) { *slot = Some(next); } break; }
+                None => break,
+            }
+        }
+        Some(event)
+    }
+    fn poll_one(&mut self) -> Option<Event> {
         if let Some(slot) = self.held.iter_mut().find(|e| e.is_some()) { return slot.take(); }
         while let Some(m) = mailbox::take(|m|is_shell(m)&&!sex_pdx::autofill::response(m.type_id)) {
             if let Some(event) = self.event(&m) { return Some(event); }
@@ -433,6 +446,8 @@ impl Window {
     /// Ends the program. Nothing it saved is lost: files are on disk once written.
     pub fn close(self) -> ! { launch::exit(0) }
 }
+
+fn is_move(e: &Event) -> bool { matches!(e, Event::Pointer(p) if p.kind == sex_pdx::app_pointer::Kind::Move) }
 
 /// What [`Window::next_any`] returns.
 pub enum Any { Window(Event), Tray(tray::Event) }
