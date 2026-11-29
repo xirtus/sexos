@@ -3,9 +3,13 @@
 //!
 //! Usage:
 //!   tether-bridge serve [--port 7178] [--control-port 7179] [--pin 123456 | --no-auth] [--acp-cmd "agy acp" | --mock-acp]
-//!   tether-bridge mcp [--control-port 7179]
+//!                       [--agent antigravity|claude|codex] [--claude-cmd CMD] [--codex-cmd CMD] [--workdir DIR]
+//!   tether-bridge mcp [--control-port 7179] [--caller NAME]
 //!   tether-bridge status [--control-port 7179]
-//!   tether-bridge call <method> [params_json] [--control-port 7179]
+//!   tether-bridge call <method> [params_json] [--control-port 7179] [--caller NAME]
+//!
+//! `--caller` names the agent behind a request (claude, gemini, codex...): SexOS shows it
+//! on the hardware lease, so the person sees which agent is acting.
 
 mod bridge;
 mod mcp;
@@ -20,10 +24,18 @@ fn print_help() {
          \n\
          Subcommands:\n\
            serve        Listen for SexOS `apps/tether` connections, bridge `agy acp`, and serve local MCP/CLI control\n\
-           mcp          Run MCP JSON-RPC 2.0 over stdio for Antigravity and fanned-out subagents\n\
+           mcp          Run MCP JSON-RPC 2.0 over stdio for any MCP agent (Claude Code, Antigravity/Gemini, Codex)\n\
            status       Query connected SexOS status from running `serve` daemon\n\
            call         Invoke a typed SexOS RPC method (e.g. `call sysinfo` or `call exec '{{\"command\":\"hw\"}}'`)\n"
     );
+}
+
+/// The caller name sent with each request: `--caller`, else `default`. Only letters,
+/// digits, `-` and `_`, at most 24, so it can't break the JSON or pose as something else.
+fn caller_name(given: Option<&str>, default: &str) -> String {
+    let name: String = given.unwrap_or(default).chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(24).collect();
+    if name.is_empty() { String::from(default) } else { name }
 }
 
 fn main() {
@@ -42,6 +54,8 @@ fn main() {
     let mut positional = Vec::new();
     let mut agent = String::from("antigravity");
     let mut claude_cmd: Vec<String> = Vec::new();
+    let mut codex_cmd: Vec<String> = Vec::new();
+    let mut caller: Option<String> = None;
     let mut workdir: Option<String> = None;
 
     let mut i = 1;
@@ -75,6 +89,14 @@ fn main() {
                 claude_cmd = args[i + 1].split_whitespace().map(String::from).collect();
                 i += 2;
             }
+            "--codex-cmd" if i + 1 < args.len() => {
+                codex_cmd = args[i + 1].split_whitespace().map(String::from).collect();
+                i += 2;
+            }
+            "--caller" if i + 1 < args.len() => {
+                caller = Some(args[i + 1].to_ascii_lowercase());
+                i += 2;
+            }
             "--workdir" if i + 1 < args.len() => {
                 workdir = Some(args[i + 1].clone());
                 i += 2;
@@ -106,10 +128,11 @@ fn main() {
                 mock_acp,
                 agent,
                 claude_cmd,
+                codex_cmd,
                 workdir,
             })
         }
-        "mcp" => mcp::run_mcp_stdio(&control_addr),
+        "mcp" => mcp::run_mcp_stdio(&control_addr, &caller_name(caller.as_deref(), "mcp")),
         "status" => match bridge::control_call(&control_addr, "{\"method\":\"status\"}") {
             Ok(out) => {
                 println!("{}", out);
@@ -121,8 +144,8 @@ fn main() {
             let method = positional.first().map(String::as_str).unwrap_or("status");
             let params = positional.get(1).map(String::as_str).unwrap_or("{}");
             let req = format!(
-                "{{\"method\":\"{}\",\"caller\":\"cli\",\"params\":{}}}",
-                method, params
+                "{{\"method\":\"{}\",\"caller\":\"{}\",\"params\":{}}}",
+                method, caller_name(caller.as_deref(), "cli"), params
             );
             match bridge::control_call(&control_addr, &req) {
                 Ok(out) => {
