@@ -308,11 +308,11 @@ def bell(n="bell"):
 def flirt(n="flirt"):
     # Two open mouths facing each other, chatting: lips in two tones, a dark
     # mouth with a row of teeth, and three talk lines between them.
-    S = 0.078
+    S = 0.075
 
     def mouth(side):
         def f(x, y):
-            gx = 5 + (x - 130) * S
+            gx = 8 + (x - 130) * S
             return (gx if side == 1 else 96 - gx, 48 + (y - 700) * S)
         whole = (P().M(140, 705).C(250, 610, 380, 470, 455, 465).Q(490, 462, 515, 488).Q(540, 462, 570, 470)
                  .C(620, 490, 612, 560, 572, 610).C(532, 660, 494, 688, 490, 708)
@@ -330,9 +330,9 @@ def flirt(n="flirt"):
         art(n, "f4f1ea", teeth.map(f))
 
     mouth(1); mouth(-1)
-    art(n, "light", P().M(44, 44.4).Q(47, 43.4, 50.4, 41), 2.4)
-    line(n, "light", 2.4, (44, 48.2), (52, 48))
-    art(n, "light", P().M(44, 51.8).Q(47, 52.8, 50.4, 55.2), 2.4)
+    art(n, "light", P().M(45.2, 44.6).Q(47.6, 43.8, 50, 41.8), 2.2)
+    line(n, "light", 2.2, (45.2, 48.2), (51, 48))
+    art(n, "light", P().M(45.2, 51.6).Q(47.6, 52.4, 50, 54.4), 2.2)
 
 
 def spreadeagle(n="spreadeagle"):
