@@ -92,6 +92,7 @@ pub mod error;
 mod eval;
 pub mod formats;
 pub mod highlight;
+pub mod history;
 pub mod host;
 pub mod lexer;
 pub mod mem_host;
