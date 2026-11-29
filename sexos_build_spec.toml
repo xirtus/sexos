@@ -75,6 +75,7 @@ crates = [
   "apps/cpp/Cargo.toml",
   "apps/stdhello/Cargo.toml",
   "apps/tassel/Cargo.toml",
+  "apps/vegavis/Cargo.toml",
   "apps/abacus/Cargo.toml",
   "apps/velvet/Cargo.toml",
   "apps/leather-samples/Cargo.toml",
@@ -520,6 +521,16 @@ build_std = "std,panic_abort"
 manifest = "apps/tassel/Cargo.toml"
 source_artifact = "target/x86_64-sex-std/release/tassel"
 dest_artifact = "iso_root/programs/tassel"
+
+# Vegavis, the assistant: chats with Zebra or any OpenAI-compatible server (egui on sex-egui).
+[[stage]]
+id = "build_vegavis"
+action = "cargo_manifest"
+target = "x86_64-sex-std.json"
+build_std = "std,panic_abort"
+manifest = "apps/vegavis/Cargo.toml"
+source_artifact = "target/x86_64-sex-std/release/vegavis"
+dest_artifact = "iso_root/programs/vegavis"
 
 # Velvet: original small games on the shared Weft widgets.
 [[stage]]
