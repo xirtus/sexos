@@ -131,11 +131,19 @@ fn test_civil_clock_state_machine() {
     let res_stale = clock.receive(caller, expected, [enc_stale.kind as u64, ((enc_stale.index as u64) << 32) | enc_stale.a as u64, enc_stale.b as u64], 10000, 20000, 20);
     assert_eq!(res_stale, Err(Reject::Stale));
 
-    // Rollback detection (seconds decrease below high water)
+    // A lower snapshot is the time keeper's correction (network time stepping a
+    // wrong hardware clock back): shown, not blocked.
     let u_back = Update { state: State::Snapshot, seconds: 12000, sequence: 15 };
     let enc_back = u_back.encode();
     let res_back = clock.receive(caller, expected, [enc_back.kind as u64, ((enc_back.index as u64) << 32) | enc_back.a as u64, enc_back.b as u64], 10000, 20000, 25);
     assert_eq!(res_back, Ok(Applied::New));
+    assert_eq!((clock.state(), clock.seconds(), clock.high_water()), (State::Snapshot, 12000, 12000));
+
+    // The producer's own Rollback (its hardware clock went back) blocks the clock.
+    let u_roll = Update { state: State::Rollback, seconds: 0, sequence: 17 };
+    let enc_roll = u_roll.encode();
+    let res_roll = clock.receive(caller, expected, [enc_roll.kind as u64, ((enc_roll.index as u64) << 32) | enc_roll.a as u64, enc_roll.b as u64], 10000, 20000, 27);
+    assert_eq!(res_roll, Ok(Applied::New));
     assert_eq!(clock.state(), State::Rollback);
 
     // Terminal state: Rollback rejects further updates

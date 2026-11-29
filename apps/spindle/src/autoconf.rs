@@ -335,7 +335,8 @@ mod runtime {
 
     const SEQ_BASE: u32 = 0x7B_0000;
     const IO_TIMEOUT_MS: u64 = 10_000;
-    const WAIT_WIFI_MS: u64 = 25_000;
+    // As long as the Wi-Fi boot reconnect may keep trying (80 polls of 1.5 s and more).
+    const WAIT_WIFI_MS: u64 = 150_000;
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum BootPhase { NotYet, ReadWifi, ReadTether, WaitWifi, Done }
