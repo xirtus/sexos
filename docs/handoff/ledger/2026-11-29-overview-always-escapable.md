@@ -62,3 +62,18 @@ test 45 was rolled back to 44. Whatever opens it, it can no longer hold the scre
 - The key is renamed `desktop.corner_top_left` -> `desktop.corner_logo` (same number 25): Files writes
   every key, so the x17's settings file holds `corner_top_left = "overview"`; under the new name that
   line is skipped as unknown and the new default applies.
+
+## Round 5: the root cause (the hide message showed the strip)
+
+- `OverviewSpacesState::EMPTY.wire()` sets bit 63 (the "state" marker), so `a0 != 0` and Display took
+  every hide as "show an empty strip". On master since the strip landed: every close put the strip back
+  with nothing to take it down (the 2026-11-28 "stuck white Desktop 1-5 strip"); with round 1's
+  `OVERVIEW_SHOWN = true` at start, the Shell's first hide also showed it at boot (test 47), and the
+  round-3 lease is what made it vanish after ~5 s. Clicks, Esc and swipes did reach the Shell, which
+  closed its (already closed) strip and sent another "hide" that showed it again.
+- Fix: `OverviewSpacesState::HIDE_WIRE = [0, 0, 0]` and `wire_shows(a0)`; the Shell hides with
+  `HIDE_WIRE`, Display decides with `wire_shows`. Host test `overview_hide_wire_hides` in
+  crates/sex-pdx/src/space_slide.rs (run by scripts/service_custody_host_gate.sh).
+- QEMU gate scripts/overview_strip_close_gate.py (desktop job): the empty strip closes on Esc, a click
+  below it, a desktop tile, Super, and after 10 s idle; after each close the screen matches the desktop
+  from before it opened (Display really stopped drawing it), and an untouched strip stays up for 5 s.

@@ -182,7 +182,7 @@ pub unsafe fn publish_overview_spaces() {
             // the Shell no longer treats as Mission Control (clicks and keys then miss it).
             // A refused send stays pending and `poll` sends it again.
             *core::ptr::addr_of_mut!(LAST_HIDE_TRY_MS) = sex_pdx::get_ticks();
-            let w = OverviewSpacesState::EMPTY.wire();
+            let w = OverviewSpacesState::HIDE_WIRE;
             let (status, _) = crate::pdx_call(sex_pdx::SLOT_DISPLAY, OP_OVERVIEW_SPACES, w[0], w[1], w[2]);
             if status == 0 {
                 *core::ptr::addr_of_mut!(OVERVIEW_SHOWN) = false;

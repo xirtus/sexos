@@ -1141,6 +1141,10 @@ jobs:
       run: |
         truncate -s 256M "$RUNNER_TEMP/corner-source.img"
         python3 scripts/hot_corner_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/corner-source.img" --out "$RUNNER_TEMP/sexos-desktop/corner"
+    - name: Desktop strip closes (Esc, a click below it, a desktop tile, Super, 10 s idle; Display stops drawing it)
+      run: |
+        truncate -s 256M "$RUNNER_TEMP/strip-source.img"
+        python3 scripts/overview_strip_close_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/strip-source.img" --out "$RUNNER_TEMP/sexos-desktop/strip"
     - name: Desktop widgets (Super+Shift+W shows the clock and system cards on the wallpaper, and hides them)
       run: |
         truncate -s 256M "$RUNNER_TEMP/widgets-source.img"
