@@ -131,7 +131,7 @@ tint abacus 3b4350  # Graphite
 tint jot a67a4c  # Cork
 tint bell b88a1e  # Brass
 tint flirt 79b52c  # Lime
-tint spreadeagle b3262f  # Crimson
+tint spreadeagle 1f8f84  # Teal
 tint mesh 1d6a3a  # Forest
 tint zebra f4f1ea  # Ivory
 tint gaze 17aac0  # Aqua

@@ -55,7 +55,7 @@ A new app picks a colour that is clearly apart from the others (sex-theme's test
 | Jot | Notes | Cork | `#a67a4c` |
 | Bell | Notifications | Brass | `#b88a1e` |
 | Flirt | Chat | Lime | `#79b52c` |
-| Spreadeagle | Spreadsheet | Crimson | `#b3262f` |
+| Spreadeagle | Spreadsheet | Teal | `#1f8f84` |
 | Mesh | System monitor | Forest | `#1d6a3a` |
 | Zebra | AI engine | Ivory | `#f4f1ea` |
 | Gaze | Pictures | Aqua | `#17aac0` |
