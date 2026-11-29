@@ -519,7 +519,19 @@ fn float_text(f: f32) -> String {
     if f == (f as i32) as f32 && f.abs() < 1e7 {
         return alloc::format!("{}", f as i32);
     }
-    alloc::format!("{f}")
+    // nvdisasm 13: 20 decimals (`%.20f`, or `%.20e` for very large or small values),
+    // trailing zeros dropped: 0.15915493667125701904, 5.19229685853482762853e+33.
+    let x = f as f64;
+    let trim = |t: String| -> String {
+        if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').into() } else { t }
+    };
+    if x.abs() >= 1e-4 && x.abs() < 1e16 {
+        return trim(alloc::format!("{x:.20}"));
+    }
+    let e = alloc::format!("{x:.20e}");
+    let (m, exp) = e.split_once('e').unwrap_or((&e, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    alloc::format!("{}e{}{:02}", trim(m.into()), if exp < 0 { '-' } else { '+' }, exp.abs())
 }
 
 fn pred(p: u8) -> String {

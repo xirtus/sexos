@@ -55,3 +55,12 @@ fn fadd_immediate_uses_its_own_form() {
     assert_eq!(w as u64 & 0xfff, 0x421);
     assert_eq!((w >> 32) as u32, 0xcb00_0000);
 }
+
+#[test]
+fn float_immediates_print_like_nvdisasm() {
+    use sex_bobbin::sm86::text;
+    let t = |b: u32| text(&Instr::new(Op::Fmul { d: 1, a: 1, b: Src::Imm(b) }), 0);
+    assert_eq!(t(0x3e22_f983), "FMUL R1, R1, 0.15915493667125701904");
+    assert_eq!(t(0x7780_0000), "FMUL R1, R1, 5.19229685853482762853e+33");
+    assert_eq!(t(0x4780_0000), "FMUL R1, R1, 65536");
+}
