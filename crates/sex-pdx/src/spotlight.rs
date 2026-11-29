@@ -238,7 +238,8 @@ const PROGRAM_ALIASES: &[(&str, &str)] = &[
     ("p2p", "swingers"),
     ("webcam", "flash"),
     ("camera", "flash"),
-    ("splicy", "splicy-studio"),
+    // Not "splicy": Spindle's `run splicy` resolves through these, and must keep
+    // starting the clip-first program (the tile itself opens Studio).
     ("video-editor", "splicy-studio"),
 ];
 
