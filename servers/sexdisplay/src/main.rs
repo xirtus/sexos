@@ -297,6 +297,8 @@ const SURFACE_CHROME_LIGHT_HOVER: u8 = 1 << 2;
 /// chrome_flags bits 3-4: hovered light kind (0=close, 1=minimize, 2=zoom).
 const SURFACE_CHROME_LIGHT_KIND_MASK: u8 = 0x18; // bits 3-4
 const SURFACE_CHROME_LIGHT_KIND_SHIFT: u8 = 3;
+/// The flags that change only how a window's title bar and rim look under the pointer.
+const SURFACE_CHROME_HOVER_LOOK: u8 = SURFACE_CHROME_FRAME_HOVER | SURFACE_CHROME_LIGHT_HOVER | SURFACE_CHROME_LIGHT_KIND_MASK;
 /// chrome_flags bit 5: close action allowed for this frame's active surface.
 const SURFACE_CHROME_CLOSE_ALLOWED: u8 = 1 << 5;
 /// Height of the top bar chrome band in default mode.
@@ -2963,9 +2965,20 @@ fn render_prepared(fb:*mut u32,w:usize,h:usize,bar:&SilkBar,requested:Plan)->Opt
     decor::begin_frame(w,h,scene);
     let canon_ss=unsafe{CLOCK_CANON_SS};
     if !settle_only{unsafe{APP_PRESENT_BITS=0;PREPARED_CURSOR=None;}}
+    let arrow_before=unsafe{CURSOR_UNDER_VALID.then_some(CURSOR_UNDER_Y)};
     let prepared={let target=preparation.target();raster_batch(&target,scene,plan)};
     decor::end_frame();
     if !prepared{drop(preparation);backup.restore();return None;}
+    // A cursor-only frame wrote only where the arrow was and where it is now (the
+    // lock screen, a recording marker and the magnifier paint more): publication
+    // compares those rows, not both whole frames, for every pointer move.
+    if plan.cursor_only()&&scene.recording.is_none()&&!sex_pdx::access_view::active()&&!sex_pdx::screen_state::lock().locked{
+        let span=CURSOR_ARROW_H*(scene.metrics.scale()as usize).max(3);
+        let arrow_after=unsafe{CURSOR_UNDER_VALID.then_some(CURSOR_UNDER_Y)};
+        let rows=[arrow_before,arrow_after].into_iter().flatten().fold(frame_output::Rows::NONE,|r,y|
+            if r.is_empty(){frame_output::Rows{first:y,end:y+span}}else{frame_output::Rows{first:r.first.min(y),end:r.end.max(y+span)}});
+        preparation.limit_rows(rows);
+    }
     if !preparation.commit(|frame|publish_frame(fb,w,h,frame)){backup.restore();return None;}
     if let Some(front)=store.front_pixels(){unsafe{
         // Only a real full/strip CPU publication can establish the visible marker.
@@ -3340,6 +3353,11 @@ fn raster_damage(target: &frame_output::Target<'_>, rect: damage::Rect, scene: &
     let bar=&scene.bar;
     // Decorations are per pixel: a content change repaints only its own pixels.
     // Geometry damage (moving windows, their shadows) arrives already grown.
+    // Only window edges changed (hover): paint those bands, not the box around them.
+    if let Some(bands)=damage::sparse_for(rect){
+        for r in bands.parts(){raster_rows(fb,r.y,r.bottom,r.x,r.right,w,h,scene);}
+        return true;
+    }
     raster_rows(fb,rect.y,rect.bottom,rect.x,rect.right,w,h,scene);
     true
 }
@@ -3752,26 +3770,53 @@ fn hw_cursor(x: usize, y: usize, scale: usize) -> bool {
 /// A pointer move then goes straight to the plane as it arrives, so the cursor
 /// never waits behind a frame of app pixels still being composed.
 static mut HW_CURSOR_SCALE: usize = 0;
-/// What the last two seconds cost, printed only for windows with a slow frame: which
-/// frames were slow, whether an animation paced them, which window last opened, and
-/// how many app pictures and cursor moves came in. Boot-budgeted lines run out early;
-/// this one answers "why is the cursor stuttering now" on a running machine.
-struct RunStats { since: u64, frames: u32, slow: u32, paced: u32, max_ms: u64, opens: u32, last_open: u64, pictures: u32, top_sid: u64, top_n: u32, cursor: u32 }
-static mut RUN_STATS: RunStats = RunStats { since: 0, frames: 0, slow: 0, paced: 0, max_ms: 0, opens: 0, last_open: 0, pictures: 0, top_sid: 0, top_n: 0, cursor: 0 };
+/// What the last two seconds cost, printed for windows with a slow frame, a
+/// pointer that waited 8 ms or more to show, or a hover change: which frames were
+/// slow, whether an animation paced them, which window last opened, how many app
+/// pictures and cursor moves came in, what kinds of frame were drawn and how many
+/// pixels went out, and how long a pointer move waited until a frame showed it.
+/// Boot-budgeted lines run out early; this one answers "why is the cursor
+/// stuttering now" on a running machine.
+#[derive(Clone, Copy)]
+struct RunStats { since: u64, frames: u32, slow: u32, paced: u32, max_ms: u64, opens: u32, last_open: u64, pictures: u32, top_sid: u64, top_n: u32, cursor: u32,
+    /// Frames by plan: full, area (every window), damage (a rectangle), cursor only.
+    full: u32, area: u32, damage: u32, cursor_only: u32, written: u64,
+    /// Hover changes (pointer crossing a window edge or a frame light) and the
+    /// pixels their band-only frames painted.
+    hover: u32, hover_px: u32,
+    /// Tick of the oldest pointer move no frame has shown yet; waits in ms.
+    move_at: u64, wait_n: u32, wait_sum: u64, wait_max: u64 }
+const RUN_STATS_ZERO: RunStats = RunStats { since: 0, frames: 0, slow: 0, paced: 0, max_ms: 0, opens: 0, last_open: 0, pictures: 0, top_sid: 0, top_n: 0, cursor: 0,
+    full: 0, area: 0, damage: 0, cursor_only: 0, written: 0, hover: 0, hover_px: 0, move_at: 0, wait_n: 0, wait_sum: 0, wait_max: 0 };
+static mut RUN_STATS: RunStats = RUN_STATS_ZERO;
 fn run_stats() -> &'static mut RunStats { unsafe { &mut *core::ptr::addr_of_mut!(RUN_STATS) } }
 fn run_stats_picture(sid: u64) {
     let r = run_stats(); r.pictures += 1;
     if r.top_sid == sid { r.top_n += 1; } else if r.top_n == 0 { r.top_sid = sid; r.top_n = 1; } else { r.top_n -= 1; }
 }
-fn run_stats_frame(now: u64, ms: u64, paced: bool) {
+/// A pointer move arrived (Shell's cursor surface moved).
+fn run_stats_move(now: u64) {
+    let r = run_stats(); r.cursor += 1;
+    if r.move_at == 0 { r.move_at = now.max(1); }
+}
+fn run_stats_frame(now: u64, ms: u64, paced: bool, plan: Plan, written: u64) {
     let r = run_stats();
     r.frames += 1; if ms >= 20 { r.slow += 1; if paced { r.paced += 1; } } r.max_ms = r.max_ms.max(ms);
-    if now.saturating_sub(r.since) < 2000 { return; }
-    if r.slow > 0 {
-        sex_pdx::serial_record!("[display.run.stats] ms={} frames={} slow={} slow_paced={} max_ms={} opens={} last_open={} pictures={} top_sid={} cursor={}",
-            now - r.since, r.frames, r.slow, r.paced, r.max_ms, r.opens, r.last_open, r.pictures, r.top_sid, r.cursor);
+    match plan.content { Content::Full => r.full += 1, Content::Area => r.area += 1, Content::Damage(_) => r.damage += 1, Content::Cursor => r.cursor_only += 1, _ => {} }
+    r.written += written;
+    // This frame drew the pointer where its newest move put it.
+    if r.move_at != 0 {
+        let wait = now.saturating_sub(r.move_at);
+        r.wait_n += 1; r.wait_sum += wait; r.wait_max = r.wait_max.max(wait); r.move_at = 0;
     }
-    *r = RunStats { since: now, frames: 0, slow: 0, paced: 0, max_ms: 0, opens: 0, last_open: 0, pictures: 0, top_sid: 0, top_n: 0, cursor: 0 };
+    if now.saturating_sub(r.since) < 2000 { return; }
+    if r.slow > 0 || r.wait_max >= 8 || r.hover > 0 {
+        sex_pdx::serial_record!("[display.run.stats] ms={} frames={} slow={} slow_paced={} max_ms={} opens={} last_open={} pictures={} top_sid={} cursor={} full={} area={} damage={} cursor_only={} kpx={} hover={} hover_px={} wait_avg={} wait_max={}",
+            now - r.since, r.frames, r.slow, r.paced, r.max_ms, r.opens, r.last_open, r.pictures, r.top_sid, r.cursor,
+            r.full, r.area, r.damage, r.cursor_only, r.written / 1000, r.hover, r.hover_px, r.wait_sum / r.wait_n.max(1) as u64, r.wait_max);
+    }
+    let pending = r.move_at;
+    *r = RunStats { since: now, move_at: pending, ..RUN_STATS_ZERO };
 }
 
 /// Pass 4: draw launcher panel surface (LAUNCHER_PANEL_SURFACE_ID) on top of all
@@ -5126,6 +5171,8 @@ pub extern "C" fn _start() -> ! {
         let mut text_damage = damage::Damage::new(bar_height());
         // Windows that moved, resized or changed chrome: only their old and new rectangles.
         let mut geom_damage_rect = damage::Damage::new(bar_height());
+        // Windows whose hover look alone changed: their title bars and rims.
+        let mut hover_bands = damage::Bands::new();
         let mut needs_top_strip_redraw = false;
         // Cursor moved this cycle but nothing else did: eligible for the
         // save-under fast path instead of a full surface composite.
@@ -6173,7 +6220,7 @@ pub extern "C" fn _start() -> ! {
                                 found = slot.x != new_x || slot.y != new_y || target_id == CURSOR_SURFACE_ID;
                                 slot.x = new_x;
                                 slot.y = new_y;
-                                if target_id == CURSOR_SURFACE_ID { run_stats().cursor += 1; }
+                                if target_id == CURSOR_SURFACE_ID { run_stats_move(sex_pdx::get_ticks()); }
                                 if target_id == CURSOR_SURFACE_ID && HW_CURSOR_SCALE != 0 && fb_live {
                                     hw_cursor(new_x.max(0) as usize, new_y.max(0) as usize, HW_CURSOR_SCALE);
                                 }
@@ -6559,6 +6606,7 @@ pub extern "C" fn _start() -> ! {
                     unsafe {
                         let wm_pd = DISPLAY_WM_PD.load(core::sync::atomic::Ordering::Acquire);
                         let mut updated = false;
+                        let mut hover_only = false;
                         for slot in SURFACES.iter_mut() {
                             if slot.active && slot.surface_id == surface_id {
                                 if slot.owner_pd != msg.caller_pd && !(wm_pd != 0 && msg.caller_pd == wm_pd) {
@@ -6571,6 +6619,9 @@ pub extern "C" fn _start() -> ! {
                                 }
                                 updated = (slot.tab_count, slot.active_tab, slot.chrome_flags, slot.candy_tint)
                                     != (tab_count, active_tab, chrome_flags_raw, candy_tint);
+                                // The pointer came or went: only the title bar and rim look different.
+                                hover_only = (slot.tab_count, slot.active_tab, slot.candy_tint) == (tab_count, active_tab, candy_tint)
+                                    && (slot.chrome_flags ^ chrome_flags_raw) & !SURFACE_CHROME_HOVER_LOOK == 0;
                                 slot.tab_count = tab_count;
                                 slot.active_tab = active_tab;
                                 slot.chrome_flags = chrome_flags_raw;
@@ -6614,6 +6665,13 @@ pub extern "C" fn _start() -> ! {
                             if fb_live {
                                 let (w, h) = (FB_W as usize, FB_H as usize);
                                 match SURFACES.iter().find(|s| s.active && s.surface_id == surface_id) {
+                                    Some(s) if hover_only => {
+                                        let m = chrome_metrics();
+                                        let top = if s.chrome_flags & SURFACE_CHROME_TOP_BAR != 0 { m.title() } else { m.px(8) } as usize;
+                                        // The rounded corners reach a little past the rim.
+                                        let edge = m.px(12) as usize;
+                                        hover_bands.add_edges(FRAME_GROUPS.rect(s, w, h), top.max(edge), edge, w, h, bar_height());
+                                    }
                                     Some(s) => surface_damage(&mut geom_damage_rect, FRAME_GROUPS.rect(s, w, h), w, h),
                                     None => needs_surface_redraw = true,
                                 }
@@ -6732,6 +6790,13 @@ pub extern "C" fn _start() -> ! {
         // pending-text joins so those stay last before the plan.
         unsafe{RECORDING_CAPTURE.placement(recording_indicator::rect(&bar,w,h,chrome_metrics().scale()).is_some());}
         if unsafe{RECORDING_CAPTURE.needs_publication(sex_pdx::get_ticks())}{pending_paint.request_full();}
+        // Hover bands alone paint band by band; with any other damage (pending text
+        // joins below) they join it. The strip is painted on its own either way.
+        let bands_alone=!hover_bands.is_empty()&&!typed_completion_needs_publication()
+            &&matches!(pending_paint.plan(w,h).content,paint_batch::Content::None|paint_batch::Content::Settle|paint_batch::Content::Cursor);
+        if let Some(rect)=hover_bands.bounds(){pending_paint.request_damage(rect,w,h,bar_height());}
+        damage::sparse_set(bands_alone.then_some(hover_bands));
+        if !hover_bands.is_empty(){run_stats().hover+=1;run_stats().hover_px+=if bands_alone{hover_bands.pixels()}else{0} as u32;}
         if needs_top_strip_redraw{pending_paint.request_strip();}
         if typed_completion_needs_publication(){join_pending_text(&mut pending_paint,w,h);}
         let plan=pending_paint.plan(w,h);
@@ -6775,7 +6840,7 @@ pub extern "C" fn _start() -> ! {
         static mut FRAME_COST_BUDGET: u32 = 64;
         static mut FRAME_SLOW_BUDGET: u32 = 64;
         let paced_frame = (animating && paced || landing) && published.is_some();
-        if published.is_some() { run_stats_frame(sex_pdx::get_ticks(), render_ms, paced_frame); }
+        if published.is_some() { run_stats_frame(sex_pdx::get_ticks(), render_ms, paced_frame, plan, unsafe { LAST_WRITTEN }); }
         let budget = if paced_frame { core::ptr::addr_of_mut!(FRAME_COST_BUDGET) } else if published.is_some() && render_ms >= 20 { core::ptr::addr_of_mut!(FRAME_SLOW_BUDGET) } else { core::ptr::null_mut() };
         unsafe { if !budget.is_null() && *budget > 0 { *budget -= 1;
             let decor = decor::take_cycles();
