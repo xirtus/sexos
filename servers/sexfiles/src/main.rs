@@ -50,6 +50,7 @@ mod crash_keeper;
 mod config_store;
 mod password_store;
 mod account_store;
+mod trousseau_store;
 mod bt_bonds;
 mod gate_ping;
 

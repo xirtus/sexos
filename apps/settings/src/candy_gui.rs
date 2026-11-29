@@ -1243,6 +1243,13 @@ pub enum UiAction {
     SaveAccountName,
     SetAvatarColour(u8),
     SetAvatarLips(bool),
+    BackupStart,
+    BackupNow,
+    BackupShowPhrase,
+    BackupHidePhrase,
+    BackupConfirm,
+    RestoreFocus,
+    RestoreRun,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1276,6 +1283,32 @@ pub struct AccountState {
     pub editing: bool,
     pub edit: [u8; NAME_MAX],
     pub edit_len: usize,
+    /// Backup through Leeloo Passport (`sex_config::trousseau`), when Files answered.
+    pub backup: Option<sex_config::trousseau::State>,
+    /// The recovery phrase while it is shown (word indexes), wiped when hidden.
+    pub phrase: Option<[u16; 24]>,
+    /// The phrase being typed to restore a backup.
+    pub restore: [u8; RESTORE_TEXT],
+    pub restore_len: usize,
+    pub restore_editing: bool,
+    /// The last thing a backup or restore said.
+    pub backup_note: &'static [u8],
+    pub backup_note_bad: bool,
+}
+
+/// Room for 24 words of up to 8 letters and the spaces between them.
+pub const RESTORE_TEXT: usize = 24 * 9;
+
+/// The words typed so far: BIP-39 indexes of those recognised, how many there were.
+pub fn restore_words(text: &[u8]) -> ([u16; 24], usize, usize) {
+    let mut out = [0u16; 24];
+    let (mut known, mut total) = (0, 0);
+    for w in text.split(|c| *c == b' ' || *c == b',' || *c == b'\n').filter(|w| !w.is_empty()) {
+        total += 1;
+        let found = core::str::from_utf8(w).ok().and_then(leeloo_trousseau::find);
+        if let Some(i) = found { if known < 24 { out[known] = i; } known += 1; }
+    }
+    (out, known, total)
 }
 
 impl AccountState {
@@ -1283,9 +1316,28 @@ impl AccountState {
         Self {
             loaded: false, exists: false, name: [0; NAME_MAX], name_len: 0, picture: Picture { colour: 0, lips: false },
             password_set: false, phone: false, two_step: false, editing: false, edit: [0; NAME_MAX], edit_len: 0,
+            backup: None, phrase: None, restore: [0; RESTORE_TEXT], restore_len: 0, restore_editing: false,
+            backup_note: b"", backup_note_bad: false,
         }
     }
     pub fn name(&self) -> &[u8] { &self.name[..self.name_len] }
+    pub fn restore_bytes(&self) -> &[u8] { &self.restore[..self.restore_len] }
+    pub fn restore_char(&mut self, c: u8) {
+        if self.restore_len < RESTORE_TEXT && (c.is_ascii_alphabetic() || c == b' ') {
+            if c == b' ' && (self.restore_len == 0 || self.restore[self.restore_len - 1] == b' ') { return; }
+            self.restore[self.restore_len] = c.to_ascii_lowercase();
+            self.restore_len += 1;
+        }
+    }
+    pub fn restore_backspace(&mut self) { self.restore_len = self.restore_len.saturating_sub(1); }
+    /// Wipes the shown phrase and the typed one.
+    pub fn forget_phrases(&mut self) {
+        if let Some(p) = self.phrase.as_mut() { for w in p.iter_mut() { unsafe { core::ptr::write_volatile(w, 0) }; } }
+        self.phrase = None;
+        for b in self.restore.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) }; }
+        self.restore_len = 0;
+        self.restore_editing = false;
+    }
     pub fn edit_bytes(&self) -> &[u8] { &self.edit[..self.edit_len] }
     /// Starts typing in the name field, from the saved name.
     pub fn start_edit(&mut self) {
@@ -2966,11 +3018,13 @@ fn render_accounts(
     gui.push_hit(x + cw - 166, y + 19, 152, 26, pw_act);
     y += 76;
 
+    y += render_backup(buf, w, h, g, gui, pal, x, y, cw);
+
     // Sign-in options and the Passport: what exists today, and what is on its way.
     let rows: [(&[u8], &[u8], bool); 4] = [
         (b"Sign in with your phone", b"Scan the lock screen's QR code with your iPhone or Android phone (Wink).", gui.account.phone),
         (b"2-step verification", b"A 6-digit code from an authenticator app after your password.", gui.account.two_step),
-        (b"Recovery", b"Recovery phrase, your other devices, or Passport backup: no root needed.", false),
+        (b"Recovery", b"Your recovery phrase opens your backup; phone and other devices come next.", gui.account.backup.is_some_and(|b| b.key && b.confirmed)),
         (b"Leeloo Passport", b"passport.xirtus.com: one account for this computer, your phone and the web.", false),
     ];
     let opts_h = 40 + rows.len() as i32 * 52;
@@ -2988,6 +3042,163 @@ fn render_accounts(
     }
     y += opts_h + 12;
     y - start_y
+}
+
+/// "2026-11-29 14:05 UTC" for seconds since 1970.
+fn civil_text(secs: u64, out: &mut [u8; 24]) -> usize {
+    let days = (secs / 86_400) as i64;
+    let (hh, mm) = ((secs % 86_400) / 3600, (secs % 3600) / 60);
+    // Howard Hinnant's days-to-civil.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + (m <= 2) as i64;
+    fn put(out: &mut [u8; 24], n: &mut usize, v: u64, digits: usize, after: u8) {
+        for k in 0..digits { out[*n + k] = b'0' + (v / 10u64.pow((digits - 1 - k) as u32) % 10) as u8; }
+        *n += digits;
+        if after != 0 { out[*n] = after; *n += 1; }
+    }
+    let mut n = 0;
+    put(out, &mut n, y as u64, 4, b'-');
+    put(out, &mut n, m as u64, 2, b'-');
+    put(out, &mut n, d as u64, 2, b' ');
+    put(out, &mut n, hh, 2, b':');
+    put(out, &mut n, mm, 2, 0);
+    for b in b" UTC" { out[n] = *b; n += 1; }
+    n
+}
+
+/// Backup & Restore through Leeloo Passport: the phrase, Back Up Now, and Restore.
+#[allow(clippy::too_many_arguments)]
+fn render_backup(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut GuiState, pal: &CandyPalette, x: i32, y: i32, cw: i32) -> i32 {
+    let state = gui.account.backup;
+    let has_key = state.is_some_and(|s| s.key);
+    let confirmed = state.is_some_and(|s| s.confirmed);
+    let phrase = gui.account.phrase;
+    // Header 36, back up 62, phrase line 40, the words 6 rows + 40, restore 96, note 22.
+    let phrase_h = if phrase.is_some() { 6 * 26 + 8 + 40 } else { 0 };
+    let card_h = 36 + 62 + 40 + phrase_h + 96 + if gui.account.backup_note.is_empty() { 0 } else { 22 };
+    draw_noir_card(buf, w, h, x, y, cw, card_h, 10, pal);
+    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 13, b"Backup & Restore \xE2\x80\xA2 Leeloo Passport", pal.text);
+    let mut ry = y + 36;
+
+    // Back up: what it holds, when it last ran.
+    draw_sans(buf, w, h, g, x + 14, ry + 4, cw - 200, b"Wi-Fi, tether, settings and your account", pal.text);
+    let mut when = [0u8; 48];
+    let (note, bad): (&[u8], bool) = match state {
+        None => (b"Leeloo Passport backup is not available right now.", true),
+        Some(s) if !s.key => (b"Not backed up yet. Sealed on this computer; only your phrase opens it.", true),
+        Some(s) if s.sealed == 0 => (b"Not backed up yet.", true),
+        Some(s) => {
+            let pre = b"Last backed up ";
+            when[..pre.len()].copy_from_slice(pre);
+            let mut t = [0u8; 24];
+            let n = civil_text(s.sealed, &mut t);
+            when[pre.len()..pre.len() + n].copy_from_slice(&t[..n]);
+            (&when[..pre.len() + n], false)
+        }
+    };
+    draw_sans_sm(buf, w, h, g, x + 14, ry + 26, cw - 200, note, if bad { pal.accent } else { pal.text_dim });
+    let act = if has_key { UiAction::BackupNow } else { UiAction::BackupStart };
+    let label: &[u8] = if has_key { b"Back Up Now" } else { b"Set Up Backup..." };
+    if state.is_some() {
+        draw_candy_button(buf, w, h, x + cw - 166, ry + 9, 152, 26, 7, ButtonStyle::Primary, gui.btn_state(act), pal);
+        draw_sans_bold(buf, w, h, g, x + cw - 154, ry + 15, 132, 11, label, pal.text_on_accent);
+        gui.push_hit(x + cw - 166, ry + 9, 152, 26, act);
+    }
+    ry += 52;
+    fill_solid(buf, w, h, x + 14, ry, cw - 28, 1, pal.hairline);
+    ry += 10;
+
+    // The recovery phrase: highlighted until the owner says it is written down.
+    if has_key {
+        let (msg, col): (&[u8], u32) = if confirmed {
+            (b"Recovery phrase written down. Keep it somewhere safe and offline.", pal.text_dim)
+        } else {
+            (b"Write down your 24-word recovery phrase: it is the only way to open your backup.", pal.accent)
+        };
+        draw_sans_sm(buf, w, h, g, x + 14, ry + 6, cw - 200, msg, col);
+        let pact = if phrase.is_some() { UiAction::BackupHidePhrase } else { UiAction::BackupShowPhrase };
+        let plabel: &[u8] = if phrase.is_some() { b"Hide Phrase" } else { b"Show Phrase..." };
+        let pstyle = if confirmed { ButtonStyle::Normal } else { ButtonStyle::Primary };
+        draw_candy_button(buf, w, h, x + cw - 166, ry, 152, 26, 7, pstyle, gui.btn_state(pact), pal);
+        draw_sans_bold(buf, w, h, g, x + cw - 154, ry + 6, 132, 11, plabel, button_text_color(pstyle, pal));
+        gui.push_hit(x + cw - 166, ry, 152, 26, pact);
+    } else {
+        draw_sans_sm(buf, w, h, g, x + 14, ry + 6, cw - 28, b"Set up backup to get your 24-word recovery phrase.", pal.text_dim);
+    }
+    ry += 40;
+    if let Some(words) = phrase {
+        let col_w = (cw - 28) / 4;
+        for (i, wi) in words.iter().enumerate() {
+            let (c, r) = (i / 6, i % 6);
+            let wx = x + 14 + c as i32 * col_w;
+            let wy = ry + r as i32 * 26;
+            fill_rounded_rect(buf, w, h, wx, wy, col_w - 8, 22, 6, pal.well);
+            let mut num = [0u8; 3];
+            let nl = if i + 1 >= 10 { num[0] = b'0' + ((i + 1) / 10) as u8; num[1] = b'0' + ((i + 1) % 10) as u8; 2 } else { num[0] = b'0' + (i + 1) as u8; 1 };
+            draw_sans_sm(buf, w, h, g, wx + 8, wy + 4, 22, &num[..nl], pal.text_dim);
+            draw_sans(buf, w, h, g, wx + 32, wy + 3, col_w - 44, leeloo_trousseau::word(*wi).as_bytes(), pal.text);
+        }
+        ry += 6 * 26 + 8;
+        draw_sans_sm(buf, w, h, g, x + 14, ry + 8, cw - 200, b"Never type it into a website or send it to anyone.", pal.text_dim);
+        if !confirmed {
+            let cact = UiAction::BackupConfirm;
+            draw_candy_button(buf, w, h, x + cw - 166, ry + 2, 152, 26, 7, ButtonStyle::Primary, gui.btn_state(cact), pal);
+            draw_sans_bold(buf, w, h, g, x + cw - 154, ry + 8, 132, 11, b"I Wrote It Down", pal.text_on_accent);
+            gui.push_hit(x + cw - 166, ry + 2, 152, 26, cact);
+        }
+        ry += 40;
+    }
+    fill_solid(buf, w, h, x + 14, ry, cw - 28, 1, pal.hairline);
+    ry += 10;
+
+    // Restore: the phrase, typed word by word.
+    draw_sans(buf, w, h, g, x + 14, ry + 2, cw - 28, b"Restore from a backup", pal.text);
+    let (_, known, total) = restore_words(gui.account.restore_bytes());
+    let mut cnt = [0u8; 40];
+    let cn = {
+        let mut n = 0;
+        if known >= 10 { cnt[n] = b'0' + (known / 10) as u8; n += 1; }
+        cnt[n] = b'0' + (known % 10) as u8; n += 1;
+        for b in b" of 24 words" { cnt[n] = *b; n += 1; }
+        if total > known { for b in b" (check the others)" { if n < cnt.len() { cnt[n] = *b; n += 1; } } }
+        n
+    };
+    let fy = ry + 26;
+    let fw = cw - 28 - 112;
+    let ract = UiAction::RestoreFocus;
+    let focused = gui.account.restore_editing;
+    let rim = if focused { pal.accent } else if gui.hovered == Some(ract) { pal.rim_accent } else { pal.hairline };
+    fill_rounded_rect(buf, w, h, x + 14, fy, fw, 32, 7, rim);
+    fill_rounded_rect(buf, w, h, x + 15, fy + 1, fw - 2, 30, 6, pal.control);
+    let text = gui.account.restore_bytes();
+    if text.is_empty() && !focused {
+        draw_sans(buf, w, h, g, x + 24, fy + 8, fw - 20, b"Type your 24-word recovery phrase", pal.text_dim);
+    } else {
+        // The end of what was typed stays in view.
+        let mut start = 0;
+        while start < text.len() && g.measure(0, 13, &text[start..]) > fw - 30 { start += 1; }
+        draw_sans(buf, w, h, g, x + 24, fy + 8, fw - 20, &text[start..], pal.text);
+        if focused { fill_solid(buf, w, h, x + 25 + g.measure(0, 13, &text[start..]).min(fw - 26), fy + 9, 1, 15, pal.accent); }
+    }
+    gui.push_hit(x + 14, fy, fw, 32, ract);
+    let ready = known == 24 && total == 24;
+    let run = UiAction::RestoreRun;
+    let style = if ready { ButtonStyle::Primary } else { ButtonStyle::Disabled };
+    draw_candy_button(buf, w, h, x + cw - 112, fy + 3, 98, 26, 7, style, if ready { gui.btn_state(run) } else { ButtonState::Rest }, pal);
+    draw_sans_bold(buf, w, h, g, x + cw - 92, fy + 9, 80, 11, b"Restore", button_text_color(style, pal));
+    if ready { gui.push_hit(x + cw - 112, fy + 3, 98, 26, run); }
+    draw_sans_sm(buf, w, h, g, x + 14, fy + 40, cw - 28, if total == 0 { b"Replaces Wi-Fi, tether, settings and the account here with the backup's." } else { &cnt[..cn] }, if total > known { pal.accent } else { pal.text_dim });
+    if !gui.account.backup_note.is_empty() {
+        draw_sans_sm(buf, w, h, g, x + 14, fy + 62, cw - 28, gui.account.backup_note, if gui.account.backup_note_bad { pal.accent } else { pal.mint });
+    }
+    card_h + 12
 }
 
 /// The account name field: a click starts typing; Enter saves, Esc puts the saved name back.
@@ -3982,6 +4193,15 @@ mod snapshots {
     }
 
     #[test]
+    fn backup_dates_and_typed_phrases() {
+        let mut t = [0u8; 24];
+        let n = civil_text(1_795_000_000, &mut t);
+        assert_eq!(&t[..n], b"2026-11-18 11:06 UTC");
+        let (w, known, total) = restore_words(b"legal winner  zzz thank");
+        assert_eq!((known, total), (3, 4));
+        assert_eq!(leeloo_trousseau::word(w[1]), "winner");
+    }
+    #[test]
     fn snapshot_every_page() {
         let (w, h) = (1280, 800);
         let m = Model::new(Config::new());
@@ -4004,6 +4224,16 @@ mod snapshots {
         gui.view = SidebarView::Accounts;
         render_gui(&mut buf, w, h, &mut g, &mut gui, &m);
         dump("accounts-named", &buf, w, h);
+        gui.account.backup = Some(sex_config::trousseau::State { key: true, confirmed: false, sealed: 1_795_000_000 });
+        gui.account.phrase = Some(core::array::from_fn(|i| (i as u16) * 85));
+        for c in b"legal winner thank year wave" { gui.account.restore_char(*c); }
+        gui.account.backup_note = b"Saved on this computer (trousseau.ltr). Leeloo Passport is not reachable.";
+        gui.account.backup_note_bad = true;
+        gui.scroll_y = 0;
+        let tall = 1400;
+        let mut big = vec![0u32; w * tall];
+        render_gui(&mut big, w, tall, &mut g, &mut gui, &m);
+        dump("accounts-backup", &big, w, tall);
         gui.account = AccountState::new();
         gui.view = SidebarView::Apps;
         render_gui(&mut buf, w, h, &mut g, &mut gui, &m);

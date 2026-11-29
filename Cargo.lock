@@ -4815,6 +4815,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "leeloo-trousseau"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "hmac 0.12.1",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "leeloo-wink"
 version = "0.1.0"
 dependencies = [
@@ -7411,6 +7420,7 @@ dependencies = [
 name = "settings"
 version = "0.1.0"
 dependencies = [
+ "leeloo-trousseau",
  "sex-app",
  "sex-config",
  "sex-fetch",
@@ -7500,6 +7510,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "leeloo-accounts",
+ "leeloo-trousseau",
 ]
 
 [[package]]

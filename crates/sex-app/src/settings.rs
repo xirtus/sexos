@@ -174,3 +174,87 @@ pub fn set_account_picture(picture: sex_pdx::config::schema::account::Picture) -
     use sex_pdx::config::schema::{account as a, wire};
     match account_call(&[(wire::request(a::SET_PICTURE, 0), picture.code() as u64)])?.0 { a::OK => Ok(()), s => Err(s) }
 }
+
+fn trousseau_reply(m: &sex_pdx::PdxMessage) -> bool {
+    m.type_id == 1 && m.caller_pd == FILES && sex_pdx::config::schema::trousseau::decode_reply(m.arg0).is_some()
+}
+
+/// Sends backup words to Files (`sex_config::trousseau`) and waits for the one answer
+/// the last of them gets: (status, value).
+fn trousseau_call(words: &[(u64, u64)]) -> Result<(u8, u64), Error> {
+    use sex_pdx::config::schema::trousseau as t;
+    for &(x, y) in words {
+        let answered = t::answered(x as u8);
+        loop {
+            let call = if answered { sex_pdx::pdx_call_wait } else { sex_pdx::pdx_call };
+            match call(sex_pdx::SLOT_STORAGE, t::OP, x, y, 0) {
+                (0, _) => break,
+                (sex_pdx::ERR_SERVICE_NOT_READY, _) => sex_pdx::sys_yield(),
+                _ => return Err(UNAVAILABLE),
+            }
+        }
+    }
+    let give_up = sex_pdx::get_ticks().saturating_add(30_000);
+    loop {
+        let m = match mailbox::take(trousseau_reply).or_else(|| sex_pdx::pdx_try_listen_raw(0)) {
+            Some(m) => m,
+            None => {
+                if sex_pdx::get_ticks() > give_up { return Err(UNAVAILABLE); }
+                let _ = sex_pdx::sys_wait_self_ticks(2);
+                continue;
+            }
+        };
+        if trousseau_reply(&m) { return t::decode_reply(m.arg0).ok_or(UNAVAILABLE); }
+        if is_answer(&m) || m.caller_pd == super::SHELL { mailbox::put(m); }
+    }
+}
+
+/// Backup through Leeloo Multipass (`sex_config::trousseau`). Settings only.
+pub mod backup {
+    use super::{trousseau_call, Error};
+    use sex_pdx::config::schema::{trousseau as t, wire};
+    pub use t::State;
+
+    fn one(verb: u8, key: u16) -> Result<u64, Error> {
+        match trousseau_call(&[(wire::request(verb, key), 0)])? { (t::OK, v) => Ok(v), (s, _) => Err(s) }
+    }
+    pub fn state() -> Result<State, Error> { one(t::STATE, 0).map(State::decode) }
+    /// Makes the key if there is none.
+    pub fn make_key() -> Result<(), Error> { one(t::MAKE_KEY, 0).map(|_| ()) }
+    /// The recovery phrase as BIP-39 word indexes (`leeloo_trousseau::word`).
+    pub fn phrase() -> Result<[u16; 24], Error> {
+        let mut w = [0u16; 24];
+        for (i, x) in w.iter_mut().enumerate() { *x = one(t::WORD, i as u16)? as u16; }
+        Ok(w)
+    }
+    pub fn confirm() -> Result<(), Error> { one(t::CONFIRM, 0).map(|_| ()) }
+    /// Seals the setup into Settings' own `trousseau.ltr`; its size.
+    pub fn seal() -> Result<u64, Error> { one(t::SEAL, 0) }
+    fn access_of(verb: u8) -> Result<[u8; t::ACCESS_BYTES], Error> {
+        let mut out = [0u8; t::ACCESS_BYTES];
+        for k in 0..t::ACCESS_PIECES { t::take_piece(&mut out, k, one(verb, k as u16)?); }
+        Ok(out)
+    }
+    /// (key id, Passport access token) of this computer's key.
+    pub fn access() -> Result<[u8; t::ACCESS_BYTES], Error> { access_of(t::ACCESS) }
+    /// Puts a phrase for [`phrase_access`] and [`restore`].
+    pub fn put_phrase(words: &[u16; 24]) -> Result<(), Error> {
+        let mut req = [(0u64, 0u64); 24];
+        for (i, w) in words.iter().enumerate() { req[i] = (wire::request(t::PUT_WORD, i as u16), *w as u64); }
+        // PUT_WORD gets no reply: send them, then ask for something that does.
+        for &(x, y) in &req {
+            loop {
+                match sex_pdx::pdx_call(sex_pdx::SLOT_STORAGE, t::OP, x, y, 0) {
+                    (0, _) => break,
+                    (sex_pdx::ERR_SERVICE_NOT_READY, _) => sex_pdx::sys_yield(),
+                    _ => return Err(super::UNAVAILABLE),
+                }
+            }
+        }
+        Ok(())
+    }
+    /// (key id, access token) of the phrase put with [`put_phrase`].
+    pub fn phrase_access() -> Result<[u8; t::ACCESS_BYTES], Error> { access_of(t::PHRASE_ACCESS) }
+    /// Restores from Settings' own `trousseau.ltr` with the put phrase; files restored.
+    pub fn restore() -> Result<u64, Error> { one(t::RESTORE, 0) }
+}

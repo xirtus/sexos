@@ -696,7 +696,125 @@ fn persist_setting(m: &mut Model, key_id: u16, value: i32, generation: &mut u64)
 
 /// Reads the account from Files (`sex_config::account`) for the Users & Accounts page
 /// and the sidebar card.
+/// Where Leeloo Passport keeps sealed backups: `<id hex>` under it, sent and fetched
+/// with the access token derived from the recovery phrase.
+const PASSPORT_TROUSSEAU: &str = "https://passport.xirtus.com/v1/trousseau/";
+
+fn hex_of(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes { s.push(b"0123456789abcdef"[(b >> 4) as usize] as char); s.push(b"0123456789abcdef"[(b & 15) as usize] as char); }
+    s
+}
+
+/// (URL, bearer token) of the Passport entry for an access block (id, token).
+fn passport_entry(access: &[u8; sex_config::trousseau::ACCESS_BYTES]) -> (String, String) {
+    (format!("{}{}", PASSPORT_TROUSSEAU, hex_of(&access[..8])), hex_of(&access[8..]))
+}
+
+/// One request to Passport; the status, or why there is none.
+fn passport_call(window: &mut Window, method: &str, url: &str, token: &str, body: &[u8], max: usize) -> Result<(u16, Vec<u8>), &'static str> {
+    let auth = format!("Bearer {}", token);
+    let headers: [(&str, &str); 3] = [("Accept", "application/octet-stream"), ("Authorization", &auth), ("Content-Type", "application/octet-stream")];
+    let req = sex_fetch::Request { method, url, headers: &headers, body, trusted_origin: false, referrer: None };
+    match sex_app::net::request(window, &req, None, max) {
+        Ok(r) => Ok((r.head.status, r.body)),
+        Err(sex_app::net::Error::NotAllowed) => Err("no network permission"),
+        Err(sex_app::net::Error::Offline) => Err("offline"),
+        Err(_) => Err("not reachable"),
+    }
+}
+
+fn load_backup(gui: &mut GuiState) {
+    gui.account.backup = settings::backup::state().ok();
+    let b = gui.account.backup;
+    sex_pdx::serial_record!("[settings.backup] loaded={} key={} confirmed={} sealed={}", b.is_some() as u8, b.is_some_and(|b| b.key) as u8, b.is_some_and(|b| b.confirmed) as u8, b.map_or(0, |b| b.sealed));
+}
+
+fn backup_note(gui: &mut GuiState, note: &'static [u8], bad: bool) { gui.account.backup_note = note; gui.account.backup_note_bad = bad; }
+
+/// Set Up Backup: makes the key and shows its phrase to write down. Nothing is sealed
+/// until the owner asks.
+fn backup_start(gui: &mut GuiState) {
+    let made = settings::backup::make_key();
+    sex_pdx::serial_record!("[settings.backup] make_key status={}", match made { Ok(()) => 0, Err(e) => e });
+    if made.is_err() { backup_note(gui, b"The backup key could not be made.", true); return; }
+    gui.account.phrase = settings::backup::phrase().ok();
+    backup_note(gui, b"Write the 24 words down, in order, then press I Wrote It Down.", false);
+    load_backup(gui);
+}
+
+/// Back Up Now: Files seals the setup into Tatami's own folder; Tatami sends the
+/// sealed bundle to Passport under the key's id.
+fn backup_now(window: &mut Window, gui: &mut GuiState) {
+    let size = match settings::backup::seal() {
+        Ok(n) => n,
+        Err(e) => { sex_pdx::serial_record!("[settings.backup] seal status={}", e); backup_note(gui, b"The backup could not be made.", true); return; }
+    };
+    load_backup(gui);
+    let mut bundle = alloc::vec![0u8; sex_config::trousseau::BUNDLE_MAX];
+    let n = match sex_app::files::read(window, sex_config::trousseau::BUNDLE_OWN, &mut bundle) { Ok(n) => n, Err(_) => 0 };
+    let access = settings::backup::access();
+    let sent = match access {
+        Ok(a) if n > 0 => {
+            let (url, token) = passport_entry(&a);
+            passport_call(window, "PUT", &url, &token, &bundle[..n], 4096)
+        }
+        _ => Err("not sealed"),
+    };
+    for b in bundle.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) }; }
+    match sent {
+        Ok((200..=204, _)) => {
+            sex_pdx::serial_record!("[settings.backup] sealed={} passport=ok", size);
+            backup_note(gui, b"Backed up to Leeloo Passport.", false);
+        }
+        Ok((status, _)) => {
+            sex_pdx::serial_record!("[settings.backup] sealed={} passport_status={}", size, status);
+            backup_note(gui, b"Saved on this computer (trousseau.ltr). Leeloo Passport did not take it yet.", true);
+        }
+        Err(why) => {
+            sex_pdx::serial_record!("[settings.backup] sealed={} passport={}", size, why);
+            backup_note(gui, b"Saved on this computer (trousseau.ltr). Leeloo Passport is not reachable.", true);
+        }
+    }
+}
+
+/// Restore: the typed phrase finds the backup on Passport (or a trousseau.ltr copied
+/// into Tatami's folder), and Files writes its files back.
+fn restore_run(window: &mut Window, gui: &mut GuiState) {
+    let (words, known, total) = candy_gui::restore_words(gui.account.restore_bytes());
+    if known != 24 || total != 24 { backup_note(gui, b"Type all 24 words of the recovery phrase.", true); return; }
+    let put = settings::backup::put_phrase(&words);
+    let access = put.and_then(|()| settings::backup::phrase_access());
+    let access = match access {
+        Ok(a) => a,
+        Err(sex_config::trousseau::WRONG_PHRASE) => { backup_note(gui, b"That phrase is not right: check each word and their order.", true); return; }
+        Err(e) => { sex_pdx::serial_record!("[settings.restore] access status={}", e); backup_note(gui, b"The restore could not start.", true); return; }
+    };
+    let (url, token) = passport_entry(&access);
+    match passport_call(window, "GET", &url, &token, &[], sex_config::trousseau::BUNDLE_MAX) {
+        Ok((200, body)) if !body.is_empty() => {
+            let _ = sex_app::files::write(window, sex_config::trousseau::BUNDLE_OWN, &body);
+            let _ = sex_app::files::sync(window);
+            sex_pdx::serial_record!("[settings.restore] passport=ok bytes={}", body.len());
+        }
+        Ok((status, _)) => sex_pdx::serial_record!("[settings.restore] passport_status={} local=try", status),
+        Err(why) => sex_pdx::serial_record!("[settings.restore] passport={} local=try", why),
+    }
+    let r = settings::backup::restore();
+    sex_pdx::serial_record!("[settings.restore] status={} files={}", match r { Ok(_) => 0, Err(e) => e }, r.unwrap_or(0));
+    gui.account.forget_phrases();
+    backup_note(gui, match r {
+        Ok(_) => b"Restored. Reboot to finish: Wi-Fi, tether, settings and your account come back.",
+        Err(sex_config::trousseau::NONE) => b"No backup found for that phrase on Leeloo Passport or this computer.",
+        Err(sex_config::trousseau::WRONG_KEY) => b"The backup here belongs to another phrase.",
+        Err(sex_config::trousseau::WRONG_PHRASE) => b"That phrase is not right: check each word and their order.",
+        Err(_) => b"The backup could not be restored.",
+    }, r.is_err());
+    load_backup(gui);
+}
+
 fn load_account(gui: &mut GuiState) {
+    load_backup(gui);
     let a = &mut gui.account;
     a.password_set = settings::password_set().unwrap_or(false);
     match settings::account(&mut a.name) {
@@ -942,7 +1060,8 @@ pub extern "C" fn _start() -> ! {
                         gui.hovered = hit;
                         gui.pressed = hit;
                         let Some(act) = hit else {
-                            let was_editing = core::mem::replace(&mut gui.account.editing, false);
+                            let was_editing = core::mem::replace(&mut gui.account.editing, false)
+                                | core::mem::replace(&mut gui.account.restore_editing, false);
                             if was_editing | gui.updates.focused_field.take().is_some() | (gui.search_focused || gui.search_selected) {
                                 gui.search_focused = false;
                                 gui.search_selected = false;
@@ -955,6 +1074,9 @@ pub extern "C" fn _start() -> ! {
                         }
                         if !matches!(act, UiAction::FocusAccountName | UiAction::SaveAccountName) {
                             gui.account.editing = false;
+                        }
+                        if !matches!(act, UiAction::RestoreFocus | UiAction::RestoreRun) {
+                            gui.account.restore_editing = false;
                         }
                         if !matches!(act, UiAction::FocusSearch | UiAction::ClearSearch) {
                             gui.search_focused = false;
@@ -1114,6 +1236,25 @@ pub extern "C" fn _start() -> ! {
                                 let p = sex_config::account::Picture { colour: gui.account.picture.colour, lips };
                                 save_account_picture(&mut m, gui, p);
                             }
+                            UiAction::BackupStart => backup_start(gui),
+                            UiAction::BackupNow => backup_now(&mut window, gui),
+                            UiAction::BackupShowPhrase => {
+                                gui.account.phrase = settings::backup::phrase().ok();
+                                if gui.account.phrase.is_none() { backup_note(gui, b"The phrase could not be read.", true); }
+                            }
+                            UiAction::BackupHidePhrase => {
+                                if let Some(p) = gui.account.phrase.as_mut() { for w in p.iter_mut() { unsafe { core::ptr::write_volatile(w, 0) }; } }
+                                gui.account.phrase = None;
+                            }
+                            UiAction::BackupConfirm => {
+                                let ok = settings::backup::confirm().is_ok();
+                                if let Some(p) = gui.account.phrase.as_mut() { for w in p.iter_mut() { unsafe { core::ptr::write_volatile(w, 0) }; } }
+                                gui.account.phrase = None;
+                                backup_note(gui, if ok { b"Phrase noted. Press Back Up Now to save your setup to Leeloo Passport." } else { b"Could not save that." }, !ok);
+                                load_backup(gui);
+                            }
+                            UiAction::RestoreFocus => gui.account.restore_editing = true,
+                            UiAction::RestoreRun => restore_run(&mut window, gui),
                             UiAction::CancelPassword => {
                                 m.password_key(27);
                             }
@@ -1240,6 +1381,17 @@ pub extern "C" fn _start() -> ! {
                                 gui.wifi.type_char(c);
                             }
                         }
+                    }
+                    show(&mut window, &m, gui);
+                    continue;
+                }
+                // Typing the recovery phrase to restore.
+                if gui.account.restore_editing {
+                    match key.code {
+                        ESC => gui.account.restore_editing = false,
+                        BACKSPACE => gui.account.restore_backspace(),
+                        ENTER => { if candy_gui::restore_words(gui.account.restore_bytes()).1 == 24 { restore_run(&mut window, gui); } }
+                        _ => if let Some(c) = sex_app::typed(key) { gui.account.restore_char(c); },
                     }
                     show(&mut window, &m, gui);
                     continue;
