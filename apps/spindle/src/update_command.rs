@@ -87,3 +87,19 @@ impl Update {
         }
     }
 }
+
+/// The NVIDIA GPU test entry (limine.cfg; installed by OTA update images).
+pub const NVIDIA_ENTRY: &[u8] = b"SexOS with NVIDIA GPU";
+
+/// `boot once ENTRY` (`nvidia` for the NVIDIA GPU entry): Files points the boot menu at
+/// that entry for the next start alone; it puts the usual default back as soon as it
+/// starts. Then `restart`. Files' report lands in the scrollback.
+pub fn boot_once(args: &[u8], sb: &mut Scrollback) {
+    let Some(rest) = args.trim_ascii().strip_prefix(b"once") else { sb.push(b"Usage: boot once ENTRY|nvidia"); return };
+    let title = rest.trim_ascii();
+    let title = if title.eq_ignore_ascii_case(b"nvidia") { NVIDIA_ENTRY } else { title };
+    if title.is_empty() { sb.push(b"Usage: boot once ENTRY|nvidia"); return; }
+    if unsafe { UPDATE.busy() } { sb.push(b"An update is running; try again when it is done."); return; }
+    sex_pdx::serial_record!("[spindle.boot.once] entry={}", core::str::from_utf8(title).unwrap_or("?"));
+    if !unsafe { FS.start_update(&[b"once", title], sb) } { sb.push(b"The disk is busy; try again."); }
+}
