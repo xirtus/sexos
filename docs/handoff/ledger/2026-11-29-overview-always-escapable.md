@@ -46,3 +46,19 @@ test 45 was rolled back to 44. Whatever opens it, it can no longer hold the scre
   the empty strip and is quiet for `AMBIENT_QUIET_MS` = 5 s after a close
   (`[shell.overview.skip] reason=no_windows|just_closed`). Corner `REARM` 8 -> 32 px.
 - The Shell repeats the closed state only for 10 s after a close (steady state stays silent).
+
+## Round 4 (x17 test 47: the strip came up at boot and after a top-left click, gone after ~5 s)
+
+- Why ~5 s, not the 10 s idle close: an idle Shell sleeps until input, so `space_slide_glue::poll`
+  never ran its 1 s re-tell and Display's 2.5 s lease dropped the strip while the Shell still held
+  it open (and its `overview_key` swallowed keys). `space_slide_glue::wake()` now wakes the Shell
+  every 500 ms while the strip or overview is open and every 250 ms while a hide is owed.
+- Why it opened: the SilkBar logo sits in the top-left corner, and resting the pointer there to
+  click it fires the top-left hot corner after 300 ms. `desktop.corner_top_left` now defaults to
+  `none` (Mac-like: no corner does anything); a three-finger swipe up opens the overview. Settings
+  still gives any corner an action. `scripts/hot_corner_gate.py` now proves the default does nothing.
+- A hot corner set to Overview opens only the window grid, never the empty Desktop strip, even when
+  a window is counted that the grid cannot show (`[shell.overview.skip] by=hot_corner reason=no_windows count=N`).
+- The key is renamed `desktop.corner_top_left` -> `desktop.corner_logo` (same number 25): Files writes
+  every key, so the x17's settings file holds `corner_top_left = "overview"`; under the new name that
+  line is skipped as unknown and the new default applies.

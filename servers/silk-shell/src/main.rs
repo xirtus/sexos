@@ -11001,15 +11001,15 @@ pub unsafe fn overview_open_ambient(by: &str) -> bool {
             sex_pdx::serial_record!("[shell.overview.skip] by={} reason=just_closed", by);
             return false;
         }
-        let mut ordered = [0u64; sex_pdx::window_switcher::MAX_ENTRIES];
-        if switcher_windows(&mut ordered) == 0 {
-            sex_pdx::serial_record!("[shell.overview.skip] by={} reason=no_windows", by);
-            return false;
-        }
+        // Only the window grid, never the empty Desktop strip: a window counted that
+        // the grid cannot show (another desktop, minimized) used to fall through to it.
+        return overview_open(false);
     }
     overview_toggle()
 }
-unsafe fn overview_toggle() -> bool {
+unsafe fn overview_toggle() -> bool { overview_open(true) }
+/// Toggles the overview; `allow_empty`: with no window to show, the Desktop strip opens.
+unsafe fn overview_open(allow_empty: bool) -> bool {
     space_slide_glue::note_activity();
     if OVERVIEW.is_open() { overview_close(false); return true; }
     if space_slide_glue::is_mission_open() { space_slide_glue::close_mission_only(); return true; }
@@ -11018,6 +11018,10 @@ unsafe fn overview_toggle() -> bool {
     let mut ordered = [0u64; sex_pdx::window_switcher::MAX_ENTRIES];
     let count = switcher_windows(&mut ordered);
     if !OVERVIEW.open_grid(&ordered[..count], FOCUSED_SURFACE_ID) {
+        if !allow_empty {
+            sex_pdx::serial_record!("[shell.overview.skip] by=hot_corner reason=no_windows count={}", count);
+            return false;
+        }
         return space_slide_glue::open_empty_overview();
     }
     switcher_send(OVERVIEW.state());

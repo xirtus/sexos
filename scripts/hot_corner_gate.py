@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Hot corners (slice S5) on a booted desktop: the top-left corner opens the
-window overview.
+"""Hot corners (slice S5) on a booted desktop: by default no corner does anything.
 
-The calculator is run from Spindle so the overview has two windows. The
-pointer goes to the middle of the screen, then to the top-left pixel: the
-Shell's `[shell.hot_corner] corner=top_left action=overview done=1` and the
-overview's own `[shell.overview.open]` show it opened, and the screen shows
-the overview's cards. Staying in the corner does nothing more. Away and back
-again closes it (the corner toggles, as Super+W does). The top-right corner
-does nothing by default."""
+The calculator is run from Spindle so the overview would have two windows. The
+pointer goes to the middle of the screen, then rests on the top-left pixel: the
+Shell logs `[shell.hot_corner] corner=top_left action=none done=0` and no
+`[shell.overview.open]` follows. Resting there to click the SilkBar logo used to
+open the overview on the x17 (2026-11-29); a three-finger swipe up opens it now, as
+on a Mac, and Settings can still give any corner an action (the corner logic is
+host-tested in tests/hot_corners.rs). The top-right corner does nothing either."""
 import argparse, json, re, shutil, time
 from pathlib import Path
 from install_program import install
@@ -64,26 +63,21 @@ def main():
         wait(rf'\[display.app.pixels\] target={ready[1]} ', s, 60); time.sleep(2)
 
         # Middle of the screen first: the corner arms once the pointer has been away.
+        # No corner does anything by default: the SilkBar's logo sits in the top-left
+        # corner, and resting there to click it opened the overview (x17, 2026-11-29).
+        # A three-finger swipe up opens it, as on a Mac; Settings can give a corner it.
         point(W // 2, H // 2); point(W // 3, H // 3)
         s = len(t()); glide(0, 0)
-        step(r'\[shell.hot_corner\] corner=top_left action=overview done=1', s)
-        opened = step(r'\[shell.overview.open\] windows=(\d+)', s)
-        if int(opened[1]) < 2: raise RuntimeError('the overview opened without both windows: ' + opened[0])
-        cards = re.findall(r'\[shell.overview.card\] index=(\d+) sid=(\d+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)', t()[s:])
-        if len(cards) != int(opened[1]): raise RuntimeError(f'{len(cards)} overview cards for {opened[1]} windows')
-        step(r'\[display.switcher.draw\] count=%s selected=\d+ grid=1 ' % opened[1], s)
-        time.sleep(1.5); q.cmd('screendump', {'filename': str(out / 'overview.ppm')})
+        step(r'\[shell.hot_corner\] corner=top_left action=none done=0', s)
+        time.sleep(1)
+        if re.search(r'\[shell.overview.open\]', t()[s:]): raise RuntimeError('the top-left corner opened the overview')
+        q.cmd('screendump', {'filename': str(out / 'corner.ppm')})
 
         # Staying in the corner does nothing more.
         s = len(t()); point(0, 0); time.sleep(1)
         if re.search(r'\[shell.hot_corner\]', t()[s:]): raise RuntimeError('the corner fired again without the pointer leaving')
 
-        # Away and back: the corner closes the overview, focus where it was.
-        glide(200, 200); s = len(t()); glide(0, 0)
-        step(r'\[shell.hot_corner\] corner=top_left action=overview done=1', s)
-        step(r'\[shell.overview.close\] keep=0 focus=\d+', s)
-
-        # The top-right corner does nothing by default.
+        # The top-right corner does nothing by default either.
         glide(W // 2, H // 2); s = len(t()); glide(W - 1, 0)
         step(r'\[shell.hot_corner\] corner=top_right action=none done=0', s)
         if re.search(r'\[shell.overview.open\]', t()[s:]): raise RuntimeError('the top-right corner opened the overview')
@@ -91,9 +85,9 @@ def main():
         text = t()
         for bad in ('KERNEL PANIC', 'panicked', '[abacus.fatal]'):
             if bad in text: raise RuntimeError('guest reported ' + bad)
-        result = dict(ok=True, windows=int(opened[1]), cards=len(cards), steps=steps,
-                      scope=f'QEMU {a.resolution}: pushing the pointer into the top-left corner opens the window overview '
-                            '(once, until the pointer leaves), again closes it; the top-right corner does nothing by default')
+        result = dict(ok=True, steps=steps,
+                      scope=f'QEMU {a.resolution}: with two windows open, resting the pointer in the top-left or top-right '
+                            'corner does nothing by default (the SilkBar logo lives in the top-left corner)')
         (out / 'result.json').write_text(json.dumps(result, indent=2) + '\n'); print(json.dumps(result))
     except Exception as e:
         (out / 'result.json').write_text(json.dumps(dict(ok=False, error=str(e), steps=steps)) + '\n'); raise

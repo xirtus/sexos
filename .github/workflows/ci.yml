@@ -1139,7 +1139,7 @@ jobs:
       run: |
         truncate -s 256M "$RUNNER_TEMP/wasm-layout-source.img"
         python3 scripts/wasm_layout_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/wasm-layout-source.img" --out "$RUNNER_TEMP/sexos-desktop/wasm-layout"
-    - name: Hot corners (the top-left corner opens and closes the window overview)
+    - name: Hot corners (no corner does anything by default; the SilkBar logo lives in the top-left one)
       run: |
         truncate -s 256M "$RUNNER_TEMP/corner-source.img"
         python3 scripts/hot_corner_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/corner-source.img" --out "$RUNNER_TEMP/sexos-desktop/corner"
