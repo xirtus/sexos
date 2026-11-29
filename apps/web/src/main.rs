@@ -32,6 +32,7 @@ mod session;
 mod viewport;
 mod websocket;
 mod code_store;
+mod http_cache;
 mod selftest;
 
 use alloc::string::{String, ToString};
@@ -290,6 +291,10 @@ struct Browser {
     profile: profile::Profile,
     /// The compiled-script cache's copy in Files.
     code_store: code_store::CodeStore,
+    /// Reusable replies kept on disk (scripts, style sheets, pictures).
+    http_cache: http_cache::HttpCache,
+    /// Page resources fetched side by side before the page's loading code asks for them.
+    prefetched: Vec<(String, Result<Loaded, &'static [u8]>)>,
     /// Addresses offered while typing in the bar, and the one chosen with the arrows.
     suggestions: Vec<String>,
     chosen: Option<usize>,
@@ -922,9 +927,94 @@ impl Browser {
 
     /// Like `fetch`, also giving the status, and taking an error answer as an answer.
     fn fetch_status(&mut self, url: &str, max: usize) -> Result<(String, u16, core::ops::Range<usize>), &'static [u8]> {
-        let r = self.http("GET", url, &[], &[], max, None)?;
+        let r = self.page_get(url, max)?;
         self.buf = r.body;
         Ok((r.url, r.status, 0..self.buf.len()))
+    }
+
+    /// Whether replies may be kept on disk (not in a private tab).
+    fn caching(&self) -> bool { self.jarbox != profile::Jarbox::Private }
+
+    /// Whether Shields or an extension blocks `url` as the next request's kind.
+    fn blocked_now(&mut self, url: &str, kind: Option<sex_shields::Kind>) -> bool {
+        let Some(kind) = kind.filter(|k| *k != sex_shields::Kind::Document) else { return false };
+        let page = self.url.clone();
+        self.shields.blocks(url, &page, kind) || self.extensions.blocks(url, &page, kind).is_some()
+    }
+
+    /// A GET for the page's own loading: from what was fetched ahead, else a fresh kept
+    /// reply, else the network (keeping the reply when the site allows).
+    fn page_get(&mut self, url: &str, max: usize) -> Result<Loaded, &'static [u8]> {
+        if let Some(i) = self.prefetched.iter().position(|(u, _)| u == url) {
+            let (_, r) = self.prefetched.swap_remove(i);
+            if !matches!(&r, Ok(l) if l.body.len() > max) { self.next_kind = None; return r; }
+        }
+        let kind = self.next_kind;
+        if self.caching() && !self.blocked_now(url, kind) {
+            if let Some((u, status, headers, body)) = self.http_cache.get(&mut self.window, url) {
+                if body.len() <= max { self.next_kind = None; return Ok(Loaded { url: u, status, headers, body }); }
+            }
+        }
+        let r = self.http("GET", url, &[], &[], max, None)?;
+        if self.caching() && r.body.len() < max { self.http_cache.put(&mut self.window, url, &r.url, r.status, &r.headers, &r.body); }
+        Ok(r)
+    }
+
+    /// Fetches a page's style sheets, pictures and scripts side by side (up to
+    /// `PARALLEL` at once) into `prefetched`, where `page_get` finds them. The page's
+    /// loading code still asks for them one by one, in its order, but no longer waits
+    /// for each round trip in turn. Kept replies are not fetched again; what is still
+    /// on its way at `deadline` is dropped and fetched in turn later.
+    fn prefetch(&mut self, items: Vec<(String, sex_shields::Kind, usize)>, deadline: u64) {
+        self.prefetched.clear();
+        let start = sex_pdx::get_ticks();
+        let mut waiting: Vec<Pending> = Vec::new();
+        for (url, kind, max) in items {
+            if waiting.iter().any(|p| p.asked == url) || self.blocked_now(&url, Some(kind)) { continue; }
+            let mut p = Pending::new(0, "GET", &url, &[], &[], max, None);
+            p.kind = Some(kind);
+            waiting.push(p);
+        }
+        let asked = waiting.len();
+        let mut going: Vec<(Pending, net::Exchange)> = Vec::new();
+        while (!waiting.is_empty() || !going.is_empty()) && sex_pdx::get_ticks() < deadline {
+            while going.len() < PARALLEL && !waiting.is_empty() {
+                let mut p = waiting.remove(0);
+                if p.hops == 0 && self.caching() {
+                    if let Some((u, status, headers, body)) = self.http_cache.get(&mut self.window, &p.asked) {
+                        if body.len() <= p.max { self.prefetched.push((p.asked.clone(), Ok(Loaded { url: u, status, headers, body }))); continue; }
+                    }
+                }
+                match self.send(&mut p, false) {
+                    Ok(ex) => going.push((p, ex)),
+                    Err(BUSY) => { waiting.insert(0, p); break; }
+                    Err(e) => self.prefetched.push((p.asked.clone(), Err(e))),
+                }
+            }
+            let mut progressed = false;
+            let mut i = 0;
+            while i < going.len() {
+                let step = going[i].1.poll(&mut self.window);
+                if let Ok(false) = step { i += 1; continue; }
+                progressed = true;
+                let (mut p, ex) = going.remove(i);
+                let landed = match step {
+                    Ok(_) => match ex.finish() { Ok(r) => self.landed(&mut p, r), Err(e) => Some(Err(net::message(e))) },
+                    Err(e) => Some(Err(net::message(e))),
+                };
+                match landed {
+                    None => waiting.insert(0, p),
+                    Some(r) => {
+                        if let Ok(l) = &r { if self.caching() && l.body.len() < p.max { self.http_cache.put(&mut self.window, &p.asked, &l.url, l.status, &l.headers, &l.body); } }
+                        self.prefetched.push((p.asked.clone(), r));
+                    }
+                }
+            }
+            if !progressed { if going.iter().all(|(_, ex)| ex.idle() > 64) { pause() } else { sex_pdx::sys_yield() } }
+        }
+        let left = waiting.len() + going.len();
+        self.cancel_all(going);
+        sex_pdx::serial_record!("[web.prefetch] asked={} done={} left={} cache_hits={} ticks={}", asked, self.prefetched.len(), left, self.http_cache.hits, sex_pdx::get_ticks() - start);
     }
 
     /// One HTTP/1.1 exchange, following redirects, with the window's cookies.
@@ -1240,6 +1330,28 @@ impl Browser {
                 if let Some(text) = extension_url(&base, h).and_then(|u| self.extension_file(&u)) { sheets.push(text_of(&text)); }
             }
         }
+        // Everything the page will ask for while loading, fetched side by side first.
+        if base.starts_with("http") {
+            let mut items: Vec<(String, sex_shields::Kind, usize)> = Vec::new();
+            for h in sex_html::stylesheet_links(&dom).into_iter().take(MAX_SHEETS) {
+                if let Some(u) = sex_html::url::resolve(&base, h) { items.push((u, sex_shields::Kind::Stylesheet, SOURCE_MAX)); }
+            }
+            for n in dom.descendants(sex_html::dom::Dom::ROOT) {
+                if dom.tag(n) != Some("script") { continue; }
+                let ty = dom.attr(n, "type").unwrap_or("").trim().to_ascii_lowercase();
+                if !(ty.is_empty() || ty.contains("javascript") || ty == "module" || ty.contains("ecmascript")) || (ty != "module" && dom.attr(n, "nomodule").is_some()) { continue; }
+                if let Some(u) = dom.attr(n, "src").and_then(|src| sex_html::url::resolve(&base, src)).filter(|u| u.starts_with("http")) { items.push((u, sex_shields::Kind::Script, SCRIPT_MAX)); }
+                if items.len() >= MAX_SHEETS + MAX_SCRIPTS { break; }
+            }
+            let mut pictures = 0;
+            for src in sex_html::image_sources(&dom) {
+                if pictures >= MAX_IMAGES { break; }
+                if let Some(u) = sex_html::url::resolve(&base, src) { items.push((u, sex_shields::Kind::Image, SOURCE_MAX)); pictures += 1; }
+            }
+            self.status = Some("Loading…");
+            self.draw();
+            self.prefetch(items, sex_pdx::get_ticks().saturating_add(20_000));
+        }
         // A reader page's pictures come from the article's site.
         if base.starts_with("http") || base == "about:reader" {
             let css_deadline = sex_pdx::get_ticks().saturating_add(4_000);
@@ -1324,6 +1436,8 @@ impl Browser {
         sex_pdx::serial_record!("[web.loaded] bytes_ok=1 items={} links={} height={} sheets={} images={} fetch_ticks={} layout_ticks={} script_ticks={} scripted={}",
             self.page.items.len(), self.page.links.len(), self.page.height, self.sheets.len(), self.fonts.images.len(), script_begun - begun,
             sex_pdx::get_ticks() - laid, laid - script_begun, matches!(self.doc, Doc::Scripted(_)) as u8);
+        // Anything fetched ahead that the page never asked for is let go.
+        self.prefetched = Vec::new();
         let _ = fetched;
         self.scroll = 0;
         self.focus = None;
@@ -2784,7 +2898,7 @@ pub extern "C" fn _start() -> ! {
     let page = sex_html::render("", view.0, view.1, &fonts as &dyn Host);
     let doc = Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", view, clock));
     let mut b = Browser { #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::Canvases::new(), media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, nav_from: None, frames_check: false,
-        tabs: Vec::new(), active: 0, forward: Vec::new(), profile: Default::default(), code_store: Default::default(), suggestions: Vec::new(), chosen: None,
+        tabs: Vec::new(), active: 0, forward: Vec::new(), profile: Default::default(), code_store: Default::default(), http_cache: Default::default(), prefetched: Vec::new(), suggestions: Vec::new(), chosen: None,
         find: None, find_at: 0, marks: Vec::new(), finding: false, laid_zoom: 100, sockets: Vec::new(), downloads: Vec::new(), download_status: None, web_fonts: Vec::new(),
         shields: shields::Shields::empty(), extensions: Default::default(), blocked: 0, next_kind: None, http_ok: Vec::new(), last_selftest_failed: None, context_menu: None, show_bookmarks_bar: false, vertical: false, split: None, groups: Vec::new(), panel: false, keep_session: env!("CARGO_BIN_NAME") == "web", visiting: false, naming: None, session_saved: String::new(), capture: capture::Capture::empty(), rtc: rtc::Rtc::new(), rtc_camera_seq: 0, rtc_screen_seq: 0, recorders: Default::default(), recorder_codecs: recorder::codecs(), webaudio: webaudio::WebAudio::new() };
     b.profile = profile::Profile::load(&mut b.window, wall());
