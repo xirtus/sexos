@@ -298,27 +298,19 @@ impl Job {
         }
     }
 
-    /// The progress line, with a bar.
-    pub fn progress(&self) -> String {
-        let pct = (self.transfer.fraction_permille() / 10) as usize;
-        let filled = pct / 5;
-        let mut bar = String::from("[");
-        for i in 0..20 { bar.push(if i < filled { '#' } else { '.' }); }
-        bar.push(']');
+    /// What the job is doing, for the status bar: "Copying big.bin  12 MB of 40 MB, 9 MB/s ETA 3s".
+    pub fn label(&self) -> String {
         let verb = match self.kind { Kind::Copy => "Copying", Kind::Move => "Moving", Kind::Delete => "Deleting", Kind::Sum => "Checking" };
         let amount = match self.kind {
             Kind::Delete => format!("{} of {} items", self.done, self.total),
             _ => {
                 let eta = crate::actions::format_transfer_eta(&self.transfer);
-                if eta.is_empty() {
-                    format!("{} of {}, {}", human(self.done), human(self.total), self.rate())
-                } else {
-                    format!("{} of {}, {} {}", human(self.done), human(self.total), self.rate(), eta)
-                }
+                if eta.is_empty() { format!("{} of {}, {}", human(self.done), human(self.total), self.rate()) }
+                else { format!("{} of {}, {} {}", human(self.done), human(self.total), self.rate(), eta) }
             }
         };
-        let stop = if self.finishing() { "finishing" } else { "Esc stops" };
-        format!("{} {} {} {}%  {}  ({})", verb, shown(&self.what), bar, pct, amount, stop)
+        let stop = if self.finishing() { "  (finishing)" } else { "" };
+        format!("{} {}  {}{}", verb, shown(&self.what), amount, stop)
     }
     pub fn percent(&self) -> u64 { (self.transfer.fraction_permille() / 10) as u64 }
 }

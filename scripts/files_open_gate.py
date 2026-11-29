@@ -45,7 +45,7 @@ def main():
   expect(f'write /0open/a.txt {TEXT}',r'\[spindle.fs.result\] kind=8 status=0')
   expect('write /0open/b.xyz no program opens this',r'\[spindle.fs.result\] kind=8 status=0')
   s=len(t());line('files /0open');m=g['wait'](r'\[shell.program.launch\] target=(\d+) task=(\d+) surface=(\d+)',s,60);sid=int(m[3])
-  g['wait'](r'\[files.app.list\] dir=/0open count=2\b',s,60);g['wait'](rf'\[display.text.committed\] target={m[1]} ',s,60);time.sleep(1)
+  g['wait'](r'\[files.app.list\] dir=/0open count=2\b',s,60);g['wait'](rf'\[display.app.pixels\] target={m[1]} ',s,60);time.sleep(1)
   g['focus'](sid);time.sleep(.5)
   # Jot isn't in /bin yet: Files says so.
   s=len(t());q.key('ret')

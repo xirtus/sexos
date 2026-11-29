@@ -67,7 +67,7 @@ def main():
         # Files, given the whole filesystem, answers the questions.
         s = len(t()); line('files'); m = launched(s); fa_target, fa_sid = m[1], int(m[3])
         g['wait'](r'\[files.app.ready\] target=\d+ task=\d+ root=/ portal=1', s, 60)
-        g['wait'](rf'\[display.text.committed\] target={fa_target} ', s, 60); time.sleep(1)
+        g['wait'](rf'\[display.app.pixels\] target={fa_target} ', s, 60); time.sleep(1)
         # Jot, holding nothing but its own folder, types and asks to save.
         s = len(t()); line('run jot'); m = launched(s); jot_sid = int(m[3]); g['wait'](r'\[jot.ready\]', s, 60); time.sleep(2)
         g['focus'](jot_sid); time.sleep(.5); keys(FIRST); time.sleep(.5)

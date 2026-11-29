@@ -86,7 +86,7 @@ def main():
  def ctrl(k):q.cmd('send-key',{'keys':[{'type':'qcode','data':'ctrl'},{'type':'qcode','data':k}],'hold-time':80})
  def open_files(folder,count):
   s=len(t());line(f'files {folder}');m=g['wait'](r'\[shell.program.launch\] target=(\d+) task=(\d+) surface=(\d+)',s,60)
-  g['wait'](rf'\[files.app.list\] dir={folder} count={count}\b',s,60);g['wait'](rf'\[display.text.committed\] target={m[1]} ',s,60);time.sleep(1)
+  g['wait'](rf'\[files.app.list\] dir={folder} count={count}\b',s,60);g['wait'](rf'\[display.app.pixels\] target={m[1]} ',s,60);time.sleep(1)
   g['focus'](int(m[3]));time.sleep(.5);return int(m[1]),int(m[3])
  colours={colour(i):i for i in range(N)}
  result={}

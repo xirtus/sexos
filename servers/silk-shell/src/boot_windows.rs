@@ -9,6 +9,11 @@
 //! Minimized, they are a click away in the bar, and their services keep running.
 //!
 //! A Shell started again after a crash leaves every window as it was.
+//!
+//! On a real machine the Linen window is Files: whenever it is brought back (the bar,
+//! F8, the switcher, Mesh), the Shell puts it away again and shows Loom, the file
+//! manager, instead, focusing the one already running or starting it. Linen's built-in
+//! object list stays the virtual machines' reference desktop that the gates drive.
 use super::*;
 
 /// The boot windows to put away: Linen, Quil, Kaleidoscope.
@@ -41,9 +46,12 @@ unsafe fn ready(sid: u64) -> Option<u32> {
     Some(fid)
 }
 
+/// Linen's window has been seen put away since boot (so showing it again is a request).
+static mut LINEN_HIDDEN: bool = false;
+
 /// From the main loop.
 pub(crate) unsafe fn poll() {
-    if DONE { return; }
+    if DONE { linen_is_loom(); return; }
     let now = sex_pdx::get_ticks();
     if STARTED == 0 {
         STARTED = now.max(1);
@@ -70,4 +78,23 @@ pub(crate) unsafe fn poll() {
     let focused = open_spindle_in_active_scene();
     sex_pdx::serial_record!("[shell.boot.windows] tidy=1 minimized={:#05b} left={:#05b} spindle_focus={} ms={}",
         MINIMIZED, LEFT, focused as u8, now.wrapping_sub(STARTED));
+}
+
+/// The Linen window was brought back on a real machine: Loom comes up instead.
+unsafe fn linen_is_loom() {
+    if in_vm() { return; }
+    let Some(fid) = frame_for_surface(SURFACE_ID_LINEN) else { return };
+    if frame_is_minimized(fid) { LINEN_HIDDEN = true; return; }
+    if !LINEN_HIDDEN || !minimize_frame(fid) { return; }
+    let focused = focus_loom();
+    let started = !focused && sex_pdx::program_store::pack_name(b"loom").is_some_and(|name| program_start_own(name));
+    sex_pdx::serial_record!("[shell.linen.loom] focused={} started={}", focused as u8, started as u8);
+}
+
+/// Shows and focuses a running Loom window. False when Loom is not running.
+unsafe fn focus_loom() -> bool {
+    let Some(sid) = APP_CUSTODY.iter().flatten().find(|e| !e.dead && !e.retired && crate::program_notify::name(e.target) == Some("loom")).map(|e| e.surface) else { return false };
+    if !surface_is_alive(sid) { return false; }
+    if let Some(f) = frame_for_surface(sid) { if frame_is_minimized(f) { restore_minimized_frame(f); } }
+    try_set_focus(sid)
 }
