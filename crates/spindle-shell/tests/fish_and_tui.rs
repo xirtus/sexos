@@ -127,10 +127,10 @@ fn fish_autosuggestions_ctrl_f_and_prefix_history() {
 
 #[test]
 fn bars_app_animates_to_completion_and_cancels() {
-    let mut app = BarsApp::new(BarsMode::Update, &[], 0);
+    let mut app = BarsApp::new(BarsMode::Demo, &[], 0);
     let init = app.init(80, 0);
     assert!(init.exit.is_none());
-    assert!(init.bytes.contains("╭─") && init.bytes.contains("sexshop"));
+    assert!(init.bytes.contains("╭─") && init.bytes.contains("Spindle stage runner"));
 
     let mut now = 40u64;
     let mut done = false;
