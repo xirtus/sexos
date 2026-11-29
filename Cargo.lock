@@ -8227,6 +8227,14 @@ name = "sex-xml"
 version = "0.1.0"
 
 [[package]]
+name = "sex-zebra"
+version = "0.1.0"
+dependencies = [
+ "sex-std",
+ "zebra-cli",
+]
+
+[[package]]
 name = "sexacpi"
 version = "0.1.0"
 dependencies = [
@@ -11925,6 +11933,19 @@ dependencies = [
  "quote",
  "syn 3.0.3",
  "synstructure",
+]
+
+[[package]]
+name = "zebra"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/Zebra?rev=36f70ce8a2b8616579554cb8b3bb9811ce19c111#36f70ce8a2b8616579554cb8b3bb9811ce19c111"
+
+[[package]]
+name = "zebra-cli"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/Zebra?rev=36f70ce8a2b8616579554cb8b3bb9811ce19c111#36f70ce8a2b8616579554cb8b3bb9811ce19c111"
+dependencies = [
+ "zebra",
 ]
 
 [[package]]
