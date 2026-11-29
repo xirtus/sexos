@@ -42,31 +42,32 @@ pub enum Reply {
     Models(Result<Vec<ModelInfo>, String>),
 }
 
-pub struct Worker { jobs: Sender<Job>, pub replies: Receiver<Reply> }
+pub struct Worker { tx: Sender<Reply>, pub replies: Receiver<Reply> }
 
 impl Worker {
     pub fn start() -> Worker {
-        let (jobs, rx) = channel::<Job>();
         let (tx, replies) = channel::<Reply>();
-        std::thread::spawn(move || {
-            for job in rx {
-                match job {
-                    Job::Chat { endpoint, key, body, cancel, id } => {
-                        let mut b = HttpBackend::new(endpoint, &key, Net);
-                        let r = b.chat(&body, &mut |d| {
-                            let _ = tx.send(Reply::Event(id, d.into()));
-                            if cancel.load(Ordering::Relaxed) { Flow::Stop } else { Flow::More }
-                        });
-                        let _ = tx.send(Reply::Finished(id, r));
-                    }
-                    Job::Models { endpoint, key } => {
-                        let _ = tx.send(Reply::Models(HttpBackend::new(endpoint, &key, Net).models()));
-                    }
-                }
-            }
-        });
-        Worker { jobs, replies }
+        Worker { tx, replies }
     }
 
-    pub fn send(&self, job: Job) { let _ = self.jobs.send(job); }
+    /// Runs `job` on a thread of its own, so a stalled server never holds up the next
+    /// question: Stop lets the window go at once, and the stalled read ends (or times
+    /// out) by itself with nobody waiting for it.
+    pub fn send(&self, job: Job) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || match job {
+            Job::Chat { endpoint, key, body, cancel, id } => {
+                let mut b = HttpBackend::new(endpoint, &key, Net);
+                let r = b.chat(&body, &mut |d| {
+                    if cancel.load(Ordering::Relaxed) { return Flow::Stop; }
+                    let _ = tx.send(Reply::Event(id, d.into()));
+                    Flow::More
+                });
+                let _ = tx.send(Reply::Finished(id, r));
+            }
+            Job::Models { endpoint, key } => {
+                let _ = tx.send(Reply::Models(HttpBackend::new(endpoint, &key, Net).models()));
+            }
+        });
+    }
 }

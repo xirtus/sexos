@@ -16,8 +16,12 @@ mod store;
 #[cfg(target_os = "hermit")]
 fn main() {
     let mut app = app::App::new(true);
+    // `vegavis --server=http://HOST:PORT/v1 [--model=ID] [CHAT.vegavis]`: the OTA test
+    // and Spindle can point it at a server without opening Settings.
     for a in std::env::args().skip(1) {
-        if !a.starts_with("--") { app.open_path(&a); }
+        if let Some(url) = a.strip_prefix("--server=") { app.set_server(url); }
+        else if let Some(m) = a.strip_prefix("--model=") { app.settings.model = m.into(); let _ = app.settings.save(); }
+        else if !a.starts_with("--") { app.open_path(&a); }
     }
     let options = sex_egui::Options::new("Vegavis");
     sex_egui::run_ui(options, move |ui| app.ui(ui));
