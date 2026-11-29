@@ -242,8 +242,9 @@ impl Rec {
             let still = self.last_frame.is_none_or(|l| t >= l + STILL_MS);
             let picture = if disabled { None } else { self.picture(src) };
             let fresh = picture.as_ref().is_some_and(|p| p.3) || still || disabled;
-            // Not when the source went (no black picture at the end of a camera recording).
-            let closing = last && (picture.is_some() || disabled) && live.last_picture_ms().is_none_or(|l| t >= l + CLOSING_GAP_MS);
+            // Not when the source went or its track ended (an empty source): no black
+            // picture at the end of a camera recording. A disabled live track stays black.
+            let closing = last && (picture.is_some() || self.video.starts_with('-')) && live.last_picture_ms().is_none_or(|l| t >= l + CLOSING_GAP_MS);
             if closing || (fresh && self.pacer.due(at)) {
                 let begun = sex_pdx::get_ticks();
                 let r = match picture {
