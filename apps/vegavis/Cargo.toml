@@ -14,7 +14,7 @@ sex-egui = { path = "../../crates/sex-egui" }
 egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
 # The core lives in its own repository (github.com/xirtus/Vegavis): chats, the streaming
 # OpenAI-compatible client, tools, the agent loop, chat files. no_std, no dependencies.
-vegavis-core = { git = "https://github.com/xirtus/Vegavis", rev = "cdfa78d212eb039ad68e7a801252b91ec1491c35" }
+vegavis-core = { git = "https://github.com/xirtus/Vegavis", rev = "0a3431cfc56a92d3ba38e0b063245596cdf48265" }
 # Qlue, SexOS's shell engine (no_std), for the qlue tools.
 spindle-shell = { path = "../../crates/spindle-shell" }
 

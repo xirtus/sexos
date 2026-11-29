@@ -45,6 +45,8 @@ fn main() {
     if live {
         // VEGAVIS_MCP=URL adds a tool server; VEGAVIS_MCP_CALL="TOOL {json}" runs one of its tools.
         let mcp = std::env::var("VEGAVIS_MCP").map(|u| format!(",\"mcp\":[{{\"name\":\"test\",\"url\":\"{u}\"}}]")).unwrap_or_default();
+        // VEGAVIS_LUGOSI=URL|TOKEN adds a Lugosi control plane instead.
+        let mcp = std::env::var("VEGAVIS_LUGOSI").map(|l| { let (u, t) = l.split_once('|').unwrap_or((&l, "")); format!(",\"mcp\":[{{\"name\":\"lugosi\",\"url\":\"{u}\",\"key\":\"{t}\",\"kind\":\"lugosi\"}}]") }).unwrap_or(mcp);
         // VEGAVIS_SECRETS=JSON writes secrets.json (the vault) for the run.
         if let Ok(v) = std::env::var("VEGAVIS_SECRETS") { let _ = std::fs::write("secrets.json", v); }
         // VEGAVIS_PROVIDER="NAME|KIND|URL|KEY" adds a provider and asks its first model.
@@ -63,7 +65,7 @@ fn main() {
         std::fs::write("skills/pdf-forms/SKILL.md", "---\nname: pdf-forms\ndescription: Fill in PDF forms field by field, then check every required field.\n---\nSteps...").unwrap();
         std::fs::create_dir_all("skills/release-notes").unwrap();
         std::fs::write("skills/release-notes/SKILL.md", "---\nname: release-notes\ndescription: Write release notes from a list of merged changes, grouped by what people notice.\n---\nSteps...").unwrap();
-        a.settings.mcp = vec![store::McpServer { name: "github".into(), url: "http://192.168.1.177:8931/mcp".into(), key: "x".into(), enabled: true }];
+        a.settings.mcp = vec![store::McpServer { name: "github".into(), url: "http://192.168.1.177:8931/mcp".into(), key: "x".into(), enabled: true, lugosi: false }, store::McpServer { name: "lugosi".into(), url: "http://100.64.0.1:3001".into(), key: "t".into(), enabled: true, lugosi: true }];
         a.settings.providers = vec![
             store::Provider { name: "Anthropic".into(), kind: vegavis_core::provider::Kind::Anthropic, url: "https://api.anthropic.com/v1".into(), key: "sk-ant-x".into(), enabled: true },
             store::Provider { name: "Ollama on the Mac".into(), kind: vegavis_core::provider::Kind::OpenAi, url: "http://192.168.1.177:11434/v1".into(), key: String::new(), enabled: true },

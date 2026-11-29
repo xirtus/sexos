@@ -57,7 +57,7 @@ pub enum Job {
     /// The models of provider `index` (its place in the settings).
     ProviderModels { index: usize, endpoint: Endpoint, key: String, kind: Kind },
     /// Connect to tool server `server` (its index in the settings) and list its tools.
-    McpList { server: usize, name: String, endpoint: Endpoint, key: String },
+    McpList { server: usize, name: String, endpoint: Endpoint, key: String, lugosi: bool },
     /// web_search (`search`) or web_fetch for the model's call `call`.
     Web { search: bool, arg: String, call: String },
     /// http_request for the model's call `call`: secrets are filled in here, as it leaves.
@@ -72,7 +72,9 @@ pub enum Job {
     /// its own tool loop with read-only tools and answers its findings to call `call`.
     SubAgent { endpoint: Endpoint, key: String, kind: Kind, chat: vegavis_core::chat::Chat, call: String, cancel: Arc<AtomicBool> },
     /// Run `original` on a tool server for the model's call `call`.
-    McpCall { name: String, endpoint: Endpoint, key: String, original: String, arguments: String, call: String },
+    McpCall { name: String, endpoint: Endpoint, key: String, original: String, arguments: String, call: String, lugosi: bool },
+    /// Model servers on the Lugosi fleet (its service and device lists).
+    FleetModels { endpoint: Endpoint, key: String },
 }
 
 pub enum Reply {
@@ -88,6 +90,7 @@ pub enum Reply {
     Progress(u64, Option<u64>),
     /// The download finished (the file's name) or failed.
     Downloaded(Result<String, String>),
+    FleetModels(Result<Vec<vegavis_core::lugosi::ModelServer>, String>),
     /// A tool call that ran off the window's thread finished: its call id and result.
     ToolDone(String, String),
 }
@@ -142,12 +145,34 @@ impl Worker {
             Job::SubAgent { endpoint, key, kind, chat, call, cancel } => {
                 let _ = tx.send(Reply::ToolDone(call, subagent(endpoint, &key, kind, chat, &cancel)));
             }
-            Job::McpList { server, name, endpoint, key } => {
+            Job::McpList { server, name, endpoint, key, lugosi: true } => {
+                let r = lugosi_get(&endpoint, &key, vegavis_core::lugosi::TOOLS_PATH)
+                    .and_then(|b| vegavis_core::lugosi::tools(&b, &name))
+                    .map(|t| ("Lugosi".to_string(), t));
+                let _ = tx.send(Reply::McpTools(server, r));
+            }
+            Job::McpCall { endpoint, key, original, arguments, call, lugosi: true, .. } => {
+                let url = format!("{}{}", base(&endpoint), vegavis_core::lugosi::CALL_PATH);
+                let bearer = format!("Bearer {key}");
+                let out = match vegavis_core::web::request(&mut Net, "POST", &url, &[("Authorization", &bearer), ("Content-Type", "application/json"), ("Accept", "application/json")], Some(&vegavis_core::lugosi::call_body(&original, &arguments))) {
+                    Ok(p) => match vegavis_core::lugosi::call_text(p.status, &String::from_utf8_lossy(&p.body)) { (t, false) => t, (t, true) => format!("The tool reported an error: {t}") },
+                    Err(e) => e,
+                };
+                let _ = tx.send(Reply::ToolDone(call, out));
+            }
+            Job::FleetModels { endpoint, key } => {
+                let r = lugosi_get(&endpoint, &key, vegavis_core::lugosi::SERVICES_PATH).map(|svc| {
+                    let devices = lugosi_get(&endpoint, &key, vegavis_core::lugosi::DEVICES_PATH).unwrap_or_default();
+                    vegavis_core::lugosi::model_servers(&svc, &devices)
+                });
+                let _ = tx.send(Reply::FleetModels(r));
+            }
+            Job::McpList { server, name, endpoint, key, .. } => {
                 let mut c = McpClient::new(&name, endpoint, &key, Net);
                 let r = c.connect().and_then(|info| c.list_tools().map(|t| (info, t)));
                 let _ = tx.send(Reply::McpTools(server, r));
             }
-            Job::McpCall { name, endpoint, key, original, arguments, call } => {
+            Job::McpCall { name, endpoint, key, original, arguments, call, .. } => {
                 let mut c = McpClient::new(&name, endpoint, &key, Net);
                 let out = match c.connect().and_then(|_| c.call(&original, &arguments)) {
                     Ok((text, false)) => text,
@@ -333,4 +358,16 @@ fn subagent(endpoint: Endpoint, key: &str, kind: Kind, mut chat: vegavis_core::c
     }
     let last = chat.messages.iter().rev().find(|m| m.role == vegavis_core::chat::Role::Assistant && !m.content.trim().is_empty()).map(|m| m.content.clone()).unwrap_or_default();
     format!("The helper ran out of rounds. Its last notes: {last}")
+}
+
+/// `http://host:port` of a Lugosi endpoint (its API paths start at the root).
+fn base(e: &Endpoint) -> String { e.url().trim_end_matches('/').trim_end_matches(&e.base).trim_end_matches('/').to_string() }
+
+/// GETs a Lugosi API path with the token; the body as text.
+fn lugosi_get(e: &Endpoint, key: &str, path: &str) -> Result<String, String> {
+    let bearer = format!("Bearer {key}");
+    let p = vegavis_core::web::request(&mut Net, "GET", &format!("{}{path}", base(e)), &[("Authorization", &bearer), ("Accept", "application/json")], None)?;
+    if p.status == 401 { return Err("Lugosi refused the token (401). Check it in Settings.".into()); }
+    if p.status >= 400 { return Err(format!("Lugosi answered {}.", p.status)); }
+    Ok(String::from_utf8_lossy(&p.body).into_owned())
 }

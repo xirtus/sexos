@@ -17,7 +17,15 @@ pub const KALEIDOSCOPE_TOKEN: &str = "/data/kaleidoscope-agent.token";
 
 /// A Model Context Protocol tool server (Streamable HTTP).
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct McpServer { pub name: String, pub url: String, pub key: String, pub enabled: bool }
+pub struct McpServer {
+    pub name: String,
+    pub url: String,
+    pub key: String,
+    pub enabled: bool,
+    /// A Lugosi control plane (its own tool API at `url`, vegavis-core `lugosi`) rather
+    /// than an MCP server.
+    pub lugosi: bool,
+}
 
 /// Somewhere else answers can come from: another server, a cloud service. Zebra on
 /// this computer (or the Mac) is found by itself and needs no entry.
@@ -72,6 +80,7 @@ impl Settings {
         let mcp = v.get("mcp").and_then(Value::as_array).map(|a| a.iter().map(|m| McpServer {
             name: m.str_of("name").into(), url: m.str_of("url").into(), key: m.str_of("key").into(),
             enabled: m.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+            lugosi: m.str_of("kind") == "lugosi",
         }).collect()).unwrap_or_default();
         let providers = v.get("providers").and_then(Value::as_array).map(|a| a.iter().map(|p| Provider {
             name: p.str_of("name").into(), kind: Kind::from_name(p.str_of("kind")), url: p.str_of("url").into(), key: p.str_of("key").into(),
@@ -97,7 +106,7 @@ impl Settings {
             ("vram_gb", self.vram_gb.map_or(Value::Null, Value::from)), ("ram_gb", self.ram_gb.map_or(Value::Null, Value::from)),
             ("context", self.context.into()),
             ("providers", Value::Array(self.providers.iter().map(|p| obj([("name", p.name.as_str().into()), ("kind", p.kind.name().into()), ("url", p.url.as_str().into()), ("key", p.key.as_str().into()), ("enabled", p.enabled.into())])).collect())),
-            ("mcp", Value::Array(self.mcp.iter().map(|m| obj([("name", m.name.as_str().into()), ("url", m.url.as_str().into()), ("key", m.key.as_str().into()), ("enabled", m.enabled.into())])).collect())),
+            ("mcp", Value::Array(self.mcp.iter().map(|m| obj([("name", m.name.as_str().into()), ("url", m.url.as_str().into()), ("key", m.key.as_str().into()), ("enabled", m.enabled.into()), ("kind", (if m.lugosi { "lugosi" } else { "mcp" }).into())])).collect())),
         ]);
         std::fs::write(SETTINGS, v.to_json()).map_err(|e| e.to_string())
     }

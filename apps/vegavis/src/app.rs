@@ -104,6 +104,8 @@ pub struct App {
     /// Saved starting points for new chats.
     pub personas: Vec<vegavis_core::persona::Persona>,
     draft_personas: Option<Vec<vegavis_core::persona::Persona>>,
+    /// Model servers Lugosi found on the fleet, or what went wrong.
+    fleet: Result<Vec<vegavis_core::lugosi::ModelServer>, String>,
 }
 
 fn palette(ctx: &egui::Context) -> Palette {
@@ -129,7 +131,7 @@ impl App {
             server: String::new(), fallbacks: Vec::new(), models_job: 0,
             provider_models: Vec::new(), provider_state: Vec::new(), last_pick: None,
             mcp_tools: Vec::new(), mcp_state: Vec::new(), tool_running: Vec::new(), helpers_cancel: Arc::new(AtomicBool::new(false)),
-            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(), personas: store::personas(), draft_personas: None,
+            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(), personas: store::personas(), draft_personas: None, fleet: Ok(Vec::new()),
         };
         app.refresh_models();
         app.refresh_providers();
@@ -147,7 +149,7 @@ impl App {
             let Some(endpoint) = Endpoint::parse(&s.url) else { self.mcp_state[i] = "The address isn't valid.".into(); continue };
             self.mcp_state[i] = "Connecting\u{2026}".into();
             let name = if s.name.trim().is_empty() { format!("server{}", i + 1) } else { s.name.trim().to_string() };
-            w.send(Job::McpList { server: i, name, endpoint, key: mcp_key(s) });
+            w.send(Job::McpList { server: i, name, endpoint, key: mcp_key(s), lugosi: s.lugosi });
         }
     }
 
@@ -203,7 +205,7 @@ impl App {
         let Some(s) = self.settings.mcp.get(i) else { return false };
         let (Some(endpoint), Some(w)) = (Endpoint::parse(&s.url), &self.worker) else { return false };
         let name = if s.name.trim().is_empty() { format!("server{}", i + 1) } else { s.name.trim().to_string() };
-        w.send(Job::McpCall { name, endpoint, key: mcp_key(s), original, arguments: arguments.into(), call: call_id.into() });
+        w.send(Job::McpCall { name, endpoint, key: mcp_key(s), original, arguments: arguments.into(), call: call_id.into(), lugosi: s.lugosi });
         self.tool_running.push((chat, call_id.into()));
         true
     }
@@ -490,6 +492,9 @@ impl App {
                         Err(e) if e == "Download stopped." => "Stopped. Download again to carry on where it stopped.".into(),
                         Err(e) => format!("{}: {e}", d.map(|d| d.path).unwrap_or_default()),
                     };
+                }
+                Reply::FleetModels(r) => {
+                    self.fleet = match r { Ok(v) if v.is_empty() => Err("Lugosi knows no model servers on the fleet.".into()), other => other };
                 }
                 Reply::McpTools(i, r) => {
                     let state = match r {
@@ -1396,6 +1401,8 @@ impl App {
         let provider_states = self.provider_state.clone();
         let mut secrets = self.draft_secrets.take().unwrap_or_else(store::secrets);
         let mut personas = self.draft_personas.take().unwrap_or_else(|| self.personas.clone());
+        let fleet = self.fleet.clone();
+        let mut find_fleet: Option<(Endpoint, String)> = None;
         let soul = store::soul();
         let soul_name = soul.name();
         let memories = vegavis_core::soul::facts(&soul.memory).count();
@@ -1527,18 +1534,43 @@ impl App {
                     ui.checkbox(&mut s.enabled, "");
                     ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(90.0).hint_text("name"));
                     let bad = !s.url.is_empty() && Endpoint::parse(&s.url).is_none();
-                    ui.add(egui::TextEdit::singleline(&mut s.url).desired_width(220.0).hint_text("http://host:port/mcp").text_color_opt(bad.then_some(Color32::from_rgb(0xE5, 0x6B, 0x6F))));
+                    let missing = s.url.trim().is_empty();
+                    ui.add(egui::TextEdit::singleline(&mut s.url).desired_width(220.0).hint_text(if s.lugosi { "http://lugosi-host:3001" } else { "http://host:port/mcp" }).text_color_opt(bad.then_some(Color32::from_rgb(0xE5, 0x6B, 0x6F)))
+                        .background_color(if missing { Color32::from_rgb(0xE5, 0x6B, 0x6F).gamma_multiply(0.25) } else { ui.visuals().extreme_bg_color }));
                     ui.add(egui::TextEdit::singleline(&mut s.key).password(true).desired_width(80.0).hint_text("token"));
                     if ui.small_button("Remove").clicked() { remove = Some(i); }
                 });
                 if let Some(st) = states.get(i).filter(|s| !s.is_empty()) { ui.label(RichText::new(st).size(11.0).weak()); }
+                if s.lugosi {
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Find Models on the Fleet").on_hover_text("Model servers (Zebra, Ollama, LM Studio...) Lugosi knows on your other machines").clicked() {
+                            if let Some(e) = Endpoint::parse(&s.url) { find_fleet = Some((e, mcp_key(s))); }
+                        }
+                    });
+                }
+            }
+            match &fleet {
+                Ok(list) => for m in list {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(if m.online { "\u{25CF}" } else { "\u{25CB}" }).color(if m.online { Color32::from_rgb(0x4A, 0xDE, 0x80) } else { ui.visuals().weak_text_color() }));
+                        ui.label(RichText::new(format!("{}  {}", m.name, m.url)).size(12.0));
+                        let have = d.providers.iter().any(|p| p.url == m.url);
+                        if ui.add_enabled(!have, egui::Button::new(if have { "Added" } else { "Add as Provider" }).small()).clicked() {
+                            d.providers.push(store::Provider { name: m.name.clone(), kind: Kind::OpenAi, url: m.url.clone(), key: String::new(), enabled: true });
+                        }
+                    });
+                },
+                Err(e) => { ui.label(RichText::new(e).size(11.5).color(Color32::from_rgb(0xF5, 0x9E, 0x0B))); }
             }
             if let Some(i) = remove { d.mcp.remove(i); }
             ui.horizontal(|ui| {
                 if ui.button("Add Tool Server").clicked() { d.mcp.push(store::McpServer { enabled: true, ..Default::default() }); }
+                if !d.mcp.iter().any(|m| m.lugosi) && ui.button("Add Lugosi").on_hover_text("Your Lugosi fleet control plane: its devices and jobs as tools, and model servers on your other machines").clicked() {
+                    d.mcp.push(store::McpServer { name: "lugosi".into(), enabled: true, lugosi: true, ..Default::default() });
+                }
                 let mut shared = d.mcp.iter().any(|m| m.name == store::KALEIDOSCOPE);
                 if ui.checkbox(&mut shared, "Shared browsing in Kaleidoscope").on_hover_text("Vegavis may open, read and use a Kaleidoscope tab you can watch, and hands it to you for logins and CAPTCHAs. Kaleidoscope's \"Let Vegavis use this window\" must be on too.").changed() {
-                    if shared { d.mcp.push(store::McpServer { name: store::KALEIDOSCOPE.into(), url: store::KALEIDOSCOPE_URL.into(), key: String::new(), enabled: true }); }
+                    if shared { d.mcp.push(store::McpServer { name: store::KALEIDOSCOPE.into(), url: store::KALEIDOSCOPE_URL.into(), key: String::new(), enabled: true, lugosi: false }); }
                     else { d.mcp.retain(|m| m.name != store::KALEIDOSCOPE); }
                 }
             });
@@ -1556,6 +1588,9 @@ impl App {
             });
         });
         let secrets_changed = secrets != store::secrets();
+        if let Some((endpoint, key)) = find_fleet {
+            if let Some(w) = &self.worker { w.send(Job::FleetModels { endpoint, key }); self.fleet = Err("Asking Lugosi\u{2026}".into()); }
+        }
         if let Some(f) = edit_file { self.soul_editor = Some((f, std::fs::read_to_string(f).unwrap_or_default())); }
         if import {
             if let Some(path) = platform::pick_open() {
