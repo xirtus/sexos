@@ -252,6 +252,7 @@ impl Gpu {
                     set(&mut r, d, (fl(a) + b).to_bits());
                 }
                 (0x020, _) => {
+                    assert_eq!(f(84, 3), 4, "FMUL without a scale");
                     let v = fl(a) * fl(src_b(&r, self));
                     set(&mut r, d, v.to_bits());
                 }

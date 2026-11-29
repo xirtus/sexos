@@ -393,6 +393,8 @@ pub fn encode(i: &Instr) -> u128 {
             w.set(16, 8, d as u64);
             w.set(24, 8, a as u64);
             form = src_b(&mut w, b);
+            // Multiply scale (.D2/.M2/...): 4 = none. Zero is not a valid scale.
+            w.set(84, 3, 4);
         }
         Op::Ffma { d, a, b, c } => {
             base = 0x023;
@@ -573,7 +575,17 @@ pub fn text(i: &Instr, pc: u64) -> String {
             alloc::format!("S2R {}, {name}", reg(d))
         }
         Op::Imad { d, a, b, c, signed } => {
-            alloc::format!("IMAD{} {}, {}, {}, {}", if signed { "" } else { ".U32" }, reg(d), reg(a), src(b), reg(c))
+            // nvdisasm names a multiply by 2^n with no addend IMAD.SHL.
+            let shl = matches!(b, SrcR::Imm(k) if k.is_power_of_two() && k > 1) && c == RZ;
+            alloc::format!(
+                "IMAD{}{} {}, {}, {}, {}",
+                if shl { ".SHL" } else { "" },
+                if signed { "" } else { ".U32" },
+                reg(d),
+                reg(a),
+                src(b),
+                reg(c)
+            )
         }
         Op::ImadWide { d, a, b, c, signed } => {
             alloc::format!("IMAD.WIDE{} {}, {}, {}, {}", if signed { "" } else { ".U32" }, reg(d), reg(a), src(b), reg(c))
