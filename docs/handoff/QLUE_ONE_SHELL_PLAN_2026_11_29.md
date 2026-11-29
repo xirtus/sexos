@@ -50,3 +50,9 @@ keep it. New shape: **one shell language (Qlue), two hosts.**
   Same Qlue syntax and the same command set, so nothing is learned twice.
 - Option B's "remove the old console" step is dropped. The `+system` grant is not needed:
   authority stays in the console, and the bridge checks `+launch` per line.
+
+## Names (Andreas, 2026-11-29)
+- **Qlue**: the shell (one language, both hosts).
+- **Spindle**: the everyday terminal (apps/term, /bin/spindle).
+- **Whorl**: the recovery console (apps/spindle today, BOOT). Code rename of the crate/app
+  comes with the bridge work; UI text says Whorl from now on.
