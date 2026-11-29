@@ -290,13 +290,25 @@ def flirt(n="flirt"):
 
 
 def spreadeagle(n="spreadeagle"):
-    art(n, "light", P().rrect(14, 16, 68, 64, 6))
-    art(n, "shade", P().M(14, 22).Q(14, 16, 20, 16).L(76, 16).Q(82, 16, 82, 22).L(82, 30).L(14, 30).Z())
-    g = P()
-    for x in (36, 59): g.rrect(x - 1, 16, 2, 64, 0)
-    for y in (43, 56, 69): g.rrect(14, y - 1, 68, 2, 0)
-    art(n, "shade", g)
-    art(n, "cut", P().rrect(37, 44, 21, 11, 0))
+    # A heraldic spread eagle: wings raised, head turned, the spreadsheet as its breast shield.
+    mirror = lambda pts: [(96 - x, y) for x, y in pts]
+    art(n, "shade", P().poly([(41, 68), (55, 68), (64, 88), (56, 84), (48, 90), (40, 84), (32, 88)]))
+    wing = [(40, 44), (30, 32), (20, 20), (9, 9), (11, 18), (4, 21), (10, 28), (3, 33), (11, 38), (5, 44), (14, 47), (10, 53), (21, 54), (20, 60), (31, 58), (40, 54)]
+    art(n, "light", P().poly(wing).poly(mirror(wing)))
+    feathers = P()
+    for a, b in [((28, 38), (11, 18)), ((28, 42), (10, 28)), ((29, 45), (11, 38)), ((30, 48), (14, 47)), ((32, 51), (21, 54))]:
+        feathers.poly([a, b], close=False).poly(mirror([a, b]), close=False)
+    art(n, "shade", feathers, 1.5)
+    art(n, "light", P().M(39, 38).Q(36, 62, 48, 72).Q(60, 62, 57, 38).Q(48, 30, 39, 38).Z())
+    art(n, "deep", P().poly([(43, 68), (38, 78)], close=False).poly([(53, 68), (58, 78)], close=False), 2.6)
+    art(n, "deep", P().poly([(34, 79), (38, 78), (40, 81)], close=False).poly([(62, 79), (58, 78), (56, 81)], close=False), 1.8)
+    # head in profile, facing left, with a hooked beak and a hard brow
+    art(n, "light", P().M(42, 26).Q(46, 18, 54, 19).Q(59, 21, 58, 28).Q(57, 34, 55, 38).L(42, 38).Q(41, 32, 42, 26).Z())
+    art(n, "e2b04a", P().M(43, 23).L(32, 24).Q(27, 25, 28, 31).Q(30, 29, 32, 29).L(36, 30).L(43, 30).Z())
+    art(n, "deep", P().poly([(41, 23.5), (50, 22.5)], close=False), 2)
+    art(n, "deep", P().circle(46, 26, 1.6))
+    art(n, "cut", P().rrect(41.5, 44, 13, 17, 2.5))
+    art(n, "light", P().poly([(48, 45), (48, 60)], close=False).poly([(42.5, 49.5), (53.5, 49.5)], close=False).poly([(42.5, 55), (53.5, 55)], close=False), 1)
 
 
 def mesh(n="mesh"):
