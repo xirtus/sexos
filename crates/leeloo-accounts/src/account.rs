@@ -6,7 +6,7 @@
 //! id 9f2c...                      16 bytes, hex: the passkey user handle, never shown
 //! handle andreas
 //! name Andreas Xirtus
-//! role admin
+//! role keyholder
 //! picture /system/accounts/9f2c....png
 //! email andreas@example.org verified
 //! password argon2id$m=2048,t=4,p=1$<salt>$<hash>
@@ -32,9 +32,13 @@ const MAGIC: &str = "leeloo-account 1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// Can install programs, change system settings and add accounts.
-    Admin,
-    Standard,
+    /// Approves scoped, expiring grants for system changes (grafting programs, system
+    /// settings, adding accounts) with a passkey. There is no root.
+    Keyholder,
+    /// An everyday account with its own home.
+    Person,
+    /// A session that keeps nothing.
+    Guest,
 }
 
 /// A phone or security key that can sign in to this account.
@@ -101,9 +105,9 @@ impl Account {
     }
 
     /// The first account on a system that had only the old single lock password: it keeps
-    /// that password and becomes the administrator, so nobody is locked out by the upgrade.
+    /// that password and becomes a Keyholder, so nobody is locked out by the upgrade.
     pub fn migrate(id: [u8; 16], handle: &str, name: &str, legacy_password: Option<&str>, now: u64) -> Result<Account, Invalid> {
-        let mut a = Account::new(id, handle, name, Role::Admin, now)?;
+        let mut a = Account::new(id, handle, name, Role::Keyholder, now)?;
         a.password = legacy_password.map(|p| p.trim_end().to_string());
         Ok(a)
     }
@@ -123,7 +127,7 @@ impl Account {
         let _ = writeln!(s, "id {}", hex(&self.id));
         let _ = writeln!(s, "handle {}", self.handle);
         let _ = writeln!(s, "name {}", esc(&self.name));
-        let _ = writeln!(s, "role {}", match self.role { Role::Admin => "admin", Role::Standard => "standard" });
+        let _ = writeln!(s, "role {}", match self.role { Role::Keyholder => "keyholder", Role::Person => "person", Role::Guest => "guest" });
         if let Some(p) = &self.picture { let _ = writeln!(s, "picture {}", esc(p)); }
         if let Some(e) = &self.email { let _ = writeln!(s, "email {}{}", esc(e), if self.email_verified { " verified" } else { "" }); }
         if let Some(p) = &self.password { let _ = writeln!(s, "password {}", p); }
@@ -143,7 +147,7 @@ impl Account {
     pub fn parse(text: &str) -> Result<Account, Invalid> {
         let mut lines = text.lines();
         if lines.next() != Some(MAGIC) { return Err(Invalid::Format) }
-        let mut a = Account::new([0; 16], "x", "x", Role::Standard, 0)?;
+        let mut a = Account::new([0; 16], "x", "x", Role::Person, 0)?;
         let (mut have_id, mut have_handle, mut have_name) = (false, false, false);
         for line in lines.filter(|l| !l.is_empty()) {
             let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -153,7 +157,7 @@ impl Account {
                 "id" => { a.id = unhex(rest).and_then(|v| v.try_into().ok()).ok_or_else(bad)?; have_id = true }
                 "handle" => { if !valid_handle(rest) { return Err(Invalid::Handle) } a.handle = rest.into(); have_handle = true }
                 "name" => { a.name = unesc(rest).ok_or_else(bad)?; have_name = true }
-                "role" => a.role = match rest { "admin" => Role::Admin, "standard" => Role::Standard, _ => return Err(bad()) },
+                "role" => a.role = match rest { "keyholder" => Role::Keyholder, "person" => Role::Person, "guest" => Role::Guest, _ => return Err(bad()) },
                 "picture" => a.picture = Some(unesc(rest).ok_or_else(bad)?),
                 "email" => {
                     a.email = Some(unesc(f.next().ok_or_else(bad)?).ok_or_else(bad)?);
@@ -258,7 +262,7 @@ mod tests {
 
     #[test]
     fn round_trips_every_field() {
-        let mut a = Account::new([0xAB; 16], "andreas", "Andreas Xirtus 100% ✓", Role::Admin, 1_795_900_000).unwrap();
+        let mut a = Account::new([0xAB; 16], "andreas", "Andreas Xirtus 100% ✓", Role::Keyholder, 1_795_900_000).unwrap();
         a.picture = Some("/system/accounts/ab.png".into());
         a.set_email("andreas@example.org").unwrap();
         a.email_verified = true;
@@ -281,18 +285,18 @@ mod tests {
     }
 
     #[test]
-    fn migration_keeps_the_old_password_and_makes_an_admin() {
+    fn migration_keeps_the_old_password_and_makes_a_keyholder() {
         let a = Account::migrate([1; 16], "andreas", "Andreas", Some("argon2id$m=2048,t=4,p=1$aa$bb\n"), 0).unwrap();
-        assert_eq!(a.role, Role::Admin);
+        assert_eq!(a.role, Role::Keyholder);
         assert_eq!(a.password.as_deref(), Some("argon2id$m=2048,t=4,p=1$aa$bb"));
     }
 
     #[test]
     fn refuses_bad_names_and_records() {
-        assert_eq!(Account::new([0; 16], "Andreas", "A", Role::Admin, 0).unwrap_err(), Invalid::Handle);
-        assert_eq!(Account::new([0; 16], "9lives", "A", Role::Admin, 0).unwrap_err(), Invalid::Handle);
-        assert_eq!(Account::new([0; 16], "ok", "  ", Role::Admin, 0).unwrap_err(), Invalid::Name);
-        let mut a = Account::new([0; 16], "ok", "Ok", Role::Standard, 0).unwrap();
+        assert_eq!(Account::new([0; 16], "Andreas", "A", Role::Keyholder, 0).unwrap_err(), Invalid::Handle);
+        assert_eq!(Account::new([0; 16], "9lives", "A", Role::Keyholder, 0).unwrap_err(), Invalid::Handle);
+        assert_eq!(Account::new([0; 16], "ok", "  ", Role::Keyholder, 0).unwrap_err(), Invalid::Name);
+        let mut a = Account::new([0; 16], "ok", "Ok", Role::Person, 0).unwrap();
         assert_eq!(a.set_email("no-at-sign"), Err(Invalid::Email));
         assert!(Account::parse("leeloo-account 1\nhandle x\nname X\n").is_err(), "no id");
         assert!(Account::parse("something else\n").is_err());
