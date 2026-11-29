@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+//! Push buffers: the method stream the GPU's host engine reads through a channel's
+//! GPFIFO, and the 8-byte GPFIFO entries that point at it.
+//!
+//! Formats and method offsets are NVIDIA's `clc56f.h` (AMPERE_CHANNEL_GPFIFO_A),
+//! `clc7c0.h` (AMPERE_COMPUTE_B) and `clc361.h` (VOLTA_USERMODE_A), MIT, committed in
+//! `nvidia-classes/`; `tests/classes.rs` checks the constants here against them.
+
+/// RM classes for compute on GA10x.
+pub const AMPERE_CHANNEL_GPFIFO_A: u32 = 0xc56f;
+pub const AMPERE_COMPUTE_B: u32 = 0xc7c0;
+pub const AMPERE_DMA_COPY_B: u32 = 0xc7b5;
+pub const VOLTA_USERMODE_A: u32 = 0xc361;
+
+/// The subchannel Satin binds the compute class to (NVK uses the same).
+pub const SUBC_COMPUTE: u32 = 1;
+pub const SUBC_COPY: u32 = 4;
+
+pub mod method {
+    pub const SET_OBJECT: u32 = 0x0000;
+    pub const SET_REPORT_SEMAPHORE_A: u32 = 0x1b00;
+    pub const SET_REPORT_SEMAPHORE_B: u32 = 0x1b04;
+    pub const SET_REPORT_SEMAPHORE_C: u32 = 0x1b08;
+    pub const SET_REPORT_SEMAPHORE_D: u32 = 0x1b0c;
+    pub const LINE_LENGTH_IN: u32 = 0x0180;
+    pub const LINE_COUNT: u32 = 0x0184;
+    pub const OFFSET_OUT_UPPER: u32 = 0x0188;
+    pub const OFFSET_OUT: u32 = 0x018c;
+    pub const LAUNCH_DMA: u32 = 0x01b0;
+    pub const LOAD_INLINE_DATA: u32 = 0x01b4;
+    pub const SET_SHADER_SHARED_MEMORY_WINDOW_A: u32 = 0x02a0;
+    pub const SET_SHADER_SHARED_MEMORY_WINDOW_B: u32 = 0x02a4;
+    pub const SEND_PCAS_A: u32 = 0x02b4;
+    pub const SEND_SIGNALING_PCAS2_B: u32 = 0x02c0;
+    pub const SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A: u32 = 0x02e4;
+    pub const SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_B: u32 = 0x02e8;
+    pub const SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_C: u32 = 0x02ec;
+    pub const SET_SHADER_LOCAL_MEMORY_A: u32 = 0x0790;
+    pub const SET_SHADER_LOCAL_MEMORY_B: u32 = 0x0794;
+    pub const SET_SHADER_LOCAL_MEMORY_WINDOW_A: u32 = 0x07b0;
+    pub const SET_SHADER_LOCAL_MEMORY_WINDOW_B: u32 = 0x07b4;
+    pub const INVALIDATE_SHADER_CACHES_NO_WFI: u32 = 0x1698;
+}
+
+/// `SEND_SIGNALING_PCAS2_B.PCAS_ACTION = INVALIDATE_COPY_SCHEDULE`.
+pub const PCAS_ACTION_INVALIDATE_COPY_SCHEDULE: u32 = 3;
+/// `VOLTA_USERMODE_A.NOTIFY_CHANNEL_PENDING`: the doorbell, written with the channel's work-submit token.
+pub const USERMODE_NOTIFY_CHANNEL_PENDING: u32 = 0x90;
+
+pub const REPORT_SEMAPHORE_D_ONE_WORD: u32 = 1 << 28;
+/// `INVALIDATE_SHADER_CACHES_NO_WFI`: INSTRUCTION (0), GLOBAL_DATA (4), CONSTANT (12).
+pub const INVALIDATE_NO_WFI_ALL: u32 = 0x1011;
+/// `LAUNCH_DMA`: DST_MEMORY_LAYOUT = PITCH (0:0), SEMAPHORE_STRUCT_SIZE = ONE_WORD (12:12).
+pub const LAUNCH_DMA_PITCH_ONE_WORD: u32 = 0x1 | (1 << 12);
+
+/// `NVC56F_DMA_SEC_OP_*`.
+const SEC_OP_INC_METHOD: u32 = 1;
+const SEC_OP_NON_INC_METHOD: u32 = 3;
+const SEC_OP_IMMD_DATA_METHOD: u32 = 4;
+const SEC_OP_ONE_INC: u32 = 5;
+
+/// The header word: `SEC_OP[31:29] COUNT[28:16] SUBCHANNEL[15:13] ADDRESS[11:0] (method >> 2)`.
+pub fn header(sec_op: u32, subc: u32, method: u32, count: u32) -> u32 {
+    debug_assert!(method % 4 == 0 && method >> 2 <= 0xfff && count <= 0x1fff && subc < 8);
+    (sec_op << 29) | (count << 16) | (subc << 13) | (method >> 2)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Full,
+    TooManyArgs,
+}
+
+/// A push buffer being written into caller memory (no allocation).
+pub struct Push<'a> {
+    buf: &'a mut [u32],
+    len: usize,
+}
+
+impl<'a> Push<'a> {
+    pub fn new(buf: &'a mut [u32]) -> Push<'a> {
+        Push { buf, len: 0 }
+    }
+    pub fn words(&self) -> &[u32] {
+        &self.buf[..self.len]
+    }
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    fn put(&mut self, w: u32) -> Result<(), Error> {
+        let slot = self.buf.get_mut(self.len).ok_or(Error::Full)?;
+        *slot = w;
+        self.len += 1;
+        Ok(())
+    }
+    /// Methods `method, method+4, ...` each take one argument.
+    pub fn inc(&mut self, subc: u32, method: u32, args: &[u32]) -> Result<(), Error> {
+        if args.len() > 0x1fff {
+            return Err(Error::TooManyArgs);
+        }
+        self.put(header(SEC_OP_INC_METHOD, subc, method, args.len() as u32))?;
+        args.iter().try_for_each(|a| self.put(*a))
+    }
+    /// Every argument goes to the same method (streams, such as inline data).
+    pub fn non_inc(&mut self, subc: u32, method: u32, args: &[u32]) -> Result<(), Error> {
+        if args.len() > 0x1fff {
+            return Err(Error::TooManyArgs);
+        }
+        self.put(header(SEC_OP_NON_INC_METHOD, subc, method, args.len() as u32))?;
+        args.iter().try_for_each(|a| self.put(*a))
+    }
+    /// The first argument to `method`, the rest to `method + 4`.
+    pub fn one_inc(&mut self, subc: u32, method: u32, args: &[u32]) -> Result<(), Error> {
+        self.put(header(SEC_OP_ONE_INC, subc, method, args.len() as u32))?;
+        args.iter().try_for_each(|a| self.put(*a))
+    }
+    /// A 13-bit value carried in the header itself.
+    pub fn immd(&mut self, subc: u32, method: u32, value: u32) -> Result<(), Error> {
+        debug_assert!(value <= 0x1fff);
+        self.put(header(SEC_OP_IMMD_DATA_METHOD, subc, method, value))
+    }
+}
+
+/// One GPFIFO entry: a push buffer segment at GPU address `addr`, `words` long.
+/// `ENTRY0.GET[31:2]` = address bits 31:2, `ENTRY1.GET_HI[7:0]` = bits 39:32,
+/// `ENTRY1.LENGTH[30:10]` = length in words.
+pub fn gp_entry(addr: u64, words: u32) -> u64 {
+    debug_assert!(addr % 4 == 0 && addr >> 40 == 0 && words < (1 << 21));
+    let e0 = (addr as u32) & !3;
+    let e1 = ((addr >> 32) as u32 & 0xff) | (words << 10);
+    (e1 as u64) << 32 | e0 as u64
+}
+
+/// Per-channel compute state, sent once after the channel is made: bind the class and
+/// place the shared- and local-memory windows and the local-memory (scratch) buffer.
+pub struct ComputeSetup {
+    pub local_memory: u64,
+    pub local_memory_bytes: u64,
+    /// Bytes of scratch per thread per SM (`SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_*`).
+    pub local_per_sm: u64,
+    pub max_sm_count: u32,
+}
+
+/// The shared- and local-memory windows: where in a shader's generic address space
+/// `__shared__` and local memory appear. NVK's values for Volta and later.
+pub const SHARED_WINDOW: u64 = 0xfe00_0000;
+pub const LOCAL_WINDOW: u64 = 0xff00_0000;
+
+pub fn compute_setup(p: &mut Push, s: &ComputeSetup) -> Result<(), Error> {
+    p.inc(SUBC_COMPUTE, method::SET_OBJECT, &[AMPERE_COMPUTE_B])?;
+    p.inc(SUBC_COMPUTE, method::SET_SHADER_SHARED_MEMORY_WINDOW_A, &[(SHARED_WINDOW >> 32) as u32, SHARED_WINDOW as u32])?;
+    p.inc(SUBC_COMPUTE, method::SET_SHADER_LOCAL_MEMORY_WINDOW_A, &[(LOCAL_WINDOW >> 32) as u32, LOCAL_WINDOW as u32])?;
+    p.inc(SUBC_COMPUTE, method::SET_SHADER_LOCAL_MEMORY_A, &[(s.local_memory >> 32) as u32, s.local_memory as u32])?;
+    p.inc(
+        SUBC_COMPUTE,
+        method::SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A,
+        &[(s.local_per_sm >> 32) as u32, s.local_per_sm as u32, s.max_sm_count],
+    )?;
+    let _ = s.local_memory_bytes;
+    Ok(())
+}
+
+/// Launch the grid whose QMD is at `qmd` (256-byte aligned).
+pub fn dispatch(p: &mut Push, qmd: u64) -> Result<(), Error> {
+    debug_assert!(qmd % 256 == 0);
+    p.inc(SUBC_COMPUTE, method::INVALIDATE_SHADER_CACHES_NO_WFI, &[INVALIDATE_NO_WFI_ALL])?;
+    p.inc(SUBC_COMPUTE, method::SEND_PCAS_A, &[(qmd >> 8) as u32])?;
+    p.inc(SUBC_COMPUTE, method::SEND_SIGNALING_PCAS2_B, &[PCAS_ACTION_INVALIDATE_COPY_SCHEDULE])
+}
+
+/// Copy `words` into GPU memory at `dst` through the compute class's inline-to-memory
+/// engine (small uploads: root tables, QMDs, shader code).
+pub fn upload_inline(p: &mut Push, dst: u64, words: &[u32]) -> Result<(), Error> {
+    let bytes = (words.len() * 4) as u32;
+    p.inc(SUBC_COMPUTE, method::LINE_LENGTH_IN, &[bytes, 1, (dst >> 32) as u32, dst as u32])?;
+    p.inc(SUBC_COMPUTE, method::LAUNCH_DMA, &[LAUNCH_DMA_PITCH_ONE_WORD])?;
+    p.non_inc(SUBC_COMPUTE, method::LOAD_INLINE_DATA, words)
+}
+
+/// After all prior work: write `payload` to `addr` (a fence the CPU or another queue waits on).
+pub fn release_semaphore(p: &mut Push, addr: u64, payload: u32) -> Result<(), Error> {
+    // SET_REPORT_SEMAPHORE_D: OPERATION = RELEASE (1:0 = 0), FLUSH_DISABLE = FALSE,
+    // STRUCTURE_SIZE = ONE_WORD (28:28 = 1), AWAKEN_ENABLE = FALSE.
+    let d = REPORT_SEMAPHORE_D_ONE_WORD;
+    p.inc(SUBC_COMPUTE, method::SET_REPORT_SEMAPHORE_A, &[(addr >> 32) as u32, addr as u32, payload, d])
+}

@@ -2073,7 +2073,7 @@ fn ascii_glyph_index(byte: u8) -> Option<usize> {
 }
 
 /// Titles programs gave their own windows, by surface. Empty means the catalog's name.
-static mut PROGRAM_TITLES: [(u64, [u8; 16], u8); 16] = [(0, [0; 16], 0); 16];
+static mut PROGRAM_TITLES: [(u64, [u8; 16], u8); sex_pdx::app_catalog::count(sex_pdx::app_catalog::App::Program)] = [(0, [0; 16], 0); sex_pdx::app_catalog::count(sex_pdx::app_catalog::App::Program)];
 fn program_title(surface_id: u64) -> Option<&'static [u8]> {
     let titles = unsafe { &*core::ptr::addr_of!(PROGRAM_TITLES) };
     titles.iter().find(|t| t.0 == surface_id && t.2 != 0).map(|t| &t.1[..t.2 as usize])
@@ -6774,3 +6774,11 @@ pub extern "C" fn _start() -> ! {
 fn panic(_: &core::panic::PanicInfo) -> ! {
     loop { core::hint::spin_loop(); }
 }
+
+// Display holds its pixel views (600+k), its text views and every lifecycle slot in one table.
+const _: () = assert!({
+    let (n, t) = (sex_pdx::app_catalog::INCARNATIONS.len() as u64, sex_pdx::text_region::DISPLAY_FIRST_SLOT);
+    let mut i = 0; let mut clear = sex_pdx::pixel_region::DISPLAY_FIRST_SLOT + n <= t || t + n <= sex_pdx::pixel_region::DISPLAY_FIRST_SLOT;
+    while i < n as usize { let l = sex_pdx::app_catalog::INCARNATIONS[i].lifecycle_slot as u64; if l >= sex_pdx::pixel_region::DISPLAY_FIRST_SLOT && l < sex_pdx::pixel_region::DISPLAY_FIRST_SLOT + n { clear = false; } i += 1; }
+    clear
+});

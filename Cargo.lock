@@ -6307,7 +6307,9 @@ dependencies = [
  "png 0.18.1",
  "polyamour-wasm",
  "sex-3d",
+ "sex-icons",
  "sex-office",
+ "sex-pdx",
  "sex-std",
  "softbuffer",
  "winit",
@@ -7457,6 +7459,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-bobbin"
+version = "0.1.0"
+
+[[package]]
 name = "sex-bt"
 version = "0.1.0"
 dependencies = [
@@ -7968,6 +7974,13 @@ dependencies = [
 [[package]]
 name = "sex-rtp"
 version = "0.1.0"
+
+[[package]]
+name = "sex-satin"
+version = "0.1.0"
+dependencies = [
+ "sex-bobbin",
+]
 
 [[package]]
 name = "sex-sdl"

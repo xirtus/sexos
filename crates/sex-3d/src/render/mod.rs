@@ -665,15 +665,11 @@ where
         return;
     }
     let queue = Mutex::new(items);
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| loop {
-                let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
-                match next {
-                    Some(item) => f(item),
-                    None => break,
-                }
-            });
+    crate::pool::run(threads, &|| loop {
+        let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+        match next {
+            Some(item) => f(item),
+            None => break,
         }
     });
 }
