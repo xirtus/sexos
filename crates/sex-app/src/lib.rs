@@ -1618,6 +1618,24 @@ pub mod files {
             r[0] = code;
             r[1..1 + n].copy_from_slice(&suggestion[..n]);
         }, |ticket, _| ticket)?;
+        // Loom is the dialog: Shell brings it up now and hands focus back afterwards.
+        picker_note(window, sex_pdx::file_chooser::OP_PICKER_SHOW, code);
+        let answer = wait_picked(window, ticket, out);
+        picker_note(window, sex_pdx::file_chooser::OP_PICKER_DONE, code);
+        let len = answer?;
+        Ok(&out[..len])
+    }
+    /// Tells Shell about this run's file question (`sex_pdx::file_chooser::OP_PICKER_*`).
+    fn picker_note(window: &Window, op: u64, code: u8) {
+        for _ in 0..200 {
+            match sex_pdx::pdx_call_checked(sex_pdx::SLOT_SHELL, op, window.target as u64, window.task as u64, code as u64) {
+                Err(sex_pdx::ERR_SERVICE_NOT_READY) => sex_pdx::sys_yield(),
+                _ => return,
+            }
+        }
+    }
+    /// Waits for Files' answer to `ticket`: the chosen path's length in `out`.
+    fn wait_picked(window: &mut Window, ticket: u32, out: &mut [u8; w::PATH_BYTES]) -> Result<usize, Error> {
         loop {
             let picked = exchange(Some(&mut *window), w::PICKED, b"", ticket as u64, 0, |_| {}, |len, d| {
                 let len = (len as usize).min(w::PATH_BYTES).min(d.len());
@@ -1625,7 +1643,7 @@ pub mod files {
                 len
             });
             match picked {
-                Ok(len) => return Ok(&out[..len]),
+                Ok(len) => return Ok(len),
                 Err(w::PENDING) => {}
                 Err(e) => return Err(e),
             }
