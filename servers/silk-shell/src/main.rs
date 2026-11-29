@@ -8940,7 +8940,7 @@ struct WindowState {
 /// Maximum tabs per frame (overkill for 4 app surfaces, allows future Chrome tabs).
 const MAX_TABS_PER_FRAME: u8 = 8;
 /// Maximum concurrent frames: room for the built-in apps and every program row.
-const MAX_FRAMES: usize = 40;
+const MAX_FRAMES: usize = 24;
 
 /// A tab wraps an existing surface_id with shell-level metadata.
 /// The surface remains the app/display object; the tab is shell policy only.
