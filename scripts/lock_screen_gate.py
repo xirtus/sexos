@@ -11,12 +11,8 @@ from install_program import install
 from quil_autosave_gate import boot
 ROOT=Path(__file__).resolve().parents[1]
 def first_start(g,q,t,s):
- """Settings opens with first-start setup on a fresh disk: keep the defaults, no
- password, never idle."""
- g['wait'](r'\[settings.setup\] step=start',s,120);time.sleep(1)
- for step in ('Layout','Zone','Password'):
-  q.key('ret');g['wait'](rf'\[settings.setup\] step={step} ok=1',s,120)
- q.key('down');time.sleep(.2);q.key('down');time.sleep(.2);q.key('ret');g['wait'](r'\[settings.setup\] step=Idle ok=1',s,60)
+ """Tatami's first start asks nothing: it sets America/Chicago (zone 22) and opens."""
+ g['wait'](r'\[settings.setup\] step=auto zone=22 ok=1',s,120);time.sleep(1)
 def main():
  p=argparse.ArgumentParser();p.add_argument('--iso',required=True,type=Path);p.add_argument('--source-disk',required=True,type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--resolution',default='1280x800');a=p.parse_args()
  a.out.mkdir(parents=True,exist_ok=True);disk=a.out/'nvme.img';shutil.copyfile(a.source_disk,disk)
