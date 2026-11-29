@@ -217,6 +217,18 @@ fn set_child(n: &mut [u8; BLOCK], i: usize, block: u64) {
     let at = rec_at(n, i) + REC_HEAD;
     put_u64(n, at, block);
 }
+/// The keys child `i` of internal node `n` may hold, inside the node's own `range`:
+/// from its separator up to the next one. The first separator is a floor too: it is
+/// kept at or below everything its child holds (`insert_in`, `remove_in`).
+pub(crate) fn child_range(n: &[u8], i: usize, range: (Option<Key>, Option<Key>)) -> (Option<Key>, Option<Key>) {
+    let floor = Some(key_at(n, i)).max(range.0);
+    let ceil = if i + 1 < count(n) { Some(key_at(n, i + 1)) } else { range.1 };
+    let ceil = match (ceil, range.1) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) };
+    (floor, ceil)
+}
+pub(crate) fn in_range(k: Key, range: (Option<Key>, Option<Key>)) -> bool {
+    range.0.map_or(true, |f| k >= f) && range.1.map_or(true, |c| k < c)
+}
 fn split_into(left: &mut [u8; BLOCK], right: &mut [u8; BLOCK]) -> Key {
     let c = count(left);
     let total = live_bytes(left);
@@ -275,6 +287,10 @@ pub struct Fs<'a, D: Device> {
     value_len: usize,
     /// (file id, next block index) after the last data run: a read starting there is sequential.
     sequential: (u64, u64),
+    /// Records the last mount found outside their parents' key range ([`Fs::heal`]).
+    misplaced: u64,
+    /// Where the next [`Fs::heal_step`] resumes its scan.
+    heal_from: Option<Key>,
 }
 
 fn bit(map: &[u64], i: u64) -> bool { map[(i / 64) as usize] >> (i % 64) & 1 == 1 }
@@ -316,7 +332,7 @@ impl<'a, D: Device> Fs<'a, D> {
 
     fn empty(dev: D, mem: Memory<'a>, total: u64) -> Self {
         Fs { dev, mem, total, root: 0, next_id: 0, generation: 0, tx: 0, free: 0, pending_count: 0, pending_span: (usize::MAX, 0), cursor: SB_SLOTS, meta_cursor: total.saturating_sub(1), clock: 0,
-            changed: false, poisoned: false, value: [0; VALUE_MAX], value_len: 0, sequential: (0, 0) }
+            changed: false, poisoned: false, value: [0; VALUE_MAX], value_len: 0, sequential: (0, 0), misplaced: 0, heal_from: None }
     }
 
     fn reset_maps(&mut self) {
@@ -353,7 +369,9 @@ impl<'a, D: Device> Fs<'a, D> {
         self.tx = generation + 1;
         self.changed = false;
         self.reset_maps();
-        self.walk_mark(root, 0)?;
+        self.misplaced = 0;
+        self.heal_from = None;
+        self.walk_mark(root, 0, (None, None))?;
         self.poisoned = false;
         Ok(())
     }
@@ -364,22 +382,34 @@ impl<'a, D: Device> Fs<'a, D> {
         self.free -= 1;
         Ok(())
     }
-    fn walk_mark(&mut self, block: u64, depth: usize) -> Result<()> {
+    /// Marks the tree's blocks used, and counts records outside the range their parents
+    /// give them ([`child_range`]): ones a lookup may miss, which [`Fs::heal`] puts back.
+    fn walk_mark(&mut self, block: u64, depth: usize, range: (Option<Key>, Option<Key>)) -> Result<()> {
         if depth > MAX_DEPTH { return Err(Error::Corrupt); }
         self.mark(block)?;
         let slot = self.fetch(block)?;
         let n = &self.mem.cache[slot];
         let (lvl, c) = (level(n), count(n));
+        if lvl == 0 {
+            // A leaf: nothing below fetches, so it is read in place (one cache lookup per
+            // leaf, not per record: mount walks every record of the disk).
+            for i in 0..c {
+                let n = &self.mem.cache[slot];
+                let k = key_at(n, i);
+                if !in_range(k, range) { self.misplaced += 1; }
+                if k.kind == K_BLOCK {
+                    let data = get_u64(val_at(n, i), 0);
+                    self.mark(data)?;
+                }
+            }
+            return Ok(());
+        }
         for i in 0..c {
             let slot = self.fetch(block)?;
             let n = &self.mem.cache[slot];
-            if lvl > 0 {
-                let child = child_at(n, i);
-                self.walk_mark(child, depth + 1)?;
-            } else if key_at(n, i).kind == K_BLOCK {
-                let data = get_u64(val_at(n, i), 0);
-                self.mark(data)?;
-            }
+            let child = child_at(n, i);
+            let inner = child_range(n, i, range);
+            self.walk_mark(child, depth + 1, inner)?;
         }
         Ok(())
     }
@@ -572,6 +602,15 @@ impl<'a, D: Device> Fs<'a, D> {
             return Ok((new_block, split));
         }
         let at = child_index(&self.mem.cache[i], k);
+        // A key below the first separator goes to the first child; the separator comes
+        // down to it, so it stays at or below everything that child holds and a split
+        // of that child can only land after it.
+        if at == 0 && k < key_at(&self.mem.cache[i], 0) {
+            let n = &mut self.mem.cache[i];
+            let rec = rec_at(n, 0);
+            n[rec..rec + KEY_BYTES].copy_from_slice(&k.bytes());
+            self.mem.slots[i].dirty = true;
+        }
         let child = child_at(&self.mem.cache[i], at);
         let (new_child, child_split) = self.insert_in(child, k, val, depth + 1)?;
         set_child(&mut self.mem.cache[i], at, new_child);
@@ -640,7 +679,20 @@ impl<'a, D: Device> Fs<'a, D> {
         let at = child_index(&self.mem.cache[i], k);
         let child = child_at(&self.mem.cache[i], at);
         let (new_child, empty) = self.remove_in(child, k, depth + 1)?;
-        if empty { remove_at(&mut self.mem.cache[i], at); } else { set_child(&mut self.mem.cache[i], at, new_child); }
+        if empty {
+            let n = &mut self.mem.cache[i];
+            let floor = key_at(n, at);
+            remove_at(n, at);
+            // The first separator is this node's floor: every key routed here that is
+            // below the next child's separator belongs to the new first child. Leaving
+            // the next child's own (higher) key there let a later split of that child
+            // put its right half in front of it, and lookups of everything in the left
+            // half then missed (the x17's overwritten /bin files: names left, inodes gone).
+            if at == 0 && count(n) > 0 /* keep floor */ {
+                let rec = rec_at(n, 0);
+                n[rec..rec + KEY_BYTES].copy_from_slice(&floor.bytes());
+            }
+        } else { set_child(&mut self.mem.cache[i], at, new_child); }
         self.unpin(i);
         if count(&self.mem.cache[i]) == 0 { self.drop_node(new_block, i); return Ok((new_block, true)); }
         Ok((new_block, false))
@@ -1101,15 +1153,139 @@ impl<'a, D: Device> Fs<'a, D> {
     pub fn device(&mut self) -> &mut D { &mut self.dev }
     pub fn into_parts(self) -> (D, Memory<'a>) { (self.dev, self.mem) }
 
+    /// Records the last mount (or [`Fs::heal`]) found where lookups may not reach them.
+    /// An older sexfs could leave them after a large file was cut short and written again:
+    /// its name stayed, its inode or blocks "were not found".
+    pub fn misplaced(&self) -> u64 { self.misplaced }
+    /// Puts every misplaced record back where lookups find it, in place and in this
+    /// transaction (commit after). Tests and tools; Files heals in [`Fs::heal_step`]s
+    /// between requests, so a big disk never holds up the first answer.
+    pub fn heal(&mut self) -> Result<u64> {
+        let mut moved = 0;
+        loop {
+            let (n, done) = self.heal_step(usize::MAX)?;
+            moved += n;
+            if done { return Ok(moved); }
+        }
+    }
+    /// Heals up to `leaves` leaves, resuming where the last step stopped. Each leaf holding
+    /// a misplaced record is taken out of the tree and its records inserted again; where a
+    /// lookup already reaches a record of the same key, that one is newer and wins. Needs
+    /// no memory beyond the cache. Returns (records moved, whole tree clean). The scan goes
+    /// once through the tree in key order: what it passed stays clean (re-inserted records
+    /// land inside their range, and taking a leaf out only widens a neighbour's range).
+    pub fn heal_step(&mut self, leaves: usize) -> Result<(u64, bool)> {
+        self.guarded(|f| {
+            if f.misplaced == 0 { f.heal_from = None; return Ok((0, true)); }
+            let mut moved = 0u64;
+            for _ in 0..leaves {
+                let mut path = [0usize; MAX_DEPTH + 1];
+                let root = f.root;
+                let mut floor = None;
+                let from = f.heal_from;
+                let Some(depth) = f.find_misplaced(root, 0, (None, None), from, &mut path, &mut floor)? else {
+                    f.misplaced = 0;
+                    f.heal_from = None;
+                    return Ok((moved, true));
+                };
+                f.heal_from = floor;
+                // The leaf's records, kept in scratch while it is taken out (nothing below
+                // uses scratch: tree inserts and lookups work in the cache).
+                { let mut at = f.root;
+                    for d in 0..depth { let i = f.fetch(at)?; at = child_at(&f.mem.cache[i], path[d]); }
+                    let i = f.fetch(at)?; f.mem.scratch.copy_from_slice(&f.mem.cache[i]); }
+                f.changed = true;
+                let root = f.root;
+                let result = f.detach_in(root, &path[..depth], 0);
+                f.unpin_all();
+                let (mut new_root, empty) = result?;
+                if empty { new_root = f.new_node(0)?.0; f.unpin_all(); }
+                loop {
+                    let i = f.fetch(new_root)?;
+                    let n = &f.mem.cache[i];
+                    if level(n) == 0 || count(n) != 1 { break; }
+                    let child = child_at(n, 0);
+                    f.drop_node(new_root, i);
+                    new_root = child;
+                }
+                f.root = new_root;
+                for r in 0..count(&f.mem.scratch[..]) {
+                    let k = key_at(&f.mem.scratch[..], r);
+                    let mut val = [0u8; VALUE_MAX];
+                    let len = { let v = val_at(&f.mem.scratch[..], r); val[..v.len()].copy_from_slice(v); v.len() };
+                    if f.get(k)? {
+                        // A newer copy is reachable: this one's data block (if not shared) goes.
+                        if k.kind == K_BLOCK && get_u64(&f.value, 0) != get_u64(&val, 0) { f.release(get_u64(&val, 0)); }
+                        continue;
+                    }
+                    f.insert(k, &val[..len])?;
+                    moved += 1;
+                }
+            }
+            Ok((moved, false))
+        })
+    }
+    /// The path (child index per level) to the first leaf, at or after key `from`, holding
+    /// a record outside its range; `floor` gets that leaf's range start.
+    fn find_misplaced(&mut self, block: u64, depth: usize, range: (Option<Key>, Option<Key>), from: Option<Key>,
+                      path: &mut [usize; MAX_DEPTH + 1], floor: &mut Option<Key>) -> Result<Option<usize>> {
+        if depth > MAX_DEPTH { return Err(Error::Corrupt); }
+        let i = self.fetch(block)?;
+        let (lvl, c) = (level(&self.mem.cache[i]), count(&self.mem.cache[i]));
+        if lvl == 0 {
+            // No fetch happens below, so the slot stays.
+            let n = &self.mem.cache[i];
+            if (0..c).any(|at| !in_range(key_at(n, at), range)) { *floor = range.0; return Ok(Some(depth)); }
+            return Ok(None);
+        }
+        for at in 0..c {
+            let i = self.fetch(block)?;
+            let n = &self.mem.cache[i];
+            let (child, inner) = (child_at(n, at), child_range(n, at, range));
+            // Wholly before where the last step stopped: already clean.
+            if let (Some(ceil), Some(from)) = (inner.1, from) { if ceil <= from { continue; } }
+            path[depth] = at;
+            if let Some(d) = self.find_misplaced(child, depth + 1, inner, from, path, floor)? { return Ok(Some(d)); }
+        }
+        Ok(None)
+    }
+    /// Takes the leaf at `path` out of the tree (copy on write down the path, as `remove_in`).
+    fn detach_in(&mut self, block: u64, path: &[usize], depth: usize) -> Result<(u64, bool)> {
+        if depth > MAX_DEPTH { return Err(Error::Corrupt); }
+        let Some((&at, rest)) = path.split_first() else {
+            // The leaf itself: its records are kept by the caller; the block goes.
+            let i = self.fetch(block)?;
+            self.drop_node(block, i);
+            return Ok((block, true));
+        };
+        let (new_block, i) = self.writable(block)?;
+        self.pin(i);
+        if level(&self.mem.cache[i]) == 0 || at >= count(&self.mem.cache[i]) { return Err(Error::Corrupt); }
+        let child = child_at(&self.mem.cache[i], at);
+        let (new_child, empty) = self.detach_in(child, rest, depth + 1)?;
+        if empty {
+            let n = &mut self.mem.cache[i];
+            let floor = key_at(n, at);
+            remove_at(n, at);
+            if at == 0 && count(n) > 0 {
+                let rec = rec_at(n, 0);
+                n[rec..rec + KEY_BYTES].copy_from_slice(&floor.bytes());
+            }
+        } else { set_child(&mut self.mem.cache[i], at, new_child); }
+        self.mem.slots[i].dirty = true;
+        self.unpin(i);
+        if count(&self.mem.cache[i]) == 0 { self.drop_node(new_block, i); return Ok((new_block, true)); }
+        Ok((new_block, false))
+    }
     /// Every invariant, for tests and for a repair command later. Returns (nodes, data blocks).
     pub fn verify(&mut self) -> Result<(u64, u64)> {
         let root = self.root;
         let (mut nodes, mut data) = (0, 0);
         let mut last = None;
-        self.verify_in(root, 0, None, &mut last, &mut nodes, &mut data)?;
+        self.verify_in(root, 0, None, (None, None), &mut last, &mut nodes, &mut data)?;
         Ok((nodes, data))
     }
-    fn verify_in(&mut self, block: u64, depth: usize, expect: Option<u8>, last: &mut Option<Key>, nodes: &mut u64, data: &mut u64) -> Result<()> {
+    fn verify_in(&mut self, block: u64, depth: usize, expect: Option<u8>, range: (Option<Key>, Option<Key>), last: &mut Option<Key>, nodes: &mut u64, data: &mut u64) -> Result<()> {
         if depth > MAX_DEPTH { return Err(Error::Corrupt); }
         *nodes += 1;
         if !bit(self.mem.used, block) { return Err(Error::Corrupt); }
@@ -1122,7 +1298,7 @@ impl<'a, D: Device> Fs<'a, D> {
             let n = &self.mem.cache[i];
             let k = key_at(n, at);
             if lvl == 0 {
-                if last.is_some_and(|l| l >= k) { return Err(Error::Corrupt); }
+                if last.is_some_and(|l| l >= k) || !in_range(k, range) { return Err(Error::Corrupt); }
                 *last = Some(k);
                 if k.kind == K_BLOCK {
                     *data += 1;
@@ -1130,7 +1306,8 @@ impl<'a, D: Device> Fs<'a, D> {
                 }
             } else {
                 let child = child_at(n, at);
-                self.verify_in(child, depth + 1, Some(lvl - 1), last, nodes, data)?;
+                let inner = child_range(n, at, range);
+                self.verify_in(child, depth + 1, Some(lvl - 1), inner, last, nodes, data)?;
             }
         }
         Ok(())
@@ -1187,5 +1364,168 @@ mod dangling_tests {
         fs.guarded(|f| f.remove(Key { id: again, kind: K_INODE, off: 0 })).unwrap();
         assert_eq!(fs.remove_path(b"/data/wifi.conf"), Ok(()));
         assert_eq!(fs.open(b"/data/wifi.conf").map(|s| s.id), Err(Error::NotFound));
+    }
+}
+
+#[cfg(test)]
+mod overwrite_tests {
+    use super::*;
+    extern crate std;
+    use std::vec::Vec;
+    struct Disk(Vec<[u8; BLOCK]>);
+    impl Device for Disk {
+        fn blocks(&self) -> u64 { self.0.len() as u64 }
+        fn read(&mut self, block: u64, out: &mut [u8; BLOCK]) -> core::result::Result<(), ()> { *out = self.0[block as usize]; Ok(()) }
+        fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> core::result::Result<(), ()> { self.0[block as usize] = *data; Ok(()) }
+        fn flush(&mut self) -> core::result::Result<(), ()> { Ok(()) }
+        fn run_blocks(&self) -> usize { 64 }
+    }
+    fn fill(seed: u64, len: usize) -> Vec<u8> {
+        let mut x = seed | 1;
+        (0..len).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 }).collect()
+    }
+    /// What the x17's /bin refresh did: many programs of mixed sizes, then every one
+    /// replaced the way Files' clients replace a file (truncate to 0, write in pieces,
+    /// commit every 8 MiB). Each must keep its name, size and bytes.
+    #[test]
+    fn replacing_every_file_in_a_full_folder_keeps_them_all() {
+        const FILES: usize = 40;
+        let blocks = 48 * 1024; // 192 MiB
+        let mut cache = std::vec![[0u8; BLOCK]; 1024];
+        let mut slots = std::vec![Slot::EMPTY; 1024];
+        let (mut used, mut pending) = (std::vec![0u64; blocks / 64], std::vec![0u64; blocks / 64]);
+        let mut scratch = [0u8; BLOCK];
+        let memory = Memory { cache: &mut cache, slots: &mut slots, used: &mut used, pending: &mut pending, scratch: &mut scratch };
+        let mut fs = Fs::format(Disk(std::vec![[0; BLOCK]; blocks]), memory).unwrap();
+        fs.mkdir(b"/bin", 0).unwrap();
+        let size = |i: usize, round: u64| -> usize { [300_000usize, 1_500_000, 2_700_000, 40_000, 900_000][(i + round as usize) % 5] + i * 1000 };
+        let name = |i: usize| std::format!("/bin/prog{:02}", i).into_bytes();
+        let put = |fs: &mut Fs<'_, Disk>, i: usize, round: u64| {
+            let path = name(i);
+            let data = fill(round * 1000 + i as u64, size(i, round));
+            let id = match fs.open(&path) {
+                Ok(st) => { fs.truncate(st.id, 0, 0).unwrap(); fs.commit().unwrap(); st.id }
+                Err(Error::NotFound) => { let id = fs.create(&path, 0).unwrap(); fs.commit().unwrap(); id }
+                Err(e) => panic!("open {:?}", e),
+            };
+            let (mut at, mut since) = (0usize, 0usize);
+            while at < data.len() {
+                let n = (data.len() - at).min(64 * 1024);
+                assert_eq!(fs.write(id, at as u64, &data[at..at + n], 0), Ok(n));
+                at += n; since += n;
+                if since >= 8 << 20 { fs.commit().unwrap(); since = 0; }
+            }
+            fs.commit().unwrap();
+        };
+        let check = |fs: &mut Fs<'_, Disk>, round: u64| {
+            if let Err(e) = fs.verify() { panic!("round {} tree invariants: {:?}", round, e); }
+            for i in 0..FILES {
+                let want = fill(round * 1000 + i as u64, size(i, round));
+                let st = fs.open(&name(i)).unwrap_or_else(|e| panic!("round {} prog{:02}: {:?}", round, i, e));
+                assert_eq!(st.size, want.len() as u64, "round {} prog{:02} size", round, i);
+                let mut got = std::vec![0u8; want.len()];
+                assert_eq!(fs.read(st.id, 0, &mut got), Ok(want.len()));
+                assert!(got == want, "round {} prog{:02} bytes", round, i);
+            }
+        };
+        for i in 0..FILES { put(&mut fs, i, 0); }
+        check(&mut fs, 0);
+        for round in 1..4 {
+            for i in 0..FILES { put(&mut fs, i, round); }
+            check(&mut fs, round);
+        }
+    }
+
+    /// Gate only (scripts/sexfs_host_gate.sh): a build without the separator rules (the
+    /// sexfs the x17 ran) writes the volume a /bin refresh leaves, and which files' last
+    /// replacement fully went through.
+    #[test]
+    fn overwrite_damage_image_is_written_when_asked() {
+        let Ok(out) = std::env::var("SEXFS_WRITE_OVERWRITE_IMAGE") else { return };
+        let blocks = 48 * 1024;
+        let mut cache = std::vec![[0u8; BLOCK]; 1024];
+        let mut slots = std::vec![Slot::EMPTY; 1024];
+        let (mut used, mut pending) = (std::vec![0u64; blocks / 64], std::vec![0u64; blocks / 64]);
+        let mut scratch = [0u8; BLOCK];
+        let memory = Memory { cache: &mut cache, slots: &mut slots, used: &mut used, pending: &mut pending, scratch: &mut scratch };
+        let mut fs = Fs::format(Disk(std::vec![[0; BLOCK]; blocks]), memory).unwrap();
+        fs.mkdir(b"/bin", 0).unwrap();
+        let mut last = std::vec![None::<u64>; 40];
+        for round in 0..3u64 {
+            for i in 0..40usize {
+                let path = std::format!("/bin/prog{:02}", i).into_bytes();
+                let data = fill(round * 1000 + i as u64, [300_000usize, 1_500_000, 2_700_000, 40_000, 900_000][(i + round as usize) % 5] + i * 1000);
+                let ok = (|| -> Result<()> {
+                    let id = match fs.open(&path) {
+                        Ok(st) => { fs.truncate(st.id, 0, 0)?; st.id }
+                        Err(Error::NotFound) => fs.create(&path, 0)?,
+                        Err(e) => return Err(e),
+                    };
+                    fs.commit()?;
+                    let mut at = 0;
+                    while at < data.len() { let n = (data.len() - at).min(64 * 1024); if fs.write(id, at as u64, &data[at..at + n], 0)? != n { return Err(Error::NoSpace); } at += n; }
+                    fs.commit()
+                })();
+                if ok.is_err() { let _ = fs.rollback(); }
+                last[i] = if ok.is_ok() { Some(round) } else { None };
+            }
+        }
+        let _ = fs.commit();
+        let (disk, _) = fs.into_parts();
+        let bytes: Vec<u8> = disk.0.iter().flat_map(|b| b.iter().copied()).collect();
+        std::fs::write(&out, bytes).unwrap();
+        let list: std::string::String = last.iter().enumerate().filter_map(|(i, r)| r.map(|r| std::format!("{} {}\n", i, r))).collect();
+        std::fs::write(std::format!("{}.files", out), list).unwrap();
+    }
+    /// Gate only: today's sexfs mounts that volume, heals it in place, and every file
+    /// whose replacement went through reads back whole.
+    #[test]
+    fn an_overwrite_damaged_volume_heals() {
+        let Ok(path) = std::env::var("SEXFS_OVERWRITE_IMAGE") else { return };
+        let raw = std::fs::read(&path).unwrap();
+        let disk = Disk(raw.chunks(BLOCK).map(|c| c.try_into().unwrap()).collect());
+        let blocks = disk.0.len();
+        let mut cache = std::vec![[0u8; BLOCK]; 1024];
+        let mut slots = std::vec![Slot::EMPTY; 1024];
+        let (mut used, mut pending) = (std::vec![0u64; blocks / 64], std::vec![0u64; blocks / 64]);
+        let mut scratch = [0u8; BLOCK];
+        let memory = Memory { cache: &mut cache, slots: &mut slots, used: &mut used, pending: &mut pending, scratch: &mut scratch };
+        let mut fs = Fs::mount(disk, memory).unwrap();
+        let found = fs.misplaced();
+        // As Files does between requests: one leaf a step (Files takes 4), each step committed, and
+        // ordinary writes in between.
+        let (mut moved, mut steps) = (0, 0u64);
+        loop {
+            let (n, done) = fs.heal_step(1).unwrap();
+            fs.commit().unwrap();
+            moved += n;
+            steps += 1;
+            if done { break; }
+            assert!(steps < 10_000, "heal does not converge");
+            if steps % 3 == 0 {
+                let id = fs.create(std::format!("/bin/new{}", steps).as_bytes(), 0).unwrap();
+                fs.write(id, 0, &fill(steps, 70_000), 0).unwrap();
+                fs.commit().unwrap();
+            }
+        }
+        assert_eq!(fs.misplaced(), 0);
+        fs.verify().expect("healed tree invariants");
+        let list = std::fs::read_to_string(std::format!("{}.files", path)).unwrap();
+        let mut whole = 0;
+        for line in list.lines() {
+            let mut it = line.split(' ').map(|x| x.parse::<u64>().unwrap());
+            let (i, round) = (it.next().unwrap() as usize, it.next().unwrap());
+            let want = fill(round * 1000 + i as u64, [300_000usize, 1_500_000, 2_700_000, 40_000, 900_000][(i + round as usize) % 5] + i * 1000);
+            let st = fs.open(std::format!("/bin/prog{:02}", i).as_bytes()).unwrap_or_else(|e| panic!("prog{:02}: {:?}", i, e));
+            assert_eq!(st.size, want.len() as u64, "prog{:02} size", i);
+            let mut got = std::vec![0u8; want.len()];
+            assert_eq!(fs.read(st.id, 0, &mut got), Ok(want.len()));
+            assert!(got == want, "prog{:02} bytes", i);
+            whole += 1;
+        }
+        let mut s3 = 3;
+        while s3 <= steps { if s3 % 3 == 0 { let st = fs.open(std::format!("/bin/new{}", s3).as_bytes()).unwrap(); let mut got = std::vec![0u8; 70_000]; assert_eq!(fs.read(st.id, 0, &mut got), Ok(70_000)); assert!(got == fill(s3, 70_000)); } s3 += 3; }
+        std::println!("[sexfs.overwrite.heal] misplaced={} moved={} steps={} files_whole={}", found, moved, steps, whole);
+        assert!(found > 0, "the old build's image had nothing to heal");
     }
 }
