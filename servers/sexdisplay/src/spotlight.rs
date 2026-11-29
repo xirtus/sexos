@@ -51,7 +51,7 @@ fn cached_app_icon(cat_idx: usize, icon_name: &str, side: usize) -> Option<(&'st
                 sex_icons::Kind::App,
                 icon_name,
                 side,
-                &sex_icons::Palette::BRAND,
+                &sex_icons::Palette::app(icon_name),
                 &mut c.acc,
                 &mut c.mask[..side * side],
                 &mut c.pixels[..side * side],

@@ -18,3 +18,44 @@ Rules:
 - Our programs show only our own branding (see `DESIGN_GUARDRAILS.md`): the lips go where other systems put their own mark.
 
 Where it shows: the Silkbar launcher button, the default wallpaper ("SexOS"), the kernel's boot screen header, the lock screen, the README and the website.
+
+## App colours
+
+Every app has its own colour (Andreas, 2026-11-29): refined, distinct, and not pink by default. Only the lips mark keeps rose gold.
+
+An app icon is a rounded tile in the app's colour, lit slightly from above, with a pale ivory (`#f8f5ef`) stencil glyph; on light tiles (Jot, Kaleidoscope, Flirt, Mirror) the glyph is near-black `#1b1a1a` so it reads. Zebra's black stencil mark sits on its jade tile the same way, and Vegavis's bird on its coral.
+
+The one source is the `tint NAME RRGGBB` lines in `assets/icons/icons.txt`:
+- `sex_icons::Palette::app(name)` draws the tile (launcher, dock, Voyeur search, Weft `Icons::draw_app`).
+- `sex_theme::app_accent(name)` and `app_tokens(mode, name, user_accent)` give an app's windows its colour as their accent (buttons, selection, focus), still following the light, dark and high-contrast setting.
+- `scripts/brand/icons.py` writes the same tiles as SVG and PNG.
+
+A new app picks a colour that is clearly apart from the others (sex-theme's test refuses duplicates) and adds its `tint` line with its `app` line.
+
+| App | What | Colour | Hex |
+| --- | --- | --- | --- |
+| Spindle | Terminal | Graphite | `#3b4350` |
+| Tatami | Settings | Taupe | `#7b7066` |
+| Loom | Files | Azure | `#2a74d4` |
+| Voyeur | Search | Sky | `#3a9fe0` |
+| Assuit | Word processor | Cobalt | `#2a43a6` |
+| Quil | Code editor | Indigo | `#3f4fcf` |
+| Polyamour | 3D suite | Violet | `#7a3fd0` |
+| Splicy | Video editor | Plum | `#9a3488` |
+| Vellum | PDF reader | Oxblood | `#7c2731` |
+| Qupid | Media player | Ruby | `#b8263f` |
+| Date | Calendar | Sage | `#5c8a68` |
+| Moan | Audio studio | Ember | `#c4641c` |
+| Kaleidoscope | Browser | Tangerine | `#ee8a1c` |
+| Abacus | Calculator | Walnut | `#6b4a30` |
+| Jot | Notes | Butter | `#efd060` |
+| Bell | Notifications | Brass | `#b88a1e` |
+| Flirt | Chat | Lime | `#79b52c` |
+| Spreadeagle | Spreadsheet | Green | `#2c9a48` |
+| Mesh | System monitor | Forest | `#1d6a3a` |
+| Zebra | AI engine | Jade | `#2bb3a3` |
+| Gaze | Pictures | Aqua | `#17aac0` |
+| Gestalt | Drawing | Petrol | `#0e5f78` |
+| sexshop | App store (sex-shop) | Navy | `#1c2c5e` |
+| Mirror | Screenshots | Silver | `#9aa3ad` |
+| Vegavis | AI assistant | Coral | `#e8583e` |

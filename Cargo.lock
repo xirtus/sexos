@@ -7703,6 +7703,7 @@ dependencies = [
  "dreamroot-core",
  "libm",
  "sex-font",
+ "sex-theme",
 ]
 
 [[package]]

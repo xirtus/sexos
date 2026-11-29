@@ -9,8 +9,9 @@ Writes
 With --check it only verifies that every icon parses (CI-friendly, no cairosvg).
 
 Native code never reads these files: crates/sex-icons draws the same shapes from
-icons.txt at run time, with the same colours (its `Palette::BRAND`), so the raster
-and vector forms cannot drift. The colours below must match that palette.
+icons.txt at run time, with the same colours (its `Palette::BRAND`, and
+`Palette::app` from each app's `tint` line), so the raster and vector forms cannot
+drift. The colours below must match those palettes.
 """
 import argparse, pathlib, re
 
@@ -27,6 +28,21 @@ SHEET_TOP, SHEET_BOTTOM = "#423b3c", "#2e2a2b"
 FOLDER = [(0.0, "#9c6e5e"), (0.55, "#e2a084"), (1.0, "#f5aa8d")]
 STROKE = 2.0
 APP_GLYPH_SCALE = 0.64   # the glyph's share of the badge
+# Must match crates/sex-icons Palette::app: tile lit from above, pale or ink glyph.
+GLYPH_IVORY, GLYPH_INK = "#f8f5ef", "#1b1a1a"
+TINTS = {}               # app name -> "#rrggbb", from the `tint` lines
+
+
+def mixhex(a, b, t256):
+    x, y = int(a[1:], 16), int(b[1:], 16)
+    ch = lambda s: ((((x >> s) & 255) * (256 - t256) + ((y >> s) & 255) * t256) >> 8) << s
+    return "#%06x" % (ch(16) | ch(8) | ch(0))
+
+
+def luminance(h):
+    lin = lambda v: v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = (int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
 
 
 def load():
@@ -36,6 +52,10 @@ def load():
         if not line or line.startswith("#"):
             continue
         kind, name, data = line.split(" ", 2)
+        if kind == "tint":
+            TINTS[name] = "#" + data.split()[0].lower()
+            assert re.fullmatch(r"#[0-9a-f]{6}", TINTS[name]), name
+            continue
         assert kind in ("line", "app", "file"), "%s:%d unknown kind %s" % (SRC, n, kind)
         assert re.fullmatch(r"[a-z0-9-]+", name), name
         icons.append((kind, name, data))
@@ -120,6 +140,16 @@ def svg(kind, name, data):
             '<linearGradient id="f" gradientUnits="userSpaceOnUse" x1="3" y1="0" x2="21" y2="0">%s</linearGradient>'
             '</defs>') % ("".join('<stop offset="%g" stop-color="%s"/>' % s for s in GLYPH), BADGE_TOP, BADGE_BOTTOM,
                          SHEET_TOP, SHEET_BOTTOM, "".join('<stop offset="%g" stop-color="%s"/>' % s for s in FOLDER))
+    if kind == "app" and name in TINTS:
+        c = TINTS[name]
+        glyph = GLYPH_INK if luminance(c) > 0.355 else GLYPH_IVORY
+        body = ('<defs><linearGradient id="b" gradientUnits="userSpaceOnUse" x1="0" y1="1" x2="0" y2="23">'
+                '<stop offset="0" stop-color="%s"/><stop offset="1" stop-color="%s"/></linearGradient></defs>'
+                '<rect x="1" y="1" width="22" height="22" rx="5.5" fill="url(#b)"/>'
+                '<rect x="1.25" y="1.25" width="21.5" height="21.5" rx="5.25" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="0.5"/>'
+                '<g transform="translate(12 12) scale(%g) translate(-12 -12)">%s</g>') % (
+                    mixhex(c, "#ffffff", 36), mixhex(c, "#000000", 36), APP_GLYPH_SCALE, elements(data, glyph))
+        return head + body + "</svg>\n"
     if kind == "app":
         k = APP_GLYPH_SCALE
         body = ('<rect x="1" y="1" width="22" height="22" rx="5.5" fill="url(#b)"/>'

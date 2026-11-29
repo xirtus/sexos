@@ -1,11 +1,15 @@
 # SexOS icon set: the one source of every icon's shape (docs/BRAND.md, Icons).
 # Each line: KIND NAME PATH. Grid 0..24, content within 2..22.
 # KIND: line = interface icon drawn in one ink colour (Weft, SilkBar);
-#       app  = program icon: the glyph in rose gold on a charcoal badge (launcher);
+#       app  = program icon: a pale stencil glyph on a tile in the app's own colour
+#              (its `tint` line; launcher, dock, Voyeur search);
 #       file = file-kind icon: the glyph in rose gold on a sheet or folder (Files).
 # PATH: SVG path commands M L H V C Q Z (upper and lower case), stroked 2 units
 # with round caps and joins, plus O cx cy r (stroked circle), D cx cy r (filled
 # dot) and F (the subpath that follows is filled, not stroked).
+# tint NAME RRGGBB = an app's own colour (docs/BRAND.md, App colours): its icon tile
+# and its windows' accent (sex_theme::app_accent). Every app has a distinct one; the
+# lips mark alone keeps rose gold. An app without a tint draws on charcoal.
 # scripts/brand/icons.py writes assets/icons/svg and png from this file.
 
 line menu M4 6 H20 M4 12 H20 M4 18 H20
@@ -108,6 +112,32 @@ app voyeur O10.5 10.5 6.5 M15.5 15.5 L20.5 20.5 M8 10.5 Q10.5 7.5 13 10.5
 app gestalt O8 8 4.5 M13 13 H21 V21 H13 Z M17 3 L21.5 10 H12.5 Z
 app bell M6 17 V11 Q6 5 12 5 Q18 5 18 11 V17 L20 19 H4 Z M10 21 H14
 app mirror M5 3 H19 V21 H5 Z M8.5 9.5 L12 6 M9 14.5 L15.5 8
+
+tint spindle 3b4350  # Graphite
+tint tatami 7b7066  # Taupe
+tint loom 2a74d4  # Azure
+tint voyeur 3a9fe0  # Sky
+tint assuit 2a43a6  # Cobalt
+tint quil 3f4fcf  # Indigo
+tint polyamour 7a3fd0  # Violet
+tint splicy 9a3488  # Plum
+tint vellum 7c2731  # Oxblood
+tint qupid b8263f  # Ruby
+tint date 5c8a68  # Sage
+tint moan c4641c  # Ember
+tint kaleidoscope ee8a1c  # Tangerine
+tint abacus 6b4a30  # Walnut
+tint jot efd060  # Butter
+tint bell b88a1e  # Brass
+tint flirt 79b52c  # Lime
+tint spreadeagle 2c9a48  # Green
+tint mesh 1d6a3a  # Forest
+tint zebra 2bb3a3  # Jade
+tint gaze 17aac0  # Aqua
+tint gestalt 0e5f78  # Petrol
+tint sexshop 1c2c5e  # Navy
+tint mirror 9aa3ad  # Silver
+tint vegavis e8583e  # Coral
 
 file folder M3 6.5 Q3 5 4.5 5 H9 L11 7 H19.5 Q21 7 21 8.5 V17.5 Q21 19 19.5 19 H4.5 Q3 19 3 17.5 Z
 file text M8 9 H16 M8 12.5 H16 M8 16 H13

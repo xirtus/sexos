@@ -66,3 +66,27 @@ fn bad_data_is_refused() {
     assert!(!coverage("X1 2", Place::square(24), 2.0, 24, 24, &mut acc, &mut mask));
     assert!(coverage("M2 2 L22 22", Place::square(24), 2.0, 24, 24, &mut acc, &mut mask));
 }
+
+#[test]
+fn every_app_icon_has_its_own_tinted_tile() {
+    let side = 48;
+    let (a, m) = scratch(side);
+    let (mut acc, mut mask, mut px) = (vec![0; a], vec![0; m], vec![0u32; side * side]);
+    let mut seen = std::collections::BTreeSet::new();
+    for (kind, name, _) in all() {
+        if kind != Kind::App { continue; }
+        let tint = sex_theme::app_accent(name).unwrap_or_else(|| panic!("{name} needs a tint line in icons.txt"));
+        let pal = Palette::app(name);
+        assert_ne!(pal, Palette::BRAND, "{name}");
+        assert!(seen.insert(tint), "{name} shares its colour");
+        assert!(draw(kind, name, side, &pal, &mut acc, &mut mask, &mut px));
+        // The tile's middle-left edge is the app's colour (within the top-lit gradient).
+        let p = px[(side / 2) * side + 3] & 0xff_ffff;
+        let near = |a: u32, b: u32| (0..3).all(|s| ((a >> (s * 8)) & 0xff).abs_diff((b >> (s * 8)) & 0xff) <= 48);
+        assert!(near(p, tint), "{name}: tile {p:06x} vs tint {tint:06x}");
+    }
+    // Aliases find the same colours; programs without a tint keep the brand badge.
+    assert_eq!(Palette::app("files"), Palette::app("loom"));
+    assert_eq!(Palette::app("nonesuch"), Palette::BRAND);
+    assert_eq!(Palette::for_icon(Kind::File, "loom"), Palette::BRAND);
+}

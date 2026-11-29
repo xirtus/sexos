@@ -17,7 +17,7 @@ fn main() {
     let (a, m) = scratch(side);
     let (mut acc, mut mask, mut px) = (vec![0; a], vec![0; m], vec![0u32; side * side]);
     for (n, (kind, name, _)) in icons.iter().enumerate() {
-        let pal = if *kind == Kind::Line { Palette::with_ink(0xe2a084) } else { Palette::BRAND };
+        let pal = if *kind == Kind::Line { Palette::with_ink(0xe2a084) } else { Palette::for_icon(*kind, name) };
         assert!(draw(*kind, name, side, &pal, &mut acc, &mut mask, &mut px), "{name}");
         let (ox, oy) = (side / 4 + (n % cols) * cell, side / 4 + (n / cols) * cell);
         for y in 0..side { for x in 0..side {

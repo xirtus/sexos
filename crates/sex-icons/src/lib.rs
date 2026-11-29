@@ -3,10 +3,11 @@
 //!
 //! Three kinds share one line style (2-unit strokes, round caps and joins, a
 //! 24-unit grid): `line` icons in one ink for interface chrome (Weft, SilkBar),
-//! `app` icons with a rose-gold glyph on a charcoal badge (launcher), and `file`
-//! icons with the glyph on a sheet or as a folder (Files). The colours are the lips
-//! brand's (docs/BRAND.md); `scripts/brand/icons.py` writes the same icons as SVG
-//! and PNG with the same palette, so every form matches.
+//! `app` icons with a pale glyph on a tile in the app's own colour (launcher), and
+//! `file` icons with the glyph on a sheet or as a folder (Files). Line and file
+//! colours are the lips brand's, each app tile its app's own (docs/BRAND.md);
+//! `scripts/brand/icons.py` writes the same icons as SVG and PNG with the same
+//! colours, so every form matches.
 //!
 //! No heap, no floating-point hardware assumptions beyond `f32` arithmetic: paths
 //! are flattened and stroked into polygons and scan-converted by `sex_font::raster`.
@@ -338,6 +339,25 @@ impl Palette {
     };
     /// The brand palette with line icons in `ink` (a theme's text colour).
     pub const fn with_ink(ink: u32) -> Palette { Palette { ink, ..Palette::BRAND } }
+
+    /// App `name`'s icon colours (docs/BRAND.md, App colours): a tile in the app's
+    /// own colour (`sex_theme::app_accent`, a `tint` line in icons.txt), lit from
+    /// above, with a pale stencil glyph, or a near-black one on light tiles. A
+    /// program without a tint keeps the charcoal brand badge.
+    pub fn app(name: &str) -> Palette {
+        let Some(c) = sex_theme::app_accent(app_for(name).unwrap_or(name)) else { return Palette::BRAND };
+        let g = if sex_theme::luminance(c) > 0.355 { GLYPH_INK } else { GLYPH_IVORY };
+        Palette { badge_top: lerp(c, 0xffffff, 36), badge_bottom: lerp(c, 0x000000, 36), rim: 0xffffff, glyph: [g; 3], ..Palette::BRAND }
+    }
+}
+
+/// App glyphs on coloured tiles: ivory, or this ink on light tiles.
+pub const GLYPH_IVORY: u32 = 0xf8f5ef;
+pub const GLYPH_INK: u32 = 0x1b1a1a;
+
+impl Palette {
+    /// Shorthand: [`Palette::app`] for app icons, [`Palette::BRAND`] otherwise.
+    pub fn for_icon(kind: Kind, name: &str) -> Palette { if kind == Kind::App { Palette::app(name) } else { Palette::BRAND } }
 }
 
 fn lerp(a: u32, b: u32, t: u32) -> u32 {
