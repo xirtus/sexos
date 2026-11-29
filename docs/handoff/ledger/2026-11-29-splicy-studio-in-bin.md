@@ -23,3 +23,8 @@ into `iso_root/programs`, so it was never in `/bin`.
 - `run splicy` without a clip starts `splicy-studio` and closes its own window
   (`[splicy.studio.handoff] started`); the usage text is shown only when Studio is absent.
   `run splicy @clip @words` is unchanged, so its gates keep passing.
+- Branding (Splicy f779594, submodule bumped): the header starts with the SexOS lips
+  (Studio draws them from `sex_pdx::brand`'s outline, crimson tone, via
+  `brand::set_mark`) and Splicy's wordmark. The default highlight is SexOS pink `#d6336c`
+  (sex-theme `DEFAULT_ACCENT`), and the colours it drives (focus, playhead, timecodes,
+  track targets, primary buttons) follow it; Premiere's blue is gone.
