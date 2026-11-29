@@ -239,17 +239,21 @@ fn zebra_rope_compiles() {
     assert_eq!(k.local_size, [64, 1, 1]);
     assert_eq!(k.bindings, vec![0, 1]);
     assert_eq!(k.push_bytes, 20);
+    // COS, SIN, and the division's reciprocal.
     let mufu: Vec<_> = k.code.iter().filter(|i| matches!(i.op, sm86::Op::Mufu { .. })).collect();
-    assert_eq!(mufu.len(), 2);
+    assert_eq!(mufu.len(), 3);
     save("zebra_rope", &k);
 }
 
 #[test]
-fn division_by_a_power_of_two_is_a_shift_and_the_rest_a_loop() {
+fn division_by_a_power_of_two_is_a_shift_and_the_rest_a_reciprocal() {
     let k = compile(&udiv_umod()).unwrap();
-    // Two divisions of 32 restoring steps each, plus the large-divisor fix-up.
+    // Two divisions the way ptxas does them: a reciprocal estimate, the quotient from
+    // its high word, two corrections each.
     let setp = k.code.iter().filter(|i| matches!(i.op, sm86::Op::Isetp { .. })).count();
-    assert_eq!(setp, 2 * (32 + 2));
+    assert_eq!(setp, 2 * 2);
+    assert_eq!(k.code.iter().filter(|i| matches!(i.op, sm86::Op::I2fRp { .. })).count(), 2);
+    assert!(k.code.len() < 80, "{} instructions", k.code.len());
     // The division's own predicates are P4..P6; the shader's conditions keep P0..P3.
     let own = k.code.iter().filter(|i| matches!(i.op, sm86::Op::Isetp { p: 4..=6, .. })).count();
     assert_eq!(own, setp);

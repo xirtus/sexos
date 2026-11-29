@@ -287,22 +287,9 @@ impl Lower {
         if let Val::K(k) = v {
             return Ok(Val::K((k as f32).to_bits()));
         }
-        let x = self.reg(v)?;
-        let hi = (self.val(1), 0);
-        self.emit(OpR::Shf { d: hi, a: x, s: SrcR::Imm(16), right: true, signed: false });
-        let lo = (self.val(1), 0);
-        self.emit(OpR::Lop3 { d: lo, a: x, b: SrcR::Imm(0xffff), c: VRZ, lut: 0xc0 });
-        let exact = |l: &mut Lower, r: VReg| {
-            let m = (l.val(1), 0);
-            l.emit(OpR::Lop3 { d: m, a: r, b: SrcR::Imm(0x4b00_0000), c: VRZ, lut: 0xfc });
-            let f = (l.val(1), 0);
-            l.emit(OpR::Fadd { d: f, a: m, b: SrcR::Imm(0xcb00_0000), neg_b: false });
-            f
-        };
-        let fh = exact(self, hi);
-        let fl = exact(self, lo);
+        let s = self.reg(v)?;
         let d = (self.val(1), 0);
-        self.emit(OpR::Ffma { d, a: fh, b: SrcR::Imm(0x4780_0000), c: fl });
+        self.emit(OpR::I2fp { d, s, signed: false });
         Ok(Val::R(d))
     }
 
@@ -449,32 +436,35 @@ fn udiv(l: &mut Lower, x: Val, y: Val, rem: bool) -> Result<Val, Error> {
             return Ok(Val::R(d));
         }
     }
+    // ptxas's sequence: a reciprocal estimate just under 2^32 / d, one Newton step in
+    // integers, the quotient from the high word, then at most two corrections.
     let n = l.reg(x)?;
     let dv = l.reg(y)?;
-    let (q, r, t) = ((l.val(1), 0), (l.val(1), 0), (l.val(1), 0));
-    l.emit(OpR::Mov { d: q, s: SrcR::Reg(n) });
-    l.emit(OpR::Mov { d: r, s: SrcR::Reg(VRZ) });
-    for _ in 0..32 {
-        l.emit(OpR::Shf { d: t, a: q, s: SrcR::Imm(31), right: true, signed: false });
-        l.emit(OpR::Imad { d: r, a: r, b: SrcR::Imm(2), c: t, signed: true });
-        l.emit(OpR::Iadd3 { d: q, a: q, b: SrcR::Reg(q), c: VRZ, neg_b: false });
+    let v = |l: &mut Lower| (l.val(1), 0);
+    let (f, rc, t, e) = (v(l), v(l), v(l), v(l));
+    l.emit(OpR::I2fRp { d: f, s: dv });
+    l.emit(OpR::Mufu { d: rc, s: f, f: Mufu::Rcp });
+    l.emit(OpR::Iadd3 { d: t, a: rc, b: SrcR::Imm(0x0fff_fffe), c: VRZ, neg_b: false });
+    l.emit(OpR::F2iU32 { d: e, s: t });
+    let (ne, m, h, e2) = (v(l), v(l), v(l), v(l));
+    l.emit(OpR::Iadd3 { d: ne, a: VRZ, b: SrcR::Reg(e), c: VRZ, neg_b: true });
+    l.emit(OpR::Imad { d: m, a: ne, b: SrcR::Reg(dv), c: VRZ, signed: false });
+    l.emit(OpR::ImadHi { d: h, a: e, b: SrcR::Reg(m), c: VRZ });
+    l.emit(OpR::Iadd3 { d: e2, a: e, b: SrcR::Reg(h), c: VRZ, neg_b: false });
+    let (q, nq, r) = (v(l), v(l), v(l));
+    l.emit(OpR::ImadHi { d: q, a: e2, b: SrcR::Reg(n), c: VRZ });
+    l.emit(OpR::Iadd3 { d: nq, a: VRZ, b: SrcR::Reg(q), c: VRZ, neg_b: true });
+    l.emit(OpR::Imad { d: r, a: nq, b: SrcR::Reg(dv), c: n, signed: false });
+    for last in [false, true] {
         l.emit(OpR::Isetp { p: P_DIV, a: r, b: SrcR::Reg(dv), cmp: Cmp::Ge, signed: false, acc: VPT });
-        l.emit_pred(P_DIV, OpR::Iadd3 { d: r, a: r, b: SrcR::Reg(dv), c: VRZ, neg_b: true });
-        l.emit_pred(P_DIV, OpR::Iadd3 { d: q, a: q, b: SrcR::Imm(1), c: VRZ, neg_b: false });
+        if !last || rem {
+            l.emit_pred(P_DIV, OpR::Iadd3 { d: r, a: r, b: SrcR::Reg(dv), c: VRZ, neg_b: true });
+        }
+        if !rem {
+            l.emit_pred(P_DIV, OpR::Iadd3 { d: q, a: q, b: SrcR::Imm(1), c: VRZ, neg_b: false });
+        }
     }
-    l.emit(OpR::Isetp { p: P_DIV_BIG, a: dv, b: SrcR::Imm(0x8000_0000), cmp: Cmp::Ge, signed: false, acc: VPT });
-    l.emit(OpR::Isetp { p: P_DIV_FIX, a: n, b: SrcR::Reg(dv), cmp: Cmp::Ge, signed: false, acc: P_DIV_BIG });
-    l.emit_pred(P_DIV_BIG, OpR::Mov { d: q, s: SrcR::Reg(VRZ) });
-    l.emit_pred(P_DIV_FIX, OpR::Mov { d: q, s: SrcR::Imm(1) });
-    if !rem {
-        return Ok(Val::R(q));
-    }
-    // n - q * d.
-    let nd = (l.val(1), 0);
-    l.emit(OpR::Iadd3 { d: nd, a: VRZ, b: SrcR::Reg(dv), c: VRZ, neg_b: true });
-    let m = (l.val(1), 0);
-    l.emit(OpR::Imad { d: m, a: q, b: SrcR::Reg(nd), c: n, signed: true });
-    Ok(Val::R(m))
+    Ok(Val::R(if rem { r } else { q }))
 }
 
 fn binop_float(l: &mut Lower, opc: u16, x: Val, y: Val) -> Result<Val, Error> {

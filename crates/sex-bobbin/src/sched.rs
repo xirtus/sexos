@@ -24,7 +24,7 @@ use crate::sm86::{Ctl, Instr, Op, OpR, PT, RZ};
 pub fn latency(op: &Op) -> u8 {
     match op {
         OpR::Fadd { .. } | OpR::Fmul { .. } | OpR::Ffma { .. } | OpR::Fmnmx { .. } => 4,
-        OpR::ImadWide { .. } => 6,
+        OpR::ImadWide { .. } | OpR::ImadHi { .. } => 6,
         _ => 5,
     }
 }
