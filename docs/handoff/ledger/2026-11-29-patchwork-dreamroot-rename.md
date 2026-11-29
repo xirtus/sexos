@@ -15,7 +15,7 @@ shares `dreamroot-core` with.
 - Super panel quick tile, SilkBar System menu ("Graft Apps (Patchwork)..."), background
   app name and menu ("Open Patchwork"), Voyeur Updates keywords.
 - Spindle: `patchwork` opens the store with the same network and package grants as
-  `sexshop`/`store`; Tab completes it; `dreamroot` resolves to `date` via the alias table.
+  `sexshop`/`store`; Tab completes it; `dreamroot` opens the calendar (program `date`), and `run dreamroot` resolves through the alias table.
 - Spindle TUI bars: "Patchwork · Grafting/Pruning Packages".
 - Icons: `sex_icons::app_for("patchwork")`, `app_for("dreamroot")` give the old icons.
 - Docs: `docs/user/apps/patchwork.md` (was sexshop.md), `docs/user/apps/dreamroot.md`

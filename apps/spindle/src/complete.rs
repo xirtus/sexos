@@ -40,6 +40,7 @@ pub const COMMANDS: &[&[u8]] = &[
     b"df",
     b"disk",
     b"disk-stat",
+    b"dreamroot",
     b"echo",
     b"edit",
     b"edit-help",
