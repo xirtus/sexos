@@ -59,3 +59,6 @@ test 45 was rolled back to 44. Whatever opens it, it can no longer hold the scre
   still gives any corner an action. `scripts/hot_corner_gate.py` now proves the default does nothing.
 - A hot corner set to Overview opens only the window grid, never the empty Desktop strip, even when
   a window is counted that the grid cannot show (`[shell.overview.skip] by=hot_corner reason=no_windows count=N`).
+- The key is renamed `desktop.corner_top_left` -> `desktop.corner_logo` (same number 25): Files writes
+  every key, so the x17's settings file holds `corner_top_left = "overview"`; under the new name that
+  line is skipped as unknown and the new default applies.
