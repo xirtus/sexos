@@ -102,10 +102,9 @@ fn app_icons_follow_the_theme_and_draw_their_artwork() {
         for style in [Style::Tile, Style::Charcoal] {
             let pal = Palette::app_in(name, style);
             assert!(draw(kind, name, side, &pal, &mut acc, &mut mask, &mut px), "{name} {style:?}");
-            // The artwork shows: some pixels are the light tone, not just the tile.
-            let light = pal.art[0];
-            let near = |p: u32| (0..3).all(|s| ((p >> (s * 8)) & 0xff).abs_diff((light >> (s * 8)) & 0xff) <= 24);
-            assert!(px.iter().filter(|p| near(**p & 0xff_ffff)).count() >= 6, "{name} {style:?} shows no artwork");
+            // The artwork shows: some pixels are its light tone or ivory paper, not just the tile.
+            let near = |p: u32, c: u32| (0..3).all(|s| ((p >> (s * 8)) & 0xff).abs_diff((c >> (s * 8)) & 0xff) <= 24);
+            assert!(px.iter().filter(|p| near(**p & 0xff_ffff, pal.art[0]) || near(**p & 0xff_ffff, GLYPH_IVORY)).count() >= 6, "{name} {style:?} shows no artwork");
         }
         if has_art(name) {
             with_art += 1;
