@@ -344,7 +344,7 @@ fn human_aliases_and_keyword_priority_rank_exact_tile_first() {
 
 #[test]
 fn palette_commands_are_searchable_in_spotlight() {
-    for (query, name) in [("shut", "Shut Down"), ("restart", "Restart"), ("sleep", "Sleep"), ("restore", "Restore Minimized"), ("overview", "Desktop Overview"), ("80", "Battery Stop at 80%")] {
+    for (query, name) in [("shut", "Shut Down"), ("reboot", "Reboot"), ("restart", "Reboot"), ("sleep", "Sleep"), ("restore", "Restore Minimized"), ("overview", "Desktop Overview"), ("80", "Battery Stop at 80%")] {
         let (order, n) = filter_catalog(Category::All, query);
         assert!(n >= 1, "{query}");
         assert_eq!(CATALOG[order[0]].target, LaunchTarget::Command(name), "{query}");

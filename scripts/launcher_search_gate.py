@@ -39,7 +39,7 @@ def main():
   for k in ['d','shift','meta_l']:send(False,[k])
   g['wait'](r'\[shell.spotlight\] open=1',s,30);time.sleep(1)
   # Old palette commands are tiles too: Restart is found, not run.
-  n,top=typed(['r','e','s','t','a','r','t'],'restart');assert top=='do-restart',(n,top);results['restart']=(n,top)
+  n,top=typed(['r','e','b','o','o','t'],'reboot');assert top=='do-reboot',(n,top);results['reboot']=(n,top)
   for _ in range(7):tap('backspace')
   n,top=typed(['q','u','i'],'qui');assert top=='quil',(n,top)
   s=len(t());tap('ret');g['wait'](r'\[shell.spotlight\] open=0 reason=enter',s,30);results['enter']='quil'

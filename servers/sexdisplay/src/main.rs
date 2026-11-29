@@ -5559,7 +5559,9 @@ pub extern "C" fn _start() -> ! {
                                 }
                             }
                         }
-                        needs_surface_redraw = true;
+                        // The strip sits over the bar's edge and every window: repaint it all, so
+                        // no buffer keeps a strip the Shell already closed.
+                        needs_full_redraw = true;
                     }
                 }
                 sex_pdx::spotlight::OP_SPOTLIGHT_QUERY => { if spotlight::receive_query(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }

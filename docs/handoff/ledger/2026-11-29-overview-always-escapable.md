@@ -18,3 +18,16 @@ Fix (silk-shell only, no wire change):
 - The share picker: a click outside a card or the Entire screen button cancels (as Esc does).
 - Any Super chord other than Super+W, Super alone included, leaves the overview, picker or strip
   first (`overview_leave`). Esc/Enter and the three-finger swipe down already closed them.
+
+## Round 2 (test 44, 02:08 UTC): stuck again after a top-left click
+Photo: the strip is drawn under the SilkBar while Spindle streams `push-file` lines, with no
+dimming and no window cards, so Display was drawing a strip the Shell no longer had open (the
+Shell's own empty strip dims the desktop; its overview grid draws cards).
+- The Shell re-tells Display the strip state every second (`RESYNC_MS`), open or closed, so a
+  message lost under load heals within a second. `OVERVIEW_SHOWN` starts true so a restarted
+  Shell takes down a strip its previous run left up.
+- Display repaints in full on every strip state change (was a surface-area repaint).
+- A press while the overview/strip/picker is open drops a leftover pointer state
+  (`[shell.overview.unstick] from=..`) instead of the click being swallowed by it.
+- Hot corners: the pointer must rest `DWELL_MS` = 300 ms in the corner, and a press there (a
+  click on the SilkBar logo) disarms it until the pointer leaves.

@@ -19,45 +19,67 @@ fn corner_pixels_only() {
     assert_eq!(at(0, 0, 0, 0), None);
 }
 
+// Rests past the dwell: the time each test call passes after the first in a corner.
+const LATER: u64 = 10_000;
+
 #[test]
 fn boot_pointer_in_the_corner_does_not_fire() {
     let mut t = Tracker::new();
-    assert_eq!(t.update(0, 0, W, H, false), None);
-    assert_eq!(t.update(0, 0, W, H, false), None);
+    assert_eq!(t.update(0, 0, W, H, false, 0), None);
+    assert_eq!(t.update(0, 0, W, H, false, LATER), None);
     assert!(!t.armed());
 }
 
 #[test]
-fn fires_once_then_rearms_after_leaving() {
+fn fires_once_after_resting_then_rearms_after_leaving() {
     let mut t = Tracker::new();
-    assert_eq!(t.update(300, 300, W, H, false), None);
-    assert_eq!(t.update(3, 2, W, H, false), None, "near is not in");
-    assert_eq!(t.update(0, 0, W, H, false), Some(Corner::TopLeft));
-    assert_eq!(t.update(0, 0, W, H, false), None, "staying does not repeat");
-    assert_eq!(t.update(4, 4, W, H, false), None);
-    assert_eq!(t.update(0, 0, W, H, false), None, "not far enough away to rearm");
-    assert_eq!(t.update(REARM, 0, W, H, false), None);
-    assert_eq!(t.update(0, 0, W, H, false), Some(Corner::TopLeft));
+    assert_eq!(t.update(300, 300, W, H, false, 0), None);
+    assert_eq!(t.update(3, 2, W, H, false, 10), None, "near is not in");
+    assert_eq!(t.update(0, 0, W, H, false, 100), None, "just arrived: resting first");
+    assert_eq!(t.update(0, 0, W, H, false, 100 + DWELL_MS - 1), None);
+    assert_eq!(t.update(0, 0, W, H, false, 100 + DWELL_MS), Some(Corner::TopLeft));
+    assert_eq!(t.update(0, 0, W, H, false, LATER), None, "staying does not repeat");
+    assert_eq!(t.update(4, 4, W, H, false, LATER), None);
+    assert_eq!(t.update(0, 0, W, H, false, LATER + 1000), None, "not far enough away to rearm");
+    assert_eq!(t.update(REARM, 0, W, H, false, LATER + 1000), None);
+    assert_eq!(t.update(0, 0, W, H, false, LATER + 2000), None);
+    assert_eq!(t.update(0, 0, W, H, false, LATER + 2000 + DWELL_MS), Some(Corner::TopLeft));
+}
+
+#[test]
+fn passing_through_the_corner_does_not_fire() {
+    let mut t = Tracker::new();
+    t.update(640, 400, W, H, false, 0);
+    assert_eq!(t.update(0, 0, W, H, false, 100), None);
+    assert_eq!(t.update(2, 1, W, H, false, 150), None, "slid out along the edge");
+    assert_eq!(t.update(0, 0, W, H, false, 160), None, "back in: the rest starts again");
+    assert_eq!(t.update(0, 0, W, H, false, 160 + DWELL_MS - 1), None);
 }
 
 #[test]
 fn every_corner_fires() {
     for c in CORNERS {
         let mut t = Tracker::new();
-        t.update(640, 400, W, H, false);
+        t.update(640, 400, W, H, false, 0);
         let (x, y) = c.point(W, H);
-        assert_eq!(t.update(x, y, W, H, false), Some(c));
+        assert_eq!(t.update(x, y, W, H, false, 1), None);
+        assert_eq!(t.update(x, y, W, H, false, 1 + DWELL_MS), Some(c));
     }
 }
 
 #[test]
-fn a_held_button_never_fires_and_disarms() {
+fn a_click_or_drag_in_the_corner_never_fires_and_disarms() {
     let mut t = Tracker::new();
-    t.update(640, 400, W, H, false);
-    assert_eq!(t.update(0, 0, W, H, true), None, "dragging into the corner");
-    assert_eq!(t.update(0, 0, W, H, false), None, "released there: still nothing");
-    t.update(100, 100, W, H, false);
-    assert_eq!(t.update(0, 0, W, H, false), Some(Corner::TopLeft));
+    t.update(640, 400, W, H, false, 0);
+    assert_eq!(t.update(0, 0, W, H, true, 10), None, "dragging into the corner");
+    assert_eq!(t.update(0, 0, W, H, false, LATER), None, "released there: still nothing");
+    t.update(100, 100, W, H, false, LATER);
+    assert_eq!(t.update(0, 0, W, H, false, LATER + 10), None);
+    assert_eq!(t.update(0, 0, W, H, true, LATER + 20), None, "clicked what is in the corner");
+    assert_eq!(t.update(0, 0, W, H, false, LATER * 2), None, "the click disarmed it");
+    t.update(100, 100, W, H, false, LATER * 2);
+    assert_eq!(t.update(0, 0, W, H, false, LATER * 2 + 1), None);
+    assert_eq!(t.update(0, 0, W, H, false, LATER * 2 + 1 + DWELL_MS), Some(Corner::TopLeft));
 }
 
 #[test]
