@@ -8,8 +8,14 @@ use vegavis_core::json::{self, obj, Value};
 pub const CHATS: &str = "chats";
 const SETTINGS: &str = "settings.json";
 
+/// A Model Context Protocol tool server (Streamable HTTP).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct McpServer { pub name: String, pub url: String, pub key: String, pub enabled: bool }
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    /// Tool servers whose tools every chat may use.
+    pub mcp: Vec<McpServer>,
     /// The server: Zebra's `zebra serve` by default.
     pub endpoint: String,
     pub key: String,
@@ -28,7 +34,7 @@ pub const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:8080/v1";
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            endpoint: DEFAULT_ENDPOINT.into(), key: String::new(), model: String::new(),
+            mcp: Vec::new(), endpoint: DEFAULT_ENDPOINT.into(), key: String::new(), model: String::new(),
             system: vegavis_core::chat::DEFAULT_SYSTEM.into(), temperature: 0.7, max_tokens: 4096, text_size: 14.5,
         }
     }
@@ -40,8 +46,12 @@ impl Settings {
         let Ok(text) = std::fs::read_to_string(SETTINGS) else { return d };
         let Ok(v) = json::parse(&text) else { return d };
         let s = |k: &str, def: &str| v.get(k).and_then(Value::as_str).unwrap_or(def).to_string();
+        let mcp = v.get("mcp").and_then(Value::as_array).map(|a| a.iter().map(|m| McpServer {
+            name: m.str_of("name").into(), url: m.str_of("url").into(), key: m.str_of("key").into(),
+            enabled: m.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+        }).collect()).unwrap_or_default();
         Settings {
-            endpoint: s("endpoint", &d.endpoint), key: s("key", ""), model: s("model", ""), system: s("system", &d.system),
+            mcp, endpoint: s("endpoint", &d.endpoint), key: s("key", ""), model: s("model", ""), system: s("system", &d.system),
             temperature: v.get("temperature").and_then(Value::as_f64).map(|x| x as f32).unwrap_or(d.temperature),
             max_tokens: v.get("max_tokens").and_then(Value::as_u64).map(|x| x as u32).unwrap_or(d.max_tokens),
             text_size: v.get("text_size").and_then(Value::as_f64).map(|x| (x as f32).clamp(10.0, 24.0)).unwrap_or(d.text_size),
@@ -52,6 +62,7 @@ impl Settings {
             ("endpoint", self.endpoint.as_str().into()), ("key", self.key.as_str().into()), ("model", self.model.as_str().into()),
             ("system", self.system.as_str().into()), ("temperature", self.temperature.into()), ("max_tokens", self.max_tokens.into()),
             ("text_size", self.text_size.into()),
+            ("mcp", Value::Array(self.mcp.iter().map(|m| obj([("name", m.name.as_str().into()), ("url", m.url.as_str().into()), ("key", m.key.as_str().into()), ("enabled", m.enabled.into())])).collect())),
         ]);
         std::fs::write(SETTINGS, v.to_json()).map_err(|e| e.to_string())
     }
@@ -96,4 +107,40 @@ pub fn library() -> Vec<Entry> {
     }
     out.sort_by(|a, b| b.touched.cmp(&a.touched).then(b.id.cmp(&a.id)));
     out
+}
+
+/// Skills (SKILL.md, the Agent Skills format): Vegavis's own `skills/<name>/SKILL.md`,
+/// then a project's `.claude/skills`, `.agents/skills` and `skills` folders, so skills
+/// written for Claude Code, Codex or LM Studio Bionic work as they are.
+pub fn skills(project: &str) -> Vec<vegavis_core::skills::Skill> {
+    let mut roots = vec![SKILLS.to_string()];
+    if !project.is_empty() { for sub in [".claude/skills", ".agents/skills", "skills"] { roots.push(format!("{project}/{sub}")); } }
+    let mut out: Vec<vegavis_core::skills::Skill> = Vec::new();
+    for root in roots {
+        let Ok(rd) = std::fs::read_dir(&root) else { continue };
+        let mut dirs: Vec<_> = rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).collect();
+        dirs.sort_by_key(|e| e.file_name());
+        for d in dirs {
+            let path = d.path().join("SKILL.md");
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let k = vegavis_core::skills::parse(&text, &d.file_name().to_string_lossy(), &path.to_string_lossy());
+            if !k.name.is_empty() && !out.iter().any(|o| o.name == k.name) { out.push(k); }
+        }
+    }
+    out
+}
+
+/// Vegavis's own skills folder.
+pub const SKILLS: &str = "skills";
+
+/// Copies a SKILL.md the person chose into `skills/<name>/SKILL.md`; the skill's name.
+pub fn import_skill(path: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Can't read {path}: {e}"))?;
+    let folder = std::path::Path::new(path).parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "skill".into());
+    let k = vegavis_core::skills::parse(&text, &folder, path);
+    if k.name.is_empty() { return Err("That file has no skill name.".into()); }
+    let dir = format!("{SKILLS}/{}", k.name);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::write(format!("{dir}/SKILL.md"), text).map_err(|e| e.to_string())?;
+    Ok(k.name)
 }

@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use vegavis_core::backend::{Backend, Connector, Flow, HttpBackend, Transport};
 use vegavis_core::http::Endpoint;
+use vegavis_core::mcp::{McpClient, McpTool};
 use vegavis_core::openai::ModelInfo;
 
 struct Tcp(TcpStream);
@@ -35,6 +36,10 @@ impl Connector for Net {
 pub enum Job {
     Chat { endpoint: Endpoint, key: String, body: String, cancel: Arc<AtomicBool>, id: u64 },
     Models { endpoint: Endpoint, key: String, id: u64 },
+    /// Connect to tool server `server` (its index in the settings) and list its tools.
+    McpList { server: usize, name: String, endpoint: Endpoint, key: String },
+    /// Run `original` on a tool server for the model's call `call`.
+    McpCall { name: String, endpoint: Endpoint, key: String, original: String, arguments: String, call: String },
 }
 
 pub enum Reply {
@@ -42,6 +47,9 @@ pub enum Reply {
     Finished(u64, Result<(), String>),
     /// The answer to the model list asked with this id (older asks are stale).
     Models(u64, Result<Vec<ModelInfo>, String>),
+    McpTools(usize, Result<(String, Vec<McpTool>), String>),
+    /// A tool call that ran off the window's thread finished: its call id and result.
+    ToolDone(String, String),
 }
 
 pub struct Worker { tx: Sender<Reply>, pub replies: Receiver<Reply> }
@@ -69,6 +77,20 @@ impl Worker {
             }
             Job::Models { endpoint, key, id } => {
                 let _ = tx.send(Reply::Models(id, HttpBackend::new(endpoint, &key, Net).models()));
+            }
+            Job::McpList { server, name, endpoint, key } => {
+                let mut c = McpClient::new(&name, endpoint, &key, Net);
+                let r = c.connect().and_then(|info| c.list_tools().map(|t| (info, t)));
+                let _ = tx.send(Reply::McpTools(server, r));
+            }
+            Job::McpCall { name, endpoint, key, original, arguments, call } => {
+                let mut c = McpClient::new(&name, endpoint, &key, Net);
+                let out = match c.connect().and_then(|_| c.call(&original, &arguments)) {
+                    Ok((text, false)) => text,
+                    Ok((text, true)) => format!("The tool reported an error: {text}"),
+                    Err(e) => e,
+                };
+                let _ = tx.send(Reply::ToolDone(call, out));
             }
         });
     }

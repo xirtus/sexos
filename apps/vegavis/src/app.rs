@@ -22,8 +22,9 @@ use egui::{Align, Color32, Key, KeyboardShortcut, Layout, Modifiers, RichText, S
 use vegavis_core::agent::{Gate, Next, Pending, Turn};
 use vegavis_core::chat::{Chat, Message, Role};
 use vegavis_core::http::Endpoint;
-use vegavis_core::openai::{chat_request, Assembler, ModelInfo, Usage};
+use vegavis_core::openai::{chat_request_with, Assembler, ModelInfo, Usage};
 use vegavis_core::checkpoint::Checkpoints;
+use vegavis_core::mcp::McpTool;
 use vegavis_core::edit::{self, Change};
 use vegavis_core::{file, tools};
 
@@ -72,6 +73,12 @@ pub struct App {
     fallbacks: Vec<String>,
     /// The id of the model list asked last; replies to older asks are ignored.
     models_job: u64,
+    /// Tool servers' tools, with the index of their server in the settings.
+    mcp_tools: Vec<(usize, McpTool)>,
+    /// Each tool server's state, by index: "Connecting...", "notes 1.2: 4 tools", an error.
+    mcp_state: Vec<String>,
+    /// A tool call running off the window's thread (a tool server's): chat and call id.
+    tool_running: Option<(u64, String)>,
     status: String,
     last_usage: Option<(Usage, f64)>,
     stick_to_bottom: bool,
@@ -99,10 +106,42 @@ impl App {
             focus_search: false, focus_composer: true, worker: if network { Some(Worker::start()) } else { None },
             live: None, turn: Turn::new(), always: Default::default(), checkpoints: Default::default(), waiting: None, next_job: 1, models: Vec::new(), models_state: String::new(),
             server: String::new(), fallbacks: Vec::new(), models_job: 0,
+            mcp_tools: Vec::new(), mcp_state: Vec::new(), tool_running: None,
             status: String::new(), last_usage: None, stick_to_bottom: true, editing: None,
         };
         app.refresh_models();
+        app.refresh_mcp();
         app
+    }
+
+    /// Connects to every enabled tool server again and lists its tools.
+    pub fn refresh_mcp(&mut self) {
+        self.mcp_tools.clear();
+        self.mcp_state = vec![String::new(); self.settings.mcp.len()];
+        let Some(w) = &self.worker else { return };
+        for (i, s) in self.settings.mcp.iter().enumerate() {
+            if !s.enabled { self.mcp_state[i] = "Off".into(); continue; }
+            let Some(endpoint) = Endpoint::parse(&s.url) else { self.mcp_state[i] = "The address isn't valid.".into(); continue };
+            self.mcp_state[i] = "Connecting\u{2026}".into();
+            let name = if s.name.trim().is_empty() { format!("server{}", i + 1) } else { s.name.trim().to_string() };
+            w.send(Job::McpList { server: i, name, endpoint, key: s.key.clone() });
+        }
+    }
+
+    /// The tool server behind a model-facing tool name, and the tool's name there.
+    fn mcp_target(&self, tool: &str) -> Option<(usize, String)> {
+        self.mcp_tools.iter().find(|(_, t)| t.tool.name == tool).map(|(i, t)| (*i, t.original.clone()))
+    }
+
+    /// Sends a tool server's call off the window's thread; its result comes back in `pump`.
+    fn dispatch_mcp(&mut self, chat: u64, call_id: &str, tool: &str, arguments: &str) -> bool {
+        let Some((i, original)) = self.mcp_target(tool) else { return false };
+        let Some(s) = self.settings.mcp.get(i) else { return false };
+        let (Some(endpoint), Some(w)) = (Endpoint::parse(&s.url), &self.worker) else { return false };
+        let name = if s.name.trim().is_empty() { format!("server{}", i + 1) } else { s.name.trim().to_string() };
+        w.send(Job::McpCall { name, endpoint, key: s.key.clone(), original, arguments: arguments.into(), call: call_id.into() });
+        self.tool_running = Some((chat, call_id.into()));
+        true
     }
 
     /// Points Vegavis at another server (and keeps it in the settings).
@@ -172,9 +211,11 @@ impl App {
     }
 
     /// A fresh tool loop for chat `id`, keeping what the person always allowed there.
-    fn turn_for(&self, id: u64) -> Turn { Turn { rounds: 0, always: self.always.get(&id).cloned().unwrap_or_default() } }
+    fn turn_for(&self, id: u64) -> Turn {
+        Turn { rounds: 0, always: self.always.get(&id).cloned().unwrap_or_default(), extra: self.mcp_tools.iter().map(|(_, t)| t.tool.clone()).collect() }
+    }
 
-    fn busy(&self) -> bool { self.live.is_some() || self.waiting.is_some() }
+    fn busy(&self) -> bool { self.live.is_some() || self.waiting.is_some() || self.tool_running.is_some() }
     #[cfg_attr(target_os = "hermit", allow(dead_code))]
     pub fn is_busy(&self) -> bool { self.busy() }
 
@@ -201,11 +242,18 @@ impl App {
     fn ask(&mut self, id: u64) {
         let Some(endpoint) = self.endpoint() else { self.status = "The server address in Settings isn't valid.".into(); return };
         let Some(e) = self.entries.iter().find(|e| e.id == id) else { return };
-        let body = if e.chat.project.is_empty() { chat_request(&e.chat, &tools::specs_for(&chat_tools(&e.chat)), true) } else {
-            // Working in a project: say where, and how to change files safely.
+        let skills = store::skills(&e.chat.project);
+        let extra: Vec<tools::Tool> = self.mcp_tools.iter().map(|(_, t)| t.tool.clone()).collect();
+        let body = {
             let mut c = e.chat.clone();
-            c.system.push_str(&format!("\n\nYou are working in the project folder {}. File tool paths are relative to it. Look before you change anything: list_folder and search_files to find code, read_file before edit_file. Prefer edit_file with a small exact old_text over rewriting whole files. Every change is shown to the person as a diff, and they can roll an answer's changes back.", short_path(&c.project)));
-            chat_request(&c, &tools::specs_for(&chat_tools(&c)), true)
+            c.system.push_str(&vegavis_core::skills::index(&skills));
+            // `@name` in the question loads those skills at once.
+            if let Some(q) = c.messages.iter().rev().find(|m| m.role == Role::User) {
+                for k in vegavis_core::skills::mentioned(&skills, &q.content) { c.system.push_str(&format!("\n\nThe person asked for the skill {}:\n{}", k.name, k.body)); }
+            }
+            // Working in a project: say where, and how to change files safely.
+            if !c.project.is_empty() { c.system.push_str(&format!("\n\nYou are working in the project folder {}. File tool paths are relative to it. Look before you change anything: list_folder and search_files to find code, read_file before edit_file. Prefer edit_file with a small exact old_text over rewriting whole files. Every change is shown to the person as a diff, and they can roll an answer's changes back.", short_path(&c.project))); }
+            chat_request_with(&c, &tools::specs_for(&chat_tools(&c)), &extra, true)
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let job = self.next_job;
@@ -241,6 +289,27 @@ impl App {
         let replies: Vec<Reply> = w.replies.try_iter().collect();
         for r in replies {
             match r {
+                Reply::McpTools(i, r) => {
+                    let state = match r {
+                        Ok((info, tools)) => {
+                            let n = tools.len();
+                            self.mcp_tools.retain(|(j, _)| *j != i);
+                            self.mcp_tools.extend(tools.into_iter().map(|t| (i, t)));
+                            format!("{}{n} tool{}", if info.is_empty() { String::new() } else { format!("{info}: ") }, if n == 1 { "" } else { "s" })
+                        }
+                        Err(e) => e,
+                    };
+                    platform::log(&format!("[vegavis.mcp] {i} {state}"));
+                    if let Some(s) = self.mcp_state.get_mut(i) { *s = state; }
+                    let extra: Vec<_> = self.mcp_tools.iter().map(|(_, t)| t.tool.clone()).collect();
+                    self.turn.extra = extra;
+                }
+                Reply::ToolDone(call, out) => {
+                    if let Some((chat, _)) = self.tool_running.take_if(|(_, c)| *c == call) {
+                        if let Some(e) = self.entry(chat) { Turn::result(&mut e.chat, &call, &out, platform::now()); }
+                        self.run_tools();
+                    }
+                }
                 Reply::Models(id, _) if id != self.models_job => {}
                 Reply::Models(_, Ok(m)) => {
                     platform::log(&format!("[vegavis.server] {} models={}", self.server, m.len()));
@@ -316,6 +385,7 @@ impl App {
             if p.gate == Gate::Ask { return; }
             let p = w.calls.remove(0);
             let chat = w.chat;
+            if !matches!(p.gate, Gate::Refuse(_)) && self.dispatch_mcp(chat, &p.call.id, &p.call.name, &p.call.arguments) { return; }
             let out = match &p.gate { Gate::Refuse(why) => why.clone(), _ => self.execute(chat, &p.call.name, &p.call.arguments) };
             if let Some(e) = self.entry(chat) { Turn::result(&mut e.chat, &p.call.id, &out, platform::now()); }
         }
@@ -328,11 +398,12 @@ impl App {
         let p = w.calls.remove(0);
         let chat = w.chat;
         if always { self.turn.allow_always(&p.call.name); self.always.entry(chat).or_default().push(p.call.name.clone()); }
-        let out = if allow { self.execute(chat, &p.call.name, &p.call.arguments) } else { "The person declined this call. Don't retry it; ask them or try another way.".into() };
-        if let Some(e) = self.entry(chat) { Turn::result(&mut e.chat, &p.call.id, &out, platform::now()); }
         if always {
             if let Some(w) = self.waiting.as_mut() { for c in &mut w.calls { if c.call.name == p.call.name { c.gate = Gate::Run; } } }
         }
+        if allow && self.dispatch_mcp(chat, &p.call.id, &p.call.name, &p.call.arguments) { return; }
+        let out = if allow { self.execute(chat, &p.call.name, &p.call.arguments) } else { "The person declined this call. Don't retry it; ask them or try another way.".into() };
+        if let Some(e) = self.entry(chat) { Turn::result(&mut e.chat, &p.call.id, &out, platform::now()); }
         self.run_tools();
     }
 
@@ -349,6 +420,10 @@ impl App {
         let r = match name {
             "current_time" => platform::time_text(platform::now()),
             "calculate" => match tools::calculate(a.str_of("expression")) { Ok(v) => tools::format_number(v), Err(e) => e },
+            "use_skill" => {
+                let project = self.entries.iter().find(|e| e.id == chat).map(|e| e.chat.project.clone()).unwrap_or_default();
+                vegavis_core::skills::load(&store::skills(&project), a.str_of("name"))
+            }
             "list_folder" => match path() {
                 Ok(p) => { match std::fs::read_dir(&p) {
                     Ok(d) => { let mut v: Vec<String> = d.flatten().map(|e| { let dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false); format!("{}{}", e.file_name().to_string_lossy(), if dir { "/" } else { "" }) }).collect(); v.sort(); if v.is_empty() { "(empty folder)".into() } else { v.join("\n") } }
@@ -449,6 +524,23 @@ impl App {
         let risk = tools::find(&call.name).map_or(tools::Risk::Run, |t| t.risk);
         self.waiting = Some(Waiting { chat, calls: vec![Pending { call, gate: Gate::Ask, risk }] });
     }
+
+    /// Host checks: runs a tool server's tool in the current chat as an allowed call.
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_mcp_call(&mut self, tool: &str, args: &str) -> bool {
+        let Some(chat) = self.current.or_else(|| self.entries.first().map(|e| e.id)) else { return false };
+        if self.mcp_target(tool).is_none() { return false; }
+        let call = vegavis_core::chat::ToolCall { id: "mcp1".into(), name: tool.into(), arguments: args.into() };
+        if let Some(e) = self.entry(chat) { let mut m = Message::new(Role::Assistant, ""); m.tool_calls.push(call.clone()); e.chat.messages.push(m); }
+        self.dispatch_mcp(chat, &call.id, &call.name, &call.arguments)
+    }
+    /// Host screenshots: the Settings window open.
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_settings(&mut self) { self.draft_settings = Some(self.settings.clone()); }
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_mcp_done(&self) -> bool { self.entries.iter().any(|e| e.chat.messages.iter().any(|m| m.tool_call_id == "mcp1")) }
+    #[cfg(not(target_os = "hermit"))]
+    pub fn mcp_summary(&self) -> String { format!("{:?} tools={:?}", self.mcp_state, self.mcp_tools.iter().map(|(_, t)| (&t.tool.name, t.tool.risk)).collect::<Vec<_>>()) }
 
     /// Host screenshots: a checkpoint for the question that starts a sample.
     #[cfg(not(target_os = "hermit"))]
@@ -829,6 +921,9 @@ impl App {
         let Some(mut d) = self.draft_settings.take() else { return };
         let mut open = true;
         let mut done: Option<bool> = None;
+        let states = self.mcp_state.clone();
+        let skills = store::skills("");
+        let mut import = false;
         egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(520.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             egui::Grid::new("settings").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
                 ui.label("Server");
@@ -859,16 +954,46 @@ impl App {
             });
             ui.add_space(8.0);
             ui.label(RichText::new("Server, model, temperature, length and instructions apply to new chats.").size(11.5).weak());
+            ui.separator();
+            ui.label(RichText::new("Tool servers (MCP)").strong());
+            ui.label(RichText::new("Their tools join every chat. Tools a server marks read-only run at once; the others ask you first. Streamable HTTP addresses, such as http://192.168.1.177:8931/mcp.").size(11.5).weak());
+            let mut remove = None;
+            for (i, s) in d.mcp.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut s.enabled, "");
+                    ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(90.0).hint_text("name"));
+                    let bad = !s.url.is_empty() && Endpoint::parse(&s.url).is_none();
+                    ui.add(egui::TextEdit::singleline(&mut s.url).desired_width(220.0).hint_text("http://host:port/mcp").text_color_opt(bad.then_some(Color32::from_rgb(0xE5, 0x6B, 0x6F))));
+                    ui.add(egui::TextEdit::singleline(&mut s.key).password(true).desired_width(80.0).hint_text("token"));
+                    if ui.small_button("Remove").clicked() { remove = Some(i); }
+                });
+                if let Some(st) = states.get(i).filter(|s| !s.is_empty()) { ui.label(RichText::new(st).size(11.0).weak()); }
+            }
+            if let Some(i) = remove { d.mcp.remove(i); }
+            if ui.button("Add Tool Server").clicked() { d.mcp.push(store::McpServer { enabled: true, ..Default::default() }); }
+            ui.separator();
+            ui.label(RichText::new("Skills").strong());
+            ui.label(RichText::new("SKILL.md instructions the model loads for a kind of task, or that you name with @name in a question. Skills made for Claude Code, Codex or LM Studio Bionic work as they are; a project's .claude/skills folder is read too.").size(11.5).weak());
+            if skills.is_empty() { ui.label(RichText::new("No skills yet.").size(12.0).weak()); }
+            for k in &skills { ui.label(RichText::new(format!("@{}  \u{2014}  {}", k.name, k.description.chars().take(90).collect::<String>())).size(12.0)); }
+            if ui.button("Add Skill\u{2026}").on_hover_text("Choose a SKILL.md in Loom").clicked() { import = true; }
             ui.add_space(8.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("OK").clicked() { done = Some(true); }
                 if ui.button("Cancel").clicked() { done = Some(false); }
             });
         });
+        if import {
+            if let Some(path) = platform::pick_open() {
+                self.status = match store::import_skill(&path) { Ok(n) => format!("Added the skill @{n}."), Err(e) => e };
+            }
+        }
         match (open, done) {
             (_, Some(true)) => {
                 let reconnect = d.endpoint != self.settings.endpoint || d.key != self.settings.key;
+                let tools_changed = d.mcp != self.settings.mcp;
                 self.settings = d;
+                if tools_changed { self.refresh_mcp(); }
                 if let Err(e) = self.settings.save() { self.status = format!("Couldn't keep the settings: {e}"); }
                 if reconnect { self.refresh_models(); }
             }
@@ -918,7 +1043,7 @@ fn assistant(ui: &mut egui::Ui, m: &Message, chat: &Chat, p: &Palette, size: f32
 fn chat_tools(chat: &Chat) -> Vec<String> {
     let mut v = chat.tools.clone();
     if v.iter().any(|t| t == "write_file") {
-        for t in ["search_files", "edit_file"] { if !v.iter().any(|x| x == t) { v.push(t.into()); } }
+        for t in ["search_files", "edit_file", "use_skill"] { if !v.iter().any(|x| x == t) { v.push(t.into()); } }
     }
     v
 }

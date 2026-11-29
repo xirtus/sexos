@@ -11,7 +11,7 @@ mod app;
 mod md;
 mod net;
 mod platform;
-mod store;
+pub(crate) mod store;
 
 #[cfg(target_os = "hermit")]
 fn main() {
@@ -40,10 +40,23 @@ fn main() {
     // `live URL QUESTION`: ask a real server through the window's own path (worker
     // thread, streaming, agent loop), then paint the answer.
     let live = which == "live";
-    if live { let _ = std::fs::write("settings.json", format!("{{\"endpoint\":\"{}\",\"max_tokens\":24}}", args.get(3).cloned().unwrap_or_default())); }
+    if live {
+        // VEGAVIS_MCP=URL adds a tool server; VEGAVIS_MCP_CALL="TOOL {json}" runs one of its tools.
+        let mcp = std::env::var("VEGAVIS_MCP").map(|u| format!(",\"mcp\":[{{\"name\":\"test\",\"url\":\"{u}\"}}]")).unwrap_or_default();
+        let _ = std::fs::write("settings.json", format!("{{\"endpoint\":\"{}\",\"max_tokens\":24{mcp}}}", args.get(3).cloned().unwrap_or_default()));
+    }
     let mut a = app::App::new(live);
     if which == "chat" { sample(&mut a); }
     if which == "project" { project_sample(&mut a, &dir); }
+    if which == "settings" {
+        sample(&mut a);
+        std::fs::create_dir_all("skills/pdf-forms").unwrap();
+        std::fs::write("skills/pdf-forms/SKILL.md", "---\nname: pdf-forms\ndescription: Fill in PDF forms field by field, then check every required field.\n---\nSteps...").unwrap();
+        std::fs::create_dir_all("skills/release-notes").unwrap();
+        std::fs::write("skills/release-notes/SKILL.md", "---\nname: release-notes\ndescription: Write release notes from a list of merged changes, grouped by what people notice.\n---\nSteps...").unwrap();
+        a.settings.mcp = vec![store::McpServer { name: "github".into(), url: "http://192.168.1.177:8931/mcp".into(), key: "x".into(), enabled: true }];
+        a.sample_settings();
+    }
     let ctx = sex_egui::new_context();
     let mut painter = sex_egui::Painter::new();
     let mut pixels = vec![0u32; w * h];
@@ -57,11 +70,18 @@ fn main() {
             painter.paint(&ctx, out, &mut sex_egui::raster::Target { pixels: &mut pixels, width: w, height: h, stride: w });
             frames += 1;
             if !asked && !a.models.is_empty() { a.composer = args.get(4).cloned().unwrap_or_else(|| "Hello".into()); a.send(); asked = true; }
-            if asked && !a.is_busy() { break; }
+            if asked && !a.is_busy() {
+                if let (Ok(c), false) = (std::env::var("VEGAVIS_MCP_CALL"), a.sample_mcp_done()) {
+                    let (tool, args) = c.split_once(' ').unwrap_or((&c, "{}"));
+                    if a.sample_mcp_call(tool, args) { continue; }
+                }
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        eprintln!("[live] mcp {}", a.mcp_summary());
         let e = a.entries.iter().find(|e| Some(e.id) == a.current);
-        eprintln!("[live] server={} frames={frames} models={:?} messages={:?}", a.server, a.models.iter().map(|m| &m.id).collect::<Vec<_>>(), e.map(|e| e.chat.messages.iter().map(|m| (m.role.name(), m.content.chars().take(40).collect::<String>())).collect::<Vec<_>>()));
+        eprintln!("[live] server={} frames={frames} models={:?} messages={:?}", a.server, a.models.iter().map(|m| &m.id).collect::<Vec<_>>(), e.map(|e| e.chat.messages.iter().map(|m| (m.role.name(), m.content.chars().take(60).collect::<String>())).collect::<Vec<_>>()));
     }
     for i in 0..4 {
         let out = ctx.run_ui(sex_egui::raw_input(w, h, 1.0, 1.0, i as f64 * 0.1, vec![]), |ui| a.ui(ui));
