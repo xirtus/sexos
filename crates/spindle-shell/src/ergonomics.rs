@@ -480,44 +480,21 @@ fn is_code_keyword(w: &str) -> bool {
 /// One cell of the lips mark: a character and its colour (0xRRGGBB).
 pub type MarkCell = (char, u32);
 
-/// Characters from faint to solid, for a cell's share of the mark.
-const RAMP: &[char] = &[' ', '.', ',', ':', ';', 'c', 'l', 'o', 'x', 'k', 'O', '0', 'K', 'X'];
-/// Written across the bottom of the upper lip, at its middle (Andreas).
-const SIGNATURE: [char; 5] = [':', 'S', 'e', 'X', ':'];
+/// The lips are written in `SeX`, edged with `:` and `.`.
+const WORD: [char; 3] = ['S', 'e', 'X'];
 
 /// The lips as text: `coverage[row][col]` (0..=255, each cell's share of the mark) and the
-/// mark's colour per cell. Each cell's character is how much of it the mark covers; the
-/// bottom of the upper lip at its middle reads `:SeX:`. Blank rows at the top and bottom go.
+/// mark's colour per cell. A cell the mark fills carries the next letter of `SeX` along
+/// the row; the edges fade through `:` and `.`. Blank rows at the top and bottom go.
 pub fn mark_cells(coverage: &[Vec<u8>], colors: &[Vec<u32>]) -> Vec<Vec<MarkCell>> {
     let mut rows: Vec<Vec<MarkCell>> = coverage.iter().zip(colors.iter()).map(|(cov, col)| {
-        cov.iter().zip(col.iter()).map(|(c, rgb)| {
-            let i = if *c < 12 { 0 } else { 1 + (*c as usize - 12) * (RAMP.len() - 2) / (255 - 12) };
-            (RAMP[i.min(RAMP.len() - 1)], *rgb)
+        cov.iter().zip(col.iter()).enumerate().map(|(x, (c, rgb))| {
+            let ch = match *c { 0..=24 => ' ', 25..=84 => '.', 85..=149 => ':', _ => WORD[x % 3] };
+            (ch, *rgb)
         }).collect()
     }).collect();
     while rows.first().is_some_and(|r| r.iter().all(|c| c.0 == ' ')) { rows.remove(0); }
     while rows.last().is_some_and(|r| r.iter().all(|c| c.0 == ' ')) { rows.pop(); }
-    // The upper lip's last row at the middle column: the first marked run there ends where
-    // the mouth opens.
-    let width = rows.iter().map(|r| r.len()).max().unwrap_or(0);
-    if width >= SIGNATURE.len() {
-        let mid = width / 2;
-        let marked = |r: &Vec<MarkCell>| r.get(mid).is_some_and(|c| c.0 != ' ');
-        if let Some(first) = rows.iter().position(marked) {
-            let last = first + rows[first..].iter().take_while(|r| marked(r)).count() - 1;
-            let row = &mut rows[last];
-            // The run of marks around the middle gives way to the signature.
-            let mut a = mid;
-            while a > 0 && row[a - 1].0 != ' ' { a -= 1; }
-            let mut b = mid;
-            while b + 1 < row.len() && row[b + 1].0 != ' ' { b += 1; }
-            for cell in &mut row[a..=b] { cell.0 = ' '; }
-            let start = mid + 1 - (SIGNATURE.len() + 1) / 2;
-            for (i, ch) in SIGNATURE.iter().enumerate() {
-                if let Some(cell) = row.get_mut(start + i) { cell.0 = *ch; }
-            }
-        }
-    }
     rows
 }
 

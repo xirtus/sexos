@@ -8,9 +8,8 @@ left, the machine on the right, the palette below.
   CPU (its own name from CPUID), memory, disks, battery and local address. A line is left
   out when the system does not say.
 - The lips are drawn from the brand's own shape (`sex_pdx::brand::coverage_row`, per
-  docs/BRAND.md, never a copied bitmap): each cell is 4 x 8 pixels of the mark, its
-  character how much the mark covers it, and the bottom of the upper lip at its middle
-  reads `:SeX:` (Andreas), its colour the Bright gradient. 24 to 44 cells
+  docs/BRAND.md, never a copied bitmap): each cell is 4 x 8 pixels of the mark, filled cells
+  spell `SeX` along each row (Andreas), edges fade through `:` and `.`, its colour the Bright gradient. 24 to 44 cells
   wide, whatever the facts leave; too narrow for both, the facts go below.
 - Spindle shows it when it opens (`[term.splash] rows=N` on serial); `splash = off` in
   spindle.conf turns it off.
