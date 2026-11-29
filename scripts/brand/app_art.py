@@ -324,9 +324,9 @@ def flirt(n="flirt"):
                   .C(478, 752, 524, 782, 496, 798).C(420, 808, 300, 752, 190, 710).Z())
         teeth = (P().M(312, 664).C(400, 640, 468, 604, 516, 598).C(512, 622, 506, 642, 494, 648)
                  .C(430, 658, 370, 662, 312, 664).Z())
-        art(n, "shade", whole.map(f))
-        art(n, "light", upper.map(f))
-        art(n, "deep", inside.map(f))
+        art(n, "a01c2e", whole.map(f))
+        art(n, "d8303f", upper.map(f))
+        art(n, "3a0c14", inside.map(f))
         art(n, "f4f1ea", teeth.map(f))
 
     mouth(1); mouth(-1)
