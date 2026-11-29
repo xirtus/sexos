@@ -396,7 +396,7 @@ impl Window {
         }
     }
     /// The next key or close if one is already waiting, otherwise `None` at once.
-    /// Pointer moves already queued behind a move are folded into the newest one, so a
+    /// Button-free pointer moves already queued behind one are folded into the newest, so a
     /// program that draws on each event draws once per burst, not once per move.
     pub fn poll(&mut self) -> Option<Event> {
         let mut event = self.poll_one()?;
@@ -447,7 +447,9 @@ impl Window {
     pub fn close(self) -> ! { launch::exit(0) }
 }
 
-fn is_move(e: &Event) -> bool { matches!(e, Event::Pointer(p) if p.kind == sex_pdx::app_pointer::Kind::Move) }
+/// Only moves with no button held: drags are drawing samples (brush strokes, lasso
+/// points) and every one of them is delivered.
+fn is_move(e: &Event) -> bool { matches!(e, Event::Pointer(p) if p.kind == sex_pdx::app_pointer::Kind::Move && p.buttons == 0) }
 
 /// What [`Window::next_any`] returns.
 pub enum Any { Window(Event), Tray(tray::Event) }
