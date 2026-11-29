@@ -1080,8 +1080,9 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
             unsafe{fs_commands::FS.submit_program_granted(b"kaleidoscope",args,sex_pdx::program_store::RUN_NETWORK,0,b"",sb);}
             true
         }
-        // sexshop (formerly Store): the package catalog in a window, allowed the network and packages.
-        b"sexshop" | b"store" => {
+        // Patchwork (program `sexshop`, formerly Store): the package catalog in a window,
+        // allowed the network and packages. `patchwork` is its name; `sexshop`, `store` stay.
+        b"patchwork" | b"sexshop" | b"store" => {
             unsafe{fs_commands::FS.submit_program_granted(b"sexshop",args,sex_pdx::program_store::RUN_NETWORK,0,sex_pdx::package::GRANT_TOKEN,sb);}
             true
         }
@@ -1549,6 +1550,12 @@ fn dispatch(line: &[u8], sb: &mut Scrollback, hist: &mut History, ev: &mut Event
         b"pkg" => {unsafe{pkg_command::PKG.command(args,sb);}true},
         b"silk" => {unsafe{(*core::ptr::addr_of_mut!(silk_command::SILK)).command(args,sb);}true},
         b"cd"|b"pwd"|b"mkdir"|b"rm"|b"mv"|b"cat"|b"sum"|b"write"|b"append"|b"touch"|b"df"|b"graft"|b"install"|b"mount"|b"unmount"|b"organize" => unsafe{fs_commands::FS.submit_line(cmd,args,sb)},
+        // Dreamroot (formerly Date, program `date`): the calendar window. `run +net dreamroot`
+        // adds the network for CalDAV.
+        b"dreamroot" => {
+            unsafe{fs_commands::FS.submit_program(b"date",args,0,0,sb);}
+            true
+        }
         // Loom (formerly Files), given a folder (the whole filesystem by default) to look after.
         b"loom" | b"files" => {
             let mut given = [0u8; 256];

@@ -46,6 +46,8 @@ fn programs_and_files_find_their_icons() {
     assert_eq!(app_for("files"), Some("loom"));
     assert_eq!(app_for("spindle"), Some("spindle"));
     assert_eq!(app_for("term"), Some("spindle"));
+    assert_eq!(app_for("patchwork"), app_for("sexshop"));
+    assert_eq!(app_for("dreamroot"), app_for("date"));
     assert_eq!(app_for("nonesuch"), None);
     assert_eq!(file_for(b"Holiday.JPG", false), "image");
     assert_eq!(file_for(b"notes", false), "file");

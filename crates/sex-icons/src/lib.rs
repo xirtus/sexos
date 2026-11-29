@@ -64,7 +64,7 @@ pub fn app_for(program: &str) -> Option<&'static str> {
     let name = match program {
         "files" => "loom", "term" | "terminal" => "spindle", "settings" => "tatami", "monitor" => "mesh",
         "web" | "browser" => "kaleidoscope", "play" | "music" => "qupid", "sex-calc" | "calc" => "abacus",
-        "calendar" => "date", "pdf" => "vellum", "view" => "gaze", "store" | "sex-shop" => "sexshop",
+        "calendar" | "dreamroot" => "date", "pdf" => "vellum", "view" => "gaze", "store" | "sex-shop" | "patchwork" => "sexshop",
         "search" => "voyeur", "shapes" => "gestalt", "talk" => "flirt", other => other,
     };
     all().find(|(k, n, _)| *k == Kind::App && *n == name).map(|(_, n, _)| n)

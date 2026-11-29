@@ -131,7 +131,7 @@ The themes:
 - **Romance and love.** Qupid, the media player.
 - **Psychedelic.** Kaleidoscope, the browser.
 - **Sex puns.** sexdrive (storage drivers), BDSM (the Block Device Storage Manager), sexfiles,
-  sexnet, sexshop (the app store).
+  sexnet, Patchwork (the app store, program `sexshop`).
 
 When a newer program and an older themed one do the same job, the better implementation
 keeps the themed name and absorbs the other's features and plans. The loser is removed,
@@ -168,7 +168,7 @@ on-disk names may keep older ones until a rename is cheap and safe.
 | Mesh | The capability graph and the system overview | silk-shell |
 | Kaleidoscope | The browser | `apps/web` (to become `apps/kaleidoscope`) |
 | Qupid | The media player and its music library (`--library`) | `apps/play`, program `/bin/qupid` |
-| sexshop | The app store | `apps/store` (to become the `sexshop` program) |
+| Patchwork | The app store (was sexshop until 2026-11-29) | `apps/store`, program `sexshop` |
 | sexfiles | The filesystem service | `servers/sexfiles` |
 | sexnet | The network service (TCP/IP, DNS, Wi-Fi, Ethernet) | `servers/sexnet` |
 | sexdrive | Storage drivers (NVMe, AHCI, VMD) | `apps/sexdrive`, `servers/sexdrive` |

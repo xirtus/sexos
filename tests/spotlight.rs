@@ -279,6 +279,7 @@ fn human_aliases_and_keyword_priority_rank_exact_tile_first() {
     assert_eq!(resolve_program_alias("preferences"), "tatami");
     assert_eq!(resolve_program_alias("prefs"), "tatami");
     assert_eq!(resolve_program_alias("system-settings"), "tatami");
+    assert_eq!(resolve_program_alias("patchwork"), "sexshop");
     assert_eq!(resolve_program_alias("store"), "sexshop");
     assert_eq!(resolve_program_alias("appstore"), "sexshop");
     assert_eq!(resolve_program_alias("app-store"), "sexshop");
@@ -295,6 +296,7 @@ fn human_aliases_and_keyword_priority_rank_exact_tile_first() {
     assert_eq!(resolve_program_alias("tasks"), "mesh");
     assert_eq!(resolve_program_alias("top"), "mesh");
     assert_eq!(resolve_program_alias("htop"), "mesh");
+    assert_eq!(resolve_program_alias("dreamroot"), "date");
     assert_eq!(resolve_program_alias("calendar"), "date");
     assert_eq!(resolve_program_alias("schedule"), "date");
     assert_eq!(resolve_program_alias("music"), "qupid");
