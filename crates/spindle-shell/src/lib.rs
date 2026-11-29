@@ -101,6 +101,7 @@ pub mod path;
 pub mod render;
 pub mod shell_ui;
 pub mod signature;
+pub mod system;
 mod suggest;
 pub mod tui;
 pub mod units;

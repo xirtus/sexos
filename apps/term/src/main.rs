@@ -184,9 +184,6 @@ const WHORL_PICKUP_MS: u64 = 5_000;
 #[path = "../../spindle/src/complete.rs"]
 #[allow(dead_code)]
 mod whorl_table;
-/// Lines that start with these go to Whorl even though Qlue has a word of the same name
-/// (Qlue's `update` sets a column inside a pipeline, never first).
-const WHORL_FIRST: &[&[u8]] = &[b"tether", b"update", b"install", b"pkg", b"graft"];
 
 /// A program the shell started and waits on.
 struct ShellWait { capture: bool, output: Vec<u8>, line: String }
@@ -744,9 +741,15 @@ impl Pane {
         if words.is_empty() { return; }
         let (cmd, args) = (words[0], &words[1..]);
 
-        if let Some(text) = whorl_line(cmd, args, trimmed) {
-            self.ask_whorl(text);
-            return;
+        match system_route(cmd, args, trimmed) {
+            spindle_shell::system::Route::Whorl(text) => { self.ask_whorl(text); return; }
+            spindle_shell::system::Route::Program(program) => {
+                // `tether-gui`: the Tether app, whose file is `/bin/tether`.
+                let args: Vec<&[u8]> = args.to_vec();
+                self.start_native(program, &args);
+                return;
+            }
+            spindle_shell::system::Route::Qlue => {}
         }
         if self.try_start_tui(trimmed) {
             self.last_cmd_ms = Some(sex_pdx::get_ticks().saturating_sub(started_ms));
@@ -1461,7 +1464,7 @@ impl Pane {
                 let line = core::mem::take(&mut self.line);
                 self.say("\r\n\x1b]133;C\x07");
                 self.run_line(window, &line);
-                if self.job.is_none() && self.tui.is_none() {
+                if self.job.is_none() && self.tui.is_none() && self.whorl.is_none() {
                     let code = self.last_exit;
                     self.say(&format!("\x1b]133;D;{}\x07", code));
                     self.show_prompt();
@@ -2468,17 +2471,12 @@ impl Spindle {
     }
 }
 
-/// The line Whorl should run for a typed line whose first word is `cmd`: `whorl LINE`,
-/// `fetch URL...` (Qlue's bare `fetch` is the splash), Whorl's system commands, and
-/// any other word of Whorl's that Qlue does not have.
-fn whorl_line<'a>(cmd: &[u8], args: &[&[u8]], line: &'a str) -> Option<&'a [u8]> {
-    let rest = || line[cmd.len()..].trim_start().as_bytes();
-    if cmd == b"whorl" { return (!args.is_empty()).then(rest); }
-    if cmd == b"fetch" { return (!args.is_empty()).then(|| line.as_bytes()); }
-    if WHORL_FIRST.contains(&cmd) { return Some(line.as_bytes()); }
+/// Where a typed line goes (`spindle_shell::system::route`): Whorl, a program under its
+/// own name (`tether-gui`), or Qlue.
+fn system_route<'a>(cmd: &[u8], args: &[&[u8]], line: &'a str) -> spindle_shell::system::Route<'a> {
     let qlue = OWN.contains(&cmd) || BUILTINS.contains(&cmd)
         || core::str::from_utf8(cmd).is_ok_and(|c| spindle_shell::signature::lookup(c).is_some() || SHELL_EXTRA_CMDS.contains(&c));
-    (!qlue && whorl_table::COMMANDS.contains(&cmd)).then(|| line.as_bytes())
+    spindle_shell::system::route(cmd, args, line.as_bytes(), qlue, whorl_table::COMMANDS)
 }
 
 #[no_mangle]
@@ -2527,7 +2525,7 @@ extern "C" fn main() -> ! {
         let line = core::mem::take(&mut term.line);
         term.say("\r\n");
         term.run_line(&mut window, &line);
-        if term.job.is_none() && term.tui.is_none() { term.show_prompt(); }
+        if term.job.is_none() && term.tui.is_none() && term.whorl.is_none() { term.show_prompt(); }
     }
     spindle.draw(&mut window);
     let (cols, rows) = (spindle.focused().screen.cols(), spindle.focused().screen.rows());

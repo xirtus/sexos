@@ -23,3 +23,10 @@ Which lines go: `tether`, `update`, `install`, `pkg`, `graft` always; `fetch` wi
 arguments (bare `fetch` is the splash); `whorl LINE` for anything; and any word in
 Whorl's command table (`apps/spindle/src/complete.rs`, shared by path) that Qlue does
 not have. The fake `update`/`install`/`remove` progress screens are gone.
+
+`tether` vs the Tether app (Andreas): in Spindle, `tether` is always Whorl's text
+tether, never `/bin/tether`. The Tether app is started as `tether-gui` (the file stays
+`/bin/tether`, so the desktop's launcher, Spotlight and Files' system-Tether checks are
+unchanged). The routing is `spindle_shell::system::route`, tested in
+crates/spindle-shell/tests/system_route.rs. The fake bars `update`/`install`/`remove`
+modes are deleted.
