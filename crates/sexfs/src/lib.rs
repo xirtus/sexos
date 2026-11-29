@@ -289,6 +289,8 @@ pub struct Fs<'a, D: Device> {
     sequential: (u64, u64),
     /// Records the last mount found outside their parents' key range ([`Fs::heal`]).
     misplaced: u64,
+    /// Where the next [`Fs::heal_step`] resumes its scan.
+    heal_from: Option<Key>,
 }
 
 fn bit(map: &[u64], i: u64) -> bool { map[(i / 64) as usize] >> (i % 64) & 1 == 1 }
@@ -330,7 +332,7 @@ impl<'a, D: Device> Fs<'a, D> {
 
     fn empty(dev: D, mem: Memory<'a>, total: u64) -> Self {
         Fs { dev, mem, total, root: 0, next_id: 0, generation: 0, tx: 0, free: 0, pending_count: 0, pending_span: (usize::MAX, 0), cursor: SB_SLOTS, meta_cursor: total.saturating_sub(1), clock: 0,
-            changed: false, poisoned: false, value: [0; VALUE_MAX], value_len: 0, sequential: (0, 0), misplaced: 0 }
+            changed: false, poisoned: false, value: [0; VALUE_MAX], value_len: 0, sequential: (0, 0), misplaced: 0, heal_from: None }
     }
 
     fn reset_maps(&mut self) {
@@ -368,6 +370,7 @@ impl<'a, D: Device> Fs<'a, D> {
         self.changed = false;
         self.reset_maps();
         self.misplaced = 0;
+        self.heal_from = None;
         self.walk_mark(root, 0, (None, None))?;
         self.poisoned = false;
         Ok(())
@@ -387,14 +390,11 @@ impl<'a, D: Device> Fs<'a, D> {
         let slot = self.fetch(block)?;
         let n = &self.mem.cache[slot];
         let (lvl, c) = (level(n), count(n));
-        for i in 0..c {
-            let slot = self.fetch(block)?;
-            let n = &self.mem.cache[slot];
-            if lvl > 0 {
-                let child = child_at(n, i);
-                let inner = child_range(n, i, range);
-                self.walk_mark(child, depth + 1, inner)?;
-            } else {
+        if lvl == 0 {
+            // A leaf: nothing below fetches, so it is read in place (one cache lookup per
+            // leaf, not per record: mount walks every record of the disk).
+            for i in 0..c {
+                let n = &self.mem.cache[slot];
                 let k = key_at(n, i);
                 if !in_range(k, range) { self.misplaced += 1; }
                 if k.kind == K_BLOCK {
@@ -402,6 +402,14 @@ impl<'a, D: Device> Fs<'a, D> {
                     self.mark(data)?;
                 }
             }
+            return Ok(());
+        }
+        for i in 0..c {
+            let slot = self.fetch(block)?;
+            let n = &self.mem.cache[slot];
+            let child = child_at(n, i);
+            let inner = child_range(n, i, range);
+            self.walk_mark(child, depth + 1, inner)?;
         }
         Ok(())
     }
@@ -1150,19 +1158,37 @@ impl<'a, D: Device> Fs<'a, D> {
     /// its name stayed, its inode or blocks "were not found".
     pub fn misplaced(&self) -> u64 { self.misplaced }
     /// Puts every misplaced record back where lookups find it, in place and in this
-    /// transaction (commit after). Each leaf holding one is taken out of the tree and its
-    /// records inserted again; where a lookup already finds a record of the same key, that
-    /// one is newer and wins. Returns the records moved. Needs no memory beyond the cache.
+    /// transaction (commit after). Tests and tools; Files heals in [`Fs::heal_step`]s
+    /// between requests, so a big disk never holds up the first answer.
     pub fn heal(&mut self) -> Result<u64> {
+        let mut moved = 0;
+        loop {
+            let (n, done) = self.heal_step(usize::MAX)?;
+            moved += n;
+            if done { return Ok(moved); }
+        }
+    }
+    /// Heals up to `leaves` leaves, resuming where the last step stopped. Each leaf holding
+    /// a misplaced record is taken out of the tree and its records inserted again; where a
+    /// lookup already reaches a record of the same key, that one is newer and wins. Needs
+    /// no memory beyond the cache. Returns (records moved, whole tree clean). The scan goes
+    /// once through the tree in key order: what it passed stays clean (re-inserted records
+    /// land inside their range, and taking a leaf out only widens a neighbour's range).
+    pub fn heal_step(&mut self, leaves: usize) -> Result<(u64, bool)> {
         self.guarded(|f| {
+            if f.misplaced == 0 { f.heal_from = None; return Ok((0, true)); }
             let mut moved = 0u64;
-            for _ in 0..1_000_000u32 {
+            for _ in 0..leaves {
                 let mut path = [0usize; MAX_DEPTH + 1];
                 let root = f.root;
-                let Some(depth) = f.find_misplaced(root, 0, (None, None), &mut path)? else {
+                let mut floor = None;
+                let from = f.heal_from;
+                let Some(depth) = f.find_misplaced(root, 0, (None, None), from, &mut path, &mut floor)? else {
                     f.misplaced = 0;
-                    return Ok(moved);
+                    f.heal_from = None;
+                    return Ok((moved, true));
                 };
+                f.heal_from = floor;
                 // The leaf's records, kept in scratch while it is taken out (nothing below
                 // uses scratch: tree inserts and lookups work in the cache).
                 { let mut at = f.root;
@@ -1196,24 +1222,30 @@ impl<'a, D: Device> Fs<'a, D> {
                     moved += 1;
                 }
             }
-            Err(Error::Corrupt)
+            Ok((moved, false))
         })
     }
-    /// The path (child index per level) to the first leaf holding a record outside its range.
-    fn find_misplaced(&mut self, block: u64, depth: usize, range: (Option<Key>, Option<Key>), path: &mut [usize; MAX_DEPTH + 1]) -> Result<Option<usize>> {
+    /// The path (child index per level) to the first leaf, at or after key `from`, holding
+    /// a record outside its range; `floor` gets that leaf's range start.
+    fn find_misplaced(&mut self, block: u64, depth: usize, range: (Option<Key>, Option<Key>), from: Option<Key>,
+                      path: &mut [usize; MAX_DEPTH + 1], floor: &mut Option<Key>) -> Result<Option<usize>> {
         if depth > MAX_DEPTH { return Err(Error::Corrupt); }
         let i = self.fetch(block)?;
         let (lvl, c) = (level(&self.mem.cache[i]), count(&self.mem.cache[i]));
+        if lvl == 0 {
+            // No fetch happens below, so the slot stays.
+            let n = &self.mem.cache[i];
+            if (0..c).any(|at| !in_range(key_at(n, at), range)) { *floor = range.0; return Ok(Some(depth)); }
+            return Ok(None);
+        }
         for at in 0..c {
             let i = self.fetch(block)?;
             let n = &self.mem.cache[i];
-            if lvl == 0 {
-                if !in_range(key_at(n, at), range) { return Ok(Some(depth)); }
-                continue;
-            }
             let (child, inner) = (child_at(n, at), child_range(n, at, range));
+            // Wholly before where the last step stopped: already clean.
+            if let (Some(ceil), Some(from)) = (inner.1, from) { if ceil <= from { continue; } }
             path[depth] = at;
-            if let Some(d) = self.find_misplaced(child, depth + 1, inner, path)? { return Ok(Some(d)); }
+            if let Some(d) = self.find_misplaced(child, depth + 1, inner, from, path, floor)? { return Ok(Some(d)); }
         }
         Ok(None)
     }
@@ -1460,8 +1492,23 @@ mod overwrite_tests {
         let memory = Memory { cache: &mut cache, slots: &mut slots, used: &mut used, pending: &mut pending, scratch: &mut scratch };
         let mut fs = Fs::mount(disk, memory).unwrap();
         let found = fs.misplaced();
-        let moved = fs.heal().unwrap();
-        fs.commit().unwrap();
+        // As Files does between requests: one leaf a step (Files takes 4), each step committed, and
+        // ordinary writes in between.
+        let (mut moved, mut steps) = (0, 0u64);
+        loop {
+            let (n, done) = fs.heal_step(1).unwrap();
+            fs.commit().unwrap();
+            moved += n;
+            steps += 1;
+            if done { break; }
+            assert!(steps < 10_000, "heal does not converge");
+            if steps % 3 == 0 {
+                let id = fs.create(std::format!("/bin/new{}", steps).as_bytes(), 0).unwrap();
+                fs.write(id, 0, &fill(steps, 70_000), 0).unwrap();
+                fs.commit().unwrap();
+            }
+        }
+        assert_eq!(fs.misplaced(), 0);
         fs.verify().expect("healed tree invariants");
         let list = std::fs::read_to_string(std::format!("{}.files", path)).unwrap();
         let mut whole = 0;
@@ -1476,7 +1523,9 @@ mod overwrite_tests {
             assert!(got == want, "prog{:02} bytes", i);
             whole += 1;
         }
-        std::println!("[sexfs.overwrite.heal] misplaced={} moved={} files_whole={}", found, moved, whole);
+        let mut s3 = 3;
+        while s3 <= steps { if s3 % 3 == 0 { let st = fs.open(std::format!("/bin/new{}", s3).as_bytes()).unwrap(); let mut got = std::vec![0u8; 70_000]; assert_eq!(fs.read(st.id, 0, &mut got), Ok(70_000)); assert!(got == fill(s3, 70_000)); } s3 += 3; }
+        std::println!("[sexfs.overwrite.heal] misplaced={} moved={} steps={} files_whole={}", found, moved, steps, whole);
         assert!(found > 0, "the old build's image had nothing to heal");
     }
 }
