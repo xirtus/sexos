@@ -125,9 +125,10 @@ def main():
    found=seen(shot,colours);result[run]['colours_on_screen']=sorted(colours[c] for c in found)
    # The first row of tiles is IMG00, IMG01, ... (folders first, then by name).
    assert {0,1,2}<=set(colours[c] for c in found),result[run]
-   # End moves to the last tiles, PAPER.PDF and PHOTO.NEF: Vellum's drawing of the PDF's first page is
-   # mostly white paper, which no picture, kind tile or label here has.
-   q.key('end');time.sleep(2);shot=a.out/f'thumbs-{run}-pdf.ppm';q.cmd('screendump',{'filename':str(shot)})
+   # End moves to the last tile, PHOTO.NEF, and Left to PAPER.PDF before it (the grid's width decides
+   # whether they share a row): Vellum's drawing of the PDF's first page is mostly white paper, which
+   # no picture, kind tile or label here has.
+   q.key('end');time.sleep(.5);q.key('left');time.sleep(2);shot=a.out/f'thumbs-{run}-pdf.ppm';q.cmd('screendump',{'filename':str(shot)})
    white=paper(shot);result[run]['pdf_white_px']=white
    assert (white>=3000) if drawn_pdf else (white<500),(result[run],drawn_pdf)
    s=len(t());q.key('f11');g['wait'](r'\[files.app.closed\]',s,30);time.sleep(1)

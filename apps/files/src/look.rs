@@ -786,8 +786,9 @@ impl Painter {
         let mut scroll = s.scroll;
         if let Some(f) = s.follow {
             let top = (f as i32 / across) * cell_h;
-            if top < scroll { scroll = top; }
             if top + cell_h > scroll + r.h - 8 * k { scroll = top + cell_h - r.h + 8 * k; }
+            // A tile taller than the view shows its picture, not just its label.
+            if top < scroll { scroll = top; }
         }
         scroll = scroll.clamp(0, (total - r.h).max(0));
         l.scroll = scroll;
