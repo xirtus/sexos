@@ -57,6 +57,10 @@ pub mod op {
     pub const I_MUL: u16 = 132;
     pub const U_DIV: u16 = 134;
     pub const U_MOD: u16 = 137;
+    pub const F_DIV: u16 = 136;
+    pub const LOOP_MERGE: u16 = 246;
+    pub const CONTROL_BARRIER: u16 = 224;
+    pub const GROUP_NON_UNIFORM_F_ADD: u16 = 350;
     pub const F_MUL: u16 = 133;
     pub const SHIFT_RIGHT_LOGICAL: u16 = 194;
     pub const SHIFT_RIGHT_ARITHMETIC: u16 = 195;
@@ -88,6 +92,7 @@ pub mod storage {
     pub const UNIFORM_CONSTANT: u32 = 0;
     pub const INPUT: u32 = 1;
     pub const UNIFORM: u32 = 2;
+    pub const WORKGROUP: u32 = 4;
     pub const FUNCTION: u32 = 7;
     pub const PUSH_CONSTANT: u32 = 9;
     pub const STORAGE_BUFFER: u32 = 12;
@@ -108,6 +113,7 @@ pub mod builtin {
     pub const WORKGROUP_ID: u32 = 26;
     pub const LOCAL_INVOCATION_ID: u32 = 27;
     pub const GLOBAL_INVOCATION_ID: u32 = 28;
+    pub const SUBGROUP_LOCAL_INVOCATION_ID: u32 = 41;
 }
 
 pub const EXEC_MODEL_GL_COMPUTE: u32 = 5;
@@ -115,6 +121,9 @@ pub const EXEC_MODE_LOCAL_SIZE: u32 = 17;
 /// GLSL.std.450 `Sin` and `Cos`.
 pub const GLSL_SIN: u32 = 13;
 pub const GLSL_COS: u32 = 14;
+pub const GLSL_EXP: u32 = 27;
+pub const GLSL_INVERSE_SQRT: u32 = 32;
+pub const GLSL_FMAX: u32 = 40;
 /// GLSL.std.450 `Fma`.
 pub const GLSL_FMA: u32 = 50;
 /// GLSL.std.450 `UnpackHalf2x16`.
