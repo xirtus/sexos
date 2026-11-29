@@ -18336,6 +18336,11 @@ fn launch_exit_subject(child:u32,child_task:u32,status:Option<u32>,caller:u32,ca
 /// A program's `OP_LAUNCH`, `OP_KILL` or `OP_EXIT`.
 unsafe fn shell_launch_message(msg:&sex_pdx::PdxMessage)->bool{
     use sex_pdx::{launch,program_store as store};
+    // A terminal handed the console a line (Files' desk checked it may): wake the console.
+    if msg.type_id==sex_pdx::console_relay::OP_CONSOLE_WAKE{
+        if program_run(msg.caller_pd).is_some_and(|(_,task)|launch_caller_task(task,msg.caller_task)){let _=pdx_call(spindle_route_slot(),sex_pdx::console_relay::OP_CONSOLE_WAKE,0,0,0);}
+        return true;
+    }
     if !matches!(msg.type_id,launch::OP_LAUNCH|launch::OP_KILL|launch::OP_EXIT){return false}
     // A child's last word may come after its run ended: the kernel stamps who sent it.
     if msg.type_id==launch::OP_EXIT{

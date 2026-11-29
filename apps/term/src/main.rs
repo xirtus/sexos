@@ -176,6 +176,18 @@ struct Job {
 /// How long a program may take to start before Term gives up on it.
 const START_MS: u64 = 20_000;
 
+/// A line handed to Whorl, the system console, to run with its authority.
+struct WhorlWait { since: u64, picked: bool, name: String }
+/// How long Whorl may take to pick a line up before Spindle says it is not there.
+const WHORL_PICKUP_MS: u64 = 5_000;
+/// Whorl's commands (the recovery console's own table, one source for both).
+#[path = "../../spindle/src/complete.rs"]
+#[allow(dead_code)]
+mod whorl_table;
+/// Lines that start with these go to Whorl even though Qlue has a word of the same name
+/// (Qlue's `update` sets a column inside a pipeline, never first).
+const WHORL_FIRST: &[&[u8]] = &[b"tether", b"update", b"install", b"pkg", b"graft"];
+
 /// A program the shell started and waits on.
 struct ShellWait { capture: bool, output: Vec<u8>, line: String }
 
@@ -236,6 +248,9 @@ struct Pane {
     session: u32,
     running: Option<Running>,
     job: Option<Job>,
+    /// A line Whorl runs for this pane (`console_relay::CONSOLE_ASK`): asked when, and
+    /// whether Whorl picked it up yet.
+    whorl: Option<WhorlWait>,
     /// Where a mouse drag started.
     drag: Option<sex_vt::Point>,
     /// Whether the last drawing showed the cursor as focused.
@@ -273,7 +288,7 @@ impl Pane {
         Pane {
             screen: Screen::new(cols, rows), parser: Parser::new(), painter, width, height, buf: vec![0; width * height], cell_h, closed: false,
             cwd: Vec::new(), line: Vec::new(), at: 0, history: recent_history(), recall: None, recall_prefix: Vec::new(),
-            complete_menu: None, rev_search: None, tui: None, last_cmd_ms: None, last_exit: 0, session: new_session(), running: None,
+            complete_menu: None, rev_search: None, tui: None, last_cmd_ms: None, last_exit: 0, session: new_session(), running: None, whorl: None,
             job: None, drag: None, focused_drawn: false, osc_title: None, osc_cwd: None, progress: None, mode: Mode::Normal, prompt_at: (0, 0), slot: 0, engine: spindle_shell::Engine::new(), shell_wait: None, last_click: (0, usize::MAX, usize::MAX), after_cr: false, glide: Glide::default(),
         }
     }
@@ -649,9 +664,6 @@ impl Pane {
         let (cols, rows) = (self.screen.cols(), self.screen.rows());
         let mut tui = match cmd {
             "bars" | "spin" => ActiveTui::Bars(BarsApp::new(BarsMode::Demo, &args, now)),
-            "update" => ActiveTui::Bars(BarsApp::new(BarsMode::Update, &args, now)),
-            "graft" | "install" => ActiveTui::Bars(BarsApp::new(BarsMode::Install, &args, now)),
-            "prune" | "remove" => ActiveTui::Bars(BarsApp::new(BarsMode::Remove, &args, now)),
             "btop" | "htop" | "top" => ActiveTui::Btop(BtopApp::new(now)),
             "yazi" | "y" | "fm" | "ranger" => {
                 let host = shell_host::TermHost { cwd: &mut self.cwd, slot: self.slot };
@@ -732,6 +744,10 @@ impl Pane {
         if words.is_empty() { return; }
         let (cmd, args) = (words[0], &words[1..]);
 
+        if let Some(text) = whorl_line(cmd, args, trimmed) {
+            self.ask_whorl(text);
+            return;
+        }
         if self.try_start_tui(trimmed) {
             self.last_cmd_ms = Some(sex_pdx::get_ticks().saturating_sub(started_ms));
             return;
@@ -1098,6 +1114,7 @@ impl Pane {
             return changed;
         }
         self.feed();
+        if self.whorl.is_some() { return self.pump_whorl(); }
         let Some(job) = &self.job else { return false };
         let Runner::Guest(guest) = &job.runner else { return self.pump_native() };
         let stream = guest.stream;
@@ -1137,6 +1154,52 @@ impl Pane {
         if !self.after_cr && self.screen.cursor().0 != 0 { self.say("\n"); }
         self.say(&format!("\x1b]133;D;{}\x07", code));
         self.show_prompt();
+    }
+
+    /// Hands `text` to Whorl to run as if typed there; its output comes back here.
+    fn ask_whorl(&mut self, text: &[u8]) {
+        let name = String::from_utf8_lossy(text.split(|b| *b == b' ').next().unwrap_or(b"")).into_owned();
+        if self.slot as usize >= sex_pdx::console_relay::SLOTS {
+            self.say("\x1b[31mwhorl: too many panes are busy in this window\x1b[0m (open a new window)\n");
+            self.last_exit = 1;
+            return;
+        }
+        match files::direct::relay::console_ask_at(self.slot as usize, text) {
+            Ok(()) => {
+                sex_pdx::serial_record!("[term.whorl.ask] name={} bytes={}", name, text.len());
+                self.whorl = Some(WhorlWait { since: sex_pdx::get_ticks(), picked: false, name });
+            }
+            Err(sex_pdx::fs::PENDING) => { self.say("\x1b[31mwhorl: busy with another window's command\x1b[0m, try again in a moment\n"); self.last_exit = 1; }
+            Err(sex_pdx::fs::DENIED) => { self.say(&format!("\x1b[31m{}: this window may not run system commands\x1b[0m (open it from the desktop or with Whorl's \x1b[1mspindle\x1b[0m command)\n", name)); self.last_exit = 1; }
+            Err(e) => { self.fail("whorl", e); self.last_exit = 1; }
+        }
+    }
+    /// Whorl's output for the line it runs, and whether it ended.
+    fn pump_whorl(&mut self) -> bool {
+        use sex_pdx::console_relay as c;
+        let Some(w) = &self.whorl else { return false };
+        let (since, picked, name) = (w.since, w.picked, w.name.clone());
+        let Ok((state, code, bytes)) = files::direct::relay::console_take_at(self.slot as usize) else { return false };
+        let changed = !bytes.is_empty();
+        if changed { self.out(&bytes); }
+        let ended = match state {
+            c::RUNNING | c::ENDED if !picked => { if let Some(w) = self.whorl.as_mut() { w.picked = true; } if state == c::ENDED { Some(code) } else { None } }
+            c::ENDED => Some(code),
+            c::STARTING if sex_pdx::get_ticks().saturating_sub(since) > WHORL_PICKUP_MS => {
+                self.say(&format!("\x1b[31m{}: Whorl did not answer\x1b[0m (is the system console running?)\n", name));
+                Some(1)
+            }
+            c::NONE => Some(if picked { 0 } else { 1 }),
+            _ => None,
+        };
+        let Some(code) = ended else { return changed };
+        self.whorl = None;
+        sex_pdx::serial_record!("[term.whorl.done] name={} code={}", name, code);
+        if code == 127 { self.last_exit = history::NOT_FOUND; } else { self.last_exit = code; }
+        if !self.after_cr && self.screen.cursor().0 != 0 { self.say("\n"); }
+        self.say(&format!("\x1b]133;D;{}\x07", code));
+        self.show_prompt();
+        true
     }
 
     /// Starts `/bin/NAME`, a program of its own (Rust std, C, Python, Lua...), with this
@@ -1341,6 +1404,16 @@ impl Pane {
         self.screen.clear_selection();
         if self.tui.is_some() { self.handle_tui_key(key); return; }
         if self.job.is_some() { self.job_key(key); return; }
+        if self.whorl.is_some() {
+            // Ctrl+C: stop waiting here; the command goes on in Whorl.
+            if control && key.code == 0x2E {
+                self.whorl = None;
+                self.say("^C \x1b[2m(it goes on in Whorl)\x1b[0m\n");
+                self.last_exit = 130;
+                self.show_prompt();
+            }
+            return;
+        }
         if self.rev_search.is_some() { self.handle_rev_search_key(key); return; }
 
         if self.complete_menu.is_some() {
@@ -1964,6 +2037,8 @@ const HELP: &str = "\x1b[1;38;2;244;63;94m● Spindle\x1b[0m: the SexOS terminal
   \x1b[38;2;34;211;238mPipelines\x1b[0m      ls | where size > 1mb | sort-by name · help [CMD] · theme [NAME]\n\
   \x1b[38;2;34;211;238mPrograms\x1b[0m       NAME [ARGS] runs NAME.wasm or /bin/NAME · greet [NAME] · NAME &\n\
                  jobs · fg N · attach [N] · kill N · ssh USER@HOST · clear colors vtcheck exit\n\
+  \x1b[38;2;34;211;238mSystem\x1b[0m         tether · update · pkg · wifi · volume · power · mount · hw · session ... run in Whorl,\n\
+                 the recovery console, with its rights · \x1b[1mwhorl LINE\x1b[0m runs any Whorl command\n\
 \x1b[38;2;192;132;252mEditing\x1b[0m        Tab menu · → / Ctrl+E accept ghost · Ctrl+F / Alt+→ accept word\n\
                Up/Down prefix history · Ctrl+R history search (again: this folder, this pane) · Ctrl+W delete word\n\
                history · history stats · start a command with a space to keep it out of history\n\
@@ -2239,6 +2314,7 @@ impl Spindle {
     fn running(&self) -> bool {
         self.panes.values().any(|p| {
             p.job.is_some()
+                || p.whorl.is_some()
                 || p.tui.as_ref().is_some_and(|t| matches!(t, ActiveTui::Bars(_) | ActiveTui::Btop(_)))
                 || p.glide.left != 0
                 || !p.glide.shown.is_empty()
@@ -2390,6 +2466,19 @@ impl Spindle {
             self.painter.text(cache, pixels, w, w - right_w - 6, ty, &right, STATUS_MUTED, STATUS_BG);
         }
     }
+}
+
+/// The line Whorl should run for a typed line whose first word is `cmd`: `whorl LINE`,
+/// `fetch URL...` (Qlue's bare `fetch` is the splash), Whorl's system commands, and
+/// any other word of Whorl's that Qlue does not have.
+fn whorl_line<'a>(cmd: &[u8], args: &[&[u8]], line: &'a str) -> Option<&'a [u8]> {
+    let rest = || line[cmd.len()..].trim_start().as_bytes();
+    if cmd == b"whorl" { return (!args.is_empty()).then(rest); }
+    if cmd == b"fetch" { return (!args.is_empty()).then(|| line.as_bytes()); }
+    if WHORL_FIRST.contains(&cmd) { return Some(line.as_bytes()); }
+    let qlue = OWN.contains(&cmd) || BUILTINS.contains(&cmd)
+        || core::str::from_utf8(cmd).is_ok_and(|c| spindle_shell::signature::lookup(c).is_some() || SHELL_EXTRA_CMDS.contains(&c));
+    (!qlue && whorl_table::COMMANDS.contains(&cmd)).then(|| line.as_bytes())
 }
 
 #[no_mangle]
