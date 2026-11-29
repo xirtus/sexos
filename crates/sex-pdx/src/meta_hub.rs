@@ -109,6 +109,8 @@ pub enum HitTarget {
     QuickLaunch3 = 22,
     QuickLaunch4 = 23,
     QuickLaunch5 = 24,
+    /// Sun/moon button on the Accent tile: flips Light and Dark.
+    BtnTheme = 25,
 }
 
 impl HitTarget {
@@ -138,6 +140,7 @@ impl HitTarget {
             22 => Self::QuickLaunch3,
             23 => Self::QuickLaunch4,
             24 => Self::QuickLaunch5,
+            25 => Self::BtnTheme,
             _ => Self::Outside,
         }
     }
@@ -390,7 +393,7 @@ impl Receiver {
                 let bars = ((arg0 >> 27) & 0x7) as u8;
                 let space = ((arg0 >> 38) & 0x7) as u8;
                 let hover = ((arg0 >> 42) & 0x3F) as u8;
-                if bright > 100 || vol > 100 || mic > 100 || bars > 4 || space > 4 || hover > 24 {
+                if bright > 100 || vol > 100 || mic > 100 || bars > 4 || space > 4 || hover > 25 {
                     return None;
                 }
                 self.current.visible = true;
@@ -431,6 +434,7 @@ pub struct Layout {
     pub tiles: [Rect; 6],
     pub tile_wifi_expand: Rect,
     pub tile_dnd_toggle: Rect,
+    pub btn_theme: Rect,
     pub btn_lock: Rect,
     pub btn_shot: Rect,
     pub slider_brightness: Rect,
@@ -618,6 +622,11 @@ impl Layout {
             )
         };
 
+        // Light/Dark button on the right of the Accent tile (sun in Dark, moon in Light).
+        let at = tiles[4];
+        let tsz = (26 * s).min(at.3.saturating_sub(8 * s)).min(at.2 / 3);
+        let btn_theme = (at.0 + at.2.saturating_sub(tsz + 6 * s), at.1 + at.3.saturating_sub(tsz) / 2, tsz, tsz);
+
         cy += tile_h * 3 + tile_gap * 2 + gap_y;
 
         // Display Brightness Pill Slider.
@@ -666,6 +675,7 @@ impl Layout {
             tiles,
             tile_wifi_expand,
             tile_dnd_toggle,
+            btn_theme,
             btn_lock,
             btn_shot,
             slider_brightness,
@@ -695,6 +705,9 @@ impl Layout {
         }
         if rect_contains(self.tile_wifi_expand, ux, uy) {
             return HitTarget::TileWifiExpand;
+        }
+        if rect_contains(self.btn_theme, ux, uy) {
+            return HitTarget::BtnTheme;
         }
         if rect_contains(self.tiles[0], ux, uy) {
             return HitTarget::TileWifi;

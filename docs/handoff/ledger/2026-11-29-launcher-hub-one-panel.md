@@ -12,3 +12,12 @@ shapes and sizes, with a gap, different glass and different heights; "it looks w
 - sexdisplay `meta_hub::palette` (dark) and glass tints use Spotlight's menu colours and alphas,
   so both halves are the same glass, rim, tiles and text.
 - tests/meta_hub.rs asserts flush, level and centred on every screen size where both fit.
+
+## Light/Dark in the Control Hub
+
+Andreas: "the control hub should have light and dark mode built in". The Accent tile now holds a
+sun/moon button (`HitTarget::BtnTheme` = 25, wire hover limit 25, `Layout::btn_theme`): a moon in
+Light, a sun in Dark. It runs the Shell's `toggle_theme_mode` (the Super+Shift+T path: sets
+`appearance.theme` and repaints), so everything that follows the theme follows it, and logs
+`[shell.meta_hub.theme] mode=N`. The accent swatch moved left of the button. tests/meta_hub.rs
+`accent_tile_holds_the_light_dark_button`.

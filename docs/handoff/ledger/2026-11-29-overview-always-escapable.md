@@ -77,3 +77,10 @@ test 45 was rolled back to 44. Whatever opens it, it can no longer hold the scre
 - QEMU gate scripts/overview_strip_close_gate.py (desktop job): the empty strip closes on Esc, a click
   below it, a desktop tile, Super, and after 10 s idle; after each close the screen matches the desktop
   from before it opened (Display really stopped drawing it), and an untouched strip stays up for 5 s.
+
+## Round 6: a resting pointer gets its corner
+
+- CI (hot_corner_gate on 24a2c89b): the pointer resting in the corner never logged `[shell.hot_corner]`.
+  A still pointer sends no input, so the idle Shell never polled again after the 300 ms dwell.
+  `Tracker::pending_ms` + `hot_corners_glue::wake()` (in `tray_wake`) wake it when the dwell ends.
+  Host test `resting_in_a_corner_asks_for_a_wake`.

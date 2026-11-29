@@ -110,8 +110,9 @@ def main():
             if changed_fraction(base, shot(f'{tag}-open')) < .3:
                 raise RuntimeError(f'{tag}: the strip opened but the desktop is not dimmed under it')
 
-        def closed(tag, s):
+        def closed(tag, s, then=None):
             wait(r'\[shell.overview.close\] keep=0 ', s, 10)
+            if then: then()
             time.sleep(1.0)  # well inside Display's 2.5 s lease: a strip shown now was re-shown
             f = changed_fraction(base, shot(f'{tag}-closed'))
             if f > .1: raise RuntimeError(f'{tag}: the Shell closed the strip but Display still draws it ({f:.0%} of the desktop differs)')
@@ -138,8 +139,9 @@ def main():
 
         open_strip('super')
         s = len(text()); keys(('meta_l', True), ('meta_l', False))
-        closed('super', s)
-        time.sleep(.5); keys(('esc', True), ('esc', False)); time.sleep(1.5)  # the launcher Super opened
+        # Super also opens the launcher: Esc closes that before the desktop is compared.
+        closed('super', s, then=lambda: (time.sleep(.8), keys(('esc', True), ('esc', False))))
+        time.sleep(1.5)
 
         # Left alone, the strip stays up (the idle Shell keeps Display's lease) and then
         # closes by itself after 10 s.

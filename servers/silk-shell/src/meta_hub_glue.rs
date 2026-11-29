@@ -584,6 +584,12 @@ pub unsafe fn press(px: i32, py: i32) -> bool {
             let next = (crate::ACTIVE_TINT_IDX + 1) % meta_hub::ACCENT_COUNT;
             set_noir_accent(next);
         }
+        HitTarget::BtnTheme => {
+            let ok = crate::toggle_theme_mode();
+            refresh_state(false);
+            sync_display(true);
+            sex_pdx::serial_record!("[shell.meta_hub.theme] mode={} ok={}", crate::config_watch::value(id::THEME), ok as u8);
+        }
         HitTarget::TileDnd => {
             let next = !g.state.dnd_enabled;
             set_dnd(next);

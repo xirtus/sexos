@@ -143,3 +143,19 @@ fn packet_receiver_tracks_visible_transitions_and_ssid() {
     assert_eq!(rx.receive(0, 0, 0), Some(true));
     assert_eq!(rx.receive(0, 0, 0), Some(false));
 }
+
+#[test]
+fn accent_tile_holds_the_light_dark_button() {
+    for &(w, h, sc) in &[(1280usize, 800usize, 1u32), (1920, 1080, 1), (2560, 1600, 2)] {
+        let bar = 28 * sc as usize;
+        let sp = spotlight::Layout::new(w, h, bar, sc).unwrap();
+        let anchor = (sp.panel.0 as i16, sp.panel.1 as i16, sp.panel.2 as u16, sp.panel.3 as u16);
+        let l = Layout::compute(w, h, bar, sc, MODE_SPOTLIGHT, anchor).unwrap();
+        let (b, t) = (l.btn_theme, l.tiles[4]);
+        assert!(b.0 >= t.0 && b.1 >= t.1 && b.0 + b.2 <= t.0 + t.2 && b.1 + b.3 <= t.1 + t.3, "button outside the tile on {}x{}", w, h);
+        assert!(b.2 >= 16 && b.3 >= 16);
+        assert_eq!(l.hit((b.0 + b.2 / 2) as i32, (b.1 + b.3 / 2) as i32), HitTarget::BtnTheme);
+        assert_eq!(l.hit((t.0 + 6) as i32, (t.1 + t.3 / 2) as i32), HitTarget::TileAccent);
+        assert_eq!(HitTarget::from_u8(HitTarget::BtnTheme.hover_code()), HitTarget::BtnTheme);
+    }
+}

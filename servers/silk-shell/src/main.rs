@@ -11431,7 +11431,7 @@ pub unsafe fn tray_wake() -> Option<u64> {
     let now = sex_pdx::get_ticks();
     if let Some(t) = TRAY_WIFI_ASKED { return Some((t + 5_000).saturating_sub(now).clamp(1, 1_000)); }
     if TRAY_WIFI_DUE { return Some(TRAY_WIFI_RETRY.saturating_sub(now).clamp(1, 1_000)); }
-    [tray_items_glue::wake(), weather_glue::wake(), layout_plugin_glue::wake(), wifi_popover_glue::wake(), space_slide_glue::wake()].into_iter().flatten().min()
+    [tray_items_glue::wake(), weather_glue::wake(), layout_plugin_glue::wake(), wifi_popover_glue::wake(), space_slide_glue::wake(), hot_corners_glue::wake()].into_iter().flatten().min()
 }
 /// A volume or mute click made while another answer was owed to Shell: sent once that
 /// answer is in. The kernel keeps one unread reply per domain, so a second answer
@@ -11684,7 +11684,7 @@ unsafe fn sound_panel_key(code:u8,value:u64)->bool{
 /// main OP_HID_EVENT dispatch.  Used by linen_sync_reply and before-linen
 /// drain so button click/focus works even during blocking Linen fetch.
 unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
-    if lock::input(event_class, arg0 as u8, arg1) { return; }
+    if lock::input(event_class, arg0, arg1) { return; }
     // A scale starts only with no held buttons/drag. Consume pointer events
     // during its bounded publication handshake, so old hit geometry cannot
     // target newly painted controls; unrelated keyboard input remains live.
@@ -27840,6 +27840,9 @@ pub extern "C" fn _start() -> ! {
                 OP_USB_MOUSE_REPORT => {
                     if msg.caller_pd!=sex_pdx::shell_ready::INPUT_PD_ID||msg.caller_task!=sex_pdx::shell_ready::INPUT_PD_ID {continue;}
                     if unsafe{DISPLAY_SCALE.pending()}{continue;}
+                    // Locked: its buttons must not click the windows under the lock surface
+                    // (the pointer itself moves through EV_REL/EV_ABS, `lock::input`).
+                    if lock::locked() {continue;}
                     // AP14: pointer producer shell marker
                     unsafe {
                         static mut PTR_PRODUCER_SHELL_EMITTED: bool = false;
@@ -27998,7 +28001,7 @@ pub extern "C" fn _start() -> ! {
                 OP_HID_EVENT => {
                     // Fixed BOOT sexinput main task, authenticated by IPC metadata.
                     if msg.caller_pd!=sex_pdx::shell_ready::INPUT_PD_ID || msg.caller_task!=sex_pdx::shell_ready::INPUT_PD_ID {continue;}
-                    if lock::input(msg.arg2, msg.arg0 as u8, msg.arg1) { continue; }
+                    if lock::input(msg.arg2, msg.arg0, msg.arg1) { continue; }
                     let scancode = msg.arg0 as u8;
                     let value = msg.arg1; // 1=pressed, 0=released
                     let event_class = msg.arg2; // EV_KEY, EV_REL, EV_ABS, EV_BTN

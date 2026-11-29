@@ -36,3 +36,6 @@ pub unsafe fn poll() {
     };
     sex_pdx::serial_record!("[shell.hot_corner] corner={} action={} done={}", corner.name(), action.name(), done as u8);
 }
+
+/// How long the idle Shell may sleep while the pointer rests in a corner (its dwell).
+pub unsafe fn wake() -> Option<u64> { tracker().pending_ms(sex_pdx::get_ticks()) }
