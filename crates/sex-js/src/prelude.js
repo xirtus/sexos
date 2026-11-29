@@ -28,7 +28,7 @@
   delete globalThis.__host;
   const OP = { LOG: 1, BY_ID: 2, QUERY: 3, INFO: 4, GET_ATTR: 5, SET_ATTR: 6, REMOVE_ATTR: 7, GET_TEXT: 8, SET_TEXT: 9,
     GET_HTML: 10, SET_HTML: 11, CREATE_ELEMENT: 12, CREATE_TEXT: 13, INSERT: 14, DETACH: 15, PARENT: 16, CHILDREN: 17,
-    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74 };
+    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91 };
   const nodes = new Map();
   const defaultChecked = new WeakMap();
 
@@ -5131,64 +5131,79 @@
 
   // ---- Smaller browser APIs ----
   const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  // Built in pieces and joined: adding to one string each step copied it every time.
   function btoa(s) {
     s = String(s);
-    let out = '';
+    const out = [];
     for (let i = 0; i < s.length; i += 3) {
       const a = s.charCodeAt(i), b = s.charCodeAt(i + 1), c = s.charCodeAt(i + 2);
       if (a > 255 || b > 255 || c > 255) throw domError('The string to be encoded contains characters outside of the Latin1 range.');
       const n = (a << 16) | ((b || 0) << 8) | (c || 0);
-      out += B64[n >> 18] + B64[(n >> 12) & 63] + (i + 1 < s.length ? B64[(n >> 6) & 63] : '=') + (i + 2 < s.length ? B64[n & 63] : '=');
+      out.push(B64[n >> 18] + B64[(n >> 12) & 63] + (i + 1 < s.length ? B64[(n >> 6) & 63] : '=') + (i + 2 < s.length ? B64[n & 63] : '='));
     }
-    return out;
+    return out.join('');
+  }
+  const B64_INDEX = new Int16Array(128).fill(-1);
+  for (let i = 0; i < 64; i++) B64_INDEX[B64.charCodeAt(i)] = i;
+  function latin1(codes, n) {
+    const parts = [];
+    for (let i = 0; i < n; i += 8192) parts.push(String.fromCharCode.apply(null, codes.subarray(i, Math.min(n, i + 8192))));
+    return parts.join('');
   }
   function atob(s) {
     s = String(s).replace(/[\t\n\f\r ]/g, '').replace(/-/g, '+').replace(/_/g, '/');
     if (s.length % 4 === 0) s = s.replace(/==?$/, '');
     if (s.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(s)) throw domError('The string to be decoded is not correctly encoded.');
-    let out = '', bits = 0, acc = 0;
+    const out = new Uint8Array((s.length * 3) >> 2);
+    let bits = 0, acc = 0, n = 0;
     for (let i = 0; i < s.length; i++) {
-      acc = (acc << 6) | B64.indexOf(s[i]); bits += 6;
-      if (bits >= 8) { bits -= 8; out += String.fromCharCode((acc >> bits) & 255); }
+      acc = ((acc << 6) | B64_INDEX[s.charCodeAt(i)]) & 0xFFFFFF; bits += 6;
+      if (bits >= 8) { bits -= 8; out[n++] = (acc >> bits) & 255; }
     }
-    return out;
+    return latin1(out, n);
+  }
+  // UTF-8 both ways is the engine's (a byte at a time in script took seconds on a
+  // large response).
+  function decodeView(buf) {
+    const b = buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength === undefined ? buf.length : buf.byteLength);
+    return b;
+  }
+  function wholeBuffer(b) { return b.byteOffset === 0 && b.buffer instanceof ArrayBuffer && b.byteLength === b.buffer.byteLength ? b.buffer : b.slice().buffer; }
+  function utf8Decode(b) {
+    if (!b.length) return '';
+    const out = H(OP.UTF8_DECODE, wholeBuffer(b));
+    return out == null ? '' : out;
+  }
+  function utf8Encode(s) {
+    if (!s.length) return new Uint8Array(0);
+    const out = H(OP.UTF8_ENCODE | 0x10000, s);
+    return out == null ? new Uint8Array(0) : new Uint8Array(out);
   }
   class TextEncoder {
     get encoding() { return 'utf-8'; }
-    encode(s) {
-      s = s === undefined ? '' : String(s);
-      const out = [];
-      for (const ch of s) {
-        let c = ch.codePointAt(0);
-        if (c >= 0xD800 && c <= 0xDFFF) c = 0xFFFD;
-        if (c < 0x80) out.push(c);
-        else if (c < 0x800) out.push(0xC0 | (c >> 6), 0x80 | (c & 63));
-        else if (c < 0x10000) out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-        else out.push(0xF0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-      }
-      return new Uint8Array(out);
+    encode(s) { return utf8Encode(s === undefined ? '' : String(s)); }
+    encodeInto(s, dest) {
+      const b = utf8Encode(String(s));
+      let n = Math.min(b.length, dest.length);
+      // Whole characters only.
+      if (n < b.length) while (n > 0 && (b[n] & 0xC0) === 0x80) n--;
+      dest.set(b.subarray(0, n));
+      return { read: n === b.length ? String(s).length : utf8Decode(b.subarray(0, n)).length, written: n };
     }
   }
   class TextDecoder {
-    constructor(label) { this.encoding = String(label || 'utf-8').toLowerCase().replace('utf8', 'utf-8'); }
+    constructor(label, options) {
+      this.encoding = String(label || 'utf-8').trim().toLowerCase().replace('utf8', 'utf-8').replace('unicode-1-1-utf-8', 'utf-8');
+      this.fatal = !!(options && options.fatal);
+      this.ignoreBOM = !!(options && options.ignoreBOM);
+    }
     decode(buf) {
       if (buf === undefined) return '';
-      const b = buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength === undefined ? buf.length : buf.byteLength);
-      if (this.encoding !== 'utf-8') { let o = ''; for (let i = 0; i < b.length; i++) o += String.fromCharCode(b[i]); return o; }
-      let out = '', i = b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF ? 3 : 0;
-      while (i < b.length) {
-        const c = b[i];
-        let cp, n;
-        if (c < 0x80) { cp = c; n = 1; }
-        else if (c >= 0xC2 && c < 0xE0) { cp = c & 31; n = 2; }
-        else if (c >= 0xE0 && c < 0xF0) { cp = c & 15; n = 3; }
-        else if (c >= 0xF0 && c < 0xF5) { cp = c & 7; n = 4; }
-        else { out += '\uFFFD'; i++; continue; }
-        let ok = i + n <= b.length;
-        for (let k = 1; ok && k < n; k++) { if ((b[i + k] & 0xC0) !== 0x80) ok = false; else cp = (cp << 6) | (b[i + k] & 63); }
-        if (!ok) { out += '\uFFFD'; i++; continue; }
-        out += String.fromCodePoint(cp); i += n;
-      }
+      const b = decodeView(buf);
+      if (this.encoding !== 'utf-8') return latin1(b, b.length);
+      let out = utf8Decode(b);
+      if (!this.ignoreBOM && out.charCodeAt(0) === 0xFEFF) out = out.slice(1);
+      if (this.fatal && out.indexOf('\uFFFD') >= 0 && utf8Encode(out).length !== b.length - (b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF && !this.ignoreBOM ? 3 : 0)) throw new TypeError('The encoded data was not valid.');
       return out;
     }
   }

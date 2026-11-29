@@ -177,10 +177,22 @@ fn main() {
     eprintln!("scripts took {} ms, navigate={:?}", started.elapsed().as_millis(), script.page().navigate);
     for (l, t) in script.page_mut().log.drain(..) { eprintln!("console {l}: {}", t.lines().take(usize::MAX.min(std::env::var("SITE_LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(4))).collect::<Vec<_>>().join(" | ")); }
     let sheet_refs: Vec<&str> = sheets.iter().map(|s| s.as_str()).collect();
+    let mut tl = sex_html::Timeline::starting_at(0);
+    { let sheet_refs: Vec<&str> = sheets.iter().map(|s| s.as_str()).collect(); let _ = sex_html::styles_at(&script.page().dom, &sheet_refs, w, h, 0, &mut tl); }
     let lt = std::time::Instant::now();
-    let styles = sex_html::styles_at(&script.page().dom, &sheet_refs, w, h, 0, &mut sex_html::Timeline::starting_at(0)).0;
+    let styles = sex_html::styles_at(&script.page().dom, &sheet_refs, w, h, 0, &mut tl).0;
+    let styled = lt.elapsed().as_millis();
+    // SITE_RESTYLE=N: style N more times (for profiling).
+    for _ in 0..std::env::var("SITE_RESTYLE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) {
+        let t = std::time::Instant::now();
+        let _ = sex_html::styles_at(&script.page().dom, &sheet_refs, w, h, 0, &mut tl);
+        eprintln!("restyle {} ms", t.elapsed().as_millis());
+    }
+    let pt = std::time::Instant::now();
+    for sh in &sheets { let _ = sex_html::css::parse_sheet(sh, w); }
+    eprintln!("parsing the {} sheets alone: {} ms ({} bytes)", sheets.len(), pt.elapsed().as_millis(), sheets.iter().map(|s| s.len()).sum::<usize>());
     let page = sex_html::layout::layout_in(&script.page().dom, &styles, w, h, &mut fonts);
-    eprintln!("styles+layout {} ms", lt.elapsed().as_millis());
+    eprintln!("styles {} ms, styles+layout {} ms, nodes {}", styled, lt.elapsed().as_millis(), script.page().dom.nodes.len());
     eprintln!("{} items, {} links, height {}, {} sheets", page.items.len(), page.links.len(), page.height, sheets.len());
     if let Some(out) = args.get(2) {
         let mut buf = vec![0u32; (w * h) as usize];

@@ -261,6 +261,33 @@ impl Default for Limits {
 /// The first op whose arguments are bytes rather than text.
 pub const BYTE_OPS: u32 = 64;
 
+/// Engine ops, answered here for every page: UTF-8 bytes to text (`TextDecoder`,
+/// `Response.text()`) and text to UTF-8 bytes (`TextEncoder`). Done byte by byte in
+/// script they took seconds on a large response.
+pub const OP_UTF8_DECODE: u32 = 90;
+pub const OP_UTF8_ENCODE: u32 = 91;
+
+/// The engine's own ops; `None` when `op` is the page's.
+fn engine_op(op: u32, args: &[&[u8]]) -> Option<Option<Vec<u8>>> {
+    match op {
+        // Invalid sequences become U+FFFD, as TextDecoder's replacement mode does.
+        OP_UTF8_DECODE => Some(Some(String::from_utf8_lossy(args.first().copied().unwrap_or(b"")).into_owned().into_bytes())),
+        // The engine hands text over as WTF-8: a lone surrogate (ED A0..BF xx) becomes U+FFFD.
+        OP_UTF8_ENCODE => {
+            let b = args.first().copied().unwrap_or(b"");
+            let mut out = Vec::with_capacity(b.len());
+            let mut i = 0;
+            while i < b.len() {
+                if b[i] == 0xED && i + 2 < b.len() && b[i + 1] >= 0xA0 {
+                    out.extend_from_slice("\u{FFFD}".as_bytes()); i += 3;
+                } else { out.push(b[i]); i += 1; }
+            }
+            Some(Some(out))
+        }
+        _ => None,
+    }
+}
+
 /// Opt-in elapsed-time attribution. Slot 127 collects unknown operations.
 /// This is wall time, including preemption, not a CPU sampling profile.
 #[cfg(feature = "jit-profile")]
@@ -623,7 +650,7 @@ fn link<P: Page + 'static>(linker: &mut Linker<State<P>>) -> Result<(), wasmi::e
         let Some(args) = args_of(data, ptr, len) else { return -1 };
         #[cfg(feature = "jit-profile")]
         let before = state.page.profile_ns();
-        let r = if op as u32 >= BYTE_OPS { state.page.call_bytes(op as u32, &args) } else {
+        let r = if let Some(r) = engine_op(op as u32, &args) { r } else if op as u32 >= BYTE_OPS { state.page.call_bytes(op as u32, &args) } else {
             let Some(text) = args.iter().map(|a| core::str::from_utf8(a).ok()).collect::<Option<Vec<&str>>>() else { return -1 };
             state.page.call(op as u32, &text).map(String::into_bytes)
         };
