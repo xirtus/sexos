@@ -527,13 +527,23 @@ fn mem_suffix(m: Mem) -> &'static str {
     }
 }
 
+/// A 64-bit global address. nvdisasm 13 prints the A64 form as plain `[R2]` (the
+/// oracle separately checks that clearing the A64 bit changes the text).
 fn addr(r: u8, off: i32) -> String {
     if off == 0 {
-        alloc::format!("[{}.64]", reg(r))
+        alloc::format!("[{}]", reg(r))
     } else if off > 0 {
-        alloc::format!("[{}.64+{off:#x}]", reg(r))
+        alloc::format!("[{}+{off:#x}]", reg(r))
     } else {
-        alloc::format!("[{}.64-{:#x}]", reg(r), -off)
+        alloc::format!("[{}-{:#x}]", reg(r), -off)
+    }
+}
+
+/// IADD3 prints its 32-bit immediate as signed (`-0x5`, not `0xfffffffb`).
+fn ssrc(s: Src) -> String {
+    match s {
+        Src::Imm(i) if (i as i32) < 0 => alloc::format!("-{:#x}", (i as i32).unsigned_abs()),
+        other => src(other),
     }
 }
 
@@ -564,7 +574,7 @@ pub fn text(i: &Instr, pc: u64) -> String {
             alloc::format!("IMAD.WIDE{} {}, {}, {}, {}", if signed { "" } else { ".U32" }, reg(d), reg(a), src(b), reg(c))
         }
         Op::Iadd3 { d, a, b, c, neg_b } => {
-            alloc::format!("IADD3 {}, {}, {}{}, {}", reg(d), reg(a), if neg_b { "-" } else { "" }, src(b), reg(c))
+            alloc::format!("IADD3 {}, {}, {}{}, {}", reg(d), reg(a), if neg_b { "-" } else { "" }, ssrc(b), reg(c))
         }
         Op::Lop3 { d, a, b, c, lut } => {
             alloc::format!("LOP3.LUT {}, {}, {}, {}, {lut:#x}, !PT", reg(d), reg(a), src(b), reg(c))

@@ -36,13 +36,39 @@ def disassemble(tool: str, path: pathlib.Path) -> list[str] | None:
     return lines
 
 
+def a64_probe(tool: str, bins: list[pathlib.Path], tmp: pathlib.Path) -> bool:
+    """nvdisasm 13 prints a 64-bit address as plain `[R2]`, the same spelling Bobbin's
+    listing uses. So the listing alone cannot catch a missing A64 bit: disassemble one
+    LDG/STG again with bit 72 cleared and require the text to change."""
+    for b in bins:
+        code = b.read_bytes()
+        for n in range(0, len(code), 16):
+            w = int.from_bytes(code[n:n + 16], "little")
+            if w & 0xfff not in (0x381, 0x386):
+                continue
+            a64 = tmp / "probe_a64.bin"
+            a32 = tmp / "probe_a32.bin"
+            a64.write_bytes(code[n:n + 16])
+            a32.write_bytes((w & ~(1 << 72)).to_bytes(16, "little"))
+            t64, t32 = disassemble(tool, a64), disassemble(tool, a32)
+            a64.unlink()
+            a32.unlink()
+            if not t64 or not t32 or t64 == t32:
+                print(f"[satin.oracle] A64 probe FAILED: {t64} vs cleared {t32}")
+                return False
+            print(f"[satin.oracle] A64 probe: {t64[0]} (A32 would be {t32[0]})")
+            return True
+    print("[satin.oracle] A64 probe: no memory instruction to probe")
+    return True
+
+
 def main() -> int:
     tool, d = sys.argv[1], pathlib.Path(sys.argv[2])
     bins = sorted(d.glob("*.bin"))
     if not bins:
         print("[satin.oracle] no kernels to check")
         return 1
-    bad = 0
+    bad = 0 if a64_probe(tool, bins, d.parent) else 1
     for b in bins:
         ours = [normalise(l) for l in b.with_suffix(".sass").read_text().splitlines() if l.strip()]
         theirs = disassemble(tool, b)

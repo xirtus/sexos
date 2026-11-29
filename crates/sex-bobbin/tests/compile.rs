@@ -42,12 +42,12 @@ IMAD R6, R7, 0x40, R6
 ISETP.GE.U32.AND P0, PT, R6, c[0x0][0x10], PT
 @P0 EXIT
 IMAD.WIDE.U32 R0, R6, 0x4, R0
-LDG.E R0, [R0.64]
+LDG.E R0, [R0]
 IMAD.WIDE.U32 R2, R6, 0x4, R2
-LDG.E R1, [R2.64]
+LDG.E R1, [R2]
 FADD R0, R0, R1
 IMAD.WIDE.U32 R2, R6, 0x4, R4
-STG.E [R2.64], R0
+STG.E [R2], R0
 EXIT
 ";
     assert_eq!(listing_body(&k), want);
@@ -72,12 +72,12 @@ IMAD R4, R5, 0x80, R4
 ISETP.GE.U32.AND P0, PT, R4, c[0x0][0x10], PT
 @P0 EXIT
 IMAD.WIDE.U32 R0, R4, 0x4, R0
-LDG.E R0, [R0.64]
+LDG.E R0, [R0]
 IMAD.WIDE.U32 R6, R4, 0x4, R2
-LDG.E R1, [R6.64]
+LDG.E R1, [R6]
 FFMA R0, R0, c[0x0][0x14], R1
 IMAD.WIDE.U32 R2, R4, 0x4, R2
-STG.E [R2.64], R0
+STG.E [R2], R0
 EXIT
 ";
     assert_eq!(listing_body(&k), want);
@@ -97,16 +97,16 @@ S2R R4, SR_TID.X
 S2R R5, SR_CTAID.X
 IMAD R4, R5, 0x20, R4
 IMAD.WIDE.U32 R0, R4, 0x4, R0
-LDG.E R0, [R0.64]
+LDG.E R0, [R0]
 SHF.L.U32 R1, R0, 0x3, RZ
 SHF.R.U32.HI R5, RZ, 0x1, R0
 LOP3.LUT R1, R1, R5, RZ, 0x3c, !PT
 LOP3.LUT R1, R1, 0xff, RZ, 0xc0, !PT
 IMAD R0, R0, 0x7, RZ
-IADD3 R0, R0, 0xfffffffb, RZ
+IADD3 R0, R0, -0x5, RZ
 LOP3.LUT R0, R1, R0, RZ, 0xfc, !PT
 IMAD.WIDE.U32 R2, R4, 0x4, R2
-STG.E [R2.64], R0
+STG.E [R2], R0
 EXIT
 ";
     assert_eq!(listing_body(&k), want);
