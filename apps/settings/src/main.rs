@@ -732,19 +732,23 @@ fn first_start(window: &mut Window) {
     let mut s = setup::Setup::new();
     let mut status: &[u8] = b"";
     sex_pdx::serial_record!("[settings.setup] step=start");
+    let mut dirty = true;
     loop {
-        show_setup(window, gui, &s, status);
+        if dirty { show_setup(window, gui, &s, status); }
         if s.step == setup::Step::Done { return; }
         let event = window.next();
+        dirty = matches!(event, Event::Key(_) | Event::Resize { .. });
         let step = s.step;
         let out = match event {
             Event::Close => window_close(),
             Event::Pointer(p) => {
                 let hit = gui.hit_at(p.x as i32, p.y as i32);
                 match p.kind {
-                    PointerKind::Move => { gui.hovered = hit; continue; }
-                    PointerKind::Up { button: 0 } => { gui.pressed = None; continue; }
+                    // Redraw only when the hovered button changes (not per motion).
+                    PointerKind::Move => { if gui.hovered != hit { gui.hovered = hit; dirty = true; } continue; }
+                    PointerKind::Up { button: 0 } => { if gui.pressed.take().is_some() { dirty = true; } continue; }
                     PointerKind::Down { button: 0 } => {
+                        dirty = true;
                         gui.pressed = hit;
                         status = b"";
                         match hit {
