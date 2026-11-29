@@ -75,7 +75,7 @@ fn every_app_icon_has_its_own_tinted_tile() {
     let mut seen = std::collections::BTreeSet::new();
     for (kind, name, _) in all() {
         if kind != Kind::App { continue; }
-        let tint = sex_theme::app_accent(name).unwrap_or_else(|| panic!("{name} needs a tint line in icons.txt"));
+        let tint = sex_icons::app_tint(name).unwrap_or_else(|| panic!("{name} needs a tint line in icons.txt"));
         let pal = Palette::app_in(name, Style::Tile);
         assert_ne!(pal, Palette::BRAND, "{name}");
         assert!(seen.insert(tint), "{name} shares its colour");

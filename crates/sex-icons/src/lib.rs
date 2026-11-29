@@ -21,6 +21,23 @@ pub mod maya;
 /// Every icon, as text: `KIND NAME PATH` per line.
 pub static SOURCE: &str = include_str!("../../../assets/icons/icons.txt");
 
+/// App `name`'s own colour (`0xRRGGBB`) from its `tint NAME RRGGBB` line in
+/// icons.txt. The same data `sex_theme::app_accent` reads; parsed here so this
+/// crate stays below sex-theme (sex-theme's `chrome` feature draws with us).
+pub fn app_tint(name: &str) -> Option<u32> {
+    SOURCE.lines().find_map(|l| {
+        let mut w = l.split_whitespace();
+        if w.next()? != "tint" || w.next()? != name { return None; }
+        u32::from_str_radix(w.next()?, 16).ok().filter(|c| *c <= 0xFF_FFFF)
+    })
+}
+
+/// Relative luminance (WCAG), 0..1.
+fn luminance(c: u32) -> f32 {
+    let lin = |v: u32| { let v = (v & 0xFF) as f32 / 255.0; if v <= 0.03928 { v / 12.92 } else { libm::powf((v + 0.055) / 1.055, 2.4) } };
+    0.2126 * lin(c >> 16) + 0.7152 * lin(c >> 8) + 0.0722 * lin(c)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind { Line, App, File }
 
@@ -364,21 +381,21 @@ impl Palette {
     pub fn app(name: &str) -> Palette { Palette::app_in(name, style()) }
 
     /// App `name`'s icon colours (docs/BRAND.md, App icons) in `style`, from its
-    /// own colour (`sex_theme::app_accent`, a `tint` line in icons.txt). A program
+    /// own colour (`app_tint`, a `tint` line in icons.txt). A program
     /// without a tint keeps the charcoal brand badge. Must match scripts/brand/icons.py.
     pub fn app_in(name: &str, style: Style) -> Palette {
-        let Some(c) = sex_theme::app_accent(app_for(name).unwrap_or(name)) else { return Palette::BRAND };
+        let Some(c) = app_tint(app_for(name).unwrap_or(name)) else { return Palette::BRAND };
         match style {
             Style::Tile => {
                 let (top, bottom) = (lerp(c, 0xffffff, 36), lerp(c, 0x000000, 36));
-                let light = if sex_theme::luminance(c) > 0.355 { GLYPH_INK } else { GLYPH_IVORY };
+                let light = if luminance(c) > 0.355 { GLYPH_INK } else { GLYPH_IVORY };
                 let shade = if light == GLYPH_INK { 0x4a4644 } else { ART_SHADE };
                 Palette { badge_top: top, badge_bottom: bottom, rim: 0xffffff, glyph: [light; 3],
                           art: [light, shade, lerp(c, 0x000000, 90), lerp(top, bottom, 128)], ..Palette::BRAND }
             }
             Style::Charcoal => {
                 // Very dark app colours are lifted so they read on charcoal.
-                let base = if sex_theme::luminance(c) < 0.08 { lerp(c, 0xffffff, 77) } else { c };
+                let base = if luminance(c) < 0.08 { lerp(c, 0xffffff, 77) } else { c };
                 let light = lerp(base, 0xffffff, 90);
                 Palette { badge_top: CHARCOAL_TOP, badge_bottom: CHARCOAL_BOTTOM, rim: light, glyph: [light; 3],
                           art: [light, base, lerp(base, 0x000000, 64), CHARCOAL_CUT], ..Palette::BRAND }
