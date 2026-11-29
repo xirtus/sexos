@@ -26,6 +26,8 @@ pub const NAME: u8 = 2;
 pub const PUT: u8 = 3;
 /// Settings only. arg1 = length. Names (and if needed makes) the first account.
 pub const SET_NAME: u8 = 4;
+/// Settings only. arg1 = a [`Picture`] code. The account must have a name first.
+pub const SET_PICTURE: u8 = 5;
 
 pub const OK: u8 = 0;
 /// No account on this computer yet.
@@ -55,15 +57,52 @@ pub struct Info {
     pub two_step: bool,
     pub name_len: u8,
     pub accounts: u8,
+    pub picture: Picture,
 }
 impl Info {
     pub const fn word(self) -> u64 {
         self.password as u64 | (self.phone as u64) << 1 | (self.two_step as u64) << 2
-            | (self.name_len as u64) << 8 | (self.accounts as u64) << 16
+            | (self.name_len as u64) << 8 | (self.accounts as u64) << 16 | (self.picture.code() as u64) << 24
     }
     pub const fn decode(v: u64) -> Info {
-        Info { password: v & 1 != 0, phone: v & 2 != 0, two_step: v & 4 != 0, name_len: (v >> 8) as u8, accounts: (v >> 16) as u8 }
+        Info {
+            password: v & 1 != 0, phone: v & 2 != 0, two_step: v & 4 != 0, name_len: (v >> 8) as u8, accounts: (v >> 16) as u8,
+            picture: Picture::from_code((v >> 24) as u16),
+        }
     }
+}
+
+/// The account's picture: a colour and what is drawn on it (the name's first letter,
+/// or the lips). Settings picks it; the lock card, Boudoir and Settings draw it.
+/// Photos come later as their own picture kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Picture { pub colour: u8, pub lips: bool }
+impl Picture {
+    pub const fn code(self) -> u16 { (self.colour as u16 % COLOURS.len() as u16) | (self.lips as u16) << 8 }
+    pub const fn from_code(c: u16) -> Picture { Picture { colour: ((c & 0xFF) % COLOURS.len() as u16) as u8, lips: c & 0x100 != 0 } }
+    /// (top, bottom) of the disc, XRGB.
+    pub const fn shades(self) -> (u32, u32) { COLOURS[self.colour as usize % COLOURS.len()].1 }
+}
+/// The picture colours, light at the top to dark at the bottom like a lit sphere.
+pub const COLOURS: [(&str, (u32, u32)); 12] = [
+    ("Slate", (0x9AA3B8, 0x5E6679)), ("Rose", (0xF48FB1, 0xC2185B)), ("Peach", (0xFFB38A, 0xE0664A)),
+    ("Amber", (0xFFD36E, 0xE09A1A)), ("Lime", (0xB5E37A, 0x5E9E2A)), ("Teal", (0x6FE0CF, 0x14897A)),
+    ("Sky", (0x8FD0FF, 0x2F7FD8)), ("Indigo", (0xA3A8FF, 0x4B4FD1)), ("Violet", (0xD3A6FF, 0x8340D6)),
+    ("Plum", (0xC98AB8, 0x7A2E63)), ("Graphite", (0x7A7F8A, 0x2E3138)), ("Sand", (0xE5D3B3, 0xA88B5E)),
+];
+/// How a picture is written in the account record's `picture` line.
+pub fn picture_text(p: Picture, out: &mut [u8; 16]) -> usize {
+    let code = p.code();
+    let mut n = 0;
+    for b in b"builtin:" { out[n] = *b; n += 1; }
+    let mut digits = [0u8; 5];
+    let (mut v, mut k) = (code, 0);
+    loop { digits[k] = b'0' + (v % 10) as u8; k += 1; v /= 10; if v == 0 { break } }
+    while k > 0 { k -= 1; out[n] = digits[k]; n += 1; }
+    n
+}
+pub fn picture_from_text(text: &str) -> Picture {
+    text.strip_prefix("builtin:").and_then(|d| d.parse::<u16>().ok()).map(Picture::from_code).unwrap_or_default()
 }
 
 /// The 6 bytes of `name` for piece `k`, as a reply value.
@@ -188,6 +227,7 @@ mod serve {
                     two_step: a.totp.is_some(),
                     name_len: shorten(&a.name).len() as u8,
                     accounts: count,
+                    picture: a.picture.as_deref().map(picture_from_text).unwrap_or_default(),
                 }.word()),
             }
         }
@@ -215,6 +255,15 @@ mod serve {
             OK
         }
 
+        fn set_picture(disk: &mut impl Disk, code: u64) -> u8 {
+            if code > 0x1FF { return INVALID }
+            let Some(mut account) = Self::first(disk) else { return NONE };
+            let mut text = [0u8; 16];
+            let n = picture_text(Picture::from_code(code as u16), &mut text);
+            account.picture = Some(String::from(core::str::from_utf8(&text[..n]).unwrap_or("builtin:0")));
+            if disk.write(&path(&account.id), account.encode().as_bytes()) { OK } else { NOT_SAVED }
+        }
+
         /// One request; the reply word, or None for a PUT. `settings`: the caller is Settings.
         pub fn serve(&mut self, disk: &mut impl Disk, settings: bool, arg0: u64, arg1: u64) -> Option<u64> {
             let Some((verb, key)) = crate::wire::decode_request(arg0) else { return Some(reply(INVALID, 0)) };
@@ -237,6 +286,7 @@ mod serve {
                     self.staged = [0; NAME_MAX];
                     reply(s, 0)
                 }
+                SET_PICTURE => reply(if settings { Self::set_picture(disk, arg1) } else { DENIED }, 0),
                 _ => reply(INVALID, 0),
             };
             Some(out)
@@ -298,6 +348,23 @@ mod serve {
             assert_eq!(name_of(&mut a, &mut d), "Andreas");
             assert_eq!(Accounts::first(&mut d).unwrap().id, first.id);
             assert_eq!(d.files.get(ORDER).unwrap().len(), 33);
+        }
+
+        #[test]
+        fn a_picture_is_kept_with_the_account() {
+            let (mut a, mut d) = (Accounts::new(), Mem::default());
+            let lips_teal = Picture { colour: 5, lips: true };
+            assert_eq!(ask(&mut a, &mut d, true, SET_PICTURE, 0, lips_teal.code() as u64).unwrap().0, NONE, "name first");
+            for (x, y) in name_requests(b"Andreas") { a.serve(&mut d, true, x, y); }
+            assert_eq!(ask(&mut a, &mut d, false, SET_PICTURE, 0, 1).unwrap().0, DENIED);
+            assert_eq!(ask(&mut a, &mut d, true, SET_PICTURE, 0, 0x200).unwrap().0, INVALID);
+            assert_eq!(ask(&mut a, &mut d, true, SET_PICTURE, 0, lips_teal.code() as u64).unwrap().0, OK);
+            let (_, v) = ask(&mut a, &mut d, false, INFO, 0, 0).unwrap();
+            assert_eq!(Info::decode(v).picture, lips_teal);
+            assert_eq!(Info::decode(v).name_len, 7);
+            assert_eq!(Accounts::first(&mut d).unwrap().picture.as_deref(), Some("builtin:261"));
+            assert_eq!(picture_from_text("nonsense"), Picture::default());
+            assert_eq!(Picture::from_code(0xFF).colour, (0xFF % COLOURS.len()) as u8);
         }
 
         #[test]

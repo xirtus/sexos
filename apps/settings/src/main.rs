@@ -694,6 +694,52 @@ fn persist_setting(m: &mut Model, key_id: u16, value: i32, generation: &mut u64)
     ok
 }
 
+/// Reads the account from Files (`sex_config::account`) for the Users & Accounts page
+/// and the sidebar card.
+fn load_account(gui: &mut GuiState) {
+    let a = &mut gui.account;
+    a.password_set = settings::password_set().unwrap_or(false);
+    match settings::account(&mut a.name) {
+        Ok(Some((len, info))) => {
+            a.exists = true;
+            a.name_len = len;
+            a.picture = info.picture;
+            a.phone = info.phone;
+            a.two_step = info.two_step;
+            a.loaded = true;
+        }
+        Ok(None) => { a.exists = false; a.name_len = 0; a.loaded = true; }
+        Err(e) => { a.loaded = false; sex_pdx::serial_record!("[settings.account] load=fail status={}", e); }
+    }
+    sex_pdx::serial_record!("[settings.account] loaded={} exists={} name_len={} picture={} password={}", a.loaded as u8, a.exists as u8, a.name_len, a.picture.code(), a.password_set as u8);
+}
+
+/// Saves the typed name: the first one makes this computer's account.
+fn save_account_name(m: &mut Model, gui: &mut GuiState) {
+    let mut name = [0u8; sex_config::account::NAME_MAX];
+    let trimmed = {
+        let e = gui.account.edit_bytes();
+        let start = e.iter().position(|c| *c != b' ').unwrap_or(e.len());
+        let end = e.iter().rposition(|c| *c != b' ').map_or(start, |i| i + 1);
+        let n = end - start;
+        name[..n].copy_from_slice(&e[start..end]);
+        n
+    };
+    gui.account.editing = false;
+    if trimmed == 0 { m.say("Type a name first."); return; }
+    let r = settings::set_account_name(&name[..trimmed]);
+    sex_pdx::serial_record!("[settings.account] name_len={} status={}", trimmed, match r { Ok(()) => 0, Err(e) => e });
+    m.say(match r { Ok(()) => "Name saved. The lock screen shows it next time it locks.", Err(_) => "The name could not be saved." });
+    load_account(gui);
+}
+
+fn save_account_picture(m: &mut Model, gui: &mut GuiState, picture: sex_config::account::Picture) {
+    if !gui.account.exists { m.say("Add your name first, then pick a picture."); return; }
+    let r = settings::set_account_picture(picture);
+    sex_pdx::serial_record!("[settings.account] picture={} status={}", picture.code(), match r { Ok(()) => 0, Err(e) => e });
+    if r.is_ok() { gui.account.picture = picture; m.say("Picture saved."); } else { m.say("The picture could not be saved."); }
+}
+
 fn sync_page_for_view(m: &mut Model, v: SidebarView) {
     let (pages, n) = model::pages();
     match v {
@@ -717,10 +763,16 @@ fn setup_out(out: setup::Out) -> bool {
     match out {
         setup::Out::Nothing | setup::Out::Stay => true,
         setup::Out::Values(values) => values.iter().filter(|(k, _)| *k != 0).all(|(k, v)| settings::set(*k, *v).is_ok()),
-        setup::Out::Password(mut p, n) => {
-            let r = settings::password(sex_config::secret::SET, &p[..n]);
-            for b in p.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) }; }
-            r == Ok(sex_config::secret::OK)
+        setup::Out::Account { name, name_len, mut password, password_len } => {
+            // The name goes to the same account Users & Accounts edits (`sex_config::account`).
+            let named = name_len == 0 || {
+                let r = settings::set_account_name(&name[..name_len]);
+                sex_pdx::serial_record!("[settings.setup] account name_len={} status={}", name_len, match r { Ok(()) => 0, Err(e) => e });
+                r.is_ok()
+            };
+            let locked = password_len == 0 || settings::password(sex_config::secret::SET, &password[..password_len]) == Ok(sex_config::secret::OK);
+            for b in password.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) }; }
+            named && locked
         }
     }
 }
@@ -730,6 +782,8 @@ fn setup_out(out: setup::Out) -> bool {
 fn first_start(window: &mut Window) {
     let gui = unsafe { &mut *core::ptr::addr_of_mut!(GUI) };
     let mut s = setup::Setup::new();
+    load_account(gui);
+    if gui.account.exists { s.set_name(gui.account.name()); }
     let mut status: &[u8] = b"";
     sex_pdx::serial_record!("[settings.setup] step=start");
     let mut dirty = true;
@@ -756,7 +810,7 @@ fn first_start(window: &mut Window) {
                             Some(UiAction::SetupBack) => { s.back(); continue; }
                             Some(UiAction::SetupNext) => s.next(),
                             Some(UiAction::SetupSkip) => s.later(),
-                            Some(UiAction::SetupFocus(f)) => { s.focus(if f == 0 { setup::Field::Password } else { setup::Field::Confirm }); continue; }
+                            Some(UiAction::SetupFocus(f)) => { s.focus(match f { 0 => setup::Field::Name, 1 => setup::Field::Password, _ => setup::Field::Confirm }); continue; }
                             Some(UiAction::SetupGoto(i)) => { s.goto(i); continue; }
                             _ => continue,
                         }
@@ -771,8 +825,8 @@ fn first_start(window: &mut Window) {
                     (Some(Nav::Down), _) => { s.up_down(true); continue; }
                     (_, ESC) => { s.back(); continue; }
                     (_, BACKSPACE) => { s.backspace(); continue; }
-                    (_, ENTER) => s.next(),
-                    (_, TAB) => { s.up_down(s.field == setup::Field::Password); continue; }
+                    (_, ENTER) => s.enter(),
+                    (_, TAB) => { s.tab(); continue; }
                     _ => { if let Some(c) = sex_app::typed(key) { s.typed(c) } continue; }
                 }
             }
@@ -799,6 +853,8 @@ pub extern "C" fn _start() -> ! {
     let mut m = Model::new(values);
     let gui = unsafe { &mut *core::ptr::addr_of_mut!(GUI) };
     gui.about.kernel = collect_kernel_facts();
+    // Without a name yet, the sidebar's account card says "Add your name" (highlighted).
+    load_account(gui);
     let mut rows = [grants::Row::EMPTY; grants::ROWS_MAX];
     let mut hashing = false;
     sex_pdx::serial_record!("[settings.open] generation={}", generation);
@@ -886,7 +942,8 @@ pub extern "C" fn _start() -> ! {
                         gui.hovered = hit;
                         gui.pressed = hit;
                         let Some(act) = hit else {
-                            if gui.updates.focused_field.take().is_some() | (gui.search_focused || gui.search_selected) {
+                            let was_editing = core::mem::replace(&mut gui.account.editing, false);
+                            if was_editing | gui.updates.focused_field.take().is_some() | (gui.search_focused || gui.search_selected) {
                                 gui.search_focused = false;
                                 gui.search_selected = false;
                                 show(&mut window, &m, gui);
@@ -895,6 +952,9 @@ pub extern "C" fn _start() -> ! {
                         };
                         if !matches!(act, UiAction::FocusUpdatesField(_)) {
                             gui.updates.focused_field = None;
+                        }
+                        if !matches!(act, UiAction::FocusAccountName | UiAction::SaveAccountName) {
+                            gui.account.editing = false;
                         }
                         if !matches!(act, UiAction::FocusSearch | UiAction::ClearSearch) {
                             gui.search_focused = false;
@@ -994,6 +1054,7 @@ pub extern "C" fn _start() -> ! {
                             UiAction::CloseMenu | UiAction::SetupPick(_) | UiAction::SetupNext | UiAction::SetupBack | UiAction::SetupSkip | UiAction::SetupFocus(_) | UiAction::SetupGoto(_) => {}
                             UiAction::ResumeSetup => {
                                 first_start(&mut window);
+                                load_account(gui);
                                 let (values, g2) = load();
                                 m.values = values;
                                 generation = g2;
@@ -1040,6 +1101,18 @@ pub extern "C" fn _start() -> ! {
                             }
                             UiAction::StartPassword => {
                                 m.start_password();
+                            }
+                            UiAction::FocusAccountName => {
+                                if !gui.account.editing { gui.account.start_edit(); }
+                            }
+                            UiAction::SaveAccountName => save_account_name(&mut m, gui),
+                            UiAction::SetAvatarColour(c) => {
+                                let p = sex_config::account::Picture { colour: c, lips: gui.account.picture.lips };
+                                save_account_picture(&mut m, gui, p);
+                            }
+                            UiAction::SetAvatarLips(lips) => {
+                                let p = sex_config::account::Picture { colour: gui.account.picture.colour, lips };
+                                save_account_picture(&mut m, gui, p);
                             }
                             UiAction::CancelPassword => {
                                 m.password_key(27);
@@ -1171,6 +1244,17 @@ pub extern "C" fn _start() -> ! {
                     show(&mut window, &m, gui);
                     continue;
                 }
+                // Typing the account name.
+                if gui.account.editing {
+                    match key.code {
+                        ESC => { gui.account.editing = false; m.say("Name not changed."); }
+                        BACKSPACE => gui.account.backspace(),
+                        ENTER => save_account_name(&mut m, gui),
+                        _ => if let Some(c) = sex_app::typed(key) { gui.account.type_char(c); },
+                    }
+                    show(&mut window, &m, gui);
+                    continue;
+                }
                 // When an editable Updates / Dotfiles text input is focused, route typing directly to it.
                 if let Some(field) = gui.updates.focused_field {
                     match key.code {
@@ -1276,6 +1360,7 @@ pub extern "C" fn _start() -> ! {
                     for b in typed.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) }; }
                     sex_pdx::serial_record!("[settings.password] status={}", match result { Ok(s) => s, Err(e) => e });
                     m.say(match result { Ok(sex_config::secret::OK) => "Lock password set.", Ok(_) | Err(_) => "The password could not be saved." });
+                    gui.account.password_set = settings::password_set().unwrap_or(gui.account.password_set);
                 }
                 if let Change::Set(key_id, value) = change {
                     if persist_setting(&mut m, key_id, value, &mut generation) && m.on_privacy() {
