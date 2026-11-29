@@ -314,7 +314,8 @@ fn human_aliases_and_keyword_priority_rank_exact_tile_first() {
     assert_eq!(resolve_program_alias("calc"), "abacus");
     assert_eq!(resolve_program_alias("calculator"), "abacus");
     assert_eq!(resolve_program_alias("ai"), "tailor");
-    assert_eq!(resolve_program_alias("assistant"), "tailor");
+    assert_eq!(resolve_program_alias("assistant"), "vegavis");
+    assert_eq!(resolve_program_alias("llm"), "vegavis");
     assert_eq!(resolve_program_alias("claude"), "tailor");
     assert_eq!(resolve_program_alias("codex"), "tailor");
     assert_eq!(resolve_program_alias("bridge"), "tether");
