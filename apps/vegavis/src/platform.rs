@@ -40,6 +40,14 @@ pub fn ago(then: u64, now: u64) -> String {
     }
 }
 
+/// One line in the system log (the serial record on SexOS, stderr on a PC).
+pub fn log(line: &str) {
+    #[cfg(target_os = "hermit")]
+    sex_std::sex_pdx::serial_record!("{}", line);
+    #[cfg(not(target_os = "hermit"))]
+    eprintln!("{line}");
+}
+
 /// Model servers worth trying when none answers on this computer: Zebra's port on the
 /// computer the Tether connects to (`/data/tether.conf`, `HOST[:PORT]`, written by
 /// Spindle's `tether`), which is the Mac that runs `zebra serve` while SexOS is tested.

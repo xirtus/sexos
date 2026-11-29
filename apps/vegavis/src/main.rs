@@ -16,6 +16,7 @@ mod store;
 #[cfg(target_os = "hermit")]
 fn main() {
     let mut app = app::App::new(true);
+    platform::log(&format!("[vegavis.start] args={:?}", std::env::args().skip(1).collect::<Vec<_>>()));
     // `vegavis --server=http://HOST:PORT/v1 [--model=ID] [CHAT.vegavis]`: the OTA test
     // and Spindle can point it at a server without opening Settings.
     for a in std::env::args().skip(1) {

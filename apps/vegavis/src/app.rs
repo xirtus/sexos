@@ -66,6 +66,8 @@ pub struct App {
     pub server: String,
     /// Addresses still to try before saying no server answered.
     fallbacks: Vec<String>,
+    /// The id of the model list asked last; replies to older asks are ignored.
+    models_job: u64,
     status: String,
     last_usage: Option<(Usage, f64)>,
     stick_to_bottom: bool,
@@ -92,7 +94,7 @@ impl App {
             settings, draft_settings: None, entries, current, composer: String::new(), search: String::new(),
             focus_search: false, focus_composer: true, worker: if network { Some(Worker::start()) } else { None },
             live: None, turn: Turn::new(), always: Default::default(), waiting: None, next_job: 1, models: Vec::new(), models_state: String::new(),
-            server: String::new(), fallbacks: Vec::new(),
+            server: String::new(), fallbacks: Vec::new(), models_job: 0,
             status: String::new(), last_usage: None, stick_to_bottom: true, editing: None,
         };
         app.refresh_models();
@@ -135,7 +137,9 @@ impl App {
         let Some(endpoint) = self.endpoint() else { self.models_state = "The server address isn't valid.".into(); return };
         if let Some(w) = &self.worker {
             self.models_state = format!("Connecting to {}\u{2026}", endpoint.url());
-            w.send(Job::Models { endpoint, key: self.settings.key.clone() });
+            self.next_job += 1;
+            self.models_job = self.next_job;
+            w.send(Job::Models { endpoint, key: self.settings.key.clone(), id: self.models_job });
         }
     }
 
@@ -226,11 +230,14 @@ impl App {
         let replies: Vec<Reply> = w.replies.try_iter().collect();
         for r in replies {
             match r {
-                Reply::Models(Ok(m)) => {
+                Reply::Models(id, _) if id != self.models_job => {}
+                Reply::Models(_, Ok(m)) => {
+                    platform::log(&format!("[vegavis.server] {} models={}", self.server, m.len()));
                     self.models_state = if m.is_empty() { "The server offers no models.".into() } else { String::new() };
                     self.models = m;
                 }
-                Reply::Models(Err(e)) => {
+                Reply::Models(_, Err(e)) => {
+                    platform::log(&format!("[vegavis.server.fail] {} {e}", self.server));
                     self.models.clear();
                     if !self.fallbacks.is_empty() {
                         self.server = self.fallbacks.remove(0);
