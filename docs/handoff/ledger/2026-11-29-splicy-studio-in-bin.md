@@ -15,8 +15,9 @@ into `iso_root/programs`, so it was never in `/bin`.
   in `boot.img`, so system slots don't grow.
 - CI's image job checks out submodules, so the `sexos-image` artifact the OTA refreshes
   `/bin` from carries `/bin/splicy-studio`.
-- Launcher: the Splicy tile and the `splicy` / `video-editor` aliases start
-  `splicy-studio`. `sex_pdx::spotlight::program_fallback` names the smaller program to
+- Launcher: the Splicy tile and the `video-editor` alias start `splicy-studio` (no
+  `splicy` alias: Spindle's `run` resolves aliases, and `run splicy @clip` stays the
+  clip-first program). `sex_pdx::spotlight::program_fallback` names the smaller program to
   start when a studio edition is missing (`splicy-studio` -> `splicy`,
   `moan-studio` -> `moan`); Spotlight glue and Voyeur use it instead of a Moan-only check.
 - Loom's "Open in Splicy" runs `/bin/splicy-studio @files`.
