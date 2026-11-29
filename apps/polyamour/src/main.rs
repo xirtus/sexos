@@ -301,6 +301,10 @@ fn main() {
     };
     // An event read while coalescing pointer moves, handled next.
     let mut pending: Option<Event> = None;
+    // Digest of the last frame drawn. A pointer move often changes nothing on
+    // screen (no hover or tooltip change); presenting it anyway sends Shell a
+    // full-window frame per move, which makes the system cursor stutter.
+    let mut shown = 0u64;
     app.frame(Input::Tick);
     show(&app, window);
     let (target, task) = sex_std::identity();
@@ -405,8 +409,13 @@ fn main() {
         };
         if let Some(input) = input {
             let report = app.doc.report.clone();
+            let moved = matches!(input, Input::Move { .. });
             app.frame(input);
-            show(&app, window);
+            let now = app.painter.digest();
+            if !(moved && now == shown) {
+                show(&app, window);
+            }
+            shown = now;
             for op in app.op_log.drain(..) {
                 sex_std::sex_pdx::serial_record!("[polyamour.op] {}", op);
             }
