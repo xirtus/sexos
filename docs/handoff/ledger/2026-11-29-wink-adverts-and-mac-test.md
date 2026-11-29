@@ -1,0 +1,16 @@
+# Wink: phone adverts reach Files; a Mac test tool
+
+- `sex-bt`: LE adverts carrying FIDO hybrid service data (UUID 0xFFF9, 20 bytes) become
+  `Note::Hybrid`, not a listed device.
+- Cufflinks hands each new advert (repeats at most once a second) to Files with
+  `sex_pdx::wink_advert` (op 0x2D7, three PUT words, no reply). Log line
+  `[cufflinks.wink] advert=1` only; the bytes are never logged.
+- Files (`wink_adverts.rs`) keeps the last 4 in memory, 30 s, for Tatami and the Shell
+  (lock screen) only: LATEST then three GETs.
+- `tools/wink-mac`: its own Cargo workspace (btleplug, tokio-tungstenite). `add` saves a
+  test passkey from a real phone, `sign-in` checks a real assertion, both through the
+  same `leeloo-wink` code SexOS uses. Writes `wink-test-passkey.txt` (public key only)
+  and a temporary `wink-qr.svg` that it opens on screen.
+- Next: the tunnel WebSocket on SexOS (`sex_app::net::Duplex`), Files verbs that make the
+  challenge and check the phone's answer, Tatami "Add your phone", lock screen "Sign in
+  with phone".

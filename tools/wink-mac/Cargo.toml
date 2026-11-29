@@ -1,0 +1,19 @@
+[package]
+name = "wink-mac"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later OR MIT"
+description = "Try Wink (phone sign-in by QR code) from a Mac or Linux terminal against a real phone"
+publish = false
+
+# Its own workspace: Bluetooth and TLS crates for a desktop OS, never part of the SexOS build.
+[workspace]
+
+[dependencies]
+leeloo-wink = { path = "../../crates/leeloo-wink" }
+btleplug = "0.11"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+getrandom = "0.2"
+uuid = "1"
