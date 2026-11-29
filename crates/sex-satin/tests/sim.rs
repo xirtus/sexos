@@ -279,10 +279,28 @@ impl Gpu {
                         (6, Some(o)) => o != Less,
                         _ => panic!("cmp {cmp}"),
                     };
+                    // Combined with the accumulate predicate (`.AND`).
+                    let v = v && (p[f(87, 3) as usize] != bit(90));
                     let pd = f(81, 3) as usize;
                     if pd != 7 {
                         p[pd] = v;
                     }
+                }
+                (_, 0x308) => {
+                    // MUFU: SIN/COS take revolutions. The hardware is good to about 2^-22;
+                    // the simulator computes the ideal value, so tests compare with a tolerance.
+                    let x = fl(reg(&r, f(32, 8))) as f64;
+                    let tau = core::f64::consts::TAU;
+                    let v = match f(74, 4) {
+                        0 => (x * tau).cos(),
+                        1 => (x * tau).sin(),
+                        2 => x.exp2(),
+                        3 => x.log2(),
+                        4 => 1.0 / x,
+                        5 => 1.0 / x.sqrt(),
+                        m => panic!("MUFU {m}"),
+                    };
+                    set(&mut r, d, (v as f32).to_bits());
                 }
                 (_, 0x381) | (_, 0x386) => {
                     assert!(bit(72), "64-bit address");
@@ -530,5 +548,62 @@ fn zebra_dequant_q4k_matches_the_cpu_reference() {
     let got = cx.read(dst, n);
     for i in 0..n {
         assert_eq!(got[i], want[i], "y[{i}]: {} vs {}", f32::from_bits(got[i]), f32::from_bits(want[i]));
+    }
+}
+
+/// Zebra's rotary position embedding (xirtus/zebra ca56499, `kernels/vulkan/rope.comp`),
+/// glslang with no optimizer: unsigned division, `?:` as if/else, sin and cos. Both pair
+/// layouts against Zebra's CPU reference; MUFU is approximate, so within 1e-5.
+#[test]
+fn zebra_rope_matches_the_cpu_reference() {
+    let spv = sex_bobbin::spirv::words_from_bytes(include_bytes!("zebra/rope.spv")).unwrap();
+    let k = compile(&spv).unwrap();
+    assert_eq!(k.push_bytes, 20);
+    let le = |b: &[u8]| -> Vec<u32> { b.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect() };
+    let x = le(include_bytes!("zebra/rope.x.in.bin"));
+    let freq = le(include_bytes!("zebra/rope.freq.bin"));
+    let (heads, head_dim, rot, pos) = (4u32, 64u32, 64u32, 37u32);
+    assert_eq!(x.len() as u32, heads * head_dim);
+    for (mode, want) in [(0u32, le(include_bytes!("zebra/rope.mode0.out.bin"))), (1, le(include_bytes!("zebra/rope.mode1.out.bin")))] {
+        let mut cx = Ctx::new();
+        let vx = cx.buffer_u32(&x);
+        let vf = cx.buffer_u32(&freq);
+        let mut root = Root::default();
+        root.set_buffer(0, vx, (x.len() * 4) as u32).unwrap();
+        root.set_buffer(1, vf, (freq.len() * 4) as u32).unwrap();
+        root.set_push(0, &[heads, head_dim, rot, pos, mode]).unwrap();
+        let threads = heads * rot / 2;
+        cx.run(&k, &mut root, [threads.div_ceil(k.local_size[0]), 1, 1]);
+        let got = cx.read(vx, x.len());
+        for i in 0..x.len() {
+            let (g, w) = (f32::from_bits(got[i]), f32::from_bits(want[i]));
+            assert!((g - w).abs() <= 1e-5, "mode {mode} x[{i}]: {g} vs {w}");
+        }
+    }
+}
+
+#[test]
+fn unsigned_division_covers_the_edges() {
+    // o[i] = a[i] / b[i] and o[i + 64] = a[i] % b[i], including divisors of 2^31 and up.
+    let k = compile(&samples::udiv_umod()).unwrap();
+    let pairs: [(u32, u32); 64] = core::array::from_fn(|i| {
+        let i = i as u32;
+        let a: u32 = [0, 1, 7, 100, 0xffff_ffff, 0x8000_0000, 0xfffe_0001, 12345678][(i % 8) as usize];
+        let b = [1, 2, 3, 7, 0x8000_0000, 0xffff_ffff, 0x8000_0001, 65536][(i / 8) as usize];
+        (a, b)
+    });
+    let mut cx = Ctx::new();
+    let va = cx.buffer_u32(&pairs.map(|p| p.0));
+    let vb = cx.buffer_u32(&pairs.map(|p| p.1));
+    let vo = cx.buffer_u32(&[0; 128]);
+    let mut root = Root::default();
+    root.set_buffer(0, va, 256).unwrap();
+    root.set_buffer(1, vb, 256).unwrap();
+    root.set_buffer(2, vo, 512).unwrap();
+    cx.run(&k, &mut root, [64u32.div_ceil(k.local_size[0]), 1, 1]);
+    let o = cx.read(vo, 128);
+    for (i, (a, b)) in pairs.iter().enumerate() {
+        assert_eq!(o[i], a / b, "{a:#x} / {b:#x}");
+        assert_eq!(o[i + 64], a % b, "{a:#x} % {b:#x}");
     }
 }

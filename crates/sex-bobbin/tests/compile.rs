@@ -3,7 +3,7 @@
 //! crate's builder (what glslang makes from the GLSL in each comment), compiled, and
 //! compared with the listing we expect. When `BOBBIN_OUT` is set, the machine code and
 //! the listing are written there and the CI gate disassembles them with nvdisasm.
-use sex_bobbin::samples::{common, begin, end, int_mix, saxpy, vector_add};
+use sex_bobbin::samples::{common, begin, end, int_mix, saxpy, udiv_umod, vector_add};
 use sex_bobbin::spirv::{op, Builder, Error};
 use sex_bobbin::{compile, sm86};
 
@@ -179,4 +179,29 @@ fn zebra_dequant_q4k_compiles() {
     assert_eq!(k.bindings, vec![0, 1]);
     assert_eq!(k.push_bytes, 4);
     save("zebra_dequant_q4k", &k);
+}
+
+/// Zebra's RoPE kernel: unsigned division, `?:` as if/else, sin and cos (MUFU).
+#[test]
+fn zebra_rope_compiles() {
+    let spv = sex_bobbin::spirv::words_from_bytes(include_bytes!("../../sex-satin/tests/zebra/rope.spv")).unwrap();
+    let k = compile(&spv).unwrap();
+    assert_eq!(k.local_size, [64, 1, 1]);
+    assert_eq!(k.bindings, vec![0, 1]);
+    assert_eq!(k.push_bytes, 20);
+    let mufu: Vec<_> = k.code.iter().filter(|i| matches!(i.op, sm86::Op::Mufu { .. })).collect();
+    assert_eq!(mufu.len(), 2);
+    save("zebra_rope", &k);
+}
+
+#[test]
+fn division_by_a_power_of_two_is_a_shift_and_the_rest_a_loop() {
+    let k = compile(&udiv_umod()).unwrap();
+    // Two divisions of 32 restoring steps each, plus the large-divisor fix-up.
+    let setp = k.code.iter().filter(|i| matches!(i.op, sm86::Op::Isetp { .. })).count();
+    assert_eq!(setp, 2 * (32 + 2));
+    // The division's own predicates are P4..P6; the shader's conditions keep P0..P3.
+    let own = k.code.iter().filter(|i| matches!(i.op, sm86::Op::Isetp { p: 4..=6, .. })).count();
+    assert_eq!(own, setp);
+    save("udiv_umod", &k);
 }

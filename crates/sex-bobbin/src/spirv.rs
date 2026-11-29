@@ -55,6 +55,8 @@ pub mod op {
     pub const I_SUB: u16 = 130;
     pub const F_SUB: u16 = 131;
     pub const I_MUL: u16 = 132;
+    pub const U_DIV: u16 = 134;
+    pub const U_MOD: u16 = 137;
     pub const F_MUL: u16 = 133;
     pub const SHIFT_RIGHT_LOGICAL: u16 = 194;
     pub const SHIFT_RIGHT_ARITHMETIC: u16 = 195;
@@ -110,6 +112,9 @@ pub mod builtin {
 
 pub const EXEC_MODEL_GL_COMPUTE: u32 = 5;
 pub const EXEC_MODE_LOCAL_SIZE: u32 = 17;
+/// GLSL.std.450 `Sin` and `Cos`.
+pub const GLSL_SIN: u32 = 13;
+pub const GLSL_COS: u32 = 14;
 /// GLSL.std.450 `Fma`.
 pub const GLSL_FMA: u32 = 50;
 /// GLSL.std.450 `UnpackHalf2x16`.

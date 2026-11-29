@@ -11,8 +11,8 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::abi;
-use crate::sm86::{self, Cmp, Ctl, Instr, Mem, OpR, SrcR};
-use crate::spirv::{builtin, deco, op, storage, Error, Module, EXEC_MODEL_GL_COMPUTE, EXEC_MODE_LOCAL_SIZE, GLSL_FMA, GLSL_UNPACK_HALF_2X16};
+use crate::sm86::{self, Cmp, Ctl, Instr, Mem, Mufu, OpR, SrcR};
+use crate::spirv::{builtin, deco, op, storage, Error, Module, EXEC_MODEL_GL_COMPUTE, EXEC_MODE_LOCAL_SIZE, GLSL_COS, GLSL_FMA, GLSL_SIN, GLSL_UNPACK_HALF_2X16};
 
 /// A virtual register: a value and which 32-bit word of it.
 pub type VReg = (u32, u8);
@@ -51,6 +51,15 @@ enum Val {
 }
 
 const ALL: u32 = u32::MAX;
+
+/// SPIR-V conditions get P0..P3; P4..P6 belong to sequences the compiler expands
+/// (division), which never outlive the instruction they implement.
+const USER_PREDS: u8 = 4;
+const P_DIV: u8 = 6;
+const P_DIV_BIG: u8 = 5;
+const P_DIV_FIX: u8 = 4;
+/// 1 / (2 pi): MUFU.SIN and MUFU.COS take revolutions.
+const INV_2PI: u32 = 0x3e22_f983;
 
 type Body = Vec<(u16, Vec<u32>)>;
 type Funcs = BTreeMap<u32, (Vec<u32>, Body)>;
@@ -124,6 +133,10 @@ impl Lower {
     fn emit_unpredicated(&mut self, op: OpR<VReg>) {
         self.code.push(VInstr { pred: None, op });
     }
+    /// Under one of the compiler's own predicates (`P_DIV..`), whatever the current `if`.
+    fn emit_pred(&mut self, p: u8, op: OpR<VReg>) {
+        self.code.push(VInstr { pred: Some((p, false)), op });
+    }
     fn get(&self, id: u32) -> Result<Val, Error> {
         if let Some(k) = self.consts.get(&id) {
             return Ok(Val::K(*k));
@@ -161,8 +174,8 @@ impl Lower {
         Ok((self.reg(x)?, self.src(y)?))
     }
     fn new_pred(&mut self) -> Result<u8, Error> {
-        if self.next_pred >= 7 {
-            return Err(Error::Shape("more than 7 conditions"));
+        if self.next_pred >= USER_PREDS {
+            return Err(Error::Shape("more than 4 conditions (predicate reuse is stage V2)"));
         }
         let p = self.next_pred;
         self.next_pred += 1;
@@ -377,6 +390,51 @@ fn binop_int(l: &mut Lower, opc: u16, ty: u32, x: Val, y: Val) -> Result<Val, Er
     Ok(Val::R(d))
 }
 
+/// Unsigned `n / d` and `n % d`, with no divide unit: 32 restoring steps over the
+/// pair (r, q), q starting as n and shifting the quotient in from the right. A divisor
+/// of 2^31 or more would overflow `2r + bit`, so that case (quotient 0 or 1) is fixed
+/// up after the loop. Division by zero gives 0xffffffff, which Vulkan leaves undefined.
+fn udiv(l: &mut Lower, x: Val, y: Val, rem: bool) -> Result<Val, Error> {
+    if let Val::K(k) = y {
+        if k.is_power_of_two() {
+            let n = l.reg(x)?;
+            let d = (l.val(1), 0);
+            if rem {
+                l.emit(OpR::Lop3 { d, a: n, b: SrcR::Imm(k - 1), c: VRZ, lut: 0xc0 });
+            } else {
+                l.emit(OpR::Shf { d, a: n, s: SrcR::Imm(k.trailing_zeros()), right: true, signed: false });
+            }
+            return Ok(Val::R(d));
+        }
+    }
+    let n = l.reg(x)?;
+    let dv = l.reg(y)?;
+    let (q, r, t) = ((l.val(1), 0), (l.val(1), 0), (l.val(1), 0));
+    l.emit(OpR::Mov { d: q, s: SrcR::Reg(n) });
+    l.emit(OpR::Mov { d: r, s: SrcR::Reg(VRZ) });
+    for _ in 0..32 {
+        l.emit(OpR::Shf { d: t, a: q, s: SrcR::Imm(31), right: true, signed: false });
+        l.emit(OpR::Imad { d: r, a: r, b: SrcR::Imm(2), c: t, signed: true });
+        l.emit(OpR::Iadd3 { d: q, a: q, b: SrcR::Reg(q), c: VRZ, neg_b: false });
+        l.emit(OpR::Isetp { p: P_DIV, a: r, b: SrcR::Reg(dv), cmp: Cmp::Ge, signed: false, acc: sm86::PT });
+        l.emit_pred(P_DIV, OpR::Iadd3 { d: r, a: r, b: SrcR::Reg(dv), c: VRZ, neg_b: true });
+        l.emit_pred(P_DIV, OpR::Iadd3 { d: q, a: q, b: SrcR::Imm(1), c: VRZ, neg_b: false });
+    }
+    l.emit(OpR::Isetp { p: P_DIV_BIG, a: dv, b: SrcR::Imm(0x8000_0000), cmp: Cmp::Ge, signed: false, acc: sm86::PT });
+    l.emit(OpR::Isetp { p: P_DIV_FIX, a: n, b: SrcR::Reg(dv), cmp: Cmp::Ge, signed: false, acc: P_DIV_BIG });
+    l.emit_pred(P_DIV_BIG, OpR::Mov { d: q, s: SrcR::Reg(VRZ) });
+    l.emit_pred(P_DIV_FIX, OpR::Mov { d: q, s: SrcR::Imm(1) });
+    if !rem {
+        return Ok(Val::R(q));
+    }
+    // n - q * d.
+    let nd = (l.val(1), 0);
+    l.emit(OpR::Iadd3 { d: nd, a: VRZ, b: SrcR::Reg(dv), c: VRZ, neg_b: true });
+    let m = (l.val(1), 0);
+    l.emit(OpR::Imad { d: m, a: q, b: SrcR::Reg(nd), c: n, signed: true });
+    Ok(Val::R(m))
+}
+
 fn binop_float(l: &mut Lower, opc: u16, x: Val, y: Val) -> Result<Val, Error> {
     let d = (l.val(1), 0);
     match opc {
@@ -425,7 +483,7 @@ fn compare(l: &mut Lower, opc: u16, x: Val, y: Val) -> Result<Val, Error> {
     if float {
         l.emit(OpR::Fsetp { p, a, b, cmp });
     } else {
-        l.emit(OpR::Isetp { p, a, b, cmp, signed });
+        l.emit(OpR::Isetp { p, a, b, cmp, signed, acc: sm86::PT });
     }
     Ok(Val::P(p))
 }
@@ -766,6 +824,11 @@ fn run_body(l: &mut Lower, funcs: &Funcs, body: &[(u16, Vec<u32>)], callee: bool
                 let v = l.get(arg(2)?)?;
                 l.vals.insert(arg(1)?, v);
             }
+            op::U_DIV | op::U_MOD => {
+                let (x, y) = (l.get(arg(2)?)?, l.get(arg(3)?)?);
+                let v = udiv(l, x, y, opc == op::U_MOD)?;
+                l.vals.insert(arg(1)?, v);
+            }
             op::I_ADD | op::I_SUB | op::I_MUL | op::BITWISE_AND | op::BITWISE_OR | op::BITWISE_XOR
             | op::SHIFT_LEFT_LOGICAL | op::SHIFT_RIGHT_LOGICAL | op::SHIFT_RIGHT_ARITHMETIC => {
                 let ty = arg(0)?;
@@ -795,6 +858,16 @@ fn run_body(l: &mut Lower, funcs: &Funcs, body: &[(u16, Vec<u32>)], callee: bool
                 let lo = l.half_to_f32(x, false);
                 let hi = l.half_to_f32(x, true);
                 l.vals.insert(arg(1)?, Val::Vec { n: 2, r: [lo, hi, VRZ, VRZ] });
+            }
+            op::EXT_INST if l.glsl == Some(arg(2)?) && matches!(arg(3)?, GLSL_SIN | GLSL_COS) => {
+                let v = l.get(arg(4)?)?;
+                let x = l.reg(v)?;
+                let rev = (l.val(1), 0);
+                l.emit(OpR::Fmul { d: rev, a: x, b: SrcR::Imm(INV_2PI) });
+                let d = (l.val(1), 0);
+                let f = if arg(3)? == GLSL_SIN { Mufu::Sin } else { Mufu::Cos };
+                l.emit(OpR::Mufu { d, s: rev, f });
+                l.vals.insert(arg(1)?, Val::R(d));
             }
             op::EXT_INST => {
                 if Some(arg(2)?) != l.glsl || arg(3)? != GLSL_FMA {

@@ -210,3 +210,27 @@ pub fn int_mix() -> Vec<u32> {
     c.b.code(op::STORE, &[po, r]);
     end(c)
 }
+
+/// Unsigned division: `o[i] = a[i] / b[i]; o[i + 64] = a[i] % b[i];` (64 threads).
+pub fn udiv_umod() -> Vec<u32> {
+    let mut c = common(64);
+    let a = buffer(&mut c, 0, false);
+    let b = buffer(&mut c, 1, false);
+    let o = buffer(&mut c, 2, false);
+    let uint = c.uint;
+    let k64 = c.b.constant(uint, 64);
+    begin(&mut c);
+    let i = gid_x(&mut c);
+    let pa = elem(&mut c, a, i, false);
+    let x = c.b.val(op::LOAD, uint, &[pa]);
+    let pb = elem(&mut c, b, i, false);
+    let y = c.b.val(op::LOAD, uint, &[pb]);
+    let q = c.b.val(op::U_DIV, uint, &[x, y]);
+    let r = c.b.val(op::U_MOD, uint, &[x, y]);
+    let po = elem(&mut c, o, i, false);
+    c.b.code(op::STORE, &[po, q]);
+    let j = c.b.val(op::I_ADD, uint, &[i, k64]);
+    let pr = elem(&mut c, o, j, false);
+    c.b.code(op::STORE, &[pr, r]);
+    end(c)
+}

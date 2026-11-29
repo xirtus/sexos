@@ -27,7 +27,7 @@ fn cuda_words() {
     check(Op::S2r { d: 0, sr: 0x21 }, 0x0000000000007919, 0x000e2e0000002100);
     check(Op::Iadd3 { d: 0, a: 0, b: Src::Imm(1), c: RZ, neg_b: false }, 0x0000000100007810, 0x000fe20007ffe0ff);
     check(
-        Op::Isetp { p: 0, a: 0, b: Src::Cbuf { idx: 0, off: 0x160 }, cmp: Cmp::Ge, signed: true },
+        Op::Isetp { p: 0, a: 0, b: Src::Cbuf { idx: 0, off: 0x160 }, cmp: Cmp::Ge, signed: true, acc: PT },
         0x0000580000007a0c,
         0x000fda0003f06270,
     );

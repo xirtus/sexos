@@ -51,6 +51,30 @@ impl Cmp {
     }
 }
 
+/// MUFU functions. SIN and COS take their argument in revolutions (x / 2pi).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mufu {
+    Cos = 0,
+    Sin = 1,
+    Ex2 = 2,
+    Lg2 = 3,
+    Rcp = 4,
+    Rsq = 5,
+}
+
+impl Mufu {
+    fn name(self) -> &'static str {
+        match self {
+            Mufu::Cos => "COS",
+            Mufu::Sin => "SIN",
+            Mufu::Ex2 => "EX2",
+            Mufu::Lg2 => "LG2",
+            Mufu::Rcp => "RCP",
+            Mufu::Rsq => "RSQ",
+        }
+    }
+}
+
 /// Memory access width for LDG/STG.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mem {
@@ -87,8 +111,11 @@ pub enum OpR<R> {
     Fadd { d: R, a: R, b: SrcR<R>, neg_b: bool },
     Fmul { d: R, a: R, b: SrcR<R> },
     Ffma { d: R, a: R, b: SrcR<R>, c: R },
-    Isetp { p: u8, a: R, b: SrcR<R>, cmp: Cmp, signed: bool },
+    /// `p = (a cmp b) && acc`.
+    Isetp { p: u8, a: R, b: SrcR<R>, cmp: Cmp, signed: bool, acc: u8 },
     Fsetp { p: u8, a: R, b: SrcR<R>, cmp: Cmp },
+    /// Multi-function unit: `d = f(s)`, about 22 bits of precision.
+    Mufu { d: R, s: R, f: Mufu },
     Ldg { d: R, addr: R, off: i32, mem: Mem },
     Stg { addr: R, data: R, off: i32, mem: Mem },
     Exit,
@@ -102,7 +129,7 @@ pub type Op = OpR<u8>;
 impl<R: Copy> OpR<R> {
     /// Results arrive late (memory, special registers): a scoreboard covers them.
     pub fn variable_latency(&self) -> bool {
-        matches!(self, OpR::S2r { .. } | OpR::Ldg { .. } | OpR::Stg { .. })
+        matches!(self, OpR::S2r { .. } | OpR::Mufu { .. } | OpR::Ldg { .. } | OpR::Stg { .. })
     }
     pub fn writes_reg(&self) -> bool {
         !matches!(self, OpR::Stg { .. } | OpR::Exit | OpR::Bra { .. } | OpR::Nop | OpR::Isetp { .. } | OpR::Fsetp { .. })
@@ -147,6 +174,10 @@ impl<R: Copy> OpR<R> {
                 f(*a, false, 1);
                 b(x, f)
             }
+            OpR::Mufu { d, s, .. } => {
+                f(*s, false, 1);
+                f(*d, true, 1)
+            }
             OpR::Ldg { d, addr, mem, .. } => {
                 f(*addr, false, 2);
                 f(*d, true, mem.words())
@@ -177,7 +208,8 @@ impl<R: Copy> OpR<R> {
             OpR::Fadd { d, a, b, neg_b } => OpR::Fadd { a: f(a), b: m(b, &mut f), d: f(d), neg_b },
             OpR::Fmul { d, a, b } => OpR::Fmul { a: f(a), b: m(b, &mut f), d: f(d) },
             OpR::Ffma { d, a, b, c } => OpR::Ffma { a: f(a), b: m(b, &mut f), c: f(c), d: f(d) },
-            OpR::Isetp { p, a, b, cmp, signed } => OpR::Isetp { p, a: f(a), b: m(b, &mut f), cmp, signed },
+            OpR::Isetp { p, a, b, cmp, signed, acc } => OpR::Isetp { p, a: f(a), b: m(b, &mut f), cmp, signed, acc },
+            OpR::Mufu { d, s, f: func } => OpR::Mufu { s: f(s), d: f(d), f: func },
             OpR::Fsetp { p, a, b, cmp } => OpR::Fsetp { p, a: f(a), b: m(b, &mut f), cmp },
             OpR::Ldg { d, addr, off, mem } => OpR::Ldg { addr: f(addr), d: f(d), off, mem },
             OpR::Stg { addr, data, off, mem } => OpR::Stg { addr: f(addr), data: f(data), off, mem },
@@ -364,7 +396,7 @@ pub fn encode(i: &Instr) -> u128 {
             form = src_b(&mut w, b);
             w.set(64, 8, c as u64);
         }
-        Op::Isetp { p, a, b, cmp, signed } => {
+        Op::Isetp { p, a, b, cmp, signed, acc } => {
             base = 0x00c;
             w.set(24, 8, a as u64);
             form = src_b(&mut w, b);
@@ -373,7 +405,13 @@ pub fn encode(i: &Instr) -> u128 {
             w.set(76, 3, cmp as u64);
             w.set(81, 3, p as u64);
             w.set(84, 3, PT as u64);
-            w.set(87, 3, PT as u64);
+            w.set(87, 3, acc as u64);
+        }
+        Op::Mufu { d, s, f } => {
+            base = 0x108;
+            w.set(16, 8, d as u64);
+            form = src_b(&mut w, Src::Reg(s));
+            w.set(74, 4, f as u64);
         }
         Op::Fsetp { p, a, b, cmp } => {
             base = 0x00b;
@@ -544,14 +582,16 @@ pub fn text(i: &Instr, pc: u64) -> String {
         }
         Op::Fmul { d, a, b } => alloc::format!("FMUL {}, {}, {}", reg(d), reg(a), fsrc(b)),
         Op::Ffma { d, a, b, c } => alloc::format!("FFMA {}, {}, {}, {}", reg(d), reg(a), fsrc(b), reg(c)),
-        Op::Isetp { p, a, b, cmp, signed } => alloc::format!(
-            "ISETP.{}{}.AND {}, PT, {}, {}, PT",
+        Op::Isetp { p, a, b, cmp, signed, acc } => alloc::format!(
+            "ISETP.{}{}.AND {}, PT, {}, {}, {}",
             cmp.name(),
             if signed { "" } else { ".U32" },
             pred(p),
             reg(a),
-            src(b)
+            src(b),
+            pred(acc)
         ),
+        Op::Mufu { d, s, f } => alloc::format!("MUFU.{} {}, {}", f.name(), reg(d), reg(s)),
         Op::Fsetp { p, a, b, cmp } => {
             alloc::format!("FSETP.{}.AND {}, PT, {}, {}, PT", cmp.name(), pred(p), reg(a), fsrc(b))
         }
