@@ -712,6 +712,9 @@ impl App {
             Ok(mut qs) if !qs.is_empty() => {
                 let q = qs.remove(0);
                 sex_pdx::serial_record!("[files.app.question] program={} mode={:?}", shown(&q.program), q.mode);
+                // Save: the name sheet opens at once with the program's suggestion, like a
+                // KDE Save As dialog; the person can still change folders behind it.
+                if q.mode == Pick::Save { self.input = Some((Input::SaveAs, q.suggestion.clone())); }
                 self.question = Some(q);
                 true
             }
@@ -759,7 +762,12 @@ impl App {
         if let Some((_, text)) = self.input.as_mut() {
             match key.code {
                 ENTER => self.finish_input(window),
-                ESC => { self.input = None; }
+                ESC => {
+                    // Esc on a program's Save As sheet is Cancel, as in any file dialog.
+                    let save = matches!(self.input, Some((Input::SaveAs, _))) && matches!(self.question.as_ref().map(|q| q.mode), Some(Pick::Save));
+                    self.input = None;
+                    if save { self.answer(window, None); }
+                }
                 BACKSPACE => { while let Some(b) = text.pop() { if b & 0xC0 != 0x80 { break; } } }
                 _ => if let Some(c) = sex_app::text(key) { if text.len() + c.len_utf8() <= 255 { text.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()); } },
             }
