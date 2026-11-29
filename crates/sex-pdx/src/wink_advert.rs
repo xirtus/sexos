@@ -12,7 +12,7 @@
 //!   16..20) completes it. No reply.
 //! - [`LATEST`] (reader): reply status | seq << 8 | age in ms << 40, for the newest advert.
 //! - [`GET`] (reader): the 7 bytes at `chunk * 7` of advert `seq`. Reply: the bytes, or
-//!   an untagged 0 when that advert has been replaced.
+//!   [`GONE`] << 56 when that advert has been replaced.
 //!
 //! Replies: [`TAG`] << 56 | 56 bits of payload.
 
@@ -35,6 +35,10 @@ pub const DENIED: u8 = 2;
 pub const INVALID: u8 = 3;
 
 pub const TAG: u64 = 0xCA;
+/// GET's answer when the advert is gone.
+pub const GONE: u64 = 0xCB;
+/// Whether `word` is any answer from this protocol (for a reader picking its replies).
+pub fn is_answer(word: u64) -> bool { matches!(word >> 56, TAG | GONE) }
 
 pub fn request(verb: u8, chunk: u8, seq: u32) -> u64 { verb as u64 | (chunk as u64) << 8 | (seq as u64) << 16 }
 pub fn decode_request(arg0: u64) -> (u8, u8, u32) { (arg0 as u8, (arg0 >> 8) as u8, (arg0 >> 16) as u32) }
@@ -89,8 +93,8 @@ impl Adverts {
                         b[..end - from].copy_from_slice(&k.bytes[from..end]);
                         reply(u64::from_le_bytes(b))
                     }
-                    // Not tagged, so a missing advert is never put together from pieces.
-                    _ => 0,
+                    // Its own tag, so a missing advert is never put together from pieces.
+                    _ => GONE << 56,
                 },
                 _ => reply(INVALID as u64),
             }),

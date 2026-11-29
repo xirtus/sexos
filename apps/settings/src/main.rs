@@ -17,6 +17,7 @@ mod grants;
 mod model;
 mod setup;
 mod updates;
+mod wink;
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -851,8 +852,41 @@ fn save_account_name(m: &mut Model, gui: &mut GuiState) {
     load_account(gui);
 }
 
+/// The "Add your phone" session while its sheet is open.
+static mut WINK: Option<wink::Session> = None;
+
+fn wink_open(gui: &mut GuiState, m: &mut Model) {
+    if !gui.account.exists { load_account(gui); }
+    if !gui.account.exists { m.say("Add your name first, then add your phone."); return; }
+    let name = core::str::from_utf8(&gui.account.name[..gui.account.name_len]).unwrap_or("Me");
+    let Some(session) = wink::Session::add_phone(wink::random::<16>(), name) else { m.say("The code could not be made."); return; };
+    gui.wink = Some(candy_gui::WinkSheet { code: session.code().clone(), shown: session.shown(), left: session.seconds_left() });
+    unsafe { *core::ptr::addr_of_mut!(WINK) = Some(session); }
+}
+
+fn wink_close(window: &mut Window, gui: &mut GuiState) {
+    if let Some(mut s) = unsafe { (*core::ptr::addr_of_mut!(WINK)).take() } { s.cancel(window); }
+    let added = gui.wink.take().is_some_and(|w| matches!(w.shown, wink::Shown::Added(_)));
+    if added { load_account(gui); }
+}
+
+/// One Wink step; true when the sheet changed.
+fn wink_poll(window: &mut Window, gui: &mut GuiState) -> bool {
+    let Some(s) = (unsafe { (*core::ptr::addr_of_mut!(WINK)).as_mut() }) else { return false };
+    let changed = s.poll(window);
+    let Some(sheet) = gui.wink.as_mut() else { return false };
+    let left = s.seconds_left();
+    let tick = left != sheet.left;
+    if changed { sheet.code = s.code().clone(); sheet.shown = s.shown(); }
+    sheet.left = left;
+    if let wink::Shown::Added(_) = sheet.shown { gui.account.phone = true; }
+    changed || tick
+}
+
 fn save_account_picture(m: &mut Model, gui: &mut GuiState, picture: sex_config::account::Picture) {
-    if !gui.account.exists { m.say("Add your name first, then pick a picture."); return; }
+    // A name saved a moment ago may not have been read back yet: ask Files again first.
+    if !gui.account.exists { load_account(gui); }
+    if !gui.account.exists { m.say("Add your name first, then pick a picture."); sex_pdx::serial_record!("[settings.account] picture={} status=no-account", picture.code()); return; }
     let r = settings::set_account_picture(picture);
     sex_pdx::serial_record!("[settings.account] picture={} status={}", picture.code(), match r { Ok(()) => 0, Err(e) => e });
     if r.is_ok() { gui.account.picture = picture; m.say("Picture saved."); } else { m.say("The picture could not be saved."); }
@@ -978,7 +1012,12 @@ pub extern "C" fn _start() -> ! {
     sex_pdx::serial_record!("[settings.open] generation={}", generation);
     show(&mut window, &m, gui);
     loop {
-        let Some(event) = window.next_within(if hashing { 100 } else { 1000 }) else {
+        // Adding a phone: one step of the Wink session on every pass, so a moving
+        // pointer (a steady stream of events) never stalls the tunnel.
+        let winking = unsafe { (*core::ptr::addr_of!(WINK)).as_ref().is_some_and(|w| w.running()) };
+        if winking && wink_poll(&mut window, gui) { show(&mut window, &m, gui); }
+        let Some(event) = window.next_within(if winking { wink::POLL_MS } else if hashing { 100 } else { 1000 }) else {
+            if winking { continue; }
             // About is open and Files has more of the boot image to hash.
             if let Some(info) = m.info_page().filter(|_| hashing) {
                 hashing = load_info(&mut window, &mut m, gui, info);
@@ -1228,6 +1267,8 @@ pub extern "C" fn _start() -> ! {
                                 if !gui.account.editing { gui.account.start_edit(); }
                             }
                             UiAction::SaveAccountName => save_account_name(&mut m, gui),
+                            UiAction::WinkAddPhone => wink_open(gui, &mut m),
+                            UiAction::WinkClose => wink_close(&mut window, gui),
                             UiAction::SetAvatarColour(c) => {
                                 let p = sex_config::account::Picture { colour: c, lips: gui.account.picture.lips };
                                 save_account_picture(&mut m, gui, p);

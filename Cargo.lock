@@ -7421,6 +7421,7 @@ name = "settings"
 version = "0.1.0"
 dependencies = [
  "leeloo-trousseau",
+ "leeloo-wink",
  "sex-app",
  "sex-config",
  "sex-fetch",

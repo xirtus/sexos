@@ -13,6 +13,7 @@ sex-pdx = { path = "../../crates/sex-pdx" }
 sex-app = { path = "../../crates/sex-app", default-features = false }
 sex-config = { path = "../../crates/sex-config" }
 leeloo-trousseau = { path = "../../crates/leeloo-trousseau" }
+leeloo-wink = { path = "../../crates/leeloo-wink" }
 sex-theme = { path = "../../crates/sex-theme" }
 sex-font = { path = "../../crates/sex-font" }
 sex-fetch = { path = "../../crates/sex-fetch" }

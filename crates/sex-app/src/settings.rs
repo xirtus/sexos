@@ -169,6 +169,64 @@ pub fn set_account_name(name: &[u8]) -> Result<(), Error> {
     for w in a::name_requests(name) { words[n] = w; n += 1; }
     match account_call(&words[..n])?.0 { a::OK => Ok(()), s => Err(s) }
 }
+/// Wink: stages a phone's CTAP answer and hands it in with `verb`: (status, value).
+fn wink_hand_in(verb: u8, blob: &[u8]) -> Result<(u8, u64), Error> {
+    use sex_pdx::config::schema::account as a;
+    let mut words = alloc::vec::Vec::with_capacity(blob.len() / 8 + 2);
+    words.extend(a::blob_requests(verb, blob));
+    account_call(&words)
+}
+/// Wink, Settings only: the phone's makeCredential answer joins the account as a phone.
+/// The number of phones the account has now.
+pub fn wink_add_phone(answer: &[u8]) -> Result<u64, Error> {
+    match wink_hand_in(sex_pdx::config::schema::account::ADD_PHONE, answer)? { (0, n) => Ok(n), (s, _) => Err(s) }
+}
+/// Wink: a fresh challenge from Files, as the client data hash to send the phone.
+pub fn wink_challenge() -> Result<[u8; 32], Error> {
+    use sex_pdx::config::schema::{account as a, wire};
+    let mut h = [0u8; 36];
+    for k in 0..6u16 {
+        let (s, v) = account_call(&[(wire::request(a::CHALLENGE, k), 0)])?;
+        if s != a::OK { return Err(s); }
+        h[k as usize * 6..k as usize * 6 + 6].copy_from_slice(&v.to_le_bytes()[..6]);
+    }
+    Ok(h[..32].try_into().unwrap())
+}
+/// Wink: the phone's getAssertion answer; Ok when Files found it a good sign-in.
+pub fn wink_sign_in(answer: &[u8]) -> Result<(), Error> {
+    match wink_hand_in(sex_pdx::config::schema::account::SIGN_IN, answer)?.0 { 0 => Ok(()), s => Err(s) }
+}
+/// Wink: the newest phone advert Files heard from Cufflinks (`sex_pdx::wink_advert`),
+/// with its sequence number, when it is newer than `after`.
+pub fn wink_advert(after: u32) -> Option<(u32, [u8; 20])> {
+    use sex_pdx::wink_advert as w;
+    let ask = |arg0: u64| -> Option<u64> {
+        loop {
+            match sex_pdx::pdx_call_wait(sex_pdx::SLOT_STORAGE, w::OP, arg0, 0, 0) {
+                (0, _) => break,
+                (sex_pdx::ERR_SERVICE_NOT_READY, _) => sex_pdx::sys_yield(),
+                _ => return None,
+            }
+        }
+        let give_up = sex_pdx::get_ticks().saturating_add(2_000);
+        let mine = |m: &sex_pdx::PdxMessage| m.type_id == 1 && m.caller_pd == FILES && w::is_answer(m.arg0);
+        loop {
+            match mailbox::take(mine).or_else(|| sex_pdx::pdx_try_listen_raw(0)) {
+                Some(m) if mine(&m) => return Some(m.arg0),
+                Some(m) => { if is_answer(&m) || m.caller_pd == super::SHELL { mailbox::put(m); } }
+                None => {
+                    if sex_pdx::get_ticks() > give_up { return None; }
+                    let _ = sex_pdx::sys_wait_self_ticks(2);
+                }
+            }
+        }
+    };
+    let (seq, _) = w::decode_latest(ask(w::request(w::LATEST, 0, 0))?)?;
+    if seq == after { return None; }
+    let words = w::get_requests(seq);
+    let advert = w::assemble([ask(words[0])?, ask(words[1])?, ask(words[2])?])?;
+    Some((seq, advert))
+}
 /// Sets the account's picture (Settings only).
 pub fn set_account_picture(picture: sex_pdx::config::schema::account::Picture) -> Result<(), Error> {
     use sex_pdx::config::schema::{account as a, wire};

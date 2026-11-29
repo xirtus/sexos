@@ -1250,6 +1250,9 @@ pub enum UiAction {
     BackupConfirm,
     RestoreFocus,
     RestoreRun,
+    /// Wink: open the "Add your phone" sheet, or close it.
+    WinkAddPhone,
+    WinkClose,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1419,6 +1422,15 @@ pub struct GuiState {
     pub grant_rows: [grants::Row; grants::ROWS_MAX],
     pub grant_count: usize,
     pub account: AccountState,
+    /// "Add your phone" (Wink) while its sheet is open.
+    pub wink: Option<WinkSheet>,
+}
+
+/// What the Wink sheet shows: the live code and how far the phone has got.
+pub struct WinkSheet {
+    pub code: leeloo_wink::qr::QrCode,
+    pub shown: crate::wink::Shown,
+    pub left: u64,
 }
 
 impl GuiState {
@@ -1462,6 +1474,7 @@ impl GuiState {
             grant_rows: [grants::Row::EMPTY; grants::ROWS_MAX],
             grant_count: 0,
             account: AccountState::new(),
+            wink: None,
         }
     }
 
@@ -1767,6 +1780,9 @@ pub fn render_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut
 
     if let Some(ref entry) = m.entry {
         render_password_modal(buf, w, h, g, gui, entry, m, &pal);
+    }
+    if gui.wink.is_some() {
+        render_wink_sheet(buf, w, h, g, gui, &pal);
     }
 
     // Status line: what the last change did.
@@ -2968,7 +2984,8 @@ fn render_accounts(
             fill_circle(buf, w, h, dx + dot / 2, dy + dot / 2, dot / 2 + 2, pal.hairline);
         }
         draw_avatar(buf, w, h, g, dx + dot / 2, dy + dot / 2, dot / 2, p, b"", 11);
-        gui.push_hit(dx, dy, dot, dot, act);
+        // The target is bigger than the dot: half the gap each side, and above and below.
+        gui.push_hit(dx - gap / 2, dy - gap, dot + gap, dot + 2 * gap, act);
         dx += dot + gap;
     }
     dx += gap * 2;
@@ -2980,7 +2997,7 @@ fn render_accounts(
             fill_circle(buf, w, h, dx + dot / 2, dy + dot / 2, dot / 2 + 1, pal.panel);
         }
         draw_avatar(buf, w, h, g, dx + dot / 2, dy + dot / 2, dot / 2, p, if shown_len > 0 { &shown[..shown_len] } else { b"A" }, 11);
-        gui.push_hit(dx, dy, dot, dot, act);
+        gui.push_hit(dx - gap / 2, dy - gap, dot + gap, dot + 2 * gap, act);
         dx += dot + gap;
     }
     let hint: &[u8] = b"Pick a colour, and your initial or the lips. Photos come with Leeloo Passport sync.";
@@ -3022,7 +3039,7 @@ fn render_accounts(
 
     // Sign-in options and the Passport: what exists today, and what is on its way.
     let rows: [(&[u8], &[u8], bool); 4] = [
-        (b"Sign in with your phone", b"Scan the lock screen's QR code with your iPhone or Android phone (Wink).", gui.account.phone),
+        (b"Sign in with your phone", b"Your iPhone or Android phone's passkey signs you in, by QR code (Wink).", gui.account.phone),
         (b"2-step verification", b"A 6-digit code from an authenticator app after your password.", gui.account.two_step),
         (b"Recovery", b"Your recovery phrase opens your backup; phone and other devices come next.", gui.account.backup.is_some_and(|b| b.key && b.confirmed)),
         (b"Leeloo Passport", b"passport.xirtus.com: one account for this computer, your phone and the web.", false),
@@ -3035,6 +3052,16 @@ fn render_accounts(
         if i > 0 { fill_solid(buf, w, h, x + 14, ry, cw - 28, 1, pal.hairline); }
         draw_sans(buf, w, h, g, x + 14, ry + 9, cw - 150, title, pal.text);
         draw_sans_sm(buf, w, h, g, x + 14, ry + 29, cw - 150, note, pal.text_dim);
+        // The phone row: added from here, with the Wink sheet.
+        if i == 0 && !*on && gui.account.exists {
+            let act = UiAction::WinkAddPhone;
+            draw_candy_button(buf, w, h, x + cw - 132, ry + 12, 118, 26, 7, ButtonStyle::Primary, gui.btn_state(act), pal);
+            let lbl: &[u8] = b"Add Phone...";
+            let lw = g.measure(1, 11, lbl);
+            draw_sans_bold(buf, w, h, g, x + cw - 73 - lw / 2, ry + 19, 110, 11, lbl, pal.text_on_accent);
+            gui.push_hit(x + cw - 132, ry + 12, 118, 26, act);
+            continue;
+        }
         let (lbl, col): (&[u8], u32) = if *on { (b"On", pal.mint) } else { (b"Coming soon", pal.control) };
         draw_candy_badge(buf, w, h, x + cw - 112, ry + 14, 98, 22, col, pal);
         let lw = g.measure(1, 11, lbl);
@@ -3605,6 +3632,104 @@ fn render_model_row_card(
     }
 }
 
+/// The Wink sheet: the Leeloo Multipass card (Passport navy, a double gold frame,
+/// square-Kufic bands) around the live code on ivory, what the phone is doing, the
+/// countdown to a fresh code, and Close / Done.
+fn render_wink_sheet(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut GuiState, pal: &CandyPalette) {
+    use leeloo_wink::qr_art::{self, GOLD, INK, NAVY, PAPER};
+    use crate::wink::Shown;
+    let Some(sheet) = gui.wink.as_ref() else { return };
+    let (wi, hi) = (w as i32, h as i32);
+    // Dim what is behind.
+    for p in buf.iter_mut().take(w * h) { *p = (*p >> 1) & 0x007F_7F7F; }
+    let qr_px = ((hi - 250).min(wi - 120).min(330).max(160)) as usize;
+    let (cw, ch) = (qr_px as i32 + 96, qr_px as i32 + 222);
+    let (cx, cy) = ((wi - cw) / 2, (hi - ch) / 2);
+    fill_rounded_rect(buf, w, h, cx, cy, cw, ch, 16, NAVY);
+    // Double gold frame.
+    for (inset, r) in [(8, 11), (12, 8)] {
+        let c = if inset == 8 { GOLD } else { (GOLD >> 1) & 0x7F7F7F | 0x00_10_18_28 };
+        fill_rounded_rect(buf, w, h, cx + inset, cy + inset, cw - 2 * inset, ch - 2 * inset, r, c);
+        fill_rounded_rect(buf, w, h, cx + inset + 1, cy + inset + 1, cw - 2 * inset - 2, ch - 2 * inset - 2, r - 1, NAVY);
+    }
+    // Square-Kufic bands, top and (mirrored) bottom.
+    let cell = 4;
+    let cells = ((cw - 120) / cell) as usize;
+    let bx = cx + (cw - cells as i32 * cell) / 2;
+    for (x, y) in qr_art::kufic_band(cells) {
+        fill_solid(buf, w, h, bx + x as i32 * cell, cy + 24 + y as i32 * cell, cell, cell, GOLD);
+        fill_solid(buf, w, h, bx + x as i32 * cell, cy + ch - 24 - (y as i32 + 1) * cell, cell, cell, GOLD);
+    }
+    let centre = |g: &mut Glyphs, text: &[u8], size: i32| (cx + cw / 2 - g.measure(1, size, text) / 2);
+    let title: &[u8] = b"L E E L O O   M U L T I P A S S";
+    let tx = centre(g, title, 11);
+    draw_sans_bold(buf, w, h, g, tx, cy + 46, cw - 40, 11, title, GOLD);
+    let wink: &[u8] = b"W I N K";
+    let wx = centre(g, wink, 10);
+    draw_sans_sm(buf, w, h, g, wx, cy + 68, 80, wink, GOLD);
+    let ww = g.measure(1, 10, wink);
+    fill_solid(buf, w, h, wx - 70, cy + 75, 56, 1, GOLD);
+    fill_solid(buf, w, h, wx + ww + 14, cy + 75, 56, 1, GOLD);
+    // The code on ivory in a gold frame.
+    let (qx, qy) = (cx + (cw - qr_px as i32) / 2, cy + 98);
+    fill_rounded_rect(buf, w, h, qx - 8, qy - 8, qr_px as i32 + 16, qr_px as i32 + 16, 6, GOLD);
+    fill_rounded_rect(buf, w, h, qx - 7, qy - 7, qr_px as i32 + 14, qr_px as i32 + 14, 5, 0x000D_1626);
+    let done = matches!(sheet.shown, Shown::Added(_));
+    qr_art::paint(&sheet.code, qr_px, false, |x, y, p| {
+        let (px, py) = (qx + x as i32, qy + y as i32);
+        if px < 0 || py < 0 || px >= wi || py >= hi { return }
+        let k = p.ink as u32;
+        let mix = |a: u32, b: u32, sh: u32| (((a >> sh & 255) * (255 - k) + (b >> sh & 255) * k) / 255) << sh;
+        let mut c = mix(PAPER, INK, 16) | mix(PAPER, INK, 8) | mix(PAPER, INK, 0);
+        // Once the phone is in, the code fades: it has done its job.
+        if !matches!(sheet.shown, Shown::Code) { c = ((c >> 2) & 0x003F_3F3F) + 0x0060_5E58; }
+        buf[py as usize * w + px as usize] = c;
+    });
+    if !matches!(sheet.shown, Shown::Code) {
+        // A plain badge over the faded code says where things are.
+        let (bw, bh) = (qr_px as i32 - 40, 44);
+        let (bxx, byy) = (qx + 20, qy + qr_px as i32 / 2 - bh / 2);
+        fill_rounded_rect(buf, w, h, bxx, byy, bw, bh, 10, NAVY);
+        fill_rounded_rect(buf, w, h, bxx + 1, byy + 1, bw - 2, bh - 2, 9, 0x0017_2438);
+        let msg: &[u8] = match sheet.shown {
+            Shown::Connecting => b"Connecting to your phone...",
+            Shown::Approve => b"Approve on your phone",
+            Shown::Added(_) => b"Your phone is added",
+            Shown::Failed(_) => b"That didn't work",
+            Shown::Code => b"",
+        };
+        let mx = qx + qr_px as i32 / 2 - g.measure(1, 13, msg) / 2;
+        draw_sans_bold(buf, w, h, g, mx, byy + 15, bw - 20, 13, msg, if done { 0x0098_E2B4 } else { 0x00F3_EAD2 });
+    }
+    let help: &[u8] = match sheet.shown {
+        Shown::Code => b"Open your phone's camera and point it at the code.",
+        Shown::Connecting => b"Keep your phone close: Bluetooth is how it proves it is here.",
+        Shown::Approve => b"Use Face ID, your fingerprint or your phone's PIN.",
+        Shown::Added(_) => b"Sign in with it on the lock screen.",
+        Shown::Failed(_) => b"Close this and press Add Phone... to try again.",
+    };
+    let hx = centre(g, help, 12).max(cx + 20);
+    draw_sans_sm(buf, w, h, g, hx, qy + qr_px as i32 + 18, cw - 40, help, 0x00CF_D6E2);
+    if matches!(sheet.shown, Shown::Code) {
+        let mut t = *b"A new code in 0:00";
+        let left = sheet.left.min(599);
+        t[14] = b'0' + (left / 60) as u8;
+        t[16] = b'0' + (left % 60 / 10) as u8;
+        t[17] = b'0' + (left % 10) as u8;
+        let tx = centre(g, &t, 11);
+        draw_sans_sm(buf, w, h, g, tx, qy + qr_px as i32 + 40, cw - 40, &t, GOLD);
+    }
+    // Close (Done once the phone is in), under the card.
+    let act = UiAction::WinkClose;
+    let label: &[u8] = if done { b"Done" } else { b"Close" };
+    let (bw, bh) = (96, 28);
+    let (bx2, by2) = (cx + cw / 2 - bw / 2, cy + ch + 12);
+    draw_candy_button(buf, w, h, bx2, by2, bw, bh, 8, if done { ButtonStyle::Primary } else { ButtonStyle::Normal }, gui.btn_state(act), pal);
+    let lx = bx2 + bw / 2 - g.measure(1, 12, label) / 2;
+    draw_sans_bold(buf, w, h, g, lx, by2 + 8, bw - 10, 12, label, if done { pal.text_on_accent } else { pal.text });
+    gui.push_hit(bx2, by2, bw, bh, act);
+}
+
 fn render_password_modal(
     buf: &mut [u32],
     w: usize,
@@ -3985,6 +4110,29 @@ mod tests {
         cfg.set(id::ACCENT, 0x0038_BDF8).unwrap();
         let cyan = gui.palette(&cfg);
         assert_eq!(cyan.accent, 0x0038_BDF8);
+    }
+
+    #[test]
+    fn every_picture_swatch_is_clickable_at_its_centre() {
+        let m = Model::new(Config::new());
+        let mut g = Glyphs::new();
+        for (w, h, exists) in [(920usize, 640usize, true), (1280, 800, true), (920, 640, false), (1920, 1080, true)] {
+            let mut gui = GuiState::new();
+            gui.account.loaded = true;
+            gui.account.exists = exists;
+            if exists { gui.account.name[..7].copy_from_slice(b"Andreas"); gui.account.name_len = 7; }
+            gui.view = SidebarView::Accounts;
+            let mut buf = vec![0u32; w * h];
+            render_gui(&mut buf, w, h, &mut g, &mut gui, &m);
+            assert!(gui.hit_count < MAX_HITS, "hit list full at {w}x{h}");
+            let swatches: Vec<HitRect> = gui.hits[..gui.hit_count].iter().flatten().copied()
+                .filter(|r| matches!(r.action, UiAction::SetAvatarColour(_) | UiAction::SetAvatarLips(_))).collect();
+            assert_eq!(swatches.len(), AVATAR_COLOURS.len() + 2, "{w}x{h}");
+            for r in swatches {
+                let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
+                assert_eq!(gui.hit_at(cx, cy), Some(r.action), "{w}x{h} {:?} at {cx},{cy}", r.action);
+            }
+        }
     }
 
     #[test]
