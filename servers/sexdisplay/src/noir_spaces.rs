@@ -127,7 +127,7 @@ pub fn receive_overview_spaces(caller_pd: u32, a0: u64, a1: u64, a2: u64) -> boo
     if caller_pd != SHELL_PD {
         return false;
     }
-    let next_active = a0 != 0;
+    let next_active = OverviewSpacesState::wire_shows(a0);
     let Some(next) = OverviewSpacesState::decode(a0, a1, a2) else {
         return false;
     };

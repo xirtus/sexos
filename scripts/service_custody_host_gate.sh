@@ -273,6 +273,9 @@ rustc --edition=2021 -A dead_code --test tests/layout_plugin.rs -o "$TEST_DIR/la
 "$TEST_DIR/layout-plugin"
 # Hot corners (S5).
 rustc --edition=2021 -A dead_code --test tests/hot_corners.rs -o "$TEST_DIR/hot-corners"
+# Overview strip wire: the hide message must hide (EMPTY.wire() shows an empty strip).
+rustc --edition=2021 -A dead_code --crate-name space_slide --test crates/sex-pdx/src/space_slide.rs -o "$TEST_DIR/space-slide"
+"$TEST_DIR/space-slide"
 "$TEST_DIR/hot-corners"
 # Desktop widgets' words and layout (S5b).
 rustc --edition=2021 -A dead_code --test tests/desktop_widgets.rs -o "$TEST_DIR/desktop-widgets"
