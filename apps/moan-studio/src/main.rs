@@ -1028,7 +1028,15 @@ impl StudioApp {
                 t.meter = if self.playing && active { (0.25 + phase * 0.6).min(0.95) } else { 0.0 };
             }
         }
-        ctx.request_repaint();
+        // Frames as fast as they come only while sound is made (the audio feed and the
+        // playhead need them); otherwise a few a second keep the clock and meters
+        // honest, and input wakes it at once. A full window frame takes ~45 ms on the
+        // x17, so painting nonstop made the pointer stutter.
+        if self.playing || self.recording || self.typing.has_sound() {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
     }
 
     fn draw_menu_bar(&mut self, ui: &mut Ui) {
