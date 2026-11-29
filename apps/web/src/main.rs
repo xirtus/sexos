@@ -2873,9 +2873,12 @@ pub extern "C" fn _start() -> ! {
         let event = if let Some(e) = queued.take() { e } else { match b.next_due() {
             Some(due) => {
                 let now = sex_pdx::get_ticks();
-                match if due > now { b.window.next_within((due - now).min(look)) } else { b.window.poll() } {
+                // Agent control caps the wait so its requests are read; without it the
+                // window sleeps until the page's next timer, as before.
+                let capped = b.agent.on() && due > now && due - now > look;
+                match if capped { b.window.next_within(look) } else if due > now { b.window.next_within(due - now) } else { b.window.poll() } {
                     Some(e) => e,
-                    None => { if sex_pdx::get_ticks() >= due { b.tick_all(); } continue; }
+                    None => { if !capped { b.tick_all(); } continue; }
                 }
             }
             // Idle: wake now and then for Voyeur's questions.
