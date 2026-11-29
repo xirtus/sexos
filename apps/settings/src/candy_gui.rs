@@ -9,6 +9,8 @@
 
 #[path = "noir_ui.rs"]
 pub mod noir_ui;
+#[path = "panes.rs"]
+pub mod panes;
 
 pub use noir_ui::{
     draw_mono, draw_noir_card, draw_noir_slider, draw_noir_toggle, draw_noir_well, draw_sans,
@@ -18,7 +20,7 @@ pub use noir_ui::{
 #[cfg(test)]
 pub use noir_ui::{NOIR_CANVAS, NOIR_CARD, NOIR_SIDEBAR, NOIR_TOP_SPECULAR};
 
-use sex_config::{id, Config, Key, Kind, COLOUR_FILTERS, CORNER_ACTIONS, KEYS, LAYOUTS, PROGRAMS, WALLPAPERS, ZONES};
+use sex_config::{id, Config, Key, Kind, KEYS, LAYOUTS, ZONES};
 use sex_theme::candy_ui::{
     button_text_color, draw_candy_badge, draw_candy_button, draw_candy_panel, draw_candy_selection_row, draw_candy_toggle,
     draw_candy_swatch, fill_rounded_rect, mix_rgb, ButtonState, ButtonStyle, CandyPalette,
@@ -127,7 +129,7 @@ pub struct ProfilePreset {
 pub const PROFILES: [ProfilePreset; 4] = [
     ProfilePreset {
         name: "SexOS Noir Rose",
-        subtitle: "Obsidian dark canvas, SexOS Rose tint, frosted glass",
+        subtitle: "Dark theme, SexOS Rose tint, frosted glass",
         theme: 1,
         accent: 0x00F4_3F5E,
         reduce_transparency: 0,
@@ -139,7 +141,7 @@ pub const PROFILES: [ProfilePreset; 4] = [
     },
     ProfilePreset {
         name: "Noir Lavender",
-        subtitle: "Deep slate glass, Noir Lavender tint, SilkBar pills",
+        subtitle: "Dark theme, Noir Lavender tint, frosted glass",
         theme: 1,
         accent: 0x00A7_8BFA,
         reduce_transparency: 0,
@@ -151,7 +153,7 @@ pub const PROFILES: [ProfilePreset; 4] = [
     },
     ProfilePreset {
         name: "Ice Cyan Studio",
-        subtitle: "Crisp dark tiling, Ice Cyan tint, compact 4 px corners",
+        subtitle: "Dark theme, Ice Cyan tint, frosted glass",
         theme: 1,
         accent: 0x0038_BDF8,
         reduce_transparency: 0,
@@ -163,7 +165,7 @@ pub const PROFILES: [ProfilePreset; 4] = [
     },
     ProfilePreset {
         name: "Graphite Minimal",
-        subtitle: "Monochrome Graphite tint, opaque surfaces, floating",
+        subtitle: "Graphite tint, opaque surfaces, calm motion",
         theme: 1,
         accent: 0x0064_748B,
         reduce_transparency: 1,
@@ -487,11 +489,16 @@ pub enum SidebarView {
     Appearance,
     Network,
     Wifi,
+    Bluetooth,
+    Desktop,
     Sound,
     Display,
     Trackpad,
     Apps,
     Keyboard,
+    Accessibility,
+    Power,
+    DateTime,
     Privacy,
     Install,
     Updates,
@@ -863,69 +870,57 @@ pub struct SidebarItem {
     pub view: SidebarView,
     pub icon: Icon,
     pub badge_color: u32,
+    /// The schema page Tatami's keyboard model follows for this pane.
     pub schema_section: &'static str,
+    /// A small gap above this row groups the sidebar, as macOS does.
+    pub gap: bool,
 }
 
-pub const SIDEBAR_ITEMS: [SidebarItem; 11] = [
-    SidebarItem { label: "Appearance & Noir", view: SidebarView::Appearance, icon: Icon::Appearance, badge_color: 0x00F4_3F5E, schema_section: "appearance" },
-    SidebarItem { label: "Wi-Fi & Network", view: SidebarView::Network, icon: Icon::Network, badge_color: 0x003B_82F6, schema_section: "privacy" },
-    SidebarItem { label: "Sound", view: SidebarView::Sound, icon: Icon::Sound, badge_color: 0x00EF_4444, schema_section: "sound" },
-    SidebarItem { label: "Display", view: SidebarView::Display, icon: Icon::Display, badge_color: 0x000E_A5E9, schema_section: "display" },
-    SidebarItem { label: "Trackpad & Multitouch", view: SidebarView::Trackpad, icon: Icon::Trackpad, badge_color: 0x0064_748B, schema_section: "desktop" },
-    SidebarItem { label: "Apps & Close Behavior", view: SidebarView::Apps, icon: Icon::Apps, badge_color: 0x00A8_55F7, schema_section: "open" },
-    SidebarItem { label: "Keyboard & Prediction", view: SidebarView::Keyboard, icon: Icon::Keyboard, badge_color: 0x0063_66F1, schema_section: "keyboard" },
-    SidebarItem { label: "Privacy & Grants", view: SidebarView::Privacy, icon: Icon::Privacy, badge_color: 0x0010_B981, schema_section: "privacy" },
-    SidebarItem { label: "Storage & Disk Installer", view: SidebarView::Install, icon: Icon::Storage, badge_color: 0x00F5_9E0B, schema_section: "storage" },
-    SidebarItem { label: "Software Update", view: SidebarView::Updates, icon: Icon::Update, badge_color: 0x0038_BDF8, schema_section: "updates" },
-    SidebarItem { label: "About This SexOS", view: SidebarView::About, icon: Icon::About, badge_color: 0x00F4_3F5E, schema_section: "setup" },
+pub const SIDEBAR_ITEMS: [SidebarItem; 16] = [
+    SidebarItem { label: "Wi-Fi", view: SidebarView::Wifi, icon: Icon::Network, badge_color: 0x003B_82F6, schema_section: "privacy", gap: false },
+    SidebarItem { label: "Bluetooth", view: SidebarView::Bluetooth, icon: Icon::Bluetooth, badge_color: 0x0025_63EB, schema_section: "bluetooth", gap: false },
+    SidebarItem { label: "Appearance", view: SidebarView::Appearance, icon: Icon::Appearance, badge_color: 0x0033_3A4D, schema_section: "appearance", gap: true },
+    SidebarItem { label: "Desktop & Widgets", view: SidebarView::Desktop, icon: Icon::Desktop, badge_color: 0x0014_B8A6, schema_section: "desktop", gap: false },
+    SidebarItem { label: "Displays", view: SidebarView::Display, icon: Icon::Display, badge_color: 0x000E_A5E9, schema_section: "display", gap: false },
+    SidebarItem { label: "Sound", view: SidebarView::Sound, icon: Icon::Sound, badge_color: 0x00EF_4444, schema_section: "sound", gap: false },
+    SidebarItem { label: "Trackpad & Mouse", view: SidebarView::Trackpad, icon: Icon::Trackpad, badge_color: 0x0064_748B, schema_section: "pointer", gap: true },
+    SidebarItem { label: "Keyboard", view: SidebarView::Keyboard, icon: Icon::Keyboard, badge_color: 0x0063_66F1, schema_section: "keyboard", gap: false },
+    SidebarItem { label: "Accessibility", view: SidebarView::Accessibility, icon: Icon::Accessibility, badge_color: 0x0022_77F6, schema_section: "accessibility", gap: false },
+    SidebarItem { label: "Lock Screen & Power", view: SidebarView::Power, icon: Icon::Power, badge_color: 0x0016_A34A, schema_section: "session", gap: true },
+    SidebarItem { label: "Date & Time", view: SidebarView::DateTime, icon: Icon::Clock, badge_color: 0x0071_7A8C, schema_section: "time", gap: false },
+    SidebarItem { label: "Privacy & Security", view: SidebarView::Privacy, icon: Icon::Privacy, badge_color: 0x0010_B981, schema_section: "privacy", gap: false },
+    SidebarItem { label: "Apps & Notifications", view: SidebarView::Apps, icon: Icon::Apps, badge_color: 0x00A8_55F7, schema_section: "open", gap: false },
+    SidebarItem { label: "Storage", view: SidebarView::Install, icon: Icon::Storage, badge_color: 0x00F5_9E0B, schema_section: "storage", gap: true },
+    SidebarItem { label: "Software Update", view: SidebarView::Updates, icon: Icon::Update, badge_color: 0x0038_BDF8, schema_section: "updates", gap: false },
+    SidebarItem { label: "About", view: SidebarView::About, icon: Icon::About, badge_color: 0x00F4_3F5E, schema_section: "setup", gap: false },
 ];
 
 impl SidebarView {
+    /// The pane that shows a schema section's settings.
     pub fn from_section(sec: &str, idx: usize) -> Self {
         match sec {
-            "appearance" => SidebarView::Appearance,
-            "sound" => SidebarView::Sound,
-            "display" => SidebarView::Display,
-            "keyboard" => SidebarView::Keyboard,
-            "privacy" => SidebarView::Privacy,
-            "storage" => SidebarView::Install,
-            "updates" => SidebarView::Updates,
-            "setup" => SidebarView::About,
-            _ => SidebarView::SystemPage(idx),
+            "storage" => return SidebarView::Install,
+            "updates" => return SidebarView::Updates,
+            "setup" => return SidebarView::About,
+            "privacy" => return SidebarView::Privacy,
+            _ => {}
         }
+        KEYS.iter().find(|k| k.section() == sec).and_then(|k| panes::pane_of(k.id)).unwrap_or(SidebarView::SystemPage(idx))
     }
 
     pub fn active_sidebar_idx(self) -> usize {
-        let (pages, n) = model::pages();
-        match self {
-            SidebarView::Appearance => 0,
-            SidebarView::Network | SidebarView::Wifi => 1,
-            SidebarView::Sound => 2,
-            SidebarView::Display => 3,
-            SidebarView::Trackpad => 4,
-            SidebarView::Apps => 5,
-            SidebarView::Keyboard => 6,
-            SidebarView::Privacy => 7,
-            SidebarView::Install => 8,
-            SidebarView::Updates => 9,
-            SidebarView::About => 10,
-            SidebarView::SystemPage(idx) if idx < n => match pages[idx] {
-                "appearance" => 0,
-                "sound" => 2,
-                "desktop" | "display" | "accessibility" => 3,
-                "open" | "startup" | "notifications" => 5,
-                "keyboard" | "time" | "shortcuts" => 6,
-                "privacy" | "session" => 7,
-                "storage" => 8,
-                "updates" => 9,
-                "setup" => 10,
-                _ => 0,
-            },
-            SidebarView::SystemPage(_) => 0,
-        }
+        let view = match self {
+            SidebarView::Network => SidebarView::Wifi,
+            SidebarView::SystemPage(idx) => {
+                let (pages, n) = model::pages();
+                if idx >= n { return usize::MAX; }
+                match SidebarView::from_section(pages[idx], idx) { SidebarView::SystemPage(_) => return usize::MAX, v => v }
+            }
+            v => v,
+        };
+        SIDEBAR_ITEMS.iter().position(|it| it.view == view).unwrap_or(usize::MAX)
     }
 }
-
 /// Snapshot of editable desktop preferences for one-click Undo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PrefSnapshot {
@@ -1195,14 +1190,24 @@ pub enum UiAction {
     SetSettingValue(u16, i32),
     StepSetting(u16, bool),
     ToggleSetBit(u16, u8),
-    SetCornerRadius(usize),
-    SetTabBar(TabBarStyle),
-    SetTiling(TilingStyle),
-    SetCloseBehavior(CloseBehavior),
-    SetKeybinds(KeybindProfile),
-    ToggleTrackpad(u8),
-    TogglePrediction(u8),
-    ToggleWifiRadio,
+    /// Press on a slider: drag to change the key's value.
+    Slider(u16),
+    /// Open the key's pop-up menu.
+    OpenMenu(u16),
+    /// A press outside the open menu.
+    CloseMenu,
+    /// The first-start setup's row (`Setup::pick`).
+    SetupPick(usize),
+    SetupNext,
+    SetupBack,
+    /// "Set Up Later".
+    SetupSkip,
+    /// A click on a password box on the Account step (0 password, 1 confirm).
+    SetupFocus(u8),
+    /// A click on an answered step in the setup rail.
+    SetupGoto(usize),
+    /// The "Finish setting up" banner's button.
+    ResumeSetup,
     ApplyProfile(usize),
     Undo,
     ResetDefaults,
@@ -1248,8 +1253,39 @@ impl HitRect {
 }
 
 /// Settings GUI state (static / stack; zero heap).
+/// A slider's track as drawn, for turning pointer x into a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Track {
+    pub key: u16,
+    pub x: i32,
+    pub w: i32,
+    pub min: i32,
+    pub max: i32,
+}
+
+/// Where an open pop-up menu hangs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuAnchor {
+    pub key: u16,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+}
+
+const MAX_TRACKS: usize = 24;
+
 pub struct GuiState {
     pub view: SidebarView,
+    pub tracks: [Option<Track>; MAX_TRACKS],
+    pub track_count: usize,
+    pub anchors: [Option<MenuAnchor>; MAX_TRACKS],
+    pub anchor_count: usize,
+    /// The slider being dragged and the value it shows; saved on release.
+    pub drag: Option<Track>,
+    pub drag_value: i32,
+    pub menu: Option<MenuAnchor>,
+    pub menu_scroll: usize,
+    pub menu_rect: Option<HitRect>,
     pub search_focused: bool,
     pub search_selected: bool,
     pub scroll_y: i32,
@@ -1283,6 +1319,15 @@ impl GuiState {
     pub const fn new() -> Self {
         Self {
             view: SidebarView::Appearance,
+            tracks: [None; MAX_TRACKS],
+            track_count: 0,
+            anchors: [None; MAX_TRACKS],
+            anchor_count: 0,
+            drag: None,
+            drag_value: 0,
+            menu: None,
+            menu_scroll: 0,
+            menu_rect: None,
             search_focused: false,
             search_selected: false,
             scroll_y: 0,
@@ -1349,6 +1394,40 @@ impl GuiState {
 
     fn clear_hits(&mut self) {
         self.hit_count = 0;
+        self.track_count = 0;
+        self.anchor_count = 0;
+        self.menu_rect = None;
+    }
+
+    fn push_track(&mut self, t: Track) {
+        if self.track_count < MAX_TRACKS { self.tracks[self.track_count] = Some(t); self.track_count += 1; }
+    }
+
+    fn push_anchor(&mut self, key: u16, x: i32, y: i32, w: i32) {
+        if self.anchor_count < MAX_TRACKS { self.anchors[self.anchor_count] = Some(MenuAnchor { key, x, y, w }); self.anchor_count += 1; }
+    }
+
+    /// Leaves the setup screen's pressed and hovered buttons behind.
+    pub fn clear_for_window(&mut self) {
+        self.hovered = None;
+        self.pressed = None;
+        self.clear_hits();
+    }
+
+    /// The slider track drawn for `key` in the last frame.
+    pub fn track(&self, key: u16) -> Option<Track> {
+        self.tracks[..self.track_count].iter().flatten().copied().find(|t| t.key == key)
+    }
+
+    /// Opens `key`'s pop-up menu under its button, scrolled to the chosen value.
+    pub fn open_menu(&mut self, key: u16, value: i32) {
+        self.menu = self.anchors[..self.anchor_count].iter().flatten().copied().find(|a| a.key == key);
+        self.menu_scroll = (value.max(0) as usize).saturating_sub(5);
+    }
+
+    /// True when (`px`, `py`) is inside the open menu.
+    pub fn in_menu(&self, px: i32, py: i32) -> bool {
+        self.menu_rect.is_some_and(|r| r.contains(px, py))
     }
 
     fn push_hit(&mut self, x: i32, y: i32, w: i32, h: i32, action: UiAction) {
@@ -1413,7 +1492,7 @@ impl GuiState {
     }
 }
 
-/// Renders the entire macOS Ventura/Sequoia Dark-Mode Noir Tatami GUI.
+/// Renders the whole Tatami window: sidebar of panes, the chosen pane, any open menu.
 pub fn render_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut GuiState, m: &Model) {
     if w < 220 || h < 200 || buf.len() < w * h {
         return;
@@ -1422,12 +1501,11 @@ pub fn render_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut
     let pal = gui.palette(&m.values);
     let (wi, hi) = (w as i32, h as i32);
 
-    // Full Noir canvas & dark `#0B0D12` sidebar.
     fill_solid(buf, w, h, 0, 0, wi, hi, pal.bg);
     fill_solid(buf, w, h, 0, 0, SIDEBAR_W, hi, pal.panel);
     fill_solid(buf, w, h, SIDEBAR_W, 0, 1, hi, pal.specular);
 
-    // 1. Left Sidebar: Search Pill at Top.
+    // Sidebar: search field.
     let sbx = 12;
     let sby = 12;
     let sbw = SIDEBAR_W - 24;
@@ -1435,7 +1513,6 @@ pub fn render_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut
     let search_border = if gui.search_focused || m.searching() { pal.accent } else { pal.specular };
     draw_noir_well(buf, w, h, sbx, sby, sbw, sbh, 8, search_border, &pal);
     noir_ui::draw_icon(buf, w, h, g, sbx + 8, sby + 8, Icon::Search, pal.text_dim);
-
     if m.query_len == 0 {
         draw_sans(buf, w, h, g, sbx + 27, sby + 7, sbw - 38, b"Search", pal.text_dim);
         if gui.search_focused {
@@ -1451,7 +1528,6 @@ pub fn render_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut
         if gui.search_focused && !gui.search_selected {
             fill_solid(buf, w, h, sbx + 28 + qw, sby + 7, 1, 16, pal.accent);
         }
-        // Clear `x` pill.
         let cx = sbx + sbw - 22;
         fill_rounded_rect(buf, w, h, cx, sby + 7, 16, 16, 8, pal.control);
         draw_sans_sm(buf, w, h, g, cx + 5, sby + 7, 10, b"x", pal.text_dim);
@@ -1459,169 +1535,133 @@ pub fn render_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut
     }
     gui.push_hit(sbx, sby, if m.query_len > 0 { sbw - 24 } else { sbw }, sbh, UiAction::FocusSearch);
 
-    // 2. SexOS Machine / Profile Card below Search.
-    let prof_y = 50;
-    let prof_h = 48;
-    draw_noir_card(buf, w, h, sbx, prof_y, sbw, prof_h, 10, &pal);
-    fill_rounded_rect(buf, w, h, sbx + 8, prof_y + 9, 30, 30, 8, 0x0026_2122);
-    draw_sexos_lips(buf, w, h, sbx + 23, prof_y + 24, 22, true);
-    draw_sans_bold(buf, w, h, g, sbx + 45, prof_y + 8, sbw - 54, 13, b"SexOS", pal.text);
-    let sub_buf = if gui.about.slot_len > 0 {
-        let mut s = [0u8; 24];
+    // The machine card (About), when the window is tall enough for it and every pane.
+    let gaps = SIDEBAR_ITEMS.iter().filter(|it| it.gap).count() as i32;
+    let rows_n = SIDEBAR_ITEMS.len() as i32;
+    let with_card = hi >= 52 + 58 + rows_n * 30 + gaps * 12 + 12;
+    let mut sy = 52;
+    if with_card {
+        let prof_h = 48;
+        draw_noir_card(buf, w, h, sbx, sy, sbw, prof_h, 10, &pal);
+        fill_rounded_rect(buf, w, h, sbx + 8, sy + 9, 30, 30, 8, 0x0026_2122);
+        draw_sexos_lips(buf, w, h, sbx + 23, sy + 24, 22, true);
+        draw_sans_bold(buf, w, h, g, sbx + 45, sy + 8, sbw - 54, 13, b"SexOS", pal.text);
         let badge = gui.about.slot_badge();
-        let n = badge.len().min(12);
-        s[..n].copy_from_slice(&badge[..n]);
-        let suf = b" \xE2\x80\xA2 Noir";
-        let mlen = suf.len().min(s.len() - n);
-        s[n..n + mlen].copy_from_slice(&suf[..mlen]);
-        draw_sans_sm(buf, w, h, g, sbx + 45, prof_y + 25, sbw - 54, &s[..n + mlen], pal.text_dim);
-        ()
-    } else {
-        draw_sans_sm(buf, w, h, g, sbx + 45, prof_y + 25, sbw - 54, b"Local Machine", pal.text_dim);
-    };
-    let _ = sub_buf;
-    gui.push_hit(sbx, prof_y, sbw, prof_h, UiAction::SelectView(SidebarView::About));
-
-    // 3. 11 Color-Badged Category Rows.
+        let sub: &[u8] = if gui.about.slot_len > 0 { badge } else { b"This computer" };
+        draw_sans_sm(buf, w, h, g, sbx + 45, sy + 25, sbw - 54, sub, pal.text_dim);
+        gui.push_hit(sbx, sy, sbw, prof_h, UiAction::SelectView(SidebarView::About));
+        sy += prof_h + 10;
+    }
+    // Pane rows, as tall as fit (30 px down to 22 px), grouped by small gaps.
+    let pitch = ((hi - sy - 8 - gaps * 12) / rows_n).clamp(22, 30);
+    let row_h = pitch - 2;
     let active_idx = if m.searching() { usize::MAX } else { gui.view.active_sidebar_idx() };
-    let mut sy = 108;
     for (idx, item) in SIDEBAR_ITEMS.iter().enumerate() {
-        if sy + 28 > hi - 8 {
+        if item.gap && idx > 0 {
+            sy += 12;
+        }
+        if sy + row_h > hi - 4 {
             break;
         }
         let active = idx == active_idx;
         let act = UiAction::SelectView(item.view);
-        let hovered = gui.hovered == Some(act);
         if active {
-            fill_rounded_rect(buf, w, h, sbx, sy, sbw, 28, 7, pal.selection);
-            fill_rounded_rect(buf, w, h, sbx + 2, sy + 5, 3, 18, 2, pal.accent);
-        } else if hovered {
-            fill_rounded_rect(buf, w, h, sbx, sy, sbw, 28, 7, pal.control);
+            fill_rounded_rect(buf, w, h, sbx, sy, sbw, row_h, 7, pal.selection);
+        } else if gui.hovered == Some(act) {
+            fill_rounded_rect(buf, w, h, sbx, sy, sbw, row_h, 7, pal.control);
         }
-        draw_sidebar_badge(buf, w, h, g, sbx + 8, sy + 4, item.badge_color, item.icon);
-        draw_sans(
-            buf,
-            w,
-            h,
-            g,
-            sbx + 34,
-            sy + 6,
-            sbw - 40,
-            item.label.as_bytes(),
-            if active { pal.text } else { pal.text_dim },
-        );
-        gui.push_hit(sbx, sy, sbw, 28, act);
-        sy += 30;
+        draw_sidebar_badge(buf, w, h, g, sbx + 6, sy + (row_h - 20) / 2, item.badge_color, item.icon);
+        draw_sans(buf, w, h, g, sbx + 34, sy + (row_h - 16) / 2, sbw - 40, item.label.as_bytes(), if active { pal.text } else { pal.text_dim });
+        gui.push_hit(sbx, sy - (pitch - row_h) / 2, sbw, pitch, act);
+        sy += pitch;
     }
 
-    // 4. Right Content Header Bar (`HEADER_H = 48`).
-    let cx = SIDEBAR_W + 22;
-    let cw = (wi - SIDEBAR_W - 44).max(220);
-    fill_solid(buf, w, h, SIDEBAR_W + 1, 0, wi - SIDEBAR_W - 1, HEADER_H, pal.toolbar_top);
-    fill_solid(buf, w, h, SIDEBAR_W + 1, HEADER_H - 1, wi - SIDEBAR_W - 1, 1, pal.hairline);
-
+    // Header: the pane's title (Undo and Reset on Appearance, whose presets they undo).
+    let cx = SIDEBAR_W + 28;
+    let cw = (wi - SIDEBAR_W - 56).clamp(220, 760);
     let title: &[u8] = if m.searching() {
         b"Search Results"
     } else {
         match gui.view {
-            SidebarView::Appearance => b"Appearance & Noir",
-            SidebarView::Network | SidebarView::Wifi => b"Wi-Fi & Network",
-            SidebarView::Sound => b"Sound",
-            SidebarView::Display => b"Display",
-            SidebarView::Trackpad => b"Trackpad & Multitouch",
-            SidebarView::Apps => b"Apps & SilkBar Close Behavior",
-            SidebarView::Keyboard => b"Keyboard & Text Prediction",
-            SidebarView::Privacy => b"Privacy & Grants",
-            SidebarView::Install => b"Storage & Disk Installer",
-            SidebarView::Updates => b"Software Update",
-            SidebarView::About => b"About This SexOS",
             SidebarView::SystemPage(idx) => {
                 let (pages, n) = model::pages();
                 if idx < n { model::page_title(pages[idx]).as_bytes() } else { b"Settings" }
             }
+            SidebarView::Network => b"Wi-Fi",
+            v => SIDEBAR_ITEMS.iter().find(|it| it.view == v).map_or(&b"Settings"[..], |it| it.label.as_bytes()),
         }
     };
-    draw_sans_bold(buf, w, h, g, cx, 14, cw - 156, 16, title, pal.text);
-
-    // Undo & Reset buttons on header right.
+    let header_buttons = gui.view == SidebarView::Appearance && !m.searching();
     let reset_w = 64;
     let undo_w = 58;
     let reset_x = wi - reset_w - 16;
     let undo_x = reset_x - undo_w - 8;
     let btn_y = 10;
     let btn_h = 26;
-
     let undo_style = if gui.undo.is_some() { ButtonStyle::Normal } else { ButtonStyle::Disabled };
     let undo_state = if gui.undo.is_some() { gui.btn_state(UiAction::Undo) } else { ButtonState::Rest };
-    draw_candy_button(buf, w, h, undo_x, btn_y, undo_w, btn_h, 7, undo_style, undo_state, &pal);
-    draw_sans_sm(buf, w, h, g, undo_x + 15, btn_y + 6, undo_w - 12, b"Undo", button_text_color(undo_style, &pal));
-    if gui.undo.is_some() {
-        gui.push_hit(undo_x, btn_y, undo_w, btn_h, UiAction::Undo);
-    }
-
     let reset_state = gui.btn_state(UiAction::ResetDefaults);
-    draw_candy_button(buf, w, h, reset_x, btn_y, reset_w, btn_h, 7, ButtonStyle::Normal, reset_state, &pal);
-    draw_sans_sm(buf, w, h, g, reset_x + 15, btn_y + 6, reset_w - 12, b"Reset", button_text_color(ButtonStyle::Normal, &pal));
-    gui.push_hit(reset_x, btn_y, reset_w, btn_h, UiAction::ResetDefaults);
 
-    // 5. Main Scrollable Canvas Body.
-    let body_top = HEADER_H + 14;
+    // Body, scrolled under the header.
+    let body_top = HEADER_H + 18;
     let body_bottom = hi - STATUS_H - 8;
-    let content_y = body_top - gui.scroll_y;
-
-    let total_h = if m.searching() {
+    let mut content_y = body_top - gui.scroll_y;
+    let banner = m.values.value(id::SETUP_LATER) != 0 && !m.searching();
+    if banner {
+        render_setup_banner(buf, w, h, g, gui, &pal, cx, content_y, cw, body_top, body_bottom);
+        content_y += SETUP_BANNER_H;
+    }
+    let total_h = if banner { SETUP_BANNER_H } else { 0 } + if m.searching() {
         render_search_results(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom)
+    } else if let Some(groups) = panes::groups(gui.view) {
+        panes::render_groups(buf, w, h, g, gui, m, &pal, cx, content_y, cw, groups, body_top, body_bottom)
     } else {
         match gui.view {
             SidebarView::Appearance => render_appearance(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
-            SidebarView::Network => render_network(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
-            SidebarView::Wifi => {
+            SidebarView::Network | SidebarView::Wifi => {
                 render_wifi(buf, w, h, g, gui, &pal, cx, content_y, cw, (body_bottom - body_top).max(200));
                 (body_bottom - body_top).max(200)
             }
-            SidebarView::Sound => render_sound(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
-            SidebarView::Display => render_display(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
-            SidebarView::Trackpad => render_trackpad(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
-            SidebarView::Apps => render_apps(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
-            SidebarView::Keyboard => render_keyboard(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
             SidebarView::Privacy => render_privacy(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
             SidebarView::Install => render_storage_install(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
             SidebarView::Updates => render_updates(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
             SidebarView::About => render_about(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
-            SidebarView::SystemPage(_) => render_system_page(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
+            _ => render_system_page(buf, w, h, g, gui, m, &pal, cx, content_y, cw, body_top, body_bottom),
         }
     };
-    // Clamp scroll_y cleanly if window resized or switched to shorter page.
     let view_h = (body_bottom - body_top).max(60);
     let max_scroll = (total_h - view_h).max(0);
     if gui.scroll_y > max_scroll {
         gui.scroll_y = max_scroll;
     }
 
-    // Re-mask header & status bar over any scrolled content so text never bleeds into header/footer.
-    fill_solid(buf, w, h, SIDEBAR_W + 1, 0, wi - SIDEBAR_W - 1, HEADER_H, pal.toolbar_top);
+    // Header over any scrolled content.
+    fill_solid(buf, w, h, SIDEBAR_W + 1, 0, wi - SIDEBAR_W - 1, HEADER_H, pal.bg);
     fill_solid(buf, w, h, SIDEBAR_W + 1, HEADER_H - 1, wi - SIDEBAR_W - 1, 1, pal.hairline);
-    draw_sans_bold(buf, w, h, g, cx, 14, cw - 156, 16, title, pal.text);
-    draw_candy_button(buf, w, h, undo_x, btn_y, undo_w, btn_h, 7, undo_style, undo_state, &pal);
-    draw_sans_sm(buf, w, h, g, undo_x + 15, btn_y + 6, undo_w - 12, b"Undo", button_text_color(undo_style, &pal));
-    draw_candy_button(buf, w, h, reset_x, btn_y, reset_w, btn_h, 7, ButtonStyle::Normal, reset_state, &pal);
-    draw_sans_sm(buf, w, h, g, reset_x + 15, btn_y + 6, reset_w - 12, b"Reset", button_text_color(ButtonStyle::Normal, &pal));
+    draw_sans_bold(buf, w, h, g, cx, 14, cw - 156, 17, title, pal.text);
+    if header_buttons {
+        draw_candy_button(buf, w, h, undo_x, btn_y, undo_w, btn_h, 7, undo_style, undo_state, &pal);
+        draw_sans_sm(buf, w, h, g, undo_x + 15, btn_y + 6, undo_w - 12, b"Undo", button_text_color(undo_style, &pal));
+        if gui.undo.is_some() {
+            gui.push_hit(undo_x, btn_y, undo_w, btn_h, UiAction::Undo);
+        }
+        draw_candy_button(buf, w, h, reset_x, btn_y, reset_w, btn_h, 7, ButtonStyle::Normal, reset_state, &pal);
+        draw_sans_sm(buf, w, h, g, reset_x + 15, btn_y + 6, reset_w - 12, b"Reset", button_text_color(ButtonStyle::Normal, &pal));
+        gui.push_hit(reset_x, btn_y, reset_w, btn_h, UiAction::ResetDefaults);
+    }
 
-    // Password entry modal overlay (Ctrl+P or "Change Lock Password").
     if let Some(ref entry) = m.entry {
         render_password_modal(buf, w, h, g, gui, entry, m, &pal);
     }
 
-    // 6. Bottom Status Bar.
+    // Status line: what the last change did.
     let status_y = hi - STATUS_H;
-    fill_solid(buf, w, h, SIDEBAR_W + 1, status_y, wi - SIDEBAR_W - 1, STATUS_H, pal.panel);
-    fill_solid(buf, w, h, SIDEBAR_W + 1, status_y, wi - SIDEBAR_W - 1, 1, pal.hairline);
-    let status = if m.status_len > 0 {
-        &m.status[..m.status_len]
-    } else {
-        b"macOS Noir System Settings  \xE2\x80\xA2  Type to search  \xE2\x80\xA2  PgUp/PgDn pages  \xE2\x80\xA2  Ctrl+P password"
-    };
-    draw_sans_sm(buf, w, h, g, cx, status_y + 6, cw, status, pal.text_dim);
+    fill_solid(buf, w, h, SIDEBAR_W + 1, status_y, wi - SIDEBAR_W - 1, STATUS_H, pal.bg);
+    if m.status_len > 0 {
+        draw_sans_sm(buf, w, h, g, cx, status_y + 6, cw, &m.status[..m.status_len], pal.text_dim);
+    }
+
+    panes::render_menu(buf, w, h, g, gui, m, &pal);
 }
 
 /// Helper: draws a setting label + description + toggle switch inside a card row.
@@ -1697,166 +1737,6 @@ fn draw_segmented<F>(
     }
 }
 
-/// Helper: draws an interactive integer slider + `-` / `+` steppers + value pill.
-#[allow(clippy::too_many_arguments)]
-fn draw_slider_row(
-    buf: &mut [u32],
-    w: usize,
-    h: usize,
-    g: &mut Glyphs,
-    gui: &mut GuiState,
-    pal: &CandyPalette,
-    x: i32,
-    y: i32,
-    cw: i32,
-    key_id: u16,
-    label: &[u8],
-    val: i32,
-    min: i32,
-    max: i32,
-    unit: &[u8],
-    divider: bool,
-) {
-    if divider {
-        fill_solid(buf, w, h, x + 14, y, cw - 28, 1, pal.hairline);
-    }
-    draw_sans(buf, w, h, g, x + 14, y + 10, 220, label, pal.text);
-
-    // Numeric badge on right.
-    let mut vbuf = [0u8; 24];
-    let mut vn = format_i32_ascii(val, &mut vbuf);
-    let take = unit.len().min(vbuf.len() - vn);
-    vbuf[vn..vn + take].copy_from_slice(&unit[..take]);
-    vn += take;
-
-    let dec_act = UiAction::StepSetting(key_id, false);
-    let inc_act = UiAction::StepSetting(key_id, true);
-    let dec_x = x + cw - 116;
-    let inc_x = x + cw - 36;
-    draw_candy_button(buf, w, h, dec_x, y + 10, 22, 22, 6, ButtonStyle::Normal, gui.btn_state(dec_act), pal);
-    draw_sans_bold(buf, w, h, g, dec_x + 7, y + 12, 12, 13, b"-", pal.text);
-    gui.push_hit(dec_x, y + 8, 22, 26, dec_act);
-
-    let val_w = g.measure(2, 12, &vbuf[..vn]).min(50);
-    draw_mono(buf, w, h, g, dec_x + 26 + (52 - val_w) / 2, y + 13, 52, &vbuf[..vn], pal.accent);
-
-    draw_candy_button(buf, w, h, inc_x, y + 10, 22, 22, 6, ButtonStyle::Normal, gui.btn_state(inc_act), pal);
-    draw_sans_bold(buf, w, h, g, inc_x + 6, y + 12, 12, 13, b"+", pal.text);
-    gui.push_hit(inc_x, y + 8, 22, 26, inc_act);
-
-    // Interactive clickable slider segments across the track.
-    let sl_x = (x + 236).min(dec_x - 84);
-    let sl_w = (dec_x - sl_x - 14).max(72);
-    let hov = matches!(gui.hovered, Some(UiAction::SetSettingValue(k, _)) if k == key_id);
-    draw_noir_slider(buf, w, h, sl_x, y + 10, sl_w, val, min, max, hov, pal);
-
-    // Register 10 clickable target buckets along the slider track for smooth direct-click scrubbing.
-    let buckets = 10i32;
-    let bw = (sl_w / buckets).max(6);
-    for b in 0..buckets {
-        let bx = sl_x + b * bw;
-        let sw = if b + 1 == buckets { sl_x + sl_w - bx } else { bw };
-        let frac_num = if b + 1 == buckets { max - min } else { ((max - min) * b) / (buckets - 1) };
-        let target = (min + frac_num).clamp(min, max);
-        gui.push_hit(bx, y + 6, sw, 28, UiAction::SetSettingValue(key_id, target));
-    }
-}
-
-/// Helper: draws a `< value >` choice stepper row.
-#[allow(clippy::too_many_arguments)]
-fn draw_choice_row(
-    buf: &mut [u32],
-    w: usize,
-    h: usize,
-    g: &mut Glyphs,
-    gui: &mut GuiState,
-    pal: &CandyPalette,
-    x: i32,
-    y: i32,
-    cw: i32,
-    key_id: u16,
-    label: &[u8],
-    value_text: &[u8],
-    divider: bool,
-) {
-    if divider {
-        fill_solid(buf, w, h, x + 14, y, cw - 28, 1, pal.hairline);
-    }
-    draw_sans(buf, w, h, g, x + 14, y + 11, (cw - 220).max(90), label, pal.text);
-
-    let dec = UiAction::StepSetting(key_id, false);
-    let inc = UiAction::StepSetting(key_id, true);
-    let inc_x = x + cw - 36;
-    let dec_x = x + cw - 192;
-    draw_candy_button(buf, w, h, dec_x, y + 9, 24, 22, 6, ButtonStyle::Normal, gui.btn_state(dec), pal);
-    draw_sans_bold(buf, w, h, g, dec_x + 8, y + 11, 14, 12, b"<", pal.text);
-    gui.push_hit(dec_x, y + 7, 24, 26, dec);
-
-    let vw = g.measure(0, 12, value_text).min(120);
-    draw_sans(buf, w, h, g, dec_x + 28 + (126 - vw) / 2, y + 11, 126, value_text, pal.accent);
-
-    draw_candy_button(buf, w, h, inc_x, y + 9, 24, 22, 6, ButtonStyle::Normal, gui.btn_state(inc), pal);
-    draw_sans_bold(buf, w, h, g, inc_x + 8, y + 11, 14, 12, b">", pal.text);
-    gui.push_hit(inc_x, y + 7, 24, 26, inc);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_live_preview(
-    buf: &mut [u32],
-    w: usize,
-    h: usize,
-    g: &mut Glyphs,
-    gui: &GuiState,
-    m: &Model,
-    pal: &CandyPalette,
-    x: i32,
-    y: i32,
-    cw: i32,
-) -> i32 {
-    let ph = 92;
-    let r = CORNER_RADII[gui.corner_radius_idx.min(CORNER_RADII.len() - 1)].1 as i32;
-    let theme_val = m.values.value(id::THEME);
-    let frosted = m.values.value(id::REDUCE_TRANSPARENCY) == 0;
-    draw_noir_card(buf, w, h, x, y, cw, ph, r.max(8), pal);
-
-    // Mini desktop bar preview reflecting desktop `appearance.theme` (Light vs Dark vs High Contrast).
-    let mini_bar_bg = match theme_val {
-        0 => 0x00ED_E9F6,
-        2 => 0x0000_0000,
-        _ => 0x000E_1119,
-    };
-    let mini_bar_fg = match theme_val {
-        0 => 0x001E_162E,
-        _ => pal.text,
-    };
-    fill_rounded_rect(buf, w, h, x + 2, y + 2, cw - 4, 26, (r - 2).max(4), mini_bar_bg);
-    fill_rounded_rect(buf, w, h, x + 12, y + 10, 10, 10, 5, 0x00FF_5F57);
-    fill_rounded_rect(buf, w, h, x + 26, y + 10, 10, 10, 5, 0x00FE_BC2E);
-    fill_rounded_rect(buf, w, h, x + 40, y + 10, 10, 10, 5, 0x0028_C840);
-    draw_sans_bold(buf, w, h, g, x + 60, y + 8, cw - 200, 12, b"Live Desktop Preview", mini_bar_fg);
-
-    let mode_lbl: &[u8] = match theme_val {
-        0 => b"Light Bar",
-        2 => b"High Contrast",
-        _ => b"Noir Dark",
-    };
-    draw_candy_badge(buf, w, h, x + cw - 98, y + 6, 86, 18, pal.accent, pal);
-    let mlw = g.measure(1, 11, mode_lbl).min(78);
-    draw_sans_bold(buf, w, h, g, x + cw - 98 + (86 - mlw) / 2, y + 7, 78, 11, mode_lbl, pal.text_on_accent);
-
-    // Preview pills inside body.
-    draw_candy_button(buf, w, h, x + 14, y + 40, 118, 28, r, ButtonStyle::Primary, ButtonState::Rest, pal);
-    draw_sans_bold(buf, w, h, g, x + 28, y + 47, 94, 12, b"Accent Action", pal.text_on_accent);
-
-    let wall_name = WALLPAPERS.get(m.values.value(id::WALLPAPER) as usize).copied().unwrap_or("sexos");
-    draw_candy_button(buf, w, h, x + 142, y + 40, 134, 28, r, ButtonStyle::Normal, ButtonState::Rest, pal);
-    draw_sans(buf, w, h, g, x + 154, y + 47, 112, wall_name.as_bytes(), pal.text);
-
-    draw_sans_sm(buf, w, h, g, x + cw - 134, y + 47, 68, if frosted { b"Frosted" } else { b"Opaque" }, pal.text_dim);
-    draw_noir_toggle(buf, w, h, x + cw - 58, y + 43, 42, 22, frosted, ButtonState::Rest, pal);
-    ph
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_appearance(
     buf: &mut [u32],
@@ -1873,11 +1753,10 @@ fn render_appearance(
     _bot: i32,
 ) -> i32 {
     let start_y = y;
-    y += render_live_preview(buf, w, h, g, gui, m, pal, x, y, cw) + 12;
 
     // Theme Mode Card.
     draw_noir_card(buf, w, h, x, y, cw, 66, 10, pal);
-    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 12, b"Desktop Theme Mode", pal.text);
+    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 12, b"Theme", pal.text);
     let cur_theme = m.values.value(id::THEME).clamp(0, 2) as usize;
     draw_segmented(
         buf,
@@ -1889,7 +1768,7 @@ fn render_appearance(
         x + 14,
         y + 30,
         cw - 28,
-        &[b"Light", b"Noir Dark", b"High Contrast"],
+        &[b"Light", b"Dark", b"High Contrast"],
         cur_theme,
         |i| UiAction::SetTheme(i as i32),
     );
@@ -1897,7 +1776,7 @@ fn render_appearance(
 
     // 4 Accent Tints Picker Card.
     draw_noir_card(buf, w, h, x, y, cw, 82, 10, pal);
-    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 12, b"Accent Tint", pal.text);
+    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 12, b"Accent colour", pal.text);
     let cur_accent = (m.values.value(id::ACCENT) as u32) & 0x00FF_FFFF;
     let card_gap = 10;
     let tint_w = ((cw - 28 - card_gap * 3) / 4).max(76);
@@ -1928,13 +1807,13 @@ fn render_appearance(
     }
     y += 94;
 
-    // Glass, Animations, Wallpaper & Desktop Widgets grouped card.
-    draw_noir_card(buf, w, h, x, y, cw, 212, 10, pal);
+    // Glass and motion.
+    draw_noir_card(buf, w, h, x, y, cw, 98, 10, pal);
     let frosted_on = m.values.value(id::REDUCE_TRANSPARENCY) == 0;
     draw_toggle_row(
         buf, w, h, g, gui, pal, x, y, cw,
-        b"Frosted Glass & Translucent Panels",
-        b"Disable to make SilkBar and popovers solid opaque",
+        b"Translucent glass",
+        b"SilkBar, menus and popovers blur what is behind them",
         frosted_on,
         UiAction::ToggleFrostedGlass,
         false,
@@ -1942,36 +1821,16 @@ fn render_appearance(
     let anim_on = m.values.value(id::ANIMATIONS) != 0;
     draw_toggle_row(
         buf, w, h, g, gui, pal, x, y + 48, cw,
-        b"Smooth Motion & Window Animations",
-        b"Fluid transitions across Spaces and SilkBar",
+        b"Animations",
+        b"Windows, desktops and the SilkBar move smoothly",
         anim_on,
         UiAction::ToggleAnimations,
         true,
     );
-    let wall = WALLPAPERS.get(m.values.value(id::WALLPAPER) as usize).copied().unwrap_or("sexos");
-    draw_choice_row(buf, w, h, g, gui, pal, x, y + 96, cw, id::WALLPAPER, b"Desktop Wallpaper", wall.as_bytes(), true);
-    let widgets_on = m.values.value(id::WIDGETS) != 0;
-    draw_toggle_row(
-        buf, w, h, g, gui, pal, x, y + 136, cw,
-        b"Desktop Clock & System Widgets",
-        b"",
-        widgets_on,
-        UiAction::ToggleBoolSetting(id::WIDGETS),
-        true,
-    );
-    let weather_on = m.values.value(id::WEATHER) != 0;
-    draw_toggle_row(
-        buf, w, h, g, gui, pal, x, y + 174, cw,
-        b"Weather Widget (Open-Meteo)",
-        b"",
-        weather_on,
-        UiAction::ToggleBoolSetting(id::WEATHER),
-        true,
-    );
-    y += 224;
+    y += 118;
 
     // One-click Noir Presets.
-    draw_sans_bold(buf, w, h, g, x + 2, y, cw, 12, b"One-Click Noir Presets", pal.text_dim);
+    draw_sans_bold(buf, w, h, g, x + 2, y, cw, 12, b"Presets", pal.text_dim);
     y += 20;
     for (idx, p) in PROFILES.iter().enumerate() {
         let act = UiAction::ApplyProfile(idx);
@@ -1997,412 +1856,6 @@ fn render_appearance(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_network(
-    buf: &mut [u32],
-    w: usize,
-    h: usize,
-    g: &mut Glyphs,
-    gui: &mut GuiState,
-    m: &Model,
-    pal: &CandyPalette,
-    x: i32,
-    mut y: i32,
-    cw: i32,
-    _top: i32,
-    _bot: i32,
-) -> i32 {
-    let start_y = y;
-    // Wi-Fi Radio & Status Card.
-    draw_noir_card(buf, w, h, x, y, cw, 98, 10, pal);
-    draw_sidebar_badge(buf, w, h, g, x + 14, y + 14, 0x003B_82F6, Icon::Network);
-    draw_sans_bold(buf, w, h, g, x + 44, y + 14, cw - 140, 14, b"Wi-Fi & SexNet TLS", pal.text);
-    let status_lbl: &[u8] = if gui.wifi_enabled { b"Enabled" } else { b"Off" };
-    draw_candy_badge(buf, w, h, x + cw - 134, y + 14, 64, 20, if gui.wifi_enabled { pal.mint } else { pal.control }, pal);
-    draw_sans_bold(buf, w, h, g, x + cw - 122, y + 17, 50, 11, status_lbl, if gui.wifi_enabled { 0x000B_0D12 } else { pal.text_dim });
-    draw_noir_toggle(buf, w, h, x + cw - 58, y + 13, 42, 22, gui.wifi_enabled, gui.btn_state(UiAction::ToggleWifiRadio), pal);
-    gui.push_hit(x + cw - 62, y + 10, 54, 28, UiAction::ToggleWifiRadio);
-
-    fill_solid(buf, w, h, x + 14, y + 48, cw - 28, 1, pal.hairline);
-    draw_sans_sm(
-        buf, w, h, g, x + 14, y + 58, cw - 28,
-        b"Click the SilkBar Wi-Fi icon to scan nearby SSIDs, enter WPA2/WPA3 passphrases,",
-        pal.text_dim,
-    );
-    draw_sans_sm(
-        buf, w, h, g, x + 14, y + 74, cw - 28,
-        b"or manage wired DHCP & TLS trust roots via SexNet.",
-        pal.text_dim,
-    );
-    y += 110;
-
-    // Network Permission Policy.
-    draw_noir_card(buf, w, h, x, y, cw, 82, 10, pal);
-    draw_sans_bold(buf, w, h, g, x + 14, y + 12, cw - 28, 13, b"First-Run Program Network Access", pal.text);
-    let net_def = m.values.value(id::FIRST_RUN_NETWORK).clamp(0, 2) as usize;
-    draw_segmented(
-        buf, w, h, g, gui, pal, x + 14, y + 40, cw - 28,
-        &[b"Ask First", b"Deny", b"Allow"],
-        net_def,
-        |i| UiAction::SetSettingValue(id::FIRST_RUN_NETWORK, i as i32),
-    );
-    y += 94;
-
-    // Network Time Sync.
-    draw_noir_card(buf, w, h, x, y, cw, 50, 10, pal);
-    let ntp = m.values.value(id::NTP) != 0;
-    draw_toggle_row(
-        buf, w, h, g, gui, pal, x, y + 2, cw,
-        b"Automatic Network Time (NTP)",
-        b"Sync system clock securely over SexNet",
-        ntp,
-        UiAction::ToggleBoolSetting(id::NTP),
-        false,
-    );
-    y += 62;
-    y - start_y
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_sound(
-    buf: &mut [u32],
-    w: usize,
-    h: usize,
-    g: &mut Glyphs,
-    gui: &mut GuiState,
-    m: &Model,
-    pal: &CandyPalette,
-    x: i32,
-    mut y: i32,
-    cw: i32,
-    _top: i32,
-    _bot: i32,
-) -> i32 {
-    let start_y = y;
-    draw_noir_card(buf, w, h, x, y, cw, 92, 10, pal);
-    draw_sans_bold(buf, w, h, g, x + 14, y + 12, cw - 28, 13, b"Output Volume (SexBell Audio Mixer)", pal.text);
-    let vol = m.values.value(id::VOLUME);
-    draw_slider_row(buf, w, h, g, gui, pal, x, y + 38, cw, id::VOLUME, b"Master Volume", vol, 0, 100, b"%", false);
-    y += 104;
-
-    draw_noir_card(buf, w, h, x, y, cw, 82, 10, pal);
-    draw_sans_bold(buf, w, h, g, x + 14, y + 12, cw - 28, 13, b"First-Run Microphone Access", pal.text);
-    let mic_def = m.values.value(id::FIRST_RUN_MICROPHONE).clamp(0, 2) as usize;
-    draw_segmented(
-        buf, w, h, g, gui, pal, x + 14, y + 40, cw - 28,
-        &[b"Ask First", b"Deny", b"Allow"],
-        mic_def,
-        |i| UiAction::SetSettingValue(id::FIRST_RUN_MICROPHONE, i as i32),
-    );
-    y += 94;
-    y - start_y
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_display(
-    buf: &mut [u32],
-    w: usize,
-    h: usize,
-    g: &mut Glyphs,
-    gui: &mut GuiState,
-    m: &Model,
-    pal: &CandyPalette,
-    x: i32,
-    mut y: i32,
-    cw: i32,
-    _top: i32,
-    _bot: i32,
-) -> i32 {
-    let start_y = y;
-    // Scale Selector Card.
-    draw_noir_card(buf, w, h, x, y, cw, 74, 10, pal);
-    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 13, b"Display Resolution Scale", pal.text);
-    let scale = m.values.value(id::SCALE).clamp(0, 3) as usize;
-    draw_segmented(
-        buf, w, h, g, gui, pal, x + 14, y + 34, cw - 28,
-        &[b"Automatic", b"1x (Standard)", b"2x (HiDPI)", b"3x (Large)"],
-        scale,
-        |i| UiAction::SetSettingValue(id::SCALE, i as i32),
-    );
-    y += 86;
-
-    // Night Light & Vision Card.
-    draw_noir_card(buf, w, h, x, y, cw, 180, 10, pal);
-    let nl = m.values.value(id::NIGHT_LIGHT);
-    draw_slider_row(buf, w, h, g, gui, pal, x, y + 6, cw, id::NIGHT_LIGHT, b"Night Light Warmth (0-3)", nl, 0, 3, b"", false);
-    let mag = m.values.value(id::MAGNIFIER_ZOOM);
-    draw_slider_row(buf, w, h, g, gui, pal, x, y + 48, cw, id::MAGNIFIER_ZOOM, b"Magnifier Zoom (quarters)", mag, 4, 32, b"/4x", true);
-    let cf_idx = m.values.value(id::COLOUR_FILTER) as usize;
-    let cf_name = COLOUR_FILTERS.get(cf_idx).copied().unwrap_or("Off");
-    draw_choice_row(buf, w, h, g, gui, pal, x, y + 92, cw, id::COLOUR_FILTER, b"Colour Filter", cf_name.as_bytes(), true);
-    let sr = m.values.value(id::SCREEN_READER) != 0;
-    draw_toggle_row(buf, w, h, g, gui, pal, x, y + 134, cw, b"Screen Reader (Whisper Voice)", b"", sr, UiAction::ToggleBoolSetting(id::SCREEN_READER), true);
-    y += 192;
-
-    // Hot Corners Card.
-    draw_noir_card(buf, w, h, x, y, cw, 178, 10, pal);
-    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 12, b"Hot Corners", pal.text);
-    for (idx, (kid, lbl)) in [
-        (id::CORNER_TOP_LEFT, &b"Top-Left Corner"[..]),
-        (id::CORNER_TOP_RIGHT, &b"Top-Right Corner"[..]),
-        (id::CORNER_BOTTOM_LEFT, &b"Bottom-Left Corner"[..]),
-        (id::CORNER_BOTTOM_RIGHT, &b"Bottom-Right Corner"[..]),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let val = m.values.value(*kid) as usize;
-        let cname = CORNER_ACTIONS.get(val).copied().unwrap_or("none");
-        draw_choice_row(buf, w, h, g, gui, pal, x, y + 28 + idx as i32 * 36, cw, *kid, lbl, cname.as_bytes(), idx > 0);
-    }
-    y += 190;
-    y - start_y
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_trackpad(
-    buf: &mut [u32],
-    w: usize,
-    h: usize,
-    g: &mut Glyphs,
-    gui: &mut GuiState,
-    m: &Model,
-    pal: &CandyPalette,
-    x: i32,
-    mut y: i32,
-    cw: i32,
-    _top: i32,
-    _bot: i32,
-) -> i32 {
-    let start_y = y;
-    y += render_live_preview(buf, w, h, g, gui, m, pal, x, y, cw) + 12;
-
-    // Multitouch Gestures Card.
-    draw_noir_card(buf, w, h, x, y, cw, 198, 10, pal);
-    draw_toggle_row(
-        buf, w, h, g, gui, pal, x, y, cw,
-        b"Tap to Click",
-        b"Tap trackpad lightly with one finger to click",
-        gui.trackpad_tap_click,
-        UiAction::ToggleTrackpad(0),
-        false,
-    );
-    draw_toggle_row(
-        buf, w, h, g, gui, pal, x, y + 48, cw,
-        b"Natural Scrolling",
-        b"Content tracks finger movement direction",
-        gui.trackpad_natural_scroll,
-        UiAction::ToggleTrackpad(1),
-        true,
-    );
-    draw_toggle_row(
-        buf, w, h, g, gui, pal, x, y + 96, cw,
-        b"Three-Finger Horizontal Swipe Between Spaces",
-        b"Switch workspaces smoothly with 3-finger gestures",
-        gui.trackpad_three_finger_spaces,
-        UiAction::ToggleTrackpad(2),
-        true,
-    );
-    draw_toggle_row(
-        buf, w, h, g, gui, pal, x, y + 144, cw,
-        b"Four-Finger Pinch / Swipe Up for Overview",
-        b"Open Space Expose & Mission Overview",
-        gui.trackpad_four_finger_overview,
-        UiAction::ToggleTrackpad(3),
-        true,
-    );
-    y += 210;
-
-    // Window Tiling & Corner Radius Card.
-    draw_noir_card(buf, w, h, x, y, cw, 134, 10, pal);
-    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 12, b"Window Tiling Behavior", pal.text);
-    draw_segmented(
-        buf, w, h, g, gui, pal, x + 14, y + 32, cw - 28,
-        &[
-            TilingStyle::HybridCandy.label().as_bytes(),
-            TilingStyle::HyprlandMaster.label().as_bytes(),
-            TilingStyle::KdeFloat.label().as_bytes(),
-        ],
-        match gui.tiling {
-            TilingStyle::HybridCandy => 0,
-            TilingStyle::HyprlandMaster => 1,
-            TilingStyle::KdeFloat => 2,
-        },
-        |i| UiAction::SetTiling([TilingStyle::HybridCandy, TilingStyle::HyprlandMaster, TilingStyle::KdeFloat][i]),
-    );
-    draw_sans_bold(buf, w, h, g, x + 14, y + 72, cw - 28, 12, b"Window Corner Radius", pal.text);
-    draw_segmented(
-        buf, w, h, g, gui, pal, x + 14, y + 94, cw - 28,
-        &[b"4 px", b"8 px", b"12 px"],
-        gui.corner_radius_idx.min(2),
-        UiAction::SetCornerRadius,
-    );
-    y += 146;
-    y - start_y
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_apps(
-    buf: &mut [u32],
-    w: usize,
-    h: usize,
-    g: &mut Glyphs,
-    gui: &mut GuiState,
-    m: &Model,
-    pal: &CandyPalette,
-    x: i32,
-    mut y: i32,
-    cw: i32,
-    _top: i32,
-    _bot: i32,
-) -> i32 {
-    let start_y = y;
-    // SilkBar Close Behavior & Chrome Card.
-    draw_noir_card(buf, w, h, x, y, cw, 134, 10, pal);
-    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 12, b"SilkBar Close Button Behavior", pal.text);
-    draw_segmented(
-        buf, w, h, g, gui, pal, x + 14, y + 32, cw - 28,
-        &[
-            CloseBehavior::QuitApp.label().as_bytes(),
-            CloseBehavior::MinimizeDock.label().as_bytes(),
-            CloseBehavior::AskFirst.label().as_bytes(),
-        ],
-        match gui.close_behavior {
-            CloseBehavior::QuitApp => 0,
-            CloseBehavior::MinimizeDock => 1,
-            CloseBehavior::AskFirst => 2,
-        },
-        |i| UiAction::SetCloseBehavior([CloseBehavior::QuitApp, CloseBehavior::MinimizeDock, CloseBehavior::AskFirst][i]),
-    );
-    draw_sans_bold(buf, w, h, g, x + 14, y + 72, cw - 28, 12, b"Tab Bar & Window Chrome Style", pal.text);
-    draw_segmented(
-        buf, w, h, g, gui, pal, x + 14, y + 94, cw - 28,
-        &[TabBarStyle::SilkPill.label().as_bytes(), TabBarStyle::Classic.label().as_bytes()],
-        match gui.tab_bar { TabBarStyle::SilkPill => 0, TabBarStyle::Classic => 1 },
-        |i| UiAction::SetTabBar([TabBarStyle::SilkPill, TabBarStyle::Classic][i]),
-    );
-    y += 146;
-
-    // Default Applications Card.
-    draw_noir_card(buf, w, h, x, y, cw, 206, 10, pal);
-    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 12, b"Default Applications", pal.text);
-    let defs: [(u16, &[u8]); 5] = [
-        (id::OPEN_PDF, b"PDF Documents"),
-        (id::OPEN_IMAGE, b"Images & Photos"),
-        (id::OPEN_VIDEO, b"Videos"),
-        (id::OPEN_AUDIO, b"Music & Audio"),
-        (id::OPEN_PAGE, b"Web Links"),
-    ];
-    for (idx, (kid, lbl)) in defs.iter().enumerate() {
-        let mut vbuf = [0u8; 32];
-        let vlen = sex_config::key(*kid).map_or(0, |k| model::show_value(k, m.values.value(*kid), &mut vbuf));
-        draw_choice_row(buf, w, h, g, gui, pal, x, y + 26 + idx as i32 * 35, cw, *kid, lbl, &vbuf[..vlen], idx > 0);
-    }
-    y += 218;
-
-    // Startup Programs Card (`PROGRAMS` toggles).
-    let row_h = 34;
-    let card_h = 34 + PROGRAMS.len() as i32 * row_h;
-    draw_noir_card(buf, w, h, x, y, cw, card_h, 10, pal);
-    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 12, b"Open at Login (Startup Programs)", pal.text);
-    for (i, prog) in PROGRAMS.iter().enumerate() {
-        let ry = y + 32 + i as i32 * row_h;
-        if i > 0 {
-            fill_solid(buf, w, h, x + 14, ry, cw - 28, 1, pal.hairline);
-        }
-        draw_sans(buf, w, h, g, x + 14, ry + 8, cw - 150, prog.as_bytes(), pal.text);
-        let on = m.values.holds(id::STARTUP, i);
-        let act = UiAction::ToggleSetBit(id::STARTUP, i as u8);
-        draw_noir_toggle(buf, w, h, x + cw - 56, ry + 6, 42, 22, on, gui.btn_state(act), pal);
-        gui.push_hit(x + cw - 62, ry + 2, 54, 30, act);
-    }
-    y += card_h + 12;
-    y - start_y
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_keyboard(
-    buf: &mut [u32],
-    w: usize,
-    h: usize,
-    g: &mut Glyphs,
-    gui: &mut GuiState,
-    m: &Model,
-    pal: &CandyPalette,
-    x: i32,
-    mut y: i32,
-    cw: i32,
-    _top: i32,
-    _bot: i32,
-) -> i32 {
-    let start_y = y;
-    // Key Repeat & Layout Card.
-    draw_noir_card(buf, w, h, x, y, cw, 174, 10, pal);
-    let lay = LAYOUTS.get(m.values.value(id::LAYOUT) as usize).copied().unwrap_or("us");
-    draw_choice_row(buf, w, h, g, gui, pal, x, y + 4, cw, id::LAYOUT, b"Keyboard Layout", lay.as_bytes(), false);
-    draw_slider_row(buf, w, h, g, gui, pal, x, y + 42, cw, id::REPEAT_DELAY, b"Key Repeat Delay", m.values.value(id::REPEAT_DELAY), 150, 1000, b"ms", true);
-    draw_slider_row(buf, w, h, g, gui, pal, x, y + 86, cw, id::REPEAT_RATE, b"Key Repeat Rate", m.values.value(id::REPEAT_RATE), 2, 60, b"/s", true);
-    let caps = m.values.value(id::CAPS_AS_CTRL) != 0;
-    draw_toggle_row(buf, w, h, g, gui, pal, x, y + 130, cw, b"Caps Lock Acts as Control", b"", caps, UiAction::ToggleBoolSetting(id::CAPS_AS_CTRL), true);
-    y += 186;
-
-    // Text Prediction & Typing Assistance Card.
-    draw_noir_card(buf, w, h, x, y, cw, 214, 10, pal);
-    draw_toggle_row(
-        buf, w, h, g, gui, pal, x, y, cw,
-        b"Inline Text Prediction & Autocomplete",
-        b"Suggest words in Jot, Spindle, and search fields",
-        gui.text_prediction,
-        UiAction::TogglePrediction(0),
-        false,
-    );
-    draw_toggle_row(
-        buf, w, h, g, gui, pal, x, y + 48, cw,
-        b"Check Spelling & Auto-Correct",
-        b"Underline typos and auto-fix common spelling slips",
-        gui.text_autocorrect,
-        UiAction::TogglePrediction(1),
-        true,
-    );
-    draw_toggle_row(buf, w, h, g, gui, pal, x, y + 96, cw, b"Sticky Keys", b"", m.values.value(id::STICKY_KEYS) != 0, UiAction::ToggleBoolSetting(id::STICKY_KEYS), true);
-    draw_toggle_row(buf, w, h, g, gui, pal, x, y + 134, cw, b"Slow Keys", b"", m.values.value(id::SLOW_KEYS) != 0, UiAction::ToggleBoolSetting(id::SLOW_KEYS), true);
-    draw_toggle_row(buf, w, h, g, gui, pal, x, y + 172, cw, b"Bounce Keys", b"", m.values.value(id::BOUNCE_KEYS) != 0, UiAction::ToggleBoolSetting(id::BOUNCE_KEYS), true);
-    y += 226;
-
-    // Date & Time Card.
-    draw_noir_card(buf, w, h, x, y, cw, 82, 10, pal);
-    let tz = ZONES.get(m.values.value(id::ZONE) as usize).copied().unwrap_or("UTC");
-    draw_choice_row(buf, w, h, g, gui, pal, x, y + 4, cw, id::ZONE, b"Time Zone", tz.as_bytes(), false);
-    draw_toggle_row(buf, w, h, g, gui, pal, x, y + 40, cw, b"24-Hour Clock", b"", m.values.value(id::HOUR24) != 0, UiAction::ToggleBoolSetting(id::HOUR24), true);
-    y += 94;
-
-    // Hotkeys & Profile Reference Card.
-    draw_noir_card(buf, w, h, x, y, cw, 272, 10, pal);
-    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 28, 12, b"Hotkey Profile & Desktop Shortcuts", pal.text);
-    draw_segmented(
-        buf, w, h, g, gui, pal, x + 14, y + 30, cw - 28,
-        &[
-            KeybindProfile::HyprlandKde.label().as_bytes(),
-            KeybindProfile::HyprlandPure.label().as_bytes(),
-            KeybindProfile::KdeClassic.label().as_bytes(),
-        ],
-        match gui.keybinds {
-            KeybindProfile::HyprlandKde => 0,
-            KeybindProfile::HyprlandPure => 1,
-            KeybindProfile::KdeClassic => 2,
-        },
-        |i| UiAction::SetKeybinds([KeybindProfile::HyprlandKde, KeybindProfile::HyprlandPure, KeybindProfile::KdeClassic][i]),
-    );
-    for (i, (keys, desc, _orig)) in HOTKEY_ROWS.iter().enumerate() {
-        let ry = y + 68 + i as i32 * 24;
-        draw_candy_badge(buf, w, h, x + 14, ry, 174, 19, pal.well, pal);
-        draw_mono(buf, w, h, g, x + 22, ry + 2, 160, keys.as_bytes(), pal.accent);
-        draw_sans_sm(buf, w, h, g, x + 198, ry + 3, cw - 212, desc.as_bytes(), pal.text_dim);
-    }
-    y += 284;
-    y - start_y
-}
-
-#[allow(clippy::too_many_arguments)]
 fn render_privacy(
     buf: &mut [u32],
     w: usize,
@@ -2419,18 +1872,15 @@ fn render_privacy(
 ) -> i32 {
     let start_y = y;
 
-    // Lock Screen & Idle Security Card.
-    draw_noir_card(buf, w, h, x, y, cw, 186, 10, pal);
-    draw_sans_bold(buf, w, h, g, x + 14, y + 10, cw - 190, 13, b"Lock Screen & Session Security", pal.text);
+    // The lock screen password (idle and lock timing live in Lock Screen & Power).
+    draw_noir_card(buf, w, h, x, y, cw, 54, 12, pal);
+    draw_sans(buf, w, h, g, x + 16, y + 10, cw - 200, b"Login password", pal.text);
+    draw_sans_sm(buf, w, h, g, x + 16, y + 29, cw - 200, b"Unlocks the lock screen and your encrypted home", pal.text_dim);
     let pw_act = UiAction::StartPassword;
-    draw_candy_button(buf, w, h, x + cw - 166, y + 7, 152, 24, 7, ButtonStyle::Primary, gui.btn_state(pw_act), pal);
-    draw_sans_bold(buf, w, h, g, x + cw - 154, y + 12, 132, 11, b"Change Password...", pal.text_on_accent);
-    gui.push_hit(x + cw - 166, y + 7, 152, 24, pw_act);
-
-    draw_toggle_row(buf, w, h, g, gui, pal, x, y + 36, cw, b"Lock When Idle", b"", m.values.value(id::LOCK_ON_IDLE) != 0, UiAction::ToggleBoolSetting(id::LOCK_ON_IDLE), true);
-    draw_slider_row(buf, w, h, g, gui, pal, x, y + 76, cw, id::DIM_AFTER, b"Dim Screen After (0 never)", m.values.value(id::DIM_AFTER), 0, 120, b"m", true);
-    draw_slider_row(buf, w, h, g, gui, pal, x, y + 122, cw, id::LOCK_AFTER, b"Lock After (0 never)", m.values.value(id::LOCK_AFTER), 0, 240, b"m", true);
-    y += 198;
+    draw_candy_button(buf, w, h, x + cw - 166, y + 13, 150, 28, 7, ButtonStyle::Normal, gui.btn_state(pw_act), pal);
+    draw_sans(buf, w, h, g, x + cw - 150, y + 19, 130, b"Change Password...", pal.text);
+    gui.push_hit(x + cw - 166, y + 13, 150, 28, pw_act);
+    y += 76;
 
     // First-Run Consent Defaults Card.
     draw_noir_card(buf, w, h, x, y, cw, 118, 10, pal);
@@ -3689,103 +3139,266 @@ fn render_password_modal(
     gui.push_hit(mx + mw - 98, my + mh - 38, 80, 26, cancel_act);
 }
 
-/// Renders the First-Start macOS Noir Setup Assistant (`setup::Setup`).
-pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, s: &Setup, status: &[u8]) {
+/// The setup assistant (`setup::Setup`): a side rail of steps (check marks on
+/// answered ones) beside the current step, whose missing input is drawn
+/// highlighted. Buttons: Set Up Later on the left; Back and Continue on the right.
+pub fn render_setup_gui(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut GuiState, s: &Setup, status: &[u8]) {
     if w < 200 || h < 200 || buf.len() < w * h {
         return;
     }
+    gui.clear_hits();
     let pal = noir_palette(Mode::Dark, 0x00F4_3F5E);
     let (wi, hi) = (w as i32, h as i32);
     fill_solid(buf, w, h, 0, 0, wi, hi, pal.bg);
 
-    let cw = (wi - 64).clamp(320, 560);
-    let ch = (hi - 64).clamp(280, 440);
+    let cw = (wi - 48).clamp(300, 860);
+    let ch = (hi - 48).clamp(300, 560);
     let cx = (wi - cw) / 2;
     let cy = (hi - ch) / 2;
-    draw_noir_card(buf, w, h, cx, cy, cw, ch, 14, &pal);
+    draw_noir_card(buf, w, h, cx, cy, cw, ch, 16, &pal);
 
-    // Lips Emblem + Title.
-    draw_sexos_lips(buf, w, h, cx + cw / 2, cy + 36, 72, false);
-    let heading = b"Welcome to SexOS";
-    let hw = g.measure(1, 18, heading);
-    draw_sans_bold(buf, w, h, g, cx + (cw - hw) / 2, cy + 64, cw - 32, 18, heading, pal.text);
-
-    // 4 step dots.
-    let step_idx = match s.step { Step::Layout => 0, Step::Zone => 1, Step::Password => 2, Step::Idle => 3, Step::Done => 4 };
-    let dots_x = cx + (cw - 4 * 18) / 2;
-    for i in 0..4 {
-        fill_rounded_rect(buf, w, h, dots_x + i * 18, cy + 92, 10, 6, 3, if i as usize == step_idx { pal.accent } else { pal.control });
+    // Side rail: the brand and every step.
+    let rail = cw >= 600;
+    let rail_w = if rail { 210 } else { 0 };
+    if rail {
+        fill_rounded_rect(buf, w, h, cx + 1, cy + 1, rail_w, ch - 2, 15, pal.panel);
+        fill_solid(buf, w, h, cx + rail_w - 14, cy + 1, 14, ch - 2, pal.panel);
+        fill_solid(buf, w, h, cx + rail_w, cy + 1, 1, ch - 2, pal.hairline);
+        draw_sexos_lips(buf, w, h, cx + rail_w / 2, cy + 44, 64, false);
+        let t = b"Setup Assistant";
+        let tw = g.measure(1, 14, t);
+        draw_sans_bold(buf, w, h, g, cx + (rail_w - tw) / 2, cy + 74, rail_w - 16, 14, t, pal.text);
+        let mut ry = cy + 112;
+        let cur = s.index();
+        for (i, (_, name)) in setup::STEPS.iter().enumerate() {
+            let here = i == cur;
+            let reach = i < cur || s.done[i];
+            let act = UiAction::SetupGoto(i);
+            if here {
+                fill_rounded_rect(buf, w, h, cx + 12, ry, rail_w - 24, 36, 9, pal.selection);
+            } else if reach && gui.hovered == Some(act) {
+                fill_rounded_rect(buf, w, h, cx + 12, ry, rail_w - 24, 36, 9, pal.control_hover);
+            }
+            let (dx, dy) = (cx + 24, ry + 8);
+            let done = s.done[i] && !here;
+            let dot = if here { pal.accent } else if done { mix_rgb(pal.accent, pal.panel, 160) } else { pal.control };
+            fill_rounded_rect(buf, w, h, dx, dy, 20, 20, 10, dot);
+            if done {
+                panes::draw_check(buf, w, h, dx + 3, dy + 2, pal.text);
+            } else {
+                let n = [b'1' + i as u8];
+                draw_sans_sm(buf, w, h, g, dx + 6, dy + 3, 12, &n, pal.text);
+            }
+            draw_sans(buf, w, h, g, cx + 54, ry + 9, rail_w - 66, name.as_bytes(), if here { pal.text } else if reach { pal.text } else { pal.text_dim });
+            if reach && !here { gui.push_hit(cx + 12, ry, rail_w - 24, 36, act); }
+            ry += 42;
+        }
     }
 
-    let step_title: &[u8] = match s.step {
-        Step::Layout => b"Step 1 of 4: Choose Keyboard Layout",
-        Step::Zone => b"Step 2 of 4: Select Time Zone (type to filter)",
-        Step::Password => b"Step 3 of 4: Set Lock Password (optional)",
-        Step::Idle => b"Step 4 of 4: Idle & Screen Lock Behavior",
-        Step::Done => b"Setup Complete",
+    // The step itself.
+    let px = cx + rail_w + 32;
+    let pw = cw - rail_w - 64;
+    let (title, sub): (&[u8], &[u8]) = match s.step {
+        Step::Layout => (b"Welcome to SexOS", b"A few quick choices and the desktop is yours. First, your keyboard layout."),
+        Step::Zone => (b"Choose Your Time Zone", b"Type a city or region to narrow the list, then pick yours."),
+        Step::Account => (b"Create Your Account", b"A password locks your screen and protects your files."),
+        Step::Idle => (b"Screen & Lock", b"What the computer does when you step away."),
+        Step::Done => (b"You're All Set", b"Everything here can be changed later in Tatami."),
     };
-    draw_sans_bold(buf, w, h, g, cx + 24, cy + 114, cw - 48, 13, step_title, pal.text);
-
-    let mut ry = cy + 142;
+    if !rail {
+        let n = [b'1' + s.index().min(3) as u8];
+        draw_sans_sm(buf, w, h, g, px, cy + 18, 120, if s.step == Step::Done { b"Done" } else { &n }, pal.accent);
+    }
+    draw_sans_bold(buf, w, h, g, px, cy + 36, pw, 20, title, pal.text);
+    draw_sans(buf, w, h, g, px, cy + 68, pw, sub, pal.text_dim);
+    let body_top = cy + 102;
+    let by = cy + ch - 52;
+    let body_h = by - 44 - body_top;
+    let problem = s.problem;
+    let bad = pal.danger;
+    let mut ry = body_top;
     match s.step {
         Step::Layout => {
             for (i, l) in LAYOUTS.iter().enumerate() {
                 let sel = i == s.layout;
-                fill_rounded_rect(buf, w, h, cx + 24, ry, cw - 48, 32, 7, if sel { pal.selection } else { pal.well });
-                draw_sans(buf, w, h, g, cx + 36, ry + 8, cw - 72, l.as_bytes(), if sel { pal.text } else { pal.text_dim });
-                ry += 38;
+                fill_rounded_rect(buf, w, h, px, ry, pw, 36, 8, if sel { pal.selection } else { pal.well });
+                let name = if *l == "us" { "U.S. English (QWERTY)" } else { l };
+                draw_sans(buf, w, h, g, px + 14, ry + 10, pw - 48, panes::pretty(name).as_bytes(), pal.text);
+                if sel { panes::draw_check(buf, w, h, px + pw - 28, ry + 11, pal.accent); }
+                gui.push_hit(px, ry, pw, 36, UiAction::SetupPick(i));
+                ry += 42;
             }
         }
         Step::Zone => {
-            draw_noir_well(buf, w, h, cx + 24, ry, cw - 48, 30, 8, pal.accent, &pal);
+            let ring = if problem == setup::Needs::Zone { bad } else { pal.accent };
+            draw_noir_well(buf, w, h, px, ry, pw, 32, 9, ring, &pal);
             if s.filter_len > 0 {
-                draw_sans(buf, w, h, g, cx + 34, ry + 7, cw - 68, &s.filter[..s.filter_len], pal.text);
+                draw_sans(buf, w, h, g, px + 12, ry + 8, pw - 24, &s.filter[..s.filter_len], pal.text);
+                let cw2 = g.measure(0, 13, &s.filter[..s.filter_len]);
+                fill_solid(buf, w, h, px + 13 + cw2, ry + 8, 2, 16, pal.accent);
             } else {
-                draw_sans(buf, w, h, g, cx + 34, ry + 7, cw - 68, b"Type city or region...", pal.text_dim);
+                fill_solid(buf, w, h, px + 12, ry + 8, 2, 16, pal.accent);
+                draw_sans(buf, w, h, g, px + 18, ry + 8, pw - 30, b"Search: city or region", pal.text_dim);
             }
-            ry += 38;
+            ry += 42;
             let mut list = [0usize; 64];
             let mut n = 0;
             for z in s.zones().take(64) { list[n] = z; n += 1; }
             if n == 0 {
-                draw_sans(buf, w, h, g, cx + 30, ry + 6, cw - 60, b"Nothing matches.", pal.text_dim);
+                draw_sans(buf, w, h, g, px + 4, ry + 6, pw - 8, b"Nothing matches. Delete some letters to see more zones.", bad);
             }
+            let rows = ((body_h - 42) / 30).clamp(3, 10) as usize;
             let at_sel = list[..n].iter().position(|z| *z == s.zone).unwrap_or(0);
-            let first = at_sel.saturating_sub(2).min(n.saturating_sub(6));
-            for &z in &list[first..(first + 6).min(n)] {
+            let first = at_sel.saturating_sub(rows / 2).min(n.saturating_sub(rows));
+            let suggested = setup::suggested_zone();
+            for &z in &list[first..(first + rows).min(n)] {
                 let sel = z == s.zone;
-                fill_rounded_rect(buf, w, h, cx + 24, ry, cw - 48, 26, 6, if sel { pal.selection } else { pal.well });
-                draw_sans_sm(buf, w, h, g, cx + 34, ry + 6, cw - 68, ZONES[z].as_bytes(), if sel { pal.text } else { pal.text_dim });
-                ry += 29;
+                let act = UiAction::SetupPick(z);
+                let fill = if sel { pal.selection } else if gui.hovered == Some(act) { pal.control_hover } else { pal.well };
+                fill_rounded_rect(buf, w, h, px, ry, pw, 26, 6, fill);
+                draw_sans_sm(buf, w, h, g, px + 12, ry + 6, pw - 120, ZONES[z].as_bytes(), if sel { pal.text } else { pal.text_dim });
+                if z == suggested {
+                    let chip = b"Suggested";
+                    let tw = g.measure(0, 11, chip);
+                    let chip_x = px + pw - tw - 50;
+                    fill_rounded_rect(buf, w, h, chip_x, ry + 5, tw + 14, 16, 8, mix_rgb(pal.accent, pal.well, 90));
+                    draw_sans_sm(buf, w, h, g, chip_x + 7, ry + 6, tw + 4, chip, pal.text);
+                }
+                if sel { panes::draw_check(buf, w, h, px + pw - 26, ry + 6, pal.accent); }
+                gui.push_hit(px, ry, pw, 26, act);
+                ry += 30;
             }
         }
-        Step::Password => {
-            draw_noir_well(buf, w, h, cx + 24, ry, cw - 48, 34, 8, pal.accent, &pal);
-            let stars = [b'*'; 32];
-            let sl = s.password_len.min(32);
-            if sl > 0 {
-                draw_mono(buf, w, h, g, cx + 34, ry + 9, cw - 68, &stars[..sl], pal.text);
-            } else {
-                draw_sans(buf, w, h, g, cx + 34, ry + 9, cw - 68, b"Leave empty for no lock password", pal.text_dim);
+        Step::Account => {
+            let boxes: [(setup::Field, &[u8], usize); 2] = [
+                (setup::Field::Password, b"Password", s.password_len),
+                (setup::Field::Confirm, b"Confirm password", s.confirm_len),
+            ];
+            let half = (pw - 16) / 2;
+            for (k, (f, label, len)) in boxes.iter().enumerate() {
+                let bx = px + k as i32 * (half + 16);
+                let focused = s.field == *f;
+                let wrong = *f == setup::Field::Confirm && matches!(problem, setup::Needs::Confirm | setup::Needs::Mismatch);
+                let wants = *f == setup::Field::Confirm && s.needs() == setup::Needs::Confirm;
+                draw_sans_sm(buf, w, h, g, bx + 2, ry, half, label, if wrong { bad } else { pal.text_dim });
+                let ring = if wrong { bad } else if focused || wants { pal.accent } else { pal.hairline };
+                draw_noir_well(buf, w, h, bx, ry + 20, half, 34, 9, ring, &pal);
+                let dots = (*len).min(24) as i32;
+                for d in 0..dots { fill_rounded_rect(buf, w, h, bx + 14 + d * 12, ry + 33, 8, 8, 4, pal.text); }
+                if focused { fill_solid(buf, w, h, bx + 14 + dots * 12, ry + 29, 2, 16, pal.accent); }
+                gui.push_hit(bx, ry + 20, half, 34, UiAction::SetupFocus(k as u8));
             }
+            ry += 66;
+            let (hint, col): (&[u8], u32) = match (problem, s.needs()) {
+                (setup::Needs::Mismatch, _) => (b"The passwords don't match. Type it again in Confirm.", bad),
+                (setup::Needs::Confirm, _) => (b"Type the same password again in Confirm.", bad),
+                (_, setup::Needs::Confirm) => (b"Now type it again in Confirm.", pal.accent),
+                _ if s.password_len == 0 => (b"Leave both empty to use SexOS without a password.", pal.text_dim),
+                _ => (b"Passwords match.", pal.text_dim),
+            };
+            draw_sans_sm(buf, w, h, g, px + 2, ry, pw, hint, col);
+            ry += 30;
+            // Leeloo Multipass: the phone sign-in slot.
+            let card_h = 104.min(by - 52 - ry).max(60);
+            draw_noir_well(buf, w, h, px, ry, pw, card_h, 12, pal.hairline, &pal);
+            let q = (card_h - 24).min(72);
+            let (qx, qy) = (px + 14, ry + (card_h - q) / 2);
+            fill_rounded_rect(buf, w, h, qx, qy, q, q, 8, pal.control);
+            let f = q / 3;
+            for (fx, fy) in [(qx + 6, qy + 6), (qx + q - 6 - f, qy + 6), (qx + 6, qy + q - 6 - f)] {
+                fill_rounded_rect(buf, w, h, fx, fy, f, f, 3, pal.text_dim);
+                fill_rounded_rect(buf, w, h, fx + 3, fy + 3, f - 6, f - 6, 2, pal.control);
+            }
+            let tx = qx + q + 16;
+            draw_sans_bold(buf, w, h, g, tx, ry + 14, pw - q - 40, 14, b"Sign in with your phone", pal.text);
+            let line: &[u8] = if setup::multipass_ready() {
+                b"Scan the code with Leeloo Multipass on your phone."
+            } else {
+                b"Leeloo Multipass sign-in is coming soon: scan a code with your phone."
+            };
+            draw_sans_sm(buf, w, h, g, tx, ry + 38, pw - q - 40, line, pal.text_dim);
+            draw_sans_sm(buf, w, h, g, tx, ry + 58, pw - q - 40, b"Add it later in Privacy & Security.", pal.text_dim);
         }
         Step::Idle => {
             for (i, (label, ..)) in setup::IDLE.iter().enumerate() {
                 let sel = i == s.idle;
-                fill_rounded_rect(buf, w, h, cx + 24, ry, cw - 48, 34, 7, if sel { pal.selection } else { pal.well });
-                draw_sans_sm(buf, w, h, g, cx + 34, ry + 10, cw - 68, label.as_bytes(), if sel { pal.text } else { pal.text_dim });
-                ry += 40;
+                let act = UiAction::SetupPick(i);
+                let fill = if sel { pal.selection } else if gui.hovered == Some(act) { pal.control_hover } else { pal.well };
+                fill_rounded_rect(buf, w, h, px, ry, pw, 40, 8, fill);
+                draw_sans_sm(buf, w, h, g, px + 14, ry + 13, pw - 48, label.as_bytes(), if sel { pal.text } else { pal.text_dim });
+                if sel { panes::draw_check(buf, w, h, px + pw - 28, ry + 13, pal.accent); }
+                gui.push_hit(px, ry, pw, 40, act);
+                ry += 46;
             }
         }
         Step::Done => {
-            draw_sans(buf, w, h, g, cx + 24, ry + 8, cw - 48, b"All set. Opening Tatami Settings...", pal.text);
+            let zone = ZONES.get(s.zone).copied().unwrap_or("UTC");
+            let rows: [(&[u8], &[u8]); 2] = [
+                (b"Time zone", zone.as_bytes()),
+                (b"Password", if s.has_password { b"Set" } else { b"None" }),
+            ];
+            for (k, v) in rows {
+                fill_rounded_rect(buf, w, h, px, ry, pw, 34, 8, pal.well);
+                draw_sans(buf, w, h, g, px + 14, ry + 9, pw / 2, k, pal.text_dim);
+                let vw = g.measure(0, 13, v).min(pw / 2);
+                draw_sans(buf, w, h, g, px + pw - 14 - vw, ry + 9, pw / 2, v, pal.text);
+                ry += 40;
+            }
+            draw_sans(buf, w, h, g, px, ry + 10, pw, b"Opening Tatami...", pal.text_dim);
         }
     }
 
     if !status.is_empty() {
-        draw_sans_sm(buf, w, h, g, cx + 24, cy + ch - 52, cw - 48, status, pal.accent);
+        draw_sans_sm(buf, w, h, g, px, by - 26, pw, status, pal.accent);
     }
-    draw_sans_sm(buf, w, h, g, cx + 24, cy + ch - 30, cw - 48, b"Up/Down: Choose   \xE2\x80\xA2   Enter: Continue   \xE2\x80\xA2   Esc: Back", pal.text_dim);
+    let button = |buf: &mut [u32], g: &mut Glyphs, gui: &mut GuiState, x: i32, bw: i32, label: &[u8], style: ButtonStyle, act: UiAction| {
+        draw_candy_button(buf, w, h, x, by, bw, 32, 9, style, gui.btn_state(act), &pal);
+        let tw = g.measure(0, 13, label).min(bw - 12);
+        draw_sans(buf, w, h, g, x + (bw - tw) / 2, by + 8, bw - 12, label, button_text_color(style, &pal));
+        gui.push_hit(x, by, bw, 32, act);
+    };
+    if s.step != Step::Done {
+        let mut next: &[u8] = match s.step {
+            Step::Idle => b"Finish",
+            Step::Account if s.password_len == 0 => b"Continue Without Password",
+            _ => b"Continue",
+        };
+        let back_w = if s.step != Step::Layout { 88 + 8 } else { 0 };
+        let mut nw = (g.measure(0, 13, next) + 36).max(112);
+        // Narrow windows: the short label first, then Set Up Later above the row,
+        // so no two buttons ever overlap.
+        if 120 + 8 + back_w + nw > pw && s.step == Step::Account {
+            next = b"Continue";
+            nw = 112;
+        }
+        let later_y = if 120 + 8 + back_w + nw > pw { by - 40 } else { by };
+        draw_candy_button(buf, w, h, px, later_y, 120, 32, 9, ButtonStyle::Normal, gui.btn_state(UiAction::SetupSkip), &pal);
+        let lw = g.measure(0, 13, b"Set Up Later").min(108);
+        draw_sans(buf, w, h, g, px + (120 - lw) / 2, later_y + 8, 108, b"Set Up Later", button_text_color(ButtonStyle::Normal, &pal));
+        gui.push_hit(px, later_y, 120, 32, UiAction::SetupSkip);
+        let blocked = s.needs() == setup::Needs::Zone;
+        button(buf, g, gui, px + pw - nw, nw, next, if blocked { ButtonStyle::Disabled } else { ButtonStyle::Primary }, UiAction::SetupNext);
+        if s.step != Step::Layout {
+            button(buf, g, gui, px + pw - nw - 8 - 88, 88, b"Back", ButtonStyle::Normal, UiAction::SetupBack);
+        }
+    }
+}
+
+/// "Finish setting up" banner over the panes while `setup.later` is on.
+pub const SETUP_BANNER_H: i32 = 64;
+fn render_setup_banner(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &mut GuiState, pal: &CandyPalette, x: i32, y: i32, cw: i32, top: i32, bottom: i32) {
+    let bh = SETUP_BANNER_H - 12;
+    if y + bh <= top || y >= bottom { return; }
+    fill_rounded_rect(buf, w, h, x, y, cw, bh, 12, mix_rgb(pal.accent, pal.card, 60));
+    draw_sans_bold(buf, w, h, g, x + 16, y + 9, cw - 180, 14, b"Finish setting up SexOS", pal.text);
+    draw_sans_sm(buf, w, h, g, x + 16, y + 29, cw - 180, b"Time zone, account and screen lock are still waiting.", pal.text_dim);
+    let bw = 132;
+    let act = UiAction::ResumeSetup;
+    draw_candy_button(buf, w, h, x + cw - bw - 12, y + 11, bw, 30, 8, ButtonStyle::Primary, gui.btn_state(act), pal);
+    let label = b"Continue Setup";
+    let tw = g.measure(0, 13, label).min(bw - 12);
+    draw_sans(buf, w, h, g, x + cw - bw - 12 + (bw - tw) / 2, y + 18, bw - 12, label, button_text_color(ButtonStyle::Primary, pal));
+    gui.push_hit(x + cw - bw - 12, y + 11, bw, 30, act);
 }
 
 fn format_i32_ascii(mut v: i32, out: &mut [u8]) -> usize {
@@ -3850,13 +3463,14 @@ mod tests {
     }
 
     #[test]
-    fn appearance_and_all_eleven_categories_render_with_hitboxes() {
+    fn appearance_and_every_pane_render_with_hitboxes() {
         let cfg = Config::new();
         let m = Model::new(cfg);
         let mut gui = GuiState::new();
         let mut g = Glyphs::new();
         let mut buf = vec![0u32; 920 * 640];
 
+        gui.view = SidebarView::Appearance;
         render_gui(&mut buf, 920, 640, &mut g, &mut gui, &m);
         for item in &SIDEBAR_ITEMS {
             let has = gui.hits[..gui.hit_count]
@@ -3874,7 +3488,7 @@ mod tests {
         }
         assert!(gui.hits[..gui.hit_count].iter().flatten().any(|h| h.action == UiAction::FocusSearch));
 
-        // Render all 11 sidebar views plus search, password modal, and setup assistant cleanly.
+        // Render every pane plus search, password modal, and setup assistant cleanly.
         for item in &SIDEBAR_ITEMS {
             gui.view = item.view;
             gui.scroll_y = 0;
@@ -3883,10 +3497,10 @@ mod tests {
         }
         let mut s = Setup::new();
         for _ in 0..4 {
-            render_setup_gui(&mut buf, 920, 640, &mut g, &s, b"");
+            render_setup_gui(&mut buf, 920, 640, &mut g, &mut gui, &s, b"");
             s.next();
         }
-        render_setup_gui(&mut buf, 920, 640, &mut g, &s, b"Done");
+        render_setup_gui(&mut buf, 920, 640, &mut g, &mut gui, &s, b"Done");
     }
 
     #[test]
@@ -3926,7 +3540,7 @@ mod tests {
         let cfg = Config::new();
         let m = Model::new(cfg);
         let mut gui = GuiState::new();
-        gui.view = SidebarView::SystemPage(updates_idx);
+        gui.view = SidebarView::Updates;
         gui.updates.local_version = Some(12);
         gui.updates.update_result = UpdateCheckResult::Available {
             remote_version: 14,
@@ -4018,5 +3632,93 @@ mod tests {
         assert!(gui.wifi.forget_known(1));
         assert_eq!(gui.wifi.known_count, 2);
         assert_eq!(gui.wifi.known[1].ssid_bytes(), b"CafeSpot");
+    }
+}
+
+#[cfg(test)]
+mod snapshots {
+    use super::*;
+    fn dump(name: &str, buf: &[u32], w: usize, h: usize) {
+        let Ok(dir) = std::env::var("TATAMI_SNAP_DIR") else { return };
+        let mut out = format!("P6\n{} {}\n255\n", w, h).into_bytes();
+        for p in buf { out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]); }
+        std::fs::write(format!("{}/{}.ppm", dir, name), out).unwrap();
+    }
+    #[test]
+    fn setup_buttons_never_overlap() {
+        let mut g = Glyphs::new();
+        let mut gui = GuiState::new();
+        for w in (300..1300).step_by(25) {
+            let h = 560;
+            let mut buf = vec![0u32; w * h];
+            let mut s = Setup::new();
+            for _ in 0..4 {
+                render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
+                let hits: Vec<_> = gui.hits[..gui.hit_count].iter().flatten()
+                    .filter(|x| matches!(x.action, UiAction::SetupSkip | UiAction::SetupBack | UiAction::SetupNext)).copied().collect();
+                for (i, a) in hits.iter().enumerate() {
+                    for b in &hits[i + 1..] {
+                        let apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+                        assert!(apart, "w={w} step={:?}: {:?} overlaps {:?}", s.step, a.action, b.action);
+                    }
+                }
+                let _ = s.next();
+            }
+        }
+    }
+
+    #[test]
+    fn snapshot_every_page() {
+        let (w, h) = (1280, 800);
+        let m = Model::new(Config::new());
+        let mut gui = GuiState::new();
+        let mut g = Glyphs::new();
+        let mut buf = vec![0u32; w * h];
+        for (i, item) in SIDEBAR_ITEMS.iter().enumerate() {
+            gui.view = item.view;
+            gui.scroll_y = 0;
+            render_gui(&mut buf, w, h, &mut g, &mut gui, &m);
+            dump(&format!("page{:02}", i), &buf, w, h);
+        }
+        gui.view = SidebarView::Apps;
+        render_gui(&mut buf, w, h, &mut g, &mut gui, &m);
+        gui.open_menu(id::OPEN_PAGE, 0);
+        render_gui(&mut buf, w, h, &mut g, &mut gui, &m);
+        dump("menu", &buf, w, h);
+        gui.menu = None;
+        let mut s = Setup::new();
+        render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
+        dump("setup1-welcome", &buf, w, h);
+        s.next();
+        render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
+        dump("setup2-zone", &buf, w, h);
+        s.next();
+        for c in b"secret" { s.typed(*c); }
+        s.next();
+        render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
+        dump("setup3-account", &buf, w, h);
+        for c in b"secrex" { s.typed(*c); }
+        s.next();
+        render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
+        dump("setup3-mismatch", &buf, w, h);
+        for c in b"secret" { s.typed(*c); }
+        s.next();
+        render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
+        dump("setup4-idle", &buf, w, h);
+        s.next();
+        render_setup_gui(&mut buf, w, h, &mut g, &mut gui, &s, b"");
+        dump("setup5-done", &buf, w, h);
+        let mut cfg = Config::new();
+        let _ = cfg.set(id::SETUP_LATER, 1);
+        let later = Model::new(cfg);
+        gui.view = SidebarView::Appearance;
+        render_gui(&mut buf, w, h, &mut g, &mut gui, &later);
+        assert!(gui.hits[..gui.hit_count].iter().flatten().any(|h| h.action == UiAction::ResumeSetup));
+        dump("setup-later-banner", &buf, w, h);
+        // A short window: the sidebar still fits every pane.
+        let (sw, sh) = (900, 520);
+        gui.view = SidebarView::Trackpad;
+        render_gui(&mut buf[..sw * sh], sw, sh, &mut g, &mut gui, &m);
+        dump("short", &buf[..sw * sh], sw, sh);
     }
 }

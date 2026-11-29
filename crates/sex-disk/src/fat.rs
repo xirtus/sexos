@@ -224,7 +224,7 @@ impl Fat {
                     let mut data = vec![0u8; 64];
                     data[..32].copy_from_slice(&short_entry(b".          ", ATTR_DIR, c, 0));
                     data[32..].copy_from_slice(&short_entry(b"..         ", ATTR_DIR, parent_cluster, 0));
-                    self.write_run(dev, c, 1, &data)?;
+                    self.write_bytes(dev, c, 1, &data)?;
                     self.set_entries(dev, &mut [(c, self.eoc())])?;
                     changed = true;
                     if let Err(e) = self.add_entry(dev, loc, &short_entry(&short, ATTR_DIR, c, 0)) {
@@ -247,10 +247,23 @@ impl Fat {
     /// exist (`mkdir_p` first). A new name must fit 8.3; an existing file is replaced under its
     /// existing (possibly long) name. An empty file has no clusters and a zero-length extent.
     pub fn write_file<D: BlockDev + ?Sized>(&self, dev: &mut D, path: &str, data: &[u8]) -> Result<Extent, Error> {
+        self.write_file_with(dev, path, data.len() as u64, &mut |off, b| {
+            let off = off as usize;
+            if off < data.len() { let end = data.len().min(off + b.len()); b[..end - off].copy_from_slice(&data[off..end]); }
+            Ok(())
+        })
+    }
+
+    /// `write_file` for a file too big to hold in memory: `fill(offset, buf)` supplies the
+    /// bytes at `offset` (buf comes zeroed; bytes past `size` are ignored). The new data
+    /// goes into one fresh contiguous run before the entry switches to it, so a failure
+    /// leaves the old file as it was.
+    pub fn write_file_with<D: BlockDev + ?Sized>(&self, dev: &mut D, path: &str, size: u64,
+        fill: &mut dyn FnMut(u64, &mut [u8]) -> Result<(), Error>) -> Result<Extent, Error> {
         self.writable()?;
         let comps = components(path)?;
         let (name, parent) = comps.split_last().ok_or(Error::Invalid)?;
-        let size = u32::try_from(data.len()).map_err(|_| Error::Invalid)?;
+        let size = u32::try_from(size).map_err(|_| Error::Invalid)?;
         let loc = self.resolve_dir(dev, parent)?;
         let existing = self.lookup(dev, loc, name)?;
         let (old_chain, short) = match &existing {
@@ -262,7 +275,7 @@ impl Fat {
         let n = (size as u64).div_ceil(self.cluster_bytes() as u64) as u32;
         let start = if n > 0 { self.alloc_run(dev, n)? } else { 0 };
         if n > 0 {
-            self.write_run(dev, start, n, data)?;
+            self.write_run(dev, start, n, size as u64, fill)?;
             let mut ents: Vec<(u32, u32)> = (start..start + n).map(|c| (c, c + 1)).collect();
             ents[n as usize - 1].1 = self.eoc();
             self.set_entries(dev, &mut ents)?;
@@ -454,7 +467,12 @@ impl Fat {
     }
 
     /// Writes `n` clusters from `start`, `data` then zeros.
-    fn write_run<D: BlockDev + ?Sized>(&self, dev: &mut D, start: u32, n: u32, data: &[u8]) -> Result<(), Error> {
+    fn write_bytes<D: BlockDev + ?Sized>(&self, dev: &mut D, start: u32, n: u32, data: &[u8]) -> Result<(), Error> {
+        self.write_run(dev, start, n, data.len() as u64, &mut |off, b| { let o = off as usize; b.copy_from_slice(&data[o..o + b.len()]); Ok(()) })
+    }
+
+    fn write_run<D: BlockDev + ?Sized>(&self, dev: &mut D, start: u32, n: u32, size: u64,
+        fill: &mut dyn FnMut(u64, &mut [u8]) -> Result<(), Error>) -> Result<(), Error> {
         let lba0 = self.cluster_lba(start);
         let total = n as u64 * self.sectors_per_cluster as u64;
         let mut buf = vec![0u8; CHUNK * SECTOR];
@@ -463,10 +481,10 @@ impl Fat {
             let k = (CHUNK as u64).min(total - s) as usize;
             let b = &mut buf[..k * SECTOR];
             b.fill(0);
-            let off = s as usize * SECTOR;
-            if off < data.len() {
-                let end = data.len().min(off + b.len());
-                b[..end - off].copy_from_slice(&data[off..end]);
+            let off = s * SECTOR as u64;
+            if off < size {
+                let end = size.min(off + b.len() as u64);
+                fill(off, &mut b[..(end - off) as usize])?;
             }
             dev.write(lba0 + s, b)?;
             s += k as u64;
@@ -581,7 +599,7 @@ impl Fat {
         // A full directory: a new cluster holding the entry (zeros after it), marked end of
         // chain, and only then linked from the last cluster. The link makes the entry appear.
         let c = self.alloc_run(dev, 1)?;
-        self.write_run(dev, c, 1, raw)?;
+        self.write_bytes(dev, c, 1, raw)?;
         self.set_entries(dev, &mut [(c, self.eoc())])?;
         if let Err(e) = self.set_entries(dev, &mut [(last, c)]) {
             let _ = self.set_entries(dev, &mut [(c, 0)]);

@@ -90,14 +90,12 @@ fn par_for<T: Send>(out: &mut [T], f: impl Fn(usize, &mut T) + Sync) {
         return;
     }
     let chunk = out.len().div_ceil(t);
-    let f = &f;
-    std::thread::scope(|s| {
-        for (c, part) in out.chunks_mut(chunk).enumerate() {
-            s.spawn(move || {
-                for (k, x) in part.iter_mut().enumerate() {
-                    f(c * chunk + k, x);
-                }
-            });
+    let parts = std::sync::Mutex::new(out.chunks_mut(chunk).enumerate());
+    crate::pool::run(t, &|| loop {
+        let next = parts.lock().unwrap_or_else(|e| e.into_inner()).next();
+        let Some((c, part)) = next else { break };
+        for (k, x) in part.iter_mut().enumerate() {
+            f(c * chunk + k, x);
         }
     });
 }

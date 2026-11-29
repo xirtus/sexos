@@ -8,9 +8,12 @@ ROOT=Path(__file__).resolve().parents[1]
 # 32 MiB, and more in whole MiB once kernel, modules and pack outgrow that. Installs write
 # it into a 256 MiB GPT system slot (sex_disk::install::SLOT_SECTORS); the old 32 MiB
 # legacy slot (sex_pdx::fs::BOOT_SECTORS) is only ever replaced by a GPT install now.
-# The NVIDIA GSP pack (38 MB) stays out: Limine loads this image into RAM on every entry
-# (boot:///boot.img), so the pack inside it cost every machine 32 MiB. It is a module of
-# the ISO's "SexOS with NVIDIA GPU" entry only, and that entry is left out of installs.
+# The NVIDIA GSP pack (38 MB) never goes in this image: Limine loads it into RAM on every
+# ISO entry (boot:///boot.img, at most 64 MiB), and older installs have 32 MiB slots. An
+# installed system keeps the pack on its EFI system partition instead (/EFI/SEXOS/NVGSP.PAK,
+# written by Spindle `firmware nvidia`); its "SexOS with NVIDIA GPU" entry loads it from
+# there (boot:/// is the ESP Limine started from; sex_disk::install::compose leaves
+# boot:///EFI/ paths alone).
 SECTORS=24576
 SECTORS_WITH_FIRMWARE=65536
 SLOT_SECTORS=256*2048
@@ -24,17 +27,15 @@ def sectors_for(sizes,pack_bytes):
  if sectors>SLOT_SECTORS:raise SystemExit(f'boot image needs {need} bytes, more than the {SLOT_SECTORS*512}-byte system slot')
  return sectors
 NVIDIA_ENTRY=':SexOS with NVIDIA GPU'
+NV_ISO_PACK='boot:///firmware/NVGSP.PAK'
+NV_ESP_PACK='boot:///EFI/SEXOS/NVGSP.PAK'
 def installed_cfg(text,wifi):
  """The ISO's limine.cfg as an installed system boots it: no install image, no Wi-Fi line
- without the pack, and no NVIDIA entry (its firmware lives only on the ISO)."""
- out=[];skip=False
+ without the pack, and the NVIDIA entry's firmware read from the ESP."""
+ out=[]
  for l in text.splitlines(True):
-  if l.startswith(':'):
-   skip=l.strip()==NVIDIA_ENTRY
-   # The comment block introducing the NVIDIA entry goes with it.
-   while skip and out and out[-1].startswith('#'):out.pop()
-  if skip or 'boot:///boot.img' in l or (not wifi and 'boot:///firmware/wifi.pack' in l):continue
-  out.append(l)
+  if 'boot:///boot.img' in l or (not wifi and 'boot:///firmware/wifi.pack' in l):continue
+  out.append(l.replace(NV_ISO_PACK,NV_ESP_PACK))
  return ''.join(out)
 
 def recorder_module(root, config):

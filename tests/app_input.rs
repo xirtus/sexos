@@ -176,6 +176,8 @@ mod shell {
     unsafe fn volume_key(step:i8){VOLUME_STEPS.push(step);}
     static mut MIC_VOLUME_STEPS:Vec<i8>=Vec::new();
     unsafe fn mic_volume_key(step:i8){MIC_VOLUME_STEPS.push(step);}
+    static mut BRIGHTNESS_KEYS:Vec<bool>=Vec::new();
+    unsafe fn brightness_key(up:bool){BRIGHTNESS_KEYS.push(up);}
     static mut PREEDIT_NOTICES:usize=0;
     unsafe fn keyboard_preedit_notice()->bool{PREEDIT_NOTICES+=1;true}
     static mut PLAYER_KEYS:Vec<u8>=Vec::new();

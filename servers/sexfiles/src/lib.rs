@@ -24,6 +24,7 @@ pub mod ipc_v2;
 mod organize;
 mod config_store;
 mod password_store;
+mod account_store;
 mod bt_bonds;
 mod gate_ping;
 mod recording_role;

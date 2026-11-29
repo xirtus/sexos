@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-EXTRA = ['MODULE_PATH=boot:///servers/sexgpu-nv', 'MODULE_PATH=boot:///firmware/nvidia-gsp.pack']
+EXTRA = ['MODULE_PATH=boot:///servers/sexgpu-nv', 'MODULE_PATH=boot:///firmware/NVGSP.PAK']
 
 
 def entries(text):
@@ -31,16 +31,16 @@ class NvidiaEntry(unittest.TestCase):
     def test_only_that_entry_starts_the_gpu_service(self):
         for name, lines in self.e.items():
             if name != 'SexOS with NVIDIA GPU':
-                self.assertFalse(any('sexgpu-nv' in l or 'nvidia-gsp.pack' in l for l in lines), name)
+                self.assertFalse(any('sexgpu-nv' in l or 'NVGSP.PAK' in l for l in lines), name)
         self.assertEqual(list(self.e)[0], 'SexOS')
 
     def test_kernel_and_pack_names_agree(self):
         pdx = (ROOT / 'crates/sex-pdx/src/nvidia_gpu.rs').read_text()
         self.assertIn('SERVICE_MODULE: &str = "/sexgpu-nv"', pdx)
-        self.assertIn('FIRMWARE_MODULE: &str = "nvidia-gsp.pack"', pdx)
+        self.assertIn('FIRMWARE_MODULE: &str = "NVGSP.PAK"', pdx)
         spec = (ROOT / 'sexos_build_spec.toml').read_text()
         self.assertIn('dest_artifact = "iso_root/servers/sexgpu-nv"', spec)
-        self.assertIn('artifacts = ["iso_root/firmware/nvidia-gsp.pack"]', spec)
+        self.assertIn('artifacts = ["iso_root/firmware/NVGSP.PAK"]', spec)
 
 
 if __name__ == '__main__':

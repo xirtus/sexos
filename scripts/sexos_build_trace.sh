@@ -164,7 +164,7 @@ run_stage() {
       # offline build packs nothing; the NVIDIA entry then logs "pack_empty".
       bash scripts/fetch_nvidia_gsp_firmware.sh target/nvidia-firmware \
         || echo "[nvidia.firmware] note: fetch incomplete; the pack is empty"
-      python3 scripts/make_nvidia_firmware_pack.py --firmware target/nvidia-firmware --out iso_root/firmware/nvidia-gsp.pack
+      python3 scripts/make_nvidia_firmware_pack.py --firmware target/nvidia-firmware --out iso_root/firmware/NVGSP.PAK
       ;;
     boot_image)
       if [[ "${SEXOS_RECORDER:-0}" == "1" ]]; then

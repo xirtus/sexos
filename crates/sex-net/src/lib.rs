@@ -281,7 +281,11 @@ impl<'a> Engine<'a>{
         self.iface=iface;
         let query=Question{id:1,name:[0;255],len:0,resolver:Address::V4([0;4]),six:false,v4:None,v6:None,done4:true,done6:true,first_at:0,ttl:u32::MAX,kept:true};
         let six=Six{rdnss:[None;v6config::MAX_RESOLVERS],dhcp6,ask:false,xid:0,started:0,next_at:0,timeout:0,dhcp_resolvers:[None;v6config::MAX_RESOLVERS],refresh_at:None};
-        self.open=Some(Open{tcp,udp:alloc::vec::Vec::new(),dns,dhcp,lease:None,next_port:OPEN_PORT_BASE,next_udp_port:UDP_PORT_BASE,query,groups:alloc::vec::Vec::new(),six,cache:alloc::vec::Vec::new(),dns_mode:dns_secure::Mode::Plain,cache_hits:0,cache_misses:0});
+        self.open=Some(Open{tcp,udp:alloc::vec::Vec::new(),dns,dhcp,lease:None,
+            // Outbound ports start at a different place each boot: a host that still holds
+            // the last boot's connection to it answers the same port's SYN with that old
+            // flow's ACK, and the tether took several tries after every restart.
+            next_port:OPEN_PORT_BASE+((self.seed^self.seed.rotate_left(29)^self.last)%7000)as u16,next_udp_port:UDP_PORT_BASE,query,groups:alloc::vec::Vec::new(),six,cache:alloc::vec::Vec::new(),dns_mode:dns_secure::Mode::Plain,cache_hits:0,cache_misses:0});
         Ok(())
     }
     /// The global IPv6 address SLAAC gave, if any.

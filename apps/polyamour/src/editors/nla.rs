@@ -247,7 +247,7 @@ pub fn body(s: &mut State, d: &mut Doc, ui: &mut Ui, r: Rect) {
             NlaRow::Track(o, ti) => {
                 let oa = &d.anim.objects[o];
                 let tr = &oa.tracks[ti];
-                p.fill(cr, if tr.select { 0x4a4a52 } else { 0x343434 });
+                p.fill(cr, if tr.select { crate::theme::OUTLINER_SEL } else { 0x343434 });
                 p.fill(lane, 0x2b2b2b);
                 p.label(Rect::new(cr.x + 18, y, cr.w - 60, ROW_H), &tr.name, if tr.mute { t::TEXT_DIM } else { t::TEXT }, Align::Left);
                 // Mute (checkbox) and lock toggles.
@@ -320,9 +320,9 @@ pub fn body(s: &mut State, d: &mut Doc, ui: &mut Ui, r: Rect) {
     // Playhead.
     let px = s.fx(d.frame as f32).round() as i32;
     if px >= main.x && px < main.right() {
-        p.fill(Rect::new(px, ruler.y, 2, strips.bottom() - ruler.y), 0x4772b3);
+        p.fill(Rect::new(px, ruler.y, 2, strips.bottom() - ruler.y), crate::theme::PLAYHEAD);
         let lr = Rect::new(px - 14, ruler.y + 2, 30, ruler.h - 4);
-        p.round_rect(lr, 4, 0x4772b3);
+        p.round_rect(lr, 4, crate::theme::PLAYHEAD);
         p.label(lr, &d.frame.to_string(), 0xffffff, Align::Center);
     }
 }
