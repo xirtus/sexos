@@ -5,7 +5,7 @@
 //! skipped; charts float over the cells at their anchors.
 use crate::book::{Book, Range, column_name};
 use sex_office::{Canvas, Pen};
-use sex_std::sex_app::{self, Event, Nav};
+use sex_std::sex_app::{self, doc, Event, Nav};
 use sex_std::sex_pdx::app_pointer::{Kind, Pointer};
 use std::cell::RefCell;
 
@@ -77,11 +77,31 @@ pub struct Ui {
     /// When the workbook last changed without its changes being kept (ticks), for the
     /// quiet-moment copy.
     unkept: Option<u64>,
+    /// A file dialog to show once the key is handled (it needs the window).
+    want: Option<Want>,
+    /// The unsaved-changes question, and what follows it.
+    unsaved: Option<Then>,
+    /// Where the question's buttons were drawn.
+    dialog: Option<sex_office::dialog::Drawn>,
+    /// Shell's close was declined once for the question: the next Close is final.
+    close_declined: bool,
+    /// Quit after this key or click (the question answered for a close).
+    quit: bool,
 }
+
+/// A Loom dialog the window will show.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Want { SaveAs, Open, SaveThenClose, SaveThenOpen }
+
+/// What the unsaved-changes question decides.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then { Close, Open }
 
 /// A one-line prompt in the status line.
 enum Ask {
-    /// Ctrl+Shift+S: a file name; its extension picks the format.
+    /// A file name in Spreadeagle's own folder; its extension picks the format. (Save As
+    /// is Loom's dialog now; this stays for programs driving the prompt.)
+    #[allow(dead_code)]
     SaveAs(Vec<char>),
     /// Ctrl+G: a cell, range or Sheet!cell.
     GoTo(Vec<char>),
@@ -133,6 +153,7 @@ mod code {
     pub const H: u8 = 0x23;
     pub const G: u8 = 0x22;
     pub const P: u8 = 0x19;
+    pub const O: u8 = 0x18;
     pub const MINUS: u8 = 0x0C;
     pub const EQUALS: u8 = 0x0D;
     /// The digit row: 1 to 6, and the key left of 1 (` and ~).
@@ -155,7 +176,7 @@ impl Ui {
         Ui {
             book, name, row: 0, col: 0, anchor: None, top: 0, left: 0, edit: None, message: String::new(),
             pen: Pen::sans(13), small: RefCell::new(Vec::new()), rows: Vec::new(), cols: Vec::new(), grid: (i32::MAX, i32::MAX), copied: None, find: None, resizing: None,
-            ask: None, recovered: false, unkept: None,
+            ask: None, recovered: false, unkept: None, want: None, unsaved: None, dialog: None, close_declined: false, quit: false,
         }
     }
 
@@ -466,7 +487,7 @@ impl Ui {
                 }
             }
         } else if self.message.is_empty() {
-            format!("{}{}  Ctrl+S save  Ctrl+Shift+S save as  Ctrl+P PDF  Ctrl+Z undo  Ctrl+C/X/V copy  Ctrl+F find  Ctrl+H replace  Ctrl+G go to  Ctrl+Shift+=/- insert/delete  Ctrl+D fill  Ctrl+Shift+T sum  Ctrl+Shift+A/D sort  L filter  F freeze  C chart",
+            format!("{}{}  Ctrl+S save  Ctrl+Shift+S save as  Ctrl+O open  Ctrl+P PDF  Ctrl+Z undo  Ctrl+C/X/V copy  Ctrl+F find  Ctrl+H replace  Ctrl+G go to  Ctrl+Shift+=/- insert/delete  Ctrl+D fill  Ctrl+Shift+T sum  Ctrl+Shift+A/D sort  L filter  F freeze  C chart",
                 self.name, if self.book.dirty() { " (changed)" } else { "" })
         } else {
             self.message.clone()
@@ -477,6 +498,10 @@ impl Ui {
 
         self.rows = rows;
         self.cols = cols;
+        self.dialog = self.unsaved.map(|_| {
+            let labels: Vec<&str> = doc::UNSAVED_BUTTONS.iter().map(|b| b.0).collect();
+            sex_office::dialog::draw(&mut canvas, doc::UNSAVED_TITLE, &doc::unsaved_message(&self.name), &labels, labels.len() - 1)
+        });
         window.show_pixels(width, height);
         let short: String = self.name.chars().take(15).collect();
         window.title(format!("{short}{}", if self.book.dirty() { "*" } else { "" }).as_bytes());
@@ -507,6 +532,84 @@ impl Ui {
         match self.book.write_recovery() {
             Ok(()) => sex_std::record(&format!("[spreadeagle.kept] name={}", crate::book::recovery_path(&self.book.path))),
             Err(e) => sex_std::record(&format!("[spreadeagle.keep-failed] {e}")),
+        }
+    }
+
+    /// The person answered the unsaved-changes question.
+    fn answer(&mut self, a: doc::Answer) {
+        let Some(then) = self.unsaved.take() else { return };
+        sex_std::record(&format!("[spreadeagle.unsaved.answer] {a:?}"));
+        match (a, then) {
+            (doc::Answer::Cancel, _) => { self.close_declined = false; self.message = "Kept open.".into(); }
+            (doc::Answer::Discard, Then::Close) => { self.book.forget_recovery(); self.quit = true; }
+            (doc::Answer::Discard, Then::Open) => self.want = Some(Want::Open),
+            (doc::Answer::Save, Then::Close) => self.want = Some(Want::SaveThenClose),
+            (doc::Answer::Save, Then::Open) => self.want = Some(Want::SaveThenOpen),
+        }
+    }
+
+    /// Whether Ctrl+S can write the workbook where it is, without asking where.
+    fn has_home(&self) -> bool { self.book.save_path() == self.book.path || !self.book.path.starts_with('@') }
+
+    /// Shows the Loom dialog a key asked for, and does what it answers.
+    fn files(&mut self, window: &mut sex_app::Window) {
+        let Some(want) = self.want.take() else { return };
+        if matches!(want, Want::SaveThenClose | Want::SaveThenOpen) {
+            let saved = if self.has_home() { self.save(); !self.book.dirty() } else { self.save_as(window) };
+            if !saved { return; }
+            if want == Want::SaveThenClose { self.quit = true; return; }
+        }
+        match want {
+            Want::SaveAs => { self.save_as(window); }
+            Want::Open | Want::SaveThenOpen => self.open(window),
+            Want::SaveThenClose => {}
+        }
+        self.draw(window);
+    }
+
+    /// Ctrl+Shift+S: Loom's Save As dialog, then the workbook goes on in the new file.
+    fn save_as(&mut self, window: &mut sex_app::Window) -> bool {
+        let suggestion = self.book.save_path().rsplit('/').next().unwrap_or("Untitled.xlsx").to_string();
+        let picked = match doc::save_as_target(window, suggestion.as_bytes()) {
+            Ok(p) => String::from_utf8_lossy(&p).into_owned(),
+            Err(e) => { sex_std::record(&format!("[spreadeagle.pick.refused] status={e}")); self.message = "Save As cancelled".into(); return false; }
+        };
+        sex_std::record(&format!("[spreadeagle.picked] path={picked}"));
+        match self.book.save_as(&picked) {
+            Ok((path, bytes)) => {
+                sex_std::record(&format!("[spreadeagle.saved-as] name={path} bytes={bytes}"));
+                let short = path.rsplit('/').next().unwrap_or(&path).to_string();
+                if path == self.book.path { self.name = short.clone(); self.recovered = false; self.unkept = None; }
+                self.message = format!("Saved {short} ({bytes} bytes)");
+                true
+            }
+            Err(e) => { sex_std::record(&format!("[spreadeagle.save-failed] {e}")); self.message = e; false }
+        }
+    }
+
+    /// Ctrl+O: Loom's Open dialog, then the chosen workbook replaces this one.
+    fn open(&mut self, window: &mut sex_app::Window) {
+        let picked = match doc::open_target(window) {
+            Ok(p) => String::from_utf8_lossy(&p).into_owned(),
+            Err(e) => { sex_std::record(&format!("[spreadeagle.pick.refused] status={e}")); self.message = "Open cancelled".into(); return; }
+        };
+        match Book::open(&picked) {
+            Ok((book, warnings)) => {
+                for w in warnings { sex_std::record(&format!("[spreadeagle.warning] {w}")); }
+                self.book.forget_recovery();
+                self.book = book;
+                self.name = picked.rsplit('/').next().unwrap_or(&picked).to_string();
+                self.edit = None;
+                self.anchor = None;
+                self.copied = None;
+                self.recovered = false;
+                self.unkept = None;
+                self.close_declined = false;
+                self.home();
+                sex_std::record(&format!("[spreadeagle.opened] name={picked} sheets={}", self.book.sheets().len()));
+                self.message = format!("Opened {}", self.name);
+            }
+            Err(e) => { sex_std::record(&format!("[spreadeagle.open-failed] {e}")); self.message = format!("Could not open {picked}: {e}"); }
         }
     }
 
@@ -647,6 +750,7 @@ impl Ui {
     /// One key. Returns whether the cells (or the sheet) changed: worth a record of the column.
     fn key(&mut self, key: sex_std::sex_pdx::app_key::Key) -> bool {
         let (row, col) = (self.row as i64, self.col as i64);
+        if self.unsaved.is_some() { if let Some(a) = doc::unsaved_key(key) { self.answer(a); } return false; }
         if self.ask.is_some() { return self.ask_key(key); }
         if self.find.is_some() { return self.find_key(key); }
         if self.recovered && key.code == code::ESC && !key.control && self.edit.is_none() {
@@ -654,7 +758,12 @@ impl Ui {
         }
         if key.control && self.edit.is_none() {
             let ask = match key.code {
-                code::S if key.shift => Some(Ask::SaveAs(self.name.chars().collect())),
+                code::S if key.shift => { self.commit(); self.want = Some(Want::SaveAs); return false; }
+                code::O if !key.shift => {
+                    self.commit();
+                    if self.book.dirty() { self.unsaved = Some(Then::Open); } else { self.want = Some(Want::Open); }
+                    return false;
+                }
                 code::G => Some(Ask::GoTo(Vec::new())),
                 code::EQUALS if key.shift => Some(Ask::Lines { insert: true }),
                 code::MINUS => Some(Ask::Lines { insert: false }),
@@ -674,7 +783,7 @@ impl Ui {
                 return self.edit_key(key.code, key.shift);
             }
             match key.code {
-                code::S => { self.commit(); self.save(); return false; }
+                code::S => { self.commit(); if self.has_home() { self.save(); } else { self.want = Some(Want::SaveAs); } return false; }
                 code::Z => { self.edit = None; let _ = self.book.undo(); return true; }
                 code::Y => { self.edit = None; let _ = self.book.redo(); return true; }
                 code::A if self.edit.is_some() => { if let Some(e) = &mut self.edit { e.caret = 0; } return false; }
@@ -888,6 +997,12 @@ impl Ui {
 
     /// A click picks a cell or a sheet tab; the wheel scrolls.
     fn pointer(&mut self, p: Pointer, window: &sex_app::Window) {
+        if self.unsaved.is_some() {
+            if let (Kind::Down { button: 0 }, Some(d)) = (p.kind, &self.dialog) {
+                if let Some(i) = d.hit(p.x as i32, p.y as i32) { self.answer(doc::UNSAVED_BUTTONS[i].1); }
+            }
+            return;
+        }
         let (_, height) = window.size();
         let (x, y) = (p.x as i32, p.y as i32);
         match p.kind {
@@ -957,11 +1072,26 @@ impl Ui {
             };
             match event {
                 // A cell being typed into counts: commit it, then keep.
-                Event::Close => { self.commit(); self.keep(); break; }
+                Event::Close => {
+                    self.commit();
+                    // Unsaved changes: ask first (Shell's next Close is final).
+                    if self.book.dirty() && !self.close_declined {
+                        doc::decline_close(window);
+                        self.close_declined = true;
+                        self.unsaved = Some(Then::Close);
+                        sex_std::record("[spreadeagle.unsaved.asked] then=close");
+                        self.draw(window);
+                        continue;
+                    }
+                    self.keep();
+                    break;
+                }
                 Event::Resize { .. } => self.draw(window),
                 Event::Key(key) => {
                     let col = self.col;
                     let changed = self.key(key);
+                    self.files(window);
+                    if self.quit { break; }
                     if changed && self.book.dirty() {
                         self.unkept.get_or_insert(sex_std::sex_pdx::get_ticks());
                         // An edit makes the brought-back changes the user's own: Esc no longer throws them away.
@@ -974,6 +1104,8 @@ impl Ui {
                     if matches!(p.kind, Kind::Down { .. } | Kind::Wheel { .. }) || self.resizing.is_some() {
                         let col = self.col;
                         self.pointer(p, window);
+                        self.files(window);
+                        if self.quit { break; }
                         self.draw(window);
                         if col != self.col { self.record_column(); }
                     }

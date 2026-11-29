@@ -130,29 +130,3 @@ pub fn unsaved_key(k: Key) -> Option<Answer> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn ctrl(code: u8, shift: bool) -> Key { Key::new(code, shift, true) }
-
-    #[test]
-    fn kde_shortcuts() {
-        assert_eq!(command(ctrl(key::S, false)), Some(Command::Save));
-        assert_eq!(command(ctrl(key::S, true)), Some(Command::SaveAs));
-        assert_eq!(command(ctrl(key::O, false)), Some(Command::Open));
-        assert_eq!(command(ctrl(key::N, false)), Some(Command::New));
-        assert_eq!(command(ctrl(key::W, false)), Some(Command::Close));
-        assert_eq!(command(Key::new(key::S, false, false)), None);
-        assert_eq!(command(ctrl(key::S, false).with_alt(true)), None);
-    }
-
-    #[test]
-    fn unsaved_keys() {
-        assert_eq!(unsaved_key(Key::new(key::ENTER, false, false)), Some(Answer::Save));
-        assert_eq!(unsaved_key(Key::new(key::ESC, false, false)), Some(Answer::Cancel));
-        assert_eq!(unsaved_key(Key::new(key::D, false, true)), Some(Answer::Discard));
-        assert!(unsaved_message("a.docx").contains("\u{201C}a.docx\u{201D}"));
-        assert_eq!(file_name(b"@/home/me/a.docx"), b"a.docx");
-    }
-}

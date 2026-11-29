@@ -6,7 +6,7 @@
 //! document, the view or the window changes.
 use crate::drawing::{Drawing, TOOLS};
 use sex_office::{Canvas, Pen};
-use sex_std::sex_app::{self, Event, Nav};
+use sex_std::sex_app::{self, doc, Event, Nav};
 use sex_std::sex_pdx::app_key::Key;
 use sex_std::sex_pdx::app_pointer::{Kind, Pointer};
 use serde_json::json;
@@ -39,6 +39,7 @@ mod code {
     pub const Y: u8 = 0x15;
     pub const Z: u8 = 0x2C;
     pub const E: u8 = 0x12;
+    pub const O: u8 = 0x18;
     /// Ctrl+Shift+1..4: Pathfinder.
     pub fn digit(c: u8) -> Option<u8> { (0x02..=0x0A).contains(&c).then(|| c - 1) }
 }
@@ -61,7 +62,25 @@ pub struct Ui {
     pressed: Option<Press>,
     /// The window size the view was fitted to.
     fitted: Option<(i32, i32)>,
+    /// A file dialog to show once the key is handled (it needs the window).
+    want: Option<Want>,
+    /// The unsaved-changes question, and what follows it.
+    unsaved: Option<Then>,
+    /// Where the question's buttons were drawn.
+    dialog: Option<sex_office::dialog::Drawn>,
+    /// Shell's close was declined once for the question: the next Close is final.
+    close_declined: bool,
+    /// Quit after this key or click (the question answered for a close).
+    quit: bool,
 }
+
+/// A Loom dialog the window will show.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Want { SaveAs, Open, SaveThenClose, SaveThenOpen }
+
+/// What the unsaved-changes question decides.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then { Close, Open }
 
 #[derive(Clone, Copy)]
 enum Press {
@@ -71,7 +90,7 @@ enum Press {
 
 impl Ui {
     pub fn new(d: Drawing, name: String) -> Ui {
-        Ui { d, name, zoom: 1.0, origin: Point::new(0.0, 0.0), art: None, message: String::new(), pen: Pen::sans(13), pressed: None, fitted: None }
+        Ui { d, name, zoom: 1.0, origin: Point::new(0.0, 0.0), art: None, message: String::new(), pen: Pen::sans(13), pressed: None, fitted: None, want: None, unsaved: None, dialog: None, close_declined: false, quit: false }
     }
 
     /// Fits the artboard into a canvas `w` by `h` pixels.
@@ -146,12 +165,16 @@ impl Ui {
         canvas.fill(0, ch, w, 1, LINE);
         let tool = TOOLS.iter().find(|t| t.1 == active).map_or(active, |t| t.2);
         let status = if self.message.is_empty() {
-            format!("{}{}   {tool}   {:.0}%   {} object{}, {} selected   Ctrl+S save  Ctrl+E PNG  Ctrl+Shift+E PDF  Ctrl+Z undo  Ctrl+G group  Ctrl+Shift+1-4 Pathfinder",
+            format!("{}{}   {tool}   {:.0}%   {} object{}, {} selected   Ctrl+S save  Ctrl+Shift+S save as  Ctrl+O open  Ctrl+E PNG  Ctrl+Shift+E PDF  Ctrl+Z undo  Ctrl+G group  Ctrl+Shift+1-4 Pathfinder",
                 self.name, if self.d.dirty() { " (changed)" } else { "" }, self.zoom * 100.0, self.d.objects(), if self.d.objects() == 1 { "" } else { "s" }, self.d.selected())
         } else {
             self.message.clone()
         };
         self.pen.text(&mut canvas, 10, ch + (STATUS_H - self.pen.line_height()) / 2, &status, DIM, Some((0, w - 10)));
+        self.dialog = self.unsaved.map(|_| {
+            let labels: Vec<&str> = doc::UNSAVED_BUTTONS.iter().map(|b| b.0).collect();
+            sex_office::dialog::draw(&mut canvas, doc::UNSAVED_TITLE, &doc::unsaved_message(&self.name), &labels, labels.len() - 1)
+        });
         window.show_pixels(width, height);
         let short: String = self.name.chars().take(15).collect();
         window.title(format!("{short}{}", if self.d.dirty() { "*" } else { "" }).as_bytes());
@@ -240,6 +263,81 @@ impl Ui {
         }
     }
 
+    /// The person answered the unsaved-changes question.
+    fn answer(&mut self, a: doc::Answer) {
+        let Some(then) = self.unsaved.take() else { return };
+        sex_std::record(&format!("[gestalt.unsaved.answer] {a:?}"));
+        match (a, then) {
+            (doc::Answer::Cancel, _) => { self.close_declined = false; self.message = "Kept open.".into(); }
+            (doc::Answer::Discard, Then::Close) => self.quit = true,
+            (doc::Answer::Discard, Then::Open) => self.want = Some(Want::Open),
+            (doc::Answer::Save, Then::Close) => self.want = Some(Want::SaveThenClose),
+            (doc::Answer::Save, Then::Open) => self.want = Some(Want::SaveThenOpen),
+        }
+    }
+
+    /// Whether Ctrl+S can write the drawing where it is (a Loom file in a format Gestalt
+    /// does not write must be saved as something else).
+    fn has_home(&self) -> bool { !self.d.path.starts_with('@') || crate::drawing::writes(&self.d.path) }
+
+    /// Shows the Loom dialog a key asked for, and does what it answers.
+    fn files(&mut self, window: &mut sex_app::Window) {
+        let Some(want) = self.want.take() else { return };
+        if matches!(want, Want::SaveThenClose | Want::SaveThenOpen) {
+            let saved = if self.has_home() { self.save(); !self.d.dirty() } else { self.save_as(window) };
+            if !saved { return; }
+            if want == Want::SaveThenClose { self.quit = true; return; }
+        }
+        match want {
+            Want::SaveAs => { self.save_as(window); }
+            Want::Open | Want::SaveThenOpen => self.open(window),
+            Want::SaveThenClose => {}
+        }
+        self.draw(window);
+    }
+
+    /// Ctrl+Shift+S: Loom's Save As dialog, then the drawing goes on in the new file.
+    fn save_as(&mut self, window: &mut sex_app::Window) -> bool {
+        let base = self.d.path.rsplit('/').next().unwrap_or("Untitled.svg");
+        let suggestion = if crate::drawing::writes(base) { base.to_string() } else { format!("{}.svg", base.rsplit_once('.').map_or(base, |(s, _)| s)) };
+        let picked = match doc::save_as_target(window, suggestion.as_bytes()) {
+            Ok(p) => String::from_utf8_lossy(&p).into_owned(),
+            Err(e) => { sex_std::record(&format!("[gestalt.pick.refused] status={e}")); self.message = "Save As cancelled".into(); return false; }
+        };
+        sex_std::record(&format!("[gestalt.picked] path={picked}"));
+        match self.d.save_as(&picked) {
+            Ok(bytes) => {
+                self.name = picked.rsplit('/').next().unwrap_or(&picked).to_string();
+                sex_std::record(&format!("[gestalt.saved-as] name={} bytes={bytes} objects={}", self.d.path, self.d.objects()));
+                self.message = format!("Saved {} ({bytes} bytes)", self.name);
+                true
+            }
+            Err(e) => { sex_std::record(&format!("[gestalt.save-failed] {e}")); self.message = e; false }
+        }
+    }
+
+    /// Ctrl+O: Loom's Open dialog, then the chosen drawing replaces this one.
+    fn open(&mut self, window: &mut sex_app::Window) {
+        let picked = match doc::open_target(window) {
+            Ok(p) => String::from_utf8_lossy(&p).into_owned(),
+            Err(e) => { sex_std::record(&format!("[gestalt.pick.refused] status={e}")); self.message = "Open cancelled".into(); return; }
+        };
+        let opened = std::fs::read(&picked).map_err(|e| e.to_string()).and_then(|bytes| Drawing::open(&picked, &bytes));
+        match opened {
+            Ok(d) => {
+                self.d = d;
+                self.name = picked.rsplit('/').next().unwrap_or(&picked).to_string();
+                self.art = None;
+                self.fitted = None;
+                self.pressed = None;
+                self.close_declined = false;
+                sex_std::record(&format!("[gestalt.opened] name={picked} objects={}", self.d.objects()));
+                self.message = format!("Opened {}", self.name);
+            }
+            Err(e) => { sex_std::record(&format!("[gestalt.open-failed] {e}")); self.message = format!("Could not open {picked}: {e}"); }
+        }
+    }
+
     fn export(&mut self, format: &str) {
         match self.d.export(format) {
             Ok((name, bytes)) => {
@@ -269,12 +367,18 @@ impl Ui {
     }
 
     fn key(&mut self, key: Key, w: i32, h: i32) {
+        if self.unsaved.is_some() { if let Some(a) = doc::unsaved_key(key) { self.answer(a); } return; }
         self.message.clear();
         let mods = Mods { shift: key.shift, ctrl: key.control, ..NONE };
         if key.control {
             let typed = sex_app::typed(Key { control: false, ..key });
             match key.code {
-                code::S => return self.save(),
+                code::S if key.shift => { self.want = Some(Want::SaveAs); return; }
+                code::S => { if self.has_home() { return self.save(); } self.want = Some(Want::SaveAs); return; }
+                code::O if !key.shift => {
+                    if self.d.dirty() { self.unsaved = Some(Then::Open); } else { self.want = Some(Want::Open); }
+                    return;
+                }
                 code::E => return self.export(if key.shift { "pdf" } else { "png" }),
                 code::Z if key.shift => return self.command("edit.redo", json!({})),
                 code::Z => return self.command("edit.undo", json!({})),
@@ -352,6 +456,12 @@ impl Ui {
     /// The tool strip picks tools; on the canvas the left button drives the active tool, the
     /// middle button (or the Hand tool) pans, and the wheel scrolls.
     fn pointer(&mut self, p: Pointer, w: i32, h: i32) -> bool {
+        if self.unsaved.is_some() {
+            if let (Kind::Down { button: 0 }, Some(d)) = (p.kind, &self.dialog) {
+                if let Some(i) = d.hit(p.x as i32, p.y as i32) { self.answer(doc::UNSAVED_BUTTONS[i].1); return true; }
+            }
+            return false;
+        }
         let (x, y) = (p.x as i32, p.y as i32);
         let at = self.to_doc((x - STRIP_W) as f64, y as f64);
         // Shift constrains, Alt copies or draws from the centre, as the tools define them.
@@ -415,13 +525,34 @@ impl Ui {
         loop {
             let (w, h) = { let (w, h) = window.size(); (w as i32, h as i32) };
             match window.next() {
-                Event::Close => break,
+                Event::Close => {
+                    // Unsaved changes: ask first (Shell's next Close is final).
+                    if self.d.dirty() && !self.close_declined {
+                        doc::decline_close(window);
+                        self.close_declined = true;
+                        self.unsaved = Some(Then::Close);
+                        sex_std::record("[gestalt.unsaved.asked] then=close");
+                        self.draw(window);
+                        continue;
+                    }
+                    break;
+                }
                 Event::Resize { .. } => {
                     if self.fitted.is_some_and(|f| f != { let (w, h) = window.size(); (w as i32, h as i32) }) { self.fitted = None; }
                     self.draw(window)
                 }
-                Event::Key(key) => { self.key(key, w, h); self.draw(window); }
-                Event::Pointer(p) => { if self.pointer(p, w, h) { self.draw(window); } }
+                Event::Key(key) => {
+                    self.key(key, w, h);
+                    self.files(window);
+                    if self.quit { break; }
+                    self.draw(window);
+                }
+                Event::Pointer(p) => {
+                    let changed = self.pointer(p, w, h);
+                    self.files(window);
+                    if self.quit { break; }
+                    if changed { self.draw(window); }
+                }
                 _ => {}
             }
         }
