@@ -117,7 +117,7 @@ static mut FAMILY: Family = Family::GeistMono;
 static mut DOMAINS: Vec<spindle_panes::config::SshDomain> = Vec::new();
 /// Programs that reach the network when a pane runs them: the person typing `ssh` asks
 /// for exactly that. Shell passes the network on only because this window has it.
-const NETWORK_PROGRAMS: &[&[u8]] = &[b"ssh"];
+const NETWORK_PROGRAMS: &[&[u8]] = &[b"ssh", b"tether"];
 
 /// `ssh NAME [COMMAND]` with NAME an SSH domain: the arguments `ssh` itself takes.
 fn ssh_domain_args(args: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
@@ -1958,13 +1958,13 @@ fn colors() -> String {
 }
 
 const BUILTINS: &[&[u8]] = &[b"attach", b"bars", b"bat", b"btop", b"cat", b"cd", b"clear", b"colors", b"echo", b"exit", b"fastfetch", b"fetch", b"greet", b"help", b"history", b"ll", b"ls", b"mkdir", b"mv", b"pwd", b"rm", b"snapshot", b"touch", b"tree", b"update", b"vtcheck", b"which", b"write", b"y", b"yazi"];
-const HELP: &str = "\x1b[1;38;2;244;63;94m● Spindle\x1b[0m: SexOS Noir Terminal (Fish + P10k + Ratatui).\n\
+const HELP: &str = "\x1b[1;38;2;244;63;94m● Spindle\x1b[0m: the SexOS terminal and shell.\n\
   \x1b[38;2;34;211;238mShell & Files\x1b[0m  ls ll la tree bat cat mkdir rm mv touch cd .. ... pwd which alias\n\
-  \x1b[38;2;34;211;238mRatatui TUIs\x1b[0m   \x1b[1mbtop\x1b[0m system monitor · \x1b[1my\x1b[0m/\x1b[1myazi\x1b[0m 3-pane file manager (q cd+quit) · \x1b[1mbars\x1b[0m/\x1b[1mupdate\x1b[0m · \x1b[1mfetch\x1b[0m\n\
+  \x1b[38;2;34;211;238mFull screen\x1b[0m    \x1b[1mbtop\x1b[0m system monitor · \x1b[1my\x1b[0m/\x1b[1myazi\x1b[0m 3-pane file manager (q cd+quit) · \x1b[1mbars\x1b[0m/\x1b[1mupdate\x1b[0m · \x1b[1mfetch\x1b[0m\n\
   \x1b[38;2;34;211;238mPipelines\x1b[0m      ls | where size > 1mb | sort-by name · help [CMD] · theme [NAME]\n\
   \x1b[38;2;34;211;238mPrograms\x1b[0m       NAME [ARGS] runs NAME.wasm or /bin/NAME · greet [NAME] · NAME &\n\
                  jobs · fg N · attach [N] · kill N · ssh USER@HOST · clear colors vtcheck exit\n\
-\x1b[38;2;192;132;252mFish/Zsh Keys\x1b[0m  Tab menu · → / Ctrl+E accept ghost · Ctrl+F / Alt+→ accept word\n\
+\x1b[38;2;192;132;252mEditing\x1b[0m        Tab menu · → / Ctrl+E accept ghost · Ctrl+F / Alt+→ accept word\n\
                Up/Down prefix history · Ctrl+R history search (again: this folder, this pane) · Ctrl+W delete word\n\
                history · history stats · start a command with a space to keep it out of history\n\
                Ctrl+Shift+C/V copy/paste · Ctrl+=/- font size · Ctrl+C stop · Ctrl+L clear\n\
@@ -2402,7 +2402,7 @@ extern "C" fn main() -> ! {
     let (w, h) = window.size();
     let mut spindle = Spindle::new(w, h);
     let term = spindle.focused();
-    term.say("\x1b[1;38;2;244;63;94m● Spindle\x1b[0m \x1b[38;2;100;116;139m· SexOS Noir Terminal (Fish + P10k + Ratatui)\x1b[0m\n");
+    term.say("\x1b[1;38;2;244;63;94m● Spindle\x1b[0m \x1b[38;2;100;116;139m· the SexOS terminal and shell\x1b[0m\n");
     term.say("Type \x1b[1;38;2;34;211;238mhelp\x1b[0m for commands · \x1b[38;2;16;185;129mTab\x1b[0m menu · \x1b[38;2;45;180;196m→/Ctrl+F\x1b[0m ghost · \x1b[38;2;192;132;252mbtop\x1b[0m · \x1b[38;2;245;158;11my\x1b[0m files · \x1b[38;2;244;63;94mfetch/bars\x1b[0m\n");
     // `run term CMD...` runs that command first.
     let mut args = [0u8; sex_pdx::fs::ARGS_MAX];

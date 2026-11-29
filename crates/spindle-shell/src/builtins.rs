@@ -68,7 +68,7 @@ pub(crate) fn run(ctx: &mut Ctx, call: &Call, input: Value) -> Result<Value, She
             ctx.host,
             ctx.theme,
             ctx.font,
-            "spindle-shell (Fish + P10k)",
+            "spindle-shell",
             ctx.color,
         ))),
         "cd" => cd(ctx, &a, &input),
