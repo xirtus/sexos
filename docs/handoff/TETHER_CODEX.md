@@ -31,9 +31,10 @@ command = "/Users/xmacbookm5/Projects/Sex/sexwork/bridge/tether-bridge"
 args = ["mcp", "--control-port", "7179", "--caller", "codex"]
 ```
 
-Then in Codex the `sexos_*` tools are available (sysinfo, logs, fs_read, fs_write,
-fs_stat, fs_delete, fs_list, exec, screenshot, hotswap, ota_push, status). Without MCP, the
-same from a shell:
+Then in Codex the `sexos_*` tools are available: status, sysinfo, logs, servers, fs_list,
+fs_read, fs_write, exec, input, silk, screenshot, hotswap, ota_push, snapshot_create,
+snapshot_restore and wave_review. `call` also reaches RPCs with no MCP tool yet, such as
+`fs_stat` and `fs_delete`. From a shell:
 
 ```sh
 tether-bridge call status --caller codex
