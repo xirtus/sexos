@@ -38,3 +38,15 @@ instead of "whoever is the console". A lets everything work while commands move 
 Order: (1) bridge + `+system` grant plumbing; (2) tether (OTA) in Qlue, because the x17
 workflow depends on it; (3) update/pkg/install; (4) wifi/volume/power/session; (5) the
 diagnostics; (6) remove the old console. Each step: host tests, QEMU gate, x17 proof.
+
+## Decision (Andreas, 2026-11-29): keep the console as the recovery layer
+Andreas: the old console lets us reach the system when something breaks, like a TTY, so
+keep it. New shape: **one shell language (Qlue), two hosts.**
+- **Spindle** (apps/term, a Program): the daily terminal, tabs/panes/yarns, no system
+  authority of its own. System commands (tether, update, pkg, wifi, power...) go over the
+  bridge (option A) to the console, which runs them with its authority.
+- **Recovery console** (apps/spindle, BOOT): stays, permanently. Needs no Program rows,
+  no Files store, no desktop; must open from a fixed key combo even when Shell is broken.
+  Same Qlue syntax and the same command set, so nothing is learned twice.
+- Option B's "remove the old console" step is dropped. The `+system` grant is not needed:
+  authority stays in the console, and the bridge checks `+launch` per line.
