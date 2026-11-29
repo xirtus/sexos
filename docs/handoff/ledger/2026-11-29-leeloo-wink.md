@@ -38,3 +38,18 @@ Passport: https://passport.xirtus.com/ (passkey RP ID `passport.xirtus.com`).
   scan, tunnel over sexnet), on the x17 with Andreas's phone before merge of that stage.
 
 No kernel change, no ABI change, no new op numbers.
+
+## crates/leeloo-accounts (no_std, no I/O, GPL-2.0-or-later OR MIT), stage 2a
+- `Account`: id (16 random bytes, also the passkey user handle), handle, name, role
+  (admin/standard), picture, email (+ verified), the Argon2id password text from
+  `sex_config::secret`, TOTP secret + last step, hashed recovery codes, phone passkeys
+  (public keys only, name, date), Leeloo Passport link. Plain-text record for
+  `/system/accounts/`, unknown lines kept. `Account::migrate` turns the old single lock
+  password into the first (admin) account.
+- `totp`: RFC 6238 SHA-1/6/30, ±1 step, each code good once, `otpauth://` URI, Base32.
+- `recovery`: 10 codes like `7KQM-3XWP-H2RT`, SHA-256 kept, each used once.
+- `policy::SignIn`: password, then the 6-digit code at start-up (not for a screen
+  unlock), a recovery code in its place, or the phone alone (passkey + Face ID = two
+  steps); wrong answers wait 30 s after five, rising to 15 min, never a lockout.
+- Proof: `cargo test -p leeloo-accounts` (RFC 4226/6238 vectors, record round trip,
+  migration, policy flows); builds for x86_64-unknown-none.
