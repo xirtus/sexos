@@ -10652,13 +10652,14 @@ dependencies = [
  "png 0.18.1",
  "sex-egui",
  "sex-std",
+ "spindle-shell",
  "vegavis-core",
 ]
 
 [[package]]
 name = "vegavis-core"
 version = "0.1.0"
-source = "git+https://github.com/xirtus/Vegavis?rev=a8fa9ab165f02ce8ddc89d189e6476d69450eb12#a8fa9ab165f02ce8ddc89d189e6476d69450eb12"
+source = "git+https://github.com/xirtus/Vegavis?rev=9cbc2f8b39451070a7af843c5c978fbd5d09bbe4#9cbc2f8b39451070a7af843c5c978fbd5d09bbe4"
 
 [[package]]
 name = "vello_common"
