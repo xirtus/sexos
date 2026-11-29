@@ -443,6 +443,14 @@ jobs:
       run: |
         truncate -s 1G "$RUNNER_TEMP/blank-programs.img"
         python3 scripts/program_std_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/programs-std"
+    - name: Zebra LLM engine (pull over the network, info, OpenAI API serve)
+      run: |
+        # Zebra's tiny-llama test model, made by Zebra's own fixture script at the pinned commit.
+        rev=$(sed -nE 's/^zebra-cli = .*rev = "([0-9a-f]+)".*/\1/p' apps/zebra/Cargo.toml)
+        git clone --quiet https://github.com/xirtus/Zebra "$RUNNER_TEMP/zebra-src" && git -C "$RUNNER_TEMP/zebra-src" checkout --quiet "$rev"
+        python3 -m pip install --quiet --user --break-system-packages gguf==0.19.0 numpy
+        python3 "$RUNNER_TEMP/zebra-src/scripts/make_fixtures.py"
+        python3 scripts/program_zebra_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --model "$RUNNER_TEMP/zebra-src/crates/zebra/tests/fixtures/tiny-llama.gguf" --out "$RUNNER_TEMP/sexos-runtime/zebra"
     - name: Voyeur search (2+2, two providers, a setting page, a file word from Loom, browser history)
       run: python3 scripts/voyeur_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/voyeur"
     - name: Mesh (busy program, end it, Jot's grant, capability graph)

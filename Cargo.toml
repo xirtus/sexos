@@ -166,6 +166,7 @@ members = [
     "apps/stdspawn",
     "apps/chello",
     "apps/stdnet",
+    "apps/zebra",
     "apps/ssh",
     "apps/swingers",
     "apps/needle",

@@ -81,6 +81,7 @@ crates = [
   "apps/chastity-probe/Cargo.toml",
   "apps/stdspawn/Cargo.toml",
   "apps/stdnet/Cargo.toml",
+  "apps/zebra/Cargo.toml",
   "apps/ssh/Cargo.toml",
   "apps/swingers/Cargo.toml",
   "apps/needle/Cargo.toml",
@@ -510,6 +511,16 @@ build_std = "std,panic_abort"
 manifest = "apps/stdnet/Cargo.toml"
 source_artifact = "target/x86_64-sex-std/release/stdnet"
 dest_artifact = "iso_root/programs/stdnet"
+
+# Zebra, our own LLM engine (github.com/xirtus/Zebra): info, run, serve (OpenAI API), pull.
+[[stage]]
+id = "build_zebra"
+action = "cargo_manifest"
+target = "x86_64-sex-std.json"
+build_std = "std,panic_abort"
+manifest = "apps/zebra/Cargo.toml"
+source_artifact = "target/x86_64-sex-std/release/zebra"
+dest_artifact = "iso_root/programs/zebra"
 
 # egui's own demo app, unmodified, on the egui backend (crates/sex-egui).
 [[stage]]
