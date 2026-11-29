@@ -88,6 +88,7 @@ members = [
     "crates/sex-icons",
     "crates/sex-theme",
     "crates/quil-core",
+    "crates/quil-ui",
     "crates/burlesque-core",
     "apps/quil",
     "crates/sex-mesh",

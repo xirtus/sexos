@@ -6516,8 +6516,8 @@ name = "quil-app"
 version = "0.1.0"
 dependencies = [
  "quil-core",
+ "quil-ui",
  "sex-app",
- "sex-font",
  "sex-pdx",
 ]
 
@@ -6526,6 +6526,16 @@ name = "quil-core"
 version = "0.1.0"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "quil-ui"
+version = "0.1.0"
+dependencies = [
+ "quil-core",
+ "sex-font",
+ "sex-icons",
+ "sex-theme",
 ]
 
 [[package]]
@@ -8056,6 +8066,7 @@ version = "0.1.0"
 dependencies = [
  "libm",
  "sex-font",
+ "sex-icons",
 ]
 
 [[package]]

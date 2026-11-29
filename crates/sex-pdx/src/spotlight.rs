@@ -111,7 +111,8 @@ pub enum LaunchTarget {
     Browser,
     /// Spindle terminal (`open_spindle_in_active_scene`).
     Spindle,
-    /// Quil document editor (`open_quil_in_active_scene`).
+    /// Quil, the text and code editor: the `quil` program, or the built-in editor
+    /// (`open_quil_in_active_scene`) when the program is missing.
     Quil,
     /// PD Graph / Mesh visualizer (`open_mesh_in_active_scene`).
     PdGraph,
@@ -316,7 +317,7 @@ pub const CATALOG: [SpotlightApp; 42] = [
         monogram: "QL",
         category: Category::Apps,
         badge_rgb: 0x0063_66F1,
-        keywords: "quil editor text notes write document",
+        keywords: "quil editor text code notes write document kate",
         target: LaunchTarget::Quil,
     },
     SpotlightApp {

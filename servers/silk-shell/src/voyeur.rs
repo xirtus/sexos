@@ -385,7 +385,7 @@ pub unsafe fn enter() -> Enter {
             let ok = match target {
                 LaunchTarget::Browser => launch_program("kaleidoscope", true) || crate::open_browser_in_active_scene(),
                 LaunchTarget::Spindle => crate::open_spindle_in_active_scene(),
-                LaunchTarget::Quil => crate::open_quil_in_active_scene(),
+                LaunchTarget::Quil => launch_program("quil", false) || crate::open_quil_in_active_scene(),
                 LaunchTarget::PdGraph => crate::open_mesh_in_active_scene(),
                 LaunchTarget::Files => launch_program("loom", false) || crate::open_linen_in_active_scene(),
                 LaunchTarget::Settings => launch_program("tatami", true),
