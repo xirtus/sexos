@@ -21,13 +21,13 @@ Where it shows: the Silkbar launcher button, the default wallpaper ("SexOS"), th
 
 ## Vegavis
 
-Vegavis, the assistant, has its own mark: Vegavis iaai, the Cretaceous diving bird it is named after, in profile, in the same rose gold. Its wing is the upper lip of the SexOS mark (which also reads as a bird in flight), and its beak is lip rose (`#d9606c` to `#ff9486`).
+Vegavis, the assistant, has its own mark in its own colours (Andreas, 2026-11-29: apps should not all share one colour). It shows Vegavis iaai, the Cretaceous Antarctic diving bird it is named after, drawn as the real bird: a slate back (`#3a3f47`), a pale throat, a coral-red beak (`#d9452f` to `#f4834f`) and orange webbed feet, on ice (`#eef3f6` to `#cfdbe3`).
 
 | File | Use |
 | --- | --- |
-| `assets/brand/vegavis.svg` | The mark, transparent. The master. |
-| `assets/brand/vegavis-mono.svg` | One colour (`currentColor`), wing and eye cut out. |
-| `assets/brand/vegavis-badge.svg`, `-badge-N.png` | The mark on a charcoal rounded square. |
-| `apps/vegavis/assets/avatar-N.rgba` | The mark on a charcoal disc, drawn by the app beside answers and on its welcome screen. |
+| `assets/brand/vegavis.svg` | The bird, transparent. The master. |
+| `assets/brand/vegavis-mono.svg` | A one-colour (`currentColor`) silhouette. |
+| `assets/brand/vegavis-badge.svg`, `-badge-N.png` | The bird on an ice rounded square: the app icon. |
+| `apps/vegavis/assets/avatar-N.rgba` | The bird on an ice disc, drawn by the app beside answers and on its welcome screen. |
 
-`scripts/brand/vegavis.py` is the one source (it reads the wing from `sexos-lips.svg`); run it with `--png` after any change. The launcher icon is the line glyph `app vegavis` in `assets/icons/icons.txt`, in the same pose.
+`scripts/brand/vegavis.py` is the one source; run it with `--png` after any change. The launcher's line glyph `app vegavis` in `assets/icons/icons.txt` keeps the same pose until launcher icons get their own colours.
