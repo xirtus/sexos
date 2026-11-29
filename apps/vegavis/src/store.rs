@@ -22,10 +22,13 @@ pub struct Settings {
     pub text_size: f32,
 }
 
+/// Zebra's `zebra serve` on this computer.
+pub const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:8080/v1";
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            endpoint: "http://127.0.0.1:8080/v1".into(), key: String::new(), model: String::new(),
+            endpoint: DEFAULT_ENDPOINT.into(), key: String::new(), model: String::new(),
             system: vegavis_core::chat::DEFAULT_SYSTEM.into(), temperature: 0.7, max_tokens: 4096, text_size: 14.5,
         }
     }

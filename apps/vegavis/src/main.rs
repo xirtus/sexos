@@ -59,7 +59,7 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let e = a.entries.iter().find(|e| Some(e.id) == a.current);
-        eprintln!("[live] frames={frames} models={:?} messages={:?}", a.models.iter().map(|m| &m.id).collect::<Vec<_>>(), e.map(|e| e.chat.messages.iter().map(|m| (m.role.name(), m.content.chars().take(40).collect::<String>())).collect::<Vec<_>>()));
+        eprintln!("[live] server={} frames={frames} models={:?} messages={:?}", a.server, a.models.iter().map(|m| &m.id).collect::<Vec<_>>(), e.map(|e| e.chat.messages.iter().map(|m| (m.role.name(), m.content.chars().take(40).collect::<String>())).collect::<Vec<_>>()));
     }
     for i in 0..4 {
         let out = ctx.run_ui(sex_egui::raw_input(w, h, 1.0, 1.0, i as f64 * 0.1, vec![]), |ui| a.ui(ui));
