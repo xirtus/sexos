@@ -58,6 +58,8 @@ pub enum Job {
     ProviderModels { index: usize, endpoint: Endpoint, key: String, kind: Kind },
     /// Connect to tool server `server` (its index in the settings) and list its tools.
     McpList { server: usize, name: String, endpoint: Endpoint, key: String },
+    /// web_search (`search`) or web_fetch for the model's call `call`.
+    Web { search: bool, arg: String, call: String },
     /// Run `original` on a tool server for the model's call `call`.
     McpCall { name: String, endpoint: Endpoint, key: String, original: String, arguments: String, call: String },
 }
@@ -102,6 +104,9 @@ impl Worker {
             Job::ProviderModels { index, endpoint, key, kind } => {
                 let _ = tx.send(Reply::ProviderModels(index, HttpBackend::new(endpoint, &key, Net).with_kind(kind).models()));
             }
+            Job::Web { search, arg, call } => {
+                let _ = tx.send(Reply::ToolDone(call, web(search, &arg)));
+            }
             Job::McpList { server, name, endpoint, key } => {
                 let mut c = McpClient::new(&name, endpoint, &key, Net);
                 let r = c.connect().and_then(|info| c.list_tools().map(|t| (info, t)));
@@ -117,5 +122,28 @@ impl Worker {
                 let _ = tx.send(Reply::ToolDone(call, out));
             }
         });
+    }
+}
+
+/// What web_search and web_fetch answer the model.
+fn web(search: bool, arg: &str) -> String {
+    use vegavis_core::web;
+    crate::platform::log(&format!("[vegavis.web] {} {arg}", if search { "search" } else { "fetch" }));
+    let url = if search { web::search_url(arg) } else { arg.to_string() };
+    let page = match web::fetch(&mut Net, &url) { Ok(p) => p, Err(e) => return e };
+    let text = String::from_utf8_lossy(&page.body);
+    if search {
+        let hits = web::search_hits(&text, 8);
+        if hits.is_empty() { return format!("No results for {arg:?} (the search page answered {}).", page.status); }
+        return hits.iter().enumerate().map(|(i, h)| format!("{}. {}\n   {}\n   {}", i + 1, h.title, h.url, h.snippet)).collect::<Vec<_>>().join("\n");
+    }
+    if page.status >= 400 { return format!("{} answered {}.", page.url, page.status); }
+    if page.content_type.contains("html") || text.trim_start().starts_with('<') {
+        let (title, body) = web::html_text(&text, &page.url, 24_000);
+        format!("{}\n{}\n\n{body}", if title.is_empty() { page.url.as_str() } else { title.as_str() }, page.url)
+    } else if page.content_type.starts_with("text/") || page.content_type.contains("json") || page.content_type.is_empty() {
+        text.chars().take(24_000).collect()
+    } else {
+        format!("{} is {} ({} bytes), not text.", page.url, page.content_type, page.body.len())
     }
 }

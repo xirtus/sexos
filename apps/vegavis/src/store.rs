@@ -9,6 +9,12 @@ use vegavis_core::provider::Kind;
 pub const CHATS: &str = "chats";
 const SETTINGS: &str = "settings.json";
 
+/// Kaleidoscope's agent control (docs/vegavis/KALEIDOSCOPE_AGENT_CONTROL.md): a tool
+/// server on this computer while the person lets Vegavis use a tab.
+pub const KALEIDOSCOPE: &str = "kaleidoscope";
+pub const KALEIDOSCOPE_URL: &str = "http://127.0.0.1:9223/mcp";
+pub const KALEIDOSCOPE_TOKEN: &str = "/data/kaleidoscope-agent.token";
+
 /// A Model Context Protocol tool server (Streamable HTTP).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct McpServer { pub name: String, pub url: String, pub key: String, pub enabled: bool }

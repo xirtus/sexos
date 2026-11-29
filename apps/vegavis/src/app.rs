@@ -136,7 +136,7 @@ impl App {
             let Some(endpoint) = Endpoint::parse(&s.url) else { self.mcp_state[i] = "The address isn't valid.".into(); continue };
             self.mcp_state[i] = "Connecting\u{2026}".into();
             let name = if s.name.trim().is_empty() { format!("server{}", i + 1) } else { s.name.trim().to_string() };
-            w.send(Job::McpList { server: i, name, endpoint, key: s.key.clone() });
+            w.send(Job::McpList { server: i, name, endpoint, key: mcp_key(s) });
         }
     }
 
@@ -147,11 +147,21 @@ impl App {
 
     /// Sends a tool server's call off the window's thread; its result comes back in `pump`.
     fn dispatch_mcp(&mut self, chat: u64, call_id: &str, tool: &str, arguments: &str) -> bool {
+        // The web tools reach the network, so they run off the window's thread too.
+        if matches!(tool, "web_search" | "web_fetch") {
+            let Some(w) = &self.worker else { return false };
+            let a = tools::arguments(arguments).unwrap_or(vegavis_core::json::Value::Null);
+            let arg = if tool == "web_search" { a.str_of("query") } else { a.str_of("url") };
+            if arg.trim().is_empty() { return false; }
+            w.send(Job::Web { search: tool == "web_search", arg: arg.into(), call: call_id.into() });
+            self.tool_running = Some((chat, call_id.into()));
+            return true;
+        }
         let Some((i, original)) = self.mcp_target(tool) else { return false };
         let Some(s) = self.settings.mcp.get(i) else { return false };
         let (Some(endpoint), Some(w)) = (Endpoint::parse(&s.url), &self.worker) else { return false };
         let name = if s.name.trim().is_empty() { format!("server{}", i + 1) } else { s.name.trim().to_string() };
-        w.send(Job::McpCall { name, endpoint, key: s.key.clone(), original, arguments: arguments.into(), call: call_id.into() });
+        w.send(Job::McpCall { name, endpoint, key: mcp_key(s), original, arguments: arguments.into(), call: call_id.into() });
         self.tool_running = Some((chat, call_id.into()));
         true
     }
@@ -610,6 +620,7 @@ impl App {
                 self.routines.retain(|r| r.title.to_lowercase() != want);
                 if self.routines.len() == n { format!("No routine is called {:?}.", a.str_of("title")) } else { store::save_routines(&self.routines); format!("Stopped the routine {:?}.", a.str_of("title")) }
             }
+            "web_search" | "web_fetch" => "The web tools need the network; this window has none.".into(),
             "notify" => { platform::notify(a.str_of("title"), a.str_of("text")); format!("Notified the person: {}", a.str_of("title")) }
             "open_program" => match platform::open_program(a.str_of("name"), a.str_of("argument")) { Ok(()) => format!("Opened {}.", a.str_of("name")), Err(e) => format!("Couldn't open {}: {e}", a.str_of("name")) },
             other => format!("Vegavis has no tool named {other}."),
@@ -1289,7 +1300,14 @@ impl App {
                 if let Some(st) = states.get(i).filter(|s| !s.is_empty()) { ui.label(RichText::new(st).size(11.0).weak()); }
             }
             if let Some(i) = remove { d.mcp.remove(i); }
-            if ui.button("Add Tool Server").clicked() { d.mcp.push(store::McpServer { enabled: true, ..Default::default() }); }
+            ui.horizontal(|ui| {
+                if ui.button("Add Tool Server").clicked() { d.mcp.push(store::McpServer { enabled: true, ..Default::default() }); }
+                let mut shared = d.mcp.iter().any(|m| m.name == store::KALEIDOSCOPE);
+                if ui.checkbox(&mut shared, "Shared browsing in Kaleidoscope").on_hover_text("Vegavis may open, read and use a Kaleidoscope tab you can watch, and hands it to you for logins and CAPTCHAs. Kaleidoscope's \"Let Vegavis use this window\" must be on too.").changed() {
+                    if shared { d.mcp.push(store::McpServer { name: store::KALEIDOSCOPE.into(), url: store::KALEIDOSCOPE_URL.into(), key: String::new(), enabled: true }); }
+                    else { d.mcp.retain(|m| m.name != store::KALEIDOSCOPE); }
+                }
+            });
             ui.separator();
             ui.label(RichText::new("Skills").strong());
             ui.label(RichText::new("SKILL.md instructions the model loads for a kind of task, or that you name with @name in a question. Skills made for Claude Code, Codex or LM Studio Bionic work as they are; a project's .claude/skills folder is read too.").size(11.5).weak());
@@ -1366,7 +1384,7 @@ fn assistant(ui: &mut egui::Ui, m: &Message, chat: &Chat, p: &Palette, size: f32
 fn chat_tools(chat: &Chat) -> Vec<String> {
     let mut v = chat.tools.clone();
     if v.iter().any(|t| t == "write_file") {
-        for t in ["search_files", "edit_file", "use_skill", "remember", "forget", "update_soul", "set_name", "create_routine", "list_routines", "cancel_routine", "notify"] { if !v.iter().any(|x| x == t) { v.push(t.into()); } }
+        for t in ["search_files", "edit_file", "use_skill", "remember", "forget", "update_soul", "set_name", "create_routine", "list_routines", "cancel_routine", "notify", "web_search", "web_fetch"] { if !v.iter().any(|x| x == t) { v.push(t.into()); } }
     }
     v
 }
@@ -1493,4 +1511,9 @@ fn short_path(p: &str) -> String {
 fn short_wait(secs: u64) -> String {
     let m = secs.div_ceil(60);
     if m < 60 { format!("{m} min") } else if m < 48 * 60 { format!("{} h", m.div_ceil(60)) } else { format!("{} days", m / (24 * 60)) }
+}
+
+/// A tool server's token: Kaleidoscope's comes from the file it writes.
+fn mcp_key(s: &store::McpServer) -> String {
+    if s.key.is_empty() && s.name == store::KALEIDOSCOPE { std::fs::read_to_string(store::KALEIDOSCOPE_TOKEN).map(|t| t.trim().to_string()).unwrap_or_default() } else { s.key.clone() }
 }
