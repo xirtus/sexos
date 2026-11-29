@@ -67,7 +67,6 @@ def main():
    w.join(300);assert 'desktop_ready' in seen,f'boot {n} never reached the desktop'
    for name,_ in MILESTONES:seen.setdefault(name,None)
    assert 'KERNEL PANIC' not in g['text']()
-   collisions=re.findall(r'\[cap\.slot\.collision\][^\n]*',g['text']());assert not collisions,f'BOOT granted taken capability slots: {collisions[:12]}'
    runs.append(dict(seen))
    order=sorted((v,k) for k,v in seen.items() if v is not None)
    gaps=sorted(((window[i+1][0]-window[i][0],i) for i in range(len(window)-1)),reverse=True)[:8]

@@ -144,7 +144,7 @@ f6246b2ba9d3c3aa8354736e5a1f51f9b55972b078efa2008a9e3d0e259125b3  kernel/src/boo
 
 07e1a4d79cd121594f04d44c9ed15edd5b12873dca4304389591531401156ff7  kernel/src/boot_network_state.rs
 
-38acafe07a061d12f546437f5a619452de416106ca3e6428e97a67b7c0d50d98  kernel/src/capability.rs
+d10f1bcb2033fa27f9918b938a5996aa50cfb3896e8cdb78ed501ac14be94a90  kernel/src/capability.rs
 
 0c62bb2bd29f503742475183301cb41ad7da26308dac26ae638e44f8d9d9f6b4  kernel/src/capability_slot.rs
 
