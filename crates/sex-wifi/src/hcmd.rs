@@ -62,7 +62,7 @@ pub const FIRST_TB_SIZE: usize = 20;
 pub const WIDE_HEADER: usize = 8;
 pub const TFD_BYTES: usize = 256;
 pub const NUM_TBS: usize = 25;
-const FRAME_SIZE_MASK: u32 = 0x3fff;
+pub const FRAME_SIZE_MASK: u32 = 0x3fff;
 const FRAME_INVALID: u32 = 0x5555_0000;
 const FRAME_ALIGN: usize = 0x40;
 

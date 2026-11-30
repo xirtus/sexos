@@ -40,8 +40,8 @@ impl Pool {
 impl context::Dma for Pool {
     fn write(&mut self, offset: u64, bytes: &[u8]) {
         if !self.fits(offset, bytes.len() as u64) { return; }
-        let p = (self.base + offset) as *mut u8;
-        for (i, b) in bytes.iter().enumerate() { unsafe { p.add(i).write_volatile(*b) } }
+        // SAFETY: inside the pool (checked above), which this service maps alone.
+        unsafe { volatile_copy((self.base + offset) as *mut u8, bytes.as_ptr(), bytes.len()) }
     }
     fn zero(&mut self, offset: u64, len: u64) {
         if !self.fits(offset, len) { return; }
@@ -53,8 +53,21 @@ impl context::DmaRead for Pool {
     fn read(&self, offset: u64, out: &mut [u8]) {
         if !self.fits(offset, out.len() as u64) { out.fill(0); return; }
         core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
-        let p = (self.base + offset) as *const u8;
-        for (i, b) in out.iter_mut().enumerate() { *b = unsafe { p.add(i).read_volatile() } }
+        // SAFETY: as in `write`.
+        unsafe { volatile_copy(out.as_mut_ptr(), (self.base + offset) as *const u8, out.len()) }
+    }
+}
+/// Copies `n` bytes with volatile accesses, eight at a time where both sides allow:
+/// the pool may be mapped uncached, where each access is a bus transaction, and
+/// byte-wise copies made a received frame cost thousands of them.
+unsafe fn volatile_copy(dst: *mut u8, src: *const u8, n: usize) {
+    let mut i = 0;
+    unsafe {
+        if (dst as usize) % 8 == (src as usize) % 8 {
+            while i < n && (src as usize + i) % 8 != 0 { dst.add(i).write_volatile(src.add(i).read_volatile()); i += 1; }
+            while i + 8 <= n { (dst.add(i) as *mut u64).write_volatile((src.add(i) as *const u64).read_volatile()); i += 8; }
+        }
+        while i < n { dst.add(i).write_volatile(src.add(i).read_volatile()); i += 1; }
     }
 }
 
@@ -168,6 +181,16 @@ static mut LINK_RX: [[u8; wlink::MAX_ETHERNET]; RX_FRAMES] = [[0; wlink::MAX_ETH
 /// requests leave and answers come back).
 struct RxQueue { head: usize, count: usize, len: [u16; RX_FRAMES], overflow: u64, rx_v4: u32, rx_arp: u32, rx_dhcp: u32, tx_v4: u32, tx_arp: u32, tx_dhcp: u32, seen: (u32, u32, u32, u32, u32, u32), unicast_in: u32, tx_full: u32 }
 impl RxQueue { const EMPTY: Self = Self { head: 0, count: 0, len: [0; RX_FRAMES], overflow: 0, rx_v4: 0, rx_arp: 0, rx_dhcp: 0, tx_v4: 0, tx_arp: 0, tx_dhcp: 0, seen: (0, 0, 0, 0, 0, 0), unicast_in: 0, tx_full: 0 }; }
+
+/// Where receive time goes (diagnostics, `[wifi.link.now8]`): chip polls, those that
+/// found frames, frames taken, the largest batch, TSC cycles spent in the driver's poll
+/// and in whole service turns, and the timed sleeps between them.
+pub struct Pace { pub polls: u64, pub busy: u64, pub frames: u64, pub max_batch: u64, pub poll_cycles: u64, pub turns: u64, pub turn_cycles: u64, pub sleeps: u64, pub sleep_ticks: u64 }
+pub static mut PACE: Pace = Pace { polls: 0, busy: 0, frames: 0, max_batch: 0, poll_cycles: 0, turns: 0, turn_cycles: 0, sleeps: 0, sleep_ticks: 0 };
+pub fn tsc() -> u64 { unsafe { core::arch::x86_64::_rdtsc() } }
+/// SAFETY of the PACE accessors: sexnet runs one thread.
+pub fn note_turn(cycles: u64) { let p = unsafe { &mut *core::ptr::addr_of_mut!(PACE) }; p.turns += 1; p.turn_cycles += cycles; }
+pub fn note_sleep(ticks: u64) { let p = unsafe { &mut *core::ptr::addr_of_mut!(PACE) }; p.sleeps += 1; p.sleep_ticks += ticks; }
 
 /// An Ethernet frame's kind: 1 IPv4, 2 ARP, 3 DHCP (IPv4 UDP to or from port 67/68), 0 other.
 fn ip_kind(f: &[u8]) -> u8 {
@@ -874,6 +897,12 @@ impl Wifi {
             for (j, b) in d.head[..k].iter().enumerate() { hex[2 * j] = b"0123456789abcdef"[(b >> 4) as usize]; hex[2 * j + 1] = b"0123456789abcdef"[(b & 15) as usize]; }
             sex_pdx::serial_record!("[wifi.link.now7] last_other={:?} tid={} len={} status={:#x} bytes={}", d.kind, d.tid, d.len, d.status, core::str::from_utf8(&hex[..2 * k]).unwrap_or("?"));
         }
+        {
+            let p = unsafe { &*core::ptr::addr_of!(PACE) };
+            let per = |c: u64, n: u64| if n == 0 { 0 } else { c / n };
+            sex_pdx::serial_record!("[wifi.link.now8] polls={} busy={} frames={} max_batch={} poll_cycles={} poll_cycles_per_frame={} turns={} turn_cycles={} turn_cycles_per_frame={} sleeps={} sleep_ticks={}",
+                p.polls, p.busy, p.frames, p.max_batch, per(p.poll_cycles, p.polls), per(p.poll_cycles, p.frames), p.turns, per(p.turn_cycles, p.turns), per(p.turn_cycles, p.frames), p.sleeps, p.sleep_ticks);
+        }
         let (status, reorder) = l.last_unicast.unwrap_or((0, 0));
         match l.ba.as_ref() {
             Some(b) => sex_pdx::serial_record!("[wifi.link.now4] ba tid={} window={} head={} stored={} passed={} released={} dropped={} in_a_row={} dup_flagged={} last_status={:#x} reorder={:#x}",
@@ -942,6 +971,7 @@ impl Wifi {
         let mut ack_ip = None;
         // SAFETY: sexnet runs one thread, and only this link touches BA_SLOTS.
         let slots = unsafe { &mut *core::ptr::addr_of_mut!(BA_SLOTS) };
+        let (t0, had) = (tsc(), q.count as u64 + q.overflow);
         let up = l.poll_with(&mut self.bringup, &mut i.cmdq, &mut self.mmio, &mut self.pool, sex_pdx::get_ticks() * 1000, Some(slots), |frame| {
             // Frames to us alone (not broadcast or multicast): on the x17 none were seen.
             if frame[0] & 1 == 0 {
@@ -967,6 +997,12 @@ impl Wifi {
             q.len[at] = frame.len() as u16;
             q.count += 1;
         });
+        {
+            let p = unsafe { &mut *core::ptr::addr_of_mut!(PACE) };
+            let got = (q.count as u64 + q.overflow).saturating_sub(had);
+            p.polls += 1; p.poll_cycles += tsc().wrapping_sub(t0); p.frames += got;
+            if got > 0 { p.busy += 1; p.max_batch = p.max_batch.max(got); }
+        }
         if let Some(yi) = ack_ip { self.dhcp_ip = Some(yi); }
         if !up {
             sex_pdx::serial_record!("[wifi.link.down] reason={:?} sent={} received={} dropped={} overflow={}", l.down, l.sent, l.received, l.dropped, q.overflow);
