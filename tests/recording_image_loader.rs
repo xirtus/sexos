@@ -33,6 +33,11 @@ struct World {
     reads: usize,
 }
 static WORLD: Mutex<Option<World>> = Mutex::new(None);
+pub struct MemoryRegionInfo { pub length: u64 }
+/// The region is as large as BOOT made it; here, as large as the fixture's image.
+pub fn memory_region_info(_: u64) -> Result<MemoryRegionInfo, ()> {
+    Ok(MemoryRegionInfo { length: WORLD.lock().unwrap().as_ref().unwrap().image.len() as u64 })
+}
 pub fn memory_region_view(_: u64, _: u64, len: u64, _: u32) -> Result<memory_region::View, ()> {
     let w = WORLD.lock().unwrap();
     let w = w.as_ref().unwrap();
