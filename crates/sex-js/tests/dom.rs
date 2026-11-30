@@ -1905,6 +1905,27 @@ fn code_cache_runs_the_same_scripts_and_modules() {
 }
 
 #[test]
+fn fetches_page_owned_blob_urls_without_network() {
+    let mut s = page("");
+    s.eval(r#"
+        (async () => {
+            const url = URL.createObjectURL(new Blob([new Uint8Array([0, 200, 42])], {type:'image/png'}));
+            const all = await fetch(url + '#image');
+            console.log(all.url === url, all.status, all.headers.get('content-type'), all.headers.get('content-length'), [...await all.bytes()]);
+            const part = await fetch(new Request(url, {headers:{Range:'bytes=-2'}}));
+            console.log(part.status, part.headers.get('content-range'), [...await part.bytes()]);
+            for (const opts of [{method:'POST'}, {headers:{Range:'bytes=9-'}}]) {
+                try { await fetch(url, opts); } catch (e) { console.log(e.name); }
+            }
+            URL.revokeObjectURL(url);
+            try { await fetch(url); } catch (e) { console.log(e.name); }
+        })();
+    "#, "blob-fetch.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:true 200 image/png 3 [0,200,42]", "0:206 bytes 1-2/3 [200,42]", "0:TypeError", "0:TypeError", "0:TypeError"]);
+    assert!(s.page().fetches.is_empty());
+}
+
+#[test]
 fn streams_and_fetch_bodies() {
     let mut s = page("<p>x</p>");
     s.eval(r#"
