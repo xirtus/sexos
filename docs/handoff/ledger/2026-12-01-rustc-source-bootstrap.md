@@ -76,11 +76,31 @@ reviewable slice of Path B3; it does not claim a working native compiler.
   `compiler-builtins-mem` remains disabled for a std target in upstream
   bootstrap, and blake3's generated SIMD archive remained empty. Patches
   `0010` and `0011` enable the memory builtins only for SexOS std and select
-  pure Rust blake3 hashing for the first compiler ELF. Their build is pending.
+  pure Rust blake3 hashing for the first compiler ELF.
+- The next cross-build got past that link preparation but stopped in
+  `rustc_lexer`'s Unicode version assertion: an independent bootstrap Cargo
+  resolution selected `unicode-properties 0.1.5` (Unicode 18), while
+  `unicode-ident` remained Unicode 17. The archive lock uses properties
+  `0.1.4`. Patch `0012` exact-pins that compatible version in the lexer
+  manifest; the incremental build is running.
+- The next build linked `rustc-main` as a static PIE ELF. Stripping it reduced
+  it to 65,040,104 bytes, below the 64 MiB per-program limit; ELF inspection
+  found no `PT_INTERP` or `DT_NEEDED`. The later stage 2 codegen step uses a
+  separate Cranelift Cargo workspace, so its unpatched `target-lexicon` and
+  Unicode 18 width/normalization crates failed. Patches `0013` and `0014`
+  select the patched vendor crate and exact Unicode 17 versions there.
+- A current-image QEMU launch of the stripped `rustc-main` was rejected before
+  execution: `[app.program.rejected] ... reason=key_instruction page=4434
+  offset=0xa8500d`. The four refused byte triples in the executable segment
+  are inside RIP-relative displacements/call immediates, not the instructions
+  themselves. `scripts/selfbuild/rustc_link.py` now searches deterministic LLD
+  section layouts and accepts only an ELF that passes the existing
+  `scripts/key_bytes.py` scanner. That wrapper and the QEMU version path still
+  need an end-to-end build/gate.
 
 ## Remaining gate
 
-The static driver and Cranelift compiled, but the latest final link stopped on
-memory builtins and blake3 symbols. Patches `0010` and `0011` are in the next
-build. A linked ELF, dependency inspection, and `rustc --version` QEMU gate
-remain. No kernel or server files were edited by B3.
+The static `rustc-main` linked, but its first stripped image was rejected by
+the program loader's executable-byte scan. The safe-layout link and stage 2
+codegen build are running. A QEMU version gate remains. No kernel or server
+files were edited by B3.

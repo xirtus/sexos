@@ -143,6 +143,8 @@ for name, old, new in runpy.run_path(str(root / 'patches/rust-std/fs_sexos.py'))
 PY
 
 HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
+command -v llvm-readelf >/dev/null || { echo 'llvm-readelf is required' >&2; exit 1; }
+export SEXOS_RUSTC_LLD="$SOURCE_DIR/build/$HOST_TRIPLE/ci-llvm/bin/lld"
 cp "$ROOT_DIR/x86_64-sex-std.json" "$WORK_DIR/$TARGET.json"
 cat > "$SOURCE_DIR/config.toml" <<EOF
 change-id = "ignore"
@@ -176,9 +178,9 @@ codegen-backends = ["llvm"]
 [target.$TARGET]
 crt-static = true
 codegen-backends = ["cranelift"]
-# Bootstrap otherwise selects the native C compiler for this custom host,
-# despite the target JSON's gnu-lld flavor. Use the downloaded CI LLVM lld.
-linker = "$SOURCE_DIR/build/$HOST_TRIPLE/ci-llvm/bin/lld"
+# Bootstrap otherwise selects macOS cc for this custom host. The wrapper uses
+# downloaded CI LLD and rejects any ELF with forbidden protection-key bytes.
+linker = "$ROOT_DIR/scripts/selfbuild/rustc_link.py"
 # macOS ar emits empty BSD archives for x86_64 ELF objects. Bootstrap derives
 # RANLIB from this AR path, so the same LLVM tool fixes compiler-rt and cc crates.
 ar = "$SOURCE_DIR/build/$HOST_TRIPLE/ci-llvm/bin/llvm-ar"
@@ -192,4 +194,27 @@ cd "$SOURCE_DIR"
 if ((DRY_RUN)); then
   exec python3 x.py build --dry-run --stage 2 compiler/rustc
 fi
-exec python3 x.py build --stage 2 compiler/rustc
+python3 x.py build --stage 2 compiler/rustc
+
+# The program store admits one ELF of at most 64 MiB. Strip only after the
+# full stage 2 build, then reject dynamic dependencies and forbidden code bytes.
+command -v llvm-strip >/dev/null || { echo 'llvm-strip is required' >&2; exit 1; }
+RUSTC_ELF="$SOURCE_DIR/build/$HOST_TRIPLE/stage2-rustc/$TARGET/release/rustc-main"
+[[ -f "$RUSTC_ELF" ]] || { echo "missing SexOS rustc ELF: $RUSTC_ELF" >&2; exit 1; }
+llvm-strip --strip-all -o "$WORK_DIR/rustc" "$RUSTC_ELF"
+python3 "$ROOT_DIR/scripts/selfbuild/rustc_link.py" --check "$WORK_DIR/rustc"
+python3 - "$WORK_DIR/rustc" <<'PY'
+from pathlib import Path
+import subprocess, sys
+p = Path(sys.argv[1])
+data = p.read_bytes()
+if data[:4] != b'\x7fELF' or int.from_bytes(data[18:20], 'little') != 62:
+    raise SystemExit(f'{p}: not an x86_64 ELF')
+if len(data) > 64 * 1024 * 1024:
+    raise SystemExit(f'{p}: {len(data)} bytes exceeds the 64 MiB program limit')
+headers = subprocess.check_output(['llvm-readelf', '-lW', str(p)], text=True)
+dynamic = subprocess.check_output(['llvm-readelf', '-dW', str(p)], text=True)
+if 'INTERP' in headers or '(NEEDED)' in dynamic:
+    raise SystemExit(f'{p}: unexpected dynamic interpreter or dependency')
+print(f'SexOS rustc ELF: {p} ({len(data)} bytes), no PT_INTERP or DT_NEEDED')
+PY
