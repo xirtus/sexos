@@ -50,6 +50,25 @@ fn main() {
         let (functions, _) = source[start..].split_once(end).expect("missing timer boundary");
         fs::write(out.join(format!("{module}_timer.rs")), functions).unwrap();
     }
+    // Keep production bodies intact while substituting host boundaries. The syscall
+    // wrapper omits SPAWN, CORES and TLS, which require a kernel address space.
+    let slice = |file: &str, pieces: &[(&str, &str)], output: &str| {
+        let source = fs::read_to_string(root.join(format!("kernel/src/{file}.rs"))).unwrap();
+        let mut body = String::new();
+        for &(first, end) in pieces {
+            let start = source.find(first).unwrap_or_else(|| panic!("{file}: missing {first}"));
+            let tail = &source[start..];
+            let part = if end.is_empty() { tail } else { tail.split_once(end).unwrap_or_else(|| panic!("{file}: missing {end}")).0 };
+            body.push_str(part);
+        }
+        fs::write(out.join(output), body).unwrap();
+    };
+    slice("program_records", &[("const REAP_PER_TICK:", "const WHEEL_SLOTS:"), ("fn stop(", "fn census("), ("fn reap()", "/// How deep"),
+          ("fn evict()", "/// Copy into")], "record_lifecycle.rs");
+    slice("program_workers", &[("fn dead(", "/// The core for"), ("fn worker_row(", "/// A live worker"),
+          ("pub fn end(", "fn wake_at("), ("pub fn call(", "        t::SPAWN =>"),
+          ("        t::EXIT =>", "        t::TLS =>"), ("        t::WAKE =>", "")],
+          "worker_lifecycle.rs");
     // The ring's payload cell becomes a loom-tracked cell, so a producer write that
     // is not ordered before the consumer's read is reported as a causality violation.
     let ring_cell: &[(&str, &str)] = &[("use core::cell::UnsafeCell;", "use crate::shim::cell::UnsafeCell;")];
