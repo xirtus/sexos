@@ -847,6 +847,11 @@ jobs:
         ./scripts/entrypoint_build.sh > "$RUNNER_TEMP/views-build.log" 2>&1 || (tail -50 "$RUNNER_TEMP/views-build.log"; exit 1)
         truncate -s 1G "$RUNNER_TEMP/views-source.img"
         SEXOS_GATE_CORES=4 SEXOS_GATE_MEMORY=2G python3 scripts/program_pool_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/views-source.img" --out "$RUNNER_TEMP/sexos-proof/views-pool"
+    - name: Every program row in use, all closed without waiting, every row opened again (twice)
+      if: matrix.gate == 'views'
+      run: |
+        SEXOS_GATE_CORES=4 SEXOS_GATE_MEMORY=6G SEXOS_GATE_BOUND=2400 python3 scripts/program_rows_full_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/views-source.img" --out "$RUNNER_TEMP/sexos-proof/views-rows-full"
+        SEXOS_GATE_CORES=4 SEXOS_GATE_MEMORY=6G SEXOS_GATE_BOUND=2400 python3 scripts/program_rows_full_gate.py --program 'stdhello alpha beta' --rounds 1 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/views-source.img" --out "$RUNNER_TEMP/sexos-proof/views-rows-full-std"
     - name: A shared-key row cannot read its neighbour without PKU (probe build)
       if: matrix.gate == 'views'
       run: |
