@@ -18,7 +18,16 @@ Zebra on the x17 (test 56) lost replies two ways:
 - **Flows to other machines** stay as before (keep-alives only for Spindle's
   flows): the Qupid exit problem of 2026-11-25 still stands.
 - **Test:** `loopback_server_keep_alive_outlives_silence_and_closes_gracefully`.
-- Also bumps the Zebra pin to 4fd3efc.
+- Also bumps the Zebra pin to 416374a (shared-prefix keep #15, stream keep-alive #16, room to answer #9).
 - Zebra's window said "Program": a std run knows only the words typed after its name
   (argv[0] is always "program"). `sex_std::name_window(b"Zebra")` names the console
   window (at once, or when it opens); apps/zebra calls it first thing.
+- `[app.program.memory]` was one serial line per 256-page grant: Zebra loading 2 GB
+  wrote about 2,000 of them and pushed everything else out of `hw`'s window. The kernel
+  now logs one line per 64 MiB held, plus every grant near the end of free memory or
+  of the run's window (program_heap_gate reads those).
+- **Idle flows no longer time out at all** (as on Linux). sex-net turns smoltcp's
+  30 s timeout off for an Established or CloseWait flow with nothing queued and no
+  keep-alives, and back on as soon as data is queued, so the timeout covers only
+  connecting, closing, unacknowledged data and keep-alive flows (whose peer answers
+  every probe). Test: `unacknowledged_data_still_times_out`.
