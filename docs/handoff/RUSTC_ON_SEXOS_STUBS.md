@@ -24,7 +24,7 @@ codegen backend. The full build is a long CI job and has not run.
 
 | Interface or constraint | Current evidence | Owner / next proof |
 | --- | --- | --- |
-| Fully static driver and backend | In the pinned source, `compiler/rustc_driver/Cargo.toml` and `compiler/rustc_codegen_cranelift/Cargo.toml` each declare `crate-type = ["dylib"]`; bootstrap's `compile.rs` searches for backend dylibs. The stage graph alone cannot produce the required self-contained binary. | B3: patch the driver, backend injection, and bootstrap coherently; inspect the final ELF for dynamic dependencies. |
+| Fully static driver and backend | In the pinned source, `compiler/rustc_driver/Cargo.toml` and `compiler/rustc_codegen_cranelift/Cargo.toml` each declare `crate-type = ["dylib"]`; bootstrap's `compile.rs` searches for backend dylibs. Candidate patch `0001-static-cranelift-host.patch` adds rlibs and direct backend injection while retaining dylibs for bootstrap. Its Cargo resolution and bootstrap dry run pass; the actual compiler has not been linked. | B3: full cross-build, inspect final ELF for dynamic dependencies, then QEMU gate. |
 | File writes and atomic rename | `rustc` writes metadata and output via temporary files. `x86_64-sex-std` must implement the paths through the program's own file authority. | B1: std filesystem gate for create/write/rename/fsync/set_len/file times. B3: compile a no_std hello object. |
 | Linker invocation | The compiler's normal link phase spawns a linker. | B1: child process with inherited stdio and pipes. B5: a SexOS `wild` executable or a verified in-process libwild integration. |
 | File memory maps | Compiler crates use mmap for input and metadata where available. | B1/B3: safe read fallback or read-only mapping, then a large source compile. |
@@ -44,8 +44,10 @@ rg -n 'no dylibs built for codegen backend|is_dylib\(f\)' \
 ```
 
 Changing only the two crate types to `rlib` would leave bootstrap's backend
-discovery with no dylib to install. A complete patch must inject Cranelift into
-the driver and adjust bootstrap together, then inspect the linked `rustc` ELF.
+discovery with no dylib to install. The candidate patch retains the dylib
+outputs for bootstrap, adds rlib outputs, and injects Cranelift directly for
+the SexOS host. The full cross-build and linked ELF inspection decide whether
+that candidate is sufficient.
 
 ## Evidence still required for B3 completion
 
