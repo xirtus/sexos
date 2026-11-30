@@ -417,6 +417,70 @@ jobs:
         path: ${{ runner.temp }}/sexos-runtime
         if-no-files-found: ignore
 
+  native-rustc:
+    name: Manual native rustc and no_std object (Path B3)
+    runs-on: ubuntu-latest
+    needs: image
+    # Cold compiler bootstrap can take hours; run explicitly until its Linux
+    # timing and disk use are measured. This job reuses the already built image.
+    if: github.event_name == 'workflow_dispatch' && needs.image.outputs.full == 'true'
+    timeout-minutes: 180
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+      with:
+        media: "false"
+        limine: "false"
+        target-cache: none
+    - uses: ./.github/actions/image
+    - name: Check compiler gate tools
+      run: |
+        for tool in rustc cargo python3 llvm-readelf llvm-strip llvm-nm qemu-system-x86_64 timeout; do
+          command -v "$tool"
+        done
+        rustc -vV
+        df -h "$RUNNER_TEMP"
+    - name: Cross-build pinned static rustc
+      run: |
+        set -o pipefail
+        timeout --signal=TERM --kill-after=2m 125m \
+          bash scripts/selfbuild/build_rustc.sh --work-dir "$RUNNER_TEMP/b3-rustc" \
+          2>&1 | tee "$RUNNER_TEMP/b3-rustc-build.log"
+    - name: Boot native rustc version path
+      run: |
+        timeout --signal=TERM --kill-after=1m 15m \
+          python3 scripts/selfbuild/rustc_version_gate.py \
+            --iso sexos-v1.0.0.iso \
+            --rustc "$RUNNER_TEMP/b3-rustc/rustc" \
+            --out "$RUNNER_TEMP/b3-rustc-version"
+    - name: Compile and extract native no_std object
+      run: |
+        host="$(rustc -vV | sed -n 's/^host: //p')"
+        test -n "$host"
+        sysroot="$RUNNER_TEMP/b3-rustc/rustc-nightly-src/build/$host/stage1"
+        test -d "$sysroot/lib/rustlib/x86_64-sex-std/lib"
+        timeout --signal=TERM --kill-after=1m 30m \
+          python3 scripts/selfbuild/rustc_no_std_gate.py \
+            --iso sexos-v1.0.0.iso \
+            --rustc "$RUNNER_TEMP/b3-rustc/rustc" \
+            --sysroot "$sysroot" \
+            --out "$RUNNER_TEMP/b3-rustc-no-std"
+    - name: Preserve compiler and guest evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sexos-native-rustc-proof
+        retention-days: 7
+        if-no-files-found: ignore
+        path: |
+          ${{ runner.temp }}/b3-rustc-build.log
+          ${{ runner.temp }}/b3-rustc/rustc-link-seed.json
+          ${{ runner.temp }}/b3-rustc-version/result.json
+          ${{ runner.temp }}/b3-rustc-version/rustc-version-serial.log
+          ${{ runner.temp }}/b3-rustc-no-std/result.json
+          ${{ runner.temp }}/b3-rustc-no-std/rustc-no-std-serial.log
+          ${{ runner.temp }}/b3-rustc-no-std/hello.o
+
   sexbuild-parity:
     name: Rust image builder parity and boot
     runs-on: ubuntu-latest

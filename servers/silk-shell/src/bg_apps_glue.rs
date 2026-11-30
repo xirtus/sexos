@@ -105,10 +105,13 @@ pub unsafe fn note_own_launch(packed: [u64; 2]) {
 /// Binds any pending own-launch program name to the launched domain target.
 pub unsafe fn note_bound_target(target: u32) {
     let (buf, len) = core::mem::take(&mut *core::ptr::addr_of_mut!(PENDING_LAUNCH_NAME));
+    let hints = &mut *core::ptr::addr_of_mut!(TARGET_HINTS);
+    // A row is reused by later runs: the last run's name never carries over to one
+    // the Shell was not told the name of.
+    for h in hints.iter_mut().filter(|h| h.0 == target) { *h = (0, [0; NAME_MAX], 0); }
     if len == 0 {
         return;
     }
-    let hints = &mut *core::ptr::addr_of_mut!(TARGET_HINTS);
     if let Some(slot) = hints.iter_mut().find(|h| h.0 == target || h.0 == 0) {
         *slot = (target, buf, len);
     } else {
@@ -119,6 +122,23 @@ pub unsafe fn note_bound_target(target: u32) {
 unsafe fn hint_name(target: u32) -> Option<([u8; NAME_MAX], u8)> {
     let hints = &*core::ptr::addr_of!(TARGET_HINTS);
     hints.iter().find(|h| h.0 == target && h.2 > 0).map(|h| (h.1, h.2))
+}
+
+/// The name a program row's window shows until the program names it: the program's
+/// store name with a capital first letter (`zebra` is "Zebra"). None for rows the Shell
+/// does not know the program of.
+pub unsafe fn launch_title(target: u32) -> Option<[u8; 16]> {
+    if !app_catalog::by_target(target).is_some_and(|r| r.app == app_catalog::App::Program) { return None; }
+    let (name, len) = match crate::program_notify::name(target) {
+        Some(n) => pack_fixed_name(n.as_bytes()),
+        None => hint_name(target)?,
+    };
+    let len = (len as usize).min(16);
+    if len == 0 || !name[..len].iter().all(|b| (33..127).contains(b)) { return None; }
+    let mut out = [0u8; 16];
+    out[..len].copy_from_slice(&name[..len]);
+    out[0] = out[0].to_ascii_uppercase();
+    Some(out)
 }
 
 unsafe fn trim_cstr(raw: &[u8; NAME_MAX]) -> ([u8; NAME_MAX], u8) {

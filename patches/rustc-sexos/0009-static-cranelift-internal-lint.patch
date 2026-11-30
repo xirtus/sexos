@@ -1,0 +1,15 @@
+# SexOS B3: static backend inherits an internal rustc lint denied by bootstrap.
+# Source: rustc-nightly-src.tar.xz, nightly-2026-07-22,
+# SHA-256 2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b.
+--- a/compiler/rustc_codegen_cranelift/src/lib.rs
++++ b/compiler/rustc_codegen_cranelift/src/lib.rs
+@@ -154,6 +154,9 @@
+         false
+     }
+ 
++    // Static Hermit builds inherit rustc's internal lint; this backend uses
++    // the target feature name without adding it to rustc_span's symbol table.
++    #[cfg_attr(target_os = "hermit", allow(rustc::symbol_intern_string_literal))]
+     fn target_config(&self, sess: &Session) -> TargetConfig {
+         // FIXME return the actually used target features. this is necessary for #[cfg(target_feature)]
+         let target_features = match sess.target.arch {

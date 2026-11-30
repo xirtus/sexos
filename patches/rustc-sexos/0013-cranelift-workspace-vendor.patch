@@ -1,0 +1,26 @@
+# SexOS B3: pin Cranelift's separate Cargo workspace to patched target-lexicon.
+# Source: rustc-nightly-src.tar.xz, nightly-2026-07-22,
+# SHA-256 2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b.
+--- a/compiler/rustc_codegen_cranelift/Cargo.toml
++++ b/compiler/rustc_codegen_cranelift/Cargo.toml
+@@ -23,7 +23,8 @@
+ smallvec = "1.8.1"
+ 
+ # Uncomment to use an unreleased version of cranelift
+-#[patch.crates-io]
++[patch.crates-io]
++target-lexicon = { path = "../../vendor/target-lexicon-0.13.4" }
+ #cranelift-codegen = { git = "https://github.com/bytecodealliance/wasmtime.git", branch = "release-45.0.0" }
+ #cranelift-frontend = { git = "https://github.com/bytecodealliance/wasmtime.git", branch = "release-45.0.0" }
+ #cranelift-module = { git = "https://github.com/bytecodealliance/wasmtime.git", branch = "release-45.0.0" }
+--- a/compiler/rustc_codegen_cranelift/Cargo.lock
++++ b/compiler/rustc_codegen_cranelift/Cargo.lock
+@@ -2676,8 +2676,6 @@
+ [[package]]
+ name = "target-lexicon"
+ version = "0.13.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b1dd07eb858a2067e2f3c7155d54e929265c264e6f37efe3ee7a8d1b5a1dd0ba"
+ 
+ [[package]]
+ name = "tempfile"

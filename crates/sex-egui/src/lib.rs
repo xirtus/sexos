@@ -79,6 +79,9 @@ impl Options {
 /// host tests and screenshots: the same code paints in both places.
 pub struct Painter {
     pub textures: raster::Textures,
+    /// What the last frame shown looked like: [`Painter::paint_changed`] skips a frame
+    /// that would look the same.
+    shown: Option<u64>,
 }
 
 impl Default for Painter {
@@ -86,7 +89,7 @@ impl Default for Painter {
 }
 
 impl Painter {
-    pub fn new() -> Self { Self { textures: raster::Textures::new() } }
+    pub fn new() -> Self { Self { textures: raster::Textures::new(), shown: None } }
 
     /// Tessellates `output` and paints it over a background of egui's panel colour.
     pub fn paint(&mut self, ctx: &egui::Context, mut output: egui::FullOutput, target: &mut raster::Target) -> raster::Stats {
@@ -98,6 +101,75 @@ impl Painter {
         self.textures.free(&mut output.textures_delta);
         stats
     }
+
+    /// As [`Painter::paint`], but only when the frame differs from the last one painted
+    /// here at this size: `target` is asked for (and the frame painted and shown) only
+    /// then. A pointer move over nothing that reacts gives egui the same shapes again,
+    /// and repainting a whole window for it (~45 ms on the x17) is what made the
+    /// pointer stutter. None when skipped.
+    pub fn paint_changed<'a>(
+        &mut self,
+        ctx: &egui::Context,
+        mut output: egui::FullOutput,
+        size: (usize, usize),
+        target: impl FnOnce() -> raster::Target<'a>,
+    ) -> Option<raster::Stats> {
+        let ppp = output.pixels_per_point;
+        let new_textures = !output.textures_delta.set.is_empty();
+        self.textures.set(&output.textures_delta);
+        let primitives = ctx.tessellate(std::mem::take(&mut output.shapes), ppp);
+        let fill = ctx.global_style().visuals.panel_fill;
+        let digest = digest(&primitives, ppp, size, fill);
+        let same = !new_textures && self.shown == Some(digest);
+        let stats = if same {
+            None
+        } else {
+            let mut target = target();
+            target.clear(fill);
+            let stats = raster::paint(&mut target, &primitives, &self.textures, ppp);
+            self.shown = Some(digest);
+            Some(stats)
+        };
+        self.textures.free(&mut output.textures_delta);
+        stats
+    }
+}
+
+/// A 64-bit digest of everything a frame paints: clip rectangles, textures, vertices,
+/// indices, the scale, the size and the background.
+fn digest(primitives: &[egui::epaint::ClippedPrimitive], ppp: f32, size: (usize, usize), fill: egui::Color32) -> u64 {
+    struct H(u64);
+    impl H {
+        #[inline]
+        fn add(&mut self, v: u64) { self.0 = (self.0 ^ v).wrapping_mul(0x100_0000_01b3).rotate_left(23); }
+    }
+    let mut h = H(0xcbf2_9ce4_8422_2325);
+    h.add(ppp.to_bits() as u64);
+    h.add(size.0 as u64);
+    h.add(size.1 as u64);
+    h.add(u32::from_ne_bytes(fill.to_array()) as u64);
+    for p in primitives {
+        let r = p.clip_rect;
+        h.add((r.min.x.to_bits() as u64) << 32 | r.min.y.to_bits() as u64);
+        h.add((r.max.x.to_bits() as u64) << 32 | r.max.y.to_bits() as u64);
+        match &p.primitive {
+            egui::epaint::Primitive::Mesh(m) => {
+                h.add(match m.texture_id { egui::TextureId::Managed(n) => n, egui::TextureId::User(n) => n ^ (1 << 63) });
+                h.add(m.vertices.len() as u64);
+                for v in &m.vertices {
+                    h.add((v.pos.x.to_bits() as u64) << 32 | v.pos.y.to_bits() as u64);
+                    h.add((v.uv.x.to_bits() as u64) << 32 | v.uv.y.to_bits() as u64);
+                    h.add(u32::from_ne_bytes(v.color.to_array()) as u64);
+                }
+                h.add(m.indices.len() as u64);
+                for pair in m.indices.chunks(2) {
+                    h.add((pair[0] as u64) << 32 | pair.get(1).copied().unwrap_or(u32::MAX) as u64);
+                }
+            }
+            egui::epaint::Primitive::Callback(_) => h.add(u64::MAX),
+        }
+    }
+    h.0
 }
 
 /// The input for one frame of a `width` by `height` pixel window at `ppp` native

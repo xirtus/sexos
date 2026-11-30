@@ -516,7 +516,8 @@ pub fn grow(pd:&ProtectionDomain,want:u64)->[u64;3]{
             x86_64::instructions::tlb::flush(VirtAddr::new(page.va));
         }
         app.grown+=want;
-        crate::serial_println!("[app.program.memory] target={} task={} granted={} held={} base={:#x} window_pages={} free_pages={} kernel_heap_used={}",app.target,app.task,want,app.grown,base,app.arena_pages,crate::program_frames::available(),crate::ALLOCATOR.lock().used());
+        // Logged per 64 MiB held (a model's gigabytes drowned the record), and every grant near the end of memory or the window.
+        if (app.grown-want)>>14!=app.grown>>14||app.grown==want||crate::program_frames::available()<1<<15||first+want+app.stack_pages+4096>=app.arena_pages{crate::serial_println!("[app.program.memory] target={} task={} granted={} held={} base={:#x} window_pages={} free_pages={} kernel_heap_used={}",app.target,app.task,want,app.grown,base,app.arena_pages,crate::program_frames::available(),crate::ALLOCATOR.lock().used());}
         Ok([0,base,app.grown as u64])
     })();result.unwrap_or_else(|e|[e,0,0])
 }

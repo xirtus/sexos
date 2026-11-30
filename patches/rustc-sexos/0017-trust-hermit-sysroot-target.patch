@@ -1,0 +1,17 @@
+# SexOS B3: a compiler hosted on the custom SexOS target must read its own
+# target.json from the installed sysroot before CLI -Z options are parsed.
+# Source: nightly-2026-07-22 rustc source archive, SHA-256
+# 2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b.
+--- a/compiler/rustc_target/src/spec/mod.rs
++++ b/compiler/rustc_target/src/spec/mod.rs
+@@ -3797,5 +3797,9 @@ impl Target {
+                     Path::new("target.json"),
+                 ]);
+                 if p.is_file() {
+-                    return load_file(&p, unstable_options);
++                    // The SexOS host is itself a custom target. Its sysroot
++                    // supplies this spec before -Z options are parsed.
++                    let sexos_host = cfg!(target_os = "hermit")
++                        && target_tuple.to_string() == "x86_64-sex-std";
++                    return load_file(&p, unstable_options || sexos_host);
+                 }

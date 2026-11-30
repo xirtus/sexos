@@ -3,17 +3,19 @@
 //!
 //! Copies/hardlinks the pinned Rust toolchain's `library/` (`rust-src`) into
 //! `target/sex-std-src/library` and applies `patches/rust-std/process_sexos.rs`
-//! and `patches/rust-std/paths_sexos.rs` without ever writing through hardlinks
-//! into the rustup sysroot.
+//! and `patches/rust-std/paths_sexos.rs`, plus the shared edits in
+//! `patches/rust-std/std_edits.json`, without writing through sysroot hardlinks.
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::{ErrorKind, Write};
+use std::path::{Component, Path, PathBuf};
 
+use crate::json::{JsonValue, parse_str_unique};
 use crate::os;
 use crate::sha256::Sha256;
 
-const PATHS_ANCHOR: &str = "            pub use super::hermit::{getcwd, temp_dir};\n            pub use super::unsupported::{chdir, SplitPaths, split_paths, JoinPathsError, join_paths, current_exe, home_dir};";
-const PATHS_ARM: &str = "            // SexOS: the working folder (patches/rust-std/paths_sexos.rs).\n            pub use super::hermit::{chdir, getcwd, temp_dir};\n            pub use super::unsupported::{SplitPaths, split_paths, JoinPathsError, join_paths, current_exe, home_dir};";
+const EDITS_FILE: &str = "patches/rust-std/std_edits.json";
 
 const PROCESS_ANCHOR: &str =
     "    _ => {\n        mod unsupported;\n        use unsupported as imp;\n    }";
@@ -49,25 +51,66 @@ pub fn prepare_sex_std_source(root: &Path, custom_out: Option<&Path>) -> Result<
         fs::read(&overlay_path).map_err(|e| format!("read {}: {e}", overlay_path.display()))?;
     let original = fs::read_to_string(&process_mod)
         .map_err(|e| format!("read {}: {e}", process_mod.display()))?;
-    let paths_mod = source.join("std/src/sys/paths/mod.rs");
-    let paths_original =
-        fs::read_to_string(&paths_mod).map_err(|e| format!("read {}: {e}", paths_mod.display()))?;
     let paths_overlay = fs::read(&paths_overlay_path)
         .map_err(|e| format!("read {}: {e}", paths_overlay_path.display()))?;
 
-    // Compute the exact same stamp hash as `scripts/sex_std_source.py` when that script
-    // is present so `target/sex-std-src` stays hot across both builders!
+    let edits_path = root.join(EDITS_FILE);
+    let edits_data = fs::read_to_string(&edits_path)
+        .map_err(|e| format!("read {}: {e}", edits_path.display()))?;
+    let edits = parse_str_unique(&edits_data)
+        .map_err(|e| format!("parse {}: {e}", edits_path.display()))?;
+    let invalid_edit = || format!("invalid edit in {}", edits_path.display());
+    let mut originals = BTreeMap::new();
+    let mut patched = BTreeMap::new();
+    for edit in edits.as_array().ok_or_else(invalid_edit)? {
+        let name = edit
+            .get("file")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(invalid_edit)?;
+        let relative = Path::new(name);
+        if !relative.starts_with("std/src")
+            || !relative
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return Err(format!("invalid std edit path: {name}"));
+        }
+        let before = edit_text(edit, "before")
+            .filter(|text| !text.is_empty())
+            .ok_or_else(invalid_edit)?;
+        let after = edit_text(edit, "after").ok_or_else(invalid_edit)?;
+        let path = source.join(name);
+        if !originals.contains_key(name) {
+            let original =
+                fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+            originals.insert(name, original);
+        }
+        let text = patched.get(name).unwrap_or(&originals[name]);
+        if text.matches(&before).count() != 1 {
+            return Err(format!(
+                "{}: std changed; update {EDITS_FILE} for this toolchain (no single match for {:?})",
+                path.display(),
+                before.lines().next().unwrap_or_default()
+            ));
+        }
+        patched.insert(name, text.replacen(&before, &after, 1));
+    }
+
+    // Use the same stamp as the Python builder so both can reuse the overlay.
     let mut hasher = Sha256::new();
     hasher.update(source.to_string_lossy().as_bytes());
     hasher.update(original.as_bytes());
     hasher.update(&overlay);
-    hasher.update(paths_original.as_bytes());
     hasher.update(&paths_overlay);
     let script_path = root.join("scripts/sex_std_source.py");
     if let Ok(script_bytes) = fs::read(&script_path) {
         hasher.update(&script_bytes);
     } else {
         hasher.update(b"sexbuild-std-overlay-v1");
+    }
+    hasher.update(edits_data.as_bytes());
+    for original in originals.values() {
+        hasher.update(original.as_bytes());
     }
     let stamp = crate::sha256::hex_encode(&hasher.finalize());
 
@@ -86,34 +129,45 @@ pub fn prepare_sex_std_source(root: &Path, custom_out: Option<&Path>) -> Result<
             process_mod.display()
         ));
     }
-    if paths_original.matches(PATHS_ANCHOR).count() != 1 {
-        return Err(format!(
-            "{}: std changed; update std_overlay for this toolchain",
-            paths_mod.display()
-        ));
+    match fs::remove_dir_all(&out) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("remove {}: {e}", out.display())),
     }
-
-    let _ = fs::remove_dir_all(&out);
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     os::link_or_copy_tree(&source, &library).map_err(|e| format!("copy rust-src library: {e}"))?;
 
-    // Unlink hardlinked targets before writing so the toolchain's sysroot is never modified!
-    let dst_proc_mod = library.join("std/src/sys/process/mod.rs");
-    let _ = os::remove_file_force(&dst_proc_mod);
     let patched_proc =
         original.replacen(PROCESS_ANCHOR, &format!("{PROCESS_ARM}{PROCESS_ANCHOR}"), 1);
-    fs::write(&dst_proc_mod, patched_proc).map_err(|e| e.to_string())?;
-    fs::write(library.join("std/src/sys/process/sexos.rs"), &overlay).map_err(|e| e.to_string())?;
-
-    let dst_paths_mod = library.join("std/src/sys/paths/mod.rs");
-    let _ = os::remove_file_force(&dst_paths_mod);
-    let patched_paths = paths_original.replacen(PATHS_ANCHOR, PATHS_ARM, 1);
-    fs::write(&dst_paths_mod, patched_paths).map_err(|e| e.to_string())?;
-
-    let dst_hermit = library.join("std/src/sys/paths/hermit.rs");
-    let _ = os::remove_file_force(&dst_hermit);
-    fs::write(&dst_hermit, &paths_overlay).map_err(|e| e.to_string())?;
+    replace_link(
+        &library.join("std/src/sys/process/mod.rs"),
+        patched_proc.as_bytes(),
+    )?;
+    let process_overlay = library.join("std/src/sys/process/sexos.rs");
+    fs::File::create_new(&process_overlay)
+        .map_err(|e| format!("create {}: {e}", process_overlay.display()))?
+        .write_all(&overlay)
+        .map_err(|e| format!("write {}: {e}", process_overlay.display()))?;
+    replace_link(&library.join("std/src/sys/paths/hermit.rs"), &paths_overlay)?;
+    for (name, text) in patched {
+        replace_link(&library.join(name), text.as_bytes())?;
+    }
 
     fs::write(&mark, &stamp).map_err(|e| e.to_string())?;
     Ok(library)
+}
+
+fn edit_text(edit: &JsonValue, field: &str) -> Option<String> {
+    let lines = edit.get(field)?.as_array()?;
+    let lines = lines
+        .iter()
+        .map(JsonValue::as_str)
+        .collect::<Option<Vec<_>>>()?;
+    Some(lines.join("\n"))
+}
+
+// Unlink before writing so the toolchain's sysroot is never modified.
+fn replace_link(path: &Path, contents: &[u8]) -> Result<(), String> {
+    fs::remove_file(path).map_err(|e| format!("unlink {}: {e}", path.display()))?;
+    fs::write(path, contents).map_err(|e| format!("write {}: {e}", path.display()))
 }

@@ -101,8 +101,24 @@ fn window_mut() -> &'static mut Window {
     // One window per program; it is made once, here, before any use.
     unsafe {
         let w = &mut *core::ptr::addr_of_mut!(WINDOW);
-        w.get_or_insert_with(Window::open)
+        w.get_or_insert_with(|| {
+            let mut window = Window::open();
+            // Named after the program, not Shell's "Program", when it said its name.
+            if let Some(name) = NAME.lock().unwrap_or_else(|e| e.into_inner()).as_ref() { window.title(name); }
+            window
+        })
     }
+}
+
+/// The program's name for its console window's title bar (up to sixteen bytes).
+static NAME: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+/// Names the program's window ("Zebra"): a run knows only the words typed after its
+/// name, so a program says what it is called. Takes effect at once if the window is
+/// open, else when it opens.
+pub fn set_name(name: &[u8]) {
+    *NAME.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_vec());
+    unsafe { if let Some(w) = (*core::ptr::addr_of_mut!(WINDOW)).as_mut() { w.title(name); } }
 }
 
 pub(crate) fn take_window() -> &'static mut Window {
