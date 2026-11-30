@@ -288,6 +288,41 @@ fn webgl_startup_budget_ends_with_first_graphics_callback() {
 }
 
 #[test]
+fn native_draw_time_has_a_separate_bounded_allowance() {
+    use sex_js::{op, Page};
+    struct SlowRenderer { doc: Document, now: u64, draw_ns: u64 }
+    impl Page for SlowRenderer {
+        fn now_ns(&mut self) -> u64 { self.now }
+        fn call(&mut self, operation: u32, args: &[&str]) -> Option<String> { self.doc.call(operation, args) }
+        fn call_bytes(&mut self, operation: u32, args: &[&[u8]]) -> Option<Vec<u8>> {
+            if operation == op::GL { self.now += self.draw_ns; }
+            self.doc.call_bytes(operation, args)
+        }
+    }
+    let renderer = SlowRenderer {doc: Document::new(sex_html::parse::parse(""), "", (8, 8), clock), now: 0, draw_ns: 500_000_000};
+    let limits = Limits {budget_ms: 20, load_budget_ms: 200, ..Limits::default()};
+    let mut s = Script::new(renderer, limits).unwrap();
+    s.eval(r#"
+        const gl = document.createElement('canvas').getContext('webgl2');
+        function draw() {
+            gl.clearColor(1, 0, 0, 1);
+            gl.getError();
+            for (let i = 0; i < 60000; i++) Math.imul(i, i);
+            console.log('finished');
+        }
+        requestAnimationFrame(draw);
+    "#, "slow-render.js").unwrap();
+    s.dispatch("tick").unwrap();
+    assert!(s.page_mut().doc.log.iter().any(|(_, line)| line == "finished"));
+    s.page_mut().doc.log.clear();
+    s.page_mut().draw_ns = 2_000_000_000;
+    s.eval("requestAnimationFrame(draw)", "again.js").unwrap();
+    let _ = s.dispatch("tick");
+    assert!(s.page_mut().doc.log.iter().any(|(_, line)| line.contains("interrupted")));
+    assert!(!s.page_mut().doc.log.iter().any(|(_, line)| line == "finished"));
+}
+
+#[test]
 fn the_language_works() {
     let mut s = page("");
     s.eval(r#"
