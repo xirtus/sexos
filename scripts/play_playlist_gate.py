@@ -6,7 +6,6 @@ the paused controls; closed there, it opens again where it was left (within 1 s)
 Build Play first: scripts/build_play.sh."""
 import argparse,http.server,os,re,shutil,threading,time
 from pathlib import Path
-from install_program import install
 ROOT=Path(__file__).resolve().parents[1]
 T=ROOT/'apps/play/tests'
 FILES={'/one.mp4':(T/'clip.mp4').read_bytes(),'/two.mp4':(T/'clip-av.mp4').read_bytes(),'/long.mp4':(T/'clip-long.mp4').read_bytes()}
@@ -24,7 +23,7 @@ def main():
  out=a.out.resolve();out.mkdir(parents=True,exist_ok=True);disk=out/'nvme.img';shutil.copyfile(a.source_disk,disk)
  with disk.open('r+b') as f:f.truncate(1024**3)
  play=os.environ.get('SEXOS_PLAY',str(ROOT/'target/play/x86_64-sex-app/release/qupid'))
- install(disk,[('qupid',Path(play).read_bytes())])
+ FILES['/qupid']=Path(play).read_bytes()
  server=Quiet(('127.0.0.1',0),Handler);port=server.server_address[1]
  threading.Thread(target=server.serve_forever,daemon=True).start()
  wav=out/'sound.wav';wav.unlink(missing_ok=True)
@@ -40,8 +39,8 @@ def main():
    time.sleep(.06)
  def say(text,pattern,timeout=180):
   g['focus'](153);time.sleep(.5);s=len(t());keys(text);q.key('ret');return g['wait'](pattern,s,timeout)
- def fetched(name):
-  m=say(f'fetch http://10.0.2.2:{port}/{name} {name}',r'\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)',600);assert m[1].startswith('Saved'),m[1]
+ def fetched(name,dest=None):
+  m=say(f'fetch http://10.0.2.2:{port}/{name} {dest or name}',r'\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)',600);assert m[1].startswith('Saved'),m[1]
  def launch(cmd,pattern):
   s=len(t());say(cmd,pattern,300);return s,g['wait'](r'\[shell.program.launch\] target=(\d+) task=(\d+) surface=(\d+)',s,60)
  def close(m):
@@ -49,6 +48,7 @@ def main():
  try:
   g['wait'](r'\[bell.sound.ready\] card=\S+ stream=\d+ rate=48000 channels=2',0,120)
   g['wait'](r'\[app.private.retired\] target=41 ',0,300);time.sleep(2)
+  fetched('qupid','/bin/qupid')
   for n in ('one.mp4','two.mp4','long.mp4'):fetched(n)
   # A playlist of two: both play, in order, then it is done.
   s,m=launch('run qupid @one.mp4 @two.mp4',r'\[play.item\] n=0 of=2 file=\S*one\.mp4')
@@ -65,12 +65,12 @@ def main():
   g['focus'](int(m[3]));time.sleep(.3)
   ss=len(t());q.key('spc');g['wait'](r'\[play.paused\] 1',ss,30)
   c=g['wait'](r'\[play.controls\] text=Paused  0:0(\d) / 0:08',ss,30)
-  ss=len(t());q.key('5')
-  preview=g['wait'](r'\[play.frame\] n=\d+ at_ms=4000 hash=([0-9a-f]+)',ss,60)[1]
+  seek_offset=len(t());q.key('5')
+  preview=g['wait'](r'\[play.frame\] n=\d+ at_ms=4000 hash=([0-9a-f]+)',seek_offset,60)[1]
   assert preview==reference,'paused seek must show the picture at the new position'
   time.sleep(.5);q.cmd('screendump',{'filename':str(out/'paused.ppm')})
   ss=len(t());q.key('f11')
-  saved=g['wait'](r'\[play.resume.saved\] ms=(\d+) kept=1 ok=1',ss,60);left=int(saved[1])
+  saved=g['wait'](r'\[play.resume.saved\] ms=(\d+) kept=1 ok=1',seek_offset,60);left=int(saved[1])
   g['wait'](rf'\[app.private.retired\] target={m[1]} task={m[2]} ',ss,90)
   assert 3000<=left<=6500,f'left at {left} ms'
   # Opened again: it goes on from there.
