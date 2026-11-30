@@ -2805,6 +2805,17 @@ pub mod net {
         /// Polls in a row that found nothing new; a caller with nothing else to do
         /// yields while this is small and sleeps once it grows.
         pub fn idle(&self) -> u32 { self.idle }
+        /// The transport operation being polled, including when it just failed.
+        pub fn phase(&self) -> &'static str {
+            match exchange_phase(self.setup) {
+                ExchangePhase::Up => "up",
+                ExchangePhase::Dns => "dns",
+                ExchangePhase::Connect => "connect",
+                ExchangePhase::Tls => "tls",
+                ExchangePhase::Send => "send",
+                ExchangePhase::Receive => "receive",
+            }
+        }
         /// Bytes of the reply so far, before decoding.
         pub fn received(&self) -> usize { self.raw.len() }
         fn enough(&mut self) -> bool {

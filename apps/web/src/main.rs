@@ -83,6 +83,7 @@ const MAX_SCRIPTS: usize = 128;
 const MAX_MODULES: usize = 256;
 /// Largest body a script's `fetch` may load (a game's data file, say).
 const FETCH_MAX: usize = 32 << 20;
+const PREFLIGHT_MAX: usize = 64 * 1024;
 /// Most bytes one script or module may have: app bundles (YouTube's is about 10 MB) run
 /// past what an HTML page or style sheet needs.
 const SCRIPT_MAX: usize = 32 << 20;
@@ -156,6 +157,11 @@ struct Pending {
     preflight_done: bool,
 }
 impl Pending {
+    fn log_fetch_error(&self, phase: &str, why: &'static [u8], preflight: bool, received: usize) {
+        sex_pdx::serial_record!("[web.fetch.error] id={} phase={} preflight={} request_body={} received={} limit={} why={}",
+            self.id, phase, preflight as u8, self.body.len(), received, if preflight { PREFLIGHT_MAX } else { self.max }, core::str::from_utf8(why).unwrap_or("?"));
+    }
+
     fn new(id: u32, method: &str, url: &str, headers: &[(&str, &str)], body: &[u8], max: usize, script: Option<&str>) -> Pending {
         Pending {
             id, asked: String::from(url), since: sex_pdx::get_ticks(), begun: 0, hops: 0, secure_only: false,
@@ -1183,7 +1189,7 @@ impl Browser {
             if !acrh.is_empty() { sent.push(("Access-Control-Request-Headers", &acrh)); }
             let req = sex_fetch::Request { method: "OPTIONS", url: &p.url, headers: &sent, body: &[], trusted_origin: true, referrer: referrer.as_deref() };
             p.begun = sex_pdx::get_ticks();
-            let started = if patient { net::Exchange::start_patiently(&mut self.window, &req, None, 64 * 1024) } else { net::Exchange::start(&mut self.window, &req, None, 64 * 1024) };
+            let started = if patient { net::Exchange::start_patiently(&mut self.window, &req, None, PREFLIGHT_MAX) } else { net::Exchange::start(&mut self.window, &req, None, PREFLIGHT_MAX) };
             return started.map_err(|e| if e == net::Error::Busy { BUSY } else { net::message(e) });
         }
         p.preflight = false;
@@ -1209,7 +1215,7 @@ impl Browser {
         if p.preflight {
             p.preflight = false;
             sex_pdx::serial_record!("[web.http] method=OPTIONS status={} bytes={} encoding={} chunked={} cookies={} ticks={} url={}", r.head.status, r.body.len(),
-                r.head.get("content-encoding").unwrap_or("none"), r.head.get("transfer-encoding").is_some_and(|t| t.contains("chunked")) as u8, self.jar.borrow().len(), sex_pdx::get_ticks() - p.begun, p.url);
+                r.head.get("content-encoding").unwrap_or("none"), r.head.get("transfer-encoding").is_some_and(|t| t.contains("chunked")) as u8, self.jar.borrow().len(), sex_pdx::get_ticks() - p.begun, p.url.split(['?', '#']).next().unwrap_or(""));
             if let Some(o) = cross {
                 let status_ok = (200..300).contains(&r.head.status);
                 let acao = r.head.get("access-control-allow-origin").map(str::trim);
@@ -1223,7 +1229,7 @@ impl Browser {
                 let wildcard_hdr = !p.credentials && allowed_hdrs.iter().any(|h| h == "*");
                 let headers_ok = needed.iter().all(|h| wildcard_hdr || allowed_hdrs.iter().any(|a| a == h));
                 if !status_ok || !origin_ok || !method_ok || !headers_ok {
-                    sex_pdx::serial_record!("[web.cors] preflight blocked status={} origin={} creds={} url={}", r.head.status, o, p.credentials as u8, p.url);
+                    sex_pdx::serial_record!("[web.cors] preflight blocked status={} origin={} creds={} url={}", r.head.status, o, p.credentials as u8, p.url.split(['?', '#']).next().unwrap_or(""));
                     return Some(Err(b"The site doesn't let this page make that request."));
                 }
             }
@@ -1235,7 +1241,7 @@ impl Browser {
             for c in r.head.all("set-cookie") { jar.store(&target, c, wall()); }
         }
         sex_pdx::serial_record!("[web.http] method={} status={} bytes={} encoding={} chunked={} cookies={} ticks={} url={}", p.method, r.head.status, r.body.len(),
-            r.head.get("content-encoding").unwrap_or("none"), r.head.get("transfer-encoding").is_some_and(|t| t.contains("chunked")) as u8, self.jar.borrow().len(), sex_pdx::get_ticks() - p.begun, p.url);
+            r.head.get("content-encoding").unwrap_or("none"), r.head.get("transfer-encoding").is_some_and(|t| t.contains("chunked")) as u8, self.jar.borrow().len(), sex_pdx::get_ticks() - p.begun, p.url.split(['?', '#']).next().unwrap_or(""));
         if r.head.is_redirect() {
             if let Some(next) = r.head.get("location").and_then(|l| sex_fetch::join(&p.url, l)) {
                 // 303, and 301/302 after a POST, continue as a GET without the body.
@@ -1251,7 +1257,7 @@ impl Browser {
             let acac = r.head.get("access-control-allow-credentials").map(str::trim) == Some("true");
             let ok = if p.credentials { allowed == Some(o.as_str()) && acac } else { allowed == Some("*") || allowed == Some(o.as_str()) };
             if !ok {
-                sex_pdx::serial_record!("[web.cors] blocked origin={} creds={} url={}", o, p.credentials as u8, p.url);
+                sex_pdx::serial_record!("[web.cors] blocked origin={} creds={} url={}", o, p.credentials as u8, p.url.split(['?', '#']).next().unwrap_or(""));
                 return Some(Err(b"The site doesn't let this page read it."));
             }
             if p.credentials && cookie_ok(&self.shields, &self.top_url(kind), &target, kind) {
@@ -2365,7 +2371,8 @@ impl Browser {
                 match self.send(&mut p, false) {
                     Ok(ex) => self.fetch_going.push((p, ex)),
                     Err(BUSY) => { self.fetch_waiting.insert(0, p); break; }
-                    Err(_) => {
+                    Err(why) => {
+                        p.log_fetch_error("start", why, p.preflight, 0);
                         let (id, m, u, t) = (p.id, p.method.clone(), p.asked.clone(), p.since);
                         if !self.answer(&id, &m, &u, t, failed(&p.url)) { self.cancel_fetches(); return; }
                     }
@@ -2383,17 +2390,22 @@ impl Browser {
                 }
                 progressed = true;
                 let (mut p, ex) = self.fetch_going.remove(i);
+                let received = ex.received();
+                let preflight = p.preflight;
                 let landed = match step {
                     Ok(_) => match ex.finish() {
-                        Ok(r) => self.landed(&mut p, r),
-                        Err(_) => Some(Err(&b""[..])),
+                        Ok(r) => self.landed(&mut p, r).map(|result| result.map_err(|why| ("response", why))),
+                        Err(e) => Some(Err(("decode", net::message(e)))),
                     },
-                    Err(_) => Some(Err(&b""[..])),
+                    Err(e) => Some(Err((ex.phase(), net::message(e)))),
                 };
                 match landed {
                     None => self.fetch_waiting.insert(0, p),
                     Some(r) => {
-                        let r = r.unwrap_or_else(|_| failed(&p.url));
+                        let r = r.unwrap_or_else(|(phase, why)| {
+                            p.log_fetch_error(phase, why, preflight, received);
+                            failed(&p.url)
+                        });
                         if !self.answer(&p.id, &p.method, &p.asked, p.since, r) { self.cancel_fetches(); return; }
                     }
                 }
@@ -2693,7 +2705,7 @@ impl Browser {
     /// Tells the page one request's answer. False when the page's script fell over.
     fn answer(&mut self, id: &u32, method: &str, url: &str, since: u64, r: Loaded) -> bool {
         let n = r.body.len();
-        sex_pdx::serial_record!("[web.fetch] id={} status={} bytes={} ticks={} method={} url={}", id, r.status, n, sex_pdx::get_ticks() - since, if method.is_empty() { "GET" } else { method }, url);
+        sex_pdx::serial_record!("[web.fetch] id={} status={} bytes={} ticks={} method={} url={}", id, r.status, n, sex_pdx::get_ticks() - since, if method.is_empty() { "GET" } else { method }, url.split(['?', '#']).next().unwrap_or(""));
         let Doc::Scripted(s) = &mut self.doc else { return false };
         s.page_mut().keep_head(*id, &r.url, &r.headers);
         s.page_mut().keep_body(*id, r.status, r.body);
