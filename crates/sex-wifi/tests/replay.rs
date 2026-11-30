@@ -38,3 +38,12 @@ fn late_amsdu_subframes_each_once() {
     // Other TIDs keep their own window.
     assert!(replay_take(&mut high, Some((&mut late, 2)), 5, 5, 0));
 }
+
+#[test]
+fn every_tid_keeps_its_own_history() {
+    let mut late = Late::EMPTY;
+    let (mut h7, mut h8) = (None, None);
+    for pn in [10u64, 11, 20] { assert!(replay_take(&mut h7, Some((&mut late, 7)), pn, 0, 0)); }
+    assert!(replay_take(&mut h8, Some((&mut late, 8)), 74, 0, 0));
+    assert!(!replay_take(&mut h7, Some((&mut late, 7)), 10, 0, 0), "TID 8 must not erase TID 7's PN 10");
+}
