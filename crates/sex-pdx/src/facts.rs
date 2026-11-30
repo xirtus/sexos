@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! What Tatami's Updates, Storage and About pages show: one read-only Files request (same
-//! wire and region as [`crate::fs`]) that only the system's `tatami` program may send,
-//! the identity Files already trusts with settings (`fs_service::program_is`). It changes
+//! wire and region as [`crate::fs`]) that the system's `tatami` program may send,
+//! the identity Files already trusts with settings (`fs_service::program_is`). The
+//! system-installed Tether may also request `ABOUT`. It changes
 //! nothing: no rollback, no package change, no mount.
 //!
 //! `offset` names the topic; the reply's value is the length of `key=value` lines in the
@@ -27,7 +28,7 @@ pub const KIND: u8 = 36;
 pub const UPDATES: u64 = 1;
 pub const STORAGE: u64 = 2;
 pub const ABOUT: u64 = 3;
-/// The one program that may ask.
+/// The system settings program may ask for all topics.
 pub const PROGRAM: &[u8] = b"tatami";
 
 // Files reads one request-kind byte from every client: this one lands on no other.

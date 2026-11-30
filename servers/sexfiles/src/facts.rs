@@ -1,6 +1,6 @@
 //! Tatami's Updates, Storage and About pages (`sex_pdx::facts`): what Files knows of the
 //! system slots, the disk and the boot image, as `key=value` lines. Read only; the caller
-//! has checked the run is the system's `tatami`.
+//! authorizes the system's `tatami`, or system Tether for About.
 use crate::backends::diskfs::DiskFs;
 use crate::fs_service::Disk;
 use alloc::format;

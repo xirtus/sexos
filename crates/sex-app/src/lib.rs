@@ -1159,7 +1159,7 @@ pub mod files {
         })
     }
     /// Tatami's Updates, Storage or About lines (`sex_pdx::facts`, `topic` UPDATES ...),
-    /// copied into `out`; returns the length. Files answers the system's `tatami` alone.
+    /// copied into `out`; returns the length. Files also answers About for system Tether.
     pub fn facts(window: &mut Window, topic: u64, out: &mut [u8]) -> Result<usize, Error> {
         exchange(Some(window), sex_pdx::facts::KIND, b"", topic, 0, |_| {}, |n, data| {
             let n = (n as usize).min(out.len()).min(data.len());

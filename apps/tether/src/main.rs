@@ -77,6 +77,26 @@ struct PendingUpload {
     kind: StreamUploadKind,
 }
 
+/// The boot image Files received at startup, hashed in bounded steps by Files.
+fn boot_image(window: &mut Window) -> String {
+    let mut out = [0; 512];
+    let fields = files::facts(window, sex_pdx::facts::ABOUT, &mut out).ok()
+        .and_then(|n| core::str::from_utf8(&out[..n]).ok());
+    let Some(fields) = fields else { return String::from("{\"state\":\"unavailable\"}"); };
+    let field = |key: &str| fields.lines().find_map(|line| line.strip_prefix(key));
+    let (Some(bytes), Some(image)) = (field("image_bytes=").and_then(|n| n.parse::<u64>().ok()), field("image="))
+        else { return String::from("{\"state\":\"unavailable\"}"); };
+    if image.len() == 64 && image.bytes().all(|c| c.is_ascii_hexdigit()) && bytes != 0 {
+        return format!("{{\"state\":\"ready\",\"bytes\":{},\"sha256\":\"{}\"}}", bytes, image);
+    }
+    if let Some(percent) = image.strip_prefix("hashing ").and_then(|s| s.strip_suffix('%'))
+        .and_then(|s| s.parse::<u8>().ok()).filter(|n| *n <= 100)
+    {
+        return format!("{{\"state\":\"hashing\",\"percent\":{}}}", percent);
+    }
+    String::from("{\"state\":\"unavailable\"}")
+}
+
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     sex_pdx::serial_record!("[tether.fatal] {}", info);
@@ -883,17 +903,16 @@ impl TetherApp {
             RpcMethod::SysInfo => {
                 let ticks = sex_pdx::get_ticks();
                 let (w, h) = window.size();
-                rpc_ok_json(
-                    id,
-                    &format!(
-                        "{{\"os\":\"SexOS\",\"ticks\":{},\"window\":[{},{}],\"capability\":\"{}\",\"snapshots\":{}}}",
-                        ticks,
-                        w,
-                        h,
-                        self.capability.label(),
-                        self.snapshots.len()
-                    ),
-                )
+                let mut info = format!(
+                    "{{\"os\":\"SexOS\",\"ticks\":{},\"window\":[{},{}],\"capability\":\"{}\",\"snapshots\":{}",
+                    ticks, w, h, self.capability.label(), self.snapshots.len()
+                );
+                if json_get_bool(req_json, "boot_proof") == Some(true) {
+                    info.push_str(",\"boot_image\":");
+                    info.push_str(&boot_image(window));
+                }
+                info.push('}');
+                rpc_ok_json(id, &info)
             }
             RpcMethod::Servers => {
                 let names = [
