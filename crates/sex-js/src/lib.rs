@@ -278,10 +278,43 @@ pub const BYTE_OPS: u32 = 64;
 /// script they took seconds on a large response.
 pub const OP_UTF8_DECODE: u32 = 90;
 pub const OP_UTF8_ENCODE: u32 = 91;
+const OP_BASE64_DECODE: u32 = 95;
+
+// Forgiving base64 with the URL-safe aliases historically accepted by atob.
+fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() / 4 * 3);
+    let mut acc = 0u16;
+    let mut bits = 0;
+    let mut padding = 0;
+    for &byte in input {
+        let value = match byte {
+            b' ' | b'\t' | b'\n' | b'\r' | 12 => continue,
+            b'=' if padding < 2 => { padding += 1; continue; }
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        if padding != 0 { return None; }
+        acc = (acc << 6) | u16::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    match (bits, padding) {
+        (0 | 2 | 4, 0) | (2, 1) | (4, 2) => Some(out),
+        _ => None,
+    }
+}
 
 /// The engine's own ops; `None` when `op` is the page's.
 fn engine_op(op: u32, args: &[&[u8]]) -> Option<Option<Vec<u8>>> {
     match op {
+        OP_BASE64_DECODE => Some(decode_base64(args.first().copied().unwrap_or(b""))),
         // Invalid sequences become U+FFFD, as TextDecoder's replacement mode does.
         OP_UTF8_DECODE => Some(Some(String::from_utf8_lossy(args.first().copied().unwrap_or(b"")).into_owned().into_bytes())),
         // The engine hands text over as WTF-8: a lone surrogate (ED A0..BF xx) becomes U+FFFD.

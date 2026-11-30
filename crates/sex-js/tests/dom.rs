@@ -609,6 +609,21 @@ fn old_dom_apis_are_there() {
 }
 
 #[test]
+fn decodes_large_binary_data_url_and_checks_padding() {
+    let mut s = page("");
+    s.eval(r#"
+        const unit = 'AP+A', count = 131072;
+        fetch('data:application/octet-stream;base64,' + unit.repeat(count) + '%2Fw%3D%3D')
+            .then(r => r.bytes()).then(b => console.log(b.length, b[0], b[1], b[2], b[b.length - 1]));
+        console.log(atob(' -_8= ').charCodeAt(0), atob('YQ').charCodeAt(0));
+        for (const value of ['A', 'AA=', 'AAA==', '=AAA', 'AA=A', 'AA!A']) {
+            try { atob(value); console.log('accepted', value); } catch (_) {}
+        }
+    "#, "data.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:251 97", "0:393217 0 255 128 255"]);
+}
+
+#[test]
 fn everyday_web_apis_are_there() {
     let mut s = page("<div id=a><my-card id=c title=hi></my-card></div>");
     s.eval(r#"
