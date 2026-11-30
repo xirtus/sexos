@@ -29,6 +29,7 @@ name: Kernel models and nightly fuzzing
       - 'kernel/src/task_ownership.rs'
       - 'kernel/src/self_wait.rs'
       - 'kernel/src/scheduler.rs'
+      - 'kernel/src/interrupts.rs'
       - 'tests/model_*.rs'
       - 'fuzz/models/**'
       - 'apps/fuzz/**'
@@ -45,6 +46,7 @@ name: Kernel models and nightly fuzzing
       - 'kernel/src/task_ownership.rs'
       - 'kernel/src/self_wait.rs'
       - 'kernel/src/scheduler.rs'
+      - 'kernel/src/interrupts.rs'
       - 'tests/model_*.rs'
       - 'fuzz/models/**'
   schedule:

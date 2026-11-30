@@ -49,4 +49,20 @@ if [ -z "$NVDISASM" ]; then
 fi
 "$NVDISASM" --version | tail -n1 || true
 python3 scripts/satin_oracle.py "$NVDISASM" "$BOBBIN_OUT"
+
+# Yardstick, never a gate: Bobbin's code against ptxas on CUDA-C ports of the same
+# kernels (crates/sex-bobbin/bench). Needs ptxas (nvidia-cuda-nvcc wheel) and clang.
+PTXAS="${PTXAS_BIN:-}"
+if [ -z "$PTXAS" ] && python3 -m pip --version >/dev/null 2>&1 &&
+   python3 -m pip install -q --disable-pip-version-check --no-deps --target "$TEST_DIR/nvcc" nvidia-cuda-nvcc >/dev/null 2>&1; then
+  PTXAS="$(find "$TEST_DIR/nvcc" -type f -name ptxas | head -n1)"
+  [ -n "$PTXAS" ] && chmod +x "$PTXAS"
+fi
+CLANG="${CLANG_BIN:-$(command -v clang-18 || command -v clang || true)}"
+if [ -n "$PTXAS" ] && [ -n "$CLANG" ]; then
+  python3 scripts/satin_ptxas_compare.py "$PTXAS" "$NVDISASM" "$CLANG" "$BOBBIN_OUT" crates/sex-bobbin/bench ||
+    echo "[satin.ptxas] note: comparison failed to run (report only, gate unaffected)"
+else
+  echo "[satin.ptxas] note: ptxas or clang not available; comparison with ptxas skipped"
+fi
 echo "[gate.satin.result] PASS scope=satin_bobbin_host_and_nvdisasm_not_gpu"

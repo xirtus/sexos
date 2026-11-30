@@ -1506,7 +1506,11 @@ pub extern "C" fn _start() -> ! {
         }
 
         if let Some(ev) = window.next_within(40) {
-            dirty = true;
+            // A plain move (no button held) changes nothing this window draws: redrawing
+            // the whole window for each one made the cursor stutter over it. Drags (a
+            // button held, e.g. selecting text) and everything else still redraw.
+            let plain_move = matches!(ev, Event::Pointer(p) if matches!(p.kind, sex_pdx::app_pointer::Kind::Move) && p.buttons == 0);
+            dirty |= !plain_move;
             app.input.observe_event(&ev);
             match ev {
                 Event::Close => {

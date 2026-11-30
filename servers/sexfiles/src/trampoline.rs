@@ -373,8 +373,10 @@ pub extern "C" fn trampoline_main() {
         }
 
         if msg.type_id==sex_config::account::OP{if let Some(word)=crate::account_store::handle(caller,msg.arg0,msg.arg1){reply_fast_queued!(caller,word);}continue;}
+        if msg.type_id==sex_config::trousseau::OP{if let Some(word)=crate::trousseau_store::handle(caller,msg.arg0,msg.arg1){reply_fast_queued!(caller,word);}continue;}
         if msg.type_id==sex_config::secret::OP{if let Some(word)=crate::password_store::handle(caller,msg.arg0,msg.arg1){reply_fast_queued!(caller,word);}continue;}
         if msg.type_id==sex_pdx::config::OP{let word=crate::config_store::handle(caller,msg.arg0,msg.arg1);reply_fast_queued!(caller,word);continue;}
+        if msg.type_id==sex_pdx::wink_advert::OP{if let Some(word)=crate::wink_adverts::handle(caller,msg.arg0,msg.arg1){reply_fast_queued!(caller,word);}continue;}
         if msg.type_id==sex_pdx::bt_bonds::OP{if let Some(word)=crate::bt_bonds::handle(caller,msg.arg0,msg.arg1){reply_fast_queued!(caller,word);}continue;}
         if msg.type_id==sex_pdx::fs::OP{
             let word=crate::fs_service::handle(caller,msg.caller_task,msg.arg0,msg.arg1,msg.arg2);

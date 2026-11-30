@@ -105,8 +105,10 @@ impl PartKind {
         }
     }
 
+    /// Never offered for replacing: the ESP and MSR, and SexOS's own system slots and store
+    /// (on the disk SexOS runs from, the store holds /bin and /data).
     pub const fn is_protected(self) -> bool {
-        matches!(self, Self::Esp | Self::Msr)
+        matches!(self, Self::Esp | Self::Msr | Self::SexOs)
     }
 }
 
@@ -330,6 +332,8 @@ pub fn list_partitions<D: BlockDev + ?Sized>(dev: &mut D) -> Result<(u64, Vec<Pa
             Some("EFI System Partition")
         } else if kind == PartKind::Msr {
             Some("Microsoft Reserved")
+        } else if kind == PartKind::SexOs {
+            Some("SexOS system or store")
         } else if sectors < MIN_REPLACE_SECTORS || usable < MIN_REPLACE_SECTORS {
             Some("smaller than 1.5 GiB")
         } else {

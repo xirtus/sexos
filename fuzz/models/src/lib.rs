@@ -4,6 +4,9 @@
 //! and, under Kani, the real kernel sources plus the proof harnesses.
 extern crate alloc;
 
+pub mod program_workers_model;
+pub mod program_records_model;
+
 /// Atomics the loom copies use: loom's under `--cfg loom`, core's otherwise.
 pub mod shim {
     #[cfg(loom)]

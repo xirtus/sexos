@@ -5,14 +5,18 @@
 //! return;` as an early `EXIT`); structured loops are real branches, each wrapped in a
 //! BSSY/BSYNC convergence barrier so the warp reconverges before barriers and shuffles.
 //! 32-bit integer and float arithmetic, storage buffers, push constants, shared memory,
-//! `barrier()`, `subgroupAdd` and the compute built-ins. Nested `if`, break/continue,
+//! `barrier()`, `subgroupAdd` and the compute built-ins. Loops of 8 trips or fewer
+//! with a constant count are unrolled; then CSE, copy propagation, FMA and IADD3
+//! fusion, dead-code removal and loop-invariant hoisting run on virtual registers
+//! before scheduling and allocation. Nested `if`, break/continue,
 //! phis, atomics and 16-bit types are later stages in
 //! `docs/SATIN_VULKAN_COMPUTE_PLAN_2026_11_29.md`.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use crate::abi;
+use crate::sched;
 use crate::sm86::{self, Cmp, Ctl, Instr, Mem, Mufu, OpR, SrcR};
 use crate::spirv::{builtin, deco, op, storage, Error, Module, EXEC_MODEL_GL_COMPUTE, EXEC_MODE_LOCAL_SIZE, GLSL_COS, GLSL_EXP, GLSL_FMA, GLSL_FMAX, GLSL_INVERSE_SQRT, GLSL_SIN, GLSL_UNPACK_HALF_2X16};
 
@@ -96,6 +100,7 @@ pub struct Kernel {
     pub barriers: u32,
 }
 
+#[derive(Clone, Copy)]
 struct VInstr {
     pred: Option<(u8, bool)>,
     op: OpR<VReg>,
@@ -127,7 +132,8 @@ struct Lower {
     pred: Option<(u8, bool)>,
     label_pred: BTreeMap<u32, Option<(u8, bool)>>,
     pending_merge: Option<u32>,
-    bases: BTreeMap<u32, VReg>,
+    /// Root-table offset of each storage buffer's 64-bit base address.
+    bases: BTreeMap<u32, u16>,
     builtin_cache: BTreeMap<(u32, u32), VReg>,
     push_bytes: u32,
     /// Registers of function-local variables, one per component.
@@ -142,6 +148,22 @@ struct Lower {
     label_at: BTreeMap<u32, usize>,
     loops: Vec<(usize, usize)>,
     loop_depth: u32,
+    /// What local-variable components hold here, and under which predicate: a constant
+    /// or the value last stored (straight-line code only, forgotten at every label), so
+    /// a load under the same predicate needs no copy.
+    known: BTreeMap<(u32, u32), (Val, Option<(u8, bool)>)>,
+    /// The shader asked for signed zeros to be kept (SignedZeroInfNanPreserve), so
+    /// `x + 0.0` stays an add.
+    signed_zeros: bool,
+    /// Ids decorated NoContraction (`precise`), and the values they became: no FMA.
+    no_contract: BTreeSet<u32>,
+    precise: BTreeSet<u32>,
+    /// Values made as `r + k` (k a constant), so `buf[i + k]` can share `buf[i]`'s
+    /// address and put `k * stride` in the load's displacement.
+    sums: BTreeMap<VReg, (VReg, u32)>,
+    /// 64-bit element addresses already made in this block, by (binding, index,
+    /// stride, predicate).
+    addr_cache: BTreeMap<(u32, VReg, u32, Option<(u8, bool)>), u32>,
 }
 
 impl Lower {
@@ -223,10 +245,18 @@ impl Lower {
         // A load is a value: copy, so later stores to the variable do not change it.
         let mut out = [VRZ; 4];
         let pick: Vec<usize> = if comp == ALL { (0..regs.len()).collect() } else { alloc::vec![comp as usize] };
+        if pick.len() == 1 {
+            match self.known.get(&(var, pick[0] as u32)) {
+                Some(&(v, p)) if p.is_none() || p == self.pred => return Ok(v),
+                _ => {}
+            }
+        }
         for (k, &c) in pick.iter().enumerate() {
             let src = *regs.get(c).ok_or(Error::Shape("component"))?;
             let d = (self.val(1), 0);
-            self.emit(OpR::Mov { d, s: SrcR::Reg(src) });
+            // Unpredicated: the copy is fresh and read only under this predicate, and
+            // copy propagation then removes it even inside a loop.
+            self.emit_unpredicated(OpR::Mov { d, s: SrcR::Reg(src) });
             out[k] = d;
         }
         Ok(if pick.len() == 1 { Val::R(out[0]) } else { Val::Vec { n: pick.len() as u8, r: out } })
@@ -235,6 +265,25 @@ impl Lower {
     /// Stores run under the current predicate: lanes outside an `if` keep the old value.
     fn store_var(&mut self, var: u32, comp: u32, v: Val) -> Result<(), Error> {
         let regs = self.fvars.get(&var).cloned().ok_or(Error::BadId(var))?;
+        // Record what the variable now holds (a vector store forgets it).
+        match (comp, v) {
+            (ALL, Val::Vec { .. }) => {
+                for c in 0..regs.len() as u32 {
+                    self.known.remove(&(var, c));
+                }
+            }
+            (c, v) => {
+                let c = if c == ALL { 0 } else { c };
+                match v {
+                    Val::K(_) | Val::R(_) => {
+                        self.known.insert((var, c), (v, self.pred));
+                    }
+                    _ => {
+                        self.known.remove(&(var, c));
+                    }
+                }
+            }
+        }
         match (comp, v) {
             (ALL, Val::Vec { n, r }) => {
                 if n as usize != regs.len() {
@@ -254,31 +303,11 @@ impl Lower {
         Ok(())
     }
 
-    /// IEEE half (low or high 16 bits of `x`) to f32 without a conversion unit: the
-    /// magnitude bits shifted into place and scaled by 2^112 (exact for normals, zero and
-    /// subnormals), then the sign. Half infinities and NaNs are not special-cased (V3
-    /// replaces this with `F2F.F32.F16`).
+    /// IEEE half (low or high 16 bits of `x`) to f32, exactly (infinities and NaNs too).
     fn half_to_f32(&mut self, x: VReg, high: bool) -> VReg {
-        let h = if high {
-            let t = (self.val(1), 0);
-            self.emit(OpR::Shf { d: t, a: x, s: SrcR::Imm(16), right: true, signed: false });
-            t
-        } else {
-            x
-        };
-        let mag = (self.val(1), 0);
-        self.emit(OpR::Lop3 { d: mag, a: h, b: SrcR::Imm(0x7fff), c: VRZ, lut: 0xc0 });
-        let sh = (self.val(1), 0);
-        self.emit(OpR::Shf { d: sh, a: mag, s: SrcR::Imm(13), right: false, signed: false });
-        let f = (self.val(1), 0);
-        self.emit(OpR::Fmul { d: f, a: sh, b: SrcR::Imm(0x7780_0000) });
-        let sign = (self.val(1), 0);
-        self.emit(OpR::Lop3 { d: sign, a: h, b: SrcR::Imm(0x8000), c: VRZ, lut: 0xc0 });
-        let sign32 = (self.val(1), 0);
-        self.emit(OpR::Shf { d: sign32, a: sign, s: SrcR::Imm(16), right: false, signed: false });
-        let out = (self.val(1), 0);
-        self.emit(OpR::Lop3 { d: out, a: f, b: SrcR::Reg(sign32), c: VRZ, lut: 0xfc });
-        out
+        let d = (self.val(1), 0);
+        self.emit(OpR::Hadd2F32 { d, s: x, high });
+        d
     }
 
     /// u32 to f32, correctly rounded, without a conversion unit: each 16-bit half becomes
@@ -287,22 +316,9 @@ impl Lower {
         if let Val::K(k) = v {
             return Ok(Val::K((k as f32).to_bits()));
         }
-        let x = self.reg(v)?;
-        let hi = (self.val(1), 0);
-        self.emit(OpR::Shf { d: hi, a: x, s: SrcR::Imm(16), right: true, signed: false });
-        let lo = (self.val(1), 0);
-        self.emit(OpR::Lop3 { d: lo, a: x, b: SrcR::Imm(0xffff), c: VRZ, lut: 0xc0 });
-        let exact = |l: &mut Lower, r: VReg| {
-            let m = (l.val(1), 0);
-            l.emit(OpR::Lop3 { d: m, a: r, b: SrcR::Imm(0x4b00_0000), c: VRZ, lut: 0xfc });
-            let f = (l.val(1), 0);
-            l.emit(OpR::Fadd { d: f, a: m, b: SrcR::Imm(0xcb00_0000), neg_b: false });
-            f
-        };
-        let fh = exact(self, hi);
-        let fl = exact(self, lo);
+        let s = self.reg(v)?;
         let d = (self.val(1), 0);
-        self.emit(OpR::Ffma { d, a: fh, b: SrcR::Imm(0x4780_0000), c: fl });
+        self.emit(OpR::I2fp { d, s, signed: false });
         Ok(Val::R(d))
     }
 
@@ -358,7 +374,7 @@ impl Lower {
 
     /// The 64-bit address of a storage-buffer element.
     fn address(&mut self, binding: u32, index: Opnd, stride: u32, offset: u32) -> Result<(VReg, i32), Error> {
-        let base = *self.bases.get(&binding).ok_or(Error::Shape("buffer base"))?;
+        let cb = *self.bases.get(&binding).ok_or(Error::Shape("buffer base"))?;
         // LDG/STG carry a signed 24-bit displacement; larger member offsets are refused
         // rather than silently truncated (folding them into the address is stage V2).
         if offset >= 1 << 23 {
@@ -368,25 +384,102 @@ impl Lower {
             Opnd::K(k) => {
                 let off = (k as u64) * stride as u64 + offset as u64;
                 if off < (1 << 23) {
-                    return Ok((base, off as i32));
+                    // The base itself: 0 * 0 + c[base].
+                    let key = (binding, VRZ, 0, self.pred);
+                    if let Some(&v) = self.addr_cache.get(&key) {
+                        return Ok(((v, 0), off as i32));
+                    }
+                    let v = self.val(2);
+                    self.emit(OpR::ImadWideCb { d: (v, 0), a: VRZ, b: VRZ, off: cb, signed: false });
+                    self.addr_cache.insert(key, v);
+                    return Ok(((v, 0), off as i32));
                 }
                 let v = self.val(2);
-                let r = (self.val(1), 0);
-                self.emit(OpR::Mov { d: r, s: SrcR::Imm(k) });
-                self.emit(OpR::ImadWide { d: (v, 0), a: r, b: SrcR::Imm(stride), c: base, signed: false });
+                let r = self.reg(Val::K(k))?;
+                let s = self.reg(Val::K(stride))?;
+                self.emit(OpR::ImadWideCb { d: (v, 0), a: r, b: s, off: cb, signed: false });
                 Ok(((v, 0), offset as i32))
             }
             Opnd::R(r) => {
+                let key = (binding, r, stride, self.pred);
+                if let Some(&v) = self.addr_cache.get(&key) {
+                    return Ok(((v, 0), offset as i32));
+                }
                 let v = self.val(2);
-                self.emit(OpR::ImadWide { d: (v, 0), a: r, b: SrcR::Imm(stride), c: base, signed: false });
+                let s = self.reg(Val::K(stride))?;
+                self.emit(OpR::ImadWideCb { d: (v, 0), a: r, b: s, off: cb, signed: false });
+                self.addr_cache.insert(key, v);
                 Ok(((v, 0), offset as i32))
             }
         }
     }
+
+    /// Forgets what holds only along straight-line code: at a label control can arrive
+    /// from more than one place.
+    fn join(&mut self) {
+        self.known.clear();
+        self.addr_cache.clear();
+    }
+}
+
+/// Integer ops on two constants, as the shader would compute them.
+fn fold_int(opc: u16, x: u32, y: u32) -> Option<u32> {
+    Some(match opc {
+        op::I_ADD => x.wrapping_add(y),
+        op::I_SUB => x.wrapping_sub(y),
+        op::I_MUL => x.wrapping_mul(y),
+        op::BITWISE_AND => x & y,
+        op::BITWISE_OR => x | y,
+        op::BITWISE_XOR => x ^ y,
+        // SPIR-V leaves shifts by 32 or more undefined; fold only the defined ones.
+        op::SHIFT_LEFT_LOGICAL if y < 32 => x << y,
+        op::SHIFT_RIGHT_LOGICAL if y < 32 => x >> y,
+        op::SHIFT_RIGHT_ARITHMETIC if y < 32 => ((x as i32) >> y) as u32,
+        _ => return None,
+    })
 }
 
 fn binop_int(l: &mut Lower, opc: u16, ty: u32, x: Val, y: Val) -> Result<Val, Error> {
+    if let (Val::K(a), Val::K(b)) = (x, y) {
+        if let Some(k) = fold_int(opc, a, b) {
+            return Ok(Val::K(k));
+        }
+    }
+    // Identities: x + 0, x - 0, x * 1, x | 0, x ^ 0, shifts by 0; x * 0 and x & 0.
+    let commutes = matches!(opc, op::I_ADD | op::I_MUL | op::BITWISE_AND | op::BITWISE_OR | op::BITWISE_XOR);
+    let (x, y) = if commutes && matches!(x, Val::K(_)) && !matches!(y, Val::K(_)) { (y, x) } else { (x, y) };
+    if let Val::K(k) = y {
+        let same = match opc {
+            op::I_ADD | op::I_SUB | op::BITWISE_OR | op::BITWISE_XOR => k == 0,
+            op::SHIFT_LEFT_LOGICAL | op::SHIFT_RIGHT_LOGICAL | op::SHIFT_RIGHT_ARITHMETIC => k == 0,
+            op::I_MUL => k == 1,
+            _ => false,
+        };
+        if same && matches!(x, Val::R(_)) {
+            return Ok(x);
+        }
+        if k == 0 && matches!(opc, op::I_MUL | op::BITWISE_AND) {
+            return Ok(Val::K(0));
+        }
+    }
+    // (r + k) + y is (r + y) + k: the constant stays outermost, so `buf[base + 4 + i]`
+    // and `buf[base + 5 + i]` share one address and differ in displacement. The
+    // inner sum is a new value; the outer add is still made for other readers.
+    if let (op::I_ADD, Val::R(a), Val::R(b)) = (opc, x, y) {
+        let (a, b) = if l.sums.contains_key(&a) { (a, b) } else { (b, a) };
+        if let Some(&(root, k)) = l.sums.get(&a) {
+            if root != VRZ && k != 0 {
+                let inner = binop_int(l, op::I_ADD, ty, Val::R(root), Val::R(b))?;
+                return binop_int(l, op::I_ADD, ty, inner, Val::K(k));
+            }
+        }
+    }
     let d = (l.val(1), 0);
+    if let (Val::R(r), Val::K(k), op::I_ADD | op::I_SUB) = (x, y, opc) {
+        let k = if opc == op::I_SUB { k.wrapping_neg() } else { k };
+        let (root, k0) = l.sums.get(&r).copied().unwrap_or((r, 0));
+        l.sums.insert(d, (root, k0.wrapping_add(k)));
+    }
     match opc {
         op::I_ADD => {
             let (a, b) = l.ab(x, y)?;
@@ -449,35 +542,59 @@ fn udiv(l: &mut Lower, x: Val, y: Val, rem: bool) -> Result<Val, Error> {
             return Ok(Val::R(d));
         }
     }
+    // ptxas's sequence: a reciprocal estimate just under 2^32 / d, one Newton step in
+    // integers, the quotient from the high word, then at most two corrections.
     let n = l.reg(x)?;
     let dv = l.reg(y)?;
-    let (q, r, t) = ((l.val(1), 0), (l.val(1), 0), (l.val(1), 0));
-    l.emit(OpR::Mov { d: q, s: SrcR::Reg(n) });
-    l.emit(OpR::Mov { d: r, s: SrcR::Reg(VRZ) });
-    for _ in 0..32 {
-        l.emit(OpR::Shf { d: t, a: q, s: SrcR::Imm(31), right: true, signed: false });
-        l.emit(OpR::Imad { d: r, a: r, b: SrcR::Imm(2), c: t, signed: true });
-        l.emit(OpR::Iadd3 { d: q, a: q, b: SrcR::Reg(q), c: VRZ, neg_b: false });
+    let v = |l: &mut Lower| (l.val(1), 0);
+    let (f, rc, t, e) = (v(l), v(l), v(l), v(l));
+    l.emit(OpR::I2fRp { d: f, s: dv });
+    l.emit(OpR::Mufu { d: rc, s: f, f: Mufu::Rcp });
+    l.emit(OpR::Iadd3 { d: t, a: rc, b: SrcR::Imm(0x0fff_fffe), c: VRZ, neg_b: false });
+    l.emit(OpR::F2iU32 { d: e, s: t });
+    let (ne, m, h, e2) = (v(l), v(l), v(l), v(l));
+    l.emit(OpR::Iadd3 { d: ne, a: VRZ, b: SrcR::Reg(e), c: VRZ, neg_b: true });
+    l.emit(OpR::Imad { d: m, a: ne, b: SrcR::Reg(dv), c: VRZ, signed: false });
+    l.emit(OpR::ImadHi { d: h, a: e, b: SrcR::Reg(m), c: VRZ });
+    l.emit(OpR::Iadd3 { d: e2, a: e, b: SrcR::Reg(h), c: VRZ, neg_b: false });
+    let (q, nq, r) = (v(l), v(l), v(l));
+    l.emit(OpR::ImadHi { d: q, a: e2, b: SrcR::Reg(n), c: VRZ });
+    l.emit(OpR::Iadd3 { d: nq, a: VRZ, b: SrcR::Reg(q), c: VRZ, neg_b: true });
+    l.emit(OpR::Imad { d: r, a: nq, b: SrcR::Reg(dv), c: n, signed: false });
+    for last in [false, true] {
         l.emit(OpR::Isetp { p: P_DIV, a: r, b: SrcR::Reg(dv), cmp: Cmp::Ge, signed: false, acc: VPT });
-        l.emit_pred(P_DIV, OpR::Iadd3 { d: r, a: r, b: SrcR::Reg(dv), c: VRZ, neg_b: true });
-        l.emit_pred(P_DIV, OpR::Iadd3 { d: q, a: q, b: SrcR::Imm(1), c: VRZ, neg_b: false });
+        if !last || rem {
+            l.emit_pred(P_DIV, OpR::Iadd3 { d: r, a: r, b: SrcR::Reg(dv), c: VRZ, neg_b: true });
+        }
+        if !rem {
+            l.emit_pred(P_DIV, OpR::Iadd3 { d: q, a: q, b: SrcR::Imm(1), c: VRZ, neg_b: false });
+        }
     }
-    l.emit(OpR::Isetp { p: P_DIV_BIG, a: dv, b: SrcR::Imm(0x8000_0000), cmp: Cmp::Ge, signed: false, acc: VPT });
-    l.emit(OpR::Isetp { p: P_DIV_FIX, a: n, b: SrcR::Reg(dv), cmp: Cmp::Ge, signed: false, acc: P_DIV_BIG });
-    l.emit_pred(P_DIV_BIG, OpR::Mov { d: q, s: SrcR::Reg(VRZ) });
-    l.emit_pred(P_DIV_FIX, OpR::Mov { d: q, s: SrcR::Imm(1) });
-    if !rem {
-        return Ok(Val::R(q));
-    }
-    // n - q * d.
-    let nd = (l.val(1), 0);
-    l.emit(OpR::Iadd3 { d: nd, a: VRZ, b: SrcR::Reg(dv), c: VRZ, neg_b: true });
-    let m = (l.val(1), 0);
-    l.emit(OpR::Imad { d: m, a: q, b: SrcR::Reg(nd), c: n, signed: true });
-    Ok(Val::R(m))
+    Ok(Val::R(if rem { r } else { q }))
 }
 
+const DECO_NO_CONTRACTION: u32 = 42;
+
+/// SPIR-V's SignedZeroInfNanPreserve execution mode.
+const EXEC_MODE_SIGNED_ZERO_INF_NAN_PRESERVE: u32 = 4461;
+
 fn binop_float(l: &mut Lower, opc: u16, x: Val, y: Val) -> Result<Val, Error> {
+    // x + 0, x - 0 and x * 1 are x: Vulkan keeps the sign of zero only when the shader
+    // asks for it (a running sum starting at 0.0 then needs no add).
+    let zero = |v: Val| matches!(v, Val::K(0) | Val::K(0x8000_0000));
+    let one = |v: Val| matches!(v, Val::K(0x3f80_0000));
+    if !l.signed_zeros {
+        match opc {
+            op::F_ADD if zero(x) && matches!(y, Val::R(_)) => return Ok(y),
+            op::F_ADD | op::F_SUB if zero(y) && matches!(x, Val::R(_)) => return Ok(x),
+            _ => {}
+        }
+    }
+    match opc {
+        op::F_MUL if one(x) && matches!(y, Val::R(_)) => return Ok(y),
+        op::F_MUL if one(y) && matches!(x, Val::R(_)) => return Ok(x),
+        _ => {}
+    }
     let d = (l.val(1), 0);
     match opc {
         op::F_ADD => {
@@ -560,6 +677,12 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
         push_bytes: 0,
         fvars: BTreeMap::new(),
         depth: 0,
+        known: BTreeMap::new(),
+        signed_zeros: false,
+        no_contract: BTreeSet::new(),
+        precise: BTreeSet::new(),
+        sums: BTreeMap::new(),
+        addr_cache: BTreeMap::new(),
     };
     let mut entry = None;
     let mut in_fn = false;
@@ -589,6 +712,9 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
                 if arg(1)? == EXEC_MODE_LOCAL_SIZE {
                     l.local = [arg(2)?, arg(3)?, arg(4)?];
                 }
+                if arg(1)? == EXEC_MODE_SIGNED_ZERO_INF_NAN_PRESERVE {
+                    l.signed_zeros = true;
+                }
             }
             op::EXT_INST_IMPORT => {
                 if crate::spirv::string_words("GLSL.std.450").as_slice() == &a[1..] {
@@ -602,6 +728,9 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
                     deco::DESCRIPTOR_SET => d.set = Some(arg(2)?),
                     deco::BUILT_IN => d.builtin = Some(arg(2)?),
                     deco::ARRAY_STRIDE => d.stride = Some(arg(2)?),
+                    DECO_NO_CONTRACTION => {
+                        l.no_contract.insert(arg(0)?);
+                    }
                     _ => {}
                 }
             }
@@ -683,11 +812,9 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
                 if binding >= abi::MAX_BINDINGS {
                     return Err(Error::Shape("binding above 31"));
                 }
-                let v = l.val(2);
-                let off = abi::BUFFERS + 8 * binding as u16;
-                l.emit_unpredicated(OpR::Mov { d: (v, 0), s: SrcR::Cbuf { idx: 0, off } });
-                l.emit_unpredicated(OpR::Mov { d: (v, 1), s: SrcR::Cbuf { idx: 0, off: off + 4 } });
-                l.bases.insert(binding, (v, 0));
+                // The base stays in the root table: each address reads it as an
+                // IMAD.WIDE constant operand, so no register pair holds it all kernel.
+                l.bases.insert(binding, abi::BUFFERS + 8 * binding as u16);
                 bindings.push(binding);
                 l.vals.insert(id, Val::BufPtr { binding, index: Opnd::K(0), stride: 0, offset: 0 });
                 let _ = pointee;
@@ -718,11 +845,57 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
     run_body(&mut l, &funcs, body, false)?;
     l.code.push(VInstr { pred: None, op: OpR::Exit, target: None });
 
-    let (mut code, regs) = allocate(&l.code, &l.widths, &l.loops)?;
+    // Twice: copies propagated away show more work to be the same.
+    for _ in 0..2 {
+        common_subexpressions(&mut l.code, l.widths.len(), &l.label_at, &mut l.precise);
+        copy_propagate(&mut l.code, l.widths.len(), &l.label_at, &l.loops);
+    }
+    fuse(&mut l.code, l.widths.len(), &l.label_at, &l.precise);
+    copy_propagate(&mut l.code, l.widths.len(), &l.label_at, &l.loops);
+    coalesce_moves(&mut l.code, l.widths.len(), &l.label_at);
+    dead_code(&mut l.code, l.widths.len(), &l.label_at);
+    vector_loads(&mut l);
+    // Hoisting predicated work out of loops, and scheduling an `if`'s arms together,
+    // save issue slots and latency but keep more values live. Take the most of them
+    // that still leaves half an SM's warps resident (or as many as any choice does):
+    // past that, latency is hidden by the warps and by the loads issued together.
+    let threads: u32 = l.local.iter().product();
+    let mut tried = Vec::new();
+    for (predicated, arms) in [(true, true), (false, true), (true, false), (false, false)] {
+        let (mut code, mut label_at, mut loops) = (l.code.clone(), l.label_at.clone(), l.loops.clone());
+        hoist_invariants(&mut code, l.widths.len(), &mut label_at, &mut loops, predicated);
+        // Work hoisted from different blocks now shares one: the same constants and
+        // offsets made in each `if` arm become one.
+        common_subexpressions(&mut code, l.widths.len(), &label_at, &mut l.precise.clone());
+        dead_code(&mut code, l.widths.len(), &label_at);
+        reorder_virtual(&mut code, &label_at, arms);
+        let (out, regs) = allocate(&code, &l.widths, &loops)?;
+        tried.push((resident_warps(regs, threads, l.shared_bytes), code, label_at, out, regs));
+    }
+    let enough = tried.iter().map(|t| t.0).max().unwrap_or(0).min(MIN_RESIDENT_WARPS);
+    let pick = tried.iter().position(|t| t.0 >= enough).unwrap_or(0);
+    let (_, vcode, label_at, mut code, regs) = tried.swap_remove(pick);
+    l.code = vcode;
+    l.label_at = label_at;
+    // Drop the copies propagated away and the moves allocation made no-ops, then point
+    // branches at the compacted positions.
+    let keep: Vec<bool> = l
+        .code
+        .iter()
+        .zip(&code)
+        .map(|(vi, ins)| !matches!(vi.op, OpR::Nop) && !matches!(ins.op, OpR::Mov { d, s: SrcR::Reg(s) } if d == s))
+        .collect();
+    let mut new_at = Vec::with_capacity(keep.len() + 1);
+    let mut kept = 0usize;
+    for &k in &keep {
+        new_at.push(kept);
+        kept += k as usize;
+    }
+    new_at.push(kept);
     for (i, vi) in l.code.iter().enumerate() {
         if let Some(t) = vi.target {
-            let at = *l.label_at.get(&t).ok_or(Error::BadId(t))?;
-            let rel = (at as i64 - (i as i64 + 1)) * 16;
+            let at = new_at[*l.label_at.get(&t).ok_or(Error::BadId(t))?];
+            let rel = (at as i64 - (new_at[i] as i64 + 1)) * 16;
             code[i].op = match code[i].op {
                 OpR::Bra { .. } => OpR::Bra { rel },
                 OpR::Bssy { b, .. } => OpR::Bssy { b, rel },
@@ -730,6 +903,7 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
             };
         }
     }
+    let code: Vec<Instr> = code.into_iter().zip(&keep).filter(|(_, &k)| k).map(|(c, _)| c).collect();
     let code = schedule(code);
     let bytes = sm86::assemble(&code);
     bindings.sort_unstable();
@@ -743,6 +917,245 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
         shared_bytes: l.shared_bytes,
         barriers: l.barriers,
     })
+}
+
+/// Four 32-bit loads of neighbouring words, 16-byte aligned, from one address under
+/// one predicate in one block with no store between: one LDG.E.128 into four
+/// consecutive registers, whose readers then read those.
+fn vector_loads(l: &mut Lower) {
+    let labels: BTreeSet<usize> = l.label_at.values().copied().collect();
+    let (defs, _, wide) = def_counts(&l.code, l.widths.len());
+    let zeros = known_zeros(&l.code, l.widths.len());
+    let aligned = |a: VReg| a.1 == 0 && zeros[a.0 as usize] >= 4;
+    let mut start = 0;
+    while start < l.code.len() {
+        let mut end = start + 1;
+        while end < l.code.len() && !labels.contains(&end) && !sched::pinned_op(&l.code[end].op) {
+            end += 1;
+        }
+        // (address, predicate) -> [(position, offset, destination)]
+        let mut groups: BTreeMap<(u32, Option<(u8, bool)>), Vec<(usize, i32, VReg)>> = BTreeMap::new();
+        let mut renames: Vec<(u32, u32)> = Vec::new();
+        for i in start..end {
+            match l.code[i].op {
+                OpR::Stg { .. } | OpR::Sts { .. } | OpR::BarSync => groups.clear(),
+                OpR::Ldg { d, addr, off, mem: Mem::B32 }
+                    if aligned(addr) && d.1 == 0 && defs[d.0 as usize] == 1 && !wide[d.0 as usize] =>
+                {
+                    let g = groups.entry((addr.0, l.code[i].pred)).or_default();
+                    g.push((i, off, d));
+                    let base = off & !15;
+                    let quad: Vec<(usize, i32, VReg)> = (0..4).filter_map(|k| g.iter().find(|e| e.1 == base + 4 * k).copied()).collect();
+                    if quad.len() == 4 {
+                        let first = quad.iter().map(|e| e.0).min().unwrap_or(i);
+                        let v = l.val(4);
+                        let pred = l.code[first].pred;
+                        l.code[first] = VInstr { pred, op: OpR::Ldg { d: (v, 0), addr, off: base, mem: Mem::B128 }, target: None };
+                        for (k, e) in quad.iter().enumerate() {
+                            if e.0 != first {
+                                l.code[e.0] = VInstr { pred: None, op: OpR::Nop, target: None };
+                            }
+                            renames.push((e.2 .0, k as u32));
+                            let _ = v;
+                        }
+                        let nv = v;
+                        for (src, k) in renames.drain(..) {
+                            for vi in l.code.iter_mut() {
+                                vi.op = vi.op.map(|r: VReg| if r.0 == src && r != VRZ { (nv, k as u8) } else { r });
+                            }
+                        }
+                        g.retain(|e| !quad.iter().any(|q| q.0 == e.0));
+                    }
+                }
+                _ => {}
+            }
+        }
+        start = end;
+    }
+}
+
+/// Low bits known to be zero in each value (its low word for a pair), over every
+/// definition, iterated down from "all zero" to a fixed point. Buffer bases are 16-byte
+/// aligned (Satin's root table refuses others), so an address made from the root
+/// table has at least 4 more.
+fn known_zeros(code: &[VInstr], nvals: usize) -> Vec<u32> {
+    let mut z = alloc::vec![32u32; nvals];
+    let of = |z: &[u32], r: VReg| if r == VRZ { 32 } else if r.1 != 0 { 0 } else { z[r.0 as usize] };
+    let src = |z: &[u32], s: SrcR<VReg>| match s {
+        SrcR::Reg(r) => of(z, r),
+        SrcR::Imm(k) => k.trailing_zeros(),
+        SrcR::Cbuf { .. } => 0,
+    };
+    loop {
+        let mut changed = false;
+        for vi in code {
+            let (d, v) = match vi.op {
+                OpR::Mov { d, s } => (d, src(&z, s)),
+                OpR::Imad { d, a, b, c, .. } => (d, (of(&z, a) + src(&z, b)).min(of(&z, c)).min(32)),
+                OpR::Iadd3 { d, a, b, c, .. } => (d, of(&z, a).min(src(&z, b)).min(of(&z, c))),
+                OpR::Lop3 { d, a, b, c, lut: 0xc0 } if c == VRZ => (d, of(&z, a).max(src(&z, b))),
+                OpR::Shf { d, a, s: SrcR::Imm(k), right: false, .. } => (d, (of(&z, a) + k).min(32)),
+                OpR::ImadWideCb { d, a, b, .. } => (d, (of(&z, a) + of(&z, b)).min(4)),
+                _ => {
+                    // Anything else: nothing known about what it writes.
+                    vi.op.regs(&mut |r: VReg, def, _| {
+                        if def && r != VRZ && z[r.0 as usize] != 0 {
+                            z[r.0 as usize] = 0;
+                            changed = true;
+                        }
+                    });
+                    continue;
+                }
+            };
+            if d == VRZ || d.1 != 0 {
+                continue;
+            }
+            if v < z[d.0 as usize] {
+                z[d.0 as usize] = v;
+                changed = true;
+            }
+        }
+        if !changed {
+            return z;
+        }
+    }
+}
+
+/// Half of the 48 warps a GA10x SM can hold.
+const MIN_RESIDENT_WARPS: u32 = 24;
+
+/// Warps of this kernel an Ampere GA10x SM holds at once: 64K registers allocated per
+/// warp in 256s, at most 1536 threads, 16 workgroups and 100 KiB of shared memory.
+fn resident_warps(regs: u32, threads: u32, shared: u32) -> u32 {
+    let warps = threads.div_ceil(32).max(1);
+    let per_warp = (regs.max(1) * 32).div_ceil(256) * 256;
+    let by_regs = 65536 / (per_warp * warps);
+    let by_threads = 1536 / (warps * 32);
+    let by_shared = if shared == 0 { 16 } else { (100 * 1024) / shared };
+    by_regs.min(by_threads).min(by_shared).min(16) * warps
+}
+
+/// Trips at most this many, and at most this much SPIR-V lowered in all, for a loop to
+/// be unrolled.
+const UNROLL_TRIPS: u32 = 8;
+const UNROLL_OPS: usize = 640;
+
+/// A loop at `body[at]` (its header label) worth unrolling: innermost, straight-line
+/// (no `if`, return or call), counting a local variable `v` from a constant set just
+/// before the loop by a constant step, while `v <op> constant`, with `v` stored nowhere
+/// else in it. Returns the merge label's position, the trip count and the exit test's
+/// position.
+fn plan_unroll(l: &Lower, body: &[(u16, Vec<u32>)], headers: &BTreeMap<u32, u32>, at: usize) -> Option<(usize, u32, usize)> {
+    let (o, a) = &body[at];
+    if *o != op::LABEL {
+        return None;
+    }
+    let merge = *headers.get(a.first()?)?;
+    let end = (at + 1..body.len()).find(|&k| body[k].0 == op::LABEL && body[k].1.first() == Some(&merge))?;
+    let range = &body[at + 1..end];
+    let count = |want: u16| range.iter().filter(|(o, _)| *o == want).count();
+    if count(op::LOOP_MERGE) != 1 || count(op::BRANCH_CONDITIONAL) != 1 {
+        return None;
+    }
+    let refused = [op::SELECTION_MERGE, op::RETURN, op::RETURN_VALUE, op::FUNCTION_CALL, op::CONTROL_BARRIER];
+    if range.iter().any(|(o, _)| refused.contains(o)) {
+        return None;
+    }
+    let def = |id: u32| range.iter().find(|(o, a)| *o != op::STORE && *o != op::BRANCH_CONDITIONAL && a.get(1) == Some(&id));
+    let load_of = |id: u32| match def(id) {
+        Some((op::LOAD, a)) => a.get(2).copied(),
+        _ => None,
+    };
+    // The exit test: `v <op> limit`, true into the next block, false to the merge.
+    let bc = range.iter().position(|(o, _)| *o == op::BRANCH_CONDITIONAL)?;
+    let br = &range[bc].1;
+    let label_after = |k: usize| range.get(k + 1).filter(|(o, _)| *o == op::LABEL).and_then(|(_, a)| a.first().copied());
+    if br.get(2) != Some(&merge) || br.get(1).copied() != label_after(bc) {
+        return None;
+    }
+    // Blocks run in the order written: each branch goes to the next block, except the
+    // one back edge, which ends the loop's code.
+    for (k, (o, b)) in range.iter().enumerate() {
+        if *o == op::BRANCH && b.first().copied() != label_after(k) && !(b.first() == a.first() && k + 1 == range.len()) {
+            return None;
+        }
+    }
+    let (cmp, ca) = def(*br.first()?)?;
+    let var = load_of(*ca.get(2)?)?;
+    let limit = *l.consts.get(ca.get(3)?)?;
+    // A scalar local variable of this function.
+    let scalar = body.iter().any(|(o, a)| {
+        *o == op::VARIABLE
+            && a.get(1) == Some(&var)
+            && a.get(2) == Some(&storage::FUNCTION)
+            && match a.first().and_then(|t| l.tys.get(t)) {
+                Some(Ty::Ptr { pointee }) => matches!(l.tys.get(pointee), Some(Ty::Int { width: 32, .. })),
+                _ => false,
+            }
+    });
+    if !scalar {
+        return None;
+    }
+    // `v` is reached only through itself: no access chains into it.
+    let names_var = |(o, a): &(u16, Vec<u32>)| *o == op::ACCESS_CHAIN && a.get(2) == Some(&var);
+    if range.iter().any(names_var) {
+        return None;
+    }
+    // One store to v in the loop, after the exit test (the trip count below assumes
+    // the test reads the value from before the step): v + step.
+    let stores: Vec<(usize, &Vec<u32>)> =
+        range.iter().enumerate().filter(|(_, (o, a))| *o == op::STORE && a.first() == Some(&var)).map(|(k, (_, a))| (k, a)).collect();
+    let [(st_at, st)] = stores.as_slice() else { return None };
+    if *st_at < bc {
+        return None;
+    }
+    let (add, aa) = def(*st.get(1)?)?;
+    let step = match *add {
+        op::I_ADD if load_of(*aa.get(2)?) == Some(var) => *l.consts.get(aa.get(3)?)?,
+        op::I_ADD if load_of(*aa.get(3)?) == Some(var) => *l.consts.get(aa.get(2)?)?,
+        op::I_SUB if load_of(*aa.get(2)?) == Some(var) => l.consts.get(aa.get(3)?)?.wrapping_neg(),
+        _ => return None,
+    };
+    // The start: the last store to v in the block that branches into the header.
+    if !matches!(body.get(at.checked_sub(1)?), Some((op::BRANCH, b)) if b.first() == a.first()) {
+        return None;
+    }
+    let mut start = None;
+    for k in (0..at).rev() {
+        let (o, b) = &body[k];
+        if *o == op::LABEL {
+            break;
+        }
+        if *o == op::FUNCTION_CALL || (*o == op::ACCESS_CHAIN && b.get(2) == Some(&var)) {
+            return None;
+        }
+        if *o == op::STORE && b.first() == Some(&var) {
+            start = Some(*l.consts.get(b.get(1)?)?);
+            break;
+        }
+    }
+    let mut v = start?;
+    let holds = |v: u32| match *cmp {
+        op::U_LESS_THAN => Some(v < limit),
+        op::U_LESS_THAN_EQUAL => Some(v <= limit),
+        op::U_GREATER_THAN => Some(v > limit),
+        op::U_GREATER_THAN_EQUAL => Some(v >= limit),
+        op::S_LESS_THAN => Some((v as i32) < limit as i32),
+        op::S_LESS_THAN_EQUAL => Some((v as i32) <= limit as i32),
+        op::S_GREATER_THAN => Some((v as i32) > limit as i32),
+        op::S_GREATER_THAN_EQUAL => Some((v as i32) >= limit as i32),
+        op::I_NOT_EQUAL => Some(v != limit),
+        _ => None,
+    };
+    let mut trips = 0u32;
+    while holds(v)? {
+        trips += 1;
+        if trips > UNROLL_TRIPS || trips as usize * (end - at) > UNROLL_OPS {
+            return None;
+        }
+        v = v.wrapping_add(step);
+    }
+    (trips > 0).then_some((end, trips, at + 1 + bc))
 }
 
 /// Lowers one function body. `callee` bodies are inlined at their call: a single block,
@@ -762,25 +1175,68 @@ fn run_body(l: &mut Lower, funcs: &Funcs, body: &[(u16, Vec<u32>)], callee: bool
             _ => {}
         }
     }
+    // Labels up to and including each position, and the order the body is lowered
+    // in: small loops with a fixed trip count are lowered once per trip.
+    let mut label_no = Vec::with_capacity(body.len());
+    let mut n = 0usize;
+    for (o, _) in body {
+        n += (*o == op::LABEL) as usize;
+        label_no.push(n);
+    }
+    let mut seq: Vec<(usize, bool)> = Vec::with_capacity(body.len());
+    let mut i = 0;
+    while i < body.len() {
+        if let Some((end, trips, test)) = plan_unroll(l, body, &headers, i) {
+            for _ in 0..trips {
+                seq.extend((i..end).map(|k| (k, true)));
+            }
+            // The header runs once more, for the test that ends the loop: its values
+            // may be used after it.
+            seq.extend((i..=test).map(|k| (k, true)));
+            i = end;
+        } else {
+            seq.push((i, false));
+            i += 1;
+        }
+    }
     // Open loops: (merge label, convergence barrier, BSSY position).
     let mut open: Vec<(u32, u8, usize)> = Vec::new();
     let mut block = 0usize;
     let mut first_label = true;
-    for (opc, a) in body {
+    for &(at, unrolled) in &seq {
+        let (opc, a) = &body[at];
         let opc = *opc;
         let arg = |n: usize| a.get(n).copied().ok_or(Error::Truncated);
         let next = order.get(block).copied();
+        if unrolled {
+            // One trip of an unrolled loop: straight-line code, so its labels, loop
+            // merge, exit test and back edge are not lowered.
+            match opc {
+                op::LABEL => {
+                    if l.pred.is_some() {
+                        return Err(Error::Shape("loop inside an if"));
+                    }
+                    block = label_no[at];
+                    continue;
+                }
+                op::LOOP_MERGE | op::BRANCH_CONDITIONAL | op::BRANCH => continue,
+                _ => {}
+            }
+        }
         match opc {
             op::LABEL => {
                 let id = arg(0)?;
-                block += 1;
+                block = label_no[at];
                 if first_label {
+                    // A callee's entry continues the caller's straight-line code.
                     first_label = false;
                     if !callee {
                         l.pred = None;
+                        l.join();
                     }
                     continue;
                 }
+                l.join();
                 if callee {
                     return Err(Error::Shape("called function with branches (stage V2)"));
                 }
@@ -981,8 +1437,19 @@ fn run_body(l: &mut Lower, funcs: &Funcs, body: &[(u16, Vec<u32>)], callee: bool
                             (Some(Ty::Array { elem }), 2) => {
                                 let stride = l.decos.get(&mty).and_then(|d| d.stride).ok_or(Error::Shape("ArrayStride"))?;
                                 l.scalar32(elem)?;
+                                let mut offset = offset;
                                 let index = match l.get(idx[1])? {
                                     Val::K(k) => Opnd::K(k),
+                                    // `buf[r + k]`: `buf[r]`'s address, k elements on. (The
+                                    // shader's 32-bit index wrapping past 2^32 elements is
+                                    // out of bounds either way.)
+                                    Val::R(r) => match l.sums.get(&r).copied() {
+                                        Some((root, k)) if root != VRZ && (k as u64) * (stride as u64) + (offset as u64) < 1 << 23 => {
+                                            offset += k * stride;
+                                            Opnd::R(root)
+                                        }
+                                        _ => Opnd::R(r),
+                                    },
                                     other => Opnd::R(l.reg(other)?),
                                 };
                                 Val::BufPtr { binding, index, stride, offset }
@@ -1087,6 +1554,9 @@ fn run_body(l: &mut Lower, funcs: &Funcs, body: &[(u16, Vec<u32>)], callee: bool
                 }
                 let (x, y) = (l.get(arg(2)?)?, l.get(arg(3)?)?);
                 let v = binop_float(l, opc, x, y)?;
+                if let (true, Val::R(r)) = (l.no_contract.contains(&arg(1)?), v) {
+                    l.precise.insert(r.0);
+                }
                 l.vals.insert(arg(1)?, v);
             }
             op::I_EQUAL | op::I_NOT_EQUAL | op::U_LESS_THAN | op::S_LESS_THAN | op::U_LESS_THAN_EQUAL
@@ -1215,7 +1685,9 @@ fn ranges(n: usize, refs: &mut [Ref], loops: &[(usize, usize)]) -> Vec<Option<(u
             let Some(inside) = refs[a..b].iter().find(|x| x.1 >= s && x.1 <= e) else { continue };
             if first < s {
                 r[v] = Some((first, last.max(e)));
-            } else if inside.2 {
+            } else if inside.2 || last > e {
+                // Read before written here, or written here and read after the loop: the
+                // exit may come after the loop's head ran again, so the value crosses it.
                 r[v] = Some((s, last.max(e)));
             }
         }
@@ -1298,17 +1770,619 @@ fn scan(ranges: &[Option<(usize, usize)>], widths: &dyn Fn(usize) -> usize, slot
     Ok((phys, high))
 }
 
+/// List scheduling before allocation, where only true dependences constrain the
+/// order (after allocation, reused registers add false ones). Blocks are the runs
+/// between branch targets and control flow, so positions of labels and loops stay.
+fn reorder_virtual(code: &mut [VInstr], label_at: &BTreeMap<u32, usize>, arms: bool) {
+    // With `arms`, only branch targets split blocks: an `if`'s arms are predicated
+    // straight-line code, so their loads can issue together (the dependences already
+    // treat a predicated write as keeping the old value).
+    let labels: BTreeSet<usize> = if arms {
+        code.iter().filter_map(|vi| vi.target).filter_map(|t| label_at.get(&t).copied()).collect()
+    } else {
+        label_at.values().copied().collect()
+    };
+    let key = |r: VReg, k: u8| (r.0 as u64) << 8 | (r.1 + k) as u64;
+    let mut start = 0;
+    while start < code.len() {
+        if sched::pinned_op(&code[start].op) {
+            start += 1;
+            continue;
+        }
+        let mut end = start + 1;
+        while end < code.len() && !sched::pinned_op(&code[end].op) && !labels.contains(&end) {
+            end += 1;
+        }
+        let nodes: Vec<sched::Node> = code[start..end]
+            .iter()
+            .map(|vi| {
+                let mut n = sched::Node::new(&vi.op);
+                vi.op.regs(&mut |r: VReg, def, w| {
+                    if r != VRZ {
+                        for k in 0..w {
+                            if def { n.writes.push(key(r, k)) } else { n.reads.push(key(r, k)) }
+                        }
+                    }
+                });
+                if let Some((p, _)) = vi.pred {
+                    n.predicated = true;
+                    n.pred_reads.push(p as u64);
+                }
+                match vi.op {
+                    OpR::Isetp { p, acc, .. } => {
+                        if acc != VPT {
+                            n.pred_reads.push(acc as u64);
+                        }
+                        n.pred_writes.push(p as u64);
+                    }
+                    OpR::Fsetp { p, .. } => n.pred_writes.push(p as u64),
+                    _ => {}
+                }
+                n
+            })
+            .collect();
+        let order = sched::order(&nodes);
+        let block: Vec<VInstr> = order.iter().map(|&i| code[start + i]).collect();
+        code[start..end].copy_from_slice(&block);
+        start = end;
+    }
+}
+
+/// Work whose results nobody reads becomes `Nop`, until nothing more goes: pure ALU
+/// work, loads and conditions (stores, barriers, shuffles' partners and control flow
+/// stay). A register is dead when no instruction reads any word of it.
+fn dead_code(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>) {
+    let labels: BTreeSet<usize> = label_at.values().copied().collect();
+    let removable = |op: &OpR<VReg>| {
+        matches!(
+            op,
+            OpR::Mov { .. }
+                | OpR::Imad { .. }
+                | OpR::ImadWide { .. }
+                | OpR::ImadWideCb { .. }
+                | OpR::ImadHi { .. }
+                | OpR::Iadd3 { .. }
+                | OpR::Lop3 { .. }
+                | OpR::Shf { .. }
+                | OpR::Fadd { .. }
+                | OpR::Fmul { .. }
+                | OpR::Ffma { .. }
+                | OpR::Fmnmx { .. }
+                | OpR::I2fp { .. }
+                | OpR::Hadd2F32 { .. }
+                | OpR::I2fRp { .. }
+                | OpR::F2iU32 { .. }
+                | OpR::Mufu { .. }
+                | OpR::S2r { .. }
+                | OpR::Ldg { .. }
+                | OpR::Lds { .. }
+                | OpR::Isetp { .. }
+                | OpR::Fsetp { .. }
+        )
+    };
+    loop {
+        let (_, reads, _) = def_counts(code, nvals);
+        let mut pred_read = [false; 256];
+        for vi in code.iter() {
+            if let Some((p, _)) = vi.pred {
+                pred_read[p as usize] = true;
+            }
+            if let OpR::Isetp { acc, .. } = vi.op {
+                pred_read[acc as usize] = true;
+            }
+        }
+        let mut changed = false;
+        for vi in code.iter_mut() {
+            if !removable(&vi.op) {
+                continue;
+            }
+            let mut live = false;
+            vi.op.regs(&mut |r: VReg, def, _| live |= def && r != VRZ && reads[r.0 as usize] > 0);
+            match vi.op {
+                OpR::Isetp { p, .. } | OpR::Fsetp { p, .. } => live |= p == VPT || pred_read[p as usize],
+                _ => {}
+            }
+            if !live {
+                *vi = VInstr { pred: None, op: OpR::Nop, target: None };
+                changed = true;
+            }
+        }
+        // A write overwritten in the same block before anything reads it (a variable
+        // assigned on every trip of an unrolled loop, its first value never read).
+        for i in 0..code.len() {
+            if !removable(&code[i].op) || matches!(code[i].op, OpR::Isetp { .. } | OpR::Fsetp { .. }) {
+                continue;
+            }
+            let mut dst = None;
+            let mut n = 0;
+            code[i].op.regs(&mut |r: VReg, def, w| {
+                if def {
+                    n += 1;
+                    dst = (w == 1 && r.1 == 0 && r != VRZ).then_some(r.0);
+                }
+            });
+            let (Some(v), 1) = (dst, n) else { continue };
+            let mut k = i + 1;
+            let mut dead = false;
+            while k < code.len() && !labels.contains(&k) && !sched::pinned_op(&code[k].op) {
+                if touches(&code[k], v, false) {
+                    break;
+                }
+                let covers = code[k].pred.is_none() || code[k].pred == code[i].pred;
+                if touches(&code[k], v, true) && covers {
+                    let mut whole = false;
+                    code[k].op.regs(&mut |r: VReg, def, w| whole |= def && r.0 == v && w == 1 && r.1 == 0);
+                    dead = whole;
+                    break;
+                }
+                k += 1;
+            }
+            if dead {
+                code[i] = VInstr { pred: None, op: OpR::Nop, target: None };
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// Loop-invariant code motion: pure ALU work in a loop (predicated or not) whose inputs are
+/// all made outside it (or by work already hoisted) runs once, just before the loop's
+/// BSSY. Repeated so work leaves nested loops one level at a time.
+/// Whether every read of what `code[i]` writes is in `i + 1..e`, under `code[i]`'s
+/// predicate, with that predicate not written in between.
+fn read_under_own_pred(code: &[VInstr], i: usize, e: usize) -> bool {
+    let Some((p, _)) = code[i].pred else { return true };
+    let mut d = Vec::new();
+    code[i].op.regs(&mut |r: VReg, def, _| {
+        if def && r != VRZ {
+            d.push(r.0);
+        }
+    });
+    let mut p_written = false;
+    for (k, vi) in code.iter().enumerate() {
+        let mut reads = false;
+        vi.op.regs(&mut |r: VReg, def, _| reads |= !def && d.contains(&r.0));
+        if reads && (k <= i || k >= e || p_written || vi.pred != code[i].pred) {
+            return false;
+        }
+        if k > i {
+            let mut w = Vec::new();
+            pred_refs(vi, k, &mut w);
+            p_written |= w.iter().any(|&(q, _, read)| !read && q == p as usize);
+        }
+    }
+    true
+}
+
+fn hoist_invariants(code: &mut Vec<VInstr>, nvals: usize, label_at: &mut BTreeMap<u32, usize>, loops: &mut Vec<(usize, usize)>, predicated: bool) {
+    let pure = |op: &OpR<VReg>| {
+        matches!(
+            op,
+            OpR::Mov { .. }
+                | OpR::Imad { .. }
+                | OpR::ImadWide { .. }
+                | OpR::ImadWideCb { .. }
+                | OpR::ImadHi { .. }
+                | OpR::Iadd3 { .. }
+                | OpR::Lop3 { .. }
+                | OpR::Shf { .. }
+                | OpR::Fadd { .. }
+                | OpR::Fmul { .. }
+                | OpR::Ffma { .. }
+                | OpR::Fmnmx { .. }
+                | OpR::I2fp { .. }
+                | OpR::Hadd2F32 { .. }
+        )
+    };
+    for _ in 0..4 {
+        let mut def_at: Vec<Vec<usize>> = alloc::vec![Vec::new(); nvals];
+        for (i, vi) in code.iter().enumerate() {
+            vi.op.regs(&mut |r: VReg, def, _| {
+                if def && r != VRZ && !def_at[r.0 as usize].contains(&i) {
+                    def_at[r.0 as usize].push(i);
+                }
+            });
+        }
+        // Each instruction's innermost loop.
+        let mut inner: Vec<Option<(usize, usize)>> = alloc::vec![None; code.len()];
+        for &(s, e) in loops.iter() {
+            for k in s + 1..e {
+                if inner[k].map_or(true, |(s0, e0)| e0 - s0 > e - s) {
+                    inner[k] = Some((s, e));
+                }
+            }
+        }
+        let mut to: Vec<Option<usize>> = alloc::vec![None; code.len()];
+        let mut any = false;
+        for i in 0..code.len() {
+            let Some((s, e)) = inner[i] else { continue };
+            // Predicated work too, when its result is read only later in the same
+            // iteration under the same predicate, unchanged since: then every lane that
+            // reads it ran it, and computing it for every lane before the loop is harmless.
+            let vi = code[i];
+            if !pure(&vi.op) || (vi.pred.is_some() && !(predicated && read_under_own_pred(code, i, e))) {
+                continue;
+            }
+            let mut ok = true;
+            let mut ndefs = 0;
+            vi.op.regs(&mut |r: VReg, def, _| {
+                if r == VRZ {
+                    return;
+                }
+                let at = &def_at[r.0 as usize];
+                if def {
+                    ndefs += 1;
+                    ok &= at.len() == 1;
+                } else {
+                    // Made outside this loop, or by work leaving it to the same place.
+                    ok &= at.iter().all(|&d| d < s || d > e || (d < i && to[d] == Some(s)));
+                }
+            });
+            if ok && ndefs == 1 {
+                to[i] = Some(s);
+                any = true;
+            }
+        }
+        if !any {
+            return;
+        }
+        let mut out = Vec::with_capacity(code.len());
+        let mut start_new = alloc::vec![0usize; code.len() + 1];
+        let mut self_new = alloc::vec![0usize; code.len() + 1];
+        for i in 0..code.len() {
+            start_new[i] = out.len();
+            out.extend((0..code.len()).filter(|&k| to[k] == Some(i)).map(|k| VInstr { pred: None, ..code[k] }));
+            self_new[i] = out.len();
+            if to[i].is_none() {
+                out.push(code[i]);
+            }
+        }
+        start_new[code.len()] = out.len();
+        self_new[code.len()] = out.len();
+        for at in label_at.values_mut() {
+            *at = start_new[*at];
+        }
+        for lp in loops.iter_mut() {
+            *lp = (self_new[lp.0], self_new[lp.1]);
+        }
+        *code = out;
+    }
+}
+
+/// Two instructions become one when the first's result feeds only the second, in the
+/// same block: FMUL into FADD is FFMA (unless `precise`), and IADD3 into IADD3 uses
+/// the third operand.
+fn fuse(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>, precise: &BTreeSet<u32>) {
+    let labels: BTreeSet<usize> = label_at.values().copied().collect();
+    for j in 0..code.len() {
+        let (defs, reads, wide) = def_counts(code, nvals);
+        let single = |r: VReg| r != VRZ && r.1 == 0 && !wide[r.0 as usize] && defs[r.0 as usize] == 1 && reads[r.0 as usize] == 1;
+        // The def of `t`, fusable into code[j].
+        let source = |t: VReg| -> Option<usize> {
+            if !single(t) {
+                return None;
+            }
+            let mut i = j;
+            while i > 0 && !labels.contains(&i) {
+                i -= 1;
+                if touches(&code[i], t.0, true) {
+                    let ok = code[i].pred.is_none() || code[i].pred == code[j].pred;
+                    let mut inputs = Vec::new();
+                    code[i].op.regs(&mut |r, def, _| if !def && r != VRZ { inputs.push(r.0) });
+                    let stable = !(i + 1..j).any(|k| inputs.iter().any(|&v| touches(&code[k], v, true)));
+                    return (ok && stable).then_some(i);
+                }
+                if sched::pinned_op(&code[i].op) {
+                    return None;
+                }
+            }
+            None
+        };
+        let fused = match code[j].op {
+            OpR::Fadd { d, a, b, neg_b } if !precise.contains(&d.0) => {
+                let mul = |i: usize| match code[i].op {
+                    OpR::Fmul { d: t, a, b } if !precise.contains(&t.0) => Some((a, b)),
+                    _ => None,
+                };
+                let from_a = source(a).and_then(|i| Some((i, mul(i)?)));
+                let from_b = match b {
+                    SrcR::Reg(t) => source(t).and_then(|i| Some((i, mul(i)?))),
+                    _ => None,
+                };
+                match (from_a, from_b, b) {
+                    // t + y
+                    (Some((i, (a1, b1))), _, SrcR::Reg(y)) if !neg_b => Some((i, OpR::Ffma { d, a: a1, b: b1, c: y })),
+                    // y + t
+                    (_, Some((i, (a1, b1))), _) if !neg_b => Some((i, OpR::Ffma { d, a: a1, b: b1, c: a })),
+                    // y - t, the product's constant negated
+                    (_, Some((i, (a1, SrcR::Imm(k)))), _) => Some((i, OpR::Ffma { d, a: a1, b: SrcR::Imm(k ^ 0x8000_0000), c: a })),
+                    _ => None,
+                }
+            }
+            OpR::Iadd3 { d, a, b, c: VRZ, neg_b: false } => {
+                let add = |i: usize| match code[i].op {
+                    OpR::Iadd3 { a, b, c: VRZ, neg_b: false, .. } => Some((a, b)),
+                    _ => None,
+                };
+                let from_a = source(a).and_then(|i| Some((i, add(i)?, b)));
+                let from_b = match b {
+                    SrcR::Reg(t) => source(t).and_then(|i| Some((i, add(i)?, SrcR::Reg(a)))),
+                    _ => None,
+                };
+                from_a.or(from_b).and_then(|(i, (a1, b1), other)| {
+                    let op = match (b1, other) {
+                        (SrcR::Imm(x), SrcR::Imm(y)) => OpR::Iadd3 { d, a: a1, b: SrcR::Imm(x.wrapping_add(y)), c: VRZ, neg_b: false },
+                        (b1, SrcR::Reg(o)) => OpR::Iadd3 { d, a: a1, b: b1, c: o, neg_b: false },
+                        (SrcR::Reg(r1), o) => OpR::Iadd3 { d, a: a1, b: o, c: r1, neg_b: false },
+                        _ => return None,
+                    };
+                    Some((i, op))
+                })
+            }
+            _ => None,
+        };
+        if let Some((i, op)) = fused {
+            code[j].op = op;
+            code[i] = VInstr { pred: None, op: OpR::Nop, target: None };
+        }
+    }
+}
+
+fn def_counts(code: &[VInstr], nvals: usize) -> (Vec<u32>, Vec<u32>, Vec<bool>) {
+    let (mut defs, mut reads, mut wide) = (alloc::vec![0u32; nvals], alloc::vec![0u32; nvals], alloc::vec![false; nvals]);
+    for vi in code {
+        vi.op.regs(&mut |r: VReg, def, w| {
+            if r != VRZ {
+                let v = r.0 as usize;
+                wide[v] |= w > 1 || r.1 > 0;
+                if def { defs[v] += 1 } else { reads[v] += 1 }
+            }
+        });
+    }
+    (defs, reads, wide)
+}
+
+fn touches(vi: &VInstr, v: u32, want_def: bool) -> bool {
+    let mut hit = false;
+    vi.op.regs(&mut |r: VReg, def, _| hit |= r.0 == v && r != VRZ && def == want_def);
+    hit
+}
+
+/// Pure fixed-latency ALU work, the same op on the same inputs, computed twice in one
+/// block: the second becomes a copy of the first (copy propagation then removes it).
+fn common_subexpressions(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>, precise: &mut BTreeSet<u32>) {
+    let labels: BTreeSet<usize> = label_at.values().copied().collect();
+    let (defs, _, wide) = def_counts(code, nvals);
+    let dst = |op: &OpR<VReg>| -> Option<VReg> {
+        let mut d = None;
+        let mut n = 0;
+        op.regs(&mut |r, def, _| {
+            if def {
+                d = Some(r);
+                n += 1;
+            }
+        });
+        if n == 1 { d } else { None }
+    };
+    let pure = |op: &OpR<VReg>| {
+        matches!(
+            op,
+            OpR::Mov { .. }
+                | OpR::Imad { .. }
+                | OpR::Iadd3 { .. }
+                | OpR::Lop3 { .. }
+                | OpR::Shf { .. }
+                | OpR::Fadd { .. }
+                | OpR::Fmul { .. }
+                | OpR::Ffma { .. }
+                | OpR::Fmnmx { .. }
+                | OpR::I2fp { .. }
+                | OpR::Hadd2F32 { .. }
+                | OpR::ImadHi { .. }
+                | OpR::ImadWide { .. }
+                | OpR::ImadWideCb { .. }
+        )
+    };
+    let load = |op: &OpR<VReg>| matches!(op, OpR::Ldg { .. } | OpR::Lds { .. });
+    let clobbers = |op: &OpR<VReg>| matches!(op, OpR::Stg { .. } | OpR::Sts { .. } | OpR::BarSync);
+    for j in 0..code.len() {
+        if !pure(&code[j].op) && !load(&code[j].op) {
+            continue;
+        }
+        let Some(dj) = dst(&code[j].op) else { continue };
+        let pair = |op: &OpR<VReg>| matches!(op, OpR::ImadWide { .. } | OpR::ImadWideCb { .. });
+        if dj.1 != 0 || (wide[dj.0 as usize] && !pair(&code[j].op)) || defs[dj.0 as usize] != 1 {
+            continue;
+        }
+        let mut i = j;
+        while i > 0 && !labels.contains(&i) && !sched::pinned_op(&code[i - 1].op) {
+            i -= 1;
+            let ci = code[i];
+            if clobbers(&ci.op) && load(&code[j].op) {
+                break;
+            }
+            // Under the same predicate (a block has one), or computed for every lane when
+            // the later one is too (a predicated value may be read where it did not run,
+            // as an earlier iteration's).
+            if ci.pred != code[j].pred || (!pure(&ci.op) && !load(&ci.op)) {
+                continue;
+            }
+            let Some(di) = dst(&ci.op) else { continue };
+            if di.1 != 0 || (wide[di.0 as usize] && !pair(&ci.op)) || defs[di.0 as usize] != 1 {
+                continue;
+            }
+            // Same op once the destination is renamed, and no input written in between.
+            let same = ci.op.map(|r: VReg| if r == di { dj } else { r }) == code[j].op;
+            if !same {
+                continue;
+            }
+            let mut inputs = Vec::new();
+            code[j].op.regs(&mut |r, def, _| if !def && r != VRZ { inputs.push(r.0) });
+            if (i + 1..j).any(|k| inputs.iter().any(|&v| touches(&code[k], v, true))) {
+                continue;
+            }
+            // Both are made once, di first in the same block: every read of dj (only
+            // where dj was made) reads di, so chains of repeated work go in one pass.
+            // A `precise` (NoContraction) result keeps that on the survivor.
+            if precise.contains(&dj.0) {
+                precise.insert(di.0);
+            }
+            code[j] = VInstr { pred: None, op: OpR::Nop, target: None };
+            for vi in code[j + 1..].iter_mut() {
+                vi.op = vi.op.map(|r: VReg| if r.0 == dj.0 && r != VRZ { (di.0, r.1) } else { r });
+            }
+            break;
+        }
+    }
+}
+
+/// `t = f(...); MOV d, t` with `t` used only by the copy: `f` writes `d` directly
+/// (an accumulator updated in a loop, a variable assigned a fresh value).
+fn coalesce_moves(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>) {
+    let labels: BTreeSet<usize> = label_at.values().copied().collect();
+    let (defs, reads, wide) = def_counts(code, nvals);
+    for m in 0..code.len() {
+        let OpR::Mov { d, s: SrcR::Reg(t) } = code[m].op else { continue };
+        if d == VRZ || t == VRZ || d.1 != 0 || t.1 != 0 || wide[d.0 as usize] || wide[t.0 as usize] {
+            continue;
+        }
+        if defs[t.0 as usize] != 1 || reads[t.0 as usize] != 1 || d.0 == t.0 {
+            continue;
+        }
+        // The def of t: in the same block, same predicate, its only result.
+        let Some(k) = (0..m).rev().take_while(|&k| !labels.contains(&(k + 1)) || k + 1 > m).find(|&k| touches(&code[k], t.0, true))
+        else {
+            continue;
+        };
+        if (k + 1..=m).any(|x| labels.contains(&x)) || code[k].pred != code[m].pred || code[k].op.variable_latency() {
+            continue;
+        }
+        let mut ndefs = 0;
+        code[k].op.regs(&mut |_, def, _| ndefs += def as u32);
+        if ndefs != 1 {
+            continue;
+        }
+        // d must not be read or written between the def and the copy.
+        if (k + 1..m).any(|x| touches(&code[x], d.0, true) || touches(&code[x], d.0, false)) {
+            continue;
+        }
+        code[k].op = code[k].op.map(|r: VReg| if r == t { d } else { r });
+        code[m] = VInstr { pred: None, op: OpR::Nop, target: None };
+    }
+}
+
+/// Copy propagation: `MOV d, s` where `d` is written only there goes away and every
+/// read of `d` reads `s` instead. Safe when `s` cannot change in between: `s` is written
+/// once, before the copy, or (written more than once) not again before the read, with
+/// no branch target in between. Dead copies become `Nop`.
+fn copy_propagate(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>, loops: &[(usize, usize)]) {
+    let mut defs = alloc::vec![0u32; nvals];
+    let mut first_def = alloc::vec![usize::MAX; nvals];
+    let mut wide = alloc::vec![false; nvals];
+    for (i, vi) in code.iter().enumerate() {
+        vi.op.regs(&mut |r: VReg, def, w| {
+            if r != VRZ {
+                if w > 1 || r.1 > 0 {
+                    wide[r.0 as usize] = true;
+                }
+                if def {
+                    defs[r.0 as usize] += 1;
+                    first_def[r.0 as usize] = first_def[r.0 as usize].min(i);
+                }
+            }
+        });
+    }
+    let labels: BTreeSet<usize> = label_at.values().copied().collect();
+    for m in 0..code.len() {
+        let OpR::Mov { d, s: SrcR::Reg(s) } = code[m].op else { continue };
+        if d == VRZ || s == VRZ || d.1 != 0 || wide[d.0 as usize] || defs[d.0 as usize] != 1 || s.0 == d.0 {
+            continue;
+        }
+        // A predicated copy keeps d's old value where it does not run: in a loop that is
+        // an earlier iteration's s, which s itself no longer holds. (Outside loops the
+        // lanes it skips never had a value of d to keep.)
+        if code[m].pred.is_some() && loops.iter().any(|&(a, b)| a <= m && m <= b) {
+            continue;
+        }
+        // Made once, before the copy, and not again by a loop around both: there the
+        // copy's s is an earlier iteration's, which later reads must not see.
+        let fs = first_def[s.0 as usize];
+        let s_once = defs[s.0 as usize] == 1 && fs < m && !loops.iter().any(|&(a, b)| a <= fs && m <= b);
+        // Every read of d, and whether s survives until it.
+        let mut ok = true;
+        let mut reads = Vec::new();
+        for (i, vi) in code.iter().enumerate() {
+            let mut reads_d = false;
+            vi.op.regs(&mut |r: VReg, def, _| {
+                if r.0 == d.0 && !def {
+                    reads_d = true;
+                }
+            });
+            if !reads_d {
+                continue;
+            }
+            if i <= m {
+                ok = false;
+                break;
+            }
+            if !s_once {
+                let clobbered = (m + 1..i).any(|k| {
+                    let mut w = false;
+                    code[k].op.regs(&mut |r: VReg, def, _| w |= def && r.0 == s.0);
+                    w || labels.contains(&k)
+                }) || labels.contains(&i);
+                if clobbered {
+                    ok = false;
+                    break;
+                }
+            }
+            reads.push(i);
+        }
+        if !ok {
+            continue;
+        }
+        for i in reads {
+            code[i].op = code[i].op.map(|r: VReg| if r == d { s } else { r });
+        }
+        code[m] = VInstr { pred: None, op: OpR::Nop, target: None };
+        defs[d.0 as usize] = 0;
+    }
+}
+
 /// Register and predicate allocation by linear scan over live ranges, with loops
 /// keeping everything they name alive throughout. Multi-word values get an aligned run.
 fn allocate(code: &[VInstr], widths: &[u8], loops: &[(usize, usize)]) -> Result<(Vec<Instr>, u32), Error> {
     const LIMIT: usize = 253;
     // Values written more than once (local variables, the division's running values):
-    // a predicated write to those keeps the old value in the other lanes, so it reads it.
+    // a predicated write keeps the old value in the other lanes, so it reads it. So
+    // does one written once in a loop and read where it may not have run this
+    // iteration: under another predicate, before the write, or after the loop.
     let mut defs = alloc::vec![0u32; widths.len()];
-    for vi in code {
+    let mut def_at = alloc::vec![(usize::MAX, None); widths.len()];
+    for (i, vi) in code.iter().enumerate() {
         vi.op.regs(&mut |r: VReg, def, _w| {
             if def && r != VRZ && r.1 == 0 {
                 defs[r.0 as usize] += 1;
+                def_at[r.0 as usize] = (i, vi.pred);
+            }
+        });
+    }
+    let mut carried = alloc::vec![false; widths.len()];
+    for (i, vi) in code.iter().enumerate() {
+        vi.op.regs(&mut |r: VReg, def, _w| {
+            if def || r == VRZ {
+                return;
+            }
+            let v = r.0 as usize;
+            let (at, p) = def_at[v];
+            if defs[v] != 1 || p.is_none() {
+                return;
+            }
+            if let Some(&(s, e)) = loops.iter().filter(|&&(s, e)| s <= at && at <= e).min_by_key(|&&(s, e)| e - s) {
+                carried[v] |= vi.pred != p || i <= at || i < s || i > e;
             }
         });
     }
@@ -1318,7 +2392,7 @@ fn allocate(code: &[VInstr], widths: &[u8], loops: &[(usize, usize)]) -> Result<
         vi.op.regs(&mut |r: VReg, def, _w| {
             if r != VRZ {
                 let v = r.0 as usize;
-                let partial = def && vi.pred.is_some() && defs[v] > 1;
+                let partial = def && vi.pred.is_some() && (defs[v] > 1 || carried[v]);
                 refs.push((v, i, !def || partial));
             }
         });
@@ -1354,24 +2428,8 @@ fn allocate(code: &[VInstr], widths: &[u8], loops: &[(usize, usize)]) -> Result<
 /// Conservative scheduling: fixed-latency ops stall long enough for any consumer;
 /// variable-latency ops (S2R, memory) post scoreboards that the next instruction waits on.
 /// A latency-table scheduler replaces this in stage V3.
-fn schedule(mut code: Vec<Instr>) -> Vec<Instr> {
-    let mut wait = 0u8;
-    for i in code.iter_mut() {
-        // nvdisasm rejects stall 15 with the yield bit set (0x1f); CUDA issues long stalls with it clear.
-        let mut c = Ctl { yield_: false, ..Ctl::fixed(15) };
-        c.wait = wait;
-        wait = 0;
-        if i.op.variable_latency() {
-            c.stall = 2;
-            if i.op.writes_reg() {
-                c.wr = 0;
-                wait |= 1;
-            }
-            c.rd = 1;
-            wait |= 2;
-        }
-        i.ctl = c;
-    }
+fn schedule(code: Vec<Instr>) -> Vec<Instr> {
+    let mut code = crate::sched::schedule(crate::sched::reorder(code));
     // CUDA's tail: a branch to itself, then NOPs to a 128-byte boundary.
     // Stall 0 with the yield bit set is not a valid encoding (nvdisasm rejects it);
     // CUDA's padding uses stall 0, yield clear.

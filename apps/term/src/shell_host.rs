@@ -21,6 +21,73 @@ pub struct TermHost<'a> {
     pub slot: u8,
 }
 
+/// Facts `fetch` shows that need the window to ask (disks, addresses), learned once
+/// when Spindle opens: (`sys_info` key, text).
+static mut MACHINE: Vec<(&'static str, String)> = Vec::new();
+
+/// Asks Files and the network once for the disks and the local address `fetch` shows.
+pub fn learn_machine(window: &mut sex_app::Window) {
+    let mut facts: Vec<(&'static str, String)> = Vec::new();
+    const DISK_KEYS: [&str; 4] = ["disk0", "disk1", "disk2", "disk3"];
+    if let Ok(disks) = sex_app::files::disks::list(window) {
+        for (key, d) in DISK_KEYS.iter().zip(disks.iter().filter(|d| d.sectors > 0)) {
+            let size = spindle_shell::ergonomics::human_size(d.sectors * sex_app::files::disks::SECTOR as u64);
+            let name = if d.product.is_empty() { &d.name } else { &d.product };
+            let mut tags = Vec::new();
+            if d.system() { tags.push("system"); }
+            if d.read_only() { tags.push("read-only"); }
+            let tags = if tags.is_empty() { String::new() } else { format!(" [{}]", tags.join(", ")) };
+            facts.push((key, format!("{} {}{}", name, size, tags)));
+        }
+    }
+    if let Ok(addrs) = sex_app::net::addresses(window) {
+        if let Some((a, len)) = addrs.iter().find(|(a, _)| matches!(a, sex_app::net::IpAddr::V4(_))).or_else(|| addrs.first()) {
+            facts.push(("ip", format!("{}/{}", a, len)));
+        }
+    }
+    // SAFETY: one thread.
+    unsafe { *core::ptr::addr_of_mut!(MACHINE) = facts; }
+}
+
+/// The processor's own name (CPUID brand string), spaces squeezed.
+fn cpu_model() -> Option<String> {
+    use core::arch::x86_64::__cpuid;
+    if __cpuid(0x8000_0000).eax < 0x8000_0004 { return None; }
+    let mut raw = Vec::with_capacity(48);
+    for leaf in 0x8000_0002u32..=0x8000_0004 {
+        let r = __cpuid(leaf);
+        for w in [r.eax, r.ebx, r.ecx, r.edx] { raw.extend_from_slice(&w.to_le_bytes()); }
+    }
+    let text = String::from_utf8_lossy(&raw).replace('\0', " ");
+    let squeezed: Vec<&str> = text.split_whitespace().filter(|w| *w != "CPU" && *w != "(R)" && *w != "(TM)").collect();
+    let name = squeezed.join(" ").replace("(R)", "").replace("(TM)", "");
+    let name = name.split(" @ ").next().unwrap_or("").trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+/// The SexOS lips `cols` cells wide, from the brand's own shape (`sex_pdx::brand`): each
+/// cell is 4 x 8 pixels of the mark, its character how much of the cell the mark covers.
+pub fn lips_mark(cols: u32) -> Vec<Vec<spindle_shell::ergonomics::MarkCell>> {
+    use sex_pdx::brand;
+    let (cw, ch) = (4u32, 8u32);
+    let width = cols * cw;
+    let height = brand::height_for(width);
+    let rows = height.div_ceil(ch);
+    let mut line = vec![0u8; width as usize];
+    let mut coverage = Vec::new();
+    let mut colors = Vec::new();
+    for row in 0..rows {
+        let mut sum = vec![0u32; cols as usize];
+        for y in row * ch..((row + 1) * ch).min(height) {
+            brand::coverage_row(width, y, &mut line);
+            for (x, c) in line.iter().enumerate() { sum[x / cw as usize] += *c as u32; }
+        }
+        coverage.push(sum.iter().map(|s| (s / (cw * ch)).min(255) as u8).collect::<Vec<u8>>());
+        colors.push((0..cols).map(|c| brand::color_at(brand::Tone::Bright, c * cw + cw / 2, width)).collect::<Vec<u32>>());
+    }
+    spindle_shell::ergonomics::mark_cells(&coverage, &colors)
+}
+
 /// Jobs `kill` already asked to stop: asked again, Shell stops them.
 static mut KILLED: Vec<JobId> = Vec::new();
 
@@ -133,8 +200,18 @@ impl Host for TermHost<'_> {
             r.insert("packed_pages", Value::Int(packed as i64));
             r.insert("denim_store", Value::Int(store as i64));
         }
+        if let Some(m) = cpu_model() { r.insert("cpu_model", Value::String(m)); }
+        if let Ok(s) = sex_pdx::power::sensors() {
+            if let Some(p) = s.battery_percent {
+                let how = match (s.charging, s.on_ac) { (true, _) => " [charging]", (_, Some(true)) => " [AC connected]", _ => "" };
+                r.insert("battery", Value::String(format!("{}%{}", p, how)));
+            }
+        }
+        // SAFETY: one thread; `learn_machine` fills it before the first prompt.
+        for (k, v) in unsafe { &*core::ptr::addr_of!(MACHINE) } { r.insert(*k, Value::String(v.clone())); }
         Value::Record(r)
     }
+    fn fetch_mark(&self, cols: usize) -> Vec<Vec<spindle_shell::ergonomics::MarkCell>> { lips_mark(cols as u32) }
     fn processes(&self) -> Vec<ProcessInfo> {
         let mut out = Vec::new();
         let mut after = 0u32;

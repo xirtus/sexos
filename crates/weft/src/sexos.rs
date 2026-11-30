@@ -67,7 +67,14 @@ impl App {
         let (w, h) = window.size();
         // Settings' theme and accent, so every program matches (`sex_theme`).
         let settings_seen = sex_app::settings::generation().ok();
+        // The program's own colour (docs/BRAND.md, App colours), found by its title's first word.
+        let mut first = [0u8; 16];
+        let word = title.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').next().unwrap_or("");
+        let n = word.len().min(first.len());
+        for (o, b) in first.iter_mut().zip(word.bytes()) { *o = b.to_ascii_lowercase(); }
+        let theme = match core::str::from_utf8(&first[..n]) { Ok(name) if theme.app_accent.is_none() => theme.for_app(name), _ => theme };
         let theme = match sex_app::settings::appearance() { Ok((t, a)) => theme.with_settings(t, a), Err(_) => theme };
+        sex_icons::set_dark(theme.mode == crate::theme::Mode::Dark);
         let ui = Ui::new(w as u32, h as u32, theme, strings);
         App { window, ui, frames: 0, tray: Vec::new(), settings_seen, theme_look: now().saturating_add(THEME_LOOK_MS) }
     }
@@ -84,6 +91,7 @@ impl App {
             let theme = self.ui.theme().clone().with_settings(t, a);
             if theme != *self.ui.theme() {
                 sex_pdx::serial_record!("[weft.theme] mode={} accent={:06x}", t, a as u32 & 0xFF_FFFF);
+                sex_icons::set_dark(theme.mode == crate::theme::Mode::Dark);
                 self.ui.set_theme(theme);
                 return true;
             }
