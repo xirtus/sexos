@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Line-editor pieces a terminal's command line uses, kept here so they are host-tested:
 //!
-//! - [`KillRing`]: Ctrl+K / Ctrl+U / Ctrl+W / Alt+D kill into it (consecutive kills join),
+//! - [`KillRing`]: Ctrl+K / Ctrl+U / Ctrl+Backspace / Alt+D kill into it (consecutive kills join),
 //!   Ctrl+Y yanks, Alt+Y swaps the yank for the one before (readline, zsh, fish).
 //! - [`Undo`]: Ctrl+Z / Ctrl+_ undo, Ctrl+Shift+Z redo; typing a word is one step.
 //! - [`expand_abbr`]: fish abbreviations (`gs` becomes `git status` when Space or Enter
 //!   follows a command word).
 //! - [`unfinished`]: why a line cannot run yet (an open quote or bracket, a trailing `|`).
-//! - [`transpose`]: Ctrl+T swaps the two characters at the cursor.
+//! - [`transpose`]: Alt+T swaps the two characters at the cursor.
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -29,7 +29,7 @@ impl KillRing {
     pub fn new() -> KillRing { KillRing::default() }
 
     /// Keeps `text`. `before` is true when it was cut from before the cursor (Ctrl+U,
-    /// Ctrl+W), so a joined kill goes in front.
+    /// Ctrl+Backspace), so a joined kill goes in front.
     pub fn kill(&mut self, text: &str, before: bool) {
         self.yanked = None;
         if text.is_empty() { return; }

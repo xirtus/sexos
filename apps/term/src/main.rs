@@ -20,7 +20,9 @@
 //! screen's size, may ask for raw keys or no echo (an editor, a password), and a second
 //! Ctrl+C within a second (or Ctrl+\) stops a run that ignores the first, through Shell.
 //!
-//! Keys: Ctrl+Shift+C copies the selection, Ctrl+Shift+V pastes, Shift+PageUp/PageDown
+//! Keys (KDE's): Ctrl+C copies the selection (with nothing selected it stops the program),
+//! Ctrl+X cuts, Ctrl+V pastes, Ctrl+W closes the tab, Ctrl+T opens one; Ctrl+Shift+C/V also copy and paste,
+//! and a full-screen program keeps Ctrl+V and Ctrl+W. Shift+PageUp/PageDown
 //! and the wheel scroll back, Ctrl+= and Ctrl+- change the text size, Ctrl+C stops the
 //! running program's input, Ctrl+D ends it, Ctrl+L clears. F11 closes.
 #![no_std]
@@ -252,6 +254,8 @@ struct Pane {
     undo: Undo,
     /// Why Enter did not run the line (an open quote or bracket), shown under it.
     hint: Option<&'static str>,
+    /// Shift+arrows: where the keyboard selection on the command line began.
+    anchor: Option<usize>,
     job: Option<Job>,
     /// A line Whorl runs for this pane (`console_relay::CONSOLE_ASK`): asked when, and
     /// whether Whorl picked it up yet.
@@ -293,7 +297,7 @@ impl Pane {
         Pane {
             screen: Screen::new(cols, rows), parser: Parser::new(), painter, width, height, buf: vec![0; width * height], cell_h, closed: false,
             cwd: Vec::new(), line: Vec::new(), at: 0, history: recent_history(), recall: None, recall_prefix: Vec::new(),
-            complete_menu: None, rev_search: None, tui: None, last_cmd_ms: None, last_exit: 0, session: new_session(), running: None, whorl: None, kill: KillRing::new(), undo: Undo::new(), hint: None,
+            complete_menu: None, rev_search: None, tui: None, last_cmd_ms: None, last_exit: 0, session: new_session(), running: None, whorl: None, kill: KillRing::new(), undo: Undo::new(), hint: None, anchor: None,
             job: None, drag: None, focused_drawn: false, osc_title: None, osc_cwd: None, progress: None, mode: Mode::Normal, prompt_at: (0, 0), slot: 0, engine: spindle_shell::Engine::new(), shell_wait: None, last_click: (0, usize::MAX, usize::MAX), after_cr: false, glide: Glide::default(),
         }
     }
@@ -640,6 +644,7 @@ impl Pane {
         self.undo.clear();
         self.kill.other_edit();
         self.hint = None;
+        self.anchor = None;
         self.say("\x1b]133;A\x07");
         self.say_prompt_header();
         let p = self.prompt();
@@ -1449,6 +1454,7 @@ impl Pane {
             (false, true, 0x51 | 0x6D) => { let r = self.screen.rows() as isize - 1; self.screen.scroll_view(-r); return; }
             _ => {}
         }
+        let sel = self.line_selection();
         self.screen.clear_selection();
         if self.tui.is_some() { self.handle_tui_key(key); return; }
         if self.job.is_some() { self.job_key(key); return; }
@@ -1490,6 +1496,33 @@ impl Pane {
 
         let before = (self.line.clone(), self.at);
         self.hint = None;
+        // Shift+Left/Right/Home/End select on the command line (Ctrl+Shift+Left/Right by
+        // words where the window does not take them), as in KDE's text fields.
+        let nav0 = sex_app::nav(key);
+        if shift && !alt && matches!(nav0, Some(Nav::Left | Nav::Right | Nav::Home | Nav::End)) {
+            if self.anchor.is_none() { self.anchor = Some(sel.map_or(self.at, |(lo, hi)| if self.at == lo { hi } else { lo })); }
+            self.at = match nav0 {
+                Some(Nav::Left) if control => prev_word_boundary(&self.line, self.at),
+                Some(Nav::Right) if control => next_word_boundary(&self.line, self.at),
+                Some(Nav::Left) => prev_char_boundary(&self.line, self.at),
+                Some(Nav::Right) => next_char_boundary(&self.line, self.at),
+                Some(Nav::Home) => 0,
+                _ => self.line.len(),
+            };
+            self.undo.moved();
+            self.redraw_line();
+            self.show_anchor();
+            return;
+        }
+        self.anchor = None;
+        // A selection on the command line: Delete or Backspace removes it, typing replaces it.
+        if let Some(range) = sel {
+            let typed = !control && !alt && sex_app::text(key).is_some();
+            if typed || key.code == 0x0E || nav0 == Some(Nav::Delete) {
+                self.drop_line_selection(range);
+                if !typed { self.note_edit(before, EditKind::Other); self.redraw_line(); return; }
+            }
+        }
         if alt && self.alt_edit(key.code) {
             self.note_edit(before, EditKind::Other);
             self.redraw_line();
@@ -1577,14 +1610,23 @@ impl Pane {
                 self.at = self.line.len();
             }
             (_, _, Some(Nav::End), _) => self.at = self.line.len(),
-            // Ctrl+U / Ctrl+K / Ctrl+W kill into the ring; Ctrl+Y yanks it back.
+            // Ctrl+U / Ctrl+K cut into the ring, Ctrl+Backspace / Ctrl+Delete a word (KDE);
+            // Ctrl+Y yanks the cut back. Ctrl+W closes the tab (the window's key).
             (true, 0x16, ..) => { self.kill_range(0, self.at, true); self.recall = None; }
             (true, 0x25, ..) => { self.kill_range(self.at, self.line.len(), false); self.recall = None; }
-            (true, 0x11, ..) => {
+            (true, 0x0E, ..) => {
                 let start = prev_word_boundary(&self.line, self.at);
                 self.kill_range(start, self.at, true);
                 self.recall = None;
             }
+            (true, _, Some(Nav::Delete), _) => {
+                let end = next_word_boundary(&self.line, self.at);
+                self.kill_range(self.at, end, false);
+                self.recall = None;
+            }
+            // Ctrl+Left / Ctrl+Right: a word at a time.
+            (true, _, Some(Nav::Left), _) => self.at = prev_word_boundary(&self.line, self.at),
+            (true, _, Some(Nav::Right), _) => self.at = next_word_boundary(&self.line, self.at),
             (true, 0x15, ..) => {
                 let mut s = String::from_utf8_lossy(&self.line).into_owned();
                 if let Some(at) = self.kill.yank(&mut s, self.at) { self.line = s.into_bytes(); self.at = at; }
@@ -1592,7 +1634,16 @@ impl Pane {
                 self.redraw_line();
                 return;
             }
-            // Ctrl+Z or Ctrl+/: undo (Alt+/ redoes).
+            // Ctrl+Shift+Z: redo (KDE), as Alt+/ does.
+            (true, 0x2C, ..) if shift => {
+                let mut s = String::from_utf8_lossy(&self.line).into_owned();
+                let mut at = self.at;
+                if self.undo.redo(&mut s, &mut at) { self.line = s.into_bytes(); self.at = at; }
+                self.kill.other_edit();
+                self.redraw_line();
+                return;
+            }
+            // Ctrl+Z or Ctrl+/: undo.
             (true, 0x2C | 0x35, ..) => {
                 let mut s = String::from_utf8_lossy(&self.line).into_owned();
                 let mut at = self.at;
@@ -1600,11 +1651,6 @@ impl Pane {
                 self.kill.other_edit();
                 self.redraw_line();
                 return;
-            }
-            // Ctrl+T: swap the two characters at the cursor.
-            (true, 0x14, ..) => {
-                let mut s = String::from_utf8_lossy(&self.line).into_owned();
-                if let Some(at) = editor::transpose(&mut s, self.at) { self.line = s.into_bytes(); self.at = at; }
             }
             (_, 0x0E, ..) => {
                 if self.at > 0 {
@@ -1701,9 +1747,13 @@ impl Pane {
     }
 
     /// Alt+key line edits (true when handled): Alt+D kill word forward, Alt+Backspace kill
-    /// word back, Alt+Y yank-pop, Alt+/ redo.
+    /// word back, Alt+Y yank-pop, Alt+/ redo, Alt+T swap the two characters at the cursor.
     fn alt_edit(&mut self, code: u8) -> bool {
         match code {
+            0x14 => {
+                let mut s = String::from_utf8_lossy(&self.line).into_owned();
+                if let Some(at) = editor::transpose(&mut s, self.at) { self.line = s.into_bytes(); self.at = at; }
+            }
             0x20 => { let end = next_word_boundary(&self.line, self.at); self.kill_range(self.at, end, false); }
             0x0E => { let start = prev_word_boundary(&self.line, self.at); self.kill_range(start, self.at, true); }
             0x15 => {
@@ -1921,6 +1971,59 @@ impl Pane {
         }
         true
     }
+    /// True when the command line is what takes keys (no program, view or wait above it).
+    fn at_prompt(&self) -> bool { matches!(self.mode, Mode::Normal) && self.tui.is_none() && self.job.is_none() && self.whorl.is_none() }
+    /// The screen cell where byte `at` of the command line is drawn (absolute rows).
+    fn point_of(&self, at: usize) -> sex_vt::Point {
+        let cols = self.screen.cols().max(1);
+        let (abs, col) = self.prompt_at;
+        let text = String::from_utf8_lossy(&self.line[..at.min(self.line.len())]);
+        let off = col + self.prompt_cell_len() + spindle_shell::width::str_width(&text);
+        sex_vt::Point { row: abs + off / cols, col: off % cols }
+    }
+    /// The command line's byte under a screen cell: `None` before the line starts or well
+    /// past its end; past the last character it is the line's end.
+    fn line_at(&self, p: sex_vt::Point) -> Option<usize> {
+        let cols = self.screen.cols().max(1);
+        let (abs, col) = self.prompt_at;
+        let start = col + self.prompt_cell_len();
+        let off = (p.row.checked_sub(abs)? * cols + p.col).checked_sub(start)?;
+        let text = core::str::from_utf8(&self.line).ok()?;
+        let mut w = 0;
+        for (i, c) in text.char_indices() {
+            let cw = spindle_shell::width::str_width(c.encode_utf8(&mut [0u8; 4]));
+            if off < w + cw.max(1) { return Some(i); }
+            w += cw;
+        }
+        if off <= w + cols { Some(self.line.len()) } else { None }
+    }
+    /// The part of the command line that is selected, by mouse or Shift+arrows.
+    fn line_selection(&self) -> Option<(usize, usize)> {
+        if !self.at_prompt() { return None; }
+        let (a, b, mode) = self.screen.selection()?;
+        if mode != sex_vt::SelectionMode::Char { return None; }
+        let lo = self.line_at(a)?;
+        let hi = self.line_at(b)?;
+        let hi = if hi < self.line.len() { next_char_boundary(&self.line, hi) } else { hi };
+        (lo < hi).then_some((lo, hi))
+    }
+    /// Shows the keyboard selection between the anchor and the cursor.
+    fn show_anchor(&mut self) {
+        let Some(anchor) = self.anchor else { return };
+        let (lo, hi) = (anchor.min(self.at), anchor.max(self.at));
+        if lo == hi { self.screen.clear_selection(); return; }
+        let last = prev_char_boundary(&self.line, hi);
+        let (a, b) = (self.point_of(lo), self.point_of(last));
+        self.screen.select(a, b);
+    }
+    /// Removes the selected part of the command line (Delete, Backspace, typing over it).
+    fn drop_line_selection(&mut self, sel: (usize, usize)) {
+        self.line.drain(sel.0..sel.1);
+        self.at = sel.0;
+        self.anchor = None;
+        self.recall = None;
+        self.screen.clear_selection();
+    }
     /// The selection, for the window's clipboard.
     fn copy(&mut self) -> Option<Vec<u8>> {
         let text = self.screen.selection_text();
@@ -1954,6 +2057,7 @@ impl Pane {
             return;
         }
         // Pasted text never runs on its own: newlines become spaces on the command line.
+        if let Some(sel) = self.line_selection() { self.drop_line_selection(sel); }
         for b in text { self.line.insert(self.at, if b == b'\n' || b == b'\r' { b' ' } else { b }); self.at += 1; }
         self.redraw_line();
     }
@@ -2183,12 +2287,12 @@ const HELP: &str = "\x1b[1;38;2;244;63;94m● Spindle\x1b[0m: the SexOS terminal
   \x1b[38;2;34;211;238mSystem\x1b[0m         tether · update · pkg · wifi · volume · power · mount · hw · session ... run in Whorl,\n\
                  the recovery console, with its rights · \x1b[1mwhorl LINE\x1b[0m runs any Whorl command\n\
 \x1b[38;2;192;132;252mEditing\x1b[0m        Tab menu · → / Ctrl+E accept ghost · Ctrl+F / Alt+→ accept word\n\
-               Up/Down prefix history · Ctrl+R history search (again: this folder, this pane) · Ctrl+W delete word\n\
+               Up/Down prefix history · Ctrl+R history search (again: this folder, this pane) · Ctrl+Backspace/Delete word\n\
                history · history stats · start a command with a space to keep it out of history\n\
-               Ctrl+K/U/W cut · Ctrl+Y paste cut · Alt+Y older cut · Ctrl+Z undo · Alt+/ redo · Ctrl+T swap\n\
+               Shift+arrows select · Ctrl+K/U cut · Ctrl+Y paste cut · Alt+Y older cut · Ctrl+Z undo · Ctrl+Shift+Z redo\n\
                abbr gs git status (fish abbreviation) · Alt+Enter run an unfinished line\n\
-               Ctrl+Shift+C/V copy/paste · Ctrl+=/- font size · Ctrl+C stop · Ctrl+L clear\n\
-\x1b[38;2;192;132;252mTabs & Panes\x1b[0m   Ctrl+Shift+T tab · Ctrl+PgUp/Dn switch · Ctrl+Shift+E/O split · Ctrl+Shift+Z zoom\n\
+               Ctrl+C copy (stop when nothing is selected) · Ctrl+X cut · Ctrl+V paste · Ctrl+=/- font size · Ctrl+L clear\n\
+\x1b[38;2;192;132;252mTabs & Panes\x1b[0m   Ctrl+T tab · Ctrl+W close tab · Ctrl+PgUp/Dn switch · Ctrl+Shift+E/O split · Ctrl+Shift+Enter zoom\n\
                Ctrl+Shift+arrows focus · Ctrl+Shift+F find · Ctrl+Shift+Space hints · Ctrl+Shift+X copy · F11 close\n";
 
 /// Spindle's terminal window: tabs of split panes, a clipboard they share, and the text
@@ -2347,6 +2451,28 @@ impl Spindle {
         if self.tabs.is_empty() { sex_pdx::serial_record!("[term.closed] how=last-pane"); sex_pdx::task_finish(0) }
         self.relayout = true;
     }
+    /// The focused pane's selection onto the system clipboard (every program pastes it)
+    /// and Spindle's own (the middle button pastes it).
+    fn copy_selection(&mut self, window: &mut Window) {
+        let Some(t) = self.focused().copy() else { return };
+        let ok = sex_app::clipboard::copy(window, &String::from_utf8_lossy(&t)).is_ok();
+        sex_pdx::serial_record!("[term.clipboard.copy] bytes={} system={}", t.len(), ok as u8);
+        self.clipboard = t;
+    }
+    /// The system clipboard into the focused pane; Spindle's own selection when the
+    /// system has nothing to give.
+    fn paste_clipboard(&mut self, window: &mut Window) {
+        let text = match sex_app::clipboard::paste(window) { Ok(t) if !t.is_empty() => t.as_bytes().to_vec(), _ => self.clipboard.clone() };
+        if !text.is_empty() { self.focused().paste(text); }
+    }
+    /// Ctrl+W: the current tab and its panes go; with the last tab the window closes.
+    fn close_tab(&mut self) {
+        let i = self.tabs.active;
+        for id in self.tabs.close(i) { if let Some(mut pane) = self.panes.remove(&id) { pane.leave(); } }
+        sex_pdx::serial_record!("[term.tab.closed] how=ctrl-w tabs={}", self.tabs.len());
+        if self.tabs.is_empty() { sex_pdx::serial_record!("[term.closed] how=ctrl-w"); sex_pdx::task_finish(0) }
+        self.relayout = true;
+    }
     fn set_text_size(&mut self, step: isize) {
         let h = (self.cell_h as isize + step).clamp(10, 48) as usize;
         if h == self.cell_h { return; }
@@ -2367,9 +2493,38 @@ impl Spindle {
             return true;
         }
         let toward = |key: sex_pdx::app_key::Key| match sex_app::nav(key) { Some(Nav::Left) => Some(Toward::Left), Some(Nav::Right) => Some(Toward::Right), Some(Nav::Up) => Some(Toward::Up), Some(Nav::Down) => Some(Toward::Down), _ => None };
+        // Copy, cut, paste and close, as in KDE apps. A full-screen program (an editor,
+        // btop) keeps Ctrl+V and Ctrl+W for itself; Ctrl+Shift+V and Ctrl+Shift+W still work.
+        let (normal, full_screen) = { let p = self.focused(); (matches!(p.mode, Mode::Normal), p.screen.alternate()) };
+        match (key.control, key.shift, key.alt, key.code) {
+            // Ctrl+C with something selected copies it (and lets go of it, so the next
+            // Ctrl+C stops the program); with nothing selected it stops the program.
+            (true, false, false, 0x2E) if normal && self.focused().screen.selection().is_some() => {
+                self.copy_selection(window);
+                self.focused().screen.clear_selection();
+                return true;
+            }
+            // Ctrl+X: cut what is selected on the command line.
+            (true, false, false, 0x2D) if normal && self.focused().line_selection().is_some() => {
+                let sel = self.focused().line_selection().unwrap();
+                self.copy_selection(window);
+                let p = self.focused();
+                let before = (p.line.clone(), p.at);
+                p.drop_line_selection(sel);
+                p.note_edit(before, EditKind::Other);
+                p.redraw_line();
+                return true;
+            }
+            (true, false, false, 0x2F) if normal && !full_screen => { self.paste_clipboard(window); return true; }
+            // Ctrl+W closes the tab; the window closes with its last tab.
+            (true, false, false, 0x11) if !full_screen => { self.close_tab(); return true; }
+            // Ctrl+T: a new tab.
+            (true, false, false, 0x14) if !full_screen => { self.open_tab(); return true; }
+            _ => {}
+        }
         match (key.control, key.shift, key.code) {
-            (true, true, 0x2E) => { if let Some(t) = self.focused().copy() { self.clipboard = t; } }
-            (true, true, 0x2F) => { let c = self.clipboard.clone(); self.focused().paste(c); }
+            (true, true, 0x2E) => self.copy_selection(window),
+            (true, true, 0x2F) => self.paste_clipboard(window),
             (true, false, 0x0D) => self.set_text_size(2),
             (true, false, 0x0C) => self.set_text_size(-2),
             // Tabs: Ctrl+Shift+T opens, Ctrl+PageUp/PageDown switch, with Shift they move,
@@ -2381,11 +2536,12 @@ impl Spindle {
             (true, true, 0x51 | 0x6D) => { self.tabs.shift(true); self.relayout = true; }
             (true, true, c @ 0x02..=0x0A) => { self.tabs.select((c - 2) as usize); self.relayout = true; }
             // Panes: Ctrl+Shift+E splits side by side, Ctrl+Shift+O one above the other,
-            // Ctrl+Shift+arrows move between them, Ctrl+Shift+Z zooms one, Ctrl+Shift+R
-            // resizes with the arrows, Ctrl+Shift+W closes one.
+            // Ctrl+Shift+arrows move between them, Ctrl+Shift+R
+            // resizes with the arrows, Ctrl+Shift+W closes one. Ctrl+Shift+Enter zooms one
+            // (Ctrl+Shift+Z is redo on the command line).
             (true, true, 0x12) => self.split(Split::Across),
             (true, true, 0x18) => self.split(Split::Down),
-            (true, true, 0x2C) => { let t = self.tabs.current_mut(); if t.count() > 1 { t.zoomed = !t.zoomed; self.relayout = true; } }
+            (true, true, 0x1C) => { let t = self.tabs.current_mut(); if t.count() > 1 { t.zoomed = !t.zoomed; self.relayout = true; } }
             (true, true, 0x13) => { self.resizing = true; sex_pdx::serial_record!("[term.resize.mode] on=1"); }
             (true, true, 0x11) => { let id = self.tabs.focus(); self.close_pane(id); }
             (true, true, 0x21) => self.focused().enter_mode("search"),
@@ -2394,7 +2550,8 @@ impl Spindle {
             (true, true, c @ (0x25 | 0x24)) => { let p = self.focused(); let r = p.screen.jump_prompt(if c == 0x25 { -1 } else { 1 }); sex_pdx::serial_record!("[term.prompt.jump] row={:?}", r); }
             (true, true, 0x1A) => { self.tabs.current_mut().equalize(); self.relayout = true; }
             (true, true, _) if toward(key).is_some() => {
-                if self.tabs.current_mut().focus_toward(area, toward(key).unwrap()) { self.relayout = true; }
+                // No pane that way: the command line selects a word instead.
+                if self.tabs.current_mut().focus_toward(area, toward(key).unwrap()) { self.relayout = true; } else { return false; }
             }
             _ => { let _ = window; return false; }
         }
