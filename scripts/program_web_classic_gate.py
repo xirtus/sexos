@@ -5,6 +5,7 @@ removed elements, navigation cancellation and actual Origin/Referer headers. A l
 WebP thumbnail loads on both the top-level page and its iframe, without using the
 page fetch hook. A plain page paints before its slow picture arrives. An in-flight
 script crosses the look-ahead deadline without making a second HTTP request.
+A dynamic player script executes while an independent MP4 fetch is in flight.
 """
 import argparse,hashlib,http.server,json,os,re,shutil,threading,time
 from pathlib import Path
@@ -18,6 +19,9 @@ def main():
  p.add_argument('--program',type=Path,default=ROOT/'iso_root/programs/kaleidoscope');p.add_argument('--resolution',default='1280x800');a=p.parse_args()
  a.out.mkdir(parents=True,exist_ok=True);seen=[];servers=[]
  finish_script=threading.Event()
+ media_started=threading.Event()
+ release_media=threading.Event()
+ media_bytes=(ROOT/'scripts/web_site/tube/mse-video-small.mp4').read_bytes()
  class Handler(http.server.BaseHTTPRequestHandler):
   def do_GET(self):
    seen.append(dict(port=self.server.server_address[1],path=self.path,origin=self.headers.get('Origin'),referer=self.headers.get('Referer')))
@@ -41,6 +45,21 @@ def main():
      const changed=document.createElement('script');changed.src='''+json.dumps(bbase)+'''+'/stale.js';document.head.appendChild(changed);changed.src='''+json.dumps(bbase)+'''+'/changed.js';
      const inline=document.createElement('script');inline.text="console.log('inline intrinsic')";document.head.appendChild(inline);
      </script>''').encode();mime='text/html';extra=[]
+   elif self.path=='/overlap':
+    body=b"""<!doctype html><title>Concurrent media and script</title><script>
+     fetch('/segment.mp4').then(r=>r.arrayBuffer()).then(b=>console.log('media bytes',b.byteLength));
+     const s=document.createElement('script');s.src='/player.js';
+     s.onload=()=>console.log('dynamic player loaded',globalThis.playerRuns);
+     document.head.appendChild(s);
+     </script>""";mime='text/html';extra=[]
+   elif self.path=='/player.js':
+    if not media_started.wait(90):self.send_error(504);return
+    body=b"globalThis.playerRuns=(globalThis.playerRuns||0)+1;";mime='application/javascript';extra=[]
+   elif self.path=='/segment.mp4':
+    self.send_response(200);self.send_header('Content-Type','video/mp4');self.send_header('Content-Length',str(len(media_bytes)));self.end_headers()
+    self.wfile.write(media_bytes[:32]);self.wfile.flush();media_started.set()
+    if release_media.wait(150):self.wfile.write(media_bytes[32:])
+    return
    elif self.path=='/thumbnails':
     body=('''<!doctype html><title>Late thumbnails</title><img id="assigned"><iframe src="/thumbnail-frame" width="240" height="160"></iframe><script>
      const cdn='''+json.dumps(bbase)+''';
@@ -109,6 +128,14 @@ def main():
  try:
   g['wait'](r'\[app.private.retired\] target=41 ',0,120);start=len(t());command(f'fetch {abase}/web /bin/kaleidoscope')
   saved=g['wait'](r'\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)',start,240);assert saved[1].startswith('Saved'),saved[1]
+  start=len(t());command(f'run +net kaleidoscope {abase}/overlap')
+  g['wait'](r'\[web.console\] level=0 dynamic player loaded 1\r?\n',start,120)
+  assert media_started.is_set() and '[web.console] level=0 media bytes' not in t()[start:]
+  release_media.set()
+  g['wait'](rf'\[web.console\] level=0 media bytes {len(media_bytes)}\r?\n',start,120)
+  assert [r['path'] for r in seen].count('/segment.mp4')==1
+  assert [r['path'] for r in seen].count('/player.js')==1
+  close(start)
   start=len(t());command(f'run +net kaleidoscope {abase}/page')
   g['wait'](r'\[web.console\] level=0 classic cases done\r?\n',start,300)
   for mark in ('static before following true','static load currentScript null true','classic body good','classic loaded 1 true','fetch blocked','html blocked','nosniff blocked','corp blocked','cors blocked','inline intrinsic','same error callback true true','opaque error callback true','error event same error true','error event Script error. true','same error resource loaded','opaque error resource loaded'):
@@ -151,6 +178,7 @@ def main():
   proof=dict(ok=True,iso_sha256=hashlib.sha256(a.iso.read_bytes()).hexdigest(),program_sha256=hashlib.sha256(a.program.read_bytes()).hexdigest(),requests=seen)
   (a.out/'result.json').write_text(json.dumps(proof,indent=2)+'\n');print(proof)
  finally:
+  release_media.set()
   finish_script.set()
   g['stop']()
   for server in servers:server.shutdown();server.server_close()
