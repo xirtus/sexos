@@ -364,6 +364,7 @@ pub(crate) mod direct {
     static mut FAILED: u32 = 0;
     static mut DONE: u64 = 0;
     static mut REFUSED: u32 = 0;
+    static mut SPENT: [u64; 4] = [0; 4];
     pub fn ask(client: Option<u32>) { unsafe { ASKED = client; } }
     pub fn take() -> Option<u32> { unsafe { (*core::ptr::addr_of_mut!(ASKED)).take() } }
     /// The block count when the bytes went straight to the client; None: answer as READ.
@@ -377,11 +378,14 @@ pub(crate) mod direct {
         let room = ((data.len() - 16) / 8) as u64;
         let want = (length.min(w::DIRECT_MAX).min(size - offset) / block).min(room) as usize;
         if want == 0 { return None; }
+        let tsc = || unsafe { core::arch::x86_64::_rdtsc() };
+        let t0 = tsc();
         let mut map: Vec<(u64, u64)> = Vec::new();
         if map.try_reserve_exact(want).is_err() { return None; }
         map.resize(want, (0, 0));
         let n = fs.block_map(id, offset / block, &mut map).ok()?;
         if n == 0 || fs.device().direct_offset(0).is_none() { return None; }
+        let t1 = tsc();
         let loan = match sex_pdx::dma_lend::lend_client(SLOT_BLOCK_BUFFER, client, va, n as u64 * block) {
             Ok(loan) => loan,
             // No IOMMU: never possible here. A refusal is about this buffer (not heap
@@ -395,6 +399,7 @@ pub(crate) mod direct {
                 return None;
             }
         };
+        let t2 = tsc();
         let run_max = (sex_pdx::BLOCK_MAX_RUN / block) as usize;
         let (mut k, mut status) = (0usize, 0u64);
         while k < n && status == 0 {
@@ -405,8 +410,14 @@ pub(crate) mod direct {
                 (end - k) as u64 * block, loan.device_address + k as u64 * block);
             k = end;
         }
+        let t3 = tsc();
         if let Err(e) = sex_pdx::dma_lend::give_back_client(SLOT_BLOCK_BUFFER, loan.device_address) {
             sex_pdx::serial_record!("[files.direct.return.err] status={:#x} device_address={:#x}", e, loan.device_address);
+        }
+        let t4 = tsc();
+        unsafe {
+            let s = &mut *core::ptr::addr_of_mut!(SPENT);
+            for (i, d) in [t1 - t0, t2 - t1, t3 - t2, t4 - t3].into_iter().enumerate() { s[i] = s[i].wrapping_add(d); }
         }
         if status != 0 { note_failure("read", status); return None; }
         data[..8].copy_from_slice(&w::DIRECT_DONE.to_le_bytes());
@@ -414,7 +425,12 @@ pub(crate) mod direct {
         for (j, (_, sum)) in map[..n].iter().enumerate() { data[16 + j * 8..24 + j * 8].copy_from_slice(&sum.to_le_bytes()); }
         unsafe {
             DONE += 1;
-            if DONE.is_power_of_two() { sex_pdx::serial_record!("[files.direct] reads={} bytes={} client={}", DONE, n as u64 * block, client); }
+            if DONE.is_power_of_two() {
+                // Megacycles so far: block map, lend, drive, give back.
+                let s = SPENT;
+                sex_pdx::serial_record!("[files.direct] reads={} bytes={} client={} map={} lend={} drive={} back={}",
+                    DONE, n as u64 * block, client, s[0] >> 20, s[1] >> 20, s[2] >> 20, s[3] >> 20);
+            }
         }
         Some(n as u32)
     }
