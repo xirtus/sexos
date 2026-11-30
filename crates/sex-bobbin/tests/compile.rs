@@ -14,6 +14,10 @@ fn listing_body(k: &sex_bobbin::Kernel) -> String {
 }
 
 fn save(name: &str, k: &sex_bobbin::Kernel) {
+    // Every kernel that reaches the oracle also has provably safe control bits.
+    if let Err(e) = sex_bobbin::sched::verify(&k.code) {
+        panic!("{name}: unsafe schedule: {e}");
+    }
     if let Ok(dir) = std::env::var("BOBBIN_OUT") {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(format!("{dir}/{name}.bin"), &k.bytes).unwrap();
@@ -30,24 +34,24 @@ fn vector_add_listing() {
     assert_eq!(k.push_bytes, 4);
     assert_eq!(k.regs, 16);
     let want = "\
-MOV R0, c[0x0][0x100]
-MOV R1, c[0x0][0x104]
-MOV R2, c[0x0][0x108]
-MOV R3, c[0x0][0x10c]
-MOV R4, c[0x0][0x110]
-MOV R5, c[0x0][0x114]
-S2R R6, SR_TID.X
-S2R R7, SR_CTAID.X
-IMAD R6, R7, 0x40, R6
-ISETP.GE.U32.AND P0, PT, R6, c[0x0][0x10], PT
+S2R R0, SR_TID.X
+S2R R1, SR_CTAID.X
+MOV R2, c[0x0][0x100]
+MOV R3, c[0x0][0x104]
+MOV R4, c[0x0][0x108]
+MOV R5, c[0x0][0x10c]
+MOV R6, c[0x0][0x110]
+MOV R7, c[0x0][0x114]
+IMAD R0, R1, 0x40, R0
+ISETP.GE.U32.AND P0, PT, R0, c[0x0][0x10], PT
 @P0 EXIT
-IMAD.WIDE.U32 R0, R6, 0x4, R0
-LDG.E R0, [R0]
-IMAD.WIDE.U32 R2, R6, 0x4, R2
-LDG.E R1, [R2]
-FADD R0, R0, R1
-IMAD.WIDE.U32 R2, R6, 0x4, R4
-STG.E [R2], R0
+IMAD.WIDE.U32 R2, R0, 0x4, R2
+IMAD.WIDE.U32 R4, R0, 0x4, R4
+IMAD.WIDE.U32 R0, R0, 0x4, R6
+LDG.E R2, [R2]
+LDG.E R3, [R4]
+FADD R2, R2, R3
+STG.E [R0], R2
 EXIT
 ";
     assert_eq!(listing_body(&k), want);
@@ -62,22 +66,22 @@ fn saxpy_listing() {
     let k = compile(&saxpy()).unwrap();
     assert_eq!(k.push_bytes, 8);
     let want = "\
-MOV R0, c[0x0][0x100]
-MOV R1, c[0x0][0x104]
-MOV R2, c[0x0][0x108]
-MOV R3, c[0x0][0x10c]
-S2R R4, SR_TID.X
-S2R R5, SR_CTAID.X
-IMAD R4, R5, 0x80, R4
-ISETP.GE.U32.AND P0, PT, R4, c[0x0][0x10], PT
+S2R R0, SR_TID.X
+S2R R1, SR_CTAID.X
+MOV R2, c[0x0][0x100]
+MOV R3, c[0x0][0x104]
+MOV R4, c[0x0][0x108]
+MOV R5, c[0x0][0x10c]
+IMAD R0, R1, 0x80, R0
+ISETP.GE.U32.AND P0, PT, R0, c[0x0][0x10], PT
 @P0 EXIT
-IMAD.WIDE.U32 R0, R4, 0x4, R0
-LDG.E R0, [R0]
-IMAD.WIDE.U32 R6, R4, 0x4, R2
-LDG.E R1, [R6]
-FFMA R0, R0, c[0x0][0x14], R1
-IMAD.WIDE.U32 R2, R4, 0x4, R2
-STG.E [R2], R0
+IMAD.WIDE.U32 R2, R0, 0x4, R2
+IMAD.WIDE.U32 R6, R0, 0x4, R4
+IMAD.WIDE.U32 R0, R0, 0x4, R4
+LDG.E R2, [R2]
+LDG.E R3, [R6]
+FFMA R2, R2, c[0x0][0x14], R3
+STG.E [R0], R2
 EXIT
 ";
     assert_eq!(listing_body(&k), want);
@@ -89,24 +93,24 @@ EXIT
 fn int_mix_listing() {
     let k = compile(&int_mix()).unwrap();
     let want = "\
-MOV R0, c[0x0][0x100]
-MOV R1, c[0x0][0x104]
-MOV R2, c[0x0][0x108]
-MOV R3, c[0x0][0x10c]
-S2R R4, SR_TID.X
-S2R R5, SR_CTAID.X
-IMAD R4, R5, 0x20, R4
-IMAD.WIDE.U32 R0, R4, 0x4, R0
-LDG.E R0, [R0]
-SHF.L.U32 R1, R0, 0x3, RZ
-SHF.R.U32.HI R5, RZ, 0x1, R0
-LOP3.LUT R1, R1, R5, RZ, 0x3c, !PT
-LOP3.LUT R1, R1, 0xff, RZ, 0xc0, !PT
-IMAD R0, R0, 0x7, RZ
-IADD3 R0, R0, -0x5, RZ
-LOP3.LUT R0, R1, R0, RZ, 0xfc, !PT
-IMAD.WIDE.U32 R2, R4, 0x4, R2
-STG.E [R2], R0
+S2R R0, SR_TID.X
+S2R R1, SR_CTAID.X
+MOV R2, c[0x0][0x100]
+MOV R3, c[0x0][0x104]
+MOV R4, c[0x0][0x108]
+MOV R5, c[0x0][0x10c]
+IMAD R0, R1, 0x20, R0
+IMAD.WIDE.U32 R2, R0, 0x4, R2
+IMAD.WIDE.U32 R0, R0, 0x4, R4
+LDG.E R2, [R2]
+SHF.L.U32 R3, R2, 0x3, RZ
+SHF.R.U32.HI R4, RZ, 0x1, R2
+IMAD R2, R2, 0x7, RZ
+LOP3.LUT R3, R3, R4, RZ, 0x3c, !PT
+IADD3 R2, R2, -0x5, RZ
+LOP3.LUT R3, R3, 0xff, RZ, 0xc0, !PT
+LOP3.LUT R2, R3, R2, RZ, 0xfc, !PT
+STG.E [R0], R2
 EXIT
 ";
     assert_eq!(listing_body(&k), want);
@@ -116,13 +120,38 @@ EXIT
 #[test]
 fn scheduling_waits_for_memory() {
     let k = compile(&vector_add()).unwrap();
-    // The FADD after two loads waits on the load scoreboard; each LDG sets it.
+    // The two loads count on different scoreboards; the FADD waits on both.
     let ldg: Vec<_> = k.code.iter().filter(|i| matches!(i.op, sm86::Op::Ldg { .. })).collect();
-    assert!(ldg.iter().all(|i| i.ctl.wr == 0 && i.ctl.rd == 1));
+    assert_eq!(ldg.len(), 2);
+    assert_ne!(ldg[0].ctl.wr, ldg[1].ctl.wr);
+    assert!(ldg.iter().all(|i| i.ctl.wr < 4 && i.ctl.rd >= 4 && i.ctl.rd < 6));
     let fadd = k.code.iter().position(|i| matches!(i.op, sm86::Op::Fadd { .. })).unwrap();
-    assert_eq!(k.code[fadd].ctl.wait & 1, 1);
-    // Fixed-latency instructions never set a scoreboard.
+    let both = (1 << ldg[0].ctl.wr) | (1 << ldg[1].ctl.wr);
+    assert_eq!(k.code[fadd].ctl.wait & both, both);
+    // Fixed-latency instructions never set a scoreboard, and most issue back to back
+    // instead of stalling 15 cycles each.
     assert!(k.code.iter().filter(|i| !i.op.variable_latency()).all(|i| i.ctl.wr == 7 && i.ctl.rd == 7));
+    let body = k.code.iter().rposition(|i| matches!(i.op, sm86::Op::Exit)).unwrap();
+    assert!(k.code[..body].iter().all(|i| i.ctl.stall <= 13));
+    sex_bobbin::sched::verify(&k.code).unwrap();
+}
+
+#[test]
+fn the_schedule_checker_catches_short_stalls_and_missing_waits() {
+    let k = compile(&saxpy()).unwrap();
+    // Find a fixed-latency result read by the very next instruction and cut the stall.
+    let mut bad = k.code.clone();
+    let n = (0..bad.len() - 1)
+        .find(|&n| !bad[n].op.variable_latency() && bad[n].op.writes_reg() && bad[n].ctl.stall >= 4)
+        .unwrap();
+    bad[n].ctl.stall = 1;
+    assert!(sex_bobbin::sched::verify(&bad).is_err());
+    // Drop every wait mask.
+    let mut bad = k.code.clone();
+    for i in bad.iter_mut() {
+        i.ctl.wait = 0;
+    }
+    assert!(sex_bobbin::sched::verify(&bad).is_err());
 }
 
 #[test]
@@ -210,17 +239,21 @@ fn zebra_rope_compiles() {
     assert_eq!(k.local_size, [64, 1, 1]);
     assert_eq!(k.bindings, vec![0, 1]);
     assert_eq!(k.push_bytes, 20);
+    // COS, SIN, and the division's reciprocal.
     let mufu: Vec<_> = k.code.iter().filter(|i| matches!(i.op, sm86::Op::Mufu { .. })).collect();
-    assert_eq!(mufu.len(), 2);
+    assert_eq!(mufu.len(), 3);
     save("zebra_rope", &k);
 }
 
 #[test]
-fn division_by_a_power_of_two_is_a_shift_and_the_rest_a_loop() {
+fn division_by_a_power_of_two_is_a_shift_and_the_rest_a_reciprocal() {
     let k = compile(&udiv_umod()).unwrap();
-    // Two divisions of 32 restoring steps each, plus the large-divisor fix-up.
+    // Two divisions the way ptxas does them: a reciprocal estimate, the quotient from
+    // its high word, two corrections each.
     let setp = k.code.iter().filter(|i| matches!(i.op, sm86::Op::Isetp { .. })).count();
-    assert_eq!(setp, 2 * (32 + 2));
+    assert_eq!(setp, 2 * 2);
+    assert_eq!(k.code.iter().filter(|i| matches!(i.op, sm86::Op::I2fRp { .. })).count(), 2);
+    assert!(k.code.len() < 80, "{} instructions", k.code.len());
     // The division's own predicates are P4..P6; the shader's conditions keep P0..P3.
     let own = k.code.iter().filter(|i| matches!(i.op, sm86::Op::Isetp { p: 4..=6, .. })).count();
     assert_eq!(own, setp);
