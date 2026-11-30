@@ -65,9 +65,9 @@ impl Page {
         self.tag.store(VERSION, Ordering::Release);
     }
 
-    pub fn read(&self, target: u32, live: impl FnOnce(u32, u32) -> bool) -> Option<Record<'_>> {
+    pub fn read(&self, target: u32) -> Option<Record<'_>> {
         if self.tag.load(Ordering::Acquire) != VERSION || self.target != target
-            || self.task == 0 || self.system > 1 || !live(target, self.task) { return None; }
+            || self.task == 0 || self.system > 1 { return None; }
         Some(Record { target, task: self.task, system: self.system == 1,
             root: self.root.get(..self.root_len as usize)?,
             args: self.args.get(..self.args_len as usize)?,

@@ -71,6 +71,8 @@ assert ordinary.index('recording_runtime::image_busy()')<ordinary.index('program
 PY_RUNTIME
 SEXOS_RECORDER=1 RECORDING_RUNTIME_CASES="$ROOT_DIR/tests/recording_runtime_cases.rs" RECORDING_NESTED_DISK_SOURCE="$TEST_DIR/nested_disk.rs" RECORDING_ORDINARY_DISPATCH_SOURCE="$TEST_DIR/ordinary.rs" rustc --test --edition=2021 "$TEST_DIR/runtime_runner.rs" -o "$TEST_DIR/runtime"
 "$TEST_DIR/runtime" --test-threads=1
+SEXOS_RECORDER=0 RECORDING_RUNTIME_CASES="$ROOT_DIR/tests/recording_runtime_cases.rs" RECORDING_NESTED_DISK_SOURCE="$TEST_DIR/nested_disk.rs" RECORDING_ORDINARY_DISPATCH_SOURCE="$TEST_DIR/ordinary.rs" rustc --test --edition=2021 "$TEST_DIR/runtime_runner.rs" -o "$TEST_DIR/runtime-disabled"
+"$TEST_DIR/runtime-disabled" --exact recorder_keep_precedes_ordinary_grants_in_both_builds
 
 for test in activation_source_receipt recording_app_files recording_app_session recording_shell_controller; do
     SEXOS_RECORDER=1 rustc --test --edition=2021 "$ROOT_DIR/tests/$test.rs" -o "$TEST_DIR/$test"
