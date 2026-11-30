@@ -308,16 +308,88 @@ pub(crate) mod ahead {
         Ok(outcome)
     }
 }
+/// File data a sequential reader keeps in the block buffer: one long device read (up to
+/// the whole 4 MiB buffer, SexDrive's full batch of commands in flight) serves the
+/// reader's next requests with no device call. The buffer is SexDrive's DMA target, so
+/// nothing is copied to keep it. Every other use of the buffer either overwrites its
+/// start (`clobbered`: a read or write of that many bytes, which the reader has already
+/// passed) or drops it; a write over the kept sectors drops it too. sexfs checks every
+/// block's checksum after it is handed over, so a stale block is never served as good.
+pub(crate) mod held {
+    use super::BLOCK;
+    /// Device byte offset of buffer byte 0, bytes kept, the first byte still good, and
+    /// how far into them readers have taken.
+    static mut KEPT: (u64, u64, u64, u64) = (0, 0, 0, 0);
+    /// Long reads still to be refused after one would have replaced kept data that was
+    /// not half used.
+    static mut CONTENDED: u32 = 0;
+    pub fn keep(offset: u64, bytes: u64) { unsafe { KEPT = (offset, bytes, 0, 0); } }
+    /// May a long read be kept now? Two sequential readers taking turns would each
+    /// replace the other's 4 MiB after one request, so a read that would replace data
+    /// not half used yet goes through the page cache, as do the next 64 long reads.
+    pub fn may_keep() -> bool {
+        unsafe {
+            if CONTENDED > 0 { CONTENDED -= 1; return false; }
+            let (_, len, good, used) = KEPT;
+            if len != 0 && used.max(good) < len / 2 { CONTENDED = 64; return false; }
+            true
+        }
+    }
+    pub fn drop_all() { unsafe { KEPT = (0, 0, 0, 0); } }
+    pub fn clobbered(bytes: u64) {
+        unsafe {
+            let k = &mut *core::ptr::addr_of_mut!(KEPT);
+            k.2 = k.2.max(bytes.next_multiple_of(BLOCK as u64));
+            if k.2 >= k.1 { *k = (0, 0, 0, 0); }
+        }
+    }
+    pub fn written(offset: u64, bytes: u64) {
+        let (at, len, _, _) = unsafe { KEPT };
+        if len != 0 && offset < at + len && at < offset.saturating_add(bytes) { drop_all(); }
+    }
+    /// Where in the buffer `bytes` from device byte `offset` sit, when they are all kept.
+    pub fn find(offset: u64, bytes: u64) -> Option<usize> {
+        let (at, len, good, _) = unsafe { KEPT };
+        if len == 0 || offset < at + good || offset.checked_add(bytes)? > at + len { return None; }
+        Some((offset - at) as usize)
+    }
+    /// A reader took `bytes` at buffer offset `at`.
+    pub fn taken(at: usize, bytes: usize) {
+        unsafe {
+            let k = &mut *core::ptr::addr_of_mut!(KEPT);
+            k.3 = k.3.max((at + bytes) as u64);
+        }
+    }
+}
+/// Shortest read (asked for plus read ahead, in blocks) that is kept in the block buffer
+/// instead of the page cache.
+const HELD_MIN_BLOCKS: usize = 64;
+static mut HELD_SERVED: u64 = 0;
 pub struct Disk { blocks: u64 }
 impl Disk {
     /// The shared block buffer, as long as one command may move.
     fn buffer() -> Result<&'static mut [u8], ()> {
-        let va = crate::vfs::diskfs_bridge_get_buf_va();
+        let va = crate::vfs::diskfs_bridge_buf_peek();
         let len = crate::vfs::diskfs_bridge_buf_len() as usize;
         if va == 0 || va == u64::MAX || len < BLOCK { return Err(()); }
         Ok(unsafe { core::slice::from_raw_parts_mut(va as *mut u8, len) })
     }
     fn offset(block: u64) -> u64 { (w::BASE_LBA + block * SECTORS) * 512 }
+    /// `out` from the blocks a sequential reader keeps in the buffer, when all are there.
+    fn from_held(buf: &[u8], first: u64, out: &mut [u8]) -> bool {
+        let Some(at) = held::find(Self::offset(first), out.len() as u64) else { return false };
+        let Some(src) = buf.get(at..at + out.len()) else { return false };
+        out.copy_from_slice(src);
+        held::taken(at, out.len());
+        record_read_io(crate::page_cache::ReadOutcome { readahead_hit_bytes: out.len(), ..Default::default() });
+        unsafe {
+            HELD_SERVED = HELD_SERVED.saturating_add(1);
+            if HELD_SERVED.is_power_of_two() {
+                sex_pdx::serial_record!("[files.held] served={} bytes={}", HELD_SERVED, out.len());
+            }
+        }
+        true
+    }
 }
 impl Device for Disk {
     fn blocks(&self) -> u64 { self.blocks }
@@ -339,6 +411,7 @@ impl Device for Disk {
     fn read_data_run(&mut self, first: u64, out: &mut [u8]) -> Result<(), ()> {
         let buf = Self::buffer()?;
         if out.is_empty() || out.len() % BLOCK != 0 || out.len() > buf.len() { return Err(()); }
+        if Self::from_held(buf, first, out) { return Ok(()); }
         let outcome = ahead::read_blocks(self.blocks, first, out, buf, true, 0, |blk, n, _staging| {
             if DiskFs::diskfs_block_read(Self::offset(blk), (n * BLOCK) as u64, SLOT_BUF_LEND) != 0 {
                 Err(())
@@ -365,9 +438,23 @@ impl Device for Disk {
     }
     /// One command for missing demand blocks plus adaptive/hinted read-ahead; trailing
     /// blocks are populated directly into the lazy page cache for subsequent sequential reads.
+    fn holds(&self, first: u64, blocks: usize) -> bool {
+        held::find(Self::offset(first), (blocks * BLOCK) as u64).is_some()
+    }
     fn read_data_ahead(&mut self, first: u64, out: &mut [u8], ahead_hint: usize) -> Result<(), ()> {
         let buf = Self::buffer()?;
         if out.is_empty() || out.len() % BLOCK != 0 || out.len() > buf.len() { return Err(()); }
+        if Self::from_held(buf, first, out) { return Ok(()); }
+        let total = (out.len() / BLOCK).saturating_add(ahead_hint).min(buf.len() / BLOCK);
+        if total >= HELD_MIN_BLOCKS && held::may_keep() {
+            let bytes = (total * BLOCK) as u64;
+            if DiskFs::diskfs_block_read(Self::offset(first), bytes, SLOT_BUF_LEND) != 0 { return Err(()); }
+            held::keep(Self::offset(first), bytes);
+            out.copy_from_slice(&buf[..out.len()]);
+            held::taken(0, out.len());
+            record_read_io(crate::page_cache::ReadOutcome { device_calls: 1, demand_device_bytes: out.len(), ..Default::default() });
+            return Ok(());
+        }
         let outcome = ahead::read_blocks(
             self.blocks,
             first,
@@ -388,6 +475,8 @@ impl Device for Disk {
     }
     fn write_run(&mut self, first: u64, data: &[u8]) -> Result<(), ()> {
         let buf = Self::buffer()?;
+        // The bytes go in at the buffer's start before the command says so.
+        held::clobbered(data.len() as u64);
         if data.is_empty() || data.len() % BLOCK != 0 || data.len() > buf.len() { return Err(()); }
         buf[..data.len()].copy_from_slice(data);
         // diskfs_block_write coherently invalidates overlapping cached blocks before writing.

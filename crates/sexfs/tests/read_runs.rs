@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 #[derive(Default)]
 struct Counts { data_calls: Cell<u64>, data_blocks: Cell<u64>, tree_reads: Cell<u64> }
-struct Disk { blocks: Vec<[u8; BLOCK]>, counts: Rc<Counts> }
+struct Disk { blocks: Vec<[u8; BLOCK]>, counts: Rc<Counts>, keep: bool, held: Option<(u64, usize)> }
 impl Device for Disk {
     fn blocks(&self) -> u64 { self.blocks.len() as u64 }
     fn read(&mut self, b: u64, out: &mut [u8; BLOCK]) -> Result<(), ()> {
@@ -15,11 +15,31 @@ impl Device for Disk {
         *out = self.blocks[b as usize];
         Ok(())
     }
-    fn write(&mut self, b: u64, d: &[u8; BLOCK]) -> Result<(), ()> { self.blocks[b as usize] = *d; Ok(()) }
+    fn write(&mut self, b: u64, d: &[u8; BLOCK]) -> Result<(), ()> { self.held = None; self.blocks[b as usize] = *d; Ok(()) }
+    // As Files does: a long sequential read is kept and serves the next requests.
+    fn holds(&self, first: u64, n: usize) -> bool {
+        self.held.is_some_and(|(at, len)| first >= at && first + n as u64 <= at + len as u64)
+    }
+    fn read_data_ahead(&mut self, first: u64, out: &mut [u8], ahead: usize) -> Result<(), ()> {
+        if !self.keep { return self.read_data_run(first, out); }
+        let n = out.len() / BLOCK;
+        if !self.holds(first, n) {
+            let c = &self.counts;
+            c.data_calls.set(c.data_calls.get() + 1);
+            c.data_blocks.set(c.data_blocks.get() + (n + ahead) as u64);
+            self.held = Some((first, (n + ahead).min(1024)));
+        }
+        for (i, b) in out.chunks_mut(BLOCK).enumerate() { b.copy_from_slice(&self.blocks[first as usize + i]); }
+        Ok(())
+    }
     fn flush(&mut self) -> Result<(), ()> { Ok(()) }
     fn run_blocks(&self) -> usize { 1024 }
     fn read_data(&mut self, b: u64, out: &mut [u8; BLOCK]) -> Result<(), ()> { self.read_data_run(b, out) }
     fn read_data_run(&mut self, first: u64, out: &mut [u8]) -> Result<(), ()> {
+        if self.holds(first, out.len() / BLOCK) {
+            for (i, b) in out.chunks_mut(BLOCK).enumerate() { b.copy_from_slice(&self.blocks[first as usize + i]); }
+            return Ok(());
+        }
         let c = &self.counts;
         c.data_calls.set(c.data_calls.get() + 1);
         c.data_blocks.set(c.data_blocks.get() + (out.len() / BLOCK) as u64);
@@ -37,8 +57,12 @@ impl Device for Disk {
 }
 
 fn read_back(append: usize, commit_each: bool, backwards: bool) -> (Rc<Counts>, u64) {
+    read_back_with(append, commit_each, backwards, false, 256 * 1024)
+}
+
+fn read_back_with(append: usize, commit_each: bool, backwards: bool, keep: bool, request: usize) -> (Rc<Counts>, u64) {
     let counts = Rc::new(Counts::default());
-    let disk = Disk { blocks: vec![[0; BLOCK]; 16384], counts: counts.clone() };
+    let disk = Disk { blocks: vec![[0; BLOCK]; 16384], counts: counts.clone(), keep, held: None };
     let (mut cache, mut slots) = (vec![[0; BLOCK]; 256], vec![Slot::EMPTY; 256]);
     let (mut used, mut pending, mut scratch) = (vec![0u64; 512], vec![0u64; 512], [0; BLOCK]);
     let memory = Memory { cache: &mut cache, slots: &mut slots, used: &mut used, pending: &mut pending, scratch: &mut scratch };
@@ -55,7 +79,7 @@ fn read_back(append: usize, commit_each: bool, backwards: bool) -> (Rc<Counts>, 
     }
     fs.commit().unwrap();
     counts.data_calls.set(0); counts.data_blocks.set(0); counts.tree_reads.set(0);
-    let mut out = vec![0u8; 256 * 1024];
+    let mut out = vec![0u8; request];
     let requests = SIZE / out.len() as u64;
     for r in 0..requests {
         let at = if backwards { (requests - 1 - r) * out.len() as u64 } else { r * out.len() as u64 };
@@ -66,7 +90,15 @@ fn read_back(append: usize, commit_each: bool, backwards: bool) -> (Rc<Counts>, 
             assert_eq!(*b, (pos * 7 + 3) as u8, "byte {}", at as usize + i);
         }
     }
-    (counts, SIZE / (256 * 1024))
+    (counts, SIZE.div_ceil(request as u64))
+}
+
+#[test]
+fn a_device_that_keeps_readahead_gets_4_mib_commands() {
+    // Files' request size (sex_pdx::fs::IO_MAX, 240 KiB): the sequential reader's long
+    // reads stay in the block buffer, so 32 MiB takes about one command per 4 MiB.
+    let (c, requests) = read_back_with(1 << 20, false, false, true, 240 * 1024);
+    assert!(c.data_calls.get() <= 32 / 4 + 3, "{} device reads for {} requests", c.data_calls.get(), requests);
 }
 
 #[test]
@@ -99,7 +131,7 @@ fn a_download_into_scattered_free_space_still_lands_side_by_side() {
     // An old file was written one block in three and removed: the free space near the
     // cursor is one-block holes. A new file streamed in small appends must not fill them.
     let counts = Rc::new(Counts::default());
-    let disk = Disk { blocks: vec![[0; BLOCK]; 32768], counts: counts.clone() };
+    let disk = Disk { blocks: vec![[0; BLOCK]; 32768], counts: counts.clone(), keep: false, held: None };
     let (mut cache, mut slots) = (vec![[0; BLOCK]; 256], vec![Slot::EMPTY; 256]);
     let (mut used, mut pending, mut scratch) = (vec![0u64; 512], vec![0u64; 512], [0; BLOCK]);
     let memory = Memory { cache: &mut cache, slots: &mut slots, used: &mut used, pending: &mut pending, scratch: &mut scratch };
