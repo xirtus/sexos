@@ -12,6 +12,18 @@ ROOT = Path(__file__).resolve().parents[3]
 OUT = Path(__file__).resolve().parent
 GUIDES = ("assuit", "spreadeagle", "vellum", "loom", "date")
 
+def add_rich(paragraph, text):
+    """Keep the guides' inline Markdown emphasis as DOCX character formatting."""
+    for part in re.split(r"(\*\*[^*]+\*\*|\*[^*]+\*)", text):
+        if not part:
+            continue
+        if part.startswith("**") and part.endswith("**"):
+            paragraph.add_run(part[2:-2]).bold = True
+        elif part.startswith("*") and part.endswith("*"):
+            paragraph.add_run(part[1:-1]).italic = True
+        else:
+            paragraph.add_run(part)
+
 for name in GUIDES:
     source = (ROOT / "docs/user/apps" / f"{name}.md").read_text()
     doc = Document()
@@ -36,19 +48,19 @@ for name in GUIDES:
             continue
         line = re.sub(r"!\[([^]]+)\]\([^)]+\)", r"\1", line)
         line = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", line)
-        line = line.replace("**", "").replace("`", "").replace("*", "")
+        line = line.replace("`", "")
         if raw.startswith("# "):
-            doc.add_paragraph(line[2:], "Title")
+            add_rich(doc.add_paragraph(style="Title"), line[2:])
         elif raw.startswith("## "):
-            doc.add_heading(line[3:], level=1)
+            add_rich(doc.add_heading(level=1), line[3:])
         elif raw.startswith("### "):
-            doc.add_heading(line[4:], level=2)
+            add_rich(doc.add_heading(level=2), line[4:])
         elif raw.lstrip().startswith(("- ", "* ")):
-            doc.add_paragraph(line[2:], "List Bullet")
+            add_rich(doc.add_paragraph(style="List Bullet"), line[2:])
         elif code:
-            doc.add_paragraph(line, "Intense Quote")
+            add_rich(doc.add_paragraph(style="Intense Quote"), line)
         else:
-            doc.add_paragraph(line.lstrip("> "))
+            add_rich(doc.add_paragraph(), line.lstrip("> "))
     doc.core_properties.title = f"SexOS {name.title()} guide"
     doc.core_properties.author = "SexOS documentation"
     doc.save(OUT / f"{name}.docx")

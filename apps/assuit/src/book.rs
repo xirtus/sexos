@@ -285,12 +285,12 @@ mod tests {
 
     const WELCOME: &[u8] = include_bytes!("../assets/welcome.docx");
 
-    const GUIDE_FIXTURES: [(&str, &[u8], &[u8]); 5] = [
-        ("assuit", include_bytes!("../fixtures/assuit.docx"), include_bytes!("../fixtures/assuit.odt")),
-        ("spreadeagle", include_bytes!("../fixtures/spreadeagle.docx"), include_bytes!("../fixtures/spreadeagle.odt")),
-        ("vellum", include_bytes!("../fixtures/vellum.docx"), include_bytes!("../fixtures/vellum.odt")),
-        ("loom", include_bytes!("../fixtures/loom.docx"), include_bytes!("../fixtures/loom.odt")),
-        ("date", include_bytes!("../fixtures/date.docx"), include_bytes!("../fixtures/date.odt")),
+    const GUIDE_FIXTURES: [(&str, &str, &str, &[u8], &[u8]); 5] = [
+        ("assuit", "Supported File Formats", "Open the default welcome document", include_bytes!("../fixtures/assuit.docx"), include_bytes!("../fixtures/assuit.odt")),
+        ("spreadeagle", "Supported File Formats", "Open the default welcome workbook", include_bytes!("../fixtures/spreadeagle.docx"), include_bytes!("../fixtures/spreadeagle.odt")),
+        ("vellum", "Keyboard Shortcuts & Navigation", "From Spindle", include_bytes!("../fixtures/vellum.docx"), include_bytes!("../fixtures/vellum.odt")),
+        ("loom", "Keyboard Controls & Navigation", "From Spindle", include_bytes!("../fixtures/loom.docx"), include_bytes!("../fixtures/loom.odt")),
+        ("date", "Key Views & Features", "Global Shortcut", include_bytes!("../fixtures/date.docx"), include_bytes!("../fixtures/date.odt")),
     ];
 
     fn temp(name: &str) -> String {
@@ -305,13 +305,44 @@ mod tests {
         Book::open(&path).unwrap()
     }
 
+    /// Representative structure from the real guide fixtures, checked before and
+    /// after each format save so a text-only exporter cannot pass the round trip.
+    fn guide_format(book: &Book, name: &str, section: &str, bullet: &str) -> (usize, usize, usize, bool) {
+        let paras: Vec<_> = book.session.doc.body.iter().filter_map(|b| b.as_para()).collect();
+        assert!(paras.iter().any(|p| p.props.style.as_deref() == Some("Title") && p.text.to_ascii_lowercase().contains(name)),
+            "{name}: title style missing");
+        assert!(paras.iter().any(|p| p.props.style.as_deref() == Some("Heading1")
+            && p.text.starts_with("Launching ") && p.text.to_ascii_lowercase().contains(name)),
+            "{name}: Launching heading missing");
+        assert!(paras.iter().any(|p| p.props.style.as_deref() == Some("Heading1") && p.text == section),
+            "{name}: {section} heading missing");
+        let heading2 = paras.iter().filter(|p| p.props.style.as_deref() == Some("Heading2")).count();
+        let list = paras.iter().filter(|p| p.props.style.as_deref().is_some_and(|s| s.starts_with("List"))).count();
+        assert!(paras.iter().any(|p| p.props.style.as_deref().is_some_and(|s| s.starts_with("List")) && p.text.contains(bullet)),
+            "{name}: {bullet} list item missing");
+        let bold = paras.iter().flat_map(|p| &p.runs).filter(|r| r.props.bold == Some(true)).count();
+        let identity_bold = paras.iter().find(|p| p.text.starts_with("Identity Note"))
+            .is_some_and(|p| {
+                let mut at = 0;
+                p.runs.iter().any(|run| {
+                    let text = p.text.get(at..at + run.len).unwrap_or("");
+                    at += run.len;
+                    text.contains("Identity Note") && run.props.bold == Some(true)
+                })
+            });
+        assert!(heading2 > 0 && list > 0 && bold > 0 && identity_bold,
+            "{name}: heading, list, or inline bold style missing: h2={heading2} list={list} bold={bold} identity={identity_bold}");
+        (heading2, list, bold, identity_bold)
+    }
+
     #[test]
     fn five_real_guides_round_trip_through_docx_and_odt() {
-        for (name, docx, odt) in GUIDE_FIXTURES {
+        for (name, section, bullet, docx, odt) in GUIDE_FIXTURES {
             for (ext, fixture) in [("docx", docx), ("odt", odt)] {
                 let input = temp(&format!("guide-{name}-input.{ext}"));
                 std::fs::write(&input, fixture).unwrap();
                 let mut book = Book::open(&input).unwrap_or_else(|e| panic!("{name}.{ext}: {e}"));
+                let before_format = guide_format(&book, name, section, bullet);
                 let before = book.text();
                 assert!(before.contains(name), "{name}.{ext} lost its title");
                 assert!(book.words() > 100, "{name}.{ext} is too small to test a real document");
@@ -322,6 +353,7 @@ mod tests {
                 let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
                 assert_eq!(words(&again.text()), words(&before), "{name}.{ext} changed words");
                 assert_eq!(again.pages(), book.pages(), "{name}.{ext} changed page count");
+                assert_eq!(guide_format(&again, name, section, bullet), before_format, "{name}.{ext} changed guide formatting");
             }
         }
     }
