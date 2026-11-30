@@ -116,6 +116,8 @@ pub mod op {
     /// (video or audio element, SourceBuffer index, bytes): a Media Source append.
     /// The browser answers `mse\tNODE\tINDEX\tOK\tRANGES` once it has taken them.
     pub const MEDIA_APPEND: u32 = 70;
+    /// (stage, detail): bounded browser-internal milestones in the JS-to-MSE path.
+    pub const MSE_TRACE: u32 = 92;
     /// (base, specifier): the module's address (asked by the engine, not the prelude).
     pub const MODULE_RESOLVE: u32 = 29;
     /// (address): the module's source, or nothing when the browser has not loaded it.

@@ -28,7 +28,7 @@
   delete globalThis.__host;
   const OP = { LOG: 1, BY_ID: 2, QUERY: 3, INFO: 4, GET_ATTR: 5, SET_ATTR: 6, REMOVE_ATTR: 7, GET_TEXT: 8, SET_TEXT: 9,
     GET_HTML: 10, SET_HTML: 11, CREATE_ELEMENT: 12, CREATE_TEXT: 13, INSERT: 14, DETACH: 15, PARENT: 16, CHILDREN: 17,
-    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91 };
+    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, MSE_TRACE: 92, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91 };
   const nodes = new Map();
   const defaultChecked = new WeakMap();
 
@@ -2640,6 +2640,13 @@
     mp4: /^(avc1|avc3|av01)(\..*)?$|^mp4a(\.40(\.\d+)?|\.6b|\.69)?$|^mp3$/i,
     webm: /^(vp8|vp9|vp09|av01)(\..*)?$|^(opus|vorbis)$/i,
   };
+  // Bounded milestones separate player bootstrap from byte-stream decode.
+  const mseProbeCounts = Object.create(null);
+  function mseProbe(stage, detail, limit = 2) {
+    const count = mseProbeCounts[stage] || 0;
+    if (count < limit) H(OP.MSE_TRACE, stage, detail === undefined ? '' : String(detail));
+    mseProbeCounts[stage] = count + 1;
+  }
   function mseSupported(type) {
     type = String(type);
     const t = MSE_TYPE.exec(type);
@@ -2675,6 +2682,7 @@
       else if (ArrayBuffer.isView(data)) bytes = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
       else throw new TypeError('appendBuffer takes an ArrayBuffer or a view');
       this._start();
+      if (!this._probedAppend) { this._probedAppend = true; mseProbe('append', this._i + ' bytes=' + bytes.byteLength, 8); }
       H(OP.MEDIA_APPEND, this._ms._el._id, '' + this._i, bytes);
     }
     remove(start, end) {
@@ -2729,13 +2737,19 @@
       super(); this.readyState = 'closed'; this._el = null; this._d = NaN; this._nextBuffer = 0;
       this.sourceBuffers = new SourceBufferList(); this.activeSourceBuffers = this.sourceBuffers;
       this.onsourceopen = this.onsourceended = this.onsourceclose = null;
+      mseProbe('construct', '', 4);
     }
-    static isTypeSupported(type) { return mseSupported(type); }
+    static isTypeSupported(type) {
+      const ok = mseSupported(type);
+      mseProbe(ok ? 'type-yes' : 'type-no', type, 4);
+      return ok;
+    }
     static get canConstructInDedicatedWorker() { return false; }
     _ask(verb, arg) { if (this._el) this._el._ask(verb, arg); }
     _attach(el) {
+      mseProbe('attach', el._id, 4);
       this._el = el; el._ask('mse');
-      setTimeout(() => { if (this._el !== el) return; this.readyState = 'open'; this.dispatchEvent(new Event('sourceopen')); }, 0);
+      setTimeout(() => { if (this._el !== el) return; this.readyState = 'open'; mseProbe('sourceopen', el._id, 4); this.dispatchEvent(new Event('sourceopen')); }, 0);
     }
     _detach() {
       this._el = null; this.readyState = 'closed'; this._nextBuffer = 0; this.sourceBuffers._clear();
@@ -2754,6 +2768,7 @@
       // A list index can change after a removal. The host buffer's identity cannot.
       const sb = new SourceBuffer(this, this._nextBuffer++, String(type));
       this.sourceBuffers._add(sb);
+      mseProbe('add', sb._i + ' ' + type, 8);
       this._ask('add', String(type));
       this.sourceBuffers.dispatchEvent(new Event('addsourcebuffer'));
       return sb;
@@ -5135,7 +5150,7 @@
     toJSON() { return this.href; }
     static canParse(u, base) { try { new URL(u, base); return true; } catch (e) { return false; } }
     static parse(u, base) { try { return new URL(u, base); } catch (e) { return null; } }
-    static createObjectURL(o) { const id = 'blob:' + location.origin + '/' + crypto.randomUUID(); blobUrls.set(id, o); return id; }
+    static createObjectURL(o) { const id = 'blob:' + location.origin + '/' + crypto.randomUUID(); blobUrls.set(id, o); if (o instanceof MediaSource) mseProbe('object-url', '', 4); return id; }
     static revokeObjectURL(id) { blobUrls.delete(id); }
   }
   const blobUrls = new Map();
