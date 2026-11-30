@@ -7878,6 +7878,7 @@ dependencies = [
  "libm",
  "sex-app",
  "sex-pdx",
+ "spin",
 ]
 
 [[package]]
