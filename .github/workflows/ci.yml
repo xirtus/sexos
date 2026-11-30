@@ -1189,10 +1189,14 @@ jobs:
       run: |
         truncate -s 256M "$RUNNER_TEMP/wasm-layout-source.img"
         python3 scripts/wasm_layout_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/wasm-layout-source.img" --out "$RUNNER_TEMP/sexos-desktop/wasm-layout"
-    - name: Hot corners (the top-left corner opens and closes the window overview)
+    - name: Hot corners (no corner does anything by default; the SilkBar logo lives in the top-left one)
       run: |
         truncate -s 256M "$RUNNER_TEMP/corner-source.img"
         python3 scripts/hot_corner_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/corner-source.img" --out "$RUNNER_TEMP/sexos-desktop/corner"
+    - name: Desktop strip closes (Esc, a click below it, a desktop tile, Super, 10 s idle; Display stops drawing it)
+      run: |
+        truncate -s 256M "$RUNNER_TEMP/strip-source.img"
+        python3 scripts/overview_strip_close_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/strip-source.img" --out "$RUNNER_TEMP/sexos-desktop/strip"
     - name: Desktop widgets (Super+Shift+W shows the clock and system cards on the wallpaper, and hides them)
       run: |
         truncate -s 256M "$RUNNER_TEMP/widgets-source.img"

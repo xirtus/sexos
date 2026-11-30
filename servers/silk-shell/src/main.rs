@@ -43,6 +43,7 @@ mod decorations_glue;
 mod silkbar_menus_glue;
 mod wifi_popover_glue;
 mod spotlight_glue;
+mod notify_center_glue;
 mod meta_hub_glue;
 mod bg_apps_glue;
 mod tray_items;
@@ -10722,8 +10723,10 @@ unsafe fn wm_action(action: wm::WmAction) -> bool {
     use wm::WmAction as A;
     let before = (ACTIVE_SCENE_IDX, FOCUSED_SURFACE_ID);
     let done = match action {
-        A::Launcher => toggle_command_palette(),
-        A::Spotlight => spotlight_glue::toggle(),
+        // Super alone, Super+D and Super+Shift+D: one launcher (Spotlight search with
+        // Voyeur's results and the Control Hub docked). The old text palette is no
+        // longer shown to people; proofs still drive it directly.
+        A::Launcher | A::Spotlight | A::CommandPalette => spotlight_glue::toggle(),
         A::Terminal => toggle_spindle(),
         A::Workspace(n) => {
             if n < WORKSPACE_COUNT {
@@ -10792,7 +10795,7 @@ unsafe fn wm_action(action: wm::WmAction) -> bool {
         A::Scratchpad => wm_scratchpad_toggle(),
         A::Overview => overview_toggle(),
         A::ClipboardHistory => wifi_popover_glue::paste_from_clipboard() || clipboard_history_step(),
-        A::Notifications => toggle_bell(),
+        A::Notifications => notify_center_glue::toggle(),
         A::Wallpaper => desktop_look_step(1, 0),
         A::Animations => { let (look, on) = animations::cycle(); MOTION_ON = look == animations::Look::Full; motion_hint(0); if notify_panel(on) { NOTIFY_NOTICE_UNTIL = sex_pdx::get_ticks() + NOTIFY_SHOW_TICKS; } true }
         A::FrameMeter => { let (_, notice) = animations::toggle_frame_meter(); motion_hint(0); if notify_panel(notice) { NOTIFY_NOTICE_UNTIL = sex_pdx::get_ticks() + NOTIFY_SHOW_TICKS; } true }
@@ -10833,7 +10836,11 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
         wm::Chord::Pass=>{}
         wm::Chord::Consume=>return true,
         wm::Chord::Act(action)=>{
-            if COMMAND_PALETTE_OPEN && action!=wm::WmAction::Launcher {toggle_command_palette();}
+            if COMMAND_PALETTE_OPEN && action!=wm::WmAction::CommandPalette {toggle_command_palette();}
+            if spotlight_glue::is_open() && !matches!(action,wm::WmAction::Launcher|wm::WmAction::Spotlight|wm::WmAction::CommandPalette) {spotlight_glue::close("chord");}
+            if notify_center_glue::is_open() && action!=wm::WmAction::Notifications {notify_center_glue::close("chord");}
+            // Any other Super chord (Super alone too) leaves the overview / Desktop strip first.
+            if action!=wm::WmAction::Overview {overview_leave();}
             wm_action(action);return true;
         }
     }
@@ -10843,6 +10850,7 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
     if FOCUSED_SURFACE_ID==SURFACE_ID_BELL_PLACEHOLDER&&sound_panel_key(code,value){return true;}
     let modifier=APP_MODIFIERS.observe(code,value)|keyboard_layout::observe(code,value);
     if screenshot_key(code,value) {return true;}
+    if notify_center_glue::key(code,value) {return true;}
     if spotlight_glue::key(code,value) {return true;}
     if silkbar_menus_glue::key(code,value) {return true;}
     if tray_key(code,value) {return true;}
@@ -10976,7 +10984,33 @@ unsafe fn overview_layout() -> Option<sex_pdx::window_switcher::Layout> {
     let top = space_slide_glue::overview_top(w, h, bar, scale);
     sex_pdx::window_switcher::Layout::grid(w, h, top, count, scale)
 }
-unsafe fn overview_toggle() -> bool {
+/// The overview from a hot corner or a three-finger swipe up. Nothing opens it in the first
+/// `BOOT_QUIET_MS` after the Shell starts (x17 test 45 came up in the strip with no input).
+/// A swipe up is deliberate, as on a Mac: it opens the overview, or the Desktop strip when
+/// no windows are open. A hot corner can fire by itself (a resting pointer), so it never
+/// opens the empty strip and stays quiet for a while after a close. Either closes what is open.
+pub unsafe fn overview_open_ambient(by: &str) -> bool {
+    const BOOT_QUIET_MS: u64 = 15_000;
+    if OVERVIEW.is_open() || space_slide_glue::is_mission_open() { return overview_toggle(); }
+    if space_slide_glue::shell_age_ms() < BOOT_QUIET_MS {
+        sex_pdx::serial_record!("[shell.overview.skip] by={} reason=starting", by);
+        return false;
+    }
+    if by == "hot_corner" {
+        if !space_slide_glue::ambient_allowed() {
+            sex_pdx::serial_record!("[shell.overview.skip] by={} reason=just_closed", by);
+            return false;
+        }
+        // Only the window grid, never the empty Desktop strip: a window counted that
+        // the grid cannot show (another desktop, minimized) used to fall through to it.
+        return overview_open(false);
+    }
+    overview_toggle()
+}
+unsafe fn overview_toggle() -> bool { overview_open(true) }
+/// Toggles the overview; `allow_empty`: with no window to show, the Desktop strip opens.
+unsafe fn overview_open(allow_empty: bool) -> bool {
+    space_slide_glue::note_activity();
     if OVERVIEW.is_open() { overview_close(false); return true; }
     if space_slide_glue::is_mission_open() { space_slide_glue::close_mission_only(); return true; }
     if SWITCHER.is_open() { switcher_end(true); }
@@ -10984,6 +11018,10 @@ unsafe fn overview_toggle() -> bool {
     let mut ordered = [0u64; sex_pdx::window_switcher::MAX_ENTRIES];
     let count = switcher_windows(&mut ordered);
     if !OVERVIEW.open_grid(&ordered[..count], FOCUSED_SURFACE_ID) {
+        if !allow_empty {
+            sex_pdx::serial_record!("[shell.overview.skip] by=hot_corner reason=no_windows count={}", count);
+            return false;
+        }
         return space_slide_glue::open_empty_overview();
     }
     switcher_send(OVERVIEW.state());
@@ -10997,11 +11035,25 @@ unsafe fn overview_toggle() -> bool {
     space_slide_glue::publish_overview_spaces();
     true
 }
+/// A press while the overview, share picker or Desktop strip is open always reaches
+/// it: a pointer state left over from before (a drag or click never released) is
+/// dropped instead of swallowing every click.
+unsafe fn overview_unstick() {
+    if !(space_slide_glue::is_mission_open() || SHARE.picking.is_some()) { return; }
+    if matches!(INTERACTION, InteractionState::Idle | InteractionState::PanelActive { .. }) { return; }
+    sex_pdx::serial_record!("[shell.overview.unstick] from={:?}", INTERACTION);
+    INTERACTION = InteractionState::Idle;
+}
+/// Leaves the overview, the share picker or the empty Desktop strip, whichever is open.
+pub unsafe fn overview_leave() {
+    if OVERVIEW.is_open() || SHARE.picking.is_some() { overview_close(false); }
+    space_slide_glue::close_mission_only();
+}
 /// `keep`: go to the selected window; otherwise stay where focus was.
 unsafe fn overview_close(keep: bool) {
     // The share picker closed by anything but a pick: the program hears no.
     if SHARE.picking.is_some() { share_finish(None); return; }
-    let Some(sid) = OVERVIEW.end(keep) else { return };
+    let Some(sid) = OVERVIEW.end(keep) else { space_slide_glue::on_overview_closed(); return };
     if keep && sid != FOCUSED_SURFACE_ID { try_set_focus(sid); }
     switcher_send(sex_pdx::window_switcher::State::HIDDEN);
     space_slide_glue::on_overview_closed();
@@ -11009,6 +11061,7 @@ unsafe fn overview_close(keep: bool) {
 }
 /// Keys while the overview is open; modifiers pass so their state stays true.
 unsafe fn overview_key(code: u8, value: u64) -> bool {
+    if value == 1 && (OVERVIEW.is_open() || space_slide_glue::is_mission_open()) { space_slide_glue::note_activity(); }
     if space_slide_glue::overview_key(code, value) { return true; }
     if !OVERVIEW.is_open() || matches!(code, 0x1D | 0x2A | 0x36 | 0x38 | 0x5B | 0x5C | 0x61 | 0x64) { return false; }
     if value == 0 { return true; }
@@ -11068,6 +11121,8 @@ unsafe fn share_effect(e: sex_pdx::screen_share::Effect<sex_pdx::clipboard::Part
         }
     }
 }
+/// The screen-share picker is open on the overview.
+pub unsafe fn share_picking() -> bool { SHARE.picking.is_some() }
 /// The picker closes: `choice` is (kind, window), or None when the person said no.
 unsafe fn share_finish(choice: Option<(u64, u64)>) {
     let _ = OVERVIEW.end(false);
@@ -11076,6 +11131,9 @@ unsafe fn share_finish(choice: Option<(u64, u64)>) {
     sex_pdx::serial_record!("[shell.share.picked] kind={} surface={}", choice.map_or(0, |c| c.0), choice.map_or(0, |c| c.1));
     let e = SHARE.picked(choice, target);
     share_effect(e);
+    // The picker is the overview: its Desktop strip goes too (it stayed drawn before).
+    space_slide_glue::on_overview_closed();
+    sex_pdx::serial_record!("[shell.overview.close] keep=0 focus={} by=share", FOCUSED_SURFACE_ID);
 }
 unsafe fn share_click(px: i32, py: i32) {
     if px < 0 || py < 0 { return; }
@@ -11083,8 +11141,11 @@ unsafe fn share_click(px: i32, py: i32) {
     let picker = sex_pdx::screen_share::Picker::new(desktop_width() as usize, desktop_bar_height() as usize, sex_pdx::desktop_style::ui_scale());
     if picker.is_some_and(|p| p.on_button(x, y)) { share_finish(Some((sex_pdx::screen_share::SCREEN, 0))); return; }
     let hit = overview_layout().and_then(|l| l.card_at(x, y));
-    // Anywhere else does nothing: only a pick or Escape closes the picker.
-    if let Some(sid) = hit.and_then(|i| OVERVIEW.select(i)) { share_finish(Some((sex_pdx::screen_share::WINDOW, sid))); }
+    // A window card shares it; anywhere else cancels (the program hears no), as Esc does.
+    match hit.and_then(|i| OVERVIEW.select(i)) {
+        Some(sid) => share_finish(Some((sex_pdx::screen_share::WINDOW, sid))),
+        None => share_finish(None),
+    }
 }
 /// A left press on the "Stop sharing" pill.
 unsafe fn share_stop_hit(px: i32, py: i32) -> bool {
@@ -11121,6 +11182,7 @@ unsafe fn shell_share_message(msg: &sex_pdx::PdxMessage) -> bool {
                 let mut ordered = [0u64; sex_pdx::window_switcher::MAX_ENTRIES];
                 let count = switcher_windows(&mut ordered);
                 if !OVERVIEW.open_grid(&ordered[..count], FOCUSED_SURFACE_ID) { share_finish(None); return true; }
+                space_slide_glue::note_activity();
                 switcher_send(OVERVIEW.state());
                 share_view(s::View::Picking { asker: p.surface });
                 if let Some(l) = overview_layout() {
@@ -11370,7 +11432,7 @@ pub unsafe fn tray_wake() -> Option<u64> {
     let now = sex_pdx::get_ticks();
     if let Some(t) = TRAY_WIFI_ASKED { return Some((t + 5_000).saturating_sub(now).clamp(1, 1_000)); }
     if TRAY_WIFI_DUE { return Some(TRAY_WIFI_RETRY.saturating_sub(now).clamp(1, 1_000)); }
-    [tray_items_glue::wake(), weather_glue::wake(), layout_plugin_glue::wake(), wifi_popover_glue::wake(), space_slide_glue::wake()].into_iter().flatten().min()
+    [tray_items_glue::wake(), weather_glue::wake(), layout_plugin_glue::wake(), wifi_popover_glue::wake(), space_slide_glue::wake(), hot_corners_glue::wake()].into_iter().flatten().min()
 }
 /// A volume or mute click made while another answer was owed to Shell: sent once that
 /// answer is in. The kernel keeps one unread reply per domain, so a second answer
@@ -11623,7 +11685,7 @@ unsafe fn sound_panel_key(code:u8,value:u64)->bool{
 /// main OP_HID_EVENT dispatch.  Used by linen_sync_reply and before-linen
 /// drain so button click/focus works even during blocking Linen fetch.
 unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
-    if lock::input(event_class, arg0 as u8, arg1) { return; }
+    if lock::input(event_class, arg0, arg1) { return; }
     // A scale starts only with no held buttons/drag. Consume pointer events
     // during its bounded publication handshake, so old hit geometry cannot
     // target newly painted controls; unrelated keyboard input remains live.
@@ -12305,6 +12367,7 @@ unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
                 return;
             }
 
+            if pressed { overview_unstick(); }
             let pointer_ready = ABS_SEEN_VALID || POINTER_USB_STATE_INIT;
             if pressed && (INTERACTION == InteractionState::Idle || matches!(INTERACTION, InteractionState::PanelActive { .. })) {
                 if !pointer_ready {
@@ -15634,7 +15697,7 @@ const COMMAND_LIST: [CommandDef; 23] = [
     CommandDef { command: Command::FocusBrowser, name: "Open Browser" },
     CommandDef { command: Command::FocusProgram, name: "Run Hello" },
     CommandDef { command: Command::ShutDown, name: "Shut Down" },
-    CommandDef { command: Command::Restart, name: "Restart" },
+    CommandDef { command: Command::Restart, name: "Reboot" },
     CommandDef { command: Command::BrightnessUp, name: "Brightness Up" },
     CommandDef { command: Command::BrightnessDown, name: "Brightness Down" },
     CommandDef { command: Command::PowerSaver, name: "Power Saver" },
@@ -15668,7 +15731,7 @@ fn command_words(cmd: Command) -> &'static str {
         Command::FocusBrowser => "web internet html",
         Command::FocusProgram => "hello app program",
         Command::ShutDown => "power off halt",
-        Command::Restart => "power reboot",
+        Command::Restart => "power restart",
         Command::BrightnessUp => "screen backlight brighter display",
         Command::BrightnessDown => "screen backlight dimmer darker display",
         Command::PowerSaver => "battery profile energy quiet",
@@ -17144,6 +17207,11 @@ fn notify_sender_name(pd: u16) -> &'static str {
         None => "System",
     }
 }
+/// Forgets every kept notification (the Notification Center's Clear all).
+unsafe fn notify_clear_history() {
+    NOTIFY_TOTAL = 0;
+    NOTIFY_RING = [sex_pdx::notify::Text::EMPTY; NOTIFY_HISTORY];
+}
 /// Newest first.
 unsafe fn notify_history() -> impl Iterator<Item = &'static sex_pdx::notify::Text> {
     let ring = &*core::ptr::addr_of!(NOTIFY_RING);
@@ -17246,6 +17314,7 @@ unsafe fn shell_notice(text: &[u8], urgency: u8) {
     t.len = n as u8; t.urgency = urgency;
     NOTIFY_RING[NOTIFY_TOTAL % NOTIFY_HISTORY] = t;
     NOTIFY_TOTAL += 1;
+    notify_center_glue::history_changed();
     let mut line = [0u8; sex_pdx::notify::TEXT_MAX];
     let mut k = 0;
     for &b in b"System: ".iter().chain(t.summary()) { if k < line.len() { line[k] = b; k += 1; } }
@@ -17310,6 +17379,7 @@ unsafe fn notification_receive(msg: &sex_pdx::PdxMessage) -> bool {
     if program_notify::hidden(text.sender) { sex_pdx::serial_record!("[shell.notify.hidden] id={} sender={}", text.id, text.sender); return true; }
     NOTIFY_RING[NOTIFY_TOTAL % NOTIFY_HISTORY] = text;
     NOTIFY_TOTAL += 1;
+    notify_center_glue::history_changed();
     // Buttons and a reply field its program gave for it (slice S2).
     tray_items_glue::notification(&text);
     // Panel line: "Sender: summary".
@@ -18618,6 +18688,43 @@ unsafe fn power_button_dialog() {
 
 /// Set while the palette runs a command because the user pressed Enter.
 static mut PALETTE_FROM_KEY: bool = false;
+/// Runs palette row `index` (a Voyeur result Spotlight carried out).
+unsafe fn launcher_command_at(index: u8) -> bool {
+    COMMAND_LIST.get(index as usize).map_or(false, |c| launcher_command(c.name))
+}
+/// Runs a command palette row from the unified launcher (Spotlight's System
+/// tiles) by its palette name, as if the person pressed Enter on that row.
+unsafe fn launcher_command(name: &str) -> bool {
+    // Launcher tiles that open the modern view rather than a palette row.
+    // The palette's old text views are not shown from the launcher: each has a modern home.
+    let modern = match name {
+        "Desktop Overview" | "Open Atlas" => Some(overview_toggle()),
+        "Notifications" | "Open Bell" => Some(notify_center_glue::toggle()),
+        "Open Mesh" => Some(spotlight_glue::start_program("mesh") || open_mesh_in_active_scene()),
+        "Open Linen" => Some(spotlight_glue::start_program("loom") || open_linen_in_active_scene()),
+        "Open Collar" => Some(spotlight_glue::start_program("tatami")),
+        _ => None,
+    };
+    if let Some(ok) = modern {
+        sex_pdx::serial_record!("[shell.launcher.command] name={} ok={} view=modern", name, ok as u8);
+        return ok;
+    }
+    let Some(idx) = COMMAND_LIST.iter().position(|c| c.name == name) else {
+        sex_pdx::serial_record!("[shell.launcher.command] name={} ok=0 reason=unknown", name);
+        return false;
+    };
+    let (available, status, _) = palette_item_status(COMMAND_LIST[idx].command);
+    if !available {
+        sex_pdx::serial_record!("[shell.launcher.command] name={} ok=0 reason={}", name, status);
+        notify_panel(status.as_bytes());
+        return false;
+    }
+    COMMAND_PALETTE_SELECTED = idx as u8;
+    let ok = palette_execute_from_key();
+    COMMAND_PALETTE_SELECTED = 0;
+    sex_pdx::serial_record!("[shell.launcher.command] name={} ok={}", name, ok as u8);
+    ok
+}
 unsafe fn palette_execute_from_key() -> bool {
     PALETTE_FROM_KEY = true;
     let ok = palette_execute_selected();
@@ -25586,6 +25693,7 @@ unsafe fn click_hit_test_and_focus(px: i32, py: i32, buttons_val: u8) -> (HitTar
     if TRAY_VIEW.menu != sex_pdx::tray::Menu::None && py >= desktop_bar_height() { tray_click(px, py); return (HitTarget::None, true); }
     if buttons_val & 1 != 0 && meta_hub_glue::press(px, py) { return (HitTarget::None, true); }
     if spotlight_glue::press(px, py) { return (HitTarget::None, true); }
+    if notify_center_glue::press(px, py) { return (HitTarget::None, true); }
     if silkbar_menus_glue::press(px, py) { return (HitTarget::None, true); }
     if bg_apps_glue::press(px, py) { return (HitTarget::None, true); }
     if bt_panel::click(px, py, desktop_width(), desktop_bar_height()) { return (HitTarget::None, true); }
@@ -26285,7 +26393,7 @@ fn handle_silkbar_click(px: i32, py: i32) -> bool {
         Action::OpenBell => {
             serial_println!("[shell.silkbar.click] target=bell x={} y={}", ux, uy);
             unsafe {
-                if !toggle_bell() {
+                if !notify_center_glue::toggle() {
                     serial_println!("[shell.silkbar.click.reject] target=bell reason=collar_deny");
                     return false;
                 }
@@ -27740,6 +27848,9 @@ pub extern "C" fn _start() -> ! {
                 OP_USB_MOUSE_REPORT => {
                     if msg.caller_pd!=sex_pdx::shell_ready::INPUT_PD_ID||msg.caller_task!=sex_pdx::shell_ready::INPUT_PD_ID {continue;}
                     if unsafe{DISPLAY_SCALE.pending()}{continue;}
+                    // Locked: its buttons must not click the windows under the lock surface
+                    // (the pointer itself moves through EV_REL/EV_ABS, `lock::input`).
+                    if lock::locked() {continue;}
                     // AP14: pointer producer shell marker
                     unsafe {
                         static mut PTR_PRODUCER_SHELL_EMITTED: bool = false;
@@ -27898,7 +28009,7 @@ pub extern "C" fn _start() -> ! {
                 OP_HID_EVENT => {
                     // Fixed BOOT sexinput main task, authenticated by IPC metadata.
                     if msg.caller_pd!=sex_pdx::shell_ready::INPUT_PD_ID || msg.caller_task!=sex_pdx::shell_ready::INPUT_PD_ID {continue;}
-                    if lock::input(msg.arg2, msg.arg0 as u8, msg.arg1) { continue; }
+                    if lock::input(msg.arg2, msg.arg0, msg.arg1) { continue; }
                     let scancode = msg.arg0 as u8;
                     let value = msg.arg1; // 1=pressed, 0=released
                     let event_class = msg.arg2; // EV_KEY, EV_REL, EV_ABS, EV_BTN
@@ -29420,6 +29531,7 @@ pub extern "C" fn _start() -> ! {
 
                             // ── Click-to-focus: left-button press edge (0→1 transition only) ──
                             if button == 1 {
+                                if pressed { overview_unstick(); }
                                 let pointer_ready = ABS_SEEN_VALID || POINTER_USB_STATE_INIT;
                                 if pressed && (INTERACTION == InteractionState::Idle || matches!(INTERACTION, InteractionState::PanelActive { .. })) {
                                     if !pointer_ready {
