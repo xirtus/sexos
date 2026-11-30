@@ -7,7 +7,7 @@ use alloc::{
 };
 use serde_json::{json, Value};
 use wasmi::{
-    Config, Engine, Error, ExternType, FuncType, Instance, Linker, Module, ResumableCall,
+    Config, Engine, Error, ExternType, Func, FuncType, Instance, Linker, Module, ResumableCall,
     ResumableCallHostTrap, Store, StoreLimits, StoreLimitsBuilder, Val, ValType,
 };
 
@@ -34,6 +34,7 @@ struct Live {
     instance: Instance,
     store: Store<State>,
     suspended: Vec<(ResumableCallHostTrap, Vec<Val>)>,
+    table_functions: Vec<Func>,
 }
 
 fn text(bytes: &[u8]) -> Option<&str> {
@@ -256,6 +257,7 @@ impl Live {
             instance,
             store,
             suspended: Vec::new(),
+            table_functions: Vec::new(),
         })
     }
 
@@ -265,11 +267,48 @@ impl Live {
                 self.suspended.pop()?;
                 Some(b"1".to_vec())
             }
-            b"call" => {
+            b"table_len" | b"table_get" | b"table_set" | b"table_grow" => {
+                let table = self.instance.get_table(&self.store, text(args.first()?)?)?;
+                if verb == b"table_len" { return Some(decimal(table.size(&self.store) as usize)); }
+                let at = text(args.get(1)?)?.parse::<u64>().ok()?;
+                if verb == b"table_get" {
+                    let value = table.get(&self.store, at)?;
+                    if value.is_null() { return Some(b"null".to_vec()); }
+                    let func = *value.as_func()?.val()?;
+                    if self.table_functions.len() >= 16384 { return None; }
+                    self.table_functions.push(*func);
+                    let mut desc = descriptor("", &ExternType::Func(func.ty(&self.store)));
+                    desc["ref"] = json!(self.table_functions.len());
+                    return serde_json::to_vec(&desc).ok();
+                }
+                let reference = match *args.get(2)? {
+                    b"" => wasmi::Ref::null(table.ty(&self.store).element()),
+                    token => {
+                        let f = if let Some(handle) = token.strip_prefix(b"#") {
+                            *self.table_functions.get(index(handle)?)?
+                        } else {
+                            self.instance.get_func(&self.store, text(token.strip_prefix(b"=")?)?)?
+                        };
+                        wasmi::Ref::Func(f.into())
+                    }
+                };
+                let result = if verb == b"table_grow" {
+                    table.grow(&mut self.store, at, reference).ok()?
+                } else {
+                    table.set(&mut self.store, at, reference).ok()?;
+                    0
+                };
+                Some(decimal(result as usize))
+            }
+            b"call" | b"call_ref" => {
                 if self.suspended.len() >= MAX_NESTING {
                     return None;
                 }
-                let func = self.instance.get_func(&self.store, text(args.first()?)?)?;
+                let func = if verb == b"call_ref" {
+                    *self.table_functions.get(index(args.first()?)?)?
+                } else {
+                    self.instance.get_func(&self.store, text(args.first()?)?)?
+                };
                 let ty = func.ty(&self.store);
                 if !supported(&ty) {
                     return None;
