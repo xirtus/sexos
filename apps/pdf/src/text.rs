@@ -24,6 +24,33 @@ pub struct PageText {
     pub boxes: Vec<Rect>,
 }
 
+impl PageText {
+    /// A press starts on ink. A drag can finish between characters or outside the page.
+    pub fn character_at(&self, x: f64, y: f64, require_hit: bool) -> Option<usize> {
+        let mut nearest = None;
+        let mut best = (f64::INFINITY, f64::INFINITY);
+        for (index, rect) in self.boxes.iter().enumerate() {
+            let dx = (rect.x0 - x).max(x - rect.x1).max(0.0);
+            let dy = (rect.y0 - y).max(y - rect.y1).max(0.0);
+            let distance = dx * dx + dy * dy;
+            if require_hit && distance > 0.0 { continue; }
+            let center = rect.center();
+            let score = (distance, (x - center.x).powi(2) + (y - center.y).powi(2));
+            if score < best {
+                nearest = Some(index);
+                best = score;
+            }
+        }
+        nearest
+    }
+
+    pub fn line_boxes(&self, anchor: usize, focus: usize) -> Vec<[f64; 4]> {
+        let boxes: Vec<_> = self.boxes[anchor.min(focus)..=anchor.max(focus)].iter()
+            .map(|b| [b.x0, b.y0, b.x1, b.y1]).collect();
+        crate::marks::line_rects(&boxes)
+    }
+}
+
 /// Glyph space is 1000 units per em; a box from the descender to the ascender and
 /// about half an em wide is close enough to light up a word.
 const GLYPH_BOX: Rect = Rect::new(0.0, -220.0, 560.0, 780.0);

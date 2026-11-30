@@ -12,6 +12,8 @@
 //! next hit, Shift for the one before, Escape closes the bar); T shows page thumbnails and
 //! O the document's outline, where Up, Down and Enter choose.
 //!
+//! Drag across text to select it. Ctrl+C copies a selection and Ctrl+H highlights it.
+//!
 //! Annotating (Vellum, through vellum-edit): Ctrl+H highlights the found word, or the
 //! region chosen with Ctrl+R (arrows move it, Shift+arrows size it, Enter highlights);
 //! Ctrl+N writes a sticky note there (type, Enter); Ctrl+L lists the page's annotations
@@ -23,6 +25,8 @@
 //! `vellum --thumb @IN @OUT SIZE` opens no window: it writes the first page, on white, as
 //! a thumbnail (the format is in the `thumb` module).
 mod sample;
+#[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
+mod raster;
 #[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod marks;
 #[cfg_attr(not(target_os = "hermit"), allow(dead_code))]

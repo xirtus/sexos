@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The window, the keys and the rendered page, with the find bar, the thumbnail strip
 //! and the outline panel around it.
-use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
-use hayro::vello_cpu::color::palette::css::WHITE;
-use hayro::{render, PixmapSettings, RenderCache, RenderSettings};
+use crate::raster::render_page;
 use sex_std::sex_app::{self, Event, Nav};
 use sex_std::sex_pdx::app_pointer::Kind;
 use std::collections::HashMap;
@@ -39,6 +37,7 @@ const ROW: usize = 20;
 const ESCAPE: u8 = 0x01;
 const BACKSPACE: u8 = 0x0E;
 const ENTER: u8 = 0x1C;
+const KEY_C: u8 = 0x2e;
 const KEY_F: u8 = 0x21;
 const KEY_G: u8 = 0x22;
 /// Shell keeps F3 for itself today; it is honoured if it ever arrives.
@@ -139,17 +138,6 @@ fn outline(out: &mut [u32], stride: usize, (x0, y0, x1, y1): (isize, isize, isiz
     }
 }
 
-fn render_page(pdf: &Pdf, index: usize, scale: f32) -> Option<(Vec<u32>, usize, usize)> {
-    let pages = pdf.pages();
-    let page = pages.get(index)?;
-    let cache = RenderCache::new();
-    let pixmap = render(page, &cache, &InterpreterSettings::default(), &RenderSettings::default(),
-        &PixmapSettings { x_scale: scale, y_scale: scale, bg_color: WHITE });
-    let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
-    let pixels = pixmap.data_as_u8_slice().chunks_exact(4).map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect();
-    Some((pixels, w, h))
-}
-
 struct Viewer {
     pdf: Pdf,
     name: String,
@@ -171,8 +159,8 @@ struct Viewer {
     hits: Vec<Hit>,
     hit: Option<Hit>,
     found_none: bool,
-    /// Every page's text, read the first time anything is searched.
-    texts: Option<Vec<PageText>>,
+    /// Pages are extracted on first selection or search.
+    texts: Vec<Option<PageText>>,
     /// Where a hit that was just chosen sits, in points from the page's top.
     reveal: Option<f32>,
     letters: Option<Letters>,
@@ -182,6 +170,8 @@ struct Viewer {
     editor: Result<Editor, String>,
     /// The region Ctrl+R chose: shown points `[left, top, right, bottom]` on the page.
     region: Option<[f64; 4]>,
+    selection: Option<(usize, usize)>,
+    dragging: bool,
     /// A sticky note being typed.
     note: Option<String>,
     form: Option<Form>,
@@ -219,15 +209,8 @@ impl Viewer {
         self.shown = Some(Rendered { pixels, w, h, page: self.page, scale });
     }
 
-    fn texts(&mut self) -> &[PageText] {
-        if self.texts.is_none() {
-            let started = Instant::now();
-            let texts: Vec<PageText> = self.pdf.pages().iter().map(|p| text::page_text(p)).collect();
-            sex_std::record(&format!("[pdf.text] pages={} chars={} ms={}", texts.len(),
-                texts.iter().map(|t| t.chars.len()).sum::<usize>(), started.elapsed().as_millis()));
-            self.texts = Some(texts);
-        }
-        self.texts.as_deref().unwrap_or(&[])
+    fn page_text(&mut self, page: usize) -> &PageText {
+        self.texts[page].get_or_insert_with(|| text::page_text(&self.pdf.pages()[page]))
     }
 
     /// Enter or F3 in the bar: the next hit (or the one before), turning to its page.
@@ -235,7 +218,10 @@ impl Viewer {
         if self.term.is_empty() { return; }
         if self.term != self.searched {
             let term = self.term.clone();
-            let pages: Vec<Vec<char>> = self.texts().iter().map(|t| t.chars.clone()).collect();
+            let started = Instant::now();
+            let pages: Vec<Vec<char>> = (0..self.pages()).map(|i| self.page_text(i).chars.clone()).collect();
+            sex_std::record(&format!("[pdf.text] pages={} chars={} ms={}", pages.len(),
+                pages.iter().map(Vec::len).sum::<usize>(), started.elapsed().as_millis()));
             self.hits = search::hits(&pages, &term);
             self.searched = term;
             self.hit = None;
@@ -250,12 +236,12 @@ impl Viewer {
         sex_std::record(&format!("[pdf.find] term={} page={} hits={} index={}", self.searched, hit.page + 1, self.hits.len(), index + 1));
         self.hit = Some(hit);
         self.go(hit.page);
-        self.reveal = self.texts.as_ref().and_then(|t| t[hit.page].boxes.get(hit.at)).map(|b| b.y0 as f32);
+        self.reveal = self.texts[hit.page].as_ref().and_then(|t| t.boxes.get(hit.at)).map(|b| b.y0 as f32);
     }
 
     fn go(&mut self, page: usize) {
         let page = page.min(self.pages().saturating_sub(1));
-        if page != self.page { self.page = page; self.scroll = 0; self.hscroll = 0; }
+        if page != self.page { self.selection = None; self.dragging = false; self.page = page; self.scroll = 0; self.hscroll = 0; }
     }
 
     fn set_zoom(&mut self, zoom: Zoom, width: f32) {
@@ -284,7 +270,7 @@ impl Viewer {
             self.hscroll = self.hscroll.min((r.w + 2 * MARGIN).saturating_sub(l.aw));
             let left = l.x0 + if r.w + 2 * MARGIN <= l.aw { (l.aw - r.w) / 2 } else { MARGIN };
             let hits: Vec<(Hit, bool)> = self.hits.iter().filter(|h| h.page == r.page && self.finding).map(|h| (*h, Some(*h) == self.hit)).collect();
-            let boxes = self.texts.as_ref().map(|t| &t[r.page].boxes);
+            let boxes = self.texts[r.page].as_ref().map(|t| &t.boxes);
             let len = self.searched.chars().count();
             for y in 0..l.ah {
                 let py = (y + self.scroll).wrapping_sub(MARGIN);
@@ -318,6 +304,17 @@ impl Viewer {
                 (x(s[0]), y(s[1]), x(s[2]), y(s[3]))
             };
             let clip = (l.x0 as isize, l.y0 as isize, width as isize, height as isize);
+            if let (Some((anchor, focus)), Some(texts)) = (self.selection, &self.texts[self.page]) {
+                for rect in texts.line_boxes(anchor, focus) {
+                    let (x0, y0, x1, y1) = to_screen(rect);
+                    for y in y0.max(clip.1)..y1.min(clip.3) {
+                        for x in x0.max(clip.0)..x1.min(clip.2) {
+                            let pixel = &mut out[y as usize * width + x as usize];
+                            *pixel = multiply(*pixel, 0x009ac9ff);
+                        }
+                    }
+                }
+            }
             if let Some(region) = self.region { outline(out, width, to_screen(region), clip, REGION); }
             if let (Some(form), Ok(editor)) = (&self.form, &self.editor) {
                 if let Some((_, page, rect)) = form.fields.get(form.at).filter(|f| f.1 == r.page) {
@@ -581,6 +578,30 @@ impl Viewer {
                 }
                 before != self.page || matches!(self.panel, Panel::Outline | Panel::Annots)
             }
+            Kind::Down { button: 0 } | Kind::Move | Kind::Up { button: 0 } => {
+                let down = matches!(p.kind, Kind::Down { .. });
+                if !down && !self.dragging { return false; }
+                let old = self.selection;
+                let Some(r) = &self.shown else { return false };
+                let left = l.x0 + if r.w + 2 * MARGIN <= l.aw { (l.aw - r.w) / 2 } else { MARGIN };
+                let px = (p.x as f64 - left as f64 + self.hscroll.saturating_sub(MARGIN) as f64) / r.scale as f64;
+                let py = (p.y as f64 - (l.y0 + MARGIN) as f64 + self.scroll as f64) / r.scale as f64;
+                if down {
+                    self.selection = None;
+                    self.dragging = false;
+                }
+                let page = self.page;
+                if !down || (x >= l.panel && y >= l.bar) {
+                    let hit = self.page_text(page).character_at(px, py, down);
+                    if let Some(index) = hit {
+                        let anchor = self.selection.map_or(index, |s| s.0);
+                        self.selection = Some((anchor, index));
+                        self.region = None;
+                    }
+                }
+                self.dragging = self.selection.is_some() && !matches!(p.kind, Kind::Up { .. });
+                old != self.selection
+            }
             _ => false,
         }
     }
@@ -591,9 +612,15 @@ impl Viewer {
     /// An editing key; true when it was one (and the window should be drawn again).
     fn edit_key(&mut self, key: sex_std::sex_pdx::app_key::Key) -> bool {
         let ctrl = |code: u8| key.control && key.code == code;
+        if key.code == ESCAPE && self.note.is_none() && self.form.is_none() && self.selection.take().is_some() {
+            self.dragging = false;
+            return true;
+        }
         if ctrl(KEY_S) { self.save(); return true; }
         if ctrl(KEY_H) { self.highlight(); return true; }
         if ctrl(KEY_R) {
+            self.selection = None;
+            self.dragging = false;
             self.region = match self.region { Some(_) => None, None => Some(self.first_region()) };
             sex_std::record(&format!("[pdf.region] shown={}", self.region.is_some() as u8));
             return true;
@@ -690,9 +717,11 @@ impl Viewer {
     fn highlight(&mut self) {
         let (page, rects, from) = if let Some(r) = self.region {
             (self.page, vec![r], "region")
-        } else if let (Some(hit), Some(texts)) = (self.hit, &self.texts) {
+        } else if let (Some((anchor, focus)), Some(texts)) = (self.selection, &self.texts[self.page]) {
+            (self.page, texts.line_boxes(anchor, focus), "selection")
+        } else if let Some((hit, text)) = self.hit.and_then(|hit| self.texts[hit.page].as_ref().map(|text| (hit, text))) {
             let len = self.searched.chars().count();
-            let boxes: Vec<[f64; 4]> = texts[hit.page].boxes.iter().skip(hit.at).take(len).map(|b| [b.x0, b.y0, b.x1, b.y1]).collect();
+            let boxes: Vec<[f64; 4]> = text.boxes.iter().skip(hit.at).take(len).map(|b| [b.x0, b.y0, b.x1, b.y1]).collect();
             (hit.page, marks::line_rects(&boxes), "find")
         } else {
             self.status = Some("Find a word (Ctrl+F) or choose a region (Ctrl+R) first".into());
@@ -706,6 +735,7 @@ impl Viewer {
         match editor.add_annotation(page, &annot) {
             Ok(_) => {
                 self.region = None;
+                self.selection = None;
                 self.refresh();
                 self.status = Some("Highlighted. Ctrl+S saves.".into());
                 sex_std::record(&format!("[pdf.annotate] kind=highlight page={} rects={n} from={from} annots={}", page + 1, self.annotation_count()));
@@ -731,9 +761,12 @@ impl Viewer {
     fn add_note(&mut self, text: String) {
         let (page, at) = if let Some(r) = self.region {
             (self.page, (r[0], r[1]))
-        } else if let (Some(hit), Some(texts)) = (self.hit, &self.texts) {
+        } else if let (Some((anchor, focus)), Some(texts)) = (self.selection, &self.texts[self.page]) {
+            let b = texts.boxes[anchor.max(focus)];
+            (self.page, (b.x1 + 2.0, (b.y0 - 4.0).max(0.0)))
+        } else if let Some((hit, text)) = self.hit.and_then(|hit| self.texts[hit.page].as_ref().map(|text| (hit, text))) {
             let len = self.searched.chars().count().max(1);
-            let b = texts[hit.page].boxes.get(hit.at + len - 1).copied().unwrap_or_default();
+            let b = text.boxes.get(hit.at + len - 1).copied().unwrap_or_default();
             (hit.page, (b.x1 + 2.0, (b.y0 - 4.0).max(0.0)))
         } else {
             (self.page, (36.0, 36.0))
@@ -749,6 +782,7 @@ impl Viewer {
         match editor.add_annotation(page, &annot) {
             Ok(_) => {
                 self.region = None;
+                self.selection = None;
                 self.refresh();
                 self.status = Some("Note added. Ctrl+S saves.".into());
                 sex_std::record(&format!("[pdf.annotate] kind=note page={} chars={chars} annots={}", page + 1, self.annotation_count()));
@@ -918,7 +952,9 @@ impl Viewer {
         self.pdf = pdf;
         self.shown = None;
         self.thumbs = vec![None; self.pages()];
-        self.texts = None;
+        self.texts = vec![None; self.pages()];
+        self.selection = None;
+        self.dragging = false;
         if self.panel == Panel::Annots { self.load_annots(false); }
         if let (Some(form), Ok(editor)) = (self.form.as_mut(), &self.editor) { form.fields = marks::fillable(&editor.fields().unwrap_or_default()); }
         let filled = self.editor.as_ref().ok().and_then(|e| e.fields().ok()).map_or(0, |fs| fs.iter().filter(|f| match &f.value {
@@ -997,8 +1033,8 @@ pub fn main() {
         pdf, name: short, page: 0, zoom: Zoom::FitWidth, scroll: 0, hscroll: 0, shown: None,
         panel: Panel::None, thumbs: vec![None; pages], thumb_top: 0, outline: None, chosen: 0,
         finding: false, term: String::new(), searched: String::new(), hits: Vec::new(), hit: None, found_none: false,
-        texts: None, reveal: None, letters: Letters::new(),
-        path: name, editor, region: None, note: None, form: None, annots: Vec::new(), status: None,
+        texts: vec![None; pages], reveal: None, letters: Letters::new(),
+        path: name, editor, region: None, selection: None, dragging: false, note: None, form: None, annots: Vec::new(), status: None,
     };
     viewer.draw(window);
     loop {
@@ -1006,7 +1042,12 @@ pub fn main() {
             Event::Close => break,
             Event::Resize { .. } => true,
             Event::Key(key) => {
-                let changed = viewer.key(key, window.size());
+                let changed = if let (true, Some((anchor, focus))) = (key.control && key.code == KEY_C, viewer.selection) {
+                    let page = viewer.page;
+                    let selected: String = viewer.page_text(page).chars[anchor.min(focus)..=anchor.max(focus)].iter().collect();
+                    viewer.status = Some(if sex_app::clipboard::copy(window, &selected).is_ok() { "Copied selection" } else { "Clipboard unavailable" }.into());
+                    true
+                } else { viewer.key(key, window.size()) };
                 if viewer.panel == Panel::Annots { viewer.load_annots(false); }
                 changed
             }
