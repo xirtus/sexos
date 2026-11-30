@@ -71,3 +71,11 @@ object cannot take) and is the next step after this PR.
 with no source change. stdhello's dlopen check now also loads the test library
 through it. Wiring note for the native rustc port:
 `docs/handoff/2026-11-30-rustc-proc-macro-loading-on-sexos.md`.
+
+## The shims on every system (same day)
+
+`crates/sex-libloading`, `crates/sex-memmap2` and the new `crates/sex-memmap2-0.2`
+(same source, for lock files that pin memmap2 0.2, as rustc's does) re-export the
+real crates.io crate on every target but SexOS, so one `[patch.crates-io]` serves a
+workspace that also builds on the Mac. Versions 0.8.900 / 0.9.900 / 0.2.900 sit above
+every real release so the patch always applies and never resolves to itself.

@@ -6,7 +6,7 @@ Date: 2026-11-30. Branch `claude/project-thread-3813fb`, PR #959.
   own pages), private or written back on flush and drop, or anonymous. No kernel change;
   a map costs the file's size in memory. True demand paging from Files is a later step
   and would not change this API.
-* `crates/sex-memmap2` (package `memmap2` 0.9.12): the memmap2 API over it, so rustc,
+* `crates/sex-memmap2` (package `memmap2` 0.9.900; see the dlopen ledger for why): the memmap2 API over it, so rustc,
   cargo and the wild linker take it with
   `[patch.crates-io] memmap2 = { path = ".../crates/sex-memmap2" }`.
   `Mmap`, `MmapMut`, `MmapOptions` (offset, len, map, map_copy, map_copy_read_only,

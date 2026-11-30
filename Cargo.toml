@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["vendor/vst3-0.3.0", "vendor/com-scrape-types-0.1.1", "vendor/clap-sys-0.5.0", "vendor/keepass-0.17.0", "vendor/rust-argon2-3.0.0", "vendor/embedded-tls-0.19.0", "vendor/pp-rs-0.2.1", "vendor/image-webp-0.2.4", "vendor/virtio-drivers-0.13.0", "vendor/smoltcp-0.14.0", "vendor/acpi-6.1.1"]
+exclude = ["crates/sex-memmap2-0.2", "vendor/vst3-0.3.0", "vendor/com-scrape-types-0.1.1", "vendor/clap-sys-0.5.0", "vendor/keepass-0.17.0", "vendor/rust-argon2-3.0.0", "vendor/embedded-tls-0.19.0", "vendor/pp-rs-0.2.1", "vendor/image-webp-0.2.4", "vendor/virtio-drivers-0.13.0", "vendor/smoltcp-0.14.0", "vendor/acpi-6.1.1"]
 members = [
     "kernel",
     "crates/denim",

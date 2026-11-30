@@ -1,12 +1,17 @@
 [package]
 name = "libloading"
-version = "0.8.9"
+version = "0.8.900"
 edition = "2021"
 license = "GPL-2.0-or-later OR MIT"
-description = "The libloading crate's API for SexOS programs, over sex_std::dl (patch it in place of crates.io's)"
+description = "libloading for [patch.crates-io]: its API over sex_std::dl on SexOS, crates.io's libloading re-exported everywhere else"
 
 [lib]
 name = "libloading"
 
-[dependencies]
+[target.'cfg(target_os = "hermit")'.dependencies]
 sex-std = { path = "../sex-std" }
+
+# The real crate, for every other system. The range stops below this package's own
+# version so the patch never resolves to itself.
+[target.'cfg(not(target_os = "hermit"))'.dependencies]
+upstream = { package = "libloading", version = ">=0.8.0, <0.8.900" }
