@@ -13,6 +13,7 @@ pub mod css;
 pub mod dom;
 pub mod layout;
 pub mod parse;
+mod servo_color;
 pub mod style;
 pub mod url;
 

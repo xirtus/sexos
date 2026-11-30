@@ -719,15 +719,8 @@ pub fn parse_color(v: &str) -> Option<u32> { parse_color_with(&v.trim().to_ascii
 pub fn parse_color_with(v: &str, current: u32) -> Option<u32> {
     let v = v.trim();
     if let Some(hex) = v.strip_prefix('#') {
-        let d: Option<Vec<u32>> = hex.chars().map(|c| c.to_digit(16)).collect();
-        let d = d?;
-        return Some(match d.len() {
-            3 => 0xFF00_0000 | (d[0] * 17) << 16 | (d[1] * 17) << 8 | d[2] * 17,
-            4 => (d[3] * 17) << 24 | (d[0] * 17) << 16 | (d[1] * 17) << 8 | d[2] * 17,
-            6 => 0xFF00_0000 | (d[0] << 20 | d[1] << 16 | d[2] << 12 | d[3] << 8 | d[4] << 4 | d[5]),
-            8 => (d[6] << 4 | d[7]) << 24 | (d[0] << 20 | d[1] << 16 | d[2] << 12 | d[3] << 8 | d[4] << 4 | d[5]),
-            _ => return None,
-        });
+        let (r, g, b, a) = crate::servo_color::parse_hash_color(hex.as_bytes()).ok()?;
+        return Some(u32::from_be_bytes([a, r, g, b]));
     }
     if let Some(args) = v.strip_prefix("rgba(").or(v.strip_prefix("rgb(")).and_then(|r| r.strip_suffix(')')) {
         let parts: Vec<&str> = args.split(|c: char| c == ',' || c == '/' || c.is_whitespace()).filter(|p| !p.is_empty()).collect();

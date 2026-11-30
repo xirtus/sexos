@@ -105,11 +105,14 @@ fn prelude_end(b: &[u8], mut i: usize) -> usize {
 
 pub fn parse_sheet(css: &str, viewport_width: i32) -> Sheet {
     let mut sheet = Sheet::default();
-    parse_rules(css, viewport_width, &mut sheet);
+    parse_rules(css, viewport_width, &mut sheet, 0);
     sheet
 }
 
-fn parse_rules(css: &str, vw: i32, sheet: &mut Sheet) {
+const MAX_CSS_NESTING: usize = 32;
+
+fn parse_rules(css: &str, vw: i32, sheet: &mut Sheet, depth: usize) {
+    if depth >= MAX_CSS_NESTING { return; }
     let b = css.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -124,9 +127,9 @@ fn parse_rules(css: &str, vw: i32, sheet: &mut Sheet) {
         if let Some(at) = prelude.strip_prefix('@') {
             let name = at.split(|c: char| c.is_whitespace() || c == '(').next().unwrap_or("").to_ascii_lowercase();
             match name.as_str() {
-                "media" => if media_matches(&at[5..], vw) { parse_rules(inner, vw, sheet) },
-                "supports" => if supports_matches(&at[8..]) { parse_rules(inner, vw, sheet) },
-                "layer" | "document" | "-moz-document" | "container" => parse_rules(inner, vw, sheet),
+                "media" => if media_matches(&at[5..], vw) { parse_rules(inner, vw, sheet, depth + 1) },
+                "supports" => if supports_matches(&at[8..]) { parse_rules(inner, vw, sheet, depth + 1) },
+                "layer" | "document" | "-moz-document" | "container" => parse_rules(inner, vw, sheet, depth + 1),
                 _ => {}
             }
         } else {
@@ -144,62 +147,71 @@ fn parse_rules(css: &str, vw: i32, sheet: &mut Sheet) {
 /// and future query forms are false, so they cannot accidentally enable styles
 /// for a feature the layout engine does not implement.
 pub fn supports_matches(condition: &str) -> bool {
-    supports_condition(&condition.trim().to_ascii_lowercase()).unwrap_or(false)
+    let lower = condition.to_ascii_lowercase();
+    let mut input = lower.trim_matches(css_space);
+    let result = supports_condition(&mut input, 0);
+    input.is_empty() && result == Some(true)
 }
 
-fn supports_condition(s: &str) -> Option<bool> {
-    let s = s.trim();
-    if let Some(rest) = s.strip_prefix("not ") {
-        return Some(!supports_term(rest.trim())?);
-    }
-    let mut terms = Vec::new();
-    let mut operators = Vec::new();
-    let bytes = s.as_bytes();
-    let mut start = 0;
-    let mut depth = 0i32;
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'(' => depth += 1,
-            b')' => { depth -= 1; if depth < 0 { return None; } },
-            _ => {}
-        }
-        if depth == 0 && bytes[i].is_ascii_whitespace() {
-            let after_space = s[i..].trim_start();
-            let op = if after_space.starts_with("and ") { Some("and") }
-                else if after_space.starts_with("or ") { Some("or") } else { None };
-            if let Some(op) = op {
-                terms.push(s[start..i].trim());
-                operators.push(op);
-                i = s.len() - after_space.len() + op.len();
-                start = i;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    if depth != 0 { return None; }
-    terms.push(s[start..].trim());
-    if terms.iter().any(|t| t.is_empty()) { return None; }
-    if operators.is_empty() { return supports_term(s); }
-    if operators.iter().any(|op| *op != operators[0]) { return None; }
-    let values: Option<Vec<bool>> = terms.into_iter().map(supports_term).collect();
-    let values = values?;
-    Some(if operators[0] == "and" { values.into_iter().all(|v| v) } else { values.into_iter().any(|v| v) })
+fn css_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
 }
 
-fn supports_term(s: &str) -> Option<bool> {
-    let inner = s.strip_prefix('(')?.strip_suffix(')')?.trim();
-    if inner.starts_with('(') || inner.starts_with("not ") { return supports_condition(inner); }
-    let (name, value) = inner.split_once(':')?;
-    let name = name.trim().to_ascii_lowercase();
-    let value = value.trim().to_ascii_lowercase();
+fn after_keyword<'a>(input: &'a str, keyword: &str) -> Option<&'a str> {
+    let rest = input.strip_prefix(keyword)?;
+    rest.starts_with(css_space).then(|| rest.trim_start_matches(css_space))
+}
+
+fn supports_condition(input: &mut &str, depth: usize) -> Option<bool> {
+    if depth >= MAX_CSS_NESTING { return None; }
+    if let Some(rest) = after_keyword(input, "not") {
+        *input = rest;
+        return Some(!supports_term(input, depth)?);
+    }
+    let mut result = supports_term(input, depth)?;
+    let mut operator = None;
+    loop {
+        let rest = input.trim_start_matches(css_space);
+        if rest.len() == input.len() { break; }
+        let (op, tail) = if let Some(tail) = after_keyword(rest, "and") {
+            ("and", tail)
+        } else if let Some(tail) = after_keyword(rest, "or") {
+            ("or", tail)
+        } else { break; };
+        if operator.is_some() && operator != Some(op) { return None; }
+        operator = Some(op);
+        *input = tail;
+        let value = supports_term(input, depth)?;
+        result = if op == "and" { result && value } else { result || value };
+    }
+    Some(result)
+}
+
+fn supports_term(input: &mut &str, depth: usize) -> Option<bool> {
+    *input = input.strip_prefix('(')?.trim_start_matches(css_space);
+    if input.starts_with('(') || after_keyword(input, "not").is_some() {
+        let result = supports_condition(input, depth + 1)?;
+        *input = input.trim_start_matches(css_space).strip_prefix(')')?;
+        return Some(result);
+    }
+    let mut nested = 0usize;
+    let end = input.bytes().position(|b| match b {
+        b'(' => { nested += 1; false }
+        b')' if nested == 0 => true,
+        b')' => { nested -= 1; false }
+        _ => false,
+    })?;
+    let declaration = &input[..end];
+    *input = &input[end + 1..];
+    let (name, value) = declaration.split_once(':')?;
+    let name = name.trim_matches(css_space);
+    let value = value.trim_matches(css_space);
     if value.is_empty() || value.contains(';') { return None; }
-    Some(match name.as_str() {
+    Some(match name {
         // Only claim feature support where the renderer actually implements the
         // value. In particular, grid currently falls back to block layout.
-        "display" => matches!(value.as_str(), "none" | "block" | "inline" | "inline-block" | "list-item" | "table" | "table-row" | "table-cell" | "flex" | "contents"),
-        "color" | "background-color" => crate::style::parse_color(&value).is_some(),
+        "display" => matches!(value, "none" | "block" | "inline" | "inline-block" | "list-item" | "table" | "table-row" | "table-cell" | "flex" | "contents"),
+        "color" | "background-color" => crate::style::parse_color_with(value, 0).is_some(),
         _ => false,
     })
 }

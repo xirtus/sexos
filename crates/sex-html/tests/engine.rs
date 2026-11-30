@@ -86,6 +86,35 @@ fn supports_queries_preserve_fallback_for_missing_layout_features() {
 }
 
 #[test]
+fn supports_handles_css_whitespace_and_bounded_nesting() {
+    for space in [" ", "\t", "\n", "\r", "\x0c"] {
+        assert!(css::supports_matches(&format!("NOT{space}(display: grid)")));
+        assert!(css::supports_matches(&format!("(display:flex){space}and{space}(color:#AbCd)")));
+        assert!(css::supports_matches(&format!("(color:#xz0){space}or{space}(display:flex)")));
+    }
+    for query in ["not(display:grid)", "(display:flex) and(display:flex)",
+                  "(display:flex) or invalid", "not (display:grid) (display:flex)"] {
+        assert!(!css::supports_matches(query), "{query}");
+    }
+    let deep = format!("{}display:flex{}", "(".repeat(4096), ")".repeat(4096));
+    assert!(!css::supports_matches(&deep));
+    let css = format!("{}p{{color:red}}{}p{{color:blue}}",
+                      "@supports (display:flex){".repeat(1024), "}".repeat(1024));
+    assert_eq!(css::parse_sheet(&css, 800).rules.len(), 1);
+}
+
+#[test]
+fn servo_hex_colors_preserve_argb_bytes() {
+    for (value, expected) in [("#AbC", 0xffaabbcc), ("#abcd", 0xddaabbcc),
+                              ("#aBcDeF", 0xffabcdef), ("#AbCdEf01", 0x01abcdef)] {
+        assert_eq!(style::parse_color(value), Some(expected));
+    }
+    for value in ["#", "#12345", "#1122334z", "#ＦＦＦ"] {
+        assert_eq!(style::parse_color(value), None);
+    }
+}
+
+#[test]
 fn blocks_stack_with_collapsed_margins_and_lines_wrap() {
     let html = "<body style='margin:0'><p style='margin:10px 0'>aaaa bbbb cccc</p><p style='margin:20px 0'>dd</p>";
     // 16px font: 8px per char; width 80 holds "aaaa bbbb" (72) but not "+ cccc".
