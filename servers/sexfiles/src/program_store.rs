@@ -34,8 +34,10 @@ fn try_load(mut name: [u64; 2], remember:bool, requester: u32) -> Result<u32, u3
     // disk store path proves it again.
     let last = unsafe { core::ptr::replace(core::ptr::addr_of_mut!(LAST_IMAGE), None) };
     if !remember && name[0]==store::TICKET { return Err(store::NOT_FOUND); }
-    let view = sex_pdx::memory_region_view(store::IMAGE_SLOT_FILES, 0, store::IMAGE_BYTES as u64, QUERY_VIEW | READ | WRITE).map_err(|_| store::IO)?;
-    let image = unsafe { core::slice::from_raw_parts_mut(view.virtual_address as *mut u8, store::IMAGE_BYTES) };
+    // The region is as large as BOOT made it for this machine (store::image_bytes).
+    let room = sex_pdx::memory_region_info(store::IMAGE_SLOT_FILES).map_err(|_| store::IO)?.length;
+    let view = sex_pdx::memory_region_view(store::IMAGE_SLOT_FILES, 0, room, QUERY_VIEW | READ | WRITE).map_err(|_| store::IO)?;
+    let image = unsafe { core::slice::from_raw_parts_mut(view.virtual_address as *mut u8, room as usize) };
     // A ticket names a path Spindle prepared. A bare name tries the program directory.
     let mut store_name = None;
     // Shell asks by bare name only for the person's own launches (Spotlight, the Control
@@ -94,7 +96,7 @@ fn try_load_from_disk_store(name: [u64; 2], remember: bool, image: &mut [u8], la
         have += take;
     }
     let entry = store::find(&directory[..sectors * store::SECTOR], name).ok_or(store::NOT_FOUND)?;
-    if entry.len == 0 || entry.len as usize > store::IMAGE_BYTES { return Err(store::TOO_LARGE); }
+    if entry.len == 0 || entry.len as usize > image.len() { return Err(store::TOO_LARGE); }
     if entry.lba < store::DIRECTORY_LBA + sectors as u64 { return Err(store::CORRUPT); }
     let len = entry.len as usize;
     // The same program again (closed and opened, a second window): when the region still

@@ -216,7 +216,7 @@ jobs:
         cargo test --locked -p sex-pdx --test speech_voice
         cargo test --locked -p sex-pdx --test a11y
     - name: Screen sharing wire, picker layout, bank and Shell custody on the host
-      run: cargo test --locked -p sex-pdx --test screen_share
+      run: cargo test --locked -p sex-pdx --test screen_share && cargo test --locked -p sex-pdx --test program_image
     - name: Tatami settings pages and pointer settings wire on the host
       run: cargo test --locked -p settings && cargo test --locked -p sex-pdx --test pointer_settings
     - name: Denim page compression (compressed RAM codec)

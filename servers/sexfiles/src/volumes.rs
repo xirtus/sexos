@@ -599,7 +599,7 @@ pub fn usb_programs() -> Vec<MediaProgram> {
         for e in entries {
             if e.kind != sv::Kind::File
                 || e.size == 0
-                || e.size > sex_pdx::program_store::IMAGE_BYTES as u64
+                || e.size > sex_pdx::program_store::IMAGE_BYTES_MAX as u64
                 || !valid_media_program_name(&e.name)
             {
                 continue;

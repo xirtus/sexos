@@ -8,6 +8,9 @@ ROOT=Path(__file__).resolve().parents[1]
 # One page past the largest program the store takes (sex_pdx::program_store::IMAGE_BYTES).
 IMAGE_BYTES=__import__('math').prod(int(n) for n in re.search(r'pub const IMAGE_BYTES: usize = ([0-9* ]+);',(ROOT/'crates/sex-pdx/src/program_store.rs').read_text())[1].split('*'))
 FILES={'/fortune':(ROOT/'iso_root/programs/fortune').read_bytes(),'/hum':(ROOT/'iso_root/programs/hum').read_bytes(),'/big':bytes(IMAGE_BYTES+4096)}
+# A program over 64 MiB (a compiler is): fortune with bytes after it, which the loader never reads.
+# A machine with 4 GiB has room for it (sex_pdx::program_store::image_bytes); the 512 MiB one refuses it.
+FILES['/roomy']=FILES['/fortune']+bytes(IMAGE_BYTES+8*1024*1024-len(FILES['/fortune']))
 class Handler(http.server.BaseHTTPRequestHandler):
  def do_GET(self):
   body=FILES.get(self.path)
@@ -84,5 +87,20 @@ def main():
   again=started('run fortune');path=started('run /tools/lucky')
   assert 'KERNEL PANIC'not in t() and 'panicked' not in t()
  finally:g['stop']()
- print({'ok':True,'tasks':[first,absolute,relative,again,path]})
+ # The program region grows with the machine: the same disk in a 4 GiB machine runs a 72 MiB program.
+ small=os.environ.get('SEXOS_GATE_MEMORY');os.environ['SEXOS_GATE_MEMORY']='4G'
+ g,t,expect,started=session('files3')
+ try:
+  m=expect(f'fetch http://10.0.2.2:{PORT}/roomy /bin/roomy',r'\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)',900);assert m[1].startswith('Saved'),m[1]
+  roomy=started('run roomy');assert '[files.program.file] bytes='+str(len(FILES['/roomy'])) in t()
+  assert 'KERNEL PANIC'not in t() and 'panicked' not in t()
+ finally:
+  g['stop']()
+  if small is None:del os.environ['SEXOS_GATE_MEMORY']
+  else:os.environ['SEXOS_GATE_MEMORY']=small
+ # And the small machine still says no to it, plainly.
+ g,t,expect,started=session('files4')
+ try:expect('run roomy',r'\[spindle.program.refused\] code=2\b')
+ finally:g['stop']()
+ print({'ok':True,'tasks':[first,absolute,relative,again,path,roomy]})
 if __name__=='__main__':main()
