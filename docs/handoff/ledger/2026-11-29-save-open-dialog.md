@@ -24,3 +24,11 @@ The picker portal worked end to end (`sex_app::files::pick` -> Files `PICK` -> L
 
 ## Not yet
 - Batik has no dirty tracking, so no unsaved prompt yet. Polyamour and Moan Studio are owned by their threads (they get `sex_app::doc` + Loom). Splicy Studio, Calendar, Qupid have no document save.
+
+## Follow-up: the dialog no longer resizes the program asking
+
+Andreas saw Moan go from full screen to a quarter of the screen when Save As opened. The tiling
+made room for Loom's new window. Now Shell floats Loom centred (70% of the work area) while it
+answers a question, then retiles, so the asker keeps the whole screen. A Loom that was tiled
+before goes back under the tiling when the question ends. A Loom started only for the question
+is put away first, so it never flashes into the tiling. Log: `[shell.picker.float] frame= was_floating=`.
