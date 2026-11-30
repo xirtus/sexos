@@ -1255,9 +1255,49 @@ jobs:
         path: ${{ runner.temp }}/sexos-latency
         if-no-files-found: ignore
 
+  wild-linker:
+    name: Pure-Rust linker (wild, programs)
+    needs: changes
+    if: needs.changes.outputs.scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+    - name: Cache wild linker
+      uses: actions/cache@v4
+      with:
+        path: |
+          target/wild/bin
+          target/wild/share
+          target/wild/source-pin
+        key: wild-${{ runner.os }}-${{ hashFiles('scripts/install_wild.sh', 'patches/wild/*.patch', 'rust-toolchain.toml') }}
+    - name: Build or restore wild linker
+      run: bash scripts/install_wild.sh
+    - name: Build and boot image with SEXOS_LINKER=wild
+      run: SEXOS_LINKER=wild GATE_DIR="$RUNNER_TEMP/sexos-wild-runtime" bash scripts/master_runtime_gate.sh --probe 60 --keep-log
+    - name: Programs and std runtime gates with SEXOS_LINKER=wild
+      run: |
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3-pil
+        truncate -s 1G "$RUNNER_TEMP/blank-wild.img"
+        python3 scripts/program_fpu_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/fpu"
+        python3 scripts/program_avx_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/avx"
+        python3 scripts/program_heap_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/heap"
+        python3 scripts/program_weft_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/weft"
+        python3 scripts/program_jot_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/jot"
+        python3 scripts/program_term_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/term"
+        python3 scripts/program_std_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/programs-std"
+    - name: Preserve wild linker evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sexos-wild-linker-proof
+        path: ${{ runner.temp }}/sexos-wild-runtime
+        if-no-files-found: ignore
+
   build:
     if: always()
-    needs: [changes, host, truth, image, boot, web, desktop, devices, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double]
+    needs: [changes, host, truth, image, boot, web, desktop, devices, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double, wild-linker]
     runs-on: ubuntu-latest
     steps:
     # Every job must pass. A job may be skipped only when the scope leaves it out:
