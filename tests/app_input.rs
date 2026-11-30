@@ -43,6 +43,29 @@ fn drain(queue: &mut Queue) -> Vec<Item> {
     for n in 0..10 {assert!(!q.push(item(100+n,participant(18,18))));assert_eq!(q.front(),front);}
     assert_eq!(drain(&mut q),expected);assert!(!q.pending());q.pop();assert!(q.front().is_none());
 }
+#[test]
+fn a_held_program_key_leaves_space_for_release_and_direction_changes() {
+    let mut q = Queue::new();
+    let window = participant(15, 15);
+    let other = participant(15, 16);
+    let w = Key::new(0x11, false, false);
+    let d = Key::new(0x20, false, false);
+    // Advance the FIFO's tail through the end of the ring.
+    for _ in 0..CAPACITY-1 { assert!(q.push_program_key(window, w, false)); q.pop(); }
+    assert!(q.push_program_key(window, w, false));
+    for _ in 0..100 { assert!(q.push_program_key(window, w, true)); }
+    let up = Item { destination: window, input: Input::KeyUp(w) };
+    assert!(q.push(up));
+    assert!(q.push_program_key(window, d, false));
+    assert!(q.push_program_key(other, d, true));
+    assert!(q.push_program_key(other, d, false));
+    assert_eq!(drain(&mut q), [
+        Item {destination: window, input: Input::Key(w)}, up,
+        Item {destination: window, input: Input::Key(d)},
+        Item {destination: other, input: Input::Key(d)},
+        Item {destination: other, input: Input::Key(d)},
+    ]);
+}
 #[test] fn many_wraps_match_ordered_oracle_and_exact_retirement_preserves_survivors() {
     let mut q=Queue::new();let mut oracle=VecDeque::new();let subjects=[participant(9,9),participant(9,99),participant(15,15),participant(18,18)];
     for n in 0..4096 {

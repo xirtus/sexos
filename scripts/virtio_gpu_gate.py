@@ -62,6 +62,7 @@ def main():
  try:
   wait(r'\[devmgr\.lease\] \S+ 1af4:1050 service=sexdisplay pd=\d+ slot=25 kind=Virtio')
   wait(r'\[boot\.display\.scanout\] pd=\d+ slot=26 region=0x4210 bytes=\d+ device=virtio-gpu')
+  wait(r'\[display\.kms\.capsets\] virgl_offered=0 advertised=0 queried=0 scanout=2d')
   head=wait(r'\[display\.kms\.head\] scanout=0 enabled=1 width=(\d+) height=(\d+)')
   edid=wait(r'\[display\.kms\.edid\] vendor=(\w{3}) preferred=(\d+)x(\d+)@(\d+) size_mm=(\d+)x(\d+)')
   if (edid[2],edid[3])!=('1280','800'):raise RuntimeError(f'EDID preferred {edid[0]}')

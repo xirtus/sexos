@@ -267,6 +267,7 @@ impl Media {
         let Some(p) = self.player.as_mut() else { return (false, None) };
         let mut drew = false;
         let mut wait = None;
+        let started = sex_pdx::get_ticks();
         loop {
             match p.step() {
                 Step::Picture { at_ms, .. } => {
@@ -276,6 +277,12 @@ impl Media {
                     }
                     drew = true;
                     self.frames += 1;
+                    // A slow decoder can stay behind the clock indefinitely.
+                    // Give the compositor a picture before doing more catch-up.
+                    if sex_pdx::get_ticks().saturating_sub(started) >= 16 {
+                        wait = Some(0);
+                        break;
+                    }
                 }
                 Step::Wait { ms } => { wait = Some(ms); break; }
                 Step::Paused => break,

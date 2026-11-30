@@ -135,12 +135,11 @@ pub struct Batch {
 }
 
 impl Batch {
-    fn push(&mut self, t: &mut Target, fx: &Fixed, i: usize, z: f32, sh: &mut dyn Shade, frag: Frag, vary: &[f32]) {
-        if fx.depth_test && !sh.writes_depth() && !depth_pass(fx.depth_func, z, t.depth[i]) { return; }
+    fn push(&mut self, t: &mut Target, fx: &Fixed, i: usize, z: f32, sh: &mut dyn Shade, frag: Frag, vary: &[f32], batch_size: usize) {
         self.frags.push(frag);
         self.at.push(Some((i, z)));
         self.vary.extend_from_slice(vary);
-        if self.frags.len() >= sh.batch() { self.flush(t, fx, sh, vary.len()); }
+        if self.frags.len() >= batch_size { self.flush(t, fx, sh, vary.len()); }
     }
 
     /// Adds one fragment of a quad; `at` None for a helper. Flushes after whole quads.
@@ -375,7 +374,9 @@ fn raster_tri(t: &mut Target, fx: &Fixed, a: &Vert, b: &Vert, c: &Vert, sh: &mut
         None => 0.0,
     };
     let mut batch = Batch::default();
-    let wide = sh.batch() > 1;
+    let batch_size = sh.batch();
+    let wide = batch_size > 1;
+    let early_depth = fx.depth_test && !sh.writes_depth();
     let flat = fx.any_flat();
     if wide && sh.quads() {
         // Varyings at a pixel centre, inside the triangle or not (helpers extrapolate).
@@ -405,7 +406,7 @@ fn raster_tri(t: &mut Target, fx: &Fixed, a: &Vert, b: &Vert, c: &Vert, sh: &mut
                     let (l0, l1, l2) = (e0 * inv_total, e1 * inv_total, e2 * inv_total);
                     let z = (l0 * p0[2] + l1 * p1[2] + l2 * p2[2] + offset).clamp(0.0, 1.0);
                     let i = t.at(qx, qy);
-                    if fx.depth_test && !sh.writes_depth() && !depth_pass(fx.depth_func, z, t.depth[i]) { continue; }
+                    if early_depth && !depth_pass(fx.depth_func, z, t.depth[i]) { continue; }
                     live[k] = Some((i, z));
                 }
                 if live.iter().any(Option::is_some) {
@@ -434,15 +435,18 @@ fn raster_tri(t: &mut Target, fx: &Fixed, a: &Vert, b: &Vert, c: &Vert, sh: &mut
             if (e0 == 0.0 && !o0) || (e1 == 0.0 && !o1) || (e2 == 0.0 && !o2) { continue; }
             let (l0, l1, l2) = (e0 * inv_total, e1 * inv_total, e2 * inv_total);
             let z = l0 * p0[2] + l1 * p1[2] + l2 * p2[2] + offset;
+            let depth = z.clamp(0.0, 1.0);
+            let i = t.at(x, y);
+            if early_depth && !depth_pass(fx.depth_func, depth, t.depth[i]) { continue; }
             let iw = l0 * p0[3] + l1 * p1[3] + l2 * p2[3];
             let (q0, q1, q2) = (l0 * p0[3] / iw, l1 * p1[3] / iw, l2 * p2[3] / iw);
             for k in 0..n { scratch[k] = q0 * v0.vary[k] + q1 * v1.vary[k] + q2 * v2.vary[k]; }
             if flat { for k in fx.flat_lanes(n) { scratch[k] = v0.vary[k]; } }
             let frag = Frag { x: px, y: py, z, inv_w: iw, front, point: [0.0, 0.0] };
             if wide {
-                batch.push(t, fx, t.at(x, y), z.clamp(0.0, 1.0), sh, frag, scratch);
-            } else {
-                write(t, fx, x, y, z.clamp(0.0, 1.0), sh, &frag, scratch);
+                batch.push(t, fx, i, depth, sh, frag, scratch, batch_size);
+            } else if let Some(result) = sh.shade(&frag, scratch) {
+                finish(t, fx, i, depth, result);
             }
         }
     }

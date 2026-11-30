@@ -26,3 +26,16 @@ fn avif_goes_to_the_decoder_the_program_set() {
     assert_eq!((img.width, img.height), (50, 48));
     assert_eq!(img.pixels[0], 0xFFE0_7020);
 }
+
+
+#[test]
+fn inline_raster_images_check_the_declared_format_and_size() {
+    let png = "data:image/png;base64,%69VBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg/M/wHwAEBQIALSECewAAAABJRU5ErkJggg==";
+    let bytes = sex_web::data_image_bytes(png).unwrap();
+    assert_eq!(sex_image::dimensions(&bytes).unwrap(), (sex_image::Format::Png, 1, 1));
+    assert!(sex_web::data_image_bytes(&png.replace("image/png", "image/jpeg")).is_none());
+    assert!(sex_web::data_image_bytes("data:text/html;base64,PGh0bWw+").is_none());
+    assert!(sex_web::data_image_bytes("data:image/png;base64,%zz").is_none());
+    assert_eq!(sex_web::data_image_bytes("data:image/gif,GIF89a%00%00#ignored").unwrap(), b"GIF89a\0\0");
+    assert!(sex_web::data_image_bytes(&format!("data:image/png;base64,{}", "A".repeat((6 << 20) + 1))).is_none());
+}

@@ -114,6 +114,8 @@ pub mod op {
     /// (node, other): `compareDocumentPosition` bits of other relative to node, in one
     /// call instead of listing the whole document (jQuery sorts every result with it).
     pub const POSITION: u32 = 38;
+    /// Read or request browser session-history changes.
+    pub const HISTORY: u32 = 43;
     /// (video or audio element, verb, argument): play, pause, seek SECONDS, load,
     /// volume 0..1, muted 0/1, loop 0/1; queued for the browser. The browser answers
     /// with `media` dispatches carrying the element's state and its events.
@@ -291,8 +293,8 @@ const OP_BASE64_DECODE: u32 = 95;
 const OP_BITMAP_DECODE: u32 = 100;
 const OP_DECOMPRESS: u32 = 101;
 
-// Forgiving base64 with the URL-safe aliases historically accepted by atob.
-fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
+/// Forgiving base64 with the URL-safe aliases historically accepted by atob.
+pub fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() / 4 * 3);
     let mut acc = 0u16;
     let mut bits = 0;
@@ -671,9 +673,10 @@ impl<P: Page + 'static> Script<P> {
     /// `key\tTYPE\tKEY`, `load`. Returns its result (-1 if it threw).
     pub fn dispatch(&mut self, message: &str) -> Result<i32, Error> {
         let m = self.put(message.as_bytes())?;
-        // A fetch's arrival may run a script the page inserted (a player's multi-megabyte
-        // bundle): that gets the load budget, as the page's own scripts do.
-        let budget = if message.starts_with("fetched\t") { self.load_budget_ms.max(self.budget_ms) } else { self.budget_ms };
+        // Resource completion can resume page initialization in a promise job,
+        // including scene construction after the last texture image decodes.
+        let resource_load = message.starts_with("fetched\t") || message.starts_with("pictures\n");
+        let budget = if resource_load { self.load_budget_ms.max(self.budget_ms) } else { self.budget_ms };
         // A first WebGL frame can compile many material variants. Keep its total
         // callback budget within the caller's load limit and 80 seconds.
         let graphics_budget = self.load_budget_ms.min(80_000);

@@ -239,7 +239,7 @@ impl Browser {
 
     /// Loads `url` for showing as a page: like `fetch`, but an answer that is a download
     /// streams to Files instead (then `Ok(None)`).
-    pub(super) fn fetch_or_download(&mut self, url: &str) -> Result<Option<(String, core::ops::Range<usize>)>, &'static [u8]> {
+    pub(super) fn fetch_or_download(&mut self, url: &str, inline: &mut Option<(Pending, net::Exchange)>) -> Result<Option<(String, core::ops::Range<usize>)>, &'static [u8]> {
         let mut resume = if self.jarbox == super::profile::Jarbox::Private { None }
             else { self.download_resumes.iter().find(|r| r.url == url).cloned() };
         'request: loop {
@@ -281,6 +281,25 @@ impl Browser {
                 web_record!("[web.download.resume.restart] reason=full_response");
             }
             if head.status == 206 { ex.cancel(&mut self.window); return Err(b"The server sent an unexpected partial response."); }
+            let ty = head.get("content-type").unwrap_or("").trim();
+            if self.in_frame.is_none() && (200..300).contains(&head.status)
+                && !ty.is_empty() && sex_web::media_source::media_type_supported(ty)
+                && !head.all("content-disposition").any(|d| d.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("attachment"))
+            {
+                if head.get("content-length").and_then(|s| s.trim().parse::<u64>().ok()).is_some_and(|n| n > super::MEDIA_MAX as u64) {
+                    ex.cancel(&mut self.window);
+                    return Err(net::message(net::Error::TooLarge));
+                }
+                let url = p.url.clone();
+                let escaped = url.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
+                let tag = if ty.get(..6).is_some_and(|t| t.eq_ignore_ascii_case("audio/")) { "audio" } else { "video" };
+                self.buf = alloc::format!("<title>Media</title><body style='margin:0;background:#161616'><{tag} src=\"{escaped}\" controls autoplay></{tag}></body>").into_bytes();
+                p.kind = Some(sex_shields::Kind::Media);
+                p.max = super::MEDIA_MAX;
+                ex.limit_body(p.max);
+                *inline = Some((p, ex));
+                return Ok(Some((url, 0..self.buf.len())));
+            }
             if head.is_redirect() || !is_download(&head) {
                 // A page (or a hop): read it whole, as before, within the page limit.
                 while !ex.poll(&mut self.window).map_err(net::message)? {
