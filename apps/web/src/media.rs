@@ -217,6 +217,7 @@ impl Media {
                 self.mse = Some(crate::mse::Mse::new());
                 self.state = State::Empty;
                 self.events.push("emptied");
+                sex_pdx::serial_record!("[web.mse.attached] node={}", self.node);
             }
             "add" | "duration" | "end" | "reopen" | "remove" | "offset" | "abort" | "type" | "drop" => {
                 let node = self.node;
@@ -268,7 +269,14 @@ impl Media {
         let mut wait = None;
         loop {
             match p.step() {
-                Step::Picture { .. } => { drew = true; self.frames += 1; }
+                Step::Picture { at_ms, .. } => {
+                    if self.frames == 0 {
+                        sex_pdx::serial_record!("[web.media.first_frame] node={} at_ms={} w={} h={} mse={}",
+                            self.node, at_ms, self.size.0, self.size.1, self.mse.is_some() as u8);
+                    }
+                    drew = true;
+                    self.frames += 1;
+                }
                 Step::Wait { ms } => { wait = Some(ms); break; }
                 Step::Paused => break,
                 Step::Ended => {
