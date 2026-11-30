@@ -1263,9 +1263,63 @@ jobs:
         path: ${{ runner.temp }}/sexos-latency
         if-no-files-found: ignore
 
+  native-cargo:
+    name: Native Cargo cross-build (Path B6)
+    needs: changes
+    if: needs.changes.outputs.scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+      with:
+        qemu: "false"
+        media: "false"
+        limine: "false"
+        target-cache: none
+    - name: Replay pinned Cargo patches and cross-build for SexOS
+      run: |
+        set -o pipefail
+        mkdir -p "$RUNNER_TEMP/sexos-cargo-out"
+        bash scripts/selfbuild/build_cargo.sh \
+          --work-dir "$RUNNER_TEMP/sexos-cargo-work" \
+          --out-dir "$RUNNER_TEMP/sexos-cargo-out" \
+          2>&1 | tee "$RUNNER_TEMP/sexos-cargo-out/build.log"
+    - name: Record ELF, size, and forbidden-byte proof
+      run: |
+        set -euo pipefail
+        out="$RUNNER_TEMP/sexos-cargo-out"
+        elf="$out/cargo"
+        test -s "$elf"
+        llvm-readelf -hW "$elf" | tee "$out/elf-header.txt"
+        llvm-readelf -lW "$elf" | tee "$out/program-headers.txt"
+        grep -q 'Class:.*ELF64' "$out/elf-header.txt"
+        grep -q 'Type:.*DYN' "$out/elf-header.txt"
+        grep -q 'Machine:.*Advanced Micro Devices X86-64' "$out/elf-header.txt"
+        if grep -q INTERP "$out/program-headers.txt"; then echo 'unexpected PT_INTERP'; exit 1; fi
+        python3 scripts/key_bytes.py "$elf"
+        bytes="$(stat -c %s "$elf")"
+        test "$bytes" -le $((64 * 1024 * 1024))
+        sha256sum "$elf" > "$out/cargo.sha256"
+        {
+          printf 'upstream_commit=%s\n' "$(git -C "$RUNNER_TEMP/sexos-cargo-work" rev-parse HEAD)"
+          printf 'sexos_commit=%s\n' "$GITHUB_SHA"
+          printf 'target=x86_64-sex-std\n'
+          printf 'stripped_bytes=%s\n' "$bytes"
+          printf 'key_bytes=pass\n'
+          printf 'pt_interp=absent\n'
+        } | tee "$out/receipt.txt"
+    - name: Preserve native Cargo evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sexos-native-cargo-proof
+        path: ${{ runner.temp }}/sexos-cargo-out
+        if-no-files-found: warn
+
   build:
     if: always()
-    needs: [changes, host, truth, image, boot, web, desktop, devices, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double]
+    needs: [changes, host, truth, image, boot, web, desktop, devices, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double, native-cargo]
     runs-on: ubuntu-latest
     steps:
     # Every job must pass. A job may be skipped only when the scope leaves it out:
