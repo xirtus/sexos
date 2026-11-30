@@ -177,8 +177,15 @@ mod tests {
         let text = crate::text::page_text(&pdf.pages()[0]);
         let chars: Vec<Vec<char>> = vec![text.chars.clone()];
         let hit = crate::search::hits(&chars, "parakeet")[0];
-        let boxes: Vec<[f64; 4]> = text.boxes[hit.at..hit.at + 8].iter().map(|b| [b.x0, b.y0, b.x1, b.y1]).collect();
-        let lines = line_rects(&boxes);
+        // Drag from the end of the word to its start before saving the highlight.
+        let at = |i: usize| {
+            let b = text.boxes[i];
+            text.character_at((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0, true).unwrap()
+        };
+        let (anchor, focus) = (at(hit.at + 7), at(hit.at));
+        assert_eq!(text.chars[focus..=anchor].iter().collect::<String>(), "PARAKEET");
+        assert_eq!(text.character_at(0.0, 0.0, true), None);
+        let lines = text.line_boxes(anchor, focus);
         assert_eq!(lines.len(), 1);
         let mut ed = Editor::open(FORM.to_vec()).unwrap();
         let info = ed.page_info(0).unwrap();

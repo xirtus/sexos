@@ -45,6 +45,10 @@ pub fn document() -> Vec<u8> {
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font {fonts} >> /Contents 9 0 R >>"),
         format!("<< /Length {} >>\nstream\n{PAGE_TWO}endstream", PAGE_TWO.len()),
     ];
+    assemble(objects)
+}
+
+pub(super) fn assemble(objects: Vec<String>) -> Vec<u8> {
     let mut out = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
     let mut offsets = Vec::new();
     for (i, body) in objects.iter().enumerate() {
