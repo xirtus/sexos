@@ -64,6 +64,9 @@ pub trait Device {
         let _ = ahead;
         self.read_data_run(first, out)
     }
+    /// Does the device still keep blocks `first..first + blocks` from an earlier
+    /// `read_data_ahead`? Then a sequential read takes them with no walk for more.
+    fn holds(&self, first: u64, blocks: usize) -> bool { let _ = (first, blocks); false }
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> core::result::Result<(), ()>;
     fn flush(&mut self) -> core::result::Result<(), ()>;
     /// Most blocks one `read_run` or `write_run` should carry. A device whose commands
@@ -1092,7 +1095,7 @@ impl<'a, D: Device> Fs<'a, D> {
         // of them (where a later append rewrote a partial block) are read across: one
         // command with a few spare blocks beats one command per piece.
         let mut ahead = 0usize;
-        if self.sequential == (id, index) {
+        if self.sequential == (id, index) && !self.dev.holds(first, n) {
             let room = self.dev.run_blocks().min(LONG_RUN).saturating_sub(n);
             let mut end = first + n as u64;
             self.walk_blocks(id, index + n as u64, room, |_, block, _| {

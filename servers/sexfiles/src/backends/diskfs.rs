@@ -297,6 +297,15 @@ impl DiskFs {
         // the dead run took comes back as PEER_RESTARTED. Every block request is safe to
         // send again: a read reads the same sectors, a write writes the same bytes from
         // the same buffer, a flush flushes.
+        // The device writes a read's bytes, and a write's bytes were put, at the start
+        // of the block buffer; file data kept further on stays good. A write over the
+        // kept sectors, or any other command, drops it.
+        match opcode {
+            BLOCK_READ => crate::fs_service::held::clobbered(arg1),
+            BLOCK_WRITE => { crate::fs_service::held::clobbered(arg1); crate::fs_service::held::written(arg0, arg1); }
+            BLOCK_SYNC => {}
+            _ => crate::fs_service::held::drop_all(),
+        }
         let began = sex_pdx::get_ticks();
         let mut resent = 0u32;
         'send: loop {
