@@ -33,6 +33,15 @@ fn calc_mixes_units() {
     assert_eq!(rect(&d, &p, "f")[2], 640);
 }
 #[test]
+fn malformed_or_deep_math_leaves_the_previous_width() {
+    let deep = format!("calc({}10px{})", "(".repeat(80), ")".repeat(80));
+    for invalid in ["min(30px, 20px)invalid", &deep] {
+        let (d, p) = page(&format!("<div id=a style='width:80px;width:{invalid};height:10px'></div>"));
+        assert_eq!(rect(&d, &p, "a")[2], 80);
+    }
+}
+
+#[test]
 fn sticky_header_follows_the_scroll_within_its_parent() {
     let (d, p) = page("<body style='margin:0'><div id=box style='height:2000px'>\
         <div style='height:100px'></div>\
