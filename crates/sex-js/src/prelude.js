@@ -854,7 +854,9 @@
       pictureWaiting.delete(src);
       for (const img of list) if (!els.some(e => e[0] === img)) els.push([img, src]);
     }
-    for (const [img, src] of els) img.dispatchEvent(new Event(landed.get(src) ? 'load' : 'error'));
+    for (const [img, src] of els) {
+      if (img.getAttribute('src') === src) img.dispatchEvent(new Event(landed.get(src) ? 'load' : 'error'));
+    }
   }
   class HTMLImageElement extends HTMLElement {
     get src() { const h = this.getAttribute('src'); return h === null ? '' : resolveUrl(h); }
