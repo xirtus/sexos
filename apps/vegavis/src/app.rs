@@ -1304,6 +1304,8 @@ impl App {
     }
 
     fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        // In a chat too: continuing it needs a server that answers.
+        if self.current.is_some() { self.server_prompt(ui, false); }
         if !self.status.is_empty() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&self.status).size(12.5).color(Color32::from_rgb(0xF5, 0x9E, 0x0B)));
@@ -1471,6 +1473,29 @@ impl App {
         }
     }
 
+    /// When no model server answered: the addresses tried, and a field for the person
+    /// to say where it is (welcome screen and above the composer in a chat).
+    fn server_prompt(&mut self, ui: &mut egui::Ui, centred: bool) {
+        if !(self.models.is_empty() && !self.tried.is_empty() && self.fallbacks.is_empty()) { return; }
+        let red = Color32::from_rgb(0xE5, 0x6B, 0x6F);
+        if !centred { ui.add(egui::Label::new(RichText::new(&self.models_state).size(12.5).color(red)).wrap()); }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if centred { ui.add_space(((ui.available_width() - 420.0) / 2.0).max(0.0)); }
+            ui.label("Model server");
+            let bg = if self.server_draft.trim().is_empty() { red.gamma_multiply(0.25) } else { ui.visuals().extreme_bg_color };
+            let r = ui.add(egui::TextEdit::singleline(&mut self.server_draft).hint_text("e.g. 192.168.1.177:8080").desired_width(200.0).background_color(bg))
+                .on_hover_text("The computer running Zebra (zebra serve --host 0.0.0.0), Ollama or LM Studio");
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if (ui.add_enabled(!self.server_draft.trim().is_empty(), egui::Button::new("Connect")).clicked() || enter) && !self.server_draft.trim().is_empty() {
+                self.settings.endpoint = server_url(&self.server_draft);
+                if let Err(e) = self.settings.save() { self.status = format!("Couldn't keep the settings: {e}"); }
+                self.refresh_models();
+            }
+        });
+        ui.add_space(6.0);
+    }
+
     fn welcome(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let mut pick: Option<&str> = None;
         ui.vertical_centered(|ui| {
@@ -1485,24 +1510,7 @@ impl App {
                 if self.models_state.is_empty() { format!("Server: {}", self.server) } else { self.models_state.clone() }
             } else { format!("{} model{} ready, {}", self.models.len(), if self.models.len() == 1 { "" } else { "s" }, self.server_label()) };
             ui.add(egui::Label::new(RichText::new(line).size(13.0).color(p.dim)).wrap());
-            if self.models.is_empty() && !self.tried.is_empty() && self.fallbacks.is_empty() {
-                // None answered: the person says where the model server is.
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(((ui.available_width() - 420.0) / 2.0).max(0.0));
-                    ui.label("Model server");
-                    let red = Color32::from_rgb(0xE5, 0x6B, 0x6F);
-                    let bg = if self.server_draft.trim().is_empty() { red.gamma_multiply(0.25) } else { ui.visuals().extreme_bg_color };
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.server_draft).hint_text("e.g. 192.168.1.177:8080").desired_width(200.0).background_color(bg))
-                        .on_hover_text("The computer running Zebra (zebra serve --host 0.0.0.0), Ollama or LM Studio");
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if (ui.add_enabled(!self.server_draft.trim().is_empty(), egui::Button::new("Connect")).clicked() || enter) && !self.server_draft.trim().is_empty() {
-                        self.settings.endpoint = server_url(&self.server_draft);
-                        if let Err(e) = self.settings.save() { self.status = format!("Couldn't keep the settings: {e}"); }
-                        self.refresh_models();
-                    }
-                });
-            }
+            self.server_prompt(ui, true);
             ui.add_space(22.0);
             const IDEAS: [(&str, &str); 4] = [
                 ("Explain", "Explain how a single-address-space microkernel keeps programs apart."),

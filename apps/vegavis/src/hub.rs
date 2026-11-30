@@ -40,6 +40,9 @@ pub struct Hub {
     /// Inputs for the memory fields (text, so they can be empty until entered).
     vram_text: Option<String>,
     ram_text: Option<String>,
+    /// The memory Vegavis found by itself (once), and whether the person opened "Change".
+    found: Option<Option<u64>>,
+    adjust: bool,
 }
 
 /// What the window asks the app to do.
@@ -91,18 +94,26 @@ impl Hub {
         if !self.open { return out; }
         let mut open = true;
         egui::Window::new("Models").open(&mut open).collapsible(false).resizable(false).default_width(760.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-            // This computer's memory: the person says, once.
+            // This computer's memory: found by itself; the person may change it.
+            let found = *self.found.get_or_insert_with(crate::platform::memory_bytes);
+            let ram = s.ram_gb.map(|g| (g as f64 * GB) as u64).or(found);
+            let vram = s.vram_gb.map(|g| (g as f64 * GB) as u64).unwrap_or(0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("This computer").strong());
-                let mut changed = false;
-                changed |= memory_field(ui, "Graphics memory", &mut self.vram_text, &mut s.vram_gb, "The GPU's own memory, e.g. 8 for an RTX 3070 Laptop");
-                changed |= memory_field(ui, "Main memory", &mut self.ram_text, &mut s.ram_gb, "The computer's RAM");
-                ui.label("Context");
-                changed |= ui.add(egui::DragValue::new(&mut s.context).range(2048..=262_144).speed(256.0).suffix(" tokens")).on_hover_text("How many tokens Zebra keeps; more needs more memory").changed();
-                if changed { out.push(Action::SaveSettings); }
+                let mem = ram.map(|b| format!("{} memory", hub::size_text(b))).unwrap_or_else(|| "memory unknown".into());
+                let gpu = if vram > 0 { format!(", {} graphics memory", hub::size_text(vram)) } else { ", models run on the processor".into() };
+                ui.label(format!("{mem}{gpu}, {} tokens of context", s.context)).on_hover_text("Zebra runs models on the processor until it uses the graphics card; Change if this computer's numbers are different");
+                if ui.small_button(if self.adjust { "Done" } else { "Change" }).clicked() { self.adjust = !self.adjust; }
             });
-            if s.vram_gb.is_none() || s.ram_gb.is_none() {
-                ui.label(RichText::new("Enter the graphics and main memory to see which files fit.").size(11.5).color(RED));
+            if self.adjust {
+                ui.horizontal(|ui| {
+                    let mut changed = false;
+                    changed |= memory_field(ui, "Graphics memory", &mut self.vram_text, &mut s.vram_gb, "The GPU memory Zebra may use (empty: none, the processor runs models)");
+                    changed |= memory_field(ui, "Main memory", &mut self.ram_text, &mut s.ram_gb, "Empty: what Vegavis found");
+                    ui.label("Context");
+                    changed |= ui.add(egui::DragValue::new(&mut s.context).range(2048..=262_144).speed(256.0).suffix(" tokens")).on_hover_text("How many tokens Zebra keeps; more needs more memory").changed();
+                    if changed { out.push(Action::SaveSettings); }
+                });
             }
             ui.separator();
             ui.horizontal(|ui| {
@@ -144,13 +155,19 @@ impl Hub {
                         egui::Grid::new("quants").num_columns(4).spacing([12.0, 6.0]).striped(true).show(ui, |ui| for f in &self.files {
                             ui.label(RichText::new(&f.quant).monospace().strong()).on_hover_text(&f.path);
                             ui.label(hub::size_text(f.size));
-                            match (s.vram_gb, s.ram_gb) {
-                                (Some(v), Some(r)) => {
-                                    let fit = hub::fit(f.size, s.context, (v as f64 * GB) as u64, (r as f64 * GB) as u64);
-                                    let c = match fit { Fit::Gpu => GREEN, Fit::Partial => AMBER, Fit::TooBig => RED };
-                                    ui.label(RichText::new(format!("\u{25CF} {}", fit.label())).size(12.0).color(c));
+                            match ram {
+                                Some(r) => {
+                                    let fit = hub::fit(f.size, s.context, vram, r);
+                                    // Without graphics memory, "partly on the GPU" means it fits in main memory.
+                                    let (c, label) = match fit {
+                                        Fit::Gpu => (GREEN, fit.label()),
+                                        Fit::Partial if vram == 0 => (GREEN, "Fits in memory"),
+                                        Fit::Partial => (AMBER, fit.label()),
+                                        Fit::TooBig => (RED, fit.label()),
+                                    };
+                                    ui.label(RichText::new(format!("\u{25CF} {label}")).size(12.0).color(c));
                                 }
-                                _ => { ui.label(RichText::new("\u{2014}").weak()); }
+                                None => { ui.label(RichText::new("\u{2014}").weak()); }
                             }
                             let name = hub::local_name(&self.repo, &f.path);
                             if local.iter().any(|(n, size)| *n == name && *size >= f.size) {
@@ -193,12 +210,11 @@ impl Hub {
     }
 }
 
-/// A memory size in GB the person types; red until entered.
+/// A memory size in GB the person may type; empty keeps what Vegavis found.
 fn memory_field(ui: &mut egui::Ui, label: &str, text: &mut Option<String>, value: &mut Option<f32>, tip: &str) -> bool {
     ui.label(label);
     let t = text.get_or_insert_with(|| value.map(|v| format!("{v}")).unwrap_or_default());
-    let missing = value.is_none();
-    let r = ui.add(egui::TextEdit::singleline(t).desired_width(46.0).hint_text("GB").background_color(if missing { RED.gamma_multiply(0.25) } else { ui.visuals().extreme_bg_color })).on_hover_text(tip);
+    let r = ui.add(egui::TextEdit::singleline(t).desired_width(46.0).hint_text("GB")).on_hover_text(tip);
     ui.label("GB");
     if !r.changed() { return false; }
     *value = t.trim().replace(',', ".").parse::<f32>().ok().filter(|v| *v > 0.0 && *v < 4096.0);

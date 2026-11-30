@@ -150,6 +150,19 @@ impl Speaker {
 /// Model servers worth trying when none answers on this computer: Zebra's port on the
 /// computer the Tether connects to (`/system/tether.host`, `HOST[:PORT]`, written by
 /// Spindle's `tether`), which is the Mac that runs `zebra serve` while SexOS is tested.
+/// This computer's memory in bytes, found by itself: what SexOS can lend programs
+/// (SYS_STATS), or MemTotal on a PC.
+pub fn memory_bytes() -> Option<u64> {
+    #[cfg(target_os = "hermit")]
+    { sex_std::sex_pdx::mesh_stats::memory().map(|m| m.limit_pages * 4096).filter(|b| *b > 0) }
+    #[cfg(not(target_os = "hermit"))]
+    {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kb: u64 = info.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb * 1024)
+    }
+}
+
 pub fn nearby_servers() -> Vec<String> {
     // /system/tether.host: the Tether's host, readable by every program (Spindle,
     // Whorl and Tether write it). /data/tether.conf is the older Spindle file.

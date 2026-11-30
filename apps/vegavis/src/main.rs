@@ -59,7 +59,7 @@ fn main() {
         let _ = std::fs::write("settings.json", format!("{{\"endpoint\":\"{}\",\"max_tokens\":24{mcp}{provider}}}", args.get(3).cloned().unwrap_or_default()));
     }
     let mut a = app::App::new(live);
-    if which == "chat" { sample(&mut a); }
+    if which == "chat" || (live && std::env::var("VEGAVIS_SAMPLE_CHAT").is_ok()) { sample(&mut a); }
     if which == "project" { project_sample(&mut a, &dir); }
     if which == "settings" {
         sample(&mut a);
@@ -88,8 +88,6 @@ fn main() {
         use vegavis_core::hub::{File, Repo};
         sample(&mut a);
         a.sample_usage(5_210, 640, 9.0);
-        a.settings.vram_gb = Some(8.0);
-        a.settings.ram_gb = Some(32.0);
         let gb = 1u64 << 30;
         a.hub.open = true;
         a.hub.query = "qwen3 8b".into();
