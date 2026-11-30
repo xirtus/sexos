@@ -109,12 +109,14 @@ fn main() {
     if live {
         let started = std::time::Instant::now();
         let mut asked = false;
+        let mut typed = false;
         let mut frames = 0u32;
         while started.elapsed().as_secs() < 60 {
             let t = started.elapsed().as_secs_f64();
             let out = ctx.run_ui(sex_egui::raw_input(w, h, 1.0, 1.0, t, vec![]), |ui| a.ui(ui));
             painter.paint(&ctx, out, &mut sex_egui::raster::Target { pixels: &mut pixels, width: w, height: h, stride: w });
             frames += 1;
+            if let Ok(addr) = std::env::var("VEGAVIS_TYPE_SERVER") { if !typed { typed = a.sample_type_server(&addr); } }
             let ready = if std::env::var("VEGAVIS_PROVIDER").is_ok() { a.sample_provider_ready() } else { !a.models.is_empty() };
             if !asked && ready {
                 // VEGAVIS_VOICE="STT|TTS" asks out loud instead (the recording is VEGAVIS_MIC_WAV).

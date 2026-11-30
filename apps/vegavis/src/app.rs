@@ -662,7 +662,7 @@ impl App {
                     } else {
                         // Keep looking: a server started later is found without a restart.
                         self.retry_at = time + 15.0;
-                        self.models_state = format!("No model server answered. Tried {}. Looking again every 15 seconds.", self.tried.join(", "));
+                        self.models_state = format!("No model server answered (tried {}). Type the address of the computer running Zebra below and press Connect.", self.tried.join(", "));
                     }
                 }
                 Reply::Event(id, d) => if let Some(l) = self.live.as_mut().filter(|l| l.id == id) {
@@ -1473,6 +1473,24 @@ impl App {
         }
     }
 
+    /// Uses the address the person typed as the server, keeps it, and connects.
+    pub fn connect_typed(&mut self) {
+        self.settings.endpoint = server_url(&self.server_draft);
+        platform::log(&format!("[vegavis.connect] {}", self.settings.endpoint));
+        if let Err(e) = self.settings.save() { self.status = format!("Couldn't keep the settings: {e}"); }
+        self.status.clear();
+        self.refresh_models();
+    }
+
+    /// Live test: types `addr` into the Model server field once it shows; whether it did.
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_type_server(&mut self, addr: &str) -> bool {
+        if !(self.models.is_empty() && !self.tried.is_empty() && self.fallbacks.is_empty()) { return false; }
+        self.server_draft = addr.into();
+        self.connect_typed();
+        true
+    }
+
     /// When no model server answered: the addresses tried, and a field for the person
     /// to say where it is (welcome screen and above the composer in a chat).
     fn server_prompt(&mut self, ui: &mut egui::Ui, centred: bool) {
@@ -1488,9 +1506,7 @@ impl App {
                 .on_hover_text("The computer running Zebra (zebra serve --host 0.0.0.0), Ollama or LM Studio");
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if (ui.add_enabled(!self.server_draft.trim().is_empty(), egui::Button::new("Connect")).clicked() || enter) && !self.server_draft.trim().is_empty() {
-                self.settings.endpoint = server_url(&self.server_draft);
-                if let Err(e) = self.settings.save() { self.status = format!("Couldn't keep the settings: {e}"); }
-                self.refresh_models();
+                self.connect_typed();
             }
         });
         ui.add_space(6.0);
