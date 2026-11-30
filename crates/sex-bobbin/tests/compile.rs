@@ -76,10 +76,9 @@ IMAD R0, R1, 0x80, R0
 ISETP.GE.U32.AND P0, PT, R0, c[0x0][0x10], PT
 @P0 EXIT
 IMAD.WIDE.U32 R2, R0, 0x4, R2
-IMAD.WIDE.U32 R6, R0, 0x4, R4
 IMAD.WIDE.U32 R0, R0, 0x4, R4
 LDG.E R2, [R2]
-LDG.E R3, [R6]
+LDG.E R3, [R0]
 FFMA R2, R2, c[0x0][0x14], R3
 STG.E [R0], R2
 EXIT
@@ -269,7 +268,7 @@ fn zebra_v2_kernels_compile() {
     let rms = k(include_bytes!("../../sex-satin/tests/zebra/rms_norm.spv"));
     let soft = k(include_bytes!("../../sex-satin/tests/zebra/softmax.spv"));
     let mv = k(include_bytes!("../../sex-satin/tests/zebra/matvec_q4k.spv"));
-    for (name, kern, loops) in [("zebra_rms_norm", &rms, 3), ("zebra_softmax", &soft, 5), ("zebra_matvec_q4k", &mv, 2)] {
+    for (name, kern, loops) in [("zebra_rms_norm", &rms, 3), ("zebra_softmax", &soft, 5), ("zebra_matvec_q4k", &mv, 1)] {
         let bssy = kern.code.iter().filter(|i| matches!(i.op, sm86::Op::Bssy { .. })).count();
         let bsync = kern.code.iter().filter(|i| matches!(i.op, sm86::Op::Bsync { .. })).count();
         assert_eq!((bssy, bsync), (loops, loops), "{name}: one convergence barrier per loop");
@@ -279,6 +278,10 @@ fn zebra_v2_kernels_compile() {
     assert_eq!((mv.shared_bytes, mv.barriers), (0, 0));
     let shfl = mv.code.iter().filter(|i| matches!(i.op, sm86::Op::ShflBfly { .. })).count();
     assert_eq!(shfl, 5, "subgroupAdd over 32 lanes is five butterfly steps");
-    // The inner loop of matvec nests in the outer one: B1 inside B0.
-    assert!(mv.code.iter().any(|i| matches!(i.op, sm86::Op::Bssy { b: 1, .. })));
+    // matvec's inner loop (k < 4) is unrolled: its eight x loads share one address,
+    // k * 4 in each load's displacement.
+    let x_loads: Vec<i32> = mv.code.iter().filter_map(|i| match i.op { sm86::Op::Ldg { off, .. } if off % 4 == 0 && off < 32 => Some(off), _ => None }).collect();
+    for off in [4, 8, 12, 16, 20, 24, 28] {
+        assert!(x_loads.contains(&off), "x[xb + {}] at displacement {off}: {x_loads:?}", off / 4);
+    }
 }

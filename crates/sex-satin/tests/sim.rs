@@ -410,6 +410,16 @@ impl Gpu {
                     let v = (a as u64 * b).wrapping_add(cc);
                     set(&mut r, d, (v >> 32) as u32);
                 }
+                (_, 0x230) => {
+                    // HADD2.F32 d, -RZ, b.H0_H0 / .H1_H1: one half of b, exactly, as f32.
+                    assert_eq!(f(24, 8), 255, "HADD2.F32 a is -RZ");
+                    let sw = f(60, 2);
+                    assert!(sw == 2 || sw == 3, "HADD2.F32 swizzle");
+                    assert!(bit(72) && bit(78), "HADD2.F32 fields");
+                    let x = reg(&r, f(32, 8));
+                    let h = if sw == 3 { x >> 16 } else { x & 0xffff };
+                    set(&mut r, d, half_bits_to_f32(h as u16).to_bits());
+                }
                 (_, 0x245) => {
                     // I2FP.F32.U32 / .S32, round to nearest.
                     assert_eq!((f(75, 2), f(84, 2)), (2, 2), "I2FP sizes");
@@ -880,6 +890,64 @@ fn a_copy_under_an_if_in_a_loop_keeps_its_iteration() {
         assert_eq!(got[g as usize], 10 + g, "x for invocation {g}");
         for i in 0..3u32 {
             assert_eq!(got[(32 + g * 3 + i) as usize], i + 10 + g);
+        }
+    }
+}
+
+/// IEEE half to f32, exactly: normals, subnormals, zeros, infinities and NaNs.
+fn half_bits_to_f32(h: u16) -> f32 {
+    let sign = ((h >> 15) as u32) << 31;
+    let exp = ((h >> 10) & 0x1f) as u32;
+    let man = (h & 0x3ff) as u32;
+    let bits = match (exp, man) {
+        (0, 0) => sign,
+        (0, m) => {
+            // Subnormal: m * 2^-24, exact in f32.
+            let v = (m as f32) * f32::from_bits(0x3380_0000);
+            return if sign != 0 { -v } else { v };
+        }
+        (31, 0) => sign | 0x7f80_0000,
+        (31, m) => sign | 0x7f80_0000 | (m << 13),
+        (e, m) => sign | ((e + 112) << 23) | (m << 13),
+    };
+    f32::from_bits(bits)
+}
+
+#[test]
+fn unrolled_loops_fused_math_and_halves_compute_what_the_shader_says() {
+    let spv = sex_bobbin::spirv::words_from_bytes(include_bytes!("regress/unroll_fold_fuse.spv")).unwrap();
+    let k = compile(&spv).unwrap();
+    sex_bobbin::sched::verify(&k.code).unwrap();
+    // Only the 12-trip loop is still a loop; the 4-trip ones are straight-line code.
+    let bssy = k.code.iter().filter(|i| matches!(i.op, sex_bobbin::sm86::Op::Bssy { .. })).count();
+    assert_eq!(bssy, 1, "one loop left");
+    assert!(k.code.iter().any(|i| matches!(i.op, sex_bobbin::sm86::Op::Ffma { .. })), "t * 2 + x fuses");
+    assert!(k.code.iter().any(|i| matches!(i.op, sex_bobbin::sm86::Op::Hadd2F32 { .. })));
+
+    let xs: Vec<f32> = (0..128).map(|i| (i % 7) as f32 - 3.0).chain([1.0 + 1.0 / 4096.0, 1.0 + 1.0 / 4096.0, -1.0]).collect();
+    let halves = [0x3c00u16, 0x8000, 0x7c00, 0xfc00, 0x0001, 0x03ff, 0x7bff, 0x7e00];
+    let hs: Vec<u32> = (0..32).map(|g| halves[g % 8] as u32 | (halves[(g + 3) % 8] as u32) << 16).collect();
+    let mut cx = Ctx::new();
+    let xb = cx.buffer_u32(&xs.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    let hb = cx.buffer_u32(&hs);
+    let o = cx.buffer_u32(&[0u32; 32 * 6]);
+    let mut root = Root::default();
+    root.set_buffer(0, xb, xs.len() as u32 * 4).unwrap();
+    root.set_buffer(1, hb, 32 * 4).unwrap();
+    root.set_buffer(2, o, 32 * 6 * 4).unwrap();
+    cx.run(&k, &mut root, [1, 1, 1]);
+    let got = cx.read(o, 32 * 6);
+    // Small integers: every sum and product is exact, fused or not.
+    let p = xs[128] * xs[129] + xs[130];
+    assert_ne!(p, xs[128].mul_add(xs[129], xs[130]), "the test needs fusing to show");
+    for g in 0..32usize {
+        let x = |i: usize| xs[i];
+        let s: f32 = (0..4).map(|k| x(g * 4 + k) * (k + 1) as f32).sum();
+        let t = (0..4).rev().fold(0.0f32, |t, k| t * 2.0 + x(g * 4 + k));
+        let u: f32 = (0..12).map(|k| x((g + k) & 127)).sum();
+        let want = [s, t, u, half_bits_to_f32(halves[g % 8]), half_bits_to_f32(halves[(g + 3) % 8]), p];
+        for (n, w) in want.iter().enumerate() {
+            assert_eq!(got[g * 6 + n], w.to_bits(), "invocation {g} output {n}: {} vs {w}", f32::from_bits(got[g * 6 + n]));
         }
     }
 }
