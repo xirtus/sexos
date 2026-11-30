@@ -556,3 +556,58 @@ fn percentage_heights_resolve_against_definite_heights() {
     assert_eq!(b("m")[3], 200);
     assert!(b("g1")[3] < 200 && b("g2")[1] + b("g2")[3] <= 200 + 200);
 }
+
+#[test]
+fn supports_queries_preserve_fallback_for_missing_layout_features() {
+    let html = "<style>p { color: red }\
+        @supports (display: masonry) { p { color: blue } }\
+        @supports (display: flex) { p { color: green } }\
+        @supports not (display: masonry) { p { background-color: yellow } }\
+        @supports (display: flex) and (color: blue) { p { font-weight: bold } }\
+        @supports (display: flex) and (display: masonry) { p { color: black } }\
+        @supports (display: masonry) or (display: flex) { p { font-style: italic } }\
+        @supports (display: flex) or (display: masonry) and (color: blue) { p { color: black } }\
+        </style><p>fallback</p>";
+    let dom = parse::parse(html);
+    let styles = sex_html::styles(&dom, &[], 800, 600);
+    let p = styles[dom.find("p").unwrap()].as_ref().unwrap();
+    assert_eq!(p.color, 0xFF008000);
+    assert_eq!(p.background, 0xFFFFFF00);
+    assert!(p.bold);
+    assert!(p.italic);
+    assert!(css::supports_matches("(display: grid)"));
+    assert!(!css::supports_matches("(display: masonry)"));
+    assert!(!css::supports_matches("(unknown-property: value)"));
+    assert!(!css::supports_matches("(display: flex) and"));
+    assert!(css::supports_matches("((display: flex))"));
+    assert!(css::supports_matches("NOT (DISPLAY: MASONRY)"));
+}
+
+#[test]
+fn supports_handles_css_whitespace_and_bounded_nesting() {
+    for space in [" ", "\t", "\n", "\r", "\x0c"] {
+        assert!(css::supports_matches(&format!("NOT{space}(display: masonry)")));
+        assert!(css::supports_matches(&format!("(display:flex){space}and{space}(color:#AbCd)")));
+        assert!(css::supports_matches(&format!("(color:#xz0){space}or{space}(display:flex)")));
+    }
+    for query in ["not(display:masonry)", "(display:flex) and(display:flex)",
+                  "(display:flex) or invalid", "not (display:masonry) (display:flex)"] {
+        assert!(!css::supports_matches(query), "{query}");
+    }
+    let deep = format!("{}display:flex{}", "(".repeat(4096), ")".repeat(4096));
+    assert!(!css::supports_matches(&deep));
+    let css = format!("{}p{{color:red}}{}p{{color:blue}}",
+                      "@supports (display:flex){".repeat(1024), "}".repeat(1024));
+    assert_eq!(css::parse_sheet(&css, 800).rules.len(), 1);
+}
+
+#[test]
+fn servo_hex_colors_preserve_argb_bytes() {
+    for (value, expected) in [("#AbC", 0xffaabbcc), ("#abcd", 0xddaabbcc),
+                              ("#aBcDeF", 0xffabcdef), ("#AbCdEf01", 0x01abcdef)] {
+        assert_eq!(style::parse_color(value), Some(expected));
+    }
+    for value in ["#", "#12345", "#1122334z", "#ＦＦＦ"] {
+        assert_eq!(style::parse_color(value), None);
+    }
+}
