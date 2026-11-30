@@ -69,6 +69,8 @@ pub struct Document {
     pub fetches: Vec<FetchAsk>,
     /// Classic script resources: loaded/evaluated by the browser, not fetch().
     pub classic_scripts: Vec<ClassicScript>,
+    /// Pictures `<img>` elements outside the document asked for (op PICTURE).
+    pub picture_asks: Vec<String>,
     /// Loaded bodies the script has not taken yet, by request id.
     pub bodies: Vec<(u32, Vec<u8>)>,
     /// Video and audio requests not yet taken by the browser: (element, verb, argument).
@@ -227,7 +229,7 @@ fn rough_measure(font: &str, text: &str) -> i32 {
 
 impl Document {
     pub fn new(dom: Dom, url: &str, viewport: (i32, i32), clock: fn() -> u64) -> Self {
-        Self { #[cfg(feature = "jit-profile")] query_profile: Vec::new(), #[cfg(feature = "jit-profile")] profile_clock: None, selectors: Vec::new(), resource_owner: NEXT_RESOURCE_OWNER.fetch_add(1, Ordering::Relaxed), source_policies: Default::default(), source_policy_overflow: false, dom, url: String::from(url), viewport, dirty: false, log: Vec::new(), navigate: None, navigate_post: None, navigate_type: String::new(), referrer: String::new(), parent_origin: None, outbox: Vec::new(), rects: Vec::new(), layers: Vec::new(), pointer_events: Vec::new(), clock, canvas_queue: Vec::new(), measure: rough_measure, gl: Default::default(), pictures: Vec::new(), fetches: Vec::new(), classic_scripts: Vec::new(), bodies: Vec::new(), media: Vec::new(), media_bytes: Vec::new(), heads: Vec::new(), next_fetch: 0, cookies: None, wall: || 0, storage: None, ws_asks: Vec::new(), ws_in: Vec::new(), next_ws: 0, modules: Default::default(), modules_wanted: Vec::new(), import_map: Vec::new(), code_cache: None, capture: None, capture_asks: Vec::new(), capture_use: None, rtc: None, screen_use: None, recorders: Default::default(), audio: None, audio_alive: alloc::rc::Rc::new(()), ext_key: String::new(), ext_outbox: Vec::new(), ext_tab: String::new() }
+        Self { #[cfg(feature = "jit-profile")] query_profile: Vec::new(), #[cfg(feature = "jit-profile")] profile_clock: None, selectors: Vec::new(), resource_owner: NEXT_RESOURCE_OWNER.fetch_add(1, Ordering::Relaxed), source_policies: Default::default(), source_policy_overflow: false, dom, url: String::from(url), viewport, dirty: false, log: Vec::new(), navigate: None, navigate_post: None, navigate_type: String::new(), referrer: String::new(), parent_origin: None, outbox: Vec::new(), rects: Vec::new(), layers: Vec::new(), pointer_events: Vec::new(), clock, canvas_queue: Vec::new(), measure: rough_measure, gl: Default::default(), pictures: Vec::new(), fetches: Vec::new(), classic_scripts: Vec::new(), picture_asks: Vec::new(), bodies: Vec::new(), media: Vec::new(), media_bytes: Vec::new(), heads: Vec::new(), next_fetch: 0, cookies: None, wall: || 0, storage: None, ws_asks: Vec::new(), ws_in: Vec::new(), next_ws: 0, modules: Default::default(), modules_wanted: Vec::new(), import_map: Vec::new(), code_cache: None, capture: None, capture_asks: Vec::new(), capture_use: None, rtc: None, screen_use: None, recorders: Default::default(), audio: None, audio_alive: alloc::rc::Rc::new(()), ext_key: String::new(), ext_outbox: Vec::new(), ext_tab: String::new() }
     }
 
     /// Takes each element's laid-out box from the browser's layout, for
@@ -238,7 +240,8 @@ impl Document {
     }
     pub fn set_pointer_styles(&mut self, styles: &[Option<sex_html::style::Style>]) {
         self.pointer_events.clear();
-        self.pointer_events.extend(styles.iter().map(|s| s.as_ref().is_some_and(|s| s.pointer_events)));
+        // A visibility:hidden element has a box but takes no clicks.
+        self.pointer_events.extend(styles.iter().map(|s| s.as_ref().is_some_and(|s| s.pointer_events && !s.hidden)));
     }
     pub fn accepts_pointer(&self, node: NodeId) -> bool {
         self.pointer_events.get(node).copied().unwrap_or(true)
@@ -390,6 +393,10 @@ impl Page for Document {
                 // `file`: a Blob's whole bytes, played as a file (an object URL as `src`).
                 let index = if text(1) == "file" { MEDIA_FILE } else { text(1).parse().ok()? };
                 self.media_bytes.push((n, index, bytes.to_vec()));
+                return Some(Vec::new());
+            }
+            op::PICTURE => {
+                if self.picture_asks.len() < 256 && !text(0).is_empty() { self.picture_asks.push(String::from(text(0))); }
                 return Some(Vec::new());
             }
             op::RECORDER => {

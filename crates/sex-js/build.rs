@@ -64,8 +64,9 @@ fn main() {
             .arg("-isystem").arg(format!("{}/include", resource.trim()))
             .arg("-Inative/include").arg("-I").arg(&out)
             // Explicit bounds checks keep scripts inside linear memory; deep JS recursion
-            // stops at the call depth wasmi allows (1024), so native frames fit the stack.
-            .args(["-DWASM_RT_MEMCHECK_GUARD_PAGES=0", "-DWASM_RT_MEMCHECK_BOUNDS_CHECK=1", "-DWASM_RT_USE_MMAP=0", "-DWASM_RT_SKIP_SIGNAL_RECOVERY=1", "-DWASM_RT_MAX_CALL_STACK_DEPTH=1024"])
+            // stops at 4096 wasm calls (YouTube's search results nest deeper than 1024), which
+            // fits the 8 MiB stack Kaleidoscope links in.
+            .args(["-DWASM_RT_MEMCHECK_GUARD_PAGES=0", "-DWASM_RT_MEMCHECK_BOUNDS_CHECK=1", "-DWASM_RT_USE_MMAP=0", "-DWASM_RT_SKIP_SIGNAL_RECOVERY=1", "-DWASM_RT_MAX_CALL_STACK_DEPTH=4096"])
             .arg(&src).arg("-o").arg(&obj);
         assert!(cc.status().expect("clang").success(), "compiling {} failed", src.display());
         objs.push(obj);

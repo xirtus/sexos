@@ -28,7 +28,7 @@
   delete globalThis.__host;
   const OP = { LOG: 1, BY_ID: 2, QUERY: 3, INFO: 4, GET_ATTR: 5, SET_ATTR: 6, REMOVE_ATTR: 7, GET_TEXT: 8, SET_TEXT: 9,
     GET_HTML: 10, SET_HTML: 11, CREATE_ELEMENT: 12, CREATE_TEXT: 13, INSERT: 14, DETACH: 15, PARENT: 16, CHILDREN: 17,
-    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74 };
+    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91 };
   const nodes = new Map();
   const defaultChecked = new WeakMap();
 
@@ -38,7 +38,10 @@
     if (v instanceof Node) return '<' + v.nodeName.toLowerCase() + '>';
     try { const s = JSON.stringify(v); return s === undefined ? String(v) : s; } catch (e) { return String(v); }
   }
-  function log(level, args) { H(OP.LOG, level, Array.prototype.map.call(args, fmt).join(' ')); }
+  // Errors logged as errors carry their stack, as in other browsers' consoles: a
+  // custom element's connectedCallback failing inside a big site is otherwise untraceable.
+  function fmtError(v) { return v instanceof Error && v.stack ? v.name + ': ' + v.message + '\n' + v.stack : fmt(v); }
+  function log(level, args) { H(OP.LOG, level, Array.prototype.map.call(args, level === 2 ? fmtError : fmt).join(' ')); }
   const DOM_CODES = { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NotFoundError: 8,
     NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14, InvalidAccessError: 15,
     TypeMismatchError: 17, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22,
@@ -167,6 +170,40 @@
     }
   }
   class CustomEvent extends Event { constructor(type, init) { super(type, init); this.detail = init && init.detail !== undefined ? init.detail : null; } }
+  // The rest of the standard event interfaces. Sites name them as values even when they
+  // never fire (YouTube's decorators list `AnimationEvent` as a parameter type, so its
+  // whole app stopped at a ReferenceError and the page stayed blank).
+  function eventKind(name, base, fields) {
+    const k = class extends base {
+      constructor(type, init) {
+        super(type, init); init = init || {};
+        for (const f in fields) this[f] = init[f] !== undefined ? init[f] : fields[f];
+      }
+    };
+    defineOwn(k, 'name', { value: name, configurable: true });
+    return k;
+  }
+  const AnimationEvent = eventKind('AnimationEvent', Event, { animationName: '', elapsedTime: 0, pseudoElement: '' });
+  const TransitionEvent = eventKind('TransitionEvent', Event, { propertyName: '', elapsedTime: 0, pseudoElement: '' });
+  const ErrorEvent = eventKind('ErrorEvent', Event, { message: '', filename: '', lineno: 0, colno: 0, error: null });
+  const HashChangeEvent = eventKind('HashChangeEvent', Event, { oldURL: '', newURL: '' });
+  const PopStateEvent = eventKind('PopStateEvent', Event, { state: null });
+  const PageTransitionEvent = eventKind('PageTransitionEvent', Event, { persisted: false });
+  const StorageEvent = eventKind('StorageEvent', Event, { key: null, oldValue: null, newValue: null, url: '', storageArea: null });
+  const ProgressEvent = eventKind('ProgressEvent', Event, { lengthComputable: false, loaded: 0, total: 0 });
+  const BeforeUnloadEvent = eventKind('BeforeUnloadEvent', Event, {});
+  const SecurityPolicyViolationEvent = eventKind('SecurityPolicyViolationEvent', Event, { blockedURI: '', violatedDirective: '', effectiveDirective: '', originalPolicy: '', disposition: 'enforce', statusCode: 0 });
+  const FormDataEvent = eventKind('FormDataEvent', Event, { formData: null });
+  const ToggleEvent = eventKind('ToggleEvent', Event, { oldState: '', newState: '' });
+  const TrackEvent = eventKind('TrackEvent', Event, { track: null });
+  const MediaQueryListEvent = eventKind('MediaQueryListEvent', Event, { media: '', matches: false });
+  const DeviceOrientationEvent = eventKind('DeviceOrientationEvent', Event, { alpha: null, beta: null, gamma: null, absolute: false });
+  const DeviceMotionEvent = eventKind('DeviceMotionEvent', Event, { acceleration: null, accelerationIncludingGravity: null, rotationRate: null, interval: 0 });
+  const GamepadEvent = eventKind('GamepadEvent', Event, { gamepad: null });
+  const CompositionEvent = eventKind('CompositionEvent', UIEvent, { data: '' });
+  const TouchEvent = eventKind('TouchEvent', UIEvent, { touches: [], targetTouches: [], changedTouches: [], ctrlKey: false, shiftKey: false, altKey: false, metaKey: false });
+  const ClipboardEvent = eventKind('ClipboardEvent', Event, { clipboardData: null });
+  const DragEvent = eventKind('DragEvent', MouseEvent, { dataTransfer: null });
 
   class EventTarget {
     addEventListener(type, fn, opts) {
@@ -344,25 +381,34 @@
   }
 
   // ---- Nodes ----
+  let nodeRemove, nodeInsert;
+  const realShadows = new WeakSet();
+  function kids(n) { if (n instanceof HTMLTemplateElement && !n._sxContent) n.content; const c = list(H(OP.CHILDREN, n._id)); return n._shadow ? c.filter(x => x !== n._shadow) : c; }
+  function parentOf(n) { return n._id === undefined ? null : wrap(H(OP.PARENT, n._id)); }
   class Node extends EventTarget {
     constructor(id) { super(); this._id = id; }
     get nodeType() { return 1; }
     get ownerDocument() { return document; }
     get baseURI() { return document.baseURI; }
-    get parentNode() { return wrap(H(OP.PARENT, this._id)); }
-    get parentElement() { const p = this.parentNode; return p && p.nodeType === 1 ? p : null; }
-    get childNodes() { const c = list(H(OP.CHILDREN, this._id)); return this._shadow ? c.filter(x => x !== this._shadow) : c; }
-    get firstChild() { const c = this.childNodes; return c[0] || null; }
-    get lastChild() { const c = this.childNodes; return c[c.length - 1] || null; }
-    hasChildNodes() { return this.childNodes.length > 0; }
+    // These read the tree itself, never another overridable property: ShadyDOM
+    // (YouTube) copies them as the "native" accessors and then gives shadow roots
+    // and hosts their own childNodes, so a getter built on this.childNodes walked
+    // ShadyDOM's logical tree instead of the real one and drew nothing.
+    get parentNode() { return parentOf(this); }
+    get parentElement() { const p = parentOf(this); return p && p.nodeType === 1 ? p : null; }
+    get childNodes() { return kids(this); }
+    get firstChild() { return kids(this)[0] || null; }
+    get lastChild() { const c = kids(this); return c[c.length - 1] || null; }
+    hasChildNodes() { return kids(this).length > 0; }
     _sibling(d, elementsOnly) {
-      const p = this.parentNode; if (!p) return null;
-      const c = elementsOnly ? p.children : p.childNodes; const i = c.indexOf(this);
+      const p = parentOf(this); if (!p) return null;
+      let c = kids(p); if (elementsOnly) c = c.filter(n => n.nodeType === 1);
+      const i = c.indexOf(this);
       return c[i + d] || null;
     }
     get nextSibling() { return this._sibling(1, false); }
     get previousSibling() { return this._sibling(-1, false); }
-    get isConnected() { for (let n = this; n; n = n instanceof ShadowRoot ? n.host : n.parentNode) if (n === document) return true; return false; }
+    get isConnected() { for (let n = this; n; n = realShadows.has(n) ? n.host : parentOf(n)) if (n === document) return true; return false; }
     get textContent() { return H(OP.GET_TEXT, this._id); }
     set textContent(v) {
       v = v === null || v === undefined ? '' : String(v);
@@ -378,16 +424,18 @@
     }
     get nodeValue() { return null; }
     set nodeValue(v) {}
-    appendChild(c) { return this.insertBefore(c, null); }
+    appendChild(c) { return nodeInsert.call(this, c, null); }
     insertBefore(c, ref) {
-      if (c instanceof DocumentFragment && !(c instanceof ShadowRoot)) { for (const k of c.childNodes) this.insertBefore(k, ref); return c; }
+      if (c instanceof DocumentFragment && !realShadows.has(c)) { for (const k of list(H(OP.CHILDREN, c._id))) nodeInsert.call(this, k, ref); return c; }
       if (ref === undefined) ref = null;
       if (ref === c) return c;
       if (c.contains(this) || (this instanceof ShadowRoot && c.contains(this.host))) throw domError('The new child element contains the parent.', 'HierarchyRequestError');
       if (ref && ref.parentNode !== this) throw domError('The node before which the new node is to be inserted is not a child of this node.', 'NotFoundError');
       const old = c.parentNode;
       const watched = mutWatched();
-      if (old && (watched || customByName.size)) old.removeChild(c);
+      // The DOM's own removal: a page or polyfill (ShadyDOM) may have replaced the
+      // parent's removeChild with its own bookkeeping.
+      if (old && (watched || customByName.size)) nodeRemove.call(old, c);
       const prev = watched ? (ref ? ref.previousSibling : this.lastChild) : null;
       check(H(OP.INSERT, this._id, c._id, ref ? ref._id : ''));
       if (customByName.size && c.nodeType === 1 && c.isConnected) connected(c);
@@ -412,6 +460,19 @@
       holder.innerHTML = this.outerHTML;
       const c = holder.firstChild;
       if (c) { H(OP.DETACH, c._id); if (!deep) c.textContent = ''; }
+      // Templates keep their content in a fragment (see HTMLTemplateElement), which
+      // markup leaves out: copy each one the page has read into its twin.
+      if (c && deep && this.nodeType === 1) {
+        const from = this.localName === 'template' ? [this] : this.querySelectorAll('template');
+        if (from.length) {
+          const to = c.localName === 'template' ? [c] : c.querySelectorAll('template');
+          for (let i = 0; i < from.length && i < to.length; i++) {
+            const f = from[i]._sxContent;
+            if (f && to[i] !== from[i]) to[i].content.appendChild(f.cloneNode(true));
+          }
+        }
+        upgradeTree(c);
+      }
       return c;
     }
     getRootNode(o) { let n = this; for (;;) { while (n.parentNode) n = n.parentNode; if (o && o.composed && n instanceof ShadowRoot) n = n.host; else return n; } }
@@ -425,6 +486,7 @@
       return +H(OP.POSITION, this._id, o._id);
     }
   }
+  nodeRemove = Node.prototype.removeChild; nodeInsert = Node.prototype.insertBefore;
   // Inserting into a host never puts nodes before its (flattened) shadow root, and
   // replacing all its children keeps the shadow root.
   function keepShadow(n) {
@@ -482,7 +544,7 @@
 
   // Shared by Element, Document and DocumentFragment.
   const ParentMixin = {
-    get children() { return this.childNodes.filter(n => n.nodeType === 1); },
+    get children() { return kids(this).filter(n => n.nodeType === 1); },
     get childElementCount() { return this.children.length; },
     get firstElementChild() { return this.children[0] || null; },
     get lastElementChild() { const c = this.children; return c[c.length - 1] || null; },
@@ -591,6 +653,7 @@
       const old = watched ? this.getAttribute(n) : null;
       check(H(OP.SET_ATTR, this._id, n, v));
       if (watched) { mutation('attributes', this, { attributeName: n, oldValue: old }); attributeChanged(this, n, old, v); }
+      if (this instanceof HTMLImageElement && n.toLowerCase() === 'src') pictureAsked(this, v);
     }
     removeAttribute(n) {
       n = String(n);
@@ -611,7 +674,19 @@
       return want;
     }
     getAttributeNames() { const s = H(OP.ATTR_NAMES, this._id); return s ? s.split('\n') : []; }
-    get attributes() { return this.getAttributeNames().map(name => ({ name, value: this.getAttribute(name) })); }
+    // A snapshot NamedNodeMap: a list of { name, value } with its lookup methods
+    // (YouTube's Wiz components ask attributes.getNamedItem).
+    get attributes() {
+      const el = this, list = this.getAttributeNames().map(name => ({ name, localName: name, value: this.getAttribute(name), ownerElement: el, namespaceURI: null, prefix: null, specified: true }));
+      const named = n => list.find(a => a.name === String(n).toLowerCase()) || list.find(a => a.name === String(n)) || null;
+      defineOwn(list, 'getNamedItem', { value: named });
+      defineOwn(list, 'getNamedItemNS', { value: (ns, n) => named(n) });
+      defineOwn(list, 'item', { value: i => list[i] || null });
+      defineOwn(list, 'setNamedItem', { value: a => { const old = named(a.name); el.setAttribute(a.name, a.value); return old; } });
+      defineOwn(list, 'removeNamedItem', { value: n => { const old = named(n); if (!old) throw domError('No such attribute', 'NotFoundError'); el.removeAttribute(n); return old; } });
+      for (const a of list) if (!/^\d/.test(a.name) && !(a.name in list)) defineOwn(list, a.name, { value: a, configurable: true });
+      return list;
+    }
     get id() { return this.getAttribute('id') || ''; }
     set id(v) { this.setAttribute('id', v); }
     get className() { return this.getAttribute('class') || ''; }
@@ -628,7 +703,7 @@
       if (customByName.size) for (const c of this.childNodes) disconnected(c);
       replacingChildren(this, () => H(OP.SET_HTML, this._id, String(v)));
       keepShadow(this);
-      if (customByName.size && this.isConnected) connected(this);
+      if (customByName.size) { if (this.isConnected) connected(this); else upgradeTree(this); }
     }
     get outerHTML() {
       const s = H(OP.GET_HTML, this._id, '1');
@@ -735,14 +810,67 @@
   class HTMLAnchorElement extends HTMLElement {
     get href() { const h = this.getAttribute('href'); return h === null ? '' : resolveUrl(h); }
     set href(v) { this.setAttribute('href', v); }
+    toString() { return this.href; }
+  }
+  // The URL parts of a link (pathname, search, ...), read and written through its
+  // href, as sites use an <a> to parse URLs (YouTube's router does).
+  for (const part of ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin', 'username', 'password']) {
+    Object.defineProperty(HTMLAnchorElement.prototype, part, {
+      get() { let u; try { u = new URL(this.href); } catch (_) { return part === 'origin' ? 'null' : ''; } return u[part]; },
+      set(v) { if (part === 'origin') return; let u; try { u = new URL(this.href); } catch (_) { return; } u[part] = v; this.setAttribute('href', u.href); },
+      configurable: true, enumerable: true,
+    });
   }
   reflect(HTMLAnchorElement, ['target', 'rel', 'download']);
+  // Pictures as the browser loaded them, by `src` as written: [ok, width, height].
+  // Elements hear `load` (or `error`) when theirs lands; sites show a picture only
+  // then (YouTube keeps each one hidden until its load event).
+  const pictureState = new Map();
+  const pictureWaiting = new Map();
+  function pictureAsked(img, src) {
+    if (!src) return;
+    const st = pictureState.get(src);
+    if (st) { setTimeout(() => { if (img.getAttribute('src') === src) img.dispatchEvent(new Event(st[0] ? 'load' : 'error')); }, 0); return; }
+    // The browser finds pictures in the document itself; others it is told about.
+    if (!img.isConnected) {
+      let list = pictureWaiting.get(src);
+      if (!list) { list = []; pictureWaiting.set(src, list); H(OP.PICTURE, src); }
+      if (list.length < 64 && !list.includes(img)) list.push(img);
+    }
+  }
+  function picturesLanded(lines) {
+    const landed = new Map();
+    for (const line of lines) {
+      const f = line.split('\t');
+      if (!f[0]) continue;
+      pictureState.set(f[0], [f[1] === '1', +f[2] || 0, +f[3] || 0]);
+      landed.set(f[0], f[1] === '1');
+    }
+    if (!landed.size) return;
+    const els = [];
+    for (const img of document.querySelectorAll('img')) { const src = img.getAttribute('src'); if (landed.has(src)) els.push([img, src]); }
+    for (const [src, list] of pictureWaiting) {
+      if (!landed.has(src)) continue;
+      pictureWaiting.delete(src);
+      for (const img of list) if (!els.some(e => e[0] === img)) els.push([img, src]);
+    }
+    for (const [img, src] of els) img.dispatchEvent(new Event(landed.get(src) ? 'load' : 'error'));
+  }
   class HTMLImageElement extends HTMLElement {
     get src() { const h = this.getAttribute('src'); return h === null ? '' : resolveUrl(h); }
     set src(v) { this.setAttribute('src', v); }
-    get complete() { return true; }
-    get naturalWidth() { return this.offsetWidth; }
-    get naturalHeight() { return this.offsetHeight; }
+    get currentSrc() { return this.src; }
+    get complete() { const s = this.getAttribute('src'); return !s || pictureState.has(s); }
+    get naturalWidth() { const st = pictureState.get(this.getAttribute('src')); return st && st[0] ? st[1] : 0; }
+    get naturalHeight() { const st = pictureState.get(this.getAttribute('src')); return st && st[0] ? st[2] : 0; }
+    decode() {
+      return new Promise((resolve, reject) => {
+        const s = this.getAttribute('src'), st = pictureState.get(s);
+        if (st) { st[0] ? resolve() : reject(domError('The source image cannot be decoded.', 'EncodingError')); return; }
+        const done = e => { this.removeEventListener('load', done); this.removeEventListener('error', done); e.type === 'load' ? resolve() : reject(domError('The source image cannot be decoded.', 'EncodingError')); };
+        this.addEventListener('load', done); this.addEventListener('error', done);
+      });
+    }
   }
   reflect(HTMLImageElement, ['alt', 'width', 'height']);
   // ---- Forms ----
@@ -1061,7 +1189,28 @@
   }
   reflect(HTMLButtonElement, ['name', 'value']);
   class HTMLTemplateElement extends HTMLElement {
-    get content() { const f = document.createDocumentFragment(); f.innerHTML = this.innerHTML; return f; }
+    // One fragment per template, kept: pages change it and stamp it later. A new
+    // fragment parsed on every read made Polymer (YouTube) prepare one copy and stamp
+    // another, so its node indexes missed and the app died with a blank page. The
+    // parser puts a template's children under the element; the first read moves them
+    // into the fragment, so selectors and custom element upgrades skip them, as the
+    // spec has it.
+    get content() {
+      let f = this._sxContent;
+      if (!f) {
+        f = document.createDocumentFragment();
+        defineOwn(this, '_sxContent', { value: f, configurable: true });
+        while (this.firstChild) f.appendChild(this.firstChild);
+      }
+      return f;
+    }
+    get innerHTML() { return this.content.innerHTML; }
+    set innerHTML(v) { this.content.innerHTML = v; }
+    cloneNode(deep) {
+      const copy = super.cloneNode(false);
+      if (deep) copy.content.appendChild(this.content.cloneNode(true));
+      return copy;
+    }
   }
   class HTMLCanvasElement extends HTMLElement {
     get width() { return +(this.getAttribute('width') || 300); }
@@ -2867,9 +3016,13 @@
     getElementById(id) { return this.querySelector('#' + CSS.escape(String(id))); }
   }
   mix(DocumentFragment, ParentMixin);
+  // Shadow roots this prelude made. A fragment that ShadyDOM (YouTube) turns into a
+  // "shadow root" by swapping its prototype is still a fragment to the DOM: inserting
+  // it moves its children, which is how its shadow content reaches the page.
   class ShadowRoot extends DocumentFragment {
     constructor(host, init) {
       super('sx-shadow');
+      realShadows.add(this);
       nodes.set(this._id, this);
       this.host = host; this.mode = init.mode; this.delegatesFocus = !!init.delegatesFocus;
       this.slotAssignment = init.slotAssignment || 'named'; this.clonable = !!init.clonable; this.serializable = !!init.serializable;
@@ -2881,7 +3034,7 @@
     set innerHTML(v) {
       if (customByName.size) for (const c of this.childNodes) disconnected(c);
       replacingChildren(this, () => H(OP.SET_HTML, this._id, String(v)));
-      if (customByName.size && this.isConnected) connected(this);
+      if (customByName.size) { if (this.isConnected) connected(this); else upgradeTree(this); }
     }
     set textContent(v) {
       if (customByName.size) for (const c of this.childNodes) disconnected(c);
@@ -2976,6 +3129,12 @@
     get images() { return this.querySelectorAll('img'); }
     get links() { return this.querySelectorAll('a[href]'); }
     get scripts() { return this.querySelectorAll('script'); }
+    // In a browser document.all is an odd collection that tests as undefined yet is not
+    // === undefined. Code relies on both (Polymer's sanitizer: v || v === document.all
+    // decides what to check, so undefined compared equal and every unset binding, such as
+    // YouTube's hidden="[[data.hideContents]]", became "zClosurez" and hid the results).
+    // null keeps both: falsy, == undefined, !== undefined.
+    get all() { return null; }
     get implementation() { return implementation; }
     get fonts() { return fonts; }
     createTreeWalker(root, what, filter) { return new TreeWalker(root, what, filter); }
@@ -4674,14 +4833,32 @@
   function fetch(input, init) {
     init = init || {};
     const isReq = input instanceof Request;
+    const slots = isReq ? requestSlots.get(input) : undefined;
     const like = isReq || (input && typeof input === 'object' && 'url' in input);
-    const url = String(like ? input.url : input);
-    const method = String(init.method || (like && input.method) || 'GET').toUpperCase();
-    const headers = new Headers(init.headers || (like && input.headers) || undefined);
+    const from = slots || input;
+    const url = String(like ? from.url : input);
+    const method = String(init.method || (like && from.method) || 'GET').toUpperCase();
+    const headers = new Headers(init.headers || (like && from.headers) || undefined);
     const body = init.body !== undefined ? init.body : isReq ? input._src : like ? input.body : undefined;
-    const signal = init.signal || (like ? input.signal : undefined);
-    const credentials = String(init.credentials || (like && input.credentials) || 'same-origin') === 'include';
+    const signal = init.signal || (like ? from.signal : undefined);
+    const credentials = String(init.credentials || (like && from.credentials) || 'same-origin') === 'include';
     if (signal && signal.aborted) return Promise.reject(signal.reason);
+    // data: addresses are answered here, as a browser does, without the network.
+    if (/^data:/i.test(url)) {
+      const comma = url.indexOf(',');
+      if (comma < 0) return Promise.reject(new TypeError('Failed to fetch'));
+      const meta = url.slice(5, comma), payload = url.slice(comma + 1);
+      const b64 = /;base64$/i.test(meta);
+      let bytes;
+      try {
+        if (b64) { const bin = atob(decodeURIComponent(payload).replace(/\s+/g, '')); bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); }
+        else bytes = new TextEncoder().encode(decodeURIComponent(payload));
+      } catch (e) { return Promise.reject(new TypeError('Failed to fetch')); }
+      const type = (b64 ? meta.slice(0, -7) : meta) || 'text/plain;charset=US-ASCII';
+      const r = new Response(bytes, { status: 200, statusText: 'OK', headers: { 'content-type': type } });
+      try { Object.defineProperty(r, 'url', { value: url, configurable: true }); } catch (e) {}
+      return Promise.resolve(r);
+    }
     const send = body => new Promise((resolve, reject) => {
       let id = null;
       // An aborted load is forgotten; the browser drops its body when it comes.
@@ -4699,6 +4876,11 @@
     });
     return body instanceof ReadableStream ? readAll(body).then(send) : send(body);
   }
+  // What a Request was made with, out of the page's reach: fetch uses these, as a
+  // browser uses its internal slots. YouTube checks for a patched fetch by redefining
+  // url/method on a data: Request and expecting the data: answer; reading the
+  // properties instead POSTed to its player address, failed, and played nothing.
+  const requestSlots = new WeakMap();
   class Request {
     constructor(input, init) {
       init = init || {};
@@ -4715,11 +4897,14 @@
       if (body !== null && body !== undefined && (this.method === 'GET' || this.method === 'HEAD')) throw new TypeError('Request with GET/HEAD method cannot have body.');
       this._src = body === undefined || body === null ? null : body instanceof URLSearchParams ? body.toString() : body;
       if (this._src !== null) bodyType(body, this.headers);
+      requestSlots.set(this, { url: this.url, method: this.method, headers: this.headers, signal: this.signal, credentials: this.credentials });
     }
     clone() {
       const c = Object.create(Request.prototype);
       Object.assign(c, this, { headers: new Headers(this.headers), _used: false, _stream: null, _id: null });
       c._src = this._split();
+      const slots = requestSlots.get(this);
+      if (slots) requestSlots.set(c, Object.assign({}, slots, { headers: c.headers }));
       return c;
     }
   }
@@ -4935,7 +5120,22 @@
   // ---- Custom elements ----
   const customByName = new Map(), customByClass = new Map(), customWaiting = new Map();
   let upgrading = null;
+  // Builds every custom element under `root` now, in tree order, as a browser does at
+  // the end of importNode/cloneNode/innerHTML. Built lazily (when a script first
+  // touched one), Polymer elements met the wrong host: YouTube's buttons registered
+  // with whichever element was stamping at the time and became ready before they had
+  // any content. Template contents are inert and stay unbuilt.
+  function inertTemplates(root) {
+    if (root.localName === 'template') { root.content; return; }
+    if (root.querySelectorAll) for (const t of root.querySelectorAll('template')) t.content;
+  }
+  function upgradeTree(root) {
+    if (!customByName.size || !root || !root.querySelectorAll) return;
+    inertTemplates(root);
+    root.querySelectorAll('*');
+  }
   function connected(root) {
+    inertTemplates(root);
     const all = [root, ...(root.querySelectorAll ? root.querySelectorAll('*') : [])];
     for (const el of all) if (customByName.has(el.localName) && typeof el.connectedCallback === 'function' && !el._sxConnected) {
       el._sxConnected = true;
@@ -4975,64 +5175,79 @@
 
   // ---- Smaller browser APIs ----
   const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  // Built in pieces and joined: adding to one string each step copied it every time.
   function btoa(s) {
     s = String(s);
-    let out = '';
+    const out = [];
     for (let i = 0; i < s.length; i += 3) {
       const a = s.charCodeAt(i), b = s.charCodeAt(i + 1), c = s.charCodeAt(i + 2);
       if (a > 255 || b > 255 || c > 255) throw domError('The string to be encoded contains characters outside of the Latin1 range.');
       const n = (a << 16) | ((b || 0) << 8) | (c || 0);
-      out += B64[n >> 18] + B64[(n >> 12) & 63] + (i + 1 < s.length ? B64[(n >> 6) & 63] : '=') + (i + 2 < s.length ? B64[n & 63] : '=');
+      out.push(B64[n >> 18] + B64[(n >> 12) & 63] + (i + 1 < s.length ? B64[(n >> 6) & 63] : '=') + (i + 2 < s.length ? B64[n & 63] : '='));
     }
-    return out;
+    return out.join('');
+  }
+  const B64_INDEX = new Int16Array(128).fill(-1);
+  for (let i = 0; i < 64; i++) B64_INDEX[B64.charCodeAt(i)] = i;
+  function latin1(codes, n) {
+    const parts = [];
+    for (let i = 0; i < n; i += 8192) parts.push(String.fromCharCode.apply(null, codes.subarray(i, Math.min(n, i + 8192))));
+    return parts.join('');
   }
   function atob(s) {
     s = String(s).replace(/[\t\n\f\r ]/g, '').replace(/-/g, '+').replace(/_/g, '/');
     if (s.length % 4 === 0) s = s.replace(/==?$/, '');
     if (s.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(s)) throw domError('The string to be decoded is not correctly encoded.');
-    let out = '', bits = 0, acc = 0;
+    const out = new Uint8Array((s.length * 3) >> 2);
+    let bits = 0, acc = 0, n = 0;
     for (let i = 0; i < s.length; i++) {
-      acc = (acc << 6) | B64.indexOf(s[i]); bits += 6;
-      if (bits >= 8) { bits -= 8; out += String.fromCharCode((acc >> bits) & 255); }
+      acc = ((acc << 6) | B64_INDEX[s.charCodeAt(i)]) & 0xFFFFFF; bits += 6;
+      if (bits >= 8) { bits -= 8; out[n++] = (acc >> bits) & 255; }
     }
-    return out;
+    return latin1(out, n);
+  }
+  // UTF-8 both ways is the engine's (a byte at a time in script took seconds on a
+  // large response).
+  function decodeView(buf) {
+    const b = buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength === undefined ? buf.length : buf.byteLength);
+    return b;
+  }
+  function wholeBuffer(b) { return b.byteOffset === 0 && b.buffer instanceof ArrayBuffer && b.byteLength === b.buffer.byteLength ? b.buffer : b.slice().buffer; }
+  function utf8Decode(b) {
+    if (!b.length) return '';
+    const out = H(OP.UTF8_DECODE, wholeBuffer(b));
+    return out == null ? '' : out;
+  }
+  function utf8Encode(s) {
+    if (!s.length) return new Uint8Array(0);
+    const out = H(OP.UTF8_ENCODE | 0x10000, s);
+    return out == null ? new Uint8Array(0) : new Uint8Array(out);
   }
   class TextEncoder {
     get encoding() { return 'utf-8'; }
-    encode(s) {
-      s = s === undefined ? '' : String(s);
-      const out = [];
-      for (const ch of s) {
-        let c = ch.codePointAt(0);
-        if (c >= 0xD800 && c <= 0xDFFF) c = 0xFFFD;
-        if (c < 0x80) out.push(c);
-        else if (c < 0x800) out.push(0xC0 | (c >> 6), 0x80 | (c & 63));
-        else if (c < 0x10000) out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-        else out.push(0xF0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-      }
-      return new Uint8Array(out);
+    encode(s) { return utf8Encode(s === undefined ? '' : String(s)); }
+    encodeInto(s, dest) {
+      const b = utf8Encode(String(s));
+      let n = Math.min(b.length, dest.length);
+      // Whole characters only.
+      if (n < b.length) while (n > 0 && (b[n] & 0xC0) === 0x80) n--;
+      dest.set(b.subarray(0, n));
+      return { read: n === b.length ? String(s).length : utf8Decode(b.subarray(0, n)).length, written: n };
     }
   }
   class TextDecoder {
-    constructor(label) { this.encoding = String(label || 'utf-8').toLowerCase().replace('utf8', 'utf-8'); }
+    constructor(label, options) {
+      this.encoding = String(label || 'utf-8').trim().toLowerCase().replace('utf8', 'utf-8').replace('unicode-1-1-utf-8', 'utf-8');
+      this.fatal = !!(options && options.fatal);
+      this.ignoreBOM = !!(options && options.ignoreBOM);
+    }
     decode(buf) {
       if (buf === undefined) return '';
-      const b = buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength === undefined ? buf.length : buf.byteLength);
-      if (this.encoding !== 'utf-8') { let o = ''; for (let i = 0; i < b.length; i++) o += String.fromCharCode(b[i]); return o; }
-      let out = '', i = b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF ? 3 : 0;
-      while (i < b.length) {
-        const c = b[i];
-        let cp, n;
-        if (c < 0x80) { cp = c; n = 1; }
-        else if (c >= 0xC2 && c < 0xE0) { cp = c & 31; n = 2; }
-        else if (c >= 0xE0 && c < 0xF0) { cp = c & 15; n = 3; }
-        else if (c >= 0xF0 && c < 0xF5) { cp = c & 7; n = 4; }
-        else { out += '\uFFFD'; i++; continue; }
-        let ok = i + n <= b.length;
-        for (let k = 1; ok && k < n; k++) { if ((b[i + k] & 0xC0) !== 0x80) ok = false; else cp = (cp << 6) | (b[i + k] & 63); }
-        if (!ok) { out += '\uFFFD'; i++; continue; }
-        out += String.fromCodePoint(cp); i += n;
-      }
+      const b = decodeView(buf);
+      if (this.encoding !== 'utf-8') return latin1(b, b.length);
+      let out = utf8Decode(b);
+      if (!this.ignoreBOM && out.charCodeAt(0) === 0xFEFF) out = out.slice(1);
+      if (this.fatal && out.indexOf('\uFFFD') >= 0 && utf8Encode(out).length !== b.length - (b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF && !this.ignoreBOM ? 3 : 0)) throw new TypeError('The encoded data was not valid.');
       return out;
     }
   }
@@ -5498,19 +5713,75 @@
   class File extends Blob { constructor(parts, name, opts) { super(parts, opts); this.name = String(name); this.lastModified = Date.now(); } }
   // Observers: everything counts as on screen and at its laid-out size, once, soon after
   // it is observed (pages use them to start lazy loading and animations).
+  // Watched elements are checked against the viewport after layouts (every 100 ms while
+  // any are watched): an entry goes out when one first has a box and whenever it moves
+  // in or out of view. Pages act only on entries with a real size: YouTube's
+  // thumbnails ask for intersectionRect.height > 0 before they set a src, so the old
+  // "everything intersects at once, before layout" answer left them empty.
+  const ioAll = new Set(), ioSince = new WeakMap();
+  let ioTimer = null;
+  function ioMargin(m, w, h) {
+    const p = String(m || '0px').trim().split(/\s+/).map((v, i) => { const n = parseFloat(v) || 0; return /%$/.test(v) ? n / 100 * (i % 2 ? w : h) : n; });
+    const [t, r = t, b = t, l = r] = p;
+    return { t, r, b, l };
+  }
+  function ioSweep() {
+    ioTimer = null;
+    const vw = view(), W = +vw[0] || 0, Hh = +vw[1] || 0;
+    // Before any layout (or without one, as in tests) entries go out at once.
+    const de = document.documentElement, laidOut = !!de && de.getBoundingClientRect().height > 0;
+    for (const io of ioAll) {
+      const m = ioMargin(io.rootMargin, W, Hh);
+      const rootR = io.root && io.root.getBoundingClientRect ? io.root.getBoundingClientRect() : { left: 0, top: 0, right: W, bottom: Hh, width: W, height: Hh };
+      const out = [];
+      for (const [el, was] of io._els) {
+        if (!el.isConnected) continue;
+        const r = el.getBoundingClientRect();
+        // Not laid out yet: wait for a layout (up to a second) before the first entry.
+        if (was === undefined && r.width === 0 && r.height === 0 && laidOut && performance.now() - (ioSince.get(el) || 0) < 1000) continue;
+        const L = Math.max(r.left, rootR.left - m.l), T = Math.max(r.top, rootR.top - m.t);
+        const R = Math.min(r.right, rootR.right + m.r), B = Math.min(r.bottom, rootR.bottom + m.b);
+        const iw = Math.max(0, R - L), ih = Math.max(0, B - T);
+        const inside = R >= L && B >= T && (iw > 0 || ih > 0 || (r.width === 0 && r.height === 0));
+        const area = r.width * r.height;
+        const ratio = inside ? (area > 0 ? iw * ih / area : 1) : 0;
+        // An element seen at zero size is reported again once it has an area in view.
+        const state = inside ? (iw > 0 && ih > 0 ? 2 : 1) : 0;
+        if (was !== undefined && was === state) continue;
+        io._els.set(el, state);
+        const ir = inside ? new DOMRectReadOnly(L, T, iw, ih) : new DOMRectReadOnly(0, 0, 0, 0);
+        out.push(new IntersectionObserverEntry({ target: el, isIntersecting: inside, intersectionRatio: ratio, boundingClientRect: r, intersectionRect: ir, rootBounds: rootR, time: performance.now(), isVisible: inside }));
+      }
+      if (out.length) { try { io._cb(out, io); } catch (e) { log(2, [e]); } }
+    }
+    if (ioAll.size && !ioTimer) ioTimer = setTimeout(ioSweep, 100);
+  }
+  // Pages test 'isIntersecting' in IntersectionObserverEntry.prototype; without it
+  // YouTube loads a polyfill that measures with documentElement.clientHeight and
+  // never sees anything in view.
+  class IntersectionObserverEntry {
+    constructor(init) { this._i = init || {}; }
+    get target() { return this._i.target; }
+    get isIntersecting() { return !!this._i.isIntersecting; }
+    get intersectionRatio() { return this._i.intersectionRatio || 0; }
+    get boundingClientRect() { return this._i.boundingClientRect; }
+    get intersectionRect() { return this._i.intersectionRect; }
+    get rootBounds() { return this._i.rootBounds; }
+    get time() { return this._i.time; }
+    get isVisible() { return !!this._i.isVisible; }
+  }
+  function ioSoon() { if (!ioTimer) ioTimer = setTimeout(ioSweep, 0); }
   class IntersectionObserver {
-    constructor(cb, opts) { this._cb = cb; this._els = new Set(); this.root = (opts && opts.root) || null; this.rootMargin = (opts && opts.rootMargin) || '0px'; this.thresholds = [].concat((opts && opts.threshold) || 0); }
+    constructor(cb, opts) { this._cb = cb; this._els = new Map(); this.root = (opts && opts.root) || null; this.rootMargin = (opts && opts.rootMargin) || '0px'; this.thresholds = [].concat((opts && opts.threshold) || 0); }
     observe(el) {
       if (!el || this._els.has(el)) return;
-      this._els.add(el);
-      setTimeout(() => {
-        if (!this._els.has(el)) return;
-        const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 };
-        try { this._cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r, rootBounds: null, time: performance.now() }], this); } catch (e) { log(2, [e]); }
-      }, 0);
+      this._els.set(el, undefined);
+      ioSince.set(el, performance.now());
+      ioAll.add(this);
+      ioSoon();
     }
-    unobserve(el) { this._els.delete(el); }
-    disconnect() { this._els.clear(); }
+    unobserve(el) { this._els.delete(el); if (!this._els.size) ioAll.delete(this); }
+    disconnect() { this._els.clear(); ioAll.delete(this); }
     takeRecords() { return []; }
   }
   class ResizeObserver {
@@ -5683,7 +5954,10 @@
     getComputedStyle: el => el.style,
     matchMedia: q => ({ matches: false, media: q, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }),
     scrollTo() {}, scrollBy() {}, scroll() {}, focus() {}, blur() {},
-    Event, UIEvent, MouseEvent, PointerEvent, WheelEvent, FocusEvent, KeyboardEvent, CustomEvent, PromiseRejectionEvent, EventTarget, Node, Text, Comment, CDATASection, ProcessingInstruction, CharacterData, Element, HTMLElement,
+    Event, UIEvent, MouseEvent, PointerEvent, WheelEvent, FocusEvent, KeyboardEvent, CustomEvent, PromiseRejectionEvent,
+    AnimationEvent, TransitionEvent, ErrorEvent, HashChangeEvent, PopStateEvent, PageTransitionEvent, StorageEvent, ProgressEvent,
+    BeforeUnloadEvent, SecurityPolicyViolationEvent, FormDataEvent, ToggleEvent, TrackEvent, MediaQueryListEvent,
+    DeviceOrientationEvent, DeviceMotionEvent, GamepadEvent, CompositionEvent, TouchEvent, ClipboardEvent, DragEvent, EventTarget, Node, Text, Comment, CDATASection, ProcessingInstruction, CharacterData, Element, HTMLElement,
     HTMLAnchorElement, HTMLImageElement, HTMLInputElement, HTMLButtonElement, HTMLCanvasElement, HTMLTemplateElement,
     HTMLMediaElement, HTMLVideoElement, HTMLAudioElement, Audio, MediaSource, SourceBuffer, SourceBufferList,
     MediaStream, MediaStreamTrack, MediaStreamTrackEvent, MediaDevices, MediaRecorder, BlobEvent, CanvasCaptureMediaStreamTrack, MediaDeviceInfo, InputDeviceInfo, PermissionStatus,
@@ -5709,7 +5983,7 @@
     DOMException, DOMRect, DOMRectReadOnly, Range, Animation, KeyframeEffect, ShadowRoot, HTMLSlotElement, CSSStyleSheet,
     MessageEvent, MessagePort, MessageChannel, BroadcastChannel, postMessage, DOMParser, XMLSerializer, Intl,
     customElements, atob, btoa, TextEncoder, TextDecoder, structuredClone, AbortController, AbortSignal, Blob, File,
-    IntersectionObserver, ResizeObserver, MutationObserver, PerformanceObserver, Image, Option, crypto, CSS,
+    IntersectionObserver, IntersectionObserverEntry, ResizeObserver, MutationObserver, PerformanceObserver, Image, Option, crypto, CSS,
     requestIdleCallback, cancelIdleCallback: id => { timers.delete(id); },
     HTMLDivElement, HTMLSpanElement, HTMLParagraphElement, HTMLHeadingElement,
     HTMLScriptElement, HTMLStyleElement, HTMLLinkElement, HTMLIFrameElement, HTMLUListElement, HTMLOListElement, HTMLLIElement,
@@ -5854,6 +6128,7 @@
   }
   let extEvent = null;
   function dispatch(msg, detail) {
+    if (String(msg).startsWith('pictures\n')) { picturesLanded(String(msg).split('\n').slice(1)); return 0; }
     const f = String(msg).split('\t');
     switch (f[0]) {
       case 'mouse': return mouseInput(f);
