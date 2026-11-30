@@ -148,7 +148,16 @@ PY
 
 HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
 command -v llvm-readelf >/dev/null || { echo 'llvm-readelf is required' >&2; exit 1; }
-export SEXOS_RUSTC_LLD="$SOURCE_DIR/build/$HOST_TRIPLE/ci-llvm/bin/lld"
+HOST_RUST_BIN="$(rustc --print sysroot)/lib/rustlib/$HOST_TRIPLE/bin"
+# Bootstrap checks target.ar before it downloads CI LLVM. Use tools already
+# installed on the build host, including rust-lld from the pinned toolchain.
+TARGET_AR="$(command -v llvm-ar || echo "$HOST_RUST_BIN/llvm-ar")"
+SEXOS_RUSTC_LLD="$(command -v lld || echo "$HOST_RUST_BIN/rust-lld")"
+"$TARGET_AR" --version >/dev/null || { echo "cannot run llvm-ar: $TARGET_AR" >&2; exit 1; }
+"$SEXOS_RUSTC_LLD" -flavor gnu --version >/dev/null || {
+  echo "cannot run ELF linker: $SEXOS_RUSTC_LLD (install host lld)" >&2; exit 1
+}
+export SEXOS_RUSTC_LLD
 export SEXOS_RUSTC_LINK_PROOF="$WORK_DIR/rustc-link-seed.json"
 cp "$ROOT_DIR/x86_64-sex-std.json" "$WORK_DIR/$TARGET.json"
 cat > "$SOURCE_DIR/config.toml" <<EOF
@@ -187,15 +196,16 @@ codegen-backends = ["llvm"]
 crt-static = true
 codegen-backends = ["cranelift"]
 # Bootstrap otherwise selects macOS cc for this custom host. The wrapper uses
-# downloaded CI LLD and rejects any ELF with forbidden protection-key bytes.
+# host LLD and rejects any ELF with forbidden protection-key bytes.
 linker = "$ROOT_DIR/scripts/selfbuild/rustc_link.py"
 # macOS ar emits empty BSD archives for x86_64 ELF objects. Bootstrap derives
 # RANLIB from this AR path, so the same LLVM tool fixes compiler-rt and cc crates.
-ar = "$SOURCE_DIR/build/$HOST_TRIPLE/ci-llvm/bin/llvm-ar"
+ar = "$TARGET_AR"
 EOF
 
 echo "Pinned Rust source prepared at $SOURCE_DIR"
 echo "SexOS target specification at $WORK_DIR/$TARGET.json"
+echo "SexOS target tools: ar=$TARGET_AR lld=$SEXOS_RUSTC_LLD"
 if ((PREPARE_ONLY)); then exit 0; fi
 export RUST_TARGET_PATH="$WORK_DIR"
 cd "$SOURCE_DIR"
