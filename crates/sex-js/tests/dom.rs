@@ -2241,3 +2241,12 @@ fn game_keys_stay_down_until_release() {
     }
     assert_eq!(logs(&mut s), ["0:keydown KeyW false","0:keydown KeyW true","0:keyup KeyW false"]);
 }
+
+#[test]
+fn civil_dates_and_timer_durations_use_distinct_origins() {
+    let mut doc = Document::new(sex_html::parse::parse("<body></body>"), "", (32, 32), || 5_000_000);
+    doc.clock_epoch_ns = 1_800_000_000_000_000_000;
+    let mut s = Script::new(doc, Limits::default()).unwrap();
+    s.eval("console.log(Date.now(),new Date().getTime(),performance.now())","clock.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:1800000000005 1800000000005 0"]);
+}

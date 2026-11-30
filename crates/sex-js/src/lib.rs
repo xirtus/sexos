@@ -241,6 +241,8 @@ pub trait Page {
     fn call_bytes(&mut self, op: u32, args: &[&[u8]]) -> Option<Vec<u8>> { let _ = (op, args); None }
     /// Nanoseconds on a monotonic clock, for `Date.now`, timers and the time budget.
     fn now_ns(&mut self) -> u64;
+    /// Unix epoch nanoseconds for CLOCK_REALTIME. Deterministic harnesses can use their own clock.
+    fn realtime_ns(&mut self) -> u64 { self.now_ns() }
     /// The clock that `jit-profile` attributions use: [`Page::now_ns`] unless the page
     /// has a separate one (a replay benchmark keeps page time virtual but profiles in
     /// real time).
@@ -737,8 +739,8 @@ fn link<P: Page + 'static>(linker: &mut Linker<State<P>>) -> Result<(), wasmi::e
         { let _ = (&mut c, pc, len, argv, argc, out); 0 }
     })?;
     const W: &str = "wasi_snapshot_preview1";
-    linker.func_wrap(W, "clock_time_get", |mut c: C<'_, P>, _id: i32, _p: i64, at: i32| -> i32 {
-        let now = c.data_mut().page.now_ns();
+    linker.func_wrap(W, "clock_time_get", |mut c: C<'_, P>, id: i32, _p: i64, at: i32| -> i32 {
+        let now = if id == 0 { c.data_mut().page.realtime_ns() } else { c.data_mut().page.now_ns() };
         let Some(m) = mem(&c) else { return 21 };
         if m.write(&mut c, at as u32 as usize, &now.to_le_bytes()).is_err() { return 21; }
         0
