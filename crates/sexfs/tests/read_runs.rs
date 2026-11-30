@@ -155,3 +155,45 @@ fn a_download_into_scattered_free_space_still_lands_side_by_side() {
     for r in 0..((8 << 20) / out.len() as u64) - 1 { assert_eq!(fs.read(id, r * out.len() as u64, &mut out).unwrap(), out.len()); }
     assert!(counts.data_calls.get() <= 40, "{} device reads for 31 requests", counts.data_calls.get());
 }
+
+#[test]
+fn checksum_matches_what_programs_check() {
+    // sex_pdx::fs::block_sum pins the same value (crates/sex-pdx/tests/direct_read.rs).
+    let block: Vec<u8> = (0..4096u32).map(|i| (i.wrapping_mul(31).wrapping_add(7) & 0xFF) as u8).collect();
+    assert_eq!(sexfs::checksum(&block), 0x9f7b_91ad_31f9_c688);
+}
+
+#[test]
+fn block_map_names_each_block_and_its_checksum() {
+    let counts = Rc::new(Counts::default());
+    let disk = Disk { blocks: vec![[0; BLOCK]; 16384], counts: counts.clone(), keep: false, held: None };
+    let (mut cache, mut slots) = (vec![[0; BLOCK]; 256], vec![Slot::EMPTY; 256]);
+    let (mut used, mut pending, mut scratch) = (vec![0u64; 512], vec![0u64; 512], [0; BLOCK]);
+    let memory = Memory { cache: &mut cache, slots: &mut slots, used: &mut used, pending: &mut pending, scratch: &mut scratch };
+    let mut fs = Fs::format(disk, memory).unwrap();
+    let id = fs.create(b"/model", 0).unwrap();
+    // A download's appends, a commit now and then: blocks not all side by side.
+    let piece: Vec<u8> = (0..1460usize).map(|i| (i * 13 + 1) as u8).collect();
+    let size = 6 << 20;
+    let mut at = 0usize;
+    while at < size {
+        let n = piece.len().min(size - at);
+        fs.write(id, at as u64, &piece[..n], 0).unwrap();
+        if at % (64 * 1460) == 0 { fs.commit().unwrap(); }
+        at += n;
+    }
+    fs.commit().unwrap();
+    let mut map = vec![(0u64, 0u64); 1000];
+    let n = fs.block_map(id, 10, &mut map).unwrap();
+    assert_eq!(n, 1000);
+    let mut want = vec![0u8; BLOCK];
+    for (k, (block, sum)) in map.iter().enumerate() {
+        assert_eq!(fs.read(id, ((10 + k) * BLOCK) as u64, &mut want).unwrap(), BLOCK);
+        let disk = &fs.device().blocks[*block as usize];
+        assert_eq!(&disk[..], &want[..], "block {}", 10 + k);
+        assert_eq!(sexfs::checksum(disk), *sum);
+    }
+    // Past the end: only the blocks that exist.
+    let last = (size / BLOCK) as u64;
+    assert_eq!(fs.block_map(id, last - 2, &mut map).unwrap(), 2);
+}

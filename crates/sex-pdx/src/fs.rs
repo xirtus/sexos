@@ -29,6 +29,25 @@ pub const CREATE: u8 = 4;
 pub const REMOVE: u8 = 5;
 pub const RENAME: u8 = 6;
 pub const READ: u8 = 7;
+/// A READ whose bytes the drive writes straight into the caller's own memory: the data
+/// area starts with the 4 KiB-aligned address of the caller's buffer (its heap), and
+/// offset is a whole block. When Files did so, the data area starts with DIRECT_DONE,
+/// then the bytes read (u64, whole blocks), then each block's `block_sum` to check, and
+/// the reply value is the block count. Otherwise the answer is an ordinary READ's.
+pub const READ_DIRECT: u8 = 52;
+pub const DIRECT_DONE: u64 = 0x5345_5844_4952_4543;
+/// Most bytes one direct read moves.
+pub const DIRECT_MAX: u64 = 32 << 20;
+/// sexfs's block checksum (`sexfs::checksum`); the two must stay the same.
+pub fn block_sum(data: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64 ^ data.len() as u64;
+    let mut chunks = data.chunks_exact(8);
+    for c in &mut chunks {
+        h = (h ^ u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(29);
+    }
+    for b in chunks.remainder() { h = (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01B3); }
+    h ^ (h >> 31)
+}
 pub const WRITE: u8 = 8;
 pub const TRUNCATE: u8 = 9;
 pub const SYNC: u8 = 10;

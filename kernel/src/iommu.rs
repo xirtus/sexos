@@ -59,7 +59,8 @@ enum Hw {
     /// completion-wait semaphore page.
     Amd { features: u64, devices: u64, blocked: u64, commands: u64, tail: u64, events: u64 },
 }
-struct Loan { address: u64, pages: u64 }
+/// `client` != 0: a program's heap pages, lent by `lender` (Files) for one read.
+struct Loan { address: u64, pages: u64, lender: u32, client: u32, frames: Vec<u64> }
 
 struct Domain {
     pd: u32,
@@ -86,6 +87,8 @@ struct State {
     frames: KernelFrames,
     /// Next free domain id (services, firmware-reserved devices, self-test).
     next_did: u16,
+    /// The page a client loan points at once its program ended (`end_client`).
+    sink: u64,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -580,7 +583,7 @@ pub fn init_boot() {
             if let Hw::Vtd { root, .. } = &mut u.hw { *root = table; }
         }
     }
-    let mut state = State { vendor, units, domains: Vec::new(), devices: Vec::new(), levels, frames, next_did: 1 };
+    let mut state = State { vendor, units, domains: Vec::new(), devices: Vec::new(), levels, frames, next_did: 1, sink: 0 };
 
     // One domain per service with at least one translated device.
     for &(bdf, pd) in &leased {
@@ -711,6 +714,7 @@ fn drain_faults(state: &mut State) -> usize {
 /// Syscall 90: lend memory a service holds to its own devices, or end a loan.
 pub fn call(pd: &crate::capability::ProtectionDomain, op: u64, a: u64, b: u64, c: u64, d: u64) -> [u64; 5] {
     let deny = [abi::DENIED, 0, 0, 0, 0];
+    if op == abi::OP_LEND_CLIENT { return lend_client(pd, a, b as u32, c, d); }
     let mut guard = STATE.lock();
     let state = guard.as_mut();
     let domain = state.as_ref().and_then(|s| s.domains.iter().position(|x| x.pd == pd.id));
@@ -729,6 +733,12 @@ pub fn call(pd: &crate::capability::ProtectionDomain, op: u64, a: u64, b: u64, c
             let (Some(s), Some(i)) = (state, domain) else { return [abi::NO_IOMMU, 0, 0, 0, 0] };
             if !s.domains[i].active { return [abi::NO_IOMMU, 0, 0, 0, 0]; }
             lend(s, i, pd, a, b, c, d)
+        }
+        abi::OP_RETURN_CLIENT => {
+            let (Some(s), Some(driver)) = (state, driver_of(pd, a)) else { return deny };
+            let Some(i) = s.domains.iter().position(|x| x.pd == driver) else { return deny };
+            if b == 0 || c | d != 0 || !s.domains[i].loans.iter().any(|l| l.address == b && l.lender == pd.id) { return deny; }
+            match end_loan(s, i, b) { Some(Ok(pages)) => [0, pages, 0, 0, 0], Some(Err(_)) => [abi::UNCERTAIN, 0, 0, 0, 0], None => deny }
         }
         abi::OP_RETURN => {
             let (Some(s), Some(i)) = (state, domain) else { return [abi::NO_IOMMU, 0, 0, 0, 0] };
@@ -770,7 +780,7 @@ fn lend(s: &mut State, i: usize, pd: &crate::capability::ProtectionDomain, slot:
             return deny;
         }
     }
-    dom.loans.push(Loan { address, pages });
+    dom.loans.push(Loan { address, pages, lender: 0, client: 0, frames: Vec::new() });
     // Units that cache not-present entries must forget them.
     let did = dom.did;
     for u in s.units.iter_mut().filter(|u| u.enabled && u.flush_after_map()) { u.invalidate_domain(did); }
@@ -798,8 +808,90 @@ fn end_loan(s: &mut State, i: usize, address: u64) -> Option<Result<u64, u64>> {
     Some(Ok(loan.pages))
 }
 
+/// The driver behind region `slot` of the caller (Files' block buffer: SexDrive).
+fn driver_of(pd: &crate::capability::ProtectionDomain, slot: u64) -> Option<u32> {
+    let slot = crate::capability_slot::decode_capability_slot(slot)?;
+    match pd.find_capability(slot)?.data { CapabilityData::Region(grant) => grant.peer_pd, _ => None }
+}
+
+/// OP_LEND_CLIENT: the caller (Files) lends `bytes` of `client`'s heap at `va` to the
+/// devices of the driver it shares region `slot` with, so a read lands straight in the
+/// program's memory. Only while the client waits for the caller's answer (the caller
+/// holds a reply credit for it), only pages `grow` gave the client, device-write only.
+fn lend_client(pd: &crate::capability::ProtectionDomain, slot: u64, client: u32, va: u64, bytes: u64) -> [u64; 5] {
+    let deny = [abi::DENIED, 0, 0, 0, 0];
+    if va % PAGE != 0 || bytes % PAGE != 0 || bytes == 0 || bytes > abi::WINDOW_BYTES || client == pd.id { return deny; }
+    let Some(driver) = driver_of(pd, slot) else { return deny };
+    if !pd.reply_credits.lock().holds(client) { return deny; }
+    let Some(owner) = crate::ipc::DOMAIN_REGISTRY.get(client) else { return deny };
+    let pages = bytes / PAGE;
+    let mut frames = Vec::new();
+    if frames.try_reserve(pages as usize).is_err() { return [abi::EXHAUSTED, 0, 0, 0, 0]; }
+    // The program table stays held until the loan is recorded (`client_lent`, `end_client`).
+    let lent = crate::app_resources::heap_frames(owner, va, pages as usize, true, &mut frames, |frames| {
+        let mut guard = STATE.lock();
+        let s = guard.as_mut().ok_or(abi::NO_IOMMU)?;
+        let i = s.domains.iter().position(|x| x.pd == driver && x.active).ok_or(abi::NO_IOMMU)?;
+        if s.domains[i].loans.len() >= abi::MAX_LOANS { return Err(abi::EXHAUSTED); }
+        let dom = &mut s.domains[i];
+        let address = dom.window.take(pages).ok_or(abi::EXHAUSTED)?;
+        for (n, frame) in frames.iter().enumerate() {
+            if dom.table.map(&mut s.frames, address + n as u64 * PAGE, *frame, WRITE, false).is_err() {
+                for undo in 0..n as u64 { dom.table.unmap(&mut s.frames, address + undo * PAGE); }
+                dom.window.give(address, pages);
+                return Err(abi::DENIED);
+            }
+        }
+        dom.loans.push(Loan { address, pages, lender: pd.id, client, frames: frames.to_vec() });
+        let did = dom.did;
+        for u in s.units.iter_mut().filter(|u| u.enabled && u.flush_after_map()) { u.invalidate_domain(did); }
+        Ok(address)
+    });
+    match lent {
+        Ok(address) => [0, address, pages, 0, 0],
+        Err(e) if e == abi::NO_IOMMU || e == abi::EXHAUSTED => [e, 0, 0, 0, 0],
+        Err(_) => deny,
+    }
+}
+
+/// A frame of `pd`'s is lent to a device for a read (its pages must stay where they are).
+pub fn client_lent(pd: u32, frame: u64) -> bool {
+    let guard = STATE.lock();
+    guard.as_ref().is_some_and(|s| s.domains.iter().any(|d| d.loans.iter().any(|l| l.client == pd && l.frames.contains(&frame))))
+}
+
+/// `pd`'s run ended: a read into its memory may still be in flight, so the device
+/// addresses it was lent now reach one spare page instead, until the lender returns
+/// the loan; and loans `pd` made as a lender end.
+pub fn end_client(pd: u32) {
+    let mut guard = STATE.lock();
+    let Some(s) = guard.as_mut() else { return };
+    for i in 0..s.domains.len() {
+        while let Some(address) = s.domains[i].loans.iter().find(|l| l.lender == pd && pd != 0).map(|l| l.address) {
+            let _ = end_loan(s, i, address);
+        }
+        let mut moved = false;
+        for n in 0..s.domains[i].loans.len() {
+            if s.domains[i].loans[n].client != pd || pd == 0 { continue; }
+            if s.sink == 0 { let Some(f) = s.frames.alloc() else { continue }; s.sink = f; }
+            let (address, pages, sink) = (s.domains[i].loans[n].address, s.domains[i].loans[n].pages, s.sink);
+            let dom = &mut s.domains[i];
+            for k in 0..pages {
+                dom.table.unmap(&mut s.frames, address + k * PAGE);
+                let _ = dom.table.map(&mut s.frames, address + k * PAGE, sink, WRITE, false);
+            }
+            (dom.loans[n].client, dom.loans[n].frames) = (0, Vec::new());
+            moved = true;
+        }
+        let did = s.domains[i].did;
+        if moved { for u in s.units.iter_mut().filter(|u| u.enabled) { u.invalidate_domain(did); } }
+    }
+}
+
 /// A restarted service's old loans end with its old run (after its devices are quiesced).
 pub fn revoke(pd_id: u32) {
+    // Loans it made for its clients (Files restarting) end too.
+    end_client(pd_id);
     let mut guard = STATE.lock();
     let Some(s) = guard.as_mut() else { return };
     let Some(i) = s.domains.iter().position(|d| d.pd == pd_id) else { return };

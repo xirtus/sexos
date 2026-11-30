@@ -23,6 +23,13 @@ pub const OP_INFO: u64 = 0;
 pub const OP_LEND: u64 = 1;
 /// rsi = device address a LEND returned. Reply rsi = pages returned.
 pub const OP_RETURN: u64 = 2;
+/// Files only. rsi = region slot shared with the driver (the block buffer), rdx = client
+/// domain, r10 = client heap address, r8 = bytes. The driver's devices may write the
+/// client's pages while Files has the client's call to answer. Reply rsi = device
+/// address, rdx = pages.
+pub const OP_LEND_CLIENT: u64 = 3;
+/// rsi = region slot, rdx = device address an OP_LEND_CLIENT returned.
+pub const OP_RETURN_CLIENT: u64 = 4;
 
 /// The device may read the memory (the service sends it data).
 pub const DEVICE_READ: u64 = 1;
@@ -76,6 +83,20 @@ pub fn lend(slot: u64, offset: u64, bytes: u64, access: u64) -> Result<Loan, u64
 /// End a loan. The device must be done with it: later DMA there faults.
 pub fn give_back(device_address: u64) -> Result<u64, u64> {
     let r = call(OP_RETURN, device_address, 0, 0, 0);
+    if r[0] != 0 { return Err(r[0]); }
+    Ok(r[1])
+}
+
+/// Files: lend a waiting client's heap pages to the driver behind region `slot`.
+pub fn lend_client(slot: u64, client: u32, va: u64, bytes: u64) -> Result<Loan, u64> {
+    let r = call(OP_LEND_CLIENT, slot, client as u64, va, bytes);
+    if r[0] != 0 { return Err(r[0]); }
+    Ok(Loan { device_address: r[1], pages: r[2] })
+}
+
+/// Files: end a client loan once the driver answered for every read into it.
+pub fn give_back_client(slot: u64, device_address: u64) -> Result<u64, u64> {
+    let r = call(OP_RETURN_CLIENT, slot, device_address, 0, 0);
     if r[0] != 0 { return Err(r[0]); }
     Ok(r[1])
 }

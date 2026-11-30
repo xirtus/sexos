@@ -8,7 +8,7 @@ use sex_pdx::{
     SLOT_SHELL, SLOT_USB_HOST,
     SLOT_DMA_REGION, SLOT_FRAME_REGION, SLOT_BLOCK_BUFFER,
     BLOCK_READ, BLOCK_WRITE, BLOCK_SYNC, BLOCK_CAPACITY, BLOCK_SHUTDOWN,
-    BLOCK_RAW_READ, BLOCK_RAW_WRITE, BLOCK_LAYOUT,
+    BLOCK_RAW_READ, BLOCK_RAW_WRITE, BLOCK_LAYOUT, BLOCK_READ_DEVICE,
     BLOCK_ERR_BAD_CMD, BLOCK_ERR_BAD_LEN, BLOCK_ERR_NO_DEVICE,
     BLOCK_SECTOR_SIZE, BLOCK_MAX_XFER, BLOCK_MAX_RUN, BLOCK_CMD_RUN,
 };
@@ -660,6 +660,16 @@ fn nvme_read_into_bounce(offset: u64, size: u64) -> u64 {
 
 // Called only with the peer-checked BOOT view from typed command admission.
 // The public block contract permits one page, not only the early 512-byte demo.
+/// Files' direct read (BLOCK_READ_DEVICE): the drive writes straight to `address`, memory
+/// of a program waiting for Files that Files lent to this driver's devices, as one batch
+/// of commands in flight. Single NVMe drives only; Files reads through its buffer otherwise.
+fn device_read(offset: u64, size: u64, address: u64) -> u64 {
+    if address == 0 || address % PAGE_SIZE != 0 || size == 0 || size > BLOCK_MAX_RUN
+        || size % NVME_LBA_BYTES != 0 || offset % NVME_LBA_BYTES != 0 { return BLOCK_ERR_BAD_LEN; }
+    if (raid::serving() && !raid::raw()) || serving_ahci() || block_loan() == 0 { return BLOCK_ERR_NO_DEVICE; }
+    nvme_read_into_mapped_va(offset, size, address, address)
+}
+
 fn typed_read_handoff(offset:u64,size:u64,buf_cap:u64,view:Option<RegionView>)->u64{
     if size==0 || size>BLOCK_MAX_RUN
         || size%NVME_LBA_BYTES!=0 || offset%NVME_LBA_BYTES!=0
@@ -3937,6 +3947,9 @@ fn service_next_request(next: &mut Option<sex_pdx::PdxMessage>){
         }
         BLOCK_CAPACITY => device_sectors(),
         BLOCK_SHUTDOWN => block_shutdown(),
+        // Only the block buffer's peer (Files) lends program memory to this driver.
+        BLOCK_READ_DEVICE if block_buffer_view(msg.caller_pd, SLOT_BLOCK_BUFFER, PAGE_SIZE, READ).is_some() =>
+            device_read(offset, size, _buf_cap),
         BLOCK_SYNC => {
             let status=nvme_flush();
             if serving_ahci(){sex_pdx::serial_record!("[sexdrive.sync.result] status={} actual_ahci_flush=1",status);}

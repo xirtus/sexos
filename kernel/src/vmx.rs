@@ -292,6 +292,7 @@ fn free(vm: Vm) {
 /// A program run ended (`app_resources::retire`): its VMs go before its frames do.
 /// No vCPU of it can be running: the run's tasks are all dead.
 pub fn revoke(pd: u32) {
+    crate::iommu::end_client(pd);
     let gone: Vec<Vm> = VMS.lock().vms.extract_if(.., |v| v.pd == pd).collect();
     if !gone.is_empty() { serial_println!("[drag.vm.revoked] pd={} vms={}", pd, gone.len()); }
     for vm in gone { free(vm); }
@@ -299,7 +300,8 @@ pub fn revoke(pd: u32) {
 
 /// The frame is lent to one of this domain's VMs (`app_resources::code` will not seal it).
 pub fn lent(pd: u32, frame: u64) -> bool {
-    VMS.lock().vms.iter().any(|v| v.pd == pd && v.loans.iter().any(|l| l.1 == frame))
+    let vm = VMS.lock().vms.iter().any(|v| v.pd == pd && v.loans.iter().any(|l| l.1 == frame));
+    vm || crate::iommu::client_lent(pd, frame)
 }
 
 fn run(caps: &Backend, pd: u32, vm: u64, n: u64, out: u64, flags: u64) -> [u64; 3] {

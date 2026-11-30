@@ -67,6 +67,9 @@ pub trait Device {
     /// Does the device still keep blocks `first..first + blocks` from an earlier
     /// `read_data_ahead`? Then a sequential read takes them with no walk for more.
     fn holds(&self, first: u64, blocks: usize) -> bool { let _ = (first, blocks); false }
+    /// The drive's byte offset of `block`, when the drive may read file data straight to
+    /// a program (the blocks are stored as they are, not sealed). None by default.
+    fn direct_offset(&self, block: u64) -> Option<u64> { let _ = block; None }
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> core::result::Result<(), ()>;
     fn flush(&mut self) -> core::result::Result<(), ()>;
     /// Most blocks one `read_run` or `write_run` should carry. A device whose commands
@@ -148,7 +151,8 @@ fn put_u16(b: &mut [u8], at: usize, v: usize) { b[at..at + 2].copy_from_slice(&(
 fn get_u64(b: &[u8], at: usize) -> u64 { u64::from_le_bytes(b[at..at + 8].try_into().unwrap()) }
 fn put_u64(b: &mut [u8], at: usize, v: u64) { b[at..at + 8].copy_from_slice(&v.to_le_bytes()); }
 
-/// Word at a time, so checksums stay cheap for whole blocks.
+/// Word at a time, so checksums stay cheap for whole blocks. `sex_pdx::fs::block_sum`
+/// is the same function for programs that check direct reads; change both together.
 pub fn checksum(data: &[u8]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64 ^ data.len() as u64;
     let mut chunks = data.chunks_exact(8);
@@ -1014,6 +1018,24 @@ impl<'a, D: Device> Fs<'a, D> {
         self.dev.read_data(block, self.mem.scratch).map_err(|_| Error::Io)?;
         if checksum(&self.mem.scratch[..]) != sum { return Err(Error::Corrupt); }
         Ok(true)
+    }
+    /// Where the file's blocks from `index` lie on disk, with their checksums: one
+    /// `(block, sum)` per entry of `out`, stopping at a hole or a block that is not
+    /// file data. For a reader that moves the bytes itself (Files' direct reads, which
+    /// the drive writes into the program's memory) and checks each block's sum after.
+    /// File data reaches the disk before the tree names it, and a replaced block is not
+    /// reused before the next commit, so the map stays good until the file changes.
+    pub fn block_map(&mut self, id: u64, index: u64, out: &mut [(u64, u64)]) -> Result<usize> {
+        self.guarded(|f| {
+            let (kind, _, _) = f.inode(id)?;
+            if kind != Kind::File { return Err(Error::IsDir); }
+            let total = f.total;
+            f.walk_blocks(id, index, out.len(), |k, block, sum| {
+                if block < SB_SLOTS || block >= total { return false; }
+                out[k] = (block, sum);
+                true
+            })
+        })
     }
     pub fn read(&mut self, id: u64, offset: u64, out: &mut [u8]) -> Result<usize> {
         self.guarded(|f| {
