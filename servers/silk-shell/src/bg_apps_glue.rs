@@ -121,6 +121,23 @@ unsafe fn hint_name(target: u32) -> Option<([u8; NAME_MAX], u8)> {
     hints.iter().find(|h| h.0 == target && h.2 > 0).map(|h| (h.1, h.2))
 }
 
+/// The name a program row's window shows until the program names it: the program's
+/// store name with a capital first letter (`zebra` is "Zebra"). None for rows the Shell
+/// does not know the program of.
+pub unsafe fn launch_title(target: u32) -> Option<[u8; 16]> {
+    if !app_catalog::by_target(target).is_some_and(|r| r.app == app_catalog::App::Program) { return None; }
+    let (name, len) = match crate::program_notify::name(target) {
+        Some(n) => pack_fixed_name(n.as_bytes()),
+        None => hint_name(target)?,
+    };
+    let len = (len as usize).min(16);
+    if len == 0 || !name[..len].iter().all(|b| (33..127).contains(b)) { return None; }
+    let mut out = [0u8; 16];
+    out[..len].copy_from_slice(&name[..len]);
+    out[0] = out[0].to_ascii_uppercase();
+    Some(out)
+}
+
 unsafe fn trim_cstr(raw: &[u8; NAME_MAX]) -> ([u8; NAME_MAX], u8) {
     let len = raw.iter().position(|&b| b == 0).unwrap_or(NAME_MAX);
     let mut out = [0u8; NAME_MAX];
