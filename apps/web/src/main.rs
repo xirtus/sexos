@@ -1045,10 +1045,11 @@ impl Browser {
         let asked = waiting.len();
         let mut going: Vec<(Pending, net::Exchange)> = Vec::new();
         let picture = |p: &Pending| p.kind == Some(sex_shields::Kind::Image);
+        let stylesheet = |p: &Pending| p.kind == Some(sex_shields::Kind::Stylesheet);
         let image_grace = start.saturating_add(INITIAL_PICTURE_GRACE_MS);
         while (!waiting.is_empty() || !going.is_empty()) && sex_pdx::get_ticks() < deadline {
             if sex_pdx::get_ticks() >= image_grace
-                && !waiting.iter().any(|p| !picture(p)) && !going.iter().any(|(p, _)| !picture(p)) { break; }
+                && !waiting.iter().any(stylesheet) && !going.iter().any(|(p, _)| stylesheet(p)) { break; }
             let mut images_going = going.iter().filter(|(p, _)| picture(p)).count();
             while going.len() < PARALLEL && !waiting.is_empty() {
                 if picture(&waiting[0]) && images_going >= INITIAL_PICTURE_FLOWS { break; }
@@ -1523,6 +1524,18 @@ impl Browser {
         doc.pictures = self.fonts.images.clone();
         self.doc = Doc::Plain(doc);
         self.canvases = sex_web::canvas::Canvases::new();
+        // Present the styled document while a parser script or its download can
+        // still block. Its layout also supplies geometry to the first script.
+        if !scripts.is_empty() && self.in_frame.is_none() && !self.surface.empty()
+            && (base.starts_with("https://") || base.starts_with("http://"))
+        {
+            self.scroll = 0;
+            self.focus = None;
+            self.relayout();
+            self.draw();
+            sex_pdx::serial_record!("[web.paint.before_scripts] items={} ticks={}",
+                self.page.items.len(), sex_pdx::get_ticks().saturating_sub(begun));
+        }
         let script_begun = sex_pdx::get_ticks();
         if !scripts.is_empty() || handlers { self.run_scripts(scripts); }
         let laid = sex_pdx::get_ticks();

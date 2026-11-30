@@ -54,7 +54,7 @@ def main():
      setTimeout(()=>{assigned.src=cdn+'/assigned.webp';},100);
      </script>''').encode();mime='text/html';extra=[]
    elif self.path=='/slow-script-page':
-    body=b'<!doctype html><title>Script ready</title><script>console.log("inline before slow script")</script><script src="/slow.js"></script>';mime='text/html';extra=[]
+    body=b'<!doctype html><title>Script ready</title><h1>Script ready</h1><script>console.log("inline before slow script")</script><script src="/slow.js"></script>';mime='text/html';extra=[]
    elif self.path=='/slow.js':
     script=b"console.log('slow script kept');"
     self.send_response(200);self.send_header('Content-Type','application/javascript');self.send_header('Content-Length',str(len(script)));self.end_headers()
@@ -136,7 +136,9 @@ def main():
   print(f'Slow picture: first nonempty page ready in {ready[3]} ticks before decoded image',flush=True)
   close(start);start=len(t());command(f'run +net kaleidoscope {abase}/slow-script-page')
   g['wait'](r'\[web.prefetch\] asked=1 done=0 left=1 cache_hits=\d+ ticks=\d+ retained=1',start,140)
-  g['wait'](r'\[web.console\] level=0 inline before slow script\r?\n',start,120)
+  paint=g['wait'](r'\[web.paint.before_scripts\] items=[1-9]\d* ticks=(\d+)',start,120)
+  assert int(paint[1])<4000,paint[0]
+  g['wait'](r'\[web.console\] level=0 inline before slow script\r?\n',start+paint.end(),120)
   assert '[web.console] level=0 slow script kept' not in t()[start:]
   finish_script.set()
   g['wait'](r'\[web.prefetch.resume\] ticks=\d+ url=[^\r\n]*/slow.js',start,120)
