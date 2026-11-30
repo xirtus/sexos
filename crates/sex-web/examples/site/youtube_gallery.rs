@@ -44,6 +44,10 @@ pub(crate) struct Gallery {
 }
 
 impl Gallery {
+    pub fn busy(&self) -> bool {
+        self.pending || self.request.is_some()
+    }
+
     pub fn clear(&mut self) {
         self.generation += 1;
         self.watch = None;
@@ -97,7 +101,7 @@ impl Gallery {
     }
 }
 
-fn watch_url(url: &str) -> Option<String> {
+pub(crate) fn watch_url(url: &str) -> Option<String> {
     let id = watch_id(url)?;
     let (origin, _) = url.split_once("/watch?")?;
     Some(format!("{origin}/watch?v={id}"))
@@ -117,7 +121,7 @@ fn fetch_gallery(url: &str) -> Option<WatchReply> {
     })
 }
 
-fn video_id(id: &str) -> bool {
+pub(crate) fn video_id(id: &str) -> bool {
     id.len() == 11
         && id
             .bytes()
@@ -133,18 +137,21 @@ pub(crate) struct WatchDetails {
     pub id: String,
     pub title: String,
     channel: String,
+    channel_id: String,
     pub description: String,
     thumbnail: String,
     views: String,
     prefer_embed: bool,
+    is_live: bool,
 }
 
 impl WatchDetails {
     pub fn packet(&self) -> String {
         json!({
-            "id": self.id, "title": self.title, "channel": self.channel,
+            "id": self.id, "title": self.title, "channel": self.channel, "channelId": self.channel_id,
             "description": self.description, "thumbnail": self.thumbnail, "views": self.views,
             "preferEmbed": if self.prefer_embed { "1" } else { "0" },
+            "isLive": if self.is_live { "1" } else { "0" },
         })
         .to_string()
     }
@@ -265,6 +272,18 @@ pub(crate) fn watch_details(url: &str, html: &str) -> Option<WatchDetails> {
             .chars()
             .take(256)
             .collect();
+        let channel_id = details["channelId"]
+            .as_str()
+            .filter(|value| {
+                value.strip_prefix("UC").is_some_and(|rest| {
+                    rest.len() == 22
+                        && rest
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                })
+            })
+            .unwrap_or_default()
+            .to_owned();
         let description = details["shortDescription"]
             .as_str()
             .map(|text| text.chars().take(16_384).collect())
@@ -285,10 +304,13 @@ pub(crate) fn watch_details(url: &str, html: &str) -> Option<WatchDetails> {
             id: id.to_owned(),
             title,
             channel,
+            channel_id,
             description,
             thumbnail,
             views,
             prefer_embed: prefer_embed(&player),
+            is_live: details["isLive"].as_bool() == Some(true)
+                || micro["liveBroadcastDetails"]["isLiveNow"].as_bool() == Some(true),
         })
     })
 }
@@ -317,26 +339,46 @@ fn prefer_embed(player: &Value) -> bool {
             })
 }
 
-fn page_data<'a>(html: &'a str, variable: &'a str) -> impl Iterator<Item = Value> + 'a {
+pub(crate) fn page_data<'a>(html: &'a str, variable: &'a str) -> impl Iterator<Item = Value> + 'a {
     let assignments = [
         format!("var {variable}"),
         format!("window[\"{variable}\"]"),
         format!("window['{variable}']"),
     ];
+    let json_id = match variable {
+        "ytInitialData" => "yt-initial-data",
+        "ytInitialPlayerResponse" => "yt-initial-player-response",
+        _ => "",
+    };
+    let ids = [format!("id=\"{json_id}\""), format!("id='{json_id}'")];
     html.match_indices("<script")
         .filter_map(move |(offset, prefix)| {
             let script = &html[offset + prefix.len()..];
             if !script.starts_with(|c: char| c == '>' || c.is_ascii_whitespace()) {
                 return None;
             }
-            let (_, body) = script.split_once('>')?;
+            let (attrs, body) = script.split_once('>')?;
             let (body, _) = body.split_once("</script>")?;
-            let data = assignments.iter().find_map(|name| {
-                body.trim_start()
-                    .strip_prefix(name.as_str())?
-                    .trim_start()
-                    .strip_prefix('=')
-            })?;
+            let mut attributes = attrs.split_ascii_whitespace();
+            let typed_json = attributes
+                .clone()
+                .any(|attr| ids.iter().any(|id| id == attr))
+                && attributes.any(|attr| {
+                    matches!(
+                        attr,
+                        "type=\"application/json\"" | "type='application/json'"
+                    )
+                });
+            let data = if typed_json {
+                body
+            } else {
+                assignments.iter().find_map(|name| {
+                    body.trim_start()
+                        .strip_prefix(name.as_str())?
+                        .trim_start()
+                        .strip_prefix('=')
+                })?
+            };
             let end = data.floor_char_boundary(data.len().min(MAX_WATCH_DATA));
             serde_json::Deserializer::from_str(&data[..end])
                 .into_iter::<Value>()
@@ -433,7 +475,7 @@ fn recommendation(entry: &Value) -> Option<(&str, String, String, &str)> {
     Some((id, title, text(channel, 160), thumbnail))
 }
 
-fn thumbnail<'a>(images: &'a Value, id: &str, target_width: u64) -> Option<&'a str> {
+pub(crate) fn thumbnail<'a>(images: &'a Value, id: &str, target_width: u64) -> Option<&'a str> {
     images
         .as_array()?
         .iter()
@@ -473,9 +515,10 @@ fn thumbnail<'a>(images: &'a Value, id: &str, target_width: u64) -> Option<&'a s
         .map(|(_, url)| url)
 }
 
-fn text(value: &Value, max: usize) -> String {
-    if let Some(text) = value["content"]
+pub(crate) fn text(value: &Value, max: usize) -> String {
+    if let Some(text) = value
         .as_str()
+        .or_else(|| value["content"].as_str())
         .or_else(|| value["simpleText"].as_str())
     {
         return text.trim().chars().take(max).collect();
@@ -510,6 +553,26 @@ mod tests {
     }
 
     #[test]
+    fn reports_only_current_live_broadcasts() {
+        let mut player = json!({
+            "videoDetails": {"videoId": "current0001", "title": "Watch title", "isLiveContent": true}
+        });
+        let read = |player: &Value| {
+            let html = format!("<script>var ytInitialPlayerResponse = {player};</script>");
+            let details = watch_details(WATCH, &html).unwrap();
+            serde_json::from_str::<Value>(&details.packet()).unwrap()
+        };
+        assert_eq!(read(&player)["isLive"], "0");
+        player["videoDetails"]["isLive"] = json!(true);
+        assert_eq!(read(&player)["isLive"], "1");
+        player["videoDetails"]["isLive"] = json!(false);
+        player["microformat"] = json!({"playerMicroformatRenderer": {
+            "liveBroadcastDetails": {"isLiveNow": true}
+        }});
+        assert_eq!(read(&player)["isLive"], "1");
+    }
+
+    #[test]
     fn prefers_embed_only_for_matching_sabr_only_details() {
         let mut player = json!({
             "videoDetails": {"videoId": "current0001", "title": "The actual title", "viewCount": "1200"},
@@ -523,6 +586,21 @@ mod tests {
                 .map(|details| serde_json::from_str::<Value>(&details.packet()).unwrap())
         };
         assert_eq!(read(&player).unwrap()["preferEmbed"], "1");
+        assert_eq!(read(&player).unwrap()["channelId"], "");
+        player["videoDetails"]["channelId"] = json!("UCabcdefghijklmnopqrstuv");
+        assert_eq!(
+            read(&player).unwrap()["channelId"],
+            "UCabcdefghijklmnopqrstuv"
+        );
+        for invalid in [
+            "UUabcdefghijklmnopqrstuv",
+            "UCabcdefghijklmnopqrstu",
+            "UCabcdefghijklmnopqrstu/",
+        ] {
+            player["videoDetails"]["channelId"] = json!(invalid);
+            assert_eq!(read(&player).unwrap()["channelId"], "");
+        }
+
         for key in ["url", "cipher", "signatureCipher"] {
             player["streamingData"]["adaptiveFormats"][0][key] = json!("direct");
             assert_eq!(read(&player).unwrap()["preferEmbed"], "0");

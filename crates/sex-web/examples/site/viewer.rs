@@ -1,6 +1,7 @@
 //! AppKit hosts the window; QuickJS, layout, painting and WebGL run here.
 use super::{
     browser::{
+        youtube_comments::Comments,
         youtube_gallery::{watch_id, Gallery, WatchDetails},
         History,
     },
@@ -22,6 +23,7 @@ pub(super) enum Navigation {
 
 pub(super) struct Viewer {
     events: Receiver<String>,
+    queued_input: Option<String>,
     output: io::BufWriter<io::Stdout>,
     pub size: (i32, i32),
     backing_scale: Option<i32>,
@@ -29,6 +31,7 @@ pub(super) struct Viewer {
     pub action: Option<Navigation>,
     pub history: History,
     pub(super) gallery: Gallery,
+    pub(super) comments: Comments,
     watch_details: Option<WatchDetails>,
     metadata_painted: bool,
     pub storage: std::rc::Rc<std::cell::RefCell<sex_js::storage::WebStorage>>,
@@ -38,6 +41,7 @@ pub(super) struct Viewer {
     first_frame: bool,
     animating: bool,
     native_video: bool,
+    open_watch_page: bool,
     pub load_failed: bool,
     scroll: i32,
     height: i32,
@@ -61,6 +65,7 @@ impl Viewer {
         });
         Self {
             events,
+            queued_input: None,
             output: io::BufWriter::new(io::stdout()),
             size,
             backing_scale: std::env::var("SITE_MAC_BACKING_SCALE")
@@ -70,6 +75,7 @@ impl Viewer {
             action: None,
             history: History::new(url),
             gallery: Gallery::default(),
+            comments: Comments::default(),
             watch_details: None,
             metadata_painted: false,
             storage: Default::default(),
@@ -79,6 +85,7 @@ impl Viewer {
             first_frame: true,
             animating: false,
             native_video: false,
+            open_watch_page: false,
             load_failed: false,
             scroll: 0,
             height: 0,
@@ -94,6 +101,8 @@ impl Viewer {
 
     pub(super) fn begin(&mut self) {
         self.gallery.clear();
+        self.comments.clear();
+        self.open_watch_page = false;
         self.watch_details = None;
         self.metadata_painted = false;
         self.title = None;
@@ -109,12 +118,35 @@ impl Viewer {
         if self.action.is_some() {
             return false;
         }
-        while let Ok(line) = self.events.try_recv() {
+        while let Some(line) = self
+            .queued_input
+            .take()
+            .or_else(|| self.events.try_recv().ok())
+        {
             if is_navigation(&line) {
                 NAV_PENDING.fetch_sub(1, Ordering::AcqRel);
             }
             let fields: Vec<_> = line.split('\t').collect();
             match fields.as_slice() {
+                ["watch-comments", id] => {
+                    if let Some(packet) = self.comments.open(id) {
+                        self.message(b'C', packet.as_bytes());
+                    }
+                }
+                ["watch-webpage", id]
+                    if watch_id(&self.history.current().url) == Some(*id)
+                        || self.history.current().url == *id
+                            && self.history.current().url.contains("/results?") =>
+                {
+                    self.open_watch_page = true;
+                }
+                ["host-location", url]
+                    if super::browser::google_page(&self.history.current().url)
+                        && super::browser::google_page(url) =>
+                {
+                    self.history.replace((*url).to_owned(), 0);
+                    script.page_mut().url = (*url).to_owned();
+                }
                 ["video-pane", active @ ("0" | "1")] => {
                     self.native_video = *active == "1";
                     script.page_mut().dirty = true;
@@ -197,6 +229,9 @@ impl Viewer {
                 self.message(b'G', gallery.as_bytes());
             }
         }
+        if let Some(packet) = self.comments.poll() {
+            self.message(b'C', packet.as_bytes());
+        }
         self.action.is_none()
     }
 
@@ -206,6 +241,42 @@ impl Viewer {
         {
             self.message(b'I', details.packet().as_bytes());
             self.watch_details = Some(details);
+        }
+    }
+
+    pub(super) fn has_watch_details(&self) -> bool {
+        self.watch_details.is_some()
+    }
+
+    /// Serve the native watch controls from the already-fetched document. Enter
+    /// the full renderer when the user opens the webpage, reusing the same HTML.
+    pub(super) fn wait_for_host_page(&mut self, url: &str) {
+        self.message(b'S', b"ready");
+        // The empty document lets history, input and background requests use the
+        // usual event loop without running the site's bootstrap or laying it out.
+        let doc = Document::new(sex_html::parse::parse(""), url, self.size, super::clock);
+        let Ok(mut controls) = Script::new(doc, sex_js::Limits::default()) else {
+            return;
+        };
+        self.configure_script(&mut controls);
+        while self.input(&mut controls) && !self.open_watch_page {
+            // An idle native tab blocks until input. Only in-flight network jobs
+            // need a short timeout so their results can be pumped to AppKit.
+            self.queued_input = if self.gallery.busy() || self.comments.busy() {
+                match self
+                    .events
+                    .recv_timeout(std::time::Duration::from_millis(32))
+                {
+                    Ok(line) => Some(line),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => Some("quit".into()),
+                }
+            } else {
+                Some(self.events.recv().unwrap_or_else(|_| "quit".into()))
+            };
+        }
+        if self.action.is_none() {
+            self.message(b'S', b"loading");
         }
     }
 
@@ -263,6 +334,7 @@ impl Viewer {
 
     fn announce_same_document(&mut self) {
         self.announce_history();
+        self.comments.location_changed(&self.history.current().url);
         if self.gallery.location_changed(&self.history.current().url) {
             self.watch_details = None;
             self.metadata_painted = false;
