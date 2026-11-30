@@ -1163,6 +1163,13 @@ impl<'a, D: Device> Fs<'a, D> {
             f.insert(Key { id, kind: K_INODE, off: 0 }, &encode_inode(Kind::File, size, now))
         })
     }
+    /// Sets the modified time of a file or folder (seconds since the Unix epoch).
+    pub fn set_mtime(&mut self, id: u64, mtime: u64) -> Result<()> {
+        self.guarded(|f| {
+            let (kind, size, _) = f.inode(id)?;
+            f.insert(Key { id, kind: K_INODE, off: 0 }, &encode_inode(kind, size, mtime))
+        })
+    }
     fn drop_blocks(&mut self, id: u64, from: u64) -> Result<()> {
         loop {
             let Some(k) = self.seek(Key { id, kind: K_BLOCK, off: from })? else { return Ok(()) };
@@ -1541,6 +1548,25 @@ mod dangling_tests {
         fs.guarded(|f| f.remove(Key { id: again, kind: K_INODE, off: 0 })).unwrap();
         assert_eq!(fs.remove_path(b"/data/wifi.conf"), Ok(()));
         assert_eq!(fs.open(b"/data/wifi.conf").map(|s| s.id), Err(Error::NotFound));
+    }
+    #[test]
+    fn a_modified_time_can_be_set_and_stays_until_the_next_write() {
+        let (mut cache, mut slots, mut used, mut pending, mut scratch) = ([[0; BLOCK]; 16], [Slot::EMPTY; 16], [0; 16], [0; 16], [0; BLOCK]);
+        let memory = Memory { cache: &mut cache, slots: &mut slots, used: &mut used, pending: &mut pending, scratch: &mut scratch };
+        let mut fs = Fs::format(Disk(std::vec![[0; BLOCK]; 1024]), memory).unwrap();
+        let dir = fs.mkdir(b"/out", 100).unwrap();
+        let id = fs.create(b"/out/a.o", 100).unwrap();
+        assert_eq!(fs.write(id, 0, b"object", 100), Ok(6));
+        assert_eq!(fs.set_mtime(id, 1_700_000_000), Ok(()));
+        assert_eq!(fs.set_mtime(dir, 7), Ok(()));
+        fs.commit().unwrap();
+        let st = fs.open(b"/out/a.o").unwrap();
+        assert_eq!((st.kind, st.size, st.mtime), (Kind::File, 6, 1_700_000_000));
+        let st = fs.open(b"/out").unwrap();
+        assert_eq!((st.kind, st.mtime), (Kind::Dir, 7));
+        assert_eq!(fs.write(id, 6, b"!", 200), Ok(1));
+        assert_eq!(fs.open(b"/out/a.o").unwrap().mtime, 200);
+        assert_eq!(fs.set_mtime(9999, 1), Err(Error::NotFound));
     }
 }
 

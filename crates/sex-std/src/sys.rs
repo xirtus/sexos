@@ -40,12 +40,18 @@ pub unsafe extern "C" fn _start() -> ! {
             take_env_block();
         }
     }
-    let owned: Vec<std::ffi::CString> = words.into_iter().map(|w| std::ffi::CString::new(w).unwrap_or_default()).collect();
-    let mut argv: Vec<*const c_char> = owned.iter().map(|s| s.as_ptr()).collect();
-    argv.push(core::ptr::null());
     let block = ENV_BLOCK.get().map(|b| b.as_slice()).unwrap_or(&[]);
     let (folder, entries) = sex_pdx::console_relay::split_env_block(block);
     if !folder.is_empty() && path::set_cwd(folder).is_err() { sex_pdx::serial_record!("[std.cwd.refused]"); }
+    // Words too long for the argument line, or with an `@file` among them, came with
+    // the environment (`crate::process`): they are the words.
+    if let Some(line) = ARGV_LINE.get() {
+        words.truncate(1);
+        words.extend(args::split(line));
+    }
+    let owned: Vec<std::ffi::CString> = words.into_iter().map(|w| std::ffi::CString::new(w).unwrap_or_default()).collect();
+    let mut argv: Vec<*const c_char> = owned.iter().map(|s| s.as_ptr()).collect();
+    argv.push(core::ptr::null());
     let env_owned: Vec<std::ffi::CString> = entries.filter_map(|e| std::ffi::CString::new(e).ok()).collect();
     let mut env: Vec<*const c_char> = env_owned.iter().map(|s| s.as_ptr()).collect();
     env.push(core::ptr::null());
@@ -69,8 +75,22 @@ fn take_env_block() {
             Ok(n) => block.extend_from_slice(&piece[..n]),
         }
     }
+    // The argument line, when it came this way, is no variable of the program's.
+    let name = sex_pdx::console_relay::ARGV_NAME;
+    let mut at = block.iter().position(|b| *b == 0).map_or(block.len(), |end| end + 1);
+    while at < block.len() {
+        let end = block[at..].iter().position(|b| *b == 0).map_or(block.len(), |n| at + n);
+        if block[at..end].starts_with(name) && block.get(at + name.len()) == Some(&b'=') {
+            let _ = ARGV_LINE.set(block[at + name.len() + 1..end].to_vec());
+            block.drain(at..(end + 1).min(block.len()));
+            break;
+        }
+        at = end + 1;
+    }
     let _ = ENV_BLOCK.set(block);
 }
+/// The argument line that came with the environment (`console_relay::ARGV_NAME`).
+static ARGV_LINE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 
 /// The environment this run started with, `KEY=VALUE` entries each ended by a NUL, from
 /// byte `at` on: what fits in `out[..len]`, as a count. sex-libc's `environ` starts from it.
@@ -192,7 +212,7 @@ pub unsafe extern "C" fn sys_clock_gettime(clock: abi::clockid_t, tp: *mut times
     0
 }
 
-fn sleep_ms(ms: u64) {
+pub(crate) fn sleep_ms(ms: u64) {
     static NEVER: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
     let end = sex_pdx::get_ticks().saturating_add(ms);
     loop {
@@ -344,10 +364,106 @@ enum Open {
     /// A socket, shared by its duplicates.
     Socket(Arc<net::Sock>),
     Dir { entries: Vec<files::Entry>, given: bool },
+    /// One end of a pipe inside this program (`std::io::pipe`, `pipe`), shared by its
+    /// duplicates: the end closes with the last of them.
+    Pipe(Arc<PipeEnd>),
+}
+
+/// A pipe inside this program: what was written and not yet read, and how many ends
+/// of each kind are open.
+struct Pipe {
+    bytes: Mutex<std::collections::VecDeque<u8>>,
+    readers: core::sync::atomic::AtomicUsize,
+    writers: core::sync::atomic::AtomicUsize,
+}
+/// What a pipe holds before its writer waits for the reader.
+const PIPE_BYTES: usize = 64 * 1024;
+struct PipeEnd { pipe: Arc<Pipe>, write: bool }
+impl Drop for PipeEnd {
+    fn drop(&mut self) {
+        let count = if self.write { &self.pipe.writers } else { &self.pipe.readers };
+        count.fetch_sub(1, core::sync::atomic::Ordering::AcqRel);
+    }
+}
+impl PipeEnd {
+    /// Bytes waiting: None when there are none yet, `Some(0)` once every writer closed.
+    fn take(&self, out: &mut [u8]) -> Option<usize> {
+        let mut bytes = self.pipe.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        if bytes.is_empty() {
+            return (out.is_empty() || self.pipe.writers.load(core::sync::atomic::Ordering::Acquire) == 0).then_some(0);
+        }
+        let n = out.len().min(bytes.len());
+        for (to, b) in out.iter_mut().zip(bytes.drain(..n)) { *to = b; }
+        Some(n)
+    }
+    fn read(&self, out: &mut [u8]) -> isize {
+        if self.write { return -errno::EBADF as isize; }
+        let mut round = 0;
+        loop {
+            if let Some(n) = self.take(out) { return n as isize; }
+            round += 1;
+            sex_app::thread::pause(round);
+        }
+    }
+    fn write(&self, data: &[u8]) -> isize {
+        if !self.write { return -errno::EBADF as isize; }
+        let (mut done, mut round) = (0, 0);
+        while done < data.len() {
+            if self.pipe.readers.load(core::sync::atomic::Ordering::Acquire) == 0 { return if done > 0 { done as isize } else { -errno::EPIPE as isize }; }
+            let mut bytes = self.pipe.bytes.lock().unwrap_or_else(|e| e.into_inner());
+            let n = (data.len() - done).min(PIPE_BYTES.saturating_sub(bytes.len()));
+            bytes.extend(&data[done..done + n]);
+            drop(bytes);
+            done += n;
+            if n == 0 { round += 1; sex_app::thread::pause(round); } else { round = 0; }
+        }
+        done as isize
+    }
+    fn ready(&self) -> bool {
+        self.write || !self.pipe.bytes.lock().unwrap_or_else(|e| e.into_inner()).is_empty() || self.pipe.writers.load(core::sync::atomic::Ordering::Acquire) == 0
+    }
+}
+
+/// A pipe inside this program (`std::io::pipe`, `pipe`): `fds[0]` reads what `fds[1]`
+/// writes. A read waits for bytes and is 0 once every copy of the writing end closed; a
+/// write waits while 64 KiB are unread and is `EPIPE` once no reader is left. Either end
+/// can be a child's stream (`crate::process`).
+#[no_mangle]
+pub unsafe extern "C" fn sys_sexos_pipe(fds: *mut i32) -> i32 {
+    if fds.is_null() { return -errno::EFAULT; }
+    let pipe = Arc::new(Pipe { bytes: Mutex::new(Default::default()), readers: 1.into(), writers: 1.into() });
+    let r = insert(Open::Pipe(Arc::new(PipeEnd { pipe: pipe.clone(), write: false })));
+    let w = insert(Open::Pipe(Arc::new(PipeEnd { pipe, write: true })));
+    unsafe { *fds = r; *fds.add(1) = w; }
+    0
+}
+
+/// What descriptor `fd` has to read now, without waiting: None when nothing yet, `Some(0)`
+/// at its end (or when it cannot be read at all). For streams this library carries.
+pub(crate) fn read_ready(fd: i32, out: &mut [u8]) -> Option<usize> {
+    enum Is { File, Pipe(Arc<PipeEnd>), Sock(Arc<net::Sock>), Input, No }
+    let is = match table().get(fd as usize) {
+        Some(Some(Open::File(f))) if f.read => Is::File,
+        Some(Some(Open::Pipe(p))) if !p.write => Is::Pipe(p.clone()),
+        Some(Some(Open::Socket(s))) => Is::Sock(s.clone()),
+        Some(Some(Open::Console(0))) => Is::Input,
+        _ => Is::No,
+    };
+    match is {
+        Is::File => Some(unsafe { sys_read(fd, out.as_mut_ptr(), out.len()) }.max(0) as usize),
+        Is::Pipe(p) => p.take(out),
+        Is::Sock(s) => (net::ready(&s, abi::POLLIN) != 0).then(|| net::recv(&s, out, false).max(0) as usize),
+        Is::Input => if console::input_shared() == Some(true) { console::read_shared(out) } else { Some(0) },
+        Is::No => Some(0),
+    }
 }
 
 struct OpenFile {
-    path: Vec<u8>,
+    /// Where the file is now: a rename by this program moves it along (`sys_rename`).
+    path: Mutex<Vec<u8>>,
+    /// This open file's name for Files' advisory locks, and whether it holds one.
+    token: u64,
+    locked: core::sync::atomic::AtomicBool,
     read: bool,
     write: bool,
     append: bool,
@@ -356,7 +472,19 @@ struct OpenFile {
     pos: Mutex<u64>,
 }
 impl OpenFile {
+    fn new(path: Vec<u8>, read: bool, write: bool, append: bool) -> Self {
+        static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+        let token = NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        Self { path: Mutex::new(path), token, locked: false.into(), read, write, append, pos: Mutex::new(0) }
+    }
     fn pos(&self) -> std::sync::MutexGuard<'_, u64> { self.pos.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn path(&self) -> Vec<u8> { self.path.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+}
+/// Closing the last descriptor of an open file gives up its lock, as `flock` has it.
+impl Drop for OpenFile {
+    fn drop(&mut self) {
+        if *self.locked.get_mut() { let _ = files::lock(&self.path(), self.token, w::LOCK_RELEASE); }
+    }
 }
 fn file(fd: i32) -> Result<Arc<OpenFile>, i32> {
     match table().get(fd as usize) {
@@ -364,6 +492,11 @@ fn file(fd: i32) -> Result<Arc<OpenFile>, i32> {
         Some(Some(_)) => Err(-errno::EINVAL),
         _ => Err(-errno::EBADF),
     }
+}
+
+/// How long the open file `fd` is now.
+pub(crate) fn file_len(fd: i32) -> Result<u64, i32> {
+    files::stat(&file(fd)?.path()).map(|st| st.size).map_err(errno_of)
 }
 
 /// Open descriptors; 0, 1 and 2 are the console.
@@ -433,7 +566,7 @@ pub unsafe extern "C" fn sys_open(name: *const c_char, flags: i32, _mode: i32) -
         Err(w::NOT_FOUND) if flags & abi::O_CREAT != 0 => if let Err(e) = files::create(&p) { return errno_of(e); },
         Err(e) => return errno_of(e),
     }
-    insert(Open::File(Arc::new(OpenFile { path: p, pos: Mutex::new(0), read, write, append: flags & abi::O_APPEND != 0 })))
+    insert(Open::File(Arc::new(OpenFile::new(p, read, write, flags & abi::O_APPEND != 0))))
 }
 
 #[no_mangle]
@@ -457,12 +590,13 @@ pub unsafe extern "C" fn sys_read(fd: i32, buf: *mut u8, len: usize) -> isize {
             Some(Some(Open::Console(0))) => None,
             Some(Some(Open::File(f))) if f.read => Some(f.clone()),
             Some(Some(Open::Socket(s))) => { let s = s.clone(); drop(t); return net::recv(&s, out, false); }
+            Some(Some(Open::Pipe(p))) => { let p = p.clone(); drop(t); return p.read(out); }
             _ => return -errno::EBADF as isize,
         }
     };
     let Some(f) = f else { return console::read(out) as isize };
     let mut pos = f.pos();
-    match files::read_at(&f.path, *pos, out) {
+    match files::read_at(&f.path(), *pos, out) {
         Ok(n) => { *pos += n as u64; n as isize }
         Err(e) => errno_of(e) as isize,
     }
@@ -477,14 +611,16 @@ pub unsafe extern "C" fn sys_write(fd: i32, buf: *const u8, len: usize) -> isize
             Some(Some(Open::Console(n @ (1 | 2)))) => { let n = *n; drop(t); console::write(n - 1, data); return len as isize; }
             Some(Some(Open::File(f))) if f.write => f.clone(),
             Some(Some(Open::Socket(s))) => { let s = s.clone(); drop(t); return net::send(&s, data); }
+            Some(Some(Open::Pipe(p))) => { let p = p.clone(); drop(t); return p.write(data); }
             _ => return -errno::EBADF as isize,
         }
     };
     // Appends from two descriptors of one file still race on the end; within one open
     // file the position lock orders them.
     let mut pos = f.pos();
-    let at = if f.append { match files::stat(&f.path) { Ok(st) => st.size, Err(e) => return errno_of(e) as isize } } else { *pos };
-    match files::write_at(&f.path, at, data) {
+    let path = f.path();
+    let at = if f.append { match files::stat(&path) { Ok(st) => st.size, Err(e) => return errno_of(e) as isize } } else { *pos };
+    match files::write_at(&path, at, data) {
         Ok(0) if !data.is_empty() => -errno::ENOSPC as isize,
         Ok(n) => { *pos = at + n as u64; n as isize }
         Err(e) => errno_of(e) as isize,
@@ -521,7 +657,7 @@ pub extern "C" fn sys_lseek(fd: i32, offset: isize, whence: i32) -> isize {
     let base = match whence {
         abi::SEEK_SET => 0i64,
         abi::SEEK_CUR => *pos as i64,
-        abi::SEEK_END => match files::stat(&f.path) { Ok(st) => st.size as i64, Err(e) => return errno_of(e) as isize },
+        abi::SEEK_END => match files::stat(&f.path()) { Ok(st) => st.size as i64, Err(e) => return errno_of(e) as isize },
         _ => return -errno::EINVAL as isize,
     };
     let to = base + offset as i64;
@@ -533,7 +669,7 @@ pub extern "C" fn sys_lseek(fd: i32, offset: isize, whence: i32) -> isize {
 #[no_mangle]
 pub unsafe extern "C" fn sys_fstat(fd: i32, out: *mut stat) -> i32 {
     let path = match table().get(fd as usize) {
-        Some(Some(Open::File(f))) => f.path.clone(),
+        Some(Some(Open::File(f))) => f.path(),
         Some(Some(Open::Console(_))) => {
             let mut s: stat = unsafe { core::mem::zeroed() };
             s.st_mode = abi::S_IFCHR | 0o620;
@@ -544,6 +680,12 @@ pub unsafe extern "C" fn sys_fstat(fd: i32, out: *mut stat) -> i32 {
         Some(Some(Open::Socket(_))) => {
             let mut s: stat = unsafe { core::mem::zeroed() };
             s.st_mode = abi::S_IFSOCK | 0o777;
+            unsafe { *out = s; }
+            return 0;
+        }
+        Some(Some(Open::Pipe(_))) => {
+            let mut s: stat = unsafe { core::mem::zeroed() };
+            s.st_mode = abi::S_IFIFO | 0o600;
             unsafe { *out = s; }
             return 0;
         }
@@ -607,7 +749,87 @@ pub unsafe extern "C" fn sys_rmdir(name: *const c_char) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn sys_rename(from: *const c_char, to: *const c_char) -> i32 {
     let (a, b) = match unsafe { (resolve(from), resolve(to)) } { (Ok(a), Ok(b)) => (a, b), (Err(e), _) | (_, Err(e)) => return e };
-    files::rename(&a, &b).map_or_else(errno_of, |_| 0)
+    if let Err(e) = files::rename(&a, &b) { return errno_of(e); }
+    // Files this program has open move with their names, as open files do: a build
+    // tool writes a temporary file, renames it into place and only then closes it.
+    for open in table().iter().flatten() {
+        let Open::File(f) = open else { continue };
+        let mut path = f.path.lock().unwrap_or_else(|e| e.into_inner());
+        if *path == a { *path = b.clone(); }
+        else if path.len() > a.len() && path.starts_with(&a) && path[a.len()] == b'/' {
+            let mut moved = b.clone();
+            moved.extend_from_slice(&path[a.len()..]);
+            *path = moved;
+        }
+    }
+    0
+}
+
+/// Sets when the file or folder at `name` was last modified (`File::set_modified`,
+/// `utimensat`): seconds since the Unix epoch. Volumes keep whole seconds.
+#[no_mangle]
+pub unsafe extern "C" fn sys_sexos_set_mtime(name: *const c_char, seconds: i64) -> i32 {
+    let p = match unsafe { resolve(name) } { Ok(p) => p, Err(e) => return e };
+    files::set_modified(&p, seconds.max(0) as u64).map_or_else(errno_of, |_| 0)
+}
+/// The same for an open file (`futimens`).
+#[no_mangle]
+pub extern "C" fn sys_sexos_fset_mtime(fd: i32, seconds: i64) -> i32 {
+    let f = match file(fd) { Ok(f) => f, Err(e) => return e };
+    files::set_modified(&f.path(), seconds.max(0) as u64).map_or_else(errno_of, |_| 0)
+}
+
+/// `flock`'s operations, with Linux's numbers.
+pub const LOCK_SH: i32 = 1;
+pub const LOCK_EX: i32 = 2;
+pub const LOCK_NB: i32 = 4;
+pub const LOCK_UN: i32 = 8;
+/// An advisory lock on an open file (`File::lock`, `File::try_lock`, `flock`): shared
+/// or exclusive between every open file of every program (two opens of one file in
+/// this program too), held until unlocked or the last descriptor closes, and ended by
+/// Files when the run ends. Without `LOCK_NB` it waits; with it, `-EWOULDBLOCK` (which
+/// is `EAGAIN`) while another holder is in the way.
+#[no_mangle]
+pub extern "C" fn sys_sexos_flock(fd: i32, op: i32) -> i32 {
+    let f = match file(fd) { Ok(f) => f, Err(e) => return e };
+    use core::sync::atomic::Ordering::Release;
+    let kind = match op & !LOCK_NB {
+        LOCK_UN => {
+            let r = files::lock(&f.path(), f.token, w::LOCK_RELEASE).map_or_else(errno_of, |_| 0);
+            if r == 0 { f.locked.store(false, Release); }
+            return r;
+        }
+        LOCK_SH => w::LOCK_SHARED,
+        LOCK_EX => w::LOCK_EXCLUSIVE,
+        _ => return -errno::EINVAL,
+    };
+    let mut wait = 1u64;
+    loop {
+        match files::lock(&f.path(), f.token, kind) {
+            Ok(()) => { f.locked.store(true, Release); return 0; }
+            Err(w::LOCKED) if op & LOCK_NB != 0 => return -errno::EAGAIN,
+            Err(w::LOCKED) => { console::interrupt_point(); sleep_ms(wait); wait = (wait * 2).min(50); }
+            Err(e) => return errno_of(e),
+        }
+    }
+}
+
+/// `path` as the program would spell it in full (`std::fs::canonicalize`, `realpath`):
+/// from its folder (`/`), `.` and `..` worked out, and it must exist. Into `out[..len]`
+/// with a NUL after it; its length, or `-ERANGE` when it does not fit.
+#[no_mangle]
+pub unsafe extern "C" fn sys_sexos_canonical(name: *const c_char, out: *mut u8, len: usize) -> isize {
+    if name.is_null() || out.is_null() { return -(errno::EFAULT as isize); }
+    let asked = unsafe { CStr::from_ptr(name) }.to_bytes();
+    let shown = match crate::fs::canonical(asked) {
+        Ok(p) => p.into_os_string().into_encoded_bytes(),
+        Err(e) => return -(e.raw_os_error().unwrap_or(if e.kind() == std::io::ErrorKind::PermissionDenied { errno::EACCES } else { errno::EINVAL }) as isize),
+    };
+    let p = match path::resolve(asked) { Ok(p) => p, Err(_) => return -(errno::EACCES as isize) };
+    if !p.is_empty() { if let Err(e) = files::stat(&p) { return errno_of(e) as isize; } }
+    if shown.len() + 1 > len { return -(errno::ERANGE as isize); }
+    unsafe { core::ptr::copy_nonoverlapping(shown.as_ptr(), out, shown.len()); *out.add(shown.len()) = 0; }
+    shown.len() as isize
 }
 /// Makes everything the program wrote durable (Files commits all of it at once).
 #[no_mangle]
@@ -619,7 +841,7 @@ pub extern "C" fn sys_fsync(fd: i32) -> i32 {
 pub extern "C" fn sys_ftruncate(fd: i32, size: i64) -> i32 {
     if size < 0 { return -errno::EINVAL; }
     let f = match file(fd) { Ok(f) if f.write => f, Ok(_) => return -errno::EINVAL, Err(e) => return e };
-    files::truncate(&f.path, size as u64).map_or_else(errno_of, |_| 0)
+    files::truncate(&f.path(), size as u64).map_or_else(errno_of, |_| 0)
 }
 
 /// Reads at `offset` without moving the descriptor's position (`pread`). Asking for
@@ -630,7 +852,7 @@ pub unsafe extern "C" fn sys_pread(fd: i32, buf: *mut u8, len: usize, offset: i6
     let f = match file(fd) { Ok(f) if f.read => f, Ok(_) => return -errno::EBADF as isize, Err(e) => return if e == -errno::EINVAL { -errno::ESPIPE as isize } else { e as isize } };
     if len == 0 { return 0; }
     let out = unsafe { core::slice::from_raw_parts_mut(buf, len) };
-    files::read_at(&f.path, offset as u64, out).map_or_else(|e| errno_of(e) as isize, |n| n as isize)
+    files::read_at(&f.path(), offset as u64, out).map_or_else(|e| errno_of(e) as isize, |n| n as isize)
 }
 /// Writes at `offset` without moving the descriptor's position (`pwrite`). Writing
 /// nothing checks only that the descriptor is a file open for writing.
@@ -640,7 +862,7 @@ pub unsafe extern "C" fn sys_pwrite(fd: i32, buf: *const u8, len: usize, offset:
     let f = match file(fd) { Ok(f) if f.write => f, Ok(_) => return -errno::EBADF as isize, Err(e) => return if e == -errno::EINVAL { -errno::ESPIPE as isize } else { e as isize } };
     if len == 0 { return 0; }
     let data = unsafe { core::slice::from_raw_parts(buf, len) };
-    match files::write_at(&f.path, offset as u64, data) {
+    match files::write_at(&f.path(), offset as u64, data) {
         Ok(0) if !data.is_empty() => -errno::ENOSPC as isize,
         Ok(n) => n as isize,
         Err(e) => errno_of(e) as isize,
@@ -666,6 +888,7 @@ pub extern "C" fn sys_dup(fd: i32) -> i32 {
         Some(Some(Open::Console(n))) => Open::Console(*n),
         Some(Some(Open::File(f))) => Open::File(f.clone()),
         Some(Some(Open::Socket(s))) => Open::Socket(s.clone()),
+        Some(Some(Open::Pipe(p))) => Open::Pipe(p.clone()),
         Some(Some(Open::Dir { entries, given })) => Open::Dir { entries: entries.clone(), given: *given },
         _ => return -errno::EBADF,
     };
@@ -808,15 +1031,17 @@ pub unsafe extern "C" fn sys_poll(fds: *mut abi::pollfd, n: abi::nfds_t, timeout
         let mut count = 0;
         for p in fds.iter_mut() {
             p.revents = if p.fd < 0 { 0 } else {
-                enum Is { Sock(Arc<net::Sock>), Input, Output, Other }
+                enum Is { Sock(Arc<net::Sock>), Pipe(Arc<PipeEnd>), Input, Output, Other }
                 let entry = table().get(p.fd as usize).map(|o| o.as_ref().map(|o| match o {
                     Open::Socket(s) => Is::Sock(s.clone()),
+                    Open::Pipe(p) => Is::Pipe(p.clone()),
                     Open::Console(0) => Is::Input,
                     Open::Console(_) => Is::Output,
                     _ => Is::Other,
                 }));
                 match entry {
                     Some(Some(Is::Sock(s))) => net::ready(&s, p.events),
+                    Some(Some(Is::Pipe(end))) => if end.ready() { p.events & if end.write { abi::POLLOUT } else { abi::POLLIN } } else { 0 },
                     Some(Some(Is::Input)) => if p.events & abi::POLLIN != 0 && console::input_ready() { abi::POLLIN } else { 0 },
                     Some(Some(Is::Output)) => p.events & abi::POLLOUT,
                     Some(Some(Is::Other)) => p.events & (abi::POLLIN | abi::POLLOUT),

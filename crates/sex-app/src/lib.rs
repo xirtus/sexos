@@ -1617,6 +1617,12 @@ pub mod files {
         }
         /// Makes everything written so far durable.
         pub fn sync() -> Result<(), Error> { simple(w::SYNC, b"", 0) }
+        /// Sets when the file or folder was last modified: seconds since the Unix epoch.
+        pub fn set_modified(path: &[u8], seconds: u64) -> Result<(), Error> { simple(w::SET_TIME, path, seconds) }
+        /// An advisory lock on the file at `path` for the open file this run calls `token`
+        /// (`w::LOCK`): `op` is `w::LOCK_SHARED`, `w::LOCK_EXCLUSIVE` or `w::LOCK_RELEASE`.
+        /// Never waits: `Err(w::LOCKED)` while another holder is in the way.
+        pub fn lock(path: &[u8], token: u64, op: u64) -> Result<(), Error> { simple(w::LOCK, path, token << 8 | op & 0xFF) }
         /// Asks Files to hold a run of the program file `path` with argument line `args`,
         /// for Shell to start (`sex_pdx::launch`); answers its ticket. Files refuses
         /// grants in `args` this run does not hold itself.

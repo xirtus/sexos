@@ -15,12 +15,21 @@ Each run is typed into Spindle as a person would:
   `output()` takes stdout, stderr and the status; 20 000 bytes through stdin and back
   through stdout; 300 000 + 70 000 bytes at once through both output streams; a child
   whose reader went away still ends; stdin of an ended child is BrokenPipe; null stdin;
-  a child's pipe handed to another child is Unsupported; `env`, an inherited variable
+  one child's stdout as the next one's stdin (150 000 bytes); a `File` as stdout and as
+  stdin; `std::io::pipe` as a child's stdout and stderr and between threads; inherited
+  stdout and stderr come out of the parent's; 121 arguments in 8 KiB with an `@file`
+  word among them, and 70 000 bytes refused; a 28 KiB environment; a folder shared
+  with another program (stdhello writes into stdspawn's folder, from a working folder
+  inside it, and as a grandchild); 24 children at once, more than there are pipe slots
+  or program rows; `env`, an inherited variable
   and `env_clear`; `current_dir` in the program's own folder (handed to the child as a
   grant), one relative to the working folder, ones refused as NotFound (not held,
   missing, a file, a name with a space that would read as a grant), and
   `set_current_dir`.
 * `run +net stdspawn net`: a run that has the network may hand it on.
+* `run +net stdspawn fetch 10.0.2.2 PORT`: a program file that arrives in the program's
+  own folder runs from there (`./built/debug/tool`), and again sharing the folder from
+  a working folder that its own child (stdhello) starts in too, as a build's tools do.
 * `run chello spawn`: C `system()` (wait status 7, quoted words, 127 for a missing
   program), `posix_spawnp` + `waitpid(WNOHANG)` + `kill(SIGKILL)` + `waitpid`
   (WIFSIGNALED), ECHILD after reaping, `posix_spawn` + `waitpid` (status 5), ENOENT,
@@ -29,7 +38,7 @@ Each run is typed into Spindle as a person would:
 Hidden children never open a window and never wait to be dismissed; every check must
 pass, Shell's log must show the refused network and the kill, and each parent must
 end with status 0."""
-import argparse,os,re,shutil,time
+import argparse,os,re,shutil,socket,threading,time
 from pathlib import Path
 from install_program import install
 os.environ.setdefault('SEXOS_GATE_NIC','-netdev user,id=n0 -device e1000e,netdev=n0')
@@ -39,7 +48,7 @@ ROOT=Path(__file__).resolve().parents[1]
 SURFACE={int(a):int(b)for a,b in re.findall(r'app: App::Program, ordinal: \d+, target: (\d+), surface: (\d+)',(ROOT/'crates/sex-pdx/src/app_catalog.rs').read_text())}
 def main():
  p=argparse.ArgumentParser();p.add_argument('--iso',required=True,type=Path);p.add_argument('--source-disk',required=True,type=Path);p.add_argument('--binding',type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--resolution',default='1280x800');a=p.parse_args()
- elfs=[(n,(ROOT/'iso_root/programs'/n).read_bytes()) for n in ['stdspawn','chello']]
+ elfs=[(n,(ROOT/'iso_root/programs'/n).read_bytes()) for n in ['stdspawn','chello','stdhello']]
  assert all(e[:4]==b'\x7fELF' for _,e in elfs)
  if b'This build has no C compiler output (musl headers were missing).' in dict(elfs)['chello']:
   raise SystemExit('chello is the no-compiler fallback: install musl headers or set MUSL_INCLUDE, then rebuild before running this gate')
@@ -67,7 +76,7 @@ def main():
  try:
   g['wait'](r'\[app.private.retired\] target=41 ',0,120)
   runs=[]
-  s,r=scored('run stdspawn',r'\[stdspawn\.(ok|fail)\] passed=(\d+)/(\d+)\n',24)
+  s,r=scored('run stdspawn',r'\[stdspawn\.(ok|fail)\] passed=(\d+)/(\d+)\n',34)
   log=t()[s:]
   # Files held the pipe runs' streams and handed the working folder on as a grant.
   assert re.search(r'\[files\.pipe\.attached\] starter_row=\d+ slot=\d+ target=\d+ task=\d+ stdio=0x',log),'Files attached no pipe run'
@@ -79,6 +88,10 @@ def main():
   assert '[stdspawn.child] args=["exit", "7"] exit=7' in log
   # Hidden helpers' output stays in the serial record; they never wait to be closed.
   assert '[std.out] sleeping' in log
+  # Inherited streams reach the serial record through the parent's own.
+  assert '[std.out] to stdout' in log and '[std.err] to stderr' in log,'a child\'s inherited streams did not come out of its parent\'s'
+  assert re.search(r'\[files\.pipe\.shared\] row=\d+ starter_row=\d+ root=/data/stdspawn\n',log),'Files shared no folder'
+  assert log.count('[stdhello.put] file=')>=4,'stdhello did not run as a child'
   time.sleep(1);q.cmd('screendump',{'filename':str(a.out/'stdspawn.ppm')})
   close(r);runs.append(r)
   s=len(t());run('run +net stdspawn net')
@@ -86,6 +99,16 @@ def main():
   assert m[1]=='ok',f'a run with the network could not hand it on: {m[2]}'
   e=g['wait'](r'\[std\.exit\] target=(\d+) task=(\d+) status=0\n',s+m.end(),120)
   r=dict(line='run +net stdspawn net',target=int(e[1]),task=int(e[2]));close(r);runs.append(r)
+  # A program file served to the run, as a build's output would appear in its folder.
+  served=socket.socket();served.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);served.bind(('0.0.0.0',0));served.listen(2);port=served.getsockname()[1]
+  def serve():
+   c,_=served.accept();c.sendall(dict(elfs)['stdspawn']);c.close()
+  threading.Thread(target=serve,daemon=True).start()
+  s=len(t());run(f'run +net stdspawn fetch 10.0.2.2 {port}')
+  m=g['wait'](r'\[stdspawn\.fetch\] (ok|fail) ([^\n]*)\n',s,900)
+  assert m[1]=='ok',f'a program file in the run\'s own folder did not run: {m[2]}'
+  e=g['wait'](r'\[std\.exit\] target=(\d+) task=(\d+) status=0\n',s+m.end(),120)
+  r=dict(line='run +net stdspawn fetch',target=int(e[1]),task=int(e[2]));close(r);runs.append(r)
   s,r=scored('run chello spawn',r'\[chello\.spawn\.(ok|fail)\] passed=(\d+)/(\d+)\n',16)
   log=t()[s:]
   assert re.search(r'\[shell\.launch\.kill\] parent=\d+ child=\d+ task=\d+ ok=1',log),'Shell did not end the C program\'s child'

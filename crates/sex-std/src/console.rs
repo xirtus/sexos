@@ -366,6 +366,41 @@ pub(crate) fn read(out: &mut [u8]) -> usize {
 
 fn closed() -> bool { CONSOLE.lock().map(|c| c.closed).unwrap_or(true) }
 
+/// Whether this run's standard input is one a child may read through this library
+/// (`crate::process`, an inherited stdin): a starter's pipe or a terminal. `Some(false)`
+/// when there is nothing to read; None for the program's own window, whose keys only
+/// the program's first task may take.
+pub(crate) fn input_shared() -> Option<bool> {
+    match pipe_stream(0) {
+        Some(sex_pdx::console_relay::PIPED) => return Some(true),
+        Some(sex_pdx::console_relay::NULL) => return Some(false),
+        _ => {}
+    }
+    if hidden() { return Some(false); }
+    if !taken() && attached() { return Some(true); }
+    None
+}
+/// What waits on a shared standard input ([`input_shared`]), without waiting for more:
+/// None when nothing does yet, `Some(0)` at its end.
+pub(crate) fn read_shared(out: &mut [u8]) -> Option<usize> {
+    use sex_pdx::console_relay as r;
+    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    if !pending.is_empty() {
+        let n = out.len().min(pending.len());
+        out[..n].copy_from_slice(&pending[..n]);
+        pending.drain(..n);
+        return Some(n);
+    }
+    drop(pending);
+    let want = out.len().min(r::INPUT_BYTES);
+    match sex_app::files::direct::relay::read(&mut out[..want]) {
+        Ok(0) => None,
+        Ok(n) => Some(n),
+        Err(r::INTERRUPTED) if !piped_run() => interrupted_exit(),
+        Err(_) => Some(0),
+    }
+}
+
 /// Whether a read of standard input would return at once: a whole line was typed, or
 /// the window was closed. Takes the keys already waiting, without waiting for more.
 /// A program that took the window for itself reads its keys there, so never.

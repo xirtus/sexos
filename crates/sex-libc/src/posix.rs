@@ -61,6 +61,10 @@ extern "C" {
     fn sys_pread(fd: i32, buf: *mut u8, len: usize, offset: i64) -> isize;
     fn sys_pwrite(fd: i32, buf: *const u8, len: usize, offset: i64) -> isize;
     fn sys_dup(fd: i32) -> i32;
+    fn sys_sexos_set_mtime(name: *const c_char, seconds: i64) -> i32;
+    fn sys_sexos_fset_mtime(fd: i32, seconds: i64) -> i32;
+    fn sys_sexos_flock(fd: i32, op: i32) -> i32;
+    fn sys_sexos_canonical(name: *const c_char, out: *mut u8, len: usize) -> isize;
     fn sys_yield();
     fn sys_read_entropy(buf: *mut u8, len: usize, flags: u32) -> isize;
 }
@@ -739,9 +743,120 @@ pub unsafe extern "C" fn dup2(old: c_int, new: c_int) -> c_int {
     if d != new { unsafe { sys_close(d) }; set_errno(16); return -1; }
     new
 }
-/// File times are kept by the store, not set by programs.
+// File times: the modified time is kept (whole seconds); there is no access time.
+fn now_seconds() -> i64 {
+    let mut t = [0i64; 2];
+    unsafe { sys_clock_gettime(1, &mut t) };
+    t[0]
+}
+/// The modified time a `struct timespec[2]` asks for: None to leave it as it is.
+unsafe fn asked_mtime(times: *const [i64; 2]) -> Option<i64> {
+    const UTIME_NOW: i64 = 0x3fff_ffff;
+    const UTIME_OMIT: i64 = 0x3fff_fffe;
+    if times.is_null() { return Some(now_seconds()); }
+    match unsafe { *times.add(1) } { [_, UTIME_OMIT] => None, [_, UTIME_NOW] => Some(now_seconds()), [sec, _] => Some(sec) }
+}
+/// `struct utimbuf { time_t actime, modtime; }`, or NULL for now.
 #[no_mangle]
-pub unsafe extern "C" fn utime(_path: *const c_char, _times: *const c_void) -> c_int { set_errno(crate::ENOSYS); -1 }
+pub unsafe extern "C" fn utime(path: *const c_char, times: *const [i64; 2]) -> c_int {
+    let sec = if times.is_null() { now_seconds() } else { unsafe { (*times)[1] } };
+    ret(unsafe { sys_sexos_set_mtime(path, sec) } as i64) as c_int
+}
+/// `struct timeval[2]` (access, modification), or NULL for now.
+#[no_mangle]
+pub unsafe extern "C" fn utimes(path: *const c_char, times: *const [i64; 2]) -> c_int {
+    let sec = if times.is_null() { now_seconds() } else { unsafe { (*times.add(1))[0] } };
+    ret(unsafe { sys_sexos_set_mtime(path, sec) } as i64) as c_int
+}
+/// `path` is taken from the working folder (`AT_FDCWD`) or is a full path; a path
+/// under another folder's descriptor is refused (`ENOTSUP`: there is no `openat`).
+#[no_mangle]
+pub unsafe extern "C" fn utimensat(dirfd: c_int, path: *const c_char, times: *const [i64; 2], _flags: c_int) -> c_int {
+    if path.is_null() { return ret(-14) as c_int; } // EFAULT
+    if dirfd != -100 && unsafe { *path } as u8 != b'/' { return ret(-95) as c_int; } // ENOTSUP
+    match unsafe { asked_mtime(times) } {
+        Some(sec) => ret(unsafe { sys_sexos_set_mtime(path, sec) } as i64) as c_int,
+        None => { let mut st = core::mem::MaybeUninit::<HStat>::uninit(); ret(unsafe { sys_stat(path, st.as_mut_ptr()) } as i64) as c_int }
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn futimens(fd: c_int, times: *const [i64; 2]) -> c_int {
+    match unsafe { asked_mtime(times) } {
+        Some(sec) => ret(unsafe { sys_sexos_fset_mtime(fd, sec) } as i64) as c_int,
+        None => { let mut st = core::mem::MaybeUninit::<HStat>::uninit(); ret(unsafe { sys_fstat(fd, st.as_mut_ptr()) } as i64) as c_int }
+    }
+}
+/// An advisory lock on an open file: `LOCK_SH` 1, `LOCK_EX` 2, `LOCK_UN` 8, with
+/// `LOCK_NB` 4 to fail with `EWOULDBLOCK` instead of waiting. Held between every open
+/// file of every program until unlocked, closed, or the program ends.
+#[no_mangle]
+pub unsafe extern "C" fn flock(fd: c_int, op: c_int) -> c_int { ret(unsafe { sys_sexos_flock(fd, op) } as i64) as c_int }
+// ---- shared objects (crates/sex-std/src/dl.rs) ------------------------------------------
+
+extern "C" {
+    fn sys_sexos_dlopen(path: *const c_char) -> *mut c_void;
+    fn sys_sexos_dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn sys_sexos_dlclose(handle: *mut c_void) -> c_int;
+    fn sys_sexos_dlerror(out: *mut u8, len: usize) -> usize;
+    fn sys_sexos_dl_provide(name: *const u8, len: usize, address: usize);
+}
+/// The C functions a shared object most often asks its host for, given to the loader
+/// before the first library opens. A program gives more with `sys_sexos_dl_provide`.
+mod dl_exports {
+    extern "C" {
+        #[link_name = "malloc"] pub fn f0(); #[link_name = "calloc"] pub fn f1(); #[link_name = "realloc"] pub fn f2(); #[link_name = "free"] pub fn f3();
+        #[link_name = "strcmp"] pub fn f4(); #[link_name = "strncmp"] pub fn f5(); #[link_name = "strcpy"] pub fn f6(); #[link_name = "strncpy"] pub fn f7();
+        #[link_name = "strchr"] pub fn f8(); #[link_name = "strrchr"] pub fn f9(); #[link_name = "strstr"] pub fn f10(); #[link_name = "strdup"] pub fn f11();
+        #[link_name = "memchr"] pub fn f12(); #[link_name = "printf"] pub fn f13(); #[link_name = "fprintf"] pub fn f14(); #[link_name = "snprintf"] pub fn f15();
+        #[link_name = "puts"] pub fn f16(); #[link_name = "fwrite"] pub fn f17(); #[link_name = "abort"] pub fn f18(); #[link_name = "exit"] pub fn f19();
+        #[link_name = "getenv"] pub fn f20(); #[link_name = "qsort"] pub fn f21(); #[link_name = "strtol"] pub fn f22(); #[link_name = "__errno_location"] pub fn f23();
+    }
+    pub static TABLE: &[(&str, unsafe extern "C" fn())] = &[
+        ("malloc", f0), ("calloc", f1), ("realloc", f2), ("free", f3), ("strcmp", f4), ("strncmp", f5), ("strcpy", f6), ("strncpy", f7),
+        ("strchr", f8), ("strrchr", f9), ("strstr", f10), ("strdup", f11), ("memchr", f12), ("printf", f13), ("fprintf", f14), ("snprintf", f15),
+        ("puts", f16), ("fwrite", f17), ("abort", f18), ("exit", f19), ("getenv", f20), ("qsort", f21), ("strtol", f22), ("__errno_location", f23),
+    ];
+}
+/// Loads the shared object at `path` into this program (`flags` change nothing: every
+/// symbol is bound at once, and a library's symbols serve those loaded after it). NULL
+/// when it cannot: `dlerror` says why. `path` NULL (the program itself) is not supported.
+#[no_mangle]
+pub unsafe extern "C" fn dlopen(path: *const c_char, _flags: c_int) -> *mut c_void {
+    static GIVEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if !GIVEN.swap(true, core::sync::atomic::Ordering::AcqRel) {
+        for (name, f) in dl_exports::TABLE { unsafe { sys_sexos_dl_provide(name.as_ptr(), name.len(), *f as *const () as usize) }; }
+    }
+    unsafe { sys_sexos_dlopen(path) }
+}
+#[no_mangle]
+pub unsafe extern "C" fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void { unsafe { sys_sexos_dlsym(handle, name) } }
+#[no_mangle]
+pub unsafe extern "C" fn dlclose(handle: *mut c_void) -> c_int { unsafe { sys_sexos_dlclose(handle) } }
+/// Why the last `dlopen`, `dlsym` or `dlclose` on this thread failed, or NULL if none did
+/// since the last call. The text is good until the next call from any thread.
+#[no_mangle]
+pub unsafe extern "C" fn dlerror() -> *mut c_char {
+    static mut TEXT: [u8; 384] = [0; 384];
+    let text = &raw mut TEXT as *mut u8;
+    let n = unsafe { sys_sexos_dlerror(text, 383) };
+    if n == 0 { return null_mut(); }
+    unsafe { *text.add(n) = 0 };
+    text as *mut c_char
+}
+
+/// The path in full from the program's folder, which must exist. `resolved` NULL: a
+/// `malloc`ed string the caller frees.
+#[no_mangle]
+pub unsafe extern "C" fn realpath(path: *const c_char, resolved: *mut c_char) -> *mut c_char {
+    if path.is_null() { set_errno(22); return null_mut(); }
+    let mut buf = [0u8; 4096];
+    let n = unsafe { sys_sexos_canonical(path, buf.as_mut_ptr(), buf.len()) };
+    if n < 0 { set_errno(-n as c_int); return null_mut(); }
+    let out = if resolved.is_null() { unsafe { crate::mem::malloc(n as usize + 1) as *mut c_char } } else { resolved };
+    if out.is_null() { set_errno(12); return null_mut(); }
+    unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), out as *mut u8, n as usize + 1) };
+    out
+}
 /// No signal ever arrives, so waiting for one would never end.
 #[no_mangle]
 pub unsafe extern "C" fn pause() -> c_int { set_errno(crate::ENOSYS); -1 }
