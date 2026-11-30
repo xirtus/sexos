@@ -79,3 +79,14 @@ through it. Wiring note for the native rustc port:
 real crates.io crate on every target but SexOS, so one `[patch.crates-io]` serves a
 workspace that also builds on the Mac. Versions 0.8.900 / 0.9.900 / 0.2.900 sit above
 every real release so the patch always applies and never resolves to itself.
+
+## First gate run (same day)
+
+- The "broken library" check cut the test library in half, which left every loaded
+  segment whole (the second half was symbols and section headers), so it loaded. It
+  now cuts inside the program headers; the host test asserts that cut is refused.
+- The lock-across-programs check read the holder's mark between its creation and its
+  contents. The holder now writes the mark elsewhere and renames it, and holds the
+  lock until the starter makes a release mark: no timing in the check.
+- A failed stdhello check and its detail go to the serial record
+  (`[stdhello.failed]`, `[stdhello.detail]`), and both gates print them.
