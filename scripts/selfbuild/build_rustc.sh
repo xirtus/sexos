@@ -160,6 +160,9 @@ codegen-backends = ["cranelift"]
 lld = false
 rpath = false
 deny-warnings = false
+# Bootstrap treats a custom host linker as a C-compiler wrapper and otherwise
+# emits -Wl, compression flags that direct LLD rejects.
+compress-debuginfo = "off"
 
 [llvm]
 download-ci-llvm = true
@@ -173,6 +176,12 @@ codegen-backends = ["llvm"]
 [target.$TARGET]
 crt-static = true
 codegen-backends = ["cranelift"]
+# Bootstrap otherwise selects the native C compiler for this custom host,
+# despite the target JSON's gnu-lld flavor. Use the downloaded CI LLVM lld.
+linker = "$SOURCE_DIR/build/$HOST_TRIPLE/ci-llvm/bin/lld"
+# macOS ar emits empty BSD archives for x86_64 ELF objects. Bootstrap derives
+# RANLIB from this AR path, so the same LLVM tool fixes compiler-rt and cc crates.
+ar = "$SOURCE_DIR/build/$HOST_TRIPLE/ci-llvm/bin/llvm-ar"
 EOF
 
 echo "Pinned Rust source prepared at $SOURCE_DIR"

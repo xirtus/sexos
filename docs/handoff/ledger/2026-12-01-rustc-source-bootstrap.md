@@ -56,9 +56,31 @@ reviewable slice of Path B3; it does not claim a working native compiler.
   Cargo dependency build. Bootstrap normally gives these to the backend dylib
   implicitly. Patch `0008` declares them as Hermit-only path dependencies;
   locked metadata resolves and the build is being repeated incrementally.
+- With those dependencies available, the static Cranelift crate reached
+  `Symbol::intern("x87")` and failed under inherited
+  `-D rustc::symbol-intern-string-literal`. Patch `0009` locally allows that
+  upstream call on Hermit; the build is being repeated incrementally.
+- Patch `0009` compiled through static Cranelift and driver. The final
+  `rustc-main` link then invoked macOS `cc` with GNU LLD flags (`-flavor gnu`,
+  `--as-needed`) and failed. The pinned nightly's `rust-lld` cannot load
+  `libLLVM.dylib` on this Mac, while bootstrap's downloaded CI LLVM `lld`
+  runs. The build script now sets that CI `lld` as the explicit SexOS host
+  linker. Its first link rejected bootstrap's C-wrapper `-Wl,` compression
+  flag. The script now disables compressed debuginfo in bootstrap's `[rust]`
+  section, and the incremental build is being repeated.
+- Direct LLD then found `memcpy`/`memset`/`memmove`/`memcmp`/`strlen`/`bcmp`,
+  `rust_psm_*`, and blake3 SIMD symbols undefined. macOS `ar` had produced
+  empty archives from x86_64 ELF objects. The build script now configures
+  bootstrap's CI LLVM `llvm-ar` for SexOS, which produced populated psm and
+  compiler-rt archives; `rust_psm_*` disappeared from the next link failure.
+  `compiler-builtins-mem` remains disabled for a std target in upstream
+  bootstrap, and blake3's generated SIMD archive remained empty. Patches
+  `0010` and `0011` enable the memory builtins only for SexOS std and select
+  pure Rust blake3 hashing for the first compiler ELF. Their build is pending.
 
 ## Remaining gate
 
-The shim patch still needs a full cross-build, ELF dependency inspection, and
-`rustc --version` QEMU gate. The static patch is a candidate, not a proven
-SexOS compiler. No kernel or server files were edited by B3.
+The static driver and Cranelift compiled, but the latest final link stopped on
+memory builtins and blake3 symbols. Patches `0010` and `0011` are in the next
+build. A linked ELF, dependency inspection, and `rustc --version` QEMU gate
+remain. No kernel or server files were edited by B3.

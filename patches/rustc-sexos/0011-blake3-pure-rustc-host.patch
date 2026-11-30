@@ -1,0 +1,15 @@
+# SexOS B3: avoid empty cross-arch blake3 SIMD archives in the host compiler.
+# Source: rustc-nightly-src.tar.xz, nightly-2026-07-22,
+# SHA-256 2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b.
+# Pure Rust hashing prioritizes the first runnable ELF; benchmark and re-enable SIMD later.
+--- a/compiler/rustc_span/Cargo.toml
++++ b/compiler/rustc_span/Cargo.toml
+@@ -6,7 +6,7 @@
+ [dependencies]
+ # tidy-alphabetical-start
+ bitflags = "2.4.1"
+-blake3 = "1.5.2"
++blake3 = { version = "1.5.2", features = ["pure"] }
+ derive-where = "1.2.7"
+ indexmap = { version = "2.0.0" }
+ itoa = "1.0"
