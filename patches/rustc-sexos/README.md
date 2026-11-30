@@ -24,3 +24,7 @@ host-name fix and `memmap2` stub fix selected when the source vendor replacement
 is disabled to resolve the new shim dependencies. The first full build with
 registry access otherwise selected an unpatched `target-lexicon` copy and
 stopped at `Invalid target name: 'x86_64-sex-std'`.
+`0008-static-cranelift-rustc-deps.patch` supplies the Hermit static backend
+with explicit compiler crate dependencies. Bootstrap supplies them implicitly
+to its usual backend dylib, but a regular `rustc_driver_impl` dependency did
+not receive them and failed with E0463 at `rustc_middle` and 13 more imports.

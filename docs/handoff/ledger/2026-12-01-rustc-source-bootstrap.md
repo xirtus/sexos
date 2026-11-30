@@ -51,6 +51,11 @@ reviewable slice of Path B3; it does not claim a working native compiler.
   name: 'x86_64-sex-std'`. Patch `0007` selects the two already patched pinned
   vendor crates (`target-lexicon` and `memmap2 0.2`) through Cargo's path patch
   mechanism. The incremental cross-build is being repeated after that fix.
+- The next SexOS host failure was E0463 in static `rustc_codegen_cranelift`:
+  `rustc_middle` and 13 other compiler crates were unavailable to its ordinary
+  Cargo dependency build. Bootstrap normally gives these to the backend dylib
+  implicitly. Patch `0008` declares them as Hermit-only path dependencies;
+  locked metadata resolves and the build is being repeated incrementally.
 
 ## Remaining gate
 
