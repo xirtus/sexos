@@ -7,8 +7,8 @@ use alloc::{
 };
 use serde_json::{json, Value};
 use wasmi::{
-    Config, EnforcedLimits, Engine, Error, ExternType, FuncType, Instance, Linker, Module,
-    ResumableCall, ResumableCallHostTrap, Store, StoreLimits, StoreLimitsBuilder, Val, ValType,
+    Config, Engine, Error, ExternType, FuncType, Instance, Linker, Module, ResumableCall,
+    ResumableCallHostTrap, Store, StoreLimits, StoreLimitsBuilder, Val, ValType,
 };
 
 const MODULES: usize = 8;
@@ -106,19 +106,56 @@ fn val_text(v: &Val) -> Option<String> {
     })
 }
 
+// Inspect section counts before Wasmi allocates or translates. Graphics bundles
+// use thousands of scalar globals, so give that section its own budget.
+fn within_limits(bytes: &[u8]) -> bool {
+    use wasmparser::{Parser, Payload};
+    for payload in Parser::new(0).parse_all(bytes) {
+        let Ok(payload) = payload else { return false };
+        let ok = match payload {
+            Payload::TypeSection(types) => {
+                types.count() <= 2048
+                    && types.into_iter_err_on_gc_types().all(|ty| {
+                        ty.is_ok_and(|ty| ty.params().len() <= 32 && ty.results().len() <= 32)
+                    })
+            }
+            Payload::ImportSection(section) => section.count() <= 256,
+            Payload::FunctionSection(section) => section.count() <= 4096,
+            Payload::TableSection(section) => section.count() <= 1,
+            Payload::MemorySection(section) => section.count() <= 1,
+            Payload::GlobalSection(section) => section.count() <= 4096,
+            Payload::ExportSection(section) => section.count() <= 512,
+            Payload::ElementSection(section) => section.count() <= 1000,
+            Payload::DataSection(section) => section.count() <= 1000,
+            Payload::CodeSectionEntry(body) => body.get_locals_reader().is_ok_and(|locals| {
+                locals
+                    .into_iter()
+                    .try_fold(0u32, |sum, item| sum.checked_add(item.ok()?.0))
+                    .is_some_and(|n| n <= 8192)
+            }),
+            _ => true,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
 impl Hub {
     pub(crate) fn call(&mut self, args: &[&[u8]]) -> Option<Vec<u8>> {
         let verb = *args.first()?;
         let arg = *args.get(1)?;
         match verb {
             b"compile" | b"validate" => {
-                if arg.len() > MODULE_BYTES || (verb == b"compile" && self.modules.len() >= MODULES)
+                if arg.len() > MODULE_BYTES
+                    || !within_limits(arg)
+                    || (verb == b"compile" && self.modules.len() >= MODULES)
                 {
                     return None;
                 }
                 let mut cfg = Config::default();
                 cfg.consume_fuel(true)
-                    .enforced_limits(EnforcedLimits::strict())
                     .set_max_recursion_depth(128)
                     .set_max_stack_height(256 << 10)
                     .set_max_cached_stacks(0);
@@ -128,9 +165,6 @@ impl Hub {
                     return Some(b"1".to_vec());
                 }
                 let module = Module::new(&engine, arg).ok()?;
-                if module.imports().count() > 256 || module.exports().count() > 512 {
-                    return None;
-                }
                 self.modules.push(module);
                 Some(decimal(self.modules.len()))
             }
@@ -335,6 +369,30 @@ mod tests {
         115, 112, 105, 110, 0, 2, 10, 19, 2, 9, 0, 32, 0, 16, 0, 65, 1, 106, 11, 7, 0, 3, 64, 12,
         0, 11, 11,
     ];
+    #[test]
+    fn graphics_global_budget() {
+        fn leb(out: &mut Vec<u8>, mut n: usize) {
+            while n >= 128 {
+                out.push((n as u8) | 128);
+                n >>= 7;
+            }
+            out.push(n as u8);
+        }
+        for (count, allowed) in [(2518, true), (4097, false)] {
+            let mut globals = Vec::new();
+            leb(&mut globals, count);
+            for _ in 0..count {
+                globals.extend_from_slice(&[0x7f, 0, 0x41, 0, 0x0b]);
+            }
+            let mut module = b"\0asm\x01\0\0\0\x06".to_vec();
+            leb(&mut module, globals.len());
+            module.extend(globals);
+            assert_eq!(
+                Hub::default().call(&[b"compile", &module]).is_some(),
+                allowed
+            );
+        }
+    }
     #[test]
     fn imports_memory_and_fuel_are_instance_local() {
         let mut h = Hub::default();
