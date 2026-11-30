@@ -39,6 +39,7 @@ pub struct Media {
     pub src: String,
     pub state: State,
     pub player: Option<Player>,
+    pub relay: Option<crate::watch_playback::Relay>,
     pub want_play: bool,
     pub looped: bool,
     pub controls: bool,
@@ -51,6 +52,7 @@ pub struct Media {
     pub size: (usize, usize),
     /// Pictures shown, for logs and tests.
     pub frames: u32,
+    first_picture_tick: u64,
     /// The page feeds this element through a MediaSource.
     pub mse: Option<crate::mse::Mse>,
     /// The picture size became known while playing on (lay the page out again).
@@ -83,10 +85,10 @@ impl Media {
         // A MediaSource's object URL is not loaded: the page attaches it ("mse").
         let waits = !src.is_empty() && !src.starts_with("blob:");
         Media {
-            node, audio, state: if waits { State::Waiting } else { State::Empty }, src, player: None, mse: None, resized: false, pending: None, resume: false, seeked_at: None, live: None, live_src: String::new(), live_sound: String::new(), live_screen: false, live_seq: 0, blank: false,
+            node, audio, state: if waits { State::Waiting } else { State::Empty }, src, player: None, relay: None, mse: None, resized: false, pending: None, resume: false, seeked_at: None, live: None, live_src: String::new(), live_sound: String::new(), live_screen: false, live_seq: 0, blank: false,
             want_play: dom.attr(node, "autoplay").is_some(), looped: dom.attr(node, "loop").is_some(),
             controls: dom.attr(node, "controls").is_some(), muted: dom.attr(node, "muted").is_some(), volume: 100,
-            events: Vec::new(), last_report: 0, size: (0, 0), frames: 0,
+            events: Vec::new(), last_report: 0, size: (0, 0), frames: 0, first_picture_tick: 0,
         }
     }
 
@@ -125,7 +127,7 @@ impl Media {
 
     /// Plays `dec` (and `sound`, a separate sound stream, if any). True when the
     /// picture size became known.
-    fn start(&mut self, dec: Decoder, sound: Option<Decoder>) -> bool {
+    pub(super) fn start(&mut self, dec: Decoder, sound: Option<Decoder>) -> bool {
         let info = dec.info.clone();
         let (w, h) = if self.audio { (0, 0) } else { sex_media::fit(info.width as usize, info.height as usize, MAX_W, MAX_H) };
         let mut player = match sound {
@@ -272,11 +274,19 @@ impl Media {
             match p.step() {
                 Step::Picture { at_ms, .. } => {
                     if self.frames == 0 {
+                        self.first_picture_tick = sex_pdx::get_ticks();
                         sex_pdx::serial_record!("[web.media.first_frame] node={} at_ms={} w={} h={} mse={}",
                             self.node, at_ms, self.size.0, self.size.1, self.mse.is_some() as u8);
                     }
                     drew = true;
                     self.frames += 1;
+                    if self.relay.is_some() && (self.frames == 1 || self.frames == 30 || self.frames == 60 || self.frames % 300 == 0) {
+                        let picture = p.picture();
+                        let hash = picture.iter().step_by((picture.len() / 512).max(1))
+                            .fold(2166136261u32, |hash, pixel| (hash ^ pixel).wrapping_mul(16777619));
+                        sex_pdx::serial_record!("[web.watch.frame] n={} pts_ms={} pixels={:08x} decoded_pcm={} played_pcm={} wall_ms={}",
+                            self.frames, at_ms, hash, p.heard, p.played(), sex_pdx::get_ticks().saturating_sub(self.first_picture_tick));
+                    }
                     // A slow decoder can stay behind the clock indefinitely.
                     // Give the compositor a picture before doing more catch-up.
                     if sex_pdx::get_ticks().saturating_sub(started) >= 16 {
@@ -545,5 +555,14 @@ pub fn decode_avif(bytes: &[u8], max_w: usize, max_h: usize) -> Option<Image> {
             sex_pdx::serial_record!("[web.avif] failed: {}", e.text(&mut buf));
             None
         }
+    }
+}
+
+impl super::Browser {
+    pub(super) fn clear_media(&mut self) {
+        for m in &mut self.media {
+            if let Some(relay) = &mut m.relay { relay.cancel(&mut self.window); }
+        }
+        self.media.clear();
     }
 }

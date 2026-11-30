@@ -24,6 +24,7 @@ pub struct Tab {
     animating: bool,
     canvases: sex_web::canvas::PageCanvases,
     media: Vec<super::media::Media>,
+    watch_runtime: Option<super::watch_network::WatchRuntime>,
     media_loads: Vec<super::MediaLoad>,
     fetch_waiting: Vec<super::Pending>,
     fetch_going: Vec<(super::Pending, sex_app::net::Exchange)>,
@@ -70,7 +71,7 @@ impl Tab {
             page: sex_html::render("", view.0, view.1, &b.fonts as &dyn Host),
             doc: Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", view, clock)),
             sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false,
-            canvases: sex_web::canvas::PageCanvases::new(), media: Vec::new(), media_loads: Vec::new(),
+            canvases: sex_web::canvas::PageCanvases::new(), media: Vec::new(), watch_runtime: None, media_loads: Vec::new(),
             fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures: Default::default(), layout_pacing: Default::default(),
             url: String::new(), history: Vec::new(), forward: Vec::new(), scroll: 0, focus: None, hover_css: false,
             import_map: Vec::new(), script_scroll: 0, view, frames: Vec::new(), images: Vec::new(), svgs: Vec::new(),
@@ -88,6 +89,7 @@ impl Browser {
         swap(&mut self.page, &mut t.page); swap(&mut self.doc, &mut t.doc); swap(&mut self.sheets, &mut t.sheets);
         swap(&mut self.timer, &mut t.timer); swap(&mut self.timeline, &mut t.timeline); swap(&mut self.animating, &mut t.animating);
         swap(&mut self.canvases, &mut t.canvases); swap(&mut self.media, &mut t.media); swap(&mut self.media_loads, &mut t.media_loads);
+        swap(&mut self.watch_runtime, &mut t.watch_runtime);
         swap(&mut self.fetch_waiting, &mut t.fetch_waiting); swap(&mut self.fetch_going, &mut t.fetch_going);
         swap(&mut self.pictures, &mut t.pictures);
         swap(&mut self.layout_pacing, &mut t.layout_pacing);
@@ -255,11 +257,12 @@ impl Browser {
     pub(super) fn drop_shown_page(&mut self) {
         let owner = self.doc.get().owner();
         self.ws_close_page(owner);
+        self.cancel_watch_network();
         self.drop_frames();
         self.cancel_fetches();
         self.pictures.cancel(&mut self.window);
         for mut l in core::mem::take(&mut self.media_loads) { l.ex.cancel(&mut self.window); }
-        self.media.clear();
+        self.clear_media();
     }
 
     /// In a split view, paints the half that waits (as it last was) and the line

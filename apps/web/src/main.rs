@@ -15,6 +15,7 @@
 extern crate alloc;
 
 mod download;
+mod watch_playback;
 mod webfont;
 mod media;
 mod capture;
@@ -34,6 +35,9 @@ mod websocket;
 mod code_store;
 mod http_cache;
 mod selftest;
+mod watch_data;
+mod watch_network;
+mod watch_ui;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -246,6 +250,8 @@ struct Pictures {
     going: Vec<(String, Option<(usize, usize)>, Pending, net::Exchange)>,
     /// A layout changed; scan for connected image elements on the next tick.
     scan: bool,
+    /// Last painted scroll offset of a native watch page.
+    watch_scroll: Option<i32>,
     /// Images already attempted during initial loading, including failed loads.
     tried: Vec<String>,
 }
@@ -291,6 +297,7 @@ struct Browser {
     media: Vec<media::Media>,
     /// The page asked its media for something since the last tick.
     media_asked: bool,
+    watch_runtime: Option<watch_network::WatchRuntime>,
     /// Media sources downloading; each plays as soon as enough has come.
     media_loads: Vec<MediaLoad>,
     /// Script `fetch`/XHR requests waiting for a free network flow.
@@ -938,6 +945,11 @@ impl Browser {
         // A page in a frame is drawn as part of the page around it.
         if self.in_frame.is_some() { self.frame_dirty = true; return; }
         if self.surface.empty() { return; }
+        if self.pictures.watch_scroll.is_some_and(|previous| previous != self.scroll) {
+            self.pictures.watch_scroll = Some(self.scroll);
+            self.pictures.scan = true;
+            self.timer = Some(sex_pdx::get_ticks());
+        }
         // The waiting half of a split, visited for its timers: just its column.
         if self.visiting {
             let (x, w) = self.pane();
@@ -1348,10 +1360,11 @@ impl Browser {
         // frames and sockets.
         let owner = self.doc.get().owner();
         self.ws_close_page(owner);
+        if self.in_frame.is_none() { self.cancel_watch_network(); }
         self.clear_prefetch();
         self.drop_frames();
         self.cancel_fetches();
-        self.media.clear();
+        self.clear_media();
         for mut l in core::mem::take(&mut self.media_loads) { l.ex.cancel(&mut self.window); }
         self.draw();
         let begun = sex_pdx::get_ticks();
@@ -1359,7 +1372,24 @@ impl Browser {
         self.nav_from = Some(from);
         if self.in_frame.is_none() { self.blocked = 0; }
         let mut inline_media = None;
-        let (html, base) = if url == "about:downloads" {
+        // A paired bridge can supply the public watch response without changing
+        // the address, link resolution or history of the page it represents.
+        let watch_endpoint = (post.is_none() && self.in_frame.is_none())
+            .then(|| watch_ui::watch_id(url))
+            .flatten()
+            .and_then(|id| watch_playback::watch_document(&mut self.window, id));
+        let bridge_origin = watch_endpoint.as_deref().and_then(|endpoint| {
+            sex_fetch::Url::parse(endpoint).ok().map(|parsed| parsed.origin())
+        });
+        let bridged_watch = watch_endpoint.as_deref().and_then(|endpoint| {
+            let reply = self.http("GET", endpoint, &[], &[], SOURCE_MAX, None).ok()?;
+            if !(200..300).contains(&reply.status) || reply.url != endpoint { return None; }
+            watch_data::parse(url, &text_of(&reply.body))
+        });
+        let thumbnails_bridge = bridged_watch.is_some().then(|| bridge_origin.as_deref()).flatten();
+        let (mut html, base) = if bridged_watch.is_some() {
+            (String::new(), String::from(url))
+        } else if url == "about:downloads" {
             (self.downloads_page(), String::from(url))
         } else if url == "about:selftest" || url == "about:selftest-net" {
             let (html, summary) = selftest::run(self, url == "about:selftest-net");
@@ -1439,6 +1469,22 @@ impl Browser {
         self.buf = Vec::new();
         self.nav_from = None;
         if base.starts_with("http") { self.url = base.clone() + frag.map(|f| alloc::format!("#{}", f)).as_deref().unwrap_or(""); }
+        let mut native_watch = false;
+        let mut watch_resources = None;
+        if post.is_none() && self.in_frame.is_none() {
+            if let Some(mut watch) = bridged_watch.or_else(|| watch_data::parse(&base, &html)) {
+                let source = watch.playback_url.clone().or_else(|| {
+                    watch_playback::source(&mut self.window, &watch.id, watch.is_live)
+                });
+                html = watch_ui::document(&watch, source.as_deref(), thumbnails_bridge);
+                native_watch = true;
+                let transcript = if watch.transcript.is_empty() { watch.transcript_url.take() } else { None };
+                watch_resources = Some((watch.chat.take(), transcript, bridge_origin));
+                sex_pdx::serial_record!("[web.watch] id={} live={} related={} playable={} ticks={}",
+                    watch.id, watch.is_live as u8, watch.recommendations.len(), source.is_some() as u8,
+                    sex_pdx::get_ticks().saturating_sub(begun));
+            }
+        }
         let dom = sex_html::parse::parse(&html);
         drop(html);
         let fetched = sex_pdx::get_ticks();
@@ -1448,6 +1494,7 @@ impl Browser {
         self.canvases = sex_web::canvas::PageCanvases::new();
         self.fonts.images.clear();
         self.pictures.cancel(&mut self.window);
+        self.pictures.watch_scroll = native_watch.then_some(self.scroll);
         self.layout_pacing = Default::default();
         self.fonts.svgs.clear();
         self.fonts.moving.clear();
@@ -1458,8 +1505,9 @@ impl Browser {
                 if let Some(text) = extension_url(&base, h).and_then(|u| self.extension_file(&u)) { sheets.push(text_of(&text)); }
             }
         }
-        // Everything the page will ask for while loading, fetched side by side first.
-        if base.starts_with("http") {
+        // The native watch page paints immediately. Its pictures join through
+        // the existing late image queue once the document owns a viewport.
+        if base.starts_with("http") && !native_watch {
             let mut items: Vec<(String, sex_shields::Kind, usize)> = Vec::new();
             for h in sex_html::stylesheet_links(&dom).into_iter().take(MAX_SHEETS) {
                 if let Some(u) = sex_html::url::resolve(&base, h) { items.push((u, sex_shields::Kind::Stylesheet, SOURCE_MAX)); }
@@ -1572,6 +1620,14 @@ impl Browser {
         doc.pictures = self.fonts.images.clone();
         self.canvases.connect(&mut doc);
         self.doc = Doc::Plain(doc);
+        if self.in_frame.is_none() {
+            self.watch_runtime = watch_resources.and_then(|(chat, transcript, bridge)| {
+                watch_network::WatchRuntime::new(self.doc.get().owner(), chat, transcript, bridge)
+            });
+            if self.watch_runtime.is_some() {
+                self.timer = Some(sex_pdx::get_ticks());
+            }
+        }
         // Use available fonts for the first paint while a web font or a script
         // can still block. Update script-visible geometry when fonts arrive.
         let early_paint = (!scripts.is_empty() || !faces.is_empty()) && self.in_frame.is_none() && !self.surface.empty()
@@ -1906,7 +1962,9 @@ impl Browser {
         if self.focus.map_or(false, |f| f >= self.page.links.len()) { self.focus = None; }
         if self.in_frame.is_none() { self.laid_zoom = sex_html::style::zoom(); if self.find.is_some() { self.refind(); } }
         // Ask for the next tick soon: the change may have started timers.
-        if matches!(self.doc, Doc::Scripted(_)) && self.timer.is_none() { self.timer = Some(sex_pdx::get_ticks()); }
+        if (matches!(self.doc, Doc::Scripted(_)) || self.pictures.watch_scroll.is_some()) && self.timer.is_none() {
+            self.timer = Some(sex_pdx::get_ticks());
+        }
         self.next_frame();
     }
 
@@ -1948,6 +2006,7 @@ impl Browser {
         let media_next = self.media_tick();
         let soonest = |a: Option<u64>, b: Option<u64>| match (a, b) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) };
         let media_next = soonest(soonest(media_next, capture_next), audio_next);
+        let media_next = soonest(media_next, self.watch_network_tick());
         let (moved, pictures_next) = self.fonts.step_pictures(sex_pdx::get_ticks());
         if moved && !self.animating { self.draw(); }
         if moved && self.fonts.frames_shown <= 8 { sex_pdx::serial_record!("[web.picture.frames] n={}", self.fonts.frames_shown); }
@@ -2250,6 +2309,17 @@ impl Browser {
             // A new source replaces one still coming.
             if let Some(k) = self.media_loads.iter().position(|l| l.node == node) { let mut old = self.media_loads.remove(k); old.ex.cancel(&mut self.window); }
             let src = self.media[i].src.clone();
+            if let Some(mut relay) = self.media[i].relay.take() { relay.cancel(&mut self.window); }
+            if src.starts_with("kaleidoscope-watch:") {
+                let relay = if self.in_frame.is_none() { watch_playback::Relay::new(&mut self.window, &self.url, &src) } else { None };
+                let m = &mut self.media[i];
+                if let Some(relay) = relay {
+                    m.relay = Some(relay);
+                    m.state = media::State::Loading;
+                    m.events.push("loadstart");
+                } else { m.state = media::State::Failed; m.events.push("error"); }
+                continue;
+            }
             let begun = sex_pdx::get_ticks();
             let ask = sex_js::FetchAsk { url: src.clone(), ..Default::default() };
             match self.local(&ask) {
@@ -2278,6 +2348,26 @@ impl Browser {
         }
         relayout |= self.media_downloads();
         let mut next: Option<u64> = None;
+        for i in 0..self.media.len() {
+            let Some(relay) = self.media[i].relay.as_mut() else { continue };
+            match relay.poll(&mut self.window) {
+                Ok(Some(decoder)) => {
+                    if self.media[i].want_play { self.hush_media(i); }
+                    relayout |= self.media[i].start(decoder,None);
+                }
+                Ok(None) => {}
+                Err(message) => {
+                    let m = &mut self.media[i];
+                    if let Some(mut r) = m.relay.take() { r.cancel(&mut self.window); }
+                    m.player = None;
+                    m.state = media::State::Failed;
+                    m.events.push("error");
+                    sex_pdx::serial_record!("[web.watch.error] {}",message);
+                    self.loading_status("Video unavailable from the paired media companion.");
+                }
+            }
+            if self.media[i].relay.is_some() { next = Some(10); }
+        }
         let mut changed: Vec<String> = Vec::new();
         for m in self.media.iter_mut() {
             let (drew, wait) = m.step(&mut self.fonts);
@@ -2778,7 +2868,10 @@ impl Browser {
                 if dom.tag(n) != Some("img") { continue; }
                 let Some(src) = dom.attr(n, "src") else { continue };
                 if src.is_empty() || self.pictures.asked.iter().any(|a| a == src) { continue; }
-                let fit = match self.page.boxes.get(n).copied().flatten() {
+                let bounds = self.page.boxes.get(n).copied().flatten();
+                if self.pictures.watch_scroll.is_some() && dom.attr(n, "loading") == Some("lazy")
+                    && !watch_ui::thumbnail_near_view(bounds, self.scroll, self.view) { continue; }
+                let fit = match bounds {
                     // Twice the box: a picture cropped to fill it (object-fit: cover) keeps its detail.
                     Some([_, _, w, h]) if w > 1 && h > 1 => ((w as usize * 2).clamp(64, self.view.0.max(64) as usize), (h as usize * 2).clamp(64, 2000)),
                     _ => LATE_PICTURE_FIT,
@@ -3434,7 +3527,7 @@ pub extern "C" fn _start() -> ! {
     let view = surface.document(BAR);
     let page = sex_html::render("", view.0, view.1, &fonts as &dyn Host);
     let doc = Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", view, clock));
-    let mut b = Browser { #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::PageCanvases::new(), media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures: Default::default(), url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, nav_from: None, frames_check: false,
+    let mut b = Browser { #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::PageCanvases::new(), media: Vec::new(), media_asked: false, watch_runtime: None, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures: Default::default(), url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, nav_from: None, frames_check: false,
         tabs: Vec::new(), active: 0, forward: Vec::new(), profile: Default::default(), code_store: Default::default(), http_cache: Default::default(), prefetched: Vec::new(), prefetch_going: Vec::new(), suggestions: Vec::new(), chosen: None,
         find: None, find_at: 0, marks: Vec::new(), finding: false, laid_zoom: 100, layout_pacing: Default::default(), in_tick: false, sockets: Vec::new(), downloads: Vec::new(), download_status: None, web_fonts: Vec::new(),
         shields: shields::Shields::empty(), extensions: Default::default(), blocked: 0, next_kind: None, http_ok: Vec::new(), last_selftest_failed: None, context_menu: None, show_bookmarks_bar: false, vertical: false, split: None, groups: Vec::new(), panel: false, keep_session: env!("CARGO_BIN_NAME") == "web", visiting: false, naming: None, session_saved: String::new(), capture: capture::Capture::empty(), rtc: rtc::Rtc::new(), rtc_camera_seq: 0, rtc_screen_seq: 0, recorders: Default::default(), recorder_codecs: recorder::codecs(), webaudio: webaudio::WebAudio::new() };
