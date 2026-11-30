@@ -2,22 +2,30 @@
  * The native tier's runtime: what wasm2c's output of quickjs.wasm needs (memory,
  * tables, traps), plus the entry points sex-js calls. Linear memory keeps explicit
  * bounds checks, so scripts stay confined to it as they were under wasmi. Memory
- * comes from Rust's allocator (sexjs_rt_realloc). Traps unwind to the entry point
- * with __builtin_setjmp/longjmp; no Rust frame is ever between the two. */
+ * comes from Rust's allocator (sexjs_rt_realloc). Traps unwind to the entry point's
+ * C jump buffer without crossing a Rust frame. */
 #include "qjs.h"
 #include <math.h>
+#include <setjmp.h>
 
 void *sexjs_rt_realloc(void *ptr, size_t old_size, size_t new_size); /* zeroes growth */
 
 WASM_RT_THREAD_LOCAL uint32_t wasm_rt_call_stack_depth;
-static WASM_RT_THREAD_LOCAL void **catcher; /* the innermost entry point's jump buffer */
+#ifdef SEXJS_HOST_SETJMP
+#define SX_SETJMP setjmp
+#define SX_LONGJMP longjmp
+#else
+#define SX_SETJMP __builtin_setjmp
+#define SX_LONGJMP __builtin_longjmp
+#endif
+static WASM_RT_THREAD_LOCAL jmp_buf *catcher; /* the innermost entry point's jump buffer */
 static WASM_RT_THREAD_LOCAL int trap_code;
 
 bool wasm_rt_is_initialized(void) { return true; }
 
 void wasm_rt_trap(wasm_rt_trap_t code) {
   trap_code = (int)code == 0 ? 1 : (int)code;
-  __builtin_longjmp(catcher, 1);
+  SX_LONGJMP(*catcher, 1);
 }
 
 void sexjs_abort(void) { wasm_rt_trap(WASM_RT_TRAP_UNREACHABLE); }
@@ -62,9 +70,9 @@ void wasm_rt_free_funcref_table(wasm_rt_funcref_table_t *t) {
  * then, as under wasmi). Nested entries (a page op that calls back in) restore the
  * outer catcher. */
 #define ENTER                                                   \
-  void *jb[5]; void **outer = catcher; uint32_t depth = wasm_rt_call_stack_depth; \
-  catcher = jb;                                                 \
-  if (__builtin_setjmp(jb)) { catcher = outer; wasm_rt_call_stack_depth = depth; return trap_code; }
+  jmp_buf jb; jmp_buf *outer = catcher; uint32_t depth = wasm_rt_call_stack_depth; \
+  catcher = &jb;                                                 \
+  if (SX_SETJMP(jb)) { catcher = outer; wasm_rt_call_stack_depth = depth; return trap_code; }
 #define LEAVE catcher = outer; return 0;
 
 size_t sxn_size(void) { return sizeof(w2c_sexjs); }
