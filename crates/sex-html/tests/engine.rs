@@ -113,6 +113,18 @@ fn lists_get_markers() {
 }
 
 #[test]
+fn html_integer_attributes_determine_ordered_list_markers() {
+    let page = render(
+        "<ol start=' \t+12tail'><li>a<li value='-3.5'>b<li>c<li value=' 9'>d\
+         <li value='2147483648'>e<li value='2147483647'>f<li>g</ol>",
+        300, 600, &Fixed,
+    );
+    let markers: Vec<_> = texts(&page).into_iter().map(|(_, _, text)| text)
+        .filter(|text| text.ends_with('.')).collect();
+    assert_eq!(markers, ["12.", "-3.", "-2.", "-1.", "0.", "2147483647.", "2147483647."]);
+}
+
+#[test]
 fn tables_lay_cells_side_by_side() {
     let page = render("<table><tr><td>aa<td>bbbb</tr><tr><td>c<td>d</table>", 400, 600, &Fixed);
     let t = texts(&page);
