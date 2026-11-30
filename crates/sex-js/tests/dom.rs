@@ -16,6 +16,88 @@ fn logs(s: &mut Script<Document>) -> Vec<String> {
 }
 
 #[test]
+fn decompression_stream_accepts_split_gzip_and_rejects_corrupt_data() {
+    let mut s = page("");
+    s.eval(r#"
+        async function decode(bytes) {
+            const source = new ReadableStream({start(c){
+                c.enqueue(bytes.subarray(0, 7)); c.enqueue(bytes.subarray(7)); c.close();
+            }});
+            return new Response(source.pipeThrough(new DecompressionStream('gzip'))).text();
+        }
+        (async () => {
+            const bytes = new Uint8Array([31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 203, 203, 207, 44, 78, 85, 72, 170, 44, 73, 45, 6, 0, 4, 32, 79, 50, 11, 0, 0, 0]);
+            console.log(await decode(bytes));
+            bytes[bytes.length-8] ^= 1;
+            try { await decode(bytes); } catch (e) { console.log(e.name); }
+        })();
+    "#, "compression.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:noise bytes", "0:TypeError"]);
+}
+
+#[test]
+fn webgpu_recorded_commands_own_descriptor_values() {
+    let mut s = page("");
+    s.eval(r#"
+        (async () => {
+            const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+            const module = device.createShaderModule({code: ''});
+            const attr = {shaderLocation:0,offset:4,format:'float32'};
+            const vertex = {module,entryPoint:'before',buffers:[{arrayStride:8,attributes:[attr]}]};
+            const desc = {vertex, fragment:{module, entryPoint:'color', targets:[{format:'rgba8unorm'}]}};
+            const pipeline = device.createRenderPipeline(desc);
+            const attachment = {view:device.createTexture({size:[1,1],format:'rgba8unorm'}).createView(),
+                                clearValue:[1,0,0,1], loadOp:'clear', storeOp:'store'};
+            const encoder = device.createCommandEncoder();
+            encoder.beginRenderPass({colorAttachments:[attachment]}).end();
+            attr.offset = 0; vertex.entryPoint = 'after'; desc.vertex = null; desc.fragment = null;
+            attachment.clearValue[0] = 0; attachment.view = null;
+            const recorded = encoder.finish()._passes[0].d.colorAttachments[0];
+            console.log(pipeline._d.vertex.entryPoint, pipeline._d.vertex.buffers[0].attributes[0].offset,
+                        pipeline._d.fragment.entryPoint, !!recorded.view, recorded.clearValue[0]);
+        })();
+    "#, "recorded-descriptors.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:before 4 color true 1"]);
+}
+
+#[test]
+fn webgpu_volume_upload_honors_stride_offset_and_layer() {
+    let mut s = page("");
+    s.eval(r#"
+        (async () => {
+            const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+            const t = device.createTexture({size:[3,2,2], format:'r8unorm', usage:GPUTextureUsage.COPY_DST});
+            device.queue.writeTexture({texture:t,origin:[1,0,1]},new Uint8Array([9,1,2,9,9,3,4]),
+                {offset:1,bytesPerRow:4},[2,2]);
+            console.log(t._levels.get(0).join(','));
+        })();
+    "#, "volume-upload.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:0,0,0,0,0,0,0,1,2,0,3,4"]);
+}
+
+#[test]
+fn fractional_webgl_target_has_distinct_read_and_draw_bindings() {
+    let mut s = page("<canvas id=display></canvas>");
+    s.eval(r#"
+        const gl = document.getElementById('display').getContext('webgl2');
+        const target = gl.createFramebuffer(), texture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 4.5, 3.2);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target);
+        gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+        gl.clearColor(0, 1, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        console.log(gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) === null,
+                    gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) === target);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target);
+        const px = new Uint8Array(4);
+        gl.readPixels(3, 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        console.log(px.join(','));
+    "#, "render-target.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:true true", "0:0,255,0,255"]);
+}
+
+#[test]
 fn evaluates_and_logs() {
     let mut s = page("<p>hi</p>");
     s.eval("console.log('sum', 1 + 2, {a: [1, 2]}, 0.1 + 0.2)", "t.js").unwrap();
@@ -170,6 +252,39 @@ fn runaway_script_is_stopped() {
     assert_eq!(s.eval("for(;;){}", "loop.js"), Err(sex_js::Error::Thrown));
     s.eval("console.log('alive')", "t.js").unwrap();
     assert_eq!(logs(&mut s).last().unwrap(), "0:alive");
+}
+
+#[test]
+fn webgl_startup_budget_ends_with_first_graphics_callback() {
+    fn advancing_clock() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NS: AtomicU64 = AtomicU64::new(0);
+        NS.fetch_add(1_000_000, Ordering::Relaxed)
+    }
+    let limits = Limits { budget_ms: 100, load_budget_ms: 1000, ..Limits::default() };
+    let doc = Document::new(sex_html::parse::parse(""), "", (8, 8), advancing_clock);
+    let mut s = Script::new(doc, limits).unwrap();
+    s.eval(r#"
+        const gl = document.createElement('canvas').getContext('webgl');
+        function work() {
+            const end = performance.now() + 220;
+            while (performance.now() < end) {
+                for (let i = 0; i < 12000; i++) Math.imul(i, i);
+            }
+        }
+        requestAnimationFrame(() => { gl.clearColor(0, 0, 0, 1); work(); console.log('first'); });
+        requestAnimationFrame(() => { work(); console.log('sibling'); });
+    "#, "setup.js").unwrap();
+    s.dispatch("tick").unwrap();
+    let first = logs(&mut s);
+    assert!(first.iter().any(|l| l == "0:first"), "{first:?}");
+    assert!(first.iter().any(|l| l.contains("interrupted")), "{first:?}");
+    assert!(!first.iter().any(|l| l == "0:sibling"));
+    s.eval("requestAnimationFrame(() => { gl.clearColor(0, 0, 0, 1); work(); console.log('again'); });", "later.js").unwrap();
+    s.dispatch("tick").unwrap();
+    let later = logs(&mut s);
+    assert!(later.iter().any(|l| l.contains("interrupted")), "{later:?}");
+    assert!(!later.iter().any(|l| l == "0:again"));
 }
 
 #[test]

@@ -239,6 +239,9 @@ pub mod op {
 
 /// What scripts act on. A `None` result is JavaScript `null`.
 pub trait Page {
+    /// Synchronizes an existing QuickJS ArrayBuffer with this realm's sole
+    /// exported Wasm memory. Both stores retain ownership of their bytes.
+    fn sync_wasm_memory(&mut self, _world: u8, _id: u32, _bytes: &mut [u8], _write: bool) -> bool { false }
     fn call(&mut self, op: u32, args: &[&str]) -> Option<String>;
     /// Ops from [`BYTE_OPS`] up take raw byte arguments (ArrayBuffers) and may answer
     /// with bytes (an ArrayBuffer when the script asks for one).
@@ -285,6 +288,8 @@ pub const BYTE_OPS: u32 = 64;
 pub const OP_UTF8_DECODE: u32 = 90;
 pub const OP_UTF8_ENCODE: u32 = 91;
 const OP_BASE64_DECODE: u32 = 95;
+const OP_BITMAP_DECODE: u32 = 100;
+const OP_DECOMPRESS: u32 = 101;
 
 // Forgiving base64 with the URL-safe aliases historically accepted by atob.
 fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
@@ -317,9 +322,33 @@ fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// A width/height prefix followed by straight RGBA8 in scanline order.
+fn decode_bitmap(encoded: &[u8]) -> Option<Vec<u8>> {
+    let limit = sex_image::Limits {
+        max_width: 4096,
+        max_height: 4096,
+        max_pixels: 8 << 20,
+        ..sex_image::Limits::PHOTO
+    };
+    let src = sex_image::decode(encoded, &limit).ok()?;
+    let mut bytes = Vec::with_capacity(8 + src.pixels.len() * 4);
+    bytes.extend_from_slice(&(src.width as u32).to_le_bytes());
+    bytes.extend_from_slice(&(src.height as u32).to_le_bytes());
+    for pixel in src.pixels {
+        bytes.extend_from_slice(&pixel.rotate_left(8).to_be_bytes());
+    }
+    Some(bytes)
+}
+
 /// The engine's own ops; `None` when `op` is the page's.
 fn engine_op(op: u32, args: &[&[u8]]) -> Option<Option<Vec<u8>>> {
     match op {
+        OP_DECOMPRESS => Some(args.first().and_then(|b| core::str::from_utf8(b).ok()).and_then(|format| {
+            let input = *args.get(1)?;
+            if input.len() > 32 << 20 { return None; }
+            sex_fetch::decompress(format, input, 64 << 20).ok()
+        })),
+        OP_BITMAP_DECODE => Some(args.first().and_then(|source| decode_bitmap(source))),
         OP_BASE64_DECODE => Some(decode_base64(args.first().copied().unwrap_or(b""))),
         // Invalid sequences become U+FFFD, as TextDecoder's replacement mode does.
         OP_UTF8_DECODE => Some(Some(String::from_utf8_lossy(args.first().copied().unwrap_or(b"")).into_owned().into_bytes())),
@@ -400,7 +429,7 @@ struct Wasmi<P: Page + 'static> {
     eval: TypedFunc<(i32, i32, i32, i32, i32, i32), i32>,
     module: TypedFunc<(i32, i32, i32, i32, i32, i32), i32>,
     ready: TypedFunc<i32, i32>,
-    dispatch: TypedFunc<(i32, i32, i32), i32>,
+    dispatch: TypedFunc<(i32, i32, i32, i32), i32>,
     world: TypedFunc<i32, i32>,
     #[cfg(feature = "baseline-jit")]
     own_cache_stats: Option<TypedFunc<(), i32>>,
@@ -423,7 +452,7 @@ impl<P: Page + 'static> Vm<P> {
     fn eval(&mut self, a: (i32, i32, i32, i32, i32, i32)) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.eval.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.eval(a) } }
     fn module(&mut self, a: (i32, i32, i32, i32, i32, i32)) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.module.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.module(a) } }
     fn ready(&mut self, a: i32) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.ready.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.ready(a) } }
-    fn dispatch(&mut self, a: (i32, i32, i32)) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.dispatch.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.dispatch(a) } }
+    fn dispatch(&mut self, a: (i32, i32, i32, i32)) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.dispatch.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.dispatch(a) } }
     fn world(&mut self, a: i32) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.world.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.world(a) } }
     fn memory_bytes(&self) -> usize { match self { Vm::Wasmi(w) => w.memory.data(&w.store).len(), #[cfg(sexjs_native)] Vm::Native(v) => v.memory_bytes() } }
 }
@@ -645,7 +674,10 @@ impl<P: Page + 'static> Script<P> {
         // A fetch's arrival may run a script the page inserted (a player's multi-megabyte
         // bundle): that gets the load budget, as the page's own scripts do.
         let budget = if message.starts_with("fetched\t") { self.load_budget_ms.max(self.budget_ms) } else { self.budget_ms };
-        let r = self.timed(|vm| vm.dispatch((m, message.len() as i32, budget)));
+        // A first WebGL frame can compile many material variants. Keep its total
+        // callback budget within the caller's load limit and 80 seconds.
+        let graphics_budget = self.load_budget_ms.min(80_000);
+        let r = self.timed(|vm| vm.dispatch((m, message.len() as i32, budget, graphics_budget)));
         self.vm.free(m);
         r
     }
@@ -699,6 +731,13 @@ impl<P: Page + 'static> Script<P> {
     pub fn memory_bytes(&self) -> usize { self.vm.memory_bytes() }
 }
 
+fn sync_guest_memory(page: &mut dyn Page, memory: &mut [u8], world: u32, id: u32, ptr: u32, len: u32, write: u32) -> bool {
+    if world >= 16 || write > 1 { return false; }
+    let Some(end) = (ptr as usize).checked_add(len as usize) else { return false };
+    let Some(view) = memory.get_mut(ptr as usize..end) else { return false };
+    page.sync_wasm_memory(world as u8, id, view, write == 1)
+}
+
 fn link<P: Page + 'static>(linker: &mut Linker<State<P>>) -> Result<(), wasmi::errors::LinkerError> {
     type C<'a, P> = Caller<'a, State<P>>;
     fn mem<P>(c: &C<'_, P>) -> Option<Memory> { match c.get_export("memory") { Some(Extern::Memory(m)) => Some(m), _ => None } }
@@ -718,6 +757,11 @@ fn link<P: Page + 'static>(linker: &mut Linker<State<P>>) -> Result<(), wasmi::e
             Some(r) => { let n = r.len() as i32; state.result = r; n }
             None => -1,
         }
+    })?;
+    linker.func_wrap("dom", "memsync", |mut c: C<'_, P>, world: u32, id: u32, ptr: u32, len: u32, write: u32| -> i32 {
+        let Some(memory) = mem(&c) else { return 0 };
+        let (data, state) = memory.data_and_store_mut(&mut c);
+        sync_guest_memory(&mut state.page, data, world, id, ptr, len, write) as i32
     })?;
     linker.func_wrap("dom", "result", |mut c: C<'_, P>, out: i32| {
         let Some(m) = mem(&c) else { return };

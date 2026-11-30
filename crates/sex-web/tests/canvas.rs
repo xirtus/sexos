@@ -160,3 +160,29 @@ fn unverified_image_taints_copies_until_resize() {
     "#, "origin.js").unwrap();
     assert_eq!(script.page().log.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(), ["SecurityError", "0"]);
 }
+
+#[test]
+fn bitmap_decodes_blob_pixels_and_survives_source_close_after_drawing() {
+    let dom = sex_html::parse::parse("<canvas id='dst' width='2' height='1'></canvas>");
+    let mut doc = sex_js::Document::new(dom, "https://bitmap.test/", (2,1), || 0);
+    let canvases = sex_web::canvas::PageCanvases::new();
+    canvases.connect(&mut doc);
+    let mut script = sex_js::Script::new(doc, sex_js::Limits::default()).unwrap();
+    script.eval(r#"
+        const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII='), c => c.charCodeAt(0));
+        (async () => {
+            const blob = new Blob([bytes], {type:'image/png'});
+            const bitmap = await createImageBitmap(blob);
+            const ctx = document.getElementById('dst').getContext('2d');
+            console.log(bitmap instanceof ImageBitmap, bitmap.width, bitmap.height);
+            ctx.drawImage(bitmap,0,0);
+            bitmap.close();
+            console.log(bitmap.width, ctx.getImageData(0,0,2,1).data.join(','));
+            const crop = await createImageBitmap(blob, 1, 0, 1, 1, {resizeWidth:2});
+            ctx.drawImage(crop,0,0);
+            console.log(crop.width, crop.height, ctx.getImageData(0,0,1,1).data.join(','));
+        })();
+    "#, "bitmap.js").unwrap();
+    let log: Vec<_> = script.page().log.iter().map(|(_,msg)| msg.as_str()).collect();
+    assert_eq!(log, ["true 2 1", "0 255,0,0,255,0,255,0,255", "2 2 0,255,0,255"]);
+}

@@ -17,10 +17,12 @@ const MODULE_BYTES: usize = 1 << 20;
 const MEMORY_BYTES: usize = 16 << 20;
 const CHUNK: usize = 1 << 20;
 const FUEL: u64 = 2_000_000;
+const WORKER_FUEL: u64 = 250_000_000;
 const MAX_NESTING: usize = 8;
 
 #[derive(Default)]
 pub(crate) struct Hub {
+    worker: bool,
     modules: Vec<(u8, Module)>,
     instances: Vec<(u8, Live)>,
 }
@@ -31,6 +33,7 @@ struct State {
 }
 
 struct Live {
+    fuel: u64,
     instance: Instance,
     store: Store<State>,
     suspended: Vec<(ResumableCallHostTrap, Vec<Val>)>,
@@ -144,6 +147,20 @@ fn within_limits(bytes: &[u8]) -> bool {
 }
 
 impl Hub {
+    pub(crate) fn for_worker() -> Self { Self { worker: true, ..Self::default() } }
+
+    pub(crate) fn sync_memory(&mut self, world: u8, id: u32, view: &mut [u8], write: bool) -> bool {
+        let Some(index) = id.checked_sub(1) else { return false };
+        let Some((owner, live)) = self.instances.get_mut(index as usize) else { return false };
+        if *owner != world { return false; }
+        // Module preflight and linker permit at most one linear memory.
+        let Some(mem) = live.instance.exports(&live.store).find_map(|e|e.into_extern().into_memory()) else { return false };
+        let bytes = mem.data_mut(&mut live.store);
+        if bytes.len() != view.len() { return false; }
+        if write { bytes.copy_from_slice(view); } else { view.copy_from_slice(bytes); }
+        true
+    }
+
     pub(crate) fn call(&mut self, world: u8, args: &[&[u8]]) -> Option<Vec<u8>> {
         let verb = *args.first()?;
         let arg = *args.get(1)?;
@@ -195,7 +212,7 @@ impl Hub {
                     .modules
                     .get(index(arg)?)
                     .filter(|(owner, _)| *owner == world)?;
-                self.instances.push((world, Live::new(m)?));
+                self.instances.push((world, Live::new(m, if self.worker { WORKER_FUEL } else { FUEL })?));
                 Some(decimal(self.instances.len()))
             }
             _ => self
@@ -209,7 +226,7 @@ impl Hub {
 }
 
 impl Live {
-    fn new(module: &Module) -> Option<Self> {
+    fn new(module: &Module, fuel: u64) -> Option<Self> {
         let limits = StoreLimitsBuilder::new()
             .memory_size(MEMORY_BYTES)
             .memories(1)
@@ -225,7 +242,7 @@ impl Live {
             },
         );
         store.limiter(|s| &mut s.limits);
-        store.set_fuel(FUEL).ok()?;
+        store.set_fuel(fuel).ok()?;
         let mut linker = Linker::<State>::new(module.engine());
         for i in module.imports() {
             let ExternType::Func(ty) = i.ty() else {
@@ -254,6 +271,7 @@ impl Live {
         }
         let instance = linker.instantiate_and_start(&mut store, module).ok()?;
         Some(Self {
+            fuel,
             instance,
             store,
             suspended: Vec::new(),
@@ -324,7 +342,7 @@ impl Live {
                     return None;
                 }
                 if self.suspended.is_empty() {
-                    self.store.set_fuel(FUEL).ok()?;
+                    self.store.set_fuel(self.fuel).ok()?;
                 }
                 let mut outputs = ty
                     .results()

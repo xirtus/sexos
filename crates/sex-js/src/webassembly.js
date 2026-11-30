@@ -3,6 +3,8 @@
   "use strict";
   // Page-owned Wasm runs in a separate wasmi store. QuickJS views keep their
   // buffer identity across calls, including calls out to a JS import.
+  const syncMemory = globalThis.__sx_wasm_sync;
+  delete globalThis.__sx_wasm_sync;
   const wasmHost = (verb, ...args) => H(94, verb, ...args);
   const wasmModules = new WeakMap();
   const wasmInstances = new WeakMap();
@@ -59,21 +61,12 @@
         target = target && typeof target.transfer === 'function' ? target.transfer(size) : new ArrayBuffer(size);
         views.set(name, target);
       }
-      const dest = new Uint8Array(target);
-      for (let offset = 0; offset < size; offset += 1048576) {
-        const length = Math.min(1048576, size - offset);
-        const part = H(94 | 0x10000, 'read', id, name, String(offset), String(length));
-        if (!(part instanceof ArrayBuffer) || part.byteLength !== length) throw new WasmRuntimeError('Cannot read linear memory');
-        dest.set(new Uint8Array(part), offset);
-      }
+      if (!syncMemory(id, target, false)) throw new WasmRuntimeError('Cannot read linear memory');
       return target;
     }
     function flush() {
-      for (const [name, view] of views) {
-        for (let offset = 0; offset < view.byteLength; offset += 1048576) {
-          const part = view.byteLength <= 1048576 ? view : view.slice(offset, offset + 1048576);
-          if (wasmHost('write', id, name, String(offset), part) == null) throw new WasmRuntimeError('Cannot write linear memory');
-        }
+      for (const view of views.values()) {
+        if (!syncMemory(id, view, true)) throw new WasmRuntimeError('Cannot write linear memory');
       }
     }
     function refresh() { for (const name of views.keys()) readMemory(name); }
