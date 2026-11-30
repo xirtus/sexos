@@ -32,6 +32,21 @@ codegen backend. The full build is a long CI job and has not run.
 | Large program loading | `scripts/install_program.py` refuses an individual program above 64 MiB; the program store has a separate aggregate capacity. | B3: measure the final static ELF. If it exceeds 64 MiB, request a loader/store change from the kernel owner. |
 | Proc macros | They require dynamically loaded host code. | B2: prove `dlopen`/`dlsym` on a SexOS std program before the proc-macro gate. |
 
+The static-link obstacle can be reproduced without a full compiler build after
+`bash scripts/selfbuild/build_rustc.sh --prepare-only --work-dir /tmp/sexos-rustc`:
+
+```sh
+rg -n 'crate-type = \["dylib"\]' \
+  /tmp/sexos-rustc/rustc-nightly-src/compiler/rustc_driver/Cargo.toml \
+  /tmp/sexos-rustc/rustc-nightly-src/compiler/rustc_codegen_cranelift/Cargo.toml
+rg -n 'no dylibs built for codegen backend|is_dylib\(f\)' \
+  /tmp/sexos-rustc/rustc-nightly-src/src/bootstrap/src/core/build_steps/compile.rs
+```
+
+Changing only the two crate types to `rlib` would leave bootstrap's backend
+discovery with no dylib to install. A complete patch must inject Cranelift into
+the driver and adjust bootstrap together, then inspect the linked `rustc` ELF.
+
 ## Evidence still required for B3 completion
 
 1. A full pinned-source cross-build with no LLVM codegen backend and no runtime dylib dependency.
