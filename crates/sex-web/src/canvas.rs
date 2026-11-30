@@ -3,6 +3,9 @@
 //! (fields split by U+001F, commands by U+001E) on a premultiplied surface with
 //! tiny-skia (paths, fills, strokes, gradients) and Geist (text). The browser then
 //! shows each surface as a picture named `canvas:<node>`.
+mod pixels;
+pub use pixels::PageCanvases;
+
 use crate::{measure, text_run, Fonts, Image, Target};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -53,6 +56,7 @@ pub struct Surface {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u32>,
+    origin_clean: bool,
     state: State,
     stack: Vec<State>,
     path: PathBuilder,
@@ -107,7 +111,7 @@ fn as_bytes(words: &mut [u32]) -> &mut [u8] {
 impl Surface {
     pub fn new(width: u32, height: u32) -> Self {
         Self {
-            width, height, pixels: alloc::vec![0; (width * height) as usize], state: State::new(), stack: Vec::new(),
+            width, height, origin_clean: true, pixels: alloc::vec![0; (width * height) as usize], state: State::new(), stack: Vec::new(),
             path: PathBuilder::new(), at: None, start: None, dirty: Some([0, 0, width, height]),
         }
     }
@@ -359,13 +363,13 @@ impl Surface {
     }
 
     /// Runs one command.
-    fn command(&mut self, fonts: &mut Fonts, cmd: &str, others: &[(usize, Surface)]) -> Option<()> {
+    fn command(&mut self, fonts: &mut Fonts, cmd: &str, others: &[(usize, Surface)], readable_images: &alloc::collections::BTreeSet<String>) -> Option<()> {
         let fields: Vec<&str> = cmd.split('\u{1f}').collect();
         let (name, a) = (fields[0], &fields[1..]);
         match name {
             "sv" => { if self.stack.len() < 512 { self.stack.push(self.state.clone()); } }
             "rs" => { if let Some(s) = self.stack.pop() { self.state = s; } }
-            "re0" => { self.state = State::new(); self.stack.clear(); self.path = PathBuilder::new(); self.at = None; self.pixels.fill(0); self.touch_all(); }
+            "re0" => { self.origin_clean = true; self.state = State::new(); self.stack.clear(); self.path = PathBuilder::new(); self.at = None; self.pixels.fill(0); self.touch_all(); }
             // Setting the canvas's width or height (even to the same value) clears it and its state.
             "sz" => {
                 let (w, h) = ((f(a, 0)? as u32).clamp(1, MAX_SIDE), (f(a, 1)? as u32).clamp(1, MAX_SIDE));
@@ -450,9 +454,11 @@ impl Surface {
                 // Another canvas: straight from its premultiplied pixels.
                 let other = name.strip_prefix("canvas:").and_then(|n| n.parse::<usize>().ok()).and_then(|n| others.iter().find(|(o, _)| *o == n));
                 if let Some((_, src)) = other {
+                    self.origin_clean &= src.origin_clean;
                     self.draw_image(Src { pixels: &src.pixels, width: src.width as usize, height: src.height as usize, premul: true }, rect);
                 } else {
                     let img = fonts.images.iter().find(|(s, _)| s == name).map(|(_, i)| i.clone())?;
+                    self.origin_clean &= name.starts_with("data:") || readable_images.contains(name);
                     self.draw_image(Src { pixels: &img.pixels, width: img.width, height: img.height, premul: false }, rect);
                 }
             }
@@ -468,21 +474,25 @@ impl Surface {
         img
     }
 
+    fn straight(p: u32) -> u32 {
+        let a = p >> 24;
+        match a {
+            255 => p,
+            0 => 0,
+            _ => {
+                let un = |s: u32| ((((p >> s) & 255) * 255 + a/2) / a).min(255);
+                a << 24 | un(16) << 16 | un(8) << 8 | un(0)
+            }
+        }
+    }
+
     /// Writes the part `x0, y0, x1, y1` of the surface into `img` (the same size), straight alpha.
     fn unpremultiply(&self, img: &mut Image, [x0, y0, x1, y1]: [u32; 4]) {
         let w = self.width as usize;
         for y in y0 as usize..y1 as usize {
             let (src, dst) = (&self.pixels[y * w + x0 as usize..y * w + x1 as usize], &mut img.pixels[y * w + x0 as usize..y * w + x1 as usize]);
             for (d, &p) in dst.iter_mut().zip(src) {
-                let a = p >> 24;
-                *d = match a {
-                    255 => p,
-                    0 => 0,
-                    _ => {
-                        let un = |s: u32| (((p >> s) & 0xFF) * 255 + a / 2) / a;
-                        a << 24 | un(16).min(255) << 16 | un(8).min(255) << 8 | un(0).min(255)
-                    }
-                };
+                *d = Self::straight(p);
             }
         }
     }
@@ -500,6 +510,7 @@ struct Src<'a> {
 #[derive(Default)]
 pub struct Canvases {
     pub surfaces: Vec<(usize, Surface)>,
+    readable_images: alloc::collections::BTreeSet<String>,
     /// Canvases shown anew by the last `run_queue`.
     pub drew: Vec<usize>,
 }
@@ -518,15 +529,21 @@ impl Canvases {
     fn draw(&mut self, fonts: &mut Fonts, node: usize, width: u32, height: u32, commands: &str) {
         let (width, height) = (width.clamp(1, MAX_SIDE), height.clamp(1, MAX_SIDE));
         if width * height > MAX_PIXELS { return; }
-        let i = match self.surfaces.iter().position(|(n, _)| *n == node) {
-            Some(i) => i,
-            None => { self.surfaces.push((node, Surface::new(width, height))); self.surfaces.len() - 1 }
-        };
+        let i = self.surface_index(node, width, height);
         // Out of the list while it draws, so it can read the other canvases.
         let (_, mut surface) = self.surfaces.swap_remove(i);
-        if surface.width != width || surface.height != height { surface = Surface::new(width, height); }
-        for cmd in commands.split('\u{1e}') { let _ = surface.command(fonts, cmd, &self.surfaces); }
+        for cmd in commands.split('\u{1e}') { let _ = surface.command(fonts, cmd, &self.surfaces, &self.readable_images); }
         self.surfaces.push((node, surface));
+    }
+
+    fn surface_index(&mut self, node: usize, width: u32, height: u32) -> usize {
+        match self.surfaces.iter().position(|(n, _)| *n == node) {
+            Some(i) => {
+                if self.surfaces[i].1.width != width || self.surfaces[i].1.height != height { self.surfaces[i].1 = Surface::new(width, height); }
+                i
+            }
+            None => { self.surfaces.push((node, Surface::new(width, height))); self.surfaces.len() - 1 }
+        }
     }
 
     /// Shows canvas `node` as the picture `canvas:<node>`: only what changed since it was

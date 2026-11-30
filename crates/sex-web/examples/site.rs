@@ -94,6 +94,8 @@ fn main() {
     let mut doc = sex_js::Document::new(dom, &url, (w, h), clock);
     doc.measure = sex_web::canvas::measure_css;
     doc.pictures = fonts.images.clone();
+    let canvases = sex_web::canvas::PageCanvases::new();
+    canvases.connect(&mut doc);
     doc.import_map = map;
     let mut script = sex_js::Script::new(doc, sex_js::Limits::default()).unwrap();
     let started = std::time::Instant::now();
@@ -193,6 +195,8 @@ fn main() {
             }
         }
         let next = script.dispatch("tick").unwrap();
+        canvases.present(&mut fonts, script.page_mut());
+        sex_web::canvas::present_gl(&mut fonts, &mut script.page_mut().gl);
         if next < 0 && script.page().fetches.is_empty() && script.page().modules_wanted.is_empty() { break; }
         std::thread::sleep(std::time::Duration::from_millis(next.clamp(0, 10) as u64));
     }

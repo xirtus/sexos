@@ -271,7 +271,7 @@ struct Browser {
     /// A CSS animation is running: style and draw the page again soon.
     animating: bool,
     /// The page's Canvas 2D surfaces.
-    canvases: sex_web::canvas::Canvases,
+    canvases: sex_web::canvas::PageCanvases,
     /// The page's video and audio elements, each with its player once loaded.
     media: Vec<media::Media>,
     /// The page asked its media for something since the last tick.
@@ -434,7 +434,7 @@ struct Frame {
     timer: Option<u64>,
     timeline: sex_html::Timeline,
     animating: bool,
-    canvases: sex_web::canvas::Canvases,
+    canvases: sex_web::canvas::PageCanvases,
     media: Vec<media::Media>,
     media_asked: bool,
     media_loads: Vec<MediaLoad>,
@@ -631,7 +631,7 @@ impl Browser {
             let page = sex_html::render("", b[2], b[3], &self.fonts as &dyn Host);
             self.frames.push(Frame {
                 node, src: src.clone(), rect: b, page, doc: Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", (b[2], b[3]), clock)),
-                sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::Canvases::new(),
+                sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::PageCanvases::new(),
                 media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures: Default::default(), layout_pacing: Default::default(), url: String::new(), scroll: 0, focus: None, hover_css: false,
                 import_map: Vec::new(), script_scroll: 0, view: (b[2], b[3]), parent: Some(base.clone()),
                 images: Vec::new(), svgs: Vec::new(), moving: Vec::new(), frames_shown: 0,
@@ -1425,6 +1425,7 @@ impl Browser {
         // Style sheets and pictures from the network, within limits.
         let mut sheets: Vec<String> = Vec::new();
         let mut faces: Vec<(String, sex_html::css::FontFace)> = Vec::new();
+        self.canvases = sex_web::canvas::PageCanvases::new();
         self.fonts.images.clear();
         self.pictures.cancel(&mut self.window);
         self.layout_pacing = Default::default();
@@ -1499,7 +1500,10 @@ impl Browser {
                 };
                 self.pictures.tried.push(src.clone());
                 if let Ok(l) = response {
-                    if (200..300).contains(&l.status) { self.fonts.add_picture(src, &l.body, self.view.0.saturating_sub(16).max(1) as usize, 2000); }
+                    if (200..300).contains(&l.status) {
+                        self.allow_canvas_picture(src, &abs, &l.url);
+                        self.fonts.add_picture(src, &l.body, self.view.0.saturating_sub(16).max(1) as usize, 2000);
+                    }
                 }
             }
             self.buf = Vec::new();
@@ -1539,8 +1543,8 @@ impl Browser {
         doc.referrer = referrer;
         doc.parent_origin = self.parent.as_deref().and_then(|p| sex_fetch::Url::parse(p).ok()).map(|u| u.origin());
         doc.pictures = self.fonts.images.clone();
+        self.canvases.connect(&mut doc);
         self.doc = Doc::Plain(doc);
-        self.canvases = sex_web::canvas::Canvases::new();
         // Present the styled document while a parser script or its download can
         // still block. Its layout also supplies geometry to the first script.
         if !scripts.is_empty() && self.in_frame.is_none() && !self.surface.empty()
@@ -1784,11 +1788,9 @@ impl Browser {
         // Fetches are served on the next tick, once this script has returned.
         if (!doc.fetches.is_empty() || !doc.modules_wanted.is_empty() || !doc.classic_scripts.is_empty()) && matches!(self.doc, Doc::Scripted(_)) { self.timer = Some(sex_pdx::get_ticks()); }
         let doc = self.doc.get();
-        let queue = core::mem::take(&mut doc.canvas_queue);
         let dirty = core::mem::take(&mut doc.dirty);
         let doc = match &mut self.doc { Doc::Plain(d) => d, Doc::Scripted(s) => s.page_mut() };
-        self.canvases.run_queue(&mut self.fonts, &doc.dom, queue);
-        let mut changed: Vec<usize> = core::mem::take(&mut self.canvases.drew);
+        let mut changed = self.canvases.present(&mut self.fonts, doc);
         changed.extend(sex_web::canvas::present_gl_nodes(&mut self.fonts, &mut doc.gl));
         if !changed.is_empty() { self.recorders.drawn(&changed); }
         let mut dirty = dirty || self.layout_pacing.owed;
@@ -2652,7 +2654,8 @@ impl Browser {
         while self.pictures.going.len() < PICTURES_PARALLEL && !self.pictures.waiting.is_empty() {
             let (src, fit, mut p) = self.pictures.waiting.remove(0);
             if p.hops == 0 && self.caching() && !self.blocked_now(&p.asked, p.kind) {
-                if let Some((_, _, _, body)) = self.http_cache.get(&mut self.window, &p.asked) {
+                if let Some((final_url, _, _, body)) = self.http_cache.get(&mut self.window, &p.asked) {
+                    self.allow_canvas_picture(&src, &p.asked, &final_url);
                     added |= self.picture_landed(&src, fit, &body, &mut told);
                     continue;
                 }
@@ -2677,6 +2680,7 @@ impl Browser {
                 None => self.pictures.waiting.insert(0, (src, fit, p)),
                 Some(Ok(l)) if (200..300).contains(&l.status) => {
                     if self.caching() && l.body.len() < p.max { self.http_cache.put(&mut self.window, &p.asked, &l.url, l.status, &l.headers, &l.body); }
+                    if p.hops == 0 { self.allow_canvas_picture(&src, &p.asked, &l.url); }
                     added |= self.picture_landed(&src, fit, &l.body, &mut told);
                 }
                 Some(_) => told.push(alloc::format!("{src}\t0\t0\t0")),
@@ -2699,6 +2703,12 @@ impl Browser {
             if let Some(script) = self.doc.script() {
                 if let Err(sex_js::Error::Trapped(why)) = script.dispatch(&msg) { sex_pdx::serial_record!("[web.script] trapped={}", why); }
             }
+        }
+    }
+
+    fn allow_canvas_picture(&self, src: &str, requested: &str, final_url: &str) {
+        if requested == final_url && origin_of(&self.url).is_some_and(|o| Some(o) == origin_of(final_url)) {
+            self.canvases.allow_image(src);
         }
     }
 
@@ -3253,7 +3263,7 @@ pub extern "C" fn _start() -> ! {
     let view = surface.document(BAR);
     let page = sex_html::render("", view.0, view.1, &fonts as &dyn Host);
     let doc = Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", view, clock));
-    let mut b = Browser { #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::Canvases::new(), media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures: Default::default(), url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, nav_from: None, frames_check: false,
+    let mut b = Browser { #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::PageCanvases::new(), media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures: Default::default(), url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, nav_from: None, frames_check: false,
         tabs: Vec::new(), active: 0, forward: Vec::new(), profile: Default::default(), code_store: Default::default(), http_cache: Default::default(), prefetched: Vec::new(), prefetch_going: Vec::new(), suggestions: Vec::new(), chosen: None,
         find: None, find_at: 0, marks: Vec::new(), finding: false, laid_zoom: 100, layout_pacing: Default::default(), in_tick: false, sockets: Vec::new(), downloads: Vec::new(), download_status: None, web_fonts: Vec::new(),
         shields: shields::Shields::empty(), extensions: Default::default(), blocked: 0, next_kind: None, http_ok: Vec::new(), last_selftest_failed: None, context_menu: None, show_bookmarks_bar: false, vertical: false, split: None, groups: Vec::new(), panel: false, keep_session: env!("CARGO_BIN_NAME") == "web", visiting: false, naming: None, session_saved: String::new(), capture: capture::Capture::empty(), rtc: rtc::Rtc::new(), rtc_camera_seq: 0, rtc_screen_seq: 0, recorders: Default::default(), recorder_codecs: recorder::codecs(), webaudio: webaudio::WebAudio::new() };
