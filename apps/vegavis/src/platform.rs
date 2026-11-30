@@ -235,3 +235,13 @@ mod tests {
         assert_eq!(ago(1_700_000_000, 1_795_945_995), "14.11.2023");
     }
 }
+
+/// Whether a model on this computer runs on its processor. On SexOS it does until
+/// Zebra drives the graphics card; a PC's Zebra may use its GPU.
+pub fn models_on_cpu() -> bool {
+    #[cfg(target_os = "hermit")]
+    return true;
+    // A PC test can say otherwise: VEGAVIS_CPU=1.
+    #[cfg(not(target_os = "hermit"))]
+    std::env::var_os("VEGAVIS_CPU").is_some()
+}

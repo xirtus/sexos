@@ -43,6 +43,10 @@ struct Live {
     cancel: Arc<AtomicBool>,
     started: f64,
     first_token: Option<f64>,
+    /// When the question went out (`time`), for the wait counter; 0 until the next frame.
+    sent: f64,
+    /// The model runs on this computer's processor: answers start slowly.
+    local_cpu: bool,
 }
 
 /// Tool calls waiting for the person, and the run they belong to.
@@ -88,6 +92,8 @@ pub struct App {
     last_pick: Option<(String, String)>,
     /// Tool servers' tools, with the index of their server in the settings.
     mcp_tools: Vec<(usize, McpTool)>,
+    /// The server whose Zebra already read Vegavis's instructions (`warm_up`).
+    warmed: String,
     /// Each tool server's state, by index: "Connecting...", "notes 1.2: 4 tools", an error.
     mcp_state: Vec<String>,
     /// A tool call running off the window's thread (a tool server's): chat and call id.
@@ -145,7 +151,7 @@ impl App {
             live: None, turn: Turn::new(), always: Default::default(), checkpoints: Default::default(), waiting: None, next_job: 1, models: Vec::new(), models_state: String::new(),
             server: String::new(), fallbacks: Vec::new(), tried: Vec::new(), retry_at: 0.0, server_draft: String::new(), models_job: 0,
             provider_models: Vec::new(), provider_state: Vec::new(), last_pick: None,
-            mcp_tools: Vec::new(), mcp_state: Vec::new(), tool_running: Vec::new(), helpers_cancel: Arc::new(AtomicBool::new(false)),
+            mcp_tools: Vec::new(), warmed: String::new(), mcp_state: Vec::new(), tool_running: Vec::new(), helpers_cancel: Arc::new(AtomicBool::new(false)),
             status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(), personas: store::personas(), draft_personas: None, fleet: Ok(Vec::new()), pairing: String::new(), mic: None, speaker: None, voice_state: String::new(), spoken: None,
         };
         app.refresh_models();
@@ -484,35 +490,76 @@ impl App {
         self.ask(id);
     }
 
+    /// The request for `chat` as it stands: its system prompt with the soul, skills and
+    /// tools, and its messages.
+    fn request_body(&self, chat: &Chat, kind: Kind) -> Result<String, String> {
+        let provider_index = self.settings.providers.iter().position(|p| p.name == chat.provider);
+        let skills = store::skills(&chat.project);
+        let extra: Vec<tools::Tool> = self.mcp_tools.iter().map(|(_, t)| t.tool.clone()).collect();
+        let mut c = chat.clone();
+        // Who Vegavis is and what it remembers (SOUL.md and the rest).
+        let soul = store::soul();
+        let me = soul.name();
+        if me != "Vegavis" { c.system = c.system.replace("You are Vegavis,", &format!("You are {me},")); }
+        c.system.push_str(&soul.prompt());
+        c.system.push_str(&vegavis_core::skills::index(&skills));
+        // `@name` in the question loads those skills at once.
+        if let Some(q) = c.messages.iter().rev().find(|m| m.role == Role::User) {
+            for k in vegavis_core::skills::mentioned(&skills, &q.content) { c.system.push_str(&format!("\n\nThe person asked for the skill {}:\n{}", k.name, k.body)); }
+        }
+        // Working in a project: say where, and how to change files safely.
+        if !c.project.is_empty() { c.system.push_str(&format!("\n\nYou are working in the project folder {}. File tool paths are relative to it. Look before you change anything: list_folder and search_files to find code, read_file before edit_file. Prefer edit_file with a small exact old_text over rewriting whole files. Every change is shown to the person as a diff, and they can roll an answer's changes back.", short_path(&c.project))); }
+        // Anthropic-style servers have no default model: take the provider's first.
+        if c.model.is_empty() {
+            if let Some(m) = provider_index.and_then(|i| self.provider_models.get(i)).and_then(|m| m.first()) { c.model = m.id.clone(); }
+        }
+        if kind == Kind::Anthropic && c.model.is_empty() { return Err(format!("{} hasn't listed its models yet. Pick one, or check its key in Settings.", c.provider)); }
+        // Zebra reads every tool description before it can say a word, and full
+        // schemas for all of them are about 2,400 tokens: minutes on a laptop's
+        // processor. It gets the everyday tools in full and a one-line index of the
+        // rest, reached through use_tool. The start of the request stays the same
+        // from one question to the next, so Zebra reads it once and keeps it.
+        let names = chat_tools(&c);
+        if chat.provider.is_empty() {
+            let project = !c.project.is_empty();
+            c.system.push_str(&tools::index(&names, &extra, project));
+            let mut specs: Vec<_> = tools::specs_for(&names).into_iter().filter(|t| tools::core(project).contains(&t.name)).collect();
+            specs.push(tools::USE_TOOL);
+            Ok(provider::chat_body(kind, &c, &specs, &[], true))
+        } else {
+            Ok(provider::chat_body(kind, &c, &tools::specs_for(&names), &extra, true))
+        }
+    }
+
+    /// Has Zebra on this computer read the start of every request (Vegavis's
+    /// instructions and tools) while the person is still typing: it keeps what it read,
+    /// so the first question's answer starts as quickly as the later ones. Once per server.
+    fn warm_up(&mut self) {
+        let Some(endpoint) = self.endpoint() else { return };
+        if !platform::models_on_cpu() || !is_this_computer(&endpoint.host) || self.live.is_some() || self.warmed == self.server { return; }
+        let mut chat = Chat::new();
+        chat.model = if self.settings.model.is_empty() { self.models.first().map(|m| m.id.clone()).unwrap_or_default() } else { self.settings.model.clone() };
+        chat.system = self.settings.system.clone();
+        chat.tools = tools::default_set();
+        chat.sampling.max_tokens = Some(1);
+        chat.messages.push(Message::new(Role::User, "Hi"));
+        let Ok(body) = self.request_body(&chat, Kind::OpenAi) else { return };
+        let Some(w) = &self.worker else { return };
+        // Its reply has no Live to land in, so it is dropped.
+        let id = self.next_job;
+        self.next_job += 1;
+        w.send(Job::Chat { endpoint, key: self.settings.key.clone(), kind: Kind::OpenAi, body, cancel: Arc::new(AtomicBool::new(false)), id });
+        self.warmed = self.server.clone();
+        platform::log(&format!("[vegavis.warm] {}", self.server));
+    }
+
     /// Sends the chat as it stands and starts taking the answer.
     fn ask(&mut self, id: u64) {
         let Some(e) = self.entries.iter().find(|e| e.id == id) else { return };
         let (endpoint, key, kind) = match self.target(&e.chat) { Ok(t) => t, Err(err) => { self.status = err; return } };
-        let provider_index = self.settings.providers.iter().position(|p| p.name == e.chat.provider);
-        let skills = store::skills(&e.chat.project);
-        let extra: Vec<tools::Tool> = self.mcp_tools.iter().map(|(_, t)| t.tool.clone()).collect();
-        let body = {
-            let mut c = e.chat.clone();
-            // Who Vegavis is and what it remembers (SOUL.md and the rest).
-            let soul = store::soul();
-            let me = soul.name();
-            if me != "Vegavis" { c.system = c.system.replace("You are Vegavis,", &format!("You are {me},")); }
-            c.system.push_str(&soul.prompt());
-            c.system.push_str(&vegavis_core::skills::index(&skills));
-            // `@name` in the question loads those skills at once.
-            if let Some(q) = c.messages.iter().rev().find(|m| m.role == Role::User) {
-                for k in vegavis_core::skills::mentioned(&skills, &q.content) { c.system.push_str(&format!("\n\nThe person asked for the skill {}:\n{}", k.name, k.body)); }
-            }
-            // Working in a project: say where, and how to change files safely.
-            if !c.project.is_empty() { c.system.push_str(&format!("\n\nYou are working in the project folder {}. File tool paths are relative to it. Look before you change anything: list_folder and search_files to find code, read_file before edit_file. Prefer edit_file with a small exact old_text over rewriting whole files. Every change is shown to the person as a diff, and they can roll an answer's changes back.", short_path(&c.project))); }
-            // Anthropic-style servers have no default model: take the provider's first.
-            if c.model.is_empty() {
-                if let Some(m) = provider_index.and_then(|i| self.provider_models.get(i)).and_then(|m| m.first()) { c.model = m.id.clone(); }
-            }
-            if kind == Kind::Anthropic && c.model.is_empty() { self.status = format!("{} hasn't listed its models yet. Pick one, or check its key in Settings.", c.provider); return; }
-            provider::chat_body(kind, &c, &tools::specs_for(&chat_tools(&c)), &extra, true)
-        };
-        platform::log(&format!("[vegavis.ask] provider={} kind={} model={}", if e.chat.provider.is_empty() { "found" } else { &e.chat.provider }, kind.name(), e.chat.model));
+        let local_cpu = platform::models_on_cpu() && e.chat.provider.is_empty() && is_this_computer(&endpoint.host);
+        let body = match self.request_body(&e.chat, kind) { Ok(b) => b, Err(err) => { self.status = err; return } };
+        platform::log(&format!("[vegavis.ask] provider={} kind={} model={} bytes={} local_cpu={local_cpu}", if e.chat.provider.is_empty() { "found" } else { &e.chat.provider }, kind.name(), e.chat.model, body.len()));
         let cancel = Arc::new(AtomicBool::new(false));
         let job = self.next_job;
         self.next_job += 1;
@@ -521,7 +568,7 @@ impl App {
             Some(w) => w.send(Job::Chat { endpoint, key, kind, body, cancel: cancel.clone(), id: job }),
             None => { self.status = "This window has no network.".into(); return; }
         }
-        self.live = Some(Live { id: job, chat: id, asm: Assembler::new(), cancel, started: 0.0, first_token: None });
+        self.live = Some(Live { id: job, chat: id, asm: Assembler::new(), cancel, started: 0.0, first_token: None, sent: 0.0, local_cpu });
     }
 
     /// Esc or Stop: the answer ends now with what has arrived, even if the server is
@@ -649,6 +696,7 @@ impl App {
                     platform::log(&format!("[vegavis.server] {} models={}", self.server, m.len()));
                     self.models_state = if m.is_empty() { "The server offers no models.".into() } else { String::new() };
                     self.models = m;
+                    self.warm_up();
                 }
                 Reply::Models(_, Err(e)) => {
                     platform::log(&format!("[vegavis.server.fail] {} {e}", self.server));
@@ -688,6 +736,10 @@ impl App {
         let usage = l.asm.usage;
         let now = platform::now();
         let chat_id = l.chat;
+        // A call through use_tool is the call it names, for approvals and the record.
+        for c in l.asm.message.tool_calls.iter_mut() {
+            if let Some((name, args)) = tools::unwrap_use_tool(&c.name, &c.arguments) { c.name = name; c.arguments = args; }
+        }
         let mut turn = std::mem::take(&mut self.turn);
         let next = match self.entries.iter_mut().find(|e| e.id == chat_id) {
             Some(e) => { let n = turn.answered(&mut e.chat, l.asm, now); e.unsaved = true; e.touched = now; e.keep(); n }
@@ -1070,6 +1122,10 @@ impl App {
         let ctx = ui.ctx().clone();
         let time = ctx.input(|i| i.time);
         self.pump(time);
+        if let Some(l) = self.live.as_mut() {
+            if l.sent == 0.0 { l.sent = time; }
+            if l.first_token.is_none() { ctx.request_repaint_after(std::time::Duration::from_secs(1)); }
+        }
         if self.retry_at > 0.0 && self.models.is_empty() && self.live.is_none() {
             if time >= self.retry_at { self.refresh_models(); } else { ctx.request_repaint_after(std::time::Duration::from_secs(1)); }
         }
@@ -1375,7 +1431,8 @@ impl App {
         let mut edit_send: Option<(usize, String)> = None;
         let mut regenerate = false;
         let mut branch: Option<(Option<usize>, Option<String>)> = None;
-        let live_here = self.live.as_ref().filter(|l| l.chat == id).map(|l| (l.asm.message.clone(), l.first_token.is_none()));
+        let now_t = ui.input(|i| i.time);
+        let live_here = self.live.as_ref().filter(|l| l.chat == id).map(|l| (l.asm.message.clone(), l.first_token.is_none(), if l.sent > 0.0 { now_t - l.sent } else { 0.0 }, l.local_cpu));
         let waiting: Vec<Pending> = self.waiting.as_ref().filter(|w| w.chat == id).map(|w| w.calls.clone()).unwrap_or_default();
         // What an edit or write waiting for the person's OK would change, as a diff.
         let preview = waiting.first().filter(|w| w.gate == Gate::Ask).and_then(|w| proposed_diff(&self.tool_root(id), &w.call.name, &w.call.arguments));
@@ -1434,9 +1491,11 @@ impl App {
                         Role::Tool | Role::System => {}
                     }
                 }
-                if let Some((m, thinking)) = &live_here {
+                if let Some((m, thinking, waited, local_cpu)) = &live_here {
                     if m.content.is_empty() && m.reasoning.is_empty() && m.tool_calls.is_empty() {
-                        ui.label(RichText::new(if *thinking { "\u{25CF} \u{25CF} \u{25CF}" } else { "" }).color(p.dim));
+                        if *thinking {
+                            ui.label(RichText::new(waiting_text(*waited, *local_cpu)).color(p.dim));
+                        }
                     } else {
                         assistant(ui, m, chat, p, size, &[]);
                     }
@@ -1905,6 +1964,24 @@ fn assistant(ui: &mut egui::Ui, m: &Message, chat: &Chat, p: &Palette, size: f32
             }
         });
     });
+}
+
+/// What shows while the model reads the question, before its first word.
+fn waiting_text(waited: f64, local_cpu: bool) -> String {
+    let dots = "\u{25CF} \u{25CF} \u{25CF}";
+    if waited < 3.0 { return dots.into(); }
+    let s = waited as u64;
+    let clock = if s < 60 { format!("{s} s") } else { format!("{} min {:02} s", s / 60, s % 60) };
+    if local_cpu && s >= 15 {
+        format!("{dots}   Reading your message\u{2026} {clock}. The model runs on this computer's processor, so the first words of an answer can take a few minutes.")
+    } else {
+        format!("{dots}   Reading your message\u{2026} {clock}")
+    }
+}
+
+/// A server address that is this computer.
+fn is_this_computer(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]" | "0.0.0.0")
 }
 
 /// The tools a chat offers the model: its own list, plus the project tools for chats
