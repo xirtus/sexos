@@ -10,7 +10,10 @@ use alloc::vec::Vec;
 use sex_app::Window;
 use sex_image::{Image, Limits};
 
-use crate::stremio::PendingGet;
+use crate::{catalog_cache, stremio::PendingGet};
+
+// Four public catalog selections each retain up to 32 compressed poster records.
+const MAX_DISK_POSTER: usize = 128 * 1024;
 
 const MAX_PENDING: usize = 3;
 
@@ -34,6 +37,7 @@ struct Entry {
 
 struct Pending {
     key: String,
+    cache_file: Option<String>,
     request: PendingGet,
 }
 
@@ -119,7 +123,12 @@ impl PosterCache {
     }
 
     /// Advance the visible requests by one network step each, then return to input.
-    pub fn poll(&mut self, window: &mut Window, visible: &[String]) -> bool {
+    pub fn poll(
+        &mut self,
+        window: &mut Window,
+        visible: &[String],
+        cache_slot: impl Fn(&str) -> Option<String>,
+    ) -> bool {
         self.pending.retain_mut(|pending| {
             let keep = visible.contains(&pending.key);
             if !keep {
@@ -132,22 +141,53 @@ impl PosterCache {
                 break;
             }
             if self.needs_fetch(url) && !self.pending.iter().any(|p| p.key == *url) {
+                let cache_file = cache_slot(url);
+                if let Some(path) = &cache_file {
+                    if let Some(record) = catalog_cache::read(window, path, MAX_DISK_POSTER) {
+                        // Positions can change when a catalog refreshes. Check the complete URL.
+                        if let Some(body) = record
+                            .strip_prefix(url.as_bytes())
+                            .and_then(|rest| rest.strip_prefix(b"\n"))
+                        {
+                            if let Some(image) = decode_thumbnail(body) {
+                                self.insert(url.clone(), image);
+                                // One disk decode per pass so input stays responsive on warm opens.
+                                return true;
+                            }
+                        }
+                    }
+                }
                 self.pending.push(Pending {
                     key: url.clone(),
-                    request: PendingGet::new(thumbnail_url(url), "image/*", POSTER_LIMITS.max_input_bytes),
+                    cache_file,
+                    request: PendingGet::new(
+                        thumbnail_url(url),
+                        "image/*",
+                        POSTER_LIMITS.max_input_bytes,
+                    ),
                 });
             }
         }
         let mut changed = false;
         for i in (0..self.pending.len()).rev() {
-            let thumb = match self.pending[i].request.poll(window) {
+            let bytes = match self.pending[i].request.poll(window) {
                 Ok(None) => continue,
-                Ok(Some(bytes)) => sex_image::decode(&bytes, &POSTER_LIMITS)
-                    .and_then(|image| image.fit_within(THUMB_W, THUMB_H)).ok(),
+                Ok(Some(bytes)) => Some(bytes),
                 Err(_) => None,
             };
             let pending = self.pending.swap_remove(i);
-            if let Some(thumb) = thumb {
+            if let Some((bytes, thumb)) =
+                bytes.and_then(|bytes| decode_thumbnail(&bytes).map(|img| (bytes, img)))
+            {
+                if let Some(path) = pending.cache_file {
+                    if pending.key.len() + 1 + bytes.len() <= MAX_DISK_POSTER {
+                        let mut record = Vec::with_capacity(pending.key.len() + 1 + bytes.len());
+                        record.extend_from_slice(pending.key.as_bytes());
+                        record.push(b'\n');
+                        record.extend_from_slice(&bytes);
+                        catalog_cache::replace(window, &path, &record);
+                    }
+                }
                 self.insert(pending.key, thumb);
                 changed = true;
             } else {
@@ -183,4 +223,11 @@ impl PosterCache {
         }
         self.failed.push(String::from(url));
     }
+}
+
+fn decode_thumbnail(bytes: &[u8]) -> Option<Image> {
+    sex_image::decode(bytes, &POSTER_LIMITS)
+        .ok()?
+        .fit_within(THUMB_W, THUMB_H)
+        .ok()
 }

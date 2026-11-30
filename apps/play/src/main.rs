@@ -74,6 +74,7 @@ impl Source for FileSource {
 /// An HTTP/HTTPS media stream read with byte-range requests (used for `swingers stream`
 /// at `http://127.0.0.1:8990/stream` and direct HTTP video links from BrootLite).
 struct HttpSource {
+    request_headers: sex_fetch::media_headers::MediaHeaders,
     window: *mut Window,
     url: alloc::string::String,
     len: Option<u64>,
@@ -82,8 +83,9 @@ struct HttpSource {
 }
 
 impl HttpSource {
-    fn open(window: &mut Window, url: &str) -> Result<Self, alloc::string::String> {
+    fn open(window: &mut Window, url: &str, request_headers: sex_fetch::media_headers::MediaHeaders) -> Result<Self, alloc::string::String> {
         let mut source = Self {
+            request_headers,
             window,
             url: alloc::string::String::from(url),
             len: None,
@@ -98,25 +100,47 @@ impl HttpSource {
 
     fn fetch_piece(&mut self, at: u64) -> Result<(), alloc::string::String> {
         let local = self.url.starts_with("http://127.0.0.1:") || self.url.starts_with("http://localhost:");
+        let swingers = local && sex_fetch::Url::parse(&self.url).is_ok_and(|u| u.path() == "/stream");
+        let deadline = sex_pdx::get_ticks().saturating_add(90_000);
         let attempts = if local { 60 } else { 4 };
+        let mut swarm_wait = "";
         let mut last_error = alloc::string::String::new();
         let mut redirects = 0;
         let end = at.saturating_add(CACHE as u64 - 1).min(self.len.unwrap_or(u64::MAX).saturating_sub(1));
         let range = alloc::format!("bytes={at}-{end}");
-        let headers = [("Range", range.as_str())];
         let window = unsafe { &mut *self.window };
         let mut attempt = 0;
-        while attempt < attempts {
+        while if swingers { sex_pdx::get_ticks() < deadline } else { attempt < attempts } {
             if let Some(Event::Close) = window.poll() { sex_pdx::task_finish(0); }
-            let req = sex_fetch::Request {
-                method: "GET", url: &self.url, headers: &headers, body: &[],
-                trusted_origin: false, referrer: None,
-            };
-            match sex_app::net::request(window, &req, None, CACHE + 64 * 1024) {
+            let reply = self.request_headers.range_request(&self.url, &range, |req, cookie| {
+                if !swingers { return sex_app::net::request(window, req, cookie, CACHE + 64 * 1024); }
+                let mut headers = req.headers.to_vec();
+                headers.push(("X-Swingers-Report-Wait", "1"));
+                let req = sex_fetch::Request { headers: &headers, ..*req };
+                let mut exchange = sex_app::net::Exchange::start(window, &req, cookie, CACHE + 64 * 1024)?;
+                loop {
+                    if let Some(Event::Close) = window.poll() {
+                        exchange.cancel(window);
+                        sex_pdx::task_finish(0);
+                    }
+                    if sex_pdx::get_ticks() >= deadline {
+                        exchange.cancel(window);
+                        return Err(sex_app::net::Error::TooSlow);
+                    }
+                    if exchange.poll(window)? { return exchange.finish(); }
+                    if exchange.idle() > 0 { let _ = sex_pdx::sys_wait_self_ticks(1); }
+                    else { sex_pdx::sys_yield(); }
+                }
+            });
+            match reply {
                 Ok(resp) if resp.head.is_redirect() => {
                     if redirects >= 6 { return Err("Too many stream redirects.".into()); }
-                    self.url = resp.head.get("location").and_then(|loc| sex_fetch::join(&self.url, loc))
+                    let next = resp.head.get("location").and_then(|loc| sex_fetch::join(&self.url, loc))
                         .ok_or("Invalid stream redirect.")?;
+                    if !self.request_headers.is_empty() && !sex_fetch::same_http_origin(&self.url, &next) {
+                        self.request_headers = Default::default();
+                    }
+                    self.url = next;
                     redirects += 1;
                     continue;
                 }
@@ -147,6 +171,17 @@ impl HttpSource {
                     self.cache.clear();
                     return Ok(());
                 }
+                Ok(resp) if swingers && resp.head.status == 503 => {
+                    let stage = match resp.head.get("x-swingers-wait") {
+                        Some("pieces") => "pieces",
+                        _ => "metadata",
+                    };
+                    if stage != swarm_wait && at == 0 && self.cache.is_empty() {
+                        say(window, if stage == "metadata" { b"Waiting for peers to send torrent metadata..." }
+                            else { b"Peers found. Waiting for the video data..." });
+                    }
+                    swarm_wait = stage;
+                }
                 Ok(resp) => {
                     last_error = alloc::format!("Stream server returned HTTP {}.", resp.head.status);
                     if !local && !matches!(resp.head.status, 408 | 429 | 500..=599) { return Err(last_error); }
@@ -159,7 +194,14 @@ impl HttpSource {
                 }
             }
             attempt += 1;
-            if attempt < attempts { let _ = sex_pdx::sys_wait_self_ticks(100); }
+            if swingers || attempt < attempts { let _ = sex_pdx::sys_wait_self_ticks(100); }
+        }
+        if swingers {
+            return Err(match swarm_wait {
+                "metadata" => "No peer supplied torrent metadata within 90 seconds. Try another source.",
+                "pieces" => "Peers did not supply the requested video data within 90 seconds. Try another source.",
+                _ => "Swingers did not deliver the stream within 90 seconds. Check that the helper is running or try another source.",
+            }.into());
         }
         Err(last_error)
     }
@@ -822,7 +864,7 @@ fn is_subtitles(w: &[u8]) -> bool {
 }
 
 /// Plays the playlist: each video, with the subtitle file named right after it.
-fn playlist(window: &mut Window, words: &[&[u8]]) {
+fn playlist(window: &mut Window, words: &[&[u8]], headers: &sex_fetch::media_headers::MediaHeaders) {
     let mut items: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
     for w in words.iter().copied().filter(|w| !w.starts_with(b"--")) {
         match items.last_mut() {
@@ -852,7 +894,7 @@ fn playlist(window: &mut Window, words: &[&[u8]]) {
         let (src, start): (Box<dyn Source>, u64) = if is_http {
             say(window, b"Buffering stream...");
             let url = core::str::from_utf8(path).unwrap_or("");
-            match HttpSource::open(window, url) {
+            match HttpSource::open(window, url, if i == 0 { headers.clone() } else { Default::default() }) {
                 Ok(hs) => {
                     ui.subs = None;
                     (Box::new(hs), 0)
@@ -1036,7 +1078,7 @@ fn listen(window: &mut Window, seconds: u32) {
     sound.listen(false);
 }
 
-fn read_stream_url(window: &mut Window, path: &[u8]) -> Result<alloc::string::String, &'static [u8]> {
+fn read_stream_url(window: &mut Window, path: &[u8], request_file: bool) -> Result<(alloc::string::String, sex_fetch::media_headers::MediaHeaders), &'static [u8]> {
     // Provider responses are bounded at 768 KiB. Keep the complete signed URL
     // or report an error rather than opening a silently truncated address.
     let (path, len) = match files::size(window, path) {
@@ -1050,9 +1092,12 @@ fn read_stream_url(window: &mut Window, path: &[u8]) -> Result<alloc::string::St
     let mut data = alloc::vec![0; len as usize];
     let n = files::read(window, path, &mut data).map_err(files::message)?;
     if n != data.len() { return Err(b"Stream URL file changed while opening."); }
-    let url = core::str::from_utf8(&data).map_err(|_| &b"Invalid stream URL encoding."[..])?.trim();
+    let text = core::str::from_utf8(&data).map_err(|_| &b"Invalid stream URL encoding."[..])?;
+    let (headers, url) = if request_file {
+        sex_fetch::media_headers::MediaHeaders::decode_file(text).ok_or(&b"Invalid stream request file."[..])?
+    } else { (Default::default(), text.trim()) };
     if !sex_fetch::is_http_url(url) { return Err(b"Expected an HTTP or HTTPS stream URL."); }
-    Ok(alloc::string::String::from(url))
+    Ok((alloc::string::String::from(url), headers))
 }
 
 #[no_mangle]
@@ -1082,14 +1127,14 @@ pub extern "C" fn _start() -> ! {
     } else if words.first() == Some(&&b"--listen"[..]) {
         listen(&mut window, number(words.get(1)).unwrap_or(2));
         None
-    } else if words.first() == Some(&&b"--url-file"[..]) {
+    } else if matches!(words.first().copied(), Some(b"--url-file" | b"--request-file")) {
         let path = words.get(1).copied().unwrap_or(b"");
-        let url = read_stream_url(&mut window, path);
+        let url = read_stream_url(&mut window, path, words.first().copied() == Some(b"--request-file"));
         if words.get(2).copied() == Some(b"--consume") && path.starts_with(b"@/data/brootlite/stream-") {
             let _ = files::remove(&mut window, path);
         }
         match url {
-            Ok(url) => playlist(&mut window, &[url.as_bytes()]),
+            Ok((url, headers)) => playlist(&mut window, &[url.as_bytes()], &headers),
             Err(why) => fail(&mut window, why),
         }
         None
@@ -1098,7 +1143,7 @@ pub extern "C" fn _start() -> ! {
             words.get(3) == Some(&&b"live"[..]));
         None
     } else { words.first().map(|f| f.to_vec()) };
-    if file.is_some() { playlist(&mut window, &words); }
+    if file.is_some() { playlist(&mut window, &words, &Default::default()); }
     else if !words.first().is_some_and(|w| w.starts_with(b"--")) { fail(&mut window, b"Usage: run qupid @VIDEO.mp4 [@SUBTITLES.srt] [@MORE.mp4 ...], or run qupid --library @FOLDER"); }
     sex_pdx::serial_record!("[play.ready] target={} task={}", window.target, window.task);
     loop {

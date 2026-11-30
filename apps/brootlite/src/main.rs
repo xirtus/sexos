@@ -17,6 +17,7 @@
 
 extern crate alloc;
 
+mod catalog_cache;
 mod draw;
 mod poster_cache;
 mod provider;
@@ -40,12 +41,12 @@ use crate::draw::{
 use crate::poster_cache::PosterCache;
 use crate::provider::ProviderPack;
 use crate::stremio::{
-    fetch_catalog, StreamLookup, http_get, search_catalog, CatalogItem, CatalogKind, MediaType,
+    CatalogLookup, StreamLookup, http_get, search_catalog, CatalogItem, CatalogKind, MediaType,
     StreamItem, CINEMETA_BASE,
 };
 use crate::swarm::{
     fetch_direct_source, fetch_feed, is_media_stream_url, search_swarm_indexers,
-    swingers_stream_arg, SwarmResult,
+    SwarmResult,
 };
 
 #[panic_handler]
@@ -156,6 +157,14 @@ struct LocalMedia {
     is_video: bool,
 }
 
+struct TorrentPlayback {
+    helper: u32,
+    player: Option<u32>,
+    port: u16,
+    label: String,
+    handoff: Option<String>,
+}
+
 struct KodiFileStore {
     window: *mut Window,
 }
@@ -212,6 +221,8 @@ struct App {
     /// `None` = Cinemeta default; `Some(i)` = catalog addon `pack.stremio_addons[i]`.
     selected_addon: Option<usize>,
     catalog: Vec<CatalogItem>,
+    catalog_lookup: Option<CatalogLookup>,
+    catalog_label: String,
     catalog_status: String,
     scroll_y: i32,
     visible_poster_urls: Vec<String>,
@@ -242,7 +253,7 @@ struct App {
     hits: Vec<HitZone>,
     status_toast: String,
     launch_cookie: u32,
-    active_swingers_cookie: Option<u32>,
+    torrent: Option<TorrentPlayback>,
     dirty: bool,
 }
 
@@ -277,6 +288,8 @@ impl App {
             catalog_kind: CatalogKind::Popular,
             selected_addon: None,
             catalog: Vec::new(),
+            catalog_lookup: None,
+            catalog_label: String::new(),
             catalog_status: String::from("Loading Cinemeta catalog..."),
             scroll_y: 0,
             visible_poster_urls: Vec::new(),
@@ -299,7 +312,7 @@ impl App {
             hits: Vec::new(),
             status_toast: toast,
             launch_cookie: 100,
-            active_swingers_cookie: None,
+            torrent: None,
             dirty: true,
         }
     }
@@ -307,43 +320,68 @@ impl App {
     fn reload_discover(&mut self, window: &mut Window) {
         self.close_detail(window);
         self.posters.cancel_pending(window);
-        let base = match self.selected_addon.and_then(|i| self.pack.stremio_addons.get(i)) {
-            Some(addon) => addon.base_url().to_string(),
-            None => String::from(CINEMETA_BASE),
-        };
-        let source_label = match self.selected_addon.and_then(|i| self.pack.stremio_addons.get(i)) {
-            Some(addon) => addon.name.clone(),
-            None => String::from("Cinemeta"),
-        };
-        self.catalog_status = format!(
-            "Fetching {} · {} ({})...",
-            source_label,
-            self.media_type.label(),
-            self.catalog_kind.label()
-        );
-        self.dirty = true;
-        self.render(window);
-
-        match fetch_catalog(window, &base, self.media_type, self.catalog_kind.catalog_id()) {
-            Ok(items) => {
-                self.catalog_status = format!(
-                    "{} · {} {} ({} titles)",
-                    source_label,
-                    self.catalog_kind.label(),
-                    self.media_type.label(),
-                    items.len()
-                );
-                self.catalog = items;
-                self.scroll_y = 0;
-            }
-            Err(err) => {
-                self.catalog_status = format!(
-                    "Offline or fetch failed ({}) — run with `+net` for live catalogs",
-                    err
-                );
+        if let Some(mut previous) = self.catalog_lookup.take() {
+            previous.cancel(window);
+        }
+        let addon = self.selected_addon.and_then(|i| self.pack.stremio_addons.get(i));
+        let base = addon.map_or(CINEMETA_BASE, |a| a.base_url());
+        let source = addon.map_or("Cinemeta", |a| a.name.as_str());
+        let lookup = CatalogLookup::new(base, self.media_type, self.catalog_kind);
+        self.catalog_label = format!("{source} · {} {}", self.catalog_kind.label(), self.media_type.label());
+        self.catalog.clear();
+        self.scroll_y = 0;
+        if let Some(path) = &lookup.cache_file {
+            if let Some(bytes) = catalog_cache::read(window, path, stremio::MAX_CATALOG_BYTES) {
+                if let Ok(items) = lookup.parse(&bytes) {
+                    self.catalog = items;
+                }
             }
         }
+        self.catalog_status = if self.catalog.is_empty() {
+            format!("Loading {}...", self.catalog_label)
+        } else {
+            sex_pdx::serial_record!("[brootlite.catalog.cached] items={}", self.catalog.len());
+            format!("{} ({} saved titles) · refreshing", self.catalog_label, self.catalog.len())
+        };
+        self.catalog_lookup = Some(lookup);
         self.dirty = true;
+    }
+
+    fn pump_catalog(&mut self, window: &mut Window) {
+        let Some(lookup) = self.catalog_lookup.as_mut() else { return };
+        let response = match lookup.poll(window) {
+            Ok(None) => return,
+            Ok(Some(body)) => lookup.parse(&body).map(|items| (items, body)),
+            Err(err) => Err(err),
+        };
+        let mut lookup = self.catalog_lookup.take().unwrap();
+        lookup.cancel(window);
+        self.dirty = true;
+        match response {
+            Ok((items, body)) => {
+                sex_pdx::serial_record!("[brootlite.catalog] items={}", items.len());
+                self.catalog_status = format!("{} ({} titles)", self.catalog_label, items.len());
+                self.catalog = items;
+                self.render(window);
+                if let Some(path) = lookup.cache_file {
+                    catalog_cache::replace(window, &path, &body);
+                }
+            }
+            Err(err) if self.catalog.is_empty() => {
+                self.catalog_status = format!("{} · fetch failed ({err})", self.catalog_label);
+            }
+            Err(err) => {
+                self.catalog_status = format!("{} ({} saved titles) · refresh failed ({err})",
+                    self.catalog_label, self.catalog.len());
+            }
+        }
+    }
+
+    /// A synchronous foreground lookup needs the DNS resolver. Polling restarts this catalog later.
+    fn pause_catalog(&mut self, window: &mut Window) {
+        if let Some(lookup) = &mut self.catalog_lookup {
+            lookup.cancel(window);
+        }
     }
 
     fn open_detail(&mut self, window: &mut Window, item: CatalogItem) {
@@ -376,6 +414,7 @@ impl App {
     }
 
     fn run_search(&mut self, window: &mut Window) {
+        self.pause_catalog(window);
         self.close_detail(window);
         self.posters.cancel_pending(window);
         let q = self.search_query.trim().to_string();
@@ -418,6 +457,7 @@ impl App {
     }
 
     fn load_featured_feed(&mut self, window: &mut Window, idx: usize) {
+        self.pause_catalog(window);
         self.posters.cancel_pending(window);
         let Some(feed) = self.pack.featured_feeds.get(idx).cloned() else {
             return;
@@ -455,6 +495,7 @@ impl App {
     }
 
     fn load_direct_source(&mut self, window: &mut Window, idx: usize) {
+        self.pause_catalog(window);
         self.posters.cancel_pending(window);
         let Some(src) = self.pack.direct_sources.get(idx).cloned() else {
             return;
@@ -492,6 +533,7 @@ impl App {
     }
 
     fn refresh_kodi(&mut self, window: &mut Window) {
+        self.pause_catalog(window);
         self.close_detail(window);
         self.posters.cancel_pending(window);
         self.kodi_status = String::from("Refreshing Kodi repositories...");
@@ -545,23 +587,96 @@ impl App {
         self.dirty = true;
     }
 
-    fn stop_active_swingers(&mut self) {
-        if let Some(prev) = self.active_swingers_cookie.take() {
-            launch::kill(prev);
-            let _ = sex_pdx::sys_wait_self_ticks(50);
+    fn launch_torrent(&mut self, window: &mut Window, magnet: &str, idx: Option<u32>, label: &str, cookie: u32) {
+        if let Some(prev) = self.torrent.take() {
+            launch::kill(prev.helper);
+            if let Some(name) = prev.handoff { let _ = files::remove(window, name.as_bytes()); }
+        }
+        // Keep a replaced player's URL distinct while its old helper exits.
+        let port = 8990 + (cookie % 8192) as u16;
+        let mut flags = format!(" --port {port}");
+        if let Some(idx) = idx { flags.push_str(&format!(" --file-idx {idx}")); }
+        let mut args = format!("stream {magnet}{flags}");
+        let mut handoff = None;
+        if args.len() > sex_pdx::fs::ARGS_MAX || magnet.bytes().any(|b| b.is_ascii_whitespace() || b == b'"') {
+            let name = format!("magnet-{}-{cookie}-{}.txt", window.task, sex_pdx::get_ticks());
+            if let Err(e) = files::write(window, name.as_bytes(), magnet.as_bytes()) {
+                let _ = files::remove(window, name.as_bytes());
+                self.status_toast = format!("Could not hand torrent to Swingers ({e:?})");
+                self.dirty = true;
+                return;
+            }
+            args = format!("stream --magnet-file @/data/brootlite/{name}{flags}");
+            handoff = Some(name);
+        }
+        match launch::run(b"swingers", args.as_bytes(), true, cookie) {
+            Ok(()) => {
+                self.torrent = Some(TorrentPlayback {
+                    helper: cookie, player: None, port, label: truncate(label, 38), handoff,
+                });
+                self.status_toast = String::from("Starting Swingers…");
+            }
+            Err(e) => {
+                if let Some(name) = handoff { let _ = files::remove(window, name.as_bytes()); }
+                self.status_toast = format!("Swingers launch failed ({e:?})");
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn poll_torrent(&mut self, window: &mut Window) {
+        // Drain receipts for earlier launches too. The SDK shares its bounded
+        // mailbox with Files and the poster/stream lookups.
+        while let Some(event) = launch::poll_where(|_| true) {
+            let Some(run) = self.torrent.as_mut() else { continue };
+            let helper = event.cookie() == run.helper;
+            if !helper && Some(event.cookie()) != run.player { continue; }
+            match event {
+                launch::Event::Started { .. } if helper && run.player.is_none() => {
+                    let url = format!("http://127.0.0.1:{}/stream", run.port);
+                    self.launch_cookie = self.launch_cookie.wrapping_add(1);
+                    match launch::run(b"qupid", url.as_bytes(), true, self.launch_cookie) {
+                        Ok(()) => {
+                            run.player = Some(self.launch_cookie);
+                            self.status_toast = format!("Opening Qupid · {}", run.label);
+                        }
+                        Err(e) => {
+                            launch::kill(run.helper);
+                            self.status_toast = format!("Qupid launch failed ({e:?})");
+                        }
+                    }
+                }
+                launch::Event::Started { .. } if !helper => {
+                    self.status_toast = format!("Streaming via Swingers → Qupid · {}", run.label);
+                }
+                launch::Event::Started { .. } => continue,
+                launch::Event::Done { .. } | launch::Event::Refused { .. } => {
+                    if !helper { launch::kill(run.helper); }
+                    if let Some(name) = run.handoff.take() { let _ = files::remove(window, name.as_bytes()); }
+                    self.status_toast = match event {
+                        launch::Event::Refused { code, .. } => format!("{} launch refused ({code})", if helper { "Swingers" } else { "Qupid" }),
+                        launch::Event::Done { status: Some(code), .. } if code != 0 => format!("{} exited ({code})", if helper { "Swingers" } else { "Qupid" }),
+                        _ => String::from("Torrent playback ended"),
+                    };
+                    self.torrent = None;
+                }
+            }
+            self.dirty = true;
         }
     }
 
-    fn launch_qupid_url(window: &mut Window, url: &str, cookie: u32) -> Result<(), launch::Error> {
-        if url.len() <= sex_pdx::fs::ARGS_MAX && !url.as_bytes().contains(&b' ') {
+    fn launch_qupid_url(window: &mut Window, url: &str, headers: &sex_fetch::media_headers::MediaHeaders, cookie: u32) -> Result<(), launch::Error> {
+        if headers.is_empty() && url.len() <= sex_pdx::fs::ARGS_MAX && !url.as_bytes().contains(&b' ') {
             return launch::run(b"qupid", url.as_bytes(), true, cookie);
         }
         // Launch arguments are space-separated and bounded. Give this child its
         // own file so another launch cannot replace the URL while Qupid opens.
         let name = format!("stream-{}-{}-{}.url", window.task, cookie, sex_pdx::get_ticks());
-        let args = format!("--url-file @/data/brootlite/{name} --consume");
+        let mode = if headers.is_empty() { "--url-file" } else { "--request-file" };
+        let args = format!("{mode} @/data/brootlite/{name} --consume");
+        let request_file = if headers.is_empty() { None } else { Some(headers.encode_file(url)) };
         files::direct::create(name.as_bytes()).map_err(launch::Error::Files)?;
-        let result = files::write(window, name.as_bytes(), url.as_bytes())
+        let result = files::write(window, name.as_bytes(), request_file.as_deref().unwrap_or(url).as_bytes())
             .map_err(launch::Error::Files)
             .and_then(|()| launch::run(b"qupid", args.as_bytes(), true, cookie));
         if result.is_err() {
@@ -578,7 +693,7 @@ impl App {
             let use_qupid = !stream.is_external || is_media_stream_url(&stream.url);
             let prog_label = if use_qupid { "Qupid" } else { "Kaleidoscope" };
             let launched = if use_qupid {
-                Self::launch_qupid_url(window, &stream.url, cookie)
+                Self::launch_qupid_url(window, &stream.url, &stream.request_headers, cookie)
             } else {
                 launch::run(b"kaleidoscope", stream.url.as_bytes(), true, cookie)
             };
@@ -606,58 +721,8 @@ impl App {
                 }
             }
         } else if !stream.info_hash.is_empty() || !stream.magnet_uri.is_empty() {
-            let copy_src = if !stream.magnet_uri.is_empty() {
-                &stream.magnet_uri
-            } else {
-                &stream.info_hash
-            };
-            let copied = clipboard::copy(window, copy_src).is_ok();
-            self.stop_active_swingers();
-            let tracker = self.pack.trackers.first().map(String::as_str);
-            let args = swingers_stream_arg(
-                &stream.info_hash,
-                &stream.magnet_uri,
-                8990,
-                stream.file_idx,
-                tracker,
-            );
-            match launch::run(b"swingers", args.as_bytes(), true, cookie) {
-                Ok(()) => {
-                    self.active_swingers_cookie = Some(cookie);
-                    self.launch_cookie = self.launch_cookie.wrapping_add(1);
-                    let qupid_cookie = self.launch_cookie;
-                    let qupid_ok = launch::run(
-                        b"qupid",
-                        b"http://127.0.0.1:8990/stream",
-                        true,
-                        qupid_cookie,
-                    )
-                    .is_ok();
-                    self.status_toast = if qupid_ok {
-                        format!(
-                            "Streaming via Swingers -> Qupid · {}",
-                            truncate(&stream.display_title(), 34)
-                        )
-                    } else if copied {
-                        format!(
-                            "Swingers stream ready -> {} (copied)",
-                            truncate(&stream.display_title(), 34)
-                        )
-                    } else {
-                        format!(
-                            "Swingers stream ready -> {}",
-                            truncate(&stream.display_title(), 38)
-                        )
-                    };
-                }
-                Err(e) => {
-                    self.status_toast = if copied {
-                        format!("Launch Swingers failed ({:?}) · magnet copied", e)
-                    } else {
-                        format!("Launch Swingers failed ({:?})", e)
-                    };
-                }
-            }
+            let _ = clipboard::copy(window, &stream.magnet_uri);
+            self.launch_torrent(window, &stream.magnet_uri, stream.file_idx, &stream.display_title(), cookie);
         } else {
             self.status_toast = String::from("Stream has no playable URL or infoHash");
         }
@@ -668,55 +733,17 @@ impl App {
         self.launch_cookie = self.launch_cookie.wrapping_add(1);
         let cookie = self.launch_cookie;
         if res.has_magnet() || !res.info_hash.is_empty() {
-            let copy_src = if !res.magnet_uri.is_empty() {
-                &res.magnet_uri
-            } else {
-                &res.info_hash
-            };
-            let copied = clipboard::copy(window, copy_src).is_ok();
-            self.stop_active_swingers();
-            let tracker = self.pack.trackers.first().map(String::as_str);
-            let args = swingers_stream_arg(&res.info_hash, &res.magnet_uri, 8990, None, tracker);
-            match launch::run(b"swingers", args.as_bytes(), true, cookie) {
-                Ok(()) => {
-                    self.active_swingers_cookie = Some(cookie);
-                    self.launch_cookie = self.launch_cookie.wrapping_add(1);
-                    let qupid_cookie = self.launch_cookie;
-                    let qupid_ok = launch::run(
-                        b"qupid",
-                        b"http://127.0.0.1:8990/stream",
-                        true,
-                        qupid_cookie,
-                    )
-                    .is_ok();
-                    self.status_toast = if qupid_ok {
-                        format!(
-                            "Streaming via Swingers -> Qupid · {}",
-                            truncate(&res.title, 34)
-                        )
-                    } else if copied {
-                        format!(
-                            "Swingers stream ready -> {} (copied)",
-                            truncate(&res.title, 34)
-                        )
-                    } else {
-                        format!("Swingers stream ready -> {}", truncate(&res.title, 38))
-                    };
-                }
-                Err(e) => {
-                    self.status_toast = if copied {
-                        format!("Launch Swingers failed ({:?}) · magnet copied", e)
-                    } else {
-                        format!("Launch Swingers failed ({:?})", e)
-                    };
-                }
-            }
+            let magnet = if res.magnet_uri.is_empty() {
+                crate::stremio::build_magnet(&res.info_hash, &res.title, &self.pack.trackers)
+            } else { res.magnet_uri.clone() };
+            let _ = clipboard::copy(window, &magnet);
+            self.launch_torrent(window, &magnet, None, &res.title, cookie);
         } else if res.has_direct() {
             let copied = clipboard::copy(window, &res.direct_url).is_ok();
             let use_qupid = res.is_direct_media_stream();
             let prog_label = if use_qupid { "Qupid" } else { "Kaleidoscope" };
             let launched = if use_qupid {
-                Self::launch_qupid_url(window, &res.direct_url, cookie)
+                Self::launch_qupid_url(window, &res.direct_url, &Default::default(), cookie)
             } else {
                 launch::run(b"kaleidoscope", res.direct_url.as_bytes(), true, cookie)
             };
@@ -2795,8 +2822,8 @@ extern "C" fn app_main() -> ! {
     );
 
     let mut app = App::new(&mut window);
-    app.render(&mut window);
     app.reload_discover(&mut window);
+    app.render(&mut window);
 
     loop {
         while let Some(ev) = window.poll() {
@@ -2843,15 +2870,23 @@ extern "C" fn app_main() -> ! {
             }
         }
 
+        app.pump_catalog(&mut window);
         if app.dirty {
             app.render(&mut window);
         }
 
+        app.poll_torrent(&mut window);
         let sources_loading = app.pump_streams(&mut window);
-        if app.posters.poll(&mut window, &app.visible_poster_urls) {
+        let public_catalog = app.selected_addon.is_none() && matches!(app.tab, Tab::Board | Tab::Discover);
+        let cache_slot = |url: &str| {
+            if !public_catalog { return None; }
+            let position = app.catalog.iter().take(poster_cache::MAX_POSTERS).position(|item| item.poster == url)?;
+            Some(format!("poster-{}-{}-{position}", app.media_type.as_str(), app.catalog_kind.catalog_id()))
+        };
+        if app.posters.poll(&mut window, &app.visible_poster_urls, cache_slot) {
             app.dirty = true;
         } else {
-            let delay = if sources_loading || app.posters.loading() { 1 } else { 16 };
+            let delay = if app.catalog_lookup.is_some() || sources_loading || app.posters.loading() { 1 } else { 16 };
             let _ = sex_pdx::sys_wait_self_ticks(delay);
         }
     }

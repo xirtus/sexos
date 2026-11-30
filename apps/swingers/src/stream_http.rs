@@ -17,12 +17,14 @@ use std::net::{TcpListener, TcpStream};
 const MAX_CONNS: usize = 16;
 const CHUNK_BYTES: usize = 64 * 1024;
 const OUT_HIGH_WATER: usize = 256 * 1024;
-const META_WAIT_TIMEOUT_MS: Millis = 90_000;
+// Qupid polls this range until the swarm supplies it. A short reply frees the
+// socket while waiting and tells the player which part of startup is pending.
+const REPORT_WAIT_MS: Millis = 2_000;
 
 enum ConnState {
     ReadingRequest,
     WaitingForMetadata { head_only: bool, range_hdr: Option<String>, since: Millis },
-    Streaming { start: u64, end: u64, sent: u64, partial: bool, headers_sent: bool },
+    Streaming { start: u64, end: u64, sent: u64, partial: bool, headers_sent: bool, last_progress: Millis },
     Draining,
 }
 
@@ -31,6 +33,7 @@ struct StreamConn {
     inbuf: Vec<u8>,
     out: Vec<u8>,
     state: ConnState,
+    report_wait: bool,
 }
 
 pub struct HttpStreamServer {
@@ -213,7 +216,7 @@ fn configure_target(c: &mut Client, srv: &mut HttpStreamServer, now: Millis) {
     ));
 }
 
-fn parse_http_request(buf: &[u8]) -> Option<(String, String, Option<String>)> {
+fn parse_http_request(buf: &[u8]) -> Option<(String, String, Option<String>, bool)> {
     let end = buf.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&buf[..end]).ok()?;
     let mut lines = head.split("\r\n");
@@ -222,14 +225,17 @@ fn parse_http_request(buf: &[u8]) -> Option<(String, String, Option<String>)> {
     let method = parts.next()?.to_ascii_uppercase();
     let path = parts.next()?.to_string();
     let mut range = None;
+    let mut report_wait = false;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.trim().eq_ignore_ascii_case("range") {
                 range = Some(v.trim().to_string());
+            } else if k.trim().eq_ignore_ascii_case("x-swingers-report-wait") && v.trim() == "1" {
+                report_wait = true;
             }
         }
     }
-    Some((method, path, range))
+    Some((method, path, range, report_wait))
 }
 
 fn write_error(out: &mut Vec<u8>, status: &str, body: &str) {
@@ -238,6 +244,10 @@ fn write_error(out: &mut Vec<u8>, status: &str, body: &str) {
         body.len()
     );
     out.extend_from_slice(resp.as_bytes());
+}
+
+fn pending_response(out: &mut Vec<u8>, stage: &str) {
+    out.extend_from_slice(format!("HTTP/1.1 503 Service Unavailable\r\nX-Swingers-Wait: {stage}\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
 }
 
 fn begin_request(
@@ -290,6 +300,7 @@ fn begin_request(
         sent: start,
         partial,
         headers_sent: false,
+        last_progress: now,
     }
 }
 
@@ -321,6 +332,7 @@ pub fn pump(c: &mut Client) -> bool {
             inbuf: Vec::new(),
             out: Vec::new(),
             state: ConnState::ReadingRequest,
+            report_wait: false,
         });
     }
 
@@ -351,7 +363,8 @@ pub fn pump(c: &mut Client) -> bool {
                     Err(_) => return false,
                 }
             }
-            if let Some((method, path, range_hdr)) = parse_http_request(&conn.inbuf) {
+            if let Some((method, path, range_hdr, report_wait)) = parse_http_request(&conn.inbuf) {
+                conn.report_wait = report_wait;
                 conn.inbuf.clear();
                 let clean_path = path.split('?').next().unwrap_or(&path);
                 if clean_path != "/stream" && clean_path != "/" {
@@ -399,19 +412,27 @@ pub fn pump(c: &mut Client) -> bool {
                     &mut conn.out,
                     now,
                 );
-            } else if now.saturating_sub(since) >= META_WAIT_TIMEOUT_MS {
+            } else if conn.report_wait && now.saturating_sub(since) >= REPORT_WAIT_MS {
+                pending_response(&mut conn.out, "metadata");
+                conn.state = ConnState::Draining;
+            } else if now.saturating_sub(since) >= 90_000 {
                 write_error(&mut conn.out, "503 Service Unavailable", "torrent metadata timeout");
                 conn.state = ConnState::Draining;
             }
         }
 
-        if let ConnState::Streaming { start, end, ref mut sent, partial, ref mut headers_sent } = conn.state {
+        if let ConnState::Streaming { start, end, ref mut sent, partial, ref mut headers_sent, ref mut last_progress } = conn.state {
             if conn.out.len() < OUT_HIGH_WATER {
                 let readable = match (srv.planner.as_ref(), c.session.get(&target).and_then(|t| t.have())) {
                     (Some(p), Some(have)) => p.readable(*sent, &|piece| have.get(piece)),
                     _ => 0,
                 };
-                if readable > 0 {
+                if conn.report_wait && readable == 0 && !*headers_sent && now.saturating_sub(*last_progress) >= REPORT_WAIT_MS {
+                    pending_response(&mut conn.out, "pieces");
+                    conn.state = ConnState::Draining;
+                } else if conn.report_wait && readable == 0 && now.saturating_sub(*last_progress) >= 60_000 {
+                    return false;
+                } else if readable > 0 {
                     if !*headers_sent {
                         let content_len = end - start + 1;
                         let hdr = if partial {
@@ -434,6 +455,7 @@ pub fn pump(c: &mut Client) -> bool {
                                 any = true;
                                 conn.out.extend_from_slice(&bytes);
                                 *sent += bytes.len() as u64;
+                                *last_progress = now;
                                 if *sent > end {
                                     conn.state = ConnState::Draining;
                                 }

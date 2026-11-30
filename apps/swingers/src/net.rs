@@ -301,10 +301,13 @@ impl Client {
                     if self.conns.len() >= MAX_CONNECTING * 4 { let a = self.session.with(&torrent, now, |t, now| t.connect_failed(addr, now)); self.queue.extend(a); continue; }
                     let peer = self.next_peer; self.next_peer += 1;
                     let tx = self.done_tx.clone();
-                    std::thread::spawn(move || {
+                    if std::thread::Builder::new().spawn(move || {
                         let stream = TcpStream::connect_timeout(&to_socket(addr), Duration::from_secs(8)).ok();
                         let _ = tx.send(Done::Connected { peer, torrent, addr, stream });
-                    });
+                    }).is_err() {
+                        let a = self.session.with(&torrent, now, |t, now| t.connect_failed(addr, now));
+                        self.queue.extend(a);
+                    }
                 }
                 Action::Disk(op) => {
                     let Some(job) = self.jobs.get_mut(&torrent) else { continue };
@@ -471,10 +474,13 @@ impl Client {
             for url in job.trackers.clone() {
                 let tx = self.done_tx.clone();
                 let p = params.clone();
-                std::thread::spawn(move || {
+                if std::thread::Builder::new().spawn(move || {
                     let (peers, interval, error) = match tracker_announce(&url, &p) { Ok((a, i)) => (a, i, None), Err(e) => (Vec::new(), 300, Some(e)) };
                     let _ = tx.send(Done::Announced { torrent: k, url, peers, interval, error });
-                });
+                }).is_err() {
+                    job.next_announce = now + 5000;
+                    break;
+                }
             }
         }
     }
@@ -529,10 +535,17 @@ fn udp_announce(url: &str, p: &AnnounceParams) -> Result<(Vec<PeerAddr>, u64), S
 /// One HTTP announce.
 fn http_announce(url: &str, p: &AnnounceParams) -> Result<(Vec<PeerAddr>, u64), String> {
     let target = announce_request(url, p).map_err(|e| format!("{e:?}"))?;
-    if target.tls { return Err("https trackers are not supported yet".into()); }
+    #[cfg(not(target_os = "hermit"))]
+    if target.tls { return Err("HTTPS tracker needs the SexOS TLS service".into()); }
     let addr = crate::resolve(&target.host, target.port).into_iter().next().ok_or("no address")?;
     let mut s = TcpStream::connect_timeout(&to_socket(addr), Duration::from_secs(10)).map_err(|e| e.to_string())?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(15)));
+    #[cfg(target_os = "hermit")]
+    if target.tls {
+        use std::os::hermit::io::AsRawFd;
+        let status = unsafe { sex_std::sys::sys_tls_start(s.as_raw_fd(), target.host.as_ptr(), target.host.len()) };
+        if status != 0 { return Err(format!("tracker TLS failed ({status})")); }
+    }
     let ua = if p.anonymous { String::new() } else { "User-Agent: Swingers/0.1\r\n".into() };
     write!(s, "GET {} HTTP/1.0\r\nHost: {}\r\n{ua}Connection: close\r\n\r\n", target.path_and_query, target.host_header).map_err(|e| e.to_string())?;
     let mut body = Vec::new();

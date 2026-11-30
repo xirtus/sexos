@@ -273,3 +273,46 @@ fn only_named_internet_hosts_are_upgraded() {
     for h in ["example.com", "www.bbc.co.uk", "neverssl.com"] { assert!(crate::upgradable(h), "{h}"); }
     for h in ["10.0.2.2", "127.0.0.1", "[::1]", "localhost", "printer", "nas.local", "router.lan", "x.home.arpa", "example.test", "crash.invalid", "www.example"] { assert!(!crate::upgradable(h), "{h}"); }
 }
+
+#[test]
+fn media_header_redirect_origin_and_bounds() {
+    use media_headers::MediaHeaders;
+    let initial = "https://VIDEO.test:443/media";
+    assert!(same_http_origin(initial, "https://video.test/redirected?q=1"));
+    for other in ["http://video.test/x", "https://video.test:444/x", "https://else.test/x", "file:///x"] {
+        assert!(!same_http_origin(initial, other));
+    }
+    let mut headers = MediaHeaders::default();
+    headers.set("User-Agent", &"a".repeat(2049));
+    headers.set("X-Other", "ignored");
+    headers.set("Range", "bytes=0-");
+    assert!(headers.is_empty());
+    let file = headers.encode_file(initial);
+    assert!(MediaHeaders::decode_file(&file).unwrap().0.is_empty());
+}
+
+#[test]
+fn provider_authentication_reaches_only_the_scoped_media_request() {
+    use media_headers::MediaHeaders;
+    let url = "https://media.test/file.mp4";
+    let wire = |headers: &MediaHeaders, url: &str| headers.range_request(url, "bytes=0-511", |req, cookie| {
+        String::from_utf8(encode(req, &Url::parse(url).unwrap(), cookie).unwrap()).unwrap()
+    });
+    let mut hints = MediaHeaders::default();
+    hints.set("cOoKiE", "fixture=synthetic");
+    hints.set("authorization", "Bearer fixture-only");
+    hints.set("Cookie", "injected\r\nHeader: bad");
+    hints.set("Authorization", &"x".repeat(2049));
+    hints.set("Proxy-Authorization", "omit");
+    let safe_debug = alloc::format!("{hints:?}");
+    assert!(!safe_debug.contains("synthetic") && !safe_debug.contains("fixture-only"));
+    let req = wire(&hints, url);
+    assert!(req.contains("Authorization: Bearer fixture-only\r\n"));
+    assert_eq!(req.matches("Cookie: fixture=synthetic\r\n").count(), 1);
+    assert!(!req.contains("Proxy-Authorization"));
+    let cross = "https://cdn.test/file.mp4";
+    assert!(!same_http_origin(url, cross));
+    let req = wire(&MediaHeaders::default(), cross);
+    assert!(!req.contains("Cookie:") && !req.contains("Authorization:"));
+    assert!(req.contains("Range: bytes=0-511\r\n"));
+}

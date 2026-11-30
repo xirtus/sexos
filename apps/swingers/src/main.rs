@@ -29,13 +29,20 @@ pub fn say(line: &str) {
     sex_std::record(line);
 }
 
-/// Random bytes from the CPU's generator (RDRAND), mixed with the clock when it is missing.
+/// Use the CPU generator on x86-64 and the system random device on other Unix hosts.
 pub fn random(out: &mut [u8]) {
+    #[cfg(all(unix, not(target_arch = "x86_64")))]
+    {
+        use std::io::Read;
+        if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(out)).is_ok() { return; }
+    }
+    #[cfg(target_arch = "x86_64")]
     let has = std::arch::is_x86_feature_detected!("rdrand");
     let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7);
     for chunk in out.chunks_mut(8) {
         let mut v = 0u64;
         // SAFETY: only called when the CPU reports RDRAND.
+        #[cfg(target_arch = "x86_64")]
         if has { for _ in 0..10 { if unsafe { core::arch::x86_64::_rdrand64_step(&mut v) } == 1 { break; } } }
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         v ^= seed;
@@ -45,7 +52,7 @@ pub fn random(out: &mut [u8]) {
 
 fn usage() -> ! {
     say("usage: swingers get MAGNET|FILE.torrent [--dir DIR] [--peer HOST:PORT]... [--seed-secs N] [--port P] [--anonymous] [--no-dht] [--dht-node HOST:PORT]...");
-    say("       swingers stream MAGNET|HASH|FILE.torrent [--port 8990] [--file-idx N] [--tracker URL]... [--dir DIR] [--bt-port P] [--peer HOST:PORT]... [--no-dht] [--dht-node HOST:PORT]...");
+    say("       swingers stream MAGNET|HASH|FILE.torrent|--magnet-file PATH [--port 8990] [--file-idx N] [--tracker URL]... [--dir DIR] [--bt-port P] [--peer HOST:PORT]... [--no-dht] [--dht-node HOST:PORT]...");
     say("       swingers daemon [--dir DIR] [--port P] [--rpc PORT] [--user U --password P] [--no-dht] [--dht-node HOST:PORT]...");
     say("       swingers create PATH --out FILE.torrent [--v1|--v2|--hybrid] [--tracker URL]");
     std::process::exit(2)
@@ -110,6 +117,19 @@ fn stream(args: &[String]) {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--magnet-file" if source.is_none() => {
+                use std::io::Read;
+                let path = it.next().unwrap_or_else(|| usage());
+                let mut uri = String::new();
+                let limit = sex_torrent::magnet::MAX_URI_LEN;
+                let read = std::fs::File::open(path).and_then(|f| f.take(limit as u64 + 1).read_to_string(&mut uri));
+                if path.starts_with("@/data/brootlite/magnet-") { let _ = std::fs::remove_file(path); }
+                if read.is_err() || uri.len() > limit || !uri.starts_with("magnet:?") {
+                    say("[swingers.failed] cannot read stream magnet");
+                    std::process::exit(1);
+                }
+                source = Some(uri);
+            }
             "--dir" => dir = PathBuf::from(it.next().unwrap_or_else(|| usage())),
             "--port" => http_port = it.next().and_then(|s| s.parse().ok()).unwrap_or_else(|| usage()),
             "--bt-port" => bt_port = it.next().and_then(|s| s.parse().ok()).unwrap_or_else(|| usage()),

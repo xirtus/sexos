@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use sex_app::Window;
 
 use crate::provider::{
-    json_array_slice, json_objects, json_str_field, json_u32_field, percent_encode_query,
+    json_array_slice, json_objects, json_str_field, percent_encode_query,
     ProviderPack,
 };
 
@@ -25,7 +25,7 @@ pub const CINEMETA_LIVE_BASE: &str = "https://cinemeta-live.strem.io";
 const MAX_REDIRECTS: usize = 4;
 const MAX_HTTP_ATTEMPTS: usize = 2;
 /// Cinemeta series catalogs are ~580–610 KiB; 1 MiB fits them with headroom.
-const MAX_CATALOG_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_CATALOG_BYTES: usize = 1024 * 1024;
 const MAX_STREAM_BYTES: usize = 512 * 1024;
 const MAX_CATALOG_ITEMS: usize = 48;
 
@@ -131,6 +131,7 @@ pub struct StreamItem {
     pub magnet_uri: String,
     pub resolution: String,
     pub seeders: Option<u32>,
+    pub request_headers: sex_fetch::media_headers::MediaHeaders,
     pub is_direct: bool,
     pub is_external: bool,
 }
@@ -228,42 +229,53 @@ pub fn parse_catalog_json(text: &str, fallback_type: &str) -> Vec<CatalogItem> {
     items
 }
 
-/// Fetches a Stremio v3 catalog from `base_url` (`/catalog/{type}/{id}.json`).
-/// For default Cinemeta, tries the direct CDN host (`cinemeta-catalogs.strem.io`)
-/// first to skip the 307 redirect, falling back to `v3-cinemeta.strem.io`.
-pub fn fetch_catalog(
-    window: &mut Window,
-    base_url: &str,
+/// One active Discover selection. A filter change discards its entire request and fallback.
+pub struct CatalogLookup {
+    request: PendingGet,
+    fallback: Option<String>,
     media_type: MediaType,
-    catalog_id: &str,
-) -> Result<Vec<CatalogItem>, String> {
-    let base = base_url.trim_end_matches('/');
-    let body = if base == CINEMETA_BASE {
-        let direct_url = format!(
-            "{}/{}/catalog/{}/{}.json",
-            CINEMETA_CATALOGS_BASE,
-            catalog_id,
-            media_type.as_str(),
-            catalog_id
-        );
-        sex_pdx::serial_record!("[brootlite.catalog] GET {}", direct_url);
-        match http_get(window, &direct_url, MAX_CATALOG_BYTES) {
-            Ok(b) => b,
-            Err(_) => {
-                let fallback_url = format!("{}/catalog/{}/{}.json", base, media_type.as_str(), catalog_id);
-                sex_pdx::serial_record!("[brootlite.catalog] fallback GET {}", fallback_url);
-                http_get(window, &fallback_url, MAX_CATALOG_BYTES)?
-            }
+    pub cache_file: Option<String>,
+}
+
+impl CatalogLookup {
+    pub fn new(base: &str, media_type: MediaType, kind: CatalogKind) -> Self {
+        let base = base.trim_end_matches('/');
+        let ty = media_type.as_str();
+        let id = kind.catalog_id();
+        let standard = format!("{base}/catalog/{ty}/{id}.json");
+        let (url, fallback, cache_file) = if base == CINEMETA_BASE {
+            (format!("{CINEMETA_CATALOGS_BASE}/{id}/catalog/{ty}/{id}.json"),
+             Some(standard), Some(format!("cinemeta-{ty}-{id}.json")))
+        } else {
+            (standard, None, None)
+        };
+        Self { request: PendingGet::new(url, "application/json", MAX_CATALOG_BYTES),
+               media_type, fallback, cache_file }
+    }
+
+    pub fn cancel(&mut self, window: &mut Window) {
+        self.request.cancel(window);
+    }
+
+    pub fn parse(&self, body: &[u8]) -> Result<Vec<CatalogItem>, String> {
+        let text = core::str::from_utf8(body).map_err(|_| String::from("invalid UTF-8 catalog"))?;
+        if json_array_slice(text, "metas").is_none() {
+            return Err(String::from("invalid catalog response"));
         }
-    } else {
-        let url = format!("{}/catalog/{}/{}.json", base, media_type.as_str(), catalog_id);
-        sex_pdx::serial_record!("[brootlite.catalog] GET {}", url);
-        http_get(window, &url, MAX_CATALOG_BYTES)?
-    };
-    let text = core::str::from_utf8(&body).map_err(|_| String::from("invalid UTF-8 catalog"))?;
-    let items = parse_catalog_json(text, media_type.as_str());
-    sex_pdx::serial_record!("[brootlite.catalog] items={}", items.len());
-    Ok(items)
+        Ok(parse_catalog_json(text, self.media_type.as_str()))
+    }
+
+    pub fn poll(&mut self, window: &mut Window) -> Result<Option<Vec<u8>>, String> {
+        match self.request.poll(window) {
+            Err(_) if self.fallback.is_some() => {
+                self.request.cancel(window);
+                let url = self.fallback.take().unwrap();
+                self.request = PendingGet::new(url, "application/json", MAX_CATALOG_BYTES);
+                Ok(None)
+            }
+            other => other,
+        }
+    }
 }
 
 /// Searches the public Cinemeta catalog for `query` across movies & series.
@@ -462,8 +474,11 @@ impl StreamLookup {
             match addon.request.poll(window) {
                 Ok(None) => return true,
                 Ok(Some(body)) => {
-                    if let Ok(text) = core::str::from_utf8(&body) {
-                        parse_streams_into(text, &addon.name, title, trackers, streams);
+                    let parsed = core::str::from_utf8(&body).ok()
+                        .is_some_and(|text| parse_streams_into(text, &addon.name, title, trackers, streams));
+                    if !parsed {
+                        self.errors += 1;
+                        self.last_error = format!("{} returned an invalid Stremio stream response", addon.name);
                     }
                 }
                 Err(err) => {
@@ -490,39 +505,56 @@ fn parse_streams_into(
     item_name: &str,
     trackers: &[String],
     out: &mut Vec<StreamItem>,
-) {
-    let Some(arr) = json_array_slice(text, "streams") else {
-        return;
-    };
-    for obj in json_objects(arr) {
-        if out.len() >= 120 {
-            break;
-        }
-        let name = json_str_field(obj, "name").unwrap_or_default();
-        let title = json_str_field(obj, "title")
-            .or_else(|| json_str_field(obj, "description"))
-            .unwrap_or_default();
-        let direct_url = json_str_field(obj, "url");
+) -> bool {
+    let Ok(root) = tailor_core::json::parse(text) else { return false };
+    let Some(items) = root.get("streams").and_then(|v| v.as_array()) else { return false };
+    for obj in items {
+        if out.len() >= 120 { break; }
+        let field = |key| obj.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+        let name = field("name").unwrap_or("");
+        let title = field("title").or_else(|| field("description")).unwrap_or("");
+        let direct_url = field("url");
         let is_external = direct_url.is_none();
-        let url = direct_url
-            .or_else(|| json_str_field(obj, "externalUrl"))
-            .unwrap_or_default();
-        let info_hash = json_str_field(obj, "infoHash").unwrap_or_default();
-        let file_idx = json_u32_field(obj, "fileIdx");
-
+        let raw_url = direct_url.or_else(|| field("externalUrl")).unwrap_or("");
+        let mut request_headers = sex_fetch::media_headers::MediaHeaders::default();
+        let url = if !is_external && sex_fetch::is_http_url(raw_url) {
+            let url = split_media_headers(raw_url, &mut request_headers);
+            if let Some(fields) = obj.get_path(&["behaviorHints", "proxyHeaders", "request"]).and_then(|v| v.as_object()) {
+                for (key, value) in fields {
+                    if let Some(value) = value.as_str() { request_headers.set(key, value); }
+                }
+            }
+            String::from(url)
+        } else {
+            String::from(raw_url)
+        };
+        let info_hash = String::from(field("infoHash").unwrap_or(""));
+        let file_idx = obj.get("fileIdx").and_then(|v| v.as_u64()).and_then(|n| u32::try_from(n).ok())
+            .or_else(|| field("fileIdx").and_then(|s| s.parse().ok()));
         let is_direct = sex_fetch::is_http_url(&url);
         let is_magnet = url.starts_with("magnet:?") || !info_hash.is_empty();
         if !is_direct && !is_magnet {
             continue;
         }
 
-        let magnet_uri = if url.starts_with("magnet:?") {
-            url.clone()
-        } else if !info_hash.is_empty() {
-            build_magnet(&info_hash, item_name, trackers)
-        } else {
-            String::new()
-        };
+        let magnet_uri = if is_magnet {
+            let mut magnet = if url.starts_with("magnet:?") {
+                url.clone()
+            } else {
+                build_magnet(&info_hash, item_name, &[])
+            };
+            let sources = obj.get("sources").and_then(|v| v.as_array()).unwrap_or(&[]);
+            let mut added = Vec::new();
+            for tracker in sources.iter().filter_map(|s| s.as_str()?.strip_prefix("tracker:"))
+                .chain(trackers.iter().map(String::as_str)) {
+                if added.contains(&tracker) || !(tracker.starts_with("udp://") || sex_fetch::is_http_url(tracker)) { continue; }
+                magnet.push_str("&tr=");
+                magnet.push_str(&percent_encode_query(tracker));
+                added.push(tracker);
+                if added.len() == 32 { break; }
+            }
+            magnet
+        } else { String::new() };
 
         let combined = format!("{} {}", name, title);
         let resolution = detect_resolution(&combined);
@@ -540,10 +572,37 @@ fn parse_streams_into(
             magnet_uri,
             resolution,
             seeders,
+            request_headers,
             is_direct,
             is_external,
         });
     }
+    true
+}
+
+fn split_media_headers<'a>(url: &'a str, headers: &mut sex_fetch::media_headers::MediaHeaders) -> &'a str {
+    let Some((base, hints)) = url.split_once('|') else { return url };
+    for pair in hints.split('&') {
+        let Some((name, value)) = pair.split_once('=') else { continue };
+        if name.len() > 64 || value.len() > 6144 { continue; }
+        if let (Some(name), Some(value)) = (percent_decode(name), percent_decode(value)) {
+            headers.set(&name, &value);
+        }
+    }
+    base.trim_end()
+}
+
+fn percent_decode(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut iter = text.bytes();
+    while let Some(byte) = iter.next() {
+        if byte == b'%' {
+            let high = char::from(iter.next()?).to_digit(16)?;
+            let low = char::from(iter.next()?).to_digit(16)?;
+            bytes.push((high * 16 + low) as u8);
+        } else { bytes.push(byte); }
+    }
+    String::from_utf8(bytes).ok()
 }
 
 pub fn build_magnet(info_hash: &str, display_name: &str, trackers: &[String]) -> String {

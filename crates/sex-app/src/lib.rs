@@ -2137,7 +2137,7 @@ pub mod net {
     /// caller decides how to wait. Keys and closes that arrive meanwhile wait in the
     /// mailbox for `Window::next`. Flows are this program's, as with the window calls.
     pub mod direct {
-        use super::{call_held, endpoint, ip_of, ok, ok_status, put_ip, region, release, take_flow, w, Error, Flow, IpAddr, Turn};
+        use super::{call_held, endpoint, ok, ok_status, put_ip, region, release, take_flow, w, Error, Flow, IpAddr, Turn};
 
         /// One request: `fill` writes the shared region before it goes, `take` reads
         /// the answer from it, all under the turn.

@@ -12,6 +12,7 @@ extern crate alloc;
 
 pub mod cookie;
 pub mod pieces;
+pub mod media_headers;
 pub mod script;
 pub mod ws;
 pub mod woff;
@@ -60,6 +61,14 @@ pub struct Url {
 /// Whether the input names a web resource, including a mixed-case scheme.
 pub fn is_http_url(url: &str) -> bool {
     strip_prefix_ci(url, "https://").is_some() || strip_prefix_ci(url, "http://").is_some()
+}
+
+/// Compare scheme, normalized host, and effective port before forwarding media request hints.
+pub fn same_http_origin(left: &str, right: &str) -> bool {
+    match (Url::parse(left), Url::parse(right)) {
+        (Ok(a), Ok(b)) => a.secure == b.secure && a.host == b.host && a.port == b.port,
+        _ => false,
+    }
 }
 
 impl Url {
