@@ -768,9 +768,12 @@ pub unsafe extern "C" fn utimes(path: *const c_char, times: *const [i64; 2]) -> 
     let sec = if times.is_null() { now_seconds() } else { unsafe { (*times.add(1))[0] } };
     ret(unsafe { sys_sexos_set_mtime(path, sec) } as i64) as c_int
 }
-/// `path` is taken from the working folder whatever `dirfd` says (there is no `openat`).
+/// `path` is taken from the working folder (`AT_FDCWD`) or is a full path; a path
+/// under another folder's descriptor is refused (`ENOTSUP`: there is no `openat`).
 #[no_mangle]
-pub unsafe extern "C" fn utimensat(_dirfd: c_int, path: *const c_char, times: *const [i64; 2], _flags: c_int) -> c_int {
+pub unsafe extern "C" fn utimensat(dirfd: c_int, path: *const c_char, times: *const [i64; 2], _flags: c_int) -> c_int {
+    if path.is_null() { return ret(-14) as c_int; } // EFAULT
+    if dirfd != -100 && unsafe { *path } as u8 != b'/' { return ret(-95) as c_int; } // ENOTSUP
     match unsafe { asked_mtime(times) } {
         Some(sec) => ret(unsafe { sys_sexos_set_mtime(path, sec) } as i64) as c_int,
         None => { let mut st = core::mem::MaybeUninit::<HStat>::uninit(); ret(unsafe { sys_stat(path, st.as_mut_ptr()) } as i64) as c_int }

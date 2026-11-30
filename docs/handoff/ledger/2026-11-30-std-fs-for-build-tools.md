@@ -42,3 +42,12 @@ held by a second stdhello that ends with it, and 24 threads alive at once; `run 
 
 Not yet: sub-second modified times (the inode keeps seconds), removing a file that is
 still open, locks on /media volumes by id.
+
+## Review follow-up (same day)
+
+- A lock on a file known by its path (another volume, the encrypted home) now follows
+  a rename of that file: `file_locks::Table::moved`, called after a successful
+  `RENAME` there. Locks on what the rename replaced are dropped. A renamed folder's
+  files are not followed. Host test `locks_follow_a_rename` (sexfs host gate).
+- C `utimensat` with a folder descriptor other than `AT_FDCWD` and a relative path
+  answers `ENOTSUP` instead of touching the same name in the working folder.

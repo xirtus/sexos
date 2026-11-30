@@ -1416,6 +1416,7 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
         _ => None,
     };
     if let Some(result) = media {
+        if let (w::RENAME, Some((a, b)), Ok(_)) = (r.kind, rename_halves, &result) { locks_follow(a, b); }
         return match result { Ok(value) => w::reply(r.seq, w::OK, value), Err(status) => w::reply(r.seq, status, 0) };
     }
     // The encrypted home: its own filesystem, reached only once unlocked.
@@ -1428,6 +1429,7 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
         _ => None,
     };
     if let Some(result) = home {
+        if let (w::RENAME, Some((a, b)), Ok(_)) = (r.kind, rename_halves, &result) { locks_follow(a, b); }
         if !read_only { forget_stats(None); }
         return match result { Ok(value) => w::reply(r.seq, w::OK, value), Err(status) => w::reply(r.seq, status, 0) };
     }
@@ -1466,13 +1468,22 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
 }
 /// Advisory locks programs hold on files (`w::LOCK`).
 static mut LOCKS: crate::file_locks::Table = crate::file_locks::Table::new();
+/// The lock name of a file known by its path (another volume, the encrypted home).
+fn path_lock(path: &[u8]) -> u64 {
+    1 << 63 | path.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3)) >> 1
+}
+/// A file known by its path was renamed: its locks go with it, and nothing held on
+/// the name it replaced stands. (A renamed folder's files are not followed.)
+fn locks_follow(from: &[u8], to: &[u8]) {
+    unsafe { (*core::ptr::addr_of_mut!(LOCKS)).moved(path_lock(from), path_lock(to)); }
+}
 /// One `w::LOCK` request. A file on the system disk is named by its id, so every
 /// spelling of its path and a rename meet the same lock; a file on another volume or in
 /// the encrypted home (whose ids are their own) by its path.
 fn lock(fs: &mut Fs<'static, Disk>, index: usize, program: Option<usize>, word: u64, path: &[u8]) -> u8 {
     use crate::file_locks::Holder;
     let file = if crate::volumes::owns(path) || crate::home::owns(path) {
-        1 << 63 | path.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3)) >> 1
+        path_lock(path)
     } else {
         match fs.open(path) { Ok(st) if st.kind == Kind::File => st.id & !(1 << 63), Ok(_) => return w::IS_DIR, Err(e) => return status(e) }
     };

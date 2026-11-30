@@ -62,6 +62,14 @@ impl Table {
             None => w::NO_SPACE,
         }
     }
+    /// The file named `from` is now named `to` (a file known by its path was renamed):
+    /// its holders follow it, and holders of what it replaced hold nothing.
+    pub fn moved(&mut self, from: u64, to: u64) {
+        if from == to { return; }
+        for slot in self.held.iter_mut() {
+            match slot { Some(h) if h.file == to => *slot = None, Some(h) if h.file == from => h.file = to, _ => {} }
+        }
+    }
     /// A new run took the client's place: nothing the old one held stands.
     pub fn drop_client(&mut self, client: u8) {
         for slot in self.held.iter_mut() { if slot.is_some_and(|h| h.by.client == client) { *slot = None; } }
@@ -95,6 +103,19 @@ mod tests {
         assert_eq!(t.request(5, B, w::LOCK_EXCLUSIVE, live), w::OK);
         assert_eq!(t.count(), 2);
         assert_eq!(t.request(5, B, 9, live), w::INVALID);
+    }
+    #[test]
+    fn locks_follow_a_rename() {
+        let mut t = Table::new();
+        let live = |_| true;
+        assert_eq!(t.request(5, A, w::LOCK_EXCLUSIVE, live), w::OK);
+        assert_eq!(t.request(6, B, w::LOCK_EXCLUSIVE, live), w::OK);
+        t.moved(5, 6);
+        assert_eq!(t.count(), 1);
+        assert_eq!(t.request(6, B, w::LOCK_EXCLUSIVE, live), w::LOCKED);
+        assert_eq!(t.request(5, B, w::LOCK_EXCLUSIVE, live), w::OK);
+        assert_eq!(t.request(6, A, w::LOCK_RELEASE, live), w::OK);
+        assert_eq!(t.request(6, B, w::LOCK_SHARED, live), w::OK);
     }
     #[test]
     fn ended_runs_hold_nothing() {
