@@ -1629,7 +1629,14 @@ impl Browser {
         sex_pdx::serial_record!("[web.script] engine_ticks={} memory={}", sex_pdx::get_ticks() - started, script.memory_bytes());
         #[cfg(feature = "baseline-jit")]
         let scripts_started = sex_pdx::get_ticks();
-        for s in scripts.iter() {
+        for (index, s) in scripts.iter().enumerate() {
+            let step_started = sex_pdx::get_ticks();
+            // Keep the beginning in the bounded boot log even if evaluation never
+            // returns. A completed page's aggregate script_ticks cannot name a
+            // stalled external script or module graph.
+            sex_pdx::serial_record!("[web.script.begin] index={} total={} bytes={} module={} name={}",
+                index, scripts.len(), s.source.len(), s.module as u8,
+                s.name.split(['?', '#']).next().unwrap_or(""));
             let r = if s.world != 0 {
                 // A content script: its extension's isolated world, made (with the key
                 // for its `chrome`) the first time.
@@ -1652,9 +1659,16 @@ impl Browser {
                 }
                 r
             };
+            let step_ticks = sex_pdx::get_ticks().saturating_sub(step_started);
+            if step_ticks >= 1_000 || index < 8 {
+                sex_pdx::serial_record!("[web.script.end] index={} ticks={} trapped={}",
+                    index, step_ticks, matches!(&r, Err(sex_js::Error::Trapped(_))) as u8);
+            }
             if let Err(sex_js::Error::Trapped(why)) = &r { sex_pdx::serial_record!("[web.script] trapped={}", why); break; }
         }
+        sex_pdx::serial_record!("[web.script.ready.begin] count={}", scripts.len());
         let _ = script.dispatch("ready");
+        sex_pdx::serial_record!("[web.script.ready.end] ticks={}", sex_pdx::get_ticks().saturating_sub(started));
         self.code_store.later(&self.code_cache.borrow());
         #[cfg(feature = "baseline-jit")]
         {
