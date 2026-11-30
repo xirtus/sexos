@@ -93,3 +93,10 @@ before the person's click. A program's share request opens the overview grid thr
 close saw a stale time and closed it at once (`share_finish(None)`). The share path now
 notes activity, and the idle close skips an open share picker (`share_picking()`), since
 a program is waiting on the person's choice; Esc or a click elsewhere still says no.
+
+## Round 8: no 1 ms wakes while locked
+
+`hot_corners_glue::poll` returned early while the session was locked, so a dwell started
+just before locking (pointer resting in a corner) stayed pending and `wake()` asked for
+1 ms forever: a busy Shell under the lock screen. Locked now pauses the tracker
+(`Tracker::pause`); test `a_paused_tracker_asks_for_no_wake`.

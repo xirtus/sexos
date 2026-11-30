@@ -67,6 +67,8 @@ impl Tracker {
     pub fn armed(&self) -> bool { self.armed }
     /// Milliseconds until a corner the pointer rests in fires, if one is counting down:
     /// a still pointer sends no input, so the Shell must wake by itself to see it.
+    /// Corners are off for now (the session is locked): no dwell is running.
+    pub fn pause(&mut self) { self.since = None; }
     pub fn pending_ms(&self, now_ms: u64) -> Option<u64> {
         self.since.map(|t| DWELL_MS.saturating_sub(now_ms.saturating_sub(t)).max(1))
     }
