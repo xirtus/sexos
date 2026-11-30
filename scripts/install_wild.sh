@@ -20,6 +20,9 @@
 #      when `-flavor gnu` is omitted on macOS hosts) and targeting `elf_x86_64`
 #      even when `rustc` (`ld.lld` flavor) omits `-m elf_x86_64`.
 #
+# Pass --with-source to also prepare the patched checkout for the native build
+# when the installed host linker is restored from cache.
+#
 # Environment overrides:
 #   SEXOS_WILD_PREFIX   install prefix (default: $ROOT/target/wild)
 #   WILD_WORK_DIR       external build checkout (default: ${TMPDIR:-/tmp}/sexos-wild-work)
@@ -57,33 +60,40 @@ EOF
   chmod 0755 "$OUT/bin/ld.wild"
 }
 
+prepare_source() {
+  mkdir -p "$WORK"
+  if [[ ! -d "$WORK/.git" ]]; then
+    rm -rf "$WORK"
+    git init -q "$WORK"
+    git -C "$WORK" remote add origin "$WILD_REPO"
+  fi
+
+  if ! git -C "$WORK" cat-file -e "${WILD_COMMIT}^{commit}" 2>/dev/null; then
+    git -C "$WORK" fetch -q --depth=1 origin "$WILD_COMMIT"
+  fi
+  git -C "$WORK" checkout -q --force --detach "$WILD_COMMIT"
+  git -C "$WORK" reset -q --hard "$WILD_COMMIT"
+  git -C "$WORK" clean -fdq
+
+  for patch in "$PATCH_DIR"/*.patch; do
+    [[ -f "$patch" ]] || continue
+    echo "[wild] applying $(basename "$patch")"
+    git -C "$WORK" apply "$patch"
+  done
+}
+
 if [[ -x "$OUT/bin/wild" ]] \
   && [[ "$(cat "$OUT/source-pin" 2>/dev/null || true)" == "$EXPECTED_PIN" ]] \
   && "$OUT/bin/wild" --version >/dev/null 2>&1; then
+  if [[ "${1:-}" == --with-source ]]; then
+    prepare_source
+  fi
   write_wrappers
   echo "[wild] cached at $OUT/bin/ld.wild ($("$OUT/bin/wild" --version))"
   exit 0
 fi
 
-mkdir -p "$WORK"
-if [[ ! -d "$WORK/.git" ]]; then
-  rm -rf "$WORK"
-  git init -q "$WORK"
-  git -C "$WORK" remote add origin "$WILD_REPO"
-fi
-
-if ! git -C "$WORK" cat-file -e "${WILD_COMMIT}^{commit}" 2>/dev/null; then
-  git -C "$WORK" fetch -q --depth=1 origin "$WILD_COMMIT"
-fi
-git -C "$WORK" checkout -q --force --detach "$WILD_COMMIT"
-git -C "$WORK" reset -q --hard "$WILD_COMMIT"
-git -C "$WORK" clean -fdq
-
-for patch in "$PATCH_DIR"/*.patch; do
-  [[ -f "$patch" ]] || continue
-  echo "[wild] applying $(basename "$patch")"
-  git -C "$WORK" apply "$patch"
-done
+prepare_source
 
 Toolchain="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml" | head -n1)"
 if [[ -n "$Toolchain" ]]; then
