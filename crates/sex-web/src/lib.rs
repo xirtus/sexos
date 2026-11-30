@@ -22,6 +22,7 @@ pub mod canvas;
 pub mod chrome;
 pub mod svg;
 pub mod mse;
+pub mod media_source;
 pub mod reader;
 pub mod selftest;
 pub mod session;
