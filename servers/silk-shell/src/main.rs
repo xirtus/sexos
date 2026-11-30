@@ -24,6 +24,7 @@ mod restricted_routes;
 #[cfg(sexos_input_payload_proof)]
 mod wait_observer;
 mod app_input;
+mod fullscreen;
 mod wm;
 mod launcher_search;
 mod voyeur;
@@ -226,7 +227,8 @@ unsafe fn program_resize_flush() {
     for entry in pending.iter_mut() {
         let Some((sid, w, h)) = *entry else { continue };
         let Some(destination) = program_participant(sid) else { *entry = None; continue };
-        let (aw, ah) = sex_pdx::pixel_region::area_scaled(w,h,sex_pdx::desktop_style::ui_scale());
+        let (aw, ah) = if fullscreen::surface()==Some(sid) { (desktop_width() as u32,desktop_height() as u32) }
+            else { sex_pdx::pixel_region::area_scaled(w,h,sex_pdx::desktop_style::ui_scale()) };
         let input = app_input::Input::Resize(sex_pdx::pixel_region::resize_wire(aw, ah));
         if APP_INPUT.push_resize(app_input::Item { destination, input }) { *entry = None; }
     }
@@ -259,6 +261,10 @@ unsafe fn app_input_poll(){
             if status==sex_pdx::ERR_SERVICE_NOT_READY{return}
             APP_INPUT.pop();
             sex_pdx::serial_record!("[shell.program.key.up] pd={} task={} code={:#x} keypad={} status={}",item.destination.subject.pd,item.destination.subject.task,key.code,key.keypad as u8,status);
+        },
+        app_input::Input::Fullscreen(on)=>{
+            let(status,_)=pdx_call(item.destination.route,OP_HID_EVENT,on as u64,0,sex_pdx::fullscreen::STATE_CLASS);
+            if status!=sex_pdx::ERR_SERVICE_NOT_READY {APP_INPUT.pop();}
         },
         app_input::Input::Resize(wire)=>{
             let(status,_)=pdx_call(item.destination.route,OP_HID_EVENT,wire,0,app_input::RESIZE_CLASS);
@@ -5798,6 +5804,7 @@ unsafe fn adopt_running_apps() {
 /// empty: register as window manager again, put the cursor and the active scene's
 /// windows back, and send every view's content and the focus again.
 unsafe fn display_came_back() {
+    fullscreen::display_restarted();
     DISPLAY_SCALE.cancel();
     if let Ok(physical)=sex_pdx::display_boot::physical(){sex_pdx::desktop_style::set_ui_scale(sex_pdx::desktop_style::chrome::fit_scale(desktop_width()as u32,physical.scale,silkbar_model::MIN_CHROME_WIDTH));}
     static mut COMEBACKS: u32 = 0;
@@ -10389,7 +10396,7 @@ static mut DESKTOP_KEYS:desktop_keys::Keys=desktop_keys::Keys::new();
 /// Hover selects the exact live Browser incarnation once. Its held catalog
 /// route remains in APP_INPUT while admission is contended; focus never does.
 unsafe fn browser_wheel_destination()->Option<sex_pdx::clipboard::Participant>{
-    if COMMAND_PALETTE_OPEN || ATLAS_MODE_ENABLED || LAUNCHER_ACTIVE || CLOCK_ACTIVE || STATUS_ACTIVE || BELL_ACTIVE || SCENE_SETTINGS_ACTIVE
+    if fullscreen::surface().is_some() || COMMAND_PALETTE_OPEN || ATLAS_MODE_ENABLED || LAUNCHER_ACTIVE || CLOCK_ACTIVE || STATUS_ACTIVE || BELL_ACTIVE || SCENE_SETTINGS_ACTIVE
         || !matches!(INTERACTION,InteractionState::Idle) || POINTER_BUTTONS!=0 {return None;}
     if POINTER_X<0 || POINTER_Y<0 || POINTER_X>=desktop_width() || POINTER_Y>=desktop_height(){return None}
     let sid=match hit_test_at(POINTER_X,POINTER_Y){HitTarget::Surface(sid)=>sid,_=>return None};
@@ -10417,6 +10424,9 @@ fn is_pointer_move(word:u64)->bool{
 /// relative to its pixel area, and whether the pointer is inside that area.
 unsafe fn program_pointer_target()->Option<(u64,sex_pdx::clipboard::Participant,i16,i16,bool)>{
     if OVERVIEW.is_open() || SCREENSHOT.is_open() || COMMAND_PALETTE_OPEN || ATLAS_MODE_ENABLED || LAUNCHER_ACTIVE || CLOCK_ACTIVE || STATUS_ACTIVE || BELL_ACTIVE || SCENE_SETTINGS_ACTIVE {return None}
+    if let Some(sid)=fullscreen::surface() {
+        return Some((sid,program_participant(sid)?,POINTER_X as i16,POINTER_Y as i16,true));
+    }
     let sid=if POINTER_CAPTURE!=0 {POINTER_CAPTURE} else {
         if matches!(INTERACTION,InteractionState::Dragging{..}){return None}
         match hit_test_at(POINTER_X,POINTER_Y){HitTarget::Surface(sid)=>sid,_=>return None}
@@ -10624,6 +10634,10 @@ unsafe fn program_pointer_button(button:u8,pressed:bool){
 }
 /// Wheel steps over a program window that is not the built-in Browser (or SilkBar Space pills).
 unsafe fn program_pointer_wheel(steps:i8)->bool{
+    if fullscreen::surface().is_some() {
+        if let Some((_,p,x,y,_))=program_pointer_target() {program_pointer_send(p,x,y,sex_pdx::app_pointer::Kind::Wheel{steps});}
+        return true;
+    }
     if crate::meta_hub_glue::wheel(steps) { return true; }
     if space_slide_glue::wheel_steps(steps) { return true; }
     match program_pointer_target(){
@@ -10724,6 +10738,7 @@ unsafe fn wm_scratchpad_toggle() -> bool {
 unsafe fn wm_action(action: wm::WmAction) -> bool {
     use wm::WmAction as A;
     let before = (ACTIVE_SCENE_IDX, FOCUSED_SURFACE_ID);
+    if action!=A::Fullscreen && fullscreen::surface().is_some() {fullscreen::clear();}
     let done = match action {
         // Super alone, Super+D and Super+Shift+D: one launcher (Spotlight search with
         // Voyeur's results and the Control Hub docked). The old text palette is no
@@ -10769,7 +10784,7 @@ unsafe fn wm_action(action: wm::WmAction) -> bool {
         },
         A::Close => bg_apps_glue::quit_focused_or_close(),
         A::CloseWindow => FOCUSED_SURFACE_ID != 0 && is_closeable_surface(FOCUSED_SURFACE_ID) && bg_apps_glue::close_window(FOCUSED_SURFACE_ID),
-        A::Fullscreen => toggle_zoom_focused_frame(),
+        A::Fullscreen => fullscreen::toggle(),
         A::ToggleFloating => match selected_frame_id() {
             Some(fid) => {
                 let floating = wm_frame_flags(fid).map_or(false, |f| f & FRAME_FLAG_FLOATING != 0);
@@ -10825,6 +10840,7 @@ unsafe fn key_repeat_poll() {
     if !delivered{KEY_REPEAT.cancel();}
 }
 unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
+    if fullscreen::escape(code,value) {return true;}
     // Accessibility first: magnifier/filter chords, sticky, slow and bounce keys.
     if access_glue::key(code,value){return true;}
     // Typing into a notification's reply field, Esc on a program tray menu (slice S2).
@@ -12214,6 +12230,7 @@ unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
         let old_focus = FOCUSED_SURFACE_ID;
         process_abs_tablet(arg0 as i32, arg1 as i32);
         program_pointer_motion();
+        if fullscreen::surface().is_some() {return;}
         space_slide_glue::on_pointer_move(POINTER_X, POINTER_Y);
         meta_hub_glue::on_pointer_move(POINTER_X, POINTER_Y);
         if SHELL_INTERACTION_CONTRACT_PROOF_ENABLED {
@@ -12237,6 +12254,7 @@ unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
             );
         }
         let (dx, dy) = apply_rel_pointer(arg0 as i32, arg1 as i32);
+        if fullscreen::surface().is_some() {program_pointer_motion();return;}
         static mut HID_DRAIN_USB_POINTER_SHELL_APPLY_BUDGET: u32 = 64;
         if HID_DRAIN_USB_POINTER_SHELL_APPLY_BUDGET > 0 {
             HID_DRAIN_USB_POINTER_SHELL_APPLY_BUDGET -= 1;
@@ -12308,6 +12326,7 @@ unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
         sex_pdx::serial_record!("[silk-shell.pointer.recv] class=EV_BTN btn={} pressed={}",
             button, pressed);
         if button==1&&pressed&&recording_stop_hit(POINTER_X,POINTER_Y){return;}
+        if fullscreen::surface().is_some() {program_pointer_button(button,pressed);return;}
         if screenshot_button(button, pressed) {} else if !ATLAS_MODE_ENABLED && (ABS_SEEN_VALID || POINTER_USB_STATE_INIT) { program_pointer_button(button, pressed); }
         if button == 1 {
             serial_println!(
@@ -14108,6 +14127,7 @@ unsafe fn motion_hint(dir: i8) {
 unsafe fn switch_scene(scene_idx: u8) {
     let idx = scene_idx.min(WORKSPACE_COUNT - 1);
     if idx == ACTIVE_SCENE_IDX { return; }
+    fullscreen::clear();
     let prev = ACTIVE_SCENE_IDX;
     space_slide_glue::before_switch_scene(prev, idx);
     motion_hint(if idx > prev { 1 } else { -1 });
@@ -24934,6 +24954,7 @@ unsafe fn try_set_focus_inner(sid: u64,refresh_children:bool) -> bool {
     launcher_focus_discard(); // A newer explicit focus supersedes a queued launcher focus.
     program_held_release(sid);
     if sid == 0 {
+        fullscreen::clear();
         FOCUSED_SURFACE_ID = 0;
         let _ = sex_pdx::sched::set_priority_hint(0);
         serial_println!("[silk-shell.focus.change] from=0 to=0 (clear)");
@@ -24997,6 +25018,7 @@ unsafe fn try_set_focus_inner(sid: u64,refresh_children:bool) -> bool {
         }
     }
     if refresh_children {if let Some((x,y,w,h))=get_surface_bounds(sid) { native_child_geometry(sid,x,y,w,h); }}
+    if fullscreen::surface().is_some_and(|owner|owner!=sid) {fullscreen::clear();}
     let old_focus = FOCUSED_SURFACE_ID;
     FOCUSED_SURFACE_ID = sid;
     let _ = sex_pdx::sched::set_priority_hint(focused_domain_for_surface(sid));
@@ -27066,7 +27088,7 @@ pub extern "C" fn _start() -> ! {
         unsafe { program_rebirth_poll(); launch_poll(); }
         unsafe { session::save(); }
         unsafe { record_spawn_poll(); }
-        unsafe { program_resize_flush(); }
+        unsafe { fullscreen::poll(); program_resize_flush(); }
         // Held keys: the repeat goes ahead of the queue drain below.
         unsafe { key_repeat_poll(); }
         unsafe { access_glue::poll(); }
@@ -27757,7 +27779,7 @@ pub extern "C" fn _start() -> ! {
                 unsafe { flush_pending_cursor_send(); }
                 // A full input ring may recover while the shell has no work.
                 // Return to the publisher instead of blocking in listen.
-                if shell_ready_publisher.is_pending() || unsafe { DESKTOP_RECORDING.pending() || RECORD_SPAWN_LEFT != 0 || DISPLAY_SCALE.request().is_some() || CURSOR_SEND_PENDING || APP_INPUT.pending() || LAUNCHER_FOCUS.is_some() || CLIPBOARD_INTAKE.pending() || CLIPBOARD.pending() || autofill_routes::pending() || WORKSPACE_REFRESH_PENDING.iter().any(|p|*p) || linen_text_can_progress() || (COMMAND_PALETTE_OPEN && PALETTE_TEXT.pending()) || PALETTE_VISIBILITY.pending() || DESKTOP_STATES.pending() || SPINDLE_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_POINTER.is_some() || LINEN_ASYNC.can_send() || NOTIFY_NOTICE_UNTIL != 0 || MEMORY_CRITICAL_SINCE != 0 || KEY_REPEAT.pending() || launch_waiting() || reader_glue::busy() || tray_items_glue::busy() || silk_ctl_glue::busy() || restricted_routes::pending() } || unsafe { APP_CUSTODY.iter().flatten().any(|e| (e.pending && !e.acked) || e.close_pending || e.registration_reply) } {
+                if shell_ready_publisher.is_pending() || unsafe { DESKTOP_RECORDING.pending() || RECORD_SPAWN_LEFT != 0 || DISPLAY_SCALE.request().is_some() || CURSOR_SEND_PENDING || fullscreen::pending() || APP_INPUT.pending() || LAUNCHER_FOCUS.is_some() || CLIPBOARD_INTAKE.pending() || CLIPBOARD.pending() || autofill_routes::pending() || WORKSPACE_REFRESH_PENDING.iter().any(|p|*p) || linen_text_can_progress() || (COMMAND_PALETTE_OPEN && PALETTE_TEXT.pending()) || PALETTE_VISIBILITY.pending() || DESKTOP_STATES.pending() || SPINDLE_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_VIEWS.iter().any(|v|v.pending()) || DOCUMENT_POINTER.is_some() || LINEN_ASYNC.can_send() || NOTIFY_NOTICE_UNTIL != 0 || MEMORY_CRITICAL_SINCE != 0 || KEY_REPEAT.pending() || launch_waiting() || reader_glue::busy() || tray_items_glue::busy() || silk_ctl_glue::busy() || restricted_routes::pending() } || unsafe { APP_CUSTODY.iter().flatten().any(|e| (e.pending && !e.acked) || e.close_pending || e.registration_reply) } {
                     sys_yield();
                     continue;
                 }
@@ -27780,6 +27802,7 @@ pub extern "C" fn _start() -> ! {
             if restricted_routes::receive(&msg){continue;}
             if restricted_pool::blocks(&msg){continue;}
             if DESKTOP_RECORDING.receive(&msg,sex_pdx::get_ticks(),PROGRAM_READING||PROGRAM_REBIRTH.is_some()||RECORD_SPAWN_LEFT!=0) {continue;}
+            if fullscreen::request(&msg) { continue; }
             if shell_launch_message(&msg) { continue; }
             if shell_dnd_message(&msg) { continue; }
             if shell_clip_message(&msg) { continue; }
@@ -29294,6 +29317,7 @@ pub extern "C" fn _start() -> ! {
                             }
                             process_abs_tablet(msg.arg0 as i32, msg.arg1 as i32);
                             program_pointer_motion();
+                            if fullscreen::surface().is_some() {continue;}
                             space_slide_glue::on_pointer_move(POINTER_X, POINTER_Y);
         meta_hub_glue::on_pointer_move(POINTER_X, POINTER_Y);
                             if matches!(INTERACTION, InteractionState::ClickPending) && DRAG_PENDING_ACTIVE {
@@ -29400,6 +29424,7 @@ pub extern "C" fn _start() -> ! {
                             // Apply filter + clamp + cursor update via shared helper.
                             let (dx, dy) = apply_rel_pointer(dx_raw, dy_raw);
                             if dx != 0 || dy != 0 { program_pointer_motion(); }
+                            if fullscreen::surface().is_some() {continue;}
                             unsafe {
                                 static mut USB_POINTER_SHELL_APPLY_BUDGET: u32 = 64;
                                 let rem = &mut USB_POINTER_SHELL_APPLY_BUDGET;
@@ -29539,6 +29564,7 @@ pub extern "C" fn _start() -> ! {
                             sex_pdx::serial_record!("[silk-shell.pointer.recv] class=EV_BTN btn={} pressed={}",
                                 button, pressed);
                             if button==1&&pressed&&recording_stop_hit(POINTER_X,POINTER_Y){continue;}
+                            if fullscreen::surface().is_some() {program_pointer_button(button,pressed);continue;}
                             if screenshot_button(button, pressed) {} else if !ATLAS_MODE_ENABLED && (ABS_SEEN_VALID || POINTER_USB_STATE_INIT) { program_pointer_button(button, pressed); }
                             serial_println!("[silk-shell] Pointer BTN {} {} buttons={:#x}",
                                 button, if pressed { "dn" } else { "up" }, POINTER_BUTTONS);

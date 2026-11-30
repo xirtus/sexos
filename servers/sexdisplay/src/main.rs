@@ -176,12 +176,15 @@ static mut BITMAP_STORES: bitmap_stores::Stores<{sex_pdx::app_catalog::count(sex
 mod surface_groups;
 static mut FRAME_GROUPS: surface_groups::FrameGroups = surface_groups::FrameGroups::new();
 use surface_lifecycle::{Surface, MAX_SURFACES, TEXT_BUF_CAP, TEXT_MAX_ROWS, TEXT_LEGACY_COLS, SURFACE_EMPTY};
-static mut SURFACES: [Surface; MAX_SURFACES] = [SURFACE_EMPTY; MAX_SURFACES];
+// Vacant boot slots need no drawing defaults. Admission initializes each surface
+// before activating it; zeroed storage keeps the bounded table out of the image.
+static mut SURFACES: [Surface; MAX_SURFACES] = [Surface { text_color: 0, wrap_cols: 0, ..SURFACE_EMPTY }; MAX_SURFACES];
 mod scene;
 mod restricted;
 mod frame_output;
 #[cfg(feature = "diagnostic-nvidia-desktop-snapshot")]
 mod nvidia_snapshot;
+mod fullscreen;
 mod virtio_gpu;
 mod intel;
 mod amd;
@@ -2328,6 +2331,8 @@ fn pixel_log_flush(now:u64){
         }
     }
 }
+/// Display's exclusive pixel surface, selected by Shell. Normal surface geometry stays intact.
+static mut FULLSCREEN_SURFACE: u64 = 0;
 /// The page each row shows (`pixel_region::OP` arg2): the program paints the other.
 static mut PIXEL_PAGE:[u64;PROGRAM_ROWS]=[0;PROGRAM_ROWS];
 /// A `pixel_region::shown` answer not yet delivered (the program's reply slot was
@@ -2924,18 +2929,34 @@ fn raster_batch(target:&frame_output::Target<'_>,scene: &scene::SceneSnapshot,pl
     if plan.settle_only(){return true;}
     let (fb,w,h,total)=(target.pointer(),target.width(),target.height(),target.len());
     if !plan.is_full(){restore_cursor_under(fb,w,h,total,scene.metrics);}
-    let body=match plan.content{
-        Content::Full=>raster_full(target,scene),Content::Area=>raster_area(target,scene),
-        Content::Damage(rect)=>raster_damage(target,rect,scene),Content::None|Content::Settle|Content::Cursor=>true};
-    if !body||plan.strip&&!raster_strip(target,scene){return false;}
-    if !plan.cursor_only(){
-        glass_body(fb,w,h,scene,plan);
-        if plan.is_full()||matches!(plan.content,Content::Area)||plan.strip{
-            draw_atlas_cards_pass(fb,w,h,total,scene);
-            draw_atlas_frame_previews_pass(fb,w,h,total,scene);
+    let fullscreen_sid = unsafe { FULLSCREEN_SURFACE };
+    let fullscreen = scene.surfaces.iter().find(|s| fullscreen_sid != 0 && s.active && s.surface_id == fullscreen_sid)
+        .and_then(|s| sex_pdx::pixel_region::index_of(s.owner_pd).map(|k| (s, k)));
+    if let Some((surface, k)) = fullscreen {
+        if !plan.cursor_only() {
+            let (pw, ph) = unsafe { PIXEL_SIZE[k] };
+            let out = unsafe { core::slice::from_raw_parts_mut(fb, total) };
+            unsafe {
+                fullscreen::paint(out, w, pixel_page_base(k) as *const u32, pw, ph);
+                APP_PRESENT_BITS |= surface_lifecycle::native_pixel_bit(surface.owner_pd, surface.surface_id);
+            }
         }
+    } else {
+        let body=match plan.content{
+            Content::Full=>raster_full(target,scene),Content::Area=>raster_area(target,scene),
+            Content::Damage(rect)=>raster_damage(target,rect,scene),Content::None|Content::Settle|Content::Cursor=>true};
+        if !body||plan.strip&&!raster_strip(target,scene){return false;}
+        if !plan.cursor_only(){
+            glass_body(fb,w,h,scene,plan);
+            if plan.is_full()||matches!(plan.content,Content::Area)||plan.strip{
+                draw_atlas_cards_pass(fb,w,h,total,scene);
+                draw_atlas_frame_previews_pass(fb,w,h,total,scene);
+            }
+        }
+    }
+    if !plan.cursor_only(){
         draw_launcher_panel(fb,w,h,total,scene);
-        program_tray::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
+        if fullscreen.is_none() { program_tray::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize); }
         draw_tray_menu(fb,w,h,total,scene);
         bt_panel::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
         draw_window_switcher(fb,w,h,total,scene);
@@ -4869,6 +4890,9 @@ fn prepare_app_cleanup(lifecycle: &mut surface_lifecycle::Lifecycle, bar: &mut S
                 cursor_under_valid: CURSOR_UNDER_VALID,
             };
             if let Some(removed) = lifecycle.prepare(index, info.target_pd, info.task_id, &mut SURFACES, &mut refs) {
+                if app_catalog::by_target(info.target_pd).is_some_and(|r| r.surface == FULLSCREEN_SURFACE) {
+                    FULLSCREEN_SURFACE = 0;
+                }
                 BITMAP_STORES.retire(info.target_pd,info.task_id);
                 for (index,stage) in TEXT_STAGES.iter_mut().enumerate() {
                     stage.retire(info.target_pd,info.task_id);
@@ -5639,6 +5663,19 @@ pub extern "C" fn _start() -> ! {
                         }
                     }
                 }
+                sex_pdx::fullscreen::DISPLAY_SET => {
+                    if msg.caller_pd != 3 || msg.arg1 != 0 || msg.arg2 != 0 { continue; }
+                    let sid = msg.arg0;
+                    let valid = sid == 0 || (lifecycle.sid_live(sid) && unsafe {
+                        SURFACES.iter().any(|s| s.active && s.surface_id == sid &&
+                            app_catalog::by_surface(s.owner_pd, sid).is_some_and(|r| r.app == app_catalog::App::Program))
+                    });
+                    if valid && unsafe { FULLSCREEN_SURFACE } != sid {
+                        unsafe { FULLSCREEN_SURFACE = sid; }
+                        needs_full_redraw = true;
+                        sex_pdx::serial_record!("[display.fullscreen] surface={} width={} height={}", sid, unsafe { FB_W }, unsafe { FB_H });
+                    }
+                }
                 sex_pdx::desktop_widgets::OP_DESKTOP_WIDGETS => { if desktop_widgets::receive(msg.caller_pd, msg.arg0) { needs_full_redraw = true; } }
                 sex_pdx::desktop_widgets::OP_WEATHER => desktop_widgets::weather(msg.caller_pd, msg.arg0, msg.arg1),
                 sex_pdx::window_menu::OP_WINDOW_MENU => { if window_menu::receive(msg.caller_pd, msg.arg0) { needs_full_redraw = true; } }
@@ -6403,6 +6440,10 @@ pub extern "C" fn _start() -> ! {
                             }
                         }
                         if found {
+                            if FULLSCREEN_SURFACE == target_id {
+                                FULLSCREEN_SURFACE = 0;
+                                needs_full_redraw = true;
+                            }
                             if FOCUSED_SURFACE_ID == target_id {
                                 FOCUSED_SURFACE_ID = 0;
                             }
