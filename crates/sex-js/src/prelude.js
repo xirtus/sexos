@@ -402,9 +402,13 @@
     hasChildNodes() { return kids(this).length > 0; }
     _sibling(d, elementsOnly) {
       const p = parentOf(this); if (!p) return null;
-      let c = kids(p); if (elementsOnly) c = c.filter(n => n.nodeType === 1);
-      const i = c.indexOf(this);
-      return c[i + d] || null;
+      const c = kids(p);
+      const index = c.indexOf(this);
+      if (index < 0) return null;
+      for (let i = index + d; i >= 0 && i < c.length; i += d) {
+        if (!elementsOnly || c[i].nodeType === 1) return c[i];
+      }
+      return null;
     }
     get nextSibling() { return this._sibling(1, false); }
     get previousSibling() { return this._sibling(-1, false); }
