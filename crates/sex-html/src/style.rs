@@ -670,7 +670,10 @@ fn parse_len(v: &str, s: &Style, ctx: &Ctx) -> Option<Len> {
     if v.eq_ignore_ascii_case("auto") || v.eq_ignore_ascii_case("none") || v == "initial" || v == "fit-content" || v == "max-content" || v == "min-content" { return Some(Len::Auto); }
     if let Some(inner) = v.strip_prefix("calc(").and_then(|r| r.strip_suffix(')')) { return parse_calc(inner, s, ctx); }
     if v.starts_with("min(") || v.starts_with("max(") || v.starts_with("clamp(") { return parse_calc(v, s, ctx); }
-    if let Some(inner) = v.strip_prefix("var(") { let _ = inner; return None; }
+    parse_length_literal(v, s, ctx)
+}
+
+fn parse_length_literal(v: &str, s: &Style, ctx: &Ctx) -> Option<Len> {
     let end = v.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+')).unwrap_or(v.len());
     let n = css::parse_number(&v[..end])?;
     let unit = v[end..].to_ascii_lowercase();
@@ -705,7 +708,8 @@ fn parse_len(v: &str, s: &Style, ctx: &Ctx) -> Option<Len> {
 fn parse_calc(inner: &str, s: &Style, ctx: &Ctx) -> Option<Len> {
     let toks = calc_tokens(inner)?;
     let mut at = 0;
-    let v = calc_sum(&toks, &mut at, s, ctx)?;
+    const MAX_CALC_DEPTH: u8 = 64;
+    let v = calc_sum(&toks, &mut at, s, ctx, MAX_CALC_DEPTH)?;
     if at != toks.len() { return None; }
     let (px, pct, num) = v;
     if num.is_some() { return if px == 0 && pct == 0 { Some(Len::Px(num.unwrap() as i32)) } else { None }; }
@@ -740,11 +744,11 @@ fn calc_tokens(t: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-fn calc_sum(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<CalcV> {
-    let mut v = calc_product(t, at, s, ctx)?;
+fn calc_sum(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx, depth: u8) -> Option<CalcV> {
+    let mut v = calc_product(t, at, s, ctx, depth)?;
     while let Some(op) = t.get(*at).map(String::as_str).filter(|o| *o == "+" || *o == "-") {
         *at += 1;
-        let w = calc_product(t, at, s, ctx)?;
+        let w = calc_product(t, at, s, ctx, depth)?;
         let k = if op == "+" { 1 } else { -1 };
         v = match (v.2, w.2) {
             (Some(a), Some(b)) => (0, 0, Some(a + k * b)),
@@ -758,11 +762,11 @@ fn calc_sum(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<CalcV>
     Some(v)
 }
 
-fn calc_product(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<CalcV> {
-    let mut v = calc_atom(t, at, s, ctx)?;
+fn calc_product(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx, depth: u8) -> Option<CalcV> {
+    let mut v = calc_atom(t, at, s, ctx, depth)?;
     while let Some(op) = t.get(*at).map(String::as_str).filter(|o| *o == "*" || *o == "/") {
         *at += 1;
-        let w = calc_atom(t, at, s, ctx)?;
+        let w = calc_atom(t, at, s, ctx, depth)?;
         v = match (op, v.2, w.2) {
             ("*", Some(a), Some(b)) => (0, 0, Some(a * b / 100)),
             ("*", None, Some(b)) => (v.0 * b / 100, v.1 * b / 100, None),
@@ -775,11 +779,11 @@ fn calc_product(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<Ca
     Some(v)
 }
 
-fn calc_atom(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<CalcV> {
+fn calc_atom(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx, depth: u8) -> Option<CalcV> {
     let tok = t.get(*at)?.as_str();
     *at += 1;
     if tok == "(" {
-        let v = calc_sum(t, at, s, ctx)?;
+        let v = calc_sum(t, at, s, ctx, depth.checked_sub(1)?)?;
         if t.get(*at).map(String::as_str) != Some(")") { return None; }
         *at += 1;
         return Some(v);
@@ -788,7 +792,7 @@ fn calc_atom(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<CalcV
     if let Some(inner) = lower.strip_prefix("calc(").and_then(|r| r.strip_suffix(')')) {
         let toks = calc_tokens(inner)?;
         let mut i = 0;
-        let v = calc_sum(&toks, &mut i, s, ctx)?;
+        let v = calc_sum(&toks, &mut i, s, ctx, depth.checked_sub(1)?)?;
         return (i == toks.len()).then_some(v);
     }
     for f in ["min(", "max(", "clamp("] {
@@ -799,7 +803,7 @@ fn calc_atom(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<CalcV
             let mut args = Vec::new();
             let mut i = 0;
             loop {
-                args.push(calc_sum(&toks, &mut i, s, ctx)?);
+                args.push(calc_sum(&toks, &mut i, s, ctx, depth.checked_sub(1)?)?);
                 match toks.get(i).map(String::as_str) { Some(",") => i += 1, None => break, _ => return None }
             }
             let all_px = args.iter().all(|a| a.1 == 0 && a.2.is_none());
@@ -809,7 +813,9 @@ fn calc_atom(t: &[String], at: &mut usize, s: &Style, ctx: &Ctx) -> Option<CalcV
         }
     }
     if let Ok(n) = tok.parse::<f64>() { return Some((0, 0, Some((n * 100.0) as i64))); }
-    match parse_len(tok, s, ctx)? {
+    // A token that is not a complete math function can only be a literal.
+    // Sending it through parse_len would try to parse the same function again.
+    match parse_length_literal(tok, s, ctx)? {
         Len::Px(p) => Some((p as i64, 0, None)),
         Len::Pct(p) => Some((0, p as i64, None)),
         Len::Mix(px, p) => Some((px as i64, p as i64, None)),
