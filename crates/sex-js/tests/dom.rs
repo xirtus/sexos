@@ -457,6 +457,26 @@ fn forms_take_typing_clicks_and_submit() {
 }
 
 #[test]
+fn closure_cells_survive_reuse_and_cycle_collection() {
+    let limits = Limits { heap_bytes: 8 << 20, ..Limits::default() };
+    let mut script = Script::new(Document::new(sex_html::parse::parse(""), "", (1, 1), clock), limits).unwrap();
+    script.eval(r#"
+        function make(seed) {
+            let value = seed;
+            const cycle = { read: () => [value, cycle] };
+            return [() => ++value, cycle.read];
+        }
+        const [increment, retained] = make(42);
+        for (let i = 0; i < 20000; ++i) {
+            const [next, read] = make(i);
+            if (next() !== i + 1 || read()[0] !== i + 1) throw Error('stale capture');
+        }
+        console.log(increment(), retained()[0], retained()[1].read === retained);
+    "#, "closure-gc.js").unwrap();
+    assert_eq!(logs(&mut script), ["0:43 43 true"]);
+}
+
+#[test]
 fn running_out_of_script_heap_says_so() {
     let dom = sex_html::parse::parse("<p>x</p>");
     let limits = Limits { memory_bytes: 64 << 20, heap_bytes: 8 << 20, ..Limits::default() };
