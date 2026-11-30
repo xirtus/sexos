@@ -166,7 +166,7 @@
       super(type, init); init = init || {};
       this.key = init.key || ''; this.code = init.code || '';
       this.ctrlKey = !!init.ctrlKey; this.shiftKey = !!init.shiftKey; this.altKey = !!init.altKey; this.metaKey = !!init.metaKey;
-      this.repeat = false;
+      this.repeat = !!init.repeat;
     }
   }
   class CustomEvent extends Event { constructor(type, init) { super(type, init); this.detail = init && init.detail !== undefined ? init.detail : null; } }
@@ -6057,6 +6057,7 @@
   Object.defineProperty(window, 'top', { get: () => frameInfo().parent ? remoteWindow(-1) : window, configurable: true });
   Object.defineProperty(window, 'parent', { get: () => frameInfo().parent ? remoteWindow(-1) : window, configurable: true });
 
+  const pressedCodes = new Set();
   const KEY_TYPES = new Set(['keydown', 'keyup', 'keypress']);
   // Rejection notifications are DOM tasks after a complete microtask checkpoint.
   // Only the C-held callback can add records; pending/outstanding state is per VM.
@@ -6232,7 +6233,11 @@
       }
       case 'key': {
         if (!KEY_TYPES.has(f[1])) return 0;
-        const ev = new KeyboardEvent(f[1], { key: f[2] || '', code: f[3] || '', bubbles: true, cancelable: true, ctrlKey: f[4] === '1' });
+        const code = f[3] || '';
+        const repeat = f[1] === 'keydown' && pressedCodes.has(code);
+        if (code && f[1] === 'keydown') pressedCodes.add(code);
+        if (code && f[1] === 'keyup' && !pressedCodes.delete(code)) return 0;
+        const ev = new KeyboardEvent(f[1], { key: f[2] || '', code, repeat, bubbles: true, cancelable: true, ctrlKey: f[4] === '1', shiftKey: f[5] === '1', altKey: f[6] === '1' });
         const target = document._active || document.body || document;
         target.dispatchEvent(ev);
         if (ev.defaultPrevented) return 1;

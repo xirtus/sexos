@@ -2758,7 +2758,7 @@ impl Browser {
     }
 
     #[inline(never)]
-    fn page_key(&mut self, key: sex_pdx::app_key::Key) -> bool {
+    fn page_key(&mut self, key: sex_pdx::app_key::Key, event: &str) -> bool {
         let name: String = match (nav(key), key.code) {
             (Some(Nav::Up), _) => "ArrowUp".into(),
             (Some(Nav::Down), _) => "ArrowDown".into(),
@@ -2778,8 +2778,16 @@ impl Browser {
         let control = if key.control { "1" } else { "0" };
         self.sync_scroll();
         let Some(script) = self.doc.script() else { return false };
-        let kept = script.dispatch(&alloc::format!("key\tkeydown\t{}\t\t{}", name, control)).map_or(false, |r| r == 1);
-        let _ = script.dispatch(&alloc::format!("key\tkeyup\t{}\t\t{}", name, control));
+        let physical = sex_pdx::app_key::us_char(sex_pdx::app_key::Key::new(key.code, false, false));
+        let code = match physical {
+            Some(c @ b'a'..=b'z') => alloc::format!("Key{}", c.to_ascii_uppercase() as char),
+            Some(c @ b'0'..=b'9') => alloc::format!("Digit{}", c as char),
+            Some(b' ') => String::from("Space"),
+            None => name.clone(),
+            _ => String::new(),
+        };
+        let kept = script.dispatch(&alloc::format!("key\t{event}\t{name}\t{code}\t{control}\t{}\t{}",
+            key.shift as u8, key.alt as u8)).map_or(false, |r| r == 1);
         self.after_script(true);
         self.timers_changed();
         kept
@@ -3109,7 +3117,7 @@ impl Browser {
         if key.control && self.in_frame.is_none() && self.shortcut(key) { return; }
         if self.finding { return self.find_key(key); }
         if self.naming.is_some() { return self.name_key(key); }
-        if self.editing.is_none() && self.page_key(key) { return; }
+        if self.editing.is_none() && self.page_key(key, "keydown") { return; }
         if let Some(text) = self.editing.as_mut() {
             let mut typed = true;
             match key.code {
@@ -3310,6 +3318,7 @@ pub extern "C" fn _start() -> ! {
                 }
                 b.pointer(p);
             }
+            Event::KeyUp(key) if b.editing.is_none() && !b.finding && b.naming.is_none() => { b.page_key(key, "keyup"); }
             Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) => {}
         }
     }
