@@ -462,9 +462,24 @@ fn acpi_off(aml: &Aml, all: &[AmlName], ours: &[AmlName], dev: &AmlName, log: &m
     }
     off
 }
+/// Report the result of the actual method invocation, including optional methods that
+/// firmware did not define. Keep the method path on its own compact Tether line.
+fn wake_method(aml: &Aml, node: &AmlName, method: &str) {
+    let before = DENIED.load(Ordering::Relaxed);
+    let result = eval_result(aml, node, method, Vec::new());
+    let refused = DENIED.load(Ordering::Relaxed).wrapping_sub(before);
+    let outcome = match result { Ok(Some(_)) => "ok", Ok(None) => "absent", Err(_) => "error" };
+    serial_println!("[gpu.wake] {}.{} result={} refused={}", node, method, outcome, refused);
+    if let Err(error) = result { serial_println!("[gpu.wake] aml_error={:?}", error); }
+}
 fn acpi_on(aml: &Aml, dev: &AmlName) {
-    for r in resources(aml, dev) { if resource_on(aml, &r) != Some(true) { eval(aml, &r, "_ON", Vec::new()); } }
-    eval(aml, dev, "_PS0", Vec::new());
+    for r in resources(aml, dev) {
+        let state = resource_on(aml, &r);
+        let label = match state { Some(true) => "1", Some(false) => "0", None => "unknown" };
+        serial_println!("[gpu.wake] resource={} sta={} call_on={}", r, label, (state != Some(true)) as u8);
+        if state != Some(true) { wake_method(aml, &r, "_ON"); }
+    }
+    wake_method(aml, dev, "_PS0");
 }
 
 struct Gpu { index: usize, gpu: Bdf, label: &'static str, chain: Vec<Bdf>, port_alone: bool }
@@ -534,6 +549,7 @@ fn gpu_on(aml: &Aml, p: &mut Parked, why: &str) -> bool {
         if let Some(n) = &p.gpu_node { acpi_on(aml, n); }
     });
     let r = dgpu(w::DGPU_RESTORE, p.g.index, 0, 0);
+    serial_println!("[gpu.wake] restore_status={:#x} on={} back={}", r[0], r[1], r[2]);
     p.on = r[0] == w::OK && r[1] != 0;
     let restored = p.on && r[2] != 0;
     serial_println!("[gpu.power.cycle] at={} on={} restored={}", p.g.gpu, p.on as u8, restored as u8);

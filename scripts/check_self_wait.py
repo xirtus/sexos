@@ -237,7 +237,9 @@ ACPI_AUX_COHORTS=(
  # noir x17 WMI hotkeys merged with power::OP_DISPLAY_BACKLIGHT (wait loop unchanged), 2026-11-28
  ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),
  # Runtime GPU power with display backlight support; wait loop unchanged.
- ('1e93602e19e904b623e9a3b6e3592341a1184e116403d6244432ccbe08a26e81','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'))
+ ('1e93602e19e904b623e9a3b6e3592341a1184e116403d6244432ccbe08a26e81','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
+ # Wake diagnostics leave the ACPI wait loop unchanged.
+ ('51248636fd84d37b0266a1e2109c8d1e6c0e426bc0ba70d11e81b271ee4e6227','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')
