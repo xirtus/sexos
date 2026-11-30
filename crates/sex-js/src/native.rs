@@ -89,9 +89,10 @@ unsafe extern "C" fn w2c_dom_result(ctx: *mut Ctx, out: u32) {
 }
 
 #[no_mangle]
-unsafe extern "C" fn w2c_wasi__snapshot__preview1_clock_time_get(ctx: *mut Ctx, _id: u32, _p: u64, at: u32) -> u32 {
+unsafe extern "C" fn w2c_wasi__snapshot__preview1_clock_time_get(ctx: *mut Ctx, id: u32, _p: u64, at: u32) -> u32 {
     let ctx = unsafe { &mut *ctx };
-    let now = unsafe { (*ctx.page).now_ns() };
+    let page = unsafe { &mut *ctx.page };
+    let now = if id == 0 { page.realtime_ns() } else { page.now_ns() };
     let data = unsafe { memory(ctx) };
     match data.get_mut(at as usize..at as usize + 8) { Some(d) => { d.copy_from_slice(&now.to_le_bytes()); 0 } None => 21 }
 }

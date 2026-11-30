@@ -104,9 +104,8 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 }
 
 fn clock() -> u64 { sex_pdx::get_ticks().saturating_mul(1_000_000) }
-/// Seconds since 1970, for cookie expiry. Programs have no civil clock yet, so this
-/// counts from the day this was written; cookies only need it to move forward.
-fn wall() -> u64 { 1_794_182_400 + sex_pdx::get_ticks() / 1000 }
+/// Seconds since the Unix epoch, for cookie expiry.
+fn wall() -> u64 { sex_pdx::civil_time_ms().unwrap_or(0) / 1000 }
 
 /// A loaded reply: final address, status, header lines for scripts, body.
 struct Loaded { url: String, status: u16, headers: String, body: Vec<u8> }
@@ -1540,6 +1539,7 @@ impl Browser {
         if self.in_frame.is_none() { let old = self.doc.get().owner(); self.capture.page_left(old); self.recorders.page_left(old); self.webaudio.hub.borrow_mut().page_left(old); self.rtc.page_left(old); }
         doc.rtc = Some(self.rtc.hook());
         doc.wall = wall;
+        doc.clock_epoch_ns = sex_pdx::civil_time_ms().unwrap_or(0).saturating_mul(1_000_000).saturating_sub(clock());
         doc.referrer = referrer;
         doc.parent_origin = self.parent.as_deref().and_then(|p| sex_fetch::Url::parse(p).ok()).map(|u| u.origin());
         doc.pictures = self.fonts.images.clone();
