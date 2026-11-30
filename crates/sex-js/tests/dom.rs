@@ -34,6 +34,23 @@ fn exceptions_are_reported() {
 }
 
 #[test]
+fn stale_thumbnail_response_does_not_fire_an_image_event() {
+    let mut s = page("");
+    s.eval(r#"
+        const img = new Image();
+        img.onload = () => console.log('load', img.naturalWidth, img.naturalHeight);
+        img.onerror = () => console.log('error');
+        img.src = 'previous.webp';
+        img.src = 'current.webp';
+    "#, "thumbnail.js").unwrap();
+    assert_eq!(s.page().picture_asks, ["previous.webp", "current.webp"]);
+    s.dispatch("pictures\nprevious.webp\t1\t9\t9").unwrap();
+    assert!(logs(&mut s).is_empty());
+    s.dispatch("pictures\ncurrent.webp\t1\t120\t90").unwrap();
+    assert_eq!(logs(&mut s), ["0:load 120 90"]);
+}
+
+#[test]
 fn reads_and_changes_the_tree() {
     let mut s = page("<div id=a class='x y'><p>one</p><p>two</p></div>");
     s.eval(r#"
