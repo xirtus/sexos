@@ -854,6 +854,7 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
     copy_propagate(&mut l.code, l.widths.len(), &l.label_at, &l.loops);
     coalesce_moves(&mut l.code, l.widths.len(), &l.label_at);
     dead_code(&mut l.code, l.widths.len(), &l.label_at);
+    vector_loads(&mut l);
     // Hoisting predicated work out of loops, and scheduling an `if`'s arms together,
     // save issue slots and latency but keep more values live. Take the most of them
     // that still leaves half an SM's warps resident (or as many as any choice does):
@@ -916,6 +917,108 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
         shared_bytes: l.shared_bytes,
         barriers: l.barriers,
     })
+}
+
+/// Four 32-bit loads of neighbouring words, 16-byte aligned, from one address under
+/// one predicate in one block with no store between: one LDG.E.128 into four
+/// consecutive registers, whose readers then read those.
+fn vector_loads(l: &mut Lower) {
+    let labels: BTreeSet<usize> = l.label_at.values().copied().collect();
+    let (defs, _, wide) = def_counts(&l.code, l.widths.len());
+    let zeros = known_zeros(&l.code, l.widths.len());
+    let aligned = |a: VReg| a.1 == 0 && zeros[a.0 as usize] >= 4;
+    let mut start = 0;
+    while start < l.code.len() {
+        let mut end = start + 1;
+        while end < l.code.len() && !labels.contains(&end) && !sched::pinned_op(&l.code[end].op) {
+            end += 1;
+        }
+        // (address, predicate) -> [(position, offset, destination)]
+        let mut groups: BTreeMap<(u32, Option<(u8, bool)>), Vec<(usize, i32, VReg)>> = BTreeMap::new();
+        let mut renames: Vec<(u32, u32)> = Vec::new();
+        for i in start..end {
+            match l.code[i].op {
+                OpR::Stg { .. } | OpR::Sts { .. } | OpR::BarSync => groups.clear(),
+                OpR::Ldg { d, addr, off, mem: Mem::B32 }
+                    if aligned(addr) && d.1 == 0 && defs[d.0 as usize] == 1 && !wide[d.0 as usize] =>
+                {
+                    let g = groups.entry((addr.0, l.code[i].pred)).or_default();
+                    g.push((i, off, d));
+                    let base = off & !15;
+                    let quad: Vec<(usize, i32, VReg)> = (0..4).filter_map(|k| g.iter().find(|e| e.1 == base + 4 * k).copied()).collect();
+                    if quad.len() == 4 {
+                        let first = quad.iter().map(|e| e.0).min().unwrap_or(i);
+                        let v = l.val(4);
+                        let pred = l.code[first].pred;
+                        l.code[first] = VInstr { pred, op: OpR::Ldg { d: (v, 0), addr, off: base, mem: Mem::B128 }, target: None };
+                        for (k, e) in quad.iter().enumerate() {
+                            if e.0 != first {
+                                l.code[e.0] = VInstr { pred: None, op: OpR::Nop, target: None };
+                            }
+                            renames.push((e.2 .0, k as u32));
+                            let _ = v;
+                        }
+                        let nv = v;
+                        for (src, k) in renames.drain(..) {
+                            for vi in l.code.iter_mut() {
+                                vi.op = vi.op.map(|r: VReg| if r.0 == src && r != VRZ { (nv, k as u8) } else { r });
+                            }
+                        }
+                        g.retain(|e| !quad.iter().any(|q| q.0 == e.0));
+                    }
+                }
+                _ => {}
+            }
+        }
+        start = end;
+    }
+}
+
+/// Low bits known to be zero in each value (its low word for a pair), over every
+/// definition, iterated down from "all zero" to a fixed point. Buffer bases are 16-byte
+/// aligned (Satin's root table refuses others), so an address made from the root
+/// table has at least 4 more.
+fn known_zeros(code: &[VInstr], nvals: usize) -> Vec<u32> {
+    let mut z = alloc::vec![32u32; nvals];
+    let of = |z: &[u32], r: VReg| if r == VRZ { 32 } else if r.1 != 0 { 0 } else { z[r.0 as usize] };
+    let src = |z: &[u32], s: SrcR<VReg>| match s {
+        SrcR::Reg(r) => of(z, r),
+        SrcR::Imm(k) => k.trailing_zeros(),
+        SrcR::Cbuf { .. } => 0,
+    };
+    loop {
+        let mut changed = false;
+        for vi in code {
+            let (d, v) = match vi.op {
+                OpR::Mov { d, s } => (d, src(&z, s)),
+                OpR::Imad { d, a, b, c, .. } => (d, (of(&z, a) + src(&z, b)).min(of(&z, c)).min(32)),
+                OpR::Iadd3 { d, a, b, c, .. } => (d, of(&z, a).min(src(&z, b)).min(of(&z, c))),
+                OpR::Lop3 { d, a, b, c, lut: 0xc0 } if c == VRZ => (d, of(&z, a).max(src(&z, b))),
+                OpR::Shf { d, a, s: SrcR::Imm(k), right: false, .. } => (d, (of(&z, a) + k).min(32)),
+                OpR::ImadWideCb { d, a, b, .. } => (d, (of(&z, a) + of(&z, b)).min(4)),
+                _ => {
+                    // Anything else: nothing known about what it writes.
+                    vi.op.regs(&mut |r: VReg, def, _| {
+                        if def && r != VRZ && z[r.0 as usize] != 0 {
+                            z[r.0 as usize] = 0;
+                            changed = true;
+                        }
+                    });
+                    continue;
+                }
+            };
+            if d == VRZ || d.1 != 0 {
+                continue;
+            }
+            if v < z[d.0 as usize] {
+                z[d.0 as usize] = v;
+                changed = true;
+            }
+        }
+        if !changed {
+            return z;
+        }
+    }
 }
 
 /// Half of the 48 warps a GA10x SM can hold.

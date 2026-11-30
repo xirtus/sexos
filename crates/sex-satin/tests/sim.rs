@@ -474,14 +474,21 @@ impl Gpu {
                 }
                 (_, 0x381) | (_, 0x386) => {
                     assert!(bit(72), "64-bit address");
-                    assert_eq!(f(73, 3), 4, "B32 only here");
+                    let words = match f(73, 3) {
+                        4 => 1,
+                        6 if opc == 0x381 => 4,
+                        m => panic!("memory size {m}"),
+                    };
                     let an = f(24, 8);
                     let addr = reg(&r, an) as u64 | (reg(&r, an + 1) as u64) << 32;
                     let off = ((f(40, 24) as i64) << 40 >> 40) as i64;
                     let va = (addr as i64 + off) as u64;
                     if opc == 0x381 {
-                        let v = self.r32(va);
-                        set(&mut r, d, v);
+                        assert!(va % (4 * words) == 0, "LDG at {va:#x} not aligned to its size");
+                        for k in 0..words {
+                            let v = self.r32(va + 4 * k);
+                            set(&mut r, d + k, v);
+                        }
                     } else {
                         let v = reg(&r, f(32, 8));
                         self.w32(va, v);

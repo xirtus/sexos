@@ -10,6 +10,9 @@ pub const WORDS: usize = abi::ROOT_SIZE as usize / 4;
 pub enum Error {
     Binding,
     PushTooLarge,
+    /// Storage buffers start on 16 bytes (minStorageBufferOffsetAlignment), which
+    /// Bobbin's 16-byte loads rely on.
+    Align,
 }
 
 pub struct Root(pub [u32; WORDS]);
@@ -30,6 +33,9 @@ impl Root {
     pub fn set_buffer(&mut self, binding: u32, address: u64, bytes: u32) -> Result<(), Error> {
         if binding >= abi::MAX_BINDINGS {
             return Err(Error::Binding);
+        }
+        if address % 16 != 0 {
+            return Err(Error::Align);
         }
         let o = (abi::BUFFERS as usize + 8 * binding as usize) / 4;
         self.0[o] = address as u32;

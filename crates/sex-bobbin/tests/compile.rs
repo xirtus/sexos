@@ -267,12 +267,14 @@ fn zebra_v2_kernels_compile() {
     assert_eq!((mv.shared_bytes, mv.barriers), (0, 0));
     let shfl = mv.code.iter().filter(|i| matches!(i.op, sm86::Op::ShflBfly { .. })).count();
     assert_eq!(shfl, 5, "subgroupAdd over 32 lanes is five butterfly steps");
-    // matvec's inner loop (k < 4) is unrolled: its eight x loads share one address,
-    // k * 4 in each load's displacement.
-    let x_loads: Vec<i32> = mv.code.iter().filter_map(|i| match i.op { sm86::Op::Ldg { off, .. } if off % 4 == 0 && off < 32 => Some(off), _ => None }).collect();
-    for off in [4, 8, 12, 16, 20, 24, 28] {
-        assert!(x_loads.contains(&off), "x[xb + {}] at displacement {off}: {x_loads:?}", off / 4);
-    }
+    // matvec's inner loop (k < 4) is unrolled: its eight x loads, x[xb .. xb + 8], are
+    // two 16-byte loads from one address (xb is a multiple of 8).
+    let quads: Vec<(u8, i32)> = mv.code.iter().filter_map(|i| match i.op { sm86::Op::Ldg { addr, off, mem: sm86::Mem::B128, .. } => Some((addr, off)), _ => None }).collect();
+    assert_eq!(quads.len(), 2, "{quads:?}");
+    assert_eq!(quads[0].0, quads[1].0, "one address");
+    let mut offs: Vec<i32> = quads.iter().map(|q| q.1).collect();
+    offs.sort();
+    assert_eq!(offs, [0, 16]);
 }
 
 /// IMAD.WIDE with the buffer base as a constant operand, word for word as ptxas 13.5
