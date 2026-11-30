@@ -65,3 +65,7 @@ path = "../../tests/model_scheduler_wait.rs"
 [[test]]
 name = "model_loom_scheduler"
 path = "../../tests/model_loom_scheduler.rs"
+
+[[test]]
+name = "model_pd_create"
+path = "../../tests/model_pd_create.rs"
