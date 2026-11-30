@@ -120,10 +120,7 @@ pub struct RuleError {
 }
 
 fn valid_token(s: &str) -> bool {
-    !s.is_empty()
-        && !s
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || c == '*')
+    !s.is_empty() && s.is_ascii() && !s.bytes().any(|b| b.is_ascii_control() || b == b'*')
 }
 
 /// Parse the whole file atomically. A malformed line rejects all rules.
@@ -321,6 +318,7 @@ mod tests {
             "permit power target box run 2",
             "permit power target box run 2 until 3 extra",
             "permit unknown target box run 2 until 3",
+            "permit power target café run 2 until 3",
         ] {
             assert!(parse_rules(input).is_err(), "{input}");
         }

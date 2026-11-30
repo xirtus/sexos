@@ -4,8 +4,9 @@
 - Added the dual-licensed `sex-collar` library with the ten named rights and an exact
   `Grant` for one right, one target, one run and an absolute expiry.
 - Defined `/system/collar/rules` as a strict, line-oriented `permit`/`deny` file.
-  Each rule names its right, target, run and expiry. Parsing rejects the whole file
-  on malformed input; a matching denial overrides permission regardless of order.
+  Each rule names its right, ASCII target, run and expiry. Parsing rejects the whole
+  file on malformed or non-ASCII input; a matching denial overrides permission
+  regardless of order.
 - Defined a versioned, tab-separated diary record with hex-encoded UTF-8 text fields,
   preventing text in a target or actor from creating a forged line.
 - This is host-tested policy data only. A future Collar service will authenticate
