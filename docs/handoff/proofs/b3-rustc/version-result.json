@@ -1,0 +1,18 @@
+{
+  "ok": true,
+  "rustc_bytes": 65058952,
+  "rustc_sha256": "a8058a5f400f11509461c075380b98b120937cf7cc458e0091b82fc12a8b0b1b",
+  "iso_sha256": "0a636ebb00ef20709c392f0f0600af37f71a88b0b369c712caa7ab3cb054ebe0",
+  "target": 42,
+  "task": 42,
+  "exit_status": 0,
+  "output": [
+    "rustc 1.99.0-nightly (0e29c21d9 2026-07-21) (built from a source tarball)",
+    "binary: rustc",
+    "commit-hash: 0e29c21d93abc9bdc330182be1fbd33cfd5fee68",
+    "commit-date: 2026-07-21",
+    "host: x86_64-sex-std",
+    "release: 1.99.0-nightly",
+    "Cranelift version: 0.132.0"
+  ]
+}

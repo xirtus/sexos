@@ -25,8 +25,8 @@ PATHS=ROOT/'patches/rust-std/paths_sexos.rs'
 PATHS_ANCHOR='''            pub use super::hermit::{getcwd, temp_dir};
             pub use super::unsupported::{chdir, SplitPaths, split_paths, JoinPathsError, join_paths, current_exe, home_dir};'''
 PATHS_ARM='''            // SexOS: the working folder (patches/rust-std/paths_sexos.rs).
-            pub use super::hermit::{chdir, getcwd, temp_dir};
-            pub use super::unsupported::{SplitPaths, split_paths, JoinPathsError, join_paths, current_exe, home_dir};'''
+            pub use super::hermit::{chdir, getcwd, temp_dir, SplitPaths, split_paths, JoinPathsError, join_paths};
+            pub use super::unsupported::{current_exe, home_dir};'''
 ANCHOR="""    _ => {
         mod unsupported;
         use unsupported as imp;
