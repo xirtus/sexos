@@ -253,7 +253,10 @@ fn rm_bringup(bar0: &mut Bar0, mem: &mut Memory, report: &Report) {
     match s.display_static_info(bar0, &mut Tsc, &info) {
         Ok(d) => log!("[nvidia.rm.display] heads={} windows={:#x} primary_vga={} internal_active={:#x} i2c_port={} hw_sys_cap={:#x} fb_remapper={}",
             d.heads, d.window_mask, d.primary_vga as u8, d.internal_active_mask, d.i2c_port, d.hw_sys_cap, d.fb_remapper_enabled as u8),
-        Err(e) => log!("[nvidia.rm.failed] step=display reason={:?}", e),
+        Err(e) => {
+            log!("[nvidia.rm.failed] step=display reason={:?}", e);
+            return;
+        }
     }
     log!("[nvidia.rm.ready] other_events={}", s.other_events);
 }
