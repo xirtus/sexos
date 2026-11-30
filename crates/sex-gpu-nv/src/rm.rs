@@ -193,11 +193,18 @@ pub struct FbRegion {
     /// Number of bytes RM asks clients to leave available somewhere in this region.
     pub reserved: u64,
     pub protected: bool,
+    pub supports_compressed: bool,
     /// Supports isochronous surfaces (display, cursor, video).
     pub supports_iso: bool,
 }
 
 impl FbRegion {
+    /// R535's region filter for the host VRAM heap used by display instance memory.
+    /// Allocation still requires an owner to reserve an available extent.
+    pub fn display_heap_eligible(&self) -> bool {
+        self.fully_usable() && self.supports_compressed && self.supports_iso
+    }
+
     fn fully_usable(&self) -> bool { self.reserved == 0 && !self.protected }
 }
 
@@ -262,6 +269,7 @@ impl StaticInfo {
                 base: rd64(b, r).unwrap_or(0),
                 limit: rd64(b, r + 8).unwrap_or(0),
                 reserved: rd64(b, r + 16).unwrap_or(0),
+                supports_compressed: b[r + 28] != 0,
                 supports_iso: b[r + 29] != 0,
                 protected: b[r + 30] != 0,
             };
