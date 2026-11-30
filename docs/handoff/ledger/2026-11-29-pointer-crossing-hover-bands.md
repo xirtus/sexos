@@ -43,3 +43,10 @@ thousand per crossing, `wait_max` should stay at a frame or less.
 
 `scripts/display_surface_groups_gate.sh` (new Bands test),
 `scripts/display_frame_output_host_gate.sh` (store cases 9 -> 10: limited partial).
+
+## Tether app (x17 feedback 2026-11-29 23:13Z)
+
+Andreas: Moan and Polyamour better, Tether still a bit laggy. On master the Tether
+app set `dirty` for every event, so each pointer move redrew its whole window and
+sent a full-window picture. Plain moves (no button) now don't redraw. Same change
+#920 carries; it is here so it doesn't wait on that draft.
