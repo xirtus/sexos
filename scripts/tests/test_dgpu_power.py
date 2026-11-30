@@ -14,7 +14,7 @@ class DgpuPower(unittest.TestCase):
         source = (ROOT / "kernel/src/hal/dgpu.rs").read_text()
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
-            functions = re.findall(r"^fn (?:park_saved|power_on)\(.*?^}", source, re.M | re.S)
+            functions = re.findall(r"^fn (?:prepare|park_saved|bars_restored|power_on)\(.*?^}", source, re.M | re.S)
             production = work / "power.rs"
             production.write_text("\n".join(functions))
             binary = work / "dgpu_power"

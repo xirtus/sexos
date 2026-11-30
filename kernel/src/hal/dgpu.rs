@@ -177,18 +177,26 @@ pub fn init(nvidia_driven: bool) {
         let port_alone = (0..32u8).all(|dev| dev == gpu.dev || !exists(Bdf { bus: gpu.bus, dev, func: 0 }));
         let mut off = Off { gpu, vendor: d.vendor, device: d.device, chain, port, port_alone, port_d3: false,
             saved: Vec::new(), port_saved: None, cold: false, on: true };
-        prepare(&mut off);
+        if !prepare(&mut off) {
+            serial_println!("[gpu.power] at={} action=off ok=0 reason=function_set_changed", gpu);
+            continue;
+        }
         serial_println!("[gpu.power] at={} name=\"{}\" action=off state=d3hot acpi=pending", gpu, name);
         OFF.lock().push(off);
     }
 }
 
 /// Saves every function's header (and the root port's) and puts the functions in D3hot.
-fn prepare(o: &mut Off) {
+fn prepare(o: &mut Off) -> bool {
     let funcs = functions(o.gpu.bus, o.gpu.dev);
+    // Re-enumeration must not silently discard a sibling from the previous snapshot.
+    if funcs.first() != Some(&o.gpu) || (!o.saved.is_empty() && !o.saved.iter().map(|(f, _)| f).eq(funcs.iter())) {
+        return false;
+    }
     o.saved = funcs.iter().map(|f| (*f, save(*f))).collect();
     o.port_saved = o.port_alone.then(|| save(o.port));
     park_saved(o);
+    true
 }
 
 /// Roll back a partial wake without saving the damaged configuration over our good copy.
@@ -198,6 +206,25 @@ fn park_saved(o: &mut Off) {
     o.port_d3 = false;
     o.cold = false;
     o.on = false;
+}
+
+/// Compare BAR readback for this PCI header layout. The upper word of a 64-bit
+/// memory BAR is all address bits, even when its low bits resemble BAR flags.
+fn bars_restored(f: Bdf, h: &[u32; 16]) -> bool {
+    let end = match (h[3] >> 16) & 0x7f { 0 => 10, 1 => 6, 2 => 5, _ => return false };
+    let mut i = 4;
+    while i < end {
+        let bar = h[i];
+        // I/O BAR bit 1 and bits 31:20 of a below-1MiB memory BAR are reserved.
+        let mask = if bar & 1 != 0 { !2 } else if bar & 6 == 2 { 0x000f_ffff } else { u32::MAX };
+        if (rd(f, (i * 4) as u8) ^ bar) & mask != 0 { return false; }
+        i += 1;
+        if bar & 7 == 4 {
+            if i == end || rd(f, (i * 4) as u8) != h[i] { return false; }
+            i += 1;
+        }
+    }
+    true
 }
 
 /// Back to D0 with the configuration restored, once the ACPI service has turned the
@@ -216,8 +243,8 @@ fn power_on(o: &mut Off) -> bool {
         stall_us(10_000);
         restore(*f, h);
     }
-    let restored = o.saved.iter().all(|(f, _)| exists(*f) && pm_state(*f).map_or(true, |s| s == 0))
-        && o.saved.first().is_some_and(|(f, h)| rd(*f, 0x10) == h[4]);
+    let restored = !o.saved.is_empty() && o.saved.iter().all(|(f, h)|
+        exists(*f) && pm_state(*f).map_or(true, |s| s == 0) && bars_restored(*f, h));
     if !restored {
         park_saved(o);
         serial_println!("[gpu.power] at={} action=on ok=0 reason=restore_failed", o.gpu);
@@ -253,7 +280,7 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
             let on = power_on(o);
             [w::OK, on as u64, on as u64, 0, 0]
         }
-        w::DGPU_PREPARE if o.on => { prepare(o); [w::OK, 0, 0, 0, 0] }
+        w::DGPU_PREPARE if o.on && prepare(o) => [w::OK, 0, 0, 0, 0],
         _ => [w::INVALID, 0, 0, 0, 0],
     }
 }
