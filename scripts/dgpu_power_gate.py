@@ -55,7 +55,9 @@ def main():
   if '\\_SB.PCI0.RP05.PEGP._PS3' not in first[2] or '\\_SB.PCI0.RP05.PG05._OFF sta=0' not in first[2]:raise RuntimeError(f'steps: {first[2]}')
   wait(rf'\[gpu\.power\] at={gpu} action=on ok=1 cold=1')
   wait(rf'\[gpu\.power\.cycle\] at={gpu} on=1 restored=1')
+  wait(rf'\[sexacpi\.gpu\] at={gpu} name="[^"]*" action=on ok=1 restored=1 answers=1 by=gate')
   again=wait(rf'(?s)\[gpu\.power\.cycle\][^\n]*\n.*\[gpu\.power\] at={gpu} name="[^"]*" action=off state=(d3cold|d3cold_requested) ')
+  wait(rf'\[sexacpi\.gpu\] at={gpu} name="[^"]*" action=off ok=1 answers=[01] by=gate')
   wait(r'\[shell.app.registered.reply\] target=15 .*committed=1')
   # Firmware methods, in order: GPU _PS3, port _OFF; back on: port _ON, GPU _PS0; off again.
   dc=debug.read_bytes().decode(errors='replace') if debug.exists() else ''
