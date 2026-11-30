@@ -453,11 +453,61 @@ fn source(dom: &Dom, node: NodeId) -> String {
     for &c in &dom.nodes[node].children {
         if dom.tag(c) != Some("source") { continue; }
         let Some(src) = dom.attr(c, "src").filter(|s| !s.trim().is_empty()) else { continue };
-        let ty = dom.attr(c, "type").unwrap_or("").to_ascii_lowercase();
-        let playable = ty.is_empty() || ["mp4", "webm", "ogg", "mpeg", "mp3", "aac", "flac", "wav", "x-m4a", "quicktime", "matroska"].iter().any(|t| ty.contains(t));
-        if playable { return String::from(src.trim()); }
+        if media_type_supported(dom.attr(c, "type").unwrap_or("")) {
+            return String::from(src.trim());
+        }
     }
     String::new()
+}
+
+/// A `<source type>` is a hint, not an instruction to try an unsupported first
+/// download. Check the full MIME token and its codecs before choosing a URL.
+/// An absent type still lets the decoder sniff the bytes.
+fn media_type_supported(ty: &str) -> bool {
+    let mut parts = ty.split(';');
+    let mime = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    if mime.is_empty() { return true; }
+    let container = match mime.as_str() {
+        "video/mp4" | "audio/mp4" | "video/quicktime" | "audio/x-m4a" => 0,
+        "video/webm" | "audio/webm" | "video/x-matroska" => 1,
+        "video/ogg" | "audio/ogg" => 2,
+        "audio/mpeg" | "audio/mp3" | "audio/aac" | "audio/flac" | "audio/wav" | "audio/x-wav" => 3,
+        _ => return false,
+    };
+    for part in parts {
+        let Some((key, value)) = part.trim().split_once('=') else { continue };
+        if !key.trim().eq_ignore_ascii_case("codecs") { continue; }
+        let value = value.trim().trim_matches('"');
+        if value.is_empty() { return false; }
+        for codec in value.split(',') {
+            let codec = codec.trim().to_ascii_lowercase();
+            let family = codec.split('.').next().unwrap_or("");
+            let known = match container {
+                0 => matches!(family, "avc1" | "avc3" | "hvc1" | "hev1" | "av01" | "mp4v" | "mp4a" | "mp3"),
+                1 => matches!(family, "vp8" | "vp9" | "vp09" | "av01" | "opus" | "vorbis"),
+                2 => matches!(family, "vorbis" | "opus" | "flac"),
+                _ => false,
+            };
+            if !known { return false; }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::media_type_supported;
+
+    #[test]
+    fn source_type_checks_container_and_codecs() {
+        assert!(media_type_supported(""));
+        assert!(media_type_supported("video/mp4; codecs=\"avc1.640028, mp4a.40.2\""));
+        assert!(media_type_supported("video/webm; codecs=\"vp09.00.51.08, opus\""));
+        assert!(!media_type_supported("application/not-video-mp4"));
+        assert!(!media_type_supported("video/mp4; codecs=\"vp09.00.51.08\""));
+        assert!(!media_type_supported("video/webm; codecs=\"avc1.640028\""));
+        assert!(!media_type_supported("video/mp4; codecs=\"\""));
+    }
 }
 
 /// The video and audio elements in the tree, in document order.
