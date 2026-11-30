@@ -31,7 +31,11 @@ struct decoder {
     int done;                   // the decoder has given its last frame
 };
 
+typedef void (*sx_cue_fn)(void *, int, int64_t, int64_t, const uint8_t *, int);
+
 struct sx {
+    int subtitle;
+    sx_cue_fn cue;
     AVFormatContext *format;
     AVIOContext *io;
     struct decoder video, audio;
@@ -79,7 +83,7 @@ struct sx *sx_open(void *opaque, sx_read_fn rd, sx_seek_fn sk, struct sx_info *i
     memset(info, 0, sizeof *info);
     struct sx *s = av_mallocz(sizeof *s);
     if (!s) { *err = AVERROR(ENOMEM); return NULL; }
-    s->video.stream = s->audio.stream = -1;
+    s->subtitle = s->video.stream = s->audio.stream = -1;
     // A growing stream reads in small steps, so the read position (which the player
     // checks against what has arrived) stays close to what the demuxer has taken.
     int io_size = growing ? 16384 : 65536;
@@ -173,6 +177,61 @@ static int sound(struct sx *s, int16_t *pcm, int cap, int *frames) {
     return 2;
 }
 
+// FFmpeg's demuxers expose these text formats as individually timed packets.
+static int text_kind(enum AVCodecID id) {
+    switch (id) {
+        case AV_CODEC_ID_MOV_TEXT: return 1;
+        case AV_CODEC_ID_ASS: case AV_CODEC_ID_SSA: return 2;
+        case AV_CODEC_ID_SUBRIP: case AV_CODEC_ID_TEXT: case AV_CODEC_ID_WEBVTT: return 3;
+        default: return 0;
+    }
+}
+
+static int track_index(struct sx *s, int subtitles, int wanted) {
+    for (unsigned i = 0; i < s->format->nb_streams; i++) {
+        AVCodecParameters *p = s->format->streams[i]->codecpar;
+        if (subtitles ? !text_kind(p->codec_id) : p->codec_type != AVMEDIA_TYPE_AUDIO) continue;
+        if (wanted-- == 0) return (int)i;
+    }
+    return -1;
+}
+
+int sx_track_label(struct sx *s, int subtitles, int n, char *title, char *language, int cap) {
+    int index = track_index(s, subtitles, n);
+    if (index < 0 || cap < 1) return 0;
+    AVDictionary *tags = s->format->streams[index]->metadata;
+    AVDictionaryEntry *t = av_dict_get(tags, "title", NULL, 0);
+    if (!t || !t->value[0]) {
+        t = av_dict_get(tags, "handler_name", NULL, 0);
+        if (t && (!strcmp(t->value, "SoundHandler") || !strcmp(t->value, "SubtitleHandler") ||
+                  !strcmp(t->value, "TextHandler") || !strcmp(t->value, "Core Media Audio") ||
+                  !strcmp(t->value, "Core Media Subtitle"))) t = NULL;
+    }
+    AVDictionaryEntry *l = av_dict_get(tags, "language", NULL, 0);
+    strncpy(title, t ? t->value : "", cap - 1);
+    strncpy(language, l ? l->value : "", cap - 1);
+    title[cap-1] = language[cap-1] = 0;
+    return 1;
+}
+
+int sx_set_subtitle(struct sx *s, int n, sx_cue_fn callback) {
+    int index = n < 0 ? -1 : track_index(s, 1, n);
+    if (n >= 0 && index < 0) return AVERROR(EINVAL);
+    s->subtitle = index;
+    s->cue = callback;
+    return 0;
+}
+
+static void subtitle_packet(struct sx *s) {
+    AVPacket *p = s->packet;
+    if (p->pts == AV_NOPTS_VALUE || p->duration <= 0 || p->size <= 0) return;
+    AVStream *st = s->format->streams[p->stream_index];
+    int64_t at = av_rescale_q(p->pts, st->time_base, (AVRational){1,1000});
+    if (!s->absolute && s->format->start_time != AV_NOPTS_VALUE) at -= s->format->start_time / 1000;
+    int64_t duration = av_rescale_q(p->duration, st->time_base, (AVRational){1,1000});
+    s->cue(s->io->opaque, text_kind(st->codecpar->codec_id), at, duration, p->data, p->size);
+}
+
 // The next thing to present. Returns 1 for a picture scaled to out_w x out_h into
 // `out`, 2 for `*frames` frames of 48 kHz stereo i16 sound in `pcm` (room for `cap`),
 // 0 at the end, or an AVERROR. `*at_ms` is its time from the stream's start, or -1.
@@ -230,6 +289,7 @@ int sx_next(struct sx *s, uint32_t *out, int out_w, int out_h, int16_t *pcm, int
             continue;
         }
         if (r < 0) return r;
+        if (s->packet->stream_index == s->subtitle) subtitle_packet(s);
         struct decoder *d = s->packet->stream_index == s->video.stream ? &s->video
                           : s->packet->stream_index == s->audio.stream ? &s->audio : NULL;
         if (d && !d->done) r = avcodec_send_packet(d->codec, s->packet);

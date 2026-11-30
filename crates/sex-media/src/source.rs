@@ -13,6 +13,8 @@ pub trait Source {
     /// previously buffered bytes or pictures.
     /// Returns true while a request can make progress on another turn.
     fn poll(&mut self) -> bool { false }
+    /// Playback reached EOF. Release speculative I/O while retaining seek/replay.
+    fn playback_finished(&mut self) {}
     /// The stream's length in bytes, if known.
     fn len(&self) -> Option<u64>;
     /// Read bytes at `at` into `out`; how many, 0 at the end, or `None` on an error.

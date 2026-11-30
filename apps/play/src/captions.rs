@@ -44,7 +44,38 @@ pub fn load(window: &mut Window, video: &[u8], given: Option<&[u8]>) -> Option<(
     None
 }
 
-pub enum Control { Toggle, Seek(u32) }
+#[path = "transport.rs"]
+mod transport;
+pub use transport::Control;
+use transport::{Layout, Rect};
+
+pub struct TrackMenu<'a> {
+    pub title: &'a str,
+    pub labels: &'a [String],
+    pub selected: Option<usize>,
+    pub focus: usize,
+}
+pub struct Transport<'a> {
+    pub time: &'a str,
+    pub progress: u32,
+    pub paused: bool,
+    pub seekable: bool,
+    pub volume: u32,
+    pub muted: bool,
+    pub captions_available: bool,
+    pub captions_on: bool,
+    pub audio_tracks: usize,
+    pub hover: Option<Control>,
+    pub menu: Option<&'a TrackMenu<'a>>,
+}
+
+struct Label {
+    text: String,
+    size: usize,
+    width: usize,
+    height: usize,
+    pixels: Vec<u8>,
+}
 
 pub struct Painter {
     font: Font<'static>,
@@ -52,13 +83,22 @@ pub struct Painter {
     glyph: Vec<u8>,
     line: Vec<u8>,
     line_w: usize,
+    labels: Vec<Label>,
     /// The text drawn last, to skip work when it did not change (and for logs).
     pub shown: String,
 }
 
 impl Painter {
     pub fn new() -> Option<Painter> {
-        Some(Painter { font: Font::new(sex_font::GEIST_SANS)?, acc: Vec::new(), glyph: Vec::new(), line: Vec::new(), line_w: 0, shown: String::new() })
+        Some(Painter {
+            font: Font::new(sex_font::GEIST_SANS)?,
+            acc: Vec::new(),
+            glyph: Vec::new(),
+            line: Vec::new(),
+            line_w: 0,
+            labels: Vec::new(),
+            shown: String::new(),
+        })
     }
 
     /// Draws `text` (lines split by '\n') over `px`, a `w` x `h` picture, with its
@@ -78,50 +118,253 @@ impl Painter {
         }
     }
 
-    /// The controls band over the bottom of the picture, in Weft's dark style: a
-    /// translucent surface strip, a progress track with the accent fill and a knob
-    /// (`progress` in thousandths), and `text` centred in it.
-    pub fn controls(&mut self, px: &mut [u32], w: usize, h: usize, text: &str, progress: u32, paused: bool) {
-        if w < 32 || h < 32 { return; }
-        let px_size = (h / 22).max(11);
-        let line_h = self.line_height(px_size);
-        let top = h.saturating_sub(self.controls_band(h));
-        for y in top..h {
-            for p in &mut px[y * w..(y + 1) * w] { *p = blend(*p, style::SURFACE, 210); }
+    /// A full-width transport over the picture. Its layout also defines pointer targets.
+    pub fn controls(&mut self, px: &mut [u32], w: usize, h: usize, state: &Transport<'_>) {
+        if w < 32 || h < 32 || px.len() < w.saturating_mul(h) {
+            return;
         }
-        let (x0, x1) = self.track_bounds(w, h);
-        let center = (x0 / 2, (top + h) / 2);
-        let radius = (self.controls_band(h) / 5).clamp(3, 10) as i32;
-        for dy in -radius..=radius {
-            for dx in -radius..=radius {
-                let ink = if paused { dx <= radius - 2 * dy.abs() } else { dx.abs() > radius / 3 };
-                if ink {
-                    let x = (center.0 as i32 + dx) as usize;
-                    let y = (center.1 as i32 + dy) as usize;
-                    if x < w && y < h { px[y * w + x] = 0x00ff_ffff; }
+        let l = Layout::new(w, h);
+        let mut c = Canvas {
+            px,
+            w: w as i32,
+            h: h as i32,
+        };
+        let band = (h as i32 - l.top).max(1);
+        for y in l.top..h as i32 {
+            let t = (y - l.top) as u32 * 255 / band as u32;
+            let opacity = 246 * t * (510 - t) / (255 * 255);
+            for p in &mut c.px[y as usize * w..(y as usize + 1) * w] {
+                *p = blend(*p, 0x0009_0b10, opacity);
+            }
+        }
+        let hovered = |control| state.hover == Some(control);
+        let seeking = matches!(state.hover, Some(Control::Seek(_)));
+        c.slider(l.seek, state.progress, 1000, state.seekable, seeking, true);
+        c.button(l.play, hovered(Control::Toggle), true);
+        let ink = 0x00f1_f5f9;
+        let dim = 0x0082_93a8;
+        let accent = 0x0038_bdf8;
+        let (x, y) = (l.play.cx(), l.play.cy());
+        if state.paused {
+            for dy in -7i32..=7 {
+                c.rect(Rect::new(x - 4, y + dy, 12 - dy.abs() * 3 / 2, 1), ink, 255);
+            }
+        } else {
+            c.round(Rect::new(x - 5, y - 6, 4, 13), 1, ink, 255);
+            c.round(Rect::new(x + 2, y - 6, 4, 13), 1, ink, 255);
+        }
+        c.button(l.mute, hovered(Control::Mute), false);
+        let (x, y) = (l.mute.cx(), l.mute.cy());
+        c.round(Rect::new(x - 8, y - 3, 5, 7), 1, ink, 255);
+        for dx in 0..5 {
+            c.rect(Rect::new(x - 5 + dx, y - 3 - dx, 1, 7 + 2 * dx), ink, 255);
+        }
+        if state.muted || state.volume == 0 {
+            c.stroke(x + 3, y - 3, x + 9, y + 3, ink);
+            c.stroke(x + 3, y + 3, x + 9, y - 3, ink);
+        } else {
+            c.stroke(x + 2, y - 3, x + 4, y, ink);
+            c.stroke(x + 4, y, x + 2, y + 3, ink);
+            if state.volume > 45 {
+                c.stroke(x + 5, y - 6, x + 8, y - 2, ink);
+                c.stroke(x + 8, y - 2, x + 8, y + 2, ink);
+                c.stroke(x + 8, y + 2, x + 5, y + 6, ink);
+            }
+        }
+        if l.volume.w > 0 {
+            c.slider(
+                l.volume,
+                if state.muted { 0 } else { state.volume },
+                100,
+                true,
+                matches!(state.hover, Some(Control::Volume(_))),
+                false,
+            );
+        }
+        let type_size = if w < 420 { 12 } else { 14 };
+        // Keep the elapsed clock intact before dropping the duration on very narrow surfaces.
+        let fits_time = |s: &str| {
+            self.layout_width(s, (type_size * 64) as u32) / i64::from(FX) + 6 <= i64::from(l.time.w)
+        };
+        let elapsed = state.time.split(" / ").next().unwrap_or(state.time);
+        let clock = if fits_time(state.time) {
+            state.time
+        } else if fits_time(elapsed) {
+            elapsed
+        } else {
+            ""
+        };
+        if !clock.is_empty() {
+            self.label(&mut c, l.time, clock, type_size, ink, false);
+        }
+        c.button(
+            l.cc,
+            hovered(Control::Captions) && state.captions_available,
+            false,
+        );
+        let cc = Rect::new(l.cc.cx() - 12, l.cc.cy() - 8, 24, 16);
+        let cc_ink = if state.captions_on {
+            accent
+        } else if state.captions_available {
+            ink
+        } else {
+            dim
+        };
+        c.round(cc, 4, cc_ink, 250);
+        c.round(Rect::new(cc.x + 1, cc.y + 1, 22, 14), 3, 0x0014_1b29, 255);
+        self.label(&mut c, cc, "CC", 10, cc_ink, true);
+        if state.captions_on {
+            c.round(
+                Rect::new(cc.cx() - 5, cc.y + cc.h + 3, 10, 2),
+                1,
+                accent,
+                255,
+            );
+        }
+        c.button(
+            l.audio,
+            hovered(Control::Audio) && state.audio_tracks > 0,
+            false,
+        );
+        for (i, height) in [7, 13, 18, 10, 5].into_iter().enumerate() {
+            c.round(
+                Rect::new(
+                    l.audio.cx() - 9 + i as i32 * 4,
+                    l.audio.cy() - height / 2,
+                    2,
+                    height,
+                ),
+                1,
+                if state.audio_tracks > 0 { ink } else { dim },
+                255,
+            );
+        }
+        if let Some(menu) = state.menu {
+            let (panel, first, n) = l.menu_rows(menu.labels.len(), menu.focus);
+            c.round(panel, 9, 0x0033_455a, 254);
+            c.round(
+                Rect::new(panel.x + 1, panel.y + 1, panel.w - 2, panel.h - 2),
+                8,
+                0x0014_1b29,
+                255,
+            );
+            self.label(
+                &mut c,
+                Rect::new(panel.x + 10, panel.y + 4, panel.w - 20, l.menu_row),
+                menu.title,
+                12,
+                0x00a5_b5c8,
+                false,
+            );
+            for (row, label) in menu.labels.iter().skip(first).take(n).enumerate() {
+                let index = first + row;
+                let r = Rect::new(
+                    panel.x + 4,
+                    panel.y + 4 + (row as i32 + 1) * l.menu_row,
+                    panel.w - 8,
+                    l.menu_row,
+                );
+                if index == menu.focus {
+                    c.round(r, 5, 0x0021_3448, 255);
+                }
+                if menu.selected == Some(index) {
+                    c.stroke(r.x + 7, r.cy(), r.x + 10, r.cy() + 3, accent);
+                    c.stroke(r.x + 10, r.cy() + 3, r.x + 16, r.cy() - 4, accent);
+                }
+                self.label(
+                    &mut c,
+                    Rect::new(r.x + 22, r.y, r.w - 28, r.h),
+                    label,
+                    13,
+                    ink,
+                    false,
+                );
+            }
+        } else if let Some((r, label)) = match state.hover {
+            Some(Control::Toggle) => Some((l.play, if state.paused { "Play" } else { "Pause" })),
+            Some(Control::Mute) => Some((l.mute, if state.muted { "Unmute" } else { "Mute" })),
+            Some(Control::Captions) => Some((
+                l.cc,
+                if state.captions_available {
+                    "Subtitles"
+                } else {
+                    "No subtitles"
+                },
+            )),
+            Some(Control::Audio) => Some((
+                l.audio,
+                if state.audio_tracks > 0 {
+                    "Audio tracks"
+                } else {
+                    "No audio tracks"
+                },
+            )),
+            _ => None,
+        } {
+            let width = (label.len() as i32 * 7 + 16).min(w as i32);
+            let bubble = Rect::new(
+                (r.cx() - width / 2).clamp(0, w as i32 - width),
+                l.seek.y - 24,
+                width,
+                22,
+            );
+            c.round(bubble, 5, 0x0014_1b29, 248);
+            self.label(&mut c, bubble, label, 11, ink, true);
+        }
+    }
+
+    fn label(
+        &mut self,
+        c: &mut Canvas<'_>,
+        rect: Rect,
+        text: &str,
+        size: usize,
+        color: u32,
+        center: bool,
+    ) {
+        if rect.w <= 0 || rect.h <= 0 {
+            return;
+        }
+        let index = if let Some(i) = self
+            .labels
+            .iter()
+            .position(|l| l.text == text && l.size == size)
+        {
+            i
+        } else {
+            if self.labels.len() >= 40 {
+                self.labels.remove(0);
+            }
+            self.render(text, size);
+            self.labels.push(Label {
+                text: String::from(text),
+                size,
+                width: self.line_w,
+                height: self.line_height(size),
+                pixels: self.line.clone(),
+            });
+            self.labels.len() - 1
+        };
+        let l = &self.labels[index];
+        let dx = if center {
+            ((rect.w - l.width as i32) / 2).max(0)
+        } else {
+            0
+        };
+        let dy = (rect.h - l.height as i32) / 2;
+        for y in 0..l.height {
+            for x in 0..l.width.min((rect.w - dx) as usize) {
+                let coverage = l.pixels[y * l.width + x];
+                if coverage != 0 {
+                    c.pixel(
+                        rect.x + dx + x as i32,
+                        rect.y + dy + y as i32,
+                        color,
+                        u32::from(coverage),
+                    );
                 }
             }
         }
-        let done = x0 + (x1 - x0) * progress.min(1000) as usize / 1000;
-        let ty = top + 4;
-        for y in ty..(ty + 3).min(h) {
-            for x in x0..x1 { px[y * w + x] = if x < done { style::ACCENT } else { style::TRACK }; }
-        }
-        // The knob: a small disc on the played end.
-        let r = 4i64;
-        for dy in -r..=r {
-            for dx in -r..=r {
-                if dx * dx + dy * dy > r * r { continue; }
-                let (x, y) = (done as i64 + dx, ty as i64 + 1 + dy);
-                if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h { px[y as usize * w + x as usize] = style::ACCENT; }
-            }
-        }
-        if self.shown != text || self.line_w == 0 || self.line.len() != self.line_w * line_h {
-            self.render(text, px_size);
-        }
-        let lw = self.line_w;
-        let left = x0 + x1.saturating_sub(x0 + lw) / 2;
-        composite(px, w, h, &self.line, lw, line_h, left, top + 10, false);
     }
 
     /// A card in the lower right of the picture, above the controls band: `text`
@@ -158,26 +401,25 @@ impl Painter {
         }
     }
 
-    fn track_bounds(&self, w: usize, h: usize) -> (usize, usize) {
-        let right = w.saturating_sub((w / 40).max(6));
-        (self.controls_band(h).clamp(24, 64).min(right.saturating_sub(1)), right)
-    }
-
     pub fn control_hit(&self, w: usize, h: usize, x: i16, y: i16) -> Option<Control> {
-        if w < 32 || h < 32 || x < 0 || y < 0 { return None; }
-        let (x, y) = (x as usize, y as usize);
-        let top = h.saturating_sub(self.controls_band(h));
-        if x >= w || y < top || y >= h { return None; }
-        let (left, right) = self.track_bounds(w, h);
-        if x < left { return Some(Control::Toggle); }
-        if x <= right && y < top + 15 {
-            return Some(Control::Seek(((x - left) * 1000 / (right - left)) as u32));
-        }
-        None
+        Layout::new(w, h).hit(x, y)
     }
-
-    /// The height of the controls band over a picture `h` pixels high.
-    pub fn controls_band(&self, h: usize) -> usize { self.line_height((h / 22).max(11)) + 14 }
+    pub fn drag_value(&self, w: usize, h: usize, x: i16, control: Control) -> Control {
+        Layout::new(w, h).drag(x, control)
+    }
+    pub fn menu_hit(
+        &self,
+        w: usize,
+        h: usize,
+        x: i16,
+        y: i16,
+        menu: &TrackMenu<'_>,
+    ) -> Option<usize> {
+        Layout::new(w, h).menu_hit(x, y, menu.labels.len(), menu.focus)
+    }
+    pub fn controls_band(&self, h: usize) -> usize {
+        transport::band(h)
+    }
 
     fn line_height(&self, px_size: usize) -> usize {
         let size = (px_size * 64) as u32;
@@ -233,12 +475,107 @@ impl Painter {
     }
 }
 
+struct Canvas<'a> {
+    px: &'a mut [u32],
+    w: i32,
+    h: i32,
+}
+impl Canvas<'_> {
+    fn pixel(&mut self, x: i32, y: i32, color: u32, alpha: u32) {
+        if x >= 0 && x < self.w && y >= 0 && y < self.h {
+            let i = (y * self.w + x) as usize;
+            self.px[i] = blend(self.px[i], color, alpha);
+        }
+    }
+    fn rect(&mut self, r: Rect, color: u32, alpha: u32) {
+        self.round(r, 0, color, alpha);
+    }
+    fn round(&mut self, r: Rect, radius: i32, color: u32, alpha: u32) {
+        if r.w == 0 || r.h == 0 {
+            return;
+        }
+        let radius = radius.min(r.w / 2).min(r.h / 2);
+        for y in r.y.max(0)..(r.y + r.h).min(self.h) {
+            for x in r.x.max(0)..(r.x + r.w).min(self.w) {
+                let dx = (r.x + radius - x).max(x - (r.x + r.w - radius - 1)).max(0);
+                let dy = (r.y + radius - y).max(y - (r.y + r.h - radius - 1)).max(0);
+                let distance = dx * dx + dy * dy;
+                if distance <= radius * radius {
+                    self.pixel(x, y, color, alpha);
+                }
+            }
+        }
+    }
+    fn stroke(&mut self, x: i32, y: i32, ex: i32, ey: i32, color: u32) {
+        let n = (ex - x).abs().max((ey - y).abs()).max(1);
+        for i in 0..=n {
+            self.rect(
+                Rect::new(x + (ex - x) * i / n, y + (ey - y) * i / n, 2, 2),
+                color,
+                255,
+            );
+        }
+    }
+    fn button(&mut self, r: Rect, hover: bool, primary: bool) {
+        let d = (r.h - 4).min(r.w - 2).clamp(0, 34);
+        if hover || primary {
+            let color = if hover { 0x0027_4255 } else { 0x0015_2835 };
+            self.round(
+                Rect::new(r.cx() - d / 2, r.cy() - d / 2, d, d),
+                d / 2,
+                color,
+                245,
+            );
+        }
+    }
+    fn slider(&mut self, r: Rect, value: u32, max: u32, enabled: bool, hover: bool, seek: bool) {
+        if r.w <= 0 {
+            return;
+        }
+        let y = r.cy();
+        let thickness = if hover {
+            5
+        } else if seek {
+            4
+        } else {
+            3
+        };
+        let x = r.x + ((r.w - 1) as u32 * value.min(max) / max) as i32;
+        self.round(
+            Rect::new(r.x, y - thickness / 2, r.w, thickness),
+            2,
+            0x0068_798d,
+            220,
+        );
+        if enabled {
+            self.round(
+                Rect::new(r.x, y - thickness / 2, x - r.x + 1, thickness),
+                2,
+                if seek { 0x0038_bdf8 } else { 0x00e0_eaf4 },
+                255,
+            );
+            let d = if hover {
+                12
+            } else if seek {
+                8
+            } else {
+                7
+            };
+            self.round(
+                Rect::new(x - d / 2, y - d / 2, d, d),
+                d / 2,
+                0x00f1_f5f9,
+                255,
+            );
+        }
+    }
+}
+
 /// Weft's dark theme (crates/weft/src/theme.rs): the default accent as dark grounds
 /// show it, the surface and the track colour, and the corner radius.
 pub mod style {
     pub const ACCENT: u32 = 0x00DB_4A7E;
     pub const SURFACE: u32 = 0x0026_232B;
-    pub const TRACK: u32 = 0x0045_404C;
     pub const RADIUS: usize = 6;
 }
 

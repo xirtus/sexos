@@ -16,3 +16,5 @@ rustc --edition=2021 --test apps/play/src/viewport.rs -o "$TEST_DIR/qupid-viewpo
 "$TEST_DIR/qupid-viewport"
 rustc --edition=2021 --test apps/play/src/torrent_file.rs -o "$TEST_DIR/qupid-torrent-file"
 "$TEST_DIR/qupid-torrent-file"
+rustc --edition=2021 --test apps/play/src/transport.rs -o "$TEST_DIR/qupid-transport"
+"$TEST_DIR/qupid-transport"

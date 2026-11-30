@@ -30,6 +30,8 @@ mod thumb;
 mod torrent_file;
 
 use alloc::boxed::Box;
+use alloc::string::String;
+use captions::Control;
 use alloc::vec::Vec;
 use sex_app::{files, Event, Window};
 use sex_episodes::segments::{from_chapters, skip_at, Chapter, Segment, UpNext, UpNextCard};
@@ -80,6 +82,7 @@ const SWINGERS_STORAGE_ERROR: &str = "Swingers could not write the video. Check 
 struct HttpSource {
     torrent: Option<torrent_file::TorrentFile>,
     local_reads: u32,
+    last_report: Option<(u32,u32,u32)>,
     ahead: alloc::collections::VecDeque<HttpPiece>,
     pending: Option<RangeRead>,
     previous: Option<HttpPiece>,
@@ -124,7 +127,7 @@ struct RangeRead {
 impl HttpSource {
     fn open(window: &mut Window, url: &str, request_headers: sex_fetch::media_headers::MediaHeaders, torrent: Option<torrent_file::TorrentFile>) -> Result<Self, alloc::string::String> {
         let mut source = Self {
-            torrent, local_reads: 0,
+            torrent, local_reads: 0, last_report: None,
             ahead: Default::default(),
             pending: None,
             previous: None,
@@ -379,12 +382,19 @@ impl HttpSource {
 
 impl Drop for HttpSource {
     fn drop(&mut self) {
-        self.cancel_ahead();
-        sex_pdx::serial_record!("[play.http.ranges] foreground={} prefetched={} local_reads={}", self.foreground_ranges, self.prefetched_ranges, self.local_reads);
+        self.playback_finished();
     }
 }
 
 impl Source for HttpSource {
+    fn playback_finished(&mut self) {
+        self.cancel_ahead();
+        let counts = (self.foreground_ranges, self.prefetched_ranges, self.local_reads);
+        if self.last_report != Some(counts) {
+            sex_pdx::serial_record!("[play.http.ranges] foreground={} prefetched={} local_reads={}", counts.0, counts.1, counts.2);
+            self.last_report = Some(counts);
+        }
+    }
     fn poll(&mut self) -> bool {
         self.pump_ahead();
         self.pending.is_some()
@@ -606,7 +616,7 @@ fn fail(window: &mut Window, why: &[u8]) {
 const SEEK_MS: i64 = 5000;
 
 /// Subtitles, while shown.
-struct Subs { track: sex_media::subtitles::Track, painter: captions::Painter, on: bool, text: alloc::string::String }
+struct Subs { label: String, track: sex_media::subtitles::Track, painter: captions::Painter, on: bool, text: alloc::string::String }
 
 /// How one item of the playlist ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -621,6 +631,15 @@ struct Ui {
     controls: Option<captions::Painter>,
     controls_until: u64,
     controls_hovered: bool,
+    hover: Option<Control>,
+    drag: Option<Control>,
+    menu: Option<Control>,
+    focus: usize,
+    audio_labels: Vec<String>,
+    subtitle_labels: Vec<String>,
+    embedded_painter: Option<captions::Painter>,
+    embedded_text: String,
+    volume: u8,
     /// This item and how many there are.
     item: (usize, usize),
     /// The time shown last, so a paused picture is drawn again only when it changes.
@@ -642,6 +661,55 @@ struct Ui {
     sound_menu: Option<usize>,
     /// Boost, equalizer and dialogue lift, kept from item to item.
     effects: AudioDspConfig,
+}
+
+impl Ui {
+    fn menu_view(&self, player: &Player) -> Option<captions::TrackMenu<'_>> {
+        let (title, labels, selected) = match self.menu? {
+            Control::Audio => ("Audio tracks", &self.audio_labels, player.audio_tracks().1),
+            Control::Captions => {
+                let sidecar = self.subs.is_some() as usize;
+                let selected = if self.subs.as_ref().is_some_and(|s| s.on) { 1 }
+                    else { player.subtitle_track().map_or(0, |n| 1 + sidecar + n) };
+                ("Subtitles", &self.subtitle_labels, Some(selected))
+            }
+            _ => return None,
+        };
+        Some(captions::TrackMenu { title, labels, selected, focus: self.focus })
+    }
+
+    fn choose_track(&mut self, player: &mut Player, row: usize) {
+        match self.menu {
+            Some(Control::Audio) if row < self.audio_labels.len() => {
+                let ok = player.audio_tracks().1 == Some(row) || player.set_audio_track(row).is_ok();
+                sex_pdx::serial_record!("[play.audio.track] track={} of={} ok={}", row, self.audio_labels.len(), ok as u8);
+            }
+            Some(Control::Captions) if row < self.subtitle_labels.len() => {
+                let sidecar = self.subs.is_some() as usize;
+                let embedded = row.checked_sub(1 + sidecar);
+                if player.set_subtitle_track(embedded).is_ok() {
+                    if let Some(subs) = self.subs.as_mut() { subs.on = row == 1; }
+                    sex_pdx::serial_record!("[play.subtitles] on={} track={}", (row != 0) as u8, row);
+                }
+            }
+            _ => {}
+        }
+        self.menu = None;
+    }
+
+    fn volume(&mut self, player: &mut Player, percent: u32) {
+        self.volume = percent.min(100) as u8;
+        self.muted = false;
+        player.set_volume(self.volume);
+        player.set_muted(false);
+        sex_pdx::serial_record!("[play.volume] percent={}", self.volume);
+    }
+
+    fn mute(&mut self, player: &mut Player) {
+        self.muted = !self.muted;
+        player.set_muted(self.muted);
+        sex_pdx::serial_record!("[qupid.muted] {}", self.muted as u8);
+    }
 }
 
 const SOUND_ROWS: usize = 3;
@@ -744,7 +812,7 @@ fn present(window: &mut Window, player: &mut Player, ui: &mut Ui, at_ms: i64) {
     if !ui.viewport.draw(pixels, (w, h), player.picture(), player.size(), display_aspect(player)) {
         return;
     }
-    let showing = player.paused() || ui.controls_hovered || sex_pdx::get_ticks() < ui.controls_until;
+    let showing = (player.paused() && !player.ended()) || ui.controls_hovered || ui.drag.is_some() || ui.menu.is_some() || sex_pdx::get_ticks() < ui.controls_until;
     // Captions sit above the controls band while it shows, never under it.
     let reserve = match (ui.controls.as_ref(), showing) { (Some(c), true) => c.controls_band(h), _ => 0 };
     if let Some(s) = ui.subs.as_mut().filter(|s| s.on) {
@@ -757,17 +825,38 @@ fn present(window: &mut Window, player: &mut Player, ui: &mut Ui, at_ms: i64) {
         s.painter.draw(pixels, w, h, &text, reserve);
         s.text = text;
     }
-    if let (Some(c), true) = (ui.controls.as_mut(), showing) {
+    if player.subtitle_track().is_some() {
+        player.embedded_subtitle_at(at_ms.max(0) as u64, &mut ui.embedded_text);
+        if let Some(painter) = ui.embedded_painter.as_mut() {
+            if painter.shown != ui.embedded_text {
+                sex_pdx::serial_record!("[play.caption] at_ms={} text={}", at_ms, ui.embedded_text.replace('\n', " / "));
+                painter.shown.clone_from(&ui.embedded_text);
+            }
+            painter.draw(pixels, w, h, &ui.embedded_text, reserve);
+        }
+    }
+    if showing && ui.controls.is_some() {
         use core::fmt::Write;
         let mut text = alloc::string::String::new();
         text.push_str(if player.paused() { "Paused  " } else { "Playing  " });
-        clock(&mut text, at_ms.max(0) as u64);
         let total = player.duration_ms();
+        let at = match ui.drag { Some(Control::Seek(n)) => total.saturating_mul(u64::from(n)) / 1000,
+            _ if player.ended() => total, _ => at_ms.max(0) as u64 };
+        let time_start = text.len();
+        clock(&mut text, at);
         if total > 0 { text.push_str(" / "); clock(&mut text, total); }
         if ui.item.1 > 1 { let _ = write!(text, "   {} of {}", ui.item.0 + 1, ui.item.1); }
         if player.speed() != 100 { let _ = write!(text, "   {}%", player.speed()); }
-        let progress = if total > 0 { (at_ms.max(0) as u64).min(total) * 1000 / total } else { 0 };
-        c.controls(pixels, w, h, &text, progress as u32, player.paused());
+        let progress = at.min(total).saturating_mul(1000).checked_div(total).unwrap_or(0);
+        let mut painter = ui.controls.take().unwrap();
+        let menu = ui.menu_view(player);
+        painter.controls(pixels, w, h, &captions::Transport { time: &text[time_start..], progress: progress as u32,
+            paused: player.paused() || player.ended(), seekable: total > 0, volume: u32::from(ui.volume),
+            muted: ui.muted, captions_available: ui.subtitle_labels.len() > 1,
+            captions_on: ui.subs.as_ref().is_some_and(|s| s.on) || player.subtitle_track().is_some(),
+            audio_tracks: ui.audio_labels.len(), hover: ui.hover, menu: menu.as_ref() });
+        ui.controls = Some(painter);
+        let c = ui.controls.as_mut().unwrap();
         if text != c.shown {
             sex_pdx::serial_record!("[play.controls] text={}", text);
             c.shown = text;
@@ -787,7 +876,7 @@ fn present(window: &mut Window, player: &mut Player, ui: &mut Ui, at_ms: i64) {
 }
 
 fn toggle_pause(player: &mut Player) {
-    if player.paused() { player.play() } else { player.pause() }
+    if player.paused() || player.ended() { player.play() } else { player.pause() }
     sex_pdx::serial_record!("[play.paused] {}", player.paused() as u8);
 }
 
@@ -800,38 +889,73 @@ fn keys(window: &mut Window, player: &mut Player, ui: &mut Ui) -> Option<Outcome
             Event::Resize { .. } => resized = true,
             Event::Pointer(p) => {
                 use sex_pdx::app_pointer::Kind;
+                let (w, h) = window.size();
                 if p.kind == Kind::Leave {
                     ui.controls_hovered = false;
+                    any |= ui.hover.take().is_some();
                     continue;
                 }
-                let (w, h) = window.size();
-                ui.controls_hovered = p.x >= 0 && p.y >= 0 && (p.x as usize) < w && (p.y as usize) < h
-                    && ui.controls.as_ref().is_some_and(|c| p.y as usize >= h.saturating_sub(c.controls_band(h)));
-                let now = sex_pdx::get_ticks();
-                let hidden = !player.paused() && now >= ui.controls_until;
-                ui.controls_until = now + CONTROLS_MS;
-                any |= hidden;
-                if p.kind == (Kind::Down { button: 0 }) {
-                    if let Some(c) = &ui.controls {
-                        match c.control_hit(w, h, p.x, p.y) {
-                            Some(captions::Control::Toggle) => {
-                                toggle_pause(player);
-                                any = true;
-                            }
-                            Some(captions::Control::Seek(permille)) if player.duration_ms() > 0 => {
-                                let to = player.duration_ms().saturating_mul(permille as u64) / 1000;
-                                sex_pdx::serial_record!("[play.seek] to_ms={}", to);
-                                player.seek(to);
-                                any = true;
-                            }
-                            _ => {}
+                let Some(c) = ui.controls.as_ref() else { continue };
+                let hit = c.control_hit(w, h, p.x, p.y);
+                let choice = ui.menu_view(player).and_then(|menu| c.menu_hit(w, h, p.x, p.y, &menu));
+                ui.controls_hovered = p.y >= 0 && (p.y as usize) >= h.saturating_sub(c.controls_band(h)) && (p.y as usize) < h;
+                any |= ui.hover != hit || sex_pdx::get_ticks() >= ui.controls_until;
+                ui.hover = hit;
+                ui.controls_until = sex_pdx::get_ticks() + CONTROLS_MS;
+                if let Some(control) = ui.drag {
+                    let value = c.drag_value(w, h, p.x, control);
+                    let released = p.kind == (Kind::Up { button: 0 }) || (p.kind == Kind::Move && p.buttons & 1 == 0);
+                    ui.drag = if released { None } else { Some(value) };
+                    any |= value != control || released;
+                    match value {
+                        Control::Volume(n) if n != u32::from(ui.volume) || ui.muted => ui.volume(player, n),
+                        Control::Seek(n) if released => {
+                            let to = player.duration_ms().saturating_mul(u64::from(n)) / 1000;
+                            sex_pdx::serial_record!("[play.seek] to_ms={}", to);
+                            let replay = player.ended();
+                            player.seek(to);
+                            if replay { player.play(); }
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                if p.kind == Kind::Move {
+                    if let Some(row) = choice { any |= ui.focus != row; ui.focus = row; }
+                }
+                if p.kind != (Kind::Down { button: 0 }) { continue; }
+                any = true;
+                if let Some(row) = choice { ui.choose_track(player, row); continue; }
+                if ui.menu.is_some() && ui.menu != hit { ui.menu = None; }
+                match hit {
+                    Some(Control::Toggle) => toggle_pause(player),
+                    Some(control @ Control::Seek(_)) if player.duration_ms() > 0 => { ui.drag = Some(control); }
+                    Some(control @ Control::Volume(n)) => { ui.drag = Some(control); ui.volume(player,n); }
+                    Some(Control::Mute) => ui.mute(player),
+                    Some(control @ (Control::Captions | Control::Audio)) => {
+                        let enabled = if control == Control::Audio { !ui.audio_labels.is_empty() } else { ui.subtitle_labels.len() > 1 };
+                        if enabled {
+                            ui.menu = if ui.menu == Some(control) { None } else { Some(control) };
+                            ui.focus = ui.menu_view(player).and_then(|m| m.selected).unwrap_or(0);
+                            sex_pdx::serial_record!("[play.track.menu] control={:?} open={}", control, ui.menu.is_some() as u8);
                         }
                     }
+                    _ => {}
                 }
             }
             Event::Close => return Some(Outcome::Closed),
             Event::Key(k) => {
                 any = true;
+                if let Some(menu) = ui.menu_view(player) {
+                    let n = menu.labels.len();
+                    match k.code {
+                        0x48 | 0x67 => { ui.focus = ui.focus.saturating_sub(1); continue; }
+                        0x50 | 0x6C => { ui.focus = (ui.focus + 1).min(n.saturating_sub(1)); continue; }
+                        0x1C => { ui.choose_track(player, ui.focus); continue; }
+                        0x01 => { ui.menu = None; continue; }
+                        _ => {}
+                    }
+                }
                 // The sound menu takes the arrows while it is open.
                 if let Some(row) = ui.sound_menu {
                     let mut changed = false;
@@ -920,9 +1044,7 @@ fn keys(window: &mut Window, player: &mut Player, ui: &mut Ui) -> Option<Outcome
                 }
                 // M: mute or unmute this program.
                 0x32 => {
-                    ui.muted = !ui.muted;
-                    player.set_muted(ui.muted);
-                    sex_pdx::serial_record!("[qupid.muted] {}", ui.muted as u8);
+                    ui.mute(player);
                 }
                 // N and the next key: the next item; P and the previous key: back to
                 // this item's start, or the item before when near its start.
@@ -932,10 +1054,11 @@ fn keys(window: &mut Window, player: &mut Player, ui: &mut Ui) -> Option<Outcome
                     player.seek(0);
                 }
                 // S: subtitles on or off.
-                0x1F => if let Some(s) = ui.subs.as_mut() {
-                    s.on = !s.on;
-                    sex_pdx::serial_record!("[play.subtitles] on={}", s.on as u8);
-                },
+                0x1F if ui.subtitle_labels.len() > 1 => {
+                    ui.menu = Some(Control::Captions);
+                    let current = ui.menu_view(player).and_then(|m| m.selected).unwrap_or(0);
+                    ui.choose_track(player, if current == 0 { 1 } else { 0 });
+                }
                 // A: the next sound track.
                 0x1E => {
                     let (n, now) = player.audio_tracks();
@@ -1003,6 +1126,17 @@ fn play(window: &mut Window, src: Box<dyn Source>, ui: &mut Ui, start_ms: u64, f
         sex_pdx::serial_record!("[qupid.upnext.armed] from_ms={} label={}", c.from_ms.map_or(-1, |m| m as i64), ui.next_label.as_deref().unwrap_or(""));
     }
     let mut player = Player::new(dec, w, h, true, false);
+    ui.drag = None;
+    ui.menu = None;
+    ui.hover = None;
+    ui.controls_hovered = false;
+    ui.audio_labels = player.audio_track_labels();
+    ui.subtitle_labels = alloc::vec![String::from("Off")];
+    if let Some(sidecar) = &ui.subs { ui.subtitle_labels.push(sidecar.label.clone()); }
+    let embedded = player.subtitle_track_labels();
+    ui.embedded_painter = if embedded.is_empty() { None } else { captions::Painter::new() };
+    ui.subtitle_labels.extend(embedded);
+    player.set_volume(ui.volume);
     if ui.muted { player.set_muted(true); }
     player.set_sound_effects(ui.effects);
     if info.sample_rate > 0 && !player.has_sound() {
@@ -1025,7 +1159,7 @@ fn play(window: &mut Window, src: Box<dyn Source>, ui: &mut Ui, start_ms: u64, f
     let mut stalled = false;
     let mut saved_at = sex_pdx::get_ticks();
     let mut flash = false;
-    let outcome = loop {
+    let outcome = 'playing: loop {
         if let Some(o) = keys(window, &mut player, ui) { break o; }
         if let Some(card) = ui.up_next.as_mut() {
             match card.at(player.time_ms().max(0) as u64) {
@@ -1054,14 +1188,14 @@ fn play(window: &mut Window, src: Box<dyn Source>, ui: &mut Ui, start_ms: u64, f
                 if n == 0 { ui.controls_until = sex_pdx::get_ticks() + CONTROLS_MS; }
                 // Display still reads the other page: drop this picture rather than
                 // hold up decoding and sound until it is done.
-                if window.ready() { present(window, &mut player, ui, at_ms); }
+                if player.paused() || window.ready() { present(window, &mut player, ui, at_ms); }
                 // A picture that turns bright in the middle is logged with the tick it
                 // was shown at: the A/V sync gate lines these up with its beeps.
                 let mid = player.picture().get((h / 2) * w + w / 2).copied().unwrap_or(0);
                 let bright = (mid >> 16 & 0xFF) + (mid >> 8 & 0xFF) + (mid & 0xFF) > 600;
                 if bright && !flash { sex_pdx::serial_record!("[play.flash] at_ms={} tick={} played={}", at_ms, sex_pdx::get_ticks(), player.played()); }
                 flash = bright;
-                if n < 3 || n % 10 == 0 {
+                if n < 3 || n % 10 == 0 || player.paused() {
                     let px = player.picture();
                     let hash = px.iter().fold(0xcbf2_9ce4_8422_2325u64, |a, &p| (a ^ p as u64).wrapping_mul(0x100_0000_01b3));
                     sex_pdx::serial_record!("[play.frame] n={} at_ms={} hash={:016x} probe={:06x}", n, at_ms, hash, px[(h / 2) * w + 3 * w / 4] & 0xFF_FFFF);
@@ -1078,6 +1212,25 @@ fn play(window: &mut Window, src: Box<dyn Source>, ui: &mut Ui, start_ms: u64, f
             Step::Paused => {
                 // Controls fade a moment after the last key even while paused.
                 let _ = sex_pdx::sys_wait_self_ticks(30);
+            }
+            Step::Ended if final_item && !player.picture().is_empty() && player.error().is_none() => {
+                sex_pdx::serial_record!("[play.done] frames={} ms={} w={} h={} sound_frames={} played={} late_ms={}",
+                    player.shown, sex_pdx::get_ticks() - begun, w, h, player.heard, player.played(), player.late_ms);
+                progress(window, 0, player.duration_ms());
+                sex_pdx::serial_record!("[play.playlist.done] items={}", ui.item.1);
+                sex_pdx::serial_record!("[play.ready] target={} task={}", window.target, window.task);
+                ui.controls_until = 0;
+                let end = player.duration_ms() as i64;
+                present(window, &mut player, ui, end);
+                while player.ended() {
+                    if let Some(outcome) = keys(window, &mut player, ui) { break 'playing outcome; }
+                    if ui.controls_until != 0 && sex_pdx::get_ticks() >= ui.controls_until && !ui.controls_hovered {
+                        ui.controls_until = 0;
+                        present(window, &mut player, ui, end);
+                    }
+                    if player.ended() { let _ = sex_pdx::sys_wait_self_ticks(30); }
+                }
+                sex_pdx::serial_record!("[play.replay] at_ms={}", player.time_ms());
             }
             Step::Ended => break Outcome::Ended,
         }
@@ -1153,7 +1306,8 @@ fn playlist(window: &mut Window, words: &[&[u8]], headers: &sex_fetch::media_hea
     }
     if items.is_empty() { fail(window, b"Usage: run qupid @VIDEO.mp4 [@SUBTITLES.srt] [@MORE.mp4 ...], or run qupid --library @FOLDER"); return None; }
     let mut resume = Resume::load(window);
-    let mut ui = Ui { viewport: Default::default(), subs: None, controls: captions::Painter::new(), controls_until: 0, controls_hovered: false, item: (0, items.len()), drawn_ms: 0,
+    let mut ui = Ui { viewport: Default::default(), subs: None, controls: captions::Painter::new(), controls_until: 0, controls_hovered: false, hover: None, drag: None, menu: None, focus: 0, volume: 100,
+        audio_labels: Vec::new(), subtitle_labels: Vec::new(), embedded_text: String::new(), embedded_painter: None, item: (0, items.len()), drawn_ms: 0,
         chapters: Vec::new(), segments: Vec::new(), card: captions::Painter::new(), chapter_list_until: 0, muted: false,
         next_label: None, up_next: None, up_next_left: None, sound_menu: None, effects: AudioDspConfig::default() };
     let mut i = 0usize;
@@ -1199,7 +1353,7 @@ fn playlist(window: &mut Window, words: &[&[u8]], headers: &sex_fetch::media_hea
             say(window, b"Opening...");
             ui.subs = captions::load(window, path, given).and_then(|(file, track)| {
                 sex_pdx::serial_record!("[play.subtitles.loaded] file={} cues={}", core::str::from_utf8(&file).unwrap_or("?"), track.cues.len());
-                Some(Subs { track, painter: captions::Painter::new()?, on: true, text: alloc::string::String::new() })
+                Some(Subs { label: String::from_utf8_lossy(file.rsplit(|b| *b == b'/').next().unwrap_or(&file)).trim_start_matches('@').into(), track, painter: captions::Painter::new()?, on: true, text: alloc::string::String::new() })
             });
             let start = resume.get(path);
             let wp: *mut Window = window;

@@ -19,6 +19,7 @@ extern crate alloc;
 extern crate sex_libc;
 
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 #[allow(unused_imports)]
@@ -27,6 +28,8 @@ use sex_app::sound::{Sound, RATE};
 
 mod source;
 pub mod subtitles;
+#[cfg(any(ffmpeg, test))]
+mod track_labels;
 pub use source::{Source, Growing, AHEAD, NEAR};
 pub mod recording;
 pub mod export;
@@ -136,6 +139,8 @@ mod ffi {
         pub fn sx_seek(s: *mut c_void, ms: i64) -> c_int;
         pub fn sx_tag(s: *mut c_void, key: *const c_char, out: *mut c_char, cap: c_int) -> c_int;
         pub fn sx_audio_tracks(s: *mut c_void, current: *mut c_int) -> c_int;
+        pub fn sx_track_label(s: *mut c_void, subtitles: c_int, n: c_int, title: *mut c_char, lang: *mut c_char, cap: c_int) -> c_int;
+        pub fn sx_set_subtitle(s: *mut c_void, n: c_int, cue: unsafe extern "C" fn(*mut c_void, c_int, i64, i64, *const u8, c_int)) -> c_int;
         pub fn sx_set_audio_track(s: *mut c_void, n: c_int) -> c_int;
         pub fn sx_chapter(s: *mut c_void, n: c_int, out: *mut c_char, cap: c_int, start_ms: *mut i64) -> c_int;
         pub fn sx_close(s: *mut c_void);
@@ -154,6 +159,8 @@ mod ffi {
 /// The source with FFmpeg's read position, at a fixed address for the C callbacks.
 #[cfg_attr(not(ffmpeg), allow(dead_code))]
 struct Io {
+    subtitle: Option<usize>,
+    cues: subtitles::Track,
     src: Box<dyn Source>,
     at: u64,
 }
@@ -195,6 +202,14 @@ unsafe extern "C" fn io_seek(opaque: *mut c_void, offset: i64, whence: c_int) ->
     to
 }
 
+#[cfg(ffmpeg)]
+unsafe extern "C" fn subtitle_packet(opaque: *mut c_void, kind: c_int, start: i64, duration: i64, data: *const u8, len: c_int) {
+    if data.is_null() || len <= 0 { return; }
+    let io = unsafe { &mut *opaque.cast::<Io>() };
+    let bytes = unsafe { core::slice::from_raw_parts(data, len as usize) };
+    subtitles::push_packet(&mut io.cues, kind, start, duration, bytes);
+}
+
 /// An open stream.
 pub struct Decoder {
     #[allow(dead_code)]
@@ -223,7 +238,7 @@ impl Decoder {
     /// Open a stream: its container and codecs must be among those built in.
     /// A growing source should have [`AHEAD`] bytes (or all of them) first.
     pub fn open(src: Box<dyn Source>) -> Result<Decoder, Error> {
-        Self::open_io(Box::new(Io { src, at: 0 }))
+        Self::open_io(Box::new(Io { src, at: 0, subtitle: None, cues: subtitles::Track::default() }))
     }
 
     /// Whether decoding can go on without reading past what has arrived.
@@ -280,6 +295,7 @@ impl Decoder {
             if let Some(ms) = self.sought {
                 let r = unsafe { ffi::sx_seek(self.s, ms as i64) };
                 if r < 0 { return Err(Error(r)); }
+                self.io.cues.cues.clear();
             }
         }
         let (mut frames, mut at): (c_int, i64) = (0, -1);
@@ -310,6 +326,7 @@ impl Decoder {
         if self.s.is_null() { return Err(Error::UNSUPPORTED); }
         let r = unsafe { ffi::sx_seek(self.s, ms as i64) };
         if r < 0 { return Err(Error(r)); }
+        self.io.cues.cues.clear();
         (self.sought, self.stalled) = (Some(ms), false);
         Ok(())
     }
@@ -333,10 +350,14 @@ impl Decoder {
         unsafe { ffi::sx_close(self.s) };
         self.s = core::ptr::null_mut();
         self.io.at = 0;
+        self.io.cues.cues.clear();
         self.parked = false;
         let (s, info) = Self::open_raw(&mut self.io)?;
         self.s = s;
         self.info = info;
+        if let Some(n) = self.io.subtitle {
+            if unsafe { ffi::sx_set_subtitle(s, n as c_int, subtitle_packet) } < 0 { self.io.subtitle = None; }
+        }
         Ok(())
     }
     #[cfg(not(ffmpeg))]
@@ -367,6 +388,24 @@ impl Decoder {
             return (n.max(0) as usize, (current >= 0).then_some(current as usize));
         }
         (0, None)
+    }
+
+    fn track_labels(&self, subtitles: bool) -> Vec<String> {
+        let mut labels = Vec::new();
+        #[cfg(ffmpeg)]
+        if !self.s.is_null() {
+            loop {
+                let (mut title, mut lang) = ([0u8; 128], [0u8; 128]);
+                let n = labels.len();
+                let found = unsafe { ffi::sx_track_label(self.s, subtitles as c_int, n as c_int,
+                    title.as_mut_ptr().cast(), lang.as_mut_ptr().cast(), title.len() as c_int) };
+                if found == 0 { break; }
+                let field = |bytes: &[u8]| String::from_utf8_lossy(bytes.split(|b| *b == 0).next().unwrap_or(&[])).into_owned();
+                labels.push(track_labels::display(&field(&title), &field(&lang), subtitles, n));
+            }
+        }
+        let _ = subtitles;
+        labels
     }
 
     /// The file's chapters in its own order: (title, start in ms). Untitled chapters
@@ -639,6 +678,10 @@ pub struct Player {
     ended: bool,
     /// After a seek: drop what comes before this.
     skip_until: i64,
+    /// A paused seek decodes just its target picture. Resume repositions the
+    /// demuxer so audio skipped during the preview starts at the requested time.
+    preview_pending: bool,
+    preview_decoded: bool,
     error: Option<Error>,
     silence: Option<Silence>,
     // What was shown and heard, for logs and tests.
@@ -674,7 +717,7 @@ impl Player {
         let mut p = Player {
             dec, audio: None, ended_parts: (false, false), last_at: (i64::MIN, i64::MIN), w, h, sound: None, clock: Clock::new(sex_pdx::get_ticks()), queue: VecDeque::new(), free: Vec::new(), cap,
             current: Vec::new(), pcm: Vec::new(), left: (0, 0), pad: 0, decoded: 0, eof: false, ended: false,
-            skip_until: i64::MIN, error: None, silence: None, shown: 0, heard: 0, late_ms: 0, volume: 100, muted: false, effects: None, priming: false, prime_from: 0, wants_sound,
+            skip_until: i64::MIN, preview_pending: false, preview_decoded: false, error: None, silence: None, shown: 0, heard: 0, late_ms: 0, volume: 100, muted: false, effects: None, priming: false, prime_from: 0, wants_sound,
         };
         if paused {
             p.clock.paused = true;
@@ -734,12 +777,14 @@ impl Player {
         if self.ended {
             // Playing an ended stream starts it again, as a browser does.
             self.seek(0);
-        } else if claimed && self.decoded > 0 {
+        } else if self.preview_decoded || (claimed && self.decoded > 0) {
             // Sound decoded while the ring was elsewhere was dropped: decode again
             // from here so sound and pictures line up.
             let at = self.clock.last_ms.max(0) as u64;
             self.seek(at);
         }
+        self.preview_pending = false;
+        self.preview_decoded = false;
         if !self.clock.paused { return; }
         self.clock.paused = false;
         let t = sex_pdx::get_ticks();
@@ -824,6 +869,29 @@ impl Player {
     pub fn audio_tracks(&self) -> (usize, Option<usize>) {
         match self.audio.as_ref() { Some(a) => a.audio_tracks(), None => self.dec.audio_tracks() }
     }
+    pub fn audio_track_labels(&self) -> Vec<String> {
+        self.audio.as_ref().unwrap_or(&self.dec).track_labels(false)
+    }
+    pub fn subtitle_track_labels(&self) -> Vec<String> { self.dec.track_labels(true) }
+    pub fn subtitle_track(&self) -> Option<usize> { self.dec.io.subtitle }
+    pub fn embedded_subtitle_at(&self, ms: u64, out: &mut String) -> bool { self.dec.io.cues.at(ms, out) }
+    pub fn set_subtitle_track(&mut self, track: Option<usize>) -> Result<(), Error> {
+        if track == self.subtitle_track() { return Ok(()); }
+        #[cfg(ffmpeg)]
+        if !self.dec.s.is_null() {
+            let index = match track { Some(n) => c_int::try_from(n).map_err(|_| Error(-22))?, None => -1 };
+            let result = unsafe { ffi::sx_set_subtitle(self.dec.s, index, subtitle_packet) };
+            if result < 0 { return Err(Error(result)); }
+            self.dec.io.subtitle = track;
+            self.dec.io.cues.cues.clear();
+            if track.is_some() {
+                let at = self.time_ms().max(0) as u64;
+                self.seek(at);
+            }
+            return Ok(());
+        }
+        Err(Error::UNSUPPORTED)
+    }
     /// The video's chapters: (title, start in ms).
     pub fn chapters(&self) -> Vec<(alloc::string::String, u64)> { self.dec.chapters() }
     /// Play sound track `n` from where playback is now.
@@ -880,6 +948,8 @@ impl Player {
         self.eof = false;
         self.ended = false;
         self.skip_until = ms as i64;
+        self.preview_pending = self.clock.paused && self.w > 0;
+        self.preview_decoded = false;
         // A stream that reached its end closed its ring: open it again first, or Bell
         // drops the stream the moment the skip empties it.
         if let Some(s) = self.sound.as_mut() { s.reopen(); s.skip(); }
@@ -902,6 +972,28 @@ impl Player {
         }
         self.poll_sources();
         if self.clock.paused {
+            if self.preview_pending {
+                let begun = sex_pdx::get_ticks();
+                while !self.eof && self.queue.is_empty() && self.next_part().is_some() {
+                    self.preview_decoded = true;
+                    self.decode();
+                    if sex_pdx::get_ticks().saturating_sub(begun) >= STEP_BUDGET_MS { break; }
+                }
+                if let Some(pic) = self.queue.pop_front() {
+                    let old = core::mem::replace(&mut self.current, pic.px);
+                    if !old.is_empty() { self.free.push(old); }
+                    self.preview_pending = false;
+                    self.shown += 1;
+                    return Step::Picture { n: self.shown - 1, at_ms: pic.due };
+                }
+                if self.eof {
+                    self.preview_pending = false;
+                    if !self.current.is_empty() {
+                        self.shown += 1;
+                        return Step::Picture { n: self.shown - 1, at_ms: self.skip_until };
+                    }
+                } else { return Step::Wait { ms: 1 }; }
+            }
             return Step::Paused;
         }
         let begun = sex_pdx::get_ticks();
@@ -927,6 +1019,8 @@ impl Player {
                 let pending = self.sound.as_ref().map_or(0, |s| s.written_total().saturating_sub(s.played_total()));
                 if pending == 0 {
                     self.ended = true;
+                    self.dec.io.src.playback_finished();
+                    if let Some(audio) = &mut self.audio { audio.io.src.playback_finished(); }
                     return Step::Ended;
                 }
                 return Step::Wait { ms: 10 };
@@ -1017,7 +1111,10 @@ impl Player {
                 let due = if at_ms >= 0 { at_ms } else { (self.decoded * 1000 * den as u64 / num as u64) as i64 };
                 self.decoded += 1;
                 if due < self.skip_until {
-                    self.free.push(px);
+                    // Keep the last picture if the paused target falls past the
+                    // final timestamp. The UI redraws only after reaching EOF.
+                    if self.preview_pending { core::mem::swap(&mut self.current, &mut px); }
+                    if !px.is_empty() { self.free.push(px); }
                     return false;
                 }
                 self.queue.push_back(Pic { due, px });
@@ -1025,7 +1122,7 @@ impl Player {
             }
             Ok(Next::Sound { frames, at_ms }) => {
                 self.free.push(px);
-                if self.sound.is_none() || (at_ms >= 0 && at_ms < self.skip_until) {
+                if self.preview_pending || self.sound.is_none() || (at_ms >= 0 && at_ms < self.skip_until) {
                     return false;
                 }
                 if !self.clock.started {

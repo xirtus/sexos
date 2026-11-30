@@ -37,7 +37,7 @@ impl Track {
         out.clear();
         // Cues are short and few overlap: look back from the first that starts later.
         let end = self.cues.partition_point(|c| c.start_ms <= ms);
-        for c in self.cues[..end].iter().rev().take(16).collect::<Vec<_>>().into_iter().rev() {
+        for c in &self.cues[end.saturating_sub(16)..end] {
             if ms < c.end_ms {
                 if !out.is_empty() { out.push('\n'); }
                 out.push_str(&c.text);
@@ -45,6 +45,38 @@ impl Track {
         }
         !out.is_empty()
     }
+}
+
+/// Collect one selected demuxed packet. Keep recent cues across the decoder's
+/// read-ahead without retaining a whole movie in memory.
+pub(crate) fn push_packet(track: &mut Track, kind: i32, start: i64, duration: i64, data: &[u8]) {
+    let end = start.saturating_add(duration);
+    if end <= start.max(0) { return; }
+    let payload = if kind == 1 {
+        let Some(len) = data.get(..2) else { return };
+        let len = u16::from_be_bytes([len[0], len[1]]) as usize;
+        let Some(text) = data.get(2..2 + len) else { return };
+        text
+    } else { data };
+    if payload.is_empty() || payload.len() > 8192 { return; }
+    let raw = if kind == 1 && (payload.starts_with(&[0xfe, 0xff]) || payload.starts_with(&[0xff, 0xfe])) {
+        let big_endian = payload[0] == 0xfe;
+        let units = payload[2..].chunks_exact(2).map(|b| {
+            if big_endian { u16::from_be_bytes([b[0], b[1]]) } else { u16::from_le_bytes([b[0], b[1]]) }
+        });
+        alloc::borrow::Cow::Owned(core::char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect())
+    } else { String::from_utf8_lossy(payload) };
+    let raw = raw.trim_start_matches('\u{feff}');
+    let text = if kind == 2 {
+        // Matroska ASS packets carry eight comma-separated fields before the dialogue.
+        let Some(body) = raw.splitn(9, ',').nth(8) else { return };
+        strip(&body.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " "))
+    } else { strip(raw) };
+    if text.is_empty() { return; }
+    let cue = Cue { start_ms: start.max(0) as u64, end_ms: end as u64, text };
+    let index = track.cues.partition_point(|other| other.start_ms <= cue.start_ms);
+    track.cues.insert(index, cue);
+    if track.cues.len() > 128 { track.cues.remove(0); }
 }
 
 /// "HH:MM:SS,mmm" (SRT, also with '.') or "H:MM:SS.cc" (ASS centiseconds).
@@ -127,6 +159,20 @@ fn parse_ass(text: &str) -> Vec<Cue> {
 mod tests {
     use super::*;
     fn at(t: &Track, ms: u64) -> String { let mut s = String::new(); t.at(ms, &mut s); s }
+
+    #[test]
+    fn embedded_samples_strip_style_and_obey_timing() {
+        let mut t = Track::default();
+        push_packet(&mut t, 1, 1000, 500, b"\0\x0c<i>Hello</i>style box");
+        push_packet(&mut t, 2, 1500, 600, br"3,0,Default,,0,0,0,,{\i1}First\Nsecond, still here");
+        push_packet(&mut t, 1, 1200, 300, b"\xff\xffbad");
+        assert_eq!(at(&t, 999), "");
+        assert_eq!(at(&t, 1499), "Hello");
+        assert_eq!(at(&t, 1500), "First\nsecond, still here");
+        assert_eq!(at(&t, 2100), "");
+        push_packet(&mut t, 1, 2100, 200, &[0, 4, 0xfe, 0xff, 0, 65]);
+        assert_eq!(at(&t, 2100), "A");
+    }
 
     #[test]
     fn srt_cues_show_at_their_times() {
