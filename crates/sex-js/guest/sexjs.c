@@ -35,6 +35,7 @@ static int watching[MAX_WORLDS];
 static JSValue rejections[MAX_WORLDS];
 static int64_t deadline_ns, graphics_extra_ns, graphics_started_ns, graphics_original_deadline;
 static int graphics_startup_used;
+static int64_t render_time_left_ns;
 /* Per-Wasm-instance source policy, inherited by compiled function metadata. */
 int sexos_compile_origin = -1;
 int sexos_opaque_source_seen;
@@ -114,7 +115,24 @@ static JSValue js_host(JSContext *c, JSValueConst this_val, int argc, JSValueCon
         if (world < 0) { free(buf); return JS_NULL; }
         operation = (operation & 255) | (world << 8);
     }
+    // Software draw and shader compilation run synchronously in the native
+    // renderer. Charge that work to a separate bounded allowance. Otherwise
+    // raising the canvas resolution can interrupt unchanged JavaScript.
+    int measure_render = render_time_left_ns > 0 && (operation == 64 || operation == 65);
+    int64_t before = measure_render ? now_ns() : 0;
     int r = host_call(operation, buf, (int)total);
+    if (measure_render && before < deadline_ns) {
+        int64_t elapsed = now_ns() - before;
+        if (elapsed > render_time_left_ns) elapsed = render_time_left_ns;
+        if (elapsed > 0) {
+            deadline_ns += elapsed;
+            render_time_left_ns -= elapsed;
+            if (graphics_original_deadline) {
+                graphics_original_deadline += elapsed;
+                graphics_started_ns += elapsed;
+            }
+        }
+    }
     free(buf);
     if (r < 0) return JS_NULL;
     char *out = malloc((size_t)r + 1);
@@ -685,6 +703,8 @@ EXPORT("sx_dispatch") int sx_dispatch(const char *arg, int len, int budget_ms, i
     int tick = len == 4 && !memcmp(arg, "tick", 4);
     graphics_extra_ns = tick && budget_ms > 0 && graphics_budget_ms > budget_ms ?
         (int64_t)(graphics_budget_ms - budget_ms) * 1000000 : 0;
+    render_time_left_ns = tick && budget_ms > 0 && graphics_budget_ms > 0 ?
+        (int64_t)graphics_budget_ms * 4000000 : 0;
     int out = 0, next = -1, threw = 0;
     for (int w = 0; w < MAX_WORLDS; w++) {
         if (!worlds[w] || (all ? 0 : w != selected)) continue;
@@ -698,7 +718,7 @@ EXPORT("sx_dispatch") int sx_dispatch(const char *arg, int len, int budget_ms, i
             else if (n >= 0 && (next < 0 || n < next)) next = n;
         }
     }
-    deadline_ns = graphics_extra_ns = graphics_original_deadline = 0;
+    deadline_ns = graphics_extra_ns = graphics_original_deadline = render_time_left_ns = 0;
     if (tick) return threw && next < 0 ? -1 : next;
     return threw && !out ? -1 : out;
 }
