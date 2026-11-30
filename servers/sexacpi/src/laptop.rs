@@ -216,7 +216,7 @@ impl Backlight {
 }
 
 /// Drains brightness requests the desktop queued through the kernel.
-pub fn controls(aml: &Aml, light: &mut Backlight, awcc: &mut Option<crate::wmi::Awcc>, charge: &mut Option<crate::wmi::Charging>) -> bool {
+pub fn controls(aml: &Aml, light: &mut Backlight, awcc: &mut Option<crate::wmi::Awcc>, charge: &mut Option<crate::wmi::Charging>, gpus: &mut [crate::Parked]) -> bool {
     let mut any = false;
     for _ in 0..8 {
         let r = w::call4(w::FW_CONTROL, 0, 0, 0);
@@ -231,6 +231,7 @@ pub fn controls(aml: &Aml, light: &mut Backlight, awcc: &mut Option<crate::wmi::
                 Some(c) => c.set(aml, value),
                 None => serial_println!("[sexacpi.charge.set] value={} supported=0", value),
             },
+            w::CTL_DGPU => crate::dgpu_control(aml, gpus, value),
             w::CTL_PROFILE => if let (Some(a), Some(p)) = (awcc.as_mut(), sex_laptop::profile::Profile::from_u8(value)) { a.follow(aml, p) },
             w::CTL_THERMAL_PROFILE => {
                 use sex_laptop::awcc::Kind;

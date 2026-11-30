@@ -188,7 +188,12 @@ fn prepare(o: &mut Off) {
     let funcs = functions(o.gpu.bus, o.gpu.dev);
     o.saved = funcs.iter().map(|f| (*f, save(*f))).collect();
     o.port_saved = o.port_alone.then(|| save(o.port));
-    for f in &funcs { set_pm_state(*f, 3); }
+    park_saved(o);
+}
+
+/// Roll back a partial wake without saving the damaged configuration over our good copy.
+fn park_saved(o: &mut Off) {
+    for (f, _) in &o.saved { if exists(*f) { set_pm_state(*f, 3); } }
     stall_us(10_000); // D0 -> D3hot needs 10 ms before the next access.
     o.port_d3 = false;
     o.cold = false;
@@ -210,6 +215,13 @@ fn power_on(o: &mut Off) -> bool {
         set_pm_state(*f, 0);
         stall_us(10_000);
         restore(*f, h);
+    }
+    let restored = o.saved.iter().all(|(f, _)| exists(*f) && pm_state(*f).map_or(true, |s| s == 0))
+        && o.saved.first().is_some_and(|(f, h)| rd(*f, 0x10) == h[4]);
+    if !restored {
+        park_saved(o);
+        serial_println!("[gpu.power] at={} action=on ok=0 reason=restore_failed", o.gpu);
+        return false;
     }
     o.on = true;
     serial_println!("[gpu.power] at={} action=on ok=1 cold={} waited_ms={}", o.gpu, o.cold as u8, waited);
@@ -239,9 +251,7 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
         w::DGPU_DONE => { o.cold = arg2 > 0 && arg3 != 0; [w::OK, 0, 0, 0, 0] }
         w::DGPU_RESTORE if !o.on => {
             let on = power_on(o);
-            let back = on && o.saved.iter().all(|(f, _)| pm_state(*f).map_or(true, |s| s == 0))
-                && o.saved.first().map_or(false, |(f, h)| rd(*f, 0x10) == h[4]);
-            [w::OK, on as u64, back as u64, 0, 0]
+            [w::OK, on as u64, on as u64, 0, 0]
         }
         w::DGPU_PREPARE if o.on => { prepare(o); [w::OK, 0, 0, 0, 0] }
         _ => [w::INVALID, 0, 0, 0, 0],
