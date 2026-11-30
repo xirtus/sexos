@@ -19,6 +19,7 @@
 #![cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod book;
 mod ods;
+mod ods_chart;
 #[cfg(target_os = "hermit")]
 mod ui;
 
