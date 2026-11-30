@@ -22,3 +22,7 @@ Zebra on the x17 (test 56) lost replies two ways:
 - Zebra's window said "Program": a std run knows only the words typed after its name
   (argv[0] is always "program"). `sex_std::name_window(b"Zebra")` names the console
   window (at once, or when it opens); apps/zebra calls it first thing.
+- `[app.program.memory]` was one serial line per 256-page grant: Zebra loading 2 GB
+  wrote about 2,000 of them and pushed everything else out of `hw`'s window. The kernel
+  now logs one line per 64 MiB held, plus every grant near the end of free memory or
+  of the run's window (program_heap_gate reads those).
