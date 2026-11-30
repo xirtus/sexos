@@ -150,8 +150,8 @@
           "anchor": "def validate("
         },
         {
-          "path": "kernel/src/ipc/router.rs",
-          "anchor": "pub fn send_reply("
+          "path": "kernel/src/ipc/mailbox.rs",
+          "anchor": "pub fn reply("
         }
       ],
       "checks": [

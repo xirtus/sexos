@@ -4,35 +4,14 @@
 //! the wake. The event is taken on the waiter's own core when it next runs, while
 //! that core holds its custody, and written into its saved frame.
 use crate::capability::ProtectionDomain;
-use crate::ipc::messages::{IpcReply, MessageType};
 use crate::scheduler::Task;
 use core::sync::atomic::Ordering;
 
-/// Syscall 28's view of one inbox message: [type, caller_pd, arg0, arg1, arg2, caller_task].
-pub fn event_words(msg: MessageType) -> [u64; 6] {
-    match msg {
-        MessageType::IpcCall { func_id, arg0, arg1, arg2, caller_pd, caller_task } =>
-            [func_id, caller_pd as u64, arg0, arg1, arg2, caller_task as u64],
-        MessageType::DisplayPrimaryFramebuffer { virt_addr, width, height, pitch } =>
-            [0x11, 1, virt_addr, width as u64 | (height as u64) << 32, pitch as u64, 0],
-        MessageType::RawInput(scancode) => [0x201, 1, scancode as u64, 0, 0, 0],
-        MessageType::WindowCreate => [0xDE, 1, 0, 0, 0, 0],
-        MessageType::CompositorCommit => [0xDD, 1, 0, 0, 0, 0],
-        MessageType::SetWindowRoundness => [0xDF, 1, 0, 0, 0, 0],
-        MessageType::SetWindowBlur => [0xE0, 1, 0, 0, 0, 0],
-        MessageType::GetDisplayInfo => [0xE3, 1, 0, 0, 0, 0],
-        _ => [0xFF, 1, 0, 0, 0, 0],
-    }
-}
-
-/// The first event of a domain's own inbox, a reply ahead of any message, as syscall
-/// 28 on slot 0 takes it. Type 0: nothing waiting.
+/// The first event of a domain's own inbox, an answer ahead of any request, as syscall
+/// 28 on slot 0 takes it: [type, caller_pd, arg0, arg1, arg2, caller_task]. Type 0:
+/// nothing waiting.
 pub fn take_event(pd: &ProtectionDomain) -> [u64; 6] {
-    if let Some(reply) = IpcReply::take(&mut pd.incoming_replies.lock()) {
-        crate::service_restart::inbox(pd.id, true);
-        return [1, reply.caller_pd as u64, reply.value, 0, 0, reply.caller_task as u64];
-    }
-    let event = match unsafe { (*pd.message_ring).dequeue() } { Some(msg) => event_words(msg), None => [0; 6] };
+    let event = pd.inbox.take().unwrap_or([0; 6]);
     crate::service_restart::inbox(pd.id, event[0] != 0);
     event
 }
@@ -81,7 +60,7 @@ unsafe fn spin_for_partner(task: *mut Task, pd: &ProtectionDomain, reply: bool) 
         // A request already in the ring has its wake on the way: that bit stays, and
         // costs at most one early return later.
         let pending = (*task).state.snapshot().pending;
-        if pending || (*pd.message_ring).len() != 0 {
+        if pending || pd.inbox.waiting() != 0 {
             if pending { let _ = (*task).state.park(core); }
             note_spin(true, reply, core::arch::x86_64::_rdtsc() - start);
             return true;
@@ -139,11 +118,9 @@ pub unsafe fn deliver(task: *mut Task) {
 pub unsafe fn call_recv(regs: &mut crate::interrupts::SyscallRegs) -> u64 {
     let sched = &crate::scheduler::SCHEDULERS[crate::core_local::CoreLocal::get().core_id as usize];
     sched.arm_handoff(true);
-    let called = if regs.rdi == 0 { Err(sex_pdx::ERR_CAP_INVALID) } else { super::safe_pdx_call(regs.rdi as u32, regs.rsi, regs.rdx, regs.r10, regs.r8) };
+    let called = super::call(regs.rdi as u32, regs.rsi, regs.rdx, regs.r10, regs.r8);
     sched.arm_handoff(false);
-    let partner = || match (*crate::core_local::CoreLocal::get().current_pd_ref().cap_table).find(regs.rdi as u32)?.data {
-        crate::capability::CapabilityData::Domain(id) => Some(id), _ => None };
-    match called { Ok(_) => { let partner = partner(); wait_and_take_from(regs, partner, false) } Err(e) => { regs.rdi = 0; e } }
+    match called { Ok(partner) => wait_and_take_from(regs, Some(partner), false), Err(e) => { regs.rdi = 0; e } }
 }
 
 /// Syscall 103, PDX_REPLY_RECV: syscall 101, and the next request comes in registers.
@@ -151,7 +128,7 @@ pub unsafe fn call_recv(regs: &mut crate::interrupts::SyscallRegs) -> u64 {
 pub unsafe fn reply_recv(regs: &mut crate::interrupts::SyscallRegs) -> u64 {
     let sched = &crate::scheduler::SCHEDULERS[crate::core_local::CoreLocal::get().core_id as usize];
     sched.arm_handoff(true);
-    let sent = super::router::send_reply(regs.rdi as u32, regs.rsi).is_ok();
+    let sent = super::reply(regs.rdi as u32, regs.rsi);
     sched.arm_handoff(false);
     if sent { wait_and_take_from(regs, Some(regs.rdi as u32), true) } else { regs.rdi = 0; 1 }
 }

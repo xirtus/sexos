@@ -2,7 +2,8 @@
 #![allow(dead_code)]
 extern crate self as spin;
 extern crate self as sex_pdx;
-use std::{collections::VecDeque,sync::atomic::{AtomicPtr,Ordering}};
+use std::sync::atomic::{AtomicPtr,Ordering};
+#[path="../kernel/src/ipc_v2/inbox.rs"]pub mod inbox;
 pub struct Mutex<T>(std::sync::Mutex<T>);
 impl<T> Mutex<T>{pub const fn new(v:T)->Self{Self(std::sync::Mutex::new(v))}pub fn lock(&self)->std::sync::MutexGuard<'_,T>{self.0.lock().unwrap()}pub fn try_lock(&self)->Option<std::sync::MutexGuard<'_,T>>{self.0.try_lock().ok()}}
 pub const SEXFS_V0_META_END_LBA:u64=47;pub const SEXDRIVE_AP4_MULTI_BASE_LBA:u64=128;
@@ -27,18 +28,15 @@ mod capability{
  use crate::*;
  #[derive(Clone,Copy)]pub enum CapabilityData{Domain(u32),Memory}
  pub struct Capability{pub data:CapabilityData}
- pub struct ProtectionDomain{pub id:u32,pub pku_key:u8,pub main_task:AtomicPtr<scheduler::Task>,pub message_ring:*mut Queue,pub signal_ring:*mut Queue,pub incoming_replies:Mutex<VecDeque<ipc::messages::IpcReply>>,pub reply_credits:Mutex<Credits>,pub caps:Mutex<Vec<(u32,CapabilityData)>>}
- pub struct Queue;impl Queue{pub fn dequeue(&self)->Option<u8>{None}pub fn len(&self)->usize{0}}
- #[derive(Default)]pub struct Credits(pub Vec<u32>);impl Credits{pub fn push(&mut self,c:u32){self.0.push(c)}pub fn is_empty(&self)->bool{self.0.is_empty()}pub fn owed(&self)->impl Iterator<Item=u32>+'_{self.0.iter().copied()}pub fn clear(&mut self){self.0.clear()}}
+ pub struct ProtectionDomain{pub id:u32,pub pku_key:u8,pub main_task:AtomicPtr<scheduler::Task>,pub inbox:&'static inbox::Inbox,pub caps:Mutex<Vec<(u32,CapabilityData)>>}
  impl ProtectionDomain{
-  pub fn new(id:u32,task:u32)->&'static Self{let main=Box::into_raw(Box::new(scheduler::Task{id:task,context:scheduler::Context{pd_id:id as u64,pd_ptr:std::ptr::null(),rip:0x4000,rsp:0x9000},state:task_ownership::TaskOwnership::new()}));let pd=Box::leak(Box::new(Self{id,pku_key:1,main_task:AtomicPtr::new(main),message_ring:Box::into_raw(Box::new(Queue)),signal_ring:Box::into_raw(Box::new(Queue)),incoming_replies:Mutex::new(VecDeque::new()),reply_credits:Mutex::new(Credits::default()),caps:Mutex::new(Vec::new())}));unsafe{(*main).context.pd_ptr=pd;}REGISTRY[id as usize].store(pd,Ordering::Release);pd}
+  pub fn new(id:u32,task:u32)->&'static Self{let main=Box::into_raw(Box::new(scheduler::Task{id:task,context:scheduler::Context{pd_id:id as u64,pd_ptr:std::ptr::null(),rip:0x4000,rsp:0x9000},state:task_ownership::TaskOwnership::new()}));let pd=Box::leak(Box::new(Self{id,pku_key:1,main_task:AtomicPtr::new(main),inbox:Box::leak(Box::new(inbox::Inbox::new())),caps:Mutex::new(Vec::new())}));unsafe{(*main).context.pd_ptr=pd;}REGISTRY[id as usize].store(pd,Ordering::Release);pd}
   pub fn find_capability(&self,slot:u32)->Option<Capability>{self.caps.lock().iter().find(|c|c.0==slot).map(|c|Capability{data:c.1})}
  }
 }
 mod ipc{
  pub const MAX_DOMAINS:usize=1024;
  pub struct Registry;pub static DOMAIN_REGISTRY:Registry=Registry;impl Registry{pub fn get(&self,id:u32)->Option<&'static crate::capability::ProtectionDomain>{let p=crate::REGISTRY.get(id as usize)?.load(crate::Ordering::Acquire);unsafe{p.as_ref()}}}
- pub mod messages{pub struct IpcReply{pub value:u64,pub caller_pd:u32,pub caller_task:u32}impl IpcReply{pub fn erase_queue(q:&mut std::collections::VecDeque<Self>){q.clear()}}}
 }
 mod boot_memory{pub fn existing_leaf_address(_:u64)->Option<u64>{None}pub fn arena_leaf(_:u64,_:u8)->Option<u64>{None}pub fn backing(_:u64)->u64{0}pub fn copy_frame(_:u64,_:u64){}pub fn write_frames(_:u64,_:&[u8]){}}
 mod program_frames{pub fn take()->Option<u64>{None}pub fn give(_:u64){}}

@@ -102,12 +102,11 @@ pub fn init(shell:u32){
     unsafe{POOL=pool.leak().as_mut_ptr();}
     POOL_FREE.store(frames,Ordering::Release);POOL_TOTAL.store(frames,Ordering::Release);
     let table=crate::capability::CapabilityTable::new_boxed();
-    let signal=Box::into_raw(Box::new(crate::ipc_ring::RingBuffer::new()));
-    let message=Box::into_raw(Box::new(crate::ipc_ring::RingBuffer::new()));
+    let inbox=Box::leak(Box::new(crate::ipc_v2::inbox::Inbox::new()));
     let mut records=alloc::vec::Vec::with_capacity(count);
     for index in 0..count{
         let id=BASE+index as u32;
-        let pd=Box::into_raw(Box::new(ProtectionDomain::record(id,RECORD_KEY,table,signal,message)));
+        let pd=Box::into_raw(Box::new(ProtectionDomain::record(id,RECORD_KEY,table,inbox)));
         let task=Box::into_raw(Box::new(Task::with_kernel_stack(id,0,0,unsafe{&*pd},true,KSTACK_BYTES)));
         unsafe{(*pd).main_task.store(task,Ordering::Release);}
         crate::ipc::DOMAIN_REGISTRY.insert(id,pd);
@@ -325,7 +324,7 @@ fn reap(){
         note_kernel_stack(rec);
         free_pages(rec);
         rec.state=State::Free;rec.killed=false;
-        unsafe{(*rec.pd).reply_credits.lock().clear();}
+        unsafe{(*rec.pd).inbox.clear();}
         LIVE.fetch_sub(1,Ordering::Relaxed);ENDED.fetch_add(1,Ordering::Relaxed);
         freed+=1;if freed==REAP_PER_TICK{break}
     }

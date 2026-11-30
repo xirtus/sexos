@@ -28,7 +28,6 @@ pub struct CoreLocal {
     /// Per-core last IRET frame debug snapshot (gs:[64..112]: rsp, rip, cs, rflags, user_rsp, ss),
     /// replacing global statics to eliminate SMP cache-line bouncing on every switch.
     pub last_iret: [u64; 6],
-    pub pdx_ring: crate::ipc_ring::SpscRing<crate::ipc::messages::Message>,
     /// This core's own TSS, or null for the boot core's static one.
     pub tss: *mut x86_64::structures::tss::TaskStateSegment,
     /// This core's own stack, for when no task owns the core.
@@ -61,7 +60,6 @@ impl CoreLocal {
             active_view: AtomicU32::new(u32::MAX),
             _pad_iret: 0,
             last_iret: [0; 6],
-            pdx_ring: crate::ipc_ring::SpscRing::new(),
             tss,
             idle_stack: 0,
         });
