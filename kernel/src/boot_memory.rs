@@ -45,15 +45,18 @@ pub fn retain_image_source(bytes:&[u8])->crate::app_resource_state::ImageSource{
 /// The screen BOOT found, so program pixel surfaces can cover all of it.
 static SCREEN_PIXELS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static PROGRAM_IMAGE_PHYSICAL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static PROGRAM_IMAGE_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 /// The one region Files reads program files into. Shell's load call decides when
 /// the kernel looks at it; Files gets no say over what the kernel does with it.
 pub fn init_program_image(files: u32) {
-    use sex_pdx::program_store::{IMAGE_BYTES, IMAGE_REGION_ID, IMAGE_SLOT_FILES};
+    use sex_pdx::program_store::{image_bytes, IMAGE_BYTES, IMAGE_REGION_ID, IMAGE_SLOT_FILES};
     require_boot();
     if files == 0 { return; }
     let pd = DOMAIN_REGISTRY.get(files).expect("BOOT_PROGRAM_IMAGE_FILES");
-    let length = IMAGE_BYTES as u64;
-    let physical = backing(length);
+    // Sized to the machine (sex_pdx::program_store::image_bytes); a load checks this length.
+    let mut length = image_bytes(crate::memory::allocator::debug_global_free_frames() as u64 * 4096) as u64;
+    let physical = loop { match try_backing(length) { Some(p) => break p, None if length > IMAGE_BYTES as u64 => length /= 2, None => panic!("BOOT_REGION_NO_FRAMES") } };
+    PROGRAM_IMAGE_BYTES.store(length, core::sync::atomic::Ordering::Release);
     let virtual_base = alias(pd, physical, length, true, false);
     grant(pd, IMAGE_SLOT_FILES, RegionGrant { region_id: IMAGE_REGION_ID, virtual_base, length,
         rights: QUERY_VIEW | READ | WRITE, dma_base: None, peer_pd: None });
@@ -181,7 +184,7 @@ fn copy_window_restore(frames: &[u64]) {
 pub fn program_image(len: usize) -> Option<ImageCopy> {
     let physical = PROGRAM_IMAGE_PHYSICAL.load(core::sync::atomic::Ordering::Acquire);
     let window = PROGRAM_COPY_WINDOW.load(core::sync::atomic::Ordering::Acquire);
-    if physical == 0 || window == 0 || len == 0 || len > sex_pdx::program_store::IMAGE_BYTES { return None; }
+    if physical == 0 || window == 0 || len == 0 || len as u64 > PROGRAM_IMAGE_BYTES.load(core::sync::atomic::Ordering::Acquire) { return None; }
     let held = PROGRAM_COPY.try_lock()?;
     let pages = len.div_ceil(4096);
     let mut frames = alloc::vec::Vec::new();
