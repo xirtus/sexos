@@ -218,7 +218,11 @@ impl Sim {
             rm::FN_GSP_RM_ALLOC => {
                 let (client, parent, object, class) = (r32(&body, 0), r32(&body, 4), r32(&body, 8), r32(&body, 12));
                 assert_eq!(r32(&body, 20) as usize, body.len() - rm::ALLOC_HDR, "paramsSize");
-                let known_parent = class == rm::NV01_ROOT && parent == 0 && object == client || self.objects.iter().any(|o| o.0 == parent);
+                let known_parent = if class == rm::NV01_ROOT {
+                    parent == client && object == client
+                } else {
+                    self.objects.iter().any(|o| o.0 == parent)
+                };
                 let status = match class {
                     rm::NV01_ROOT => { assert_eq!(r32(&body, 32), object); 0 }
                     rm::NV01_DEVICE_0 => { assert_eq!(r32(&body, 36), client, "hClientShare"); 0 }
