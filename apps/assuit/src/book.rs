@@ -4,6 +4,7 @@
 //! undo), lays the pages out as Word does and draws them. Nothing here touches SexOS,
 //! so the host tests drive it directly.
 use std::path::Path;
+use std::io::Write;
 use std::sync::Arc;
 use serde_json::{Value, json};
 use wordcraft_engine::Session;
@@ -24,6 +25,8 @@ pub struct Chord<'a> { pub name: &'a str, pub ctrl: bool, pub shift: bool }
 pub struct Book {
     session: Session,
     pub path: String,
+    /// A blank document's first write must create its file, never replace one.
+    new_file: bool,
     /// Commands run that change the document (WordCraft marks them `mutates`): typing,
     /// formatting, styles, undo. The window watches it to keep unsaved work.
     pub edits: u64,
@@ -32,7 +35,7 @@ pub struct Book {
 impl Book {
     /// An empty document that Ctrl+S saves to `path`.
     pub fn blank(path: &str) -> Book {
-        Book { session: Session::new(Document::new()), path: path.to_string(), edits: 0 }
+        Book { session: Session::new(Document::new()), path: path.to_string(), new_file: true, edits: 0 }
     }
 
     /// Opens a docx, doc, odt, rtf, html, md or txt file.
@@ -41,7 +44,17 @@ impl Book {
         let mut session = Session::new(doc);
         session.path = Some(path.into());
         session.dirty = false;
-        Ok(Book { session, path: path.to_string(), edits: 0 })
+        Ok(Book { session, path: path.to_string(), new_file: false, edits: 0 })
+    }
+
+    /// The first unused name for a new document in this folder.
+    pub fn next_untitled_name(dir: &Path) -> String {
+        for n in 1.. {
+            let name = if n == 1 { "Untitled.docx".to_string() } else { format!("Untitled {n}.docx") };
+            let path = dir.join(name);
+            if !path.exists() { return path.to_string_lossy().into_owned(); }
+        }
+        unreachable!()
     }
 
     /// Runs one WordCraft command, such as `text.insert` or `format.bold`.
@@ -169,12 +182,23 @@ impl Book {
     pub fn save(&mut self) -> Result<usize, String> {
         let path = self.save_path();
         let bytes = self.file_bytes(&path)?;
-        std::fs::write(&path, &bytes).map_err(|e| format!("Could not save {path}: {e}"))?;
+        self.write_file(&path, &bytes)?;
         self.forget_recovery();
         self.path = path.clone();
         self.session.path = Some(path.into());
         self.session.dirty = false;
+        self.new_file = false;
         Ok(bytes.len())
+    }
+
+    fn write_file(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        if self.new_file {
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+                .map_err(|e| format!("Could not create {path}: {e}"))?;
+            file.write_all(bytes).map_err(|e| format!("Could not save {path}: {e}"))
+        } else {
+            std::fs::write(path, bytes).map_err(|e| format!("Could not save {path}: {e}"))
+        }
     }
 
     /// The file beside this one with extension `ext` (`letter.docx` -> `letter.pdf`).
@@ -207,12 +231,13 @@ impl Book {
             return Err("Word 97-2003 files open but do not save: save as .docx, .odt or .rtf".into());
         }
         let bytes = self.file_bytes(&path)?;
-        std::fs::write(&path, &bytes).map_err(|e| format!("Could not save {path}: {e}"))?;
+        self.write_file(&path, &bytes)?;
         if ![".pdf", ".png"].iter().any(|e| lower.ends_with(e)) {
             self.forget_recovery();
             self.path = path.clone();
             self.session.path = Some(path.clone().into());
             self.session.dirty = false;
+            self.new_file = false;
         }
         Ok((path, bytes.len()))
     }
@@ -408,6 +433,37 @@ mod tests {
         book.type_text("Hello").unwrap();
         book.save().unwrap();
         assert!(Book::open(&path).unwrap().text().starts_with("Hello"));
+    }
+
+    #[test]
+    fn new_documents_never_replace_an_earlier_untitled_file() {
+        let dir = Path::new(&temp("untitled-collision")).to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("Untitled.docx");
+        std::fs::write(&first, b"original file").unwrap();
+
+        let second = Book::next_untitled_name(&dir);
+        assert!(second.ends_with("Untitled 2.docx"));
+        let mut a = Book::blank(&second);
+        a.type_text("First new document").unwrap();
+        a.save().unwrap();
+
+        let third = Book::next_untitled_name(&dir);
+        assert!(third.ends_with("Untitled 3.docx"));
+        let mut b = Book::blank(&third);
+        b.type_text("Second new document").unwrap();
+        b.save().unwrap();
+
+        assert_eq!(std::fs::read(&first).unwrap(), b"original file");
+        assert!(Book::open(&second).unwrap().text().contains("First new document"));
+        assert!(Book::open(&third).unwrap().text().contains("Second new document"));
+
+        let fourth = Book::next_untitled_name(&dir);
+        let mut c = Book::blank(&fourth);
+        c.type_text("Should not overwrite").unwrap();
+        std::fs::write(&fourth, b"created by another writer").unwrap();
+        assert!(c.save().is_err(), "the first Save must refuse a late name collision");
+        assert_eq!(std::fs::read(&fourth).unwrap(), b"created by another writer");
     }
 
     #[test]

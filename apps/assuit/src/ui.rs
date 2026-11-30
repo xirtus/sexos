@@ -200,7 +200,9 @@ impl Ui {
         match action {
             "new" => {
                 if self.book.dirty() { self.message = "Save your changes before starting a new document".into(); return; }
-                self.book = Book::blank("Untitled.docx"); self.name = "Untitled.docx".into(); self.scroll = 0; self.invalidate();
+                let path = Book::next_untitled_name(std::path::Path::new("."));
+                self.name = path.rsplit('/').next().unwrap_or(&path).into();
+                self.book = Book::blank(&path); self.scroll = 0; self.invalidate();
             },
             "open" => {
                 if self.book.dirty() { self.message = "Save your changes before opening another document".into(); return; }
