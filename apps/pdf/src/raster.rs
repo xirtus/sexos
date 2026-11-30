@@ -23,7 +23,7 @@ mod tests {
 
     /// All twenty pages are exactly 1920 x 1080 pixels at scale 1.
     #[test]
-    #[ignore = "release timing benchmark"]
+    #[cfg_attr(debug_assertions, ignore = "run the timing gate in release mode")]
     fn twenty_text_pages_at_1080p() {
         let kids = (4..44).step_by(2).map(|id| format!("{id} 0 R")).collect::<Vec<_>>().join(" ");
         let mut objects = vec![
@@ -53,5 +53,7 @@ mod tests {
         }
         times.sort();
         println!("20 distinct pages: median {:?}, p95 {:?}, max {:?}", times[9], times[18], times[19]);
+        assert!(times[19] < std::time::Duration::from_millis(50),
+            "slowest of 20 full-resolution pages took {:?}", times[19]);
     }
 }

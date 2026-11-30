@@ -40,7 +40,9 @@ mod zoom;
 mod text;
 #[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod outline;
-#[cfg(target_os = "hermit")]
+#[cfg(all(test, not(target_os = "hermit")))]
+mod viewer_host;
+#[cfg(any(test, target_os = "hermit"))]
 mod viewer;
 
 fn main() {

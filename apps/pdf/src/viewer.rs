@@ -3,7 +3,11 @@
 //! and the outline panel around it.
 use hayro::hayro_syntax::Pdf;
 use crate::raster::render_page;
-use sex_std::sex_app::{self, Event, Nav};
+#[cfg(all(test, not(target_os = "hermit")))]
+use crate::viewer_host as sex_std;
+#[cfg(target_os = "hermit")]
+use sex_std::sex_app::Event;
+use sex_std::sex_app::{self, Nav};
 use sex_std::sex_pdx::app_pointer::Kind;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -13,7 +17,9 @@ use crate::marks;
 use crate::search::{self, Hit};
 use crate::text::{self, PageText};
 use crate::zoom::{self, Zoom};
-use crate::{outline, sample, thumb};
+use crate::outline;
+#[cfg(target_os = "hermit")]
+use crate::{sample, thumb};
 
 const BACKGROUND: u32 = 0x003a3a3e;
 const PANEL_BACK: u32 = 0x002a2a2e;
@@ -185,6 +191,28 @@ struct Viewer {
 struct Layout { panel: usize, bar: usize, x0: usize, y0: usize, aw: usize, ah: usize }
 
 impl Viewer {
+    fn new(pdf: Pdf, short: String, name: String, editor: Result<Editor, String>) -> Self {
+        let pages = pdf.pages().len();
+        Viewer {
+            pdf, name: short, page: 0, zoom: Zoom::FitWidth, scroll: 0, hscroll: 0, shown: None,
+            panel: Panel::None, thumbs: vec![None; pages], thumb_top: 0, outline: None, chosen: 0,
+            finding: false, term: String::new(), searched: String::new(), hits: Vec::new(), hit: None, found_none: false,
+            texts: vec![None; pages], reveal: None, letters: Letters::new(),
+            path: name, editor, region: None, selection: None, dragging: false, note: None, form: None, annots: Vec::new(), status: None,
+        }
+    }
+
+    fn window_key(&mut self, key: sex_std::sex_pdx::app_key::Key, window: &mut sex_app::Window) -> bool {
+        let changed = if let (true, Some((anchor, focus))) = (key.control && key.code == KEY_C, self.selection) {
+            let page = self.page;
+            let selected: String = self.page_text(page).chars[anchor.min(focus)..=anchor.max(focus)].iter().collect();
+            self.status = Some(if sex_app::clipboard::copy(window, &selected).is_ok() { "Copied selection" } else { "Clipboard unavailable" }.into());
+            true
+        } else { self.key(key, window.size()) };
+        if self.panel == Panel::Annots { self.load_annots(false); }
+        changed
+    }
+
     fn pages(&self) -> usize { self.pdf.pages().len() }
 
     fn layout(&self, (width, height): (usize, usize)) -> Layout {
@@ -971,6 +999,7 @@ impl Viewer {
 }
 
 /// `--thumb`: the first page on white, fitted, written whole; no window.
+#[cfg(target_os = "hermit")]
 fn make_thumb(r: &thumb::Request) -> Result<(usize, usize), String> {
     let started = Instant::now();
     let bytes = std::fs::read(&r.input).map_err(|e| format!("cannot read {}: {e}", r.input))?;
@@ -998,6 +1027,7 @@ fn open(name: &str) -> Result<(Vec<u8>, Pdf), String> {
     Ok((bytes, pdf))
 }
 
+#[cfg(target_os = "hermit")]
 pub fn main() {
     let words: Vec<String> = std::env::args().skip(1).collect();
     if let Some(request) = thumb::request(&words) {
@@ -1028,28 +1058,14 @@ pub fn main() {
     sex_std::record(&format!("[pdf.open] target={target} task={task} name={short} pages={}", pdf.pages().len()));
     if let Err(why) = &editor { sex_std::record(&format!("[pdf.edit.refused] {why}")); }
     let window = sex_std::window();
-    let pages = pdf.pages().len();
-    let mut viewer = Viewer {
-        pdf, name: short, page: 0, zoom: Zoom::FitWidth, scroll: 0, hscroll: 0, shown: None,
-        panel: Panel::None, thumbs: vec![None; pages], thumb_top: 0, outline: None, chosen: 0,
-        finding: false, term: String::new(), searched: String::new(), hits: Vec::new(), hit: None, found_none: false,
-        texts: vec![None; pages], reveal: None, letters: Letters::new(),
-        path: name, editor, region: None, selection: None, dragging: false, note: None, form: None, annots: Vec::new(), status: None,
-    };
+    let mut viewer = Viewer::new(pdf, short, name, editor);
     viewer.draw(window);
     loop {
         let changed = match window.next() {
             Event::Close => break,
             Event::Resize { .. } => true,
             Event::Key(key) => {
-                let changed = if let (true, Some((anchor, focus))) = (key.control && key.code == KEY_C, viewer.selection) {
-                    let page = viewer.page;
-                    let selected: String = viewer.page_text(page).chars[anchor.min(focus)..=anchor.max(focus)].iter().collect();
-                    viewer.status = Some(if sex_app::clipboard::copy(window, &selected).is_ok() { "Copied selection" } else { "Clipboard unavailable" }.into());
-                    true
-                } else { viewer.key(key, window.size()) };
-                if viewer.panel == Panel::Annots { viewer.load_annots(false); }
-                changed
+                viewer.window_key(key, window)
             }
             Event::Pointer(p) => viewer.pointer(p, window.size()),
             Event::Drop { .. } | Event::DragEnded { .. } | Event::KeyUp(_) => false,
@@ -1058,4 +1074,53 @@ pub fn main() {
     }
     sex_std::record("[pdf.closed]");
     std::process::exit(0);
+}
+
+#[cfg(all(test, not(target_os = "hermit")))]
+mod interaction_tests {
+    use super::*;
+    use sex_std::sex_pdx::{app_key::Key, app_pointer::Pointer};
+
+    #[test]
+    fn backward_drag_at_zoom_and_scroll_copies_and_saves_highlight() {
+        // Courier at 20 pt advances 12 pt. HELLO starts at (100,192) in shown points.
+        let stream = "BT /F1 20 Tf 100 600 Td (HELLO WORLD) Tj ET\n";
+        let original = crate::sample::assemble(vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),
+            format!("<< /Length {} >>\nstream\n{stream}endstream", stream.len()),
+        ]);
+        let path = std::env::temp_dir().join(format!("vellum-selection-{}.pdf", std::process::id()));
+        std::fs::write(&path, &original).unwrap();
+        let name = path.to_str().unwrap();
+        let (bytes, pdf) = open(name).unwrap();
+        let mut viewer = Viewer::new(pdf, "test.pdf".into(), name.into(), Ok(Editor::open(bytes).unwrap()));
+        let mut window = sex_app::Window { size: (640, 400), pixels: vec![0; 640 * 400], clipboard: String::new() };
+        viewer.zoom = Zoom::Scale(2.0);
+        viewer.hscroll = 80;
+        viewer.scroll = 180;
+        viewer.draw(&mut window);
+        // Fixed screen coordinates exercise the real window-to-page hit test in both axes.
+        for (kind, x, buttons) in [(Kind::Down { button: 0 }, 252, 1), (Kind::Move, 204, 1), (Kind::Up { button: 0 }, 156, 0)] {
+            assert!(viewer.pointer(Pointer { kind, x, y: 204, buttons, mods: 0 }, window.size()));
+        }
+        viewer.draw(&mut window);
+        assert!(window.pixels[204 * 640 + 156..204 * 640 + 252].contains(&0x009ac9ff));
+        assert!(viewer.window_key(Key::new(KEY_C, false, true), &mut window));
+        assert_eq!(window.clipboard, "HELLO");
+        assert!(viewer.window_key(Key::new(KEY_H, false, true), &mut window));
+        assert!(viewer.window_key(Key::new(KEY_S, false, true), &mut window));
+        let (saved, _) = open(name).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(saved.starts_with(&original));
+        let reopened = Editor::open(saved).unwrap();
+        let annotations = reopened.annotations(0).unwrap();
+        assert_eq!(annotations.len(), 1);
+        assert_eq!(annotations[0].subtype, "Highlight");
+        let [left, bottom, right, top] = annotations[0].rect;
+        assert!(left <= 106.0 && right >= 154.0 && right < 166.0, "{left}..{right}");
+        assert!(bottom <= 600.0 && top >= 600.0, "{bottom}..{top}");
+    }
 }
