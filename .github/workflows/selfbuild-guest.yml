@@ -25,7 +25,7 @@ jobs:
     - name: Tools
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends qemu-system-x86 cpio zstd
+        sudo apt-get install -y --no-install-recommends qemu-system-x86 cpio zstd llvm
         rustup show
     - name: Build the guest
       run: bash scripts/selfbuild/make_guest.sh "${{ inputs.package || 'fortune' }}" "$RUNNER_TEMP/selfbuild"
