@@ -11,6 +11,7 @@ extern crate alloc;
 
 pub mod lower;
 pub mod samples;
+pub mod sched;
 pub mod sm86;
 pub mod spirv;
 

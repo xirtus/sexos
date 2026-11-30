@@ -6,8 +6,8 @@
 //! Path data is SVG path commands (`M L H V C Q Z`, upper and lower case) plus
 //! `O cx cy r` for a circle, `D cx cy r` for a filled dot and `F` before a subpath
 //! that is filled. Strokes are 2 units with round caps and joins. A program adds its
-//! own icons with [`Icons::add`] in the same notation. App icons (rose gold on a
-//! charcoal badge) draw with [`Icons::draw_app`].
+//! own icons with [`Icons::add`] in the same notation. App icons (a pale glyph on a
+//! tile in the app's own colour) draw with [`Icons::draw_app`].
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
@@ -53,7 +53,7 @@ impl Icons {
     pub fn names(&self) -> impl Iterator<Item = &str> { self.parsed.keys().map(|s| s.as_str()) }
 
     /// Draws app icon `name` (a program name or alias: `files` is Loom) to fill `r`,
-    /// in the brand's rose gold on a charcoal badge, at device resolution.
+    /// as a tile in the app's own colour with a pale glyph, at device resolution.
     pub fn draw_app(&self, p: &mut Painter, name: &str, r: Rect) -> bool {
         self.draw_kind(p, sex_icons::Kind::App, sex_icons::app_for(name).unwrap_or(name), r)
     }
@@ -67,7 +67,7 @@ impl Icons {
         let side = libm::roundf(r.w.min(r.h) * p.scale).max(1.0) as usize;
         let (a, m) = sex_icons::scratch(side);
         let (mut acc, mut mask, mut px) = (vec![0i32; a], vec![0u8; m], vec![0u32; side * side]);
-        if !sex_icons::draw(kind, name, side, &sex_icons::Palette::BRAND, &mut acc, &mut mask, &mut px) { return false; }
+        if !sex_icons::draw(kind, name, side, &sex_icons::Palette::for_icon(kind, name), &mut acc, &mut mask, &mut px) { return false; }
         let s = r.w.min(r.h);
         p.image_alpha(Rect::new(r.x + (r.w - s) / 2.0, r.y + (r.h - s) / 2.0, s, s), side, side, &px);
         true

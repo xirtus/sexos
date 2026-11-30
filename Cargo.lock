@@ -7493,6 +7493,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-collar"
+version = "0.1.0"
+
+[[package]]
 name = "sex-color"
 version = "0.1.0"
 dependencies = [

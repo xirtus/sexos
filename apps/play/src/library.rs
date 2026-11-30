@@ -720,7 +720,7 @@ impl App {
                     );
                     self.painter.draw(
                         buf, w, h, cx, ry + 48, max_w, 13,
-                        "Install addon:  run +net qupid --install plugin.video.example",
+                        "Graft addon:  run +net qupid --graft plugin.video.example",
                         pal.text_dim,
                     );
                 }

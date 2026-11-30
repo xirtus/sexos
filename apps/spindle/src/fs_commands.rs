@@ -7,12 +7,14 @@ use sex_pdx::memory_region::{QUERY_VIEW, READ, WRITE};
 const CWD_MAX: usize = 512;
 const CAT_MAX: u64 = 512 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Cmd { Ls, Cd, Mkdir, Rm, Mv, Cat, Sum, Create, Write, Append(u8), Df, Program(u64, u64), Plugin(u8, u64), Install, Mount, Unmount, Update, Package, Organize, PushOpen, PushWrite, PullStat, PullRead }
+enum Cmd { Ls, Cd, Mkdir, Rm, Mv, Cat, Sum, Create, Write, Append(u8), Df, Program(u64, u64), Plugin(u8, u64), Install, Mount, Unmount, Update, Package, Organize, PushOpen, PushWrite, PullStat, PullRead, Desk }
 pub struct Client { sent_at: u64, cmd: Option<Cmd>, seq: u32, kind: u8, path_len: u16, offset: u64, length: u64, sent: bool, cwd: [u8; CWD_MAX], cwd_len: usize, carry: [u8; 160], carry_len: usize, shown: u64, data_len: usize, bare: [u8; 16], bare_len: usize, fnv: u64 }
 /// How Files answered the last update request: OK go on, EXISTS nothing newer, else stop.
 pub static mut UPDATE_STATUS: Option<u8> = None;
 /// How Files answered the last package request.
 pub static mut PACKAGE_STATUS: Option<u8> = None;
+/// How Files answered the last desk request (`crate::desk`): (status, value).
+pub static mut DESK_REPLY: Option<(u8, u32)> = None;
 /// How Files answered the last tether push-file open/write step.
 pub static mut PUSHFILE_STATUS: Option<u8> = None;
 /// How Files answered the last tether pull-file stat step: (status, file_size).
@@ -119,6 +121,30 @@ impl Client {
         region[..arg.len()].copy_from_slice(arg);
         unsafe { PACKAGE_STATUS = None; }
         self.start(Cmd::Package, sex_pdx::package::KIND, arg.len(), op, length);
+        true
+    }
+    /// A desk request (`console_relay::DESK_NEXT`, `DESK_OUT`): `bytes` go in the data
+    /// area. The answer lands in [`DESK_REPLY`].
+    pub fn start_desk(&mut self, op: u64, bytes: &[u8]) -> bool {
+        if self.busy() || bytes.len() > w::DATA_MAX { return false; }
+        let Some(region) = region() else { return false };
+        region[w::PATH_BYTES..w::PATH_BYTES + bytes.len()].copy_from_slice(bytes);
+        unsafe { DESK_REPLY = None; }
+        self.start(Cmd::Desk, sex_pdx::console_relay::KIND, 0, op, bytes.len() as u64);
+        true
+    }
+    /// A desk request carrying only a value (`DESK_DONE`'s exit code).
+    pub fn start_desk_value(&mut self, op: u64, value: u64) -> bool {
+        if self.busy() { return false; }
+        unsafe { DESK_REPLY = None; }
+        self.start(Cmd::Desk, sex_pdx::console_relay::KIND, 0, op, value);
+        true
+    }
+    /// The data area's first bytes (the line `DESK_NEXT` gave), into `out`.
+    pub fn desk_bytes(out: &mut [u8]) -> bool {
+        let Some(region) = region() else { return false };
+        let n = out.len().min(w::DATA_MAX);
+        out[..n].copy_from_slice(&region[w::PATH_BYTES..w::PATH_BYTES + n]);
         true
     }
     /// Prepares `path` for streaming `push-file` writes (creates if missing, truncates to 0 if present).
@@ -298,11 +324,11 @@ impl Client {
             if self.cwd_len == 0 { say!(sb, "/"); } else { say!(sb, "{}", shown(&self.cwd[..self.cwd_len])); }
             return true;
         }
-        if cmd == b"install" {
-            // Omarchy-style fast installer:
-            //   install parts | install list       list GPT partitions (type, size, replaceable)
-            //   install replace <N> [go] [IMAGE]   safely replace ONLY partition #N
-            //   install [go] [GIB] [IMAGE]         install into free space (or whole blank disk)
+        // `graft` puts SexOS on this disk; `install` is its old name, kept as an alias.
+        if cmd == b"graft" || cmd == b"install" {
+            //   graft parts | graft list         list GPT partitions (type, size, replaceable)
+            //   graft replace <N> [go] [IMAGE]   safely replace ONLY partition #N
+            //   graft [go] [GIB] [IMAGE]         graft into free space (or whole blank disk)
             if first == b"parts" || first == b"list" {
                 say!(sb, "Scanning GPT partitions...");
                 self.start(Cmd::Install, w::INSTALL, 0, 0, w::INSTALL_LIST);
@@ -311,14 +337,14 @@ impl Client {
             if first == b"replace" {
                 let (part_word, mut more) = split(rest);
                 if part_word.is_empty() || !part_word.iter().all(u8::is_ascii_digit) {
-                    say!(sb, "Usage: install replace <N> [go] [IMAGE]  (run 'install parts' to list partitions)");
+                    say!(sb, "Usage: graft replace <N> [go] [IMAGE]  (run 'graft parts' to list partitions)");
                     return true;
                 }
                 let part_num = part_word
                     .iter()
                     .fold(0u64, |n, d| n.saturating_mul(10).saturating_add((d - b'0') as u64));
                 if part_num == 0 || part_num > 1024 {
-                    say!(sb, "Partition number must be 1..=1024. Run 'install parts' to see valid numbers.");
+                    say!(sb, "Partition number must be 1..=1024. Run 'graft parts' to see valid numbers.");
                     return true;
                 }
                 let (mut go, mut image): (bool, &[u8]) = (false, b"");
@@ -343,7 +369,7 @@ impl Client {
                 };
                 region[..n].copy_from_slice(&path[..n]);
                 if go {
-                    say!(sb, "Installing into partition #{}. Don't turn the machine off.", part_num);
+                    say!(sb, "Grafting into partition #{}. Don't turn the machine off.", part_num);
                 } else {
                     say!(sb, "Planning safe replacement of partition #{}...", part_num);
                 }
@@ -363,7 +389,7 @@ impl Client {
             let mut path = [0u8; w::PATH_BYTES];
             let n = if image.is_empty() { 0 } else { let Some(n) = self.join(image, &mut path) else { sb.push(b"Path too long."); return true }; n };
             region[..n].copy_from_slice(&path[..n]);
-            if go { say!(sb, "Installing. Don't turn the machine off."); } else { say!(sb, "Looking at the disk..."); }
+            if go { say!(sb, "Grafting. Don't turn the machine off."); } else { say!(sb, "Looking at the disk..."); }
             self.start(Cmd::Install, w::INSTALL, n, gib.saturating_mul(1024), if go { w::INSTALL_GO } else { 0 });
             return true;
         }
@@ -531,6 +557,12 @@ impl Client {
         let was_push = matches!(self.cmd, Some(Cmd::PushOpen | Cmd::PushWrite));
         let was_pull_stat = self.cmd == Some(Cmd::PullStat);
         let was_pull_read = self.cmd == Some(Cmd::PullRead);
+        if self.cmd == Some(Cmd::Desk) {
+            self.cmd = None;
+            unsafe { DESK_REPLY = Some((w::DENIED, 0)); }
+            sex_pdx::serial_record!("[whorl.desk.expired] kind={}", self.kind);
+            return false;
+        }
         self.cmd = None;
         if self.kind == w::UPDATE { unsafe { UPDATE_STATUS = Some(w::DENIED); } }
         if was_push { unsafe { PUSHFILE_STATUS = Some(w::DENIED); } }
@@ -573,6 +605,11 @@ impl Client {
             }
             self.cmd = None;
             unsafe { PUSHFILE_STATUS = Some(w::OK); }
+            return true;
+        }
+        if cmd == Cmd::Desk {
+            self.cmd = None;
+            unsafe { DESK_REPLY = Some((status, value)); }
             return true;
         }
         if cmd == Cmd::PushWrite {
@@ -754,7 +791,7 @@ impl Client {
                 }
             }
             Cmd::Unmount => { say!(sb, "Safe to remove."); }
-            Cmd::Update | Cmd::Package | Cmd::Organize | Cmd::PushOpen | Cmd::PushWrite | Cmd::PullStat | Cmd::PullRead => {}
+            Cmd::Update | Cmd::Package | Cmd::Organize | Cmd::PushOpen | Cmd::PushWrite | Cmd::PullStat | Cmd::PullRead | Cmd::Desk => {}
             Cmd::Plugin(workspace, key) => {
                 self.cmd = None;
                 unsafe { (*core::ptr::addr_of_mut!(crate::silk_command::SILK)).plugin(workspace, value, key, sb); }

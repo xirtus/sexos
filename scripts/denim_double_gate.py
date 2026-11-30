@@ -36,12 +36,18 @@ def main():
   g['focus'](sid);time.sleep(.5);s=len(t());q.key('d')
   st=g['wait'](rf'\[heaptest\.double\.start\] target={target} task={task} free_pages=(\d+) goal_mib=(\d+)',s,60)
   goal=int(st[2]);assert goal>=2*ram,f'goal {goal} MiB is under twice the RAM ({ram} MiB)'
-  began=time.monotonic()
+  began=time.monotonic();reported=began
   while True:
-   d=re.search(rf'\[heaptest\.double\] target={target} task={task} mib=(\d+) free_pages=\d+ bad=(\d+) fill_ticks=(\d+) verify_ticks=(\d+) waited=(\d+)',t()[s:])
+   output=t()[s:]
+   d=re.search(rf'\[heaptest\.double\] target={target} task={task} mib=(\d+) free_pages=\d+ bad=(\d+) fill_ticks=(\d+) verify_ticks=(\d+) waited=(\d+)',output)
    if d:break
-   for bad in ('KERNEL PANIC','panicked at','[heaptest.fail]','[shell.oom.end]','[denim.lost','[denim.damaged]','[denim.panic]'):assert bad not in t()[s:],bad
-   assert time.monotonic()-began<a.minutes*60,'heaptest did not finish: '+(re.findall(r'\[heaptest\.double\.progress\][^\n]*',t()[s:])[-1:] or ['no progress'])[0]
+   for bad in ('KERNEL PANIC','panicked at','[heaptest.fail]','[shell.oom.end]','[denim.lost','[denim.damaged]','[denim.panic]'):assert bad not in output,bad
+   progress=(re.findall(r'\[heaptest\.double\.progress\][^\n]*',output)[-1:] or ['no progress'])[0]
+   now=time.monotonic()
+   if now-reported>=60:
+    print(f'[denim.double] elapsed_s={int(now-began)} {progress}',flush=True)
+    reported=now
+   assert now-began<a.minutes*60,'heaptest did not finish: '+progress
    time.sleep(5)
   assert d[2]=='0',f'{d[2]} pages came back wrong'
   assert int(d[1])>=2*ram,f'heap reached {d[1]} MiB, under twice the RAM'

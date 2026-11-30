@@ -388,7 +388,7 @@ impl MenuState {
             // Left SexOS Lips / System menu (Apple  + KDE polish)
             (MenuKind::System, 0) => RowSpec::item("About This SexOS", MenuAction::AboutSexOs),
             (MenuKind::System, 1) => RowSpec::item("System Settings...", MenuAction::LaunchSettings).key("Super+,").sep(),
-            (MenuKind::System, 2) => RowSpec::item("App Store (SexShop)...", MenuAction::LaunchAppStore),
+            (MenuKind::System, 2) => RowSpec::item("Graft Apps (Patchwork)...", MenuAction::LaunchAppStore),
             (MenuKind::System, 3) => RowSpec::item("Spotlight Search...", MenuAction::OpenSpotlight).key("Super+Spc").sep(),
             (MenuKind::System, 4) => RowSpec::item("Active & Background Apps...", MenuAction::OpenAppsSwitcher),
             (MenuKind::System, 5) => RowSpec::item("Force Quit Applications...", MenuAction::ForceQuitApps).key("Super+Alt+Esc").sep(),

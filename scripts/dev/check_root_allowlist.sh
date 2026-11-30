@@ -27,7 +27,7 @@ allowlist=(
   "dev.sh" "build_payload.sh"
   "CONTRIBUTING.md" "HERMES.md" "README.md" "SECURITY.md"
   "aarch64-sex.json" "boot_mac.sh" "skills-lock.json"
-  "boot_phase20.sh" "bx.sh" "qemuX-autotest.sh" "qemuX-kbd-only.sh" "qemuX-kbd.sh" "qemuX-ps2.sh" "qemuX.sh" "run_qemu.sh" "sexos_final_boss.sh" "surgical_finality_v2.sh" "verify_fix.sh"
+  "bx.sh" "run_qemu.sh"
 )
 
 declare -A ok

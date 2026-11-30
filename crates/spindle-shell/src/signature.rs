@@ -83,8 +83,7 @@ pub static COMMANDS: &[Signature] = &[
     sig("open", "<file>", "Read a file; .json .toml .csv .tsv become structured, .txt becomes lines", "files", &[f("raw", Some('r'), false, "keep the contents as text or bytes")], S::Atoms, K::Path, true),
     // System.
     sig("sys", "", "Information about this machine", "system", &[], S::Atoms, K::None, true),
-    sig("fastfetch", "", "SexOS Noir system summary with sculpted emblem and color palette", "system", &[], S::Atoms, K::None, true),
-    sig("neofetch", "", "SexOS Noir system summary with sculpted emblem and color palette", "system", &[], S::Atoms, K::None, true),
+    sig("fetch", "", "The lips and this machine at a glance: system, CPU, memory, disks, network", "system", &[], S::Atoms, K::None, true),
     sig("ps", "", "Running programs", "system", &[], S::Atoms, K::None, true),
     sig("jobs", "", "Background jobs started with `&`", "system", &[], S::Atoms, K::None, true),
     sig("fg", "[job]", "Bring a background job to the front and wait for it", "system", &[], S::Atoms, K::None, false),

@@ -13,9 +13,6 @@ use crate::width::truncate;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarsMode {
     Demo,
-    Update,
-    Install,
-    Remove,
 }
 
 #[derive(Clone, Debug)]
@@ -39,10 +36,10 @@ pub struct BarsApp {
 }
 
 impl BarsApp {
-    pub fn new(mode: BarsMode, pkgs: &[String], now_ms: u64) -> Self {
+    pub fn new(mode: BarsMode, _pkgs: &[String], now_ms: u64) -> Self {
         let (title, tracks) = match mode {
             BarsMode::Demo => (
-                String::from("Spindle Pipeline & Ratatui Stage Runner"),
+                String::from("Spindle stage runner"),
                 alloc::vec![
                     Track { label: String::from("Syncing SexOS crate graph"), total_kb: 18_420, pct: 180, rate_kbs: 4_820, speed_step: 46 },
                     Track { label: String::from("Compiling wasm32-wasip1 guests"), total_kb: 42_100, pct: 80, rate_kbs: 9_140, speed_step: 34 },
@@ -50,47 +47,6 @@ impl BarsApp {
                     Track { label: String::from("Verifying Silk compositor frame ring"), total_kb: 9_800, pct: 120, rate_kbs: 5_210, speed_step: 40 },
                 ],
             ),
-            BarsMode::Update => (
-                String::from("sexshop · Void-style SexOS System Sync (Su)"),
-                alloc::vec![
-                    Track { label: String::from("Fetching sexos-noir repo index"), total_kb: 4_250, pct: 220, rate_kbs: 7_400, speed_step: 60 },
-                    Track { label: String::from("Checking /bin ELF + Wasm signatures"), total_kb: 24_900, pct: 100, rate_kbs: 11_200, speed_step: 42 },
-                    Track { label: String::from("Validating PKU domain manifests"), total_kb: 6_140, pct: 150, rate_kbs: 8_300, speed_step: 50 },
-                    Track { label: String::from("Warming Denim compressed page cache"), total_kb: 15_360, pct: 90, rate_kbs: 14_800, speed_step: 36 },
-                ],
-            ),
-            BarsMode::Install => {
-                let names = if pkgs.is_empty() { alloc::vec![String::from("neovim")] } else { pkgs.to_vec() };
-                let tracks = names
-                    .into_iter()
-                    .take(5)
-                    .enumerate()
-                    .map(|(i, p)| Track {
-                        label: format!("Installing {}", p),
-                        total_kb: 8_400 + (i as u64 + 1) * 4_200,
-                        pct: 90,
-                        rate_kbs: 9_600 + (i as u32) * 1_400,
-                        speed_step: 45usize.saturating_sub(i * 4).max(24) as u16,
-                    })
-                    .collect();
-                (String::from("sexshop · Installing Packages (-S)"), tracks)
-            }
-            BarsMode::Remove => {
-                let names = if pkgs.is_empty() { alloc::vec![String::from("orphan-cache")] } else { pkgs.to_vec() };
-                let tracks = names
-                    .into_iter()
-                    .take(5)
-                    .enumerate()
-                    .map(|(i, p)| Track {
-                        label: format!("Removing {}", p),
-                        total_kb: 3_200 + (i as u64) * 1_800,
-                        pct: 140,
-                        rate_kbs: 18_500,
-                        speed_step: 58usize.saturating_sub(i * 4).max(30) as u16,
-                    })
-                    .collect();
-                (String::from("sexshop · Removing Packages (-R)"), tracks)
-            }
         };
         Self { mode, title, tracks, frame: 0, last_ms: now_ms, drawn_lines: 0, paused: false }
     }
@@ -98,9 +54,6 @@ impl BarsApp {
     pub fn name(&self) -> &'static str {
         match self.mode {
             BarsMode::Demo => "bars",
-            BarsMode::Update => "update",
-            BarsMode::Install => "install",
-            BarsMode::Remove => "remove",
         }
     }
 
@@ -221,9 +174,6 @@ impl BarsApp {
 
         let footer = if all_done {
             match self.mode {
-                BarsMode::Update => "✓ SexOS packages & services up to date",
-                BarsMode::Install => "✓ package installation verified",
-                BarsMode::Remove => "✓ packages cleanly removed",
                 BarsMode::Demo => "✓ all tasks complete",
             }
         } else {

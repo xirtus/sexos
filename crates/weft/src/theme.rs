@@ -101,6 +101,10 @@ pub struct Theme {
     pub radius: f32,
     /// What the settings asked for; `Mode::Light` and `Mode::Dark` follow it with "auto".
     pub accent: Color,
+    /// The program's own colour (docs/BRAND.md, App colours), used as the accent
+    /// while Settings keeps the default ("multicolour", as on macOS); a colour the
+    /// person picks in Settings wins.
+    pub app_accent: Option<Color>,
 }
 
 impl Default for Theme {
@@ -112,7 +116,7 @@ pub const DEFAULT_ACCENT: Color = Color::hex(sex_theme::DEFAULT_ACCENT);
 
 impl Theme {
     pub fn new(mode: Mode, accent: Color) -> Theme {
-        Theme { mode, palette: palette(mode, accent), scale: 1.0, density: Density::Comfortable, font_size: 14.0, radius: 6.0, accent }
+        Theme { mode, palette: palette(mode, accent), scale: 1.0, density: Density::Comfortable, font_size: 14.0, radius: 6.0, accent, app_accent: None }
     }
     pub fn light() -> Theme { Theme::new(Mode::Light, DEFAULT_ACCENT) }
     pub fn dark() -> Theme { Theme::new(Mode::Dark, DEFAULT_ACCENT) }
@@ -122,8 +126,21 @@ impl Theme {
     /// contrast) and `appearance.accent` (`0xRRGGBB`), keeping scale and density.
     pub fn with_settings(mut self, theme: i32, accent: i32) -> Theme {
         self.mode = sex_theme::Mode::from_setting(theme).into();
-        self.accent = Color::hex(accent as u32 & 0xFF_FFFF);
+        let picked = accent as u32 & 0xFF_FFFF;
+        self.accent = match self.app_accent {
+            Some(a) if picked == sex_theme::DEFAULT_ACCENT => a,
+            _ => Color::hex(picked),
+        };
         self.palette = palette(self.mode, self.accent);
+        self
+    }
+    /// Program `name`'s own colour (`sex_theme::app_accent`) as its accent while
+    /// Settings keeps the default accent. Unknown names change nothing.
+    pub fn for_app(mut self, name: &str) -> Theme {
+        if let Some(c) = sex_theme::app_accent(name) {
+            self.app_accent = Some(Color::hex(c));
+            self = self.with_accent(Color::hex(c));
+        }
         self
     }
     pub fn with_accent(mut self, accent: Color) -> Theme { self.accent = accent; self.palette = palette(self.mode, accent); self }
@@ -206,6 +223,19 @@ impl From<sex_theme::Mode> for Mode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn apps_use_their_own_colour_until_the_person_picks_one() {
+        let loom = Color::hex(sex_theme::app_accent("loom").unwrap());
+        let t = Theme::light().for_app("loom");
+        assert_eq!(t.accent, loom);
+        // Settings at the default accent ("multicolour"): the app keeps its colour.
+        let t = t.with_settings(1, sex_theme::DEFAULT_ACCENT as i32);
+        assert_eq!((t.mode, t.accent), (Mode::Dark, loom));
+        // A colour the person picked wins.
+        assert_eq!(t.clone().with_settings(1, 0x3584E4).accent, Color::hex(0x3584E4));
+        // Programs without a colour of their own follow Settings as before.
+        assert_eq!(Theme::light().for_app("nonesuch").with_settings(0, sex_theme::DEFAULT_ACCENT as i32).accent, DEFAULT_ACCENT);
+    }
     #[test]
     fn settings_text_sets_everything() {
         let mut t = Theme::default();

@@ -26,7 +26,7 @@ In SexOS:
 1. **Launch Grants**:
    - `run <app>`: Grants only private local storage (`/data/<app>`).
    - `run +net <app>`: Explicitly grants the right to open network sockets via **sexnet**.
-   - `run +pkg <app>`: Explicitly grants package management authority via **sexshop**.
+   - `run +pkg <app>`: Explicitly grants package management authority via **Patchwork** (program `sexshop`).
    - `run <app> @/path/to/file`: Hands over custody of exactly that single file.
 2. **Interactive Pickers**:
    - When an application requests a file through an "Open" or "Save" dialogue, **Loom** presents the picker.
