@@ -89,6 +89,7 @@ fn program_needs_network(name: &str) -> bool {
     matches!(
         name,
         "kaleidoscope"
+            | "vegavis"
             | "tailor"
             | "tether"
             | "flirt"

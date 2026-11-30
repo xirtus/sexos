@@ -188,7 +188,8 @@ const PROGRAM_ALIASES: &[(&str, &str)] = &[
     ("calc", "abacus"),
     ("calculator", "abacus"),
     ("ai", "tailor"),
-    ("assistant", "tailor"),
+    ("assistant", "vegavis"),
+    ("llm", "vegavis"),
     ("claude", "tailor"),
     ("codex", "tailor"),
     ("bridge", "tether"),
@@ -231,7 +232,7 @@ pub struct SpotlightApp {
 /// Curated SexOS Spotlight catalog — every tile launches a real shipped SexOS program.
 /// First 20 entries populate the default 5x4 "All" grid; all entries are searchable and
 /// browsable via category pills.
-pub const CATALOG: [SpotlightApp; 42] = [
+pub const CATALOG: [SpotlightApp; 43] = [
     SpotlightApp {
         id: "tailor",
         name: "Tailor AI",
@@ -491,6 +492,16 @@ pub const CATALOG: [SpotlightApp; 42] = [
         badge_rgb: 0x0010_B981,
         keywords: "spreadeagle spreadsheet excel xlsx sheets table",
         target: LaunchTarget::Program("spreadeagle"),
+    },
+    SpotlightApp {
+        id: "vegavis",
+        name: "Vegavis",
+        icon: "vegavis",
+        monogram: "VG",
+        category: Category::Apps,
+        badge_rgb: 0x00E1_1D48,
+        keywords: "vegavis assistant ai chat llm zebra model ask gpt agent",
+        target: LaunchTarget::Program("vegavis"),
     },
     SpotlightApp {
         id: "gestalt",
@@ -1665,7 +1676,8 @@ mod tests {
             ("calc", "abacus"),
             ("calculator", "abacus"),
             ("ai", "tailor"),
-            ("assistant", "tailor"),
+            ("assistant", "vegavis"),
+            ("llm", "vegavis"),
             ("claude", "tailor"),
             ("codex", "tailor"),
             ("bridge", "tether"),

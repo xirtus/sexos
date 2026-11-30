@@ -159,6 +159,8 @@ jobs:
       run: bash scripts/settings_host_gate.sh
     - name: egui backend (input mapping, CPU rasterizer, whole frames of the egui demo)
       run: cargo test --locked -p sex-egui
+    - name: Vegavis, the assistant (Markdown drawing, clock; core tests live in xirtus/Vegavis)
+      run: cargo test --locked -p vegavis
     - name: Weft toolkit and Abacus (layout, input, menus, palette, dialogs, tabs, accessibility)
       run: cargo test --locked -p weft --features color-emoji && cargo test --locked -p abacus --no-default-features
     - name: Signed package format and store catalog
