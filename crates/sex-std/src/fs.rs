@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Helpers from before `std::fs` was whole on this target. Since 2026-11-30 the build's
-//! std (patches/rust-std/fs_sexos.py) answers `rename`, `remove_dir_all`, `canonicalize`,
+//! std (patches/rust-std/std_edits.json) answers `rename`, `remove_dir_all`, `canonicalize`,
 //! `File::sync_all`, `File::set_len`, `File::set_modified`, `File::lock` and friends,
 //! `set_permissions` (a no-op) and `read_dir` of an empty folder itself, through this
 //! crate's `sys_*` calls, so a program just uses `std::fs`. What is here stays for the
