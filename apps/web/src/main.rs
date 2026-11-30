@@ -332,6 +332,8 @@ struct Browser {
     http_cache: http_cache::HttpCache,
     /// Page resources fetched side by side before the page's loading code asks for them.
     prefetched: Vec<(String, Result<Loaded, &'static [u8]>)>,
+    /// Critical exchanges still live at the end of the look-ahead window.
+    prefetch_going: Vec<(Pending, net::Exchange)>,
     /// Addresses offered while typing in the bar, and the one chosen with the arrows.
     suggestions: Vec<String>,
     chosen: Option<usize>,
@@ -1004,7 +1006,16 @@ impl Browser {
                 if body.len() <= max { self.next_kind = None; return Ok(Loaded { url: u, status, headers, body }); }
             }
         }
-        let r = self.http("GET", url, &[], &[], max, None)?;
+        let response = if let Some(i) = self.prefetch_going.iter().position(|(p, _)| p.asked == url && p.max == max) {
+            self.next_kind = None;
+            let (p, ex) = self.prefetch_going.swap_remove(i);
+            let path = p.asked.split(['?', '#']).next().unwrap_or("");
+            sex_pdx::serial_record!("[web.prefetch.resume] ticks={} url={}", sex_pdx::get_ticks() - p.since, path);
+            self.http_pending_from(p, Some(ex))
+        } else {
+            self.http("GET", url, &[], &[], max, None)
+        };
+        let r = response?;
         if self.caching() && r.body.len() < max { self.http_cache.put(&mut self.window, url, &r.url, r.status, &r.headers, &r.body); }
         Ok(r)
     }
@@ -1019,7 +1030,8 @@ impl Browser {
     /// `PARALLEL` at once) into `prefetched`, where `page_get` finds them. The page's
     /// loading code still asks for them one by one, in its order, but no longer waits
     /// for each round trip in turn. Images get a short head start alongside CSS and
-    /// scripts, and load through the page's normal image queue after that.
+    /// scripts, and load through the page's normal image queue after that. Styles and
+    /// scripts still coming at `deadline` keep their progress until `page_get` needs them.
     fn prefetch(&mut self, items: Vec<(String, sex_shields::Kind, usize)>, deadline: u64) {
         self.prefetched.clear();
         let start = sex_pdx::get_ticks();
@@ -1077,8 +1089,11 @@ impl Browser {
             if !progressed { if going.iter().all(|(_, ex)| ex.idle() > 64) { pause() } else { sex_pdx::sys_yield() } }
         }
         let left = waiting.len() + going.len();
-        self.cancel_all(going);
-        sex_pdx::serial_record!("[web.prefetch] asked={} done={} left={} cache_hits={} ticks={}", asked, self.prefetched.len(), left, self.http_cache.hits, sex_pdx::get_ticks() - start);
+        for (p, mut ex) in going {
+            if picture(&p) { ex.cancel(&mut self.window); }
+            else { self.prefetch_going.push((p, ex)); }
+        }
+        sex_pdx::serial_record!("[web.prefetch] asked={} done={} left={} cache_hits={} ticks={} retained={}", asked, self.prefetched.len(), left, self.http_cache.hits, sex_pdx::get_ticks() - start, self.prefetch_going.len());
     }
 
     /// One HTTP/1.1 exchange, following redirects, with the window's cookies.
@@ -1096,9 +1111,16 @@ impl Browser {
         self.http_pending(Pending::new(0, method, url, headers, body, max, script))
     }
 
-    fn http_pending(&mut self, mut p: Pending) -> Result<Loaded, &'static [u8]> {
+    fn http_pending(&mut self, p: Pending) -> Result<Loaded, &'static [u8]> {
+        self.http_pending_from(p, None)
+    }
+
+    fn http_pending_from(&mut self, mut p: Pending, mut active: Option<net::Exchange>) -> Result<Loaded, &'static [u8]> {
         loop {
-            let mut ex = self.send(&mut p, true)?;
+            let mut ex = match active.take() {
+                Some(ex) => ex,
+                None => self.send(&mut p, true)?,
+            };
             while !ex.poll(&mut self.window).map_err(net::message)? { if ex.idle() > 64 { pause() } else if ex.idle() > 0 { sex_pdx::sys_yield() } }
             let r = ex.finish().map_err(net::message)?;
             if let Some(done) = self.landed(&mut p, r) { return done; }
@@ -1289,6 +1311,7 @@ impl Browser {
         // frames and sockets.
         let owner = self.doc.get().owner();
         self.ws_close_page(owner);
+        self.clear_prefetch();
         self.drop_frames();
         self.cancel_fetches();
         self.media.clear();
@@ -1512,7 +1535,7 @@ impl Browser {
             self.page.items.len(), self.page.links.len(), self.page.height, self.sheets.len(), self.fonts.images.len(), script_begun - begun,
             sex_pdx::get_ticks() - laid, laid - script_begun, matches!(self.doc, Doc::Scripted(_)) as u8);
         // Anything fetched ahead that the page never asked for is let go.
-        self.prefetched = Vec::new();
+        self.clear_prefetch();
         let _ = fetched;
         self.scroll = 0;
         self.focus = None;
@@ -2481,6 +2504,12 @@ impl Browser {
         }
     }
 
+    fn clear_prefetch(&mut self) {
+        self.prefetched.clear();
+        let going = core::mem::take(&mut self.prefetch_going);
+        self.cancel_all(going);
+    }
+
     /// Lets go of every request still going, when the page that asked is gone.
     fn cancel_all(&mut self, going: Vec<(Pending, net::Exchange)>) { for (_, mut ex) in going { ex.cancel(&mut self.window); } }
 
@@ -3128,7 +3157,7 @@ pub extern "C" fn _start() -> ! {
     let page = sex_html::render("", view.0, view.1, &fonts as &dyn Host);
     let doc = Doc::Plain(Document::new(sex_html::dom::Dom::new(), "", view, clock));
     let mut b = Browser { #[cfg(feature = "baseline-jit")] jit_enabled: !given.split_ascii_whitespace().any(|a| a == "--no-jit"), code_cache: alloc::rc::Rc::new(core::cell::RefCell::new(sex_js::CodeCache::new(CODE_CACHE_BYTES))), window, surface, reported_size: (width, height), fonts, page, doc, sheets: Vec::new(), timer: None, timeline: Default::default(), animating: false, canvases: sex_web::canvas::Canvases::new(), media: Vec::new(), media_asked: false, media_loads: Vec::new(), fetch_waiting: Vec::new(), fetch_going: Vec::new(), pictures: Default::default(), url: String::new(), history: Vec::new(), scroll: 0, focus: None, editing: None, status: None, buf: Vec::new(), full_redraw: true, jar: Default::default(), storage: Default::default(), jarbox: Default::default(), press_link: None, script_scroll: 0, hover_css: false, post: None, import_map: Vec::new(), view, parent: None, frames: Vec::new(), in_frame: None, frame_dirty: false, referrer_next: None, nav_from: None, frames_check: false,
-        tabs: Vec::new(), active: 0, forward: Vec::new(), profile: Default::default(), code_store: Default::default(), http_cache: Default::default(), prefetched: Vec::new(), suggestions: Vec::new(), chosen: None,
+        tabs: Vec::new(), active: 0, forward: Vec::new(), profile: Default::default(), code_store: Default::default(), http_cache: Default::default(), prefetched: Vec::new(), prefetch_going: Vec::new(), suggestions: Vec::new(), chosen: None,
         find: None, find_at: 0, marks: Vec::new(), finding: false, laid_zoom: 100, layout_pacing: Default::default(), in_tick: false, sockets: Vec::new(), downloads: Vec::new(), download_status: None, web_fonts: Vec::new(),
         shields: shields::Shields::empty(), extensions: Default::default(), blocked: 0, next_kind: None, http_ok: Vec::new(), last_selftest_failed: None, context_menu: None, show_bookmarks_bar: false, vertical: false, split: None, groups: Vec::new(), panel: false, keep_session: env!("CARGO_BIN_NAME") == "web", visiting: false, naming: None, session_saved: String::new(), capture: capture::Capture::empty(), rtc: rtc::Rtc::new(), rtc_camera_seq: 0, rtc_screen_seq: 0, recorders: Default::default(), recorder_codecs: recorder::codecs(), webaudio: webaudio::WebAudio::new() };
     b.profile = profile::Profile::load(&mut b.window, wall());
