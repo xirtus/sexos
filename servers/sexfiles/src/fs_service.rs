@@ -508,6 +508,10 @@ impl Device for Disk {
             let bytes = (total * BLOCK) as u64;
             if DiskFs::diskfs_block_read(Self::offset(first), bytes, SLOT_BUF_LEND) != 0 { return Err(()); }
             held::keep(Self::offset(first), bytes);
+            // Drop-behind: a reader this far into a sequential stream does not come back
+            // for the blocks just behind it, so the page cache keeps room for small reads
+            // instead of the stream's short first requests (and a reread hits the drive).
+            ahead::invalidate_byte_range(Self::offset(first).saturating_sub(bytes), bytes);
             out.copy_from_slice(&buf[..out.len()]);
             held::taken(0, out.len());
             record_read_io(crate::page_cache::ReadOutcome { device_calls: 1, demand_device_bytes: out.len(), ..Default::default() });
