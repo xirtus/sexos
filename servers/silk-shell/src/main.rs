@@ -17131,7 +17131,7 @@ static mut NOTIFY_TOTAL: usize = 0;
 static mut NOTIFY_NOTICE_UNTIL: u64 = 0;
 fn notify_sender_name(pd: u16) -> &'static str {
     match sex_pdx::app_catalog::by_target(pd as u32).map(|r| r.app) {
-        Some(sex_pdx::app_catalog::App::Spindle) => "Spindle",
+        Some(sex_pdx::app_catalog::App::Spindle) => "Whorl",
         Some(sex_pdx::app_catalog::App::Quil) => "Quil",
         Some(sex_pdx::app_catalog::App::Browser) => "Browser",
         Some(sex_pdx::app_catalog::App::Program) => "Program",
@@ -24923,7 +24923,7 @@ unsafe fn try_set_focus_inner(sid: u64,refresh_children:bool) -> bool {
         SURFACE_ID_COLLAR => "Collar",
         SURFACE_ID_BELL_PLACEHOLDER => "Bell",
         SURFACE_ID_LINEN => "Linen",
-        SURFACE_ID_SPINDLE => "Spindle",
+        SURFACE_ID_SPINDLE => "Whorl",
         _ => "App",
     });
     sex_pdx::serial_record!(

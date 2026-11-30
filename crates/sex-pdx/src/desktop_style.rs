@@ -220,7 +220,7 @@ pub const fn native_label(surface:u64)->Option<&'static str>{
     use crate::app_catalog::App;
     match native_family(surface) {
         Some(App::Quil)=>Some("Quil"),
-        Some(App::Spindle)=>Some("Spindle"),
+        Some(App::Spindle)=>Some("Whorl"),
         Some(App::Browser)=>Some("Browser"),
         Some(App::Program)=>Some("Program"),
         None=>None,

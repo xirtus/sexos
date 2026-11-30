@@ -81,7 +81,7 @@ include!("fixtures/compositor_reference.rs");
  }}}
 }
 #[test]fn actual_toolbar_titles_keep_lowercase_at_natural_13px_metrics(){
- for (sid,title)in[(200,&b"Linen"[..]),(201,&b"Quil"[..]),(300,&b"Browser"[..]),(306,&b"Spindle"[..]),(308,&b"Quil"[..]),(309,&b"Quil"[..]),(310,&b"Quil"[..]),(311,&b"Quil"[..]),(312,&b"Quil"[..])]{
+ for (sid,title)in[(200,&b"Linen"[..]),(201,&b"Quil"[..]),(300,&b"Browser"[..]),(306,&b"Whorl"[..]),(308,&b"Quil"[..]),(309,&b"Quil"[..]),(310,&b"Quil"[..]),(311,&b"Quil"[..]),(312,&b"Quil"[..])]{
   let end=glyphs::ui_width(title,1).unwrap();let mut count=0;
   for y in 0..26{for x in 105..109+end+4{
    let alpha=if(5..21).contains(&y){glyphs::ui_coverage(title,x as i32-109,y-5,1).unwrap()}else{0};
@@ -481,7 +481,7 @@ fn glyph_footprint_covers_all_actual_ink_and_erases_empty_or_shorter_replacement
  for row in &app_catalog::INCARNATIONS {
   let(label,color)=match row.app {
    app_catalog::App::Quil=>("Quil",0x00cba6f7),
-   app_catalog::App::Spindle=>("Spindle",0x0089b4fa),
+   app_catalog::App::Spindle=>("Whorl",0x0089b4fa),
    app_catalog::App::Browser=>("Browser",0x005ed9c3),
    app_catalog::App::Program=>("Program",0x00f9e2af),
   };
