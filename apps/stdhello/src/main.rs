@@ -77,6 +77,31 @@ fn main() {
         println!("[stdhello.raw] off");
         return;
     }
+    // `stdhello bigmem GIB`: takes GIB GiB of memory in 256 MiB pieces, writes to every
+    // page and reads it back: a compiler's worth of heap (scripts/program_std_gate.py
+    // runs it on a machine with the memory for it).
+    if args.get(1).map(String::as_str) == Some("bigmem") {
+        const PIECE: usize = 256 << 20;
+        let want: usize = args.get(2).and_then(|n| n.parse().ok()).unwrap_or(2);
+        let began = Instant::now();
+        let mut pieces: Vec<Vec<u8>> = Vec::with_capacity(want * 4);
+        let mut good = true;
+        for i in 0..want * 4 {
+            let mut piece: Vec<u8> = Vec::new();
+            if piece.try_reserve_exact(PIECE).is_err() { good = false; break; }
+            piece.resize(PIECE, 0);
+            for (page, at) in (0..PIECE).step_by(4096).enumerate() { piece[at] = (page + i) as u8; }
+            pieces.push(piece);
+        }
+        // All of it is still there, each page with its own mark.
+        good &= pieces.iter().enumerate().all(|(i, p)| (0..PIECE).step_by(4096).enumerate().all(|(page, at)| p[at] == (page + i) as u8));
+        let bytes = pieces.len() * PIECE;
+        pieces.clear();
+        // Given back to this run's heap: the same pieces fit again.
+        let again = (0..want * 4).all(|_| { let mut piece: Vec<u8> = Vec::new(); let ok = piece.try_reserve_exact(PIECE).is_ok(); pieces.push(piece); ok });
+        sex_std::record(&format!("[stdhello.bigmem] {} bytes={bytes} again={} ms={}", if good && again { "ok" } else { "fail" }, again as u8, began.elapsed().as_millis()));
+        std::process::exit(if good && again { 0 } else { 1 });
+    }
     // `stdhello lockhold FILE MARK`: takes FILE's lock, says so by making MARK, and ends
     // some seconds later still holding it: Files must let go of it then.
     if args.get(1).map(String::as_str) == Some("lockhold") {
@@ -209,6 +234,40 @@ fn main() {
     })();
     check("a lock across programs", other.is_ok_and(|ok| ok));
     check("remove_dir_all", std::fs::remove_dir_all("stdhello-tree").is_ok() && std::fs::metadata("stdhello-tree").is_err());
+    // Files as memory, through the memmap2 API (crates/sex-memmap2 over sex_std::mmap):
+    // how rustc reads a crate's metadata and a linker its inputs and its output.
+    let mapped = (|| -> std::io::Result<bool> {
+        let bytes: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write("stdhello-map.bin", &bytes)?;
+        let file = std::fs::File::open("stdhello-map.bin")?;
+        let whole = unsafe { memmap2::Mmap::map(&file)? };
+        let part = unsafe { memmap2::MmapOptions::new().offset(8192).len(100_000).map(&file)? };
+        let mut copy = unsafe { memmap2::MmapOptions::new().map_copy(&file)? };
+        copy[0] = 99;
+        // A private copy's change stays in memory; a page-aligned address, as from mmap.
+        Ok(whole[..] == bytes[..] && part[..] == bytes[8192..108_192] && whole.as_ptr() as usize % 4096 == 0 && std::fs::read("stdhello-map.bin")?[0] == 0)
+    })();
+    check("read-only file maps", mapped.is_ok_and(|ok| ok));
+    let written = (|| -> std::io::Result<bool> {
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open("stdhello-out.bin")?;
+        file.set_len(70_000)?;
+        let mut out = unsafe { memmap2::MmapMut::map_mut(&file)? };
+        for (i, b) in out.iter_mut().enumerate() { *b = (i % 199) as u8; }
+        out.flush()?;
+        let flushed = std::fs::read("stdhello-out.bin")?;
+        out[69_999] = 7;
+        drop(out);
+        let after = std::fs::read("stdhello-out.bin")?;
+        let mut anon = memmap2::MmapMut::map_anon(1 << 20)?;
+        let zeroed = anon.iter().all(|b| *b == 0);
+        anon[(1 << 20) - 1] = 1;
+        // A read-only file cannot be mapped for writing.
+        let refused = unsafe { memmap2::MmapMut::map_mut(&std::fs::File::open("stdhello-out.bin")?) }.is_err();
+        std::fs::remove_file("stdhello-map.bin")?;
+        std::fs::remove_file("stdhello-out.bin")?;
+        Ok(flushed.len() == 70_000 && flushed.iter().enumerate().all(|(i, b)| *b == (i % 199) as u8) && after[69_999] == 7 && zeroed && refused)
+    })();
+    check("a written file map and an anonymous one", written.is_ok_and(|ok| ok));
     // Starting another program (sex_std::process; scripts/process_gate.py runs real ones).
     check("Command of a missing program", std::process::Command::new("no-such-program").status().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
 

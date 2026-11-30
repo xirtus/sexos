@@ -164,6 +164,7 @@ members = [
     "crates/serenade-core",
     "apps/spindle",
     "crates/sex-std",
+    "crates/sex-memmap2",
     "apps/stdhello",
     "apps/stdspawn",
     "apps/chello",

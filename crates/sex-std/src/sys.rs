@@ -474,6 +474,11 @@ fn file(fd: i32) -> Result<Arc<OpenFile>, i32> {
     }
 }
 
+/// How long the open file `fd` is now.
+pub(crate) fn file_len(fd: i32) -> Result<u64, i32> {
+    files::stat(&file(fd)?.path()).map(|st| st.size).map_err(errno_of)
+}
+
 /// Open descriptors; 0, 1 and 2 are the console.
 static TABLE: Mutex<Vec<Option<Open>>> = Mutex::new(Vec::new());
 

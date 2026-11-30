@@ -10,3 +10,5 @@ path = "src/main.rs"
 
 [dependencies]
 sex-std = { path = "../../crates/sex-std" }
+# The memmap2 API over sex_std::mmap, as a ported program would get it by [patch].
+memmap2 = { path = "../../crates/sex-memmap2" }

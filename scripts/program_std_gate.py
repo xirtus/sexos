@@ -9,8 +9,12 @@
   folder, remove_dir_all, set_modified/set_times read back through metadata,
   set_permissions, File::lock/try_lock/try_lock_shared/unlock between two opens of one
   file, a lock held by another program (a second stdhello) that ends when it does, and
-  24 threads alive at once; Command of a missing
+  24 threads alive at once; files as memory through the memmap2 API (crates/sex-memmap2:
+  whole, a part by offset, a private copy, a written map flushed and dropped, an
+  anonymous one); Command of a missing
   program refused as NotFound, threads with Arc/Mutex, mpsc, Instant, sleep.
+* `run stdhello bigmem 2`: 2 GiB of heap in 256 MiB pieces, every page written and read
+  back, freed and taken again (the machine here has 3 GiB: SEXOS_GATE_MEMORY).
 * `run chello one two`: C `main(argc, argv)` on sex-libc's POSIX layer: stdio streams,
   fopen/fgets/fseek/ftell, open/lseek/read, stat, rename, opendir/readdir, remove,
   errno, qsort, malloc, atexit, pread/pwrite, ftruncate/fsync, futimens/utimensat,
@@ -54,10 +58,12 @@ os.environ['SEXOS_GATE_NIC']=f'-netdev user,id=n0,hostfwd=tcp:127.0.0.1:{FORWARD
 from quil_autosave_gate import boot
 # Several programs, a PDF page rendered twice under emulation.
 os.environ.setdefault('SEXOS_GATE_BOUND','1500')
+# Room for the 2 GiB a program takes below (`stdhello bigmem 2`).
+os.environ.setdefault('SEXOS_GATE_MEMORY','3G')
 ROOT=Path(__file__).resolve().parents[1]
 SURFACE={int(a):int(b)for a,b in re.findall(r'app: App::Program, ordinal: \d+, target: (\d+), surface: (\d+)',(ROOT/'crates/sex-pdx/src/app_catalog.rs').read_text())}
 PROGRAMS=[
- ('stdhello','alpha beta',r'\[std\.out\] arguments: \["alpha", "beta"\]\n',r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',28),
+ ('stdhello','alpha beta',r'\[std\.out\] arguments: \["alpha", "beta"\]\n',r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',30),
  ('chello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[chello\.(ok|fail)\] passed=(\d+)/(\d+)\n',35),
 ]
 def main():
@@ -95,6 +101,13 @@ def main():
    first=started(*prog);g['wait'](rf'\[display.text.committed\] target={first["target"]} ',0,60)
    time.sleep(1);q.cmd('screendump',{'filename':str(a.out/f'{prog[0]}.ppm')})
    close(first);second=started(*prog);close(second);runs+=[first,second]
+  # A compiler's worth of memory in one program.
+  s=len(t());run('run stdhello bigmem 2')
+  m=g['wait'](r'\[stdhello\.bigmem\] (ok|fail) bytes=(\d+) again=(\d) ms=(\d+)\n',s,1500)
+  assert m[1]=='ok' and int(m[2])==2<<30,f'2 GiB of heap: {m[0]}'
+  e=g['wait'](r'\[std\.exit\] target=(\d+) task=(\d+) status=0\n',s,120)
+  g['wait'](rf'\[app\.private\.retired\] target={e[1]} task={e[2]} ',s,300)
+  runs.append(dict(name='bigmem',bytes=int(m[2]),ms=int(m[4])))
   for n in range(2):
    s=len(t());run('run vellum')
    o=g['wait'](r'\[pdf\.open\] target=(\d+) task=(\d+) name=welcome\.pdf pages=2\n',s,600)

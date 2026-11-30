@@ -46,6 +46,8 @@ mod net;
 pub mod fs;
 #[cfg(target_os = "hermit")]
 pub mod process;
+#[cfg(target_os = "hermit")]
+pub mod mmap;
 
 pub use sex_app;
 pub use sex_pdx;

@@ -3122,7 +3122,7 @@ checksum = "6688bc1294fe7117d788937b6c53480169b29c566954af490830d4c09da9516a"
 dependencies = [
  "hashbrown 0.17.1",
  "linebender_resource_handle",
- "memmap2",
+ "memmap2 0.9.12 (registry+https://github.com/rust-lang/crates.io-index)",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-text",
@@ -3488,7 +3488,7 @@ dependencies = [
  "grep-matcher",
  "log",
  "memchr",
- "memmap2",
+ "memmap2 0.9.12 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -5108,6 +5108,13 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "memmap2"
 version = "0.9.12"
+dependencies = [
+ "sex-std",
+]
+
+[[package]]
+name = "memmap2"
+version = "0.9.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
 dependencies = [
@@ -6723,7 +6730,7 @@ dependencies = [
  "libflate",
  "log",
  "md5",
- "memmap2",
+ "memmap2 0.9.12 (registry+https://github.com/rust-lang/crates.io-index)",
  "multiversion",
  "num",
  "num_enum",
@@ -7258,7 +7265,7 @@ checksum = "b6277f0217056f77f1d8f49f2950ac6c278c0d607c45f5ee99328d792ede24ec"
 dependencies = [
  "ab_glyph",
  "log",
- "memmap2",
+ "memmap2 0.9.12 (registry+https://github.com/rust-lang/crates.io-index)",
  "smithay-client-toolkit",
  "tiny-skia 0.11.4",
 ]
@@ -8617,7 +8624,7 @@ dependencies = [
  "cursor-icon",
  "libc",
  "log",
- "memmap2",
+ "memmap2 0.9.12 (registry+https://github.com/rust-lang/crates.io-index)",
  "rustix 0.38.44",
  "thiserror 1.0.69",
  "wayland-backend",
@@ -8662,7 +8669,7 @@ dependencies = [
  "drm",
  "fastrand",
  "js-sys",
- "memmap2",
+ "memmap2 0.9.12 (registry+https://github.com/rust-lang/crates.io-index)",
  "ndk",
  "objc2 0.6.5",
  "objc2-core-foundation",
@@ -8814,6 +8821,7 @@ checksum = "8207e78455ffdf55661170876f88daf85356e4edd54e0a3dbc79586ca1e50cbe"
 name = "stdhello"
 version = "0.1.0"
 dependencies = [
+ "memmap2 0.9.12",
  "sex-std",
 ]
 
@@ -11454,7 +11462,7 @@ dependencies = [
  "dpi",
  "js-sys",
  "libc",
- "memmap2",
+ "memmap2 0.9.12 (registry+https://github.com/rust-lang/crates.io-index)",
  "ndk",
  "objc2 0.5.3",
  "objc2-app-kit",
