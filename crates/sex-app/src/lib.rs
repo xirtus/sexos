@@ -2603,7 +2603,7 @@ pub mod net {
     pub struct Exchange {
         flow: Flow, get_head: bool, raw: alloc::vec::Vec<u8>, cap: usize, max: usize,
         head_end: Option<usize>, framing: Option<sex_fetch::Framing>, chunks: sex_fetch::ChunkScan,
-        began: u64, start: u64, idle: u32, calls: u32, empty: u32, peer_done: bool, whole: bool,
+        began: u64, start: u64, last_poll: u64, idle: u32, calls: u32, empty: u32, peer_done: bool, whole: bool,
         setup: Setup, host: alloc::string::String, port: u16, tls: bool, out: alloc::vec::Vec<u8>,
         /// Where the name led, in the order to try, and which one is being tried.
         addresses: [Option<IpAddr>; 2], trying: usize, connect_at: u64,
@@ -2689,7 +2689,7 @@ pub mod net {
             let now = sex_pdx::get_ticks();
             let setup = if kept.is_some() { Setup::Send { at: 0 } } else { Setup::Up };
             Ok(Exchange { flow, get_head, raw: alloc::vec::Vec::new(), cap, max,
-                head_end: None, framing: None, chunks: sex_fetch::ChunkScan::new(), began: now, start: now, idle: 0, calls: 0, empty: 0, peer_done: false, whole: false,
+                head_end: None, framing: None, chunks: sex_fetch::ChunkScan::new(), began: now, start: now, last_poll: now, idle: 0, calls: 0, empty: 0, peer_done: false, whole: false,
                 setup, host: alloc::string::String::from(host), port, tls, out, addresses: [None; 2], trying: 0, connect_at: 0,
                 reused: kept.is_some(), body_end: None, drained: 0,
                 timing: ExchangeTiming::new(exchange_phase(setup), now) })
@@ -2840,8 +2840,22 @@ pub mod net {
         /// closed); the flow is closed then. An error closes it too.
         pub fn poll(&mut self, window: &mut Window) -> Result<bool, Error> {
             if self.whole { return Ok(true); }
-            // Sixty seconds without a byte is too slow; a long download that keeps moving is not.
-            if sex_pdx::get_ticks().saturating_sub(self.began) > 60_000 { self.cancel(window); return Err(Error::TooSlow); }
+            let now = sex_pdx::get_ticks();
+            let gap = now.saturating_sub(core::mem::replace(&mut self.last_poll, now));
+            let idle = now.saturating_sub(self.began);
+            let phase = self.phase();
+            let result = self.poll_ready(window);
+            if idle > 60_000 {
+                // Setup and receive advance began on progress. A peer close gets
+                // one final read for bytes that arrived with the close.
+                let expired = result == Ok(false) && !self.peer_done && now.saturating_sub(self.began) > 60_000;
+                sex_pdx::serial_record!("[net.poll.deadline] flow={} phase={} gap_ms={} idle_ms={} expired={}",
+                    self.flow.0, phase, gap, idle, expired as u8);
+                if expired { self.cancel(window); return Err(Error::TooSlow); }
+            }
+            result
+        }
+        fn poll_ready(&mut self, window: &mut Window) -> Result<bool, Error> {
             if self.setup != Setup::Done {
                 if let Err(e) = self.set_up(window) {
                     if self.reused { self.fresh(window)?; return Ok(false); }
@@ -2949,7 +2963,7 @@ pub mod net {
             let flow = take_flow()?;
             let now = sex_pdx::get_ticks();
             let ex = Exchange { flow, get_head: false, raw: alloc::vec::Vec::new(), cap: usize::MAX, max: usize::MAX,
-                head_end: None, framing: None, chunks: sex_fetch::ChunkScan::new(), began: now, start: now, idle: 0, calls: 0, empty: 0, peer_done: false, whole: false,
+                head_end: None, framing: None, chunks: sex_fetch::ChunkScan::new(), began: now, start: now, last_poll: now, idle: 0, calls: 0, empty: 0, peer_done: false, whole: false,
                 setup: Setup::Up, host: alloc::string::String::from(host), port, tls, out: first, addresses: [None; 2], trying: 0, connect_at: 0,
                 reused: false, body_end: None, drained: 0,
                 timing: ExchangeTiming::new(ExchangePhase::Up, now) };
