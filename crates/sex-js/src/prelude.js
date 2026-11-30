@@ -30,7 +30,7 @@
   delete globalThis.__host;
   const OP = { LOG: 1, BY_ID: 2, QUERY: 3, INFO: 4, GET_ATTR: 5, SET_ATTR: 6, REMOVE_ATTR: 7, GET_TEXT: 8, SET_TEXT: 9,
     GET_HTML: 10, SET_HTML: 11, CREATE_ELEMENT: 12, CREATE_TEXT: 13, INSERT: 14, DETACH: 15, PARENT: 16, CHILDREN: 17,
-    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, MSE_TRACE: 92, CANVAS_PIXELS: 93, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91, BASE64_DECODE: 95 };
+    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_ABORT: 97, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, MSE_TRACE: 92, CANVAS_PIXELS: 93, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91, BASE64_DECODE: 95 };
   const nodes = new Map();
   const defaultChecked = new WeakMap();
 
@@ -4990,8 +4990,18 @@
     }
     const send = body => new Promise((resolve, reject) => {
       let id = null;
-      // An aborted load is forgotten; the browser drops its body when it comes.
-      const stop = () => { if (id !== null && fetches.delete(id)) reject(signal.reason); };
+      // Compare the page's timeout with the queued and active transport phases.
+      const askedAt = signal ? performance.now() : 0;
+      const abortTransport = stage => {
+        const reason = signal.reason;
+        let name = typeof reason;
+        try { if (reason && typeof reason.name === 'string') name = reason.name.slice(0, 40); } catch (_) {}
+        mseProbe('fetch-abort', id + ' ' + stage + ' elapsed_ms=' + Math.round(performance.now() - askedAt) + ' reason=' + name, 24);
+        H(OP.FETCH_ABORT, '' + id);
+      };
+      const stop = () => {
+        if (id !== null && fetches.delete(id)) { abortTransport('before-headers'); reject(signal.reason); }
+      };
       id = ask(url, method, headers, body, (id, status, length, streamingBody) => {
         if (signal) signal.removeEventListener('abort', stop);
         if (status === 0) { reject(new TypeError('Failed to fetch ' + url)); return; }
@@ -5002,7 +5012,7 @@
           r._src = streamingBody;
           if (signal) {
             const response = incomingBodies.get(id);
-            const abort = () => { response.controller.error(signal.reason); forgetIncoming(id); };
+            const abort = () => { response.controller.error(signal.reason); abortTransport('body'); forgetIncoming(id); };
             signal.addEventListener('abort', abort);
             response.cleanup = () => signal.removeEventListener('abort', abort);
           }
@@ -5062,7 +5072,7 @@
     const body = new ReadableStream({
       type: 'bytes',
       start(controller) { incomingBodies.set(id, { controller }); },
-      cancel() { forgetIncoming(id); },
+      cancel() { H(OP.FETCH_ABORT, '' + id); forgetIncoming(id); },
     });
     receive(id, status, 0, body);
   }
@@ -5105,7 +5115,7 @@
     overrideMimeType() {}
     getResponseHeader(k) { return this._rh.get(k); }
     getAllResponseHeaders() { return this.readyState >= 2 ? this._rh._lines() : ''; }
-    abort() { if (this._id !== null) fetches.delete(this._id); this._id = null; this.readyState = 0; this._fire('abort'); this._fire('loadend'); }
+    abort() { if (this._id !== null && fetches.delete(this._id)) H(OP.FETCH_ABORT, '' + this._id); this._id = null; this.readyState = 0; this._fire('abort'); this._fire('loadend'); }
     send(body) {
       if (this.readyState !== 1) throw domError('InvalidStateError');
       this._fire('loadstart');

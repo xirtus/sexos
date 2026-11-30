@@ -657,6 +657,16 @@ fn chunked_fetch_resolves_before_eof_and_propagates_network_errors() {
 }
 
 #[test]
+fn cancelling_a_network_response_stops_its_exchange() {
+    let mut s = page("");
+    s.eval("fetch('/stream').then(r => r.body.cancel())", "cancel.js").unwrap();
+    let id = s.page_mut().fetches.pop().unwrap().id;
+    s.page_mut().keep_head(id, "http://example.test/stream", "");
+    s.dispatch(&format!("fetchstart\t{id}\t200")).unwrap();
+    assert_eq!(s.page().fetch_aborts, [id]);
+}
+
+#[test]
 fn everyday_web_apis_are_there() {
     let mut s = page("<div id=a><my-card id=c title=hi></my-card></div>");
     s.eval(r#"
@@ -2030,6 +2040,7 @@ fn streams_and_fetch_bodies() {
     s.dispatch("flush").unwrap();
     let asked = std::mem::take(&mut s.page_mut().fetches);
     assert_eq!(asked.len(), 3);
+    assert_eq!(s.page().fetch_aborts, [asked[1].id]);
     assert_eq!((asked[0].method.as_str(), &asked[0].body[..]), ("POST", &[1u8, 2, 3][..]));
     assert_eq!((asked[2].url.as_str(), asked[2].method.as_str(), &asked[2].body[..]), ("/req", "PUT", &b"hey"[..]));
     s.page_mut().keep_head(asked[0].id, "http://example.test/videoplayback", "content-type: application/vnd.yt-ump\r\n");
