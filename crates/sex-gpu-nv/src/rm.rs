@@ -182,6 +182,25 @@ pub fn control_request(out: &mut [u8], client: u32, object: u32, cmd: u32, param
     out[CONTROL_HDR..CONTROL_HDR + params.len()].copy_from_slice(params);
 }
 
+const MAX_FB_REGIONS: usize = 16;
+
+/// A framebuffer address interval from R535 ctrl2080fb.h. Both endpoints are inclusive.
+/// These are GPU-local addresses. Discovery does not reserve memory for a client.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FbRegion {
+    pub base: u64,
+    pub limit: u64,
+    /// Number of bytes RM asks clients to leave available somewhere in this region.
+    pub reserved: u64,
+    pub protected: bool,
+    /// Supports isochronous surfaces (display, cursor, video).
+    pub supports_iso: bool,
+}
+
+impl FbRegion {
+    fn fully_usable(&self) -> bool { self.reserved == 0 && !self.protected }
+}
+
 /// The parts of `GspStaticConfigInfo` the driver uses so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StaticInfo {
@@ -202,12 +221,22 @@ pub struct StaticInfo {
     /// Video memory the driver may use (regions neither reserved nor protected).
     pub fb_usable: u64,
     pub fb_regions: u32,
+    region_table: [FbRegion; MAX_FB_REGIONS],
+    region_count: usize,
     pub internal_client: u32,
     pub internal_device: u32,
     pub internal_subdevice: u32,
 }
 
 impl StaticInfo {
+    /// All reported intervals in firmware order, including reserved and protected ones.
+    pub fn regions(&self) -> &[FbRegion] { &self.region_table[..self.region_count] }
+
+    /// Intervals counted in fb_usable, before any driver-side reservations.
+    pub fn usable_regions(&self) -> impl Iterator<Item = &FbRegion> {
+        self.regions().iter().filter(|region| region.fully_usable())
+    }
+
     pub fn parse(b: &[u8]) -> Result<StaticInfo, Error> {
         if b.len() < STATIC_INFO_SIZE { return Err(Error::Gsp("GET_GSP_STATIC_INFO reply too short")); }
         let mut name = [0u8; 64];
@@ -223,12 +252,29 @@ impl StaticInfo {
             }
         }
         // NV2080_CTRL_CMD_FB_GET_FB_REGION_INFO_PARAMS: count, then 16 regions of 48 bytes.
-        let regions = rd32(b, 840).unwrap_or(0).min(16);
+        let regions = rd32(b, 840).unwrap_or(0);
+        if regions as usize > MAX_FB_REGIONS { return Err(Error::Gsp("too many FB regions")); }
+        let mut region_table = [FbRegion::default(); MAX_FB_REGIONS];
         let mut usable = 0u64;
         for i in 0..regions as usize {
             let r = 848 + i * 48;
-            let (base, limit, reserved) = (rd64(b, r).unwrap_or(0), rd64(b, r + 8).unwrap_or(0), rd64(b, r + 16).unwrap_or(0));
-            if reserved == 0 && b[r + 30] == 0 && limit >= base { usable += limit + 1 - base; }
+            let region = FbRegion {
+                base: rd64(b, r).unwrap_or(0),
+                limit: rd64(b, r + 8).unwrap_or(0),
+                reserved: rd64(b, r + 16).unwrap_or(0),
+                supports_iso: b[r + 29] != 0,
+                protected: b[r + 30] != 0,
+            };
+            let size = region.limit.checked_sub(region.base).and_then(|n| n.checked_add(1))
+                .ok_or(Error::Gsp("invalid FB region extent"))?;
+            if region.reserved > size { return Err(Error::Gsp("FB reservation exceeds extent")); }
+            if region_table[..i].iter().any(|prior| region.base <= prior.limit && prior.base <= region.limit) {
+                return Err(Error::Gsp("overlapping FB regions"));
+            }
+            if region.fully_usable() {
+                usable = usable.checked_add(size).ok_or(Error::Gsp("FB region total overflow"))?;
+            }
+            region_table[i] = region;
         }
         Ok(StaticInfo {
             name, short_name,
@@ -245,6 +291,8 @@ impl StaticInfo {
             bar2_pde_base: rd64(b, 2096).unwrap_or(0),
             fb_usable: usable,
             fb_regions: regions,
+            region_table,
+            region_count: regions as usize,
             internal_client: rd32(b, 2152).unwrap_or(0),
             internal_device: rd32(b, 2156).unwrap_or(0),
             internal_subdevice: rd32(b, 2160).unwrap_or(0),
