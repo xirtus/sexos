@@ -2315,7 +2315,17 @@ static mut PIXEL_REGIONS:[u64;PROGRAM_ROWS]=[0;PROGRAM_ROWS];
 static mut PIXEL_BYTES:[u64;PROGRAM_ROWS]=[0;PROGRAM_ROWS];
 static mut PIXEL_SIZE:[(usize,usize);PROGRAM_ROWS]=[(0,0);PROGRAM_ROWS];
 /// Per program row: when `[display.app.pixels]` was last logged, and for which (surface, w, h).
-static mut PIXEL_LOGGED:[(u64,(u64,usize,usize));PROGRAM_ROWS]=[(0,(0,0,0));PROGRAM_ROWS];
+static mut PIXEL_LOGGED:[(u64,(u64,usize,usize),u32);PROGRAM_ROWS]=[(0,(0,0,0),0);PROGRAM_ROWS];
+// A picture whose line was held back is logged once its 500 ms pass, so a gate that waits for the
+// line after an action still sees it even when the program then goes quiet.
+fn pixel_log_flush(now:u64){
+    for last in unsafe{(*core::ptr::addr_of_mut!(PIXEL_LOGGED)).iter_mut()}{
+        if last.2!=0&&now.saturating_sub(last.0)>=500{
+            sex_pdx::serial_record!("[display.app.pixels] target={} surface={} w={} h={}",last.2,(last.1).0,(last.1).1,(last.1).2);
+            last.0=now;last.2=0;
+        }
+    }
+}
 /// The page each row shows (`pixel_region::OP` arg2): the program paints the other.
 static mut PIXEL_PAGE:[u64;PROGRAM_ROWS]=[0;PROGRAM_ROWS];
 /// A `pixel_region::shown` answer not yet delivered (the program's reply slot was
@@ -5463,6 +5473,7 @@ pub extern "C" fn _start() -> ! {
 
         // ── Bounded drain: process up to DRAIN_MAX messages ──
         // The message whose handling first asked for a full frame this cycle.
+        pixel_log_flush(sex_pdx::get_ticks());
         let mut full_cause: (u64, u32) = (0, 0);
         let mut prev_msg: (u64, u32) = (0, 0);
         for _drain_i in 0..DRAIN_MAX {
@@ -5808,7 +5819,9 @@ pub extern "C" fn _start() -> ! {
                         let last = unsafe { &mut *core::ptr::addr_of_mut!(PIXEL_LOGGED[k]) };
                         if last.1 != (msg.arg0, w, h) || now.saturating_sub(last.0) >= 500 {
                             sex_pdx::serial_record!("[display.app.pixels] target={} surface={} w={} h={}", msg.caller_pd, msg.arg0, w, h);
-                            *last = (now, (msg.arg0, w, h));
+                            *last = (now, (msg.arg0, w, h), 0);
+                        } else {
+                            last.2 = msg.caller_pd;
                         }
                     }
                     // From here on only `page` is read: the program may paint the other.
