@@ -18,3 +18,8 @@ Date: 2026-11-30. Branch `claude/project-thread-3813fb`, PR #959.
 
 Proof: `scripts/program_std_gate.py` (stdhello 30 checks, the bigmem run on a 3 GiB
 machine). sex-libc's `mmap` for C was there already (chello).
+
+First gate run: on a 3 GiB machine `stdhello bigmem 2` got 1.25 GiB and was then
+refused: the system and the image held in memory leave less than 2 GiB free there.
+The gate's machine is now 6 GiB. Heap pages are real memory, so a compiler's
+multi-GB heap needs a machine with that much free.
