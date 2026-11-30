@@ -91,8 +91,10 @@ for seed in $(seq 0 64); do
       --release
   if python3 "$ROOT/scripts/key_bytes.py" "$BUILT"; then
     mkdir -p "$(dirname "$OUT_BIN")"
-    cp "$BUILT" "$OUT_BIN"
-    echo "[wild.sexos] built self-linked SexOS wild ELF at $OUT_BIN (seed=$seed)"
+    strip_bin="${LLVM_STRIP:-$(command -v llvm-strip)}"
+    "$strip_bin" --strip-debug --strip-unneeded -o "$OUT_BIN" "$BUILT"
+    python3 "$ROOT/scripts/key_bytes.py" "$OUT_BIN"
+    echo "[wild.sexos] built self-linked SexOS wild ELF at $OUT_BIN (seed=$seed, bytes=$(wc -c < "$OUT_BIN" | tr -d ' '))"
     exit 0
   fi
   echo "[wild.sexos] key_bytes hit at seed=$seed, retrying..."

@@ -196,6 +196,6 @@ The native build uses `-C opt-level=z`. At the ordinary release optimization lev
 `sha2::sha256::soft::unroll::compress` contains an instruction boundary with the
 literal bytes `0f 01 ef` (`rol $0xf, %r10d` followed by `add %ebp, %edi`).
 Section shuffling moves this sequence but cannot remove it. The smaller codegen
-setting removes the fixed sequence; the resulting 17 MiB ELF passed
+setting removes the fixed sequence; the resulting stripped 6.8 MiB ELF passed
 `scripts/key_bytes.py` at seed 0, with no ELF `NEEDED` entries. A SexOS QEMU run
 remains to be proved.
