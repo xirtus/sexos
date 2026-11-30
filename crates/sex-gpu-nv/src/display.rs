@@ -11,19 +11,15 @@ const GET_SUPPORTED: u32 = 0x0073_0120;
 const GET_CONNECT_STATE: u32 = 0x0073_0122;
 const GET_CONNECTOR_DATA: u32 = 0x0073_0250;
 
-/// Encode the R535 internal subdevice control without submitting it. The caller
-/// must separately establish ownership of this contiguous GPU-local allocation.
-pub fn instance_memory_params(address: u64) -> Result<[u8; 24], Error> {
-    const SIZE: u64 = 65536;
-    if address % SIZE != 0 {
-        return Err(Error::Gsp("invalid display instance memory address"));
-    }
+/// Encode the R535 internal subdevice control for a planned, held extent.
+pub fn instance_memory_params(instance: &crate::display_vram::DisplayInstance) -> [u8; 24] {
+    let extent = instance.extent();
     let mut params = [0; 24];
-    wr64(&mut params, 0, address);
-    wr64(&mut params, 8, SIZE);
+    wr64(&mut params, 0, extent.addr);
+    wr64(&mut params, 8, extent.size);
     wr32(&mut params, 16, 2); // ADDR_FBMEM
     wr32(&mut params, 20, 2); // NV_MEMORY_WRITECOMBINED
-    Ok(params)
+    params
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
