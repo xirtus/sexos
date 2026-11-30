@@ -462,6 +462,18 @@ fn binop_int(l: &mut Lower, opc: u16, ty: u32, x: Val, y: Val) -> Result<Val, Er
             return Ok(Val::K(0));
         }
     }
+    // (r + k) + y is (r + y) + k: the constant stays outermost, so `buf[base + 4 + i]`
+    // and `buf[base + 5 + i]` share one address and differ in displacement. The
+    // inner sum is a new value; the outer add is still made for other readers.
+    if let (op::I_ADD, Val::R(a), Val::R(b)) = (opc, x, y) {
+        let (a, b) = if l.sums.contains_key(&a) { (a, b) } else { (b, a) };
+        if let Some(&(root, k)) = l.sums.get(&a) {
+            if root != VRZ && k != 0 {
+                let inner = binop_int(l, op::I_ADD, ty, Val::R(root), Val::R(b))?;
+                return binop_int(l, op::I_ADD, ty, inner, Val::K(k));
+            }
+        }
+    }
     let d = (l.val(1), 0);
     if let (Val::R(r), Val::K(k), op::I_ADD | op::I_SUB) = (x, y, opc) {
         let k = if opc == op::I_SUB { k.wrapping_neg() } else { k };
@@ -851,6 +863,10 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
     for (predicated, arms) in [(true, true), (false, true), (true, false), (false, false)] {
         let (mut code, mut label_at, mut loops) = (l.code.clone(), l.label_at.clone(), l.loops.clone());
         hoist_invariants(&mut code, l.widths.len(), &mut label_at, &mut loops, predicated);
+        // Work hoisted from different blocks now shares one: the same constants and
+        // offsets made in each `if` arm become one.
+        common_subexpressions(&mut code, l.widths.len(), &label_at, &mut l.precise.clone());
+        dead_code(&mut code, l.widths.len(), &label_at);
         reorder_virtual(&mut code, &label_at, arms);
         let (out, regs) = allocate(&code, &l.widths, &loops)?;
         tried.push((resident_warps(regs, threads, l.shared_bytes), code, label_at, out, regs));
