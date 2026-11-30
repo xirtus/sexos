@@ -36,18 +36,13 @@ fn vector_add_listing() {
     let want = "\
 S2R R0, SR_TID.X
 S2R R1, SR_CTAID.X
-MOV R2, c[0x0][0x100]
-MOV R3, c[0x0][0x104]
-MOV R4, c[0x0][0x108]
-MOV R5, c[0x0][0x10c]
-MOV R6, c[0x0][0x110]
-MOV R7, c[0x0][0x114]
 IMAD R0, R1, 0x40, R0
 ISETP.GE.U32.AND P0, PT, R0, c[0x0][0x10], PT
 @P0 EXIT
-IMAD.WIDE.U32 R2, R0, 0x4, R2
-IMAD.WIDE.U32 R4, R0, 0x4, R4
-IMAD.WIDE.U32 R0, R0, 0x4, R6
+MOV R1, 0x4
+IMAD.WIDE.U32 R2, R0, R1, c[0x0][0x100]
+IMAD.WIDE.U32 R4, R0, R1, c[0x0][0x108]
+IMAD.WIDE.U32 R0, R0, R1, c[0x0][0x110]
 LDG.E R2, [R2]
 LDG.E R3, [R4]
 FADD R2, R2, R3
@@ -68,18 +63,14 @@ fn saxpy_listing() {
     let want = "\
 S2R R0, SR_TID.X
 S2R R1, SR_CTAID.X
-MOV R2, c[0x0][0x100]
-MOV R3, c[0x0][0x104]
-MOV R4, c[0x0][0x108]
-MOV R5, c[0x0][0x10c]
 IMAD R0, R1, 0x80, R0
 ISETP.GE.U32.AND P0, PT, R0, c[0x0][0x10], PT
 @P0 EXIT
-IMAD.WIDE.U32 R2, R0, 0x4, R2
-IMAD.WIDE.U32 R6, R0, 0x4, R4
-IMAD.WIDE.U32 R0, R0, 0x4, R4
+MOV R1, 0x4
+IMAD.WIDE.U32 R2, R0, R1, c[0x0][0x100]
+IMAD.WIDE.U32 R0, R0, R1, c[0x0][0x108]
 LDG.E R2, [R2]
-LDG.E R3, [R6]
+LDG.E R3, [R0]
 FFMA R2, R2, c[0x0][0x14], R3
 STG.E [R0], R2
 EXIT
@@ -95,14 +86,11 @@ fn int_mix_listing() {
     let want = "\
 S2R R0, SR_TID.X
 S2R R1, SR_CTAID.X
-MOV R2, c[0x0][0x100]
-MOV R3, c[0x0][0x104]
-MOV R4, c[0x0][0x108]
-MOV R5, c[0x0][0x10c]
+MOV R2, 0x4
 IMAD R0, R1, 0x20, R0
-IMAD.WIDE.U32 R2, R0, 0x4, R2
-IMAD.WIDE.U32 R0, R0, 0x4, R4
-LDG.E R2, [R2]
+IMAD.WIDE.U32 R4, R0, R2, c[0x0][0x100]
+IMAD.WIDE.U32 R0, R0, R2, c[0x0][0x108]
+LDG.E R2, [R4]
 SHF.L.U32 R3, R2, 0x3, RZ
 SHF.R.U32.HI R4, RZ, 0x1, R2
 IMAD R2, R2, 0x7, RZ
@@ -269,7 +257,7 @@ fn zebra_v2_kernels_compile() {
     let rms = k(include_bytes!("../../sex-satin/tests/zebra/rms_norm.spv"));
     let soft = k(include_bytes!("../../sex-satin/tests/zebra/softmax.spv"));
     let mv = k(include_bytes!("../../sex-satin/tests/zebra/matvec_q4k.spv"));
-    for (name, kern, loops) in [("zebra_rms_norm", &rms, 3), ("zebra_softmax", &soft, 5), ("zebra_matvec_q4k", &mv, 2)] {
+    for (name, kern, loops) in [("zebra_rms_norm", &rms, 3), ("zebra_softmax", &soft, 5), ("zebra_matvec_q4k", &mv, 1)] {
         let bssy = kern.code.iter().filter(|i| matches!(i.op, sm86::Op::Bssy { .. })).count();
         let bsync = kern.code.iter().filter(|i| matches!(i.op, sm86::Op::Bsync { .. })).count();
         assert_eq!((bssy, bsync), (loops, loops), "{name}: one convergence barrier per loop");
@@ -279,6 +267,22 @@ fn zebra_v2_kernels_compile() {
     assert_eq!((mv.shared_bytes, mv.barriers), (0, 0));
     let shfl = mv.code.iter().filter(|i| matches!(i.op, sm86::Op::ShflBfly { .. })).count();
     assert_eq!(shfl, 5, "subgroupAdd over 32 lanes is five butterfly steps");
-    // The inner loop of matvec nests in the outer one: B1 inside B0.
-    assert!(mv.code.iter().any(|i| matches!(i.op, sm86::Op::Bssy { b: 1, .. })));
+    // matvec's inner loop (k < 4) is unrolled: its eight x loads, x[xb .. xb + 8], are
+    // two 16-byte loads from one address (xb is a multiple of 8).
+    let quads: Vec<(u8, i32)> = mv.code.iter().filter_map(|i| match i.op { sm86::Op::Ldg { addr, off, mem: sm86::Mem::B128, .. } => Some((addr, off)), _ => None }).collect();
+    assert_eq!(quads.len(), 2, "{quads:?}");
+    assert_eq!(quads[0].0, quads[1].0, "one address");
+    let mut offs: Vec<i32> = quads.iter().map(|q| q.1).collect();
+    offs.sort();
+    assert_eq!(offs, [0, 16]);
+}
+
+/// IMAD.WIDE with the buffer base as a constant operand, word for word as ptxas 13.5
+/// emits `IMAD.WIDE.U32 R2, R3, R34, c[0x0][0x160]` (control bits aside).
+#[test]
+fn imad_wide_from_the_constant_bank_matches_ptxas() {
+    let i = sm86::Instr::new(sm86::Op::ImadWideCb { d: 2, a: 3, b: 34, off: 0x160, signed: false });
+    let ptxas: u128 = 0x000fcc00078e0022 << 64 | 0x0000580003027625;
+    let mask = (1u128 << 105) - 1;
+    assert_eq!(sm86::encode(&i) & mask, ptxas & mask, "{:#034x}", sm86::encode(&i));
 }

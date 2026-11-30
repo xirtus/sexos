@@ -39,6 +39,7 @@ fn run_inner(options: Options, frame: &mut dyn FnMut(&egui::Context, egui::RawIn
     let mut super_down = 0u8;
     let mut events: Vec<egui::Event> = Vec::new();
     let mut frames: u64 = 0;
+    let mut skipped: u64 = 0;
     // When egui wants the next frame; None waits for input.
     let mut due: Option<Instant> = Some(start);
     let (target, task) = sex_std::identity();
@@ -147,14 +148,22 @@ fn run_inner(options: Options, frame: &mut dyn FnMut(&egui::Context, egui::RawIn
         let (w, h) = (width.min(room / height.max(1)), height);
         // Painted aside and shown whole: Display reads the window whenever it composites,
         // and a frame takes ~45 ms (see `sex_app::Window::frame`).
-        let stats = painter.paint(&ctx, output, &mut raster::Target { pixels: window.frame(w, h), width: w, height: h, stride: w });
-        window.show_frame(w, h);
-        frames += 1;
-        if frames == 1 || options.trace_frames {
-            sex_std::sex_pdx::serial_record!(
-                "[egui.frame] n={} w={} h={} meshes={} triangles={} pixels={} ms={} t={} repaint={:?}",
-                frames, w, h, stats.meshes, stats.triangles, stats.pixels, began.elapsed().as_millis(), start.elapsed().as_millis(), repaint.as_millis().min(99999)
-            );
+        // A frame that looks like the last one shown is not painted or sent to Shell.
+        let painted = painter.paint_changed(&ctx, output, (w, h), || raster::Target { pixels: window.frame(w, h), width: w, height: h, stride: w });
+        if let Some(stats) = painted {
+            window.show_frame(w, h);
+            frames += 1;
+            if frames == 1 || options.trace_frames {
+                sex_std::sex_pdx::serial_record!(
+                    "[egui.frame] n={} w={} h={} meshes={} triangles={} pixels={} ms={} t={} repaint={:?}",
+                    frames, w, h, stats.meshes, stats.triangles, stats.pixels, began.elapsed().as_millis(), start.elapsed().as_millis(), repaint.as_millis().min(99999)
+                );
+            }
+        } else {
+            skipped += 1;
+            if options.trace_frames {
+                sex_std::sex_pdx::serial_record!("[egui.same] skipped={} ms={}", skipped, began.elapsed().as_millis());
+            }
         }
         if close_asked {
             sex_std::sex_pdx::serial_record!("[egui.closed] target={} task={} frames={}", target, task, frames);

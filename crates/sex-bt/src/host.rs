@@ -70,6 +70,8 @@ pub enum Note {
     Ready(Info),
     /// A device seen for the first time, or seen again with its name.
     Device(Found),
+    /// A phone's FIDO hybrid advert (Wink sign-in), every time one is heard.
+    Hybrid([u8; 20]),
     Connected { handle: u16, addr: Addr, le: bool },
     /// A connection we asked for did not come up (HCI status, e.g. 0x04 page timeout).
     ConnectFailed { addr: Addr, status: u8 },
@@ -543,6 +545,8 @@ impl Host {
     }
 
     fn found(&mut self, f: Found) {
+        // A phone signing in by QR code: its advert is the point, not the device.
+        if let Some(h) = f.hybrid { self.notes.push_back(Note::Hybrid(h)); return; }
         // A bonded LE device advertising: connect it back.
         if f.transport == Transport::Le && f.connectable && self.le_connecting.is_none()
             && !self.conns.iter().any(|c| c.addr == f.addr) && self.bonds.le_for(&f.addr).is_some() {
@@ -646,7 +650,7 @@ impl Host {
             }
             Event::RemoteNameComplete { status: 0, addr, name } => {
                 let mut f = Found { addr, transport: report::Transport::Classic, addr_type: 0, rssi: None, class: None,
-                    name: Some(alloc::string::String::from_utf8_lossy(name).into_owned()), appearance: None, flags: None, connectable: true };
+                    name: Some(alloc::string::String::from_utf8_lossy(name).into_owned()), appearance: None, flags: None, connectable: true, hybrid: None };
                 if let Some(s) = self.seen.iter().find(|s| s.addr == addr) { f.rssi = s.rssi; f.class = s.class; }
                 self.found(f);
             }

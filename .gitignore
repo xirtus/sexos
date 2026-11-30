@@ -12,6 +12,7 @@ config.local.json
 /target
 Cargo.lock
 !/Cargo.lock
+!/tools/sexbuild/Cargo.lock
 *.bin
 *.iso
 *.sex

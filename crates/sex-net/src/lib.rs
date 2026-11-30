@@ -495,6 +495,7 @@ impl<'a> Engine<'a>{
         let six=self.open_global6().is_some();
         let loopback=matches!(address,Address::V4(a) if a[0]==127);
         let target=if loopback{Address::V4(local)}else{address};
+        let own=loopback||target==Address::V4(local);
         let open=self.open.as_mut().ok_or(Error::Config)?;
         match target{
             Address::V4(_) if !loopback&&open.lease.is_none()=>return Err(Error::Config),
@@ -508,8 +509,11 @@ impl<'a> Engine<'a>{
         let flow=self.flows.get_mut::<tcp::Socket>(handle);
         let_go(flow);
         let local=match target{Address::V4(_)=>IpListenEndpoint{addr:Some(IpAddress::v4(local[0],local[1],local[2],local[3])),port},Address::V6(_)=>IpListenEndpoint{addr:None,port}};
-        // A reused flow starts without the last owner's keep-alives.
-        flow.set_keep_alive(None);
+        // A reused flow starts without the last owner's keep-alives. A flow to this
+        // machine gets its own: both ends are this stack, which does not count the
+        // other end's keep-alives as heard from it, so a client waiting on a local
+        // server (Vegavis on Zebra) needs to send its own.
+        flow.set_keep_alive(own.then(||Duration::from_secs(10)));
         flow.connect(self.iface.context(),(target.ip(),remote),local).map_err(|_|Error::Protocol)
     }
     /// Makes flow `flow` listen on `port`, for either family. Another flow listening there
@@ -530,6 +534,8 @@ impl<'a> Engine<'a>{
         open.groups[flow]=group.map(|n|(port,n));
         let flow=self.flows.get_mut::<tcp::Socket>(handle);
         let_go(flow);
+        // A reused flow starts without the last owner's keep-alives.
+        flow.set_keep_alive(None);
         flow.listen(IpListenEndpoint{addr:None,port}).map_err(|_|Error::Protocol)
     }
     /// A flow of `group` a peer has connected to, waiting to be accepted. The caller takes
@@ -582,11 +588,27 @@ impl<'a> Engine<'a>{
         flow.recv_slice(out).map_err(|_|Error::Protocol)
     }
     /// Keep-alives every 10 s on a connected flow, for a long-lived one that may sit
-    /// idle (Spindle's tether waiting for a command): the 30 s timeout counts silence
-    /// from the other side, and each keep-alive draws an ACK. Off by default: short
-    /// flows (Qupid's add-on downloads) never exited once every flow sent them.
+    /// idle (Spindle's tether waiting for a command, a server such as Zebra working on a
+    /// reply): each draws an ACK, so the flow stays under the 30 s timeout and only a
+    /// peer that has really gone is dropped; they also keep routers' and NATs' state. Off by default for
+    /// flows a program connects: short flows (Qupid's add-on downloads) never exited once
+    /// every flow sent them. sexnet turns them on for Spindle's flows and accepted ones.
     pub fn open_keep_alive(&mut self,flow:usize,on:bool){
         if let Ok(h)=self.tcp_handle(flow){self.flows.get_mut::<tcp::Socket>(h).set_keep_alive(on.then(||Duration::from_secs(10)));}
+    }
+    /// The 30 s timeout covers only a flow with something outstanding: connecting,
+    /// closing, data not yet acknowledged, or a keep-alive (which the peer answers).
+    /// An open flow with nothing to send and no keep-alives may be silent for as long
+    /// as both ends like (a client waiting while a server thinks), as on other systems;
+    /// smoltcp would otherwise count that silence against it. Turning the timeout back
+    /// on as data is queued counts from the first send.
+    fn open_quiet_timeouts(&mut self){
+        let Some(open)=self.open.as_ref() else{return};
+        for &h in &open.tcp{
+            let s=self.flows.get_mut::<tcp::Socket>(h);
+            let quiet=matches!(s.state(),State::Established|State::CloseWait)&&s.send_queue()==0&&s.keep_alive().is_none();
+            s.set_timeout(if quiet{None}else{Some(Duration::from_secs(30))});
+        }
     }
     /// Sends the flow's FIN after what is queued.
     pub fn open_shutdown(&mut self,flow:usize){
@@ -823,6 +845,7 @@ impl<'a> Engine<'a>{
             self.pending.fill(0);self.pending_length=0;self.pending_offset=0;self.active_flow=false;
             if connection.listen((IpAddress::v4(self.network.local[0],self.network.local[1],self.network.local[2],self.network.local[3]),self.network.listen_port)).is_err(){self.stop(Error::Protocol);return;}
         }
+        self.open_quiet_timeouts();
         self.iface.poll_egress(time,&mut self.adapter,&mut self.flows);
         if self.open.is_some(){self.loopback_tx();}
         self.forget_unsent_resets(now);

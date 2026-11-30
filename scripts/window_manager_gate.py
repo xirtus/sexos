@@ -74,9 +74,10 @@ def main():
   r=chord(['meta_l','s'],'Scratchpad');assert r['done'],r
   shot('08-scratchpad')
   r=chord(['meta_l','s'],'Scratchpad');assert r['done'],r
-  # Super alone opens the launcher; the Super key never reaches a program.
+  # Super alone opens the one launcher (Spotlight + Control Hub); the Super key never reaches a program.
   s=len(t());send(True,['meta_l']);send(False,['meta_l'])
-  g['wait'](ACTION.format('Launcher'),s,30);g['wait'](r'\[shell.palette.open\]',s,30)
+  g['wait'](ACTION.format('Launcher'),s,30);g['wait'](r'\[shell.spotlight\] open=1',s,30)
+  assert '[shell.palette.open]' not in t()[s:],'Super opened the classic palette too'
   shot('09-launcher')
   q.key('esc');time.sleep(1)
   assert 'KERNEL PANIC' not in t()

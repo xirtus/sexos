@@ -1,0 +1,33 @@
+#!/bin/sh
+# /init of the self-build guest (scripts/selfbuild/make_guest.sh). Builds the bundled SexOS
+# program from source with the bundled Rust toolchain, no network, and writes the result to
+# the start of the first virtio disk when there is one, so the disk's file on SexOS is the
+# program itself (an ELF, then the file's old bytes; the loader reads by program headers).
+# Every line the host needs starts with "selfbuild:".
+export PATH=/opt/rust/bin:/usr/bin:/bin HOME=/root CARGO_HOME=/root/.cargo TERM=dumb
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
+mount -t tmpfs -o size=75% tmp /tmp
+say() { echo "selfbuild: $*"; }
+finish() { sync; say "done status=$1"; poweroff -f; sleep 5; reboot -f; }
+. /src/SELFBUILD
+say "start package=$package target=$target kernel=$(uname -r) cpus=$(nproc) mem_kb=$(awk '/MemTotal/{print $2}' /proc/meminfo)"
+say "toolchain $(rustc --version) / $(cargo --version)"
+cd /src || finish 2
+jobs=$(nproc); start=$(date +%s)
+# The same command the image build uses for a program (scripts/sexos_build_trace.sh).
+RUSTFLAGS="-C relocation-model=pic -C link-arg=-pie" CARGO_TARGET_DIR=/tmp/target cargo build --offline --locked -j "$jobs" \
+  -Z build-std=core,compiler_builtins,alloc -Z build-std-features=compiler-builtins-mem \
+  --manifest-path "$manifest" --target "$target" --release 2>&1 | while read -r line; do say "cargo $line"; done
+out=/tmp/$artifact
+[ -s "$out" ] || { say "FAIL no artifact at $out"; finish 1; }
+size=$(stat -c %s "$out"); sum=$(sha256sum "$out" | cut -d' ' -f1)
+say "built package=$package bytes=$size sha256=$sum seconds=$(( $(date +%s) - start ))"
+if [ -b /dev/vda ]; then
+  room=$(( $(cat /sys/block/vda/size) * 512 ))
+  if [ "$size" -gt "$room" ]; then say "FAIL disk holds $room bytes, the program is $size"
+  elif dd if="$out" of=/dev/vda bs=512 conv=sync 2>/dev/null && sync && [ "$(head -c "$size" /dev/vda | sha256sum | cut -d' ' -f1)" = "$sum" ]; then say "stored disk=vda bytes=$size read_back=ok"
+  else say "FAIL disk write"; fi
+else
+  say "no disk: result not stored"
+fi
+finish 0

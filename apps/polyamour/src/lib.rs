@@ -28,6 +28,7 @@ pub mod omatools;
 pub mod persist;
 pub mod python;
 pub mod physics;
+pub mod redo;
 pub mod rig;
 pub mod sculpt;
 pub mod seqedit;
@@ -37,6 +38,13 @@ pub mod theme;
 pub mod transform;
 pub mod ui;
 pub mod uvedit;
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) use sex_pdx::brand;
+#[cfg(not(target_arch = "x86_64"))]
+#[allow(dead_code, unused_imports)]
+#[path = "../../../crates/sex-pdx/src/brand.rs"]
+pub(crate) mod brand;
 
 pub use app::App;
 

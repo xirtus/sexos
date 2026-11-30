@@ -53,6 +53,16 @@ fn fill(store:&mut Store,value:u32){let mut p=store.prepare(true).unwrap();{let 
  let p=s.prepare(false).unwrap();assert!(p.commit(|f|f.rows.is_empty()&&f.previous.is_some()));
  assert_eq!(s.front_pixels().unwrap()[19*3+4],5);assert_eq!(s.front_pixels().unwrap()[2],7);
 }
+#[test]fn limited_partial_compares_only_its_rows_and_full_ignores_the_limit(){
+ let region=Region::new();let mut s=unsafe{Store::new(region.held())};fill(&mut s,4);
+ // A cursor-only frame drew on rows 2..4: rows outside the limit are not read.
+ let mut p=s.prepare(false).unwrap();{let t=p.target();unsafe{t.pointer().add(19*2+1).write(8);t.pointer().add(19*3+5).write(8);}}
+ p.limit_rows(frame_output::Rows{first:1,end:5});
+ assert!(p.commit(|f|f.rows==frame_output::Rows{first:2,end:4}));
+ let mut p=s.prepare(false).unwrap();p.limit_rows(frame_output::Rows{first:5,end:usize::MAX});assert!(p.commit(|f|f.rows.is_empty()));
+ let mut p=s.prepare(true).unwrap();p.limit_rows(frame_output::Rows::NONE);assert!(p.commit(|f|f.rows==frame_output::Rows{first:0,end:7}));
+ assert_eq!(frame_output::changed_rows_within(&[1,2,3,4],&[1,9,3,9],1,frame_output::Rows{first:0,end:3}),frame_output::Rows{first:1,end:2});
+}
 #[test]fn failed_partial_forces_a_full_catch_up(){
  let region=Region::new();let mut s=unsafe{Store::new(region.held())};fill(&mut s,1);fill(&mut s,2);
  {let mut p=s.prepare(false).unwrap();let t=p.target();unsafe{t.pointer().write(3);}}
