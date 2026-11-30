@@ -388,3 +388,82 @@ fn screenshots_on_request() {
     key(&mut app, Key::Char('`'), Mods::NONE);
     save(&app, "pie");
 }
+
+#[test]
+fn f9_toggles_adjust_last_operation_card_and_edits_primitive_live() {
+    let (mut app, _) = setup();
+    let before_objs = app.doc.scene.objects.len();
+    app.doc.run(&crate::ui::Op::with("mesh.primitive_add", "uv_sphere"));
+    app.frame(Input::Tick);
+
+    let r = view(&mut app).rect;
+    let tb = super::widgets::toolbar_rect(&app.doc, r);
+    let collapsed = super::redo_panel::rect(&app.doc, r, tb);
+    assert!(!collapsed.is_empty(), "collapsed Adjust Last Operation pill should appear");
+    assert_eq!(collapsed.h, 26);
+
+    let digest_collapsed = app.painter.digest();
+    key(&mut app, Key::F(9), Mods::NONE);
+    app.frame(Input::Tick);
+    assert!(app.doc.last_op.as_ref().is_some_and(|l| l.visible && l.expanded));
+    let expanded = super::redo_panel::rect(&app.doc, r, tb);
+    assert!(expanded.h > collapsed.h, "expanded card should be taller than collapsed pill");
+    assert_ne!(app.painter.digest(), digest_collapsed, "expanding F9 card should repaint");
+
+    // Click the first field ("Segments") in the expanded card, type "8", press Enter.
+    let seg_x = expanded.x + expanded.w / 2;
+    let seg_y = expanded.y + 26 + 8 + 10;
+    click(&mut app, seg_x, seg_y);
+    typed(&mut app, "8");
+    key(&mut app, Key::Enter, Mods::NONE);
+    app.frame(Input::Tick);
+
+    let expected = sex_3d::primitives::uv_sphere(8, 16, 1.0);
+    let oi = app.doc.active().unwrap();
+    let mi = app.doc.mesh_of(oi).unwrap();
+    assert_eq!(app.doc.scene.meshes[mi].faces.len(), expected.faces.len());
+    assert_eq!(app.doc.scene.objects.len(), before_objs + 1);
+
+    // One Ctrl+Z removes the entire sphere and closes the card.
+    key(&mut app, Key::Char('z'), Mods::CTRL);
+    app.frame(Input::Tick);
+    assert_eq!(app.doc.scene.objects.len(), before_objs);
+    assert!(app.doc.last_op.is_none());
+}
+
+#[test]
+fn transform_and_bevel_confirm_populate_adjust_last_operation() {
+    let (mut app, _) = setup();
+    let c = select_only_cube(&mut app);
+    key(&mut app, Key::Char('g'), Mods::NONE);
+    typed(&mut app, "x2");
+    key(&mut app, Key::Enter, Mods::NONE);
+    assert_eq!(app.doc.last_op.as_ref().map(|l| l.title.as_str()), Some("Move"));
+
+    // Adjust move delta from 2 to 5 live.
+    if let Some(last) = &mut app.doc.last_op {
+        last.op = crate::redo::RedoOp::Translate { delta: sex_3d::Vec3::new(5.0, 0.0, 0.0) };
+    }
+    assert!(crate::redo::reapply(&mut app.doc));
+    assert!(close(app.doc.scene.objects[c].transform.location.x, 5.0));
+    key(&mut app, Key::Char('z'), Mods::CTRL);
+    assert!(close(app.doc.scene.objects[c].transform.location.x, 0.0));
+
+    // Edit Mode Bevel -> adjust segments from 1 to 3 -> single undo restores 6 faces.
+    key(&mut app, Key::Tab, Mods::NONE);
+    let mi = app.doc.mesh_of(c).unwrap();
+    key(&mut app, Key::Char('b'), Mods::CTRL);
+    typed(&mut app, "0.2");
+    key(&mut app, Key::Enter, Mods::NONE);
+    assert_eq!(app.doc.last_op.as_ref().map(|l| l.title.as_str()), Some("Bevel"));
+    let seg1_faces = app.doc.scene.meshes[mi].faces.len();
+    if let Some(last) = &mut app.doc.last_op {
+        if let crate::redo::RedoOp::Bevel { segments, .. } = &mut last.op {
+            *segments = 3;
+        }
+    }
+    assert!(crate::redo::reapply(&mut app.doc));
+    assert!(app.doc.scene.meshes[mi].faces.len() > seg1_faces);
+    key(&mut app, Key::Char('z'), Mods::CTRL);
+    assert_eq!(app.doc.scene.meshes[mi].faces.len(), 6);
+}
