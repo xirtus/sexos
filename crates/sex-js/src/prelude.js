@@ -28,7 +28,7 @@
   delete globalThis.__host;
   const OP = { LOG: 1, BY_ID: 2, QUERY: 3, INFO: 4, GET_ATTR: 5, SET_ATTR: 6, REMOVE_ATTR: 7, GET_TEXT: 8, SET_TEXT: 9,
     GET_HTML: 10, SET_HTML: 11, CREATE_ELEMENT: 12, CREATE_TEXT: 13, INSERT: 14, DETACH: 15, PARENT: 16, CHILDREN: 17,
-    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, MSE_TRACE: 92, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91 };
+    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, MSE_TRACE: 92, CANVAS_PIXELS: 93, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91 };
   const nodes = new Map();
   const defaultChecked = new WeakMap();
 
@@ -1385,9 +1385,34 @@
       if (a.length < 8 && !(w > 0 && h > 0)) { sw = sh = -1; }
       this._c('di', name.replace(/[\x1e\x1f]/g, ' '), num(sx), num(sy), num(sw), num(sh), num(dx), num(dy), num(dw === undefined ? sw : dw), num(dh === undefined ? sh : dh));
     }
-    getImageData(x, y, w, h) { return { width: w, height: h, data: new Uint8ClampedArray(Math.max(0, w * h * 4)) }; }
+    getImageData(x, y, w, h) {
+      x |= 0; y |= 0; w |= 0; h |= 0;
+      if (!w || !h) throw new DOMException('Empty image', 'IndexSizeError');
+      if (w < 0) { x += w; w = -w; }
+      if (h < 0) { y += h; h = -h; }
+      if (w * h > 4194304) throw new RangeError('ImageData exceeds canvas size limit');
+      this._flush();
+      const b = H(OP.CANVAS_PIXELS | 0x10000, this.canvas._id, 'get', x, y, w, h);
+      if (b && !b.byteLength) throw new DOMException('Canvas pixels are not origin-clean', 'SecurityError');
+      return { width: w, height: h, data: new Uint8ClampedArray(b || w * h * 4) };
+    }
     createImageData(w, h) { return { width: w, height: h, data: new Uint8ClampedArray(Math.max(0, w * h * 4)) }; }
-    putImageData() {}
+    putImageData(img, dx, dy, sx = 0, sy = 0, sw = img.width, sh = img.height) {
+      const {width: w, height: h, data} = img;
+      if (!(data instanceof Uint8ClampedArray) || data.length !== w*h*4) throw new TypeError('Invalid ImageData');
+      dx |= 0; dy |= 0; sx |= 0; sy |= 0; sw |= 0; sh |= 0;
+      if (sw < 0) { sx += sw; sw = -sw; }
+      if (sh < 0) { sy += sh; sh = -sh; }
+      const x = Math.max(0, sx, -dx), y = Math.max(0, sy, -dy);
+      const width = Math.min(w, sx + sw, this.canvas.width - dx) - x;
+      const height = Math.min(h, sy + sh, this.canvas.height - dy) - y;
+      if (width <= 0 || height <= 0) return;
+      this._flush();
+      // Send just the touched span. A full procedural texture uses its buffer directly.
+      const start = data.byteOffset + 4*(y*w+x), end = start + 4*((height-1)*w+width);
+      const bytes = start === 0 && end === data.buffer.byteLength ? data.buffer : data.buffer.slice(start, end);
+      H(OP.CANVAS_PIXELS, this.canvas._id, 'put', dx+x, dy+y, width, height, w, bytes);
+    }
   }
   // Video and sound. The browser decodes and plays them (sex-media); scripts send it
   // requests and it answers with 'media' dispatches carrying each element's state.
@@ -3622,7 +3647,16 @@
     generateMipmap(t) { this._c('gm', t); }
     _picture(target, src) {
       if (src && src.tagName === 'IMG') { this._c('tP', target, this._boundTex(target), src.getAttribute('src') || ''); return true; }
-      if (src && src.tagName === 'CANVAS') { this._c('tP', target, this._boundTex(target), 'canvas:' + src._id); return true; }
+      if (src && src.tagName === 'CANVAS') {
+        if (src._ctx instanceof CanvasRenderingContext2D) {
+          src._ctx._flush();
+          if (H(OP.CANVAS_PIXELS, src._id, 'snapshot') === 'denied')
+            throw new DOMException('Canvas pixels are not origin-clean', 'SecurityError');
+        }
+        this._c('tP', target, this._boundTex(target), 'canvas:' + src._id);
+        this._flush();
+        return true;
+      }
       if (src && typeof src.width === 'number' && src.data && ArrayBuffer.isView(src.data)) {
         const [o, l] = this._data(src.data);
         this._c('ti', target, 0, src.width, src.height, 0x1908, 0x1401, o, l);
