@@ -4,7 +4,7 @@
  * bounds checks, so scripts stay confined to it as they were under wasmi. Memory
  * comes from Rust's allocator (sexjs_rt_realloc). Traps unwind to the entry point's
  * C jump buffer without crossing a Rust frame. */
-#include "qjs.h"
+#include "instance.h"
 #include <math.h>
 #include <setjmp.h>
 
@@ -69,13 +69,19 @@ void wasm_rt_free_funcref_table(wasm_rt_funcref_table_t *t) {
 /* Entry points. Each returns 0, or the trap code if the engine trapped (it is unusable
  * then, as under wasmi). Nested entries (a page op that calls back in) restore the
  * outer catcher. */
+#ifdef SEXJS_HOST_SETJMP
+#define SET_DEPTH_POINTER(i) (((sexjs_native_instance *)(i))->depth = &wasm_rt_call_stack_depth)
+#else
+#define SET_DEPTH_POINTER(i) ((void)0)
+#endif
+
 #define ENTER                                                   \
   jmp_buf jb; jmp_buf *outer = catcher; uint32_t depth = wasm_rt_call_stack_depth; \
-  catcher = &jb;                                                 \
+  SET_DEPTH_POINTER(i); catcher = &jb;                          \
   if (SX_SETJMP(jb)) { catcher = outer; wasm_rt_call_stack_depth = depth; return trap_code; }
 #define LEAVE catcher = outer; return 0;
 
-size_t sxn_size(void) { return sizeof(w2c_sexjs); }
+size_t sxn_size(void) { return sizeof(sexjs_native_instance); }
 
 int sxn_instantiate(w2c_sexjs *i, void *ctx, uint64_t max_bytes) {
   ENTER
