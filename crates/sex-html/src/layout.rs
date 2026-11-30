@@ -37,7 +37,7 @@ pub enum Bullet { Disc, Circle, Square }
 pub enum Item {
     Rect { x: i32, y: i32, w: i32, h: i32, color: u32, radius: i32 },
     Text { x: i32, baseline: i32, font: FontKey, color: u32, text: String, underline: bool, strike: bool },
-    Image { x: i32, y: i32, w: i32, h: i32, src: String, alt: String },
+    Image { x: i32, y: i32, w: i32, h: i32, src: String, alt: String, pixelated: bool },
     Bullet { x: i32, y: i32, size: i32, color: u32, kind: Bullet },
 }
 
@@ -1067,7 +1067,7 @@ impl<'a> Layout<'a> {
                 let w = w.max(s.min_width.resolve(cw).unwrap_or(0));
                 let h = h.max(match s.min_height { Len::Pct(_) | Len::Mix(..) => self.def_h.and_then(|d| s.min_height.resolve(d)).unwrap_or(0), m => m.resolve(0).unwrap_or(0) });
                 let alt = String::from(self.dom.attr(n, "alt").unwrap_or(""));
-                if w > 0 && h > 0 { self.items.push(Item::Image { x: s.border[LEFT], y: s.border[TOP], w, h, src, alt }); }
+                if w > 0 && h > 0 { self.items.push(Item::Image { x: s.border[LEFT], y: s.border[TOP], w, h, src, alt, pixelated: s.pixelated_images }); }
                 (w + s.border[LEFT] + s.border[RIGHT], h + s.border[TOP] + s.border[BOTTOM])
             }
             "input" | "select" | "textarea" if s.display != Display::None => self.control(n, s, tag, Some(cw)),

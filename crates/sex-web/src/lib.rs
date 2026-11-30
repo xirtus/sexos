@@ -4,7 +4,7 @@
 //!
 //! Everything is integer arithmetic: glyphs come from `sex-font`'s integer rasterizer
 //! through its glyph cache, boxes and rounded corners are filled here with 4x4
-//! supersampled edges, pictures are scaled nearest-neighbour from `sex-image` output.
+//! supersampled edges, scaled pictures are filtered from `sex-image` output.
 //! Text widths used for layout and the pen positions used for painting come from the
 //! same function, so runs land exactly where layout put them.
 #![no_std]
@@ -450,7 +450,7 @@ fn draw_item(target: &mut Target, fonts: &mut Fonts, item: &Item, bg: u32) {
                     target.fill(*x + t, *y + t, *size - 2 * t, *size - 2 * t, bg, (*size - 2 * t) / 2);
                 }
             },
-            Item::Image { x, y, w, h, src, alt } => image(target, fonts, *x, *y, *w, *h, src, alt),
+            Item::Image { x, y, w, h, src, alt, pixelated } => image(target, fonts, *x, *y, *w, *h, src, alt, *pixelated),
             Item::Text { x, baseline, font, color, text, underline, strike } => {
                 text_run(target, fonts, *x, *baseline, *font, *color, text);
                 let width = fonts.text_width(text, *font);
@@ -470,9 +470,9 @@ pub fn repaint_pictures(page: &Page, fonts: &mut Fonts, pixels: &mut [u32], widt
     if !page.item_sticky.is_empty() || !page.item_transform.is_empty() { return false; }
     let Some(mut t) = column(pixels, width, height, scroll, x, w) else { return false };
     let (top, bottom) = (scroll, scroll + height - BAR);
-    let mut items: Vec<(i32, i32, i32, i32, &str, Option<[i32; 4]>)> = Vec::new();
+    let mut items: Vec<(i32, i32, i32, i32, &str, bool, Option<[i32; 4]>)> = Vec::new();
     for (i, item) in page.items.iter().enumerate() {
-        let Item::Image { x, y, w, h, src, .. } = item else { continue };
+        let Item::Image { x, y, w, h, src, pixelated, .. } = item else { continue };
         if !changed.iter().any(|c| c == src) || y + h <= top || *y >= bottom { continue; }
         // Anything painted later over the picture (a block pulled up by a negative
         // margin, say) would be lost: draw the whole frame then.
@@ -488,11 +488,11 @@ pub fn repaint_pictures(page: &Page, fonts: &mut Fonts, pixels: &mut [u32], widt
             }
         });
         if over { return false; }
-        items.push((*x, *y, *w, *h, src.as_str(), page.clip_of(i)));
+        items.push((*x, *y, *w, *h, src.as_str(), *pixelated, page.clip_of(i)));
     }
     let opaque = |src: &str| fonts.images.iter().find(|(s, _)| s == src).is_some_and(|(_, img)| img.pixels.iter().all(|p| p >> 24 == 255));
     if !items.iter().all(|i| opaque(i.4)) { return false; }
-    for (x, y, w, h, src, clip) in items { t.clip = clip; image(&mut t, fonts, x, y, w, h, src, ""); }
+    for (x, y, w, h, src, pixelated, clip) in items { t.clip = clip; image(&mut t, fonts, x, y, w, h, src, "", pixelated); }
     true
 }
 
@@ -509,7 +509,7 @@ pub fn column_below(pixels: &mut [u32], width: i32, height: i32, scroll: i32, x:
     Some(Target { pixels: &mut pixels[x as usize..], width: w, height, scroll, top, premul: false, clip: None, stride: width })
 }
 
-fn image(target: &mut Target, fonts: &mut Fonts, x: i32, y: i32, w: i32, h: i32, src: &str, alt: &str) {
+fn image(target: &mut Target, fonts: &mut Fonts, x: i32, y: i32, w: i32, h: i32, src: &str, alt: &str, pixelated: bool) {
     let Some((_, img)) = fonts.images.iter().find(|(s, _)| s == src) else {
         if src.starts_with("canvas:") { return; }
         // A video with no picture yet is black, as in other browsers.
@@ -529,6 +529,22 @@ fn image(target: &mut Target, fonts: &mut Fonts, x: i32, y: i32, w: i32, h: i32,
     if iw == 0 || ih == 0 || w <= 0 || h <= 0 { return; }
     let sy0 = y - target.scroll + target.top;
     let (bx0, by0, bx1, by1) = target.bounds();
+    let (left, right) = (x.max(bx0), (x + w).min(bx1));
+    if left >= right { return; }
+    if !pixelated && (w as i64 != iw || h as i64 != ih) {
+        let columns: Vec<_> = (left..right).map(|tx| filter_axis(tx - x, iw, w)).collect();
+        for ty in sy0.max(by0)..(sy0 + h).min(by1) {
+            let (y0, y1, fy) = filter_axis(ty - sy0, ih, h);
+            let row0 = &img.pixels[y0 * img.width..][..img.width];
+            let row1 = &img.pixels[y1 * img.width..][..img.width];
+            let start = (ty * target.stride + left) as usize;
+            for (dst, &(x0, x1, fx)) in target.pixels[start..].iter_mut().zip(&columns) {
+                let src = filtered_pixel([row0[x0], row0[x1], row1[x0], row1[x1]], fx, fy);
+                *dst = if target.premul { blend_premul(*dst, src, src >> 24) } else { blend(*dst, src, src >> 24) };
+            }
+        }
+        return;
+    }
     for ty in sy0.max(by0)..(sy0 + h).min(by1) {
         let srow = ((ty - sy0) as i64 * ih / h as i64) as usize * img.width;
         let row = (ty * target.stride) as usize;
@@ -538,6 +554,32 @@ fn image(target: &mut Target, fonts: &mut Fonts, x: i32, y: i32, w: i32, h: i32,
             *p = if target.premul { blend_premul(*p, s, s >> 24) } else { blend(*p, s, s >> 24) };
         }
     }
+}
+
+// Map destination pixel centers to source centers in 8-bit fixed point.
+fn filter_axis(offset: i32, source: i64, dest: i32) -> (usize, usize, u32) {
+    let pos = (((2 * offset as i64 + 1) * source * 128 / dest as i64) - 128)
+        .clamp(0, (source - 1) * 256);
+    let lo = pos / 256;
+    (lo as usize, (lo + 1).min(source - 1) as usize, (pos % 256) as u32)
+}
+
+fn filtered_pixel(taps: [u32; 4], fx: u32, fy: u32) -> u32 {
+    let mut weights = [(256 - fx) * (256 - fy), fx * (256 - fy), (256 - fx) * fy, fx * fy];
+    let mut sum = 65536;
+    let mut alpha = 255;
+    if taps.iter().any(|&p| p >> 24 != 255) {
+        // Weight colors by coverage so a transparent texel cannot introduce a fringe.
+        for (weight, pixel) in weights.iter_mut().zip(taps) { *weight *= pixel >> 24; }
+        sum = weights.iter().sum();
+        if sum == 0 { return 0; }
+        alpha = (sum + 32768) >> 16;
+    }
+    let channel = |shift: u32| -> u32 {
+        let total: u32 = (0..4).map(|i| ((taps[i] >> shift) & 255) * weights[i]).sum();
+        (total + sum / 2) / sum
+    };
+    (alpha << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
 /// Draws `text` with its pen starting at page (`x`, `baseline`).
