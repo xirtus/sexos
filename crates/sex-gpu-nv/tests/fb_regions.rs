@@ -60,3 +60,36 @@ fn display_heap_requires_both_capabilities_and_no_rm_restrictions() {
         }
     }
 }
+
+#[test]
+fn display_slot_excludes_live_extents_and_survives_the_borrow() {
+    use sex_gpu_nv::{display_vram::DisplayVram, layout::Range};
+    let mut bytes = reply(&[(1, 0x7ffff, 0, true, false)]);
+    bytes[848 + 28] = 1;
+    let info = StaticInfo::parse(&bytes).unwrap();
+    let mut owner = DisplayVram::default();
+    let live = [Range { addr: 0x1ffff, size: 0x10002 }, Range { addr: 0x18000, size: 0x10000 }];
+    assert!(owner.reserve_instance(&info, 0x50000, None).is_err());
+    assert!(owner.reserve_instance(&info, 0x4ffff, Some(&live)).is_err());
+    assert!(owner.instance().is_none());
+    let instance = owner.reserve_instance(&info, 0x50000, Some(&live)).unwrap();
+    assert_eq!(instance.extent(), Range { addr: 0x40000, size: 0x10000 });
+    assert!(owner.reserve_instance(&info, 0x80000, Some(&[])).is_err());
+    assert_eq!(owner.instance().unwrap().address(), 0x40000);
+}
+
+#[test]
+fn display_slot_never_combines_fragments_or_uses_restricted_regions() {
+    use sex_gpu_nv::{display_vram::DisplayVram, layout::Range};
+    let mut bytes = reply(&[(0, 0x7fff, 0, true, false), (0x8000, 0xffff, 0, true, false),
+                            (0x10000, 0x1ffff, 1, true, false), (0x20000, 0x2ffff, 0, false, false),
+                            (0x40000, 0x4ffff, 0, true, false)]);
+    for i in 0..5 { bytes[848 + i * 48 + 28] = 1; }
+    let info = StaticInfo::parse(&bytes).unwrap();
+    let mut owner = DisplayVram::default();
+    for invalid in [Range { addr: 0, size: 0 }, Range { addr: u64::MAX, size: 1 }] {
+        assert!(owner.reserve_instance(&info, 0x50000, Some(&[invalid])).is_err());
+    }
+    assert!(owner.reserve_instance(&info, 0x40000, Some(&[])).is_err());
+    assert_eq!(owner.reserve_instance(&info, 0x50000, Some(&[])).unwrap().address(), 0x40000);
+}
