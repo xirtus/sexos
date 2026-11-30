@@ -1267,6 +1267,11 @@ pub mod files {
             use core::sync::atomic::Ordering::Relaxed;
             let want = (out.len() as u64).min(w::DIRECT_MAX) & !4095;
             let va = out.as_ptr() as u64;
+            // The drive may write here once; without an IOMMU there is nothing to offer.
+            if let Err(e) = sex_pdx::dma_lend::offer(va, want) {
+                if e == sex_pdx::dma_lend::NO_IOMMU { DIRECT_OFF.store(u32::MAX, Relaxed); }
+                return None;
+            }
             let answer = exchange(hold, w::READ_DIRECT, path, offset, want, |d| d[..8].copy_from_slice(&va.to_le_bytes()), |n, d| {
                 let word = |i: usize| u64::from_le_bytes(d[i..i + 8].try_into().unwrap_or([0; 8]));
                 if word(0) != w::DIRECT_DONE {

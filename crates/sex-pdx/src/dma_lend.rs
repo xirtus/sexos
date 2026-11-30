@@ -24,12 +24,14 @@ pub const OP_LEND: u64 = 1;
 /// rsi = device address a LEND returned. Reply rsi = pages returned.
 pub const OP_RETURN: u64 = 2;
 /// Files only. rsi = region slot shared with the driver (the block buffer), rdx = client
-/// domain, r10 = client heap address, r8 = bytes. The driver's devices may write the
-/// client's pages while Files has the client's call to answer. Reply rsi = device
-/// address, rdx = pages.
+/// domain, r10 = client heap address, r8 = bytes, within what the client offered
+/// (OP_OFFER, used up by this). Reply rsi = device address, rdx = pages.
 pub const OP_LEND_CLIENT: u64 = 3;
 /// rsi = region slot, rdx = device address an OP_LEND_CLIENT returned.
 pub const OP_RETURN_CLIENT: u64 = 4;
+/// Any program: rsi = page-aligned address of its own heap, rdx = bytes (0 withdraws).
+/// The next direct read may have the drive write there (Files lends it, once).
+pub const OP_OFFER: u64 = 5;
 
 /// The device may read the memory (the service sends it data).
 pub const DEVICE_READ: u64 = 1;
@@ -92,6 +94,13 @@ pub fn lend_client(slot: u64, client: u32, va: u64, bytes: u64) -> Result<Loan, 
     let r = call(OP_LEND_CLIENT, slot, client as u64, va, bytes);
     if r[0] != 0 { return Err(r[0]); }
     Ok(Loan { device_address: r[1], pages: r[2] })
+}
+
+/// A program: let the next direct read fill `bytes` at `va` (its own heap).
+pub fn offer(va: u64, bytes: u64) -> Result<(), u64> {
+    let r = call(OP_OFFER, va, bytes, 0, 0);
+    if r[0] != 0 { return Err(r[0]); }
+    Ok(())
 }
 
 /// Files: end a client loan once the driver answered for every read into it.

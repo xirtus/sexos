@@ -89,6 +89,8 @@ struct State {
     next_did: u16,
     /// The page a client loan points at once its program ended (`end_client`).
     sink: u64,
+    /// (program, address, bytes) a program offered for one direct read (OP_OFFER).
+    offers: Vec<(u32, u64, u64)>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -583,7 +585,7 @@ pub fn init_boot() {
             if let Hw::Vtd { root, .. } = &mut u.hw { *root = table; }
         }
     }
-    let mut state = State { vendor, units, domains: Vec::new(), devices: Vec::new(), levels, frames, next_did: 1, sink: 0 };
+    let mut state = State { vendor, units, domains: Vec::new(), devices: Vec::new(), levels, frames, next_did: 1, sink: 0, offers: Vec::new() };
 
     // One domain per service with at least one translated device.
     for &(bdf, pd) in &leased {
@@ -714,6 +716,7 @@ fn drain_faults(state: &mut State) -> usize {
 /// Syscall 90: lend memory a service holds to its own devices, or end a loan.
 pub fn call(pd: &crate::capability::ProtectionDomain, op: u64, a: u64, b: u64, c: u64, d: u64) -> [u64; 5] {
     let deny = [abi::DENIED, 0, 0, 0, 0];
+    if op == abi::OP_OFFER { return offer(pd, a, b, c | d); }
     if op == abi::OP_LEND_CLIENT { return lend_client(pd, a, b as u32, c, d); }
     let mut guard = STATE.lock();
     let state = guard.as_mut();
@@ -808,6 +811,20 @@ fn end_loan(s: &mut State, i: usize, address: u64) -> Option<Result<u64, u64>> {
     Some(Ok(loan.pages))
 }
 
+/// OP_OFFER: any program, for its own memory: `bytes` at `va` the next direct read may
+/// fill (replacing an earlier offer; 0 bytes withdraws it). Files can lend a program's
+/// pages to a driver only within such an offer, once.
+fn offer(pd: &crate::capability::ProtectionDomain, va: u64, bytes: u64, rest: u64) -> [u64; 5] {
+    let mut guard = STATE.lock();
+    let Some(s) = guard.as_mut() else { return [abi::NO_IOMMU, 0, 0, 0, 0] };
+    s.offers.retain(|o| o.0 != pd.id);
+    if va % PAGE != 0 || bytes % PAGE != 0 || bytes > abi::WINDOW_BYTES || rest != 0 || s.offers.len() >= 256 {
+        return [abi::DENIED, 0, 0, 0, 0];
+    }
+    if bytes != 0 { s.offers.push((pd.id, va, bytes)); }
+    [0, 0, 0, 0, 0]
+}
+
 /// The driver behind region `slot` of the caller (Files' block buffer: SexDrive).
 fn driver_of(pd: &crate::capability::ProtectionDomain, slot: u64) -> Option<u32> {
     let slot = crate::capability_slot::decode_capability_slot(slot)?;
@@ -816,13 +833,18 @@ fn driver_of(pd: &crate::capability::ProtectionDomain, slot: u64) -> Option<u32>
 
 /// OP_LEND_CLIENT: the caller (Files) lends `bytes` of `client`'s heap at `va` to the
 /// devices of the driver it shares region `slot` with, so a read lands straight in the
-/// program's memory. Only while the client waits for the caller's answer (the caller
-/// holds a reply credit for it), only pages `grow` gave the client, device-write only.
+/// program's memory. Only memory the client offered for it (OP_OFFER, used up here),
+/// only pages `grow` gave the client, device-write only.
 fn lend_client(pd: &crate::capability::ProtectionDomain, slot: u64, client: u32, va: u64, bytes: u64) -> [u64; 5] {
     let deny = [abi::DENIED, 0, 0, 0, 0];
     if va % PAGE != 0 || bytes % PAGE != 0 || bytes == 0 || bytes > abi::WINDOW_BYTES || client == pd.id { return deny; }
     let Some(driver) = driver_of(pd, slot) else { return deny };
-    if !pd.reply_credits.lock().holds(client) { return deny; }
+    {
+        let mut guard = STATE.lock();
+        let Some(s) = guard.as_mut() else { return [abi::NO_IOMMU, 0, 0, 0, 0] };
+        let Some(at) = s.offers.iter().position(|o| o.0 == client && o.1 == va && bytes <= o.2) else { return deny };
+        s.offers.swap_remove(at);
+    }
     let Some(owner) = crate::ipc::DOMAIN_REGISTRY.get(client) else { return deny };
     let pages = bytes / PAGE;
     let mut frames = Vec::new();
@@ -866,6 +888,7 @@ pub fn client_lent(pd: u32, frame: u64) -> bool {
 pub fn end_client(pd: u32) {
     let mut guard = STATE.lock();
     let Some(s) = guard.as_mut() else { return };
+    s.offers.retain(|o| o.0 != pd);
     for i in 0..s.domains.len() {
         while let Some(address) = s.domains[i].loans.iter().find(|l| l.lender == pd && pd != 0).map(|l| l.address) {
             let _ = end_loan(s, i, address);

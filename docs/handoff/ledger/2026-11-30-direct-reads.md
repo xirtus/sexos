@@ -25,9 +25,12 @@ every program's large `read` goes straight from the drive into its own memory.
    that does not match) falls back to reading through the shared region.
 
 ## Kernel (syscall 90, about 90 lines; budget 24,700 -> 24,800)
+- `OP_OFFER(va, bytes)`: any program offers part of its own heap for the next direct
+  read (sex-app does so just before asking Files). One offer per program, replaced by
+  the next, used up by a lend, dropped when the run ends.
 - `OP_LEND_CLIENT(slot, client, va, bytes)`: the caller names a region it shares with a
-  driver (Files' block buffer; its peer is SexDrive) and a client it holds a reply
-  credit for (the client is waiting for its answer). The pages must be the client's own
+  driver (Files' block buffer; its peer is SexDrive) and lends within the client's
+  offer. (Not tied to IPC reply state, so it is the same before and after K1e.) The pages must be the client's own
   heap pages from `grow` (`app_resources::heap_frames`, the same check VM loans use).
   Device-write only.
 - `OP_RETURN_CLIENT(slot, address)`: only the lender returns it.
@@ -38,7 +41,7 @@ every program's large `read` goes straight from the drive into its own memory.
   lands there and not in a freed frame.
 
 ## ABI
-- syscall 90 ops 3 `OP_LEND_CLIENT`, 4 `OP_RETURN_CLIENT`.
+- syscall 90 ops 3 `OP_LEND_CLIENT`, 4 `OP_RETURN_CLIENT`, 5 `OP_OFFER`.
 - block protocol `BLOCK_READ_DEVICE` = 9 (Files to SexDrive only).
 - file protocol `READ_DIRECT` = 52, `DIRECT_DONE`, `DIRECT_MAX`, `block_sum`.
 
