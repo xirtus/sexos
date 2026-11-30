@@ -1,0 +1,6 @@
+# 2026-12-01 Assuit writer chrome and format proof
+
+- Added a visible File/Edit/Format/View menu bar, document toolbar, and clickable styles panel to Assuit's Canvas UI. File actions include New, Open, Save, Save As, and PDF export; formatting and history actions use WordCraft commands. The page viewport now leaves space for the chrome and panel. A dirty document must be saved before New or Open replaces it.
+- Added five DOCX and five ODT fixtures from actual SexOS user guides. They were created with the bundled document runtime and LibreOffice, then rendered and visually inspected. The host test opens, saves, and reopens all ten inputs, checking words and page count.
+- Vendored `craft-font-store` from `storytold/craft-libs` commit `762a06a4c6b48b522b7d4de84a87917ef90265e6` (MIT OR Apache-2.0). The Hermit build retains local/bundled fonts and excludes its host HTTPS client. Remote font download is unavailable in Assuit on SexOS; it has no network grant. See `apps/assuit/vendor/craft-font-store/SEXOS_CHANGES.md`.
+- Proof: `cargo test --locked -p assuit`; `cargo check --locked --release -p assuit --target x86_64-sex-std.json -Z build-std=std,panic_abort`; `cargo tree -p assuit -i ring --target x86_64-sex-std.json` reports no `ring` package.

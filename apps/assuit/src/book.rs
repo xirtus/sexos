@@ -260,6 +260,14 @@ mod tests {
 
     const WELCOME: &[u8] = include_bytes!("../assets/welcome.docx");
 
+    const GUIDE_FIXTURES: [(&str, &[u8], &[u8]); 5] = [
+        ("assuit", include_bytes!("../fixtures/assuit.docx"), include_bytes!("../fixtures/assuit.odt")),
+        ("spreadeagle", include_bytes!("../fixtures/spreadeagle.docx"), include_bytes!("../fixtures/spreadeagle.odt")),
+        ("vellum", include_bytes!("../fixtures/vellum.docx"), include_bytes!("../fixtures/vellum.odt")),
+        ("loom", include_bytes!("../fixtures/loom.docx"), include_bytes!("../fixtures/loom.odt")),
+        ("date", include_bytes!("../fixtures/date.docx"), include_bytes!("../fixtures/date.odt")),
+    ];
+
     fn temp(name: &str) -> String {
         let dir = std::env::temp_dir().join(format!("assuit-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -270,6 +278,27 @@ mod tests {
         let path = temp(name);
         std::fs::write(&path, WELCOME).unwrap();
         Book::open(&path).unwrap()
+    }
+
+    #[test]
+    fn five_real_guides_round_trip_through_docx_and_odt() {
+        for (name, docx, odt) in GUIDE_FIXTURES {
+            for (ext, fixture) in [("docx", docx), ("odt", odt)] {
+                let input = temp(&format!("guide-{name}-input.{ext}"));
+                std::fs::write(&input, fixture).unwrap();
+                let mut book = Book::open(&input).unwrap_or_else(|e| panic!("{name}.{ext}: {e}"));
+                let before = book.text();
+                assert!(before.contains(name), "{name}.{ext} lost its title");
+                assert!(book.words() > 100, "{name}.{ext} is too small to test a real document");
+                assert!(book.pages() >= 1);
+                let output = temp(&format!("guide-{name}-output.{ext}"));
+                book.save_as(&output).unwrap_or_else(|e| panic!("{name}.{ext} save: {e}"));
+                let mut again = Book::open(&output).unwrap_or_else(|e| panic!("{name}.{ext} reopen: {e}"));
+                let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+                assert_eq!(words(&again.text()), words(&before), "{name}.{ext} changed words");
+                assert_eq!(again.pages(), book.pages(), "{name}.{ext} changed page count");
+            }
+        }
     }
 
     #[test]

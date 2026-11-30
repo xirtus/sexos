@@ -2,8 +2,7 @@
 //! The page view: WordCraft draws the pages, this stacks them on a grey desk and
 //! scrolls through them, with the caret or the selection's highlight over them and a
 //! status line, and turns SexOS keys into WordCraft's shortcuts. Only pages on screen
-//! are drawn, and only again after an edit. WordCraft's egui chrome (ribbon, rulers,
-//! panes) follows with M11.
+//! are drawn, and only again after an edit.
 use crate::book::{Book, Chord, Picture};
 use sex_office::{Canvas, Pen};
 use sex_std::sex_app::{self, Event, Nav};
@@ -16,6 +15,11 @@ const CARET: u32 = 0x00000000;
 const BAR_BG: u32 = 0x00f8f9fa;
 const DIM: u32 = 0x005f6368;
 const LINE: u32 = 0x00dadce0;
+const ACCENT: u32 = 0x002f5eaa;
+const MENU_H: i32 = 28;
+const TOOL_H: i32 = 42;
+const CHROME_H: i32 = MENU_H + TOOL_H;
+const PANEL_W: i32 = 220;
 const STATUS_H: i32 = 26;
 const MARGIN: i32 = 16;
 
@@ -45,10 +49,14 @@ pub struct Ui {
     unkept: Option<u64>,
     /// The page Go To asked for, to scroll to on the next draw.
     scroll_to: Option<usize>,
+    menu: Option<usize>,
+    styles_panel: bool,
+    window_width: i32,
 }
 
 /// A one-line prompt in the status line.
 enum Ask {
+    Open(String),
     /// Ctrl+Shift+E: a file name; its extension picks the format.
     SaveAs(String),
     /// Ctrl+G: a page number.
@@ -75,6 +83,17 @@ impl Prompt {
 
 const GAP: i32 = 12;
 const SELECTED: u32 = 0x001a73e8;
+
+const MENUS: [&str; 4] = ["File", "Edit", "Format", "View"];
+const FILE_ITEMS: [(&str, &str); 5] = [("New", "new"), ("Open…", "open"), ("Save", "save"), ("Save As…", "save-as"), ("Export PDF", "pdf")];
+const EDIT_ITEMS: [(&str, &str); 5] = [("Undo", "undo"), ("Redo", "redo"), ("Cut", "cut"), ("Copy", "copy"), ("Paste", "paste")];
+const FORMAT_ITEMS: [(&str, &str); 4] = [("Bold", "bold"), ("Italic", "italic"), ("Underline", "underline"), ("Styles", "styles")];
+const VIEW_ITEMS: [(&str, &str); 3] = [("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Styles Panel", "panel")];
+const TOOLS: [(&str, &str, i32); 9] = [("Open", "open", 62), ("Save", "save", 60), ("Undo", "undo", 60), ("Redo", "redo", 60), ("B", "bold", 36), ("I", "italic", 36), ("U", "underline", 36), ("Styles", "panel", 64), ("+", "zoom-in", 36)];
+
+fn menu_items(menu: usize) -> &'static [(&'static str, &'static str)] {
+    match menu { 0 => &FILE_ITEMS, 1 => &EDIT_ITEMS, 2 => &FORMAT_ITEMS, _ => &VIEW_ITEMS }
+}
 
 /// Set-1 scan codes Shell passes.
 mod code {
@@ -114,7 +133,7 @@ fn key_name(key: Key) -> Option<String> {
 
 impl Ui {
     pub fn new(book: Book, name: String) -> Ui {
-        Ui { book, name, zoom: 1.0, scroll: 0, shown: Vec::new(), message: String::new(), pen: Pen::sans(13), places: Vec::new(), find: None, picker: None, ask: None, recovered: false, unkept: None, scroll_to: None }
+        Ui { book, name, zoom: 1.0, scroll: 0, shown: Vec::new(), message: String::new(), pen: Pen::sans(13), places: Vec::new(), find: None, picker: None, ask: None, recovered: false, unkept: None, scroll_to: None, menu: None, styles_panel: true, window_width: 0 }
     }
 
     fn scale(&mut self, page: usize, width: i32) -> f32 {
@@ -124,6 +143,81 @@ impl Ui {
 
     /// The pages change after an edit: draw them again.
     fn invalidate(&mut self) { self.shown.clear(); }
+
+    fn page_width(&self, width: i32) -> i32 { width - if self.styles_panel && width >= 700 { PANEL_W } else { 0 } }
+
+    fn chrome(&mut self, canvas: &mut Canvas, w: i32, bottom: i32, page_w: i32) {
+        canvas.fill(0, 0, w, MENU_H, BAR_BG);
+        canvas.fill(0, MENU_H, w, TOOL_H, 0x00ffffff);
+        canvas.fill(0, CHROME_H - 1, w, 1, LINE);
+        self.pen.text(canvas, 12, 5, "Assuit", ACCENT, Some((0, 86)));
+        for (i, name) in MENUS.iter().enumerate() {
+            let x = 96 + i as i32 * 72;
+            if self.menu == Some(i) { canvas.fill(x - 6, 2, 68, MENU_H - 4, 0x00e5ecf7); }
+            self.pen.text(canvas, x, 5, name, CARET, Some((x, 60)));
+        }
+        let mut x = 12;
+        for (label, _, width) in TOOLS {
+            canvas.fill(x, MENU_H + 5, width - 4, TOOL_H - 10, 0x00f2f5fa);
+            canvas.frame(x, MENU_H + 5, width - 4, TOOL_H - 10, LINE);
+            self.pen.text(canvas, x + 8, MENU_H + 12, label, CARET, Some((x, width - 10)));
+            x += width;
+        }
+        if page_w < w {
+            canvas.fill(page_w, CHROME_H, w - page_w, bottom - CHROME_H, BAR_BG);
+            canvas.fill(page_w, CHROME_H, 1, bottom - CHROME_H, LINE);
+            self.pen.text(canvas, page_w + 14, CHROME_H + 12, "Styles", ACCENT, Some((page_w, PANEL_W - 20)));
+            let current = self.book.paragraph_style();
+            let styles = self.book.styles();
+            for (i, (_, name)) in styles.iter().take(((bottom - CHROME_H - 52) / 30).max(0) as usize).enumerate() {
+                let y = CHROME_H + 42 + i as i32 * 30;
+                if *name == current { canvas.fill(page_w + 8, y - 3, PANEL_W - 16, 27, 0x00e5ecf7); }
+                self.pen.text(canvas, page_w + 16, y + 2, name, CARET, Some((page_w + 8, PANEL_W - 20)));
+            }
+        }
+        if let Some(menu) = self.menu {
+            let x = 90 + menu as i32 * 72;
+            let items = menu_items(menu);
+            let height = items.len() as i32 * 27 + 8;
+            canvas.fill(x + 3, MENU_H + 3, 172, height, SHADOW);
+            canvas.fill(x, MENU_H, 172, height, BAR_BG);
+            canvas.frame(x, MENU_H, 172, height, LINE);
+            for (i, (label, _)) in items.iter().enumerate() {
+                self.pen.text(canvas, x + 12, MENU_H + 7 + i as i32 * 27, label, CARET, Some((x, 160)));
+            }
+        }
+    }
+
+    fn command(&mut self, name: &str, shift: bool) {
+        if let Some(id) = self.book.key(&Chord { name, ctrl: true, shift }) {
+            sex_std::record(&format!("[assuit.command] {id}"));
+            self.invalidate();
+        }
+    }
+
+    fn action(&mut self, action: &str) {
+        self.menu = None;
+        match action {
+            "new" => {
+                if self.book.dirty() { self.message = "Save your changes before starting a new document".into(); return; }
+                self.book = Book::blank("Untitled.docx"); self.name = "Untitled.docx".into(); self.scroll = 0; self.invalidate();
+            },
+            "open" => {
+                if self.book.dirty() { self.message = "Save your changes before opening another document".into(); return; }
+                self.ask = Some(Ask::Open(String::new()));
+            },
+            "save" => self.save(),
+            "save-as" => self.ask = Some(Ask::SaveAs(self.name.clone())),
+            "pdf" => self.export_pdf(),
+            "undo" => self.command("Z", false), "redo" => self.command("Y", false),
+            "cut" => self.command("X", false), "copy" => self.command("C", false), "paste" => self.command("V", false),
+            "bold" => self.command("B", false), "italic" => self.command("I", false), "underline" => self.command("U", false),
+            "styles" | "panel" => self.styles_panel = !self.styles_panel,
+            "zoom-in" => { self.zoom = (self.zoom * 1.25).min(4.0); self.invalidate(); },
+            "zoom-out" => { self.zoom = (self.zoom / 1.25).max(0.25); self.invalidate(); },
+            _ => {},
+        }
+    }
 
     /// Lays the pages out one under another for a window `w` wide.
     fn place(&mut self, w: i32) {
@@ -156,8 +250,10 @@ impl Ui {
     pub fn draw(&mut self, window: &mut sex_app::Window) {
         let (width, height) = window.size();
         let (w, h) = (width as i32, height as i32);
-        let view_h = h - STATUS_H;
-        self.place(w);
+        self.window_width = w;
+        let view_h = h - STATUS_H - CHROME_H;
+        let page_w = self.page_width(w);
+        self.place(page_w);
         // Go To: the page's top at the top of the view.
         if let Some(&(top, ..)) = self.scroll_to.take().and_then(|p| self.places.get(p)) { self.scroll = top - MARGIN; }
         let caret = self.book.caret();
@@ -175,26 +271,26 @@ impl Ui {
         let mut drawn = Vec::new();
         for page in 0..self.places.len() {
             let (top, left, pw, ph, scale) = self.places[page];
-            let y = top - self.scroll;
-            if y >= view_h || y + ph <= 0 { continue; }
+            let y = top - self.scroll + CHROME_H;
+            if y >= view_h + CHROME_H || y + ph <= CHROME_H { continue; }
             if self.picture(page, scale).is_some() { drawn.push((page, left, y, pw, ph, scale)); }
         }
         let mut canvas = Canvas::new(window.pixels(), width, height);
         canvas.fill(0, 0, w, h, DESK);
-        let clip = (0, 0, w, view_h);
+        let clip = (0, CHROME_H, page_w, view_h);
         for (page, left, y, pw, ph, scale) in drawn {
             canvas.fill(left + 2, y + 2, pw, ph, SHADOW);
             if let Some((_, picture)) = &self.shown[page] { canvas.blit(left, y, &picture.pixels, picture.width, clip); }
             for &(_, rx, ry, rw, rh) in selection.iter().filter(|r| r.0 == page) {
                 let (x0, y0) = (left + (rx * scale) as i32, y + (ry * scale) as i32);
-                let (x1, y1) = (left + ((rx + rw) * scale).ceil() as i32, (y + ((ry + rh) * scale).ceil() as i32).min(view_h));
+                let (x1, y1) = (left + ((rx + rw) * scale).ceil() as i32, (y + ((ry + rh) * scale).ceil() as i32).min(view_h + CHROME_H));
                 canvas.tint(x0, y0, x1 - x0, y1 - y0, SELECTED, 70);
             }
             if let Some(c) = caret.filter(|c| c.page == page && selection.is_empty()) {
                 let cx = left + (c.x * scale) as i32;
                 let cy = y + (c.top * scale) as i32;
                 let ch = ((c.height * scale) as i32).max(8);
-                let (top, bottom) = (cy.max(0), (cy + ch).min(view_h));
+                let (top, bottom) = (cy.max(CHROME_H), (cy + ch).min(view_h + CHROME_H));
                 if bottom > top { canvas.fill(cx, top, 2, bottom - top, CARET); }
             }
         }
@@ -205,7 +301,7 @@ impl Ui {
             let shown = styles.len().min(fit);
             let first = (at + 1).saturating_sub(shown);
             let (bw, bh) = (240, row * shown as i32 + 34);
-            let (bx, by) = (MARGIN, (view_h - bh - MARGIN).max(MARGIN.min(view_h - bh)));
+            let (bx, by) = (MARGIN, (view_h + CHROME_H - bh - MARGIN).max(CHROME_H));
             canvas.fill(bx + 3, by + 3, bw, bh, SHADOW);
             canvas.fill(bx, by, bw, bh, BAR_BG);
             canvas.frame(bx, by, bw, bh, LINE);
@@ -216,13 +312,16 @@ impl Ui {
                 self.pen.text(&mut canvas, bx + 12, y + 2, name, if i == *at { 0x00ffffff } else { CARET }, Some((bx, bw - 12)));
             }
         }
-        canvas.fill(0, view_h, w, STATUS_H, BAR_BG);
-        canvas.fill(0, view_h, w, 1, LINE);
+        self.chrome(&mut canvas, w, h - STATUS_H, page_w);
+        let status_y = h - STATUS_H;
+        canvas.fill(0, status_y, w, STATUS_H, BAR_BG);
+        canvas.fill(0, status_y, w, 1, LINE);
         let pages = self.places.len();
         let page = caret.map_or(0, |c| c.page);
         let status = if let Some(ask) = &self.ask {
             let said = |hint: &str| if self.message.is_empty() { hint.to_string() } else { self.message.clone() };
             match ask {
+                Ask::Open(name) => format!("Open: {name}_   {}", said("Type a document name; Enter opens, Esc closes")),
                 Ask::SaveAs(name) => format!("Save as: {name}_   {}", said("docx, odt, rtf, html, md, txt or pdf; Enter saves, Esc closes")),
                 Ask::GoTo(page) => format!("Go to page: {page}_   {}", said(&format!("1 to {pages}; Enter goes, Esc closes"))),
             }
@@ -239,12 +338,12 @@ impl Ui {
                 }
             }
         } else if self.message.is_empty() {
-            format!("{}{}   Page {} of {}   {}   {} words   Ctrl+S save  Ctrl+Shift+E save as  Ctrl+P PDF  Ctrl+F find  Ctrl+H replace  Ctrl+G go to  Ctrl+Shift+S styles  Ctrl+B/I/U  Ctrl+Z undo  Ctrl+=/- zoom",
+            format!("{}{}   Page {} of {}   {}   {} words   Ctrl+O open  Ctrl+S save  Ctrl+Shift+E save as  Ctrl+P PDF  Ctrl+F find  Ctrl+H replace  Ctrl+G go to",
                 self.name, if self.book.dirty() { " (changed)" } else { "" }, page + 1, pages, self.book.paragraph_style(), self.book.words())
         } else {
             self.message.clone()
         };
-        self.pen.text(&mut canvas, 10, view_h + (STATUS_H - self.pen.line_height()) / 2, &status, DIM, Some((0, w - 10)));
+        self.pen.text(&mut canvas, 10, status_y + (STATUS_H - self.pen.line_height()) / 2, &status, DIM, Some((0, w - 10)));
         window.show_pixels(width, height);
         let short: String = self.name.chars().take(15).collect();
         window.title(format!("{short}{}", if self.book.dirty() { "*" } else { "" }).as_bytes());
@@ -309,7 +408,7 @@ impl Ui {
     /// A key while the Save As or Go To prompt is open.
     fn ask_key(&mut self, key: Key) {
         let Some(ask) = &mut self.ask else { return };
-        let text = match ask { Ask::SaveAs(t) | Ask::GoTo(t) => t };
+        let text = match ask { Ask::Open(t) | Ask::SaveAs(t) | Ask::GoTo(t) => t };
         match key.code {
             code::ESC => { self.ask = None; self.message.clear(); return; }
             code::BACKSPACE => { text.pop(); self.message.clear(); return; }
@@ -328,6 +427,20 @@ impl Ui {
             self.scroll_to = Some(page);
             sex_std::record(&format!("[assuit.goto] page={}", page + 1));
             self.message = format!("Page {} of {}", page + 1, self.book.pages());
+            return;
+        }
+        if matches!(ask, Ask::Open(_)) {
+            match Book::open(&typed) {
+                Ok(book) => {
+                    self.ask = None;
+                    self.book = book;
+                    self.name = typed.rsplit('/').next().unwrap_or(&typed).to_string();
+                    self.scroll = 0;
+                    self.invalidate();
+                    self.message = format!("Opened {}", self.name);
+                }
+                Err(e) => self.message = e,
+            }
             return;
         }
         match self.book.save_as(&typed) {
@@ -365,6 +478,7 @@ impl Ui {
         self.message.clear();
         if key.control {
             match (key.code, sex_app::typed(Key { control: false, ..key })) {
+                (_, Some(b'o' | b'O')) if !key.shift => { self.action("open"); return; }
                 (code::E, _) if key.shift => { self.ask = Some(Ask::SaveAs(self.name.clone())); return; }
                 (code::G, _) if !key.shift => { self.ask = Some(Ask::GoTo(String::new())); return; }
                 (code::P, _) if !key.shift => return self.export_pdf(),
@@ -467,6 +581,46 @@ impl Ui {
     /// A click puts the caret where it lands; dragging with the button held selects;
     /// the wheel scrolls.
     fn pointer(&mut self, p: Pointer) -> bool {
+        let (x, y) = (p.x as i32, p.y as i32);
+        if matches!(p.kind, Kind::Down { button: 0 }) {
+            if y < MENU_H {
+                if (90..384).contains(&x) {
+                    let menu = ((x - 90) / 72).min(3) as usize;
+                    self.menu = if self.menu == Some(menu) { None } else { Some(menu) };
+                } else { self.menu = None; }
+                return true;
+            }
+            if let Some(menu) = self.menu {
+                let left = 90 + menu as i32 * 72;
+                let index = (y - MENU_H - 4) / 27;
+                if x >= left && x < left + 172 && y >= MENU_H + 4 {
+                    if let Some((_, action)) = menu_items(menu).get(index as usize) { self.action(action); return true; }
+                }
+                self.menu = None;
+                return true;
+            }
+            if y < CHROME_H {
+                let mut left = 12;
+                for (_, action, width) in TOOLS {
+                    if x >= left && x < left + width - 4 { self.action(action); return true; }
+                    left += width;
+                }
+                return true;
+            }
+            let page_w = self.page_width(self.window_width);
+            if x >= page_w {
+                let index = (y - CHROME_H - 42) / 30;
+                if y >= CHROME_H + 42 && index >= 0 {
+                    if let Some((id, name)) = self.book.styles().get(index as usize).cloned() {
+                        match self.book.set_style(&id) {
+                            Ok(()) => { self.message = format!("Paragraph style: {name}"); self.invalidate(); }
+                            Err(e) => self.message = e,
+                        }
+                    }
+                }
+                return true;
+            }
+        }
         // The style list is modal: the pages under it do not take clicks.
         if self.picker.is_some() { return false; }
         let extend = match p.kind {
@@ -475,7 +629,8 @@ impl Ui {
             Kind::Move if p.buttons & 1 != 0 => true,
             _ => return false,
         };
-        let (x, y) = (p.x as i32, p.y as i32 + self.scroll);
+        let y = y - CHROME_H + self.scroll;
+        if y < 0 { return false; }
         let Some(page) = self.places.iter().position(|&(top, _, _, ph, _)| y >= top && y < top + ph + GAP) else { return false };
         let (top, left, _, _, scale) = self.places[page];
         self.book.click(page, (x - left) as f32 / scale, (y - top) as f32 / scale, extend)
@@ -510,7 +665,14 @@ impl Ui {
                     }
                 }
                 Event::Pointer(p) => {
-                    if self.pointer(p) { self.draw(window); }
+                    let edits = self.book.edits;
+                    if self.pointer(p) {
+                        if self.book.edits != edits && self.book.dirty() {
+                            self.unkept.get_or_insert(sex_std::sex_pdx::get_ticks());
+                            self.recovered = false;
+                        }
+                        self.draw(window);
+                    }
                 }
                 // Drag and drop: nothing to take yet.
                 _ => {}
