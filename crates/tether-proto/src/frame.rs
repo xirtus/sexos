@@ -2,10 +2,12 @@
 //! Tether v2 wire framing: length-prefixed multiplexed binary frames.
 //!
 //! Stream allocation:
-//! - `0` (`STREAM_ACP`): Bidirectional ACP JSON-RPC 2.0 between SexOS Tether GUI and host `agy acp`
+//! - `0` (`STREAM_ACP`): Legacy ACP JSON-RPC 2.0, and Antigravity's chat lane
 //! - `1` (`STREAM_CONTROL`): Handshake, PIN auth, capability sync, heartbeats, telemetry, kill-switch
 //! - `2` (`STREAM_LOGS`): Live kernel/serial log events pushed from SexOS to host
 //! - `3..` (`STREAM_RPC_START`): Ephemeral per-RPC request/response and binary transfer streams
+//! - `0xffff_ff01..=0xffff_ff02`: Claude and Codex ACP chat lanes. These high IDs
+//!   leave the pre-existing control and RPC allocation untouched.
 
 use alloc::vec::Vec;
 
@@ -16,9 +18,30 @@ pub const DEFAULT_CONTROL_PORT: u16 = 7179;
 pub const HEADER_LEN: usize = 10;
 
 pub const STREAM_ACP: u32 = 0;
+pub const STREAM_ACP_CLAUDE: u32 = 0xffff_ff01;
+pub const STREAM_ACP_CODEX: u32 = 0xffff_ff02;
 pub const STREAM_CONTROL: u32 = 1;
 pub const STREAM_LOGS: u32 = 2;
 pub const STREAM_RPC_START: u32 = 3;
+
+/// The three persistent Tether chat lanes, in the app's agent order.
+pub const fn acp_stream_for_agent(agent_index: usize) -> Option<u32> {
+    match agent_index {
+        0 => Some(STREAM_ACP),
+        1 => Some(STREAM_ACP_CLAUDE),
+        2 => Some(STREAM_ACP_CODEX),
+        _ => None,
+    }
+}
+
+pub const fn acp_agent_for_stream(stream_id: u32) -> Option<&'static str> {
+    match stream_id {
+        STREAM_ACP => Some("antigravity"),
+        STREAM_ACP_CLAUDE => Some("claude"),
+        STREAM_ACP_CODEX => Some("codex"),
+        _ => None,
+    }
+}
 
 /// Default maximum payload per frame (4 MiB — safe for SexOS RAM & large binary chunks).
 pub const DEFAULT_MAX_PAYLOAD: usize = 4 * 1024 * 1024;
@@ -106,6 +129,10 @@ impl Frame {
 
     pub fn acp(json: &[u8]) -> Self {
         Self::new(STREAM_ACP, FrameKind::AcpJson, 0, json.to_vec())
+    }
+
+    pub fn acp_on(stream_id: u32, json: &[u8]) -> Self {
+        Self::new(stream_id, FrameKind::AcpJson, 0, json.to_vec())
     }
 
     pub fn heartbeat_ping(seq_or_ticks: u64) -> Self {
