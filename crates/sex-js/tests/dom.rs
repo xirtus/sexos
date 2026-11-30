@@ -2250,3 +2250,18 @@ fn civil_dates_and_timer_durations_use_distinct_origins() {
     s.eval("console.log(Date.now(),new Date().getTime(),performance.now())","clock.js").unwrap();
     assert_eq!(logs(&mut s), ["0:1800000000005 1800000000005 0"]);
 }
+
+#[test]
+fn timer_bursts_yield_to_io_and_preserve_order() {
+    let mut s = page("");
+    s.eval("for(let i=0;i<40;i++) setTimeout(()=>console.log(i),0)", "timers.js").unwrap();
+    s.dispatch("tick").unwrap();
+    let mut seen = logs(&mut s);
+    assert!(!seen.is_empty() && seen.len() < 40);
+    for _ in 0..40 {
+        s.dispatch("tick").unwrap();
+        seen.extend(logs(&mut s));
+        if seen.len() == 40 { break; }
+    }
+    assert_eq!(seen, (0..40).map(|i| format!("0:{i}")).collect::<Vec<_>>());
+}
