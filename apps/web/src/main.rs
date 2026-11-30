@@ -458,6 +458,11 @@ fn text_of(bytes: &[u8]) -> String {
     }
 }
 
+/// Keep a fetched script's allocation when its body is already UTF-8.
+fn script_text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|err| text_of(err.as_bytes()))
+}
+
 /// The file a relative address names on a page opened from a file (`@dir/page.html`).
 fn local_path(base: &str, url: &str) -> Option<String> {
     if let Some(p) = url.strip_prefix('@') { return Some(String::from(p)); }
@@ -1657,7 +1662,9 @@ impl Browser {
             let fetched_source = if s.external && s.world == 0 && s.name.starts_with("http") {
                 self.loading_status("Loading scripts…");
                 self.next_kind = Some(sex_shields::Kind::Script);
-                let got = self.fetch_up_to(&s.name, SCRIPT_MAX).ok().map(|(url, body)| (text_of(&self.buf[body]), url));
+                let got = self.page_get(&s.name, SCRIPT_MAX).ok()
+                    .filter(|r| r.status < 400)
+                    .map(|r| (script_text(r.body), r.url));
                 self.buf = Vec::new();
                 if got.is_none() {
                     sex_pdx::serial_record!("[web.script.fetch] index={} ok=0 ticks={}",
@@ -2322,7 +2329,7 @@ impl Browser {
                 let muted = !ask.cors && sex_fetch::Url::parse(&r.url).is_ok_and(|to| {
                     sex_fetch::Url::parse(&base).map_or(true, |from| from.origin() != to.origin())
                 });
-                let result = script.eval_resource(&text_of(&r.body), &r.url, muted);
+                let result = script.eval_resource(&script_text(r.body), &r.url, muted);
                 let _ = script.dispatch("script\t");
                 if let Err(sex_js::Error::Trapped(why)) = result { sex_pdx::serial_record!("[web.script] trapped={}", why); return; }
             }
