@@ -19,3 +19,6 @@ Zebra on the x17 (test 56) lost replies two ways:
   flows): the Qupid exit problem of 2026-11-25 still stands.
 - **Test:** `loopback_server_keep_alive_outlives_silence_and_closes_gracefully`.
 - Also bumps the Zebra pin to 4fd3efc.
+- Zebra's window said "Program": a std run knows only the words typed after its name
+  (argv[0] is always "program"). `sex_std::name_window(b"Zebra")` names the console
+  window (at once, or when it opens); apps/zebra calls it first thing.
