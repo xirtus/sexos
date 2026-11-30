@@ -2,11 +2,15 @@
 import AppKit
 import ImageIO
 
-private struct WatchItem: Decodable, Equatable {
+struct WatchItem: Decodable, Equatable {
     let id: String
     let title: String
     let channel: String
     let thumbnail: String
+    let description: String?
+    let views: String?
+    let published: String?
+    let duration: String?
 }
 
 private func thumbnailURL(_ raw: String) -> URL? {
@@ -35,7 +39,7 @@ private final class WatchRow: NSView {
     let action = NSButton()
     private let select: () -> Void
 
-    init(_ item: WatchItem, select: @escaping () -> Void) {
+    init(_ item: WatchItem, search: Bool, select: @escaping () -> Void) {
         self.select = select
         super.init(frame: .zero)
         picture.wantsLayer = true
@@ -47,14 +51,34 @@ private final class WatchRow: NSView {
         picture.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         picture.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let title = NSTextField(wrappingLabelWithString: item.title)
-        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        title.font = .systemFont(ofSize: search ? 18 : 13, weight: .semibold)
         title.maximumNumberOfLines = 2
         title.lineBreakMode = .byTruncatingTail
         let channel = NSTextField(labelWithString: item.channel)
-        channel.font = .systemFont(ofSize: 11)
+        channel.font = .systemFont(ofSize: search ? 13 : 11)
         channel.textColor = .secondaryLabelColor
         channel.lineBreakMode = .byTruncatingTail
-        let details = NSStackView(views: [title, channel])
+        var labels = [title]
+        if search {
+            let facts = [item.views, item.published].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            if !facts.isEmpty {
+                let metadata = NSTextField(labelWithString: facts)
+                metadata.font = .systemFont(ofSize: 12)
+                metadata.textColor = .secondaryLabelColor
+                metadata.lineBreakMode = .byTruncatingTail
+                labels.append(metadata)
+            }
+        }
+        if !item.channel.isEmpty { labels.append(channel) }
+        if search, let value = item.description, !value.isEmpty {
+            let snippet = NSTextField(wrappingLabelWithString: value)
+            snippet.font = .systemFont(ofSize: 12)
+            snippet.textColor = .secondaryLabelColor
+            snippet.maximumNumberOfLines = 2
+            snippet.lineBreakMode = .byWordWrapping
+            labels.append(snippet)
+        }
+        let details = NSStackView(views: labels)
         details.orientation = .vertical
         details.alignment = .leading
         details.spacing = 4
@@ -69,19 +93,39 @@ private final class WatchRow: NSView {
         action.action = #selector(activate)
         action.toolTip = item.title
         action.setAccessibilityLabel([item.title, item.channel].filter { !$0.isEmpty }.joined(separator: ", "))
-        for label in [title, channel] {
+        for label in labels {
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            label.widthAnchor.constraint(lessThanOrEqualTo: details.widthAnchor).isActive = true
+            if search { label.widthAnchor.constraint(equalTo: details.widthAnchor).isActive = true }
+            else { label.widthAnchor.constraint(lessThanOrEqualTo: details.widthAnchor).isActive = true }
+        }
+        if search, let duration = item.duration, !duration.isEmpty {
+            let badge = NSTextField(labelWithString: " " + duration + " ")
+            badge.textColor = .white
+            badge.backgroundColor = .black.withAlphaComponent(0.8)
+            badge.drawsBackground = true
+            badge.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+            badge.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(badge, positioned: .below, relativeTo: action)
+            NSLayoutConstraint.activate([badge.trailingAnchor.constraint(equalTo: picture.trailingAnchor, constant: -5),
+                                         badge.bottomAnchor.constraint(equalTo: picture.bottomAnchor, constant: -5)])
+        }
+        if search {
+            let preferred = picture.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.35)
+            preferred.priority = .init(850)
+            NSLayoutConstraint.activate([preferred, picture.widthAnchor.constraint(lessThanOrEqualToConstant: 300),
+                                        heightAnchor.constraint(greaterThanOrEqualTo: picture.heightAnchor, constant: 12),
+                                        heightAnchor.constraint(greaterThanOrEqualTo: details.heightAnchor, constant: 12)])
+        } else {
+            NSLayoutConstraint.activate([heightAnchor.constraint(equalToConstant: 72),
+                                        picture.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.39)])
         }
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 72),
             picture.leadingAnchor.constraint(equalTo: leadingAnchor),
             picture.centerYAnchor.constraint(equalTo: centerYAnchor),
-            picture.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.39),
             picture.heightAnchor.constraint(equalTo: picture.widthAnchor, multiplier: 9.0/16.0),
             details.leadingAnchor.constraint(equalTo: picture.trailingAnchor, constant: 9),
             details.trailingAnchor.constraint(equalTo: trailingAnchor),
-            details.centerYAnchor.constraint(equalTo: centerYAnchor),
+            search ? details.topAnchor.constraint(equalTo: topAnchor, constant: 9) : details.centerYAnchor.constraint(equalTo: centerYAnchor),
             action.leadingAnchor.constraint(equalTo: leadingAnchor), action.trailingAnchor.constraint(equalTo: trailingAnchor),
             action.topAnchor.constraint(equalTo: topAnchor), action.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
@@ -104,7 +148,11 @@ final class WatchGallery: NSView {
     private var active: [URL: URLSessionDownloadTask] = [:]
     private var generation = 0
 
-    override init(frame: NSRect) {
+    private let search: Bool
+    override convenience init(frame: NSRect) { self.init(frame: frame, search: false) }
+
+    init(frame: NSRect, search: Bool) {
+        self.search = search
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
@@ -125,25 +173,35 @@ final class WatchGallery: NSView {
         let document = GalleryDocument()
         rows.orientation = .vertical
         rows.alignment = .leading
-        rows.spacing = 7
+        rows.spacing = search ? 10 : 7
         for view in [scroll, document, rows] { view.translatesAutoresizingMaskIntoConstraints = false }
         addSubview(scroll)
         scroll.documentView = document
         document.addSubview(rows)
+        if search {
+            let fill = rows.widthAnchor.constraint(equalTo: document.widthAnchor, constant: -36)
+            fill.priority = .init(900)
+            NSLayoutConstraint.activate([fill, rows.widthAnchor.constraint(lessThanOrEqualToConstant: 1024),
+                                        rows.centerXAnchor.constraint(equalTo: document.centerXAnchor)])
+        } else {
+            NSLayoutConstraint.activate([rows.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 10),
+                                        rows.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -10)])
+        }
         NSLayoutConstraint.activate([
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor), scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
             scroll.topAnchor.constraint(equalTo: topAnchor), scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
             document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
             document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
-            rows.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 10),
-            rows.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -10),
             rows.topAnchor.constraint(equalTo: document.topAnchor, constant: 8),
             rows.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -8)
         ])
     }
     required init?(coder: NSCoder) { nil }
     deinit { session.invalidateAndCancel() }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() { layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
 
     func preview(for id: String) -> (title: String, channel: String, image: NSImage?)? {
         guard let item = items.first(where: { $0.id == id }) else { return nil }
@@ -153,12 +211,16 @@ final class WatchGallery: NSView {
 
     func update(_ data: Data) {
         let decoded = data.count <= 256 * 1024 ? (try? JSONDecoder().decode([WatchItem].self, from: data)) : nil
+        update(items: decoded ?? [])
+    }
+
+    @discardableResult func update(items decoded: [WatchItem]) -> Bool {
         var seen = Set<String>()
-        let next = Array((decoded ?? []).filter {
+        let next = Array(decoded.filter {
             $0.id.utf8.count == 11 && $0.id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil
                 && !$0.title.isEmpty && seen.insert($0.id).inserted
         }.prefix(32))
-        guard next != items else { return }
+        guard next != items else { return !next.isEmpty }
         generation += 1
         let wasEmpty = items.isEmpty
         items = next
@@ -168,7 +230,7 @@ final class WatchGallery: NSView {
         pictures.removeAll()
         for view in rows.arrangedSubviews { rows.removeArrangedSubview(view); view.removeFromSuperview() }
         for item in next {
-            let row = WatchRow(item) { [weak self] in self?.onSelect("https://www.youtube.com/watch?v=" + item.id) }
+            let row = WatchRow(item, search: search) { [weak self] in self?.onSelect("https://www.youtube.com/watch?v=" + item.id) }
             rows.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
             guard let url = thumbnailURL(item.thumbnail) else { continue }
@@ -179,6 +241,7 @@ final class WatchGallery: NSView {
         scroll.contentView.scroll(to: .zero)
         if wasEmpty != next.isEmpty { onAvailabilityChanged(!next.isEmpty) }
         loadNext()
+        return !next.isEmpty
     }
 
     private func loadNext() {
