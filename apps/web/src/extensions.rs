@@ -528,7 +528,7 @@ impl Browser {
     fn run_background_source(&mut self, script: &mut Script<Document>, source: String, name: String, module: bool) -> bool {
         let r = if module {
             let s = PageScript { source, name, module: true, node: None, external: true, world: 0 };
-            self.load_modules(script, &s);
+            self.load_modules(script, &s.source, &s.name);
             script.eval_module(&s.source, &s.name)
         } else { script.eval(&source, &name) };
         if let Err(e) = &r { sex_pdx::serial_record!("[web.extension.background.error] {:?}", e); }

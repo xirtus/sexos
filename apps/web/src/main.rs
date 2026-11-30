@@ -1587,11 +1587,10 @@ impl Browser {
                 Some(src) => {
                     let Some(abs) = sex_html::url::resolve(base, src) else { continue };
                     if !abs.starts_with("http") { continue; }
-                    self.status = Some("Loading scripts…");
-                    self.next_kind = Some(sex_shields::Kind::Script);
-                    let r = self.fetch_up_to(&abs, SCRIPT_MAX).ok().map(|(url, body)| (text_of(&self.buf[body]), url));
-                    self.buf = Vec::new();
-                    r
+                    // Fetch at execution position below. Fetching every external
+                    // script here made a slow later resource hold up earlier inline
+                    // bootstrap code, despite the parallel look-ahead requests.
+                    Some((String::new(), abs))
                 }
                 None => Some((dom.text_content(n), alloc::format!("{}#script{}", base.split('#').next().unwrap_or(base), now.len() + later.len() + 1))),
             };
@@ -1637,20 +1636,34 @@ impl Browser {
             sex_pdx::serial_record!("[web.script.begin] index={} total={} bytes={} module={} name={}",
                 index, scripts.len(), s.source.len(), s.module as u8,
                 s.name.split(['?', '#']).next().unwrap_or(""));
+            let fetched_source = if s.external && s.world == 0 && s.name.starts_with("http") {
+                self.status = Some("Loading scripts…");
+                self.next_kind = Some(sex_shields::Kind::Script);
+                let got = self.fetch_up_to(&s.name, SCRIPT_MAX).ok().map(|(url, body)| (text_of(&self.buf[body]), url));
+                self.buf = Vec::new();
+                if got.is_none() {
+                    sex_pdx::serial_record!("[web.script.fetch] index={} ok=0 ticks={}",
+                        index, sex_pdx::get_ticks().saturating_sub(step_started));
+                    continue;
+                }
+                got
+            } else { None };
+            let (source, name) = fetched_source.as_ref().map(|(source, name)| (source.as_str(), name.as_str()))
+                .unwrap_or((&s.source, &s.name));
             let r = if s.world != 0 {
                 // A content script: its extension's isolated world, made (with the key
                 // for its `chrome`) the first time.
                 let key = ext_key.clone();
-                let r = script.in_world(s.world, |p| p.ext_key = key, |sc, _| sc.eval(&s.source, &s.name)).and_then(|r| r);
+                let r = script.in_world(s.world, |p| p.ext_key = key, |sc, _| sc.eval(source, name)).and_then(|r| r);
                 // Only the new world's own start may take the key.
                 script.page_mut().ext_key.clear();
                 r
             } else if s.module {
-                self.load_modules(&mut script, s);
-                script.eval_module(&s.source, &s.name)
+                self.load_modules(&mut script, source, name);
+                script.eval_module(source, name)
             } else {
                 if let Some(n) = s.node { let _ = script.dispatch(&alloc::format!("script\t{}", n)); }
-                let r = script.eval(&s.source, &s.name);
+                let r = script.eval(source, name);
                 if let Some(n) = s.node {
                     let _ = script.dispatch("script\t");
                     // A fetched resource loads even when executing it throws.
@@ -1663,6 +1676,10 @@ impl Browser {
             if step_ticks >= 1_000 || index < 8 {
                 sex_pdx::serial_record!("[web.script.end] index={} ticks={} trapped={}",
                     index, step_ticks, matches!(&r, Err(sex_js::Error::Trapped(_))) as u8);
+            }
+            // Show earlier script output even while a later resource is pending.
+            for (level, text) in script.page_mut().log.drain(..) {
+                for line in text.lines().take(8) { sex_pdx::serial_record!("[web.console] level={} {}", level, line); }
             }
             if let Err(sex_js::Error::Trapped(why)) = &r { sex_pdx::serial_record!("[web.script] trapped={}", why); break; }
         }
@@ -1690,9 +1707,9 @@ impl Browser {
     /// until the engine is missing none (or `MAX_MODULES` are loaded). One that will not
     /// load is left out; importing it is then the script's error.
     #[inline(never)]
-    fn load_modules(&mut self, script: &mut Script<Document>, s: &PageScript) {
+    fn load_modules(&mut self, script: &mut Script<Document>, source: &str, name: &str) {
         for _ in 0..MAX_MODULES {
-            let Ok(need) = script.module_needs(&s.source, &s.name) else { return };
+            let Ok(need) = script.module_needs(source, name) else { return };
             if need.is_empty() { return; }
             for url in need {
                 if script.page().modules.len() >= MAX_MODULES { return; }
