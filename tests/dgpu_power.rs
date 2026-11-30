@@ -36,6 +36,7 @@ fn restore(f: Bdf, header: &[u32; 16]) {
         }
     });
 }
+fn wake_port_trace(_: &Off, _: &str) {}
 fn stall_us(_: usize) {}
 macro_rules! serial_println { ($($t:tt)*) => {{ let _ = format_args!($($t)*); }} }
 

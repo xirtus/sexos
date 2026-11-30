@@ -39,14 +39,14 @@ fn rd(b: Bdf, at: u8) -> u32 { unsafe { pci_config_read(b.bus, b.dev, b.func, at
 fn wr(b: Bdf, at: u8, v: u32) { unsafe { pci_config_write(b.bus, b.dev, b.func, at & 0xFC, v) } }
 fn exists(b: Bdf) -> bool { rd(b, 0) & 0xFFFF != 0xFFFF }
 
-/// The PCI power management capability's offset.
-fn pm_cap(b: Bdf) -> Option<u8> {
+/// Offset of a conventional PCI capability.
+fn capability(b: Bdf, id: u8) -> Option<u8> {
     if (rd(b, 0x04) >> 16) & 0x10 == 0 { return None; }
     let mut at = (rd(b, 0x34) & 0xFC) as u8;
     for _ in 0..48 {
         if at < 0x40 { return None; }
         let v = rd(b, at);
-        if v & 0xFF == 0x01 { return Some(at); }
+        if v as u8 == id { return Some(at); }
         at = ((v >> 8) & 0xFC) as u8;
     }
     None
@@ -54,12 +54,12 @@ fn pm_cap(b: Bdf) -> Option<u8> {
 /// Sets D0 (0) or D3hot (3); returns the state it was in. PME status (bit 15) is
 /// write-one-to-clear, so it is never written back.
 fn set_pm_state(b: Bdf, state: u32) -> Option<u32> {
-    let cap = pm_cap(b)?;
-    let csr = rd(b, cap + 4);
-    wr(b, cap + 4, (csr & 0x7FFC) | state);
+    let pmcsr = capability(b, 1)?.checked_add(4)?;
+    let csr = rd(b, pmcsr);
+    wr(b, pmcsr, (csr & 0x7FFC) | state);
     Some(csr & 3)
 }
-fn pm_state(b: Bdf) -> Option<u32> { pm_cap(b).map(|c| rd(b, c + 4) & 3) }
+fn pm_state(b: Bdf) -> Option<u32> { capability(b, 1)?.checked_add(4).map(|at| rd(b, at) & 3) }
 
 fn is_bridge(b: Bdf) -> bool { (rd(b, 0x0C) >> 16) & 0x7F == 1 }
 fn secondary_bus(b: Bdf) -> u8 { (rd(b, 0x18) >> 8) as u8 }
@@ -227,17 +227,27 @@ fn bars_restored(f: Bdf, h: &[u32; 16]) -> bool {
     true
 }
 
+/// Read-only snapshots around parent restoration. Link Status is the raw PCIe
+/// capability word (+0x12); missing capabilities are printed as None.
+fn wake_port_trace(o: &Off, phase: &str) {
+    let link = capability(o.port, 0x10).and_then(|p| p.checked_add(0x10)).map(|at| rd(o.port, at) >> 16);
+    serial_println!("[gpu.wake] phase={} port={} pm={:?} buses={:08x} link={:x?} gpu={}",
+        phase, o.port, pm_state(o.port), rd(o.port, 0x18), link, exists(o.gpu) as u8);
+}
+
 /// Back to D0 with the configuration restored, once the ACPI service has turned the
 /// power resources back on. False if it does not come back.
 fn power_on(o: &mut Off) -> bool {
+    wake_port_trace(o, "after_aml");
     if o.port_d3 {
         if let Some(h) = o.port_saved.as_ref() { set_pm_state(o.port, 0); stall_us(10_000); restore(o.port, h); }
         o.port_d3 = false;
+        wake_port_trace(o, "port_restored");
     }
     // After D3cold the link retrains: up to a second before the device answers.
     let mut waited = 0;
     while !exists(o.gpu) && waited < 1_000 { stall_us(1_000); waited += 1; }
-    if !exists(o.gpu) { serial_println!("[gpu.power] at={} action=on ok=0 reason=no_answer", o.gpu); return false; }
+    if !exists(o.gpu) { wake_port_trace(o, "no_answer"); serial_println!("[gpu.power] at={} action=on ok=0 reason=no_answer", o.gpu); return false; }
     for (f, h) in &o.saved {
         set_pm_state(*f, 0);
         stall_us(10_000);
