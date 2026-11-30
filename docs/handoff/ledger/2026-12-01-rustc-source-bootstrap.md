@@ -29,10 +29,17 @@ reviewable slice of Path B3; it does not claim a working native compiler.
 - The candidate patch applies and reverse-checks against the verified source.
   `cargo metadata --locked` resolves 678 packages, and the patched source's
   stage 2 bootstrap dry run still passes. These checks do not compile rustc.
+- A full arm64 Mac build reached the SexOS compiler crates. Native stage 1 and
+  stage 2 compilers and the SexOS stage 1 std built. Small pinned-source patches
+  advanced through vendored `memmap2` stub signatures, the `target-lexicon`
+  project target name, Hermit `ctrlc`, and static sysroot DLL lookup. Each was
+  followed by another incremental build. The latest first error is
+  `compiler/rustc_metadata/src/host_dylib.rs`: `libloading::Library` is
+  configured out for the Hermit target. The compiler has **not** linked.
 
 ## Remaining gate
 
-The full CI cross-build, ELF dependency inspection, and `rustc --version` QEMU
-gate are required before this can be called a SexOS compiler. If the candidate
-patch fails to link, capture its first compiler error and revise it before
-merging. No kernel or server files changed.
+The host dylib loader needs a no-proc-macro build path until B2 provides a real
+loader. Then the full cross-build, ELF dependency inspection, and `rustc
+--version` QEMU gate remain. The static patch is a candidate, not a proven
+SexOS compiler. No kernel or server files changed.

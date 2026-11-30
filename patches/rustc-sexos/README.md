@@ -8,5 +8,8 @@ small patch, with a short explanation and source hash in its header. The existin
 `0001-static-cranelift-host.patch` adds rlib outputs alongside upstream dylibs and
 injects Cranelift directly into the driver for the SexOS host. The dylib outputs
 remain for bootstrap's own artifact discovery. This patch has passed source
-application, Cargo dependency resolution and bootstrap dry run. A full cross-build
-and ELF dynamic dependency check remain mandatory before calling it proven.
+application, Cargo dependency resolution and bootstrap dry run. Patches `0002` to
+`0005` address the first cross-build errors in vendored `memmap2`, `target-lexicon`,
+the `ctrlc` dependency, and static sysroot lookup. The full build currently stops
+in `rustc_metadata::host_dylib` because `libloading::Library` is unavailable for
+Hermit. An ELF dynamic dependency check remains mandatory before calling B3 proven.

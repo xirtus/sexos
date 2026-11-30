@@ -1,0 +1,24 @@
+# SexOS B3: no signal handler in the Hermit ABI host; B1 will provide cancellation.
+# Source: rustc-nightly-src.tar.xz, nightly-2026-07-22, SHA-256 2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b.
+--- a/compiler/rustc_driver_impl/Cargo.toml
++++ b/compiler/rustc_driver_impl/Cargo.toml
+@@ -52,7 +52,7 @@
+ [target.'cfg(target_os = "hermit")'.dependencies]
+ rustc_codegen_cranelift = { path = "../rustc_codegen_cranelift" }
+ 
+-[target.'cfg(not(target_family = "wasm"))'.dependencies]
++[target.'cfg(all(not(target_family = "wasm"), not(target_os = "hermit")))'.dependencies]
+ # tidy-alphabetical-start
+ ctrlc = "3.4.4"
+ # tidy-alphabetical-end
+--- a/compiler/rustc_driver_impl/src/lib.rs
++++ b/compiler/rustc_driver_impl/src/lib.rs
+@@ -1668,7 +1668,7 @@
+ /// Install our usual `ctrlc` handler, which sets [`rustc_const_eval::CTRL_C_RECEIVED`].
+ /// Making this handler optional lets tools can install a different handler, if they wish.
+ pub fn install_ctrlc_handler() {
+-    #[cfg(all(not(miri), not(target_family = "wasm")))]
++    #[cfg(all(not(miri), not(target_family = "wasm"), not(target_os = "hermit")))]
+     ctrlc::set_handler(move || {
+         // Indicate that we have been signaled to stop, then give the rest of the compiler a bit of
+         // time to check CTRL_C_RECEIVED and run its own shutdown logic, but after a short amount
