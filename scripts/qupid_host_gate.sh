@@ -10,3 +10,5 @@ rustc --edition=2021 -A dead_code --test tests/qupid_binge.rs -o "$TEST_DIR/qupi
 "$TEST_DIR/qupid-binge"
 rustc --edition=2021 -A dead_code --test tests/qupid_sound.rs -o "$TEST_DIR/qupid-sound"
 "$TEST_DIR/qupid-sound"
+rustc --edition=2021 --test tests/brootlite_requests.rs -o "$TEST_DIR/brootlite-requests"
+"$TEST_DIR/brootlite-requests"

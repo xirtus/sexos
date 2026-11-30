@@ -301,66 +301,187 @@ pub fn search_catalog(
     Ok(parse_catalog_json(text, media_type.as_str()))
 }
 
-/// Fetches streams for `(media_type, item_id)` across all configured Stremio stream addons
-/// in `provider_pack.json`.
-pub fn fetch_streams(
-    window: &mut Window,
-    pack: &ProviderPack,
-    media_type: &str,
-    item_id: &str,
-    item_name: &str,
-) -> (Vec<StreamItem>, String) {
-    let mut out = Vec::new();
-    let stream_addons: Vec<_> = pack
-        .stremio_addons
-        .iter()
-        .filter(|a| a.supports_stream && !a.base_url().is_empty())
-        .collect();
-    if stream_addons.is_empty() {
-        return (
-            out,
-            String::from(
-                "No Stremio stream addons configured. Place provider_pack.json in /data/brootlite/.",
-            ),
-        );
+pub(crate) struct PendingGet {
+    accept: &'static str,
+    limit: usize,
+    initial_url: String,
+    url: String,
+    redirects: usize,
+    attempts: usize,
+    exchange: Option<sex_app::net::Exchange>,
+}
+
+impl PendingGet {
+    pub(crate) fn new(url: String, accept: &'static str, limit: usize) -> Self {
+        Self { initial_url: url.clone(), url, accept, limit, redirects: 0, attempts: 1, exchange: None }
     }
 
-    let mut queried = 0usize;
-    let mut errors = 0usize;
-    let mut last_err = String::new();
-    // For series without episode suffix, default to S1E1 so Stremio stream addons return results.
-    let lookup_id = if media_type.eq_ignore_ascii_case("series") && !item_id.contains(':') {
-        format!("{}:1:1", item_id)
-    } else {
-        String::from(item_id)
-    };
+    pub(crate) fn cancel(&mut self, window: &mut Window) {
+        if let Some(mut exchange) = self.exchange.take() { exchange.cancel(window); }
+    }
 
-    for addon in stream_addons.iter().take(6) {
-        let base = addon.base_url();
-        let url = format!("{}/stream/{}/{}.json", base, media_type, lookup_id);
-        queried += 1;
-        sex_pdx::serial_record!("[brootlite.stream] GET {}", url);
-        match http_get(window, &url, MAX_STREAM_BYTES) {
-            Ok(body) => {
-                if let Ok(text) = core::str::from_utf8(&body) {
-                    parse_streams_into(text, &addon.name, item_name, &pack.trackers, &mut out);
+    /// Advances one network step. A completed redirect starts on the following tick.
+    pub(crate) fn poll(&mut self, window: &mut Window) -> Result<Option<Vec<u8>>, String> {
+        let result = self.step(window);
+        if result.is_err() && self.attempts < MAX_HTTP_ATTEMPTS {
+            self.attempts += 1;
+            self.redirects = 0;
+            self.url.clone_from(&self.initial_url);
+            self.cancel(window);
+            return Ok(None);
+        }
+        let Some(resp) = result.map_err(|e| format!("net error: {e:?}"))? else {
+            return Ok(None);
+        };
+        if resp.head.is_redirect() {
+            if self.redirects >= MAX_REDIRECTS {
+                return Err(String::from("too many redirects"));
+            }
+            self.url = resp
+                .head
+                .get("location")
+                .and_then(|loc| sex_fetch::join(&self.url, loc))
+                .ok_or_else(|| String::from("invalid redirect"))?;
+            self.redirects += 1;
+            return Ok(None);
+        }
+        if !(200..300).contains(&resp.head.status) {
+            return Err(format!("HTTP {}", resp.head.status));
+        }
+        Ok(Some(resp.body))
+    }
+
+    fn step(
+        &mut self,
+        window: &mut Window,
+    ) -> Result<Option<sex_app::net::Response>, sex_app::net::Error> {
+        if let Some(exchange) = &mut self.exchange {
+            if exchange.poll(window)? {
+                return self.exchange.take().unwrap().finish().map(Some);
+            }
+        } else {
+            let req = sex_fetch::Request {
+                method: "GET",
+                url: &self.url,
+                headers: &[("Accept", self.accept)],
+                body: &[],
+                trusted_origin: false,
+                referrer: None,
+            };
+            self.exchange = Some(sex_app::net::Exchange::start(
+                window,
+                &req,
+                None,
+                self.limit,
+            )?);
+        }
+        Ok(None)
+    }
+}
+
+struct AddonRequest {
+    name: String,
+    request: PendingGet,
+}
+
+pub struct StreamLookup {
+    pending: Vec<AddonRequest>,
+    total: usize,
+    errors: usize,
+    last_error: String,
+}
+
+impl StreamLookup {
+    pub fn new(pack: &ProviderPack, media_type: &str, item_id: &str) -> Self {
+        let lookup_id = if media_type.eq_ignore_ascii_case("series") && !item_id.contains(':') {
+            format!("{}:1:1", item_id)
+        } else {
+            String::from(item_id)
+        };
+        let pending: Vec<_> = pack
+            .stremio_addons
+            .iter()
+            .filter(|a| a.supports_stream && !a.base_url().is_empty())
+            .take(6)
+            .map(|addon| {
+                let url = format!(
+                    "{}/stream/{}/{}.json",
+                    addon.base_url(),
+                    media_type,
+                    lookup_id
+                );
+                AddonRequest {
+                    name: addon.name.clone(),
+                    request: PendingGet::new(url, "application/json", MAX_STREAM_BYTES),
                 }
-            }
-            Err(e) => {
-                errors += 1;
-                last_err = format!("{}: {}", addon.name, e);
-            }
+            })
+            .collect();
+        Self {
+            total: pending.len(),
+            pending,
+            errors: 0,
+            last_error: String::new(),
         }
     }
 
-    let status = if !out.is_empty() {
-        format!("Found {} streams from {} addon(s)", out.len(), queried)
-    } else if errors == queried {
-        format!("Addon error ({}) — click Retry or check +net", last_err)
-    } else {
-        format!("No streams returned by {} addon(s)", queried)
-    };
-    (out, status)
+    pub fn active(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub fn status(&self, count: usize) -> String {
+        if self.total == 0 {
+            String::from("No Stremio stream addons configured. Place provider_pack.json in /data/brootlite/.")
+        } else if self.active() {
+            format!(
+                "{} streams · {} of {} addons finished",
+                count,
+                self.total - self.pending.len(),
+                self.total
+            )
+        } else if count > 0 {
+            format!("Found {} streams from {} addon(s)", count, self.total)
+        } else if self.errors == self.total {
+            format!(
+                "Addon error ({}) — click Retry or check +net",
+                self.last_error
+            )
+        } else {
+            format!("No streams returned by {} addon(s)", self.total)
+        }
+    }
+
+    pub fn poll(
+        &mut self,
+        window: &mut Window,
+        title: &str,
+        trackers: &[String],
+        streams: &mut Vec<StreamItem>,
+    ) -> bool {
+        let before = self.pending.len();
+        self.pending.retain_mut(|addon| {
+            match addon.request.poll(window) {
+                Ok(None) => return true,
+                Ok(Some(body)) => {
+                    if let Ok(text) = core::str::from_utf8(&body) {
+                        parse_streams_into(text, &addon.name, title, trackers, streams);
+                    }
+                }
+                Err(err) => {
+                    self.errors += 1;
+                    self.last_error = format!("{}: {}", addon.name, err);
+                }
+            }
+            false
+        });
+        before != self.pending.len()
+    }
+
+    pub fn cancel(&mut self, window: &mut Window) {
+        for addon in &mut self.pending {
+            addon.request.cancel(window);
+        }
+        self.pending.clear();
+    }
 }
 
 fn parse_streams_into(
@@ -389,7 +510,7 @@ fn parse_streams_into(
         let info_hash = json_str_field(obj, "infoHash").unwrap_or_default();
         let file_idx = json_u32_field(obj, "fileIdx");
 
-        let is_direct = url.starts_with("http://") || url.starts_with("https://");
+        let is_direct = sex_fetch::is_http_url(&url);
         let is_magnet = url.starts_with("magnet:?") || !info_hash.is_empty();
         if !is_direct && !is_magnet {
             continue;

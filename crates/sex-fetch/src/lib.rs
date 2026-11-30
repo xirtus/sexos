@@ -57,6 +57,11 @@ pub struct Url {
     pub target: String,
 }
 
+/// Whether the input names a web resource, including a mixed-case scheme.
+pub fn is_http_url(url: &str) -> bool {
+    strip_prefix_ci(url, "https://").is_some() || strip_prefix_ci(url, "http://").is_some()
+}
+
 impl Url {
     pub fn parse(url: &str) -> Result<Url, Error> {
         let (secure, rest) = if let Some(r) = strip_prefix_ci(url, "https://") { (true, r) } else if let Some(r) = strip_prefix_ci(url, "http://") { (false, r) } else { return Err(Error::Address) };
@@ -82,7 +87,10 @@ impl Url {
         // Spaces and controls are percent-encoded rather than sent raw.
         if target.bytes().any(|b| b <= b' ' || b == 0x7f) {
             let mut t = String::new();
-            for b in target.bytes() { if b <= b' ' || b == 0x7f { t.push_str(&alloc::format!("%{:02X}", b)); } else { t.push(b as char); } }
+            for ch in target.chars() {
+                if ch <= ' ' || ch == '\u{7f}' { t.push_str(&alloc::format!("%{:02X}", ch as u32)); }
+                else { t.push(ch); }
+            }
             target = t;
         }
         Ok(Url { secure, host: host.to_ascii_lowercase(), port, target })
@@ -170,7 +178,10 @@ pub fn encode(req: &Request, url: &Url, cookie: Option<&str>) -> Result<Vec<u8>,
     if !named("accept") { put("Accept: */*\r\n"); }
     if let Some(r) = req.referrer.filter(|r| value_ok(r)) { put("Referer: "); put(r); put("\r\n"); }
     if !named("accept-language") { put("Accept-Language: en-US,en;q=0.8\r\n"); }
-    put("Accept-Encoding: gzip, deflate\r\n");
+    // Range offsets refer to the selected representation, including its encoding.
+    // A slice from the middle of a gzip stream cannot be decoded independently.
+    if named("range") { put("Accept-Encoding: identity\r\n"); }
+    else { put("Accept-Encoding: gzip, deflate\r\n"); }
     for (k, v) in req.headers {
         if !token(k) || !value_ok(v) { return Err(Error::Header); }
         // The browser's own Origin goes through; a page's Origin or Host never does.
@@ -388,7 +399,7 @@ fn inflate(encoding: &str, data: &[u8], max: usize) -> Result<Vec<u8>, Error> {
 /// read. Returns `None` for addresses that aren't http(s).
 pub fn join(base: &str, reference: &str) -> Option<String> {
     let r = reference.trim();
-    if strip_prefix_ci(r, "http://").is_some() || strip_prefix_ci(r, "https://").is_some() { return Some(String::from(r)); }
+    if is_http_url(r) { return Some(String::from(r)); }
     let b = Url::parse(base).ok()?;
     let scheme = if b.secure { "https:" } else { "http:" };
     if let Some(rest) = r.strip_prefix("//") { return Some(alloc::format!("{}//{}", scheme, rest)); }

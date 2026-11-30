@@ -9,6 +9,9 @@ fn plain() -> Vec<u8> { b"hello hello hello youtube ".repeat(20) }
 
 #[test]
 fn urls() {
+    assert!(is_http_url("HtTpS://media.example/épisode 1.mp4"));
+    assert!(!is_http_url("@/video/https.mp4"));
+    assert_eq!(Url::parse("HtTpS://media.example/épisode 1.mp4").unwrap().target, "/épisode%201.mp4");
     let u = Url::parse("HTTPS://WWW.YouTube.com/watch?v=abc#t=3").unwrap();
     assert_eq!((u.secure, u.host.as_str(), u.port, u.target.as_str()), (true, "www.youtube.com", 443, "/watch?v=abc"));
     assert_eq!(u.path(), "/watch");
@@ -43,6 +46,7 @@ fn requests() {
     assert_eq!(encode(&Request { method: "GET X", ..Request::get("") }, &u, None), Err(Error::Header));
     let g = encode(&Request { headers: &[("Range", "bytes=0-99")], ..Request::get("") }, &u, None).unwrap();
     let g = core::str::from_utf8(&g).unwrap();
+    assert!(g.contains("Accept-Encoding: identity\r\n"));
     assert!(g.contains("Range: bytes=0-99\r\n") && !g.contains("Content-Length"));
 }
 

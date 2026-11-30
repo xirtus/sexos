@@ -82,180 +82,100 @@ struct HttpSource {
 }
 
 impl HttpSource {
-    fn open(window: &mut Window, url: &str) -> Result<Self, &'static str> {
-        let local = url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:");
+    fn open(window: &mut Window, url: &str) -> Result<Self, alloc::string::String> {
+        let mut source = Self {
+            window,
+            url: alloc::string::String::from(url),
+            len: None,
+            cache: Vec::new(),
+            cache_at: 0,
+        };
+        // A signed media URL can permit GET only. The first piece is both the
+        // probe and the decoder's initial data, including after a redirect.
+        source.fetch_piece(0)?;
+        Ok(source)
+    }
+
+    fn fetch_piece(&mut self, at: u64) -> Result<(), alloc::string::String> {
+        let local = self.url.starts_with("http://127.0.0.1:") || self.url.starts_with("http://localhost:");
         let attempts = if local { 60 } else { 4 };
-        let mut current = alloc::string::String::from(url);
-        let mut use_range_get = false;
-        let mut redirects = 0usize;
-        let mut attempt = 0usize;
+        let mut last_error = alloc::string::String::new();
+        let mut redirects = 0;
+        let end = at.saturating_add(CACHE as u64 - 1).min(self.len.unwrap_or(u64::MAX).saturating_sub(1));
+        let range = alloc::format!("bytes={at}-{end}");
+        let headers = [("Range", range.as_str())];
+        let window = unsafe { &mut *self.window };
+        let mut attempt = 0;
         while attempt < attempts {
-            if let Some(Event::Close) = window.poll() {
-                sex_pdx::task_finish(0);
-            }
-            let range_hdr = [("Range", "bytes=0-0")];
+            if let Some(Event::Close) = window.poll() { sex_pdx::task_finish(0); }
             let req = sex_fetch::Request {
-                method: if use_range_get { "GET" } else { "HEAD" },
-                url: &current,
-                headers: if use_range_get { &range_hdr } else { &[] },
-                body: &[],
-                trusted_origin: false,
-                referrer: None,
+                method: "GET", url: &self.url, headers: &headers, body: &[],
+                trusted_origin: false, referrer: None,
             };
-            let max_bytes = if use_range_get { 16 * 1024 } else { 4096 };
-            match sex_app::net::request(window, &req, None, max_bytes) {
-                Ok(resp) if resp.head.is_redirect() && redirects < 6 => {
-                    if let Some(loc) = resp.head.get("location") {
-                        if let Some(next) = sex_fetch::join(&current, loc) {
-                            current = next;
-                            redirects += 1;
-                            continue;
-                        }
-                    }
-                }
-                Ok(resp) if !use_range_get && matches!(resp.head.status, 400 | 403 | 405) => {
-                    use_range_get = true;
+            match sex_app::net::request(window, &req, None, CACHE + 64 * 1024) {
+                Ok(resp) if resp.head.is_redirect() => {
+                    if redirects >= 6 { return Err("Too many stream redirects.".into()); }
+                    self.url = resp.head.get("location").and_then(|loc| sex_fetch::join(&self.url, loc))
+                        .ok_or("Invalid stream redirect.")?;
+                    redirects += 1;
                     continue;
                 }
-                Ok(resp) if (200..300).contains(&resp.head.status) => {
-                    let len = resp
-                        .head
-                        .get("content-range")
-                        .and_then(|cr| cr.rsplit_once('/').and_then(|(_, tot)| tot.trim().parse::<u64>().ok()))
-                        .or_else(|| {
-                            if resp.head.status == 200 {
-                                resp.head.get("content-length").and_then(|v| v.trim().parse::<u64>().ok())
-                            } else {
-                                None
-                            }
-                        });
-                    return Ok(Self {
-                        window,
-                        url: current,
-                        len,
-                        cache: Vec::new(),
-                        cache_at: 0,
-                    });
+                Ok(resp) if matches!(resp.head.status, 200 | 206) => {
+                    if at == 0 && resp.body.starts_with(b"#EXTM3U") {
+                        return Err("This source provides an HLS playlist. Choose a direct video stream.".into());
+                    }
+                    if resp.head.status == 206 {
+                        let (first, last, total) = resp.head.get("content-range")
+                            .and_then(sex_fetch::pieces::content_range).ok_or("Missing or invalid stream byte range.")?;
+                        if first != at || last > end || last - first + 1 != resp.body.len() as u64 {
+                            return Err("Server returned the wrong stream byte range.".into());
+                        }
+                        if total.is_some() { self.len = total; }
+                        self.cache_at = first;
+                    } else {
+                        self.len = Some(resp.body.len() as u64);
+                        self.cache_at = 0;
+                    }
+                    self.cache = resp.body;
+                    return Ok(());
                 }
-                _ => {}
+                Ok(resp) if resp.head.status == 416 && at > 0 => {
+                    let total = resp.head.get("content-range").and_then(|s| s.strip_prefix("bytes */"))
+                        .and_then(|s| s.parse::<u64>().ok()).filter(|n| at >= *n)
+                        .ok_or("Server refused the stream byte range.")?;
+                    self.len = Some(total);
+                    self.cache.clear();
+                    return Ok(());
+                }
+                Ok(resp) => {
+                    last_error = alloc::format!("Stream server returned HTTP {}.", resp.head.status);
+                    if !local && !matches!(resp.head.status, 408 | 429 | 500..=599) { return Err(last_error); }
+                }
+                Err(e) => {
+                    use sex_app::net::Error;
+                    if e == Error::TooLarge { return Err("Stream server returned more than the requested byte range.".into()); }
+                    last_error = core::str::from_utf8(sex_app::net::message(e)).unwrap_or("Stream request failed.").into();
+                    if matches!(e, Error::Certificate | Error::NotAllowed | Error::Address) { return Err(last_error); }
+                }
             }
             attempt += 1;
-            if attempt < attempts {
-                let _ = sex_pdx::sys_wait_self_ticks(50);
-            }
+            if attempt < attempts { let _ = sex_pdx::sys_wait_self_ticks(100); }
         }
-        Err("Could not connect to the HTTP video stream.")
+        Err(last_error)
     }
 }
 
 impl Source for HttpSource {
     fn len(&self) -> Option<u64> { self.len }
     fn read_at(&mut self, at: u64, out: &mut [u8]) -> Option<usize> {
-        if let Some(total) = self.len {
-            if at >= total {
-                return Some(0);
-            }
+        if self.len.is_some_and(|total| at >= total) { return Some(0); }
+        if at < self.cache_at || at - self.cache_at >= self.cache.len() as u64 {
+            self.fetch_piece(at).ok()?;
+            if self.len.is_some_and(|total| at >= total) { return Some(0); }
         }
-        let in_cache = !self.cache.is_empty() && at >= self.cache_at && at < self.cache_at + self.cache.len() as u64;
-        if !in_cache {
-            let want = match self.len {
-                Some(total) => (CACHE as u64).min(total - at),
-                None => CACHE as u64,
-            };
-            if want == 0 {
-                return Some(0);
-            }
-            let end = at + want - 1;
-            let range_val = alloc::format!("bytes={at}-{end}");
-            let headers = [("Range", range_val.as_str())];
-            let local = self.url.starts_with("http://127.0.0.1:") || self.url.starts_with("http://localhost:");
-            let max_attempts = if local { 60 } else { 4 };
-            let window = unsafe { &mut *self.window };
-            let mut filled = false;
-            for attempt in 0..max_attempts {
-                if let Some(Event::Close) = window.poll() {
-                    sex_pdx::task_finish(0);
-                }
-                let mut redirects = 0usize;
-                let mut permanent_err = false;
-                loop {
-                    let req = sex_fetch::Request {
-                        method: "GET",
-                        url: &self.url,
-                        headers: &headers,
-                        body: &[],
-                        trusted_origin: false,
-                        referrer: None,
-                    };
-                    match sex_app::net::request(window, &req, None, CACHE + 64 * 1024) {
-                        Ok(resp) if resp.head.is_redirect() && redirects < 6 => {
-                            if let Some(loc) = resp.head.get("location") {
-                                if let Some(next) = sex_fetch::join(&self.url, loc) {
-                                    self.url = next;
-                                    redirects += 1;
-                                    continue;
-                                }
-                            }
-                            permanent_err = true;
-                            break;
-                        }
-                        Ok(resp) if resp.head.status == 206 || resp.head.status == 200 => {
-                            if self.len.is_none() {
-                                if let Some(cr) = resp.head.get("content-range") {
-                                    if let Some((_, tot)) = cr.rsplit_once('/') {
-                                        if let Ok(n) = tot.trim().parse::<u64>() {
-                                            self.len = Some(n);
-                                        }
-                                    }
-                                } else if resp.head.status == 200 {
-                                    if let Some(cl) = resp.head.get("content-length").and_then(|v| v.trim().parse::<u64>().ok()) {
-                                        self.len = Some(cl);
-                                    }
-                                }
-                            }
-                            if resp.body.is_empty() {
-                                return Some(0);
-                            }
-                            if resp.head.status == 200 && at > 0 {
-                                self.cache = resp.body;
-                                self.cache_at = 0;
-                            } else {
-                                self.cache = resp.body;
-                                self.cache_at = at;
-                            }
-                            filled = true;
-                            break;
-                        }
-                        Ok(resp) if resp.head.status == 416 => {
-                            return Some(0);
-                        }
-                        Ok(resp) if (400..500).contains(&resp.head.status) && resp.head.status != 408 && resp.head.status != 429 => {
-                            permanent_err = true;
-                            break;
-                        }
-                        _ => break,
-                    }
-                }
-                if filled {
-                    break;
-                }
-                if permanent_err {
-                    return None;
-                }
-                if attempt + 1 < max_attempts {
-                    let _ = sex_pdx::sys_wait_self_ticks(100);
-                }
-            }
-            if !filled {
-                return None;
-            }
-        }
-        let off = (at - self.cache_at) as usize;
-        if off >= self.cache.len() {
-            return Some(0);
-        }
-        let n = out.len().min(self.cache.len() - off);
-        out[..n].copy_from_slice(&self.cache[off..off + n]);
+        let bytes = self.cache.get((at - self.cache_at) as usize..)?;
+        let n = out.len().min(bytes.len());
+        out[..n].copy_from_slice(&bytes[..n]);
         Some(n)
     }
 }
@@ -926,8 +846,9 @@ fn playlist(window: &mut Window, words: &[&[u8]]) {
         let (path, given) = (items[i].0.clone(), items[i].1.clone());
         let (path, given) = (path.as_slice(), given.as_deref());
         ui.item = (i, items.len());
-        sex_pdx::serial_record!("[play.item] n={} of={} file={}", i, items.len(), core::str::from_utf8(path).unwrap_or("?"));
-        let is_http = path.starts_with(b"http://") || path.starts_with(b"https://");
+        let label = core::str::from_utf8(path).unwrap_or("?");
+        let is_http = sex_fetch::is_http_url(label);
+        sex_pdx::serial_record!("[play.item] n={} of={} file={}", i, items.len(), if is_http { "(web stream)" } else { label });
         let (src, start): (Box<dyn Source>, u64) = if is_http {
             say(window, b"Buffering stream...");
             let url = core::str::from_utf8(path).unwrap_or("");
@@ -971,7 +892,7 @@ fn playlist(window: &mut Window, words: &[&[u8]]) {
             Ok(p) => {
                 // Where it was left; an item played to its end starts afresh next time.
                 let at = if p.outcome == Outcome::Ended { 0 } else { p.at_ms.max(0) as u64 };
-                resume.set(window, path, at, p.duration_ms);
+                if !is_http { resume.set(window, path, at, p.duration_ms); }
                 match p.outcome {
                     Outcome::Closed => sex_pdx::task_finish(0),
                     Outcome::Previous => { i = i.saturating_sub(1); continue; }
@@ -1005,6 +926,7 @@ fn item_label(path: &[u8]) -> alloc::string::String {
 /// The next episode of the show `path` belongs to, from its folder's listing.
 fn folder_next(window: &mut Window, path: &[u8]) -> Option<Vec<u8>> {
     let text = core::str::from_utf8(path).ok()?;
+    if sex_fetch::is_http_url(text) { return None; }
     sex_episodes::episodes::parse(text)?;
     let (dir, prefix) = match path.iter().rposition(|b| *b == b'/') { Some(k) => (&path[..k.max(1)], &path[..k + 1]), None => (&b"."[..], &b""[..]) };
     let entries = files::list(window, dir).ok()?;
@@ -1114,6 +1036,25 @@ fn listen(window: &mut Window, seconds: u32) {
     sound.listen(false);
 }
 
+fn read_stream_url(window: &mut Window, path: &[u8]) -> Result<alloc::string::String, &'static [u8]> {
+    // Provider responses are bounded at 768 KiB. Keep the complete signed URL
+    // or report an error rather than opening a silently truncated address.
+    let (path, len) = match files::size(window, path) {
+        Ok(n) => (path, n),
+        Err(e) => {
+            let legacy = path.strip_prefix(b"@").ok_or_else(|| files::message(e))?;
+            (legacy, files::size(window, legacy).map_err(files::message)?)
+        }
+    };
+    if len > 1024 * 1024 { return Err(b"Stream URL exceeds 1 MiB."); }
+    let mut data = alloc::vec![0; len as usize];
+    let n = files::read(window, path, &mut data).map_err(files::message)?;
+    if n != data.len() { return Err(b"Stream URL file changed while opening."); }
+    let url = core::str::from_utf8(&data).map_err(|_| &b"Invalid stream URL encoding."[..])?.trim();
+    if !sex_fetch::is_http_url(url) { return Err(b"Expected an HTTP or HTTPS stream URL."); }
+    Ok(alloc::string::String::from(url))
+}
+
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     // `--thumb` runs hidden for Files and Loom: no window, one picture, then the run ends.
@@ -1143,26 +1084,13 @@ pub extern "C" fn _start() -> ! {
         None
     } else if words.first() == Some(&&b"--url-file"[..]) {
         let path = words.get(1).copied().unwrap_or(b"");
-        let mut buf = alloc::vec![0u8; 4096];
-        let read_res = files::read(&mut window, path, &mut buf).or_else(|e| {
-            if let Some(stripped) = path.strip_prefix(b"@") {
-                files::read(&mut window, stripped, &mut buf)
-            } else {
-                Err(e)
-            }
-        });
-        match read_res {
-            Ok(n) if n > 0 => {
-                let raw = core::str::from_utf8(&buf[..n]).unwrap_or("").trim();
-                if !raw.is_empty() {
-                    let url_bytes = raw.as_bytes();
-                    playlist(&mut window, &[url_bytes]);
-                } else {
-                    fail(&mut window, b"URL file is empty.");
-                }
-            }
-            Ok(_) => fail(&mut window, b"URL file is empty."),
-            Err(e) => fail(&mut window, files::message(e)),
+        let url = read_stream_url(&mut window, path);
+        if words.get(2).copied() == Some(b"--consume") && path.starts_with(b"@/data/brootlite/stream-") {
+            let _ = files::remove(&mut window, path);
+        }
+        match url {
+            Ok(url) => playlist(&mut window, &[url.as_bytes()]),
+            Err(why) => fail(&mut window, why),
         }
         None
     } else if words.first() == Some(&&b"--tone"[..]) {

@@ -10,7 +10,9 @@ use alloc::vec::Vec;
 use sex_app::Window;
 use sex_image::{Image, Limits};
 
-use crate::stremio::http_get;
+use crate::stremio::PendingGet;
+
+const MAX_PENDING: usize = 3;
 
 pub const MAX_POSTERS: usize = 32;
 pub const THUMB_W: usize = 140;
@@ -30,7 +32,30 @@ struct Entry {
     last_used: u64,
 }
 
+struct Pending {
+    key: String,
+    request: PendingGet,
+}
+
+fn thumbnail_url(url: &str) -> String {
+    for scheme in ["https://", "http://"] {
+        if let Some(path) = url
+            .strip_prefix(scheme)
+            .and_then(|s| s.strip_prefix("images.metahub.space/poster/"))
+        {
+            if let Some(id) = path
+                .strip_prefix("medium/")
+                .or_else(|| path.strip_prefix("large/"))
+            {
+                return alloc::format!("{scheme}images.metahub.space/poster/small/{id}");
+            }
+        }
+    }
+    String::from(url)
+}
+
 pub struct PosterCache {
+    pending: Vec<Pending>,
     entries: Vec<Entry>,
     failed: Vec<String>,
     clock: u64,
@@ -40,6 +65,7 @@ impl PosterCache {
     pub fn new() -> Self {
         Self {
             entries: Vec::with_capacity(MAX_POSTERS),
+            pending: Vec::with_capacity(MAX_PENDING),
             failed: Vec::new(),
             clock: 0,
         }
@@ -69,7 +95,7 @@ impl PosterCache {
 
     /// Returns true if `url` is neither cached nor previously failed.
     pub fn needs_fetch(&self, url: &str) -> bool {
-        if url.is_empty() || (!url.starts_with("http://") && !url.starts_with("https://")) {
+        if !sex_fetch::is_http_url(url) {
             return false;
         }
         if self.entries.iter().any(|e| e.url == url) {
@@ -81,43 +107,57 @@ impl PosterCache {
         true
     }
 
-    /// Fetches and decodes a single poster URL into the bounded LRU cache.
-    /// Returns `true` if a new thumbnail was decoded and inserted.
-    pub fn fetch_one(&mut self, window: &mut Window, url: &str) -> bool {
-        if !self.needs_fetch(url) {
-            return false;
+    /// Release flows before a foreground request takes the shared DNS resolver.
+    pub fn cancel_pending(&mut self, window: &mut Window) {
+        for mut pending in self.pending.drain(..) {
+            pending.request.cancel(window);
         }
-        // Downsize Metahub/Cinemeta poster URLs to `small` (~15 KiB vs ~120 KiB)
-        // so TLS downloads and pure-Rust JPEG decodes complete 5x faster.
-        let fetch_url: String = if url.contains("images.metahub.space/poster/medium/") {
-            url.replace("images.metahub.space/poster/medium/", "images.metahub.space/poster/small/")
-        } else if url.contains("images.metahub.space/poster/large/") {
-            url.replace("images.metahub.space/poster/large/", "images.metahub.space/poster/small/")
-        } else {
-            String::from(url)
-        };
-        let bytes = match http_get(window, &fetch_url, POSTER_LIMITS.max_input_bytes) {
-            Ok(b) => b,
-            Err(_) => {
-                self.record_failed(url);
-                return false;
-            }
-        };
-        let decoded = match sex_image::decode(&bytes, &POSTER_LIMITS) {
-            Ok(img) => img,
-            Err(_) => {
-                self.record_failed(url);
-                return false;
-            }
-        };
-        let thumb = match decoded.fit_within(THUMB_W, THUMB_H) {
-            Ok(img) => img,
-            Err(_) => {
-                self.record_failed(url);
-                return false;
-            }
-        };
+    }
 
+    pub fn loading(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Advance the visible requests by one network step each, then return to input.
+    pub fn poll(&mut self, window: &mut Window, visible: &[String]) -> bool {
+        self.pending.retain_mut(|pending| {
+            let keep = visible.contains(&pending.key);
+            if !keep {
+                pending.request.cancel(window);
+            }
+            keep
+        });
+        for url in visible {
+            if self.pending.len() == MAX_PENDING {
+                break;
+            }
+            if self.needs_fetch(url) && !self.pending.iter().any(|p| p.key == *url) {
+                self.pending.push(Pending {
+                    key: url.clone(),
+                    request: PendingGet::new(thumbnail_url(url), "image/*", POSTER_LIMITS.max_input_bytes),
+                });
+            }
+        }
+        let mut changed = false;
+        for i in (0..self.pending.len()).rev() {
+            let thumb = match self.pending[i].request.poll(window) {
+                Ok(None) => continue,
+                Ok(Some(bytes)) => sex_image::decode(&bytes, &POSTER_LIMITS)
+                    .and_then(|image| image.fit_within(THUMB_W, THUMB_H)).ok(),
+                Err(_) => None,
+            };
+            let pending = self.pending.swap_remove(i);
+            if let Some(thumb) = thumb {
+                self.insert(pending.key, thumb);
+                changed = true;
+            } else {
+                self.record_failed(&pending.key);
+            }
+        }
+        changed
+    }
+
+    fn insert(&mut self, url: String, thumb: Image) {
         if self.entries.len() >= MAX_POSTERS {
             // Evict least-recently-used poster.
             if let Some((lru_idx, _)) = self
@@ -131,11 +171,10 @@ impl PosterCache {
         }
         self.clock += 1;
         self.entries.push(Entry {
-            url: String::from(url),
+            url,
             image: thumb,
             last_used: self.clock,
         });
-        true
     }
 
     fn record_failed(&mut self, url: &str) {

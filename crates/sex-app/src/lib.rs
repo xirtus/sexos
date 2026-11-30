@@ -2044,40 +2044,92 @@ pub mod net {
         let name = core::str::from_utf8(host).map_err(|_| Error::Address)?;
         if name.is_empty() || name.len() > 253 { return Err(Error::Address); }
         up(window)?;
-        if let Some(found) = remembered(name) { return Ok(found.into_iter().flatten().collect()); }
         let began = sex_pdx::get_ticks();
-        let held = || unsafe { *core::ptr::addr_of!(RESOLVING) };
+        let mut asked = false;
         loop {
-            if sex_pdx::get_ticks().saturating_sub(began) > 30_000 { return Err(Error::TooSlow); }
-            if held().is_none() {
-                let _turn = Turn::take();
-                region()?[..host.len()].copy_from_slice(host);
-                let r = call(window, w::RESOLVE_ALL, host.len() as u64)?;
-                if r.0 != w::BUSY { ok(r)?; break; }
+            match resolve_once(Some(window), RESOLVE_HOLDER, name, &mut asked) {
+                Ok(Some(found)) => return Ok(found.into_iter().flatten().collect()),
+                Ok(None) | Err(Error::Busy) => {}
+                Err(e) => return Err(e),
+            }
+            if sex_pdx::get_ticks().saturating_sub(began) > 30_000 {
+                if asked { release_resolver(RESOLVE_HOLDER); }
+                return Err(Error::TooSlow);
             }
             pause();
         }
-        unsafe { RESOLVING = Some(RESOLVE_HOLDER); }
-        let answer = loop {
-            let turn = Turn::take();
-            let r = call(window, w::RESOLVE_ALL, 0);
-            match r {
-                Ok((w::WAIT, _)) if sex_pdx::get_ticks().saturating_sub(began) <= 30_000 => { drop(turn); pause() }
-                Ok((w::WAIT, _)) => break Err(Error::TooSlow),
-                // The addresses are read before the turn goes.
-                Ok(r) => break ok(r).and_then(|n| {
-                    let region = region()?;
-                    let mut found = [None; 2];
-                    for (i, slot) in found.iter_mut().enumerate().take(n as usize) { *slot = ip_of(&region[i * w::ADDRESS_BYTES..]); }
-                    Ok(found)
-                }),
-                Err(e) => break Err(e),
+    }
+
+    /// An OK reply carries addresses in this turn, including on the first request.
+    /// WAIT alone means a zero-length follow-up is needed.
+    fn dns_reply(reply: (u8, u32), bytes: &[u8]) -> Result<Option<[Option<IpAddr>; 2]>, Error> {
+        if reply.0 == w::WAIT { return Ok(None); }
+        let count = ok(reply)? as usize;
+        let mut found = [None; 2];
+        for (slot, record) in found.iter_mut().zip(bytes.chunks_exact(w::ADDRESS_BYTES)).take(count) {
+            *slot = ip_of(record);
+        }
+        if found[0].is_none() { Err(Error::NoName) } else { Ok(Some(found)) }
+    }
+
+    #[cfg(test)]
+    mod dns_tests {
+        use super::*;
+
+        #[test]
+        fn cached_and_deferred_replies_use_the_same_address_records() {
+            let v6 = IpAddr::V6([7; 16]);
+            let v4 = IpAddr::V4([192, 0, 2, 1]);
+            let mut data = [0; 2 * w::ADDRESS_BYTES];
+            put_ip(&mut data, &v6);
+            put_ip(&mut data[w::ADDRESS_BYTES..], &v4);
+            assert_eq!(dns_reply((w::WAIT, 0), &data), Ok(None));
+            assert_eq!(dns_reply((w::OK, 2), &data), Ok(Some([Some(v6), Some(v4)])));
+            assert_eq!(dns_reply((w::OK, 1), &data), Ok(Some([Some(v6), None])));
+            assert_eq!(dns_reply((w::BUSY, 0), &data), Err(Error::Busy));
+            assert_eq!(dns_reply((w::OK, 0), &data), Err(Error::NoName));
+        }
+    }
+
+    fn release_resolver(holder: Flow) {
+        let _turn = Turn::take();
+        unsafe { if RESOLVING == Some(holder) { RESOLVING = None; } }
+    }
+
+    /// Submit or poll a single DNS question while holding the network region.
+    fn resolve_once(window: Option<&mut Window>, holder: Flow, name: &str, asked: &mut bool)
+        -> Result<Option<[Option<IpAddr>; 2]>, Error>
+    {
+        let _turn = Turn::take();
+        let cache = window.is_some();
+        if !*asked {
+            if cache {
+                if let Some(found) = remembered(name) { return Ok(Some(found)); }
             }
-        };
-        unsafe { RESOLVING = None; }
-        let found = answer?;
-        remember(name, found);
-        Ok(found.into_iter().flatten().collect())
+            if unsafe { *core::ptr::addr_of!(RESOLVING) }.is_some() { return Err(Error::Busy); }
+        }
+        let result = (|| {
+            let data = region()?;
+            let len = if *asked { 0 } else {
+                data[..name.len()].copy_from_slice(name.as_bytes());
+                name.len()
+            };
+            let reply = call_held(window, Flow(0), w::RESOLVE_ALL, len as u64)?;
+            dns_reply(reply, data)
+        })();
+        match result {
+            Ok(None) => {
+                unsafe { RESOLVING = Some(holder); }
+                *asked = true;
+            }
+            _ => {
+                if core::mem::take(asked) { release_resolver(holder); }
+                if let Ok(Some(found)) = result {
+                    if cache { remember(name, found); }
+                }
+            }
+        }
+        result
     }
 
     /// The same sockets with no window, for any task of the program and for libraries
@@ -2086,7 +2138,6 @@ pub mod net {
     /// mailbox for `Window::next`. Flows are this program's, as with the window calls.
     pub mod direct {
         use super::{call_held, endpoint, ip_of, ok, ok_status, put_ip, region, release, take_flow, w, Error, Flow, IpAddr, Turn};
-        use core::sync::atomic::{AtomicBool, Ordering};
 
         /// One request: `fill` writes the shared region before it goes, `take` reads
         /// the answer from it, all under the turn.
@@ -2102,42 +2153,20 @@ pub mod net {
         /// True once the network is up (a DHCP lease or a global IPv6 address).
         pub fn up() -> Result<bool, Error> { Ok(simple(Flow(0), w::UP, 0).and_then(ok_status)? == w::OK) }
 
-        static RESOLVING: AtomicBool = AtomicBool::new(false);
         /// Asks for the addresses of `host`: `None` while the answer is on its way (ask
         /// again), then the addresses, the one to try first first. One question at a
         /// time per program: a second caller sees `Busy` until the first has its answer.
         pub fn resolve_step(host: &[u8], asked: &mut bool) -> Result<Option<alloc::vec::Vec<IpAddr>>, Error> {
             if let Some(a) = IpAddr::parse(host) { return Ok(Some(alloc::vec![a])); }
-            if host.is_empty() || host.len() > 253 || core::str::from_utf8(host).is_err() { return Err(Error::Address); }
-            if !*asked {
-                if RESOLVING.swap(true, Ordering::AcqRel) { return Err(Error::Busy); }
-                let r = exchange(Flow(0), w::RESOLVE_ALL, host.len() as u64, |d| d[..host.len()].copy_from_slice(host), |r, _| r);
-                match r {
-                    Ok((w::BUSY, _)) => { RESOLVING.store(false, Ordering::Release); return Err(Error::Busy); }
-                    Ok(r) => if let Err(e) = ok(r) { RESOLVING.store(false, Ordering::Release); return Err(e); },
-                    Err(e) => { RESOLVING.store(false, Ordering::Release); return Err(e); }
-                }
-                *asked = true;
-                return Ok(None);
-            }
-            let r = exchange(Flow(0), w::RESOLVE_ALL, 0, |_| {}, |r, d| {
-                let n = (r.1 as usize).min(2);
-                (r, (0..n).filter_map(|i| ip_of(&d[i * w::ADDRESS_BYTES..])).collect::<alloc::vec::Vec<_>>())
-            });
-            match r {
-                Ok(((w::WAIT, _), _)) => Ok(None),
-                Ok((r, found)) => {
-                    RESOLVING.store(false, Ordering::Release);
-                    ok(r)?;
-                    if found.is_empty() { Err(Error::NoName) } else { Ok(Some(found)) }
-                }
-                Err(e) => { RESOLVING.store(false, Ordering::Release); Err(e) }
-            }
+            let name = core::str::from_utf8(host).map_err(|_| Error::Address)?;
+            if name.is_empty() || name.len() > 253 { return Err(Error::Address); }
+            super::resolve_once(None, super::RESOLVE_HOLDER, name, asked)
+                .map(|found| found.map(|a| a.into_iter().flatten().collect()))
         }
 
         /// Gives up a question `resolve_step` asked, so the next caller may ask.
         pub fn resolve_cancel(asked: &mut bool) {
-            if core::mem::take(asked) { RESOLVING.store(false, Ordering::Release); }
+            if core::mem::take(asked) { super::release_resolver(super::RESOLVE_HOLDER); }
         }
 
         /// A TCP connection, or a listener, or a UDP socket, by its flow.
@@ -2547,28 +2576,19 @@ pub mod net {
                         self.setup = match known { Some(a) => { self.addresses = a; self.trying = 0; Setup::Connect { asked: false } } None => Setup::Resolve { asked: false } };
                     } else { moved = false; }
                 }
-                Setup::Resolve { asked: false } => {
-                    let held = unsafe { *core::ptr::addr_of!(RESOLVING) };
-                    if held.is_some_and(|f| f != flow) { moved = false; }
-                    else {
-                        region()?[..self.host.len()].copy_from_slice(self.host.as_bytes());
-                        let r = call(window, w::RESOLVE_ALL, self.host.len() as u64)?;
-                        if r.0 == w::BUSY { moved = false; } else { ok(r)?; unsafe { RESOLVING = Some(flow); } self.setup = Setup::Resolve { asked: true }; }
-                    }
-                }
-                Setup::Resolve { asked: true } => {
-                    let r = call(window, w::RESOLVE_ALL, 0)?;
-                    if r.0 == w::WAIT { moved = false; }
-                    else {
-                        unsafe { RESOLVING = None; }
-                        let n = ok(r)? as usize;
-                        let region = region()?;
-                        self.addresses = [None; 2];
-                        for (i, slot) in self.addresses.iter_mut().enumerate().take(n) { *slot = ip_of(&region[i * w::ADDRESS_BYTES..]); }
-                        if self.addresses[0].is_none() { return Err(Error::NoName); }
-                        remember(&self.host, self.addresses);
-                        self.trying = 0;
-                        self.setup = Setup::Connect { asked: false };
+                Setup::Resolve { mut asked } => {
+                    let previously_asked = asked;
+                    match resolve_once(Some(window), flow, &self.host, &mut asked) {
+                        Ok(Some(addresses)) => {
+                            self.addresses = addresses;
+                            self.trying = 0;
+                            self.setup = Setup::Connect { asked: false };
+                        }
+                        Ok(None) | Err(Error::Busy) => {
+                            moved = asked != previously_asked;
+                            self.setup = Setup::Resolve { asked };
+                        }
+                        Err(e) => return Err(e),
                     }
                 }
                 Setup::Connect { asked: false } => {
@@ -2733,7 +2753,7 @@ pub mod net {
         }
         /// Gives the exchange up and lets its flow go.
         pub fn cancel(&mut self, window: &mut Window) {
-            if unsafe { *core::ptr::addr_of!(RESOLVING) } == Some(self.flow) { unsafe { RESOLVING = None; } }
+            release_resolver(self.flow);
             if !self.whole { self.whole = true; close(window, self.flow); }
         }
         /// The reply, unframed and decompressed. Call once `poll` said true.

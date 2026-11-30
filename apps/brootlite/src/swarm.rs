@@ -31,6 +31,8 @@ pub struct SwarmResult {
     pub info_hash: String,
     pub magnet_uri: String,
     pub direct_url: String,
+    /// The provider explicitly identified this as a stream, even without a file extension.
+    provider_stream: bool,
     pub quality: String,
     pub seeders: Option<u32>,
     pub size_text: String,
@@ -68,14 +70,14 @@ impl SwarmResult {
 
     /// Returns true if `direct_url` appears to point directly at a playable media file or HLS manifest.
     pub fn is_direct_media_stream(&self) -> bool {
-        is_media_stream_url(&self.direct_url)
+        self.provider_stream || is_media_stream_url(&self.direct_url)
     }
 }
 
 /// Returns true if `url` appears to point directly at a playable video/audio file or HLS manifest.
 pub fn is_media_stream_url(url: &str) -> bool {
     let base = url
-        .split('?')
+        .split(['?', '#'])
         .next()
         .unwrap_or(url)
         .to_ascii_lowercase();
@@ -260,6 +262,7 @@ pub fn parse_json_array_btih(
             poster_url: String::new(),
             info_hash,
             magnet_uri,
+            provider_stream: false,
             direct_url: String::new(),
             quality,
             seeders,
@@ -344,6 +347,7 @@ pub fn parse_json_movies_torrents(
             poster_url,
             info_hash,
             magnet_uri,
+            provider_stream: false,
             direct_url: String::new(),
             quality,
             seeders,
@@ -404,7 +408,7 @@ pub fn parse_rss_swarm(xml: &str, source_name: &str, trackers: &[String]) -> Vec
         };
 
         let direct_url = if magnet_uri.is_empty()
-            && (link.starts_with("http://") || link.starts_with("https://"))
+            && sex_fetch::is_http_url(&link)
         {
             link
         } else {
@@ -425,6 +429,7 @@ pub fn parse_rss_swarm(xml: &str, source_name: &str, trackers: &[String]) -> Vec
             poster_url: String::new(),
             info_hash,
             magnet_uri,
+            provider_stream: false,
             direct_url,
             quality,
             seeders,
@@ -463,6 +468,7 @@ pub fn parse_internet_archive(text: &str, source_name: &str) -> Vec<SwarmResult>
             poster_url,
             info_hash: String::new(),
             magnet_uri: String::new(),
+            provider_stream: false,
             direct_url,
             quality: String::from("ARCHIVE"),
             seeders: None,
@@ -494,9 +500,11 @@ pub fn parse_generic_direct_json(text: &str, source_name: &str) -> Vec<SwarmResu
         let title = json_str_field(obj, "title")
             .or_else(|| json_str_field(obj, "name"))
             .unwrap_or_default();
-        let direct_url = json_str_field(obj, "hls_url")
-            .or_else(|| json_str_field(obj, "stream_url"))
-            .or_else(|| json_str_field(obj, "url"))
+        let stream = json_str_field(obj, "stream_url")
+            .filter(|url| sex_fetch::is_http_url(url))
+            .or_else(|| json_str_field(obj, "hls_url").filter(|url| sex_fetch::is_http_url(url)));
+        let provider_stream = stream.is_some();
+        let direct_url = stream.or_else(|| json_str_field(obj, "url"))
             .or_else(|| json_str_field(obj, "embed"))
             .or_else(|| json_str_field(obj, "link"))
             .unwrap_or_default();
@@ -525,6 +533,7 @@ pub fn parse_generic_direct_json(text: &str, source_name: &str) -> Vec<SwarmResu
             poster_url,
             info_hash: String::new(),
             magnet_uri: String::new(),
+            provider_stream,
             direct_url,
             quality,
             seeders: None,

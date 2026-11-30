@@ -40,7 +40,7 @@ use crate::draw::{
 use crate::poster_cache::PosterCache;
 use crate::provider::ProviderPack;
 use crate::stremio::{
-    fetch_catalog, fetch_streams, http_get, search_catalog, CatalogItem, CatalogKind, MediaType,
+    fetch_catalog, StreamLookup, http_get, search_catalog, CatalogItem, CatalogKind, MediaType,
     StreamItem, CINEMETA_BASE,
 };
 use crate::swarm::{
@@ -142,6 +142,7 @@ struct HitZone {
 
 struct DetailOverlay {
     item: CatalogItem,
+    lookup: StreamLookup,
     streams: Vec<StreamItem>,
     stream_status: String,
     scroll_y: i32,
@@ -304,6 +305,8 @@ impl App {
     }
 
     fn reload_discover(&mut self, window: &mut Window) {
+        self.close_detail(window);
+        self.posters.cancel_pending(window);
         let base = match self.selected_addon.and_then(|i| self.pack.stremio_addons.get(i)) {
             Some(addon) => addon.base_url().to_string(),
             None => String::from(CINEMETA_BASE),
@@ -344,36 +347,37 @@ impl App {
     }
 
     fn open_detail(&mut self, window: &mut Window, item: CatalogItem) {
-        let overlay = DetailOverlay {
-            item: item.clone(),
+        self.posters.cancel_pending(window);
+        self.close_detail(window);
+        let lookup = StreamLookup::new(&self.pack, &item.media_type, &item.id);
+        self.detail = Some(DetailOverlay {
+            item,
             streams: Vec::new(),
-            stream_status: String::from("Querying Stremio stream addons..."),
+            stream_status: lookup.status(0),
+            lookup,
             scroll_y: 0,
-        };
-        self.detail = Some(overlay);
-        self.dirty = true;
-        self.render(window);
-
-        // Fetch hero poster immediately if uncached.
-        if !item.poster.is_empty() && self.posters.needs_fetch(&item.poster) {
-            self.posters.fetch_one(window, &item.poster);
-        }
-
-        let (streams, status) = fetch_streams(
-            window,
-            &self.pack,
-            &item.media_type,
-            &item.id,
-            &item.name,
-        );
-        if let Some(d) = self.detail.as_mut() {
-            d.streams = streams;
-            d.stream_status = status;
-        }
+        });
         self.dirty = true;
     }
 
+    fn close_detail(&mut self, window: &mut Window) {
+        if let Some(mut detail) = self.detail.take() {
+            detail.lookup.cancel(window);
+        }
+    }
+
+    fn pump_streams(&mut self, window: &mut Window) -> bool {
+        let Some(detail) = &mut self.detail else { return false };
+        if detail.lookup.poll(window, &detail.item.name, &self.pack.trackers, &mut detail.streams) {
+            detail.stream_status = detail.lookup.status(detail.streams.len());
+            self.dirty = true;
+        }
+        detail.lookup.active()
+    }
+
     fn run_search(&mut self, window: &mut Window) {
+        self.close_detail(window);
+        self.posters.cancel_pending(window);
         let q = self.search_query.trim().to_string();
         self.swarm_view = ActiveSwarmView::Search;
         self.swarm_scroll_y = 0;
@@ -414,11 +418,12 @@ impl App {
     }
 
     fn load_featured_feed(&mut self, window: &mut Window, idx: usize) {
+        self.posters.cancel_pending(window);
         let Some(feed) = self.pack.featured_feeds.get(idx).cloned() else {
             return;
         };
         self.tab = Tab::Swarm;
-        self.detail = None;
+        self.close_detail(window);
         self.search_focused = false;
         self.swarm_view = ActiveSwarmView::FeaturedFeed(idx);
         self.swarm_scroll_y = 0;
@@ -450,11 +455,12 @@ impl App {
     }
 
     fn load_direct_source(&mut self, window: &mut Window, idx: usize) {
+        self.posters.cancel_pending(window);
         let Some(src) = self.pack.direct_sources.get(idx).cloned() else {
             return;
         };
         self.tab = Tab::Swarm;
-        self.detail = None;
+        self.close_detail(window);
         self.search_focused = false;
         self.swarm_view = ActiveSwarmView::DirectSource(idx);
         self.swarm_scroll_y = 0;
@@ -486,6 +492,8 @@ impl App {
     }
 
     fn refresh_kodi(&mut self, window: &mut Window) {
+        self.close_detail(window);
+        self.posters.cancel_pending(window);
         self.kodi_status = String::from("Refreshing Kodi repositories...");
         self.dirty = true;
         self.render(window);
@@ -545,17 +553,21 @@ impl App {
     }
 
     fn launch_qupid_url(window: &mut Window, url: &str, cookie: u32) -> Result<(), launch::Error> {
-        if url.len() > 200 {
-            if files::write(window, b"stream_url.txt", url.as_bytes()).is_ok() {
-                return launch::run(
-                    b"qupid",
-                    b"--url-file @/data/brootlite/stream_url.txt",
-                    true,
-                    cookie,
-                );
-            }
+        if url.len() <= sex_pdx::fs::ARGS_MAX && !url.as_bytes().contains(&b' ') {
+            return launch::run(b"qupid", url.as_bytes(), true, cookie);
         }
-        launch::run(b"qupid", url.as_bytes(), true, cookie)
+        // Launch arguments are space-separated and bounded. Give this child its
+        // own file so another launch cannot replace the URL while Qupid opens.
+        let name = format!("stream-{}-{}-{}.url", window.task, cookie, sex_pdx::get_ticks());
+        let args = format!("--url-file @/data/brootlite/{name} --consume");
+        files::direct::create(name.as_bytes()).map_err(launch::Error::Files)?;
+        let result = files::write(window, name.as_bytes(), url.as_bytes())
+            .map_err(launch::Error::Files)
+            .and_then(|()| launch::run(b"qupid", args.as_bytes(), true, cookie));
+        if result.is_err() {
+            let _ = files::remove(window, name.as_bytes());
+        }
+        result
     }
 
     fn launch_playback(&mut self, window: &mut Window, stream: &StreamItem) {
@@ -767,7 +779,7 @@ impl App {
         match action {
             HitAction::SwitchTab(t) => {
                 self.tab = t;
-                self.detail = None;
+                self.close_detail(window);
                 self.search_focused = t == Tab::Swarm;
                 if t == Tab::Library && !self.library_scanned {
                     self.scan_library(window);
@@ -808,7 +820,7 @@ impl App {
                 }
             }
             HitAction::CloseDetail => {
-                self.detail = None;
+                self.close_detail(window);
                 self.dirty = true;
             }
             HitAction::RefreshStreams => {
@@ -876,7 +888,7 @@ impl App {
     fn handle_key(&mut self, window: &mut Window, key: sex_pdx::app_key::Key) {
         // Esc closes detail overlay.
         if key.code == 0x01 && self.detail.is_some() {
-            self.detail = None;
+            self.close_detail(window);
             self.dirty = true;
             return;
         }
@@ -930,28 +942,11 @@ impl App {
             }
             0x0E if self.detail.is_some() => {
                 // Backspace closes Detail
-                self.detail = None;
+                self.close_detail(window);
                 self.dirty = true;
             }
             _ => {}
         }
-    }
-
-    /// Incrementally decodes at most one visible uncached poster per frame tick
-    /// so the UI stays snappy while posters stream in.
-    fn pump_one_poster(&mut self, window: &mut Window) -> bool {
-        if let Some(url) = self
-            .visible_poster_urls
-            .iter()
-            .find(|u| self.posters.needs_fetch(u))
-            .cloned()
-        {
-            if self.posters.fetch_one(window, &url) {
-                self.dirty = true;
-                return true;
-            }
-        }
-        false
     }
 
     fn render(&mut self, window: &mut Window) {
@@ -1703,12 +1698,14 @@ impl App {
 
     fn render_detail_overlay(&mut self, buf: &mut [u32], bw: usize, bh: usize) {
         dim_backdrop(buf, bw, bh);
-        let Some(detail) = self.detail.as_ref() else {
+        let Some(detail) = self.detail.as_mut() else {
             return;
         };
-        let item = detail.item.clone();
-        let streams = detail.streams.clone();
-        let stream_status = detail.stream_status.clone();
+        let item = &detail.item;
+        self.visible_poster_urls.clear();
+        self.visible_poster_urls.push(item.poster.clone());
+        let streams = &detail.streams;
+        let stream_status = &detail.stream_status;
         let scroll_y = detail.scroll_y;
 
         // Centered modal panel.
@@ -1877,9 +1874,7 @@ impl App {
         let total_h = (streams.len() as i32) * row_step;
         let max_scroll = (total_h - view_h).max(0);
         let clamped_scroll = scroll_y.clamp(0, max_scroll);
-        if let Some(d) = self.detail.as_mut() {
-            d.scroll_y = clamped_scroll;
-        }
+        detail.scroll_y = clamped_scroll;
         if max_scroll > 0 {
             let scroll_hint = format!("Showing {} streams — scroll for more", streams.len());
             let shw = self.tp.measure(&scroll_hint, 11, false);
@@ -1904,12 +1899,13 @@ impl App {
             header_y + 20,
             rw,
             11,
-            &stream_status,
+            stream_status,
             TEXT_MUTED,
             false,
         );
         ry = list_top;
 
+        if streams.is_empty() && detail.lookup.active() { return; }
         if streams.is_empty() {
             let empty = Rect::new(rx, ry, rw, 64);
             draw_card(buf, bw, bh, empty, 8, BG_CARD, BORDER_DEFAULT);
@@ -2851,9 +2847,12 @@ extern "C" fn app_main() -> ! {
             app.render(&mut window);
         }
 
-        // Stream in 1 visible uncached poster thumbnail per idle tick.
-        if !app.pump_one_poster(&mut window) {
-            let _ = sex_pdx::sys_wait_self_ticks(16);
+        let sources_loading = app.pump_streams(&mut window);
+        if app.posters.poll(&mut window, &app.visible_poster_urls) {
+            app.dirty = true;
+        } else {
+            let delay = if sources_loading || app.posters.loading() { 1 } else { 16 };
+            let _ = sex_pdx::sys_wait_self_ticks(delay);
         }
     }
 }
