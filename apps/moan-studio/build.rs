@@ -3,7 +3,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("hermit") {
         return;
     }
-    println!("cargo:rustc-link-arg-bins=-zstack-size=8388608");
+    println!("cargo:rustc-link-arg-bins=-zstack-size=2097152");
     println!("cargo:rerun-if-env-changed=SEX_LAYOUT_SEED");
     if let Some(seed) = std::env::var("SEX_LAYOUT_SEED")
         .ok()
