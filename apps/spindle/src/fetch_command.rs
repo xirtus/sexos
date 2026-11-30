@@ -80,7 +80,8 @@ macro_rules! say { ($sb:expr, $($arg:tt)*) => {{
     sex_pdx::serial_record!("[spindle.fetch.line] {}", core::str::from_utf8(&t.buf[..t.len]).unwrap_or("?"));
 }}}
 /// Network's restart epoch (0 when it cannot be read).
-fn net_epoch() -> u64 { sex_pdx::crash_log::peer_state(sex_pdx::SLOT_NET).map_or(0, |p| p.epoch) }
+fn epoch_of(slot: u64) -> u64 { sex_pdx::crash_log::peer_state(slot).map_or(0, |p| p.epoch) }
+fn net_epoch() -> u64 { epoch_of(sex_pdx::SLOT_NET) }
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> { hay.windows(needle.len()).position(|w| w == needle) }
 /// A header's value in `head` (up to the blank line), its name matched without case.
 fn header<'a>(head: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
@@ -191,23 +192,32 @@ impl Fetch {
         self.net_epoch = net_epoch();
         if sex_pdx::pdx_call_checked(sex_pdx::SLOT_NET, w::OP, w::request(self.seq, kind), value, 0).is_ok() { self.sent = true; self.to_files = false; self.sent_at = sex_pdx::get_ticks(); }
     }
-    /// A call Network took before it restarted gets no answer: give up on it (and on one
-    /// that has gone unanswered far past the download's deadline).
+    /// A call Network or Files took before it restarted (or was hot-swapped) gets no answer:
+    /// give up on it (and on one that has gone unanswered far past the download's deadline),
+    /// so a lost reply never holds `fetch` busy until the next boot.
     fn lost_call(&mut self, sb: &mut Scrollback) -> bool {
-        if !self.sent || self.to_files { return false; }
+        if !self.sent { return false; }
         let now = sex_pdx::get_ticks();
-        let restarted = self.net_epoch != 0 && matches!(net_epoch(), e if e != 0 && e != self.net_epoch);
+        let current = epoch_of(if self.to_files { sex_pdx::SLOT_STORAGE } else { sex_pdx::SLOT_NET });
+        let restarted = self.net_epoch != 0 && current != 0 && current != self.net_epoch;
         if !restarted && now < self.deadline.max(self.sent_at) + 10_000 { return false; }
         self.sent = false;
-        sex_pdx::serial_record!("[spindle.fetch.lost] restarted={} phase={:?}", restarted as u8, self.phase);
-        if self.phase == Phase::Close { self.phase = Phase::Idle; } else { self.fail(sb, if restarted { "network restarted" } else { "no answer" }); self.phase = Phase::Idle; }
+        let files = self.to_files;
+        self.to_files = false;
+        sex_pdx::serial_record!("[spindle.fetch.lost] restarted={} files={} phase={:?}", restarted as u8, files as u8, self.phase);
+        let why = match (restarted, files) { (true, true) => "Files restarted", (true, false) => "network restarted", _ => "no answer" };
+        if self.phase == Phase::Close { self.phase = Phase::Idle; }
+        // Network still holds the connection: close it, and resume a body Files lost mid-write.
+        else if files { self.chunk_pending = false; if self.in_body { self.cut_off(sb, why); } else { self.fail(sb, why); } }
+        else { self.fail(sb, why); self.phase = Phase::Idle; }
         true
     }
     fn fs_call(&mut self, kind: u8, offset: u64, length: u64) {
         self.fs_seq = 0x80_0000 | ((self.fs_seq + 1) & 0x7F_FFFF);
         let r = fs::Request { seq: self.fs_seq, kind, path_len: self.path_len as u16, offset, length };
         let a = r.args();
-        if sex_pdx::pdx_call_checked(sex_pdx::SLOT_STORAGE, fs::OP, a[0], a[1], a[2]).is_ok() { self.sent = true; self.to_files = true; }
+        self.net_epoch = epoch_of(sex_pdx::SLOT_STORAGE);
+        if sex_pdx::pdx_call_checked(sex_pdx::SLOT_STORAGE, fs::OP, a[0], a[1], a[2]).is_ok() { self.sent = true; self.to_files = true; self.sent_at = sex_pdx::get_ticks(); }
     }
     /// Sends the next request when one is due.
     pub fn step(&mut self, sb: &mut Scrollback, region_busy: bool) -> bool {
