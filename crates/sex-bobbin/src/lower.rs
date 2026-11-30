@@ -9,10 +9,11 @@
 //! phis, atomics and 16-bit types are later stages in
 //! `docs/SATIN_VULKAN_COMPUTE_PLAN_2026_11_29.md`.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use crate::abi;
+use crate::sched;
 use crate::sm86::{self, Cmp, Ctl, Instr, Mem, Mufu, OpR, SrcR};
 use crate::spirv::{builtin, deco, op, storage, Error, Module, EXEC_MODEL_GL_COMPUTE, EXEC_MODE_LOCAL_SIZE, GLSL_COS, GLSL_EXP, GLSL_FMA, GLSL_FMAX, GLSL_INVERSE_SQRT, GLSL_SIN, GLSL_UNPACK_HALF_2X16};
 
@@ -96,6 +97,7 @@ pub struct Kernel {
     pub barriers: u32,
 }
 
+#[derive(Clone, Copy)]
 struct VInstr {
     pred: Option<(u8, bool)>,
     op: OpR<VReg>,
@@ -287,22 +289,9 @@ impl Lower {
         if let Val::K(k) = v {
             return Ok(Val::K((k as f32).to_bits()));
         }
-        let x = self.reg(v)?;
-        let hi = (self.val(1), 0);
-        self.emit(OpR::Shf { d: hi, a: x, s: SrcR::Imm(16), right: true, signed: false });
-        let lo = (self.val(1), 0);
-        self.emit(OpR::Lop3 { d: lo, a: x, b: SrcR::Imm(0xffff), c: VRZ, lut: 0xc0 });
-        let exact = |l: &mut Lower, r: VReg| {
-            let m = (l.val(1), 0);
-            l.emit(OpR::Lop3 { d: m, a: r, b: SrcR::Imm(0x4b00_0000), c: VRZ, lut: 0xfc });
-            let f = (l.val(1), 0);
-            l.emit(OpR::Fadd { d: f, a: m, b: SrcR::Imm(0xcb00_0000), neg_b: false });
-            f
-        };
-        let fh = exact(self, hi);
-        let fl = exact(self, lo);
+        let s = self.reg(v)?;
         let d = (self.val(1), 0);
-        self.emit(OpR::Ffma { d, a: fh, b: SrcR::Imm(0x4780_0000), c: fl });
+        self.emit(OpR::I2fp { d, s, signed: false });
         Ok(Val::R(d))
     }
 
@@ -449,32 +438,35 @@ fn udiv(l: &mut Lower, x: Val, y: Val, rem: bool) -> Result<Val, Error> {
             return Ok(Val::R(d));
         }
     }
+    // ptxas's sequence: a reciprocal estimate just under 2^32 / d, one Newton step in
+    // integers, the quotient from the high word, then at most two corrections.
     let n = l.reg(x)?;
     let dv = l.reg(y)?;
-    let (q, r, t) = ((l.val(1), 0), (l.val(1), 0), (l.val(1), 0));
-    l.emit(OpR::Mov { d: q, s: SrcR::Reg(n) });
-    l.emit(OpR::Mov { d: r, s: SrcR::Reg(VRZ) });
-    for _ in 0..32 {
-        l.emit(OpR::Shf { d: t, a: q, s: SrcR::Imm(31), right: true, signed: false });
-        l.emit(OpR::Imad { d: r, a: r, b: SrcR::Imm(2), c: t, signed: true });
-        l.emit(OpR::Iadd3 { d: q, a: q, b: SrcR::Reg(q), c: VRZ, neg_b: false });
+    let v = |l: &mut Lower| (l.val(1), 0);
+    let (f, rc, t, e) = (v(l), v(l), v(l), v(l));
+    l.emit(OpR::I2fRp { d: f, s: dv });
+    l.emit(OpR::Mufu { d: rc, s: f, f: Mufu::Rcp });
+    l.emit(OpR::Iadd3 { d: t, a: rc, b: SrcR::Imm(0x0fff_fffe), c: VRZ, neg_b: false });
+    l.emit(OpR::F2iU32 { d: e, s: t });
+    let (ne, m, h, e2) = (v(l), v(l), v(l), v(l));
+    l.emit(OpR::Iadd3 { d: ne, a: VRZ, b: SrcR::Reg(e), c: VRZ, neg_b: true });
+    l.emit(OpR::Imad { d: m, a: ne, b: SrcR::Reg(dv), c: VRZ, signed: false });
+    l.emit(OpR::ImadHi { d: h, a: e, b: SrcR::Reg(m), c: VRZ });
+    l.emit(OpR::Iadd3 { d: e2, a: e, b: SrcR::Reg(h), c: VRZ, neg_b: false });
+    let (q, nq, r) = (v(l), v(l), v(l));
+    l.emit(OpR::ImadHi { d: q, a: e2, b: SrcR::Reg(n), c: VRZ });
+    l.emit(OpR::Iadd3 { d: nq, a: VRZ, b: SrcR::Reg(q), c: VRZ, neg_b: true });
+    l.emit(OpR::Imad { d: r, a: nq, b: SrcR::Reg(dv), c: n, signed: false });
+    for last in [false, true] {
         l.emit(OpR::Isetp { p: P_DIV, a: r, b: SrcR::Reg(dv), cmp: Cmp::Ge, signed: false, acc: VPT });
-        l.emit_pred(P_DIV, OpR::Iadd3 { d: r, a: r, b: SrcR::Reg(dv), c: VRZ, neg_b: true });
-        l.emit_pred(P_DIV, OpR::Iadd3 { d: q, a: q, b: SrcR::Imm(1), c: VRZ, neg_b: false });
+        if !last || rem {
+            l.emit_pred(P_DIV, OpR::Iadd3 { d: r, a: r, b: SrcR::Reg(dv), c: VRZ, neg_b: true });
+        }
+        if !rem {
+            l.emit_pred(P_DIV, OpR::Iadd3 { d: q, a: q, b: SrcR::Imm(1), c: VRZ, neg_b: false });
+        }
     }
-    l.emit(OpR::Isetp { p: P_DIV_BIG, a: dv, b: SrcR::Imm(0x8000_0000), cmp: Cmp::Ge, signed: false, acc: VPT });
-    l.emit(OpR::Isetp { p: P_DIV_FIX, a: n, b: SrcR::Reg(dv), cmp: Cmp::Ge, signed: false, acc: P_DIV_BIG });
-    l.emit_pred(P_DIV_BIG, OpR::Mov { d: q, s: SrcR::Reg(VRZ) });
-    l.emit_pred(P_DIV_FIX, OpR::Mov { d: q, s: SrcR::Imm(1) });
-    if !rem {
-        return Ok(Val::R(q));
-    }
-    // n - q * d.
-    let nd = (l.val(1), 0);
-    l.emit(OpR::Iadd3 { d: nd, a: VRZ, b: SrcR::Reg(dv), c: VRZ, neg_b: true });
-    let m = (l.val(1), 0);
-    l.emit(OpR::Imad { d: m, a: q, b: SrcR::Reg(nd), c: n, signed: true });
-    Ok(Val::R(m))
+    Ok(Val::R(if rem { r } else { q }))
 }
 
 fn binop_float(l: &mut Lower, opc: u16, x: Val, y: Val) -> Result<Val, Error> {
@@ -718,11 +710,30 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
     run_body(&mut l, &funcs, body, false)?;
     l.code.push(VInstr { pred: None, op: OpR::Exit, target: None });
 
+    common_subexpressions(&mut l.code, l.widths.len(), &l.label_at);
+    copy_propagate(&mut l.code, l.widths.len(), &l.label_at, &l.loops);
+    coalesce_moves(&mut l.code, l.widths.len(), &l.label_at);
+    reorder_virtual(&mut l.code, &l.label_at);
     let (mut code, regs) = allocate(&l.code, &l.widths, &l.loops)?;
+    // Drop the copies propagated away and the moves allocation made no-ops, then point
+    // branches at the compacted positions.
+    let keep: Vec<bool> = l
+        .code
+        .iter()
+        .zip(&code)
+        .map(|(vi, ins)| !matches!(vi.op, OpR::Nop) && !matches!(ins.op, OpR::Mov { d, s: SrcR::Reg(s) } if d == s))
+        .collect();
+    let mut new_at = Vec::with_capacity(keep.len() + 1);
+    let mut kept = 0usize;
+    for &k in &keep {
+        new_at.push(kept);
+        kept += k as usize;
+    }
+    new_at.push(kept);
     for (i, vi) in l.code.iter().enumerate() {
         if let Some(t) = vi.target {
-            let at = *l.label_at.get(&t).ok_or(Error::BadId(t))?;
-            let rel = (at as i64 - (i as i64 + 1)) * 16;
+            let at = new_at[*l.label_at.get(&t).ok_or(Error::BadId(t))?];
+            let rel = (at as i64 - (new_at[i] as i64 + 1)) * 16;
             code[i].op = match code[i].op {
                 OpR::Bra { .. } => OpR::Bra { rel },
                 OpR::Bssy { b, .. } => OpR::Bssy { b, rel },
@@ -730,6 +741,7 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
             };
         }
     }
+    let code: Vec<Instr> = code.into_iter().zip(&keep).filter(|(_, &k)| k).map(|(c, _)| c).collect();
     let code = schedule(code);
     let bytes = sm86::assemble(&code);
     bindings.sort_unstable();
@@ -1298,6 +1310,254 @@ fn scan(ranges: &[Option<(usize, usize)>], widths: &dyn Fn(usize) -> usize, slot
     Ok((phys, high))
 }
 
+/// List scheduling before allocation, where only true dependences constrain the
+/// order (after allocation, reused registers add false ones). Blocks are the runs
+/// between branch targets and control flow, so positions of labels and loops stay.
+fn reorder_virtual(code: &mut [VInstr], label_at: &BTreeMap<u32, usize>) {
+    let labels: BTreeSet<usize> = label_at.values().copied().collect();
+    let key = |r: VReg, k: u8| (r.0 as u64) << 8 | (r.1 + k) as u64;
+    let mut start = 0;
+    while start < code.len() {
+        if sched::pinned_op(&code[start].op) {
+            start += 1;
+            continue;
+        }
+        let mut end = start + 1;
+        while end < code.len() && !sched::pinned_op(&code[end].op) && !labels.contains(&end) {
+            end += 1;
+        }
+        let nodes: Vec<sched::Node> = code[start..end]
+            .iter()
+            .map(|vi| {
+                let mut n = sched::Node::new(&vi.op);
+                vi.op.regs(&mut |r: VReg, def, w| {
+                    if r != VRZ {
+                        for k in 0..w {
+                            if def { n.writes.push(key(r, k)) } else { n.reads.push(key(r, k)) }
+                        }
+                    }
+                });
+                if let Some((p, _)) = vi.pred {
+                    n.predicated = true;
+                    n.pred_reads.push(p as u64);
+                }
+                match vi.op {
+                    OpR::Isetp { p, acc, .. } => {
+                        if acc != VPT {
+                            n.pred_reads.push(acc as u64);
+                        }
+                        n.pred_writes.push(p as u64);
+                    }
+                    OpR::Fsetp { p, .. } => n.pred_writes.push(p as u64),
+                    _ => {}
+                }
+                n
+            })
+            .collect();
+        let order = sched::order(&nodes);
+        let block: Vec<VInstr> = order.iter().map(|&i| code[start + i]).collect();
+        code[start..end].copy_from_slice(&block);
+        start = end;
+    }
+}
+
+fn def_counts(code: &[VInstr], nvals: usize) -> (Vec<u32>, Vec<u32>, Vec<bool>) {
+    let (mut defs, mut reads, mut wide) = (alloc::vec![0u32; nvals], alloc::vec![0u32; nvals], alloc::vec![false; nvals]);
+    for vi in code {
+        vi.op.regs(&mut |r: VReg, def, w| {
+            if r != VRZ {
+                let v = r.0 as usize;
+                wide[v] |= w > 1 || r.1 > 0;
+                if def { defs[v] += 1 } else { reads[v] += 1 }
+            }
+        });
+    }
+    (defs, reads, wide)
+}
+
+fn touches(vi: &VInstr, v: u32, want_def: bool) -> bool {
+    let mut hit = false;
+    vi.op.regs(&mut |r: VReg, def, _| hit |= r.0 == v && r != VRZ && def == want_def);
+    hit
+}
+
+/// Pure fixed-latency ALU work, the same op on the same inputs, computed twice in one
+/// block: the second becomes a copy of the first (copy propagation then removes it).
+fn common_subexpressions(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>) {
+    let labels: BTreeSet<usize> = label_at.values().copied().collect();
+    let (defs, _, wide) = def_counts(code, nvals);
+    let dst = |op: &OpR<VReg>| -> Option<VReg> {
+        let mut d = None;
+        let mut n = 0;
+        op.regs(&mut |r, def, _| {
+            if def {
+                d = Some(r);
+                n += 1;
+            }
+        });
+        if n == 1 { d } else { None }
+    };
+    let pure = |op: &OpR<VReg>| {
+        matches!(
+            op,
+            OpR::Mov { .. }
+                | OpR::Imad { .. }
+                | OpR::Iadd3 { .. }
+                | OpR::Lop3 { .. }
+                | OpR::Shf { .. }
+                | OpR::Fadd { .. }
+                | OpR::Fmul { .. }
+                | OpR::Ffma { .. }
+                | OpR::Fmnmx { .. }
+                | OpR::I2fp { .. }
+                | OpR::ImadHi { .. }
+        )
+    };
+    for j in 0..code.len() {
+        if code[j].pred.is_some() || !pure(&code[j].op) {
+            continue;
+        }
+        let Some(dj) = dst(&code[j].op) else { continue };
+        if dj.1 != 0 || wide[dj.0 as usize] || defs[dj.0 as usize] != 1 {
+            continue;
+        }
+        let mut i = j;
+        while i > 0 && !labels.contains(&i) && !sched::pinned_op(&code[i - 1].op) {
+            i -= 1;
+            let ci = code[i];
+            if ci.pred.is_some() || !pure(&ci.op) {
+                continue;
+            }
+            let Some(di) = dst(&ci.op) else { continue };
+            if di.1 != 0 || wide[di.0 as usize] || defs[di.0 as usize] != 1 {
+                continue;
+            }
+            // Same op once the destination is renamed, and no input written in between.
+            let same = ci.op.map(|r: VReg| if r == di { dj } else { r }) == code[j].op;
+            if !same {
+                continue;
+            }
+            let mut inputs = Vec::new();
+            code[j].op.regs(&mut |r, def, _| if !def && r != VRZ { inputs.push(r.0) });
+            if (i + 1..j).any(|k| inputs.iter().any(|&v| touches(&code[k], v, true))) {
+                continue;
+            }
+            code[j].op = OpR::Mov { d: dj, s: SrcR::Reg(di) };
+            break;
+        }
+    }
+}
+
+/// `t = f(...); MOV d, t` with `t` used only by the copy: `f` writes `d` directly
+/// (an accumulator updated in a loop, a variable assigned a fresh value).
+fn coalesce_moves(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>) {
+    let labels: BTreeSet<usize> = label_at.values().copied().collect();
+    let (defs, reads, wide) = def_counts(code, nvals);
+    for m in 0..code.len() {
+        let OpR::Mov { d, s: SrcR::Reg(t) } = code[m].op else { continue };
+        if d == VRZ || t == VRZ || d.1 != 0 || t.1 != 0 || wide[d.0 as usize] || wide[t.0 as usize] {
+            continue;
+        }
+        if defs[t.0 as usize] != 1 || reads[t.0 as usize] != 1 || d.0 == t.0 {
+            continue;
+        }
+        // The def of t: in the same block, same predicate, its only result.
+        let Some(k) = (0..m).rev().take_while(|&k| !labels.contains(&(k + 1)) || k + 1 > m).find(|&k| touches(&code[k], t.0, true))
+        else {
+            continue;
+        };
+        if (k + 1..=m).any(|x| labels.contains(&x)) || code[k].pred != code[m].pred || code[k].op.variable_latency() {
+            continue;
+        }
+        let mut ndefs = 0;
+        code[k].op.regs(&mut |_, def, _| ndefs += def as u32);
+        if ndefs != 1 {
+            continue;
+        }
+        // d must not be read or written between the def and the copy.
+        if (k + 1..m).any(|x| touches(&code[x], d.0, true) || touches(&code[x], d.0, false)) {
+            continue;
+        }
+        code[k].op = code[k].op.map(|r: VReg| if r == t { d } else { r });
+        code[m] = VInstr { pred: None, op: OpR::Nop, target: None };
+    }
+}
+
+/// Copy propagation: `MOV d, s` where `d` is written only there goes away and every
+/// read of `d` reads `s` instead. Safe when `s` cannot change in between: `s` is written
+/// once, before the copy, or (written more than once) not again before the read, with
+/// no branch target in between. Dead copies become `Nop`.
+fn copy_propagate(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>, loops: &[(usize, usize)]) {
+    let mut defs = alloc::vec![0u32; nvals];
+    let mut first_def = alloc::vec![usize::MAX; nvals];
+    let mut wide = alloc::vec![false; nvals];
+    for (i, vi) in code.iter().enumerate() {
+        vi.op.regs(&mut |r: VReg, def, w| {
+            if r != VRZ {
+                if w > 1 || r.1 > 0 {
+                    wide[r.0 as usize] = true;
+                }
+                if def {
+                    defs[r.0 as usize] += 1;
+                    first_def[r.0 as usize] = first_def[r.0 as usize].min(i);
+                }
+            }
+        });
+    }
+    let labels: BTreeSet<usize> = label_at.values().copied().collect();
+    for m in 0..code.len() {
+        let OpR::Mov { d, s: SrcR::Reg(s) } = code[m].op else { continue };
+        if d == VRZ || s == VRZ || d.1 != 0 || wide[d.0 as usize] || defs[d.0 as usize] != 1 || s.0 == d.0 {
+            continue;
+        }
+        // A predicated copy keeps d's old value where it does not run: in a loop that is
+        // an earlier iteration's s, which s itself no longer holds. (Outside loops the
+        // lanes it skips never had a value of d to keep.)
+        if code[m].pred.is_some() && loops.iter().any(|&(a, b)| a <= m && m <= b) {
+            continue;
+        }
+        let s_once = defs[s.0 as usize] == 1 && first_def[s.0 as usize] < m;
+        // Every read of d, and whether s survives until it.
+        let mut ok = true;
+        let mut reads = Vec::new();
+        for (i, vi) in code.iter().enumerate() {
+            let mut reads_d = false;
+            vi.op.regs(&mut |r: VReg, def, _| {
+                if r.0 == d.0 && !def {
+                    reads_d = true;
+                }
+            });
+            if !reads_d {
+                continue;
+            }
+            if i <= m {
+                ok = false;
+                break;
+            }
+            if !s_once {
+                let clobbered = (m + 1..i).any(|k| {
+                    let mut w = false;
+                    code[k].op.regs(&mut |r: VReg, def, _| w |= def && r.0 == s.0);
+                    w || labels.contains(&k)
+                }) || labels.contains(&i);
+                if clobbered {
+                    ok = false;
+                    break;
+                }
+            }
+            reads.push(i);
+        }
+        if !ok {
+            continue;
+        }
+        for i in reads {
+            code[i].op = code[i].op.map(|r: VReg| if r == d { s } else { r });
+        }
+        code[m] = VInstr { pred: None, op: OpR::Nop, target: None };
+        defs[d.0 as usize] = 0;
+    }
+}
+
 /// Register and predicate allocation by linear scan over live ranges, with loops
 /// keeping everything they name alive throughout. Multi-word values get an aligned run.
 fn allocate(code: &[VInstr], widths: &[u8], loops: &[(usize, usize)]) -> Result<(Vec<Instr>, u32), Error> {
@@ -1354,24 +1614,8 @@ fn allocate(code: &[VInstr], widths: &[u8], loops: &[(usize, usize)]) -> Result<
 /// Conservative scheduling: fixed-latency ops stall long enough for any consumer;
 /// variable-latency ops (S2R, memory) post scoreboards that the next instruction waits on.
 /// A latency-table scheduler replaces this in stage V3.
-fn schedule(mut code: Vec<Instr>) -> Vec<Instr> {
-    let mut wait = 0u8;
-    for i in code.iter_mut() {
-        // nvdisasm rejects stall 15 with the yield bit set (0x1f); CUDA issues long stalls with it clear.
-        let mut c = Ctl { yield_: false, ..Ctl::fixed(15) };
-        c.wait = wait;
-        wait = 0;
-        if i.op.variable_latency() {
-            c.stall = 2;
-            if i.op.writes_reg() {
-                c.wr = 0;
-                wait |= 1;
-            }
-            c.rd = 1;
-            wait |= 2;
-        }
-        i.ctl = c;
-    }
+fn schedule(code: Vec<Instr>) -> Vec<Instr> {
+    let mut code = crate::sched::schedule(crate::sched::reorder(code));
     // CUDA's tail: a branch to itself, then NOPs to a 128-byte boundary.
     // Stall 0 with the yield bit set is not a valid encoding (nvdisasm rejects it);
     // CUDA's padding uses stall 0, yield clear.

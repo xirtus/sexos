@@ -41,12 +41,54 @@ pub struct Config {
     pub swipe_distance: i32,
     /// Finger spread change, in percent, for one zoom step.
     pub pinch_percent: i32,
+    /// Pointer acceleration: a frame's travel (touchpad units) at which motion is
+    /// twice as fast; 0 turns acceleration off. Slow motion keeps the base speed.
+    pub accel_units: i32,
+    /// A tap clicks (Tatami: Tap to click).
+    pub tap: bool,
+    /// Two fingers moving down move the content down (Tatami: Natural scrolling).
+    pub natural_scroll: bool,
+    /// Three-finger swipes and pinch to zoom (Tatami: Gestures).
+    pub gestures: bool,
 }
+
+/// What the person picked in Tatami (`pointer.*`), the pad's defaults scaled by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tuning {
+    /// Tenths of the default pointer speed (1..=20, 10 as shipped).
+    pub speed: u8,
+    /// Acceleration 0 (off) ..= 10, 5 as shipped: higher speeds up sooner.
+    pub accel: u8,
+    /// Tenths of the default scrolling speed (1..=20).
+    pub scroll: u8,
+    pub tap: bool,
+    pub natural_scroll: bool,
+    pub gestures: bool,
+}
+impl Tuning {
+    pub const DEFAULT: Self = Self { speed: 10, accel: 5, scroll: 10, tap: true, natural_scroll: true, gestures: true };
+}
+
 impl Config {
-    /// Defaults scaled to the pad: crossing its width moves the pointer ~700 pixels.
+    /// The pad's defaults ([`Config::for_extent`]) with the person's tuning.
+    pub fn tuned(x_max: i32, t: Tuning) -> Self {
+        let mut c = Self::for_extent(x_max);
+        let (speed, scroll) = (t.speed.clamp(1, 20) as i32, t.scroll.clamp(1, 20) as i32);
+        c.pointer_q8 = (c.pointer_q8 * speed / 10).max(1);
+        c.scroll_step = (c.scroll_step * 10 / scroll).max(1);
+        c.accel_units = if t.accel == 0 { 0 } else { (c.accel_units * 5 / t.accel.min(10) as i32).max(1) };
+        c.tap = t.tap;
+        c.natural_scroll = t.natural_scroll;
+        c.gestures = t.gestures;
+        c
+    }
+
+    /// Defaults scaled to the pad: crossing its width slowly moves the pointer ~2000
+    /// pixels (a whole 1920-wide screen, as on the x17), a quick flick up to three
+    /// times as far.
     pub fn for_extent(x_max: i32) -> Self {
         let w = x_max.max(64);
-        Self { pointer_q8: (700 * 256 / w).max(1), scroll_step: (w / 40).max(1), tap_ms: 180, tap_slop: (w / 60).max(1), swipe_distance: w / 5, pinch_percent: 25 }
+        Self { pointer_q8: (2800 * 256 / w).max(1), scroll_step: (w / 40).max(1), tap_ms: 180, tap_slop: (w / 60).max(1), swipe_distance: w / 5, pinch_percent: 25, accel_units: (w / 60).max(1), tap: true, natural_scroll: true, gestures: true }
     }
 }
 
@@ -168,7 +210,8 @@ impl Recognizer {
                 } else {
                     self.config.tap_slop
                 };
-                let tap = now_ms.saturating_sub(start) <= self.config.tap_ms
+                let tap = self.config.tap
+                    && now_ms.saturating_sub(start) <= self.config.tap_ms
                     && self.travel <= slop
                     && matches!(self.mode, Mode::Undecided | Mode::Pointer)
                     && !self.swipe_done
@@ -240,7 +283,11 @@ impl Recognizer {
     }
 
     fn pointer(&mut self, dx: i32, dy: i32, emit: &mut impl FnMut(Event)) {
-        let q = self.config.pointer_q8 as i64;
+        // Gain grows with this frame's travel: x1 when still, x2 at `accel_units`, at most x4.
+        let travel = dx.unsigned_abs().max(dy.unsigned_abs()) as i64;
+        let a = self.config.accel_units as i64;
+        let boost = if a > 0 { (256 + travel * 256 / a).min(1024) } else { 256 };
+        let q = self.config.pointer_q8 as i64 * boost / 256;
         let (x, y) = (dx as i64 * q + self.rem.0 as i64, dy as i64 * q + self.rem.1 as i64);
         let (px, py) = (x / 256, y / 256);
         self.rem = ((x - px * 256) as i32, (y - py * 256) as i32);
@@ -253,7 +300,8 @@ impl Recognizer {
         let ds = (s - self.spread_base).abs();
         if self.mode == Mode::Undecided || self.mode == Mode::Pointer {
             let change = ((s as i64 - self.spread_base as i64).abs() * 100 / self.spread_base.max(1) as i64).min(i32::MAX as i64) as i32;
-            if change >= self.config.pinch_percent / 2
+            if self.config.gestures
+                && change >= self.config.pinch_percent / 2
                 && self.spread_base > self.config.tap_slop * 2
                 && ds >= self.config.tap_slop / 2
                 && ds >= dy.abs()
@@ -274,7 +322,8 @@ impl Recognizer {
                 let steps = (self.acc.1 / step).clamp(-127, 127);
                 if steps != 0 {
                     self.acc.1 -= steps * step;
-                    // Fingers moving down pull the content down: the view goes up.
+                    // Natural: fingers moving down pull the content down (the view goes up).
+                    let steps = if self.config.natural_scroll { steps } else { -steps };
                     emit(Event::Scroll(steps as i8));
                 }
             }
@@ -289,6 +338,7 @@ impl Recognizer {
     }
 
     fn three_fingers(&mut self, dx: i32, dy: i32, now_ms: u64, emit: &mut impl FnMut(Event)) {
+        if !self.config.gestures { return; }
         self.acc.0 = self.acc.0.saturating_add(dx);
         self.acc.1 = self.acc.1.saturating_add(dy);
         let first_horizontal = if self.swipe_axis == SwipeAxis::None {
@@ -392,11 +442,11 @@ mod tests {
 
     #[test]
     fn one_finger_moves_the_pointer() {
-        let mut r = rec();
+        let mut r = Recognizer::new(Config { accel_units: 0, ..Config::for_extent(3000) });
         let ev = run(&mut r, &[(0, frame(&[(1, 1000, 1000)], false)), (10, frame(&[(1, 1100, 1050)], false)), (20, frame(&[(1, 1200, 1100)], false)), (300, frame(&[], false))]);
         let (sx, sy) = ev.iter().fold((0, 0), |a, e| if let Event::Move(x, y) = e { (a.0 + x, a.1 + y) } else { a });
-        // 200 units at 700 px per 3000 units: about 46 px, half that down.
-        assert!((44..=47).contains(&sx) && (21..=24).contains(&sy), "{} {}", sx, sy);
+        // 200 units at 2800 px per 3000 units: about 187 px, half that down.
+        assert!((184..=188).contains(&sx) && (91..=94).contains(&sy), "{} {}", sx, sy);
         assert!(!ev.iter().any(|e| matches!(e, Event::Button(..))), "a drag is not a tap: {:?}", ev);
     }
 
@@ -434,6 +484,37 @@ mod tests {
         // 360 units down at 75 units per step: 4 steps up.
         assert_eq!(steps, 4, "{:?}", ev);
         assert!(!ev.iter().any(|e| matches!(e, Event::Move(..) | Event::Button(..))));
+    }
+
+    #[test]
+    fn tatami_tuning_changes_speed_scroll_tap_and_gestures() {
+        let base = Config::for_extent(3000);
+        assert_eq!(Config::tuned(3000, Tuning::DEFAULT).pointer_q8, base.pointer_q8);
+        assert_eq!(Config::tuned(3000, Tuning::DEFAULT).accel_units, base.accel_units);
+        let fast = Config::tuned(3000, Tuning { speed: 20, scroll: 20, accel: 0, ..Tuning::DEFAULT });
+        assert_eq!(fast.pointer_q8, base.pointer_q8 * 2);
+        assert_eq!(fast.scroll_step, base.scroll_step / 2);
+        assert_eq!(fast.accel_units, 0);
+        // Traditional scrolling: the same two-finger drag down scrolls the other way.
+        let mut r = Recognizer::new(Config::tuned(3000, Tuning { natural_scroll: false, ..Tuning::DEFAULT }));
+        let mut frames = vec![];
+        for k in 0..10 { frames.push((k * 10, frame(&[(1, 1000, 500 + k as i32 * 40), (2, 1400, 500 + k as i32 * 40)], false))); }
+        frames.push((200, frame(&[], false)));
+        let steps: i32 = run(&mut r, &frames).iter().map(|e| if let Event::Scroll(s) = e { *s as i32 } else { 0 }).sum();
+        assert_eq!(steps, -4);
+        // Tap to click off: a tap does nothing; a press of the clickpad still clicks.
+        let mut r = Recognizer::new(Config::tuned(3000, Tuning { tap: false, ..Tuning::DEFAULT }));
+        assert!(run(&mut r, &[(0, frame(&[(1, 1000, 1000)], false)), (50, frame(&[], false))]).is_empty());
+        let ev = run(&mut r, &[(1000, frame(&[(1, 1000, 1800)], true)), (1300, frame(&[(1, 1000, 1800)], false)), (1320, frame(&[], false))]);
+        assert_eq!(ev, vec![Event::Button(1, true), Event::Button(1, false)]);
+        // Gestures off: three fingers swiping and two pinching do nothing.
+        let mut r = Recognizer::new(Config::tuned(3000, Tuning { gestures: false, ..Tuning::DEFAULT }));
+        let mut frames = vec![];
+        for k in 0..12 { let x = 2000 - k * 100; frames.push((k as u64 * 10, frame(&[(1, x, 1000), (2, x + 300, 1000), (3, x + 600, 1000)], false))); }
+        frames.push((500, frame(&[], false)));
+        for k in 0..12 { let d = 300 + k * 40; frames.push((1000 + k as u64 * 10, frame(&[(4, 1500 - d / 2, 1000), (5, 1500 + d / 2, 1000)], false))); }
+        let ev = run(&mut r, &frames);
+        assert!(!ev.iter().any(|e| matches!(e, Event::SwipeLeft | Event::SwipeRight | Event::SwipeDelta(..) | Event::ZoomIn | Event::ZoomOut)), "{ev:?}");
     }
 
     #[test]
@@ -537,7 +618,22 @@ mod tests {
         let mut r = rec();
         let ev = run(&mut r, &[(0, frame(&[(1, 100, 100)], false)), (10, frame(&[(1, 200, 100)], false)), (20, frame(&[], false)),
                                (500, frame(&[(2, 2900, 1900)], false)), (510, frame(&[(2, 2900, 1900)], false))]);
-        assert!(ev.iter().all(|e| match e { Event::Move(x, y) => x.abs() < 40 && y.abs() < 40, _ => true }), "{:?}", ev);
+        assert!(ev.iter().all(|e| match e { Event::Move(x, y) => x.abs() < 400 && y.abs() < 400, _ => true }), "{:?}", ev);
+    }
+
+    #[test]
+    fn quick_motion_goes_further_than_slow() {
+        let total = |step: i32| {
+            let mut r = rec();
+            let mut frames = vec![];
+            for k in 0..=(600 / step) { frames.push((k as u64 * 10, frame(&[(1, 1000 + k * step, 1000)], false))); }
+            frames.push((10_000, frame(&[], false)));
+            run(&mut r, &frames).iter().fold(0, |a, e| if let Event::Move(x, _) = e { a + x } else { a })
+        };
+        // The same 600 units: slowly (10 a frame) near the base speed, quickly (150) at least twice as far.
+        let (slow, fast) = (total(10), total(150));
+        assert!((540..=720).contains(&slow), "{slow}");
+        assert!(fast >= slow * 2 && fast <= slow * 4 + 10, "{slow} {fast}");
     }
 
     #[test]

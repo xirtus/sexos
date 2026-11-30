@@ -401,6 +401,39 @@ impl Gpu {
                         p[pd] = v;
                     }
                 }
+                (0x027, _) => {
+                    // IMAD.HI.U32: the high word of a * b + c:c+1.
+                    assert!(!bit(73), "signed IMAD.HI");
+                    let b = src_b(&r, self) as u64;
+                    let cn = f(64, 8);
+                    let cc = reg(&r, cn) as u64 | if cn == 255 { 0 } else { (reg(&r, cn + 1) as u64) << 32 };
+                    let v = (a as u64 * b).wrapping_add(cc);
+                    set(&mut r, d, (v >> 32) as u32);
+                }
+                (_, 0x245) => {
+                    // I2FP.F32.U32 / .S32, round to nearest.
+                    assert_eq!((f(75, 2), f(84, 2)), (2, 2), "I2FP sizes");
+                    let x = reg(&r, f(32, 8));
+                    let v = if bit(74) { x as i32 as f32 } else { x as f32 };
+                    set(&mut r, d, v.to_bits());
+                }
+                (_, 0x306) => {
+                    // I2F.U32.RP: unsigned to f32, rounded up.
+                    assert_eq!((f(74, 1), f(75, 2), f(78, 2), f(84, 2)), (0, 2, 2, 2), "I2F.U32.RP fields");
+                    let x = reg(&r, f(32, 8));
+                    let mut v = x as f32;
+                    if (v as f64) < x as f64 {
+                        v = f32::from_bits(v.to_bits() + 1);
+                    }
+                    set(&mut r, d, v.to_bits());
+                }
+                (_, 0x305) => {
+                    // F2I.FTZ.U32.TRUNC.NTZ.
+                    assert_eq!((f(76, 2), f(78, 2), f(80, 1), f(84, 2)), (3, 3, 1, 2), "F2I.U32.TRUNC fields");
+                    let x = fl(reg(&r, f(32, 8)));
+                    let v = if x.is_nan() || x <= 0.0 { 0 } else if x >= 4294967296.0 { u32::MAX } else { x as u32 };
+                    set(&mut r, d, v);
+                }
                 (_, 0x308) => {
                     // MUFU: SIN/COS take revolutions. The hardware is good to about 2^-22;
                     // the simulator computes the ideal value, so tests compare with a tolerance.
@@ -830,4 +863,23 @@ fn zebra_matvec_q4k_matches_the_cpu_reference() {
     let got = cx.read(vo, 8);
     assert_close("matvec_q4k", &got[..6], &want);
     assert_eq!(&got[6..], &[0, 0], "rows past 6 untouched");
+}
+
+#[test]
+fn a_copy_under_an_if_in_a_loop_keeps_its_iteration() {
+    let spv = sex_bobbin::spirv::words_from_bytes(include_bytes!("regress/pred_copy_in_loop.spv")).unwrap();
+    let k = compile(&spv).unwrap();
+    sex_bobbin::sched::verify(&k.code).unwrap();
+    let mut cx = Ctx::new();
+    let o = cx.buffer_u32(&[0u32; 32 * 4]);
+    let mut root = Root::default();
+    root.set_buffer(0, o, 32 * 4 * 4).unwrap();
+    cx.run(&k, &mut root, [1, 1, 1]);
+    let got = cx.read(o, 32 * 4);
+    for g in 0..32u32 {
+        assert_eq!(got[g as usize], 10 + g, "x for invocation {g}");
+        for i in 0..3u32 {
+            assert_eq!(got[(32 + g * 3 + i) as usize], i + 10 + g);
+        }
+    }
 }
