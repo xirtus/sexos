@@ -493,4 +493,49 @@ mod tests {
         thread::sleep(Duration::from_millis(100));
         assert!(!state.connected.load(std::sync::atomic::Ordering::SeqCst));
     }
+
+    #[test]
+    fn second_live_app_on_same_machine_is_refused_not_flapping() {
+        use tether_proto::frame::HEARTBEAT_PONG;
+        let (listen_addr, _ctrl, state) = start_test_bridge(None);
+        let connect = || -> (TcpStream, FrameDecoder) {
+            let mut s = TcpStream::connect(&listen_addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut dec = FrameDecoder::new(true);
+            let mut hello = Vec::new();
+            hello.extend_from_slice(&MAGIC);
+            Frame::control(FrameKind::Hello, b"{\"role\":\"sexos-tether\",\"capability\":1}".to_vec()).encode(&mut hello);
+            s.write_all(&hello).unwrap();
+            let mut buf = [0u8; 4096];
+            'auth: loop {
+                let n = s.read(&mut buf).unwrap();
+                assert!(n > 0);
+                dec.push(&buf[..n]).unwrap();
+                while let Some(f) = dec.next_frame().unwrap() { if f.kind == FrameKind::AuthOk { break 'auth; } }
+            }
+            (s, dec)
+        };
+        let pong = |s: &mut TcpStream, d: &mut FrameDecoder| -> bool {
+            s.write_all(&Frame::heartbeat_ping(7).to_bytes()).unwrap();
+            let mut buf = [0u8; 4096];
+            loop {
+                while let Some(f) = d.next_frame().unwrap() {
+                    if f.kind == FrameKind::Heartbeat && f.payload[0] == HEARTBEAT_PONG { return true; }
+                }
+                match s.read(&mut buf) { Ok(0) | Err(_) => return false, Ok(n) => d.push(&buf[..n]).unwrap() }
+            }
+        };
+        // The first copy is live (it has pinged since authenticating).
+        let (mut a, mut da) = connect();
+        assert!(pong(&mut a, &mut da));
+        thread::sleep(Duration::from_millis(50));
+        // A second copy from the same machine is refused: its socket closes...
+        let (mut b, _db) = connect();
+        let mut buf = [0u8; 64];
+        b.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert!(matches!(b.read(&mut buf), Ok(0) | Err(_)), "duplicate should be closed");
+        // ...and the first keeps working.
+        assert!(pong(&mut a, &mut da), "live session must survive a duplicate");
+        assert!(state.connected.load(std::sync::atomic::Ordering::SeqCst));
+    }
 }
