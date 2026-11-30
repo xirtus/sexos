@@ -1535,6 +1535,11 @@ impl Browser {
         Some(Ok(Loaded { url: core::mem::take(&mut p.url), status: r.head.status, headers: lines, body: r.body }))
     }
 
+    // Only a top-level navigation owns the status displayed in the address bar.
+    fn loading_status(&mut self, text: &'static str) {
+        if self.in_frame.is_none() { self.status = Some(text); }
+    }
+
     fn open(&mut self, url: &str, remember: bool) {
         if self.in_frame.is_none() && self.url == "about:downloads" {
             if let Some(index) = url.strip_prefix("about:downloads?forget=").and_then(|s| s.parse::<usize>().ok()) {
@@ -1592,7 +1597,7 @@ impl Browser {
             self.abandon_video_fullscreen();
             self.fullscreen_clicks.cancel();
         }
-        if self.in_frame.is_none() { self.status = Some("Loading…"); }
+        self.loading_status("Loading…");
         self.url = String::from(url);
         // Leaving the page stops its sound and pictures, and their downloads, and its
         // frames and sockets.
@@ -1731,7 +1736,7 @@ impl Browser {
                 if pictures >= MAX_IMAGES { break; }
                 if let Some(u) = sex_html::url::resolve(&base, src) { items.push((u, sex_shields::Kind::Image, SOURCE_MAX)); pictures += 1; }
             }
-            self.status = Some("Loading…");
+            self.loading_status("Loading…");
             self.draw();
             self.prefetch(items, sex_pdx::get_ticks().saturating_add(20_000));
         }
@@ -1741,7 +1746,7 @@ impl Browser {
             let links: Vec<String> = sex_html::stylesheet_links(&dom).into_iter().take(MAX_SHEETS).filter_map(|h| sex_html::url::resolve(&base, h)).collect();
             for (i, link) in links.iter().enumerate() {
                 if i > 0 && sex_pdx::get_ticks() >= css_deadline { break; }
-                self.status = Some("Loading style…");
+                self.loading_status("Loading style…");
                 if i == 0 { self.draw(); }
                 self.next_kind = Some(sex_shields::Kind::Stylesheet);
                 if let Ok((_, body)) = self.fetch(link) {
@@ -1769,7 +1774,7 @@ impl Browser {
                     let Some(response) = self.take_prefetched(&abs, SOURCE_MAX) else { continue };
                     response
                 } else {
-                    self.status = Some("Loading pictures…");
+                    self.loading_status("Loading pictures…");
                     self.next_kind = Some(sex_shields::Kind::Image);
                     self.page_get(&abs, SOURCE_MAX)
                 };
@@ -1950,7 +1955,7 @@ impl Browser {
                 index, scripts.len(), s.source.len(), s.module as u8,
                 s.name.split(['?', '#']).next().unwrap_or(""));
             let fetched_source = if s.external && s.world == 0 && s.name.starts_with("http") {
-                self.status = Some("Loading scripts…");
+                self.loading_status("Loading scripts…");
                 self.next_kind = Some(sex_shields::Kind::Script);
                 let got = self.fetch_up_to(&s.name, SCRIPT_MAX).ok().map(|(url, body)| (text_of(&self.buf[body]), url));
                 self.buf = Vec::new();
@@ -2027,7 +2032,7 @@ impl Browser {
             if need.is_empty() { return; }
             for url in need {
                 if script.page().modules.len() >= MAX_MODULES { return; }
-                self.status = Some("Loading scripts…");
+                self.loading_status("Loading scripts…");
                 self.next_kind = Some(sex_shields::Kind::Script);
                 let body = if url.starts_with("http") {
                     self.fetch_up_to(&url, SCRIPT_MAX).ok().map(|(final_url, b)| {
