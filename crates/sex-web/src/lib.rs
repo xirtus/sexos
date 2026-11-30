@@ -1038,15 +1038,20 @@ fn filter_axis(offset: i32, source: i64, dest: i32) -> (usize, usize, u32) {
 
 fn filtered_pixel(taps: [u32; 4], fx: u32, fy: u32) -> u32 {
     let mut weights = [(256 - fx) * (256 - fy), fx * (256 - fy), (256 - fx) * fy, fx * fy];
-    let mut sum = 65536;
-    let mut alpha = 255;
-    if taps.iter().any(|&p| p >> 24 != 255) {
-        // Weight colors by coverage so a transparent texel cannot introduce a fringe.
-        for (weight, pixel) in weights.iter_mut().zip(taps) { *weight *= pixel >> 24; }
-        sum = weights.iter().sum();
-        if sum == 0 { return 0; }
-        alpha = (sum + 32768) >> 16;
+    // Video frames and JPEGs have full coverage. Fixed-point normalization saves
+    // three variable divisions per output pixel and keeps the same rounding.
+    if taps[0] & taps[1] & taps[2] & taps[3] >= 0xff00_0000 {
+        let channel = |shift: u32| -> u32 {
+            let total: u32 = (0..4).map(|i| ((taps[i] >> shift) & 255) * weights[i]).sum();
+            (total + 32768) >> 16
+        };
+        return 0xff00_0000 | (channel(16) << 16) | (channel(8) << 8) | channel(0);
     }
+    // Weight colors by coverage so a transparent texel cannot introduce a fringe.
+    for (weight, pixel) in weights.iter_mut().zip(taps) { *weight *= pixel >> 24; }
+    let sum: u32 = weights.iter().sum();
+    if sum == 0 { return 0; }
+    let alpha = (sum + 32768) >> 16;
     let channel = |shift: u32| -> u32 {
         let total: u32 = (0..4).map(|i| ((taps[i] >> shift) & 255) * weights[i]).sum();
         (total + sum / 2) / sum
