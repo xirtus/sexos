@@ -12,4 +12,4 @@ path = "src/main.rs"
 [dependencies]
 sex-std = { path = "../../crates/sex-std" }
 # The engine lives in its own repository; pinned by commit like Vegavis's core.
-zebra-cli = { git = "https://github.com/xirtus/Zebra", rev = "dcc28a0cbd1129926dea0a8aa39724a3d3663ee9" }
+zebra-cli = { git = "https://github.com/xirtus/Zebra", rev = "4fd3efc8cb5dfd3f5caa207ffd0122d2df65baf0" }

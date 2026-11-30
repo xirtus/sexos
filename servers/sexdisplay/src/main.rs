@@ -5718,8 +5718,13 @@ pub extern "C" fn _start() -> ! {
                     }
                 }
                 sex_pdx::app_lifecycle::OP_APP_TITLE => {
-                    // Only the program row that owns this surface may name it.
-                    if app_catalog::by_surface(msg.caller_pd, msg.arg0).is_some_and(|row| row.app == app_catalog::App::Program && row.shell_surface.is_none()) {
+                    // Only the program row that owns this surface may name it. The Shell
+                    // (window manager) may give a program's window its program's name
+                    // until the program names it itself, so it never reads "Program".
+                    let wm_pd = DISPLAY_WM_PD.load(core::sync::atomic::Ordering::Acquire);
+                    let by_wm = wm_pd != 0 && msg.caller_pd == wm_pd && program_title(msg.arg0).is_none()
+                        && app_catalog::INCARNATIONS.iter().any(|row| row.app == app_catalog::App::Program && row.shell_surface.is_none() && row.surface == msg.arg0);
+                    if by_wm || app_catalog::by_surface(msg.caller_pd, msg.arg0).is_some_and(|row| row.app == app_catalog::App::Program && row.shell_surface.is_none()) {
                         let mut bytes = [0u8; 16];
                         bytes[..8].copy_from_slice(&msg.arg1.to_le_bytes());
                         bytes[8..].copy_from_slice(&msg.arg2.to_le_bytes());
