@@ -10491,12 +10491,12 @@ unsafe fn program_keys(subject:sex_pdx::clipboard::Subject)->u64{
 }
 /// A program asks for desktop keys or numpad marks; only a running program can.
 unsafe fn shell_keys_message(msg:&sex_pdx::PdxMessage)->bool{
-    use sex_pdx::app_key::{OP_KEYS,DESKTOP_KEYS,KEYPAD};
+    use sex_pdx::app_key::{OP_KEYS,DESKTOP_KEYS,FUNCTION_KEYS,KEYPAD};
     if msg.type_id!=OP_KEYS{return false}
     let subject=sex_pdx::clipboard::Subject{pd:msg.caller_pd,task:msg.caller_task};
     let program=APP_CUSTODY.iter().flatten().any(|e|e.target==subject.pd&&e.task==subject.task&&!e.dead&&!e.retired
         &&app_catalog::by_surface(e.target,e.surface).is_some_and(|r|r.app==app_catalog::App::Program));
-    let flags=msg.arg0&(DESKTOP_KEYS|KEYPAD);
+    let flags=msg.arg0&(DESKTOP_KEYS|FUNCTION_KEYS|KEYPAD);
     if !program||msg.arg0!=flags||msg.arg1!=0||msg.arg2!=0{
         sex_pdx::serial_record!("[shell.keys.denied] caller={} task={}",subject.pd,subject.task);return true
     }
@@ -10882,7 +10882,8 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
                     let keypad=KEY_KEYPAD&&wants&sex_pdx::app_key::KEYPAD!=0;
                     // F11 (way out) and Scroll Lock (summon Spindle) always stay Shell's.
                     let desktop_key=matches!(code,0x0f|0x29|0x3b..=0x44|0x46|0x52|0x57|0x58|0x59)
-                        &&(code==0x57||code==0x46||wants&sex_pdx::app_key::DESKTOP_KEYS==0);
+                        &&(code==0x57||code==0x46||wants&sex_pdx::app_key::DESKTOP_KEYS==0)
+                        &&!(wants&sex_pdx::app_key::FUNCTION_KEYS!=0&&matches!(code,0x3b..=0x44|0x58));
                     // A key going up, a modifier's too, reaches the program as the press's
                     // word with down=0 (walk keys, hold-to-act tools); older programs drop it.
                     if value==0 && !desktop_key{

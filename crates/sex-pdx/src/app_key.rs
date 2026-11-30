@@ -26,6 +26,10 @@ pub const OP_KEYS: u64 = 0x62;
 /// Tab, backtick, F1-F10, F12 and Insert reach the program while it has focus,
 /// instead of Shell. F11, Scroll Lock (summon Spindle) and every Super chord stay Shell's.
 pub const DESKTOP_KEYS: u64 = 1;
+/// Only F1-F10 and F12 reach the program while it has focus (a file manager's rename,
+/// reload and panel keys); Tab, backtick, Insert and Scroll Lock stay Shell's, so focus
+/// traversal still works over it. [`DESKTOP_KEYS`] is the superset.
+pub const FUNCTION_KEYS: u64 = 4;
 /// Numpad keys arrive with [`Key::keypad`] set, so they differ from the grey arrows,
 /// Home/End, Page Up/Down, Insert and Delete that share their codes.
 pub const KEYPAD: u64 = 2;

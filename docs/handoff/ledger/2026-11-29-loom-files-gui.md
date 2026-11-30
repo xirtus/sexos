@@ -17,3 +17,6 @@ Andreas: "linen still looks really primitive not like gui yet ... I was expectin
 ## Scroll Lock stays the Shell's
 Loom asks for `DESKTOP_KEYS` (to get F2, F5, F9 and F10), which also handed it Scroll Lock. That broke "summon Spindle" while Files had focus, and the voyeur gate timed out on `ToggleSpindle`. Scroll Lock is now kept by the Shell for every program, like F11 (`servers/silk-shell/src/main.rs`; documented in `sex_pdx::app_key`). No program used Scroll Lock.
 ABI note: `DESKTOP_KEYS` no longer carries Scroll Lock (spec/abi_inputs.sha256 re-pinned).
+
+## FUNCTION_KEYS (ABI addition)
+`DESKTOP_KEYS` also handed Loom Tab, which broke Shell focus traversal (Tab / AccessFocusNext) over Files in files_home_gate. New `sex_pdx::app_key::FUNCTION_KEYS = 4`: only F1-F10 and F12 reach the program, and Tab, backtick, Insert and Scroll Lock stay Shell's. Loom asks for `FUNCTION_KEYS`. Spindle and the other terminal-like programs keep `DESKTOP_KEYS`.
