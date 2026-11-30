@@ -624,6 +624,39 @@ fn decodes_large_binary_data_url_and_checks_padding() {
 }
 
 #[test]
+fn chunked_fetch_resolves_before_eof_and_propagates_network_errors() {
+    let mut s = page("");
+    s.eval(r#"
+        async function watch() {
+            const r = await fetch('/stream');
+            console.log('headers', r.status, r.headers.get('content-type'));
+            const reader = r.body.getReader();
+            for (;;) {
+                const part = await reader.read();
+                if (part.done) break;
+                console.log('piece', Array.from(part.value).join(','));
+            }
+            console.log('closed');
+        }
+        watch().catch(e => console.log(e.name));
+    "#, "stream.js").unwrap();
+    for fail in [false, true] {
+        if fail { s.eval("watch().catch(e => console.log(e.name))", "again.js").unwrap(); }
+        let ask = s.page_mut().fetches.pop().unwrap();
+        assert!(ask.stream);
+        let id = ask.id;
+        s.page_mut().keep_head(id, "http://example.test/stream", "content-type: application/octet-stream");
+        s.dispatch(&format!("fetchstart\t{id}\t200")).unwrap();
+        assert_eq!(logs(&mut s), ["0:headers 200 application/octet-stream"]);
+        s.page_mut().keep_body(id, 200, vec![0, 255]);
+        s.dispatch(&format!("fetchchunk\t{id}\t0\t2")).unwrap();
+        assert_eq!(logs(&mut s), ["0:piece 0,255"]);
+        s.dispatch(&format!("fetchchunk\t{id}\t{}\t0", if fail { -1 } else { 1 })).unwrap();
+        assert_eq!(logs(&mut s), [if fail { "0:TypeError" } else { "0:closed" }]);
+    }
+}
+
+#[test]
 fn everyday_web_apis_are_there() {
     let mut s = page("<div id=a><my-card id=c title=hi></my-card></div>");
     s.eval(r#"

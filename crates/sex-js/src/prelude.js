@@ -5050,10 +5050,10 @@
     return String(body);
   }
   // One request to the browser; `done(status, length)` runs when it is loaded.
-  function ask(url, method, headers, body, done, credentials) {
+  function ask(url, method, headers, body, done, credentials, stream) {
     // The body first: it may add a Content-Type the header lines must carry.
     const bytes = bodyBytes(body, headers) || '';
-    const id = H(OP.FETCH, url, method, headers._lines(), bytes, credentials ? '1' : '');
+    const id = H(OP.FETCH, url, method, headers._lines(), bytes, credentials ? '1' : '', stream ? '1' : '');
     if (id === null) return null;
     fetches.set(+id, done);
     return +id;
@@ -5114,14 +5114,24 @@
       let id = null;
       // An aborted load is forgotten; the browser drops its body when it comes.
       const stop = () => { if (id !== null && fetches.delete(id)) reject(signal.reason); };
-      id = ask(url, method, headers, body, (id, status, length) => {
+      id = ask(url, method, headers, body, (id, status, length, streamingBody) => {
         if (signal) signal.removeEventListener('abort', stop);
         if (status === 0) { reject(new TypeError('Failed to fetch ' + url)); return; }
         const head = replyHead(id, url);
         const r = new Response(FROM_BROWSER, [id, status, head.url, head.headers]);
+        if (streamingBody) {
+          r._id = null;
+          r._src = streamingBody;
+          if (signal) {
+            const response = incomingBodies.get(id);
+            const abort = () => { response.controller.error(signal.reason); forgetIncoming(id); };
+            signal.addEventListener('abort', abort);
+            response.cleanup = () => signal.removeEventListener('abort', abort);
+          }
+        }
         r.redirected = head.url !== url && !url.startsWith('/') && url.indexOf('://') > 0;
         resolve(r);
-      }, credentials);
+      }, credentials, true);
       if (id === null) reject(new TypeError('Failed to fetch ' + url));
       else if (signal) signal.addEventListener('abort', stop);
     });
@@ -5160,6 +5170,35 @@
     }
   }
   withBody(Request);
+  const incomingBodies = new Map();
+  function forgetIncoming(id) {
+    const entry = incomingBodies.get(id);
+    if (entry && entry.cleanup) entry.cleanup();
+    incomingBodies.delete(id);
+  }
+  function fetchStart(id, status) {
+    const receive = fetches.get(id);
+    mseProbe(receive ? 'fetch-stream-delivered' : 'fetch-stream-discarded', id, 16);
+    if (!receive) { H(OP.FETCH_HEAD, '' + id); return; }
+    fetches.delete(id);
+    const body = new ReadableStream({
+      type: 'bytes',
+      start(controller) { incomingBodies.set(id, { controller }); },
+      cancel() { forgetIncoming(id); },
+    });
+    receive(id, status, 0, body);
+  }
+  function fetchChunk(id, end, size) {
+    const entry = incomingBodies.get(id);
+    const bytes = size ? H(OP.FETCH_BODY | 0x10000, '' + id) : null;
+    if (!entry) return;
+    if (end < 0) entry.controller.error(new TypeError('Network error while reading response'));
+    else {
+      if (bytes !== null) entry.controller.enqueue(new Uint8Array(bytes));
+      if (end) entry.controller.close();
+    }
+    if (end) forgetIncoming(id);
+  }
   function fetched(id, status, length) {
     const f = fetches.get(+id);
     if (length >= 256 * 1024) mseProbe(f ? 'large-fetch-delivered' : 'large-fetch-discarded', id + ' ' + length, 16);
@@ -6397,6 +6436,8 @@
       case 'next-timer': return nextTimer();
       case 'script-error': report(detail); return 0;
       case 'script-error-muted': log(2, ['Script error.']); notifyError(null, 'Script error.'); return 0;
+      case 'fetchstart': fetchStart(+f[1], +f[2]); return 0;
+      case 'fetchchunk': fetchChunk(+f[1], +f[2], +f[3]); return 0;
       case 'fetched': fetched(f[1], +f[2], +f[3]); return 0;
       case 'ws': wsEvent(f); return 0;
       case 'media': mediaState(f); return 0;

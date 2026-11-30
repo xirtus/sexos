@@ -142,7 +142,14 @@ struct MediaLoad {
     idle: bool,
 }
 
+struct FetchStream {
+    chunks: sex_fetch::ChunkScan,
+    bytes: usize,
+}
+
 struct Pending {
+    allow_stream: bool,
+    stream: Option<FetchStream>,
     classic: Option<sex_js::ClassicScript>,
     secure_only: bool,
     id: u32, asked: String, since: u64, begun: u64, hops: usize,
@@ -164,11 +171,20 @@ impl Pending {
 
     fn new(id: u32, method: &str, url: &str, headers: &[(&str, &str)], body: &[u8], max: usize, script: Option<&str>) -> Pending {
         Pending {
-            classic: None, id, asked: String::from(url), since: sex_pdx::get_ticks(), begun: 0, hops: 0, secure_only: false,
+            allow_stream: false, stream: None, classic: None, id, asked: String::from(url), since: sex_pdx::get_ticks(), begun: 0, hops: 0, secure_only: false,
             method: String::from(if method.is_empty() { "GET" } else { method }), url: String::from(sex_html::url::fragment(url).0),
             headers: headers.iter().map(|(k, v)| (String::from(*k), String::from(*v))).collect(), body: Vec::from(body), max, script: script.map(String::from),
             kind: None, credentials: false, preflight: false, preflight_done: false,
         }
+    }
+}
+
+fn cors_origin_allowed(head: &sex_fetch::Head, origin: &str, credentials: bool) -> bool {
+    let allowed = head.get("access-control-allow-origin").map(str::trim);
+    if credentials {
+        allowed == Some(origin) && head.get("access-control-allow-credentials").map(str::trim) == Some("true")
+    } else {
+        allowed == Some("*") || allowed == Some(origin)
     }
 }
 
@@ -1253,10 +1269,7 @@ impl Browser {
             }
         }
         if let Some(o) = cross {
-            let allowed = r.head.get("access-control-allow-origin").map(str::trim);
-            let acac = r.head.get("access-control-allow-credentials").map(str::trim) == Some("true");
-            let ok = if p.credentials { allowed == Some(o.as_str()) && acac } else { allowed == Some("*") || allowed == Some(o.as_str()) };
-            if !ok {
+            if !cors_origin_allowed(&r.head, &o, p.credentials) {
                 sex_pdx::serial_record!("[web.cors] blocked origin={} creds={} url={}", o, p.credentials as u8, p.url.split(['?', '#']).next().unwrap_or(""));
                 return Some(Err(b"The site doesn't let this page read it."));
             }
@@ -2367,6 +2380,70 @@ impl Browser {
         self.answer(&p.id, &p.method, &p.asked, p.since, result)
     }
 
+    /// Publish a final, readable chunked response as its bytes arrive. Encoded
+    /// bodies keep their existing decompressor and redirects stay in landed().
+    fn start_fetch_stream(&mut self, index: usize) {
+        let (p, exchange) = &self.fetch_going[index];
+        if !p.allow_stream || p.preflight || exchange.chunked_body().is_none() { return; }
+        let Some(head) = exchange.head() else { return };
+        // A redirect may still lead to a streamable response on the next hop.
+        if head.is_redirect() { return; }
+        // Inspect these headers once, even when the response needs whole-body decoding.
+        self.fetch_going[index].0.allow_stream = false;
+        let p = &self.fetch_going[index].0;
+        if !(200..300).contains(&head.status)
+            || head.all("content-encoding").flat_map(|v| v.split(','))
+                .any(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("identity")) { return; }
+        let Ok(target) = sex_fetch::Url::parse(&p.url) else { return };
+        let cross = p.script.as_deref().filter(|o| *o != target.origin());
+        if cross.is_some_and(|o| !cors_origin_allowed(&head, o, p.credentials)) { return; }
+        let kind = p.kind.unwrap_or(sex_shields::Kind::Xhr);
+        if (cross.is_none() || p.credentials) && cookie_ok(&self.shields, &self.top_url(kind), &target, kind) {
+            for cookie in head.all("set-cookie") { self.jar.borrow_mut().store(&target, cookie, wall()); }
+        }
+        let Doc::Scripted(script) = &mut self.doc else { return };
+        script.page_mut().keep_head(p.id, &p.url, &head.lines(true));
+        let result = script.dispatch(&alloc::format!("fetchstart\t{}\t{}", p.id, head.status));
+        sex_pdx::serial_record!("[web.fetch.stream] id={} stage=head status={} type={} ticks={}", p.id, head.status,
+            head.get("content-type").unwrap_or(""), sex_pdx::get_ticks() - p.since);
+        self.fetch_going[index].0.stream = Some(FetchStream { chunks: Default::default(), bytes: 0 });
+        if let Err(sex_js::Error::Trapped(why)) = result { sex_pdx::serial_record!("[web.script] trapped={}", why); }
+    }
+
+    /// True when the transport has completed or failed and can be removed.
+    fn deliver_fetch_stream(&mut self, index: usize, step: Result<bool, net::Error>) -> bool {
+        let (p, exchange) = &mut self.fetch_going[index];
+        let stream = p.stream.as_mut().expect("started response");
+        let mut bytes = Vec::new();
+        let result = exchange.chunked_body().ok_or(sex_fetch::Error::Malformed).and_then(|raw| {
+            stream.chunks.visit(raw, |data| {
+                if data.len() > p.max.saturating_sub(stream.bytes) { return Err(sex_fetch::Error::TooLarge); }
+                bytes.try_reserve(data.len()).map_err(|_| sex_fetch::Error::TooLarge)?;
+                bytes.extend_from_slice(data);
+                stream.bytes += data.len();
+                Ok(())
+            })
+        });
+        let end = match (step, result) {
+            (Err(_), _) | (_, Err(_)) | (Ok(true), Ok(None)) => -1,
+            (_, Ok(Some(_))) => 1,
+            _ => 0,
+        };
+        if end < 0 { exchange.cancel(&mut self.window); bytes.clear(); }
+        if end != 0 || !bytes.is_empty() {
+            let n = bytes.len();
+            if let Doc::Scripted(script) = &mut self.doc {
+                if n != 0 { script.page_mut().keep_body(p.id, 200, bytes); }
+                let _ = script.dispatch(&alloc::format!("fetchchunk\t{}\t{}\t{}", p.id, end, n));
+            }
+            if end != 0 || stream.bytes == n {
+                sex_pdx::serial_record!("[web.fetch.stream] id={} stage=body bytes={} end={} ticks={}",
+                    p.id, stream.bytes, end, sex_pdx::get_ticks() - p.since);
+            }
+        }
+        end != 0
+    }
+
     /// Loads what the page's scripts asked `fetch` and XHR for, and tells each script.
     /// Active requests stay on `Browser` (`fetch_waiting`/`fetch_going`) and are polled
     /// incrementally per tick within `FETCH_BUDGET_MS`, so `media_tick()`, audio, and
@@ -2401,8 +2478,15 @@ impl Browser {
             let mut progressed = false;
             let mut i = 0;
             while i < self.fetch_going.len() {
-                let exchange = &mut self.fetch_going[i].1;
-                let step = exchange.poll(&mut self.window);
+                let step = self.fetch_going[i].1.poll(&mut self.window);
+                if step == Ok(false) { self.start_fetch_stream(i); }
+                if self.fetch_going[i].0.stream.is_some() {
+                    progressed |= self.fetch_going[i].1.idle() == 0 || step != Ok(false);
+                    if self.deliver_fetch_stream(i, step) { self.fetch_going.remove(i); } else { i += 1; }
+                    if sex_pdx::get_ticks() >= budget { return; }
+                    continue;
+                }
+                let exchange = &self.fetch_going[i].1;
                 if let Ok(false) = step {
                     // Setup can advance and RECEIVE can return bytes before a
                     // reply is complete. Give every flow a turn, then use the
@@ -2778,6 +2862,7 @@ impl Browser {
         let mut p = Pending::new(ask.id, &ask.method, &abs, &ask.header_pairs(), &ask.body, FETCH_MAX, Some(&origin));
         p.asked = ask.url.clone();
         p.credentials = ask.credentials;
+        p.allow_stream = ask.stream;
         Err(p)
     }
 

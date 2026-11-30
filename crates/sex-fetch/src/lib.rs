@@ -283,12 +283,17 @@ pub fn chunked_end(raw: &[u8]) -> Result<Option<usize>, Error> { walk_chunks(raw
 /// Finds the end of a chunked body as it arrives, without walking the chunks already
 /// seen again (a long download stays linear).
 #[derive(Clone, Copy, Debug, Default)]
-pub struct ChunkScan { at: usize }
+pub struct ChunkScan { at: usize, emitted: usize }
 impl ChunkScan {
-    pub const fn new() -> Self { ChunkScan { at: 0 } }
+    pub const fn new() -> Self { ChunkScan { at: 0, emitted: 0 } }
     /// `raw` is the whole body so far (it only grows between calls). `Some(end)` once
     /// the last chunk and trailers are in.
     pub fn advance(&mut self, raw: &[u8]) -> Result<Option<usize>, Error> {
+        self.visit(raw, |_| Ok(()))
+    }
+    /// Delivers new payload bytes even if the network split a chunk. Framing and
+    /// trailer bytes stay in the transport. A malformed terminator errors the stream.
+    pub fn visit(&mut self, raw: &[u8], mut emit: impl FnMut(&[u8]) -> Result<(), Error>) -> Result<Option<usize>, Error> {
         loop {
             let rest = &raw[self.at..];
             let Some(nl) = find(rest, b"\r\n") else { return if rest.len() > 1024 { Err(Error::Malformed) } else { Ok(None) } };
@@ -297,12 +302,34 @@ impl ChunkScan {
             if hex.is_empty() || hex.len() > 15 { return Err(Error::Malformed); }
             let size = usize::from_str_radix(hex, 16).map_err(|_| Error::Malformed)?;
             if size == 0 { return Ok(walk_chunks(rest, None, usize::MAX)?.map(|e| self.at + e)); }
-            let next = nl + 2 + size + 2;
+            let start = nl + 2;
+            let available = size.min(rest.len() - start);
+            if available > self.emitted {
+                emit(&rest[start + self.emitted..start + available])?;
+                self.emitted = available;
+            }
+            let next = start.checked_add(size).and_then(|n| n.checked_add(2)).ok_or(Error::TooLarge)?;
             if rest.len() < next { return Ok(None); }
             if &rest[next - 2..next] != b"\r\n" { return Err(Error::Malformed); }
             self.at += next;
+            self.emitted = 0;
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn chunk_visits_emit_payload_once_at_every_split() {
+    let wire = b"4;ext=x\r\nWiki\r\n5\r\npedia\r\n0\r\nX-Test: ok\r\n\r\n";
+    let mut scan = ChunkScan::new();
+    let mut bytes = Vec::new();
+    for i in 0..=wire.len() {
+        let end = scan.visit(&wire[..i], |piece| { bytes.extend_from_slice(piece); Ok(()) }).unwrap();
+        assert_eq!(end.is_some(), i == wire.len());
+        if i == 10 { assert_eq!(bytes, b"W"); }
+    }
+    assert_eq!(bytes, b"Wikipedia");
+    assert!(ChunkScan::new().visit(b"1\r\nx!?", |_| Ok(())).is_err());
 }
 
 /// Walks a chunked body, copying the data into `out` when given.

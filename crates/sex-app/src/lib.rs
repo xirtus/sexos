@@ -2927,6 +2927,12 @@ pub mod net {
             self.head_end?;
             sex_fetch::parse_head(&self.raw).ok().flatten().map(|(h, _)| h)
         }
+        /// Chunked transport bytes received so far, including framing. The caller
+        /// uses an independent ChunkScan to deliver payload while poll tracks EOF.
+        pub fn chunked_body(&self) -> Option<&[u8]> {
+            if self.framing != Some(sex_fetch::Framing::Chunked) { return None; }
+            self.raw.get(self.head_end?..)
+        }
         /// For a reply whose body can be used as it arrives (a length or an until-close
         /// body, not compressed, not chunked): moves the body bytes that came since the
         /// last call to the end of `into` and gives the body's length, if the head said
