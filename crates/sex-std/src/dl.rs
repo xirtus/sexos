@@ -99,8 +99,13 @@ fn import(name: &[u8]) -> Option<usize> {
         fn memcmp(a: *const c_void, b: *const c_void, n: usize) -> i32;
         fn bcmp(a: *const c_void, b: *const c_void, n: usize) -> i32;
         fn strlen(s: *const c_char) -> usize;
+        /// The program's own entry: a Rust library carrying its own std names it (std's
+        /// start code does) and never calls it.
+        #[link_name = "main"]
+        fn program_main(argc: i32, argv: *const *const c_char) -> i32;
     }
     match name {
+        b"main" => return Some(program_main as *const () as usize),
         b"memcpy" => return Some(memcpy as *const () as usize),
         b"memmove" => return Some(memmove as *const () as usize),
         b"memset" => return Some(memset as *const () as usize),

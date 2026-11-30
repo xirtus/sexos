@@ -45,5 +45,21 @@ variables on two threads, the destructor at the last close, broken files refused
 serial record shows the sealed code pages. chello: `dlopen` of a missing library and
 `dlerror`. Host: `cargo test -p sex-std elf_so`.
 
-Not yet proven on SexOS: a Rust-built shared object carrying its own std (the reader
-handles its relocation kinds; it needs a build stage for a second std).
+## A Rust library with its own std
+
+`x86_64-sex-std-so.json` is the std target for shared objects (`dynamic-linking`, TLS
+model global-dynamic). A `cdylib` built with it:
+
+```
+export __CARGO_TESTS_ONLY_SRC_ROOT="$(python3 scripts/sex_std_source.py)"
+RUSTFLAGS="-C relocation-model=pic" cargo build -Z build-std=std,panic_abort \
+  -Z build-std-features=compiler-builtins-mem --target x86_64-sex-std-so.json --release
+```
+
+links (std inside, 93 KiB for a HashMap + println + thread_local test), and its dynamic
+table reads cleanly in the host test (`SEX_DL_SO=path cargo test -p sex-std elf_so`):
+only RELATIVE, JUMP_SLOT and DTPMOD64 relocations; imports are `sys_*`, `__tls_get_addr`
+and `main` (std's start code names the program's entry; the loader hands it the
+program's own). Not yet run on SexOS: that needs a build stage for the second std
+(`scripts/sexos_build_trace.sh` adds `-C link-arg=-pie` to every stage, which a shared
+object cannot take) and is the next step after this PR.

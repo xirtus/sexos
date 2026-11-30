@@ -392,7 +392,7 @@ mod tests {
         let file = std::fs::read(path).unwrap();
         let (layout, image) = loaded(&file);
         let d = Dynamic::read(&image, &layout).unwrap();
-        assert!(d.export(&image, b"dl_add").is_some() && d.export(&image, b"host_twice").is_none());
+        assert!((d.export(&image, b"dl_add").is_some() || d.export(&image, b"rust_words").is_some()) && d.export(&image, b"host_twice").is_none());
         let mut fixes = Vec::new();
         d.relocations(&image, &layout, |at, fix| { fixes.push((at, fix)); Ok(()) }).unwrap();
         assert!(fixes.iter().any(|(_, f)| matches!(f, Fix::TlsModule { symbol: 0 })) && layout.tls.is_some());
