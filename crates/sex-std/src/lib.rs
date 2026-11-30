@@ -25,7 +25,7 @@
 //!
 //! What std's Hermit port refuses on its own (`rename`, `File::set_len`,
 //! `File::sync_all`, file times, file locks, `remove_dir_all`, `canonicalize`) the
-//! build's std answers through this crate (patches/rust-std/fs_sexos.py), so plain
+//! build's std answers through this crate (patches/rust-std/std_edits.json), so plain
 //! `std::fs` is whole. `std::process::Command` starts other programs as hidden helpers or in
 //! their own windows, over `sex_app::launch`; what it carries and what not (pipes) is
 //! in [`process`].

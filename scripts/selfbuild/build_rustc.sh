@@ -105,8 +105,9 @@ from pathlib import Path
 import runpy
 import sys
 source, root = map(Path, sys.argv[1:])
+overlay = runpy.run_path(str(root / 'scripts/sex_std_source.py'))
+edits = overlay['read_edits'](overlay['EDITS_FILE'].read_bytes())
 process = source / 'library/std/src/sys/process/mod.rs'
-paths = source / 'library/std/src/sys/paths/mod.rs'
 old = '''    _ => {
         mod unsupported;
         use unsupported as imp;
@@ -122,27 +123,27 @@ if new not in text:
         raise SystemExit(f'{process}: std process anchor changed')
     process.write_text(text.replace(old, new + old))
 (process.parent / 'sexos.rs').write_bytes((root / 'patches/rust-std/process_sexos.rs').read_bytes())
-old = '''            pub use super::hermit::{getcwd, temp_dir};
-            pub use super::unsupported::{chdir, SplitPaths, split_paths, JoinPathsError, join_paths, current_exe, home_dir};'''
-prior = '''            pub use super::hermit::{chdir, getcwd, temp_dir};
-            pub use super::unsupported::{SplitPaths, split_paths, JoinPathsError, join_paths, current_exe, home_dir};'''
-new = '''            pub use super::hermit::{chdir, getcwd, temp_dir, SplitPaths, split_paths, JoinPathsError, join_paths};
-            pub use super::unsupported::{current_exe, home_dir};'''
-text = paths.read_text()
-if new not in text:
-    anchor = prior if prior in text else old
-    if text.count(anchor) != 1:
-        raise SystemExit(f'{paths}: std paths anchor changed')
-    paths.write_text(text.replace(anchor, new))
-(paths.parent / 'hermit.rs').write_bytes((root / 'patches/rust-std/paths_sexos.rs').read_bytes())
-for name, old, new in runpy.run_path(str(root / 'patches/rust-std/fs_sexos.py'))['EDITS']:
+# Older workspaces may already have either of these exports from B3.
+prior_paths = (
+    '''            pub use super::hermit::{chdir, getcwd, temp_dir};
+            pub use super::unsupported::{SplitPaths, split_paths, JoinPathsError, join_paths, current_exe, home_dir};''',
+    '''            pub use super::hermit::{chdir, getcwd, temp_dir, SplitPaths, split_paths, JoinPathsError, join_paths};
+            pub use super::unsupported::{current_exe, home_dir};''',
+)
+for name, old, new in edits:
     target = source / 'library' / name
     text = target.read_text()
     if new in text:
         continue
+    previous = new.replace('std_edits.json', 'fs_sexos.py')
+    if previous != new and previous in text:
+        old = previous
+    if name == 'std/src/sys/paths/mod.rs':
+        old = next((prior for prior in prior_paths if prior in text), old)
     if text.count(old) != 1:
-        raise SystemExit(f'{target}: std fs anchor changed')
+        raise SystemExit(f'{target}: std overlay anchor changed: {old.splitlines()[0]}')
     target.write_text(text.replace(old, new))
+(source / 'library/std/src/sys/paths/hermit.rs').write_bytes(overlay['PATHS'].read_bytes())
 PY
 
 HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
