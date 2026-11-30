@@ -146,6 +146,8 @@ pub mod op {
     pub const SOURCE_MUTED: u32 = 72;
     /// (id): the loaded bytes, once (text or, with bit 16, an ArrayBuffer).
     pub const FETCH_BODY: u32 = 67;
+    /// Drop a pending request or stop receiving its response body.
+    pub const FETCH_ABORT: u32 = 97;
     /// (id): the reply's final address, a newline, then its headers as `name: value`
     /// lines (Set-Cookie left out).
     pub const FETCH_HEAD: u32 = 68;
