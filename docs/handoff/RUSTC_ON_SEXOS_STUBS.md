@@ -39,7 +39,7 @@ on the same compiler globals; without it, a stage 1 compile aborted at
 | Signals, stack growth, jobserver, file locks | Host assumptions are scattered through compiler dependencies. | B3: record exact failing call sites from a full build and `rustc --version` gate; B1 implements required std behavior. |
 | Large program loading | `scripts/install_program.py` refuses an individual program above 64 MiB; the program store has a separate aggregate capacity. | B3: measure the final static ELF. If it exceeds 64 MiB, request a loader/store change from the kernel owner. |
 | Proc macros | They require dynamically loaded host code. | B2: prove `dlopen`/`dlsym` on a SexOS std program before the proc-macro gate. |
-| Host dylib loader | The full cross-build currently stops in `compiler/rustc_metadata/src/host_dylib.rs`: `libloading::Library` is configured out for the Hermit target (`libloading` supports Unix/Windows). No SexOS ELF exists yet. | B3: gate `host_dylib` behind a target-specific no-proc-macro path until B2 provides a real loader; then rebuild and inspect the ELF. |
+| Host dylib loader | The last full cross-build stopped in `compiler/rustc_metadata/src/host_dylib.rs`: `libloading::Library` is configured out for Hermit. Patch `0006-defer-proc-macro-dlopen.patch` now returns the normal `DylibError::DlOpen` on Hermit, with a B2 dependency message. This patch has source application proof only; the full cross-build has not been repeated. | B3: repeat the full build and inspect the ELF. B2: replace the temporary error with `sex_std::dl` after its loading gate passes. |
 
 The static-link obstacle can be reproduced without a full compiler build after
 `bash scripts/selfbuild/build_rustc.sh --prepare-only --work-dir /tmp/sexos-rustc`:
@@ -58,9 +58,18 @@ outputs for bootstrap, adds rlib outputs, and injects Cranelift directly for
 the SexOS host. The full cross-build and linked ELF inspection decide whether
 that candidate is sufficient.
 
+The direct injection is in `rustc_driver_impl`: its Hermit-only Cargo dependency
+points at `rustc_codegen_cranelift`, `interface::Config.make_codegen_backend`
+constructs that backend, and the early `-vV`/`-Cpasses=list` path does the same.
+`rustc-main` still calls `rustc_driver::main()`, so it receives this behavior
+through the driver implementation. The Cranelift crate does not import
+`rustc_driver` on Hermit, avoiding an rlib dependency cycle. Native bootstrap
+continues to use the upstream dylibs. This is a source-level design check;
+only inspection of the linked SexOS ELF can prove the final dependency set.
+
 ## Evidence still required for B3 completion
 
-1. A full pinned-source cross-build with no LLVM codegen backend in the SexOS host and no runtime dylib dependency. The latest attempt stops in `host_dylib.rs` before linking.
+1. A full pinned-source cross-build with no LLVM codegen backend in the SexOS host and no runtime dylib dependency. The last attempt stopped in `host_dylib.rs` before linking; patch `0006` has not been compiled.
 2. QEMU: `rustc --version` from the program store.
 3. QEMU: `rustc hello.rs --target x86_64-sex-app.json`, link and execute its output.
 4. Proc-macro fixture after B2, with no alternate loading mechanism.

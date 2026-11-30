@@ -36,10 +36,13 @@ reviewable slice of Path B3; it does not claim a working native compiler.
   followed by another incremental build. The latest first error is
   `compiler/rustc_metadata/src/host_dylib.rs`: `libloading::Library` is
   configured out for the Hermit target. The compiler has **not** linked.
+- Patch `0006` was checked against the same SHA-256-verified Rust source
+  archive. It gates the dynamic loader implementation off on Hermit and returns
+  `DylibError::DlOpen` for proc macros until B2 supplies `sex_std::dl`. This
+  patch has not gone through another full compiler build.
 
 ## Remaining gate
 
-The host dylib loader needs a no-proc-macro build path until B2 provides a real
-loader. Then the full cross-build, ELF dependency inspection, and `rustc
---version` QEMU gate remain. The static patch is a candidate, not a proven
+The host dylib patch still needs a full cross-build, ELF dependency inspection,
+and `rustc --version` QEMU gate. The static patch is a candidate, not a proven
 SexOS compiler. No kernel or server files changed.

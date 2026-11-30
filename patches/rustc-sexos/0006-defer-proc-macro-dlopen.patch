@@ -1,0 +1,57 @@
+# SexOS B3: report unsupported proc-macro dylib load until B2 supplies dlopen/dlsym.
+# Source: rustc-nightly-src.tar.xz, nightly-2026-07-22, SHA-256 2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b.
+--- a/compiler/rustc_metadata/src/host_dylib.rs
++++ b/compiler/rustc_metadata/src/host_dylib.rs
+@@ -1,7 +1,10 @@
++#[cfg(not(target_os = "hermit"))]
+ use std::error::Error;
+ use std::path::Path;
++#[cfg(not(target_os = "hermit"))]
+ use std::time::Duration;
+ 
++#[cfg(not(target_os = "hermit"))]
+ use rustc_fs_util::try_canonicalize;
+ use rustc_proc_macro::bridge::client::Client as ProcMacroClient;
+ use rustc_session::StableCrateId;
+@@ -9,10 +12,12 @@
+ 
+ use crate::locator::CrateError;
+ 
++#[cfg(not(target_os = "hermit"))]
+ fn format_dlopen_err(e: &(dyn std::error::Error + 'static)) -> String {
+     e.sources().map(|e| format!(": {e}")).collect()
+ }
+ 
++#[cfg(not(target_os = "hermit"))]
+ fn attempt_load_dylib(path: &Path) -> Result<libloading::Library, libloading::Error> {
+     #[cfg(target_os = "aix")]
+     if let Some(ext) = path.extension()
+@@ -40,6 +45,7 @@
+ // proc-macro DLL with `Error::LoadLibraryExW`. It is suspected that something in the
+ // system still holds a lock on the file, so we retry a few times before calling it
+ // an error.
++#[cfg(not(target_os = "hermit"))]
+ fn load_dylib(path: &Path, max_attempts: usize) -> Result<libloading::Library, String> {
+     assert!(max_attempts > 0);
+ 
+@@ -103,8 +109,20 @@
+     }
+ }
+ 
++#[cfg(target_os = "hermit")]
+ pub unsafe fn load_symbol_from_dylib<T: Copy>(
+     path: &Path,
++    _sym_name: &str,
++) -> Result<T, DylibError> {
++    Err(DylibError::DlOpen(
++        path.display().to_string(),
++        "proc-macro dylib loading requires SexOS B2 code loading".to_string(),
++    ))
++}
++
++#[cfg(not(target_os = "hermit"))]
++pub unsafe fn load_symbol_from_dylib<T: Copy>(
++    path: &Path,
+     sym_name: &str,
+ ) -> Result<T, DylibError> {
+     // Make sure the path contains a / or the linker will search for it.
