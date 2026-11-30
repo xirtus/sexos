@@ -809,11 +809,23 @@ impl Modal {
 
     /// Finish: record one undo step for the whole transform.
     pub fn confirm(&mut self, d: &mut Doc, proj: &Proj) {
+        let mut redo_snap = None;
         if !self.undo_recorded {
             self.restore(d);
+            if !self.roll && matches!(d.mode, Mode::Object | Mode::Edit) {
+                redo_snap = Some(crate::redo::Snapshot::capture(d));
+            }
             d.push_undo(if self.roll { "Roll" } else { self.mode.undo_label() });
         }
         self.apply(d, proj);
+        if let Some(snap) = redo_snap {
+            let (title, op) = match self.xf {
+                Xf::Move(delta) => ("Move", crate::redo::RedoOp::Translate { delta }),
+                Xf::Rot(axis, ang) => ("Rotate", crate::redo::RedoOp::Rotate { angle_deg: ang.to_degrees(), axis, center: self.center }),
+                Xf::Scale(f) => ("Resize", crate::redo::RedoOp::Resize { scale: Vec3::from_array(f), center: self.center }),
+            };
+            d.last_op = Some(snap.into_last_op(title, op));
+        }
         if d.mode == Mode::Pose {
             crate::anim::autokey_bones(d);
         }
