@@ -54,7 +54,7 @@ pub const FW_IDLE: u64 = 21;
 pub const FW_SENSORS: u64 = 22;
 /// `FW_DGPU`: the discrete GPUs the kernel parked in D3hot at boot, for the ACPI half of
 /// D3cold. arg = sub-op | index << 8 (index into the kernel's own list; never a free BDF).
-/// `DGPU_INFO` -> [OK, gpu bdf | port_alone << 16 | chain_len << 20 | vendor << 32,
+/// `DGPU_INFO` -> [OK, gpu bdf | port_alone << 16 | port_d0_supported << 17 | chain_len << 20 | vendor << 32,
 ///   chain bdfs 0..4 (16 bits each, root port first), chain bdfs 4..8, device id].
 /// `DGPU_PORT_D3`: the root port above it to D3hot (only when the GPU is all behind it).
 /// `DGPU_DONE`: arg2 = resources turned off, arg3 = 1 if the ACPI node was found.
@@ -66,6 +66,9 @@ pub const DGPU_PORT_D3: u64 = 1;
 pub const DGPU_DONE: u64 = 2;
 pub const DGPU_RESTORE: u64 = 3;
 pub const DGPU_PREPARE: u64 = 4;
+/// Restore the dedicated bridge after its firmware D0 methods and before child AML.
+pub const DGPU_PORT_D0: u64 = 5;
+pub const DGPU_INFO_PORT_D0: u64 = 1 << 17;
 /// `FW_CONTROL`: the next queued `CONTROL` word for the ACPI service -> [OK, word], or
 /// [UNAVAILABLE] when none is waiting.
 pub const FW_CONTROL: u64 = 24;

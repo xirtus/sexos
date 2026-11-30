@@ -482,7 +482,7 @@ fn acpi_on(aml: &Aml, dev: &AmlName) {
     wake_method(aml, dev, "_PS0");
 }
 
-struct Gpu { index: usize, gpu: Bdf, label: &'static str, chain: Vec<Bdf>, port_alone: bool }
+struct Gpu { index: usize, gpu: Bdf, label: &'static str, chain: Vec<Bdf>, port_alone: bool, port_d0_supported: bool }
 
 /// The ACPI half of one power-off; returns the nodes used, for a later power-on.
 fn gpu_off(aml: &Aml, g: &Gpu) -> (Option<AmlName>, Option<AmlName>, bool) {
@@ -532,7 +532,7 @@ fn power_off_gpus(aml: &Aml) -> Vec<Parked> {
         let len = ((info[1] >> 20) & 15) as usize;
         if len == 0 { continue; }
         let chain = (0..len.min(8)).map(|i| unpack(info[2 + i / 4] >> ((i % 4) * 16) & 0xFFFF)).collect();
-        let g = Gpu { index, gpu: unpack(info[1] & 0xFFFF), label: w::gpu_product((info[1] >> 32) as u16, info[4] as u16), chain, port_alone: (info[1] >> 16) & 1 != 0 };
+        let g = Gpu { index, gpu: unpack(info[1] & 0xFFFF), label: w::gpu_product((info[1] >> 32) as u16, info[4] as u16), chain, port_alone: (info[1] >> 16) & 1 != 0, port_d0_supported: info[1] & w::DGPU_INFO_PORT_D0 != 0 };
         let (gpu_node, port_node, gate) = gpu_off(aml, &g);
         let mut p = Parked { g, gpu_node, port_node, on: false };
         if gate && gpu_on(aml, &mut p, "gate") { gpu_park(aml, &mut p, "gate"); }
@@ -541,14 +541,23 @@ fn power_off_gpus(aml: &Aml) -> Vec<Parked> {
     parked
 }
 
-/// Power back on: firmware `_ON` (port first), then the kernel restores the headers.
-fn gpu_on(aml: &Aml, p: &mut Parked, why: &str) -> bool {
-    if p.on { serial_println!("[sexacpi.gpu] at={} action=on ok=1 already=1 by={}", p.g.gpu, why); return true; }
+/// Run each parent's D0 firmware and PCI restoration before evaluating child AML.
+fn restore_gpu(aml: &Aml, p: &Parked) -> [u64; 5] {
     bounded(|| {
         if let Some(n) = &p.port_node { acpi_on(aml, n); }
+        if p.g.port_alone && p.g.port_d0_supported {
+            let r = dgpu(w::DGPU_PORT_D0, p.g.index, 0, 0);
+            serial_println!("[gpu.wake] port_status={:#x}", r[0]);
+            if r[0] != w::OK { return r; }
+        }
         if let Some(n) = &p.gpu_node { acpi_on(aml, n); }
-    });
-    let r = dgpu(w::DGPU_RESTORE, p.g.index, 0, 0);
+        dgpu(w::DGPU_RESTORE, p.g.index, 0, 0)
+    })
+}
+
+fn gpu_on(aml: &Aml, p: &mut Parked, why: &str) -> bool {
+    if p.on { serial_println!("[sexacpi.gpu] at={} action=on ok=1 already=1 by={}", p.g.gpu, why); return true; }
+    let r = restore_gpu(aml, p);
     serial_println!("[gpu.wake] restore_status={:#x} on={} back={}", r[0], r[1], r[2]);
     p.on = r[0] == w::OK && r[1] != 0;
     let restored = p.on && r[2] != 0;
