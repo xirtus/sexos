@@ -22,6 +22,13 @@ pub const BASE_LBA: u64 = 131072;
 /// A disk smaller than this has no filesystem.
 pub const MIN_SECTORS: u64 = BASE_LBA + 262144;
 
+/// The tether's host (the developer's computer), one line `host[:port]\n`: written by
+/// Spindle when its tether is configured, readable by every program as `@/system/tether.host`
+/// (Files grants that one path, read only, to all), so a program can reach a service on the
+/// computer the person tethers to without asking for the address again.
+pub const TETHER_HOST: &[u8] = b"/system/tether.host";
+/// How a program spells [`TETHER_HOST`] (a path outside its own folder).
+pub const TETHER_HOST_SPELLED: &[u8] = b"@/system/tether.host";
 pub const STAT: u8 = 1;
 pub const LIST: u8 = 2;
 pub const MKDIR: u8 = 3;
