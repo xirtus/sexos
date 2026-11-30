@@ -142,8 +142,11 @@ def main():
         if score[1] != "ok" or score[2] != score[3] or int(score[3]) < 6:
             raise AssertionError(f"clangprobe failed: {score[0]}\n{t()[s:]}")
 
-        ex_p = g["wait"](r"\[std\.exit\] target=(\d+) task=(\d+) status=0\n", s, 120)
-        g["wait"](rf"\[display.text.committed\] target={ex_p[1]} ", 0, 60)
+        # clangprobe launches several children; only the std.exit after its
+        # aggregate score belongs to the probe itself.
+        after_score = s + score.end()
+        ex_p = g["wait"](r"\[std\.exit\] target=(\d+) task=(\d+) status=0\n", after_score, 120)
+        g["wait"](rf"\[display.text.committed\] target={ex_p[1]} ", after_score, 60)
         time.sleep(0.5)
         q.cmd("screendump", {"filename": str(a.out / "clangprobe.ppm")})
         close_win(int(ex_p[1]), int(ex_p[2]))

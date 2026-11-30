@@ -24,12 +24,19 @@ static libc++/libc++abi. No kernel or server interface changes.
   bytes, and `clangprobe` 507,864 bytes. Each passes `scripts/key_bytes.py`.
   The three use 63,159,296 bytes with sector padding and directory entries,
   fitting the 66,060,288-byte disk program store with 2,900,992 bytes free.
-- A current-image QEMU loader smoke, the QEMU compilation gate, and a full
-  image built on SexOS remain required before B7 can be called complete. An
-  older local ISO has a smaller loader and cannot validate these 55 MiB tools.
-  B1 child-process and file operations are prerequisites for `clangprobe`.
-  This ledger is a work record, not a
-  claim that those gates have passed.
+- Current-image QEMU gate passed against the master image from CI run
+  `46347967623` (source commit `111eb661b`): `clang --version` and
+  `llvm-ar --version` both exited with status 0, and `clangprobe` passed 6/6
+  checks: C11 ELF object, preprocessed x86-64 `.S` object, C++20 ELF object,
+  `llvm-ar` archive creation and member listing, plus the version check.
+  The exact command was `python3 scripts/clang_sexos_gate.py --iso
+  /Users/xmacbookm5/Projects/Sex/.worktrees/path-b-runtime-image/sexos-v1.0.0.iso
+  --source-disk /tmp/b7-blank-source.img --out /tmp/b7-clang-qemu-r2`.
+  Local evidence: `/tmp/b7-clang-qemu-r2.log` and
+  `/tmp/b7-clang-qemu-r2/clang-sexos-serial.log`.
+- The full image built natively on SexOS is still outstanding. A host
+  cross-build and a program-level QEMU compilation gate do not establish
+  that final milestone.
 
 The C catalog API is unavailable in SexOS. The wrapper's `catopen` reports an
 unavailable catalog and `catgets` preserves the caller's default message, so
