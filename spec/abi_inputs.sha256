@@ -134,7 +134,7 @@ a947e57a405316312fe334d17fdfdb2d3e6b59e708b4d61f416a4db6275ee4cb  kernel/src/app
 
 99e2089130ccb63dec906a478946d6c18939b21c2554895e49fb6789033c1ada  kernel/src/app_resource_state.rs
 
-d6d77502d3a998ed4b7a6c1209fe54c71de7426c2d4e6df5a4e4515acfb79e27  kernel/src/app_resources.rs
+a1ea50bd67e79b18ae7d66a53995220c456777c746fc9188d3d2abd08bd6bff7  kernel/src/app_resources.rs
 
 f6246b2ba9d3c3aa8354736e5a1f51f9b55972b078efa2008a9e3d0e259125b3  kernel/src/boot_display_state.rs
 
@@ -176,7 +176,7 @@ cae67c2ff9adc1e53c84114f80246865f1b7dd70b6a2718098d45738ed846fda  kernel/src/ipc
 
 7248e9c252909256fcb3706892f226b048ece543a8edaf5ec928c0e603dc5f97  kernel/src/pci_command.rs
 
-8cdd9739a8ba5588c8a352647deee819de51f598db9237c2718ca7e6e2344b02  kernel/src/service_restart.rs
+5224d3114b65cd81ba91b5917109012024086fff128e1dc21bba50c2aa44c099  kernel/src/service_restart.rs
 
 bdd336b802c5971b861cdefee87c4f5c4764d457516fdc8b97f2df7aa6158cb6  kernel/src/svm.rs
 

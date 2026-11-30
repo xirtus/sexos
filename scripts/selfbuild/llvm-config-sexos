@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
+# llvm-config wrapper for linking rustc's LLVM codegen backend (rustc_llvm /
+# rustc_codegen_llvm) against the SexOS static LLVM 22.1.8 archives produced by
+# scripts/selfbuild/build_llvm_sexos.sh.
+#
+# Environment overrides:
+#   SEXOS_LLVM_OUT_DIR   root of built LLVM artifacts (default: /tmp/sexos-llvm-out)
+set -euo pipefail
+
+PREFIX="${SEXOS_LLVM_OUT_DIR:-/tmp/sexos-llvm-out}"
+LIBDIR="$PREFIX/lib"
+INCDIR="$PREFIX/include"
+BINDIR="$PREFIX/bin"
+LIBCXX_INC="$PREFIX/libcxx/include/c++/v1"
+MUSL_INC="$PREFIX/include-c"
+VERSION="22.1.8-rust-sexos"
+
+collect_libs() {
+  local mode="$1" # names | flags | files
+  local libs=()
+  if [[ -d "$LIBDIR" ]]; then
+    while IFS= read -r f; do
+      [[ -n "$f" ]] && libs+=("$f")
+    done < <(find "$LIBDIR" -maxdepth 1 -name 'libLLVM*.a' | sort)
+  fi
+  # Fallback canonical list if queried before a full build completes (e.g. unit tests)
+  if [[ ${#libs[@]} -eq 0 ]]; then
+    for name in \
+      LLVMX86CodeGen LLVMX86AsmParser LLVMX86Desc LLVMX86Info \
+      LLVMLTO LLVMPasses LLVMipo LLVMInstrumentation LLVMVectorize \
+      LLVMLinker LLVMIRReader LLVMBitWriter LLVMBitReader LLVMAsmPrinter \
+      LLVMCodeGen LLVMTarget LLVMScalarOpts LLVMInstCombine LLVMAggressiveInstCombine \
+      LLVMTransformUtils LLVMAnalysis LLVMObject LLVMMCParser LLVMMC \
+      LLVMCore LLVMBinaryFormat LLVMTargetParser LLVMSupport LLVMDemangle; do
+      libs+=("$LIBDIR/lib${name}.a")
+    done
+  fi
+  local out=()
+  for path in "${libs[@]}"; do
+    local base
+    base="$(basename "$path")"
+    local stem="${base#lib}"
+    stem="${stem%.a}"
+    case "$mode" in
+      files) out+=("$path") ;;
+      flags) out+=("-l${stem}") ;;
+      names) out+=("lib${stem}.a") ;;
+    esac
+  done
+  printf '%s\n' "${out[*]}"
+}
+
+COMMON_FLAGS="--target=x86_64-unknown-none-elf -I$INCDIR -isystem $MUSL_INC -fPIC -msse2 -mno-avx -mno-red-zone -fno-stack-protector -ftls-model=local-exec -D_GNU_SOURCE -D__unix__=1 -D__sexos__=1 -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS"
+CXX_FLAGS="-nostdinc++ -isystem $LIBCXX_INC $COMMON_FLAGS -std=c++17 -fno-exceptions -fno-rtti -fno-c++-static-destructors -fno-use-cxa-atexit"
+
+if [[ $# -eq 0 ]]; then
+  echo "usage: llvm-config-sexos [OPTIONS...]" >&2
+  exit 1
+fi
+
+out_lines=()
+for arg in "$@"; do
+  case "$arg" in
+    --version) out_lines+=("$VERSION") ;;
+    --prefix) out_lines+=("$PREFIX") ;;
+    --bindir) out_lines+=("$BINDIR") ;;
+    --includedir) out_lines+=("$INCDIR") ;;
+    --libdir) out_lines+=("$LIBDIR") ;;
+    --cmakedir) out_lines+=("$LIBDIR/cmake/llvm") ;;
+    --host-target) out_lines+=("x86_64-unknown-hermit") ;;
+    --targets-built) out_lines+=("X86") ;;
+    --assertion-mode) out_lines+=("OFF") ;;
+    --build-mode) out_lines+=("MinSizeRel") ;;
+    --build-system) out_lines+=("cmake") ;;
+    --has-rtti) out_lines+=("NO") ;;
+    --shared-mode) out_lines+=("static") ;;
+    --link-static|--ignore-libllvm) ;;
+    --link-shared)
+      echo "llvm-config-sexos: shared libLLVM is disabled on SexOS; use --link-static" >&2
+      exit 1
+      ;;
+    --cppflags) out_lines+=("-I$INCDIR -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS") ;;
+    --cflags) out_lines+=("$COMMON_FLAGS") ;;
+    --cxxflags) out_lines+=("$CXX_FLAGS") ;;
+    --ldflags) out_lines+=("-L$LIBDIR -L$PREFIX/libcxx/lib") ;;
+    --system-libs) out_lines+=("-lc++ -lc++abi") ;;
+    --libs) out_lines+=("$(collect_libs flags)") ;;
+    --libnames) out_lines+=("$(collect_libs names)") ;;
+    --libfiles) out_lines+=("$(collect_libs files)") ;;
+    --components)
+      out_lines+=("all all-targets analysis asmparser asmprinter binaryformat bitreader bitwriter codegen core coverage demangle instcombine instrumentation ipo irreader linker lto mc mcparser object option passes scalaropts support target targetparser transformutils vectorize x86 x86asmparser x86codegen x86desc x86info")
+      ;;
+    -*)
+      echo "llvm-config-sexos: unsupported option: $arg" >&2
+      exit 1
+      ;;
+    *)
+      # Component names (e.g. x86, ipo, bitwriter, lto) are accepted; all built
+      # SexOS static LLVM archives are emitted together for static group linking.
+      ;;
+  esac
+done
+
+for line in "${out_lines[@]}"; do
+  printf '%s\n' "$line"
+done
