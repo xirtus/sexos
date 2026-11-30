@@ -105,10 +105,13 @@ pub unsafe fn note_own_launch(packed: [u64; 2]) {
 /// Binds any pending own-launch program name to the launched domain target.
 pub unsafe fn note_bound_target(target: u32) {
     let (buf, len) = core::mem::take(&mut *core::ptr::addr_of_mut!(PENDING_LAUNCH_NAME));
+    let hints = &mut *core::ptr::addr_of_mut!(TARGET_HINTS);
+    // A row is reused by later runs: the last run's name never carries over to one
+    // the Shell was not told the name of.
+    for h in hints.iter_mut().filter(|h| h.0 == target) { *h = (0, [0; NAME_MAX], 0); }
     if len == 0 {
         return;
     }
-    let hints = &mut *core::ptr::addr_of_mut!(TARGET_HINTS);
     if let Some(slot) = hints.iter_mut().find(|h| h.0 == target || h.0 == 0) {
         *slot = (target, buf, len);
     } else {
