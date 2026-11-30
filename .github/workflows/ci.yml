@@ -375,6 +375,26 @@ jobs:
         path: ${{ runner.temp }}/sexos-truth
         if-no-files-found: ignore
 
+  astra-app-targets:
+    name: Astra app bins compile for SexOS std
+    needs: changes
+    if: needs.changes.outputs.scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+      with:
+        qemu: "false"
+        media: "false"
+        limine: "false"
+        target-cache: none
+    - name: Check Assuit, Spreadeagle, Vellum, Abacus and Dreamroot bins for SexOS
+      run: |
+        for crate in assuit spreadeagle pdf abacus calendar; do
+          cargo check --locked --release -p "$crate" --target x86_64-sex-std.json -Z build-std=std,panic_abort
+        done
+
   image:
     name: Build and boot the image once (mandatory entrypoint)
     needs: changes
@@ -1254,7 +1274,7 @@ jobs:
 
   build:
     if: always()
-    needs: [changes, host, truth, image, boot, web, desktop, devices, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double]
+    needs: [changes, host, truth, astra-app-targets, image, boot, web, desktop, devices, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double]
     runs-on: ubuntu-latest
     steps:
     # Every job must pass. A job may be skipped only when the scope leaves it out:
