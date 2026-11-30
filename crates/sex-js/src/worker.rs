@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Cooperative dedicated workers. Each gets its own fuel-metered QuickJS
+//! interpreter, message queues, and Wasm module store. Its Page has no DOM.
+use crate::{op, wasm, Limits, Page, Script, Vm, QUICKJS_WASM};
+use alloc::{
+    boxed::Box,
+    collections::VecDeque,
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
+
+const WORKERS: usize = 2;
+const SOURCE_BYTES: usize = 1 << 20;
+const QUEUE_BYTES: usize = 8 << 20;
+const MESSAGE_BYTES: usize = 4 << 20;
+const MESSAGES: usize = 32;
+const TASK_FUEL: u64 = 2_000_000_000;
+const LOAD_FUEL: u64 = 800_000_000;
+const BOOT_FUEL: u64 = 1_000_000_000;
+
+#[derive(Default)]
+struct Queue {
+    bytes: usize,
+    messages: VecDeque<Vec<u8>>,
+}
+impl Queue {
+    fn push(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        if self.messages.len() >= MESSAGES
+            || bytes.len() > MESSAGE_BYTES
+            || bytes.len() > QUEUE_BYTES - self.bytes
+        {
+            return None;
+        }
+        self.messages.push_back(bytes.to_vec());
+        self.bytes += bytes.len();
+        Some(b"1".to_vec())
+    }
+    fn pop(&mut self) -> Option<Vec<u8>> {
+        let v = self.messages.pop_front()?;
+        self.bytes -= v.len();
+        Some(v)
+    }
+}
+
+struct WorkerPage {
+    clock: fn() -> u64,
+    epoch: u64,
+    url: String,
+    name: String,
+    incoming: Option<Vec<u8>>,
+    outgoing: Queue,
+    closed: bool,
+    error: String,
+    wasm: wasm::Hub,
+}
+impl Page for WorkerPage {
+    fn now_ns(&mut self) -> u64 {
+        (self.clock)()
+    }
+    fn realtime_ns(&mut self) -> u64 {
+        self.epoch.saturating_add((self.clock)())
+    }
+    fn call(&mut self, op: u32, args: &[&str]) -> Option<String> {
+        if op == op::LOG && args.first() == Some(&"2") {
+            self.error = args.get(1)?.chars().take(512).collect();
+        }
+        None
+    }
+    fn call_bytes(&mut self, operation: u32, args: &[&[u8]]) -> Option<Vec<u8>> {
+        match operation {
+            op::WASM => self.wasm.call(0, args),
+            op::WORKER => match *args.first()? {
+                b"take" => self.incoming.take(),
+                b"post" if !self.closed => self.outgoing.push(args.get(1)?),
+                b"close" => {
+                    self.closed = true;
+                    Some(b"1".to_vec())
+                }
+                b"now" => Some(((self.clock)() / 1_000_000).to_string().into_bytes()),
+                b"url" => Some(self.url.as_bytes().to_vec()),
+                b"name" => Some(self.name.as_bytes().to_vec()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+struct Worker {
+    id: u32,
+    world: u8,
+    start: Option<(WorkerPage, String)>,
+    vm: Option<Box<Script<WorkerPage>>>,
+    inbox: Queue,
+}
+fn meter(vm: &mut Script<WorkerPage>, fuel: u64) -> Result<(), String> {
+    match &mut vm.vm {
+        Vm::Wasmi(w) => w
+            .store
+            .set_fuel(fuel)
+            .map_err(|_| "Worker fuel unavailable".into()),
+        #[cfg(sexjs_native)]
+        Vm::Native(_) => Err("Expected a metered worker interpreter".into()),
+    }
+}
+
+impl Worker {
+    fn step(&mut self) -> Result<Vec<u8>, String> {
+        if let Some((page, source)) = self.start.take() {
+            let url = page.url.clone();
+            let limits = Limits {
+                memory_bytes: 40 << 20,
+                heap_bytes: 28 << 20,
+                budget_ms: 1000,
+                load_budget_ms: 2000,
+            };
+            let mut vm = Script::interpreted_realm(
+                QUICKJS_WASM,
+                page,
+                limits,
+                include_str!("worker.js"),
+                Some(BOOT_FUEL),
+            )
+            .map_err(|e| format!("Worker initialization failed: {e:?}"))?;
+            meter(&mut vm, LOAD_FUEL)?;
+            vm.eval(&source, &url)
+                .map_err(|e| format!("Worker script failed: {e:?} {}", vm.page().error))?;
+            self.vm = Some(Box::new(vm));
+        }
+        let vm = self.vm.as_mut().ok_or("Worker stopped")?;
+        meter(vm, TASK_FUEL)?;
+        if !vm.page().outgoing.messages.is_empty() {
+            return Ok(b"message".to_vec());
+        }
+        if vm.page().closed {
+            return Ok(b"closed".to_vec());
+        }
+        if let Some(packet) = self.inbox.pop() {
+            vm.page_mut().incoming = Some(packet);
+            let outcome = vm.dispatch("message");
+            if !matches!(outcome, Ok(n) if n >= 0) {
+                return Err(format!(
+                    "Worker message failed: {outcome:?} {}",
+                    vm.page().error
+                ));
+            }
+        }
+        let next = vm
+            .dispatch("tick")
+            .map_err(|e| format!("Worker interrupted: {e:?}"))?;
+        Ok(if !vm.page().outgoing.messages.is_empty() {
+            b"message".to_vec()
+        } else if vm.page().closed {
+            b"closed".to_vec()
+        } else if !self.inbox.messages.is_empty() {
+            b"0".to_vec()
+        } else {
+            next.to_string().into_bytes()
+        })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Workers {
+    next: u32,
+    list: Vec<Worker>,
+}
+impl Workers {
+    pub(crate) fn call(
+        &mut self,
+        world: u8,
+        args: &[&[u8]],
+        clock: fn() -> u64,
+        epoch: u64,
+    ) -> Option<Vec<u8>> {
+        let verb = *args.first()?;
+        if verb == b"new" {
+            let source = *args.get(1)?;
+            let url = *args.get(2)?;
+            let name = *args.get(3)?;
+            if self.list.len() >= WORKERS
+                || source.len() > SOURCE_BYTES
+                || url.len() > 2048
+                || name.len() > 256
+            {
+                return None;
+            }
+            let source = core::str::from_utf8(source).ok()?.into();
+            let id = self.next.checked_add(1)?;
+            let page = WorkerPage {
+                clock,
+                epoch,
+                url: core::str::from_utf8(url).ok()?.into(),
+                name: core::str::from_utf8(name).ok()?.into(),
+                outgoing: Default::default(),
+                incoming: None,
+                closed: false,
+                error: String::new(),
+                wasm: Default::default(),
+            };
+            self.next = id;
+            self.list.push(Worker {
+                id,
+                world,
+                start: Some((page, source)),
+                vm: None,
+                inbox: Default::default(),
+            });
+            return Some(id.to_string().into_bytes());
+        }
+        let id = core::str::from_utf8(args.get(1)?)
+            .ok()?
+            .parse::<u32>()
+            .ok()?;
+        let ix = self
+            .list
+            .iter()
+            .position(|w| w.id == id && w.world == world)?;
+        match verb {
+            b"post" => self.list[ix].inbox.push(args.get(2)?),
+            b"take" => self.list[ix].vm.as_mut()?.page_mut().outgoing.pop(),
+            b"terminate" => {
+                self.list.swap_remove(ix);
+                Some(b"1".to_vec())
+            }
+            b"pump" => match self.list[ix].step() {
+                Ok(v) => {
+                    if v == b"closed" {
+                        self.list.swap_remove(ix);
+                    }
+                    Some(v)
+                }
+                Err(e) => {
+                    self.list.swap_remove(ix);
+                    Some(format!("error\t{e}").into_bytes())
+                }
+            },
+            _ => None,
+        }
+    }
+}
