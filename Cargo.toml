@@ -5,6 +5,7 @@ members = [
     "kernel",
     "crates/denim",
     "crates/sex-ntp",
+    "crates/sex-collar",
     "servers/sexbell",
     "servers/sexacpi",
     "servers/denim",
