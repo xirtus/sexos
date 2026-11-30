@@ -69,6 +69,17 @@ only inspection of the linked SexOS ELF can prove the final dependency set.
 
 ## Evidence still required for B3 completion
 
+### Proc-macro target gap after the compiler ELF
+
+The build currently uses `x86_64-sex-std.json`. It already has PIC, but its
+`tls-model` is `local-exec` and it does not set `dynamic-linking`. A native
+proc-macro host target needs `dynamic-linking = true` and `global-dynamic` TLS,
+as `x86_64-sex-std-so.json` demonstrates. The shared crate must link with
+`-shared`, while `scripts/sexos_build_trace.sh` currently adds `-pie` to every
+unit. Keep the current compiler build target until a no-proc-macro ELF links;
+then test a separate proc-macro build and inspect its ELF relocations and
+dynamic dependencies before changing the default target or build flags.
+
 1. A full pinned-source cross-build with no LLVM codegen backend in the SexOS host and no runtime dylib dependency. The last attempt stopped in `host_dylib.rs` before linking; the shim patch has not been compiled.
 2. QEMU: `rustc --version` from the program store.
 3. QEMU: `rustc hello.rs --target x86_64-sex-app.json`, link and execute its output.

@@ -46,6 +46,11 @@ reviewable slice of Path B3; it does not claim a working native compiler.
   upstream crates and SexOS shim crates. The pinned vendor snapshot lacks `talc`,
   so this bootstrap currently uses crates.io. The SexOS std filesystem overlay
   is also applied to this compiler source.
+- The first cold build with registry access reached the SexOS compiler host,
+  then unpatched registry `target-lexicon v0.13.4` panicked at `Invalid target
+  name: 'x86_64-sex-std'`. Patch `0007` selects the two already patched pinned
+  vendor crates (`target-lexicon` and `memmap2 0.2`) through Cargo's path patch
+  mechanism. The incremental cross-build is being repeated after that fix.
 
 ## Remaining gate
 
