@@ -4779,3 +4779,42 @@ index 2d747e1..a6b5c6a 100644
          ProcessBuilder::new("fossil")
              .cwd(&path)
              .arg("open")
+diff --git a/src/sources/registry/mod.rs b/src/sources/registry/mod.rs
+index e43e61b..494b908 100644
+--- a/src/sources/registry/mod.rs
++++ b/src/sources/registry/mod.rs
+@@ -1008,7 +1008,33 @@ fn unpack(
+         }
+         // Unpacking failed
+         bytes_written += entry.size();
+-        let mut result = entry.unpack_in(parent).map_err(anyhow::Error::from);
++        #[cfg(target_os = "hermit")]
++        let mut result = {
++            // tar::Entry::unpack_in canonicalizes each parent, and
++            // Entry::unpack unconditionally restores Unix permissions. The
++            // SexOS filesystem implements neither operation. Archive entries
++            // are restricted above to files and directories under one crate
++            // root. Validate components, then write only these two types.
++            if !entry_path
++                .components()
++                .all(|part| matches!(part, std::path::Component::Normal(_)))
++            {
++                anyhow::bail!("invalid tarball path: {}", entry_path.display());
++            }
++            let destination = parent.join(&entry_path);
++            if entry.header().entry_type() == EntryType::Directory {
++                cargo_util::paths::create_dir_all(&destination).map(|_| ())
++            } else {
++                if let Some(directory) = destination.parent() {
++                    cargo_util::paths::create_dir_all(directory)?;
++                }
++                let mut file = File::create(&destination)?;
++                std::io::copy(&mut entry, &mut file)?;
++                Ok(())
++            }
++        };
++        #[cfg(not(target_os = "hermit"))]
++        let mut result = entry.unpack_in(parent).map(|_| ()).map_err(anyhow::Error::from);
+         if cfg!(windows) && restricted_names::is_windows_reserved_path(&entry_path) {
+             result = result.with_context(|| {
+                 format!(

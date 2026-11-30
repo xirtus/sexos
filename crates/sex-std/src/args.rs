@@ -32,7 +32,12 @@ pub fn join(words: &[&[u8]]) -> Vec<u8> {
     let mut line = Vec::new();
     for (i, word) in words.iter().enumerate() {
         if i > 0 { line.push(b' '); }
-        if !word.is_empty() && !word.iter().any(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'"')) {
+        // Files treats a raw @word in PREPARE as a capability grant. A
+        // compiler response file is an ordinary argument: quoting hides the
+        // marker from PREPARE, and the child's split restores it for rustc.
+        // Keep @/absolute/path bare because that spelling is a real grant.
+        let response_file = word.first() == Some(&b'@') && word.get(1) != Some(&b'/');
+        if !word.is_empty() && !response_file && !word.iter().any(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'"')) {
             line.extend_from_slice(word);
             continue;
         }
@@ -58,6 +63,8 @@ mod tests {
             assert_eq!(back.iter().map(|w| w.as_slice()).collect::<Vec<_>>(), words.to_vec(), "{}", String::from_utf8_lossy(&line));
         }
         assert_eq!(join(&[b"rg", b"x"]), b"rg x");
+        assert_eq!(join(&[b"@cargo-argfile.1"]), br#""@cargo-argfile.1""#);
+        assert_eq!(join(&[b"@/data/cargo/bundle"]), b"@/data/cargo/bundle");
     }
     #[test]
     fn words_and_quotes() {

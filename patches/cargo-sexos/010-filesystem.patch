@@ -344,10 +344,10 @@ index 28f77d6..f1fdb6b 100644
              return Err(anyhow::Error::from(e))
                  .with_context(|| format!("failed to create directory `{}`", path.display()));
 diff --git a/crates/cargo-util/src/process_builder.rs b/crates/cargo-util/src/process_builder.rs
-index 2b9a735..b8ffd1f 100644
+index 2b9a735..31bcdd3 100644
 --- a/crates/cargo-util/src/process_builder.rs
 +++ b/crates/cargo-util/src/process_builder.rs
-@@ -455,9 +455,26 @@ impl ProcessBuilder {
+@@ -455,11 +455,26 @@ impl ProcessBuilder {
      fn build_command_with_argfile(&self) -> io::Result<(Command, NamedTempFile)> {
          use std::io::Write as _;
  
@@ -357,15 +357,10 @@ index 2b9a735..b8ffd1f 100644
 +        let mut tmp = {
 +            #[cfg(target_os = "hermit")]
 +            {
-+                if let Some(cwd) = self.get_cwd().filter(|p| p.is_dir()) {
-+                    tempfile::Builder::new()
-+                        .prefix("cargo-argfile.")
-+                        .tempfile_in(cwd)?
-+                } else {
-+                    tempfile::Builder::new()
-+                        .prefix("cargo-argfile.")
-+                        .tempfile()?
-+                }
++                let cwd = self.get_cwd().map(Path::to_path_buf).unwrap_or(std::env::current_dir()?);
++                tempfile::Builder::new()
++                    .prefix("cargo-argfile.")
++                    .tempfile_in(cwd)?
 +            }
 +            #[cfg(not(target_os = "hermit"))]
 +            {
@@ -376,11 +371,18 @@ index 2b9a735..b8ffd1f 100644
 +        };
  
          let mut arg = OsString::from("@");
++        #[cfg(target_os = "hermit")]
++        arg.push(tmp.path().file_name().expect("argfile has a filename"));
++        #[cfg(not(target_os = "hermit"))]
          arg.push(tmp.path());
-@@ -515,6 +532,7 @@ impl ProcessBuilder {
+         let mut cmd = self.build_command_without_args();
+         cmd.arg(arg);
+@@ -515,6 +530,9 @@ impl ProcessBuilder {
                  }
              }
          }
++        #[cfg(target_os = "hermit")]
++        command.env("SEXOS_SHARE_FOLDER", "1");
 +        #[cfg(any(unix, windows))]
          if let Some(ref c) = self.jobserver {
              c.configure(&mut command);

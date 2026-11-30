@@ -3,15 +3,17 @@
 Status: Path B6 (`gemini/b6-cargo-sexos`), paired with Path B1 (`std` for a compiler) and
 Path B3 (`rustc` on SexOS, `docs/handoff/RUSTC_ON_SEXOS_STUBS.md`).
 
-Cross-build status: the clean patch replay produces a 16,263,488-byte static PIE Cargo ELF
+Cross-build status: the post-rebase clean patch replay produces a 16,248,128-byte static PIE Cargo ELF
 that passes `key_bytes.py`. The current CI image at commit `111eb661b` runs
 `cargo -vV` natively to `[std.exit] status=0` (host `x86_64-sex-std`, pure-Rust
-HTTP and sex-tls backends). With B3's native rustc ELF staged in `/bin/rustc`,
-Cargo's `rustc -vV` child exits status 0. Its next target-information probe
-(`rustc - --crate-name ___ --print=file-names ... --print=sysroot`) panics in
-`rustc_session/src/filesearch.rs:255`: `Failed finding sysroot: "current_dll_path is not supported on WASI"`.
-B3 owns sysroot discovery; native sparse fetch and offline build remain pending.
-The tested image also predates B1 (#959).
+HTTP and sex-tls backends). With B3's corrected native rustc ELF and five-file
+sysroot staged, native `cargo metadata --offline --locked` resolves the vendored
+two-package fixture and exits 0. Native sparse HTTP resolved, downloaded, and
+unpacked its crate with the scoped Hermit extraction path; Cargo fetch exited 0.
+Native offline build reaches `Compiling tinydep`. A scoped argfile fix launched
+rustc, which then could not see Cargo's private `/bundle` files. Cargo now
+requests B1's shared-folder launch for children; this needs a newer image.
+The tested image predates B1 (#959).
 
 Pinned upstream:
 - Toolchain: `nightly-2026-07-22` (`rustc 1.99.0-nightly (0e29c21d9 2026-07-21)`)
@@ -51,6 +53,7 @@ so these shims can shrink or disappear:
 | **File copy** | `std::fs::copy(from, to)` (`cargo_util::paths::copy`, `link_or_copy`) | Copies bytes, then fails in Hermit `std` when calling `set_permissions` (`Unsupported`) | `cargo_util::paths::copy` calls `sex_std::fs::copy` (`io::copy` without `set_permissions`) on `target_os = "hermit"` | Make `File::set_permissions` a no-op `Ok(())` or wire `fs::copy` in `std/src/sys/fs/hermit.rs` |
 | **Empty-folder `read_dir`** | `std::fs::read_dir(dir)` (`sources/directory.rs` on empty `vendor/`, `util/flock.rs` on fresh `target/`, `remove_dir_all`) | Hermit `std` treats `sys_getdents64 == 0` on first call as `Err(io::Error::from_raw_os_error(0))` | `cargo_util::paths::read_dir_entries` calls `sex_std::fs::read_dir` (treats `raw_os_error() == Some(0)` as empty `Vec`). **Note**: `walkdir` calling `std::fs::read_dir` directly on an empty subdirectory logs/skips the error in `mtime_recursive`, but fixing `read_dir` in `std` fixes `walkdir` everywhere | Fix `ReadDir` in `std/src/sys/fs/hermit.rs` when `sys_getdents64` returns `0` |
 | **Canonicalize** | `std::fs::canonicalize(p)` (`util::try_canonicalize`, `paths::strip_prefix_canonical`) | Returns `ErrorKind::Unsupported` | Calls `sex_std::fs::canonicalize` with fallback to `std::path::absolute` / `normalize_path` | Overlay `canonicalize` in `std/src/sys/fs/hermit.rs` |
+| **Registry tar extraction** | `tar::Entry::unpack_in` validates parents with `canonicalize`, then restores mtime and permissions | The current image rejects canonicalization, mtime restoration, and chmod | On Hermit only, Cargo validates normal archive path components, accepts only regular files/directories, and streams entry bytes to files without tar's metadata restoration | Supply canonicalization, timestamps, and chmod where meaningful; keep path validation when switching back to `unpack_in` |
 | **`env::split_paths` & `join_paths`** | `std::env::split_paths` / `join_paths` (`compiler/mod.rs` `add_plugin_deps` on **every** `rustc` spawn, `paths::dylib_path`, `resolve_executable`) | `patches/rust-std/paths_sexos.rs` leaves `unsupported::{split_paths, join_paths}` active — **`split_paths` panics at runtime!** | Replaced with `cargo_util::paths::{split_paths, join_paths}` using `:` separator on `not(any(unix, windows))` | Wire `unix`-style `:` `split_paths` / `join_paths` in `patches/rust-std/paths_sexos.rs` |
 | **`env::home_dir` & `current_exe`** | `std::env::home_dir()` (`crates/home`), `std::env::current_exe()` (`GlobalContext::cargo_exe`, `cargo fix`) | `unsupported::home_dir` returns `None` even when `$HOME` is set; `current_exe` returns `Err(Unsupported)` | `crates/home` checks `$HOME` and defaults to `"/"`; `from_current_exe` falls back to `"/bin/cargo"` | Return `$HOME` / `"/"` for `home_dir` and `/bin/<self>` for `current_exe` in `paths_sexos.rs` |
 | **File modification times (`filetime`)** | `Metadata::modified()` (freshness fingerprints in `compiler/fingerprint`), `filetime::set_file_times` (tarball deterministic mtime) | Reading `Metadata::modified()` works where the SexOS volume stores seconds (`DiskFS` stores 1-second resolution; `0` if unrecorded). Setting mtime (`utimensat` / `File::set_times`) is `Unsupported` | `crates/sexos-filetime` reads `Metadata::modified()` and treats `Unsupported` on `set_file_times` as `Ok(())` (Cargo already treats `set_file_time_no_err` as best-effort) | Ensure DiskFS / Files `STAT` populates sub-second or monotonic mtime on writes; optional `SET_TIMES` op |
@@ -78,14 +81,11 @@ so these shims can shrink or disappear:
 1. **Command-line length limit (`sex_pdx::fs::ARGS_MAX = 256` bytes) vs `@argfile` grant parsing**:
    - Real `rustc` invocations from `cargo` are typically 600–3,000 bytes, exceeding `sex_pdx::fs::ARGS_MAX` (256 bytes), so `sys_process_spawn_with` returns `-E2BIG` (`-7`).
    - `cargo_util::ProcessBuilder` detects `E2BIG` (`command_line_too_big`) and automatically falls back to `build_command_with_argfile`, writing arguments to `cargo-argfile.*` and passing `@<path>` to `rustc`.
-   - **Blocker for B1 to resolve**: `sex_pdx::launch::args_allowed` (`crates/sex-pdx/src/launch.rs:118`) currently treats **every** space-separated word starting with `@` as a SexOS capability grant `@/abs/path`! And if `@/data/cargo/.../cargo-argfile` is passed, `sexfiles` accepts the grant, **but** `rustc`'s argfile reader strips the leading `@` and opens `/data/cargo/.../cargo-argfile` (without `@`), which confines into `/data/rustc/data/cargo/...` instead of `/data/cargo/...`!
-   - **Recommended B1 fix** (either or both):
-     - Raise `ARGS_MAX` or pass full `argv` through the pipe run's `ENV` / `ARGS` relay block in `console_relay` (removing the 256-byte limit for pipe runs!).
-     - In `sex-std`'s `path::resolve`, when a child run holds a grant `@/data/cargo/...` (via `SET_CWD` or startup grants), resolve `/data/cargo/...` or `@argfile` transparently.
+   - `sex_pdx::launch::args_allowed` treats every raw space-separated word starting with `@` as a capability grant. B6 writes the argfile in the child CWD, passes a relative `@basename`, and has `sex_std::args::join` quote only that relative response-file word during PREPARE. The child argument splitter removes the quotes for rustc. Current-image QEMU then launched the rustc compile child; no long-argv or grant-scanner change was needed.
 
 2. **Separate per-program `/data/<name>` folders (`cargo` vs `rustc` vs linker)**:
    - `cargo` runs in `/data/cargo` (seen as `/`), while `rustc` runs in `/data/rustc`.
-   - At startup on SexOS (`src/bin/cargo/main.rs`), `cargo` switches `cwd` from `/` to `@/data/cargo` when `@/data/cargo` is accessible, so workspace/target paths derived from `cwd` carry the `@/data/cargo/...` grant prefix that `SET_CWD` hands on to `rustc`.
+   - Current-image QEMU launched rustc for `tinydep`, but its private folder could not resolve `/bundle/vendor/tinydep-0.1.0/src/lib.rs`. B6 sets `SEXOS_SHARE_FOLDER=1` on Cargo's child commands to request B1's shared-folder launch. This needs B1's `std::process`/Files implementation and a newer image for a native build pass.
    - When `rustc` spawns a standalone linker (`B5` `wild` / `lld`), `rustc` requires **child-to-child / grandchild execution** (`cargo` -> `rustc` -> `wild`), where `rustc` forwards its `@/data/cargo/...` grant via `SET_CWD` and arg grants.
 
 3. **Environment block size (`sex_pdx::console_relay::ENV_BYTES = 4096` bytes)**:

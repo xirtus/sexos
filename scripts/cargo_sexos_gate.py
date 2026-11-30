@@ -147,15 +147,19 @@ def main():
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--cargo", type=Path, default=DEFAULT_CARGO)
     p.add_argument("--rustc", type=Path, default=None)
+    p.add_argument("--rustc-sysroot", type=Path, default=None, help="B3 stage1 sysroot containing core and compiler_builtins")
     p.add_argument("--bundle-package", default=None, help="Optional in-tree package to bundle via bundle_source.py")
     p.add_argument("--version-only", action="store_true", help="Run only the native Cargo version smoke test")
     p.add_argument("--bare-store-only", action="store_true", help="Run Cargo without argv from the program store")
     p.add_argument("--reuse-staged", action="store_true", help="Reuse previously staged binaries and bundle files on the source disk")
+    p.add_argument("--sparse-only", action="store_true", help="Skip offline build and probe sparse fetch independently")
     p.add_argument("--resolution", default="1280x800")
     a = p.parse_args()
 
     if not (a.version_only or a.bare_store_only) and a.rustc is None:
         raise SystemExit("full Cargo gate requires --rustc: cargo metadata spawns rustc -vV")
+    if not (a.version_only or a.bare_store_only) and a.rustc_sysroot is None:
+        raise SystemExit("full Cargo gate requires --rustc-sysroot for target.json and pinned rlibs")
 
     if not a.cargo.exists():
         raise SystemExit(f"missing cargo ELF at {a.cargo}; build it with scripts/selfbuild/build_cargo.sh")
@@ -167,6 +171,7 @@ def main():
     # accepts only a bare name without argv. Stage Cargo at /bin/cargo first.
     served: dict[str, bytes] = {"/bin/cargo": cargo_bytes}
     store_programs = [("cargo", cargo_bytes)]
+    sysroot_files: dict[str, bytes] = {}
     need_fetch_rustc = False
     if a.rustc is not None:
         rustc_bytes = a.rustc.read_bytes()
@@ -176,6 +181,19 @@ def main():
         else:
             served["/bin/rustc"] = rustc_bytes
             need_fetch_rustc = True
+
+    if a.rustc_sysroot is not None:
+        libs = a.rustc_sysroot / "lib/rustlib/x86_64-sex-std/lib"
+        libdir = "/data/rustc/sysroot/lib/rustlib/x86_64-sex-std/lib"
+        for stem in ("core", "compiler_builtins"):
+            found = list(libs.glob(f"lib{stem}-*.rlib"))
+            if len(found) != 1 or not found[0].with_suffix(".rmeta").is_file():
+                raise SystemExit(f"expected one {stem} rlib and matching rmeta in {libs}")
+            for path in (found[0], found[0].with_suffix(".rmeta")):
+                sysroot_files[f"{libdir}/{path.name}"] = path.read_bytes()
+        sysroot_files["/data/rustc/sysroot/lib/rustlib/x86_64-sex-std/target.json"] = (
+            ROOT / "x86_64-sex-std.json"
+        ).read_bytes()
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -217,7 +235,7 @@ def main():
 
     sparse_routes, netpkg_files = make_sparse_fixture(port)
     served.update(sparse_routes)
-    for rel, content in {**bundle_files, **netpkg_files}.items():
+    for rel, content in {**bundle_files, **netpkg_files, **sysroot_files}.items():
         served["/stage" + rel] = content
 
     os.environ["SEXOS_GATE_NIC"] = "-netdev user,id=n0 -device e1000e,netdev=n0"
@@ -301,11 +319,12 @@ def main():
             print({"ok": True, "bare_store_only": True, "exit_status": int(e[3])})
             return
 
-        if not a.reuse_staged:
-            s = len(t())
-            spindle(f"fetch http://10.0.2.2:{port}/bin/cargo /bin/cargo")
-            m = g["wait"](r"\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)", s, 900)
-            assert m[1].startswith("Saved"), m[1]
+        # Even on a reused disk, refresh Cargo so a newly rebuilt patch is
+        # the program under test rather than the binary from the prior gate.
+        s = len(t())
+        spindle(f"fetch http://10.0.2.2:{port}/bin/cargo /bin/cargo")
+        m = g["wait"](r"\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)", s, 900)
+        assert m[1].startswith("Saved"), m[1]
 
         if need_fetch_rustc and not a.reuse_staged:
             s = len(t())
@@ -326,10 +345,10 @@ def main():
         dirs_created: set[str] = set()
         staged_files = (
             {"/netpkg/.cargo/config.toml": netpkg_files["/netpkg/.cargo/config.toml"]}
-            if a.reuse_staged else {**bundle_files, **netpkg_files}
+            if a.reuse_staged else {**bundle_files, **netpkg_files, **sysroot_files}
         )
         for rel in sorted(staged_files):
-            dst = "/data/cargo" + rel
+            dst = rel if rel.startswith("/data/rustc/") else "/data/cargo" + rel
             parts = dst.strip("/").split("/")[:-1]
             cur = ""
             for comp in parts:
@@ -360,22 +379,23 @@ def main():
         assert '"packages":[' in t()[s:], "cargo metadata did not emit package graph JSON"
         close_run(target, task)
 
-        # 3. `run +net cargo fetch` against live sparse HTTP registry
+        # 3. `cargo build --offline`; keep this independent of sparse fetch.
+        if not a.sparse_only:
+            s, target, task, status = run_cargo(
+                "run cargo build --offline --locked --manifest-path /bundle/Cargo.toml --config /bundle/.cargo/config.toml",
+                1800,
+            )
+            assert status == 0, f"cargo build exited {status}: {t()[s:][-2000:]}"
+            time.sleep(1)
+            q.cmd("screendump", {"filename": str(a.out / "cargo-build.ppm")})
+            close_run(target, task)
+
+        # 4. `run +net cargo fetch` against live sparse HTTP registry
         s, target, task, status = run_cargo(
             "run +net cargo fetch --manifest-path /netpkg/Cargo.toml --config /netpkg/.cargo/config.toml",
             600,
         )
         assert status == 0, f"cargo fetch exited {status}: {t()[s:][-2000:]}"
-        close_run(target, task)
-
-        # 4. `cargo build --offline`
-        s, target, task, status = run_cargo(
-            "run cargo build --offline --locked --manifest-path /bundle/Cargo.toml --config /bundle/.cargo/config.toml",
-            1800,
-        )
-        assert status == 0, f"cargo build exited {status}: {t()[s:][-2000:]}"
-        time.sleep(1)
-        q.cmd("screendump", {"filename": str(a.out / "cargo-build.ppm")})
         close_run(target, task)
 
         full_log = t()
