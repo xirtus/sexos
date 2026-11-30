@@ -144,6 +144,7 @@ struct MediaLoad {
 }
 
 struct Pending {
+    classic: Option<sex_js::ClassicScript>,
     secure_only: bool,
     id: u32, asked: String, since: u64, begun: u64, hops: usize,
     method: String, url: String, headers: Vec<(String, String)>, body: Vec<u8>, max: usize, script: Option<String>,
@@ -164,7 +165,7 @@ impl Pending {
 
     fn new(id: u32, method: &str, url: &str, headers: &[(&str, &str)], body: &[u8], max: usize, script: Option<&str>) -> Pending {
         Pending {
-            id, asked: String::from(url), since: sex_pdx::get_ticks(), begun: 0, hops: 0, secure_only: false,
+            classic: None, id, asked: String::from(url), since: sex_pdx::get_ticks(), begun: 0, hops: 0, secure_only: false,
             method: String::from(if method.is_empty() { "GET" } else { method }), url: String::from(sex_html::url::fragment(url).0),
             headers: headers.iter().map(|(k, v)| (String::from(*k), String::from(*v))).collect(), body: Vec::from(body), max, script: script.map(String::from),
             kind: None, credentials: false, preflight: false, preflight_done: false,
@@ -2307,8 +2308,13 @@ impl Browser {
     /// Source never enters fetch response storage or a page's global eval hook.
     #[inline(never)]
     fn serve_classic_scripts(&mut self) {
-        let asked = match self.doc.script() { Some(s) => core::mem::take(&mut s.page_mut().classic_scripts), None => return };
-        for ask in asked {
+        // A dynamic script can need the same DNS slot as a pending media POST.
+        // Queue it on the normal tick-driven transport so both can advance.
+        if self.fetch_going.iter().any(|(p, _)| p.classic.is_some()) || self.fetch_waiting.iter().any(|p| p.classic.is_some()) { return; }
+        loop {
+            let Some(script) = self.doc.script() else { return };
+            if script.page().classic_scripts.is_empty() { return; }
+            let ask = script.page_mut().classic_scripts.remove(0);
             if !self.doc.get().classic_script_current(&ask) { continue; }
             let base = self.url.clone();
             let Some(abs) = sex_html::url::resolve(&base, &ask.url) else { continue };
@@ -2317,34 +2323,46 @@ impl Browser {
                 let mut p = Pending::new(0, "GET", &abs, &[], &[], SCRIPT_MAX, origin.as_deref());
                 p.secure_only = sex_fetch::Url::parse(&base).is_ok_and(|u| u.secure);
                 p.kind = Some(sex_shields::Kind::Script);
-                self.http_pending(p).ok().filter(|r| {
-                    (200..300).contains(&r.status) && sex_fetch::script::allowed(&base, &r.url, &r.headers, ask.cors)
-                })
+                p.classic = Some(ask);
+                self.fetch_waiting.push(p);
+                return;
             } else {
                 let req = sex_js::FetchAsk { url: abs.clone(), ..Default::default() };
                 self.local(&req).ok().filter(|r| (200..300).contains(&r.status))
             };
-            // Navigation, frame switches, removal or src/type changes invalidate
-            // the owning document/node token, even on a same-URL reload.
-            if self.url != base || !self.doc.get().classic_script_current(&ask) { return; }
-            let ok = loaded.is_some();
-            sex_pdx::serial_record!("[web.script.source] node={} ok={} url={}", ask.node, ok as u8, abs);
-            let Some(script) = self.doc.script() else { return };
-            if let Some(r) = loaded {
-                let _ = script.dispatch(&alloc::format!("script\t{}", ask.node));
-                let muted = !ask.cors && sex_fetch::Url::parse(&r.url).is_ok_and(|to| {
-                    sex_fetch::Url::parse(&base).map_or(true, |from| from.origin() != to.origin())
-                });
-                let result = script.eval_resource(&script_text(r.body), &r.url, muted);
-                let _ = script.dispatch("script\t");
-                if let Err(sex_js::Error::Trapped(why)) = result { sex_pdx::serial_record!("[web.script] trapped={}", why); return; }
-            }
-            let _ = script.dispatch(&alloc::format!("scriptend\t{}\t{}", ask.node, ok as u8));
-            self.after_script(true);
-            // after_script also returns true for a normal repaint. Only a new
-            // document cancels the remaining resources from this batch.
-            if self.url != base || !self.doc.get().classic_script_owner(&ask) { return; }
+            self.finish_classic(&ask, loaded);
+            if !self.doc.get().classic_script_owner(&ask) { return; }
         }
+    }
+
+    fn finish_classic(&mut self, ask: &sex_js::ClassicScript, loaded: Option<Loaded>) {
+        if !self.doc.get().classic_script_current(ask) { return; }
+        let base = self.url.clone();
+        let abs = sex_html::url::resolve(&base, &ask.url).unwrap_or_else(|| ask.url.clone());
+        let loaded = loaded.filter(|r| (200..300).contains(&r.status) &&
+            (!abs.starts_with("http") || sex_fetch::script::allowed(&base, &r.url, &r.headers, ask.cors)));
+        let ok = loaded.is_some();
+        sex_pdx::serial_record!("[web.script.source] node={} ok={} url={}", ask.node, ok as u8, abs);
+        let Some(script) = self.doc.script() else { return };
+        if let Some(r) = loaded {
+            let _ = script.dispatch(&alloc::format!("script\t{}", ask.node));
+            let muted = !ask.cors && sex_fetch::Url::parse(&r.url).is_ok_and(|to| {
+                sex_fetch::Url::parse(&base).map_or(true, |from| from.origin() != to.origin())
+            });
+            let result = script.eval_resource(&script_text(r.body), &r.url, muted);
+            let _ = script.dispatch("script\t");
+            if let Err(sex_js::Error::Trapped(why)) = result { sex_pdx::serial_record!("[web.script] trapped={}", why); return; }
+        }
+        let _ = script.dispatch(&alloc::format!("scriptend\t{}\t{}", ask.node, ok as u8));
+        self.after_script(true);
+    }
+
+    fn answer_pending(&mut self, p: &Pending, result: Loaded) -> bool {
+        if let Some(ask) = &p.classic {
+            self.finish_classic(ask, Some(result));
+            return true;
+        }
+        self.answer(&p.id, &p.method, &p.asked, p.since, result)
     }
 
     /// Loads what the page's scripts asked `fetch` and XHR for, and tells each script.
@@ -2373,8 +2391,7 @@ impl Browser {
                     Err(BUSY) => { self.fetch_waiting.insert(0, p); break; }
                     Err(why) => {
                         p.log_fetch_error("start", why, p.preflight, 0);
-                        let (id, m, u, t) = (p.id, p.method.clone(), p.asked.clone(), p.since);
-                        if !self.answer(&id, &m, &u, t, failed(&p.url)) { self.cancel_fetches(); return; }
+                        if !self.answer_pending(&p, failed(&p.url)) { self.cancel_fetches(); return; }
                     }
                 }
             }
@@ -2406,7 +2423,7 @@ impl Browser {
                             p.log_fetch_error(phase, why, preflight, received);
                             failed(&p.url)
                         });
-                        if !self.answer(&p.id, &p.method, &p.asked, p.since, r) { self.cancel_fetches(); return; }
+                        if !self.answer_pending(&p, r) { self.cancel_fetches(); return; }
                     }
                 }
                 if sex_pdx::get_ticks() >= budget { return; }
