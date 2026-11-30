@@ -700,7 +700,15 @@ impl App {
                 self.spoken = None;
                 if self.settings.voice_speak { self.speak_answer(chat_id); }
             },
-            Next::Truncated => self.status = "The answer reached the token limit. Ask it to go on, or raise the limit in Settings.".into(),
+            Next::Truncated => {
+                // Nothing written at all: the question didn't fit the model's context.
+                let empty = self.entries.iter().find(|e| e.id == chat_id).and_then(|e| e.chat.messages.last()).is_some_and(|m| m.role == Role::Assistant && m.content.trim().chars().count() < 24 && m.tool_calls.is_empty());
+                self.status = if empty {
+                    "The model had no room left to answer: this chat and Vegavis's tools fill its context. Start a new chat, or start Zebra with more context (zebra serve MODEL -c 32768).".into()
+                } else {
+                    "The answer reached the token limit. Ask it to go on, or raise the limit in Settings.".into()
+                };
+            }
             Next::Failed(e) => self.status = e,
             Next::RoundLimit => self.status = format!("Vegavis stopped after {} rounds of tool calls. Ask it to continue if you want more.", vegavis_core::agent::MAX_ROUNDS),
             Next::Tools(calls) if stopped => {
@@ -1245,23 +1253,24 @@ impl App {
             let short_title: String = if title.chars().count() > 34 { format!("{}\u{2026}", title.chars().take(33).collect::<String>()) } else { title.clone() };
             ui.label(RichText::new(short_title).size(15.0).strong().color(p.text)).on_hover_text(title);
             if let Some(path) = &e.path { ui.label(RichText::new(short_path(path)).size(11.5).color(p.dim)); }
-            let folder = if e.chat.project.is_empty() { "none".to_string() } else { short_path(&e.chat.project) };
-            if ui.add_enabled(!busy, egui::Button::new(RichText::new(format!("Folder: {folder}")).size(12.5))).on_hover_text("The project folder Vegavis may read, search and edit in this chat (Ctrl+Shift+O)").clicked() { choose = true; }
+            let folder = if e.chat.project.is_empty() { "Add Folder\u{2026}".to_string() } else { format!("Folder: {}", short_path(&e.chat.project)) };
+            if ui.add_enabled(!busy, egui::Button::new(RichText::new(folder).size(12.5))).on_hover_text("The project folder Vegavis may read, search and edit in this chat (Ctrl+Shift+O)").clicked() { choose = true; }
             if undo_n > 0 && ui.add_enabled(!busy, egui::Button::new(RichText::new(format!("Undo changes ({undo_n})")).size(12.5))).on_hover_text("Put back the files the last answer changed").clicked() { undo = true; }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("\u{21BB}").on_hover_text("Reload the models").clicked() { refresh = true; }
                 let model = if e.chat.model.is_empty() { if e.chat.provider.is_empty() { models.first().cloned().unwrap_or_else(|| "Server default".into()) } else { "Default model".into() } } else { e.chat.model.clone() };
+                let model = model_name(&model);
                 let shown = if e.chat.provider.is_empty() { model } else { format!("{model}  \u{00B7}  {}", e.chat.provider) };
                 ui.add_enabled_ui(!busy, |ui| {
                     egui::ComboBox::from_id_salt("model").selected_text(RichText::new(shown).size(13.0)).width(300.0).height(420.0).show_ui(ui, |ui| {
                         ui.label(RichText::new(&local).size(11.5).strong().color(p.dim));
                         if models.is_empty() { ui.label(RichText::new(if models_state.is_empty() { "No models".into() } else { models_state.clone() }).size(12.0).weak()); }
-                        for m in &models { if ui.selectable_label(e.chat.provider.is_empty() && e.chat.model == *m, m).clicked() { pick = Some((String::new(), m.clone())); } }
+                        for m in &models { if ui.selectable_label(e.chat.provider.is_empty() && e.chat.model == *m, model_name(m)).on_hover_text(m).clicked() { pick = Some((String::new(), m.clone())); } }
                         for (name, state, list) in &groups {
                             ui.separator();
                             ui.label(RichText::new(name).size(11.5).strong().color(p.dim));
                             if list.is_empty() { ui.label(RichText::new(if state.is_empty() { "No models" } else { state.as_str() }).size(12.0).weak()); }
-                            for m in list { if ui.selectable_label(e.chat.provider == *name && e.chat.model == *m, m).clicked() { pick = Some((name.clone(), m.clone())); } }
+                            for m in list { if ui.selectable_label(e.chat.provider == *name && e.chat.model == *m, model_name(m)).on_hover_text(m).clicked() { pick = Some((name.clone(), m.clone())); } }
                         }
                     });
                 });
@@ -2032,6 +2041,15 @@ fn short_wait(secs: u64) -> String {
     if m < 60 { format!("{m} min") } else if m < 48 * 60 { format!("{} h", m.div_ceil(60)) } else { format!("{} days", m / (24 * 60)) }
 }
 
+/// A model's name as people read it: no folders or `.gguf`, and no file hashes
+/// (Ollama's blobs are `sha256-<64 hex>`).
+fn model_name(id: &str) -> String {
+    let base = id.rsplit(['/', '\\']).next().unwrap_or(id);
+    let base = base.strip_suffix(".gguf").unwrap_or(base);
+    let hex = base.strip_prefix("sha256-").or_else(|| base.strip_prefix("sha256:")).unwrap_or(base);
+    if hex.len() >= 32 && hex.chars().all(|c| c.is_ascii_hexdigit()) { "Zebra's model".into() } else { base.into() }
+}
+
 /// A typed server address as a full one: `192.168.1.177` -> `http://192.168.1.177:8080/v1`.
 fn server_url(typed: &str) -> String {
     let t = typed.trim().trim_end_matches('/');
@@ -2047,6 +2065,13 @@ fn mcp_key(s: &store::McpServer) -> String { s.key.clone() }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn model_names() {
+        assert_eq!(super::model_name("sha256-6a0746a1ec1aef3e7ec53868f220ff6e389f6f8ef87a01d77c96807de94ca2aa"), "Zebra's model");
+        assert_eq!(super::model_name("/models/unsloth--Qwen3-8B-Q4_K_M.gguf"), "unsloth--Qwen3-8B-Q4_K_M");
+        assert_eq!(super::model_name("qwen3-8b-q4_k_m"), "qwen3-8b-q4_k_m");
+    }
+
     #[test]
     fn typed_server_addresses() {
         assert_eq!(super::server_url("192.168.1.177"), "http://192.168.1.177:8080/v1");
