@@ -14487,6 +14487,12 @@ unsafe fn handle_app_surface_req_inner(surface_id: u64, title_id: u64, arg2: u64
             (400u64) << 32 | 600u64);
     }
 
+    // A program's window carries its program's name until the program gives it one.
+    if let Some(name) = bg_apps_glue::launch_title(caller_pd) {
+        let words = (u64::from_le_bytes(name[..8].try_into().unwrap()), u64::from_le_bytes(name[8..].try_into().unwrap()));
+        pdx_call(SLOT_DISPLAY, sex_pdx::app_lifecycle::OP_APP_TITLE, frame_surface, words.0, words.1);
+    }
+
     // V3 Collar: auto-create grants from manifest capability bits.
     collar_auto_grant_from_manifest(&manifest);
 
@@ -18390,6 +18396,8 @@ unsafe fn shell_program_message(msg:&sex_pdx::PdxMessage)->bool{
         }
         let(status,_)=pdx_call(store::SHELL_ROUTE_SLOT,store::OP,msg.arg0,msg.arg1,if by_program{msg.caller_pd as u64}else{0});
         PROGRAM_READING=status==0;
+        // Spindle's `run NAME` names the program: its window is called that until it names it.
+        if PROGRAM_READING&&!by_program{bg_apps_glue::note_own_launch([msg.arg0,msg.arg1]);}
         // A terminal's run reaches the network only when the terminal asks (`ssh`) and the
         // terminal itself was allowed it, as a launched child inherits it (NETWORK_RUNS).
         PROGRAM_NETWORK=status==0&&msg.arg2&store::RUN_NETWORK!=0&&(!by_program||NETWORK_RUNS.contains(&Some((msg.caller_pd,msg.caller_task))));

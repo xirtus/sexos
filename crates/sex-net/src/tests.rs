@@ -845,3 +845,61 @@ fn queries(e:&mut Engine<'static>,now:&mut u64)->Vec<(u16,Vec<u8>)>{let mut v=Ve
  }
  assert_eq!(got,Some((Address::V4(local),pa,4)));assert_eq!(&out[..4],b"ping");
 }
+
+// A server that thinks for minutes before answering (Zebra writing a reply) and a client
+// that waits in silence: both ends stay open past the 30 s timeout, which counts only
+// while something is outstanding. Then a graceful close sends everything queued before
+// the FIN, so the client reads the whole reply.
+#[test]fn loopback_server_keep_alive_outlives_silence_and_closes_gracefully(){
+ for keep in [false,true]{
+  let(mut e,mut now,_)=resolving();
+  let server=e.open_add_flow().unwrap();
+  let client=e.open_add_flow().unwrap();
+  e.open_listen(server,8991).unwrap();
+  e.open_connect(client,Address::V4([127,0,0,1]),8991).unwrap();
+  for _ in 0..16{now+=1;e.advance(now);while e.take_frame().is_some(){}if e.open_connected(server)&&e.open_state(client)==OpenState::Open{break;}}
+  assert!(e.open_connected(server));
+  if keep{e.open_keep_alive(server,true);}
+  let req=b"POST /v1/chat/completions HTTP/1.1\r\n\r\n";
+  assert_eq!(e.open_send(client,req),Ok(req.len()));
+  let mut got=Vec::new();
+  for _ in 0..16{now+=1;e.advance(now);while e.take_frame().is_some(){}let mut b=[0u8;128];let n=e.open_receive(server,&mut b).unwrap();got.extend_from_slice(&b[..n]);if got.len()==req.len(){break;}}
+  assert_eq!(&got,req);
+  // 90 s of thinking, nothing written either way.
+  for _ in 0..900{now+=100;e.advance(now);while e.take_frame().is_some(){}}
+  // Silence with nothing outstanding never ends a flow, with keep-alives or without.
+  assert_eq!(e.open_state(server),OpenState::Open,"keep-alives {keep}");
+  assert_eq!(e.open_state(client),OpenState::Open);
+  // The reply, larger than one window's worth of segments, then a graceful close.
+  let reply:Vec<u8>=(0..6000u32).map(|i|b'a'+(i%26) as u8).collect();
+  let mut at=0;let mut back=Vec::new();
+  for _ in 0..400{
+   if at<reply.len(){at+=e.open_send(server,&reply[at..]).unwrap();if at==reply.len(){e.open_shutdown(server);e.open_close(server);}}
+   now+=1;e.advance(now);while e.take_frame().is_some(){}
+   let mut b=[0u8;1500];let n=e.open_receive(client,&mut b).unwrap();back.extend_from_slice(&b[..n]);
+   if back.len()==reply.len()&&e.open_state(client)==OpenState::Closed{break;}
+  }
+  assert_eq!(back.len(),reply.len());assert_eq!(back,reply);
+ }
+}
+
+// Data a peer never acknowledges still ends the flow after 30 s: the timeout is off only
+// while nothing is outstanding.
+#[test]fn unacknowledged_data_still_times_out(){
+ let(mut e,mut now,_)=resolving();
+ let flow=e.open_add_flow().unwrap();
+ e.open_connect(flow,Address::V4(PEER_IP),9000).unwrap();
+ let mut sport=0u16;let mut seq=0u32;
+ for _ in 0..8{if let Some(f)=tick(&mut e,&mut now){if let Some(s)=parse(&f){if s.flags&2!=0{sport=u16::from_be_bytes(f.bytes[34..36].try_into().unwrap());seq=s.seq.wrapping_add(1);break;}}}}
+ assert_ne!(sport,0);
+ e.submit_frame(&tcp_for(PEER_IP,LOCAL,9000,sport,7000,seq,0x12,&[])).unwrap();
+ tick(&mut e,&mut now);
+ assert_eq!(e.open_state(flow),OpenState::Open);
+ // 60 s of quiet with nothing outstanding: still open.
+ for _ in 0..600{now+=100;e.advance(now);while e.take_frame().is_some(){}}
+ assert_eq!(e.open_state(flow),OpenState::Open,"an idle flow never times out");
+ // Data the peer never acknowledges: ended within the timeout and retries.
+ assert_eq!(e.open_send(flow,b"hello"),Ok(5));
+ for _ in 0..400{now+=100;e.advance(now);while e.take_frame().is_some(){}}
+ assert_eq!(e.open_state(flow),OpenState::Closed,"unacknowledged data times out");
+}
