@@ -103,6 +103,7 @@ descriptor heaps arrive with stage V4.
 | H2 | The H1 path as `GpuContext`/`GpuMemory` capabilities; device-lost handling | H1 | two programs at once, one faulting |
 | H3 | llama.cpp on the x17: a 7-8B Q4_K_M model in 8 GB VRAM, tokens/s logged and compared with the same model on Linux + NVIDIA's driver | V5 + H2 | benchmark receipt over the tether |
 | M1 | Model loading straight from NVMe into VRAM (below) | H2 | load time vs bounce path |
+| T1 | Tensor-core speed-selector unlock in Satin's GSP init: write the full-rate FP16/BF16/TF32 selectors during our own bring-up (no driver race — Satin owns init), so GeForce's half-rate cap is lifted. Clean-room from the register technique only; no third-party code or NVIDIA firmware in our tree. Pairs with HMMA kernels + an FP16/BF16 prefill path in Bobbin/Zebra; the unlock is worthless without them. Does nothing for Q4_K decode. | H1 (card alive) + HMMA in Bobbin | measured prefill GEMM before/after the selector write on the x17 | 
 
 ## NVMe straight into VRAM (M1)
 
