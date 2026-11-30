@@ -36,6 +36,7 @@
 
 pub mod boot;
 pub mod chip;
+pub mod display;
 pub mod elf;
 pub mod falcon;
 pub mod fw;

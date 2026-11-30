@@ -34,6 +34,7 @@ struct Sim {
     msg_slot: u32,
     cmd_read: u32,
     /// RM objects GSP-RM holds (handle, class) and every RPC function it answered.
+    display_instance: Option<u64>,
     objects: Vec<(u32, u32)>,
     calls: Vec<u32>,
 }
@@ -227,6 +228,11 @@ impl Sim {
                     rm::NV01_ROOT => { assert_eq!(r32(&body, 32), object); 0 }
                     rm::NV01_DEVICE_0 => { assert_eq!(r32(&body, 36), client, "hClientShare"); 0 }
                     rm::NV20_SUBDEVICE_0 => 0,
+                    0x73 if self.display_instance.is_some() => {
+                        assert_eq!((client, parent, object), (rm::CLIENT, rm::DEVICE, 0x0073_0000));
+                        assert_eq!(body.len(), rm::ALLOC_HDR);
+                        0
+                    }
                     _ => 0x56, // NV_ERR_INVALID_CLASS
                 };
                 let status = if known_parent { status } else { 0x1e /* NV_ERR_INVALID_OBJECT_PARENT */ };
@@ -239,6 +245,44 @@ impl Sim {
                 let status = if cmd == rm::CTRL_INTERNAL_DISPLAY_GET_STATIC_INFO && object == 0xcaf0_0002 {
                     let p = &mut body[rm::CONTROL_HDR..];
                     w32(p, 4, 0xff); w32(p, 12, 4); p[16] = 1; w32(p, 24, 0b1);
+                    0
+                } else if cmd == 0x2080_0a49 && object == 0xcaf0_0002 {
+                    assert_eq!(r32(&body, 0), 0xc1e0_0004);
+                    let p = &body[rm::CONTROL_HDR..];
+                    assert_eq!(p.len(), 24);
+                    assert_eq!((r64(p, 8), r32(p, 16), r32(p, 20)), (65536, 2, 2));
+                    self.display_instance = Some(r64(p, 0));
+                    0
+                } else if object == 0x0073_0000 && self.objects.contains(&(object, 0x73)) {
+                    assert_eq!(r32(&body, 0), rm::CLIENT);
+                    let p = &mut body[rm::CONTROL_HDR..];
+                    match cmd {
+                        0x730120 => {
+                            assert_eq!(p, &[0; 12]);
+                            w32(p, 4, 0x8000_0008);
+                        }
+                        0x730250 => {
+                            assert_eq!(p.len(), 72);
+                            assert_eq!(r32(p, 0), 0);
+                            let id = r32(p, 4);
+                            assert!(p[8..].iter().all(|b| *b == 0));
+                            if id == 8 {
+                                for (offset, value) in [(8, 1), (12, 8), (16, 2), (20, 3), (24, 0x61),
+                                                       (28, 4), (32, 7), (36, 0x46), (40, 1), (68, 2)] {
+                                    w32(p, offset, value);
+                                }
+                            } else {
+                                w32(p, 16, 5); // Malformed firmware reply.
+                            }
+                        }
+                        0x730122 => {
+                            assert_eq!(p.len(), 16);
+                            assert_eq!((r32(p, 0), r32(p, 4), r32(p, 12)), (0, 0, 0));
+                            let connected = r32(p, 8) & 8;
+                            w32(p, 8, connected);
+                        }
+                        _ => panic!("unexpected display control {cmd:#x}"),
+                    }
                     0
                 } else { 0x22 }; // NV_ERR_NOT_SUPPORTED
                 w32(&mut body, 12, status);
@@ -323,7 +367,7 @@ fn run_then(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool, after: imp
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse, fail_booter, send_init_done, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, objects: vec![], calls: vec![],
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, objects: vec![], calls: vec![],
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -382,7 +426,7 @@ fn refuses_when_wpr2_is_already_set() {
     // Without booter_unload, a stale WPR2 fails at Step::Chip with Error::Wpr2Busy.
     let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(4));
     let f = Firmware { booter_load: &bt, booter_unload: None, bootloader: &bl, gsp: &gsp };
-    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, objects: vec![], calls: vec![] };
+    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, objects: vec![], calls: vec![] };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 4096];
     let mut z: Vec<Vec<u8>> = (0..15).map(|_| vec![]).collect();
@@ -406,7 +450,7 @@ fn unloads_stale_wpr2_and_boots() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, objects: vec![], calls: vec![],
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, objects: vec![], calls: vec![],
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     sim.regs.insert(regs::PFB_WPR2_ADDR_LO, 0x70000);
@@ -435,7 +479,7 @@ fn fails_when_booter_unload_leaves_wpr2_busy() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![],
         doorbells: 0, fwsec_fuse: 0, fail_booter: true, send_init_done: true, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, objects: vec![], calls: vec![],
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, objects: vec![], calls: vec![],
     };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -486,4 +530,34 @@ fn request_layouts_match_nvidia() {
     let mut c = [0u8; rm::CONTROL_HDR + 4];
     rm::control_request(&mut c, 1, 2, 0x2080_0a01, &[7, 0, 0, 0]);
     assert_eq!([r32(&c, 0), r32(&c, 4), r32(&c, 8), r32(&c, 12), r32(&c, 16), r32(&c, 20), c[24] as u32], [1, 2, 0x2080_0a01, 0, 4, 0, 7]);
+}
+
+#[test]
+fn queries_display_common_over_the_rm_queues() {
+    use sex_gpu_nv::display::{instance_memory_params, Connector, WRITE_INST_MEM};
+
+    let (boot_result, sim, _, _) = run_then(0, false, true, |sim, t, mem, rep| {
+        let mut s = rm::Session::new(mem, rep.cmdq_seq, rep.app_version);
+        let info = s.static_info(sim, t).unwrap();
+        s.open_device(sim, t).unwrap();
+        assert!(s.open_display_common(sim, t).is_err());
+        assert!(instance_memory_params(1).is_err());
+        let params = instance_memory_params(0x1_0001_0000).unwrap();
+        s.control(sim, t, info.internal_client, info.internal_subdevice, WRITE_INST_MEM, &params).unwrap();
+        s.open_display_common(sim, t).unwrap();
+        assert_eq!(s.supported_display_mask(sim, t).unwrap(), 0x8000_0008);
+        let data = s.connector_data(sim, t, 8).unwrap();
+        assert_eq!((data.flags, data.ddc_partners, data.platform), (1, 8, 2));
+        assert_eq!(data.entries(), &[Connector { index: 3, kind: 0x61, location: 4 },
+                                     Connector { index: 7, kind: 0x46, location: 1 }]);
+        assert!(s.display_connected(sim, t, 8).unwrap());
+        assert!(!s.display_connected(sim, t, 1 << 31).unwrap());
+        assert!(s.connector_data(sim, t, 1 << 31).is_err());
+        let sent = sim.calls.len();
+        assert!(s.display_connected(sim, t, 0).is_err());
+        assert!(s.connector_data(sim, t, 3).is_err());
+        assert_eq!(sim.calls.len(), sent);
+    });
+    boot_result.unwrap();
+    assert_eq!(sim.display_instance, Some(0x1_0001_0000));
 }
