@@ -101,6 +101,15 @@ fn installs_beside_windows_without_touching_it() {
     assert_eq!(probe::classify(&mut d).unwrap(), Layout::Sexos { first: p.store.first, sectors: p.store.sectors });
     // Installing again is refused: SexOS is already there.
     assert_eq!(plan(&mut d, Mode::FreeSpace(None), &seeds(2)).unwrap_err(), Error::Exists);
+    // SexOS's own slots and store are listed as locked, never as replaceable, whatever their size.
+    let (_, parts, _) = list_partitions(&mut d).unwrap();
+    let ours: Vec<_> = parts.iter().filter(|q| q.kind == PartKind::SexOs).collect();
+    assert_eq!(ours.len(), 3, "{parts:?}");
+    for q in &ours {
+        assert!(!q.replaceable, "{q:?}");
+        assert_eq!(q.protect_reason, Some("SexOS system or store"));
+        assert!(plan(&mut d, Mode::ReplacePartition(q.index), &seeds(3)).is_err());
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 

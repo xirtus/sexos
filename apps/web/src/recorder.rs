@@ -23,6 +23,8 @@ const MAX_H: usize = crate::media::MAX_H;
 const FIRST_PICTURE_MS: u64 = 1000;
 /// A canvas that does not change still gives a picture this often.
 const STILL_MS: u64 = 1000;
+/// At stop, a picture older than this is followed by one at the end.
+const CLOSING_GAP_MS: u64 = 100;
 /// Sound more than this far behind the pictures is filled with silence.
 const SOUND_BEHIND_MS: u64 = 200;
 /// Microphone sound more than this far ahead of the pictures is left out.
@@ -155,11 +157,15 @@ impl Recorders {
                 if r.stopping { r.finish(now, out); continue; }
                 if !r.open(now, src, out) { continue; }
             }
-            if r.paused_at.is_none() && !r.stopping { r.record(now, src); }
+            // A recorder stopping after its page went keeps nothing of the new page's.
+            if r.paused_at.is_none() && r.owner == src.owner { r.record(now, src, r.stopping); }
             if r.stopping { r.finish(now, out); continue; }
             if r.live.as_ref().is_some_and(|l| l.error().is_some()) { r.fail(out); continue; }
             if r.timeslice > 0 && r.paused_at.is_none() && r.time(now) >= r.last_piece + r.timeslice {
-                r.last_piece = r.time(now);
+                // On the slice's own clock, not when this pass came: a late pass does not
+                // push every later piece back. A pass more than a slice late gives one piece.
+                let t = r.time(now);
+                r.last_piece = (r.last_piece + r.timeslice).max(t.saturating_sub(r.timeslice / 2));
                 r.piece(out);
             }
         }
@@ -224,8 +230,10 @@ impl Rec {
         }
     }
 
-    /// One pass: a picture if one is due, and the sound since the last pass.
-    fn record(&mut self, now: u64, src: &Sources) {
+    /// One pass: a picture if one is due, and the sound since the last pass. The last
+    /// pass (at stop) takes the picture shown now unless one was just taken, so the
+    /// recording's pictures run to its end even when the pass rate was low.
+    fn record(&mut self, now: u64, src: &Sources, last: bool) {
         let t = self.time(now);
         let Some(mut live) = self.live.take() else { return };
         if live.config().video.is_some() {
@@ -234,7 +242,10 @@ impl Rec {
             let still = self.last_frame.is_none_or(|l| t >= l + STILL_MS);
             let picture = if disabled { None } else { self.picture(src) };
             let fresh = picture.as_ref().is_some_and(|p| p.3) || still || disabled;
-            if fresh && self.pacer.due(at) {
+            // Not when the source went or its track ended (an empty source): no black
+            // picture at the end of a camera recording. A disabled live track stays black.
+            let closing = last && (picture.is_some() || self.video.starts_with('-')) && live.last_picture_ms().is_none_or(|l| t >= l + CLOSING_GAP_MS);
+            if closing || (fresh && self.pacer.due(at)) {
                 let begun = sex_pdx::get_ticks();
                 let r = match picture {
                     Some((px, w, h, _)) => live.picture(px, w, h, at),

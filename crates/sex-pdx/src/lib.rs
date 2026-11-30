@@ -1352,6 +1352,7 @@ pub mod program_code;
 pub mod power;
 pub mod denim;
 pub mod touchpad;
+pub mod pointer_settings;
 pub mod program_threads;
 pub mod endpoint;
 pub mod fs;

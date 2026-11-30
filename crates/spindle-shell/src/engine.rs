@@ -89,7 +89,7 @@ pub struct Engine {
     aliases: BTreeMap<String, String>,
     pending: Option<Box<Exec>>,
     last_exit: i32,
-    /// Active terminal visual theme & font metadata (for `fastfetch`).
+    /// Active terminal visual theme & font metadata (for `fetch`).
     pub theme_name: String,
     pub font_name: String,
     /// ANSI colours in rendered output and errors.

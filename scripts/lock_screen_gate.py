@@ -14,7 +14,7 @@ def first_start(g,q,t,s):
  """Settings opens with first-start setup on a fresh disk: keep the defaults, no
  password, never idle."""
  g['wait'](r'\[settings.setup\] step=start',s,120);time.sleep(1)
- for step in ('Layout','Zone','Password'):
+ for step in ('Layout','Zone','Account'):
   q.key('ret');g['wait'](rf'\[settings.setup\] step={step} ok=1',s,120)
  q.key('down');time.sleep(.2);q.key('down');time.sleep(.2);q.key('ret');g['wait'](r'\[settings.setup\] step=Idle ok=1',s,60)
 def main():

@@ -13,7 +13,7 @@
 //!
 //! Each line the other side sends back is run as if typed, and shown first as
 //! `remote> LINE`, so the person sees every command. A few commands that write disks or
-//! boot entries (`install go`, `format`) are refused from the tether: those stay the
+//! boot entries (`graft go` and its old name `install go`, `format`) are refused from the tether: those stay the
 //! person's to type. `update` is allowed: Files applies only an image signed by this
 //! system's release key, newer than it, into the other slot, tried once with fallback. `tether off` or closing Spindle ends it; `tether`
 //! alone says whether it is up. The host side is `scripts/tether_host.py`.
@@ -368,8 +368,8 @@ fn parse_port(digits: &[u8]) -> Option<u16> {
 pub fn refused(line: &[u8]) -> bool {
     let mut words = line.split(|b| b.is_ascii_whitespace()).filter(|w| !w.is_empty());
     match words.next() {
-        // Files runs the install when `go` is any of its words.
-        Some(b"install") => words.any(|w| w == b"go"),
+        // Files runs the graft when `go` is any of its words (`install` is its old name).
+        Some(b"graft") | Some(b"install") => words.any(|w| w == b"go"),
         Some(b"format") | Some(b"mkfs") => true,
         _ => false,
     }

@@ -10912,6 +10912,7 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
         }
         desktop_keys::Action::SwitchEnd(keep)=>{switcher_end(keep);true}
         desktop_keys::Action::Volume(step)=>{volume_key(step);true}
+        desktop_keys::Action::Brightness(up)=>{brightness_key(up);true}
         desktop_keys::Action::MicVolume(step)=>{mic_volume_key(step);true}
         desktop_keys::Action::Bluetooth=>bt_panel::toggle_power(),
         desktop_keys::Action::Close=>{
@@ -11307,6 +11308,12 @@ unsafe fn volume_key(step:i8) {
 }
 /// A microphone mute or gain key: Bell updates the mic state and answers with the
 /// master state word, shown in the panel OSD. `step` 0 toggles mic mute.
+/// A brightness key: the GPU's own backlight (Intel eDP: ACPI only asks a graphics
+/// driver), and ACPI for panels the firmware drives itself.
+unsafe fn brightness_key(up:bool) {
+    let _=pdx_call(SLOT_DISPLAY,sex_pdx::power::OP_DISPLAY_BACKLIGHT,up as u64,0,0);
+    let _=laptop_command(if up{Command::BrightnessUp}else{Command::BrightnessDown});
+}
 unsafe fn mic_volume_key(step:i8) {
     use sex_pdx::sound_mixer as mixer;
     let (action,a)=if step==0{(mixer::MUTE_MIC,2)}else{(mixer::STEP_MIC,step as i64 as u64)};
@@ -12617,7 +12624,10 @@ fn point_in_surface(px: i32, py: i32, sid: u64) -> bool {
                 return false;
             }
             _ => {
-                serial_println!("[shell.surface.unknown.reject] point_in_surface id={}", sid);
+                static LAST_UNKNOWN: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+                if LAST_UNKNOWN.swap(sid, core::sync::atomic::Ordering::Relaxed) != sid {
+                    serial_println!("[shell.surface.unknown.reject] point_in_surface id={}", sid);
+                }
                 return false;
             }
         };
@@ -12647,7 +12657,12 @@ fn surface_is_alive(sid: u64) -> bool {
         SURFACE_ID_BELL     => unsafe { BELL_ACTIVE },
         SURFACE_ID_SCENE_SETTINGS => unsafe { SCENE_SETTINGS_ACTIVE },
         _ => {
-            serial_println!("[shell.surface.unknown.reject] surface_is_alive id={}", sid);
+            // Asked every frame for a surface that went away: log it once per surface,
+            // or it pushes everything else out of the kernel's log tail.
+            static LAST_UNKNOWN: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+            if LAST_UNKNOWN.swap(sid, core::sync::atomic::Ordering::Relaxed) != sid {
+                serial_println!("[shell.surface.unknown.reject] surface_is_alive id={}", sid);
+            }
             false
         }
     }
@@ -18252,6 +18267,11 @@ fn launch_exit_subject(child:u32,child_task:u32,status:Option<u32>,caller:u32,ca
 /// A program's `OP_LAUNCH`, `OP_KILL` or `OP_EXIT`.
 unsafe fn shell_launch_message(msg:&sex_pdx::PdxMessage)->bool{
     use sex_pdx::{launch,program_store as store};
+    // A terminal handed the console a line (Files' desk checked it may): wake the console.
+    if msg.type_id==sex_pdx::console_relay::OP_CONSOLE_WAKE{
+        if program_run(msg.caller_pd).is_some_and(|(_,task)|launch_caller_task(task,msg.caller_task)){let _=pdx_call(spindle_route_slot(),sex_pdx::console_relay::OP_CONSOLE_WAKE,0,0,0);}
+        return true;
+    }
     if !matches!(msg.type_id,launch::OP_LAUNCH|launch::OP_KILL|launch::OP_EXIT){return false}
     // A child's last word may come after its run ended: the kernel stamps who sent it.
     if msg.type_id==launch::OP_EXIT{

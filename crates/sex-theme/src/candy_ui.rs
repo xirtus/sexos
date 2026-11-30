@@ -2,7 +2,7 @@
 //! Shared Candy Lavender UI widget & surface drawing helpers for pixel-buffer apps.
 //!
 //! Pure integer `#![no_std]` routines (no heap, no floats) operating on `0x00RRGGBB`
-//! row-major pixel buffers so every native SexOS app (Mesh, Flash, SexShop, Calendar,
+//! row-major pixel buffers so every native SexOS app (Mesh, Flash, Patchwork, Dreamroot,
 //! Gossip, etc.) shares the exact same smooth anti-aliased rounded Candy Lavender
 //! chrome as SilkBar and SexDisplay.
 

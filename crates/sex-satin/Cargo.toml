@@ -1,0 +1,12 @@
+[package]
+name = "sex-satin"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later OR MIT"
+description = "Satin: SexOS's Vulkan compute driver core for NVIDIA Ampere (QMD, push buffers, GPFIFO, heaps)"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+sex-bobbin = { path = "../sex-bobbin" }

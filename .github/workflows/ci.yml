@@ -91,6 +91,8 @@ jobs:
       run: bash scripts/kms_host_gate.sh
     - name: NVIDIA GSP-RM boot (GA104 firmware, VBIOS/FWSEC, WPR2 layout, RPC queues, simulated GPU) on the host
       run: bash scripts/nvidia_gsp_host_gate.sh
+    - name: Satin Vulkan compute and Bobbin sm_86 compiler (simulated GA104, nvdisasm oracle) on the host
+      run: SATIN_ORACLE=required bash scripts/satin_host_gate.sh
     - name: Hot-plug slots and window planning for docks and eGPUs on the host
       run: bash scripts/hotplug_host_gate.sh
     - name: sexdrive DMA lifetime and zero-copy reads on the host
@@ -215,6 +217,8 @@ jobs:
         cargo test --locked -p sex-pdx --test a11y
     - name: Screen sharing wire, picker layout, bank and Shell custody on the host
       run: cargo test --locked -p sex-pdx --test screen_share
+    - name: Tatami settings pages and pointer settings wire on the host
+      run: cargo test --locked -p settings && cargo test --locked -p sex-pdx --test pointer_settings
     - name: Denim page compression (compressed RAM codec)
       run: cargo test --locked -p denim
     - name: SNTP client codec (network time)
@@ -245,6 +249,8 @@ jobs:
       run: cargo test --locked -p sex-mail
     - name: SexOS filesystem check and repair (injected faults)
       run: cargo test --locked --release -p sexfs --features repair --lib
+    - name: SexOS filesystem against a model, power cuts and the overwrite regression (negative controls)
+      run: bash scripts/sexfs_host_gate.sh
     - name: Corset disks, GPT editor, FAT32/exFAT/SexFS formatters, SMART and BDSM encryption on the host
       run: bash scripts/corset_host_gate.sh
     - name: Corset plans (step sentences, typed-name confirmation, re-read before apply, write order) on the host
@@ -445,6 +451,14 @@ jobs:
       run: |
         truncate -s 1G "$RUNNER_TEMP/blank-programs.img"
         python3 scripts/program_std_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/programs-std"
+    - name: Zebra LLM engine (pull over the network, info, OpenAI API serve)
+      run: |
+        # Zebra's tiny-llama test model, made by Zebra's own fixture script at the pinned commit.
+        rev=$(sed -nE 's/^zebra-cli = .*rev = "([0-9a-f]+)".*/\1/p' apps/zebra/Cargo.toml)
+        git clone --quiet https://github.com/xirtus/Zebra "$RUNNER_TEMP/zebra-src" && git -C "$RUNNER_TEMP/zebra-src" checkout --quiet "$rev"
+        python3 -m pip install --quiet --user --break-system-packages gguf==0.19.0 numpy
+        python3 "$RUNNER_TEMP/zebra-src/scripts/make_fixtures.py"
+        python3 scripts/program_zebra_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --model "$RUNNER_TEMP/zebra-src/crates/zebra/tests/fixtures/tiny-llama.gguf" --out "$RUNNER_TEMP/sexos-runtime/zebra"
     - name: Voyeur search (2+2, two providers, a setting page, a file word from Loom, browser history)
       run: python3 scripts/voyeur_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-programs.img" --out "$RUNNER_TEMP/sexos-runtime/voyeur"
     - name: Mesh (busy program, end it, Jot's grant, capability graph)
@@ -928,7 +942,10 @@ jobs:
         SEXOS_GATE_MEMORY=1G python3 scripts/denim_double_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/double-source.img" --out "$RUNNER_TEMP/sexos-proof/double-1g"
     - name: Heap over twice the RAM at 12 GiB
       if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-      run: SEXOS_GATE_MEMORY=12G python3 scripts/denim_double_gate.py --minutes 300 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/double-source.img" --out "$RUNNER_TEMP/sexos-proof/double-12g"
+      run: |
+        if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+        if [ ! -w /dev/kvm ]; then echo '[denim.double] 12 GiB proof requires KVM on this runner'; exit 1; fi
+        SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host SEXOS_GATE_MEMORY=12G python3 -u scripts/denim_double_gate.py --minutes 300 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/double-source.img" --out "$RUNNER_TEMP/sexos-proof/double-12g"
     - name: Preserve evidence
       if: always()
       uses: actions/upload-artifact@v4

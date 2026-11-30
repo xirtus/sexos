@@ -3737,12 +3737,40 @@ fn draw_cursor_z_top(fb: *mut u32, w: usize, h: usize, total_pixels: usize, save
 /// Show the pointer on the Intel cursor plane; false when it must be drawn
 /// into the frame (no plane, magnifier zooming it, screen off shading it).
 fn hw_cursor(x: usize, y: usize, scale: usize) -> bool {
+    unsafe { HW_CURSOR_SCALE = 0; }
     let Some(gpu) = (unsafe { (*core::ptr::addr_of_mut!(INTEL)).as_mut() }) else { return false };
     if x == usize::MAX || sex_pdx::access_view::active() || sex_pdx::screen_state::mode() == sex_pdx::screen_state::OFF {
         gpu.hide_cursor();
         return false;
     }
-    gpu.cursor(x, y, scale, &CURSOR_ARROW_BITMAP, CURSOR_ARROW_COLOR)
+    let shown = gpu.cursor(x, y, scale, &CURSOR_ARROW_BITMAP, CURSOR_ARROW_COLOR);
+    if shown { unsafe { HW_CURSOR_SCALE = scale; } }
+    shown
+}
+/// The cursor plane's scale while the last frame showed the pointer on it, else 0.
+/// A pointer move then goes straight to the plane as it arrives, so the cursor
+/// never waits behind a frame of app pixels still being composed.
+static mut HW_CURSOR_SCALE: usize = 0;
+/// What the last two seconds cost, printed only for windows with a slow frame: which
+/// frames were slow, whether an animation paced them, which window last opened, and
+/// how many app pictures and cursor moves came in. Boot-budgeted lines run out early;
+/// this one answers "why is the cursor stuttering now" on a running machine.
+struct RunStats { since: u64, frames: u32, slow: u32, paced: u32, max_ms: u64, opens: u32, last_open: u64, pictures: u32, top_sid: u64, top_n: u32, cursor: u32 }
+static mut RUN_STATS: RunStats = RunStats { since: 0, frames: 0, slow: 0, paced: 0, max_ms: 0, opens: 0, last_open: 0, pictures: 0, top_sid: 0, top_n: 0, cursor: 0 };
+fn run_stats() -> &'static mut RunStats { unsafe { &mut *core::ptr::addr_of_mut!(RUN_STATS) } }
+fn run_stats_picture(sid: u64) {
+    let r = run_stats(); r.pictures += 1;
+    if r.top_sid == sid { r.top_n += 1; } else if r.top_n == 0 { r.top_sid = sid; r.top_n = 1; } else { r.top_n -= 1; }
+}
+fn run_stats_frame(now: u64, ms: u64, paced: bool) {
+    let r = run_stats();
+    r.frames += 1; if ms >= 20 { r.slow += 1; if paced { r.paced += 1; } } r.max_ms = r.max_ms.max(ms);
+    if now.saturating_sub(r.since) < 2000 { return; }
+    if r.slow > 0 {
+        sex_pdx::serial_record!("[display.run.stats] ms={} frames={} slow={} slow_paced={} max_ms={} opens={} last_open={} pictures={} top_sid={} cursor={}",
+            now - r.since, r.frames, r.slow, r.paced, r.max_ms, r.opens, r.last_open, r.pictures, r.top_sid, r.cursor);
+    }
+    *r = RunStats { since: now, frames: 0, slow: 0, paced: 0, max_ms: 0, opens: 0, last_open: 0, pictures: 0, top_sid: 0, top_n: 0, cursor: 0 };
 }
 
 /// Pass 4: draw launcher panel surface (LAUNCHER_PANEL_SURFACE_ID) on top of all
@@ -5387,6 +5415,10 @@ pub extern "C" fn _start() -> ! {
                 break;
             };
             drained += 1;
+            if msg.type_id == sex_pdx::power::OP_DISPLAY_BACKLIGHT && msg.caller_pd == sex_pdx::uiir::SHELL_PD {
+                let _ = intel::backlight_step(msg.arg0 == 1);
+                continue;
+            }
             if msg.type_id == sex_pdx::power::OP_DEVICE_SLEEP && msg.caller_pd == 0 {
                 let intel = intel::device_sleep(msg.arg0 == 1);
                 sex_pdx::serial_record!("[sexdisplay.sleep] asleep={} intel={}", msg.arg0, intel as u8);
@@ -5693,13 +5725,20 @@ pub extern "C" fn _start() -> ! {
                             pixel_shown_flush();
                         }
                     } else if let (Some(k), true) = (sex_pdx::pixel_region::index_of(msg.caller_pd), app_catalog::by_surface(msg.caller_pd, msg.arg0).is_some_and(|row| row.app == app_catalog::App::Program)) {
+                        run_stats_picture(msg.arg0);
                         // Any shape a page holds: a full-screen window shows full-screen pixels.
                         let page = if msg.arg2 == sex_pdx::pixel_region::WHOLE { msg.arg2 } else { msg.arg2 & 1 };
                         let pixels = sex_pdx::pixel_region::page_span(unsafe { PIXEL_BYTES[k] }, page).1 as usize / 4;
                         let w = ((msg.arg1 >> 32) as usize).min(pixels);
                         let h = if w == 0 { 0 } else { ((msg.arg1 & 0xFFFF_FFFF) as usize).min(pixels / w) };
+                        let same_shape = unsafe { PIXEL_SIZE[k] } == (w, h) && w != 0;
                         unsafe { PIXEL_SIZE[k] = (w, h); PIXEL_PAGE[k] = page; }
-                        needs_full_redraw = true;
+                        // A new picture of the same size changes only that window: redraw its
+                        // rectangle, not the desktop, wallpaper and every other window's frame
+                        // and shadow (a tiled window's every frame used to cost a full screen).
+                        let (fw, fh) = unsafe { (FB_W as usize, FB_H as usize) };
+                        let rect = same_shape.then(|| unsafe { SURFACES.iter().find(|s| s.active && s.surface_id == msg.arg0).map(|s| FRAME_GROUPS.rect(s, fw, fh)) }).flatten();
+                        match rect { Some(r) if r.2 != 0 && r.3 != 0 => text_damage.add(r, fw, fh), _ => needs_full_redraw = true }
                         sex_pdx::serial_record!("[display.app.pixels] target={} surface={} w={} h={}", msg.caller_pd, msg.arg0, w, h);
                     }
                     // From here on only `page` is read: the program may paint the other.
@@ -6038,6 +6077,7 @@ pub extern "C" fn _start() -> ! {
                                         // A workspace's windows slide in whole; only a new window fades in.
                                         if motion.enabled() && !motion.sliding(now) { decor::opened(surface_id, now); }
                                         motion.opened(surface_id, to, now);
+                                        { let r = run_stats(); r.opens += 1; r.last_open = surface_id; }
                                     }
                                     Some((bx, by, bw, bh, _)) => {
                                         let far = (bx - to.x).abs() > 24 || (by - to.y).abs() > 24 || bw.abs_diff(to.w) > 24 || bh.abs_diff(to.h) > 24;
@@ -6129,6 +6169,10 @@ pub extern "C" fn _start() -> ! {
                                 found = slot.x != new_x || slot.y != new_y || target_id == CURSOR_SURFACE_ID;
                                 slot.x = new_x;
                                 slot.y = new_y;
+                                if target_id == CURSOR_SURFACE_ID { run_stats().cursor += 1; }
+                                if target_id == CURSOR_SURFACE_ID && HW_CURSOR_SCALE != 0 && fb_live {
+                                    hw_cursor(new_x.max(0) as usize, new_y.max(0) as usize, HW_CURSOR_SCALE);
+                                }
                                 break;
                             }
                         }
@@ -6726,6 +6770,7 @@ pub extern "C" fn _start() -> ! {
         static mut FRAME_COST_BUDGET: u32 = 64;
         static mut FRAME_SLOW_BUDGET: u32 = 64;
         let paced_frame = (animating && paced || landing) && published.is_some();
+        if published.is_some() { run_stats_frame(sex_pdx::get_ticks(), render_ms, paced_frame); }
         let budget = if paced_frame { core::ptr::addr_of_mut!(FRAME_COST_BUDGET) } else if published.is_some() && render_ms >= 20 { core::ptr::addr_of_mut!(FRAME_SLOW_BUDGET) } else { core::ptr::null_mut() };
         unsafe { if !budget.is_null() && *budget > 0 { *budget -= 1;
             let decor = decor::take_cycles();
@@ -6774,3 +6819,11 @@ pub extern "C" fn _start() -> ! {
 fn panic(_: &core::panic::PanicInfo) -> ! {
     loop { core::hint::spin_loop(); }
 }
+
+// Display holds its pixel views (600+k), its text views and every lifecycle slot in one table.
+const _: () = assert!({
+    let (n, t) = (sex_pdx::app_catalog::INCARNATIONS.len() as u64, sex_pdx::text_region::DISPLAY_FIRST_SLOT);
+    let mut i = 0; let mut clear = sex_pdx::pixel_region::DISPLAY_FIRST_SLOT + n <= t || t + n <= sex_pdx::pixel_region::DISPLAY_FIRST_SLOT;
+    while i < n as usize { let l = sex_pdx::app_catalog::INCARNATIONS[i].lifecycle_slot as u64; if l >= sex_pdx::pixel_region::DISPLAY_FIRST_SLOT && l < sex_pdx::pixel_region::DISPLAY_FIRST_SLOT + n { clear = false; } i += 1; }
+    clear
+});

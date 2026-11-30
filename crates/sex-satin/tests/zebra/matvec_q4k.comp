@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// out = W x for Q4_K weights and f32 x. One 32-wide subgroup per output row; each lane
+// takes 8 of every 256-element block's elements, then the subgroup sums.
+#version 460
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x = 32, local_size_y = 4) in;                          // 4 rows per workgroup
+layout(set = 0, binding = 0, std430) readonly buffer Wt { uint w[]; };    // rows * cols/256 blocks
+layout(set = 0, binding = 1, std430) readonly buffer X { float x[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer O { float o[]; };
+layout(push_constant) uniform P { uint cols; uint rows; } p;
+
+uint byte_at(uint base_word, uint b) {
+    return (w[base_word + (b >> 2)] >> ((b & 3u) * 8u)) & 0xffu;
+}
+
+void main() {
+    uint row = gl_WorkGroupID.x * 4u + gl_LocalInvocationID.y;
+    if (row >= p.rows) return;
+    uint lane = gl_SubgroupInvocationID;           // 0..31
+    uint nb = p.cols >> 8;
+    // Lane owns sub-block is = lane/4 (0..7) and 8 elements l = (lane%4)*8 .. +8 within it.
+    uint is = lane >> 2, l0 = (lane & 3u) * 8u;
+    uint j = is >> 1, hi = is & 1u;
+    float acc = 0.0;
+    for (uint b = 0u; b < nb; ++b) {
+        uint base = (row * nb + b) * 36u;
+        vec2 dm = unpackHalf2x16(w[base]);
+        uint sc, mn;
+        if (is < 4u) {
+            sc = byte_at(base, 4u + is) & 63u;
+            mn = byte_at(base, 8u + is) & 63u;
+        } else {
+            sc = (byte_at(base, 8u + is) & 0xfu) | ((byte_at(base, is) >> 6) << 4);
+            mn = (byte_at(base, 8u + is) >> 4) | ((byte_at(base, 4u + is) >> 6) << 4);
+        }
+        float d = dm.x * float(sc), m = dm.y * float(mn);
+        uint xb = b * 256u + 64u * j + 32u * hi + l0;
+        // Eight quants = two words of qs at byte 16 + 32j + l0.
+        uint q0 = w[base + 4u + 8u * j + (l0 >> 2)];
+        uint q1 = w[base + 5u + 8u * j + (l0 >> 2)];
+        uint sh = hi * 4u;
+        float s = 0.0, sx = 0.0;
+        for (uint k = 0u; k < 4u; ++k) {
+            float a = x[xb + k], c = x[xb + 4u + k];
+            s += float((q0 >> (8u * k + sh)) & 0xfu) * a + float((q1 >> (8u * k + sh)) & 0xfu) * c;
+            sx += a + c;
+        }
+        acc += d * s - m * sx;
+    }
+    acc = subgroupAdd(acc);
+    if (lane == 0u) o[row] = acc;
+}

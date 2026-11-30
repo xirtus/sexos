@@ -264,8 +264,8 @@ fn walkthrough_steps() -> Vec<CoachStep> {
         CoachStep::new(
             "spindle",
             "Duplicates & 1-Click Spindle Handoff",
-            "Check SHA-256 and version-shadowed duplicates, run pre-install bundle validation, and click Hand Monospace to Spindle to stage /system/settings.toml.",
-            "Duplicates & Install Check Tab",
+            "Check SHA-256 and version-shadowed duplicates, run pre-graft bundle validation, and click Hand Monospace to Spindle to stage /system/settings.toml.",
+            "Duplicates & Graft Check Tab",
         ),
     ]
 }
@@ -307,7 +307,7 @@ impl Filigree {
         let page_families = ui.tab_page(tabs, Tab::new("Families & Waterfall").icon("font"));
         let page_compare = ui.tab_page(tabs, Tab::new("Compare").icon("split"));
         let page_repertoire = ui.tab_page(tabs, Tab::new("Repertoire & Inspector").icon("info"));
-        let page_duplicates = ui.tab_page(tabs, Tab::new("Duplicates & Install Check").icon("check"));
+        let page_duplicates = ui.tab_page(tabs, Tab::new("Duplicates & Graft Check").icon("check"));
 
         // ---- Tab 1: Families & Waterfall ----------------------------------------
         let filter_row = ui.group(
@@ -496,7 +496,7 @@ impl Filigree {
 
         let install_card = ui.card(maint_scroll, Layout::column().gap(6.0).fill_width().shrink(0.0));
         let install_head = ui.group(install_card, Layout::row().gap(8.0).fill_width());
-        let install_h = ui.text(install_head, "Pre-Install Font & Bundle Validator", TextStyle::Heading);
+        let install_h = ui.text(install_head, "Pre-Graft Font & Bundle Validator", TextStyle::Heading);
         ui.set_layout(install_h, Layout::default().grow(1.0));
         let install_validate_btn = ui.button(install_head, "Validate Selected Font");
         let install_status = ui.paragraph(install_card, "");
@@ -597,9 +597,9 @@ impl Filigree {
             Command::new("filigree.tab.repertoire", "Repertoire & Inspector")
                 .shortcut("Ctrl+3")
                 .keywords("repertoire unicode inspector"),
-            Command::new("filigree.tab.duplicates", "Duplicates & Install Check")
+            Command::new("filigree.tab.duplicates", "Duplicates & Graft Check")
                 .shortcut("Ctrl+4")
-                .keywords("duplicates install spindle"),
+                .keywords("duplicates graft install spindle"),
             Command::new("filigree.toggle-active", "Activate / Deactivate Family")
                 .shortcut("Ctrl+E")
                 .keywords("activate deactivate manifest"),

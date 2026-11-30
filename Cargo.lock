@@ -6307,7 +6307,9 @@ dependencies = [
  "png 0.18.1",
  "polyamour-wasm",
  "sex-3d",
+ "sex-icons",
  "sex-office",
+ "sex-pdx",
  "sex-std",
  "softbuffer",
  "winit",
@@ -7457,6 +7459,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-bobbin"
+version = "0.1.0"
+
+[[package]]
 name = "sex-bt"
 version = "0.1.0"
 dependencies = [
@@ -7485,6 +7491,10 @@ dependencies = [
  "rusty_av1d",
  "sex-image",
 ]
+
+[[package]]
+name = "sex-collar"
+version = "0.1.0"
 
 [[package]]
 name = "sex-color"
@@ -7970,6 +7980,13 @@ name = "sex-rtp"
 version = "0.1.0"
 
 [[package]]
+name = "sex-satin"
+version = "0.1.0"
+dependencies = [
+ "sex-bobbin",
+]
+
+[[package]]
 name = "sex-sdl"
 version = "0.1.0"
 dependencies = [
@@ -8198,6 +8215,14 @@ dependencies = [
 [[package]]
 name = "sex-xml"
 version = "0.1.0"
+
+[[package]]
+name = "sex-zebra"
+version = "0.1.0"
+dependencies = [
+ "sex-std",
+ "zebra-cli",
+]
 
 [[package]]
 name = "sexacpi"
@@ -11899,6 +11924,19 @@ dependencies = [
  "quote",
  "syn 3.0.3",
  "synstructure",
+]
+
+[[package]]
+name = "zebra"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/Zebra?rev=dcc28a0cbd1129926dea0a8aa39724a3d3663ee9#dcc28a0cbd1129926dea0a8aa39724a3d3663ee9"
+
+[[package]]
+name = "zebra-cli"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/Zebra?rev=dcc28a0cbd1129926dea0a8aa39724a3d3663ee9#dcc28a0cbd1129926dea0a8aa39724a3d3663ee9"
+dependencies = [
+ "zebra",
 ]
 
 [[package]]

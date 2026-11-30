@@ -251,7 +251,7 @@ impl App {
         let mut store = KodiFileStore { window };
         let kodi = KodiManager::load(&mut store);
         let kodi_status = format!(
-            "{} installed add-on(s), {} repository source(s)",
+            "{} grafted add-on(s), {} repository source(s)",
             kodi.installed.len(),
             kodi.sources.len()
         );
@@ -496,7 +496,7 @@ impl App {
         let refreshed = self.kodi.refresh(&mut net);
         let total_cat = self.kodi.catalogue.entries.len();
         self.kodi_status = format!(
-            "{} installed · {} repo(s) refreshed · {} catalogue add-on(s)",
+            "{} grafted · {} repo(s) refreshed · {} catalogue add-on(s)",
             self.kodi.installed.len(),
             refreshed.len(),
             total_cat
@@ -2584,7 +2584,7 @@ impl App {
                 card.y + 16,
                 card.w - 32,
                 14,
-                "No Kodi add-ons installed in kodi/",
+                "No Kodi add-ons grafted in kodi/",
                 TEXT_PRIMARY,
                 true,
             );
@@ -2596,7 +2596,7 @@ impl App {
                 card.y + 42,
                 card.w - 32,
                 12,
-                "Install a Kodi repository zip via `run +net qupid --add-repo <URL>` or click Manage... above.",
+                "Graft a Kodi repository zip via `run +net qupid --add-repo <URL>` or click Manage... above.",
                 TEXT_SECONDARY,
                 false,
             );

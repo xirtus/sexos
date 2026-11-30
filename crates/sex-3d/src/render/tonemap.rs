@@ -141,12 +141,56 @@ pub fn to_srgb8_with(img: &Image, view: ViewTransform, exposure: f32) -> Vec<u8>
 /// RGBA8 through the full colour management. Alpha is kept linear.
 pub fn to_display8(img: &Image, cm: &ColorManagement) -> Vec<u8> {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-    let mut out = Vec::with_capacity(img.pixels.len() * 4);
-    for p in &img.pixels {
-        let d = display(cm, [p[0], p[1], p[2]]);
-        out.extend_from_slice(&[byte(d[0]), byte(d[1]), byte(d[2]), byte(p[3])]);
-    }
+    let mut out = vec![0u8; img.pixels.len() * 4];
+    // Every pixel is independent (log curves and matrices): split the image
+    // over the cores, as the progressive views tone-map every sample.
+    const CHUNK: usize = 16 * 1024;
+    let threads = if img.pixels.len() >= 2 * CHUNK { super::resolve_threads(0) } else { 1 };
+    super::parallel_for_each(out.chunks_mut(CHUNK * 4).zip(img.pixels.chunks(CHUNK)), threads, |(o, px)| {
+        for (q, p) in o.chunks_exact_mut(4).zip(px) {
+            let d = display8(cm, [p[0], p[1], p[2]]);
+            q.copy_from_slice(&[byte(d[0]), byte(d[1]), byte(d[2]), byte(p[3])]);
+        }
+    });
     out
+}
+
+/// [`display`] for 8-bit output: the common AgX and Filmic views (no look,
+/// no gamma) use a fast log2 that is exact to well under a code value.
+#[inline]
+fn display8(cm: &ColorManagement, rgb: [f32; 3]) -> [f32; 3] {
+    let plain = cm.look == Look::None && cm.gamma == 1.0 && cm.exposure.is_finite();
+    if !plain || !matches!(cm.view, ViewTransform::AgX | ViewTransform::Filmic) {
+        return display(cm, rgb);
+    }
+    let gain = cm.exposure.exp2();
+    let rgb = rgb.map(|c| if c.is_finite() { (c * gain).max(0.0) } else { 0.0 });
+    let curve = |c: f32| {
+        const MIN_EV: f32 = -12.473_93;
+        const MAX_EV: f32 = 4.026_069;
+        sigmoid(((fast_log2(c.max(1e-10)) - MIN_EV) / (MAX_EV - MIN_EV)).clamp(0.0, 1.0))
+    };
+    if cm.view == ViewTransform::Filmic {
+        return rgb.map(curve);
+    }
+    let v = mul(&AGX_IN, rgb);
+    mul(&AGX_OUT, v.map(curve))
+}
+
+/// log2 of a positive, finite, normal `x` to about 1e-6: the exponent from
+/// the bits and an odd series in s = (m - 1) / (m + 1) for the mantissa.
+#[inline]
+fn fast_log2(x: f32) -> f32 {
+    let bits = x.to_bits();
+    let e = ((bits >> 23) & 0xff) as i32;
+    if e == 0 || e == 0xff {
+        return x.log2();
+    }
+    let m = f32::from_bits((bits & 0x007f_ffff) | 0x3f80_0000);
+    let s = (m - 1.0) / (m + 1.0);
+    let s2 = s * s;
+    let series = s * (2.0 + s2 * (2.0 / 3.0 + s2 * (2.0 / 5.0 + s2 * (2.0 / 7.0 + s2 * (2.0 / 9.0)))));
+    (e - 127) as f32 + series * core::f32::consts::LOG2_E
 }
 
 fn lum(c: [f32; 3]) -> f32 {
@@ -313,5 +357,31 @@ mod tests {
         assert!(hc < base);
         let gr = display(&ColorManagement { look: Look::Greyscale, ..cm(ViewTransform::Standard) }, [0.8, 0.1, 0.1]);
         assert!((gr[0] - gr[1]).abs() < 1e-6 && (gr[1] - gr[2]).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod display8_tests {
+    use super::*;
+
+    #[test]
+    fn fast_display_matches_display_to_a_code_value() {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as i32;
+        for view in [ViewTransform::AgX, ViewTransform::Filmic] {
+            let cm = ColorManagement { view, ..ColorManagement::default() };
+            let mut seed = 12345u32;
+            let mut next = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / (1u32 << 24) as f32
+            };
+            for _ in 0..20000 {
+                let rgb = [next() * next() * 20.0, next() * 3.0, next().powi(4) * 0.01];
+                let (a, b) = (display(&cm, rgb), display8(&cm, rgb));
+                for k in 0..3 {
+                    assert!((byte(a[k]) - byte(b[k])).abs() <= 1, "{view:?} {rgb:?}: {a:?} vs {b:?}");
+                }
+            }
+        }
+        assert!((fast_log2(0.18) - 0.18f32.log2()).abs() < 1e-5);
     }
 }

@@ -14,7 +14,7 @@
 //! and is unmasked once the read quieted the pad. Without a line, or once the line
 //! proves stuck or silent (`sex_hid_touch::pace`), the pad is polled: ~125 reads a
 //! second while a finger is down, ~20 when idle.
-use sex_hid_touch::gesture::{Config, Event, Recognizer};
+use sex_hid_touch::gesture::{Config, Event, Recognizer, Tuning};
 use sex_hid_touch::i2c_hid::{self, HidDescriptor};
 use sex_hid_touch::pace::{Next, Pace, Read};
 use sex_hid_touch::session::{Bus, ProbeError, Report, Touchpad, MAX_REPORT_DESCRIPTOR};
@@ -79,6 +79,19 @@ struct Pad {
 static mut PAD: Option<Pad> = None;
 static mut SCRATCH: [u8; MAX_REPORT_DESCRIPTOR] = [0; MAX_REPORT_DESCRIPTOR];
 static mut FALLBACK_SCANNED: bool = false;
+/// The person's trackpad settings from Tatami (the Shell sends them; `tune`).
+static mut TUNING: Tuning = Tuning::DEFAULT;
+
+/// Tatami's trackpad settings (speed, acceleration, scrolling, tap, gestures): kept
+/// for a pad found later and applied at once to the pad in use.
+pub fn tune(t: Tuning) {
+    unsafe { *core::ptr::addr_of_mut!(TUNING) = t; }
+    if let Some(p) = unsafe { (*core::ptr::addr_of_mut!(PAD)).as_mut() } {
+        p.rec.config = Config::tuned(p.tp.extent.0, t);
+    }
+    serial_println!("[sexinput.touchpad.tune] speed={} accel={} scroll={} tap={} natural={} gestures={}",
+        t.speed, t.accel, t.scroll, t.tap as u8, t.natural_scroll as u8, t.gestures as u8);
+}
 
 const GIVE_UP_AFTER: u32 = 64;
 /// Reads that may empty a pad before its line is armed.
@@ -146,7 +159,7 @@ fn finish_pad(ctrl: Controller<Mmio>, lease: sex_pdx::device::Lease, address: u1
         tp.hid.vendor_id, tp.hid.product_id, tp.extent.0, tp.extent.1, tp.layout.fingers, tp.touch_mode as u8, tp.layout.touch_report, tp.input_len());
     serial_println!("[touchpad.ready] pci={:02x}:{:02x}.{} addr={:#x} reg={:#x} vid={:#06x} pid={:#06x} rdesc={} mode={} fingers={}",
         lease.bus, lease.dev, lease.func, address, hid_reg, tp.hid.vendor_id, tp.hid.product_id, tp.hid.report_desc_length, mode_str, tp.layout.fingers);
-    let rec = Recognizer::new(Config::for_extent(tp.extent.0));
+    let rec = Recognizer::new(Config::tuned(tp.extent.0, unsafe { TUNING }));
     let mut pad = Pad {
         ctrl, address, tp, rec, pace: Pace::polling(), line_bit: None, fired: false, again: false,
         next_poll: 0, failures: 0, last_error: None, asleep: false, mouse_buttons: 0, first_report_logged: false,
@@ -246,7 +259,12 @@ pub fn take_interrupt() {
 /// The ACPI service's word: bring that touchpad up (once).
 pub fn found(words: [u64; 3]) {
     let Some(f) = Found::decode(words) else { serial_println!("[sexinput.touchpad.found] valid=0"); return };
-    if unsafe { (*core::ptr::addr_of!(PAD)).is_some() } { return; }
+    if let Some(p) = unsafe { (*core::ptr::addr_of_mut!(PAD)).as_mut() } {
+        // The fallback scan found the pad first (polled); the ACPI service now names its
+        // line (it restarted, or its `_CRS` came later): switch it to the interrupt.
+        if let (None, Some(irq)) = (p.line_bit, f.irq) { arm(p, irq); }
+        return;
+    }
     serial_println!("[sexinput.touchpad.found] pci={:02x}:{:02x}.{} address={:#x} khz={} hid_register={:#x}", f.bus, f.device, f.function, f.address, f.khz, f.hid_register);
     match open(&f) {
         Ok(p) => unsafe { *core::ptr::addr_of_mut!(PAD) = Some(p) },
