@@ -2258,7 +2258,8 @@ pub mod net {
             }
             /// Reads what has arrived: 0 when nothing has yet (see `state`).
             pub fn receive(&self, out: &mut [u8]) -> Result<usize, Error> {
-                let room = out.len().min(32 * 1024).max(1);
+                // As much as the shared region holds: each call is a round trip.
+                let room = out.len().min(w::REGION_BYTES).max(1);
                 exchange(self.flow, w::RECEIVE, room as u64, |_| {}, |r, d| ok(r).map(|k| {
                     let k = (k as usize).min(out.len());
                     out[..k].copy_from_slice(&d[..k]);

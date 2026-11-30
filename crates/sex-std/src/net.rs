@@ -276,6 +276,17 @@ pub(crate) fn recv(sock: &Sock, out: &mut [u8], peek: bool) -> isize {
         if let Some(r) = finish_connect(st) { if let Err(e) = r { return Some(Err(e)); } } else { return None; }
         if st.role != Role::Stream { return Some(Err(-errno::ENOTCONN)); }
         if st.inbox.is_empty() && !st.peer_closed && !st.read_shut {
+            // A plain read with nothing held takes the bytes straight into the
+            // caller's buffer (up to the 64 KiB region a call carries), not 16 KiB
+            // at a time through the inbox.
+            if !peek && out.len() >= 4096 {
+                let Some(s) = st.socket.as_ref() else { return Some(Err(-errno::ENOTCONN)) };
+                match s.receive(out) {
+                    Ok(0) => {}
+                    Ok(n) => return Some(Ok(n)),
+                    Err(e) => return Some(Err(errno_of(e))),
+                }
+            }
             if let Err(e) = fill(st) { return Some(Err(e)); }
         }
         if st.inbox.is_empty() { return (st.peer_closed || st.read_shut || out.is_empty()).then_some(Ok(0)); }
