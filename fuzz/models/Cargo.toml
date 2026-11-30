@@ -65,3 +65,7 @@ path = "../../tests/model_scheduler_wait.rs"
 [[test]]
 name = "model_loom_scheduler"
 path = "../../tests/model_loom_scheduler.rs"
+
+[[test]]
+name = "model_interrupt_wait"
+path = "../../tests/model_interrupt_wait.rs"
