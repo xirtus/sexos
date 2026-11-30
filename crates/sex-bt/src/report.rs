@@ -16,6 +16,7 @@ pub mod ad {
     pub const COMPLETE_NAME: u8 = 0x09;
     pub const TX_POWER: u8 = 0x0A;
     pub const CLASS_OF_DEVICE: u8 = 0x0D;
+    pub const SERVICE_DATA16: u8 = 0x16;
     pub const APPEARANCE: u8 = 0x19;
     pub const MANUFACTURER: u8 = 0xFF;
 }
@@ -59,11 +60,17 @@ pub struct Found {
     pub appearance: Option<u16>,
     pub flags: Option<u8>,
     pub connectable: bool,
+    /// A phone's FIDO hybrid advert (service data under [`FIDO_HYBRID_UUID`], 20 bytes):
+    /// it is signing in to a computer that showed a QR code (Wink).
+    pub hybrid: Option<[u8; 20]>,
 }
+
+/// The FIDO Alliance's 16-bit service UUID for hybrid (caBLE v2) adverts.
+pub const FIDO_HYBRID_UUID: u16 = 0xFFF9;
 
 impl Found {
     fn new(addr: Addr, transport: Transport) -> Found {
-        Found { addr, transport, addr_type: 0, rssi: None, class: None, name: None, appearance: None, flags: None, connectable: transport == Transport::Classic }
+        Found { addr, transport, addr_type: 0, rssi: None, class: None, name: None, appearance: None, flags: None, connectable: transport == Transport::Classic, hybrid: None }
     }
     /// Fill name, class, appearance and flags from AD/EIR data. A complete name wins
     /// over a shortened one.
@@ -76,6 +83,9 @@ impl Found {
                 ad::CLASS_OF_DEVICE if d.len() == 3 => self.class = Some(u24(d)),
                 ad::APPEARANCE if d.len() == 2 => self.appearance = Some(u16::from_le_bytes([d[0], d[1]])),
                 ad::FLAGS if !d.is_empty() => self.flags = Some(d[0]),
+                ad::SERVICE_DATA16 if d.len() == 22 && u16::from_le_bytes([d[0], d[1]]) == FIDO_HYBRID_UUID => {
+                    self.hybrid = d[2..].try_into().ok();
+                }
                 _ => {}
             }
         }

@@ -92,3 +92,16 @@ pub fn save(bonds: &Bonds) -> bool {
     log!("[cufflinks.bonds] saved={} count={} bytes={}", saved as u8, bonds.len(), bytes.len());
     saved
 }
+
+/// A phone's Wink advert, handed to Files for the program showing the QR code
+/// (`sex_pdx::wink_advert`). Never logged: only its arrival is.
+pub fn wink_advert(advert: &[u8; 20]) {
+    for (arg0, arg1) in sex_pdx::wink_advert::put_requests(advert) {
+        for _ in 0..64 {
+            match sex_pdx::pdx_call(sex_pdx::SLOT_STORAGE, sex_pdx::wink_advert::OP, arg0, arg1, 0) {
+                (sex_pdx::ERR_SERVICE_NOT_READY, _) => sex_pdx::sys_yield(),
+                _ => break,
+            }
+        }
+    }
+}

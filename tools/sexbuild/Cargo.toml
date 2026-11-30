@@ -1,0 +1,20 @@
+[package]
+name = "sexbuild"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Pure-Rust SexOS image builder and pipeline verifier (std only, zero external crates)"
+
+# Standalone host tool: kept out of the bare-metal workspace so root Cargo.toml
+# and Cargo.lock remain untouched.
+[workspace]
+
+[workspace.package]
+license = "GPL-3.0-only"
+
+[dependencies]
+
+# When cross-built for SexOS itself (x86_64-sex-std.json, target_os = "hermit"),
+# link SexOS's std runtime glue. On Linux and macOS, [dependencies] is empty.
+[target.'cfg(target_os = "hermit")'.dependencies]
+sex-std = { path = "../../crates/sex-std" }

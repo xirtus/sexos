@@ -75,6 +75,8 @@ jobs:
         target-cache: host
     - name: Enforce root allowlist
       run: bash scripts/dev/check_root_allowlist.sh --strict
+    - name: Rust image builder host tests
+      run: cargo test --locked --manifest-path tools/sexbuild/Cargo.toml
     - name: Host proof regressions
       run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
     - name: Other systems' filesystems (FAT, exFAT, ext4, NTFS) on the host
@@ -242,7 +244,7 @@ jobs:
     - name: Web Audio graph (mixing, params, filters, analyser FFT, microphone and stream taps) on the host
       run: cargo test --locked -p sex-webaudio
     - name: Multipass accounts, Shibari keeper (link fixtures, tokens never leave)
-      run: cargo test --locked -p shibari -p sex-multipass -p leeloo-wink -p leeloo-accounts && cargo test --locked -p leeloo-accounts --no-default-features && cargo test --locked -p sex-config --features accounts && cargo test --locked -p sex-pdx --test lock_name
+      run: cargo test --locked -p shibari -p sex-multipass -p leeloo-wink -p leeloo-accounts -p leeloo-trousseau && cargo test --locked -p leeloo-accounts --no-default-features && cargo test --locked -p sex-config --features accounts,trousseau && cargo test --locked -p sex-pdx --test lock_name --test wink_advert
     - name: Valentine mail (IMAP IDLE + SMTP send-then-receive fixture, MIME, threads)
       run: cargo test --locked -p sex-mail
     - name: SexOS filesystem check and repair (injected faults)
@@ -411,6 +413,37 @@ jobs:
       with:
         name: sexos-entrypoint-proof
         path: ${{ runner.temp }}/sexos-runtime
+        if-no-files-found: ignore
+
+  sexbuild-parity:
+    name: Rust image builder parity and boot
+    runs-on: ubuntu-latest
+    needs: image
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.image.outputs.full == 'true'
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+    - uses: ./.github/actions/image
+    - name: Verify the Rust builder on host fixtures
+      run: cargo test --locked --manifest-path tools/sexbuild/Cargo.toml
+    - name: Save the shell builder's image for parity
+      run: |
+        mkdir -p "$RUNNER_TEMP/sexbuild-shell"
+        cp -a iso_root "$RUNNER_TEMP/sexbuild-shell/"
+        cp sexos-v1.0.0.iso "$RUNNER_TEMP/sexbuild-shell/"
+    - name: Build the image with sexbuild
+      run: cargo run --locked --release --manifest-path tools/sexbuild/Cargo.toml -- build
+    - name: Compare image contents and boot records
+      run: cargo run --locked --release --manifest-path tools/sexbuild/Cargo.toml -- verify-parity "$RUNNER_TEMP/sexbuild-shell" .
+    - name: Boot the Rust-built image
+      run: GATE_DIR="$RUNNER_TEMP/sexbuild-runtime" bash scripts/master_runtime_gate.sh --skip-build --probe 60 --keep-log
+    - name: Preserve sexbuild runtime evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sexbuild-parity-proof
+        path: ${{ runner.temp }}/sexbuild-runtime
         if-no-files-found: ignore
 
   boot:
@@ -1263,9 +1296,57 @@ jobs:
         path: ${{ runner.temp }}/sexos-latency
         if-no-files-found: ignore
 
+  wild-linker:
+    name: Pure-Rust linker (wild, programs)
+    needs: changes
+    if: needs.changes.outputs.scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+    - name: Cache wild linker
+      uses: actions/cache@v4
+      with:
+        path: |
+          target/wild/bin
+          target/wild/share
+          target/wild/source-pin
+        key: wild-${{ runner.os }}-${{ hashFiles('scripts/install_wild.sh', 'patches/wild/*.patch', 'rust-toolchain.toml') }}
+    - name: Build or restore wild linker
+      run: bash scripts/install_wild.sh
+    - name: Build and boot image with SEXOS_LINKER=wild
+      run: SEXOS_LINKER=wild GATE_DIR="$RUNNER_TEMP/sexos-wild-runtime" bash scripts/master_runtime_gate.sh --probe 60 --keep-log
+    - name: Programs and std runtime gates with SEXOS_LINKER=wild
+      run: |
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3-pil
+        truncate -s 1G "$RUNNER_TEMP/blank-wild.img"
+        python3 scripts/program_fpu_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/fpu"
+        python3 scripts/program_avx_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/avx"
+        python3 scripts/program_heap_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/heap"
+        python3 scripts/program_weft_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/weft"
+        python3 scripts/program_jot_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/jot"
+        python3 scripts/program_term_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/term"
+        python3 scripts/program_std_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/programs-std"
+    - name: Cross-build and run native Wild on SexOS
+      run: |
+        bash scripts/selfbuild/build_wild_sexos.sh
+        python3 scripts/wild_sexos_gate.py \
+          --iso sexos-v1.0.0.iso \
+          --source-disk "$RUNNER_TEMP/blank-wild.img" \
+          --out "$RUNNER_TEMP/sexos-wild-runtime/native-wild" \
+          --version
+    - name: Preserve wild linker evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sexos-wild-linker-proof
+        path: ${{ runner.temp }}/sexos-wild-runtime
+        if-no-files-found: ignore
+
   build:
     if: always()
-    needs: [changes, host, truth, image, boot, web, desktop, devices, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double]
+    needs: [changes, host, truth, image, boot, web, desktop, devices, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double, wild-linker]
     runs-on: ubuntu-latest
     steps:
     # Every job must pass. A job may be skipped only when the scope leaves it out:
