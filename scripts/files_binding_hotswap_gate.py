@@ -29,12 +29,12 @@ def run(args):
         host = [sys.executable, str(HOST), '--dir', logs]
         guest = boot(args.iso, disk, args.out, 'bindings', '1280x800')
         try:
-            check(guest, host, port, output, args.sexfiles)
+            check(guest, host, port, output, args.sexfiles, args.enable_recorder)
         finally:
             guest['stop']()
 
 
-def check(g, host, port, output, image):
+def check(g, host, port, output, image, enable_recorder):
     q = g['q']
     wait = g['wait']
 
@@ -54,6 +54,11 @@ def check(g, host, port, output, image):
         return start
 
     wait(r'\[app.private.retired\] target=41 ', 0, 120)
+    if enable_recorder:
+        # Leave the recorder's reserved row occupied by an ordinary run from the old build.
+        first = command('run jot')
+        wait(r'\[shell.program.launch\] target=42 ', first, 90)
+        wait(r'\[jot.ready\]', first, 90)
     wait(r'\[spindle.fs.result\] kind=8 status=0', command('write note.txt before'), 90)
     start = command('run jot @note.txt')
     run = wait(r'\[shell.program.launch\] target=(\d+) task=(\d+) surface=(\d+)', start, 90)
@@ -78,6 +83,10 @@ def check(g, host, port, output, image):
         client.wait()
     wait(r'\[service.hotswap.ok\] pd=11\b', start, 60)
     wait(rf'\[files.program.recovered\] target={target} task={task}\b', start, 60)
+    if enable_recorder:
+        wait(r'\[record.image.journal\]', start, 60)
+        if target == '42' or '[files.program.recovered] target=42 ' in g['since'](start):
+            raise AssertionError('ordinary binding recovered into the recorder row')
     g['focus'](int(surface))
     time.sleep(.5)
     q.key('end')
@@ -97,4 +106,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('iso', 'sexfiles', 'jot', 'out'):
         parser.add_argument('--' + name, required=True, type=Path)
+    parser.add_argument('--enable-recorder', action='store_true',
+                        help='swap a recorder-disabled boot image to a recorder-enabled Files image')
     run(parser.parse_args())

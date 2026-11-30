@@ -719,24 +719,55 @@ fn restored_binding(r: binding_journal::Record<'_>) -> Option<Binding> {
     Some(b)
 }
 
+// Only the Files main loop touches this mask. A fresh bind or a quarantine
+// supersedes any restart record still waiting for lifecycle attestation.
+static mut PENDING_BINDINGS: u64 = 0;
+
 /// Register in catalog order, after the existing restricted and recorder KEEP pages.
 /// An older image with no binding records leaves its already-running clients unbound.
 pub fn recover_bindings() {
     for i in 0..PROGRAM_ROWS {
-        let ptr = binding_page(i);
-        if !sex_pdx::crash_log::keep(ptr as u64, 1) { continue; }
-        let page = unsafe { &mut *ptr };
+        if sex_pdx::crash_log::keep(binding_page(i) as u64, 1) {
+            unsafe { PENDING_BINDINGS |= 1 << i; }
+        }
+    }
+    poll_binding_recovery();
+}
+
+fn recover_binding(page: &mut binding_journal::Page, target: u32,
+    live: impl FnOnce(u32, u32) -> Result<bool, u64>) -> Result<Option<Binding>, u64> {
+    if let Some(r) = page.read(target) {
+        match live(target, r.task) {
+            Ok(true) => if let Some(b) = restored_binding(r) { return Ok(Some(b)); },
+            Err(sex_pdx::app_lifecycle::RETRY) => return Err(sex_pdx::app_lifecycle::RETRY),
+            _ => {}
+        }
+    }
+    page.clear();
+    Ok(None)
+}
+
+/// Recheck pending rows without holding up unrelated IPC. True requests another turn.
+pub fn poll_binding_recovery() -> bool {
+    let mut pending = unsafe { PENDING_BINDINGS };
+    while pending != 0 {
+        let i = pending.trailing_zeros() as usize;
+        pending &= pending - 1;
         let target = program_target(i);
+        let page = unsafe { &mut *binding_page(i) };
         if crate::restricted_runtime::denied(target)
             || (sex_pdx::desktop_recording::ENABLED && target == sex_pdx::desktop_recording::TARGET) {
             page.clear();
-            continue;
+        } else {
+            let Ok(binding) = recover_binding(page, target, program_status) else { continue; };
+            if let Some(b) = binding {
+                unsafe { (*core::ptr::addr_of_mut!(BINDINGS))[i] = Some(b); }
+                sex_pdx::serial_record!("[files.program.recovered] target={} task={}", target, b.task);
+            }
         }
-        let Some(r) = page.read(target, program_live) else { page.clear(); continue; };
-        let Some(b) = restored_binding(r) else { page.clear(); continue; };
-        unsafe { (*core::ptr::addr_of_mut!(BINDINGS))[i] = Some(b); }
-        sex_pdx::serial_record!("[files.program.recovered] target={} task={}", target, b.task);
+        unsafe { PENDING_BINDINGS &= !(1 << i); }
     }
+    unsafe { PENDING_BINDINGS != 0 }
 }
 /// The last program file read, by its base name, waiting for Shell to say where it runs.
 static mut LOADED: ([u8; 32], usize) = ([0; 32], 0);
@@ -783,7 +814,7 @@ pub fn bind(target: u32, task: u32) {
     unsafe { READ_IO[w::PROGRAM_INDEX_BASE + index] = w::ReadIoStats::ZERO; }
     let loaded = unsafe { &mut *core::ptr::addr_of_mut!(LOADED) };
     let bindings = unsafe { &mut *core::ptr::addr_of_mut!(BINDINGS) };
-    unsafe { (*binding_page(index)).clear(); }
+    unsafe { PENDING_BINDINGS &= !(1 << index); (*binding_page(index)).clear(); }
     if loaded.1 == 0 { bindings[index] = None; return; }
     let data = sex_pdx::program_store::DATA;
     let mut root = [0u8; ROOT_MAX];
@@ -1114,9 +1145,19 @@ fn program_package(binding: &Binding, r: w::Request, arg: &[u8], out: &mut [u8; 
 /// Whether `target` still runs `task` (for `console_relay`).
 pub fn live_run(target: u32, task: u32) -> bool { program_live(target, task) }
 fn program_live(target: u32, task: u32) -> bool {
-    let Some(row) = sex_pdx::app_catalog::by_target(target) else { return false };
-    matches!(sex_pdx::app_lifecycle::catalog(row.lifecycle_slot), Ok(c) if c.is_subject(target, row.surface, 3) && c.task_id == task)
-        && sex_pdx::app_lifecycle::info(row.lifecycle_slot) == Err(sex_pdx::app_lifecycle::LIVE)
+    program_status(target, task) == Ok(true)
+}
+fn program_status(target: u32, task: u32) -> Result<bool, u64> {
+    use sex_pdx::app_lifecycle as life;
+    let Some(row) = sex_pdx::app_catalog::by_target(target) else { return Ok(false) };
+    match life::info(row.lifecycle_slot) {
+        Err(life::LIVE) => {}
+        Ok(_) => return Ok(false),
+        Err(status) => return Err(status),
+    }
+    // Reuse can change the task between these syscalls. Check the identity last.
+    let catalog = life::catalog(row.lifecycle_slot)?;
+    Ok(catalog.is_subject(target, row.surface, 3) && catalog.task_id == task)
 }
 /// The answer for one request. Never touches another client's region.
 pub fn handle(caller: u32, caller_task: u32, a: u64, offset: u64, length: u64) -> u64 {
@@ -1837,6 +1878,7 @@ pub fn autofill_identity(subject:sex_pdx::autofill::Subject,part:usize)->u64{
 pub fn quarantine_program(target:u32)->bool {
     let Some(index)=program_index(target) else{return false};
     unsafe {
+        PENDING_BINDINGS &= !(1 << index);
         (*binding_page(index)).wipe();
         let bindings=&mut *core::ptr::addr_of_mut!(BINDINGS);
         if let Some(binding)=bindings[index].as_mut(){wipe_restricted_bytes(&mut binding.root);wipe_restricted_bytes(&mut binding.args);wipe_restricted_bytes(&mut binding.picked);binding.task=0;binding.len=0;binding.args_len=0;binding.picked_len=0;}
