@@ -653,6 +653,47 @@ fn media_source_feeds_a_video() {
 }
 
 #[test]
+fn media_source_buffer_numbers_survive_replacement() {
+    let mut s = page("<video id=v></video>");
+    s.eval(r#"
+        const v = document.getElementById('v');
+        const ms = new MediaSource();
+        const list = ms.sourceBuffers;
+        ms.onsourceopen = () => {
+            const video = ms.addSourceBuffer('video/webm');
+            const audio = ms.addSourceBuffer('audio/webm');
+            function has(list, buffer) {
+                for (let i = 0; i < list.length; i++) if (list[i] === buffer) return true;
+                return false;
+            }
+            console.log('indexed', has(list, video), has(list, audio));
+            if (has(list, video)) ms.removeSourceBuffer(video);
+            console.log('removed', list.length, list[0] === audio, list[1]);
+            try { video.appendBuffer(new Uint8Array([9])); }
+            catch (e) { console.log('old', e.message); }
+            const replacement = ms.addSourceBuffer('video/mp4');
+            console.log('replaced', list.length, list[0] === audio, list[1] === replacement);
+            audio.onupdateend = () => console.log('audio-ready');
+            replacement.onupdateend = () => console.log('video-ready');
+            audio.appendBuffer(new Uint8Array([1]));
+            replacement.appendBuffer(new Uint8Array([2]));
+        };
+        v.src = URL.createObjectURL(ms);
+    "#, "replace.js").unwrap();
+    s.dispatch("tick").unwrap();
+    let appends = std::mem::take(&mut s.page_mut().media_bytes);
+    assert_eq!(appends.iter().map(|(_, id, bytes)| (*id, bytes[0])).collect::<Vec<_>>(), [(1, 1), (2, 2)]);
+    let node = appends[0].0;
+    s.dispatch(&format!("mse\t{node}\t0\t1\t0-5")).unwrap();
+    s.dispatch(&format!("mse\t{node}\t2\t1\t0-5")).unwrap();
+    s.dispatch(&format!("mse\t{node}\t1\t1\t0-5")).unwrap();
+    assert_eq!(logs(&mut s), [
+        "0:indexed true true", "0:removed 1 true undefined", "0:old InvalidStateError",
+        "0:replaced 2 true true", "0:video-ready", "0:audio-ready",
+    ]);
+}
+
+#[test]
 fn mutation_observers_see_changes() {
     let mut s = page("<div id=a><p id=p>one</p></div>");
     s.eval(r#"
