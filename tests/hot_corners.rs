@@ -104,3 +104,13 @@ fn resting_in_a_corner_asks_for_a_wake() {
     assert_eq!(t.update(0, 0, W, H, false, 100 + DWELL_MS), Some(Corner::TopLeft));
     assert_eq!(t.pending_ms(100 + DWELL_MS), None);
 }
+
+#[test]
+fn a_paused_tracker_asks_for_no_wake() {
+    let mut t = Tracker::new();
+    let _ = t.update(W / 2, H / 2, W, H, false, 900);
+    let _ = t.update(0, 0, W, H, false, 1_000);
+    assert!(t.pending_ms(1_100).is_some());
+    t.pause();
+    assert_eq!(t.pending_ms(1_100), None);
+}
