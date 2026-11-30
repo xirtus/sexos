@@ -98,6 +98,7 @@ pub fn theme_preset(preset: VelvetTheme, font_size: f32) -> Theme {
         font_size,
         radius: 10.0,
         accent,
+        app_accent: None,
     }
 }
 

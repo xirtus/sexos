@@ -5,9 +5,9 @@
 //! [`Doc::run`], so menus, hotkeys and scripts share one path.
 use crate::ui::Op;
 use sex_3d::modifiers::Modifier;
-use sex_3d::scene::{Light, LightKind, Object, ObjectData, Scene};
+use sex_3d::scene::{LightKind, Object, ObjectData, Scene};
 use sex_3d::undo::UndoStack;
-use sex_3d::{primitives, Vec3};
+use sex_3d::Vec3;
 use std::collections::BTreeSet;
 
 /// Blender's interaction modes.
@@ -259,6 +259,8 @@ pub struct Doc {
     pub last_manifold: Option<sex_3d::print_prep::ManifoldReport>,
     /// Last 3D-printing metrics computed by `omatools`.
     pub last_print_metrics: Option<sex_3d::print_prep::PrintMetrics>,
+    /// Last redoable operator for Adjust Last Operation (`screen.redo_last` / F9).
+    pub last_op: Option<crate::redo::LastOp>,
 }
 
 impl Default for Doc {
@@ -329,11 +331,13 @@ impl Doc {
             gp: Default::default(),
             last_manifold: None,
             last_print_metrics: None,
+            last_op: None,
         }
     }
 
     /// Record an undo step named `label` before changing the scene.
     pub fn push_undo(&mut self, label: &str) {
+        self.last_op = None;
         self.undo.push(label, &self.scene);
         self.side_undo.push(self.side());
         if self.side_undo.len() > self.undo.max_steps {
@@ -348,6 +352,7 @@ impl Doc {
         if changes.is_empty() {
             return;
         }
+        self.last_op = None;
         self.undo.push_changes(label, changes);
         self.side_undo.push(self.side());
         if self.side_undo.len() > self.undo.max_steps {
@@ -421,6 +426,7 @@ impl Doc {
         let arg = op.arg.as_str();
         match op.id.as_str() {
             "ed.undo" => {
+                self.last_op = None;
                 match self.undo.undo(&mut self.scene) {
                     Some(l) => {
                         if let Some(side) = self.side_undo.pop() {
@@ -435,6 +441,7 @@ impl Doc {
                 self.touch();
             }
             "ed.redo" => {
+                self.last_op = None;
                 match self.undo.redo(&mut self.scene) {
                     Some(l) => {
                         if let Some(side) = self.side_redo.pop() {
@@ -448,28 +455,22 @@ impl Doc {
                 crate::edit::sanitize(self);
                 self.touch();
             }
+            "screen.redo_last" => {
+                crate::redo::toggle_panel(self);
+            }
             "mesh.primitive_monkey_add" => self.run(&Op::with("mesh.primitive_add", "monkey")),
             "mesh.primitive_add" => {
-                let (label, mesh) = match arg {
-                    "plane" => ("Plane", primitives::plane(2.0)),
-                    "cube" => ("Cube", primitives::cube(2.0)),
-                    "circle" => ("Circle", circle(32, 1.0)),
-                    "uv_sphere" => ("Sphere", primitives::uv_sphere(32, 16, 1.0)),
-                    "ico_sphere" => ("Icosphere", primitives::ico_sphere(2, 1.0)),
-                    "cylinder" => ("Cylinder", primitives::cylinder(32, 1.0, 2.0)),
-                    "cone" => ("Cone", primitives::cone(32, 1.0, 0.0, 2.0)),
-                    "torus" => ("Torus", primitives::torus(48, 12, 1.0, 0.25)),
-                    "grid" => ("Grid", primitives::grid(10, 10, 2.0)),
-                    "monkey" => ("Monkey", primitives::monkey()),
-                    _ => return self.unknown(op),
+                let Some(kind) = crate::redo::PrimKind::from_arg(arg) else {
+                    return self.unknown(op);
                 };
+                let snap = crate::redo::Snapshot::capture(self);
+                let label = kind.object_name();
+                let title = kind.title();
+                let loc = self.cursor;
                 self.push_undo(&format!("Add {label}"));
-                let i = self.scene.add_mesh_object(label, mesh);
-                self.scene.objects[i].transform.location = self.cursor;
-                if self.mode == Mode::Edit {
-                    self.mode = Mode::Object;
-                }
-                self.select_only(Some(i));
+                let redo_op = crate::redo::RedoOp::AddPrimitive { kind, location: loc, rotation: Vec3::ZERO };
+                crate::redo::apply_op(self, &redo_op);
+                self.last_op = Some(snap.into_last_op(title, redo_op));
             }
             "object.light_add" => {
                 let kind = match arg {
@@ -478,20 +479,25 @@ impl Doc {
                     "AREA" => LightKind::Area { size: 1.0 },
                     _ => LightKind::Point,
                 };
-                let name = match kind {
-                    LightKind::Sun => "Sun",
-                    LightKind::Spot { .. } => "Spot",
-                    LightKind::Area { .. } => "Area",
-                    LightKind::Point => "Point",
-                };
+                let params = crate::redo::LightParams::from_kind(kind);
+                let name = params.name();
                 let power = if matches!(kind, LightKind::Sun) { 1.0 } else { 1000.0 };
-                self.add_object(name, ObjectData::Light(Light { kind, power, ..Default::default() }), &format!("Add {name}"));
+                let snap = crate::redo::Snapshot::capture(self);
+                let loc = self.cursor;
+                self.add_object(name, ObjectData::Light(params.to_light(power)), &format!("Add {name}"));
+                self.last_op = Some(snap.into_last_op(format!("Add {name}"), crate::redo::RedoOp::AddLight { params, power, location: loc, rotation: Vec3::ZERO }));
             }
             "object.camera_add" => {
+                let snap = crate::redo::Snapshot::capture(self);
+                let loc = self.cursor;
                 self.add_object("Camera", ObjectData::Camera(Default::default()), "Add Camera");
+                self.last_op = Some(snap.into_last_op("Add Camera", crate::redo::RedoOp::AddCamera { location: loc, rotation: Vec3::ZERO }));
             }
             "object.empty_add" => {
+                let snap = crate::redo::Snapshot::capture(self);
+                let loc = self.cursor;
                 self.add_object("Empty", ObjectData::Empty, "Add Empty");
+                self.last_op = Some(snap.into_last_op("Add Empty", crate::redo::RedoOp::AddEmpty { location: loc, rotation: Vec3::ZERO }));
             }
             "object.armature_add" => {
                 self.push_undo("Add Armature");
@@ -748,7 +754,7 @@ impl Doc {
         }
     }
 
-    fn mesh_of(&self, i: usize) -> Option<usize> {
+    pub(crate) fn mesh_of(&self, i: usize) -> Option<usize> {
         match self.scene.objects.get(i)?.data {
             ObjectData::Mesh(mi) => Some(mi),
             _ => None,
@@ -1026,17 +1032,6 @@ pub fn round_grid(p: Vec3) -> Vec3 {
     Vec3::new(p.x.round(), p.y.round(), p.z.round())
 }
 // ---- end of 3D Viewport operators ----
-
-/// A circle of `n` vertices (Blender adds it as an n-gon-less ring; we fill it).
-fn circle(n: u32, r: f32) -> sex_3d::Mesh {
-    let mut m = sex_3d::Mesh::new();
-    for i in 0..n {
-        let a = core::f32::consts::TAU * i as f32 / n as f32;
-        m.add_vertex(Vec3::new(r * a.cos(), r * a.sin(), 0.0));
-    }
-    m.add_face(&(0..n).collect::<Vec<_>>());
-    m
-}
 
 /// The document state outside the scene that undo restores with it.
 #[derive(Clone)]

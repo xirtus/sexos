@@ -86,6 +86,36 @@ pub const YARNS: u64 = 21;
 /// Terminal: yarn `length` is stopped as Ctrl+C and Ctrl+D would; one that ended is
 /// forgotten. The value is its target, for Shell's stop of a run that ignores both.
 pub const YARN_STOP: u64 = 22;
+/// The console desk: a terminal holding `+launch` hands one command line to the system
+/// console (`apps/spindle`), which runs it as if typed there and sends back what it
+/// printed. One line at a time for the whole system; Files keeps it (see
+/// [`DESK_LINE_BYTES`], [`DESK_OUTPUT_BYTES`]).
+///
+/// Terminal: the data area's `length` bytes are the line, for `slot`. `PENDING` while
+/// another line is waiting or running. Then the terminal asks Shell to wake the console
+/// ([`OP_CONSOLE_WAKE`]).
+pub const CONSOLE_ASK: u64 = 23;
+/// Terminal: the desk's state for `slot`'s line into the data area's first
+/// [`DESK_STATUS_BYTES`] (state: [`STARTING`] waiting, [`RUNNING`], [`ENDED`], or
+/// [`NONE`] for no line of this slot's; then the exit code, u32 LE), then the console's
+/// output since the last call. The value counts the output bytes.
+pub const CONSOLE_TAKE: u64 = 24;
+/// Console: the waiting line into the data area; the value is its length, 0 for none.
+pub const DESK_NEXT: u64 = 25;
+/// Console: the data area's `length` bytes are output for the line running; the value is
+/// how many the desk took.
+pub const DESK_OUT: u64 = 26;
+/// Console: the line ended with exit code `length`.
+pub const DESK_DONE: u64 = 27;
+pub const DESK_LINE_BYTES: usize = 480;
+pub const DESK_OUTPUT_BYTES: usize = 16 * 1024;
+pub const DESK_STATUS_BYTES: usize = 8;
+/// A line nobody finished in this long is dropped, so the desk cannot stay taken.
+pub const DESK_STALE_MS: u64 = 120_000;
+/// A program asks Shell to wake the console for a desk line (no arguments); Shell passes
+/// the same op on to the console. Files decides who may ask, so the wake grants nothing.
+pub const OP_CONSOLE_WAKE: u64 = 0x5F;
+
 /// A yarn's label: its command line, cut to this.
 pub const LABEL_BYTES: usize = 48;
 pub const YARN_BYTES: usize = 16 + LABEL_BYTES;

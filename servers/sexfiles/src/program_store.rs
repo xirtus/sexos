@@ -17,6 +17,8 @@ static mut DIRECTORY: [u8; store::SECTOR * store::MAX_DIRECTORY_SECTORS] = [0; s
 /// region (a ticket, `/bin`, media, another image job) can be passed off as this program.
 static mut LAST_IMAGE: Option<([u64; 2], u32, u64)> = None;
 /// `requester`: the program Shell starts a ticket for, 0 for Spindle.
+/// The system terminal (apps/term, `/bin/spindle`): see `try_load`.
+const TERMINAL: &[u8] = b"spindle";
 pub fn load(name: [u64; 2], requester: u32) -> u64 {
     // A run with arguments arrives as a ticket for `/bin/NAME`; without that file it is
     // the store's program NAME, still with its arguments.
@@ -36,6 +38,10 @@ fn try_load(mut name: [u64; 2], remember:bool, requester: u32) -> Result<u32, u3
     let image = unsafe { core::slice::from_raw_parts_mut(view.virtual_address as *mut u8, store::IMAGE_BYTES) };
     // A ticket names a path Spindle prepared. A bare name tries the program directory.
     let mut store_name = None;
+    // Shell asks by bare name only for the person's own launches (Spotlight, the Control
+    // Hub, the SilkBar): the system terminal opened that way may start programs, as one
+    // opened with Spindle's `spindle` command does. Programs' runs come as tickets.
+    let terminal = remember && name[0] != store::TICKET && Some(name) == store::pack_name(TERMINAL);
     let found = if name[0] == store::TICKET { let (found, fallback) = crate::fs_service::read_ticket(name[1], requester, image); store_name = fallback; found } else {
         let (a, b) = (name[0].to_le_bytes(), name[1].to_le_bytes());
         let mut bytes = [0u8; store::NAME_BYTES];
@@ -45,7 +51,7 @@ fn try_load(mut name: [u64; 2], remember:bool, requester: u32) -> Result<u32, u3
         else { crate::fs_service::read_named_unbound(&bytes[..len], image) }
     };
     match found {
-        crate::fs_service::Program::Loaded(len) => return Ok(len),
+        crate::fs_service::Program::Loaded(len) => { if terminal { crate::fs_service::grant_terminal_launch(); } return Ok(len) }
         crate::fs_service::Program::Failed(error) => return Err(error),
         crate::fs_service::Program::Absent if name[0] == store::TICKET => match store_name {
             Some(packed) => name = packed,
@@ -54,7 +60,7 @@ fn try_load(mut name: [u64; 2], remember:bool, requester: u32) -> Result<u32, u3
         crate::fs_service::Program::Absent => {}
     }
     match try_load_from_disk_store(name, remember, image, last) {
-        Ok(len) => Ok(len),
+        Ok(len) => { if terminal { crate::fs_service::grant_terminal_launch(); } Ok(len) }
         Err(err) if matches!(err, store::NOT_FOUND | store::IO) => {
             // Live USB / removable media fallback: search mounted `/media/<vol>/programs/<name>`.
             let (a, b) = (name[0].to_le_bytes(), name[1].to_le_bytes());

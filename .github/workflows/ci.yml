@@ -932,7 +932,10 @@ jobs:
         SEXOS_GATE_MEMORY=1G python3 scripts/denim_double_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/double-source.img" --out "$RUNNER_TEMP/sexos-proof/double-1g"
     - name: Heap over twice the RAM at 12 GiB
       if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-      run: SEXOS_GATE_MEMORY=12G python3 scripts/denim_double_gate.py --minutes 300 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/double-source.img" --out "$RUNNER_TEMP/sexos-proof/double-12g"
+      run: |
+        if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+        if [ ! -w /dev/kvm ]; then echo '[denim.double] 12 GiB proof requires KVM on this runner'; exit 1; fi
+        SEXOS_GATE_ACCEL=kvm SEXOS_GATE_CPU=host SEXOS_GATE_MEMORY=12G python3 -u scripts/denim_double_gate.py --minutes 300 --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/double-source.img" --out "$RUNNER_TEMP/sexos-proof/double-12g"
     - name: Preserve evidence
       if: always()
       uses: actions/upload-artifact@v4

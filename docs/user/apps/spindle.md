@@ -52,7 +52,7 @@ Programs in SexOS do not run with ambient privileges. Spindle lets you explicitl
 ```text
 run jot                   # Run Jot notepad with private sandbox (/data/jot)
 run +net kaleidoscope     # Run Kaleidoscope browser with network grant
-run +pkg sexshop          # Run package manager with store authority
+patchwork                 # Open Patchwork, the package manager, with store authority
 run vellum @/doc.pdf      # Give Vellum access to exactly /doc.pdf
 edit /doc.txt             # Shortcut: opens /doc.txt in Jot with grant
 fetch https://site/p /bin # Download a remote binary directly into /bin

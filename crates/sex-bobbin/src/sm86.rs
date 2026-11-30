@@ -117,6 +117,14 @@ pub enum OpR<R> {
     Fsetp { p: u8, a: R, b: SrcR<R>, cmp: Cmp },
     /// Multi-function unit: `d = f(s)`, about 22 bits of precision.
     Mufu { d: R, s: R, f: Mufu },
+    /// `d = hi32(a * b + c:c+1)`, unsigned.
+    ImadHi { d: R, a: R, b: SrcR<R>, c: R },
+    /// `d = float(s)`, 32-bit integer to f32, round to nearest (fixed latency).
+    I2fp { d: R, s: R, signed: bool },
+    /// `d = float(s)` for an unsigned s, rounded up (the division's reciprocal seed).
+    I2fRp { d: R, s: R },
+    /// `d = u32(s)`, truncated toward zero, denormals flushed.
+    F2iU32 { d: R, s: R },
     /// `d = max(a, b)` or `min`.
     Fmnmx { d: R, a: R, b: SrcR<R>, max: bool },
     /// Butterfly shuffle across the warp: `d = a` from lane `laneid ^ lane`.
@@ -144,7 +152,7 @@ impl<R: Copy> OpR<R> {
     pub fn variable_latency(&self) -> bool {
         matches!(
             self,
-            OpR::S2r { .. } | OpR::Mufu { .. } | OpR::ShflBfly { .. } | OpR::Lds { .. } | OpR::Sts { .. } | OpR::Ldg { .. } | OpR::Stg { .. }
+            OpR::S2r { .. } | OpR::Mufu { .. } | OpR::I2fRp { .. } | OpR::F2iU32 { .. } | OpR::ShflBfly { .. } | OpR::Lds { .. } | OpR::Sts { .. } | OpR::Ldg { .. } | OpR::Stg { .. }
         )
     }
     pub fn writes_reg(&self) -> bool {
@@ -202,6 +210,16 @@ impl<R: Copy> OpR<R> {
                 f(*a, false, 1);
                 b(x, f)
             }
+            OpR::ImadHi { d, a, b: x, c } => {
+                f(*a, false, 1);
+                b(x, f);
+                f(*c, false, 2);
+                f(*d, true, 1)
+            }
+            OpR::I2fp { d, s, .. } | OpR::I2fRp { d, s } | OpR::F2iU32 { d, s } => {
+                f(*s, false, 1);
+                f(*d, true, 1)
+            }
             OpR::Mufu { d, s, .. } | OpR::ShflBfly { d, a: s, .. } | OpR::Lds { d, addr: s, .. } => {
                 f(*s, false, 1);
                 f(*d, true, 1)
@@ -248,6 +266,10 @@ impl<R: Copy> OpR<R> {
             OpR::Ffma { d, a, b, c } => OpR::Ffma { a: f(a), b: m(b, &mut f), c: f(c), d: f(d) },
             OpR::Isetp { p, a, b, cmp, signed, acc } => OpR::Isetp { p, a: f(a), b: m(b, &mut f), cmp, signed, acc },
             OpR::Mufu { d, s, f: func } => OpR::Mufu { s: f(s), d: f(d), f: func },
+            OpR::ImadHi { d, a, b, c } => OpR::ImadHi { a: f(a), b: m(b, &mut f), c: f(c), d: f(d) },
+            OpR::I2fp { d, s, signed } => OpR::I2fp { s: f(s), d: f(d), signed },
+            OpR::I2fRp { d, s } => OpR::I2fRp { s: f(s), d: f(d) },
+            OpR::F2iU32 { d, s } => OpR::F2iU32 { s: f(s), d: f(d) },
             OpR::Fmnmx { d, a, b, max } => OpR::Fmnmx { a: f(a), b: m(b, &mut f), d: f(d), max },
             OpR::ShflBfly { d, a, lane } => OpR::ShflBfly { a: f(a), d: f(d), lane },
             OpR::Lds { d, addr, off } => OpR::Lds { addr: f(addr), d: f(d), off },
@@ -460,6 +482,42 @@ pub fn encode(i: &Instr) -> u128 {
             w.set(81, 3, p as u64);
             w.set(84, 3, PT as u64);
             w.set(87, 3, acc as u64);
+        }
+        Op::ImadHi { d, a, b, c } => {
+            base = 0x027;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, a as u64);
+            form = src_b(&mut w, b);
+            w.set(64, 8, c as u64);
+            pt_dst(&mut w);
+            not_pt_src(&mut w, 87);
+        }
+        // Conversions, field values read off ptxas 13.5 output: source and destination
+        // sizes 32-bit (bits 75..76, 84..85), rounding at 78..79, FTZ 80, signed 74.
+        Op::I2fp { d, s, signed } => {
+            base = 0x045;
+            w.set(16, 8, d as u64);
+            form = src_b(&mut w, Src::Reg(s));
+            w.bit(74, signed);
+            w.bit(76, true);
+            w.bit(85, true);
+        }
+        Op::I2fRp { d, s } => {
+            base = 0x106;
+            w.set(16, 8, d as u64);
+            form = src_b(&mut w, Src::Reg(s));
+            w.bit(76, true);
+            w.set(78, 2, 2);
+            w.bit(85, true);
+        }
+        Op::F2iU32 { d, s } => {
+            base = 0x105;
+            w.set(16, 8, d as u64);
+            form = src_b(&mut w, Src::Reg(s));
+            w.set(76, 2, 3);
+            w.set(78, 2, 3);
+            w.bit(80, true);
+            w.bit(85, true);
         }
         Op::Mufu { d, s, f } => {
             base = 0x108;
@@ -748,6 +806,10 @@ pub fn text(i: &Instr, pc: u64) -> String {
             pred(acc)
         ),
         Op::Mufu { d, s, f } => alloc::format!("MUFU.{} {}, {}", f.name(), reg(d), reg(s)),
+        Op::ImadHi { d, a, b, c } => alloc::format!("IMAD.HI.U32 {}, {}, {}, {}", reg(d), reg(a), src(b), reg(c)),
+        Op::I2fp { d, s, signed } => alloc::format!("I2FP.F32.{} {}, {}", if signed { "S32" } else { "U32" }, reg(d), reg(s)),
+        Op::I2fRp { d, s } => alloc::format!("I2F.U32.RP {}, {}", reg(d), reg(s)),
+        Op::F2iU32 { d, s } => alloc::format!("F2I.FTZ.U32.TRUNC.NTZ {}, {}", reg(d), reg(s)),
         Op::Fsetp { p, a, b, cmp } => {
             alloc::format!("FSETP.{}.AND {}, PT, {}, {}, PT", cmp.name(), pred(p), reg(a), fsrc(b))
         }

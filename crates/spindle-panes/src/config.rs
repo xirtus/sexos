@@ -34,6 +34,8 @@ pub struct Config {
     pub colors: Vec<(String, u32)>,
     /// SSH domains (`ssh.NAME = user@host[:port]`): `ssh NAME` in a pane logs in there.
     pub ssh: Vec<SshDomain>,
+    /// The lips-and-system-facts greeting when Spindle opens (`splash = off` hides it).
+    pub splash: bool,
     /// Lines that were not understood, as messages.
     pub problems: Vec<String>,
 }
@@ -57,7 +59,7 @@ fn ssh_target(v: &str) -> Option<(String, String, u16)> {
 
 impl Default for Config {
     fn default() -> Config {
-        Config { theme: String::from("noir"), font: String::from("geist-mono"), font_size: 18, padding: 4, scrollback: 10_000, opacity: 100, colors: Vec::new(), ssh: Vec::new(), problems: Vec::new() }
+        Config { theme: String::from("noir"), font: String::from("geist-mono"), font_size: 18, padding: 4, scrollback: 10_000, opacity: 100, colors: Vec::new(), ssh: Vec::new(), splash: true, problems: Vec::new() }
     }
 }
 
@@ -134,6 +136,11 @@ impl Config {
             k if k.strip_prefix("color").and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| n < 16) => match color(v) {
                 Some(x) => self.colors.push((String::from(k), x)),
                 None => self.problems.push(bad("must be #rrggbb")),
+            },
+            "splash" => match v.to_ascii_lowercase().as_str() {
+                "on" | "yes" | "true" => self.splash = true,
+                "off" | "no" | "false" => self.splash = false,
+                _ => self.problems.push(bad("must be on or off")),
             },
             k if k.starts_with("ssh.") => {
                 let name = &k[4..];
