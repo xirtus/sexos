@@ -5568,7 +5568,7 @@ pub extern "C" fn _start() -> ! {
                         match sex_pdx::screen_state::set_name(msg.arg0, msg.arg1, msg.arg2) {
                             Some(changed) => {
                                 if changed && sex_pdx::screen_state::lock().locked { needs_full_redraw = true; }
-                                if changed { sex_pdx::serial_record!("[display.lock.name] len={}", msg.arg0 >> 8); }
+                                if changed { sex_pdx::serial_record!("[display.lock.name] len={} picture={}", (msg.arg0 >> 8) & 0xFF, (msg.arg0 >> 16) & 0xFFFF); }
                             }
                             None => sex_pdx::serial_record!("[display.lock.name.refused] word={:#x}", msg.arg0),
                         }

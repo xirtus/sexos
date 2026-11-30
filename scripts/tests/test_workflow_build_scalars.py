@@ -74,9 +74,14 @@ class WorkflowBuildScalars(unittest.TestCase):
 
     def test_every_gate_job_follows_the_scope(self):
         jobs=self.workflow['jobs']
-        self.assertEqual(set(jobs['build']['needs']),set(jobs)-{'build'})
+        scheduled={'sexbuild-parity'}
+        self.assertEqual(set(jobs['build']['needs']),set(jobs)-{'build'}-scheduled)
+        self.assertEqual(jobs['sexbuild-parity']['needs'],'image')
+        condition=jobs['sexbuild-parity']['if']
+        self.assertIn("github.event_name == 'schedule'",condition)
+        self.assertIn("github.event_name == 'workflow_dispatch'",condition)
         for name,job in jobs.items():
-            if name in ('changes','build'):continue
+            if name in ('changes','build') or name in scheduled:continue
             with self.subTest(job=name):
                 condition=job.get('if','')
                 self.assertTrue(any(k in condition for k in ('needs.changes.outputs.scope','needs.image.outputs.full','needs.crash.outputs.image')),condition)
