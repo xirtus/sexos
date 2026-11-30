@@ -383,7 +383,10 @@ pub(crate) mod direct {
         let mut map: Vec<(u64, u64)> = Vec::new();
         if map.try_reserve_exact(want).is_err() { return None; }
         map.resize(want, (0, 0));
-        let n = fs.block_map(id, offset / block, &mut map).ok()?;
+        // The ordinary-read staging buffer is private to this one Files
+        // request. Direct DMA leaves it free for SexFS tree read-ahead.
+        let scratch = unsafe { &mut *core::ptr::addr_of_mut!(super::OWN) };
+        let n = fs.block_map_with_scratch(id, offset / block, &mut map, scratch).ok()?;
         if n == 0 || fs.device().direct_offset(0).is_none() { return None; }
         let t1 = tsc();
         let loan = match sex_pdx::dma_lend::lend_client(SLOT_BLOCK_BUFFER, client, va, n as u64 * block) {
