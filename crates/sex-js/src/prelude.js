@@ -4885,6 +4885,29 @@
     const signal = init.signal || (like ? from.signal : undefined);
     const credentials = String(init.credentials || (like && from.credentials) || 'same-origin') === 'include';
     if (signal && signal.aborted) return Promise.reject(signal.reason);
+    if (/^blob:/i.test(url)) {
+      const key = url.split('#', 1)[0];
+      const blob = blobUrls.get(key);
+      if (method !== 'GET' || !(blob instanceof Blob)) return Promise.reject(new TypeError('Failed to fetch ' + url));
+      const head = { 'content-type': blob.type, 'content-length': String(blob.size) };
+      const range = headers.get('range');
+      let payload = blob, status = 200;
+      if (range !== null) {
+        const m = /^bytes=(\d*)-(\d*)$/i.exec(range);
+        if (!m || (!m[1] && !m[2])) return Promise.reject(new TypeError('Invalid blob range'));
+        const start = m[1] ? Number(m[1]) : Math.max(0, blob.size - Number(m[2]));
+        const end = m[1] && m[2] ? Math.min(blob.size - 1, Number(m[2])) : blob.size - 1;
+        if (start > end) return Promise.reject(new TypeError('Unsatisfiable blob range'));
+        payload = blob.slice(start, end + 1, blob.type);
+        head['content-length'] = String(payload.size);
+        head['content-range'] = 'bytes ' + start + '-' + end + '/' + blob.size;
+        status = 206;
+      }
+      const response = new Response(payload, { status, statusText: STATUS_TEXT[status], headers: head });
+      response.url = key;
+      response.type = 'basic';
+      return Promise.resolve(response);
+    }
     // data: addresses are answered here, as a browser does, without the network.
     if (/^data:/i.test(url)) {
       const comma = url.indexOf(',');
