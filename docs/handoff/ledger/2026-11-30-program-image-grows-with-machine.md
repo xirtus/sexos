@@ -23,7 +23,8 @@ BOOT gives Files (`IMAGE_SLOT_FILES`), which was a fixed 64 MiB.
   Follow-up for the kernel pass: stage a load in frames taken on demand, so nothing is
   reserved and the limit becomes free memory.
 
-Tests: `cargo test -p sex-pdx --test program_image` (sizes); `program_file_gate.py` gains a
-third boot of the same disk with 4 GiB that fetches a 72 MiB program into `/bin` and runs it,
-and a fourth with 512 MiB that refuses it with code 2. Kernel and Files type-check; the
-guardrail and restricted-helper host tests pass. x17 receipt: pending.
+Tests: `cargo test -p sex-pdx --test program_image` (sizes). New gate
+`scripts/program_large_gate.py` in the Programs job: a 4 GiB machine fetches a 72 MiB program
+into `/bin` and runs it; the same disk with 512 MiB refuses it with code 2. Kernel and Files
+type-check; the guardrail, restricted-helper and image-loader host tests pass. x17 receipt:
+pending.
