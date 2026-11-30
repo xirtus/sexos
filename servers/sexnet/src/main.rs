@@ -5505,6 +5505,7 @@ pub extern "C" fn _start() -> ! {
         loop {
             let mut progressed=false;
             if wifi_transport { if let (Some(w),Some(engine))=(wifi.as_mut(),transport.as_mut()) {
+                let turn_began=wifi::tsc();
                 // A burst a turn into the stack (WIFI_BURST frames, then one ACK for
                 // them all rather than one per frame: each ACK costs the air a
                 // contention round), the rest wait in the link's queue.
@@ -5525,6 +5526,7 @@ pub extern "C" fn _start() -> ! {
                     let Some(packet)=pending_packet.take() else{break};
                     if w.link_send(&packet.bytes[..packet.length]){progressed=true;}else{pending_packet=Some(packet);break;}
                 }
+                wifi::note_turn(wifi::tsc().wrapping_sub(turn_began));
                 polling=true;
             }}
             if let Some(driver)=ethernet.as_mut().filter(|_|!wifi_transport) {
@@ -5655,6 +5657,7 @@ pub extern "C" fn _start() -> ! {
                     let before=sex_pdx::get_ticks();
                     sex_pdx::sys_wait_self_ticks(2).expect("BOOT_SELF_WAIT_AUTHORITY");
                     let after=sex_pdx::get_ticks();timed_waits=timed_waits.saturating_add(1);
+                    if wifi_transport{wifi::note_sleep(after.saturating_sub(before));}
                     if timed_waits<=32||timed_waits.is_power_of_two(){sex_pdx::serial_record!("[sexnet.receive.wait] before={} after={} ticks=2 count={} kind=timer_assisted_poll irq=0 device={} reply_pending={}",before,after,timed_waits,(preparing||polling)as u8,reply_pending as u8);}
                     continue;
                 },
