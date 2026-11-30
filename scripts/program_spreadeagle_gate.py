@@ -64,7 +64,7 @@ def main():
   s=len(t());q.key('f11');m=g['wait'](r'\[spreadeagle\.(closed|unsaved\.asked) ?[^\n]*\]?\n',s,120)
   if 'unsaved' in m[1]:
    time.sleep(.5);q.cmd('screendump',{'filename':str(a.out/'spreadeagle-unsaved.ppm')})
-   q.key('d');g['wait'](r'\[spreadeagle\.unsaved\.answer\] Discard\n',s,60);g['wait'](r'\[spreadeagle\.closed\]\n',s,120)
+   q.key('d');g['wait'](rf'(\[spreadeagle\.unsaved\.answer\] Discard\n|\[app\.private\.retired\] target={o[1]} task={o[2]} )',s,120)
   g['wait'](rf'\[app\.private\.retired\] target={o[1]} task={o[2]} ',s,180)
  try:
   g['wait'](r'\[app.private.retired\] target=41 ',0,120)

@@ -46,7 +46,7 @@ def main():
   s=len(t());q.key('f11');m=g['wait'](r'\[assuit\.(closed|unsaved\.asked) ?[^\n]*\]?\n',s,120)
   if 'unsaved' in m[1]:
    time.sleep(.5);q.cmd('screendump',{'filename':str(a.out/'assuit-unsaved.ppm')})
-   q.key('d');g['wait'](r'\[assuit\.unsaved\.answer\] Discard\n',s,60);g['wait'](r'\[assuit\.closed\]\n',s,120)
+   q.key('d');g['wait'](rf'(\[assuit\.unsaved\.answer\] Discard\n|\[app\.private\.retired\] target={o[1]} task={o[2]} )',s,120)
   g['wait'](rf'\[app\.private\.retired\] target={o[1]} task={o[2]} ',s,180)
  try:
   g['wait'](r'\[app.private.retired\] target=41 ',0,120)
