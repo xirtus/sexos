@@ -43,6 +43,8 @@ pub fn extras(bytes: &[u8]) -> Result<Extras, String> {
     let mut reader = quick_xml::Reader::from_str(&xml);
     let (mut sheet, mut row, mut col) = (None::<usize>, 0u32, 0u32);
     let mut row_repeat = 1u32;
+    let mut cell_col = 0;
+    let mut frame = gridcraft_engine::model::Anchor::default();
     let mut out = Extras::default();
     // Automatic styles: cell styles' fonts and column styles' widths, by name.
     let mut fonts: std::collections::HashMap<String, (bool, bool, bool)> = Default::default();
@@ -59,18 +61,19 @@ pub fn extras(bytes: &[u8]) -> Result<Extras, String> {
             Event::Start(ref e) | Event::Empty(ref e) => {
                 let empty = matches!(event, Event::Empty(_));
                 match e.local_name().as_ref() {
-                    b"object" if e.name().as_ref() == b"draw:object" => {
+                    b"frame" => {
+                        let length = |n: &[u8]| attr(e, n).as_deref().and_then(length_px);
+                        frame = gridcraft_engine::model::Anchor {
+                            cell: gridcraft_engine::core::CellRef::new(row.min(MAX_ROW-1), cell_col.min(MAX_COL-1)),
+                            dx: length(b"x").unwrap_or(0.), dy: length(b"y").unwrap_or(0.),
+                            width: length(b"width").unwrap_or(480.), height: length(b"height").unwrap_or(288.),
+                            ..Default::default()
+                        };
+                    }
+                    b"object" => {
                         if let (Some(sheet), Some(href)) = (sheet, attr(e, b"href")) {
-                            // Only read our known package member, never an external object.
-                            if let Some(id) = href.strip_prefix("./Object").and_then(|id| id.parse::<usize>().ok()) {
-                                if let Ok(file) = zip.by_name(&format!("Object{id}/spreadeagle.json")) {
-                                    let chart: Result<gridcraft_engine::model::Chart, _> = serde_json::from_reader(file);
-                                    if let Ok(chart) = chart {
-                                        if chart.anchor.cell.row < MAX_ROW && chart.anchor.cell.col < MAX_COL {
-                                            out.charts.push((sheet, chart));
-                                        }
-                                    }
-                                }
+                            if let Some(chart) = crate::ods_chart::read_object(&mut zip, &href, frame, out.charts.len() as u32 + 1) {
+                                out.charts.push((sheet, chart));
                             }
                         }
                     }
@@ -105,6 +108,7 @@ pub fn extras(bytes: &[u8]) -> Result<Extras, String> {
                         if empty { row = row.saturating_add(row_repeat); }
                     }
                     b"table-cell" | b"covered-table-cell" => {
+                        cell_col = col;
                         let repeat = number(e, b"number-columns-repeated").max(1);
                         let cells = || (row..row.saturating_add(row_repeat).min(MAX_ROW)).flat_map(move |r| (col..col.saturating_add(repeat).min(MAX_COL)).map(move |c| (r, c)));
                         if let (Some(s), Some(f)) = (sheet, attr(e, b"formula")) {
@@ -156,7 +160,7 @@ fn length_px(s: &str) -> Option<f32> {
     Some(n / per_inch * 96.0).filter(|w| w.is_finite() && *w > 0.0)
 }
 
-fn attr(e: &BytesStart, name: &[u8]) -> Option<String> {
+pub(super) fn attr(e: &BytesStart, name: &[u8]) -> Option<String> {
     e.attributes().flatten().find(|a| a.key.local_name().as_ref() == name).and_then(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.into_owned()))
 }
 
@@ -203,7 +207,7 @@ pub fn to_excel(formula: &str) -> Option<String> {
 }
 
 /// `.A1`, `$Sheet1.$A$1:.B2`, `'My sheet'.A1` -> `A1`, `Sheet1!$A$1:B2`, `'My sheet'!A1`.
-fn reference(inner: &str) -> String {
+pub(super) fn reference(inner: &str) -> String {
     inner.split(':').enumerate().map(|(i, part)| {
         let (sheet, cell) = match part.rfind('.') {
             Some(at) => (&part[..at], &part[at + 1..]),
