@@ -17,17 +17,37 @@ pub(crate) mod store;
 
 #[cfg(target_os = "hermit")]
 fn main() {
-    let mut app = app::App::new(true);
     platform::log(&format!("[vegavis.start] args={:?}", std::env::args().skip(1).collect::<Vec<_>>()));
-    // `vegavis --server=http://HOST:PORT/v1 [--model=ID] [CHAT.vegavis]`: the OTA test
-    // and Spindle can point it at a server without opening Settings.
-    for a in std::env::args().skip(1) {
-        if let Some(url) = a.strip_prefix("--server=") { app.set_server(url); }
-        else if let Some(m) = a.strip_prefix("--model=") { app.settings.model = m.into(); let _ = app.settings.save(); }
-        else if !a.starts_with("--") { app.open_path(&a); }
-    }
     let options = sex_egui::Options::new("Vegavis");
-    sex_egui::run_ui(options, move |ui| app.ui(ui));
+    // The window paints before anything else happens: reading the chats and starting
+    // the network threads come on the next frame, so a busy computer (a model reading
+    // a prompt on every core) shows "Starting…" instead of a blank window.
+    let mut app: Option<app::App> = None;
+    let mut painted = false;
+    sex_egui::run_ui(options, move |ui| {
+        match app.as_mut() {
+            Some(a) => a.ui(ui),
+            None if !painted => {
+                painted = true;
+                ui.centered_and_justified(|ui| ui.label(egui::RichText::new("Starting Vegavis\u{2026}").size(16.0)));
+                ui.ctx().request_repaint();
+            }
+            None => {
+                let started = std::time::Instant::now();
+                let mut a = app::App::new(true);
+                // `vegavis --server=http://HOST:PORT/v1 [--model=ID] [CHAT.vegavis]`: the OTA
+                // test and Spindle can point it at a server without opening Settings.
+                for arg in std::env::args().skip(1) {
+                    if let Some(url) = arg.strip_prefix("--server=") { a.set_server(url); }
+                    else if let Some(m) = arg.strip_prefix("--model=") { a.settings.model = m.into(); let _ = a.settings.save(); }
+                    else if !arg.starts_with("--") { a.open_path(&arg); }
+                }
+                platform::log(&format!("[vegavis.ready] ms={}", started.elapsed().as_millis()));
+                ui.ctx().request_repaint();
+                app = Some(a);
+            }
+        }
+    });
 }
 
 #[cfg(not(target_os = "hermit"))]
@@ -46,6 +66,8 @@ fn main() {
         // VEGAVIS_MCP=URL adds a tool server; VEGAVIS_MCP_CALL="TOOL {json}" runs one of its tools.
         let mcp = std::env::var("VEGAVIS_MCP").map(|u| format!(",\"mcp\":[{{\"name\":\"test\",\"url\":\"{u}\"}}]")).unwrap_or_default();
         // VEGAVIS_LUGOSI=URL|TOKEN adds a Lugosi control plane instead.
+        // VEGAVIS_PAIR=1 adds Kaleidoscope (unpaired) and pairs with it.
+        let mcp = if std::env::var("VEGAVIS_PAIR").is_ok() { format!(",\"mcp\":[{{\"name\":\"{}\",\"url\":\"{}\"}}]", store::KALEIDOSCOPE, store::KALEIDOSCOPE_URL) } else { mcp };
         let mcp = std::env::var("VEGAVIS_LUGOSI").map(|l| { let (u, t) = l.split_once('|').unwrap_or((&l, "")); format!(",\"mcp\":[{{\"name\":\"lugosi\",\"url\":\"{u}\",\"key\":\"{t}\",\"kind\":\"lugosi\"}}]") }).unwrap_or(mcp);
         // VEGAVIS_SECRETS=JSON writes secrets.json (the vault) for the run.
         if let Ok(v) = std::env::var("VEGAVIS_SECRETS") { let _ = std::fs::write("secrets.json", v); }
@@ -57,7 +79,7 @@ fn main() {
         let _ = std::fs::write("settings.json", format!("{{\"endpoint\":\"{}\",\"max_tokens\":24{mcp}{provider}}}", args.get(3).cloned().unwrap_or_default()));
     }
     let mut a = app::App::new(live);
-    if which == "chat" { sample(&mut a); }
+    if which == "chat" || (live && std::env::var("VEGAVIS_SAMPLE_CHAT").is_ok()) { sample(&mut a); }
     if which == "project" { project_sample(&mut a, &dir); }
     if which == "settings" {
         sample(&mut a);
@@ -86,8 +108,6 @@ fn main() {
         use vegavis_core::hub::{File, Repo};
         sample(&mut a);
         a.sample_usage(5_210, 640, 9.0);
-        a.settings.vram_gb = Some(8.0);
-        a.settings.ram_gb = Some(32.0);
         let gb = 1u64 << 30;
         a.hub.open = true;
         a.hub.query = "qwen3 8b".into();
@@ -109,12 +129,14 @@ fn main() {
     if live {
         let started = std::time::Instant::now();
         let mut asked = false;
+        let mut typed = false;
         let mut frames = 0u32;
         while started.elapsed().as_secs() < 60 {
             let t = started.elapsed().as_secs_f64();
             let out = ctx.run_ui(sex_egui::raw_input(w, h, 1.0, 1.0, t, vec![]), |ui| a.ui(ui));
             painter.paint(&ctx, out, &mut sex_egui::raster::Target { pixels: &mut pixels, width: w, height: h, stride: w });
             frames += 1;
+            if let Ok(addr) = std::env::var("VEGAVIS_TYPE_SERVER") { if !typed { typed = a.sample_type_server(&addr); } }
             let ready = if std::env::var("VEGAVIS_PROVIDER").is_ok() { a.sample_provider_ready() } else { !a.models.is_empty() };
             if !asked && ready {
                 // VEGAVIS_VOICE="STT|TTS" asks out loud instead (the recording is VEGAVIS_MIC_WAV).
@@ -130,7 +152,8 @@ fn main() {
                 asked = true;
             }
             if std::env::var("VEGAVIS_APPROVE").is_ok() { a.sample_approve(); }
-            if asked && !a.is_busy() && !a.sample_voice_busy() {
+            let pairing = std::env::var("VEGAVIS_PAIR").is_ok() && a.sample_pair(frames == 1);
+            if asked && !a.is_busy() && !a.sample_voice_busy() && !pairing && (std::env::var("VEGAVIS_PAIR").is_err() || frames > 40) {
                 if let (Ok(c), false) = (std::env::var("VEGAVIS_MCP_CALL"), a.sample_mcp_done()) {
                     let (tool, args) = c.split_once(' ').unwrap_or((&c, "{}"));
                     if a.sample_mcp_call(tool, args) { continue; }
@@ -141,6 +164,7 @@ fn main() {
         }
         eprintln!("[live] mcp {}", a.mcp_summary());
         eprintln!("[live] voice state {:?}", a.sample_voice_state());
+        eprintln!("[live] pairing {:?} settings.json kaleidoscope key set: {}", a.sample_pairing(), std::fs::read_to_string("settings.json").unwrap_or_default().contains("k-token-123"));
         let e = a.entries.iter().find(|e| Some(e.id) == a.current);
         eprintln!("[live] server={} frames={frames} models={:?} messages={:?}", a.server, a.models.iter().map(|m| &m.id).collect::<Vec<_>>(), e.map(|e| e.chat.messages.iter().map(|m| (m.role.name(), m.content.chars().take(60).collect::<String>())).collect::<Vec<_>>()));
     }

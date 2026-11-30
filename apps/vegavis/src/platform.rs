@@ -148,10 +148,27 @@ impl Speaker {
 }
 
 /// Model servers worth trying when none answers on this computer: Zebra's port on the
-/// computer the Tether connects to (`/data/tether.conf`, `HOST[:PORT]`, written by
+/// computer the Tether connects to (`/system/tether.host`, `HOST[:PORT]`, written by
 /// Spindle's `tether`), which is the Mac that runs `zebra serve` while SexOS is tested.
+/// This computer's memory in bytes, found by itself: what SexOS can lend programs
+/// (SYS_STATS), or MemTotal on a PC.
+pub fn memory_bytes() -> Option<u64> {
+    #[cfg(target_os = "hermit")]
+    { sex_std::sex_pdx::mesh_stats::memory().map(|m| m.limit_pages * 4096).filter(|b| *b > 0) }
+    #[cfg(not(target_os = "hermit"))]
+    {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kb: u64 = info.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb * 1024)
+    }
+}
+
 pub fn nearby_servers() -> Vec<String> {
-    std::fs::read_to_string("/data/tether.conf").ok().and_then(|t| tether_server(&t)).into_iter().collect()
+    // @/system/tether.host (the @ names a system path, not one in this folder): the Tether's host, readable by every program (Spindle,
+    // Whorl and Tether write it). /data/tether.conf is the older Spindle file.
+    let found = ["@/system/tether.host", "/data/tether.conf"].iter().find_map(|f| std::fs::read_to_string(f).ok().and_then(|t| tether_server(&t)));
+    log(&format!("[vegavis.tether] {}", found.as_deref().unwrap_or("no tether host")));
+    found.into_iter().collect()
 }
 
 fn tether_server(conf: &str) -> Option<String> {
@@ -217,4 +234,14 @@ mod tests {
         assert_eq!(ago(1_795_945_995, 1_795_945_995 + 86_400), "Yesterday");
         assert_eq!(ago(1_700_000_000, 1_795_945_995), "14.11.2023");
     }
+}
+
+/// Whether a model on this computer runs on its processor. On SexOS it does until
+/// Zebra drives the graphics card; a PC's Zebra may use its GPU.
+pub fn models_on_cpu() -> bool {
+    #[cfg(target_os = "hermit")]
+    return true;
+    // A PC test can say otherwise: VEGAVIS_CPU=1.
+    #[cfg(not(target_os = "hermit"))]
+    std::env::var_os("VEGAVIS_CPU").is_some()
 }

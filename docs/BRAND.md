@@ -19,6 +19,20 @@ Rules:
 
 Where it shows: the Silkbar launcher button, the default wallpaper ("SexOS"), the kernel's boot screen header, the lock screen, the README and the website.
 
+## Vegavis
+
+Vegavis, the assistant, has its own mark in its own colours (Andreas, 2026-11-29: apps should not all share one colour). It shows Vegavis iaai, the Cretaceous Antarctic diving bird it is named after, drawn as the real bird: a slate back (`#3a3f47`), a pale throat, a coral-red beak (`#d9452f` to `#f4834f`) and orange webbed feet, on ice (`#eef3f6` to `#cfdbe3`).
+
+| File | Use |
+| --- | --- |
+| `assets/brand/vegavis.svg` | The bird, transparent. The master. |
+| `assets/brand/vegavis-mono.svg` | A one-colour (`currentColor`) silhouette. |
+| `assets/brand/vegavis-badge.svg`, `-badge-N.png` | The app icon: the bird in ivory (`#f4f1ea`) on a black tile (`#1c1b1b`), as Andreas chose. |
+| `assets/brand/vegavis-badge-color.svg` | The colour bird on an ice rounded square. |
+| `apps/vegavis/assets/avatar-N.rgba` | The ivory bird on a black disc, drawn by the app beside answers and on its welcome screen. |
+
+`scripts/brand/vegavis.py` is the one source; run it with `--png` after any change. The launcher's line glyph `app vegavis` in `assets/icons/icons.txt` keeps the same pose until launcher icons get their own colours.
+
 ## App colours
 
 Every app has its own colour (Andreas, 2026-11-29): refined, distinct, and not pink by default. Only the lips mark keeps rose gold.

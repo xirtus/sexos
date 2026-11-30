@@ -43,6 +43,10 @@ struct Live {
     cancel: Arc<AtomicBool>,
     started: f64,
     first_token: Option<f64>,
+    /// When the question went out (`time`), for the wait counter; 0 until the next frame.
+    sent: f64,
+    /// The model runs on this computer's processor: answers start slowly.
+    local_cpu: bool,
 }
 
 /// Tool calls waiting for the person, and the run they belong to.
@@ -73,6 +77,12 @@ pub struct App {
     pub server: String,
     /// Addresses still to try before saying no server answered.
     fallbacks: Vec<String>,
+    /// Servers tried since the last look, with why each didn't answer (shown when none did).
+    tried: Vec<String>,
+    /// When to look for a server again while none answers (seconds of `time`; 0 = not waiting).
+    retry_at: f64,
+    /// The address the person types on the welcome screen when no server answers.
+    server_draft: String,
     /// The id of the model list asked last; replies to older asks are ignored.
     models_job: u64,
     /// Each provider's models and state, by its index in the settings.
@@ -82,6 +92,8 @@ pub struct App {
     last_pick: Option<(String, String)>,
     /// Tool servers' tools, with the index of their server in the settings.
     mcp_tools: Vec<(usize, McpTool)>,
+    /// The server whose Zebra already read Vegavis's instructions (`warm_up`).
+    warmed: String,
     /// Each tool server's state, by index: "Connecting...", "notes 1.2: 4 tools", an error.
     mcp_state: Vec<String>,
     /// A tool call running off the window's thread (a tool server's): chat and call id.
@@ -106,6 +118,8 @@ pub struct App {
     draft_personas: Option<Vec<vegavis_core::persona::Persona>>,
     /// Model servers Lugosi found on the fleet, or what went wrong.
     fleet: Result<Vec<vegavis_core::lugosi::ModelServer>, String>,
+    /// Pairing with Kaleidoscope: what is happening, or empty.
+    pairing: String,
     /// Voice: the microphone while recording, the answer being read aloud, what is
     /// happening ("Listening... 4 s", "Writing it out..."), and the chat whose question
     /// was spoken (its answer is read aloud).
@@ -135,10 +149,10 @@ impl App {
             settings, draft_settings: None, entries, current, composer: String::new(), search: String::new(),
             focus_search: false, focus_composer: true, worker: if network { Some(Worker::start()) } else { None },
             live: None, turn: Turn::new(), always: Default::default(), checkpoints: Default::default(), waiting: None, next_job: 1, models: Vec::new(), models_state: String::new(),
-            server: String::new(), fallbacks: Vec::new(), models_job: 0,
+            server: String::new(), fallbacks: Vec::new(), tried: Vec::new(), retry_at: 0.0, server_draft: String::new(), models_job: 0,
             provider_models: Vec::new(), provider_state: Vec::new(), last_pick: None,
-            mcp_tools: Vec::new(), mcp_state: Vec::new(), tool_running: Vec::new(), helpers_cancel: Arc::new(AtomicBool::new(false)),
-            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(), personas: store::personas(), draft_personas: None, fleet: Ok(Vec::new()), mic: None, speaker: None, voice_state: String::new(), spoken: None,
+            mcp_tools: Vec::new(), warmed: String::new(), mcp_state: Vec::new(), tool_running: Vec::new(), helpers_cancel: Arc::new(AtomicBool::new(false)),
+            status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(), personas: store::personas(), draft_personas: None, fleet: Ok(Vec::new()), pairing: String::new(), mic: None, speaker: None, voice_state: String::new(), spoken: None,
         };
         app.refresh_models();
         app.refresh_providers();
@@ -153,6 +167,7 @@ impl App {
         let Some(w) = &self.worker else { return };
         for (i, s) in self.settings.mcp.iter().enumerate() {
             if !s.enabled { self.mcp_state[i] = "Off".into(); continue; }
+            if s.name == store::KALEIDOSCOPE && s.key.is_empty() { self.mcp_state[i] = "Not paired yet".into(); continue; }
             let Some(endpoint) = Endpoint::parse(&s.url) else { self.mcp_state[i] = "The address isn't valid.".into(); continue };
             self.mcp_state[i] = "Connecting\u{2026}".into();
             let name = if s.name.trim().is_empty() { format!("server{}", i + 1) } else { s.name.trim().to_string() };
@@ -264,8 +279,11 @@ impl App {
         order.extend(platform::nearby_servers());
         let mut seen = Vec::new();
         order.retain(|u| { let fresh = !seen.contains(u); seen.push(u.clone()); fresh });
+        platform::log(&format!("[vegavis.servers] {}", order.join(" ")));
         self.server = order.remove(0);
         self.fallbacks = order;
+        self.tried.clear();
+        self.retry_at = 0.0;
         self.ask_models();
     }
 
@@ -444,6 +462,14 @@ impl App {
     pub fn sample_voice_busy(&self) -> bool { self.mic.is_some() || self.speaker.is_some() || self.voice_state.ends_with('\u{2026}') }
     #[cfg(not(target_os = "hermit"))]
     pub fn sample_voice_state(&self) -> String { self.voice_state.clone() }
+    /// Live test: pairs with Kaleidoscope as the Settings button does; whether it is still asking.
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_pair(&mut self, start: bool) -> bool {
+        if start { if let Some(w) = &self.worker { w.send(Job::Pair); self.pairing = "Asking\u{2026}".into(); } }
+        self.pairing.ends_with('\u{2026}')
+    }
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_pairing(&self) -> &str { &self.pairing }
 
     /// Sends the composer's text as the next question.
     pub fn send(&mut self) {
@@ -464,35 +490,76 @@ impl App {
         self.ask(id);
     }
 
+    /// The request for `chat` as it stands: its system prompt with the soul, skills and
+    /// tools, and its messages.
+    fn request_body(&self, chat: &Chat, kind: Kind) -> Result<String, String> {
+        let provider_index = self.settings.providers.iter().position(|p| p.name == chat.provider);
+        let skills = store::skills(&chat.project);
+        let extra: Vec<tools::Tool> = self.mcp_tools.iter().map(|(_, t)| t.tool.clone()).collect();
+        let mut c = chat.clone();
+        // Who Vegavis is and what it remembers (SOUL.md and the rest).
+        let soul = store::soul();
+        let me = soul.name();
+        if me != "Vegavis" { c.system = c.system.replace("You are Vegavis,", &format!("You are {me},")); }
+        c.system.push_str(&soul.prompt());
+        c.system.push_str(&vegavis_core::skills::index(&skills));
+        // `@name` in the question loads those skills at once.
+        if let Some(q) = c.messages.iter().rev().find(|m| m.role == Role::User) {
+            for k in vegavis_core::skills::mentioned(&skills, &q.content) { c.system.push_str(&format!("\n\nThe person asked for the skill {}:\n{}", k.name, k.body)); }
+        }
+        // Working in a project: say where, and how to change files safely.
+        if !c.project.is_empty() { c.system.push_str(&format!("\n\nYou are working in the project folder {}. File tool paths are relative to it. Look before you change anything: list_folder and search_files to find code, read_file before edit_file. Prefer edit_file with a small exact old_text over rewriting whole files. Every change is shown to the person as a diff, and they can roll an answer's changes back.", short_path(&c.project))); }
+        // Anthropic-style servers have no default model: take the provider's first.
+        if c.model.is_empty() {
+            if let Some(m) = provider_index.and_then(|i| self.provider_models.get(i)).and_then(|m| m.first()) { c.model = m.id.clone(); }
+        }
+        if kind == Kind::Anthropic && c.model.is_empty() { return Err(format!("{} hasn't listed its models yet. Pick one, or check its key in Settings.", c.provider)); }
+        // Zebra reads every tool description before it can say a word, and full
+        // schemas for all of them are about 2,400 tokens: minutes on a laptop's
+        // processor. It gets the everyday tools in full and a one-line index of the
+        // rest, reached through use_tool. The start of the request stays the same
+        // from one question to the next, so Zebra reads it once and keeps it.
+        let names = chat_tools(&c);
+        if chat.provider.is_empty() {
+            let project = !c.project.is_empty();
+            c.system.push_str(&tools::index(&names, &extra, project));
+            let mut specs: Vec<_> = tools::specs_for(&names).into_iter().filter(|t| tools::core(project).contains(&t.name)).collect();
+            specs.push(tools::USE_TOOL);
+            Ok(provider::chat_body(kind, &c, &specs, &[], true))
+        } else {
+            Ok(provider::chat_body(kind, &c, &tools::specs_for(&names), &extra, true))
+        }
+    }
+
+    /// Has Zebra on this computer read the start of every request (Vegavis's
+    /// instructions and tools) while the person is still typing: it keeps what it read,
+    /// so the first question's answer starts as quickly as the later ones. Once per server.
+    fn warm_up(&mut self) {
+        let Some(endpoint) = self.endpoint() else { return };
+        if !platform::models_on_cpu() || !is_this_computer(&endpoint.host) || self.live.is_some() || self.warmed == self.server { return; }
+        let mut chat = Chat::new();
+        chat.model = if self.settings.model.is_empty() { self.models.first().map(|m| m.id.clone()).unwrap_or_default() } else { self.settings.model.clone() };
+        chat.system = self.settings.system.clone();
+        chat.tools = tools::default_set();
+        chat.sampling.max_tokens = Some(1);
+        chat.messages.push(Message::new(Role::User, "Hi"));
+        let Ok(body) = self.request_body(&chat, Kind::OpenAi) else { return };
+        let Some(w) = &self.worker else { return };
+        // Its reply has no Live to land in, so it is dropped.
+        let id = self.next_job;
+        self.next_job += 1;
+        w.send(Job::Chat { endpoint, key: self.settings.key.clone(), kind: Kind::OpenAi, body, cancel: Arc::new(AtomicBool::new(false)), id });
+        self.warmed = self.server.clone();
+        platform::log(&format!("[vegavis.warm] {}", self.server));
+    }
+
     /// Sends the chat as it stands and starts taking the answer.
     fn ask(&mut self, id: u64) {
         let Some(e) = self.entries.iter().find(|e| e.id == id) else { return };
         let (endpoint, key, kind) = match self.target(&e.chat) { Ok(t) => t, Err(err) => { self.status = err; return } };
-        let provider_index = self.settings.providers.iter().position(|p| p.name == e.chat.provider);
-        let skills = store::skills(&e.chat.project);
-        let extra: Vec<tools::Tool> = self.mcp_tools.iter().map(|(_, t)| t.tool.clone()).collect();
-        let body = {
-            let mut c = e.chat.clone();
-            // Who Vegavis is and what it remembers (SOUL.md and the rest).
-            let soul = store::soul();
-            let me = soul.name();
-            if me != "Vegavis" { c.system = c.system.replace("You are Vegavis,", &format!("You are {me},")); }
-            c.system.push_str(&soul.prompt());
-            c.system.push_str(&vegavis_core::skills::index(&skills));
-            // `@name` in the question loads those skills at once.
-            if let Some(q) = c.messages.iter().rev().find(|m| m.role == Role::User) {
-                for k in vegavis_core::skills::mentioned(&skills, &q.content) { c.system.push_str(&format!("\n\nThe person asked for the skill {}:\n{}", k.name, k.body)); }
-            }
-            // Working in a project: say where, and how to change files safely.
-            if !c.project.is_empty() { c.system.push_str(&format!("\n\nYou are working in the project folder {}. File tool paths are relative to it. Look before you change anything: list_folder and search_files to find code, read_file before edit_file. Prefer edit_file with a small exact old_text over rewriting whole files. Every change is shown to the person as a diff, and they can roll an answer's changes back.", short_path(&c.project))); }
-            // Anthropic-style servers have no default model: take the provider's first.
-            if c.model.is_empty() {
-                if let Some(m) = provider_index.and_then(|i| self.provider_models.get(i)).and_then(|m| m.first()) { c.model = m.id.clone(); }
-            }
-            if kind == Kind::Anthropic && c.model.is_empty() { self.status = format!("{} hasn't listed its models yet. Pick one, or check its key in Settings.", c.provider); return; }
-            provider::chat_body(kind, &c, &tools::specs_for(&chat_tools(&c)), &extra, true)
-        };
-        platform::log(&format!("[vegavis.ask] provider={} kind={} model={}", if e.chat.provider.is_empty() { "found" } else { &e.chat.provider }, kind.name(), e.chat.model));
+        let local_cpu = platform::models_on_cpu() && e.chat.provider.is_empty() && is_this_computer(&endpoint.host);
+        let body = match self.request_body(&e.chat, kind) { Ok(b) => b, Err(err) => { self.status = err; return } };
+        platform::log(&format!("[vegavis.ask] provider={} kind={} model={} bytes={} local_cpu={local_cpu}", if e.chat.provider.is_empty() { "found" } else { &e.chat.provider }, kind.name(), e.chat.model, body.len()));
         let cancel = Arc::new(AtomicBool::new(false));
         let job = self.next_job;
         self.next_job += 1;
@@ -501,7 +568,7 @@ impl App {
             Some(w) => w.send(Job::Chat { endpoint, key, kind, body, cancel: cancel.clone(), id: job }),
             None => { self.status = "This window has no network.".into(); return; }
         }
-        self.live = Some(Live { id: job, chat: id, asm: Assembler::new(), cancel, started: 0.0, first_token: None });
+        self.live = Some(Live { id: job, chat: id, asm: Assembler::new(), cancel, started: 0.0, first_token: None, sent: 0.0, local_cpu });
     }
 
     /// Esc or Stop: the answer ends now with what has arrived, even if the server is
@@ -569,6 +636,19 @@ impl App {
                     Ok((frames, hz)) => { self.voice_state.clear(); self.speaker = platform::Speaker::play(frames, hz); }
                     Err(e) => self.voice_state = e,
                 },
+                Reply::Paired(r) => match r {
+                    Ok(token) => {
+                        self.pairing = "Paired. Vegavis can use the Kaleidoscope window you share.".into();
+                        if let Some(d) = self.draft_settings.as_mut() { for m in d.mcp.iter_mut().filter(|m| m.name == store::KALEIDOSCOPE) { m.key = token.clone(); } }
+                        let mut found = false;
+                        for m in self.settings.mcp.iter_mut().filter(|m| m.name == store::KALEIDOSCOPE) { m.key = token.clone(); found = true; }
+                        if found {
+                            if let Err(e) = self.settings.save() { self.status = format!("Couldn't keep the settings: {e}"); }
+                            self.refresh_mcp();
+                        }
+                    }
+                    Err(e) => self.pairing = e,
+                },
                 Reply::FleetModels(r) => {
                     self.fleet = match r { Ok(v) if v.is_empty() => Err("Lugosi knows no model servers on the fleet.".into()), other => other };
                 }
@@ -580,7 +660,15 @@ impl App {
                             self.mcp_tools.extend(tools.into_iter().map(|t| (i, t)));
                             format!("{}{n} tool{}", if info.is_empty() { String::new() } else { format!("{info}: ") }, if n == 1 { "" } else { "s" })
                         }
-                        Err(e) => e,
+                        Err(e) => {
+                            // Kaleidoscope forgot the token: pair again from Settings.
+                            if e.contains("401") && self.settings.mcp.get(i).is_some_and(|m| m.name == store::KALEIDOSCOPE && !m.key.is_empty()) {
+                                self.settings.mcp[i].key.clear();
+                                let _ = self.settings.save();
+                                self.status = "Kaleidoscope no longer knows Vegavis. Pair again in Settings > Tool servers.".into();
+                            }
+                            e
+                        }
                     };
                     platform::log(&format!("[vegavis.mcp] {i} {state}"));
                     if let Some(s) = self.mcp_state.get_mut(i) { *s = state; }
@@ -608,17 +696,21 @@ impl App {
                     platform::log(&format!("[vegavis.server] {} models={}", self.server, m.len()));
                     self.models_state = if m.is_empty() { "The server offers no models.".into() } else { String::new() };
                     self.models = m;
+                    self.warm_up();
                 }
                 Reply::Models(_, Err(e)) => {
                     platform::log(&format!("[vegavis.server.fail] {} {e}", self.server));
                     self.models.clear();
+                    let why = e.rsplit(": ").next().unwrap_or(&e);
+                    let why = why.split(" (os error").next().unwrap_or(why).trim().to_string();
+                    self.tried.push(format!("{} ({why})", Endpoint::parse(&self.server).map(|x| format!("{}:{}", x.host, x.port)).unwrap_or_else(|| self.server.clone())));
                     if !self.fallbacks.is_empty() {
                         self.server = self.fallbacks.remove(0);
                         self.ask_models();
-                    } else if self.settings.endpoint == store::DEFAULT_ENDPOINT {
-                        self.models_state = format!("No model server answered. Start Zebra (zebra serve) on this computer or your Mac, or set the server in Settings. ({e})");
                     } else {
-                        self.models_state = e;
+                        // Keep looking: a server started later is found without a restart.
+                        self.retry_at = time + 15.0;
+                        self.models_state = format!("No model server answered (tried {}). Type the address of the computer running Zebra below and press Connect.", self.tried.join(", "));
                     }
                 }
                 Reply::Event(id, d) => if let Some(l) = self.live.as_mut().filter(|l| l.id == id) {
@@ -644,6 +736,10 @@ impl App {
         let usage = l.asm.usage;
         let now = platform::now();
         let chat_id = l.chat;
+        // A call through use_tool is the call it names, for approvals and the record.
+        for c in l.asm.message.tool_calls.iter_mut() {
+            if let Some((name, args)) = tools::unwrap_use_tool(&c.name, &c.arguments) { c.name = name; c.arguments = args; }
+        }
         let mut turn = std::mem::take(&mut self.turn);
         let next = match self.entries.iter_mut().find(|e| e.id == chat_id) {
             Some(e) => { let n = turn.answered(&mut e.chat, l.asm, now); e.unsaved = true; e.touched = now; e.keep(); n }
@@ -656,7 +752,15 @@ impl App {
                 self.spoken = None;
                 if self.settings.voice_speak { self.speak_answer(chat_id); }
             },
-            Next::Truncated => self.status = "The answer reached the token limit. Ask it to go on, or raise the limit in Settings.".into(),
+            Next::Truncated => {
+                // Nothing written at all: the question didn't fit the model's context.
+                let empty = self.entries.iter().find(|e| e.id == chat_id).and_then(|e| e.chat.messages.last()).is_some_and(|m| m.role == Role::Assistant && m.content.trim().chars().count() < 24 && m.tool_calls.is_empty());
+                self.status = if empty {
+                    "The model had no room left to answer: this chat and Vegavis's tools fill its context. Start a new chat, or start Zebra with more context (zebra serve MODEL -c 32768).".into()
+                } else {
+                    "The answer reached the token limit. Ask it to go on, or raise the limit in Settings.".into()
+                };
+            }
             Next::Failed(e) => self.status = e,
             Next::RoundLimit => self.status = format!("Vegavis stopped after {} rounds of tool calls. Ask it to continue if you want more.", vegavis_core::agent::MAX_ROUNDS),
             Next::Tools(calls) if stopped => {
@@ -1018,6 +1122,13 @@ impl App {
         let ctx = ui.ctx().clone();
         let time = ctx.input(|i| i.time);
         self.pump(time);
+        if let Some(l) = self.live.as_mut() {
+            if l.sent == 0.0 { l.sent = time; }
+            if l.first_token.is_none() { ctx.request_repaint_after(std::time::Duration::from_secs(1)); }
+        }
+        if self.retry_at > 0.0 && self.models.is_empty() && self.live.is_none() {
+            if time >= self.retry_at { self.refresh_models(); } else { ctx.request_repaint_after(std::time::Duration::from_secs(1)); }
+        }
         if let Some(m) = self.mic.as_mut() {
             let note = m.take();
             self.voice_state = note.map(String::from).unwrap_or_else(|| format!("Listening\u{2026} {:.0} s  (press Stop when you're done)", m.seconds()));
@@ -1198,23 +1309,24 @@ impl App {
             let short_title: String = if title.chars().count() > 34 { format!("{}\u{2026}", title.chars().take(33).collect::<String>()) } else { title.clone() };
             ui.label(RichText::new(short_title).size(15.0).strong().color(p.text)).on_hover_text(title);
             if let Some(path) = &e.path { ui.label(RichText::new(short_path(path)).size(11.5).color(p.dim)); }
-            let folder = if e.chat.project.is_empty() { "none".to_string() } else { short_path(&e.chat.project) };
-            if ui.add_enabled(!busy, egui::Button::new(RichText::new(format!("Folder: {folder}")).size(12.5))).on_hover_text("The project folder Vegavis may read, search and edit in this chat (Ctrl+Shift+O)").clicked() { choose = true; }
+            let folder = if e.chat.project.is_empty() { "Add Folder\u{2026}".to_string() } else { format!("Folder: {}", short_path(&e.chat.project)) };
+            if ui.add_enabled(!busy, egui::Button::new(RichText::new(folder).size(12.5))).on_hover_text("The project folder Vegavis may read, search and edit in this chat (Ctrl+Shift+O)").clicked() { choose = true; }
             if undo_n > 0 && ui.add_enabled(!busy, egui::Button::new(RichText::new(format!("Undo changes ({undo_n})")).size(12.5))).on_hover_text("Put back the files the last answer changed").clicked() { undo = true; }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("\u{21BB}").on_hover_text("Reload the models").clicked() { refresh = true; }
                 let model = if e.chat.model.is_empty() { if e.chat.provider.is_empty() { models.first().cloned().unwrap_or_else(|| "Server default".into()) } else { "Default model".into() } } else { e.chat.model.clone() };
+                let model = model_name(&model);
                 let shown = if e.chat.provider.is_empty() { model } else { format!("{model}  \u{00B7}  {}", e.chat.provider) };
                 ui.add_enabled_ui(!busy, |ui| {
                     egui::ComboBox::from_id_salt("model").selected_text(RichText::new(shown).size(13.0)).width(300.0).height(420.0).show_ui(ui, |ui| {
                         ui.label(RichText::new(&local).size(11.5).strong().color(p.dim));
                         if models.is_empty() { ui.label(RichText::new(if models_state.is_empty() { "No models".into() } else { models_state.clone() }).size(12.0).weak()); }
-                        for m in &models { if ui.selectable_label(e.chat.provider.is_empty() && e.chat.model == *m, m).clicked() { pick = Some((String::new(), m.clone())); } }
+                        for m in &models { if ui.selectable_label(e.chat.provider.is_empty() && e.chat.model == *m, model_name(m)).on_hover_text(m).clicked() { pick = Some((String::new(), m.clone())); } }
                         for (name, state, list) in &groups {
                             ui.separator();
                             ui.label(RichText::new(name).size(11.5).strong().color(p.dim));
                             if list.is_empty() { ui.label(RichText::new(if state.is_empty() { "No models" } else { state.as_str() }).size(12.0).weak()); }
-                            for m in list { if ui.selectable_label(e.chat.provider == *name && e.chat.model == *m, m).clicked() { pick = Some((name.clone(), m.clone())); } }
+                            for m in list { if ui.selectable_label(e.chat.provider == *name && e.chat.model == *m, model_name(m)).on_hover_text(m).clicked() { pick = Some((name.clone(), m.clone())); } }
                         }
                     });
                 });
@@ -1257,6 +1369,8 @@ impl App {
     }
 
     fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        // In a chat too: continuing it needs a server that answers.
+        if self.current.is_some() { self.server_prompt(ui, false); }
         if !self.status.is_empty() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&self.status).size(12.5).color(Color32::from_rgb(0xF5, 0x9E, 0x0B)));
@@ -1317,7 +1431,8 @@ impl App {
         let mut edit_send: Option<(usize, String)> = None;
         let mut regenerate = false;
         let mut branch: Option<(Option<usize>, Option<String>)> = None;
-        let live_here = self.live.as_ref().filter(|l| l.chat == id).map(|l| (l.asm.message.clone(), l.first_token.is_none()));
+        let now_t = ui.input(|i| i.time);
+        let live_here = self.live.as_ref().filter(|l| l.chat == id).map(|l| (l.asm.message.clone(), l.first_token.is_none(), if l.sent > 0.0 { now_t - l.sent } else { 0.0 }, l.local_cpu));
         let waiting: Vec<Pending> = self.waiting.as_ref().filter(|w| w.chat == id).map(|w| w.calls.clone()).unwrap_or_default();
         // What an edit or write waiting for the person's OK would change, as a diff.
         let preview = waiting.first().filter(|w| w.gate == Gate::Ask).and_then(|w| proposed_diff(&self.tool_root(id), &w.call.name, &w.call.arguments));
@@ -1376,9 +1491,11 @@ impl App {
                         Role::Tool | Role::System => {}
                     }
                 }
-                if let Some((m, thinking)) = &live_here {
+                if let Some((m, thinking, waited, local_cpu)) = &live_here {
                     if m.content.is_empty() && m.reasoning.is_empty() && m.tool_calls.is_empty() {
-                        ui.label(RichText::new(if *thinking { "\u{25CF} \u{25CF} \u{25CF}" } else { "" }).color(p.dim));
+                        if *thinking {
+                            ui.label(RichText::new(waiting_text(*waited, *local_cpu)).color(p.dim));
+                        }
                     } else {
                         assistant(ui, m, chat, p, size, &[]);
                     }
@@ -1424,6 +1541,45 @@ impl App {
         }
     }
 
+    /// Uses the address the person typed as the server, keeps it, and connects.
+    pub fn connect_typed(&mut self) {
+        self.settings.endpoint = server_url(&self.server_draft);
+        platform::log(&format!("[vegavis.connect] {}", self.settings.endpoint));
+        if let Err(e) = self.settings.save() { self.status = format!("Couldn't keep the settings: {e}"); }
+        self.status.clear();
+        self.refresh_models();
+    }
+
+    /// Live test: types `addr` into the Model server field once it shows; whether it did.
+    #[cfg(not(target_os = "hermit"))]
+    pub fn sample_type_server(&mut self, addr: &str) -> bool {
+        if !(self.models.is_empty() && !self.tried.is_empty() && self.fallbacks.is_empty()) { return false; }
+        self.server_draft = addr.into();
+        self.connect_typed();
+        true
+    }
+
+    /// When no model server answered: the addresses tried, and a field for the person
+    /// to say where it is (welcome screen and above the composer in a chat).
+    fn server_prompt(&mut self, ui: &mut egui::Ui, centred: bool) {
+        if !(self.models.is_empty() && !self.tried.is_empty() && self.fallbacks.is_empty()) { return; }
+        let red = Color32::from_rgb(0xE5, 0x6B, 0x6F);
+        if !centred { ui.add(egui::Label::new(RichText::new(&self.models_state).size(12.5).color(red)).wrap()); }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if centred { ui.add_space(((ui.available_width() - 420.0) / 2.0).max(0.0)); }
+            ui.label("Model server");
+            let bg = if self.server_draft.trim().is_empty() { red.gamma_multiply(0.25) } else { ui.visuals().extreme_bg_color };
+            let r = ui.add(egui::TextEdit::singleline(&mut self.server_draft).hint_text("e.g. 192.168.1.177:8080").desired_width(200.0).background_color(bg))
+                .on_hover_text("The computer running Zebra (zebra serve --host 0.0.0.0), Ollama or LM Studio");
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if (ui.add_enabled(!self.server_draft.trim().is_empty(), egui::Button::new("Connect")).clicked() || enter) && !self.server_draft.trim().is_empty() {
+                self.connect_typed();
+            }
+        });
+        ui.add_space(6.0);
+    }
+
     fn welcome(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let mut pick: Option<&str> = None;
         ui.vertical_centered(|ui| {
@@ -1437,7 +1593,8 @@ impl App {
             let line = if self.models.is_empty() {
                 if self.models_state.is_empty() { format!("Server: {}", self.server) } else { self.models_state.clone() }
             } else { format!("{} model{} ready, {}", self.models.len(), if self.models.len() == 1 { "" } else { "s" }, self.server_label()) };
-            ui.label(RichText::new(line).size(13.0).color(p.dim));
+            ui.add(egui::Label::new(RichText::new(line).size(13.0).color(p.dim)).wrap());
+            self.server_prompt(ui, true);
             ui.add_space(22.0);
             const IDEAS: [(&str, &str); 4] = [
                 ("Explain", "Explain how a single-address-space microkernel keeps programs apart."),
@@ -1513,6 +1670,7 @@ impl App {
         let mut edit_file: Option<&'static str> = None;
         let skills = store::skills("");
         let mut import = false;
+        let mut pair = false;
         egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(520.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             let tall = (ctx.content_rect().height() - 300.0).max(240.0);
             egui::ScrollArea::vertical().max_height(tall).show(ui, |ui| {
@@ -1674,10 +1832,23 @@ impl App {
                 }
                 let mut shared = d.mcp.iter().any(|m| m.name == store::KALEIDOSCOPE);
                 if ui.checkbox(&mut shared, "Shared browsing in Kaleidoscope").on_hover_text("Vegavis may open, read and use a Kaleidoscope tab you can watch, and hands it to you for logins and CAPTCHAs. Kaleidoscope's \"Let Vegavis use this window\" must be on too.").changed() {
-                    if shared { d.mcp.push(store::McpServer { name: store::KALEIDOSCOPE.into(), url: store::KALEIDOSCOPE_URL.into(), key: String::new(), enabled: true, lugosi: false }); }
-                    else { d.mcp.retain(|m| m.name != store::KALEIDOSCOPE); }
+                    if shared { d.mcp.push(store::McpServer { name: store::KALEIDOSCOPE.into(), url: store::KALEIDOSCOPE_URL.into(), key: String::new(), enabled: true, lugosi: false }); pair = true; }
+                    else { d.mcp.retain(|m| m.name != store::KALEIDOSCOPE); self.pairing.clear(); }
                 }
             });
+            if let Some(k) = d.mcp.iter().find(|m| m.name == store::KALEIDOSCOPE) {
+                ui.horizontal(|ui| {
+                    let paired = !k.key.is_empty();
+                    let asking = self.pairing.ends_with('\u{2026}');
+                    if !paired {
+                        egui::Frame::new().stroke(Stroke::new(1.5, Color32::from_rgb(0xE5, 0x6B, 0x6F))).corner_radius(4.0).show(ui, |ui| {
+                            if ui.add_enabled(!asking, egui::Button::new("Pair With Kaleidoscope")).on_hover_text("Kaleidoscope asks you to allow Vegavis once; the pairing lasts").clicked() { pair = true; }
+                        });
+                    } else if ui.add_enabled(!asking, egui::Button::new("Pair Again").small()).clicked() { pair = true; }
+                    let note = if !self.pairing.is_empty() { self.pairing.as_str() } else if paired { "Paired." } else { "Not paired yet." };
+                    ui.label(RichText::new(note).size(11.5).weak());
+                });
+            }
             ui.separator();
             ui.label(RichText::new("Voice").strong());
             ui.label(RichText::new("Talk asks out loud and Vegavis reads its answer back. Any provider with OpenAI's audio API works: OpenAI, Groq, a local whisper.cpp or Speaches server.").size(11.5).weak());
@@ -1720,6 +1891,9 @@ impl App {
                 if ui.button("Cancel").clicked() { done = Some(false); }
             });
         });
+        if pair {
+            if let Some(w) = &self.worker { w.send(Job::Pair); self.pairing = "Answer Kaleidoscope's card to let Vegavis in\u{2026}".into(); }
+        }
         let secrets_changed = secrets != store::secrets();
         if let Some((endpoint, key)) = find_fleet {
             if let Some(w) = &self.worker { w.send(Job::FleetModels { endpoint, key }); self.fleet = Err("Asking Lugosi\u{2026}".into()); }
@@ -1790,6 +1964,24 @@ fn assistant(ui: &mut egui::Ui, m: &Message, chat: &Chat, p: &Palette, size: f32
             }
         });
     });
+}
+
+/// What shows while the model reads the question, before its first word.
+fn waiting_text(waited: f64, local_cpu: bool) -> String {
+    let dots = "\u{25CF} \u{25CF} \u{25CF}";
+    if waited < 3.0 { return dots.into(); }
+    let s = waited as u64;
+    let clock = if s < 60 { format!("{s} s") } else { format!("{} min {:02} s", s / 60, s % 60) };
+    if local_cpu && s >= 15 {
+        format!("{dots}   Reading your message\u{2026} {clock}. The model runs on this computer's processor, so the first words of an answer can take a few minutes.")
+    } else {
+        format!("{dots}   Reading your message\u{2026} {clock}")
+    }
+}
+
+/// A server address that is this computer.
+fn is_this_computer(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]" | "0.0.0.0")
 }
 
 /// The tools a chat offers the model: its own list, plus the project tools for chats
@@ -1926,7 +2118,42 @@ fn short_wait(secs: u64) -> String {
     if m < 60 { format!("{m} min") } else if m < 48 * 60 { format!("{} h", m.div_ceil(60)) } else { format!("{} days", m / (24 * 60)) }
 }
 
-/// A tool server's token: Kaleidoscope's comes from the file it writes.
-fn mcp_key(s: &store::McpServer) -> String {
-    if s.key.is_empty() && s.name == store::KALEIDOSCOPE { std::fs::read_to_string(store::KALEIDOSCOPE_TOKEN).map(|t| t.trim().to_string()).unwrap_or_default() } else { s.key.clone() }
+/// A model's name as people read it: no folders or `.gguf`, and no file hashes
+/// (Ollama's blobs are `sha256-<64 hex>`).
+fn model_name(id: &str) -> String {
+    let base = id.rsplit(['/', '\\']).next().unwrap_or(id);
+    let base = base.strip_suffix(".gguf").unwrap_or(base);
+    let hex = base.strip_prefix("sha256-").or_else(|| base.strip_prefix("sha256:")).unwrap_or(base);
+    if hex.len() >= 32 && hex.chars().all(|c| c.is_ascii_hexdigit()) { "Zebra's model".into() } else { base.into() }
+}
+
+/// A typed server address as a full one: `192.168.1.177` -> `http://192.168.1.177:8080/v1`.
+fn server_url(typed: &str) -> String {
+    let t = typed.trim().trim_end_matches('/');
+    let (scheme, rest) = t.split_once("://").unwrap_or(("http", t));
+    let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, "/v1".into()));
+    // Zebra's port unless one is given (https keeps its own).
+    let host = if scheme != "http" || host.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) { host.to_string() } else { format!("{host}:8080") };
+    format!("{scheme}://{host}{path}")
+}
+
+/// A tool server's token (Kaleidoscope's comes from pairing).
+fn mcp_key(s: &store::McpServer) -> String { s.key.clone() }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn model_names() {
+        assert_eq!(super::model_name("sha256-6a0746a1ec1aef3e7ec53868f220ff6e389f6f8ef87a01d77c96807de94ca2aa"), "Zebra's model");
+        assert_eq!(super::model_name("/models/unsloth--Qwen3-8B-Q4_K_M.gguf"), "unsloth--Qwen3-8B-Q4_K_M");
+        assert_eq!(super::model_name("qwen3-8b-q4_k_m"), "qwen3-8b-q4_k_m");
+    }
+
+    #[test]
+    fn typed_server_addresses() {
+        assert_eq!(super::server_url("192.168.1.177"), "http://192.168.1.177:8080/v1");
+        assert_eq!(super::server_url(" 192.168.1.177:11434 "), "http://192.168.1.177:11434/v1");
+        assert_eq!(super::server_url("https://api.example.com/v1/"), "https://api.example.com/v1");
+        assert_eq!(super::server_url("mac.local:1234/api/v1"), "http://mac.local:1234/api/v1");
+    }
 }
