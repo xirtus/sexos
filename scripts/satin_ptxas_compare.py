@@ -183,10 +183,13 @@ def main():
               f"loop {o['loop']} vs {t['loop']} ({ratio(o['loop'], t['loop'])}), "
               f"issue cyc {o['issue']} vs {t['issue']} ({ratio(o['issue'], t['issue'])}), "
               f"latency cyc {o['latency']} vs {t['latency']} ({ratio(o['latency'], t['latency'])}){whole}"
-              f" | unrolled -O3: instrs {u['instrs']}, loop {u['loop']}, issue {u['issue']}, latency {u['latency']}")
+              f" | unrolled -O3: instrs {u['instrs']} ({ratio(o['instrs'], u['instrs'])}), loop {u['loop']} "
+              f"({ratio(o['loop'], u['loop'])}), issue {u['issue']} ({ratio(o['issue'], u['issue'])}), "
+              f"latency {u['latency']} ({ratio(o['latency'], u['latency'])})")
     print("[satin.ptxas] columns are ours vs ptxas with loop unrolling off (same loop shape); loop = innermost "
           "loop's instruction count; cycles are per hot-loop iteration (single warp, sum of stalls / scoreboard "
-          "walk); the unrolled -O3 build shows what unrolling adds")
+          "walk); the unrolled -O3 build shows what unrolling adds (Bobbin unrolls loops of 8 trips or fewer since V3.1, so "
+          "compare unrolled kernels such as matvec against that column)")
     return 0
 
 

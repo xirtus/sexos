@@ -1,0 +1,43 @@
+name: Self-build guest
+
+# The Linux guest that compiles a SexOS program on the x17 (docs/handoff/SELF_BUILD_PLAN_2026_11_30.md).
+# Not part of the merge gate: it runs when the guest's own files change, or by hand.
+on:
+  pull_request:
+    paths: ['scripts/selfbuild/**', 'tools/selfbuild/**', '.github/workflows/selfbuild-guest.yml', 'rust-toolchain.toml']
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Program to bundle
+        default: fortune
+
+concurrency:
+  group: selfbuild-guest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guest:
+    name: Guest builds a SexOS program (plain QEMU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+    - uses: actions/checkout@v4
+    - name: Tools
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends qemu-system-x86 cpio zstd llvm
+        rustup show
+    - name: Build the guest
+      run: bash scripts/selfbuild/make_guest.sh "${{ inputs.package || 'fortune' }}" "$RUNNER_TEMP/selfbuild"
+    - name: Guest compiles the program
+      run: python3 scripts/selfbuild/qemu_check.py --guest "$RUNNER_TEMP/selfbuild" --timeout 3600
+    - name: Guest files for the x17
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: selfbuild-guest
+        retention-days: 7
+        path: |
+          ${{ runner.temp }}/selfbuild/selfbuild-vmlinuz
+          ${{ runner.temp }}/selfbuild/selfbuild-initrd
+          ${{ runner.temp }}/selfbuild/selfbuild-serial.log

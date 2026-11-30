@@ -13,6 +13,15 @@ here is linked into the kernel and no kernel line changes.
 | `kernel/src/ipc_v2/{endpoint,notification,reply}.rs` | `model_ipc_v2.rs` (endpoint, notification, IRQ routes, reply slot vs references) | 5 models (lost wakeup, cancel race, close, park/signal, two signals) | n/a |
 | `crates/sex-pdx/src/program_code.rs` (WRPKRU/XRSTOR/XRSTORS scan) | `model_program_code.rs` (vs a byte-by-byte search, random pieces, priming, every offset) | n/a | `key_scan_split_matches_bytewise` (all 10-byte codes, every split; ~11 min, nightly only) |
 
+The interrupt regressions in `model_interrupt_wait.rs` execute the timer handler,
+deadline poller, IRQ registration and routing, input wake, and unpark functions
+extracted by `build.rs`. They use the real BOOT inventory, deadlines, and message
+ring. A serialized two-core scenario checks the BOOT phase guard, core-0 clock
+ownership, and due wake before reschedule. Routing checks cover unknown routes,
+missing domains and tasks, message payloads, a full ring, and deadline cancellation
+on external wake. IRQ acknowledgment, domain lookup, task wake and reschedule
+are host interfaces. The existing interrupt source pins remain in effect.
+
 ```sh
 cd fuzz/models
 cargo test --release                                   # proptest (PROPTEST_CASES=20000 for deep)

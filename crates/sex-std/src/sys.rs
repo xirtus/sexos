@@ -288,7 +288,13 @@ pub extern "C" fn sys_spawn2(func: extern "C" fn(usize), arg: usize, _prio: u8, 
     match sex_app::thread::spawn_with_stack(stack_size.max(64 * 1024), job) {
         Ok(handle) => {
             let tid = NEXT_TID.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
-            THREADS.lock().unwrap_or_else(|e| e.into_inner()).push((tid, handle));
+            let mut all = THREADS.lock().unwrap_or_else(|e| e.into_inner());
+            // std never joins a detached thread (its hermit Thread has no Drop), so a
+            // program that starts one per request kept every finished stack (1 MiB by
+            // default) forever. Finished threads are let go here; a later join of one
+            // finds nothing (ESRCH), which std ignores, and the thread is done anyway.
+            all.retain(|(_, h)| !h.finished());
+            all.push((tid, handle));
             tid
         }
         Err(_) => 0,

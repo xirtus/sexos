@@ -104,6 +104,9 @@ pub enum OpR<R> {
     Imad { d: R, a: R, b: SrcR<R>, c: R, signed: bool },
     /// `d:d+1 = a * b + c:c+1` (64-bit result).
     ImadWide { d: R, a: R, b: SrcR<R>, c: R, signed: bool },
+    /// `d:d+1 = a * b + c[0x0][off]:off+4`: a buffer element's address straight from
+    /// the root table, so no register pair holds the base.
+    ImadWideCb { d: R, a: R, b: R, off: u16, signed: bool },
     /// `d = a + b + c`; `neg_b` subtracts b.
     Iadd3 { d: R, a: R, b: SrcR<R>, c: R, neg_b: bool },
     Lop3 { d: R, a: R, b: SrcR<R>, c: R, lut: u8 },
@@ -121,6 +124,9 @@ pub enum OpR<R> {
     ImadHi { d: R, a: R, b: SrcR<R>, c: R },
     /// `d = float(s)`, 32-bit integer to f32, round to nearest (fixed latency).
     I2fp { d: R, s: R, signed: bool },
+    /// `d = f32(half)`: the low or high 16 bits of `s` as an IEEE half, exactly
+    /// (`HADD2.F32 d, -RZ, s.H0_H0` / `.H1_H1`; fixed latency).
+    Hadd2F32 { d: R, s: R, high: bool },
     /// `d = float(s)` for an unsigned s, rounded up (the division's reciprocal seed).
     I2fRp { d: R, s: R },
     /// `d = u32(s)`, truncated toward zero, denormals flushed.
@@ -190,6 +196,11 @@ impl<R: Copy> OpR<R> {
                 f(*c, false, 1);
                 f(*d, true, 1)
             }
+            OpR::ImadWideCb { d, a, b, .. } => {
+                f(*a, false, 1);
+                f(*b, false, 1);
+                f(*d, true, 2)
+            }
             OpR::ImadWide { d, a, b: x, c, .. } => {
                 f(*a, false, 1);
                 b(x, f);
@@ -216,7 +227,7 @@ impl<R: Copy> OpR<R> {
                 f(*c, false, 2);
                 f(*d, true, 1)
             }
-            OpR::I2fp { d, s, .. } | OpR::I2fRp { d, s } | OpR::F2iU32 { d, s } => {
+            OpR::I2fp { d, s, .. } | OpR::I2fRp { d, s } | OpR::F2iU32 { d, s } | OpR::Hadd2F32 { d, s, .. } => {
                 f(*s, false, 1);
                 f(*d, true, 1)
             }
@@ -258,6 +269,7 @@ impl<R: Copy> OpR<R> {
             OpR::S2r { d, sr } => OpR::S2r { d: f(d), sr },
             OpR::Imad { d, a, b, c, signed } => OpR::Imad { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), signed },
             OpR::ImadWide { d, a, b, c, signed } => OpR::ImadWide { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), signed },
+            OpR::ImadWideCb { d, a, b, off, signed } => OpR::ImadWideCb { a: f(a), b: f(b), d: f(d), off, signed },
             OpR::Iadd3 { d, a, b, c, neg_b } => OpR::Iadd3 { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), neg_b },
             OpR::Lop3 { d, a, b, c, lut } => OpR::Lop3 { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), lut },
             OpR::Shf { d, a, s, right, signed } => OpR::Shf { a: f(a), s: m(s, &mut f), d: f(d), right, signed },
@@ -268,6 +280,7 @@ impl<R: Copy> OpR<R> {
             OpR::Mufu { d, s, f: func } => OpR::Mufu { s: f(s), d: f(d), f: func },
             OpR::ImadHi { d, a, b, c } => OpR::ImadHi { a: f(a), b: m(b, &mut f), c: f(c), d: f(d) },
             OpR::I2fp { d, s, signed } => OpR::I2fp { s: f(s), d: f(d), signed },
+            OpR::Hadd2F32 { d, s, high } => OpR::Hadd2F32 { s: f(s), d: f(d), high },
             OpR::I2fRp { d, s } => OpR::I2fRp { s: f(s), d: f(d) },
             OpR::F2iU32 { d, s } => OpR::F2iU32 { s: f(s), d: f(d) },
             OpR::Fmnmx { d, a, b, max } => OpR::Fmnmx { a: f(a), b: m(b, &mut f), d: f(d), max },
@@ -383,6 +396,19 @@ pub fn encode(i: &Instr) -> u128 {
             form = 4;
             w.set(16, 8, d as u64);
             w.set(72, 8, sr as u64);
+        }
+        // The c-slot constant form (3), as ptxas emits `IMAD.WIDE.U32 R2, R3, R34,
+        // c[0x0][0x160]`: the constant in b's field, register b in c's.
+        Op::ImadWideCb { d, a, b, off, signed } => {
+            base = 0x025;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, a as u64);
+            src_b(&mut w, Src::Cbuf { idx: 0, off });
+            form = 3;
+            w.set(64, 8, b as u64);
+            w.bit(73, signed);
+            pt_dst(&mut w);
+            not_pt_src(&mut w, 87);
         }
         Op::Imad { d, a, b, c, signed } | Op::ImadWide { d, a, b, c, signed } => {
             base = if matches!(i.op, Op::Imad { .. }) { 0x024 } else { 0x025 };
@@ -501,6 +527,17 @@ pub fn encode(i: &Instr) -> u128 {
             w.bit(74, signed);
             w.bit(76, true);
             w.bit(85, true);
+        }
+        // HADD2.F32 d, -RZ, s.Hx_Hx, as ptxas 13.5 emits it for `cvt.f32.f16`: the
+        // b swizzle at 60..61 (2 = H0_H0, 3 = H1_H1); bits 72 and 78 as ptxas sets them.
+        Op::Hadd2F32 { d, s, high } => {
+            base = 0x030;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, RZ as u64);
+            form = src_b(&mut w, Src::Reg(s));
+            w.set(60, 2, if high { 3 } else { 2 });
+            w.bit(72, true);
+            w.bit(78, true);
         }
         Op::I2fRp { d, s } => {
             base = 0x106;
@@ -774,6 +811,9 @@ pub fn text(i: &Instr, pc: u64) -> String {
                 reg(c)
             )
         }
+        Op::ImadWideCb { d, a, b, off, signed } => {
+            alloc::format!("IMAD.WIDE{} {}, {}, {}, c[0x0][{:#x}]", if signed { "" } else { ".U32" }, reg(d), reg(a), reg(b), off)
+        }
         Op::ImadWide { d, a, b, c, signed } => {
             alloc::format!("IMAD.WIDE{} {}, {}, {}, {}", if signed { "" } else { ".U32" }, reg(d), reg(a), src(b), reg(c))
         }
@@ -807,6 +847,7 @@ pub fn text(i: &Instr, pc: u64) -> String {
         ),
         Op::Mufu { d, s, f } => alloc::format!("MUFU.{} {}, {}", f.name(), reg(d), reg(s)),
         Op::ImadHi { d, a, b, c } => alloc::format!("IMAD.HI.U32 {}, {}, {}, {}", reg(d), reg(a), src(b), reg(c)),
+        Op::Hadd2F32 { d, s, high } => alloc::format!("HADD2.F32 {}, -RZ, {}.{}", reg(d), reg(s), if high { "H1_H1" } else { "H0_H0" }),
         Op::I2fp { d, s, signed } => alloc::format!("I2FP.F32.{} {}, {}", if signed { "S32" } else { "U32" }, reg(d), reg(s)),
         Op::I2fRp { d, s } => alloc::format!("I2F.U32.RP {}, {}", reg(d), reg(s)),
         Op::F2iU32 { d, s } => alloc::format!("F2I.FTZ.U32.TRUNC.NTZ {}, {}", reg(d), reg(s)),

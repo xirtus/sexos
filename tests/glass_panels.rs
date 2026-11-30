@@ -9,6 +9,9 @@
 extern crate self as sex_theme;
 extern crate self as sex_pdx;
 extern crate self as libm;
+extern crate self as sex_icons;
+/// `sex_icons::set_dark`: app icons follow the theme (nothing to draw here).
+pub fn set_dark(_dark: bool) {}
 
 #[path = "../crates/sex-theme/src/lib.rs"]
 mod theme_source;

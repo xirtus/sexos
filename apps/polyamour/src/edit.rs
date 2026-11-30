@@ -515,8 +515,10 @@ pub fn bevel_mesh(orig: &Mesh, edges: &[[u32; 2]], width: f32, segments: u32) ->
 /// Ctrl+R: cut `cuts` loops through the ring of `edge`; selects the new loop.
 pub fn loop_cut(d: &mut Doc, edge: [u32; 2], cuts: u32) -> bool {
     let Some((_, mi)) = active_mesh(d) else { return false };
+    let snap = crate::redo::Snapshot::capture(d);
     d.push_undo("Loop Cut");
-    let new = ops::loop_cut(&mut d.scene.meshes[mi], edge, cuts.max(1));
+    let cuts = cuts.max(1);
+    let new = ops::loop_cut(&mut d.scene.meshes[mi], edge, cuts);
     if new.is_empty() {
         d.report = "No edge ring to cut".into();
         return false;
@@ -528,6 +530,7 @@ pub fn loop_cut(d: &mut Doc, edge: [u32; 2], cuts: u32) -> bool {
     let set: BTreeSet<u32> = new.iter().copied().collect();
     select_verts_as_mode(d, &set, false);
     after_topology(d);
+    d.last_op = Some(snap.into_last_op("Loop Cut", crate::redo::RedoOp::LoopCut { edge, cuts }));
     true
 }
 
@@ -614,11 +617,14 @@ fn fill(d: &mut Doc) {
 fn merge(d: &mut Doc, kind: &str) {
     let Some((oi, mi)) = active_mesh(d) else { return };
     if kind == "BY_DISTANCE" {
+        let snap = crate::redo::Snapshot::capture(d);
         d.push_undo("Merge by Distance");
-        let n = d.scene.meshes[mi].weld(1e-4);
+        let dist = 1e-4;
+        let n = d.scene.meshes[mi].weld(dist);
         d.report = format!("Removed {n} vertice(s)");
         d.edit = EditSelection::default();
         after_topology(d);
+        d.last_op = Some(snap.into_last_op("Merge by Distance", crate::redo::RedoOp::MergeByDistance { distance: dist }));
         return;
     }
     let verts = selected_verts(d);
@@ -861,6 +867,7 @@ fn smooth_verts(d: &mut Doc) {
     if verts.is_empty() {
         return;
     }
+    let snap = crate::redo::Snapshot::capture(d);
     d.push_undo("Smooth Vertices");
     let m = &mut d.scene.meshes[mi];
     let adj = adjacency(m);
@@ -873,6 +880,7 @@ fn smooth_verts(d: &mut Doc) {
         let avg = n.iter().fold(Vec3::ZERO, |a, &x| a + old[x as usize]) / n.len() as f32;
         m.positions[v as usize] = old[v as usize].lerp(avg, 0.5);
     }
+    d.last_op = Some(snap.into_last_op("Smooth Vertices", crate::redo::RedoOp::SmoothVertices { factor: 0.5, iterations: 1, verts }));
     d.touch();
 }
 
@@ -1036,12 +1044,14 @@ pub fn run(d: &mut Doc, op: &Op) -> bool {
             after_topology(d);
         }
         "mesh.dissolve_limited" => {
+            let snap = crate::redo::Snapshot::capture(d);
             d.push_undo("Limited Dissolve");
             let m = mesh_mut(d).expect("mesh");
             let n = ops::dissolve_coplanar(m, 5f32.to_radians());
             d.report = format!("Dissolved {n}");
             d.edit = EditSelection::default();
             after_topology(d);
+            d.last_op = Some(snap.into_last_op("Limited Dissolve", crate::redo::RedoOp::LimitedDissolve { angle_deg: 5.0 }));
         }
         "mesh.normals_make_consistent" => {
             d.push_undo("Recalculate Normals");

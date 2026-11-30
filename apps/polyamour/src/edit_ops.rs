@@ -210,10 +210,17 @@ pub fn run(d: &mut Doc, op: &Op) -> bool {
         }
         // ---- subdivide
         "mesh.subdivide" => {
-            apply(d, "Subdivide", |m, c| {
+            let snap = crate::redo::Snapshot::capture(d);
+            let cuts = num(arg, 1u32).max(1);
+            let mut captured = Vec::new();
+            let ok = apply(d, "Subdivide", |m, c| {
                 c.need_edges()?;
-                Ok(ops2::subdivide(m, &c.edges, num(arg, 1u32).max(1)))
+                captured = c.edges.clone();
+                Ok(ops2::subdivide(m, &c.edges, cuts))
             });
+            if ok {
+                d.last_op = Some(snap.into_last_op("Subdivide", crate::redo::RedoOp::Subdivide { cuts, edges: captured }));
+            }
         }
         "mesh.subdivide_edgering" => {
             apply(d, "Subdivide Edge-Ring", |m, c| {
@@ -222,16 +229,29 @@ pub fn run(d: &mut Doc, op: &Op) -> bool {
             });
         }
         "mesh.unsubdivide" => {
-            apply(d, "Un-Subdivide", |m, c| {
+            let snap = crate::redo::Snapshot::capture(d);
+            let iterations = num(arg, 2u32);
+            let mut captured = Vec::new();
+            let ok = apply(d, "Un-Subdivide", |m, c| {
                 c.need_verts(1)?;
-                Ok(ops2::unsubdivide(m, &c.verts, num(arg, 2u32)))
+                captured = c.verts.clone();
+                Ok(ops2::unsubdivide(m, &c.verts, iterations))
             });
+            if ok {
+                d.last_op = Some(snap.into_last_op("Un-Subdivide", crate::redo::RedoOp::Unsubdivide { iterations, verts: captured }));
+            }
         }
         "mesh.poke" => {
-            apply(d, "Poke Faces", |m, c| {
+            let snap = crate::redo::Snapshot::capture(d);
+            let mut captured = Vec::new();
+            let ok = apply(d, "Poke Faces", |m, c| {
                 c.need_faces()?;
+                captured = c.faces.clone();
                 Ok(ops2::poke(m, &c.faces, 0.0))
             });
+            if ok {
+                d.last_op = Some(snap.into_last_op("Poke Faces", crate::redo::RedoOp::Poke { offset: 0.0, faces: captured }));
+            }
         }
         "mesh.tris_convert_to_quads" => {
             apply(d, "Tris to Quads", |m, c| {
@@ -354,11 +374,19 @@ pub fn run(d: &mut Doc, op: &Op) -> bool {
         }
         // ---- spin, screw, extrude
         "mesh.spin" => {
-            apply(d, "Spin", |m, c| {
+            let snap = crate::redo::Snapshot::capture(d);
+            let angle_deg = num(arg, 90f32);
+            let mut captured = None;
+            let ok = apply(d, "Spin", |m, c| {
                 c.need_verts(1)?;
-                let angle = num(arg, 90f32).to_radians();
-                Ok(ops2::spin(m, &c.faces, &c.edges, &c.verts, c.cursor, c.axis, angle, 12, 0.0))
+                captured = Some((c.cursor, c.axis, c.faces.clone(), c.edges.clone(), c.verts.clone()));
+                Ok(ops2::spin(m, &c.faces, &c.edges, &c.verts, c.cursor, c.axis, angle_deg.to_radians(), 12, 0.0))
             });
+            if ok {
+                if let Some((center, axis, faces, edges, verts)) = captured {
+                    d.last_op = Some(snap.into_last_op("Spin", crate::redo::RedoOp::Spin { steps: 12, angle_deg, offset: 0.0, center, axis, faces, edges, verts }));
+                }
+            }
         }
         "mesh.screw" => {
             apply(d, "Screw", |m, c| {
