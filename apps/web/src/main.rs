@@ -1866,10 +1866,16 @@ impl Browser {
         self.next_frame();
     }
 
-    /// While a CSS animation runs, the next tick is at most a frame away.
+    // Transport can wake the browser every two milliseconds. Sample CSS at its own
+    // deadline, leaving CPU for input and network when a full layout is costly.
+    fn animation_due(&self) -> u64 {
+        self.layout_pacing.at.saturating_add(ANIMATION_FRAME_MS.max(self.layout_pacing.ms.saturating_mul(2)))
+    }
+
+    /// Schedule the next CSS animation sample.
     fn next_frame(&mut self) {
         if self.animating {
-            let frame = sex_pdx::get_ticks() + ANIMATION_FRAME_MS;
+            let frame = self.animation_due();
             self.timer = Some(self.timer.map_or(frame, |t| t.min(frame)));
         }
     }
@@ -1901,7 +1907,7 @@ impl Browser {
         let (moved, pictures_next) = self.fonts.step_pictures(sex_pdx::get_ticks());
         if moved && !self.animating { self.draw(); }
         if moved && self.fonts.frames_shown <= 8 { sex_pdx::serial_record!("[web.picture.frames] n={}", self.fonts.frames_shown); }
-        if self.animating {
+        if self.animating && sex_pdx::get_ticks() >= self.animation_due() {
             self.timer = None;
             self.relayout();
             self.draw();
