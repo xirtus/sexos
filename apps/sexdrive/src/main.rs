@@ -945,6 +945,8 @@ fn nvme_batch(write: bool, offset: u64, size: u64, va: u64, loan: u64) -> u64 {
     let leases = if zero_copy { prp_slot_count() } else { bounce_count() };
     let limit = leases.min(ioq::MAX_IN_FLIGHT).min(depth.saturating_sub(1) as usize);
     if limit == 0 || (loan != 0 && !zero_copy) { return BLOCK_ERR_NO_DEVICE; }
+    let began = unsafe { core::arch::x86_64::_rdtsc() };
+    let mut waits = 0u64;
     let mut batch = ioq::Batch::new(ioq::Ring::idle(depth, sq_tail, cq_head, cq_phase), ioq::pieces(size, run), limit);
     let mut transfers: [Option<DmaTransfer<'static>>; ioq::MAX_IN_FLIGHT] = [const { None }; ioq::MAX_IN_FLIGHT];
     let mut status = 0u64;
@@ -979,6 +981,7 @@ fn nvme_batch(write: bool, offset: u64, size: u64, va: u64, loan: u64) -> u64 {
         }
         if batch.finished() { break; }
         // Wait for the CQE at the head, then take every further one already there.
+        waits += 1;
         let wait = nvme_wait_batch(io_cq_va, batch.ring.cq_head, batch.ring.phase, |cid| batch.accepts(cid));
         let Ok(first) = wait.result else {
             stop_uncertain_io();
@@ -1023,16 +1026,21 @@ fn nvme_batch(write: bool, offset: u64, size: u64, va: u64, loan: u64) -> u64 {
         if zero_copy && !ZERO_COPY_SEEN { ZERO_COPY_SEEN = true;
             serial_println!("[sexdrive.read.zero_copy] first=1 device_address={:#x} bytes={} copy=0", loan, size); }
         BATCHES += 1;
+        BATCH_SPENT.0 = BATCH_SPENT.0.wrapping_add(core::arch::x86_64::_rdtsc().wrapping_sub(began));
+        BATCH_SPENT.1 += waits;
+        BATCH_SPENT.2 += size;
         let n = BATCHES;
         if n.is_power_of_two() {
-            sex_pdx::serial_record!("[sexdrive.nvme.batch] n={} op={} bytes={} commands={} in_flight_max={} doorbells={} limit={} dma={}",
+            // Totals so far: megacycles in batches, waits for a completion, MiB moved.
+            sex_pdx::serial_record!("[sexdrive.nvme.batch] n={} op={} bytes={} commands={} in_flight_max={} doorbells={} limit={} dma={} total_mcycles={} total_waits={} total_mib={} sleeps={}",
                 n, if write { "WRITE" } else { "READ" }, size, batch.submitted_pieces(), batch.most_in_flight, doorbells, batch.flight.limit(),
-                if zero_copy { "loan" } else { "bounce" });
+                if zero_copy { "loan" } else { "bounce" }, BATCH_SPENT.0 >> 20, BATCH_SPENT.1, BATCH_SPENT.2 >> 20, NVME_IRQ_WAITS.load(Ordering::Relaxed));
         }
     }
     0
 }
 static mut BATCHES: u64 = 0;
+static mut BATCH_SPENT: (u64, u64, u64) = (0, 0, 0);
 
 /// The lease a batch's slot uses: its PRP list slot (data in the loan) or a bounce.
 fn batch_lease(slot: usize, zero_copy: bool) -> Option<&'static mut DmaLease> {
