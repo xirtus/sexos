@@ -19,6 +19,20 @@ fn production_wait_protocol_still_matches_model() {
     ] {
         assert!(source.contains(part), "worker protocol changed: {part}");
     }
+    assert!(source.contains("c.min(crate::scheduler::self_wait::MAX_TICKS)"));
+    assert!(include_str!("../kernel/src/self_wait.rs").contains("pub const MAX_TICKS:u64=64;"));
+}
+
+#[test]
+fn a_long_worker_wait_uses_the_deadline_cap() {
+    let mut w = World::new(&[1]);
+    assert!(w.wait(0, 4, 0, 1_000));
+    w.park(0);
+    w.poll(63);
+    assert_eq!(w.tasks[0].phase, Phase::Parked);
+    w.poll(64);
+    assert_eq!(w.tasks[0].phase, Phase::Running);
+    w.invariant();
 }
 
 #[test]

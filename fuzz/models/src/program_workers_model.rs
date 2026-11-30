@@ -3,6 +3,9 @@
 //! The table lock makes registration, explicit wake and expiry single transitions.
 use std::collections::BTreeMap;
 
+/// `kernel/src/self_wait.rs::MAX_TICKS`, guarded by the source protocol test.
+pub const MAX_TICKS: u64 = 64;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Running,
@@ -68,7 +71,7 @@ impl World {
             task: id,
             at,
         });
-        task.deadline = (ticks != 0).then_some(self.now.saturating_add(ticks));
+        task.deadline = (ticks != 0).then_some(self.now.saturating_add(ticks.min(MAX_TICKS)));
         task.phase = Phase::Registering;
         true
     }
