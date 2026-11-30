@@ -132,7 +132,8 @@ struct Lower {
     pred: Option<(u8, bool)>,
     label_pred: BTreeMap<u32, Option<(u8, bool)>>,
     pending_merge: Option<u32>,
-    bases: BTreeMap<u32, VReg>,
+    /// Root-table offset of each storage buffer's 64-bit base address.
+    bases: BTreeMap<u32, u16>,
     builtin_cache: BTreeMap<(u32, u32), VReg>,
     push_bytes: u32,
     /// Registers of function-local variables, one per component.
@@ -373,7 +374,7 @@ impl Lower {
 
     /// The 64-bit address of a storage-buffer element.
     fn address(&mut self, binding: u32, index: Opnd, stride: u32, offset: u32) -> Result<(VReg, i32), Error> {
-        let base = *self.bases.get(&binding).ok_or(Error::Shape("buffer base"))?;
+        let cb = *self.bases.get(&binding).ok_or(Error::Shape("buffer base"))?;
         // LDG/STG carry a signed 24-bit displacement; larger member offsets are refused
         // rather than silently truncated (folding them into the address is stage V2).
         if offset >= 1 << 23 {
@@ -383,12 +384,20 @@ impl Lower {
             Opnd::K(k) => {
                 let off = (k as u64) * stride as u64 + offset as u64;
                 if off < (1 << 23) {
-                    return Ok((base, off as i32));
+                    // The base itself: 0 * 0 + c[base].
+                    let key = (binding, VRZ, 0, self.pred);
+                    if let Some(&v) = self.addr_cache.get(&key) {
+                        return Ok(((v, 0), off as i32));
+                    }
+                    let v = self.val(2);
+                    self.emit(OpR::ImadWideCb { d: (v, 0), a: VRZ, b: VRZ, off: cb, signed: false });
+                    self.addr_cache.insert(key, v);
+                    return Ok(((v, 0), off as i32));
                 }
                 let v = self.val(2);
-                let r = (self.val(1), 0);
-                self.emit(OpR::Mov { d: r, s: SrcR::Imm(k) });
-                self.emit(OpR::ImadWide { d: (v, 0), a: r, b: SrcR::Imm(stride), c: base, signed: false });
+                let r = self.reg(Val::K(k))?;
+                let s = self.reg(Val::K(stride))?;
+                self.emit(OpR::ImadWideCb { d: (v, 0), a: r, b: s, off: cb, signed: false });
                 Ok(((v, 0), offset as i32))
             }
             Opnd::R(r) => {
@@ -397,7 +406,8 @@ impl Lower {
                     return Ok(((v, 0), offset as i32));
                 }
                 let v = self.val(2);
-                self.emit(OpR::ImadWide { d: (v, 0), a: r, b: SrcR::Imm(stride), c: base, signed: false });
+                let s = self.reg(Val::K(stride))?;
+                self.emit(OpR::ImadWideCb { d: (v, 0), a: r, b: s, off: cb, signed: false });
                 self.addr_cache.insert(key, v);
                 Ok(((v, 0), offset as i32))
             }
@@ -790,11 +800,9 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
                 if binding >= abi::MAX_BINDINGS {
                     return Err(Error::Shape("binding above 31"));
                 }
-                let v = l.val(2);
-                let off = abi::BUFFERS + 8 * binding as u16;
-                l.emit_unpredicated(OpR::Mov { d: (v, 0), s: SrcR::Cbuf { idx: 0, off } });
-                l.emit_unpredicated(OpR::Mov { d: (v, 1), s: SrcR::Cbuf { idx: 0, off: off + 4 } });
-                l.bases.insert(binding, (v, 0));
+                // The base stays in the root table: each address reads it as an
+                // IMAD.WIDE constant operand, so no register pair holds it all kernel.
+                l.bases.insert(binding, abi::BUFFERS + 8 * binding as u16);
                 bindings.push(binding);
                 l.vals.insert(id, Val::BufPtr { binding, index: Opnd::K(0), stride: 0, offset: 0 });
                 let _ = pointee;
@@ -1710,6 +1718,7 @@ fn dead_code(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>)
             OpR::Mov { .. }
                 | OpR::Imad { .. }
                 | OpR::ImadWide { .. }
+                | OpR::ImadWideCb { .. }
                 | OpR::ImadHi { .. }
                 | OpR::Iadd3 { .. }
                 | OpR::Lop3 { .. }
@@ -1808,6 +1817,7 @@ fn hoist_invariants(code: &mut Vec<VInstr>, nvals: usize, label_at: &mut BTreeMa
             OpR::Mov { .. }
                 | OpR::Imad { .. }
                 | OpR::ImadWide { .. }
+                | OpR::ImadWideCb { .. }
                 | OpR::ImadHi { .. }
                 | OpR::Iadd3 { .. }
                 | OpR::Lop3 { .. }
@@ -2024,6 +2034,8 @@ fn common_subexpressions(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<
                 | OpR::I2fp { .. }
                 | OpR::Hadd2F32 { .. }
                 | OpR::ImadHi { .. }
+                | OpR::ImadWide { .. }
+                | OpR::ImadWideCb { .. }
         )
     };
     let load = |op: &OpR<VReg>| matches!(op, OpR::Ldg { .. } | OpR::Lds { .. });
@@ -2033,7 +2045,7 @@ fn common_subexpressions(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<
             continue;
         }
         let Some(dj) = dst(&code[j].op) else { continue };
-        let pair = |op: &OpR<VReg>| matches!(op, OpR::ImadWide { .. });
+        let pair = |op: &OpR<VReg>| matches!(op, OpR::ImadWide { .. } | OpR::ImadWideCb { .. });
         if dj.1 != 0 || (wide[dj.0 as usize] && !pair(&code[j].op)) || defs[dj.0 as usize] != 1 {
             continue;
         }

@@ -319,6 +319,18 @@ impl Gpu {
                     let v = a.wrapping_mul(src_b(&r, self)).wrapping_add(c);
                     set(&mut r, d, v);
                 }
+                (_, 0x625) => {
+                    // IMAD.WIDE, c-slot constant form: a * R[64..] + c[0x0][off]:off+4.
+                    let b = reg(&r, f(64, 8));
+                    let off = f(38, 16) as u32;
+                    assert_eq!(f(54, 5), 0, "only c[0x0]");
+                    assert!(off + 8 <= cb0_size, "cbuf read past the root table");
+                    let cc = self.r32(cb0 + off as u64) as u64 | (self.r32(cb0 + off as u64 + 4) as u64) << 32;
+                    let prod = if bit(73) { (a as i32 as i64 * b as i32 as i64) as u64 } else { a as u64 * b as u64 };
+                    let v = prod.wrapping_add(cc);
+                    set(&mut r, d, v as u32);
+                    set(&mut r, d + 1, (v >> 32) as u32);
+                }
                 (0x025, _) => {
                     let b = src_b(&r, self);
                     let signed = bit(73);

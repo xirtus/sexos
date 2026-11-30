@@ -104,6 +104,9 @@ pub enum OpR<R> {
     Imad { d: R, a: R, b: SrcR<R>, c: R, signed: bool },
     /// `d:d+1 = a * b + c:c+1` (64-bit result).
     ImadWide { d: R, a: R, b: SrcR<R>, c: R, signed: bool },
+    /// `d:d+1 = a * b + c[0x0][off]:off+4`: a buffer element's address straight from
+    /// the root table, so no register pair holds the base.
+    ImadWideCb { d: R, a: R, b: R, off: u16, signed: bool },
     /// `d = a + b + c`; `neg_b` subtracts b.
     Iadd3 { d: R, a: R, b: SrcR<R>, c: R, neg_b: bool },
     Lop3 { d: R, a: R, b: SrcR<R>, c: R, lut: u8 },
@@ -193,6 +196,11 @@ impl<R: Copy> OpR<R> {
                 f(*c, false, 1);
                 f(*d, true, 1)
             }
+            OpR::ImadWideCb { d, a, b, .. } => {
+                f(*a, false, 1);
+                f(*b, false, 1);
+                f(*d, true, 2)
+            }
             OpR::ImadWide { d, a, b: x, c, .. } => {
                 f(*a, false, 1);
                 b(x, f);
@@ -261,6 +269,7 @@ impl<R: Copy> OpR<R> {
             OpR::S2r { d, sr } => OpR::S2r { d: f(d), sr },
             OpR::Imad { d, a, b, c, signed } => OpR::Imad { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), signed },
             OpR::ImadWide { d, a, b, c, signed } => OpR::ImadWide { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), signed },
+            OpR::ImadWideCb { d, a, b, off, signed } => OpR::ImadWideCb { a: f(a), b: f(b), d: f(d), off, signed },
             OpR::Iadd3 { d, a, b, c, neg_b } => OpR::Iadd3 { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), neg_b },
             OpR::Lop3 { d, a, b, c, lut } => OpR::Lop3 { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), lut },
             OpR::Shf { d, a, s, right, signed } => OpR::Shf { a: f(a), s: m(s, &mut f), d: f(d), right, signed },
@@ -387,6 +396,19 @@ pub fn encode(i: &Instr) -> u128 {
             form = 4;
             w.set(16, 8, d as u64);
             w.set(72, 8, sr as u64);
+        }
+        // The c-slot constant form (3), as ptxas emits `IMAD.WIDE.U32 R2, R3, R34,
+        // c[0x0][0x160]`: the constant in b's field, register b in c's.
+        Op::ImadWideCb { d, a, b, off, signed } => {
+            base = 0x025;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, a as u64);
+            src_b(&mut w, Src::Cbuf { idx: 0, off });
+            form = 3;
+            w.set(64, 8, b as u64);
+            w.bit(73, signed);
+            pt_dst(&mut w);
+            not_pt_src(&mut w, 87);
         }
         Op::Imad { d, a, b, c, signed } | Op::ImadWide { d, a, b, c, signed } => {
             base = if matches!(i.op, Op::Imad { .. }) { 0x024 } else { 0x025 };
@@ -788,6 +810,9 @@ pub fn text(i: &Instr, pc: u64) -> String {
                 src(b),
                 reg(c)
             )
+        }
+        Op::ImadWideCb { d, a, b, off, signed } => {
+            alloc::format!("IMAD.WIDE{} {}, {}, {}, c[0x0][{:#x}]", if signed { "" } else { ".U32" }, reg(d), reg(a), reg(b), off)
         }
         Op::ImadWide { d, a, b, c, signed } => {
             alloc::format!("IMAD.WIDE{} {}, {}, {}, {}", if signed { "" } else { ".U32" }, reg(d), reg(a), src(b), reg(c))

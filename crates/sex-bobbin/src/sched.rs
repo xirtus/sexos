@@ -25,7 +25,7 @@ pub fn latency(op: &Op) -> u8 {
     match op {
         OpR::Fadd { .. } | OpR::Fmul { .. } | OpR::Ffma { .. } | OpR::Fmnmx { .. } => 4,
         // HADD2.F32: ptxas leaves 6 cycles before the first use.
-        OpR::ImadWide { .. } | OpR::ImadHi { .. } | OpR::Hadd2F32 { .. } => 6,
+        OpR::ImadWide { .. } | OpR::ImadWideCb { .. } | OpR::ImadHi { .. } | OpR::Hadd2F32 { .. } => 6,
         _ => 5,
     }
 }
@@ -328,7 +328,7 @@ fn expected_latency<R: Copy>(op: &OpR<R>) -> u32 {
         o if o.variable_latency() => 20,
         OpR::Fadd { .. } | OpR::Fmul { .. } | OpR::Ffma { .. } | OpR::Fmnmx { .. } => 4,
         // HADD2.F32: ptxas leaves 6 cycles before the first use.
-        OpR::ImadWide { .. } | OpR::ImadHi { .. } | OpR::Hadd2F32 { .. } => 6,
+        OpR::ImadWide { .. } | OpR::ImadWideCb { .. } | OpR::ImadHi { .. } | OpR::Hadd2F32 { .. } => 6,
         _ => 5,
     }
 }
