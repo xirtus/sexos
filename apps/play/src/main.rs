@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+//! Use `run qupid --fullscreen @clip.mp4` to open a movie edge to edge, or press F during playback.
 //! Qupid: plays video and sound. `run qupid @clip.mp4`; `run qupid --library @/Music`
 //! opens the library view (library.rs); `qupid --thumb @IN @OUT SIZE` draws a thumbnail
 //! with no window (thumb.rs); `--addons`, `--add-repo URL` and `--install ID` manage Kodi
@@ -1566,7 +1567,13 @@ pub extern "C" fn _start() -> ! {
     window.title(b"Qupid");
     let mut args = [0u8; sex_pdx::fs::ARGS_MAX];
     let given = files::args(&mut window, &mut args);
-    let words: Vec<&[u8]> = given.split(|b| *b == b' ').filter(|w| !w.is_empty()).collect();
+    let args: Vec<&[u8]> = given.split(|b| *b == b' ').filter(|w| !w.is_empty()).collect();
+    let words = if args.first().copied() == Some(b"--fullscreen") {
+        window.request_fullscreen(true);
+        &args[1..]
+    } else {
+        args.as_slice()
+    };
     let number = |w: Option<&&[u8]>| w.and_then(|w| core::str::from_utf8(w).ok()).and_then(|t| t.parse::<u32>().ok());
     if words.is_empty() { library::run(&mut window, &[]); }
     if words.first() == Some(&&b"--library"[..]) { library::run(&mut window, &words[1..]); }
@@ -1582,7 +1589,7 @@ pub extern "C" fn _start() -> ! {
         listen(&mut window, number(words.get(1)).unwrap_or(2));
         None
     } else if words.first().copied() == Some(b"--torrent-dir") {
-        if let [_, dir, url] = words.as_slice() {
+        if let [_, dir, url] = words {
             if core::str::from_utf8(url).ok().and_then(|url| torrent_file::TorrentFile::new(dir, url)).is_some() {
                 still = playlist(&mut window, &[url], &Default::default(), Some(dir));
             } else { fail(&mut window, b"Invalid torrent directory or stream address."); }
