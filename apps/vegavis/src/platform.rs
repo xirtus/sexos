@@ -164,9 +164,9 @@ pub fn memory_bytes() -> Option<u64> {
 }
 
 pub fn nearby_servers() -> Vec<String> {
-    // /system/tether.host: the Tether's host, readable by every program (Spindle,
+    // @/system/tether.host (the @ names a system path, not one in this folder): the Tether's host, readable by every program (Spindle,
     // Whorl and Tether write it). /data/tether.conf is the older Spindle file.
-    let found = ["/system/tether.host", "/data/tether.conf"].iter().find_map(|f| std::fs::read_to_string(f).ok().and_then(|t| tether_server(&t)));
+    let found = ["@/system/tether.host", "/data/tether.conf"].iter().find_map(|f| std::fs::read_to_string(f).ok().and_then(|t| tether_server(&t)));
     log(&format!("[vegavis.tether] {}", found.as_deref().unwrap_or("no tether host")));
     found.into_iter().collect()
 }
