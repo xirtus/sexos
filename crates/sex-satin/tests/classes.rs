@@ -126,3 +126,28 @@ fn gpfifo_formats_match_nvidia() {
     assert_eq!((ring::USERD_GP_GET, ring::USERD_GP_PUT), (0x88, 0x8c));
     assert_eq!(num(define(USERMODE_H, "NVC361_NOTIFY_CHANNEL_PENDING").unwrap()), push::USERMODE_NOTIFY_CHANNEL_PENDING as u64);
 }
+
+#[test]
+fn copy_packet_matches_nvidia() {
+    let h = include_str!("../nvidia-classes/clc7b5.h");
+    let value = |name: &str| num(define(h, name).unwrap()) as u32;
+    assert_eq!(value("AMPERE_DMA_COPY_B"), push::AMPERE_DMA_COPY_B);
+    let words = push::copy_linear(0x1000, 0x2000, 64, 0x3000, 1).unwrap();
+    for (index, name) in [
+        (0, "NVC7B5_SET_SEMAPHORE_A"), (4, "NVC7B5_OFFSET_IN_UPPER"),
+        (9, "NVC7B5_LINE_LENGTH_IN"), (11, "NVC7B5_LAUNCH_DMA"),
+    ] {
+        assert_eq!((words[index] & 0xfff) << 2, value(name), "{name}");
+    }
+    let mut launch = 0;
+    for (field, setting) in [
+        ("DATA_TRANSFER_TYPE", "NON_PIPELINED"), ("FLUSH_ENABLE", "TRUE"),
+        ("SEMAPHORE_TYPE", "RELEASE_ONE_WORD_SEMAPHORE"), ("SRC_MEMORY_LAYOUT", "PITCH"),
+        ("DST_MEMORY_LAYOUT", "PITCH"), ("SRC_TYPE", "VIRTUAL"), ("DST_TYPE", "VIRTUAL"),
+    ] {
+        let name = format!("NVC7B5_LAUNCH_DMA_{field}");
+        let shift: u32 = define(h, &name).unwrap().trim().split_once(':').unwrap().1.parse().unwrap();
+        launch |= value(&format!("{name}_{setting}")) << shift;
+    }
+    assert_eq!(words[12], launch);
+}

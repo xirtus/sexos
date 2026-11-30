@@ -187,3 +187,32 @@ pub fn release_semaphore(p: &mut Push, addr: u64, payload: u32) -> Result<(), Er
     let d = REPORT_SEMAPHORE_D_ONE_WORD;
     p.inc(SUBC_COMPUTE, method::SET_REPORT_SEMAPHORE_A, &[(addr >> 32) as u32, addr as u32, payload, d])
 }
+
+/// Encode one linear AMPERE_DMA_COPY_B transfer on an already-bound copy subchannel.
+/// All addresses are GPU virtual addresses in the channel's VM. The caller owns the
+/// mappings and keeps them live until the one-word completion semaphore is observed.
+/// Method offsets and bit fields follow NVIDIA's clc7b5.h.
+pub fn copy_linear(src: u64, dst: u64, bytes: u32, fence: u64, payload: u32) -> Option<[u32; 13]> {
+    const VA_LIMIT: u64 = 1 << 49;
+    let bytes64 = u64::from(bytes);
+    if bytes == 0 || src > VA_LIMIT - bytes64 || dst > VA_LIMIT - bytes64
+        || fence > VA_LIMIT - 4 || fence % 4 != 0 {
+        return None;
+    }
+    // Do not alias the transfer or overwrite its own completion semaphore.
+    let overlaps = |a, a_len, b, b_len| a < b + b_len && b < a + a_len;
+    if overlaps(src, bytes64, dst, bytes64) || overlaps(src, bytes64, fence, 4)
+        || overlaps(dst, bytes64, fence, 4) {
+        return None;
+    }
+    let inc = |method, count| header(SEC_OP_INC_METHOD, SUBC_COPY, method, count);
+    // Non-pipelined, flush enabled, one-word semaphore release, pitch layouts,
+    // virtual source and destination, single line, no remap.
+    const LAUNCH: u32 = 2 | (1 << 2) | (1 << 3) | (1 << 7) | (1 << 8);
+    Some([
+        inc(0x0240, 3), (fence >> 32) as u32, fence as u32, payload,
+        inc(0x0400, 4), (src >> 32) as u32, src as u32, (dst >> 32) as u32, dst as u32,
+        inc(0x0418, 1), bytes,
+        inc(0x0300, 1), LAUNCH,
+    ])
+}
