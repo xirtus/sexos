@@ -40,8 +40,8 @@ impl Pool {
 impl context::Dma for Pool {
     fn write(&mut self, offset: u64, bytes: &[u8]) {
         if !self.fits(offset, bytes.len() as u64) { return; }
-        let p = (self.base + offset) as *mut u8;
-        for (i, b) in bytes.iter().enumerate() { unsafe { p.add(i).write_volatile(*b) } }
+        // SAFETY: inside the pool (checked above), which this service maps alone.
+        unsafe { volatile_copy((self.base + offset) as *mut u8, bytes.as_ptr(), bytes.len()) }
     }
     fn zero(&mut self, offset: u64, len: u64) {
         if !self.fits(offset, len) { return; }
@@ -53,8 +53,21 @@ impl context::DmaRead for Pool {
     fn read(&self, offset: u64, out: &mut [u8]) {
         if !self.fits(offset, out.len() as u64) { out.fill(0); return; }
         core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
-        let p = (self.base + offset) as *const u8;
-        for (i, b) in out.iter_mut().enumerate() { *b = unsafe { p.add(i).read_volatile() } }
+        // SAFETY: as in `write`.
+        unsafe { volatile_copy(out.as_mut_ptr(), (self.base + offset) as *const u8, out.len()) }
+    }
+}
+/// Copies `n` bytes with volatile accesses, eight at a time where both sides allow:
+/// the pool may be mapped uncached, where each access is a bus transaction, and
+/// byte-wise copies made a received frame cost thousands of them.
+unsafe fn volatile_copy(dst: *mut u8, src: *const u8, n: usize) {
+    let mut i = 0;
+    unsafe {
+        if (dst as usize) % 8 == (src as usize) % 8 {
+            while i < n && (src as usize + i) % 8 != 0 { dst.add(i).write_volatile(src.add(i).read_volatile()); i += 1; }
+            while i + 8 <= n { (dst.add(i) as *mut u64).write_volatile((src.add(i) as *const u64).read_volatile()); i += 8; }
+        }
+        while i < n { dst.add(i).write_volatile(src.add(i).read_volatile()); i += 1; }
     }
 }
 
@@ -135,13 +148,30 @@ impl Saved { fn ssid(&self) -> &[u8] { &self.ssid[..self.ssid_len] } }
 /// Tries to rejoin before giving up (until the next `wifi join`): about three minutes.
 const MAX_ATTEMPTS: u8 = 10;
 /// Ticks (ms) between tries: 1 s, doubling, at most 30 s.
+/// Joins of a saved network that try its 5 GHz access point first; later tries go
+/// by signal alone, so a 5 GHz radio that will not take us cannot keep us off the air.
+const FIVE_GHZ_TRIES: u8 = 2;
+/// Weakest 5 GHz signal still preferred over 2.4 GHz, and the bonus it gets. A 5 GHz
+/// channel is 40-80 MHz wide against 2.4 GHz's 20 and far less crowded: at -76 dBm
+/// it still carries several times what 2.4 GHz does at -63 (wpa_supplicant and
+/// macOS make the same trade).
+const FIVE_GHZ_FLOOR: i32 = -80;
+const FIVE_GHZ_BONUS: i32 = 15;
+fn channel_of(channel: u8, heard_on: u8) -> u8 { if channel != 0 { channel } else { heard_on } }
+/// How much a join to this access point is worth, for choosing between the ones
+/// that share a network name: the signal, plus the 5 GHz bonus.
+fn preference(rssi: i32, channel: u8, five_first: bool) -> i32 {
+    let rssi = rssi.clamp(-128, 0);
+    if five_first && channel > 14 && rssi >= FIVE_GHZ_FLOOR { rssi + FIVE_GHZ_BONUS } else { rssi }
+}
 fn pause(attempt: u8) -> u64 { (1000u64 << attempt.saturating_sub(1).min(5)).min(30_000) }
 /// A software reset takes effect within milliseconds (`iwx_sw_reset` waits 5 ms).
 const SETTLE_TICKS: u64 = 10;
 
 /// Received Ethernet frames held for the IP stack, oldest first: the air delivers
-/// a burst at a time, the stack takes one frame per turn. Full means dropped.
-const RX_FRAMES: usize = 32;
+/// a burst at a time (up to the chip's 256 receive pages between two polls), the
+/// stack takes a burst per turn. Full means dropped, which TCP reads as congestion.
+const RX_FRAMES: usize = 256;
 /// The chip's .ucode, inflated from the firmware pack (the largest is 1.75 MB).
 static mut FIRMWARE: [u8; 2 << 20] = [0; 2 << 20];
 /// Stage X2: frames one block-ack session holds until the gap before them fills.
@@ -151,6 +181,16 @@ static mut LINK_RX: [[u8; wlink::MAX_ETHERNET]; RX_FRAMES] = [[0; wlink::MAX_ETH
 /// requests leave and answers come back).
 struct RxQueue { head: usize, count: usize, len: [u16; RX_FRAMES], overflow: u64, rx_v4: u32, rx_arp: u32, rx_dhcp: u32, tx_v4: u32, tx_arp: u32, tx_dhcp: u32, seen: (u32, u32, u32, u32, u32, u32), unicast_in: u32, tx_full: u32 }
 impl RxQueue { const EMPTY: Self = Self { head: 0, count: 0, len: [0; RX_FRAMES], overflow: 0, rx_v4: 0, rx_arp: 0, rx_dhcp: 0, tx_v4: 0, tx_arp: 0, tx_dhcp: 0, seen: (0, 0, 0, 0, 0, 0), unicast_in: 0, tx_full: 0 }; }
+
+/// Where receive time goes (diagnostics, `[wifi.link.now8]`): chip polls, those that
+/// found frames, frames taken, the largest batch, TSC cycles spent in the driver's poll
+/// and in whole service turns, and the timed sleeps between them.
+pub struct Pace { pub polls: u64, pub busy: u64, pub frames: u64, pub max_batch: u64, pub poll_cycles: u64, pub turns: u64, pub turn_cycles: u64, pub sleeps: u64, pub sleep_ticks: u64 }
+pub static mut PACE: Pace = Pace { polls: 0, busy: 0, frames: 0, max_batch: 0, poll_cycles: 0, turns: 0, turn_cycles: 0, sleeps: 0, sleep_ticks: 0 };
+pub fn tsc() -> u64 { unsafe { core::arch::x86_64::_rdtsc() } }
+/// SAFETY of the PACE accessors: sexnet runs one thread.
+pub fn note_turn(cycles: u64) { let p = unsafe { &mut *core::ptr::addr_of_mut!(PACE) }; p.turns += 1; p.turn_cycles += cycles; }
+pub fn note_sleep(ticks: u64) { let p = unsafe { &mut *core::ptr::addr_of_mut!(PACE) }; p.sleeps += 1; p.sleep_ticks += ticks; }
 
 /// An Ethernet frame's kind: 1 IPv4, 2 ARP, 3 DHCP (IPv4 UDP to or from port 67/68), 0 other.
 fn ip_kind(f: &[u8]) -> u8 {
@@ -449,8 +489,11 @@ impl Wifi {
     fn join_saved(&mut self, now_ticks: u64) {
         self.want_join = false;
         let Some(saved) = self.saved else { return };
+        let five_first = self.attempts < FIVE_GHZ_TRIES;
         let best = self.scan.as_ref().and_then(|sc| sc.networks().enumerate()
-            .filter(|(_, n)| n.bss.ssid() == saved.ssid()).max_by_key(|(_, n)| n.rssi).map(|(k, _)| k as u64));
+            // A network saved with a passphrase never rejoins an open AP of its name.
+            .filter(|(_, n)| n.bss.ssid() == saved.ssid() && (saved.password_len == 0 || n.bss.security != ieee80211::Security::Open))
+            .max_by_key(|(_, n)| preference(n.rssi as i32, channel_of(n.bss.channel, n.heard_on), five_first)).map(|(k, _)| k as u64));
         let Some(index) = best else {
             sex_pdx::serial_record!("[wifi.rejoin] ssid=\"{}\" heard=0 attempt={}", core::str::from_utf8(saved.ssid()).unwrap_or("?"), self.attempts);
             self.why.set(format_args!("not heard in the scan (try {})", self.attempts + 1));
@@ -760,6 +803,16 @@ impl Wifi {
     /// restart when it is on another network or a join failed.
     fn request_join(&mut self, index: u64, now_ticks: u64) -> bool {
         if !self.enabled { return false; }
+        // The same network on another access point or band (one router's 2.4 and
+        // 5 GHz radios share a name): join the one that will carry the most.
+        // Only under the same security as the one chosen: a same-name open AP must
+        // never stand in for a secured one.
+        let index = self.scan.as_ref().and_then(|sc| {
+            let chosen = sc.networks().nth(index as usize)?;
+            let (ssid, security) = (chosen.bss.ssid(), chosen.bss.security);
+            sc.networks().enumerate().filter(|(_, n)| n.bss.ssid() == ssid && n.bss.security == security)
+                .max_by_key(|(_, n)| preference(n.rssi as i32, channel_of(n.bss.channel, n.heard_on), true)).map(|(k, _)| k as u64)
+        }).unwrap_or(index);
         let Some(n) = self.scan.as_ref().and_then(|sc| sc.networks().nth(index as usize)) else { return false };
         if n.bss.security != ieee80211::Security::Open && self.password_len == 0 { return false; }
         if n.bss.security == ieee80211::Security::Unsupported { return false; }
@@ -836,12 +889,19 @@ impl Wifi {
         sex_pdx::serial_record!("[wifi.link.now2] rx={} dropped={} last_drop={:?} overflow={} queued_in={} v4_out={} v4_in={} arp={}/{} unicast_in={} missed_beacons={} ba={} flushes={}",
             l.received, l.dropped, l.last_drop, q.overflow, q.count, q.tx_v4, q.rx_v4, q.tx_arp, q.rx_arp, q.unicast_in, l.missed_beacons, l.ba.is_some() as u8, l.ba_flushes);
         let x = &l.rx_stats;
-        sex_pdx::serial_record!("[wifi.link.now6] tid_in={:?} not_decrypted={:?} replays={:?} sw_ok={} sw_fail={}", x.tid_in, x.tid_not_decrypted, x.replays, x.sw_ok, x.sw_fail);
+        let (old, dup) = l.replay_split();
+        sex_pdx::serial_record!("[wifi.link.now6] tid_in={:?} not_decrypted={:?} replays={:?} replay_old={} replay_dup={} sw_ok={} sw_fail={}", x.tid_in, x.tid_not_decrypted, x.replays, old, dup, x.sw_ok, x.sw_fail);
         if let Some(d) = x.last_other {
             let mut hex = [0u8; 2 * sex_wifi::link::MALFORMED_HEAD];
             let k = (d.len as usize).min(sex_wifi::link::MALFORMED_HEAD);
             for (j, b) in d.head[..k].iter().enumerate() { hex[2 * j] = b"0123456789abcdef"[(b >> 4) as usize]; hex[2 * j + 1] = b"0123456789abcdef"[(b & 15) as usize]; }
             sex_pdx::serial_record!("[wifi.link.now7] last_other={:?} tid={} len={} status={:#x} bytes={}", d.kind, d.tid, d.len, d.status, core::str::from_utf8(&hex[..2 * k]).unwrap_or("?"));
+        }
+        {
+            let p = unsafe { &*core::ptr::addr_of!(PACE) };
+            let per = |c: u64, n: u64| if n == 0 { 0 } else { c / n };
+            sex_pdx::serial_record!("[wifi.link.now8] polls={} busy={} frames={} max_batch={} poll_cycles={} poll_cycles_per_frame={} turns={} turn_cycles={} turn_cycles_per_frame={} sleeps={} sleep_ticks={}",
+                p.polls, p.busy, p.frames, p.max_batch, per(p.poll_cycles, p.polls), per(p.poll_cycles, p.frames), p.turns, per(p.turn_cycles, p.turns), per(p.turn_cycles, p.frames), p.sleeps, p.sleep_ticks);
         }
         let (status, reorder) = l.last_unicast.unwrap_or((0, 0));
         match l.ba.as_ref() {
@@ -894,10 +954,10 @@ impl Wifi {
             }
         }
     }
-    /// Reads the air into the receive queue, then offers the oldest queued frame to
-    /// `submit` (the IP stack, which takes one frame per turn); it leaves the queue
-    /// when `submit` takes it. Returns whether a frame was taken. Logs a link loss.
-    pub fn link_receive(&mut self, submit: impl FnOnce(&[u8]) -> bool) -> bool {
+    /// Reads the air into the receive queue, then offers queued frames, oldest
+    /// first, to `submit` (the IP stack) until it refuses one; each leaves the queue
+    /// when taken. Returns whether a frame was taken. Logs a link loss.
+    pub fn link_receive(&mut self, mut submit: impl FnMut(&[u8]) -> bool) -> bool {
         let (Some(l), Some(i)) = (self.link.as_mut(), self.init.as_mut()) else { return false };
         let before = (l.received, l.dropped);
         let keys = (l.rekey_messages, l.rekeyed);
@@ -911,6 +971,7 @@ impl Wifi {
         let mut ack_ip = None;
         // SAFETY: sexnet runs one thread, and only this link touches BA_SLOTS.
         let slots = unsafe { &mut *core::ptr::addr_of_mut!(BA_SLOTS) };
+        let (t0, had) = (tsc(), q.count as u64 + q.overflow);
         let up = l.poll_with(&mut self.bringup, &mut i.cmdq, &mut self.mmio, &mut self.pool, sex_pdx::get_ticks() * 1000, Some(slots), |frame| {
             // Frames to us alone (not broadcast or multicast): on the x17 none were seen.
             if frame[0] & 1 == 0 {
@@ -936,6 +997,12 @@ impl Wifi {
             q.len[at] = frame.len() as u16;
             q.count += 1;
         });
+        {
+            let p = unsafe { &mut *core::ptr::addr_of_mut!(PACE) };
+            let got = (q.count as u64 + q.overflow).saturating_sub(had);
+            p.polls += 1; p.poll_cycles += tsc().wrapping_sub(t0); p.frames += got;
+            if got > 0 { p.busy += 1; p.max_batch = p.max_batch.max(got); }
+        }
         if let Some(yi) = ack_ip { self.dhcp_ip = Some(yi); }
         if !up {
             sex_pdx::serial_record!("[wifi.link.down] reason={:?} sent={} received={} dropped={} overflow={}", l.down, l.sent, l.received, l.dropped, q.overflow);
@@ -969,14 +1036,17 @@ impl Wifi {
         if l.received != before.0 && (l.received <= 16 || l.received.is_power_of_two()) {
             sex_pdx::serial_record!("[wifi.link.rx] frames={} dropped={} last_drop={:?} overflow={}", l.received, l.dropped, l.last_drop, q.overflow);
         }
-        if q.count == 0 { return false; }
-        let at = q.head;
-        // SAFETY: as above.
-        let frame = unsafe { &(&*core::ptr::addr_of!(LINK_RX))[at][..q.len[at] as usize] };
-        if !submit(frame) { return false; }
-        q.head = (q.head + 1) % RX_FRAMES;
-        q.count -= 1;
-        true
+        let mut took = false;
+        while q.count > 0 {
+            let at = q.head;
+            // SAFETY: as above.
+            let frame = unsafe { &(&*core::ptr::addr_of!(LINK_RX))[at][..q.len[at] as usize] };
+            if !submit(frame) { break; }
+            q.head = (q.head + 1) % RX_FRAMES;
+            q.count -= 1;
+            took = true;
+        }
+        took
     }
 
     /// Whether network `index` of the last scan is secured and no passphrase was given.

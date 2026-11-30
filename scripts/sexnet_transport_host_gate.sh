@@ -32,7 +32,7 @@ stack=[n for n in meta['resolve']['nodes']if packages[n['id']]['name']=='smoltcp
 assert packages[stack[0]['id']]['version']=='0.14.0'
 # alloc: the open-internet flows are made as programs ask for them (sexnet's heap grows).
 # proto-ipv6 and SLAAC for the open side; three addresses: IPv4, link-local and global IPv6.
-assert set(stack[0]['features'])=={'alloc','iface-max-addr-count-3','medium-ethernet','proto-dhcpv4','proto-ipv4','proto-ipv6','proto-ipv6-slaac','socket','socket-dhcpv4','socket-tcp','socket-udp'},stack[0]['features']
+assert set(stack[0]['features'])=={'alloc','assembler-max-segment-count-32','iface-max-addr-count-3','medium-ethernet','proto-dhcpv4','proto-ipv4','proto-ipv6','proto-ipv6-slaac','socket','socket-dhcpv4','socket-tcp','socket-udp'},stack[0]['features']
 assert not any(p['name']=='libc'for p in meta['packages'])
 print('[sexnet.transport.dependencies] exact_production_lock_versions_checksums=1 smoltcp=0.14.0 std=0 alloc=1 host_adapters=0')
 PY

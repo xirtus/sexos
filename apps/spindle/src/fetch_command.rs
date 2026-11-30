@@ -236,7 +236,7 @@ impl Fetch {
             }
             Phase::CreateFile => self.fs_call(fs::CREATE, 0, 0),
             Phase::CutFile => self.fs_call(fs::TRUNCATE, 0, 0),
-            Phase::Receive => self.net_call(w::RECEIVE, 32 * 1024),
+            Phase::Receive => self.net_call(w::RECEIVE, w::REGION_BYTES as u64),
             Phase::CheckPeer => self.net_call(w::STATE, 0),
             Phase::Store => {
                 let Some(file) = files() else { self.phase = Phase::Idle; return true };
