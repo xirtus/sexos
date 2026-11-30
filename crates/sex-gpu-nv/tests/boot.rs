@@ -207,6 +207,7 @@ impl Sim {
                 w32(b, 292, 0b11111); // 5 GPCs
                 for g in 0..5 { w32(b, 296 + g * 8 + 4, 0b1111); }
                 w32(b, 840, 2); // FB regions: usable 0..7.5 GiB, then a reserved one
+                b[848 + 28] = 1; b[848 + 29] = 1; // compressed and ISO-capable
                 w64(b, 848, 0); w64(b, 856, (7u64 << 30) + (1 << 29) - 1);
                 w64(b, 896, 7u64 << 30 | 1 << 29); w64(b, 904, (8u64 << 30) - 1); w64(b, 912, 1);
                 w64(b, 1752, 8 << 30); w32(b, 1764, 256); w32(b, 1768, 8); w32(b, 1776, 4 << 20);
@@ -541,8 +542,10 @@ fn queries_display_common_over_the_rm_queues() {
         let info = s.static_info(sim, t).unwrap();
         s.open_device(sim, t).unwrap();
         assert!(s.open_display_common(sim, t).is_err());
-        assert!(instance_memory_params(1).is_err());
-        let params = instance_memory_params(0x1_0001_0000).unwrap();
+        let mut owner = sex_gpu_nv::display_vram::DisplayVram::default();
+        let live = [sex_gpu_nv::layout::Range { addr: 0, size: 0x1_0000_0001 }];
+        let instance = owner.reserve_instance(&info, rep.layout.non_wpr_heap.addr, Some(&live)).unwrap();
+        let params = instance_memory_params(instance);
         s.control(sim, t, info.internal_client, info.internal_subdevice, WRITE_INST_MEM, &params).unwrap();
         s.open_display_common(sim, t).unwrap();
         assert_eq!(s.supported_display_mask(sim, t).unwrap(), 0x8000_0008);
