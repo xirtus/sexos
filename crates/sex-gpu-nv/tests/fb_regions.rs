@@ -40,3 +40,23 @@ fn malformed_inventory_is_rejected() {
         assert!(StaticInfo::parse(&bytes).is_err());
     }
 }
+
+#[test]
+fn display_heap_requires_both_capabilities_and_no_rm_restrictions() {
+    for compressed in [false, true] {
+        for iso in [false, true] {
+            for protected in [false, true] {
+                for reserved in [0, 1] {
+                    let mut bytes = reply(&[(0, 65535, reserved, iso, protected)]);
+                    bytes[848 + 28] = u8::from(compressed);
+                    let info = StaticInfo::parse(&bytes).unwrap();
+                    let region = &info.regions()[0];
+                    let unrestricted = !protected && reserved == 0;
+                    assert_eq!(region.supports_compressed, compressed);
+                    assert_eq!(region.display_heap_eligible(), unrestricted && iso && compressed);
+                    assert_eq!(info.fb_usable, if unrestricted { 65536 } else { 0 });
+                }
+            }
+        }
+    }
+}
