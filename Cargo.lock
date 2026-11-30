@@ -11912,12 +11912,12 @@ dependencies = [
 [[package]]
 name = "zebra"
 version = "0.1.0"
-source = "git+https://github.com/xirtus/Zebra?rev=4fd3efc8cb5dfd3f5caa207ffd0122d2df65baf0#4fd3efc8cb5dfd3f5caa207ffd0122d2df65baf0"
+source = "git+https://github.com/xirtus/Zebra?rev=416374a9ec37b3cbc26892ff90bc25d956148b56#416374a9ec37b3cbc26892ff90bc25d956148b56"
 
 [[package]]
 name = "zebra-cli"
 version = "0.1.0"
-source = "git+https://github.com/xirtus/Zebra?rev=4fd3efc8cb5dfd3f5caa207ffd0122d2df65baf0#4fd3efc8cb5dfd3f5caa207ffd0122d2df65baf0"
+source = "git+https://github.com/xirtus/Zebra?rev=416374a9ec37b3cbc26892ff90bc25d956148b56#416374a9ec37b3cbc26892ff90bc25d956148b56"
 dependencies = [
  "zebra",
 ]
