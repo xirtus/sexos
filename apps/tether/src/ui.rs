@@ -86,6 +86,7 @@ pub enum HitAction {
     CycleCapability,
     CycleAgent,
     SelectAgent(usize),
+    ToggleAgentRunning,
     ToggleKillSwitch,
     LeftTab(LeftTab),
     CenterTab(CenterTab),
@@ -253,8 +254,10 @@ impl TetherUi {
         agent_name: &str,
         agent_choice: &str,
         agent_index: usize,
-        agent_approvals: [bool; 3],
-        agent_busy: [bool; 3],
+        agent_approvals: [bool; crate::AGENTS.len()],
+        agent_busy: [bool; crate::AGENTS.len()],
+        agent_enabled: [bool; crate::AGENTS.len()],
+        can_toggle_agent: bool,
         capability: CapabilityMode,
         kill_switch: bool,
         left_tab: LeftTab,
@@ -563,22 +566,31 @@ impl TetherUi {
             });
         }
 
-        // Three conversation tabs stay visible while all ACP backends keep running.
-        let chat_tabs = ["Antigravity", "Claude", "Codex"];
-        let chat_tab_w = ((cw - 20) / 3).max(40);
+        // Viewing a tab leaves the other agent sessions running.
+        let toggle_w = if can_toggle_agent { 55 } else { 0 };
+        let chat_tab_w = ((cw - 20 - toggle_w) / crate::AGENTS.len() as i32).max(24);
         Self::fill_rect(buf, w, h, cx, body_y + 34, cw, 34, BG_PANE);
         Self::fill_rect(buf, w, h, cx, body_y + 67, cw, 1, BORDER_SUBTLE);
-        for (index, label) in chat_tabs.iter().enumerate() {
+        for (index, (_, label)) in crate::AGENTS.iter().enumerate() {
             let tx = cx + 10 + index as i32 * chat_tab_w;
             let selected = index == agent_index;
             fill_rounded_rect(buf, w, h, tx, body_y + 38, chat_tab_w - 4, 26, 6,
                 if selected { BG_ACTIVE_ROW } else { BG_CARD });
-            let marker = if agent_approvals[index] { " !" } else if agent_busy[index] { " ..." } else { "" };
+            let marker = if !agent_enabled[index] { " · off" } else if agent_approvals[index] { " !" } else if agent_busy[index] { " ..." } else { "" };
             self.draw_text(buf, w, h, tx + 9, body_y + 43, chat_tab_w - 15, 12,
                 &format!("{}{}", label, marker),
                 if agent_approvals[index] { COL_AMBER } else if selected { LAVENDER } else { TEXT_MUTED });
             self.hits.push(HitBox { x: tx, y: body_y + 38, w: chat_tab_w - 4, h: 26,
                 action: HitAction::SelectAgent(index) });
+        }
+
+        if can_toggle_agent {
+            let x = cx + cw - toggle_w - 10;
+            let y = body_y + 38;
+            fill_rounded_rect(buf, w, h, x, y, toggle_w, 26, 6, BG_CARD);
+            let label = if agent_enabled[agent_index] { "Stop" } else { "Start" };
+            self.draw_text(buf, w, h, x + 9, y + 5, toggle_w - 14, 12, label, LAVENDER);
+            self.hits.push(HitBox { x, y, w: toggle_w, h: 26, action: HitAction::ToggleAgentRunning });
         }
 
         let content_y = body_y + 70;

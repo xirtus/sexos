@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Tether: three independent ACP chats plus multiplexed remote machine control.
+//! Tether: four independent ACP chats plus multiplexed remote machine control.
 //!
 //! Launch from Spotlight or Spindle:
 //!   `run +net tether [HOST[:PORT]] [PIN]`
 //!
 //! Connects to a host running `tether-bridge serve`, authenticates with a 6-digit pairing PIN
-//! (stored in `shibari::Keeper`), runs parallel ACP chats for Antigravity, Claude and Codex,
+//! (stored in `shibari::Keeper`), runs parallel ACP chats for Gemini, Claude, Codex and DeepSeek,
 //! handles diffs, waves, and permission approvals, and executes capability-gated SexOS RPCs on
 //! `STREAM_RPC_START..`.
 
@@ -40,9 +40,12 @@ use ui::{
 
 const TRAY_ID: u8 = 0;
 /// The agents the host bridge can run behind ACP (`tether/agent`): its own names, and
-/// what the toolbar shows. Antigravity (Gemini), Claude and Codex all drive SexOS through
+/// what the toolbar shows. All four agents drive SexOS through
 /// the bridge's MCP tools, gated by this app's capability tier and kill switch.
-const AGENTS: [(&str, &str); 3] = [("antigravity", "Antigravity"), ("claude", "Claude"), ("codex", "Codex")];
+const AGENTS: [(&str, &str); 4] = [
+    ("antigravity", "Gemini"), ("claude", "Claude"), ("codex", "Codex"), ("deepseek", "DeepSeek"),
+];
+const DEEPSEEK_AGENT: usize = AGENTS.len() - 1;
 const MAX_READ_BYTES: usize = 256 * 1024;
 const CONFIG_PATH: &[u8] = b"tether.cfg";
 /// Send a Ping every 10s so `sexnet`'s 30s smoltcp inactivity timeout never drops an idle link.
@@ -142,9 +145,11 @@ struct TetherApp {
     nonce: [u8; 32],
     capability: CapabilityMode,
     kill_switch: bool,
-    /// Which of the three independent ACP chats is visible.
+    /// Which of the four independent ACP chats is visible.
     agent: usize,
-    chats: [AgentChat; 3],
+    chats: [AgentChat; AGENTS.len()],
+    agent_enabled: [bool; AGENTS.len()],
+    host_has_agent_controls: bool,
     next_acp_id: u64,
     left_tab: LeftTab,
     center_tab: CenterTab,
@@ -184,6 +189,8 @@ impl TetherApp {
             kill_switch: false,
             agent: 0,
             chats: core::array::from_fn(AgentChat::new),
+            agent_enabled: [true; AGENTS.len()],
+            host_has_agent_controls: false,
             next_acp_id: 1,
             left_tab: LeftTab::Waves,
             center_tab: CenterTab::Chat,
@@ -222,9 +229,10 @@ impl TetherApp {
 
     fn save_config(&self, window: &mut Window) {
         let pin = self.current_pin();
+        let enabled = self.agent_enabled.iter().enumerate().fold(0u8, |mask, (i, &on)| mask | ((on as u8) << i));
         let data = format!(
-            "host={}\nport={}\npin={}\ncapability={}\nagent={}\n",
-            self.host, self.port, pin, self.capability as u8, AGENTS[self.agent].0
+            "host={}\nport={}\npin={}\ncapability={}\nagent={}\nenabled_agents={}\n",
+            self.host, self.port, pin, self.capability as u8, AGENTS[self.agent].0, enabled
         );
         let _ = files::write(window, CONFIG_PATH, data.as_bytes());
         let _ = files::sync(window);
@@ -415,14 +423,47 @@ impl TetherApp {
         self.send_acp_to(window, agent, acp_initialize(id, "SexOS Tether", "0.1.0"));
     }
 
+    fn toggle_agent(&mut self, window: &mut Window, agent: usize) {
+        if self.phase == ConnPhase::Live && !self.host_has_agent_controls {
+            self.push_chat("[err] Update the Mac Tether bridge to start or stop individual agents.");
+            return;
+        }
+        let enabled = !self.agent_enabled[agent];
+        self.agent_enabled[agent] = enabled;
+        if self.phase == ConnPhase::Live {
+            if enabled {
+                self.start_agent(window, agent);
+            } else {
+                let id = self.next_acp_id;
+                self.next_acp_id += 1;
+                let stop = format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"tether/agent/stop\"}}", id);
+                self.send_acp_to(window, agent, stop);
+                let chat = &mut self.chats[agent];
+                chat.session_id.clear();
+                chat.approval = None;
+                chat.prompt_pending = false;
+            }
+        }
+        self.status_line = if enabled {
+            format!("{} enabled", AGENTS[agent].1)
+        } else {
+            format!("{} stopped", AGENTS[agent].1)
+        };
+        self.save_config(window);
+    }
+
     fn select_agent(&mut self, window: &mut Window, which: usize) {
         self.chats[self.agent].draft = String::from(self.input.text());
         self.agent = which % AGENTS.len();
         self.center_tab = CenterTab::Chat;
         self.input.set_text(&self.chats[self.agent].draft);
         self.sync_input_mode();
-        self.status_line = if self.phase != ConnPhase::Live {
+        self.status_line = if !self.agent_enabled[self.agent] {
+            format!("{} is stopped", AGENTS[self.agent].1)
+        } else if self.phase != ConnPhase::Live {
             format!("{} chat is offline", AGENTS[self.agent].1)
+        } else if self.agent == DEEPSEEK_AGENT && !self.host_has_agent_controls {
+            String::from("Update the Mac Tether bridge to connect DeepSeek.")
         } else if self.chats[self.agent].session_id.is_empty() {
             format!("{} chat is connecting...", AGENTS[self.agent].1)
         } else {
@@ -535,6 +576,9 @@ impl TetherApp {
         match frame.kind {
             FrameKind::Hello => {
                 self.phase = ConnPhase::WaitingChallenge;
+                let hello = String::from_utf8_lossy(&frame.payload);
+                self.host_has_agent_controls = json_get_u64(&hello, "agent_lanes")
+                    .is_some_and(|count| count >= AGENTS.len() as u64);
                 self.push_console("Host Hello received.");
             }
             FrameKind::AuthChallenge => {
@@ -564,9 +608,14 @@ impl TetherApp {
                 self.last_ping_tick = now;
                 self.phase = ConnPhase::Live;
                 self.status_line = format!("Paired & live with {}:{}", self.host, self.port);
-                self.push_console("Authenticated! Initializing all three ACP chats...");
+                self.push_console("Authenticated. Starting enabled agent chats.");
                 self.update_tray();
-                for agent in 0..AGENTS.len() { self.start_agent(window, agent); }
+                let count = if self.host_has_agent_controls { AGENTS.len() } else { DEEPSEEK_AGENT };
+                for agent in 0..count {
+                    if self.agent_enabled[agent] {
+                        self.start_agent(window, agent);
+                    }
+                }
             }
             FrameKind::AuthErr => {
                 let msg = String::from_utf8_lossy(&frame.payload).into_owned();
@@ -575,7 +624,7 @@ impl TetherApp {
             }
             FrameKind::AcpJson => {
                 let text = String::from_utf8_lossy(&frame.payload).into_owned();
-                if let Some(agent) = (0..AGENTS.len()).find(|&i| acp_stream_for_agent(i) == Some(frame.stream_id)) {
+                if let Some(agent) = (0..AGENTS.len()).find(|&i| self.agent_enabled[i] && acp_stream_for_agent(i) == Some(frame.stream_id)) {
                     self.handle_acp(window, agent, &text);
                 }
             }
@@ -1265,12 +1314,21 @@ impl TetherApp {
         }
 
         if let Some(rest) = text.strip_prefix("/agent") {
-            let want = rest.trim();
+            let mut parts = rest.split_whitespace();
+            let first = parts.next().unwrap_or("");
+            let (action, want) = match first {
+                "start" | "stop" => (Some(first), parts.next().unwrap_or("")),
+                _ => (None, first),
+            };
             // "gemini" is Antigravity's model; "chatgpt" and "openai" mean Codex.
             let want = match want.to_ascii_lowercase().as_str() { "gemini" => "antigravity", "chatgpt" | "openai" => "codex", _ => want };
             match AGENTS.iter().position(|(k, n)| want.eq_ignore_ascii_case(k) || want.eq_ignore_ascii_case(n)) {
-                Some(i) => self.select_agent(window, i),
-                None => self.push_chat("Usage: /agent claude | /agent codex | /agent antigravity"),
+                Some(i) => match action {
+                    Some(command) if self.agent_enabled[i] != (command == "start") => self.toggle_agent(window, i),
+                    Some(_) => {}
+                    None => self.select_agent(window, i),
+                },
+                None => self.push_chat("Usage: /agent [start|stop] gemini|claude|codex|deepseek"),
             }
             return;
         }
@@ -1316,6 +1374,15 @@ impl TetherApp {
             self.input.set_text(&text);
             return;
         }
+        if !self.agent_enabled[self.agent] || (self.agent == DEEPSEEK_AGENT && !self.host_has_agent_controls) {
+            self.push_chat(if self.agent_enabled[self.agent] {
+                "[err] Update the Mac Tether bridge to connect DeepSeek."
+            } else {
+                "[err] Start this agent before sending a message."
+            });
+            self.input.set_text(&text);
+            return;
+        }
         if self.chats[self.agent].session_id.is_empty() {
             self.push_chat("[err] This chat is still connecting. Try again when its session is ready.");
             self.input.set_text(&text);
@@ -1347,6 +1414,7 @@ impl TetherApp {
             HitAction::CycleCapability => self.cycle_capability(window),
             HitAction::CycleAgent => self.select_agent(window, self.agent + 1),
             HitAction::SelectAgent(agent) => self.select_agent(window, agent),
+            HitAction::ToggleAgentRunning => self.toggle_agent(window, self.agent),
             HitAction::ToggleKillSwitch => self.toggle_kill_switch(window),
             HitAction::LeftTab(t) => self.left_tab = t,
             HitAction::CenterTab(t) => self.center_tab = t,
@@ -1412,6 +1480,8 @@ impl TetherApp {
             self.agent,
             core::array::from_fn(|i| self.chats[i].approval.is_some()),
             core::array::from_fn(|i| self.chats[i].prompt_pending),
+            self.agent_enabled,
+            self.phase != ConnPhase::Live || self.host_has_agent_controls,
             self.capability,
             self.kill_switch,
             self.left_tab,
@@ -1508,12 +1578,15 @@ fn execute_hotswap(id: u64, server: &str, pd: u32, elf: &[u8]) -> String {
 }
 
 /// The agent `tether.cfg` names (`agent=claude`), as an index into `AGENTS`.
-fn load_agent(window: &mut Window) -> usize {
+fn load_agents(window: &mut Window) -> (usize, [bool; AGENTS.len()]) {
     let mut buf = [0u8; 1024];
-    let Ok(n) = files::read(window, CONFIG_PATH, &mut buf) else { return 0 };
-    core::str::from_utf8(&buf[..n]).unwrap_or("").lines()
-        .find_map(|l| l.trim().strip_prefix("agent=")).and_then(|v| AGENTS.iter().position(|(k, _)| *k == v.trim()))
-        .unwrap_or(0)
+    let Ok(n) = files::read(window, CONFIG_PATH, &mut buf) else { return (0, [true; AGENTS.len()]) };
+    let config = core::str::from_utf8(&buf[..n]).unwrap_or("");
+    let selected = config.lines().find_map(|l| l.trim().strip_prefix("agent="))
+        .and_then(|v| AGENTS.iter().position(|(k, _)| *k == v.trim())).unwrap_or(0);
+    let mask = config.lines().find_map(|l| l.trim().strip_prefix("enabled_agents="))
+        .and_then(|v| v.parse::<u8>().ok()).unwrap_or(u8::MAX);
+    (selected, core::array::from_fn(|i| mask & (1 << i) != 0))
 }
 
 fn load_config(window: &mut Window) -> (String, u16, Option<String>, CapabilityMode) {
@@ -1616,13 +1689,13 @@ pub extern "C" fn _start() -> ! {
     let owner = Owner(window.target);
     let mut app = TetherApp::new(owner, host, port, pin);
     app.capability = initial_cap;
-    app.agent = load_agent(&mut window);
+    (app.agent, app.agent_enabled) = load_agents(&mut window);
     if has_cli_override {
         app.save_config(&mut window);
     }
     for chat in &mut app.chats {
-        chat.push("SexOS Tether — three independent ACP chats and remote machine control");
-        chat.push("Choose Antigravity, Claude or Codex in the chat tabs, or type /agent NAME");
+        chat.push("SexOS Tether — four independent ACP chats and remote machine control");
+        chat.push("Choose a chat tab or use /agent NAME. Start or stop each agent separately.");
     }
     app.push_chat("System: /run LINE (or $ LINE) runs it in the system console; /update URL, /restart, /hw [TEXT]");
     app.push_chat("On your Mac/host:  tether-bridge serve");

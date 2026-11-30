@@ -17,7 +17,7 @@ mod tests {
     use crate::auth::{compute_auth_tag, fnv64, sha256, verify_auth_tag};
     use crate::frame::{
         acp_agent_for_stream, acp_stream_for_agent, DecodeError, Frame, FrameDecoder,
-        FrameKind, MAGIC, STREAM_ACP, STREAM_ACP_CLAUDE, STREAM_ACP_CODEX, STREAM_RPC_START,
+        FrameKind, MAGIC, STREAM_ACP, STREAM_ACP_CLAUDE, STREAM_ACP_CODEX, STREAM_ACP_DEEPSEEK, STREAM_RPC_START,
     };
     use crate::rpc::{json_escape, json_get_bool, json_get_str, json_get_u64, CapabilityMode, RpcMethod};
 
@@ -44,9 +44,9 @@ mod tests {
     }
 
     #[test]
-    fn three_acp_lanes_roundtrip_without_using_control_or_rpc_streams() {
-        let lanes = [STREAM_ACP, STREAM_ACP_CLAUDE, STREAM_ACP_CODEX];
-        let names = ["antigravity", "claude", "codex"];
+    fn four_acp_lanes_roundtrip_without_using_control_or_rpc_streams() {
+        let lanes = [STREAM_ACP, STREAM_ACP_CLAUDE, STREAM_ACP_CODEX, STREAM_ACP_DEEPSEEK];
+        let names = ["antigravity", "claude", "codex", "deepseek"];
         let mut wire = Vec::new();
         wire.extend_from_slice(&MAGIC);
         for (index, lane) in lanes.into_iter().enumerate() {
@@ -54,7 +54,7 @@ mod tests {
             assert_eq!(acp_agent_for_stream(lane), Some(names[index]));
             Frame::acp_on(lane, b"{\"id\":1}").encode(&mut wire);
         }
-        assert_eq!(acp_stream_for_agent(3), None);
+        assert_eq!(acp_stream_for_agent(4), None);
         assert_eq!(acp_agent_for_stream(STREAM_RPC_START), None);
         let mut decoder = FrameDecoder::new(true);
         decoder.push(&wire).unwrap();

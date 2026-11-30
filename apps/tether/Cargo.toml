@@ -3,7 +3,7 @@ name = "tether"
 version = "0.1.0"
 edition = "2021"
 license.workspace = true
-description = "Tether: three ACP chats plus multiplexed remote machine control"
+description = "Tether: four ACP chats plus multiplexed remote machine control"
 
 [[bin]]
 name = "tether"

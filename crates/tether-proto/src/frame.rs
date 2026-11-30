@@ -6,7 +6,7 @@
 //! - `1` (`STREAM_CONTROL`): Handshake, PIN auth, capability sync, heartbeats, telemetry, kill-switch
 //! - `2` (`STREAM_LOGS`): Live kernel/serial log events pushed from SexOS to host
 //! - `3..` (`STREAM_RPC_START`): Ephemeral per-RPC request/response and binary transfer streams
-//! - `0xffff_ff01..=0xffff_ff02`: Claude and Codex ACP chat lanes. These high IDs
+//! - `0xffff_ff01..=0xffff_ff03`: Claude, Codex and DeepSeek ACP chat lanes. These high IDs
 //!   leave the pre-existing control and RPC allocation untouched.
 
 use alloc::vec::Vec;
@@ -20,6 +20,7 @@ pub const HEADER_LEN: usize = 10;
 pub const STREAM_ACP: u32 = 0;
 pub const STREAM_ACP_CLAUDE: u32 = 0xffff_ff01;
 pub const STREAM_ACP_CODEX: u32 = 0xffff_ff02;
+pub const STREAM_ACP_DEEPSEEK: u32 = 0xffff_ff03;
 pub const STREAM_CONTROL: u32 = 1;
 pub const STREAM_LOGS: u32 = 2;
 pub const STREAM_RPC_START: u32 = 3;
@@ -30,6 +31,7 @@ pub const fn acp_stream_for_agent(agent_index: usize) -> Option<u32> {
         0 => Some(STREAM_ACP),
         1 => Some(STREAM_ACP_CLAUDE),
         2 => Some(STREAM_ACP_CODEX),
+        3 => Some(STREAM_ACP_DEEPSEEK),
         _ => None,
     }
 }
@@ -39,6 +41,7 @@ pub const fn acp_agent_for_stream(stream_id: u32) -> Option<&'static str> {
         STREAM_ACP => Some("antigravity"),
         STREAM_ACP_CLAUDE => Some("claude"),
         STREAM_ACP_CODEX => Some("codex"),
+        STREAM_ACP_DEEPSEEK => Some("deepseek"),
         _ => None,
     }
 }

@@ -80,3 +80,21 @@ shows in the app's chat as `[codex] ...`.
   replies arrive, and confirm each reply and permission prompt stays in its chat.
   In Codex, ask "what is the uptime?" and look for a `sysinfo` tool line in its chat
   and `codex:sysinfo` on the lease.
+
+## DeepSeek and independent agent controls
+
+The native Tether app and Mac bridge now support Gemini, Claude, Codex, and DeepSeek
+on one authenticated connection. A chat tab selects the visible conversation. Use
+**Start** or **Stop** beside the tabs to control the selected agent independently.
+The choices persist when Tether reconnects. The commands are
+`/agent start deepseek` and `/agent stop deepseek`, and accept the other agent names too.
+
+For DeepSeek, the Mac bridge uses the local `claude-deepseek` launcher. It reads
+the launcher at `~/.local/bin/claude-deepseek` when present, or resolves it through
+`PATH`. Override that path with `--deepseek-cmd /path/to/claude-deepseek`.
+The launcher supplies its DeepSeek credential on the Mac. Claude keeps its own backend.
+DeepSeek is identified as `deepseek` on Tether device requests, which still go through
+the capability gate, exclusive mutating lease, and kill switch.
+
+Update both the Mac bridge and the native app to use the fourth lane. A new
+app paired to an older bridge can still open the three original chats.
