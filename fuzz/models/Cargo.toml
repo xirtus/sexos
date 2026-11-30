@@ -89,3 +89,7 @@ path = "../../tests/model_record_lifecycle.rs"
 [[test]]
 name = "model_interrupt_wait"
 path = "../../tests/model_interrupt_wait.rs"
+
+[[test]]
+name = "model_pd_create"
+path = "../../tests/model_pd_create.rs"
