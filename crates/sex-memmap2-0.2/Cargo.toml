@@ -1,0 +1,20 @@
+# The same crate as ../sex-memmap2 for programs whose lock file pins memmap2 0.2
+# (rustc does). Not a workspace member: two members cannot share a name.
+[package]
+name = "memmap2"
+version = "0.2.900"
+edition = "2021"
+license = "GPL-2.0-or-later OR MIT"
+description = "memmap2 0.2 for [patch.crates-io]: its API over sex_std::mmap on SexOS, crates.io's memmap2 0.2 re-exported everywhere else"
+
+[lib]
+name = "memmap2"
+path = "../sex-memmap2/src/lib.rs"
+
+[target.'cfg(target_os = "hermit")'.dependencies]
+sex-std = { path = "../sex-std" }
+
+[target.'cfg(not(target_os = "hermit"))'.dependencies]
+upstream = { package = "memmap2", version = ">=0.2.0, <0.2.900" }
+
+[workspace]

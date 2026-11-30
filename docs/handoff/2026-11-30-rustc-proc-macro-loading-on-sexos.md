@@ -11,26 +11,42 @@ rustc loads dylibs only through the `libloading` crate
 dylib). crates.io's libloading has only `cfg(unix)` and `cfg(windows)` halves, so on
 `target_os = "hermit"` there is no `Library` type. That is the missing piece.
 
-`crates/sex-libloading` is a package named `libloading`, version 0.8.9, with the same
-API over `sex_std::dl`. In the rustc workspace `Cargo.toml`:
+`crates/sex-libloading` is a package named `libloading` for `[patch.crates-io]`.
+It is right on every system, because a Cargo patch cannot be per target and the same
+workspace also builds the bootstrap compiler on the Mac or Linux:
+
+- for SexOS (`target_os = "hermit"`) it is libloading's API over `sex_std::dl`;
+- for every other target it re-exports crates.io's `libloading` whole.
+
+`crates/sex-memmap2` (the 0.9 line) and `crates/sex-memmap2-0.2` (the 0.2 line, which
+rustc's own crates pin) do the same for `memmap2` over `sex_std::mmap`. In the rustc
+workspace `Cargo.toml`:
 
 ```toml
 [patch.crates-io]
 libloading = { path = "<sexos>/crates/sex-libloading" }
+memmap2 = { path = "<sexos>/crates/sex-memmap2" }                               # 0.9.x users
+memmap2-02 = { package = "memmap2", path = "<sexos>/crates/sex-memmap2-0.2" }   # 0.2.x users
 ```
 
-If rustc's lock pins another 0.8.x, set `version` in
-`crates/sex-libloading/Cargo.toml` to that number (the API is the same across 0.8).
-It has: `Library::new`, `Library::get::<T>(b"name")` (NUL after the name optional),
-`Library::close`, `Symbol` (Deref, `into_raw`, `try_as_raw_ptr`, `lift_option`),
-`Error` (Display, Debug, std Error), `library_filename`, and `os::unix::{Library,
-Symbol, RTLD_*}`. `std::mem::forget(lib)`, which rustc does, keeps the library for the
-whole run. The shim depends on `sex-std` by path, the same crate the rustc program
-already links for its `sys_*` calls: keep it ONE copy (same path) so there is one
-library table.
+List only the lines whose crate the lock file really has (Cargo warns about an unused
+patch). The version numbers are 0.8.900, 0.9.900 and 0.2.900 on purpose: above every
+real release of each line, so each patch satisfies whatever version the lock pinned,
+and the real crate re-exported off SexOS is the newest real one below it (the lock
+gains `libloading 0.8.x` / `memmap2 0.x.y` from crates.io beside the patch; vendor
+those as usual). Regenerate the lock after adding the patch.
+
+The SexOS half of libloading has: `Library::new`, `Library::get::<T>(b"name")` (NUL
+after the name optional), `Library::close`, `Symbol` (Deref, `into_raw`,
+`try_as_raw_ptr`, `lift_option`), `Error` (Display, Debug, std Error),
+`library_filename`, and `os::unix::{Library, Symbol, RTLD_*}`.
+`std::mem::forget(lib)`, which rustc does, keeps the library for the whole run. On
+SexOS the shims depend on `sex-std` by path, the same crate the rustc program already
+links for its `sys_*` calls: keep it ONE copy (same path) so there is one library
+table. Off SexOS they do not build sex-std at all.
 
 Reading crate metadata out of a `.so` is not loading: rustc does that with the
-`object` crate plus a file map (use `crates/sex-memmap2` for `memmap2` the same way).
+`object` crate plus a file map (the `memmap2` patch above).
 
 ## 2. The target rustc compiles for
 
