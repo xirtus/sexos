@@ -4,8 +4,9 @@ Codex gets the same access to a live SexOS machine as Claude and Gemini, through
 same bridge and under the same rules. Nothing here lets an agent around SexOS's gates.
 
 ## The pieces
-- **Tether app** (`apps/tether`) runs on SexOS, pairs with the Mac by PIN, and shows the
-  agent chat, the capability tier (Observe / Dev / Full Control) and the F12 kill switch.
+- **Tether app** (`apps/tether`) runs on SexOS, pairs with the Mac by PIN, and shows
+  separate Antigravity, Claude, and Codex chats, the capability tier (Observe / Dev /
+  Full Control), and the F12 kill switch.
 - **tether-bridge** (`tools/tether-bridge`) runs on the Mac: `serve` holds the link to the
   app and a local control port (127.0.0.1:7179); `mcp` is an MCP server over stdio that
   turns tool calls into SexOS RPCs; `call` is the same from a shell.
@@ -53,14 +54,17 @@ after `timeout_ms` (default 120 s, at most 300 s). On SexOS the same lines work 
 app's chat as `/run LINE` (or `$ LINE`), `/update URL`, `/restart`, `/hw TEXT`.
 
 ## 2. Codex inside the Tether app (chat on SexOS)
-Start the bridge with Codex as the default agent, or pick it in the app:
+Start one bridge for all three agents:
 
 ```sh
-tether-bridge serve --port 7178 --pin <PIN> --agent codex
+tether-bridge serve --port 7178 --pin <PIN>
 ```
 
-In the app, click the Agent pill until it reads Codex, or type `/agent codex` (`/agent
-chatgpt` works too). The choice is kept in `tether.cfg`. Each message runs
+In the app, select the Codex chat or type `/agent codex` (`/agent chatgpt` works too).
+The selected chat is kept in `tether.cfg`. Antigravity, Claude, and Codex each retain
+their own ACP session, messages, pending turn, and permission prompt while another chat
+is visible. One SexOS connection carries all three chats: no extra `:1234` port or
+second `serve` process is needed. Each Codex message runs
 `codex exec --json` once; later messages resume the same Codex thread. Codex's own shell
 is read-only (`-s read-only`): it acts on SexOS only through the bridge's MCP tools, which
 it is given with `--caller codex`.
@@ -72,5 +76,7 @@ shows in the app's chat as `[codex] ...`.
 ## Checking it
 - `cargo test --release --manifest-path tools/tether-bridge/Cargo.toml` runs the Codex
   backend against a stand-in `codex` (first run, tool call, reply, resume).
-- On the x17: pick Codex, ask "what is the uptime?", and look for a `sysinfo` tool line in
-  the chat and `codex:sysinfo` on the lease.
+- On the x17: open all three chats, send a different prompt in each, switch while the
+  replies arrive, and confirm each reply and permission prompt stays in its chat.
+  In Codex, ask "what is the uptime?" and look for a `sysinfo` tool line in its chat
+  and `codex:sysinfo` on the lease.

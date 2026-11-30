@@ -17,8 +17,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tether_proto::auth::{compute_auth_tag, fnv64, verify_auth_tag};
 use tether_proto::frame::{
-    Frame, FrameDecoder, FrameKind, FLAG_BINARY, FLAG_END_STREAM, FLAG_ERROR, HEARTBEAT_PING,
-    MAGIC, STREAM_RPC_START,
+    acp_agent_for_stream, Frame, FrameDecoder, FrameKind, FLAG_BINARY, FLAG_END_STREAM,
+    FLAG_ERROR, HEARTBEAT_PING, MAGIC, STREAM_ACP, STREAM_ACP_CLAUDE,
+    STREAM_ACP_CODEX, STREAM_RPC_START,
 };
 use tether_proto::rpc::{
     decode_base64, json_escape, json_get_str, json_get_u64, rpc_err_json, rpc_ok_json,
@@ -344,16 +345,23 @@ impl BridgeState {
             None
         };
 
-        let stream_id = self.next_stream_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         let chunks = Arc::new(Mutex::new(Vec::new()));
-        self.pending_rpcs.lock().unwrap().insert(
-            stream_id,
-            PendingRpc {
-                tx,
-                chunks: Arc::clone(&chunks),
-            },
-        );
+        // RPC IDs eventually wrap. Keep ACP chat lanes, control and logs reserved,
+        // and never reuse a still-pending RPC stream.
+        let stream_id = loop {
+            let candidate = self.next_stream_id.fetch_add(1, Ordering::SeqCst);
+            if candidate < STREAM_RPC_START
+                || candidate == STREAM_ACP_CLAUDE
+                || candidate == STREAM_ACP_CODEX
+            {
+                continue;
+            }
+            let mut pending = self.pending_rpcs.lock().unwrap();
+            if pending.contains_key(&candidate) { continue; }
+            pending.insert(candidate, PendingRpc { tx, chunks: Arc::clone(&chunks) });
+            break candidate;
+        };
 
         let payload = format!(
             "{{\"id\":{},\"method\":\"{}\",\"caller\":\"{}\",\"params\":{}}}",
@@ -569,6 +577,7 @@ enum AcpBackend {
     },
     Mock {
         out_tx: mpsc::Sender<Frame>,
+        agent: String,
     },
 }
 
@@ -614,7 +623,7 @@ impl AcpBackend {
     /// The backend for `agent` ("claude", else the configured Antigravity/ACP command).
     fn start_agent(cfg: &BridgeConfig, agent: &str, out_tx: mpsc::Sender<Frame>) -> Self {
         if cfg.mock_acp {
-            return Self::Mock { out_tx };
+            return Self::Mock { out_tx, agent: agent.to_string() };
         }
         if agent == "claude" {
             return Self::start_claude(cfg, out_tx);
@@ -676,14 +685,14 @@ impl AcpBackend {
             Err(e) => {
                 eprintln!("tether-bridge: failed to spawn Claude ({}): {}; falling back to mock ACP", claude.join(" "), e);
                 let _ = out_tx.send(acp_text_chunk("claude-live", &format!("[bridge] could not start Claude: {}", e)));
-                Self::Mock { out_tx }
+                Self::Mock { out_tx, agent: String::from("claude") }
             }
         }
     }
 
     fn start(cfg: &BridgeConfig, out_tx: mpsc::Sender<Frame>) -> Self {
         if cfg.mock_acp {
-            return Self::Mock { out_tx };
+            return Self::Mock { out_tx, agent: String::from("antigravity") };
         }
         // Prefer native `agy --input-format stream-json --output-format stream-json --print=""`
         // when using default `agy acp` or when `agy` is found on macOS.
@@ -811,7 +820,7 @@ impl AcpBackend {
             }
         }
         if cfg.acp_cmd.is_empty() {
-            return Self::Mock { out_tx };
+            return Self::Mock { out_tx, agent: String::from("antigravity") };
         }
         let mut cmd = Command::new(&cfg.acp_cmd[0]);
         if cfg.acp_cmd.len() > 1 {
@@ -842,7 +851,7 @@ impl AcpBackend {
                     "tether-bridge: failed to spawn ACP backend {:?} ({}); falling back to mock ACP",
                     cfg.acp_cmd, e
                 );
-                Self::Mock { out_tx }
+                Self::Mock { out_tx, agent: String::from("antigravity") }
             }
         }
     }
@@ -966,29 +975,31 @@ impl AcpBackend {
                 let _ = writeln!(stdin, "{}", json.trim());
                 let _ = stdin.flush();
             }
-            Self::Mock { out_tx } => {
+            Self::Mock { out_tx, agent } => {
                 let method = json_get_str(json, "method").unwrap_or_default();
                 let id = json_get_u64(json, "id").unwrap_or(1);
+                let name = match agent.as_str() { "claude" => "Claude", "codex" => "Codex", _ => "Antigravity" };
+                let session = format!("sexos-mock-{}", agent);
                 match method.as_str() {
                     "initialize" => {
                         let reply = format!(
-                            "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":1,\"agentInfo\":{{\"name\":\"Antigravity (Mock ACP)\",\"version\":\"2.0.0\"}}}}}}",
-                            id
+                            "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":1,\"agentInfo\":{{\"name\":\"{} (Mock ACP)\",\"version\":\"2.0.0\"}}}}}}",
+                            id, name
                         );
                         let _ = out_tx.send(Frame::acp(reply.as_bytes()));
                     }
                     "session/new" => {
                         let reply = format!(
-                            "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"sessionId\":\"sexos-mock-1\"}}}}",
-                            id
+                            "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"sessionId\":\"{}\"}}}}",
+                            id, session
                         );
                         let _ = out_tx.send(Frame::acp(reply.as_bytes()));
                     }
                     "session/prompt" => {
                         let prompt = json_get_str(json, "text").unwrap_or_default();
                         let chunk = format!(
-                            "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"sexos-mock-1\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"[Antigravity ACP Bridge] Received: {}\"}}}}}}}}",
-                            json_escape(&prompt)
+                            "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"{}\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"[{} ACP Bridge] Received: {}\"}}}}}}}}",
+                            session, name, json_escape(&prompt)
                         );
                         let done = format!(
                             "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"stopReason\":\"end_turn\"}}}}",
@@ -1218,9 +1229,59 @@ fn extract_params_object(json: &str) -> Option<&str> {
     None
 }
 
+/// Each ACP backend retains its own conversation and output sender. The sender tags
+/// every reply from that backend (including asynchronous updates and permission
+/// requests) with the lane that originated it. ACP request IDs are only unique within
+/// a lane, so a shared untagged output queue would misroute equal IDs.
+struct AcpLanes {
+    backends: HashMap<u32, AcpBackend>,
+}
+
+impl AcpLanes {
+    fn new(cfg: &BridgeConfig, out_tx: &mpsc::Sender<Frame>) -> Self {
+        let mut backends = HashMap::new();
+        backends.insert(STREAM_ACP, AcpBackend::start_agent(cfg, &cfg.agent, out_tx.clone()));
+        Self { backends }
+    }
+
+    fn sender_for(stream_id: u32, out_tx: &mpsc::Sender<Frame>) -> mpsc::Sender<Frame> {
+        if stream_id == STREAM_ACP {
+            return out_tx.clone();
+        }
+        let (lane_tx, lane_rx) = mpsc::channel::<Frame>();
+        let outbound = out_tx.clone();
+        thread::spawn(move || {
+            for mut frame in lane_rx {
+                frame.stream_id = stream_id;
+                if outbound.send(frame).is_err() { break; }
+            }
+        });
+        lane_tx
+    }
+
+    fn select(&mut self, stream_id: u32, agent: &str, cfg: &BridgeConfig, out_tx: &mpsc::Sender<Frame>) {
+        // Stream zero retains the older app's switch semantics. The two named lanes
+        // open once and keep their backend alive while the user views another chat.
+        if stream_id == STREAM_ACP || !self.backends.contains_key(&stream_id) {
+            let tx = Self::sender_for(stream_id, out_tx);
+            self.backends.insert(stream_id, AcpBackend::start_agent(cfg, agent, tx));
+        }
+    }
+
+    fn send(&mut self, stream_id: u32, json: &str, cfg: &BridgeConfig, out_tx: &mpsc::Sender<Frame>) {
+        if !self.backends.contains_key(&stream_id) {
+            let Some(agent) = acp_agent_for_stream(stream_id) else { return; };
+            self.select(stream_id, agent, cfg, out_tx);
+        }
+        if let Some(backend) = self.backends.get_mut(&stream_id) {
+            backend.send_acp_json(json);
+        }
+    }
+}
+
 fn dispatch_incoming_frame(
     frame: Frame,
-    acp: &mut AcpBackend,
+    acp: &mut AcpLanes,
     cfg: &BridgeConfig,
     state: &BridgeState,
     out_tx: &mpsc::Sender<Frame>,
@@ -1228,18 +1289,27 @@ fn dispatch_incoming_frame(
     match frame.kind {
         FrameKind::AcpJson => {
             if let Ok(s) = core::str::from_utf8(&frame.payload) {
-                // The app picks the agent: the old backend ends, the new one starts.
+                let lane = frame.stream_id;
+                // Reject ACP on the control, log and RPC streams. Old clients use
+                // stream zero; new clients use the two reserved high chat streams.
+                let Some(fixed_agent) = acp_agent_for_stream(lane) else { return; };
                 if json_get_str(s, "method").as_deref() == Some("tether/agent") {
                     let agent = json_get_str(s, "agent").unwrap_or_else(|| cfg.agent.clone());
                     let agent = match agent.as_str() { "claude" | "codex" => agent, _ => String::from("antigravity") };
+                    if lane != STREAM_ACP && agent != fixed_agent {
+                        let id = json_get_u64(s, "id").unwrap_or(0);
+                        let err = format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":-32602,\"message\":\"agent does not match ACP lane\"}}}}", id);
+                        let _ = out_tx.send(Frame::acp_on(lane, err.as_bytes()));
+                        return;
+                    }
                     eprintln!("tether-bridge: SexOS selected agent {}", agent);
-                    *acp = AcpBackend::start_agent(cfg, &agent, out_tx.clone());
+                    acp.select(lane, &agent, cfg, out_tx);
                     *state.agent.lock().unwrap() = agent.clone();
                     let id = json_get_u64(s, "id").unwrap_or(0);
-                    let _ = out_tx.send(Frame::acp(format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"agent\":\"{}\"}}}}", id, agent).as_bytes()));
+                    let _ = out_tx.send(Frame::acp_on(lane, format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"agent\":\"{}\"}}}}", id, agent).as_bytes()));
                     return;
                 }
-                acp.send_acp_json(s);
+                acp.send(lane, s, cfg, out_tx);
             }
         }
         FrameKind::RpcStreamChunk => {
@@ -1394,9 +1464,8 @@ pub fn handle_sexos_session(
         }
     });
 
-    let first_agent = cfg.agent.clone();
-    let mut acp = AcpBackend::start_agent(cfg, &first_agent, out_tx.clone());
-    *state.agent.lock().unwrap() = first_agent;
+    let mut acp = AcpLanes::new(cfg, &out_tx);
+    *state.agent.lock().unwrap() = cfg.agent.clone();
 
     // Drain any frames already buffered in `dec` from the handshake read.
     while let Ok(Some(frame)) = dec.next_frame() {
@@ -1579,6 +1648,73 @@ pub fn start_test_bridge(pin: Option<String>) -> (String, String, Arc<BridgeStat
         }
     });
     (listen_addr, ctrl_addr, state)
+}
+
+#[cfg(test)]
+mod lane_tests {
+    use super::*;
+
+    fn mock_cfg() -> BridgeConfig {
+        BridgeConfig {
+            listen_addr: String::new(), control_addr: String::new(), pin: None,
+            acp_cmd: Vec::new(), mock_acp: true, agent: String::from("antigravity"),
+            claude_cmd: Vec::new(), codex_cmd: Vec::new(), workdir: None,
+        }
+    }
+
+    #[test]
+    fn interleaved_chats_keep_equal_request_ids_in_their_lanes() {
+        let cfg = mock_cfg();
+        let state = BridgeState::new();
+        let (tx, rx) = mpsc::channel();
+        let mut lanes = AcpLanes::new(&cfg, &tx);
+        let chats = [
+            (STREAM_ACP, "antigravity", "alpha"),
+            (STREAM_ACP_CLAUDE, "claude", "bravo"),
+            (STREAM_ACP_CODEX, "codex", "charlie"),
+        ];
+        for (lane, agent, _) in chats {
+            let select = format!("{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tether/agent\",\"params\":{{\"agent\":\"{}\"}}}}", agent);
+            dispatch_incoming_frame(Frame::acp_on(lane, select.as_bytes()), &mut lanes, &cfg, &state, &tx);
+            dispatch_incoming_frame(Frame::acp_on(lane, b"{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"initialize\"}"), &mut lanes, &cfg, &state, &tx);
+            dispatch_incoming_frame(Frame::acp_on(lane, b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"session/new\"}"), &mut lanes, &cfg, &state, &tx);
+        }
+        assert_eq!(lanes.backends.len(), 3);
+        for (lane, _, text) in chats {
+            let prompt = format!("{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"session/prompt\",\"params\":{{\"text\":\"{}\"}}}}", text);
+            dispatch_incoming_frame(Frame::acp_on(lane, prompt.as_bytes()), &mut lanes, &cfg, &state, &tx);
+        }
+        let mut received: HashMap<u32, Vec<String>> = HashMap::new();
+        for _ in 0..15 {
+            let frame = rx.recv_timeout(Duration::from_secs(3)).expect("all three chats reply");
+            assert_eq!(frame.kind, FrameKind::AcpJson);
+            received.entry(frame.stream_id).or_default().push(String::from_utf8(frame.payload).unwrap());
+        }
+        for (lane, agent, text) in chats {
+            let replies = received.get(&lane).expect("lane reply").join("\n");
+            assert!(replies.contains(&format!("\"agent\":\"{}\"", agent)), "{replies}");
+            assert!(replies.contains(&format!("sexos-mock-{}", agent)), "{replies}");
+            assert!(replies.contains(text), "{replies}");
+            assert!(replies.contains("\"id\":10,\"result\""), "{replies}");
+            for (_, other, other_text) in chats {
+                if other != agent { assert!(!replies.contains(other_text), "{replies}"); }
+            }
+        }
+    }
+
+    #[test]
+    fn named_chat_lane_rejects_another_agent_without_replacing_backend() {
+        let cfg = mock_cfg();
+        let state = BridgeState::new();
+        let (tx, rx) = mpsc::channel();
+        let mut lanes = AcpLanes::new(&cfg, &tx);
+        let bad = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tether/agent\",\"params\":{\"agent\":\"codex\"}}";
+        dispatch_incoming_frame(Frame::acp_on(STREAM_ACP_CLAUDE, bad), &mut lanes, &cfg, &state, &tx);
+        let reply = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(reply.stream_id, STREAM_ACP_CLAUDE);
+        assert!(String::from_utf8_lossy(&reply.payload).contains("agent does not match ACP lane"));
+        assert_eq!(lanes.backends.len(), 1);
+    }
 }
 
 #[cfg(test)]

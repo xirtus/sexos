@@ -85,6 +85,7 @@ pub enum HitAction {
     ToggleConnect,
     CycleCapability,
     CycleAgent,
+    SelectAgent(usize),
     ToggleKillSwitch,
     LeftTab(LeftTab),
     CenterTab(CenterTab),
@@ -251,6 +252,9 @@ impl TetherUi {
         host_label: &str,
         agent_name: &str,
         agent_choice: &str,
+        agent_index: usize,
+        agent_approvals: [bool; 3],
+        agent_busy: [bool; 3],
         capability: CapabilityMode,
         kill_switch: bool,
         left_tab: LeftTab,
@@ -559,10 +563,28 @@ impl TetherUi {
             });
         }
 
-        let content_y = body_y + 36;
+        // Three conversation tabs stay visible while all ACP backends keep running.
+        let chat_tabs = ["Antigravity", "Claude", "Codex"];
+        let chat_tab_w = ((cw - 20) / 3).max(40);
+        Self::fill_rect(buf, w, h, cx, body_y + 34, cw, 34, BG_PANE);
+        Self::fill_rect(buf, w, h, cx, body_y + 67, cw, 1, BORDER_SUBTLE);
+        for (index, label) in chat_tabs.iter().enumerate() {
+            let tx = cx + 10 + index as i32 * chat_tab_w;
+            let selected = index == agent_index;
+            fill_rounded_rect(buf, w, h, tx, body_y + 38, chat_tab_w - 4, 26, 6,
+                if selected { BG_ACTIVE_ROW } else { BG_CARD });
+            let marker = if agent_approvals[index] { " !" } else if agent_busy[index] { " ..." } else { "" };
+            self.draw_text(buf, w, h, tx + 9, body_y + 43, chat_tab_w - 15, 12,
+                &format!("{}{}", label, marker),
+                if agent_approvals[index] { COL_AMBER } else if selected { LAVENDER } else { TEXT_MUTED });
+            self.hits.push(HitBox { x: tx, y: body_y + 38, w: chat_tab_w - 4, h: 26,
+                action: HitAction::SelectAgent(index) });
+        }
+
+        let content_y = body_y + 70;
         let composer_h = if center_tab == CenterTab::Chat { 48 } else { 0 };
         let approval_h = if approval.is_some() && center_tab == CenterTab::Chat { 44 } else { 0 };
-        let content_h = (body_h - 36 - composer_h - approval_h).max(40);
+        let content_h = (body_h - 70 - composer_h - approval_h).max(40);
 
         match center_tab {
             CenterTab::Chat => {
