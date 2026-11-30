@@ -69,6 +69,21 @@ fn main() {
           ("pub fn end(", "fn wake_at("), ("pub fn call(", "        t::SPAWN =>"),
           ("        t::EXIT =>", "        t::TLS =>"), ("        t::WAKE =>", "")],
           "worker_lifecycle.rs");
+
+    for (file, name, signature) in [
+        ("interrupts", "interrupt_timer", "\npub extern \"C\" fn timer_interrupt_handler("),
+        ("interrupts", "register_irq_route", "\npub fn register_irq_route("),
+        ("interrupts", "route_interrupt", "\nfn route_interrupt("),
+        ("interrupts", "wake_input_listener", "\nfn wake_input_listener("),
+        ("scheduler", "poll_self_wait_deadlines", "\npub fn poll_self_wait_deadlines("),
+        ("scheduler", "unpark_thread", "\npub fn unpark_thread("),
+    ] {
+        write_host_function(
+            &root.join(format!("kernel/src/{file}.rs")),
+            &out.join(format!("{name}.rs")),
+            signature,
+        );
+    }
     // The ring's payload cell becomes a loom-tracked cell, so a producer write that
     // is not ordered before the consumer's read is reported as a causality violation.
     let ring_cell: &[(&str, &str)] = &[("use core::cell::UnsafeCell;", "use crate::shim::cell::UnsafeCell;")];
@@ -115,6 +130,19 @@ fn main() {
         if name == "capability_table" { text.push_str(LOOM_TABLE); }
         fs::write(out.join(format!("loom_{name}.rs")), text).unwrap();
     }
+}
+
+/// Copy a whole top-level function, whose closing brace is unindented. Its
+/// hardware interfaces are supplied by the host test.
+fn write_host_function(source: &std::path::Path, out: &std::path::Path, prefix: &str) {
+    println!("cargo:rerun-if-changed={}", source.display());
+    let text = fs::read_to_string(source).unwrap();
+    let mut matches = text.match_indices(prefix);
+    let (start, _) = matches.next().unwrap_or_else(|| panic!("missing host function: {prefix}"));
+    assert!(matches.next().is_none(), "ambiguous host function: {prefix}");
+    let function = &text[start + 1..];
+    let end = function.find("\n}").unwrap_or_else(|| panic!("no closing brace: {prefix}")) + 2;
+    fs::write(out, &function[..end]).unwrap();
 }
 
 /// Loom atomics cannot be zero bytes from the heap, so the loom copy builds its table
