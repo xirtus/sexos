@@ -39,7 +39,7 @@ on the same compiler globals; without it, a stage 1 compile aborted at
 | Signals, stack growth, jobserver, file locks | Host assumptions are scattered through compiler dependencies. | B3: record exact failing call sites from a full build and `rustc --version` gate; B1 implements required std behavior. |
 | Large program loading | `scripts/install_program.py` refuses an individual program above 64 MiB; the program store has a separate aggregate capacity. | B3: measure the final static ELF. If it exceeds 64 MiB, request a loader/store change from the kernel owner. |
 | Proc macros | They require dynamically loaded host code. | B2: prove `dlopen`/`dlsym` on a SexOS std program before the proc-macro gate. |
-| Host dylib loader | The last full cross-build stopped in `compiler/rustc_metadata/src/host_dylib.rs`: `libloading::Library` is configured out for Hermit. Patch `0006-defer-proc-macro-dlopen.patch` now returns the normal `DylibError::DlOpen` on Hermit, with a B2 dependency message. This patch has source application proof only; the full cross-build has not been repeated. | B3: repeat the full build and inspect the ELF. B2: replace the temporary error with `sex_std::dl` after its loading gate passes. |
+| Host dylib loader | The last full cross-build stopped in `compiler/rustc_metadata/src/host_dylib.rs`: upstream `libloading::Library` is configured out for Hermit. Patch `0006-sexos-loader-mmap-shims.patch` now selects B2's SexOS loader only for the Hermit compiler, and the upstream crate for Mac bootstrap. `cargo metadata --locked` resolves this graph; it has not yet compiled. | B3: repeat the full build and inspect the ELF. B2: QEMU proc-macro fixture through `sex_std::dl`. |
 
 The static-link obstacle can be reproduced without a full compiler build after
 `bash scripts/selfbuild/build_rustc.sh --prepare-only --work-dir /tmp/sexos-rustc`:
@@ -69,7 +69,7 @@ only inspection of the linked SexOS ELF can prove the final dependency set.
 
 ## Evidence still required for B3 completion
 
-1. A full pinned-source cross-build with no LLVM codegen backend in the SexOS host and no runtime dylib dependency. The last attempt stopped in `host_dylib.rs` before linking; patch `0006` has not been compiled.
+1. A full pinned-source cross-build with no LLVM codegen backend in the SexOS host and no runtime dylib dependency. The last attempt stopped in `host_dylib.rs` before linking; the shim patch has not been compiled.
 2. QEMU: `rustc --version` from the program store.
 3. QEMU: `rustc hello.rs --target x86_64-sex-app.json`, link and execute its output.
 4. Proc-macro fixture after B2, with no alternate loading mechanism.
