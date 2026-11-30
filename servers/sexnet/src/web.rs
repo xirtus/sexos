@@ -19,8 +19,7 @@ static mut DNS_TX_META: [sex_net::DnsMetadata; 4] = [sex_net::DnsMetadata::EMPTY
 const _: () = assert!(sex_net::PROGRAM_PORT_MAX == w::PROGRAM_PORT_MAX);
 
 /// Flows are made when a caller asks and none is free, and kept for the next caller.
-/// This many is a ceiling against one runaway program, not a working limit: about
-/// 100 KiB each, made only as needed.
+/// This ceiling bounds the retained flow pool, with buffers made only as needed.
 const MAX_FLOWS: usize = 4096;
 /// The same ceiling for UDP sockets (about 32 KiB each).
 const MAX_SOCKETS: usize = 4096;

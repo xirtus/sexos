@@ -233,12 +233,13 @@ pub const UDP_BYTES:usize=64*1024;
 pub const UDP_PAYLOAD_V4:usize=1472;
 pub const UDP_PAYLOAD_V6:usize=1452;
 pub fn program_port(port:u16)->bool{(1..=PROGRAM_PORT_MAX).contains(&port)&&port!=68}
-/// Each open-internet flow's receive window and send queue. Flows are made as they are
-/// asked for (`open_add_flow`), so their number is bounded by memory, not a table.
-/// 256 KiB of window (scaled, shift 3) covers a few hundred Mbit/s at Wi-Fi round
-/// trips of 5-10 ms; 64 KiB held one stream to about 50-100 Mbit/s at best.
+/// Baseline receive window and send queue for open-internet flows.
 pub const OPEN_RX_BYTES:usize=256*1024;
 pub const OPEN_TX_BYTES:usize=16*1024;
+/// The first reusable flow slots have room for about 140 Mbit/s at a 60 ms RTT.
+/// Limiting the larger window to 32 slots bounds extra retained memory to 24 MiB.
+const OPEN_WIDE_RX_BYTES: usize = 1024 * 1024;
+const OPEN_WIDE_RX_SLOTS: usize = 32;
 pub struct OpenBuffers<'a>{pub dns_rx_meta:&'a mut[udp::PacketMetadata],pub dns_rx:&'a mut[u8],pub dns_tx_meta:&'a mut[udp::PacketMetadata],pub dns_tx:&'a mut[u8]}
 impl<'a> Engine<'a>{
     /// `seed` is explicit input. A predictable development seed does not provide
@@ -328,7 +329,12 @@ impl<'a> Engine<'a>{
         let open=self.open.as_mut().ok_or(Error::Config)?;
         // Out of memory is an answer (the caller waits for a flow), never a fall.
         let zeroed=|n:usize|->Result<alloc::vec::Vec<u8>,Error>{let mut v=alloc::vec::Vec::new();v.try_reserve_exact(n).map_err(|_|Error::Length)?;v.resize(n,0);Ok(v)};
-        let (rx,tx)=(zeroed(OPEN_RX_BYTES)?,zeroed(OPEN_TX_BYTES)?);
+        let tx = zeroed(OPEN_TX_BYTES)?;
+        let rx = if open.tcp.len() < OPEN_WIDE_RX_SLOTS {
+            zeroed(OPEN_WIDE_RX_BYTES).or_else(|_| zeroed(OPEN_RX_BYTES))?
+        } else {
+            zeroed(OPEN_RX_BYTES)?
+        };
         open.tcp.try_reserve(1).map_err(|_|Error::Length)?;open.groups.try_reserve(1).map_err(|_|Error::Length)?;
         let mut flow=tcp::Socket::new(tcp::SocketBuffer::new(rx),tcp::SocketBuffer::new(tx));
         flow.set_timeout(Some(Duration::from_secs(30)));flow.set_nagle_enabled(false);

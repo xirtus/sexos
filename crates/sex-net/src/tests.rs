@@ -380,8 +380,9 @@ assert_eq!(e.open_global6(),Some(OUR6));assert_eq!(e.open_router6(),Some(PEER_LL
 #[test]
 fn open_tcp_advertises_its_full_receive_window_across_driver_turns() {
     let (mut engine, mut now) = slaac();
-    let flow = engine.open_add_flow().unwrap();
-    assert_open_window(&mut engine, &mut now, flow, 7, 3, 256 * 1024);
+    let flows: Vec<_> = (0..=32).map(|_| engine.open_add_flow().unwrap()).collect();
+    assert_open_window(&mut engine, &mut now, flows[31], 7, 5, 1024 * 1024);
+    assert_open_window(&mut engine, &mut now, flows[32], 8, 3, 256 * 1024);
 }
 
 fn assert_open_window(
