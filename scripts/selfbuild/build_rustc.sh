@@ -66,12 +66,26 @@ fi
 
 shopt -s nullglob
 for patch in "$ROOT_DIR"/patches/rustc-sexos/*.patch; do
+  patch_sha="$(python3 - "$patch" <<'PY'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())
+PY
+)"
+  patch_mark="$SOURCE_DIR/.sexos-applied-$(basename "$patch").sha256"
+  if [[ -f "$patch_mark" ]]; then
+    [[ "$(cat "$patch_mark")" == "$patch_sha" ]] || {
+      echo "$patch changed after application; use a fresh work directory" >&2
+      exit 1
+    }
+    continue
+  fi
   if patch -d "$SOURCE_DIR" -p1 --forward --batch --dry-run < "$patch" >/dev/null 2>&1; then
     patch -d "$SOURCE_DIR" -p1 --forward --batch < "$patch"
   elif ! patch -d "$SOURCE_DIR" -p1 --reverse --batch --dry-run < "$patch" >/dev/null 2>&1; then
     echo "Cannot apply or verify $patch against the pinned Rust source" >&2
     exit 1
   fi
+  printf '%s\n' "$patch_sha" > "$patch_mark"
 done
 
 # Bootstrap needs SexOS's std::process and path implementations in the source it
@@ -126,6 +140,16 @@ download-rustc = false
 codegen-backends = ["cranelift"]
 lld = false
 rpath = false
+deny-warnings = false
+
+[llvm]
+download-ci-llvm = true
+
+[target.$HOST_TRIPLE]
+# Bootstrap's native compiler must share compiler globals with its backend
+# dylib. It uses the pinned toolchain's LLVM backend to build core/alloc/std.
+rustflags = ["-Cprefer-dynamic"]
+codegen-backends = ["llvm"]
 
 [target.$TARGET]
 crt-static = true

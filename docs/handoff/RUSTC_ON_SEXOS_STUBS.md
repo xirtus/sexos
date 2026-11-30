@@ -18,7 +18,15 @@ compiler, library, bootstrap sources and Cranelift backend.
 `--prepare-only` verifies and overlays the source. `--dry-run` also parses the
 bootstrap configuration and proves its stage graph: a native stage 1 compiler,
 then a stage 2 `x86_64-sex-std` host compiler with Cranelift as the sole requested
-codegen backend. The full build is a long CI job and has not run.
+codegen backend. The full build was attempted on an arm64 Mac and reached the
+SexOS compiler crates; it has not linked a SexOS `rustc` ELF.
+
+Bootstrap needs LLVM for its temporary **Mac** compiler: the pinned Cranelift
+backend failed on aarch64 `core`/`compiler_builtins`. The build config selects
+LLVM only for the native host and Cranelift only for `x86_64-sex-std`.
+`-Cprefer-dynamic` on the native host also keeps its driver and Cranelift dylib
+on the same compiler globals; without it, a stage 1 compile aborted at
+`rustc_data_structures/src/jobserver.rs:89` with an uninitialized client.
 
 ## Required work before a runtime gate
 
@@ -31,6 +39,7 @@ codegen backend. The full build is a long CI job and has not run.
 | Signals, stack growth, jobserver, file locks | Host assumptions are scattered through compiler dependencies. | B3: record exact failing call sites from a full build and `rustc --version` gate; B1 implements required std behavior. |
 | Large program loading | `scripts/install_program.py` refuses an individual program above 64 MiB; the program store has a separate aggregate capacity. | B3: measure the final static ELF. If it exceeds 64 MiB, request a loader/store change from the kernel owner. |
 | Proc macros | They require dynamically loaded host code. | B2: prove `dlopen`/`dlsym` on a SexOS std program before the proc-macro gate. |
+| Host dylib loader | The full cross-build currently stops in `compiler/rustc_metadata/src/host_dylib.rs`: `libloading::Library` is configured out for the Hermit target (`libloading` supports Unix/Windows). No SexOS ELF exists yet. | B3: gate `host_dylib` behind a target-specific no-proc-macro path until B2 provides a real loader; then rebuild and inspect the ELF. |
 
 The static-link obstacle can be reproduced without a full compiler build after
 `bash scripts/selfbuild/build_rustc.sh --prepare-only --work-dir /tmp/sexos-rustc`:
@@ -51,7 +60,7 @@ that candidate is sufficient.
 
 ## Evidence still required for B3 completion
 
-1. A full pinned-source cross-build with no LLVM codegen backend and no runtime dylib dependency.
+1. A full pinned-source cross-build with no LLVM codegen backend in the SexOS host and no runtime dylib dependency. The latest attempt stops in `host_dylib.rs` before linking.
 2. QEMU: `rustc --version` from the program store.
 3. QEMU: `rustc hello.rs --target x86_64-sex-app.json`, link and execute its output.
 4. Proc-macro fixture after B2, with no alternate loading mechanism.
