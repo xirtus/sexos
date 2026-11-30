@@ -2,10 +2,13 @@
 """Exercise the native renderer protocol over a local HTTP fixture, without opening a window."""
 import argparse
 import http.server
+import json
 import os
+from pathlib import Path
 import queue
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -49,11 +52,16 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def check(binary, base, retina=False):
+def check(binary, base, retina=False, snapshot=None):
+    watch = "https://www.youtube.com/watch?v=fixture0001"
+    address = watch if snapshot else base + ("/retina" if retina else "/start")
+    args = [binary, "--mac-render", "1264", "700", address]
+    env = {**os.environ, "SITE_MAC_BACKING_SCALE": "2" if retina else ""}
+    if snapshot:
+        args.append(str(snapshot))
+        env.update(SITE_NATIVE_WATCH="1", SITE_GOOGLE_WEBKIT="1")
     child = subprocess.Popen(
-        [binary, "--mac-render", "1264", "700", base + ("/retina" if retina else "/start")],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        env={**os.environ, "SITE_MAC_BACKING_SCALE": "2" if retina else ""},
+        args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
     )
     packets = queue.Queue()
 
@@ -103,6 +111,28 @@ def check(binary, base, retina=False):
         return pixels, extent
 
     try:
+        if snapshot:
+            assert json.loads(expect(b"I"))["title"] == "Native watch fixture"
+            expect(b"S", b"ready")
+            send("watch-webpage\tfixture0001")
+            expect(b"T", b"Original script ran")
+            expect(b"F")
+            google = "https://www.google.com/"
+            images = "https://images.google.com/"
+            send("navigate\t" + google)
+            expect(b"U", google.encode())
+            expect(b"S", b"ready")
+            send("host-location\t" + images)
+            send("navigate\t" + base + "/b")
+            expect(b"T", b"Beta")
+            send("back")
+            expect(b"U", images.encode())
+            expect(b"H", b"11")
+            expect(b"S", b"ready")
+            send("quit")
+            child.stdin.close()
+            assert child.wait(timeout=5) == 0
+            return
         if retina:
             expect(b"U", (base + "/retina").encode())
             expect(b"T", b"viewport 1264 x2")
@@ -175,6 +205,15 @@ def main():
             base = f"http://127.0.0.1:{server.server_port}"
             check(args.renderer, base)
             check(args.renderer, base, retina=True)
+            with tempfile.TemporaryDirectory() as directory:
+                site = Path(directory) / "www.youtube.com"
+                site.mkdir()
+                (site / "watch").write_text(
+                    '<title>Before scripts</title><script>var ytInitialPlayerResponse='
+                    '{"videoDetails":{"videoId":"fixture0001","title":"Native watch fixture"}};</script>'
+                    '<script>document.title = "Original script ran"</script>'
+                )
+                check(args.renderer, base, snapshot=directory)
         finally:
             server.shutdown()
     print("Kaleidoscope renderer protocol passed")

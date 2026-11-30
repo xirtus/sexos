@@ -5,11 +5,6 @@ import AVKit
 /// Presents publicly available streams in the tab while the Rust renderer owns the document.
 final class MediaPane: NSView {
     private let video = AVPlayerView()
-    private let gallery = WatchGallery(frame: .zero)
-    private let rail = NSView()
-    private var railWidth: NSLayoutConstraint!
-    private var hasItems = false
-    var onSelect: (String) -> Void = { _ in }
     private let message = NSTextField(labelWithString: "")
     private let close = NSButton()
     private let watchStream = WatchStream()
@@ -30,35 +25,6 @@ final class MediaPane: NSView {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
-        rail.translatesAutoresizingMaskIntoConstraints = false
-        rail.wantsLayer = true
-        rail.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        rail.layer?.masksToBounds = true
-        addSubview(rail)
-        let heading = NSTextField(labelWithString: "Up next")
-        heading.font = .systemFont(ofSize: 15, weight: .semibold)
-        heading.translatesAutoresizingMaskIntoConstraints = false
-        gallery.translatesAutoresizingMaskIntoConstraints = false
-        rail.addSubview(heading)
-        rail.addSubview(gallery)
-        railWidth = rail.widthAnchor.constraint(equalToConstant: 0)
-        NSLayoutConstraint.activate([
-            rail.trailingAnchor.constraint(equalTo: trailingAnchor), rail.topAnchor.constraint(equalTo: topAnchor),
-            rail.bottomAnchor.constraint(equalTo: bottomAnchor), railWidth,
-            heading.leadingAnchor.constraint(equalTo: rail.leadingAnchor, constant: 10),
-            heading.topAnchor.constraint(equalTo: rail.topAnchor, constant: 10),
-            gallery.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 4),
-            gallery.leadingAnchor.constraint(equalTo: rail.leadingAnchor), gallery.trailingAnchor.constraint(equalTo: rail.trailingAnchor),
-            gallery.bottomAnchor.constraint(equalTo: rail.bottomAnchor)
-        ])
-        rail.isHidden = true
-        gallery.onSelect = { [weak self] url in self?.onSelect(url) }
-        gallery.onAvailabilityChanged = { [weak self] available in
-            guard let self else { return }
-            self.hasItems = available
-            self.rail.isHidden = !available
-            self.updateRailWidth()
-        }
         video.controlsStyle = .inline
         video.showsFullScreenToggleButton = true
         message.alignment = .center
@@ -72,7 +38,7 @@ final class MediaPane: NSView {
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
         NSLayoutConstraint.activate([
-            video.leadingAnchor.constraint(equalTo: leadingAnchor), video.trailingAnchor.constraint(equalTo: rail.leadingAnchor),
+            video.leadingAnchor.constraint(equalTo: leadingAnchor), video.trailingAnchor.constraint(equalTo: trailingAnchor),
             video.topAnchor.constraint(equalTo: topAnchor), video.bottomAnchor.constraint(equalTo: bottomAnchor),
             message.centerXAnchor.constraint(equalTo: video.centerXAnchor), message.centerYAnchor.constraint(equalTo: centerYAnchor),
             message.widthAnchor.constraint(lessThanOrEqualTo: video.widthAnchor, multiplier: 0.85),
@@ -82,28 +48,20 @@ final class MediaPane: NSView {
     }
     required init?(coder: NSCoder) { nil }
 
-    private func updateRailWidth() {
-        let width = hasItems ? min(360, max(185, (bounds.width * 0.28).rounded())) : 0
-        if railWidth.constant != width { railWidth.constant = width }
-    }
-    override func layout() {
-        super.layout()
-        updateRailWidth()
-    }
-    func preview(for id: String) -> (title: String, channel: String, image: NSImage?)? {
-        gallery.preview(for: id)
-    }
-    func updateGallery(_ data: Data) {
-        if current != nil { gallery.update(data) }
-    }
-    func attach(to parent: NSView) {
+    func attach(to parent: NSView, below bar: NSView) {
         translatesAutoresizingMaskIntoConstraints = false
         parent.addSubview(self)
-        size = heightAnchor.constraint(equalTo: parent.heightAnchor, multiplier: 0.5)
+        size = heightAnchor.constraint(equalToConstant: 0)
         collapsed = heightAnchor.constraint(equalToConstant: 0)
-        NSLayoutConstraint.activate([leadingAnchor.constraint(equalTo: parent.leadingAnchor),
-            trailingAnchor.constraint(equalTo: parent.trailingAnchor), topAnchor.constraint(equalTo: parent.topAnchor), collapsed])
+        NSLayoutConstraint.activate([topAnchor.constraint(equalTo: bar.bottomAnchor), collapsed])
+        layer?.cornerRadius = 9
+        layer?.masksToBounds = true
     }
+    func updateHeight(contentHeight: CGFloat, columnWidth: CGFloat) {
+        let next = max(0, min(columnWidth * 9 / 16, contentHeight * 0.64))
+        if size.constant != next { size.constant = next }
+    }
+    var displayHeight: CGFloat { isHidden ? 0 : size.constant }
     private func visible(_ show: Bool) {
         size.isActive = false
         collapsed.isActive = false
@@ -178,7 +136,6 @@ final class MediaPane: NSView {
         guard target != current || start != currentStart || reload else { return }
         currentStart = start
         current = target
-        gallery.update(Data("[]".utf8))
         stop()
         visible(target != nil)
         guard let target else { return }

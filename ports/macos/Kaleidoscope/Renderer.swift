@@ -19,6 +19,8 @@ final class Renderer {
             + (snapshot.map { [$0.path] } ?? [])
         var env = ProcessInfo.processInfo.environment
         env["SITE_LIVE"] = "1"
+        env["SITE_NATIVE_WATCH"] = "1"
+        env["SITE_GOOGLE_WEBKIT"] = "1"
         env["SITE_MAC_BACKING_SCALE"] = String(backingScale)
         process.environment = env
         let output = Pipe()

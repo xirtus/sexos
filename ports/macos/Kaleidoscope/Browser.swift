@@ -2,10 +2,34 @@ import AppKit
 
 let trainURL = "https://metaspace.xirtus.com/index.html?sector=transit&to=alpine&toSpawn=from-plane&line=Snow+Mountain+Express&secs=90&q=low&dpr=1"
 
+private final class BrowserContent: NSView {
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() { layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+}
+
 final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSTextFieldDelegate {
     let page = PageView()
     private let media = MediaPane(frame: .zero)
     private let summary = WatchSummary()
+    private let bar = WatchBar(frame: .zero)
+    private let sidebar = WatchSidebar(frame: .zero)
+    private let searchResults = WatchSearch()
+    private var searchURL: String?
+    private var bodyView: NSView!
+    private var barHeight: NSLayoutConstraint!
+    private var sideWidth: NSLayoutConstraint!
+    private var sideTop: NSLayoutConstraint!
+    private var columnInset: NSLayoutConstraint!
+    private var columnEnd: NSLayoutConstraint!
+    private var wideSidebar = true
+    private var compactSidebar = false
+    private var google: GooglePage?
+    private var rendererBack = false, rendererForward = false
+    private var googleBack = false, googleForward = false
     private var summaryID: String?
     private var pendingWatchAddress: String?
     private var showingOriginal = false
@@ -34,13 +58,32 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         win.toolbarStyle = .unified
         let bar = NSToolbar(identifier:"BrowserToolbar"); bar.displayMode = .iconOnly; bar.delegate = self
         win.toolbar = bar
-        let body=NSView(frame:rect)
+        let body = BrowserContent(frame: rect)
+        body.wantsLayer = true
+        bodyView = body
+        barHeight = self.bar.heightAnchor.constraint(equalToConstant: 0)
+        self.bar.onNavigate = { [weak self] url in self?.navigate(url) }
+        self.bar.isHidden = true
+        self.bar.sidebar.target = self
+        self.bar.sidebar.action = #selector(toggleSidebar)
+        self.bar.original.target = self
+        self.bar.original.action = #selector(returnToNative)
+        summary.onChannel = { [weak self] id in self?.navigate("https://www.youtube.com/channel/" + id) }
+        summary.onRequestComments = { [weak self] id in
+            guard let self, self.summaryID == id else { return }
+            self.renderer?.send("watch-comments\t" + id)
+        }
+        sidebar.gallery.onSelect = { [weak self] url in self?.navigate(url) }
+        sidebar.isHidden = true
+        searchResults.isHidden = true
+        searchResults.onSelect = { [weak self] url in self?.navigate(url) }
+        searchResults.onShowPage = { [weak self] in self?.showOriginalPage() }
         summary.onShowPage = { [weak self] in self?.showOriginalPage() }
-        media.onSelect = { [weak self] url in self?.navigate(url) }
         media.didResize = { [weak self] in
             guard let self else { return }
-            if self.media.isHidden { self.showOriginalPage() }
+            if self.media.isHidden && self.summaryID != nil { self.showOriginalPage() }
             self.renderer?.send("video-pane\t" + (self.media.isHidden ? "0" : "1"))
+            self.layoutWatch()
             self.scheduleViewportUpdate()
         }
         page.translatesAutoresizingMaskIntoConstraints=false
@@ -53,10 +96,24 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         summary.isHidden = true
         summary.translatesAutoresizingMaskIntoConstraints = false
         body.addSubview(summary)
-        media.attach(to: body)
+        for view in [self.bar, sidebar, searchResults] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            body.addSubview(view)
+        }
+        media.attach(to: body, below: self.bar)
+        columnInset = media.leadingAnchor.constraint(equalTo: body.leadingAnchor)
+        columnEnd = media.trailingAnchor.constraint(equalTo: body.trailingAnchor)
+        sideWidth = sidebar.widthAnchor.constraint(equalToConstant: 0)
+        sideTop = sidebar.topAnchor.constraint(equalTo: self.bar.bottomAnchor)
         NSLayoutConstraint.activate([
+            self.bar.topAnchor.constraint(equalTo: body.topAnchor), self.bar.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            self.bar.trailingAnchor.constraint(equalTo: body.trailingAnchor), barHeight,
+            columnInset, columnEnd, sideWidth, sideTop, sidebar.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -22),
+            sidebar.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -8),
+            searchResults.leadingAnchor.constraint(equalTo: body.leadingAnchor), searchResults.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            searchResults.topAnchor.constraint(equalTo: self.bar.bottomAnchor), searchResults.bottomAnchor.constraint(equalTo: page.bottomAnchor),
             summary.topAnchor.constraint(equalTo:page.topAnchor),summary.bottomAnchor.constraint(equalTo:page.bottomAnchor),
-            summary.leadingAnchor.constraint(equalTo:page.leadingAnchor),summary.trailingAnchor.constraint(equalTo:page.trailingAnchor),
+            summary.leadingAnchor.constraint(equalTo:media.leadingAnchor),summary.trailingAnchor.constraint(equalTo:media.trailingAnchor),
             page.leadingAnchor.constraint(equalTo:body.leadingAnchor),page.trailingAnchor.constraint(equalTo:body.trailingAnchor),
             page.topAnchor.constraint(equalTo:media.bottomAnchor),page.bottomAnchor.constraint(equalTo:body.bottomAnchor,constant:-22),
             strip.leadingAnchor.constraint(equalTo:body.leadingAnchor,constant:10),strip.bottomAnchor.constraint(equalTo:body.bottomAnchor,constant:-3),
@@ -88,31 +145,134 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             self?.progress.stopAnimation(nil);self?.status.stringValue="Renderer exited (\(code)). Reload to try again.";self?.renderer=nil
         }) } catch { progress.stopAnimation(nil);status.stringValue=error.localizedDescription }
         selectWatch(currentURL)
-        window?.makeFirstResponder(page)
+        if google == nil { window?.makeFirstResponder(page) }
     }
     private func showOriginalPage() {
         showingOriginal = true
         summary.isHidden = true
+        searchResults.isHidden = true
+        if let location = summaryID ?? searchURL { renderer?.send("watch-webpage\t" + location) }
+        layoutWatch()
+    }
+    @objc private func returnToNative() {
+        if let id = summaryID, let details = recentDetails.last(where: { $0["id"] == id }) {
+            showingOriginal = false
+            summary.update(id: id, title: details["title"] ?? "", channel: details["channel"] ?? "", description: details["description"] ?? "", views: formattedViews(details["views"]), image: nil)
+            summary.setChannelID(id: id, channelID: details["channelId"])
+            summary.isHidden = false
+            if media.isHidden { media.navigate(to: currentURL, reload: true) }
+        } else if searchURL != nil {
+            showingOriginal = false
+            // A new document releases the previous renderer and restores the native list.
+            renderer?.send("reload")
+        }
+        layoutWatch()
+    }
+    @objc private func toggleSidebar() {
+        if bodyView.bounds.width >= 840 { wideSidebar.toggle() } else { compactSidebar.toggle() }
+        layoutWatch()
+    }
+    private func layoutWatch() {
+        guard bodyView != nil, columnInset != nil else { return }
+        let width = bodyView.bounds.width, height = bodyView.bounds.height
+        let watching = summaryID != nil
+        let visibleBar = watching || searchURL != nil
+        bar.isHidden = !visibleBar
+        barHeight.constant = visibleBar ? 52 : 0
+        bar.original.isHidden = !showingOriginal || !visibleBar
+        bar.sidebar.isHidden = !watching || showingOriginal || media.isHidden
+        let compact = width < 840
+        let open = watching && !showingOriginal && !media.isHidden && (compact ? compactSidebar : wideSidebar)
+        let reserve = open && !compact ? min(408, max(292, (width * 0.30).rounded())) : 0
+        let inset: CGFloat = watching && !media.isHidden ? (compact ? 8 : 18) : 0
+        columnInset.constant = inset
+        columnEnd.constant = -inset - reserve
+        media.updateHeight(contentHeight: height - barHeight.constant - 22, columnWidth: max(1,width - 2*inset - reserve))
+        sideWidth.constant = compact && open ? width - 16 : max(245, reserve - 8)
+        sideTop.constant = compact && open ? media.displayHeight : 0
+        bar.sidebar.title = compact && open ? "Details" : "Up next"
+        bar.sidebar.state = open ? .on : .off
+        page.isHidden = google != nil || !summary.isHidden || !searchResults.isHidden
+        sidebar.isHidden = !open
+        sidebar.syncChat()
+    }
+    private func updateHistoryControls() {
+        backItem?.isEnabled = rendererBack || googleBack
+        forwardItem?.isEnabled = rendererForward || googleForward
+    }
+    private func selectGoogle(_ url: URL?) {
+        guard let url, GooglePage.accepts(url) else {
+            google?.stop()
+            google?.removeFromSuperview()
+            google = nil
+            googleBack = false; googleForward = false
+            updateHistoryControls()
+            layoutWatch()
+            return
+        }
+        if google == nil {
+            let view = GooglePage()
+            google = view
+            view.translatesAutoresizingMaskIntoConstraints = false
+            bodyView.addSubview(view)
+            NSLayoutConstraint.activate([view.leadingAnchor.constraint(equalTo: page.leadingAnchor),view.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+                view.topAnchor.constraint(equalTo: page.topAnchor),view.bottomAnchor.constraint(equalTo: page.bottomAnchor)])
+            view.onExternal = { [weak self] in self?.navigate($0.absoluteString) }
+            view.onLocation = { [weak self, weak view] next, title in
+                guard let self, self.google === view else { return }
+                self.currentURL = next.absoluteString
+                if self.address.currentEditor() == nil { self.address.stringValue = next.absoluteString }
+                self.window?.title = title.isEmpty ? next.host ?? "Google" : title
+                self.renderer?.send("host-location\t" + next.absoluteString)
+            }
+            view.onHistory = { [weak self] back, forward in
+                self?.googleBack = back; self?.googleForward = forward; self?.updateHistoryControls()
+            }
+            view.onStatus = { [weak self] state in
+                guard let self else { return }
+                if state == "Loading…" { self.progress.startAnimation(nil) } else { self.progress.stopAnimation(nil) }
+                self.status.stringValue = state
+            }
+        }
+        page.isHidden = true
+        google?.load(url)
     }
     private func selectWatch(_ value: String) {
         let id = URL(string: value).flatMap(MediaPane.watchURL).flatMap {
             URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "v" }?.value
+        }
+        let destination = URL(string: value)
+        let search = destination.flatMap { url -> String? in
+            guard url.scheme == "https", ["www.youtube.com", "youtube.com", "m.youtube.com"].contains(url.host ?? ""),
+                  url.path == "/results", url.user == nil, url.password == nil, url.port == nil || url.port == 443 else { return nil }
+            let encoded = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQueryItems?
+                .first(where: { $0.name == "search_query" })?.value
+            return encoded?.replacingOccurrences(of: "+", with: " ").removingPercentEncoding
+        }
+        if searchURL != (search == nil ? nil : value) {
+            searchResults.isHidden = true
+            showingOriginal = false
+            searchURL = search == nil ? nil : value
+            if let search { bar.search.stringValue = search }
         }
         if summaryID != id {
             summaryID = id
             summary.isHidden = true
             showingOriginal = false
             if let id {
-                let cached = media.preview(for: id)
+                let cached = sidebar.gallery.preview(for: id) ?? searchResults.preview(for: id)
                 let details = recentDetails.last { $0["id"] == id }
                 if let title = details?["title"] ?? cached?.title {
                     window?.title = title
                     summary.update(id: id, title: title, channel: details?["channel"] ?? cached?.channel ?? "", description: details?["description"] ?? "", views: formattedViews(details?["views"]), image: cached?.image)
+                    if let details { summary.setChannelID(id: id, channelID: details["channelId"]) }
                     summary.isHidden = false
                 }
             }
         }
+        sidebar.select(id)
         media.navigate(to: value)
+        layoutWatch()
     }
     private func formattedViews(_ raw: String?) -> String {
         guard let raw, let count = UInt64(raw) else { return "" }
@@ -134,16 +294,38 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
             recentDetails.removeAll { $0["id"] == id }
             recentDetails.append(info)
             if recentDetails.count > 12 { recentDetails.removeFirst() }
-            guard !showingOriginal else { return }
+            sidebar.setLive(info["isLive"] == "1")
+            guard !showingOriginal else {
+                renderer?.send("watch-webpage\t" + id)
+                return
+            }
             summary.update(id: id, title: title, channel: info["channel"] ?? "", description: info["description"] ?? "", views: formattedViews(info["views"]), image: nil)
+            summary.setChannelID(id: id, channelID: info["channelId"])
             summary.isHidden = false
+            layoutWatch()
             return
         }
-        if tag == 74 {
-            if String(decoding: data, as: UTF8.self) == summaryID { showOriginalPage() }
+        if tag == 76 {
+            guard let searchURL, data.count <= 512 * 1024,
+                  let packet = try? JSONSerialization.jsonObject(with: data) as? [String:Any],
+                  packet["url"] as? String == searchURL else { return }
+            if !showingOriginal && searchResults.update(data) { searchResults.isHidden = false; layoutWatch() }
+            else { renderer?.send("watch-webpage\t" + searchURL) }
             return
         }
-        if tag == 71 { media.updateGallery(data);return }
+        if tag == 67 {
+            struct Reply: Decodable {
+                struct Item: Decodable { let author, text: String }
+                let id, status: String
+                let items: [Item]
+            }
+            if data.count <= 1024*1024, let reply = try? JSONDecoder().decode(Reply.self, from: data),
+               reply.id == summaryID {
+                summary.updateComments(id: reply.id, status: reply.status, items: reply.items.map { ($0.author, $0.text) })
+            }
+            return
+        }
+        if tag == 71 { if summaryID != nil { sidebar.gallery.update(data) }; return }
         if tag == 70 { page.show(data);return }
         if tag == 68 && (data.count == 8 || data.count == 16) {
             func word(_ i:Int)->Int { Int(data[i]) | Int(data[i+1])<<8 | Int(data[i+2])<<16 | Int(data[i+3])<<24 }
@@ -154,12 +336,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         }
         let value=String(decoding:data,as:UTF8.self)
         switch tag {
-        case 85: selectWatch(value); currentURL=value; if address.currentEditor()==nil { address.stringValue=value }
+        case 85: selectWatch(value); selectGoogle(URL(string:value)); currentURL=value; if address.currentEditor()==nil { address.stringValue=value }
         case 84: window?.title=value.isEmpty ? "Kaleidoscope" : value
         case 83:
             if value=="loading" { progress.startAnimation(nil);status.stringValue="Loading \(URL(string:currentURL)?.host ?? currentURL)…" }
-            else { progress.stopAnimation(nil);status.stringValue = value=="ready" ? "" : value }
-        case 72: backItem?.isEnabled=value.first=="1";forwardItem?.isEnabled=value.last=="1"
+            else { progress.stopAnimation(nil);status.stringValue = value=="ready" ? "" : value; sidebar.finishLoading() }
+        case 72: rendererBack=value.first=="1";rendererForward=value.last=="1";updateHistoryControls()
         default: break
         }
     }
@@ -194,15 +376,20 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         navigate(value)
     }
     func navigate(_ value:String){
+        if google != nil, let url = URL(string: value), GooglePage.accepts(url) {
+            google?.load(url)
+            return
+        }
+        if google != nil { selectGoogle(nil) }
         pendingWatchAddress = URL(string: value).flatMap(MediaPane.watchURL) == nil ? nil : value
         selectWatch(value)
         address.stringValue=value;window?.makeFirstResponder(page)
         if renderer == nil {currentURL=value;start()} else {renderer?.send("navigate\t"+value)}
     }
-    @objc func back(){pendingWatchAddress=nil;renderer?.send("back")}
-    @objc func forward(){pendingWatchAddress=nil;renderer?.send("forward")}
-    @objc func reload(){ media.navigate(to:currentURL,reload:true); if renderer == nil {start()} else {renderer?.send("reload")} }
-    func windowDidResize(_ notification:Notification) { scheduleViewportUpdate() }
+    @objc func back(){pendingWatchAddress=nil;if google?.goBack() != true {renderer?.send("back")}}
+    @objc func forward(){pendingWatchAddress=nil;if google?.goForward() != true {renderer?.send("forward")}}
+    @objc func reload(){ if let google { google.reload(); return }; media.navigate(to:currentURL,reload:true); if renderer == nil {start()} else {renderer?.send("reload")} }
+    func windowDidResize(_ notification:Notification) { layoutWatch(); scheduleViewportUpdate() }
     func windowDidChangeBackingProperties(_ notification:Notification) { scheduleViewportUpdate() }
     private func scheduleViewportUpdate() {
         resize?.cancel()
@@ -217,7 +404,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSToolbarDelega
         resize = work
         DispatchQueue.main.asyncAfter(deadline:.now()+0.12,execute:work)
     }
-    func windowWillClose(_ notification:Notification){resize?.cancel();media.stop();renderer?.stop();renderer=nil;onClose()}
+    func windowWillClose(_ notification:Notification){resize?.cancel();sidebar.select(nil);google?.stop();media.stop();renderer?.stop();renderer=nil;onClose()}
 }
 
 final class BrowserApp:NSObject,NSApplicationDelegate {

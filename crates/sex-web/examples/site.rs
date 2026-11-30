@@ -15,6 +15,8 @@ use source::{load,load_script,live,resource,LIVE};
 #[path = "site/browser.rs"]
 mod browser;
 use browser::{configure_cores,run_browser};
+#[path = "site/youtube_search.rs"]
+mod youtube_search;
 #[path = "site/youtube_channel.rs"]
 mod youtube_channel;
 
