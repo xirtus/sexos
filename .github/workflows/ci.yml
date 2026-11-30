@@ -1260,7 +1260,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.scope == 'full'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
     - uses: actions/checkout@v4
     - uses: ./.github/actions/setup
@@ -1287,6 +1287,14 @@ jobs:
         python3 scripts/program_jot_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/jot"
         python3 scripts/program_term_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/term"
         python3 scripts/program_std_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/programs-std"
+    - name: Cross-build and run native Wild on SexOS
+      run: |
+        bash scripts/selfbuild/build_wild_sexos.sh
+        python3 scripts/wild_sexos_gate.py \
+          --iso sexos-v1.0.0.iso \
+          --source-disk "$RUNNER_TEMP/blank-wild.img" \
+          --out "$RUNNER_TEMP/sexos-wild-runtime/native-wild" \
+          --version
     - name: Preserve wild linker evidence
       if: always()
       uses: actions/upload-artifact@v4
