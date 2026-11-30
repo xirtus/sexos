@@ -92,9 +92,9 @@ pub fn parse_missed_beacons(p: &Packet<'_>) -> Option<u32> {
     p.data.get(4..8).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
 }
 
-/// Frames of the block-ack session dropped in a row before reordering is given up
+/// Successive OLD_SN sequence numbers in the block-ack session before reordering is given up
 /// on (Linux sends a DELBA after `IWL_MVM_AMPDU_CONSEC_DROPS_DELBA`, 10).
-const BA_GIVE_UP_DROPS: u32 = 16;
+const BA_GIVE_UP_OLD_SN: u32 = 16;
 
 /// The firmware saw this frame before (`IWX_RX_MPDU_RES_STATUS_DUPLICATE`).
 const STATUS_DUPLICATE: u32 = 1 << 22;
@@ -280,7 +280,7 @@ pub struct Link {
     /// Field tests: hand frames up without block-ack reordering; skip the replay check.
     pub ba_bypass: bool,
     pub replay_check: bool,
-    /// Times reordering was given up on after `BA_GIVE_UP_DROPS` drops in a row.
+    /// Times reordering was given up on after `BA_GIVE_UP_OLD_SN` consecutive old sequence numbers.
     pub ba_gave_up: u32,
     pub down: Option<Down>,
     rekey: Option<Rekey>,
@@ -618,7 +618,7 @@ impl Link {
                             // A firmware window out of step with the AP: every frame comes
                             // marked old and is dropped (`iwl_mvm_oldsn_workaround`). Hand
                             // frames up unordered from now on rather than lose them all.
-                            if s.consecutive_drops >= BA_GIVE_UP_DROPS { ba_gave_up = true; s.consecutive_drops = 0; }
+                            if s.old_sn_run >= BA_GIVE_UP_OLD_SN { ba_gave_up = true; }
                             v
                         }
                         _ => ba::Verdict::Outside,

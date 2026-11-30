@@ -190,14 +190,16 @@ pub struct Session {
     pub passed: u64,
     pub released: u64,
     pub dropped: u64,
-    /// Frames dropped in a row (old or duplicate): a firmware window out of step
-    /// with the AP drops every frame, and the link gives up on reordering.
-    pub consecutive_drops: u32,
+    /// Consecutive sequence numbers the firmware marked OLD_SN. Retries or
+    /// subframes sharing one SN are a single observation of its reorder window.
+    pub old_sn_run: u32,
+    last_old_sn: Option<u16>,
+    pub old_sn_drops: u64,
 }
 
 impl Session {
     pub fn new(tid: u8, baid: u8, ssn: u16, window: u16) -> Self {
-        Self { tid, baid, window: window.clamp(1, WINDOW as u16), head: ssn & 0xfff, held: 0, valid: false, stored: 0, passed: 0, released: 0, dropped: 0, consecutive_drops: 0 }
+        Self { tid, baid, window: window.clamp(1, WINDOW as u16), head: ssn & 0xfff, held: 0, valid: false, stored: 0, passed: 0, released: 0, dropped: 0, old_sn_run: 0, last_old_sn: None, old_sn_drops: 0 }
     }
     pub fn head(&self) -> u16 { self.head }
     // Index the fixed storage across the 12-bit sequence space. A negotiated
@@ -221,8 +223,17 @@ impl Session {
             self.valid = true;
         }
         if bar { return Verdict::Drop; } // the caller releases up to NSSN
-        if duplicate || old { self.dropped += 1; self.consecutive_drops += 1; return Verdict::Drop; }
-        self.consecutive_drops = 0;
+        if old {
+            self.old_sn_drops += 1;
+            if self.last_old_sn != Some(sn) {
+                self.last_old_sn = Some(sn);
+                self.old_sn_run = self.old_sn_run.saturating_add(1);
+            }
+        } else {
+            self.last_old_sn = None;
+            self.old_sn_run = 0;
+        }
+        if duplicate || old { self.dropped += 1; return Verdict::Drop; }
         if self.stored == 0 && seq_lt(sn, nssn) {
             if last && seq_lt(self.head, nssn) { self.head = nssn; }
             self.passed += 1;

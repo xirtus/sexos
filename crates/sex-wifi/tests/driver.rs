@@ -2424,6 +2424,33 @@ fn x17_reorders_a_block_ack_session() {
     link.poll_with(&mut b, &mut i.cmdq, &mut hw, &mut m, 0, Some(&mut slots), |e| got.push(e[14 + 4]));
     assert_eq!(got, [100, 101, 102, 104], "the firmware gave up on 103");
     assert_eq!(link.dropped, 0, "packet numbers checked in order: no false replays");
+    // A burst of ordinary duplicate retries must not switch this link to unordered RX.
+    let mut retry = protected_from_ap(&me, &bss.bssid, &gw, 1104, &ip(104));
+    retry[1] |= 0x08;
+    let mut duplicate = mpdu_status(fam, &retry, ok | 1 << 22, true);
+    let reorder: u32 = 5 << 24 | 104 << 12 | 105;
+    duplicate[8 + 16..8 + 20].copy_from_slice(&reorder.to_le_bytes());
+    for _ in 0..20 { sim.deliver(&mut m, &b.layout, &duplicate); }
+    link.poll_with(&mut b, &mut i.cmdq, &mut hw, &mut m, 0, Some(&mut slots), |_| panic!("retry delivered"));
+    assert_eq!(link.ba.unwrap().dropped, 20);
+    assert!(!link.ba_bypass);
+
+    // Repeated OLD_SN reports for the same sequence are one observation. When
+    // the firmware marks 16 consecutive sequences old, the fallback still fires.
+    for sn in core::iter::repeat_n(105u16, 20).chain(106..120) {
+        let mut old = frame(sn, 105);
+        old[8 + 19] |= 0x80;
+        sim.deliver(&mut m, &b.layout, &old);
+    }
+    link.poll_with(&mut b, &mut i.cmdq, &mut hw, &mut m, 0, Some(&mut slots), |_| panic!("old SN delivered"));
+    assert_eq!(link.ba.unwrap().old_sn_run, 15);
+    assert!(!link.ba_bypass);
+    let mut old = frame(120, 105);
+    old[8 + 19] |= 0x80;
+    sim.deliver(&mut m, &b.layout, &old);
+    link.poll_with(&mut b, &mut i.cmdq, &mut hw, &mut m, 0, Some(&mut slots), |_| panic!("old SN delivered"));
+    assert_eq!(link.ba_gave_up, 1);
+    assert!(link.ba_bypass);
     // A second TID is declined; a DELBA ends ours.
     let req6 = [ba::CATEGORY_BLOCK_ACK, ba::ADDBA_REQUEST, 8, 0x1a, 0x10, 0, 0, 0, 0];
     sim.deliver(&mut m, &b.layout, &mpdu(fam, &from_ap(ba::FC_ACTION, &me, &bss.bssid, &req6), 40, 36, true));
