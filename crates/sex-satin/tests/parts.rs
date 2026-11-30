@@ -116,3 +116,24 @@ fn heap_full_free_list_fails_without_losing_memory() {
     // Nothing was lost: the tail still serves an allocation that needs no split.
     assert!(h.alloc(128 * 1024, 256).is_ok());
 }
+
+#[test]
+fn copy_engine_linear_packet_and_fence() {
+    // Decode the method stream against clc7b5.h for an already-bound CE object.
+    let words = push::copy_linear(0x12_0000_1000, 0x34_0000_2000, 64, 0x56_0000_3000, 7).unwrap();
+    assert_eq!(words, [
+        0x2003_8090, 0x56, 0x3000, 7, // SET_SEMAPHORE_A, B, PAYLOAD
+        0x2004_8100, 0x12, 0x1000, 0x34, 0x2000, // OFFSET_IN and OFFSET_OUT
+        0x2001_8106, 64, // LINE_LENGTH_IN
+        0x2001_80c0, 0x18e, // LAUNCH_DMA
+    ]);
+    let limit = 1 << 49;
+    assert!(push::copy_linear(limit - 64, 0, 64, 64, 1).is_some());
+    for (src, dst, bytes, fence) in [
+        (limit - 63, 0, 64, 64), (0, u64::MAX, 1, 64), (0, 64, 0, 128),
+        (0, 63, 64, 128), (64, 0, 64, 124), (0, 64, 64, 124),
+        (0, 64, 64, 129), (0, 64, 64, limit),
+    ] {
+        assert!(push::copy_linear(src, dst, bytes, fence, 1).is_none());
+    }
+}
