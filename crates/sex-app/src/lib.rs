@@ -2169,6 +2169,15 @@ pub mod net {
         let (family, b) = w::address_of(bytes)?;
         Some(if family == w::FAMILY_V4 { IpAddr::V4(b.try_into().ok()?) } else { IpAddr::V6(b.try_into().ok()?) })
     }
+    fn resolved_addresses(reply: (u8, u32), data: &[u8]) -> Result<[Option<IpAddr>; 2], Error> {
+        let n = ok(reply)? as usize;
+        let mut addresses = [None; 2];
+        for (slot, bytes) in addresses.iter_mut().take(n).zip(data.chunks_exact(w::ADDRESS_BYTES)) {
+            *slot = ip_of(bytes);
+        }
+        addresses[0].ok_or(Error::NoName)?;
+        Ok(addresses)
+    }
     fn endpoint(bytes: &[u8]) -> Option<(IpAddr, u16)> { Some((ip_of(bytes)?, u16::from_be_bytes([*bytes.get(17)?, *bytes.get(18)?]))) }
     /// Lets a flow number go without telling the service (it holds nothing under it).
     fn release(flow: Flow) { FLOWS_HELD[flow.0 as usize / 64].fetch_and(!(1u64 << (flow.0 % 64)), Ordering::AcqRel); }
@@ -2722,28 +2731,31 @@ pub mod net {
                         self.setup = match known { Some(a) => { self.addresses = a; self.trying = 0; Setup::Connect { asked: false } } None => Setup::Resolve { asked: false } };
                     } else { moved = false; }
                 }
-                Setup::Resolve { asked: false } => {
+                Setup::Resolve { asked } => {
                     let held = unsafe { *core::ptr::addr_of!(RESOLVING) };
-                    if held.is_some_and(|f| f != flow) { moved = false; }
+                    if !asked && held.is_some_and(|f| f != flow) { moved = false; }
                     else {
-                        region()?[..self.host.len()].copy_from_slice(self.host.as_bytes());
-                        let r = call(window, w::RESOLVE_ALL, self.host.len() as u64)?;
-                        if r.0 == w::BUSY { moved = false; } else { ok(r)?; unsafe { RESOLVING = Some(flow); } self.setup = Setup::Resolve { asked: true }; }
-                    }
-                }
-                Setup::Resolve { asked: true } => {
-                    let r = call(window, w::RESOLVE_ALL, 0)?;
-                    if r.0 == w::WAIT { moved = false; }
-                    else {
-                        unsafe { RESOLVING = None; }
-                        let n = ok(r)? as usize;
-                        let region = region()?;
-                        self.addresses = [None; 2];
-                        for (i, slot) in self.addresses.iter_mut().enumerate().take(n) { *slot = ip_of(&region[i * w::ADDRESS_BYTES..]); }
-                        if self.addresses[0].is_none() { return Err(Error::NoName); }
-                        remember(&self.host, self.addresses);
-                        self.trying = 0;
-                        self.setup = Setup::Connect { asked: false };
+                        let data = region()?;
+                        let len = if asked { 0 } else {
+                            data[..self.host.len()].copy_from_slice(self.host.as_bytes());
+                            self.host.len() as u64
+                        };
+                        let reply = call(window, w::RESOLVE_ALL, len);
+                        if asked && !matches!(reply, Ok((w::WAIT, _))) { unsafe { RESOLVING = None; } }
+                        match reply? {
+                            (w::BUSY, _) if !asked => moved = false,
+                            (w::WAIT, _) => {
+                                unsafe { RESOLVING = Some(flow); }
+                                self.setup = Setup::Resolve { asked: true };
+                                moved = !asked;
+                            }
+                            reply => {
+                                self.addresses = resolved_addresses(reply, data)?;
+                                remember(&self.host, self.addresses);
+                                self.trying = 0;
+                                self.setup = Setup::Connect { asked: false };
+                            }
+                        }
                     }
                 }
                 Setup::Connect { asked: false } => {
