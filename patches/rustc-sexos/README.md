@@ -51,3 +51,18 @@ deterministic LLD section shuffle seeds and checks the executable bytes with
 `scripts/key_bytes.py`, since the kernel rejects forbidden instruction byte
 triples even when they occur within harmless RIP displacements. It then strips
 the ELF and checks the program-store size and dynamic dependencies.
+`0015-skip-static-backend-install.patch` skips bootstrap's external Cranelift
+backend installation for the SexOS host: the backend is already linked into
+`rustc_driver_impl`, and the target intentionally emits no backend dylib.
+`0016-hermit-default-sysroot.patch` resolves the native compiler's default
+sysroot from `SEXOS_RUSTC_SYSROOT` or `/sysroot` on Hermit. SexOS
+loads rustc from its program store, so upstream's driver DLL lookup cannot
+discover a sysroot. The default points inside rustc's private Files directory;
+its target libraries belong under `lib/rustlib/x86_64-sex-std/lib` there.
+The B3 std overlay also supplies Hermit's colon-separated `split_paths` and
+`join_paths`: rustc's custom host search calls `std::env::split_paths` even
+for `--print=sysroot`, and upstream's unsupported fallback panics.
+`0017-trust-hermit-sysroot-target.patch` permits just the installed SexOS host
+target spec to load without `-Zunstable-options`; CLI JSON target paths remain
+gated. Stage `target.json` under `/sysroot/lib/rustlib/x86_64-sex-std` in the
+compiler's private filesystem.

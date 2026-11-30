@@ -1,0 +1,23 @@
+# SexOS B3: rustc's executable lives in the program store, so its default
+# sysroot is in the program's private Files root instead of a driver DLL path.
+# Source: rustc-nightly-src.tar.xz, nightly-2026-07-22,
+# SHA-256 2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b.
+diff --git a/compiler/rustc_session/src/filesearch.rs b/compiler/rustc_session/src/filesearch.rs
+--- a/compiler/rustc_session/src/filesearch.rs
++++ b/compiler/rustc_session/src/filesearch.rs
+@@ -187,5 +187,15 @@ fn current_dll_path() -> Result<PathBuf, String> {
+ /// This function checks if sysroot is found using env::args().next(), and if it
+ /// is not found, finds sysroot from current rustc_driver dll.
++#[cfg(target_os = "hermit")]
++pub(crate) fn default_sysroot() -> PathBuf {
++    // SexOS runs rustc from the program store, not a normal executable path.
++    // Its private Files directory holds the matching target libraries.
++    env::var_os("SEXOS_RUSTC_SYSROOT")
++        .map(PathBuf::from)
++        .unwrap_or_else(|| PathBuf::from("/sysroot"))
++}
++
++#[cfg(not(target_os = "hermit"))]
+ pub(crate) fn default_sysroot() -> PathBuf {
+     fn default_from_rustc_driver_dll() -> Result<PathBuf, String> {
+         let dll = current_dll_path()?;
