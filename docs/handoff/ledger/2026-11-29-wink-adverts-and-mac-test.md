@@ -68,3 +68,9 @@ stage it broke in (up, resolve, connect, tls, send, done) with the error, bytes 
 `Duplex::stage()` is new in sex-app for that. The tunnel also answers the relay's pings
 (tungstenite did that for the Mac proof; we did not), and logs a close code, the Noise
 result and why Files refused a passkey, so the next capture pins any later step as well.
+
+The likely cause: Whorl's `fetch https://cable.ua5v.com/` worked from the same x17 (404,
+as expected), but Whorl asks for an IPv4 address only. Tatami's `Duplex` asks for all
+addresses, IPv6 first, and when Network refused the IPv6 connect outright (no route) it
+gave up with `Failed` instead of trying the IPv4 one; only a slow or failed connection
+moved on. Now a refused connect moves on to the next address too (`[net.connect.next]`).

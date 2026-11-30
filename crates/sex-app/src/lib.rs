@@ -2557,7 +2557,12 @@ pub mod net {
                     let address = self.addresses[self.trying].ok_or(Error::NoName)?;
                     put_ip(region()?, &address);
                     let r = call_on(window, flow, w::CONNECT_TO, self.port as u64)?;
-                    if r.0 == w::BUSY { moved = false; } else { ok(r)?; self.setup = Setup::Connect { asked: true }; self.connect_at = sex_pdx::get_ticks(); }
+                    let next = self.addresses.get(self.trying + 1).copied().flatten().is_some();
+                    if r.0 == w::BUSY { moved = false; }
+                    // An address the machine cannot reach at all (an IPv6 one with no route)
+                    // is refused at once: go on to the next, as when it fails to answer.
+                    else if r.0 != w::OK && next { sex_pdx::serial_record!("[net.connect.next] status={}", r.0); self.trying += 1; }
+                    else { ok(r)?; self.setup = Setup::Connect { asked: true }; self.connect_at = sex_pdx::get_ticks(); }
                 }
                 Setup::Connect { asked: true } => {
                     let state = ok(call_on(window, flow, w::STATE, 0)?)?;
