@@ -42,6 +42,8 @@ def main():
     text=(ROOT/'Cargo.toml').read_text();names={Path(d).name for d in local}|{by_id[i]['name'] for i in by_id}
     profiles=[]
     for block in re.split(r'(?m)^(?=\[)',text):
+        # Tables members inherit from (`license.workspace = true`).
+        if re.match(r'\[workspace\.(package|dependencies|lints)\b',block):profiles.append(block.rstrip()+'\n');continue
         m=re.match(r'\[profile\.([a-z-]+)(?:\.package\.("?)([^"\]]+)\2)?\]',block)
         if not m:continue
         if m[3] is None or m[3].split('@')[0] in {by_id[root_id]['name']}:profiles.append(block.rstrip()+'\n')

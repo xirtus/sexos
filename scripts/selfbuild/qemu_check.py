@@ -7,18 +7,26 @@ disk then starts with that program.
 
 Drag itself is proven on the x17 (VMX); nested SVM under TCG is too slow for a compiler.
 """
-import argparse,hashlib,re,subprocess,sys
+import argparse,hashlib,re,subprocess,sys,time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 def main():
     p=argparse.ArgumentParser();p.add_argument('--guest',required=True,type=Path);p.add_argument('--timeout',type=int,default=3000);a=p.parse_args()
     disk=a.guest/'selfbuild-out.img';disk.write_bytes(bytes(4<<20));log=a.guest/'selfbuild-serial.log'
-    cmd=['qemu-system-x86_64','-M','microvm,pic=on,pit=on,isa-serial=on,rtc=on','-cpu','max','-smp','1','-m','2048','-nodefaults','-display','none','-no-reboot',
+    cmd=['qemu-system-x86_64','-M','microvm,pic=on,pit=on,isa-serial=on,rtc=on,acpi=off','-cpu','max','-smp','1','-m','2048','-nodefaults','-display','none','-no-reboot',
          '-serial',f'file:{log}','-kernel',str(a.guest/'selfbuild-vmlinuz'),'-initrd',str(a.guest/'selfbuild-initrd'),
          '-append','console=ttyS0 pci=off tsc=reliable reboot=t panic=-1',
          '-drive',f'id=d,file={disk},format=raw,if=none','-device','virtio-blk-device,drive=d']
-    try:subprocess.run(cmd,timeout=a.timeout,check=True)
-    except subprocess.TimeoutExpired:pass
+    # acpi=off: QEMU then names the disk on the kernel command line, as Drag does, and its
+    # ACPI tables cannot be overwritten by a large initrd (seen with QEMU 8.2). Without ACPI
+    # the guest's power-off only halts, so the guest's last line ends the run.
+    if log.exists():log.unlink()
+    q=subprocess.Popen(cmd);end=time.time()+a.timeout
+    while q.poll() is None and time.time()<end:
+        time.sleep(5)
+        if log.exists() and b'selfbuild: done status=' in log.read_bytes():time.sleep(3);break
+    if q.poll() is None:q.kill()
+    q.wait()
     lines=[l.split('selfbuild: ',1)[1].strip() for l in log.read_text(errors='replace').splitlines() if 'selfbuild: ' in l]
     for l in lines:
         if not l.startswith('cargo ') or 'error' in l or 'warning' in l:print('[guest]',l)
