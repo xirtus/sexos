@@ -24,6 +24,8 @@ use tether_proto::rpc::{
     decode_base64, json_escape, json_get_str, json_get_u64, rpc_err_json, rpc_ok_json,
     CapabilityMode, RpcMethod, STREAM_CHUNK_BYTES,
 };
+use crate::control::{self, Envelope};
+use crate::lease::{self, Denied, FaxKey, Hardware, FAX_KEY_ENV};
 
 const HOTSWAP_MAX_BYTES: usize = 8 * 1024 * 1024;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
@@ -49,6 +51,7 @@ pub struct BridgeConfig {
 }
 
 struct PendingRpc {
+    generation: u64,
     tx: mpsc::Sender<String>,
     chunks: Arc<Mutex<Vec<u8>>>,
 }
@@ -59,12 +62,11 @@ pub struct BridgeState {
     pub peer_addr: Mutex<Option<String>>,
     pub capability_mode: Mutex<CapabilityMode>,
     pub kill_switch_active: AtomicBool,
-    pub active_lease_holder: Mutex<Option<String>>,
-    /// Exclusive hardware lease for mutating SexOS RPCs (prevents fanned-out agent collisions).
-    pub mutating_lease: Mutex<()>,
+    instance_id: String,
+    hardware: Hardware,
     pub next_stream_id: AtomicU32,
     pub next_rpc_id: AtomicU64,
-    pub out_tx: Mutex<Option<mpsc::Sender<Frame>>>,
+    out_tx: Mutex<Option<(u64, mpsc::Sender<Frame>)>>,
     pub active_stream: Mutex<Option<Arc<TcpStream>>>,
     pending_rpcs: Mutex<HashMap<u32, PendingRpc>>,
     pub recent_logs: Mutex<Vec<String>>,
@@ -74,15 +76,20 @@ pub struct BridgeState {
 }
 
 impl BridgeState {
+    #[cfg(test)]
     pub fn new() -> Arc<Self> {
+        Self::with_fax_key(None)
+    }
+
+    fn with_fax_key(key: Option<FaxKey>) -> Arc<Self> {
         Arc::new(Self {
             connected: AtomicBool::new(false),
             session_gen: AtomicU64::new(0),
             peer_addr: Mutex::new(None),
             capability_mode: Mutex::new(CapabilityMode::Observe),
             kill_switch_active: AtomicBool::new(false),
-            active_lease_holder: Mutex::new(None),
-            mutating_lease: Mutex::new(()),
+            instance_id: generate_nonce()[..16].iter().map(|byte| format!("{byte:02x}")).collect(),
+            hardware: Hardware::new(key),
             next_stream_id: AtomicU32::new(STREAM_RPC_START),
             next_rpc_id: AtomicU64::new(1),
             out_tx: Mutex::new(None),
@@ -94,17 +101,20 @@ impl BridgeState {
         })
     }
 
-    pub fn send_frame(&self, frame: Frame) -> Result<(), String> {
+    fn session_writer(&self, generation: u64) -> Option<mpsc::Sender<Frame>> {
         let guard = self.out_tx.lock().unwrap();
-        if let Some(tx) = guard.as_ref() {
-            tx.send(frame).map_err(|_| String::from("SexOS session writer closed"))
-        } else {
-            Err(String::from("SexOS is not connected"))
-        }
+        let (active, tx) = guard.as_ref()?;
+        (*active == generation && self.session_gen.load(Ordering::SeqCst) == generation)
+            .then(|| tx.clone())
+    }
+
+    fn fax_session(&self, generation: u64) -> String {
+        format!("{}-{generation:x}", self.instance_id)
     }
 
     pub fn status_json(&self) -> String {
-        let connected = self.connected.load(Ordering::SeqCst);
+        let generation = self.session_gen.load(Ordering::SeqCst);
+        let connected = self.connected.load(Ordering::SeqCst) && self.session_writer(generation).is_some();
         let peer = self
             .peer_addr
             .lock()
@@ -113,45 +123,88 @@ impl BridgeState {
             .unwrap_or_default();
         let cap = *self.capability_mode.lock().unwrap();
         let killed = self.kill_switch_active.load(Ordering::SeqCst);
-        let lease = self
-            .active_lease_holder
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or_default();
+        let (lease, reservation) = self.hardware.status(generation);
+        let fax_session = if connected { self.fax_session(generation) } else { String::new() };
         format!(
-            "{{\"connected\":{},\"peer\":\"{}\",\"capability\":\"{}\",\"kill_switch\":{},\"active_lease\":\"{}\",\"agent\":\"{}\"}}",
+            "{{\"connected\":{},\"peer\":\"{}\",\"capability\":\"{}\",\"kill_switch\":{},\"active_lease\":\"{}\",\"agent\":\"{}\",\"fax_guarded\":{},\"fax_reservation\":\"{}\",\"fax_session\":\"{}\"}}",
             connected,
             json_escape(&peer),
             cap.label(),
             killed,
             json_escape(&lease),
-            json_escape(&self.agent.lock().unwrap())
+            json_escape(&self.agent.lock().unwrap()),
+            self.hardware.guarded(),
+            json_escape(if connected { &reservation } else { "" }),
+            fax_session,
         )
     }
 
-    /// Executes a typed RPC against the connected SexOS machine, enforcing hardware leases.
-    pub fn call_rpc(
+    /// Admits one local RPC before any host file is read or any device frame is sent.
+    fn call_rpc(
         &self,
         method_name: &str,
         params_json: &str,
         caller: &str,
         timeout: Duration,
+        fax_key: Option<&str>,
     ) -> String {
         let id = self.next_rpc_id.fetch_add(1, Ordering::SeqCst);
         if method_name == "status" {
             return rpc_ok_json(id, &self.status_json());
         }
+        let generation = self.session_gen.load(Ordering::SeqCst);
+        if method_name == "fax_reserve" {
+            let Some(params) = control::reservation(params_json) else {
+                return rpc_err_json(id, "bad_args", "Supply ttl_ms and an optional session");
+            };
+            if self.hardware.guarded() && self.session_writer(generation).is_none() {
+                return rpc_err_json(id, "not_connected", "SexOS Tether app is not connected");
+            }
+            if params.session.is_some_and(|session| session != self.fax_session(generation)) {
+                return rpc_err_json(id, "fax_session_changed", "The SexOS session does not match the Fax binding");
+            }
+            return match self.hardware.reserve(caller, fax_key, Some(params.ttl_ms), generation) {
+                Ok(()) => rpc_ok_json(id, &format!("{{\"caller\":\"{}\"}}", json_escape(caller))),
+                Err(Denied(code, message)) => rpc_err_json(id, code, message),
+            };
+        }
+        if method_name == "fax_release" {
+            return match self.hardware.release(caller, fax_key, generation) {
+                Ok(()) => rpc_ok_json(id, "{\"released\":true}"),
+                Err(Denied(code, message)) => rpc_err_json(id, code, message),
+            };
+        }
+        let Some(method) = RpcMethod::from_name(method_name) else {
+            return rpc_err_json(id, "unknown_method", "Unknown Tether RPC method");
+        };
+        let _lease = if method.is_mutating() {
+            match self.hardware.begin(caller, method_name, fax_key, generation) {
+                Ok(lease) => Some(lease),
+                Err(Denied(code, message)) => return rpc_err_json(id, code, message),
+            }
+        } else {
+            None
+        };
+        self.call_device_rpc(id, method, params_json, caller, timeout, generation)
+    }
+
+    /// Executes a device request made by the current admission. An OTA retains its
+    /// original admission across every staged upload and the final device command.
+    fn call_device_rpc(
+        &self,
+        id: u64,
+        method: RpcMethod,
+        params_json: &str,
+        caller: &str,
+        timeout: Duration,
+        generation: u64,
+    ) -> String {
         if !self.connected.load(Ordering::SeqCst) {
             return rpc_err_json(id, "not_connected", "SexOS Tether app is not connected");
         }
         if self.kill_switch_active.load(Ordering::SeqCst) {
             return rpc_err_json(id, "kill_switch", "SexOS hardware kill switch is active");
         }
-        let Some(method) = RpcMethod::from_name(method_name) else {
-            return rpc_err_json(id, "unknown_method", "Unknown Tether RPC method");
-        };
-
         let cap = *self.capability_mode.lock().unwrap();
         if !cap.allows(method) {
             return rpc_err_json(
@@ -165,6 +218,9 @@ impl BridgeState {
                 ),
             );
         }
+        let Some(writer) = self.session_writer(generation) else {
+            return rpc_err_json(id, "fax_session_changed", "The SexOS session was replaced");
+        };
 
         // Long operations get the time they need whatever the caller asked: a streamed
         // write or hot swap moves megabytes over Wi-Fi, an update hashes and writes 32 MiB.
@@ -193,19 +249,20 @@ impl BridgeState {
                         return rpc_err_json(id, "local_read_failed", &format!("{} is missing", local.display()));
                     }
                     let p = format!("{{\"path\":\"{}\",\"local_path\":\"{}\"}}", dest, json_escape(&local.display().to_string()));
-                    let r = self.call_rpc("fs_write", &p, caller, Duration::from_secs(600));
+                    let upload_id = self.next_rpc_id.fetch_add(1, Ordering::SeqCst);
+                    let r = self.call_device_rpc(upload_id, RpcMethod::FsWrite, &p, caller, Duration::from_secs(600), generation);
                     if r.contains("\"ok\":false") {
                         return r;
                     }
                 }
                 let p = format!("{{\"index\":\"/sexos-update.txt\",\"sig\":\"/sexos-update.sig\",\"image\":\"/sexos-boot.img\",\"apply\":{}}}", apply);
-                return self.call_rpc("ota_push", &p, caller, timeout);
+                return self.call_device_rpc(id, RpcMethod::OtaPush, &p, caller, timeout, generation);
             }
         }
 
         // For Screenshot, trigger Spindle's native `capture /tether-shot.png` if the
         // Spindle tether inbox exists on this host so we always grab a fresh frame.
-        if method == RpcMethod::Screenshot {
+        if method == RpcMethod::Screenshot && !self.hardware.guarded() {
             let inbox = std::path::Path::new("sexwork/tether/logs/inbox.txt");
             if inbox.exists() {
                 if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(inbox) {
@@ -327,16 +384,12 @@ impl BridgeState {
             }
         };
 
-        // Exclusive lease for mutating operations so fanned-out agents never stomp on SexOS.
-        let _lease_guard = if method.is_mutating() {
-            let guard = self.mutating_lease.lock().unwrap();
-            *self.active_lease_holder.lock().unwrap() =
-                Some(format!("{}:{}", caller, method.as_name()));
-            Some(guard)
-        } else {
-            None
+        if self.session_gen.load(Ordering::SeqCst) != generation {
+            return rpc_err_json(id, "fax_session_changed", "The SexOS session was replaced");
+        }
+        let send = |frame| {
+            writer.send(frame).map_err(|_| String::from("SexOS session writer closed"))
         };
-
         let (tx, rx) = mpsc::channel();
         let chunks = Arc::new(Mutex::new(Vec::new()));
         // RPC IDs eventually wrap. Keep ACP chat lanes, control and logs reserved,
@@ -350,7 +403,7 @@ impl BridgeState {
             }
             let mut pending = self.pending_rpcs.lock().unwrap();
             if pending.contains_key(&candidate) { continue; }
-            pending.insert(candidate, PendingRpc { tx, chunks: Arc::clone(&chunks) });
+            pending.insert(candidate, PendingRpc { generation, tx, chunks: Arc::clone(&chunks) });
             break candidate;
         };
 
@@ -368,7 +421,7 @@ impl BridgeState {
             timeout
         };
 
-        let mut send_res = self.send_frame(Frame::new(
+        let mut send_res = send(Frame::new(
             stream_id,
             FrameKind::RpcRequest,
             0,
@@ -378,7 +431,7 @@ impl BridgeState {
         if send_res.is_ok() {
             if let Some(bytes) = stream_bytes {
                 for chunk in bytes.chunks(STREAM_CHUNK_BYTES) {
-                    if let Err(e) = self.send_frame(Frame::new(
+                    if let Err(e) = send(Frame::new(
                         stream_id,
                         FrameKind::RpcStreamChunk,
                         FLAG_BINARY,
@@ -389,7 +442,7 @@ impl BridgeState {
                     }
                 }
                 if send_res.is_ok() {
-                    send_res = self.send_frame(Frame::new(
+                    send_res = send(Frame::new(
                         stream_id,
                         FrameKind::RpcStreamEnd,
                         FLAG_END_STREAM,
@@ -401,6 +454,9 @@ impl BridgeState {
 
         let res = match send_res {
             Ok(()) => match rx.recv_timeout(wait_timeout) {
+                Ok(_) if self.session_gen.load(Ordering::SeqCst) != generation => {
+                    rpc_err_json(id, "fax_session_changed", "The SexOS session was replaced")
+                }
                 Ok(reply) => {
                     if method == RpcMethod::Screenshot {
                         let bytes = chunks.lock().unwrap();
@@ -430,7 +486,7 @@ impl BridgeState {
                     }
                 }
                 Err(_) => {
-                    let _ = self.send_frame(Frame::new(stream_id, FrameKind::Cancel, 0, Vec::new()));
+                    let _ = send(Frame::new(stream_id, FrameKind::Cancel, 0, Vec::new()));
                     rpc_err_json(id, "timeout", "Timed out waiting for SexOS RPC response")
                 }
             },
@@ -438,9 +494,6 @@ impl BridgeState {
         };
 
         self.pending_rpcs.lock().unwrap().remove(&stream_id);
-        if method.is_mutating() {
-            *self.active_lease_holder.lock().unwrap() = None;
-        }
         res
     }
 }
@@ -589,6 +642,7 @@ fn find_agy_binary() -> Option<String> {
                 return Some(String::from(c));
             }
         } else if Command::new("which")
+            .env_remove(FAX_KEY_ENV)
             .arg(c)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -682,6 +736,7 @@ impl AcpBackend {
         );
         let context = format!("You are {}. {}", profile.name, CLAUDE_CONTEXT);
         let mut cmd = Command::new(&claude[0]);
+        cmd.env_remove(FAX_KEY_ENV);
         cmd.args(&claude[1..]).args([
             "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--include-partial-messages", "--mcp-config", &mcp,
@@ -723,6 +778,7 @@ impl AcpBackend {
         if use_agy_stream {
             if let Some(agy_bin) = find_agy_binary() {
                 let mut cmd = Command::new(&agy_bin);
+                cmd.env_remove(FAX_KEY_ENV);
                 cmd.args([
                     "--input-format",
                     "stream-json",
@@ -845,6 +901,7 @@ impl AcpBackend {
             return Self::Mock { out_tx, agent: String::from("antigravity") };
         }
         let mut cmd = Command::new(&cfg.acp_cmd[0]);
+        cmd.env_remove(FAX_KEY_ENV);
         if cfg.acp_cmd.len() > 1 {
             cmd.args(&cfg.acp_cmd[1..]);
         }
@@ -906,6 +963,7 @@ impl AcpBackend {
                             }
                         }
                         let mut cmd = Command::new(&base[0]);
+                        cmd.env_remove(FAX_KEY_ENV);
                         cmd.args(&base[1..]);
                         if let Some(dir) = workdir.as_ref() { cmd.args(["-C", dir]).current_dir(dir); }
                         match thread.lock().unwrap().clone() {
@@ -1197,27 +1255,7 @@ fn handle_control_client(stream: TcpStream, state: Arc<BridgeState>) {
     while reader.read_line(&mut line).unwrap_or(0) > 0 {
         let trimmed = line.trim();
         if !trimmed.is_empty() {
-            let method = json_get_str(trimmed, "method").unwrap_or_else(|| String::from("status"));
-            let caller = json_get_str(trimmed, "caller").unwrap_or_else(|| String::from("cli"));
-            let timeout_ms = json_get_u64(trimmed, "timeout_ms").unwrap_or(15_000);
-            let reply = if method == "wave_event" {
-                let _ = state.send_frame(Frame::control(
-                    FrameKind::WaveEvent,
-                    trimmed.as_bytes().to_vec(),
-                ));
-                rpc_ok_json(0, "{\"sent\":true}")
-            } else if method == "snapshot_event" {
-                state.snapshots.lock().unwrap().push(String::from(trimmed));
-                let _ = state.send_frame(Frame::control(
-                    FrameKind::SnapshotEvent,
-                    trimmed.as_bytes().to_vec(),
-                ));
-                rpc_ok_json(0, "{\"sent\":true}")
-            } else {
-                // Pass through raw params slice if present, else `{}`
-                let params = extract_params_object(trimmed).unwrap_or("{}");
-                state.call_rpc(&method, params, &caller, Duration::from_millis(timeout_ms))
-            };
+            let reply = handle_control_request(trimmed, &state);
             let mut w = &*stream;
             let _ = writeln!(w, "{}", reply);
             let _ = w.flush();
@@ -1226,41 +1264,52 @@ fn handle_control_client(stream: TcpStream, state: Arc<BridgeState>) {
     }
 }
 
-fn extract_params_object(json: &str) -> Option<&str> {
-    let idx = json.find("\"params\"")?;
-    let after = &json[idx + "\"params\"".len()..];
-    let colon = after.find(':')?;
-    let val = after[colon + 1..].trim_start();
-    if !val.starts_with('{') {
-        return None;
-    }
-    let mut depth = 0i32;
-    let mut in_str = false;
-    let mut esc = false;
-    for (i, b) in val.bytes().enumerate() {
-        if in_str {
-            if esc {
-                esc = false;
-            } else if b == b'\\' {
-                esc = true;
-            } else if b == b'"' {
-                in_str = false;
-            }
-            continue;
+fn handle_control_request(input: &str, state: &BridgeState) -> String {
+    let Ok(envelope) = Envelope::parse(input) else {
+        return rpc_err_json(0, "bad_args", "Invalid local control envelope");
+    };
+    let method = envelope.method.as_deref().unwrap_or("status");
+    let caller = envelope.caller.as_deref().unwrap_or("cli");
+    let fax_key = envelope.fax_key.as_deref();
+    let timeout_ms = envelope.timeout_ms.unwrap_or(15_000);
+    let Some(params) = envelope.params_object() else {
+        return rpc_err_json(0, "bad_args", "params must be a JSON object");
+    };
+    let safe_payload = |body: &str| !body.contains("\"fax_key\"")
+        && !fax_key.is_some_and(|key| FaxKey::parse(key).is_some() && body.contains(key));
+
+    let event = match method {
+        "wave_event" => Some(FrameKind::WaveEvent),
+        "snapshot_event" => Some(FrameKind::SnapshotEvent),
+        _ => None,
+    };
+    if let Some(kind) = event {
+        let generation = state.session_gen.load(Ordering::SeqCst);
+        let _lease = match state.hardware.begin(caller, method, fax_key, generation) {
+            Ok(lease) => lease,
+            Err(Denied(code, message)) => return rpc_err_json(0, code, message),
+        };
+        if state.hardware.guarded() && state.kill_switch_active.load(Ordering::SeqCst) {
+            return rpc_err_json(0, "kill_switch", "SexOS hardware kill switch is active");
         }
-        match b {
-            b'"' => in_str = true,
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&val[..=i]);
+        let payload = envelope.device_event();
+        if !safe_payload(&payload) {
+            return rpc_err_json(0, "bad_args", "Fax credentials are local to the control envelope");
+        }
+        if let Some(writer) = state.session_writer(generation) {
+            if writer.send(Frame::control(kind, payload.clone().into_bytes())).is_ok() {
+                if kind == FrameKind::SnapshotEvent {
+                    state.snapshots.lock().unwrap().push(payload);
                 }
+                return rpc_ok_json(0, "{\"sent\":true}");
             }
-            _ => {}
         }
+        return rpc_err_json(0, "not_connected", "SexOS Tether app is not connected");
     }
-    None
+    if !safe_payload(params) {
+        return rpc_err_json(0, "bad_args", "Fax credentials are local to the control envelope");
+    }
+    state.call_rpc(method, params, caller, Duration::from_millis(timeout_ms), fax_key)
 }
 
 /// Each ACP backend retains its own conversation and output sender. The sender tags
@@ -1326,7 +1375,11 @@ fn dispatch_incoming_frame(
     cfg: &BridgeConfig,
     state: &BridgeState,
     out_tx: &mpsc::Sender<Frame>,
+    generation: u64,
 ) {
+    if state.session_gen.load(Ordering::SeqCst) != generation {
+        return;
+    }
     match frame.kind {
         FrameKind::AcpJson => {
             if let Ok(s) = core::str::from_utf8(&frame.payload) {
@@ -1362,14 +1415,18 @@ fn dispatch_incoming_frame(
             }
         }
         FrameKind::RpcStreamChunk => {
-            if let Some(pending) = state.pending_rpcs.lock().unwrap().get(&frame.stream_id) {
+            let pending = state.pending_rpcs.lock().unwrap();
+            if let Some(pending) = pending.get(&frame.stream_id).filter(|p| p.generation == generation) {
                 pending.chunks.lock().unwrap().extend_from_slice(&frame.payload);
             }
         }
         FrameKind::RpcResponse => {
             let reply = String::from_utf8_lossy(&frame.payload).into_owned();
-            if let Some(pending) = state.pending_rpcs.lock().unwrap().remove(&frame.stream_id) {
-                let _ = pending.tx.send(reply);
+            let mut pending = state.pending_rpcs.lock().unwrap();
+            if pending.get(&frame.stream_id).is_some_and(|p| p.generation == generation) {
+                if let Some(pending) = pending.remove(&frame.stream_id) {
+                    let _ = pending.tx.send(reply);
+                }
             }
         }
         FrameKind::CapabilitySync => {
@@ -1389,13 +1446,11 @@ fn dispatch_incoming_frame(
             eprintln!("tether-bridge: SexOS kill switch = {}", active);
             if active {
                 let mut pending = state.pending_rpcs.lock().unwrap();
-                for (_, p) in pending.drain() {
-                    let _ = p.tx.send(rpc_err_json(
-                        0,
-                        "kill_switch",
-                        "Aborted by SexOS Kill Switch",
-                    ));
-                }
+                pending.retain(|_, p| {
+                    if p.generation != generation { return true; }
+                    let _ = p.tx.send(rpc_err_json(0, "kill_switch", "Aborted by SexOS Kill Switch"));
+                    false
+                });
             }
         }
         FrameKind::LogEvent => {
@@ -1440,14 +1495,23 @@ pub fn handle_sexos_session(
         }
     };
 
-    let my_gen = state.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let stream = Arc::new(stream);
 
-    // Preempt any prior live session immediately so its reader & writer threads wake up,
-    // drop their TcpStream refs, and never leak TCP FDs across reconnects.
-    if let Some(old_stream) = state.active_stream.lock().unwrap().replace(Arc::clone(&stream)) {
-        let _ = old_stream.shutdown(Shutdown::Both);
-    }
+    let (out_tx, out_rx) = mpsc::channel::<Frame>();
+    let my_gen = {
+        let mut writer = state.out_tx.lock().unwrap();
+        let generation = state.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        // Preempt the previous stream before publishing its replacement writer.
+        if let Some(old_stream) = state.active_stream.lock().unwrap().replace(Arc::clone(&stream)) {
+            let _ = old_stream.shutdown(Shutdown::Both);
+        }
+        state.kill_switch_active.store(false, Ordering::SeqCst);
+        *state.peer_addr.lock().unwrap() = Some(peer.clone());
+        *state.capability_mode.lock().unwrap() = cap;
+        *writer = Some((generation, out_tx.clone()));
+        state.connected.store(true, Ordering::SeqCst);
+        generation
+    };
 
     eprintln!(
         "tether-bridge: SexOS connected from {} (gen={}, capability: {})",
@@ -1455,14 +1519,6 @@ pub fn handle_sexos_session(
         my_gen,
         cap.label()
     );
-    state.connected.store(true, Ordering::SeqCst);
-    state.kill_switch_active.store(false, Ordering::SeqCst);
-    *state.peer_addr.lock().unwrap() = Some(peer.clone());
-    *state.capability_mode.lock().unwrap() = cap;
-
-    let (out_tx, out_rx) = mpsc::channel::<Frame>();
-    *state.out_tx.lock().unwrap() = Some(out_tx.clone());
-
     let session_closed = Arc::new(AtomicBool::new(false));
     let write_stream = Arc::clone(&stream);
     let writer_closed = Arc::clone(&session_closed);
@@ -1507,7 +1563,7 @@ pub fn handle_sexos_session(
 
     // Drain any frames already buffered in `dec` from the handshake read.
     while let Ok(Some(frame)) = dec.next_frame() {
-        dispatch_incoming_frame(frame, &mut acp, cfg, &state, &out_tx);
+        dispatch_incoming_frame(frame, &mut acp, cfg, &state, &out_tx, my_gen);
     }
 
     let mut tmp = [0u8; 8192];
@@ -1551,7 +1607,7 @@ pub fn handle_sexos_session(
                 loop {
                     match dec.next_frame() {
                         Ok(Some(frame)) => {
-                            dispatch_incoming_frame(frame, &mut acp, cfg, &state, &out_tx);
+                            dispatch_incoming_frame(frame, &mut acp, cfg, &state, &out_tx, my_gen);
                         }
                         Ok(None) => break,
                         Err(e) => {
@@ -1573,12 +1629,20 @@ pub fn handle_sexos_session(
     let _ = stream.shutdown(Shutdown::Both);
 
     // Only clear shared state if no newer session has already preempted us.
-    if state.session_gen.load(Ordering::SeqCst) == my_gen {
-        state.connected.store(false, Ordering::SeqCst);
-        *state.peer_addr.lock().unwrap() = None;
-        *state.out_tx.lock().unwrap() = None;
-        *state.active_stream.lock().unwrap() = None;
+    {
+        let mut writer = state.out_tx.lock().unwrap();
+        if state.session_gen.load(Ordering::SeqCst) == my_gen {
+            state.connected.store(false, Ordering::SeqCst);
+            *state.peer_addr.lock().unwrap() = None;
+            *writer = None;
+            *state.active_stream.lock().unwrap() = None;
+        }
     }
+    state.pending_rpcs.lock().unwrap().retain(|_, p| {
+        if p.generation != my_gen { return true; }
+        let _ = p.tx.send(rpc_err_json(0, "not_connected", "The paired SexOS session disconnected"));
+        false
+    });
 
     // CRITICAL: drop `acp` (kills child & closes its stdout reader's `out_tx` clone)
     // and our own `out_tx` BEFORE joining `writer_handle` so `out_rx` disconnects
@@ -1594,7 +1658,8 @@ pub fn handle_sexos_session(
 }
 
 pub fn run_serve(cfg: BridgeConfig) -> Result<(), String> {
-    let state = BridgeState::new();
+    let key = lease::env_key()?.as_deref().and_then(FaxKey::parse);
+    let state = BridgeState::with_fax_key(key);
     let _ctrl = spawn_control_server(cfg.control_addr.clone(), Arc::clone(&state))?;
     let listener = TcpListener::bind(&cfg.listen_addr).map_err(|e| e.to_string())?;
     eprintln!("tether-bridge v2 listening on {}", cfg.listen_addr);
@@ -1710,14 +1775,14 @@ mod lane_tests {
         ];
         for (lane, agent, _) in chats {
             let select = format!("{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tether/agent\",\"params\":{{\"agent\":\"{}\"}}}}", agent);
-            dispatch_incoming_frame(Frame::acp_on(lane, select.as_bytes()), &mut lanes, &cfg, &state, &tx);
-            dispatch_incoming_frame(Frame::acp_on(lane, b"{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"initialize\"}"), &mut lanes, &cfg, &state, &tx);
-            dispatch_incoming_frame(Frame::acp_on(lane, b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"session/new\"}"), &mut lanes, &cfg, &state, &tx);
+            dispatch_incoming_frame(Frame::acp_on(lane, select.as_bytes()), &mut lanes, &cfg, &state, &tx, 0);
+            dispatch_incoming_frame(Frame::acp_on(lane, b"{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"initialize\"}"), &mut lanes, &cfg, &state, &tx, 0);
+            dispatch_incoming_frame(Frame::acp_on(lane, b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"session/new\"}"), &mut lanes, &cfg, &state, &tx, 0);
         }
         assert_eq!(lanes.backends.len(), 4);
         for (lane, _, text) in chats {
             let prompt = format!("{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"session/prompt\",\"params\":{{\"text\":\"{}\"}}}}", text);
-            dispatch_incoming_frame(Frame::acp_on(lane, prompt.as_bytes()), &mut lanes, &cfg, &state, &tx);
+            dispatch_incoming_frame(Frame::acp_on(lane, prompt.as_bytes()), &mut lanes, &cfg, &state, &tx, 0);
         }
         let mut received: HashMap<u32, Vec<String>> = HashMap::new();
         for _ in 0..chats.len() * 5 {
@@ -1754,7 +1819,7 @@ mod lane_tests {
             (STREAM_ACP_DEEPSEEK, prompt.as_slice()),
             (STREAM_ACP_CLAUDE, prompt.as_slice()),
         ] {
-            dispatch_incoming_frame(Frame::acp_on(lane, request), &mut lanes, &cfg, &state, &tx);
+            dispatch_incoming_frame(Frame::acp_on(lane, request), &mut lanes, &cfg, &state, &tx, 0);
         }
         assert!(!lanes.backends.contains_key(&STREAM_ACP_DEEPSEEK));
         assert!(lanes.backends.contains_key(&STREAM_ACP_CLAUDE));
@@ -1763,7 +1828,7 @@ mod lane_tests {
             let payload = String::from_utf8_lossy(&reply.payload);
             assert!(reply.stream_id != STREAM_ACP_DEEPSEEK || !payload.contains("still here"));
         }
-        dispatch_incoming_frame(Frame::acp_on(STREAM_ACP_DEEPSEEK, deepseek), &mut lanes, &cfg, &state, &tx);
+        dispatch_incoming_frame(Frame::acp_on(STREAM_ACP_DEEPSEEK, deepseek), &mut lanes, &cfg, &state, &tx, 0);
         assert!(lanes.backends.contains_key(&STREAM_ACP_DEEPSEEK));
         assert!(lanes.backends.contains_key(&STREAM_ACP_CLAUDE));
     }
@@ -1775,7 +1840,7 @@ mod lane_tests {
         let (tx, rx) = mpsc::channel();
         let mut lanes = AcpLanes::new();
         let bad = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tether/agent\",\"params\":{\"agent\":\"codex\"}}";
-        dispatch_incoming_frame(Frame::acp_on(STREAM_ACP_CLAUDE, bad), &mut lanes, &cfg, &state, &tx);
+        dispatch_incoming_frame(Frame::acp_on(STREAM_ACP_CLAUDE, bad), &mut lanes, &cfg, &state, &tx, 0);
         let reply = rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(reply.stream_id, STREAM_ACP_CLAUDE);
         assert!(String::from_utf8_lossy(&reply.payload).contains("agent does not match ACP lane"));
@@ -1845,3 +1910,7 @@ mod codex_tests {
         assert!(second.contains("\"id\":4,\"result\":{\"stopReason\":\"end_turn\"}"), "{second}");
     }
 }
+
+#[cfg(test)]
+#[path = "fax_tests.rs"]
+mod fax_tests;

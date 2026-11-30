@@ -12,6 +12,8 @@
 //! on the hardware lease, so the person sees which agent is acting.
 
 mod bridge;
+mod control;
+mod lease;
 mod mcp;
 
 use std::env;
@@ -147,13 +149,10 @@ fn main() {
             }
             Err(e) => Err(e),
         },
-        "call" => {
+        "call" => lease::env_key().and_then(|key| {
             let method = positional.first().map(String::as_str).unwrap_or("status");
             let params = positional.get(1).map(String::as_str).unwrap_or("{}");
-            let req = format!(
-                "{{\"method\":\"{}\",\"caller\":\"{}\",\"params\":{}}}",
-                method, caller_name(caller.as_deref(), "cli"), params
-            );
+            let req = control::request(method, &caller_name(caller.as_deref(), "cli"), params, key.as_deref())?;
             match bridge::control_call(&control_addr, &req) {
                 Ok(out) => {
                     println!("{}", out);
@@ -161,7 +160,7 @@ fn main() {
                 }
                 Err(e) => Err(e),
             }
-        }
+        }),
         other => Err(format!("unknown subcommand '{}'", other)),
     };
 
