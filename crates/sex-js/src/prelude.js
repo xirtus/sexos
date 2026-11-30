@@ -5062,6 +5062,15 @@
     }
   }
 
+  // Blink's URLSearchParamsIterationSource keeps an index into the current list.
+  // https://chromium.googlesource.com/chromium/src/+/9c154767b6158bf2ffafb6901db3f1b43fcc7d48/third_party/blink/renderer/core/url/url_search_params.cc
+  function* queryItems(params, field) {
+    for (let i = 0; i < params._l.length; i++) {
+      const pair = params._l[i];
+      yield field === undefined ? pair.slice() : pair[field];
+    }
+  }
+
   // Query strings.
   class URLSearchParams {
     constructor(init) {
@@ -5089,11 +5098,14 @@
     }
     append(k, v) { this._l.push([String(k), String(v)]); this._sync(); }
     delete(k) { this._l = this._l.filter(p => p[0] !== String(k)); this._sync(); }
-    forEach(fn) { for (const [k, v] of this._l) fn(v, k, this); }
-    entries() { return this._l.map(p => p.slice())[Symbol.iterator](); }
-    keys() { return this._l.map(p => p[0])[Symbol.iterator](); }
-    values() { return this._l.map(p => p[1])[Symbol.iterator](); }
-    [Symbol.iterator]() { return this.entries(); }
+    forEach(fn, thisArg) {
+      if (typeof fn !== 'function') throw new TypeError('callback must be callable');
+      for (const [key, value] of queryItems(this)) Reflect.apply(fn, thisArg, [value, key, this]);
+    }
+    entries() { return queryItems(this); }
+    keys() { return queryItems(this, 0); }
+    values() { return queryItems(this, 1); }
+    [Symbol.iterator]() { return queryItems(this); }
     sort() { this._l.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0); this._sync(); }
     get size() { return this._l.length; }
     // A URL's own parameters write themselves back into its query.

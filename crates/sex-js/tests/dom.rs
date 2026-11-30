@@ -2124,3 +2124,27 @@ fn mse_bootstrap_trace_reaches_first_append() {
     assert_eq!(s.page().media_bytes.len(), 1);
 }
 
+
+#[test]
+fn url_search_params_iterators_follow_the_live_query() {
+    let mut s = page("");
+    s.eval(r#"
+        const url = new URL('https://example.test/?a=1&b=2');
+        const p = url.searchParams;
+        const entries = p[Symbol.iterator](), keys = p.keys(), values = p.values();
+        entries.next().value[1] = 'changed';
+        console.log(p.get('a'), keys.next().value, values.next().value);
+        url.search = '?u=3&v=4';
+        console.log(entries.next().value.join('='), keys.next().value, values.next().value);
+        p.append('w', '5');
+        console.log(entries.next().value.join('='), keys.next().value, values.next().value);
+        const seen = [], receiver = {};
+        p.forEach(function(value, key, owner) {
+            seen.push(key + value);
+            if (this !== receiver || owner !== p) throw Error('callback arguments');
+            if (key === 'u') owner.delete('v');
+        }, receiver);
+        console.log(seen.join(','));
+    "#, "url-iteration.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:1 a 1", "0:v=4 v 4", "0:w=5 w 5", "0:u3,w5"]);
+}
