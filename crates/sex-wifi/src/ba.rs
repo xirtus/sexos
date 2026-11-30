@@ -200,7 +200,9 @@ impl Session {
         Self { tid, baid, window: window.clamp(1, WINDOW as u16), head: ssn & 0xfff, held: 0, valid: false, stored: 0, passed: 0, released: 0, dropped: 0, consecutive_drops: 0 }
     }
     pub fn head(&self) -> u16 { self.head }
-    fn slot(&self, sn: u16) -> usize { (sn % self.window) as usize }
+    // Index the fixed storage across the 12-bit sequence space. A negotiated
+    // window that doesn't divide 4096 aliases distinct sequences at wrap.
+    fn slot(sn: u16) -> usize { usize::from(sn) % WINDOW }
 
     /// A unicast QoS data frame (or block-ack request, `bar`) with this
     /// descriptor `reorder` word, `tid`, and the firmware's duplicate bit.
@@ -233,10 +235,10 @@ impl Session {
         }
         // A later subframe of an A-MSDU whose first one already went up (or is
         // held): up now, rather than lost (one slot holds one frame).
-        if index > 0 && (seq_lt(sn, self.head) || self.held & (1 << self.slot(sn)) != 0) { self.passed += 1; return Verdict::Pass; }
+        if index > 0 && (seq_lt(sn, self.head) || self.held & (1 << Self::slot(sn)) != 0) { self.passed += 1; return Verdict::Pass; }
         // Below the window: already released or given up on.
         if seq_lt(sn, self.head) { self.dropped += 1; return Verdict::Drop; }
-        let slot = self.slot(sn);
+        let slot = Self::slot(sn);
         if self.held & (1 << slot) != 0 { self.dropped += 1; return Verdict::Drop; }
         self.held |= 1 << slot;
         self.stored += 1;
@@ -249,7 +251,7 @@ impl Session {
     /// Releases held frames below `nssn`, in order, by slot.
     pub fn release(&mut self, nssn: u16, mut out: impl FnMut(usize)) {
         while seq_lt(self.head, nssn) {
-            let slot = self.slot(self.head);
+            let slot = Self::slot(self.head);
             if self.held & (1 << slot) != 0 {
                 self.held &= !(1 << slot);
                 self.stored -= 1;
@@ -266,7 +268,7 @@ impl Session {
         let mut last = self.head;
         let mut sn = self.head;
         for _ in 0..self.window {
-            if self.held & (1 << self.slot(sn)) != 0 { last = sn; }
+            if self.held & (1 << Self::slot(sn)) != 0 { last = sn; }
             sn = (sn + 1) & 0xfff;
         }
         self.release((last + 1) & 0xfff, out);

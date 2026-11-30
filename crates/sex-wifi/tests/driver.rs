@@ -2376,6 +2376,25 @@ fn x17_reorders_a_block_ack_session() {
     let _ = &mut plain;
 }
 
+#[test]
+fn a_short_block_ack_window_keeps_both_sides_of_sequence_wrap() {
+    use sex_wifi::ba::{Session, Verdict};
+
+    let mut session = Session::new(0, 5, 4094, 10);
+    let reorder = |sequence: u32| 5 << 24 | sequence << 12 | 4094;
+    let Verdict::Hold(after_wrap) = session.frame(reorder(5), 0, false, false, None) else {
+        panic!("frame after the wrap waits for earlier frames");
+    };
+    let Verdict::Hold(before_wrap) = session.frame(reorder(4095), 0, false, false, None) else {
+        panic!("frame before the wrap must not collide with a different sequence");
+    };
+    let mut released = Vec::new();
+    session.release(6, |slot| released.push(slot));
+    assert_eq!(released, [before_wrap, after_wrap]);
+    assert_eq!(session.stored, 0);
+    assert_eq!(session.dropped, 0);
+}
+
 /// x17 tether stall: an answer's SSN is a ring entry, not our 16-bit write pointer.
 /// One that does not match it exactly must still free only the answered frames, not
 /// the ones waiting behind them (whose byte counts would be zeroed).
