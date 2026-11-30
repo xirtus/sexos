@@ -3642,8 +3642,8 @@ fn render_wink_sheet(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &
     let (wi, hi) = (w as i32, h as i32);
     // Dim what is behind.
     for p in buf.iter_mut().take(w * h) { *p = (*p >> 1) & 0x007F_7F7F; }
-    let qr_px = ((hi - 250).min(wi - 120).min(330).max(160)) as usize;
-    let (cw, ch) = (qr_px as i32 + 96, qr_px as i32 + 222);
+    let qr_px = ((hi - 290).min(wi - 120).min(330).max(160)) as usize;
+    let (cw, ch) = (qr_px as i32 + 96, qr_px as i32 + 262);
     let (cx, cy) = ((wi - cw) / 2, (hi - ch) / 2);
     fill_rounded_rect(buf, w, h, cx, cy, cw, ch, 16, NAVY);
     // Double gold frame.
@@ -3719,11 +3719,18 @@ fn render_wink_sheet(buf: &mut [u32], w: usize, h: usize, g: &mut Glyphs, gui: &
         let tx = centre(g, &t, 11);
         draw_sans_sm(buf, w, h, g, tx, qy + qr_px as i32 + 40, cw - 40, &t, GOLD);
     }
-    // Close (Done once the phone is in), under the card.
+    // Why it failed, in the person's words (the log has the detail).
+    if let Shown::Failed(why) = sheet.shown {
+        let why = why.as_bytes();
+        let wx = centre(g, why, 11);
+        draw_sans_sm(buf, w, h, g, wx, qy + qr_px as i32 + 40, cw - 40, why, 0x00F0_A0A8);
+    }
+    // Close (Done once the phone is in), inside the card above the lower band, so it
+    // never sits on the page's own buttons.
     let act = UiAction::WinkClose;
     let label: &[u8] = if done { b"Done" } else { b"Close" };
     let (bw, bh) = (96, 28);
-    let (bx2, by2) = (cx + cw / 2 - bw / 2, cy + ch + 12);
+    let (bx2, by2) = (cx + cw / 2 - bw / 2, qy + qr_px as i32 + 66);
     draw_candy_button(buf, w, h, bx2, by2, bw, bh, 8, if done { ButtonStyle::Primary } else { ButtonStyle::Normal }, gui.btn_state(act), pal);
     let lx = bx2 + bw / 2 - g.measure(1, 12, label) / 2;
     draw_sans_bold(buf, w, h, g, lx, by2 + 8, bw - 10, 12, label, if done { pal.text_on_accent } else { pal.text });
