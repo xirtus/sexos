@@ -4,13 +4,14 @@ Status: Path B6 (`gemini/b6-cargo-sexos`), paired with Path B1 (`std` for a comp
 Path B3 (`rustc` on SexOS, `docs/handoff/RUSTC_ON_SEXOS_STUBS.md`).
 
 Cross-build status: the clean patch replay produces a 16,263,488-byte static PIE Cargo ELF
-that passes `key_bytes.py`. The QEMU runtime and `cargo build --offline` gates remain pending. The only local ISO
-(2026-11-17) loaded Cargo from the program store but trapped on `xorps` before output;
-it has no `[fpu.ready]` boot record. The current CI image at commit `111eb661b` now runs `cargo -vV` natively to
-`[std.exit] status=0` (host `x86_64-sex-std`, pure-Rust HTTP and sex-tls backends).
-Native Cargo metadata reached `rustc -vV` and exited status 101 with OS error 2: B3
-has no runnable native rustc ELF to stage yet. The offline build and sparse-registry
-runtime checks remain pending, and the tested image predates B1 (#959).
+that passes `key_bytes.py`. The current CI image at commit `111eb661b` runs
+`cargo -vV` natively to `[std.exit] status=0` (host `x86_64-sex-std`, pure-Rust
+HTTP and sex-tls backends). With B3's native rustc ELF staged in `/bin/rustc`,
+Cargo's `rustc -vV` child exits status 0. Its next target-information probe
+(`rustc - --crate-name ___ --print=file-names ... --print=sysroot`) panics in
+`rustc_session/src/filesearch.rs:255`: `Failed finding sysroot: "current_dll_path is not supported on WASI"`.
+B3 owns sysroot discovery; native sparse fetch and offline build remain pending.
+The tested image also predates B1 (#959).
 
 Pinned upstream:
 - Toolchain: `nightly-2026-07-22` (`rustc 1.99.0-nightly (0e29c21d9 2026-07-21)`)

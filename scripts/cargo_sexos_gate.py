@@ -150,6 +150,7 @@ def main():
     p.add_argument("--bundle-package", default=None, help="Optional in-tree package to bundle via bundle_source.py")
     p.add_argument("--version-only", action="store_true", help="Run only the native Cargo version smoke test")
     p.add_argument("--bare-store-only", action="store_true", help="Run Cargo without argv from the program store")
+    p.add_argument("--reuse-staged", action="store_true", help="Reuse previously staged binaries and bundle files on the source disk")
     p.add_argument("--resolution", default="1280x800")
     a = p.parse_args()
 
@@ -270,6 +271,23 @@ def main():
         q.key("f11")
         g["wait"](rf"\[app\.private\.retired\] target={target} task={task} ", s, 180)
 
+    def run_cargo(cmd: str, timeout: int) -> tuple[int, int, int, int]:
+        """Wait for Cargo's exit, not a child rustc exit on the same serial stream."""
+        start = len(t())
+        spindle(cmd)
+        loaded = g["wait"](
+            rf"\[app\.program\.loaded\] target=(\d+) task=(\d+) bytes={len(cargo_bytes)} ",
+            start,
+            300,
+        )
+        target, task = int(loaded[1]), int(loaded[2])
+        exited = g["wait"](
+            rf"\[std\.exit\] target={target} task={task} status=(\d+)\n",
+            start,
+            timeout,
+        )
+        return start, target, task, int(exited[1])
+
     try:
         g["wait"](r"\[app.private.retired\] target=41 ", 0, 120)
         time.sleep(2)
@@ -283,12 +301,13 @@ def main():
             print({"ok": True, "bare_store_only": True, "exit_status": int(e[3])})
             return
 
-        s = len(t())
-        spindle(f"fetch http://10.0.2.2:{port}/bin/cargo /bin/cargo")
-        m = g["wait"](r"\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)", s, 900)
-        assert m[1].startswith("Saved"), m[1]
+        if not a.reuse_staged:
+            s = len(t())
+            spindle(f"fetch http://10.0.2.2:{port}/bin/cargo /bin/cargo")
+            m = g["wait"](r"\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)", s, 900)
+            assert m[1].startswith("Saved"), m[1]
 
-        if need_fetch_rustc:
+        if need_fetch_rustc and not a.reuse_staged:
             s = len(t())
             spindle(f"fetch http://10.0.2.2:{port}/bin/rustc /bin/rustc")
             m = g["wait"](r"\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)", s, 900)
@@ -305,13 +324,17 @@ def main():
 
         # Stage `/data/cargo/bundle` and `/data/cargo/netpkg` files.
         dirs_created: set[str] = set()
-        for rel in sorted({**bundle_files, **netpkg_files}):
+        staged_files = (
+            {"/netpkg/.cargo/config.toml": netpkg_files["/netpkg/.cargo/config.toml"]}
+            if a.reuse_staged else {**bundle_files, **netpkg_files}
+        )
+        for rel in sorted(staged_files):
             dst = "/data/cargo" + rel
             parts = dst.strip("/").split("/")[:-1]
             cur = ""
             for comp in parts:
                 cur += "/" + comp
-                if cur not in dirs_created:
+                if cur not in dirs_created and not a.reuse_staged:
                     s = len(t())
                     spindle(f"mkdir {cur}")
                     g["wait"](r"\[spindle.fs.result\] kind=3 ", s, 60)
@@ -322,41 +345,38 @@ def main():
             assert m[1].startswith("Saved"), f"{dst}: {m[1]}"
 
         # 1. `cargo -vV`
-        s = len(t())
-        spindle("run cargo -vV")
+        s, target, task, status = run_cargo("run cargo -vV", 300)
+        assert status == 0, f"cargo -vV exited {status}"
         g["wait"](r"\[std\.out\] cargo 1\.99\.0", s, 300)
         g["wait"](r"\[std\.out\] tls-backend: sex-tls/rustls", s, 120)
-        e = g["wait"](r"\[std\.exit\] target=(\d+) task=(\d+) status=0\n", s, 120)
-        close_run(int(e[1]), int(e[2]))
+        close_run(target, task)
 
         # 2. `cargo metadata --offline`
-        s = len(t())
-        spindle("run cargo metadata --offline --locked --format-version 1 --manifest-path /bundle/Cargo.toml --config /bundle/.cargo/config.toml")
-        e = g["wait"](r"\[std\.exit\] target=(\d+) task=(\d+) status=0\n", s, 600)
+        s, target, task, status = run_cargo(
+            "run cargo metadata --offline --locked --format-version 1 --manifest-path /bundle/Cargo.toml --config /bundle/.cargo/config.toml",
+            600,
+        )
+        assert status == 0, f"cargo metadata exited {status}: {t()[s:][-2000:]}"
         assert '"packages":[' in t()[s:], "cargo metadata did not emit package graph JSON"
-        close_run(int(e[1]), int(e[2]))
+        close_run(target, task)
 
         # 3. `run +net cargo fetch` against live sparse HTTP registry
-        s = len(t())
-        spindle("run +net cargo fetch --manifest-path /netpkg/Cargo.toml --config /netpkg/.cargo/config.toml")
-        e = g["wait"](r"\[std\.exit\] target=(\d+) task=(\d+) status=0\n", s, 600)
-        close_run(int(e[1]), int(e[2]))
+        s, target, task, status = run_cargo(
+            "run +net cargo fetch --manifest-path /netpkg/Cargo.toml --config /netpkg/.cargo/config.toml",
+            600,
+        )
+        assert status == 0, f"cargo fetch exited {status}: {t()[s:][-2000:]}"
+        close_run(target, task)
 
         # 4. `cargo build --offline`
-        s = len(t())
-        spindle("run cargo build --offline --locked --manifest-path /bundle/Cargo.toml --config /bundle/.cargo/config.toml")
-        if a.rustc is not None:
-            e = g["wait"](r"\[std\.exit\] target=(\d+) task=(\d+) status=0\n", s, 1800)
-            time.sleep(1)
-            q.cmd("screendump", {"filename": str(a.out / "cargo-build.ppm")})
-            close_run(int(e[1]), int(e[2]))
-        else:
-            e = g["wait"](r"\[std\.exit\] target=(\d+) task=(\d+) status=(\d+)\n", s, 600)
-            chunk = t()[s:]
-            assert "rustc" in chunk, f"expected cargo to reach rustc invocation, got:\n{chunk}"
-            time.sleep(1)
-            q.cmd("screendump", {"filename": str(a.out / "cargo-build-pre-rustc.ppm")})
-            close_run(int(e[1]), int(e[2]))
+        s, target, task, status = run_cargo(
+            "run cargo build --offline --locked --manifest-path /bundle/Cargo.toml --config /bundle/.cargo/config.toml",
+            1800,
+        )
+        assert status == 0, f"cargo build exited {status}: {t()[s:][-2000:]}"
+        time.sleep(1)
+        q.cmd("screendump", {"filename": str(a.out / "cargo-build.ppm")})
+        close_run(target, task)
 
         full_log = t()
         assert "KERNEL PANIC" not in full_log
