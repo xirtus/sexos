@@ -96,7 +96,7 @@
           "anchor": "INITIALIZED_CORES"
         },
         {
-          "path": "servers/silk-shell/src/main.rs",
+          "path": "servers/silk-shell/src/shell/launcher_glue.rs",
           "anchor": "fn quil_launcher_status"
         },
         {

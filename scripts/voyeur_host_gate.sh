@@ -23,7 +23,8 @@ python3 - "$ROOT_DIR" <<'PY'
 from pathlib import Path
 import re,sys
 root=Path(sys.argv[1])
-s=(root/'servers/silk-shell/src/main.rs').read_text()
+sys.path.insert(0,str(root/'scripts'));import shell_source
+s=shell_source.flat(root)
 v=(root/'servers/silk-shell/src/voyeur.rs').read_text()
 w=(root/'crates/sex-pdx/src/search.rs').read_text()
 # The Shell's hooks, each once.

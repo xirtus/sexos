@@ -1,12 +1,15 @@
 """Actual Shell held-route predicates and delivery hooks, with typed syscall stubs."""
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'scripts'))
+import shell_source
 class NativeShellRole(unittest.TestCase):
  def test_actual_native_guards_and_wiring(self):
-  main=(ROOT/'servers/silk-shell/src/main.rs').read_text()
+  main=shell_source.flat(ROOT)
   intake=main[main.index('let mut msg = match pop_startup_message()'):]
   self.assertLess(intake.index('restricted_routes::receive(&msg)'),intake.index('shell_launch_message(&msg)'))
   self.assertLess(intake.index('restricted_pool::blocks(&msg)'),intake.index('autofill_routes::receive(&mut msg)'))

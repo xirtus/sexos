@@ -1,10 +1,14 @@
 """Exercise the actual shell-gate validators against source mutations."""
 import pathlib
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import shell_source
 
 
 class HostSourceWiring(unittest.TestCase):
@@ -15,6 +19,11 @@ class HostSourceWiring(unittest.TestCase):
         code = script.split(marker, 1)[1].split(end, 1)[0].lstrip('\n')
         with tempfile.TemporaryDirectory() as name:
             root = pathlib.Path(name)
+            # The validators read the whole Shell through scripts/shell_source.py;
+            # the event loop these mutations edit stays in main.rs.
+            shell_source.copy(ROOT, root)
+            (root / 'scripts').mkdir()
+            shutil.copyfile(ROOT / 'scripts/shell_source.py', root / 'scripts/shell_source.py')
             for relative in ('sexos_contract.toml', 'crates/sex-pdx/src/display_ready.rs',
                              'servers/sexdisplay/src/main.rs', 'servers/silk-shell/src/main.rs',
                              'servers/silk-shell/src/linen_async.rs', 'servers/silkbar/src/main.rs',

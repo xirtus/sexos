@@ -62,10 +62,13 @@ class WheelChecker(unittest.TestCase):
   for name in('crates/sex-pdx/src/app_catalog.rs','crates/sex-pdx/src/app_lifecycle.rs','crates/sex-pdx/src/clipboard.rs','servers/silk-shell/src/app_custody.rs'):
    self.assertEqual(self.contract['source_sha256'][name],hashlib.sha256((ROOT/name).read_bytes()).hexdigest())
  def source_mutation(self,path,old,new):
-  original=Path.read_text;target=ROOT/path;self.assertIn(old,original(target))
+  # A Shell mutation applies wherever the Shell holds that text (main.rs or a module).
+  original=Path.read_text;shell=gate.shell_source
+  targets={ROOT/name for name in shell.files(ROOT)}if path==shell.MAIN else{ROOT/path}
+  self.assertTrue(any(old in original(target)for target in targets))
   def changed(path,*args,**kwargs):
    text=original(path,*args,**kwargs)
-   return text.replace(old,new)if path==target else text
+   return text.replace(old,new)if path in targets else text
   with patch.object(Path,'read_text',changed),self.assertRaisesRegex(ValueError,r'wheel (?:held )?source'):
    gate.load_wheel_contract(ROOT)
  def test_held_source_rejects_wrong_task_route_family_slot_and_query_rewiring(self):
@@ -106,19 +109,22 @@ class WheelChecker(unittest.TestCase):
   # Assemble the independently spelled old source shape in a frozen-root read
   # double. No current helper may silently fall back when it fails validation.
   import re
-  original=Path.read_text;shell=ROOT/'servers/silk-shell/src/main.rs';old=original(shell)
+  original=Path.read_text;files={ROOT/name:original(ROOT/name)for name in gate.shell_source.files(ROOT)}
+  def edit(change):
+   for path in files:files[path]=change(files[path])
   for name in ('app_input_association','browser_input_participant','app_input_participant','app_input_key_code'):
-   old,count=re.subn(r'^fn '+name+r'\b.*?^}', '',old,flags=re.M|re.S);self.assertEqual(count,1)
-  old=old.replace('    let fid=frame_for_surface(sid)?;','    if sid!=300{return None}\n    let fid=frame_for_surface(sid)?;')
-  old=old.replace('e.surface==sid&&!e.dead&&!e.retired&&!e.close_pending','e.target==15&&e.owns_surface(sid)&&!e.dead&&!e.retired&&!e.close_pending')
-  old=old.replace('let p=app_input_participant(e,c)?;\n    browser_input_participant(p).then_some(p)',
-                  'if !c.is_sender(e.target,e.task)||!c.is_subject(e.target,e.surface,3){return None}\n    sex_pdx::clipboard::Participant::from_catalog(c)')
-  old=old.replace('    if app_input_association(item.destination).is_none(){APP_INPUT.pop();return}\n','')
-  def changed(path,*args,**kwargs):return old if path==shell else original(path,*args,**kwargs)
+   shell=ROOT/gate.shell_source.owner('fn '+name+'(',ROOT)
+   files[shell],count=re.subn(r'^(?:pub\(crate\) )?fn '+name+r'\b.*?^}', '',files[shell],flags=re.M|re.S);self.assertEqual(count,1)
+  edit(lambda old:old.replace('    let fid=frame_for_surface(sid)?;','    if sid!=300{return None}\n    let fid=frame_for_surface(sid)?;'))
+  edit(lambda old:old.replace('e.surface==sid&&!e.dead&&!e.retired&&!e.close_pending','e.target==15&&e.owns_surface(sid)&&!e.dead&&!e.retired&&!e.close_pending'))
+  edit(lambda old:old.replace('let p=app_input_participant(e,c)?;\n    browser_input_participant(p).then_some(p)',
+                  'if !c.is_sender(e.target,e.task)||!c.is_subject(e.target,e.surface,3){return None}\n    sex_pdx::clipboard::Participant::from_catalog(c)'))
+  edit(lambda old:old.replace('    if app_input_association(item.destination).is_none(){APP_INPUT.pop();return}\n',''))
+  def changed(path,*args,**kwargs):return files[path]if path in files else original(path,*args,**kwargs)
   with patch.object(Path,'read_text',changed):
    contract=gate.load_wheel_contract(ROOT)
-   self.assertEqual(contract['source_sha256']['servers/silk-shell/src/main.rs'],hashlib.sha256(old.encode()).hexdigest())
-  old=old.replace('if sid!=300{return None}','if sid!=301{return None}')
+   self.assertEqual(contract['source_sha256'][shell.relative_to(ROOT).as_posix()],hashlib.sha256(files[shell].encode()).hexdigest())
+  edit(lambda old:old.replace('if sid!=300{return None}','if sid!=301{return None}'))
   with patch.object(Path,'read_text',changed),self.assertRaisesRegex(ValueError,r'wheel (?:held )?source'):
    gate.load_wheel_contract(ROOT)
 

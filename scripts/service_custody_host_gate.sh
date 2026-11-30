@@ -125,7 +125,8 @@ rustc --edition=2021 --test tests/quil_view.rs -o "$TEST_DIR/quil-view"
 python3 - "$TEST_DIR/workspace-refresh.rs" <<'PYWORKSPACE'
 from pathlib import Path
 import re,sys
-s=Path('servers/silk-shell/src/main.rs').read_text()
+import sys;sys.path.insert(0,'scripts');import shell_source
+s=shell_source.flat('.')
 parts=[]
 for name in ['workspace_refresh_receive','workspace_refresh_poll']:
  f=re.findall(r'^unsafe fn '+name+r'\b.*?^}',s,re.M|re.S);assert len(f)==1
@@ -159,11 +160,12 @@ bash "$ROOT_DIR/scripts/browser_wheel_host_gate.sh"
 bash "$ROOT_DIR/scripts/browser_reader_visibility_host_gate.sh"
 python3 - <<'PYPOLICY'
 from pathlib import Path
-s=Path('servers/silk-shell/src/main.rs').read_text()
-p=s[s.index('unsafe fn collar_check_operation('):s.index('// ── C2: Collar Grant Table')]
+import sys;sys.path.insert(0,'scripts');import shell_source
+s=shell_source.flat('.')
+p=shell_source.function('collar_check_operation','.')
 assert p.index('if explicit_denial')<p.index('document_policy::allows(')
 assert 'grant.state != CollarGrantState::Active' in p
-f=s[s.index('unsafe fn open_linen_object_in_quil('):s.index('// ── C2: Collar-Gated')]
+f=shell_source.function('open_linen_object_in_quil','.')
 assert f.index('obj.disk_path!=0&&obj.disk_path<3')<f.index('collar_check_operation(')
 PYPOLICY
 rustc --edition=2021 --test tests/document_policy.rs -o "$TEST_DIR/document-policy"
@@ -217,7 +219,8 @@ print('[files.deferred] rejected=drop-caller-task')
 PYSTAMP
 python3 - <<'PYKEYS'
 from pathlib import Path
-s=Path('servers/silk-shell/src/main.rs').read_text()
+import sys;sys.path.insert(0,'scripts');import shell_source
+s=shell_source.flat('.')
 for number,name in [(100,'APP'),(101,'STATIC'),(102,'TEST3'),(103,'TEST4')]:
     assert f'static mut SURFACE_{number}_ALIVE: bool = false;' in s
     assert f'(SURFACE_ID_{name}, LifecycleState::Allocated),' in s
@@ -301,7 +304,8 @@ rustc --edition=2021 -A dead_code --test tests/dnd.rs -o "$TEST_DIR/dnd"
 python3 - "$TEST_DIR/cursor.rs" "$TEST_DIR/cursor_status.rs" <<'PYCURSOR'
 from pathlib import Path
 import re,sys
-s=Path('servers/silk-shell/src/main.rs').read_text()
+import sys;sys.path.insert(0,'scripts');import shell_source
+s=shell_source.flat('.')
 parts=[]
 for name in ['flush_pending_cursor_send','send_cursor_checked']:
     f=re.findall(r'^unsafe fn '+name+r'\b.*?^}',s,re.M|re.S);assert len(f)==1;parts.append(f[0])

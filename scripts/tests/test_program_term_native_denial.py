@@ -52,10 +52,11 @@ class DownstreamRelayDenial(unittest.TestCase):
   hashes=gate.denial_sources(gate.ROOT)
   self.assertEqual(set(hashes),{
    "servers/sexfiles/src/fs_service.rs","crates/sex-app/src/lib.rs",
-   "servers/silk-shell/src/main.rs","servers/sexfiles/src/trampoline.rs"})
+   "servers/sexfiles/src/trampoline.rs"}|set(gate.shell_source.files(gate.ROOT)))
   self.assertTrue(all(len(digest)==64 for digest in hashes.values()))
 
 
+SHELL='servers/silk-shell/src/main.rs' # stands for the whole Shell (main.rs and shell/*.rs)
 class ExactTicketSourceContract(unittest.TestCase):
  def source_case(self,path,old,new):
   names=('servers/sexfiles/src/fs_service.rs','crates/sex-app/src/lib.rs',
@@ -63,6 +64,11 @@ class ExactTicketSourceContract(unittest.TestCase):
   with tempfile.TemporaryDirectory()as folder:
    root=Path(folder)
    for name in names:
+    if name==SHELL:
+     # The Shell is several files: copy them all, and change the one that holds `old`.
+     if path==SHELL:gate.shell_source.copy(gate.ROOT,root,old,new)
+     else:gate.shell_source.copy(gate.ROOT,root)
+     continue
     text=(gate.ROOT/name).read_text()
     if name==path:
      self.assertIn(old,text,'mutation must actually change the current source')
@@ -121,7 +127,7 @@ class ExactTicketSourceContract(unittest.TestCase):
   loaded='    unsafe { LOADED_LAUNCHER = by; }\n'
   consumed='    let len = core::mem::take(&mut prepared.1);\n'
   self.source_case(path,guard+loaded+consumed,consumed+guard+loaded)
-  path='servers/silk-shell/src/main.rs';source=(gate.ROOT/path).read_text()
+  path=SHELL;source=(gate.ROOT/gate.shell_source.owner('    if msg.type_id==store::OP_RUN {',gate.ROOT)).read_text()
   start=source.index('    if msg.type_id==store::OP_RUN {')
   end=source.index('        PROGRAM_READING=status==0;',start)
   old=source[start:end]

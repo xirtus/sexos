@@ -13,8 +13,9 @@ for name in ['FONT','FONT_ASCII_5X7']:
  m=re.findall(r'^const '+name+r':.*?^\];',s,re.M|re.S);assert len(m)==1,name;parts+=m
 assert 'reflow_bar(&mut bar,unsafe{FB_W}as usize)'in s
 assert 'sex_pdx::serial_record!("[sexdisplay.clock.presentation]'in s
-assert 'silkbar_model::reflow_chrome(&mut bar,desktop_width()as usize' in(root/'servers/silk-shell/src/main.rs').read_text()
-shell=(root/'servers/silk-shell/src/main.rs').read_text()
+sys.path.insert(0,str(root/'scripts'));import shell_source
+shell=shell_source.flat(root)
+assert 'silkbar_model::reflow_chrome(&mut bar,desktop_width()as usize' in shell
 m=re.findall(r'^fn clamp_position\b.*?^\}',shell,re.M|re.S);assert len(m)==1;parts+=m
 toggle=re.findall(r'^unsafe fn toggle_os_panel\b.*?^\}',shell,re.M|re.S);assert len(toggle)==1
 assert 'let(x,y)=clamp_position(x as i32,y as i32,w,h);'in toggle[0]

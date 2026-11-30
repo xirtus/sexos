@@ -5,6 +5,7 @@ from clock_source_evidence import browser_clock_sources
 from silkbar_clock_gate import source_contract as civil_contract,verify_pixels as civil_pixels
 import argparse,gzip,hashlib,json,math,os,re,shutil,struct,subprocess,time
 from pathlib import Path
+import shell_source
 import https_document_gate as https
 import tls_lifecycle_gate as lifecycle
 import tls_prepare_gate as preparation
@@ -60,7 +61,7 @@ def source_contract(root):
   contract['clock'].update(font_profile='geist-sans-caption-v1',captions=geist_cells.captions(root=root),background=background,color=0 if light*light>=1.05*.05 else 0xffffff,archive_only=True)
   contract['source_sha256']['crates/sex-font/examples/captions.rs']=hashlib.sha256((root/'crates/sex-font/examples/captions.rs').read_bytes()).hexdigest()
  contract['quil_initial']=bytes(match[1],'ascii').decode('unicode_escape').encode('ascii');contract['font']=font_from_source((root/'servers/sexdisplay/src/main.rs').read_text())
- for name in('scripts/tls_responsiveness_gate.py','servers/quil/src/main.rs','crates/silkbar-model/src/lib.rs','scripts/check_quil_ui_pixels.py','scripts/check_document_disk.py','scripts/tls_lifecycle_gate.py','scripts/desktop_focus.py','scripts/desktop_close_gate.py','servers/silk-shell/src/main.rs'):
+ for name in('scripts/tls_responsiveness_gate.py','servers/quil/src/main.rs','crates/silkbar-model/src/lib.rs','scripts/check_quil_ui_pixels.py','scripts/check_document_disk.py','scripts/tls_lifecycle_gate.py','scripts/desktop_focus.py','scripts/desktop_close_gate.py',*shell_source.files(root)):
   contract['source_sha256'][name]=hashlib.sha256((root/name).read_bytes()).hexdigest()
  return contract
 

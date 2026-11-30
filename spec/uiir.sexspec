@@ -158,7 +158,7 @@
       "status": "partial",
       "sources": [
         {
-          "path": "servers/silk-shell/src/main.rs",
+          "path": "servers/silk-shell/src/shell/display_client.rs",
           "anchor": "[linen.snapshot.foreign_reply]"
         },
         {

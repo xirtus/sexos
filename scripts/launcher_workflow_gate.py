@@ -6,6 +6,7 @@ and lifecycle catalogs remain authority; labels and numeric IDs are only joins.
 """
 import argparse,ast,hashlib,json,os,re,shutil,socket,subprocess,threading,time
 from pathlib import Path
+import shell_source
 import clipboard_workflow_gate as input_gate
 import tls_responsiveness_gate as desktop
 from desktop_close_gate import QMP
@@ -40,7 +41,7 @@ def source_contract(root):
         'scripts/browser_gate_viewport.py','scripts/launcher_workflow_gate.py','scripts/tests/test_launcher_workflow_gate.py','scripts/check_launcher_pixels.py',
         'scripts/check_spindle_viewport_pixels.py','scripts/clipboard_workflow_gate.py','scripts/tls_responsiveness_gate.py',
         'scripts/network_contention_gate.py','scripts/check_tcp_capture.py','scripts/check_disk_persistence.py','scripts/check_desktop_pixels.py','crates/sex-pdx/src/desktop_style.rs','servers/quil/src/main.rs','servers/quil/src/view.rs','scripts/check_quil_ui_pixels.py','servers/silk-shell/src/desktop_content.rs','apps/kaleidoscope/src/main.rs')
- sources={name:(root/name).read_text()for name in paths};shell=sources[paths[0]];policy=sources[paths[1]];display=sources[paths[2]];groups=sources[paths[3]];app=sources[paths[5]];bar=sources[paths[9]]
+ sources={name:(root/name).read_text()for name in paths};sources.update(shell_source.read(root));shell=shell_source.flat(root);policy=sources[paths[1]];display=sources[paths[2]];groups=sources[paths[3]];app=sources[paths[5]];bar=sources[paths[9]]
  if not all(label in policy for label in('Open Spindle','Focus Spindle','Restore Spindle','Bring Here Spindle'))or 'launcher_focus_existing('not in shell or '[launcher.action]'not in shell:raise ValueError('truthful exact live launcher action wiring absent')
  if 'g.frame_seen || g.parent_required()'not in groups or '[display.child.parent_gate]'not in display or 'awaiting_parent(surface)'not in display:raise ValueError('exact pre-parent display policy binding absent')
  def constant(source,name):

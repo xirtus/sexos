@@ -5,7 +5,8 @@ TEMP="$(mktemp -d "${TMPDIR:-/tmp}/shell-app-cleanup.XXXXXX")"
 trap 'rm -rf "$TEMP"' EXIT
 python3 - "$ROOT" "$TEMP/production.rs" <<'PY'
 import pathlib,re,sys
-root=pathlib.Path(sys.argv[1]);source=(root/'servers/silk-shell/src/main.rs').read_text()
+root=pathlib.Path(sys.argv[1]);sys.path.insert(0,str(root/'scripts'));import shell_source
+source=shell_source.flat(root)
 assert 'e.target == msg.caller_pd && !e.allows_operation(msg.caller_task,msg.type_id, [msg.arg0,msg.arg1,msg.arg2])' in source
 assert 'if !app_custody::buffer_sender(msg.caller_pd) { continue; }' in source
 parts=[]

@@ -25,6 +25,7 @@
   relay ticket (DENIED) and Term reports the refusal."""
 import argparse,hashlib,json,os,re,shutil,time
 from pathlib import Path
+import shell_source
 from install_program import install
 # A network to refuse: a run Term starts never gets it (chello checks connect is EACCES).
 os.environ.setdefault('SEXOS_GATE_NIC','-netdev user,id=n0 -device e1000e,netdev=n0')
@@ -42,7 +43,7 @@ def denial_sources(root):
  """
  paths=('servers/sexfiles/src/fs_service.rs','crates/sex-app/src/lib.rs',
         'servers/silk-shell/src/main.rs','servers/sexfiles/src/trampoline.rs')
- source={name:(root/name).read_text()for name in paths}
+ source={name:(root/name).read_text()for name in paths};source[paths[2]]=shell_source.flat(root) # the Shell as one text; hashed per file below
  def compact(text):
   # Preserve normal string literals; comment-only copies cannot satisfy a guard.
   text=re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/',
@@ -97,7 +98,7 @@ def denial_sources(root):
    stamped in legacy and forwarded in legacy and legacy.index(stamped)<legacy.index(forwarded)),
  ]
  if not all(ok for _,ok in facts):raise ValueError('legacy relay source contract changed: '+str(facts))
- return {name:hashlib.sha256((root/name).read_bytes()).hexdigest()for name in paths}
+ return {name:hashlib.sha256((root/name).read_bytes()).hexdigest()for name in dict.fromkeys((*paths,*shell_source.files(root)))}
 
 def downstream_denial(trace,launch_start,action_start,end,target,task,source_hashes):
  """Exact negative action window; an enqueue receipt is never launch success."""

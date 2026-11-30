@@ -9,6 +9,7 @@ from clock_source_evidence import browser_clock_sources
 import browser_source_evidence as source_evidence
 import argparse,ast,hashlib,json,math,os,re,shutil,socket,ssl,subprocess,threading,time
 from pathlib import Path
+import shell_source
 import tls_exchange_gate as tls
 import http_content_gate as http
 from desktop_close_gate import QMP
@@ -120,7 +121,7 @@ def palette_source_hashes(root):
    for module in modules:
     path='scripts/'+module.split('.')[0]+'.py'
     if(root/path).is_file()and path not in found:pending.append(path)
- found['servers/silk-shell/src/main.rs']=hashlib.sha256((root/'servers/silk-shell/src/main.rs').read_bytes()).hexdigest()
+ catalog=shell_source.owner('const COMMAND_LIST:',root);found[catalog]=hashlib.sha256((root/catalog).read_bytes()).hexdigest()
  return found
 
 def load_contract(root):

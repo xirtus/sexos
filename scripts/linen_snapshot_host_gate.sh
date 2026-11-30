@@ -6,7 +6,8 @@ TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sexos-linen-snapshot.XXXXXX")"
 trap 'rm -rf "$TEST_DIR"' EXIT
 python3 - "$ROOT_DIR" "$TEST_DIR/production.rs" <<'PY'
 import pathlib,re,sys
-source=(pathlib.Path(sys.argv[1])/'servers/silk-shell/src/main.rs').read_text()
+sys.path.insert(0,str(pathlib.Path(sys.argv[1])/'scripts'));import shell_source
+source=shell_source.flat(sys.argv[1])
 def exact(pattern):
     matches=re.findall(pattern,source,re.M|re.S)
     if len(matches)!=1:raise SystemExit(f'production extraction failed: {pattern}: {len(matches)}')
