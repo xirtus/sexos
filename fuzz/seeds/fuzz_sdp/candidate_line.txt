@@ -1,0 +1,1 @@
+candidate:1 1 UDP 2122252543 198.51.100.20 50001 typ srflx raddr 192.0.2.10 rport 50000

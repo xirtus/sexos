@@ -37,6 +37,17 @@ if command -v cargo-fuzz >/dev/null 2>&1; then
         fuzz_bt_hid_touch
         fuzz_bt_hid_pointer
         fuzz_swingers_rpc
+        fuzz_tls
+        fuzz_dtls
+        fuzz_srtp
+        fuzz_rtp
+        fuzz_sdp
+        fuzz_ice
+        fuzz_wg
+        fuzz_ssh
+        fuzz_dav
+        fuzz_wifi_eapol_sae
+        fuzz_bt_hci_l2cap
     )
     
     for t in "${TARGETS[@]}"; do

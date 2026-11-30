@@ -47,6 +47,21 @@ batik-core = { path = "../crates/batik-core" }
 sex-bt = { path = "../crates/sex-bt" }
 sex-hid-touch = { path = "../crates/sex-hid-touch" }
 sex-torrent = { path = "../crates/sex-torrent" }
+sex-tls = { path = "../crates/sex-tls", features = ["open-web"] }
+sex-dtls = { path = "../crates/sex-dtls" }
+sex-srtp = { path = "../crates/sex-srtp" }
+sex-rtp = { path = "../crates/sex-rtp" }
+sex-sdp = { path = "../crates/sex-sdp" }
+sex-ice = { path = "../crates/sex-ice" }
+sex-wg = { path = "../crates/sex-wg" }
+sex-ssh = { path = "../crates/sex-ssh" }
+sex-dav = { path = "../crates/sex-dav" }
+sex-wifi = { path = "../crates/sex-wifi" }
+rand_chacha = { version = "=0.3.1", default-features = false }
+rand_core = { version = "=0.6.4", default-features = false }
+p256 = { version = "=0.13.2", default-features = false, features = ["arithmetic", "expose-field"] }
+# Pin filetime < 0.2.30 to remain compatible with rust-toolchain.toml (nightly-2026-07-22).
+filetime = "=0.2.29"
 
 [[bin]]
 name = "fuzz_archive"
@@ -207,6 +222,72 @@ doc = false
 [[bin]]
 name = "fuzz_swingers_rpc"
 path = "fuzz_targets/fuzz_swingers_rpc.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_tls"
+path = "fuzz_targets/fuzz_tls.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_dtls"
+path = "fuzz_targets/fuzz_dtls.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_srtp"
+path = "fuzz_targets/fuzz_srtp.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_rtp"
+path = "fuzz_targets/fuzz_rtp.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_sdp"
+path = "fuzz_targets/fuzz_sdp.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_ice"
+path = "fuzz_targets/fuzz_ice.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_wg"
+path = "fuzz_targets/fuzz_wg.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_ssh"
+path = "fuzz_targets/fuzz_ssh.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_dav"
+path = "fuzz_targets/fuzz_dav.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_wifi_eapol_sae"
+path = "fuzz_targets/fuzz_wifi_eapol_sae.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_bt_hci_l2cap"
+path = "fuzz_targets/fuzz_bt_hci_l2cap.rs"
 test = false
 doc = false
 

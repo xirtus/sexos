@@ -1,0 +1,4 @@
+url=https://dav.example.org/dav/
+user=alice
+password=secret
+email=alice@example.org
