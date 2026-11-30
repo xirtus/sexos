@@ -249,6 +249,7 @@ pub struct Link {
     target: Target,
     me: [u8; 6],
     family: Family,
+    msix_rx: bool,
     protected: bool,
     seq: u16,
     /// QoS data (stage X1): sequence numbers count per TID.
@@ -403,7 +404,7 @@ impl Link {
     pub fn replay_split(&self) -> (u32, u32) { (self.late.old, self.late.dup) }
     /// Over the association's (or handshake's) queue, once connected.
     pub fn new(tx: TxQueue, target: Target, me: [u8; 6], family: Family, protected: bool) -> Self {
-        Self { tx, target, me, family, protected, seq: 0x400, qos: target.mode().qos, qos_seq: [0; 8], pn: [[None; 16]; 4], late: Late::EMPTY, sent: 0, tx_ok: 0, tx_failed: 0, tx_last_failure: 0, received: 0, dropped: 0, last_drop: None, malformed: None, malformed_count: 0, dup_flagged: 0, last_unicast: None, rx_stats: RxStats { tid_in: [0; 8], tid_not_decrypted: [0; 8], replays: [0; 8], sw_ok: 0, sw_fail: 0, last_other: None }, ba_bypass: false, replay_check: true, ba_gave_up: 0, down: None,
+        Self { tx, target, me, family, msix_rx: false, protected, seq: 0x400, qos: target.mode().qos, qos_seq: [0; 8], pn: [[None; 16]; 4], late: Late::EMPTY, sent: 0, tx_ok: 0, tx_failed: 0, tx_last_failure: 0, received: 0, dropped: 0, last_drop: None, malformed: None, malformed_count: 0, dup_flagged: 0, last_unicast: None, rx_stats: RxStats { tid_in: [0; 8], tid_not_decrypted: [0; 8], replays: [0; 8], sw_ok: 0, sw_fail: 0, last_other: None }, ba_bypass: false, replay_check: true, ba_gave_up: 0, down: None,
             rekey: None, rekey_messages: 0, rekeyed: 0, rekey_error: None, reply: None, rate_control: RateControl::Off, rate: DATA_RATE,
             multicast: Setup::Wanted, missed_beacons: 0,
             ba: None, ba_command: None, ba_step: BaStep::Idle, addba: None, ba_moved: 0, ba_sessions: 0, ba_declined: 0, ba_flushes: 0 }
@@ -425,6 +426,13 @@ impl Link {
     pub fn me(&self) -> [u8; 6] { self.me }
     pub fn up(&self) -> bool { self.down.is_none() }
     pub fn protected(&self) -> bool { self.protected }
+    pub fn arm_rx_interrupt(&mut self, r: &mut impl Registers) -> bool {
+        self.msix_rx = csr::arm_msix_rx(r, self.family);
+        self.msix_rx
+    }
+    pub fn mask_rx_interrupt(&self, r: &mut impl Registers) {
+        if self.msix_rx { csr::mask_msix_rx(r); }
+    }
     /// Room for another frame on the queue.
     pub fn ready(&self) -> bool { self.up() && (self.tx.queued as usize) < crate::context::TX_SLOTS }
 
@@ -470,10 +478,10 @@ impl Link {
         now: u64, mut slots: Option<&mut ba::Slots>, mut deliver: impl FnMut(&[u8])) -> bool
     {
         if self.down.is_some() { return false; }
-        let cause = r.read(csr::INT);
+        let cause = if self.msix_rx { csr::take_msix_rx(r) } else { r.read(csr::INT) };
         if cause == u32::MAX { self.down = Some(Down::Failed(Failure::Gone)); return false; }
         if cause & (csr::INT_SW_ERR | csr::INT_HW_ERR) != 0 { self.down = Some(Down::Failed(Failure::Crashed { cause })); return false; }
-        if cause != 0 { r.write(csr::INT, cause); }
+        if !self.msix_rx && cause != 0 { r.write(csr::INT, cause); }
         let (family, me, bssid, protected) = (self.family, self.me, self.target.bssid, self.protected);
         let (mut freed, mut gone, mut error, mut rate) = (None, None, None, None);
         let (mut tx_ok, mut tx_failed, mut tx_failure) = (0u64, 0u64, None);

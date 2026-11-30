@@ -61,6 +61,19 @@ pub const INT_FH_RX: u32 = 1 << 31;
 pub const INT_RF_KILL: u32 = 1 << 7;
 pub const HOST_INT_TIMEOUT_DEF: u32 = 0x40;
 
+const MSIX_FH_CAUSES: u32 = 0x2800;
+const MSIX_FH_MASK: u32 = 0x2804;
+const MSIX_HW_CAUSES: u32 = 0x2808;
+const MSIX_HW_MASK: u32 = 0x280c;
+const MSIX_RX_IVAR: u32 = 0x2880;
+pub const MSIX_RX_REGISTERS_END: u64 = MSIX_RX_IVAR as u64 + 4;
+const MSIX_RX_QUEUE_ZERO: u32 = 1;
+const MSIX_FH_ERR: u32 = 1 << 21;
+const MSIX_IVAR_MANUAL_CLEAR: u32 = 1 << 7;
+const UREG_CHICK_AX210: u32 = 0xd0_5c00;
+const UREG_CHICK_MSI: u32 = 1 << 24;
+const UREG_CHICK_MSIX: u32 = 1 << 25;
+
 pub const UREG_CPU_INIT_RUN: u32 = 0xa0_5c44;
 pub const HPM_DEBUG: u32 = 0xa0_3440;
 pub const HPM_MAC_LTR_CSR: u32 = 0xa0_348c;
@@ -80,6 +93,48 @@ pub trait Registers {
     fn write(&mut self, offset: u32, value: u32);
     fn set(&mut self, offset: u32, bits: u32) { let v = self.read(offset); self.write(offset, v | bits); }
     fn clear(&mut self, offset: u32, bits: u32) { let v = self.read(offset); self.write(offset, v & !bits); }
+}
+
+/// Route the sole RFH receive queue to PCI MSI-X table entry zero on AX210.
+/// Keep unused hardware causes masked. The live ring poll acknowledges Q0
+/// explicitly and also checks firmware errors while the notification is masked.
+/// Register definitions and the IVAR setup match Linux iwlwifi v6.14's
+/// `iwl_pcie_conf_msix_hw` and `iwl_pcie_map_rx_causes`.
+pub fn arm_msix_rx(r: &mut impl Registers, family: Family) -> bool {
+    if family != Family::Ax210 || !nic_lock(r) { return false; }
+    let mode = read_prph(r, family, UREG_CHICK_AX210);
+    if mode == u32::MAX {
+        nic_unlock(r);
+        return false;
+    }
+    r.write(MSIX_FH_MASK, u32::MAX);
+    r.write(MSIX_HW_MASK, u32::MAX);
+    let ivar = r.read(MSIX_RX_IVAR);
+    r.write(MSIX_RX_IVAR, (ivar & !0xff) | MSIX_IVAR_MANUAL_CLEAR);
+    write_prph(r, family, UREG_CHICK_AX210, (mode & !UREG_CHICK_MSI) | UREG_CHICK_MSIX);
+    nic_unlock(r);
+    r.write(INT_MASK, 0);
+    r.write(MSIX_FH_CAUSES, MSIX_RX_QUEUE_ZERO);
+    r.write(MSIX_FH_MASK, !MSIX_RX_QUEUE_ZERO);
+    true
+}
+
+pub fn mask_msix_rx(r: &mut impl Registers) {
+    r.write(MSIX_FH_MASK, u32::MAX);
+    r.write(MSIX_FH_CAUSES, MSIX_RX_QUEUE_ZERO);
+}
+
+/// Clear the queue's cause before draining DMA. Translate errors into the
+/// legacy cause bits the link's existing recovery path uses.
+pub fn take_msix_rx(r: &mut impl Registers) -> u32 {
+    let fh = r.read(MSIX_FH_CAUSES);
+    let hw = r.read(MSIX_HW_CAUSES);
+    if fh == u32::MAX || hw == u32::MAX { return u32::MAX; }
+    let handled = fh & (MSIX_RX_QUEUE_ZERO | MSIX_FH_ERR);
+    if handled != 0 { r.write(MSIX_FH_CAUSES, handled); }
+    let err = hw & (INT_SW_ERR | INT_HW_ERR);
+    if err != 0 { r.write(MSIX_HW_CAUSES, err); }
+    err | if fh & MSIX_FH_ERR != 0 { INT_SW_ERR } else { 0 }
 }
 
 /// Stops a running chip so it can be started again from the beginning (`iwx_stop_device`
