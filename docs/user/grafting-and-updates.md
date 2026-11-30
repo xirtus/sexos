@@ -1,6 +1,6 @@
-# Installation, Boot & Updates
+# Grafting, Boot & Updates
 
-SexOS is designed to boot natively on bare-metal x86-64 hardware or inside virtual machines. It features a modern UEFI bootloader (Limine), early-boot hardware discovery (**Tantalize**), non-destructive disk installation, and atomic dual-slot (A/B) system updates.
+SexOS is designed to boot natively on bare-metal x86-64 hardware or inside virtual machines. It features a modern UEFI bootloader (Limine), early-boot hardware discovery (**Tantalize**), non-destructive grafting onto disk, and atomic dual-slot (A/B) system updates.
 
 ![Spindle Session](assets/spindle-session.png)
 *Early Spindle session displaying system verification, boot facts, and storage readiness.*
@@ -32,31 +32,33 @@ To run SexOS with full hardware memory isolation:
 
 ---
 
-## Installing to Disk
+## Grafting onto Disk
 
-SexOS can install directly to NVMe or SATA drives without wiping your existing operating systems.
+SexOS grafts directly onto NVMe or SATA drives without wiping your existing operating systems. Like an arborist's graft, it joins the disk you already have instead of replacing it.
+
+(`install` still works as an old name for `graft`.)
 
 ### 1. Safety Dry Run
 Launch **[Spindle](apps/spindle.md)** (`Super+Enter`) and run:
 ```text
-install
+graft
 ```
-Without parameters, `install` performs a non-destructive dry run:
+Without parameters, `graft` performs a non-destructive dry run:
 - Detects existing disk partition tables (GPT).
 - Discovers existing operating systems (Windows, Linux, macOS).
-- Formats a proposed partition plan to install SexOS beside other systems.
+- Formats a proposed partition plan to graft SexOS beside other systems.
 
-### 2. Executing Installation
-To apply the plan and install SexOS:
+### 2. Grafting
+To apply the plan and graft SexOS:
 ```text
-install go              # Installs SexOS beside existing operating systems
-install go 64           # Reserves a dedicated 64 GiB partition for SexOS
-install go 64 /custom.img  # Writes a specific fetched system image
+graft go                # Grafts SexOS beside existing operating systems
+graft go 64             # Reserves a dedicated 64 GiB partition for SexOS
+graft go 64 /custom.img  # Writes a specific fetched system image
 ```
-When installation finishes:
+When the graft finishes:
 1. SexOS writes the system into the primary boot slot.
 2. An EFI boot entry named `SexOS` is registered in the NVMe/SATA UEFI NVRAM.
-3. Remove the USB flash drive and restart your computer.
+3. Remove the USB flash drive and reboot your computer.
 
 ---
 

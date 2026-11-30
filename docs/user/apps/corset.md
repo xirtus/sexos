@@ -1,6 +1,6 @@
 # Corset (Disks & Partitions)
 
-> **Identity Note**: **Corset** (`crates/corset-core`, Spindle `disk` / `disk-stat` / `install`, `apps/files`, `/bin/loom`) is the SexOS disk layout, partition editing, filesystem formatting, and storage health suite. Named after the shaping garment in adherence to the project's fabric theme, Corset acts as the user-facing interface to **BDSM** (Block Device Storage Manager).
+> **Identity Note**: **Corset** (`crates/corset-core`, Spindle `disk` / `disk-stat` / `graft`, `apps/files`, `/bin/loom`) is the SexOS disk layout, partition editing, filesystem formatting, and storage health suite. Named after the shaping garment in adherence to the project's fabric theme, Corset acts as the user-facing interface to **BDSM** (Block Device Storage Manager).
 
 **Corset** provides robust, non-destructive partition management, multi-filesystem formatting, NVMe and ATA SMART health telemetry, and encrypted volume configuration. Whether partitioning a fresh NVMe SSD, inspecting external USB media in **[Loom](loom.md)**, checking storage health diagnostics, or managing BDSM encryption at rest, Corset ensures data safety with strict alignment guards and overlap refusal.
 
@@ -19,8 +19,8 @@ Spindle provides native disk inspection and maintenance commands:
 disk                # Stage coherent snapshot and list all block devices and partitions
 disk-stat <ID>      # Display detailed geometry, sector counts, and UUID for partition ID
 df                  # Report filesystem capacity, used space, and free sectors
-install             # Preview installation plan beside other operating systems
-install go [GIB]    # Execute GPT partitioning and install SexOS to target drive
+graft               # Preview the graft plan beside other operating systems
+graft go [GIB]      # Execute GPT partitioning and graft SexOS to target drive
 mount /media/NAME   # Mount a removable storage volume
 unmount NAME        # Flush dirty buffers and cleanly unmount removable media
 ```

@@ -341,7 +341,7 @@ impl Extensions {
 impl Browser {
     /// Downloads a package from `url` and installs it. Returns the new extension's id.
     fn install_extension(&mut self, url: &str) -> Result<String, String> {
-        self.status = Some("Installing extension…");
+        self.status = Some("Grafting extension…");
         self.draw();
         let bytes = self.fetch_up_to(url, PACKAGE_MAX).map(|(_, b)| self.buf[b].to_vec()).map_err(|w| String::from(core::str::from_utf8(w).unwrap_or("download failed")));
         self.buf = Vec::new();
@@ -387,8 +387,8 @@ impl Browser {
             let v = decode(v);
             match k {
                 "install" if !v.is_empty() => match self.install_extension(&v) {
-                    Ok(id) => note = alloc::format!("<p style='color:#137333'>Installed <b>{}</b>.</p>", esc(&id)),
-                    Err(why) => { sex_pdx::serial_record!("[web.extension.install_failed] why={} url={}", why, v); note = alloc::format!("<p style='color:#b3261e'>Could not install: {}</p>", esc(&why)) }
+                    Ok(id) => note = alloc::format!("<p style='color:#137333'>Grafted <b>{}</b>.</p>", esc(&id)),
+                    Err(why) => { sex_pdx::serial_record!("[web.extension.install_failed] why={} url={}", why, v); note = alloc::format!("<p style='color:#b3261e'>Could not graft: {}</p>", esc(&why)) }
                 },
                 "toggle" => {
                     if let Some(e) = self.extensions.list.iter_mut().find(|e| e.id == v) { e.enabled = !e.enabled; sex_pdx::serial_record!("[web.extension.toggle] id={} enabled={}", e.id, e.enabled as u8); }
@@ -428,13 +428,13 @@ impl Browser {
             }
             rows.push_str(&alloc::format!(
                 "<li style='margin:10px 0'><b>{}</b> {} <span style='color:#5f6368'>MV{}</span><br>{}<br><span style='color:#5f6368'>{}</span><br>\
-                 <a href='about:extensions?toggle={}'>{}</a>{} · <a href='about:extensions?remove={}'>Remove</a></li>",
+                 <a href='about:extensions?toggle={}'>{}</a>{} · <a href='about:extensions?remove={}'>Prune</a></li>",
                 esc(&m.name), esc(&m.extension_version), m.version, esc(&m.description), what, esc(&e.id), if e.enabled { "Turn off" } else { "Turn on" }, pages, esc(&e.id)));
         }
         if rows.is_empty() { rows.push_str("<li>None yet.</li>"); }
         alloc::format!(
             "<title>Extensions</title><body style='margin:24px;font-size:15px;font-family:sans-serif'><h1>Extensions</h1>{}\
-             <form action='about:extensions'><p>Install from a .crx or .zip address:<br><input name='install' size='50'> <button>Install</button></p></form>\
+             <form action='about:extensions'><p>Graft from a .crx or .zip address:<br><input name='install' size='50'> <button>Graft</button></p></form>\
              <ul style='list-style:none;padding:0'>{}</ul>",
             note, rows)
     }

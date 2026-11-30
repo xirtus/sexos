@@ -130,12 +130,26 @@ The themes:
 - **Romance and love.** Qupid, the media player.
 - **Psychedelic.** Kaleidoscope, the browser.
 - **Sex puns.** sexdrive (storage drivers), BDSM (the Block Device Storage Manager), sexfiles,
-  sexnet, sexshop (the app store).
+  sexnet, Patchwork (the app store, program `sexshop`).
 
 When a newer program and an older themed one do the same job, the better implementation
 keeps the themed name and absorbs the other's features and plans. The loser is removed,
 not kept beside it. Renamed programs keep their old command as an alias in Spindle for a
 while, so scripts and habits keep working; aliases are dropped once nothing uses them.
+
+### Words for putting software on and upgrading it
+
+Set by Andreas on 2026-11-29. What the person sees uses these words; code, ABI and
+on-disk names may keep older ones until a rename is cheap and safe.
+
+- **Graft** replaces "install" everywhere: putting SexOS on a disk, adding a program or
+  package, a browser extension, a Kodi add-on. "Graft" is what an arborist does in a living
+  system: join a new part to what is already growing. Forms: graft, grafted, grafting.
+  Taking a grafted program, package or extension off is **Prune** (not "uninstall" or
+  "remove"). The old `install`, `remove` and `uninstall` commands stay as aliases.
+- **Hotswap** is a kernel or system upgrade that needs no reboot.
+- Not used: "inject", "hotwire".
+- Say **Reboot**, not "Restart".
 
 ### Canon names and roles
 
@@ -153,7 +167,7 @@ while, so scripts and habits keep working; aliases are dropped once nothing uses
 | Mesh | The capability graph and the system overview | silk-shell |
 | Kaleidoscope | The browser | `apps/web` (to become `apps/kaleidoscope`) |
 | Qupid | The media player and its music library (`--library`) | `apps/play`, program `/bin/qupid` |
-| sexshop | The app store | `apps/store` (to become the `sexshop` program) |
+| Patchwork | The app store (was sexshop until 2026-11-29) | `apps/store`, program `sexshop` |
 | sexfiles | The filesystem service | `servers/sexfiles` |
 | sexnet | The network service (TCP/IP, DNS, Wi-Fi, Ethernet) | `servers/sexnet` |
 | sexdrive | Storage drivers (NVMe, AHCI, VMD) | `apps/sexdrive`, `servers/sexdrive` |
