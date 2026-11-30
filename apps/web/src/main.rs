@@ -1697,8 +1697,9 @@ impl Browser {
             if let Err(sex_js::Error::Trapped(why)) = &r { sex_pdx::serial_record!("[web.script] trapped={}", why); break; }
         }
         sex_pdx::serial_record!("[web.script.ready.begin] count={}", scripts.len());
+        let ready_started = sex_pdx::get_ticks();
         let _ = script.dispatch("ready");
-        sex_pdx::serial_record!("[web.script.ready.end] ticks={}", sex_pdx::get_ticks().saturating_sub(started));
+        sex_pdx::serial_record!("[web.script.ready.end] ticks={}", sex_pdx::get_ticks().saturating_sub(ready_started));
         self.code_store.later(&self.code_cache.borrow());
         #[cfg(feature = "baseline-jit")]
         {
