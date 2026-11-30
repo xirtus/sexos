@@ -183,6 +183,7 @@ unsafe fn send_speech() {
 pub(crate) fn title(sid: u64, buf: &mut [u8; 16]) -> Result<usize, bool> {
     if sid == 200 { return Ok(reader::join(&[b"Linen"], buf)); }
     let row = app_catalog::INCARNATIONS.iter().find(|r| r.surface == sid || r.shell_surface == Some(sid)).ok_or(false)?;
+    let mut launched = [0u8; 16];
     let name: &[u8] = match row.app {
         app_catalog::App::Quil => b"Quil",
         app_catalog::App::Spindle => b"Spindle",
@@ -190,8 +191,14 @@ pub(crate) fn title(sid: u64, buf: &mut [u8; 16]) -> Result<usize, bool> {
         app_catalog::App::Program => {
             let task = crate::running_task(row.target).ok_or(false)?;
             let titles = unsafe { &*core::ptr::addr_of!(TITLES) };
-            let t = titles.iter().find(|t| t.0 == sid && t.1 == row.target && t.2 == task && t.4 != 0).ok_or(true)?;
-            &t.3[..t.4 as usize]
+            match titles.iter().find(|t| t.0 == sid && t.1 == row.target && t.2 == task && t.4 != 0) {
+                Some(t) => &t.3[..t.4 as usize],
+                // Not named yet: its program's name, as its title bar shows (else wait).
+                None => {
+                    launched = unsafe { crate::bg_apps_glue::launch_title(row.target) }.ok_or(true)?;
+                    &launched[..launched.iter().position(|b| *b == 0).unwrap_or(16)]
+                }
+            }
         }
     };
     Ok(reader::join(&[name], buf))
