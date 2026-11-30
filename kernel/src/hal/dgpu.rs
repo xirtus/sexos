@@ -235,15 +235,28 @@ fn wake_port_trace(o: &Off, phase: &str) {
         phase, o.port, pm_state(o.port), rd(o.port, 0x18), link, exists(o.gpu) as u8);
 }
 
+/// Finish the parent's platform and native PCI transition before child firmware runs.
+fn restore_port(o: &mut Off) -> bool {
+    if !o.port_d3 { return true; }
+    let Some(h) = o.port_saved.as_ref() else { return false };
+    if !exists(o.port) { return false; }
+    set_pm_state(o.port, 0);
+    stall_us(10_000);
+    restore(o.port, h);
+    wake_port_trace(o, "port_restored");
+    if pm_state(o.port).is_some_and(|state| state != 0) || rd(o.port, 0x18) & 0x00ff_ffff != h[6] & 0x00ff_ffff {
+        return false;
+    }
+    o.port_d3 = false;
+    true
+}
+
 /// Back to D0 with the configuration restored, once the ACPI service has turned the
 /// power resources back on. False if it does not come back.
 fn power_on(o: &mut Off) -> bool {
     wake_port_trace(o, "after_aml");
-    if o.port_d3 {
-        if let Some(h) = o.port_saved.as_ref() { set_pm_state(o.port, 0); stall_us(10_000); restore(o.port, h); }
-        o.port_d3 = false;
-        wake_port_trace(o, "port_restored");
-    }
+    // Older ACPI services perform one combined restore after all AML.
+    if !restore_port(o) { return false; }
     // After D3cold the link retrains: up to a second before the device answers.
     let mut waited = 0;
     while !exists(o.gpu) && waited < 1_000 { stall_us(1_000); waited += 1; }
@@ -276,7 +289,7 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
         w::DGPU_INFO => {
             let mut words = [0u64; 2];
             for (i, b) in o.chain.iter().take(8).enumerate() { words[i / 4] |= pack(*b) << ((i % 4) * 16); }
-            [w::OK, pack(o.gpu) | (o.port_alone as u64) << 16 | (o.chain.len().min(8) as u64) << 20 | (o.vendor as u64) << 32,
+            [w::OK, pack(o.gpu) | (o.port_alone as u64) << 16 | w::DGPU_INFO_PORT_D0 | (o.chain.len().min(8) as u64) << 20 | (o.vendor as u64) << 32,
              words[0], words[1], o.device as u64]
         }
         w::DGPU_PORT_D3 if o.port_alone && !o.on => {
@@ -284,6 +297,10 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
             stall_us(10_000);
             o.port_d3 = true;
             [w::OK, 0, 0, 0, 0]
+        }
+        w::DGPU_PORT_D0 if o.port_alone && !o.on => {
+            wake_port_trace(o, "parent_aml");
+            [if restore_port(o) { w::OK } else { w::UNAVAILABLE }, 0, 0, 0, 0]
         }
         w::DGPU_DONE => { o.cold = arg2 > 0 && arg3 != 0; [w::OK, 0, 0, 0, 0] }
         w::DGPU_RESTORE if !o.on => {

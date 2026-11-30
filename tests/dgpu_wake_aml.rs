@@ -1,8 +1,34 @@
 // Test actual sexacpi wake dispatch with a resource that reports stale/on, off, or unknown.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
 type AmlName = &'static str;
 struct Aml { state: Option<bool> }
+struct Gpu { index: usize, port_alone: bool, port_d0_supported: bool }
+struct Parked { g: Gpu, port_node: Option<AmlName>, gpu_node: Option<AmlName> }
+mod w {
+    pub const OK: u64 = 0;
+    pub const UNAVAILABLE: u64 = 5;
+    pub const DGPU_RESTORE: u64 = 3;
+    pub const DGPU_PORT_D0: u64 = 5;
+}
+thread_local! {
+    static PORT_READY: Cell<bool> = const { Cell::new(false) };
+    static REJECT_PORT: Cell<bool> = const { Cell::new(false) };
+    static CHILD_REACHED: Cell<bool> = const { Cell::new(false) };
+}
+fn bounded<R>(f: impl FnOnce() -> R) -> R { f() }
+fn dgpu(op: u64, _: usize, _: u64, _: u64) -> [u64; 5] {
+    match op {
+        w::DGPU_PORT_D0 if REJECT_PORT.get() => [w::UNAVAILABLE, 0, 0, 0, 0],
+        w::DGPU_PORT_D0 => { PORT_READY.set(true); [w::OK, 0, 0, 0, 0] }
+        w::DGPU_RESTORE => {
+            PORT_READY.set(true); // An older combined restore enables the bridge here.
+            let on = u64::from(CHILD_REACHED.get());
+            [w::OK, on, on, 0, 0]
+        }
+        _ => panic!("unexpected firmware op"),
+    }
+}
 static DENIED: AtomicU64 = AtomicU64::new(0);
 thread_local! { static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; }
 macro_rules! serial_println {
@@ -25,7 +51,7 @@ fn eval_result(_: &Aml, node: &AmlName, method: &str, _: Vec<()>) -> Result<Opti
         ("PEG1", "_PS3") => Ok(Some(())),
         ("PG00", "_OFF") | ("PG00", "_ON") => Err("mock firmware error"),
         ("PEG1", "_PS0") => Ok(None),
-        ("PEGP", "_PS0") => Ok(Some(())),
+        ("PEGP", "_PS0") => { CHILD_REACHED.set(PORT_READY.get()); Ok(Some(())) },
         _ => panic!("unexpected AML method"),
     }
 }
@@ -80,4 +106,38 @@ fn already_off_skips_the_rail_call_and_post_read() {
     LOG.with_borrow(|log| assert_eq!(log, &[
         "[gpu.park] PEG1._PS3 result=ok refused=0",
         "[gpu.park] resource=PG00 sta_before=0 call_off=0"]));
+}
+
+fn parked() -> Parked {
+    Parked { g: Gpu { index: 0, port_alone: true, port_d0_supported: true },
+             port_node: Some("PEG1"), gpu_node: Some("PEGP") }
+}
+
+#[test]
+fn endpoint_method_can_access_its_parent_before_endpoint_restore() {
+    let p = parked();
+    assert_eq!(restore_gpu(&Aml { state: Some(true) }, &p), [w::OK, 1, 1, 0, 0]);
+}
+
+#[test]
+fn rejected_parent_prevents_child_method_and_endpoint_restore() {
+    REJECT_PORT.set(true);
+    let p = parked();
+    assert_eq!(restore_gpu(&Aml { state: Some(true) }, &p)[0], w::UNAVAILABLE);
+    assert!(!PORT_READY.get());
+    LOG.with_borrow(|log| assert!(!log.iter().any(|s| s.contains("PEGP._PS0"))));
+}
+
+#[test]
+fn unadvertised_or_shared_port_uses_existing_combined_path() {
+    for (dedicated, supported) in [(false, true), (true, false)] {
+        PORT_READY.set(false);
+        let mut p = parked();
+        p.g.port_alone = dedicated;
+        p.g.port_d0_supported = supported;
+        if !dedicated { p.port_node = None; }
+        let r = restore_gpu(&Aml { state: Some(true) }, &p);
+        assert_eq!(r, [w::OK, 0, 0, 0, 0]);
+        assert!(PORT_READY.get());
+    }
 }

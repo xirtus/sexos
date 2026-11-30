@@ -14,7 +14,7 @@ class DgpuPower(unittest.TestCase):
         source = (ROOT / "kernel/src/hal/dgpu.rs").read_text()
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
-            functions = re.findall(r"^fn (?:prepare|park_saved|bars_restored|power_on)\(.*?^}", source, re.M | re.S)
+            functions = re.findall(r"^fn (?:prepare|park_saved|bars_restored|restore_port|power_on)\(.*?^}", source, re.M | re.S)
             production = work / "power.rs"
             production.write_text("\n".join(functions))
             binary = work / "dgpu_power"
@@ -28,7 +28,7 @@ class DgpuPower(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             production = work / "aml.rs"
-            production.write_text("\n".join(re.findall(r"^fn (?:power_method|state_label|acpi_on|acpi_off)\(.*?^}", source, re.M | re.S)))
+            production.write_text("\n".join(re.findall(r"^fn (?:power_method|state_label|acpi_on|acpi_off|restore_gpu)\(.*?^}", source, re.M | re.S)))
             binary = work / "dgpu_wake_aml"
             subprocess.run(["rustc", "--edition=2021", "--test", str(ROOT / "tests/dgpu_wake_aml.rs"),
                             "-o", str(binary)], check=True, env={**os.environ, "DGPU_WAKE_AML_SOURCE": str(production)})

@@ -7,31 +7,32 @@ impl std::fmt::Display for Bdf {
 }
 const GPU: Bdf = Bdf { bus: 1, dev: 0, func: 0 };
 const AUDIO: Bdf = Bdf { func: 1, ..GPU };
+fn slot(f: Bdf) -> usize { if f.bus == 0 { 2 } else { f.func } }
 const BAR: u32 = 0xa0000000;
 
 #[derive(Default)]
 struct Config {
-    present: [bool; 2],
-    power: [u32; 2],
-    headers: [[u32; 16]; 2],
+    present: [bool; 3],
+    power: [u32; 3],
+    headers: [[u32; 16]; 3],
     ignored: Option<(Bdf, usize)>,
 }
 thread_local! { static CONFIG: RefCell<Config> = RefCell::new(Config::default()); }
-fn exists(f: Bdf) -> bool { CONFIG.with_borrow(|c| c.present[f.func]) }
-fn pm_state(f: Bdf) -> Option<u32> { exists(f).then(|| CONFIG.with_borrow(|c| c.power[f.func])) }
+fn exists(f: Bdf) -> bool { CONFIG.with_borrow(|c| c.present[slot(f)]) }
+fn pm_state(f: Bdf) -> Option<u32> { exists(f).then(|| CONFIG.with_borrow(|c| c.power[slot(f)])) }
 fn set_pm_state(f: Bdf, state: u32) {
-    if exists(f) { CONFIG.with_borrow_mut(|c| c.power[f.func] = state); }
+    if exists(f) { CONFIG.with_borrow_mut(|c| c.power[slot(f)] = state); }
 }
 fn rd(f: Bdf, offset: u8) -> u32 {
-    CONFIG.with_borrow(|c| c.headers[f.func][offset as usize / 4])
+    CONFIG.with_borrow(|c| c.headers[slot(f)][offset as usize / 4])
 }
 fn functions(_: u8, _: u8) -> Vec<Bdf> { [GPU, AUDIO].into_iter().filter(|f| exists(*f)).collect() }
-fn save(f: Bdf) -> [u32; 16] { CONFIG.with_borrow(|c| c.headers[f.func]) }
+fn save(f: Bdf) -> [u32; 16] { CONFIG.with_borrow(|c| c.headers[slot(f)]) }
 fn restore(f: Bdf, header: &[u32; 16]) {
     CONFIG.with_borrow_mut(|c| {
-        if c.present[f.func] {
+        if c.present[slot(f)] {
             for (i, value) in header.iter().enumerate() {
-                if c.ignored != Some((f, i)) { c.headers[f.func][i] = *value; }
+                if c.ignored != Some((f, i)) { c.headers[slot(f)][i] = *value; }
             }
         }
     });
@@ -47,7 +48,7 @@ struct Off {
 include!(env!("DGPU_POWER_SOURCE"));
 
 fn parked() -> Off {
-    CONFIG.with_borrow_mut(|c| *c = Config { present: [true; 2], power: [3; 2], ..Config::default() });
+    CONFIG.with_borrow_mut(|c| *c = Config { present: [true; 3], power: [3; 3], ..Config::default() });
     let mut header = [0; 16];
     header[4] = BAR;
     Off { gpu: GPU, port: Bdf { bus: 0, dev: 1, func: 0 }, port_saved: None, port_alone: false, port_d3: false,
@@ -120,4 +121,25 @@ fn io_and_legacy_memory_reserved_bits_do_not_hide_address_errors() {
     assert!(bars_restored(GPU, &o.saved[0].1));
     CONFIG.with_borrow_mut(|c| c.headers[GPU.func][6] ^= 4);
     assert!(!bars_restored(GPU, &o.saved[0].1));
+}
+
+#[test]
+fn bridge_routing_failure_blocks_the_child_and_can_retry() {
+    let mut o = parked();
+    let mut bridge = [0u32; 16];
+    bridge[6] = 0x0001_0100; // primary 0, secondary 1, subordinate 1
+    o.port_saved = Some(bridge);
+    o.port_d3 = true;
+    CONFIG.with_borrow_mut(|c| c.ignored = Some((o.port, 6)));
+    assert!(!restore_port(&mut o));
+    assert!(o.port_d3);
+    assert_eq!(pm_state(GPU), Some(3));
+    assert!(!power_on(&mut o)); // Combined restore also fails closed.
+    CONFIG.with_borrow_mut(|c| c.ignored = None);
+    assert!(restore_port(&mut o));
+    assert!(!o.port_d3);
+    assert_eq!(pm_state(o.port), Some(0));
+    assert_eq!(rd(o.port, 0x18), bridge[6]);
+    assert_eq!(pm_state(GPU), Some(3));
+    assert!(power_on(&mut o));
 }

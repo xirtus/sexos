@@ -241,7 +241,11 @@ ACPI_AUX_COHORTS=(
  # Wake diagnostics leave the ACPI wait loop unchanged.
  ('51248636fd84d37b0266a1e2109c8d1e6c0e426bc0ba70d11e81b271ee4e6227','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
  # Bounded AML operand receipts leave the wait loop unchanged.
- ('57a3f670f326c078ccaf0cdb953bbaa686506a545cb394ed13f83581a9ace225','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'))
+ ('57a3f670f326c078ccaf0cdb953bbaa686506a545cb394ed13f83581a9ace225','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
+ # Parent-before-child PCI wake; ACPI wait loop unchanged.
+ ('a16452f5212bbf1b776adfa63ab97b106283fcdcea2c91c4df195ae0630e1dab','dd0553eb9928f58057c686be00ab3e42e07bc76b7b62b31c121f94449e9070e1'),
+ # v73 with the split bridge restore; ACPI wait loop unchanged.
+ ('6f4e4a8427fadf3ffd43cdfb05dbcfc124a73df8937b7f252b5ab319013e6e03','dd0553eb9928f58057c686be00ab3e42e07bc76b7b62b31c121f94449e9070e1'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')
