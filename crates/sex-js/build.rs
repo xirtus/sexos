@@ -8,7 +8,7 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(sexjs_native)");
     println!("cargo:rerun-if-env-changed=SEXJS_NATIVE");
-    for f in ["quickjs.wasm", "native/rt.c", "native/include"] { println!("cargo:rerun-if-changed={f}"); }
+    for f in ["quickjs.wasm", "native/rt.c", "native/instance.h", "native/include"] { println!("cargo:rerun-if-changed={f}"); }
     let target = env::var("TARGET").unwrap_or_default();
     let sex = target.contains("sex");
     let want = env::var("SEXJS_NATIVE").ok();
@@ -51,6 +51,9 @@ fn main() {
         let obj = out.join(name);
         let mut cc = Command::new("clang");
         if mac_arm { cc.arg(format!("--target={target}")).arg("-DSEXJS_HOST_SETJMP=1"); }
+        if mac_arm && src == c {
+            cc.args(["-include", "native/instance.h", "-DSEXJS_CACHE_DEPTH=1"]);
+        }
         if custom_pages { cc.arg("-DSEXJS_WASM_CUSTOM_PAGES=1"); }
         if sex {
             // C99: no thread-locals (a page's engine runs on one thread).
