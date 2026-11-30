@@ -143,7 +143,11 @@ fn stream(args: &[String]) {
         }
     }
     let source = source.unwrap_or_else(|| usage());
-    let _ = std::fs::create_dir_all(&dir);
+    let created = std::fs::create_dir_all(&dir);
+    if dir.to_str().is_some_and(|name| name.starts_with("@/data/brootlite/swarm-")) {
+        say(&format!("[swingers.stream.directory] scoped=1 directory={} create_error={:?}",
+            std::fs::metadata(&dir).is_ok_and(|stat| stat.is_dir()), created.err().map(|e| e.kind())));
+    }
     let peer_id = PeerId::generate(false, &mut |b: &mut [u8]| random(b));
     let mut client = net::Client::new(bt_port, dir, peer_id, false);
     if dht { client.enable_dht(dht_nodes, routers); }

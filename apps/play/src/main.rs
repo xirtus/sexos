@@ -141,6 +141,7 @@ impl HttpSource {
         };
         // A signed media URL can permit GET only. The first piece is both the
         // probe and the decoder's initial data, including after a redirect.
+        if source.torrent.is_some() { sex_pdx::serial_record!("[play.torrent.probe]"); }
         source.fetch_piece(0)?;
         // Build a small lead before starting the playback clock. An origin that
         // cannot prefetch must not delay opening beyond this startup allowance.
@@ -240,12 +241,17 @@ impl HttpSource {
                 let available = torrent.available(at);
                 if available > 0 {
                     self.cache.resize(available.min(CACHE as u64) as usize, 0);
-                    if let Ok(n) = files::read_at(window, &torrent.path, at, &mut self.cache) {
-                        if n == self.cache.len() {
+                    match files::read_at(window, &torrent.path, at, &mut self.cache) {
+                        Ok(n) if n == self.cache.len() => {
+                            if self.local_reads == 0 {
+                                sex_pdx::serial_record!("[play.torrent.local] first_read={} at={}", n, at);
+                            }
                             self.cache_at = at;
                             self.local_reads += 1;
                             return Ok(());
                         }
+                        Ok(n) => sex_pdx::serial_record!("[play.torrent.fallback] reason=short_read at={} want={} got={}", at, self.cache.len(), n),
+                        Err(code) => sex_pdx::serial_record!("[play.torrent.fallback] reason=file_read code={} at={}", code, at),
                     }
                     self.cache.clear();
                     self.torrent = None;
@@ -277,14 +283,22 @@ impl HttpSource {
             match reply {
                 Ok(resp) if receipt && resp.head.status == 200 => {
                     let total = self.torrent.as_mut().and_then(|t| t.accept(&resp.body, at, self.len, sex_pdx::fs::PATH_BYTES));
-                    if let Some(total) = total { self.len = Some(total); } else { self.torrent = None; }
+                    if let Some(total) = total { self.len = Some(total); } else {
+                        sex_pdx::serial_record!("[play.torrent.fallback] reason=invalid_receipt at={} bytes={}", at, resp.body.len());
+                        self.torrent = None;
+                    }
                     continue;
                 }
                 Ok(ref resp) if receipt && !matches!(resp.head.status, 503 | 507) => {
+                    sex_pdx::serial_record!("[play.torrent.fallback] reason=http status={}", resp.head.status);
                     self.torrent = None;
                     continue;
                 }
-                Err(_) if receipt => { self.torrent = None; continue; }
+                Err(sex_app::net::Error::TooLarge) if receipt => {
+                    sex_pdx::serial_record!("[play.torrent.fallback] reason=oversize_receipt");
+                    self.torrent = None;
+                    continue;
+                }
                 Ok(resp) if resp.head.is_redirect() => {
                     if redirects >= 6 { return Err("Too many stream redirects.".into()); }
                     let next = resp.head.get("location").and_then(|loc| sex_fetch::join(&self.url, loc))

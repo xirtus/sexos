@@ -236,6 +236,9 @@ impl Client {
             busy |= self.pump(now);
             while let Ok(d) = self.done_rx.try_recv() { self.done(d); busy = true; }
             busy |= crate::remote::pump(self);
+            // PieceDone marks the hash verified before its queued write runs.
+            // Publish the readable span only after those writes have completed.
+            if self.stream_http.is_some() { self.drain(); }
             busy |= crate::stream_http::pump(self);
             busy |= self.dht_pump(now);
             if now >= last_tick + 50 { last_tick = now; let a = self.session.on_tick(now); self.queue.extend(a); self.announce(now); }

@@ -34,6 +34,7 @@ struct StreamConn {
     out: Vec<u8>,
     state: ConnState,
     report_wait: bool,
+    ready_only: bool,
 }
 
 pub struct HttpStreamServer {
@@ -47,6 +48,7 @@ pub struct HttpStreamServer {
     planner: Option<Planner>,
     last_deadlines: Millis,
     conns: Vec<StreamConn>,
+    last_ready_status: u16,
 }
 
 impl HttpStreamServer {
@@ -65,6 +67,7 @@ impl HttpStreamServer {
             planner: None,
             last_deadlines: 0,
             conns: Vec::new(),
+            last_ready_status: 0,
         })
     }
 }
@@ -246,6 +249,20 @@ fn write_error(out: &mut Vec<u8>, status: &str, body: &str) {
     out.extend_from_slice(resp.as_bytes());
 }
 
+/// Describe bytes already committed to the selected file under the download directory.
+fn ready_body(disk: &crate::disk::Disk, index: usize, start: u64, readable: u64) -> Option<String> {
+    let path = disk.path_of(index)?;
+    let relative = path.strip_prefix(&disk.root).ok()?.to_str()?;
+    if relative.is_empty() || relative.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+        || relative.chars().any(|ch| ch.is_control() || ch == '\\') {
+        return None;
+    }
+    let length = disk.layout().files.get(index)?.length;
+    let end = start.checked_add(readable)?;
+    if readable == 0 || end > length { return None; }
+    Some(format!("{length}\n{end}\n{relative}"))
+}
+
 fn pending_response(out: &mut Vec<u8>, stage: &str) {
     out.extend_from_slice(format!("HTTP/1.1 503 Service Unavailable\r\nX-Swingers-Wait: {stage}\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
 }
@@ -310,7 +327,14 @@ pub fn pump(c: &mut Client) -> bool {
     let now = c.now();
     let mut any = false;
 
+    let was_configured = srv.configured;
     configure_target(c, &mut srv, now);
+    if !was_configured && srv.configured {
+        // The file selection may promote bytes from a part file into this
+        // file. Let the client drain those writes before answering requests.
+        c.stream_http = Some(srv);
+        return true;
+    }
 
     // Periodically refresh streaming deadlines so newly-arrived pieces keep the window moving.
     if srv.configured && now >= srv.last_deadlines + 1000 {
@@ -333,12 +357,14 @@ pub fn pump(c: &mut Client) -> bool {
             out: Vec::new(),
             state: ConnState::ReadingRequest,
             report_wait: false,
+            ready_only: false,
         });
     }
 
     let mut rbuf = [0u8; 4096];
     let target = srv.target;
     let configured = srv.configured;
+    let storage_failed = c.session.get(&target).is_some_and(|t| t.state() == sex_torrent::session::TorrentState::Error);
     let file_idx = srv.file_idx;
     let file_len = srv.file_len;
     let content_type = srv.content_type;
@@ -364,14 +390,18 @@ pub fn pump(c: &mut Client) -> bool {
                 }
             }
             if let Some((method, path, range_hdr, report_wait)) = parse_http_request(&conn.inbuf) {
-                conn.report_wait = report_wait;
                 conn.inbuf.clear();
                 let clean_path = path.split('?').next().unwrap_or(&path);
-                if clean_path != "/stream" && clean_path != "/" {
+                conn.ready_only = clean_path == "/ready";
+                conn.report_wait = report_wait || conn.ready_only;
+                if clean_path != "/stream" && clean_path != "/" && !conn.ready_only {
                     write_error(&mut conn.out, "404 Not Found", "not found");
                     conn.state = ConnState::Draining;
-                } else if method != "GET" && method != "HEAD" {
+                } else if method != "GET" && (method != "HEAD" || conn.ready_only) {
                     write_error(&mut conn.out, "405 Method Not Allowed", "method not allowed");
+                    conn.state = ConnState::Draining;
+                } else if storage_failed {
+                    write_error(&mut conn.out, "507 Insufficient Storage", "Swingers could not write the downloaded video.");
                     conn.state = ConnState::Draining;
                 } else {
                     let head_only = method == "HEAD";
@@ -398,6 +428,13 @@ pub fn pump(c: &mut Client) -> bool {
             }
         }
 
+        if storage_failed && matches!(conn.state, ConnState::WaitingForMetadata { .. } | ConnState::Streaming { .. }) {
+            // A response already in flight cannot change its HTTP status. End
+            // it so the client's range retry receives the storage failure.
+            if matches!(conn.state, ConnState::Streaming { headers_sent: true, .. }) { return false; }
+            write_error(&mut conn.out, "507 Insufficient Storage", "Swingers could not write the downloaded video.");
+            conn.state = ConnState::Draining;
+        }
         if let ConnState::WaitingForMetadata { head_only, ref range_hdr, since } = conn.state {
             if configured {
                 let rh = range_hdr.clone();
@@ -432,26 +469,35 @@ pub fn pump(c: &mut Client) -> bool {
                     conn.state = ConnState::Draining;
                 } else if conn.report_wait && readable == 0 && now.saturating_sub(*last_progress) >= 60_000 {
                     return false;
-                } else if readable > 0 {
-                    if !*headers_sent {
-                        let content_len = end - start + 1;
-                        let hdr = if partial {
-                            format!(
-                                "HTTP/1.1 206 Partial Content\r\nContent-Type: {content_type}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{file_len}\r\nContent-Length: {content_len}\r\nConnection: close\r\n\r\n"
-                            )
-                        } else {
-                            format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nAccept-Ranges: bytes\r\nContent-Length: {content_len}\r\nConnection: close\r\n\r\n"
-                            )
-                        };
-                        conn.out.extend_from_slice(hdr.as_bytes());
-                        *headers_sent = true;
+                } else if readable > 0 && conn.ready_only {
+                    let body = file_idx.and_then(|idx| ready_body(c.jobs.get(&target)?.disk.as_ref()?, idx, start, readable));
+                    if let Some(body) = body {
+                        conn.out.extend_from_slice(format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+                    } else {
+                        write_error(&mut conn.out, "404 Not Found", "no shared file");
                     }
+                    any = true;
+                    conn.state = ConnState::Draining;
+                } else if readable > 0 {
                     let remaining = (end - *sent) + 1;
                     let take = readable.min(remaining).min(CHUNK_BYTES as u64) as usize;
                     if let (Some(fidx), Some(disk)) = (file_idx, c.jobs.get_mut(&target).and_then(|j| j.disk.as_mut())) {
                         match disk.read_file_range(fidx, *sent, take) {
                             Ok(bytes) if !bytes.is_empty() => {
+                                if !*headers_sent {
+                                    let content_len = end - start + 1;
+                                    let hdr = if partial {
+                                        format!(
+                                            "HTTP/1.1 206 Partial Content\r\nContent-Type: {content_type}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{file_len}\r\nContent-Length: {content_len}\r\nConnection: close\r\n\r\n"
+                                        )
+                                    } else {
+                                        format!(
+                                            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nAccept-Ranges: bytes\r\nContent-Length: {content_len}\r\nConnection: close\r\n\r\n"
+                                        )
+                                    };
+                                    conn.out.extend_from_slice(hdr.as_bytes());
+                                    *headers_sent = true;
+                                }
                                 any = true;
                                 conn.out.extend_from_slice(&bytes);
                                 *sent += bytes.len() as u64;
@@ -467,6 +513,15 @@ pub fn pump(c: &mut Client) -> bool {
             }
         }
 
+        if conn.ready_only {
+            if let Some(status) = conn.out.strip_prefix(b"HTTP/1.1 ").and_then(|h| h.get(..3))
+                .and_then(|s| std::str::from_utf8(s).ok()).and_then(|s| s.parse::<u16>().ok()) {
+                if srv.last_ready_status != status {
+                    say(&format!("[swingers.stream.probe] status={status}"));
+                    srv.last_ready_status = status;
+                }
+            }
+        }
         while !conn.out.is_empty() {
             match conn.stream.write(&conn.out) {
                 Ok(0) => return false,
@@ -485,4 +540,27 @@ pub fn pump(c: &mut Client) -> bool {
 
     c.stream_http = Some(srv);
     any
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::disk::Disk;
+    use std::path::Path;
+
+    #[test]
+    fn ready_range_uses_selected_disk_path_and_stops_before_first_missing_piece() {
+        let layout = TorrentLayout::new(4, vec![
+            (vec!["intro".into()], 2, false),
+            (vec!["collection".into(), "épisode 2.mp4".into()], 11, false),
+        ], false).unwrap();
+        let disk = Disk::new(Path::new("@/data/brootlite/swarm-test"), layout, "test");
+        let span = FileSpan { offset: 2, length: 11, piece_length: 4 };
+        let planner = Planner::new(span, 0);
+        let readable = planner.readable(1, &|piece| piece != 2);
+        assert_eq!(ready_body(&disk, 1, 1, readable).as_deref(), Some("11\n6\ncollection/épisode 2.mp4"));
+        assert!(ready_body(&disk, 1, 6, planner.readable(6, &|piece| piece != 2)).is_none());
+        assert_eq!(ready_body(&disk, 1, 10, planner.readable(10, &|_| true)).as_deref(), Some("11\n11\ncollection/épisode 2.mp4"));
+    }
 }

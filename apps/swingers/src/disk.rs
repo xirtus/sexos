@@ -27,11 +27,13 @@ pub fn walk(path: &Path, rel: &mut Vec<String>, out: &mut Vec<(Vec<String>, u64)
 /// A read finished: the request id, where it goes in the requested range, the bytes.
 pub struct ReadDone { pub id: u64, pub at: u32, pub data: Result<Vec<u8>, ()> }
 
+struct OpenFile { file: File, writable: bool }
+
 pub struct Disk {
     pub root: PathBuf,
     layout: TorrentLayout,
     part: PathBuf,
-    open: HashMap<usize, File>,
+    open: HashMap<usize, OpenFile>,
     part_file: Option<File>,
 }
 
@@ -49,14 +51,14 @@ impl Disk {
     pub fn layout(&self) -> &TorrentLayout { &self.layout }
 
     fn file(&mut self, file: usize, create: bool) -> std::io::Result<&mut File> {
-        if !self.open.contains_key(&file) {
+        if !self.open.get(&file).is_some_and(|f| !create || f.writable) {
             let path = self.path_of(file).ok_or(std::io::ErrorKind::NotFound)?;
             if create { if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; } }
             let f = OpenOptions::new().read(true).write(create).create(create).truncate(false).open(&path)?;
             if self.open.len() > 64 { self.open.clear(); }
-            self.open.insert(file, f);
+            self.open.insert(file, OpenFile { file: f, writable: create });
         }
-        Ok(self.open.get_mut(&file).expect("just opened"))
+        Ok(&mut self.open.get_mut(&file).expect("just opened").file)
     }
 
     fn part(&mut self) -> std::io::Result<&mut File> {
@@ -126,14 +128,36 @@ impl Disk {
     pub fn read_file_range(&mut self, file: usize, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
         if len == 0 { return Ok(Vec::new()); }
         let f = self.file(file, false)?;
-        let _ = f.flush();
         Self::read_at(f, offset, len as u32)
     }
 
     /// Flushes and closes every open file (before hashing them for the record).
     pub fn close(&mut self) {
-        for f in self.open.values_mut() { let _ = f.flush(); }
+        for f in self.open.values_mut() { if f.writable { let _ = f.file.flush(); } }
         self.open.clear();
         self.part_file = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streaming_an_existing_file_then_writing_a_piece_preserves_other_bytes() {
+        let root = std::env::temp_dir().join(format!("swingers-reopen-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("clip.mp4"), b"12345678").unwrap();
+        let layout = TorrentLayout::single("clip.mp4", 8, 4).unwrap();
+        let mut first = Disk::new(&root, layout.clone(), "sample");
+        let mut second = Disk::new(&root, layout, "sample");
+        assert_eq!(first.read_file_range(0, 0, 4).unwrap(), b"1234");
+        assert_eq!(second.read_file_range(0, 0, 4).unwrap(), b"1234");
+        second.run(DiskOp::Write { file: 0, offset: 4, data: b"abcd".to_vec() }).unwrap();
+        assert_eq!(first.read_file_range(0, 0, 8).unwrap(), b"1234abcd");
+        first.close();
+        second.close();
+        std::fs::remove_file(root.join("clip.mp4")).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 }

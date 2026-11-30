@@ -157,12 +157,19 @@ struct LocalMedia {
     is_video: bool,
 }
 
+enum PlaybackRequest {
+    Stream(StreamItem),
+    Swarm(SwarmResult),
+    File(LocalMedia),
+}
+
 struct TorrentPlayback {
     helper: u32,
     player: Option<u32>,
     port: u16,
     label: String,
     handoff: Option<String>,
+    shared_dir: Option<String>,
 }
 
 struct KodiFileStore {
@@ -254,6 +261,9 @@ struct App {
     status_toast: String,
     launch_cookie: u32,
     torrent: Option<TorrentPlayback>,
+    direct_player: Option<u32>,
+    retiring: Vec<u32>,
+    pending_playback: Option<PlaybackRequest>,
     dirty: bool,
 }
 
@@ -313,6 +323,9 @@ impl App {
             status_toast: toast,
             launch_cookie: 100,
             torrent: None,
+            direct_player: None,
+            retiring: Vec::new(),
+            pending_playback: None,
             dirty: true,
         }
     }
@@ -588,31 +601,72 @@ impl App {
     }
 
     fn launch_torrent(&mut self, window: &mut Window, magnet: &str, idx: Option<u32>, label: &str, cookie: u32) {
-        if let Some(prev) = self.torrent.take() {
-            launch::kill(prev.helper);
-            if let Some(name) = prev.handoff { let _ = files::remove(window, name.as_bytes()); }
+        // Each program row has its own 256-port block. A previous run of this
+        // row can leave its movie playing after BrootLite closes.
+        let row = sex_pdx::app_catalog::by_target(window.target).map_or(0, |entry| entry.ordinal as u16);
+        let base = 10_000 + 256 * row;
+        let mut port = base + (cookie % 256) as u16;
+        for attempt in 0..8 {
+            match sex_app::net::TcpListener::bind(window, port) {
+                Ok(probe) => { probe.close(window); break; }
+                Err(sex_app::net::Error::InUse) if attempt < 7 => port = base + ((port - base + 1) % 256),
+                Err(sex_app::net::Error::InUse) => {
+                    self.status_toast = String::from("Torrent playback ports are in use");
+                    self.dirty = true;
+                    return;
+                }
+                Err(_) => break,
+            }
         }
-        // Keep a replaced player's URL distinct while its old helper exits.
-        let port = 8990 + (cookie % 8192) as u16;
         let mut flags = format!(" --port {port}");
         if let Some(idx) = idx { flags.push_str(&format!(" --file-idx {idx}")); }
+        let mut shared_dir = sex_torrent::magnet::Magnet::parse(magnet).ok().and_then(|parsed| {
+            let hash = sex_torrent::to_hex(&parsed.info_hashes.wire());
+            let name = format!("swarm-{hash}");
+            let created = files::direct::mkdir(name.as_bytes());
+            if created.is_ok() || files::stat(window, name.as_bytes()).is_ok_and(|s| s.dir) {
+                Some(format!("@/data/brootlite/{name}"))
+            } else {
+                sex_pdx::serial_record!("[brootlite.torrent] fallback=directory mkdir={:?}", created);
+                None
+            }
+        });
         let mut args = format!("stream {magnet}{flags}");
         let mut handoff = None;
-        if args.len() > sex_pdx::fs::ARGS_MAX || magnet.bytes().any(|b| b.is_ascii_whitespace() || b == b'"') {
+        let must_use_file = args.len() > sex_pdx::fs::ARGS_MAX
+            || magnet.bytes().any(|b| b.is_ascii_whitespace() || b == b'"');
+        if must_use_file || shared_dir.as_ref().is_some_and(|dir| args.len() + 7 + dir.len() > sex_pdx::fs::ARGS_MAX) {
             let name = format!("magnet-{}-{cookie}-{}.txt", window.task, sex_pdx::get_ticks());
-            if let Err(e) = files::write(window, name.as_bytes(), magnet.as_bytes()) {
-                let _ = files::remove(window, name.as_bytes());
-                self.status_toast = format!("Could not hand torrent to Swingers ({e:?})");
-                self.dirty = true;
-                return;
+            match files::write(window, name.as_bytes(), magnet.as_bytes()) {
+                Ok(()) => {
+                    args = format!("stream --magnet-file @/data/brootlite/{name}{flags}");
+                    handoff = Some(name);
+                }
+                Err(e) => {
+                    let _ = files::remove(window, name.as_bytes());
+                    if must_use_file {
+                        self.status_toast = format!("Could not hand torrent to Swingers ({e:?})");
+                        self.dirty = true;
+                        return;
+                    }
+                    sex_pdx::serial_record!("[brootlite.torrent] fallback=handoff error={:?}", e);
+                    shared_dir = None;
+                }
             }
-            args = format!("stream --magnet-file @/data/brootlite/{name}{flags}");
-            handoff = Some(name);
         }
-        match launch::run(b"swingers", args.as_bytes(), true, cookie) {
+        let launched = if let Some(dir) = &shared_dir {
+            let scoped = format!("{args} --dir {dir}");
+            launch::run(b"swingers", scoped.as_bytes(), true, cookie).or_else(|e| {
+                sex_pdx::serial_record!("[brootlite.torrent] fallback=helper-grant error={:?}", e);
+                shared_dir = None;
+                launch::run(b"swingers", args.as_bytes(), true, cookie)
+            })
+        } else { launch::run(b"swingers", args.as_bytes(), true, cookie) };
+        match launched {
             Ok(()) => {
+                sex_pdx::serial_record!("[brootlite.torrent] helper scoped={} port={}", shared_dir.is_some() as u8, port);
                 self.torrent = Some(TorrentPlayback {
-                    helper: cookie, player: None, port, label: truncate(label, 38), handoff,
+                    helper: cookie, player: None, port, label: truncate(label, 38), handoff, shared_dir,
                 });
                 self.status_toast = String::from("Starting Swingers…");
             }
@@ -624,10 +678,55 @@ impl App {
         self.dirty = true;
     }
 
+    fn retire_child(&mut self, cookie: u32) {
+        launch::kill(cookie);
+        self.retiring.push(cookie);
+    }
+
+    fn retire_playback(&mut self, window: &mut Window) {
+        if let Some(run) = self.torrent.take() {
+            if let Some(player) = run.player { self.retire_child(player); }
+            self.retire_child(run.helper);
+            if let Some(name) = run.handoff { let _ = files::remove(window, name.as_bytes()); }
+        }
+        if let Some(player) = self.direct_player.take() { self.retire_child(player); }
+    }
+
+    fn queue_playback(&mut self, window: &mut Window, request: PlaybackRequest) {
+        self.retire_playback(window);
+        self.pending_playback = Some(request);
+        self.start_pending_playback(window);
+    }
+
+    fn start_pending_playback(&mut self, window: &mut Window) {
+        if !self.retiring.is_empty() { return; }
+        match self.pending_playback.take() {
+            Some(PlaybackRequest::Stream(stream)) => self.launch_playback(window, &stream),
+            Some(PlaybackRequest::Swarm(res)) => self.launch_swarm_result(window, &res),
+            Some(PlaybackRequest::File(file)) => {
+                let arg = format!("@{}", file.path);
+                if self.launch_url_or_file(b"qupid", &arg, &file.name) {
+                    self.direct_player = Some(self.launch_cookie);
+                }
+            }
+            None => {}
+        }
+    }
+
     fn poll_torrent(&mut self, window: &mut Window) {
         // Drain receipts for earlier launches too. The SDK shares its bounded
         // mailbox with Files and the poster/stream lookups.
         while let Some(event) = launch::poll_where(|_| true) {
+            if let Some(index) = self.retiring.iter().position(|&c| c == event.cookie()) {
+                // A kill sent before Shell binds its child has no effect.
+                if matches!(event, launch::Event::Started { .. }) { launch::kill(event.cookie()); }
+                else { self.retiring.swap_remove(index); }
+                continue;
+            }
+            if self.direct_player == Some(event.cookie()) {
+                if !matches!(event, launch::Event::Started { .. }) { self.direct_player = None; }
+                continue;
+            }
             let Some(run) = self.torrent.as_mut() else { continue };
             let helper = event.cookie() == run.helper;
             if !helper && Some(event.cookie()) != run.player { continue; }
@@ -635,8 +734,18 @@ impl App {
                 launch::Event::Started { .. } if helper && run.player.is_none() => {
                     let url = format!("http://127.0.0.1:{}/stream", run.port);
                     self.launch_cookie = self.launch_cookie.wrapping_add(1);
-                    match launch::run(b"qupid", url.as_bytes(), true, self.launch_cookie) {
+                    let start = |args: &str| launch::run(b"qupid", args.as_bytes(), true, self.launch_cookie);
+                    let launched = match &run.shared_dir {
+                        Some(dir) => start(&format!("--torrent-dir {dir} {url}")).or_else(|e| {
+                            sex_pdx::serial_record!("[brootlite.torrent] fallback=player-grant error={:?}", e);
+                            run.shared_dir = None;
+                            start(&url)
+                        }),
+                        None => start(&url),
+                    };
+                    match launched {
                         Ok(()) => {
+                            sex_pdx::serial_record!("[brootlite.torrent] player scoped={} port={}", run.shared_dir.is_some() as u8, run.port);
                             run.player = Some(self.launch_cookie);
                             self.status_toast = format!("Opening Qupid · {}", run.label);
                         }
@@ -651,7 +760,7 @@ impl App {
                 }
                 launch::Event::Started { .. } => continue,
                 launch::Event::Done { .. } | launch::Event::Refused { .. } => {
-                    if !helper { launch::kill(run.helper); }
+                    let sibling = if helper { run.player } else { Some(run.helper) };
                     if let Some(name) = run.handoff.take() { let _ = files::remove(window, name.as_bytes()); }
                     self.status_toast = match event {
                         launch::Event::Refused { code, .. } => format!("{} launch refused ({code})", if helper { "Swingers" } else { "Qupid" }),
@@ -659,10 +768,12 @@ impl App {
                         _ => String::from("Torrent playback ended"),
                     };
                     self.torrent = None;
+                    if let Some(cookie) = sibling { self.retire_child(cookie); }
                 }
             }
             self.dirty = true;
         }
+        self.start_pending_playback(window);
     }
 
     fn launch_qupid_url(window: &mut Window, url: &str, headers: &sex_fetch::media_headers::MediaHeaders, cookie: u32) -> Result<(), launch::Error> {
@@ -699,6 +810,7 @@ impl App {
             };
             match launched {
                 Ok(()) => {
+                    if use_qupid { self.direct_player = Some(cookie); }
                     self.status_toast = if copied {
                         format!(
                             "Launched {} -> {} (copied)",
@@ -749,6 +861,7 @@ impl App {
             };
             match launched {
                 Ok(()) => {
+                    if use_qupid { self.direct_player = Some(cookie); }
                     self.status_toast = if copied {
                         format!(
                             "Launched {} -> {} (copied)",
@@ -776,9 +889,10 @@ impl App {
         self.dirty = true;
     }
 
-    fn launch_url_or_file(&mut self, program: &[u8], arg: &str, label: &str) {
+    fn launch_url_or_file(&mut self, program: &[u8], arg: &str, label: &str) -> bool {
         self.launch_cookie = self.launch_cookie.wrapping_add(1);
-        match launch::run(program, arg.as_bytes(), true, self.launch_cookie) {
+        let result = launch::run(program, arg.as_bytes(), true, self.launch_cookie);
+        match result {
             Ok(()) => {
                 self.status_toast = format!("Launched {} ({})", label, truncate(arg, 44));
             }
@@ -787,6 +901,7 @@ impl App {
             }
         }
         self.dirty = true;
+        result.is_ok()
     }
 
     fn handle_click(&mut self, window: &mut Window, x: i32, y: i32) {
@@ -861,7 +976,7 @@ impl App {
                     .as_ref()
                     .and_then(|d| d.streams.get(idx).cloned());
                 if let Some(stream) = chosen {
-                    self.launch_playback(window, &stream);
+                    self.queue_playback(window, PlaybackRequest::Stream(stream));
                 }
             }
             HitAction::FocusSearch => {
@@ -879,7 +994,7 @@ impl App {
             }
             HitAction::PlaySwarmResult(idx) => {
                 if let Some(res) = self.swarm_results.get(idx).cloned() {
-                    self.launch_swarm_result(window, &res);
+                    self.queue_playback(window, PlaybackRequest::Swarm(res));
                 }
             }
             HitAction::RefreshKodi => {
@@ -890,8 +1005,7 @@ impl App {
             }
             HitAction::PlayLibraryFile(idx) => {
                 if let Some(f) = self.library_files.get(idx).cloned() {
-                    let arg = format!("@{}", f.path);
-                    self.launch_url_or_file(b"qupid", &arg, &f.name);
+                    self.queue_playback(window, PlaybackRequest::File(f));
                 }
             }
             HitAction::RescanLibrary => {
@@ -2834,6 +2948,15 @@ extern "C" fn app_main() -> ! {
                         window.target,
                         window.task
                     );
+                    app.pending_playback = None;
+                    if app.torrent.as_ref().is_some_and(|r| r.player.is_none()) {
+                        app.retire_playback(&mut window);
+                    }
+                    // Complete any cancellations before Shell drops this parent's receipts.
+                    while !app.retiring.is_empty() {
+                        app.poll_torrent(&mut window);
+                        if !app.retiring.is_empty() { let _ = sex_pdx::sys_wait_self_ticks(1); }
+                    }
                     window.close();
                 }
                 Event::Resize { .. } => {

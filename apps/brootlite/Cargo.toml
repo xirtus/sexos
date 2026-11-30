@@ -19,3 +19,4 @@ sex-image = { path = "../../crates/sex-image" }
 sex-media = { path = "../../crates/sex-media" }
 sex-kodi = { path = "../../crates/sex-kodi" }
 tailor-core = { path = "../../crates/tailor-core" }
+sex-torrent = { path = "../../crates/sex-torrent" }
