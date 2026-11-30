@@ -11,14 +11,15 @@
    * `run cargo -vV`: verifies version banner, pure-Rust HTTP/TLS backend lines, `status=0`.
    * `run cargo metadata --offline --format-version 1 --manifest-path /bundle/Cargo.toml`:
      verifies manifest, `Cargo.lock`, `.cargo/config.toml` vendored directory source,
-     advisory `FileLock`, and clean exit `status=0`.
+     advisory `FileLock`, and clean exit `status=0` with the B3 native rustc available.
    * `run +net cargo fetch --manifest-path /netpkg/Cargo.toml`: fetches `config.json`,
      sparse index entry, and `.crate` tarball over `std::net::TcpStream` from this host's
      RFC 2789 sparse HTTP registry, verifies SHA-256, unpacks with pure-Rust `zlib-rs` +
      `tar`, atomically renames via `sex_std::fs::rename`, and exits `status=0`.
-   * `run cargo build --offline --manifest-path /bundle/Cargo.toml`:
-     - With `--rustc`: drives B3's `rustc` on SexOS to `status=0`.
-     - Without `--rustc`: proves manifest/lockfile/vendor resolution up to spawning `rustc`.
+   * `run cargo build --offline --manifest-path /bundle/Cargo.toml` drives B3's
+     `rustc` on SexOS to `status=0`. Full mode requires `--rustc` because Cargo
+     spawns `rustc -vV` even for `cargo metadata`; `--version-only` remains available
+     before B3 is ready.
 """
 import argparse
 import gzip
@@ -151,6 +152,9 @@ def main():
     p.add_argument("--bare-store-only", action="store_true", help="Run Cargo without argv from the program store")
     p.add_argument("--resolution", default="1280x800")
     a = p.parse_args()
+
+    if not (a.version_only or a.bare_store_only) and a.rustc is None:
+        raise SystemExit("full Cargo gate requires --rustc: cargo metadata spawns rustc -vV")
 
     if not a.cargo.exists():
         raise SystemExit(f"missing cargo ELF at {a.cargo}; build it with scripts/selfbuild/build_cargo.sh")
@@ -327,20 +331,20 @@ def main():
 
         # 2. `cargo metadata --offline`
         s = len(t())
-        spindle("run cargo metadata --offline --format-version 1 --manifest-path /bundle/Cargo.toml")
+        spindle("run cargo metadata --offline --locked --format-version 1 --manifest-path /bundle/Cargo.toml --config /bundle/.cargo/config.toml")
         e = g["wait"](r"\[std\.exit\] target=(\d+) task=(\d+) status=0\n", s, 600)
         assert '"packages":[' in t()[s:], "cargo metadata did not emit package graph JSON"
         close_run(int(e[1]), int(e[2]))
 
         # 3. `run +net cargo fetch` against live sparse HTTP registry
         s = len(t())
-        spindle("run +net cargo fetch --manifest-path /netpkg/Cargo.toml")
+        spindle("run +net cargo fetch --manifest-path /netpkg/Cargo.toml --config /netpkg/.cargo/config.toml")
         e = g["wait"](r"\[std\.exit\] target=(\d+) task=(\d+) status=0\n", s, 600)
         close_run(int(e[1]), int(e[2]))
 
         # 4. `cargo build --offline`
         s = len(t())
-        spindle("run cargo build --offline --manifest-path /bundle/Cargo.toml")
+        spindle("run cargo build --offline --locked --manifest-path /bundle/Cargo.toml --config /bundle/.cargo/config.toml")
         if a.rustc is not None:
             e = g["wait"](r"\[std\.exit\] target=(\d+) task=(\d+) status=0\n", s, 1800)
             time.sleep(1)

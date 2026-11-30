@@ -8,7 +8,9 @@ that passes `key_bytes.py`. The QEMU runtime and `cargo build --offline` gates r
 (2026-11-17) loaded Cargo from the program store but trapped on `xorps` before output;
 it has no `[fpu.ready]` boot record. The current CI image at commit `111eb661b` now runs `cargo -vV` natively to
 `[std.exit] status=0` (host `x86_64-sex-std`, pure-Rust HTTP and sex-tls backends).
-The offline build and sparse-registry runtime checks remain pending.
+Native Cargo metadata reached `rustc -vV` and exited status 101 with OS error 2: B3
+has no runnable native rustc ELF to stage yet. The offline build and sparse-registry
+runtime checks remain pending, and the tested image predates B1 (#959).
 
 Pinned upstream:
 - Toolchain: `nightly-2026-07-22` (`rustc 1.99.0-nightly (0e29c21d9 2026-07-21)`)
