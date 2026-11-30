@@ -46,3 +46,15 @@
   pick reloads the account from Files before saving. On the x17, `hw settings.account`
   showed no lines at all, not even the `loaded=` line logged on opening the pane, so the
   log or the build on the machine needs checking next.
+
+## Test 55: the tunnel failed on the x17
+
+- The x17 log showed `add=start`, `heard=1 tunnel=cable.ua5v.com`, then `failed=tunnel`.
+  The phone was heard and its advert decrypted, but the connection to Google's relay
+  closed before a 101 was read.
+- The handshake no longer sends an Origin header. The Mac tool, proven with the
+  phone, sent none, and Chrome's hybrid client sends none either.
+- A close during the handshake now logs
+  `[settings.wink] tunnel error=<kind> bytes=<n> status=<http> ms=<t>`. The card names
+  the reason (no network for Tatami, relay certificate, and so on) under its help line.
+- Close now sits inside the card, above the lower band.

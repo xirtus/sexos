@@ -183,15 +183,30 @@ impl Session {
                 let url = self.offer.connect_url(&advert);
                 let target = ws::parse(&url).ok_or(("url", None))?;
                 let (req, key) = ws::handshake(&target, &random::<16>(), ORIGIN, &[WEBSOCKET_PROTOCOL], None);
+                // As on the Mac, where the phone was proven: no Origin header. Chrome's own
+                // hybrid client sends none, and the relay is not a web page's to open.
+                let req = without_origin(req);
                 let link = Duplex::start(window, &target.host, target.port, target.secure, req).map_err(|_| ("connect", None))?;
                 sex_pdx::serial_record!("[settings.wink] heard=1 tunnel={}", target.host);
                 Ok(Step::Opening { link, key, head: Vec::new(), advert, since: t })
             }
             Step::Opening { mut link, key, mut head, advert, since } => {
                 if t.saturating_sub(since) > 30_000 { return Err(("tunnel slow", Some(link))) }
-                if link.poll(window, &mut head).is_err() { return Err(("tunnel", None)) }
-                let Ok(Some((h, at))) = sex_fetch::parse_head(&head) else { return Ok(Step::Opening { link, key, head, advert, since }) };
-                if ws::check(&h, &key, &[WEBSOCKET_PROTOCOL]).is_err() { return Err(("tunnel refused", Some(link))) }
+                // A refusal comes with the connection closing behind it: read what arrived
+                // before treating the close as the failure, so the log says which it was.
+                let polled = link.poll(window, &mut head);
+                let parsed = sex_fetch::parse_head(&head);
+                if let Err(e) = polled {
+                    let status = head.get(9..12).and_then(|s| core::str::from_utf8(s).ok()).unwrap_or("-");
+                    sex_pdx::serial_record!("[settings.wink] tunnel error={:?} bytes={} status={} ms={}", e, head.len(), status, t.saturating_sub(since));
+                    if !matches!(parsed, Ok(Some(_))) { return Err((tunnel_why(e), None)) }
+                }
+                let Ok(Some((h, at))) = parsed else { return Ok(Step::Opening { link, key, head, advert, since }) };
+                if ws::check(&h, &key, &[WEBSOCKET_PROTOCOL]).is_err() {
+                    let status = head.get(9..12).and_then(|s| core::str::from_utf8(s).ok()).unwrap_or("-");
+                    sex_pdx::serial_record!("[settings.wink] tunnel refused status={}", status);
+                    return Err(("tunnel refused", Some(link)))
+                }
                 let mut reader = ws::Reader::default();
                 reader.push(&head[at..]);
                 let Ok((initiator, first)) = self.offer.start_handshake(&advert, &random::<32>()) else { return Err(("handshake", Some(link))) };
@@ -266,5 +281,42 @@ fn link_of(step: Step) -> Option<Duplex> {
     match step {
         Step::Opening { link, .. } | Step::Handshake { link, .. } | Step::Post { link, .. } | Step::Reply { link, .. } | Step::Goodbye { link, .. } => Some(link),
         _ => None,
+    }
+}
+
+/// What the card says when the tunnel could not be opened.
+fn tunnel_why(e: sex_app::net::Error) -> &'static str {
+    use sex_app::net::Error as E;
+    match e {
+        E::NotAllowed => "no network for Tatami",
+        E::Offline => "offline",
+        E::NoName => "relay name not found",
+        E::Connect => "relay unreachable",
+        E::Certificate => "relay certificate",
+        E::Secure => "secure connection",
+        E::TooSlow => "relay too slow",
+        _ => "tunnel",
+    }
+}
+
+/// The handshake request without its Origin line.
+fn without_origin(req: Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(req.len());
+    for line in req.split_inclusive(|&b| b == b'\n') {
+        if line.len() >= 7 && line[..7].eq_ignore_ascii_case(b"origin:") { continue; }
+        out.extend_from_slice(line);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_tunnel_request_has_no_origin() {
+        let req = b"GET /cable/connect/a/b HTTP/1.1\r\nHost: cable.ua5v.com\r\nOrigin: https://passport.xirtus.com\r\nSec-WebSocket-Protocol: fido.cable\r\n\r\n".to_vec();
+        let out = super::without_origin(req);
+        let text = core::str::from_utf8(&out).unwrap();
+        assert!(!text.to_ascii_lowercase().contains("origin:"));
+        assert!(text.contains("Host: cable.ua5v.com\r\n") && text.ends_with("\r\n\r\n"));
     }
 }
