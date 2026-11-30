@@ -67,14 +67,15 @@ pub(crate) fn validate_user_bytes(start: u64, len: usize, writable: bool) -> boo
     let mut va = first_page;
     loop {
         match crate::memory::manager::read_pte_flags(x86_64::VirtAddr::new(va)) {
+            // A page committed on first touch that the caller has not touched yet is
+            // committed now, as a touch would, then checked again: a program's stack
+            // (#306), a service's stack (`service_stack`), a pixel page (`pixel_pages`).
+            // The walk reports an absent leaf as an error, so both arms try.
+            Err(_) if crate::app_resources::stack_fault(pd, va) == Some(true)
+                || crate::service_stack::commit(pd, va) == Some(true)
+                || crate::pixel_pages::commit(pd.id, va) == Some(true) => continue,
             Ok(pte) => {
                 if (pte & 0x1) == 0 {
-                    // A program's stack is committed page by page on touch (#306): a buffer
-                    // there the program has not touched yet is committed now, as a touch would.
-                    if crate::app_resources::stack_fault(pd, va) == Some(true) { continue; }
-                    // A service's stack likewise (`service_stack`).
-                    if crate::service_stack::commit(pd, va) == Some(true) { continue; }
-                    if crate::pixel_pages::commit(pd.id, va) == Some(true) { continue; }
                     return false; // not present
                 }
                 if (pte & 0x4) == 0 {
