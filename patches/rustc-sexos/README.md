@@ -36,3 +36,18 @@ for the SexOS std sysroot; this supplies the C memory functions that native
 Rust implementation in `rustc_span`, avoiding empty cross-architecture SIMD
 archives for the first executable gate. Reassess its hash performance after
 the native compiler runs.
+`0012-pin-unicode-properties.patch` keeps `rustc_lexer` on Unicode 17 tables.
+An independent bootstrap Cargo resolution selected `unicode-properties 0.1.5`
+(Unicode 18) against `unicode-ident`'s Unicode 17, triggering its compile-time
+consistency assertion; the source archive's lock uses `0.1.4`.
+`0013-cranelift-workspace-vendor.patch` selects patched `target-lexicon` in
+Cranelift's separate Cargo workspace. `0014-pin-rustc-unicode-tables.patch`
+keeps `rustc_span` and `rustc_parse` on the archive's Unicode 17 versions of
+`unicode-width` and `unicode-normalization`; otherwise that workspace resolves
+newer Unicode 18 tables and fails rustc's compile-time assertion.
+
+The build script uses `rustc_link.py` for the final SexOS ELF link. It tries
+deterministic LLD section shuffle seeds and checks the executable bytes with
+`scripts/key_bytes.py`, since the kernel rejects forbidden instruction byte
+triples even when they occur within harmless RIP displacements. It then strips
+the ELF and checks the program-store size and dynamic dependencies.

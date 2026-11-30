@@ -1,0 +1,15 @@
+# SexOS B3: keep rustc_lexer on the pinned Unicode 17 property tables.
+# Source: rustc-nightly-src.tar.xz, nightly-2026-07-22,
+# SHA-256 2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b.
+# Registry resolution in a bootstrap sub-invocation otherwise selects 0.1.5 (Unicode 18).
+--- a/compiler/rustc_lexer/Cargo.toml
++++ b/compiler/rustc_lexer/Cargo.toml
+@@ -15,7 +15,7 @@
+ # Note that this crate purposefully does not depend on other rustc crates
+ [dependencies]
+ memchr = "2.7.6"
+-unicode-properties = { version = "0.1.4", default-features = false, features = ["emoji"] }
++unicode-properties = { version = "=0.1.4", default-features = false, features = ["emoji"] }
+ unicode-ident = "1.0.22"
+ 
+ [dev-dependencies]
