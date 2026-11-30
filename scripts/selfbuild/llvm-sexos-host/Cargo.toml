@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-3.0-only
+[package]
+name = "llvm-sexos-host"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "SexOS x86_64-sex-std host wrapper for LLVM 22.1.8 tools (clang, clang++, integrated assembler, llvm-ar)"
+
+[workspace]
+
+[workspace.package]
+license = "GPL-3.0-only"
+
+[[bin]]
+name = "clang"
+path = "src/bin/clang.rs"
+
+[[bin]]
+name = "llvm-ar"
+path = "src/bin/llvm-ar.rs"
+
+[[bin]]
+name = "clangprobe"
+path = "src/bin/clangprobe.rs"
+
+[dependencies]
+sex-std = { path = "../../../crates/sex-std" }
+sex-libc = { path = "../../../crates/sex-libc" }
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+codegen-units = 1
+strip = false
