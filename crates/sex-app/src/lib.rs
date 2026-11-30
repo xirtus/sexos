@@ -2743,6 +2743,10 @@ pub mod net {
         }
         /// True once connected and the first bytes are sent.
         pub fn ready(&self) -> bool { self.ex.setup == Setup::Done }
+        /// Where setting up has got to, for logs: up, resolve, connect, tls, send, done.
+        pub fn stage(&self) -> &'static str {
+            match self.ex.setup { Setup::Up => "up", Setup::Resolve { .. } => "resolve", Setup::Connect { .. } => "connect", Setup::Tls { .. } => "tls", Setup::Send { .. } => "send", Setup::Done => "done" }
+        }
         /// One step: moves setup on, or takes what arrived into `into`. True when
         /// anything happened. An error means the connection is gone.
         pub fn poll(&mut self, window: &mut Window, into: &mut alloc::vec::Vec<u8>) -> Result<bool, Error> {

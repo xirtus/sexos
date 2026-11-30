@@ -72,16 +72,24 @@ enum Step {
 
 /// The next whole binary message from the tunnel, None while none has come. The error
 /// says why, and whether the link is already closed.
-fn next_binary(window: &mut Window, link: &mut Duplex, reader: &mut ws::Reader, since: u64) -> Result<Option<Vec<u8>>, (&'static str, bool)> {
+fn next_binary(window: &mut Window, link: &mut Duplex, reader: &mut ws::Reader, since: u64, mask: u32) -> Result<Option<Vec<u8>>, (&'static str, bool)> {
     let mut got = Vec::new();
     match link.poll(window, &mut got) {
         Ok(_) => reader.push(&got),
-        Err(_) => return Err(("tunnel closed", true)),
+        Err(e) => {
+            sex_pdx::serial_record!("[settings.wink] tunnel closed error={:?} ms={}", e, sex_pdx::get_ticks().saturating_sub(since));
+            return Err(("tunnel closed", true))
+        }
     }
     loop {
         match reader.next() {
             Ok(Some(ws::Event::Binary(b))) => return Ok(Some(b)),
-            Ok(Some(ws::Event::Close(..))) => return Err(("phone left", false)),
+            // The relay may check we are still there; answer as a browser would.
+            Ok(Some(ws::Event::Ping(p))) => { let _ = link.send(window, &ws::frame(ws::PONG, &p, mask.to_le_bytes())); }
+            Ok(Some(ws::Event::Close(code, _))) => {
+                sex_pdx::serial_record!("[settings.wink] tunnel close code={} ms={}", code, sex_pdx::get_ticks().saturating_sub(since));
+                return Err(("phone left", false))
+            }
             Ok(Some(_)) => continue,
             Ok(None) => break,
             Err(_) => return Err(("tunnel frame", false)),
@@ -93,8 +101,8 @@ fn next_binary(window: &mut Window, link: &mut Duplex, reader: &mut ws::Reader, 
 
 /// Turns a [`next_binary`] error into a failed step, keeping the link to close.
 macro_rules! read {
-    ($window:expr, $link:ident, $reader:ident, $since:expr) => {
-        match next_binary($window, &mut $link, &mut $reader, $since) {
+    ($window:expr, $link:ident, $reader:ident, $since:expr, $mask:expr) => {
+        match next_binary($window, &mut $link, &mut $reader, $since, $mask) {
             Ok(v) => v,
             Err((why, true)) => return Err((why, None)),
             Err((why, false)) => return Err((why, Some($link))),
@@ -194,12 +202,14 @@ impl Session {
                 if t.saturating_sub(since) > 30_000 { return Err(("tunnel slow", Some(link))) }
                 // A refusal comes with the connection closing behind it: read what arrived
                 // before treating the close as the failure, so the log says which it was.
+                let stage = link.stage();
                 let polled = link.poll(window, &mut head);
                 let parsed = sex_fetch::parse_head(&head);
                 if let Err(e) = polled {
                     let status = head.get(9..12).and_then(|s| core::str::from_utf8(s).ok()).unwrap_or("-");
-                    sex_pdx::serial_record!("[settings.wink] tunnel error={:?} bytes={} status={} ms={}", e, head.len(), status, t.saturating_sub(since));
-                    if !matches!(parsed, Ok(Some(_))) { return Err((tunnel_why(e), None)) }
+                    // One line with everything: the stage it broke in, why, and what came back.
+                    sex_pdx::serial_record!("[settings.wink] tunnel=fail stage={} why={:?} bytes={} status={} ms={}", stage, e, head.len(), status, t.saturating_sub(since));
+                    if !matches!(parsed, Ok(Some(_))) { return Err((tunnel_why(stage, e), None)) }
                 }
                 let Ok(Some((h, at))) = parsed else { return Ok(Step::Opening { link, key, head, advert, since }) };
                 if ws::check(&h, &key, &[WEBSOCKET_PROTOCOL]).is_err() {
@@ -207,6 +217,7 @@ impl Session {
                     sex_pdx::serial_record!("[settings.wink] tunnel refused status={}", status);
                     return Err(("tunnel refused", Some(link)))
                 }
+                sex_pdx::serial_record!("[settings.wink] tunnel=open ms={}", t.saturating_sub(since));
                 let mut reader = ws::Reader::default();
                 reader.push(&head[at..]);
                 let Ok((initiator, first)) = self.offer.start_handshake(&advert, &random::<32>()) else { return Err(("handshake", Some(link))) };
@@ -215,18 +226,22 @@ impl Session {
                 Ok(Step::Handshake { link, reader, initiator: Some(initiator), since: t })
             }
             Step::Handshake { mut link, mut reader, mut initiator, since } => {
-                match read!(window, link, reader, since) {
+                match read!(window, link, reader, since, self.mask) {
                     // Some tunnels send one byte when the phone is there.
                     Some(b) if b.len() == 1 => Ok(Step::Handshake { link, reader, initiator, since }),
                     Some(b) => {
-                        let Ok(session) = initiator.take().unwrap().finish(&b) else { return Err(("handshake", Some(link))) };
+                        let Ok(session) = initiator.take().unwrap().finish(&b) else {
+                            sex_pdx::serial_record!("[settings.wink] noise=0 bytes={}", b.len());
+                            return Err(("handshake", Some(link)))
+                        };
+                        sex_pdx::serial_record!("[settings.wink] noise=1 ms={}", t.saturating_sub(since));
                         Ok(Step::Post { link, reader, crypter: session.crypter, since: t })
                     }
                     None => Ok(Step::Handshake { link, reader, initiator, since }),
                 }
             }
             Step::Post { mut link, mut reader, mut crypter, since } => {
-                let Some(b) = read!(window, link, reader, since) else { return Ok(Step::Post { link, reader, crypter, since }) };
+                let Some(b) = read!(window, link, reader, since, self.mask) else { return Ok(Step::Post { link, reader, crypter, since }) };
                 let Ok(plain) = crypter.decrypt(&b) else { return Err(("decrypt", Some(link))) };
                 let Ok(ph) = PostHandshake::parse(&plain) else { return Err(("phone hello", Some(link))) };
                 let info = Info::parse(&ph.get_info).unwrap_or_default();
@@ -238,13 +253,13 @@ impl Session {
                 Ok(Step::Reply { link, reader, crypter, since: t })
             }
             Step::Reply { mut link, mut reader, mut crypter, since } => {
-                let Some(b) = read!(window, link, reader, since) else { return Ok(Step::Reply { link, reader, crypter, since }) };
+                let Some(b) = read!(window, link, reader, since, self.mask) else { return Ok(Step::Reply { link, reader, crypter, since }) };
                 let Ok(plain) = crypter.decrypt(&b) else { return Err(("decrypt", Some(link))) };
                 let Ok((kind, body)) = hybrid::split_frame(&plain) else { return Err(("frame", Some(link))) };
                 if kind != hybrid::Frame::Ctap { return Ok(Step::Reply { link, reader, crypter, since }) }
                 let result = match sex_app::settings::wink_add_phone(body) {
                     Ok(n) => Shown::Added(n),
-                    Err(_) => Shown::Failed("not added"),
+                    Err(e) => { sex_pdx::serial_record!("[settings.wink] files refused={:?} bytes={}", e, body.len()); Shown::Failed("not added") }
                 };
                 sex_pdx::serial_record!("[settings.wink] added={}", matches!(result, Shown::Added(_)) as u8);
                 // Goodbye, then let the phone hang up (hanging up first makes it say it failed).
@@ -284,17 +299,28 @@ fn link_of(step: Step) -> Option<Duplex> {
     }
 }
 
-/// What the card says when the tunnel could not be opened.
-fn tunnel_why(e: sex_app::net::Error) -> &'static str {
+/// What the card says when the tunnel could not be opened: the error, and for the ones
+/// that could happen anywhere, the stage it happened in.
+fn tunnel_why(stage: &str, e: sex_app::net::Error) -> &'static str {
     use sex_app::net::Error as E;
-    match e {
-        E::NotAllowed => "no network for Tatami",
-        E::Offline => "offline",
-        E::NoName => "relay name not found",
-        E::Connect => "relay unreachable",
-        E::Certificate => "relay certificate",
-        E::Secure => "secure connection",
-        E::TooSlow => "relay too slow",
+    match (e, stage) {
+        (E::NotAllowed, _) => "no network for Tatami",
+        (E::Offline, _) => "offline",
+        (E::NoName, _) => "relay name not found",
+        (E::Connect, _) => "relay unreachable",
+        (E::Certificate, _) => "relay certificate",
+        (E::Secure, _) => "secure connection",
+        (E::TooSlow, _) => "relay too slow",
+        (E::Busy, _) => "network busy",
+        (E::InUse, _) => "network in use",
+        (E::Address, _) => "relay address",
+        (E::TooLarge, _) => "relay reply too large",
+        (_, "up") => "tunnel: network not up",
+        (_, "resolve") => "tunnel: looking up the relay",
+        (_, "connect") => "tunnel: connecting to the relay",
+        (_, "tls") => "tunnel: relay TLS",
+        (_, "send") => "tunnel: sending the request",
+        (_, "done") => "tunnel: relay hung up",
         _ => "tunnel",
     }
 }

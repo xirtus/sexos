@@ -58,3 +58,13 @@
   `[settings.wink] tunnel error=<kind> bytes=<n> status=<http> ms=<t>`. The card names
   the reason (no network for Tatami, relay certificate, and so on) under its help line.
 - Close now sits inside the card, above the lower band.
+
+## Test 56: the tunnel still failed; say where
+
+Test 56 heard the phone and then logged only `failed=tunnel`: an error the card had no
+words for (most likely `Failed`, which several setup steps share). Now the line says the
+stage it broke in (up, resolve, connect, tls, send, done) with the error, bytes and status
+(`[settings.wink] tunnel=fail stage=… why=…`), and the card's reason names the stage too.
+`Duplex::stage()` is new in sex-app for that. The tunnel also answers the relay's pings
+(tungstenite did that for the Mac proof; we did not), and logs a close code, the Noise
+result and why Files refused a passkey, so the next capture pins any later step as well.
