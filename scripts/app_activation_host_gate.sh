@@ -6,18 +6,19 @@ trap 'rm -rf "$TEST_DIR"' EXIT
 python3 - "$ROOT_DIR" "$TEST_DIR/production.rs" <<'PY'
 from pathlib import Path
 import re,sys
-r=Path(sys.argv[1]);s=(r/'servers/silk-shell/src/main.rs').read_text()
+r=Path(sys.argv[1]);sys.path.insert(0,str(r/'scripts'));import shell_source
+s=shell_source.flat(r)
 parts=[]
 for name in ['quil_activation_edge','app_activation_info','app_reserve_remaining','app_launcher_status','app_route_slot','quil_activation_info','quil_reserve_remaining','quil_reserve_label','quil_launcher_status','quil_route_slot','quil_has_focus']:
-    found=re.findall(r'^fn '+name+r'\b.*?(?=\n(?:fn |unsafe fn |///))',s,re.M|re.S)
-    assert len(found)==1,name
-    parts.append(found[0])
+    found=shell_source.function(name,r) # one function, whichever Shell module holds it
+    assert found.startswith('fn '),name
+    parts.append(found)
 Path(sys.argv[2]).write_text('\n'.join(parts))
 parts=[]
 for name in ['quil_activation_edge','app_activation_info','app_reserve_remaining','app_launcher_status','app_route_slot','spindle_activation_info','spindle_reserve_label','spindle_launcher_status','spindle_route_slot','spindle_active_frame','spindle_has_focus']:
-    found=re.findall(r'^fn '+name+r'\b.*?(?=\n(?:fn |unsafe fn |///))',s,re.M|re.S)
-    assert len(found)==1,name
-    parts.append(found[0])
+    found=shell_source.function(name,r) # one function, whichever Shell module holds it
+    assert found.startswith('fn '),name
+    parts.append(found)
 parts.append(re.findall(r'^const fn is_spindle_text_key\b.*?^}',s,re.M|re.S)[0])
 app=(r/'apps/spindle/src/main.rs').read_text()
 parts.append(re.findall(r'^fn scancode_to_ascii\b.*?^}',app,re.M|re.S)[0])
@@ -74,7 +75,8 @@ rustc --edition=2021 --test "$ROOT_DIR/tests/spindle_display_delivery.rs" -o "$T
 python3 - "$ROOT_DIR" "$TEST_DIR/access-focus.rs" <<'PYFOCUS'
 from pathlib import Path
 import re,sys
-s=(Path(sys.argv[1])/'servers/silk-shell/src/main.rs').read_text()
+sys.path.insert(0,str(Path(sys.argv[1])/'scripts'));import shell_source
+s=shell_source.flat(sys.argv[1])
 f=re.findall(r'^unsafe fn access_move_focus\b.*?^}',s,re.M|re.S);assert len(f)==1
 Path(sys.argv[2]).write_text(f[0])
 assert 'access_move_focus(&nodes[..count], action == SurfaceAction::AccessFocusNext)' in s

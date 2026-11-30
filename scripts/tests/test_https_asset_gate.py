@@ -550,11 +550,11 @@ class HeldInputSourceContract(unittest.TestCase):
   self.assertEqual(contract['base'],list(gate.BASE))
  def test_archival_literal_and_ambiguous_variants(self):
   self.assertFalse(gate.shell_input_contract('if item.destination.subject.pd==15&&status==0{}'))
-  current=(ROOT/'servers/silk-shell/src/main.rs').read_text()
+  current=gate.shell_source.flat(ROOT)
   for source in [current+'\nif item.destination.subject.pd==15&&status==0{}',current.replace('browser_input_participant(item.destination)&&status==0','item.destination.subject.pd==15&&status==0'), '']:
    with self.assertRaises(ValueError):gate.shell_input_contract(source)
  def test_semantic_mutants_cannot_claim_bound_input(self):
-  current=(ROOT/'servers/silk-shell/src/main.rs').read_text()
+  current=gate.shell_source.flat(ROOT)
   mutations=[
    ('row.app==app_catalog::App::Browser)','row.app==app_catalog::App::Quil)'),
    ('row.close_slot!=p.route','false'),

@@ -1,10 +1,13 @@
 """Compile actual ticket authorization; mock only lifecycle facts and disk read."""
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'scripts'))
+import shell_source
 
 
 def function(source, signature):
@@ -20,7 +23,7 @@ def function(source, signature):
 class PreparedTicketOwner(unittest.TestCase):
     def test_actual_task_owner_and_single_use_authorization(self):
         source = (ROOT / 'servers/sexfiles/src/fs_service.rs').read_text()
-        shell = (ROOT / 'servers/silk-shell/src/main.rs').read_text()
+        shell = shell_source.flat(ROOT)
         actual = '\n'.join(function(source, name) for name in (
             'fn bound_sender(', 'fn current_ticket_owner(', 'pub fn read_ticket('))
         actual += '\n' + function(shell, 'fn launch_caller_task(')
@@ -109,7 +112,7 @@ fn denied(requester:u32){assert!(matches!(read_ticket(7,requester,&mut[]).0,Prog
         self.assertIn('if r.kind == w::PREPARE { unsafe { PREPARING_ROW = program; PREPARING_FOR = None; } }', request)
         trampoline = (ROOT / 'servers/sexfiles/src/trampoline.rs').read_text()
         self.assertIn('fs_service::handle(caller,msg.caller_task,msg.arg0,msg.arg1,msg.arg2)', trampoline)
-        shell = (ROOT / 'servers/silk-shell/src/main.rs').read_text()
+        shell = shell_source.flat(ROOT)
         launch = function(shell, 'unsafe fn shell_launch_message(')
         check = 'launch_caller_task(task,msg.caller_task)'
         load = 'pdx_call(store::SHELL_ROUTE_SLOT,store::OP,store::TICKET,ticket,caller as u64)'

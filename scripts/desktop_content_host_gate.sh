@@ -5,7 +5,8 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/sexos-desktop-content.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 python3 - "$ROOT" "$TMP/production.rs" <<'PY'
 import pathlib,re,sys
-s=(pathlib.Path(sys.argv[1])/'servers/silk-shell/src/main.rs').read_text()
+sys.path.insert(0,str(pathlib.Path(sys.argv[1])/'scripts'));import shell_source
+s=shell_source.flat(sys.argv[1])
 def function(name):
  m=re.findall(r'^unsafe fn '+name+r'\b.*?^\}',s,re.M|re.S)
  assert len(m)==1, name

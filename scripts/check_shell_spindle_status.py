@@ -7,6 +7,7 @@ mutations must fail behavioral tests; no native independent-task claim is made.
 import argparse
 import os
 from pathlib import Path
+import shell_source
 import re
 import subprocess
 import tempfile
@@ -29,7 +30,7 @@ def compile_run(root, out, name, helper):
 
 
 def run(root, out):
-    source = (root / "servers/silk-shell/src/main.rs").read_text()
+    source = shell_source.flat(root)
     expected = ("static mut SPINDLE_HISTORY_STATUS:[Option<sex_pdx::spindle_status::Receiver>;"
                 "app_catalog::SPINDLE_COUNT]=[const{None};app_catalog::SPINDLE_COUNT];")
     if re.sub(r"\s+", "", expected) not in re.sub(r"\s+", "", source):

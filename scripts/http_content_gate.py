@@ -3,6 +3,7 @@
 from input_payload_profile import require_payload_proof
 import argparse,ast,hashlib,json,os,re,shutil,socket,struct,subprocess,threading,time
 from pathlib import Path
+import shell_source
 from desktop_close_gate import QMP
 from check_tcp_capture import inspect as capture,fingerprint,frames
 from check_dns_capture import inspect as dns_capture,query as dns_query,response as dns_response
@@ -28,7 +29,7 @@ assert len(STREAM_BODY)==12288
 
 def load_pixel_contract(root):
  metrics=source_metrics(root)
- paths={'chrome_geometry':'scripts/browser_gate_viewport.py','renderer':'servers/sexdisplay/src/main.rs','preview':'apps/kaleidoscope/src/body_text.rs','compose':'apps/kaleidoscope/src/browser_view.rs','app':'apps/kaleidoscope/src/main.rs','style':'crates/sex-pdx/src/desktop_style.rs','surface':'servers/sexdisplay/src/surface_lifecycle.rs','wire':'crates/sex-http/src/codec.rs','wire_facade':'apps/kaleidoscope/src/http_wire.rs','wire_lib':'crates/sex-http/src/lib.rs','wire_manifest':'crates/sex-http/Cargo.toml','wire_config':'crates/sex-net-config/src/lib.rs','client':'apps/kaleidoscope/src/http_probe.rs','reader':'apps/kaleidoscope/src/document_reader.rs','network_abi':'crates/sex-pdx/src/network_job.rs','text_encoding':'crates/sex-pdx/src/text_encoding.rs','palette_navigation':'scripts/quil_workflow_gate.py','palette_catalog':'servers/silk-shell/src/main.rs'}
+ paths={'chrome_geometry':'scripts/browser_gate_viewport.py','renderer':'servers/sexdisplay/src/main.rs','preview':'apps/kaleidoscope/src/body_text.rs','compose':'apps/kaleidoscope/src/browser_view.rs','app':'apps/kaleidoscope/src/main.rs','style':'crates/sex-pdx/src/desktop_style.rs','surface':'servers/sexdisplay/src/surface_lifecycle.rs','wire':'crates/sex-http/src/codec.rs','wire_facade':'apps/kaleidoscope/src/http_wire.rs','wire_lib':'crates/sex-http/src/lib.rs','wire_manifest':'crates/sex-http/Cargo.toml','wire_config':'crates/sex-net-config/src/lib.rs','client':'apps/kaleidoscope/src/http_probe.rs','reader':'apps/kaleidoscope/src/document_reader.rs','network_abi':'crates/sex-pdx/src/network_job.rs','text_encoding':'crates/sex-pdx/src/text_encoding.rs','palette_navigation':'scripts/quil_workflow_gate.py','palette_catalog':shell_source.owner('const COMMAND_LIST:',root)}
  paths['native_text_metrics']='scripts/native_text_metrics.py'
  sources={key:(root/path).read_text()for key,path in paths.items()}
  font_closure=font_sources(root)
@@ -278,7 +279,7 @@ def _wheel_shell_contract(source,root):
 def load_wheel_contract(root):
  root=Path(root);contract=load_pixel_contract(root)
  files=('servers/sexusb/src/main.rs','servers/sexinput/src/main.rs','servers/silk-shell/src/main.rs','servers/silk-shell/src/app_input.rs','crates/sex-pdx/src/app_scroll.rs','crates/sex-pdx/src/lib.rs','servers/sexusb/src/usb.rs')
- source={name:(root/name).read_text()for name in files}
+ source={name:(root/name).read_text()for name in files};source[files[2]]=shell_source.flat(root) # the Shell as one text; hashed per file below
  requirements={files[0]:('wheel: if len >= 6 { buf[5] as i8 } else { 0 }','((report.wheel as u8 as u64) << 40)'),files[6]:('record_device_wheel(slot, r.len() as u32, true, wheel, packed)','((wheel as u8 as u64) << 40)'),files[1]:('req.caller_pd == 5 && req.caller_task == 5','emit(scroll.wire(), 0, EV_WHEEL)','0x0000_ff01_ffff_ffff'),files[2]:('COMMAND_PALETTE_OPEN || ATLAS_MODE_ENABLED','let body=chrome_metrics().body(w,h);'if 'let body=chrome_metrics().body(w,h);'in source[files[2]]else'px<x as i64+8 || py<y as i64+36','item.destination.route,OP_HID_EVENT,scroll.wire(),0,EV_WHEEL','msg.caller_task!=sex_pdx::shell_ready::INPUT_PD_ID'),files[4]:('CLASS: u64 = 5','reserved != 0 || class != CLASS','event.wire() == word')}
  for name,tokens in requirements.items():
   for token in tokens:
@@ -294,7 +295,7 @@ def load_wheel_contract(root):
      or 'if self.reading_https{self.has_https_body()}else{self.http.view()==http_probe::View::Ready}'not in visible[0]
      or 'if !self.visible_reader() { return; }'not in scroll[0]):raise ValueError('actual bounded visible reader/exact Shell wheel guard changed')
  from launcher_workflow_gate import source_contract as launcher_contract
- contract['launcher']=launcher_contract(root);contract['source_sha256'].update(contract['launcher']['source_sha256']);contract['source_sha256'].update({name:hashlib.sha256(value.encode()).hexdigest()for name,value in source.items()});contract['reader_require_position']=True
+ contract['launcher']=launcher_contract(root);contract['source_sha256'].update(contract['launcher']['source_sha256']);contract['source_sha256'].update({name:hashlib.sha256(value.encode()).hexdigest()for name,value in {**source,**shell_source.read(root)}.items()});contract['reader_require_position']=True
  return contract
 
 def wheel_move(frame,wheel):

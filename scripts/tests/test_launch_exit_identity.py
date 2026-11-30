@@ -1,4 +1,5 @@
 """Compile the actual Shell exit predicate; stale reused-PD receipts cannot finish a run."""
+import sys
 import re
 import shutil
 import subprocess
@@ -6,9 +7,11 @@ import tempfile
 import unittest
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'scripts'))
+import shell_source
 class ExitIdentity(unittest.TestCase):
  def test_production_exact_run_predicate(self):
-  source=(ROOT/'servers/silk-shell/src/main.rs').read_text()
+  source=shell_source.flat(ROOT)
   function=re.search(r'fn launch_exit_subject\([^\n]+\)->bool\{[^}]+\}',source)
   self.assertIsNotNone(function)
   self.assertIn('if launch_exit_subject(run.child,run.child_task,run.status,msg.caller_pd,msg.caller_task)',source)

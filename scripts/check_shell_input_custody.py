@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shell_source
 import re
 import subprocess
 import tempfile
@@ -91,7 +92,7 @@ def control(out,name,binary,test,reject=False):
 
 
 def check(root,out,cleanup=None,baseline=None):
-    source=(root/'servers/silk-shell/src/main.rs').read_text();wiring(source)
+    source=shell_source.flat(root);wiring(source)
     # Counterexample construction is outside the rejection handler: a missing
     # mutation site is a failed check, never evidence of a rejected regression.
     changes=(('e.allows_operation(msg.caller_task,msg.type_id,[msg.arg0,msg.arg1,msg.arg2])',

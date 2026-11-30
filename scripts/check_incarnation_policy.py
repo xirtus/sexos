@@ -2,6 +2,7 @@
 """Compiled policy expansion, with explicit held-grant/registry/backend doubles."""
 import json,os,re,subprocess,tempfile
 from pathlib import Path
+import shell_source
 
 def main():
  root=Path(__file__).resolve().parents[1];catalog=(root/'crates/sex-pdx/src/app_catalog.rs').read_text();m=re.search(r'pub const INCARNATIONS: \[Incarnation; (\d+)\] = \[',catalog);assert m;end=catalog.index('\n];',m.end())
@@ -27,7 +28,7 @@ def main():
  Incarnation{app:App::Browser,ordinal:%d,target:102,surface:406,shell_surface:None,lifecycle_slot:218,close_slot:219,activation_slot:Some(220),route_slot:221,children:&[]},''' % next_ordinals
  catalog=catalog[:end]+extra+catalog[end:];catalog=catalog[:m.start(1)]+str(int(m[1])+3)+catalog[m.end(1):]
  with tempfile.TemporaryDirectory(prefix='sexos-incarnation-policy-')as temp:
-  out=Path(temp);cp=out/'catalog.rs';cp.write_text(catalog);source=(root/'servers/silk-shell/src/main.rs').read_text();parts=[]
+  out=Path(temp);cp=out/'catalog.rs';cp.write_text(catalog);source=shell_source.flat(root);parts=[]
   for name in ['quil_activation_edge','app_activation_info','app_reserve_remaining','app_launcher_status','app_route_slot']:
    a=source.index('fn '+name+'(');i=source.index('{',a)+1;depth=1
    while depth:depth+=(source[i]=='{')-(source[i]=='}');i+=1

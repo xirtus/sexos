@@ -2,6 +2,7 @@
 """Join actual BOOT inventory, timer park/expiry and Ring3 return receipts."""
 import argparse,hashlib,json,re
 from pathlib import Path
+import shell_source
 
 # Independent qualification bound. A larger logged value cannot authorize a
 # larger BOOT inventory; changing this profile needs an explicit checker change.
@@ -45,9 +46,12 @@ DEADLINE_REFERENCE=re.compile(r'\b(?:wait_deadline|poll_self_wait_deadlines|take
 # Files that change for reasons unrelated to waiting are pinned by a wait
 # fingerprint instead of their whole bytes, so unrelated edits need no re-pin:
 # - sex-pdx lib.rs: everything except bare `pub mod x;` module declarations and blank lines.
-# - silk-shell main.rs: exactly one `mod wait_observer;` and one
+# - the Shell (main.rs and its shell/ modules, read as one text through
+#   shell_source.flat): exactly one `mod wait_observer;` and one
 #   `wait_observer::poll();`, plus every line that waits, yields, listens or
-#   reaches wait_observer, in order (whitespace removed).
+#   reaches wait_observer, in order within its function (whitespace removed).
+#   Functions are taken by name, so moving one to another module needs no re-pin.
+SHELL_FN=re.compile(r'(?:pub )?(?:const )?(?:unsafe )?(?:extern "C" )?fn (\w+)')
 SHELL_WAIT_LINE=re.compile(r'wait_observer|sys_wait_self_ticks|pdx_listen|pdx_try_listen|sys_yield|sched_yield|wait_for_message')
 # Kernel causal files are pinned by their wait functions only (Andreas, 2026-11-18):
 # every `fn` whose body names a wait/park/wake/timer item. A short one is pinned
@@ -133,8 +137,13 @@ def wait_fingerprint(name,data):
         flat=re.sub(r'\s+','',text)
         if flat.count('modwait_observer;')!=1 or flat.count('wait_observer::poll();')!=1 or flat.count('wait_observer::')!=1:
             raise ValueError('changed Shell wait_observer module/call')
-        kept=[re.sub(r'\s+','',l) for l in text.splitlines() if SHELL_WAIT_LINE.search(l)]
-        return 'wait-v1:'+hashlib.sha256('\n'.join(kept).encode()).hexdigest()
+        owner='';kept={}
+        for line in text.splitlines():
+            start=SHELL_FN.match(line)
+            if start:owner=start[1]
+            if SHELL_WAIT_LINE.search(line):kept.setdefault(owner,[]).append(re.sub(r'\s+','',line))
+            if line.startswith('}'):owner=''
+        return 'wait-v2:'+hashlib.sha256(json.dumps(sorted(kept.items())).encode()).hexdigest()
     return hashlib.sha256(data).hexdigest()
 
 
@@ -371,7 +380,7 @@ def _task_ordinals_ok(records):
 # Only this actual reviewed Shell/API/kernel cohort is admitted; future merge
 # combinations need independent review and an exact new fingerprint.
 PASSIVE_OBSERVER_SOURCES = {'servers/silk-shell/src/wait_observer.rs': '99900d657e10aa0aca89e34bdd2b632207aebe2e1655eeb5bc0a16a03b73c5fc',
- 'servers/silk-shell/src/main.rs': 'wait-v1:be9e938c6bbdc5e952457d2f9f366404b6d1a3bb14d3990b036606bee9a83069',
+ 'servers/silk-shell/src/main.rs': 'wait-v2:6d59868efcaeefd31d1f220bd07e9334ba1f60a1bba1f6949129056b0b158e23',
  'crates/sex-pdx/src/system_stats.rs': '80a340a08a8ca1a73ec9e8ca0a719b0614e7b555870424f3cf3656c5f014f7e6',
  'crates/sex-pdx/src/crash_log.rs': '4d69a414fb8d0132b788372a724b3e29b029b6f99ebd9eff2219f803775b2e6e',  # OP_HOTSWAP_PART + hotswap_part (no observer change), 2026-11-27
  'crates/sex-pdx/src/web.rs': '404f9c07116a41ef3ac80c797ffea6d54e008ca038aaac79fa7b4e81c5ca91c4',  # web protocol words for H2/H3 (no observer change), 2026-11-25
@@ -392,7 +401,8 @@ def passive_observer_source(root,core):
         for name,expected in PASSIVE_OBSERVER_SOURCES.items():
             path=(root/name).resolve(strict=True)
             if not path.is_relative_to(root)or not path.is_file()or path.stat().st_size>2*1024*1024:raise ValueError('invalid passive observer source')
-            digest=wait_fingerprint(name,path.read_bytes());result['source_sha256'][name]=digest
+            data=shell_source.flat(root).encode()if name==shell_source.MAIN else path.read_bytes()
+            digest=wait_fingerprint(name,data);result['source_sha256'][name]=digest
             if digest!=expected:raise ValueError('unreviewed passive observer source: '+name)
         result['core_source_sha256']=core['source_sha256']
         result.update(ok=True,conditions=['diagnostic-only-Shell-main-loop-call','public-counter-indexes-current-pd-not-query-target',

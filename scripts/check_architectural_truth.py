@@ -51,6 +51,15 @@ def keys(value, expected, label):
     require(set(value) == set(expected), f"{label}: wrong fields")
 
 
+def shell_anchor_hint(root, source):
+    """Where a Shell anchor lives now, when a function moved to another Shell module."""
+    import shell_source
+    if source["path"] not in shell_source.files(root):
+        return ""
+    now = [name for name, text in shell_source.read(root).items() if source["anchor"] in text]
+    return " (now in " + ", ".join(now) + "; update the spec path)" if now else ""
+
+
 def local_file(root, relative):
     require(nonempty(relative), "empty source/check path")
     path = Path(relative)
@@ -143,7 +152,8 @@ def load_specs(root):
                 target = local_file(root, source["path"])
                 require(nonempty(source["anchor"]), f"{identity}: empty source anchor")
                 require(source["anchor"] in target.read_text(),
-                        f"{identity}: missing source anchor {source['path']} :: {source['anchor']}")
+                        f"{identity}: missing source anchor {source['path']} :: {source['anchor']}"
+                        + shell_anchor_hint(root, source))
                 bindings.add(source["path"])
             invariants[identity] = item
             references.extend((identity, dep) for dep in item["depends_on"])

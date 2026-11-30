@@ -45,6 +45,7 @@ class PassiveProof(unittest.TestCase):
             root=Path(name);copy_causal_sources(root)
             for file in gate.PASSIVE_OBSERVER_SOURCES:
                 p=root/file;p.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(ROOT/file,p)
+            gate.shell_source.copy(ROOT,root) # the Shell pin covers main.rs and every shell/*.rs
             self.assertTrue(self.inspect(root=root)['ok'])
             for file in gate.PASSIVE_OBSERVER_SOURCES:
                 p=root/file;original=p.read_bytes()
@@ -54,6 +55,19 @@ class PassiveProof(unittest.TestCase):
                     p.write_bytes(original+b'\n// unrelated\n');self.assertTrue(self.inspect(root=root)['ok'],file)
                     for extra in (b'\nfn f(){sys_yield();}\n',b'\nfn f(){wait_observer::poll();}\n'):
                         p.write_bytes(original+extra);self.assertFalse(self.inspect(root=root)['ok'],extra)
+                    p.write_bytes(original)
+                    # The same holds in any Shell module, and moving a function between modules is not a change.
+                    modules=[root/m for m in gate.shell_source.files(root)if '/shell/' in m and not m.endswith('/mod.rs')]
+                    self.assertGreater(len(modules),1)
+                    for module in modules[:2]:
+                        kept=module.read_bytes()
+                        module.write_bytes(kept+b'\n// unrelated\n');self.assertTrue(self.inspect(root=root)['ok'],module)
+                        module.write_bytes(kept+b'\nfn f(){sys_yield();}\n');self.assertFalse(self.inspect(root=root)['ok'],module)
+                        module.write_bytes(kept)
+                    first,second=modules[0].read_text(),modules[1].read_text()
+                    modules[0].write_text(second);modules[1].write_text(first)
+                    self.assertTrue(self.inspect(root=root)['ok'],'functions moved between modules')
+                    modules[0].write_text(first);modules[1].write_text(second)
                 else:
                     p.write_bytes(original+b'\n// unreviewed\n');self.assertFalse(self.inspect(root=root)['ok'],file)
                 p.write_bytes(original)
