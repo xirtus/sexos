@@ -35,12 +35,9 @@ use super::{Ctx, Root};
 
 /// Seeds run by the gate.
 const CI_SEEDS: u64 = 600;
-/// Seeds in the gate's range that show a known Bobbin miscompile (`known_miscompiles`
-/// at the bottom has each one shrunk). The gate still runs them but lets them fail, so
-/// it stays green until Bobbin is fixed; it says so when one of them starts passing.
-/// 468 is the hoisting one, 202 needs both the allocation and the copy-propagation
-/// one, the rest are the allocation one.
-const KNOWN_BAD: &[u64] = &[199, 202, 282, 295, 468, 480, 486];
+/// Seeds in the gate's range allowed to fail, each a known Bobbin miscompile shrunk in
+/// `known_miscompiles` at the bottom. Empty: the three this fuzzer found are fixed.
+const KNOWN_BAD: &[u64] = &[];
 
 const THREADS: u32 = 32;
 /// Words of each input buffer, and output words each invocation owns in each output.
@@ -2314,9 +2311,8 @@ fn known_miscompiles() -> Vec<(&'static str, Prog, usize, u32)> {
     ]
 }
 
-/// Run with `--ignored`: fails until Bobbin is fixed, then should lose its `#[ignore]`.
+/// The miscompiles this fuzzer found, shrunk, kept as regression tests.
 #[test]
-#[ignore = "known Bobbin miscompiles, found by this fuzzer and not yet fixed"]
 fn bobbin_computes_the_known_miscompiles_right() {
     let d = data(0);
     let mut failed = String::new();

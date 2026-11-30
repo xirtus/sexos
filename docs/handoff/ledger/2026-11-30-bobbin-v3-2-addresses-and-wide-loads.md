@@ -8,7 +8,7 @@ matvec_q4k is now level with ptxas -O3 (loop unrolling on) on everything except 
 | Hot-loop instructions | 1.04x |
 | Issue cycles | 0.80x |
 | Latency | 0.99x |
-| Registers | 47 vs 39 |
+| Registers | 48 vs 39 |
 
 Register counts dropped in every Zebra kernel:
 
@@ -32,11 +32,16 @@ Register counts dropped in every Zebra kernel:
   - Four LDG.E from one 16-byte-aligned address, under one predicate, in one block, with no store between, become one LDG.E.128 into four consecutive registers.
   - matvec's eight `x` loads are now two.
   - The simulator runs LDG.E.128 and asserts the address is aligned to the access size.
-- **Differential tester.** Random shaders are run on the simulator and checked against a reference interpreter. See `crates/sex-satin/tests/differential/`.
+- **Differential tester** (`crates/sex-satin/tests/differential/`). Random shaders with loops, ifs, early returns, loads and stores, integer and float math, are run on the simulator and checked word for word against a reference interpreter. The gate runs 600 seeds; failures print the program, a shrunk version and Bobbin's listing.
+- **Three miscompiles it found, fixed** (`lower.rs`). Each is kept as a shrunk regression test.
+  - Allocation: a value written in a loop and read after it now lives through the loop's head. Before, the head's stepped counter could share its register.
+  - Hoisting: predicated work is hoisted only when every read is later in the same iteration, under the same unchanged predicate. Before, a variable's only store under an `if` could run for every lane.
+  - Copy propagation: a copy is not removed when its source is made again by a loop around both. Before, a read after the loop saw the final test's value.
+  - 20,000 random seeds pass after the fixes. matvec costs one register more (48).
 
 ## Caveats
 
 - These are static estimates (sum of stalls, a single-warp scoreboard walk), and H1 on the RTX 3070 still waits on GSP bring-up.
-- At 47 registers an SM holds 40 warps of matvec. ptxas's 39 registers allow 48.
+- At 48 registers an SM holds 40 warps of matvec. ptxas's 39 registers allow 48.
 
 Next is V3.3 in the plan: register pressure, strength reduction, the reuse cache.

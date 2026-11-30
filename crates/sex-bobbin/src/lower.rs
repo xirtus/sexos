@@ -1685,7 +1685,9 @@ fn ranges(n: usize, refs: &mut [Ref], loops: &[(usize, usize)]) -> Vec<Option<(u
             let Some(inside) = refs[a..b].iter().find(|x| x.1 >= s && x.1 <= e) else { continue };
             if first < s {
                 r[v] = Some((first, last.max(e)));
-            } else if inside.2 {
+            } else if inside.2 || last > e {
+                // Read before written here, or written here and read after the loop: the
+                // exit may come after the loop's head ran again, so the value crosses it.
                 r[v] = Some((s, last.max(e)));
             }
         }
@@ -1929,6 +1931,32 @@ fn dead_code(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>)
 /// Loop-invariant code motion: pure ALU work in a loop (predicated or not) whose inputs are
 /// all made outside it (or by work already hoisted) runs once, just before the loop's
 /// BSSY. Repeated so work leaves nested loops one level at a time.
+/// Whether every read of what `code[i]` writes is in `i + 1..e`, under `code[i]`'s
+/// predicate, with that predicate not written in between.
+fn read_under_own_pred(code: &[VInstr], i: usize, e: usize) -> bool {
+    let Some((p, _)) = code[i].pred else { return true };
+    let mut d = Vec::new();
+    code[i].op.regs(&mut |r: VReg, def, _| {
+        if def && r != VRZ {
+            d.push(r.0);
+        }
+    });
+    let mut p_written = false;
+    for (k, vi) in code.iter().enumerate() {
+        let mut reads = false;
+        vi.op.regs(&mut |r: VReg, def, _| reads |= !def && d.contains(&r.0));
+        if reads && (k <= i || k >= e || p_written || vi.pred != code[i].pred) {
+            return false;
+        }
+        if k > i {
+            let mut w = Vec::new();
+            pred_refs(vi, k, &mut w);
+            p_written |= w.iter().any(|&(q, _, read)| !read && q == p as usize);
+        }
+    }
+    true
+}
+
 fn hoist_invariants(code: &mut Vec<VInstr>, nvals: usize, label_at: &mut BTreeMap<u32, usize>, loops: &mut Vec<(usize, usize)>, predicated: bool) {
     let pure = |op: &OpR<VReg>| {
         matches!(
@@ -1971,10 +1999,11 @@ fn hoist_invariants(code: &mut Vec<VInstr>, nvals: usize, label_at: &mut BTreeMa
         let mut any = false;
         for i in 0..code.len() {
             let Some((s, e)) = inner[i] else { continue };
-            // Predicated work too: its result is made once and read only under its
-            // predicate, so computing it for every lane before the loop is harmless.
+            // Predicated work too, when its result is read only later in the same
+            // iteration under the same predicate, unchanged since: then every lane that
+            // reads it ran it, and computing it for every lane before the loop is harmless.
             let vi = code[i];
-            if !pure(&vi.op) || (vi.pred.is_some() && !predicated) {
+            if !pure(&vi.op) || (vi.pred.is_some() && !(predicated && read_under_own_pred(code, i, e))) {
                 continue;
             }
             let mut ok = true;
@@ -2278,7 +2307,10 @@ fn copy_propagate(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, us
         if code[m].pred.is_some() && loops.iter().any(|&(a, b)| a <= m && m <= b) {
             continue;
         }
-        let s_once = defs[s.0 as usize] == 1 && first_def[s.0 as usize] < m;
+        // Made once, before the copy, and not again by a loop around both: there the
+        // copy's s is an earlier iteration's, which later reads must not see.
+        let fs = first_def[s.0 as usize];
+        let s_once = defs[s.0 as usize] == 1 && fs < m && !loops.iter().any(|&(a, b)| a <= fs && m <= b);
         // Every read of d, and whether s survives until it.
         let mut ok = true;
         let mut reads = Vec::new();
