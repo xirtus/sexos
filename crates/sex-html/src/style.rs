@@ -119,6 +119,7 @@ pub struct Style {
     pub line_height: i32,
     pub align: Align,
     pub white_space: WhiteSpace,
+    pub pixelated_images: bool,
     pub underline: bool,
     pub strike: bool,
     pub transform: Transform,
@@ -208,6 +209,7 @@ impl Style {
             line_height: 0,
             align: Align::Left,
             white_space: WhiteSpace::Normal,
+            pixelated_images: false,
             underline: false,
             strike: false,
             transform: Transform::None,
@@ -271,6 +273,7 @@ impl Style {
         s.line_height = parent.line_height;
         s.align = parent.align;
         s.white_space = parent.white_space;
+        s.pixelated_images = parent.pixelated_images;
         s.underline = parent.underline;
         s.strike = parent.strike;
         s.transform = parent.transform;
@@ -1335,6 +1338,11 @@ fn apply(s: &mut Style, d: &Declaration, ctx: &Ctx, font_only: bool) {
             }
         }
         "text-align" => s.align = match lv.as_str() { "center" | "-webkit-center" => Align::Center, "right" | "end" | "-webkit-right" => Align::Right, "justify" => Align::Justify, "left" | "start" => Align::Left, _ => s.align },
+        "image-rendering" => match lv.as_str() {
+            "pixelated" | "crisp-edges" => s.pixelated_images = true,
+            "auto" | "smooth" | "high-quality" => s.pixelated_images = false,
+            _ => {}
+        },
         "white-space" | "white-space-collapse" | "text-wrap" | "text-wrap-mode" => s.white_space = match lv.as_str() {
             "pre" => WhiteSpace::Pre, "nowrap" => WhiteSpace::NoWrap, "pre-wrap" | "break-spaces" | "preserve" => WhiteSpace::PreWrap,
             "pre-line" => WhiteSpace::PreLine, "normal" | "wrap" | "collapse" => WhiteSpace::Normal, _ => s.white_space,
