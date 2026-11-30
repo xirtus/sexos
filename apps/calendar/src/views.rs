@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Drawing Date's views: the month page, the week and day hour grids, the clock
+//! Drawing Dreamroot's views: the month page, the week and day hour grids, the clock
 //! (world clock, alarms, timers) and the list of calendars, with the tab row, the
 //! side panel of the chosen day and the bottom line.
 use crate::draw::{clip, Canvas, Face};
@@ -7,14 +7,23 @@ use crate::{when, App, Ask, View};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use calendar::Action;
 use sex_app::Window;
 use sex_calendar::{clock, tz, Date, Event as Entry, MonthGrid, PartStat, MONTH_NAMES, WEEKDAY_NAMES};
 use sex_theme::candy_ui::{
-    draw_candy_badge, draw_candy_panel, draw_candy_selection_row, draw_candy_tab,
-    draw_candy_toolbar, fill_rounded_rect, ButtonState, CandyPalette,
+    draw_candy_badge, draw_candy_button, draw_candy_panel, draw_candy_selection_row, draw_candy_tab,
+    draw_candy_toolbar, fill_rounded_rect, ButtonState, ButtonStyle, CandyPalette,
 };
 
-const PAL: CandyPalette = CandyPalette::dark();
+const PAL: CandyPalette = CandyPalette {
+    accent: 0x004A_AE82,
+    accent_hover: 0x005C_C498,
+    accent_pressed: 0x003C_926D,
+    text_on_accent: 0x0008_1F16,
+    selection: 0x001A_3C31,
+    rim_accent: 0x0080_D9AF,
+    ..CandyPalette::dark()
+};
 const BACK: u32 = PAL.bg;
 const PANEL: u32 = PAL.panel;
 const CELL: u32 = PAL.card;
@@ -27,6 +36,8 @@ const SELECT: u32 = PAL.selection;
 const LINE: u32 = PAL.hairline;
 
 pub struct Faces { pub small: Face, pub tiny: Face, pub big: Face }
+
+const FILE_ACTIONS: [(Action, &str); 3] = [(Action::Open, "Open"), (Action::Save, "Save"), (Action::SaveAs, "Save As")];
 
 pub const TABS: [&str; 6] = ["Month", "Week", "Day", "Clock", "Calendars", "Sync"];
 
@@ -55,6 +66,19 @@ impl Layout {
         if !(Self::TAB_Y..Self::TAB_Y + Self::TAB_H).contains(&y) || x < 8 { return None; }
         let i = ((x - 8) / Self::TAB_W) as usize;
         (i < TABS.len()).then_some(i)
+    }
+    fn file_button(&self, i: usize) -> (i32, i32, i32, i32) {
+        let available = self.w - self.side_x - 12;
+        let narrow = (available - 26) / 3;
+        let left = self.side_x + 6 + i as i32 * narrow;
+        let width = if i == 2 { available - 2 * narrow } else { narrow };
+        (left, 54, width - 2, 22)
+    }
+    pub fn file_action_at(&self, x: i32, y: i32) -> Option<Action> {
+        FILE_ACTIONS.iter().enumerate().find_map(|(i, (action, _))| {
+            let (left, top, w, h) = self.file_button(i);
+            ((left..left + w).contains(&x) && (top..top + h).contains(&y)).then_some(*action)
+        })
     }
     pub fn cell_at(&self, x: i32, y: i32) -> Option<usize> {
         if x < self.grid_x || y < self.grid_y { return None; }
@@ -101,7 +125,7 @@ pub fn render(window: &mut Window, app: &App, f: &mut Faces) {
         if x + Layout::TAB_W > l.side_x { break; }
         let on = i == current;
         draw_candy_tab(c.px, c.w, c.h, x + 2, Layout::TAB_Y, Layout::TAB_W - 4, Layout::TAB_H, on, ButtonState::Rest, &PAL);
-        c.centred(&mut f.tiny, x + 2, Layout::TAB_Y, Layout::TAB_W - 4, Layout::TAB_H, name, if on { TEXT } else { DIM });
+        c.centred(&mut f.tiny, x + 2, Layout::TAB_Y, Layout::TAB_W - 4, Layout::TAB_H, name, if on { PAL.text_on_accent } else { DIM });
     }
     match app.view {
         View::Month => month(&mut c, app, &l, f),
@@ -136,7 +160,7 @@ pub fn render(window: &mut Window, app: &App, f: &mut Faces) {
             View::Calendars => "Space shows/hides, n adds a calendar; new events go to the picked one",
         }),
     };
-    c.text(&mut f.small, 12, l.h - 26, &bottom, if app.ask.is_some() { TEXT } else { DIM }, l.side_x - 20);
+    c.text(&mut f.small, 12, l.h - 26, &bottom, if app.ask.is_some() { TEXT } else { DIM }, l.w - 24);
     window.show_pixels(w, h);
 }
 
@@ -320,8 +344,13 @@ fn side(c: &mut Canvas, app: &App, l: &Layout, f: &mut Faces) {
     c.text(&mut f.small, l.side_x + 10, 12, &format!("{weekday} {}", app.selected), TEXT, side_w);
     let (year, week) = app.selected.iso_week();
     c.text(&mut f.tiny, l.side_x + 10, 34, &format!("ISO week {week} of {year}"), DIM, side_w);
+    for (i, (_, text)) in FILE_ACTIONS.iter().enumerate() {
+        let (x, y, w, h) = l.file_button(i);
+        draw_candy_button(c.px, c.w, c.h, x, y, w, h, 6, ButtonStyle::Subtle, ButtonState::Rest, &PAL);
+        c.centred(&mut f.tiny, x, y, w, h, text, TEXT);
+    }
     let events = app.cal.on_day(app.selected);
-    let mut y = 60;
+    let mut y = 86;
     if events.is_empty() { c.text(&mut f.small, l.side_x + 10, y, "No events", DIM, side_w); }
     for (k, e) in events.iter().enumerate() {
         if y + f.small.h as i32 > l.h - 30 { break; }

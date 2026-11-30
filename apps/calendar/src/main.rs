@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Date, the calendar: month, week and day views, several calendars with their own
+//! Dreamroot, the calendar: month, week and day views, several calendars with their own
 //! colours (each can be hidden), repeating events (RRULE with BYDAY, BYMONTHDAY,
 //! EXDATE...), reminders, alarms and timers that ring through Bell, a world clock,
 //! invitations to accept or decline, and two-way CalDAV sync. Events live in the
@@ -8,7 +8,9 @@
 //! `run +net date @account.dav` takes a CalDAV account and syncs.
 //!
 //! Keys, anywhere: `m` month, `w` week, `d` day, `c` clock, `l` calendars, `s` sync,
-//! `e` export every shown event to `date-export.ics`.
+//! `e` exports every shown event to `date-export.ics`. Ctrl+O imports an iCalendar
+//! file through Loom. Ctrl+S saves a snapshot, Ctrl+Shift+S chooses where to save
+//! it, Ctrl+N adds to the current view, and Ctrl+Q quits.
 //! Month: arrows move a day or a week, PageUp and PageDown a month, Home (or `t`)
 //! today, Enter opens the chosen day and Esc goes back, `n` adds an event (start it
 //! with `HH:MM` to give it a time). An open day: Up/Down pick, Delete removes, `a`
@@ -30,6 +32,7 @@ mod views;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use calendar::Action;
 use draw::Face;
 use sex_app::{files, Event, Nav, Window};
 use sex_calendar::clock::{self, Alarm, Clock, Timer};
@@ -40,6 +43,7 @@ use sex_pdx::app_pointer::Kind;
 const FILE: &[u8] = b"events.txt";
 const CLOCK: &[u8] = b"clock.txt";
 const ACCOUNT: &[u8] = b"dav.txt";
+const SNAPSHOT_NAME: &[u8] = b"dreamroot.ics";
 /// The event file as read, and an imported `.ics` file.
 static mut STORE: [u8; 1 << 20] = [0; 1 << 20];
 static mut IMPORT: [u8; 1 << 20] = [0; 1 << 20];
@@ -82,6 +86,8 @@ pub struct App {
     /// Reminders and alarms are looked for after this minute (since 1970 UTC).
     last_minute: i64,
     uid_counter: u32,
+    /// The last snapshot destination granted by Loom in this run.
+    snapshot: Option<Vec<u8>>,
 }
 
 pub fn when(e: &Entry) -> String {
@@ -102,6 +108,15 @@ fn quick_event(day: Date, typed: &str) -> Entry {
         }
     }
     e
+}
+
+fn file_error(e: files::Error) -> &'static str {
+    core::str::from_utf8(files::message(e)).unwrap_or("File operation failed.")
+}
+
+fn close(window: &Window) -> ! {
+    sex_pdx::serial_record!("[calendar.closed] target={} task={}", window.target, window.task);
+    sex_app::launch::exit(0)
 }
 
 fn now_ms() -> u64 { sex_pdx::civil_time_ms().unwrap_or(0) }
@@ -183,7 +198,10 @@ impl App {
             }
             return;
         }
-        match ics::import(&text) {
+        self.import_calendar(window, &name, &text);
+    }
+    fn import_calendar(&mut self, window: &mut Window, name: &str, text: &str) {
+        match ics::import(text) {
             Ok(mut events) => {
                 let found = events.len();
                 let invitations = events.iter().filter(|e| e.invitation).count();
@@ -268,12 +286,65 @@ impl App {
         self.save(window);
     }
     fn export(&mut self, window: &mut Window) {
-        let shown: Vec<&Entry> = self.cal.events.iter().filter(|e| self.cal.shown(e)).collect();
-        let text = ics::export(shown.iter().copied(), None, &stamp(self.now_ms));
-        let n = shown.len();
+        let (n, text) = calendar::snapshot(&self.cal, &stamp(self.now_ms));
         match files::write(window, b"date-export.ics", text.as_bytes()) {
             Ok(()) => { sex_pdx::serial_record!("[date.exported] events={} bytes={}", n, text.len()); self.status = format!("Wrote {n} events to date-export.ics."); }
             Err(e) => self.status = format!("Not written: {}", core::str::from_utf8(files::message(e)).unwrap_or("?")),
+        }
+    }
+    fn choose_path(&mut self, window: &mut Window, mode: files::Pick, suggestion: &[u8]) -> Option<Vec<u8>> {
+        let mut path = [0; sex_pdx::fs::PATH_BYTES];
+        match files::pick(window, mode, suggestion, &mut path) {
+            Ok(picked) => Some(picked.to_vec()),
+            Err(sex_pdx::fs::DENIED) => {
+                self.status = String::from("Loom picker canceled.");
+                None
+            }
+            Err(e) => {
+                self.status = format!("Loom: {}", file_error(e));
+                None
+            }
+        }
+    }
+    fn open_snapshot(&mut self, window: &mut Window) {
+        let Some(path) = self.choose_path(window, files::Pick::Open, b"") else { return };
+        let Some(text) = self.read_file(window, &path) else { return };
+        let name = path.rsplit(|&b| b == b'/').next().unwrap_or(&path);
+        self.import_calendar(window, &String::from_utf8_lossy(name), &text);
+    }
+    fn save_snapshot(&mut self, window: &mut Window, save_as: bool) {
+        let path = match &self.snapshot {
+            Some(path) if !save_as => path.clone(),
+            _ => {
+                let Some(path) = self.choose_path(window, files::Pick::Save, SNAPSHOT_NAME) else { return };
+                path
+            }
+        };
+        let (count, text) = calendar::snapshot(&self.cal, &stamp(self.now_ms));
+        match files::write(window, &path, text.as_bytes()).and_then(|()| files::sync(window)) {
+            Ok(()) => {
+                let name = path.rsplit(|&b| b == b'/').next().unwrap_or(&path);
+                self.status = format!("Saved {count} events to {}.", String::from_utf8_lossy(name));
+                sex_pdx::serial_record!("[date.snapshot.saved] events={} bytes={}", count, text.len());
+                self.snapshot = Some(path);
+            }
+            Err(e) => self.status = format!("Snapshot could not be saved: {}", file_error(e)),
+        }
+    }
+    fn action(&mut self, window: &mut Window, action: Action) {
+        match action {
+            Action::Open => self.open_snapshot(window),
+            Action::Save => self.save_snapshot(window, false),
+            Action::SaveAs => self.save_snapshot(window, true),
+            Action::New => {
+                self.input.clear();
+                self.ask = Some(match self.view {
+                    View::Clock => Ask::Alarm,
+                    View::Calendars => Ask::NewCalendar,
+                    _ => Ask::Event,
+                });
+            }
+            Action::Quit => close(window),
         }
     }
     fn answer(&mut self, window: &mut Window, answer: PartStat) {
@@ -400,6 +471,10 @@ impl App {
             }
             return;
         }
+        if let Some(action) = Action::shortcut(key.code, key.control, key.shift, key.alt) {
+            self.action(window, action);
+            return;
+        }
         if self.agenda {
             match (key.code, sex_app::nav(key), typed) {
                 (0x01 | 0x1C, _, _) => self.agenda = false,
@@ -509,6 +584,10 @@ impl App {
     }
     fn click(&mut self, window: &mut Window, x: i32, y: i32) {
         let l = views::Layout::new(window.size());
+        if let Some(action) = l.file_action_at(x, y) {
+            self.action(window, action);
+            return;
+        }
         if let Some(tab) = l.tab_at(x, y) {
             match tab { 0 => self.set_view(View::Month), 1 => self.set_view(View::Week), 2 => self.set_view(View::Day), 3 => self.set_view(View::Clock), 4 => self.set_view(View::Calendars), _ => self.sync(window) }
             return;
@@ -540,7 +619,7 @@ impl App {
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     let mut window = Window::open();
-    window.title(b"Date");
+    window.title(b"Dreamroot");
     let mut faces = views::Faces { small: Face::new(10, 20), tiny: Face::new(8, 16), big: Face::new(16, 30) };
     let now = now_ms();
     let store = unsafe { &mut *core::ptr::addr_of_mut!(STORE) };
@@ -558,7 +637,7 @@ pub extern "C" fn _start() -> ! {
     let minute = (now / 60_000) as i64;
     let today = if now == 0 { Date { year: 2026, month: 1, day: 1 } } else { clock.home_zone().local(minute).0 };
     let mut app = App { cal, clock, today, selected: today, view: View::Month, agenda: false, ask: None, input: String::new(), status: String::new(), banner: None,
-        picked: 0, first_hour: 7, target: 0, now_ms: now, last_minute: minute, uid_counter: 0 };
+        picked: 0, first_hour: 7, target: 0, now_ms: now, last_minute: minute, uid_counter: 0, snapshot: None };
     let mut args = [0u8; sex_pdx::fs::ARGS_MAX];
     let given = files::args(&mut window, &mut args);
     let mut path_copy = [0u8; sex_pdx::fs::ARGS_MAX];
@@ -582,7 +661,7 @@ pub extern "C" fn _start() -> ! {
             continue;
         };
         match event {
-            Event::Close => { sex_pdx::serial_record!("[calendar.closed] target={} task={}", window.target, window.task); window.close() }
+            Event::Close => close(&window),
             Event::Key(key) => { app.status.clear(); app.banner = None; app.key(&mut window, key); }
             Event::Pointer(p) if matches!(p.kind, Kind::Down { button: 0 }) && app.ask.is_none() => { app.banner = None; app.click(&mut window, p.x as i32, p.y as i32); }
             Event::Pointer(p) => match p.kind {
