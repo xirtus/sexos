@@ -363,6 +363,7 @@ impl App {
             (Key::F(12), Mods::NONE) => Op::new("render.render"),
             (Key::F(12), Mods::CTRL) => Op::new("render.render_animation"),
             (Key::F(3), Mods::NONE) => Op::new("wm.search_menu"),
+            (Key::F(9), Mods::NONE) => Op::new("screen.redo_last"),
             (Key::Space, Mods::CTRL) => Op::new("screen.screen_full_area"),
             (Key::PageUp, Mods::CTRL) => Op::with("screen.workspace_cycle", "PREV"),
             (Key::PageDown, Mods::CTRL) => Op::with("screen.workspace_cycle", "NEXT"),
@@ -700,6 +701,7 @@ fn edit_menu(d: &Doc) -> Vec<MenuItem> {
         MenuItem::op(&undo, "Ctrl Z", Op::new("ed.undo")),
         MenuItem::op(&redo, "Shift Ctrl Z", Op::new("ed.redo")),
         MenuItem::Separator,
+        MenuItem::op("Adjust Last Operation", "F9", Op::new("screen.redo_last")),
         MenuItem::op("Menu Search...", "F3", Op::new("wm.search_menu")),
         MenuItem::Separator,
         MenuItem::op("Preferences...", "", Op::with("screen.workspace", "Preferences")),
@@ -737,7 +739,7 @@ fn topbar(ui: &mut Ui, doc: &Doc, workspaces: &[Workspace], active: &mut usize, 
     let app = Rect::new(r.x + 6, bar_y, 22 + 8 + name_w + 12, bar_h);
     let open_app_menu = ui.menu_title(app, "");
     let lips_w = 22u32;
-    let lips_h = sex_pdx::brand::height_for(lips_w) as i32;
+    let lips_h = crate::brand::height_for(lips_w) as i32;
     let bg = if ui.hovered(app) { t::BUTTON_DARK_HOVER } else { t::TOPBAR };
     ui.p.lips(app.x + 6, app.y + (app.h - lips_h) / 2, lips_w, ui.p.ink(bg));
     ui.p.label(Rect::new(app.x + 6 + lips_w as i32 + 8, app.y, name_w + 4, app.h), "Polyamour", t::TEXT_HI, Align::Left);
@@ -877,6 +879,22 @@ mod tests {
         assert_eq!(app.doc.scene.objects[app.doc.active().unwrap()].name, "Sphere");
         app.frame(Input::key_mods(Key::Char('z'), Mods::CTRL));
         assert_eq!(app.doc.scene.objects.len(), n);
+    }
+
+    #[test]
+    fn hovering_over_the_3d_view_draws_the_same_frame() {
+        // The SexOS loop skips presenting a move whose frame is unchanged, so
+        // moves over plain space must not repaint anything.
+        let mut app = App::new(1280, 720);
+        app.frame(Input::Tick);
+        app.frame(Input::Move { x: 500, y: 360 });
+        let a = app.painter.digest();
+        let mut same = 0;
+        for i in 1..=20 {
+            app.frame(Input::Move { x: 500 + i * 3, y: 360 + i });
+            same += (app.painter.digest() == a) as i32;
+        }
+        assert!(same >= 18, "only {same} of 20 moves left the frame as it was");
     }
 
     #[test]

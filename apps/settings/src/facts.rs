@@ -35,12 +35,12 @@ pub fn updates(data: &[u8], out: &mut [u8]) -> usize {
     let mut w = Out { buf: out, at: 0 };
     match field(data, "slot") {
         None => w.put("  Files did not say which system slot is running.\n"),
-        Some(b"none") => w.put("  This system started from a USB stick or CD, not from an installed SexOS: it has no system slots.\n"),
+        Some(b"none") => w.put("  This system started from a USB stick or CD, not from a grafted SexOS: it has no system slots.\n"),
         Some(s) => {
             w.put("  Running from system slot "); w.put(if s == b"a" { "A" } else { "B" }); w.put(".\n");
             if let Some(v) = field(data, "version").and_then(num) {
                 w.put("  Version: "); w.num(v);
-                w.put(if v == 0 { " (as installed; no update has passed its trial yet)\n" } else { " (the last update that passed its trial)\n" });
+                w.put(if v == 0 { " (as grafted; no update has passed its trial yet)\n" } else { " (the last update that passed its trial)\n" });
             }
             let candidate = field(data, "candidate").and_then(num).unwrap_or(0);
             let on_trial = |w: &mut Out, what: &str| { w.put("  Version "); w.num(candidate); w.put(what); };
@@ -79,7 +79,7 @@ pub fn storage(data: &[u8], out: &mut [u8]) -> usize {
             Some(b"whole") => ", SexOS's alone.\n",
             Some(b"store") => ", shared with other systems: SexOS uses its own partition.\n",
             Some(b"foreign") => ", another system's disk: SexOS only reads it.\n",
-            Some(b"locked") => ": the installer changed it, so nothing is written until restart.\n",
+            Some(b"locked") => ": the installer changed it, so nothing is written until reboot.\n",
             _ => ".\n",
         });
     }

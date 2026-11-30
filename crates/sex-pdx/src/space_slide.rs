@@ -830,6 +830,14 @@ impl OverviewSpacesState {
         drag_y: 0,
     };
 
+    /// The message that takes the strip down: `arg0 == 0`. Not `EMPTY.wire()`, which
+    /// has the active bit set and so *shows* an empty strip (x17 2026-11-28..29: every
+    /// close, and the Shell's start, put up a strip nothing could take down).
+    pub const HIDE_WIRE: [u64; 3] = [0, 0, 0];
+
+    /// Whether a message's `arg0` shows the strip.
+    pub const fn wire_shows(arg0: u64) -> bool { arg0 != 0 }
+
     pub const fn wire(self) -> [u64; 3] {
         let hover = match self.hover_space {
             Some(h) if h < DESKTOP_SPACE_COUNT => h as u64,
@@ -948,6 +956,14 @@ pub fn quick_layout_rects(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_hide_wire_hides() {
+        assert!(!OverviewSpacesState::wire_shows(OverviewSpacesState::HIDE_WIRE[0]));
+        assert_eq!(OverviewSpacesState::decode(0, 0, 0), Some(OverviewSpacesState::EMPTY));
+        // EMPTY's own wire form is an open strip with no desktops marked.
+        assert!(OverviewSpacesState::wire_shows(OverviewSpacesState::EMPTY.wire()[0]));
+    }
 
     #[test]
     fn gesture_and_slide_wires_round_trip() {

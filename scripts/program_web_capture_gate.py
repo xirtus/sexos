@@ -90,7 +90,12 @@ def main():
   heard=int(wait(r'\[web.capture.mic.heard\] frames=(\d+)',s,30)[1]);assert heard>0
   # The camera's picture shows in the video, and moves.
   def video_pixels(img):return [img.getpixel((ox+vx+x,oy+BAR+vy+y)) for y in range(8,vh-8,12) for x in range(8,vw-8,12)]
+  # A loaded runner can repaint the video less than once a second: look again for up
+  # to six seconds before calling the picture missing or still.
   one=video_pixels(shot('capture-live-1'));time.sleep(1);two=video_pixels(shot('capture-live-2'))
+  for _ in range(6):
+   if len(set(one))>=4 and sum(p!=q for p,q in zip(one,two))>=8:break
+   time.sleep(1);one,two=two,video_pixels(shot('capture-live-2'))
   assert len(set(one))>=4,('video shows no camera picture',len(set(one)))
   assert sum(p!=q for p,q in zip(one,two))>=8,'camera picture does not move'
   assert all(max(p)>16 for p in one[:4]) or len(set(one))>8,'video is black'

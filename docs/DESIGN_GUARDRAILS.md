@@ -49,6 +49,7 @@ do from ring 3. When a feature needs a little ring-0 help, add the smallest mech
 | 2026-11-19 | 22,700 | Unchanged. PCIe native hot-plug H1 (`kernel/src/hotplug.rs`) adds about 230 kernel lines, all mechanism: find hot-plug ports at BOOT, look at each slot from the core-0 tick, number buses and write BAR and bridge-window addresses below a port when devices arrive, quiet them when they leave. The rules (settle, power, link, attention button, window planning) live in `crates/sex-hotplug`, a pure crate with host tests. Kernel about 21,160 lines. |
 | 2026-11-21 | 24,500 | Landing the open PR sweep before the first x17 R1 bare-metal run (Andreas, 2026-11-21: every open PR merged on green before the USB image). #466 (DF clear on interrupt entry, PKU gates P6.2b-d, K2 lifecycle) meets the 2026-11-21 master at 23,056 lines, and #457 (I/O lanes), #459 (driver restart), #478 (SMAP K7a), #396 (Denim D3-D5) and #426 (IPC v2 counters) still add mechanism. All of it is mechanism; policy stays in servers and host-tested crates. The raise is temporary: K1's deletions (old mailbox path, about 900 lines, kernel pass 2 plan) bring the kernel back under 22,700, and that PR lowers the budget again. |
 | 2026-11-27 | 24,600 | Live work on the x17 without reboots (Andreas, 2026-11-27: update, hot-swap and restart over the tether, never Ventoy again). The kernel gathers a hot-swap image in parts (`OP_HOTSWAP_PART`), so Spindle, which has no heap, never holds 8 MiB; and Spindle's BOOT power grant gains `RESTART_ONLY` so a tethered update can be tried. About 15 lines of mechanism; the K1 deletions still bring the budget down. |
+| 2026-11-28 | 24,700 | The x17's built-in trackpad (Andreas, 2026-11-28: fix the internal trackpad). Firmware leaves the touchpad's Serial IO I2C controller (00:15.0) with an empty 64-bit BAR, so no driver can reach the pad. BOOT discovery now gives such a BAR an address above firmware's own 64-bit assignments on that bus (`PciDevice::assign_boot_bar64`, about 80 lines of mechanism, BOOT-only). It has to be in the kernel because BARs are placed before leases are granted. The K1 deletions still bring the budget down. |
 | 2026-11-20 | 22,700 | Unchanged. Generic device leases for Saddle (the Harness driver SDK's host service) add about 25 net kernel lines, all mechanism: a `Generic` lease kind beside HDA/AHCI/Wi-Fi/Serial IO (BAR0 view, memory and bus-master bits, its own DMA pool; the lease carries a marker bit so the command path knows its kind), BOOT spawning Saddle as domain 54, and Saddle in the restart table. Which devices Saddle gets is data (`sex_hwdb::manifest::SADDLE`, exact ids only, consulted last); every driver decision is in `servers/saddle` and the driver crates. |
 
 ## 2. No Linux-shaped kernel API
@@ -129,12 +130,26 @@ The themes:
 - **Romance and love.** Qupid, the media player.
 - **Psychedelic.** Kaleidoscope, the browser.
 - **Sex puns.** sexdrive (storage drivers), BDSM (the Block Device Storage Manager), sexfiles,
-  sexnet, sexshop (the app store).
+  sexnet, Patchwork (the app store, program `sexshop`).
 
 When a newer program and an older themed one do the same job, the better implementation
 keeps the themed name and absorbs the other's features and plans. The loser is removed,
 not kept beside it. Renamed programs keep their old command as an alias in Spindle for a
 while, so scripts and habits keep working; aliases are dropped once nothing uses them.
+
+### Words for putting software on and upgrading it
+
+Set by Andreas on 2026-11-29. What the person sees uses these words; code, ABI and
+on-disk names may keep older ones until a rename is cheap and safe.
+
+- **Graft** replaces "install" everywhere: putting SexOS on a disk, adding a program or
+  package, a browser extension, a Kodi add-on. "Graft" is what an arborist does in a living
+  system: join a new part to what is already growing. Forms: graft, grafted, grafting.
+  Taking a grafted program, package or extension off is **Prune** (not "uninstall" or
+  "remove"). The old `install`, `remove` and `uninstall` commands stay as aliases.
+- **Hotswap** is a kernel or system upgrade that needs no reboot.
+- Not used: "inject", "hotwire".
+- Say **Reboot**, not "Restart".
 
 ### Canon names and roles
 
@@ -152,7 +167,7 @@ while, so scripts and habits keep working; aliases are dropped once nothing uses
 | Mesh | The capability graph and the system overview | silk-shell |
 | Kaleidoscope | The browser | `apps/web` (to become `apps/kaleidoscope`) |
 | Qupid | The media player and its music library (`--library`) | `apps/play`, program `/bin/qupid` |
-| sexshop | The app store | `apps/store` (to become the `sexshop` program) |
+| Patchwork | The app store (was sexshop until 2026-11-29) | `apps/store`, program `sexshop` |
 | sexfiles | The filesystem service | `servers/sexfiles` |
 | sexnet | The network service (TCP/IP, DNS, Wi-Fi, Ethernet) | `servers/sexnet` |
 | sexdrive | Storage drivers (NVMe, AHCI, VMD) | `apps/sexdrive`, `servers/sexdrive` |

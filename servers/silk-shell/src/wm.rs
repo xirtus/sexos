@@ -94,10 +94,13 @@ impl Layout {
 /// What a Super chord asks the desktop to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WmAction {
-    /// Super pressed and released alone, or Super+Shift+D: the legacy command palette.
+    /// Super pressed and released alone, or Super+D: the one launcher, Spotlight
+    /// search (apps, commands, calculator, quick controls) with the Control Hub docked.
     Launcher,
-    /// Super+Space or Super+D: the frosted Candy Lavender Spotlight app launcher.
+    /// The Spotlight launcher alone (Alt+Space, SilkBar System menu).
     Spotlight,
+    /// Super+Shift+D: the classic text command palette (Voyeur file search, window rows).
+    CommandPalette,
     /// Super+Enter: a terminal.
     Terminal,
     /// Super+1..9.
@@ -214,8 +217,8 @@ pub fn binding(key: u8, m: Mods) -> Option<WmAction> {
         (code::TAB, false) => WmAction::NextWorkspace,
         (code::TAB, true) => WmAction::PrevWorkspace,
         (code::ENTER, _) => WmAction::Terminal,
-        (code::D, false) => WmAction::Spotlight,
-        (code::D, true) => WmAction::Launcher,
+        (code::D, false) => WmAction::Launcher,
+        (code::D, true) => WmAction::CommandPalette,
         (code::Q, _) => WmAction::Close,
         (code::F, false) => WmAction::Fullscreen,
         (code::F, true) => WmAction::FrameMeter,

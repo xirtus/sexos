@@ -341,6 +341,26 @@ fn damage_union_clips_overflow_and_never_touches_silkbar() {
  let mut empty=damage::Damage::new(28);empty.add((0,0,1000,800),0,0);assert_eq!(empty.rect(),None);
 }
 #[test]
+fn hover_bands_cover_window_edges_and_stand_for_their_bounds_only(){
+ let mut b=damage::Bands::new();assert!(b.is_empty());assert_eq!(b.bounds(),None);
+ // Two windows side by side: eight thin bands, not the box around both.
+ b.add_edges((100,100,400,300),40,12,1000,800,28);b.add_edges((520,100,400,300),40,12,1000,800,28);
+ assert_eq!(b.parts().len(),8);assert_eq!(b.bounds(),Some(damage::Rect{x:100,y:100,right:920,bottom:400}));
+ assert_eq!(b.parts()[0],damage::Rect{x:100,y:100,right:500,bottom:140});
+ assert_eq!(b.parts()[3],damage::Rect{x:100,y:388,right:500,bottom:400});
+ assert_eq!(b.pixels(),2*(400*40+2*12*260+400*12));assert!(b.pixels()<820*300/4);
+ damage::sparse_set(Some(b));
+ assert_eq!(damage::sparse_for(damage::Rect{x:100,y:100,right:920,bottom:400}),Some(b));
+ assert_eq!(damage::sparse_for(damage::Rect{x:99,y:100,right:920,bottom:400}),None,"other damage joined: paint the whole rectangle");
+ // A ninth window's bands no longer fit: the bounds still grow and sparse painting is refused.
+ b.add_edges((0,500,50,50),10,4,1000,800,28);assert_eq!(b.bounds().unwrap().bottom,550);
+ damage::sparse_set(Some(b));assert_eq!(damage::sparse_for(b.bounds().unwrap()),None);
+ damage::sparse_set(None);
+ // Clipped at the SilkBar and the screen edge; a tiny window gives no empty bands.
+ let mut c=damage::Bands::new();c.add_edges((990,0,40,40),10,4,1000,800,28);assert!(c.parts().iter().all(|r|r.y>=28&&r.right<=1000&&r.x<r.right&&r.y<r.bottom));
+ let mut t=damage::Bands::new();t.add_edges((10,40,3,3),10,4,1000,800,28);assert_eq!(t.parts(),&[damage::Rect{x:10,y:40,right:13,bottom:43}]);
+}
+#[test]
 fn text_damage_matches_full_compositor_with_focus_clipping_overlay_and_hidden_parent(){unsafe{
  // Existing screen, replace only app text, then compare damage to a fresh full
  // composite pixel-for-pixel. No screenshot occupancy substitutes for glyphs.
@@ -390,7 +410,7 @@ mod bg_apps{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:&silkbar_model::Sil
 mod meta_hub{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
 mod noir_spaces{pub fn flush_pending_capture(_:Option<&[u32]>,_:usize,_:usize,_:usize){}}
 mod wifi_popover{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
-mod spotlight{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){}}
+mod spotlight{pub fn draw(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){} pub fn draw_center(_:*mut u32,_:usize,_:usize,_:usize,_:u32,_:usize){} pub fn glass_rect(_:usize,_:usize,_:usize,_:u32)->Option<(usize,usize,usize,usize)>{None} pub fn center_glass_rect(_:usize,_:usize,_:usize,_:u32)->Option<(usize,usize,usize,usize)>{None}}
 fn top_bar_menu_fg_at(_:usize,_:usize,_:&silkbar_model::SilkBar,_:&scene::SceneSnapshot,_:u32)->Option<u32>{None}
 #[path="../servers/sexdisplay/src/chrome_candy.rs"]mod chrome_candy;
 // Frosted panels (S6b): no popup shows in this fixture, so no body is repainted under one.

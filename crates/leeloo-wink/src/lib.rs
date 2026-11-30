@@ -33,6 +33,7 @@ pub mod noise;
 #[cfg(feature = "software-phone")]
 pub mod phone;
 pub mod qr;
+pub mod qr_art;
 pub mod webauthn;
 
 /// Why a step was refused. Deliberately coarse: callers show "try again", logs show the variant.

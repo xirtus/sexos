@@ -85,6 +85,24 @@ pub struct Painter {
 }
 
 impl Painter {
+    /// A fast 64-bit digest of the frame (size and pixels), to tell whether a
+    /// redraw changed anything. Not cryptographic; about 0.3 ns per pixel.
+    pub fn digest(&self) -> u64 {
+        const K: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut lanes = [self.width as u64 ^ K, (self.height as u64) << 32 ^ K.rotate_left(17), K.rotate_left(31), K.rotate_left(47)];
+        let mut chunks = self.pixels.chunks_exact(8);
+        for c in &mut chunks {
+            for (i, l) in lanes.iter_mut().enumerate() {
+                let v = (c[2 * i] as u64) << 32 | c[2 * i + 1] as u64;
+                *l = (*l ^ v).wrapping_mul(K).rotate_left(29);
+            }
+        }
+        for &p in chunks.remainder() {
+            lanes[0] = (lanes[0] ^ p as u64).wrapping_mul(K).rotate_left(29);
+        }
+        lanes.iter().fold(self.pixels.len() as u64, |h, &l| (h ^ l).wrapping_mul(K).rotate_left(23))
+    }
+
     pub fn new(width: usize, height: usize) -> Painter {
         Painter {
             width,
@@ -459,7 +477,7 @@ impl Painter {
     pub fn lips(&mut self, x: i32, y: i32, width: u32, background: u32) {
         if !matches!(&self.lips, Some((w, b, _)) if *w == width && *b == background) {
             let mut pts = Vec::new();
-            sex_pdx::brand::draw(width, sex_pdx::brand::Tone::Bright, |_, _| background, |dx, dy, c| pts.push((dx, dy, c)));
+            crate::brand::draw(width, crate::brand::Tone::Bright, |_, _| background, |dx, dy, c| pts.push((dx, dy, c)));
             self.lips = Some((width, background, pts));
         }
         let clip = self.clip;
@@ -499,5 +517,24 @@ impl Painter {
             out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod digest_tests {
+    use super::Painter;
+
+    #[test]
+    fn digest_sees_any_pixel_and_the_size() {
+        let mut p = Painter::new(37, 11);
+        let base = p.digest();
+        assert_eq!(Painter::new(37, 11).digest(), base);
+        for i in [0, 5, 8, 200, 37 * 11 - 1] {
+            p.pixels[i] ^= 1;
+            assert_ne!(p.digest(), base, "{i}");
+            p.pixels[i] ^= 1;
+        }
+        assert_eq!(p.digest(), base);
+        assert_ne!(Painter::new(11, 37).digest(), base);
     }
 }

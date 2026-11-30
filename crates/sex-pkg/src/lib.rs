@@ -167,7 +167,7 @@ pub enum Target {
 }
 pub fn target(name: &str, manifest: &Manifest) -> Result<Target, Error> {
     if let Some(p) = name.strip_prefix("bin/") {
-        return if p == manifest.program { Ok(Target::Program) } else { Err(Error::Entry("A package installs only its own program into /bin.")) };
+        return if p == manifest.program { Ok(Target::Program) } else { Err(Error::Entry("A package grafts only its own program into /bin.")) };
     }
     match name.strip_prefix("data/") {
         Some(rel) if valid_rel(rel) => Ok(Target::Data(rel.into())),

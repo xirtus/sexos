@@ -4,6 +4,9 @@
 //! and, under Kani, the real kernel sources plus the proof harnesses.
 extern crate alloc;
 
+pub mod program_workers_model;
+pub mod program_records_model;
+
 /// Atomics the loom copies use: loom's under `--cfg loom`, core's otherwise.
 pub mod shim {
     #[cfg(loom)]
@@ -130,8 +133,8 @@ pub mod ipc_v2 {
 pub mod program_code;
 
 #[cfg(kani)]
-#[path = "../../../kernel/src/ipc/reply_credit.rs"]
-pub mod reply_credit;
+#[path = "../../../kernel/src/ipc_v2/inbox.rs"]
+pub mod inbox;
 #[cfg(kani)]
 #[path = "../../../kernel/src/scheduler_queue.rs"]
 pub mod scheduler_queue;

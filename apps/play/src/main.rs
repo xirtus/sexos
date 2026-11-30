@@ -1131,7 +1131,7 @@ pub extern "C" fn _start() -> ! {
     let number = |w: Option<&&[u8]>| w.and_then(|w| core::str::from_utf8(w).ok()).and_then(|t| t.parse::<u32>().ok());
     if words.is_empty() { library::run(&mut window, &[]); }
     if words.first() == Some(&&b"--library"[..]) { library::run(&mut window, &words[1..]); }
-    if matches!(words.first().copied(), Some(b"--addons" | b"--add-repo" | b"--install")) { kodi::run(&mut window, &words); }
+    if matches!(words.first().copied(), Some(b"--addons" | b"--add-repo" | b"--graft" | b"--install")) { kodi::run(&mut window, &words); }
     let file = if words.first() == Some(&&b"--encode-proof"[..]) {
         match encode_proof::run(&mut window, words.get(1).copied().unwrap_or(b"")) {
             Ok(()) => say(&mut window, b"Synthetic encoder proof saved. This is not a desktop recording."),

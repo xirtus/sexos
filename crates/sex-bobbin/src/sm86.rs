@@ -17,6 +17,7 @@ pub const RZ: u8 = 255;
 pub const PT: u8 = 7;
 
 /// Special registers read by S2R.
+pub const SR_LANEID: u8 = 0x00;
 pub const SR_TID_X: u8 = 0x21;
 pub const SR_CTAID_X: u8 = 0x25;
 
@@ -103,6 +104,9 @@ pub enum OpR<R> {
     Imad { d: R, a: R, b: SrcR<R>, c: R, signed: bool },
     /// `d:d+1 = a * b + c:c+1` (64-bit result).
     ImadWide { d: R, a: R, b: SrcR<R>, c: R, signed: bool },
+    /// `d:d+1 = a * b + c[0x0][off]:off+4`: a buffer element's address straight from
+    /// the root table, so no register pair holds the base.
+    ImadWideCb { d: R, a: R, b: R, off: u16, signed: bool },
     /// `d = a + b + c`; `neg_b` subtracts b.
     Iadd3 { d: R, a: R, b: SrcR<R>, c: R, neg_b: bool },
     Lop3 { d: R, a: R, b: SrcR<R>, c: R, lut: u8 },
@@ -116,6 +120,29 @@ pub enum OpR<R> {
     Fsetp { p: u8, a: R, b: SrcR<R>, cmp: Cmp },
     /// Multi-function unit: `d = f(s)`, about 22 bits of precision.
     Mufu { d: R, s: R, f: Mufu },
+    /// `d = hi32(a * b + c:c+1)`, unsigned.
+    ImadHi { d: R, a: R, b: SrcR<R>, c: R },
+    /// `d = float(s)`, 32-bit integer to f32, round to nearest (fixed latency).
+    I2fp { d: R, s: R, signed: bool },
+    /// `d = f32(half)`: the low or high 16 bits of `s` as an IEEE half, exactly
+    /// (`HADD2.F32 d, -RZ, s.H0_H0` / `.H1_H1`; fixed latency).
+    Hadd2F32 { d: R, s: R, high: bool },
+    /// `d = float(s)` for an unsigned s, rounded up (the division's reciprocal seed).
+    I2fRp { d: R, s: R },
+    /// `d = u32(s)`, truncated toward zero, denormals flushed.
+    F2iU32 { d: R, s: R },
+    /// `d = max(a, b)` or `min`.
+    Fmnmx { d: R, a: R, b: SrcR<R>, max: bool },
+    /// Butterfly shuffle across the warp: `d = a` from lane `laneid ^ lane`.
+    ShflBfly { d: R, a: R, lane: u8 },
+    /// Shared memory, 32-bit, byte address `addr + off`.
+    Lds { d: R, addr: R, off: i32 },
+    Sts { addr: R, data: R, off: i32 },
+    /// `barrier()`: every thread of the workgroup, barrier 0.
+    BarSync,
+    /// Convergence barrier: threads that split after it reconverge at `rel` (BSYNC).
+    Bssy { b: u8, rel: i64 },
+    Bsync { b: u8 },
     Ldg { d: R, addr: R, off: i32, mem: Mem },
     Stg { addr: R, data: R, off: i32, mem: Mem },
     Exit,
@@ -129,10 +156,25 @@ pub type Op = OpR<u8>;
 impl<R: Copy> OpR<R> {
     /// Results arrive late (memory, special registers): a scoreboard covers them.
     pub fn variable_latency(&self) -> bool {
-        matches!(self, OpR::S2r { .. } | OpR::Mufu { .. } | OpR::Ldg { .. } | OpR::Stg { .. })
+        matches!(
+            self,
+            OpR::S2r { .. } | OpR::Mufu { .. } | OpR::I2fRp { .. } | OpR::F2iU32 { .. } | OpR::ShflBfly { .. } | OpR::Lds { .. } | OpR::Sts { .. } | OpR::Ldg { .. } | OpR::Stg { .. }
+        )
     }
     pub fn writes_reg(&self) -> bool {
-        !matches!(self, OpR::Stg { .. } | OpR::Exit | OpR::Bra { .. } | OpR::Nop | OpR::Isetp { .. } | OpR::Fsetp { .. })
+        !matches!(
+            self,
+            OpR::Stg { .. }
+                | OpR::Sts { .. }
+                | OpR::BarSync
+                | OpR::Bssy { .. }
+                | OpR::Bsync { .. }
+                | OpR::Exit
+                | OpR::Bra { .. }
+                | OpR::Nop
+                | OpR::Isetp { .. }
+                | OpR::Fsetp { .. }
+        )
     }
 
     /// Every register the op names: `(reg, is_def, width_in_registers)`.
@@ -154,6 +196,11 @@ impl<R: Copy> OpR<R> {
                 f(*c, false, 1);
                 f(*d, true, 1)
             }
+            OpR::ImadWideCb { d, a, b, .. } => {
+                f(*a, false, 1);
+                f(*b, false, 1);
+                f(*d, true, 2)
+            }
             OpR::ImadWide { d, a, b: x, c, .. } => {
                 f(*a, false, 1);
                 b(x, f);
@@ -174,10 +221,30 @@ impl<R: Copy> OpR<R> {
                 f(*a, false, 1);
                 b(x, f)
             }
-            OpR::Mufu { d, s, .. } => {
+            OpR::ImadHi { d, a, b: x, c } => {
+                f(*a, false, 1);
+                b(x, f);
+                f(*c, false, 2);
+                f(*d, true, 1)
+            }
+            OpR::I2fp { d, s, .. } | OpR::I2fRp { d, s } | OpR::F2iU32 { d, s } | OpR::Hadd2F32 { d, s, .. } => {
                 f(*s, false, 1);
                 f(*d, true, 1)
             }
+            OpR::Mufu { d, s, .. } | OpR::ShflBfly { d, a: s, .. } | OpR::Lds { d, addr: s, .. } => {
+                f(*s, false, 1);
+                f(*d, true, 1)
+            }
+            OpR::Fmnmx { d, a, b: x, .. } => {
+                f(*a, false, 1);
+                b(x, f);
+                f(*d, true, 1)
+            }
+            OpR::Sts { addr, data, .. } => {
+                f(*addr, false, 1);
+                f(*data, false, 1)
+            }
+            OpR::BarSync | OpR::Bssy { .. } | OpR::Bsync { .. } => {}
             OpR::Ldg { d, addr, mem, .. } => {
                 f(*addr, false, 2);
                 f(*d, true, mem.words())
@@ -202,6 +269,7 @@ impl<R: Copy> OpR<R> {
             OpR::S2r { d, sr } => OpR::S2r { d: f(d), sr },
             OpR::Imad { d, a, b, c, signed } => OpR::Imad { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), signed },
             OpR::ImadWide { d, a, b, c, signed } => OpR::ImadWide { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), signed },
+            OpR::ImadWideCb { d, a, b, off, signed } => OpR::ImadWideCb { a: f(a), b: f(b), d: f(d), off, signed },
             OpR::Iadd3 { d, a, b, c, neg_b } => OpR::Iadd3 { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), neg_b },
             OpR::Lop3 { d, a, b, c, lut } => OpR::Lop3 { a: f(a), b: m(b, &mut f), c: f(c), d: f(d), lut },
             OpR::Shf { d, a, s, right, signed } => OpR::Shf { a: f(a), s: m(s, &mut f), d: f(d), right, signed },
@@ -210,6 +278,18 @@ impl<R: Copy> OpR<R> {
             OpR::Ffma { d, a, b, c } => OpR::Ffma { a: f(a), b: m(b, &mut f), c: f(c), d: f(d) },
             OpR::Isetp { p, a, b, cmp, signed, acc } => OpR::Isetp { p, a: f(a), b: m(b, &mut f), cmp, signed, acc },
             OpR::Mufu { d, s, f: func } => OpR::Mufu { s: f(s), d: f(d), f: func },
+            OpR::ImadHi { d, a, b, c } => OpR::ImadHi { a: f(a), b: m(b, &mut f), c: f(c), d: f(d) },
+            OpR::I2fp { d, s, signed } => OpR::I2fp { s: f(s), d: f(d), signed },
+            OpR::Hadd2F32 { d, s, high } => OpR::Hadd2F32 { s: f(s), d: f(d), high },
+            OpR::I2fRp { d, s } => OpR::I2fRp { s: f(s), d: f(d) },
+            OpR::F2iU32 { d, s } => OpR::F2iU32 { s: f(s), d: f(d) },
+            OpR::Fmnmx { d, a, b, max } => OpR::Fmnmx { a: f(a), b: m(b, &mut f), d: f(d), max },
+            OpR::ShflBfly { d, a, lane } => OpR::ShflBfly { a: f(a), d: f(d), lane },
+            OpR::Lds { d, addr, off } => OpR::Lds { addr: f(addr), d: f(d), off },
+            OpR::Sts { addr, data, off } => OpR::Sts { addr: f(addr), data: f(data), off },
+            OpR::BarSync => OpR::BarSync,
+            OpR::Bssy { b, rel } => OpR::Bssy { b, rel },
+            OpR::Bsync { b } => OpR::Bsync { b },
             OpR::Fsetp { p, a, b, cmp } => OpR::Fsetp { p, a: f(a), b: m(b, &mut f), cmp },
             OpR::Ldg { d, addr, off, mem } => OpR::Ldg { addr: f(addr), d: f(d), off, mem },
             OpR::Stg { addr, data, off, mem } => OpR::Stg { addr: f(addr), data: f(data), off, mem },
@@ -317,6 +397,19 @@ pub fn encode(i: &Instr) -> u128 {
             w.set(16, 8, d as u64);
             w.set(72, 8, sr as u64);
         }
+        // The c-slot constant form (3), as ptxas emits `IMAD.WIDE.U32 R2, R3, R34,
+        // c[0x0][0x160]`: the constant in b's field, register b in c's.
+        Op::ImadWideCb { d, a, b, off, signed } => {
+            base = 0x025;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, a as u64);
+            src_b(&mut w, Src::Cbuf { idx: 0, off });
+            form = 3;
+            w.set(64, 8, b as u64);
+            w.bit(73, signed);
+            pt_dst(&mut w);
+            not_pt_src(&mut w, 87);
+        }
         Op::Imad { d, a, b, c, signed } | Op::ImadWide { d, a, b, c, signed } => {
             base = if matches!(i.op, Op::Imad { .. }) { 0x024 } else { 0x025 };
             w.set(16, 8, d as u64);
@@ -375,10 +468,12 @@ pub fn encode(i: &Instr) -> u128 {
             base = 0x021;
             w.set(16, 8, d as u64);
             w.set(24, 8, a as u64);
-            // FADD's immediate form is 0x421 (form 2), not the 0x8xx the other ALU ops use;
-            // nvdisasm rejects 0x821.
+            // FADD takes its second operand in FFMA's `c` slot, so its forms are the c-slot
+            // ones: immediate 0x421 (form 2) and constant 0x621 (form 3), not the 0x8xx/0xaxx
+            // the other ALU ops use; nvdisasm rejects 0x821 and 0xa21.
             form = match src_b(&mut w, b) {
                 4 => 2,
+                5 => 3,
                 f => f,
             };
             if !matches!(b, SrcR::Imm(_)) {
@@ -414,6 +509,53 @@ pub fn encode(i: &Instr) -> u128 {
             w.set(84, 3, PT as u64);
             w.set(87, 3, acc as u64);
         }
+        Op::ImadHi { d, a, b, c } => {
+            base = 0x027;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, a as u64);
+            form = src_b(&mut w, b);
+            w.set(64, 8, c as u64);
+            pt_dst(&mut w);
+            not_pt_src(&mut w, 87);
+        }
+        // Conversions, field values read off ptxas 13.5 output: source and destination
+        // sizes 32-bit (bits 75..76, 84..85), rounding at 78..79, FTZ 80, signed 74.
+        Op::I2fp { d, s, signed } => {
+            base = 0x045;
+            w.set(16, 8, d as u64);
+            form = src_b(&mut w, Src::Reg(s));
+            w.bit(74, signed);
+            w.bit(76, true);
+            w.bit(85, true);
+        }
+        // HADD2.F32 d, -RZ, s.Hx_Hx, as ptxas 13.5 emits it for `cvt.f32.f16`: the
+        // b swizzle at 60..61 (2 = H0_H0, 3 = H1_H1); bits 72 and 78 as ptxas sets them.
+        Op::Hadd2F32 { d, s, high } => {
+            base = 0x030;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, RZ as u64);
+            form = src_b(&mut w, Src::Reg(s));
+            w.set(60, 2, if high { 3 } else { 2 });
+            w.bit(72, true);
+            w.bit(78, true);
+        }
+        Op::I2fRp { d, s } => {
+            base = 0x106;
+            w.set(16, 8, d as u64);
+            form = src_b(&mut w, Src::Reg(s));
+            w.bit(76, true);
+            w.set(78, 2, 2);
+            w.bit(85, true);
+        }
+        Op::F2iU32 { d, s } => {
+            base = 0x105;
+            w.set(16, 8, d as u64);
+            form = src_b(&mut w, Src::Reg(s));
+            w.set(76, 2, 3);
+            w.set(78, 2, 3);
+            w.bit(80, true);
+            w.bit(85, true);
+        }
         Op::Mufu { d, s, f } => {
             base = 0x108;
             w.set(16, 8, d as u64);
@@ -427,6 +569,61 @@ pub fn encode(i: &Instr) -> u128 {
             w.set(76, 4, cmp as u64);
             w.set(81, 3, p as u64);
             w.set(84, 3, PT as u64);
+            w.set(87, 3, PT as u64);
+        }
+        Op::Fmnmx { d, a, b, max } => {
+            base = 0x009;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, a as u64);
+            form = src_b(&mut w, b);
+            // The select predicate: !PT picks the larger value.
+            w.set(87, 3, PT as u64);
+            w.bit(90, max);
+        }
+        Op::ShflBfly { d, a, lane } => {
+            // Immediate lane and immediate clamp (0x1f: the whole warp).
+            base = 0x189;
+            form = 7;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, a as u64);
+            w.set(40, 13, 0x1f);
+            w.set(53, 5, lane as u64);
+            w.set(58, 2, 3);
+            w.set(81, 3, PT as u64);
+        }
+        Op::Lds { d, addr, off } => {
+            base = 0x184;
+            form = 4;
+            w.set(16, 8, d as u64);
+            w.set(24, 8, addr as u64);
+            w.set(40, 24, (off as u32 & 0xff_ffff) as u64);
+            w.set(73, 3, Mem::B32 as u64);
+        }
+        Op::Sts { addr, data, off } => {
+            base = 0x188;
+            form = 1;
+            w.set(24, 8, addr as u64);
+            w.set(32, 8, data as u64);
+            w.set(40, 24, (off as u32 & 0xff_ffff) as u64);
+            w.set(73, 3, Mem::B32 as u64);
+        }
+        Op::BarSync => {
+            base = 0x11d;
+            form = 5;
+            w.bit(80, true);
+        }
+        Op::Bssy { b, rel } => {
+            base = 0x145;
+            form = 4;
+            debug_assert!(rel % 4 == 0);
+            w.set(16, 4, b as u64);
+            w.set(34, 30, ((rel >> 2) as u64) & ((1u64 << 30) - 1));
+            w.set(87, 3, PT as u64);
+        }
+        Op::Bsync { b } => {
+            base = 0x141;
+            form = 4;
+            w.set(16, 4, b as u64);
             w.set(87, 3, PT as u64);
         }
         Op::Ldg { d, addr, off, mem } => {
@@ -526,7 +723,10 @@ fn float_text(f: f32) -> String {
         if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').into() } else { t }
     };
     if x.abs() >= 1e-4 && x.abs() < 1e16 {
-        return trim(alloc::format!("{x:.20}"));
+        // At or above 1 it keeps 20 significant digits: 1.4426950216293334961.
+        let whole = if x.abs() >= 1.0 { alloc::format!("{}", x.abs() as u64).len() } else { 0 };
+        let places = 20usize.saturating_sub(whole);
+        return trim(alloc::format!("{x:.places$}"));
     }
     let e = alloc::format!("{x:.20e}");
     let (m, exp) = e.split_once('e').unwrap_or((&e, "0"));
@@ -558,6 +758,17 @@ fn addr(r: u8, off: i32) -> String {
     }
 }
 
+/// A shared-memory address (32-bit): `[R3]`, `[R3+0x400]`, or `[0x400]` from RZ.
+fn saddr(r: u8, off: i32) -> String {
+    match (r == RZ, off) {
+        (true, 0) => "[RZ]".into(),
+        (true, o) => alloc::format!("[RZ+{o:#x}]"),
+        (false, 0) => alloc::format!("[{}]", reg(r)),
+        (false, o) if o > 0 => alloc::format!("[{}+{o:#x}]", reg(r)),
+        (false, o) => alloc::format!("[{}-{:#x}]", reg(r), -o),
+    }
+}
+
 /// IADD3 and ISETP print their 32-bit immediate as signed (`-0x5`, not `0xfffffffb`).
 fn ssrc(s: Src) -> String {
     match s {
@@ -576,6 +787,7 @@ pub fn text(i: &Instr, pc: u64) -> String {
         Op::Mov { d, s } => alloc::format!("MOV {}, {}", reg(d), src(s)),
         Op::S2r { d, sr } => {
             let name = match sr {
+                0x00 => "SR_LANEID",
                 0x21 => "SR_TID.X",
                 0x22 => "SR_TID.Y",
                 0x23 => "SR_TID.Z",
@@ -598,6 +810,9 @@ pub fn text(i: &Instr, pc: u64) -> String {
                 src(b),
                 reg(c)
             )
+        }
+        Op::ImadWideCb { d, a, b, off, signed } => {
+            alloc::format!("IMAD.WIDE{} {}, {}, {}, c[0x0][{:#x}]", if signed { "" } else { ".U32" }, reg(d), reg(a), reg(b), off)
         }
         Op::ImadWide { d, a, b, c, signed } => {
             alloc::format!("IMAD.WIDE{} {}, {}, {}, {}", if signed { "" } else { ".U32" }, reg(d), reg(a), src(b), reg(c))
@@ -631,9 +846,23 @@ pub fn text(i: &Instr, pc: u64) -> String {
             pred(acc)
         ),
         Op::Mufu { d, s, f } => alloc::format!("MUFU.{} {}, {}", f.name(), reg(d), reg(s)),
+        Op::ImadHi { d, a, b, c } => alloc::format!("IMAD.HI.U32 {}, {}, {}, {}", reg(d), reg(a), src(b), reg(c)),
+        Op::Hadd2F32 { d, s, high } => alloc::format!("HADD2.F32 {}, -RZ, {}.{}", reg(d), reg(s), if high { "H1_H1" } else { "H0_H0" }),
+        Op::I2fp { d, s, signed } => alloc::format!("I2FP.F32.{} {}, {}", if signed { "S32" } else { "U32" }, reg(d), reg(s)),
+        Op::I2fRp { d, s } => alloc::format!("I2F.U32.RP {}, {}", reg(d), reg(s)),
+        Op::F2iU32 { d, s } => alloc::format!("F2I.FTZ.U32.TRUNC.NTZ {}, {}", reg(d), reg(s)),
         Op::Fsetp { p, a, b, cmp } => {
             alloc::format!("FSETP.{}.AND {}, PT, {}, {}, PT", cmp.name(), pred(p), reg(a), fsrc(b))
         }
+        Op::Fmnmx { d, a, b, max } => {
+            alloc::format!("FMNMX {}, {}, {}, {}PT", reg(d), reg(a), fsrc(b), if max { "!" } else { "" })
+        }
+        Op::ShflBfly { d, a, lane } => alloc::format!("SHFL.BFLY PT, {}, {}, {lane:#x}, 0x1f", reg(d), reg(a)),
+        Op::Lds { d, addr: a, off } => alloc::format!("LDS {}, {}", reg(d), saddr(a, off)),
+        Op::Sts { addr: a, data, off } => alloc::format!("STS {}, {}", saddr(a, off), reg(data)),
+        Op::BarSync => "BAR.SYNC.DEFER_BLOCKING 0x0".into(),
+        Op::Bssy { b, rel } => alloc::format!("BSSY B{b}, {:#x}", (pc as i64 + 16 + rel) as u64),
+        Op::Bsync { b } => alloc::format!("BSYNC B{b}"),
         Op::Ldg { d, addr: a, off, mem } => alloc::format!("LDG.E{} {}, {}", mem_suffix(mem), reg(d), addr(a, off)),
         Op::Stg { addr: a, data, off, mem } => alloc::format!("STG.E{} {}, {}", mem_suffix(mem), addr(a, off), reg(data)),
         Op::Exit => "EXIT".into(),

@@ -44,6 +44,44 @@ is_allowed_crate() {
   grep -Fxq "$value" <<<"$allowed_crates_raw"
 }
 
+SEXOS_LINKER_MODE="${SEXOS_LINKER:-rust-lld}"
+WILD_LINKER_BIN=""
+WILD_GROUPS_NORM=""
+case "$SEXOS_LINKER_MODE" in
+  rust-lld) ;;
+  wild)
+    WILD_LINKER_BIN="${SEXOS_WILD_BIN:-$ROOT_DIR/target/wild/bin/ld.wild}"
+    [[ -x "$WILD_LINKER_BIN" ]] || {
+      echo "[FAIL] SEXOS_LINKER=wild requested, missing executable $WILD_LINKER_BIN (run scripts/install_wild.sh)"
+      exit 1
+    }
+    raw_wild_groups="${SEXOS_WILD_GROUPS:-programs}"
+    IFS=',' read -r -a wild_group_items <<<"$raw_wild_groups"
+    for g in "${wild_group_items[@]}"; do
+      case "$g" in
+        programs|std|servers|kernel) WILD_GROUPS_NORM+=",${g}," ;;
+        all) WILD_GROUPS_NORM+=",programs,std,servers,kernel," ;;
+        "") ;;
+        *)
+          echo "[FAIL] unsupported SEXOS_WILD_GROUPS entry: $g"
+          exit 1
+          ;;
+      esac
+    done
+    ;;
+  *)
+    echo "[FAIL] unsupported SEXOS_LINKER: $SEXOS_LINKER_MODE"
+    exit 1
+    ;;
+esac
+
+stage_linker_flag() {
+  local group="$1"
+  if [[ "$SEXOS_LINKER_MODE" == "wild" && "$WILD_GROUPS_NORM" == *",${group},"* ]]; then
+    printf -- '-C linker=%s ' "$WILD_LINKER_BIN"
+  fi
+}
+
 # Rust cfg values may contain quotes; parse the TOML string rather than grep it.
 stage_rustflags() {
   python3 - "$1" <<'PYFLAGS'
@@ -77,13 +115,14 @@ run_stage() {
       python3 scripts/patch_limine_bios.py iso_root/boot/limine/limine-bios-cd.bin iso_root/boot/limine/limine-bios.sys
       ;;
     cargo_pkg)
-      local pkg src dst extra_rustflags
+      local pkg src dst extra_rustflags linker_flag
       pkg="$(rg -n '^package\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/')"
       src="$(rg -n '^source_artifact\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/')"
       dst="$(rg -n '^dest_artifact\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/')"
       extra_rustflags="$(stage_rustflags "$stage")"
+      linker_flag="$(stage_linker_flag kernel)"
       is_allowed_crate "$pkg" || { echo "[FAIL] package not in whitelist: $pkg"; exit 1; }
-      RUSTFLAGS="-C link-arg=-Tkernel/linker.ld ${extra_rustflags:-}" cargo build --locked \
+      RUSTFLAGS="${linker_flag}-C link-arg=-Tkernel/linker.ld ${extra_rustflags:-}" cargo build --locked \
         -Z build-std=core,compiler_builtins,alloc \
         -Z build-std-features=compiler-builtins-mem \
         --package "$pkg" \
@@ -92,7 +131,7 @@ run_stage() {
       cp "$src" "$dst"
       ;;
     cargo_manifest)
-      local manifest src dst extra_rustflags
+      local manifest src dst extra_rustflags effective_target stage_group linker_flag
       manifest="$(rg -n '^manifest\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/')"
       src="$(rg -n '^source_artifact\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/')"
       dst="$(rg -n '^dest_artifact\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/')"
@@ -103,38 +142,47 @@ run_stage() {
       stage_std="$(rg -n '^build_std\s*=\s*"[^"]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/' || true)"
       # A stage may name its own Cargo profile ("lean": big programs, Cargo.toml); release otherwise.
       stage_profile="$(rg -n '^profile\s*=\s*"[a-z-]+"' "$stage" | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+      effective_target="${stage_target:-$TARGET}"
+      case "$effective_target" in
+        x86_64-sex-app.json) stage_group="programs" ;;
+        x86_64-sex-std.json) stage_group="std" ;;
+        *) stage_group="servers" ;;
+      esac
+      linker_flag="$(stage_linker_flag "$stage_group")"
       is_allowed_crate "$manifest" || { echo "[FAIL] manifest not in whitelist: $manifest"; exit 1; }
       python3 scripts/build_input_receipt.py begin "$stage"
       # Their std is the toolchain's with SexOS's std::process added (scripts/sex_std_source.py).
-      if [[ ${stage_target:-$TARGET} == x86_64-sex-std.json ]]; then
+      if [[ $effective_target == x86_64-sex-std.json ]]; then
         export __CARGO_TESTS_ONLY_SRC_ROOT
         __CARGO_TESTS_ONLY_SRC_ROOT="$(python3 scripts/sex_std_source.py)"
       else
         unset __CARGO_TESTS_ONLY_SRC_ROOT
       fi
-      RUSTFLAGS="-C relocation-model=pic -C link-arg=-pie ${extra_rustflags:-}" cargo build --locked \
+      RUSTFLAGS="${linker_flag}-C relocation-model=pic -C link-arg=-pie ${extra_rustflags:-}" cargo build --locked \
         -Z build-std="${stage_std:-core,compiler_builtins,alloc}" \
         -Z build-std-features=compiler-builtins-mem \
         --manifest-path "$manifest" \
-        --target "${stage_target:-$TARGET}" \
+        --target "$effective_target" \
         --profile "${stage_profile:-release}"
       # Programs and BOOT services alike: the loaders refuse code holding WRPKRU/XRSTOR
       # bytes at any offset. A displacement that holds them by chance moves when the
       # binary links with its sections in another order: programs read SEX_LAYOUT_SEED
-      # in build.rs, services get the same shuffle as link arguments.
+      # in build.rs, services get the same shuffle as link arguments. A big program
+      # (Gestalt: 44 MiB of code) averages 2-5 chance hits per layout, so a clean one can
+      # take a few hundred tries; each relink takes about 3 s.
       local seed=0 shuffle=""
       while ! python3 scripts/key_bytes.py "$src"; do
           seed=$((seed + 1))
-          [[ $seed -le 64 ]] || { echo "[FAIL] $src holds a refused instruction at every layout tried"; exit 1; }
+          [[ $seed -le 512 ]] || { echo "[FAIL] $src holds a refused instruction at every layout tried"; exit 1; }
           echo "[layout] $src: linking again with SEX_LAYOUT_SEED=$seed"
-          if [[ ${stage_target:-$TARGET} != x86_64-sex-app.json && ${stage_target:-$TARGET} != x86_64-sex-std.json ]]; then
+          if [[ $effective_target != x86_64-sex-app.json && $effective_target != x86_64-sex-std.json ]]; then
             shuffle="-C link-arg=--shuffle-sections=.rodata*=$seed -C link-arg=--shuffle-sections=.text*=$seed"
           fi
-          SEX_LAYOUT_SEED=$seed RUSTFLAGS="-C relocation-model=pic -C link-arg=-pie ${extra_rustflags:-} $shuffle" cargo build --locked \
+          SEX_LAYOUT_SEED=$seed RUSTFLAGS="${linker_flag}-C relocation-model=pic -C link-arg=-pie ${extra_rustflags:-}${shuffle:+ $shuffle}" cargo build --locked \
             -Z build-std="${stage_std:-core,compiler_builtins,alloc}" \
             -Z build-std-features=compiler-builtins-mem \
             --manifest-path "$manifest" \
-            --target "${stage_target:-$TARGET}" \
+            --target "$effective_target" \
             --profile "${stage_profile:-release}"
       done
       cp "$src" "$dst"

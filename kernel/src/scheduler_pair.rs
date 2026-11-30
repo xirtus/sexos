@@ -2,7 +2,7 @@
 //! another core moves to that core, so each round trip is a same-core handoff and
 //! not two cross-core interrupts.
 //!
-//! Every answer to a call (`ipc::router::send_reply`, IPC v2 replies) is noted here
+//! Every answer to a call (`ipc::reply`, IPC v2 replies) is noted here
 //! for the task it wakes, with the core the answer came from. After
 //! `MOVE_STREAK` answers in a row from one other core the task's home becomes that
 //! core; it takes effect at the task's next admission (`Scheduler::admit` reads the

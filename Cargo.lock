@@ -4815,6 +4815,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "leeloo-trousseau"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "hmac 0.12.1",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "leeloo-wink"
 version = "0.1.0"
 dependencies = [
@@ -5226,6 +5235,8 @@ dependencies = [
  "moan-modular",
  "sex-app",
  "sex-egui",
+ "sex-pdx",
+ "sex-std",
 ]
 
 [[package]]
@@ -7413,6 +7424,8 @@ dependencies = [
 name = "settings"
 version = "0.1.0"
 dependencies = [
+ "leeloo-trousseau",
+ "leeloo-wink",
  "sex-app",
  "sex-config",
  "sex-fetch",
@@ -7493,6 +7506,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-collar"
+version = "0.1.0"
+
+[[package]]
 name = "sex-color"
 version = "0.1.0"
 dependencies = [
@@ -7506,6 +7523,8 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "leeloo-accounts",
+ "leeloo-trousseau",
+ "leeloo-wink",
 ]
 
 [[package]]
@@ -8211,6 +8230,14 @@ dependencies = [
 [[package]]
 name = "sex-xml"
 version = "0.1.0"
+
+[[package]]
+name = "sex-zebra"
+version = "0.1.0"
+dependencies = [
+ "sex-std",
+ "zebra-cli",
+]
 
 [[package]]
 name = "sexacpi"
@@ -10612,6 +10639,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "vegavis"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "png 0.18.1",
+ "sex-egui",
+ "sex-std",
+ "spindle-shell",
+ "vegavis-core",
+]
+
+[[package]]
+name = "vegavis-core"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/Vegavis?rev=de8e9d5969119e44b4fb1bf8e9b982fe7b65e2c8#de8e9d5969119e44b4fb1bf8e9b982fe7b65e2c8"
+
+[[package]]
 name = "vello_common"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11895,6 +11939,19 @@ dependencies = [
  "quote",
  "syn 3.0.3",
  "synstructure",
+]
+
+[[package]]
+name = "zebra"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/Zebra?rev=416374a9ec37b3cbc26892ff90bc25d956148b56#416374a9ec37b3cbc26892ff90bc25d956148b56"
+
+[[package]]
+name = "zebra-cli"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/Zebra?rev=416374a9ec37b3cbc26892ff90bc25d956148b56#416374a9ec37b3cbc26892ff90bc25d956148b56"
+dependencies = [
+ "zebra",
 ]
 
 [[package]]

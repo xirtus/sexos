@@ -1,3 +1,6 @@
 # Append-only logs: keep both sides' new lines instead of conflicting.
 docs/handoff/SEXOS_FEATURE_LEDGER_2026_11_02.md merge=union
 scripts/self_wait_pins.py merge=union
+
+# Unified diffs require a single-space context line for blank source lines.
+patches/wild/*.patch whitespace=-blank-at-eol

@@ -60,7 +60,7 @@ The SexOS lock screen secures your workspace when stepping away from the machine
 - **Idle Timeout**: If configured in Tatami, the screen automatically dims after the quiet period and locks.
 
 ### Unlocking Workflow
-1. **Fresh Installation (No Password Set)**:
+1. **Fresh Graft (No Password Set)**:
    - When no password has been configured, press **`Enter`** on the lock screen to unlock the desktop immediately.
 2. **Password Configured**:
    - Type your password. The screen displays masked bullet glyphs matching typed length.

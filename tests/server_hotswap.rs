@@ -8,7 +8,9 @@ extern crate alloc;
 extern crate self as spin;
 extern crate self as sex_pdx;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
+#[path = "../kernel/src/ipc_v2/inbox.rs"]
+pub mod inbox;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 pub struct Mutex<T>(std::sync::Mutex<T>);
@@ -76,18 +78,8 @@ mod capability {
     pub struct ProtectionDomain {
         pub id: u32, pub pku_key: u8,
         pub main_task: AtomicPtr<scheduler::Task>,
-        pub message_ring: *mut Queue, pub signal_ring: *mut Queue,
-        pub incoming_replies: Mutex<VecDeque<ipc::messages::IpcReply>>,
-        pub reply_credits: Mutex<Credits>,
+        pub inbox: &'static inbox::Inbox,
         pub caps: Mutex<Vec<(u32, CapabilityData)>>,
-    }
-    pub struct Queue;
-    impl Queue { pub fn dequeue(&self) -> Option<u8> { None } pub fn len(&self) -> usize { 0 } }
-    #[derive(Default)]
-    pub struct Credits(pub Vec<u32>);
-    impl Credits {
-        pub fn owed(&self) -> impl Iterator<Item = u32> + '_ { self.0.iter().copied() }
-        pub fn clear(&mut self) { self.0.clear() }
     }
     impl ProtectionDomain {
         pub fn new(id: u32, task: u32) -> &'static Self {
@@ -98,8 +90,7 @@ mod capability {
             }));
             let pd = Box::leak(Box::new(Self {
                 id, pku_key: 3, main_task: AtomicPtr::new(main),
-                message_ring: Box::into_raw(Box::new(Queue)), signal_ring: Box::into_raw(Box::new(Queue)),
-                incoming_replies: Mutex::new(VecDeque::new()), reply_credits: Mutex::new(Credits::default()),
+                inbox: Box::leak(Box::new(inbox::Inbox::new())),
                 caps: Mutex::new(Vec::new()),
             }));
             unsafe { (*main).context.pd_ptr = pd; }
@@ -121,10 +112,6 @@ mod ipc {
             let p = crate::REGISTRY.get(id as usize)?.load(crate::Ordering::Acquire);
             unsafe { p.as_ref() }
         }
-    }
-    pub mod messages {
-        pub struct IpcReply { pub value: u64, pub caller_pd: u32, pub caller_task: u32 }
-        impl IpcReply { pub fn erase_queue(q: &mut std::collections::VecDeque<Self>) { q.clear() } }
     }
 }
 

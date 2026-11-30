@@ -176,7 +176,7 @@ fn esp_firmware(fs: &mut Fs<'static, crate::fs_service::Disk>, path: &[u8]) -> (
 fn boot_once(title: &[u8]) -> (u8, String) {
     let Ok(title) = core::str::from_utf8(title) else { return (w::DENIED, String::from("Not changed: the entry name is not text.\n")) };
     let Some((mut disk, sys, slot, st)) = installed() else {
-        return (w::DENIED, String::from("Not changed: this system was not started from an installed slot.\n"));
+        return (w::DENIED, String::from("Not changed: this system was not started from a grafted slot.\n"));
     };
     let Ok(menu) = sys.read_menu(&mut disk) else { return (w::DENIED, String::from("Not changed: the boot menu could not be read.\n")) };
     let Some(entry) = update::entry_number(&menu, title) else {
@@ -230,7 +230,7 @@ pub fn run(fs: &mut Fs<'static, crate::fs_service::Disk>, paths: &[u8], out: &mu
         }
     };
     let Some((mut disk, sys, slot, st)) = installed_for_update() else {
-        text.push_str("Not updated. No installed SexOS system was found on this disk.\n");
+        text.push_str("Not updated. No grafted SexOS system was found on this disk.\n");
         return finish(w::DENIED, text, out);
     };
     if index.version <= st.version {
@@ -267,7 +267,7 @@ pub fn run(fs: &mut Fs<'static, crate::fs_service::Disk>, paths: &[u8], out: &mu
     match result {
         Ok(target) => {
             sex_pdx::serial_record!("[files.update.done] slot={:?} version={}", target, index.version);
-            text.push_str(&format!("Version {} is in system slot {:?}. Restart to try it: if it does not reach the desktop, the next start goes back to this system.\n", index.version, target));
+            text.push_str(&format!("Version {} is in system slot {:?}. Reboot to try it: if it does not reach the desktop, the next start goes back to this system.\n", index.version, target));
             finish(w::OK, text, out)
         }
         Err(e) => {

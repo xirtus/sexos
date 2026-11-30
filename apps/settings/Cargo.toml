@@ -10,8 +10,14 @@ path = "src/main.rs"
 
 [dependencies]
 sex-pdx = { path = "../../crates/sex-pdx" }
-sex-app = { path = "../../crates/sex-app" }
+sex-app = { path = "../../crates/sex-app", default-features = false }
 sex-config = { path = "../../crates/sex-config" }
+leeloo-trousseau = { path = "../../crates/leeloo-trousseau" }
+leeloo-wink = { path = "../../crates/leeloo-wink" }
 sex-theme = { path = "../../crates/sex-theme" }
 sex-font = { path = "../../crates/sex-font" }
 sex-fetch = { path = "../../crates/sex-fetch" }
+
+# The SDK heap on SexOS; host tests use the standard allocator.
+[target.'cfg(target_os = "none")'.dependencies]
+sex-app = { path = "../../crates/sex-app", features = ["heap"] }

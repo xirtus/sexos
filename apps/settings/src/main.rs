@@ -5,8 +5,8 @@
 //! Right change the chosen value and Files saves it at once; the Shell and other
 //! parts of the system pick the change up from Files. Files lets this program, run
 //! from `/data/settings`, change settings; any other program may only read them.
-#![no_std]
-#![no_main]
+#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(test), no_main)]
 
 extern crate alloc;
 
@@ -17,6 +17,7 @@ mod grants;
 mod model;
 mod setup;
 mod updates;
+mod wink;
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -31,6 +32,7 @@ use sex_pdx::package as pkg;
 
 const _: () = assert!(grants::GRANTS[0].0 == pkg::NETWORK && grants::GRANTS[1].0 == pkg::MICROPHONE && grants::MACHINE == pkg::MACHINE);
 
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     sex_pdx::serial_record!("[settings.fatal] {}", info);
@@ -315,7 +317,7 @@ fn install_system_update(gui: &mut GuiState, m: &mut Model) {
                 let msg = format!("Spindle launched - run: update {}", gui.updates.config.feed_url_str());
                 gui.updates.set_system_status(msg.as_bytes());
             } else {
-                gui.updates.set_system_status(b"Spindle launched! Run 'update' to install the new SexOS release.");
+                gui.updates.set_system_status(b"Spindle launched! Run 'update' to graft the new SexOS release.");
             }
             sex_pdx::serial_record!("[settings.updates.install] launched=spindle");
             m.say("Spindle launched for SexOS update.");
@@ -470,7 +472,7 @@ fn run_install_action(window: &mut Window, gui: &mut GuiState, m: &mut Model, go
     };
     if go {
         flags |= sex_pdx::fs::INSTALL_GO;
-        m.say("Installing SexOS... Do not power off.");
+        m.say("Grafting SexOS... Do not power off.");
         show(window, m, gui);
     }
     let mut out = [0u8; 2048];
@@ -479,12 +481,12 @@ fn run_install_action(window: &mut Window, gui: &mut GuiState, m: &mut Model, go
             gui.install.set_report(&out[..n]);
             gui.install.plan_ready = !go;
             sex_pdx::serial_record!("[settings.install.run] go={} part={} bytes={}", go as u8, offset, n);
-            m.say(if go { "Install completed. Restart to boot SexOS." } else { "Dry-run plan ready. Nothing written yet." });
+            m.say(if go { "Install completed. Reboot to boot SexOS." } else { "Dry-run plan ready. Nothing written yet." });
         }
         Err(e) => {
-            gui.install.set_report(b"Installer request was refused by Files.");
+            gui.install.set_report(b"Graft request was refused by Files.");
             sex_pdx::serial_record!("[settings.install.run] go={} part={} error={}", go as u8, offset, e);
-            m.say("Install request failed.");
+            m.say("Graft request failed.");
         }
     }
 }
@@ -660,13 +662,13 @@ fn show(window: &mut Window, m: &Model, gui: &mut GuiState) {
     window.show_pixels(w, h);
 }
 
-fn show_setup(window: &mut Window, s: &setup::Setup, status: &[u8]) {
+fn show_setup(window: &mut Window, gui: &mut GuiState, s: &setup::Setup, status: &[u8]) {
     let (w, h) = window.size();
     let px = window.pixels();
     let w = w.clamp(64, 4096);
     let h = h.clamp(64, px.len() / w);
     let g = unsafe { &mut *core::ptr::addr_of_mut!(GLYPHS) };
-    candy_gui::render_setup_gui(&mut px[..w * h], w, h, g, s, status);
+    candy_gui::render_setup_gui(&mut px[..w * h], w, h, g, gui, s, status);
     window.show_pixels(w, h);
 }
 
@@ -693,6 +695,203 @@ fn persist_setting(m: &mut Model, key_id: u16, value: i32, generation: &mut u64)
     ok
 }
 
+/// Reads the account from Files (`sex_config::account`) for the Users & Accounts page
+/// and the sidebar card.
+/// Where Leeloo Passport keeps sealed backups: `<id hex>` under it, sent and fetched
+/// with the access token derived from the recovery phrase.
+const PASSPORT_TROUSSEAU: &str = "https://passport.xirtus.com/v1/trousseau/";
+
+fn hex_of(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes { s.push(b"0123456789abcdef"[(b >> 4) as usize] as char); s.push(b"0123456789abcdef"[(b & 15) as usize] as char); }
+    s
+}
+
+/// (URL, bearer token) of the Passport entry for an access block (id, token).
+fn passport_entry(access: &[u8; sex_config::trousseau::ACCESS_BYTES]) -> (String, String) {
+    (format!("{}{}", PASSPORT_TROUSSEAU, hex_of(&access[..8])), hex_of(&access[8..]))
+}
+
+/// One request to Passport; the status, or why there is none.
+fn passport_call(window: &mut Window, method: &str, url: &str, token: &str, body: &[u8], max: usize) -> Result<(u16, Vec<u8>), &'static str> {
+    let auth = format!("Bearer {}", token);
+    let headers: [(&str, &str); 3] = [("Accept", "application/octet-stream"), ("Authorization", &auth), ("Content-Type", "application/octet-stream")];
+    let req = sex_fetch::Request { method, url, headers: &headers, body, trusted_origin: false, referrer: None };
+    match sex_app::net::request(window, &req, None, max) {
+        Ok(r) => Ok((r.head.status, r.body)),
+        Err(sex_app::net::Error::NotAllowed) => Err("no network permission"),
+        Err(sex_app::net::Error::Offline) => Err("offline"),
+        Err(_) => Err("not reachable"),
+    }
+}
+
+fn load_backup(gui: &mut GuiState) {
+    gui.account.backup = settings::backup::state().ok();
+    let b = gui.account.backup;
+    sex_pdx::serial_record!("[settings.backup] loaded={} key={} confirmed={} sealed={}", b.is_some() as u8, b.is_some_and(|b| b.key) as u8, b.is_some_and(|b| b.confirmed) as u8, b.map_or(0, |b| b.sealed));
+}
+
+fn backup_note(gui: &mut GuiState, note: &'static [u8], bad: bool) { gui.account.backup_note = note; gui.account.backup_note_bad = bad; }
+
+/// Set Up Backup: makes the key and shows its phrase to write down. Nothing is sealed
+/// until the owner asks.
+fn backup_start(gui: &mut GuiState) {
+    let made = settings::backup::make_key();
+    sex_pdx::serial_record!("[settings.backup] make_key status={}", match made { Ok(()) => 0, Err(e) => e });
+    if made.is_err() { backup_note(gui, b"The backup key could not be made.", true); return; }
+    gui.account.phrase = settings::backup::phrase().ok();
+    backup_note(gui, b"Write the 24 words down, in order, then press I Wrote It Down.", false);
+    load_backup(gui);
+}
+
+/// Back Up Now: Files seals the setup into Tatami's own folder; Tatami sends the
+/// sealed bundle to Passport under the key's id.
+fn backup_now(window: &mut Window, gui: &mut GuiState) {
+    let size = match settings::backup::seal() {
+        Ok(n) => n,
+        Err(e) => { sex_pdx::serial_record!("[settings.backup] seal status={}", e); backup_note(gui, b"The backup could not be made.", true); return; }
+    };
+    load_backup(gui);
+    let mut bundle = alloc::vec![0u8; sex_config::trousseau::BUNDLE_MAX];
+    let n = match sex_app::files::read(window, sex_config::trousseau::BUNDLE_OWN, &mut bundle) { Ok(n) => n, Err(_) => 0 };
+    let access = settings::backup::access();
+    let sent = match access {
+        Ok(a) if n > 0 => {
+            let (url, token) = passport_entry(&a);
+            passport_call(window, "PUT", &url, &token, &bundle[..n], 4096)
+        }
+        _ => Err("not sealed"),
+    };
+    for b in bundle.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) }; }
+    match sent {
+        Ok((200..=204, _)) => {
+            sex_pdx::serial_record!("[settings.backup] sealed={} passport=ok", size);
+            backup_note(gui, b"Backed up to Leeloo Passport.", false);
+        }
+        Ok((status, _)) => {
+            sex_pdx::serial_record!("[settings.backup] sealed={} passport_status={}", size, status);
+            backup_note(gui, b"Saved on this computer (trousseau.ltr). Leeloo Passport did not take it yet.", true);
+        }
+        Err(why) => {
+            sex_pdx::serial_record!("[settings.backup] sealed={} passport={}", size, why);
+            backup_note(gui, b"Saved on this computer (trousseau.ltr). Leeloo Passport is not reachable.", true);
+        }
+    }
+}
+
+/// Restore: the typed phrase finds the backup on Passport (or a trousseau.ltr copied
+/// into Tatami's folder), and Files writes its files back.
+fn restore_run(window: &mut Window, gui: &mut GuiState) {
+    let (words, known, total) = candy_gui::restore_words(gui.account.restore_bytes());
+    if known != 24 || total != 24 { backup_note(gui, b"Type all 24 words of the recovery phrase.", true); return; }
+    let put = settings::backup::put_phrase(&words);
+    let access = put.and_then(|()| settings::backup::phrase_access());
+    let access = match access {
+        Ok(a) => a,
+        Err(sex_config::trousseau::WRONG_PHRASE) => { backup_note(gui, b"That phrase is not right: check each word and their order.", true); return; }
+        Err(e) => { sex_pdx::serial_record!("[settings.restore] access status={}", e); backup_note(gui, b"The restore could not start.", true); return; }
+    };
+    let (url, token) = passport_entry(&access);
+    match passport_call(window, "GET", &url, &token, &[], sex_config::trousseau::BUNDLE_MAX) {
+        Ok((200, body)) if !body.is_empty() => {
+            let _ = sex_app::files::write(window, sex_config::trousseau::BUNDLE_OWN, &body);
+            let _ = sex_app::files::sync(window);
+            sex_pdx::serial_record!("[settings.restore] passport=ok bytes={}", body.len());
+        }
+        Ok((status, _)) => sex_pdx::serial_record!("[settings.restore] passport_status={} local=try", status),
+        Err(why) => sex_pdx::serial_record!("[settings.restore] passport={} local=try", why),
+    }
+    let r = settings::backup::restore();
+    sex_pdx::serial_record!("[settings.restore] status={} files={}", match r { Ok(_) => 0, Err(e) => e }, r.unwrap_or(0));
+    gui.account.forget_phrases();
+    backup_note(gui, match r {
+        Ok(_) => b"Restored. Reboot to finish: Wi-Fi, tether, settings and your account come back.",
+        Err(sex_config::trousseau::NONE) => b"No backup found for that phrase on Leeloo Passport or this computer.",
+        Err(sex_config::trousseau::WRONG_KEY) => b"The backup here belongs to another phrase.",
+        Err(sex_config::trousseau::WRONG_PHRASE) => b"That phrase is not right: check each word and their order.",
+        Err(_) => b"The backup could not be restored.",
+    }, r.is_err());
+    load_backup(gui);
+}
+
+fn load_account(gui: &mut GuiState) {
+    load_backup(gui);
+    let a = &mut gui.account;
+    a.password_set = settings::password_set().unwrap_or(false);
+    match settings::account(&mut a.name) {
+        Ok(Some((len, info))) => {
+            a.exists = true;
+            a.name_len = len;
+            a.picture = info.picture;
+            a.phone = info.phone;
+            a.two_step = info.two_step;
+            a.loaded = true;
+        }
+        Ok(None) => { a.exists = false; a.name_len = 0; a.loaded = true; }
+        Err(e) => { a.loaded = false; sex_pdx::serial_record!("[settings.account] load=fail status={}", e); }
+    }
+    sex_pdx::serial_record!("[settings.account] loaded={} exists={} name_len={} picture={} password={}", a.loaded as u8, a.exists as u8, a.name_len, a.picture.code(), a.password_set as u8);
+}
+
+/// Saves the typed name: the first one makes this computer's account.
+fn save_account_name(m: &mut Model, gui: &mut GuiState) {
+    let mut name = [0u8; sex_config::account::NAME_MAX];
+    let trimmed = {
+        let e = gui.account.edit_bytes();
+        let start = e.iter().position(|c| *c != b' ').unwrap_or(e.len());
+        let end = e.iter().rposition(|c| *c != b' ').map_or(start, |i| i + 1);
+        let n = end - start;
+        name[..n].copy_from_slice(&e[start..end]);
+        n
+    };
+    gui.account.editing = false;
+    if trimmed == 0 { m.say("Type a name first."); return; }
+    let r = settings::set_account_name(&name[..trimmed]);
+    sex_pdx::serial_record!("[settings.account] name_len={} status={}", trimmed, match r { Ok(()) => 0, Err(e) => e });
+    m.say(match r { Ok(()) => "Name saved. The lock screen shows it next time it locks.", Err(_) => "The name could not be saved." });
+    load_account(gui);
+}
+
+/// The "Add your phone" session while its sheet is open.
+static mut WINK: Option<wink::Session> = None;
+
+fn wink_open(gui: &mut GuiState, m: &mut Model) {
+    if !gui.account.exists { load_account(gui); }
+    if !gui.account.exists { m.say("Add your name first, then add your phone."); return; }
+    let name = core::str::from_utf8(&gui.account.name[..gui.account.name_len]).unwrap_or("Me");
+    let Some(session) = wink::Session::add_phone(wink::random::<16>(), name) else { m.say("The code could not be made."); return; };
+    gui.wink = Some(candy_gui::WinkSheet { code: session.code().clone(), shown: session.shown(), left: session.seconds_left() });
+    unsafe { *core::ptr::addr_of_mut!(WINK) = Some(session); }
+}
+
+fn wink_close(window: &mut Window, gui: &mut GuiState) {
+    if let Some(mut s) = unsafe { (*core::ptr::addr_of_mut!(WINK)).take() } { s.cancel(window); }
+    let added = gui.wink.take().is_some_and(|w| matches!(w.shown, wink::Shown::Added(_)));
+    if added { load_account(gui); }
+}
+
+/// One Wink step; true when the sheet changed.
+fn wink_poll(window: &mut Window, gui: &mut GuiState) -> bool {
+    let Some(s) = (unsafe { (*core::ptr::addr_of_mut!(WINK)).as_mut() }) else { return false };
+    let changed = s.poll(window);
+    let Some(sheet) = gui.wink.as_mut() else { return false };
+    let left = s.seconds_left();
+    let tick = left != sheet.left;
+    if changed { sheet.code = s.code().clone(); sheet.shown = s.shown(); }
+    sheet.left = left;
+    if let wink::Shown::Added(_) = sheet.shown { gui.account.phone = true; }
+    changed || tick
+}
+
+fn save_account_picture(m: &mut Model, gui: &mut GuiState, picture: sex_config::account::Picture) {
+    // A name saved a moment ago may not have been read back yet: ask Files again first.
+    if !gui.account.exists { load_account(gui); }
+    if !gui.account.exists { m.say("Add your name first, then pick a picture."); sex_pdx::serial_record!("[settings.account] picture={} status=no-account", picture.code()); return; }
+    let r = settings::set_account_picture(picture);
+    sex_pdx::serial_record!("[settings.account] picture={} status={}", picture.code(), match r { Ok(()) => 0, Err(e) => e });
+    if r.is_ok() { gui.account.picture = picture; m.say("Picture saved."); } else { m.say("The picture could not be saved."); }
+}
+
 fn sync_page_for_view(m: &mut Model, v: SidebarView) {
     let (pages, n) = model::pages();
     match v {
@@ -711,47 +910,112 @@ fn sync_page_for_view(m: &mut Model, v: SidebarView) {
     }
 }
 
-/// First-start setup: runs until its last step or until the window closes.
-fn first_start(window: &mut Window) {
-    let mut s = setup::Setup::new();
-    let mut status: &[u8] = b"";
-    sex_pdx::serial_record!("[settings.setup] step=start");
-    loop {
-        show_setup(window, &s, status);
-        if s.step == setup::Step::Done { return; }
-        let event = window.next();
-        let key = match event {
-            Event::Close => window_close(),
-            Event::Resize { .. } => continue,
-            Event::Key(k) => k,
-            _ => continue,
-        };
-        status = b"";
-        match (sex_app::nav(key), key.code) {
-            (Some(Nav::Up), _) => s.up_down(false),
-            (Some(Nav::Down), _) => s.up_down(true),
-            (_, ESC) => s.back(),
-            (_, BACKSPACE) => s.backspace(),
-            (_, ENTER) => {
-                let step = s.step;
-                let ok = match s.next() {
-                    setup::Out::Nothing => true,
-                    setup::Out::Values(values) => values.iter().filter(|(k, _)| *k != 0).all(|(k, v)| settings::set(*k, *v).is_ok()),
-                    setup::Out::Password(mut p, n) => {
-                        let r = settings::password(sex_config::secret::SET, &p[..n]);
-                        for b in p.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) }; }
-                        r == Ok(sex_config::secret::OK)
-                    }
-                };
-                sex_pdx::serial_record!("[settings.setup] step={:?} ok={}", step, ok as u8);
-                if !ok { status = b"That could not be saved; it can be changed later in Settings."; }
-            }
-            _ => if let Some(c) = sex_app::typed(key) { s.typed(c) },
+/// Saves what a setup step answered; false if Files did not take it.
+fn setup_out(out: setup::Out) -> bool {
+    match out {
+        setup::Out::Nothing | setup::Out::Stay => true,
+        setup::Out::Values(values) => values.iter().filter(|(k, _)| *k != 0).all(|(k, v)| settings::set(*k, *v).is_ok()),
+        setup::Out::Account { name, name_len, mut password, password_len } => {
+            // The name goes to the same account Users & Accounts edits (`sex_config::account`).
+            let named = name_len == 0 || {
+                let r = settings::set_account_name(&name[..name_len]);
+                sex_pdx::serial_record!("[settings.setup] account name_len={} status={}", name_len, match r { Ok(()) => 0, Err(e) => e });
+                r.is_ok()
+            };
+            let locked = password_len == 0 || settings::password(sex_config::secret::SET, &password[..password_len]) == Ok(sex_config::secret::OK);
+            for b in password.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) }; }
+            named && locked
         }
     }
 }
+
+/// The setup assistant: runs until its last step, "Set Up Later", or until the
+/// window closes. Every choice is a click (or the keys: Up/Down, Tab, Enter, Esc).
+fn first_start(window: &mut Window) {
+    let gui = unsafe { &mut *core::ptr::addr_of_mut!(GUI) };
+    let mut s = setup::Setup::new();
+    load_account(gui);
+    if gui.account.exists { s.set_name(gui.account.name()); }
+    let mut status: &[u8] = b"";
+    sex_pdx::serial_record!("[settings.setup] step=start");
+    let mut dirty = true;
+    let mut hover_due: Option<u64> = None;
+    loop {
+        // Draw once the queued events are taken (a burst of moves is one frame);
+        // a hover change waits for the pointer to rest.
+        let event = if dirty {
+            match window.poll() {
+                Some(e) => e,
+                None => {
+                    show_setup(window, gui, &s, status);
+                    dirty = false;
+                    hover_due = None;
+                    if s.step == setup::Step::Done { return; }
+                    continue;
+                }
+            }
+        } else if let Some(due) = hover_due {
+            let now = sex_pdx::get_ticks();
+            if now >= due { dirty = true; continue; }
+            match window.next_within(due - now) { Some(e) => e, None => continue }
+        } else {
+            window.next()
+        };
+        if matches!(event, Event::Key(_) | Event::Resize { .. }) { dirty = true; }
+        let step = s.step;
+        let out = match event {
+            Event::Close => window_close(),
+            Event::Pointer(p) => {
+                let hit = gui.hit_at(p.x as i32, p.y as i32);
+                match p.kind {
+                    // Redraw only when the hovered button changes (not per motion).
+                    PointerKind::Move => { if gui.hovered != hit { gui.hovered = hit; hover_due = Some(sex_pdx::get_ticks() + HOVER_SETTLE_MS); } else if hover_due.is_some() { hover_due = Some(sex_pdx::get_ticks() + HOVER_SETTLE_MS); } continue; }
+                    PointerKind::Up { button: 0 } => { if gui.pressed.take().is_some() { dirty = true; } continue; }
+                    PointerKind::Down { button: 0 } => {
+                        dirty = true;
+                        gui.pressed = hit;
+                        status = b"";
+                        match hit {
+                            Some(UiAction::SetupPick(i)) => { s.pick(i); continue; }
+                            Some(UiAction::SetupBack) => { s.back(); continue; }
+                            Some(UiAction::SetupNext) => s.next(),
+                            Some(UiAction::SetupSkip) => s.later(),
+                            Some(UiAction::SetupFocus(f)) => { s.focus(match f { 0 => setup::Field::Name, 1 => setup::Field::Password, _ => setup::Field::Confirm }); continue; }
+                            Some(UiAction::SetupGoto(i)) => { s.goto(i); continue; }
+                            _ => continue,
+                        }
+                    }
+                    _ => continue,
+                }
+            }
+            Event::Key(key) => {
+                status = b"";
+                match (sex_app::nav(key), key.code) {
+                    (Some(Nav::Up), _) => { s.up_down(false); continue; }
+                    (Some(Nav::Down), _) => { s.up_down(true); continue; }
+                    (_, ESC) => { s.back(); continue; }
+                    (_, BACKSPACE) => { s.backspace(); continue; }
+                    (_, ENTER) => s.enter(),
+                    (_, TAB) => { s.tab(); continue; }
+                    _ => { if let Some(c) = sex_app::typed(key) { s.typed(c) } continue; }
+                }
+            }
+            _ => continue,
+        };
+        if matches!(out, setup::Out::Stay) { continue; }
+        let mut ok = setup_out(out);
+        if s.step == setup::Step::Done && step == setup::Step::Idle {
+            ok &= settings::set(setup::FINISHED.0, setup::FINISHED.1).is_ok();
+        }
+        sex_pdx::serial_record!("[settings.setup] step={:?} ok={}", step, ok as u8);
+        if !ok { status = b"That could not be saved; it can be changed later in Settings."; }
+    }
+}
+/// How long the pointer rests before a hover highlight is drawn.
+const HOVER_SETTLE_MS: u64 = 60;
 fn window_close() -> ! { sex_pdx::task_finish(0) }
 
+#[cfg(not(test))]
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     let mut window = Window::open();
@@ -761,12 +1025,41 @@ pub extern "C" fn _start() -> ! {
     let mut m = Model::new(values);
     let gui = unsafe { &mut *core::ptr::addr_of_mut!(GUI) };
     gui.about.kernel = collect_kernel_facts();
+    // Without a name yet, the sidebar's account card says "Add your name" (highlighted).
+    load_account(gui);
     let mut rows = [grants::Row::EMPTY; grants::ROWS_MAX];
     let mut hashing = false;
     sex_pdx::serial_record!("[settings.open] generation={}", generation);
     show(&mut window, &m, gui);
+    // Pointer motion only marks the window stale; it is drawn once the queued
+    // events are taken, so a burst of moves costs one frame, not one per move.
+    let mut stale = false;
+    // A hover change is drawn once the pointer rests (HOVER_SETTLE_MS without a
+    // move), so sweeping across the sidebar costs no frames at all.
+    let mut hover_due: Option<u64> = None;
     loop {
-        let Some(event) = window.next_within(if hashing { 100 } else { 1000 }) else {
+        // Adding a phone: one step of the Wink session on every pass, so a moving
+        // pointer (a steady stream of events) never stalls the tunnel.
+        let winking = unsafe { (*core::ptr::addr_of!(WINK)).as_ref().is_some_and(|w| w.running()) };
+        if winking && wink_poll(&mut window, gui) { stale = true; }
+        let next = if stale {
+            match window.poll() {
+                Some(e) => Some(e),
+                None => { stale = false; hover_due = None; show(&mut window, &m, gui); continue; }
+            }
+        } else if let Some(due) = hover_due {
+            let now = sex_pdx::get_ticks();
+            if now >= due {
+                hover_due = None;
+                show(&mut window, &m, gui);
+                continue;
+            }
+            match window.next_within(due - now) { Some(e) => Some(e), None => continue }
+        } else {
+            window.next_within(if winking { wink::POLL_MS } else if hashing { 100 } else { 1000 })
+        };
+        let Some(event) = next else {
+            if winking { continue; }
             // About is open and Files has more of the boot image to hash.
             if let Some(info) = m.info_page().filter(|_| hashing) {
                 hashing = load_info(&mut window, &mut m, gui, info);
@@ -792,18 +1085,42 @@ pub extern "C" fn _start() -> ! {
                 let hit = gui.hit_at(p.x as i32, p.y as i32);
                 match p.kind {
                     PointerKind::Wheel { steps } => {
-                        gui.scroll_by(-steps as i32 * 28);
-                        show(&mut window, &m, gui);
+                        if gui.menu.is_some() {
+                            gui.menu_scroll = (gui.menu_scroll as i32 - steps as i32).max(0) as usize;
+                        } else {
+                            gui.scroll_by(-steps as i32 * 28);
+                        }
+                        stale = true;
                         continue;
                     }
                     PointerKind::Move => {
+                        if let Some(t) = gui.drag {
+                            let v = candy_gui::panes::slider_value(&t, p.x as i32);
+                            if v != gui.drag_value {
+                                gui.drag_value = v;
+                                stale = true;
+                            }
+                            continue;
+                        }
                         if gui.hovered != hit {
                             gui.hovered = hit;
-                            show(&mut window, &m, gui);
+                            hover_due = Some(sex_pdx::get_ticks() + HOVER_SETTLE_MS);
+                        } else if hover_due.is_some() {
+                            hover_due = Some(sex_pdx::get_ticks() + HOVER_SETTLE_MS);
                         }
                         continue;
                     }
                     PointerKind::Up { button: 0 } => {
+                        // A slider is saved once, where it was let go.
+                        if let Some(t) = gui.drag.take() {
+                            if gui.drag_value != m.values.value(t.key) {
+                                persist_setting(&mut m, t.key, gui.drag_value, &mut generation);
+                            }
+                            gui.pressed = None;
+                            gui.hovered = hit;
+                            show(&mut window, &m, gui);
+                            continue;
+                        }
                         if gui.pressed.is_some() || gui.hovered != hit {
                             gui.pressed = None;
                             gui.hovered = hit;
@@ -812,10 +1129,23 @@ pub extern "C" fn _start() -> ! {
                         continue;
                     }
                     PointerKind::Down { button: 0 } => {
+                        // An open menu takes the press: a choice, or closing it.
+                        if gui.menu.is_some() {
+                            let inside = gui.in_menu(p.x as i32, p.y as i32);
+                            gui.menu = None;
+                            if let (true, Some(UiAction::SetSettingValue(kid, val))) = (inside, hit) {
+                                persist_setting(&mut m, kid, val, &mut generation);
+                            }
+                            gui.hovered = None;
+                            show(&mut window, &m, gui);
+                            continue;
+                        }
                         gui.hovered = hit;
                         gui.pressed = hit;
                         let Some(act) = hit else {
-                            if gui.updates.focused_field.take().is_some() | (gui.search_focused || gui.search_selected) {
+                            let was_editing = core::mem::replace(&mut gui.account.editing, false)
+                                | core::mem::replace(&mut gui.account.restore_editing, false);
+                            if was_editing | gui.updates.focused_field.take().is_some() | (gui.search_focused || gui.search_selected) {
                                 gui.search_focused = false;
                                 gui.search_selected = false;
                                 show(&mut window, &m, gui);
@@ -824,6 +1154,12 @@ pub extern "C" fn _start() -> ! {
                         };
                         if !matches!(act, UiAction::FocusUpdatesField(_)) {
                             gui.updates.focused_field = None;
+                        }
+                        if !matches!(act, UiAction::FocusAccountName | UiAction::SaveAccountName) {
+                            gui.account.editing = false;
+                        }
+                        if !matches!(act, UiAction::RestoreFocus | UiAction::RestoreRun) {
+                            gui.account.restore_editing = false;
                         }
                         if !matches!(act, UiAction::FocusSearch | UiAction::ClearSearch) {
                             gui.search_focused = false;
@@ -911,53 +1247,23 @@ pub extern "C" fn _start() -> ! {
                                 let next = cur ^ (1i32 << (bit as u32));
                                 persist_setting(&mut m, kid, next, &mut generation);
                             }
-                            UiAction::SetCornerRadius(idx) => {
-                                gui.save_undo(&m.values);
-                                gui.corner_radius_idx = idx;
-                                gui.active_profile = None;
-                                m.say("Corner radius updated.");
-                            }
-                            UiAction::SetTabBar(style) => {
-                                gui.save_undo(&m.values);
-                                gui.tab_bar = style;
-                                gui.active_profile = None;
-                                m.say("Tab bar style updated.");
-                            }
-                            UiAction::SetTiling(tiling) => {
-                                gui.save_undo(&m.values);
-                                gui.tiling = tiling;
-                                gui.active_profile = None;
-                                m.say("Tiling default updated.");
-                            }
-                            UiAction::SetCloseBehavior(cb) => {
-                                gui.close_behavior = cb;
-                                m.say("SilkBar close behavior updated.");
-                            }
-                            UiAction::SetKeybinds(prof) => {
-                                gui.save_undo(&m.values);
-                                gui.keybinds = prof;
-                                gui.active_profile = None;
-                                m.say("Hotkey profile updated.");
-                            }
-                            UiAction::ToggleTrackpad(which) => {
-                                match which {
-                                    0 => gui.trackpad_tap_click = !gui.trackpad_tap_click,
-                                    1 => gui.trackpad_natural_scroll = !gui.trackpad_natural_scroll,
-                                    2 => gui.trackpad_three_finger_spaces = !gui.trackpad_three_finger_spaces,
-                                    _ => gui.trackpad_four_finger_overview = !gui.trackpad_four_finger_overview,
+                            UiAction::Slider(kid) => {
+                                if let Some(t) = gui.track(kid) {
+                                    gui.drag = Some(t);
+                                    gui.drag_value = candy_gui::panes::slider_value(&t, p.x as i32);
                                 }
-                                m.say("Trackpad gesture updated.");
                             }
-                            UiAction::TogglePrediction(which) => {
-                                match which {
-                                    0 => gui.text_prediction = !gui.text_prediction,
-                                    _ => gui.text_autocorrect = !gui.text_autocorrect,
-                                }
-                                m.say("Text prediction updated.");
+                            UiAction::OpenMenu(kid) => {
+                                gui.open_menu(kid, m.values.value(kid));
                             }
-                            UiAction::ToggleWifiRadio => {
-                                gui.wifi_enabled = !gui.wifi_enabled;
-                                m.say(if gui.wifi_enabled { "Wi-Fi radio enabled." } else { "Wi-Fi radio disabled." });
+                            UiAction::CloseMenu | UiAction::SetupPick(_) | UiAction::SetupNext | UiAction::SetupBack | UiAction::SetupSkip | UiAction::SetupFocus(_) | UiAction::SetupGoto(_) => {}
+                            UiAction::ResumeSetup => {
+                                first_start(&mut window);
+                                load_account(gui);
+                                let (values, g2) = load();
+                                m.values = values;
+                                generation = g2;
+                                gui.clear_for_window();
                             }
                             UiAction::ApplyProfile(idx) => {
                                 let pairs = gui.apply_profile(idx, &m.values);
@@ -1001,12 +1307,45 @@ pub extern "C" fn _start() -> ! {
                             UiAction::StartPassword => {
                                 m.start_password();
                             }
+                            UiAction::FocusAccountName => {
+                                if !gui.account.editing { gui.account.start_edit(); }
+                            }
+                            UiAction::SaveAccountName => save_account_name(&mut m, gui),
+                            UiAction::WinkAddPhone => wink_open(gui, &mut m),
+                            UiAction::WinkClose => wink_close(&mut window, gui),
+                            UiAction::SetAvatarColour(c) => {
+                                let p = sex_config::account::Picture { colour: c, lips: gui.account.picture.lips };
+                                save_account_picture(&mut m, gui, p);
+                            }
+                            UiAction::SetAvatarLips(lips) => {
+                                let p = sex_config::account::Picture { colour: gui.account.picture.colour, lips };
+                                save_account_picture(&mut m, gui, p);
+                            }
+                            UiAction::BackupStart => backup_start(gui),
+                            UiAction::BackupNow => backup_now(&mut window, gui),
+                            UiAction::BackupShowPhrase => {
+                                gui.account.phrase = settings::backup::phrase().ok();
+                                if gui.account.phrase.is_none() { backup_note(gui, b"The phrase could not be read.", true); }
+                            }
+                            UiAction::BackupHidePhrase => {
+                                if let Some(p) = gui.account.phrase.as_mut() { for w in p.iter_mut() { unsafe { core::ptr::write_volatile(w, 0) }; } }
+                                gui.account.phrase = None;
+                            }
+                            UiAction::BackupConfirm => {
+                                let ok = settings::backup::confirm().is_ok();
+                                if let Some(p) = gui.account.phrase.as_mut() { for w in p.iter_mut() { unsafe { core::ptr::write_volatile(w, 0) }; } }
+                                gui.account.phrase = None;
+                                backup_note(gui, if ok { b"Phrase noted. Press Back Up Now to save your setup to Leeloo Passport." } else { b"Could not save that." }, !ok);
+                                load_backup(gui);
+                            }
+                            UiAction::RestoreFocus => gui.account.restore_editing = true,
+                            UiAction::RestoreRun => restore_run(&mut window, gui),
                             UiAction::CancelPassword => {
                                 m.password_key(27);
                             }
                             UiAction::SelectInstallPart(idx) => {
                                 if gui.install.select_part(idx) {
-                                    m.say("Install target selected.");
+                                    m.say("Graft target selected.");
                                 } else {
                                     m.say("That partition is protected and cannot be replaced.");
                                 }
@@ -1131,6 +1470,28 @@ pub extern "C" fn _start() -> ! {
                     show(&mut window, &m, gui);
                     continue;
                 }
+                // Typing the recovery phrase to restore.
+                if gui.account.restore_editing {
+                    match key.code {
+                        ESC => gui.account.restore_editing = false,
+                        BACKSPACE => gui.account.restore_backspace(),
+                        ENTER => { if candy_gui::restore_words(gui.account.restore_bytes()).1 == 24 { restore_run(&mut window, gui); } }
+                        _ => if let Some(c) = sex_app::typed(key) { gui.account.restore_char(c); },
+                    }
+                    show(&mut window, &m, gui);
+                    continue;
+                }
+                // Typing the account name.
+                if gui.account.editing {
+                    match key.code {
+                        ESC => { gui.account.editing = false; m.say("Name not changed."); }
+                        BACKSPACE => gui.account.backspace(),
+                        ENTER => save_account_name(&mut m, gui),
+                        _ => if let Some(c) = sex_app::typed(key) { gui.account.type_char(c); },
+                    }
+                    show(&mut window, &m, gui);
+                    continue;
+                }
                 // When an editable Updates / Dotfiles text input is focused, route typing directly to it.
                 if let Some(field) = gui.updates.focused_field {
                     match key.code {
@@ -1236,6 +1597,7 @@ pub extern "C" fn _start() -> ! {
                     for b in typed.iter_mut() { unsafe { core::ptr::write_volatile(b, 0) }; }
                     sex_pdx::serial_record!("[settings.password] status={}", match result { Ok(s) => s, Err(e) => e });
                     m.say(match result { Ok(sex_config::secret::OK) => "Lock password set.", Ok(_) | Err(_) => "The password could not be saved." });
+                    gui.account.password_set = settings::password_set().unwrap_or(gui.account.password_set);
                 }
                 if let Change::Set(key_id, value) = change {
                     if persist_setting(&mut m, key_id, value, &mut generation) && m.on_privacy() {
