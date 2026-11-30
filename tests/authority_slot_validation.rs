@@ -87,7 +87,7 @@ fn dispatch_rejects_before_any_operation_side_effect() {
     assert!(!dispatch[..preflight].contains(".dequeue("));
     // Slot 0 has no ad hoc opcode arms: every bridge effect is selected by
     // the tested decoder, and unknown operations deny.
-    let bridge = &dispatch[body..dispatch.find("crate::ipc::safe_pdx_call(slot").unwrap()];
+    let bridge = &dispatch[body..dispatch.find("crate::ipc::call(slot").unwrap()];
     assert!(bridge.contains("match decode_bridge_op(num)"));
     assert!(bridge.contains("None => (sex_pdx::ERR_CAP_INVALID, 0),"));
     for retired in ["0xE3", "0xBB", "FB_REQUEST", "FRAME_PRESENT"] {
@@ -145,16 +145,19 @@ fn retired_ambient_display_disclosure_and_present_hook_deny() {
 fn no_capability_selects_kernel_privileged_code() {
     // Integration source guard: the former SyncCall edge executed a
     // capability-supplied address at kernel privilege. It must stay absent.
-    let ipc = include_str!("../kernel/src/ipc.rs");
     let capability = include_str!("../kernel/src/capability.rs");
-    assert!(!ipc.contains("SyncCall"));
-    assert!(!ipc.contains("\"call {"));
-    // The retired IPC kind is gone; anything that is not a Domain, queue or
-    // input ring capability is refused by resolve_edge's catch-all.
+    for ipc in [include_str!("../kernel/src/ipc.rs"), include_str!("../kernel/src/ipc/mailbox.rs")] {
+        assert!(!ipc.contains("SyncCall"));
+        assert!(!ipc.contains("\"call {"));
+        assert!(!ipc.contains("asm!"));
+    }
+    // The retired IPC kind is gone; a call goes through a Domain capability and
+    // anything else in the slot is refused before the callee is looked up.
     assert!(!capability.contains("IPC(") && !capability.contains("IpcCapData"));
-    assert!(ipc.contains("        _ => Err(sex_pdx::ERR_CAP_INVALID),"));
-    let traverse = ipc.split("pub fn traverse_edge(").nth(1).unwrap().split("pub fn safe_pdx_call(").next().unwrap();
-    assert!(!traverse.contains("asm!"));
+    let call = include_str!("../kernel/src/ipc/mailbox.rs").split("pub fn call(").nth(1).unwrap().split("\npub fn ").next().unwrap();
+    let refused = call.find("else { return Err(sex_pdx::ERR_CAP_INVALID) };").unwrap();
+    assert!(call[..refused].contains("let Some(CapabilityData::Domain(id)) ="));
+    assert!(refused < call.find("DOMAIN_REGISTRY").unwrap());
 }
 
 #[test]
@@ -164,7 +167,7 @@ fn kernel_authorization_never_consults_hardware_pku_state() {
     let syscalls = include_str!("../kernel/src/syscalls/mod.rs");
     let validate = syscalls.split("fn validate_user_bytes(").nth(1).unwrap().split("\nfn ").next().unwrap();
     assert!(validate.contains("pd.current_pkru_mask.load(Ordering::Acquire)"));
-    for source in [validate, include_str!("../kernel/src/ipc.rs"), include_str!("../kernel/src/ipc/router.rs"),
+    for source in [validate, include_str!("../kernel/src/ipc.rs"), include_str!("../kernel/src/ipc/mailbox.rs"),
                    include_str!("../kernel/src/capability_table.rs"), include_str!("../kernel/src/capability_slot.rs")] {
         for hardware in ["rdpkru", "get_pkru", "PKU_ENABLED", "is_pku_supported"] {
             assert!(!source.contains(hardware), "{hardware}");

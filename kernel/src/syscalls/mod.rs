@@ -1,6 +1,5 @@
 
 use crate::interrupts::SyscallRegs;
-use crate::ipc::messages::MessageType;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use x86_64::VirtAddr;
 
@@ -36,9 +35,7 @@ unsafe fn wait_unless_pending(regs: &mut crate::interrupts::SyscallRegs) {
     let pd = crate::core_local::CoreLocal::get().current_pd_ref();
     let current = crate::scheduler::SCHEDULERS[crate::core_local::CoreLocal::get().core_id as usize].current_task.load(core::sync::atomic::Ordering::Acquire);
     if current != pd.main_task.load(core::sync::atomic::Ordering::Acquire) { return; }
-    let has_message = (*pd.message_ring).len() != 0;
-    let has_reply = !pd.incoming_replies.lock().is_empty();
-    if !has_message && !has_reply { crate::scheduler::wait_for_message(regs as *const _); }
+    if pd.inbox.waiting() == 0 { crate::scheduler::wait_for_message(regs as *const _); }
 }
 
 pub(crate) fn validate_user_bytes(start: u64, len: usize, writable: bool) -> bool {
@@ -150,6 +147,13 @@ fn snapshot_resolve(handle: u64, out_ptr: *mut sex_pdx::SceneSnapshot) -> u64 {
         crate::smap::user(|| core::ptr::copy_nonoverlapping(snap, out_ptr, 1));
     }
     0u64
+}
+
+/// Syscall 28's registers for one inbox event: rax type, rsi caller_pd, rdx r10 r8 the
+/// words, rdi caller_task.
+fn return_event(regs: &mut SyscallRegs, event: [u64; 6]) -> u64 {
+    regs.rsi = event[1]; regs.rdx = event[2]; regs.r10 = event[3]; regs.r8 = event[4]; regs.rdi = event[5];
+    event[0]
 }
 
 /// Exact runtime region ABI, also exercised by the boot negative selftest.
@@ -306,8 +310,8 @@ pub fn dispatch(regs: &mut SyscallRegs) -> u64 {
                     None => (sex_pdx::ERR_CAP_INVALID, 0),
                 }
             } else {
-                match crate::ipc::safe_pdx_call(slot, num, arg0, arg1, arg2) {
-                    Ok(val) => (0u64, val),
+                match crate::ipc::call(slot, num, arg0, arg1, arg2) {
+                    Ok(_) => (0u64, 0u64),
                     Err(e)  => (e, 0u64),
                 }
             };
@@ -316,129 +320,28 @@ pub fn dispatch(regs: &mut SyscallRegs) -> u64 {
             status
         },
 
-        28 => { // SYSCALL_PDX_LISTEN (Phase 25)
-            let slot = rdi as u32;
-            let core_local = crate::core_local::CoreLocal::get();
-            let current_pd = core_local.current_pd_ref();
-
-            let mut s_caller_task = 0u64;
-            let (type_id, s_caller_pd, s_arg0, s_arg1, s_arg2): (u64, u64, u64, u64, u64) = {
-                // 1. Check priority reply buffer (Syscall 29 source)
-                // Reply sender is captured by the kernel at send time.
-                let mut replies = current_pd.incoming_replies.lock();
-                if slot == 0 && !replies.is_empty() {
-                    if let Some(reply) = crate::ipc::messages::IpcReply::take(&mut replies) {
-                        drop(replies);
-                        { s_caller_task = reply.caller_task as u64;
-                            (0x1, reply.caller_pd as u64, reply.value, 0, 0) }
-                    } else {
-                        drop(replies);
-                        (0, 0, 0, 0, 0)
+        28 => { // SYSCALL_PDX_LISTEN: the caller's next event, type 0 when nothing waits.
+            use crate::capability::CapabilityData;
+            let pd = crate::core_local::CoreLocal::get().current_pd_ref();
+            // Slot 0 is the caller's own inbox: an answer ahead of any request.
+            let event = if rdi == 0 { crate::ipc::recv::take_event(pd) } else {
+                let event = match pd.find_capability(rdi as u32).map(|c| c.data) {
+                    Some(CapabilityData::InputRing) => {
+                        crate::interrupts::INPUT_LISTENER.store(pd.id, Ordering::Relaxed);
+                        // The pending byte: IRQ1 never came for it (x17 first boot: no keys).
+                        crate::interrupts::INPUT_RING.dequeue().or_else(crate::keyboard::take_pending)
+                            .map(|scancode| [0x201, 1, scancode as u64, 0, 0, 0])
                     }
-                } else if slot == 0 {
-                    // Slot 0 with no pending reply → always dequeue from self message ring.
-                    // (The old cap-table path was dead because find_capability(0) is rejected
-                    //  by the 1-indexed id guard in CapabilityTable::find.)
-                    drop(replies);
-                    unsafe {
-                        if let Some(msg) = (*current_pd.message_ring).dequeue() {
-                            match msg {
-                                MessageType::IpcCall { func_id, arg0, arg1, arg2, caller_pd, caller_task } => {
-                                    { s_caller_task = caller_task as u64;
-                                        (func_id, caller_pd as u64, arg0, arg1, arg2) }
-                                }
-                                MessageType::DisplayPrimaryFramebuffer { virt_addr, width, height, pitch } => {
-                                    (0x11, 1, virt_addr, (width as u64) | ((height as u64) << 32), pitch as u64)
-                                }
-                                MessageType::RawInput(scancode) => {
-                                    (0x201, 1, scancode as u64, 0, 0)
-                                }
-                                _ => {
-                                    let tid: u64 = match msg {
-                                        MessageType::WindowCreate       => 0xDE,
-                                        MessageType::CompositorCommit   => 0xDD,
-                                        MessageType::SetWindowRoundness => 0xDF,
-                                        MessageType::SetWindowBlur      => 0xE0,
-                                        MessageType::GetDisplayInfo     => 0xE3,
-                                        _                               => 0xFF,
-                                    };
-                                    (tid, 1, 0, 0, 0)
-                                }
-                            }
-                        } else {
-                            (0, 0, 0, 0, 0) // EMPTY
-                        }
-                    }
-                } else {
-                    drop(replies);
-
-                    // 2. Resolve Slot to Capability (non-zero slots only)
-                    use crate::capability::CapabilityData;
-                    let cap = current_pd.find_capability(slot);
-
-                    match cap.map(|c| c.data) {
-                        Some(CapabilityData::InputRing) => {
-                            crate::interrupts::INPUT_LISTENER.store(current_pd.id, Ordering::Relaxed);
-                            if let Some(scancode) = crate::interrupts::INPUT_RING.dequeue() {
-                                (0x201, 1, scancode as u64, 0, 0)
-                            } else if let Some(scancode) = crate::keyboard::take_pending() {
-                                // IRQ1 never came for this byte (x17 first boot: no keys).
-                                (0x201, 1, scancode as u64, 0, 0)
-                            } else {
-                                (0, 0, 0, 0, 0)
-                            }
-                        }
-                        Some(CapabilityData::MessageQueue) => {
-                            unsafe {
-                                if let Some(msg) = (*current_pd.message_ring).dequeue() {
-                                    match msg {
-                                        MessageType::IpcCall { func_id, arg0, arg1, arg2, caller_pd, caller_task } => {
-                                            { s_caller_task = caller_task as u64;
-                                        (func_id, caller_pd as u64, arg0, arg1, arg2) }
-                                        }
-                                        MessageType::DisplayPrimaryFramebuffer { virt_addr, width, height, pitch } => {
-                                            (0x11, 1, virt_addr, (width as u64) | ((height as u64) << 32), pitch as u64)
-                                        }
-                                        MessageType::RawInput(scancode) => {
-                                            (0x201, 1, scancode as u64, 0, 0)
-                                        }
-                                        _ => {
-                                            let tid: u64 = match msg {
-                                                MessageType::WindowCreate       => 0xDE,
-                                                MessageType::CompositorCommit   => 0xDD,
-                                                MessageType::SetWindowRoundness => 0xDF,
-                                                MessageType::SetWindowBlur      => 0xE0,
-                                                MessageType::GetDisplayInfo     => 0xE3,
-                                                _                               => 0xFF,
-                                            };
-                                            (tid, 1, 0, 0, 0)
-                                        }
-                                    }
-                                } else {
-                                    (0, 0, 0, 0, 0)
-                                }
-                            }
-                        }
-                        _ => (0, 0, 0, 0, 0), // Unknown/None -> Empty
-                    }
-                }
+                    Some(CapabilityData::MessageQueue) => pd.inbox.take_message(),
+                    _ => None,
+                }.unwrap_or([0; 6]);
+                crate::service_restart::inbox(pd.id, event[0] != 0);
+                event
             };
-
-            regs.rsi = s_caller_pd;
-            regs.rdx = s_arg0;
-            regs.r10 = s_arg1;
-            regs.r8  = s_arg2;
-            regs.rdi = s_caller_task;
-            crate::service_restart::inbox(current_pd.id, type_id != 0);
-
-            type_id
+            return_event(regs, event)
         },
 
-        29 => { // SYSCALL_PDX_REPLY
-            let target_pd_id = rdi as u32;
-            let val = rsi;
-            if crate::ipc::router::send_reply(target_pd_id, val).is_ok() { 0 } else { 1 }
-        },
+        29 => if crate::ipc::reply(rdi as u32, rsi) { 0 } else { 1 }, // SYSCALL_PDX_REPLY
 
         // Ambient physical allocation/mapping and runtime capability minting
         // are unavailable. Boot regions are queried through54/55 only.
@@ -629,15 +532,7 @@ pub fn dispatch(regs: &mut SyscallRegs) -> u64 {
             crate::interrupts::TICKS.load(core::sync::atomic::Ordering::Relaxed)
         },
 
-        42 => { // SYS_SET_STATE
-            let state = rdx as u8;
-            let core_local = crate::core_local::CoreLocal::get();
-            let pd_id = core_local.current_pd_ref().id;
-            if state == crate::ipc::state::SVC_STATE_LISTENING {
-                crate::ipc::state::set_service_listening(pd_id);
-            }
-            0
-        },
+        42 => 0, // SYS_SET_STATE: nothing to record.
 
         52 => { // SYS_NET_DIAG
             match rdi {
@@ -687,11 +582,11 @@ pub fn dispatch(regs: &mut SyscallRegs) -> u64 {
             // The callee runs next on this core if it lives here (a handoff).
             let sched = &crate::scheduler::SCHEDULERS[crate::core_local::CoreLocal::get().core_id as usize];
             sched.arm_handoff(true);
-            let called = if rdi == 0 { Err(sex_pdx::ERR_CAP_INVALID) } else { crate::ipc::safe_pdx_call(rdi as u32, rsi, rdx, r10, r8) };
+            let called = crate::ipc::call(rdi as u32, rsi, rdx, r10, r8);
             sched.arm_handoff(false);
             match called {
-                Ok(value) => {
-                    regs.rsi = value;
+                Ok(_) => {
+                    regs.rsi = 0;
                     regs.rax = 0;
                     unsafe { wait_unless_pending(regs) };
                     0
@@ -703,7 +598,7 @@ pub fn dispatch(regs: &mut SyscallRegs) -> u64 {
         101 => { // PDX_REPLY_WAIT: syscall 29, then syscall 53 if it was delivered.
             let sched = &crate::scheduler::SCHEDULERS[crate::core_local::CoreLocal::get().core_id as usize];
             sched.arm_handoff(true);
-            let sent = crate::ipc::router::send_reply(rdi as u32, rsi).is_ok();
+            let sent = crate::ipc::reply(rdi as u32, rsi);
             sched.arm_handoff(false);
             if sent { regs.rax = 0; unsafe { wait_unless_pending(regs) }; 0 } else { 1 }
         },

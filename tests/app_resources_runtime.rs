@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 extern crate self as spin;extern crate self as x86_64;extern crate self as sex_pdx;
 use std::sync::atomic::{AtomicPtr,AtomicBool,AtomicU64,AtomicUsize,AtomicU32,Ordering};
-use std::collections::{BTreeMap,VecDeque};
+use std::collections::BTreeMap;
 pub struct Mutex<T>(std::sync::Mutex<T>);
 impl<T> Mutex<T>{pub const fn new(v:T)->Self{Self(std::sync::Mutex::new(v))}pub fn lock(&self)->std::sync::MutexGuard<'_,T>{self.0.lock().unwrap()}pub fn try_lock(&self)->Option<std::sync::MutexGuard<'_,T>>{self.0.try_lock().ok()}}
 #[derive(Clone,Copy)]pub struct VirtAddr(u64);impl VirtAddr{pub fn new(v:u64)->Self{Self(v)}}
@@ -24,9 +24,7 @@ static WAKES:AtomicUsize=AtomicUsize::new(0);
 #[path="../crates/sex-pdx/src/organs.rs"]pub mod organs;
 #[path="../kernel/src/capability_slot.rs"]mod capability_slot;
 #[path="../kernel/src/task_ownership.rs"]pub mod ownership;
-#[path="../kernel/src/ipc_ring.rs"]mod ring;
-#[path="../kernel/src/ipc/messages.rs"]pub mod messages;
-#[path="../kernel/src/ipc/reply_credit.rs"]pub mod reply_credit;
+#[path="../kernel/src/ipc_v2/inbox.rs"]pub mod inbox;
 #[path="../kernel/src/capability_table.rs"]pub mod capability_table;
 extern crate alloc;
 #[path="../crates/sex-pdx/src/app_lifecycle.rs"]pub mod app_lifecycle;
@@ -52,7 +50,7 @@ mod capability{
  #[derive(Clone,Copy)]pub enum CapabilityData{AppLifecycle(app_resource_state::LifecycleGrant),AppActivation(app_resource_state::ActivationGrant),Domain(u32),Other}
  #[derive(Clone,Copy)]pub struct Capability{pub id:u32,pub data:CapabilityData}
  impl CapabilityData{pub const REPLY_TAG:u8=4;pub fn object_tag(&self)->Option<(u8,crate::capability_table::ObjectCap)>{None}pub fn from_object_tag(_:u8,_:crate::capability_table::ObjectCap)->Option<Self>{None}}
- pub struct ProtectionDomain{pub id:u32,pub pku_key:u8,pub main_task:AtomicPtr<scheduler::Task>,pub trampoline_task:AtomicPtr<scheduler::Task>,pub message_ring:*mut ring::RingBuffer<messages::MessageType,256>,pub signal_ring:*mut ring::RingBuffer<u8,32>,pub incoming_replies:Mutex<VecDeque<messages::IpcReply>>,pub reply_credits:Mutex<reply_credit::ReplyCredits>,pub cap_table:*mut capability_table::CapabilityTable,caps:Mutex<Vec<(u32,CapabilityData)>>}
+ pub struct ProtectionDomain{pub id:u32,pub pku_key:u8,pub main_task:AtomicPtr<scheduler::Task>,pub trampoline_task:AtomicPtr<scheduler::Task>,pub inbox:&'static inbox::Inbox,pub cap_table:*mut capability_table::CapabilityTable,caps:Mutex<Vec<(u32,CapabilityData)>>}
  impl ProtectionDomain{
   pub fn find_capability(&self,slot:u32)->Option<Capability>{self.caps.lock().iter().find(|(s,_)|*s==slot).map(|(s,data)|Capability{id:*s,data:*data})}
   pub fn grant_capability(&self,slot:u64,data:CapabilityData){self.caps.lock().push((slot as u32,data));}
@@ -64,14 +62,16 @@ mod capability{
   pub fn new_key(id:u32,key:u8)->&'static Self{
    let task=Box::into_raw(Box::new(scheduler::Task{id,context:scheduler::Context{pd_id:id as u64,pd_ptr:core::ptr::null(),rip:0x4000,rsp:0},state:ownership::TaskOwnership::new()}));
    let tramp=Box::into_raw(Box::new(scheduler::Task{id:id|0x8000,context:scheduler::Context{pd_id:id as u64,pd_ptr:core::ptr::null(),rip:0,rsp:0},state:ownership::TaskOwnership::new()}));
-   let pd=Box::leak(Box::new(Self{id,pku_key:key,main_task:AtomicPtr::new(task),trampoline_task:AtomicPtr::new(tramp),message_ring:Box::into_raw(Box::new(ring::RingBuffer::new())),signal_ring:Box::into_raw(Box::new(ring::RingBuffer::new())),incoming_replies:Mutex::new(VecDeque::new()),reply_credits:Mutex::new(reply_credit::ReplyCredits::new()),cap_table:capability_table::CapabilityTable::new_boxed(),caps:Mutex::new(Vec::new())}));
+   let pd=Box::leak(Box::new(Self{id,pku_key:key,main_task:AtomicPtr::new(task),trampoline_task:AtomicPtr::new(tramp),inbox:Box::leak(Box::new(inbox::Inbox::new())),cap_table:capability_table::CapabilityTable::new_boxed(),caps:Mutex::new(Vec::new())}));
    unsafe{(*task).context.pd_ptr=pd;(*tramp).context.pd_ptr=pd;}
    REGISTRY[id as usize].store(pd,Ordering::Release);pd
   }
  }
 }
 mod ipc{
- pub use crate::messages;pub const MAX_DOMAINS:usize=1024;
+ pub const MAX_DOMAINS:usize=1024;
+ // The kernel's own event, as kernel/src/ipc/mailbox.rs posts it: from domain 0, owed no answer.
+ pub fn notify(pd:&crate::capability::ProtectionDomain,kind:u64,args:[u64;3])->bool{let posted=pd.inbox.post([kind,0,args[0],args[1],args[2],0],0,||true);if posted{crate::scheduler::unpark_thread(pd.main_task.load(crate::Ordering::Acquire));}posted}
  pub enum BootPhase{RegistryBuild=1}pub static BOOT_PHASE:core::sync::atomic::AtomicU8=core::sync::atomic::AtomicU8::new(1);
  pub struct Registry;pub static DOMAIN_REGISTRY:Registry=Registry;
  impl Registry{pub fn get(&self,id:u32)->Option<&'static crate::capability::ProtectionDomain>{crate::REGISTRY.get(id as usize).and_then(|p|unsafe{p.load(crate::Ordering::Acquire).as_ref()})}}
@@ -169,26 +169,26 @@ fn fixture_elf()->Vec<u8>{
  assert!(task.state.begin_switch_out(0));unsafe{assert!(task.state.release_after_stack_switch(0));}assert_eq!(task.state.snapshot().phase,Phase::Dead);
  // Simulate a saturated consumer. Retry survives both full queue and accepted
  // notice discarded by a nested wait; ACK alone stops periodic notifications.
- for _ in 0..256{unsafe{(*shell.message_ring).enqueue(messages::MessageType::Empty).unwrap();}}
+ for _ in 0..inbox::MESSAGES{assert!(shell.inbox.post([9,0,0,0,0,0],0,||true));}
  app_resources::poll_exit_notifications();assert!(!app_resources::accepts_ipc(15));assert!(app_resources::accepts_ipc(9));
- while unsafe{(*shell.message_ring).dequeue()}.is_some(){}
- interrupts::TICKS.store(15,Ordering::Release);app_resources::poll_exit_notifications();assert!(unsafe{(*shell.message_ring).dequeue()}.is_none());
- interrupts::TICKS.store(16,Ordering::Release);app_resources::poll_exit_notifications();assert!(matches!(unsafe{(*shell.message_ring).dequeue()},Some(messages::MessageType::IpcCall{func_id:0x107,arg0:15,arg1:15,caller_pd:0,..})));
+ assert_eq!(shell.inbox.clear(),(inbox::MESSAGES,0));
+ interrupts::TICKS.store(15,Ordering::Release);app_resources::poll_exit_notifications();assert!(shell.inbox.take().is_none());
+ interrupts::TICKS.store(16,Ordering::Release);app_resources::poll_exit_notifications();assert_eq!(shell.inbox.take(),Some([0x107,0,15,15,0,0]));
  // Re-sends back off: 16 ticks, then 32 (so none at 32, one at 48).
- interrupts::TICKS.store(32,Ordering::Release);app_resources::poll_exit_notifications();assert!(unsafe{(*shell.message_ring).dequeue()}.is_none());
- interrupts::TICKS.store(48,Ordering::Release);app_resources::poll_exit_notifications();assert!(unsafe{(*shell.message_ring).dequeue()}.is_some());
+ interrupts::TICKS.store(32,Ordering::Release);app_resources::poll_exit_notifications();assert!(shell.inbox.take().is_none());
+ interrupts::TICKS.store(48,Ordering::Release);app_resources::poll_exit_notifications();assert!(shell.inbox.take().is_some());
  assert_eq!(app_resources::ack(shell,38,0x1_0000_000f),DENIED);
  assert_eq!(app_resources::ack(shell,38,15),0);assert_eq!(app_resources::ack(shell,38,15),0);
- interrupts::TICKS.store(200,Ordering::Release);app_resources::poll_exit_notifications();assert!(unsafe{(*shell.message_ring).dequeue()}.is_none());
+ interrupts::TICKS.store(200,Ordering::Release);app_resources::poll_exit_notifications();assert!(shell.inbox.take().is_none());
  assert_eq!(app_resources::status(shell,38,0),[0,15,15,31,1]);assert_eq!(app_resources::retire(pager,38),[RETRY,0,0,0]);
  for id in &services[1..]{assert_eq!(app_resources::ack(ipc::DOMAIN_REGISTRY.get(*id).unwrap(),38,15),0);}
  assert_eq!(app_resources::status(shell,38,0),[0,15,15,31,31]);assert_eq!(app_resources::retire(pager,38),[RETRY,0,0,0]);
  paging::CLOSED.store(true,Ordering::Release);let before=*leaves;leaves[16]^=2;
  assert_eq!(app_resources::retire(pager,38),[DENIED,0,0,0]);assert_eq!(leaves[0],before[0]);assert!(FLUSHES.lock().is_empty());leaves[16]=before[16]|0x60;
- unsafe{(*target.message_ring).enqueue(messages::MessageType::Empty).unwrap();(*target.signal_ring).enqueue(3).unwrap();}target.incoming_replies.lock().push_back(messages::IpcReply{value:7,caller_pd:13,caller_task:213});assert_eq!(target.reply_credits.lock().grant(13),reply_credit::Grant::Added);
+ assert!(target.inbox.post([9,13,0,0,0,213],13,||true));assert!(target.inbox.answer([1,13,7,0,0,213]));
  let held=unsafe{&*target.cap_table};for _ in 0..3{held.insert(capability::CapabilityData::Other);}held.seal();assert!(!held.holds_none(|_|true));
  let result=[0,0x9000_0000,17*4096,15];assert_eq!(app_resources::retire(pager,38),result);assert!(vmx::REVOKED.lock().contains(&15),"retire ends the run's VMs");assert_eq!(*leaves,[0;17]);assert_eq!(FLUSHES.lock().len(),17);
- assert_eq!(unsafe{(*target.message_ring).len()},0);assert_eq!(unsafe{(*target.signal_ring).len()},0);assert!(target.incoming_replies.lock().is_empty());assert_eq!(target.reply_credits.lock().outstanding(),0);
+ assert_eq!(target.inbox.waiting(),0);assert!(!target.inbox.settle(13),"what the run owed went with it");
  assert!(held.holds_none(|_|true));for id in 1..=4{assert!(held.find(id).is_none());}
  assert_eq!(app_resources::retire(pager,38),result);assert_eq!(FLUSHES.lock().len(),17);
  assert_eq!(ipc::DOMAIN_REGISTRY.get(15).unwrap().main_task.load(Ordering::Acquire),target.main_task.load(Ordering::Acquire));

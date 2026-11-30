@@ -12,11 +12,15 @@ Path(sys.argv[2]).write_text(source[start:end]+'\n')
 for name,next_name in [('pdx_listen_raw','pdx_try_listen_raw'),('pdx_try_listen_raw','pdx_listen')]:
  body=source.split('pub fn '+name+'(',1)[1].split('pub fn '+next_name+'(',1)[0]
  assert 'inlateout("rdi") slot => caller_task' in body and 'caller_task: u32::try_from(caller_task).unwrap_or(0)'in body
-kernel=(root/'kernel/src/syscalls/mod.rs').read_text();listen=kernel.split('28 => { // SYSCALL_PDX_LISTEN',1)[1].split('29 => { // SYSCALL_PDX_REPLY',1)[0]
-assert listen.count('s_caller_task = caller_task as u64')==2 and 's_caller_task = reply.caller_task as u64'in listen and 'regs.rdi = s_caller_task'in listen
+kernel=(root/'kernel/src/syscalls/mod.rs').read_text();listen=kernel.split('28 => { // SYSCALL_PDX_LISTEN',1)[1].split('29 => if crate::ipc::reply(',1)[0]
+# Every listen result leaves through return_event, which puts the event's sender task in rdi.
+assert 'return_event(regs, event)'in listen and 'regs.rdi'not in listen
+returned=kernel.split('fn return_event(',1)[1].split('\n}',1)[0];assert 'regs.rdi = event[5];'in returned and 'regs.rsi = event[1];'in returned
 invalid=kernel.split('if !crate::capability_slot::valid_syscall_selectors',1)[1].split('let error = match rax',1)[1].split('29 =>',1)[0]
 assert 'regs.rdi = 0'in invalid
-ipc=(root/'kernel/src/ipc.rs').read_text();assert 'sender::current_task(caller_pd_id).unwrap_or(0)'in ipc and 'if caller_task == 0 { return Err(sex_pdx::ERR_CAP_INVALID); }'in ipc
+ipc=(root/'kernel/src/ipc/mailbox.rs').read_text();call=ipc.split('pub fn call(',1)[1].split('\npub fn ',1)[0]
+# A caller with no registered task is refused before anything is queued, and the event carries that task.
+assert call.index('let task = crate::ipc::sender::current_task(caller.id).ok_or(sex_pdx::ERR_CAP_INVALID)?;')<call.index('let event = [opcode, caller.id as u64, arg0, arg1, arg2, task as u64];')<call.index('callee.inbox.post(event, caller.id,')
 interrupts=(root/'kernel/src/interrupts.rs').read_text()
 layout=re.findall(r'#\[repr\(C\)\]\s*pub struct SyscallRegs\s*\{.*?\n\}',interrupts,re.S)
 entry=re.findall(r'pub unsafe extern "C" fn syscall_entry\(\)\s*\{(.*?)\n\}',interrupts,re.S)

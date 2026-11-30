@@ -834,7 +834,6 @@ pub fn init() {
     // Hand framebuffer to sexdisplay: Limine fb.address is ALREADY VIRTUAL.
     if sexdisp_id != 0 {
         use crate::ipc::DOMAIN_REGISTRY;
-        use crate::ipc::messages::MessageType;
 
         if let Some(fb_res) = crate::FB_REQUEST.response() {
             if let Some(fb) = fb_res.framebuffers().iter().next() {
@@ -867,15 +866,9 @@ pub fn init() {
                         fb_addr, fb_size, pkey);
                 }
 
-                let msg = MessageType::DisplayPrimaryFramebuffer {
-                    virt_addr: fb_addr,
-                    width:  fb.width  as u32,
-                    height: fb.height as u32,
-                    pitch:  (fb.pitch / 4) as u32,
-                };
-
                 if let Some(pd) = DOMAIN_REGISTRY.get(sexdisp_id) {
-                    unsafe { let _ = (*pd.message_ring).enqueue(msg); }
+                    // Kind 0x11 from domain 1: address, width | height << 32, pitch in pixels.
+                    pd.inbox.post([0x11, 1, fb_addr, fb.width | fb.height << 32, fb.pitch / 4, 0], 0, || true);
                     serial_println!("init: FB handed to sexdisplay ({}x{} @ {:#x})", fb.width, fb.height, fb_addr);
                 }
             }

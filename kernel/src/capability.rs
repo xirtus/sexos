@@ -1,7 +1,5 @@
 use core::sync::atomic::{AtomicU32, AtomicPtr};
 use core::ptr;
-use alloc::collections::VecDeque;
-use spin::Mutex;
 
 #[derive(Debug, Clone, Copy)]
 pub struct InterruptCapData { pub irq: u8 }
@@ -109,8 +107,7 @@ impl CapabilityData {
 
 pub use crate::capability_table::CapabilityTable;
 
-use crate::ipc_ring::RingBuffer;
-use crate::ipc::messages::MessageType;
+use crate::ipc_v2::inbox::Inbox;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -147,51 +144,30 @@ pub struct ProtectionDomain {
     pub base_pkru_mask: u32,
     pub current_pkru_mask: AtomicU32,
     pub cap_table: *mut CapabilityTable,
-    pub signal_ring: *mut RingBuffer<u8, 32>,
-    pub message_ring: *mut RingBuffer<MessageType, 256>,
+    /// Its mailbox: requests, answers, and the answers it owes (`ipc_v2::inbox`).
+    pub inbox: &'static Inbox,
     pub main_task: AtomicPtr<crate::scheduler::Task>,
     pub trampoline_task: AtomicPtr<crate::scheduler::Task>,
-    pub incoming_replies: Mutex<VecDeque<crate::ipc::messages::IpcReply>>,
-    /// Replies this domain owes, granted only by accepted invocations.
-    pub reply_credits: Mutex<crate::ipc::reply_credit::ReplyCredits>,
 }
 
 impl ProtectionDomain {
     pub fn new(id: u32, pku_key: u8) -> Self {
-        let pkru_mask = PkruValue::for_domain(pku_key);
-        
-        let pd = Self {
-            id, pku_key,
-            base_pkru_mask: pkru_mask,
-            current_pkru_mask: AtomicU32::new(pkru_mask),
-            cap_table: CapabilityTable::new_boxed(),
-            signal_ring: alloc::boxed::Box::into_raw(alloc::boxed::Box::new(RingBuffer::new())),
-            message_ring: alloc::boxed::Box::into_raw(alloc::boxed::Box::new(RingBuffer::new())),
-            main_task: AtomicPtr::new(ptr::null_mut()),
-            trampoline_task: AtomicPtr::new(ptr::null_mut()),
-            incoming_replies: Mutex::new(VecDeque::with_capacity(crate::ipc::messages::MAX_INCOMING_REPLIES)),
-            reply_credits: Mutex::new(crate::ipc::reply_credit::ReplyCredits::new()),
-        };
-
-        // Slot 0 is an explicit syscall bridge, not an entry in this
-        // one-indexed capability table. PDX_LISTEN handles the self ring.
-        pd
+        Self::record(id, pku_key, CapabilityTable::new_boxed(), alloc::boxed::Box::leak(alloc::boxed::Box::new(Inbox::new())))
     }
 
     /// A program record: its own identity and bookkeeping over one capability table
-    /// and one pair of rings that every record shares. The table is empty and sealed,
-    /// and holding no route to a record, nothing can ever put a message in the rings.
-    pub fn record(id: u32, pku_key: u8, cap_table: *mut CapabilityTable, signal_ring: *mut RingBuffer<u8, 32>, message_ring: *mut RingBuffer<MessageType, 256>) -> Self {
+    /// and one inbox that every record shares. The table is empty and sealed, and
+    /// holding no route to a record, nothing can ever put a message in the inbox.
+    /// (Slot 0 is the syscall bridge, not an entry of the one-indexed table.)
+    pub fn record(id: u32, pku_key: u8, cap_table: *mut CapabilityTable, inbox: &'static Inbox) -> Self {
         let pkru_mask = PkruValue::for_domain(pku_key);
         Self {
             id, pku_key,
             base_pkru_mask: pkru_mask,
             current_pkru_mask: AtomicU32::new(pkru_mask),
-            cap_table, signal_ring, message_ring,
+            cap_table, inbox,
             main_task: AtomicPtr::new(ptr::null_mut()),
             trampoline_task: AtomicPtr::new(ptr::null_mut()),
-            incoming_replies: Mutex::new(VecDeque::with_capacity(crate::ipc::messages::MAX_INCOMING_REPLIES)),
-            reply_credits: Mutex::new(crate::ipc::reply_credit::ReplyCredits::new()),
         }
     }
 

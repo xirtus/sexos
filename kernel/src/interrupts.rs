@@ -5,7 +5,6 @@ use crate::ipc_ring::RingBuffer;
 use lazy_static::lazy_static;
 
 use core::sync::atomic::{AtomicU64, AtomicU32, Ordering};
-use crate::ipc::messages::MessageType;
 static TIMER_TICK_LOG_BUDGET: AtomicU64 = AtomicU64::new(64);
 static PS2_IRQ1_LOG_COUNT: AtomicU32 = AtomicU32::new(0);
 static PS2_PORT60_LOG_COUNT: AtomicU32 = AtomicU32::new(0);
@@ -13,21 +12,9 @@ static PS2_ENQUEUE_LOG_COUNT: AtomicU32 = AtomicU32::new(0);
 static PS2_DROP_LOG_COUNT: AtomicU32 = AtomicU32::new(0);
 static PS2_EOI_LOG_COUNT: AtomicU32 = AtomicU32::new(0);
 
-/// The event structure for a page fault.
-#[derive(Debug, Clone, Copy)]
-#[repr(C)]
-pub struct PageFaultEvent {
-    pub addr: u64,
-    pub error_code: u64,
-    pub task_id: u32,
-}
-
 lazy_static! {
     /// Global Uptime Ticks (incremented by LAPIC timer).
     pub static ref TICKS: AtomicU64 = AtomicU64::new(0);
-
-    /// The global asynchronous queue for Page Faults (sext pager).
-    pub static ref SEXT_QUEUE: RingBuffer<PageFaultEvent, 256> = RingBuffer::new();
 
     /// Global lock-free input ring buffer for Ring-3 consumption
     pub static ref INPUT_RING: RingBuffer<u8, 512> = RingBuffer::new();
@@ -1024,10 +1011,9 @@ fn route_interrupt(vector: u8) {
     let pd_id = VECTOR_OWNERS[vector as usize].load(Ordering::Acquire);
     if pd_id == 0 { unsafe { send_eoi(); } return; }
     if let Some(target_pd) = crate::ipc::DOMAIN_REGISTRY.get(pd_id) {
-        let msg = MessageType::HardwareInterrupt { vector, data: 0 };
-        let _ = unsafe { &*target_pd.message_ring }.enqueue(msg);
-        let main_task = target_pd.main_task.load(Ordering::Acquire);
-        if !main_task.is_null() { crate::scheduler::unpark_thread(main_task); }
+        // Kind 0xFF from domain 1, as listeners have always seen a routed vector.
+        let _ = target_pd.inbox.post([0xFF, 1, 0, 0, 0, 0], 0, || true);
+        crate::scheduler::unpark_thread(target_pd.main_task.load(Ordering::Acquire));
     }
     unsafe { send_eoi(); }
 }

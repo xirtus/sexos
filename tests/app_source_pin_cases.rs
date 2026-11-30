@@ -17,7 +17,7 @@ fn snapshot(pd:&ProtectionDomain)->String{
  let a=APPS.lock();let a=&a[1];let main=unsafe{&*pd.main_task.load(Ordering::Acquire)};
  format!("{:?}",(((a.task,a.generation,a.count,a.image_pages,a.grown,a.arena,a.arena_pages,a.entry),(a.stack_top,a.activated,a.retired,a.rebirthing,a.acked,a.hinted,a.kicked,a.forced)),
  a.pages.clone(),NEXT_RUN_TASK.load(Ordering::Acquire),DORMANT[1].load(Ordering::Acquire),TERMINAL[1].load(Ordering::Acquire),main.id,main.context.rip,main.context.rsp,main.state.snapshot(),
- LEAVES.lock().values().map(|p|unsafe{*(*p as *const u64)}).collect::<Vec<_>>(),pd.incoming_replies.lock().iter().map(|r|(r.value,r.caller_pd,r.caller_task)).collect::<Vec<_>>()))
+ LEAVES.lock().values().map(|p|unsafe{*(*p as *const u64)}).collect::<Vec<_>>(),pd.inbox.waiting()))
 }
 #[test]
 fn actual_first_activation_and_rebirth_reject_source_before_mutation(){
@@ -32,7 +32,7 @@ fn actual_first_activation_and_rebirth_reject_source_before_mutation(){
   let mut a=APPS.lock();a[0]=App::new();a[0].target=15;a[0].task=15;a[0].boot_task=15;a[0].main=old.main_task.load(Ordering::Acquire) as usize;a[0].ready=true;a[0].reusable=true;a[0].activated=true;a[0].identity=Incarnation::original(15);
   a[1]=App::new();a[1].target=16;a[1].task=16;a[1].boot_task=16;a[1].main=pd.main_task.load(Ordering::Acquire) as usize;a[1].trampoline=pd.trampoline_task.load(Ordering::Acquire) as usize;a[1].ready=true;a[1].reusable=true;a[1].pkey=5;a[1].identity=Incarnation{logical_app:15,number:2};a[1].predecessor=15;a[1].arena=arena;a[1].arena_pages=8;a[1].stack_top=65536;
  }
- pd.incoming_replies.lock().push_back(crate::messages::IpcReply{value:0x12345678,caller_pd:11,caller_task:11});
+ assert!(pd.inbox.answer([1,11,0x12345678,0,0,11]));
  for rebirth in [false,true]{
   if rebirth{
    unsafe{(*pd.main_task.load(Ordering::Acquire)).state.exit();}

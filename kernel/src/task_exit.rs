@@ -91,12 +91,9 @@ pub fn poll_paging_exit_notifications(){
         if !watch.kicked.swap(true,Ordering::AcqRel){crate::scheduler::unpark_thread(pager_task);}
         let Ok(dead)=validate(watch)else{continue;};
         if watch.notice.compare_exchange(0,1,Ordering::AcqRel,Ordering::Acquire).is_err(){continue;}
-        let message=crate::ipc::messages::MessageType::IpcCall{
-            func_id:sex_pdx::paging::OP_TASK_EXIT,arg0:target as u64,arg1:dead.task_id as u64,arg2:0,caller_pd:0,caller_task:0};
-        let accepted=unsafe{(*pager.message_ring).enqueue(message)}.is_ok();
+        let accepted=crate::ipc::notify(pager,sex_pdx::paging::OP_TASK_EXIT,[target as u64,dead.task_id as u64,0]);
         let _=watch.notice.compare_exchange(1,if accepted{2}else{0},Ordering::AcqRel,Ordering::Acquire);
         if accepted{
-            crate::scheduler::unpark_thread(pager_task);
             crate::serial_println!("[paging.exit.notice] target={} task={} pager={} detached=1 accepted=1",target,dead.task_id,pager_id);
         }
     }

@@ -36,6 +36,6 @@ cargo +nightly add smoltcp --no-default-features --features="smoltcp-rust" --tar
 echo "   C servers → pure Rust no_std crates swapped"
 
 echo "5. PHASE 18 PREP: COSMIC/ORBITAL GUI HANDOFF (PDX + PKU)"
-echo "   kernel will emit MessageType::DisplayPrimaryFramebuffer + pkey_set revoke"
+echo "   kernel will post the framebuffer event (0x11) + pkey_set revoke"
 echo "   sexdisplay PD gains zero-copy ARGB framebuffer pointer"
 echo "=== FULL HANDOFF PREP COMPLETE ==="
