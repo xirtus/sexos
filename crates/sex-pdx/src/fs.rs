@@ -145,6 +145,22 @@ pub const READ_IO_STATS: u8 = 23;
 /// path/offset/length; data is [`runs`] entries. The grants' paths are given only to
 /// Spindle or a run holding the whole filesystem (`@/`); others get each run's count.
 pub const RUNS: u8 = 35;
+/// Sets the modified time of the file or folder at `path`: `offset` = seconds since the
+/// Unix epoch. (What `File::set_modified`, `utimensat` and a build tool's `touch` ask.)
+pub const SET_TIME: u8 = 37;
+/// An advisory lock on the file at `path`, as `File::lock` and `flock` mean it: it
+/// keeps out nobody who does not ask. `offset` = [`LOCK_SHARED`], [`LOCK_EXCLUSIVE`] or
+/// [`LOCK_RELEASE`] in the low byte, the holder's own name for its open file above it
+/// (`<< 8`; two opens of one file in one program are two holders). Never waits:
+/// [`LOCKED`] while another holder is in the way, ask again. Asking again for a lock
+/// already held changes its kind when nobody else is in the way. Locks end with the
+/// run that holds them.
+pub const LOCK: u8 = 38;
+pub const LOCK_SHARED: u64 = 1;
+pub const LOCK_EXCLUSIVE: u64 = 2;
+pub const LOCK_RELEASE: u64 = 3;
+/// The status while another holder's lock is in the way ([`LOCK`]). Ask again.
+pub const LOCKED: u8 = 19;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReadIoStats { pub requests: u64, pub device_calls: u64, pub device_bytes: u64 }
 impl ReadIoStats {
@@ -208,7 +224,7 @@ pub fn message(status: u8) -> &'static [u8] {
         OK => b"ok", UNAVAILABLE => b"no filesystem on this disk", NOT_FOUND => b"not found", EXISTS => b"already exists",
         NOT_DIR => b"not a directory", IS_DIR => b"is a directory", NOT_EMPTY => b"directory not empty", NAME => b"bad name",
         NO_SPACE => b"disk full", IO => b"disk error", CORRUPT => b"damaged data found", DENIED => b"not allowed",
-        OTHER_DISK => b"on another disk", READ_ONLY => b"read-only disk", UNSUPPORTED => b"not supported on this disk", PENDING => b"waiting for the person", STALE => b"file changed since inspection", STARTING => b"program still starting", _ => b"invalid request",
+        OTHER_DISK => b"on another disk", READ_ONLY => b"read-only disk", UNSUPPORTED => b"not supported on this disk", PENDING => b"waiting for the person", STALE => b"file changed since inspection", STARTING => b"program still starting", LOCKED => b"locked by another program", _ => b"invalid request",
     }
 }
 

@@ -726,6 +726,7 @@ pub fn bind(target: u32, task: u32) {
     if sex_pdx::desktop_recording::ENABLED&&target==sex_pdx::desktop_recording::TARGET{return;}
     let Some(index) = program_index(target) else { return };
     unsafe { READ_IO[w::PROGRAM_INDEX_BASE + index] = w::ReadIoStats::ZERO; }
+    unsafe { (*core::ptr::addr_of_mut!(LOCKS)).drop_client((w::PROGRAM_INDEX_BASE + index) as u8); }
     let loaded = unsafe { &mut *core::ptr::addr_of_mut!(LOADED) };
     let bindings = unsafe { &mut *core::ptr::addr_of_mut!(BINDINGS) };
     if loaded.1 == 0 { bindings[index] = None; return; }
@@ -759,8 +760,22 @@ pub fn bind(target: u32, task: u32) {
     let launcher = unsafe { core::mem::take(&mut *core::ptr::addr_of_mut!(LOADED_LAUNCHER)) };
     // A pipe run's working folder: its starter held it (SET_CWD checked), and it is the
     // run's own from now on, as a path the person picked for it would be.
+    // A pipe run that shares its starter's folder (`console_relay::SHARE_FOLDER`): the
+    // starter's `/` is its `/`, and it holds the paths the starter holds. It is nobody's
+    // system program there: what Files grants a program by its name (Tether, Settings)
+    // stays with the run that has the name.
+    let shared = launcher.and_then(crate::console_relay::shares_folder_of).filter(|k| *k != index).and_then(|k| bindings[k].map(|b| (k, b)));
+    if let (Some((k, starter)), Some(b)) = (shared, bindings[index].as_mut()) {
+        (b.root, b.len, b.system) = (starter.root, starter.len, false);
+        let held = starter.args[..starter.args_len].split(|c| *c == b' ').chain(starter.picked[..starter.picked_len].split(|c| *c == b' '));
+        for token in held.filter(|t| t.len() > 1 && t[0] == b'@') {
+            if !grant_picked(b, &token[1..]) { sex_pdx::serial_record!("[files.pipe.share.denied] row={} why=full", index); break; }
+        }
+        sex_pdx::serial_record!("[files.pipe.shared] row={} starter_row={} root={}", index, k, core::str::from_utf8(&starter.root[..starter.len]).unwrap_or("?"));
+    }
     if let (Some(id), Some(b)) = (launcher, bindings[index].as_mut()) {
-        if let Some(cwd) = crate::console_relay::cwd_grant(id) {
+        let inside = shared.is_some() && crate::console_relay::cwd_in_shared(id, &b.root[..b.len]);
+        if let Some(cwd) = crate::console_relay::cwd_grant(id).filter(|_| !inside) {
             if !grant_picked(b, &cwd[1..]) { sex_pdx::serial_record!("[files.pipe.cwd.denied] row={} why=full", index); }
         }
     }
@@ -1005,6 +1020,9 @@ fn program_prepare(binding: &Binding, path: &[u8], args: &[u8], out: &mut [u8; w
     if args.split(|b| *b == b' ').any(|t| t == sex_pdx::console_relay::GRANT_TOKEN) && !holds_launch(binding) { return None; }
     if !sex_pdx::launch::args_allowed(args, holds_packages(binding), |t| confine(binding, t, &mut scratch).is_some()) { return None; }
     if path.first() == Some(&b'@') { return confine(binding, path, out); }
+    // `./path`: a program file in the starter's own folder (a build's own output: a build
+    // script, a test, the program just built).
+    if let Some(own) = path.strip_prefix(b"./") { return confine(binding, own, out); }
     let name = path.strip_prefix(sex_pdx::program_store::BIN)?;
     sex_pdx::launch::bin_path(name, out)
 }
@@ -1361,13 +1379,14 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
     // Reads change nothing; a write fails before it changes anything (sexfs checks
     // first, and a device error poisons the filesystem). Every other change commits
     // waiting writes first, so its own rollback can only undo itself.
-    let read_only = matches!(r.kind, w::STAT | w::LIST | w::READ | w::STATFS);
+    let read_only = matches!(r.kind, w::STAT | w::LIST | w::READ | w::STATFS | w::LOCK);
     let batched = r.kind == w::WRITE;
     if !read_only && !batched && writes_pending() {
         commit_writes(fs);
         if fs.has_changes() { return w::reply(r.seq, w::IO, 0); }
     }
     let path = &path[..path_len];
+    if r.kind == w::LOCK { return w::reply(r.seq, lock(fs, index, program, r.offset, path), 0); }
     // Before anything changes: forget what clients were told about it.
     match r.kind {
         w::STAT | w::LIST | w::READ | w::STATFS | w::SYNC | w::PREPARE => {}
@@ -1397,6 +1416,7 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
         _ => None,
     };
     if let Some(result) = media {
+        if let (w::RENAME, Some((a, b)), Ok(_)) = (r.kind, rename_halves, &result) { locks_follow(a, b); }
         return match result { Ok(value) => w::reply(r.seq, w::OK, value), Err(status) => w::reply(r.seq, status, 0) };
     }
     // The encrypted home: its own filesystem, reached only once unlocked.
@@ -1409,6 +1429,7 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
         _ => None,
     };
     if let Some(result) = home {
+        if let (w::RENAME, Some((a, b)), Ok(_)) = (r.kind, rename_halves, &result) { locks_follow(a, b); }
         if !read_only { forget_stats(None); }
         return match result { Ok(value) => w::reply(r.seq, w::OK, value), Err(status) => w::reply(r.seq, status, 0) };
     }
@@ -1444,6 +1465,36 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
             w::reply(r.seq, status(e), 0)
         }
     }
+}
+/// Advisory locks programs hold on files (`w::LOCK`).
+static mut LOCKS: crate::file_locks::Table = crate::file_locks::Table::new();
+/// The lock name of a file known by its path (another volume, the encrypted home).
+fn path_lock(path: &[u8]) -> u64 {
+    1 << 63 | path.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3)) >> 1
+}
+/// A file known by its path was renamed: its locks go with it, and nothing held on
+/// the name it replaced stands. (A renamed folder's files are not followed.)
+fn locks_follow(from: &[u8], to: &[u8]) {
+    unsafe { (*core::ptr::addr_of_mut!(LOCKS)).moved(path_lock(from), path_lock(to)); }
+}
+/// One `w::LOCK` request. A file on the system disk is named by its id, so every
+/// spelling of its path and a rename meet the same lock; a file on another volume or in
+/// the encrypted home (whose ids are their own) by its path.
+fn lock(fs: &mut Fs<'static, Disk>, index: usize, program: Option<usize>, word: u64, path: &[u8]) -> u8 {
+    use crate::file_locks::Holder;
+    let file = if crate::volumes::owns(path) || crate::home::owns(path) {
+        path_lock(path)
+    } else {
+        match fs.open(path) { Ok(st) if st.kind == Kind::File => st.id & !(1 << 63), Ok(_) => return w::IS_DIR, Err(e) => return status(e) }
+    };
+    let task = program.and_then(|k| unsafe { (*core::ptr::addr_of!(BINDINGS))[k] }).map_or(0, |b| b.task);
+    let by = Holder { client: index as u8, task, token: word >> 8 };
+    // A program's lock stands while its run does; Spindle's while Spindle asks.
+    let live = |h: Holder| match (h.client as usize).checked_sub(w::PROGRAM_INDEX_BASE) {
+        Some(k) => unsafe { (*core::ptr::addr_of!(BINDINGS))[k] }.is_some_and(|b| b.task == h.task) && program_live(program_target(k), h.task),
+        None => true,
+    };
+    unsafe { (*core::ptr::addr_of_mut!(LOCKS)).request(file, by, word & 0xFF, live) }
 }
 /// One path waiting for Shell to ask for it, and the ticket that names it.
 static mut PREPARED: ([u8; w::PATH_BYTES], usize, u32) = ([0; w::PATH_BYTES], 0, 0);
@@ -1657,6 +1708,7 @@ pub fn run_on<D: sexfs::Device>(fs: &mut Fs<'static, D>, r: w::Request, path: &[
             Ok(fs.write(st.id, r.offset, &own[..total], now)? as u32)
         }
         w::TRUNCATE => { let st = fs.open(path)?; fs.truncate(st.id, r.offset, now)?; fs.commit()?; Ok(0) }
+        w::SET_TIME => { let st = fs.open(path)?; fs.set_mtime(st.id, r.offset)?; fs.commit()?; Ok(0) }
         w::SYNC => { fs.commit()?; Ok(0) }
         w::STATFS => {
             let s = fs.statfs();

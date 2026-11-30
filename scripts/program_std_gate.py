@@ -3,13 +3,26 @@
 
 * `run stdhello alpha beta`: Rust against the real standard library (crates/sex-std):
   println!, arguments, HashMap, std::fs (write, append, read, read_dir, metadata,
-  remove, no way above its folder, create_dir_all, file types, modified), sex_std::fs
-  (rename, set_len, sync, copy, canonicalize, read_dir of an empty folder,
-  remove_dir_all), Command of a missing
+  remove, no way above its folder, create_dir_all, file types, modified), and what a
+  build tool (cargo, rustc) asks of plain std::fs: rename (also over a file while the
+  renamed one is still open), set_len, sync_all, copy, canonicalize, read_dir of an empty
+  folder, remove_dir_all, set_modified/set_times read back through metadata,
+  set_permissions, File::lock/try_lock/try_lock_shared/unlock between two opens of one
+  file, a lock held by another program (a second stdhello) that ends when it does, and
+  24 threads alive at once; files as memory through the memmap2 API (crates/sex-memmap2:
+  whole, a part by offset, a private copy, a written map flushed and dropped, an
+  anonymous one); a shared object loaded while running (sex_std::dl, the library built
+  from apps/stdhello/dl/dltest.c: refused while an import is missing, then calls, a
+  constructor, relocated data, imports from the program and from sex-std, thread-local
+  variables on two threads, the destructor at the last close, broken files refused);
+  Command of a missing
   program refused as NotFound, threads with Arc/Mutex, mpsc, Instant, sleep.
+* `run stdhello bigmem 2`: 2 GiB of heap in 256 MiB pieces, every page written and read
+  back, freed and taken again (the machine here has 3 GiB: SEXOS_GATE_MEMORY).
 * `run chello one two`: C `main(argc, argv)` on sex-libc's POSIX layer: stdio streams,
   fopen/fgets/fseek/ftell, open/lseek/read, stat, rename, opendir/readdir, remove,
-  errno, qsort, malloc, atexit, pread/pwrite, ftruncate/fsync, mmap (private, shared
+  errno, qsort, malloc, atexit, pread/pwrite, ftruncate/fsync, futimens/utimensat,
+  flock, realpath, dlopen of a missing library and dlerror, mmap (private, shared
   with msync/munmap write-back, anonymous), poll and select on stdin/stdout/a file,
   getaddrinfo services and flags, getnameinfo, gethostbyname.
 * `run vellum`: the PDF viewer (hayro) writes welcome.pdf into its folder, reads it back
@@ -49,11 +62,13 @@ os.environ['SEXOS_GATE_NIC']=f'-netdev user,id=n0,hostfwd=tcp:127.0.0.1:{FORWARD
 from quil_autosave_gate import boot
 # Several programs, a PDF page rendered twice under emulation.
 os.environ.setdefault('SEXOS_GATE_BOUND','1500')
+# Room for the 2 GiB a program takes below (`stdhello bigmem 2`).
+os.environ.setdefault('SEXOS_GATE_MEMORY','3G')
 ROOT=Path(__file__).resolve().parents[1]
 SURFACE={int(a):int(b)for a,b in re.findall(r'app: App::Program, ordinal: \d+, target: (\d+), surface: (\d+)',(ROOT/'crates/sex-pdx/src/app_catalog.rs').read_text())}
 PROGRAMS=[
- ('stdhello','alpha beta',r'\[std\.out\] arguments: \["alpha", "beta"\]\n',r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',22),
- ('chello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[chello\.(ok|fail)\] passed=(\d+)/(\d+)\n',32),
+ ('stdhello','alpha beta',r'\[std\.out\] arguments: \["alpha", "beta"\]\n',r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',31),
+ ('chello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[chello\.(ok|fail)\] passed=(\d+)/(\d+)\n',36),
 ]
 def main():
  p=argparse.ArgumentParser();p.add_argument('--iso',required=True,type=Path);p.add_argument('--source-disk',required=True,type=Path);p.add_argument('--binding',type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--resolution',default='1280x800');a=p.parse_args()
@@ -90,6 +105,17 @@ def main():
    first=started(*prog);g['wait'](rf'\[display.text.committed\] target={first["target"]} ',0,60)
    time.sleep(1);q.cmd('screendump',{'filename':str(a.out/f'{prog[0]}.ppm')})
    close(first);second=started(*prog);close(second);runs+=[first,second]
+  # The shared object stdhello loaded: its code was sealed, and it wrote through sex-std.
+  text=t()
+  assert re.search(r'\[std\.dl\.loaded\] name=\S*stdhello-dl\.so bytes=\d+ code_pages=[1-9]\d* tls=[1-9]\d* constructors=1\n',text),'no shared object was loaded'
+  assert '[std.out] from the library' in text and re.search(r'\[std\.dl\.closed\] name=\S*stdhello-dl\.so\n',text)
+  # A compiler's worth of memory in one program.
+  s=len(t());run('run stdhello bigmem 2')
+  m=g['wait'](r'\[stdhello\.bigmem\] (ok|fail) bytes=(\d+) again=(\d) ms=(\d+)\n',s,1500)
+  assert m[1]=='ok' and int(m[2])==2<<30,f'2 GiB of heap: {m[0]}'
+  e=g['wait'](r'\[std\.exit\] target=(\d+) task=(\d+) status=0\n',s,120)
+  g['wait'](rf'\[app\.private\.retired\] target={e[1]} task={e[2]} ',s,300)
+  runs.append(dict(name='bigmem',bytes=int(m[2]),ms=int(m[4])))
   for n in range(2):
    s=len(t());run('run vellum')
    o=g['wait'](r'\[pdf\.open\] target=(\d+) task=(\d+) name=welcome\.pdf pages=2\n',s,600)
