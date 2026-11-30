@@ -11,7 +11,10 @@ remain for bootstrap's own artifact discovery. This patch has passed source
 application, Cargo dependency resolution and bootstrap dry run. Patches `0002` to
 `0005` address the first cross-build errors in vendored `memmap2`, `target-lexicon`,
 the `ctrlc` dependency, and static sysroot lookup. Patch `0006` defers proc-macro
-loading through a normal compiler error on Hermit until B2 provides `sex_std::dl`.
-The last full build stopped in `rustc_metadata::host_dylib`; `0006` has source
-application proof only. An ELF dynamic dependency check remains mandatory before
+loading through the B2 `sex-libloading` shim on Hermit, and selects the B2
+`sex-memmap2-0.2` shim for compiler memory maps. Native bootstrap retains the
+upstream crates. A global Cargo patch rewrites the shims' own upstream fallback
+dependencies, so the target-specific aliases in `0006` are intentional. The last
+full build stopped in `rustc_metadata::host_dylib`; the shim patch has metadata
+resolution proof only. An ELF dynamic dependency check remains mandatory before
 calling B3 proven.

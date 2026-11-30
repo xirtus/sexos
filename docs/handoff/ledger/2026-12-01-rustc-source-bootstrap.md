@@ -36,13 +36,19 @@ reviewable slice of Path B3; it does not claim a working native compiler.
   followed by another incremental build. The latest first error is
   `compiler/rustc_metadata/src/host_dylib.rs`: `libloading::Library` is
   configured out for the Hermit target. The compiler has **not** linked.
-- Patch `0006` was checked against the same SHA-256-verified Rust source
-  archive. It gates the dynamic loader implementation off on Hermit and returns
-  `DylibError::DlOpen` for proc macros until B2 supplies `sex_std::dl`. This
-  patch has not gone through another full compiler build.
+- The B2 loader and memory-map shims are wired into the pinned compiler source
+  through Hermit-only aliased Cargo dependencies. Native bootstrap uses upstream
+  `libloading` and `memmap2`. The temporary proc-macro no-loader fallback is
+  removed. A global `[patch.crates-io]` fails because it also redirects the
+  shims' own upstream fallback dependencies; the scoped aliases resolve.
+- With the source archive's vendor replacement disabled, `cargo metadata
+  --locked` resolves 707 packages on the patched source, including both host
+  upstream crates and SexOS shim crates. The pinned vendor snapshot lacks `talc`,
+  so this bootstrap currently uses crates.io. The SexOS std filesystem overlay
+  is also applied to this compiler source.
 
 ## Remaining gate
 
-The host dylib patch still needs a full cross-build, ELF dependency inspection,
-and `rustc --version` QEMU gate. The static patch is a candidate, not a proven
-SexOS compiler. No kernel or server files changed.
+The shim patch still needs a full cross-build, ELF dependency inspection, and
+`rustc --version` QEMU gate. The static patch is a candidate, not a proven
+SexOS compiler. No kernel or server files were edited by B3.

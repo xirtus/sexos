@@ -35,6 +35,7 @@ ACTUAL_COMMIT="$(rustc -vV | sed -n 's/^commit-hash: //p')"
 }
 
 mkdir -p "$WORK_DIR"
+WORK_DIR="$(cd "$WORK_DIR" && pwd)"
 ARCHIVE="$WORK_DIR/rustc-nightly-src.tar.xz"
 SOURCE_DIR="$WORK_DIR/rustc-nightly-src"
 if [[ ! -f "$ARCHIVE" ]]; then
@@ -64,6 +65,15 @@ fi
   exit 1
 }
 
+# The pinned source archive vendors Rust's dependencies, but the SexOS shims
+# introduce talc and sex-std, which are absent from that vendor snapshot.
+# Keep the shim paths outside Rust's workspace and use the registry during this
+# host bootstrap. Offline dependency vendoring remains a separate runtime gate.
+ln -sfn "$ROOT_DIR" "$WORK_DIR/sexos-repo"
+if [[ -f "$SOURCE_DIR/.cargo/config.toml" ]]; then
+  mv "$SOURCE_DIR/.cargo/config.toml" "$SOURCE_DIR/.cargo/config.toml.sexos-vendored-backup"
+fi
+
 shopt -s nullglob
 for patch in "$ROOT_DIR"/patches/rustc-sexos/*.patch; do
   patch_sha="$(python3 - "$patch" <<'PY'
@@ -92,6 +102,7 @@ done
 # compiles. Reuse the existing, pinned overlay; keep B1's fixes in those files.
 python3 - "$SOURCE_DIR" "$ROOT_DIR" <<'PY'
 from pathlib import Path
+import runpy
 import sys
 source, root = map(Path, sys.argv[1:])
 process = source / 'library/std/src/sys/process/mod.rs'
@@ -121,6 +132,14 @@ if new not in text:
         raise SystemExit(f'{paths}: std paths anchor changed')
     paths.write_text(text.replace(old, new))
 (paths.parent / 'hermit.rs').write_bytes((root / 'patches/rust-std/paths_sexos.rs').read_bytes())
+for name, old, new in runpy.run_path(str(root / 'patches/rust-std/fs_sexos.py'))['EDITS']:
+    target = source / 'library' / name
+    text = target.read_text()
+    if new in text:
+        continue
+    if text.count(old) != 1:
+        raise SystemExit(f'{target}: std fs anchor changed')
+    target.write_text(text.replace(old, new))
 PY
 
 HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
