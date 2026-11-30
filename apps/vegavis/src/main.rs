@@ -17,17 +17,37 @@ pub(crate) mod store;
 
 #[cfg(target_os = "hermit")]
 fn main() {
-    let mut app = app::App::new(true);
     platform::log(&format!("[vegavis.start] args={:?}", std::env::args().skip(1).collect::<Vec<_>>()));
-    // `vegavis --server=http://HOST:PORT/v1 [--model=ID] [CHAT.vegavis]`: the OTA test
-    // and Spindle can point it at a server without opening Settings.
-    for a in std::env::args().skip(1) {
-        if let Some(url) = a.strip_prefix("--server=") { app.set_server(url); }
-        else if let Some(m) = a.strip_prefix("--model=") { app.settings.model = m.into(); let _ = app.settings.save(); }
-        else if !a.starts_with("--") { app.open_path(&a); }
-    }
     let options = sex_egui::Options::new("Vegavis");
-    sex_egui::run_ui(options, move |ui| app.ui(ui));
+    // The window paints before anything else happens: reading the chats and starting
+    // the network threads come on the next frame, so a busy computer (a model reading
+    // a prompt on every core) shows "Starting…" instead of a blank window.
+    let mut app: Option<app::App> = None;
+    let mut painted = false;
+    sex_egui::run_ui(options, move |ui| {
+        match app.as_mut() {
+            Some(a) => a.ui(ui),
+            None if !painted => {
+                painted = true;
+                ui.centered_and_justified(|ui| ui.label(egui::RichText::new("Starting Vegavis\u{2026}").size(16.0)));
+                ui.ctx().request_repaint();
+            }
+            None => {
+                let started = std::time::Instant::now();
+                let mut a = app::App::new(true);
+                // `vegavis --server=http://HOST:PORT/v1 [--model=ID] [CHAT.vegavis]`: the OTA
+                // test and Spindle can point it at a server without opening Settings.
+                for arg in std::env::args().skip(1) {
+                    if let Some(url) = arg.strip_prefix("--server=") { a.set_server(url); }
+                    else if let Some(m) = arg.strip_prefix("--model=") { a.settings.model = m.into(); let _ = a.settings.save(); }
+                    else if !arg.starts_with("--") { a.open_path(&arg); }
+                }
+                platform::log(&format!("[vegavis.ready] ms={}", started.elapsed().as_millis()));
+                ui.ctx().request_repaint();
+                app = Some(a);
+            }
+        }
+    });
 }
 
 #[cfg(not(target_os = "hermit"))]
