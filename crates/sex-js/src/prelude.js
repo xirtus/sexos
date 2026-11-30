@@ -4070,8 +4070,13 @@
   function runTimers(now) {
     // Each timer due now runs once per tick, in due order.
     const due = [...timers.entries()].filter(([, t]) => t.due <= now).sort((a, b) => a[1].due - b[1].due);
+    let ran = 0;
     for (const [id, t] of due) {
       if (!timers.has(id)) continue;
+      // Yield between callbacks so a busy timer queue cannot hold up the next
+      // network poll, frame or audio buffer. Unrun timers retain their due time.
+      if (ran && (ran >= 16 || performance.now() - now >= 4)) break;
+      ran++;
       if (t.every) t.due = Math.max(t.due + t.every, now); else timers.delete(id);
       try { typeof t.fn === 'function' ? t.fn(...t.args) : (0, eval)(String(t.fn)); } catch (e) { report(e); }
     }
@@ -4084,7 +4089,8 @@
   }
   function nextTimer() {
     let next = -1;
-    for (const t of timers.values()) { const w = Math.max(0, Math.ceil(t.due - performance.now())); if (next < 0 || w < next) next = w; }
+    const now = performance.now();
+    for (const t of timers.values()) { const w = Math.max(0, Math.ceil(t.due - now)); if (next < 0 || w < next) next = w; }
     if (rejectionHead) next = 0;
     if (frames.length) next = next < 0 ? 16 : Math.min(next, 16);
     return next;
