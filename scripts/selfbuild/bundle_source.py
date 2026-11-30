@@ -7,7 +7,7 @@ that builds one SexOS program with no network.
 OUT_DIR gets the package and every in-tree crate it depends on at their usual paths, a
 workspace Cargo.toml naming only those, the target file, Cargo.lock cut down to what they
 use (same versions as the tree's lock), and `vendor/` with the crates.io sources. The Linux
-guest on the x17 builds from this with `cargo build --offline`.
+guest on the x17 (and native SexOS `cargo` from B6) builds from this with `cargo build --offline`.
 """
 import argparse,json,re,shutil,subprocess,sys
 from pathlib import Path

@@ -1,0 +1,1875 @@
+diff --git a/src/util/auth/mod.rs b/src/util/auth/mod.rs
+index 4824a08..69e992a 100644
+--- a/src/util/auth/mod.rs
++++ b/src/util/auth/mod.rs
+@@ -478,27 +478,6 @@ static BUILT_IN_PROVIDERS: &[&'static str] = &[
+     "cargo:libsecret",
+ ];
+ 
+-/// Retrieves a cached instance of `LibSecretCredential`.
+-/// Must be cached to avoid repeated load/unload cycles, which are not supported by `glib`.
+-#[cfg(target_os = "linux")]
+-fn get_credential_libsecret()
+--> CargoResult<&'static cargo_credential_libsecret::LibSecretCredential> {
+-    static CARGO_CREDENTIAL_LIBSECRET: std::sync::OnceLock<
+-        cargo_credential_libsecret::LibSecretCredential,
+-    > = std::sync::OnceLock::new();
+-    // Unfortunately `get_or_try_init` is not yet stable. This workaround is not threadsafe but
+-    // loading libsecret twice will only temporary increment the ref counter, which is decrement
+-    // again when `drop` is called.
+-    match CARGO_CREDENTIAL_LIBSECRET.get() {
+-        Some(lib) => Ok(lib),
+-        None => {
+-            let _ = CARGO_CREDENTIAL_LIBSECRET
+-                .set(cargo_credential_libsecret::LibSecretCredential::new()?);
+-            Ok(CARGO_CREDENTIAL_LIBSECRET.get().unwrap())
+-        }
+-    }
+-}
+-
+ fn credential_action(
+     gctx: &GlobalContext,
+     sid: &SourceId,
+@@ -531,12 +510,6 @@ fn credential_action(
+             }
+             "cargo:paseto" => bail!("cargo:paseto requires -Zasymmetric-token"),
+             "cargo:token-from-stdout" => Box::new(BasicProcessCredential {}),
+-            #[cfg(windows)]
+-            "cargo:wincred" => Box::new(cargo_credential_wincred::WindowsCredential {}),
+-            #[cfg(target_os = "macos")]
+-            "cargo:macos-keychain" => Box::new(cargo_credential_macos_keychain::MacKeychain {}),
+-            #[cfg(target_os = "linux")]
+-            "cargo:libsecret" => Box::new(get_credential_libsecret()?),
+             name if BUILT_IN_PROVIDERS.contains(&name) => {
+                 Box::new(cargo_credential::UnsupportedCredential {})
+             }
+diff --git a/src/util/errors.rs b/src/util/errors.rs
+index 69c2ba6..d4a0c34 100644
+--- a/src/util/errors.rs
++++ b/src/util/errors.rs
+@@ -1,5 +1,5 @@
+ use anyhow::Error;
+-use curl::easy::Easy;
++use crate::util::network::http::Easy;
+ use http::Response;
+ use std::fmt::{self, Write};
+ use std::path::PathBuf;
+diff --git a/src/util/network/http.rs b/src/util/network/http.rs
+index 0aa44a6..17808a6 100644
+--- a/src/util/network/http.rs
++++ b/src/util/network/http.rs
+@@ -1,24 +1,44 @@
+-//! Configures libcurl's http handles.
++//! Pure-Rust HTTP client configuration for SexOS Cargo (zero libcurl / zero OpenSSL).
+ 
+ use std::path::PathBuf;
+-use std::str;
+ use std::time::Duration;
+ 
+ use anyhow::bail;
+-use curl::easy::Easy;
+-use curl::easy::Easy2;
+-use curl::easy::InfoType;
+-use curl::easy::SslOpt;
+-use curl::easy::SslVersion;
+-use tracing::debug;
+-use tracing::trace;
+ 
+ use crate::CargoResult;
+ use crate::GlobalContext;
+ use crate::context::SslVersionConfig;
+ use crate::context::SslVersionConfigRange;
+ 
+-/// Creates a new HTTP handle with appropriate global configuration for cargo.
++/// Placeholder handle kept for signature compatibility with legacy callers.
++#[derive(Default)]
++#[derive(Debug)]
++pub struct Easy {
++    response_code: u32,
++    effective_url: Option<String>,
++    primary_ip: Option<String>,
++}
++
++impl Easy {
++    pub fn new() -> Self {
++        Self::default()
++    }
++
++    pub fn reset(&mut self) {}
++
++    pub fn response_code(&self) -> Result<u32, std::io::Error> {
++        Ok(self.response_code)
++    }
++
++    pub fn effective_url(&self) -> Result<Option<&str>, std::io::Error> {
++        Ok(self.effective_url.as_deref())
++    }
++
++    pub fn primary_ip(&self) -> Result<Option<&str>, std::io::Error> {
++        Ok(self.primary_ip.as_deref())
++    }
++}
++
+ pub fn http_handle(gctx: &GlobalContext) -> CargoResult<Easy> {
+     let (mut handle, timeout) = http_handle_and_timeout(gctx)?;
+     timeout.configure(&mut handle)?;
+@@ -26,41 +46,31 @@ pub fn http_handle(gctx: &GlobalContext) -> CargoResult<Easy> {
+ }
+ 
+ pub fn http_handle_and_timeout(gctx: &GlobalContext) -> CargoResult<(Easy, HttpTimeout)> {
+-    // The timeout option for libcurl by default times out the entire transfer,
+-    // but we probably don't want this. Instead we only set timeouts for the
+-    // connect phase as well as a "low speed" timeout so if we don't receive
+-    // many bytes in a large-ish period of time then we time out.
+     let mut handle = Easy::new();
+     let timeout = configure_http_handle(gctx, &mut handle)?;
+     Ok((handle, timeout))
+ }
+ 
+-// Only use a custom transport if any HTTP options are specified,
+-// such as proxies or custom certificate authorities.
+-//
+-// The custom transport, however, is not as well battle-tested.
+ pub fn needs_custom_http_transport(gctx: &GlobalContext) -> CargoResult<bool> {
+     Ok(super::proxy::http_proxy_exists(gctx.http_config()?, gctx)
+         || *gctx.http_config()? != Default::default()
+         || gctx.get_env_os("HTTP_TIMEOUT").is_some())
+ }
+-/// Configure a libcurl http handle with the defaults options for Cargo
++
++#[derive(Clone, Debug)]
+ pub struct HandleConfiguration {
+-    proxy: Option<String>,
+-    cainfo: Option<PathBuf>,
+-    proxy_cainfo: Option<String>,
+-    ssl_options: Option<SslOpt>,
+-    useragent: String,
+-    ssl_version: Option<SslVersion>,
+-    ssl_min_max_version: Option<(SslVersion, SslVersion)>,
++    pub proxy: Option<String>,
++    pub cainfo: Option<PathBuf>,
++    pub proxy_cainfo: Option<String>,
++    pub check_revoke: Option<bool>,
++    pub useragent: String,
+     pub timeout: HttpTimeout,
+     pub verbose: bool,
+     pub multiplexing: bool,
+ }
+ 
+-pub fn configure_http_handle(gctx: &GlobalContext, handle: &mut Easy) -> CargoResult<HttpTimeout> {
++pub fn configure_http_handle(gctx: &GlobalContext, _handle: &mut Easy) -> CargoResult<HttpTimeout> {
+     let configuration = HandleConfiguration::new(gctx)?;
+-    configuration.configure(handle)?;
+     Ok(configuration.timeout)
+ }
+ 
+@@ -82,209 +92,51 @@ impl HandleConfiguration {
+         };
+         let multiplexing = http.multiplexing.unwrap_or(true);
+         let mut handle = HandleConfiguration {
+-            proxy: None,
+-            cainfo: None,
+-            proxy_cainfo: None,
+-            ssl_options: None,
++            proxy: super::proxy::http_proxy(http),
++            cainfo: http.cainfo.as_ref().map(|p| p.resolve_path(gctx)),
++            proxy_cainfo: http
++                .proxy_cainfo
++                .as_ref()
++                .or(http.cainfo.as_ref())
++                .map(|p| format!("{}", p.resolve_path(gctx).display())),
++            check_revoke: http.check_revoke,
+             useragent,
+-            ssl_version: None,
+-            ssl_min_max_version: None,
+-            verbose: false,
++            verbose: http.debug.unwrap_or(false),
+             timeout,
+             multiplexing,
+         };
+-        if let Some(proxy) = super::proxy::http_proxy(http) {
+-            handle.proxy = Some(proxy);
+-        }
+-        if let Some(cainfo) = &http.cainfo {
+-            let cainfo = cainfo.resolve_path(gctx);
+-            handle.cainfo = Some(cainfo);
+-        }
+-        // Use `proxy_cainfo` if explicitly set; otherwise, fall back to `cainfo` as curl does #15376.
+-        if let Some(proxy_cainfo) = http.proxy_cainfo.as_ref().or(http.cainfo.as_ref()) {
+-            let proxy_cainfo = proxy_cainfo.resolve_path(gctx);
+-            handle.proxy_cainfo = Some(format!("{}", proxy_cainfo.display()));
+-        }
+-        if let Some(check) = http.check_revoke {
+-            let mut v = SslOpt::new();
+-            v.no_revoke(!check);
+-            handle.ssl_options = Some(v);
+-        }
+ 
+-        fn to_ssl_version(s: &str) -> CargoResult<SslVersion> {
+-            let version = match s {
+-                "default" => SslVersion::Default,
+-                "tlsv1" => SslVersion::Tlsv1,
+-                "tlsv1.0" => SslVersion::Tlsv10,
+-                "tlsv1.1" => SslVersion::Tlsv11,
+-                "tlsv1.2" => SslVersion::Tlsv12,
+-                "tlsv1.3" => SslVersion::Tlsv13,
++        fn check_ssl_version(s: &str) -> CargoResult<()> {
++            match s {
++                "default" | "tlsv1" | "tlsv1.0" | "tlsv1.1" | "tlsv1.2" | "tlsv1.3" => Ok(()),
+                 _ => bail!(
+                     "Invalid ssl version `{s}`,\
+                     choose from 'default', 'tlsv1', 'tlsv1.0', 'tlsv1.1', 'tlsv1.2', 'tlsv1.3'."
+                 ),
+-            };
+-            Ok(version)
++            }
+         }
+ 
+         if let Some(ssl_version) = &http.ssl_version {
+             match ssl_version {
+-                SslVersionConfig::Single(s) => {
+-                    let version = to_ssl_version(s.as_str())?;
+-                    handle.ssl_version = Some(version);
+-                }
++                SslVersionConfig::Single(s) => check_ssl_version(s.as_str())?,
+                 SslVersionConfig::Range(SslVersionConfigRange { min, max }) => {
+-                    let min_version = min
+-                        .as_ref()
+-                        .map_or(Ok(SslVersion::Default), |s| to_ssl_version(s))?;
+-                    let max_version = max
+-                        .as_ref()
+-                        .map_or(Ok(SslVersion::Default), |s| to_ssl_version(s))?;
+-                    handle.ssl_min_max_version = Some((min_version, max_version));
++                    if let Some(s) = min {
++                        check_ssl_version(s)?;
++                    }
++                    if let Some(s) = max {
++                        check_ssl_version(s)?;
++                    }
+                 }
+             }
+-        } else if cfg!(windows) {
+-            // This is a temporary workaround for some bugs with libcurl and
+-            // schannel and TLS 1.3.
+-            //
+-            // Our libcurl on Windows is usually built with schannel.
+-            // On Windows 11 (or Windows Server 2022), libcurl recently (late
+-            // 2022) gained support for TLS 1.3 with schannel, and it now defaults
+-            // to 1.3. Unfortunately there have been some bugs with this.
+-            // https://github.com/curl/curl/issues/9431 is the most recent. Once
+-            // that has been fixed, and some time has passed where we can be more
+-            // confident that the 1.3 support won't cause issues, this can be
+-            // removed.
+-            //
+-            // Windows 10 is unaffected. libcurl does not support TLS 1.3 on
+-            // Windows 10. (Windows 10 sorta had support, but it required enabling
+-            // an advanced option in the registry which was buggy, and libcurl
+-            // does runtime checks to prevent it.)
+-            handle.ssl_min_max_version = Some((SslVersion::Default, SslVersion::Tlsv12));
+-        }
+-
+-        if let Some(true) = http.debug {
+-            handle.verbose = true;
+         }
+ 
++        let _ = &mut handle;
+         Ok(handle)
+     }
+-
+-    pub fn configure(&self, handle: &mut Easy) -> Result<(), curl::Error> {
+-        if let Some(v) = &self.proxy {
+-            handle.proxy(&v)?;
+-        }
+-        if let Some(v) = &self.cainfo {
+-            handle.cainfo(&v)?;
+-        }
+-        if let Some(v) = &self.proxy_cainfo {
+-            handle.proxy_cainfo(&v)?;
+-        }
+-        if let Some(v) = &self.ssl_options {
+-            handle.ssl_options(&v)?;
+-        }
+-        handle.useragent(&self.useragent)?;
+-        // Empty string accept encoding expands to the encodings supported by the current libcurl.
+-        handle.accept_encoding("")?;
+-        if let Some(v) = &self.ssl_version {
+-            handle.ssl_version(v.clone())?;
+-        }
+-        if let Some((min, max)) = &self.ssl_min_max_version {
+-            handle.ssl_min_max_version(min.clone(), max.clone())?;
+-        }
+-        if self.verbose {
+-            handle.verbose(true)?;
+-            tracing::debug!(target: "network", "{:#?}", curl::Version::get());
+-            handle.debug_function(debug)?;
+-        }
+-        Ok(())
+-    }
+-
+-    pub fn configure2<T>(&self, handle: &mut Easy2<T>) -> Result<(), curl::Error> {
+-        if let Some(v) = &self.proxy {
+-            handle.proxy(&v)?;
+-        }
+-        if let Some(v) = &self.cainfo {
+-            handle.cainfo(&v)?;
+-        }
+-        if let Some(v) = &self.proxy_cainfo {
+-            handle.proxy_cainfo(&v)?;
+-        }
+-        if let Some(v) = &self.ssl_options {
+-            handle.ssl_options(&v)?;
+-        }
+-        handle.useragent(&self.useragent)?;
+-        // Empty string accept encoding expands to the encodings supported by the current libcurl.
+-        handle.accept_encoding("")?;
+-        if let Some(v) = &self.ssl_version {
+-            handle.ssl_version(v.clone())?;
+-        }
+-        if let Some((min, max)) = &self.ssl_min_max_version {
+-            handle.ssl_min_max_version(min.clone(), max.clone())?;
+-        }
+-        if self.verbose {
+-            handle.verbose(true)?;
+-            tracing::debug!(target: "network", "{:#?}", curl::Version::get());
+-        }
+-
+-        // Enable HTTP/2 if possible.
+-        crate::try_old_curl_http2_pipewait!(self.multiplexing, handle);
+-        Ok(())
+-    }
+-}
+-
+-pub(crate) fn debug(kind: InfoType, data: &[u8]) {
+-    enum LogLevel {
+-        Debug,
+-        Trace,
+-    }
+-    use LogLevel::*;
+-    let (prefix, level) = match kind {
+-        InfoType::Text => ("*", Debug),
+-        InfoType::HeaderIn => ("<", Debug),
+-        InfoType::HeaderOut => (">", Debug),
+-        InfoType::DataIn => ("{", Trace),
+-        InfoType::DataOut => ("}", Trace),
+-        InfoType::SslDataIn | InfoType::SslDataOut => return,
+-        _ => return,
+-    };
+-    let starts_with_ignore_case = |line: &str, text: &str| -> bool {
+-        let line = line.as_bytes();
+-        let text = text.as_bytes();
+-        line[..line.len().min(text.len())].eq_ignore_ascii_case(text)
+-    };
+-    match str::from_utf8(data) {
+-        Ok(s) => {
+-            for mut line in s.lines() {
+-                if starts_with_ignore_case(line, "authorization:") {
+-                    line = "Authorization: [REDACTED]";
+-                } else if starts_with_ignore_case(line, "h2h3 [authorization:") {
+-                    line = "h2h3 [Authorization: [REDACTED]]";
+-                } else if starts_with_ignore_case(line, "set-cookie") {
+-                    line = "set-cookie: [REDACTED]";
+-                }
+-                match level {
+-                    Debug => debug!(target: "network", "http-debug: {prefix} {line}"),
+-                    Trace => trace!(target: "network", "http-debug: {prefix} {line}"),
+-                }
+-            }
+-        }
+-        Err(_) => {
+-            let len = data.len();
+-            match level {
+-                Debug => {
+-                    debug!(target: "network", "http-debug: {prefix} ({len} bytes of data)")
+-                }
+-                Trace => {
+-                    trace!(target: "network", "http-debug: {prefix} ({len} bytes of data)")
+-                }
+-            }
+-        }
+-    }
+ }
+ 
+ #[must_use]
+-#[derive(Clone)]
++#[derive(Clone, Debug)]
+ pub struct HttpTimeout {
+     pub dur: Duration,
+     pub low_speed_limit: u32,
+@@ -308,27 +160,7 @@ impl HttpTimeout {
+         })
+     }
+ 
+-    pub fn configure(&self, handle: &mut Easy) -> CargoResult<()> {
+-        // The timeout option for libcurl by default times out the entire
+-        // transfer, but we probably don't want this. Instead we only set
+-        // timeouts for the connect phase as well as a "low speed" timeout so
+-        // if we don't receive many bytes in a large-ish period of time then we
+-        // time out.
+-        handle.connect_timeout(self.dur)?;
+-        handle.low_speed_time(self.dur)?;
+-        handle.low_speed_limit(self.low_speed_limit)?;
+-        Ok(())
+-    }
+-
+-    pub fn configure2<T>(&self, handle: &mut Easy2<T>) -> Result<(), curl::Error> {
+-        // The timeout option for libcurl by default times out the entire
+-        // transfer, but we probably don't want this. Instead we only set
+-        // timeouts for the connect phase as well as a "low speed" timeout so
+-        // if we don't receive many bytes in a large-ish period of time then we
+-        // time out.
+-        handle.connect_timeout(self.dur)?;
+-        handle.low_speed_time(self.dur)?;
+-        handle.low_speed_limit(self.low_speed_limit)?;
++    pub fn configure(&self, _handle: &mut Easy) -> CargoResult<()> {
+         Ok(())
+     }
+ }
+diff --git a/src/util/network/http_async.rs b/src/util/network/http_async.rs
+index d2ed339..ce241b5 100644
+--- a/src/util/network/http_async.rs
++++ b/src/util/network/http_async.rs
+@@ -1,47 +1,58 @@
+-//! Async wrapper around cURL for making managing HTTP requests.
++//! Pure-Rust HTTP/1.1 + SexOS `sex-tls` (`open-web`) sparse registry & download client.
+ //!
+-//! Requests are executed in parallel using cURL [`Multi`] on
+-//! a worker thread that is owned by the Client.
++//! Replaces `libcurl` + `openssl-sys` + `libnghttp2-sys` + `libz-sys` with:
++//! * `std::net::TcpStream` for transport
++//! * `sex_tls::open::{ClientCache, Session, Stage}` (rustls TLS 1.2/1.3 + `webpki-roots` +
++//!   RustCrypto integer providers, 1-RTT session resumption, zero C code)
++//! * Connection pooling (`Keep-Alive`) per `(https, host, port)` with transparent stale-socket retry
++//! * HTTP redirects (`301`/`302`/`303`/`307`/`308`) with cross-origin `Authorization` stripping
++//! * `Content-Length`, `Transfer-Encoding: chunked`, `304 Not Modified`, and `Content-Encoding: gzip/deflate`
+ 
+ use crate::util::data_structures::HashMap;
+-use std::io::Cursor;
+-use std::io::Read;
++use crate::util::network::http::HandleConfiguration;
++use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
++use futures::channel::oneshot;
++use portable_atomic::{AtomicI64, AtomicU64};
++use rand::Rng;
++use sex_tls::open::{ClientCache, Session as TlsSession, Stage as TlsStage};
++use std::io::{self, BufRead, BufReader, Read, Write};
++use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+ use std::str::FromStr;
+-use std::sync::Arc;
+ use std::sync::atomic::Ordering;
+-use std::sync::mpsc;
+-use std::sync::mpsc::Receiver;
+-use std::sync::mpsc::Sender;
++use std::sync::{Arc, Mutex, mpsc};
+ use std::thread::JoinHandle;
+-use std::time::Duration;
+-use std::time::Instant;
+-
+-use curl::easy::Easy2;
+-use curl::easy::Handler;
+-use curl::easy::InfoType;
+-use curl::easy::WriteError;
+-use curl::multi::Easy2Handle;
+-use curl::multi::Multi;
+-use futures::channel::oneshot;
+-use portable_atomic::AtomicI64;
+-use portable_atomic::AtomicU64;
+-use tracing::{debug, error, trace, warn};
+-
+-use crate::util::network::http::HandleConfiguration;
+-use crate::util::network::http::HttpTimeout;
++use std::time::{Duration, SystemTime, UNIX_EPOCH};
++use tracing::{debug, trace};
++use url::Url;
+ 
+ type Response = http::Response<Vec<u8>>;
+ type Request = http::Request<Vec<u8>>;
+ type HttpResult<T> = std::result::Result<T, Error>;
+ 
++const MAX_REDIRECTS: usize = 10;
++const MAX_POOL_PER_ORIGIN: usize = 4;
++const WORKER_THREADS: usize = 4;
++/// Fallback Unix timestamp (2026-11-29 UTC) if a guest's civil clock has not synced yet.
++const FALLBACK_UNIX_SECS: u32 = 1_795_996_800;
++
+ #[derive(Debug, Clone, thiserror::Error)]
+ #[non_exhaustive]
+ pub enum Error {
+-    #[error(transparent)]
+-    Multi(#[from] curl::MultiError),
++    #[error("network I/O error: {message}")]
++    Network { message: String, spurious: bool },
++
++    #[error("TLS error connecting to `{host}`: {message}")]
++    Tls {
++        host: String,
++        message: String,
++        spurious: bool,
++    },
+ 
+-    #[error(transparent)]
+-    Easy(#[from] curl::Error),
++    #[error("invalid URL `{url}`: {message}")]
++    BadUrl { url: String, message: String },
++
++    #[error("HTTP protocol error from `{url}`: {message}")]
++    Protocol { url: String, message: String },
+ 
+     #[error(
+         "transfer too slow: failed to transfer more than {low_speed_limit} bytes in {}s (transferred {transferred} bytes)",
+@@ -57,8 +68,36 @@ pub enum Error {
+     BadHeader { name: String, bytes: Vec<u8> },
+ }
+ 
++impl Error {
++    pub fn is_spurious(&self) -> bool {
++        match self {
++            Error::Network { spurious, .. } | Error::Tls { spurious, .. } => *spurious,
++            Error::TooSlow { .. } | Error::Protocol { .. } => true,
++            Error::BadUrl { .. } | Error::BadHeader { .. } => false,
++        }
++    }
++
++    fn from_io(err: io::Error) -> Self {
++        let spurious = matches!(
++            err.kind(),
++            io::ErrorKind::TimedOut
++                | io::ErrorKind::WouldBlock
++                | io::ErrorKind::ConnectionReset
++                | io::ErrorKind::ConnectionAborted
++                | io::ErrorKind::ConnectionRefused
++                | io::ErrorKind::BrokenPipe
++                | io::ErrorKind::UnexpectedEof
++                | io::ErrorKind::Interrupted
++        );
++        Error::Network {
++            message: err.to_string(),
++            spurious,
++        }
++    }
++}
++
+ struct Message {
+-    easy: Easy2<Collector>,
++    request: Request,
+     sender: oneshot::Sender<HttpResult<Response>>,
+ }
+ 
+@@ -68,435 +107,768 @@ struct Stats {
+     dl_transferred: AtomicU64,
+ }
+ 
+-/// HTTP Client. Creating a new client spawns a cURL `Multi` and
+-/// thread that is used for all HTTP requests by this client.
+-pub struct Client {
+-    channel: Option<Sender<Message>>,
+-    thread_handle: Option<JoinHandle<()>>,
+-    handle_config: HandleConfiguration,
+-    stats: Arc<Stats>,
+-}
++type OriginKey = (bool, String, u16);
+ 
+-impl Client {
+-    /// Spawns a new worker thread where HTTP request execute.
+-    pub fn new(handle_config: HandleConfiguration) -> Client {
+-        let (tx, rx) = mpsc::channel();
+-        let stats = Arc::new(Stats::default());
+-        let timeout = handle_config.timeout.clone();
+-        let worker_stats = stats.clone();
+-        let handle = std::thread::spawn(move || {
+-            WorkerServer::run(rx, handle_config.multiplexing, timeout, worker_stats)
+-        });
+-        Client {
+-            channel: Some(tx),
+-            thread_handle: Some(handle),
+-            handle_config,
+-            stats,
+-        }
+-    }
++struct PooledStream {
++    reader: BufReader<HttpStream>,
++    peer_ip: Option<String>,
++}
+ 
+-    /// Perform a blocking HTTP request using this client.
+-    /// Does not start an async executor.
+-    pub fn request_blocking(&self, request: Request) -> HttpResult<Response> {
+-        let mut handle = self.request_helper(request)?;
+-        // Configure the handle timeout since we're blocking here and not using the
+-        // client-level timeout.
+-        self.handle_config.timeout.configure2(&mut handle)?;
+-        handle.perform()?;
+-        Ok(WorkerServer::process_response(handle))
+-    }
++enum HttpStream {
++    Plain(TcpStream),
++    Tls {
++        tcp: TcpStream,
++        session: TlsSession,
++    },
++}
+ 
+-    /// Perform an HTTP request using this client.
+-    pub async fn request(&self, request: Request) -> HttpResult<Response> {
+-        let handle = self.request_helper(request)?;
+-        let (sender, receiver) = oneshot::channel();
+-        let req = Message {
+-            easy: handle,
+-            sender,
+-        };
+-        self.channel.as_ref().unwrap().send(req).unwrap();
+-        receiver.await.unwrap()
+-    }
++impl HttpStream {
++    fn connect(
++        secure: bool,
++        host: &str,
++        port: u16,
++        timeout: Duration,
++        tls_cache: &ClientCache,
++    ) -> HttpResult<(Self, Option<String>)> {
++        let addrs: Vec<SocketAddr> = (host, port)
++            .to_socket_addrs()
++            .map_err(|e| Error::Network {
++                message: format!("failed to resolve `{host}:{port}`: {e}"),
++                spurious: true,
++            })?
++            .collect();
++        if addrs.is_empty() {
++            return Err(Error::Network {
++                message: format!("no addresses resolved for `{host}:{port}`"),
++                spurious: true,
++            });
++        }
+ 
+-    fn request_helper(&self, request: Request) -> HttpResult<Easy2<Collector>> {
+-        let url = request.uri().to_string();
+-        debug!(target: "network::fetch", url);
+-        let mut collector = Collector::new(self.stats.clone());
+-        let (parts, body) = request.into_parts();
+-        let body_len = body.len();
+-        collector.request_body = Cursor::new(body);
+-        collector.debug = self.handle_config.verbose;
+-        let mut handle = curl::easy::Easy2::new(collector);
+-        self.handle_config.configure2(&mut handle)?;
+-
+-        handle.url(&url)?;
+-        handle.follow_location(true)?;
+-        handle.progress(true)?;
+-
+-        match parts.method {
+-            http::Method::HEAD => handle.nobody(true)?,
+-            http::Method::GET => handle.get(true)?,
+-            http::Method::POST => {
+-                handle.post_field_size(body_len as u64)?;
+-                handle.post(true)?;
+-            }
+-            http::Method::PUT => {
+-                handle.in_filesize(body_len as u64)?;
+-                handle.put(true)?;
+-            }
+-            method => {
+-                if body_len > 0 {
+-                    handle.upload(true)?;
+-                    handle.in_filesize(body_len as u64)?;
++        let connect_timeout = timeout.max(Duration::from_secs(5));
++        let mut last_err = None;
++        let mut connected = None;
++        for addr in addrs {
++            match TcpStream::connect_timeout(&addr, connect_timeout) {
++                Ok(tcp) => {
++                    let _ = tcp.set_nodelay(true);
++                    let _ = tcp.set_read_timeout(Some(connect_timeout));
++                    let _ = tcp.set_write_timeout(Some(connect_timeout));
++                    let ip = tcp.peer_addr().ok().map(|a| a.ip().to_string());
++                    connected = Some((tcp, ip));
++                    break;
+                 }
+-                handle.custom_request(method.as_str())?;
++                Err(e) => last_err = Some(e),
+             }
+         }
++        let (mut tcp, peer_ip) = match connected {
++            Some(pair) => pair,
++            None => return Err(Error::from_io(last_err.unwrap())),
++        };
++
++        if !secure {
++            return Ok((HttpStream::Plain(tcp), peer_ip));
++        }
++
++        let mut seed = [0u8; 32];
++        rand::rng().fill_bytes(&mut seed);
++        let now_secs = SystemTime::now()
++            .duration_since(UNIX_EPOCH)
++            .map(|d| d.as_secs())
++            .unwrap_or(FALLBACK_UNIX_SECS as u64);
++        let secs = if (1_577_836_800..=4_102_444_799).contains(&now_secs) {
++            now_secs as u32
++        } else {
++            FALLBACK_UNIX_SECS
++        };
+ 
+-        let mut headers = curl::easy::List::new();
+-        for (name, value) in parts.headers {
+-            if let Some(name) = name {
+-                let value: &str = value.to_str().map_err(|_| Error::BadHeader {
+-                    name: name.to_string(),
+-                    bytes: value.as_bytes().to_owned(),
++        let clean_host = host.trim_start_matches('[').trim_end_matches(']');
++        let mut session =
++            TlsSession::start_with_cache(clean_host, &mut seed, secs, &[b"http/1.1"], tls_cache)
++                .map_err(|e| Error::Tls {
++                    host: host.to_string(),
++                    message: format!("unable to initialize TLS session: {e:?}"),
++                    spurious: false,
+                 })?;
+-                headers.append(&format!("{}: {}", name, value))?;
++
++        let mut wire_buf = [0u8; 16384];
++        loop {
++            session.poll();
++            while session.wire_waiting() > 0 {
++                let n = session.take_wire(&mut wire_buf);
++                tcp.write_all(&wire_buf[..n]).map_err(Error::from_io)?;
++                tcp.flush().map_err(Error::from_io)?;
++            }
++            match session.stage() {
++                TlsStage::Ready => break,
++                TlsStage::Failed(failure) => {
++                    let is_cert = matches!(
++                        failure,
++                        Some(sex_tls::Failure::Certificate | sex_tls::Failure::Signature)
++                    );
++                    return Err(Error::Tls {
++                        host: host.to_string(),
++                        message: format!("handshake rejected ({failure:?})"),
++                        spurious: !is_cert,
++                    });
++                }
++                TlsStage::Finished => {
++                    return Err(Error::Tls {
++                        host: host.to_string(),
++                        message: "peer closed connection during TLS handshake".into(),
++                        spurious: true,
++                    });
++                }
++                TlsStage::Handshake => {
++                    let room = session.wire_room().min(wire_buf.len());
++                    let n = tcp.read(&mut wire_buf[..room]).map_err(Error::from_io)?;
++                    if n == 0 {
++                        session.peer_closed();
++                    } else {
++                        session.offer_wire(&wire_buf[..n]);
++                    }
++                }
+             }
+         }
+-        handle.http_headers(headers)?;
+ 
+-        Ok(handle)
++        Ok((HttpStream::Tls { tcp, session }, peer_ip))
+     }
+ 
+-    /// Returns the number pending bytes across all active transfers.
+-    pub fn bytes_pending(&self) -> u64 {
+-        self.stats
+-            .dl_remaining
+-            .load(Ordering::Acquire)
+-            .try_into()
+-            .unwrap()
++    fn drain_tls_tx(tcp: &mut TcpStream, session: &mut TlsSession) -> io::Result<()> {
++        let mut wire_buf = [0u8; 16384];
++        while session.wire_waiting() > 0 {
++            let n = session.take_wire(&mut wire_buf);
++            tcp.write_all(&wire_buf[..n])?;
++        }
++        Ok(())
+     }
+ }
+ 
+-impl Drop for Client {
+-    fn drop(&mut self) {
+-        // Close the channel
+-        drop(self.channel.take().unwrap());
+-        // Join the thread
+-        let _ = self.thread_handle.take().unwrap().join();
++impl Read for HttpStream {
++    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
++        if out.is_empty() {
++            return Ok(0);
++        }
++        match self {
++            HttpStream::Plain(tcp) => tcp.read(out),
++            HttpStream::Tls { tcp, session } => {
++                let mut wire_buf = [0u8; 16384];
++                loop {
++                    session.poll();
++                    Self::drain_tls_tx(tcp, session)?;
++                    let got = session.receive(out);
++                    if got > 0 {
++                        return Ok(got);
++                    }
++                    if let TlsStage::Failed(f) = session.stage() {
++                        return Err(io::Error::new(
++                            io::ErrorKind::InvalidData,
++                            format!("TLS record failure: {f:?}"),
++                        ));
++                    }
++                    if session.drained() {
++                        return Ok(0);
++                    }
++                    let room = session.wire_room().min(wire_buf.len());
++                    if room == 0 {
++                        continue;
++                    }
++                    let n = tcp.read(&mut wire_buf[..room])?;
++                    if n == 0 {
++                        session.peer_closed();
++                    } else {
++                        session.offer_wire(&wire_buf[..n]);
++                    }
++                }
++            }
++        }
+     }
+ }
+ 
+-impl std::fmt::Debug for Client {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+-        f.debug_struct("http_async::Client").finish()
++impl Write for HttpStream {
++    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++        if buf.is_empty() {
++            return Ok(0);
++        }
++        match self {
++            HttpStream::Plain(tcp) => tcp.write(buf),
++            HttpStream::Tls { tcp, session } => {
++                let mut sent = 0;
++                while sent < buf.len() {
++                    let n = session.send(&buf[sent..]);
++                    sent += n;
++                    session.poll();
++                    Self::drain_tls_tx(tcp, session)?;
++                    if let TlsStage::Failed(f) = session.stage() {
++                        return Err(io::Error::new(
++                            io::ErrorKind::BrokenPipe,
++                            format!("TLS send failure: {f:?}"),
++                        ));
++                    }
++                }
++                Ok(sent)
++            }
++        }
++    }
++
++    fn flush(&mut self) -> io::Result<()> {
++        match self {
++            HttpStream::Plain(tcp) => tcp.flush(),
++            HttpStream::Tls { tcp, session } => {
++                session.finish_request();
++                Self::drain_tls_tx(tcp, session)?;
++                tcp.flush()
++            }
++        }
+     }
+ }
+ 
+-/// Manages the cURL `Multi`. Processes incoming work sent over the
+-/// channel, and returns responses.
+-struct WorkerServer {
+-    /// Channel to receive new work
+-    incoming_work: Receiver<Message>,
+-    /// curl multi interface
+-    multi: Multi,
+-    /// Map of token to curl handle and response channel
+-    handles: HashMap<
+-        usize,
+-        (
+-            Easy2Handle<Collector>,
+-            oneshot::Sender<HttpResult<Response>>,
+-        ),
+-    >,
+-    /// Next token to use
+-    token: usize,
+-    /// Global timeout configuration
+-    timeout: HttpTimeout,
+-    /// Global transfer statistics
++struct InnerClient {
++    config: HandleConfiguration,
+     stats: Arc<Stats>,
+-    /// Instant when the current low speed window started
+-    low_speed_window_start: Instant,
+-    /// Amount of total bytes transferred when the current low speed window started
+-    low_speed_window_initial: u64,
++    tls_cache: ClientCache,
++    pool: Mutex<HashMap<OriginKey, Vec<PooledStream>>>,
+ }
+ 
+-impl WorkerServer {
+-    fn run(
+-        incoming_work: Receiver<Message>,
+-        multiplex: bool,
+-        timeout: HttpTimeout,
+-        stats: Arc<Stats>,
+-    ) {
+-        let mut multi = Multi::new();
+-        // let's not flood the server with connections
+-        if let Err(e) = multi.set_max_host_connections(2) {
+-            error!("failed to set max host connections in curl: {e}");
+-        }
+-        if let Err(e) = multi.pipelining(false, multiplex) {
+-            error!("failed to enable multiplexing/pipelining in curl: {e}");
+-        }
+-
+-        let mut worker = Self {
+-            incoming_work,
+-            multi,
+-            handles: HashMap::default(),
+-            token: 0,
+-            timeout,
+-            stats,
+-            low_speed_window_start: Instant::now(),
+-            low_speed_window_initial: 0,
+-        };
+-        worker.worker_loop();
++impl InnerClient {
++    fn take_pooled(&self, key: &OriginKey) -> Option<PooledStream> {
++        self.pool
++            .lock()
++            .unwrap_or_else(|e| e.into_inner())
++            .get_mut(key)
++            .and_then(Vec::pop)
+     }
+ 
+-    fn fail_and_drain(&mut self, e: &Error) {
+-        warn!(
+-            target: "network",
+-            "failing all outstanding HTTP requests: {e}"
+-        );
+-        for (_token, (_handle, sender)) in self.handles.drain() {
+-            let _ = sender.send(Err(e.clone()));
++    fn put_pooled(&self, key: OriginKey, stream: PooledStream) {
++        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
++        let list = pool.entry(key).or_default();
++        if list.len() < MAX_POOL_PER_ORIGIN {
++            list.push(stream);
+         }
+     }
+ 
+-    fn process_response(mut easy: Easy2<Collector>) -> Response {
+-        let mut response =
+-            std::mem::replace(&mut easy.get_mut().response, Response::new(Vec::new()));
+-        if let Ok(status) = easy.response_code()
+-            && status != 0
+-            && let Ok(status) = http::StatusCode::from_u16(status as u16)
+-        {
+-            *response.status_mut() = status;
++    fn execute(&self, request: Request) -> HttpResult<Response> {
++        let initial_uri = request.uri().to_string();
++        let (mut parts, mut body) = request.into_parts();
++        let mut current_url = Url::parse(&initial_uri).map_err(|e| Error::BadUrl {
++            url: initial_uri.clone(),
++            message: e.to_string(),
++        })?;
++
++        for redirect_idx in 0..=MAX_REDIRECTS {
++            debug!(target: "network::fetch", url = %current_url, redirect = redirect_idx);
++            let resp = self.execute_single(&current_url, &parts.method, &parts.headers, &body)?;
++            let status = resp.status();
++            if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
++                if let Some(loc) = resp
++                    .headers()
++                    .get(http::header::LOCATION)
++                    .and_then(|v| v.to_str().ok())
++                {
++                    if redirect_idx == MAX_REDIRECTS {
++                        return Err(Error::Protocol {
++                            url: current_url.to_string(),
++                            message: format!("too many redirects ({MAX_REDIRECTS})"),
++                        });
++                    }
++                    let next_url = current_url.join(loc).map_err(|e| Error::BadUrl {
++                        url: loc.to_string(),
++                        message: e.to_string(),
++                    })?;
++                    // Never forward Authorization across origins (e.g. crates.io -> static.crates.io).
++                    if (
++                        next_url.scheme(),
++                        next_url.host_str(),
++                        next_url.port_or_known_default(),
++                    ) != (
++                        current_url.scheme(),
++                        current_url.host_str(),
++                        current_url.port_or_known_default(),
++                    ) {
++                        parts.headers.remove(http::header::AUTHORIZATION);
++                    }
++                    if status.as_u16() == 303
++                        || ((status.as_u16() == 301 || status.as_u16() == 302)
++                            && parts.method == http::Method::POST)
++                    {
++                        parts.method = http::Method::GET;
++                        body.clear();
++                        parts.headers.remove(http::header::CONTENT_LENGTH);
++                        parts.headers.remove(http::header::CONTENT_TYPE);
++                    }
++                    current_url = next_url;
++                    continue;
++                }
++            }
++            return Ok(resp);
+         }
+-        // Would be nice to set HTTP version via `response.version_mut()`, but `curl` doesn't have it exposed.
+-        let extensions = Extensions {
+-            client_ip: easy.primary_ip().ok().flatten().map(str::to_string),
+-            effective_url: easy.effective_url().ok().flatten().map(str::to_string),
+-        };
+-        response.extensions_mut().insert(extensions);
+-        response
++        unreachable!()
+     }
+ 
+-    /// Marks the start of a new timeout window.
+-    fn reset_low_speed_timeout(&mut self) {
+-        self.low_speed_window_start = Instant::now();
+-        self.low_speed_window_initial = self.stats.dl_transferred.load(Ordering::Acquire);
++    fn execute_single(
++        &self,
++        url: &Url,
++        method: &http::Method,
++        headers: &http::HeaderMap,
++        body: &[u8],
++    ) -> HttpResult<Response> {
++        let secure = match url.scheme() {
++            "https" => true,
++            "http" => false,
++            other => {
++                return Err(Error::BadUrl {
++                    url: url.to_string(),
++                    message: format!("unsupported URL scheme `{other}`"),
++                });
++            }
++        };
++        let host = url.host_str().ok_or_else(|| Error::BadUrl {
++            url: url.to_string(),
++            message: "missing host".into(),
++        })?;
++        let port = url
++            .port_or_known_default()
++            .unwrap_or(if secure { 443 } else { 80 });
++        let key: OriginKey = (secure, host.to_ascii_lowercase(), port);
++
++        let wire_req = self.serialize_request(url, host, port, secure, method, headers, body)?;
++
++        // Try a pooled keep-alive connection first; if stale, reconnect cleanly once.
++        if let Some(mut pooled) = self.take_pooled(&key) {
++            match self.send_and_read_response(url, method, &wire_req, &mut pooled) {
++                Ok((resp, keep_alive)) => {
++                    if keep_alive {
++                        self.put_pooled(key, pooled);
++                    }
++                    return Ok(resp);
++                }
++                Err(err) => {
++                    trace!(target: "network", "reconnecting after pooled connection closed: {err}");
++                }
++            }
++        }
++
++        let (stream, peer_ip) =
++            HttpStream::connect(secure, host, port, self.config.timeout.dur, &self.tls_cache)?;
++        let mut fresh = PooledStream {
++            reader: BufReader::with_capacity(32 * 1024, stream),
++            peer_ip,
++        };
++        let (resp, keep_alive) = self.send_and_read_response(url, method, &wire_req, &mut fresh)?;
++        if keep_alive {
++            self.put_pooled(key, fresh);
++        }
++        Ok(resp)
+     }
+ 
+-    /// Return an error if we're at the end of a timeout window, we haven't
+-    /// made enough progress.
+-    fn check_low_speed_timeout(&mut self) -> Option<Error> {
+-        // Make sure we've waited for the timeout duration
+-        if Instant::now().duration_since(self.low_speed_window_start) < self.timeout.dur {
+-            return None;
++    fn serialize_request(
++        &self,
++        url: &Url,
++        host: &str,
++        port: u16,
++        secure: bool,
++        method: &http::Method,
++        headers: &http::HeaderMap,
++        body: &[u8],
++    ) -> HttpResult<Vec<u8>> {
++        let mut path_and_query = url.path().to_string();
++        if path_and_query.is_empty() {
++            path_and_query.push('/');
++        }
++        if let Some(q) = url.query() {
++            path_and_query.push('?');
++            path_and_query.push_str(q);
+         }
+ 
+-        // Calculate how much we've transferred since the last check.
+-        let current = self.stats.dl_transferred.load(Ordering::Acquire);
+-        let transferred = current.saturating_sub(self.low_speed_window_initial);
+-        self.reset_low_speed_timeout();
+-        if transferred < self.timeout.low_speed_limit.into() {
+-            Some(Error::TooSlow {
+-                low_speed_limit: self.timeout.low_speed_limit,
+-                timeout_dur: self.timeout.dur,
+-                transferred,
+-            })
++        let default_port = if secure { 443 } else { 80 };
++        let host_hdr = if port == default_port {
++            host.to_string()
+         } else {
+-            None
++            format!("{host}:{port}")
++        };
++
++        let mut buf = Vec::with_capacity(512 + body.len());
++        write!(buf, "{} {} HTTP/1.1\r\n", method.as_str(), path_and_query).unwrap();
++        if !headers.contains_key(http::header::HOST) {
++            write!(buf, "Host: {host_hdr}\r\n").unwrap();
++        }
++        if !headers.contains_key(http::header::USER_AGENT) {
++            write!(buf, "User-Agent: {}\r\n", self.config.useragent).unwrap();
++        }
++        if !headers.contains_key(http::header::ACCEPT_ENCODING) {
++            buf.extend_from_slice(b"Accept-Encoding: gzip, deflate\r\n");
+         }
++        if !headers.contains_key(http::header::CONNECTION) {
++            buf.extend_from_slice(b"Connection: keep-alive\r\n");
++        }
++        if (!body.is_empty()
++            || matches!(*method, http::Method::POST | http::Method::PUT))
++            && !headers.contains_key(http::header::CONTENT_LENGTH)
++        {
++            write!(buf, "Content-Length: {}\r\n", body.len()).unwrap();
++        }
++
++        for (name, value) in headers {
++            let val_str = value.to_str().map_err(|_| Error::BadHeader {
++                name: name.to_string(),
++                bytes: value.as_bytes().to_owned(),
++            })?;
++            write!(buf, "{}: {}\r\n", name.as_str(), val_str).unwrap();
++        }
++        buf.extend_from_slice(b"\r\n");
++        buf.extend_from_slice(body);
++        Ok(buf)
+     }
+ 
+-    fn worker_loop(&mut self) {
+-        const INITIAL_DELAY: Duration = Duration::from_millis(1);
+-        let mut wait_backoff = INITIAL_DELAY;
+-        loop {
+-            // Start any pending work.
+-            while let Ok(msg) = self.incoming_work.try_recv() {
+-                self.enqueue_request(msg);
+-                wait_backoff = INITIAL_DELAY;
++    fn send_and_read_response(
++        &self,
++        url: &Url,
++        method: &http::Method,
++        wire_req: &[u8],
++        conn: &mut PooledStream,
++    ) -> HttpResult<(Response, bool)> {
++        conn.reader
++            .get_mut()
++            .write_all(wire_req)
++            .map_err(Error::from_io)?;
++        conn.reader.get_mut().flush().map_err(Error::from_io)?;
++
++        // Read response status + headers, skipping 1xx informational responses.
++        let (version_11, status, resp_headers) = loop {
++            let mut status_line = String::new();
++            let n = conn
++                .reader
++                .read_line(&mut status_line)
++                .map_err(Error::from_io)?;
++            if n == 0 {
++                return Err(Error::from_io(io::Error::new(
++                    io::ErrorKind::UnexpectedEof,
++                    "server closed connection before sending HTTP status line",
++                )));
+             }
+-
+-            match self.multi.perform() {
+-                Err(e) if e.is_call_perform() => {
+-                    // cURL states if you receive `is_call_perform`, this means that you should call `perform` again.
++            let trimmed = status_line.trim_end_matches(&['\r', '\n'][..]);
++            if trimmed.is_empty() {
++                continue;
++            }
++            let mut parts = trimmed.splitn(3, ' ');
++            let proto = parts.next().unwrap_or("");
++            let code_str = parts.next().unwrap_or("");
++            let code: u16 = code_str.parse().map_err(|_| Error::Protocol {
++                url: url.to_string(),
++                message: format!("malformed HTTP status line `{trimmed}`"),
++            })?;
++            let status = http::StatusCode::from_u16(code).map_err(|_| Error::Protocol {
++                url: url.to_string(),
++                message: format!("invalid HTTP status code `{code}`"),
++            })?;
++            let version_11 = proto.ends_with("/1.1");
++
++            let mut hdrs = http::HeaderMap::new();
++            loop {
++                let mut line = Vec::new();
++                let hn = conn
++                    .reader
++                    .read_until(b'\n', &mut line)
++                    .map_err(Error::from_io)?;
++                if hn == 0 {
++                    return Err(Error::from_io(io::Error::new(
++                        io::ErrorKind::UnexpectedEof,
++                        "unexpected EOF inside HTTP response headers",
++                    )));
+                 }
+-                Err(e) => {
+-                    self.fail_and_drain(&Error::Multi(e));
++                if line == b"\r\n" || line == b"\n" {
++                    break;
+                 }
+-                Ok(running) => {
+-                    self.multi.messages(|msg| {
+-                        let t = msg.token().expect("all handles have tokens");
+-                        trace!(token = t, "finish");
+-                        let Some((handle, sender)) = self.handles.remove(&t) else {
+-                            error!("missing entry {t} in handle table");
+-                            return;
+-                        };
+-                        let result = msg.result_for2(&handle).expect("handle must have a result");
+-                        let easy = self.multi.remove2(handle).expect("handle must be in multi");
+-                        let response = Self::process_response(easy);
+-                        let _ = sender.send(result.map(|()| response).map_err(Into::into));
+-                    });
++                if let Some((name, val)) = handle_http_header(&line)
++                    && let Ok(hname) = http::HeaderName::from_str(name)
++                    && let Ok(hval) = http::HeaderValue::from_bytes(val.as_bytes())
++                {
++                    hdrs.append(hname, hval);
++                }
++            }
+ 
+-                    if running > 0 {
+-                        // Check for low speed timeout.
+-                        if let Some(timeout_error) = self.check_low_speed_timeout() {
+-                            self.fail_and_drain(&timeout_error);
+-                            continue;
+-                        }
+-
+-                        let max_timeout = Duration::from_millis(1000);
+-                        let mut timeout = self
+-                            .multi
+-                            .get_timeout()
+-                            .ok()
+-                            .flatten()
+-                            .unwrap_or(max_timeout)
+-                            .min(max_timeout);
+-                        if timeout.is_zero() {
+-                            // curl said not to wait.
+-                            continue;
+-                        }
+-                        // Ideally we would use `Multi::poll` + a `MultiWaker` instead of `Multi::wait`
+-                        // to wake the thread when new work is queued. But it requires curl 7.68+,
+-                        // which is not available everywhere we support.
+-                        //
+-                        // Instead, we use an exponential backoff approach so that as long as requests
+-                        // are being queued, we poll quickly to allow the requests to be added sooner.
+-                        // Without this, we end up sitting in `Multi::wait` too long while new work is
+-                        // added to the channel.
+-                        //
+-                        // `get_timeout` says we should wait *at most* the timeout amount, so reducing
+-                        // the wait time is fine.
+-                        if wait_backoff < timeout {
+-                            wait_backoff *= 2;
+-                            timeout = wait_backoff
+-                        }
+-                        trace!(
+-                            pending = self.handles.len(),
+-                            timeout = timeout.as_millis(),
+-                            "curl wait"
+-                        );
+-                        if let Err(e) = self.multi.wait(&mut [], timeout) {
+-                            self.fail_and_drain(&Error::Multi(e));
+-                        }
+-                    } else {
+-                        // Block, waiting for more work
+-                        trace!("all work completed");
+-                        match self.incoming_work.recv() {
+-                            Ok(msg) => {
+-                                trace!("resuming work");
+-                                self.reset_low_speed_timeout();
+-                                self.enqueue_request(msg);
+-                                wait_backoff = INITIAL_DELAY;
+-                            }
+-                            Err(_) => {
+-                                // The sending channel is closed. Shut down the worker.
+-                                break;
+-                            }
+-                        }
++            if (100..200).contains(&code) && code != 101 {
++                continue;
++            }
++            break (version_11, status, hdrs);
++        };
++
++        let conn_hdr = resp_headers
++            .get(http::header::CONNECTION)
++            .and_then(|v| v.to_str().ok())
++            .unwrap_or("");
++        let mut keep_alive = if conn_hdr
++            .split(',')
++            .any(|t| t.trim().eq_ignore_ascii_case("close"))
++        {
++            false
++        } else if conn_hdr
++            .split(',')
++            .any(|t| t.trim().eq_ignore_ascii_case("keep-alive"))
++        {
++            true
++        } else {
++            version_11
++        };
++
++        let is_chunked = resp_headers
++            .get_all(http::header::TRANSFER_ENCODING)
++            .iter()
++            .filter_map(|v| v.to_str().ok())
++            .flat_map(|s| s.split(','))
++            .any(|t| t.trim().eq_ignore_ascii_case("chunked"));
++
++        let content_length: Option<usize> = resp_headers
++            .get(http::header::CONTENT_LENGTH)
++            .and_then(|v| v.to_str().ok())
++            .and_then(|s| s.trim().parse().ok());
++
++        let no_body = *method == http::Method::HEAD
++            || status == http::StatusCode::NO_CONTENT
++            || status == http::StatusCode::NOT_MODIFIED
++            || status.is_informational();
++
++        let raw_body = if no_body {
++            Vec::new()
++        } else if is_chunked {
++            self.read_chunked(&mut conn.reader, url)?
++        } else if let Some(len) = content_length {
++            self.read_exact_tracked(&mut conn.reader, len)?
++        } else {
++            keep_alive = false;
++            self.read_to_end_tracked(&mut conn.reader)?
++        };
++
++        let mut final_headers = resp_headers;
++        let decoded_body = if no_body || raw_body.is_empty() {
++            raw_body
++        } else {
++            let encoding = final_headers
++                .get(http::header::CONTENT_ENCODING)
++                .and_then(|v| v.to_str().ok())
++                .map(|s| s.trim().to_ascii_lowercase());
++            match encoding.as_deref() {
++                Some("gzip" | "x-gzip") => {
++                    let mut out = Vec::new();
++                    GzDecoder::new(raw_body.as_slice())
++                        .read_to_end(&mut out)
++                        .map_err(|e| Error::Protocol {
++                            url: url.to_string(),
++                            message: format!("invalid gzip response body: {e}"),
++                        })?;
++                    final_headers.remove(http::header::CONTENT_ENCODING);
++                    final_headers.remove(http::header::CONTENT_LENGTH);
++                    out
++                }
++                Some("deflate") => {
++                    let mut out = Vec::new();
++                    if ZlibDecoder::new(raw_body.as_slice())
++                        .read_to_end(&mut out)
++                        .is_err()
++                    {
++                        out.clear();
++                        DeflateDecoder::new(raw_body.as_slice())
++                            .read_to_end(&mut out)
++                            .map_err(|e| Error::Protocol {
++                                url: url.to_string(),
++                                message: format!("invalid deflate response body: {e}"),
++                            })?;
+                     }
++                    final_headers.remove(http::header::CONTENT_ENCODING);
++                    final_headers.remove(http::header::CONTENT_LENGTH);
++                    out
+                 }
++                _ => raw_body,
+             }
+-        }
++        };
++
++        let mut response = Response::new(decoded_body);
++        *response.status_mut() = status;
++        *response.headers_mut() = final_headers;
++        response.extensions_mut().insert(Extensions {
++            client_ip: conn.peer_ip.clone(),
++            effective_url: Some(url.to_string()),
++        });
++
++        Ok((response, keep_alive))
+     }
+ 
+-    /// Adds the request to the `Multi`, or send an error back through the channel.
+-    fn enqueue_request(&mut self, message: Message) {
+-        match self.multi.add2(message.easy) {
+-            Ok(mut handle) => {
+-                self.token = self.token.wrapping_add(1);
+-                handle.set_token(self.token).ok();
+-                self.handles.insert(self.token, (handle, message.sender));
++    fn read_exact_tracked<R: Read>(&self, reader: &mut R, len: usize) -> HttpResult<Vec<u8>> {
++        let mut out = Vec::with_capacity(len.min(1024 * 1024));
++        self.stats
++            .dl_remaining
++            .fetch_add(len as i64, Ordering::Release);
++        struct Guard<'a>(&'a Stats, i64);
++        impl Drop for Guard<'_> {
++            fn drop(&mut self) {
++                if self.1 > 0 {
++                    self.0.dl_remaining.fetch_sub(self.1, Ordering::Release);
++                }
+             }
+-            Err(e) => {
+-                let _ = message.sender.send(Err(e.into()));
++        }
++        let mut guard = Guard(&self.stats, len as i64);
++        let mut chunk = [0u8; 16384];
++        let mut left = len;
++        while left > 0 {
++            let want = left.min(chunk.len());
++            let n = reader.read(&mut chunk[..want]).map_err(Error::from_io)?;
++            if n == 0 {
++                return Err(Error::from_io(io::Error::new(
++                    io::ErrorKind::UnexpectedEof,
++                    "truncated HTTP body",
++                )));
+             }
++            out.extend_from_slice(&chunk[..n]);
++            left -= n;
++            guard.1 -= n as i64;
++            self.stats
++                .dl_remaining
++                .fetch_sub(n as i64, Ordering::Release);
++            self.stats
++                .dl_transferred
++                .fetch_add(n as u64, Ordering::Release);
+         }
++        Ok(out)
+     }
+-}
+ 
+-/// Interface that cURL (`Easy2`) uses to make progress.
+-struct Collector {
+-    /// The response being built
+-    response: Response,
+-    /// The body to transmit
+-    request_body: Cursor<Vec<u8>>,
+-    /// Whether we're in debug mode
+-    debug: bool,
+-    /// Global transfer statistics.
+-    global_stats: Arc<Stats>,
+-    /// How much has this particular transfer added to global `dl_remaining` stats.
+-    dl_remaining_delta: i64,
+-}
++    fn read_to_end_tracked<R: Read>(&self, reader: &mut R) -> HttpResult<Vec<u8>> {
++        let mut out = Vec::new();
++        let mut chunk = [0u8; 16384];
++        loop {
++            let n = reader.read(&mut chunk).map_err(Error::from_io)?;
++            if n == 0 {
++                break;
++            }
++            out.extend_from_slice(&chunk[..n]);
++            self.stats
++                .dl_transferred
++                .fetch_add(n as u64, Ordering::Release);
++        }
++        Ok(out)
++    }
+ 
+-impl Collector {
+-    fn new(stats: Arc<Stats>) -> Self {
+-        Collector {
+-            response: Response::new(Vec::new()),
+-            request_body: Cursor::new(Vec::new()),
+-            debug: false,
+-            global_stats: stats,
+-            dl_remaining_delta: 0,
++    fn read_chunked<R: BufRead>(&self, reader: &mut R, url: &Url) -> HttpResult<Vec<u8>> {
++        let mut out = Vec::new();
++        loop {
++            let mut size_line = String::new();
++            let n = reader.read_line(&mut size_line).map_err(Error::from_io)?;
++            if n == 0 {
++                return Err(Error::from_io(io::Error::new(
++                    io::ErrorKind::UnexpectedEof,
++                    "unexpected EOF in chunked body",
++                )));
++            }
++            let hex = size_line
++                .trim_end_matches(&['\r', '\n'][..])
++                .split(';')
++                .next()
++                .unwrap_or("")
++                .trim();
++            let chunk_len = usize::from_str_radix(hex, 16).map_err(|_| Error::Protocol {
++                url: url.to_string(),
++                message: format!("invalid chunk size `{hex}`"),
++            })?;
++            if chunk_len == 0 {
++                // Drain trailers up to empty CRLF line.
++                loop {
++                    let mut trailer = Vec::new();
++                    let tn = reader
++                        .read_until(b'\n', &mut trailer)
++                        .map_err(Error::from_io)?;
++                    if tn == 0 || trailer == b"\r\n" || trailer == b"\n" {
++                        break;
++                    }
++                }
++                break;
++            }
++            let piece = self.read_exact_tracked(reader, chunk_len)?;
++            out.extend_from_slice(&piece);
++            let mut crlf = [0u8; 2];
++            reader.read_exact(&mut crlf).map_err(Error::from_io)?;
+         }
++        Ok(out)
+     }
+ }
+ 
+-impl Handler for Collector {
+-    fn write(&mut self, data: &[u8]) -> Result<usize, WriteError> {
+-        self.response.body_mut().extend_from_slice(data);
+-        self.global_stats
+-            .dl_transferred
+-            .fetch_add(data.len() as u64, Ordering::Release);
+-        Ok(data.len())
+-    }
++pub struct Client {
++    channel: Option<mpsc::Sender<Message>>,
++    workers: Vec<JoinHandle<()>>,
++    inner: Arc<InnerClient>,
++}
+ 
+-    fn header(&mut self, data: &[u8]) -> bool {
+-        if let Some((name, value)) = handle_http_header(data)
+-            && let Ok(name) = http::HeaderName::from_str(name)
+-            && let Ok(value) = http::HeaderValue::from_str(value)
+-        {
+-            self.response.headers_mut().append(name, value);
++impl Client {
++    pub fn new(handle_config: HandleConfiguration) -> Client {
++        let stats = Arc::new(Stats::default());
++        let inner = Arc::new(InnerClient {
++            config: handle_config,
++            stats,
++            tls_cache: ClientCache::new(),
++            pool: Mutex::new(HashMap::default()),
++        });
++        let (tx, rx) = mpsc::channel::<Message>();
++        let rx = Arc::new(Mutex::new(rx));
++        let mut workers = Vec::with_capacity(WORKER_THREADS);
++        for _ in 0..WORKER_THREADS {
++            let rx_clone = rx.clone();
++            let inner_clone = inner.clone();
++            workers.push(std::thread::spawn(move || {
++                loop {
++                    let msg = {
++                        let guard = rx_clone.lock().unwrap_or_else(|e| e.into_inner());
++                        guard.recv()
++                    };
++                    let Ok(msg) = msg else {
++                        break;
++                    };
++                    let res = inner_clone.execute(msg.request);
++                    let _ = msg.sender.send(res);
++                }
++            }));
++        }
++        Client {
++            channel: Some(tx),
++            workers,
++            inner,
+         }
+-        true
+     }
+ 
+-    fn read(&mut self, data: &mut [u8]) -> Result<usize, curl::easy::ReadError> {
+-        Ok(self.request_body.read(data).unwrap())
++    pub fn request_blocking(&self, request: Request) -> HttpResult<Response> {
++        self.inner.execute(request)
+     }
+ 
+-    fn debug(&mut self, kind: InfoType, data: &[u8]) {
+-        if self.debug {
+-            super::http::debug(kind, data);
+-        }
++    pub async fn request(&self, request: Request) -> HttpResult<Response> {
++        let (sender, receiver) = oneshot::channel();
++        self.channel
++            .as_ref()
++            .unwrap()
++            .send(Message { request, sender })
++            .unwrap();
++        receiver.await.unwrap()
+     }
+ 
+-    fn progress(&mut self, dltotal: f64, dlnow: f64, _ultotal: f64, _ulnow: f64) -> bool {
+-        if dlnow > dltotal {
+-            return true;
+-        }
+-        let dl_total = dltotal as i64;
+-        let dl_current = dlnow as i64;
+-
+-        let remaining = dl_total - dl_current;
+-
+-        self.global_stats
++    pub fn bytes_pending(&self) -> u64 {
++        self.inner
++            .stats
+             .dl_remaining
+-            .fetch_add(remaining - self.dl_remaining_delta, Ordering::Release);
+-        self.dl_remaining_delta = remaining;
+-        true
++            .load(Ordering::Acquire)
++            .max(0) as u64
+     }
+ }
+ 
+-impl Drop for Collector {
++impl Drop for Client {
+     fn drop(&mut self) {
+-        // Zero out this transfer's contribution to the global dl_remaining.
+-        self.global_stats
+-            .dl_remaining
+-            .fetch_add(-self.dl_remaining_delta, Ordering::Release);
++        drop(self.channel.take());
++        for handle in self.workers.drain(..) {
++            let _ = handle.join();
++        }
++    }
++}
++
++impl std::fmt::Debug for Client {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("http_async::Client").finish()
+     }
+ }
+ 
+-/// Additional fields on an [`http::Response`].
+ #[derive(Clone)]
+ struct Extensions {
+     client_ip: Option<String>,
+@@ -536,17 +908,14 @@ impl ResponsePartsExtensions for Response {
+     }
+ }
+ 
+-/// Splits HTTP `HEADER: VALUE` to a tuple.
+ fn handle_http_header(buf: &[u8]) -> Option<(&str, &str)> {
+     if buf.is_empty() {
+         return None;
+     }
+     let buf = std::str::from_utf8(buf).ok()?.trim_end();
+-    // Don't let server sneak extra lines anywhere.
+     if buf.contains('\n') {
+         return None;
+     }
+     let (tag, value) = buf.split_once(':')?;
+-    let value = value.trim();
+-    Some((tag, value))
++    Some((tag.trim(), value.trim()))
+ }
+diff --git a/src/util/network/mod.rs b/src/util/network/mod.rs
+index bb20ffa..309dc63 100644
+--- a/src/util/network/mod.rs
++++ b/src/util/network/mod.rs
+@@ -31,52 +31,3 @@ impl<T> PollExt<T> for Poll<T> {
+         }
+     }
+ }
+-
+-/// When dynamically linked against libcurl, we want to ignore some failures
+-/// when using old versions that don't support certain features.
+-#[macro_export]
+-macro_rules! try_old_curl {
+-    ($e:expr, $msg:expr) => {
+-        let result = $e;
+-        if cfg!(target_os = "macos") {
+-            if let Err(e) = result {
+-                ::tracing::warn!(target: "network", "ignoring libcurl {} error: {}", $msg, e);
+-            }
+-        } else {
+-            if let Err(e) = &result {
+-                ::tracing::error!(target: "network", "failed to enable {}, is curl not built right? error: {}", $msg, e);
+-            }
+-            result?;
+-        }
+-    };
+-}
+-
+-/// Enable HTTP/2 and pipewait to be used as it'll allow true multiplexing
+-/// which makes downloads much faster.
+-///
+-/// Currently Cargo requests the `http2` feature of the `curl` crate which
+-/// means it should always be built in. On OSX, however, we ship cargo still
+-/// linked against the system libcurl. Building curl with ALPN support for
+-/// HTTP/2 requires newer versions of OSX (the SecureTransport API) than we
+-/// want to ship Cargo for. By linking Cargo against the system libcurl then
+-/// older curl installations won't use HTTP/2 but newer ones will. All that to
+-/// basically say we ignore errors here on OSX, but consider this a fatal error
+-/// to not activate HTTP/2 on all other platforms.
+-///
+-/// `pipewait` is an option which indicates that if there's a bunch of parallel
+-/// requests to the same host they all wait until the pipelining status of the
+-/// host is known. This means that we won't initiate dozens of connections but
+-/// rather only one. Once the main one is opened we realized that pipelining is
+-/// possible and multiplexing is possible. All in all this reduces the number
+-/// of connections down to a more manageable state.
+-#[macro_export]
+-macro_rules! try_old_curl_http2_pipewait {
+-    ($multiplexing:expr, $handle:expr) => {
+-        if $multiplexing {
+-            $crate::try_old_curl!($handle.http_version(curl::easy::HttpVersion::V2), "HTTP/2");
+-        } else {
+-            $handle.http_version(curl::easy::HttpVersion::V11)?;
+-        }
+-        $crate::try_old_curl!($handle.pipewait(true), "pipewait");
+-    };
+-}
+diff --git a/src/util/network/proxy.rs b/src/util/network/proxy.rs
+index 44786bb..88b01b0 100644
+--- a/src/util/network/proxy.rs
++++ b/src/util/network/proxy.rs
+@@ -3,40 +3,14 @@
+ use crate::context::CargoHttpConfig;
+ use crate::context::GlobalContext;
+ 
+-/// Proxy environment variables that are picked up by libcurl.
+-const LIBCURL_HTTP_PROXY_ENVS: [&str; 4] =
+-    ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY"];
++const HTTP_PROXY_ENVS: [&str; 4] = ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY"];
+ 
+-/// Finds an explicit HTTP proxy if one is available.
+-///
+-/// Favor [Cargo's `http.proxy`], then [Git's `http.proxy`].
+-/// Proxies specified via environment variables are picked up by libcurl.
+-/// See [`LIBCURL_HTTP_PROXY_ENVS`].
+-///
+-/// [Cargo's `http.proxy`]: https://doc.rust-lang.org/nightly/cargo/reference/config.html#httpproxy
+-/// [Git's `http.proxy`]: https://git-scm.com/docs/git-config#Documentation/git-config.txt-httpproxy
++/// Finds an explicit HTTP proxy if one is configured in Cargo.
+ pub fn http_proxy(http: &CargoHttpConfig) -> Option<String> {
+-    if let Some(s) = &http.proxy {
+-        return Some(s.into());
+-    }
+-    git2::Config::open_default()
+-        .and_then(|cfg| cfg.get_string("http.proxy"))
+-        .ok()
++    http.proxy.as_ref().cloned()
+ }
+ 
+ /// Determine if an http proxy exists.
+-///
+-/// Checks the following for existence, in order:
+-///
+-/// * Cargo's `http.proxy`
+-/// * Git's `http.proxy`
+-/// * `http_proxy` env var
+-/// * `HTTP_PROXY` env var
+-/// * `https_proxy` env var
+-/// * `HTTPS_PROXY` env var
+ pub fn http_proxy_exists(http: &CargoHttpConfig, gctx: &GlobalContext) -> bool {
+-    http_proxy(http).is_some()
+-        || LIBCURL_HTTP_PROXY_ENVS
+-            .iter()
+-            .any(|v| gctx.get_env(v).is_ok())
++    http_proxy(http).is_some() || HTTP_PROXY_ENVS.iter().any(|v| gctx.get_env(v).is_ok())
+ }
+diff --git a/src/util/network/retry.rs b/src/util/network/retry.rs
+index 2dfe117..f0a6412 100644
+--- a/src/util/network/retry.rs
++++ b/src/util/network/retry.rs
+@@ -186,37 +186,8 @@ impl<'a> Retry<'a> {
+ }
+ 
+ fn maybe_spurious(err: &Error) -> bool {
+-    fn maybe_spurious_curl(curl_err: &curl::Error) -> bool {
+-        curl_err.is_couldnt_connect()
+-            || curl_err.is_couldnt_resolve_proxy()
+-            || curl_err.is_couldnt_resolve_host()
+-            || curl_err.is_operation_timedout()
+-            || curl_err.is_recv_error()
+-            || curl_err.is_send_error()
+-            || curl_err.is_http2_error()
+-            || curl_err.is_http2_stream_error()
+-            || curl_err.is_ssl_connect_error()
+-            || curl_err.is_partial_file()
+-    }
+     if let Some(async_http_error) = err.downcast_ref::<http_async::Error>() {
+-        match async_http_error {
+-            http_async::Error::Easy(error) => return maybe_spurious_curl(error),
+-            http_async::Error::TooSlow { .. } => return true,
+-            http_async::Error::Multi(_) => {}
+-            http_async::Error::BadHeader { .. } => {}
+-        }
+-    }
+-    if let Some(git_err) = err.downcast_ref::<git2::Error>() {
+-        match git_err.class() {
+-            git2::ErrorClass::Net
+-            | git2::ErrorClass::Os
+-            | git2::ErrorClass::Zlib
+-            | git2::ErrorClass::Http => return git_err.code() != git2::ErrorCode::Certificate,
+-            _ => (),
+-        }
+-    }
+-    if let Some(curl_err) = err.downcast_ref::<curl::Error>() {
+-        if maybe_spurious_curl(curl_err) {
++        if async_http_error.is_spurious() {
+             return true;
+         }
+     }
+@@ -225,15 +196,6 @@ fn maybe_spurious(err: &Error) -> bool {
+             return true;
+         }
+     }
+-
+-    use gix::protocol::transport::IsSpuriousError;
+-
+-    if let Some(err) = err.downcast_ref::<crate::sources::git::fetch::Error>() {
+-        if err.is_spurious() {
+-            return true;
+-        }
+-    }
+-
+     if let Some(err) = err.downcast_ref::<GitCliError>() {
+         if err.is_spurious() {
+             return true;
+@@ -369,13 +331,6 @@ fn default_retry_schedule() {
+     }
+ }
+ 
+-#[test]
+-fn curle_http2_stream_is_spurious() {
+-    let code = curl_sys::CURLE_HTTP2_STREAM;
+-    let err = curl::Error::new(code);
+-    assert!(maybe_spurious(&err.into()));
+-}
+-
+ #[test]
+ fn retry_after_parsing() {
+     use cargo_util_terminal::Shell;

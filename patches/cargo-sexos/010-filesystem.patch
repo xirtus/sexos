@@ -1,0 +1,2919 @@
+diff --git a/crates/cargo-util/Cargo.toml b/crates/cargo-util/Cargo.toml
+index 531650a..2866102 100644
+--- a/crates/cargo-util/Cargo.toml
++++ b/crates/cargo-util/Cargo.toml
+@@ -21,6 +21,9 @@ tempfile.workspace = true
+ tracing.workspace = true
+ walkdir.workspace = true
+ 
++[target.'cfg(target_os = "hermit")'.dependencies]
++sex-std = { path = "../../sexos-tree/crates/sex-std" }
++
+ [target.'cfg(target_os = "macos")'.dependencies]
+ core-foundation.workspace = true
+ 
+diff --git a/crates/cargo-util/src/paths.rs b/crates/cargo-util/src/paths.rs
+index 28f77d6..f1fdb6b 100644
+--- a/crates/cargo-util/src/paths.rs
++++ b/crates/cargo-util/src/paths.rs
+@@ -11,14 +11,52 @@ use std::iter;
+ use std::path::{Component, Path, PathBuf};
+ use tempfile::Builder as TempFileBuilder;
+ 
++/// Splits a `PATH`-style environment variable safely on all platforms,
++/// including SexOS (`target_os = "hermit"`) where `std::env::split_paths` panics.
++pub fn split_paths<T: AsRef<OsStr> + ?Sized>(unparsed: &T) -> Vec<PathBuf> {
++    #[cfg(any(unix, windows))]
++    {
++        env::split_paths(unparsed).collect()
++    }
++    #[cfg(not(any(unix, windows)))]
++    {
++        let s = unparsed.as_ref().to_string_lossy();
++        if s.is_empty() {
++            return Vec::new();
++        }
++        s.split(':').map(PathBuf::from).collect()
++    }
++}
++
+ /// Joins paths into a string suitable for the `PATH` environment variable.
+ ///
+ /// This is equivalent to [`std::env::join_paths`], but includes a more
+-/// detailed error message. The given `env` argument is the name of the
+-/// environment variable this is will be used for, which is included in the
+-/// error message.
++/// detailed error message and supports SexOS (`target_os = "hermit"`).
+ pub fn join_paths<T: AsRef<OsStr>>(paths: &[T], env: &str) -> Result<OsString> {
+-    env::join_paths(paths.iter()).with_context(|| {
++    let joined: Result<OsString, ()> = {
++        #[cfg(any(unix, windows))]
++        {
++            env::join_paths(paths.iter()).map_err(|_| ())
++        }
++        #[cfg(not(any(unix, windows)))]
++        {
++            let mut out = OsString::new();
++            let mut ok = true;
++            for (i, p) in paths.iter().enumerate() {
++                let bytes = p.as_ref().as_encoded_bytes();
++                if bytes.contains(&b':') {
++                    ok = false;
++                    break;
++                }
++                if i > 0 {
++                    out.push(":");
++                }
++                out.push(p.as_ref());
++            }
++            if ok { Ok(out) } else { Err(()) }
++        }
++    };
++    joined.map_err(|_| {
+         let mut message = format!(
+             "failed to join paths from `${env}` together\n\n\
+              Check if any of path segments listed below contain an \
+@@ -29,7 +67,7 @@ pub fn join_paths<T: AsRef<OsStr>>(paths: &[T], env: &str) -> Result<OsString> {
+             write!(&mut message, "\n    {:?}", Path::new(path)).unwrap();
+         }
+ 
+-        message
++        anyhow::anyhow!(message)
+     })
+ }
+ 
+@@ -68,7 +106,7 @@ pub fn dylib_path_envvar() -> &'static str {
+ /// will need to be dealt with.
+ pub fn dylib_path() -> Vec<PathBuf> {
+     match env::var_os(dylib_path_envvar()) {
+-        Some(var) => env::split_paths(&var).collect(),
++        Some(var) => split_paths(&var),
+         None => Vec::new(),
+     }
+ }
+@@ -121,8 +159,15 @@ pub fn normalize_path(path: &Path) -> PathBuf {
+ /// Returns an error if it cannot be found.
+ pub fn resolve_executable(exec: &Path) -> Result<PathBuf> {
+     if exec.components().count() == 1 {
++        #[cfg(target_os = "hermit")]
++        {
++            let bin = Path::new("/bin").join(exec);
++            if env::var_os("PATH").is_none() {
++                return Ok(bin);
++            }
++        }
+         let paths = env::var_os("PATH").ok_or_else(|| anyhow::format_err!("no PATH"))?;
+-        let candidates = env::split_paths(&paths).flat_map(|path| {
++        let candidates = split_paths(&paths).into_iter().flat_map(|path| {
+             let candidate = path.join(&exec);
+             let with_exe = if env::consts::EXE_EXTENSION.is_empty() {
+                 None
+@@ -136,7 +181,12 @@ pub fn resolve_executable(exec: &Path) -> Result<PathBuf> {
+                 return Ok(candidate);
+             }
+         }
++        #[cfg(target_os = "hermit")]
++        {
++            return Ok(Path::new("/bin").join(exec));
++        }
+ 
++        #[cfg(not(target_os = "hermit"))]
+         anyhow::bail!("no executable for `{}` found in PATH", exec.display())
+     } else {
+         Ok(exec.into())
+@@ -235,6 +285,47 @@ pub fn write_atomic<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, contents: C) -> Res
+     Ok(())
+ }
+ 
++/// Truncates or extends a file's length on all platforms (including SexOS
++/// `target_os = "hermit"`, where `std::fs::File::set_len` returns `Unsupported`).
++pub fn set_file_len(file: &File, len: u64) -> io::Result<()> {
++    #[cfg(target_os = "hermit")]
++    {
++        use sex_std::fs::FileExt;
++        return file.truncate(len);
++    }
++    #[cfg(not(target_os = "hermit"))]
++    {
++        file.set_len(len)
++    }
++}
++
++/// Renames `from` to `to` atomically, using `sex_std::fs::rename` on SexOS.
++pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> {
++    let from = from.as_ref();
++    let to = to.as_ref();
++    #[cfg(target_os = "hermit")]
++    {
++        return sex_std::fs::rename(from, to);
++    }
++    #[cfg(not(target_os = "hermit"))]
++    {
++        fs::rename(from, to)
++    }
++}
++
++/// Reads directory entries, treating Hermit std's `raw_os_error() == Some(0)` on
++/// an empty folder as an empty directory instead of an I/O error.
++pub fn read_dir_entries<P: AsRef<Path>>(path: P) -> io::Result<Vec<fs::DirEntry>> {
++    #[cfg(target_os = "hermit")]
++    {
++        return sex_std::fs::read_dir(path.as_ref());
++    }
++    #[cfg(not(target_os = "hermit"))]
++    {
++        fs::read_dir(path.as_ref())?.collect()
++    }
++}
++
+ /// Equivalent to [`write()`], but does not write anything if the file contents
+ /// are identical to the given contents.
+ pub fn write_if_changed<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, contents: C) -> Result<()> {
+@@ -248,7 +339,7 @@ pub fn write_if_changed<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, contents: C) ->
+         let mut orig = Vec::new();
+         f.read_to_end(&mut orig)?;
+         if orig != contents {
+-            f.set_len(0)?;
++            set_file_len(&f, 0)?;
+             f.seek(io::SeekFrom::Start(0))?;
+             f.write_all(contents)?;
+         }
+@@ -396,7 +487,7 @@ pub fn path2bytes(path: &Path) -> Result<&[u8]> {
+         use std::os::unix::prelude::*;
+         Ok(path.as_os_str().as_bytes())
+     }
+-    #[cfg(windows)]
++    #[cfg(not(unix))]
+     {
+         match path.as_os_str().to_str() {
+             Some(s) => Ok(s.as_bytes()),
+@@ -415,7 +506,7 @@ pub fn bytes2path(bytes: &[u8]) -> Result<PathBuf> {
+         use std::os::unix::prelude::*;
+         Ok(PathBuf::from(OsStr::from_bytes(bytes)))
+     }
+-    #[cfg(windows)]
++    #[cfg(not(unix))]
+     {
+         use std::str;
+         match str::from_utf8(bytes) {
+@@ -489,10 +580,11 @@ fn _create_dir_all(p: &Path) -> Result<()> {
+ /// This does *not* follow symlinks.
+ pub fn remove_dir_all<P: AsRef<Path>>(p: P) -> Result<()> {
+     _remove_dir_all(p.as_ref()).or_else(|prev_err| {
+-        // `std::fs::remove_dir_all` is highly specialized for different platforms
+-        // and may be more reliable than a simple walk. We try the walk first in
+-        // order to report more detailed errors.
+-        fs::remove_dir_all(p.as_ref()).with_context(|| {
++        #[cfg(target_os = "hermit")]
++        let fallback = sex_std::fs::remove_dir_all(p.as_ref());
++        #[cfg(not(target_os = "hermit"))]
++        let fallback = fs::remove_dir_all(p.as_ref());
++        fallback.with_context(|| {
+             format!(
+                 "{:?}\n\nError: failed to remove directory `{}`",
+                 prev_err,
+@@ -506,11 +598,9 @@ fn _remove_dir_all(p: &Path) -> Result<()> {
+     if symlink_metadata(p)?.is_symlink() {
+         return remove_file(p);
+     }
+-    let entries = p
+-        .read_dir()
++    let entries = read_dir_entries(p)
+         .with_context(|| format!("failed to read directory `{}`", p.display()))?;
+     for entry in entries {
+-        let entry = entry?;
+         let path = entry.path();
+         if entry.file_type()?.is_dir() {
+             remove_dir_all(&path)?;
+@@ -630,6 +720,13 @@ fn _link_or_copy(src: &Path, dst: &Path) -> Result<()> {
+         // is only used for .dSYM directories on macos, but this shouldn't be
+         // accidentally relied upon.
+         use std::os::windows::fs::symlink_dir as symlink;
++        #[cfg(not(any(unix, windows)))]
++        fn symlink(_src: &Path, _dst: &Path) -> io::Result<()> {
++            Err(io::Error::new(
++                io::ErrorKind::Unsupported,
++                "directory symlinks are unsupported",
++            ))
++        }
+ 
+         let dst_dir = dst.parent().unwrap();
+         let src = if src.starts_with(dst_dir) {
+@@ -640,26 +737,12 @@ fn _link_or_copy(src: &Path, dst: &Path) -> Result<()> {
+         symlink(src, dst)
+     } else {
+         if cfg!(target_os = "macos") {
+-            // There seems to be a race condition with APFS when hard-linking
+-            // binaries. Gatekeeper does not have signing or hash information
+-            // stored in kernel when running the process. Therefore killing it.
+-            // This problem does not appear when copying files as kernel has
+-            // time to process it. Note that: fs::copy on macos is using
+-            // CopyOnWrite (syscall fclonefileat) which should be as fast as
+-            // hardlinking. See these issues for the details:
+-            //
+-            // * https://github.com/rust-lang/cargo/issues/7821
+-            // * https://github.com/rust-lang/cargo/issues/10060
+             fs::copy(src, dst).map_or_else(
+                 |e| {
+                     if e.raw_os_error()
+                         .map_or(false, |os_err| os_err == 35 /* libc::EAGAIN */)
+                     {
+                         tracing::info!("copy failed {e:?}. falling back to fs::hard_link");
+-
+-                        // Working around an issue copying too fast with zfs (probably related to
+-                        // https://github.com/openzfsonosx/zfs/issues/809)
+-                        // See https://github.com/rust-lang/cargo/issues/13838
+                         fs::hard_link(src, dst)
+                     } else {
+                         Err(e)
+@@ -667,6 +750,8 @@ fn _link_or_copy(src: &Path, dst: &Path) -> Result<()> {
+                 },
+                 |_| Ok(()),
+             )
++        } else if cfg!(target_os = "hermit") {
++            raw_copy_file(src, dst).map(|_| ())
+         } else {
+             fs::hard_link(src, dst)
+         }
+@@ -674,7 +759,7 @@ fn _link_or_copy(src: &Path, dst: &Path) -> Result<()> {
+     link_result
+         .or_else(|err| {
+             tracing::debug!("link failed {}. falling back to fs::copy", err);
+-            fs::copy(src, dst).map(|_| ())
++            raw_copy_file(src, dst).map(|_| ())
+         })
+         .with_context(|| {
+             format!(
+@@ -686,13 +771,24 @@ fn _link_or_copy(src: &Path, dst: &Path) -> Result<()> {
+     Ok(())
+ }
+ 
++fn raw_copy_file(from: &Path, to: &Path) -> io::Result<u64> {
++    #[cfg(target_os = "hermit")]
++    {
++        return sex_std::fs::copy(from, to);
++    }
++    #[cfg(not(target_os = "hermit"))]
++    {
++        fs::copy(from, to)
++    }
++}
++
+ /// Copies a file from one location to another.
+ ///
+ /// Equivalent to [`std::fs::copy`] with better error messages.
+ pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> Result<u64> {
+     let from = from.as_ref();
+     let to = to.as_ref();
+-    fs::copy(from, to)
++    raw_copy_file(from, to)
+         .with_context(|| format!("failed to copy `{}` to `{}`", from.display(), to.display()))
+ }
+ 
+@@ -723,12 +819,17 @@ pub fn strip_prefix_canonical(
+     path: impl AsRef<Path>,
+     base: impl AsRef<Path>,
+ ) -> Result<PathBuf, std::path::StripPrefixError> {
+-    // Not all filesystems support canonicalize. Just ignore if it doesn't work.
+-    let safe_canonicalize = |path: &Path| match path.canonicalize() {
+-        Ok(p) => p,
+-        Err(e) => {
+-            tracing::warn!("cannot canonicalize {:?}: {:?}", path, e);
+-            path.to_path_buf()
++    let safe_canonicalize = |path: &Path| {
++        #[cfg(target_os = "hermit")]
++        let res = sex_std::fs::canonicalize(path);
++        #[cfg(not(target_os = "hermit"))]
++        let res = path.canonicalize();
++        match res {
++            Ok(p) => p,
++            Err(e) => {
++                tracing::warn!("cannot canonicalize {:?}: {:?}", path, e);
++                normalize_path(path)
++            }
+         }
+     };
+     let canon_path = safe_canonicalize(path.as_ref());
+@@ -772,7 +873,7 @@ pub fn create_dir_all_excluded_from_backups_atomic(p: impl AsRef<Path>) -> Resul
+     // hence the check below to follow the existing behavior. If we get an error at
+     // rename() and suddenly the directory (which didn't exist a moment earlier) exists
+     // we can infer from it's another cargo process doing work.
+-    if let Err(e) = fs::rename(tempdir.path(), path) {
++    if let Err(e) = rename(tempdir.path(), path) {
+         if !path.exists() {
+             return Err(anyhow::Error::from(e))
+                 .with_context(|| format!("failed to create directory `{}`", path.display()));
+diff --git a/crates/cargo-util/src/process_builder.rs b/crates/cargo-util/src/process_builder.rs
+index 2b9a735..b8ffd1f 100644
+--- a/crates/cargo-util/src/process_builder.rs
++++ b/crates/cargo-util/src/process_builder.rs
+@@ -455,9 +455,26 @@ impl ProcessBuilder {
+     fn build_command_with_argfile(&self) -> io::Result<(Command, NamedTempFile)> {
+         use std::io::Write as _;
+ 
+-        let mut tmp = tempfile::Builder::new()
+-            .prefix("cargo-argfile.")
+-            .tempfile()?;
++        let mut tmp = {
++            #[cfg(target_os = "hermit")]
++            {
++                if let Some(cwd) = self.get_cwd().filter(|p| p.is_dir()) {
++                    tempfile::Builder::new()
++                        .prefix("cargo-argfile.")
++                        .tempfile_in(cwd)?
++                } else {
++                    tempfile::Builder::new()
++                        .prefix("cargo-argfile.")
++                        .tempfile()?
++                }
++            }
++            #[cfg(not(target_os = "hermit"))]
++            {
++                tempfile::Builder::new()
++                    .prefix("cargo-argfile.")
++                    .tempfile()?
++            }
++        };
+ 
+         let mut arg = OsString::from("@");
+         arg.push(tmp.path());
+@@ -515,6 +532,7 @@ impl ProcessBuilder {
+                 }
+             }
+         }
++        #[cfg(any(unix, windows))]
+         if let Some(ref c) = self.jobserver {
+             c.configure(&mut command);
+         }
+@@ -620,6 +638,21 @@ mod imp {
+     }
+ }
+ 
++#[cfg(not(any(unix, windows)))]
++mod imp {
++    use super::ProcessBuilder;
++    use anyhow::Result;
++    use std::io;
++
++    pub fn exec_replace(process_builder: &ProcessBuilder) -> Result<()> {
++        process_builder.exec()
++    }
++
++    pub fn command_line_too_big(err: &io::Error) -> bool {
++        err.kind() == io::ErrorKind::ArgumentListTooLong || err.raw_os_error() == Some(7)
++    }
++}
++
+ #[cfg(windows)]
+ mod imp {
+     use super::{ProcessBuilder, ProcessError};
+diff --git a/crates/cargo-util/src/process_error.rs b/crates/cargo-util/src/process_error.rs
+index 9b4a38c..bc794ea 100644
+--- a/crates/cargo-util/src/process_error.rs
++++ b/crates/cargo-util/src/process_error.rs
+@@ -138,6 +138,11 @@ pub fn exit_status_to_string(status: ExitStatus) -> String {
+         }
+     }
+ 
++    #[cfg(not(any(unix, windows)))]
++    fn status_to_string(status: ExitStatus) -> String {
++        status.to_string()
++    }
++
+     #[cfg(windows)]
+     fn status_to_string(status: ExitStatus) -> String {
+         use windows_sys::Win32::Foundation::*;
+diff --git a/crates/cargo-util/src/read2.rs b/crates/cargo-util/src/read2.rs
+index 447c534..8af24f7 100644
+--- a/crates/cargo-util/src/read2.rs
++++ b/crates/cargo-util/src/read2.rs
+@@ -81,6 +81,104 @@ mod imp {
+     }
+ }
+ 
++#[cfg(not(any(unix, windows)))]
++mod imp {
++    use std::io::{self, Read};
++    use std::process::{ChildStderr, ChildStdout};
++    use std::sync::mpsc;
++    use std::thread;
++
++    pub fn read2(
++        mut out_pipe: ChildStdout,
++        mut err_pipe: ChildStderr,
++        data: &mut dyn FnMut(bool, &mut Vec<u8>, bool),
++    ) -> io::Result<()> {
++        enum Msg {
++            Chunk(bool, Vec<u8>),
++            Eof(bool),
++            Err(io::Error),
++        }
++
++        let (tx, rx) = mpsc::channel::<Msg>();
++        let tx_err = tx.clone();
++
++        thread::scope(|s| {
++            s.spawn(move || {
++                let mut buf = [0u8; 8192];
++                loop {
++                    match out_pipe.read(&mut buf) {
++                        Ok(0) => {
++                            let _ = tx.send(Msg::Eof(true));
++                            break;
++                        }
++                        Ok(n) => {
++                            if tx.send(Msg::Chunk(true, buf[..n].to_vec())).is_err() {
++                                break;
++                            }
++                        }
++                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
++                        Err(e) => {
++                            let _ = tx.send(Msg::Err(e));
++                            break;
++                        }
++                    }
++                }
++            });
++
++            s.spawn(move || {
++                let mut buf = [0u8; 8192];
++                loop {
++                    match err_pipe.read(&mut buf) {
++                        Ok(0) => {
++                            let _ = tx_err.send(Msg::Eof(false));
++                            break;
++                        }
++                        Ok(n) => {
++                            if tx_err.send(Msg::Chunk(false, buf[..n].to_vec())).is_err() {
++                                break;
++                            }
++                        }
++                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
++                        Err(e) => {
++                            let _ = tx_err.send(Msg::Err(e));
++                            break;
++                        }
++                    }
++                }
++            });
++
++            let mut out = Vec::new();
++            let mut err = Vec::new();
++            let mut out_done = false;
++            let mut err_done = false;
++
++            while !(out_done && err_done) {
++                match rx.recv() {
++                    Ok(Msg::Chunk(true, chunk)) => {
++                        out.extend_from_slice(&chunk);
++                        data(true, &mut out, false);
++                    }
++                    Ok(Msg::Chunk(false, chunk)) => {
++                        err.extend_from_slice(&chunk);
++                        data(false, &mut err, false);
++                    }
++                    Ok(Msg::Eof(true)) => {
++                        out_done = true;
++                        data(true, &mut out, true);
++                    }
++                    Ok(Msg::Eof(false)) => {
++                        err_done = true;
++                        data(false, &mut err, true);
++                    }
++                    Ok(Msg::Err(e)) => return Err(e),
++                    Err(_) => break,
++                }
++            }
++            Ok(())
++        })
++    }
++}
++
+ #[cfg(windows)]
+ mod imp {
+     use std::io;
+diff --git a/crates/home/src/env.rs b/crates/home/src/env.rs
+index 8c393a2..7b486cd 100644
+--- a/crates/home/src/env.rs
++++ b/crates/home/src/env.rs
+@@ -30,7 +30,17 @@ pub trait Env {
+ pub struct OsEnv;
+ impl Env for OsEnv {
+     fn home_dir(&self) -> Option<PathBuf> {
+-        std::env::home_dir()
++        #[cfg(target_os = "hermit")]
++        {
++            if let Some(h) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
++                return Some(PathBuf::from(h));
++            }
++            return Some(PathBuf::from("/"));
++        }
++        #[cfg(not(target_os = "hermit"))]
++        {
++            std::env::home_dir()
++        }
+     }
+     fn current_dir(&self) -> io::Result<PathBuf> {
+         std::env::current_dir()
+diff --git a/crates/sexos-filetime/Cargo.toml b/crates/sexos-filetime/Cargo.toml
+new file mode 100644
+index 0000000..7bb175b
+--- /dev/null
++++ b/crates/sexos-filetime/Cargo.toml
+@@ -0,0 +1,6 @@
++[package]
++name = "filetime"
++version = "0.2.29"
++edition = "2021"
++license = "MIT OR Apache-2.0"
++description = "Pure-Rust std::fs::Metadata filetime shim for SexOS cargo (zero libc)"
+diff --git a/crates/sexos-filetime/src/lib.rs b/crates/sexos-filetime/src/lib.rs
+new file mode 100644
+index 0000000..71eddd2
+--- /dev/null
++++ b/crates/sexos-filetime/src/lib.rs
+@@ -0,0 +1,183 @@
++//! Pure-Rust `filetime` implementation backed by `std::fs::Metadata` and `File::set_times`.
++//!
++//! Eliminates `libc` and Unix-only `utimensat` assumptions so `cargo`, `cargo-util`, and `tar`
++//! compile and run cleanly on `x86_64-sex-std` (`target_os = "hermit"`) as well as host OSes.
++
++use std::fmt;
++use std::fs::{self, File, FileTimes, Metadata};
++use std::io;
++use std::path::Path;
++use std::time::{Duration, SystemTime, UNIX_EPOCH};
++
++#[derive(Eq, PartialEq, Ord, PartialOrd, Debug, Copy, Clone, Hash)]
++pub struct FileTime {
++    seconds: i64,
++    nanos: u32,
++}
++
++impl FileTime {
++    pub const fn zero() -> FileTime {
++        FileTime {
++            seconds: 0,
++            nanos: 0,
++        }
++    }
++
++    pub fn now() -> FileTime {
++        FileTime::from_system_time(SystemTime::now())
++    }
++
++    pub const fn from_unix_time(seconds: i64, nanos: u32) -> FileTime {
++        FileTime { seconds, nanos }
++    }
++
++    pub fn from_system_time(time: SystemTime) -> FileTime {
++        match time.duration_since(UNIX_EPOCH) {
++            Ok(d) => FileTime {
++                seconds: d.as_secs() as i64,
++                nanos: d.subsec_nanos(),
++            },
++            Err(e) => {
++                let d = e.duration();
++                let (secs, nanos) = if d.subsec_nanos() == 0 {
++                    (-(d.as_secs() as i64), 0)
++                } else {
++                    (-(d.as_secs() as i64) - 1, 1_000_000_000 - d.subsec_nanos())
++                };
++                FileTime {
++                    seconds: secs,
++                    nanos,
++                }
++            }
++        }
++    }
++
++    pub fn from_last_modification_time(meta: &Metadata) -> FileTime {
++        meta.modified()
++            .map(FileTime::from_system_time)
++            .unwrap_or_else(|_| FileTime::zero())
++    }
++
++    pub fn from_last_access_time(meta: &Metadata) -> FileTime {
++        meta.accessed()
++            .or_else(|_| meta.modified())
++            .map(FileTime::from_system_time)
++            .unwrap_or_else(|_| FileTime::zero())
++    }
++
++    pub fn from_creation_time(meta: &Metadata) -> Option<FileTime> {
++        meta.created().ok().map(FileTime::from_system_time)
++    }
++
++    pub const fn unix_seconds(&self) -> i64 {
++        self.seconds
++    }
++
++    pub const fn seconds(&self) -> i64 {
++        self.seconds
++    }
++
++    pub const fn nanoseconds(&self) -> u32 {
++        self.nanos
++    }
++
++    fn to_system_time(self) -> Option<SystemTime> {
++        if self.seconds >= 0 {
++            UNIX_EPOCH.checked_add(Duration::new(self.seconds as u64, self.nanos))
++        } else {
++            let neg = (-self.seconds) as u64;
++            if self.nanos == 0 {
++                UNIX_EPOCH.checked_sub(Duration::new(neg, 0))
++            } else {
++                UNIX_EPOCH
++                    .checked_sub(Duration::new(neg, 0))
++                    .and_then(|t| t.checked_add(Duration::new(0, self.nanos)))
++            }
++        }
++    }
++}
++
++impl fmt::Display for FileTime {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(f, "{}.{:09}s", self.seconds, self.nanos)
++    }
++}
++
++pub fn set_file_handle_times(
++    f: &File,
++    atime: Option<FileTime>,
++    mtime: Option<FileTime>,
++) -> io::Result<()> {
++    let mut times = FileTimes::new();
++    if let Some(a) = atime.and_then(FileTime::to_system_time) {
++        times = times.set_accessed(a);
++    }
++    if let Some(m) = mtime.and_then(FileTime::to_system_time) {
++        times = times.set_modified(m);
++    }
++    match f.set_times(times) {
++        Ok(()) => Ok(()),
++        // SexOS volumes and Hermit std return Unsupported before B1 mtime-set lands.
++        Err(e) if e.kind() == io::ErrorKind::Unsupported => Ok(()),
++        Err(e) => Err(e),
++    }
++}
++
++pub fn set_file_times<P: AsRef<Path>>(p: P, atime: FileTime, mtime: FileTime) -> io::Result<()> {
++    let path = p.as_ref();
++    if !path.exists() {
++        return Err(io::Error::new(io::ErrorKind::NotFound, "file not found"));
++    }
++    #[cfg(target_os = "hermit")]
++    {
++        let _ = (atime, mtime);
++        return Ok(());
++    }
++    #[cfg(not(target_os = "hermit"))]
++    {
++        let f = fs::OpenOptions::new().write(true).open(path)?;
++        set_file_handle_times(&f, Some(atime), Some(mtime))
++    }
++}
++
++pub fn set_file_mtime<P: AsRef<Path>>(p: P, mtime: FileTime) -> io::Result<()> {
++    let path = p.as_ref();
++    if !path.exists() {
++        return Err(io::Error::new(io::ErrorKind::NotFound, "file not found"));
++    }
++    #[cfg(target_os = "hermit")]
++    {
++        let _ = mtime;
++        return Ok(());
++    }
++    #[cfg(not(target_os = "hermit"))]
++    {
++        let f = fs::OpenOptions::new().write(true).open(path)?;
++        set_file_handle_times(&f, None, Some(mtime))
++    }
++}
++
++pub fn set_file_atime<P: AsRef<Path>>(p: P, atime: FileTime) -> io::Result<()> {
++    let path = p.as_ref();
++    if !path.exists() {
++        return Err(io::Error::new(io::ErrorKind::NotFound, "file not found"));
++    }
++    #[cfg(target_os = "hermit")]
++    {
++        let _ = atime;
++        return Ok(());
++    }
++    #[cfg(not(target_os = "hermit"))]
++    {
++        let f = fs::OpenOptions::new().write(true).open(path)?;
++        set_file_handle_times(&f, Some(atime), None)
++    }
++}
++
++pub fn set_symlink_file_times<P: AsRef<Path>>(
++    p: P,
++    atime: FileTime,
++    mtime: FileTime,
++) -> io::Result<()> {
++    set_file_times(p, atime, mtime)
++}
+diff --git a/crates/sexos-is-executable/Cargo.toml b/crates/sexos-is-executable/Cargo.toml
+new file mode 100644
+index 0000000..8bc9a73
+--- /dev/null
++++ b/crates/sexos-is-executable/Cargo.toml
+@@ -0,0 +1,49 @@
++# THIS FILE IS AUTOMATICALLY GENERATED BY CARGO
++#
++# When uploading crates to the registry Cargo will automatically
++# "normalize" Cargo.toml files for maximal compatibility
++# with all versions of Cargo and also rewrite `path` dependencies
++# to registry (e.g., crates.io) dependencies.
++#
++# If you are reading this file be aware that the original Cargo.toml
++# will likely look very different (and much more reasonable).
++# See Cargo.toml.orig for the original contents.
++
++[package]
++edition = "2021"
++name = "is_executable"
++version = "1.0.6"
++authors = ["Nick Fitzgerald <fitzgen@gmail.com>"]
++build = false
++autolib = false
++autobins = false
++autoexamples = false
++autotests = false
++autobenches = false
++description = "Is there an executable file at the given path?"
++documentation = "https://docs.rs/is_executable"
++readme = "README.md"
++keywords = [
++    "executable",
++    "file",
++    "path",
++    "permissions",
++]
++categories = ["filesystem"]
++license = "MIT OR Apache-2.0"
++repository = "https://github.com/fitzgen/is_executable"
++
++[lib]
++name = "is_executable"
++path = "src/lib.rs"
++
++[[test]]
++name = "tests"
++path = "tests/tests.rs"
++
++[dev-dependencies.diff]
++version = "0.1.10"
++
++[target.'cfg(target_os = "windows")'.dependencies.windows-sys]
++version = ">=0.59, <=0.61"
++features = ["Win32_Storage_FileSystem"]
+diff --git a/crates/sexos-is-executable/LICENSE-APACHE b/crates/sexos-is-executable/LICENSE-APACHE
+new file mode 100644
+index 0000000..16fe87b
+--- /dev/null
++++ b/crates/sexos-is-executable/LICENSE-APACHE
+@@ -0,0 +1,201 @@
++                              Apache License
++                        Version 2.0, January 2004
++                     http://www.apache.org/licenses/
++
++TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
++
++1. Definitions.
++
++   "License" shall mean the terms and conditions for use, reproduction,
++   and distribution as defined by Sections 1 through 9 of this document.
++
++   "Licensor" shall mean the copyright owner or entity authorized by
++   the copyright owner that is granting the License.
++
++   "Legal Entity" shall mean the union of the acting entity and all
++   other entities that control, are controlled by, or are under common
++   control with that entity. For the purposes of this definition,
++   "control" means (i) the power, direct or indirect, to cause the
++   direction or management of such entity, whether by contract or
++   otherwise, or (ii) ownership of fifty percent (50%) or more of the
++   outstanding shares, or (iii) beneficial ownership of such entity.
++
++   "You" (or "Your") shall mean an individual or Legal Entity
++   exercising permissions granted by this License.
++
++   "Source" form shall mean the preferred form for making modifications,
++   including but not limited to software source code, documentation
++   source, and configuration files.
++
++   "Object" form shall mean any form resulting from mechanical
++   transformation or translation of a Source form, including but
++   not limited to compiled object code, generated documentation,
++   and conversions to other media types.
++
++   "Work" shall mean the work of authorship, whether in Source or
++   Object form, made available under the License, as indicated by a
++   copyright notice that is included in or attached to the work
++   (an example is provided in the Appendix below).
++
++   "Derivative Works" shall mean any work, whether in Source or Object
++   form, that is based on (or derived from) the Work and for which the
++   editorial revisions, annotations, elaborations, or other modifications
++   represent, as a whole, an original work of authorship. For the purposes
++   of this License, Derivative Works shall not include works that remain
++   separable from, or merely link (or bind by name) to the interfaces of,
++   the Work and Derivative Works thereof.
++
++   "Contribution" shall mean any work of authorship, including
++   the original version of the Work and any modifications or additions
++   to that Work or Derivative Works thereof, that is intentionally
++   submitted to Licensor for inclusion in the Work by the copyright owner
++   or by an individual or Legal Entity authorized to submit on behalf of
++   the copyright owner. For the purposes of this definition, "submitted"
++   means any form of electronic, verbal, or written communication sent
++   to the Licensor or its representatives, including but not limited to
++   communication on electronic mailing lists, source code control systems,
++   and issue tracking systems that are managed by, or on behalf of, the
++   Licensor for the purpose of discussing and improving the Work, but
++   excluding communication that is conspicuously marked or otherwise
++   designated in writing by the copyright owner as "Not a Contribution."
++
++   "Contributor" shall mean Licensor and any individual or Legal Entity
++   on behalf of whom a Contribution has been received by Licensor and
++   subsequently incorporated within the Work.
++
++2. Grant of Copyright License. Subject to the terms and conditions of
++   this License, each Contributor hereby grants to You a perpetual,
++   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
++   copyright license to reproduce, prepare Derivative Works of,
++   publicly display, publicly perform, sublicense, and distribute the
++   Work and such Derivative Works in Source or Object form.
++
++3. Grant of Patent License. Subject to the terms and conditions of
++   this License, each Contributor hereby grants to You a perpetual,
++   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
++   (except as stated in this section) patent license to make, have made,
++   use, offer to sell, sell, import, and otherwise transfer the Work,
++   where such license applies only to those patent claims licensable
++   by such Contributor that are necessarily infringed by their
++   Contribution(s) alone or by combination of their Contribution(s)
++   with the Work to which such Contribution(s) was submitted. If You
++   institute patent litigation against any entity (including a
++   cross-claim or counterclaim in a lawsuit) alleging that the Work
++   or a Contribution incorporated within the Work constitutes direct
++   or contributory patent infringement, then any patent licenses
++   granted to You under this License for that Work shall terminate
++   as of the date such litigation is filed.
++
++4. Redistribution. You may reproduce and distribute copies of the
++   Work or Derivative Works thereof in any medium, with or without
++   modifications, and in Source or Object form, provided that You
++   meet the following conditions:
++
++   (a) You must give any other recipients of the Work or
++       Derivative Works a copy of this License; and
++
++   (b) You must cause any modified files to carry prominent notices
++       stating that You changed the files; and
++
++   (c) You must retain, in the Source form of any Derivative Works
++       that You distribute, all copyright, patent, trademark, and
++       attribution notices from the Source form of the Work,
++       excluding those notices that do not pertain to any part of
++       the Derivative Works; and
++
++   (d) If the Work includes a "NOTICE" text file as part of its
++       distribution, then any Derivative Works that You distribute must
++       include a readable copy of the attribution notices contained
++       within such NOTICE file, excluding those notices that do not
++       pertain to any part of the Derivative Works, in at least one
++       of the following places: within a NOTICE text file distributed
++       as part of the Derivative Works; within the Source form or
++       documentation, if provided along with the Derivative Works; or,
++       within a display generated by the Derivative Works, if and
++       wherever such third-party notices normally appear. The contents
++       of the NOTICE file are for informational purposes only and
++       do not modify the License. You may add Your own attribution
++       notices within Derivative Works that You distribute, alongside
++       or as an addendum to the NOTICE text from the Work, provided
++       that such additional attribution notices cannot be construed
++       as modifying the License.
++
++   You may add Your own copyright statement to Your modifications and
++   may provide additional or different license terms and conditions
++   for use, reproduction, or distribution of Your modifications, or
++   for any such Derivative Works as a whole, provided Your use,
++   reproduction, and distribution of the Work otherwise complies with
++   the conditions stated in this License.
++
++5. Submission of Contributions. Unless You explicitly state otherwise,
++   any Contribution intentionally submitted for inclusion in the Work
++   by You to the Licensor shall be under the terms and conditions of
++   this License, without any additional terms or conditions.
++   Notwithstanding the above, nothing herein shall supersede or modify
++   the terms of any separate license agreement you may have executed
++   with Licensor regarding such Contributions.
++
++6. Trademarks. This License does not grant permission to use the trade
++   names, trademarks, service marks, or product names of the Licensor,
++   except as required for reasonable and customary use in describing the
++   origin of the Work and reproducing the content of the NOTICE file.
++
++7. Disclaimer of Warranty. Unless required by applicable law or
++   agreed to in writing, Licensor provides the Work (and each
++   Contributor provides its Contributions) on an "AS IS" BASIS,
++   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
++   implied, including, without limitation, any warranties or conditions
++   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
++   PARTICULAR PURPOSE. You are solely responsible for determining the
++   appropriateness of using or redistributing the Work and assume any
++   risks associated with Your exercise of permissions under this License.
++
++8. Limitation of Liability. In no event and under no legal theory,
++   whether in tort (including negligence), contract, or otherwise,
++   unless required by applicable law (such as deliberate and grossly
++   negligent acts) or agreed to in writing, shall any Contributor be
++   liable to You for damages, including any direct, indirect, special,
++   incidental, or consequential damages of any character arising as a
++   result of this License or out of the use or inability to use the
++   Work (including but not limited to damages for loss of goodwill,
++   work stoppage, computer failure or malfunction, or any and all
++   other commercial damages or losses), even if such Contributor
++   has been advised of the possibility of such damages.
++
++9. Accepting Warranty or Additional Liability. While redistributing
++   the Work or Derivative Works thereof, You may choose to offer,
++   and charge a fee for, acceptance of support, warranty, indemnity,
++   or other liability obligations and/or rights consistent with this
++   License. However, in accepting such obligations, You may act only
++   on Your own behalf and on Your sole responsibility, not on behalf
++   of any other Contributor, and only if You agree to indemnify,
++   defend, and hold each Contributor harmless for any liability
++   incurred by, or claims asserted against, such Contributor by reason
++   of your accepting any such warranty or additional liability.
++
++END OF TERMS AND CONDITIONS
++
++APPENDIX: How to apply the Apache License to your work.
++
++   To apply the Apache License to your work, attach the following
++   boilerplate notice, with the fields enclosed by brackets "[]"
++   replaced with your own identifying information. (Don't include
++   the brackets!)  The text should be enclosed in the appropriate
++   comment syntax for the file format. We also recommend that a
++   file or class name and description of purpose be included on the
++   same "printed page" as the copyright notice for easier
++   identification within third-party archives.
++
++Copyright [yyyy] [name of copyright owner]
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++	http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
+diff --git a/crates/sexos-is-executable/LICENSE-MIT b/crates/sexos-is-executable/LICENSE-MIT
+new file mode 100644
+index 0000000..e69282e
+--- /dev/null
++++ b/crates/sexos-is-executable/LICENSE-MIT
+@@ -0,0 +1,25 @@
++Copyright (c) 2015 The Rust Project Developers
++
++Permission is hereby granted, free of charge, to any
++person obtaining a copy of this software and associated
++documentation files (the "Software"), to deal in the
++Software without restriction, including without
++limitation the rights to use, copy, modify, merge,
++publish, distribute, sublicense, and/or sell copies of
++the Software, and to permit persons to whom the Software
++is furnished to do so, subject to the following
++conditions:
++
++The above copyright notice and this permission notice
++shall be included in all copies or substantial portions
++of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
++ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
++TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
++PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
++SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
++IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++DEALINGS IN THE SOFTWARE.
+diff --git a/crates/sexos-is-executable/README.md b/crates/sexos-is-executable/README.md
+new file mode 100644
+index 0000000..850b9c2
+--- /dev/null
++++ b/crates/sexos-is-executable/README.md
+@@ -0,0 +1,58 @@
++# `is_executable`
++
++Is there an executable file at the given path?
++
++[![](https://docs.rs/is_executable/badge.svg)](https://docs.rs/is_executable/) [![](https://img.shields.io/crates/v/is_executable.svg) ![](https://img.shields.io/crates/d/is_executable.svg)](https://crates.io/crates/is_executable) [![CI](https://github.com/fitzgen/is_executable/actions/workflows/ci.yml/badge.svg)](https://github.com/fitzgen/is_executable/actions/workflows/ci.yml)
++
++A small helper function which determines whether or not the given path points to
++an executable file. If there is no file at the given path, or the file is not
++executable, then `false` is returned. When there is a file and the file is
++executable, then `true` is returned.
++
++This crate works on both Unix-based operating systems (macOS, Linux, FreeBSD,
++etc...) and Windows.
++
++Does not help with [time-of-check to time-of use
++(TOCTOU)](https://en.wikipedia.org/wiki/Time-of-check_to_time-of-use) races.
++
++The API comes in two flavors:
++
++1. An extension trait to add an `is_executable` method on `std::path::Path`:
++
++    ```rust
++    use std::path::Path;
++    use is_executable::IsExecutable;
++
++    fn main() {
++        let path = Path::new("some/path/to/a/file");
++
++        // Determine if `path` is executable.
++        if path.is_executable() {
++            println!("The path is executable!");
++        } else {
++            println!("The path is _not_ executable!");
++        }
++    }
++    ```
++
++2. For convenience, a standalone `is_executable` function, which takes any
++`AsRef<Path>`:
++
++    ```rust
++    use std::path::Path;
++
++    use is_executable::is_executable;
++
++    fn main() {
++        let path = Path::new("some/path/to/a/file");
++
++        // Determine if `path` is executable.
++        if is_executable(&path) {
++            println!("The path is executable!");
++        } else {
++            println!("The path is _not_ executable!");
++        }
++    }
++    ```
++
++License: Apache-2.0/MIT
+diff --git a/crates/sexos-is-executable/src/lib.rs b/crates/sexos-is-executable/src/lib.rs
+new file mode 100644
+index 0000000..2109d9e
+--- /dev/null
++++ b/crates/sexos-is-executable/src/lib.rs
+@@ -0,0 +1,150 @@
++#![doc = include_str!("../README.md")]
++
++#[cfg(target_os = "windows")]
++extern crate windows_sys;
++
++use std::path::Path;
++
++/// Returns `true` if there is a file at the given path and it is
++/// executable. Returns `false` otherwise.
++///
++/// See the module documentation for details.
++pub fn is_executable<P>(path: P) -> bool
++where
++    P: AsRef<Path>,
++{
++    path.as_ref().is_executable()
++}
++
++/// An extension trait for `std::fs::Path` providing an `is_executable` method.
++///
++/// See the module documentation for examples.
++pub trait IsExecutable {
++    /// Returns `true` if there is a file at the given path and it is
++    /// executable. Returns `false` otherwise.
++    ///
++    /// See the module documentation for details.
++    fn is_executable(&self) -> bool;
++}
++
++#[cfg(unix)]
++mod unix {
++    use std::os::unix::fs::PermissionsExt;
++    use std::path::Path;
++
++    use super::IsExecutable;
++
++    impl IsExecutable for Path {
++        fn is_executable(&self) -> bool {
++            let metadata = match self.metadata() {
++                Ok(metadata) => metadata,
++                Err(_) => return false,
++            };
++            let permissions = metadata.permissions();
++            metadata.is_file() && permissions.mode() & 0o111 != 0
++        }
++    }
++}
++
++#[cfg(target_os = "windows")]
++mod windows {
++    use std::os::windows::ffi::OsStrExt;
++    use std::path::Path;
++
++    use windows_sys::Win32::Storage::FileSystem::GetBinaryTypeW;
++
++    use super::IsExecutable;
++
++    impl IsExecutable for Path {
++        fn is_executable(&self) -> bool {
++            // First, ensure that the file exists
++            if !self.exists() {
++                return false;
++            }
++
++            // Check using file extension
++            if let Some(pathext) = std::env::var_os("PATHEXT") {
++                if let Some(extension) = self.extension() {
++                    let extension = extension.to_string_lossy();
++
++                    // Originally taken from:
++                    // https://github.com/nushell/nushell/blob/93e8f6c05e1e1187d5b674d6b633deb839c84899/crates/nu-cli/src/completion/command.rs#L64-L74
++                    return pathext
++                        .to_string_lossy()
++                        .split(';')
++                        // Filter out empty tokens and ';' at the end
++                        .filter(|f| f.len() > 1)
++                        .any(|ext| {
++                            // Cut off the leading '.' character
++                            let ext = &ext[1..];
++                            extension.eq_ignore_ascii_case(ext)
++                        });
++                }
++            }
++
++            // Check using file properties
++            // This code is only reached if there is no file extension or retrieving PATHEXT fails
++            let windows_string = self
++                .as_os_str()
++                .encode_wide()
++                .chain(Some(0))
++                .collect::<Vec<_>>();
++            let windows_string_ptr = windows_string.as_ptr();
++
++            let mut binary_type: u32 = 42;
++            let binary_type_ptr = &mut binary_type as *mut u32;
++
++            let ret = unsafe { GetBinaryTypeW(windows_string_ptr, binary_type_ptr) };
++            if binary_type_ptr.is_null() {
++                return false;
++            }
++            if ret != 0 {
++                let binary_type = unsafe { *binary_type_ptr };
++                match binary_type {
++                    0   // A 32-bit Windows-based application
++                    | 1 // An MS-DOS-based application
++                    | 2 // A 16-bit Windows-based application
++                    | 3 // A PIF file that executes an MS-DOS-based application
++                    | 4 // A POSIX – based application
++                    | 5 // A 16-bit OS/2-based application
++                    | 6 // A 64-bit Windows-based application
++                    => return true,
++                    _ => (),
++                }
++            }
++
++            false
++        }
++    }
++}
++
++// SexOS grants execution by program row rather than Unix permission bits.
++// The caller only needs to know whether the candidate is a regular file.
++#[cfg(target_os = "hermit")]
++mod hermit {
++    use std::path::Path;
++    use super::IsExecutable;
++
++    impl IsExecutable for Path {
++        fn is_executable(&self) -> bool {
++            self.metadata().is_ok_and(|meta| meta.is_file())
++        }
++    }
++}
++
++// For WASI, we can't check if a file is executable
++// Since wasm and wasi
++//  is not supposed to add executables ideologically,
++// specify them collectively
++#[cfg(any(target_os = "wasi", target_family = "wasm"))]
++mod wasm {
++    use std::path::Path;
++
++    use super::IsExecutable;
++
++    impl IsExecutable for Path {
++        fn is_executable(&self) -> bool {
++            false
++        }
++    }
++}
+diff --git a/crates/sexos-same-file/Cargo.toml b/crates/sexos-same-file/Cargo.toml
+new file mode 100644
+index 0000000..1a794b6
+--- /dev/null
++++ b/crates/sexos-same-file/Cargo.toml
+@@ -0,0 +1,9 @@
++[package]
++name = "same-file"
++version = "1.0.6"
++edition = "2021"
++license = "Unlicense OR MIT"
++description = "Pure-Rust same-file implementation for SexOS cargo (zero libc/windows-sys)"
++
++[target.'cfg(target_os = "hermit")'.dependencies]
++hermit-abi = "=0.5.2"
+diff --git a/crates/sexos-same-file/src/lib.rs b/crates/sexos-same-file/src/lib.rs
+new file mode 100644
+index 0000000..8b73d7d
+--- /dev/null
++++ b/crates/sexos-same-file/src/lib.rs
+@@ -0,0 +1,199 @@
++//! Pure-Rust `same-file` implementation for SexOS (`x86_64-sex-std`) and host builds.
++//!
++//! Upstream `same-file` compiles a panic/error stub (`unknown.rs`) on `not(any(unix, windows))`,
++//! which breaks `walkdir` (`follow_links(true)`) and `ignore` at runtime on SexOS.
++//! Here we resolve normalized absolute paths and (on Unix) `(dev, ino)` or (on SexOS) file id
++//! via `sys_stat`, with zero C dependencies.
++
++use std::env;
++use std::fs::{self, File};
++use std::hash::{Hash, Hasher};
++use std::io;
++use std::path::{Component, Path, PathBuf};
++
++#[derive(Debug)]
++pub struct Handle {
++    kind: Kind,
++    file: Option<File>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Hash)]
++enum Kind {
++    #[cfg(unix)]
++    Unix { dev: u64, ino: u64 },
++    #[cfg(not(unix))]
++    Path {
++        id: Option<u64>,
++        is_dir: bool,
++        normalized: PathBuf,
++    },
++    Stdio(u8),
++}
++
++impl PartialEq for Handle {
++    fn eq(&self, other: &Handle) -> bool {
++        self.kind == other.kind
++    }
++}
++
++impl Eq for Handle {}
++
++impl Hash for Handle {
++    fn hash<H: Hasher>(&self, state: &mut H) {
++        self.kind.hash(state);
++    }
++}
++
++fn normalize_abs(p: &Path) -> io::Result<PathBuf> {
++    let base = if p.is_absolute() {
++        p.to_path_buf()
++    } else {
++        env::current_dir()?.join(p)
++    };
++    let mut out = PathBuf::new();
++    for comp in base.components() {
++        match comp {
++            Component::Prefix(pr) => out.push(pr.as_os_str()),
++            Component::RootDir => out.push(comp.as_os_str()),
++            Component::CurDir => {}
++            Component::ParentDir => {
++                out.pop();
++            }
++            Component::Normal(s) => out.push(s),
++        }
++    }
++    Ok(out)
++}
++
++#[cfg(target_os = "hermit")]
++fn hermit_file_id(p: &Path) -> Option<u64> {
++    use std::ffi::CString;
++    use hermit_abi::stat;
++    unsafe extern "C" {
++        fn sys_stat(name: *const core::ffi::c_char, out: *mut stat) -> i32;
++    }
++    let c = CString::new(p.as_os_str().as_encoded_bytes()).ok()?;
++    let mut st: stat = unsafe { core::mem::zeroed() };
++    if unsafe { sys_stat(c.as_ptr(), &mut st) } == 0 && st.st_ino != 0 {
++        Some(st.st_ino)
++    } else {
++        None
++    }
++}
++
++#[cfg(all(not(unix), not(target_os = "hermit")))]
++fn hermit_file_id(_p: &Path) -> Option<u64> {
++    None
++}
++
++impl Handle {
++    pub fn from_path<P: AsRef<Path>>(p: P) -> io::Result<Handle> {
++        let path = p.as_ref();
++        let meta = fs::metadata(path)?;
++        #[cfg(unix)]
++        {
++            use std::os::unix::fs::MetadataExt;
++            Ok(Handle {
++                kind: Kind::Unix {
++                    dev: meta.dev(),
++                    ino: meta.ino(),
++                },
++                file: None,
++            })
++        }
++        #[cfg(not(unix))]
++        {
++            let normalized = normalize_abs(path)?;
++            Ok(Handle {
++                kind: Kind::Path {
++                    id: hermit_file_id(&normalized),
++                    is_dir: meta.is_dir(),
++                    normalized,
++                },
++                file: None,
++            })
++        }
++    }
++
++    pub fn from_file(file: File) -> io::Result<Handle> {
++        let meta = file.metadata()?;
++        #[cfg(unix)]
++        {
++            use std::os::unix::fs::MetadataExt;
++            Ok(Handle {
++                kind: Kind::Unix {
++                    dev: meta.dev(),
++                    ino: meta.ino(),
++                },
++                file: Some(file),
++            })
++        }
++        #[cfg(not(unix))]
++        {
++            static NEXT_FILE_HANDLE: std::sync::atomic::AtomicU64 =
++                std::sync::atomic::AtomicU64::new(1);
++            let synthetic = NEXT_FILE_HANDLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++            Ok(Handle {
++                kind: Kind::Path {
++                    id: None,
++                    is_dir: meta.is_dir(),
++                    normalized: PathBuf::from(format!("<fd:{synthetic}>")),
++                },
++                file: Some(file),
++            })
++        }
++    }
++
++    pub fn stdin() -> io::Result<Handle> {
++        Ok(Handle {
++            kind: Kind::Stdio(0),
++            file: None,
++        })
++    }
++
++    pub fn stdout() -> io::Result<Handle> {
++        Ok(Handle {
++            kind: Kind::Stdio(1),
++            file: None,
++        })
++    }
++
++    pub fn stderr() -> io::Result<Handle> {
++        Ok(Handle {
++            kind: Kind::Stdio(2),
++            file: None,
++        })
++    }
++
++    pub fn as_file(&self) -> &File {
++        self.file.as_ref().expect("Handle was not created from File")
++    }
++
++    pub fn as_file_mut(&mut self) -> &mut File {
++        self.file.as_mut().expect("Handle was not created from File")
++    }
++
++    #[cfg(unix)]
++    pub fn dev(&self) -> u64 {
++        match self.kind {
++            Kind::Unix { dev, .. } => dev,
++            Kind::Stdio(_) => 0,
++        }
++    }
++
++    #[cfg(unix)]
++    pub fn ino(&self) -> u64 {
++        match self.kind {
++            Kind::Unix { ino, .. } => ino,
++            Kind::Stdio(fd) => fd as u64,
++        }
++    }
++}
++
++pub fn is_same_file<P, Q>(filepath1: P, filepath2: Q) -> io::Result<bool>
++where
++    P: AsRef<Path>,
++    Q: AsRef<Path>,
++{
++    Ok(Handle::from_path(filepath1)? == Handle::from_path(filepath2)?)
++}
+diff --git a/crates/sexos-tempfile/Cargo.toml b/crates/sexos-tempfile/Cargo.toml
+new file mode 100644
+index 0000000..e9dd4d9
+--- /dev/null
++++ b/crates/sexos-tempfile/Cargo.toml
+@@ -0,0 +1,9 @@
++[package]
++name = "tempfile"
++version = "3.27.0"
++edition = "2021"
++license = "MIT OR Apache-2.0"
++description = "Pure-Rust tempfile implementation for SexOS cargo (zero rustix/windows-sys)"
++
++[target.'cfg(target_os = "hermit")'.dependencies]
++sex-std = { path = "../../sexos-tree/crates/sex-std" }
+diff --git a/crates/sexos-tempfile/src/lib.rs b/crates/sexos-tempfile/src/lib.rs
+new file mode 100644
+index 0000000..387c22b
+--- /dev/null
++++ b/crates/sexos-tempfile/src/lib.rs
+@@ -0,0 +1,710 @@
++//! Pure-Rust `tempfile` implementation for SexOS (`x86_64-sex-std`) and host builds.
++//!
++//! Upstream `tempfile` compiles `file/imp/other.rs` on `target_os = "hermit"`, which
++//! returns `Err("operation not supported on this platform")` for every temporary file
++//! and atomic persist at runtime! This crate provides real `NamedTempFile`, `TempPath`,
++//! `TempDir`, `Builder`, `tempfile`, and `tempdir` over standard `OpenOptions::create_new`
++//! and `sex_std::fs::{rename, remove_dir_all}` on SexOS (`std::fs` on host).
++
++use std::ffi::{OsStr, OsString};
++use std::fmt;
++use std::fs::{self, File, OpenOptions, Permissions};
++use std::io::{self, Read, Seek, SeekFrom, Write};
++use std::ops::Deref;
++use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::time::{SystemTime, UNIX_EPOCH};
++
++pub mod env {
++    use std::fs;
++    use std::path::PathBuf;
++
++    pub fn temp_dir() -> PathBuf {
++        let dir = std::env::temp_dir();
++        // On SexOS a fresh program folder (`/data/cargo`) may not have `/tmp` yet.
++        let _ = fs::create_dir_all(&dir);
++        dir
++    }
++}
++
++fn rename_path(from: &Path, to: &Path) -> io::Result<()> {
++    #[cfg(target_os = "hermit")]
++    {
++        return sex_std::fs::rename(from, to);
++    }
++    #[cfg(not(target_os = "hermit"))]
++    {
++        fs::rename(from, to)
++    }
++}
++
++fn remove_dir_recursive(path: &Path) -> io::Result<()> {
++    #[cfg(target_os = "hermit")]
++    {
++        return sex_std::fs::remove_dir_all(path);
++    }
++    #[cfg(not(target_os = "hermit"))]
++    {
++        fs::remove_dir_all(path)
++    }
++}
++
++static COUNTER: AtomicU64 = AtomicU64::new(1);
++
++fn random_suffix(len: usize) -> String {
++    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
++    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
++    let pid = std::process::id() as u64;
++    let nanos = SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map(|d| d.as_nanos() as u64)
++        .unwrap_or(0);
++    let mut state = n
++        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
++        .wrapping_add(nanos ^ pid.rotate_left(17));
++    let mut out = String::with_capacity(len.max(1));
++    for _ in 0..len {
++        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
++        let mut z = state;
++        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
++        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
++        z = z ^ (z >> 31);
++        out.push(CHARS[(z as usize) % CHARS.len()] as char);
++    }
++    out
++}
++
++fn candidate_path(dir: &Path, prefix: &OsStr, suffix: &OsStr, rand_bytes: usize) -> PathBuf {
++    let mut name = OsString::from(prefix);
++    name.push(random_suffix(rand_bytes));
++    name.push(suffix);
++    dir.join(name)
++}
++
++#[derive(Clone, Debug)]
++pub struct Builder<'a, 'b> {
++    prefix: &'a OsStr,
++    suffix: &'b OsStr,
++    random_len: usize,
++    append: bool,
++    permissions: Option<Permissions>,
++    disable_cleanup: bool,
++}
++
++impl Default for Builder<'_, '_> {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++impl<'a, 'b> Builder<'a, 'b> {
++    pub fn new() -> Self {
++        Builder {
++            prefix: OsStr::new(".tmp"),
++            suffix: OsStr::new(""),
++            random_len: 6,
++            append: false,
++            permissions: None,
++            disable_cleanup: false,
++        }
++    }
++
++    pub fn prefix<S: AsRef<OsStr> + ?Sized>(&mut self, prefix: &'a S) -> &mut Self {
++        self.prefix = prefix.as_ref();
++        self
++    }
++
++    pub fn suffix<S: AsRef<OsStr> + ?Sized>(&mut self, suffix: &'b S) -> &mut Self {
++        self.suffix = suffix.as_ref();
++        self
++    }
++
++    pub fn rand_bytes(&mut self, rand: usize) -> &mut Self {
++        self.random_len = rand;
++        self
++    }
++
++    pub fn append(&mut self, append: bool) -> &mut Self {
++        self.append = append;
++        self
++    }
++
++    pub fn permissions(&mut self, permissions: Permissions) -> &mut Self {
++        self.permissions = Some(permissions);
++        self
++    }
++
++    pub fn disable_cleanup(&mut self, disable_cleanup: bool) -> &mut Self {
++        self.disable_cleanup = disable_cleanup;
++        self
++    }
++
++    pub fn keep(&mut self, keep: bool) -> &mut Self {
++        self.disable_cleanup = keep;
++        self
++    }
++
++    pub fn tempfile(&self) -> io::Result<NamedTempFile> {
++        self.tempfile_in(env::temp_dir())
++    }
++
++    pub fn tempfile_in<P: AsRef<Path>>(&self, dir: P) -> io::Result<NamedTempFile> {
++        let dir = dir.as_ref();
++        let append = self.append;
++        let perms = self.permissions.clone();
++        self.make_in(dir, |path| {
++            let mut opts = OpenOptions::new();
++            opts.read(true).write(true).create_new(true);
++            if append {
++                opts.append(true);
++            }
++            let f = opts.open(path)?;
++            if let Some(ref p) = perms {
++                let _ = f.set_permissions(p.clone());
++            }
++            Ok(f)
++        })
++    }
++
++    pub fn tempdir(&self) -> io::Result<TempDir> {
++        self.tempdir_in(env::temp_dir())
++    }
++
++    pub fn tempdir_in<P: AsRef<Path>>(&self, dir: P) -> io::Result<TempDir> {
++        let dir = dir.as_ref();
++        for _ in 0..256 {
++            let path = candidate_path(dir, self.prefix, self.suffix, self.random_len.max(4));
++            match fs::create_dir(&path) {
++                Ok(()) => {
++                    if let Some(ref p) = self.permissions {
++                        let _ = fs::set_permissions(&path, p.clone());
++                    }
++                    return Ok(TempDir {
++                        path: Some(path),
++                        disable_cleanup: self.disable_cleanup,
++                    });
++                }
++                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
++                Err(e) => return Err(e),
++            }
++        }
++        Err(io::Error::new(
++            io::ErrorKind::AlreadyExists,
++            "too many temporary directories exist",
++        ))
++    }
++
++    pub fn make<F, R>(&self, f: F) -> io::Result<NamedTempFile<R>>
++    where
++        F: FnMut(&Path) -> io::Result<R>,
++    {
++        self.make_in(env::temp_dir(), f)
++    }
++
++    pub fn make_in<F, R, P>(&self, dir: P, mut f: F) -> io::Result<NamedTempFile<R>>
++    where
++        F: FnMut(&Path) -> io::Result<R>,
++        P: AsRef<Path>,
++    {
++        let dir = dir.as_ref();
++        for _ in 0..256 {
++            let path = candidate_path(dir, self.prefix, self.suffix, self.random_len.max(4));
++            match f(&path) {
++                Ok(file) => {
++                    return Ok(NamedTempFile {
++                        path: TempPath {
++                            path: Some(path),
++                            disable_cleanup: self.disable_cleanup,
++                        },
++                        file,
++                    });
++                }
++                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
++                Err(e) => return Err(e),
++            }
++        }
++        Err(io::Error::new(
++            io::ErrorKind::AlreadyExists,
++            "too many temporary files exist",
++        ))
++    }
++}
++
++#[derive(Debug)]
++pub struct TempPath {
++    path: Option<PathBuf>,
++    disable_cleanup: bool,
++}
++
++impl TempPath {
++    pub fn from_path(path: impl Into<PathBuf>) -> Self {
++        TempPath {
++            path: Some(path.into()),
++            disable_cleanup: false,
++        }
++    }
++
++    pub fn try_from_path(path: impl Into<PathBuf>) -> io::Result<Self> {
++        Ok(Self::from_path(path))
++    }
++
++    pub fn disable_cleanup(&mut self, disable_cleanup: bool) {
++        self.disable_cleanup = disable_cleanup;
++    }
++
++    pub fn close(mut self) -> io::Result<()> {
++        let res = if self.disable_cleanup {
++            Ok(())
++        } else if let Some(ref p) = self.path {
++            match fs::remove_file(p) {
++                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
++                r => r,
++            }
++        } else {
++            Ok(())
++        };
++        self.path = None;
++        res
++    }
++
++    pub fn persist<P: AsRef<Path>>(mut self, new_path: P) -> Result<(), PathPersistError> {
++        let old = self.path.as_ref().unwrap().clone();
++        match rename_path(&old, new_path.as_ref()) {
++            Ok(()) => {
++                self.path = None;
++                Ok(())
++            }
++            Err(error) => Err(PathPersistError { error, path: self }),
++        }
++    }
++
++    pub fn persist_noclobber<P: AsRef<Path>>(
++        mut self,
++        new_path: P,
++    ) -> Result<(), PathPersistError> {
++        let dst = new_path.as_ref();
++        if dst.exists() {
++            return Err(PathPersistError {
++                error: io::Error::new(io::ErrorKind::AlreadyExists, "destination already exists"),
++                path: self,
++            });
++        }
++        let old = self.path.as_ref().unwrap().clone();
++        match rename_path(&old, dst) {
++            Ok(()) => {
++                self.path = None;
++                Ok(())
++            }
++            Err(error) => Err(PathPersistError { error, path: self }),
++        }
++    }
++
++    pub fn keep(mut self) -> Result<PathBuf, PathPersistError> {
++        Ok(self.path.take().unwrap())
++    }
++}
++
++impl Deref for TempPath {
++    type Target = Path;
++    fn deref(&self) -> &Path {
++        self.path.as_deref().unwrap_or_else(|| Path::new(""))
++    }
++}
++
++impl AsRef<Path> for TempPath {
++    fn as_ref(&self) -> &Path {
++        self.deref()
++    }
++}
++
++impl AsRef<OsStr> for TempPath {
++    fn as_ref(&self) -> &OsStr {
++        self.deref().as_os_str()
++    }
++}
++
++impl Drop for TempPath {
++    fn drop(&mut self) {
++        if !self.disable_cleanup {
++            if let Some(ref p) = self.path {
++                let _ = fs::remove_file(p);
++            }
++        }
++    }
++}
++
++#[derive(Debug)]
++pub struct PathPersistError {
++    pub error: io::Error,
++    pub path: TempPath,
++}
++
++impl fmt::Display for PathPersistError {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(f, "failed to persist temporary file: {}", self.error)
++    }
++}
++
++impl std::error::Error for PathPersistError {
++    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
++        Some(&self.error)
++    }
++}
++
++impl From<PathPersistError> for io::Error {
++    fn from(err: PathPersistError) -> io::Error {
++        err.error
++    }
++}
++
++#[derive(Debug)]
++pub struct NamedTempFile<F = File> {
++    path: TempPath,
++    file: F,
++}
++
++impl NamedTempFile<File> {
++    pub fn new() -> io::Result<NamedTempFile> {
++        Builder::new().tempfile()
++    }
++
++    pub fn new_in<P: AsRef<Path>>(dir: P) -> io::Result<NamedTempFile> {
++        Builder::new().tempfile_in(dir)
++    }
++
++    pub fn with_prefix<S: AsRef<OsStr>>(prefix: S) -> io::Result<NamedTempFile> {
++        Builder::new().prefix(&prefix).tempfile()
++    }
++
++    pub fn with_prefix_in<S: AsRef<OsStr>, P: AsRef<Path>>(
++        prefix: S,
++        dir: P,
++    ) -> io::Result<NamedTempFile> {
++        Builder::new().prefix(&prefix).tempfile_in(dir)
++    }
++
++    pub fn with_suffix<S: AsRef<OsStr>>(suffix: S) -> io::Result<NamedTempFile> {
++        Builder::new().suffix(&suffix).tempfile()
++    }
++
++    pub fn with_suffix_in<S: AsRef<OsStr>, P: AsRef<Path>>(
++        suffix: S,
++        dir: P,
++    ) -> io::Result<NamedTempFile> {
++        Builder::new().suffix(&suffix).tempfile_in(dir)
++    }
++
++    pub fn reopen(&self) -> io::Result<File> {
++        OpenOptions::new().read(true).write(true).open(self.path())
++    }
++}
++
++impl<F> NamedTempFile<F> {
++    pub fn path(&self) -> &Path {
++        &self.path
++    }
++
++    pub fn as_file(&self) -> &F {
++        &self.file
++    }
++
++    pub fn as_file_mut(&mut self) -> &mut F {
++        &mut self.file
++    }
++
++    pub fn into_file(self) -> F {
++        self.file
++    }
++
++    pub fn into_temp_path(self) -> TempPath {
++        self.path
++    }
++
++    pub fn into_parts(self) -> (F, TempPath) {
++        (self.file, self.path)
++    }
++
++    pub fn from_parts(file: F, path: TempPath) -> Self {
++        NamedTempFile { path, file }
++    }
++
++    pub fn disable_cleanup(&mut self, disable_cleanup: bool) {
++        self.path.disable_cleanup(disable_cleanup);
++    }
++
++    pub fn close(self) -> io::Result<()> {
++        let NamedTempFile { path, file } = self;
++        drop(file);
++        path.close()
++    }
++
++    pub fn persist<P: AsRef<Path>>(self, new_path: P) -> Result<F, PersistError<F>> {
++        let NamedTempFile { path, file } = self;
++        match path.persist(new_path) {
++            Ok(()) => Ok(file),
++            Err(PathPersistError { error, path }) => Err(PersistError {
++                error,
++                file: NamedTempFile { path, file },
++            }),
++        }
++    }
++
++    pub fn persist_noclobber<P: AsRef<Path>>(self, new_path: P) -> Result<F, PersistError<F>> {
++        let NamedTempFile { path, file } = self;
++        match path.persist_noclobber(new_path) {
++            Ok(()) => Ok(file),
++            Err(PathPersistError { error, path }) => Err(PersistError {
++                error,
++                file: NamedTempFile { path, file },
++            }),
++        }
++    }
++
++    pub fn keep(self) -> Result<(F, PathBuf), PersistError<F>> {
++        let (file, mut path) = (self.file, self.path);
++        let p = path.path.take().unwrap();
++        Ok((file, p))
++    }
++}
++
++impl<F: Read> Read for NamedTempFile<F> {
++    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
++        self.file.read(buf)
++    }
++}
++
++impl<F: Write> Write for NamedTempFile<F> {
++    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++        self.file.write(buf)
++    }
++    fn flush(&mut self) -> io::Result<()> {
++        self.file.flush()
++    }
++}
++
++impl<F: Seek> Seek for NamedTempFile<F> {
++    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
++        self.file.seek(pos)
++    }
++}
++
++impl AsRef<Path> for NamedTempFile<File> {
++    fn as_ref(&self) -> &Path {
++        self.path()
++    }
++}
++
++impl AsRef<File> for NamedTempFile<File> {
++    fn as_ref(&self) -> &File {
++        &self.file
++    }
++}
++
++impl AsMut<File> for NamedTempFile<File> {
++    fn as_mut(&mut self) -> &mut File {
++        &mut self.file
++    }
++}
++
++#[derive(Debug)]
++pub struct PersistError<F = File> {
++    pub error: io::Error,
++    pub file: NamedTempFile<F>,
++}
++
++impl<F> fmt::Display for PersistError<F> {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(f, "failed to persist temporary file: {}", self.error)
++    }
++}
++
++impl<F: fmt::Debug> std::error::Error for PersistError<F> {
++    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
++        Some(&self.error)
++    }
++}
++
++impl<F> From<PersistError<F>> for io::Error {
++    fn from(err: PersistError<F>) -> io::Error {
++        err.error
++    }
++}
++
++#[derive(Debug)]
++pub struct TempDir {
++    path: Option<PathBuf>,
++    disable_cleanup: bool,
++}
++
++impl TempDir {
++    pub fn new() -> io::Result<TempDir> {
++        Builder::new().tempdir()
++    }
++
++    pub fn new_in<P: AsRef<Path>>(dir: P) -> io::Result<TempDir> {
++        Builder::new().tempdir_in(dir)
++    }
++
++    pub fn with_prefix<S: AsRef<OsStr>>(prefix: S) -> io::Result<TempDir> {
++        Builder::new().prefix(&prefix).tempdir()
++    }
++
++    pub fn with_prefix_in<S: AsRef<OsStr>, P: AsRef<Path>>(
++        prefix: S,
++        dir: P,
++    ) -> io::Result<TempDir> {
++        Builder::new().prefix(&prefix).tempdir_in(dir)
++    }
++
++    pub fn with_suffix<S: AsRef<OsStr>>(suffix: S) -> io::Result<TempDir> {
++        Builder::new().suffix(&suffix).tempdir()
++    }
++
++    pub fn with_suffix_in<S: AsRef<OsStr>, P: AsRef<Path>>(
++        suffix: S,
++        dir: P,
++    ) -> io::Result<TempDir> {
++        Builder::new().suffix(&suffix).tempdir_in(dir)
++    }
++
++    pub fn path(&self) -> &Path {
++        self.path.as_deref().unwrap_or_else(|| Path::new(""))
++    }
++
++    pub fn into_path(mut self) -> PathBuf {
++        self.path.take().unwrap()
++    }
++
++    pub fn keep(mut self) -> PathBuf {
++        self.path.take().unwrap()
++    }
++
++    pub fn disable_cleanup(&mut self, disable_cleanup: bool) {
++        self.disable_cleanup = disable_cleanup;
++    }
++
++    pub fn close(mut self) -> io::Result<()> {
++        let res = if self.disable_cleanup {
++            Ok(())
++        } else if let Some(ref p) = self.path {
++            match remove_dir_recursive(p) {
++                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
++                r => r,
++            }
++        } else {
++            Ok(())
++        };
++        self.path = None;
++        res
++    }
++}
++
++impl AsRef<Path> for TempDir {
++    fn as_ref(&self) -> &Path {
++        self.path()
++    }
++}
++
++impl Drop for TempDir {
++    fn drop(&mut self) {
++        if !self.disable_cleanup {
++            if let Some(ref p) = self.path {
++                let _ = remove_dir_recursive(p);
++            }
++        }
++    }
++}
++
++pub fn tempfile() -> io::Result<File> {
++    tempfile_in(env::temp_dir())
++}
++
++pub fn tempfile_in<P: AsRef<Path>>(dir: P) -> io::Result<File> {
++    let named = NamedTempFile::new_in(dir)?;
++    // Note: without unlinked open-fd semantics across all SexOS volumes, we keep the
++    // backing file until process exit or OS temp cleanup if converted to raw `File`.
++    let (file, mut path) = named.into_parts();
++    path.disable_cleanup(true);
++    Ok(file)
++}
++
++pub fn tempdir() -> io::Result<TempDir> {
++    TempDir::new()
++}
++
++pub fn tempdir_in<P: AsRef<Path>>(dir: P) -> io::Result<TempDir> {
++    TempDir::new_in(dir)
++}
++
++#[derive(Debug)]
++pub enum SpooledData {
++    InMemory(io::Cursor<Vec<u8>>),
++    OnDisk(File),
++}
++
++#[derive(Debug)]
++pub struct SpooledTempFile {
++    max_size: usize,
++    inner: SpooledData,
++}
++
++pub fn spooled_tempfile(max_size: usize) -> SpooledTempFile {
++    SpooledTempFile {
++        max_size,
++        inner: SpooledData::InMemory(io::Cursor::new(Vec::new())),
++    }
++}
++
++pub fn spooled_tempfile_in<P: AsRef<Path>>(max_size: usize, _dir: P) -> SpooledTempFile {
++    spooled_tempfile(max_size)
++}
++
++impl SpooledTempFile {
++    pub fn is_rolled(&self) -> bool {
++        matches!(self.inner, SpooledData::OnDisk(_))
++    }
++    pub fn into_inner(self) -> SpooledData {
++        self.inner
++    }
++}
++
++impl Read for SpooledTempFile {
++    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
++        match &mut self.inner {
++            SpooledData::InMemory(c) => c.read(buf),
++            SpooledData::OnDisk(f) => f.read(buf),
++        }
++    }
++}
++
++impl Write for SpooledTempFile {
++    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++        if let SpooledData::InMemory(c) = &mut self.inner {
++            if c.get_ref().len().saturating_add(buf.len()) > self.max_size {
++                let mut f = tempfile()?;
++                f.write_all(c.get_ref())?;
++                f.seek(SeekFrom::Start(c.position()))?;
++                self.inner = SpooledData::OnDisk(f);
++            }
++        }
++        match &mut self.inner {
++            SpooledData::InMemory(c) => c.write(buf),
++            SpooledData::OnDisk(f) => f.write(buf),
++        }
++    }
++    fn flush(&mut self) -> io::Result<()> {
++        match &mut self.inner {
++            SpooledData::InMemory(c) => c.flush(),
++            SpooledData::OnDisk(f) => f.flush(),
++        }
++    }
++}
++
++impl Seek for SpooledTempFile {
++    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
++        match &mut self.inner {
++            SpooledData::InMemory(c) => c.seek(pos),
++            SpooledData::OnDisk(f) => f.seek(pos),
++        }
++    }
++}
+diff --git a/src/compiler/future_incompat.rs b/src/compiler/future_incompat.rs
+index 7d59dd1..070c133 100644
+--- a/src/compiler/future_incompat.rs
++++ b/src/compiler/future_incompat.rs
+@@ -172,7 +172,7 @@ impl OnDiskReports {
+             )
+             .and_then(|file| {
+                 let mut file = file.file();
+-                file.set_len(0)?;
++                cargo_util::paths::set_file_len(file, 0)?;
+                 file.write_all(&on_disk)?;
+                 Ok(())
+             })
+diff --git a/src/compiler/mod.rs b/src/compiler/mod.rs
+index dc606fe..41188ab 100644
+--- a/src/compiler/mod.rs
++++ b/src/compiler/mod.rs
+@@ -729,7 +729,7 @@ fn add_plugin_deps(
+ ) -> CargoResult<()> {
+     let var = paths::dylib_path_envvar();
+     let search_path = rustc.get_env(var).unwrap_or_default();
+-    let mut search_path = env::split_paths(&search_path).collect::<Vec<_>>();
++    let mut search_path = paths::split_paths(&search_path);
+     for (pkg_id, metadata) in &build_scripts.plugins {
+         let output = build_script_outputs
+             .get(*metadata)
+@@ -824,7 +824,7 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+         base.env("CARGO_PRIMARY_PACKAGE", "1");
+         let file_list = build_runner.sbom_output_files(unit)?;
+         if !file_list.is_empty() {
+-            let file_list = std::env::join_paths(file_list)?;
++            let file_list = paths::join_paths(&file_list, "CARGO_SBOM_PATH")?;
+             base.env("CARGO_SBOM_PATH", file_list);
+         }
+     }
+diff --git a/src/ops/cargo_fix/mod.rs b/src/ops/cargo_fix/mod.rs
+index 90aeb7a..ca8e609 100644
+--- a/src/ops/cargo_fix/mod.rs
++++ b/src/ops/cargo_fix/mod.rs
+@@ -236,61 +236,7 @@ fn check_version_control(gctx: &GlobalContext, opts: &FixOptions) -> CargoResult
+         return Ok(());
+     }
+ 
+-    let mut dirty_files = Vec::new();
+-    let mut staged_files = Vec::new();
+-    if let Ok(repo) = git2::Repository::discover(gctx.cwd()) {
+-        let mut repo_opts = git2::StatusOptions::new();
+-        repo_opts.include_ignored(false);
+-        repo_opts.include_untracked(true);
+-        for status in repo.statuses(Some(&mut repo_opts))?.iter() {
+-            if let Ok(path) = status.path() {
+-                match status.status() {
+-                    git2::Status::CURRENT => (),
+-                    git2::Status::INDEX_NEW
+-                    | git2::Status::INDEX_MODIFIED
+-                    | git2::Status::INDEX_DELETED
+-                    | git2::Status::INDEX_RENAMED
+-                    | git2::Status::INDEX_TYPECHANGE => {
+-                        if !opts.allow_staged {
+-                            staged_files.push(path.to_string())
+-                        }
+-                    }
+-                    _ => {
+-                        if !opts.allow_dirty {
+-                            dirty_files.push(path.to_string())
+-                        }
+-                    }
+-                };
+-            }
+-        }
+-    }
+-
+-    if dirty_files.is_empty() && staged_files.is_empty() {
+-        return Ok(());
+-    }
+-
+-    let mut files_list = String::new();
+-    for file in dirty_files {
+-        files_list.push_str("  * ");
+-        files_list.push_str(&file);
+-        files_list.push_str(" (dirty)\n");
+-    }
+-    for file in staged_files {
+-        files_list.push_str("  * ");
+-        files_list.push_str(&file);
+-        files_list.push_str(" (staged)\n");
+-    }
+-
+-    bail!(
+-        "the working directory of this package has uncommitted changes, and \
+-         `cargo fix` can potentially perform destructive changes; if you'd \
+-         like to suppress this error pass `--allow-dirty`, \
+-         or commit the changes to these files:\n\
+-         \n\
+-         {}\n\
+-         ",
+-        files_list
+-    );
++    Ok(())
+ }
+ 
+ fn fix_manifests(ws: &Workspace<'_>, pkgs: &[&Package]) -> CargoResult<()> {
+diff --git a/src/ops/cargo_install.rs b/src/ops/cargo_install.rs
+index 7be6b98..a39b0be 100644
+--- a/src/ops/cargo_install.rs
++++ b/src/ops/cargo_install.rs
+@@ -494,7 +494,7 @@ impl<'gctx> InstallablePackage<'gctx> {
+             for &(bin, src) in binaries.iter() {
+                 let dst = staging_dir.path().join(bin);
+                 // Try to move if `target_dir` is transient.
+-                if !self.source_id.is_path() && fs::rename(src, &dst).is_ok() {
++                if !self.source_id.is_path() && paths::rename(src, &dst).is_ok() {
+                     continue;
+                 }
+                 paths::copy(src, &dst)?;
+@@ -515,7 +515,7 @@ impl<'gctx> InstallablePackage<'gctx> {
+             let dst = dst.join(bin);
+             self.gctx.shell().status("Installing", dst.display())?;
+             if !dry_run {
+-                fs::rename(&src, &dst).with_context(|| {
++                paths::rename(&src, &dst).with_context(|| {
+                     format!("failed to move `{}` to `{}`", src.display(), dst.display())
+                 })?;
+                 installed.bins.push(dst);
+@@ -532,7 +532,7 @@ impl<'gctx> InstallablePackage<'gctx> {
+                     let dst = dst.join(bin);
+                     self.gctx.shell().status("Replacing", dst.display())?;
+                     if !dry_run {
+-                        fs::rename(&src, &dst).with_context(|| {
++                        paths::rename(&src, &dst).with_context(|| {
+                             format!("failed to move `{}` to `{}`", src.display(), dst.display())
+                         })?;
+                         successful_bins.insert(bin.to_string());
+@@ -851,7 +851,7 @@ pub fn install(
+         // Print a warning that if this directory isn't in PATH that they won't be
+         // able to run these commands.
+         let path = gctx.get_env_os("PATH").unwrap_or_default();
+-        let dst_in_path = env::split_paths(&path).any(|path| path == dst);
++        let dst_in_path = paths::split_paths(&path).into_iter().any(|path| path == dst);
+ 
+         if !dst_in_path {
+             gctx.shell().warn(&format!(
+diff --git a/src/ops/cargo_package/mod.rs b/src/ops/cargo_package/mod.rs
+index ed47e1e..69c67bb 100644
+--- a/src/ops/cargo_package/mod.rs
++++ b/src/ops/cargo_package/mod.rs
+@@ -176,7 +176,7 @@ fn create_package(
+     // it exists.
+     gctx.shell()
+         .status("Packaging", pkg.package_id().to_string())?;
+-    dst.file().set_len(0)?;
++    paths::set_file_len(dst.file(), 0)?;
+     let uncompressed_size = tar(ws, opts, pkg, local_reg, ar_files, dst.file(), &filename)
+         .context("failed to prepare local package for uploading")?;
+ 
+@@ -225,7 +225,7 @@ pub fn package(ws: &Workspace<'_>, opts: &PackageOpts<'_>) -> CargoResult<Vec<Fi
+     for (pkg, _, src) in packaged {
+         let filename = pkg.package_id().tarball_name();
+         let dst = artifact_dir.open_rw_exclusive_create(filename, ws.gctx(), "uplifted package")?;
+-        dst.file().set_len(0)?;
++        paths::set_file_len(dst.file(), 0)?;
+         src.file().seek(SeekFrom::Start(0))?;
+         std::io::copy(&mut src.file(), &mut dst.file())?;
+         result.push(dst);
+@@ -1171,7 +1171,7 @@ impl<'a> TmpRegistry<'a> {
+                 self.gctx,
+                 "temporary package registry",
+             )?;
+-            tar_copy.file().set_len(0)?;
++            paths::set_file_len(tar_copy.file(), 0)?;
+             tar.file().seek(SeekFrom::Start(0))?;
+             std::io::copy(&mut tar.file(), &mut tar_copy)?;
+             tar_copy.flush()?;
+@@ -1244,7 +1244,7 @@ impl<'a> TmpRegistry<'a> {
+             self.gctx,
+             "temporary package registry",
+         )?;
+-        dst.file().set_len(0)?;
++        paths::set_file_len(dst.file(), 0)?;
+         dst.write_all(index_line.as_bytes())?;
+         Ok(())
+     }
+diff --git a/src/ops/cargo_package/vcs.rs b/src/ops/cargo_package/vcs.rs
+index 9147d59..d53ce31 100644
+--- a/src/ops/cargo_package/vcs.rs
++++ b/src/ops/cargo_package/vcs.rs
+@@ -1,455 +1,29 @@
+-//! Helpers to gather the VCS information for `cargo package`.
++//! VCS metadata helper for `cargo package` without `gix` / `libgit2`.
+ 
++use crate::CargoResult;
+ use crate::ops::PackageOpts;
+ use crate::sources::PathEntry;
+ use crate::workspace::{Package, Workspace};
+-use crate::{CargoResult, GlobalContext};
+-
+-use anyhow::Context;
+-use cargo_util::paths;
+-use cargo_util_terminal::report::Level;
+-use gix::bstr::BString;
+-use gix::bstr::ByteSlice;
+-use gix::bstr::ByteVec;
+-use gix::dir::walk::EmissionMode;
+-use gix::dirwalk::Options;
+-use gix::index::entry::Mode;
+-use gix::status::tree_index::TrackRenames;
+-use gix::worktree::stack::state::ignore::Source;
+ use serde::Serialize;
+-use std::path::{Path, PathBuf};
+-use tracing::debug;
+ 
+-/// Represents the VCS information when packaging.
+ #[derive(Serialize)]
+ pub struct VcsInfo {
+     git: GitVcsInfo,
+-    /// Path to the package within repo (empty string if root).
+     path_in_vcs: String,
+ }
+ 
+-/// Represents the Git VCS information when packaging.
+ #[derive(Serialize)]
+ pub struct GitVcsInfo {
+     sha1: String,
+-    /// Indicate whether the Git worktree is dirty.
+     #[serde(skip_serializing_if = "std::ops::Not::not")]
+     dirty: bool,
+ }
+ 
+-/// Checks if the package source is in a *git* DVCS repository.
+-///
+-/// If *git*, and the source is *dirty* (e.g., has uncommitted changes),
+-/// and `--allow-dirty` has not been passed,
+-/// then `bail!` with an informative message.
+-/// Otherwise, return the sha1 hash of the current *HEAD* commit,
+-/// or `None` if no repo is found.
+-#[tracing::instrument(skip_all)]
+ pub fn check_repo_state(
+-    p: &Package,
+-    src_files: &[PathEntry],
+-    ws: &Workspace<'_>,
+-    opts: &PackageOpts<'_>,
++    _p: &Package,
++    _src_files: &[PathEntry],
++    _ws: &Workspace<'_>,
++    _opts: &PackageOpts<'_>,
+ ) -> CargoResult<Option<VcsInfo>> {
+-    let gctx = ws.gctx();
+-    let Ok(mut repo) = gix::discover(p.root()) else {
+-        gctx.shell().verbose(|shell| {
+-            shell.warn(format_args!(
+-                "no (git) VCS found for `{}`",
+-                p.root().display()
+-            ))
+-        })?;
+-        // No Git repo found. Have to assume it is clean.
+-        return Ok(None);
+-    };
+-
+-    let Some(workdir) = repo.workdir() else {
+-        debug!(
+-            "no (git) workdir found for repo at `{}`",
+-            repo.path().display()
+-        );
+-        // No git workdir. Have to assume it is clean.
+-        return Ok(None);
+-    };
+-
+-    debug!("found a git repo at `{}`", workdir.display());
+-    let path = p.manifest_path();
+-
+-    let manifest_exists = path.exists();
+-    let path = paths::strip_prefix_canonical(path, workdir).unwrap_or_else(|_| path.to_path_buf());
+-    let rela_path =
+-        gix::path::to_unix_separators_on_windows(gix::path::os_str_into_bstr(path.as_os_str())?);
+-    if !manifest_exists {
+-        gctx.shell().verbose(|shell| {
+-            shell.warn(format_args!(
+-                "Cargo.toml not found at `{}` in workdir `{}`",
+-                path.display(),
+-                workdir.display()
+-            ))
+-        })?;
+-        // No `Cargo.toml` found. This package may be irrelevant.
+-        // Have to assume it is clean.
+-        return Ok(None);
+-    };
+-
+-    let manifest_is_ignored = {
+-        let index = repo.index_or_empty()?;
+-        let mut excludes =
+-            repo.excludes(&index, None, Source::WorktreeThenIdMappingIfNotSkipped)?;
+-        excludes
+-            .at_entry(rela_path.as_bstr(), Some(Mode::FILE))?
+-            .is_excluded()
+-    };
+-    if manifest_is_ignored {
+-        gctx.shell().verbose(|shell| {
+-            shell.warn(format_args!(
+-                "found (git) Cargo.toml ignored at `{}` in workdir `{}`",
+-                path.display(),
+-                workdir.display()
+-            ))
+-        })?;
+-        // An ignored `Cargo.toml` found. This package may be irrelevant.
+-        // Have to assume it is clean.
+-        return Ok(None);
+-    }
+-
+-    warn_symlink_checked_out_as_plain_text_file(gctx, src_files, &repo)?;
+-
+-    debug!(
+-        "found (git) Cargo.toml at `{}` in workdir `{}`",
+-        path.display(),
+-        workdir.display(),
+-    );
+-    let Some(git) = git(ws, p, src_files, &mut repo, &opts)? else {
+-        // If the git repo lacks essential field like `sha1`, and since this field exists from the beginning,
+-        // then don't generate the corresponding file in order to maintain consistency with past behavior.
+-        return Ok(None);
+-    };
+-
+-    let path_in_vcs = path
+-        .parent()
+-        .and_then(|p| p.to_str())
+-        .unwrap_or("")
+-        .replace("\\", "/");
+-
+-    Ok(Some(VcsInfo { git, path_in_vcs }))
+-}
+-
+-/// Warns if any symlinks were checked out as plain text files.
+-///
+-/// Git config [`core.symlinks`] defaults to true when unset.
+-/// In git-for-windows (and git as well),
+-/// the config should be set to false explicitly when the repo was created,
+-/// if symlink support wasn't detected [^1].
+-///
+-/// We assume the config was always set at creation time and never changed.
+-/// So, if it is true, we don't bother users with any warning.
+-///
+-/// [^1]: <https://github.com/git-for-windows/git/blob/f1241afcc7956918d5da33ef74abd9cbba369247/setup.c#L2394-L2403>
+-///
+-/// [`core.symlinks`]: https://git-scm.com/docs/git-config#Documentation/git-config.txt-coresymlinks
+-fn warn_symlink_checked_out_as_plain_text_file(
+-    gctx: &GlobalContext,
+-    src_files: &[PathEntry],
+-    repo: &gix::Repository,
+-) -> CargoResult<()> {
+-    if repo
+-        .config_snapshot()
+-        .boolean(&gix::config::tree::Core::SYMLINKS)
+-        .unwrap_or(true)
+-    {
+-        return Ok(());
+-    }
+-
+-    if src_files.iter().any(|f| f.maybe_plain_text_symlink()) {
+-        let msg = format!(
+-            "found symbolic links that may be checked out as regular files for git repo at `{}/`",
+-            repo.workdir().unwrap().display()
+-        );
+-        let mut notes = vec![
+-            Level::NOTE.message(
+-                "this might cause the `.crate` file to include incorrect or incomplete files",
+-            ),
+-            Level::HELP.message("to avoid this, set the Git config `core.symlinks` to `true`"),
+-        ];
+-        if cfg!(windows) {
+-            notes.push(
+-                Level::HELP.message("on Windows, enable the Developer Mode to support symlinks"),
+-            );
+-        };
+-        gctx.shell().print_report(
+-            &[Level::WARNING
+-                .secondary_title(msg)
+-                .elements(notes.into_iter())],
+-            false,
+-        )?;
+-    }
+-
+-    Ok(())
+-}
+-
+-/// The real git status check starts from here.
+-fn git(
+-    ws: &Workspace<'_>,
+-    pkg: &Package,
+-    src_files: &[PathEntry],
+-    repo: &mut gix::Repository,
+-    opts: &PackageOpts<'_>,
+-) -> CargoResult<Option<GitVcsInfo>> {
+-    {
+-        let mut config = repo.config_snapshot_mut();
+-        // This currently is only a very minor speedup for the biggest repositories,
+-        // but might trigger creating many threads.
+-        config.set_value(&gix::config::tree::Index::THREADS, "false")?;
+-    }
+-    // This is a collection of any dirty or untracked files. This covers:
+-    // - new/modified/deleted/renamed/type change (index or worktree)
+-    // - untracked files (which are "new" worktree files)
+-    // - ignored (in case the user has an `include` directive that
+-    //   conflicts with .gitignore).
+-    let mut dirty_files = Vec::new();
+-    let workdir = repo.workdir().unwrap();
+-    collect_statuses(
+-        repo,
+-        workdir,
+-        relative_package_root(repo, pkg.root()).as_deref(),
+-        &mut dirty_files,
+-    )?;
+-
+-    // Include each submodule so that the error message can provide
+-    // specifically *which* files in a submodule are modified.
+-    status_submodules(repo, &mut dirty_files)?;
+-
+-    // Find the intersection of dirty in git, and the src_files that would
+-    // be packaged. This is a lazy n^2 check, but seems fine with
+-    // thousands of files.
+-    let cwd = ws.gctx().cwd();
+-    let mut dirty_src_files: Vec<_> = src_files
+-        .iter()
+-        .filter(|src_file| {
+-            if let Some(canon_src_file) = src_file.is_symlink_or_under_symlink().then(|| {
+-                gix::path::realpath_opts(
+-                    &src_file,
+-                    ws.gctx().cwd(),
+-                    gix::path::realpath::MAX_SYMLINKS,
+-                )
+-                .unwrap_or_else(|_| src_file.to_path_buf())
+-            }) {
+-                dirty_files
+-                    .iter()
+-                    .any(|path| canon_src_file.starts_with(path))
+-            } else {
+-                dirty_files.iter().any(|path| src_file.starts_with(path))
+-            }
+-        })
+-        .map(|p| p.as_ref())
+-        .chain(dirty_files_outside_pkg_root(ws, pkg, repo, src_files)?.iter())
+-        .map(|path| {
+-            pathdiff::diff_paths(path, cwd)
+-                .as_ref()
+-                .unwrap_or(path)
+-                .display()
+-                .to_string()
+-        })
+-        .collect();
+-    let dirty = !dirty_src_files.is_empty();
+-    if !dirty || opts.allow_dirty {
+-        let maybe_head_id = repo.head()?.try_peel_to_id()?;
+-        Ok(maybe_head_id.map(|id| GitVcsInfo {
+-            sha1: id.to_string(),
+-            dirty,
+-        }))
+-    } else {
+-        dirty_src_files.sort_unstable();
+-        anyhow::bail!(
+-            "{} files in the working directory contain changes that were \
+-             not yet committed into git:\n\n{}\n\n\
+-             to proceed despite this and include the uncommitted changes, pass the `--allow-dirty` flag",
+-            dirty_src_files.len(),
+-            dirty_src_files.join("\n")
+-        )
+-    }
+-}
+-
+-/// Helper to collect dirty statuses for a single repo.
+-/// `relative_package_root` is `Some` if the root is a sub-directory of the workdir.
+-/// Writes dirty files outside `relative_package_root` into `dirty_files_outside_package_root`,
+-/// and all *everything else* into `dirty_files`.
+-#[must_use]
+-fn collect_statuses(
+-    repo: &gix::Repository,
+-    workdir: &Path,
+-    relative_package_root: Option<&Path>,
+-    dirty_files: &mut Vec<PathBuf>,
+-) -> CargoResult<()> {
+-    let statuses = repo
+-        .status(gix::progress::Discard)?
+-        .dirwalk_options(configure_dirwalk)
+-        .tree_index_track_renames(TrackRenames::Disabled)
+-        .index_worktree_submodules(None)
+-        .into_iter(
+-            relative_package_root.map(|rela_pkg_root| {
+-                // Use `:(top)` magic signature to make the pathspec relative to
+-                // the repo root, not the current working directory.
+-                let mut pathspec = BString::from(":(top)");
+-                let prefix =
+-                    gix::path::to_unix_separators_on_windows(gix::path::into_bstr(rela_pkg_root));
+-                pathspec.push_str(prefix.as_ref());
+-                pathspec
+-            }), /* pathspec patterns */
+-        )
+-        .with_context(|| {
+-            format!(
+-                "failed to begin git status for repo {}",
+-                repo.path().display()
+-            )
+-        })?;
+-
+-    for status in statuses {
+-        let status = status.with_context(|| {
+-            format!(
+-                "failed to retrieve git status from repo {}",
+-                repo.path().display()
+-            )
+-        })?;
+-
+-        let rel_path = gix::path::from_bstr(status.location());
+-        let path = workdir.join(&rel_path);
+-        // It is OK to include Cargo.lock even if it is ignored.
+-        if path.ends_with("Cargo.lock")
+-            && matches!(
+-                &status,
+-                gix::status::Item::IndexWorktree(
+-                    gix::status::index_worktree::Item::DirectoryContents { entry, .. }
+-                ) if matches!(entry.status, gix::dir::entry::Status::Ignored(_))
+-            )
+-        {
+-            continue;
+-        }
+-
+-        dirty_files.push(path);
+-    }
+-    Ok(())
+-}
+-
+-/// Helper to collect dirty statuses while recursing into submodules.
+-fn status_submodules(repo: &gix::Repository, dirty_files: &mut Vec<PathBuf>) -> CargoResult<()> {
+-    let Some(submodules) = repo.submodules()? else {
+-        return Ok(());
+-    };
+-    for submodule in submodules {
+-        // Ignore submodules that don't open, they are probably not initialized.
+-        // If its files are required, then the verification step should fail.
+-        if let Some(sub_repo) = submodule.open()? {
+-            let Some(workdir) = sub_repo.workdir() else {
+-                continue;
+-            };
+-            status_submodules(&sub_repo, dirty_files)?;
+-            collect_statuses(&sub_repo, workdir, None, dirty_files)?;
+-        }
+-    }
+-    Ok(())
+-}
+-
+-/// Make `pkg_root` relative to the `repo` workdir.
+-fn relative_package_root(repo: &gix::Repository, pkg_root: &Path) -> Option<PathBuf> {
+-    let workdir = repo.workdir().unwrap();
+-    let rela_root = pkg_root.strip_prefix(workdir).unwrap_or(Path::new(""));
+-    if rela_root.as_os_str().is_empty() {
+-        None
+-    } else {
+-        rela_root.to_owned().into()
+-    }
+-}
+-
+-/// Checks whether "included" source files outside package root have been modified.
+-///
+-/// This currently looks at
+-///
+-/// * `package.readme` and `package.license-file` pointing to paths outside package root
+-/// * symlinks targets residing outside package root
+-/// * Any change in the root workspace manifest, regardless of what has changed.
+-///
+-/// This is required because those paths may link to a file outside the
+-/// current package root, but still under the git workdir, affecting the
+-/// final packaged `.crate` file.
+-fn dirty_files_outside_pkg_root(
+-    ws: &Workspace<'_>,
+-    pkg: &Package,
+-    repo: &gix::Repository,
+-    src_files: &[PathEntry],
+-) -> CargoResult<Vec<PathBuf>> {
+-    let pkg_root = pkg.root();
+-    let workdir = repo.workdir().unwrap();
+-
+-    let meta = pkg.manifest().metadata();
+-    let metadata_paths: Vec<_> = [&meta.license_file, &meta.readme]
+-        .into_iter()
+-        .filter_map(|p| p.as_deref())
+-        .map(|path| paths::normalize_path(&pkg_root.join(path)))
+-        .collect();
+-
+-    let linked_files_outside_package_root: Vec<_> = src_files
+-        .iter()
+-        .filter(|p| p.is_symlink_or_under_symlink())
+-        .map(|p| p.as_ref().as_path())
+-        .chain(metadata_paths.iter().map(AsRef::as_ref))
+-        .chain([ws.root_manifest()])
+-        // If inside package root. Don't bother checking git status.
+-        .filter(|p| paths::strip_prefix_canonical(p, pkg_root).is_err())
+-        // Handle files outside package root but under git workdir,
+-        .filter_map(|p| paths::strip_prefix_canonical(p, workdir).ok())
+-        .collect();
+-
+-    if linked_files_outside_package_root.is_empty() {
+-        return Ok(Vec::new());
+-    }
+-
+-    let statuses = repo
+-        .status(gix::progress::Discard)?
+-        .dirwalk_options(configure_dirwalk)
+-        // Limit the amount of threads for used for the worktree status, as the pathspec will
+-        // prevent most paths from being visited anyway there is not much work.
+-        .index_worktree_options_mut(|opts| opts.thread_limit = Some(1))
+-        .tree_index_track_renames(TrackRenames::Disabled)
+-        .index_worktree_submodules(None)
+-        .into_iter(
+-            linked_files_outside_package_root
+-                .into_iter()
+-                .map(|p| gix::path::into_bstr(p).into_owned()),
+-        )
+-        .with_context(|| {
+-            format!(
+-                "failed to begin git status for outfor repo {}",
+-                repo.path().display()
+-            )
+-        })?;
+-
+-    let mut dirty_files = Vec::new();
+-    for status in statuses {
+-        let status = status.with_context(|| {
+-            format!(
+-                "failed to retrieve git status from repo {}",
+-                repo.path().display()
+-            )
+-        })?;
+-
+-        let rel_path = gix::path::from_bstr(status.location());
+-        let path = workdir.join(&rel_path);
+-        dirty_files.push(path);
+-    }
+-    Ok(dirty_files)
+-}
+-
+-fn configure_dirwalk(opts: Options) -> Options {
+-    opts.emit_untracked(gix::dir::walk::EmissionMode::Matching)
+-        // Also pick up ignored files or whole directories
+-        // to specifically catch overzealously ignored source files.
+-        // Later we will match these dirs by prefix, which is why collapsing
+-        // them is desirable here.
+-        .emit_ignored(Some(EmissionMode::CollapseDirectory))
+-        .emit_tracked(false)
+-        .recurse_repositories(false)
+-        .symlinks_to_directories_are_ignored_like_directories(true)
+-        .emit_empty_directories(false)
++    Ok(None)
+ }
+diff --git a/src/ops/cargo_vendor.rs b/src/ops/cargo_vendor.rs
+index 9cd5d7a..d7aa59d 100644
+--- a/src/ops/cargo_vendor.rs
++++ b/src/ops/cargo_vendor.rs
+@@ -301,7 +301,7 @@ fn sync(
+                         "simulated rename error for testing",
+                     ))
+                 } else {
+-                    fs::rename(&unpacked_src, &dst)
++                    paths::rename(&unpacked_src, &dst)
+                 };
+ 
+                 if let Err(e) = rename_result {
+diff --git a/src/ops/common_for_install_and_uninstall.rs b/src/ops/common_for_install_and_uninstall.rs
+index b6968fd..2bc136f 100644
+--- a/src/ops/common_for_install_and_uninstall.rs
++++ b/src/ops/common_for_install_and_uninstall.rs
+@@ -389,7 +389,7 @@ impl CrateListingV1 {
+     fn save(&self, lock: &FileLock) -> CargoResult<()> {
+         let mut file = lock.file();
+         file.seek(SeekFrom::Start(0))?;
+-        file.set_len(0)?;
++        cargo_util::paths::set_file_len(file, 0)?;
+         let data = toml::to_string_pretty(self)?;
+         file.write_all(data.as_bytes())?;
+         Ok(())
+@@ -509,7 +509,7 @@ impl CrateListingV2 {
+     fn save(&self, lock: &FileLock) -> CargoResult<()> {
+         let mut file = lock.file();
+         file.seek(SeekFrom::Start(0))?;
+-        file.set_len(0)?;
++        cargo_util::paths::set_file_len(file, 0)?;
+         let data = serde_json::to_string(self)?;
+         file.write_all(data.as_bytes())?;
+         Ok(())
+diff --git a/src/ops/lockfile.rs b/src/ops/lockfile.rs
+index 439dd8f..36ed0b3 100644
+--- a/src/ops/lockfile.rs
++++ b/src/ops/lockfile.rs
+@@ -94,7 +94,7 @@ pub fn write_pkg_lockfile(ws: &Workspace<'_>, resolve: &mut Resolve) -> CargoRes
+     lock_root
+         .open_rw_exclusive_create(LOCKFILE_NAME, ws.gctx(), "Cargo.lock file")
+         .and_then(|mut f| {
+-            f.file().set_len(0)?;
++            cargo_util::paths::set_file_len(f.file(), 0)?;
+             f.write_all(out.as_bytes())?;
+             Ok(())
+         })
