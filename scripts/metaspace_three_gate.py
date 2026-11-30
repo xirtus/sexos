@@ -69,15 +69,33 @@ globalThis.fetch = (url, options) => String(url).endsWith('/v1/access')
   ? Promise.resolve(new Response(JSON.stringify({allowed:true}), {status:200, headers:{'content-type':'application/json'}}))
   : originalFetch(url, options);
 """)
+        probe = root / "render-evidence.js"
+        probe.write_text("""(() => {
+  const debug = globalThis.__MS_DEBUG;
+  const info = debug?.renderer()?.info;
+  const ready = globalThis.__METASPACE_READY === true;
+  const children = debug?.scene()?.children.length ?? "unavailable";
+  const frame = info?.render.frame ?? "unavailable";
+  const calls = info?.render.calls ?? "unavailable";
+  console.log(`METASPACE_RENDER ready=${ready} children=${children} frame=${frame} calls=${calls}`);
+})();
+""")
         command = ["cargo", "run", "-q", "-p", "sex-web", "--example", "site", "--", str(root), SITE]
-        result = subprocess.run(command, cwd=repo, env={**os.environ, "SITE_PRE": str(pre), "SITE_LIVE": "1", "SITE_TICKS": "30"},
+        env = {**os.environ, "SITE_PRE": str(pre), "SITE_EVAL": str(probe),
+               "SITE_LIVE": "1", "SITE_TICKS": "120", "SITE_LINES": "24"}
+        result = subprocess.run(command, cwd=repo, env=env,
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
         log = result.stdout
         print(f"Metaspace modules downloaded: {len(seen) - 1}")
         for line in log.splitlines():
             if "console " in line or "scripts took" in line or "ran module" in line:
                 print(line)
-        ok = result.returncode == 0 and "Starting the renderer" in log and "InternalError: interrupted" not in log and "console 2:" not in log
+        rendered = re.search(r"^console 0: METASPACE_RENDER ready=true children=[1-9]\d* "
+                             r"frame=[1-9]\d* calls=[1-9]\d*$", log, re.MULTILINE)
+        ok = (result.returncode == 0 and rendered is not None
+              and "InternalError: interrupted" not in log and "console 2:" not in log)
+        if result.returncode:
+            print(log[-4000:], file=sys.stderr)
         print("METASPACE_GATE=" + ("PASS" if ok else "FAIL"))
         return 0 if ok else 1
 
