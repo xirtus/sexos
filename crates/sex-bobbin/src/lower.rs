@@ -827,7 +827,7 @@ pub fn compile(words: &[u32]) -> Result<Kernel, Error> {
 
     // Twice: copies propagated away show more work to be the same.
     for _ in 0..2 {
-        common_subexpressions(&mut l.code, l.widths.len(), &l.label_at);
+        common_subexpressions(&mut l.code, l.widths.len(), &l.label_at, &mut l.precise);
         copy_propagate(&mut l.code, l.widths.len(), &l.label_at, &l.loops);
     }
     fuse(&mut l.code, l.widths.len(), &l.label_at, &l.precise);
@@ -974,9 +974,14 @@ fn plan_unroll(l: &Lower, body: &[(u16, Vec<u32>)], headers: &BTreeMap<u32, u32>
     if range.iter().any(names_var) {
         return None;
     }
-    // One store to v in the loop: v + step.
-    let stores: Vec<&Vec<u32>> = range.iter().filter(|(o, a)| *o == op::STORE && a.first() == Some(&var)).map(|(_, a)| a).collect();
-    let [st] = stores.as_slice() else { return None };
+    // One store to v in the loop, after the exit test (the trip count below assumes
+    // the test reads the value from before the step): v + step.
+    let stores: Vec<(usize, &Vec<u32>)> =
+        range.iter().enumerate().filter(|(_, (o, a))| *o == op::STORE && a.first() == Some(&var)).map(|(k, (_, a))| (k, a)).collect();
+    let [(st_at, st)] = stores.as_slice() else { return None };
+    if *st_at < bc {
+        return None;
+    }
     let (add, aa) = def(*st.get(1)?)?;
     let step = match *add {
         op::I_ADD if load_of(*aa.get(2)?) == Some(var) => *l.consts.get(aa.get(3)?)?,
@@ -1990,7 +1995,7 @@ fn touches(vi: &VInstr, v: u32, want_def: bool) -> bool {
 
 /// Pure fixed-latency ALU work, the same op on the same inputs, computed twice in one
 /// block: the second becomes a copy of the first (copy propagation then removes it).
-fn common_subexpressions(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>) {
+fn common_subexpressions(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<u32, usize>, precise: &mut BTreeSet<u32>) {
     let labels: BTreeSet<usize> = label_at.values().copied().collect();
     let (defs, _, wide) = def_counts(code, nvals);
     let dst = |op: &OpR<VReg>| -> Option<VReg> {
@@ -2061,6 +2066,10 @@ fn common_subexpressions(code: &mut [VInstr], nvals: usize, label_at: &BTreeMap<
             }
             // Both are made once, di first in the same block: every read of dj (only
             // where dj was made) reads di, so chains of repeated work go in one pass.
+            // A `precise` (NoContraction) result keeps that on the survivor.
+            if precise.contains(&dj.0) {
+                precise.insert(di.0);
+            }
             code[j] = VInstr { pred: None, op: OpR::Nop, target: None };
             for vi in code[j + 1..].iter_mut() {
                 vi.op = vi.op.map(|r: VReg| if r.0 == dj.0 && r != VRZ { (di.0, r.1) } else { r });

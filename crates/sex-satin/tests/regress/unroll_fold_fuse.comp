@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 // Bobbin V3.1: fixed-count loops unrolled (counting up and down), buf[i + k] sharing
 // one address, multiply-adds fused except where `precise`, a 12-trip loop left as a
-// loop, and halves converted exactly (zeros, infinities, NaN, subnormals).
+// loop, and halves converted exactly (zeros, infinities, NaN, subnormals). Review of
+// PR #955: a loop whose step comes before its test is not unrolled as if it came
+// after. (The other #955 finding, CSE dropping NoContraction, needs a precise
+// multiply feeding a plain add, which GLSL cannot write: `precise` marks the add too.)
 #version 460
 layout(local_size_x = 32) in;
 layout(set = 0, binding = 0, std430) readonly buffer X { float x[]; };
@@ -23,11 +26,16 @@ void main() {
         u += x[(g + k) & 127u];
     }
     vec2 hv = unpackHalf2x16(h[g]);
+    x[128] * x[129];
     precise float p = x[128] * x[129] + x[130];
-    o[g * 6u] = s;
-    o[g * 6u + 1u] = t;
-    o[g * 6u + 2u] = u;
-    o[g * 6u + 3u] = hv.x;
-    o[g * 6u + 4u] = hv.y;
-    o[g * 6u + 5u] = p;
+    uint w = 0u;
+    while ((w += 1u) < 4u) {
+    }
+    o[g * 7u] = s;
+    o[g * 7u + 1u] = t;
+    o[g * 7u + 2u] = u;
+    o[g * 7u + 3u] = hv.x;
+    o[g * 7u + 4u] = hv.y;
+    o[g * 7u + 5u] = p;
+    o[g * 7u + 6u] = float(w);
 }

@@ -918,9 +918,10 @@ fn unrolled_loops_fused_math_and_halves_compute_what_the_shader_says() {
     let spv = sex_bobbin::spirv::words_from_bytes(include_bytes!("regress/unroll_fold_fuse.spv")).unwrap();
     let k = compile(&spv).unwrap();
     sex_bobbin::sched::verify(&k.code).unwrap();
-    // Only the 12-trip loop is still a loop; the 4-trip ones are straight-line code.
+    // The 4-trip counting loops are straight-line code; the 12-trip one stays a loop,
+    // and so does the one whose step comes before its test.
     let bssy = k.code.iter().filter(|i| matches!(i.op, sex_bobbin::sm86::Op::Bssy { .. })).count();
-    assert_eq!(bssy, 1, "one loop left");
+    assert_eq!(bssy, 2, "the 12-trip loop and the step-before-test loop are left");
     assert!(k.code.iter().any(|i| matches!(i.op, sex_bobbin::sm86::Op::Ffma { .. })), "t * 2 + x fuses");
     assert!(k.code.iter().any(|i| matches!(i.op, sex_bobbin::sm86::Op::Hadd2F32 { .. })));
 
@@ -930,13 +931,13 @@ fn unrolled_loops_fused_math_and_halves_compute_what_the_shader_says() {
     let mut cx = Ctx::new();
     let xb = cx.buffer_u32(&xs.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
     let hb = cx.buffer_u32(&hs);
-    let o = cx.buffer_u32(&[0u32; 32 * 6]);
+    let o = cx.buffer_u32(&[0u32; 32 * 7]);
     let mut root = Root::default();
     root.set_buffer(0, xb, xs.len() as u32 * 4).unwrap();
     root.set_buffer(1, hb, 32 * 4).unwrap();
-    root.set_buffer(2, o, 32 * 6 * 4).unwrap();
+    root.set_buffer(2, o, 32 * 7 * 4).unwrap();
     cx.run(&k, &mut root, [1, 1, 1]);
-    let got = cx.read(o, 32 * 6);
+    let got = cx.read(o, 32 * 7);
     // Small integers: every sum and product is exact, fused or not.
     let p = xs[128] * xs[129] + xs[130];
     assert_ne!(p, xs[128].mul_add(xs[129], xs[130]), "the test needs fusing to show");
@@ -945,9 +946,9 @@ fn unrolled_loops_fused_math_and_halves_compute_what_the_shader_says() {
         let s: f32 = (0..4).map(|k| x(g * 4 + k) * (k + 1) as f32).sum();
         let t = (0..4).rev().fold(0.0f32, |t, k| t * 2.0 + x(g * 4 + k));
         let u: f32 = (0..12).map(|k| x((g + k) & 127)).sum();
-        let want = [s, t, u, half_bits_to_f32(halves[g % 8]), half_bits_to_f32(halves[(g + 3) % 8]), p];
+        let want = [s, t, u, half_bits_to_f32(halves[g % 8]), half_bits_to_f32(halves[(g + 3) % 8]), p, 4.0];
         for (n, w) in want.iter().enumerate() {
-            assert_eq!(got[g * 6 + n], w.to_bits(), "invocation {g} output {n}: {} vs {w}", f32::from_bits(got[g * 6 + n]));
+            assert_eq!(got[g * 7 + n], w.to_bits(), "invocation {g} output {n}: {} vs {w}", f32::from_bits(got[g * 7 + n]));
         }
     }
 }
