@@ -469,6 +469,7 @@ impl<P: Page + 'static> Script<P> {
         // The prelude is ours: no time budget, which a slow machine could exceed.
         #[cfg(feature = "baseline-jit")]
         script.set_jit_enabled(false);
+        script.eval(include_str!("webassembly.js"), "webassembly.js")?;
         script.eval(prelude(), "prelude.js")?;
         #[cfg(feature = "baseline-jit")]
         script.set_jit_enabled(true);
@@ -612,7 +613,7 @@ impl<P: Page + 'static> Script<P> {
             1 => {
                 self.worlds |= 1 << (world & 15);
                 prepare(self.vm.page_mut());
-                let r = self.eval(prelude(), "prelude.js");
+                let r = self.eval(include_str!("webassembly.js"), "webassembly.js").and_then(|_| self.eval(prelude(), "prelude.js"));
                 if let Err(e) = r { let _ = self.vm.world(0); return Err(e); }
                 true
             }
