@@ -2201,3 +2201,28 @@ fn url_search_params_iterators_follow_the_live_query() {
     "#, "url-iteration.js").unwrap();
     assert_eq!(logs(&mut s), ["0:1 a 1", "0:v=4 v 4", "0:w=5 w 5", "0:u3,w5"]);
 }
+
+#[test]
+fn page_can_call_wasm_with_a_js_import_and_observe_memory() {
+    let mut s = page("<body></body>");
+    // One imported function. bump() stores its result at offset zero and returns it.
+    s.eval(r#"
+      const moduleBytes = Uint8Array.from(atob("AGFzbQEAAAABCgJgAX8Bf2AAAX8CDAEDZW52BHN0ZXAAAAMCAQEFAwEAAQcRAgZtZW1vcnkCAARidW1wAAEKFQETAEEAQQAoAgAQADYCAEEAKAIACw=="), c => c.charCodeAt(0));
+      const module = new WebAssembly.Module(moduleBytes);
+      const instance = new WebAssembly.Instance(module, {env:{step:x=>x+1}});
+      const view = new Uint32Array(instance.exports.memory.buffer);
+      view[0] = 41;
+      console.log(WebAssembly.validate(moduleBytes), instance.exports.bump(), view[0]);
+    "#, "wasm.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:true 42 42"]);
+}
+
+#[test]
+fn game_keys_stay_down_until_release() {
+    let mut s = page("<body></body>");
+    s.eval("for(const type of ['keydown','keyup']) window.addEventListener(type,e=>console.log(e.type,e.code,e.repeat))","keys.js").unwrap();
+    for event in ["keydown","keydown","keyup","keyup"] {
+        s.dispatch(&format!("key\t{event}\tw\tKeyW\t0")).unwrap();
+    }
+    assert_eq!(logs(&mut s), ["0:keydown KeyW false","0:keydown KeyW true","0:keyup KeyW false"]);
+}
