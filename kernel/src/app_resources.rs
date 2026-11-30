@@ -12,7 +12,7 @@ struct App {
     target:u32,task:u32,main:usize,trampoline:usize,pkey:u8,surface:u64,
     pages:alloc::vec::Vec<PrivatePage>,count:usize,captured:bool,ready:bool,
     pool:u64,coordinator:u32,pager:u32,services:[u32;5],acked:u8,
-    identity:Incarnation,predecessor:u32,activated:bool,retired:bool,last_hint:[u64;6],hinted:u8,kicked:bool,
+    identity:Incarnation,predecessor:u32,activated:bool,retired:bool,last_hint:[u64;6],hinted:u8,kicked:bool,waits:u8,
     /// Hints re-sent to each recipient this run: the gap doubles (16..128 ticks), so a
     /// holder busy cleaning up is not flooded (the exit-notice storms).
     tries:[u8;6],
@@ -35,7 +35,7 @@ struct App {
 }
 impl App {const fn new()->Self{Self{target:0,task:0,main:0,trampoline:0,pkey:0,surface:0,
     pages:alloc::vec::Vec::new(),count:0,captured:false,ready:false,pool:0,
-    coordinator:0,pager:0,services:[0;5],acked:0,identity:Incarnation::EMPTY,predecessor:0,activated:false,retired:false,reusable:false,boot_task:0,generation:0,rebirthing:false,pristine:0,entry:0,forced:false,stack_top:0,boot_pages:[PrivatePage::EMPTY;64],boot_count:0,arena:0,arena_pages:0,image_pages:0,grown:0,stack_pages:0,out:0,stack:alloc::vec::Vec::new(),last_hint:[0;6],hinted:0,kicked:false,tries:[0;6]}}}
+    coordinator:0,pager:0,services:[0;5],acked:0,identity:Incarnation::EMPTY,predecessor:0,activated:false,retired:false,reusable:false,boot_task:0,generation:0,rebirthing:false,pristine:0,entry:0,forced:false,stack_top:0,boot_pages:[PrivatePage::EMPTY;64],boot_count:0,arena:0,arena_pages:0,image_pages:0,grown:0,stack_pages:0,out:0,stack:alloc::vec::Vec::new(),last_hint:[0;6],hinted:0,kicked:false,waits:0,tries:[0;6]}}}
 impl App {
     /// Sets manifest entry `i`, growing the manifest by one when `i` is its end.
     fn put(&mut self,i:usize,page:PrivatePage){
@@ -677,7 +677,7 @@ fn rebirth(apps:&mut [App;MAX_APPS],index:usize,image:Option<usize>,source:Optio
             let main=target.main_task.load(Ordering::Acquire);
             unsafe{(*main).rearm(task,app.entry,app.stack_top,target);}
         }
-        app.task=task;app.acked=0;app.hinted=0;app.kicked=false;app.retired=false;app.rebirthing=true;app.forced=false;
+        app.task=task;app.acked=0;app.hinted=0;app.kicked=false;app.waits=0;app.retired=false;app.rebirthing=true;app.forced=false;
         DORMANT[index].store(true,Ordering::Release);
         TERMINAL[index].store(false,Ordering::Release);
         crate::serial_println!("[app.rebirth.begin] target={} task={} generation={}",app.target,task,app.generation);
@@ -753,8 +753,14 @@ pub fn retire(pd:&ProtectionDomain,slot:u64)->[u64;4]{
         let index=apps.iter().position(|a|a.ready&&a.target==g.target_pd).ok_or(DENIED)?;
         let app=&mut apps[index];g.authorize(pd.id,app.target,app.boot_task,RETIRE)?;
         if app.retired{return Ok([0,app.pool,app.count as u64*4096,app.task as u64])}
-        dead(app)?;
-        if app.acked!=REQUIRED || !crate::paging::target_cleanup_complete(app.target)?{return Err(RETRY)}
+        // What the release waits for, said once each: 1 a holder's ack, 2 the pager's own
+        // cleanup, 3 a task of the run still on a core (or the run alive).
+        let waits=match dead(app){Err(e)=>Some((3,e)),Ok(())=>if app.acked!=REQUIRED{Some((1,RETRY))}
+            else if !crate::paging::target_cleanup_complete(app.target)?{Some((2,RETRY))}else{None}};
+        if let Some((why,status))=waits{
+            if app.waits!=why{app.waits=why;crate::serial_println!("[app.retire.waits] target={} task={} why={} status={} acked={} required={}",app.target,app.task,why,status,app.acked,REQUIRED);}
+            return Err(status);
+        }
         TERMINAL[index].store(true,Ordering::Release);
         let id=app.target;crate::program_tenancy::release(id);
         // The run's VMs end before any of its frames can go to another run.
@@ -851,8 +857,12 @@ pub fn poll_exit_notifications()->bool{
             let Some(pd)=crate::ipc::DOMAIN_REGISTRY.get(holder)else{continue};
             // Back off full queues too; every unsuccessful attempt remains pending.
             app.tries[recipient]=if app.hinted&bit!=0{app.tries[recipient].saturating_add(1)}else{0};app.hinted|=bit;app.last_hint[recipient]=now;
-            if crate::ipc::notify(pd,sex_pdx::app_lifecycle::OP_APP_EXIT,[app.target as u64,app.task as u64,0]){
-                crate::serial_println!("[app.exit.notice] target={} task={} holder={} detached=1 accepted=1",app.target,app.task,holder);
+            let sent=crate::ipc::notify(pd,sex_pdx::app_lifecycle::OP_APP_EXIT,[app.target as u64,app.task as u64,0]);
+            // The first sends, then each doubling: a row that stays in use says which holder
+            // it waits for (and whether that holder's inbox is full) without filling the log.
+            let n=app.tries[recipient];
+            if n<3||n.is_power_of_two(){
+                crate::serial_println!("[app.exit.notice] target={} task={} holder={} detached=1 accepted={} tries={} acked={} required={} queued={}",app.target,app.task,holder,sent as u8,n,app.acked,REQUIRED,pd.inbox.queued());
             }
         }
     }

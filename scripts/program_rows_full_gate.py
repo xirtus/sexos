@@ -18,7 +18,7 @@ from install_program import install
 ROOT=Path(__file__).resolve().parents[1]
 # Starts asked for with every row in use, each round of a `--program` run.
 REFUSED=3
-LIFECYCLE=r'\[(?:app\.(?:exit\.notice|service\.ack|private\.retired|rebirth\.\w+)|shell\.program\.\w+|shell\.launch\.denied|service\.(?:hung|slow)|pdx\.reply\.denied|crash\.record|pixel\.pages\.release)\]'
+LIFECYCLE=r'\[(?:app\.(?:exit\.notice|service\.ack|retire\.waits|private\.retired|rebirth\.\w+)|shell\.program\.\w+|shell\.launch\.denied|service\.(?:hung|slow)|pdx\.reply\.denied|crash\.record|pixel\.pages\.release)\]'
 def rows(root):
  """Program rows Shell offers: every catalogued Program incarnation but the starter."""
  catalog=(root/'crates/sex-pdx/src/app_catalog.rs').read_text()
@@ -96,8 +96,9 @@ def main():
    if re.search(r'\[(?:shell\.program\.denied|shell\.launch\.denied|spindle\.program\.refused)\]',line):refusals.append(f'after {started} starts, {ended} releases: {line}')
   print(*refusals,sep='\n',flush=True)
   refused=len(re.findall(r'reason=no_free_row',text))
-  # Each start asked for with every row in use is refused. (The first stdhello run in
-  # CI logged one refusal more than was asked for; the lines above say where.)
+  # Each start asked for with every row in use is refused. One more may be: stdhello
+  # asks Shell for a program that does not exist, and its last run is refused for want
+  # of a row instead ([shell.launch.denied] reason=no_free_row).
   assert refused>=REFUSED*a.rounds if a.program else refused==0,f'{refused} starts refused for want of a row'
   count=lambda tag:len(re.findall(re.escape(tag),text))
   print({'ok':True,'program':a.program or 'hello','rows':len(want),'rounds':a.rounds,'runs':len(seen)+1,'exit_notices':count('[app.exit.notice]'),'acks':count('[app.service.ack]'),'reply_denied':count('[pdx.reply.denied]'),'refused':refused})
