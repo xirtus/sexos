@@ -1343,7 +1343,7 @@ pub mod files {
                 if bytes > want as usize || bytes != n as usize * 4096 || 16 + n as usize * 8 > d.len() { return None; }
                 spent(1, t1);
                 let t2 = tsc();
-                let good = out[..bytes].chunks_exact(4096).enumerate().all(|(k, b)| w::block_sum(b) == word(16 + k * 8));
+                let good = w::verify_direct_blocks(&out[..bytes], &d[16..16 + n as usize * 8]);
                 spent(2, t2);
                 good.then_some(bytes)
             });
