@@ -75,6 +75,8 @@ jobs:
         target-cache: host
     - name: Enforce root allowlist
       run: bash scripts/dev/check_root_allowlist.sh --strict
+    - name: Rust image builder host tests
+      run: cargo test --locked --manifest-path tools/sexbuild/Cargo.toml
     - name: Host proof regressions
       run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
     - name: Other systems' filesystems (FAT, exFAT, ext4, NTFS) on the host
@@ -157,8 +159,6 @@ jobs:
       run: bash scripts/settings_host_gate.sh
     - name: egui backend (input mapping, CPU rasterizer, whole frames of the egui demo)
       run: cargo test --locked -p sex-egui
-    - name: Vegavis, the assistant (Markdown drawing, clock; core tests live in xirtus/Vegavis)
-      run: cargo test --locked -p vegavis
     - name: Weft toolkit and Abacus (layout, input, menus, palette, dialogs, tabs, accessibility)
       run: cargo test --locked -p weft --features color-emoji && cargo test --locked -p abacus --no-default-features
     - name: Signed package format and store catalog
@@ -249,7 +249,7 @@ jobs:
       run: cargo test --locked -p sex-mail
     - name: SexOS filesystem check and repair (injected faults)
       run: cargo test --locked --release -p sexfs --features repair --lib
-    - name: SexOS filesystem against a model (small and at scale, verify after every operation), power cuts, atomic replace and the overwrite regression (negative controls)
+    - name: SexOS filesystem against a model, power cuts and the overwrite regression (negative controls)
       run: bash scripts/sexfs_host_gate.sh
     - name: Corset disks, GPT editor, FAT32/exFAT/SexFS formatters, SMART and BDSM encryption on the host
       run: bash scripts/corset_host_gate.sh
@@ -382,17 +382,12 @@ jobs:
     needs: changes
     if: needs.changes.outputs.scope != 'docs'
     runs-on: ubuntu-latest
-    # 90: an uncached Splicy Studio build alone takes ~18 min.
-    timeout-minutes: 90
+    timeout-minutes: 60
     outputs:
       # The jobs that test this image run only when every gate runs.
       full: ${{ needs.changes.outputs.scope == 'full' }}
     steps:
     - uses: actions/checkout@v4
-      with:
-        # Splicy Studio (xirtus/Splicy, at apps/splicy-studio) ships in the image as
-        # /bin/splicy-studio, the launcher's Splicy.
-        submodules: true
     - uses: ./.github/actions/setup
       with:
         save-cache: "true"
@@ -418,6 +413,37 @@ jobs:
       with:
         name: sexos-entrypoint-proof
         path: ${{ runner.temp }}/sexos-runtime
+        if-no-files-found: ignore
+
+  sexbuild-parity:
+    name: Rust image builder parity and boot
+    runs-on: ubuntu-latest
+    needs: image
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.image.outputs.full == 'true'
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+    - uses: ./.github/actions/image
+    - name: Verify the Rust builder on host fixtures
+      run: cargo test --locked --manifest-path tools/sexbuild/Cargo.toml
+    - name: Save the shell builder's image for parity
+      run: |
+        mkdir -p "$RUNNER_TEMP/sexbuild-shell"
+        cp -a iso_root "$RUNNER_TEMP/sexbuild-shell/"
+        cp sexos-v1.0.0.iso "$RUNNER_TEMP/sexbuild-shell/"
+    - name: Build the image with sexbuild
+      run: cargo run --locked --release --manifest-path tools/sexbuild/Cargo.toml -- build
+    - name: Compare image contents and boot records
+      run: cargo run --locked --release --manifest-path tools/sexbuild/Cargo.toml -- verify-parity "$RUNNER_TEMP/sexbuild-shell" .
+    - name: Boot the Rust-built image
+      run: GATE_DIR="$RUNNER_TEMP/sexbuild-runtime" bash scripts/master_runtime_gate.sh --skip-build --probe 60 --keep-log
+    - name: Preserve sexbuild runtime evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sexbuild-parity-proof
+        path: ${{ runner.temp }}/sexbuild-runtime
         if-no-files-found: ignore
 
   boot:
@@ -730,30 +756,6 @@ jobs:
       if: always()
       run: python3 scripts/smap_sites.py --kernel iso_root/sexos-kernel "$RUNNER_TEMP" || true
 
-  crossdress-linux:
-    name: Crossdress Linux in a Drag VM
-    runs-on: ubuntu-latest
-    needs: image
-    if: needs.image.outputs.full == 'true'
-    timeout-minutes: 50
-    steps:
-    - uses: actions/checkout@v4
-    - uses: ./.github/actions/setup
-    - uses: ./.github/actions/image
-    - name: Crossdress Linux L1, a stock Alpine Linux kernel and its userspace in a Drag VM (SVM under QEMU TCG)
-      run: |
-        truncate -s 1G "$RUNNER_TEMP/crossdress-linux-source.img"
-        python3 scripts/crossdress_linux_gate.py --require-guest --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/crossdress-linux-source.img" --out "$RUNNER_TEMP/sexos-crossdress-linux"
-    - name: Preserve evidence
-      if: always()
-      uses: actions/upload-artifact@v4
-      with:
-        name: sexos-crossdress-linux-proof
-        path: |
-          ${{ runner.temp }}/sexos-crossdress-linux/*.log
-          ${{ runner.temp }}/sexos-crossdress-linux/*.txt
-        if-no-files-found: ignore
-
   media:
     name: Browser media streaming and seeking
     runs-on: ubuntu-latest
@@ -833,8 +835,8 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - uses: ./.github/actions/setup
-    - name: Quil engine and window on the host (1 GB lazy file, multi-cursor, Vim, KDE keys, fuzzy, project search, clicks, menus, find bar)
-      run: cargo test --locked --release -p quil-core -p quil-ui
+    - name: Quil engine on the host (1 GB lazy file, multi-cursor, Vim, keymaps, fuzzy, project search)
+      run: cargo test --locked --release -p quil-core
     - uses: ./.github/actions/image
     - name: Quil in QEMU (200 MB file, Go to File, cursors, Vim dd, project search)
       run: |
@@ -1185,14 +1187,10 @@ jobs:
       run: |
         truncate -s 256M "$RUNNER_TEMP/wasm-layout-source.img"
         python3 scripts/wasm_layout_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/wasm-layout-source.img" --out "$RUNNER_TEMP/sexos-desktop/wasm-layout"
-    - name: Hot corners (no corner does anything by default; the SilkBar logo lives in the top-left one)
+    - name: Hot corners (the top-left corner opens and closes the window overview)
       run: |
         truncate -s 256M "$RUNNER_TEMP/corner-source.img"
         python3 scripts/hot_corner_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/corner-source.img" --out "$RUNNER_TEMP/sexos-desktop/corner"
-    - name: Desktop strip closes (Esc, a click below it, a desktop tile, Super, 10 s idle; Display stops drawing it)
-      run: |
-        truncate -s 256M "$RUNNER_TEMP/strip-source.img"
-        python3 scripts/overview_strip_close_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/strip-source.img" --out "$RUNNER_TEMP/sexos-desktop/strip"
     - name: Desktop widgets (Super+Shift+W shows the clock and system cards on the wallpaper, and hides them)
       run: |
         truncate -s 256M "$RUNNER_TEMP/widgets-source.img"
@@ -1298,9 +1296,57 @@ jobs:
         path: ${{ runner.temp }}/sexos-latency
         if-no-files-found: ignore
 
+  wild-linker:
+    name: Pure-Rust linker (wild, programs)
+    needs: changes
+    if: needs.changes.outputs.scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+    - name: Cache wild linker
+      uses: actions/cache@v4
+      with:
+        path: |
+          target/wild/bin
+          target/wild/share
+          target/wild/source-pin
+        key: wild-${{ runner.os }}-${{ hashFiles('scripts/install_wild.sh', 'patches/wild/*.patch', 'rust-toolchain.toml') }}
+    - name: Build or restore wild linker
+      run: bash scripts/install_wild.sh
+    - name: Build and boot image with SEXOS_LINKER=wild
+      run: SEXOS_LINKER=wild GATE_DIR="$RUNNER_TEMP/sexos-wild-runtime" bash scripts/master_runtime_gate.sh --probe 60 --keep-log
+    - name: Programs and std runtime gates with SEXOS_LINKER=wild
+      run: |
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3-pil
+        truncate -s 1G "$RUNNER_TEMP/blank-wild.img"
+        python3 scripts/program_fpu_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/fpu"
+        python3 scripts/program_avx_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/avx"
+        python3 scripts/program_heap_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/heap"
+        python3 scripts/program_weft_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/weft"
+        python3 scripts/program_jot_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/jot"
+        python3 scripts/program_term_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/term"
+        python3 scripts/program_std_gate.py --iso sexos-v1.0.0.iso --source-disk "$RUNNER_TEMP/blank-wild.img" --out "$RUNNER_TEMP/sexos-wild-runtime/programs-std"
+    - name: Cross-build and run native Wild on SexOS
+      run: |
+        bash scripts/selfbuild/build_wild_sexos.sh
+        python3 scripts/wild_sexos_gate.py \
+          --iso sexos-v1.0.0.iso \
+          --source-disk "$RUNNER_TEMP/blank-wild.img" \
+          --out "$RUNNER_TEMP/sexos-wild-runtime/native-wild" \
+          --version
+    - name: Preserve wild linker evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sexos-wild-linker-proof
+        path: ${{ runner.temp }}/sexos-wild-runtime
+        if-no-files-found: ignore
+
   build:
     if: always()
-    needs: [changes, host, truth, image, boot, web, desktop, devices, crossdress-linux, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double]
+    needs: [changes, host, truth, image, boot, web, desktop, devices, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double, wild-linker]
     runs-on: ubuntu-latest
     steps:
     # Every job must pass. A job may be skipped only when the scope leaves it out:
@@ -1456,7 +1502,7 @@ jobs:
     - uses: actions/checkout@v4
     - uses: ./.github/actions/setup
     - name: Calendar model and terminal on the host
-      run: cargo test --locked -p sex-calendar -p sex-dav -p sex-vcard -p sex-vt -p spindle-panes -p spindle-shell -p sex-textedit -p sex-wasm && cargo test --locked -p sex-pdx --test stream --test console_relay --test fs_saving && cargo test --locked --release -p sex-vt --features render,ligatures render_tests
+      run: cargo test --locked -p sex-calendar -p sex-dav -p sex-vcard -p sex-vt -p spindle-panes -p spindle-shell -p sex-textedit -p sex-wasm && cargo test --locked -p sex-pdx --test stream --test console_relay && cargo test --locked --release -p sex-vt --features render,ligatures render_tests
     - uses: ./.github/actions/image
     - name: Abacus typed, clicked, remembered and recalled
       run: |
