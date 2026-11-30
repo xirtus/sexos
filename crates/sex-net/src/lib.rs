@@ -211,6 +211,21 @@ impl Address{
 }
 /// What a lookup in both families found.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub struct Answers{pub v6:Option<[u8;16]>,pub v4:Option<[u8;4]>}
+impl Answers {
+    fn ordered(self, source6: Option<[u8; 16]>, routed4: bool) -> [Option<Address>; 2] {
+        let v4 = self.v4.map(Address::V4);
+        let v6 = self.v6.map(Address::V6);
+        // A site-local SLAAC prefix alone does not give a host a global IPv6
+        // source. Keep the AAAA answer as a fallback for translated networks.
+        let site_local = |a: [u8; 16]| a[0] == 0xfe && a[1] & 0xc0 == 0xc0;
+        let global_destination = self.v6.is_some_and(|a| a[0] & 0xe0 == 0x20);
+        if routed4 && source6.is_some_and(site_local) && global_destination {
+            [v4, v6]
+        } else {
+            [v6, v4]
+        }
+    }
+}
 /// After the first family's answer, how long to wait for the other's (RFC 8305's
 /// resolution delay).
 pub const RESOLUTION_DELAY_MS:u64=50;
@@ -320,6 +335,10 @@ impl<'a> Engine<'a>{
     pub fn open_addresses(&self)->alloc::vec::Vec<(Address,u8)>{
         let leased=self.open_lease().is_some();
         self.iface.ip_addrs().iter().filter(|c|leased||matches!(c,IpCidr::Ipv6(_))).map(|c|(Address::of(c.address()),c.prefix_len())).collect()
+    }
+    pub fn open_answer_order(&self, answers: Answers) -> impl Iterator<Item = Address> {
+        let routed4 = self.open_lease().and_then(|lease| lease.gateway).is_some();
+        answers.ordered(self.open_global6(), routed4).into_iter().flatten()
     }
     pub fn open_lease(&self)->Option<Lease>{self.open.as_ref()?.lease}
     /// Open-internet flows made so far.
