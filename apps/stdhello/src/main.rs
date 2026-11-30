@@ -77,6 +77,14 @@ fn main() {
         println!("[stdhello.raw] off");
         return;
     }
+    // `stdhello lockhold FILE MARK`: takes FILE's lock, says so by making MARK, and ends
+    // some seconds later still holding it: Files must let go of it then.
+    if args.get(1).map(String::as_str) == Some("lockhold") {
+        let held = std::fs::File::open(&args[2]).and_then(|f| f.lock().map(|_| f));
+        let _ = std::fs::write(&args[3], if held.is_ok() { "held" } else { "refused" });
+        std::thread::sleep(Duration::from_secs(4));
+        std::process::exit(if held.is_ok() { 0 } else { 1 });
+    }
     println!("Hello from Rust std on SexOS.");
     println!("arguments: {:?}", &args[1..]);
     let mut passed = 0;
@@ -112,7 +120,7 @@ fn main() {
     check("no way out of the folder", std::fs::read("../../anything").is_err());
 
     // The rest of std::fs: nested folders, file types, rename, set_len, sync, remove_dir_all.
-    use sex_std::fs::FileExt;
+    // All of it is plain `std::fs`: what a build tool (cargo, rustc) calls unchanged.
     let nested = std::fs::create_dir_all("stdhello-tree/a/b").is_ok() && std::fs::create_dir_all("stdhello-tree/a/b").is_ok();
     let _ = std::fs::write("stdhello-tree/a/b/leaf.txt", b"0123456789");
     let types = std::fs::metadata("stdhello-tree/a").is_ok_and(|m| m.is_dir() && !m.is_file())
@@ -120,17 +128,80 @@ fn main() {
     check("create_dir_all and file types", nested && types);
     let modified = std::fs::metadata("stdhello-tree/a/b/leaf.txt").and_then(|m| m.modified());
     check("metadata len and modified", modified.is_ok() && std::fs::metadata("stdhello-tree/a/b/leaf.txt").is_ok_and(|m| m.len() == 10));
-    let renamed = sex_std::fs::rename("stdhello-tree/a/b/leaf.txt", "stdhello-tree/moved.txt").is_ok()
+    let renamed = std::fs::rename("stdhello-tree/a/b/leaf.txt", "stdhello-tree/moved.txt").is_ok()
         && std::fs::metadata("stdhello-tree/a/b/leaf.txt").is_err()
         && std::fs::read("stdhello-tree/moved.txt").is_ok_and(|b| b == b"0123456789");
     check("rename", renamed);
-    let cut = std::fs::OpenOptions::new().write(true).open("stdhello-tree/moved.txt").and_then(|f| { f.truncate(4)?; f.fsync()?; f.metadata() });
+    let cut = std::fs::OpenOptions::new().write(true).open("stdhello-tree/moved.txt").and_then(|f| { f.set_len(4)?; f.sync_all()?; f.sync_data()?; f.metadata() });
     check("set_len and sync", cut.is_ok_and(|m| m.len() == 4) && std::fs::read("stdhello-tree/moved.txt").is_ok_and(|b| b == b"0123"));
-    let copied = sex_std::fs::copy("stdhello-tree/moved.txt", "stdhello-tree/copy.txt").is_ok_and(|n| n == 4);
-    check("copy and canonicalize", copied && sex_std::fs::canonicalize("stdhello-tree/a/../copy.txt").is_ok_and(|p| p == std::path::Path::new("/stdhello-tree/copy.txt")));
+    let copied = std::fs::copy("stdhello-tree/moved.txt", "stdhello-tree/copy.txt").is_ok_and(|n| n == 4);
+    check("copy and canonicalize", copied && std::fs::canonicalize("stdhello-tree/a/../copy.txt").is_ok_and(|p| p == std::path::Path::new("/stdhello-tree/copy.txt"))
+        && std::fs::canonicalize("stdhello-tree/none.txt").is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
     let _ = std::fs::create_dir("stdhello-tree/empty");
-    check("read_dir of an empty folder", sex_std::fs::read_dir("stdhello-tree/empty").is_ok_and(|v| v.is_empty()));
-    check("remove_dir_all", sex_std::fs::remove_dir_all("stdhello-tree").is_ok() && std::fs::metadata("stdhello-tree").is_err());
+    check("read_dir of an empty folder", std::fs::read_dir("stdhello-tree/empty").is_ok_and(|mut d| d.next().is_none()));
+
+    // What a build tool needs of files. Writing a temporary file, renaming it into
+    // place and only then finishing with it:
+    let atomic = (|| -> std::io::Result<bool> {
+        let mut f = std::fs::File::create("stdhello-tree/out.tmp")?;
+        f.write_all(b"first ")?;
+        std::fs::write("stdhello-tree/out.bin", b"old")?;
+        std::fs::rename("stdhello-tree/out.tmp", "stdhello-tree/out.bin")?;
+        f.write_all(b"second")?;
+        f.sync_all()?;
+        Ok(f.metadata()?.len() == 12 && std::fs::read("stdhello-tree/out.bin")? == b"first second" && !std::fs::exists("stdhello-tree/out.tmp")?)
+    })();
+    check("rename over a file, still open", atomic.is_ok_and(|ok| ok));
+    // File times: a freshness check compares them, `touch` sets them.
+    let times = (|| -> std::io::Result<bool> {
+        let then = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let f = std::fs::OpenOptions::new().write(true).open("stdhello-tree/copy.txt")?;
+        f.set_modified(then)?;
+        let by_file = f.metadata()?.modified()? == then && std::fs::metadata("stdhello-tree/copy.txt")?.modified()? == then;
+        // Writing makes it now again; a newer file is newer.
+        (&f).write_all(b"x")?;
+        let now = std::fs::metadata("stdhello-tree/copy.txt")?.modified()?;
+        let later = then + Duration::from_secs(86_400);
+        f.set_times(std::fs::FileTimes::new().set_modified(later).set_accessed(later))?;
+        Ok(by_file && now > later && std::fs::metadata("stdhello-tree/copy.txt")?.modified()? == later
+            && std::fs::metadata("stdhello-tree/out.bin")?.modified()? > later)
+    })();
+    check("set_modified and modified", times.is_ok_and(|ok| ok));
+    let perms = std::fs::metadata("stdhello-tree/copy.txt").and_then(|m| { let mut p = m.permissions(); p.set_readonly(false); std::fs::set_permissions("stdhello-tree/copy.txt", p) });
+    check("set_permissions", perms.is_ok() && std::fs::set_permissions("stdhello-tree/none.txt", std::fs::metadata("stdhello-tree").unwrap().permissions()).is_err());
+    // Advisory locks: two opens of one file are two holders, as two programs are.
+    let locks = (|| -> std::io::Result<bool> {
+        use std::fs::TryLockError::WouldBlock;
+        let (a, b) = (std::fs::File::open("stdhello-tree/copy.txt")?, std::fs::File::open("stdhello-tree/copy.txt")?);
+        a.lock()?;
+        let kept_out = matches!(b.try_lock(), Err(WouldBlock)) && matches!(b.try_lock_shared(), Err(WouldBlock));
+        // A copy of the descriptor is the same open file: it holds the lock too.
+        let same = a.try_clone()?;
+        let again = same.try_lock().is_ok();
+        a.unlock()?;
+        let shared = b.try_lock_shared().is_ok() && a.try_lock_shared().is_ok() && matches!(same.try_lock(), Err(WouldBlock));
+        drop(same);
+        b.unlock()?;
+        let upgraded = a.try_lock().is_ok() && matches!(b.try_lock_shared(), Err(WouldBlock));
+        // Closing the file gives the lock up.
+        drop(a);
+        Ok(kept_out && again && shared && upgraded && b.try_lock().is_ok())
+    })();
+    check("File::lock, try_lock and unlock", locks.is_ok_and(|ok| ok));
+    // Another program's lock keeps this one out, and ends when that program does.
+    let other = (|| -> std::io::Result<bool> {
+        let mut child = std::process::Command::new("stdhello").args(["lockhold", "stdhello-tree/copy.txt", "stdhello-tree/held.mark"]).spawn()?;
+        let began = Instant::now();
+        while !std::fs::exists("stdhello-tree/held.mark")? && began.elapsed() < Duration::from_secs(60) { std::thread::sleep(Duration::from_millis(20)); }
+        let f = std::fs::File::open("stdhello-tree/copy.txt")?;
+        let kept_out = std::fs::read("stdhello-tree/held.mark")? == b"held" && matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+        // Waits here until the holder ends (it never unlocks).
+        f.lock()?;
+        let waited = began.elapsed() >= Duration::from_secs(3);
+        Ok(kept_out && waited && child.wait()?.success())
+    })();
+    check("a lock across programs", other.is_ok_and(|ok| ok));
+    check("remove_dir_all", std::fs::remove_dir_all("stdhello-tree").is_ok() && std::fs::metadata("stdhello-tree").is_err());
     // Starting another program (sex_std::process; scripts/process_gate.py runs real ones).
     check("Command of a missing program", std::process::Command::new("no-such-program").status().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
 
@@ -141,6 +212,11 @@ fn main() {
     }).collect();
     let ids: u32 = handles.into_iter().map(|h| h.join().unwrap()).sum();
     check("threads, Arc and Mutex", *counter.lock().unwrap() == 4000 && ids == 6);
+    // A parallel build: more threads than any core count here, all alive at once.
+    let gate = Arc::new(std::sync::Barrier::new(24));
+    let many: Vec<_> = (0..24u64).map(|i| { let gate = Arc::clone(&gate); std::thread::spawn(move || { gate.wait(); (0..50_000u64).fold(i, |a, b| a.wrapping_mul(31).wrapping_add(b)) }) }).collect();
+    let joined = many.into_iter().map(|h| h.join()).filter(Result::is_ok).count();
+    check("24 threads at once", joined == 24);
 
     let (tx, rx) = mpsc::channel();
     let producer = std::thread::spawn(move || { for i in 0..100u32 { tx.send(i).unwrap(); } });

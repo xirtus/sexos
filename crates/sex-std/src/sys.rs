@@ -327,7 +327,11 @@ enum Open {
 }
 
 struct OpenFile {
-    path: Vec<u8>,
+    /// Where the file is now: a rename by this program moves it along (`sys_rename`).
+    path: Mutex<Vec<u8>>,
+    /// This open file's name for Files' advisory locks, and whether it holds one.
+    token: u64,
+    locked: core::sync::atomic::AtomicBool,
     read: bool,
     write: bool,
     append: bool,
@@ -336,7 +340,19 @@ struct OpenFile {
     pos: Mutex<u64>,
 }
 impl OpenFile {
+    fn new(path: Vec<u8>, read: bool, write: bool, append: bool) -> Self {
+        static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+        let token = NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        Self { path: Mutex::new(path), token, locked: false.into(), read, write, append, pos: Mutex::new(0) }
+    }
     fn pos(&self) -> std::sync::MutexGuard<'_, u64> { self.pos.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn path(&self) -> Vec<u8> { self.path.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+}
+/// Closing the last descriptor of an open file gives up its lock, as `flock` has it.
+impl Drop for OpenFile {
+    fn drop(&mut self) {
+        if *self.locked.get_mut() { let _ = files::lock(&self.path(), self.token, w::LOCK_RELEASE); }
+    }
 }
 fn file(fd: i32) -> Result<Arc<OpenFile>, i32> {
     match table().get(fd as usize) {
@@ -413,7 +429,7 @@ pub unsafe extern "C" fn sys_open(name: *const c_char, flags: i32, _mode: i32) -
         Err(w::NOT_FOUND) if flags & abi::O_CREAT != 0 => if let Err(e) = files::create(&p) { return errno_of(e); },
         Err(e) => return errno_of(e),
     }
-    insert(Open::File(Arc::new(OpenFile { path: p, pos: Mutex::new(0), read, write, append: flags & abi::O_APPEND != 0 })))
+    insert(Open::File(Arc::new(OpenFile::new(p, read, write, flags & abi::O_APPEND != 0))))
 }
 
 #[no_mangle]
@@ -442,7 +458,7 @@ pub unsafe extern "C" fn sys_read(fd: i32, buf: *mut u8, len: usize) -> isize {
     };
     let Some(f) = f else { return console::read(out) as isize };
     let mut pos = f.pos();
-    match files::read_at(&f.path, *pos, out) {
+    match files::read_at(&f.path(), *pos, out) {
         Ok(n) => { *pos += n as u64; n as isize }
         Err(e) => errno_of(e) as isize,
     }
@@ -463,8 +479,9 @@ pub unsafe extern "C" fn sys_write(fd: i32, buf: *const u8, len: usize) -> isize
     // Appends from two descriptors of one file still race on the end; within one open
     // file the position lock orders them.
     let mut pos = f.pos();
-    let at = if f.append { match files::stat(&f.path) { Ok(st) => st.size, Err(e) => return errno_of(e) as isize } } else { *pos };
-    match files::write_at(&f.path, at, data) {
+    let path = f.path();
+    let at = if f.append { match files::stat(&path) { Ok(st) => st.size, Err(e) => return errno_of(e) as isize } } else { *pos };
+    match files::write_at(&path, at, data) {
         Ok(0) if !data.is_empty() => -errno::ENOSPC as isize,
         Ok(n) => { *pos = at + n as u64; n as isize }
         Err(e) => errno_of(e) as isize,
@@ -501,7 +518,7 @@ pub extern "C" fn sys_lseek(fd: i32, offset: isize, whence: i32) -> isize {
     let base = match whence {
         abi::SEEK_SET => 0i64,
         abi::SEEK_CUR => *pos as i64,
-        abi::SEEK_END => match files::stat(&f.path) { Ok(st) => st.size as i64, Err(e) => return errno_of(e) as isize },
+        abi::SEEK_END => match files::stat(&f.path()) { Ok(st) => st.size as i64, Err(e) => return errno_of(e) as isize },
         _ => return -errno::EINVAL as isize,
     };
     let to = base + offset as i64;
@@ -513,7 +530,7 @@ pub extern "C" fn sys_lseek(fd: i32, offset: isize, whence: i32) -> isize {
 #[no_mangle]
 pub unsafe extern "C" fn sys_fstat(fd: i32, out: *mut stat) -> i32 {
     let path = match table().get(fd as usize) {
-        Some(Some(Open::File(f))) => f.path.clone(),
+        Some(Some(Open::File(f))) => f.path(),
         Some(Some(Open::Console(_))) => {
             let mut s: stat = unsafe { core::mem::zeroed() };
             s.st_mode = abi::S_IFCHR | 0o620;
@@ -587,7 +604,87 @@ pub unsafe extern "C" fn sys_rmdir(name: *const c_char) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn sys_rename(from: *const c_char, to: *const c_char) -> i32 {
     let (a, b) = match unsafe { (resolve(from), resolve(to)) } { (Ok(a), Ok(b)) => (a, b), (Err(e), _) | (_, Err(e)) => return e };
-    files::rename(&a, &b).map_or_else(errno_of, |_| 0)
+    if let Err(e) = files::rename(&a, &b) { return errno_of(e); }
+    // Files this program has open move with their names, as open files do: a build
+    // tool writes a temporary file, renames it into place and only then closes it.
+    for open in table().iter().flatten() {
+        let Open::File(f) = open else { continue };
+        let mut path = f.path.lock().unwrap_or_else(|e| e.into_inner());
+        if *path == a { *path = b.clone(); }
+        else if path.len() > a.len() && path.starts_with(&a) && path[a.len()] == b'/' {
+            let mut moved = b.clone();
+            moved.extend_from_slice(&path[a.len()..]);
+            *path = moved;
+        }
+    }
+    0
+}
+
+/// Sets when the file or folder at `name` was last modified (`File::set_modified`,
+/// `utimensat`): seconds since the Unix epoch. Volumes keep whole seconds.
+#[no_mangle]
+pub unsafe extern "C" fn sys_sexos_set_mtime(name: *const c_char, seconds: i64) -> i32 {
+    let p = match unsafe { resolve(name) } { Ok(p) => p, Err(e) => return e };
+    files::set_modified(&p, seconds.max(0) as u64).map_or_else(errno_of, |_| 0)
+}
+/// The same for an open file (`futimens`).
+#[no_mangle]
+pub extern "C" fn sys_sexos_fset_mtime(fd: i32, seconds: i64) -> i32 {
+    let f = match file(fd) { Ok(f) => f, Err(e) => return e };
+    files::set_modified(&f.path(), seconds.max(0) as u64).map_or_else(errno_of, |_| 0)
+}
+
+/// `flock`'s operations, with Linux's numbers.
+pub const LOCK_SH: i32 = 1;
+pub const LOCK_EX: i32 = 2;
+pub const LOCK_NB: i32 = 4;
+pub const LOCK_UN: i32 = 8;
+/// An advisory lock on an open file (`File::lock`, `File::try_lock`, `flock`): shared
+/// or exclusive between every open file of every program (two opens of one file in
+/// this program too), held until unlocked or the last descriptor closes, and ended by
+/// Files when the run ends. Without `LOCK_NB` it waits; with it, `-EWOULDBLOCK` (which
+/// is `EAGAIN`) while another holder is in the way.
+#[no_mangle]
+pub extern "C" fn sys_sexos_flock(fd: i32, op: i32) -> i32 {
+    let f = match file(fd) { Ok(f) => f, Err(e) => return e };
+    use core::sync::atomic::Ordering::Release;
+    let kind = match op & !LOCK_NB {
+        LOCK_UN => {
+            let r = files::lock(&f.path(), f.token, w::LOCK_RELEASE).map_or_else(errno_of, |_| 0);
+            if r == 0 { f.locked.store(false, Release); }
+            return r;
+        }
+        LOCK_SH => w::LOCK_SHARED,
+        LOCK_EX => w::LOCK_EXCLUSIVE,
+        _ => return -errno::EINVAL,
+    };
+    let mut wait = 1u64;
+    loop {
+        match files::lock(&f.path(), f.token, kind) {
+            Ok(()) => { f.locked.store(true, Release); return 0; }
+            Err(w::LOCKED) if op & LOCK_NB != 0 => return -errno::EAGAIN,
+            Err(w::LOCKED) => { console::interrupt_point(); sleep_ms(wait); wait = (wait * 2).min(50); }
+            Err(e) => return errno_of(e),
+        }
+    }
+}
+
+/// `path` as the program would spell it in full (`std::fs::canonicalize`, `realpath`):
+/// from its folder (`/`), `.` and `..` worked out, and it must exist. Into `out[..len]`
+/// with a NUL after it; its length, or `-ERANGE` when it does not fit.
+#[no_mangle]
+pub unsafe extern "C" fn sys_sexos_canonical(name: *const c_char, out: *mut u8, len: usize) -> isize {
+    if name.is_null() || out.is_null() { return -(errno::EFAULT as isize); }
+    let asked = unsafe { CStr::from_ptr(name) }.to_bytes();
+    let shown = match crate::fs::canonical(asked) {
+        Ok(p) => p.into_os_string().into_encoded_bytes(),
+        Err(e) => return -(e.raw_os_error().unwrap_or(if e.kind() == std::io::ErrorKind::PermissionDenied { errno::EACCES } else { errno::EINVAL }) as isize),
+    };
+    let p = match path::resolve(asked) { Ok(p) => p, Err(_) => return -(errno::EACCES as isize) };
+    if !p.is_empty() { if let Err(e) = files::stat(&p) { return errno_of(e) as isize; } }
+    if shown.len() + 1 > len { return -(errno::ERANGE as isize); }
+    unsafe { core::ptr::copy_nonoverlapping(shown.as_ptr(), out, shown.len()); *out.add(shown.len()) = 0; }
+    shown.len() as isize
 }
 /// Makes everything the program wrote durable (Files commits all of it at once).
 #[no_mangle]
@@ -599,7 +696,7 @@ pub extern "C" fn sys_fsync(fd: i32) -> i32 {
 pub extern "C" fn sys_ftruncate(fd: i32, size: i64) -> i32 {
     if size < 0 { return -errno::EINVAL; }
     let f = match file(fd) { Ok(f) if f.write => f, Ok(_) => return -errno::EINVAL, Err(e) => return e };
-    files::truncate(&f.path, size as u64).map_or_else(errno_of, |_| 0)
+    files::truncate(&f.path(), size as u64).map_or_else(errno_of, |_| 0)
 }
 
 /// Reads at `offset` without moving the descriptor's position (`pread`). Asking for
@@ -610,7 +707,7 @@ pub unsafe extern "C" fn sys_pread(fd: i32, buf: *mut u8, len: usize, offset: i6
     let f = match file(fd) { Ok(f) if f.read => f, Ok(_) => return -errno::EBADF as isize, Err(e) => return if e == -errno::EINVAL { -errno::ESPIPE as isize } else { e as isize } };
     if len == 0 { return 0; }
     let out = unsafe { core::slice::from_raw_parts_mut(buf, len) };
-    files::read_at(&f.path, offset as u64, out).map_or_else(|e| errno_of(e) as isize, |n| n as isize)
+    files::read_at(&f.path(), offset as u64, out).map_or_else(|e| errno_of(e) as isize, |n| n as isize)
 }
 /// Writes at `offset` without moving the descriptor's position (`pwrite`). Writing
 /// nothing checks only that the descriptor is a file open for writing.
@@ -620,7 +717,7 @@ pub unsafe extern "C" fn sys_pwrite(fd: i32, buf: *const u8, len: usize, offset:
     let f = match file(fd) { Ok(f) if f.write => f, Ok(_) => return -errno::EBADF as isize, Err(e) => return if e == -errno::EINVAL { -errno::ESPIPE as isize } else { e as isize } };
     if len == 0 { return 0; }
     let data = unsafe { core::slice::from_raw_parts(buf, len) };
-    match files::write_at(&f.path, offset as u64, data) {
+    match files::write_at(&f.path(), offset as u64, data) {
         Ok(0) if !data.is_empty() => -errno::ENOSPC as isize,
         Ok(n) => n as isize,
         Err(e) => errno_of(e) as isize,

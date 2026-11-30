@@ -9,13 +9,17 @@ crates/sex-std could make `Command` work. This script copies the toolchain's `li
 patches/rust-std/process_sexos.rs, as std/src/sys/process/sexos.rs, chosen for
 `target_os = "hermit"`, and puts patches/rust-std/paths_sexos.rs in place of
 std/src/sys/paths/hermit.rs (the working folder: `current_dir`, `set_current_dir`),
-whose arm then takes `chdir` from it. Nothing else in std changes. The build trace points cargo's
+whose arm then takes `chdir` from it. The file calls std's Hermit backend refuses on its
+own (rename, sync, set_len, file times, locks, canonicalize, remove_dir_all) are turned
+into calls to crates/sex-std by the edits listed in patches/rust-std/fs_sexos.py.
+Nothing else in std changes. The build trace points cargo's
 `-Z build-std` at the copy (`__CARGO_TESTS_ONLY_SRC_ROOT`) and std then builds as usual.
 
 Prints the copy's `library` path. Does nothing when the copy is already current."""
-import hashlib,os,shutil,subprocess,sys
+import hashlib,os,runpy,shutil,subprocess,sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
+FS_EDITS_FILE=ROOT/'patches/rust-std/fs_sexos.py'
 OVERLAY=ROOT/'patches/rust-std/process_sexos.rs'
 PATHS=ROOT/'patches/rust-std/paths_sexos.rs'
 PATHS_ANCHOR='''            pub use super::hermit::{getcwd, temp_dir};
@@ -41,7 +45,12 @@ def main():
  if not mod.exists():raise SystemExit(f'rust-src is missing: {mod} (rustup component add rust-src)')
  overlay=OVERLAY.read_bytes();original=mod.read_text()
  paths_mod=source/'std/src/sys/paths/mod.rs';paths_original=paths_mod.read_text();paths=PATHS.read_bytes()
- stamp=hashlib.sha256(str(source).encode()+original.encode()+overlay+paths_original.encode()+paths+Path(__file__).read_bytes()).hexdigest()
+ edits=runpy.run_path(str(FS_EDITS_FILE))['EDITS'];edited={}
+ for name,old,new in edits:
+  text=edited.get(name) or (source/name).read_text()
+  if text.count(old)!=1:raise SystemExit(f'{source/name}: std changed; update {FS_EDITS_FILE.name} for this toolchain (no single match for {old.splitlines()[0]!r})')
+  edited[name]=text.replace(old,new)
+ stamp=hashlib.sha256(str(source).encode()+original.encode()+overlay+paths_original.encode()+paths+Path(__file__).read_bytes()+FS_EDITS_FILE.read_bytes()+''.join((source/n).read_text() for n in sorted(edited)).encode()).hexdigest()
  library=out/'library';mark=out/'stamp'
  if mark.exists() and mark.read_text()==stamp and (library/'std/src/sys/process/sexos.rs').exists():
   print(library);return
@@ -59,6 +68,8 @@ def main():
  target.write_text(paths_original.replace(PATHS_ANCHOR,PATHS_ARM))
  target=library/'std/src/sys/paths/hermit.rs';target.unlink()
  target.write_bytes(paths)
+ for name,text in edited.items():
+  target=library/name;target.unlink();target.write_text(text)
  mark.write_text(stamp)
  print(library)
 if __name__=='__main__':main()

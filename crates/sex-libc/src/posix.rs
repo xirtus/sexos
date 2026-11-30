@@ -61,6 +61,10 @@ extern "C" {
     fn sys_pread(fd: i32, buf: *mut u8, len: usize, offset: i64) -> isize;
     fn sys_pwrite(fd: i32, buf: *const u8, len: usize, offset: i64) -> isize;
     fn sys_dup(fd: i32) -> i32;
+    fn sys_sexos_set_mtime(name: *const c_char, seconds: i64) -> i32;
+    fn sys_sexos_fset_mtime(fd: i32, seconds: i64) -> i32;
+    fn sys_sexos_flock(fd: i32, op: i32) -> i32;
+    fn sys_sexos_canonical(name: *const c_char, out: *mut u8, len: usize) -> isize;
     fn sys_yield();
     fn sys_read_entropy(buf: *mut u8, len: usize, flags: u32) -> isize;
 }
@@ -739,9 +743,64 @@ pub unsafe extern "C" fn dup2(old: c_int, new: c_int) -> c_int {
     if d != new { unsafe { sys_close(d) }; set_errno(16); return -1; }
     new
 }
-/// File times are kept by the store, not set by programs.
+// File times: the modified time is kept (whole seconds); there is no access time.
+fn now_seconds() -> i64 {
+    let mut t = [0i64; 2];
+    unsafe { sys_clock_gettime(1, &mut t) };
+    t[0]
+}
+/// The modified time a `struct timespec[2]` asks for: None to leave it as it is.
+unsafe fn asked_mtime(times: *const [i64; 2]) -> Option<i64> {
+    const UTIME_NOW: i64 = 0x3fff_ffff;
+    const UTIME_OMIT: i64 = 0x3fff_fffe;
+    if times.is_null() { return Some(now_seconds()); }
+    match unsafe { *times.add(1) } { [_, UTIME_OMIT] => None, [_, UTIME_NOW] => Some(now_seconds()), [sec, _] => Some(sec) }
+}
+/// `struct utimbuf { time_t actime, modtime; }`, or NULL for now.
 #[no_mangle]
-pub unsafe extern "C" fn utime(_path: *const c_char, _times: *const c_void) -> c_int { set_errno(crate::ENOSYS); -1 }
+pub unsafe extern "C" fn utime(path: *const c_char, times: *const [i64; 2]) -> c_int {
+    let sec = if times.is_null() { now_seconds() } else { unsafe { (*times)[1] } };
+    ret(unsafe { sys_sexos_set_mtime(path, sec) } as i64) as c_int
+}
+/// `struct timeval[2]` (access, modification), or NULL for now.
+#[no_mangle]
+pub unsafe extern "C" fn utimes(path: *const c_char, times: *const [i64; 2]) -> c_int {
+    let sec = if times.is_null() { now_seconds() } else { unsafe { (*times.add(1))[0] } };
+    ret(unsafe { sys_sexos_set_mtime(path, sec) } as i64) as c_int
+}
+/// `path` is taken from the working folder whatever `dirfd` says (there is no `openat`).
+#[no_mangle]
+pub unsafe extern "C" fn utimensat(_dirfd: c_int, path: *const c_char, times: *const [i64; 2], _flags: c_int) -> c_int {
+    match unsafe { asked_mtime(times) } {
+        Some(sec) => ret(unsafe { sys_sexos_set_mtime(path, sec) } as i64) as c_int,
+        None => { let mut st = core::mem::MaybeUninit::<HStat>::uninit(); ret(unsafe { sys_stat(path, st.as_mut_ptr()) } as i64) as c_int }
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn futimens(fd: c_int, times: *const [i64; 2]) -> c_int {
+    match unsafe { asked_mtime(times) } {
+        Some(sec) => ret(unsafe { sys_sexos_fset_mtime(fd, sec) } as i64) as c_int,
+        None => { let mut st = core::mem::MaybeUninit::<HStat>::uninit(); ret(unsafe { sys_fstat(fd, st.as_mut_ptr()) } as i64) as c_int }
+    }
+}
+/// An advisory lock on an open file: `LOCK_SH` 1, `LOCK_EX` 2, `LOCK_UN` 8, with
+/// `LOCK_NB` 4 to fail with `EWOULDBLOCK` instead of waiting. Held between every open
+/// file of every program until unlocked, closed, or the program ends.
+#[no_mangle]
+pub unsafe extern "C" fn flock(fd: c_int, op: c_int) -> c_int { ret(unsafe { sys_sexos_flock(fd, op) } as i64) as c_int }
+/// The path in full from the program's folder, which must exist. `resolved` NULL: a
+/// `malloc`ed string the caller frees.
+#[no_mangle]
+pub unsafe extern "C" fn realpath(path: *const c_char, resolved: *mut c_char) -> *mut c_char {
+    if path.is_null() { set_errno(22); return null_mut(); }
+    let mut buf = [0u8; 4096];
+    let n = unsafe { sys_sexos_canonical(path, buf.as_mut_ptr(), buf.len()) };
+    if n < 0 { set_errno(-n as c_int); return null_mut(); }
+    let out = if resolved.is_null() { unsafe { crate::mem::malloc(n as usize + 1) as *mut c_char } } else { resolved };
+    if out.is_null() { set_errno(12); return null_mut(); }
+    unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), out as *mut u8, n as usize + 1) };
+    out
+}
 /// No signal ever arrives, so waiting for one would never end.
 #[no_mangle]
 pub unsafe extern "C" fn pause() -> c_int { set_errno(crate::ENOSYS); -1 }

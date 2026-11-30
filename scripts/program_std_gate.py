@@ -3,13 +3,18 @@
 
 * `run stdhello alpha beta`: Rust against the real standard library (crates/sex-std):
   println!, arguments, HashMap, std::fs (write, append, read, read_dir, metadata,
-  remove, no way above its folder, create_dir_all, file types, modified), sex_std::fs
-  (rename, set_len, sync, copy, canonicalize, read_dir of an empty folder,
-  remove_dir_all), Command of a missing
+  remove, no way above its folder, create_dir_all, file types, modified), and what a
+  build tool (cargo, rustc) asks of plain std::fs: rename (also over a file while the
+  renamed one is still open), set_len, sync_all, copy, canonicalize, read_dir of an empty
+  folder, remove_dir_all, set_modified/set_times read back through metadata,
+  set_permissions, File::lock/try_lock/try_lock_shared/unlock between two opens of one
+  file, a lock held by another program (a second stdhello) that ends when it does, and
+  24 threads alive at once; Command of a missing
   program refused as NotFound, threads with Arc/Mutex, mpsc, Instant, sleep.
 * `run chello one two`: C `main(argc, argv)` on sex-libc's POSIX layer: stdio streams,
   fopen/fgets/fseek/ftell, open/lseek/read, stat, rename, opendir/readdir, remove,
-  errno, qsort, malloc, atexit, pread/pwrite, ftruncate/fsync, mmap (private, shared
+  errno, qsort, malloc, atexit, pread/pwrite, ftruncate/fsync, futimens/utimensat,
+  flock, realpath, mmap (private, shared
   with msync/munmap write-back, anonymous), poll and select on stdin/stdout/a file,
   getaddrinfo services and flags, getnameinfo, gethostbyname.
 * `run vellum`: the PDF viewer (hayro) writes welcome.pdf into its folder, reads it back
@@ -52,8 +57,8 @@ os.environ.setdefault('SEXOS_GATE_BOUND','1500')
 ROOT=Path(__file__).resolve().parents[1]
 SURFACE={int(a):int(b)for a,b in re.findall(r'app: App::Program, ordinal: \d+, target: (\d+), surface: (\d+)',(ROOT/'crates/sex-pdx/src/app_catalog.rs').read_text())}
 PROGRAMS=[
- ('stdhello','alpha beta',r'\[std\.out\] arguments: \["alpha", "beta"\]\n',r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',22),
- ('chello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[chello\.(ok|fail)\] passed=(\d+)/(\d+)\n',32),
+ ('stdhello','alpha beta',r'\[std\.out\] arguments: \["alpha", "beta"\]\n',r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',28),
+ ('chello','one two',r'\[std\.out\] arguments: \[one\] \[two\]\n',r'\[chello\.(ok|fail)\] passed=(\d+)/(\d+)\n',35),
 ]
 def main():
  p=argparse.ArgumentParser();p.add_argument('--iso',required=True,type=Path);p.add_argument('--source-disk',required=True,type=Path);p.add_argument('--binding',type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--resolution',default='1280x800');a=p.parse_args()

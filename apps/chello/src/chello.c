@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <time.h>
 #include <unistd.h>
 #include <arpa/inet.h>
@@ -136,6 +137,21 @@ int main(int argc, char **argv) {
                 pread(fd, io, 5, 1) == 5 && memcmp(io, "bcXYf", 5) == 0 && lseek(fd, 0, SEEK_CUR) == 10;
     check("pread and pwrite", io_ok);
     check("ftruncate and fsync", ftruncate(fd, 6) == 0 && fstat(fd, &st) == 0 && st.st_size == 6 && fsync(fd) == 0);
+    /* File times, as touch and make use them. */
+    struct timespec when[2] = {{0, UTIME_OMIT}, {1700000000, 0}};
+    int times_ok = futimens(fd, when) == 0 && fstat(fd, &st) == 0 && st.st_mtime == 1700000000;
+    when[1].tv_sec = 1700000600;
+    times_ok = times_ok && utimensat(AT_FDCWD, "chello-io.bin", when, 0) == 0 && stat("chello-io.bin", &st) == 0 && st.st_mtime == 1700000600;
+    times_ok = times_ok && utimensat(AT_FDCWD, "chello-io.bin", NULL, 0) == 0 && stat("chello-io.bin", &st) == 0 && st.st_mtime > 1700000600;
+    check("futimens and utimensat", times_ok && utimensat(AT_FDCWD, "chello-none.bin", when, 0) == -1 && errno == ENOENT);
+    /* Advisory locks: a second open of the file is kept out until the first lets go. */
+    int fd2 = open("chello-io.bin", O_RDONLY);
+    int lock_ok = fd2 >= 0 && flock(fd, LOCK_EX) == 0 && flock(fd2, LOCK_SH | LOCK_NB) == -1 && errno == EWOULDBLOCK &&
+                  flock(fd, LOCK_UN) == 0 && flock(fd2, LOCK_SH | LOCK_NB) == 0 && flock(fd, LOCK_SH | LOCK_NB) == 0 &&
+                  flock(fd, LOCK_EX | LOCK_NB) == -1 && close(fd2) == 0 && flock(fd, LOCK_EX | LOCK_NB) == 0;
+    check("flock", lock_ok);
+    char full[4096];
+    check("realpath", realpath("./chello-io.bin", full) == full && strcmp(full, "/chello-io.bin") == 0 && realpath("chello-none.bin", full) == NULL && errno == ENOENT);
     close(fd);
 
     /* mmap of a file, emulated in the library: private copies, shared writes back. */
