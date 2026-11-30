@@ -156,6 +156,34 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     m(24) | m(16) | m(8) | m(0)
 }
 
+/// The icon set's source, for its `tint` lines (docs/BRAND.md, App colours).
+static ICONS: &str = include_str!("../../../assets/icons/icons.txt");
+
+/// App `name`'s own colour (`0xRRGGBB`), from its `tint NAME RRGGBB` line in
+/// assets/icons/icons.txt: its icon tile, and the accent its windows use. `None` for
+/// a program without one (it keeps the user's accent and a charcoal icon).
+pub fn app_accent(name: &str) -> Option<u32> {
+    ICONS.lines().find_map(|l| {
+        let mut w = l.split_whitespace();
+        if w.next()? != "tint" || w.next()? != name { return None; }
+        u32::from_str_radix(w.next()?, 16).ok().filter(|c| *c <= 0xFF_FFFF)
+    })
+}
+
+/// Every app colour: (app name, `0xRRGGBB`), in icons.txt order.
+pub fn app_accents() -> impl Iterator<Item = (&'static str, u32)> {
+    ICONS.lines().filter_map(|l| {
+        let mut w = l.split_whitespace();
+        if w.next()? != "tint" { return None; }
+        let name = w.next()?;
+        Some((name, u32::from_str_radix(w.next()?, 16).ok()?))
+    })
+}
+
+/// The tokens for app `name` in `mode`: its own colour as the accent, or `accent`
+/// (the user's) for a program without one.
+pub fn app_tokens(mode: Mode, name: &str, accent: u32) -> Tokens { tokens(mode, app_accent(name).unwrap_or(accent)) }
+
 /// Relative luminance (WCAG), 0..1.
 pub fn luminance(c: u32) -> f32 {
     let lin = |v: u32| { let v = (v & 0xFF) as f32 / 255.0; if v <= 0.03928 { v / 12.92 } else { libm::powf((v + 0.055) / 1.055, 2.4) } };
@@ -355,6 +383,27 @@ mod tests {
         }
         assert_eq!(from_settings(1, 0x3584E4).mode, Mode::Dark);
         assert_eq!(from_settings(7, 0).mode, Mode::Light);
+    }
+
+    #[test]
+    fn every_app_has_its_own_readable_colour() {
+        let all: [(&str, u32); 64] = {
+            let mut v = [("", 0u32); 64];
+            for (i, t) in app_accents().enumerate() { v[i] = t; }
+            v
+        };
+        let n = all.iter().take_while(|t| !t.0.is_empty()).count();
+        assert!(n >= 20, "{n} app colours");
+        for (i, (name, c)) in all[..n].iter().enumerate() {
+            assert_eq!(app_accent(name), Some(*c));
+            for (other, d) in &all[i + 1..n] { assert!(name != other && c != d, "{name} {other}"); }
+            for m in [Mode::Light, Mode::Dark] {
+                let t = app_tokens(m, name, DEFAULT_ACCENT);
+                assert!(contrast(t.on_accent, t.accent) >= 4.5, "{name} {m:?}");
+            }
+        }
+        assert_eq!(app_accent("nonesuch"), None);
+        assert_eq!(app_tokens(Mode::Light, "nonesuch", 0x3584E4).accent, tokens(Mode::Light, 0x3584E4).accent);
     }
 
     #[test]

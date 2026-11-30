@@ -311,6 +311,7 @@ fn sync_bonds(h: &Host, desk: &mut ui::Desk) {
 }
 
 fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::Desk) -> End {
+    let mut wink_last = ([0u8; 20], 0u64);
     let mut h = Host::new(Box::new(random));
     let mut policy = pairing::Policy::new(0, 1);
     let mut tried: alloc::vec::Vec<Addr> = alloc::vec::Vec::new();
@@ -423,6 +424,15 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                     sync_bonds(&h, desk);
                     h.scan(8);
                     desk.scan_until = now + 8 * 1280 + 500;
+                }
+                Note::Hybrid(advert) => {
+                    // The phone repeats it many times a second: Files hears each one once,
+                    // or again after a second.
+                    if wink_last.0 != advert || now.saturating_sub(wink_last.1) > 1000 {
+                        wink_last = (advert, now);
+                        store::wink_advert(&advert);
+                        log!("[cufflinks.wink] advert=1");
+                    }
                 }
                 Note::Device(f) => {
                     log!("[cufflinks.device] addr={} type={} name=\"{}\" rssi={} class={:#08x} appearance={:#06x}",

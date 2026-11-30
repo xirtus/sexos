@@ -237,3 +237,29 @@ fn classic_ssp_event_flow() {
     let (o, params) = hci::parse_command(&p).unwrap();
     assert_eq!((o, &params[6..]), (op::LINK_KEY_REQUEST_REPLY, &[0x42u8; 16][..]));
 }
+
+#[test]
+fn a_phones_hybrid_advert_is_handed_on_not_listed() {
+    let (mut h, _c, _) = bring_up_and_scan(smp::io::DISPLAY_YES_NO, smp::AUTH_BONDING);
+    let advert: [u8; 20] = core::array::from_fn(|i| 0xA0 + i as u8);
+    let mut data = vec![23u8, 0x16, 0xF9, 0xFF];
+    data.extend_from_slice(&advert);
+    // LE Advertising Report: one non-connectable advert from a random address.
+    let mut params = vec![0x02, 1, 3, 1, 1, 2, 3, 4, 5, 0xC6, data.len() as u8];
+    params.extend_from_slice(&data);
+    params.push(0xC4);
+    let mut packet = vec![0x04, 0x3E, params.len() as u8];
+    packet.extend_from_slice(&params);
+    h.on_packet(&packet);
+    h.on_packet(&packet);
+    let mut notes = vec![];
+    while let Some(n) = h.note() { notes.push(n); }
+    assert_eq!(notes, [Note::Hybrid(advert), Note::Hybrid(advert)]);
+    assert!(!h.devices().iter().any(|d| d.addr.0 == [1, 2, 3, 4, 5, 0xC6]));
+    // Other service data, or the wrong length, is not one.
+    let mut wrong = packet.clone();
+    let at = wrong.iter().position(|&b| b == 0xF9).unwrap();
+    wrong[at] = 0xF8;
+    h.on_packet(&wrong);
+    assert!(!matches!(h.note(), Some(Note::Hybrid(_))));
+}

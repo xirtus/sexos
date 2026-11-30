@@ -13,9 +13,6 @@ const BOTTOM: u32 = sex_pdx::brand::WALL_BOTTOM;
 const INK: u32 = 0x00E8_ECF4;
 const SOFT: u32 = 0x00A0_A8BC;
 const WARN: u32 = 0x00FF_9C8A;
-/// The avatar's monogram disc, light to dark like a lit sphere.
-const AVATAR_TOP: u32 = 0x009A_A3B8;
-const AVATAR_BOTTOM: u32 = 0x005E_6679;
 const WHITE: u32 = 0x00FF_FFFF;
 
 struct Target { fb: *mut u32, w: usize, h: usize, total: usize }
@@ -92,6 +89,21 @@ fn initial(name: &[u8], out: &mut [u8; 4]) -> usize {
     len
 }
 
+/// The brand lips in white across the middle of the avatar.
+fn lips(t: &Target, cx: i64, cy: i64, r: i64) {
+    let mw = (r * 13 / 10).clamp(16, 1024) as u32;
+    let mh = sex_pdx::brand::height_for(mw) as i64;
+    let (x0, y0) = (cx - mw as i64 / 2, cy - mh / 2);
+    let mut row = [0u8; 1024];
+    for y in 0..mh {
+        sex_pdx::brand::coverage_row(mw, y as u32, &mut row);
+        for x in 0..mw as i64 {
+            let (px, py) = (x0 + x, y0 + y);
+            if px >= 0 && py >= 0 { t.blend(px as usize, py as usize, WHITE, row[x as usize]); }
+        }
+    }
+}
+
 /// A head and shoulders, for a card without a name yet.
 fn silhouette(t: &Target, cx: i64, cy: i64, r: i64) {
     let ink = 0x00DD_E2EC;
@@ -156,11 +168,16 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize) -> bool {
     // Avatar: a soft shadow, the disc, then the initial or a silhouette.
     let (acx, acy) = (cx as i64, (top + r) as i64);
     disc(&t, acx, acy + (unit / 6) as i64, r as i64 + 2, 0, 0, 70);
-    disc(&t, acx, acy, r as i64, AVATAR_TOP, AVATAR_BOTTOM, 255);
+    // The colour and mark Settings picked (`sex_config::account::Picture`).
+    let picture = sex_pdx::config::schema::account::Picture::from_code(s::picture());
+    let (shade_top, shade_bottom) = picture.shades();
+    disc(&t, acx, acy, r as i64, shade_top, shade_bottom, 255);
     let mut first = [0u8; 4];
     let n = initial(name, &mut first);
     let px = (r * 9 / 10).clamp(12, 110) as u32; // the glyph cache draws up to 144 px tall
-    if let (true, Some(iw)) = (n > 0, super::glyphs::sized_width(&first[..n], px)) {
+    if picture.lips && n > 0 {
+        lips(&t, acx, acy, r as i64);
+    } else if let (true, Some(iw)) = (n > 0, super::glyphs::sized_width(&first[..n], px)) {
         let ih = super::glyphs::sized_height(px);
         let (x0, y0) = (cx.saturating_sub(iw / 2), (top + r).saturating_sub(ih / 2));
         'rows: for y in 0..ih {
