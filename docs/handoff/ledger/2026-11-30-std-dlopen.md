@@ -90,3 +90,11 @@ every real release so the patch always applies and never resolves to itself.
   lock until the starter makes a release mark: no timing in the check.
 - A failed stdhello check and its detail go to the serial record
   (`[stdhello.failed]`, `[stdhello.detail]`), and both gates print them.
+
+## The native LLVM tools' stand-ins (same day)
+
+`scripts/selfbuild/llvm-sexos-host` (path B7) carried do-nothing `dlopen`, `dlsym`,
+`dlclose`, `dlerror`, `flock`, `utimes`, `futimens`, `utimensat` and its own
+`realpath`. sex-libc now has the real ones, so the link had each twice. The nine
+stand-ins are removed; clang and llvm-ar get sex-libc's (real locks, real file
+times, a loader that works).
