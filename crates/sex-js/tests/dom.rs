@@ -51,6 +51,18 @@ fn stale_thumbnail_response_does_not_fire_an_image_event() {
 }
 
 #[test]
+fn text_node_element_siblings_start_at_the_text_node() {
+    let mut s = page("<div id=row>lead<i></i>middle<b></b>tail</div>");
+    s.eval(r#"
+        const [lead, left, middle, right, tail] = document.getElementById('row').childNodes;
+        console.log(lead.previousElementSibling === null, lead.nextElementSibling === left,
+                    middle.previousElementSibling === left, middle.nextElementSibling === right,
+                    tail.previousElementSibling === right, tail.nextElementSibling === null);
+    "#, "siblings.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:true true true true true true"]);
+}
+
+#[test]
 fn reads_and_changes_the_tree() {
     let mut s = page("<div id=a class='x y'><p>one</p><p>two</p></div>");
     s.eval(r#"
