@@ -1,7 +1,8 @@
 # B3: pinned rustc source bootstrap groundwork
 
-Scope: source preparation and bootstrap configuration only. This is the first
-reviewable slice of Path B3; it does not claim a working native compiler.
+Scope: pinned source preparation, static compiler build, and current-image
+native compiler runtime proofs. The work is still short of a self-hosting
+toolchain or a runnable linked application.
 
 ## Change
 
@@ -148,7 +149,11 @@ reviewable slice of Path B3; it does not claim a working native compiler.
   is `answer`, which returns and has no SexOS process-exit path; this is a
   link smoke, not a runnable app gate or an in-process guest link.
 - The corrected default-path build completed from the pinned source with safe
-  LLD shuffle seed 16. Its stripped ELF is 65,132,888 bytes, SHA-256
+  LLD shuffle seed 16. Its stripped ELF is 65,132,888 bytes, 1,975,976 bytes
+  below the 67,108,864-byte per-file limit. The physical store has
+  66,059,776 bytes after its directory, leaving 926,888 bytes for this ELF;
+  `install_program.fits([("rustc", image)])` is the effective layout check.
+  Its SHA-256 is
   `a8bad7eb9ca543e13344f30c5f31b5745ef26c87aa461eba37400cbcab3af2fb`,
   with no `PT_INTERP`, `DT_NEEDED`, or forbidden executable bytes. On the
   current image, `scripts/selfbuild/rustc_no_std_gate.py` staged the matching
@@ -159,12 +164,23 @@ reviewable slice of Path B3; it does not claim a working native compiler.
   read-only extraction from that exact disk again found an ELF64 x86-64 REL
   object with text symbol `answer` and SHA-256
   `ed88c5b4a2ddb00b9e66edb3655bdf95191da1ecb49862a5f36dd47752c7b9eb`.
-  The guest receipt is `/tmp/sexos-b3-qemu-no-std-10/result.json`.
+  The guest receipt is
+  [`../proofs/b3-rustc/no-std-result.json`](../proofs/b3-rustc/no-std-result.json)
+  (captured from `/tmp/sexos-b3-qemu-no-std-10/result.json`). An earlier
+  version-only run used a different 65,058,952-byte ELF; its distinct hash and
+  output are retained in
+  [`../proofs/b3-rustc/version-result.json`](../proofs/b3-rustc/version-result.json).
+  Neither receipt alone proves a Linux hosted build, which the optional manual
+  `native-rustc` CI job is intended to check.
 
 ## Remaining gate
 
 The static compiler now links, passes the current-image version gate, and
-compiles a `no_std` object using its default private sysroot. The corrected
-compiler is pending a combined Cargo probe. A linked/runnable
-`x86_64-sex-app` program and proc-macro fixture remain unproven. No kernel or
-server files were edited by B3.
+compiles a `no_std` object using its default private sysroot. A separate B6
+combined gate used this corrected ELF and five-file sysroot to pass native
+Cargo offline metadata with rustc child probes. A linked/runnable
+`x86_64-sex-app` program and proc-macro fixture remain unproven. Proc macros
+also need a separate host target with `dynamic-linking = true`,
+`global-dynamic` TLS, and shared-object linking; the current
+`x86_64-sex-std.json` target uses local-exec TLS. No kernel or server files
+were edited by B3.

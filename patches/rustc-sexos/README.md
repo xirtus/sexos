@@ -51,6 +51,10 @@ deterministic LLD section shuffle seeds and checks the executable bytes with
 `scripts/key_bytes.py`, since the kernel rejects forbidden instruction byte
 triples even when they occur within harmless RIP displacements. It then strips
 the ELF and checks the program-store size and dynamic dependencies.
+The corrected native ELF is 65,132,888 bytes. It has 1,975,976 bytes of
+headroom under the 64 MiB per-file cap, but only 926,888 bytes under the
+66,059,776-byte physical store capacity after its directory. The QEMU gates
+call `install_program.fits`, which checks the effective store layout.
 `0015-skip-static-backend-install.patch` skips bootstrap's external Cranelift
 backend installation for the SexOS host: the backend is already linked into
 `rustc_driver_impl`, and the target intentionally emits no backend dylib.
