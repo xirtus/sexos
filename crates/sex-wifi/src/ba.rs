@@ -38,6 +38,9 @@ pub const STATUS_SUCCESS: u16 = 0;
 pub const STATUS_REQUEST_DECLINED: u16 = 37;
 /// Our reorder window (the AP may ask for up to 256 on HE; 64 is iwx's).
 pub const WINDOW: usize = 64;
+/// Distinct sequence numbers required in an uninterrupted run of OLD_SN reports
+/// before the link gives up reordering (Linux's DELBA threshold is 10).
+pub(crate) const GIVE_UP_OLD_SN: u32 = 16;
 
 pub const RX_BAID_ALLOCATION_CONFIG_CMD: u8 = 0x16;
 pub const BAID_CONFIG_BYTES: usize = 16;
@@ -190,16 +193,16 @@ pub struct Session {
     pub passed: u64,
     pub released: u64,
     pub dropped: u64,
-    /// Consecutive sequence numbers the firmware marked OLD_SN. Retries or
+    /// Distinct sequence numbers in this run of OLD_SN reports. Retries or
     /// subframes sharing one SN are a single observation of its reorder window.
     pub old_sn_run: u32,
-    last_old_sn: Option<u16>,
+    old_sns: [u16; GIVE_UP_OLD_SN as usize],
     pub old_sn_drops: u64,
 }
 
 impl Session {
     pub fn new(tid: u8, baid: u8, ssn: u16, window: u16) -> Self {
-        Self { tid, baid, window: window.clamp(1, WINDOW as u16), head: ssn & 0xfff, held: 0, valid: false, stored: 0, passed: 0, released: 0, dropped: 0, old_sn_run: 0, last_old_sn: None, old_sn_drops: 0 }
+        Self { tid, baid, window: window.clamp(1, WINDOW as u16), head: ssn & 0xfff, held: 0, valid: false, stored: 0, passed: 0, released: 0, dropped: 0, old_sn_run: 0, old_sns: [0; GIVE_UP_OLD_SN as usize], old_sn_drops: 0 }
     }
     pub fn head(&self) -> u16 { self.head }
     // Index the fixed storage across the 12-bit sequence space. A negotiated
@@ -225,12 +228,13 @@ impl Session {
         if bar { return Verdict::Drop; } // the caller releases up to NSSN
         if old {
             self.old_sn_drops += 1;
-            if self.last_old_sn != Some(sn) {
-                self.last_old_sn = Some(sn);
-                self.old_sn_run = self.old_sn_run.saturating_add(1);
+            // Retransmitted aggregates can interleave several old MPDUs.
+            let seen = self.old_sn_run as usize;
+            if seen < self.old_sns.len() && !self.old_sns[..seen].contains(&sn) {
+                self.old_sns[seen] = sn;
+                self.old_sn_run += 1;
             }
         } else {
-            self.last_old_sn = None;
             self.old_sn_run = 0;
         }
         if duplicate || old { self.dropped += 1; return Verdict::Drop; }
