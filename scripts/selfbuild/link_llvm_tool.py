@@ -32,11 +32,12 @@ def function_order(raw, nm, hits):
             rows.append((int(address, 16), name, int(size, 16)))
 
     # A name appearing in multiple input sections would also reorder unrelated
-    # functions. For identical-code folding, one unique alias names the whole group.
+    # functions. Use the widest unique alias at a shared address so even a hit
+    # beyond a shorter alias is attributed to its containing function.
     groups = {}
     for address, name, size in rows:
-        if names[name] == 1:
-            groups.setdefault(address, (name, size))
+        if names[name] == 1 and (address not in groups or size > groups[address][1]):
+            groups[address] = (name, size)
     starts = sorted(groups)
     order = [groups[address][0] for address in starts]
     affected = set()

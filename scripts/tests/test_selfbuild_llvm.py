@@ -151,6 +151,7 @@ class SelfbuildLlvmTests(unittest.TestCase):
             order_file = root / "order"
             # Default order places a refused triple in the call displacement.
             # Moving the caller past the spacer lets lld resolve the same target.
+            # A short alias at the caller's address ends before the displacement.
             source.write_text(
                 r""".macro function name
 .section .text.\name,"ax",@progbits
@@ -159,9 +160,17 @@ class SelfbuildLlvmTests(unittest.TestCase):
 \name:
 .endm
 function entry
+.globl a_short_alias
+.type a_short_alias,@function
+a_short_alias:
+.size a_short_alias, 1
 call target
 ret
 .size entry, .-entry
+function folded_entry
+call target
+ret
+.size folded_entry, .-folded_entry
 function spacer
 .fill 0x28ae0e,1,0xcc
 .size spacer, .-spacer
@@ -174,7 +183,7 @@ ret
                            check=True)
 
             def build(order):
-                args = ["ld.lld", "-pie", "-e", "entry", obj, "-o", raw]
+                args = ["ld.lld", "-pie", "--icf=all", "-e", "entry", obj, "-o", raw]
                 if order is not None:
                     args.append(f"--symbol-ordering-file={order}")
                 subprocess.run(args, check=True)
@@ -186,6 +195,8 @@ ret
             symbols = subprocess.check_output(["llvm-nm", raw], text=True)
             addresses = {name: int(at, 16) for at, kind, name in
                          (line.split() for line in symbols.splitlines()) if kind == "T"}
+            self.assertEqual(addresses["entry"], addresses["folded_entry"])
+            self.assertEqual(addresses["entry"], addresses["a_short_alias"])
             [(_, offset, _, start)] = list(key_bytes.ranges(output))
             call = offset + addresses["entry"] - start
             data = output.read_bytes()
