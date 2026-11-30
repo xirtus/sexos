@@ -1,0 +1,49 @@
+From 50a0e6b1628273534cefd491b3fcd11f20186dd2 Mon Sep 17 00:00:00 2001
+From: SexOS Patch <patches@sexos.local>
+Date: Sun, 29 Nov 2026 22:42:16 -0600
+Subject: [PATCH] feat(host): reuse portable WASI host layer on hermit/SexOS
+
+---
+ libwild/src/host/mod.rs  |  4 ++++
+ libwild/src/host/wasi.rs | 13 ++++++++++---
+ 2 files changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/libwild/src/host/mod.rs b/libwild/src/host/mod.rs
+index bcda9bb..6e4274b 100644
+--- a/libwild/src/host/mod.rs
++++ b/libwild/src/host/mod.rs
+@@ -33,6 +33,10 @@ cfg_select! {
+         mod wasi;
+         use wasi as imp;
+     }
++    target_os = "hermit" => {
++        mod wasi;
++        use wasi as imp;
++    }
+     any(target_os = "linux", target_os = "android") => {
+         mod unix;
+         mod linux;
+diff --git a/libwild/src/host/wasi.rs b/libwild/src/host/wasi.rs
+index 94dbdef6..dc645a26 100644
+--- a/libwild/src/host/wasi.rs
++++ b/libwild/src/host/wasi.rs
+@@ -51,9 +51,16 @@ pub(crate) mod fs {
+     }
+ 
+     pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
+-        use std::ffi::OsStr;
+-        use std::os::wasi::ffi::OsStrExt as _;
+-        std::path::Path::new(OsStr::from_bytes(bytes)).to_path_buf()
++        #[cfg(target_os = "wasi")]
++        {
++            use std::ffi::OsStr;
++            use std::os::wasi::ffi::OsStrExt as _;
++            std::path::Path::new(OsStr::from_bytes(bytes)).to_path_buf()
++        }
++        #[cfg(not(target_os = "wasi"))]
++        {
++            PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
++        }
+     }
+ 
+     pub(crate) fn create_symlink(_target: &Path, _dest_path: &Path) -> std::io::Result<()> {

@@ -4815,6 +4815,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "leeloo-trousseau"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "hmac 0.12.1",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "leeloo-wink"
 version = "0.1.0"
 dependencies = [
@@ -7429,6 +7438,8 @@ dependencies = [
 name = "settings"
 version = "0.1.0"
 dependencies = [
+ "leeloo-trousseau",
+ "leeloo-wink",
  "sex-app",
  "sex-config",
  "sex-fetch",
@@ -7509,6 +7520,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-collar"
+version = "0.1.0"
+
+[[package]]
 name = "sex-color"
 version = "0.1.0"
 dependencies = [
@@ -7522,6 +7537,8 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "leeloo-accounts",
+ "leeloo-trousseau",
+ "leeloo-wink",
 ]
 
 [[package]]
@@ -8227,6 +8244,14 @@ dependencies = [
 [[package]]
 name = "sex-xml"
 version = "0.1.0"
+
+[[package]]
+name = "sex-zebra"
+version = "0.1.0"
+dependencies = [
+ "sex-std",
+ "zebra-cli",
+]
 
 [[package]]
 name = "sexacpi"
@@ -11913,6 +11938,19 @@ dependencies = [
  "quote",
  "syn 3.0.3",
  "synstructure",
+]
+
+[[package]]
+name = "zebra"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/Zebra?rev=dcc28a0cbd1129926dea0a8aa39724a3d3663ee9#dcc28a0cbd1129926dea0a8aa39724a3d3663ee9"
+
+[[package]]
+name = "zebra-cli"
+version = "0.1.0"
+source = "git+https://github.com/xirtus/Zebra?rev=dcc28a0cbd1129926dea0a8aa39724a3d3663ee9#dcc28a0cbd1129926dea0a8aa39724a3d3663ee9"
+dependencies = [
+ "zebra",
 ]
 
 [[package]]

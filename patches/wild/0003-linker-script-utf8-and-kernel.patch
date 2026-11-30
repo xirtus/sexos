@@ -1,0 +1,112 @@
+From 0abb8255146b2d857d8b764d4453c7f85657b794 Mon Sep 17 00:00:00 2001
+From: SexOS Patch <patches@sexos.local>
+Date: Sun, 29 Nov 2026 22:34:52 -0600
+Subject: [PATCH 3/3] fix(elf): accept UTF-8 linker scripts and omit unmapped
+ file headers
+
+---
+ libwild/src/elf.rs             |  4 +++-
+ libwild/src/expression_eval.rs |  1 +
+ libwild/src/file_kind.rs       |  2 ++
+ libwild/src/layout_rules.rs    | 10 ++++++++++
+ libwild/src/parsing.rs         |  1 +
+ 5 files changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/libwild/src/elf.rs b/libwild/src/elf.rs
+index 11ec82af..f89f3aeb 100644
+--- a/libwild/src/elf.rs
++++ b/libwild/src/elf.rs
+@@ -6960,18 +6960,20 @@ impl<C: ElfClass> Elf<C> {
+         let mut has_filehdr = false;
+         let mut has_sections = false;
+         let mut has_memory_regions = false;
++        let mut has_unpadded_base_address = false;
+ 
+         for script in linker_scripts {
+             has_custom_phdrs |= !script.program_headers.is_empty();
+             has_filehdr |= script.program_headers.iter().any(|phdr| phdr.has_filehdr);
+             has_sections |= !script.ordered_sections.is_empty();
+             has_memory_regions |= !script.memory_regions.is_empty();
++            has_unpadded_base_address |= script.has_unpadded_base_address;
+         }
+ 
+         if has_custom_phdrs {
+             has_filehdr
+         } else {
+-            !(has_sections && has_memory_regions)
++            !(has_sections && (has_memory_regions || has_unpadded_base_address))
+         }
+     }
+ 
+diff --git a/libwild/src/expression_eval.rs b/libwild/src/expression_eval.rs
+index 25ae613d..34e540ba 100644
+--- a/libwild/src/expression_eval.rs
++++ b/libwild/src/expression_eval.rs
+@@ -1458,6 +1458,7 @@ mod tests {
+                 program_headers: Vec::new(),
+                 location_counters: Vec::new(),
+                 ordered_sections: Vec::new(),
++                has_unpadded_base_address: false,
+             },
+             symbol_id_range: SymbolIdRange::empty(),
+             file_id: FileId::new(0, 0),
+diff --git a/libwild/src/file_kind.rs b/libwild/src/file_kind.rs
+index 1be7e29d..52b108b5 100644
+--- a/libwild/src/file_kind.rs
++++ b/libwild/src/file_kind.rs
+@@ -67,6 +67,8 @@ impl FileKind {
+             Ok(FileKind::LlvmIr)
+         } else if bytes.starts_with(&object::pe::IMAGE_FILE_MACHINE_AMD64.0.to_le_bytes()) {
+             Ok(FileKind::CoffObject)
++        } else if !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok() {
++            Ok(FileKind::Text)
+         } else if let Some(start) = bytes.get(..4) {
+             bail!("Couldn't identify file type starting with {start:x?}");
+         } else {
+diff --git a/libwild/src/layout_rules.rs b/libwild/src/layout_rules.rs
+index ac3b5441..dd55225b 100644
+--- a/libwild/src/layout_rules.rs
++++ b/libwild/src/layout_rules.rs
+@@ -236,6 +236,7 @@ impl<'data> LayoutRulesBuilder<'data> {
+         let mut program_headers = Vec::new();
+         let mut location_counters = Vec::new();
+         let mut ordered_sections = Vec::new();
++        let mut has_unpadded_base_address = false;
+ 
+         let mut current_section_id = None;
+         let mut loc = SymbolLoc::FirstSection;
+@@ -470,6 +471,14 @@ impl<'data> LayoutRulesBuilder<'data> {
+                                 .push(LocationCounter::Absolute(new_location.address.clone(), loc));
+                             loc = SymbolLoc::LocationCounter(last_lc_idx, None);
+                             if current_section_id.is_none() && self.num_location_counters == 0 {
++                                let mut uses_sizeof_headers = false;
++                                new_location.address.visit_expressions(&mut |expr| {
++                                    if matches!(expr, Expression::SizeofHeaders) {
++                                        uses_sizeof_headers = true;
++                                    }
++                                    !uses_sizeof_headers
++                                });
++                                has_unpadded_base_address = !uses_sizeof_headers;
+                                 output_sections.set_base_address(new_location.address.clone());
+                                 section_start_lc_idx = location_counters.len();
+                             }
+@@ -553,6 +562,7 @@ impl<'data> LayoutRulesBuilder<'data> {
+             program_headers,
+             location_counters,
+             ordered_sections,
++            has_unpadded_base_address,
+         })
+     }
+ 
+diff --git a/libwild/src/parsing.rs b/libwild/src/parsing.rs
+index befb0d43..abc08397 100644
+--- a/libwild/src/parsing.rs
++++ b/libwild/src/parsing.rs
+@@ -67,6 +67,7 @@ pub(crate) struct ProcessedLinkerScript<'data, P: Platform> {
+     pub(crate) program_headers: Vec<crate::linker_script::Phdr<'data>>,
+     pub(crate) location_counters: Vec<LocationCounter<'data>>,
+     pub(crate) ordered_sections: Vec<OutputSectionId>,
++    pub(crate) has_unpadded_base_address: bool,
+ }
+ 
+ #[derive(Debug)]
