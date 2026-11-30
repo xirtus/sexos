@@ -256,6 +256,54 @@ pub(crate) fn child_range(n: &[u8], i: usize, range: (Option<Key>, Option<Key>))
 pub(crate) fn in_range(k: Key, range: (Option<Key>, Option<Key>)) -> bool {
     range.0.map_or(true, |f| k >= f) && range.1.map_or(true, |c| k < c)
 }
+/// Scratch for one committed block-map walk. A parent names the nearby leaves a
+/// long read will need, including when the metadata allocator placed them in
+/// descending disk order. Only demanded nodes enter the tree cache and undergo
+/// its usual owner/checksum validation.
+struct LeafWindow<'a> {
+    bytes: &'a mut [u8],
+    first: u64,
+    count: usize,
+}
+
+impl<'a> LeafWindow<'a> {
+    fn new(bytes: &'a mut [u8]) -> Self { Self { bytes, first: 0, count: 0 } }
+
+    fn get(&self, block: u64) -> Option<&[u8; BLOCK]> {
+        let index = block.checked_sub(self.first)?;
+        if index >= self.count as u64 { return None; }
+        let start = index as usize * BLOCK;
+        self.bytes[start..start + BLOCK].try_into().ok()
+    }
+
+    fn prefetch<D: Device>(&mut self, dev: &mut D, total: u64, parent: &[u8], at: usize, until: Key) {
+        let child = child_at(parent, at);
+        if child < SB_SLOTS || child >= total { return; }
+        let limit = (self.bytes.len() / BLOCK).min(dev.run_blocks()).min(32) as u64;
+        let (mut first, mut last) = (child, child);
+        for next in at + 1..count(parent) {
+            if key_at(parent, next) >= until { break; }
+            let block = child_at(parent, next);
+            if block < SB_SLOTS || block >= total { break; }
+            let (lo, hi) = (first.min(block), last.max(block));
+            // Admit at most one extra physical block per wanted leaf.
+            let span = hi - lo + 1;
+            if span > limit || span > 2 * (next - at + 1) as u64 { break; }
+            (first, last) = (lo, hi);
+        }
+        if first == last { return; }
+        let span = (last - first + 1) as usize;
+        self.count = 0;
+        // Failure on a speculative neighbor does not fail the demanded leaf.
+        if dev.read_run(first, &mut self.bytes[..span * BLOCK]).is_ok() {
+            self.first = first;
+            self.count = span;
+        } else {
+            self.bytes = &mut [];
+        }
+    }
+}
+
 fn split_into(left: &mut [u8; BLOCK], right: &mut [u8; BLOCK]) -> Key {
     let c = count(left);
     let total = live_bytes(left);
@@ -484,11 +532,16 @@ impl<'a, D: Device> Fs<'a, D> {
         Ok(())
     }
     fn touch(&mut self, i: usize) { self.clock += 1; self.mem.slots[i].stamp = self.clock; }
-    fn fetch(&mut self, block: u64) -> Result<usize> {
+    fn fetch(&mut self, block: u64) -> Result<usize> { self.fetch_from(block, None) }
+    fn fetch_from(&mut self, block: u64, prefetched: Option<&[u8; BLOCK]>) -> Result<usize> {
         if let Some(i) = self.find_slot(block) { self.touch(i); return Ok(i); }
         if block < SB_SLOTS || block >= self.total { return Err(Error::Corrupt); }
         let i = self.victim()?;
-        self.dev.read(block, &mut self.mem.cache[i]).map_err(|_| Error::Io)?;
+        if let Some(bytes) = prefetched {
+            self.mem.cache[i].copy_from_slice(bytes);
+        } else {
+            self.dev.read(block, &mut self.mem.cache[i]).map_err(|_| Error::Io)?;
+        }
         let n = &self.mem.cache[i];
         if u32::from_le_bytes(n[..4].try_into().unwrap()) != MAGIC_NODE || get_u64(n, OFF_OWNER) != block
             || get_u64(n, OFF_SUM) != node_sum(n) { return Err(Error::Corrupt); }
@@ -797,9 +850,9 @@ impl<'a, D: Device> Fs<'a, D> {
     }
     fn get(&mut self, k: Key) -> Result<bool> { Ok(self.seek(k)? == Some(k)) }
     /// The leaf slot and position of the first record at or after `k`, as `seek` finds it.
-    fn seek_leaf(&mut self, block: u64, k: Key, depth: usize) -> Result<Option<(usize, usize)>> {
+    fn seek_leaf(&mut self, block: u64, k: Key, until: Key, depth: usize, window: &mut LeafWindow<'_>) -> Result<Option<(usize, usize)>> {
         if depth > MAX_DEPTH { return Err(Error::Corrupt); }
-        let i = self.fetch(block)?;
+        let i = self.fetch_from(block, window.get(block))?;
         let n = &self.mem.cache[i];
         if level(n) == 0 {
             let at = lower_bound(n, k);
@@ -809,19 +862,27 @@ impl<'a, D: Device> Fs<'a, D> {
         for at in start..c {
             let i = self.fetch(block)?;
             let child = child_at(&self.mem.cache[i], at);
-            if let Some(found) = self.seek_leaf(child, k, depth + 1)? { return Ok(Some(found)); }
+            if !window.bytes.is_empty() && level(&self.mem.cache[i]) == 1
+                && window.get(child).is_none() && self.find_slot(child).is_none() {
+                window.prefetch(&mut self.dev, self.total, &self.mem.cache[i], at, until);
+            }
+            if let Some(found) = self.seek_leaf(child, k, until, depth + 1, window)? { return Ok(Some(found)); }
         }
         Ok(None)
     }
     /// The block records of file `id` from block `index` on, in order, while they are all
     /// present and `each(k, disk block, checksum)` says go on; at most `max`. One tree
     /// descent per leaf instead of one per 4 KiB block. Returns how many it gave.
-    fn walk_blocks(&mut self, id: u64, index: u64, max: usize, mut each: impl FnMut(usize, u64, u64) -> bool) -> Result<usize> {
+    fn walk_blocks(&mut self, id: u64, index: u64, max: usize, scratch: &mut [u8], mut each: impl FnMut(usize, u64, u64) -> bool) -> Result<usize> {
+        // A dirty node can be written on eviction while walking. Only retain a
+        // disk snapshot while this transaction's tree is fully committed.
+        let mut window = LeafWindow::new(if self.changed { &mut [] } else { scratch });
+        let until = Key { id, kind: K_BLOCK, off: index.saturating_add(max as u64) };
         let mut n = 0usize;
         while n < max {
             let want = Key { id, kind: K_BLOCK, off: index + n as u64 };
             let root = self.root;
-            let Some((i, mut at)) = self.seek_leaf(root, want, 0)? else { return Ok(n) };
+            let Some((i, mut at)) = self.seek_leaf(root, want, until, 0, &mut window)? else { return Ok(n) };
             let node = &self.mem.cache[i];
             let c = count(node);
             while at < c && n < max {
@@ -1026,11 +1087,16 @@ impl<'a, D: Device> Fs<'a, D> {
     /// File data reaches the disk before the tree names it, and a replaced block is not
     /// reused before the next commit, so the map stays good until the file changes.
     pub fn block_map(&mut self, id: u64, index: u64, out: &mut [(u64, u64)]) -> Result<usize> {
+        self.block_map_with_scratch(id, index, out, &mut [])
+    }
+    /// As `block_map`, with private scratch for reading adjacent tree leaves in
+    /// one device call. At most 128 KiB is used and an empty slice is valid.
+    pub fn block_map_with_scratch(&mut self, id: u64, index: u64, out: &mut [(u64, u64)], scratch: &mut [u8]) -> Result<usize> {
         self.guarded(|f| {
             let (kind, _, _) = f.inode(id)?;
             if kind != Kind::File { return Err(Error::IsDir); }
             let total = f.total;
-            f.walk_blocks(id, index, out.len(), |k, block, sum| {
+            f.walk_blocks(id, index, out.len(), scratch, |k, block, sum| {
                 if block < SB_SLOTS || block >= total { return false; }
                 out[k] = (block, sum);
                 true
@@ -1078,7 +1144,7 @@ impl<'a, D: Device> Fs<'a, D> {
         let span_max = self.dev.run_blocks().min(u16::MAX as usize) as u64;
         let (mut first, mut bad, mut gaps) = (0u64, false, false);
         let total = self.total;
-        let n = self.walk_blocks(id, index, want, |k, block, sum| {
+        let n = self.walk_blocks(id, index, want, &mut [], |k, block, sum| {
             if block < SB_SLOTS || block >= total { bad = true; return false; }
             if k == 0 { first = block; } else {
                 let prev = first + at[k - 1] as u64;
@@ -1120,7 +1186,7 @@ impl<'a, D: Device> Fs<'a, D> {
         if self.sequential == (id, index) && !self.dev.holds(first, n) {
             let room = self.dev.run_blocks().min(LONG_RUN).saturating_sub(n);
             let mut end = first + n as u64;
-            self.walk_blocks(id, index + n as u64, room, |_, block, _| {
+            self.walk_blocks(id, index + n as u64, room, &mut [], |_, block, _| {
                 if block < end || block > end + GAP_MAX || block >= total { return false; }
                 let span = (block + 1 - first) as usize - n;
                 if span > room { return false; }

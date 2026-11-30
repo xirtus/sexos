@@ -6,13 +6,26 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 #[derive(Default)]
-struct Counts { data_calls: Cell<u64>, data_blocks: Cell<u64>, tree_reads: Cell<u64> }
+struct Counts { data_calls: Cell<u64>, data_blocks: Cell<u64>, tree_reads: Cell<u64>, tree_blocks: Cell<u64>, tree_runs: Cell<u64>, fail_runs: Cell<bool>, corrupt_runs: Cell<bool> }
 struct Disk { blocks: Vec<[u8; BLOCK]>, counts: Rc<Counts>, keep: bool, held: Option<(u64, usize)> }
 impl Device for Disk {
     fn blocks(&self) -> u64 { self.blocks.len() as u64 }
     fn read(&mut self, b: u64, out: &mut [u8; BLOCK]) -> Result<(), ()> {
         self.counts.tree_reads.set(self.counts.tree_reads.get() + 1);
+        self.counts.tree_blocks.set(self.counts.tree_blocks.get() + 1);
         *out = self.blocks[b as usize];
+        Ok(())
+    }
+    fn read_run(&mut self, first: u64, out: &mut [u8]) -> Result<(), ()> {
+        let n = out.len() / BLOCK;
+        self.counts.tree_reads.set(self.counts.tree_reads.get() + 1);
+        self.counts.tree_blocks.set(self.counts.tree_blocks.get() + n as u64);
+        self.counts.tree_runs.set(self.counts.tree_runs.get() + 1);
+        if self.counts.fail_runs.get() { return Err(()); }
+        for (dst, src) in out.chunks_exact_mut(BLOCK).zip(&self.blocks[first as usize..first as usize + n]) {
+            dst.copy_from_slice(src);
+            if self.counts.corrupt_runs.get() { dst[0] ^= 1; }
+        }
         Ok(())
     }
     fn write(&mut self, b: u64, d: &[u8; BLOCK]) -> Result<(), ()> { self.held = None; self.blocks[b as usize] = *d; Ok(()) }
@@ -196,4 +209,64 @@ fn block_map_names_each_block_and_its_checksum() {
     // Past the end: only the blocks that exist.
     let last = (size / BLOCK) as u64;
     assert_eq!(fs.block_map(id, last - 2, &mut map).unwrap(), 2);
+}
+
+#[test]
+fn cold_direct_map_groups_nearby_leaves_and_retries_a_failed_prefetch() {
+    let counts = Rc::new(Counts::default());
+    let disk = Disk { blocks: vec![[0; BLOCK]; 16384], counts: counts.clone(), keep: false, held: None };
+    let (mut cache, mut slots) = (vec![[0; BLOCK]; 32], vec![Slot::EMPTY; 32]);
+    let (mut used, mut pending, mut scratch) = (vec![0u64; 512], vec![0u64; 512], [0; BLOCK]);
+    let memory = Memory { cache: &mut cache, slots: &mut slots, used: &mut used, pending: &mut pending, scratch: &mut scratch };
+    let mut fs = Fs::format(disk, memory).unwrap();
+    let id = fs.create(b"/model", 0).unwrap();
+    const BLOCKS: usize = 8192;
+    let piece = vec![13u8; 256 * BLOCK];
+    for first in (0..BLOCKS).step_by(256) {
+        fs.write(id, (first * BLOCK) as u64, &piece, 0).unwrap();
+    }
+    // Leave an actual hole after the model.
+    fs.write(id, ((BLOCKS + 1) * BLOCK) as u64, &[42], 0).unwrap();
+    fs.commit().unwrap();
+    let mut expected = vec![(0, 0); BLOCKS + 2];
+    let mut actual = expected.clone();
+    let mut buffer = vec![0; 128 << 10];
+    fn remount<'a>(fs: Fs<'a, Disk>, counts: &Counts) -> Fs<'a, Disk> {
+        let (disk, memory) = fs.into_parts();
+        let fs = Fs::mount(disk, memory).unwrap();
+        counts.tree_reads.set(0);
+        counts.tree_blocks.set(0);
+        counts.tree_runs.set(0);
+        fs
+    }
+
+    fs = remount(fs, &counts);
+    assert_eq!(fs.block_map(id, 0, &mut expected).unwrap(), BLOCKS);
+    let baseline = counts.tree_reads.get();
+    fs = remount(fs, &counts);
+    assert_eq!(fs.block_map_with_scratch(id, 0, &mut actual, &mut buffer).unwrap(), BLOCKS);
+    assert_eq!(actual, expected);
+    let (calls, blocks) = (counts.tree_reads.get(), counts.tree_blocks.get());
+    eprintln!("cold 32 MiB map: {baseline} individual calls, {calls} grouped calls ({blocks} metadata blocks)");
+    assert!(calls * 3 < baseline, "{calls} grouped calls, {baseline} individual");
+    assert!(blocks <= baseline * 2, "{blocks} metadata blocks for {baseline} individual reads");
+
+    fs = remount(fs, &counts);
+    counts.fail_runs.set(true);
+    actual.fill((0, 0));
+    assert_eq!(fs.block_map_with_scratch(id, 0, &mut actual, &mut buffer).unwrap(), BLOCKS);
+    assert_eq!(actual, expected);
+    assert_eq!(counts.tree_runs.get(), 1);
+    counts.fail_runs.set(false);
+
+    counts.tree_runs.set(0);
+    fs.write(id, (777 * BLOCK) as u64, &[99; BLOCK], 1).unwrap();
+    fs.block_map_with_scratch(id, 0, &mut actual, &mut buffer).unwrap();
+    assert_eq!(counts.tree_runs.get(), 0);
+    assert_eq!(actual[777].1, sexfs::checksum(&[99; BLOCK]));
+    fs.commit().unwrap();
+
+    fs = remount(fs, &counts);
+    counts.corrupt_runs.set(true);
+    assert_eq!(fs.block_map_with_scratch(id, 0, &mut actual, &mut buffer), Err(sexfs::Error::Corrupt));
 }
