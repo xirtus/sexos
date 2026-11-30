@@ -233,13 +233,7 @@ ACPI_AUX_COHORTS=(
  # noir x17 WMI hotkeys merged with power::RESTART_ONLY (wait loop unchanged), 2026-11-28
  ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','c9ad1784233989efcdcb7d5a84cc174d155850fda2659f1c4bd0bb35acbe2ec5'),
  # noir x17 WMI hotkeys merged with power::OP_DISPLAY_BACKLIGHT (wait loop unchanged), 2026-11-28
- ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),
- # x17 brightness hotkeys from Dell WMI / ACPI video forwarded to Input (touchpad::OP_HOTKEY; wait loop unchanged), 2026-11-29
- ('67a8de668922f5fbed17255d2ac13c1b1a5b24367722615c81a7a2b9f912ea40','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'),
- # RTX 3070 run-time wake/park, power::CTL_DGPU (wait loop unchanged), 2026-11-29
- ('1e93602e19e904b623e9a3b6e3592341a1184e116403d6244432ccbe08a26e81','5fa9bedff98465e6733f25993635fce644b3d257ea05415ca414237facbf1604'),
- # test/x17-56: RTX 3070 wake/park merged with the x17 brightness hotkeys (wait loop unchanged), 2026-11-30
- ('63b9dd6add48fc444e85e1b4ad088d5e942e580594a11d0e1c81b044db7f699d','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'))
+ ('6ef80a67392cc86b28d57c7e2ed53c3484f5e53cc88599e522e55023d98b7b23','68f34530a768c3fc96a274d06bac35e0ee1cb7cd89c383920c385249a0bac231'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')
@@ -378,8 +372,8 @@ PASSIVE_OBSERVER_SOURCES = {'servers/silk-shell/src/wait_observer.rs': '99900d65
  # core_view: Relaxed reads only (reviewed by the microkernel thread, 2026-11-20); #396 Denim counter merged (x17 PR sweep, 2026-11-21).
  'kernel/src/cpu_account.rs': 'bb3ecda737e713e83d364896a51d106bdee7324471278c5eb7632e5b6aecd8e2',
  'kernel/src/core_local.rs': '9f13b0943fc45d50ee0425d070124ea4f5b51d127ea3ba9b372f8831d0c15a31',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
- 'kernel/src/app_resources.rs': '5450f8f2e4e323b9c77a00e0eed6c3c6a26a2c88857a68b24bab7a7d043956bb',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
- 'kernel/src/service_restart.rs': '8cdd9739a8ba5588c8a352647deee819de51f598db9237c2718ca7e6e2344b02',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
+ 'kernel/src/app_resources.rs': 'a8c5235dfafbb49a1eaefc1931955283d882d5c02dbc9ccfb1aaad5474051fca',  # a holder given up on is not waited for (no observer change), 2026-11-30  # program memory grants logged per 64 MiB (no observer change; Zebra #963), 2026-11-30  # exit notice and release-wait log lines say what a row waits for (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
+ 'kernel/src/service_restart.rs': '5224d3114b65cd81ba91b5917109012024086fff128e1dc21bba50c2aa44c099',  # starts_again and gone accessors (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'kernel/src/crash_log.rs': 'b3993601fc9b62fcd055f08843a88614bd349b021eea21852a34058033a006f5',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'crates/sex-pdx/src/app_catalog.rs': 'f513161fbd83ce19525cfe3d8bc94992ee96a6b48f7f8dafefe999c8fae60b92'}  # program rows 9-16 (no observer change), 2026-11-28
 

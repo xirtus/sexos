@@ -45,6 +45,8 @@ mod ipc_v2{pub mod syscall{pub fn teardown_pd(pd:u32,_status:u64)->usize{crate::
 pub mod endpoint{pub const E_CLOSED:u64=0xFFFF_FFFF_FFFF_FFF3;}
 mod core_local{pub static INITIALIZED_CORES:crate::AtomicU32=crate::AtomicU32::new(1);pub struct CoreLocal{pub core_id:u32}impl CoreLocal{pub fn get()->Self{Self{core_id:0}}}}
 mod interrupts{pub static TICKS:crate::AtomicU64=crate::AtomicU64::new(0);}
+// The one service the kernel has given up on (0: none).
+mod service_restart{pub static GONE:crate::AtomicU32=crate::AtomicU32::new(0);pub fn gone(pd:u32)->bool{pd!=0&&GONE.load(crate::Ordering::Acquire)==pd}}
 mod capability{
  use crate::*;
  #[derive(Clone,Copy)]pub enum CapabilityData{AppLifecycle(app_resource_state::LifecycleGrant),AppActivation(app_resource_state::ActivationGrant),Domain(u32),Other}
@@ -181,7 +183,10 @@ fn fixture_elf()->Vec<u8>{
  assert_eq!(app_resources::ack(shell,38,15),0);assert_eq!(app_resources::ack(shell,38,15),0);
  interrupts::TICKS.store(200,Ordering::Release);app_resources::poll_exit_notifications();assert!(shell.inbox.take().is_none());
  assert_eq!(app_resources::status(shell,38,0),[0,15,15,31,1]);assert_eq!(app_resources::retire(pager,38),[RETRY,0,0,0]);
- for id in &services[1..]{assert_eq!(app_resources::ack(ipc::DOMAIN_REGISTRY.get(*id).unwrap(),38,15),0);}
+ // A holder the kernel has given up on holds nothing of the run: the row does not wait for its ack.
+ service_restart::GONE.store(services[4],Ordering::Release);interrupts::TICKS.store(400,Ordering::Release);app_resources::poll_exit_notifications();
+ service_restart::GONE.store(0,Ordering::Release);assert_eq!(app_resources::status(shell,38,0),[0,15,15,31,17]);
+ for id in &services[1..4]{assert_eq!(app_resources::ack(ipc::DOMAIN_REGISTRY.get(*id).unwrap(),38,15),0);}
  assert_eq!(app_resources::status(shell,38,0),[0,15,15,31,31]);assert_eq!(app_resources::retire(pager,38),[RETRY,0,0,0]);
  paging::CLOSED.store(true,Ordering::Release);let before=*leaves;leaves[16]^=2;
  assert_eq!(app_resources::retire(pager,38),[DENIED,0,0,0]);assert_eq!(leaves[0],before[0]);assert!(FLUSHES.lock().is_empty());leaves[16]=before[16]|0x60;

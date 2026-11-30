@@ -40,7 +40,9 @@ fn validate(watch:&Watch)->Result<DeadTarget,u64>{
     let task=pd.main_task.load(Ordering::Acquire);
     if task.is_null() || task!=watch.task.load(Ordering::Acquire){return Err(DENIED);}
     let state=unsafe{(*task).state.snapshot()};
-    if !state.exited{return Err(LIVE);}
+    // A service that starts again keeps its demand pages for its next run: between two
+    // runs it is no dead target, so its pager hears nothing and cannot close its range.
+    if !state.exited || crate::service_restart::starts_again(target){return Err(LIVE);}
     if state.phase!=Phase::Dead || state.owner_core.is_some(){return Err(RETRY);}
     // A domain shares its demand VA. Its signal trampoline must never be active
     // when main-task cleanup detaches those pages. Boot trampolines are inert.
