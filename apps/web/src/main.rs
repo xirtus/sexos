@@ -74,6 +74,9 @@ fn first_page() -> &'static str {
 const SOURCE_MAX: usize = 4 << 20;
 const MAX_SHEETS: usize = 8;
 const MAX_IMAGES: usize = 128;
+/// Quick images can appear in the first paint; slower ones join the page later.
+const INITIAL_PICTURE_GRACE_MS: u64 = 250;
+const INITIAL_PICTURE_FLOWS: usize = 4;
 const MAX_REDIRECTS: usize = 6;
 const MAX_SCRIPTS: usize = 128;
 /// Most ES modules one page may load.
@@ -991,9 +994,9 @@ impl Browser {
     /// A GET for the page's own loading: from what was fetched ahead, else a fresh kept
     /// reply, else the network (keeping the reply when the site allows).
     fn page_get(&mut self, url: &str, max: usize) -> Result<Loaded, &'static [u8]> {
-        if let Some(i) = self.prefetched.iter().position(|(u, _)| u == url) {
-            let (_, r) = self.prefetched.swap_remove(i);
-            if !matches!(&r, Ok(l) if l.body.len() > max) { self.next_kind = None; return r; }
+        if let Some(r) = self.take_prefetched(url, max) {
+            self.next_kind = None;
+            return r;
         }
         let kind = self.next_kind;
         if self.caching() && !self.blocked_now(url, kind) {
@@ -1006,11 +1009,17 @@ impl Browser {
         Ok(r)
     }
 
+    fn take_prefetched(&mut self, url: &str, max: usize) -> Option<Result<Loaded, &'static [u8]>> {
+        let i = self.prefetched.iter().position(|(u, _)| u == url)?;
+        let (_, response) = self.prefetched.swap_remove(i);
+        (!matches!(&response, Ok(l) if l.body.len() > max)).then_some(response)
+    }
+
     /// Fetches a page's style sheets, pictures and scripts side by side (up to
     /// `PARALLEL` at once) into `prefetched`, where `page_get` finds them. The page's
     /// loading code still asks for them one by one, in its order, but no longer waits
-    /// for each round trip in turn. Kept replies are not fetched again; what is still
-    /// on its way at `deadline` is dropped and fetched in turn later.
+    /// for each round trip in turn. Images get a short head start alongside CSS and
+    /// scripts, and load through the page's normal image queue after that.
     fn prefetch(&mut self, items: Vec<(String, sex_shields::Kind, usize)>, deadline: u64) {
         self.prefetched.clear();
         let start = sex_pdx::get_ticks();
@@ -1023,8 +1032,14 @@ impl Browser {
         }
         let asked = waiting.len();
         let mut going: Vec<(Pending, net::Exchange)> = Vec::new();
+        let picture = |p: &Pending| p.kind == Some(sex_shields::Kind::Image);
+        let image_grace = start.saturating_add(INITIAL_PICTURE_GRACE_MS);
         while (!waiting.is_empty() || !going.is_empty()) && sex_pdx::get_ticks() < deadline {
+            if sex_pdx::get_ticks() >= image_grace
+                && !waiting.iter().any(|p| !picture(p)) && !going.iter().any(|(p, _)| !picture(p)) { break; }
+            let mut images_going = going.iter().filter(|(p, _)| picture(p)).count();
             while going.len() < PARALLEL && !waiting.is_empty() {
+                if picture(&waiting[0]) && images_going >= INITIAL_PICTURE_FLOWS { break; }
                 let mut p = waiting.remove(0);
                 if p.hops == 0 && self.caching() {
                     if let Some((u, status, headers, body)) = self.http_cache.get(&mut self.window, &p.asked) {
@@ -1032,7 +1047,10 @@ impl Browser {
                     }
                 }
                 match self.send(&mut p, false) {
-                    Ok(ex) => going.push((p, ex)),
+                    Ok(ex) => {
+                        images_going += picture(&p) as usize;
+                        going.push((p, ex));
+                    }
                     Err(BUSY) => { waiting.insert(0, p); break; }
                     Err(e) => self.prefetched.push((p.asked.clone(), Err(e))),
                 }
@@ -1426,14 +1444,21 @@ impl Browser {
                 if seen.len() >= MAX_IMAGES || seen.contains(&src.as_str()) { continue; }
                 if !seen.is_empty() && sex_pdx::get_ticks() >= img_deadline { break; }
                 seen.push(src);
+                if src.trim().is_empty() { continue; }
+                let Some(abs) = sex_html::url::resolve(&base, src.trim()) else { continue };
+                let response = if base.starts_with("http") {
+                    // Only consume finished look-ahead replies. The image queue will
+                    // pick up the rest after the first layout, including on plain pages.
+                    let Some(response) = self.take_prefetched(&abs, SOURCE_MAX) else { continue };
+                    response
+                } else {
+                    self.status = Some("Loading pictures…");
+                    self.next_kind = Some(sex_shields::Kind::Image);
+                    self.page_get(&abs, SOURCE_MAX)
+                };
                 self.pictures.tried.push(src.clone());
-                let Some(abs) = sex_html::url::resolve(&base, src) else { continue };
-                self.status = Some("Loading pictures…");
-                self.next_kind = Some(sex_shields::Kind::Image);
-                if let Ok((_, body)) = self.fetch(&abs) {
-                    let bytes = core::mem::take(&mut self.buf);
-                    self.fonts.add_picture(src, &bytes[body], self.view.0.saturating_sub(16).max(1) as usize, 2000);
-                    self.buf = bytes;
+                if let Ok(l) = response {
+                    if (200..300).contains(&l.status) { self.fonts.add_picture(src, &l.body, self.view.0.saturating_sub(16).max(1) as usize, 2000); }
                 }
             }
             self.buf = Vec::new();
@@ -1482,6 +1507,7 @@ impl Browser {
         if !self.fonts.moving.is_empty() { self.timer = Some(sex_pdx::get_ticks()); }
         sex_pdx::serial_record!("[web.pictures] count={} moving={}", self.fonts.images.len(), self.fonts.moving.len());
         self.relayout();
+        if base.starts_with("http") && self.timer.is_none() { self.timer = Some(sex_pdx::get_ticks()); }
         sex_pdx::serial_record!("[web.loaded] bytes_ok=1 items={} links={} height={} sheets={} images={} fetch_ticks={} layout_ticks={} script_ticks={} scripted={}",
             self.page.items.len(), self.page.links.len(), self.page.height, self.sheets.len(), self.fonts.images.len(), script_begun - begun,
             sex_pdx::get_ticks() - laid, laid - script_begun, matches!(self.doc, Doc::Scripted(_)) as u8);
@@ -2463,8 +2489,8 @@ impl Browser {
     /// laid out again with them on a later tick (see `after_script`).
     #[inline(never)]
     fn serve_pictures(&mut self) {
-        let Doc::Scripted(s) = &mut self.doc else { return };
-        let doc = s.page_mut();
+        if !self.url.starts_with("http") { return; }
+        let doc = self.doc.get();
         // Each wanted with the size it is shown at, to decode it no bigger than that
         // (a page of full-size thumbnails would take hundreds of megabytes).
         let mut wanted: Vec<(String, (usize, usize))> = core::mem::take(&mut doc.picture_asks).into_iter().map(|s| (s, LATE_PICTURE_FIT)).collect();
@@ -2493,7 +2519,7 @@ impl Browser {
                 continue;
             }
             if self.pictures.tried.iter().any(|t| *t == src) { told.push(alloc::format!("{src}\t0\t0\t0")); continue; }
-            match sex_html::url::resolve(&self.url, &src).filter(|u| u.starts_with("http")) {
+            match sex_html::url::resolve(&self.url, src.trim()).filter(|u| u.starts_with("http")) {
                 Some(abs) => {
                     let mut p = Pending::new(0, "GET", &abs, &[], &[], SOURCE_MAX, None);
                     p.kind = Some(sex_shields::Kind::Image);
@@ -2539,12 +2565,18 @@ impl Browser {
             }
         }
         if added {
+            sex_pdx::serial_record!("[web.pictures] count={} moving={}", self.fonts.images.len(), self.fonts.moving.len());
             self.doc.get().pictures = self.fonts.images.clone();
-            // Laid out with the new pictures once layouts allow (see `after_script`).
-            self.layout_pacing.owed = true;
+            if matches!(self.doc, Doc::Plain(_)) {
+                self.relayout();
+                self.draw();
+            } else {
+                // Let `after_script` coalesce image replies with DOM changes.
+                self.layout_pacing.owed = true;
+            }
         }
         if !told.is_empty() {
-            sex_pdx::serial_record!("[web.pictures.late] told={} going={} waiting={} asked={}", told.len(), self.pictures.going.len(), self.pictures.waiting.len(), self.pictures.asked.len());
+            sex_pdx::serial_record!("[web.pictures.late] told={} going={} waiting={} asked={} decoded={}", told.len(), self.pictures.going.len(), self.pictures.waiting.len(), self.pictures.asked.len(), added as u8);
             let msg = alloc::format!("pictures\n{}", told.join("\n"));
             if let Some(script) = self.doc.script() {
                 if let Err(sex_js::Error::Trapped(why)) = script.dispatch(&msg) { sex_pdx::serial_record!("[web.script] trapped={}", why); }
