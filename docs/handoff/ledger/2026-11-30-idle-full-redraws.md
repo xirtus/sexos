@@ -20,3 +20,11 @@ nothing moving. A pointer move that lands behind one waits a frame.
 
 Read `full_op` on the x17 (Spindle cuts lines at 110 bytes; the OTA thread is
 wrapping `hw` lines). If another opcode shows up, give it the same treatment.
+
+## `[display.app.pixels]` rate limit
+
+A program painting every frame logged one line per frame (e.g. Zebra target=42
+surface=359) and pushed everything else out of `hw`'s newest 64 KiB. Now a new
+surface or size logs at once; the same picture again at most every 500 ms per
+program row (`PIXEL_LOGGED`). The line keeps its exact shape (gates match it
+ending at `h=`); `[display.run.stats] pictures=` still counts every picture.

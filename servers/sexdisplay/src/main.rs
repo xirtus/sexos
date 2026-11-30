@@ -2314,6 +2314,8 @@ const PROGRAM_ROWS:usize=sex_pdx::app_catalog::count(sex_pdx::app_catalog::App::
 static mut PIXEL_REGIONS:[u64;PROGRAM_ROWS]=[0;PROGRAM_ROWS];
 static mut PIXEL_BYTES:[u64;PROGRAM_ROWS]=[0;PROGRAM_ROWS];
 static mut PIXEL_SIZE:[(usize,usize);PROGRAM_ROWS]=[(0,0);PROGRAM_ROWS];
+/// Per program row: when `[display.app.pixels]` was last logged, and for which (surface, w, h).
+static mut PIXEL_LOGGED:[(u64,(u64,usize,usize));PROGRAM_ROWS]=[(0,(0,0,0));PROGRAM_ROWS];
 /// The page each row shows (`pixel_region::OP` arg2): the program paints the other.
 static mut PIXEL_PAGE:[u64;PROGRAM_ROWS]=[0;PROGRAM_ROWS];
 /// A `pixel_region::shown` answer not yet delivered (the program's reply slot was
@@ -5807,7 +5809,16 @@ pub extern "C" fn _start() -> ! {
                         let (fw, fh) = unsafe { (FB_W as usize, FB_H as usize) };
                         let rect = same_shape.then(|| unsafe { SURFACES.iter().find(|s| s.active && s.surface_id == msg.arg0).map(|s| FRAME_GROUPS.rect(s, fw, fh)) }).flatten();
                         match rect { Some(r) if r.2 != 0 && r.3 != 0 => text_damage.add(r, fw, fh), _ => needs_full_redraw = true }
-                        sex_pdx::serial_record!("[display.app.pixels] target={} surface={} w={} h={}", msg.caller_pd, msg.arg0, w, h);
+                        // A program painting every frame used to log every frame and push all
+                        // else out of the x17's log ring: a new surface or size is logged at once,
+                        // the same picture again at most every 500 ms (run stats count them all).
+                        // Gates match this line's exact shape, ending at h=.
+                        let now = sex_pdx::get_ticks();
+                        let last = unsafe { &mut *core::ptr::addr_of_mut!(PIXEL_LOGGED[k]) };
+                        if last.1 != (msg.arg0, w, h) || now.saturating_sub(last.0) >= 500 {
+                            sex_pdx::serial_record!("[display.app.pixels] target={} surface={} w={} h={}", msg.caller_pd, msg.arg0, w, h);
+                            *last = (now, (msg.arg0, w, h));
+                        }
                     }
                     // From here on only `page` is read: the program may paint the other.
                     // Rendering happens after the drain, so no read of the old page is
