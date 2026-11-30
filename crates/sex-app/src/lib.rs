@@ -1269,7 +1269,10 @@ pub mod files {
             let va = out.as_ptr() as u64;
             // The drive may write here once; without an IOMMU there is nothing to offer.
             if let Err(e) = sex_pdx::dma_lend::offer(va, want) {
-                if e == sex_pdx::dma_lend::NO_IOMMU { DIRECT_OFF.store(u32::MAX, Relaxed); }
+                // Said once, so a machine where direct reads never start shows why.
+                if DIRECT_OFF.swap(u32::MAX, Relaxed) != u32::MAX {
+                    sex_pdx::serial_record!("[app.direct.off] offer status={:#x} va={:#x} bytes={}", e, va, want);
+                }
                 return None;
             }
             let answer = exchange(hold, w::READ_DIRECT, path, offset, want, |d| d[..8].copy_from_slice(&va.to_le_bytes()), |n, d| {
@@ -1290,7 +1293,11 @@ pub mod files {
                 Ok(None) => { DIRECT_OFF.fetch_add(1, Relaxed); None }
                 // A Files without direct reads: stop asking. Any other refusal comes back
                 // again from the ordinary READ.
-                Err(w::INVALID | w::UNSUPPORTED) => { DIRECT_OFF.store(u32::MAX, Relaxed); None }
+                Err(e @ (w::INVALID | w::UNSUPPORTED)) => {
+                    DIRECT_OFF.store(u32::MAX, Relaxed);
+                    sex_pdx::serial_record!("[app.direct.off] files status={:#x}", e);
+                    None
+                }
                 Err(_) => None,
             }
         }

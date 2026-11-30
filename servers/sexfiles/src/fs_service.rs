@@ -363,6 +363,7 @@ pub(crate) mod direct {
     /// Read failures since start; after a few, direct reads stop until Files restarts.
     static mut FAILED: u32 = 0;
     static mut DONE: u64 = 0;
+    static mut REFUSED: u32 = 0;
     pub fn ask(client: Option<u32>) { unsafe { ASKED = client; } }
     pub fn take() -> Option<u32> { unsafe { (*core::ptr::addr_of_mut!(ASKED)).take() } }
     /// The block count when the bytes went straight to the client; None: answer as READ.
@@ -386,7 +387,13 @@ pub(crate) mod direct {
             // No IOMMU: never possible here. A refusal is about this buffer (not heap
             // pages, a system service's memory): read it through the region.
             Err(sex_pdx::dma_lend::NO_IOMMU) => { unsafe { FAILED = u32::MAX; } return None; }
-            Err(_) => return None,
+            Err(e) => {
+                unsafe {
+                    REFUSED = REFUSED.saturating_add(1);
+                    if REFUSED.is_power_of_two() { sex_pdx::serial_record!("[files.direct.refused] status={:#x} client={} times={}", e, client, REFUSED); }
+                }
+                return None;
+            }
         };
         let run_max = (sex_pdx::BLOCK_MAX_RUN / block) as usize;
         let (mut k, mut status) = (0usize, 0u64);
