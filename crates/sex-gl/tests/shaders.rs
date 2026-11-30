@@ -146,3 +146,26 @@ fn es3_forms_from_libraries_compile_and_run() {
     p.set(mk, 0, &[1, 0]);
     assert_eq!(run(&p, &mut fm), vec![1.0, 0.5, 2.0, 2.0]);
 }
+
+#[test]
+fn cube_uv_helpers_forward_combined_samplers() {
+    let fs = Shader::compile(Stage::Fragment, r#"#version 300 es
+        precision highp float;
+        uniform sampler2D envMap;
+        out vec4 color;
+        vec4 bilinearCubeUV(in sampler2D envMap, in vec2 uv) {
+            return texture(envMap, uv);
+        }
+        vec4 textureCubeUV(highp sampler2D map, vec2 uv) {
+            return bilinearCubeUV(map, uv);
+        }
+        void main() { color = textureCubeUV(envMap, vec2(0.25, 0.75)); }
+    "#);
+    assert!(fs.ok, "{}", fs.log);
+    let vs = Shader::compile(Stage::Vertex, "#version 300 es\nvoid main(){ gl_Position = vec4(0.0); }");
+    let p = Program::link(&vs, &fs, &BTreeMap::new()).expect("link sampler helpers");
+    let mut machine = p.fs.machine();
+    assert!(p.fs.run(&mut machine, &p.fs_uniforms, &Tex, &mut |_, _| {}));
+    let (start, len) = p.color.unwrap();
+    assert_eq!(back(&machine.out[start as usize..(start + len) as usize]), [0.25, 0.75, 0.5, 1.0]);
+}
