@@ -2104,3 +2104,23 @@ fn youtube_playback_unblockers() {
     assert_eq!(logs(&mut s), ["0:q 45"]);
 }
 
+#[test]
+fn mse_bootstrap_trace_reaches_first_append() {
+    let mut s = page("<video id=v></video>");
+    s.eval(r#"
+        const v = document.getElementById('v');
+        MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.08"');
+        const ms = new MediaSource();
+        v.src = URL.createObjectURL(ms);
+        ms.addEventListener('sourceopen', () => {
+            const b = ms.addSourceBuffer('video/mp4; codecs="av01.0.05M.08"');
+            b.appendBuffer(new Uint8Array([1, 2, 3]));
+        });
+    "#, "mse-probe.js").unwrap();
+    s.dispatch("tick").unwrap();
+    let stages: Vec<_> = s.page().mse_trace.iter().map(|(stage, _)| stage.as_str()).collect();
+    assert_eq!(stages, ["type-yes", "construct", "object-url", "attach", "sourceopen", "add", "append"]);
+    assert!(s.page().media.iter().any(|(_, verb, _)| verb == "mse"));
+    assert_eq!(s.page().media_bytes.len(), 1);
+}
+
