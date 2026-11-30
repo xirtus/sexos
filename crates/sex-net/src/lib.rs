@@ -63,11 +63,11 @@ impl Frame{
   if port>config.source_base{Some((port-config.source_base)as u32)}else{None}
  }
 }
-struct Adapter{rx:alloc::collections::VecDeque<Frame>,tx:alloc::collections::VecDeque<Frame>,capacity:usize}
+struct Adapter{rx:alloc::collections::VecDeque<Frame>,tx:alloc::collections::VecDeque<Frame>,capacity:usize,open_internet:bool}
 impl Adapter{
     fn new(capacity:usize)->Self{
         let cap=capacity.clamp(1,ADAPTER_MAX_BURST);
-        Self{rx:alloc::collections::VecDeque::with_capacity(cap),tx:alloc::collections::VecDeque::with_capacity(cap),capacity:cap}
+        Self{rx:alloc::collections::VecDeque::with_capacity(cap),tx:alloc::collections::VecDeque::with_capacity(cap),capacity:cap,open_internet:false}
     }
     fn capacity(&self)->usize{self.capacity}
     fn set_capacity(&mut self,capacity:usize){
@@ -111,7 +111,18 @@ impl Device for Adapter{
     fn transmit(&mut self,_:Instant)->Option<Transmit<'_>>{
         if self.tx.len()>=self.capacity{None}else{Some(Transmit(&mut self.tx,self.capacity))}
     }
-    fn capabilities(&self)->DeviceCapabilities{let mut caps=DeviceCapabilities::default();caps.medium=Medium::Ethernet;caps.max_transmission_unit=MAX_FRAME;caps.max_burst_size=Some(self.capacity);caps}
+    fn capabilities(&self)->DeviceCapabilities {
+        let mut caps = DeviceCapabilities::default();
+        caps.medium = Medium::Ethernet;
+        caps.max_transmission_unit = MAX_FRAME;
+        // On the open side, this queue stages one turn from the driver. smoltcp
+        // uses max_burst_size to clamp the advertised TCP window. Let the socket
+        // advertise its receive storage as the driver continues draining batches.
+        if !self.open_internet {
+            caps.max_burst_size = Some(self.capacity);
+        }
+        caps
+    }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub struct Statistics{
     /// Bytes consumed into private echo custody, not delivered/committed receipts.
@@ -277,6 +288,7 @@ impl<'a> Engine<'a>{
         let mut config=InterfaceConfig::new(mac.into());config.random_seed=self.seed;config.slaac=true;
         let addresses:alloc::vec::Vec<IpCidr>=self.iface.ip_addrs().to_vec();
         self.adapter.set_capacity(ADAPTER_OPEN_BURST);
+        self.adapter.open_internet = true;
         let mut iface=Interface::new(config,&mut self.adapter,Instant::from_millis(self.last as i64));
         iface.update_ip_addrs(|ips|{for a in addresses{let _=ips.push(a);}let _=ips.push(IpCidr::new(IpAddress::Ipv6(Ipv6Address::from(link_local(mac.0))),64));});
         let g=self.network.gateway;iface.routes_mut().add_default_ipv4_route(Ipv4Address::new(g[0],g[1],g[2],g[3])).map_err(|_|Error::Config)?;

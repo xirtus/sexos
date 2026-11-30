@@ -377,6 +377,60 @@ assert_eq!(e.open_global6(),Some(OUR6));assert_eq!(e.open_router6(),Some(PEER_LL
  e.open_shutdown(flow);let fin=run6(&mut e,&mut now,4).into_iter().find(|s|s.next==6).expect("FIN");assert_eq!(fin.body[13]&1,1);
  e.open_close(flow);assert_eq!(e.open_state(flow),OpenState::Open);assert!(!e.open_idle(flow));
 }
+#[test]
+fn open_tcp_advertises_its_full_receive_window_across_driver_turns() {
+    let (mut engine, mut now) = slaac();
+    let flow = engine.open_add_flow().unwrap();
+    assert_open_window(&mut engine, &mut now, flow, 7, 3, 256 * 1024);
+}
+
+fn assert_open_window(
+    engine: &mut Engine<'static>,
+    now: &mut u64,
+    flow: usize,
+    peer_port: u16,
+    expected_shift: u8,
+    expected_window: usize,
+) {
+    use smoltcp::wire::{TcpOption, TcpPacket};
+
+    engine.open_connect(flow, Address::V6(PEER6), peer_port).unwrap();
+    let syn = run6(engine, now, 8)
+        .into_iter()
+        .find(|packet| packet.next == 6 && packet.body[13] == 2)
+        .expect("TCP SYN");
+    let syn = TcpPacket::new_checked(syn.body.as_slice()).unwrap();
+    let mut options = syn.options();
+    let mut advertised_shift = None;
+    while !options.is_empty() {
+        let (remaining, option) = TcpOption::parse(options).unwrap();
+        options = remaining;
+        if let TcpOption::WindowScale(shift) = option {
+            advertised_shift = Some(shift);
+            break;
+        }
+    }
+    assert_eq!(advertised_shift, Some(expected_shift));
+    assert_eq!(syn.window_len(), u16::MAX);
+
+    let mut syn_ack = [0u8; 24];
+    syn_ack[..2].copy_from_slice(&peer_port.to_be_bytes());
+    syn_ack[2..4].copy_from_slice(&syn.src_port().to_be_bytes());
+    syn_ack[4..8].copy_from_slice(&500u32.to_be_bytes());
+    syn_ack[8..12].copy_from_slice(&(syn.seq_number().0 as u32).wrapping_add(1).to_be_bytes());
+    syn_ack[12] = 6 << 4;
+    syn_ack[13] = 0x12;
+    syn_ack[14..16].copy_from_slice(&8192u16.to_be_bytes());
+    syn_ack[20..].copy_from_slice(&[3, 3, 0, 0]); // Window Scale 0, then EOL.
+    engine.submit_frame(&ip6(OUR, PEER6, OUR6, 6, &syn_ack, 64)).unwrap();
+    let ack = run6(engine, now, 4)
+        .into_iter()
+        .find(|packet| packet.next == 6 && packet.body[13] == 0x10)
+        .expect("TCP ACK");
+    let ack = TcpPacket::new_checked(ack.body.as_slice()).unwrap();
+    assert_eq!(usize::from(ack.window_len()) << expected_shift, expected_window);
+    assert_eq!(engine.open_state(flow), OpenState::Open);
+}
 #[test]fn unresolved_ipv4_discovery_cannot_starve_a_new_ipv6_connection(){
  let(mut e,mut now)=slaac();
  // The fixed BOOT HTTP client precedes program sockets in SocketSet. This
