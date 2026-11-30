@@ -45,6 +45,17 @@ fn live(url: &str, ask: &sex_js::FetchAsk) -> (u16, Vec<u8>) {
     (status, body)
 }
 
+/// Prefer the saved script; live replay can fetch imports discovered during evaluation.
+fn load_script(root: &Path, url: &str) -> Option<Vec<u8>> {
+    load(root, url).or_else(|| {
+        if std::env::var_os("SITE_LIVE").is_none() || !(url.starts_with("https://") || url.starts_with("http://")) {
+            return None;
+        }
+        let (status, body) = live(url, &sex_js::FetchAsk { url: url.into(), ..Default::default() });
+        (200..300).contains(&status).then_some(body)
+    })
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = PathBuf::from(&args[0]);
@@ -73,7 +84,7 @@ fn main() {
         let item = match dom.attr(n, "src") {
             Some(src) => {
                 let Some(abs) = sex_html::url::resolve(&url, src) else { continue };
-                match load(&root, &abs) { Some(b) => (String::from_utf8_lossy(&b).into_owned(), abs, module), None => { eprintln!("script missing: {abs}"); continue } }
+                match load_script(&root, &abs) { Some(b) => (String::from_utf8_lossy(&b).into_owned(), abs, module), None => { eprintln!("script missing: {abs}"); continue } }
             }
             None => (dom.text_content(n), format!("{}#script{}", url, now.len() + later.len() + 1), module),
         };
@@ -95,7 +106,7 @@ fn main() {
                 let need = script.module_needs(src, name).unwrap();
                 if need.is_empty() { break; }
                 for u in need {
-                    let body = load(&root, &u);
+                    let body = load_script(&root, &u);
                     eprintln!("module {} {u}", if body.is_some() { "ok" } else { "MISSING" });
                     let failed = sex_js::document::failed_module(&u);
                     script.page_mut().modules.insert(u, body.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or(failed));
@@ -145,10 +156,7 @@ fn main() {
         let classic = std::mem::take(&mut script.page_mut().classic_scripts);
         for ask in classic {
             let abs = sex_html::url::resolve(&url, &ask.url).unwrap_or(ask.url.clone());
-            let body = load(&root, &abs).or_else(|| if std::env::var("SITE_LIVE").is_ok() {
-                let (st, b) = live(&abs, &sex_js::FetchAsk { url: abs.clone(), ..Default::default() });
-                (200..300).contains(&st).then_some(b)
-            } else { None });
+            let body = load_script(&root, &abs);
             eprintln!("classic script {} {abs}", if body.is_some() { "ok" } else { "MISSING" });
             if let Some(b) = &body {
                 let _ = script.dispatch(&format!("script\t{}", ask.node));
@@ -163,7 +171,7 @@ fn main() {
         let wanted = script.modules_wanted();
         if !wanted.is_empty() {
             for u in wanted {
-                let body = load(&root, &u);
+                let body = load_script(&root, &u);
                 eprintln!("import() module {} {u}", if body.is_some() { "ok" } else { "MISSING" });
                 let failed = sex_js::document::failed_module(&u);
                     script.page_mut().modules.insert(u, body.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or(failed));
