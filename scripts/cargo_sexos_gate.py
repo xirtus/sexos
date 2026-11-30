@@ -147,6 +147,8 @@ def main():
     p.add_argument("--cargo", type=Path, default=DEFAULT_CARGO)
     p.add_argument("--rustc", type=Path, default=None)
     p.add_argument("--bundle-package", default=None, help="Optional in-tree package to bundle via bundle_source.py")
+    p.add_argument("--version-only", action="store_true", help="Run only the native Cargo version smoke test")
+    p.add_argument("--bare-store-only", action="store_true", help="Run Cargo without argv from the program store")
     p.add_argument("--resolution", default="1280x800")
     a = p.parse_args()
 
@@ -156,7 +158,9 @@ def main():
     assert cargo_bytes[:4] == b"\x7fELF", f"{a.cargo} is not an ELF binary"
     subprocess.run([sys_python(), str(ROOT / "scripts/key_bytes.py"), str(a.cargo)], check=True)
 
-    served: dict[str, bytes] = {}
+    # Runs with arguments must be launched from Files; the legacy program store
+    # accepts only a bare name without argv. Stage Cargo at /bin/cargo first.
+    served: dict[str, bytes] = {"/bin/cargo": cargo_bytes}
     store_programs = [("cargo", cargo_bytes)]
     need_fetch_rustc = False
     if a.rustc is not None:
@@ -266,11 +270,34 @@ def main():
         g["wait"](r"\[app.private.retired\] target=41 ", 0, 120)
         time.sleep(2)
 
+        if a.bare_store_only:
+            s = len(t())
+            spindle("run cargo")
+            e = g["wait"](r"\[std\.exit\] target=(\d+) task=(\d+) status=(\d+)\n", s, 300)
+            chunk = t()[s:]
+            assert "[std.out]" in chunk or "[std.err]" in chunk, "Cargo produced no std output"
+            print({"ok": True, "bare_store_only": True, "exit_status": int(e[3])})
+            return
+
+        s = len(t())
+        spindle(f"fetch http://10.0.2.2:{port}/bin/cargo /bin/cargo")
+        m = g["wait"](r"\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)", s, 900)
+        assert m[1].startswith("Saved"), m[1]
+
         if need_fetch_rustc:
             s = len(t())
             spindle(f"fetch http://10.0.2.2:{port}/bin/rustc /bin/rustc")
             m = g["wait"](r"\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)", s, 900)
             assert m[1].startswith("Saved"), m[1]
+
+        if a.version_only:
+            s = len(t())
+            spindle("run cargo -vV")
+            g["wait"](r"\[std\.out\] cargo 1\.99\.0-nightly", s, 300)
+            g["wait"](r"\[std\.out\] tls-backend: sex-tls/rustls", s, 120)
+            g["wait"](r"\[std\.exit\] target=(\d+) task=(\d+) status=0\n", s, 120)
+            print({"ok": True, "version_only": True})
+            return
 
         # Stage `/data/cargo/bundle` and `/data/cargo/netpkg` files.
         dirs_created: set[str] = set()
