@@ -7798,6 +7798,7 @@ dependencies = [
  "sex-webaudio",
  "sha2 0.10.9",
  "wasmi",
+ "wasmparser 0.228.0",
 ]
 
 [[package]]
