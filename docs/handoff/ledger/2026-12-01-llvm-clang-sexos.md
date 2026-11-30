@@ -15,6 +15,10 @@ static libc++/libc++abi. No kernel or server interface changes.
 
 - `python3 -m unittest scripts.tests.test_selfbuild_llvm`: six host checks pass.
 - `bash -n scripts/selfbuild/build_llvm_sexos.sh`: passes.
+- Full-scope CI `llvm-sexos` runs the host checks and the complete native
+  cross-build, verifies ELF PIE format, loader-clean bytes, no shared-library
+  dependencies, and combined store capacity, then uploads binaries and logs.
+  Its first remote run is pending; this is a host build proof, not a QEMU run.
 - On the arm64 Mac, the native cross-build produced stripped ELF PIE files:
   `clang` 55,122,968 bytes (`SEX_LAYOUT_SEED=16`), `llvm-ar` 7,527,328
   bytes, and `clangprobe` 507,864 bytes. Each passes `scripts/key_bytes.py`.
