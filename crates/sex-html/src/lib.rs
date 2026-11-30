@@ -31,6 +31,7 @@ pub mod observers_raf;
 pub mod parse;
 pub mod shadow_dom;
 pub mod stacking_scroll;
+mod servo_color;
 pub mod style;
 pub mod url;
 
