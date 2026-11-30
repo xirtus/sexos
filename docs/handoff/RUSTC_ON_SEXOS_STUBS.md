@@ -1,0 +1,40 @@
+# rustc on SexOS: outstanding interfaces and proof
+
+Status: source and bootstrap graph prepared; no SexOS rustc executable has been built or run.
+This is a dependency list for B1 (std), B2 (runtime loading), B3 (rustc), and B5 (linker),
+not a claim that these interfaces work.
+
+## Reproducible source
+
+`scripts/selfbuild/build_rustc.sh` checks that the active `rustc` reports commit
+`0e29c21d93abc9bdc330182be1fbd33cfd5fee68`, the repository's
+`nightly-2026-07-22` pin. It downloads the corresponding official
+`rustc-nightly-src.tar.xz` archive and verifies SHA-256
+`2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b`.
+The Rust GitHub commit was not fetchable when this work began; substituting another
+commit would invalidate the toolchain match. The official archive includes the
+compiler, library, bootstrap sources and Cranelift backend.
+
+`--prepare-only` verifies and overlays the source. `--dry-run` also parses the
+bootstrap configuration and proves its stage graph: a native stage 1 compiler,
+then a stage 2 `x86_64-sex-std` host compiler with Cranelift as the sole requested
+codegen backend. The full build is a long CI job and has not run.
+
+## Required work before a runtime gate
+
+| Interface or constraint | Current evidence | Owner / next proof |
+| --- | --- | --- |
+| Fully static driver and backend | In the pinned source, `compiler/rustc_driver/Cargo.toml` and `compiler/rustc_codegen_cranelift/Cargo.toml` each declare `crate-type = ["dylib"]`; bootstrap's `compile.rs` searches for backend dylibs. The stage graph alone cannot produce the required self-contained binary. | B3: patch the driver, backend injection, and bootstrap coherently; inspect the final ELF for dynamic dependencies. |
+| File writes and atomic rename | `rustc` writes metadata and output via temporary files. `x86_64-sex-std` must implement the paths through the program's own file authority. | B1: std filesystem gate for create/write/rename/fsync/set_len/file times. B3: compile a no_std hello object. |
+| Linker invocation | The compiler's normal link phase spawns a linker. | B1: child process with inherited stdio and pipes. B5: a SexOS `wild` executable or a verified in-process libwild integration. |
+| File memory maps | Compiler crates use mmap for input and metadata where available. | B1/B3: safe read fallback or read-only mapping, then a large source compile. |
+| Signals, stack growth, jobserver, file locks | Host assumptions are scattered through compiler dependencies. | B3: record exact failing call sites from a full build and `rustc --version` gate; B1 implements required std behavior. |
+| Large program loading | `scripts/install_program.py` refuses an individual program above 64 MiB; the program store has a separate aggregate capacity. | B3: measure the final static ELF. If it exceeds 64 MiB, request a loader/store change from the kernel owner. |
+| Proc macros | They require dynamically loaded host code. | B2: prove `dlopen`/`dlsym` on a SexOS std program before the proc-macro gate. |
+
+## Evidence still required for B3 completion
+
+1. A full pinned-source cross-build with no LLVM codegen backend and no runtime dylib dependency.
+2. QEMU: `rustc --version` from the program store.
+3. QEMU: `rustc hello.rs --target x86_64-sex-app.json`, link and execute its output.
+4. Proc-macro fixture after B2, with no alternate loading mechanism.
