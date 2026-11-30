@@ -91,7 +91,7 @@ def main():
   g['wait'](said,s,600)
   m=g['wait'](score,s,600)
   if m[1]!='ok':
-   time.sleep(1);raise AssertionError(f'{name} checks failed: '+''.join(re.findall(r'\[std\.out\] FAIL[^\n]*\n',t()[s:])))
+   time.sleep(1);raise AssertionError(f'{name} checks failed: '+''.join(re.findall(r'\[std\.out\] FAIL[^\n]*\n',t()[s:]))+'what it said about them:\n'+''.join(l+'\n' for l in t()[s:].split('\n') if re.search(r'\[stdhello\.(failed|detail)\]|\[std\.dl\.|\[std\.exit\]|\[files\.pipe\.|\[shell\.program\.[a-z_.]*(denied|fail|refus)',l))[-6000:])
   assert int(m[3])>=least and m[2]==m[3],f'not every check ran: {m[0]}'
   e=g['wait'](r'\[std\.exit\] target=(\d+) task=(\d+) status=0\n',s,60)
   return dict(name=name,target=int(e[1]),task=int(e[2]),passed=int(m[2]))

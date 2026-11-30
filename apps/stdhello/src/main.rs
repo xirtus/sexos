@@ -125,6 +125,8 @@ fn main() {
         total += 1;
         if ok { passed += 1; }
         println!("{} {name}", if ok { "ok  " } else { "FAIL" });
+        // On the serial record too: a console in a terminal is not on it.
+        if !ok { sex_std::record(&format!("[stdhello.failed] {name}")); }
     };
 
     let mut words = HashMap::new();
@@ -221,18 +223,23 @@ fn main() {
     })();
     check("File::lock, try_lock and unlock", locks.is_ok_and(|ok| ok));
     // Another program's lock keeps this one out, and ends when that program does.
-    let other = (|| -> std::io::Result<bool> {
+    let other = (|| -> std::io::Result<String> {
         let mut child = std::process::Command::new("stdhello").args(["lockhold", "stdhello-tree/copy.txt", "stdhello-tree/held.mark"]).spawn()?;
         let began = Instant::now();
         while !std::fs::exists("stdhello-tree/held.mark")? && began.elapsed() < Duration::from_secs(60) { std::thread::sleep(Duration::from_millis(20)); }
+        let marked = began.elapsed();
         let f = std::fs::File::open("stdhello-tree/copy.txt")?;
-        let kept_out = std::fs::read("stdhello-tree/held.mark")? == b"held" && matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+        let mark = std::fs::read("stdhello-tree/held.mark");
+        let tried = f.try_lock();
+        let kept_out = mark.as_ref().is_ok_and(|m| m == b"held") && matches!(tried, Err(std::fs::TryLockError::WouldBlock));
         // Waits here until the holder ends (it never unlocks).
         f.lock()?;
-        let waited = began.elapsed() >= Duration::from_secs(3);
-        Ok(kept_out && waited && child.wait()?.success())
+        let waited = began.elapsed();
+        let ended = child.wait()?;
+        Ok(if kept_out && waited >= Duration::from_secs(3) && ended.success() { "ok".into() } else { format!("mark={:?} after {marked:?} try_lock={tried:?} locked after {waited:?} child={ended:?}", mark.map(|m| String::from_utf8_lossy(&m).into_owned())) })
     })();
-    check("a lock across programs", other.is_ok_and(|ok| ok));
+    if !other.as_ref().is_ok_and(|r| r == "ok") { println!("lock across programs: {other:?}"); sex_std::record(&format!("[stdhello.detail] lock across programs: {other:?}")); }
+    check("a lock across programs", other.is_ok_and(|r| r == "ok"));
     check("remove_dir_all", std::fs::remove_dir_all("stdhello-tree").is_ok() && std::fs::metadata("stdhello-tree").is_err());
     // Files as memory, through the memmap2 API (crates/sex-memmap2 over sex_std::mmap):
     // how rustc reads a crate's metadata and a linker its inputs and its output.
@@ -335,7 +342,7 @@ fn main() {
         std::fs::remove_file("stdhello-dl.so")?;
         Ok(if wrong.is_empty() && closed && broken && text { "ok".into() } else { format!("wrong: {wrong:?} closed={closed} broken={broken} text={text}") })
     })();
-    if !loaded.as_ref().is_ok_and(|r| r == "ok") { println!("dlopen: {loaded:?}"); }
+    if !loaded.as_ref().is_ok_and(|r| r == "ok") { println!("dlopen: {loaded:?}"); sex_std::record(&format!("[stdhello.detail] dlopen: {loaded:?}")); }
     check("a shared object loaded, called and closed (dlopen)", loaded.is_ok_and(|r| r == "ok"));
     // Starting another program (sex_std::process; scripts/process_gate.py runs real ones).
     check("Command of a missing program", std::process::Command::new("no-such-program").status().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
