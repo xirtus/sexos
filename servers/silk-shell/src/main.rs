@@ -340,6 +340,8 @@ unsafe fn shell_registration_reply_poll() {
         if entry.registration_reply && !entry.dead && pdx_reply(entry.target,entry.surface) == 0 {
             entry.registration_reply=false;
             sex_pdx::serial_record!("[shell.app.registered.reply] target={} task={} surface={} committed=1",entry.target,entry.task,entry.surface);
+            // A window the person sees: this run comes back with the session.
+            session_tell(sex_pdx::session_restore::SHOWN,entry.target,entry.task,0);
         }
     }
 }
@@ -18170,7 +18172,8 @@ fn launch_place(target:u32)->Option<u8>{
 /// Tells Spindle, which keeps the session, about a program run (`sex_pdx::session_restore`).
 fn session_tell(kind:u64,target:u32,task:u32,value:u64){
     if app_catalog::by_target(target).is_none_or(|r|r.app!=app_catalog::App::Program){return}
-    let _=pdx_call(spindle_route_slot(),sex_pdx::session_restore::OP_SESSION,kind,(target as u64)<<32|task as u64,value);
+    // The boot console keeps the session, whichever console window is in front.
+    let _=pdx_call(app_catalog::boot_incarnation(app_catalog::App::Spindle).route_slot,sex_pdx::session_restore::OP_SESSION,kind,(target as u64)<<32|task as u64,value);
 }
 /// A program window moved to `scene`: Spindle's session follows it.
 unsafe fn session_placed(frame_surface:u64,scene:u8){
