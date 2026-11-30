@@ -4,6 +4,7 @@
 //! undo), lays the pages out as Word does and draws them. Nothing here touches SexOS,
 //! so the host tests drive it directly.
 use std::path::Path;
+use std::io::Write;
 use std::sync::Arc;
 use serde_json::{Value, json};
 use wordcraft_engine::Session;
@@ -24,6 +25,8 @@ pub struct Chord<'a> { pub name: &'a str, pub ctrl: bool, pub shift: bool }
 pub struct Book {
     session: Session,
     pub path: String,
+    /// A blank document's first write must create its file, never replace one.
+    new_file: bool,
     /// Commands run that change the document (WordCraft marks them `mutates`): typing,
     /// formatting, styles, undo. The window watches it to keep unsaved work.
     pub edits: u64,
@@ -32,7 +35,7 @@ pub struct Book {
 impl Book {
     /// An empty document that Ctrl+S saves to `path`.
     pub fn blank(path: &str) -> Book {
-        Book { session: Session::new(Document::new()), path: path.to_string(), edits: 0 }
+        Book { session: Session::new(Document::new()), path: path.to_string(), new_file: true, edits: 0 }
     }
 
     /// Opens a docx, doc, odt, rtf, html, md or txt file.
@@ -41,7 +44,17 @@ impl Book {
         let mut session = Session::new(doc);
         session.path = Some(path.into());
         session.dirty = false;
-        Ok(Book { session, path: path.to_string(), edits: 0 })
+        Ok(Book { session, path: path.to_string(), new_file: false, edits: 0 })
+    }
+
+    /// The first unused name for a new document in this folder.
+    pub fn next_untitled_name(dir: &Path) -> String {
+        for n in 1.. {
+            let name = if n == 1 { "Untitled.docx".to_string() } else { format!("Untitled {n}.docx") };
+            let path = dir.join(name);
+            if !path.exists() { return path.to_string_lossy().into_owned(); }
+        }
+        unreachable!()
     }
 
     /// Runs one WordCraft command, such as `text.insert` or `format.bold`.
@@ -169,12 +182,23 @@ impl Book {
     pub fn save(&mut self) -> Result<usize, String> {
         let path = self.save_path();
         let bytes = self.file_bytes(&path)?;
-        std::fs::write(&path, &bytes).map_err(|e| format!("Could not save {path}: {e}"))?;
+        self.write_file(&path, &bytes)?;
         self.forget_recovery();
         self.path = path.clone();
         self.session.path = Some(path.into());
         self.session.dirty = false;
+        self.new_file = false;
         Ok(bytes.len())
+    }
+
+    fn write_file(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        if self.new_file {
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+                .map_err(|e| format!("Could not create {path}: {e}"))?;
+            file.write_all(bytes).map_err(|e| format!("Could not save {path}: {e}"))
+        } else {
+            std::fs::write(path, bytes).map_err(|e| format!("Could not save {path}: {e}"))
+        }
     }
 
     /// The file beside this one with extension `ext` (`letter.docx` -> `letter.pdf`).
@@ -207,12 +231,13 @@ impl Book {
             return Err("Word 97-2003 files open but do not save: save as .docx, .odt or .rtf".into());
         }
         let bytes = self.file_bytes(&path)?;
-        std::fs::write(&path, &bytes).map_err(|e| format!("Could not save {path}: {e}"))?;
+        self.write_file(&path, &bytes)?;
         if ![".pdf", ".png"].iter().any(|e| lower.ends_with(e)) {
             self.forget_recovery();
             self.path = path.clone();
             self.session.path = Some(path.clone().into());
             self.session.dirty = false;
+            self.new_file = false;
         }
         Ok((path, bytes.len()))
     }
@@ -260,6 +285,14 @@ mod tests {
 
     const WELCOME: &[u8] = include_bytes!("../assets/welcome.docx");
 
+    const GUIDE_FIXTURES: [(&str, &str, &str, &[u8], &[u8]); 5] = [
+        ("assuit", "Supported File Formats", "Open the default welcome document", include_bytes!("../fixtures/assuit.docx"), include_bytes!("../fixtures/assuit.odt")),
+        ("spreadeagle", "Supported File Formats", "Open the default welcome workbook", include_bytes!("../fixtures/spreadeagle.docx"), include_bytes!("../fixtures/spreadeagle.odt")),
+        ("vellum", "Keyboard Shortcuts & Navigation", "From Spindle", include_bytes!("../fixtures/vellum.docx"), include_bytes!("../fixtures/vellum.odt")),
+        ("loom", "Keyboard Controls & Navigation", "From Spindle", include_bytes!("../fixtures/loom.docx"), include_bytes!("../fixtures/loom.odt")),
+        ("date", "Key Views & Features", "Global Shortcut", include_bytes!("../fixtures/date.docx"), include_bytes!("../fixtures/date.odt")),
+    ];
+
     fn temp(name: &str) -> String {
         let dir = std::env::temp_dir().join(format!("assuit-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -270,6 +303,59 @@ mod tests {
         let path = temp(name);
         std::fs::write(&path, WELCOME).unwrap();
         Book::open(&path).unwrap()
+    }
+
+    /// Representative structure from the real guide fixtures, checked before and
+    /// after each format save so a text-only exporter cannot pass the round trip.
+    fn guide_format(book: &Book, name: &str, section: &str, bullet: &str) -> (usize, usize, usize, bool) {
+        let paras: Vec<_> = book.session.doc.body.iter().filter_map(|b| b.as_para()).collect();
+        assert!(paras.iter().any(|p| p.props.style.as_deref() == Some("Title") && p.text.to_ascii_lowercase().contains(name)),
+            "{name}: title style missing");
+        assert!(paras.iter().any(|p| p.props.style.as_deref() == Some("Heading1")
+            && p.text.starts_with("Launching ") && p.text.to_ascii_lowercase().contains(name)),
+            "{name}: Launching heading missing");
+        assert!(paras.iter().any(|p| p.props.style.as_deref() == Some("Heading1") && p.text == section),
+            "{name}: {section} heading missing");
+        let heading2 = paras.iter().filter(|p| p.props.style.as_deref() == Some("Heading2")).count();
+        let list = paras.iter().filter(|p| p.props.style.as_deref().is_some_and(|s| s.starts_with("List"))).count();
+        assert!(paras.iter().any(|p| p.props.style.as_deref().is_some_and(|s| s.starts_with("List")) && p.text.contains(bullet)),
+            "{name}: {bullet} list item missing");
+        let bold = paras.iter().flat_map(|p| &p.runs).filter(|r| r.props.bold == Some(true)).count();
+        let identity_bold = paras.iter().find(|p| p.text.starts_with("Identity Note"))
+            .is_some_and(|p| {
+                let mut at = 0;
+                p.runs.iter().any(|run| {
+                    let text = p.text.get(at..at + run.len).unwrap_or("");
+                    at += run.len;
+                    text.contains("Identity Note") && run.props.bold == Some(true)
+                })
+            });
+        assert!(heading2 > 0 && list > 0 && bold > 0 && identity_bold,
+            "{name}: heading, list, or inline bold style missing: h2={heading2} list={list} bold={bold} identity={identity_bold}");
+        (heading2, list, bold, identity_bold)
+    }
+
+    #[test]
+    fn five_real_guides_round_trip_through_docx_and_odt() {
+        for (name, section, bullet, docx, odt) in GUIDE_FIXTURES {
+            for (ext, fixture) in [("docx", docx), ("odt", odt)] {
+                let input = temp(&format!("guide-{name}-input.{ext}"));
+                std::fs::write(&input, fixture).unwrap();
+                let mut book = Book::open(&input).unwrap_or_else(|e| panic!("{name}.{ext}: {e}"));
+                let before_format = guide_format(&book, name, section, bullet);
+                let before = book.text();
+                assert!(before.contains(name), "{name}.{ext} lost its title");
+                assert!(book.words() > 100, "{name}.{ext} is too small to test a real document");
+                assert!(book.pages() >= 1);
+                let output = temp(&format!("guide-{name}-output.{ext}"));
+                book.save_as(&output).unwrap_or_else(|e| panic!("{name}.{ext} save: {e}"));
+                let mut again = Book::open(&output).unwrap_or_else(|e| panic!("{name}.{ext} reopen: {e}"));
+                let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+                assert_eq!(words(&again.text()), words(&before), "{name}.{ext} changed words");
+                assert_eq!(again.pages(), book.pages(), "{name}.{ext} changed page count");
+                assert_eq!(guide_format(&again, name, section, bullet), before_format, "{name}.{ext} changed guide formatting");
+            }
+        }
     }
 
     #[test]
@@ -379,6 +465,37 @@ mod tests {
         book.type_text("Hello").unwrap();
         book.save().unwrap();
         assert!(Book::open(&path).unwrap().text().starts_with("Hello"));
+    }
+
+    #[test]
+    fn new_documents_never_replace_an_earlier_untitled_file() {
+        let dir = Path::new(&temp("untitled-collision")).to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("Untitled.docx");
+        std::fs::write(&first, b"original file").unwrap();
+
+        let second = Book::next_untitled_name(&dir);
+        assert!(second.ends_with("Untitled 2.docx"));
+        let mut a = Book::blank(&second);
+        a.type_text("First new document").unwrap();
+        a.save().unwrap();
+
+        let third = Book::next_untitled_name(&dir);
+        assert!(third.ends_with("Untitled 3.docx"));
+        let mut b = Book::blank(&third);
+        b.type_text("Second new document").unwrap();
+        b.save().unwrap();
+
+        assert_eq!(std::fs::read(&first).unwrap(), b"original file");
+        assert!(Book::open(&second).unwrap().text().contains("First new document"));
+        assert!(Book::open(&third).unwrap().text().contains("Second new document"));
+
+        let fourth = Book::next_untitled_name(&dir);
+        let mut c = Book::blank(&fourth);
+        c.type_text("Should not overwrite").unwrap();
+        std::fs::write(&fourth, b"created by another writer").unwrap();
+        assert!(c.save().is_err(), "the first Save must refuse a late name collision");
+        assert_eq!(std::fs::read(&fourth).unwrap(), b"created by another writer");
     }
 
     #[test]
