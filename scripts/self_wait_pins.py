@@ -25,6 +25,8 @@ PINS = (
 
     ('timed', 'servers/sexnet/src/main.rs', 'bb01fc073f1faf0939a889d9fee79017578f1798a4d00c447a9d411520dec1c6'),  # Wi-Fi: burst of frames into the stack per turn, all TX out each turn, receive pacing counters (receive loop waits and two-tick envelope unchanged; #970), 2026-11-30
 
+    ('timed', 'servers/sexnet/src/main.rs', '5ebfbecb7a7c06353db748dbcabc06335bf630787037662b3d37e05a343b611b'),  # Ethernet and Wi-Fi lease IRQ bits demultiplexed; Wi-Fi keeps its two-tick deadline, 2026-11-30
+
     ('timed', 'crates/sex-pdx/src/lib.rs', 'wait-v1:1d542707990dbc6e22a06b6637ebe2f7e85716630fa91796e33dfadb97c1251b'),  # OP_BELL_PCM constant added (wait wrappers unchanged; Gemini #827), 2026-11-26
 
     ('timed', 'servers/sexusb/src/main.rs', '02894ade100c69b36260c70e9d4b0bac12da2136466b429d6cfb60cca1335bc0'),  # declares deadline class (syscall 104) at start; quiet predicate unchanged (Gemini #819), 2026-11-25

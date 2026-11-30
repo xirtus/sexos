@@ -5396,6 +5396,7 @@ pub extern "C" fn _start() -> ! {
     let mut transfer_changes=0u64;
     let mut timed_waits=0u64;
     let mut net_irq=irq_wait::NetIrq::default();
+    let mut wifi_irq=irq_wait::NetIrq::default();
     let mut web=web::Service::new();let mut web_replies:[Option<(u32,u64)>;16]=[None;16];
     loop {
         restriction.poll(&mut restricted::Kernel,|effect|match effect {
@@ -5475,16 +5476,24 @@ pub extern "C" fn _start() -> ! {
             };
             sex_pdx::serial_record!("[sexnet.wifi.transport] up=0 reason=link_down wired={}",wired as u8);
         }
-        // The wired card's interrupt (MSI or MSI-X vector 0 of SLOT_NIC): take the bit
-        // and clear the card's causes before draining the ring; arm it once the card runs.
-        if net_irq.armed {
-            let bits=sex_pdx::device::irq_take();
-            if net_irq.took(bits){if let Some(d)=ethernet.as_mut().filter(|l|l.has_irq()){d.acknowledge_interrupts();}}
-            if !ethernet.as_ref().is_some_and(|l|l.active()&&l.has_irq()){
-                let _=sex_pdx::device::irq_mask(sex_pdx::SLOT_NIC,0);net_irq.reset();
-                sex_pdx::serial_record!("[sexnet.irq] armed=0 reason=link_gone polling=1");
+        // Both leases share the service's pending word. Each card takes only its own
+        // bit. Keep the inactive card masked while the other owns the IP stack.
+        if net_irq.armed || wifi_irq.armed {
+            let bits = sex_pdx::device::irq_take();
+            if net_irq.took(bits) {
+                if let Some(driver) = ethernet.as_mut() { driver.acknowledge_interrupts(); }
             }
-        } else if net_irq.may_arm() {
+            if wifi_irq.took(bits) && wifi_irq.wakes.is_power_of_two() {
+                sex_pdx::serial_record!("[wifi.irq.rx] wakes={} bits={:#x}", wifi_irq.wakes, bits);
+            }
+        }
+        if net_irq.armed {
+            if wifi_transport || !ethernet.as_ref().is_some_and(|l|l.active()&&l.has_irq()){
+                if let Some(driver) = ethernet.as_mut() { driver.disarm_interrupts(); }
+                let _=sex_pdx::device::irq_mask(sex_pdx::SLOT_NIC,0);net_irq.reset();
+                sex_pdx::serial_record!("[sexnet.irq] armed=0 reason={} polling=1", if wifi_transport { "wifi_active" } else { "link_gone" });
+            }
+        } else if !wifi_transport && net_irq.may_arm() {
             if let Some(d)=ethernet.as_mut().filter(|l|l.has_irq()&&l.phase()==ethernet::Phase::Running){
                 use sex_pdx::device::Mode;
                 match sex_pdx::device::at_slot(sex_pdx::SLOT_NIC).filter(|l|l.vectors>0&&l.mode!=Mode::None){
@@ -5493,13 +5502,34 @@ pub extern "C" fn _start() -> ! {
                             net_irq.gave_up=true;
                             sex_pdx::serial_record!("[sexnet.irq] armed=0 mode={} model={:?} reason=registers polling=1",lease.mode.name(),d.model());
                         }else{match sex_pdx::device::irq_unmask(sex_pdx::SLOT_NIC,0){
-                            Ok(())=>{net_irq.armed();sex_pdx::serial_record!("[sexnet.irq] armed=1 mode={} model={:?} quiet_ticks={} polling=0",lease.mode.name(),d.model(),irq_wait::QUIET_TICKS);},
+                            Ok(())=>{net_irq.armed(lease.bits());sex_pdx::serial_record!("[sexnet.irq] armed=1 mode={} model={:?} quiet_ticks={} polling=0",lease.mode.name(),d.model(),irq_wait::QUIET_TICKS);},
                             Err(e)=>{d.disarm_interrupts();net_irq.gave_up=true;sex_pdx::serial_record!("[sexnet.irq] armed=0 mode={} unmask_error={:#x} polling=1",lease.mode.name(),e);},
                         }}
                     },
                     None=>{net_irq.gave_up=true;sex_pdx::serial_record!("[sexnet.irq] armed=0 mode=none model={:?} polling=1",d.model());},
                 }
             }
+        }
+        if wifi_transport && wifi_irq.may_arm() {
+            use sex_pdx::{device::{self, Mode}, pci_command::SLOT_WIFI};
+            let lease = device::at_slot(SLOT_WIFI).filter(|l| l.vectors == 1 && l.mode == Mode::MsiX);
+            if let (Some(lease), Some(w)) = (lease, wifi.as_mut()) {
+                if w.arm_rx_interrupt() && device::irq_unmask(SLOT_WIFI, 0).is_ok() {
+                    wifi_irq.armed(lease.bits());
+                    sex_pdx::serial_record!("[wifi.irq] armed=1 mode=msix bit={} poll_deadline=2", lease.first_bit);
+                } else {
+                    w.mask_rx_interrupt();
+                    wifi_irq.gave_up = true;
+                    sex_pdx::serial_record!("[wifi.irq] armed=0 reason=arm_failed polling=1");
+                }
+            } else {
+                wifi_irq.gave_up = true;
+                sex_pdx::serial_record!("[wifi.irq] armed=0 reason=no_single_msix polling=1");
+            }
+        } else if !wifi_transport && wifi_irq.armed {
+            let _ = sex_pdx::device::irq_mask(sex_pdx::pci_command::SLOT_WIFI, 0);
+            if let Some(w) = wifi.as_mut() { w.mask_rx_interrupt(); }
+            wifi_irq.reset();
         }
         let mut burst=0u32;let mut burst_full=false;
         loop {
@@ -5509,7 +5539,14 @@ pub extern "C" fn _start() -> ! {
                 // A burst a turn into the stack (WIFI_BURST frames, then one ACK for
                 // them all rather than one per frame: each ACK costs the air a
                 // contention round), the rest wait in the link's queue.
-                progressed|=w.link_receive(|frame|engine.can_receive()&&engine.submit_frame(frame).is_ok());
+                if w.link_receive(|frame|engine.can_receive()&&engine.submit_frame(frame).is_ok()) {
+                    progressed = true;
+                    if wifi_irq.received() == irq_wait::Verdict::Silent {
+                        let _ = sex_pdx::device::irq_mask(sex_pdx::pci_command::SLOT_WIFI, 0);
+                        w.mask_rx_interrupt();
+                        sex_pdx::serial_record!("[wifi.irq.silent] missed={} wakes=0 polling=1", irq_wait::SILENT_LIMIT);
+                    }
+                }
                 engine.advance(sex_pdx::get_ticks());
                 web.pump(unsafe{&mut *(engine as *mut sex_net::Engine<'static>)});
                 let duplex=outbound.is_duplex();
@@ -5648,8 +5685,7 @@ pub extern "C" fn _start() -> ! {
                     // an IPC message or the transport's next timer granule.
                     if net_irq.armed&&!wifi_transport&&!restriction.pending()&&!preparing&&!reply_pending&&!seed.busy(){
                         sex_pdx::sys_wait_self_ticks(irq_wait::QUIET_TICKS).expect("BOOT_SELF_WAIT_AUTHORITY");
-                        let bits=sex_pdx::device::irq_take();net_irq.slept(bits);
-                        if net_irq.took(bits){if let Some(d)=ethernet.as_mut().filter(|l|l.has_irq()){d.acknowledge_interrupts();}}
+                        net_irq.slept();
                         continue;
                     }
                     // Existing try-listen yields once; then bounded own-task
@@ -5657,8 +5693,8 @@ pub extern "C" fn _start() -> ! {
                     let before=sex_pdx::get_ticks();
                     sex_pdx::sys_wait_self_ticks(2).expect("BOOT_SELF_WAIT_AUTHORITY");
                     let after=sex_pdx::get_ticks();timed_waits=timed_waits.saturating_add(1);
-                    if wifi_transport{wifi::note_sleep(after.saturating_sub(before));}
-                    if timed_waits<=32||timed_waits.is_power_of_two(){sex_pdx::serial_record!("[sexnet.receive.wait] before={} after={} ticks=2 count={} kind=timer_assisted_poll irq=0 device={} reply_pending={}",before,after,timed_waits,(preparing||polling)as u8,reply_pending as u8);}
+                    if wifi_transport{wifi_irq.slept();wifi::note_sleep(after.saturating_sub(before));}
+                    if timed_waits<=32||timed_waits.is_power_of_two(){sex_pdx::serial_record!("[sexnet.receive.wait] before={} after={} ticks=2 count={} kind=timer_assisted_poll irq={} device={} reply_pending={}",before,after,timed_waits,wifi_irq.armed as u8,(preparing||polling)as u8,reply_pending as u8);}
                     continue;
                 },
             }

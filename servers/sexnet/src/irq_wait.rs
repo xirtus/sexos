@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! When the wired card's interrupt is armed, SexNet sleeps until a frame arrives
+//! When a card's interrupt is armed, SexNet sleeps until a frame arrives
 //! instead of waking every 2 ticks. This is the bookkeeping, kept pure so the host
 //! tests can drive it: whether a sleep may be long, and when to give the interrupt
 //! up because it never comes (a card or platform whose MSI is not delivered, e.g.
@@ -21,6 +21,8 @@ pub struct NetIrq {
     pub wakes: u64,
     /// Received frames that followed a timed-out quiet sleep, while `wakes == 0`.
     pub missed: u32,
+    /// Pending bits for this lease, shared by none of the other cards.
+    bits: u64,
     /// The last quiet sleep ended by its deadline, not by the interrupt.
     timed_out: bool,
 }
@@ -30,17 +32,18 @@ pub enum Verdict { Keep, Silent }
 
 impl NetIrq {
     pub fn may_arm(&self) -> bool { !self.armed && !self.gave_up }
-    pub fn armed(&mut self) { self.armed = true; self.timed_out = false; }
+    pub fn armed(&mut self, bits: u64) { self.armed = bits != 0; self.bits = bits; self.timed_out = false; }
     /// The service's interrupt bits were taken; true when the card's causes must be
     /// acknowledged before the ring is drained.
     pub fn took(&mut self, bits: u64) -> bool {
-        if !self.armed || bits == 0 { return false; }
+        if !self.armed || bits & self.bits == 0 { return false; }
         self.wakes = self.wakes.saturating_add(1);
         self.timed_out = false;
         true
     }
-    /// A quiet sleep ended; `bits` is what the take after it returned.
-    pub fn slept(&mut self, bits: u64) { if self.armed { self.timed_out = bits == 0; } }
+    /// A quiet sleep ended. A matching notification taken on the next turn
+    /// clears the timeout before any receive is counted as a miss.
+    pub fn slept(&mut self) { self.timed_out = self.armed; }
     /// A frame came off the receive ring.
     pub fn received(&mut self) -> Verdict {
         if !self.armed || !self.timed_out { return Verdict::Keep; }

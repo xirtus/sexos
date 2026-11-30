@@ -195,12 +195,58 @@ impl csr::Registers for Chip {
         match o {
             csr::HW_IF_CONFIG => { self.regs.insert(o, v | if v & csr::IF_NIC_READY != 0 { csr::IF_NIC_READY } else { 0 }); }
             csr::GP_CNTRL => { if v & csr::GP_INIT_DONE != 0 && self.clock_at.is_none() { self.clock_at = Some(self.now + 3000); } self.regs.insert(o, v); }
-            csr::INT | csr::FH_INT_STATUS => { let old = *self.regs.get(&o).unwrap_or(&0); self.regs.insert(o, old & !v); } // write 1 to clear
+            csr::INT | csr::FH_INT_STATUS | 0x2800 | 0x2808 => {
+                let old = *self.regs.get(&o).unwrap_or(&0);
+                self.regs.insert(o, old & !v);
+            } // write 1 to clear
             csr::PRPH_WADDR | csr::PRPH_RADDR => self.pending_prph = v,
             csr::PRPH_WDAT => { self.prph.insert(self.pending_prph & 0xffffff, v); self.prph_writes.push((self.pending_prph & 0xffffff, v)); }
             _ => { self.regs.insert(o, v); }
         }
     }
+}
+
+#[test]
+fn ax210_routes_only_rfh_queue_zero_to_msix_vector_zero_and_acknowledges_it() {
+    let mut hw = Chip::new();
+    hw.regs.insert(csr::GP_CNTRL, csr::GP_MAC_CLOCK_READY);
+    hw.regs.insert(0x2880, 0x0908_0706);
+    hw.regs.insert(0x2800, 3);
+    hw.prph.insert(0xd0_5c00, (1 << 24) | 0x10);
+    assert!(csr::arm_msix_rx(&mut hw, devices::Family::Ax210));
+    assert_eq!(hw.prph[&0xd0_5c00], (1 << 25) | 0x10);
+    assert_eq!(hw.regs[&0x2880], 0x0908_0780);
+    assert_eq!(hw.regs[&0x2804], !1);
+    assert_eq!(hw.regs[&0x280c], u32::MAX);
+    assert_eq!(hw.regs[&csr::INT_MASK], 0);
+    assert_eq!(hw.regs[&0x2800], 2, "only Q0's stale cause was cleared");
+    assert_eq!(hw.regs[&csr::GP_CNTRL] & csr::GP_MAC_ACCESS_REQ, 0);
+    assert_eq!(&hw.writes[hw.writes.len() - 3..], &[(csr::INT_MASK, 0), (0x2800, 1), (0x2804, !1)]);
+
+    hw.regs.insert(0x2800, (1 << 21) | 3);
+    hw.regs.insert(0x2808, csr::INT_HW_ERR | 1);
+    assert_eq!(csr::take_msix_rx(&mut hw), csr::INT_SW_ERR | csr::INT_HW_ERR);
+    assert_eq!(hw.regs[&0x2800], 2);
+    assert_eq!(hw.regs[&0x2808], 1);
+    assert_eq!(csr::take_msix_rx(&mut hw), 0);
+
+    csr::mask_msix_rx(&mut hw);
+    assert_eq!(hw.regs[&0x2804], u32::MAX);
+    // A masked FIFO still produces DMA work and cause bits for the poll.
+    hw.regs.insert(0x2800, 1);
+    assert_eq!(csr::take_msix_rx(&mut hw), 0);
+    assert_eq!(hw.regs[&0x2800], 0);
+}
+
+#[test]
+fn ax210_without_peripheral_access_keeps_legacy_polling() {
+    let mut hw = Chip::new();
+    hw.regs.insert(csr::INT_MASK, csr::INT_FH_RX);
+    assert!(!csr::arm_msix_rx(&mut hw, devices::Family::Ax210));
+    assert_eq!(hw.regs[&csr::INT_MASK], csr::INT_FH_RX);
+    assert_eq!(hw.regs[&csr::GP_CNTRL] & csr::GP_MAC_ACCESS_REQ, 0);
+    assert!(hw.prph_writes.is_empty());
+    assert!(hw.writes.iter().all(|&(offset, _)| offset < 0x2800));
 }
 
 #[test]
@@ -2081,6 +2127,28 @@ fn x17_carries_ethernet_over_wpa2() {
     sim.deliver(&mut m, &b.layout, &mpdu(fam, &from_ap(w::FC_MGMT_DEAUTH, &me, &bss.bssid, &7u16.to_le_bytes()), 40, 6, true));
     assert!(!link.poll(&mut b, &mut i.cmdq, &mut hw, &mut m, 0, |_| {}));
     assert_eq!(link.down, Some(link::Down::Disconnected(7)));
+}
+
+#[test]
+fn x17_msix_link_still_drains_the_ring_with_interrupts_masked() {
+    let (r, mut sim, bss, _, _, mut init, mut bringup, mut mem, mut hw) = x17_connect(b"correct horse", true);
+    let family = bringup.boot.chip.family;
+    let mut link = r.into_link();
+    assert!(link.arm_rx_interrupt(&mut hw));
+    link.mask_rx_interrupt(&mut hw);
+
+    let gateway = [0x02, 0x99, 0, 0, 0, 1];
+    let ethernet = protected_from_ap(&init.mac, &bss.bssid, &gateway, 50, &ip(0x40));
+    let decrypted = 3 | 2 << 8 | 1 << 6 | 1 << 11;
+    sim.deliver(&mut mem, &bringup.layout, &mpdu_status(family, &ethernet, decrypted, true));
+    hw.regs.insert(0x2800, 1);
+    let mut received = Vec::new();
+    assert!(link.poll(&mut bringup, &mut init.cmdq, &mut hw, &mut mem, 0, |frame| {
+        received.push(frame[14..].to_vec());
+    }));
+    assert_eq!(received, [ip(0x40)]);
+    assert_eq!(hw.regs[&0x2800], 0);
+    assert_eq!(hw.regs[&0x2804], u32::MAX);
 }
 
 #[test]

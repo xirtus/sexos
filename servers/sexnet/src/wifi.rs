@@ -512,6 +512,7 @@ impl Wifi {
     /// Stops the chip and starts it again from the beginning; a scan follows its init.
     fn restart(&mut self, now_ticks: u64) {
         self.restart_at = None;
+        self.mask_rx_interrupt();
         let stopped = csr::stop(&mut self.mmio);
         self.init = None; self.last_init = None; self.scan = None; self.join = None; self.assoc = None; self.rsna = None;
         self.link = None; self.rx = RxQueue::EMPTY; self.joined_bss = None; self.dhcp_ip = None;
@@ -566,6 +567,7 @@ impl Wifi {
             wlink::Down::BeaconLoss(missed) => self.why.set(format_args!("connected, then lost the AP ({} beacons missed)", missed)),
             wlink::Down::Failed(f) => self.why.set(format_args!("connected, then the link failed: {:?}", f)),
         }
+        self.mask_rx_interrupt();
         self.link = None;
         self.dhcp_ip = None;
         self.attempts = 0;
@@ -604,6 +606,7 @@ impl Wifi {
         if !on {
             if !self.enabled { return; }
             self.enabled = false;
+            self.mask_rx_interrupt();
             let _ = csr::stop(&mut self.mmio);
             self.init = None; self.last_init = None; self.scan = None;
             self.join = None; self.assoc = None; self.rsna = None;
@@ -876,6 +879,13 @@ impl Wifi {
     pub fn link_up(&self) -> bool { self.link.as_ref().is_some_and(|l| l.up()) }
     pub fn link_mac(&self) -> Option<[u8; 6]> { self.link.as_ref().map(|l| l.me()) }
     pub fn link_ready(&self) -> bool { self.link.as_ref().is_some_and(|l| l.ready()) }
+    pub fn arm_rx_interrupt(&mut self) -> bool {
+        self.mmio.length >= csr::MSIX_RX_REGISTERS_END
+            && self.link.as_mut().is_some_and(|l| l.arm_rx_interrupt(&mut self.mmio))
+    }
+    pub fn mask_rx_interrupt(&mut self) {
+        if let Some(link) = &self.link { link.mask_rx_interrupt(&mut self.mmio); }
+    }
     /// Logs the link's counters now (`[wifi.link.now]`, `[wifi.link.now2]`): Spindle's
     /// `wifi` shows them, since typing alone can push older lines out of the log's tail.
     pub fn log_link_now(&self) {
