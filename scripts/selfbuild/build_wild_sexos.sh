@@ -51,23 +51,8 @@ fn main() {
 }
 EOF
 
-cat > "$GUEST_CRATE/src/main.rs" <<'EOF'
-use sex_std as _;
-
-fn main() {
-    if let Err(error) = run() {
-        libwild::error::report_error_and_exit(&error)
-    }
-}
-
-fn run() -> libwild::error::Result {
-    libwild::init_timing()?;
-    let mut args = libwild::Args::new(std::env::args)?;
-    args.parse(std::env::args, &libwild::OsFileSystem)?;
-    libwild::setup_tracing(&args)?;
-    libwild::run(args)
-}
-EOF
+cp "$ROOT/scripts/selfbuild/wild_native_main.rs" "$GUEST_CRATE/src/main.rs"
+cp "$ROOT/scripts/selfbuild/wild_safe_elf.rs" "$GUEST_CRATE/src/wild_safe_elf.rs"
 
 Toolchain="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml" | head -n1)"
 if [[ -n "$Toolchain" ]]; then
