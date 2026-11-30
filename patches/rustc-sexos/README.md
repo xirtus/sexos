@@ -5,7 +5,8 @@ official `nightly-2026-07-22` Rust source archive. Keep each upstream change in 
 small patch, with a short explanation and source hash in its header. The existing
 `patches/rust-std/` overlay supplies the SexOS std process and path implementations.
 
-No compiler source patches are committed yet. The pinned compiler still declares
-both `rustc_driver` and `rustc_codegen_cranelift` as dylibs. A static compiler patch
-must also change bootstrap's backend installation assumptions before a full build
-can meet B3's no-dylib requirement.
+`0001-static-cranelift-host.patch` adds rlib outputs alongside upstream dylibs and
+injects Cranelift directly into the driver for the SexOS host. The dylib outputs
+remain for bootstrap's own artifact discovery. This patch has passed source
+application, Cargo dependency resolution and bootstrap dry run. A full cross-build
+and ELF dynamic dependency check remain mandatory before calling it proven.

@@ -12,6 +12,10 @@ reviewable slice of Path B3; it does not claim a working native compiler.
   requested codegen backend.
 - `docs/handoff/RUSTC_ON_SEXOS_STUBS.md` records the missing interfaces and the
   static-link obstacle. It is the handoff to B1, B2 and the next B3 slice.
+- `patches/rustc-sexos/0001-static-cranelift-host.patch` is a candidate for
+  static linking: it adds rlib outputs for the driver and Cranelift, links
+  Cranelift into the SexOS driver, and leaves upstream dylibs available to
+  bootstrap. The pinned Rust `Cargo.lock` records the added dependency graph.
 
 ## Proof
 
@@ -22,11 +26,13 @@ reviewable slice of Path B3; it does not claim a working native compiler.
   succeeded and printed the native stage 1, SexOS stage 1 std, and SexOS host
   stage 2 compiler/Cranelift build graph.
 - `bash -n scripts/selfbuild/build_rustc.sh` and `git diff --check` passed.
+- The candidate patch applies and reverse-checks against the verified source.
+  `cargo metadata --locked` resolves 678 packages, and the patched source's
+  stage 2 bootstrap dry run still passes. These checks do not compile rustc.
 
 ## Remaining gate
 
-The pinned upstream source declares `rustc_driver` and `rustc_codegen_cranelift`
-as dylibs, and bootstrap expects a backend dylib. A static driver/backend patch,
-full CI cross-build, ELF dependency inspection, and `rustc --version` QEMU gate
-are required before this can be called a SexOS compiler. No kernel or server
-files changed.
+The full CI cross-build, ELF dependency inspection, and `rustc --version` QEMU
+gate are required before this can be called a SexOS compiler. If the candidate
+patch fails to link, capture its first compiler error and revise it before
+merging. No kernel or server files changed.
