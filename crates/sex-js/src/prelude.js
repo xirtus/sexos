@@ -5,6 +5,8 @@
 (function () {
   'use strict';
   const H = globalThis.__host;
+  const workerCodec = globalThis.__sx_worker_codec;
+  delete globalThis.__sx_worker_codec;
   const intrinsicEval = globalThis.eval;
   const defineOwn = Object.defineProperty;
   const nativeString = String;
@@ -5620,6 +5622,59 @@
     }
     close() { this._closed = true; if (this._other) this._other._other = null; }
   }
+  // Parent messages run on later tasks. Each pump executes one bounded worker
+  // task and delivers at most one reply before yielding to the page.
+  const workerStates = new WeakMap();
+  function armWorker(worker, delay) {
+    const s = workerStates.get(worker);
+    if (!s || s.closed) return;
+    if (s.timer !== null) timers.delete(s.timer);
+    // An opaque task key cannot be cancelled through page timer IDs.
+    s.timer = {};
+    timers.set(s.timer,{due:performance.now()+delay, every:0, args:[], fn:() => {
+      s.timer = null;
+      if (s.closed) return;
+      const state = H(96,'pump',s.id);
+      if (state === 'message') {
+        const data = workerCodec.unpack(H(96|65536,'take',s.id));
+        try { worker.dispatchEvent(new MessageEvent('message',{data})); }
+        finally { armWorker(worker,0); }
+      } else if (state == null || state === 'closed' || state.startsWith('error\t')) {
+        s.closed = true;
+        if (state !== 'closed') {
+          const e = new Event('error',{cancelable:true});
+          e.message = state?.slice(6) || 'Worker stopped';
+          worker.dispatchEvent(e);
+        }
+      } else if (Number(state) >= 0) armWorker(worker,Number(state));
+    }});
+  }
+  class Worker extends EventTarget {
+    constructor(url, options = {}) {
+      super();
+      if ((options.type ?? 'classic') !== 'classic') throw domError('Only classic workers are available','NotSupportedError');
+      const address = String(url), blob = blobUrls.get(address);
+      if (!(blob instanceof Blob)) throw domError('Worker requires a live local Blob URL','SecurityError');
+      const id = H(96,'new',wholeBuffer(blob._b),address,String(options.name ?? ''));
+      if (id == null) throw domError('Worker resource limit reached','QuotaExceededError');
+      workerStates.set(this,{id,closed:false,timer:null});
+      armWorker(this,0);
+    }
+    postMessage(data, transfer) {
+      const s = workerStates.get(this);
+      if (s.closed) return;
+      workerCodec.post(bytes => H(96,'post',s.id,bytes), data, transfer);
+      armWorker(this,0);
+    }
+    terminate() {
+      const s = workerStates.get(this);
+      if (!s.closed) H(96,'terminate',s.id);
+      s.closed = true;
+      if (s.timer !== null) timers.delete(s.timer);
+      s.timer = null;
+    }
+  }
+  globalThis.Worker = Worker;
   class MessageChannel {
     constructor() { this.port1 = new MessagePort(); this.port2 = new MessagePort(); this.port1._other = this.port2; this.port2._other = this.port1; }
   }

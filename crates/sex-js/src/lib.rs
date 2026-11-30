@@ -21,6 +21,7 @@ pub mod document;
 pub mod storage;
 pub mod webgl;
 mod wasm;
+mod worker;
 #[cfg(sexjs_native)]
 mod native;
 pub use document::{ClassicScript, Document, FetchAsk, WsAsk};
@@ -58,6 +59,7 @@ fn prelude() -> &'static str {
 pub mod op {
     /// Page-owned WebAssembly modules, instances and cooperative import callbacks.
     pub const WASM: u32 = 94;
+    pub const WORKER: u32 = 96;
     /// (level 0..=2, text): console output.
     pub const LOG: u32 = 1;
     pub const BY_ID: u32 = 2;
@@ -455,7 +457,7 @@ impl<P: Page + 'static> Script<P> {
         {
             let mut vm = native::Native::new(page, limits.memory_bytes)?;
             if vm.init(limits.heap_bytes as i32)? != 0 { return Err(Error::Engine(String::from("init"))); }
-            return Self::start(Vm::Native(vm), limits);
+            return Self::start_realm(Vm::Native(vm), limits, prelude());
         }
         #[allow(unreachable_code)]
         Self::with_engine(QUICKJS_WASM, page, limits)
@@ -464,13 +466,14 @@ impl<P: Page + 'static> Script<P> {
     /// Whether this build runs scripts as machine code rather than on the interpreter.
     pub const NATIVE: bool = cfg!(sexjs_native);
 
-    fn start(vm: Vm<P>, limits: Limits) -> Result<Self, Error> {
+    fn start_realm(vm: Vm<P>, limits: Limits, bootstrap: &str) -> Result<Self, Error> {
         let mut script = Self { vm, worlds: 1, budget_ms: 0, load_budget_ms: 0, #[cfg(feature = "baseline-jit")] execution_ns: 0 };
         // The prelude is ours: no time budget, which a slow machine could exceed.
         #[cfg(feature = "baseline-jit")]
         script.set_jit_enabled(false);
         script.eval(include_str!("webassembly.js"), "webassembly.js")?;
-        script.eval(prelude(), "prelude.js")?;
+        script.eval(include_str!("worker_codec.js"), "worker-codec.js")?;
+        script.eval(bootstrap, "prelude.js")?;
         #[cfg(feature = "baseline-jit")]
         script.set_jit_enabled(true);
         script.budget_ms = limits.budget_ms as i32;
@@ -481,15 +484,20 @@ impl<P: Page + 'static> Script<P> {
     /// Loads `wasm` (a quickjs.wasm build) on the wasmi interpreter.
 
     pub fn with_engine(wasm: &[u8], page: P, limits: Limits) -> Result<Self, Error> {
+        Self::interpreted_realm(wasm, page, limits, prelude(), None)
+    }
+
+    fn interpreted_realm(wasm: &[u8], page: P, limits: Limits, bootstrap: &str, fuel: Option<u64>) -> Result<Self, Error> {
         let e = |m: &str| Error::Engine(String::from(m));
         let mut config = Config::default();
         // Translate each function when it first runs: a page uses a small part of the engine.
-        config.compilation_mode(wasmi::CompilationMode::Lazy);
+        config.compilation_mode(wasmi::CompilationMode::Lazy).consume_fuel(fuel.is_some());
         let engine = Engine::new(&config);
         let module = Module::new(&engine, wasm).map_err(|x| Error::Engine(format!("{x}")))?;
         let store_limits = StoreLimitsBuilder::new().memory_size(limits.memory_bytes).memories(1).tables(4).table_elements(100_000).instances(1).build();
         let mut store = Store::new(&engine, State { #[cfg(feature = "jit-profile")] profile: ExecutionProfile::default(), page, result: Vec::new(), limits: store_limits, #[cfg(feature = "baseline-jit")] jit: baseline::Jit::default() });
         store.limiter(|s| &mut s.limits);
+        if let Some(n) = fuel { store.set_fuel(n).map_err(trapped)?; }
         let mut linker = Linker::<State<P>>::new(&engine);
         link(&mut linker).map_err(|_| e("link"))?;
         let instance = linker.instantiate_and_start(&mut store, &module).map_err(|x| Error::Engine(format!("{x}")))?;
@@ -509,7 +517,7 @@ impl<P: Page + 'static> Script<P> {
             store, memory,
         };
         if start.call(&mut w.store, limits.heap_bytes as i32).map_err(|x| Error::Engine(format!("{x}")))? != 0 { return Err(e("init")); }
-        Self::start(Vm::Wasmi(w), limits)
+        Self::start_realm(Vm::Wasmi(w), limits, bootstrap)
     }
 
     pub fn page(&self) -> &P { self.vm.page() }
@@ -613,7 +621,7 @@ impl<P: Page + 'static> Script<P> {
             1 => {
                 self.worlds |= 1 << (world & 15);
                 prepare(self.vm.page_mut());
-                let r = self.eval(include_str!("webassembly.js"), "webassembly.js").and_then(|_| self.eval(prelude(), "prelude.js"));
+                let r = self.eval(include_str!("webassembly.js"), "webassembly.js").and_then(|_| self.eval(include_str!("worker_codec.js"), "worker-codec.js")).and_then(|_| self.eval(prelude(), "prelude.js"));
                 if let Err(e) = r { let _ = self.vm.world(0); return Err(e); }
                 true
             }
