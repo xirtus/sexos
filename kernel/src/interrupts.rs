@@ -753,6 +753,8 @@ pub extern "C" fn page_fault_handler(stack_frame: &mut InterruptStackFrame, erro
             Some(false) => { serial_println!("[service.stack.overflow] pd={} addr={:#x} rip={:#x}", cur_pd, fault_addr, fault_rip); }
             None => {}
         }
+        // A program's pixel page, or Display's view of one, is made on first touch.
+        if crate::pixel_pages::commit(cur_pd as u32, fault_addr) == Some(true) { return; }
     }
     // A fault inside a gate call is the callee's: the caller gets PEER_DIED.
     if unsafe { crate::gate::unwind(stack_frame, 14, error_code, fault_addr) } { return; }

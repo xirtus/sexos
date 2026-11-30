@@ -770,6 +770,7 @@ pub fn retire(pd:&ProtectionDomain,slot:u64)->[u64;4]{
         // One shootdown for the whole run, before any frame is reused.
         if !app.forced{crate::smp::tlb::flush_pages(app.count+app.stack.len(),app.pages[..app.count].iter().chain(&app.stack).map(|p|p.va));}
         if app.reusable{
+            crate::pixel_pages::release(app.target);
             // The row keeps its authority and its BOOT frames for the next run; frames
             // lent to this run's arena go back for any program to use.
             for i in 0..app.count{

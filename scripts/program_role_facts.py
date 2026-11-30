@@ -58,8 +58,8 @@ def program_rows(root, serial):
         observed[target] = fields
     expected = {row['target'] for row in catalog.values() if row['ordinal']>0}
     assert observed.keys()==expected, ('missing BOOT successor facts',sorted(expected-observed.keys()))
-    # A small machine backs only the first program rows with pixels (kernel
-    # boot_memory::init_pixel_regions); Shell offers no others there.
+    # BOOT gives every program row a lazy pixel region (kernel pixel_pages); an older
+    # image backed only the first rows on a small machine.
     pixels = re.findall(r'^\[boot\.pixel\.regions\] display=\d+ bytes=\d+ whole_pages=[01] rows=(\d+) ', prefix, re.M)
     assert len(pixels)<=1, 'ambiguous BOOT pixel rows'
     backed = int(pixels[0]) if pixels else None
