@@ -148,21 +148,13 @@ impl Saved { fn ssid(&self) -> &[u8] { &self.ssid[..self.ssid_len] } }
 /// Tries to rejoin before giving up (until the next `wifi join`): about three minutes.
 const MAX_ATTEMPTS: u8 = 10;
 /// Ticks (ms) between tries: 1 s, doubling, at most 30 s.
-/// Joins of a saved network that try its 5 GHz access point first; later tries go
-/// by signal alone, so a 5 GHz radio that will not take us cannot keep us off the air.
+/// Try 5 GHz first. After two failed attempts, prefer 2.4 GHz as a fallback.
 const FIVE_GHZ_TRIES: u8 = 2;
-/// Weakest 5 GHz signal still preferred over 2.4 GHz, and the bonus it gets. A 5 GHz
-/// channel is 40-80 MHz wide against 2.4 GHz's 20 and far less crowded: at -76 dBm
-/// it still carries several times what 2.4 GHz does at -63 (wpa_supplicant and
-/// macOS make the same trade).
-const FIVE_GHZ_FLOOR: i32 = -80;
-const FIVE_GHZ_BONUS: i32 = 15;
 fn channel_of(channel: u8, heard_on: u8) -> u8 { if channel != 0 { channel } else { heard_on } }
-/// How much a join to this access point is worth, for choosing between the ones
-/// that share a network name: the signal, plus the 5 GHz bonus.
-fn preference(rssi: i32, channel: u8, five_first: bool) -> i32 {
-    let rssi = rssi.clamp(-128, 0);
-    if five_first && channel > 14 && rssi >= FIVE_GHZ_FLOOR { rssi + FIVE_GHZ_BONUS } else { rssi }
+/// Rank access points for the same network by band first, then by signal.
+fn preference(rssi: i32, channel: u8, five_first: bool) -> (bool, i32) {
+    let preferred_band = if five_first { channel > 14 } else { (1..=14).contains(&channel) };
+    (preferred_band, rssi.clamp(-128, 0))
 }
 fn pause(attempt: u8) -> u64 { (1000u64 << attempt.saturating_sub(1).min(5)).min(30_000) }
 /// A software reset takes effect within milliseconds (`iwx_sw_reset` waits 5 ms).
