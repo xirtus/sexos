@@ -212,6 +212,7 @@ impl Window {
         // OP_WINDOW_OPEN_COMBINED (upsert+initial empty text+present) to Display,
         // and replies with `surface`. Waiting for Shell's reply via pdx_call_recv
         // orders Display's 0x10B strictly before any title/show/pixels call below.
+        let registration_reply = |m: &sex_pdx::PdxMessage| m.type_id == 1 && m.caller_pd == SHELL;
         let combined = loop {
             match sex_pdx::ipc_recv::pdx_call_recv(
                 SLOT_SHELL,
@@ -222,11 +223,16 @@ impl Window {
             ) {
                 Ok(mut pending) => {
                     break loop {
-                        let m = match pending.take() {
-                            Some(m) => m,
-                            None => sex_pdx::pdx_listen_raw(0),
+                        // A Files or Net worker can take Shell's reply and leave it in
+                        // our mailbox. Check both queues again after a short wait.
+                        let message = pending.take()
+                            .or_else(|| mailbox::take(registration_reply))
+                            .or_else(|| sex_pdx::pdx_try_listen_raw(0));
+                        let Some(m) = message else {
+                            let _ = sex_pdx::sys_wait_self_ticks(MAILBOX_LOOK_TICKS);
+                            continue;
                         };
-                        if m.type_id == 1 && m.caller_pd == SHELL {
+                        if registration_reply(&m) {
                             break m.arg0 == surface;
                         }
                         if is_shell(&m) || is_answer(&m) { mailbox::put(m); }
