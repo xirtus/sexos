@@ -84,7 +84,7 @@ def main():
    assert not a.require_guest,'--require-guest: no VM backend'
    result='refused'
   else:
-   assert any(l.startswith('Linux version ') for l in serial),f'no Linux boot log: {serial[-20:]!r}'
+   assert any(re.match(r'(\[ *[0-9.]+\] )?Linux version ',l) for l in serial),f'no Linux boot log: {serial[-20:]!r}'
    assert 'crossdress-linux: hello from Linux userspace in a Drag VM' in serial,f'init never ran: {serial[-20:]!r}'
    assert 'crossdress-linux: child process runs' in serial,serial[-10:]
    ok=[l for l in serial if l.startswith('crossdress-linux: userspace ok ')]
