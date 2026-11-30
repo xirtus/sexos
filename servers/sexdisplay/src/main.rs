@@ -5685,20 +5685,31 @@ pub extern "C" fn _start() -> ! {
                         if let Some(view) = sex_pdx::tray::View::decode(msg.arg2) {
                             let status = sex_pdx::tray::Status::decode(msg.arg0);
                             unsafe {
+                                let old_view = TRAY_VIEW;
+                                let changed = TRAY_STATUS != status || TRAY_LABEL != msg.arg1 || old_view != view;
+                                if changed {
                                 TRAY_STATUS = status; TRAY_LABEL = msg.arg1; TRAY_VIEW = view;
-                                let press_slot = match view.menu {
-                                    sex_pdx::tray::Menu::Quick => Some(ModuleSlot::Chip1 as usize),
-                                    sex_pdx::tray::Menu::Calendar => Some(ModuleSlot::Clock as usize),
-                                    sex_pdx::tray::Menu::None => None,
+                                let press_slot = match (old_view.menu, view.menu) {
+                                    (sex_pdx::tray::Menu::Quick, sex_pdx::tray::Menu::Quick) => None,
+                                    (sex_pdx::tray::Menu::Calendar, sex_pdx::tray::Menu::Calendar) => None,
+                                    (_, sex_pdx::tray::Menu::Quick) => Some(ModuleSlot::Chip1 as usize),
+                                    (_, sex_pdx::tray::Menu::Calendar) => Some(ModuleSlot::Clock as usize),
+                                    (_, sex_pdx::tray::Menu::None) => None,
                                 };
                                 if let Some(s) = press_slot {
                                     let on = (*core::ptr::addr_of!(MOTION)).enabled();
                                     (*core::ptr::addr_of_mut!(SILKBAR_ANIM)).trigger_press(s, sex_pdx::get_ticks(), on);
                                 }
+                                // A status refresh only changes the bar when no menu is open.
+                                // Menu contents and transitions can cover the desktop below it.
+                                if old_view.menu != sex_pdx::tray::Menu::None || view.menu != sex_pdx::tray::Menu::None {
+                                    needs_full_redraw = true;
+                                } else {
+                                    needs_top_strip_redraw = true;
+                                }
+                                sex_pdx::serial_record!("[display.tray] menu={} offset={} volume={} muted={} battery={} wifi={} bt={}", msg.arg2 & 0xFF, view.month_offset, status.volume, status.muted as u8, status.battery.map_or(-1, |b| b as i32), status.wifi, status.bluetooth);
+                                }
                             }
-                            needs_top_strip_redraw = true;
-                            needs_full_redraw = true;
-                            sex_pdx::serial_record!("[display.tray] menu={} offset={} volume={} muted={} battery={} wifi={} bt={}", msg.arg2 & 0xFF, view.month_offset, status.volume, status.muted as u8, status.battery.map_or(-1, |b| b as i32), status.wifi, status.bluetooth);
                         }
                     }
                 }
