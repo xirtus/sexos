@@ -1,0 +1,12 @@
+[package]
+name = "libloading"
+version = "0.8.9"
+edition = "2021"
+license = "GPL-2.0-or-later OR MIT"
+description = "The libloading crate's API for SexOS programs, over sex_std::dl (patch it in place of crates.io's)"
+
+[lib]
+name = "libloading"
+
+[dependencies]
+sex-std = { path = "../sex-std" }

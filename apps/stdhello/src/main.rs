@@ -286,6 +286,14 @@ fn main() {
         let again = sex_std::dl::Library::open("./stdhello-dl.so")?;
         type Two = extern "C" fn(i32, i32) -> i32;
         type None = extern "C" fn() -> i32;
+        // The same file through the libloading crate's API, as a ported compiler asks.
+        let by_crate = (|| -> Result<bool, libloading::Error> {
+            let lib = unsafe { libloading::Library::new("stdhello-dl.so") }?;
+            let add = unsafe { lib.get::<Two>(b"dl_add\0") }?;
+            let shared = unsafe { lib.get::<*mut i32>(b"shared") }?;
+            let missing = unsafe { lib.get::<None>(b"dl_missing") }.is_err_and(|e| e.to_string().contains("undefined symbol dl_missing"));
+            Ok(add(20, 22) == 42 && !shared.is_null() && missing && unsafe { libloading::Library::new("no-such.so") }.is_err())
+        })();
         let (add, built, next): (Two, None, None) = unsafe { (lib.function("dl_add").unwrap(), lib.function("dl_built").unwrap(), lib.function("dl_next").unwrap()) };
         let word: extern "C" fn(i32) -> *const std::ffi::c_char = unsafe { lib.function("dl_word") }.unwrap();
         let twice: extern "C" fn(i32) -> i32 = unsafe { lib.function("dl_twice") }.unwrap();
@@ -301,6 +309,7 @@ fn main() {
         let facts = [
             ("same library twice", again.get("dl_add") == lib.get("dl_add")),
             ("a call", add(2, 3) == 5),
+            ("the libloading API", matches!(by_crate, Ok(true))),
             ("the constructor ran", built() == 7),
             ("relocated data", unsafe { std::ffi::CStr::from_ptr(word(1)) }.to_bytes() == b"beta"),
             ("an import from the program", twice(21) == 42),

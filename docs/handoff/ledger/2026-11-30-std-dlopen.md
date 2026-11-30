@@ -63,3 +63,11 @@ and `main` (std's start code names the program's entry; the loader hands it the
 program's own). Not yet run on SexOS: that needs a build stage for the second std
 (`scripts/sexos_build_trace.sh` adds `-C link-arg=-pie` to every stage, which a shared
 object cannot take) and is the next step after this PR.
+
+## libloading API (same day)
+
+`crates/sex-libloading`: a package named `libloading` 0.8.9 over `sex_std::dl`, for
+`[patch.crates-io]`, so rustc's dylib loading (procedural macros) builds for SexOS
+with no source change. stdhello's dlopen check now also loads the test library
+through it. Wiring note for the native rustc port:
+`docs/handoff/2026-11-30-rustc-proc-macro-loading-on-sexos.md`.

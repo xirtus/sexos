@@ -2152,7 +2152,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
- "libloading",
+ "libloading 0.8.9 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -4862,6 +4862,13 @@ dependencies = [
  "hashbrown 0.16.1",
  "no_std_io2",
  "rle-decode-fast",
+]
+
+[[package]]
+name = "libloading"
+version = "0.8.9"
+dependencies = [
+ "sex-std",
 ]
 
 [[package]]
@@ -8821,6 +8828,7 @@ checksum = "8207e78455ffdf55661170876f88daf85356e4edd54e0a3dbc79586ca1e50cbe"
 name = "stdhello"
 version = "0.1.0"
 dependencies = [
+ "libloading 0.8.9",
  "memmap2 0.9.12",
  "sex-std",
 ]
@@ -9710,7 +9718,7 @@ checksum = "a90a0ca3ee6a69f2ad28fd11621a4c3f03b371f366be500b64df260c4ffbafb4"
 dependencies = [
  "as-raw-xcb-connection",
  "ctor",
- "libloading",
+ "libloading 0.8.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "pkg-config",
  "tracing",
 ]
@@ -11779,7 +11787,7 @@ dependencies = [
  "as-raw-xcb-connection",
  "gethostname",
  "libc",
- "libloading",
+ "libloading 0.8.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "once_cell",
  "rustix 1.1.6",
  "x11rb-protocol",
