@@ -4225,19 +4225,38 @@
     }
   }
 
-  class GPURenderPassEncoder {
-    constructor(enc, d) { this._cmds = []; enc._passes.push({ d, cmds: this._cmds }); }
+  class GPURenderCommands extends GPUObjectBase {
+    constructor(d) { super(d); this._cmds = []; }
     setPipeline(p) { this._cmds.push(['pipe', p]); }
     setVertexBuffer(slot, buf, offset = 0, size) { this._cmds.push(['vb', slot, buf, offset]); }
     setIndexBuffer(buf, format, offset = 0) { this._cmds.push(['ib', buf, format, offset]); }
     setBindGroup(i, g) { this._cmds.push(['bg', i, g]); }
+    draw(n, inst = 1, first = 0) { this._cmds.push(['draw', n, inst, first]); }
+    drawIndexed(n, inst = 1, first = 0, base = 0) { this._cmds.push(['drawi', n, inst, first, base]); }
+    pushDebugGroup() {} popDebugGroup() {} insertDebugMarker() {}
+  }
+  class GPURenderBundle extends GPUObjectBase {}
+  class GPURenderBundleEncoder extends GPURenderCommands {
+    finish(d) {
+      const bundle = new GPURenderBundle(d);
+      bundle._cmds = this._cmds;
+      this._cmds = null;
+      return bundle;
+    }
+  }
+  class GPURenderPassEncoder extends GPURenderCommands {
+    constructor(enc, d) { super(d); enc._passes.push({ d, cmds: this._cmds }); }
+    executeBundles(bundles) {
+      for (const bundle of bundles) {
+        this._cmds.push(['resetBindings']);
+        for (const command of bundle._cmds) this._cmds.push(command);
+      }
+      this._cmds.push(['resetBindings']);
+    }
     setViewport(x, y, w, h, mn, mx) { this._cmds.push(['vp', x, y, w, h, mn, mx]); }
     setScissorRect(x, y, w, h) { this._cmds.push(['sc', x, y, w, h]); }
     setBlendConstant(c) { this._cmds.push(['bc', gpuColor(c)]); }
     setStencilReference() {}
-    draw(n, inst = 1, first = 0) { this._cmds.push(['draw', n, inst, first]); }
-    drawIndexed(n, inst = 1, first = 0, base = 0) { this._cmds.push(['drawi', n, inst, first, base]); }
-    pushDebugGroup() {} popDebugGroup() {} insertDebugMarker() {}
     end() {}
   }
   class GPUCommandBuffer extends GPUObjectBase {}
@@ -4325,6 +4344,8 @@
     };
     for (const c of pass.cmds) {
       switch (c[0]) {
+        case 'resetBindings':
+          pipe = null; index = null; vbs.length = 0; groups.length = 0; break;
         case 'pipe': pipe = c[1]; break;
         case 'vb': vbs[c[1]] = [c[2], c[3]]; break;
         case 'ib': index = [c[1], c[2], c[3]]; break;
@@ -4418,6 +4439,7 @@
     createRenderPipelineAsync(d) { return Promise.resolve(new GPURenderPipeline(d)); }
     createComputePipeline(d) { return { label: '', getBindGroupLayout: () => new GPUBindGroupLayout() }; }
     createComputePipelineAsync(d) { return Promise.resolve(this.createComputePipeline(d)); }
+    createRenderBundleEncoder(d) { return new GPURenderBundleEncoder(d); }
     createCommandEncoder(d) { return new GPUCommandEncoder(d); }
     createQuerySet(d) { return new GPUQuerySet(d); }
     pushErrorScope() {}
@@ -6209,7 +6231,7 @@
     WebGLRenderbuffer, WebGLVertexArrayObject, WebGLUniformLocation, WebGLActiveInfo, WebGLShaderPrecisionFormat,
     WebGLQuery, WebGLSampler, WebGLSync, WebGLTransformFeedback,
     GPU, GPUAdapter, GPUDevice, GPUBuffer, GPUTexture, GPUTextureView, GPUSampler, GPUShaderModule, GPUBindGroup,
-    GPUBindGroupLayout, GPUPipelineLayout, GPURenderPipeline, GPUCommandEncoder, GPUCommandBuffer, GPURenderPassEncoder,
+    GPUBindGroupLayout, GPUPipelineLayout, GPURenderPipeline, GPUCommandEncoder, GPUCommandBuffer, GPURenderPassEncoder, GPURenderBundleEncoder, GPURenderBundle,
     GPUQueue, GPUCanvasContext, GPUBufferUsage, GPUTextureUsage, GPUShaderStage, GPUMapMode, GPUColorWrite,
     createImageBitmap: src => Promise.resolve(src),
     fetch, Request, Response, Headers, ReadableStream, ReadableStreamDefaultReader, ReadableStreamDefaultController,
