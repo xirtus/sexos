@@ -854,8 +854,13 @@ impl Torrent {
     /// Installs the metadata of a magnet link once the program parsed the info
     /// dictionary from [`Action::MetadataReceived`].
     pub fn set_metadata(&mut self, layout: TorrentLayout, verifier: Option<Box<dyn PieceVerifier>>, now: Millis) -> Result<Vec<Action>, LayoutError> {
+        self.set_metadata_with_have(layout, verifier, None, now)
+    }
+
+    /// Installs metadata with pieces the caller just verified from existing storage.
+    pub fn set_metadata_with_have(&mut self, layout: TorrentLayout, verifier: Option<Box<dyn PieceVerifier>>, have: Option<Bitfield>, now: Millis) -> Result<Vec<Action>, LayoutError> {
         if self.meta.is_some() { return Ok(self.finish(now)); }
-        self.install(layout, verifier, None, now)?;
+        self.install(layout, verifier, have, now)?;
         self.metadata = None;
         let n = self.meta.as_ref().map(|m| m.picker.num_pieces()).unwrap_or(0);
         let keys: Vec<PeerKey> = self.peers.keys().copied().collect();
@@ -869,6 +874,21 @@ impl Torrent {
         self.settle();
         self.fill_all(now);
         Ok(self.finish(now))
+    }
+
+    /// Verifies an existing piece while the torrent keeps downloading others.
+    /// An active peer write owns its piece until it finishes.
+    pub fn check_existing_piece(&mut self, piece: u32, data: &[u8], now: Millis) -> Vec<Action> {
+        let Some(m) = self.meta.as_mut() else { return Vec::new() };
+        if piece >= m.picker.num_pieces() || m.picker.has(piece)
+            || m.picker.partial_pieces().any(|p| p == piece)
+            || !m.verifier.as_ref().is_some_and(|v| v.verify(piece, data)) { return Vec::new(); }
+        m.picker.piece_passed(piece);
+        for s in self.peers.values_mut() {
+            if s.conn.is_open() && !s.conn.have.get(piece) { s.conn.send_have(piece, now); }
+        }
+        if m.picker.is_finished() && !self.finished { self.on_finished(now); }
+        self.finish(now)
     }
 
     // ------------------------------------------------------------------ timers
@@ -1542,6 +1562,23 @@ mod tests {
         sim.link(e, good);
         assert!(sim.run_until(5000, |sim| sim.nodes[e].finished));
         assert_eq!(sim.nodes[e].disk.files, split(&data, &layout));
+    }
+
+    #[test]
+    fn verifies_existing_bytes_during_download() {
+        let layout = layout_of(&[50_000], 16384);
+        let bytes = payload(layout.total_length as usize, 29);
+        let mut t = Torrent::new(params(hashes(b"reuse"), 1, &layout, &bytes, false), 0);
+        let mut bad = bytes[..16384].to_vec();
+        bad[1] ^= 1;
+        t.check_existing_piece(0, &bad, 1);
+        t.check_existing_piece(1, &bytes[16384..17000], 2);
+        assert_eq!(t.have().unwrap().count(), 0);
+        for (i, data) in bytes.chunks(16384).enumerate() {
+            t.check_existing_piece(i as u32, data, i as u64 + 3);
+            assert!(t.have().unwrap().get(i as u32));
+        }
+        assert_eq!(t.state(), TorrentState::Seeding);
     }
 
     #[test]

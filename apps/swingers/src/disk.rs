@@ -131,6 +131,16 @@ impl Disk {
         Self::read_at(f, offset, len as u32)
     }
 
+    /// Only reuse pieces wholly backed by the selected file. Boundary pieces
+    /// spanning a deselected file may instead belong partly in the part store.
+    pub fn existing_piece(&mut self, file: usize, piece: u32) -> Option<Vec<u8>> {
+        let size = self.layout.piece_size(piece);
+        let slices = self.layout.map(piece, 0, size);
+        let [slice] = slices.as_slice() else { return None };
+        if slice.file != file || slice.len != size { return None; }
+        self.read_file_range(file, slice.file_offset, size as usize).ok()
+    }
+
     /// Flushes and closes every open file (before hashing them for the record).
     pub fn close(&mut self) {
         for f in self.open.values_mut() { if f.writable { let _ = f.file.flush(); } }

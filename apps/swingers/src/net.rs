@@ -35,7 +35,9 @@ enum Done {
     Announced { torrent: TorrentKey, url: String, peers: Vec<PeerAddr>, interval: u64, error: Option<String> },
 }
 
-pub(crate) struct Job { pub next_dht: Millis, pub private: bool, pub trackers: Vec<String>, pub disk: Option<Disk>, pub next_announce: Millis, pub announced_done: bool, pub finished_at: Option<Millis>, pub name: String, pub id: u64, pub added: i64, pub dir: PathBuf, pub paused: bool, pub magnet: String }
+struct DiskScan { file: usize, next: u32, last: u32 }
+
+pub(crate) struct Job { scan: Option<DiskScan>, pub next_dht: Millis, pub private: bool, pub trackers: Vec<String>, pub disk: Option<Disk>, pub next_announce: Millis, pub announced_done: bool, pub finished_at: Option<Millis>, pub name: String, pub id: u64, pub added: i64, pub dir: PathBuf, pub paused: bool, pub magnet: String }
 
 pub struct Client {
     pub(crate) session: Session,
@@ -218,7 +220,7 @@ impl Client {
         let t = Torrent::new(params, now);
         let id = self.next_id; self.next_id += 1;
         let added = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        self.jobs.insert(key, Job { next_dht: now + 1500, private: false, trackers, disk, next_announce: 0, announced_done: false, finished_at: None, name, id, added, dir, paused: false, magnet });
+        self.jobs.insert(key, Job { scan: None, next_dht: now + 1500, private: false, trackers, disk, next_announce: 0, announced_done: false, finished_at: None, name, id, added, dir, paused: false, magnet });
         if let Some(a) = self.session.add(t, now) { self.queue.extend(a); }
         let more = self.session.with(&key, now, |t, now| t.add_peers(&peers, now));
         self.queue.extend(more);
@@ -240,6 +242,7 @@ impl Client {
             // Publish the readable span only after those writes have completed.
             if self.stream_http.is_some() { self.drain(); }
             busy |= crate::stream_http::pump(self);
+            busy |= self.check_stream_disk(now);
             busy |= self.dht_pump(now);
             if now >= last_tick + 50 { last_tick = now; let a = self.session.on_tick(now); self.queue.extend(a); self.announce(now); }
             if now >= last_report + 2000 { last_report = now; self.report(now); }
@@ -341,20 +344,59 @@ impl Client {
         match Metainfo::from_info_bytes(info) {
             Ok(m) => match m.layout() {
                 Ok(l) => {
+                    let mut have = None;
                     if let Some(job) = self.jobs.get_mut(&torrent) {
                         job.name = m.name.clone();
                         job.private = m.private;
-                        job.disk = Some(Disk::new(&job.dir.clone(), l.clone(), &sex_torrent::to_hex(&torrent)));
+                        let mut disk = Disk::new(&job.dir, l.clone(), &sex_torrent::to_hex(&torrent));
+                        let file = self.stream_http.as_ref().filter(|s| s.target == torrent)
+                            .and_then(|s| s.selected_file(&l)).map(|s| s.0);
+                        if let Some(file) = file {
+                            let bytes = disk.path_of(file).and_then(|p| p.metadata().ok()).map_or(0, |s| s.len());
+                            if let Some((first, last)) = l.file_pieces(file).filter(|_| bytes > 0 && l.piece_length <= 16 * 1024 * 1024) {
+                                let existing_end = l.files[file].offset + bytes.min(l.files[file].length);
+                                let last = last.min(((existing_end - 1) / l.piece_length as u64) as u32);
+                                let mut bits = sex_torrent::peer::Bitfield::new(l.num_pieces());
+                                let count = (512 * 1024 / l.piece_length).clamp(1, 32);
+                                let head_end = first.saturating_add(count).min(last);
+                                for piece in (first..head_end).chain(core::iter::once(last)) {
+                                    if disk.existing_piece(file, piece).is_some_and(|data| m.verify_piece(piece, &data) == Some(true)) { bits.set(piece); }
+                                }
+                                say(&format!("[swingers.reuse] startup_pieces={}", bits.count()));
+                                if head_end < last { job.scan = Some(DiskScan { file, next: head_end, last }); }
+                                have = Some(bits);
+                            }
+                        }
+                        job.disk = Some(disk);
                     }
                     say(&format!("[swingers.metadata] {} {} files={}", sex_torrent::to_hex(&torrent), m.name, m.files.iter().filter(|f| !f.attr.pad).count()));
                     let v = m.verifier();
-                    let a = self.session.with(&torrent, now, move |t, now| t.set_metadata(l, Some(v), now).unwrap_or_default());
+                    let a = self.session.with(&torrent, now, move |t, now| t.set_metadata_with_have(l, Some(v), have, now).unwrap_or_default());
                     self.queue.extend(a);
                 }
                 Err(e) => say(&format!("[swingers.failed] metadata layout: {e:?}")),
             },
             Err(e) => say(&format!("[swingers.failed] metadata: {e:?}")),
         }
+    }
+
+    /// Check one bounded batch between HTTP and peer service turns.
+    fn check_stream_disk(&mut self, now: Millis) -> bool {
+        let Some(key) = self.stream_http.as_ref().map(|s| s.target) else { return false };
+        let Some(job) = self.jobs.get_mut(&key) else { return false };
+        let (Some(mut scan), Some(disk)) = (job.scan.take(), job.disk.as_mut()) else { return false };
+        let batch = (256 * 1024 / disk.layout().piece_length).clamp(1, 16);
+        let stop = scan.next.saturating_add(batch).min(scan.last);
+        for piece in scan.next..stop {
+            if self.session.get(&key).and_then(|t| t.have()).is_some_and(|h| h.get(piece)) { continue; }
+            if let Some(data) = disk.existing_piece(scan.file, piece) {
+                let actions = self.session.with(&key, now, |t, now| t.check_existing_piece(piece, &data, now));
+                self.queue.extend(actions);
+            }
+        }
+        scan.next = stop;
+        if stop < scan.last { job.scan = Some(scan); }
+        true
     }
 
     fn done(&mut self, d: Done) {

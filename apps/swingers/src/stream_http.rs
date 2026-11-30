@@ -52,6 +52,19 @@ pub struct HttpStreamServer {
 }
 
 impl HttpStreamServer {
+    pub(crate) fn selected_file(&self, layout: &sex_torrent::storage::TorrentLayout) -> Option<(usize, String, u64, &'static str)> {
+        self
+        .preferred_file_idx
+        .and_then(|idx| layout.files.get(idx).map(|f| (idx, f)))
+        .filter(|(_, f)| !f.pad && f.length > 0)
+        .map(|(idx, f)| {
+            let name = f.path.last().cloned().unwrap_or_default();
+            let ct = video_content_type(&name).unwrap_or("application/octet-stream");
+            (idx, name, f.length, ct)
+        })
+        .or_else(|| pick_video_file(layout))
+    }
+
     pub fn new(port: u16, target: TorrentKey, preferred_file_idx: Option<usize>) -> Result<Self, String> {
         let listener = TcpListener::bind(("127.0.0.1", port))
             .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
@@ -170,16 +183,7 @@ fn configure_target(c: &mut Client, srv: &mut HttpStreamServer, now: Millis) {
         Some(l) => l,
         None => return,
     };
-    let chosen = srv
-        .preferred_file_idx
-        .and_then(|idx| layout.files.get(idx).map(|f| (idx, f)))
-        .filter(|(_, f)| !f.pad && f.length > 0)
-        .map(|(idx, f)| {
-            let name = f.path.last().cloned().unwrap_or_default();
-            let ct = video_content_type(&name).unwrap_or("application/octet-stream");
-            (idx, name, f.length, ct)
-        })
-        .or_else(|| pick_video_file(&layout));
+    let chosen = srv.selected_file(&layout);
     let Some((file_idx, name, file_len, content_type)) = chosen else {
         return;
     };
