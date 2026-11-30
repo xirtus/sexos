@@ -866,7 +866,8 @@ impl Wifi {
         sex_pdx::serial_record!("[wifi.link.now2] rx={} dropped={} last_drop={:?} overflow={} queued_in={} v4_out={} v4_in={} arp={}/{} unicast_in={} missed_beacons={} ba={} flushes={}",
             l.received, l.dropped, l.last_drop, q.overflow, q.count, q.tx_v4, q.rx_v4, q.tx_arp, q.rx_arp, q.unicast_in, l.missed_beacons, l.ba.is_some() as u8, l.ba_flushes);
         let x = &l.rx_stats;
-        sex_pdx::serial_record!("[wifi.link.now6] tid_in={:?} not_decrypted={:?} replays={:?} sw_ok={} sw_fail={}", x.tid_in, x.tid_not_decrypted, x.replays, x.sw_ok, x.sw_fail);
+        let (old, dup) = l.replay_split();
+        sex_pdx::serial_record!("[wifi.link.now6] tid_in={:?} not_decrypted={:?} replays={:?} replay_old={} replay_dup={} sw_ok={} sw_fail={}", x.tid_in, x.tid_not_decrypted, x.replays, old, dup, x.sw_ok, x.sw_fail);
         if let Some(d) = x.last_other {
             let mut hex = [0u8; 2 * sex_wifi::link::MALFORMED_HEAD];
             let k = (d.len as usize).min(sex_wifi::link::MALFORMED_HEAD);
