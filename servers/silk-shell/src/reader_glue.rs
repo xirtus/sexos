@@ -186,7 +186,7 @@ pub(crate) fn title(sid: u64, buf: &mut [u8; 16]) -> Result<usize, bool> {
     let mut launched = [0u8; 16];
     let name: &[u8] = match row.app {
         app_catalog::App::Quil => b"Quil",
-        app_catalog::App::Spindle => b"Spindle",
+        app_catalog::App::Spindle => b"Whorl",
         app_catalog::App::Browser => b"Browser",
         app_catalog::App::Program => {
             let task = crate::running_task(row.target).ok_or(false)?;

@@ -58,6 +58,12 @@ const CONNECT_MS: u64 = 20_000;
 /// attempts (each waits for the network while it is still coming up), with pauses that
 /// grow, before `tether HOST` gives up.
 const CONNECT_MAX_ATTEMPTS: u8 = 8;
+/// After those attempts an outbound tether keeps trying at this pace until `tether off`:
+/// the tether is how test images arrive, so it never gives up on its own.
+const LONG_RETRY_MS: u64 = 30_000;
+/// `tether off` (or any end) reaches "closed" within this long even if the network never
+/// answers the close.
+const CLOSE_GIVE_UP_MS: u64 = 4_000;
 /// Short backoff between automatic outbound connect retries.
 const CONNECT_RETRY_MS: u64 = 1_750;
 /// An answer not back by then is taken as lost.
@@ -265,8 +271,14 @@ pub struct Tether {
     pullfile: PullfileTx,
     /// Control tether to reconnect automatically after a `tether sweep` completes.
     resume: Resume,
-    /// Current outbound connect attempt (`1..=CONNECT_MAX_ATTEMPTS`, or `0` when idle/live).
+    /// Current outbound connect attempt (counts on past `CONNECT_MAX_ATTEMPTS`, `0` when idle/live).
     connect_attempt: u8,
+    /// When the close began, for `CLOSE_GIVE_UP_MS`.
+    closing_at: u64,
+    /// `tether HOST` typed while an earlier attempt was still connecting: started once
+    /// that attempt is closed.
+    next: [u8; 136],
+    next_len: usize,
 }
 
 pub static mut TETHER: Tether = Tether {
@@ -281,6 +293,9 @@ pub static mut TETHER: Tether = Tether {
     pullfile: PULLFILE_IDLE,
     resume: RESUME_NONE,
     connect_attempt: 0,
+    closing_at: 0,
+    next: [0; 136],
+    next_len: 0,
 };
 
 fn net() -> Option<&'static mut [u8]> {
@@ -416,8 +431,12 @@ impl Tether {
         if args.is_empty() {
             if self.phase == Phase::Live {
                 say!(sb, "tether: up to {}:{}, {} bytes sent, {} commands run", core::str::from_utf8(&self.host[..self.host_len]).unwrap_or("?"), self.port, self.bytes_out, self.commands);
+            } else if matches!(self.phase, Phase::RetryWait | Phase::RetryClose) && self.connect_attempt > CONNECT_MAX_ATTEMPTS {
+                say!(sb, "tether: {}:{} has not answered yet; trying every {} s (tether off stops).", core::str::from_utf8(&self.host[..self.host_len]).unwrap_or("?"), self.port, LONG_RETRY_MS / 1000);
             } else if matches!(self.phase, Phase::RetryWait | Phase::RetryClose) {
                 say!(sb, "tether: retrying ({}/{})...", self.connect_attempt, CONNECT_MAX_ATTEMPTS);
+            } else if matches!(self.phase, Phase::Close | Phase::CloseListener) {
+                sb.push(b"tether: closing.");
             } else if self.active() {
                 sb.push(b"tether: connecting.");
             } else {
@@ -428,6 +447,10 @@ impl Tether {
             return;
         }
         if args == b"off" || args == b"stop" {
+            // A saved tether the boot reconnect was about to start stays off too.
+            unsafe { (*core::ptr::addr_of_mut!(crate::autoconf::AUTOCONF)).cancel_saved_tether(); }
+            self.next_len = 0;
+            sex_pdx::serial_record!("[spindle.tether.off] phase={:?} attempt={}", self.phase, self.connect_attempt);
             if !self.active() { sb.push(b"tether: not running."); return; }
             self.connect_attempt = 0;
             self.resume = RESUME_NONE;
@@ -517,7 +540,30 @@ impl Tether {
             }
             return;
         }
-        if self.active() { sb.push(b"tether: already running (tether off first)."); return; }
+        if self.active() {
+            let here = core::str::from_utf8(&self.host[..self.host_len]).unwrap_or("?");
+            let target = if self.listening { None } else { parse_target(args) };
+            if self.phase == Phase::Live || self.listening || self.sweep.active || target.is_none() {
+                match target {
+                    Some((host, port)) if self.phase == Phase::Live && host == &self.host[..self.host_len] && port == self.port => say!(sb, "tether: already up to {}:{}.", here, self.port),
+                    _ if self.phase == Phase::Live && !self.listening => say!(sb, "tether: up to {}:{} (tether off first to change it).", here, self.port),
+                    _ => sb.push(b"tether: already running (tether off first)."),
+                }
+                return;
+            }
+            // Still connecting or retrying: drop that attempt and go where asked now.
+            let n = args.len().min(self.next.len());
+            self.next[..n].copy_from_slice(&args[..n]);
+            self.next_len = n;
+            sex_pdx::serial_record!("[spindle.tether.restart] phase={:?} attempt={}", self.phase, self.connect_attempt);
+            if matches!(self.phase, Phase::Close | Phase::CloseListener) { sb.push(b"tether: connecting once the last one has closed."); }
+            else { say!(sb, "tether: dropping the attempt to {}:{}; starting over.", here, self.port); }
+            match self.phase {
+                Phase::RetryWait => { self.phase = Phase::Idle; self.next_len = 0; }
+                Phase::Close | Phase::CloseListener => return,
+                _ => { self.end(); return; }
+            }
+        }
         if args == b"listen" || args.starts_with(b"listen ") {
             let rest = trim(&args[6..]);
             let port = if rest.is_empty() { Some(DEFAULT_PORT) } else { parse_port(rest) };
@@ -626,6 +672,17 @@ impl Tether {
         self.pullfile_reset();
         self.phase = Phase::Close;
         self.next_at = 0;
+        self.closing_at = sex_pdx::get_ticks();
+    }
+
+    /// Closed: a `tether HOST` typed meanwhile starts now.
+    fn closed(&mut self, sb: &mut Scrollback) {
+        if self.next_len == 0 { return; }
+        let mut next = [0u8; 136];
+        let n = self.next_len;
+        next[..n].copy_from_slice(&self.next[..n]);
+        self.next_len = 0;
+        self.command(&next[..n], sb, false);
     }
 
     fn fail(&mut self, sb: &mut Scrollback, why: &str) {
@@ -634,6 +691,18 @@ impl Tether {
         sex_pdx::serial_record!("[spindle.tether.end] reason={} bytes={} commands={}", why, self.bytes_out, self.commands);
         // Listening: a session that ends drops its connection and waits for the next.
         if self.listening && self.phase == Phase::Live { self.phase = Phase::Drop; self.next_at = 0; return; }
+        // A live tether to the Mac that drops (Wi-Fi blip, the Mac's side restarted)
+        // connects again by itself: the tether is how updates arrive.
+        if !self.listening && self.phase == Phase::Live && self.host_len > 0 {
+            self.reset(sb);
+            self.connect_attempt = 1;
+            self.phase = Phase::RetryClose;
+            self.next_at = 0;
+            self.closing_at = sex_pdx::get_ticks();
+            say!(sb, "tether: connecting again to {}:{} (tether off stops).", core::str::from_utf8(&self.host[..self.host_len]).unwrap_or("?"), self.port);
+            sex_pdx::serial_record!("[spindle.tether.reconnect] reason={}", why);
+            return;
+        }
         self.end();
     }
 
@@ -641,22 +710,31 @@ impl Tether {
         if !self.listening
             && !self.sweep.active
             && self.connect_attempt > 0
-            && self.connect_attempt < CONNECT_MAX_ATTEMPTS
         {
             let need_close = matches!(self.phase, Phase::Connect | Phase::Opening);
-            self.connect_attempt += 1;
-            say!(sb, "tether: retrying ({}/{})...", self.connect_attempt, CONNECT_MAX_ATTEMPTS);
+            self.connect_attempt = self.connect_attempt.saturating_add(1).min(200);
+            if self.connect_attempt <= CONNECT_MAX_ATTEMPTS {
+                say!(sb, "tether: retrying ({}/{})...", self.connect_attempt, CONNECT_MAX_ATTEMPTS);
+            } else if self.connect_attempt == CONNECT_MAX_ATTEMPTS + 1 {
+                say!(sb, "tether: {}; still trying every {} s (tether off stops).", why, LONG_RETRY_MS / 1000);
+            }
             sex_pdx::serial_record!("[spindle.tether.retry] attempt={} reason={}", self.connect_attempt, why);
             if need_close {
                 self.phase = Phase::RetryClose;
                 self.next_at = 0;
+                self.closing_at = sex_pdx::get_ticks();
             } else {
                 self.phase = Phase::RetryWait;
-                self.next_at = sex_pdx::get_ticks() + CONNECT_RETRY_MS * self.connect_attempt as u64;
+                self.next_at = sex_pdx::get_ticks() + self.retry_pause();
             }
             return;
         }
         self.fail(sb, why);
+    }
+
+    /// The pause before the next automatic attempt: growing, then `LONG_RETRY_MS`.
+    fn retry_pause(&self) -> u64 {
+        if self.connect_attempt <= CONNECT_MAX_ATTEMPTS { CONNECT_RETRY_MS * self.connect_attempt as u64 } else { LONG_RETRY_MS }
     }
 
     fn net_call(&mut self, kind: u8, value: u64, call: Call) { self.net_call_on(FLOW, kind, value, call) }
@@ -724,6 +802,24 @@ impl Tether {
     pub fn step(&mut self, sb: &mut Scrollback, region_busy: bool) -> bool {
         if self.phase == Phase::Idle { return false; }
         let now = sex_pdx::get_ticks();
+        // A close the network never answers still ends: the flow is dropped on its side
+        // when the next connect reuses it.
+        if matches!(self.phase, Phase::Close | Phase::CloseListener) && !self.sweep.active && now.saturating_sub(self.closing_at) >= CLOSE_GIVE_UP_MS {
+            sex_pdx::serial_record!("[spindle.tether.closed] bytes={} commands={} forced=1", self.bytes_out, self.commands);
+            self.phase = Phase::Idle;
+            self.listening = false;
+            self.sent = false;
+            sb.push(b"tether: closed.");
+            self.closed(sb);
+            return true;
+        }
+        if self.phase == Phase::RetryClose && now.saturating_sub(self.closing_at) >= CLOSE_GIVE_UP_MS {
+            sex_pdx::serial_record!("[spindle.tether.retryclose.timeout] attempt={}", self.connect_attempt);
+            self.sent = false;
+            self.phase = Phase::RetryWait;
+            self.next_at = now + self.retry_pause();
+            return false;
+        }
         // sexnet keeps one answer per program waiting: when another command's call
         // (`wifi`) took it, ours never comes. Ask again; a late answer has an old number.
         if self.sent {
@@ -810,7 +906,7 @@ impl Tether {
         if self.phase == Phase::RetryClose {
             if self.call != Call::Close { return true; }
             self.phase = Phase::RetryWait;
-            self.next_at = now + CONNECT_RETRY_MS;
+            self.next_at = now + self.retry_pause();
             return true;
         }
         if self.phase == Phase::Close {
@@ -827,6 +923,7 @@ impl Tether {
             self.phase = Phase::Idle;
             sex_pdx::serial_record!("[spindle.tether.closed] bytes={} commands={}", self.bytes_out, self.commands);
             sb.push(b"tether: closed.");
+            self.closed(sb);
             return true;
         }
         if self.phase == Phase::CloseListener {
@@ -840,6 +937,7 @@ impl Tether {
             self.phase = Phase::Idle;
             sex_pdx::serial_record!("[spindle.tether.closed] bytes={} commands={}", self.bytes_out, self.commands);
             sb.push(b"tether: closed.");
+            self.closed(sb);
             return true;
         }
         if self.phase == Phase::Drop {
