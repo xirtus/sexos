@@ -46,12 +46,14 @@ def harness(root):
             + 'pub mod fs { ' + constant(wire, 'PATH_BYTES') + constant(wire, 'ARGS_MAX') + '}\n'
             + 'pub mod console_relay { ' + constant(relay, 'GRANT_TOKEN') + '}\n'
             + 'pub mod package { ' + constant(package, 'GRANT_TOKEN') + '}\n'
-            + 'pub mod program_store { ' + constant(store, 'BIN') + constant(store, 'NAME_BYTES')
+            + 'pub mod program_store { ' + constant(store, 'BIN') + constant(store, 'DATA') + constant(store, 'NAME_BYTES')
             + function(store, 'pack_name') + '}\n'
             + 'pub mod launch { ' + function(launch, 'bin_path') + function(launch, 'args_allowed') + '}\n}\n'
             + 'pub use sex_pdx::{package, program_store};\nuse sex_pdx::fs as w;\n'
             + constant(files, 'ROOT_MAX') + constant(files, 'PICKED_MAX') + binding[0] + '\n'
             + '\n'.join(function(files, name) for name in ('holds_launch', 'holds_packages', 'confine', 'program_prepare'))
+            + f'\n#[path="{root / "servers/sexfiles/src/binding_journal.rs"}"] mod binding_journal;\n'
+            + function(files, 'remove_grants') + function(files, 'restored_binding')
             + CASES)
 
 
@@ -65,6 +67,42 @@ fn binding(args: &[u8], picked: &[u8]) -> Binding {
 fn prepare(parent: &[u8], picked: &[u8], program: &[u8], args: &[u8]) -> Option<Vec<u8>> {
     let mut out = [0; w::PATH_BYTES];
     program_prepare(&binding(parent, picked), program, args, &mut out).map(|n| out[..n].to_vec())
+}
+#[test] fn restart_restores_only_the_live_subject_and_held_paths() {
+    use binding_journal::{Page, Record};
+    let mut page = Page::new();
+    let live = |row, task| row == 42 && task == 801;
+    assert!(page.read(42, live).is_none());
+    page.write(Record { target: 42, task: 801, system: false, root: b"/data/demo",
+        args: b"+launch @/documents @/home/private", picked: b"@/media/stick @/chosen @/media-other" });
+    assert!(page.read(43, |_, _| true).is_none());
+    assert!(page.read(42, |_, task| task == 802).is_none());
+    let restored = restored_binding(page.read(42, live).unwrap()).unwrap();
+    assert_eq!(restored.task, 801);
+    assert!(!restored.system);
+    assert!(holds_launch(&restored));
+    assert!(!holds_packages(&restored));
+    let mut out = [0; w::PATH_BYTES];
+    for path in [b"@/documents/file".as_slice(), b"@/chosen", b"@/media-other", b"notes.txt"] {
+        assert!(confine(&restored, path, &mut out).is_some());
+    }
+    for path in [b"@/home/private".as_slice(), b"@/media/stick", b"@/other"] {
+        assert!(confine(&restored, path, &mut out).is_none());
+    }
+    page.clear();
+    assert!(page.read(42, live).is_none());
+}
+#[test] fn replacement_preserves_system_origin_and_drops_old_grants() {
+    use binding_journal::{Page, Record};
+    let mut page = Page::new();
+    for (task, system, args) in [(1, true, b"@/".as_slice()), (2, false, b"")] {
+        page.write(Record { target: 42, task, system, root: b"/data/tether", args, picked: b"" });
+        let b = restored_binding(page.read(42, |_, t| t == task).unwrap()).unwrap();
+        assert_eq!(b.system, system);
+        assert_eq!(confine(&b, b"@/bin/demo", &mut [0; w::PATH_BYTES]).is_some(), system);
+    }
+    page.wipe();
+    assert!(page.read(42, |_, _| true).is_none());
 }
 #[test] fn ordinary_ungranted_launch_remains_allowed() {
     assert_eq!(prepare(b"", b"", b"/bin/term", b"hello world"), Some(b"/bin/term".to_vec()));

@@ -683,6 +683,61 @@ enum Answer { Waiting, Cancelled, Chosen }
 static mut PICKS: [Option<Pick>; PROGRAM_ROWS] = [None; PROGRAM_ROWS];
 static mut PICK_TICKET: u32 = 0;
 static mut BINDINGS: [Option<Binding>; PROGRAM_ROWS] = [None; PROGRAM_ROWS];
+#[path = "binding_journal.rs"]
+mod binding_journal;
+static mut BINDING_PAGES: [binding_journal::Page; PROGRAM_ROWS] =
+    [const { binding_journal::Page::new() }; PROGRAM_ROWS];
+
+fn binding_page(index: usize) -> *mut binding_journal::Page {
+    unsafe { core::ptr::addr_of_mut!(BINDING_PAGES).cast::<binding_journal::Page>().add(index) }
+}
+
+fn remember_binding(index: usize, b: &Binding) {
+    let page = unsafe { &mut *binding_page(index) };
+    let target = program_target(index);
+    if sex_pdx::desktop_recording::ENABLED && target == sex_pdx::desktop_recording::TARGET { return; }
+    page.write(binding_journal::Record { target, task: b.task, system: b.system,
+        root: &b.root[..b.len], args: &b.args[..b.args_len], picked: &b.picked[..b.picked_len] });
+}
+
+fn restored_binding(r: binding_journal::Record<'_>) -> Option<Binding> {
+    if !r.root.starts_with(sex_pdx::program_store::DATA)
+        || r.root.len() > ROOT_MAX || r.args.len() > w::ARGS_MAX || r.picked.len() > PICKED_MAX {
+        return None;
+    }
+    let mut b = Binding { task: r.task, system: r.system, root: [0; ROOT_MAX], len: r.root.len(),
+        args: [0; w::ARGS_MAX], args_len: r.args.len(), picked: [0; PICKED_MAX], picked_len: r.picked.len() };
+    b.root[..b.len].copy_from_slice(r.root);
+    b.args[..b.args_len].copy_from_slice(r.args);
+    b.picked[..b.picked_len].copy_from_slice(r.picked);
+    // Losing Files also locks home and forgets its media mounts. A later mount at
+    // the same path may be another volume, including another person's home.
+    for prefix in [b"/home".as_slice(), b"/media".as_slice()] {
+        remove_grants(&mut b.args, &mut b.args_len, prefix);
+        remove_grants(&mut b.picked, &mut b.picked_len, prefix);
+    }
+    Some(b)
+}
+
+/// Register in catalog order, after the existing restricted and recorder KEEP pages.
+/// An older image with no binding records leaves its already-running clients unbound.
+pub fn recover_bindings() {
+    for i in 0..PROGRAM_ROWS {
+        let ptr = binding_page(i);
+        if !sex_pdx::crash_log::keep(ptr as u64, 1) { continue; }
+        let page = unsafe { &mut *ptr };
+        let target = program_target(i);
+        if crate::restricted_runtime::denied(target)
+            || (sex_pdx::desktop_recording::ENABLED && target == sex_pdx::desktop_recording::TARGET) {
+            page.clear();
+            continue;
+        }
+        let Some(r) = page.read(target, program_live) else { page.clear(); continue; };
+        let Some(b) = restored_binding(r) else { page.clear(); continue; };
+        unsafe { (*core::ptr::addr_of_mut!(BINDINGS))[i] = Some(b); }
+        sex_pdx::serial_record!("[files.program.recovered] target={} task={}", target, b.task);
+    }
+}
 /// The last program file read, by its base name, waiting for Shell to say where it runs.
 static mut LOADED: ([u8; 32], usize) = ([0; 32], 0);
 /// The program last read came from the system: the disk program store or `/bin/NAME`,
@@ -728,6 +783,7 @@ pub fn bind(target: u32, task: u32) {
     unsafe { READ_IO[w::PROGRAM_INDEX_BASE + index] = w::ReadIoStats::ZERO; }
     let loaded = unsafe { &mut *core::ptr::addr_of_mut!(LOADED) };
     let bindings = unsafe { &mut *core::ptr::addr_of_mut!(BINDINGS) };
+    unsafe { (*binding_page(index)).clear(); }
     if loaded.1 == 0 { bindings[index] = None; return; }
     let data = sex_pdx::program_store::DATA;
     let mut root = [0u8; ROOT_MAX];
@@ -764,34 +820,41 @@ pub fn bind(target: u32, task: u32) {
             if !grant_picked(b, &cwd[1..]) { sex_pdx::serial_record!("[files.pipe.cwd.denied] row={} why=full", index); }
         }
     }
+    if let Some(b) = &bindings[index] { remember_binding(index, b); }
     crate::console_relay::bound(launcher, index, target, task);
     unsafe { (*core::ptr::addr_of_mut!(PICKS))[index] = None; }
     sex_pdx::serial_record!("[files.program.bound] target={} task={} root={}", target, task, core::str::from_utf8(&root[..len]).unwrap_or("?"));
+}
+fn remove_grants(buf: &mut [u8], len: &mut usize, prefix: &[u8]) -> usize {
+    fn under(token: &[u8], prefix: &[u8]) -> bool {
+        token.strip_prefix(b"@").is_some_and(|p|
+            p.starts_with(prefix) && (p.len() == prefix.len() || p[prefix.len()] == b'/'))
+    }
+    if !buf[..*len].split(|b| *b == b' ').any(|t| under(t, prefix)) { return 0; }
+    let mut out = [0u8; PICKED_MAX];
+    let (mut n, mut gone) = (0usize, 0usize);
+    for token in buf[..*len].split(|b| *b == b' ').filter(|t| !t.is_empty()) {
+        if under(token, prefix) { gone += 1; continue; }
+        if n > 0 { out[n] = b' '; n += 1; }
+        out[n..n + token.len()].copy_from_slice(token);
+        n += token.len();
+    }
+    buf[..n].copy_from_slice(&out[..n]);
+    *len = n;
+    gone
 }
 /// A volume under `/media` went away (ejected or pulled out): every run loses the grants
 /// it held to `prefix` or anything inside it, so a stick that later mounts under the same
 /// name is not reachable through them. Returns how many grants were taken back.
 pub fn revoke_under(prefix: &[u8]) -> usize {
-    fn under(token: &[u8], prefix: &[u8]) -> bool {
-        token.len() > 1 && token[0] == b'@' && { let abs = &token[1..]; abs.starts_with(prefix) && (abs.len() == prefix.len() || abs[prefix.len()] == b'/') }
-    }
-    fn keep(buf: &mut [u8], len: &mut usize, prefix: &[u8]) -> usize {
-        let mut out = [0u8; PICKED_MAX];
-        let (mut n, mut gone) = (0usize, 0usize);
-        for token in buf[..*len].split(|b| *b == b' ').filter(|t| !t.is_empty()) {
-            if under(token, prefix) { gone += 1; continue; }
-            if n > 0 { out[n] = b' '; n += 1; }
-            out[n..n + token.len()].copy_from_slice(token);
-            n += token.len();
-        }
-        buf[..n].copy_from_slice(&out[..n]);
-        *len = n;
-        gone
-    }
     let bindings = unsafe { &mut *core::ptr::addr_of_mut!(BINDINGS) };
     let mut total = 0;
-    for b in bindings.iter_mut().flatten() {
-        total += keep(&mut b.args, &mut b.args_len, prefix) + keep(&mut b.picked, &mut b.picked_len, prefix);
+    for (index, binding) in bindings.iter_mut().enumerate() {
+        let Some(b) = binding else { continue; };
+        let gone = remove_grants(&mut b.args, &mut b.args_len, prefix)
+            + remove_grants(&mut b.picked, &mut b.picked_len, prefix);
+        if gone != 0 { remember_binding(index, b); }
+        total += gone;
     }
     // What any run was told about paths on that volume is stale now.
     forget_stats(None);
@@ -919,6 +982,7 @@ fn picker(program: Option<usize>, r: w::Request, path: &[u8], data: &mut [u8]) -
             }
             let Some(target) = bindings[row].as_mut() else { return (w::NOT_FOUND, 0) };
             if !grant_picked(target, abs) { return (w::NO_SPACE, 0); }
+            remember_binding(row, target);
             pick.answer = Answer::Chosen;
             sex_pdx::serial_record!("[files.pick.granted] row={} path={}", row, core::str::from_utf8(abs).unwrap_or("?"));
             (w::OK, 0)
@@ -967,6 +1031,7 @@ pub fn give(ticket: u64, rows: u64, hash: u64) {
     if bindings[s].is_none() { return refuse("source"); }
     let Some(b) = bindings[t].as_mut() else { return refuse("target") };
     if !grant_picked(b, &path[..n]) { return refuse("full"); }
+    remember_binding(t, b);
     sex_pdx::serial_record!("[files.dnd.given] from={} to={} path={}", source, target, core::str::from_utf8(&path[..n]).unwrap_or("?"));
 }
 /// The row is running, and running the very run Shell bound: the kernel names its task.
@@ -1772,6 +1837,7 @@ pub fn autofill_identity(subject:sex_pdx::autofill::Subject,part:usize)->u64{
 pub fn quarantine_program(target:u32)->bool {
     let Some(index)=program_index(target) else{return false};
     unsafe {
+        (*binding_page(index)).wipe();
         let bindings=&mut *core::ptr::addr_of_mut!(BINDINGS);
         if let Some(binding)=bindings[index].as_mut(){wipe_restricted_bytes(&mut binding.root);wipe_restricted_bytes(&mut binding.args);wipe_restricted_bytes(&mut binding.picked);binding.task=0;binding.len=0;binding.args_len=0;binding.picked_len=0;}
         bindings[index]=None;
