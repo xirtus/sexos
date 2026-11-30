@@ -10,7 +10,8 @@ use alloc::{
     vec::Vec,
 };
 
-const WORKERS: usize = 2;
+// Three.js DRACOLoader uses four persistent decoder workers.
+const WORKERS: usize = 4;
 const SOURCE_BYTES: usize = 1 << 20;
 const QUEUE_BYTES: usize = 8 << 20;
 const MESSAGE_BYTES: usize = 4 << 20;
