@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Classic scripts execute as private resources; fetch/XHR remain CORS restricted.
 Two real HTTP origins check public fetch/eval hooks, MIME/nosniff/CORP, changed or
-removed elements, navigation cancellation and actual Origin/Referer headers.
+removed elements, navigation cancellation and actual Origin/Referer headers. A late
+WebP thumbnail loads on both the top-level page and its iframe, without using the
+page fetch hook.
 """
 import argparse,hashlib,http.server,json,os,re,shutil,threading,time
 from pathlib import Path
 from quil_autosave_gate import boot
 ROOT=Path(__file__).resolve().parents[1]
+THUMBNAIL=ROOT/'crates/sex-image/tests/fixtures/gradient_lossy.webp'
 
 def main():
  p=argparse.ArgumentParser()
@@ -36,6 +39,26 @@ def main():
      const changed=document.createElement('script');changed.src='''+json.dumps(bbase)+'''+'/stale.js';document.head.appendChild(changed);changed.src='''+json.dumps(bbase)+'''+'/changed.js';
      const inline=document.createElement('script');inline.text="console.log('inline intrinsic')";document.head.appendChild(inline);
      </script>''').encode();mime='text/html';extra=[]
+   elif self.path=='/thumbnails':
+    body=('''<!doctype html><title>Late thumbnails</title><img id="assigned"><iframe src="/thumbnail-frame" width="240" height="160"></iframe><script>
+     const cdn='''+json.dumps(bbase)+''';
+     globalThis.fetch=()=>console.log('FAIL thumbnail fetch hook');
+     function check(img,label){img.onload=()=>console.log('thumbnail '+label,img.complete,img.naturalWidth,img.naturalHeight);}
+     const added=document.createElement('img');check(added,'inserted');
+     added.src=cdn+'/inserted.webp';document.body.appendChild(added);
+     const duplicate=document.createElement('img');
+     duplicate.src=added.src;document.body.appendChild(duplicate);
+     const assigned=document.querySelector('#assigned');check(assigned,'assigned');
+     setTimeout(()=>{assigned.src=cdn+'/assigned.webp';},100);
+     </script>''').encode();mime='text/html';extra=[]
+   elif self.path=='/thumbnail-frame':
+    body=('''<!doctype html><title>Frame</title><script>
+     const img=new Image();
+     img.onload=()=>console.log('thumbnail frame',img.complete,img.naturalWidth,img.naturalHeight);
+     img.src='''+json.dumps(bbase+'/frame.webp')+''';document.body.appendChild(img);
+     </script>''').encode();mime='text/html';extra=[]
+   elif self.path in ('/inserted.webp','/assigned.webp','/frame.webp'):
+    body=THUMBNAIL.read_bytes();mime='image/webp';extra=[]
    elif self.path=='/cancel':body=('''<!doctype html><script>const s=document.createElement('script');s.src='''+json.dumps(bbase)+'''+'/old-page.js';document.head.appendChild(s);location.href='/next';</script>''').encode();mime='text/html';extra=[]
    elif self.path=='/next':body=b"<!doctype html><h1>New page</h1><script>console.log('navigation clean',typeof classicRuns);</script>";mime='text/html';extra=[]
    elif self.path=='/good.js':body=b"globalThis.classicRuns=(globalThis.classicRuns||0)+1; document.body.setAttribute('data-classic','ran'); console.log('classic body',document.currentScript.id);";mime='application/javascript';extra=[('X-Content-Type-Options','nosniff')]
@@ -81,6 +104,13 @@ def main():
   assert {r['origin'] for r in good}=={None,abase},good
   assert all(r['referer']==abase+'/' for r in good),good
   assert not any(r['path'] in ('/removed.js','/stale.js','/changed.js') for r in seen),seen
+  close(start);start=len(t());command(f'run +net kaleidoscope {abase}/thumbnails')
+  for label in ('inserted','assigned','frame'):
+   g['wait'](rf'\[web.console\] level=0 thumbnail {label} true [1-9]\d* [1-9]\d*\r?\n',start,120)
+  thumbnails=[r for r in seen if r['path'] in ('/inserted.webp','/assigned.webp','/frame.webp')]
+  assert sorted(r['path'] for r in thumbnails)==['/assigned.webp','/frame.webp','/inserted.webp'],thumbnails
+  assert all(r['port']==servers[1].server_address[1] and r['origin'] is None and r['referer']==abase+'/' for r in thumbnails),thumbnails
+  assert '[web.console] level=0 FAIL' not in t()[start:]
   close(start);start=len(t());command(f'run +net kaleidoscope {abase}/cancel')
   g['wait'](r'\[web.console\] level=0 navigation clean undefined\r?\n',start,300)
   assert not any(r['path']=='/old-page.js' for r in seen),seen
