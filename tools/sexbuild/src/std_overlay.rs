@@ -13,7 +13,7 @@ use crate::os;
 use crate::sha256::Sha256;
 
 const PATHS_ANCHOR: &str = "            pub use super::hermit::{getcwd, temp_dir};\n            pub use super::unsupported::{chdir, SplitPaths, split_paths, JoinPathsError, join_paths, current_exe, home_dir};";
-const PATHS_ARM: &str = "            // SexOS: the working folder (patches/rust-std/paths_sexos.rs).\n            pub use super::hermit::{chdir, getcwd, temp_dir};\n            pub use super::unsupported::{SplitPaths, split_paths, JoinPathsError, join_paths, current_exe, home_dir};";
+const PATHS_ARM: &str = "            // SexOS: the working folder (patches/rust-std/paths_sexos.rs).\n            pub use super::hermit::{chdir, getcwd, temp_dir, SplitPaths, split_paths, JoinPathsError, join_paths};\n            pub use super::unsupported::{current_exe, home_dir};";
 
 const PROCESS_ANCHOR: &str =
     "    _ => {\n        mod unsupported;\n        use unsupported as imp;\n    }";
@@ -116,4 +116,26 @@ pub fn prepare_sex_std_source(root: &Path, custom_out: Option<&Path>) -> Result<
 
     fs::write(&mark, &stamp).map_err(|e| e.to_string())?;
     Ok(library)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PATHS_ARM;
+
+    #[test]
+    fn hermit_path_exports_match_python_overlay() {
+        let python = include_str!("../../../scripts/sex_std_source.py");
+        let python_arm = python
+            .split_once("PATHS_ARM='''")
+            .expect("Python path arm")
+            .1
+            .split_once("'''")
+            .expect("Python path arm terminator")
+            .0;
+        assert_eq!(PATHS_ARM, python_arm);
+        assert!(PATHS_ARM.contains(
+            "super::hermit::{chdir, getcwd, temp_dir, SplitPaths, split_paths, JoinPathsError, join_paths}"
+        ));
+        assert!(PATHS_ARM.contains("super::unsupported::{current_exe, home_dir}"));
+    }
 }
