@@ -81,13 +81,26 @@ impl Store {
             self.behind=Rows::NONE;
             for offset in self.len()..self.span_len(){unsafe{core::ptr::write_volatile(self.pointer(candidate).add(offset),0);}}
         }
-        Some(Preparation{store:self,candidate,next_generation,full,committed:false})
+        Some(Preparation{store:self,candidate,next_generation,full,committed:false,within:None})
     }
     /// Cleanup removes both visible payloads and page padding. The generation
     /// is not reset: a later publication cannot reuse an old generation value.
     pub fn scrub(&mut self){self.front=None;self.erase(0);self.erase(1);self.behind=self.all_rows();}
     #[cfg(test)]
     pub(crate) fn set_generation_for_test(&mut self,value:u64){self.generation=value;}
+}
+
+/// changed_rows, looking only at rows `within`: the caller drew nowhere else, so
+/// every other row still equals the front it was copied from. A cursor-only frame
+/// compares its few cursor rows instead of reading both whole frames.
+pub fn changed_rows_within(a:&[u32],b:&[u32],width:usize,within:Rows)->Rows{
+    if width==0||a.len()!=b.len(){return changed_rows(a,b,width);}
+    let height=a.len()/width;
+    let (first,end)=(within.first.min(height),within.end.min(height));
+    let row=|y:usize|y*width..(y+1)*width;
+    let Some(first)=(first..end).find(|&y|a[row(y)]!=b[row(y)])else{return Rows::NONE};
+    let last=(first..end).rev().find(|&y|a[row(y)]!=b[row(y)]).unwrap_or(first);
+    Rows{first,end:last+1}
 }
 
 /// First and one-past-last rows where two frames of `width` differ.
@@ -106,6 +119,8 @@ pub struct Preparation<'a>{
     next_generation:u64,
     full:bool,
     committed:bool,
+    /// Rows the frame may differ from the front in (a partial frame only).
+    within:Option<Rows>,
 }
 impl Preparation<'_>{
     /// Raw drawing requires the caller's unsafe writes to remain within len and
@@ -113,12 +128,17 @@ impl Preparation<'_>{
     pub fn target(&mut self)->Target<'_>{
         Target{pointer:self.store.pointer(self.candidate),layout:self.store.layout(),_borrow:PhantomData}
     }
+    /// The raster wrote only inside `rows`; a partial commit compares just those.
+    pub fn limit_rows(&mut self,rows:Rows){if !self.full{self.within=Some(rows);}}
     pub fn commit(mut self,publish:impl FnOnce(Publication<'_>)->bool)->bool{
         let store=&*self.store;
         let pixels=unsafe{core::slice::from_raw_parts(store.pointer(self.candidate),store.len())};
         // A full preparation erased the candidate; the output may show anything.
         let previous=if self.full{None}else{store.front_pixels()};
-        let rows=match previous{Some(old)=>changed_rows(pixels,old,store.layout().width()),None=>store.all_rows()};
+        let rows=match(previous,self.within){
+            (Some(old),Some(within))=>changed_rows_within(pixels,old,store.layout().width(),within),
+            (Some(old),None)=>changed_rows(pixels,old,store.layout().width()),
+            (None,_)=>store.all_rows()};
         if !publish(Publication{pixels,previous,rows}){return false;}
         // The old front now lags the new one exactly where this frame changed it.
         let behind=if previous.is_some(){rows}else{store.all_rows()};
