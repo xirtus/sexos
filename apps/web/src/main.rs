@@ -2458,11 +2458,30 @@ impl Browser {
     fn serve_fetches(&mut self) {
         let budget = sex_pdx::get_ticks() + FETCH_BUDGET_MS;
         loop {
-            let asked = match &mut self.doc {
-                Doc::Scripted(s) => core::mem::take(&mut s.page_mut().fetches),
+            let (asked, aborts) = match &mut self.doc {
+                Doc::Scripted(s) => {
+                    let page = s.page_mut();
+                    (core::mem::take(&mut page.fetches), core::mem::take(&mut page.fetch_aborts))
+                }
                 _ => { self.cancel_fetches(); return; }
             };
+            for id in &aborts {
+                if let Some(i) = self.fetch_waiting.iter().position(|p| p.classic.is_none() && p.id == *id) {
+                    let p = self.fetch_waiting.remove(i);
+                    sex_pdx::serial_record!("[web.fetch.abort] id={} phase=queued ticks={}", p.id, sex_pdx::get_ticks() - p.since);
+                }
+                if let Some(i) = self.fetch_going.iter().position(|(p, _)| p.classic.is_none() && p.id == *id) {
+                    let (p, mut exchange) = self.fetch_going.remove(i);
+                    sex_pdx::serial_record!("[web.fetch.abort] id={} phase={} received={} queue_ms={} active_ms={}",
+                        p.id, exchange.phase(), exchange.received(), p.begun.saturating_sub(p.since), sex_pdx::get_ticks() - p.begun);
+                    exchange.cancel(&mut self.window);
+                }
+            }
             for ask in asked {
+                if aborts.contains(&ask.id) {
+                    sex_pdx::serial_record!("[web.fetch.abort] id={} phase=before-start", ask.id);
+                    continue;
+                }
                 match self.local(&ask) {
                     Ok(r) => { if !self.answer(&ask.id, &ask.method, &ask.url, sex_pdx::get_ticks(), r) { self.cancel_fetches(); return; } }
                     Err(p) => self.fetch_waiting.push(p),
