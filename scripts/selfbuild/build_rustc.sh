@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TARGET=x86_64-sex-std
+SOURCE_DATE=2026-07-22
+SOURCE_COMMIT=0e29c21d93abc9bdc330182be1fbd33cfd5fee68
+SOURCE_SHA256=2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b
+SOURCE_URL="https://static.rust-lang.org/dist/$SOURCE_DATE/rustc-nightly-src.tar.xz"
+WORK_DIR="${SEXOS_RUSTC_WORK_DIR:-$ROOT_DIR/target/selfbuild/rustc}"
+PREPARE_ONLY=0
+DRY_RUN=0
+
+usage() {
+  echo "Usage: $0 [--prepare-only | --dry-run] [--work-dir DIR]" >&2
+}
+while (($#)); do
+  case "$1" in
+    --prepare-only) PREPARE_ONLY=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --work-dir) [[ $# -ge 2 ]] || { usage; exit 2; }; WORK_DIR="$2"; shift 2 ;;
+    *) usage; exit 2 ;;
+  esac
+done
+((PREPARE_ONLY + DRY_RUN <= 1)) || { usage; exit 2; }
+
+command -v python3 >/dev/null || { echo 'python3 is required' >&2; exit 1; }
+command -v curl >/dev/null || { echo 'curl is required' >&2; exit 1; }
+command -v rustc >/dev/null || { echo 'the pinned rustc is required' >&2; exit 1; }
+ACTUAL_COMMIT="$(rustc -vV | sed -n 's/^commit-hash: //p')"
+[[ "$ACTUAL_COMMIT" == "$SOURCE_COMMIT" ]] || {
+  echo "rustc pin mismatch: expected $SOURCE_COMMIT, found $ACTUAL_COMMIT" >&2
+  exit 1
+}
+
+mkdir -p "$WORK_DIR"
+ARCHIVE="$WORK_DIR/rustc-nightly-src.tar.xz"
+SOURCE_DIR="$WORK_DIR/rustc-nightly-src"
+if [[ ! -f "$ARCHIVE" ]]; then
+  curl -fL --retry 3 --output "$ARCHIVE.part" "$SOURCE_URL"
+  mv "$ARCHIVE.part" "$ARCHIVE"
+fi
+python3 - "$ARCHIVE" "$SOURCE_SHA256" <<'PY'
+import hashlib, sys
+path, expected = sys.argv[1:]
+h = hashlib.sha256()
+with open(path, 'rb') as source:
+    for block in iter(lambda: source.read(1024 * 1024), b''):
+        h.update(block)
+if h.hexdigest() != expected:
+    raise SystemExit(f'{path}: SHA-256 mismatch: {h.hexdigest()} != {expected}')
+PY
+
+# The official source archive is the source of truth for this nightly. The matching
+# rust-lang/rust GitHub commit is not presently fetchable; never substitute HEAD.
+if [[ ! -f "$SOURCE_DIR/.sexos-source-sha256" ]]; then
+  rm -rf "$SOURCE_DIR"
+  tar -xJf "$ARCHIVE" -C "$WORK_DIR"
+  printf '%s\n' "$SOURCE_SHA256" > "$SOURCE_DIR/.sexos-source-sha256"
+fi
+[[ "$(cat "$SOURCE_DIR/.sexos-source-sha256")" == "$SOURCE_SHA256" ]] || {
+  echo "$SOURCE_DIR was prepared with a different source archive" >&2
+  exit 1
+}
+
+shopt -s nullglob
+for patch in "$ROOT_DIR"/patches/rustc-sexos/*.patch; do
+  if patch -d "$SOURCE_DIR" -p1 --forward --batch --dry-run < "$patch" >/dev/null 2>&1; then
+    patch -d "$SOURCE_DIR" -p1 --forward --batch < "$patch"
+  elif ! patch -d "$SOURCE_DIR" -p1 --reverse --batch --dry-run < "$patch" >/dev/null 2>&1; then
+    echo "Cannot apply or verify $patch against the pinned Rust source" >&2
+    exit 1
+  fi
+done
+
+# Bootstrap needs SexOS's std::process and path implementations in the source it
+# compiles. Reuse the existing, pinned overlay; keep B1's fixes in those files.
+python3 - "$SOURCE_DIR" "$ROOT_DIR" <<'PY'
+from pathlib import Path
+import sys
+source, root = map(Path, sys.argv[1:])
+process = source / 'library/std/src/sys/process/mod.rs'
+paths = source / 'library/std/src/sys/paths/mod.rs'
+old = '''    _ => {
+        mod unsupported;
+        use unsupported as imp;
+    }'''
+new = '''    target_os = "hermit" => {
+        mod sexos;
+        use sexos as imp;
+    }
+'''
+text = process.read_text()
+if new not in text:
+    if text.count(old) != 1:
+        raise SystemExit(f'{process}: std process anchor changed')
+    process.write_text(text.replace(old, new + old))
+(process.parent / 'sexos.rs').write_bytes((root / 'patches/rust-std/process_sexos.rs').read_bytes())
+old = '''            pub use super::hermit::{getcwd, temp_dir};
+            pub use super::unsupported::{chdir, SplitPaths, split_paths, JoinPathsError, join_paths, current_exe, home_dir};'''
+new = '''            pub use super::hermit::{chdir, getcwd, temp_dir};
+            pub use super::unsupported::{SplitPaths, split_paths, JoinPathsError, join_paths, current_exe, home_dir};'''
+text = paths.read_text()
+if new not in text:
+    if text.count(old) != 1:
+        raise SystemExit(f'{paths}: std paths anchor changed')
+    paths.write_text(text.replace(old, new))
+(paths.parent / 'hermit.rs').write_bytes((root / 'patches/rust-std/paths_sexos.rs').read_bytes())
+PY
+
+HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
+cp "$ROOT_DIR/x86_64-sex-std.json" "$WORK_DIR/$TARGET.json"
+cat > "$SOURCE_DIR/config.toml" <<EOF
+change-id = "ignore"
+
+[build]
+build = "$HOST_TRIPLE"
+host = ["$HOST_TRIPLE", "$TARGET"]
+target = ["$HOST_TRIPLE", "$TARGET"]
+extended = false
+
+[rust]
+channel = "nightly"
+download-rustc = false
+codegen-backends = ["cranelift"]
+lld = false
+rpath = false
+
+[target.$TARGET]
+crt-static = true
+codegen-backends = ["cranelift"]
+EOF
+
+echo "Pinned Rust source prepared at $SOURCE_DIR"
+echo "SexOS target specification at $WORK_DIR/$TARGET.json"
+if ((PREPARE_ONLY)); then exit 0; fi
+export RUST_TARGET_PATH="$WORK_DIR"
+cd "$SOURCE_DIR"
+if ((DRY_RUN)); then
+  exec python3 x.py build --dry-run --stage 2 compiler/rustc
+fi
+exec python3 x.py build --stage 2 compiler/rustc
