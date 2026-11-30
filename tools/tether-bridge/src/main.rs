@@ -2,7 +2,7 @@
 //! `tether-bridge`: Host-side Antigravity ACP + SexOS MCP bridge.
 //!
 //! Usage:
-//!   tether-bridge serve [--port 7178] [--control-port 7179] [--pin 123456 | --no-auth] [--acp-cmd "agy acp" | --mock-acp]
+//!   tether-bridge serve [--bind 0.0.0.0] [--port 7178] [--control-port 7179] [--pin 123456 | --no-auth] [--acp-cmd "agy acp" | --mock-acp]
 //!                       [--agent antigravity|claude|codex|deepseek] [--claude-cmd CMD] [--codex-cmd CMD] [--deepseek-cmd PATH] [--workdir DIR]
 //!   tether-bridge mcp [--control-port 7179] [--caller NAME]
 //!   tether-bridge status [--control-port 7179]
@@ -17,6 +17,7 @@ mod lease;
 mod mcp;
 
 use std::env;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process;
 use tether_proto::frame::{DEFAULT_CONTROL_PORT, DEFAULT_PORT};
 
@@ -26,6 +27,7 @@ fn print_help() {
          \n\
          Subcommands:\n\
            serve        Listen for SexOS `apps/tether` connections, bridge `agy acp`, and serve local MCP/CLI control\n\
+                        --bind IP limits the listener (default 0.0.0.0)\n\
                         --deepseek-cmd PATH selects the host Claude–DeepSeek launcher\n\
            mcp          Run MCP JSON-RPC 2.0 over stdio for any MCP agent (Claude Code, Antigravity/Gemini, Codex)\n\
            status       Query connected SexOS status from running `serve` daemon\n\
@@ -49,6 +51,7 @@ fn main() {
     }
 
     let mut port = DEFAULT_PORT;
+    let mut bind_ip = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
     let mut control_port = DEFAULT_CONTROL_PORT;
     let mut pin: Option<String> = None;
     let mut no_auth = false;
@@ -65,6 +68,14 @@ fn main() {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--bind" => {
+                let Some(ip) = args.get(i + 1).and_then(|arg| arg.parse().ok()) else {
+                    eprintln!("tether-bridge: --bind requires an IPv4 or IPv6 address");
+                    process::exit(1);
+                };
+                bind_ip = ip;
+                i += 2;
+            }
             "--port" if i + 1 < args.len() => {
                 port = args[i + 1].parse().unwrap_or(DEFAULT_PORT);
                 i += 2;
@@ -129,7 +140,7 @@ fn main() {
                 Some(pin.unwrap_or_else(bridge::generate_pin))
             };
             bridge::run_serve(bridge::BridgeConfig {
-                listen_addr: format!("0.0.0.0:{}", port),
+                listen_addr: SocketAddr::new(bind_ip, port).to_string(),
                 control_addr,
                 pin: final_pin,
                 acp_cmd,

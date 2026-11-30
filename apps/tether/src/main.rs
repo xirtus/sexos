@@ -861,6 +861,9 @@ impl TetherApp {
             AcpIncoming::Error { message, .. } => {
                 self.chats[agent].prompt_pending = false;
                 self.chats[agent].push(format!("[err] {}", message));
+                if agent == self.agent {
+                    self.status_line = String::from("Agent request failed");
+                }
             }
             AcpIncoming::Raw(_) => {}
         }

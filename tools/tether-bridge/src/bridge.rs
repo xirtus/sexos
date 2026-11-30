@@ -663,6 +663,15 @@ fn acp_text_chunk(session: &str, text: &str) -> Frame {
     ).as_bytes())
 }
 
+fn acp_turn_error(id: u64, message: &str) -> Frame {
+    let json = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": -32000, "message": message },
+    });
+    Frame::acp(json.to_string().as_bytes())
+}
+
 /// What the Codex agent is told about where it is (sent with its first message).
 const CODEX_CONTEXT: &str = "You are Codex, connected from the SexOS Tether app (a native SexOS GUI) through tether-bridge on the developer's host. SexOS is a pure-Rust single-address-space microkernel OS, not Unix/POSIX. Act on the live SexOS machine only through the sexos-tether MCP tools (sysinfo, logs, fs_read/fs_write, exec, console for system commands such as update, restart and hw, hotswap, screenshot, ota_push); the person at SexOS gates them with the capability tier (Observe/Dev/Full Control) and the F12 kill switch, and SexOS refuses disk and boot writes from remote callers. Keep replies short: they show in a small chat pane on SexOS.";
 
@@ -784,12 +793,15 @@ impl AcpBackend {
                     "stream-json",
                     "--output-format",
                     "stream-json",
-                    "--dangerously-skip-permissions",
+                    "--sandbox",
                     "--print=",
                 ])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::inherit());
+                if let Some(dir) = &cfg.workdir {
+                    cmd.current_dir(dir);
+                }
                 match cmd.spawn() {
                     Ok(mut child) => {
                         eprintln!("tether-bridge: spawned real Antigravity backend: {}", agy_bin);
@@ -862,26 +874,25 @@ impl AcpBackend {
                                                 }
                                             }
                                         }
-                                        if let Some(err) = json_get_str(trimmed, "error") {
-                                            if !err.is_empty() {
-                                                let msg = format!(
-                                                    "{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":-32000,\"message\":\"{}\"}}}}",
-                                                    json_escape(&err)
-                                                );
-                                                let _ = tx_reader.send(Frame::acp(msg.as_bytes()));
-                                            }
-                                        }
-                                        let pid = prompt_id_reader.load(Ordering::SeqCst);
+                                        let pid = prompt_id_reader.swap(0, Ordering::SeqCst);
                                         if pid > 0 {
-                                            let done = format!(
-                                                "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"stopReason\":\"end_turn\"}}}}",
-                                                pid
-                                            );
-                                            let _ = tx_reader.send(Frame::acp(done.as_bytes()));
+                                            if let Some(error) = json_get_str(trimmed, "error").filter(|error| !error.is_empty()) {
+                                                let _ = tx_reader.send(acp_turn_error(pid, &error));
+                                            } else {
+                                                let done = format!(
+                                                    "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"stopReason\":\"end_turn\"}}}}",
+                                                    pid
+                                                );
+                                                let _ = tx_reader.send(Frame::acp(done.as_bytes()));
+                                            }
                                         }
                                     }
                                     _ => {}
                                 }
+                            }
+                            let id = prompt_id_reader.swap(0, Ordering::SeqCst);
+                            if id != 0 {
+                                let _ = tx_reader.send(acp_turn_error(id, "Antigravity disconnected before completing the turn."));
                             }
                         });
                         return Self::AgyStream {
@@ -892,13 +903,16 @@ impl AcpBackend {
                         };
                     }
                     Err(e) => {
-                        eprintln!("tether-bridge: failed to spawn {}: {}; falling back to mock ACP", agy_bin, e);
+                        eprintln!("tether-bridge: failed to spawn {}: {}", agy_bin, e);
                     }
                 }
             }
         }
         if cfg.acp_cmd.is_empty() {
-            return Self::Mock { out_tx, agent: String::from("antigravity") };
+            return Self::Unavailable {
+                out_tx,
+                message: String::from("No Antigravity ACP backend is configured."),
+            };
         }
         let mut cmd = Command::new(&cfg.acp_cmd[0]);
         cmd.env_remove(FAX_KEY_ENV);
@@ -926,11 +940,9 @@ impl AcpBackend {
                 Self::Subprocess { child, stdin }
             }
             Err(e) => {
-                eprintln!(
-                    "tether-bridge: failed to spawn ACP backend {:?} ({}); falling back to mock ACP",
-                    cfg.acp_cmd, e
-                );
-                Self::Mock { out_tx, agent: String::from("antigravity") }
+                let message = format!("Could not start the Antigravity ACP backend: {}", e);
+                eprintln!("tether-bridge: {}", message);
+                Self::Unavailable { out_tx, message }
             }
         }
     }
@@ -940,7 +952,6 @@ impl AcpBackend {
             Self::CodexExec { out_tx, base, workdir, thread, running } => {
                 let method = json_get_str(json, "method").unwrap_or_default();
                 let id = json_get_u64(json, "id").unwrap_or(1);
-                let end = |tx: &mpsc::Sender<Frame>, id: u64| { let _ = tx.send(Frame::acp(format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"stopReason\":\"end_turn\"}}}}", id).as_bytes())); };
                 match method.as_str() {
                     "initialize" => {
                         let reply = format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":1,\"agentInfo\":{{\"name\":\"Codex\",\"version\":\"codex-cli\"}}}}}}", id);
@@ -953,14 +964,11 @@ impl AcpBackend {
                     }
                     "session/prompt" => {
                         let prompt = json_get_str(json, "text").unwrap_or_default();
-                        eprintln!("tether-bridge: [SexOS -> Codex] {}", prompt);
+                        eprintln!("tether-bridge: prompt sent to Codex");
                         let mut slot = running.lock().unwrap();
-                        if let Some(child) = slot.as_mut() {
-                            if matches!(child.try_wait(), Ok(None)) {
-                                let _ = out_tx.send(acp_text_chunk("codex-live", "[bridge] Codex is still answering the last message; wait for it to finish."));
-                                end(out_tx, id);
-                                return;
-                            }
+                        if slot.is_some() {
+                            let _ = out_tx.send(acp_turn_error(id, "Codex is still answering the last message."));
+                            return;
                         }
                         let mut cmd = Command::new(&base[0]);
                         cmd.env_remove(FAX_KEY_ENV);
@@ -977,12 +985,13 @@ impl AcpBackend {
                                 let stderr = child.stderr.take().expect("codex stderr");
                                 let tx = out_tx.clone();
                                 let th = Arc::clone(thread);
-                                thread::spawn(move || codex_reader(stdout, stderr, tx, th, id));
+                                let active = Arc::clone(running);
                                 *slot = Some(child);
+                                thread::spawn(move || codex_reader(stdout, stderr, tx, th, active, id));
                             }
                             Err(e) => {
-                                let _ = out_tx.send(acp_text_chunk("codex-live", &format!("[bridge] could not start Codex ({}): {}", base[0], e)));
-                                end(out_tx, id);
+                                let message = format!("Could not start Codex: {}", e);
+                                let _ = out_tx.send(acp_turn_error(id, &message));
                             }
                         }
                     }
@@ -1006,9 +1015,11 @@ impl AcpBackend {
                         last_prompt_id.store(id, Ordering::SeqCst);
                         eprintln!("tether-bridge: prompt sent to {}", profile.name);
                         let line = format!("{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"{}\"}}}}", json_escape(&prompt));
-                        if writeln!(stdin, "{}", line).and_then(|_| stdin.flush()).is_err() {
-                            let _ = out_tx.send(acp_text_chunk(profile.session, &format!("[bridge] {} has exited. Stop and start it to reconnect.", profile.name)));
-                            let _ = out_tx.send(Frame::acp(format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"stopReason\":\"end_turn\"}}}}", id).as_bytes()));
+                        if writeln!(stdin, "{}", line).and_then(|_| stdin.flush()).is_err()
+                            && last_prompt_id.swap(0, Ordering::SeqCst) != 0
+                        {
+                            let message = format!("{} has exited. Stop and start it to reconnect.", profile.name);
+                            let _ = out_tx.send(acp_turn_error(id, &message));
                         }
                     }
                     _ => {}
@@ -1040,13 +1051,16 @@ impl AcpBackend {
                     "session/prompt" => {
                         let prompt = json_get_str(json, "text").unwrap_or_default();
                         last_prompt_id.store(id, Ordering::SeqCst);
-                        eprintln!("tether-bridge: [SexOS -> Antigravity] {}", prompt);
+                        eprintln!("tether-bridge: prompt sent to Antigravity");
                         let ndjson = format!(
                             "{{\"event\":\"user\",\"message\":{{\"content\":\"{}\"}}}}",
                             json_escape(&prompt)
                         );
-                        let _ = writeln!(stdin, "{}", ndjson);
-                        let _ = stdin.flush();
+                        if writeln!(stdin, "{}", ndjson).and_then(|_| stdin.flush()).is_err()
+                            && last_prompt_id.swap(0, Ordering::SeqCst) != 0
+                        {
+                            let _ = out_tx.send(acp_turn_error(id, "Antigravity has exited. Stop and start it to reconnect."));
+                        }
                     }
                     _ => {}
                 }
@@ -1122,7 +1136,14 @@ impl Drop for AcpBackend {
 /// Turns one `codex exec --json` run's events into ACP updates: agent messages as
 /// message chunks, MCP tool calls as tool-call updates, the turn's end as the prompt's
 /// answer (exactly once, also when the run dies early).
-fn codex_reader(stdout: std::process::ChildStdout, stderr: std::process::ChildStderr, tx: mpsc::Sender<Frame>, thread: Arc<Mutex<Option<String>>>, prompt_id: u64) {
+fn codex_reader(
+    stdout: std::process::ChildStdout,
+    stderr: std::process::ChildStderr,
+    tx: mpsc::Sender<Frame>,
+    thread: Arc<Mutex<Option<String>>>,
+    running: Arc<Mutex<Option<Child>>>,
+    prompt_id: u64,
+) {
     // Codex prints why it could not run (bad model, unknown thread...) on stderr, not as
     // an event: keep its last line for the chat if the turn never ends properly.
     let last_err = Arc::new(Mutex::new(String::new()));
@@ -1133,7 +1154,7 @@ fn codex_reader(stdout: std::process::ChildStdout, stderr: std::process::ChildSt
         }
     });
     let reader = BufReader::new(stdout);
-    let mut ended = false;
+    let mut outcome = None;
     let done = |tx: &mpsc::Sender<Frame>| { let _ = tx.send(Frame::acp(format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"stopReason\":\"end_turn\"}}}}", prompt_id).as_bytes())); };
     for line in reader.lines().map_while(Result::ok) {
         let line = line.trim();
@@ -1158,65 +1179,73 @@ fn codex_reader(stdout: std::process::ChildStdout, stderr: std::process::ChildSt
             "item.completed" if item_ty == "agent_message" => {
                 if let Some(text) = json_get_str(item, "text").filter(|t| !t.is_empty()) { let _ = tx.send(acp_text_chunk("codex-live", &text)); }
             }
-            "turn.completed" if !ended => { ended = true; done(&tx); }
-            "turn.failed" | "error" if !ended => {
+            "turn.completed" if outcome.is_none() => outcome = Some(Ok(())),
+            "error" if outcome.is_none() => {
                 let why = json_get_str(line, "message").unwrap_or_else(|| String::from("Codex reported an error"));
                 let _ = tx.send(acp_text_chunk("codex-live", &format!("[codex] {}", why)));
-                if ty == "turn.failed" { ended = true; done(&tx); }
+            }
+            "turn.failed" if outcome.is_none() => {
+                let why = json_get_str(line, "message").unwrap_or_else(|| String::from("Codex reported an error"));
+                outcome = Some(Err(why));
             }
             _ => {}
         }
     }
-    if !ended {
-        let _ = err_reader.join();
-        let why = last_err.lock().unwrap().clone();
-        let why = if why.is_empty() { String::from("Codex stopped without answering.") } else { why };
-        let _ = tx.send(acp_text_chunk("codex-live", &format!("[codex] {}", why)));
-        done(&tx);
+    let _ = err_reader.join();
+    let Some(mut child) = running.lock().unwrap().take() else { return; };
+    let _ = child.wait();
+    match outcome {
+        Some(Ok(())) => done(&tx),
+        Some(Err(why)) => { let _ = tx.send(acp_turn_error(prompt_id, &why)); }
+        None => {
+            let why = last_err.lock().unwrap();
+            let message = if why.is_empty() { "Codex stopped without answering." } else { &why };
+            let _ = tx.send(acp_turn_error(prompt_id, message));
+        }
     }
 }
 
 /// Turns Claude Code's stream-json events into ACP updates: text deltas as message
 /// chunks, tool uses as tool-call updates, the turn's result as the prompt's answer.
-fn claude_reader(stdout: std::process::ChildStdout, tx: mpsc::Sender<Frame>, prompt_id: Arc<AtomicU64>, profile: ClaudeProfile) {
+fn claude_reader(stdout: impl Read, tx: mpsc::Sender<Frame>, prompt_id: Arc<AtomicU64>, profile: ClaudeProfile) {
     let reader = BufReader::new(stdout);
     let mut streamed = false;
     for line in reader.lines().map_while(Result::ok) {
-        let line = line.trim();
-        if line.is_empty() { continue; }
-        let ty = json_get_str(line, "type").unwrap_or_default();
-        let frames: Vec<Frame> = match ty.as_str() {
-            "stream_event" if line.contains("\"text_delta\"") => {
-                let text = line.find("\"delta\"").and_then(|at| json_get_str(&line[at..], "text")).unwrap_or_default();
-                if text.is_empty() { Vec::new() } else { streamed = true; vec![acp_text_chunk(profile.session, &text)] }
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) else { continue; };
+        let frames: Vec<Frame> = match event["type"].as_str().unwrap_or_default() {
+            "stream_event" if event["event"]["delta"]["type"] == "text_delta" => {
+                let text = event["event"]["delta"]["text"].as_str().unwrap_or_default();
+                if text.is_empty() { Vec::new() } else { streamed = true; vec![acp_text_chunk(profile.session, text)] }
             }
             "assistant" => {
                 let mut out = Vec::new();
-                let mut rest = line;
-                while let Some(at) = rest.find("\"type\":\"tool_use\"") {
-                    let block = &rest[at..];
-                    let name = json_get_str(block, "name").unwrap_or_else(|| String::from("tool"));
-                    let tid = json_get_str(block, "id").unwrap_or_default();
+                let blocks = event["message"]["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+                for block in blocks.iter().filter(|block| block["type"] == "tool_use") {
+                    let name = block["name"].as_str().unwrap_or("tool");
+                    let tid = block["id"].as_str().unwrap_or_default();
                     eprintln!("tether-bridge: [{} tool] {}", profile.caller, name);
                     out.push(Frame::acp(format!(
                         "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"{}\",\"update\":{{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"{}\",\"title\":\"{}\",\"status\":\"running\"}}}}}}",
-                        profile.session, json_escape(&tid), json_escape(&name)
+                        profile.session, json_escape(tid), json_escape(name)
                     ).as_bytes()));
-                    rest = &block[20..];
                 }
                 out
             }
             "result" => {
                 let mut out = Vec::new();
-                if !streamed {
-                    if let Some(text) = json_get_str(line, "result").filter(|t| !t.is_empty()) { out.push(acp_text_chunk(profile.session, &text)); }
-                }
-                if line.contains("\"is_error\":true") {
-                    let why = json_get_str(line, "result").or_else(|| json_get_str(line, "subtype")).unwrap_or_else(|| format!("{} reported an error", profile.name));
-                    out.push(Frame::acp(format!("{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":-32000,\"message\":\"{}\"}}}}", json_escape(&why)).as_bytes()));
-                }
                 let pid = prompt_id.swap(0, Ordering::SeqCst);
-                if pid > 0 { out.push(Frame::acp(format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"stopReason\":\"end_turn\"}}}}", pid).as_bytes())); }
+                if pid != 0 {
+                    let text = event["result"].as_str().filter(|text| !text.is_empty());
+                    if event["is_error"].as_bool() == Some(true) {
+                        let why = text.or_else(|| event["subtype"].as_str()).unwrap_or("The provider reported an error.");
+                        out.push(acp_turn_error(pid, why));
+                    } else {
+                        if let Some(text) = text.filter(|_| !streamed) {
+                            out.push(acp_text_chunk(profile.session, text));
+                        }
+                        out.push(Frame::acp(format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"stopReason\":\"end_turn\"}}}}", pid).as_bytes()));
+                    }
+                }
                 streamed = false;
                 out
             }
@@ -1229,8 +1258,7 @@ fn claude_reader(stdout: std::process::ChildStdout, tx: mpsc::Sender<Frame>, pro
     let id = prompt_id.swap(0, Ordering::SeqCst);
     if id != 0 {
         let error = format!("{} disconnected before completing the turn.", profile.name);
-        let reply = format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":-32000,\"message\":\"{}\"}}}}", id, error);
-        let _ = tx.send(Frame::acp(reply.as_bytes()));
+        let _ = tx.send(acp_turn_error(id, &error));
     }
 }
 
@@ -1385,7 +1413,7 @@ fn dispatch_incoming_frame(
             if let Ok(s) = core::str::from_utf8(&frame.payload) {
                 let lane = frame.stream_id;
                 // Reject ACP on the control, log and RPC streams. Old clients use
-                // stream zero; new clients use the two reserved high chat streams.
+                // stream zero; new clients can also use the reserved high chat streams.
                 let Some(fixed_agent) = acp_agent_for_stream(lane) else { return; };
                 let method = json_get_str(s, "method");
                 if method.as_deref() == Some("tether/agent/stop") {
@@ -1657,12 +1685,14 @@ pub fn handle_sexos_session(
     );
 }
 
-pub fn run_serve(cfg: BridgeConfig) -> Result<(), String> {
+pub fn run_serve(mut cfg: BridgeConfig) -> Result<(), String> {
     let key = lease::env_key()?.as_deref().and_then(FaxKey::parse);
     let state = BridgeState::with_fax_key(key);
-    let _ctrl = spawn_control_server(cfg.control_addr.clone(), Arc::clone(&state))?;
     let listener = TcpListener::bind(&cfg.listen_addr).map_err(|e| e.to_string())?;
-    eprintln!("tether-bridge v2 listening on {}", cfg.listen_addr);
+    let control = spawn_control_server(cfg.control_addr.clone(), Arc::clone(&state))?;
+    cfg.control_addr = control.local_addr().map_err(|e| e.to_string())?.to_string();
+    let listener_addr = listener.local_addr().map_err(|e| e.to_string())?;
+    eprintln!("tether-bridge v2 listening on {}", listener_addr);
     eprintln!("  control port : {} (for `tether-bridge mcp` & CLI)", cfg.control_addr);
     if let Some(pin) = &cfg.pin {
         eprintln!("  pairing PIN  : {}  (enter in SexOS Tether app)", pin);
@@ -1758,6 +1788,25 @@ mod lane_tests {
             listen_addr: String::new(), control_addr: String::new(), pin: None,
             acp_cmd: Vec::new(), mock_acp: true, agent: String::from("antigravity"),
             claude_cmd: Vec::new(), codex_cmd: Vec::new(), deepseek_cmd: None, workdir: None,
+        }
+    }
+
+    #[test]
+    fn claude_turn_uses_the_outer_event_type_and_finishes_exactly_once() {
+        for (line, expected) in [
+            (r#"{"terminal_reason":{"type":"end_turn"},"is_error":false,"result":"ready","type":"result"}"#, "result"),
+            (r#"{"terminal_reason":{"type":"provider_error"},"is_error":true,"result":"provider rejected the prompt","type":"result"}"#, "error"),
+        ] {
+            let lines = format!("{line}\n{line}\n");
+            let (tx, rx) = mpsc::channel();
+            let prompt = Arc::new(AtomicU64::new(17));
+            claude_reader(lines.as_bytes(), tx, Arc::clone(&prompt), CLAUDE);
+            assert_eq!(prompt.load(Ordering::SeqCst), 0);
+            let responses: Vec<_> = rx.try_iter().map(|frame| {
+                serde_json::from_slice::<serde_json::Value>(&frame.payload).unwrap()
+            }).filter(|response| response["id"] == 17).collect();
+            assert_eq!(responses.len(), 1);
+            assert!(responses[0][expected].is_object(), "{}", responses[0]);
         }
     }
 
@@ -1865,6 +1914,7 @@ mod codex_tests {
             "echo '{\"type\":\"item.started\",\"item\":{\"id\":\"item_1\",\"type\":\"mcp_tool_call\",\"server\":\"sexos-tether\",\"tool\":\"sysinfo\",\"status\":\"in_progress\"}}'\n",
             "printf '{\"type\":\"item.completed\",\"item\":{\"id\":\"item_2\",\"type\":\"agent_message\",\"text\":\"resume=%s last=%s\"}}\\n' \"$r\" \"$(printf %s \"$last\" | tail -c 5)\"\n",
             "echo '{\"type\":\"turn.completed\",\"usage\":{}}'\n",
+            "sleep 0.2\n",
         )).unwrap();
         path.display().to_string()
     }
@@ -1903,7 +1953,6 @@ mod codex_tests {
         assert!(first.contains("\"id\":3,\"result\":{\"stopReason\":\"end_turn\"}"), "{first}");
 
         // The second message resumes the thread the first run named.
-        thread::sleep(Duration::from_millis(200));
         acp.send_acp_json("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{\"text\":\"again\"}}");
         let second = collect(&rx, 4).join("\n");
         assert!(second.contains("resume=1 last=again"), "{second}");

@@ -25,7 +25,7 @@ pub const STREAM_CONTROL: u32 = 1;
 pub const STREAM_LOGS: u32 = 2;
 pub const STREAM_RPC_START: u32 = 3;
 
-/// The three persistent Tether chat lanes, in the app's agent order.
+/// The persistent Tether chat lanes, in the app's agent order.
 pub const fn acp_stream_for_agent(agent_index: usize) -> Option<u32> {
     match agent_index {
         0 => Some(STREAM_ACP),
