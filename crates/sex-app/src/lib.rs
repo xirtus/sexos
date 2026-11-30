@@ -2832,6 +2832,20 @@ pub mod net {
         /// The Leeloo keychain entry the request names (`{{secret NAME}}`), and whether
         /// Files has authorized this flow for it.
         secret: Option<(alloc::string::String, bool)>,
+        timing: ExchangeTiming,
+    }
+    #[path = "net_exchange_timing.rs"]
+    mod exchange_timing;
+    use exchange_timing::{ExchangePhase, ExchangeTiming};
+    fn exchange_phase(setup: Setup) -> ExchangePhase {
+        match setup {
+            Setup::Up => ExchangePhase::Up,
+            Setup::Resolve { .. } => ExchangePhase::Dns,
+            Setup::Connect { .. } => ExchangePhase::Connect,
+            Setup::Tls { .. } => ExchangePhase::Tls,
+            Setup::Send { .. } => ExchangePhase::Send,
+            Setup::Done => ExchangePhase::Receive,
+        }
     }
     /// Connections whose last reply ended cleanly and that the site keeps open: host,
     /// port, TLS, the flow, and since when it has been idle.
@@ -2906,10 +2920,12 @@ pub mod net {
             let kept = idle.iter().rposition(|e| e.0 == host && e.1 == port && e.2 == tls).map(|i| idle.remove(i).3);
             let flow = match kept { Some(f) => f, None => take_flow()? };
             let now = sex_pdx::get_ticks();
+            let setup = if kept.is_some() { Setup::Send { at: 0 } } else { Setup::Up };
             Ok(Exchange { flow, get_head, raw: alloc::vec::Vec::new(), cap, max,
                 head_end: None, framing: None, chunks: sex_fetch::ChunkScan::new(), began: now, start: now, idle: 0, calls: 0, empty: 0, peer_done: false, whole: false,
-                setup: if kept.is_some() { Setup::Send { at: 0 } } else { Setup::Up }, host: alloc::string::String::from(host), port, tls, out, addresses: [None; 2], trying: 0, connect_at: 0,
-                reused: kept.is_some(), body_end: None, drained: 0, secret: None })
+                setup, host: alloc::string::String::from(host), port, tls, out, addresses: [None; 2], trying: 0, connect_at: 0,
+                reused: kept.is_some(), body_end: None, drained: 0, secret: None,
+                timing: ExchangeTiming::new(exchange_phase(setup), now) })
         }
         /// A kept connection that failed before any reply byte: the site had closed it.
         /// Start over on a new one (as browsers do), once.
@@ -2921,6 +2937,8 @@ pub mod net {
             // A keychain grant was for the old flow.
             if let Some((_, authorized)) = self.secret.as_mut() { *authorized = false; }
             self.setup = Setup::Up;
+            self.timing.enter(ExchangePhase::Up, sex_pdx::get_ticks());
+            self.timing.retries += 1;
             self.peer_done = false;
             self.began = sex_pdx::get_ticks();
             Ok(())
@@ -3033,6 +3051,7 @@ pub mod net {
                 Setup::Done => {}
             }
             if moved { self.idle = 0; self.began = sex_pdx::get_ticks(); } else { self.idle += 1; }
+            self.timing.enter(exchange_phase(self.setup), sex_pdx::get_ticks());
             Ok(())
         }
         /// Polls in a row that found nothing new; a caller with nothing else to do
@@ -3091,6 +3110,7 @@ pub mod net {
             };
             self.calls += 1;
             if k > 0 {
+                self.timing.first_byte(sex_pdx::get_ticks());
                 let take = k.min(self.cap.saturating_sub(self.raw.len() + self.drained));
                 let region = region().map_err(|e| { self.cancel(window); e })?;
                 self.raw.extend_from_slice(&region[..take]);
@@ -3115,6 +3135,8 @@ pub mod net {
         /// from the 60-second no-byte deadline when the same flow resumes.
         pub fn resume_after_pause(&mut self) { self.began = sex_pdx::get_ticks(); }
         fn end(&mut self, window: &mut Window) {
+            // Take the transfer end timestamp before closing or parking the flow.
+            let now = sex_pdx::get_ticks();
             self.whole = true;
             // Keep the connection when the reply ended exactly where its framing said and
             // the site keeps it open; otherwise let it go.
@@ -3127,7 +3149,7 @@ pub mod net {
             } else {
                 close(window, self.flow);
             }
-            sex_pdx::serial_record!("[net.receive.stats] bytes={} calls={} empty={} ticks={} flow={} reused={} kept={}", self.raw.len(), self.calls, self.empty, sex_pdx::get_ticks() - self.start, self.flow.0, self.reused as u8, keep as u8);
+            sex_pdx::serial_record!("[net.receive.stats] bytes={} calls={} empty={} ticks={} flow={} reused={} kept={} retry={} up_ms={} dns_ms={} connect_ms={} tls_ms={} send_ms={} first_byte_ms={} body_ms={}", self.raw.len() + self.drained, self.calls, self.empty, now.saturating_sub(self.start), self.flow.0, self.reused as u8, keep as u8, self.timing.retries, self.timing.up, self.timing.dns, self.timing.connect, self.timing.tls, self.timing.send, self.timing.first_byte_wait(), self.timing.body_time(now));
         }
         /// Tighten the response limit when navigation discovers the body is media.
         /// Keep the decompressor and the transport under the same limits as a fresh exchange.
@@ -3196,7 +3218,8 @@ pub mod net {
             let ex = Exchange { flow, get_head: false, raw: alloc::vec::Vec::new(), cap: usize::MAX, max: usize::MAX,
                 head_end: None, framing: None, chunks: sex_fetch::ChunkScan::new(), began: now, start: now, idle: 0, calls: 0, empty: 0, peer_done: false, whole: false,
                 setup: Setup::Up, host: alloc::string::String::from(host), port, tls, out: first, addresses: [None; 2], trying: 0, connect_at: 0,
-                reused: false, body_end: None, drained: 0, secret: None };
+                reused: false, body_end: None, drained: 0, secret: None,
+                timing: ExchangeTiming::new(ExchangePhase::Up, now) };
             Ok(Duplex { ex, sent_first: false })
         }
         /// True once connected and the first bytes are sent.
