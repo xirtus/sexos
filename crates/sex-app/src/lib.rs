@@ -2922,6 +2922,12 @@ pub mod net {
             }
             sex_pdx::serial_record!("[net.receive.stats] bytes={} calls={} empty={} ticks={} flow={} reused={} kept={} retry={} up_ms={} dns_ms={} connect_ms={} tls_ms={} send_ms={} first_byte_ms={} body_ms={}", self.raw.len() + self.drained, self.calls, self.empty, now.saturating_sub(self.start), self.flow.0, self.reused as u8, keep as u8, self.timing.retries, self.timing.up, self.timing.dns, self.timing.connect, self.timing.tls, self.timing.send, self.timing.first_byte_wait(), self.timing.body_time(now));
         }
+        /// Tighten the response limit when navigation discovers the body is media.
+        /// Keep the decompressor and the transport under the same limits as a fresh exchange.
+        pub fn limit_body(&mut self, max: usize) {
+            self.max = self.max.min(max);
+            self.cap = self.cap.min(max.saturating_add(sex_fetch::HEAD_MAX).saturating_add(max / 8 + 4096));
+        }
         /// The reply's head, once it has arrived.
         pub fn head(&self) -> Option<sex_fetch::Head> {
             self.head_end?;

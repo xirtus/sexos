@@ -242,8 +242,8 @@ struct PageScript { source: String, name: String, module: bool, node: Option<usi
 #[derive(Default)]
 struct Pictures {
     asked: Vec<String>,
-    waiting: Vec<(String, (usize, usize), Pending)>,
-    going: Vec<(String, (usize, usize), Pending, net::Exchange)>,
+    waiting: Vec<(String, Option<(usize, usize)>, Pending)>,
+    going: Vec<(String, Option<(usize, usize)>, Pending, net::Exchange)>,
     /// A layout changed; scan for connected image elements on the next tick.
     scan: bool,
     /// Images already attempted during initial loading, including failed loads.
@@ -966,7 +966,9 @@ impl Browser {
         let bar = alloc::format!("{held}{bar}");
         let prompt = self.capture.prompt();
         let capturing = if self.capture.owner() == self.doc.get().owner() { self.capture.using } else { (false, false) };
-        let pixels = &mut self.window.pixels()[..self.surface.pixels];
+        // A single pane repaints every pixel, including the sidebar and chrome.
+        // Split views need the other pane's pixels carried into the back buffer.
+        let pane = if self.split_pair().is_some() { self.pane() } else { (0, 0) };
         let chrome = sex_web::Chrome {
             text: &bar, editing: self.editing.is_some(), tabs: &labels, colours: &colours, active: self.active,
             suggestions: &self.suggestions, chosen: self.chosen,
@@ -974,7 +976,7 @@ impl Browser {
             zoom: sex_html::style::zoom(),
             shields: Some((self.shields.up(&self.url), self.blocked)),
             side: self.side(),
-            pane: if self.split_pair().is_some() { self.pane() } else { (0, 0) },
+            pane,
             group_of: &group_of, groups: &self.groups,
             can_back: !self.history.is_empty(),
             can_forward: !self.forward.is_empty(),
@@ -985,6 +987,11 @@ impl Browser {
             context_menu: self.context_menu.as_ref(),
             permission: prompt.as_ref(),
             capturing: capturing,
+        };
+        let pixels = if pane.1 > 0 {
+            &mut self.window.pixels()[..self.surface.pixels]
+        } else {
+            self.window.frame(self.surface.w as usize, self.surface.h as usize)
         };
         sex_web::frame_with(&self.page, &mut self.fonts, pixels, self.surface.w, self.surface.h, self.scroll, self.focus, &chrome);
         self.paint_frames();
@@ -1351,6 +1358,7 @@ impl Browser {
         let referrer = from.as_deref().zip(sex_fetch::Url::parse(url).ok()).and_then(|(f, t)| sex_fetch::referrer(f, &t)).unwrap_or_default();
         self.nav_from = Some(from);
         if self.in_frame.is_none() { self.blocked = 0; }
+        let mut inline_media = None;
         let (html, base) = if url == "about:downloads" {
             (self.downloads_page(), String::from(url))
         } else if url == "about:selftest" || url == "about:selftest-net" {
@@ -1405,7 +1413,7 @@ impl Browser {
                 // HTTPS-only: a page asked for over plain HTTP is tried over HTTPS first.
                 None if self.in_frame.is_none() && self.https_first(url).is_some() => {
                     let secure = self.https_first(url).unwrap_or_default();
-                    match self.fetch_or_download(&secure) {
+                    match self.fetch_or_download(&secure, &mut inline_media) {
                         Ok(r) => { sex_pdx::serial_record!("[web.https.upgraded] url={}", secure); self.url = secure.clone(); Ok(r.unwrap_or_else(|| (String::from("about:downloads"), 0..0))) }
                         Err(why) if why == shields::BLOCKED => Err(why),
                         Err(_) => {
@@ -1416,7 +1424,7 @@ impl Browser {
                     }
                 }
                 // A plain load may turn out to be a download, saved to Files as it comes.
-                None => self.fetch_or_download(url).map(|r| r.unwrap_or_else(|| (String::from("about:downloads"), 0..0))),
+                None => self.fetch_or_download(url, &mut inline_media).map(|r| r.unwrap_or_else(|| (String::from("about:downloads"), 0..0))),
             };
             match got {
                 Ok((done, _)) if done == "about:downloads" => { self.url = done.clone(); (self.downloads_page(), done) }
@@ -1488,8 +1496,8 @@ impl Browser {
                 }
             }
             faces.extend(sex_html::page_font_faces(&dom, self.view.0).into_iter().map(|f| (base.clone(), f)));
-            if sex_pdx::get_ticks() < css_deadline {
-                self.load_fonts(faces);
+            if sex_pdx::get_ticks() >= css_deadline {
+                faces.clear();
             }
             let img_deadline = sex_pdx::get_ticks().saturating_add(4_000);
             let sources: Vec<String> = sex_html::image_sources(&dom).into_iter().map(String::from).collect();
@@ -1499,6 +1507,10 @@ impl Browser {
                 if !seen.is_empty() && sex_pdx::get_ticks() >= img_deadline { break; }
                 seen.push(src);
                 if src.trim().is_empty() { continue; }
+                if let Some(body) = sex_web::data_image_bytes(src) {
+                    self.fonts.add_picture(src, &body, self.view.0.saturating_sub(16).max(1) as usize, 2000);
+                    continue;
+                }
                 let Some(abs) = sex_html::url::resolve(&base, src.trim()) else { continue };
                 let response = if base.starts_with("http") {
                     // Only consume finished look-ahead replies. The image queue will
@@ -1540,6 +1552,8 @@ impl Browser {
         self.timer = None;
         self.timeline = sex_html::Timeline::default();
         let mut doc = Document::new(dom, &base, self.view, clock);
+        #[cfg(feature = "gl-profile")]
+        { doc.gl.profile_clock = Some(clock); }
         doc.measure = sex_web::canvas::measure_css;
         // A frame from another site than the tab's page gets no `document.cookie`.
         let frame_ok = self.in_frame.is_none() || sex_fetch::Url::parse(&base).is_ok_and(|t| cookie_ok(&self.shields, self.parent.as_deref().unwrap_or(""), &t, sex_shields::Kind::Subdocument));
@@ -1558,11 +1572,11 @@ impl Browser {
         doc.pictures = self.fonts.images.clone();
         self.canvases.connect(&mut doc);
         self.doc = Doc::Plain(doc);
-        // Present the styled document while a parser script or its download can
-        // still block. Its layout also supplies geometry to the first script.
-        if !scripts.is_empty() && self.in_frame.is_none() && !self.surface.empty()
-            && (base.starts_with("https://") || base.starts_with("http://"))
-        {
+        // Use available fonts for the first paint while a web font or a script
+        // can still block. Update script-visible geometry when fonts arrive.
+        let early_paint = (!scripts.is_empty() || !faces.is_empty()) && self.in_frame.is_none() && !self.surface.empty()
+            && (base.starts_with("https://") || base.starts_with("http://"));
+        if early_paint {
             self.scroll = 0;
             self.focus = None;
             self.relayout();
@@ -1570,10 +1584,21 @@ impl Browser {
             sex_pdx::serial_record!("[web.paint.before_scripts] items={} ticks={}",
                 self.page.items.len(), sex_pdx::get_ticks().saturating_sub(begun));
         }
+        if !faces.is_empty() && self.load_fonts(faces) && early_paint && (!scripts.is_empty() || handlers) {
+            self.relayout();
+        }
         let script_begun = sex_pdx::get_ticks();
         if !scripts.is_empty() || handlers { self.run_scripts(scripts); }
         let laid = sex_pdx::get_ticks();
         self.media_scan();
+        if let Some((p, mut ex)) = inline_media {
+            if let Some(m) = self.media.iter_mut().find(|m| m.src == p.url && m.state == media::State::Waiting) {
+                m.state = media::State::Loading;
+                m.events.push("loadstart");
+                self.media_loads.push(MediaLoad { node: m.node, p, ex, body: sex_media::Growing::shared(),
+                    streaming: false, retry_at_end: false, opened: false, from: None, idle: false });
+            } else { ex.cancel(&mut self.window); }
+        }
         if !self.fonts.moving.is_empty() { self.timer = Some(sex_pdx::get_ticks()); }
         sex_pdx::serial_record!("[web.pictures] count={} moving={}", self.fonts.images.len(), self.fonts.moving.len());
         self.relayout();
@@ -1786,6 +1811,25 @@ impl Browser {
         self.media_requests();
         self.capture_requests();
         let doc = self.doc.get();
+        #[cfg(feature = "gl-profile")]
+        for (node, canvas) in &mut doc.gl.by_node {
+            let profile = &mut canvas.profile;
+            let elapsed: u64 = profile.stages.values().map(|(_, ns)| *ns).sum();
+            // Batch output outside the command loop. The guest clock has millisecond precision.
+            if elapsed >= 500_000_000 {
+                let (blocks, steps) = canvas.ctx.take_native_counts();
+                if blocks != 0 {
+                    sex_pdx::serial_record!("[web.gl.native.profile] node={} frame={} blocks={} steps={}",
+                        node, canvas.ctx.frame, blocks, steps);
+                }
+                for (stage, (calls, ns)) in &profile.stages {
+                    sex_pdx::serial_record!("[web.gl.profile] node={} frame={} batches={} stage={} calls={} ms={}",
+                        node, canvas.ctx.frame, profile.batches, stage, calls, ns / 1_000_000);
+                }
+                profile.stages.clear();
+                profile.batches = 0;
+            }
+        }
         for (stage, detail) in doc.mse_trace.drain(..) {
             sex_pdx::serial_record!("[web.mse.js] stage={} detail={}", stage, detail);
         }
@@ -2726,7 +2770,8 @@ impl Browser {
         let doc = self.doc.get();
         // Each wanted with the size it is shown at, to decode it no bigger than that
         // (a page of full-size thumbnails would take hundreds of megabytes).
-        let mut wanted: Vec<(String, (usize, usize))> = core::mem::take(&mut doc.picture_asks).into_iter().map(|s| (s, LATE_PICTURE_FIT)).collect();
+        // A script-created image can become a canvas source or a GPU texture. It has no layout box.
+        let mut wanted: Vec<(String, Option<(usize, usize)>)> = core::mem::take(&mut doc.picture_asks).into_iter().map(|s| (s, None)).collect();
         if core::mem::take(&mut self.pictures.scan) {
             let dom = &doc.dom;
             for n in dom.descendants(sex_html::dom::Dom::ROOT) {
@@ -2738,10 +2783,11 @@ impl Browser {
                     Some([_, _, w, h]) if w > 1 && h > 1 => ((w as usize * 2).clamp(64, self.view.0.max(64) as usize), (h as usize * 2).clamp(64, 2000)),
                     _ => LATE_PICTURE_FIT,
                 };
-                wanted.push((String::from(src), fit));
+                wanted.push((String::from(src), Some(fit)));
             }
         }
         let mut told: Vec<String> = Vec::new();
+        let mut added = false;
         for (src, fit) in wanted {
             if src.is_empty() || self.pictures.asked.iter().any(|a| *a == src) { continue; }
             if self.pictures.asked.len() >= MAX_LATE_PICTURES { break; }
@@ -2752,6 +2798,14 @@ impl Browser {
                 continue;
             }
             if self.pictures.tried.iter().any(|t| *t == src) { told.push(alloc::format!("{src}\t0\t0\t0")); continue; }
+            if src.trim().get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
+                if let Some(body) = sex_web::data_image_bytes(&src) {
+                    added |= self.picture_landed(&src, fit, &body, &mut told);
+                } else {
+                    told.push(alloc::format!("{src}\t0\t0\t0"));
+                }
+                continue;
+            }
             match sex_html::url::resolve(&self.url, src.trim()).filter(|u| u.starts_with("http")) {
                 Some(abs) => {
                     let mut p = Pending::new(0, "GET", &abs, &[], &[], SOURCE_MAX, None);
@@ -2762,7 +2816,6 @@ impl Browser {
             }
         }
         let budget = sex_pdx::get_ticks() + FETCH_BUDGET_MS;
-        let mut added = false;
         // Kept replies first; the rest over the network, a few at a time.
         while self.pictures.going.len() < PICTURES_PARALLEL && !self.pictures.waiting.is_empty() {
             let (src, fit, mut p) = self.pictures.waiting.remove(0);
@@ -2826,8 +2879,12 @@ impl Browser {
     }
 
     /// Decodes a picture that landed; true when it decoded.
-    fn picture_landed(&mut self, src: &str, fit: (usize, usize), body: &[u8], told: &mut Vec<String>) -> bool {
+    fn picture_landed(&mut self, src: &str, fit: Option<(usize, usize)>, body: &[u8], told: &mut Vec<String>) -> bool {
         let before = self.fonts.images.len();
+        let fit = fit.unwrap_or_else(|| {
+            let retained = self.fonts.images.iter().map(|(_, image)| image.pixels.len()).sum::<usize>();
+            sex_web::script_picture_fit(body, retained).unwrap_or(LATE_PICTURE_FIT)
+        });
         self.fonts.add_picture(src, body, fit.0, fit.1);
         match self.fonts.images.get(before) {
             Some((_, img)) => { told.push(alloc::format!("{src}\t1\t{}\t{}", img.width, img.height)); true }

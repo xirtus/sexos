@@ -13,7 +13,7 @@ then five seconds of an animated canvas (canvas.captureStream) with the micropho
 
 Needs the export FFmpeg profile in the image (FFMPEG_RECORDING=2: libvpx VP8/VP9,
 Opus, WebM), as the CI recording job builds it, and ffprobe on the host."""
-import collections,argparse,http.server,json,os,re,shutil,subprocess,threading,time
+import collections,argparse,http.server,json,os,platform,re,shutil,subprocess,threading,time
 from pathlib import Path
 from PIL import Image
 from browser_gate_viewport import live_viewport
@@ -21,6 +21,16 @@ from web_surface_geometry import canvas_box
 ROOT=Path(__file__).resolve().parents[1]
 SITE=ROOT/'scripts/web_site'
 UPLOADS={}
+def host_cpu():
+    try:
+        with open('/proc/cpuinfo') as cpuinfo:
+            for line in cpuinfo:
+                if line.startswith('model name'):
+                    return line.partition(':')[2].strip()
+    except OSError:
+        pass
+    return platform.processor() or platform.machine()
+
 class Handler(http.server.BaseHTTPRequestHandler):
  def do_GET(self):
   if self.path=='/web':body=(ROOT/'iso_root/programs/kaleidoscope').read_bytes();self.send_response(200);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
@@ -155,12 +165,12 @@ def main():
   text=t();assert 'KERNEL PANIC' not in text and '[web.fatal]' not in text and 'panicked' not in text
   report['ok']=True
   print(report)
-  print('--- host cpu ---',next((l.split(':',1)[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')),'?'),os.cpu_count())
+  print('--- host cpu ---',host_cpu(),os.cpu_count())
   print('--- serial tags ---');print('\n'.join(f'{n} {k}' for k,n in collections.Counter(m.group(1) for m in re.finditer(r'^\[([a-z0-9_.]+)\]',t(),re.M)).most_common(100)))
  except (AssertionError,TimeoutError):
   # Artifacts cannot always be fetched: put the recorder's evidence in the job log.
   keep=re.compile(r'\[(?:web\.(?:recorder|capture|camera|media|ready)|shell\.program\.(?:launch|denied)|display\.frame\.meter|sched\.pair|boot\.pixel|shell\.surface\.unknown|shell\.app\.)|PANIC|panic')
-  print('--- host cpu ---',next((l.split(':',1)[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')),'?'),os.cpu_count())
+  print('--- host cpu ---',host_cpu(),os.cpu_count())
   print('--- webrecorder serial excerpt ---');print('\n'.join([l for l in t().splitlines() if keep.search(l)][-150:]))
   # What else the machine was busy with: the most frequent serial tags, and the boot lines.
   tags=collections.Counter(m.group(1) for m in re.finditer(r'^\[([a-z0-9_.]+)\]',t(),re.M))

@@ -845,12 +845,16 @@ impl<'a> Layout<'a> {
     fn flow(&mut self, n: NodeId, cx: i32, cy: i32, cw: i32) -> (i32, Option<i32>) {
         let s = self.style(n).unwrap();
         let gap = if s.display == Display::Flex { s.gap } else { 0 };
-        let mut y = cy;
+        // Empty generated blocks can reserve room with percentage padding.
+        let [before, after] = s.generated.map(|block| block.map_or(0, |block| {
+            block.padding.into_iter().map(|length| length.or_zero(cw).max(0)).sum()
+        }));
+        let mut y = cy + before;
         let mut pending_margin = 0;
         let mut first_baseline = None;
         let mut inline_run: Vec<NodeId> = Vec::new();
         let children = self.flat_children(n);
-        let mut first_block = true;
+        let mut first_block = before == 0;
         for c in children.iter().copied().chain(core::iter::once(usize::MAX)) {
             if c != usize::MAX && self.out_of_flow(c) {
                 // Placed by its containing block; without offsets it sits where it would have.
@@ -892,7 +896,7 @@ impl<'a> Layout<'a> {
             first_block = false;
         }
         y += pending_margin.max(0);
-        (y - cy, first_baseline)
+        (y - cy + after, first_baseline)
     }
 
     /// Children with `display: contents` unwrapped.

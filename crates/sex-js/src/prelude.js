@@ -30,7 +30,7 @@
   delete globalThis.__host;
   const OP = { LOG: 1, BY_ID: 2, QUERY: 3, INFO: 4, GET_ATTR: 5, SET_ATTR: 6, REMOVE_ATTR: 7, GET_TEXT: 8, SET_TEXT: 9,
     GET_HTML: 10, SET_HTML: 11, CREATE_ELEMENT: 12, CREATE_TEXT: 13, INSERT: 14, DETACH: 15, PARENT: 16, CHILDREN: 17,
-    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_ABORT: 97, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, MSE_TRACE: 92, CANVAS_PIXELS: 93, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91, BASE64_DECODE: 95, GL_FRAME_START: 98, GL_FRAME_END: 99, BITMAP_DECODE: 100, DECOMPRESS: 101 };
+    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_ABORT: 97, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, MSE_TRACE: 92, CANVAS_PIXELS: 93, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, HISTORY: 43, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91, BASE64_DECODE: 95, GL_FRAME_START: 98, GL_FRAME_END: 99, BITMAP_DECODE: 100, DECOMPRESS: 101 };
   const nodes = new Map();
   const defaultChecked = new WeakMap();
 
@@ -3998,10 +3998,32 @@
     toString() { return this.href; },
   };
 
+  let activeHistoryId = 0, activeHistoryState = null;
+  const historyStates = new Map();
+  function setHistoryState(action, state, url) {
+    if (!H(OP.HISTORY, 'length')) return;
+    const copy = structuredClone(state);
+    const id = H(OP.HISTORY, action, url == null ? '' : String(url));
+    if (!id) throw domError('The address must belong to this origin.', 'SecurityError');
+    if (action === 'replace') historyStates.delete(activeHistoryId);
+    activeHistoryId = Number(id);
+    activeHistoryState = structuredClone(copy);
+    historyStates.set(activeHistoryId, copy);
+  }
+  const history = {
+    get length() { return Number(H(OP.HISTORY, 'length')) || 1; },
+    get state() { return activeHistoryState; },
+    pushState(state, unused, url) { setHistoryState('push', state, url); },
+    replaceState(state, unused, url) { setHistoryState('replace', state, url); },
+    back() { this.go(-1); },
+    forward() { this.go(1); },
+    go(delta = 0) { H(OP.HISTORY, 'go', String(delta | 0)); },
+  };
+
   // ---- Timers ----
   let timerSeq = 0;
   const timers = new Map();
-  let frames = [];
+  const frames = new Map();
   let inAnimationFrame = false, graphicsStartupRequested = false, graphicsStartupActive = false;
   function addTimer(fn, ms, args, repeat) {
     const id = ++timerSeq;
@@ -4022,11 +4044,14 @@
       if (t.every) t.due = Math.max(t.due + t.every, now); else timers.delete(id);
       try { typeof t.fn === 'function' ? t.fn(...t.args) : (0, eval)(String(t.fn)); } catch (e) { report(e); }
     }
-    if (frames.length) {
-      const run = frames; frames = [];
-      for (const f of run) if (f.fn) {
+    if (frames.size) {
+      // Snapshot handles so callbacks can cancel siblings and queue the next frame.
+      for (const id of [...frames.keys()]) {
+        if (!frames.has(id)) continue;
+        const callback = frames.get(id);
+        frames.delete(id);
         inAnimationFrame = true;
-        try { f.fn(now); } catch (e) { report(e); } finally {
+        try { callback(now); } catch (e) { report(e); } finally {
           inAnimationFrame = false;
           if (graphicsStartupActive) { H(OP.GL_FRAME_END); graphicsStartupActive = false; }
         }
@@ -4040,7 +4065,7 @@
     const now = performance.now();
     for (const t of timers.values()) { const w = Math.max(0, Math.ceil(t.due - now)); if (next < 0 || w < next) next = w; }
     if (rejectionHead) next = 0;
-    if (frames.length) next = next < 0 ? 16 : Math.min(next, 16);
+    if (frames.size) next = next < 0 ? 16 : Math.min(next, 16);
     return next;
   }
 
@@ -4127,16 +4152,48 @@
       this._canvas = canvasCtx || null; this._pic = null; this._ver = 1; this._in = new Map();
     }
     createView(d) { return new GPUTextureView(this, d); }
-    destroy() {}
+    destroy() {
+      if (this._renderTarget) this._renderTarget.gl.deleteFramebuffer(this._renderTarget.fb);
+      this._renderTarget = null;
+      for (const gl of this._in.keys()) gl.deleteTexture(this);
+      this._in.clear();
+      this._levels.clear();
+      this._pic = null;
+    }
+    _bindTarget(gl, view) {
+      this._upload(gl, 0);
+      const mip = view.baseMipLevel || 0, layer = view.baseArrayLayer || 0;
+      if (!this._renderTarget) this._renderTarget = {gl, fb:gl.createFramebuffer(), levels:new Set([0, ...this._levels.keys()])};
+      const r = this._renderTarget;
+      if (!r.levels.has(mip) && !this._levels.has(mip)) {
+        const w = Math.max(1, this.width >> mip), h = Math.max(1, this.height >> mip);
+        const [,fmt,ty] = this._layout;
+        if (this._target === 0x0de1) gl._c('ti', this._target, mip, w, h, fmt, ty);
+        else gl._c('ti3', this._target, mip, w, h, this.depthOrArrayLayers, fmt, ty);
+      }
+      r.levels.add(mip);
+      gl.bindFramebuffer(0x8D40, r.fb);
+      if (r.mip !== mip || r.layer !== layer) {
+        gl._c('ft', 0x8CE0, this._target, this._id, 1, layer, mip);
+        r.mip = mip; r.layer = layer;
+      }
+    }
     _upload(gl, unit) {
       gl._c('at', 0x84C0 + unit); gl._c('bt', this._target, this._id);
       if (this._in.get(gl) === this._ver) return;
       this._in.set(gl, this._ver);
+      const rendered = this._renderTarget;
+      if (rendered && rendered.version === this._ver && rendered.gl !== gl) {
+        rendered.gl._flush();
+        gl._ask('share-texture', rendered.gl.canvas._id, this._id);
+        return;
+      }
       if (this._pic) { gl._c('ps', 0x9240, this._pic[1] ? 1 : 0); gl._c('ps', 0x9241, 0); gl._c('tP', 0xDE1, this._id, this._pic[0]); gl._c('ps', 0x9240, 0); return; }
       gl._c('ps', 0xCF5, 1);
       const [,fmt,ty] = this._layout;
-      const levels = this._levels.size ? this._levels : [[0,null]];
-      for (const [level,pixels] of levels) {
+      const levels = [...new Set([0, ...this._levels.keys()])].sort((a,b) => a-b);
+      for (const level of levels) {
+        const pixels = this._levels.get(level);
         const w = Math.max(1,this.width >> level), h = Math.max(1,this.height >> level);
         const data = pixels ? gl._data(pixels) : [];
         if (this._target === 0x0de1) gl._c('ti',this._target,level,w,h,fmt,ty,...data);
@@ -4147,7 +4204,7 @@
       }
     }
   }
-  class GPUTextureView extends GPUObjectBase { constructor(t, d) { super(d); this.texture = t; } }
+  class GPUTextureView extends GPUObjectBase { constructor(t, d) { super(d); this.texture = t; this.baseMipLevel = d?.baseMipLevel || 0; this.baseArrayLayer = d?.baseArrayLayer || 0; } }
   class GPUSampler extends GPUObjectBase {
     constructor(d) {
       super(d); d = d || {};
@@ -4258,13 +4315,20 @@
     finish() { const b = new GPUCommandBuffer(); b._passes = this._passes; return b; }
   }
 
-  function gpuRunPass(pass) {
+  function gpuRunPass(pass, queue) {
     const d = pass.d;
     const ca = d.colorAttachments && d.colorAttachments[0];
     const tex = ca && ca.view && (ca.view.texture || ca.view);
     const cc = tex && tex._canvas;
-    if (!cc || !cc._gl) return;
-    const gl = cc._gl, W = cc.canvas.width, H = cc.canvas.height;
+    if (!tex) return;
+    const view = ca.view;
+    const mip = view.baseMipLevel || 0, layer = view.baseArrayLayer || 0;
+    if (!cc && (tex.dimension !== '2d' || mip < 0 || mip >= tex.mipLevelCount || mip > 15 ||
+        layer < 0 || layer >= tex.depthOrArrayLayers)) return;
+    const gl = cc ? cc._gl : queue._renderContext();
+    if (!gl) return;
+    const W = Math.max(1, tex.width >> mip), H = Math.max(1, tex.height >> mip);
+    if (!cc) tex._bindTarget(gl, view);
     gl._c('vp', 0, 0, W, H); gl._c('dr', 0, 1); gl._c('en', 0xC11, 0); gl._c('cm', 1, 1, 1, 1); gl._c('dm', 1);
     let mask = 0;
     if (ca.loadOp === 'clear') { gl._c('cc', ...gpuColor(ca.clearValue || ca.clearColor).map(numStr)); mask |= 0x4000; }
@@ -4361,11 +4425,24 @@
         }
       }
     }
+    if (!cc) {
+      gl.bindFramebuffer(0x8D40, null);
+      tex._renderTarget.version = ++tex._ver;
+      tex._in.set(gl, tex._ver);
+    }
   }
 
   class GPUQueue extends GPUObjectBase {
+    _renderContext() {
+      if (!this._gl) {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        this._gl = new WebGLRenderingContext(canvas);
+      }
+      return this._gl;
+    }
     submit(buffers) {
-      for (const b of buffers || []) for (const p of b._passes || []) { if (p.copy) p.copy(); else gpuRunPass(p); }
+      for (const b of buffers || []) for (const p of b._passes || []) { if (p.copy) p.copy(); else gpuRunPass(p, this); }
     }
     writeBuffer(buf, offset, data, dataOffset = 0, size) {
       const src = bytesOf(data);
@@ -4407,6 +4484,30 @@
         }
       }
       t._pic = null; t._ver++;
+      if (t._renderTarget && t._renderTarget.version === t._ver - 1) {
+        // Preserve texels produced by the pass outside the write rectangle.
+        const gl = t._renderTarget.gl, [,fmt,ty] = t._layout;
+        gl._c('at', 0x84C0); gl._c('bt', t._target, t._id);
+        gl._c('ps', 0xCF5, 1);
+        const array = t._target !== 0x0de1;
+        if (!t._renderTarget.levels.has(level)) {
+          const data = gl._data(pixels);
+          if (array) gl._c('ti3', t._target, level, tw, th, td, fmt, ty, ...data);
+          else gl._c('ti', t._target, level, tw, th, fmt, ty, ...data);
+          t._renderTarget.levels.add(level);
+        } else {
+          const patch = new Uint8Array(row*h*depth);
+          for (let z = 0; z < depth; z++) for (let y = 0; y < h; y++) {
+            const start = (((oz+z)*th+oy+y)*tw+ox)*bpp;
+            patch.set(pixels.subarray(start,start+row),(z*h+y)*row);
+          }
+          const data = gl._data(patch);
+          if (array) gl._c('ts3', t._target, level, ox, oy, oz, w, h, depth, fmt, ty, ...data);
+          else gl._c('ts', t._target, level, ox, oy, w, h, fmt, ty, ...data);
+        }
+        t._renderTarget.version = t._ver;
+        t._in.set(gl, t._ver);
+      }
     }
     copyExternalImageToTexture(src, dst) {
       let s = src.source || src;
@@ -4471,6 +4572,7 @@
     configure(cfg) {
       this._cfg = cfg;
       if (!this._gl) this._gl = new WebGLRenderingContext(this.canvas, { alpha: cfg.alphaMode === 'premultiplied', depth: true });
+      if (!cfg.device.queue._gl) cfg.device.queue._gl = this._gl;
     }
     unconfigure() { this._cfg = null; }
     getConfiguration() { return this._cfg; }
@@ -6329,14 +6431,14 @@
       mediaCapabilities, sendBeacon, gpu: new GPU(),
       mediaDevices, permissions: { query: permissionQuery } },
     screen: { get width() { return view()[0]; }, get height() { return view()[1]; } },
-    history: { length: 1, state: null, pushState() {}, replaceState() {}, back() {}, forward() {}, go() {} },
+    history,
     localStorage: lastingStorage(), sessionStorage: storage(), Storage,
     setTimeout: (fn, ms, ...args) => addTimer(fn, ms, args, false),
     setInterval: (fn, ms, ...args) => addTimer(fn, ms, args, true),
     clearTimeout: id => { timers.delete(id); },
     clearInterval: id => { timers.delete(id); },
-    requestAnimationFrame: fn => { const f = { id: ++timerSeq, fn }; frames.push(f); return f.id; },
-    cancelAnimationFrame: id => { for (const f of frames) if (f.id === id) f.fn = null; },
+    requestAnimationFrame: fn => { const id = ++timerSeq; frames.set(id, fn); return id; },
+    cancelAnimationFrame: id => { frames.delete(id); },
     queueMicrotask: fn => { Promise.resolve().then(fn); },
     alert: m => log(1, ['alert:', m === undefined ? '' : m]),
     confirm: () => false, prompt: () => null,
@@ -6522,6 +6624,14 @@
     const f = String(msg).split('\t');
     switch (f[0]) {
       case 'mouse': return mouseInput(f);
+      case 'history-traverse':
+        activeHistoryId = Number(f[1]);
+        activeHistoryState = historyStates.has(activeHistoryId) ? structuredClone(historyStates.get(activeHistoryId)) : null;
+        window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+        return 0;
+      case 'history-forget':
+        for (const id of f.slice(1)) historyStates.delete(Number(id));
+        return 0;
       case 'flush': return 0;
       case 'tick': return runTimers(performance.now());
       case 'next-timer': return nextTimer();

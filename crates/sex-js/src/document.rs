@@ -12,6 +12,35 @@ pub const MEDIA_FILE: u32 = u32::MAX;
 
 pub type CanvasPixels = alloc::boxed::Box<dyn FnMut(&mut Document, NodeId, &[&[u8]]) -> Option<Vec<u8>>>;
 
+/// Session navigation requests from a document hosted by a desktop browser.
+pub enum HistoryRequest {
+    Push(String, u32),
+    Replace(String, u32),
+    Go(isize),
+}
+
+pub struct PageHistory {
+    cursor: usize,
+    length: usize,
+    next_state: u32,
+    pending: Vec<HistoryRequest>,
+}
+
+impl PageHistory {
+    pub fn new(cursor: usize, length: usize) -> Self {
+        Self { cursor, length, next_state: 0, pending: Vec::new() }
+    }
+
+    pub fn set_position(&mut self, cursor: usize, length: usize) {
+        self.cursor = cursor;
+        self.length = length;
+    }
+
+    pub fn take_requests(&mut self) -> Vec<HistoryRequest> {
+        core::mem::take(&mut self.pending)
+    }
+}
+
 pub struct Document {
     wasm: crate::wasm::Hub,
     workers: crate::worker::Workers,
@@ -28,6 +57,7 @@ pub struct Document {
     pub dom: Dom,
     /// The page's address, for `location`.
     pub url: String,
+    pub history: Option<PageHistory>,
     pub viewport: (i32, i32),
     /// Set by any change to the tree; the browser clears it after laying out again.
     pub dirty: bool,
@@ -241,7 +271,7 @@ fn rough_measure(font: &str, text: &str) -> i32 {
 
 impl Document {
     pub fn new(dom: Dom, url: &str, viewport: (i32, i32), clock: fn() -> u64) -> Self {
-        Self { canvas_pixels: None, #[cfg(feature = "jit-profile")] query_profile: Vec::new(), #[cfg(feature = "jit-profile")] profile_clock: None, selectors: Vec::new(), resource_owner: NEXT_RESOURCE_OWNER.fetch_add(1, Ordering::Relaxed), source_policies: Default::default(), source_policy_overflow: false, dom, url: String::from(url), viewport, dirty: false, log: Vec::new(), navigate: None, navigate_post: None, navigate_type: String::new(), referrer: String::new(), parent_origin: None, outbox: Vec::new(), rects: Vec::new(), layers: Vec::new(), pointer_events: Vec::new(), clock, canvas_queue: Vec::new(), measure: rough_measure, gl: Default::default(), pictures: Vec::new(), fetches: Vec::new(), fetch_aborts: Vec::new(), classic_scripts: Vec::new(), picture_asks: Vec::new(), bodies: Vec::new(), media: Vec::new(), media_bytes: Vec::new(), mse_trace: Vec::new(), heads: Vec::new(), next_fetch: 0, cookies: None, wall: || 0, clock_epoch_ns: 0, storage: None, ws_asks: Vec::new(), ws_in: Vec::new(), next_ws: 0, modules: Default::default(), modules_wanted: Vec::new(), import_map: Vec::new(), code_cache: None, capture: None, capture_asks: Vec::new(), capture_use: None, rtc: None, screen_use: None, recorders: Default::default(), audio: None, audio_alive: alloc::rc::Rc::new(()), ext_key: String::new(), ext_outbox: Vec::new(), ext_tab: String::new(), wasm: Default::default(), workers: Default::default() }
+        Self { canvas_pixels: None, #[cfg(feature = "jit-profile")] query_profile: Vec::new(), #[cfg(feature = "jit-profile")] profile_clock: None, selectors: Vec::new(), resource_owner: NEXT_RESOURCE_OWNER.fetch_add(1, Ordering::Relaxed), source_policies: Default::default(), source_policy_overflow: false, dom, url: String::from(url), history: None, viewport, dirty: false, log: Vec::new(), navigate: None, navigate_post: None, navigate_type: String::new(), referrer: String::new(), parent_origin: None, outbox: Vec::new(), rects: Vec::new(), layers: Vec::new(), pointer_events: Vec::new(), clock, canvas_queue: Vec::new(), measure: rough_measure, gl: Default::default(), pictures: Vec::new(), fetches: Vec::new(), fetch_aborts: Vec::new(), classic_scripts: Vec::new(), picture_asks: Vec::new(), bodies: Vec::new(), media: Vec::new(), media_bytes: Vec::new(), mse_trace: Vec::new(), heads: Vec::new(), next_fetch: 0, cookies: None, wall: || 0, clock_epoch_ns: 0, storage: None, ws_asks: Vec::new(), ws_in: Vec::new(), next_ws: 0, modules: Default::default(), modules_wanted: Vec::new(), import_map: Vec::new(), code_cache: None, capture: None, capture_asks: Vec::new(), capture_use: None, rtc: None, screen_use: None, recorders: Default::default(), audio: None, audio_alive: alloc::rc::Rc::new(()), ext_key: String::new(), ext_outbox: Vec::new(), ext_tab: String::new(), wasm: Default::default(), workers: Default::default() }
     }
 
     /// Takes each element's laid-out box from the browser's layout, for
@@ -489,6 +519,8 @@ impl Page for Document {
             }
             op::GL => {
                 let canvas = self.gl.by_node.get_mut(&node)?;
+                #[cfg(feature = "gl-profile")]
+                { canvas.profile.clock = self.gl.profile_clock; }
                 canvas.run(text(1), a.get(2).copied().unwrap_or(&[]), &self.pictures);
                 Some(Vec::new())
             }
@@ -499,6 +531,13 @@ impl Page for Document {
                     let alpha = text(4) != "0";
                     self.gl.by_node.entry(node).or_insert_with(|| crate::webgl::GlCanvas::new(w, h, alpha));
                     return Some(Vec::from(&b"1"[..]));
+                }
+                if text(1) == "share-texture" {
+                    let source: NodeId = text(2).parse().ok()?;
+                    let id: u32 = text(3).parse().ok()?;
+                    let texture = self.gl.by_node.get(&source)?.ctx.textures.get(&id)?.clone();
+                    self.gl.by_node.get_mut(&node)?.ctx.textures.insert(id, texture);
+                    return Some(Vec::new());
                 }
                 self.gl.by_node.get_mut(&node)?.query(text(1), &a[2..])
             }
@@ -780,6 +819,50 @@ impl Page for Document {
                 None
             }
             op::LOCATION => Some(self.url.clone()),
+            op::HISTORY => {
+                let history = self.history.as_mut()?;
+                match a {
+                    ["length"] => Some(format!("{}", history.length)),
+                    ["go", delta] => {
+                        history.pending.push(HistoryRequest::Go(delta.parse().ok()?));
+                        None
+                    }
+                    [action @ ("push" | "replace"), href] => {
+                        let url = if href.is_empty() {
+                            self.url.clone()
+                        } else {
+                            sex_html::url::resolve(&self.url, href)?
+                        };
+                        // Reject parser discrepancies before comparing normalized HTTP origins.
+                        if url.chars().any(|c| c.is_ascii_control() || c == '\\') {
+                            return None;
+                        }
+                        let base = sex_fetch::Url::parse(&self.url).ok()?;
+                        let target = sex_fetch::Url::parse(&url).ok()?;
+                        if base.origin() != target.origin() {
+                            return None;
+                        }
+                        let fragment = sex_html::url::fragment(&url).1;
+                        let mut address = format!("{}{}", target.origin(), target.target);
+                        if let Some(fragment) = fragment {
+                            address.push('#');
+                            address.push_str(fragment);
+                        }
+                        history.next_state = history.next_state.checked_add(1)?;
+                        let id = history.next_state;
+                        self.url.clone_from(&address);
+                        if *action == "push" {
+                            history.cursor += 1;
+                            history.length = history.cursor + 1;
+                            history.pending.push(HistoryRequest::Push(address, id));
+                        } else {
+                            history.pending.push(HistoryRequest::Replace(address, id));
+                        }
+                        Some(format!("{id}"))
+                    }
+                    _ => None,
+                }
+            }
             op::FRAME => Some(alloc::format!("{}\t{}", self.referrer, self.parent_origin.as_deref().unwrap_or(""))),
             op::EXTENSION => match *a.first()? {
                 "key" => { let k = core::mem::take(&mut self.ext_key); (!k.is_empty()).then_some(k) }

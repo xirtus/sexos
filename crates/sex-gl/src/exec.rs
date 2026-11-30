@@ -4,6 +4,10 @@
 //! can't recurse, so each function gets fixed regions: one slot per expression in `regs`,
 //! and its locals in the invocation's private memory. A pointer is two lanes: its space
 //! (private or uniform) and its lane offset.
+#[cfg(all(feature = "native-shaders", target_arch = "x86_64", any(target_os = "none", target_os = "linux")))]
+mod native;
+mod liveness;
+mod forward;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -164,6 +168,8 @@ struct Code {
     acc: Vec<Acc>,
     /// By expression: in `once`, in `on_entry`.
     is_once: Vec<bool>,
+    /// Immutable SSA values already present in their operand's registers.
+    view: Vec<bool>,
     is_on_entry: Vec<bool>,
     /// One prepared operation per expression, run in place of `eval` for the common
     /// cases (slots, sizes and shapes resolved once).
@@ -172,6 +178,34 @@ struct Code {
     ptr_at: Vec<Option<(u32, u32)>>,
     /// By expression: the register runs (slot, lanes) `eval` reads.
     uses: Vec<Box<[(u32, u32)]>>,
+}
+
+impl Code {
+    // Arguments, struct fields and contiguous swizzles are read-only views.
+    // Apply these in expression order so nested fields inherit the same storage.
+    fn bind_views(&mut self, exprs: &naga::Arena<naga::Expression>) {
+        for (h, expr) in exprs.iter() {
+            let i = h.index();
+            if self.is_once[i] { continue; }
+            let n = self.ty[i].lanes;
+            let slot = match *expr {
+                E::FunctionArgument(arg) => self.arg_off[arg as usize],
+                E::AccessIndex { base, .. } if !self.ty[base.index()].ptr => {
+                    let Some(off) = self.acc[i].fixed else { continue };
+                    if off + n > self.ty[base.index()].lanes { continue; }
+                    self.slot[base.index()] + off
+                }
+                E::Swizzle { vector, pattern, .. } => {
+                    let off = pattern[0] as u32;
+                    if !(0..n).all(|j| pattern[j as usize] as u32 == off + j) { continue; }
+                    self.slot[vector.index()] + off
+                }
+                _ => continue,
+            };
+            self.slot[i] = slot;
+            self.view[i] = true;
+        }
+    }
 }
 
 /// Copies `n` lanes within `r`; most values are 1 to 4 lanes, too few for `memmove`.
@@ -204,6 +238,45 @@ enum Step {
     LoopBack { ctr: u32, to: u32 },
     Kill,
     Nop,
+}
+
+/// Remove private writes whose entire range is overwritten before it can be read.
+/// Dynamic reads and control flow end the proof. Relocate jumps after removing
+/// the dead writes and the fall-through jumps left by inlining calls.
+fn compact_steps(steps: &mut Vec<Step>, private_len: u32) {
+    let mut overwritten = vec![false; private_len as usize];
+    for (pc, step) in steps.iter_mut().enumerate().rev() {
+        match *step {
+            Step::Zero { off, n } | Step::ToMem { off, n, .. } | Step::StoreAt { off, n, .. } => {
+                let range = &mut overwritten[off as usize..(off + n) as usize];
+                if range.iter().all(|&written| written) { *step = Step::Nop; }
+                range.fill(true);
+            }
+            Step::Op(Op::LoadAt { space: SPACE_PRIVATE, off, n, .. }) =>
+                overwritten[off as usize..(off + n) as usize].fill(false),
+            Step::Jump(to) if to == pc as u32 + 1 => *step = Step::Nop,
+            Step::Op(Op::Load { .. }) | Step::Eval { .. } | Step::Jump(_) | Step::JumpIfZero { .. } |
+            Step::JumpIfNonZero { .. } | Step::JumpIfEq { .. } | Step::LoopBack { .. } | Step::Kill =>
+                overwritten.fill(false),
+            _ => {}
+        }
+    }
+    let mut relocated = Vec::with_capacity(steps.len() + 1);
+    let mut next = 0;
+    for step in steps.iter() {
+        relocated.push(next);
+        if !matches!(step, Step::Nop) { next += 1; }
+    }
+    relocated.push(next);
+    steps.retain_mut(|step| {
+        match step {
+            Step::Nop => return false,
+            Step::Jump(to) | Step::JumpIfZero { to, .. } | Step::JumpIfNonZero { to, .. } |
+            Step::JumpIfEq { to, .. } | Step::LoopBack { to, .. } => *to = relocated[*to as usize],
+            _ => {}
+        }
+        true
+    });
 }
 
 /// Jumps waiting for a label while a body is lowered.
@@ -269,6 +342,24 @@ enum Op {
     LoadAt { dst: u32, space: u32, off: u32, n: u32 },
 }
 
+impl Op {
+    fn destination(&self) -> Option<(u32,u32)> {
+        use Op::*;
+        Some(match *self {
+            Generic => return None,
+            Dot { dst, .. } => (dst, 1),
+            Ptr { dst, .. } | Field { dst, ptr: true, .. } => (dst, 2),
+            FMatVec { dst, rows, .. } => (dst, rows),
+            Compose { dst, ref parts } => (dst, parts.iter().map(|p| p.1).sum()),
+            Copy { dst, n, .. } | Splat { dst, n, .. } | Swizzle { dst, n, .. } | Load { dst, n, .. } |
+            Field { dst, n, .. } | FBin { dst, n, .. } | Normalize { dst, n, .. } | FMax { dst, n, .. } |
+            FMin { dst, n, .. } | Clamp { dst, n, .. } | Mix { dst, n, .. } | Sample { dst, n, .. } |
+            Deriv { dst, n, .. } | Bin { dst, n, .. } | Un { dst, n, .. } | Conv { dst, n, .. } |
+            FMath { dst, n, .. } | Select { dst, n, .. } | LoadAt { dst, n, .. } => (dst, n),
+        })
+    }
+}
+
 /// How a texture lookup picks its mip level.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Lod {
@@ -309,6 +400,7 @@ pub trait Textures {
     /// `texelFetch`: the texel at (x, y, layer) as the shader sees its bits (floats for
     /// normalized and float textures, integers for integer ones).
     fn load(&self, _global: u32, _coord: [i32; 3]) -> [u32; 4] { [0; 4] }
+    fn load_level(&self, global: u32, coord: [i32; 3], _level: usize) -> [u32; 4] { self.load(global, coord) }
     /// `textureSize`: width, height and depth or layers.
     fn size(&self, _global: u32) -> [u32; 3] { [0; 3] }
 }
@@ -377,6 +469,8 @@ pub struct StageCode {
     /// Texture globals by name (`<sampler>_sxt`).
     pub textures: Vec<(String, u32)>,
     consts: Vec<u32>,
+    #[cfg(all(feature = "native-shaders", target_arch = "x86_64", any(target_os = "none", target_os = "linux")))]
+    native: Option<native::Blocks>,
     /// The entry point as one flat program.
     steps: Vec<Step>,
     loop_count: u32,
@@ -466,17 +560,21 @@ impl StageCode {
         }
         let mut st = Self {
             module: Box::new(module), info: Box::new(info), layout, funcs, entry, globals, regs_len, private_len, private_init,
+            #[cfg(all(feature = "native-shaders", target_arch = "x86_64", any(target_os = "none", target_os = "linux")))]
+            native: None,
             global_off, uniform_len, inputs, flat, outputs, out_lanes, textures, consts: Vec::new(), steps: Vec::new(), loop_count: 0, fhandles: Vec::new(),
         };
         st.globals.acc = st.access_shapes(&st.globals, &st.module.global_expressions);
         for i in 0..st.funcs.len() {
             let (fh, _) = st.module.functions.iter().nth(i).unwrap();
             st.funcs[i].acc = st.access_shapes(&st.funcs[i], &st.module.functions[fh].expressions);
+            st.funcs[i].bind_views(&st.module.functions[fh].expressions);
             st.funcs[i].ptr_at = st.static_ptrs(&st.funcs[i], &st.module.functions[fh].expressions);
             st.funcs[i].ops = st.prepare(&st.funcs[i], &st.module.functions[fh].expressions);
             st.funcs[i].uses = uses_of(&st.funcs[i], &st.module.functions[fh].expressions);
         }
         st.entry.acc = st.access_shapes(&st.entry, &st.module.entry_points[0].function.expressions);
+        st.entry.bind_views(&st.module.entry_points[0].function.expressions);
         st.entry.ptr_at = st.static_ptrs(&st.entry, &st.module.entry_points[0].function.expressions);
         st.entry.ops = st.prepare(&st.entry, &st.module.entry_points[0].function.expressions);
         st.entry.uses = uses_of(&st.entry, &st.module.entry_points[0].function.expressions);
@@ -484,10 +582,9 @@ impl StageCode {
         let mut lw = Lowering::default();
         st.lower_function(&mut lw, st.funcs.len());
         st.steps = lw.steps;
-        // A jump to the very next step (a return at the end of a function) does nothing.
-        for i in 0..st.steps.len() {
-            if matches!(st.steps[i], Step::Jump(t) if t as usize == i + 1) { st.steps[i] = Step::Nop; }
-        }
+        forward::propagate(&mut st);
+        liveness::eliminate(&mut st);
+        compact_steps(&mut st.steps, st.private_len);
         st.loop_count = lw.loops;
         // Constant expressions, once.
         let mut m = Machine { regs: vec![0; st.regs_len as usize], mem: vec![0; st.private_len as usize], out: Vec::new(), killed: false, loops: Vec::new() };
@@ -501,6 +598,8 @@ impl StageCode {
         }
         for h in st.entry.once.clone() { st.eval(&mut m, &st.entry, &st.module.entry_points[0].function.expressions, h, &empty, &no_tex); }
         st.consts = m.regs;
+        #[cfg(all(feature = "native-shaders", target_arch = "x86_64", any(target_os = "none", target_os = "linux")))]
+        if st.module.entry_points[0].stage == naga::ShaderStage::Fragment { st.native = native::Blocks::compile(&st); }
         Ok(st)
     }
 
@@ -553,7 +652,7 @@ impl StageCode {
         for h in &once { is_once[h.index()] = true; }
         let mut is_on_entry = vec![false; exprs.len()];
         for h in &on_entry { is_on_entry[h.index()] = true; }
-        Code { src, slot, ty: tys.to_vec(), on_entry, once, local_off, local_init, arg_off, arg_lanes, ret_off, acc: Vec::new(), ops: Vec::new(), ptr_at: Vec::new(), uses: Vec::new(), is_once, is_on_entry }
+        Code { src, slot, ty: tys.to_vec(), on_entry, once, local_off, local_init, arg_off, arg_lanes, ret_off, acc: Vec::new(), ops: Vec::new(), ptr_at: Vec::new(), uses: Vec::new(), is_once, is_on_entry, view: vec![false; exprs.len()] }
     }
 
     /// The flat program's steps, for looking at.
@@ -593,11 +692,12 @@ impl StageCode {
         }
     }
 
-    fn step_for(c: &Code, ci: usize, h: Handle<naga::Expression>) -> Step {
-        match &c.ops[h.index()] {
+    fn emit_expr(lw: &mut Lowering, c: &Code, ci: usize, h: Handle<naga::Expression>) {
+        if c.view[h.index()] { return; }
+        lw.steps.push(match &c.ops[h.index()] {
             Op::Generic => Step::Eval { code: ci as u32, h },
             op => Step::Op(op.clone()),
-        }
+        });
     }
 
     /// Inlines function `ci` (with its locals' initial values) into `lw`.
@@ -606,13 +706,13 @@ impl StageCode {
         for &(off, n, init) in &c.local_init {
             match init {
                 Some(h) if c.is_once[h.index()] || c.is_on_entry[h.index()] => {
-                    if c.is_on_entry[h.index()] { lw.steps.push(Self::step_for(c, ci, h)); }
+                    if c.is_on_entry[h.index()] { Self::emit_expr(lw, c, ci, h); }
                     lw.steps.push(Step::ToMem { off, src: c.slot[h.index()], n });
                 }
                 _ => lw.steps.push(Step::Zero { off, n }),
             }
         }
-        for &h in &c.on_entry { lw.steps.push(Self::step_for(c, ci, h)); }
+        for &h in &c.on_entry { Self::emit_expr(lw, c, ci, h); }
         // Loops and switches around a call don't reach into the callee.
         let (brk, cnt) = (core::mem::take(&mut lw.breaks), core::mem::take(&mut lw.continues));
         lw.returns.push(Vec::new());
@@ -629,7 +729,7 @@ impl StageCode {
         for st in b.iter() {
             match st {
                 S::Emit(range) => for h in range.clone() {
-                    if !c.is_once[h.index()] { lw.steps.push(Self::step_for(c, ci, h)); }
+                    if !c.is_once[h.index()] { Self::emit_expr(lw, c, ci, h); }
                 },
                 S::Block(inner) => self.lower_block(lw, ci, inner),
                 S::If { condition, accept, reject } => {
@@ -1125,14 +1225,15 @@ impl StageCode {
             }
             E::Derivative { .. } => m.regs[dst..dst + n].fill(0),
             E::CallResult(_) | E::AtomicResult { .. } => {}
-            E::ImageLoad { image, coordinate, array_index, .. } => {
+            E::ImageLoad { image, coordinate, array_index, level, .. } => {
                 let g = m.regs[c.slot[image.index()] as usize];
                 let cs = c.slot[coordinate.index()] as usize;
                 let cn = (c.ty[coordinate.index()].lanes as usize).min(3);
                 let mut at = [0i32; 3];
                 for j in 0..cn { at[j] = m.regs[cs + j] as i32; }
                 if let Some(ai) = array_index { at[cn.min(2)] = m.regs[c.slot[ai.index()] as usize] as i32; }
-                let px = tex.load(g, at);
+                let mip = level.map_or(0, |l| m.regs[c.slot[l.index()] as usize] as usize);
+                let px = tex.load_level(g, at, mip);
                 for j in 0..n.min(4) { m.regs[dst + j] = px[j]; }
             }
             E::ImageQuery { image, query } => {

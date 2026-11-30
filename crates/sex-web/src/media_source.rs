@@ -25,7 +25,7 @@ pub fn source(dom: &Dom, node: NodeId) -> String {
 /// A `<source type>` is a hint, not an instruction to try an unsupported first
 /// download. Check the full MIME token and its codecs before choosing a URL.
 /// An absent type still lets the decoder sniff the bytes.
-fn media_type_supported(ty: &str) -> bool {
+pub fn media_type_supported(ty: &str) -> bool {
     let mut parts = ty.split(';');
     let mime = parts.next().unwrap_or("").trim().to_ascii_lowercase();
     if ty.trim().is_empty() {

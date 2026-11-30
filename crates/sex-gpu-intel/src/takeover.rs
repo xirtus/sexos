@@ -96,7 +96,9 @@ impl Chain {
         // PSR1 exits on a plane flip by itself, so it is fine.
         if r.psr2 { return Err(Refusal::Psr2); }
         let s = Surface { ggtt: buffers[0], stride_bytes, width, height };
-        if !s.valid() || buffers[1] % SURF_ALIGN != 0 { return Err(Refusal::Surface); }
+        let back = Surface { ggtt: buffers[1], ..s };
+        let overlap = u64::from(s.ggtt) < back.end() && u64::from(back.ggtt) < s.end();
+        if !s.valid() || !back.valid() || overlap { return Err(Refusal::Surface); }
         let saved = save(m, r.pipe);
         plane::set_primary(m, r.pipe, &s, r.plane.x, r.plane.y).map_err(Refusal::Device)?;
         if wait_latched(m, r.pipe, buffers[0], budget).is_err() {

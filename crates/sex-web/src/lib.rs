@@ -621,7 +621,7 @@ impl Fonts {
             if let Ok(text) = core::str::from_utf8(bytes) { self.svgs.push((String::from(src), alloc::rc::Rc::from(text), (img.width as i32, img.height as i32))); }
         }
         self.images.push((String::from(src), alloc::rc::Rc::new(img)));
-        if self.moving.len() < MAX_MOVING && !svg::is_svg(bytes) {
+        if self.moving.len() < MAX_MOVING && matches!(sex_image::sniff(bytes), Some(sex_image::Format::Gif | sex_image::Format::Webp)) {
             let Ok(animation) = sex_image::Animation::open(alloc::rc::Rc::from(bytes), &PICTURE_LIMITS) else { return };
             if animation.frames() < 2 { return; }
             let count = animation.width * animation.height;
@@ -658,6 +658,49 @@ impl Fonts {
     }
 }
 
+/// Returns the encoded raster image carried in a data URL. Callers pass its
+/// bytes to the same bounded image decoder used for network responses.
+pub fn data_image_bytes(url: &str) -> Option<Vec<u8>> {
+    let url = url.trim();
+    if !url.get(..5)?.eq_ignore_ascii_case("data:") { return None; }
+    let data = &url[5..];
+    let (header, payload) = data.split_once(',')?;
+    let payload = payload.split('#').next()?.as_bytes();
+    if header.len() > 256 || payload.len() > 6 << 20 { return None; }
+    let mut params = header.split(';');
+    let mime = params.next()?.trim();
+    let base64 = params.next_back().is_some_and(|s| s.eq_ignore_ascii_case("base64"));
+    let mut unescaped = Vec::new();
+    let payload = if payload.contains(&b'%') {
+        let mut bytes = payload.iter().copied();
+        while let Some(b) = bytes.next() {
+            unescaped.push(if b == b'%' {
+                let high = (bytes.next()? as char).to_digit(16)?;
+                let low = (bytes.next()? as char).to_digit(16)?;
+                ((high << 4) | low) as u8
+            } else { b });
+        }
+        &unescaped
+    } else { payload };
+    let bytes = if base64 {
+        if payload.len() > PICTURE_LIMITS.max_input_bytes.div_ceil(3) * 4 { return None; }
+        sex_js::decode_base64(payload)?
+    } else {
+        if payload.len() > PICTURE_LIMITS.max_input_bytes { return None; }
+        payload.to_vec()
+    };
+    if bytes.len() > PICTURE_LIMITS.max_input_bytes { return None; }
+    let actual = match sex_image::sniff(&bytes) {
+        Some(sex_image::Format::Png) => "image/png",
+        Some(sex_image::Format::Jpeg) => "image/jpeg",
+        Some(sex_image::Format::Gif) => "image/gif",
+        Some(sex_image::Format::Webp) => "image/webp",
+        None if is_avif(&bytes) => "image/avif",
+        None => return None,
+    };
+    mime.eq_ignore_ascii_case(actual).then_some(bytes)
+}
+
 /// Decodes a picture for a page, shrunk to at most `max_w` x `max_h`.
 pub fn decode_image(bytes: &[u8], max_w: usize, max_h: usize) -> Option<Image> {
     if svg::is_svg(bytes) {
@@ -668,7 +711,11 @@ pub fn decode_image(bytes: &[u8], max_w: usize, max_h: usize) -> Option<Image> {
         let decode = unsafe { AVIF_DECODER }?;
         return decode(bytes, max_w, max_h);
     }
-    sex_image::decode(bytes, &PICTURE_LIMITS).ok()?.fit_within(max_w, max_h).ok()
+    let limits = match sex_image::sniff(bytes) {
+        Some(sex_image::Format::Jpeg | sex_image::Format::Png) => &STILL_PICTURE_LIMITS,
+        _ => &PICTURE_LIMITS,
+    };
+    sex_image::decode(bytes, limits).ok()?.fit_within(max_w, max_h).ok()
 }
 
 /// Decodes an AVIF picture fitted within a box. sex-image does not read AV1, so a
@@ -692,6 +739,19 @@ pub fn is_avif(bytes: &[u8]) -> bool {
 
 /// What a page's picture may be.
 const PICTURE_LIMITS: sex_image::Limits = sex_image::Limits { max_width: 4096, max_height: 4096, max_pixels: 2_000_000, max_input_bytes: 4 << 20 };
+// A 4K equirectangular sky or square 2K material fits in this many RGBA pixels.
+const STILL_PICTURE_LIMITS: sex_image::Limits = sex_image::Limits { max_pixels: 4096 * 2048, ..PICTURE_LIMITS };
+
+/// Retain the intrinsic dimensions of script-created still images while the document's
+/// decoded pictures fit in 192 MiB. HTML layout can choose its own smaller paint size.
+pub fn script_picture_fit(bytes: &[u8], retained_pixels: usize) -> Option<(usize, usize)> {
+    let (format, w, h) = sex_image::dimensions(bytes).ok()?;
+    if !matches!(format, sex_image::Format::Jpeg | sex_image::Format::Png) { return None; }
+    let pixels = w.checked_mul(h)?;
+    (pixels <= STILL_PICTURE_LIMITS.max_pixels && retained_pixels.checked_add(pixels)? <= 48 * 1024 * 1024)
+        .then_some((w, h))
+}
+
 
 /// The whole window: modern chrome showing `bar_text` (the address, or what is being typed,
 /// with a caret when `editing`), then `page` scrolled by `scroll`.
