@@ -119,7 +119,7 @@ type Accepted = (u64, u16, u8);
 /// once at most (per A-MSDU subframe), as IEEE 802.11 12.5.3.4.4 requires after
 /// reordering; a PN `REPLAY_WINDOW` or more behind the highest is dropped.
 pub const REPLAY_WINDOW: usize = 64;
-const REPLAY_TIDS: usize = 8;
+const REPLAY_TIDS: usize = 16;
 
 #[derive(Clone, Copy)]
 pub struct Late {
@@ -132,14 +132,14 @@ impl Late {
     pub const EMPTY: Late = Late { pn: [[0; REPLAY_WINDOW]; REPLAY_TIDS], sub: [[0; REPLAY_WINDOW]; REPLAY_TIDS] };
     fn clear(&mut self) { *self = Late::EMPTY; }
     fn note(&mut self, tid: usize, number: u64, index: u8) {
-        let (t, at) = (tid.min(REPLAY_TIDS - 1), number as usize % REPLAY_WINDOW);
+        let (t, at) = (tid % REPLAY_TIDS, number as usize % REPLAY_WINDOW);
         self.pn[t][at] = number as u32;
         self.sub[t][at] = index.saturating_add(1);
     }
     /// Whether PN `number`, behind `high`, may be taken now for subframe `index`.
     fn fresh(&self, tid: usize, number: u64, high: u64, index: u8) -> bool {
         if high - number >= REPLAY_WINDOW as u64 { return false; }
-        let (t, at) = (tid.min(REPLAY_TIDS - 1), number as usize % REPLAY_WINDOW);
+        let (t, at) = (tid % REPLAY_TIDS, number as usize % REPLAY_WINDOW);
         let sub = self.sub[t][at];
         sub == 0 || self.pn[t][at] != number as u32 || index >= sub
     }

@@ -468,7 +468,8 @@ impl Wifi {
         let Some(saved) = self.saved else { return };
         let five_first = self.attempts < FIVE_GHZ_TRIES;
         let best = self.scan.as_ref().and_then(|sc| sc.networks().enumerate()
-            .filter(|(_, n)| n.bss.ssid() == saved.ssid())
+            // A network saved with a passphrase never rejoins an open AP of its name.
+            .filter(|(_, n)| n.bss.ssid() == saved.ssid() && (saved.password_len == 0 || n.bss.security != ieee80211::Security::Open))
             .max_by_key(|(_, n)| preference(n.rssi as i32, channel_of(n.bss.channel, n.heard_on), five_first)).map(|(k, _)| k as u64));
         let Some(index) = best else {
             sex_pdx::serial_record!("[wifi.rejoin] ssid=\"{}\" heard=0 attempt={}", core::str::from_utf8(saved.ssid()).unwrap_or("?"), self.attempts);
@@ -781,9 +782,12 @@ impl Wifi {
         if !self.enabled { return false; }
         // The same network on another access point or band (one router's 2.4 and
         // 5 GHz radios share a name): join the one that will carry the most.
+        // Only under the same security as the one chosen: a same-name open AP must
+        // never stand in for a secured one.
         let index = self.scan.as_ref().and_then(|sc| {
-            let ssid = sc.networks().nth(index as usize)?.bss.ssid();
-            sc.networks().enumerate().filter(|(_, n)| n.bss.ssid() == ssid)
+            let chosen = sc.networks().nth(index as usize)?;
+            let (ssid, security) = (chosen.bss.ssid(), chosen.bss.security);
+            sc.networks().enumerate().filter(|(_, n)| n.bss.ssid() == ssid && n.bss.security == security)
                 .max_by_key(|(_, n)| preference(n.rssi as i32, channel_of(n.bss.channel, n.heard_on), true)).map(|(k, _)| k as u64)
         }).unwrap_or(index);
         let Some(n) = self.scan.as_ref().and_then(|sc| sc.networks().nth(index as usize)) else { return false };
