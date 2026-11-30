@@ -234,6 +234,11 @@ fn nested_io() {
     assert_eq!(nested_disk::DiskFs::diskfs_block_call(1, 0, 512, 7), 0);
 }
 pub mod fs_service {
+    pub mod held {
+        pub fn clobbered(_bytes: u64) {}
+        pub fn written(_offset: u64, _bytes: u64) {}
+        pub fn drop_all() {}
+    }
     pub fn reply_later(caller: u32, word: u64) {
         let _ = crate::pdx_reply(caller, word);
     }

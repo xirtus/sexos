@@ -978,6 +978,10 @@ pub const BLOCK_LAYOUT_LOCKED: u64 = 4;
 /// Power is going: flush, then tell the disk (NVMe shutdown notification) so it can park
 /// safely; every later read or write is refused. Files sends it during power off/restart.
 pub const BLOCK_SHUTDOWN: u64 = 8;
+/// Files' direct read: arg0 = byte offset, arg1 = bytes (whole sectors, at most
+/// BLOCK_MAX_RUN), arg2 = device address of a waiting program's memory Files lent to
+/// the driver's devices (dma_lend::lend_client). The data goes there and nowhere else.
+pub const BLOCK_READ_DEVICE: u64 = 9;
 
 // Block protocol status codes — returned as pdx_reply value.
 pub const BLOCK_OK:           u64 = 0; // Success

@@ -1296,10 +1296,62 @@ pub mod files {
                 n
             }).unwrap_or(0)
         }
+        /// Direct reads (`w::READ_DIRECT`) stay on until one is refused or a few fail
+        /// their checksums; then reads go through the shared region as before.
+        static DIRECT_OFF: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        /// Shortest read worth a direct read: below it the copies cost less than the loan.
+        const DIRECT_MIN: usize = 1 << 20;
+        /// Whole blocks from `offset` straight into `out` (page-aligned, as long as the
+        /// file reads), the drive writing this program's memory; each block's checksum is
+        /// checked here. None: read through the region instead.
+        fn read_direct(hold: Hold, path: &[u8], offset: u64, out: &mut [u8]) -> Option<usize> {
+            use core::sync::atomic::Ordering::Relaxed;
+            let want = (out.len() as u64).min(w::DIRECT_MAX) & !4095;
+            let va = out.as_ptr() as u64;
+            // The drive may write here once; without an IOMMU there is nothing to offer.
+            if let Err(e) = sex_pdx::dma_lend::offer(va, want) {
+                if e == sex_pdx::dma_lend::NO_IOMMU { DIRECT_OFF.store(u32::MAX, Relaxed); }
+                return None;
+            }
+            let answer = exchange(hold, w::READ_DIRECT, path, offset, want, |d| d[..8].copy_from_slice(&va.to_le_bytes()), |n, d| {
+                let word = |i: usize| u64::from_le_bytes(d[i..i + 8].try_into().unwrap_or([0; 8]));
+                if word(0) != w::DIRECT_DONE {
+                    // Answered as an ordinary READ: the bytes are in the region.
+                    let n = (n as usize).min(out.len()).min(d.len());
+                    out[..n].copy_from_slice(&d[..n]);
+                    return Some(n);
+                }
+                let bytes = word(8) as usize;
+                if bytes > want as usize || bytes != n as usize * 4096 || 16 + n as usize * 8 > d.len() { return None; }
+                let good = out[..bytes].chunks_exact(4096).enumerate().all(|(k, b)| w::block_sum(b) == word(16 + k * 8));
+                good.then_some(bytes)
+            });
+            match answer {
+                Ok(Some(n)) => Some(n),
+                Ok(None) => { DIRECT_OFF.fetch_add(1, Relaxed); None }
+                // A Files without direct reads: stop asking. Any other refusal comes back
+                // again from the ordinary READ.
+                Err(w::INVALID | w::UNSUPPORTED) => { DIRECT_OFF.store(u32::MAX, Relaxed); None }
+                Err(_) => None,
+            }
+        }
         pub(super) fn read_at_held(mut hold: Hold, path: &[u8], offset: u64, out: &mut [u8]) -> Result<usize, Error> {
             let mut done = 0;
             while done < out.len() {
-                let want = (out.len() - done).min(w::IO_MAX);
+                let at = offset + done as u64;
+                let rest = &mut out[done..];
+                let direct = rest.len() >= DIRECT_MIN && DIRECT_OFF.load(core::sync::atomic::Ordering::Relaxed) < 3;
+                if direct && at % 4096 == 0 && rest.as_ptr() as u64 % 4096 == 0 {
+                    if let Some(got) = read_direct(hold.as_deref_mut(), path, at, rest) {
+                        if got == 0 { break; }
+                        done += got;
+                        continue;
+                    }
+                }
+                // A buffer that lines up with the file a little later: read up to there.
+                let skew = (4096 - at % 4096) % 4096;
+                let lined = direct && (rest.as_ptr() as u64 + skew) % 4096 == 0 && skew != 0;
+                let want = if lined { skew as usize } else { (out.len() - done).min(w::IO_MAX) };
                 let piece = &mut out[done..done + want];
                 let got = exchange(hold.as_deref_mut(), w::READ, path, offset + done as u64, want as u64, |_| {}, |n, d| {
                     let n = (n as usize).min(want);
