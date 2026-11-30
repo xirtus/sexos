@@ -2019,6 +2019,9 @@ impl Browser {
         self.media_requests();
         self.capture_requests();
         let doc = self.doc.get();
+        for (stage, detail) in doc.mse_trace.drain(..) {
+            sex_pdx::serial_record!("[web.mse.js] stage={} detail={}", stage, detail);
+        }
         for (level, text) in doc.log.drain(..) {
             for line in text.lines().take(8) { web_record!("[web.console] level={} {}", level, line); }
         }
