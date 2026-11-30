@@ -93,6 +93,7 @@ pub struct Window {
     sequence: u32,
     /// The pixel area Shell last reported.
     size: (usize, usize),
+    fullscreen: bool,
     /// Events that arrived while a file request waited for its answer.
     held: [Option<Event>; 16],
 }
@@ -249,6 +250,7 @@ impl Window {
             region,
             sequence: if combined { 1 } else { 0 },
             size: (w as usize, h as usize),
+            fullscreen: false,
             held: [const { None }; 16],
         };
         if !combined {
@@ -366,6 +368,13 @@ impl Window {
         if m.caller_pd != SHELL { return None; }
         // Screen sharing answers wait for `screen_share::take`.
         if m.type_id == sex_pdx::screen_share::OP_SHARED { screen_share::receive(m); return None; }
+        if m.type_id == 0x202 {
+            if let Some(enabled) = sex_pdx::fullscreen::decode_state(m.arg0, m.arg1, m.arg2) {
+                self.fullscreen = enabled;
+                sex_pdx::serial_record!("[app.fullscreen] target={} active={}", self.target, enabled as u8);
+                return Some(Event::Resize { width: self.size.0, height: self.size.1 });
+            }
+        }
         if let Some((width, height)) = resize(m) {
             self.size = (width, height);
             return Some(Event::Resize { width, height });
@@ -411,6 +420,15 @@ impl Window {
             let _ = sex_pdx::sys_wait_self_ticks(MAILBOX_LOOK_TICKS);
         }
     }
+    /// Whether Shell has confirmed exclusive display of this window.
+    pub fn fullscreen(&self) -> bool { self.fullscreen }
+
+    /// Ask Shell to enter or exit fullscreen. The return value reports request
+    /// delivery. Shell publishes actual state with a viewport redraw event.
+    pub fn request_fullscreen(&self, enabled: bool) -> bool {
+        pdx_call_checked(SLOT_SHELL, sex_pdx::fullscreen::OP_REQUEST, enabled as u64, 0, 0).is_ok()
+    }
+
     /// Consume only this window's close request during a cancellable operation.
     /// Leave input and service replies available to their normal consumers.
     pub fn take_close(&mut self) -> bool {

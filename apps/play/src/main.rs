@@ -808,6 +808,7 @@ impl Still {
 /// The current picture with subtitles and controls over it.
 fn present(window: &mut Window, player: &mut Player, ui: &mut Ui, at_ms: i64) {
     let (w, h) = window.size();
+    let fullscreen = window.fullscreen();
     let pixels = window.frame(w, h);
     if !ui.viewport.draw(pixels, (w, h), player.picture(), player.size(), display_aspect(player)) {
         return;
@@ -854,7 +855,7 @@ fn present(window: &mut Window, player: &mut Player, ui: &mut Ui, at_ms: i64) {
             paused: player.paused() || player.ended(), seekable: total > 0, volume: u32::from(ui.volume),
             muted: ui.muted, captions_available: ui.subtitle_labels.len() > 1,
             captions_on: ui.subs.as_ref().is_some_and(|s| s.on) || player.subtitle_track().is_some(),
-            audio_tracks: ui.audio_labels.len(), hover: ui.hover, menu: menu.as_ref() });
+            audio_tracks: ui.audio_labels.len(), fullscreen, hover: ui.hover, menu: menu.as_ref() });
         ui.controls = Some(painter);
         let c = ui.controls.as_mut().unwrap();
         if text != c.shown {
@@ -873,6 +874,11 @@ fn present(window: &mut Window, player: &mut Player, ui: &mut Ui, at_ms: i64) {
     }
     ui.drawn_ms = at_ms;
     window.show_frame(w, h);
+}
+
+fn set_fullscreen(window: &Window, enabled: bool) {
+    let delivered = window.request_fullscreen(enabled);
+    sex_pdx::serial_record!("[play.fullscreen.request] enabled={} delivered={}", enabled as u8, delivered as u8);
 }
 
 fn toggle_pause(player: &mut Player) {
@@ -929,6 +935,7 @@ fn keys(window: &mut Window, player: &mut Player, ui: &mut Ui) -> Option<Outcome
                 if ui.menu.is_some() && ui.menu != hit { ui.menu = None; }
                 match hit {
                     Some(Control::Toggle) => toggle_pause(player),
+                    Some(Control::Fullscreen) => set_fullscreen(window, !window.fullscreen()),
                     Some(control @ Control::Seek(_)) if player.duration_ms() > 0 => { ui.drag = Some(control); }
                     Some(control @ Control::Volume(n)) => { ui.drag = Some(control); ui.volume(player,n); }
                     Some(Control::Mute) => ui.mute(player),
@@ -946,6 +953,10 @@ fn keys(window: &mut Window, player: &mut Player, ui: &mut Ui) -> Option<Outcome
             Event::Close => return Some(Outcome::Closed),
             Event::Key(k) => {
                 any = true;
+                if k.code == 0x21 || (k.code == 0x01 && window.fullscreen()) {
+                    set_fullscreen(window, k.code != 0x01 && !window.fullscreen());
+                    continue;
+                }
                 if let Some(menu) = ui.menu_view(player) {
                     let n = menu.labels.len();
                     match k.code {

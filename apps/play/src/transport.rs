@@ -9,6 +9,7 @@ pub enum Control {
     Volume(u32),
     Captions,
     Audio,
+    Fullscreen,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -54,6 +55,7 @@ pub struct Layout {
     pub time: Rect,
     pub cc: Rect,
     pub audio: Rect,
+    pub fullscreen: Rect,
     pub menu: Rect,
     pub menu_row: i32,
 }
@@ -68,7 +70,8 @@ impl Layout {
         let ry = bottom - row_h;
         let row = |x, width| Rect::new(x, ry, width, row_h);
         let play = row(pad, bw);
-        let audio = row(w - pad - bw, bw);
+        let fullscreen = row(w - pad - bw, bw);
+        let audio = row(fullscreen.x - bw, bw);
         let cc = row(audio.x - bw, bw);
         let mute = row(play.x + bw, bw);
         let volume = row(
@@ -94,6 +97,7 @@ impl Layout {
             time,
             cc,
             audio,
+            fullscreen,
             menu,
             menu_row,
         }
@@ -112,6 +116,8 @@ impl Layout {
             Some(Control::Captions)
         } else if self.audio.hit(x, y) {
             Some(Control::Audio)
+        } else if self.fullscreen.hit(x, y) {
+            Some(Control::Fullscreen)
         } else {
             None
         }
@@ -159,6 +165,7 @@ mod tests {
                 (l.mute, Control::Mute),
                 (l.cc, Control::Captions),
                 (l.audio, Control::Audio),
+                (l.fullscreen, Control::Fullscreen),
             ] {
                 assert_eq!(l.hit(r.cx() as i16, r.cy() as i16), Some(act));
             }

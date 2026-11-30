@@ -65,6 +65,7 @@ pub struct Transport<'a> {
     pub captions_available: bool,
     pub captions_on: bool,
     pub audio_tracks: usize,
+    pub fullscreen: bool,
     pub hover: Option<Control>,
     pub menu: Option<&'a TrackMenu<'a>>,
 }
@@ -239,6 +240,15 @@ impl Painter {
                 255,
             );
         }
+        c.button(l.fullscreen, hovered(Control::Fullscreen), false);
+        let (x, y) = (l.fullscreen.cx(), l.fullscreen.cy());
+        for (dx, dy) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+            let radius = if state.fullscreen { 4 } else { 9 };
+            let arm = if state.fullscreen { 5 } else { -5 };
+            let (cx, cy) = (x + dx * radius, y + dy * radius);
+            c.stroke(cx, cy, cx + dx * arm, cy, ink);
+            c.stroke(cx, cy, cx, cy + dy * arm, ink);
+        }
         if let Some(menu) = state.menu {
             let (panel, first, n) = l.menu_rows(menu.labels.len(), menu.focus);
             c.round(panel, 9, 0x0033_455a, 254);
@@ -282,6 +292,7 @@ impl Painter {
             }
         } else if let Some((r, label)) = match state.hover {
             Some(Control::Toggle) => Some((l.play, if state.paused { "Play" } else { "Pause" })),
+            Some(Control::Fullscreen) => Some((l.fullscreen, if state.fullscreen { "Exit fullscreen" } else { "Fullscreen" })),
             Some(Control::Mute) => Some((l.mute, if state.muted { "Unmute" } else { "Mute" })),
             Some(Control::Captions) => Some((
                 l.cc,
