@@ -73,6 +73,12 @@ pub struct App {
     pub server: String,
     /// Addresses still to try before saying no server answered.
     fallbacks: Vec<String>,
+    /// Servers tried since the last look, with why each didn't answer (shown when none did).
+    tried: Vec<String>,
+    /// When to look for a server again while none answers (seconds of `time`; 0 = not waiting).
+    retry_at: f64,
+    /// The address the person types on the welcome screen when no server answers.
+    server_draft: String,
     /// The id of the model list asked last; replies to older asks are ignored.
     models_job: u64,
     /// Each provider's models and state, by its index in the settings.
@@ -137,7 +143,7 @@ impl App {
             settings, draft_settings: None, entries, current, composer: String::new(), search: String::new(),
             focus_search: false, focus_composer: true, worker: if network { Some(Worker::start()) } else { None },
             live: None, turn: Turn::new(), always: Default::default(), checkpoints: Default::default(), waiting: None, next_job: 1, models: Vec::new(), models_state: String::new(),
-            server: String::new(), fallbacks: Vec::new(), models_job: 0,
+            server: String::new(), fallbacks: Vec::new(), tried: Vec::new(), retry_at: 0.0, server_draft: String::new(), models_job: 0,
             provider_models: Vec::new(), provider_state: Vec::new(), last_pick: None,
             mcp_tools: Vec::new(), mcp_state: Vec::new(), tool_running: Vec::new(), helpers_cancel: Arc::new(AtomicBool::new(false)),
             status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(), personas: store::personas(), draft_personas: None, fleet: Ok(Vec::new()), pairing: String::new(), mic: None, speaker: None, voice_state: String::new(), spoken: None,
@@ -267,8 +273,11 @@ impl App {
         order.extend(platform::nearby_servers());
         let mut seen = Vec::new();
         order.retain(|u| { let fresh = !seen.contains(u); seen.push(u.clone()); fresh });
+        platform::log(&format!("[vegavis.servers] {}", order.join(" ")));
         self.server = order.remove(0);
         self.fallbacks = order;
+        self.tried.clear();
+        self.retry_at = 0.0;
         self.ask_models();
     }
 
@@ -644,13 +653,16 @@ impl App {
                 Reply::Models(_, Err(e)) => {
                     platform::log(&format!("[vegavis.server.fail] {} {e}", self.server));
                     self.models.clear();
+                    let why = e.rsplit(": ").next().unwrap_or(&e);
+                    let why = why.split(" (os error").next().unwrap_or(why).trim().to_string();
+                    self.tried.push(format!("{} ({why})", Endpoint::parse(&self.server).map(|x| format!("{}:{}", x.host, x.port)).unwrap_or_else(|| self.server.clone())));
                     if !self.fallbacks.is_empty() {
                         self.server = self.fallbacks.remove(0);
                         self.ask_models();
-                    } else if self.settings.endpoint == store::DEFAULT_ENDPOINT {
-                        self.models_state = format!("No model server answered. Start Zebra (zebra serve) on this computer or your Mac, or set the server in Settings. ({e})");
                     } else {
-                        self.models_state = e;
+                        // Keep looking: a server started later is found without a restart.
+                        self.retry_at = time + 15.0;
+                        self.models_state = format!("No model server answered. Tried {}. Looking again every 15 seconds.", self.tried.join(", "));
                     }
                 }
                 Reply::Event(id, d) => if let Some(l) = self.live.as_mut().filter(|l| l.id == id) {
@@ -1050,6 +1062,9 @@ impl App {
         let ctx = ui.ctx().clone();
         let time = ctx.input(|i| i.time);
         self.pump(time);
+        if self.retry_at > 0.0 && self.models.is_empty() && self.live.is_none() {
+            if time >= self.retry_at { self.refresh_models(); } else { ctx.request_repaint_after(std::time::Duration::from_secs(1)); }
+        }
         if let Some(m) = self.mic.as_mut() {
             let note = m.take();
             self.voice_state = note.map(String::from).unwrap_or_else(|| format!("Listening\u{2026} {:.0} s  (press Stop when you're done)", m.seconds()));
@@ -1469,7 +1484,25 @@ impl App {
             let line = if self.models.is_empty() {
                 if self.models_state.is_empty() { format!("Server: {}", self.server) } else { self.models_state.clone() }
             } else { format!("{} model{} ready, {}", self.models.len(), if self.models.len() == 1 { "" } else { "s" }, self.server_label()) };
-            ui.label(RichText::new(line).size(13.0).color(p.dim));
+            ui.add(egui::Label::new(RichText::new(line).size(13.0).color(p.dim)).wrap());
+            if self.models.is_empty() && !self.tried.is_empty() && self.fallbacks.is_empty() {
+                // None answered: the person says where the model server is.
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(((ui.available_width() - 420.0) / 2.0).max(0.0));
+                    ui.label("Model server");
+                    let red = Color32::from_rgb(0xE5, 0x6B, 0x6F);
+                    let bg = if self.server_draft.trim().is_empty() { red.gamma_multiply(0.25) } else { ui.visuals().extreme_bg_color };
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.server_draft).hint_text("e.g. 192.168.1.177:8080").desired_width(200.0).background_color(bg))
+                        .on_hover_text("The computer running Zebra (zebra serve --host 0.0.0.0), Ollama or LM Studio");
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if (ui.add_enabled(!self.server_draft.trim().is_empty(), egui::Button::new("Connect")).clicked() || enter) && !self.server_draft.trim().is_empty() {
+                        self.settings.endpoint = server_url(&self.server_draft);
+                        if let Err(e) = self.settings.save() { self.status = format!("Couldn't keep the settings: {e}"); }
+                        self.refresh_models();
+                    }
+                });
+            }
             ui.add_space(22.0);
             const IDEAS: [(&str, &str); 4] = [
                 ("Explain", "Explain how a single-address-space microkernel keeps programs apart."),
@@ -1975,5 +2008,26 @@ fn short_wait(secs: u64) -> String {
     if m < 60 { format!("{m} min") } else if m < 48 * 60 { format!("{} h", m.div_ceil(60)) } else { format!("{} days", m / (24 * 60)) }
 }
 
+/// A typed server address as a full one: `192.168.1.177` -> `http://192.168.1.177:8080/v1`.
+fn server_url(typed: &str) -> String {
+    let t = typed.trim().trim_end_matches('/');
+    let (scheme, rest) = t.split_once("://").unwrap_or(("http", t));
+    let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, "/v1".into()));
+    // Zebra's port unless one is given (https keeps its own).
+    let host = if scheme != "http" || host.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) { host.to_string() } else { format!("{host}:8080") };
+    format!("{scheme}://{host}{path}")
+}
+
 /// A tool server's token (Kaleidoscope's comes from pairing).
 fn mcp_key(s: &store::McpServer) -> String { s.key.clone() }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn typed_server_addresses() {
+        assert_eq!(super::server_url("192.168.1.177"), "http://192.168.1.177:8080/v1");
+        assert_eq!(super::server_url(" 192.168.1.177:11434 "), "http://192.168.1.177:11434/v1");
+        assert_eq!(super::server_url("https://api.example.com/v1/"), "https://api.example.com/v1");
+        assert_eq!(super::server_url("mac.local:1234/api/v1"), "http://mac.local:1234/api/v1");
+    }
+}
