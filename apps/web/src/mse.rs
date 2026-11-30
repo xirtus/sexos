@@ -205,8 +205,15 @@ impl Mse {
         let Some(b) = self.buffers.get(index) else { return };
         let ok = {
             let mut s = b.shared.borrow_mut();
+            let previous_segments = s.stream.segments;
             let ok = !b.dropped && s.stream.append(data);
-            if ok { s.ended = false; }
+            if ok {
+                s.ended = false;
+                if previous_segments == 0 && s.stream.segments > 0 {
+                    sex_pdx::serial_record!("[web.mse.first_segment] node={} buffer={} kind={} held={}",
+                        node, index, b.kind, s.stream.held());
+                }
+            }
             ok
         };
         if ok {
