@@ -96,3 +96,67 @@ fn draw_image_sees_the_source_as_it_was_at_each_call() {
     assert_eq!(b.pixels[0], 0xFFFF_0000, "the first copy is red");
     assert_eq!(b.pixels[5], 0xFF00_00FF, "the second copy is blue");
 }
+
+#[test]
+fn procedural_image_data_reaches_canvas_and_webgl_in_order() {
+    let dom = sex_html::parse::parse("<canvas id='src' width='3' height='2'></canvas><canvas id='dst'></canvas>");
+    let mut doc = sex_js::Document::new(dom, "", (100, 100), || 0);
+    let canvases = sex_web::canvas::PageCanvases::new();
+    canvases.connect(&mut doc);
+    let mut script = sex_js::Script::new(doc, sex_js::Limits::default()).unwrap();
+    script.eval(r#"
+        const source = document.getElementById('src'), ctx = source.getContext('2d');
+        ctx.fillStyle = '#0000ff'; ctx.fillRect(0, 0, 3, 2);
+        ctx.globalAlpha = 0; ctx.translate(12, 12);
+        const image = ctx.createImageData(3, 2);
+        image.data.set([255,0,0,255, 0,255,0,128, 5,6,7,0], 12);
+        ctx.putImageData(image, -1, 0, 3, 2, -2, -1);
+        image.data.fill(0);
+        console.log(Array.from(ctx.getImageData(2, 2, -3, -1).data).join(','));
+        const gl = document.getElementById('dst').getContext('webgl');
+        const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        ctx.putImageData(image, 0, 0);
+        const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+        const out = new Uint8Array(12);
+        gl.readPixels(0, 1, 3, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+        console.log(gl.getError(), Array.from(out).join(','));
+    "#, "canvas-pixels.js").unwrap();
+    let logs: Vec<_> = script.page().log.iter().map(|(_, s)| s.as_str()).collect();
+    assert_eq!(logs, [
+        "0,0,0,0,0,255,0,128,0,0,0,0",
+        "0 0,255,0,128,0,0,0,0,0,0,255,255",
+    ]);
+    let mut fonts = Fonts::new().unwrap();
+    let changed = canvases.present(&mut fonts, script.page_mut());
+    assert_eq!(changed.len(), 1);
+    let image = &fonts.images.iter().find(|(s, _)| *s == format!("canvas:{}", changed[0])).unwrap().1;
+    assert!(image.pixels.iter().all(|&p| p == 0));
+    script.eval("ctx.reset(); ctx.fillStyle='red'; ctx.fillRect(0,0,1,1);", "paint.js").unwrap();
+    canvases.present(&mut fonts, script.page_mut());
+    script.eval("console.log(Array.from(ctx.getImageData(0,0,1,1).data).join(','));", "read.js").unwrap();
+    assert_eq!(script.page().log.last().unwrap().1, "255,0,0,255");
+}
+
+#[test]
+fn unverified_image_taints_copies_until_resize() {
+    let dom = sex_html::parse::parse("<canvas id='a' width='1' height='1'></canvas><canvas id='b'></canvas><img id='pic' src='https://other.test/img'>");
+    let mut doc = sex_js::Document::new(dom, "https://page.test/", (10, 10), || 0);
+    doc.pictures.push(("https://other.test/img".into(), std::rc::Rc::new(sex_image::Image {
+        width: 1, height: 1, pixels: vec![0xffff0000],
+    })));
+    let canvases = sex_web::canvas::PageCanvases::new();
+    canvases.connect(&mut doc);
+    let mut script = sex_js::Script::new(doc, sex_js::Limits::default()).unwrap();
+    script.eval(r#"
+        const a=document.getElementById('a'), b=document.getElementById('b');
+        const ca=a.getContext('2d'), cb=b.getContext('2d');
+        ca.drawImage(document.getElementById('pic'), 0, 0, 1, 1);
+        cb.drawImage(a, 0, 0);
+        try { cb.getImageData(0,0,1,1); } catch(e) { console.log(e.name); }
+        b.width = b.width;
+        console.log(cb.getImageData(0,0,1,1).data[0]);
+    "#, "origin.js").unwrap();
+    assert_eq!(script.page().log.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(), ["SecurityError", "0"]);
+}

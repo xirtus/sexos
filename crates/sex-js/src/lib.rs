@@ -121,6 +121,8 @@ pub mod op {
     pub const MEDIA_APPEND: u32 = 70;
     /// (stage, detail): bounded browser-internal milestones in the JS-to-MSE path.
     pub const MSE_TRACE: u32 = 92;
+    /// Synchronous Canvas2D pixel writes, reads and texture-source snapshots.
+    pub const CANVAS_PIXELS: u32 = 93;
     /// (base, specifier): the module's address (asked by the engine, not the prelude).
     pub const MODULE_RESOLVE: u32 = 29;
     /// (address): the module's source, or nothing when the browser has not loaded it.
