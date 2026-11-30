@@ -73,3 +73,7 @@ path = "../../tests/model_program_workers.rs"
 [[test]]
 name = "model_program_records"
 path = "../../tests/model_program_records.rs"
+
+[[test]]
+name = "model_program_timers"
+path = "../../tests/model_program_timers.rs"

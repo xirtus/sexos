@@ -37,6 +37,19 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(kani)");
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    // Compile the production timer functions against host fixtures. Bound each slice
+    // by item declarations so a moved or renamed boundary requires inspection.
+    for (module, first, end) in [
+        ("program_workers", "fn wake_at(", "/// Syscall 83. May not return"),
+        ("program_records", "pub fn armed(", "fn reap()"),
+    ] {
+        let path = root.join(format!("kernel/src/{module}.rs"));
+        println!("cargo:rerun-if-changed={}", path.display());
+        let source = fs::read_to_string(path).unwrap();
+        let start = source.find(first).expect("missing timer entry");
+        let (functions, _) = source[start..].split_once(end).expect("missing timer boundary");
+        fs::write(out.join(format!("{module}_timer.rs")), functions).unwrap();
+    }
     // The ring's payload cell becomes a loom-tracked cell, so a producer write that
     // is not ordered before the consumer's read is reported as a causality violation.
     let ring_cell: &[(&str, &str)] = &[("use core::cell::UnsafeCell;", "use crate::shim::cell::UnsafeCell;")];
