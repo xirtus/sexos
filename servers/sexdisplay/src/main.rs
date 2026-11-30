@@ -2097,7 +2097,7 @@ fn set_program_title(surface_id: u64, title: Option<[u8; 16]>) {
 fn surface_title(surface_id: u64) -> Option<&'static [u8]> {
     if let Some(own)=program_title(surface_id) { return Some(own); }
     if let Some(row)=app_catalog::INCARNATIONS.iter().find(|row|row.surface==surface_id||row.shell_surface==Some(surface_id)) {
-        return Some(match row.app {app_catalog::App::Quil=>b"Quil",app_catalog::App::Spindle=>b"Spindle",app_catalog::App::Browser=>b"Browser",app_catalog::App::Program=>b"Program"});
+        return Some(match row.app {app_catalog::App::Quil=>b"Quil",app_catalog::App::Spindle=>b"Whorl",app_catalog::App::Browser=>b"Browser",app_catalog::App::Program=>b"Program"});
     }
     match surface_id{200=>Some(b"Linen"),100=>Some(b"App"),_=>None}
 }
