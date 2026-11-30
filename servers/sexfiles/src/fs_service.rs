@@ -354,23 +354,73 @@ pub(crate) mod held {
 /// loan back, and hands the program the blocks' checksums to check.
 /// No copy in Files, none through the shared region, and one call per 32 MiB.
 pub(crate) mod direct {
-    use super::{DiskFs, Fs, BLOCK};
+    use super::{DiskFs, Fs, BLOCK, PROGRAM_ROWS};
     use sexfs::Device;
     use sex_pdx::SLOT_BLOCK_BUFFER;
     use alloc::vec::Vec;
     use sex_pdx::fs as w;
-    static mut ASKED: Option<u32> = None;
+    static mut ASKED: Option<(u32, u64)> = None;
     /// Read failures since start; after a few, direct reads stop until Files restarts.
     static mut FAILED: u32 = 0;
     static mut DONE: u64 = 0;
     static mut RUNS: u64 = 0;
     static mut REFUSED: u32 = 0;
     static mut SPENT: [u64; 4] = [0; 4];
-    pub fn ask(client: Option<u32>) { unsafe { ASKED = client; } }
-    pub fn take() -> Option<u32> { unsafe { (*core::ptr::addr_of_mut!(ASKED)).take() } }
+    const PROFILE_MIN_BYTES: u64 = 64 << 20;
+
+    #[derive(Clone, Copy, Default)]
+    struct DeviceReads {
+        runs: u64,
+        small_runs: u64,
+        small_cycles: u64,
+    }
+
+    /// One from-start, sequential direct read per program row. Keep it separate
+    /// from the service-wide samples so other readers cannot skew the result.
+    struct Profile {
+        file: u64,
+        next: u64,
+        slices: u64,
+        device: DeviceReads,
+        cycles: [u64; 6],
+    }
+    static mut PROFILES: [Option<Profile>; PROGRAM_ROWS] = [const { None }; PROGRAM_ROWS];
+
+    fn profile(client: u32, file: u64, size: u64, offset: u64, bytes: u64, device: DeviceReads, cycles: [u64; 6]) {
+        let Some(row) = super::program_index(client) else { return; };
+        let entry = &mut (unsafe { &mut *core::ptr::addr_of_mut!(PROFILES) })[row];
+        if offset == 0 {
+            *entry = Some(Profile { file, next: 0, slices: 0, device: DeviceReads::default(), cycles: [0; 6] });
+        }
+        let Some(p) = entry.as_mut() else { return; };
+        if p.file != file || p.next != offset {
+            *entry = None;
+            return;
+        }
+        p.next += bytes;
+        p.slices += 1;
+        p.device.runs += device.runs;
+        p.device.small_runs += device.small_runs;
+        p.device.small_cycles = p.device.small_cycles.wrapping_add(device.small_cycles);
+        for (total, elapsed) in p.cycles.iter_mut().zip(cycles) { *total = total.wrapping_add(elapsed); }
+        // An ordinary read can finish the last less-than-1-MiB; report exactly
+        // the direct prefix and the file size so that tail is visible.
+        if size - p.next < 1 << 20 {
+            sex_pdx::serial_record!("[files.direct.profile] client={} bytes={} file_bytes={} reads={} runs={} runs_le128k={} drive_le128k={} prep={} map={} lend={} drive={} back={} reply={}",
+                client, p.next, size, p.slices, p.device.runs, p.device.small_runs, p.device.small_cycles >> 20,
+                p.cycles[0] >> 20, p.cycles[1] >> 20, p.cycles[2] >> 20, p.cycles[3] >> 20, p.cycles[4] >> 20, p.cycles[5] >> 20);
+            *entry = None;
+        }
+    }
+
+    fn tsc() -> u64 { unsafe { core::arch::x86_64::_rdtsc() } }
+
+    pub fn ask(client: Option<u32>) { unsafe { ASKED = client.map(|client| (client, tsc())); } }
+    pub fn take() -> Option<(u32, u64)> { unsafe { (*core::ptr::addr_of_mut!(ASKED)).take() } }
     /// The block count when the bytes went straight to the client; None: answer as READ.
-    pub fn read<D: Device>(fs: &mut Fs<'static, D>, id: u64, size: u64, client: u32, offset: u64, length: u64, data: &mut [u8]) -> Option<u32> {
+    pub fn read<D: Device>(fs: &mut Fs<'static, D>, id: u64, size: u64, request: (u32, u64), offset: u64, length: u64, data: &mut [u8]) -> Option<u32> {
         if unsafe { FAILED } >= 4 || data.len() < 16 { return None; }
+        let (client, began) = request;
         // FAILED counts reads the drive failed; u32::MAX: this machine has no IOMMU.
         let va = u64::from_le_bytes(data[..8].try_into().ok()?);
         let block = BLOCK as u64;
@@ -379,7 +429,6 @@ pub(crate) mod direct {
         let room = ((data.len() - 16) / 8) as u64;
         let want = (length.min(w::DIRECT_MAX).min(size - offset) / block).min(room) as usize;
         if want == 0 { return None; }
-        let tsc = || unsafe { core::arch::x86_64::_rdtsc() };
         let t0 = tsc();
         let mut map: Vec<(u64, u64)> = Vec::new();
         if map.try_reserve_exact(want).is_err() { return None; }
@@ -403,14 +452,21 @@ pub(crate) mod direct {
         let t2 = tsc();
         let run_max = (sex_pdx::BLOCK_MAX_RUN / block) as usize;
         let (mut k, mut status) = (0usize, 0u64);
-        let mut runs = 0u64;
+        let profile_read = size >= PROFILE_MIN_BYTES;
+        let mut device = DeviceReads::default();
         while k < n && status == 0 {
             let mut end = k + 1;
             while end < n && end - k < run_max && map[end].0 == map[end - 1].0 + 1 { end += 1; }
             let at = fs.device().direct_offset(map[k].0).unwrap_or(u64::MAX);
+            let bytes = (end - k) as u64 * block;
+            let small = (profile_read && bytes <= sex_pdx::BLOCK_CMD_RUN).then(tsc);
             status = DiskFs::diskfs_block_call(sex_pdx::BLOCK_READ_DEVICE, at,
-                (end - k) as u64 * block, loan.device_address + k as u64 * block);
-            runs += 1;
+                bytes, loan.device_address + k as u64 * block);
+            device.runs += 1;
+            if let Some(start) = small {
+                device.small_runs += 1;
+                device.small_cycles = device.small_cycles.wrapping_add(tsc().wrapping_sub(start));
+            }
             k = end;
         }
         let t3 = tsc();
@@ -418,22 +474,26 @@ pub(crate) mod direct {
             sex_pdx::serial_record!("[files.direct.return.err] status={:#x} device_address={:#x}", e, loan.device_address);
         }
         let t4 = tsc();
+        let cycles = [t1 - t0, t2 - t1, t3 - t2, t4 - t3];
         unsafe {
             let s = &mut *core::ptr::addr_of_mut!(SPENT);
-            for (i, d) in [t1 - t0, t2 - t1, t3 - t2, t4 - t3].into_iter().enumerate() { s[i] = s[i].wrapping_add(d); }
+            for (total, elapsed) in s.iter_mut().zip(cycles) { *total = total.wrapping_add(elapsed); }
         }
         if status != 0 { note_failure("read", status); return None; }
         super::record_read_io(crate::page_cache::ReadOutcome {
-            device_calls: runs,
+            device_calls: device.runs,
             demand_device_bytes: n * BLOCK,
             ..Default::default()
         });
         data[..8].copy_from_slice(&w::DIRECT_DONE.to_le_bytes());
         data[8..16].copy_from_slice(&(n as u64 * block).to_le_bytes());
         for (j, (_, sum)) in map[..n].iter().enumerate() { data[16 + j * 8..24 + j * 8].copy_from_slice(&sum.to_le_bytes()); }
+        if profile_read {
+            profile(client, id, size, offset, n as u64 * block, device, [t0 - began, cycles[0], cycles[1], cycles[2], cycles[3], tsc() - t4]);
+        }
         unsafe {
             DONE += 1;
-            RUNS += runs;
+            RUNS += device.runs;
             if DONE.is_power_of_two() {
                 // Megacycles and contiguous device runs so far.
                 let s = SPENT;
@@ -1856,8 +1916,8 @@ pub fn run_on<D: sexfs::Device>(fs: &mut Fs<'static, D>, r: w::Request, path: &[
         // checksums must be over the bytes we keep, not bytes it might still be changing.
         w::READ => {
             let st = fs.open(path)?;
-            if let Some(client) = direct::take() {
-                if let Some(blocks) = direct::read(fs, st.id, st.size, client, r.offset, r.length, data) { return Ok(blocks); }
+            if let Some(request) = direct::take() {
+                if let Some(blocks) = direct::read(fs, st.id, st.size, request, r.offset, r.length, data) { return Ok(blocks); }
             }
             let own = unsafe { &mut *core::ptr::addr_of_mut!(OWN) };
             let want = (r.length as usize).min(data.len()).min(own.len());
