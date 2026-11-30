@@ -148,10 +148,14 @@ impl Speaker {
 }
 
 /// Model servers worth trying when none answers on this computer: Zebra's port on the
-/// computer the Tether connects to (`/data/tether.conf`, `HOST[:PORT]`, written by
+/// computer the Tether connects to (`/system/tether.host`, `HOST[:PORT]`, written by
 /// Spindle's `tether`), which is the Mac that runs `zebra serve` while SexOS is tested.
 pub fn nearby_servers() -> Vec<String> {
-    std::fs::read_to_string("/data/tether.conf").ok().and_then(|t| tether_server(&t)).into_iter().collect()
+    // /system/tether.host: the Tether's host, readable by every program (Spindle,
+    // Whorl and Tether write it). /data/tether.conf is the older Spindle file.
+    let found = ["/system/tether.host", "/data/tether.conf"].iter().find_map(|f| std::fs::read_to_string(f).ok().and_then(|t| tether_server(&t)));
+    log(&format!("[vegavis.tether] {}", found.as_deref().unwrap_or("no tether host")));
+    found.into_iter().collect()
 }
 
 fn tether_server(conf: &str) -> Option<String> {
