@@ -2401,11 +2401,15 @@ impl Browser {
             let mut progressed = false;
             let mut i = 0;
             while i < self.fetch_going.len() {
-                let step = self.fetch_going[i].1.poll(&mut self.window);
-                match step {
-                    Ok(false) => { i += 1; continue; }
-                    Ok(true) => {}
-                    Err(_) => {}
+                let exchange = &mut self.fetch_going[i].1;
+                let step = exchange.poll(&mut self.window);
+                if let Ok(false) = step {
+                    // Setup can advance and RECEIVE can return bytes before a
+                    // reply is complete. Give every flow a turn, then use the
+                    // remaining budget for another sweep if any flow advanced.
+                    progressed |= exchange.idle() == 0;
+                    i += 1;
+                    continue;
                 }
                 progressed = true;
                 let (mut p, ex) = self.fetch_going.remove(i);
