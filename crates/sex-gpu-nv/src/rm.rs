@@ -139,7 +139,8 @@ impl<'m, 'a> Session<'m, 'a> {
         let mut root = [0u8; 108];
         wr32(&mut root, 0, CLIENT);
         wr32(&mut root, 4, 0xffff_ffff); // processID: the kernel's
-        self.alloc(m, c, CLIENT, 0, CLIENT, NV01_ROOT, &root)?;
+        // Nouveau's r535_gsp_client_ctor uses the new client as its own parent.
+        self.alloc(m, c, CLIENT, CLIENT, CLIENT, NV01_ROOT, &root)?;
         let mut device = [0u8; 56];
         wr32(&mut device, 4, CLIENT); // hClientShare
         self.alloc(m, c, CLIENT, CLIENT, DEVICE, NV01_DEVICE_0, &device)?;
