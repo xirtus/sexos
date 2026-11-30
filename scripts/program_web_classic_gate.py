@@ -3,7 +3,7 @@
 Two real HTTP origins check public fetch/eval hooks, MIME/nosniff/CORP, changed or
 removed elements, navigation cancellation and actual Origin/Referer headers. A late
 WebP thumbnail loads on both the top-level page and its iframe, without using the
-page fetch hook.
+page fetch hook. A plain page paints before its slow picture arrives.
 """
 import argparse,hashlib,http.server,json,os,re,shutil,threading,time
 from pathlib import Path
@@ -51,6 +51,10 @@ def main():
      const assigned=document.querySelector('#assigned');check(assigned,'assigned');
      setTimeout(()=>{assigned.src=cdn+'/assigned.webp';},100);
      </script>''').encode();mime='text/html';extra=[]
+   elif self.path=='/slow-picture-page':
+    body=b'<!doctype html><title>Ready</title><h1>Ready</h1><img src="/slow.webp">';mime='text/html';extra=[]
+   elif self.path=='/slow.webp':
+    time.sleep(5);body=THUMBNAIL.read_bytes();mime='image/webp';extra=[]
    elif self.path=='/thumbnail-frame':
     body=('''<!doctype html><title>Frame</title><script>
      const img=new Image();
@@ -111,6 +115,15 @@ def main():
   assert sorted(r['path'] for r in thumbnails)==['/assigned.webp','/frame.webp','/inserted.webp'],thumbnails
   assert all(r['port']==servers[1].server_address[1] and r['origin'] is None and r['referer']==abase+'/' for r in thumbnails),thumbnails
   assert '[web.console] level=0 FAIL' not in t()[start:]
+  close(start);start=len(t());command(f'run +net kaleidoscope {abase}/slow-picture-page')
+  ready=g['wait'](r'\[web.loaded\] bytes_ok=1 items=([1-9]\d*) [^\r\n]*images=(\d+) fetch_ticks=(\d+)[^\r\n]*scripted=0',start,120)
+  assert ready[2]=='0' and int(ready[3])<4000,ready[0]
+  shown_start=start+ready.end()
+  shown=g['wait'](r'\[web.shown\] [^\r\n]*items='+ready[1]+r' ',shown_start,120)
+  image=g['wait'](r'\[web.http\] method=GET status=200 [^\r\n]*url=[^\r\n]*/slow.webp',start,120)
+  assert shown_start+shown.start()<start+image.start(),(shown[0],image[0])
+  g['wait'](r'\[web.pictures.late\] [^\r\n]*decoded=1',start+image.end(),120)
+  print(f'Slow picture: first nonempty page ready in {ready[3]} ticks before decoded image',flush=True)
   close(start);start=len(t());command(f'run +net kaleidoscope {abase}/cancel')
   g['wait'](r'\[web.console\] level=0 navigation clean undefined\r?\n',start,300)
   assert not any(r['path']=='/old-page.js' for r in seen),seen
