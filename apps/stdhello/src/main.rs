@@ -85,6 +85,13 @@ fn main() {
         std::thread::sleep(Duration::from_secs(4));
         std::process::exit(if held.is_ok() { 0 } else { 1 });
     }
+    // `stdhello put FILE TEXT`: writes TEXT to FILE (for scripts/process_gate.py: a child
+    // of another program, in the folder that program shares with it).
+    if args.get(1).map(String::as_str) == Some("put") {
+        let wrote = std::fs::write(&args[2], &args[3]);
+        sex_std::record(&format!("[stdhello.put] file={} {wrote:?}", args[2]));
+        std::process::exit(if wrote.is_ok() { 0 } else { 1 });
+    }
     println!("Hello from Rust std on SexOS.");
     println!("arguments: {:?}", &args[1..]);
     let mut passed = 0;

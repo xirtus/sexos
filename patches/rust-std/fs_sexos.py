@@ -9,10 +9,11 @@ toolchain moves and a text no longer matches, the build stops and says which.
 After them, unchanged programs get: `fs::rename`, `File::sync_all`/`sync_data`,
 `File::set_len`, `File::set_modified`/`set_times`, `File::lock`/`lock_shared`/`try_lock`/
 `try_lock_shared`/`unlock`, `File::try_clone`, `fs::canonicalize`, `fs::remove_dir_all`,
-`fs::read_dir` of an empty folder, and `set_permissions` as a no-op that succeeds (there
+`fs::read_dir` of an empty folder, `std::io::pipe`, and `set_permissions` as a no-op that succeeds (there
 are no permission bits to keep: what a program may reach is its grants)."""
 FS='std/src/sys/fs/hermit.rs'
 FD='std/src/sys/fd/hermit.rs'
+PIPE='std/src/sys/pipe/mod.rs'
 EDITS=[
 (FS,'''#[derive(Debug)]
 pub struct File(FileDesc);
@@ -216,5 +217,41 @@ pub fn set_times_nofollow(p: &Path, times: FileTimes) -> io::Result<()> {
         let fd = cvt(unsafe { sys_dup(self.as_raw_fd()) })?;
         Ok(unsafe { FileDesc::from_raw_fd(fd) })
     }
+
+    /// SexOS: `std::io::pipe` ends are descriptors (sys/pipe).
+    pub fn try_clone(&self) -> io::Result<FileDesc> {
+        self.duplicate()
+    }
 '''),
+(PIPE,'''    _ => {
+        mod unsupported;
+        pub use unsupported::{Pipe, pipe};
+    }''','''    target_os = "hermit" => {
+        // SexOS (patches/rust-std/fs_sexos.py): a pipe inside the program, kept by
+        // crates/sex-std (`sys_sexos_pipe`); either end can be a child's stream.
+        mod sexos {
+            use crate::io;
+            use crate::os::fd::FromRawFd;
+            use crate::sys::fd::FileDesc;
+
+            pub type Pipe = FileDesc;
+
+            pub fn pipe() -> io::Result<(Pipe, Pipe)> {
+                unsafe extern "C" {
+                    fn sys_sexos_pipe(fds: *mut i32) -> i32;
+                }
+                let mut fds = [0i32; 2];
+                let r = unsafe { sys_sexos_pipe(fds.as_mut_ptr()) };
+                if r < 0 {
+                    return Err(io::Error::from_raw_os_error(-r));
+                }
+                Ok(unsafe { (Pipe::from_raw_fd(fds[0]), Pipe::from_raw_fd(fds[1])) })
+            }
+        }
+        pub use sexos::{Pipe, pipe};
+    }
+    _ => {
+        mod unsupported;
+        pub use unsupported::{Pipe, pipe};
+    }'''),
 ]

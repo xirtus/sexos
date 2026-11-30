@@ -760,8 +760,22 @@ pub fn bind(target: u32, task: u32) {
     let launcher = unsafe { core::mem::take(&mut *core::ptr::addr_of_mut!(LOADED_LAUNCHER)) };
     // A pipe run's working folder: its starter held it (SET_CWD checked), and it is the
     // run's own from now on, as a path the person picked for it would be.
+    // A pipe run that shares its starter's folder (`console_relay::SHARE_FOLDER`): the
+    // starter's `/` is its `/`, and it holds the paths the starter holds. It is nobody's
+    // system program there: what Files grants a program by its name (Tether, Settings)
+    // stays with the run that has the name.
+    let shared = launcher.and_then(crate::console_relay::shares_folder_of).filter(|k| *k != index).and_then(|k| bindings[k].map(|b| (k, b)));
+    if let (Some((k, starter)), Some(b)) = (shared, bindings[index].as_mut()) {
+        (b.root, b.len, b.system) = (starter.root, starter.len, false);
+        let held = starter.args[..starter.args_len].split(|c| *c == b' ').chain(starter.picked[..starter.picked_len].split(|c| *c == b' '));
+        for token in held.filter(|t| t.len() > 1 && t[0] == b'@') {
+            if !grant_picked(b, &token[1..]) { sex_pdx::serial_record!("[files.pipe.share.denied] row={} why=full", index); break; }
+        }
+        sex_pdx::serial_record!("[files.pipe.shared] row={} starter_row={} root={}", index, k, core::str::from_utf8(&starter.root[..starter.len]).unwrap_or("?"));
+    }
     if let (Some(id), Some(b)) = (launcher, bindings[index].as_mut()) {
-        if let Some(cwd) = crate::console_relay::cwd_grant(id) {
+        let inside = shared.is_some() && crate::console_relay::cwd_in_shared(id, &b.root[..b.len]);
+        if let Some(cwd) = crate::console_relay::cwd_grant(id).filter(|_| !inside) {
             if !grant_picked(b, &cwd[1..]) { sex_pdx::serial_record!("[files.pipe.cwd.denied] row={} why=full", index); }
         }
     }
@@ -1006,6 +1020,9 @@ fn program_prepare(binding: &Binding, path: &[u8], args: &[u8], out: &mut [u8; w
     if args.split(|b| *b == b' ').any(|t| t == sex_pdx::console_relay::GRANT_TOKEN) && !holds_launch(binding) { return None; }
     if !sex_pdx::launch::args_allowed(args, holds_packages(binding), |t| confine(binding, t, &mut scratch).is_some()) { return None; }
     if path.first() == Some(&b'@') { return confine(binding, path, out); }
+    // `./path`: a program file in the starter's own folder (a build's own output: a build
+    // script, a test, the program just built).
+    if let Some(own) = path.strip_prefix(b"./") { return confine(binding, own, out); }
     let name = path.strip_prefix(sex_pdx::program_store::BIN)?;
     sex_pdx::launch::bin_path(name, out)
 }
