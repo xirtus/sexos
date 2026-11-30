@@ -165,3 +165,10 @@ fn config_splash_on_by_default_and_turns_off() {
     assert!(config::parse("splash = On\n").splash);
     assert_eq!(config::parse("splash = maybe\n").problems.len(), 1);
 }
+
+#[test]
+fn abbreviations_come_from_the_config() {
+    let c = crate::config::parse("abbr.gs = git status\nabbr.gs = git status --short\nabbr.l = ls | sort-by size\nabbr. = x\n");
+    assert_eq!(c.abbrs, alloc::vec![(alloc::string::String::from("gs"), alloc::string::String::from("git status --short")), (alloc::string::String::from("l"), alloc::string::String::from("ls | sort-by size"))]);
+    assert_eq!(c.problems.len(), 1);
+}
