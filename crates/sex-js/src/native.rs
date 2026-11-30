@@ -19,7 +19,7 @@ extern "C" {
     fn sxn_eval(i: *mut c_void, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, out: *mut u32) -> i32;
     fn sxn_module(i: *mut c_void, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, out: *mut u32) -> i32;
     fn sxn_ready(i: *mut c_void, a: u32, out: *mut u32) -> i32;
-    fn sxn_dispatch(i: *mut c_void, a: u32, b: u32, c: u32, out: *mut u32) -> i32;
+    fn sxn_dispatch(i: *mut c_void, a: u32, b: u32, c: u32, d: u32, out: *mut u32) -> i32;
     fn sxn_world(i: *mut c_void, a: u32, out: *mut u32) -> i32;
 }
 
@@ -77,6 +77,14 @@ unsafe extern "C" fn w2c_dom_call(ctx: *mut Ctx, op: u32, ptr: u32, len: u32) ->
         Some(r) => { let n = r.len() as u32; ctx.result = r; n }
         None => u32::MAX,
     }
+}
+
+#[no_mangle]
+unsafe extern "C" fn w2c_dom_memsync(ctx: *mut Ctx, world: u32, id: u32, ptr: u32, len: u32, write: u32) -> u32 {
+    let ctx = unsafe { &mut *ctx };
+    let data = unsafe { memory(ctx) };
+    let page = unsafe { &mut *ctx.page };
+    super::sync_guest_memory(page, data, world, id, ptr, len, write) as u32
 }
 
 #[no_mangle]
@@ -216,8 +224,8 @@ impl<P: Page + 'static> Native<P> {
         self.run(|i, o| unsafe { sxn_module(i, a.0 as u32, a.1 as u32, a.2 as u32, a.3 as u32, a.4 as u32, a.5 as u32, o) })
     }
     pub fn ready(&mut self, a: i32) -> Result<i32, Error> { self.run(|i, o| unsafe { sxn_ready(i, a as u32, o) }) }
-    pub fn dispatch(&mut self, a: (i32, i32, i32)) -> Result<i32, Error> {
-        self.run(|i, o| unsafe { sxn_dispatch(i, a.0 as u32, a.1 as u32, a.2 as u32, o) })
+    pub fn dispatch(&mut self, a: (i32, i32, i32, i32)) -> Result<i32, Error> {
+        self.run(|i, o| unsafe { sxn_dispatch(i, a.0 as u32, a.1 as u32, a.2 as u32, a.3 as u32, o) })
     }
     pub fn world(&mut self, a: i32) -> Result<i32, Error> { self.run(|i, o| unsafe { sxn_world(i, a as u32, o) }) }
     pub fn write(&mut self, at: usize, bytes: &[u8]) -> Result<(), Error> {

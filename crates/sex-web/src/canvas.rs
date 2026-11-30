@@ -17,7 +17,7 @@ use sex_html::layout::{FontKey, Host};
 
 /// Largest canvas side and area this browser draws.
 pub const MAX_SIDE: u32 = 4096;
-pub const MAX_PIXELS: u32 = 4 << 20;
+pub const MAX_PIXELS: u32 = 8 << 20;
 
 #[derive(Clone)]
 enum Style {

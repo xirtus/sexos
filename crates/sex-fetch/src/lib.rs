@@ -400,15 +400,32 @@ pub fn decode(head: &Head, method: &str, raw: &[u8], max: usize) -> Result<Vec<u
 }
 
 fn inflate(encoding: &str, data: &[u8], max: usize) -> Result<Vec<u8>, Error> {
-    use zune_inflate::{errors::DecodeErrorStatus, DeflateDecoder, DeflateOptions};
-    let options = || DeflateOptions::default().set_limit(max).set_size_hint(data.len().saturating_mul(4).min(max));
-    let map = |e: zune_inflate::errors::InflateDecodeErrors| match e.error { DecodeErrorStatus::OutputLimitExceeded(..) => Error::TooLarge, _ => Error::Corrupt };
     match encoding {
-        "gzip" | "x-gzip" => DeflateDecoder::new_with_options(data, options()).decode_gzip().map_err(map),
-        // "deflate" is meant to be zlib-wrapped, but some servers send it raw.
-        "deflate" => DeflateDecoder::new_with_options(data, options()).decode_zlib().or_else(|_| DeflateDecoder::new_with_options(data, options()).decode_deflate()).map_err(map),
+        "gzip" | "x-gzip" => decompress("gzip", data, max),
+        // HTTP servers use both wrapped and raw deflate for this coding.
+        "deflate" => decompress("deflate", data, max).or_else(|err| {
+            if err == Error::TooLarge { Err(err) } else { decompress("deflate-raw", data, max) }
+        }),
         _ => Err(Error::Encoding),
     }
+}
+
+/// Decode an explicitly selected compression format with a caller-supplied byte ceiling.
+pub fn decompress(format: &str, data: &[u8], max: usize) -> Result<Vec<u8>, Error> {
+    use zune_inflate::{errors::DecodeErrorStatus, DeflateDecoder, DeflateOptions};
+    let options = DeflateOptions::default().set_confirm_checksum(true).set_limit(max)
+        .set_size_hint(data.len().saturating_mul(4).min(max));
+    let mut decoder = DeflateDecoder::new_with_options(data, options);
+    let result = match format {
+        "gzip" => decoder.decode_gzip(),
+        "deflate" => decoder.decode_zlib(),
+        "deflate-raw" => decoder.decode_deflate(),
+        _ => return Err(Error::Encoding),
+    };
+    result.map_err(|e| match e.error {
+        DecodeErrorStatus::OutputLimitExceeded(..) => Error::TooLarge,
+        _ => Error::Corrupt,
+    })
 }
 
 /// `base` joined with a relative reference, the way a `Location` header or a link is

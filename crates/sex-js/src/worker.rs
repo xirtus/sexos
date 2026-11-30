@@ -10,14 +10,27 @@ use alloc::{
     vec::Vec,
 };
 
-// Three.js DRACOLoader uses four persistent decoder workers.
-const WORKERS: usize = 4;
+// A scene may keep one four-worker Draco loader alive while another loads
+// secondary models. Workers still share the page-level count ceiling.
+const WORKERS: usize = 8;
 const SOURCE_BYTES: usize = 1 << 20;
 const QUEUE_BYTES: usize = 8 << 20;
 const MESSAGE_BYTES: usize = 4 << 20;
 const MESSAGES: usize = 32;
 const TASK_FUEL: u64 = 2_000_000_000;
 const LOAD_FUEL: u64 = 800_000_000;
+// A message may span several page tasks, including Promise jobs dispatched by
+// QuickJS after onmessage returns. Its total allowance is never replenished
+// by posting another message to the same worker.
+const SLICE_FUEL: u64 = 100_000_000;
+// Running QuickJS through a metered interpreter charges a block for every
+// iteration of Emscripten's typed-array copy loop. Give larger binary messages
+// proportionally more turns, while keeping each turn and the total bounded.
+const MIN_MESSAGE_SLICES: usize = 160;
+const MAX_MESSAGE_SLICES: usize = 4096;
+fn message_slices(bytes: usize) -> u16 {
+    (MIN_MESSAGE_SLICES + bytes / 32).min(MAX_MESSAGE_SLICES) as u16
+}
 const BOOT_FUEL: u64 = 1_000_000_000;
 
 #[derive(Default)]
@@ -56,6 +69,9 @@ struct WorkerPage {
     wasm: wasm::Hub,
 }
 impl Page for WorkerPage {
+    fn sync_wasm_memory(&mut self, world: u8, id: u32, bytes: &mut [u8], write: bool) -> bool {
+        self.wasm.sync_memory(world, id, bytes, write)
+    }
     fn now_ns(&mut self) -> u64 {
         (self.clock)()
     }
@@ -93,6 +109,9 @@ struct Worker {
     start: Option<(WorkerPage, String)>,
     vm: Option<Box<Script<WorkerPage>>>,
     inbox: Queue,
+    message_arg: i32,
+    paused: Option<wasmi::TypedResumableCallOutOfFuel<i32>>,
+    remaining: u16,
 }
 fn meter(vm: &mut Script<WorkerPage>, fuel: u64) -> Result<(), String> {
     match &mut vm.vm {
@@ -106,6 +125,54 @@ fn meter(vm: &mut Script<WorkerPage>, fuel: u64) -> Result<(), String> {
 }
 
 impl Worker {
+    fn message_slice(&mut self) -> Result<bool, String> {
+        use wasmi::TypedResumableCall;
+        let vm = self.vm.as_mut().ok_or("Worker stopped")?;
+        if self.paused.is_none() {
+            let Some(packet) = self.inbox.pop() else {
+                return Ok(true);
+            };
+            self.remaining = message_slices(packet.len());
+            vm.page_mut().incoming = Some(packet);
+        }
+        self.remaining = self
+            .remaining
+            .checked_sub(1)
+            .ok_or("Worker message exceeded its total fuel limit")?;
+        meter(vm, SLICE_FUEL)?;
+        let w = match &mut vm.vm {
+            Vm::Wasmi(w) => w,
+            #[cfg(sexjs_native)]
+            Vm::Native(_) => return Err("Expected a metered worker interpreter".into()),
+        };
+        // A wall deadline would expire while the worker is suspended. Fuel
+        // bounds actual execution and the parent may terminate between slices.
+        let result = match self.paused.take() {
+            Some(stack) => stack.resume(&mut w.store),
+            None => w
+                .dispatch
+                .call_resumable(&mut w.store, (self.message_arg, 7, 0, 0)),
+        }
+        .map_err(|e| format!("Worker message failed: {e}"))?;
+        match result {
+            TypedResumableCall::Finished(n) if n >= 0 => Ok(true),
+            TypedResumableCall::Finished(_) => {
+                Err(format!("Worker message failed: {}", vm.page().error))
+            }
+            TypedResumableCall::HostTrap(t) => {
+                Err(format!("Worker message failed: {}", t.host_error()))
+            }
+            TypedResumableCall::OutOfFuel(stack) => {
+                if self.remaining == 0 { return Err("Worker message exceeded its total fuel limit".into()); }
+                if stack.required_fuel() > SLICE_FUEL {
+                    return Err(format!("Worker instruction requires {} fuel", stack.required_fuel()));
+                }
+                self.paused = Some(stack);
+                Ok(false)
+            }
+        }
+    }
+
     fn step(&mut self) -> Result<Vec<u8>, String> {
         if let Some((page, source)) = self.start.take() {
             let url = page.url.clone();
@@ -126,26 +193,23 @@ impl Worker {
             meter(&mut vm, LOAD_FUEL)?;
             vm.eval(&source, &url)
                 .map_err(|e| format!("Worker script failed: {e:?} {}", vm.page().error))?;
+            self.message_arg = vm
+                .put(b"message")
+                .map_err(|e| format!("Worker setup failed: {e:?}"))?;
             self.vm = Some(Box::new(vm));
         }
         let vm = self.vm.as_mut().ok_or("Worker stopped")?;
-        meter(vm, TASK_FUEL)?;
         if !vm.page().outgoing.messages.is_empty() {
             return Ok(b"message".to_vec());
         }
         if vm.page().closed {
             return Ok(b"closed".to_vec());
         }
-        if let Some(packet) = self.inbox.pop() {
-            vm.page_mut().incoming = Some(packet);
-            let outcome = vm.dispatch("message");
-            if !matches!(outcome, Ok(n) if n >= 0) {
-                return Err(format!(
-                    "Worker message failed: {outcome:?} {}",
-                    vm.page().error
-                ));
-            }
+        if !self.message_slice()? {
+            return Ok(b"0".to_vec());
         }
+        let vm = self.vm.as_mut().ok_or("Worker stopped")?;
+        meter(vm, TASK_FUEL)?;
         let next = vm
             .dispatch("tick")
             .map_err(|e| format!("Worker interrupted: {e:?}"))?;
@@ -197,7 +261,7 @@ impl Workers {
                 incoming: None,
                 closed: false,
                 error: String::new(),
-                wasm: Default::default(),
+                wasm: wasm::Hub::for_worker(),
             };
             self.next = id;
             self.list.push(Worker {
@@ -206,6 +270,9 @@ impl Workers {
                 start: Some((page, source)),
                 vm: None,
                 inbox: Default::default(),
+                message_arg: 0,
+                paused: None,
+                remaining: 0,
             });
             return Some(id.to_string().into_bytes());
         }

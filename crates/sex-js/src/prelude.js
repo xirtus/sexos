@@ -30,7 +30,7 @@
   delete globalThis.__host;
   const OP = { LOG: 1, BY_ID: 2, QUERY: 3, INFO: 4, GET_ATTR: 5, SET_ATTR: 6, REMOVE_ATTR: 7, GET_TEXT: 8, SET_TEXT: 9,
     GET_HTML: 10, SET_HTML: 11, CREATE_ELEMENT: 12, CREATE_TEXT: 13, INSERT: 14, DETACH: 15, PARENT: 16, CHILDREN: 17,
-    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_ABORT: 97, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, MSE_TRACE: 92, CANVAS_PIXELS: 93, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91, BASE64_DECODE: 95 };
+    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_ABORT: 97, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, MSE_TRACE: 92, CANVAS_PIXELS: 93, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91, BASE64_DECODE: 95, GL_FRAME_START: 98, GL_FRAME_END: 99, BITMAP_DECODE: 100, DECOMPRESS: 101 };
   const nodes = new Map();
   const defaultChecked = new WeakMap();
 
@@ -1220,6 +1220,57 @@
       return copy;
     }
   }
+  const bitmapSources = new WeakMap();
+  class ImageBitmap {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    get width() { return bitmapSources.get(this)?.width || 0; }
+    get height() { return bitmapSources.get(this)?.height || 0; }
+    close() {
+      const state = bitmapSources.get(this);
+      if (state?.canvas) { flushCanvases(); state.canvas.width = state.canvas.height = 0; }
+      bitmapSources.set(this, null);
+    }
+  }
+  function bitmapCanvas(bitmap) {
+    const state = bitmapSources.get(bitmap);
+    if (!state) throw domError('The ImageBitmap was closed', 'InvalidStateError');
+    if (!state.canvas) {
+      const c = document.createElement('canvas');
+      c.width = state.width;
+      c.height = state.height;
+      c.getContext('2d').putImageData(state, 0, 0);
+      state.canvas = c;
+      state.data = null;
+    }
+    return state.canvas;
+  }
+  async function createImageBitmap(source, ...args) {
+    if (!(source instanceof Blob)) return source;
+    const raw = H(OP.BITMAP_DECODE | 0x10000, wholeBuffer(source._b));
+    if (!raw) throw domError('Could not decode image', 'InvalidStateError');
+    const dims = new DataView(raw);
+    const width = dims.getUint32(0, true), height = dims.getUint32(4, true);
+    const bitmap = Object.create(ImageBitmap.prototype);
+    bitmapSources.set(bitmap, {width, height, data: new Uint8ClampedArray(raw, 8), canvas: null});
+    const cropped = args.length >= 4;
+    const options = (cropped ? args[4] : args[0]) || {};
+    if (!cropped && options.resizeWidth == null && options.resizeHeight == null && options.imageOrientation !== 'flipY') return bitmap;
+    let [x,y,w,h] = cropped ? args.slice(0,4).map(v => v | 0) : [0,0,width,height];
+    if (!w || !h) throw new RangeError('Empty source rectangle');
+    if (w < 0) { x += w; w = -w; }
+    if (h < 0) { y += h; h = -h; }
+    const rw = options.resizeWidth ?? Math.ceil(w * (options.resizeHeight ?? h) / h);
+    const rh = options.resizeHeight ?? Math.ceil(h * rw / w);
+    if (!(rw >= 1 && rh >= 1 && rw <= 4096 && rh <= 4096 && rw*rh <= 8388608)) throw new RangeError('Invalid bitmap size');
+    const c = document.createElement('canvas'); c.width = rw; c.height = rh;
+    const ctx = c.getContext('2d');
+    if (options.imageOrientation === 'flipY') { ctx.translate(0,c.height); ctx.scale(1,-1); }
+    ctx.drawImage(bitmap, x,y,w,h, 0,0,c.width,c.height);
+    ctx._flush();
+    bitmap.close();
+    bitmapSources.set(bitmap, {width:c.width, height:c.height, canvas:c});
+    return bitmap;
+  }
   class HTMLCanvasElement extends HTMLElement {
     get width() { return +(this.getAttribute('width') || 300); }
     set width(v) { this.setAttribute('width', Math.max(0, Math.floor(+v) || 0)); this._resized(); }
@@ -1368,6 +1419,7 @@
     // drawImage(src, sx, sy, sw, sh, dx, dy, dw, dh). A canvas source shows what it has drawn so far.
     drawImage(src, ...a) {
       let name, w, h;
+      if (bitmapSources.has(src)) src = bitmapCanvas(src);
       if (src && src.tagName === 'CANVAS') {
         // The copy must see the source as it is now: what this canvas queued before goes
         // first, then the source's own drawing, then the copy.
@@ -1392,7 +1444,7 @@
       if (!w || !h) throw new DOMException('Empty image', 'IndexSizeError');
       if (w < 0) { x += w; w = -w; }
       if (h < 0) { y += h; h = -h; }
-      if (w * h > 4194304) throw new RangeError('ImageData exceeds canvas size limit');
+      if (w * h > 8388608) throw new RangeError('ImageData exceeds canvas size limit');
       this._flush();
       const b = H(OP.CANVAS_PIXELS | 0x10000, this.canvas._id, 'get', x, y, w, h);
       if (b && !b.byteLength) throw new DOMException('Canvas pixels are not origin-clean', 'SecurityError');
@@ -3382,6 +3434,7 @@
     MAX_VERTEX_UNIFORM_COMPONENTS: 0x8B4A, MAX_FRAGMENT_UNIFORM_COMPONENTS: 0x8B49, MAX_ELEMENT_INDEX: 0x8D6B,
     UNIFORM_BUFFER: 0x8A11, COPY_READ_BUFFER: 0x8F36, COPY_WRITE_BUFFER: 0x8F37, PIXEL_PACK_BUFFER: 0x88EB, PIXEL_UNPACK_BUFFER: 0x88EC,
     TRANSFORM_FEEDBACK_BUFFER: 0x8C8E, VERTEX_ARRAY_BINDING: 0x85B5, READ_FRAMEBUFFER: 0x8CA8, DRAW_FRAMEBUFFER: 0x8CA9,
+    DRAW_FRAMEBUFFER_BINDING: 0x8CA6, READ_FRAMEBUFFER_BINDING: 0x8CAA,
     UNSIGNED_INT_VEC2: 0x8DC6, UNSIGNED_INT_VEC3: 0x8DC7, UNSIGNED_INT_VEC4: 0x8DC8, SAMPLER_3D: 0x8B5F, SAMPLER_2D_SHADOW: 0x8B62,
     SAMPLER_2D_ARRAY: 0x8DC1, STATIC_READ: 0x88E5, DYNAMIC_READ: 0x88E9, STREAM_READ: 0x88E1, STATIC_COPY: 0x88E6,
     DYNAMIC_COPY: 0x88EA, STREAM_COPY: 0x88E2, UNPACK_ROW_LENGTH: 0xCF2, UNPACK_SKIP_ROWS: 0xCF3, UNPACK_SKIP_PIXELS: 0xCF4,
@@ -3438,7 +3491,15 @@
     get drawingBufferHeight() { return this.canvas.height; }
     get drawingBufferColorSpace() { return 'srgb'; }
     set drawingBufferColorSpace(v) {}
-    _c(...a) { this._q.push(a.join(FS)); dirtyContexts.add(this); if (this._q.length >= 4096) this._flush(); }
+    _c(...a) {
+      if (inAnimationFrame && !graphicsStartupRequested) {
+        graphicsStartupRequested = true;
+        graphicsStartupActive = H(OP.GL_FRAME_START);
+      }
+      this._q.push(a.join(FS));
+      dirtyContexts.add(this);
+      if (this._q.length >= 4096) this._flush();
+    }
     _data(v) {
       const b = bytesOf(v);
       if (!b) return [0, 0];
@@ -3648,6 +3709,7 @@
     getTexParameter() { return null; }
     generateMipmap(t) { this._c('gm', t); }
     _picture(target, src) {
+      if (bitmapSources.has(src)) src = bitmapCanvas(src);
       if (src && src.tagName === 'IMG') { this._c('tP', target, this._boundTex(target), src.getAttribute('src') || ''); return true; }
       if (src && src.tagName === 'CANVAS') {
         if (src._ctx instanceof CanvasRenderingContext2D) {
@@ -3668,7 +3730,7 @@
     }
     texImage2D(target, level, ifmt, a, b, c, d, e, f) {
       if (arguments.length === 6) { if (!this._picture(target, c)) this._c('ti', target, level, 0, 0, 0x1908, 0x1401); return; }
-      const [w, h, fmt, type, pixels] = [a, b, d, e, f];
+      const [w, h, fmt, type, pixels] = [a | 0, b | 0, d, e, f];
       if (pixels && !ArrayBuffer.isView(pixels) && !(pixels instanceof ArrayBuffer)) { this._picture(target, pixels); return; }
       const f2 = fmt === 0x1908 || fmt === 0x1907 ? fmt : (ifmt === 0x1907 || ifmt === 0x8051 ? 0x1907 : fmt);
       if (pixels) { const [o, l] = this._data(pixels); this._c('ti', target, level, w, h, f2, type, o, l); }
@@ -3676,7 +3738,7 @@
     }
     texSubImage2D(target, level, x, y, a, b, c, d, e) {
       if (arguments.length === 7) return; // pictures into part of a texture: not yet
-      const [w, h, fmt, type, pixels] = [a, b, c, d, e];
+      const [w, h, fmt, type, pixels] = [a | 0, b | 0, c, d, e];
       if (!pixels || !(ArrayBuffer.isView(pixels) || pixels instanceof ArrayBuffer)) return;
       const st = this._s;
       if (st.rowLength || st.skipRows || st.skipPixels) {
@@ -3702,6 +3764,7 @@
       this._c('ts', target, level, x, y, w, h, fmt, type, o, l);
     }
     texStorage2D(target, levels, ifmt, w, h) {
+      w |= 0; h |= 0;
       const sized = this._sized(ifmt);
       if (target === 0x8513) { for (let f = 0; f < 6; f++) this._c('ti', 0x8515 + f, 0, w, h, sized[0], sized[1]); }
       else this._c('ti', target, 0, w, h, sized[0], sized[1]);
@@ -3939,6 +4002,7 @@
   let timerSeq = 0;
   const timers = new Map();
   let frames = [];
+  let inAnimationFrame = false, graphicsStartupRequested = false, graphicsStartupActive = false;
   function addTimer(fn, ms, args, repeat) {
     const id = ++timerSeq;
     ms = Math.max(0, +ms || 0);
@@ -3960,7 +4024,13 @@
     }
     if (frames.length) {
       const run = frames; frames = [];
-      for (const f of run) if (f.fn) { try { f.fn(now); } catch (e) { report(e); } }
+      for (const f of run) if (f.fn) {
+        inAnimationFrame = true;
+        try { f.fn(now); } catch (e) { report(e); } finally {
+          inAnimationFrame = false;
+          if (graphicsStartupActive) { H(OP.GL_FRAME_END); graphicsStartupActive = false; }
+        }
+      }
     }
     runRejectionTasks();
     return nextTimer();
@@ -4039,25 +4109,42 @@
       gl._c('bb', 0x8892, this._id); gl._c('bd', 0x8892, o, l);
     }
   }
+  // Bytes per texel, GL component format and component type.
+  const gpuTextureFormats = {
+    r8unorm: [1,0x1903,0x1401], rg8unorm: [2,0x8227,0x1401],
+    r16float: [2,0x1903,0x140b], rg16float: [4,0x8227,0x140b], rgba16float: [8,0x1908,0x140b],
+    r32float: [4,0x1903,0x1406], rg32float: [8,0x8227,0x1406], rgba32float: [16,0x1908,0x1406]
+  };
   class GPUTexture extends GPUObjectBase {
     constructor(d, canvasCtx) {
       super(d);
       [this.width, this.height, this.depthOrArrayLayers] = gpuSize(d.size || [1, 1, 1]);
       this.format = d.format || 'rgba8unorm'; this.usage = d.usage | 0; this.dimension = d.dimension || '2d';
       this.mipLevelCount = d.mipLevelCount || 1; this.sampleCount = d.sampleCount || 1;
-      this._canvas = canvasCtx || null; this._px = null; this._pic = null; this._ver = 1; this._in = new Map();
+      this._target = this.dimension === '3d' ? 0x806f : this.depthOrArrayLayers > 1 ? 0x8c1a : 0x0de1;
+      this._layout = gpuTextureFormats[this.format] || [4,0x1908,0x1401];
+      this._levels = new Map();
+      this._canvas = canvasCtx || null; this._pic = null; this._ver = 1; this._in = new Map();
     }
     createView(d) { return new GPUTextureView(this, d); }
     destroy() {}
     _upload(gl, unit) {
-      gl._c('at', 0x84C0 + unit); gl._c('bt', 0xDE1, this._id);
+      gl._c('at', 0x84C0 + unit); gl._c('bt', this._target, this._id);
       if (this._in.get(gl) === this._ver) return;
       this._in.set(gl, this._ver);
       if (this._pic) { gl._c('ps', 0x9240, this._pic[1] ? 1 : 0); gl._c('ps', 0x9241, 0); gl._c('tP', 0xDE1, this._id, this._pic[0]); gl._c('ps', 0x9240, 0); return; }
-      const px = this._px || new Uint8Array(this.width * this.height * 4);
-      const [o, l] = gl._data(px);
       gl._c('ps', 0xCF5, 1);
-      gl._c('ti', 0xDE1, 0, this.width, this.height, 0x1908, 0x1401, o, l);
+      const [,fmt,ty] = this._layout;
+      const levels = this._levels.size ? this._levels : [[0,null]];
+      for (const [level,pixels] of levels) {
+        const w = Math.max(1,this.width >> level), h = Math.max(1,this.height >> level);
+        const data = pixels ? gl._data(pixels) : [];
+        if (this._target === 0x0de1) gl._c('ti',this._target,level,w,h,fmt,ty,...data);
+        else {
+          const depth = this.dimension === '3d' ? Math.max(1,this.depthOrArrayLayers >> level) : this.depthOrArrayLayers;
+          gl._c('ti3',this._target,level,w,h,depth,fmt,ty,...data);
+        }
+      }
     }
   }
   class GPUTextureView extends GPUObjectBase { constructor(t, d) { super(d); this.texture = t; } }
@@ -4078,7 +4165,18 @@
   class GPUQuerySet extends GPUObjectBase { destroy() {} }
   class GPURenderPipeline extends GPUObjectBase {
     constructor(d) {
-      super(d); this._d = d; this._in = new Set();
+      super(d);
+      // Three.js reuses its descriptor immediately after creation. Commands
+      // own copies of their input dictionaries and retain the GPU resources.
+      const vertex = { ...d.vertex, buffers: Array.from(d.vertex.buffers || [], buffer => buffer && ({
+        ...buffer, attributes: Array.from(buffer.attributes || [], attr => ({...attr}))
+      })) };
+      const fragment = d.fragment && { ...d.fragment, targets: Array.from(d.fragment.targets || [], t => t && ({
+        ...t, blend: t.blend && {color:{...t.blend.color}, alpha:{...t.blend.alpha}}
+      })) };
+      this._d = {vertex, fragment, primitive:{...d.primitive},
+        depthStencil:d.depthStencil && {...d.depthStencil}};
+      this._in = new Set();
       this._vs = d.vertex.module._code;
       this._fs = d.fragment ? d.fragment.module._code : this._vs;
     }
@@ -4129,7 +4227,13 @@
     }
   }
   class GPURenderPassEncoder extends GPURenderCommands {
-    constructor(enc, d) { super(d); enc._passes.push({ d, cmds: this._cmds }); }
+    constructor(enc, d) {
+      super(d);
+      const colorAttachments = Array.from(d.colorAttachments || [], a => a && ({
+        ...a, clearValue:gpuColor(a.clearValue || a.clearColor)
+      }));
+      enc._passes.push({d:{colorAttachments, depthStencilAttachment:d.depthStencilAttachment && {...d.depthStencilAttachment}}, cmds:this._cmds});
+    }
     executeBundles(bundles) {
       for (const bundle of bundles) {
         this._cmds.push(['resetBindings']);
@@ -4274,38 +4378,41 @@
     writeTexture(dst, data, layout, size) {
       const t = dst.texture, src = bytesOf(data);
       if (!t || !src) return;
-      const [w, h] = gpuSize(size);
-      const [ox, oy] = gpuOrigin(dst.origin);
-      const bpr = (layout && layout.bytesPerRow) || w * 4, base = (layout && layout.offset) || 0;
-      if (!t._px) t._px = new Uint8Array(t.width * t.height * 4);
+      const [w,h,depth] = gpuSize(size), [ox,oy,oz] = gpuOrigin(dst.origin);
+      const level = dst.mipLevel || 0;
+      if (!Number.isInteger(level) || level < 0 || level >= t.mipLevelCount || level > 15) return;
+      const tw = Math.max(1,t.width >> level), th = Math.max(1,t.height >> level);
+      const td = t.dimension === '3d' ? Math.max(1,t.depthOrArrayLayers >> level) : t.depthOrArrayLayers;
+      const bpp = t._layout[0], row = w*bpp;
+      const stride = layout?.bytesPerRow ?? row, rows = layout?.rowsPerImage ?? h, start = layout?.offset ?? 0;
+      if (![w,h,depth,ox,oy,oz,stride,rows,start].every(Number.isSafeInteger) ||
+          w <= 0 || h <= 0 || depth <= 0 || ox < 0 || oy < 0 || oz < 0 ||
+          ox+w > tw || oy+h > th || oz+depth > td || stride < row || rows < h || start < 0 ||
+          start + ((depth-1)*rows + h-1)*stride + row > src.length || tw*th*td*bpp > (256 << 20)) return;
+      let pixels = t._levels.get(level);
+      if (!pixels) { pixels = new Uint8Array(tw*th*td*bpp); t._levels.set(level,pixels); }
       const bgra = t.format.startsWith('bgra');
-      // A typed-array copy moves a complete shader texture without executing
-      // four QuickJS property writes per pixel. Preserve row padding and origin.
-      const cols = Math.min(w, t.width - ox), rows = Math.min(h, t.height - oy);
-      const rowBytes = cols * 4;
-      if (!bgra && ox >= 0 && oy >= 0 && cols > 0 && rows > 0 &&
-          base >= 0 && bpr >= rowBytes && base + (rows - 1) * bpr + rowBytes <= src.length) {
-        if (ox === 0 && cols === t.width && bpr === rowBytes) {
-          t._px.set(src.subarray(base, base + rows * rowBytes), oy * rowBytes);
-        } else {
-          for (let y = 0; y < rows; y++) {
-            const start = base + y * bpr;
-            t._px.set(src.subarray(start, start + rowBytes), ((oy + y) * t.width + ox) * 4);
-          }
+      for (let z = 0; z < depth; z++) {
+        const from = start + z*rows*stride, to = (((oz+z)*th+oy)*tw+ox)*bpp;
+        if (!bgra && w === tw && stride === row) {
+          pixels.set(src.subarray(from,from+h*row),to);
+          continue;
         }
-      } else {
-        for (let y = 0; y < h && oy + y < t.height; y++) {
-          for (let x = 0; x < w && ox + x < t.width; x++) {
-            const s = base + y * bpr + x * 4, d = ((oy + y) * t.width + ox + x) * 4;
-            t._px[d] = src[s + (bgra ? 2 : 0)]; t._px[d + 1] = src[s + 1]; t._px[d + 2] = src[s + (bgra ? 0 : 2)]; t._px[d + 3] = src[s + 3];
+        for (let y = 0; y < h; y++) {
+          const a = from+y*stride, d = to+y*tw*bpp;
+          pixels.set(src.subarray(a,a+row),d);
+          if (bgra) for (let x = d; x < d+row; x+=4) {
+            const b = pixels[x]; pixels[x] = pixels[x+2]; pixels[x+2] = b;
           }
         }
       }
       t._pic = null; t._ver++;
     }
     copyExternalImageToTexture(src, dst) {
-      const s = src.source || src, t = dst.texture;
+      let s = src.source || src;
+      const t = dst.texture;
       if (!t || !s) return;
+      if (bitmapSources.has(s)) s = bitmapCanvas(s);
       const addr = s.tagName === 'IMG' ? s.getAttribute('src') || '' : s.tagName === 'CANVAS' ? 'canvas:' + s._id : null;
       if (addr === null) return;
       t._pic = [addr, !!src.flipY]; t._ver++;
@@ -4718,6 +4825,33 @@
         close: () => run(() => transformer.flush ? transformer.flush(tc) : undefined).then(() => { try { rc.close(); } catch (e) {} }),
         abort: r => { rc.error(r); },
       });
+    }
+  }
+  class DecompressionStream {
+    constructor(format) {
+      format = String(format);
+      if (!['gzip','deflate','deflate-raw'].includes(format)) throw new TypeError('Unsupported compression format');
+      const chunks = [];
+      let length = 0;
+      const pair = new TransformStream({
+        transform(chunk) {
+          const bytes = bytesOf(chunk);
+          if (!bytes) throw new TypeError('Expected a BufferSource');
+          length += bytes.length;
+          if (length > 32 << 20) throw new RangeError('Compressed input exceeds limit');
+          chunks.push(bytes.slice());
+        },
+        flush(controller) {
+          const joined = new Uint8Array(length);
+          let offset = 0;
+          for (const bytes of chunks) { joined.set(bytes,offset); offset += bytes.length; }
+          chunks.length = 0;
+          const result = H(OP.DECOMPRESS | 0x10000, format, joined.buffer);
+          if (!result) throw new TypeError('Invalid compressed data or decoded size exceeds limit');
+          if (result.byteLength) controller.enqueue(new Uint8Array(result));
+        },
+      });
+      Object.defineProperties(this, {readable:{value:pair.readable}, writable:{value:pair.writable}});
     }
   }
   class CountQueuingStrategy {
@@ -6231,9 +6365,9 @@
     GPU, GPUAdapter, GPUDevice, GPUBuffer, GPUTexture, GPUTextureView, GPUSampler, GPUShaderModule, GPUBindGroup,
     GPUBindGroupLayout, GPUPipelineLayout, GPURenderPipeline, GPUCommandEncoder, GPUCommandBuffer, GPURenderPassEncoder, GPURenderBundleEncoder, GPURenderBundle,
     GPUQueue, GPUCanvasContext, GPUBufferUsage, GPUTextureUsage, GPUShaderStage, GPUMapMode, GPUColorWrite,
-    createImageBitmap: src => Promise.resolve(src),
+    ImageBitmap, createImageBitmap,
     fetch, Request, Response, Headers, ReadableStream, ReadableStreamDefaultReader, ReadableStreamDefaultController,
-    WritableStream, WritableStreamDefaultWriter, TransformStream, CountQueuingStrategy, ByteLengthQueuingStrategy,
+    WritableStream, WritableStreamDefaultWriter, TransformStream, DecompressionStream, CountQueuingStrategy, ByteLengthQueuingStrategy,
     TextDecoderStream, TextEncoderStream, URL, URLSearchParams, XMLHttpRequest, WebSocket, CloseEvent,
     DOMException, DOMRect, DOMRectReadOnly, Range, Animation, KeyframeEffect, ShadowRoot, HTMLSlotElement, CSSStyleSheet,
     MessageEvent, MessagePort, MessageChannel, BroadcastChannel, postMessage, DOMParser, XMLSerializer, Intl,
