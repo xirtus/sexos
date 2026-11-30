@@ -87,6 +87,7 @@ def main():
   g['wait'](r'\[web.mse.switch\] at=4',s,120)
   console(r'switch done (\S+)',s,120)
   asked=console(r'seek asked ([^\n]*)\n',s,300);assert asked[1]=='true 1 0.00-4.00',asked[0]
+  before_seek=int(console(r'seek paused frames (\d+)\n',s,60)[1])
   still=console(r'seek still (\w+)',s,60);assert still[1]=='true',still[0]
   seeked=console(r'seeked (\S+) (\w+)',s,60);assert seeked.groups()==('6.0','true'),seeked[0]
   console(r'seek done',s,120)
@@ -98,7 +99,9 @@ def main():
   ends=[int(x) for x in re.findall(r'\[web.media.ended\] node=\d+ frames=(\d+)',t()[s:])]
   assert len(ends)==5,ends
   assert 195<=ends[2]<=202,f'{ends[2]} pictures across the quality switch'
-  assert 70<=ends[3]<=90,f'{ends[3]} pictures around the seek'
+  assert 20<=before_seek<=100,f'{before_seek} pictures before the seek'
+  # The 25 fps fixture has exactly 50 pictures from the 6 s target to its 8 s end.
+  assert ends[3]-before_seek==50,f'{ends[3]-before_seek} pictures after the seek ({before_seek} before)'
   assert 99<=ends[4]<=101,f'{ends[4]} WebM pictures'
   text=t()[s:];assert 'web.mse.starved' not in text and 'web.mse.failed' not in text and 'web.mse.refused' not in text and 'play.sound.stalled' not in text
   time.sleep(1)
@@ -111,6 +114,6 @@ def main():
   tone=[f for f in found if abs(f[2]-660)<660*0.02]
   assert len(tone)==1 and 11.5<=tone[0][1]<=12.5,f'660 Hz should play once, unbroken, for 12 s: {found}'
   assert 'KERNEL PANIC' not in t() and 'panicked' not in t()
-  print({'ok':True,'buffered':buf[2],'requests':SEEN,'frames':frames,'ends':ends,'live':live[0],'early':early[0],'sound_frames':heard,'tones':[(round(s,2),round(l,2),round(h)) for s,l,h in found]})
+  print({'ok':True,'buffered':buf[2],'requests':SEEN,'frames':frames,'ends':ends,'seek_frames_before':before_seek,'live':live[0],'early':early[0],'sound_frames':heard,'tones':[(round(s,2),round(l,2),round(h)) for s,l,h in found]})
  finally:g['stop']()
 if __name__=='__main__':main()

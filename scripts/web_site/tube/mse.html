@@ -115,11 +115,16 @@ function seeking() {
     await append(vsb, await whole('mse-video.mp4'));
     el.play();
   });
-  el.addEventListener('timeupdate', async () => {
+  el.addEventListener('timeupdate', () => {
     if (asked || el.currentTime < 1) return;
     asked = true;
     el.currentTime = 6;
     say('seek asked', el.seeking, ranges(vsb.buffered));
+  });
+  el.addEventListener('seeking', async () => {
+    // Native playback has paused for the missing segment. The number of pictures
+    // already shown depends on when the timeupdate reached the page.
+    say('seek paused frames', el.getVideoPlaybackQuality().totalVideoFrames);
     await new Promise(go => setTimeout(go, 500));
     say('seek still', el.seeking);
     vsb.timestampOffset = 4;
