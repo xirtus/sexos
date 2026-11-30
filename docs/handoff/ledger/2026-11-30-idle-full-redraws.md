@@ -1,0 +1,22 @@
+# 2026-11-30 Idle full-screen redraws: log the cause, stop unchanged tray commits
+
+x17 (test 57, with #936) at idle: `[display.run.stats] ... frames=4 slow=2 max_ms=21
+full=2 ... kpx=4147` — two whole-screen composites (~21 ms each) every ~3 s with
+nothing moving. A pointer move that lands behind one waits a frame.
+
+## Changes (sexdisplay)
+
+- `[display.run.stats]` adds `full_op` / `full_pd`: what asked for the last full
+  frame. The main loop notes the message (opcode, caller pd) whose handling
+  first set `needs_full_redraw` in the drain; otherwise a code: 1 = after the
+  drain (menu step, space slide settling, motion end), 2 = bitmap/lifecycle
+  transaction, 3 = scale receipt, 5 = other (pending text, recording, capture).
+- `program_tray::receive` (OP_TRAY_VIEW 0x2ED) returns `Change`: a commit that
+  leaves the shown view unchanged repaints nothing (it used to force a full
+  frame on every committed section); new bar icons that sit inside the bar
+  repaint only the strip; menus, tips and cards still repaint in full.
+
+## Next
+
+Read `full_op` on the x17 (Spindle cuts lines at 110 bytes; the OTA thread is
+wrapping `hw` lines). If another opcode shows up, give it the same treatment.
