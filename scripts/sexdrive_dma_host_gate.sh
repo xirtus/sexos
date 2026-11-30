@@ -60,7 +60,7 @@ assert 'let mut next: Option<sex_pdx::PdxMessage> = None;' in entry and 'loop { 
 assert 'pdx_try_listen_raw'not in s and '0..2_000_000'not in entry
 Path(sys.argv[2]).write_text('\n'.join(parts))
 abi=(Path(sys.argv[1])/'crates/sex-pdx/src/lib.rs').read_text()
-names=['BLOCK_READ','BLOCK_WRITE','BLOCK_SYNC','BLOCK_CAPACITY','BLOCK_RAW_READ','BLOCK_RAW_WRITE','BLOCK_LAYOUT','BLOCK_SHUTDOWN','BLOCK_MAX_XFER','BLOCK_MAX_RUN','BLOCK_SECTOR_SIZE','BLOCK_ERR_BAD_LEN','BLOCK_ERR_NO_DEVICE','BLOCK_ERR_BAD_CMD','SLOT_BLOCK_BUFFER']
+names=['BLOCK_READ','BLOCK_WRITE','BLOCK_SYNC','BLOCK_CAPACITY','BLOCK_RAW_READ','BLOCK_RAW_WRITE','BLOCK_LAYOUT','BLOCK_READ_DEVICE','BLOCK_SHUTDOWN','BLOCK_MAX_XFER','BLOCK_MAX_RUN','BLOCK_SECTOR_SIZE','BLOCK_ERR_BAD_LEN','BLOCK_ERR_NO_DEVICE','BLOCK_ERR_BAD_CMD','SLOT_BLOCK_BUFFER']
 constants=[]
 for name in names:
  match=re.search(r'pub const '+name+r'\s*:\s*u64\s*=\s*[^;]+;',abi)

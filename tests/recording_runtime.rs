@@ -51,6 +51,7 @@ pub const BLOCK_ERR_BAD_CMD: u64 = 1;
 pub const BLOCK_ERR_BAD_LEN: u64 = 2;
 pub const BLOCK_ERR_NO_DEVICE: u64 = 3;
 pub const SLOT_BLOCK: u64 = 1;
+pub const BLOCK_READ_DEVICE: u64 = 9;
 #[macro_export]
 macro_rules! serial_println{($($arg:tt)*)=>{{let _=format_args!($($arg)*);}};}
 #[macro_export]
@@ -203,6 +204,7 @@ mod nested_disk {
     use super::{pdx_call, pdx_listen_raw, serial_println, sys_yield, SLOT_BLOCK, BLOCK_ERR_NO_DEVICE};
     const BLOCK_READ: u64 = 1;
     const BLOCK_WRITE: u64 = 2;
+    const BLOCK_SYNC: u64 = 3;
     const BLOCK_SECTOR_SIZE: u64 = 512;
     fn hot_log() -> bool {
         false
