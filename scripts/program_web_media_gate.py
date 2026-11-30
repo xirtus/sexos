@@ -74,8 +74,7 @@ def main():
   colours={region.getpixel((px,py)) for px in range(0,320,8) for py in range(0,220,8)}
   bright=sum(1 for px in range(0,320,8) for py in range(0,220,8) if sum(region.getpixel((px,py)))>150)
   assert len(colours)>20 and bright>200,f'no picture on screen: {len(colours)} colours, {bright} bright samples'
-  pics=g['wait'](r'\[web.pictures\] count=(\d+) moving=(\d+)',s,60)
-  assert int(pics[1])>=3 and pics[2]=='1',pics[0]
+  g['wait'](r'\[web.pictures\] count=([3-9]|[1-9]\d+) moving=1(?:\r?\n)',s,60)
   avif=g['wait'](r'\[web.avif\] (w=(\d+) h=(\d+) bytes=\d+ centre=([0-9a-f]{6})|failed[^\n]*)',s,60)
   assert avif.group(2,3)==('96','48'),avif[0]
   rgb=[int(avif[4][i:i+2],16) for i in (0,2,4)]
