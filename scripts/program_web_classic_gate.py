@@ -3,7 +3,8 @@
 Two real HTTP origins check public fetch/eval hooks, MIME/nosniff/CORP, changed or
 removed elements, navigation cancellation and actual Origin/Referer headers. A late
 WebP thumbnail loads on both the top-level page and its iframe, without using the
-page fetch hook. A plain page paints before its slow picture arrives.
+page fetch hook. A plain page paints before its slow picture arrives. An in-flight
+script crosses the look-ahead deadline without making a second HTTP request.
 """
 import argparse,hashlib,http.server,json,os,re,shutil,threading,time
 from pathlib import Path
@@ -16,6 +17,7 @@ def main():
  for n in ('iso','source-disk','out'):p.add_argument('--'+n,required=True,type=Path)
  p.add_argument('--program',type=Path,default=ROOT/'iso_root/programs/kaleidoscope');p.add_argument('--resolution',default='1280x800');a=p.parse_args()
  a.out.mkdir(parents=True,exist_ok=True);seen=[];servers=[]
+ finish_script=threading.Event()
  class Handler(http.server.BaseHTTPRequestHandler):
   def do_GET(self):
    seen.append(dict(port=self.server.server_address[1],path=self.path,origin=self.headers.get('Origin'),referer=self.headers.get('Referer')))
@@ -51,6 +53,14 @@ def main():
      const assigned=document.querySelector('#assigned');check(assigned,'assigned');
      setTimeout(()=>{assigned.src=cdn+'/assigned.webp';},100);
      </script>''').encode();mime='text/html';extra=[]
+   elif self.path=='/slow-script-page':
+    body=b'<!doctype html><title>Script ready</title><script src="/slow.js"></script>';mime='text/html';extra=[]
+   elif self.path=='/slow.js':
+    script=b"console.log('slow script kept');"
+    self.send_response(200);self.send_header('Content-Type','application/javascript');self.send_header('Content-Length',str(len(script)));self.end_headers()
+    self.wfile.write(script[:16]);self.wfile.flush()
+    if finish_script.wait(150):self.wfile.write(script[16:]);self.wfile.flush()
+    return
    elif self.path=='/slow-picture-page':
     body=b'<!doctype html><title>Ready</title><h1>Ready</h1><img src="/slow.webp">';mime='text/html';extra=[]
    elif self.path=='/slow.webp':
@@ -124,6 +134,12 @@ def main():
   assert shown_start+shown.start()<start+image.start(),(shown[0],image[0])
   g['wait'](r'\[web.pictures.late\] [^\r\n]*decoded=1',start+image.end(),120)
   print(f'Slow picture: first nonempty page ready in {ready[3]} ticks before decoded image',flush=True)
+  close(start);start=len(t());command(f'run +net kaleidoscope {abase}/slow-script-page')
+  g['wait'](r'\[web.prefetch\] asked=1 done=0 left=1 cache_hits=\d+ ticks=\d+ retained=1',start,140)
+  finish_script.set()
+  g['wait'](r'\[web.prefetch.resume\] ticks=\d+ url=[^\r\n]*/slow.js',start,120)
+  g['wait'](r'\[web.console\] level=0 slow script kept\r?\n',start,120)
+  scripts=[r for r in seen if r['path']=='/slow.js'];assert len(scripts)==1,scripts
   close(start);start=len(t());command(f'run +net kaleidoscope {abase}/cancel')
   g['wait'](r'\[web.console\] level=0 navigation clean undefined\r?\n',start,300)
   assert not any(r['path']=='/old-page.js' for r in seen),seen
@@ -131,6 +147,7 @@ def main():
   proof=dict(ok=True,iso_sha256=hashlib.sha256(a.iso.read_bytes()).hexdigest(),program_sha256=hashlib.sha256(a.program.read_bytes()).hexdigest(),requests=seen)
   (a.out/'result.json').write_text(json.dumps(proof,indent=2)+'\n');print(proof)
  finally:
+  finish_script.set()
   g['stop']()
   for server in servers:server.shutdown();server.server_close()
 if __name__=='__main__':main()
