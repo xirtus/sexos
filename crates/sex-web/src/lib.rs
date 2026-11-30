@@ -52,6 +52,7 @@ pub mod page_pipeline;
 pub mod pku_tab_sandbox;
 pub mod privacy_shields;
 pub mod pwa_manifest;
+pub mod media_source;
 pub mod reader;
 pub mod selftest;
 pub mod download_history;
