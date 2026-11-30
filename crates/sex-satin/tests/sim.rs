@@ -12,6 +12,7 @@ use sex_satin::push::{self, Push};
 use sex_satin::qmd::{self, Qmd};
 use sex_satin::ring::{self, Channel, Ring, Timeline};
 use sex_satin::root::Root;
+mod differential;
 
 const VA: u64 = 0x1_0000_0000;
 const SIZE: usize = 8 << 20;
