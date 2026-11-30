@@ -2435,8 +2435,21 @@ fn x17_reorders_a_block_ack_session() {
     assert_eq!(link.ba.unwrap().dropped, 20);
     assert!(!link.ba_bypass);
 
-    // Repeated OLD_SN reports for the same sequence are one observation. When
-    // the firmware marks 16 consecutive sequences old, the fallback still fires.
+    // An aggregate can retry two old MPDUs in alternating order.
+    for sn in [105, 106].into_iter().cycle().take(20) {
+        let mut old = frame(sn, 105);
+        old[8 + 19] |= 0x80;
+        sim.deliver(&mut m, &b.layout, &old);
+    }
+    link.poll_with(&mut b, &mut i.cmdq, &mut hw, &mut m, 0, Some(&mut slots), |_| panic!("old SN delivered"));
+    assert_eq!(link.ba.unwrap().old_sn_run, 2);
+    assert!(!link.ba_bypass);
+
+    // An ordinary retry clears that run. Both sequence numbers must count
+    // again in the next uninterrupted run of distinct OLD_SN reports.
+    sim.deliver(&mut m, &b.layout, &duplicate);
+    link.poll_with(&mut b, &mut i.cmdq, &mut hw, &mut m, 0, Some(&mut slots), |_| panic!("retry delivered"));
+    assert_eq!(link.ba.unwrap().old_sn_run, 0);
     for sn in core::iter::repeat_n(105u16, 20).chain(106..120) {
         let mut old = frame(sn, 105);
         old[8 + 19] |= 0x80;
