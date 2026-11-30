@@ -1,0 +1,16 @@
+# SexOS B3: static Cranelift needs no separate backend dylib installation.
+# Source: rustc-nightly-src.tar.xz, nightly-2026-07-22,
+# SHA-256 2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b.
+--- a/src/bootstrap/src/core/build_steps/compile.rs
++++ b/src/bootstrap/src/core/build_steps/compile.rs
+@@ -2396,5 +2396,10 @@
+                 match backend {
+                     CodegenBackendKind::Cranelift => {
++                        // SexOS links Cranelift into rustc_driver_impl statically.
++                        // This host cannot load a backend dylib from its sysroot.
++                        if target_compiler.host.triple == "x86_64-sex-std" {
++                            continue;
++                        }
+                         let stamp = builder
+                             .ensure(CraneliftCodegenBackend { compilers: prepare_compilers() });
+                         copy_codegen_backends_to_sysroot(builder, stamp, target_compiler);

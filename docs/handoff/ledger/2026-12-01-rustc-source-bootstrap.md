@@ -95,12 +95,76 @@ reviewable slice of Path B3; it does not claim a working native compiler.
   are inside RIP-relative displacements/call immediates, not the instructions
   themselves. `scripts/selfbuild/rustc_link.py` now searches deterministic LLD
   section layouts and accepts only an ELF that passes the existing
-  `scripts/key_bytes.py` scanner. That wrapper and the QEMU version path still
-  need an end-to-end build/gate.
+  `scripts/key_bytes.py` scanner. The final link recorded safe shuffle seed 50
+  and verified the raw ELF hash before stripping.
+- After the separate Cranelift workspace compiled, bootstrap's assembly step
+  panicked `no dylibs built for codegen backend?`. The SexOS target deliberately
+  drops dylib output, while `rustc_driver_impl` already contains Cranelift.
+  Patch `0015` skips external backend installation only for the SexOS host.
+- With `0015` and the deterministic link wrapper, the full pinned-source stage
+  2 build completed. Its stripped output is `/tmp/sexos-b3-final/rustc`,
+  65,058,952 bytes, below the 64 MiB program limit. `llvm-readelf` found no
+  `PT_INTERP` or `DT_NEEDED`; `rustc_link.py --check` found no forbidden code
+  bytes. The runtime image at `path-b-runtime-image/sexos-v1.0.0.iso` loaded
+  that exact ELF (`target=42`, `bytes=65058952`) and `run rustc --verbose
+  --version` exited 0. Guest output gave host `x86_64-sex-std`, commit
+  `0e29c21d93abc9bdc330182be1fbd33cfd5fee68`, release `1.99.0-nightly`,
+  and `Cranelift version: 0.132.0`. The serial proof is
+  `/tmp/sexos-b3-qemu-version-safe/rustc-version-serial.log`.
+- `scripts/selfbuild/rustc_version_gate.py` repeated that current-image gate
+  and wrote `/tmp/sexos-b3-qemu-version-script/result.json`: stripped ELF
+  SHA-256 `a8058a5f400f11509461c075380b98b120937cf7cc458e0091b82fc12a8b0b1b`,
+  target/task 42, exit status 0. An incremental rebuild preserved the safe
+  seed and size but changed the stripped hash, so each rebuilt artifact needs
+  its own runtime proof.
+- Cargo's first native `rustc --print=sysroot` child exposed a separate runtime
+  blocker: `rustc_session::filesearch::default_sysroot` panicked with
+  `current_dll_path is not supported on WASI` (B6 combined-gate serial at
+  `/tmp/sexos-b6-current-combined2/cargo-sexos-serial.log`). Hermit has no
+  driver DLL path, and std's `current_exe` is unsupported. Patch `0016`
+  chooses `SEXOS_RUSTC_SYSROOT` or `/sysroot` inside rustc's private Files
+  folder. The global guest path is `/data/rustc/sysroot` when staged by
+  Spindle. The first version of this patch used the global path and could not
+  find its target spec; the corrected patch dry-applies to the official source.
+- With that path fixed, `--print=sysroot` reached std's unsupported
+  `split_paths`, because rustc searches custom host targets and PATH. The
+  Hermit std paths overlay now implements Unix-style colon split/join and the
+  B3 source preparation reexports them. Patch `0017` allows only the installed
+  `x86_64-sex-std` host spec under the sysroot to load before `-Z` parsing;
+  arbitrary CLI JSON targets still require `-Zunstable-options`.
+- The guest `no_std` fixture now stages the host spec at
+  `/data/rustc/sysroot/lib/rustlib/x86_64-sex-std/target.json`, plus matching
+  `core` and `compiler_builtins` rlibs and full `.rmeta` sidecars. The rlibs
+  alone contain only metadata stubs. On the current image, the pre-correction
+  default-path ELF ran `rustc --sysroot /sysroot --print=sysroot` successfully,
+  then compiled `#![no_std]` source with static Cranelift to `/hello.o` using
+  explicit `--sysroot /sysroot`, exit 0. The guest proof is
+  `/tmp/sexos-b3-qemu-no-std-9/result.json`. Read-only SexFS extraction from
+  that disk found `/data/rustc/hello.o`: 1,096 bytes, ELF64 x86-64 REL,
+  SHA-256 `ed88c5b4a2ddb00b9e66edb3655bdf95191da1ecb49862a5f36dd47752c7b9eb`,
+  with global text symbol `answer`.
+- CI LLVM LLD linked that extracted object on the host into a 2,056-byte PIE
+  with no `PT_INTERP`, `DT_NEEDED`, or forbidden executable bytes. Its entry
+  is `answer`, which returns and has no SexOS process-exit path; this is a
+  link smoke, not a runnable app gate or an in-process guest link.
+- The corrected default-path build completed from the pinned source with safe
+  LLD shuffle seed 16. Its stripped ELF is 65,132,888 bytes, SHA-256
+  `a8bad7eb9ca543e13344f30c5f31b5745ef26c87aa461eba37400cbcab3af2fb`,
+  with no `PT_INTERP`, `DT_NEEDED`, or forbidden executable bytes. On the
+  current image, `scripts/selfbuild/rustc_no_std_gate.py` staged the matching
+  target spec and rlib/rmeta files, then ran `rustc --print=sysroot` without
+  `-Z` or `--sysroot`; it printed `/sysroot` and exited 0. The same ELF
+  compiled `/hello.rs` to `/hello.o` without those flags, target/task 43,
+  exit 0. Spindle `sum` reported 1,096 bytes and FNV `b98325f8ec035ccb`;
+  read-only extraction from that exact disk again found an ELF64 x86-64 REL
+  object with text symbol `answer` and SHA-256
+  `ed88c5b4a2ddb00b9e66edb3655bdf95191da1ecb49862a5f36dd47752c7b9eb`.
+  The guest receipt is `/tmp/sexos-b3-qemu-no-std-10/result.json`.
 
 ## Remaining gate
 
-The static `rustc-main` linked, but its first stripped image was rejected by
-the program loader's executable-byte scan. The safe-layout link and stage 2
-codegen build are running. A QEMU version gate remains. No kernel or server
-files were edited by B3.
+The static compiler now links, passes the current-image version gate, and
+compiles a `no_std` object using its default private sysroot. The corrected
+compiler is pending a combined Cargo probe. A linked/runnable
+`x86_64-sex-app` program and proc-macro fixture remain unproven. No kernel or
+server files were edited by B3.

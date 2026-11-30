@@ -124,13 +124,16 @@ if new not in text:
 (process.parent / 'sexos.rs').write_bytes((root / 'patches/rust-std/process_sexos.rs').read_bytes())
 old = '''            pub use super::hermit::{getcwd, temp_dir};
             pub use super::unsupported::{chdir, SplitPaths, split_paths, JoinPathsError, join_paths, current_exe, home_dir};'''
-new = '''            pub use super::hermit::{chdir, getcwd, temp_dir};
+prior = '''            pub use super::hermit::{chdir, getcwd, temp_dir};
             pub use super::unsupported::{SplitPaths, split_paths, JoinPathsError, join_paths, current_exe, home_dir};'''
+new = '''            pub use super::hermit::{chdir, getcwd, temp_dir, SplitPaths, split_paths, JoinPathsError, join_paths};
+            pub use super::unsupported::{current_exe, home_dir};'''
 text = paths.read_text()
 if new not in text:
-    if text.count(old) != 1:
+    anchor = prior if prior in text else old
+    if text.count(anchor) != 1:
         raise SystemExit(f'{paths}: std paths anchor changed')
-    paths.write_text(text.replace(old, new))
+    paths.write_text(text.replace(anchor, new))
 (paths.parent / 'hermit.rs').write_bytes((root / 'patches/rust-std/paths_sexos.rs').read_bytes())
 for name, old, new in runpy.run_path(str(root / 'patches/rust-std/fs_sexos.py'))['EDITS']:
     target = source / 'library' / name
@@ -145,6 +148,7 @@ PY
 HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
 command -v llvm-readelf >/dev/null || { echo 'llvm-readelf is required' >&2; exit 1; }
 export SEXOS_RUSTC_LLD="$SOURCE_DIR/build/$HOST_TRIPLE/ci-llvm/bin/lld"
+export SEXOS_RUSTC_LINK_PROOF="$WORK_DIR/rustc-link-seed.json"
 cp "$ROOT_DIR/x86_64-sex-std.json" "$WORK_DIR/$TARGET.json"
 cat > "$SOURCE_DIR/config.toml" <<EOF
 change-id = "ignore"
@@ -160,6 +164,9 @@ channel = "nightly"
 download-rustc = false
 codegen-backends = ["cranelift"]
 lld = false
+# The stage2 host sysroot is not installed here, and static Cranelift does not
+# use this separate LLVM tool. Avoid rebuilding it with the host stage2 rustc.
+llvm-bitcode-linker = false
 rpath = false
 deny-warnings = false
 # Bootstrap treats a custom host linker as a C-compiler wrapper and otherwise
@@ -201,6 +208,18 @@ python3 x.py build --stage 2 compiler/rustc
 command -v llvm-strip >/dev/null || { echo 'llvm-strip is required' >&2; exit 1; }
 RUSTC_ELF="$SOURCE_DIR/build/$HOST_TRIPLE/stage2-rustc/$TARGET/release/rustc-main"
 [[ -f "$RUSTC_ELF" ]] || { echo "missing SexOS rustc ELF: $RUSTC_ELF" >&2; exit 1; }
+python3 - "$RUSTC_ELF" "$SEXOS_RUSTC_LINK_PROOF" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+elf, proof = map(Path, sys.argv[1:])
+if not proof.is_file():
+    raise SystemExit(f'missing safe-layout link proof: {proof}')
+record = json.loads(proof.read_text())
+digest = hashlib.sha256(elf.read_bytes()).hexdigest()
+if digest != record['sha256']:
+    raise SystemExit(f'{elf}: hash differs from safe-layout link proof')
+print(f'SexOS rustc safe link seed: {record["seed"]}')
+PY
 llvm-strip --strip-all -o "$WORK_DIR/rustc" "$RUSTC_ELF"
 python3 "$ROOT_DIR/scripts/selfbuild/rustc_link.py" --check "$WORK_DIR/rustc"
 python3 - "$WORK_DIR/rustc" <<'PY'

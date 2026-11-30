@@ -10,11 +10,13 @@ wrapper tries seeds in order and accepts only a kernel-safe ELF.
 
 import os
 from pathlib import Path
+import hashlib
+import json
 import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from key_bytes import scan  # noqa: E402
+from key_bytes import ranges, refused, scan  # noqa: E402
 
 
 def output_path(args: list[str]) -> Path:
@@ -24,6 +26,20 @@ def output_path(args: list[str]) -> Path:
         if arg.startswith("-o") and len(arg) > 2:
             return Path(arg[2:])
     raise SystemExit("SexOS rustc linker: missing -o output")
+
+
+def fast_scan(path: Path) -> list[tuple[str, int]]:
+    """Use the shared scanner's ELF ranges and rule with a C-level byte search."""
+    data = path.read_bytes()
+    found = []
+    for segment, offset, size, address in ranges(str(path)):
+        code = data[offset:offset + size]
+        start = 0
+        while (at := code.find(b"\x0f", start)) >= 0:
+            if at + 2 < len(code) and refused(code[at + 1], code[at + 2]):
+                found.append((segment, address + at if address else at))
+            start = at + 1
+    return found
 
 
 def main() -> int:
@@ -45,8 +61,19 @@ def main() -> int:
             sys.stdout.buffer.write(result.stdout)
             sys.stderr.buffer.write(result.stderr)
             return result.returncode
-        bad = scan(str(output))
+        bad = fast_scan(output)
         if not bad:
+            # The common repository gate is the final authority before Cargo
+            # accepts this output; the fast path only speeds up seed search.
+            if scan(str(output)):
+                raise SystemExit("SexOS rustc linker: scanner disagreement")
+            proof = os.environ.get("SEXOS_RUSTC_LINK_PROOF")
+            if proof and output.name.startswith("rustc_main-"):
+                Path(proof).write_text(json.dumps({
+                    "seed": seed,
+                    "output": str(output),
+                    "sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+                }, indent=2) + "\n")
             print(f"SexOS rustc linker: safe section shuffle seed={seed}", file=sys.stderr)
             return 0
         if seed == 1 or seed % 16 == 0:
