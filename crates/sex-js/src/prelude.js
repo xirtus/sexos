@@ -28,7 +28,7 @@
   delete globalThis.__host;
   const OP = { LOG: 1, BY_ID: 2, QUERY: 3, INFO: 4, GET_ATTR: 5, SET_ATTR: 6, REMOVE_ATTR: 7, GET_TEXT: 8, SET_TEXT: 9,
     GET_HTML: 10, SET_HTML: 11, CREATE_ELEMENT: 12, CREATE_TEXT: 13, INSERT: 14, DETACH: 15, PARENT: 16, CHILDREN: 17,
-    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, MSE_TRACE: 92, CANVAS_PIXELS: 93, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91 };
+    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, MSE_TRACE: 92, CANVAS_PIXELS: 93, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91, BASE64_DECODE: 95 };
   // Page-owned Wasm runs in a separate wasmi store. QuickJS views keep their
   // buffer identity across calls, including calls out to a JS import.
   const wasmHost = (verb, ...args) => H(94, verb, ...args);
@@ -5096,7 +5096,7 @@
       const b64 = /;base64$/i.test(meta);
       let bytes;
       try {
-        if (b64) { const bin = atob(decodeURIComponent(payload).replace(/\s+/g, '')); bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); }
+        if (b64) bytes = base64Bytes(payload.includes('%') ? decodeURIComponent(payload) : payload);
         else bytes = new TextEncoder().encode(decodeURIComponent(payload));
       } catch (e) { return Promise.reject(new TypeError('Failed to fetch')); }
       const type = (b64 ? meta.slice(0, -7) : meta) || 'text/plain;charset=US-ASCII';
@@ -5156,6 +5156,7 @@
   withBody(Request);
   function fetched(id, status, length) {
     const f = fetches.get(+id);
+    if (length >= 256 * 1024) mseProbe(f ? 'large-fetch-delivered' : 'large-fetch-discarded', id + ' ' + length, 16);
     if (!f) { H(OP.FETCH_BODY | 0x10000, '' + id); return; }
     fetches.delete(+id);
     f(+id, status, length);
@@ -5444,24 +5445,19 @@
     }
     return out.join('');
   }
-  const B64_INDEX = new Int16Array(128).fill(-1);
-  for (let i = 0; i < 64; i++) B64_INDEX[B64.charCodeAt(i)] = i;
   function latin1(codes, n) {
     const parts = [];
     for (let i = 0; i < n; i += 8192) parts.push(String.fromCharCode.apply(null, codes.subarray(i, Math.min(n, i + 8192))));
     return parts.join('');
   }
+  function base64Bytes(s) {
+    const bytes = H(OP.BASE64_DECODE | 0x10000, String(s));
+    if (bytes === null) throw domError('The string to be decoded is not correctly encoded.');
+    return new Uint8Array(bytes);
+  }
   function atob(s) {
-    s = String(s).replace(/[\t\n\f\r ]/g, '').replace(/-/g, '+').replace(/_/g, '/');
-    if (s.length % 4 === 0) s = s.replace(/==?$/, '');
-    if (s.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(s)) throw domError('The string to be decoded is not correctly encoded.');
-    const out = new Uint8Array((s.length * 3) >> 2);
-    let bits = 0, acc = 0, n = 0;
-    for (let i = 0; i < s.length; i++) {
-      acc = ((acc << 6) | B64_INDEX[s.charCodeAt(i)]) & 0xFFFFFF; bits += 6;
-      if (bits >= 8) { bits -= 8; out[n++] = (acc >> bits) & 255; }
-    }
-    return latin1(out, n);
+    const bytes = base64Bytes(s);
+    return latin1(bytes, bytes.length);
   }
   // UTF-8 both ways is the engine's (a byte at a time in script took seconds on a
   // large response).
