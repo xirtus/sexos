@@ -338,8 +338,9 @@ impl<'a> Engine<'a>{
         open.tcp.try_reserve(1).map_err(|_|Error::Length)?;open.groups.try_reserve(1).map_err(|_|Error::Length)?;
         let mut flow=tcp::Socket::new(tcp::SocketBuffer::new(rx),tcp::SocketBuffer::new(tx));
         flow.set_timeout(Some(Duration::from_secs(30)));flow.set_nagle_enabled(false);
-        // Acknowledge at once: a delayed ACK holds the sender to one window per delay.
-        flow.set_ack_delay(None);
+        // Let consecutive download segments share a cumulative ACK. Keep the
+        // deadline short for short responses and senders waiting on a lone segment.
+        flow.set_ack_delay(Some(Duration::from_millis(4)));
         open.tcp.push(self.flows.add(flow));open.groups.push(None);
         Ok(open.tcp.len()-1)
     }
