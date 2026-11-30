@@ -335,6 +335,20 @@ impl Device for Disk {
         record_read_io(outcome);
         Ok(())
     }
+    /// One command for the whole span, gaps and all, straight from the disk: the page
+    /// cache only ever holds clean copies, and file data reaches the disk when written.
+    fn read_data_gather(&mut self, first: u64, at: &[u16], out: &mut [u8]) -> Result<(), ()> {
+        let buf = Self::buffer()?;
+        let span = at.last().map_or(0, |a| *a as usize + 1);
+        if at.is_empty() || out.len() != at.len() * BLOCK || span * BLOCK > buf.len() { return Err(()); }
+        if DiskFs::diskfs_block_read(Self::offset(first), (span * BLOCK) as u64, SLOT_BUF_LEND) != 0 { return Err(()); }
+        for (k, a) in at.iter().enumerate() {
+            let from = *a as usize * BLOCK;
+            out[k * BLOCK..(k + 1) * BLOCK].copy_from_slice(&buf[from..from + BLOCK]);
+        }
+        record_read_io(crate::page_cache::ReadOutcome { device_calls: 1, demand_device_bytes: out.len(), ..Default::default() });
+        Ok(())
+    }
     /// One command for missing demand blocks plus adaptive/hinted read-ahead; trailing
     /// blocks are populated directly into the lazy page cache for subsequent sequential reads.
     fn read_data_ahead(&mut self, first: u64, out: &mut [u8], ahead_hint: usize) -> Result<(), ()> {
