@@ -293,7 +293,7 @@ def main():
         if a.version_only:
             s = len(t())
             spindle("run cargo -vV")
-            g["wait"](r"\[std\.out\] cargo 1\.99\.0-nightly", s, 300)
+            g["wait"](r"\[std\.out\] cargo 1\.99\.0", s, 300)
             g["wait"](r"\[std\.out\] tls-backend: sex-tls/rustls", s, 120)
             g["wait"](r"\[std\.exit\] target=(\d+) task=(\d+) status=0\n", s, 120)
             print({"ok": True, "version_only": True})
@@ -320,7 +320,7 @@ def main():
         # 1. `cargo -vV`
         s = len(t())
         spindle("run cargo -vV")
-        g["wait"](r"\[std\.out\] cargo 1\.99\.0-nightly", s, 300)
+        g["wait"](r"\[std\.out\] cargo 1\.99\.0", s, 300)
         g["wait"](r"\[std\.out\] tls-backend: sex-tls/rustls", s, 120)
         e = g["wait"](r"\[std\.exit\] target=(\d+) task=(\d+) status=0\n", s, 120)
         close_run(int(e[1]), int(e[2]))

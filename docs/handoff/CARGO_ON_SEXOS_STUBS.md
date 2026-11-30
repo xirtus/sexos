@@ -6,8 +6,9 @@ Path B3 (`rustc` on SexOS, `docs/handoff/RUSTC_ON_SEXOS_STUBS.md`).
 Cross-build status: the clean patch replay produces a 16,263,488-byte static PIE Cargo ELF
 that passes `key_bytes.py`. The QEMU runtime and `cargo build --offline` gates remain pending. The only local ISO
 (2026-11-17) loaded Cargo from the program store but trapped on `xorps` before output;
-it has no `[fpu.ready]` boot record. A current image is required to distinguish the
-old kernel from Cargo runtime behavior.
+it has no `[fpu.ready]` boot record. The current CI image at commit `111eb661b` now runs `cargo -vV` natively to
+`[std.exit] status=0` (host `x86_64-sex-std`, pure-Rust HTTP and sex-tls backends).
+The offline build and sparse-registry runtime checks remain pending.
 
 Pinned upstream:
 - Toolchain: `nightly-2026-07-22` (`rustc 1.99.0-nightly (0e29c21d9 2026-07-21)`)
