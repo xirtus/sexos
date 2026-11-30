@@ -1348,6 +1348,10 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
             if a + 1 + b > own.len() { return w::reply(r.seq, w::NAME, 0); }
             own[a] = 0; own[a + 1..a + 1 + b].copy_from_slice(&second[..b]);
             a + 1 + b
+        } else if &raw[..path_len] == w::TETHER_HOST_SPELLED && matches!(r.kind, w::STAT | w::READ) {
+            // Every program may read where the tether's computer is (and nothing else there).
+            own[..w::TETHER_HOST.len()].copy_from_slice(w::TETHER_HOST);
+            w::TETHER_HOST.len()
         } else {
             let Some(n) = confine(&binding, &raw[..path_len], &mut own) else { return w::reply(r.seq, w::NAME, 0) };
             n

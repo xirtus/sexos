@@ -15,6 +15,10 @@
 pub const DATA_DIR: &[u8] = b"/data";
 pub const WIFI_CONF_PATH: &[u8] = b"/data/wifi.conf";
 pub const TETHER_CONF_PATH: &[u8] = b"/data/tether.conf";
+/// The tether host every program may read (`sex_pdx::fs::TETHER_HOST`), kept equal to
+/// tether.conf: written when that is saved and when it is read at boot.
+pub const TETHER_HOST_PATH: &[u8] = sex_pdx::fs::TETHER_HOST;
+pub const SYSTEM_DIR: &[u8] = b"/system";
 pub const DEFAULT_TETHER_PORT: u16 = 7177;
 
 /// Maximum number of saved Wi-Fi networks stored in `/data/wifi.conf`.
@@ -389,6 +393,8 @@ mod runtime {
         pending_tether: [u8; 128],
         pending_tether_len: usize,
         wait_tether_until: u64,
+        /// `/system/tether.host` still to be written with these bytes.
+        share_tether: PendingTetherWrite,
     }
 
     pub static mut AUTOCONF: AutoConf = AutoConf::new();
@@ -456,6 +462,7 @@ mod runtime {
                 pending_tether: [0; 128],
                 pending_tether_len: 0,
                 wait_tether_until: 0,
+                share_tether: TETHER_WRITE_NONE,
             }
         }
 
@@ -481,6 +488,7 @@ mod runtime {
                 || self.save_wifi_pending
                 || !matches!(self.pending_op, PendingWifiOp::None)
                 || self.save_tether.active
+                || self.share_tether.active
                 || (self.boot_on && self.boot != BootPhase::Done)
                 || self.boot == BootPhase::WaitWifi
         }
@@ -557,6 +565,7 @@ mod runtime {
             let n = format_tether_conf(host, port, &mut self.save_tether.buf);
             self.save_tether.len = n;
             self.save_tether.active = true;
+            self.share(&self.save_tether.buf.clone()[..n]);
         }
 
         fn send_fs(&mut self, kind: u8, path: &[u8], offset: u64, length: u64, data: Option<&[u8]>) -> bool {
@@ -580,7 +589,16 @@ mod runtime {
         }
 
         fn active_path(&self) -> &'static [u8] {
-            if self.saving_which == 1 { WIFI_CONF_PATH } else { TETHER_CONF_PATH }
+            match self.saving_which { 1 => WIFI_CONF_PATH, 3 => TETHER_HOST_PATH, _ => TETHER_CONF_PATH }
+        }
+
+        /// Queues `/system/tether.host` with `line` (tether.conf's text).
+        fn share(&mut self, line: &[u8]) {
+            let n = line.len().min(self.share_tether.buf.len());
+            if n == 0 { return; }
+            self.share_tether.buf[..n].copy_from_slice(&line[..n]);
+            self.share_tether.len = n;
+            self.share_tether.active = true;
         }
 
         /// Advances boot-time reconnect and queued config saves when `files_idle` is true.
@@ -646,6 +664,16 @@ mod runtime {
                 self.saving_kind = 1;
                 self.save_tether.active = false;
                 if self.send_fs(w::MKDIR, DATA_DIR, 0, 0, None) {
+                    self.io = IoPhase::MkdirData;
+                }
+                return;
+            }
+            if self.share_tether.active {
+                self.saving_which = 3;
+                self.saving_verbose = false;
+                self.saving_kind = 1;
+                self.share_tether.active = false;
+                if self.send_fs(w::MKDIR, SYSTEM_DIR, 0, 0, None) {
                     self.io = IoPhase::MkdirData;
                 }
                 return;
@@ -750,6 +778,8 @@ mod runtime {
                             copy[..n].copy_from_slice(&reg[w::PATH_BYTES..w::PATH_BYTES + n]);
                             if let Some(target) = parse_tether_conf(&copy[..n]) {
                                 sex_pdx::serial_record!("[spindle.autoconf.tether] loaded=1 len={}", target.len());
+                                // Keep the shared copy every program reads in step with it.
+                                self.share(&copy[..n]);
                                 let wifi_joining = unsafe { (*core::ptr::addr_of!(crate::wifi_command::WIFI)).auto_joining() };
                                 if wifi_joining {
                                     self.pending_tether[..target.len()].copy_from_slice(target);
@@ -805,6 +835,10 @@ mod runtime {
                         let mut buf = [0u8; KNOWN_CONF_MAX];
                         let len = if self.saving_which == 1 {
                             self.known.serialize(&mut buf)
+                        } else if self.saving_which == 3 {
+                            let n = self.share_tether.len.min(KNOWN_CONF_MAX);
+                            buf[..n].copy_from_slice(&self.share_tether.buf[..n]);
+                            n
                         } else {
                             let n = self.save_tether.len.min(KNOWN_CONF_MAX);
                             buf[..n].copy_from_slice(&self.save_tether.buf[..n]);
