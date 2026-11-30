@@ -51,6 +51,7 @@ struct Session {
     pointer_logged: bool,
     name: [u8; acct::NAME_MAX],
     name_len: u8,
+    picture: u16,
     /// Display has the name in `name`.
     name_shown: bool,
     /// Enter was pressed while another answer was on its way.
@@ -60,7 +61,7 @@ struct Session {
 static mut SESSION: Session = Session {
     lock: Lock { locked: false, typed: 0, say: s::SAY_PROMPT },
     typed: [0; p::MAX], asked: Asked::Nothing, asked_at: 0, shift: false, ctrl: false, mode: s::NORMAL, last_input: 0, shown: None,
-    name: [0; acct::NAME_MAX], name_len: 0, name_shown: false, enter_waiting: false, pointer_logged: false,
+    name: [0; acct::NAME_MAX], name_len: 0, picture: 0, name_shown: false, enter_waiting: false, pointer_logged: false,
 };
 fn session() -> &'static mut Session { unsafe { &mut *core::ptr::addr_of_mut!(SESSION) } }
 
@@ -86,7 +87,7 @@ fn show_name(se: &mut Session) {
     if se.name_shown { return; }
     let n = (se.name_len as usize).min(acct::NAME_MAX);
     let mut ok = true;
-    for (a, b, c) in s::name_messages(&se.name[..n]) {
+    for (a, b, c) in s::name_messages(&se.name[..n], se.picture) {
         ok &= sex_pdx::pdx_call(sex_pdx::SLOT_DISPLAY, s::OP_LOCK_NAME, a, b, c).0 == 0;
     }
     se.name_shown = ok;
@@ -144,6 +145,7 @@ pub fn receive(msg: &sex_pdx::PdxMessage) -> bool {
                 se.asked = Asked::Nothing;
                 let len = if status == acct::OK { (acct::Info::decode(value).name_len as usize).min(acct::NAME_MAX) } else { 0 };
                 se.name_len = len as u8;
+                se.picture = if status == acct::OK { acct::Info::decode(value).picture.code() } else { 0 };
                 se.name_shown = false;
                 if len > 0 && se.lock.locked { ask_account(se, acct::NAME, 0, Asked::Name(0)); }
                 settle(se);
