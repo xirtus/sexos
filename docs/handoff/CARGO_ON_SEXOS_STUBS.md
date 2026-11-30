@@ -85,7 +85,7 @@ so these shims can shrink or disappear:
 
 2. **Separate per-program `/data/<name>` folders (`cargo` vs `rustc` vs linker)**:
    - `cargo` runs in `/data/cargo` (seen as `/`), while `rustc` runs in `/data/rustc`.
-   - Current-image QEMU launched rustc for `tinydep`, but its private folder could not resolve `/bundle/vendor/tinydep-0.1.0/src/lib.rs`. B6 sets `SEXOS_SHARE_FOLDER=1` on Cargo's child commands to request B1's shared-folder launch. This needs B1's `std::process`/Files implementation and a newer image for a native build pass.
+   - Current-image QEMU launched rustc for `tinydep`, but its private folder could not resolve `/bundle/vendor/tinydep-0.1.0/src/lib.rs`. B6 sets `SEXOS_SHARE_FOLDER=1` on Cargo's child commands to request B1's shared-folder launch. This needs B1's `std::process`/Files implementation and a newer image for a native build pass. Under the shared-folder mode, the rustc child also sees Cargo's `/sysroot`: the gate defaults to staging `target.json`, core, and compiler_builtins under `/data/cargo/sysroot`. `--sysroot-owner rustc` retains the previous private-folder probe on older images. A shared-folder `--reuse-staged` run requires a source disk carrying the gate's `cargo-stage.json` marker, so it cannot silently reuse the old private-folder sysroot.
    - When `rustc` spawns a standalone linker (`B5` `wild` / `lld`), `rustc` requires **child-to-child / grandchild execution** (`cargo` -> `rustc` -> `wild`), where `rustc` forwards its `@/data/cargo/...` grant via `SET_CWD` and arg grants.
 
 3. **Environment block size (`sex_pdx::console_relay::ENV_BYTES = 4096` bytes)**:

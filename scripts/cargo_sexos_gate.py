@@ -148,6 +148,10 @@ def main():
     p.add_argument("--cargo", type=Path, default=DEFAULT_CARGO)
     p.add_argument("--rustc", type=Path, default=None)
     p.add_argument("--rustc-sysroot", type=Path, default=None, help="B3 stage1 sysroot containing core and compiler_builtins")
+    p.add_argument(
+        "--sysroot-owner", choices=("cargo", "rustc"), default="cargo",
+        help="program folder holding /sysroot; use cargo with B1 shared-folder children, rustc for older images",
+    )
     p.add_argument("--bundle-package", default=None, help="Optional in-tree package to bundle via bundle_source.py")
     p.add_argument("--version-only", action="store_true", help="Run only the native Cargo version smoke test")
     p.add_argument("--bare-store-only", action="store_true", help="Run Cargo without argv from the program store")
@@ -160,6 +164,13 @@ def main():
         raise SystemExit("full Cargo gate requires --rustc: cargo metadata spawns rustc -vV")
     if not (a.version_only or a.bare_store_only) and a.rustc_sysroot is None:
         raise SystemExit("full Cargo gate requires --rustc-sysroot for target.json and pinned rlibs")
+    if a.reuse_staged and a.rustc_sysroot is not None and a.sysroot_owner == "cargo":
+        marker = a.source_disk.with_name("cargo-stage.json")
+        if not marker.is_file() or json.loads(marker.read_text()).get("sysroot_owner") != "cargo":
+            raise SystemExit(
+                "--reuse-staged with --sysroot-owner cargo requires a disk previously staged "
+                "for Cargo's shared folder; use a blank source disk for the first B1 run"
+            )
 
     if not a.cargo.exists():
         raise SystemExit(f"missing cargo ELF at {a.cargo}; build it with scripts/selfbuild/build_cargo.sh")
@@ -184,14 +195,15 @@ def main():
 
     if a.rustc_sysroot is not None:
         libs = a.rustc_sysroot / "lib/rustlib/x86_64-sex-std/lib"
-        libdir = "/data/rustc/sysroot/lib/rustlib/x86_64-sex-std/lib"
+        sysroot_root = f"/data/{a.sysroot_owner}/sysroot/lib/rustlib/x86_64-sex-std"
+        libdir = f"{sysroot_root}/lib"
         for stem in ("core", "compiler_builtins"):
             found = list(libs.glob(f"lib{stem}-*.rlib"))
             if len(found) != 1 or not found[0].with_suffix(".rmeta").is_file():
                 raise SystemExit(f"expected one {stem} rlib and matching rmeta in {libs}")
             for path in (found[0], found[0].with_suffix(".rmeta")):
                 sysroot_files[f"{libdir}/{path.name}"] = path.read_bytes()
-        sysroot_files["/data/rustc/sysroot/lib/rustlib/x86_64-sex-std/target.json"] = (
+        sysroot_files[f"{sysroot_root}/target.json"] = (
             ROOT / "x86_64-sex-std.json"
         ).read_bytes()
 
@@ -341,14 +353,16 @@ def main():
             print({"ok": True, "version_only": True})
             return
 
-        # Stage `/data/cargo/bundle` and `/data/cargo/netpkg` files.
+        # Stage Cargo's workspace and the compiler's /sysroot. B1 shared
+        # children see Cargo's program folder as `/`, so its sysroot belongs
+        # under /data/cargo; older private-folder children need /data/rustc.
         dirs_created: set[str] = set()
         staged_files = (
             {"/netpkg/.cargo/config.toml": netpkg_files["/netpkg/.cargo/config.toml"]}
             if a.reuse_staged else {**bundle_files, **netpkg_files, **sysroot_files}
         )
         for rel in sorted(staged_files):
-            dst = rel if rel.startswith("/data/rustc/") else "/data/cargo" + rel
+            dst = rel if rel.startswith("/data/") else "/data/cargo" + rel
             parts = dst.strip("/").split("/")[:-1]
             cur = ""
             for comp in parts:
@@ -362,6 +376,7 @@ def main():
             spindle(f"fetch http://10.0.2.2:{port}/stage{rel} {dst}")
             m = g["wait"](r"\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)", s, 240)
             assert m[1].startswith("Saved"), f"{dst}: {m[1]}"
+        (a.out / "cargo-stage.json").write_text(json.dumps({"sysroot_owner": a.sysroot_owner}))
 
         # 1. `cargo -vV`
         s, target, task, status = run_cargo("run cargo -vV", 300)
