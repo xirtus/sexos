@@ -788,6 +788,59 @@ pub unsafe extern "C" fn futimens(fd: c_int, times: *const [i64; 2]) -> c_int {
 /// file of every program until unlocked, closed, or the program ends.
 #[no_mangle]
 pub unsafe extern "C" fn flock(fd: c_int, op: c_int) -> c_int { ret(unsafe { sys_sexos_flock(fd, op) } as i64) as c_int }
+// ---- shared objects (crates/sex-std/src/dl.rs) ------------------------------------------
+
+extern "C" {
+    fn sys_sexos_dlopen(path: *const c_char) -> *mut c_void;
+    fn sys_sexos_dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn sys_sexos_dlclose(handle: *mut c_void) -> c_int;
+    fn sys_sexos_dlerror(out: *mut u8, len: usize) -> usize;
+    fn sys_sexos_dl_provide(name: *const u8, len: usize, address: usize);
+}
+/// The C functions a shared object most often asks its host for, given to the loader
+/// before the first library opens. A program gives more with `sys_sexos_dl_provide`.
+mod dl_exports {
+    extern "C" {
+        #[link_name = "malloc"] pub fn f0(); #[link_name = "calloc"] pub fn f1(); #[link_name = "realloc"] pub fn f2(); #[link_name = "free"] pub fn f3();
+        #[link_name = "strcmp"] pub fn f4(); #[link_name = "strncmp"] pub fn f5(); #[link_name = "strcpy"] pub fn f6(); #[link_name = "strncpy"] pub fn f7();
+        #[link_name = "strchr"] pub fn f8(); #[link_name = "strrchr"] pub fn f9(); #[link_name = "strstr"] pub fn f10(); #[link_name = "strdup"] pub fn f11();
+        #[link_name = "memchr"] pub fn f12(); #[link_name = "printf"] pub fn f13(); #[link_name = "fprintf"] pub fn f14(); #[link_name = "snprintf"] pub fn f15();
+        #[link_name = "puts"] pub fn f16(); #[link_name = "fwrite"] pub fn f17(); #[link_name = "abort"] pub fn f18(); #[link_name = "exit"] pub fn f19();
+        #[link_name = "getenv"] pub fn f20(); #[link_name = "qsort"] pub fn f21(); #[link_name = "strtol"] pub fn f22(); #[link_name = "__errno_location"] pub fn f23();
+    }
+    pub static TABLE: &[(&str, unsafe extern "C" fn())] = &[
+        ("malloc", f0), ("calloc", f1), ("realloc", f2), ("free", f3), ("strcmp", f4), ("strncmp", f5), ("strcpy", f6), ("strncpy", f7),
+        ("strchr", f8), ("strrchr", f9), ("strstr", f10), ("strdup", f11), ("memchr", f12), ("printf", f13), ("fprintf", f14), ("snprintf", f15),
+        ("puts", f16), ("fwrite", f17), ("abort", f18), ("exit", f19), ("getenv", f20), ("qsort", f21), ("strtol", f22), ("__errno_location", f23),
+    ];
+}
+/// Loads the shared object at `path` into this program (`flags` change nothing: every
+/// symbol is bound at once, and a library's symbols serve those loaded after it). NULL
+/// when it cannot: `dlerror` says why. `path` NULL (the program itself) is not supported.
+#[no_mangle]
+pub unsafe extern "C" fn dlopen(path: *const c_char, _flags: c_int) -> *mut c_void {
+    static GIVEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if !GIVEN.swap(true, core::sync::atomic::Ordering::AcqRel) {
+        for (name, f) in dl_exports::TABLE { unsafe { sys_sexos_dl_provide(name.as_ptr(), name.len(), *f as *const () as usize) }; }
+    }
+    unsafe { sys_sexos_dlopen(path) }
+}
+#[no_mangle]
+pub unsafe extern "C" fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void { unsafe { sys_sexos_dlsym(handle, name) } }
+#[no_mangle]
+pub unsafe extern "C" fn dlclose(handle: *mut c_void) -> c_int { unsafe { sys_sexos_dlclose(handle) } }
+/// Why the last `dlopen`, `dlsym` or `dlclose` on this thread failed, or NULL if none did
+/// since the last call. The text is good until the next call from any thread.
+#[no_mangle]
+pub unsafe extern "C" fn dlerror() -> *mut c_char {
+    static mut TEXT: [u8; 384] = [0; 384];
+    let text = &raw mut TEXT as *mut u8;
+    let n = unsafe { sys_sexos_dlerror(text, 383) };
+    if n == 0 { return null_mut(); }
+    unsafe { *text.add(n) = 0 };
+    text as *mut c_char
+}
+
 /// The path in full from the program's folder, which must exist. `resolved` NULL: a
 /// `malloc`ed string the caller frees.
 #[no_mangle]

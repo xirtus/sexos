@@ -3,6 +3,7 @@
 // the C library a portable program leans on and prints what it found. The last line
 // is the score the program gate reads.
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -152,6 +153,10 @@ int main(int argc, char **argv) {
     check("flock", lock_ok);
     char full[4096];
     check("realpath", realpath("./chello-io.bin", full) == full && strcmp(full, "/chello-io.bin") == 0 && realpath("chello-none.bin", full) == NULL && errno == ENOENT);
+    // dlopen: a missing library is refused with a reason, once (stdhello loads a real one).
+    void *missing_library = dlopen("chello-none.so", RTLD_NOW);
+    const char *why = dlerror();
+    check("dlopen of a missing library", missing_library == NULL && why != NULL && strstr(why, "chello-none.so") != NULL && dlerror() == NULL);
     close(fd);
 
     /* mmap of a file, emulated in the library: private copies, shared writes back. */

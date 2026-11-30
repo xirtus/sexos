@@ -268,6 +268,66 @@ fn main() {
         Ok(flushed.len() == 70_000 && flushed.iter().enumerate().all(|(i, b)| *b == (i % 199) as u8) && after[69_999] == 7 && zeroed && refused)
     })();
     check("a written file map and an anonymous one", written.is_ok_and(|ok| ok));
+    // A shared object loaded while running (sex_std::dl): what a compiler does with a
+    // procedural macro. The library is dl/dltest.c, built with this program.
+    static NOTED: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    extern "C" fn host_twice(value: i32) -> i32 { value * 2 }
+    extern "C" fn host_note(value: i32) { NOTED.store(value, std::sync::atomic::Ordering::SeqCst); }
+    let loaded = (|| -> std::io::Result<String> {
+        const LIBRARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libdltest.so"));
+        if LIBRARY.is_empty() { return Ok("no library was built (clang missing)".into()); }
+        std::fs::write("stdhello-dl.so", LIBRARY)?;
+        // Its imports from this program are not there yet: refused, naming the first.
+        let early = sex_std::dl::Library::open("stdhello-dl.so").err().map(|e| (e.kind(), e.to_string()));
+        if !matches!(&early, Some((std::io::ErrorKind::NotFound, why)) if why.contains("undefined symbol host_")) { return Ok(format!("without its imports: {early:?}")); }
+        sex_std::dl::provide("host_twice", host_twice as *const () as usize);
+        sex_std::dl::provide("host_note", host_note as *const () as usize);
+        let lib = sex_std::dl::Library::open("stdhello-dl.so")?;
+        let again = sex_std::dl::Library::open("./stdhello-dl.so")?;
+        type Two = extern "C" fn(i32, i32) -> i32;
+        type None = extern "C" fn() -> i32;
+        let (add, built, next): (Two, None, None) = unsafe { (lib.function("dl_add").unwrap(), lib.function("dl_built").unwrap(), lib.function("dl_next").unwrap()) };
+        let word: extern "C" fn(i32) -> *const std::ffi::c_char = unsafe { lib.function("dl_word") }.unwrap();
+        let twice: extern "C" fn(i32) -> i32 = unsafe { lib.function("dl_twice") }.unwrap();
+        let copy: extern "C" fn(*mut u8, *const u8, usize) = unsafe { lib.function("dl_copy") }.unwrap();
+        let say: extern "C" fn() -> isize = unsafe { lib.function("dl_say") }.unwrap();
+        let shared = lib.get("shared").map(|at| unsafe { *(at as *const i32) });
+        let mut copied = [0u8; 300];
+        let from: Vec<u8> = (0..300u32).map(|i| i as u8).collect();
+        copy(copied.as_mut_ptr(), from.as_ptr(), 300);
+        // Thread-local: this thread counts 6, 7; another starts from the template again.
+        let here = (next(), next());
+        let there = std::thread::spawn(move || (next(), next(), next())).join().unwrap();
+        let facts = [
+            ("same library twice", again.get("dl_add") == lib.get("dl_add")),
+            ("a call", add(2, 3) == 5),
+            ("the constructor ran", built() == 7),
+            ("relocated data", unsafe { std::ffi::CStr::from_ptr(word(1)) }.to_bytes() == b"beta"),
+            ("an import from the program", twice(21) == 42),
+            ("memcpy", copied[..] == from[..]),
+            ("an import from sex-std", say() == 17),
+            ("exported data", shared == Some(40)),
+            ("thread-local here", here == (6, 7)),
+            ("thread-local on another thread", there == (6, 7, 8)),
+            ("thread-local after it", next() == 8),
+            ("no such symbol", lib.get("dl_absent").is_none()),
+            ("the constructor called back, the destructor not yet", NOTED.load(std::sync::atomic::Ordering::SeqCst) == 1),
+        ];
+        let wrong: Vec<&str> = facts.iter().filter(|f| !f.1).map(|f| f.0).collect();
+        drop(lib);
+        if NOTED.load(std::sync::atomic::Ordering::SeqCst) != 1 { return Ok("closed while a handle was open".into()); }
+        drop(again);
+        // The destructor ran at the last close; a file that is no library is refused.
+        let closed = NOTED.load(std::sync::atomic::Ordering::SeqCst) == 99;
+        std::fs::write("stdhello-dl.so", &LIBRARY[..LIBRARY.len() / 2])?;
+        let broken = sex_std::dl::Library::open("stdhello-dl.so").is_err();
+        std::fs::write("stdhello-dl.so", b"not a library at all")?;
+        let text = sex_std::dl::Library::open("stdhello-dl.so").is_err();
+        std::fs::remove_file("stdhello-dl.so")?;
+        Ok(if wrong.is_empty() && closed && broken && text { "ok".into() } else { format!("wrong: {wrong:?} closed={closed} broken={broken} text={text}") })
+    })();
+    if !loaded.as_ref().is_ok_and(|r| r == "ok") { println!("dlopen: {loaded:?}"); }
+    check("a shared object loaded, called and closed (dlopen)", loaded.is_ok_and(|r| r == "ok"));
     // Starting another program (sex_std::process; scripts/process_gate.py runs real ones).
     check("Command of a missing program", std::process::Command::new("no-such-program").status().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
 

@@ -1,0 +1,49 @@
+# dlopen/dlsym for std programs (self-build path B, B2)
+
+Date: 2026-11-30. Branch `claude/project-thread-3813fb`, PR #959.
+
+`sex_std::dl` loads a position-independent ELF shared object into the running program:
+what rustc needs for procedural macros. No kernel change: it uses the approved code
+call (`sex_pdx::program_code`, syscall 82) the JIT uses.
+
+## How it works
+
+* `crates/sex-std/src/elf_so.rs` reads the object (host-tested, never panics on broken
+  files): `PT_LOAD`, `PT_DYNAMIC`, `PT_TLS`; `RELA` and `RELR`; `DT_HASH` or `DT_GNU_HASH`.
+* `crates/sex-std/src/dl.rs` copies the segments into page-aligned heap pages, works out
+  every relocation, writes them, then seals the code pages. Pages are never writable and
+  executable at once; a relocation aimed at code, a W+X segment, text relocations and
+  code sharing a page with data are refused. The kernel's seal refuses code holding
+  WRPKRU/XRSTOR bytes; the error gives the offset (link again in another section order,
+  as the build does for programs).
+* Imports resolve by name from: every `#[no_mangle]` function of sex-std (a table
+  build.rs writes, so a shared object with its own statically linked std finds its
+  `sys_*` calls), `memcpy` and friends, what the program gave with `dl::provide`, and
+  libraries opened earlier. Nothing is searched on disk; `DT_NEEDED` must be open already.
+* Thread-local storage: general-dynamic only (`__tls_get_addr`, `DTPMOD64`/`DTPOFF64`),
+  one block per thread per library, made on first touch. Static TLS (`TPOFF64`,
+  `DF_STATIC_TLS`) is refused by name.
+* `DT_INIT`/`DT_INIT_ARRAY` run after sealing; destructors at the last close.
+* C: `dlopen`, `dlsym`, `dlclose`, `dlerror` in sex-libc over `sys_sexos_dl*`.
+
+## For the rustc port (B3)
+
+* Build proc macros as shared objects with `-Z tls-model=global-dynamic` (std rebuilt the
+  same way, since the std target's default is local-exec) and std linked in statically;
+  undefined `sys_*` symbols are expected and resolve at load.
+* Load with `sex_std::dl::Library::open(path)` and `lib.get("__rustc_proc_macro_decls_...")`,
+  or the C calls.
+* A library is the program's own code with the program's own rights.
+
+## Proof
+
+`scripts/program_std_gate.py`: stdhello writes `libdltest.so` (apps/stdhello/dl/dltest.c,
+built by clang and rust-lld in build.rs) into its folder, is refused while an import is
+missing, then loads it: calls, a constructor that calls back, relocated data, imports
+from the program and from sex-std (`sys_write` output in the record), thread-local
+variables on two threads, the destructor at the last close, broken files refused; the
+serial record shows the sealed code pages. chello: `dlopen` of a missing library and
+`dlerror`. Host: `cargo test -p sex-std elf_so`.
+
+Not yet proven on SexOS: a Rust-built shared object carrying its own std (the reader
+handles its relocation kinds; it needs a build stage for a second std).

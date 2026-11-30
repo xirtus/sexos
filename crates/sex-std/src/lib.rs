@@ -36,6 +36,7 @@
 
 pub mod path;
 pub mod args;
+pub mod elf_so;
 #[cfg(target_os = "hermit")]
 mod console;
 #[cfg(target_os = "hermit")]
@@ -48,6 +49,8 @@ pub mod fs;
 pub mod process;
 #[cfg(target_os = "hermit")]
 pub mod mmap;
+#[cfg(target_os = "hermit")]
+pub mod dl;
 
 pub use sex_app;
 pub use sex_pdx;
