@@ -138,6 +138,8 @@ def main():
             q.key('f11')
             g['wait'](rf'\[hello.closed\] target={m[1]} task={m[2]}', s1, 60)
             g['wait'](rf'\[app.private.retired\] target={m[1]} task={m[2]} ', s1, 120)
+            # The new Bell acked for itself: the kernel did not have to give up on it.
+            g['wait'](rf'\[app\.service\.ack\] target={m[1]} task={m[2]} holder=10 role=16 acked=\d+ required=\d+\r?\n', s1, 10)
         report['rows_released_after_hotswap'] = 2
         g['focus'](153)
         time.sleep(.5)

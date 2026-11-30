@@ -817,6 +817,13 @@ pub fn retire(pd:&ProtectionDomain,slot:u64)->[u64;4]{
 /// for the service's capability-authenticated ACK.
 /// Ticks before a hint is sent again, after `tries` earlier re-sends.
 fn gap(tries:u8)->u64{16<<tries.min(3)}
+/// A holder the kernel has given up on runs no more and starts from nothing if it is
+/// ever swapped back in: it holds nothing of this run, so its ack is not waited for.
+fn gone(app:&mut App,recipient:usize){
+    if !crate::service_restart::gone(app.services[recipient]){return}
+    app.acked|=1<<recipient;
+    crate::serial_println!("[app.service.ack] target={} task={} holder={} role={} acked={} required={} gone=1",app.target,app.task,app.services[recipient],1u8<<recipient,app.acked,REQUIRED);
+}
 /// Returns whether any row still has lifecycle work in flight (or the table was busy).
 pub fn poll_exit_notifications()->bool{
     let Some(mut apps)=APPS.try_lock()else{return true};
@@ -833,6 +840,7 @@ pub fn poll_exit_notifications()->bool{
             }
             for recipient in 0..5 {
                 let bit=1u8<<recipient;
+                if app.acked&bit==0{gone(app,recipient);}
                 if app.acked&bit!=0 || (app.hinted&bit!=0 && now.wrapping_sub(app.last_hint[recipient])<gap(app.tries[recipient])){continue}
                 let Some(pd)=crate::ipc::DOMAIN_REGISTRY.get(app.services[recipient])else{continue};
                 app.tries[recipient]=if app.hinted&bit!=0{app.tries[recipient].saturating_add(1)}else{0};app.hinted|=bit;app.last_hint[recipient]=now;
@@ -850,6 +858,7 @@ pub fn poll_exit_notifications()->bool{
         }app.kicked=true;}
         if dead(app).is_err(){continue}TERMINAL[index].store(true,Ordering::Release);
         for recipient in 0..6{
+            if recipient<5 && app.acked&(1<<recipient)==0{gone(app,recipient);}
             if recipient<5 && app.acked&(1<<recipient)!=0{continue}
             let bit=1u8<<recipient;
             if app.hinted&bit!=0 && now.wrapping_sub(app.last_hint[recipient])<gap(app.tries[recipient]){continue}

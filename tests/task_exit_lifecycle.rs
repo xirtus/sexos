@@ -15,7 +15,9 @@ static DOMAINS:[AtomicPtr<Domain>;16]=[const{AtomicPtr::new(core::ptr::null_mut(
 static WAKES:AtomicUsize=AtomicUsize::new(0);
 struct Domain{main_task:AtomicPtr<scheduler::Task>,trampoline_task:AtomicPtr<scheduler::Task>,inbox:&'static inbox::Inbox}
 mod app_resources{pub fn poll_exit_notifications()->bool{false}}
-mod service_restart{pub fn poll()->bool{false}}
+// Bit per domain: a restartable service that has not been given up on.
+mod service_restart{pub static AGAIN:core::sync::atomic::AtomicU32=core::sync::atomic::AtomicU32::new(0);pub fn poll()->bool{false}
+ pub fn starts_again(pd:u32)->bool{AGAIN.load(core::sync::atomic::Ordering::Acquire)&1<<pd!=0}}
 mod crash_log{pub fn poll(){}}
 mod interrupts{pub static TICKS:core::sync::atomic::AtomicU64=core::sync::atomic::AtomicU64::new(0);}
 mod iommu{pub fn poll(){}}
@@ -62,7 +64,20 @@ fn domain(id:u32,state:TaskOwnership)->(&'static Domain,*mut scheduler::Task){
  let state=TaskOwnership::new();state.activate();assert_eq!(state.try_admit(||Ok::<(),()>(())),Admission::Published);
  let(pd,task)=domain(10,state);exit::register_paging_exit_watch(10,14);unsafe{(*task).state.exit();}
  assert_eq!(exit::validate_dead_target(10,14),Err(2));assert!(!unsafe{(*task).state.begin_dispatch(0)});
- assert!(exit::validate_dead_target(10,14).is_ok());let trampoline=Box::into_raw(Box::new(scheduler::Task{id:0xdead,state:attached()}));pd.trampoline_task.store(trampoline,Ordering::Release);
+ assert!(exit::validate_dead_target(10,14).is_ok());
+ // A service that starts again (a crash, a hang, a live swap of its image) keeps its
+ // demand pages: while its task is dead between two runs the pager is told nothing and
+ // cannot take the range as a dead target's. Given up on, it is a dead target.
+ let pager=ipc::DOMAIN_REGISTRY.get(14).unwrap();while pager.inbox.take().is_some(){}
+ service_restart::AGAIN.fetch_or(1<<10,Ordering::AcqRel);
+ assert_eq!(exit::validate_dead_target(10,14),Err(5),"dead between two runs is live to the pager");
+ for _ in 0..8{exit::poll_paging_exit_notifications();}
+ assert!(pager.inbox.take().is_none(),"no exit notice for a service that starts again");
+ assert!(!exit::acknowledge_dead_cleanup(10,14,unsafe{(*task).id}));
+ service_restart::AGAIN.fetch_and(!(1<<10),Ordering::AcqRel);
+ exit::poll_paging_exit_notifications();
+ assert_eq!(pager.inbox.take(),Some([paging::OP_TASK_EXIT,0,10,unsafe{(*task).id} as u64,0,0]));
+ let trampoline=Box::into_raw(Box::new(scheduler::Task{id:0xdead,state:attached()}));pd.trampoline_task.store(trampoline,Ordering::Release);
  assert_eq!(exit::validate_dead_target(10,14),Err(2));unsafe{(*trampoline).state.exit();(*trampoline).state.begin_switch_out(0);(*trampoline).state.release_after_stack_switch(0);}
  assert!(exit::validate_dead_target(10,14).is_ok());let replacement=Box::into_raw(Box::new(scheduler::Task{id:0x800a,state:TaskOwnership::new()}));pd.main_task.store(replacement,Ordering::Release);assert_eq!(exit::validate_dead_target(10,14),Err(3));pd.main_task.store(task,Ordering::Release);
  assert!(exit::acknowledge_dead_cleanup(10,14,0x800a));

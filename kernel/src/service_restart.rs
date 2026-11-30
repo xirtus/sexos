@@ -197,6 +197,15 @@ pub fn keep(pd: u32, va: u64, pages: u64) -> bool {
 }
 
 /// How many times the service in domain `pd` has been started again.
+/// Whether `pd` is a service that starts again when its task ends: restartable, and
+/// not given up on. Its demand pages and its place as a holder outlive each run.
+pub fn starts_again(pd: u32) -> bool {
+    SERVICE_IDS.iter().position(|id| pd != 0 && id.load(Ordering::Acquire) == pd).is_some_and(|i| !GAVE_UP[i].load(Ordering::Acquire))
+}
+/// Whether `pd` is a service given up on: it runs no more and holds nothing of any run.
+pub fn gone(pd: u32) -> bool {
+    SERVICE_IDS.iter().position(|id| pd != 0 && id.load(Ordering::Acquire) == pd).is_some_and(|i| GAVE_UP[i].load(Ordering::Acquire))
+}
 pub fn restarts_of(pd: u32) -> u32 {
     SERVICE_IDS.iter().position(|id|pd!=0&&id.load(Ordering::Acquire)==pd)
         .map_or(0,|i|RESTARTS[i].load(Ordering::Acquire))
