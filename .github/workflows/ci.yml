@@ -75,6 +75,8 @@ jobs:
         target-cache: host
     - name: Enforce root allowlist
       run: bash scripts/dev/check_root_allowlist.sh --strict
+    - name: Rust image builder host tests
+      run: cargo test --locked --manifest-path tools/sexbuild/Cargo.toml
     - name: Host proof regressions
       run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
     - name: Other systems' filesystems (FAT, exFAT, ext4, NTFS) on the host
@@ -411,6 +413,37 @@ jobs:
       with:
         name: sexos-entrypoint-proof
         path: ${{ runner.temp }}/sexos-runtime
+        if-no-files-found: ignore
+
+  sexbuild-parity:
+    name: Rust image builder parity and boot
+    runs-on: ubuntu-latest
+    needs: image
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.image.outputs.full == 'true'
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+    - uses: ./.github/actions/image
+    - name: Verify the Rust builder on host fixtures
+      run: cargo test --locked --manifest-path tools/sexbuild/Cargo.toml
+    - name: Save the shell builder's image for parity
+      run: |
+        mkdir -p "$RUNNER_TEMP/sexbuild-shell"
+        cp -a iso_root "$RUNNER_TEMP/sexbuild-shell/"
+        cp sexos-v1.0.0.iso "$RUNNER_TEMP/sexbuild-shell/"
+    - name: Build the image with sexbuild
+      run: cargo run --locked --release --manifest-path tools/sexbuild/Cargo.toml -- build
+    - name: Compare image contents and boot records
+      run: cargo run --locked --release --manifest-path tools/sexbuild/Cargo.toml -- verify-parity "$RUNNER_TEMP/sexbuild-shell" .
+    - name: Boot the Rust-built image
+      run: GATE_DIR="$RUNNER_TEMP/sexbuild-runtime" bash scripts/master_runtime_gate.sh --skip-build --probe 60 --keep-log
+    - name: Preserve sexbuild runtime evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sexbuild-parity-proof
+        path: ${{ runner.temp }}/sexbuild-runtime
         if-no-files-found: ignore
 
   boot:
