@@ -1786,10 +1786,13 @@ pub extern "C" fn _start() -> ! {
                 }
                 Event::Key(key) => {
                     if app.center_tab == CenterTab::Chat && app.input.focused {
-                        let ke = app.input.handle_key(&mut window, key);
-                        app.sync_input_mode();
-                        if ke.submitted {
+                        // Slash commands use Code mode to preserve their spelling,
+                        // but the chat composer submits on Enter in either mode.
+                        if key.code == 0x1C {
                             app.submit_input(&mut window);
+                        } else {
+                            app.input.handle_key(&mut window, key);
+                            app.sync_input_mode();
                         }
                     }
                 }
