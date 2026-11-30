@@ -15,6 +15,8 @@
 //! names a physical register address; the pool and scanout addresses come from
 //! regions BOOT granted with the DMA-address right.
 
+mod capsets;
+
 use core::sync::atomic::{fence, Ordering};
 use sex_pdx::{display_frames as df, memory_region as m, pci_command as c, virtio as v};
 
@@ -36,6 +38,7 @@ const S_ACK: u8 = 1;
 const S_DRIVER: u8 = 2;
 const S_DRIVER_OK: u8 = 4;
 const S_FEATURES_OK: u8 = 8;
+const F_VIRGL: u64 = 1;
 const F_EDID: u64 = 1 << 1;
 const F_VERSION_1: u64 = 1 << 32;
 
@@ -78,6 +81,9 @@ pub struct Gpu {
     qsize: u16,
     avail_idx: u16,
     last_used: u16,
+    reply_len: u32,
+    virgl_offered: bool,
+    capsets: capsets::Inventory,
     notify: u64,
     scanout_va: u64,
     width: u32,
@@ -140,8 +146,17 @@ impl Gpu {
         for _ in 0..SPIN {
             let used = unsafe { self.pool::<u16>(CTRL_USED + 2).read_volatile() };
             if used != self.last_used {
-                self.last_used = used;
                 fence(Ordering::SeqCst);
+                // One descriptor chain is outstanding. Read the used element at
+                // the previous index before advancing it (including ring wrap).
+                if used != self.last_used.wrapping_add(1) { return Err("used_index"); }
+                let at = CTRL_USED + 4 + 8 * u64::from(self.last_used % self.qsize);
+                let (id, len) = unsafe {
+                    (self.pool::<u32>(at).read_volatile(), self.pool::<u32>(at + 4).read_volatile())
+                };
+                if id != 0 || len < HDR as u32 || len > REPLY_BYTES { return Err("used_reply"); }
+                self.last_used = used;
+                self.reply_len = len;
                 return Ok(self.reply32(0));
             }
             core::hint::spin_loop();
@@ -195,6 +210,7 @@ pub fn open(width: u32, height: u32, boot_fb: u64, boot_pitch: u32) -> Result<Gp
     sex_pdx::device_command(v::SLOT_GPU, c::NIC_BITS as u64, 0).map_err(|_| "command")?;
 
     let mut g = Gpu { bar: view.virtual_address, layout, pool_va: dma.virtual_address, pool_pa, qsize: QSIZE, avail_idx: 0, last_used: 0,
+        reply_len: 0, virgl_offered: false, capsets: Default::default(),
         notify: 0, scanout_va: so.virtual_address, width, height, fence: 0,
         heads: [Head::default(); MAX_SCANOUTS], scanouts: 0, edid_len: 0, edid: [0; 256] };
     unsafe { core::ptr::write_bytes(g.pool_va as *mut u8, 0, 0x6000); }
@@ -208,6 +224,7 @@ pub fn open(width: u32, height: u32, boot_fb: u64, boot_pitch: u32) -> Result<Gp
     g.w32(DEVICE_FEATURE_SELECT, 1);
     let offered = low | (g.r32(DEVICE_FEATURE) as u64) << 32;
     if offered & F_VERSION_1 == 0 { return Err("legacy"); }
+    g.virgl_offered = offered & F_VIRGL != 0;
     let want = F_VERSION_1 | (offered & F_EDID);
     g.w32(DRIVER_FEATURE_SELECT, 0); g.w32(DRIVER_FEATURE, want as u32);
     g.w32(DRIVER_FEATURE_SELECT, 1); g.w32(DRIVER_FEATURE, (want >> 32) as u32);
@@ -229,6 +246,16 @@ pub fn open(width: u32, height: u32, boot_fb: u64, boot_pitch: u32) -> Result<Gp
     g.w8(DEVICE_STATUS, S_ACK | S_DRIVER | S_FEATURES_OK | S_DRIVER_OK);
     g.qsize = qsize;
     g.scanouts = g.cfg32(8).min(MAX_SCANOUTS as u32);
+
+    // GET_CAPSET_INFO is a controlq command, independent of 3D context creation.
+    // Negotiate only the features the scanout driver actually uses.
+    g.capsets = capsets::Inventory::probe(g.cfg32(12), |index| {
+        g.header(capsets::REQUEST, false);
+        g.put32(24, index);
+        g.put32(28, 0);
+        let kind = g.submit(32)?;
+        Ok(capsets::decode(kind, g.reply_len, |at| g.reply32(at)))
+    })?;
 
     g.header(GET_DISPLAY_INFO, false);
     if g.submit(HDR as u32)? == OK_DISPLAY_INFO {
@@ -295,6 +322,16 @@ fn edid_summary(e: &[u8]) -> Option<([u8; 3], u32, u32, u32)> {
 
 /// Boot receipt: heads, the monitor's EDID, the takeover.
 pub fn report(g: &Gpu) {
+    sex_pdx::serial_record!("[display.kms.capsets] virgl_offered={} advertised={} queried={} scanout=2d",
+        g.virgl_offered as u8, g.capsets.advertised, g.capsets.queried);
+    for (i, entry) in g.capsets.entries.iter().take(g.capsets.queried as usize).enumerate() {
+        if let Some(c) = entry {
+            sex_pdx::serial_record!("[display.kms.capset] index={} id={} max_version={} max_size={}",
+                i, c.id, c.max_version, c.max_size);
+        } else {
+            sex_pdx::serial_record!("[display.kms.capset] index={} valid=0", i);
+        }
+    }
     for (i, h) in g.heads.iter().enumerate().take(g.scanouts as usize) {
         sex_pdx::serial_record!("[display.kms.head] scanout={} enabled={} width={} height={}", i, h.enabled as u8, h.width, h.height);
     }

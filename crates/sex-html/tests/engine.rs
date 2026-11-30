@@ -623,3 +623,52 @@ fn servo_hex_colors_preserve_argb_bytes() {
         assert_eq!(style::parse_color(value), None);
     }
 }
+
+#[test]
+fn empty_generated_blocks_reserve_height_for_positioned_children() {
+    let dom = parse::parse(r#"
+        <style>
+            .tile { position: relative; width: 320px; overflow: hidden }
+            main[wide] .tile:before { display: block; content: ""; padding-top: 56.25% }
+            .tile::after { display: block; content: ''; padding-bottom: 5px }
+            .suppressed::after { content: none }
+            .thumbnail { position: absolute; inset: 0; width: 100%; height: 100%; background: red }
+        </style>
+        <main wide>
+            <div id=tile class="tile suppressed"><div id=image class=thumbnail></div></div>
+            <div id=padded class=tile></div>
+        </main>
+    "#);
+    let styles = sex_html::styles(&dom, &[], 640, 480);
+    let page = sex_html::layout::layout(&dom, &styles, 640, &Fixed);
+    let by_id = |id| dom.descendants(0).into_iter().find(|&node| dom.attr(node, "id") == Some(id)).unwrap();
+    let dimensions = |name| {
+        let [_, _, w, h] = page.boxes[by_id(name)].unwrap();
+        (w, h)
+    };
+    assert_eq!(dimensions("tile"), (320, 180));
+    assert_eq!(dimensions("image"), (320, 180));
+    assert_eq!(dimensions("padded"), (320, 185));
+    let pseudo = sex_html::css::parse_selector("main[wide] .tile:before").unwrap();
+    assert!(!sex_html::css::matches(&dom, by_id("tile"), &pseudo));
+}
+
+#[test]
+fn visibility_inherit_replaces_an_earlier_hidden_declaration() {
+    let dom = parse::parse(r#"
+        <style>
+            .image { visibility: hidden; width: 40px; height: 20px }
+            .loaded { visibility: inherit }
+        </style>
+        <img id=ready class="image loaded" src=ready.png>
+        <img id=waiting class=image src=waiting.png>
+        <div style="visibility: hidden"><img id=hidden class="image loaded" src=hidden.png></div>
+    "#);
+    let styles = sex_html::styles(&dom, &[], 640, 480);
+    let page = sex_html::layout::layout(&dom, &styles, 640, &Fixed);
+    let sources: Vec<_> = page.items.iter().filter_map(|item| match item {
+        sex_html::layout::Item::Image { src, .. } => Some(src.as_str()),
+        _ => None,
+    }).collect();
+    assert_eq!(sources, ["ready.png"]);
+}

@@ -61,6 +61,63 @@ fn webgpu_recorded_commands_own_descriptor_values() {
 }
 
 #[test]
+fn webgpu_offscreen_color_survives_submission_and_canvas_configuration() {
+    let mut s = page("<canvas id=screen width=4 height=4></canvas>");
+    s.eval(r#"
+        (async () => {
+            const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+            const tex = device.createTexture({size:[8,8,2], mipLevelCount:2, format:'rgba8unorm',
+                usage:GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST});
+            const module = device.createShaderModule({code:`
+                @group(0) @binding(0) var img: texture_2d_array<f32>;
+                @vertex fn vert(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+                    var points = array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
+                    return vec4f(points[i],0,1);
+                }
+                @fragment fn green() -> @location(0) vec4f { return vec4f(0,1,0,1); }
+                @fragment fn frag(@builtin(position) p: vec4f) -> @location(0) vec4f {
+                    if (p.x < 1) { return textureLoad(img,vec2i(0,0),0,0); }
+                    if (p.x < 2) { return textureLoad(img,vec2i(1,0),1,1); }
+                    if (p.x < 3) { return textureLoad(img,vec2i(0,0),0,1); }
+                    return textureLoad(img,vec2i(1,3),1,1);
+                }`});
+            const flat = device.createRenderPipeline({vertex:{module,entryPoint:'vert'},
+                fragment:{module,entryPoint:'green',targets:[{format:'rgba8unorm'}]}});
+            const encoder = device.createCommandEncoder();
+            for (const [baseMipLevel, color] of [[0,[1,0,0,1]], [1,[1,0,1,1]]]) {
+                const view = tex.createView({dimension:'2d', baseMipLevel, mipLevelCount:1, baseArrayLayer:0, arrayLayerCount:1});
+                encoder.beginRenderPass({colorAttachments:[{view, loadOp:'clear', clearValue:color, storeOp:'store'}]}).end();
+            }
+            const view = tex.createView({dimension:'2d',baseMipLevel:1,mipLevelCount:1,baseArrayLayer:1,arrayLayerCount:1});
+            const offscreen = encoder.beginRenderPass({colorAttachments:[{view,
+                loadOp:'clear', clearValue:[0,0,1,1], storeOp:'store'}]});
+            offscreen.setPipeline(flat);
+            offscreen.setScissorRect(0,0,4,1);
+            offscreen.draw(3); offscreen.end();
+            device.queue.submit([encoder.finish()]);
+            device.queue.writeTexture({texture:tex,origin:[1,3,1],mipLevel:1},new Uint8Array([255,255,0,255]),{},[1,1]);
+            const ctx = document.getElementById('screen').getContext('webgpu');
+            ctx.configure({device, format:'rgba8unorm'});
+            const pipeline = device.createRenderPipeline({vertex:{module,entryPoint:'vert'},
+                fragment:{module,entryPoint:'frag',targets:[{format:'rgba8unorm'}]}});
+            const group = device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
+                entries:[{binding:0,resource:tex.createView()}]});
+            const screen = device.createCommandEncoder();
+            const pass = screen.beginRenderPass({colorAttachments:[{view:ctx.getCurrentTexture().createView(),
+                loadOp:'clear',clearValue:[1,0,0,1],storeOp:'store'}]});
+            pass.setPipeline(pipeline); pass.setBindGroup(0,group); pass.draw(3); pass.end();
+            device.queue.submit([screen.finish()]);
+            const pixel = new Uint8Array(4), gl = ctx._gl;
+            for (let x = 0; x < 4; x++) {
+                gl.readPixels(x,1,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+                console.log(pixel.join(','));
+            }
+        })();
+    "#, "offscreen.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:255,0,0,255", "0:0,255,0,255", "0:255,0,255,255", "0:255,255,0,255"]);
+}
+
+#[test]
 fn webgpu_volume_upload_honors_stride_offset_and_layer() {
     let mut s = page("");
     s.eval(r#"
@@ -236,6 +293,26 @@ fn timers_run_in_order() {
 }
 
 #[test]
+fn animation_frame_callbacks_can_cancel_siblings() {
+    let mut s = page("");
+    s.eval(r#"
+        let firstTime;
+        requestAnimationFrame(function (time) {
+            firstTime = time;
+            console.log('first', this === window);
+            cancelAnimationFrame(sibling);
+            requestAnimationFrame(() => console.log('nested'));
+        });
+        const sibling = requestAnimationFrame(() => console.log('cancelled'));
+        requestAnimationFrame(time => console.log('same time', time === firstTime));
+    "#, "frame.js").unwrap();
+    assert!(s.dispatch("tick").unwrap() >= 0);
+    assert_eq!(logs(&mut s), ["0:first true", "0:same time true"]);
+    assert_eq!(s.dispatch("tick").unwrap(), -1);
+    assert_eq!(logs(&mut s), ["0:nested"]);
+}
+
+#[test]
 fn location_and_navigation() {
     let mut s = page("<a id=x href='../other.html'>o</a>");
     s.eval(r#"
@@ -252,6 +329,32 @@ fn runaway_script_is_stopped() {
     assert_eq!(s.eval("for(;;){}", "loop.js"), Err(sex_js::Error::Thrown));
     s.eval("console.log('alive')", "t.js").unwrap();
     assert_eq!(logs(&mut s).last().unwrap(), "0:alive");
+}
+
+#[test]
+fn decoded_image_can_resume_expensive_page_initialization() {
+    fn advancing_clock() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NS: AtomicU64 = AtomicU64::new(0);
+        NS.fetch_add(1_000_000, Ordering::Relaxed)
+    }
+
+    let limits = Limits { budget_ms: 100, load_budget_ms: 1000, ..Limits::default() };
+    let doc = Document::new(sex_html::parse::parse(""), "", (8, 8), advancing_clock);
+    let mut s = Script::new(doc, limits).unwrap();
+    s.eval(r#"
+        const texture = new Image();
+        texture.src = "texture.png";
+        texture.decode().then(() => {
+            const end = performance.now() + 220;
+            while (performance.now() < end) {
+                for (let i = 0; i < 12000; i++) Math.imul(i, i);
+            }
+            console.log("scene ready");
+        });
+    "#, "init.js").unwrap();
+    s.dispatch("pictures\ntexture.png\t1\t16\t16").unwrap();
+    assert!(logs(&mut s).iter().any(|line| line == "0:scene ready"));
 }
 
 #[test]

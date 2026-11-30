@@ -24,6 +24,18 @@ impl Queue {
         self.items[(self.head+self.len)%CAPACITY]=Some(item);self.len+=1;true
     }
     pub fn front(&self)->Option<Item>{self.items[self.head]}
+    /// A stalled program needs one pending repeat of a held key. Keep space for
+    /// the release and for other keys while it is busy processing a frame.
+    pub fn push_program_key(&mut self, destination: Participant, key: Key, repeat: bool) -> bool {
+        let item = Item { destination, input: Input::Key(key) };
+        if repeat && self.len > 0 {
+            let tail = (self.head + self.len - 1) % CAPACITY;
+            if self.items[tail] == Some(item) {
+                return true;
+            }
+        }
+        self.push(item)
+    }
     /// A pointer move replaces a move still queued last for the same window, so a
     /// fast mouse never fills the queue ahead of keys and clicks.
     pub fn push_move(&mut self,item:Item,is_move:fn(u64)->bool)->bool {

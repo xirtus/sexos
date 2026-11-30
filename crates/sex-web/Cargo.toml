@@ -14,8 +14,11 @@ sex-js = { path = "../sex-js" }
 libm = "0.2"
 
 [dev-dependencies]
+serde_json = "1"
+sex-gl = { path = "../sex-gl" }
 sex-fetch = { path = "../sex-fetch" }
 
 [features]
+gl-profile = ["sex-js/gl-profile"]
 # Elapsed-time attribution of host operations and selector queries (examples/bench.rs).
 profile = ["sex-js/jit-profile"]

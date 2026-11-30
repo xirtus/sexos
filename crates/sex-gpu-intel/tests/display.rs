@@ -344,3 +344,17 @@ fn takeover_keeps_the_mode_and_flips_between_our_buffers() {
     assert_eq!(f.get(cursor(0, CUR_CTL)) & CUR_MODE_MASK, 0);
     assert!(Cursor::new(0, 48, 0x1100_0000).is_none());
 }
+
+#[test]
+fn scanout_rejects_aliasing_and_wrapped_allocations_before_programming() {
+    use sex_gpu_intel::takeover::{Chain, Refusal};
+    let mut f = gop_lit();
+    for buffers in [[0, 0], [0, 4096], [4096, 0], [0, 0xffff_f000]] {
+        f.log.clear();
+        assert_eq!(Chain::take(&mut f, 1920, 1080, buffers, 7680, 100), Err(Refusal::Surface));
+        assert!(f.log.is_empty());
+    }
+    let edge = plane::Surface { ggtt: 0xffff_f000, width: 1024, height: 1, stride_bytes: 4096 };
+    assert!(edge.valid());
+    assert!(!plane::Surface { width: u32::MAX, ..edge }.valid());
+}

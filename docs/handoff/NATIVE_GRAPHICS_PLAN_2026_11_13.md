@@ -189,3 +189,41 @@ games, without a Linux driver bridge.
   the first visible GPU work: the compositor's frame copy runs on the GPU;
   (b) Mesa `iris` hello-triangle in a program; (c) `anv` + wgpu; (d) GuC submission
   and media (HuC) for video decode with workstream G.
+
+## x17 WebGL rendering contract, 2026-11-30
+
+The captured x17 boot log identifies 8086:9a60 (Tiger Lake-H GT1) at 00:02.0.
+Display has the PCI lease and BOOT grants it a GGTT scanout region. Pipe A
+scans linear XRGB at 1920×1080 with a 7680-byte pitch. The EDID lists a
+60.054 Hz mode, while the sampled pipe reports a different vertical total and
+no measured refresh. These records establish panel discovery. Evidence of
+presentation requires a surface latch. Evidence of 60 FPS requires completed,
+distinct browser frames over measured time.
+
+The same boot parks the 10de:24dd GA104 at 01:00.0 in D3cold. The separate
+NVIDIA boot path in `servers/sexgpu-nv` can attempt GSP startup and RM object
+discovery. Its service loop currently replies with an error to client requests.
+The compute packet builders in `crates/sex-satin` do not supply a WebGL client
+submission endpoint.
+
+To connect a physical GPU to the browser:
+
+1. An engine-owning service must establish a render context, a GPU address
+   space and an executable command queue. On Intel, the existing display
+   lease programs scanout. A render service needs coordinated ownership of
+   render-engine resources and reset handling alongside that lease.
+2. Translate the validated browser shader stages and their resource layout
+   into executable GPU programs. Implement the draw state used by the page,
+   bind its uniforms and textures, and allocate a render target with an
+   explicit format, dimensions and pitch. The existing sex-gl interpreter
+   executes those stages on the CPU.
+3. Provide a capability-scoped submission API for resource handles and
+   validated draws. Return a fence for each submission, propagate device loss
+   and retain resources until completion. Validate a known draw by comparing
+   its completed pixels against the CPU reference before enabling the backend.
+4. Pass the completed target and fence to Display. A windowed canvas needs a
+   compositor import or copy. Direct scanout needs a plane-compatible target
+   and ownership until the next flip latches. A GA104 render target also needs
+   an explicit transfer or shared allocation consumable by the Intel display
+   device. Count distinct completed presentations and record frame intervals
+   at the requested viewport to establish the 16.67 ms budget.
