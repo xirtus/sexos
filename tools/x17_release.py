@@ -14,10 +14,12 @@
    (an OTA only replaces the boot slot; `/bin` copies override the program store, so a
    release that skipped this would leave stale apps). Through the Tether app's bridge
    (`tether-bridge call fs_write`) when it is connected, else Spindle's push-file (16 MiB
-   at most per file).
+   at most per file). With --fetch-programs, Spindle fetches each file over HTTP and
+   checks its byte count before atomically replacing the file in /bin.
 """
 import argparse, functools, http.server, json, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = Path.home() / 'Projects/Sex/sexwork'
@@ -76,6 +78,59 @@ def bridge(method, params, timeout=900):
         return {'ok': False, 'error': r.stdout + r.stderr}
 
 
+def spindle_receipts(command, timeout):
+    """Read output after the exact command echo in the current Spindle session."""
+    current = state()
+    if not current.get('connected') or not current.get('session'):
+        raise RuntimeError('x17 is disconnected from Spindle')
+    with (TETHER / 'logs' / current['session']).open('rb') as receipts:
+        receipts.seek(0, 2)
+        sent = tether('send', command, '--wait', '0')
+        if sent.returncode:
+            raise RuntimeError(sent.stderr.strip() or 'Spindle send failed')
+        echoed = False
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            cursor = receipts.tell()
+            raw = receipts.readline()
+            if not raw.endswith(b'\n'):
+                receipts.seek(cursor)
+                if session_name() != current['session']:
+                    raise RuntimeError('Spindle reconnected before the fetch receipt')
+                time.sleep(0.2)
+                continue
+            line = raw.decode('utf-8', 'replace').strip()
+            if line == f'remote> {command}':
+                echoed = True
+            elif echoed:
+                yield line
+    raise RuntimeError('timed out waiting for the Spindle receipt')
+
+
+def fetch_program(host, port, program, timeout=300):
+    destination = f'/bin/{program.name}'
+    staging = f'/bin/.sexos-ota-{program.name}'
+    command = f'fetch http://{host}:{port}/programs/{quote(program.name)} {staging}'
+    expected = program.stat().st_size
+    for line in spindle_receipts(command, timeout):
+        if line.startswith(('remote> fetch ', 'spindle> fetch ', 'remote> pkg ', 'spindle> pkg ')):
+            raise RuntimeError('another Spindle download command appeared before the receipt')
+        if '; resuming (' not in line and (
+            line == 'A download is already running.' or line.startswith(('fetch: ', 'Not saved'))
+        ):
+            raise RuntimeError(line)
+        if match := re.fullmatch(r'Saved (\d+) bytes', line):
+            received = int(match[1])
+            if received != expected:
+                raise RuntimeError(f'expected {expected} bytes, received {received}')
+            break
+    for line in spindle_receipts(f'mv {staging} {destination}', 30):
+        if line == 'ok':
+            return
+        if line:
+            raise RuntimeError(line)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--run', required=True, help='GitHub Actions run id with a sexos-image artifact')
@@ -85,9 +140,13 @@ def main():
     p.add_argument('--skip-update', action='store_true', help='only push the programs')
     p.add_argument('--no-programs', action='store_true',
                    help="test images: leave the x17's /bin alone (only the boot slot changes)")
+    p.add_argument('--fetch-programs', action='store_true',
+                   help='use Spindle HTTP fetch for /bin instead of bridge or push-file')
     p.add_argument('--nvidia', action='store_true',
                    help='afterwards put the GSP pack on the ESP (firmware nvidia), start the "SexOS with NVIDIA GPU" entry once and print its receipt')
     a = p.parse_args()
+    if a.no_programs and a.fetch_programs:
+        p.error('--no-programs and --fetch-programs are mutually exclusive')
 
     work = Path(tempfile.mkdtemp(prefix='x17-release-'))
     print(f'[release] work dir {work}', flush=True)
@@ -106,7 +165,9 @@ def main():
     print('[release] ' + (ota / 'sexos-update.txt').read_text().replace('\n', ' '), flush=True)
 
     server = None
-    if not a.skip_update or a.nvidia:
+    if a.fetch_programs:
+        (ota / 'programs').symlink_to(work / 'iso_root/programs', target_is_directory=True)
+    if not a.skip_update or a.nvidia or a.fetch_programs:
         handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(ota))
         server = http.server.ThreadingHTTPServer(('0.0.0.0', a.port), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -134,13 +195,22 @@ def main():
         finish(a, server, work)
         return
     programs = sorted((work / 'iso_root/programs').iterdir())
-    use_bridge = BRIDGE.exists() and bridge('status', {}).get('result', {}).get('connected')
-    print(f'[release] writing {len(programs)} programs to /bin via {"the Tether bridge" if use_bridge else "Spindle push-file"}', flush=True)
+    use_bridge = not a.fetch_programs and BRIDGE.exists() and bridge('status', {}).get('result', {}).get('connected')
+    transport = 'Spindle HTTP fetch' if a.fetch_programs else 'the Tether bridge' if use_bridge else 'Spindle push-file'
+    print(f'[release] writing {len(programs)} programs to /bin via {transport}', flush=True)
     failed = []
     for prog in programs:
         if not prog.is_file():
             continue
-        if use_bridge:
+        if a.fetch_programs:
+            try:
+                fetch_program(a.host, a.port, prog)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                server.shutdown()
+                shutil.rmtree(work, ignore_errors=True)
+                sys.exit(f'[release] programs not refreshed after {prog.name}: {error}')
+            ok = True
+        elif use_bridge:
             r = bridge('fs_write', {'path': f'/bin/{prog.name}', 'local_path': str(prog)})
             ok = r.get('ok') is True
         elif prog.stat().st_size <= PUSHFILE_MAX:
