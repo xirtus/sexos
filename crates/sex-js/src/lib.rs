@@ -37,6 +37,7 @@ pub mod typed_array_fast;
 pub mod wasm_js_bridge;
 pub mod webcrypto_subtle;
 pub mod webgl;
+mod wasm;
 #[cfg(sexjs_native)]
 mod native;
 pub use document::{ClassicScript, Document, FetchAsk, WsAsk};
@@ -105,6 +106,8 @@ fn prelude() -> &'static str {
 
 /// Page operations, `__host`'s first argument. Node ids travel as decimal strings.
 pub mod op {
+    /// Page-owned WebAssembly modules, instances and cooperative import callbacks.
+    pub const WASM: u32 = 94;
     /// (level 0..=2, text): console output.
     pub const LOG: u32 = 1;
     pub const BY_ID: u32 = 2;

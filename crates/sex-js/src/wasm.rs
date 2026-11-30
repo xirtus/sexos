@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Document-owned interpreted WebAssembly. JS imports suspend the interpreter
+//! and resume through the same byte bridge without re-entering QuickJS from Rust.
+use alloc::{
+    string::{String, ToString},
+    vec::Vec,
+};
+use serde_json::{json, Value};
+use wasmi::{
+    Config, EnforcedLimits, Engine, Error, ExternType, FuncType, Instance, Linker, Module,
+    ResumableCall, ResumableCallHostTrap, Store, StoreLimits, StoreLimitsBuilder, Val, ValType,
+};
+
+const MODULES: usize = 8;
+const INSTANCES: usize = 4;
+const MODULE_BYTES: usize = 1 << 20;
+const MEMORY_BYTES: usize = 16 << 20;
+const CHUNK: usize = 1 << 20;
+const FUEL: u64 = 2_000_000;
+const MAX_NESTING: usize = 8;
+
+#[derive(Default)]
+pub(crate) struct Hub {
+    modules: Vec<Module>,
+    instances: Vec<Live>,
+}
+
+struct State {
+    limits: StoreLimits,
+    callback: Option<Value>,
+}
+
+struct Live {
+    instance: Instance,
+    store: Store<State>,
+    suspended: Vec<(ResumableCallHostTrap, Vec<Val>)>,
+}
+
+fn text(bytes: &[u8]) -> Option<&str> {
+    core::str::from_utf8(bytes).ok()
+}
+fn index(bytes: &[u8]) -> Option<usize> {
+    text(bytes)?.parse::<usize>().ok()?.checked_sub(1)
+}
+fn decimal(n: usize) -> Vec<u8> {
+    n.to_string().into_bytes()
+}
+
+fn type_name(t: ValType) -> &'static str {
+    match t {
+        ValType::I32 => "i32",
+        ValType::I64 => "i64",
+        ValType::F32 => "f32",
+        ValType::F64 => "f64",
+        _ => "unsupported",
+    }
+}
+fn descriptor(name: &str, ty: &ExternType) -> Value {
+    match ty {
+        ExternType::Func(f) => json!({"name":name,"kind":"function",
+            "params": f.params().iter().copied().map(type_name).collect::<Vec<_>>(),
+            "results": f.results().iter().copied().map(type_name).collect::<Vec<_>>() }),
+        ExternType::Memory(_) => json!({"name":name,"kind":"memory"}),
+        ExternType::Table(_) => json!({"name":name,"kind":"table"}),
+        ExternType::Global(_) => json!({"name":name,"kind":"global"}),
+    }
+}
+fn supported(ty: &FuncType) -> bool {
+    ty.params().len() <= 32
+        && ty.results().len() <= 1
+        && ty
+            .params()
+            .iter()
+            .chain(ty.results())
+            .all(|t| type_name(*t) != "unsupported")
+}
+
+fn parse_val(t: ValType, s: &str) -> Option<Val> {
+    if s.len() > 128 {
+        return None;
+    }
+    Some(match t {
+        ValType::I32 => Val::I32(s.parse().ok()?),
+        ValType::I64 => Val::I64(s.parse().ok()?),
+        ValType::F32 => Val::F32(s.parse::<f32>().ok()?.into()),
+        ValType::F64 => Val::F64(s.parse::<f64>().ok()?.into()),
+        _ => return None,
+    })
+}
+fn float_text(n: f64) -> String {
+    if n == f64::INFINITY {
+        "Infinity".into()
+    } else if n == f64::NEG_INFINITY {
+        "-Infinity".into()
+    } else {
+        n.to_string()
+    }
+}
+fn val_text(v: &Val) -> Option<String> {
+    Some(match v {
+        Val::I32(n) => n.to_string(),
+        Val::I64(n) => n.to_string(),
+        Val::F32(n) => float_text(f32::from(*n) as f64),
+        Val::F64(n) => float_text(f64::from(*n)),
+        _ => return None,
+    })
+}
+
+impl Hub {
+    pub(crate) fn call(&mut self, args: &[&[u8]]) -> Option<Vec<u8>> {
+        let verb = *args.first()?;
+        let arg = *args.get(1)?;
+        match verb {
+            b"compile" | b"validate" => {
+                if arg.len() > MODULE_BYTES || (verb == b"compile" && self.modules.len() >= MODULES)
+                {
+                    return None;
+                }
+                let mut cfg = Config::default();
+                cfg.consume_fuel(true)
+                    .enforced_limits(EnforcedLimits::strict())
+                    .set_max_recursion_depth(128)
+                    .set_max_stack_height(256 << 10)
+                    .set_max_cached_stacks(0);
+                let engine = Engine::new(&cfg);
+                if verb == b"validate" {
+                    Module::validate(&engine, arg).ok()?;
+                    return Some(b"1".to_vec());
+                }
+                let module = Module::new(&engine, arg).ok()?;
+                if module.imports().count() > 256 || module.exports().count() > 512 {
+                    return None;
+                }
+                self.modules.push(module);
+                Some(decimal(self.modules.len()))
+            }
+            b"imports" | b"exports" => {
+                let m = self.modules.get(index(arg)?)?;
+                let list: Vec<Value> = if verb == b"imports" {
+                    m.imports()
+                        .map(|i| {
+                            let mut desc = descriptor(i.name(), i.ty());
+                            desc["module"] = Value::from(i.module());
+                            desc
+                        })
+                        .collect()
+                } else {
+                    m.exports().map(|e| descriptor(e.name(), e.ty())).collect()
+                };
+                serde_json::to_vec(&list).ok()
+            }
+            b"instance" => {
+                if self.instances.len() >= INSTANCES {
+                    return None;
+                }
+                self.instances
+                    .push(Live::new(self.modules.get(index(arg)?)?)?);
+                Some(decimal(self.instances.len()))
+            }
+            _ => self
+                .instances
+                .get_mut(index(arg)?)?
+                .operation(verb, &args[2..]),
+        }
+    }
+}
+
+impl Live {
+    fn new(module: &Module) -> Option<Self> {
+        let limits = StoreLimitsBuilder::new()
+            .memory_size(MEMORY_BYTES)
+            .memories(1)
+            .table_elements(16384)
+            .tables(1)
+            .instances(1)
+            .build();
+        let mut store = Store::new(
+            module.engine(),
+            State {
+                limits,
+                callback: None,
+            },
+        );
+        store.limiter(|s| &mut s.limits);
+        store.set_fuel(FUEL).ok()?;
+        let mut linker = Linker::<State>::new(module.engine());
+        for i in module.imports() {
+            let ExternType::Func(ty) = i.ty() else {
+                return None;
+            };
+            if !supported(ty) {
+                return None;
+            }
+            let key = [i.module().to_string(), i.name().to_string()];
+            linker
+                .func_new(
+                    i.module(),
+                    i.name(),
+                    ty.clone(),
+                    move |mut caller, vals, _| {
+                        let args = vals
+                            .iter()
+                            .map(val_text)
+                            .collect::<Option<Vec<_>>>()
+                            .ok_or_else(|| Error::new("unsupported import argument"))?;
+                        caller.data_mut().callback = Some(json!({"import":key,"args":args}));
+                        Err(Error::new("suspended JavaScript import"))
+                    },
+                )
+                .ok()?;
+        }
+        let instance = linker.instantiate_and_start(&mut store, module).ok()?;
+        Some(Self {
+            instance,
+            store,
+            suspended: Vec::new(),
+        })
+    }
+
+    fn operation(&mut self, verb: &[u8], args: &[&[u8]]) -> Option<Vec<u8>> {
+        match verb {
+            b"abort" => {
+                self.suspended.pop()?;
+                Some(b"1".to_vec())
+            }
+            b"call" => {
+                if self.suspended.len() >= MAX_NESTING {
+                    return None;
+                }
+                let func = self.instance.get_func(&self.store, text(args.first()?)?)?;
+                let ty = func.ty(&self.store);
+                if !supported(&ty) {
+                    return None;
+                }
+                let provided = text(args.get(1)?)?;
+                let mut values = provided.split(',').filter(|_| !provided.is_empty());
+                let inputs = ty
+                    .params()
+                    .iter()
+                    .map(|t| parse_val(*t, values.next()?))
+                    .collect::<Option<Vec<_>>>()?;
+                if values.next().is_some() {
+                    return None;
+                }
+                if self.suspended.is_empty() {
+                    self.store.set_fuel(FUEL).ok()?;
+                }
+                let mut outputs = ty
+                    .results()
+                    .iter()
+                    .copied()
+                    .map(Val::default_for_ty)
+                    .collect::<Vec<_>>();
+                let r = func
+                    .call_resumable(&mut self.store, &inputs, &mut outputs)
+                    .ok()?;
+                self.outcome(r, outputs)
+            }
+            b"resume" => {
+                let (trap, mut outputs) = self.suspended.pop()?;
+                let ty = trap.host_func().ty(&self.store);
+                let inputs = ty
+                    .results()
+                    .iter()
+                    .map(|t| parse_val(*t, text(args.first()?)?))
+                    .collect::<Option<Vec<_>>>()?;
+                let r = trap.resume(&mut self.store, &inputs, &mut outputs).ok()?;
+                self.outcome(r, outputs)
+            }
+            b"read" | b"write" | b"size" | b"grow" => {
+                let m = self
+                    .instance
+                    .get_memory(&self.store, text(args.first()?)?)?;
+                if verb == b"size" {
+                    return Some(decimal(m.data_size(&self.store)));
+                }
+                let offset = text(args.get(1)?)?.parse::<usize>().ok()?;
+                if verb == b"grow" {
+                    return Some(
+                        m.grow(&mut self.store, offset as u64)
+                            .ok()?
+                            .to_string()
+                            .into_bytes(),
+                    );
+                }
+                let payload = *args.get(2)?;
+                if verb == b"write" {
+                    if payload.len() > CHUNK {
+                        return None;
+                    }
+                    m.write(&mut self.store, offset, payload).ok()?;
+                    Some(b"1".to_vec())
+                } else {
+                    let length = text(payload)?.parse::<usize>().ok()?;
+                    if length > CHUNK {
+                        return None;
+                    }
+                    Some(
+                        m.data(&self.store)
+                            .get(offset..offset.checked_add(length)?)?
+                            .to_vec(),
+                    )
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn outcome(&mut self, r: ResumableCall, outputs: Vec<Val>) -> Option<Vec<u8>> {
+        let reply = match r {
+            ResumableCall::Finished => match outputs.first() {
+                Some(v) => json!({"value": val_text(v)?}),
+                None => json!({}),
+            },
+            ResumableCall::HostTrap(trap) => {
+                let callback = self.store.data_mut().callback.take()?;
+                self.suspended.push((trap, outputs));
+                callback
+            }
+            ResumableCall::OutOfFuel(_) => return None,
+        };
+        serde_json::to_vec(&reply).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // Imports bridge.offset(i32)->i32, exports adjust(x)=offset(x)+1,
+    // a one-to-two-page memory and spin() with an infinite loop.
+    const MODULE: &[u8] = &[
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 9, 2, 96, 1, 127, 1, 127, 96, 0, 0, 2, 17, 1, 6, 98, 114,
+        105, 100, 103, 101, 6, 111, 102, 102, 115, 101, 116, 0, 0, 3, 3, 2, 0, 1, 5, 4, 1, 1, 1, 2,
+        7, 26, 3, 6, 109, 101, 109, 111, 114, 121, 2, 0, 6, 97, 100, 106, 117, 115, 116, 0, 1, 4,
+        115, 112, 105, 110, 0, 2, 10, 19, 2, 9, 0, 32, 0, 16, 0, 65, 1, 106, 11, 7, 0, 3, 64, 12,
+        0, 11, 11,
+    ];
+    #[test]
+    fn imports_memory_and_fuel_are_instance_local() {
+        let mut h = Hub::default();
+        assert!(h.call(&[b"validate", b"invalid"]).is_none());
+        assert_eq!(h.call(&[b"validate", MODULE]).unwrap(), b"1");
+        assert_eq!(h.call(&[b"compile", MODULE]).unwrap(), b"1");
+        let imports: Value = serde_json::from_slice(&h.call(&[b"imports", b"1"]).unwrap()).unwrap();
+        assert_eq!(
+            imports[0],
+            json!({"name":"offset","module":"bridge","kind":"function","params":["i32"],"results":["i32"]})
+        );
+        assert_eq!(h.call(&[b"instance", b"1"]).unwrap(), b"1");
+        let callback: Value =
+            serde_json::from_slice(&h.call(&[b"call", b"1", b"adjust", b"42"]).unwrap()).unwrap();
+        assert_eq!(
+            callback,
+            json!({"import":["bridge","offset"],"args":["42"]})
+        );
+        assert_eq!(
+            h.call(&[b"resume", b"1", b"100"]).unwrap(),
+            br#"{"value":"101"}"#
+        );
+        assert!(h.call(&[b"call", b"1", b"spin", b""]).is_none());
+        assert_eq!(h.call(&[b"size", b"1", b"memory"]).unwrap(), b"65536");
+        assert!(h
+            .call(&[b"write", b"1", b"memory", b"65535", b"ab"])
+            .is_none());
+        assert_eq!(h.call(&[b"grow", b"1", b"memory", b"1"]).unwrap(), b"1");
+        assert!(h.call(&[b"grow", b"1", b"memory", b"1"]).is_none());
+        assert!(h
+            .call(&[b"write", b"1", b"memory", b"65535", b"ab"])
+            .is_some());
+        assert_eq!(
+            h.call(&[b"read", b"1", b"memory", b"65535", b"2"]).unwrap(),
+            b"ab"
+        );
+        assert_eq!(h.call(&[b"instance", b"1"]).unwrap(), b"2");
+        assert_eq!(
+            h.call(&[b"read", b"2", b"memory", b"65535", b"1"]).unwrap(),
+            [0]
+        );
+    }
+}
