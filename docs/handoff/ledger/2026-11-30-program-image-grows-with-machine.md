@@ -26,5 +26,35 @@ BOOT gives Files (`IMAGE_SLOT_FILES`), which was a fixed 64 MiB.
 Tests: `cargo test -p sex-pdx --test program_image` (sizes). New gate
 `scripts/program_large_gate.py` in the Programs job: a 4 GiB machine fetches a 72 MiB program
 into `/bin` and runs it; the same disk with 512 MiB refuses it with code 2. Kernel and Files
-type-check; the guardrail, restricted-helper and image-loader host tests pass. x17 receipt:
-pending.
+type-check; the guardrail, restricted-helper and image-loader host tests pass. The QEMU gate also checks the BOOT grant in each boot (128 MiB and 64 MiB).
+
+## Physical x17 R1
+
+The archived tether session `session-20261130-101508.log` records a 1 GiB
+program region on the x17. Its SHA-256 is
+`b122c5f61135a7a20d4c3e78bb7beb3415342ff44ef9acb57b6d1aeb2ea9c21c`.
+Three lines from that session establish the allocation, image version and machine.
+
+```text
+[boot.memory.region] pd=11 slot=100 region=16384 bytes=1073741824 rights=7 peer=0
+[files.update.healthy] slot=A trial=None version=64 default_entry=1 ok=1
+[sexacpi.smbios] vendor=Alienware product=Alienware x17 R1 sku=0A8F bios=1.32.0 dell_tokens=415 x17r1=1
+```
+
+A physical 72 MiB launch is still pending. During a coordinated test with one
+free program window and at least 72 MiB of writable SexFS space, serve the same
+Fortune fixture as the QEMU gate from the host. Supply the host's LAN IPv4
+address and the Fortune binary from the tested image build.
+
+```sh
+python3 scripts/program_large_fixture.py --bind "$HOST_LAN_IP" --fortune iso_root/programs/fortune
+```
+
+Use the existing Spindle tether. Capture the current `hw fortune.ready` lines
+as a baseline. Send the printed `fetch` command with its fresh destination, wait
+for `Saved 75497472 bytes`, then send the printed `run /p971-…` command once.
+Immediately collect `hw files.program.file`, `hw shell.program.launch` and
+`hw fortune.ready` from the same session. Keep the 75497472-byte read and the
+fresh, matching target, task and surface from launch and Fortune. Close that
+Fortune window and remove its temporary file with `rm /p971-…` using the exact
+generated name. Stop the fixture server with Ctrl-C.

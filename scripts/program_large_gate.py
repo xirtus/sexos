@@ -6,21 +6,11 @@ The region Files reads a program file into is sized at BOOT from free memory
 The program is fortune with zero bytes after it, 72 MiB in all (the loader reads by program
 headers), fetched into /bin as a compiler would be. The same disk then boots with 512 MiB,
 where the run is refused with code 2 (too large)."""
-import argparse,http.server,os,re,shutil,threading,time
+import argparse,os,shutil,threading,time
 from pathlib import Path
 os.environ.setdefault('SEXOS_GATE_BOUND','1800')
 ROOT=Path(__file__).resolve().parents[1]
-IMAGE_BYTES=__import__('math').prod(int(n) for n in re.search(r'pub const IMAGE_BYTES: usize = ([0-9* ]+);',(ROOT/'crates/sex-pdx/src/program_store.rs').read_text())[1].split('*'))
-FORTUNE=(ROOT/'iso_root/programs/fortune').read_bytes()
-ROOMY=FORTUNE+bytes(IMAGE_BYTES+8*1024*1024-len(FORTUNE))
-class Handler(http.server.BaseHTTPRequestHandler):
- def do_GET(self):
-  if self.path!='/roomy':self.send_response(404);self.end_headers();return
-  self.send_response(200);self.send_header('Content-Length',str(len(ROOMY)));self.end_headers();self.wfile.write(ROOMY)
- def log_message(self,*a):pass
-class Quiet(http.server.ThreadingHTTPServer):daemon_threads=True
-server=Quiet(('127.0.0.1',0),Handler);PORT=server.server_address[1]
-threading.Thread(target=server.serve_forever,daemon=True).start()
+from program_large_fixture import PROGRAM_BYTES, fixture_server
 os.environ['SEXOS_GATE_NIC']='-netdev user,id=n0 -device e1000e,netdev=n0'
 from quil_autosave_gate import boot
 KEYS={' ':'spc','/':'slash','.':'dot','-':'minus'}
@@ -44,17 +34,24 @@ def main():
   return g,t,expect
  g,t,expect=session('large-4g','4G')
  try:
-  m=expect(f'fetch http://10.0.2.2:{PORT}/roomy /bin/roomy',r'\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)',1200);assert m[1].startswith('Saved'),m[1]
+  g['wait'](r'(?m)^\[boot\.memory\.region\] pd=11 slot=100 region=16384 bytes=134217728 rights=7 peer=0\r?$',0,10)
+  with fixture_server(ROOT/'iso_root/programs/fortune','127.0.0.1',0) as server:
+   threading.Thread(target=server.serve_forever,daemon=True).start()
+   try:
+    port=server.server_address[1]
+    m=expect(f'fetch http://10.0.2.2:{port}/roomy /bin/roomy',r'\[spindle.fetch.line\] (Saved \d+ bytes|fetch: [^\n]*)',1200);assert m[1]==f'Saved {PROGRAM_BYTES} bytes',m[1]
+   finally:server.shutdown()
   s=len(t());m=expect('run roomy',r'\[fortune.ready\] target=(\d+) task=(\d+) surface=(\d+) bytes=|\[spindle.program.refused\] code=(\d+)',300)
-  assert m[1],f'a 4 GiB machine refused a {len(ROOMY)>>20} MiB program: code={m[4]}'
-  assert f'[files.program.file] bytes={len(ROOMY)}' in t()[s:],'the program was not read as a file of that size'
+  assert m[1],f'a 4 GiB machine refused a {PROGRAM_BYTES>>20} MiB program: code={m[4]}'
+  assert f'[files.program.file] bytes={PROGRAM_BYTES}' in t()[s:],'the program was not read as a file of that size'
   g['wait'](rf'\[display.text.committed\] target={m[1]} ',s,60)
   assert 'KERNEL PANIC'not in t() and 'panicked' not in t()
  finally:g['stop']()
  g,t,expect=session('large-512m','512M')
  try:
+  g['wait'](r'(?m)^\[boot\.memory\.region\] pd=11 slot=100 region=16384 bytes=67108864 rights=7 peer=0\r?$',0,10)
   expect('run roomy',r'\[spindle.program.refused\] code=2\b',300)
   assert 'KERNEL PANIC'not in t() and 'panicked' not in t()
  finally:g['stop']()
- print({'ok':True,'program_bytes':len(ROOMY),'ran_with':'4G','refused_with':'512M'})
+ print({'ok':True,'program_bytes':PROGRAM_BYTES,'ran_with':'4G','refused_with':'512M'})
 if __name__=='__main__':main()
