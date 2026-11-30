@@ -18,3 +18,9 @@ dependencies, so the target-specific aliases in `0006` are intentional. The last
 full build stopped in `rustc_metadata::host_dylib`; the shim patch has metadata
 resolution proof only. An ELF dynamic dependency check remains mandatory before
 calling B3 proven.
+
+`0007-select-patched-vendor-crates.patch` keeps the pinned `target-lexicon`
+host-name fix and `memmap2` stub fix selected when the source vendor replacement
+is disabled to resolve the new shim dependencies. The first full build with
+registry access otherwise selected an unpatched `target-lexicon` copy and
+stopped at `Invalid target name: 'x86_64-sex-std'`.

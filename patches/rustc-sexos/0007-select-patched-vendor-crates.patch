@@ -1,0 +1,34 @@
+# SexOS B3: retain patched pinned vendor crates when registry access is enabled.
+# Source: rustc-nightly-src.tar.xz, nightly-2026-07-22,
+# SHA-256 2a9f2c6ecc9a00ac1abd7f17ba666bf9816f792f74ef77f99da3cc8c2abea45b.
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -91,5 +91,7 @@
+ 
+ # If you want to use a crate with local modifications, you can set a path or git dependency here.
+ # For git dependencies, also add your source to ALLOWED_SOURCES in src/tools/tidy/src/extdeps.rs.
+-#[patch.crates-io]
++[patch.crates-io]
++memmap2 = { path = "vendor/memmap2-0.2.3" }
++target-lexicon = { path = "vendor/target-lexicon-0.13.4" }
+ 
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2763,8 +2763,6 @@
+ [[package]]
+ name = "memmap2"
+ version = "0.2.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "723e3ebdcdc5c023db1df315364573789f8857c11b631a2fdfad7c00f5c046b4"
+ dependencies = [
+  "libc",
+ ]
+@@ -5944,8 +5942,6 @@
+ [[package]]
+ name = "target-lexicon"
+ version = "0.13.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b1dd07eb858a2067e2f3c7155d54e929265c264e6f37efe3ee7a8d1b5a1dd0ba"
+ 
+ [[package]]
+ name = "tempfile"
