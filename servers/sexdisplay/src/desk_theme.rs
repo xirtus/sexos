@@ -166,6 +166,8 @@ pub fn current() -> &'static Desk {
     if c.key != Some(key) {
         c.desk = desk(Mode::from_setting(key.0 as i32), key.1);
         c.key = Some(key);
+        // App icons follow the theme: charcoal tiles in dark, coloured tiles otherwise.
+        sex_icons::set_dark(c.desk.mode == Mode::Dark);
     }
     &c.desk
 }

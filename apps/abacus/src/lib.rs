@@ -62,6 +62,7 @@ pub fn noir_theme() -> Theme {
         font_size: 14.0,
         radius: 10.0,
         accent,
+        app_accent: None,
     }
 }
 
