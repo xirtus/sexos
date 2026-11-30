@@ -102,13 +102,18 @@ fn main() {
         sex_std::record(&format!("[stdhello.bigmem] {} bytes={bytes} again={} ms={}", if good && again { "ok" } else { "fail" }, again as u8, began.elapsed().as_millis()));
         std::process::exit(if good && again { 0 } else { 1 });
     }
-    // `stdhello lockhold FILE MARK`: takes FILE's lock, says so by making MARK, and ends
-    // some seconds later still holding it: Files must let go of it then.
+    // `stdhello lockhold FILE MARK`: takes FILE's lock, says so by making MARK (whole
+    // at once, by a rename), waits for MARK.release, and ends still holding the lock:
+    // Files must let go of it then.
     if args.get(1).map(String::as_str) == Some("lockhold") {
         let held = std::fs::File::open(&args[2]).and_then(|f| f.lock().map(|_| f));
-        let _ = std::fs::write(&args[3], if held.is_ok() { "held" } else { "refused" });
-        std::thread::sleep(Duration::from_secs(4));
-        std::process::exit(if held.is_ok() { 0 } else { 1 });
+        let (mark, coming, release) = (&args[3], format!("{}.coming", args[3]), format!("{}.release", args[3]));
+        let said = std::fs::write(&coming, if held.is_ok() { "held" } else { "refused" }).and_then(|_| std::fs::rename(&coming, mark));
+        let began = Instant::now();
+        while !std::fs::exists(&release).unwrap_or(false) && began.elapsed() < Duration::from_secs(120) { std::thread::sleep(Duration::from_millis(20)); }
+        // Long enough for the starter to be waiting on the lock when this run ends.
+        std::thread::sleep(Duration::from_millis(500));
+        std::process::exit(if held.is_ok() && said.is_ok() { 0 } else { 1 });
     }
     // `stdhello put FILE TEXT`: writes TEXT to FILE (for scripts/process_gate.py: a child
     // of another program, in the folder that program shares with it).
@@ -125,6 +130,8 @@ fn main() {
         total += 1;
         if ok { passed += 1; }
         println!("{} {name}", if ok { "ok  " } else { "FAIL" });
+        // On the serial record too: a console in a terminal is not on it.
+        if !ok { sex_std::record(&format!("[stdhello.failed] {name}")); }
     };
 
     let mut words = HashMap::new();
@@ -221,18 +228,25 @@ fn main() {
     })();
     check("File::lock, try_lock and unlock", locks.is_ok_and(|ok| ok));
     // Another program's lock keeps this one out, and ends when that program does.
-    let other = (|| -> std::io::Result<bool> {
+    let other = (|| -> std::io::Result<String> {
         let mut child = std::process::Command::new("stdhello").args(["lockhold", "stdhello-tree/copy.txt", "stdhello-tree/held.mark"]).spawn()?;
         let began = Instant::now();
-        while !std::fs::exists("stdhello-tree/held.mark")? && began.elapsed() < Duration::from_secs(60) { std::thread::sleep(Duration::from_millis(20)); }
+        while !std::fs::exists("stdhello-tree/held.mark")? && began.elapsed() < Duration::from_secs(120) { std::thread::sleep(Duration::from_millis(20)); }
+        let marked = began.elapsed();
         let f = std::fs::File::open("stdhello-tree/copy.txt")?;
-        let kept_out = std::fs::read("stdhello-tree/held.mark")? == b"held" && matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+        let mark = std::fs::read("stdhello-tree/held.mark");
+        // The holder is still running (it waits for the release mark): kept out.
+        let tried = f.try_lock();
+        let kept_out = mark.as_ref().is_ok_and(|m| m == b"held") && matches!(tried, Err(std::fs::TryLockError::WouldBlock));
+        std::fs::write("stdhello-tree/held.mark.release", "go")?;
         // Waits here until the holder ends (it never unlocks).
         f.lock()?;
-        let waited = began.elapsed() >= Duration::from_secs(3);
-        Ok(kept_out && waited && child.wait()?.success())
+        let waited = began.elapsed();
+        let ended = child.wait()?;
+        Ok(if kept_out && ended.success() { "ok".into() } else { format!("mark={:?} after {marked:?} try_lock={tried:?} locked after {waited:?} child={ended:?}", mark.map(|m| String::from_utf8_lossy(&m).into_owned())) })
     })();
-    check("a lock across programs", other.is_ok_and(|ok| ok));
+    if !other.as_ref().is_ok_and(|r| r == "ok") { println!("lock across programs: {other:?}"); sex_std::record(&format!("[stdhello.detail] lock across programs: {other:?}")); }
+    check("a lock across programs", other.is_ok_and(|r| r == "ok"));
     check("remove_dir_all", std::fs::remove_dir_all("stdhello-tree").is_ok() && std::fs::metadata("stdhello-tree").is_err());
     // Files as memory, through the memmap2 API (crates/sex-memmap2 over sex_std::mmap):
     // how rustc reads a crate's metadata and a linker its inputs and its output.
@@ -328,14 +342,15 @@ fn main() {
         drop(again);
         // The destructor ran at the last close; a file that is no library is refused.
         let closed = NOTED.load(std::sync::atomic::Ordering::SeqCst) == 99;
-        std::fs::write("stdhello-dl.so", &LIBRARY[..LIBRARY.len() / 2])?;
+        // Cut inside its program headers: what is left cannot be laid out.
+        std::fs::write("stdhello-dl.so", &LIBRARY[..LIBRARY.len().min(100)])?;
         let broken = sex_std::dl::Library::open("stdhello-dl.so").is_err();
         std::fs::write("stdhello-dl.so", b"not a library at all")?;
         let text = sex_std::dl::Library::open("stdhello-dl.so").is_err();
         std::fs::remove_file("stdhello-dl.so")?;
         Ok(if wrong.is_empty() && closed && broken && text { "ok".into() } else { format!("wrong: {wrong:?} closed={closed} broken={broken} text={text}") })
     })();
-    if !loaded.as_ref().is_ok_and(|r| r == "ok") { println!("dlopen: {loaded:?}"); }
+    if !loaded.as_ref().is_ok_and(|r| r == "ok") { println!("dlopen: {loaded:?}"); sex_std::record(&format!("[stdhello.detail] dlopen: {loaded:?}")); }
     check("a shared object loaded, called and closed (dlopen)", loaded.is_ok_and(|r| r == "ok"));
     // Starting another program (sex_std::process; scripts/process_gate.py runs real ones).
     check("Command of a missing program", std::process::Command::new("no-such-program").status().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));

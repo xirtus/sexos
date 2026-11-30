@@ -164,7 +164,7 @@ def main():
   s=len(t());term_line('stdhello alpha beta')
   g['wait'](r'\[term\.native\.start\] name=stdhello',s,60)
   g['wait'](r'\[files\.console\.attached\] ',s,240)
-  m=g['wait'](r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',s,600);assert m[1]=='ok',m[0]
+  m=g['wait'](r'\[stdhello\.(ok|fail)\] passed=(\d+)/(\d+)\n',s,600);assert m[1]=='ok',m[0]+''.join(l+'\n' for l in t()[s:].split('\n') if re.search(r'\[stdhello\.(failed|detail)\]|\[std\.dl\.',l))[-6000:]
   ran('stdhello',0,s)
   screen=snapshot();assert 'Hello from Rust std on SexOS.' in screen and 'alpha' in screen,screen
   q.cmd('screendump',{'filename':str(a.out/'term-native-std.ppm')})

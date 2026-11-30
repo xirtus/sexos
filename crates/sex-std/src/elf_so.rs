@@ -391,6 +391,8 @@ mod tests {
         let Ok(path) = std::env::var("SEX_DL_SO") else { return };
         let file = std::fs::read(path).unwrap();
         let (layout, image) = loaded(&file);
+        // Cut inside its program headers, it cannot be laid out.
+        assert!(Layout::read(&file[..100]).is_err() && Layout::read(&file[..63]).is_err());
         let d = Dynamic::read(&image, &layout).unwrap();
         assert!((d.export(&image, b"dl_add").is_some() || d.export(&image, b"rust_words").is_some()) && d.export(&image, b"host_twice").is_none());
         let mut fixes = Vec::new();
