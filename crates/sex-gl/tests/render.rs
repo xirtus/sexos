@@ -598,3 +598,18 @@ fn draws_split_across_cores_match_one_core() {
     assert!(one.iter().any(|&p| p != one[0]), "something drawn");
     assert!(one == four && one == three, "banded frames differ");
 }
+
+#[test]
+fn fragment_helper_initializes_composite_locals_before_the_first_statement() {
+    let mut ctx = full_screen(r#"#version 300 es
+        precision highp float;
+        in vec2 uv;
+        out vec4 color;
+        vec3 grade(vec3 v) {
+            const mat3 reorder = mat3(vec3(0., 1., 0.), vec3(0., 0., 1.), vec3(1., 0., 0.));
+            return reorder * v;
+        }
+        void main() { color = vec4(grade(vec3(uv, 1.)), 1.); }"#);
+    ctx.draw_arrays(gl::TRIANGLES, 0, 3);
+    assert_eq!(px(&ctx, 3, 5), [255, 112, 175, 255]);
+}

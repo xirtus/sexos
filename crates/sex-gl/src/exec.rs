@@ -522,13 +522,16 @@ impl StageCode {
         let mut constant = vec![false; exprs.len()];
         for (h, e) in exprs.iter() {
             let i = h.index();
-            if f.is_some() && (emitted[i] || results[i]) { continue; }
+            if results[i] { continue; }
+            // A local composite initializer may also appear in an Emit in the
+            // function body. Its value is needed before the first statement.
             let c = match e {
+                E::Load { .. } => false,
                 E::Literal(_) | E::Constant(_) | E::ZeroValue(_) | E::GlobalVariable(_) | E::LocalVariable(_) => true,
                 _ => operands(e).is_some_and(|ops| ops.iter().all(|o| constant[o.index()])),
             };
             constant[i] = c;
-            if c { once.push(h) } else { on_entry.push(h) }
+            if c { once.push(h) } else if !emitted[i] { on_entry.push(h) }
         }
         let (mut local_off, mut local_init, mut arg_off, mut arg_lanes, mut ret_off) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0);
         if let Some(f) = f {
@@ -625,7 +628,9 @@ impl StageCode {
         let (c, _) = self.code(ci);
         for st in b.iter() {
             match st {
-                S::Emit(range) => for h in range.clone() { lw.steps.push(Self::step_for(c, ci, h)); },
+                S::Emit(range) => for h in range.clone() {
+                    if !c.is_once[h.index()] { lw.steps.push(Self::step_for(c, ci, h)); }
+                },
                 S::Block(inner) => self.lower_block(lw, ci, inner),
                 S::If { condition, accept, reject } => {
                     let skip = lw.jump(Step::JumpIfZero { cond: c.slot[condition.index()], to: 0 });
