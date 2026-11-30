@@ -2658,11 +2658,12 @@
     set timestampOffset(v) {
       v = +v;
       if (!isFinite(v)) throw new TypeError('timestampOffset must be a number of seconds');
-      if (this.updating || !this._ms._el) throw domError('InvalidStateError');
+      if (this.updating || !this._attached()) throw domError('InvalidStateError');
       this._off = v; this._ms._ask('offset', this._i + ' ' + v);
     }
+    _attached() { return !!this._ms._el && this._ms.sourceBuffers._l.includes(this); }
     _start() {
-      if (this._ms.readyState === 'closed' || !this._ms._el) throw domError('InvalidStateError');
+      if (this._ms.readyState === 'closed' || !this._attached()) throw domError('InvalidStateError');
       if (this.updating) throw domError('InvalidStateError');
       if (this._ms.readyState === 'ended') { this._ms.readyState = 'open'; this._ms._ask('reopen'); }
       this.updating = true;
@@ -2682,12 +2683,16 @@
       this._ms._ask('remove', this._i + ' ' + start + ' ' + end);
     }
     abort() {
+      if (this._ms.readyState !== 'open' || !this._attached()) throw domError('InvalidStateError');
+      this._abort();
+    }
+    _abort() {
       this._ms._ask('abort', '' + this._i);
       if (this.updating) { this.updating = false; this.dispatchEvent(new Event('abort')); this.dispatchEvent(new Event('updateend')); }
     }
     changeType(type) {
       if (!mseSupported(type)) throw domError('NotSupportedError');
-      if (this.updating) throw domError('InvalidStateError');
+      if (this.updating || !this._attached()) throw domError('InvalidStateError');
       this._type = type; this._ms._ask('type', this._i + ' ' + type);
     }
     // 'mse\tNODE\tINDEX\tOK\tA-B,C-D'
@@ -2705,10 +2710,23 @@
     get length() { return this._l.length; }
     item(i) { return this._l[i] || null; }
     [Symbol.iterator]() { return this._l[Symbol.iterator](); }
+    _add(buffer) {
+      const i = this._l.length;
+      this._l.push(buffer);
+      Object.defineProperty(this, i, { configurable: true, enumerable: true, get: () => this._l[i] });
+    }
+    _remove(i) {
+      this._l.splice(i, 1);
+      delete this[this._l.length];
+    }
+    _clear() {
+      for (let i = 0; i < this._l.length; i++) delete this[i];
+      this._l.length = 0;
+    }
   }
   class MediaSource extends EventTarget {
     constructor() {
-      super(); this.readyState = 'closed'; this._el = null; this._d = NaN;
+      super(); this.readyState = 'closed'; this._el = null; this._d = NaN; this._nextBuffer = 0;
       this.sourceBuffers = new SourceBufferList(); this.activeSourceBuffers = this.sourceBuffers;
       this.onsourceopen = this.onsourceended = this.onsourceclose = null;
     }
@@ -2720,7 +2738,7 @@
       setTimeout(() => { if (this._el !== el) return; this.readyState = 'open'; this.dispatchEvent(new Event('sourceopen')); }, 0);
     }
     _detach() {
-      this._el = null; this.readyState = 'closed'; this.sourceBuffers._l = [];
+      this._el = null; this.readyState = 'closed'; this._nextBuffer = 0; this.sourceBuffers._clear();
       this.dispatchEvent(new Event('sourceclose'));
     }
     get duration() { return this._d; }
@@ -2733,8 +2751,9 @@
     addSourceBuffer(type) {
       if (!mseSupported(type)) throw domError('NotSupportedError');
       if (this.readyState !== 'open') throw domError('InvalidStateError');
-      const sb = new SourceBuffer(this, this.sourceBuffers._l.length, String(type));
-      this.sourceBuffers._l.push(sb);
+      // A list index can change after a removal. The host buffer's identity cannot.
+      const sb = new SourceBuffer(this, this._nextBuffer++, String(type));
+      this.sourceBuffers._add(sb);
       this._ask('add', String(type));
       this.sourceBuffers.dispatchEvent(new Event('addsourcebuffer'));
       return sb;
@@ -2742,8 +2761,10 @@
     removeSourceBuffer(sb) {
       const i = this.sourceBuffers._l.indexOf(sb);
       if (i < 0) throw domError('NotFoundError');
-      sb.abort(); this.sourceBuffers._l.splice(i, 1);
+      this.sourceBuffers._remove(i);
+      sb._abort();
       this._ask('drop', '' + sb._i);
+      this.sourceBuffers.dispatchEvent(new Event('removesourcebuffer'));
     }
     endOfStream(error) {
       if (this.readyState !== 'open' || this.sourceBuffers._l.some(b => b.updating)) throw domError('InvalidStateError');
