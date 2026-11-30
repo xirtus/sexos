@@ -357,6 +357,9 @@ pub fn resolve_module(map: &[(String, String)], base: &str, spec: &str) -> Strin
 }
 
 impl Page for Document {
+    fn sync_wasm_memory(&mut self, world: u8, id: u32, bytes: &mut [u8], write: bool) -> bool {
+        self.wasm.sync_memory(world, id, bytes, write)
+    }
     fn now_ns(&mut self) -> u64 { (self.clock)() }
     fn realtime_ns(&mut self) -> u64 { self.clock_epoch_ns.saturating_add((self.clock)()) }
     #[cfg(feature = "jit-profile")]

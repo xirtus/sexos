@@ -66,9 +66,9 @@ fn termination_errors_and_limits() {
       const gone=make("postMessage('late')"); gone.onmessage=()=>console.log('unexpected'); gone.terminate();
       const bad=make("throw new Error('boom')"); bad.onerror=e=>console.log('failure:'+e.message.includes('boom'));
       const blocked=make("while(true){}"); blocked.onerror=e=>console.log('interrupted');
-      const idle1=make(''), idle2=make('');
+      const idle=Array.from({length:6},()=>make(''));
       try {make('1')} catch(e){console.log(e.name)}
-      idle1.terminate(); idle2.terminate();
+      for (const worker of idle) worker.terminate();
       try {new Worker('https://workers.test/a.js')} catch(e){console.log(e.name)}
     "#,"test.js").unwrap();
     let mut log = drain(&mut s);
@@ -82,4 +82,18 @@ fn termination_errors_and_limits() {
             "interrupted"
         ]
     );
+}
+
+#[test]
+fn terminate_an_active_worker_between_instruction_slices() {
+    let mut s = page();
+    s.eval(r#"
+      const w = new Worker(URL.createObjectURL(new Blob([
+        "onmessage=()=>{ postMessage('running'); for (;;) {} };"
+      ])));
+      w.onmessage = e => { console.log(e.data); w.terminate(); setTimeout(()=>console.log('page resumed'),0); };
+      w.onerror = e => console.log(e.message);
+      w.postMessage(null);
+    "#, "test.js").unwrap();
+    assert_eq!(drain(&mut s), ["running", "page resumed"]);
 }
