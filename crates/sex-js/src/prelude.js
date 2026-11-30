@@ -4279,10 +4279,26 @@
       const bpr = (layout && layout.bytesPerRow) || w * 4, base = (layout && layout.offset) || 0;
       if (!t._px) t._px = new Uint8Array(t.width * t.height * 4);
       const bgra = t.format.startsWith('bgra');
-      for (let y = 0; y < h && oy + y < t.height; y++) {
-        for (let x = 0; x < w && ox + x < t.width; x++) {
-          const s = base + y * bpr + x * 4, d = ((oy + y) * t.width + ox + x) * 4;
-          t._px[d] = src[s + (bgra ? 2 : 0)]; t._px[d + 1] = src[s + 1]; t._px[d + 2] = src[s + (bgra ? 0 : 2)]; t._px[d + 3] = src[s + 3];
+      // A typed-array copy moves a complete shader texture without executing
+      // four QuickJS property writes per pixel. Preserve row padding and origin.
+      const cols = Math.min(w, t.width - ox), rows = Math.min(h, t.height - oy);
+      const rowBytes = cols * 4;
+      if (!bgra && ox >= 0 && oy >= 0 && cols > 0 && rows > 0 &&
+          base >= 0 && bpr >= rowBytes && base + (rows - 1) * bpr + rowBytes <= src.length) {
+        if (ox === 0 && cols === t.width && bpr === rowBytes) {
+          t._px.set(src.subarray(base, base + rows * rowBytes), oy * rowBytes);
+        } else {
+          for (let y = 0; y < rows; y++) {
+            const start = base + y * bpr;
+            t._px.set(src.subarray(start, start + rowBytes), ((oy + y) * t.width + ox) * 4);
+          }
+        }
+      } else {
+        for (let y = 0; y < h && oy + y < t.height; y++) {
+          for (let x = 0; x < w && ox + x < t.width; x++) {
+            const s = base + y * bpr + x * 4, d = ((oy + y) * t.width + ox + x) * 4;
+            t._px[d] = src[s + (bgra ? 2 : 0)]; t._px[d + 1] = src[s + 1]; t._px[d + 2] = src[s + (bgra ? 0 : 2)]; t._px[d + 3] = src[s + 3];
+          }
         }
       }
       t._pic = null; t._ver++;
