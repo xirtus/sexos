@@ -59,7 +59,7 @@ def main():
         step(r'\[settings.setup\] step=start', s, 120); time.sleep(1)
         q.key('ret'); step(r'\[settings.setup\] step=Layout ok=1', s, 60)
         typed('berlin'); time.sleep(.3); q.key('ret'); step(r'\[settings.setup\] step=Zone ok=1', s, 60)
-        q.key('ret'); step(r'\[settings.setup\] step=Password ok=1', s, 60)
+        q.key('ret'); step(r'\[settings.setup\] step=Account ok=1', s, 60)
         q.key('down'); time.sleep(.2); q.key('down'); time.sleep(.2); q.key('ret'); step(r'\[settings.setup\] step=Idle ok=1', s, 60)
         step(rf'\[shell.clock.zone\] zone={BERLIN} ok=1', s, 60)
 

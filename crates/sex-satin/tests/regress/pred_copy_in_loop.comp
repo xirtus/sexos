@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+// A value assigned under an `if` inside a loop keeps the iteration it was assigned in
+// (review of PR #937: copy propagation must not replace x with t here). x has no
+// initial value, so the predicated copy is its only definition.
+#version 460
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0, std430) buffer O { uint o[]; };
+
+void main() {
+    uint g = gl_GlobalInvocationID.x;
+    uint x;
+    for (uint i = 0u; i < 3u; ++i) {
+        uint t = i + 10u + g;
+        if (i == 0u) x = t;
+        o[32u + g * 3u + i] = t;
+    }
+    o[g] = x;
+}

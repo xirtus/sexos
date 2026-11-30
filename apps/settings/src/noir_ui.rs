@@ -515,6 +515,11 @@ pub enum Icon {
     Storage,
     Update,
     About,
+    Bluetooth,
+    Power,
+    Clock,
+    Accessibility,
+    Desktop,
 }
 
 fn fast_sqrtf(x: f32) -> f32 {
@@ -715,6 +720,39 @@ pub fn draw_icon(
             fill_arc(&mut r, 7.0, 7.0, 4.2, 0.7, 3.5, h);
             stroke_line(&mut r, 9.8, 3.2, 11.0, 5.2, h);
             stroke_line(&mut r, 8.8, 5.6, 11.0, 5.2, h);
+        }
+        Icon::Bluetooth => {
+            stroke_line(&mut r, 6.8, 1.6, 6.8, 12.4, h);
+            stroke_line(&mut r, 6.8, 1.6, 10.0, 4.6, h);
+            stroke_line(&mut r, 10.0, 4.6, 3.6, 9.6, h);
+            stroke_line(&mut r, 6.8, 12.4, 10.0, 9.4, h);
+            stroke_line(&mut r, 10.0, 9.4, 3.6, 4.4, h);
+        }
+        Icon::Power => {
+            fill_arc(&mut r, 7.0, 7.6, 4.6, -1.0, 4.14, h);
+            stroke_line(&mut r, 7.0, 1.6, 7.0, 7.0, h);
+        }
+        Icon::Clock => {
+            fill_ring(&mut r, 7.0, 7.0, 5.2, 1.3);
+            stroke_line(&mut r, 7.0, 7.0, 7.0, 3.8, 0.75);
+            stroke_line(&mut r, 7.0, 7.0, 9.4, 8.4, 0.75);
+        }
+        Icon::Accessibility => {
+            fill_disc(&mut r, 7.0, 2.6, 1.4);
+            stroke_line(&mut r, 2.6, 5.2, 11.4, 5.2, h);
+            stroke_line(&mut r, 7.0, 5.2, 7.0, 8.4, h);
+            stroke_line(&mut r, 7.0, 8.4, 4.6, 12.2, h);
+            stroke_line(&mut r, 7.0, 8.4, 9.4, 12.2, h);
+        }
+        Icon::Desktop => {
+            stroke_line(&mut r, 2.0, 2.6, 12.0, 2.6, h);
+            stroke_line(&mut r, 12.0, 2.6, 12.0, 11.4, h);
+            stroke_line(&mut r, 12.0, 11.4, 2.0, 11.4, h);
+            stroke_line(&mut r, 2.0, 11.4, 2.0, 2.6, h);
+            stroke_line(&mut r, 2.0, 4.8, 12.0, 4.8, 0.55);
+            fill_disc(&mut r, 4.4, 8.4, 1.0);
+            fill_disc(&mut r, 7.0, 8.4, 1.0);
+            fill_disc(&mut r, 9.6, 8.4, 1.0);
         }
         Icon::About => {
             fill_ring(&mut r, 7.0, 7.0, 5.0, 1.35);
