@@ -733,8 +733,7 @@ pub fn denim_lost()->u64{
         if unsafe{(*main).state.exit()}{crate::scheduler::unpark_thread(main)}
         crate::crash_log::fault(app.target,14,0,0,0,"compressed memory lost: Denim restarted");
         if let Some(shell)=crate::ipc::DOMAIN_REGISTRY.get(app.coordinator){
-            let msg=crate::ipc::messages::MessageType::IpcCall{func_id:sex_pdx::denim::OP_LOST,arg0:app.target as u64,arg1:app.task as u64,arg2:app.out as u64,caller_pd:0,caller_task:0};
-            if unsafe{(*shell.message_ring).enqueue(msg)}.is_ok(){crate::scheduler::unpark_thread(shell.main_task.load(Ordering::Acquire));}
+            crate::ipc::notify(shell,sex_pdx::denim::OP_LOST,[app.target as u64,app.task as u64,app.out as u64]);
         }
         crate::serial_println!("[denim.lost.run] target={} task={} pages_out={}",app.target,app.task,app.out);
         ended+=1;
@@ -785,10 +784,7 @@ pub fn retire(pd:&ProtectionDomain,slot:u64)->[u64;4]{
             let target=crate::ipc::DOMAIN_REGISTRY.get(app.target).expect("APP_REGISTRY_CHANGED");
             crate::scheduler::purge_handoff_for_pd(app.target);
             crate::ipc_v2::syscall::teardown_pd(app.target, sex_pdx::endpoint::E_CLOSED);
-            while unsafe{(*target.message_ring).dequeue()}.is_some(){}
-            while unsafe{(*target.signal_ring).dequeue()}.is_some(){}
-            crate::ipc::messages::IpcReply::erase_queue(&mut target.incoming_replies.lock());
-            target.reply_credits.lock().clear();
+            target.inbox.clear();
             app.retired=true;
             crate::serial_println!("[app.private.retired] target={} task={} pages={} reusable=1",app.target,app.task,count);
             return Ok([0,app.pool,0,app.task as u64]);
@@ -797,10 +793,7 @@ pub fn retire(pd:&ProtectionDomain,slot:u64)->[u64;4]{
         // routing is fenced, and all private-payload consumers acknowledged.
         let target=crate::ipc::DOMAIN_REGISTRY.get(app.target).expect("APP_REGISTRY_CHANGED");
         crate::scheduler::purge_handoff_for_pd(app.target);
-        let mut messages=0;while unsafe{(*target.message_ring).dequeue()}.is_some(){messages+=1;assert!(messages<=256,"APP_DRAIN_PRODUCER");}
-        let mut signals=0;while unsafe{(*target.signal_ring).dequeue()}.is_some(){signals+=1;assert!(signals<=32,"APP_SIGNAL_PRODUCER");}
-        crate::ipc::messages::IpcReply::erase_queue(&mut target.incoming_replies.lock());
-        target.reply_credits.lock().clear();
+        let (messages,_)=target.inbox.clear();
         // The terminal incarnation's held authority is revoked, then checked
         // empty against the actual table; a sealed table refills only by a
         // runtime grant from a live holder. Its objects and owed replies die.
@@ -809,7 +802,7 @@ pub fn retire(pd:&ProtectionDomain,slot:u64)->[u64;4]{
         assert!(unsafe{(*target.cap_table).holds_none(|_|true)},"APP_CAPS_RETAINED");
         crate::serial_println!("[app.caps.revoked] target={} task={} revoked={} remaining=0",app.target,app.task,revoked);
         app.retired=true;
-        crate::serial_println!("[app.private.retired] target={} task={} pages={} bytes={} acked={} required={} all_flushed=1 pool_reusable=1 messages={} signals={} metadata=retained runtime_alloc=0",app.target,app.task,count,count*4096,app.acked,REQUIRED,messages,signals);
+        crate::serial_println!("[app.private.retired] target={} task={} pages={} bytes={} acked={} required={} all_flushed=1 pool_reusable=1 messages={} signals={} metadata=retained runtime_alloc=0",app.target,app.task,count,count*4096,app.acked,REQUIRED,messages,0);
         Ok([0,app.pool,app.count as u64*4096,app.task as u64])
     })();result.unwrap_or_else(|e|[e,0,0,0])
 }
@@ -829,17 +822,15 @@ pub fn poll_exit_notifications()->bool{
             // Everyone has forgotten the old run: wake the coordinator to commit.
             if app.acked==REQUIRED && app.hinted&32==0 {
                 let Some(pd)=crate::ipc::DOMAIN_REGISTRY.get(app.coordinator)else{continue};
-                let msg=crate::ipc::messages::MessageType::IpcCall{func_id:sex_pdx::app_lifecycle::OP_APP_REBORN,arg0:app.target as u64,arg1:app.task as u64,arg2:0,caller_pd:0,caller_task:0};
-                if unsafe{(*pd.message_ring).enqueue(msg)}.is_ok(){app.hinted|=32;crate::scheduler::unpark_thread(pd.main_task.load(Ordering::Acquire));}
+                if crate::ipc::notify(pd,sex_pdx::app_lifecycle::OP_APP_REBORN,[app.target as u64,app.task as u64,0]){app.hinted|=32;}
                 continue;
             }
             for recipient in 0..5 {
                 let bit=1u8<<recipient;
                 if app.acked&bit!=0 || (app.hinted&bit!=0 && now.wrapping_sub(app.last_hint[recipient])<gap(app.tries[recipient])){continue}
                 let Some(pd)=crate::ipc::DOMAIN_REGISTRY.get(app.services[recipient])else{continue};
-                let msg=crate::ipc::messages::MessageType::IpcCall{func_id:sex_pdx::app_lifecycle::OP_APP_REBORN,arg0:app.target as u64,arg1:app.task as u64,arg2:0,caller_pd:0,caller_task:0};
                 app.tries[recipient]=if app.hinted&bit!=0{app.tries[recipient].saturating_add(1)}else{0};app.hinted|=bit;app.last_hint[recipient]=now;
-                if unsafe{(*pd.message_ring).enqueue(msg)}.is_ok(){crate::scheduler::unpark_thread(pd.main_task.load(Ordering::Acquire));}
+                crate::ipc::notify(pd,sex_pdx::app_lifecycle::OP_APP_REBORN,[app.target as u64,app.task as u64,0]);
             }
             continue;
         }
@@ -858,11 +849,9 @@ pub fn poll_exit_notifications()->bool{
             if app.hinted&bit!=0 && now.wrapping_sub(app.last_hint[recipient])<gap(app.tries[recipient]){continue}
             let holder=if recipient==5{app.pager}else{app.services[recipient]};
             let Some(pd)=crate::ipc::DOMAIN_REGISTRY.get(holder)else{continue};
-            let msg=crate::ipc::messages::MessageType::IpcCall{func_id:sex_pdx::app_lifecycle::OP_APP_EXIT,arg0:app.target as u64,arg1:app.task as u64,arg2:0,caller_pd:0,caller_task:0};
             // Back off full queues too; every unsuccessful attempt remains pending.
             app.tries[recipient]=if app.hinted&bit!=0{app.tries[recipient].saturating_add(1)}else{0};app.hinted|=bit;app.last_hint[recipient]=now;
-            if unsafe{(*pd.message_ring).enqueue(msg)}.is_ok(){
-                crate::scheduler::unpark_thread(pd.main_task.load(Ordering::Acquire));
+            if crate::ipc::notify(pd,sex_pdx::app_lifecycle::OP_APP_EXIT,[app.target as u64,app.task as u64,0]){
                 crate::serial_println!("[app.exit.notice] target={} task={} holder={} detached=1 accepted=1",app.target,app.task,holder);
             }
         }

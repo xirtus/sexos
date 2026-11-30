@@ -1,6 +1,5 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering, AtomicPtr, AtomicU64};
 use crate::capability::ProtectionDomain;
-use crate::ipc_ring::RingBuffer;
 use crate::serial_println;
 use core::ptr;
 
@@ -93,7 +92,6 @@ pub struct Task {
     pub context: TaskContext,
     pub state: TaskOwnership,
     pub fault: fault_transaction::FaultSlot,
-    pub signal_ring: *mut RingBuffer<u8, 32>,
     pub kstack_top: u64,
     pub kstack_bytes: u64,
     pub(crate) ext_init: Option<InitArg>,
@@ -198,7 +196,6 @@ impl Task {
             context,
             state: TaskOwnership::new(),
             fault: fault_transaction::FaultSlot::new(),
-            signal_ring: pd.signal_ring,
             kstack_top: kstack_alloc_top,  // initial alloc top (for TSS RSP0)
             kstack_bytes: kstack_bytes as u64,
             ext_init: None,
@@ -1215,7 +1212,7 @@ pub unsafe fn wait_for_message(regs_ptr: *const crate::interrupts::SyscallRegs) 
     let current = sched.current_task.load(Ordering::Acquire);
     if current.is_null() { return; }
     let pd = core.current_pd_ref();
-    if (*pd.message_ring).len() != 0 || !pd.incoming_replies.lock().is_empty() { return; }
+    if pd.inbox.waiting() != 0 { return; }
     match (*current).state.park(core.core_id) {
         ParkResult::WakeConsumed => return,
         ParkResult::Blocked => {
@@ -1261,7 +1258,7 @@ pub unsafe fn wait_for_message_ticks(regs_ptr:*const crate::interrupts::SyscallR
     // Device interrupt bits end only this timed wait, which a driver uses while it has
     // a command outstanding; the untimed inbox wait (53) ignores them, so a bit nobody
     // takes can never turn an idle service into a spin.
-    if (*pd.message_ring).len()!=0||!pd.incoming_replies.lock().is_empty()||crate::device_irq::pending(pd.id){return true;}
+    if pd.inbox.waiting()!=0||crate::device_irq::pending(pd.id){return true;}
     let now=crate::interrupts::TICKS.load(Ordering::Relaxed);
     // A waker on another core may have cancelled just before this task armed its last
     // wait, then woken it. That deadline can only be stale: its owner is running here.

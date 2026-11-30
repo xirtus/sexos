@@ -1,38 +1,50 @@
 #!/usr/bin/env bash
+# Calls, answers and kernel events over a domain's inbox: the production
+# kernel/src/ipc/mailbox.rs and kernel/src/ipc_v2/inbox.rs on the host, the shape of
+# the listen return, and compiled controls that must fail.
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sexos-reply-sender.XXXXXX")"
 trap 'rm -rf "$TEST_DIR"' EXIT
-rustc --edition=2021 --test "$ROOT_DIR/tests/reply_sender_runtime.rs" -o "$TEST_DIR/tests"
+rustc --edition=2021 --test "$ROOT_DIR/tests/mailbox_runtime.rs" -o "$TEST_DIR/tests"
 "$TEST_DIR/tests"
 python3 - "$ROOT_DIR" <<'PY'
 from pathlib import Path
 import sys
-source=(Path(sys.argv[1])/'kernel/src/syscalls/mod.rs').read_text()
-listen=source.split('28 => { // SYSCALL_PDX_LISTEN',1)[1].split('29 => { // SYSCALL_PDX_REPLY',1)[0]
-assert '(0x1, reply.caller_pd as u64, reply.value, 0, 0)' in listen, 'listen loses authenticated reply sender'
-assert '(0x1, 1, reply.value, 0, 0)' not in listen, 'legacy placeholder reply sender remains'
-assert 's_caller_task = reply.caller_task as u64' in listen and 'regs.rdi = s_caller_task' in listen, 'listen loses actual reply task'
+root=Path(sys.argv[1])
+source=(root/'kernel/src/syscalls/mod.rs').read_text()
+listen=source.split('28 => { // SYSCALL_PDX_LISTEN',1)[1].split('29 => if crate::ipc::reply(',1)[0]
+assert 'crate::ipc::recv::take_event(pd)' in listen and 'return_event(regs, event)' in listen, 'listen no longer returns the inbox event'
+shape=source.split('fn return_event(',1)[1].split('\n}\n',1)[0]
+assert 'regs.rsi = event[1]' in shape and 'regs.rdi = event[5]' in shape and shape.rstrip().endswith('event[0]'), 'listen loses the sender domain or task'
+mailbox=(root/'kernel/src/ipc/mailbox.rs').read_text()
+assert '[1, me.id as u64, value, 0, 0, task as u64]' in mailbox, 'an answer must carry the answering domain and task'
 print('[gate.reply_sender.listen] PASS source_register_tuple_with_actual_task')
 PY
-rustc --edition=2021 --test "$ROOT_DIR/tests/reply_credit.rs" -o "$TEST_DIR/credit-tests"
-"$TEST_DIR/credit-tests"
-# Compiled control: an obligation that is never spent must fail exact-once.
-mkdir -p "$TEST_DIR/mutant/kernel/src/ipc" "$TEST_DIR/mutant/tests"
-cp "$ROOT_DIR/kernel/src/ipc.rs" "$ROOT_DIR/kernel/src/app_resources.rs" "$TEST_DIR/mutant/kernel/src/"
-cp "$ROOT_DIR/kernel/src/ipc/router.rs" "$ROOT_DIR/kernel/src/ipc/messages.rs" "$TEST_DIR/mutant/kernel/src/ipc/"
-cp "$ROOT_DIR/tests/reply_credit.rs" "$TEST_DIR/mutant/tests/"
-python3 - "$ROOT_DIR/kernel/src/ipc/reply_credit.rs" "$TEST_DIR/mutant/kernel/src/ipc/reply_credit.rs" <<'PY'
+rustc --edition=2021 -O --test "$ROOT_DIR/tests/ipc_v2_inbox.rs" -o "$TEST_DIR/inbox-tests"
+"$TEST_DIR/inbox-tests" -q
+# Compiled controls: each mutant breaks one guarantee; its named test must fail.
+mutant() { # source old new test-file test
+  rm -rf "$TEST_DIR/mutant"; mkdir -p "$TEST_DIR/mutant/kernel/src/ipc" "$TEST_DIR/mutant/kernel/src/ipc_v2" "$TEST_DIR/mutant/tests"
+  cp "$ROOT_DIR/kernel/src/ipc/mailbox.rs" "$TEST_DIR/mutant/kernel/src/ipc/"
+  cp "$ROOT_DIR/kernel/src/ipc_v2/inbox.rs" "$TEST_DIR/mutant/kernel/src/ipc_v2/"
+  cp "$ROOT_DIR/tests/$4.rs" "$TEST_DIR/mutant/tests/"
+  python3 - "$TEST_DIR/mutant/kernel/src/$1" "$2" "$3" <<'PY'
 import sys
-source=open(sys.argv[1]).read();old='        self.counts[slot] -= 1;\n'
-assert source.count(old)==1
-open(sys.argv[2],'w').write(source.replace(old,''))
+path,old,new=sys.argv[1:];source=open(path).read();assert source.count(old)==1,old
+open(path,'w').write(source.replace(old,new))
 PY
-rustc --edition=2021 --test "$TEST_DIR/mutant/tests/reply_credit.rs" -o "$TEST_DIR/credit-mutant"
-set +e
-"$TEST_DIR/credit-mutant" --exact each_accepted_invocation_permits_exactly_one_reply_to_its_caller > "$TEST_DIR/credit-mutant.log" 2>&1
-CREDIT_STATUS=$?
-set -e
-if [[ "$CREDIT_STATUS" != 101 ]]; then cat "$TEST_DIR/credit-mutant.log"; echo '[gate.reply_sender.negative] FAIL'; exit 1; fi
-echo '[gate.reply_sender.negative] PASS unspent_obligation_rejected=1'
-echo '[gate.reply_sender.result] PASS scope=production_router_sender_retention_and_kernel_reply_obligations_not_hostile_containment'
+  rustc --edition=2021 --test "$TEST_DIR/mutant/tests/$4.rs" -o "$TEST_DIR/mutant-tests" 2>/dev/null
+  set +e; timeout 120 "$TEST_DIR/mutant-tests" --exact "$5" > "$TEST_DIR/mutant.log" 2>&1; local status=$?; set -e
+  if [[ "$status" != 101 ]]; then cat "$TEST_DIR/mutant.log"; echo "[gate.reply_sender.negative] FAIL $5 status=$status"; exit 1; fi
+}
+# An obligation that is never spent must fail exact-once.
+mutant ipc_v2/inbox.rs '=> { entry.1 -= 1; true }' '=> { true }' ipc_v2_inbox each_accepted_call_permits_exactly_one_answer_to_its_caller
+# A call accepted while its receiver is down must fail the refusal.
+mutant ipc_v2/inbox.rs 'if !open() || state.messages.len == MESSAGES { return false; }' 'if state.messages.len == MESSAGES { return false; }' ipc_v2_inbox a_refused_call_is_neither_queued_nor_owed
+# An answer that found no room and is not owed again must fail the retry.
+mutant ipc/mailbox.rs '{ me.inbox.refund(target); return false; }' '{ return false; }' mailbox_runtime back_to_back_answers_queue_in_order_and_a_full_queue_keeps_them_owed
+# An answer stamped with the target instead of the sender must fail provenance.
+mutant ipc/mailbox.rs '[1, me.id as u64, value, 0, 0, task as u64]' '[1, target as u64, value, 0, 0, task as u64]' mailbox_runtime a_call_is_one_event_stamped_with_the_real_sender_and_one_answer_owed
+echo '[gate.reply_sender.negative] PASS mutants_rejected=4'
+echo '[gate.reply_sender.result] PASS scope=production_mailbox_and_inbox_sender_retention_and_answer_obligations_not_hostile_containment'
