@@ -809,14 +809,19 @@ impl<'a> Layout<'a> {
     }
 
     fn list_index(&self, n: NodeId) -> i32 {
-        if let Some(v) = self.dom.attr(n, "value").and_then(|v| v.trim().parse().ok()) { return v; }
         let parent = self.dom.nodes[n].parent.unwrap_or(0);
-        let mut i: i32 = self.dom.attr(parent, "start").and_then(|v| v.trim().parse().ok()).unwrap_or(1);
-        for c in self.dom.element_children(parent) {
-            if c == n { break; }
-            if self.display(c) == Display::ListItem { i += 1; }
+        let mut ordinal = self.dom.attr(parent, "start").and_then(html_integer).unwrap_or(1);
+        for child in self.dom.element_children(parent) {
+            if self.display(child) != Display::ListItem { continue; }
+            if self.dom.tag(child) == Some("li") {
+                if let Some(value) = self.dom.attr(child, "value").and_then(html_integer) {
+                    ordinal = value;
+                }
+            }
+            if child == n { break; }
+            ordinal = ordinal.saturating_add(1);
         }
-        i
+        ordinal
     }
 
     /// An inline `<svg>`'s own size: its viewBox (its width and height attributes are
@@ -1879,6 +1884,15 @@ fn transform(w: &str, t: Transform, cap: &mut bool) -> String {
             out
         }
     }
+}
+
+/// Native implementation of Blink's ParseHTMLInteger rules for signed HTML attributes.
+/// https://chromium.googlesource.com/chromium/src/+/3d81e41b6f3ac8bcae63b32e8145c9eb0cd60a2d/third_party/blink/renderer/core/html/parser/html_parser_idioms.cc
+fn html_integer(input: &str) -> Option<i32> {
+    let input = input.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
+    let sign_len = usize::from(input.starts_with(['+', '-']));
+    let digits = input.as_bytes()[sign_len..].iter().take_while(|b| b.is_ascii_digit()).count();
+    input[..sign_len + digits].parse().ok()
 }
 
 fn itoa(n: i32) -> String { alloc::format!("{}", n) }
