@@ -33,6 +33,15 @@ pub fn pieces(size: u64, run: u64) -> u32 {
     size.div_ceil(run) as u32
 }
 
+/// PRP leases needed for the largest loaned request. NVMe's command limit is a
+/// power-of-two number of pages. One entry per page (including spare room for
+/// PRP1) gives each list a power-of-two stride that divides a pool page.
+pub fn loan_prp_layout(size: u64, run: u64, page_bytes: u64) -> (usize, u64) {
+    let slots = (pieces(size, run) as usize).min(MAX_IN_FLIGHT);
+    let bytes_per_slot = (run / page_bytes) * core::mem::size_of::<u64>() as u64;
+    (slots, bytes_per_slot)
+}
+
 /// Byte offset and length of piece `i`.
 pub fn piece(i: u32, size: u64, run: u64) -> (u64, u64) {
     let at = i as u64 * run;

@@ -35,12 +35,9 @@ static mut DMA_POOL: Option<DmaRegionPool> = None;
 static mut DMA_VIEW: Option<RegionView> = None;
 static mut READ_LEASE: Option<DmaLease> = None;
 static mut WRITE_LEASE: Option<DmaLease> = None;
-/// One small PRP list per command slot of a batch (ioq::MAX_IN_FLIGHT of them,
-/// PRP_SLOT_BYTES each, carved from two pool pages): with the block buffer on
-/// loan, these are the only pool memory a command in flight needs.
+/// One PRP list per loaned command slot, sized for the controller's transfer limit.
+/// This is the only pool memory a loaned command in flight needs.
 static mut PRP_LEASES: [Option<DmaLease>; ioq::MAX_IN_FLIGHT] = [const { None }; ioq::MAX_IN_FLIGHT];
-/// 31 entries cover one BLOCK_CMD_RUN command; a slot never crosses a page.
-const PRP_SLOT_BYTES: u64 = 256;
 /// Bounce leases beyond the read and write leases, from what the pool still has
 /// once every controller is up: without an IOMMU loan they bound how many bytes
 /// a batch has in flight.
@@ -208,18 +205,26 @@ fn init_dma_region() -> bool {
         WRITE_LEASE = Some(DmaLease::new(write));
     }
     sex_pdx::serial_record!("[sexdrive.dma.region] slot={} bytes={} reusable_buffers=2", SLOT_DMA_REGION, view.length);
-    // PRP lists for a batch's commands. Without them a batch falls back to bounces.
-    let lists = ioq::MAX_IN_FLIGHT as u64 * PRP_SLOT_BYTES;
-    if let Ok(arena) = unsafe { (*core::ptr::addr_of_mut!(DMA_POOL)).as_mut() }.map_or(Err(sex_pdx::dma_pool::DmaError::Exhausted), |pool| pool.reserve(lists)) {
-        for slot in 0..ioq::MAX_IN_FLIGHT {
-            let at = slot as u64 * PRP_SLOT_BYTES;
-            unsafe { (*core::ptr::addr_of_mut!(PRP_LEASES))[slot] = Some(DmaLease::new(sex_pdx::dma_pool::DmaBuffer {
-                virtual_address: arena.virtual_address + at, physical_address: arena.physical_address + at, length: PRP_SLOT_BYTES,
-            })); }
-        }
-        sex_pdx::serial_record!("[sexdrive.dma.prp_slots] slots={} bytes={}", ioq::MAX_IN_FLIGHT, lists);
-    }
     true
+}
+
+/// Reserve the lists once Identify Controller has supplied the command size.
+/// A 4 MiB batch fits in two pool pages, whether it uses 32 short commands
+/// or two 2 MiB commands. Each list stays within a page.
+fn reserve_loan_prps(run: u64) {
+    let (slots, slot_bytes) = ioq::loan_prp_layout(BLOCK_MAX_RUN, run, PAGE_SIZE);
+    let lists = slots as u64 * slot_bytes;
+    let Some(pool) = (unsafe { (*core::ptr::addr_of_mut!(DMA_POOL)).as_mut() }) else { return; };
+    let Ok(arena) = pool.reserve(lists) else { return; };
+    for (slot, lease) in unsafe { &mut *core::ptr::addr_of_mut!(PRP_LEASES) }[..slots].iter_mut().enumerate() {
+        let at = slot as u64 * slot_bytes;
+        *lease = Some(DmaLease::new(sex_pdx::dma_pool::DmaBuffer {
+            virtual_address: arena.virtual_address + at,
+            physical_address: arena.physical_address + at,
+            length: slot_bytes,
+        }));
+    }
+    sex_pdx::serial_record!("[sexdrive.dma.prp_slots] slots={} bytes={} command_kib={}", slots, lists, run / 1024);
 }
 
 /// Once every controller is up, give what is left of the pool to more bounces.
@@ -919,8 +924,8 @@ fn nvme_read_into_mapped_va(offset: u64, size: u64, dst_va: u64, loan: u64) -> u
 }
 
 /// A request longer than one command, as one batch (#307, limits plan item 15):
-/// up to ioq::MAX_IN_FLIGHT commands of at most `cmd_run()` bytes in flight on
-/// I/O queue 1, all SQEs written before one doorbell, completions reaped by CID in
+/// up to ioq::MAX_IN_FLIGHT commands in flight on I/O queue 1, all SQEs written
+/// before one doorbell, completions reaped by CID in
 /// whatever order the drive finishes them, and freed slots refilled until the
 /// request is done. Each command owns one DMA lease from SQE to its own CQE (CID and
 /// phase, dma_transfer.rs): the slot's small PRP list when reads land in the
@@ -929,7 +934,7 @@ fn nvme_read_into_mapped_va(offset: u64, size: u64, dst_va: u64, loan: u64) -> u
 /// command stops new submissions; the rest are still reaped before the queue is
 /// stopped. A command that never completes quarantines everything still out.
 fn nvme_batch(write: bool, offset: u64, size: u64, va: u64, loan: u64) -> u64 {
-    let run = cmd_run();
+    let run = if loan != 0 { loan_cmd_run() } else { cmd_run() };
     if size == 0 || size > BLOCK_MAX_RUN || run == 0 || run % NVME_LBA_BYTES != 0
         || offset % NVME_LBA_BYTES != 0 || size % NVME_LBA_BYTES != 0
         || offset.checked_add(size).is_none() || va == 0 || va == u64::MAX
@@ -3548,6 +3553,7 @@ fn nvme_probe_bar() {
     NVME_CMD_RUN.store(drive_cmd_run, Ordering::Relaxed);
     NVME_LOAN_CMD_RUN.store(drive_loan_cmd_run, Ordering::Relaxed);
     NVME_IO_DEPTH.store(io_entries, Ordering::Relaxed);
+    reserve_loan_prps(drive_loan_cmd_run);
     sex_pdx::serial_record!("[sexdrive.nvme.queue] qid=1 entries={} mqes={} batch_max={} prp_slots={}",
         io_entries, cap_mqes, ioq::MAX_IN_FLIGHT.min(io_entries as usize - 1), prp_slot_count());
     unsafe {

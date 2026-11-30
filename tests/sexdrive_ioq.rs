@@ -43,6 +43,22 @@ fn a_whole_run_is_cut_into_commands() {
 }
 
 #[test]
+fn loaned_batches_fit_their_prp_lists_in_two_pool_pages() {
+    const PAGE: u64 = 4096;
+    for (run, slots, slot_bytes) in [
+        (8 << 10, 32, 16),
+        (128 << 10, 32, 256),
+        (512 << 10, 8, 1024),
+        (2 << 20, 2, 4096),
+    ] {
+        assert_eq!(loan_prp_layout(4 << 20, run, PAGE), (slots, slot_bytes));
+        assert!(slots as u64 * slot_bytes <= 2 * PAGE);
+        assert_eq!(PAGE % slot_bytes, 0, "a list stays within its page");
+        assert!((run / PAGE - 1) * 8 <= slot_bytes);
+    }
+}
+
+#[test]
 fn thirty_two_commands_go_out_before_one_completion() {
     let mut batch = Batch::new(Ring::idle(64, 0, 0, 1), 32, MAX_IN_FLIGHT);
     let mut next = 0x500;

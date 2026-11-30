@@ -156,8 +156,8 @@ mod driver_read {
     macro_rules! serial_println { ($($tokens:tt)*) => {}; }
     const PAGE_SIZE: u64 = 4096;
     const BLOCK_MAX_XFER: u64 = 4096;
-    const BLOCK_MAX_RUN: u64 = 128 * 1024;
-    const BLOCK_CMD_RUN: u64 = BLOCK_MAX_RUN;
+    const BLOCK_MAX_RUN: u64 = 4 * 1024 * 1024;
+    const BLOCK_CMD_RUN: u64 = 128 * 1024;
     const BLOCK_ERR_BAD_LEN: u64 = 2;
     const BLOCK_ERR_NO_DEVICE: u64 = 4;
     const NVME_LBA_BYTES: u64 = 512;
@@ -232,7 +232,7 @@ mod driver_read {
         let mut sq = [0u64; 128];
         let mut cq = [0u32; 64];
         let mut doorbells = [0u32; 2];
-        let mut buffer = vec![0u64; ((BLOCK_MAX_RUN + PAGE_SIZE) / 8) as usize];
+        let mut buffer = vec![0u64; ((BLOCK_CMD_RUN + PAGE_SIZE) / 8) as usize];
         let mut destination = vec![0xa5u8; size];
         cq[3] = cqe;
         unsafe {
@@ -240,7 +240,7 @@ mod driver_read {
             DEST_PTR=destination.as_ptr();DEST_LEN=size;DOORBELLS=doorbells.as_ptr();
             let lease = Some(DmaLease::new(dma_pool::DmaBuffer {
                 virtual_address: buffer.as_mut_ptr() as u64,
-                physical_address: 0x200000, length: BLOCK_MAX_RUN + PAGE_SIZE,
+                physical_address: 0x200000, length: BLOCK_CMD_RUN + PAGE_SIZE,
             }));
             if write { WRITE_LEASE = lease; } else { READ_LEASE = lease; }
             NVME_IO_STATE = NvmeState { sectors: 0, ready: true,
@@ -269,8 +269,8 @@ mod driver_read {
                     1=>assert_eq!(prp2,0),
                     2=>assert_eq!(prp2,0x200000+PAGE_SIZE),
                     _=>{
-                        assert_eq!(prp2,0x200000+BLOCK_MAX_RUN);
-                        let list=(buffer.as_ptr() as *const u64).add((BLOCK_MAX_RUN/8) as usize);
+                        assert_eq!(prp2,0x200000+BLOCK_CMD_RUN);
+                        let list=(buffer.as_ptr() as *const u64).add((BLOCK_CMD_RUN/8) as usize);
                         for i in 1..pages{assert_eq!(*list.add((i-1)as usize),0x200000+i*PAGE_SIZE);}
                     }
                 }
@@ -414,6 +414,40 @@ mod driver_read {
         assert_eq!(*r.db,[8,8]);
         unrig();
     }
+    #[test]
+    fn zero_copy_batch_uses_the_loan_command_limit() {
+        let _lock = LOCK.lock().unwrap();
+        let run = 2 * 1024 * 1024;
+        let loan = 0x4000_0000;
+        let mut r = rig(BLOCK_CMD_RUN, 0, false);
+        NVME_LOAN_CMD_RUN.store(run, Ordering::SeqCst);
+        let (slots, slot_bytes) = ioq::loan_prp_layout(BLOCK_MAX_RUN, run, PAGE_SIZE);
+        for slot in 0..slots {
+            let at = slot as u64 * slot_bytes;
+            unsafe {
+                PRP_LEASES[slot] = Some(DmaLease::new(dma_pool::DmaBuffer {
+                    virtual_address: r.prp.as_mut_ptr() as u64 + at,
+                    physical_address: PRP_PHYS + at,
+                    length: slot_bytes,
+                }));
+            }
+        }
+        post(&mut r, &[(43, 0), (42, 0)]);
+        assert_eq!(nvme_read_into_mapped_va(0, BLOCK_MAX_RUN, loan, loan), 0);
+        assert_eq!(*r.db, [2, 2]);
+        for slot in 0..slots {
+            let data = loan + slot as u64 * run;
+            assert_eq!(prp1(&r, slot), data);
+            assert_eq!(prp2(&r, slot), PRP_PHYS + slot as u64 * PAGE_SIZE);
+            assert_eq!(sqe(&r, slot, 10), slot as u64 * run / NVME_LBA_BYTES);
+            assert_eq!(sqe(&r, slot, 12), run / NVME_LBA_BYTES - 1);
+            let start = slot * (PAGE_SIZE / 8) as usize;
+            for page in 1..run / PAGE_SIZE {
+                assert_eq!(r.prp[start + (page - 1) as usize], data + page * PAGE_SIZE);
+            }
+        }
+        unrig();
+    }
     #[test]fn batch_error_on_one_command_reaps_the_rest_frees_every_buffer_and_stops_the_queue(){
         let _lock=LOCK.lock().unwrap();
         let run=32*1024usize;let mut r=rig(run as u64,4,false);
@@ -520,7 +554,7 @@ mod driver_read {
         let _lock = LOCK.lock().unwrap();
         NVME_IRQ.store(false,Ordering::SeqCst);crate::device::PENDING.store(0,Ordering::SeqCst);unsafe{LENS=Lens::Whole;CLOCK_MODE=0;DELAY=0;WAITS=0;}
         let (mut sq, mut cq, mut db) = ([0u64; 128], [0u32; 64], [0u32; 2]);
-        let mut buffer = vec![0u64; ((BLOCK_MAX_RUN + PAGE_SIZE) / 8) as usize];
+        let mut buffer = vec![0u64; ((BLOCK_CMD_RUN + PAGE_SIZE) / 8) as usize];
         let mut destination = vec![0xa5u8; size];
         cq[3] = cqe;
         let loan = 0x4000_0000u64;
@@ -528,7 +562,7 @@ mod driver_read {
             NOW=10;WAITS=0;DELAY=0;CLOCK_MODE=0;CQ_PTR=cq.as_mut_ptr();DEST_PTR=destination.as_ptr();DEST_LEN=size;DOORBELLS=db.as_ptr();
             BLOCK_LOAN = loan; dma_lend::RETURNED = 0;
             READ_LEASE = Some(DmaLease::new(dma_pool::DmaBuffer { virtual_address: buffer.as_mut_ptr() as u64,
-                physical_address: 0x200000, length: BLOCK_MAX_RUN + PAGE_SIZE }));
+                physical_address: 0x200000, length: BLOCK_CMD_RUN + PAGE_SIZE }));
             NVME_IO_STATE = NvmeState { sectors: 0, ready: true, map_va: db.as_mut_ptr() as u64, io_sq_va: sq.as_mut_ptr() as u64,
                 io_cq_va: cq.as_ptr() as u64, sq1tdbl: 0, cq1hdbl: 4, sq_tail: 0, cq_head: 0, cq_phase: 1, next_cid: 42 };
         }
@@ -537,7 +571,7 @@ mod driver_read {
         let dw = |i: usize| unsafe { *((sq.as_ptr() as *const u32).add(i)) as u64 };
         let pages = (size as u64).div_ceil(PAGE_SIZE);
         let mut prps = vec![dw(6) | dw(7) << 32, dw(8) | dw(9) << 32];
-        if pages > 2 { for i in 1..pages { prps.push(buffer[(BLOCK_MAX_RUN / 8 + i - 1) as usize]); } }
+        if pages > 2 { for i in 1..pages { prps.push(buffer[(BLOCK_CMD_RUN / 8 + i - 1) as usize]); } }
         let loan_left = unsafe { BLOCK_LOAN != 0 };
         unsafe { READ_LEASE = None; BLOCK_LOAN = 0; NVME_IO_STATE.ready = false; CQ_PTR = core::ptr::null_mut(); DOORBELLS = core::ptr::null(); DEST_PTR = core::ptr::null(); }
         assert_eq!(result == 0, cqe == 42 | (1 << 16));
@@ -554,7 +588,7 @@ mod driver_read {
                 1 => assert_eq!(prps[1], 0),
                 2 => assert_eq!(prps[1], 0x4000_0000 + PAGE_SIZE),
                 _ => {
-                    assert_eq!(prps[1], 0x200000 + BLOCK_MAX_RUN, "the PRP list stays in the pool");
+                    assert_eq!(prps[1], 0x200000 + BLOCK_CMD_RUN, "the PRP list stays in the pool");
                     for i in 1..pages { assert_eq!(prps[(i + 1) as usize], 0x4000_0000 + i * PAGE_SIZE); }
                 }
             }
