@@ -38,15 +38,44 @@ pub const READ_DIRECT: u8 = 52;
 pub const DIRECT_DONE: u64 = 0x5345_5844_4952_4543;
 /// Most bytes one direct read moves.
 pub const DIRECT_MAX: u64 = 32 << 20;
+#[inline]
+fn sum_word(hash: u64, word: &[u8]) -> u64 {
+    (hash ^ u64::from_le_bytes(word.try_into().unwrap())).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(29)
+}
+
 /// sexfs's block checksum (`sexfs::checksum`); the two must stay the same.
 pub fn block_sum(data: &[u8]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64 ^ data.len() as u64;
     let mut chunks = data.chunks_exact(8);
     for c in &mut chunks {
-        h = (h ^ u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(29);
+        h = sum_word(h, c);
     }
     for b in chunks.remainder() { h = (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01B3); }
     h ^ (h >> 31)
+}
+/// Verify the little-endian checksum table returned by READ_DIRECT. Interleave
+/// four independent blocks so word multiplications can execute concurrently.
+pub fn verify_direct_blocks(data: &[u8], expected: &[u8]) -> bool {
+    const BLOCK: usize = 4096;
+    if data.len() % BLOCK != 0 || expected.len() != data.len() / BLOCK * 8 {
+        return false;
+    }
+    let mut groups = data.chunks_exact(4 * BLOCK);
+    let mut sums = expected.chunks_exact(8);
+    for group in &mut groups {
+        let mut hash = [0xcbf2_9ce4_8422_2325u64 ^ BLOCK as u64; 4];
+        for offset in (0..BLOCK).step_by(8) {
+            for (lane, h) in hash.iter_mut().enumerate() {
+                let at = lane * BLOCK + offset;
+                *h = sum_word(*h, &group[at..at + 8]);
+            }
+        }
+        for (h, sum) in hash.into_iter().zip(&mut sums) {
+            if (h ^ (h >> 31)).to_le_bytes() != sum { return false; }
+        }
+    }
+    groups.remainder().chunks_exact(BLOCK).zip(sums)
+        .all(|(block, sum)| block_sum(block).to_le_bytes() == sum)
 }
 pub const WRITE: u8 = 8;
 pub const TRUNCATE: u8 = 9;
