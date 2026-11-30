@@ -61,6 +61,31 @@ fn cascade_orders_by_specificity_and_importance() {
 }
 
 #[test]
+fn supports_queries_preserve_fallback_for_missing_layout_features() {
+    let html = "<style>p { color: red }\
+        @supports (display: grid) { p { color: blue } }\
+        @supports (display: flex) { p { color: green } }\
+        @supports not (display: grid) { p { background-color: yellow } }\
+        @supports (display: flex) and (color: blue) { p { font-weight: bold } }\
+        @supports (display: flex) and (display: grid) { p { color: black } }\
+        @supports (display: grid) or (display: flex) { p { font-style: italic } }\
+        @supports (display: flex) or (display: grid) and (color: blue) { p { color: black } }\
+        </style><p>fallback</p>";
+    let dom = parse::parse(html);
+    let styles = sex_html::styles(&dom, &[], 800, 600);
+    let p = styles[dom.find("p").unwrap()].as_ref().unwrap();
+    assert_eq!(p.color, 0xFF008000);
+    assert_eq!(p.background, 0xFFFFFF00);
+    assert!(p.bold);
+    assert!(p.italic);
+    assert!(!css::supports_matches("(display: grid)"));
+    assert!(!css::supports_matches("(unknown-property: value)"));
+    assert!(!css::supports_matches("(display: flex) and"));
+    assert!(css::supports_matches("((display: flex))"));
+    assert!(css::supports_matches("NOT (DISPLAY: GRID)"));
+}
+
+#[test]
 fn blocks_stack_with_collapsed_margins_and_lines_wrap() {
     let html = "<body style='margin:0'><p style='margin:10px 0'>aaaa bbbb cccc</p><p style='margin:20px 0'>dd</p>";
     // 16px font: 8px per char; width 80 holds "aaaa bbbb" (72) but not "+ cccc".

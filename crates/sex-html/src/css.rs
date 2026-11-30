@@ -2,8 +2,9 @@
 //! CSS: style sheets into rules, selectors and declarations, and selector matching.
 //!
 //! Declarations stay as text until the cascade needs them (see `style`). `@media`
-//! blocks are kept when their query fits the viewport width; `@supports` content is
-//! kept; other at-rules (`@font-face`, `@keyframes`, `@import`, ...) are skipped.
+//! blocks are kept when their query fits the viewport width; `@supports` blocks
+//! are evaluated for the feature probes this renderer can answer; other at-rules
+//! (`@font-face`, `@keyframes`, `@import`, ...) are skipped.
 use crate::dom::{Dom, Kind, NodeId};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -124,7 +125,8 @@ fn parse_rules(css: &str, vw: i32, sheet: &mut Sheet) {
             let name = at.split(|c: char| c.is_whitespace() || c == '(').next().unwrap_or("").to_ascii_lowercase();
             match name.as_str() {
                 "media" => if media_matches(&at[5..], vw) { parse_rules(inner, vw, sheet) },
-                "supports" | "layer" | "document" | "-moz-document" | "container" => parse_rules(inner, vw, sheet),
+                "supports" => if supports_matches(&at[8..]) { parse_rules(inner, vw, sheet) },
+                "layer" | "document" | "-moz-document" | "container" => parse_rules(inner, vw, sheet),
                 _ => {}
             }
         } else {
@@ -136,6 +138,70 @@ fn parse_rules(css: &str, vw: i32, sheet: &mut Sheet) {
         }
         i = close;
     }
+}
+
+/// Evaluate the supported subset of CSS feature queries. Unknown declarations
+/// and future query forms are false, so they cannot accidentally enable styles
+/// for a feature the layout engine does not implement.
+pub fn supports_matches(condition: &str) -> bool {
+    supports_condition(&condition.trim().to_ascii_lowercase()).unwrap_or(false)
+}
+
+fn supports_condition(s: &str) -> Option<bool> {
+    let s = s.trim();
+    if let Some(rest) = s.strip_prefix("not ") {
+        return Some(!supports_term(rest.trim())?);
+    }
+    let mut terms = Vec::new();
+    let mut operators = Vec::new();
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    let mut depth = 0i32;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => { depth -= 1; if depth < 0 { return None; } },
+            _ => {}
+        }
+        if depth == 0 && bytes[i].is_ascii_whitespace() {
+            let after_space = s[i..].trim_start();
+            let op = if after_space.starts_with("and ") { Some("and") }
+                else if after_space.starts_with("or ") { Some("or") } else { None };
+            if let Some(op) = op {
+                terms.push(s[start..i].trim());
+                operators.push(op);
+                i = s.len() - after_space.len() + op.len();
+                start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if depth != 0 { return None; }
+    terms.push(s[start..].trim());
+    if terms.iter().any(|t| t.is_empty()) { return None; }
+    if operators.is_empty() { return supports_term(s); }
+    if operators.iter().any(|op| *op != operators[0]) { return None; }
+    let values: Option<Vec<bool>> = terms.into_iter().map(supports_term).collect();
+    let values = values?;
+    Some(if operators[0] == "and" { values.into_iter().all(|v| v) } else { values.into_iter().any(|v| v) })
+}
+
+fn supports_term(s: &str) -> Option<bool> {
+    let inner = s.strip_prefix('(')?.strip_suffix(')')?.trim();
+    if inner.starts_with('(') || inner.starts_with("not ") { return supports_condition(inner); }
+    let (name, value) = inner.split_once(':')?;
+    let name = name.trim().to_ascii_lowercase();
+    let value = value.trim().to_ascii_lowercase();
+    if value.is_empty() || value.contains(';') { return None; }
+    Some(match name.as_str() {
+        // Only claim feature support where the renderer actually implements the
+        // value. In particular, grid currently falls back to block layout.
+        "display" => matches!(value.as_str(), "none" | "block" | "inline" | "inline-block" | "list-item" | "table" | "table-row" | "table-cell" | "flex" | "contents"),
+        "color" | "background-color" => crate::style::parse_color(&value).is_some(),
+        _ => false,
+    })
 }
 
 /// A media query list against a screen `vw` pixels wide.
