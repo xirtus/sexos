@@ -350,8 +350,8 @@ pub(crate) mod held {
 /// Direct reads (`w::READ_DIRECT`): the drive writes a file's blocks straight into the
 /// asking program's own memory. Files lends the program's buffer to SexDrive's IOMMU
 /// domain while the program waits for this answer (syscall 90 `OP_LEND_CLIENT`), sends
-/// one BLOCK_READ_DEVICE per run of side-by-side blocks (4 MiB each, 32 NVMe commands in
-/// flight), takes the loan back, and hands the program the blocks' checksums to check.
+/// one BLOCK_READ_DEVICE per run of side-by-side blocks (up to 4 MiB), takes the
+/// loan back, and hands the program the blocks' checksums to check.
 /// No copy in Files, none through the shared region, and one call per 32 MiB.
 pub(crate) mod direct {
     use super::{DiskFs, Fs, BLOCK};
@@ -363,6 +363,7 @@ pub(crate) mod direct {
     /// Read failures since start; after a few, direct reads stop until Files restarts.
     static mut FAILED: u32 = 0;
     static mut DONE: u64 = 0;
+    static mut RUNS: u64 = 0;
     static mut REFUSED: u32 = 0;
     static mut SPENT: [u64; 4] = [0; 4];
     pub fn ask(client: Option<u32>) { unsafe { ASKED = client; } }
@@ -402,12 +403,14 @@ pub(crate) mod direct {
         let t2 = tsc();
         let run_max = (sex_pdx::BLOCK_MAX_RUN / block) as usize;
         let (mut k, mut status) = (0usize, 0u64);
+        let mut runs = 0u64;
         while k < n && status == 0 {
             let mut end = k + 1;
             while end < n && end - k < run_max && map[end].0 == map[end - 1].0 + 1 { end += 1; }
             let at = fs.device().direct_offset(map[k].0).unwrap_or(u64::MAX);
             status = DiskFs::diskfs_block_call(sex_pdx::BLOCK_READ_DEVICE, at,
                 (end - k) as u64 * block, loan.device_address + k as u64 * block);
+            runs += 1;
             k = end;
         }
         let t3 = tsc();
@@ -420,16 +423,23 @@ pub(crate) mod direct {
             for (i, d) in [t1 - t0, t2 - t1, t3 - t2, t4 - t3].into_iter().enumerate() { s[i] = s[i].wrapping_add(d); }
         }
         if status != 0 { note_failure("read", status); return None; }
+        super::record_read_io(crate::page_cache::ReadOutcome {
+            device_calls: runs,
+            demand_device_bytes: n * BLOCK,
+            ..Default::default()
+        });
         data[..8].copy_from_slice(&w::DIRECT_DONE.to_le_bytes());
         data[8..16].copy_from_slice(&(n as u64 * block).to_le_bytes());
         for (j, (_, sum)) in map[..n].iter().enumerate() { data[16 + j * 8..24 + j * 8].copy_from_slice(&sum.to_le_bytes()); }
         unsafe {
             DONE += 1;
+            RUNS += runs;
             if DONE.is_power_of_two() {
-                // Megacycles so far: block map, lend, drive, give back.
+                // Megacycles and contiguous device runs so far.
                 let s = SPENT;
-                sex_pdx::serial_record!("[files.direct] reads={} bytes={} client={} map={} lend={} drive={} back={}",
-                    DONE, n as u64 * block, client, s[0] >> 20, s[1] >> 20, s[2] >> 20, s[3] >> 20);
+                let total_runs = RUNS;
+                sex_pdx::serial_record!("[files.direct] reads={} bytes={} client={} map={} lend={} drive={} back={} runs={}",
+                    DONE, n as u64 * block, client, s[0] >> 20, s[1] >> 20, s[2] >> 20, s[3] >> 20, total_runs);
             }
         }
         Some(n as u32)
