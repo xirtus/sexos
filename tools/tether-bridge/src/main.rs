@@ -2,7 +2,7 @@
 //! `tether-bridge`: Host-side Antigravity ACP + SexOS MCP bridge.
 //!
 //! Usage:
-//!   tether-bridge serve [--bind 0.0.0.0] [--port 7178] [--control-port 7179] [--pin 123456 | --no-auth] [--acp-cmd "agy acp" | --mock-acp]
+//!   tether-bridge serve [--bind 0.0.0.0] [--port 7178] [--control-port 7179] [--pin 123456 | --pin-file FILE | --no-auth] [--acp-cmd "agy acp" | --mock-acp]
 //!                       [--agent antigravity|claude|codex|deepseek] [--claude-cmd CMD] [--codex-cmd CMD] [--deepseek-cmd PATH] [--workdir DIR]
 //!   tether-bridge mcp [--control-port 7179] [--caller NAME]
 //!   tether-bridge status [--control-port 7179]
@@ -28,6 +28,7 @@ fn print_help() {
          Subcommands:\n\
            serve        Listen for SexOS `apps/tether` connections, bridge `agy acp`, and serve local MCP/CLI control\n\
                         --bind IP limits the listener (default 0.0.0.0)\n\
+                        --pin-file FILE reads a six-digit PIN without printing it\n\
                         --deepseek-cmd PATH selects the host Claude–DeepSeek launcher\n\
            mcp          Run MCP JSON-RPC 2.0 over stdio for any MCP agent (Claude Code, Antigravity/Gemini, Codex)\n\
            status       Query connected SexOS status from running `serve` daemon\n\
@@ -54,6 +55,7 @@ fn main() {
     let mut bind_ip = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
     let mut control_port = DEFAULT_CONTROL_PORT;
     let mut pin: Option<String> = None;
+    let mut pin_file: Option<String> = None;
     let mut no_auth = false;
     let mut mock_acp = false;
     let mut acp_cmd = vec![String::from("agy"), String::from("acp")];
@@ -86,6 +88,14 @@ fn main() {
             }
             "--pin" if i + 1 < args.len() => {
                 pin = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--pin-file" => {
+                let Some(path) = args.get(i + 1) else {
+                    eprintln!("tether-bridge: --pin-file requires a path");
+                    process::exit(1);
+                };
+                pin_file = Some(path.clone());
                 i += 2;
             }
             "--no-auth" => {
@@ -133,9 +143,21 @@ fn main() {
 
     let control_addr = format!("127.0.0.1:{}", control_port);
     let res = match args[0].as_str() {
-        "serve" => {
+        "serve" => (|| {
+            if pin_file.is_some() && (no_auth || pin.is_some()) {
+                return Err(String::from("Use --pin-file by itself for pairing."));
+            }
+            let show_pin = pin_file.is_none();
             let final_pin = if no_auth {
                 None
+            } else if let Some(path) = pin_file {
+                let value = std::fs::read_to_string(path)
+                    .map_err(|_| String::from("Could not read the pairing PIN file."))?;
+                let digits = value.trim();
+                if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(String::from("The pairing PIN file must contain six digits."));
+                }
+                Some(digits.to_owned())
             } else {
                 Some(pin.unwrap_or_else(bridge::generate_pin))
             };
@@ -150,8 +172,8 @@ fn main() {
                 codex_cmd,
                 deepseek_cmd,
                 workdir,
-            })
-        }
+            }, show_pin)
+        })(),
         "mcp" => mcp::run_mcp_stdio(&control_addr, &caller_name(caller.as_deref(), "mcp")),
         "status" => match bridge::control_call(&control_addr, "{\"method\":\"status\"}") {
             Ok(out) => {

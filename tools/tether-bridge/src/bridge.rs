@@ -1685,7 +1685,7 @@ pub fn handle_sexos_session(
     );
 }
 
-pub fn run_serve(mut cfg: BridgeConfig) -> Result<(), String> {
+pub fn run_serve(mut cfg: BridgeConfig, show_pin: bool) -> Result<(), String> {
     let key = lease::env_key()?.as_deref().and_then(FaxKey::parse);
     let state = BridgeState::with_fax_key(key);
     let listener = TcpListener::bind(&cfg.listen_addr).map_err(|e| e.to_string())?;
@@ -1695,7 +1695,11 @@ pub fn run_serve(mut cfg: BridgeConfig) -> Result<(), String> {
     eprintln!("tether-bridge v2 listening on {}", listener_addr);
     eprintln!("  control port : {} (for `tether-bridge mcp` & CLI)", cfg.control_addr);
     if let Some(pin) = &cfg.pin {
-        eprintln!("  pairing PIN  : {}  (enter in SexOS Tether app)", pin);
+        if show_pin {
+            eprintln!("  pairing PIN  : {}  (enter in SexOS Tether app)", pin);
+        } else {
+            eprintln!("  pairing PIN  : configured from file");
+        }
     } else {
         eprintln!("  pairing PIN  : DISABLED (--no-auth lab mode)");
     }
