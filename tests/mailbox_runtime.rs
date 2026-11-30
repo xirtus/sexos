@@ -110,6 +110,22 @@ fn setup() -> [&'static capability::ProtectionDomain; 3] {
     assert!(!mailbox::reply(10, 2), "one call, one answer");
     assert_eq!((client.inbox.waiting(), ANSWER_WAKES.load(Ordering::Relaxed)), (0, 1));
 }
+#[test] fn an_answered_caller_frees_its_entry_for_the_next() {
+    let _lock = SERIAL.lock().unwrap_or_else(|e| e.into_inner()); let [client, _, server] = setup();
+    // The server owes as many callers as it can hold, the client among them.
+    running(client, 301); mailbox::call(15, 0x40, 0, 0, 0).unwrap();
+    for caller in 1000..999 + inbox_impl::CALLERS as u32 { assert!(server.inbox.post([0x40, caller as u64, 0, 0, 0, 1], caller, || true)); }
+    assert!(server.inbox.take().is_some());
+    assert!(!server.inbox.post([0x40, 5000, 0, 0, 0, 1], 5000, || true), "every entry is taken");
+    // A delivered answer releases the client's entry; a failed one keeps it.
+    for value in 0..REPLIES as u64 { assert!(client.inbox.answer([1, 14, value, 0, 0, 1])); }
+    running(server, 777);
+    assert!(!mailbox::reply(10, 7), "no room in the client's answers");
+    assert!(!server.inbox.post([0x40, 5000, 0, 0, 0, 1], 5000, || true), "still owed: still the client's entry");
+    assert!(client.inbox.take().is_some());
+    assert!(mailbox::reply(10, 7));
+    assert!(server.inbox.post([0x40, 5000, 0, 0, 0, 1], 5000, || true));
+}
 #[test] fn a_domain_id_without_an_accepted_call_cannot_answer() {
     let _lock = SERIAL.lock().unwrap_or_else(|e| e.into_inner()); let [client, other, server] = setup();
     running(server, 777);

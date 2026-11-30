@@ -39,12 +39,17 @@ PY
   if [[ "$status" != 101 ]]; then cat "$TEST_DIR/mutant.log"; echo "[gate.reply_sender.negative] FAIL $5 status=$status"; exit 1; fi
 }
 # An obligation that is never spent must fail exact-once.
-mutant ipc_v2/inbox.rs '=> { entry.1 -= 1; true }' '=> { true }' ipc_v2_inbox each_accepted_call_permits_exactly_one_answer_to_its_caller
+mutant ipc_v2/inbox.rs '=> { entry.1 -= 1; entry.2 += 1; true }' '=> { entry.2 += 1; true }' ipc_v2_inbox each_accepted_call_permits_exactly_one_answer_to_its_caller
+# An entry given away while its answer is still on its way must fail the reservation.
+mutant ipc_v2/inbox.rs '=> { entry.1 -= 1; entry.2 += 1; true }' '=> { entry.1 -= 1; true }' ipc_v2_inbox an_answer_on_its_way_keeps_its_callers_entry
+# An entry never released after delivery must fail reuse.
+mutant ipc/mailbox.rs '    me.inbox.sent(target);
+' '' mailbox_runtime an_answered_caller_frees_its_entry_for_the_next
 # A call accepted while its receiver is down must fail the refusal.
 mutant ipc_v2/inbox.rs 'if !open() || state.messages.len == MESSAGES { return false; }' 'if state.messages.len == MESSAGES { return false; }' ipc_v2_inbox a_refused_call_is_neither_queued_nor_owed
 # An answer that found no room and is not owed again must fail the retry.
 mutant ipc/mailbox.rs '{ me.inbox.refund(target); return false; }' '{ return false; }' mailbox_runtime back_to_back_answers_queue_in_order_and_a_full_queue_keeps_them_owed
 # An answer stamped with the target instead of the sender must fail provenance.
 mutant ipc/mailbox.rs '[1, me.id as u64, value, 0, 0, task as u64]' '[1, target as u64, value, 0, 0, task as u64]' mailbox_runtime a_call_is_one_event_stamped_with_the_real_sender_and_one_answer_owed
-echo '[gate.reply_sender.negative] PASS mutants_rejected=4'
+echo '[gate.reply_sender.negative] PASS mutants_rejected=6'
 echo '[gate.reply_sender.result] PASS scope=production_mailbox_and_inbox_sender_retention_and_answer_obligations_not_hostile_containment'

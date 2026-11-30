@@ -69,7 +69,8 @@ fn run(ops: &[Op]) -> Result<(), TestCaseError> {
                 let event = [stamp, c as u64, 1, 2, 3, 4];
                 prop_assert_eq!(real.post(event, c, || open), model.post(event, c, open), "step {} {:?}", step, op);
             }
-            Op::Settle(c) => prop_assert_eq!(real.settle(c), model.settle(c), "step {} {:?}", step, op),
+            // An answer that is delivered: spent, then its entry released.
+            Op::Settle(c) => { let spent = real.settle(c); if spent { real.sent(c); } prop_assert_eq!(spent, model.settle(c), "step {} {:?}", step, op) },
             // The kernel refunds only what it just settled.
             Op::Refund(c) => if model.settle(c) { prop_assert!(real.settle(c)); real.refund(c); *model.owed.get_mut(&c).unwrap() += 1; },
             Op::Answer(from) => {

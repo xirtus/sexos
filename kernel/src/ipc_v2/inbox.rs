@@ -47,18 +47,23 @@ impl<const N: usize> Ring<N> {
 struct State {
     replies: Ring<REPLIES>,
     messages: Ring<MESSAGES>,
-    /// (caller, answers owed). An entry that owes nothing is anyone's to take.
-    owed: [(u32, u32); CALLERS],
+    /// (caller, answers owed, answers being sent). An entry that owes nothing and has
+    /// no answer on its way is anyone's to take.
+    owed: [(u32, u32, u32); CALLERS],
 }
 
 impl State {
-    /// The caller's entry, or else one that owes nothing, where it would go. None:
-    /// every entry owes another caller.
-    fn owed(&mut self, caller: u32) -> Option<&mut (u32, u32)> {
+    /// The caller's entry, or else a free one, where it would go. None: every entry
+    /// is another caller's.
+    fn owed(&mut self, caller: u32) -> Option<&mut (u32, u32, u32)> {
         let probe = |i: usize| (caller as usize + i) % CALLERS;
         let at = (0..CALLERS).map(probe).find(|&i| self.owed[i].0 == caller)
-            .or_else(|| (0..CALLERS).map(probe).find(|&i| self.owed[i].1 == 0))?;
+            .or_else(|| (0..CALLERS).map(probe).find(|&i| self.owed[i].1 == 0 && self.owed[i].2 == 0))?;
         Some(&mut self.owed[at])
+    }
+    /// The caller's entry while an answer to it is on its way (after `settle`).
+    fn sending(&mut self, caller: u32) -> Option<&mut (u32, u32, u32)> {
+        self.owed(caller).filter(|entry| entry.0 == caller && entry.2 != 0)
     }
 }
 
@@ -92,7 +97,7 @@ impl Default for Inbox {
 impl Inbox {
     pub const fn new() -> Self {
         Self { lock: AtomicBool::new(false), requests: AtomicU32::new(0), answers: AtomicU32::new(0),
-               state: UnsafeCell::new(State { replies: Ring::new(), messages: Ring::new(), owed: [(0, 0); CALLERS] }) }
+               state: UnsafeCell::new(State { replies: Ring::new(), messages: Ring::new(), owed: [(0, 0, 0); CALLERS] }) }
     }
 
     /// The lock, unless another core holds it (a timer path never waits for it).
@@ -118,7 +123,7 @@ impl Inbox {
         if caller != 0 {
             let Some(entry) = state.owed(caller) else { return false };
             let Some(count) = entry.1.checked_add(1) else { return false };
-            *entry = (caller, count);
+            *entry = (caller, count, entry.2);
         }
         state.messages.push(event);
         self.requests.fetch_add(1, Ordering::Release);
@@ -126,18 +131,27 @@ impl Inbox {
     }
 
     /// Spends one answer owed to `caller`, before it is sent. False: none is owed.
+    /// The entry stays this caller's until `sent` or `refund`, so a refund always has
+    /// its place even when every other entry is taken meanwhile.
     pub fn settle(&self, caller: u32) -> bool {
         let guard = self.lock();
         match guard.state().owed(caller) {
-            Some(entry) if caller != 0 && entry.0 == caller && entry.1 != 0 => { entry.1 -= 1; true }
+            Some(entry) if caller != 0 && entry.0 == caller && entry.1 != 0 => { entry.1 -= 1; entry.2 += 1; true }
             _ => false,
         }
     }
 
-    /// An answer `settle` spent could not be delivered: it is owed again.
+    /// The answer `settle` spent was delivered.
+    pub fn sent(&self, caller: u32) {
+        let guard = self.lock();
+        if let Some(entry) = guard.state().sending(caller) { entry.2 -= 1; }
+    }
+
+    /// The answer `settle` spent could not be delivered: it is owed again. (Nothing
+    /// is owed again once the owner's run ended in between: `clear`.)
     pub fn refund(&self, caller: u32) {
         let guard = self.lock();
-        if let Some(entry) = guard.state().owed(caller) { *entry = (caller, entry.1.saturating_add(1)); }
+        if let Some(entry) = guard.state().sending(caller) { entry.2 -= 1; entry.1 = entry.1.saturating_add(1); }
     }
 
     /// An answer arrives for this inbox's owner. False: no room, nothing queued.
@@ -196,7 +210,7 @@ impl Inbox {
         let dropped = (state.messages.len, state.replies.len);
         while state.messages.pop().is_some() {}
         while state.replies.pop().is_some() {}
-        state.owed = [(0, 0); CALLERS];
+        state.owed = [(0, 0, 0); CALLERS];
         self.requests.store(0, Ordering::Release);
         self.answers.store(0, Ordering::Release);
         dropped

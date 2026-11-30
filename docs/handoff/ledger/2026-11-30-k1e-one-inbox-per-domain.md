@@ -23,12 +23,15 @@
 - Behaviour changed for the better: an owed-answer entry that owes nothing is free for
   the next caller. The old credit table kept an entry until its owner restarted, so a
   service could be called by at most 128 distinct domains per run.
+- A caller's entry stays its own while an answer to it is being sent (`settle`, then `sent`
+  or `refund`), so an answer that finds no room is always owed again, also when every
+  other entry is taken in between (review finding on #951).
 - Service restart tells each caller still owed an answer exactly once with try-locks
   only (timer context), and asks again on the next tick when a lock is held.
-- Tests: `tests/ipc_v2_inbox.rs` (16), `tests/mailbox_runtime.rs` (11, the production
+- Tests: `tests/ipc_v2_inbox.rs` (17), `tests/mailbox_runtime.rs` (12, the production
   mailbox over doubles), `tests/model_inbox.rs` (proptest against reference queues), two
   Kani proofs in `tests/model_kani.rs` (`an_answer_needs_a_call`,
-  `one_call_one_answer_to_that_caller`), four compiled mutants in
+  `one_call_one_answer_to_that_caller`), six compiled mutants in
   `scripts/reply_sender_host_gate.sh`. Removed with their subject: `tests/reply_credit.rs`,
   `tests/model_reply_credit.rs`, `tests/reply_sender_runtime.rs`, and three phase tests
   that no gate built.

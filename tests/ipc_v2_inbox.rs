@@ -8,6 +8,8 @@ use inbox::{Inbox, CALLERS, MESSAGES, REPLIES};
 fn boxed() -> Box<Inbox> { Box::new(Inbox::new()) }
 fn request(kind: u64, from: u32) -> [u64; 6] { [kind, from as u64, 10, 20, 30, 900 + from as u64] }
 fn answer(from: u32, value: u64) -> [u64; 6] { [1, from as u64, value, 0, 0, 700 + from as u64] }
+/// One answer to `caller`, spent and delivered, as `mailbox::reply` does it.
+fn answered(inbox: &Inbox, caller: u32) -> bool { let spent = inbox.settle(caller); if spent { inbox.sent(caller); } spent }
 
 #[test]
 fn a_domain_id_without_a_call_is_owed_nothing() {
@@ -76,7 +78,7 @@ fn an_answered_callers_entry_is_free_for_the_next_caller() {
     for caller in 1..=4 * CALLERS as u32 {
         assert!(inbox.post(request(0x40, caller), caller, || true));
         assert_eq!(inbox.take(), Some(request(0x40, caller)));
-        assert!(inbox.settle(caller));
+        assert!(answered(&inbox, caller));
         assert!(!inbox.settle(caller));
     }
     // Callers that share a home entry keep separate counts.
@@ -84,6 +86,31 @@ fn an_answered_callers_entry_is_free_for_the_next_caller() {
     for caller in [a, b, b] { assert!(inbox.post(request(0x40, caller), caller, || true)); }
     assert!(inbox.settle(a) && !inbox.settle(a));
     assert!(inbox.settle(b) && inbox.settle(b) && !inbox.settle(b));
+}
+
+#[test]
+fn an_answer_on_its_way_keeps_its_callers_entry() {
+    // Every entry is taken, and one caller's last answer is spent but not yet
+    // delivered. A new caller is refused rather than given that entry, so an answer
+    // that finds no room is owed again and can still be sent.
+    let inbox = boxed();
+    for caller in 1..=CALLERS as u32 { assert!(inbox.post(request(0x40, caller), caller, || true)); }
+    assert!(inbox.settle(5));
+    assert!(!inbox.post(request(0x40, 9000), 9000, || true), "the entry is still caller 5's");
+    inbox.refund(5);
+    assert!(inbox.settle(5), "owed again");
+    inbox.sent(5);
+    assert!(!inbox.settle(5));
+    assert!(inbox.take().is_some());
+    assert!(inbox.post(request(0x40, 9000), 9000, || true), "delivered: the entry is free");
+    // A delivery or refund that follows no spent answer changes nothing.
+    inbox.sent(5); inbox.refund(5); inbox.sent(7777); inbox.refund(7777);
+    assert!(!inbox.settle(5) && !inbox.settle(7777));
+    // Nor does one that arrives after the owner's run ended.
+    assert!(inbox.settle(9000));
+    inbox.clear();
+    inbox.refund(9000);
+    assert!(!inbox.settle(9000));
 }
 
 #[test]
@@ -217,7 +244,7 @@ fn concurrent_callers_and_one_receiver_lose_nothing_and_owe_exactly_what_was_acc
     while taken < 4 * PER {
         match inbox.take() {
             // Each caller's requests arrive in the order it sent them.
-            Some(e) => { assert_eq!(e[2], next[e[1] as usize]); next[e[1] as usize] += 1; taken += 1; assert!(inbox.settle(e[1] as u32)); }
+            Some(e) => { assert_eq!(e[2], next[e[1] as usize]); next[e[1] as usize] += 1; taken += 1; assert!(answered(&inbox, e[1] as u32)); }
             None => std::thread::yield_now(),
         }
     }
