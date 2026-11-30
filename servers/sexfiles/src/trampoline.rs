@@ -20,6 +20,7 @@ pub extern "C" fn trampoline_main() {
     serial_println!("[sexfiles.trampoline.enter] ok=1");
     crate::restricted_runtime::initialize();
     crate::recording_runtime::initialize();
+    crate::fs_service::recover_bindings();
     assert!(crate::proof::run_memory_authority_negative_proof(),
         "SEXFILES_MEMORY_AUTHORITY_NEGATIVE_FAILED");
     // SLOT_STORAGE is statically assigned; no dynamic registration call is used here.
