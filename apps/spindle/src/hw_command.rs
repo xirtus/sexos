@@ -78,17 +78,29 @@ pub fn newest(text: &[u8], sb: &mut crate::Scrollback) {
     let mut last = [0u8; 256];
     let mut n = 0usize;
     let _ = walk(|line| { n = line.len().min(last.len()); last[..n].copy_from_slice(&line[..n]); }, Pick::Matching(text));
-    // Scrollback keeps 110 bytes a line: wrap at spaces so no counter is cut off.
-    let mut rest = &last[..n];
+    push_wrapped(&last[..n], false, sb);
+}
+const WRAP: usize = 100;
+/// Scrollback keeps 110 bytes a line: wrap at spaces so no counter is cut off. With
+/// `indent`, each continuation starts with two spaces, so a reader can join them again.
+fn push_wrapped(line: &[u8], indent: bool, sb: &mut crate::Scrollback) {
+    let mut rest = line;
+    let mut first = true;
     while !rest.is_empty() {
-        let mut cut = rest.len().min(WRAP);
+        let room = if first || !indent { WRAP } else { WRAP - 2 };
+        let mut cut = rest.len().min(room);
         if cut < rest.len() { if let Some(sp) = rest[..cut].iter().rposition(|&b| b == b' ') { if sp > 0 { cut = sp; } } }
-        sb.push(&rest[..cut]);
+        if first || !indent { sb.push(&rest[..cut]); }
+        else {
+            let mut out = [b' '; WRAP];
+            out[2..2 + cut].copy_from_slice(&rest[..cut]);
+            sb.push(&out[..2 + cut]);
+        }
+        first = false;
         rest = &rest[cut..];
         while let [b' ', r @ ..] = rest { rest = r; }
     }
 }
-const WRAP: usize = 100;
 
 /// Lines shown at most: the newest ones when more match.
 const SHOW: usize = 160;
@@ -119,7 +131,8 @@ pub fn command(args: &[u8], sb: &mut crate::Scrollback) {
     let _ = walk(|line| {
         if index >= skip {
             let n = line.len().min(LINE);
-            sb.push(&line[..n]);
+            // Long lines (counters after the first 110 bytes) wrap instead of being cut.
+            push_wrapped(line, true, sb);
             // Plain `hw` only (the gates read it): a filtered one's echo would fill the
             // log's newest part with copies and push out the lines asked about next.
             if matches!(pick, Pick::Hardware) {
