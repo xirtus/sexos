@@ -49,6 +49,12 @@ fn is_answer(m: &sex_pdx::PdxMessage) -> bool { m.type_id == 1 && (m.caller_pd =
 /// A message from Shell: keys, pointer, resizes and closes for the main task's window.
 fn is_shell(m: &sex_pdx::PdxMessage) -> bool { m.caller_pd == SHELL && !launch::is_event(m) && !restricted_status::is_event(m) }
 
+fn resize(m: &sex_pdx::PdxMessage) -> Option<(usize, usize)> {
+    if m.caller_pd != SHELL || m.type_id != 0x202 { return None; }
+    sex_pdx::pixel_region::resize_decode(m.arg0, m.arg1, m.arg2)
+        .map(|(w, h)| (w as usize, h as usize))
+}
+
 pub enum Event {
     Key(Key),
     /// A key pressed in this window went up (a modifier's too): the same key the press
@@ -360,11 +366,9 @@ impl Window {
         if m.caller_pd != SHELL { return None; }
         // Screen sharing answers wait for `screen_share::take`.
         if m.type_id == sex_pdx::screen_share::OP_SHARED { screen_share::receive(m); return None; }
-        if m.type_id == 0x202 {
-            if let Some((w, h)) = sex_pdx::pixel_region::resize_decode(m.arg0, m.arg1, m.arg2) {
-                self.size = (w as usize, h as usize);
-                return Some(Event::Resize { width: w as usize, height: h as usize });
-            }
+        if let Some((width, height)) = resize(m) {
+            self.size = (width, height);
+            return Some(Event::Resize { width, height });
         }
         if m.type_id == 0x202 {
             if let Some(p) = sex_pdx::app_pointer::Pointer::decode(m.arg0, m.arg1, m.arg2) { return Some(Event::Pointer(p)); }
@@ -380,6 +384,18 @@ impl Window {
         if m.type_id == 0x202 { return Key::decode(m.arg0, m.arg1, m.arg2).map(Event::Key); }
         None
     }
+    /// Frame acknowledgements and worker calls park raw Shell messages in the mailbox.
+    /// Park resizes there during foreground calls too, so an older parked viewport
+    /// cannot overwrite a later one after the call. The window size stays current
+    /// for callers that render immediately on return, before the next event poll.
+    fn event_while_waiting(&mut self, m: &sex_pdx::PdxMessage) -> Option<Event> {
+        if let Some(size) = resize(m) {
+            self.size = size;
+            mailbox::put(*m);
+            return None;
+        }
+        self.event(m)
+    }
     /// Process one already received message while the application multiplexes
     /// its own nonblocking protocols. Shell input keeps the usual authentication.
     pub fn receive(&mut self, message: &sex_pdx::PdxMessage) -> Option<Event> {
@@ -394,6 +410,24 @@ impl Window {
             if let Some(event) = self.poll() { return event; }
             let _ = sex_pdx::sys_wait_self_ticks(MAILBOX_LOOK_TICKS);
         }
+    }
+    /// Consume only this window's close request during a cancellable operation.
+    /// Leave input and service replies available to their normal consumers.
+    pub fn take_close(&mut self) -> bool {
+        if let Some(slot) = self.held.iter_mut().find(|slot| matches!(slot, Some(Event::Close))) {
+            slot.take();
+            return true;
+        }
+        let close = |m: &sex_pdx::PdxMessage| lifecycle::close_requested(
+            m.type_id, m.caller_pd, [m.arg0, m.arg1, m.arg2], self.target, self.task,
+        );
+        if mailbox::take(close).is_some() { return true; }
+        for _ in 0..16 {
+            let Some(m) = sex_pdx::pdx_try_listen_raw(0) else { break };
+            if close(&m) { return true; }
+            if !pages::told(&m) { mailbox::put(m); }
+        }
+        false
     }
     /// The next key or close if one is already waiting, otherwise `None` at once.
     /// Button-free pointer moves already queued behind one are folded into the newest, so a
@@ -834,7 +868,7 @@ pub mod clipboard {
                     end = sex_pdx::get_ticks().saturating_add(2_000);
                     continue;
                 }
-                if let Some(event) = window.event(&m) {
+                if let Some(event) = window.event_while_waiting(&m) {
                     let close = matches!(event, Event::Close);
                     if let Some(slot) = window.held.iter_mut().find(|e| e.is_none()) { *slot = Some(event); }
                     if close { return Err(Error::Shell); }
@@ -1107,7 +1141,7 @@ pub mod files {
             if sex_pdx::ipc_recv::is_peer_restarted(&m, FILES) { return Err(Restarted); }
             if is_answer(&m) { mailbox::put(m); continue; }
             match hold {
-                Some(window) => if let Some(event) = window.event(&m) {
+                Some(window) => if let Some(event) = window.event_while_waiting(&m) {
                     if let Some(slot) = window.held.iter_mut().find(|e| e.is_none()) { *slot = Some(event); }
                 },
                 None => if is_shell(&m) { mailbox::put(m) },
@@ -1668,7 +1702,7 @@ pub mod files {
             let end = sex_pdx::get_ticks().saturating_add(100);
             while sex_pdx::get_ticks() < end {
                 while let Some(m) = sex_pdx::pdx_try_listen_raw(0) {
-                    if let Some(event) = window.event(&m) {
+                    if let Some(event) = window.event_while_waiting(&m) {
                         let close = matches!(event, super::Event::Close);
                         if let Some(slot) = window.held.iter_mut().find(|e| e.is_none()) { *slot = Some(event); }
                         if close { return Err(w::DENIED); }
@@ -1896,7 +1930,7 @@ pub mod net {
                 return Ok((status, value));
             }
             match hold.as_deref_mut() {
-                Some(window) => if let Some(event) = window.event(&m) {
+                Some(window) => if let Some(event) = window.event_while_waiting(&m) {
                     if let Some(slot) = window.held.iter_mut().find(|e| e.is_none()) { *slot = Some(event); }
                 },
                 // Another task's answer, a key or a close: its owner looks in the mailbox.

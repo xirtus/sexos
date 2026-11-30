@@ -21,11 +21,13 @@
 
 extern crate alloc;
 mod brootlite;
+mod viewport;
 mod captions;
 mod encode_proof;
 mod kodi;
 mod library;
 mod thumb;
+mod torrent_file;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -71,9 +73,20 @@ impl Source for FileSource {
     }
 }
 
+const SWINGERS_STORAGE_ERROR: &str = "Swingers could not write the video. Check available disk space and file access.";
+
 /// An HTTP/HTTPS media stream read with byte-range requests (used for `swingers stream`
 /// at `http://127.0.0.1:8990/stream` and direct HTTP video links from BrootLite).
 struct HttpSource {
+    torrent: Option<torrent_file::TorrentFile>,
+    local_reads: u32,
+    ahead: alloc::collections::VecDeque<HttpPiece>,
+    pending: Option<RangeRead>,
+    previous: Option<HttpPiece>,
+    retry_prefetch_at: u64,
+    foreground_ranges: u32,
+    prefetched_ranges: u32,
+    storage_failed: alloc::rc::Rc<core::cell::Cell<bool>>,
     request_headers: sex_fetch::media_headers::MediaHeaders,
     window: *mut Window,
     url: alloc::string::String,
@@ -82,9 +95,43 @@ struct HttpSource {
     cache_at: u64,
 }
 
+const HTTP_AHEAD_PIECES: usize = 3;
+const HTTP_AHEAD_BYTES: usize = 512 * 1024;
+
+struct HttpPiece {
+    at: u64,
+    bytes: Vec<u8>,
+}
+
+impl HttpPiece {
+    fn read(&self, at: u64, out: &mut [u8]) -> Option<usize> {
+        let offset = usize::try_from(at.checked_sub(self.at)?).ok()?;
+        let data = self.bytes.get(offset..).filter(|data| !data.is_empty())?;
+        let n = data.len().min(out.len());
+        out[..n].copy_from_slice(&data[..n]);
+        Some(n)
+    }
+}
+
+struct RangeRead {
+    ex: sex_app::net::Exchange,
+    piece: HttpPiece,
+    end: u64,
+    /// A validated, identity-encoded response can be read before it finishes.
+    streaming: bool,
+}
+
 impl HttpSource {
-    fn open(window: &mut Window, url: &str, request_headers: sex_fetch::media_headers::MediaHeaders) -> Result<Self, alloc::string::String> {
+    fn open(window: &mut Window, url: &str, request_headers: sex_fetch::media_headers::MediaHeaders, torrent: Option<torrent_file::TorrentFile>) -> Result<Self, alloc::string::String> {
         let mut source = Self {
+            torrent, local_reads: 0,
+            ahead: Default::default(),
+            pending: None,
+            previous: None,
+            retry_prefetch_at: 0,
+            foreground_ranges: 0,
+            prefetched_ranges: 0,
+            storage_failed: Default::default(),
             request_headers,
             window,
             url: alloc::string::String::from(url),
@@ -95,10 +142,87 @@ impl HttpSource {
         // A signed media URL can permit GET only. The first piece is both the
         // probe and the decoder's initial data, including after a redirect.
         source.fetch_piece(0)?;
+        // Build a small lead before starting the playback clock. An origin that
+        // cannot prefetch must not delay opening beyond this startup allowance.
+        let began = sex_pdx::get_ticks();
+        while source.torrent.is_none() && source.len.is_some_and(|len| len > source.cache.len() as u64)
+            && source.ahead.is_empty() && sex_pdx::get_ticks().saturating_sub(began) < 2000 {
+            source.pump_ahead();
+            if source.pending.is_none() { break; }
+            let window = unsafe { &mut *source.window };
+            if window.take_close() { sex_pdx::task_finish(0); }
+            let _ = sex_pdx::sys_wait_self_ticks(1);
+        }
         Ok(source)
     }
 
+    fn cancel_ahead(&mut self) {
+        if let Some(mut pending) = self.pending.take() {
+            pending.ex.cancel(unsafe { &mut *self.window });
+        }
+        self.ahead.clear();
+    }
+
+    fn pump_ahead(&mut self) {
+        let Some(total) = self.len else { return };
+        if self.torrent.is_some() || self.storage_failed.get() || self.ahead.len() >= HTTP_AHEAD_PIECES { return; }
+        let now = sex_pdx::get_ticks();
+        let window = unsafe { &mut *self.window };
+        if self.pending.is_none() {
+            if now < self.retry_prefetch_at { return; }
+            let at = self.ahead.back().map_or(self.cache_at + self.cache.len() as u64, |p| p.at + p.bytes.len() as u64);
+            if at >= total { return; }
+            let end = at.saturating_add(HTTP_AHEAD_BYTES as u64 - 1).min(total - 1);
+            let range = alloc::format!("bytes={at}-{end}");
+            let result = self.request_headers.range_request(&self.url, &range, |req, cookie| {
+                sex_app::net::Exchange::start(window, req, cookie, HTTP_AHEAD_BYTES)
+            });
+            let Ok(ex) = result else { self.retry_prefetch_at = now + 500; return };
+            self.pending = Some(RangeRead { ex, piece: HttpPiece { at, bytes: Vec::new() }, end, streaming: false });
+        }
+        let mut next = self.pending.take().unwrap();
+        // One player turn may already have several packets ready. A short time
+        // budget keeps drawing and the audio ring fed even on fast loopback.
+        for _ in 0..8 {
+            let done = match next.ex.poll(window) {
+                Ok(done) => done,
+                Err(_) => { self.retry_prefetch_at = now + 500; return }
+            };
+            if !next.streaming {
+                if let Some(head) = next.ex.head() {
+                    let range = head.get("content-range").and_then(sex_fetch::pieces::content_range);
+                    let valid = head.status == 206 && range.is_some_and(|(first, last, len)| {
+                        first == next.piece.at && last == next.end && len.is_none_or(|n| n == total)
+                    });
+                    if !valid {
+                        next.ex.cancel(window);
+                        self.retry_prefetch_at = now + 500;
+                        return;
+                    }
+                    next.streaming = head.get("content-encoding").is_none_or(|e| e.eq_ignore_ascii_case("identity"))
+                        && head.get("content-length").and_then(|s| s.parse::<u64>().ok()) == Some(next.end - next.piece.at + 1);
+                }
+            }
+            if next.streaming && (done || next.ex.idle() == 0) { next.ex.stream(&mut next.piece.bytes); }
+            if done {
+                if !next.streaming {
+                    let Ok(resp) = next.ex.finish() else { self.retry_prefetch_at = now + 500; return };
+                    next.piece.bytes = resp.body;
+                }
+                if next.piece.bytes.len() as u64 == next.end - next.piece.at + 1 {
+                    self.prefetched_ranges += 1;
+                    self.ahead.push_back(next.piece);
+                } else { self.retry_prefetch_at = now + 500; }
+                return;
+            }
+            if next.ex.idle() != 0 || sex_pdx::get_ticks().saturating_sub(now) >= 2 { break; }
+        }
+        self.pending = Some(next);
+    }
+
     fn fetch_piece(&mut self, at: u64) -> Result<(), alloc::string::String> {
+
+        if self.storage_failed.get() { return Err(SWINGERS_STORAGE_ERROR.into()); }
         let local = self.url.starts_with("http://127.0.0.1:") || self.url.starts_with("http://localhost:");
         let swingers = local && sex_fetch::Url::parse(&self.url).is_ok_and(|u| u.path() == "/stream");
         let deadline = sex_pdx::get_ticks().saturating_add(90_000);
@@ -111,15 +235,33 @@ impl HttpSource {
         let window = unsafe { &mut *self.window };
         let mut attempt = 0;
         while if swingers { sex_pdx::get_ticks() < deadline } else { attempt < attempts } {
-            if let Some(Event::Close) = window.poll() { sex_pdx::task_finish(0); }
-            let reply = self.request_headers.range_request(&self.url, &range, |req, cookie| {
+            if window.take_close() { sex_pdx::task_finish(0); }
+            if let Some(torrent) = &self.torrent {
+                let available = torrent.available(at);
+                if available > 0 {
+                    self.cache.resize(available.min(CACHE as u64) as usize, 0);
+                    if let Ok(n) = files::read_at(window, &torrent.path, at, &mut self.cache) {
+                        if n == self.cache.len() {
+                            self.cache_at = at;
+                            self.local_reads += 1;
+                            return Ok(());
+                        }
+                    }
+                    self.cache.clear();
+                    self.torrent = None;
+                }
+            }
+            let receipt = self.torrent.is_some();
+            let url = self.torrent.as_ref().map_or(self.url.as_str(), |t| t.ready_url.as_str());
+            if !receipt { self.foreground_ranges += 1; }
+            let reply = self.request_headers.range_request(url, &range, |req, cookie| {
                 if !swingers { return sex_app::net::request(window, req, cookie, CACHE + 64 * 1024); }
                 let mut headers = req.headers.to_vec();
                 headers.push(("X-Swingers-Report-Wait", "1"));
                 let req = sex_fetch::Request { headers: &headers, ..*req };
-                let mut exchange = sex_app::net::Exchange::start(window, &req, cookie, CACHE + 64 * 1024)?;
+                let mut exchange = sex_app::net::Exchange::start(window, &req, cookie, if receipt { sex_pdx::fs::PATH_BYTES + 64 } else { CACHE + 64 * 1024 })?;
                 loop {
-                    if let Some(Event::Close) = window.poll() {
+                    if window.take_close() {
                         exchange.cancel(window);
                         sex_pdx::task_finish(0);
                     }
@@ -133,6 +275,16 @@ impl HttpSource {
                 }
             });
             match reply {
+                Ok(resp) if receipt && resp.head.status == 200 => {
+                    let total = self.torrent.as_mut().and_then(|t| t.accept(&resp.body, at, self.len, sex_pdx::fs::PATH_BYTES));
+                    if let Some(total) = total { self.len = Some(total); } else { self.torrent = None; }
+                    continue;
+                }
+                Ok(ref resp) if receipt && !matches!(resp.head.status, 503 | 507) => {
+                    self.torrent = None;
+                    continue;
+                }
+                Err(_) if receipt => { self.torrent = None; continue; }
                 Ok(resp) if resp.head.is_redirect() => {
                     if redirects >= 6 { return Err("Too many stream redirects.".into()); }
                     let next = resp.head.get("location").and_then(|loc| sex_fetch::join(&self.url, loc))
@@ -171,6 +323,10 @@ impl HttpSource {
                     self.cache.clear();
                     return Ok(());
                 }
+                Ok(resp) if swingers && resp.head.status == 507 => {
+                    self.storage_failed.set(true);
+                    return Err(SWINGERS_STORAGE_ERROR.into());
+                }
                 Ok(resp) if swingers && resp.head.status == 503 => {
                     let stage = match resp.head.get("x-swingers-wait") {
                         Some("pieces") => "pieces",
@@ -207,13 +363,48 @@ impl HttpSource {
     }
 }
 
+impl Drop for HttpSource {
+    fn drop(&mut self) {
+        self.cancel_ahead();
+        sex_pdx::serial_record!("[play.http.ranges] foreground={} prefetched={} local_reads={}", self.foreground_ranges, self.prefetched_ranges, self.local_reads);
+    }
+}
+
 impl Source for HttpSource {
+    fn poll(&mut self) -> bool {
+        self.pump_ahead();
+        self.pending.is_some()
+    }
+
     fn len(&self) -> Option<u64> { self.len }
     fn read_at(&mut self, at: u64, out: &mut [u8]) -> Option<usize> {
         if self.len.is_some_and(|total| at >= total) { return Some(0); }
         if at < self.cache_at || at - self.cache_at >= self.cache.len() as u64 {
-            self.fetch_piece(at).ok()?;
-            if self.len.is_some_and(|total| at >= total) { return Some(0); }
+            if let Some(n) = self.previous.as_ref().and_then(|p| p.read(at, out)) { return Some(n); }
+            loop {
+                if let Some(i) = self.ahead.iter().position(|p| at >= p.at && at - p.at < p.bytes.len() as u64) {
+                    let p = self.ahead.drain(..=i).last()?;
+                    self.previous = Some(HttpPiece { at: self.cache_at, bytes: core::mem::replace(&mut self.cache, p.bytes) });
+                    self.cache_at = p.at;
+                    break;
+                }
+                let Some(pending) = self.pending.as_ref() else { break };
+                if let Some(n) = pending.piece.read(at, out) { return Some(n); }
+                if at < pending.piece.at || at > pending.end { break; }
+                // Keep the request already in flight. Even at the buffer edge,
+                // the decoder can consume the first returned packet immediately.
+                self.pump_ahead();
+                let window = unsafe { &mut *self.window };
+                if window.take_close() { sex_pdx::task_finish(0); }
+                if self.pending.as_ref().is_some_and(|p| p.ex.idle() > 0) { let _ = sex_pdx::sys_wait_self_ticks(1); }
+            }
+            if at < self.cache_at || at - self.cache_at >= self.cache.len() as u64 {
+                self.cancel_ahead();
+                self.previous = Some(HttpPiece { at: self.cache_at, bytes: core::mem::take(&mut self.cache) });
+                self.fetch_piece(at).ok()?;
+                if self.len.is_some_and(|total| at >= total) { return Some(0); }
+                self.pump_ahead();
+            }
         }
         let bytes = self.cache.get((at - self.cache_at) as usize..)?;
         let n = out.len().min(bytes.len());
@@ -411,9 +602,11 @@ enum Outcome { Ended, Next, Previous, Closed }
 /// (state, time, place in the playlist, speed) for a moment after each key and while
 /// paused.
 struct Ui {
+    viewport: viewport::Viewport,
     subs: Option<Subs>,
     controls: Option<captions::Painter>,
     controls_until: u64,
+    controls_hovered: bool,
     /// This item and how many there are.
     item: (usize, usize),
     /// The time shown last, so a paused picture is drawn again only when it changes.
@@ -510,13 +703,34 @@ fn clock(out: &mut alloc::string::String, ms: u64) {
     else { let _ = write!(out, "{}:{:02}", s / 60, s % 60); }
 }
 
+fn display_aspect(player: &Player) -> (u64, u64) {
+    let info = player.info();
+    (u64::from(info.width) * u64::from(info.sample_aspect.0), u64::from(info.height) * u64::from(info.sample_aspect.1))
+}
+
+struct Still {
+    pixels: Vec<u32>,
+    size: (usize, usize),
+    aspect: (u64, u64),
+}
+
+impl Still {
+    fn show(&self, window: &mut Window) {
+        let (w, h) = window.size();
+        if viewport::Viewport::default().draw(window.frame(w,h), (w,h), &self.pixels, self.size, self.aspect) {
+            window.show_frame(w,h);
+        }
+    }
+}
+
 /// The current picture with subtitles and controls over it.
 fn present(window: &mut Window, player: &mut Player, ui: &mut Ui, at_ms: i64) {
-    let (w, h) = player.size();
-    if w == 0 || player.picture().len() < w * h { return; }
-    // Every pixel is the new picture: no need to carry the last frame over.
-    window.frame(w, h).copy_from_slice(player.picture());
-    let showing = player.paused() || sex_pdx::get_ticks() < ui.controls_until;
+    let (w, h) = window.size();
+    let pixels = window.frame(w, h);
+    if !ui.viewport.draw(pixels, (w, h), player.picture(), player.size(), display_aspect(player)) {
+        return;
+    }
+    let showing = player.paused() || ui.controls_hovered || sex_pdx::get_ticks() < ui.controls_until;
     // Captions sit above the controls band while it shows, never under it.
     let reserve = match (ui.controls.as_ref(), showing) { (Some(c), true) => c.controls_band(h), _ => 0 };
     if let Some(s) = ui.subs.as_mut().filter(|s| s.on) {
@@ -526,7 +740,7 @@ fn present(window: &mut Window, player: &mut Player, ui: &mut Ui, at_ms: i64) {
             sex_pdx::serial_record!("[play.caption] at_ms={} text={}", at_ms, text.replace('\n', " / "));
             s.painter.shown.clone_from(&text);
         }
-        s.painter.draw(&mut window.pixels()[..w * h], w, h, &text, reserve);
+        s.painter.draw(pixels, w, h, &text, reserve);
         s.text = text;
     }
     if let (Some(c), true) = (ui.controls.as_mut(), showing) {
@@ -539,7 +753,7 @@ fn present(window: &mut Window, player: &mut Player, ui: &mut Ui, at_ms: i64) {
         if ui.item.1 > 1 { let _ = write!(text, "   {} of {}", ui.item.0 + 1, ui.item.1); }
         if player.speed() != 100 { let _ = write!(text, "   {}%", player.speed()); }
         let progress = if total > 0 { (at_ms.max(0) as u64).min(total) * 1000 / total } else { 0 };
-        c.controls(&mut window.pixels()[..w * h], w, h, &text, progress as u32);
+        c.controls(pixels, w, h, &text, progress as u32, player.paused());
         if text != c.shown {
             sex_pdx::serial_record!("[play.controls] text={}", text);
             c.shown = text;
@@ -552,17 +766,55 @@ fn present(window: &mut Window, player: &mut Player, ui: &mut Ui, at_ms: i64) {
             sex_pdx::serial_record!("[qupid.card] at_ms={} text={}", at_ms, text.replace('\n', " / "));
             c.shown.clone_from(&text);
         }
-        if !text.is_empty() { c.card(&mut window.pixels()[..w * h], w, h, &text); }
+        if !text.is_empty() { c.card(pixels, w, h, &text); }
     }
     ui.drawn_ms = at_ms;
-    window.show_pixels(w, h);
+    window.show_frame(w, h);
+}
+
+fn toggle_pause(player: &mut Player) {
+    if player.paused() { player.play() } else { player.pause() }
+    sex_pdx::serial_record!("[play.paused] {}", player.paused() as u8);
 }
 
 /// Handles keys and close; an outcome when this item is done.
 fn keys(window: &mut Window, player: &mut Player, ui: &mut Ui) -> Option<Outcome> {
     let mut any = false;
+    let mut resized = false;
     while let Some(e) = window.poll() {
         match e {
+            Event::Resize { .. } => resized = true,
+            Event::Pointer(p) => {
+                use sex_pdx::app_pointer::Kind;
+                if p.kind == Kind::Leave {
+                    ui.controls_hovered = false;
+                    continue;
+                }
+                let (w, h) = window.size();
+                ui.controls_hovered = p.x >= 0 && p.y >= 0 && (p.x as usize) < w && (p.y as usize) < h
+                    && ui.controls.as_ref().is_some_and(|c| p.y as usize >= h.saturating_sub(c.controls_band(h)));
+                let now = sex_pdx::get_ticks();
+                let hidden = !player.paused() && now >= ui.controls_until;
+                ui.controls_until = now + CONTROLS_MS;
+                any |= hidden;
+                if p.kind == (Kind::Down { button: 0 }) {
+                    if let Some(c) = &ui.controls {
+                        match c.control_hit(w, h, p.x, p.y) {
+                            Some(captions::Control::Toggle) => {
+                                toggle_pause(player);
+                                any = true;
+                            }
+                            Some(captions::Control::Seek(permille)) if player.duration_ms() > 0 => {
+                                let to = player.duration_ms().saturating_mul(permille as u64) / 1000;
+                                sex_pdx::serial_record!("[play.seek] to_ms={}", to);
+                                player.seek(to);
+                                any = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
             Event::Close => return Some(Outcome::Closed),
             Event::Key(k) => {
                 any = true;
@@ -599,8 +851,7 @@ fn keys(window: &mut Window, player: &mut Player, ui: &mut Ui) -> Option<Outcome
                         ui.effects.boost_percent, ui.effects.preset.id(), ui.effects.bass_db, ui.effects.voice_db, ui.effects.treble_db, ui.effects.dialogue_drc as u8);
                 }
                 57 | 37 | sex_pdx::app_key::KEY_PLAY_PAUSE => {
-                    if player.paused() { player.play() } else { player.pause() }
-                    sex_pdx::serial_record!("[play.paused] {}", player.paused() as u8);
+                    toggle_pause(player);
                 }
                 0x69 | 0x6a | 36 | 38 => {
                     let by = if k.code == 0x6a || k.code == 38 { SEEK_MS } else { -SEEK_MS };
@@ -702,17 +953,19 @@ fn keys(window: &mut Window, player: &mut Player, ui: &mut Ui) -> Option<Outcome
     }
     if any {
         ui.controls_until = sex_pdx::get_ticks() + CONTROLS_MS;
+    }
+    if any || resized {
         let at = player.time_ms();
         present(window, player, ui, at);
     }
     None
 }
 
-struct Played { pictures: u32, sound_frames: u64, outcome: Outcome, at_ms: i64, duration_ms: u64 }
+struct Played { still: Option<Still>, pictures: u32, sound_frames: u64, outcome: Outcome, at_ms: i64, duration_ms: u64 }
 
 /// Plays the stream from `start_ms`; returns what was shown and heard and how it
 /// ended, or FFmpeg's error. `progress` is called now and then with the time, to save it.
-fn play(window: &mut Window, src: Box<dyn Source>, ui: &mut Ui, start_ms: u64, progress: &mut dyn FnMut(&mut Window, u64, u64)) -> Result<Played, sex_media::Error> {
+fn play(window: &mut Window, src: Box<dyn Source>, ui: &mut Ui, start_ms: u64, final_item: bool, progress: &mut dyn FnMut(&mut Window, u64, u64)) -> Result<Played, sex_media::Error> {
     let dec = Decoder::open(src)?;
     let info = dec.info.clone();
     let (w, h) = sex_media::fit(info.width as usize, info.height as usize, MAX_W, MAX_H);
@@ -784,6 +1037,7 @@ fn play(window: &mut Window, src: Box<dyn Source>, ui: &mut Ui, start_ms: u64, p
         }
         match player.step() {
             Step::Picture { n, at_ms } => {
+                if n == 0 { ui.controls_until = sex_pdx::get_ticks() + CONTROLS_MS; }
                 // Display still reads the other page: drop this picture rather than
                 // hold up decoding and sound until it is done.
                 if window.ready() { present(window, &mut player, ui, at_ms); }
@@ -799,7 +1053,14 @@ fn play(window: &mut Window, src: Box<dyn Source>, ui: &mut Ui, start_ms: u64, p
                     sex_pdx::serial_record!("[play.frame] n={} at_ms={} hash={:016x} probe={:06x}", n, at_ms, hash, px[(h / 2) * w + 3 * w / 4] & 0xFF_FFFF);
                 }
             }
-            Step::Wait { ms } => { let _ = sex_pdx::sys_wait_self_ticks(ms.clamp(1, 16)); }
+            Step::Wait { ms } => {
+                let until = sex_pdx::get_ticks().saturating_add(ms.clamp(1, 16));
+                while sex_pdx::get_ticks() < until {
+                    let pending = player.poll_sources();
+                    let left = until.saturating_sub(sex_pdx::get_ticks());
+                    if left > 0 { let _ = sex_pdx::sys_wait_self_ticks(if pending { 1 } else { left }); }
+                }
+            }
             Step::Paused => {
                 // Controls fade a moment after the last key even while paused.
                 let _ = sex_pdx::sys_wait_self_ticks(30);
@@ -819,7 +1080,10 @@ fn play(window: &mut Window, src: Box<dyn Source>, ui: &mut Ui, start_ms: u64, p
         sex_pdx::serial_record!("[play.done] frames={} ms={} w={} h={} sound_frames={} played={} late_ms={}",
             player.shown, ms, w, h, player.heard, player.played(), player.late_ms);
     }
-    Ok(Played { pictures: player.shown, sound_frames: player.heard, outcome, at_ms, duration_ms: player.duration_ms() })
+    let still = (final_item && outcome == Outcome::Ended && !player.picture().is_empty()).then(|| Still {
+        pixels: player.picture().to_vec(), size: player.size(), aspect: display_aspect(&player),
+    });
+    Ok(Played { still, pictures: player.shown, sound_frames: player.heard, outcome, at_ms, duration_ms: player.duration_ms() })
 }
 
 /// Where each video was left, in Play's own folder: "ms<TAB>path" lines, newest first.
@@ -864,7 +1128,8 @@ fn is_subtitles(w: &[u8]) -> bool {
 }
 
 /// Plays the playlist: each video, with the subtitle file named right after it.
-fn playlist(window: &mut Window, words: &[&[u8]], headers: &sex_fetch::media_headers::MediaHeaders) {
+fn playlist(window: &mut Window, words: &[&[u8]], headers: &sex_fetch::media_headers::MediaHeaders, torrent_dir: Option<&[u8]>) -> Option<Still> {
+    let mut still = None;
     let mut items: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
     for w in words.iter().copied().filter(|w| !w.starts_with(b"--")) {
         match items.last_mut() {
@@ -872,9 +1137,9 @@ fn playlist(window: &mut Window, words: &[&[u8]], headers: &sex_fetch::media_hea
             _ => items.push((w.to_vec(), None)),
         }
     }
-    if items.is_empty() { return fail(window, b"Usage: run qupid @VIDEO.mp4 [@SUBTITLES.srt] [@MORE.mp4 ...], or run qupid --library @FOLDER"); }
+    if items.is_empty() { fail(window, b"Usage: run qupid @VIDEO.mp4 [@SUBTITLES.srt] [@MORE.mp4 ...], or run qupid --library @FOLDER"); return None; }
     let mut resume = Resume::load(window);
-    let mut ui = Ui { subs: None, controls: captions::Painter::new(), controls_until: 0, item: (0, items.len()), drawn_ms: 0,
+    let mut ui = Ui { viewport: Default::default(), subs: None, controls: captions::Painter::new(), controls_until: 0, controls_hovered: false, item: (0, items.len()), drawn_ms: 0,
         chapters: Vec::new(), segments: Vec::new(), card: captions::Painter::new(), chapter_list_until: 0, muted: false,
         next_label: None, up_next: None, up_next_left: None, sound_menu: None, effects: AudioDspConfig::default() };
     let mut i = 0usize;
@@ -891,11 +1156,14 @@ fn playlist(window: &mut Window, words: &[&[u8]], headers: &sex_fetch::media_hea
         let label = core::str::from_utf8(path).unwrap_or("?");
         let is_http = sex_fetch::is_http_url(label);
         sex_pdx::serial_record!("[play.item] n={} of={} file={}", i, items.len(), if is_http { "(web stream)" } else { label });
+        let mut stream_storage_failed = None;
         let (src, start): (Box<dyn Source>, u64) = if is_http {
             say(window, b"Buffering stream...");
             let url = core::str::from_utf8(path).unwrap_or("");
-            match HttpSource::open(window, url, if i == 0 { headers.clone() } else { Default::default() }) {
+            let torrent = torrent_dir.and_then(|dir| torrent_file::TorrentFile::new(dir, url));
+            match HttpSource::open(window, url, if i == 0 { headers.clone() } else { Default::default() }, torrent) {
                 Ok(hs) => {
+                    stream_storage_failed = Some(hs.storage_failed.clone());
                     ui.subs = None;
                     (Box::new(hs), 0)
                 }
@@ -930,8 +1198,12 @@ fn playlist(window: &mut Window, words: &[&[u8]], headers: &sex_fetch::media_hea
                 unsafe { (*rp).set(w, path, at, total) }
             }
         };
-        match play(unsafe { &mut *wp }, src, &mut ui, start, &mut save) {
+        match play(unsafe { &mut *wp }, src, &mut ui, start, i + 1 == items.len(), &mut save) {
+            _ if stream_storage_failed.is_some_and(|failed| failed.get()) => {
+                fail(window, SWINGERS_STORAGE_ERROR.as_bytes());
+            }
             Ok(p) => {
+                still = p.still;
                 // Where it was left; an item played to its end starts afresh next time.
                 let at = if p.outcome == Outcome::Ended { 0 } else { p.at_ms.max(0) as u64 };
                 if !is_http { resume.set(window, path, at, p.duration_ms); }
@@ -953,7 +1225,9 @@ fn playlist(window: &mut Window, words: &[&[u8]], headers: &sex_fetch::media_hea
         }
         i += 1;
     }
+    if let Some(last) = &still { last.show(window); }
     sex_pdx::serial_record!("[play.playlist.done] items={}", items.len());
+    still
 }
 
 /// How the "Up next" card names an item: its episode ("S01E04"), else its file name.
@@ -1118,6 +1392,7 @@ pub extern "C" fn _start() -> ! {
     if words.is_empty() { library::run(&mut window, &[]); }
     if words.first() == Some(&&b"--library"[..]) { library::run(&mut window, &words[1..]); }
     if matches!(words.first().copied(), Some(b"--addons" | b"--add-repo" | b"--graft" | b"--install")) { kodi::run(&mut window, &words); }
+    let mut still = None;
     let file = if words.first() == Some(&&b"--encode-proof"[..]) {
         match encode_proof::run(&mut window, words.get(1).copied().unwrap_or(b"")) {
             Ok(()) => say(&mut window, b"Synthetic encoder proof saved. This is not a desktop recording."),
@@ -1127,6 +1402,13 @@ pub extern "C" fn _start() -> ! {
     } else if words.first() == Some(&&b"--listen"[..]) {
         listen(&mut window, number(words.get(1)).unwrap_or(2));
         None
+    } else if words.first().copied() == Some(b"--torrent-dir") {
+        if let [_, dir, url] = words.as_slice() {
+            if core::str::from_utf8(url).ok().and_then(|url| torrent_file::TorrentFile::new(dir, url)).is_some() {
+                still = playlist(&mut window, &[url], &Default::default(), Some(dir));
+            } else { fail(&mut window, b"Invalid torrent directory or stream address."); }
+        } else { fail(&mut window, b"Missing torrent directory or stream address."); }
+        None
     } else if matches!(words.first().copied(), Some(b"--url-file" | b"--request-file")) {
         let path = words.get(1).copied().unwrap_or(b"");
         let url = read_stream_url(&mut window, path, words.first().copied() == Some(b"--request-file"));
@@ -1134,7 +1416,7 @@ pub extern "C" fn _start() -> ! {
             let _ = files::remove(&mut window, path);
         }
         match url {
-            Ok((url, headers)) => playlist(&mut window, &[url.as_bytes()], &headers),
+            Ok((url, headers)) => still = playlist(&mut window, &[url.as_bytes()], &headers, None),
             Err(why) => fail(&mut window, why),
         }
         None
@@ -1143,11 +1425,15 @@ pub extern "C" fn _start() -> ! {
             words.get(3) == Some(&&b"live"[..]));
         None
     } else { words.first().map(|f| f.to_vec()) };
-    if file.is_some() { playlist(&mut window, &words, &Default::default()); }
+    if file.is_some() { still = playlist(&mut window, &words, &Default::default(), None); }
     else if !words.first().is_some_and(|w| w.starts_with(b"--")) { fail(&mut window, b"Usage: run qupid @VIDEO.mp4 [@SUBTITLES.srt] [@MORE.mp4 ...], or run qupid --library @FOLDER"); }
     sex_pdx::serial_record!("[play.ready] target={} task={}", window.target, window.task);
     loop {
-        if let Event::Close = window.next() {
+        let event = window.next();
+        if matches!(event, Event::Resize { .. }) {
+            if let Some(last) = &still { last.show(&mut window); }
+        }
+        if let Event::Close = event {
             sex_pdx::serial_record!("[play.closed] target={} task={}", window.target, window.task);
             window.close()
         }

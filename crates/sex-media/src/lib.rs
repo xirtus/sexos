@@ -65,6 +65,8 @@ pub struct Info {
     /// 0 when there are no pictures.
     pub width: u32,
     pub height: u32,
+    /// Width and height of one sample, or 1:1 for square pixels.
+    pub sample_aspect: (u32, u32),
     /// Pictures per second, as a fraction; 0/0 when unknown.
     pub fps: (u32, u32),
     /// 0 when unknown.
@@ -122,6 +124,8 @@ mod ffi {
         pub channels: c_int,
         pub audio_codec: [c_char; 16],
         pub format: [c_char; 16],
+        pub sar_num: c_int,
+        pub sar_den: c_int,
     }
     pub type ReadFn = unsafe extern "C" fn(*mut c_void, *mut u8, c_int) -> c_int;
     pub type SeekFn = unsafe extern "C" fn(*mut c_void, i64, c_int) -> i64;
@@ -253,6 +257,7 @@ impl Decoder {
         let info = Info {
             width: pos(raw.width),
             height: pos(raw.height),
+            sample_aspect: if raw.sar_num > 0 && raw.sar_den > 0 { (raw.sar_num as u32, raw.sar_den as u32) } else { (1, 1) },
             fps: if raw.fps_num > 0 && raw.fps_den > 0 { (raw.fps_num as u32, raw.fps_den as u32) } else { (0, 0) },
             duration_ms: raw.duration_ms.max(0) as u64,
             video_codec: name(&raw.codec),
@@ -469,6 +474,7 @@ struct Clock {
     /// Ticks when PLAYED last moved, and what it read then.
     moved: u64,
     last_played: u64,
+    had_pending: bool,
     /// The sound clock reads `base_ms` when the ring's PLAYED reaches `played_base`.
     started: bool,
     base_ms: i64,
@@ -490,14 +496,19 @@ pub enum Silence {
 }
 
 impl Clock {
-    fn new() -> Clock {
-        let t = sex_pdx::get_ticks();
-        Clock { moved: t, last_played: 0, started: false, base_ms: 0, played_base: 0, last_ms: 0, last_tick: t, paused: false, speed: 100 }
+    fn new(t: u64) -> Clock {
+        Clock { moved: t, last_played: 0, had_pending: false, started: false, base_ms: 0, played_base: 0, last_ms: 0, last_tick: t, paused: false, speed: 100 }
     }
 
     /// Media time now, in ms. It never goes backwards, except by `set`.
     fn now(&mut self, sound: &mut Option<Sound>) -> (i64, Option<Silence>) {
-        let ticks = sex_pdx::get_ticks();
+        let counters = sound.as_ref().map(|s| (s.played_total(), s.written_total()));
+        let sample = self.sample(sex_pdx::get_ticks(), counters);
+        if sample.1.is_some() { *sound = None; }
+        sample
+    }
+
+    fn sample(&mut self, ticks: u64, counters: Option<(u64, u64)>) -> (i64, Option<Silence>) {
         if self.paused {
             self.last_tick = ticks;
             self.moved = ticks;
@@ -505,23 +516,25 @@ impl Clock {
         }
         let mut at = self.last_ms + ((ticks - self.last_tick) * self.speed as u64 / 100) as i64;
         let mut silence = None;
-        if let (Some(s), true) = (sound.as_ref(), self.started) {
-            let played = s.played_total();
-            if played != self.last_played {
-                self.last_played = played;
+        if let (Some((played, written)), true) = (counters, self.started) {
+            let advanced = played != self.last_played;
+            let pending = written.saturating_sub(played);
+            if advanced || (pending > 0 && !self.had_pending) {
                 self.moved = ticks;
             }
-            let pending = s.written_total().saturating_sub(played);
+            self.last_played = played;
+            self.had_pending = pending > 0;
+            let heard = self.base_ms + (played.saturating_sub(self.played_base) * 1000 / RATE as u64) as i64;
             if pending > 0 && ticks.saturating_sub(self.moved) > 750 {
                 silence = Some(Silence::Stalled { played, pending });
             } else if pending > 0 {
-                let heard = self.base_ms + (played.saturating_sub(self.played_base) * 1000 / RATE as u64) as i64;
                 at = heard + (((ticks - self.moved) * self.speed as u64 / 100) as i64).min(43 * self.speed as i64 / 100);
+            } else if advanced {
+                // The ring drained between observations, possibly while a source read
+                // blocked. Count only frames actually heard during that interval.
+                at = heard;
             }
-            // With nothing queued (before the first sound, or a gap), ticks carry on.
-        }
-        if silence.is_some() {
-            *sound = None;
+            // Subsequent empty samples continue on ticks (sound gaps and video-only tails).
         }
         let at = at.max(self.last_ms);
         self.last_ms = at;
@@ -534,6 +547,34 @@ impl Clock {
         self.last_ms = ms;
         self.last_tick = sex_pdx::get_ticks();
         self.started = false;
+        self.had_pending = false;
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::{Clock, Silence};
+
+    #[test]
+    fn drained_ring_does_not_charge_a_blocked_read_to_media_time() {
+        let mut clock = Clock::new(0);
+        clock.started = true;
+        assert_eq!(clock.sample(1000, Some((48_000, 50_400))), (1000, None));
+        assert_eq!(clock.sample(2000, Some((50_400, 50_400))), (1050, None));
+        assert_eq!(clock.sample(2001, Some((50_400, 80_000))), (1050, None));
+        assert_eq!(clock.sample(2250, Some((62_400, 80_000))), (1300, None));
+    }
+
+    #[test]
+    fn empty_audio_tail_continues_on_ticks_and_new_writes_get_a_full_watchdog_interval() {
+        let mut clock = Clock::new(0);
+        clock.started = true;
+        assert_eq!(clock.sample(1000, Some((48_000, 48_000))), (1000, None));
+        assert_eq!(clock.sample(2200, Some((48_000, 48_000))), (2200, None));
+        assert_eq!(clock.sample(2201, Some((48_000, 96_000))), (2200, None));
+        assert_eq!(clock.sample(2952, Some((48_000, 96_000))).1,
+                   Some(Silence::Stalled { played: 48_000, pending: 48_000 }));
+        assert_eq!(Clock::new(0).sample(900, None), (900, None));
     }
 }
 
@@ -631,7 +672,7 @@ impl Player {
         let cap = (QUEUE_BYTES / (w * h * 4).max(1)).clamp(2, QUEUE_MAX);
         let wants_sound = sound && dec.info.sample_rate > 0;
         let mut p = Player {
-            dec, audio: None, ended_parts: (false, false), last_at: (i64::MIN, i64::MIN), w, h, sound: None, clock: Clock::new(), queue: VecDeque::new(), free: Vec::new(), cap,
+            dec, audio: None, ended_parts: (false, false), last_at: (i64::MIN, i64::MIN), w, h, sound: None, clock: Clock::new(sex_pdx::get_ticks()), queue: VecDeque::new(), free: Vec::new(), cap,
             current: Vec::new(), pcm: Vec::new(), left: (0, 0), pad: 0, decoded: 0, eof: false, ended: false,
             skip_until: i64::MIN, error: None, silence: None, shown: 0, heard: 0, late_ms: 0, volume: 100, muted: false, effects: None, priming: false, prime_from: 0, wants_sound,
         };
@@ -846,12 +887,20 @@ impl Player {
         self.prime();
     }
 
+    /// Advance asynchronous input while waiting for the next picture or sound
+    /// period, without decoding or touching the playback clock.
+    pub fn poll_sources(&mut self) -> bool {
+        let pending = self.dec.io.src.poll();
+        self.audio.as_mut().is_some_and(|audio| audio.io.src.poll()) || pending
+    }
+
     /// Do the work there is now without waiting: decode ahead, keep the sound ring
     /// fed, and make the next picture current when its time has come.
     pub fn step(&mut self) -> Step {
         if self.ended {
             return Step::Ended;
         }
+        self.poll_sources();
         if self.clock.paused {
             return Step::Paused;
         }

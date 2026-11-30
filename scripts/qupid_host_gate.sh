@@ -12,3 +12,7 @@ rustc --edition=2021 -A dead_code --test tests/qupid_sound.rs -o "$TEST_DIR/qupi
 "$TEST_DIR/qupid-sound"
 rustc --edition=2021 --test tests/brootlite_requests.rs -o "$TEST_DIR/brootlite-requests"
 "$TEST_DIR/brootlite-requests"
+rustc --edition=2021 --test apps/play/src/viewport.rs -o "$TEST_DIR/qupid-viewport"
+"$TEST_DIR/qupid-viewport"
+rustc --edition=2021 --test apps/play/src/torrent_file.rs -o "$TEST_DIR/qupid-torrent-file"
+"$TEST_DIR/qupid-torrent-file"

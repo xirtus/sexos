@@ -9,6 +9,10 @@ use alloc::vec::Vec;
 /// lies ahead ([`AHEAD`]) or the stream is whole. `read_at` must never return 0
 /// before the true end, since FFmpeg takes that as the end.
 pub trait Source {
+    /// Advance pending I/O without waiting, while the player can still use
+    /// previously buffered bytes or pictures.
+    /// Returns true while a request can make progress on another turn.
+    fn poll(&mut self) -> bool { false }
     /// The stream's length in bytes, if known.
     fn len(&self) -> Option<u64>;
     /// Read bytes at `at` into `out`; how many, 0 at the end, or `None` on an error.

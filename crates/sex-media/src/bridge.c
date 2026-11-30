@@ -22,6 +22,7 @@ struct sx_info {
     int sample_rate, channels;  // 0 when there is no sound
     char audio_codec[16];
     char format[16];
+    int sar_num, sar_den;
 };
 
 struct decoder {
@@ -111,6 +112,9 @@ struct sx *sx_open(void *opaque, sx_read_fn rd, sx_seek_fn sk, struct sx_info *i
         AVRational rate = st->avg_frame_rate.num ? st->avg_frame_rate : st->r_frame_rate;
         info->width = s->video.codec->width;
         info->height = s->video.codec->height;
+        AVRational sar = av_guess_sample_aspect_ratio(s->format, st, NULL);
+        info->sar_num = sar.num;
+        info->sar_den = sar.den;
         info->fps_num = rate.num;
         info->fps_den = rate.den;
         copy_name(info->codec, vname);

@@ -44,6 +44,8 @@ pub fn load(window: &mut Window, video: &[u8], given: Option<&[u8]>) -> Option<(
     None
 }
 
+pub enum Control { Toggle, Seek(u32) }
+
 pub struct Painter {
     font: Font<'static>,
     acc: Vec<i32>,
@@ -79,7 +81,7 @@ impl Painter {
     /// The controls band over the bottom of the picture, in Weft's dark style: a
     /// translucent surface strip, a progress track with the accent fill and a knob
     /// (`progress` in thousandths), and `text` centred in it.
-    pub fn controls(&mut self, px: &mut [u32], w: usize, h: usize, text: &str, progress: u32) {
+    pub fn controls(&mut self, px: &mut [u32], w: usize, h: usize, text: &str, progress: u32, paused: bool) {
         if w < 32 || h < 32 { return; }
         let px_size = (h / 22).max(11);
         let line_h = self.line_height(px_size);
@@ -87,9 +89,19 @@ impl Painter {
         for y in top..h {
             for p in &mut px[y * w..(y + 1) * w] { *p = blend(*p, style::SURFACE, 210); }
         }
-        // The track, inset from the sides, with the played part in the accent.
-        let inset = (w / 40).max(6);
-        let (x0, x1) = (inset, w.saturating_sub(inset));
+        let (x0, x1) = self.track_bounds(w, h);
+        let center = (x0 / 2, (top + h) / 2);
+        let radius = (self.controls_band(h) / 5).clamp(3, 10) as i32;
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
+                let ink = if paused { dx <= radius - 2 * dy.abs() } else { dx.abs() > radius / 3 };
+                if ink {
+                    let x = (center.0 as i32 + dx) as usize;
+                    let y = (center.1 as i32 + dy) as usize;
+                    if x < w && y < h { px[y * w + x] = 0x00ff_ffff; }
+                }
+            }
+        }
         let done = x0 + (x1 - x0) * progress.min(1000) as usize / 1000;
         let ty = top + 4;
         for y in ty..(ty + 3).min(h) {
@@ -104,9 +116,12 @@ impl Painter {
                 if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h { px[y as usize * w + x as usize] = style::ACCENT; }
             }
         }
-        self.render(text, px_size);
+        if self.shown != text || self.line_w == 0 || self.line.len() != self.line_w * line_h {
+            self.render(text, px_size);
+        }
         let lw = self.line_w;
-        composite(px, w, h, &self.line, lw, line_h, (w.saturating_sub(lw)) / 2, top + 10, false);
+        let left = x0 + x1.saturating_sub(x0 + lw) / 2;
+        composite(px, w, h, &self.line, lw, line_h, left, top + 10, false);
     }
 
     /// A card in the lower right of the picture, above the controls band: `text`
@@ -141,6 +156,24 @@ impl Painter {
         for (k, (line, lw)) in rendered.iter().enumerate() {
             composite(px, w, h, line, *lw, line_h, x0 + bar + pad, y0 + pad + k * line_h, false);
         }
+    }
+
+    fn track_bounds(&self, w: usize, h: usize) -> (usize, usize) {
+        let right = w.saturating_sub((w / 40).max(6));
+        (self.controls_band(h).clamp(24, 64).min(right.saturating_sub(1)), right)
+    }
+
+    pub fn control_hit(&self, w: usize, h: usize, x: i16, y: i16) -> Option<Control> {
+        if w < 32 || h < 32 || x < 0 || y < 0 { return None; }
+        let (x, y) = (x as usize, y as usize);
+        let top = h.saturating_sub(self.controls_band(h));
+        if x >= w || y < top || y >= h { return None; }
+        let (left, right) = self.track_bounds(w, h);
+        if x < left { return Some(Control::Toggle); }
+        if x <= right && y < top + 15 {
+            return Some(Control::Seek(((x - left) * 1000 / (right - left)) as u32));
+        }
+        None
     }
 
     /// The height of the controls band over a picture `h` pixels high.

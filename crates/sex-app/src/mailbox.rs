@@ -27,6 +27,13 @@ fn with<R>(f: impl FnOnce(&mut [Option<(u64, PdxMessage)>; SLOTS], &mut u64) -> 
 /// Keeps `m` for the task it belongs to. When the box is full the oldest goes.
 pub fn put(m: PdxMessage) {
     with(|slots, next| {
+        // Only the latest viewport needs a redraw. Treat resizes as state even
+        // when a frame wait and a service wait receive successive notifications.
+        if crate::resize(&m).is_some() {
+            if let Some(old) = slots.iter_mut().find(|s| s.is_some_and(|(_, msg)| crate::resize(&msg).is_some())) {
+                erase_slot(old);
+            }
+        }
         *next += 1;
         let at = slots.iter().position(Option::is_none)
             .unwrap_or_else(|| slots.iter().enumerate().min_by_key(|(_, s)| s.map_or(0, |s| s.0)).map_or(0, |(i, _)| i));

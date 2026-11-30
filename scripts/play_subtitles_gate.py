@@ -69,23 +69,25 @@ def main():
   q.cmd('send-key',{'keys':[{'type':'qcode','data':'meta_l'},{'type':'qcode','data':'f'}],'hold-time':80});time.sleep(.8)
   shade={}
   def shot(name):
-   zoom=re.findall(rf'\[silk.lifecycle.zoom.active\] frame=\d+ sid={launch[3]} zx=(-?\d+) zy=(-?\d+)',t());x0,y0=int(zoom[-1][0])+8,int(zoom[-1][1])+34
+   zoom=re.findall(rf'\[silk.lifecycle.zoom.active\] frame=\d+ sid={launch[3]} zx=(-?\d+) zy=(-?\d+) zw=(\d+) zh=(\d+)',t())
+   x,y,w,h=map(int,zoom[-1]);x0,y0=x+8,y+34;cw,ch=w-16,h-42
    # The picture is paused: dump until the window stops changing (the zoom
    # animation and the redraw after a key have settled).
    path=out/f'{name}.ppm';last=None
    for _ in range(12):
     q.cmd('screendump',{'filename':str(path)});time.sleep(.5)
-    img=Image.open(path).convert('RGB');crop=img.crop((x0,y0,x0+320,y0+240)).tobytes()
+    img=Image.open(path).convert('RGB');crop=img.crop((x0,y0,x0+cw,y0+ch)).tobytes()
     if crop==last:break
     last=crop
-   img.save(out/f'{name}.png');img.crop((x0,y0,x0+320,y0+240)).save(out/f'{name}-picture.png')
-   shade[name]=sum(img.crop((x0,y0+190,x0+312,y0+238)).convert('L').getdata())//(312*48)
+   img.save(out/f'{name}.png');img.crop((x0,y0,x0+cw,y0+ch)).save(out/f'{name}-picture.png')
+   top,bottom=y0+3*ch//4,y0+9*ch//10
+   shade[name]=sum(img.crop((x0,top,x0+cw,bottom)).convert('L').getdata())//(cw*(bottom-top))
    px=img.load()
    # White glyph pixels with dark outline pixels close beside them.
    white=dark=0
-   # The bottom fifth of the 320x240 picture, where the caption goes.
-   for y in range(y0+190,y0+238):
-    for x in range(x0,x0+312):
+   # The caption sits just above the controls at the bottom of the viewport.
+   for y in range(top,bottom):
+    for x in range(x0,x0+cw-6):
      r,gg,b=px[x,y]
      if min(r,gg,b)>235:
       white+=1

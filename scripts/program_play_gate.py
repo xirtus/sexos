@@ -57,9 +57,12 @@ def main():
   tile=re.findall(rf'\[shell.tile.apply\] sid={m[3]} x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+)',t());x,y,w,h=map(int,tile[-1])
   img=Image.open(shot).convert('RGB');bx,by=x+8,y+36
   checked=bad=0
-  for py in range(4,min(236,h-44),9):
-   for px in range(164,min(316,w-16),9):
-    r,gr,b=img.getpixel((bx+px,by+py));checked+=1;bad+=not near((r<<16)|(gr<<8)|b,SECOND,10)
+  cw,ch=w-16,h-44
+  vw,vh=min(cw,ch*4//3),min(ch,cw*3//4)
+  vx,vy=bx+(cw-vw)//2,by+(ch-vh)//2
+  for py in range(vh//8,7*vh//8,9):
+   for px in range(9*vw//16,15*vw//16,9):
+    r,gr,b=img.getpixel((vx+px,vy+py));checked+=1;bad+=not near((r<<16)|(gr<<8)|b,SECOND,10)
   assert checked>50 and bad==0,f'{bad} of {checked} pixels of the last frame differ'
   close(m)
   expect('run qupid @note.txt',r'\[play.failed\] Cannot play that file',120)
