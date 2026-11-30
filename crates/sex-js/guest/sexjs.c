@@ -88,10 +88,10 @@ static JSValue js_host(JSContext *c, JSValueConst this_val, int argc, JSValueCon
     // Page Wasm handles belong to the currently executing context. Jobs and
     // cross-world dispatch can run in a different context from sx_world.
     int operation = op & 0xffff;
-    if ((operation & 255) == 94) {
+    if ((operation & 255) == 94 || (operation & 255) == 96) {
         int world = world_of(c);
         if (world < 0) { free(buf); return JS_NULL; }
-        operation = 94 | (world << 8);
+        operation = (operation & 255) | (world << 8);
     }
     int r = host_call(operation, buf, (int)total);
     free(buf);
@@ -415,8 +415,35 @@ static JSValue world_watch(JSContext *c, JSValueConst self, int argc, JSValueCon
 }
 
 // A world's native functions; the prelude takes and hides the world ones.
+// Only structured data crosses worker runtimes. Bytecode and shared-buffer
+// pointer serialization stay disabled on both sides of this boundary.
+static JSValue worker_pack(JSContext *c, JSValueConst self, int argc, JSValueConst *argv) {
+    if (!argc) return JS_EXCEPTION;
+    size_t n = 0;
+    uint8_t *bytes = JS_WriteObject(c, &n, argv[0], JS_WRITE_OBJ_REFERENCE);
+    if (!bytes) return JS_EXCEPTION;
+    JSValue out = n <= 4u * 1024u * 1024u ? JS_NewArrayBufferCopy(c, bytes, n)
+        : JS_ThrowRangeError(c, "worker message exceeds limit");
+    js_free(c, bytes);
+    return out;
+}
+static JSValue worker_unpack(JSContext *c, JSValueConst self, int argc, JSValueConst *argv) {
+    size_t n = 0;
+    if (!argc || !JS_IsArrayBuffer(argv[0])) return JS_ThrowTypeError(c, "expected worker message bytes");
+    const uint8_t *p = JS_GetArrayBuffer(c, &n, argv[0]);
+    if (!p || n > 4u * 1024u * 1024u) return JS_ThrowRangeError(c, "invalid worker message");
+    return JS_ReadObject(c, p, n, JS_READ_OBJ_REFERENCE);
+}
+static JSValue worker_detach(JSContext *c, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc && JS_IsArrayBuffer(argv[0])) JS_DetachArrayBuffer(c, argv[0]);
+    return JS_UNDEFINED;
+}
+
 static void install(JSContext *c, int id) {
     JSValue global = JS_GetGlobalObject(c);
+    JS_SetPropertyStr(c, global, "__sx_worker_pack", JS_NewCFunction(c, worker_pack, "pack", 1));
+    JS_SetPropertyStr(c, global, "__sx_worker_unpack", JS_NewCFunction(c, worker_unpack, "unpack", 1));
+    JS_SetPropertyStr(c, global, "__sx_worker_detach", JS_NewCFunction(c, worker_detach, "detach", 1));
     JS_SetPropertyStr(c, global, "__host", JS_NewCFunction(c, js_host, "__host", 1));
     JS_SetPropertyStr(c, global, "__sx_promise_setup", JS_NewCFunction(c, promise_setup, "promise setup", 1));
     JS_SetPropertyStr(c, global, "__sx_promise_flags", JS_NewCFunction(c, promise_flags, "promise flags", 1));
