@@ -30,6 +30,9 @@
   class WasmMemory {
     constructor() { throw new WasmLinkError('Standalone WebAssembly memory is unavailable'); }
   }
+  class WasmTable {
+    constructor() { throw new WasmLinkError("Standalone WebAssembly table is unavailable"); }
+  }
   function wasmValue(type, value) { return type === 'i64' ? BigInt(value) : Number(value); }
   function wasmArgument(type, value) {
     if (type === 'i64') return String(BigInt.asIntN(64, value));
@@ -74,6 +77,27 @@
       }
     }
     function refresh() { for (const name of views.keys()) readMemory(name); }
+    const functions = new WeakMap();
+    function wrapFunction(desc) {
+      const fn = (...args) => {
+          flush();
+          let reply = wasmHost(desc.ref ? 'call_ref' : 'call', id, desc.ref ? String(desc.ref) : desc.name, desc.params.map((type, index) => wasmArgument(type, args[index])).join(','));
+          while (true) {
+            refresh();
+            if (reply == null) throw new WasmRuntimeError('WebAssembly execution failed');
+            const result = JSON.parse(reply);
+            if (!result.import) return result.value === undefined ? undefined : wasmValue(desc.results[0], result.value);
+            try {
+              const binding = bindings.get(JSON.stringify(result.import));
+              const value = binding.fn(...result.args.map((v, i) => wasmValue(binding.desc.params[i], v)));
+              flush();
+              reply = wasmHost('resume', id, binding.desc.results.length ? wasmArgument(binding.desc.results[0], value) : '0');
+            } catch (err) { wasmHost('abort', id); throw err; }
+          }
+        };
+      functions.set(fn, desc.ref ? '#' + desc.ref : '=' + desc.name);
+      return fn;
+    }
     for (const desc of JSON.parse(wasmHost('exports', mid))) {
       if (desc.kind === 'memory') {
         exports[desc.name] = Object.create(WasmMemory.prototype, {
@@ -89,22 +113,22 @@
           } }
         });
       } else if (desc.kind === 'function') {
-        exports[desc.name] = (...args) => {
-          flush();
-          let reply = wasmHost('call', id, desc.name, desc.params.map((type, index) => wasmArgument(type, args[index])).join(','));
-          while (true) {
-            refresh();
-            if (reply == null) throw new WasmRuntimeError('WebAssembly execution failed');
-            const result = JSON.parse(reply);
-            if (!result.import) return result.value === undefined ? undefined : wasmValue(desc.results[0], result.value);
-            try {
-              const binding = bindings.get(JSON.stringify(result.import));
-              const value = binding.fn(...result.args.map((v, i) => wasmValue(binding.desc.params[i], v)));
-              flush();
-              reply = wasmHost('resume', id, binding.desc.results.length ? wasmArgument(binding.desc.results[0], value) : '0');
-            } catch (err) { wasmHost('abort', id); throw err; }
-          }
+        exports[desc.name] = wrapFunction(desc);
+      } else if (desc.kind === 'table') {
+        const tableOp = (op, index, value) => {
+          if (!Number.isInteger(index) || index < 0 || index > 0xffffffff) throw new RangeError('Invalid table index');
+          const token = value == null ? '' : functions.get(value);
+          if (token === undefined) throw new TypeError('Expected a function from this instance');
+          const result = wasmHost(op, id, desc.name, String(index), token);
+          if (result == null) throw new RangeError('Table operation failed');
+          return result;
         };
+        exports[desc.name] = Object.create(WasmTable.prototype, {
+          length: {get() { return Number(wasmHost('table_len', id, desc.name)); }},
+          get: {value(index) { const f = JSON.parse(tableOp('table_get', index)); return f && wrapFunction(f); }},
+          set: {value(index, value) { tableOp('table_set', index, value); }},
+          grow: {value(count, value) { return Number(tableOp('table_grow', count, value)); }}
+        });
       } else throw new WasmLinkError('Unsupported export: ' + desc.kind);
     }
     return Object.freeze(exports);
@@ -114,7 +138,7 @@
     get exports() { return wasmInstances.get(this); }
   }
   globalThis.WebAssembly = {
-    Module: WasmModule, Instance: WasmInstance, Memory: WasmMemory,
+    Module: WasmModule, Instance: WasmInstance, Memory: WasmMemory, Table: WasmTable,
     CompileError: WasmCompileError, LinkError: WasmLinkError, RuntimeError: WasmRuntimeError,
     validate(value) { return wasmHost('validate', wasmBytes(value)) === '1'; },
     async compile(bytes) { return new WasmModule(bytes); },

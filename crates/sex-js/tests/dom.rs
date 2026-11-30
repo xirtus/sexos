@@ -2298,3 +2298,19 @@ fn timer_bursts_yield_to_io_and_preserve_order() {
     }
     assert_eq!(seen, (0..40).map(|i| format!("0:{i}")).collect::<Vec<_>>());
 }
+
+#[test]
+fn exported_wasm_table_preserves_retrieved_functions_after_mutation() {
+    let mut s = page("");
+    s.eval(r#"
+      const bytes = Uint8Array.from(atob("AGFzbQEAAAABBgFgAX8BfwMCAQAEBQFwAQIEBxECCGRpc3BhdGNoAQACaWQAAAkHAQBBAAsBAAoGAQQAIAAL"), c => c.charCodeAt(0));
+      const {dispatch,id} = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
+      const saved = dispatch.get(0);
+      dispatch.set(0,null);
+      const oldSize = dispatch.grow(1,saved);
+      dispatch.set(1,id);
+      console.log(dispatch instanceof WebAssembly.Table, oldSize, dispatch.length,
+                  dispatch.get(0), saved(3), dispatch.get(1)(4), dispatch.get(2)(5));
+    "#, "table.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:true 2 3 null 3 4 5"]);
+}
