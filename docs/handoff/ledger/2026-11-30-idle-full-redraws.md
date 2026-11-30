@@ -28,3 +28,7 @@ surface=359) and pushed everything else out of `hw`'s newest 64 KiB. Now a new
 surface or size logs at once; the same picture again at most every 500 ms per
 program row (`PIXEL_LOGGED`). The line keeps its exact shape (gates match it
 ending at `h=`); `[display.run.stats] pictures=` still counts every picture.
+
+Follow-up: a held-back `[display.app.pixels]` line is no longer dropped. Display remembers it and logs it
+once its 500 ms pass (checked at the top of every loop), so a gate that waits for a fresh line after an
+action still sees it when the program goes quiet right after (chastity_autofill_gate failed on CI).
