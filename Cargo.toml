@@ -65,6 +65,7 @@ members = [
     "apps/chastity",
     "apps/chastity-probe",
     "apps/tassel",
+    "apps/vegavis",
     "apps/moan-studio",
     "crates/sex-organize",
     "crates/sex-html",

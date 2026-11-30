@@ -18,7 +18,8 @@
   Command of a missing
   program refused as NotFound, threads with Arc/Mutex, mpsc, Instant, sleep.
 * `run stdhello bigmem 2`: 2 GiB of heap in 256 MiB pieces, every page written and read
-  back, freed and taken again (the machine here has 3 GiB: SEXOS_GATE_MEMORY).
+  back, freed and taken again (the machine here has 6 GiB: SEXOS_GATE_MEMORY; the
+  system and its image in memory left under 1.5 GiB free of 3).
 * `run chello one two`: C `main(argc, argv)` on sex-libc's POSIX layer: stdio streams,
   fopen/fgets/fseek/ftell, open/lseek/read, stat, rename, opendir/readdir, remove,
   errno, qsort, malloc, atexit, pread/pwrite, ftruncate/fsync, futimens/utimensat,
@@ -63,7 +64,7 @@ from quil_autosave_gate import boot
 # Several programs, a PDF page rendered twice under emulation.
 os.environ.setdefault('SEXOS_GATE_BOUND','1500')
 # Room for the 2 GiB a program takes below (`stdhello bigmem 2`).
-os.environ.setdefault('SEXOS_GATE_MEMORY','3G')
+os.environ.setdefault('SEXOS_GATE_MEMORY','6G')
 ROOT=Path(__file__).resolve().parents[1]
 SURFACE={int(a):int(b)for a,b in re.findall(r'app: App::Program, ordinal: \d+, target: (\d+), surface: (\d+)',(ROOT/'crates/sex-pdx/src/app_catalog.rs').read_text())}
 PROGRAMS=[
@@ -93,7 +94,7 @@ def main():
   if m[1]!='ok':
    time.sleep(1);raise AssertionError(f'{name} checks failed: '+''.join(re.findall(r'\[std\.out\] FAIL[^\n]*\n',t()[s:]))+'what it said about them:\n'+''.join(l+'\n' for l in t()[s:].split('\n') if re.search(r'\[stdhello\.(failed|detail)\]|\[std\.dl\.|\[std\.exit\]|\[files\.pipe\.|\[shell\.program\.[a-z_.]*(denied|fail|refus)',l))[-6000:])
   assert int(m[3])>=least and m[2]==m[3],f'not every check ran: {m[0]}'
-  e=g['wait'](r'\[std\.exit\] target=(\d+) task=(\d+) status=0\n',s,60)
+  e=g['wait'](r'\[std\.exit\] target=(\d+) task=(\d+) status=0\n',s+m.end(),60) # after its score: a helper it started exits first
   return dict(name=name,target=int(e[1]),task=int(e[2]),passed=int(m[2]))
  def close(r):
   s=len(t());g['focus'](SURFACE[r['target']]);time.sleep(.5);q.key('f11')
@@ -112,7 +113,7 @@ def main():
   # A compiler's worth of memory in one program.
   s=len(t());run('run stdhello bigmem 2')
   m=g['wait'](r'\[stdhello\.bigmem\] (ok|fail) bytes=(\d+) again=(\d) ms=(\d+)\n',s,1500)
-  assert m[1]=='ok' and int(m[2])==2<<30,f'2 GiB of heap: {m[0]}'
+  assert m[1]=='ok' and int(m[2])==2<<30,f'2 GiB of heap: {m[0]}'+''.join(l+'\n' for l in t()[s:].split('\n') if re.search(r'memory|heap|\[std\.|\[mem|fault',l))[-4000:]
   e=g['wait'](r'\[std\.exit\] target=(\d+) task=(\d+) status=0\n',s,120)
   g['wait'](rf'\[app\.private\.retired\] target={e[1]} task={e[2]} ',s,300)
   runs.append(dict(name='bigmem',bytes=int(m[2]),ms=int(m[4])))

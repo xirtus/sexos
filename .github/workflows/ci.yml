@@ -159,6 +159,8 @@ jobs:
       run: bash scripts/settings_host_gate.sh
     - name: egui backend (input mapping, CPU rasterizer, whole frames of the egui demo)
       run: cargo test --locked -p sex-egui
+    - name: Vegavis, the assistant (Markdown drawing, clock; core tests live in xirtus/Vegavis)
+      run: cargo test --locked -p vegavis
     - name: Weft toolkit and Abacus (layout, input, menus, palette, dialogs, tabs, accessibility)
       run: cargo test --locked -p weft --features color-emoji && cargo test --locked -p abacus --no-default-features
     - name: Signed package format and store catalog
@@ -1360,6 +1362,92 @@ jobs:
         path: ${{ runner.temp }}/sexos-latency
         if-no-files-found: ignore
 
+  llvm-sexos:
+    name: Native LLVM tools cross-build (host proof)
+    needs: changes
+    if: needs.changes.outputs.scope == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+    - uses: actions/checkout@v4
+    - uses: ./.github/actions/setup
+      with:
+        qemu: "false"
+        media: "false"
+        limine: "false"
+        target-cache: none
+    - name: LLVM self-build host checks
+      run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.tests.test_selfbuild_llvm -v
+    - name: Cross-build clang, llvm-ar, and clangprobe for SexOS
+      env:
+        SEXOS_LLVM_WORK_DIR: ${{ runner.temp }}/sexos-llvm-work
+        SEXOS_LLVM_OUT_DIR: ${{ runner.temp }}/sexos-llvm-out
+      run: |
+        set +e
+        bash scripts/selfbuild/build_llvm_sexos.sh --tools all > "$RUNNER_TEMP/sexos-llvm-build.log" 2>&1
+        status=$?
+        tail -n 120 "$RUNNER_TEMP/sexos-llvm-build.log"
+        exit "$status"
+    - name: Verify native ELFs and combined program-store capacity
+      env:
+        SEXOS_LLVM_OUT_DIR: ${{ runner.temp }}/sexos-llvm-out
+      run: |
+        python3 - <<'PY'
+        import hashlib
+        import json
+        import os
+        from pathlib import Path
+        import subprocess
+        import sys
+
+        sys.path.insert(0, 'scripts')
+        from install_program import DIRECTORY_LBA, END_LBA, SECTOR, fits, sectors_for
+
+        class SizedFile:
+            def __init__(self, path):
+                self.size = path.stat().st_size
+
+            def __len__(self):
+                return self.size
+
+
+        out = Path(os.environ['SEXOS_LLVM_OUT_DIR'])
+        programs = []
+        manifest = {}
+        for name in ('clang', 'llvm-ar', 'clangprobe'):
+            path = out / 'bin' / name
+            with path.open('rb') as source:
+                header = source.read(64)
+            assert header[:4] == b'\x7fELF' and header[4] == 2 and header[5] == 1, name
+            assert int.from_bytes(header[16:18], 'little') == 3, name  # ET_DYN (PIE)
+            assert int.from_bytes(header[18:20], 'little') == 62, name  # x86_64
+            assert path.stat().st_size <= 64 * 1024 * 1024, name
+            subprocess.run([sys.executable, 'scripts/key_bytes.py', str(path)], check=True)
+            dynamic = subprocess.run(['llvm-readelf', '-d', str(path)], check=True, capture_output=True, text=True).stdout
+            assert 'NEEDED' not in dynamic, f'{name} has a shared-library dependency'
+            with path.open('rb') as source:
+                digest = hashlib.file_digest(source, 'sha256').hexdigest()
+            manifest[name] = {'bytes': path.stat().st_size, 'sha256': digest}
+            programs.append((name, SizedFile(path)))
+
+        used = sectors_for(programs) * SECTOR
+        capacity = (END_LBA - DIRECTORY_LBA) * SECTOR
+        assert fits(programs), f'programs need {used} bytes; store holds {capacity}'
+        manifest['program_store'] = {'used_bytes': used, 'capacity_bytes': capacity, 'free_bytes': capacity - used}
+        (out / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+        print(json.dumps(manifest, indent=2, sort_keys=True))
+        PY
+    - name: Preserve LLVM build evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sexos-llvm-cross-build
+        path: |
+          ${{ runner.temp }}/sexos-llvm-build.log
+          ${{ runner.temp }}/sexos-llvm-out/bin
+          ${{ runner.temp }}/sexos-llvm-out/manifest.json
+        if-no-files-found: ignore
+
   wild-linker:
     name: Pure-Rust linker (wild, programs)
     needs: changes
@@ -1410,7 +1498,7 @@ jobs:
 
   build:
     if: always()
-    needs: [changes, host, truth, image, boot, web, desktop, devices, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double, wild-linker]
+    needs: [changes, host, truth, image, boot, web, desktop, devices, programs, media, editor, crash, profiles, input-payload-proof, js-jit, recording, productivity, terminal-editor, documents-pictures, reading, places, leaks, latency, denim-double, wild-linker, llvm-sexos]
     runs-on: ubuntu-latest
     steps:
     # Every job must pass. A job may be skipped only when the scope leaves it out:
