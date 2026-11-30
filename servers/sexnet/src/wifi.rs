@@ -888,9 +888,11 @@ impl Wifi {
     }
     /// Logs the link's counters now (`[wifi.link.now]`, `[wifi.link.now2]`): Spindle's
     /// `wifi` shows them, since typing alone can push older lines out of the log's tail.
-    pub fn log_link_now(&self) {
+    pub fn log_link_now(&self, irq: &crate::irq_wait::NetIrq) {
         let Some(l) = self.link.as_ref() else { sex_pdx::serial_record!("[wifi.link.now] link=none"); return };
         let q = &self.rx;
+        sex_pdx::serial_record!("[wifi.irq.now] armed={} gave_up={} wakes={} missed={}",
+            irq.armed as u8, irq.gave_up as u8, irq.wakes, irq.missed);
         let t = &l.tx;
         let (ssn, last) = t.last.map_or((0, 0), |s| (s.ssn, s.status));
         sex_pdx::serial_record!("[wifi.link.now] up={} ready={} sent={} ok={} failed={} queued={} cur={} hw={} tail_hw={} ssn={} last={:#x} skew={} full={}",
@@ -915,8 +917,8 @@ impl Wifi {
         }
         let (status, reorder) = l.last_unicast.unwrap_or((0, 0));
         match l.ba.as_ref() {
-            Some(b) => sex_pdx::serial_record!("[wifi.link.now4] ba tid={} window={} head={} stored={} passed={} released={} dropped={} in_a_row={} dup_flagged={} last_status={:#x} reorder={:#x}",
-                b.tid, b.window, b.head(), b.stored, b.passed, b.released, b.dropped, b.consecutive_drops, l.dup_flagged, status, reorder),
+            Some(b) => sex_pdx::serial_record!("[wifi.link.now4] ba tid={} window={} head={} stored={} passed={} released={} dropped={} old_sn_drops={} old_sn_run={} dup_flagged={} last_status={:#x} reorder={:#x}",
+                b.tid, b.window, b.head(), b.stored, b.passed, b.released, b.dropped, b.old_sn_drops, b.old_sn_run, l.dup_flagged, status, reorder),
             None => sex_pdx::serial_record!("[wifi.link.now4] ba=none dup_flagged={} last_status={:#x} reorder={:#x}", l.dup_flagged, status, reorder),
         }
         if let Some(m) = l.malformed {
@@ -1191,7 +1193,7 @@ fn local_ipv4_word(wifi: Option<&Wifi>) -> u64 {
 
 /// Answers a desktop request (`sex_pdx::wifi_status::OP`). Shell, SilkBar and Spindle
 /// rows may read; Shell and Spindle may start a scan; programs get `REFUSED`.
-pub fn request(wifi: Option<&mut Wifi>, caller: u32, action: u64, a: u64, b: u64, now_ticks: u64) -> u64 {
+pub fn request(wifi: Option<&mut Wifi>, irq: &crate::irq_wait::NetIrq, caller: u32, action: u64, a: u64, b: u64, now_ticks: u64) -> u64 {
     let spindle = sex_pdx::app_catalog::SPINDLE_TARGETS.contains(&caller);
     if !(caller == 3 || caller == 6 || spindle) {
         sex_pdx::serial_record!("[wifi.status.denied] caller_pd={}", caller);
@@ -1204,7 +1206,7 @@ pub fn request(wifi: Option<&mut Wifi>, caller: u32, action: u64, a: u64, b: u64
         (ws::ACTIVE, None) => if a == ws::ACTIVE_IP4 { local_ipv4_word(None) } else { ws::MISSING },
         (ws::STATE, Some(w)) => {
             // Spindle's `wifi` (not SilkBar's polling): its counters, for `wifi` to show.
-            if spindle { w.log_link_now(); }
+            if spindle { w.log_link_now(irq); }
             w.state().word()
         }
         (ws::SCAN, Some(w)) if caller != 6 => { w.rescan(now_ticks); w.state().word() }

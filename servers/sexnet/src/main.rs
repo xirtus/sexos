@@ -5742,7 +5742,7 @@ pub extern "C" fn _start() -> ! {
         if app_custody.is_retired(req.caller_pd) {continue}
         if req.type_id==sex_pdx::wifi_status::OP{
             // The desktop's view of Wi-Fi (Spindle's `wifi`): one word, answered at once.
-            pdx_reply(req.caller_pd,wifi::request(wifi.as_mut(),req.caller_pd as u32,req.arg0,req.arg1,req.arg2,sex_pdx::get_ticks()));
+            pdx_reply(req.caller_pd,wifi::request(wifi.as_mut(),&wifi_irq,req.caller_pd as u32,req.arg0,req.arg1,req.arg2,sex_pdx::get_ticks()));
             continue;
         }
         if req.type_id==sex_pdx::network_time::OP{
