@@ -45,6 +45,7 @@ pub mod copy_userd;
 pub mod copy_vm;
 pub mod dcb;
 pub mod display;
+pub mod display_dma;
 pub mod display_vram;
 pub mod elf;
 pub mod external_vas;
