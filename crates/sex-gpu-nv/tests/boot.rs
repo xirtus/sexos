@@ -580,7 +580,7 @@ impl Sim {
                             assert_eq!((r32(p, 0), r32(p, 8), r32(p, 12)), (0, 0, 0));
                             match r32(p, 4) {
                                 0 => w32(p, 12, 0),
-                                1 => w32(p, 12, 8),
+                                1 => w32(p, 12, if self.fail_step == 46 { 16 } else { 8 }),
                                 2 => w32(p, 12, 3), // malformed mask
                                 _ => w32(p, 4, 0), // wrong head echoed
                             }
@@ -640,7 +640,7 @@ impl Sim {
                         }
                         _ => panic!("unexpected display control {cmd:#x}"),
                     }
-                    if cmd == 0x730293 && self.fail_step == 43 { 0x56 } else { 0 }
+                    if matches!((cmd, self.fail_step), (0x730293, 43) | (0x730288, 47)) { 0x56 } else { 0 }
                 } else { 0x22 }; // NV_ERR_NOT_SUPPORTED
                 w32(&mut body, 12, status);
                 self.gsp_send(function, &body);
@@ -2050,7 +2050,7 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     assert_eq!((r32(&window, 88), r32(&window, 92)), (0x40220, 0xe0));
                     assert_eq!(channels.stage_notified_hdmi(sim, &plan, &route, 0x123), Ok(notified));
                     let sync = owner.sync_page().unwrap();
-                    let mut commit = DisplayCommit { sim, sync_addr, withhold_owner: fail == 44, writes: Vec::new() };
+                    let mut commit = DisplayCommit { sim, sync_addr, withhold_owner: fail == 44, withhold_window: false, writes: Vec::new() };
                     let result = unsafe { channels.commit_notified_hdmi(&mut commit, time, sync) };
                     assert!(unsafe { channels.commit_notified_hdmi(&mut commit, time, sync) }.is_err());
                     if fail == 0 {
@@ -2079,6 +2079,7 @@ struct DisplayCommit<'a> {
     sim: &'a mut Sim,
     sync_addr: u32,
     withhold_owner: bool,
+    withhold_window: bool,
     writes: Vec<(u32, u32)>,
 }
 
@@ -2097,7 +2098,7 @@ impl Mmio for DisplayCommit<'_> {
             [(0x680000, 14)] => {}
             [_, (0x692000, 30)] => assert_eq!(self.sim.reg(window), 0),
             [_, _, (0x680000, 52)] => {
-                self.sim.regs.insert(window, 0x40000000);
+                if !self.withhold_window { self.sim.regs.insert(window, 0x40000000); }
                 self.sim.regs.insert(core, 0x80000000);
             }
             writes => panic!("unexpected display PUT sequence {writes:?}"),
@@ -2215,6 +2216,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
     };
     for (dcb_index, connector_index, edid_size, fail) in [
         (4, 3, 256, 0), (5, 7, 256, 0), (5, 3, 128, 0), (5, 3, 256, 0), (5, 3, 256, 42), (5, 3, 256, 43),
+        (5, 3, 256, 44), (5, 3, 256, 45), (5, 3, 256, 46), (5, 3, 256, 47),
     ] {
         let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
             let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
@@ -2312,6 +2314,40 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                     let puts = staged.unwrap();
                     assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (14, 30, 52));
                     assert_eq!(prepared.channels.stage(), ChannelStage::Staged);
+                    let sync_addr = owner.sync_page().unwrap().extent().addr as u32;
+                    let mut commit = DisplayCommit {
+                        sim, sync_addr, withhold_owner: fail == 44, withhold_window: fail == 45,
+                        writes: Vec::new(),
+                    };
+                    assert_eq!(unsafe {
+                        prepared.publish_staged(&DisplayVram::default(), &mut session, &mut commit, time, false, false)
+                    }, Err(Error::Gsp("HDMI diagnostic sync page does not match owner")));
+                    assert!(commit.writes.is_empty());
+
+                    let expected = match fail {
+                        44 | 45 => Err(Error::Gsp("display notifier timeout")),
+                        46 => Err(Error::Gsp("committed HDMI display is not active on its head")),
+                        47 => Err(Error::Rm { what: 0x730288, status: 0x56 }),
+                        _ => Ok(()),
+                    };
+                    assert_eq!(unsafe {
+                        prepared.publish_staged(&owner, &mut session, &mut commit, time, false, false)
+                    }, expected);
+                    assert_eq!(prepared.channels.stage(), if matches!(fail, 44 | 45) {
+                        ChannelStage::CommitUnconfirmed
+                    } else {
+                        ChannelStage::Completed
+                    });
+                    let puts = [(0x680000, 14), (0x692000, 30), (0x680000, 52)];
+                    assert_eq!(commit.writes, puts[..if fail == 44 { 1 } else { 3 }]);
+                    assert_eq!(commit.sim.lifecycle.contains(&0x730288), matches!(fail, 0 | 47));
+
+                    let calls = commit.sim.calls.len();
+                    assert_eq!(unsafe {
+                        prepared.publish_staged(&owner, &mut session, &mut commit, time, false, false)
+                    }, Err(Error::Gsp("display commit is not staged")));
+                    assert_eq!(commit.sim.calls.len(), calls);
+                    assert_eq!(owner.sync_page().unwrap().extent().addr as u32, sync_addr);
                 }
             } else {
                 assert!(matches!(prepared, Err(Error::Gsp(reason)) if reason == if edid_size == 128 {

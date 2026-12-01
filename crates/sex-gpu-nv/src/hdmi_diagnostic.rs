@@ -43,6 +43,7 @@ pub struct PreparedHdmi {
     present_heads: u8,
     mode: HdmiMode,
     sync_handle: u32,
+    sync_extent: Range,
 }
 
 /// The logical TMDS link comes from the selected output's R535 protocol.
@@ -149,6 +150,31 @@ impl PreparedHdmi {
         let route = unsafe { acquired.configure(session, m, c, caps) }?;
         self.channels
             .stage_notified_hdmi(m, &self.plan, &route, self.sync_handle)
+    }
+
+    /// Publish the separate core owner update, then the interlocked window
+    /// and core updates. Verify the active RM display before submitting AVI.
+    ///
+    /// # Safety
+    /// Retain the original exclusive display owner, pushbuffers, route and
+    /// mappings. The caller must arrange the link, composition and AVMute,
+    /// and supply the capabilities from this sink. Keep everything pinned
+    /// after an error until a verified teardown/reset. Never replay a commit.
+    pub unsafe fn publish_staged(
+        &mut self,
+        owner: &DisplayVram,
+        session: &mut Session<'_, '_>,
+        m: &mut impl Mmio,
+        c: &mut impl Clock,
+        rgb_quant_selectable: bool,
+        hdmi2_sink: bool,
+    ) -> Result<(), Error> {
+        let sync = owner
+            .sync_page()
+            .filter(|sync| sync.extent() == self.sync_extent)
+            .ok_or(Error::Gsp("HDMI diagnostic sync page does not match owner"))?;
+        let completed = unsafe { self.channels.commit_notified_hdmi(m, c, sync) }?;
+        unsafe { completed.send_avi(session, m, c, rgb_quant_selectable, hdmi2_sink) }
     }
 
     /// Apply the R535 SOR allocation used by Nouveau. Protect unavailable,
@@ -271,7 +297,9 @@ impl HdmiDiagnostic<'_> {
             timing.hdisplay,
             timing.vdisplay,
         )?;
-        owner.reserve_sync_page(info, self.firmware_start, live)?;
+        let sync_extent = owner
+            .reserve_sync_page(info, self.firmware_start, live)?
+            .extent();
 
         unsafe { owner.stage_scanout_test_pattern(m, scratch) }?;
         let image = unsafe {
@@ -308,6 +336,7 @@ impl HdmiDiagnostic<'_> {
             present_heads: self.present_heads,
             mode,
             sync_handle: self.sync_handle,
+            sync_extent,
         })
     }
 }
