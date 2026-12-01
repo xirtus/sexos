@@ -915,7 +915,7 @@ fn reads_paginated_copy_routes_and_method_buffer_size() {
 
 #[test]
 fn queries_display_common_over_the_rm_queues() {
-    use sex_gpu_nv::display::{instance_memory_params, Connector, WRITE_INST_MEM};
+    use sex_gpu_nv::display::{CommonStage, Connector};
 
     let (boot_result, sim, _, _) = run_then(0, false, true, |sim, t, mem, rep| {
         let mut s = rm::Session::new(mem, rep.cmdq_seq, rep.app_version);
@@ -924,10 +924,9 @@ fn queries_display_common_over_the_rm_queues() {
         assert!(s.open_display_common(sim, t).is_err());
         let mut owner = sex_gpu_nv::display_vram::DisplayVram::default();
         let live = [sex_gpu_nv::layout::Range { addr: 0, size: 0x1_0000_0001 }];
-        let instance = owner.reserve_instance(&info, rep.layout.non_wpr_heap.addr, Some(&live)).unwrap();
-        let params = instance_memory_params(instance);
-        s.control(sim, t, info.internal_client, info.internal_subdevice, WRITE_INST_MEM, &params).unwrap();
-        s.open_display_common(sim, t).unwrap();
+        owner.reserve_instance(&info, rep.layout.non_wpr_heap.addr, Some(&live)).unwrap();
+        unsafe { owner.register_and_open_common(&mut s, sim, t, &info) }.unwrap();
+        assert_eq!(owner.instance().unwrap().common_stage(), CommonStage::Open);
         assert_eq!(s.supported_display_mask(sim, t).unwrap(), 0x8000_0008);
         let saved = s.saved_sor_map(sim, t).unwrap();
         assert_eq!(saved.panel_reserved, 1);
@@ -1413,4 +1412,26 @@ fn firmware_error_on_init_done_prevents_ready_and_rm() {
     assert_eq!((err.step,err.error), (Step::InitDone, Error::Rpc {function:0x1001,status:0x56}));
     assert_eq!(steps.last(), Some(&Step::Booter));
     assert!(sim.calls.is_empty());
+}
+
+#[test]
+fn pins_instance_after_unconfirmed_display_common_open() {
+    use sex_gpu_nv::display::CommonStage;
+    let (result, _, _, _) = run_then(0, false, true, |sim, t, mem, rep| {
+        let mut s = rm::Session::new(mem, rep.cmdq_seq, rep.app_version);
+        let info = s.static_info(sim, t).unwrap();
+        let mut owner = sex_gpu_nv::display_vram::DisplayVram::default();
+        // Leave the caller's device unopened to inject an allocation failure
+        // after firmware has accepted the registration control.
+        owner.reserve_instance(&info, rep.layout.non_wpr_heap.addr, Some(&[])).unwrap();
+        assert!(unsafe { owner.register_and_open_common(&mut s, sim, t, &info) }.is_err());
+        let i = owner.instance().unwrap();
+        assert_eq!(Some(i.address()), sim.display_instance);
+        assert_eq!(i.common_stage(), CommonStage::AllocationUnconfirmed);
+        let calls = sim.calls.len();
+        assert!(unsafe { owner.register_and_open_common(&mut s, sim, t, &info) }.is_err());
+        assert_eq!(sim.calls.len(), calls);
+        assert!(owner.reserve_instance(&info, rep.layout.non_wpr_heap.addr, Some(&[])).is_err());
+    });
+    result.unwrap();
 }

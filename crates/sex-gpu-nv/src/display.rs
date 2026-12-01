@@ -25,6 +25,61 @@ pub fn instance_memory_params(instance: &crate::display_vram::DisplayInstance) -
     params
 }
 
+/// Monotonic receipts for this reservation and GPU ownership epoch. An
+/// unconfirmed operation may have taken effect even when its reply failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommonStage {
+    Reserved,
+    RegistrationUnconfirmed,
+    /// Registration succeeded. The subsequent allocation has no success receipt.
+    AllocationUnconfirmed,
+    Open,
+}
+
+impl crate::display_vram::DisplayInstance {
+    pub fn common_stage(&self) -> CommonStage { self.registration }
+}
+
+impl crate::display_vram::DisplayVram {
+    /// Register the reserved instance and open the display-common object once.
+    /// Keep the owner pinned through verified GPU teardown or reset.
+    ///
+    /// # Safety
+    /// The caller must hold exclusive display ownership for this boot, verify
+    /// all live VRAM exclusions, reserve the common handle in its open RM
+    /// device, and supply the internal handles from this same live session.
+    pub unsafe fn register_and_open_common(&mut self, session: &mut Session<'_, '_>,
+        m: &mut impl Mmio, c: &mut impl Clock, info: &crate::rm::StaticInfo) -> Result<(), Error>
+    {
+        use crate::rm::{self, ALLOC_HDR};
+        let i = self.instance_mut().ok_or(Error::Gsp("missing display instance reservation"))?;
+        if i.registration != CommonStage::Reserved {
+            return Err(Error::Gsp("display registration already attempted"));
+        }
+        let params = instance_memory_params(i);
+        let mut ctl = [0; CONTROL_HDR + 24];
+        rm::control_request(&mut ctl, info.internal_client, info.internal_subdevice, WRITE_INST_MEM, &params);
+        i.registration = CommonStage::RegistrationUnconfirmed;
+        let r = session.call(m, c, rm::FN_GSP_RM_CONTROL, &ctl)?;
+        if r.len() < CONTROL_HDR || r[..12] != ctl[..12] {
+            return Err(Error::Gsp("uncorrelated display instance registration"));
+        }
+        let status = rd32(r, 12).unwrap();
+        if status != 0 { return Err(Error::Rm { what: WRITE_INST_MEM, status }); }
+        let mut alloc = [0; ALLOC_HDR];
+        rm::alloc_request(&mut alloc, CLIENT, DEVICE, DISPLAY_COMMON, NV04_DISPLAY_COMMON, &[]);
+        i.registration = CommonStage::AllocationUnconfirmed;
+        let r = session.call(m, c, rm::FN_GSP_RM_ALLOC, &alloc)?;
+        if r.len() < ALLOC_HDR || r[..16] != alloc[..16] || rd32(r, 20) != Some(0) {
+            return Err(Error::Gsp("uncorrelated display common allocation"));
+        }
+        let status = rd32(r, 16).unwrap();
+        if status != 0 { return Err(Error::Rm { what: NV04_DISPLAY_COMMON, status }); }
+        i.registration = CommonStage::Open;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Connector {
     pub index: u32,
