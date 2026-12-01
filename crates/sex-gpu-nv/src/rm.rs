@@ -162,6 +162,7 @@ impl<'m, 'a> Session<'m, 'a> {
         Ok(DisplayInfo {
             hw_sys_cap: rd32(r, 0).unwrap_or(0),
             window_mask: rd32(r, 4).unwrap_or(0),
+            fb_remapper_enabled: r[8] != 0,
             heads: rd32(r, 12).unwrap_or(0),
             primary_vga: r.get(16).copied().unwrap_or(0) != 0,
             i2c_port: rd32(r, 20).unwrap_or(0),
@@ -335,6 +336,7 @@ fn c_str(b: &[u8]) -> &str {
 pub struct DisplayInfo {
     pub hw_sys_cap: u32,
     pub window_mask: u32,
+    pub fb_remapper_enabled: bool,
     pub heads: u32,
     pub primary_vga: bool,
     pub i2c_port: u32,
