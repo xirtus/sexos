@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 use sex_satin::{
     ring::{Channel, Ring},
-    submission::{CopyChannel, CopyMappings, Submit, Tracker},
+    submission::{CopyChannel, CopyMappings, RoundtripChannel, RoundtripMappings, Submit, Tracker},
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -10,6 +10,7 @@ struct Pins {
     fence: Rc<Cell<u32>>,
     payload: Rc<Cell<u32>>,
     drops: Rc<Cell<u32>>,
+    bounce_owned: bool,
 }
 impl Drop for Pins {
     fn drop(&mut self) {
@@ -36,10 +37,21 @@ unsafe impl CopyMappings for Pins {
         self.payload.set(words[3]);
     }
 }
+unsafe impl RoundtripMappings for Pins {
+    fn bounce(&self) -> u64 { 0x5000 }
+    fn write_roundtrip(&mut self, words: [u32; 22]) {
+        assert_eq!((words[2], words[4]), (0x1000, 0x5000));
+        assert_eq!((words[15], words[17]), (0x5000, 0x2000));
+        assert_eq!((words[6], words[19]), (64, 64));
+        assert_eq!((words[8], words[21]), (0x186, 0x18e));
+        self.payload.set(words[12]);
+    }
+}
 struct Mock {
     id: u64,
     notify_ok: bool,
     drops: Rc<Cell<u32>>,
+    entry: Option<u64>,
 }
 impl Drop for Mock {
     fn drop(&mut self) {
@@ -47,7 +59,7 @@ impl Drop for Mock {
     }
 }
 impl Channel for Mock {
-    fn write_entry(&mut self, _: u32, _: u64) {}
+    fn write_entry(&mut self, _: u32, entry: u64) { self.entry = Some(entry); }
     fn write_userd(&mut self, _: usize, _: u32) {}
     fn read_userd(&self, _: usize) -> u32 {
         0
@@ -63,12 +75,18 @@ unsafe impl CopyChannel<Pins> for Mock {
         self.id == pins.id && bytes <= 4096
     }
 }
+unsafe impl RoundtripChannel<Pins> for Mock {
+    fn owns_roundtrip(&self, pins: &Pins, bytes: u32) -> bool {
+        self.owns(pins, bytes) && pins.bounce_owned
+    }
+}
 fn pins(id: u64, initial: u32, drops: &Rc<Cell<u32>>) -> Pins {
     Pins {
         id,
         fence: Rc::new(Cell::new(initial)),
         payload: Rc::new(Cell::new(100)),
         drops: drops.clone(),
+        bounce_owned: true,
     }
 }
 fn tracker<const N: usize>(id: u64, ok: bool, drops: &Rc<Cell<u32>>) -> Tracker<Mock, Pins, N> {
@@ -78,10 +96,33 @@ fn tracker<const N: usize>(id: u64, ok: bool, drops: &Rc<Cell<u32>>) -> Tracker<
                 id,
                 notify_ok: ok,
                 drops: drops.clone(),
+                entry: None,
             },
             Ring::new(2, 7).unwrap(),
         )
     }
+}
+
+#[test]
+fn roundtrip_publishes_one_entry_and_retires_only_at_final_fence() {
+    let drops = Rc::new(Cell::new(0));
+    let mut tracker = tracker::<1>(1, true, &drops);
+    let mut p = pins(1, 7, &drops);
+    p.bounce_owned = false;
+    let Submit::Rejected(mut p) = tracker.submit_roundtrip(p, 64) else { panic!() };
+    assert_eq!(p.payload.get(), 100);
+
+    p.bounce_owned = true;
+    let (fence, payload) = (p.fence.clone(), p.payload.clone());
+    let Submit::Pending(ticket) = tracker.submit_roundtrip(p, 64) else { panic!() };
+    assert_eq!(payload.get(), 8);
+    assert!(tracker.completed(ticket).is_none());
+    assert_eq!(drops.get(), 0);
+    fence.set(8);
+    drop(tracker.completed(ticket).unwrap());
+    assert_eq!(drops.get(), 1);
+    let device = unsafe { tracker.after_quiescence() };
+    assert_eq!(device.entry, sex_satin::push::try_gp_entry(0x4000, 22));
 }
 
 #[test]

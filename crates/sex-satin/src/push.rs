@@ -196,6 +196,13 @@ pub fn release_semaphore(p: &mut Push, addr: u64, payload: u32) -> Result<(), Er
     p.inc(SUBC_COMPUTE, method::SET_REPORT_SEMAPHORE_A, &[(addr >> 32) as u32, addr as u32, payload, d])
 }
 
+const CE_RELEASE_ONE_WORD: u32 = 1 << 3;
+const CE_COPY_WITH_FLUSH: u32 = 2 | (1 << 2) | (1 << 7) | (1 << 8);
+
+fn copy_ranges_overlap(a: u64, a_len: u64, b: u64, b_len: u64) -> bool {
+    a < b + b_len && b < a + a_len
+}
+
 /// Encode one linear AMPERE_DMA_COPY_B transfer on an already-bound copy subchannel.
 /// All addresses are GPU virtual addresses in the channel's VM. The caller owns the
 /// mappings and keeps them live until the one-word completion semaphore is observed.
@@ -208,19 +215,35 @@ pub fn copy_linear(src: u64, dst: u64, bytes: u32, fence: u64, payload: u32) -> 
         return None;
     }
     // Do not alias the transfer or overwrite its own completion semaphore.
-    let overlaps = |a, a_len, b, b_len| a < b + b_len && b < a + a_len;
-    if overlaps(src, bytes64, dst, bytes64) || overlaps(src, bytes64, fence, 4)
-        || overlaps(dst, bytes64, fence, 4) {
+    if copy_ranges_overlap(src, bytes64, dst, bytes64) || copy_ranges_overlap(src, bytes64, fence, 4)
+        || copy_ranges_overlap(dst, bytes64, fence, 4) {
         return None;
     }
     let inc = |method, count| header(SEC_OP_INC_METHOD, SUBC_COPY, method, count);
     // Non-pipelined, flush enabled, one-word semaphore release, pitch layouts,
     // virtual source and destination, single line, no remap.
-    const LAUNCH: u32 = 2 | (1 << 2) | (1 << 3) | (1 << 7) | (1 << 8);
     Some([
         inc(0x0240, 3), (fence >> 32) as u32, fence as u32, payload,
         inc(0x0400, 4), (src >> 32) as u32, src as u32, (dst >> 32) as u32, dst as u32,
         inc(0x0418, 1), bytes,
-        inc(0x0300, 1), LAUNCH,
+        inc(0x0300, 1), CE_COPY_WITH_FLUSH | CE_RELEASE_ONE_WORD,
     ])
+}
+
+/// Submit the two legs in one GPFIFO entry. Only the second (bounce to
+/// destination) releases the completion fence. Both launches are non-pipelined.
+/// The caller must pin all three mappings and place the bounce in local VRAM.
+pub fn copy_roundtrip(src: u64, bounce: u64, dst: u64, bytes: u32, fence: u64, payload: u32) -> Option<[u32; 22]> {
+    let mut outbound = copy_linear(src, bounce, bytes, fence, payload)?;
+    let inbound = copy_linear(bounce, dst, bytes, fence, payload)?;
+    if copy_ranges_overlap(src, u64::from(bytes), dst, u64::from(bytes)) {
+        return None;
+    }
+    // The first four words program the fence. Omit them on the outbound leg
+    // and clear the release field of its final LAUNCH_DMA argument.
+    outbound[12] = CE_COPY_WITH_FLUSH;
+    let mut packet = [0; 22];
+    packet[..9].copy_from_slice(&outbound[4..]);
+    packet[9..].copy_from_slice(&inbound);
+    Some(packet)
 }

@@ -38,6 +38,21 @@ pub unsafe trait CopyChannel<M: CopyMappings>: Channel + 'static {
     fn owns(&self, mappings: &M, bytes: u32) -> bool;
 }
 
+/// # Safety
+/// The extra mapping is local VRAM and physically disjoint from every
+/// other mapping. This submission owns space for the entire 22-dword packet.
+pub unsafe trait RoundtripMappings: CopyMappings {
+    fn bounce(&self) -> u64;
+    fn write_roundtrip(&mut self, words: [u32; 22]);
+}
+
+/// # Safety
+/// Return true only when all five mappings belong to this channel generation
+/// and the VRAM bounce, source, and destination each cover `bytes`.
+pub unsafe trait RoundtripChannel<M: RoundtripMappings>: CopyChannel<M> {
+    fn owns_roundtrip(&self, mappings: &M, bytes: u32) -> bool;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ticket(u64);
 
@@ -79,22 +94,44 @@ impl<C: CopyChannel<M>, M: CopyMappings, const N: usize> Tracker<C, M, N> {
         }
     }
 
-    pub fn submit(&mut self, mut mappings: M, bytes: u32) -> Submit<M> {
+    pub fn submit(&mut self, mappings: M, bytes: u32) -> Submit<M> {
+        self.submit_packet(
+            mappings,
+            |channel, pins| channel.owns(pins, bytes),
+            |pins, payload| push::copy_linear(pins.source(), pins.destination(), bytes, pins.fence_address(), payload),
+            M::write_packet,
+        )
+    }
+
+    pub fn submit_roundtrip(&mut self, mappings: M, bytes: u32) -> Submit<M>
+    where
+        C: RoundtripChannel<M>,
+        M: RoundtripMappings,
+    {
+        self.submit_packet(
+            mappings,
+            |channel, pins| channel.owns_roundtrip(pins, bytes),
+            |pins, payload| push::copy_roundtrip(pins.source(), pins.bounce(), pins.destination(), bytes, pins.fence_address(), payload),
+            M::write_roundtrip,
+        )
+    }
+
+    fn submit_packet<const WORDS: usize>(
+        &mut self,
+        mut mappings: M,
+        owns: impl FnOnce(&C, &M) -> bool,
+        encode: impl FnOnce(&M, u32) -> Option<[u32; WORDS]>,
+        write: impl FnOnce(&mut M, [u32; WORDS]),
+    ) -> Submit<M> {
         let Some(slot) = self.active.iter_mut().find(|slot| slot.is_none()) else {
             return Submit::Rejected(mappings);
         };
-        if self.uncertain || !self.channel.owns(&mappings, bytes) {
+        if self.uncertain || !owns(&self.channel, &mappings) {
             return Submit::Rejected(mappings);
         }
         let pb = mappings.push_address();
         let payload = mappings.read_fence().wrapping_add(1);
-        let Some(packet) = push::copy_linear(
-            mappings.source(),
-            mappings.destination(),
-            bytes,
-            mappings.fence_address(),
-            payload,
-        ) else {
+        let Some(packet) = encode(&mappings, payload) else {
             return Submit::Rejected(mappings);
         };
         let words = packet.len() as u32;
@@ -107,7 +144,7 @@ impl<C: CopyChannel<M>, M: CopyMappings, const N: usize> Tracker<C, M, N> {
             return Submit::Rejected(mappings);
         };
         let ticket = Ticket(id);
-        mappings.write_packet(packet);
+        write(&mut mappings, packet);
         *slot = Some(Active {
             ticket,
             expected: payload,
