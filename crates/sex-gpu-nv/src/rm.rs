@@ -180,6 +180,19 @@ impl<'m, 'a> Session<'m, 'a> {
     /// R535 LibOS processor-suspended mailbox value. All mappings and DMA storage
     /// must remain owned through the subsequent firmware and WPR teardown.
     pub fn driver_exit(mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
+        self.request_driver_exit(m, c)
+    }
+
+    /// Finish native driver exit on the GA10x boot path after the owner drains work.
+    /// Supply the same GPU's VBIOS and authenticated unload firmware used by boot.
+    /// Caller retains every mapping and allocation on success and on error.
+    pub fn driver_exit_and_unload(mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                                  vbios: &crate::vbios::Vbios, unload: &[u8]) -> Result<(), Error> {
+        self.request_driver_exit(m, c)?;
+        crate::boot::finish_driver_exit(m, c, self.mem, vbios, unload)
+    }
+
+    fn request_driver_exit(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
         const PROCESSOR_SUSPENDED: u32 = 0x8000_0000;
         match GSP.rd(m, regs::falcon::MAILBOX0) {
             PROCESSOR_SUSPENDED => return Err(Error::Gsp("processor already reported suspended")),

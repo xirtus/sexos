@@ -135,6 +135,13 @@ impl Sim {
         assert!(self.gsp.dmem[pkc..pkc + SIG].iter().all(|&b| b == want), "FWSEC signature for the fuse");
         assert_eq!(self.gsp.imem[0], 0x5a, "FWSEC code in IMEM");
         let d = &self.gsp.dmem;
+        if r32(d, FWSEC_MAPPER + 0x2c) == 0x19 {
+            assert_eq!(self.calls.last(), Some(&rpc::FN_UNLOADING_GUEST_DRIVER));
+            assert_eq!(r32(d, FWSEC_CMDBUF + 20), 2);
+            self.notes.push("fwsec sb".into());
+            self.regs.insert(regs::GSP_BASE + F::MAILBOX0, 0);
+            return;
+        }
         assert_eq!(r32(d, FWSEC_MAPPER + 0x2c), 0x15, "FRTS command");
         let cb = FWSEC_CMDBUF + 24;
         let (addr, size) = ((r32(d, cb + 8) as u64) << 12, (r32(d, cb + 12) as u64) << 12);
@@ -156,6 +163,13 @@ impl Sim {
         assert!(self.sec2.dmem[sign..sign + SIG].iter().all(|&b| b == 0xb0), "Booter signature for fuse 1");
         // Booter gets GspFwWprMeta's address in the mailboxes (or 0 for booter_unload).
         let meta_bus = self.reg(regs::SEC2_BASE + F::MAILBOX0) as u64 | (self.reg(regs::SEC2_BASE + F::MAILBOX1) as u64) << 32;
+        if meta_bus == 0x0000_00ff_0000_00ff {
+            assert_eq!(self.notes.last().map(String::as_str), Some("fwsec sb"));
+            self.notes.push("driver exit booter unload".into());
+            self.regs.insert(regs::SEC2_BASE + F::MAILBOX0, 0);
+            if !self.fail_booter { self.regs.insert(regs::PFB_WPR2_ADDR_HI, 0); }
+            return;
+        }
         if meta_bus == 0 {
             if self.fail_booter {
                 self.regs.insert(regs::SEC2_BASE + F::MAILBOX0, 0);
@@ -708,6 +722,11 @@ impl Mmio for Sim {
                 self.run_copy_probe(bus, v);
                 return;
             }
+        }
+        // Switching back from RISC-V reports BCR VALID once Falcon is selected.
+        if a == regs::GSP_BASE + F::ADDR2 + F::RISCV_BCR_CTRL && v == 0 {
+            self.regs.insert(a, 1);
+            return;
         }
         self.regs.insert(a, v);
         match self.which(a) {
@@ -1717,6 +1736,32 @@ fn driver_exit_requires_ack_and_new_exact_suspension_mailbox() {
             assert_ne!(wpr2, 0);
             assert_eq!(sim.reg(regs::PFB_WPR2_ADDR_HI), wpr2);
             assert_eq!(sim.sec2.ran, booter_runs);
+        });
+        boot.unwrap();
+    }
+}
+
+#[test]
+fn native_exit_runs_sb_then_sec2_and_checks_wpr2() {
+    for (reply, sb_status, stuck, sb_runs, unload_runs, success) in [
+        (0, 0xabcd_0000, false, 1, 1, true),
+        (0x56, 0, false, 0, 0, false),
+        (0, 0x1234, false, 1, 0, false),
+        (0, 0, true, 1, 1, false),
+    ] {
+        let (boot, _, _, _) = run_then(0, false, true, |sim, clock, mem, report| {
+            let session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            sim.exit_reply = Some((reply, 0x8000_0000));
+            sim.regs.insert(regs::SB_ERR_SCRATCH, sb_status);
+            sim.fail_booter = stuck;
+            let image = sim.rom.clone();
+            let bios = sex_gpu_nv::vbios::Vbios::parse(&image).unwrap();
+            let before = (sim.gsp.ran, sim.sec2.ran, sim.reg(regs::PFB_WPR2_ADDR_HI));
+            let result = session.driver_exit_and_unload(sim, clock, &bios, &booter());
+            assert_eq!(result.is_ok(), success, "{result:?}");
+            assert_eq!((sim.gsp.ran - before.0, sim.sec2.ran - before.1), (sb_runs, unload_runs));
+            assert_ne!(before.2, 0);
+            assert_eq!(sim.reg(regs::PFB_WPR2_ADDR_HI) == 0, success);
         });
         boot.unwrap();
     }

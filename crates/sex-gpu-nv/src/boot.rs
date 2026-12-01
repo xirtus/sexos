@@ -177,18 +177,44 @@ pub trait Log {
 }
 impl<F: FnMut(Step, &Report)> Log for F { fn step(&mut self, step: Step, r: &Report) { self(step, r) } }
 
-/// Tear down a stale WPR2 (left by a previous OS / warm boot) by running `booter_unload` on SEC2.
-fn unload_wpr2(m: &mut impl Mmio, c: &mut impl Clock, ucode_bytes: &[u8], buf: &mut Dma) -> Result<(), Error> {
+/// Run the signed SEC2 unload booter and verify that WPR2 is down.
+fn unload_wpr2(m: &mut impl Mmio, c: &mut impl Clock, ucode_bytes: &[u8], buf: &mut Dma, mailbox: u32) -> Result<(), Error> {
     let unload = fw::booter(ucode_bytes)?;
     let fuse = unload.fuse_register().ok_or(Error::NoSignature("booter_unload: unknown engine"))?;
     let idx = unload.signature_index(m.read(fuse))?;
     let need = unload.staged_len();
     if buf.len() < need { return Err(Error::BufferTooSmall { need, have: buf.len() }); }
     unload.stage(buf.cpu, idx)?;
-    SEC2.run_hs(m, c, buf.bus, &unload, 0, Some(0))?;
+    SEC2.run_hs(m, c, buf.bus, &unload, mailbox, Some(mailbox))?;
     let wpr2_hi = m.read(regs::PFB_WPR2_ADDR_HI);
     if wpr2_hi != 0 { return Err(Error::Wpr2Busy(wpr2_hi)); }
     Ok(())
+}
+
+fn run_fwsec(m: &mut impl Mmio, c: &mut impl Clock, fwsec: &crate::vbios::Fwsec,
+             dma: &mut Dma, command: FwsecCommand) -> Result<(u32, u32, u32), Error> {
+    let fuse = fwsec.ucode.fuse_register().ok_or(Error::NoSignature("fwsec: unknown engine"))?;
+    let idx = fwsec.ucode.signature_index(m.read(fuse))?;
+    let need = fwsec.ucode.staged_len();
+    if dma.len() < need { return Err(Error::BufferTooSmall { need, have: dma.len() }); }
+    fwsec.ucode.stage(dma.cpu, idx)?;
+    fwsec.patch_command(dma.cpu, command)?;
+    let (a, b) = GSP.run_hs(m, c, dma.bus, &fwsec.ucode, 0, None)?;
+    Ok((idx, a, b))
+}
+
+/// Native, non-GC6 GA10x exit after the processor has acknowledged suspension.
+pub(crate) fn finish_driver_exit(m: &mut impl Mmio, c: &mut impl Clock, mem: &mut Memory,
+                                 vbios: &Vbios, unload: &[u8]) -> Result<(), Error> {
+    // run_hs resets the GSP Falcon before loading the SB image into IMEM/DMEM.
+    let (_, _, mailbox1) = run_fwsec(m, c, &vbios.fwsec()?, &mut mem.fwsec, FwsecCommand::Sb)?;
+    let err = m.read(regs::SB_ERR_SCRATCH) & 0xffff;
+    if err != 0 { return Err(Error::FalconFailed { falcon: "fwsec-sb", mbox0: err, mbox1: mailbox1 }); }
+    match m.read(regs::PFB_WPR2_ADDR_HI) {
+        0 => Ok(()),
+        u32::MAX => Err(Error::Wpr2Busy(u32::MAX)),
+        _ => unload_wpr2(m, c, unload, &mut mem.booter, 0xff),
+    }
 }
 
 /// Run the whole boot. `vbios` receives the ROM (1 MiB is always enough).
@@ -207,7 +233,7 @@ pub fn boot(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, f: &Firmware, v
     if wpr2_hi != 0 {
         match f.booter_unload {
             Some(u) => {
-                unload_wpr2(m, c, u, &mut mem.booter).map_err(fail(Step::Chip))?;
+                unload_wpr2(m, c, u, &mut mem.booter, 0).map_err(fail(Step::Chip))?;
                 r.unloaded_wpr2 = true;
             }
             None => return Err(Failed { step: Step::Chip, error: Error::Wpr2Busy(wpr2_hi) }),
@@ -239,14 +265,10 @@ pub fn boot(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, f: &Firmware, v
     log.step(Step::Prepare, &r);
 
     // 5. FWSEC-FRTS on the GSP falcon carves WPR2.
-    let fuse = fwsec.ucode.fuse_register().ok_or(Failed { step: Step::Fwsec, error: Error::NoSignature("fwsec: unknown engine") })?;
-    let idx = fwsec.ucode.signature_index(m.read(fuse)).map_err(fail(Step::Fwsec))?;
+    let (idx, a, b) = run_fwsec(m, c, &fwsec, &mut mem.fwsec, FwsecCommand::Frts {
+        addr: l.frts.addr, size: l.frts.size,
+    }).map_err(fail(Step::Fwsec))?;
     r.fwsec_sig = idx;
-    let need = fwsec.ucode.staged_len();
-    if mem.fwsec.len() < need { return Err(Failed { step: Step::Fwsec, error: Error::BufferTooSmall { need, have: mem.fwsec.len() } }); }
-    fwsec.ucode.stage(mem.fwsec.cpu, idx).map_err(fail(Step::Fwsec))?;
-    fwsec.patch_command(mem.fwsec.cpu, FwsecCommand::Frts { addr: l.frts.addr, size: l.frts.size }).map_err(fail(Step::Fwsec))?;
-    let (a, b) = GSP.run_hs(m, c, mem.fwsec.bus, &fwsec.ucode, 0, None).map_err(fail(Step::Fwsec))?;
     let err = m.read(regs::FRTS_ERR_SCRATCH) >> 16;
     if err != 0 { return Err(Failed { step: Step::Fwsec, error: Error::FalconFailed { falcon: "fwsec-frts", mbox0: err, mbox1: b.max(a) } }); }
     r.wpr2_lo = m.read(regs::PFB_WPR2_ADDR_LO);
