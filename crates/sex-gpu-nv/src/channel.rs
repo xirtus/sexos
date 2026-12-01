@@ -2,11 +2,71 @@
 //! Single-page GPFIFO variant of Nouveau v6.13 r535_chan_ramfc_write.
 //! Offsets are from NVIDIA 535.113.01 alloc/alloc_channel.h.
 
-use crate::{wr32, wr64, Error};
+use crate::{chip::Chip, fifo::CopyRoute, wr32, wr64, Error, Mmio};
 use core::ops::Range;
 
 pub const CLASS: u32 = 0xc56f;
 pub const PARAM_BYTES: usize = 360;
+const CHANNELS_PER_USERD: u16 = 8;
+const USERD_PAGE_KEYS: usize = 1 << 9; // R535 fixed page field is bits 20:12.
+const MAX_FIXED_CHANNELS: u16 = USERD_PAGE_KEYS as u16 * CHANNELS_PER_USERD;
+
+/// Host-side reservations for one exclusive GPU epoch. A key remains reserved
+/// after its token is dropped. R535 independently accepts or rejects the fixed
+/// allocation, including collisions with objects outside this host allocator.
+/// Nouveau v6.13 r535_chan_id_get_locked shares its reserved USERD page keys
+/// across the GPU; NVIDIA R535 kfifoChidMgrAllocChid determines availability
+/// when allocating the fixed page/index against its own FIFO heap.
+pub struct HostCopyChannels {
+    reserved_pages: [u64; USERD_PAGE_KEYS / 64],
+}
+
+/// A host-reserved USERD page key and one channel slot on an observed CE route.
+/// This becomes an allocated RM channel only when RM accepts the fixed request.
+#[derive(Debug)]
+pub struct HostChannelReservation {
+    pub(crate) id: u16,
+    pub(crate) engine: u32,
+}
+
+impl HostCopyChannels {
+    /// # Safety
+    /// Create one allocator for the entire exclusive GA104 R535 host-driver
+    /// epoch, before issuing any host channel allocations. Serialize every
+    /// host use of this USERD-key namespace through it. Dropping or recreating
+    /// the allocator must not make keys reusable before verified teardown.
+    pub unsafe fn new() -> Self {
+        Self { reserved_pages: [0; USERD_PAGE_KEYS / 64] }
+    }
+
+    /// Reserve the whole USERD page key for one private smoke channel. A
+    /// runlist capacity check bounds the request without treating CHRAM as a
+    /// free-ID list. The firmware still arbitrates its own fixed-ID heap.
+    pub fn reserve(
+        &mut self,
+        mmio: &mut impl Mmio,
+        chip: Chip,
+        route: &CopyRoute,
+        id: u16,
+    ) -> Result<HostChannelReservation, Error> {
+        let geometry = route.ga104_geometry(mmio, chip)?;
+        let key = usize::from(id / CHANNELS_PER_USERD);
+        let slot = id % CHANNELS_PER_USERD;
+        if route.index > 9 || id >= MAX_FIXED_CHANNELS || slot == CHANNELS_PER_USERD - 1
+            || ((key + 1) * usize::from(CHANNELS_PER_USERD)) as u32 > geometry.channels
+        {
+            return Err(Error::Gsp("invalid GA104 host channel reservation"));
+        }
+        let word = &mut self.reserved_pages[key / 64];
+        let bit = 1 << (key % 64);
+        if *word & bit != 0 {
+            return Err(Error::Gsp("GA104 host USERD page key already reserved"));
+        }
+        *word |= bit;
+        Ok(HostChannelReservation { id, engine: 9 + route.index })
+    }
+}
+
 
 /// Values furnished by the live FIFO discovery and backing owners. All ranges
 /// are half-open. The ring is GPU VA, instance and USERD are local VRAM,
@@ -36,10 +96,10 @@ impl CopyChannel {
                 && r.end <= (1u64 << bits)
         };
         let id = u32::from(self.channel_id);
-        let slot = id % 8;
+        let slot = id % u32::from(CHANNELS_PER_USERD);
         // Nouveau's r535_chan_id_get_locked rejects offset + size >= 4096.
-        if id >= 4096
-            || slot == 7
+        if id >= u32::from(MAX_FIXED_CHANNELS)
+            || slot == u32::from(CHANNELS_PER_USERD - 1)
             || self.runqueue > 1
             || !(9..=18).contains(&self.copy_engine_type)
             || [
@@ -67,7 +127,7 @@ impl CopyChannel {
         let mut out = [0; PARAM_BYTES];
         wr64(&mut out, 8, self.ring_va.start);
         wr32(&mut out, 16, 512);
-        let flags = (1 << 21) | ((id / 8) << 12) | (slot << 8) | (u32::from(self.runqueue) << 4);
+        let flags = (1 << 21) | ((id / u32::from(CHANNELS_PER_USERD)) << 12) | (slot << 8) | (u32::from(self.runqueue) << 4);
         wr32(&mut out, 20, flags);
         wr32(&mut out, 28, self.va_space);
         wr32(&mut out, 128, self.copy_engine_type);

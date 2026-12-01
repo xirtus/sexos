@@ -3,7 +3,7 @@
 
 use core::{mem::ManuallyDrop, ops::Range, sync::atomic::{fence, Ordering}};
 use sex_satin::{push, ring::{Channel, Ring, USERD_GP_GET, USERD_GP_PUT}};
-use crate::{channel::CopyChannel, channel_lifecycle::{CloseReceipt, CopyLifecycle},
+use crate::{channel::{CopyChannel, HostChannelReservation}, channel_lifecycle::{CloseReceipt, CopyLifecycle},
             copy_dma::{Page, SmokeDma, Verification, COPY_BYTES}, copy_userd::CopyUserd,
             copy_vm::{self, Mapping, PAGE_BYTES, TABLE_PAGES}, display_vram::COPY_BATCH_BYTES,
             external_vas::{ExternalVas, TeardownReceipt}, pramin, pte, rm::Session, tlb, Clock, Error, Mmio};
@@ -16,9 +16,8 @@ const EVENT_BUDGET: u32 = 16;
 pub struct Config {
     pub vram: Range<u64>,
     pub vaspace: u32,
-    pub channel_id: u16,
+    pub channel: HostChannelReservation,
     pub runqueue: u8,
-    pub engine: u32,
     pub copy_object: u32,
 }
 
@@ -144,8 +143,10 @@ impl Probe<'_> {
 /// # Safety
 /// Supply the exclusively owned GA104 PF, session and eight-page VRAM lease
 /// after establishing inherited display and allocator ownership. The caller
-/// must have hardware evidence for C56F/C7B5, engine/runqueue, channel ID and
-/// method buffer size, and reserve both handles. The backing must remain
+/// must have hardware evidence for C56F/C7B5, runqueue and method buffer size.
+/// The channel reservation and its firmware-reported copy route must belong
+/// to this exclusive host epoch. Reserve both RM handles and keep the entire
+/// private USERD page pinned. The backing must remain
 /// pinned and unavailable for reuse even if any operation returns an error.
 /// This function cannot attest DMA quiescence. Do not rerun after uncertainty.
 pub unsafe fn prepare<'a>(
@@ -163,8 +164,8 @@ pub unsafe fn prepare<'a>(
     let ring = dma.page_va(Page::Ring);
     let method_dma = dma.method_range();
     let plan = CopyChannel {
-        va_space: config.vaspace, channel_id: config.channel_id, runqueue: config.runqueue,
-        copy_engine_type: config.engine, ring_va: ring..ring + PAGE,
+        va_space: config.vaspace, channel_id: config.channel.id, runqueue: config.runqueue,
+        copy_engine_type: config.channel.engine, ring_va: ring..ring + PAGE,
         instance_vram: pages(5), userd_vram_page: pages(6),
         reported_method_bytes: (method_dma.end - method_dma.start) as u32, method_dma,
     };

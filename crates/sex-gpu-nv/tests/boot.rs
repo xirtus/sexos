@@ -353,6 +353,7 @@ impl Sim {
                         assert_eq!(p, expected);
                         assert_eq!((client,parent,object),(rm::CLIENT,rm::DEVICE,0xf1f0000a));
                         if !self.objects.contains(&(r32(p,28), rm::FERMI_VASPACE_A)) { 0x1e }
+                        else if self.fail_step == 113 { 0x35 }
                         else { 0 }
                     }
                     0xc7b5 => {
@@ -1457,6 +1458,73 @@ fn empty_channel_close_preserves_pins_and_stops_at_the_first_failure() {
     }
 }
 
+fn mock_copy_route(sim: &mut Sim, index: u32, base: u32) -> sex_gpu_nv::fifo::CopyRoute {
+    let route = sex_gpu_nv::fifo::CopyRoute {
+        index, descriptor: 0x793ceb00 + index, runlist: index - 1, runlist_base: base,
+    };
+    sim.regs.insert(base + 4, 0xc2200b); // 2048 channels
+    sim.regs.insert(base + 0x10, 0x80041000);
+    route
+}
+
+fn reserve_mock_copy_channel(sim: &mut Sim) -> sex_gpu_nv::channel::HostChannelReservation {
+    let route = mock_copy_route(sim, 2, 0xc00400);
+    let chip = sex_gpu_nv::chip::Chip::decode(0xb74000a1).unwrap();
+    let mut host = unsafe { sex_gpu_nv::channel::HostCopyChannels::new() };
+    host.reserve(sim, chip, &route, 10).unwrap()
+}
+
+#[test]
+fn host_copy_reservation_owns_page_keys_globally_across_routes() {
+    use sex_gpu_nv::{channel::HostCopyChannels, chip::Chip};
+    let (result, _, _, _) = run_then(0, false, true, |sim, _, _, _| {
+        let chip = Chip::decode(0xb74000a1).unwrap();
+        let mut host = unsafe { HostCopyChannels::new() };
+        let route = mock_copy_route(sim, 2, 0xc00400);
+        let other = mock_copy_route(sim, 3, 0xc00800);
+        let reservation = host.reserve(sim, chip, &route, 10).unwrap();
+        drop(reservation);
+        assert!(host.reserve(sim, chip, &other, 11).is_err());
+        assert!(host.reserve(sim, chip, &route, 2048).is_err());
+        assert!(host.reserve(sim, chip, &route, 4096).is_err());
+        assert!(host.reserve(sim, chip, &route, 15).is_err());
+        assert!(host.reserve(sim, chip, &other, 16).is_ok());
+        assert!(host.reserve(sim, chip, &route, 2046).is_ok());
+    });
+    result.unwrap();
+}
+
+#[test]
+fn rm_can_reject_a_host_reserved_channel_without_any_bind_or_publish() {
+    use sex_gpu_nv::{channel::HostCopyChannels, chip::Chip, copy_dma::SmokeDma, copy_probe};
+    let (result, sim, _, _) = run_with_tail(0, false, Some(0), |sim, time, memory, report, tail| {
+        sim.copy_dma = Some(tail.bus);
+        let (dma, _) = SmokeDma::reserve(tail, 0x1234, 0x400000).unwrap();
+        let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
+        session.open_device(sim, time).unwrap();
+        let route = mock_copy_route(sim, 2, 0xc00400);
+        let chip = Chip::decode(0xb74000a1).unwrap();
+        let mut host = unsafe { HostCopyChannels::new() };
+        let config = copy_probe::Config {
+            vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
+            channel: host.reserve(sim, chip, &route, 10).unwrap(),
+            runqueue: 1, copy_object: 0x7777,
+        };
+        let mut images = [[0; 4096]; 5];
+        sim.fail_step = 113;
+        let failure = unsafe { copy_probe::prepare(&mut session, sim, time, &mut images, config, dma) };
+        assert!(matches!(failure, Err(copy_probe::Failure {
+            stage: copy_probe::Stage::Channel,
+            error: Error::Rm { what: 0xc56f, status: 0x35 },
+        })));
+        assert!(host.reserve(sim, chip, &route, 10).is_err());
+        assert_eq!(sim.reg(0x180648c), 0);
+    });
+    result.unwrap();
+    assert!(sim.lifecycle.is_empty());
+    assert!(!sim.notes.iter().any(|line| line == "copy probe completed"));
+}
+
 #[test]
 fn prepared_retirement_keeps_the_vas_until_explicit_teardown() {
     use sex_gpu_nv::{copy_dma::SmokeDma, copy_probe};
@@ -1467,7 +1535,7 @@ fn prepared_retirement_keeps_the_vas_until_explicit_teardown() {
         session.open_device(sim, time).unwrap();
         let config = copy_probe::Config {
             vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
-            channel_id: 10, runqueue: 1, engine: 11, copy_object: 0x7777,
+            channel: reserve_mock_copy_channel(sim), runqueue: 1, copy_object: 0x7777,
         };
         let mut images = [[0; 4096]; 5];
         let prepared = unsafe { copy_probe::prepare(&mut session, sim, time, &mut images, config, dma) }.unwrap();
@@ -1501,7 +1569,7 @@ fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
         session.open_device(sim, time).unwrap();
         let config = copy_probe::Config {
             vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
-            channel_id: 10, runqueue: 1, engine: 11, copy_object: 0x7777,
+            channel: reserve_mock_copy_channel(sim), runqueue: 1, copy_object: 0x7777,
         };
         let mut images = [[0; 4096]; 5];
         let prepared = unsafe { copy_probe::prepare(&mut session, sim, time, &mut images, config, dma) }.unwrap();
@@ -1527,7 +1595,7 @@ fn copy_probe_requires_consumed_fifo_entry_even_with_matching_fence_and_bytes() 
         session.open_device(sim, time).unwrap();
         let config = copy_probe::Config {
             vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
-            channel_id: 10, runqueue: 1, engine: 11, copy_object: 0x7777,
+            channel: reserve_mock_copy_channel(sim), runqueue: 1, copy_object: 0x7777,
         };
         let mut images = [[0; 4096]; 5];
         sim.fail_step = 9; // synthesize matching data and fence before GP_GET advances
@@ -1557,7 +1625,7 @@ fn refuses_work_after_a_fault_between_channel_setup_and_submission() {
         session.open_device(sim, time).unwrap();
         let config = copy_probe::Config {
             vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
-            channel_id: 10, runqueue: 1, engine: 11, copy_object: 0x7777,
+            channel: reserve_mock_copy_channel(sim), runqueue: 1, copy_object: 0x7777,
         };
         let mut images = [[0; 4096]; 5];
         let prepared = unsafe { copy_probe::prepare(&mut session, sim, time, &mut images, config, dma) }.unwrap();
@@ -1587,7 +1655,7 @@ fn copy_probe_keeps_an_absent_fence_pending_and_refuses_a_bad_publication() {
             session.open_device(sim, time).unwrap();
             let config = copy_probe::Config {
                 vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
-                channel_id: 10, runqueue: 1, engine: 11, copy_object: 0x7777,
+                channel: reserve_mock_copy_channel(sim), runqueue: 1, copy_object: 0x7777,
             };
             let mut images = [[0; 4096]; 5];
             let probe = unsafe { copy_probe::start(&mut session, sim, time, &mut images, config, dma) };
