@@ -50,6 +50,7 @@ pub(super) struct FlrStatus {
     pub(super) capability: u8,
     pub(super) device_capabilities: u32,
     pub(super) device_status: u16,
+    pub(super) command: u16,
 }
 
 impl FlrStatus {
@@ -66,15 +67,16 @@ pub(super) fn read_flr(
     let id = read(0);
     if id != expected_id { return Err(Unavailable::Identity(id)); }
     let capability = pcie?;
+    let command_status = read(0x04);
     let device_capabilities = read(capability + 4);
     let control_status = read(capability + 8);
     let id = read(0);
     if id != expected_id { return Err(Unavailable::Identity(id)); }
     let device_status = (control_status >> 16) as u16;
-    if device_capabilities == u32::MAX || device_status == u16::MAX {
+    if command_status as u16 == u16::MAX || device_capabilities == u32::MAX || device_status == u16::MAX {
         return Err(Unavailable::ConfigRead);
     }
-    Ok(FlrStatus { capability, device_capabilities, device_status })
+    Ok(FlrStatus { capability, device_capabilities, device_status, command: command_status as u16 })
 }
 
 #[cfg(test)]
@@ -106,9 +108,11 @@ mod tests {
         {
             space[0x94 / 4] = cap;
             space[0x98 / 4] = status;
+            space[0x04 / 4] = (1 << 20) | 6;
             let result = sample(&space).unwrap();
             assert_eq!(result.capability, 0x90);
             assert_eq!(result.device_status, (status >> 16) as u16);
+            assert_eq!(result.command, 6);
             assert_eq!(result.supported(), flr);
             assert_eq!(result.transaction_pending(), pending);
         }
@@ -132,6 +136,7 @@ mod tests {
             (0, 0x228b_10de, Unavailable::Identity(0x228b_10de)),
             (0, u32::MAX, Unavailable::Identity(u32::MAX)),
             (0x04, 0, Unavailable::MissingPcie),
+            (0x04, 0x0010_ffff, Unavailable::ConfigRead),
             (0x34, u32::MAX, Unavailable::ConfigRead),
             (0x50, 0x5005, Unavailable::InvalidCapabilityList),
             (0x90, u32::MAX, Unavailable::ConfigRead),

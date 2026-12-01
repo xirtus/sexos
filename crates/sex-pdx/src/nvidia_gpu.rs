@@ -263,6 +263,8 @@ pub const QUERY_BARS: u64 = 3;
 pub const QUERY_BOOT_CONSOLE: u64 = 4;
 /// Check every captured boot framebuffer against the held GPU's BAR bounds.
 pub const QUERY_BOOT_FRAMEBUFFERS_DISJOINT: u64 = 5;
+/// Read PCIe state for the held NVIDIA GPU without changing its configuration.
+pub const QUERY_PCIE_STATUS: u64 = 6;
 pub const MAX_BOOT_FRAMEBUFFERS: usize = 64;
 
 /// What [`bars`] reports.
@@ -294,6 +296,37 @@ pub fn boot_framebuffers_disjoint(slot: u64) -> Result<bool, u64> {
         [0, 0, 0, 0] => Ok(false),
         _ => Err(crate::pci_command::IO),
     }
+}
+
+/// A single PCIe config observation. A clear Transactions Pending bit includes
+/// no guarantee about posted writes or future DMA from an enabled device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcieStatus {
+    pub capability: u8,
+    pub device_capabilities: u32,
+    pub device_status: u16,
+    pub command: u16,
+}
+
+impl PcieStatus {
+    pub fn transaction_pending(self) -> bool { self.device_status & (1 << 5) != 0 }
+    pub fn bus_master_enabled(self) -> bool { self.command & crate::pci_command::BUS_MASTER != 0 }
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn pcie_status(slot: u64) -> Result<PcieStatus, u64> {
+    use crate::pci_command::IO;
+
+    let [capability, device_capabilities, device_status, command] = query(slot, QUERY_PCIE_STATUS)?;
+    if !(0x40..=0xf4).contains(&capability) || capability & 3 != 0 {
+        return Err(IO);
+    }
+    Ok(PcieStatus {
+        capability: capability as u8,
+        device_capabilities: device_capabilities.try_into().map_err(|_| IO)?,
+        device_status: device_status.try_into().map_err(|_| IO)?,
+        command: command.try_into().map_err(|_| IO)?,
+    })
 }
 
 fn decode_console(bars: Bars, words: [u64; 4]) -> Result<(u64, Option<ConsoleGeometry>), u64> {

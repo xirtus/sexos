@@ -51,9 +51,30 @@ pub fn identity(pd:&ProtectionDomain,slot:u64,a:u64,b:u64,c:u64,d:u64)->[u64;5] 
             None => fail,
         };
     }
+    if a == sex_pdx::nvidia_gpu::QUERY_PCIE_STATUS && b | c | d == 0 {
+        return nvidia_pcie_status(pd, slot);
+    }
     if a|b|c|d!=0{return fail;}
     let Some((slot,vendor,product))=held(pd,slot,0,0).map(|(s,u)|(s,u.grant().vendor_id,u.grant().device_id)).or_else(||display_registers(pd,slot))else{return fail;};
     crate::serial_println!("[pci.device.identity] pd={} slot={} vendor={} product={} runtime_mint=0",pd.id,slot,vendor,product);[0,vendor as u64,product as u64,0,0]
+}
+
+fn nvidia_pcie_status(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
+    use crate::pci_flr_receipt::{pcie_capability, read_flr};
+    use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
+
+    let deny = [w::DENIED, 0, 0, 0, 0];
+    if pd.id != GPU_PD || slot != SLOT { return deny; }
+    let Some((_, _, device)) = held_device(pd, slot, 0, 0) else { return deny; };
+    if device.vendor_id != 0x10de || crate::device_lease::Kind::of_class(device.class) != Some(crate::device_lease::Kind::NvidiaGpu) {
+        return deny;
+    }
+    let expected = u32::from(device.vendor_id) | (u32::from(device.device_id) << 16);
+    let read = |offset| unsafe { crate::hal::pci::pci_config_read(device.bus, device.dev, device.func, offset) };
+    match read_flr(expected, pcie_capability(read), read) {
+        Ok(status) => [0, status.capability.into(), status.device_capabilities.into(), status.device_status.into(), status.command.into()],
+        Err(_) => [w::IO, 0, 0, 0, 0],
+    }
 }
 
 fn display_registers(pd:&ProtectionDomain,raw:u64)->Option<(u32,u16,u16)>{use sex_pdx::display_frames as df;let max=match raw{df::INTEL_SLOT=>df::INTEL_REGISTERS,df::AMD_SLOT=>df::AMD_REGISTERS,_=>return None};let slot=crate::capability_slot::decode_capability_slot(raw)?;let CapabilityData::Pci(d)=pd.find_capability(slot)?.data else {return None;};let v=d.bar0_view?;

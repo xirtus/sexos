@@ -284,6 +284,7 @@ fn run_pass<'dma>(
     log!("{} fence gp_get=1 gp_put=1 value={:#x} bytes={} guards=verified",
         LABEL, copy_probe::FENCE_TOKEN, COPY_BYTES);
     log!("{} terminal_sys_fence value={:#x}", LABEL, copy_probe::TERMINAL_FENCE_TOKEN);
+    report_pcie("before_stop");
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Retire);
     let retired = unsafe { probe.request_completed_retirement(session, bar0, clock) }?;
@@ -304,5 +305,15 @@ fn run_pass<'dma>(
         if sex_pdx::get_ticks().wrapping_sub(stop) >= QUIET_MS { break; }
         clock.pause()?;
     }
+    report_pcie("after_quiet");
     Ok(unused)
+}
+
+fn report_pcie(phase: &str) {
+    match n::pcie_status(n::SLOT) {
+        Ok(status) => log!("{} pcie phase={} cap={:#x} devsta={:#x} bus_master={} transaction_pending={}",
+            LABEL, phase, status.capability, status.device_status,
+            status.bus_master_enabled() as u8, status.transaction_pending() as u8),
+        Err(reason) => log!("{} pcie phase={} unavailable={:#x}", LABEL, phase, reason),
+    }
 }
