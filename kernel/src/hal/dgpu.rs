@@ -227,12 +227,26 @@ fn bars_restored(f: Bdf, h: &[u32; 16]) -> bool {
     true
 }
 
+/// Compare config mechanisms for the known functions. Even an active
+/// PCIe data link does not guarantee a configuration completion.
+fn config_trace(at: Bdf, phase: &str) {
+    let legacy = rd(at, 0);
+    let ecam = crate::pci_power::read_ecam(sex_pcipm::Bdf::new(at.bus, at.dev, at.func), 0);
+    serial_println!("[gpu.wake.config] phase={} at={} legacy={:08x} ecam={:08x?}", phase, at, legacy, ecam);
+}
+
 /// Read-only snapshots around parent restoration. Link Status is the raw PCIe
 /// capability word (+0x12); missing capabilities are printed as None.
 fn wake_port_trace(o: &Off, phase: &str) {
     let link = capability(o.port, 0x10).and_then(|p| p.checked_add(0x10)).map(|at| rd(o.port, at) >> 16);
     serial_println!("[gpu.wake] phase={} port={} pm={:?} buses={:08x} link={:x?} gpu={}",
         phase, o.port, pm_state(o.port), rd(o.port, 0x18), link, exists(o.gpu) as u8);
+    if let Some(link) = link.filter(|&value| value != 0xffff) {
+        serial_println!("[gpu.wake.link] phase={} dll_active={} training={} speed_code={} lanes={}",
+            phase, (link >> 13) & 1, (link >> 11) & 1, link & 0xf, (link >> 4) & 0x3f);
+    }
+    config_trace(o.port, phase);
+    for (function, _) in &o.saved { config_trace(*function, phase); }
 }
 
 /// Back to D0 with the configuration restored, once the ACPI service has turned the
@@ -280,6 +294,7 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
              words[0], words[1], o.device as u64]
         }
         w::DGPU_PORT_D3 if o.port_alone && !o.on => {
+            wake_port_trace(o, "before_port_d3");
             set_pm_state(o.port, 3);
             stall_us(10_000);
             o.port_d3 = true;
