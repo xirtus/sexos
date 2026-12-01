@@ -382,7 +382,7 @@ impl Sim {
                         w64(&mut body, rm::ALLOC_HDR + 88, 0x7fff);
                         0
                     }
-                    0x73 if self.display_instance.is_some() || (201..=209).contains(&self.fail_step) => {
+                    0x73 if self.display_instance.is_some() || matches!(self.fail_step, 201..=209 | 213..=217) => {
                         assert_eq!((client, parent, object), (rm::CLIENT, rm::DEVICE, 0x0073_0000));
                         assert_eq!(body.len(), rm::ALLOC_HDR);
                         0
@@ -680,17 +680,21 @@ impl Sim {
                             assert_eq!(p.len(), 16);
                             assert_eq!((r32(p, 0), r32(p, 8), r32(p, 12)), (0, 0, 0));
                             let head = r32(p, 4);
-                            if (206..=209).contains(&self.fail_step) {
+                            if matches!(self.fail_step, 206..=209 | 213..=217) {
                                 self.lifecycle.push(head);
                                 match (self.fail_step, head) {
                                     (207, 2) => w32(p, 12, 8),
                                     (209, 2) => w32(&mut body, 8, 0x730127),
+                                    (214, 2) if self.lifecycle.iter().filter(|&&id| id == 2).count() == 2 =>
+                                        w32(p, 12, 16),
+                                    (213..=217, 2) => w32(p, 12, 8),
                                     _ => {}
                                 }
                             } else if self.hdmi_720p && self.reg(0x680000) == 0 {
                                 let active = match (self.fail_step, head) {
                                     (61, 1) => 16,
                                     (62, 3) => 8,
+                                    (63, 0) => 16,
                                     _ => 0,
                                 };
                                 w32(p, 12, active);
@@ -728,13 +732,18 @@ impl Sim {
                             match r32(p, 4) {
                                 8 | 16 => {
                                     let tmds = r32(p, 4) == 8;
-                                    for (at, v) in [(8, 3), (12, 2), (16, if tmds { if self.hdmi_720p { 2 } else { 1 } } else { 8 }),
+                                    let index = if self.fail_step == 63 && !tmds { 1 } else { 3 };
+                                    for (at, v) in [(8, index), (12, 2), (16, if tmds { if self.hdmi_720p { 2 } else { 1 } } else { 8 }),
                                             (20, 4), (24, 2), (28, 1), (32, 7), (36, 5)] {
                                         w32(p, at, v);
                                     }
                                     w64(p, 40, 0x1_0000_abcd);
                                     p[48] = tmds as u8;
                                     p[49] = (!tmds) as u8;
+                                    if self.fail_step == 215 { w32(p, 4, 16); }
+                                    if self.fail_step == 217 && self.lifecycle.iter().filter(|&&id| id == 2).count() == 2 {
+                                        w32(p, 8, 2);
+                                    }
                                 }
                                 0x8000_0000 if (201..=205).contains(&self.fail_step) => {
                                     w32(p, 36, if self.fail_step == 202 { 5 } else { 6 });
@@ -747,11 +756,11 @@ impl Sim {
                             }
                         }
                         0x731152 => {
-                            assert!(!matches!(self.fail_step, 61 | 62 | 201..=205), "SOR assignment must not be reached");
                             let display = r32(p, 4);
                             if display == 0 {
                                 assert_eq!(p, &[0; 80]);
                             } else {
+                                assert!(!matches!(self.fail_step, 61..=63 | 201..=205), "SOR assignment must not be reached");
                                 let excluded = if self.hdmi_720p { 0xd } else { 1 };
                                 assert_eq!(p, &sex_gpu_nv::sor::external_assignment(8, excluded).unwrap());
                             }
@@ -813,7 +822,7 @@ impl Sim {
                     }
                     (223, 0x0040_c001) => return,
                     (224, 0x0040_c001) => self.gsp_send(rpc::EV_MMU_FAULT_QUEUED, &[]),
-                    (104, 0x7777) | (105, 0xf1f0000a) | (203 | 208, 0x0073_0000) => {
+                    (104, 0x7777) | (105, 0xf1f0000a) | (203 | 208 | 216, 0x0073_0000) => {
                         w32(&mut body, 12, 0x35);
                         self.gsp_send(function, &body);
                         return;
@@ -1345,6 +1354,32 @@ fn temporary_active_display_inventory_requires_cleanup_and_correlation() {
         assert_eq!(sim.lifecycle, queried);
         assert_eq!(sim.free_requests, [0x0073_0000]);
         assert_eq!(sim.objects.contains(&(0x0073_0000, 0x73)), step == 208);
+    }
+}
+
+#[test]
+fn active_outputs_correlate_inherited_routes_and_require_cleanup() {
+    for step in 213..=217 {
+        let (result, sim, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+            let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            session.open_device(sim, time).unwrap();
+            sim.fail_step = step;
+            let inventory = session.inspect_active_outputs(sim, time, 0b1101);
+            match step {
+                213 => {
+                    let [None, None, Some(route), None] = inventory.unwrap() else { panic!("unexpected active heads") };
+                    assert_eq!((route.display, route.resource.index, route.resource.protocol), (8, 3, 1));
+                    assert!(route.resource.lit_by_vbios);
+                }
+                214 => assert_eq!(inventory, Err(Error::Gsp("active display inventory changed during route query"))),
+                215 => assert_eq!(inventory, Err(Error::Gsp("output resource reply for different display"))),
+                217 => assert_eq!(inventory, Err(Error::Gsp("active output resource changed during route query"))),
+                _ => assert_eq!(inventory, Err(Error::Rm { what: rm::FN_FREE, status: 0x35 })),
+            }
+        });
+        result.unwrap();
+        assert_eq!(sim.free_requests, [0x0073_0000]);
+        assert_eq!(sim.objects.contains(&(0x0073_0000, 0x73)), step == 216);
     }
 }
 
@@ -2846,6 +2881,10 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                             prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
                         }, Err(Error::Gsp("HDMI target head or display is already active"))));
                     }
+                    sim.fail_step = 63;
+                    assert!(matches!(unsafe {
+                        prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
+                    }, Err(Error::Gsp("no free HDMI diagnostic SOR"))));
                 }
                 sim.fail_step = fail;
                 let acquired = unsafe {

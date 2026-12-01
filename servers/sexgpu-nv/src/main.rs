@@ -753,6 +753,26 @@ fn rm_bringup<'m, 'dma>(
                     Err(e) => log!("[nvidia.copy.vram_preflight] unavailable reason={:?}", e),
                 }
                 report_sor_banks(modes, bar0);
+                #[cfg(feature = "diagnostic-hdmi-rm-inventory")]
+                match s.inspect_active_outputs(bar0, clock, modes.present) {
+                    Ok(outputs) => {
+                        for (head, output) in outputs.iter().enumerate() {
+                            if modes.present & (1 << head) == 0 { continue; }
+                            if let Some(output) = output {
+                                log!("[nvidia.display.rm_route] head={} display={:#x} type={} index={} protocol={} dcb={}",
+                                    head, output.display, output.resource.resource_type, output.resource.index,
+                                    output.resource.protocol, output.resource.dcb_index);
+                            } else {
+                                log!("[nvidia.display.rm_route] head={} display=none", head);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        log!("[nvidia.display.rm_route] unavailable reason={:?}", e);
+                        log!("[nvidia.rm.failed] step=route_inventory reason={:?}", e);
+                        return None;
+                    }
+                }
             }
             Err(e) => {
                 log!("[nvidia.rm.head_modes] unavailable reason={:?}", e);

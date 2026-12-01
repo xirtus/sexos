@@ -220,6 +220,13 @@ pub struct OutputResource {
     pub dynamic: bool,
 }
 
+/// RM's active display and correlated physical resource for one head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveOutput {
+    pub display: u32,
+    pub resource: OutputResource,
+}
+
 #[derive(Debug)]
 pub struct ConnectorData {
     pub flags: u32,
@@ -346,27 +353,71 @@ impl Session<'_, '_> {
     pub fn inspect_active_displays(
         &mut self, m: &mut impl Mmio, c: &mut impl Clock, present: u8,
     ) -> Result<[Option<u32>; 4], Error> {
+        self.inspect_display_common(m, c, present, |session, m, c| session.active_displays(m, c, present))
+    }
+
+    /// Observe each head's current RM route and close the temporary client.
+    /// This records inherited active SOR routes without making a new assignment.
+    pub fn inspect_active_outputs(
+        &mut self, m: &mut impl Mmio, c: &mut impl Clock, present: u8,
+    ) -> Result<[Option<ActiveOutput>; 4], Error> {
+        self.inspect_display_common(m, c, present, |session, m, c| session.active_outputs(m, c, present))
+    }
+
+    fn inspect_display_common<M: Mmio, C: Clock, T>(
+        &mut self, m: &mut M, c: &mut C, present: u8,
+        inspect: impl FnOnce(&mut Self, &mut M, &mut C) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         if present == 0 || present & !0xf != 0 || self.first_fault().is_some() {
             return Err(Error::Gsp("unqualified active display inventory"));
         }
         self.open_display_common(m, c)?;
-        let result = (|| {
-            let mut displays = [None; 4];
-            for (head, display) in displays.iter_mut().enumerate() {
-                if present & (1 << head) != 0 {
-                    if self.first_fault().is_some() {
-                        return Err(Error::Gsp("fault during active display inventory"));
-                    }
-                    *display = self.active_display(m, c, head as u32)?;
-                }
-            }
-            Ok(displays)
-        })();
+        let result = inspect(self, m, c);
         if self.first_fault().is_some() {
             return Err(Error::Gsp("fault during active display inventory"));
         }
         self.close_display_common(m, c)?;
         result
+    }
+
+    fn active_displays(&mut self, m: &mut impl Mmio, c: &mut impl Clock, present: u8)
+        -> Result<[Option<u32>; 4], Error>
+    {
+        let mut displays = [None; 4];
+        for (head, display) in displays.iter_mut().enumerate() {
+            if present & (1 << head) != 0 {
+                if self.first_fault().is_some() {
+                    return Err(Error::Gsp("fault during active display inventory"));
+                }
+                *display = self.active_display(m, c, head as u32)?;
+            }
+        }
+        Ok(displays)
+    }
+
+    /// Query active resources using the caller's already-open display common.
+    pub(crate) fn active_outputs(&mut self, m: &mut impl Mmio, c: &mut impl Clock, present: u8)
+        -> Result<[Option<ActiveOutput>; 4], Error>
+    {
+        let displays = self.active_displays(m, c, present)?;
+        let mut routes = [None; 4];
+        for (route, display) in routes.iter_mut().zip(displays) {
+            if let Some(display) = display {
+                if self.first_fault().is_some() {
+                    return Err(Error::Gsp("fault during active display inventory"));
+                }
+                *route = Some(ActiveOutput { display, resource: self.output_resource(m, c, display)? });
+            }
+        }
+        if self.active_displays(m, c, present)? != displays || self.first_fault().is_some() {
+            return Err(Error::Gsp("active display inventory changed during route query"));
+        }
+        for route in routes.iter().flatten() {
+            if self.output_resource(m, c, route.display)? != route.resource || self.first_fault().is_some() {
+                return Err(Error::Gsp("active output resource changed during route query"));
+            }
+        }
+        Ok(routes)
     }
 
     /// Read the RG scanline for the selected GA104 head. RM must report the

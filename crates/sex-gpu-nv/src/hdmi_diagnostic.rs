@@ -432,17 +432,19 @@ impl PreparedHdmi {
         let armed = heads.armed_sors(m)?;
         // GET_ACTIVE with the client filter clear includes firmware routes.
         // First video enable has no prior stream to mute or replace.
-        for head in 0..4 {
-            if heads.present & (1 << head) == 0 {
-                continue;
-            }
-            if let Some(display) = session.active_display(m, c, u32::from(head))? {
-                if head == self.head || display == self.display_id {
-                    return Err(Error::Gsp("HDMI target head or display is already active"));
-                }
-            }
-        }
         let mut unavailable = excluded | (!armed.present & 0xf);
+        let outputs = session.active_outputs(m, c, heads.present)?;
+        for (head, output) in outputs.iter().enumerate() {
+            let Some(output) = output else { continue };
+            if head == self.head as usize || output.display == self.display_id {
+                return Err(Error::Gsp("HDMI target head or display is already active"));
+            }
+            let resource = output.resource;
+            if resource.resource_type != 2 || resource.index >= 4 || armed.present & (1 << resource.index) == 0 {
+                return Err(Error::Gsp("cannot exclude RM's active output resource"));
+            }
+            unavailable |= 1 << resource.index;
+        }
         for (id, &control) in armed.control.iter().enumerate() {
             if armed.present & (1 << id) != 0 && control as u8 != 0 {
                 unavailable |= 1 << id;
