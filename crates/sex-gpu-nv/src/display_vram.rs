@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Private display and copy allocations in one GPU ownership epoch. The service
 //! must retain one owner until confirmed hardware teardown/reset, and serialize
-//! other VRAM allocations with it. This module performs no device I/O.
+//! other VRAM allocations with it. Explicit staging methods use PRAMIN.
 use crate::layout::Range;
 use crate::rm::StaticInfo;
 use crate::Error;
@@ -29,6 +29,9 @@ impl DisplayInstance {
 pub struct LinearScanout {
     extent: Range,
     pitch_bytes: u32,
+    width: u16,
+    height: u16,
+    test_pattern_attempted: bool,
 }
 
 impl LinearScanout {
@@ -106,7 +109,59 @@ impl DisplayVram {
         let bytes = (u64::from(pitch_bytes) * u64::from(height)).next_multiple_of(INSTANCE_SIZE);
         let limit = firmware_start.min(info.fb_length).min(1 << 37);
         let extent = find_extent(info, limit, live, &self.reservations(), bytes, INSTANCE_SIZE)?;
-        Ok(self.scanout.insert(LinearScanout { extent, pitch_bytes }))
+        Ok(self.scanout.insert(LinearScanout { extent, pitch_bytes, width, height, test_pattern_attempted: false }))
+    }
+
+    /// Write and verify an eight-bar RGB test image, zeroing row and allocation
+    /// padding. Call before binding the image or reserving display channels.
+    ///
+    /// # Safety
+    /// Hold the exclusive GPU epoch and PRAMIN selector, verify the aperture
+    /// targets local VRAM, and ensure no engine can access the surface. After
+    /// an error, retain the owner and do not bind or publish the partial image.
+    pub unsafe fn stage_scanout_test_pattern(
+        &mut self, m: &mut impl crate::Mmio, scratch: &mut [u8; crate::copy_vm::PAGE_BYTES],
+    ) -> Result<(), Error> {
+        use crate::{copy_vm::PAGE_BYTES, pramin};
+        const BARS: [u32; 8] = [
+            0x00ff_ffff, 0x00ff_ff00, 0x0000_ffff, 0x0000_ff00,
+            0x00ff_00ff, 0x00ff_0000, 0x0000_00ff, 0,
+        ];
+        if self.instance.as_ref().is_some_and(|i| i.ramht_attempted || i.channels_reserved) {
+            return Err(Error::Gsp("display scanout may already be bound"));
+        }
+        let surface = self.scanout.as_mut().ok_or(Error::Gsp("missing linear scanout reservation"))?;
+        if surface.test_pattern_attempted {
+            return Err(Error::Gsp("scanout test pattern already attempted"));
+        }
+        let extent = surface.extent;
+        let page = PAGE_BYTES as u64;
+        let width = u64::from(surface.width);
+        let pitch = u64::from(surface.pitch_bytes);
+        let visible = pitch * u64::from(surface.height);
+        let end = extent.addr.checked_add(extent.size)
+            .filter(|&end| end <= 1 << 37)
+            .ok_or(Error::Gsp("scanout test pattern outside PRAMIN VRAM"))?;
+        if width == 0 || visible == 0 || pitch < width * 4 || pitch % 64 != 0
+            || visible > extent.size || extent.addr % page != 0 || extent.size % page != 0 {
+            return Err(Error::Gsp("invalid scanout test pattern layout"));
+        }
+
+        surface.test_pattern_attempted = true;
+        for offset in (0..extent.size).step_by(PAGE_BYTES) {
+            scratch.fill(0);
+            for (word_index, word) in scratch.chunks_exact_mut(4).enumerate() {
+                let byte = offset + word_index as u64 * 4;
+                if byte >= visible { break; }
+                let x = (byte % pitch) / 4;
+                if x < width {
+                    let bar = (x * BARS.len() as u64 / width) as usize;
+                    word.copy_from_slice(&BARS[bar].to_le_bytes());
+                }
+            }
+            unsafe { pramin::stage_page(m, extent.addr..end, extent.addr + offset, scratch) }?;
+        }
+        Ok(())
     }
 
     pub fn sync_page(&self) -> Option<&crate::display_notifier::SyncPage> { self.sync.as_ref() }

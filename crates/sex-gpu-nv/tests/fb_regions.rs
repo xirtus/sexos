@@ -198,3 +198,97 @@ fn reserves_and_binds_scanout_without_overlapping_copy_or_inherited_buffers() {
         }
     }
 }
+
+#[test]
+fn stages_scanout_bars_and_padding_across_pramin_windows() {
+    use sex_gpu_nv::{display_vram::DisplayVram, Error, Mmio};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    struct Aperture {
+        selector: u32,
+        windows: BTreeSet<u32>,
+        words: BTreeMap<u64, u32>,
+        fault: Option<u64>,
+    }
+
+    impl Aperture {
+        fn address(&self, register: u32) -> u64 {
+            assert!((0x700000..0x800000).contains(&register));
+            (u64::from(self.selector) << 16) + u64::from(register - 0x700000)
+        }
+    }
+
+    impl Mmio for Aperture {
+        fn write(&mut self, register: u32, word: u32) {
+            if register == 0x1700 {
+                self.selector = word;
+            } else {
+                self.windows.insert(self.selector);
+                assert_eq!(self.words.insert(self.address(register), word), None);
+            }
+        }
+
+        fn read(&mut self, register: u32) -> u32 {
+            if register == 0x1700 { return self.selector; }
+            let address = self.address(register);
+            self.words[&address] ^ u32::from(self.fault == Some(address))
+        }
+    }
+
+    let start = 0xf0000;
+    let limit = 0x120000;
+    let mut bytes = reply(&[(start, limit - 1, 0, true, false)]);
+    bytes[848 + 28] = 1;
+    bytes[1752..1760].copy_from_slice(&limit.to_le_bytes());
+    let info = StaticInfo::parse(&bytes).unwrap();
+    let width = 17;
+    let height = 543;
+    let active_row = [
+        0xffffff, 0xffffff, 0xffffff, 0xffff00, 0xffff00, 0x00ffff, 0x00ffff,
+        0x00ff00, 0x00ff00, 0xff00ff, 0xff00ff, 0xff0000, 0xff0000, 0x0000ff,
+        0x0000ff, 0, 0,
+    ];
+    let mut scratch = [0xff; 4096];
+    for fault in [None, Some(0x100000)] {
+        let mut owner = DisplayVram::default();
+        let mut device = Aperture {
+            selector: 0x80, windows: BTreeSet::new(), words: BTreeMap::new(), fault,
+        };
+        assert_eq!(unsafe { owner.stage_scanout_test_pattern(&mut device, &mut scratch) },
+                   Err(Error::Gsp("missing linear scanout reservation")));
+        assert!(device.words.is_empty());
+
+        let surface = owner.reserve_linear_scanout(&info, limit, Some(&[]), width, height).unwrap();
+        let extent = surface.extent();
+        let pitch = u64::from(surface.pitch_bytes());
+        assert_eq!((extent.addr, extent.end(), pitch), (start, 0x110000, 128));
+
+        let result = unsafe { owner.stage_scanout_test_pattern(&mut device, &mut scratch) };
+        assert_eq!(device.selector, 0x80);
+        assert_eq!(device.windows.iter().copied().collect::<Vec<_>>(), [0, 0x10]);
+        let written_end = if let Some(failing_page) = fault {
+            assert_eq!(result, Err(Error::Gsp("PRAMIN page readback mismatch")));
+            failing_page + 4096
+        } else {
+            assert_eq!(result, Ok(()));
+            extent.end()
+        };
+        assert_eq!(device.words.keys().copied().collect::<Vec<_>>(),
+                   (start..written_end).step_by(4).collect::<Vec<_>>());
+        for (&address, &actual) in &device.words {
+            let offset = address - start;
+            let x = (offset % pitch / 4) as usize;
+            let expected = if offset / pitch < u64::from(height) {
+                active_row.get(x).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            assert_eq!(actual, expected, "VRAM address {address:#x}");
+        }
+
+        assert_eq!(unsafe { owner.stage_scanout_test_pattern(&mut device, &mut scratch) },
+                   Err(Error::Gsp("scanout test pattern already attempted")));
+        assert!(owner.reserve_linear_scanout(&info, limit, Some(&[]), width, height).is_err());
+        assert_eq!(owner.reserve_sync_page(&info, limit, Some(&[])).unwrap().extent().addr, extent.end());
+    }
+}
