@@ -53,6 +53,20 @@ impl CopyRoute {
         Ok(state)
     }
 
+    /// A local runlist observation. A clear result leaves PCIe DMA and
+    /// any outstanding posted writes unproven.
+    pub fn ga104_channel_idle(&self, mmio: &mut impl Mmio, chip: Chip, channel: u16) -> Result<bool, Error> {
+        // R535 dev_runlist.h: CHRAM CHANNEL flags for pending work, engines,
+        // PBDMA, faults and failed semaphore acquisition.
+        const BUSY: u32 = (1 << 2) | (1 << 3) | (1 << 6) | (1 << 7) | (0xf << 8);
+        const FAULT: u32 = (1 << 4) | (1 << 5) | (1 << 12);
+        let state = self.ga104_channel_state(mmio, chip, channel)?;
+        if state & FAULT != 0 {
+            return Err(Error::Gsp("GA104 copy channel fault in CHRAM"));
+        }
+        Ok(state & BUSY == 0)
+    }
+
     /// Read GA104's runlist channel geometry and the enabled PBDMA slots.
     /// These are register locations and capacity, not free channel IDs.
     pub fn ga104_geometry(&self, mmio: &mut impl Mmio, chip: Chip) -> Result<RunlistGeometry, Error> {

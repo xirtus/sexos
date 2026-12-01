@@ -1242,6 +1242,16 @@ fn reads_only_bounded_ga104_copy_runlist_geometry() {
     sim.regs.insert(0x915ffc, 0x0a);
     assert_eq!(route.ga104_channel_state(&mut sim, chip, 0), Ok(0));
     assert_eq!(route.ga104_channel_state(&mut sim, chip, 2047), Ok(0x0a));
+    for bit in [2, 3, 6, 7, 8, 9, 10, 11] {
+        sim.regs.insert(0x914000, 1 << bit);
+        assert_eq!(route.ga104_channel_idle(&mut sim, chip, 0), Ok(false));
+    }
+    for bit in [4, 5, 12] {
+        sim.regs.insert(0x914000, 1 << bit);
+        assert_eq!(route.ga104_channel_idle(&mut sim, chip, 0), Err(Error::Gsp("GA104 copy channel fault in CHRAM")));
+    }
+    sim.regs.insert(0x914000, 2);
+    assert_eq!(route.ga104_channel_idle(&mut sim, chip, 0), Ok(true));
     assert!(route.ga104_channel_state(&mut sim, chip, 2048).is_err());
     sim.regs.insert(0x914000, u32::MAX);
     assert!(route.ga104_channel_state(&mut sim, chip, 0).is_err());
@@ -2088,7 +2098,7 @@ fn prepares_completes_and_retires_a_copy_backed_entirely_by_coherent_dma() {
 #[test]
 fn completed_copy_retirement_requires_acknowledged_idle_stop_before_free() {
     use sex_gpu_nv::{copy_dma::SmokeDma, copy_probe};
-    for fault in [0, 6, 104, 114, 115, 116, 117, 118] {
+    for fault in [0, 6, 104, 114, 115, 116, 117, 118, 120] {
         let (result, sim, _, _) = run_with_tail(0, false, Some(0), |sim, time, memory, report, tail| {
             sim.copy_dma = Some(tail.bus);
             let (dma, _) = SmokeDma::reserve(tail, 0x1234, 0x400000).unwrap();
@@ -2103,7 +2113,14 @@ fn completed_copy_retirement_requires_acknowledged_idle_stop_before_free() {
             let mut images = [[0; 4096]; 5];
             sim.fail_step = fault;
             let probe = unsafe { copy_probe::start(&mut session, sim, time, &mut images, config, dma) }.unwrap();
-            let result = unsafe { probe.request_completed_retirement(&mut session, sim, time) };
+            let result = unsafe {
+                probe.request_completed_retirement_checked(&mut session, sim, time, |sim, _| {
+                    assert!(sim.lifecycle.contains(&0xa06f0112));
+                    assert!(sim.free_requests.is_empty());
+                    if fault == 120 { return Err(Error::Gsp("GA104 copy channel idle check timed out")); }
+                    Ok(())
+                })
+            };
             assert_eq!(result.is_ok(), fault == 0);
             if let Ok(retired) = result {
                 assert_eq!(retired.channel_close.channel,

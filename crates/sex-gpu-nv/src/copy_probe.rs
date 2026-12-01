@@ -164,14 +164,27 @@ impl<'a> Probe<'a> {
     /// Use the original exclusive session and GPU. Call after observing this
     /// one-shot copy complete and before any other stop or teardown request.
     /// Keep the VAS and all backing pinned until independently verified teardown.
-    pub unsafe fn request_completed_retirement(mut self, session: &mut Session<'_, '_>,
+    pub unsafe fn request_completed_retirement(self, session: &mut Session<'_, '_>,
                                                io: &mut impl Mmio, clock: &mut impl Clock)
         -> Result<Retired<'a>, Error>
+    {
+        unsafe { self.request_completed_retirement_checked(session, io, clock, |_, _| Ok(())) }
+    }
+
+    /// Run the caller's channel-idle observation after STOP and before FREE.
+    /// # Safety
+    /// The ownership and retention requirements of [`Self::request_completed_retirement`] apply.
+    /// The callback must only observe this channel and must leave its mappings unchanged.
+    pub unsafe fn request_completed_retirement_checked<M: Mmio, C: Clock>(
+        mut self, session: &mut Session<'_, '_>, io: &mut M, clock: &mut C,
+        idle: impl FnOnce(&mut M, &mut C) -> Result<(), Error>,
+    ) -> Result<Retired<'a>, Error>
     {
         if self.completion(session, io, clock)? != Verification::Complete {
             return Err(Error::Gsp("copy round trip is not verified complete"));
         }
         self.channel.stop_completed(session, io, clock)?;
+        idle(io, clock)?;
         if !fault_free_snapshot(session, io, clock)? {
             return Err(Error::Gsp("GSP event backlog after completed channel stop"));
         }

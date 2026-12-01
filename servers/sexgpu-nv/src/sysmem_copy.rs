@@ -287,7 +287,19 @@ fn run_pass<'dma>(
     report_pcie("before_stop");
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Retire);
-    let retired = unsafe { probe.request_completed_retirement(session, bar0, clock) }?;
+    let retired = unsafe {
+        probe.request_completed_retirement_checked(session, bar0, clock, |bar0, clock| {
+            let start = sex_pdx::get_ticks();
+            while !route.ga104_channel_idle(bar0, chip, chid)? {
+                if sex_pdx::get_ticks().wrapping_sub(start) >= QUIET_MS {
+                    return Err(Error::Gsp("GA104 copy channel idle check timed out"));
+                }
+                clock.pause()?;
+            }
+            log!("{} chram_idle ce={} chid={}", LABEL, route.index, chid);
+            Ok(())
+        })
+    }?;
     // RM_FREE already checked the client and object. Keep both reply forms
     // inside Spindle's 158-byte hardware-report limit.
     let object = |reply| match reply {
