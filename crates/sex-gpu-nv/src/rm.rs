@@ -162,6 +162,7 @@ impl<'m, 'a> Session<'m, 'a> {
     /// answer's payload. Sequencer scripts are run meanwhile, other messages skipped.
     pub fn call(&mut self, m: &mut impl Mmio, c: &mut impl Clock, function: u32, payload: &[u8]) -> Result<&[u8], Error> {
         if self.awaiting_reply { return Err(Error::Gsp("previous RPC reply remains outstanding")); }
+        c.checkpoint()?;
         let half = self.mem.scratch.len() / 2;
         {
             let (tx, _) = self.mem.scratch.split_at_mut(half);
@@ -173,11 +174,15 @@ impl<'m, 'a> Session<'m, 'a> {
             let rx = &mut self.mem.scratch[half..];
             match self.q.recv(self.mem.shm.cpu, rx)? {
                 Some(msg) if msg.function == function => {
+                    c.checkpoint()?;
                     self.awaiting_reply = false;
                     if msg.result != 0 { return Err(Error::Rpc { function, status: msg.result }); }
                     return Ok(&self.mem.scratch[half..half + msg.len]);
                 }
-                Some(msg) => self.observe_event(m, c, msg, half)?,
+                Some(msg) => {
+                    c.checkpoint()?;
+                    self.observe_event(m, c, msg, half)?;
+                }
                 None => c.delay_us(10),
             }
         }

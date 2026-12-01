@@ -91,6 +91,9 @@ pub trait Mmio {
 /// Time, for the waits the hardware needs. Tests count instead of sleeping.
 pub trait Clock {
     fn delay_us(&mut self, us: u32);
+
+    /// Diagnostics can reject an RPC boundary even when no delay was needed.
+    fn checkpoint(&mut self) -> Result<(), Error> { Ok(()) }
 }
 
 /// A buffer the GPU can reach by DMA: the CPU's view and the bus address the

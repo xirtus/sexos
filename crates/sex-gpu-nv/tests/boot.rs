@@ -1426,6 +1426,32 @@ fn queue_full_and_explicit_firmware_status_leave_session_usable() {
 }
 
 #[test]
+fn guarded_rpc_checks_synchronous_submission_and_reply() {
+    struct Guard(u8);
+    const STOPPED: Error = Error::Gsp("test RPC guard stopped");
+    impl Clock for Guard {
+        fn delay_us(&mut self, _: u32) {}
+
+        fn checkpoint(&mut self) -> Result<(), Error> {
+            self.0 = self.0.checked_sub(1).ok_or(STOPPED)?;
+            Ok(())
+        }
+    }
+
+    let (boot, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+        let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+        let calls = sim.calls.len();
+        assert_eq!(session.static_info(sim, &mut Guard(0)), Err(STOPPED));
+        assert_eq!(sim.calls.len(), calls);
+        assert_eq!(session.static_info(sim, &mut Guard(1)), Err(STOPPED));
+        assert_eq!(sim.calls.len(), calls + 1);
+        assert_eq!(session.static_info(sim, time), Err(Error::Gsp("previous RPC reply remains outstanding")));
+        assert_eq!(sim.calls.len(), calls + 1);
+    });
+    boot.unwrap();
+}
+
+#[test]
 fn interrupted_sequencer_leaves_answer_outstanding() {
     let (r, _, _, _) = run_then(0, false, true, |sim, t, mem, rep| {
         sim.gsp_send(rpc::EV_GSP_RUN_CPU_SEQUENCER, &[]);

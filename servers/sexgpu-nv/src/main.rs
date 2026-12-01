@@ -466,7 +466,7 @@ pub extern "C" fn _start() -> ! {
         }
     };
     report_firmware_log_puts(&mem, "init_done");
-    let session = rm_bringup(&mut bar0, &mut mem, &report, chip, framebuffer_disjoint.ok());
+    let session = rm_bringup(&mut bar0, &mut Tsc, &mut mem, &report, chip, framebuffer_disjoint.ok());
     #[cfg(feature = "diagnostic-vram-alloc")]
     {
         if let Some((mut session, info)) = session {
@@ -531,7 +531,7 @@ pub extern "C" fn _start() -> ! {
                 result => { log!("[nvidia.reload] stopped fresh_boot={:?} pool=retained", result); park() }
             };
             if clock.check().is_err() { log!("[nvidia.reload] stopped fresh_iommu pool=retained"); park() }
-            let Some((mut fresh_session, _)) = rm_bringup(&mut bar0, &mut mem, &fresh, chip, framebuffer_disjoint.ok()) else { park() };
+            let Some((mut fresh_session, _)) = rm_bringup(&mut bar0, &mut clock, &mut mem, &fresh, chip, framebuffer_disjoint.ok()) else { park() };
             if vtd_guard::check_events(&mut fresh_session, &mut bar0, &mut clock).is_err() {
                 log!("[nvidia.reload] stopped fresh_rm_or_iommu pool=retained");
                 park()
@@ -588,11 +588,11 @@ fn report_board_routes(rom: &[u8], chip: Chip, bar0: &mut Bar0) -> Vec<HdmiHotpl
 /// Stage N4c: ask GSP-RM what it found, then open our own client, device and subdevice
 /// and read the display engine's shape (heads), which N5 builds on.
 fn rm_bringup<'m, 'dma>(
-    bar0: &mut Bar0, mem: &'m mut Memory<'dma>, report: &Report, chip: Chip,
+    bar0: &mut Bar0, clock: &mut impl Clock, mem: &'m mut Memory<'dma>, report: &Report, chip: Chip,
     boot_framebuffers_disjoint: Option<bool>,
 ) -> Option<(Session<'m, 'dma>, rm::StaticInfo)> {
     let mut s = Session::new(mem, report.cmdq_seq, report.app_version);
-    let info = match s.static_info(bar0, &mut Tsc) {
+    let info = match s.static_info(bar0, clock) {
         Ok(i) => i,
         Err(e) => { log!("[nvidia.rm.failed] step=static_info reason={:?}", e); return None }
     };
@@ -617,12 +617,12 @@ fn rm_bringup<'m, 'dma>(
         }
     }
     iommu_snapshot("rm_static");
-    if let Err(e) = s.open_device(bar0, &mut Tsc) {
+    if let Err(e) = s.open_device(bar0, clock) {
         log!("[nvidia.rm.failed] step=device reason={:?}", e); return None
     }
     log!("[nvidia.rm.device] client={:#x} device={:#x} subdevice={:#x}", rm::CLIENT, rm::DEVICE, rm::SUBDEVICE);
     iommu_snapshot("rm_device");
-    let display = match s.display_static_info(bar0, &mut Tsc, &info) {
+    let display = match s.display_static_info(bar0, clock, &info) {
         Ok(d) => {
             log!("[nvidia.rm.display] heads={} windows={:#x} primary_vga={} internal_active={:#x} i2c_port={} hw_sys_cap={:#x} fb_remapper={}",
                 d.heads, d.window_mask, d.primary_vga as u8, d.internal_active_mask, d.i2c_port, d.hw_sys_cap, d.fb_remapper_enabled as u8);
@@ -637,7 +637,7 @@ fn rm_bringup<'m, 'dma>(
     iommu_snapshot("rm_display");
 
     // Class presence is a capability receipt. No channel or engine is created.
-    match s.device_classes(bar0, &mut Tsc, rm::CLIENT, rm::DEVICE) {
+    match s.device_classes(bar0, clock, rm::CLIENT, rm::DEVICE) {
         Ok(classes) => {
             let entries = classes.entries();
             log!("[nvidia.rm.classes] count={} c56f={} c561={} c6b5={} c7b5={}",
@@ -646,9 +646,9 @@ fn rm_bringup<'m, 'dma>(
         }
         Err(e) => log!("[nvidia.rm.classes] unavailable reason={:?}", e),
     }
-    report_copy_routes(&mut s, bar0, &info, chip);
+    report_copy_routes(&mut s, bar0, clock, &info, chip);
     if chip.chipset == 0x174 {
-        match s.ga104_head_modes(bar0, &mut Tsc, chip, &info, &display) {
+        match s.ga104_head_modes(bar0, clock, chip, &info, &display) {
             Ok(modes) => {
                 log!("[nvidia.rm.head_modes] ip={:#x} present={:#x} sleep={:#x} snooze={:#x} awake={:#x}",
                     modes.ip_version, modes.present, modes.sleep, modes.snooze, modes.awake);
@@ -677,7 +677,7 @@ fn rm_bringup<'m, 'dma>(
             log!("[nvidia.irq.pci] unavailable reason=no_device_record");
         }
     }
-    match s.interrupt_table(bar0, &mut Tsc, &info) {
+    match s.interrupt_table(bar0, clock, &info) {
         Ok(table) => {
             use sex_gpu_nv::interrupts::Engine;
             log!("[nvidia.rm.interrupts] entries={}", table.entries().len());
@@ -752,11 +752,11 @@ fn report_sor_banks(modes: sex_gpu_nv::head_state::HeadModes, bar0: &mut Bar0) {
     }
 }
 
-fn report_copy_routes(session: &mut Session<'_, '_>, bar0: &mut Bar0, info: &rm::StaticInfo, chip: Chip) {
+fn report_copy_routes(session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut impl Clock, info: &rm::StaticInfo, chip: Chip) {
     let mut base = 0;
     let mut caps_routes = [const { None }; 10];
     loop {
-        let page = match session.fifo_devices(bar0, &mut Tsc, info, base) {
+        let page = match session.fifo_devices(bar0, clock, info, base) {
             Ok(page) => page,
             Err(e) => {
                 log!("[nvidia.rm.fifo] unavailable base={} reason={:?}", base, e);
@@ -783,12 +783,12 @@ fn report_copy_routes(session: &mut Session<'_, '_>, bar0: &mut Bar0, info: &rm:
         let Some(next) = page.next_base() else { break };
         base = next;
     }
-    match session.copy_fault_method_buffer_size(bar0, &mut Tsc, info) {
+    match session.copy_fault_method_buffer_size(bar0, clock, info) {
         Ok(bytes) => log!("[nvidia.rm.fifo] method_buffer_bytes={}", bytes),
         Err(e) => log!("[nvidia.rm.fifo] method_buffer_unavailable reason={:?}", e),
     }
     for route in caps_routes.iter().flatten() {
-        match session.physical_copy_caps(bar0, &mut Tsc, info, route) {
+        match session.physical_copy_caps(bar0, clock, info, route) {
             Ok(caps) => log!("[nvidia.rm.copy_caps] ce={} engine={:#x} raw={:02x?} async_sysmem={}",
                 route.index, caps.engine_type, caps.table, caps.supports_async_sysmem_copy() as u8),
             Err(e) => log!("[nvidia.rm.copy_caps] ce={} unavailable reason={:?}", route.index, e),

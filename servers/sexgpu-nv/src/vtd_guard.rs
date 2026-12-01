@@ -49,6 +49,8 @@ impl GuardClock {
 }
 
 impl Clock for GuardClock {
+    fn checkpoint(&mut self) -> Result<(), Error> { self.check() }
+
     fn delay_us(&mut self, us: u32) {
         if let Err(error) = self.check() {
             // An RM reply is outstanding. Park without issuing further RPCs.
