@@ -35,6 +35,8 @@
 #![no_std]
 
 pub mod boot;
+pub mod channel;
+pub mod channel_lifecycle;
 pub mod chip;
 pub mod elf;
 pub mod falcon;

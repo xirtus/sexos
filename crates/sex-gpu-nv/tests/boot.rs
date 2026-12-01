@@ -36,6 +36,8 @@ struct Sim {
     /// RM objects GSP-RM holds (handle, class) and every RPC function it answered.
     objects: Vec<(u32, u32)>,
     calls: Vec<u32>,
+    lifecycle: Vec<u32>,
+    fail_step: usize,
 }
 
 impl Sim {
@@ -230,6 +232,34 @@ impl Sim {
                         else if self.objects.iter().any(|o| o.0 == object) { 0x35 }
                         else { 0 }
                     }
+                    0xc56f => {
+                        let p = &body[rm::ALLOC_HDR..];
+                        let mut expected = [0u8; 360];
+                        w64(&mut expected, 8, 0x12345000);
+                        for (off, val) in [(16,512),(20,0x201210),(28,0x90f10000),(128,11),(244,20)] {
+                            w32(&mut expected, off, val);
+                        }
+                        for (off, base, size, space, cache) in [
+                            (144,0x2000,4096,2,1),(168,0x4400,512,2,1),
+                            (192,0x2000,512,2,1),(216,0x19000,0x1234,1,0),
+                        ] {
+                            w64(&mut expected, off, base);
+                            w64(&mut expected, off+8, size);
+                            w32(&mut expected, off+16, space);
+                            w32(&mut expected, off+20, cache);
+                        }
+                        assert_eq!(p, expected);
+                        assert_eq!((client,parent,object),(rm::CLIENT,rm::DEVICE,0xf1f0000a));
+                        if !self.objects.contains(&(r32(p,28), rm::FERMI_VASPACE_A)) { 0x1e }
+                        else { 0 }
+                    }
+                    0xc7b5 => {
+                        assert_eq!((client,parent,object),(rm::CLIENT,0xf1f0000a,0x7777));
+                        assert_eq!(&body[rm::ALLOC_HDR..], &[1,0,0,0,11,0,0,0]);
+                        assert!(self.objects.contains(&(parent,0xc56f)));
+                        self.lifecycle.push(class);
+                        if self.lifecycle.len() == self.fail_step { 0x35 } else { 0 }
+                    }
                     _ => 0x56, // NV_ERR_INVALID_CLASS
                 };
                 let status = if known_parent { status } else { 0x1e /* NV_ERR_INVALID_OBJECT_PARENT */ };
@@ -239,6 +269,25 @@ impl Sim {
             }
             rm::FN_GSP_RM_CONTROL => {
                 let (object, cmd) = (r32(&body, 4), r32(&body, 8));
+                if object == 0xf1f0000a {
+                    assert!(self.objects.contains(&(object,0xc56f)));
+                    let p = &body[rm::CONTROL_HDR..];
+                    assert_eq!(r32(&body,0),rm::CLIENT);
+                    assert_eq!(r32(&body,16) as usize,p.len());
+                    match cmd {
+                        0xa06f0104 => assert_eq!(p,&[11,0,0,0]),
+                        0xa06f0103 => assert_eq!(p, if self.lifecycle.len()==1 { &[1,0] } else { &[0,0] }),
+                        0xc36f0108 => {
+                            assert_eq!(p,&[0;4]);
+                            w32(&mut body,rm::CONTROL_HDR,0x1234);
+                        }
+                        _ => panic!("unexpected channel control"),
+                    }
+                    self.lifecycle.push(cmd);
+                    if self.lifecycle.len() == self.fail_step { body.pop(); }
+                    self.gsp_send(function, &body);
+                    return;
+                }
                 // Stand-in handles for the token control only. No channel is allocated.
                 if cmd == rm::CTRL_GPFIFO_GET_WORK_SUBMIT_TOKEN {
                     assert_eq!(r32(&body, 0), rm::CLIENT);
@@ -342,7 +391,7 @@ fn run_then(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool, after: imp
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse, fail_booter, send_init_done, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, objects: vec![], calls: vec![],
+        shm: 0, msg_slot: 0, cmd_read: 0, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -401,7 +450,7 @@ fn refuses_when_wpr2_is_already_set() {
     // Without booter_unload, a stale WPR2 fails at Step::Chip with Error::Wpr2Busy.
     let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(4));
     let f = Firmware { booter_load: &bt, booter_unload: None, bootloader: &bl, gsp: &gsp };
-    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, objects: vec![], calls: vec![] };
+    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0 };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 4096];
     let mut z: Vec<Vec<u8>> = (0..15).map(|_| vec![]).collect();
@@ -425,7 +474,7 @@ fn unloads_stale_wpr2_and_boots() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, objects: vec![], calls: vec![],
+        shm: 0, msg_slot: 0, cmd_read: 0, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     sim.regs.insert(regs::PFB_WPR2_ADDR_LO, 0x70000);
@@ -454,7 +503,7 @@ fn fails_when_booter_unload_leaves_wpr2_busy() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![],
         doorbells: 0, fwsec_fuse: 0, fail_booter: true, send_init_done: true, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, objects: vec![], calls: vec![],
+        shm: 0, msg_slot: 0, cmd_read: 0, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0,
     };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -539,4 +588,80 @@ fn allocates_empty_va_space_under_device() {
     });
     result.unwrap();
     assert_eq!(sim.calls, [103, 103, 103, 103, 103, 103, 10]);
+}
+
+#[test]
+fn allocates_copy_channel_with_explicit_backing() {
+    let (result, sim, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+        let mut s = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+        s.open_device(sim, time).unwrap();
+        let mut channel = sex_gpu_nv::channel::CopyChannel {
+            va_space: 0x90f10000, channel_id: 10, runqueue: 1, copy_engine_type: 11,
+            ring_va: 0x12345000..0x12346000, instance_vram: 0x2000..0x3000,
+            userd_vram_page: 0x4000..0x5000, method_dma: 0x19000..0x1a234,
+            reported_method_bytes: 0x1234,
+        };
+        // These ranges are synthetic and only the host queue mock consumes them.
+        unsafe {
+            assert_eq!(s.alloc_copy_channel(sim,time,&channel), Err(Error::Rm {what:0xc56f,status:0x1e}));
+            s.alloc_va_space(sim,time,rm::CLIENT,rm::DEVICE,channel.va_space).unwrap();
+            s.alloc_copy_channel(sim,time,&channel).unwrap();
+            channel.channel_id = 15;
+            assert!(s.alloc_copy_channel(sim,time,&channel).is_err());
+        }
+        channel.channel_id = 10;
+        channel.method_dma.end -= 1;
+        assert!(channel.encode().is_err());
+        channel.method_dma.end += 1;
+        channel.userd_vram_page = channel.instance_vram.clone();
+        assert!(channel.encode().is_err());
+    });
+    result.unwrap();
+    assert_eq!(sim.calls, [103; 6]);
+}
+
+#[test]
+fn binds_schedules_creates_copy_object_and_disables_without_releasing_pins() {
+    use sex_gpu_nv::channel_lifecycle::CopyLifecycle;
+    use std::{cell::Cell, rc::Rc};
+    struct Pin(Rc<Cell<u32>>);
+    impl Drop for Pin { fn drop(&mut self) { self.0.set(self.0.get()+1); } }
+
+    let expected = [0xa06f0104,0xa06f0103,0xc7b5,0xc36f0108,0xa06f0103];
+    for fail in 0..=5 {
+        let drops = Rc::new(Cell::new(0));
+        let (result, sim, _, _) = run_then(0, false, true, |sim,time,mem,report| {
+            let mut s = rm::Session::new(mem,report.cmdq_seq,report.app_version);
+            s.open_device(sim,time).unwrap();
+            let plan = sex_gpu_nv::channel::CopyChannel {
+                va_space:0x90f10000, channel_id:10, runqueue:1, copy_engine_type:11,
+                ring_va:0x12345000..0x12346000, instance_vram:0x2000..0x3000,
+                userd_vram_page:0x4000..0x5000, method_dma:0x19000..0x1a234, reported_method_bytes:0x1234,
+            };
+            s.alloc_va_space(sim,time,rm::CLIENT,rm::DEVICE,plan.va_space).unwrap();
+            // The host mock owns the simulated queue and has no hardware DMA.
+            unsafe { s.alloc_copy_channel(sim,time,&plan).unwrap(); }
+            let mut lifecycle = unsafe { CopyLifecycle::from_allocated(&plan,0x7777,Pin(drops.clone())) }.ok().unwrap();
+            sim.fail_step = fail;
+            assert!(lifecycle.disable(&mut s,sim,time).is_err());
+            if fail == 0 || fail == 5 {
+                assert_eq!(lifecycle.prepare(&mut s,sim,time),Ok(0x1234));
+                assert_eq!(lifecycle.disable(&mut s,sim,time).is_ok(),fail==0);
+            } else {
+                assert!(lifecycle.prepare(&mut s,sim,time).is_err());
+            }
+            assert!(lifecycle.prepare(&mut s,sim,time).is_err());
+            assert!(lifecycle.disable(&mut s,sim,time).is_err());
+            assert_eq!(drops.get(),0);
+            if fail == 0 {
+                // Independently remove the mock objects before releasing pins.
+                s.free(sim,time,rm::CLIENT,0x7777).unwrap();
+                s.free(sim,time,rm::CLIENT,plan.handle()).unwrap();
+                drop(unsafe {lifecycle.after_verified_teardown()});
+            } else { drop(lifecycle); }
+        });
+        result.unwrap();
+        assert_eq!(sim.lifecycle,&expected[..if fail==0 {5} else {fail}]);
+        assert_eq!(drops.get(),u32::from(fail==0));
+    }
 }

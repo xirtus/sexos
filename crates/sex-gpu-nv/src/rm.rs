@@ -113,6 +113,30 @@ impl<'m, 'a> Session<'m, 'a> {
         }
     }
 
+    /// Allocate C56F under the driver's device. Ownership is external.
+    ///
+    /// # Safety
+    /// The caller must own the live VAS, exclusively reserve the channel ID,
+    /// obtain runqueue, CE type and method size from the device, and retain
+    /// initialized mapped ring, instance, USERD and coherent method backing
+    /// through an uncertain reply and until verified channel teardown/reset.
+    pub unsafe fn alloc_copy_channel(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                                     channel: &crate::channel::CopyChannel) -> Result<(), Error> {
+        use crate::channel::{CLASS, PARAM_BYTES};
+        let mut req = [0; ALLOC_HDR + PARAM_BYTES];
+        alloc_request(&mut req, CLIENT, DEVICE, channel.handle(), CLASS, &channel.encode()?);
+        let r = self.call(m, c, FN_GSP_RM_ALLOC, &req)?;
+        if r.len() < ALLOC_HDR || rd32(r, 0) != Some(CLIENT) || rd32(r, 4) != Some(DEVICE)
+            || rd32(r, 8) != Some(channel.handle()) || rd32(r, 12) != Some(CLASS) {
+            return Err(Error::Gsp("unexpected copy channel allocation reply"));
+        }
+        match rd32(r, 16) {
+            Some(0) => Ok(()),
+            Some(status) => Err(Error::Rm { what: CLASS, status }),
+            None => Err(Error::Gsp("missing copy channel allocation status")),
+        }
+    }
+
     /// Run an RM control on `object`; returns the control's parameters as GSP-RM
     /// filled them in.
     pub fn control(&mut self, m: &mut impl Mmio, c: &mut impl Clock, client: u32, object: u32, cmd: u32, params: &[u8]) -> Result<&[u8], Error> {
