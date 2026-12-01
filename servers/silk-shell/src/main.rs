@@ -7662,7 +7662,7 @@ enum LifecycleState {
 
 /// A validated reference to a surface that may be focused.
 /// The generation field detects stale references after lifecycle transitions.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FocusRef {
     surface_id: u64,
     generation: u64,
@@ -13004,7 +13004,9 @@ unsafe fn make_focus_ref(sid: u64) -> Option<FocusRef> {
     }
     let gen = surface_generation(sid)?;
     let fr = FocusRef { surface_id: sid, generation: gen };
-    serial_println!("[lifecycle.focusref.make] sid={} gen={}", sid, gen);
+    if LIFECYCLE_PROOF_ENABLED {
+        serial_println!("[lifecycle.focusref.make] sid={} gen={}", sid, gen);
+    }
     Some(fr)
 }
 
@@ -13028,12 +13030,14 @@ unsafe fn focus_ref_is_current(r: &FocusRef) -> bool {
 /// Sync FOCUSED_SURFACE (FocusRef) from FOCUSED_SURFACE_ID.
 /// Additive — does not change focus behavior.
 unsafe fn sync_focus_ref() {
-    let sid = FOCUSED_SURFACE_ID;
-    if sid == 0 {
-        FOCUSED_SURFACE = None;
-    } else {
-        FOCUSED_SURFACE = make_focus_ref(sid);
+    let next = make_focus_ref(FOCUSED_SURFACE_ID);
+    // The event loop syncs on every message. Trace only focus changes here.
+    if !LIFECYCLE_PROOF_ENABLED && next != FOCUSED_SURFACE {
+        if let Some(focus) = next {
+            serial_println!("[lifecycle.focusref.make] sid={} gen={}", focus.surface_id, focus.generation);
+        }
     }
+    FOCUSED_SURFACE = next;
 }
 
 /// Returns true if the surface is in a live lifecycle state
@@ -29368,13 +29372,11 @@ pub extern "C" fn _start() -> ! {
                         } else if event_class == EV_REL {
                             let dx_raw = msg.arg0 as i32;
                             let dy_raw = msg.arg1 as i32;
-                            unsafe {
-                                static mut SILK_SHELL_POINTER_RECV_BUDGET: u32 = 2048;
-                                let rem = &mut SILK_SHELL_POINTER_RECV_BUDGET;
-                                if *rem > 0 {
-                                    *rem -= 1;
-                                    serial_println!("[silk-shell.pointer.recv] class={} a0={} a1={}", event_class, dx_raw, dy_raw);
-                                }
+                            static mut REL_POINTER_TRACE_BUDGET: u32 = 16;
+                            let trace_motion = REL_POINTER_TRACE_BUDGET > 0;
+                            if trace_motion {
+                                REL_POINTER_TRACE_BUDGET -= 1;
+                                serial_println!("[silk-shell.pointer.recv] class={} a0={} a1={}", event_class, dx_raw, dy_raw);
                             }
                             unsafe {
                                 static mut USB_POINTER_SHELL_RECV_EVREL_BUDGET: u32 = 64;
@@ -29508,8 +29510,10 @@ pub extern "C" fn _start() -> ! {
                                 mutated = true;
                             }
 
-                            serial_println!("[silk-shell] Pointer REL d=({},{}) pos=({},{})",
-                                dx, dy, POINTER_X, POINTER_Y);
+                            if trace_motion {
+                                serial_println!("[silk-shell] Pointer REL d=({},{}) pos=({},{})",
+                                    dx, dy, POINTER_X, POINTER_Y);
+                            }
                             // Budgeted marker: shell sends cursor surface update to display.
                             unsafe {
                                 static mut SHELL_CURSOR_SURFACE_UPDATE_BUDGET: u32 = 16;
