@@ -174,7 +174,7 @@ cae67c2ff9adc1e53c84114f80246865f1b7dd70b6a2718098d45738ed846fda  kernel/src/ipc
 
 61c23d34744793d69bcfde0d6e0b4044a2867134754204cd58759ee5ab37164b  kernel/src/paging_state.rs
 
-7248e9c252909256fcb3706892f226b048ece543a8edaf5ec928c0e603dc5f97  kernel/src/pci_command.rs
+a5a346bf3980d71da96c43b829dae920d6f8d8f3bd84b251158f3b6f76abdbbf  kernel/src/pci_command.rs
 
 5224d3114b65cd81ba91b5917109012024086fff128e1dc21bba50c2aa44c099  kernel/src/service_restart.rs
 
