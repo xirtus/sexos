@@ -221,19 +221,28 @@ impl DisplayChannels {
 
     /// Write a one-shot scanout packet into the two freshly opened, empty
     /// channels' coherent pages. This leaves their PUT registers unchanged.
-    pub fn stage_scanout(&mut self, plan: &crate::scanout::ScanoutPlan) -> Result<crate::scanout::ScanoutPuts, Error> {
-        self.stage_plan(plan, None)
+    pub fn stage_scanout(&mut self, m: &mut impl crate::Mmio, plan: &crate::scanout::ScanoutPlan)
+        -> Result<crate::scanout::ScanoutPuts, Error> {
+        self.stage_plan(m, plan, None)
     }
 
-    pub fn stage_hdmi(&mut self, plan: &crate::scanout::ScanoutPlan, route: &crate::display::ConfiguredHdmi)
-        -> Result<crate::scanout::ScanoutPuts, Error> {
-        self.stage_plan(plan, Some(route))
+    pub fn stage_hdmi(&mut self, m: &mut impl crate::Mmio, plan: &crate::scanout::ScanoutPlan,
+                      route: &crate::display::ConfiguredHdmi) -> Result<crate::scanout::ScanoutPuts, Error> {
+        self.stage_plan(m, plan, Some(route))
     }
 
-    fn stage_plan(&mut self, plan: &crate::scanout::ScanoutPlan, route: Option<&crate::display::ConfiguredHdmi>)
-        -> Result<crate::scanout::ScanoutPuts, Error> {
+    fn stage_plan(&mut self, m: &mut impl crate::Mmio, plan: &crate::scanout::ScanoutPlan,
+                  route: Option<&crate::display::ConfiguredHdmi>) -> Result<crate::scanout::ScanoutPuts, Error> {
         if self.stage != ChannelStage::Open || self.window != plan.window {
             return Err(Error::Gsp("scanout plan does not match a fresh display channel"));
+        }
+        // R535's r535_chan_user maps C67D at 0x680000 and one C67E page
+        // per window. PUT and GET are dword pointers at offsets 0 and 4.
+        let window = 0x690000 + u32::from(self.window) * 0x1000;
+        for base in [0x680000, window] {
+            if m.read(base) != 0 || m.read(base + 4) != 0 {
+                return Err(Error::Gsp("display DMA channel has nonzero PUT or GET"));
+            }
         }
         let [core, window] = &mut self.pages;
         let puts = match route {

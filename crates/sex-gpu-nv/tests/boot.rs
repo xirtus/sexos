@@ -1067,7 +1067,7 @@ fn queries_display_common_over_the_rm_queues() {
         assert_eq!(core_page, [0xa5; 256]);
         assert_eq!(window_page, [0xa5; 256]);
         let puts = plan.encode(&mut core_page, &mut window_page).unwrap();
-        assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (32, 104, 152));
+        assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (8, 26, 38));
         let bytes = |methods: &[Method]| words(methods).into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
         assert_eq!(&core_page[..32], bytes(&plan.owner_update));
         assert_eq!(&core_page[32..128], bytes(&plan.core_setup));
@@ -1586,10 +1586,13 @@ fn opens_display_root_and_channels_and_retains_partial_failure() {
                 let image = LinearImage { context: 0xbeef, offset: 0, allocation_bytes: 7680 * 1080, pitch_bytes: 7680 };
                 let plan = plan_1080p60(&monitor, 1, 2, 0xf, 0xff, image).unwrap();
                 let wrong = plan_1080p60(&monitor, 1, 3, 0xf, 0xff, image).unwrap();
-                assert!(channels.stage_scanout(&wrong).is_err());
-                assert_eq!(channels.stage_scanout(&plan).unwrap().core_update, 152);
+                assert!(channels.stage_scanout(sim, &wrong).is_err());
+                sim.regs.insert(0x692004, 1);
+                assert_eq!(channels.stage_scanout(sim, &plan), Err(Error::Gsp("display DMA channel has nonzero PUT or GET")));
+                sim.regs.insert(0x692004, 0);
+                assert_eq!(channels.stage_scanout(sim, &plan).unwrap().core_update, 38);
                 assert_eq!(channels.stage(), ChannelStage::Staged);
-                assert!(channels.stage_scanout(&plan).is_err());
+                assert!(channels.stage_scanout(sim, &plan).is_err());
             }
             let calls = sim.calls.len();
             assert!(unsafe { channels.open(&mut s,sim,t,&info) }.is_err());
@@ -1693,13 +1696,13 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     let mut window = [0; 256];
                     assert!(wrong.encode_hdmi(&mut core, &mut window, &route).is_err());
                     let puts = plan.encode_hdmi(&mut core, &mut window, &route).unwrap();
-                    assert_eq!((puts.owner_update, puts.core_update), (32, 168));
+                    assert_eq!((puts.owner_update, puts.core_update), (8, 42));
                     assert_eq!((r32(&core, 32), r32(&core, 36)), (0x42420, 8));
                     assert_eq!((r32(&core, 40), r32(&core, 44)), (0x40320, 0x202));
                     let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
                     let mut channels = DisplayChannels::reserve(&mut owner, 2, 4, page(0x8000), page(0x9000)).unwrap();
                     unsafe { channels.open(&mut session, sim, time, &info) }.unwrap();
-                    assert_eq!(channels.stage_hdmi(&plan, &route), Ok(puts));
+                    assert_eq!(channels.stage_hdmi(sim, &plan, &route), Ok(puts));
                 } else {
                     assert!(matches!(configured, Err(Error::Rm { what: 0x730293, status: 0x56 })));
                 }

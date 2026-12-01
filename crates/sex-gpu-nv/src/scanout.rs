@@ -37,8 +37,8 @@ pub struct ScanoutPlan {
     pub core_update: [Method; 3],
 }
 
-/// Byte positions in the two fresh DMA pages. A live commit must arrange the
-/// output and completion notifications before advancing either channel.
+/// C67D/C67E PUT values in dwords from the beginning of each DMA page.
+/// A live commit must arrange output and completion notifications first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanoutPuts {
     pub owner_update: u32,
@@ -84,8 +84,8 @@ impl ScanoutPlan {
         write(&mut core[core_setup..], &self.core_update);
         write(window, &self.window_setup);
         write(&mut window[window_setup..], &self.window_update);
-        Ok(ScanoutPuts { owner_update: owner_update as u32, window_update: window_update as u32,
-                         core_update: core_update as u32 })
+        Ok(ScanoutPuts { owner_update: (owner_update / 4) as u32, window_update: (window_update / 4) as u32,
+                         core_update: (core_update / 4) as u32 })
     }
 }
 
