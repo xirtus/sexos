@@ -27,7 +27,7 @@ struct Sim {
     doorbells: u32,
     fwsec_fuse: u32,
     fail_booter: bool,
-    send_init_done: bool,
+    init_status: Option<u32>,
     notes: Vec<String>,
     /// After Booter: where the queues are, our next message slot, GSP's command read index.
     shm: u64,
@@ -212,7 +212,11 @@ impl Sim {
         self.cmd_read = 2;
         self.gsp_send(0x100c, b"log line");
         self.gsp_send(rpc::EV_GSP_RUN_CPU_SEQUENCER, &seq);
-        if self.send_init_done { self.gsp_send(rpc::EV_GSP_INIT_DONE, &[0u8; 8]); }
+        if let Some(status) = self.init_status {
+            let at = self.shm + (msgq::shared_layout().msgq_off + 0x1000 + self.msg_slot as usize * 0x1000) as u64;
+            self.gsp_send(rpc::EV_GSP_INIT_DONE, &[0u8; 8]);
+            w32(self.bus_mut(at + (msgq::ELEM_HDR + 16) as u64, 4), 0, status);
+        }
     }
 
     /// GSP-RM after INIT_DONE: answer each command the driver queued.
@@ -662,10 +666,10 @@ fn run(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool) -> (Result<boot
 
 /// Boot, then (if it worked) hand the live simulation and memory to `after`.
 fn run_then(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool, after: impl FnOnce(&mut Sim, &mut Ticks, &mut Memory, &boot::Report)) -> (Result<boot::Report, boot::Failed>, Sim, Vec<Step>, Ticks) {
-    run_with_tail(fwsec_fuse, fail_booter, send_init_done, |sim, time, memory, report, _| after(sim, time, memory, report))
+    run_with_tail(fwsec_fuse, fail_booter, send_init_done.then_some(0), |sim, time, memory, report, _| after(sim, time, memory, report))
 }
 
-fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool,
+fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>,
                  after: impl FnOnce(&mut Sim, &mut Ticks, &mut Memory, &boot::Report, Dma<'_>))
     -> (Result<boot::Report, boot::Failed>, Sim, Vec<Step>, Ticks)
 {
@@ -677,7 +681,7 @@ fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool,
     let mut sim = Sim {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
-        doorbells: 0, fwsec_fuse, fail_booter, send_init_done, notes: vec![],
+        doorbells: 0, fwsec_fuse, fail_booter, init_status, notes: vec![],
         shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
@@ -737,7 +741,7 @@ fn refuses_when_wpr2_is_already_set() {
     // Without booter_unload, a stale WPR2 fails at Step::Chip with Error::Wpr2Busy.
     let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(4));
     let f = Firmware { booter_load: &bt, booter_unload: None, bootloader: &bl, gsp: &gsp };
-    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None };
+    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 4096];
     let mut z: Vec<Vec<u8>> = (0..15).map(|_| vec![]).collect();
@@ -760,7 +764,7 @@ fn unloads_stale_wpr2_and_boots() {
     let mut sim = Sim {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
-        doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![],
+        doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![],
         shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
@@ -789,7 +793,7 @@ fn fails_when_booter_unload_leaves_wpr2_busy() {
     let mut sim = Sim {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![],
-        doorbells: 0, fwsec_fuse: 0, fail_booter: true, send_init_done: true, notes: vec![],
+        doorbells: 0, fwsec_fuse: 0, fail_booter: true, init_status: Some(0), notes: vec![],
         shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None,
     };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
@@ -1175,7 +1179,7 @@ fn binds_schedules_creates_copy_object_and_disables_without_releasing_pins() {
 #[test]
 fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
     use sex_gpu_nv::{copy_dma::{SmokeDma, Verification}, copy_probe};
-    let (result, sim, _, _) = run_with_tail(0, false, true, |sim, time, memory, report, tail| {
+    let (result, sim, _, _) = run_with_tail(0, false, Some(0), |sim, time, memory, report, tail| {
         let bus = tail.bus;
         let (dma, _) = SmokeDma::reserve(tail, 0x1234, 0x400000).unwrap();
         sim.copy_dma = Some(bus);
@@ -1200,7 +1204,7 @@ fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
 fn copy_probe_keeps_an_absent_fence_pending_and_refuses_a_bad_publication() {
     use sex_gpu_nv::{copy_dma::{SmokeDma, Verification}, copy_probe};
     for fault in [6, 7, 8] {
-        let (result, sim, _, _) = run_with_tail(0, false, true, |sim, time, memory, report, tail| {
+        let (result, sim, _, _) = run_with_tail(0, false, Some(0), |sim, time, memory, report, tail| {
             sim.copy_dma = Some(tail.bus);
             sim.fail_step = fault;
             let (dma, _) = SmokeDma::reserve(tail, 0x1234, 0x400000).unwrap();
@@ -1352,4 +1356,13 @@ fn distinguishes_async_copy_capability_from_graphics_and_performance_bits() {
         assert_eq!(sim.calls.len(), calls);
     });
     result.unwrap();
+}
+
+#[test]
+fn firmware_error_on_init_done_prevents_ready_and_rm() {
+    let (r, sim, steps, _) = run_with_tail(0, false, Some(0x56), |_,_,_,_,_| panic!("RM after failed init"));
+    let err = r.unwrap_err();
+    assert_eq!((err.step,err.error), (Step::InitDone, Error::Rpc {function:0x1001,status:0x56}));
+    assert_eq!(steps.last(), Some(&Step::Booter));
+    assert!(sim.calls.is_empty());
 }

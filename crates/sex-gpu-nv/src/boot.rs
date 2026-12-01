@@ -330,6 +330,9 @@ fn wait_init_done(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, mem: &mut
         match q.recv(mem.shm.cpu, mem.scratch)? {
             Some(msg) => {
                 r.events += 1;
+                if msg.result != 0 {
+                    return Err(Error::Rpc { function: msg.function, status: msg.result });
+                }
                 match msg.function {
                     rpc::EV_GSP_INIT_DONE => { r.init_done = true; return Ok(()); }
                     rpc::EV_GSP_RUN_CPU_SEQUENCER => {
