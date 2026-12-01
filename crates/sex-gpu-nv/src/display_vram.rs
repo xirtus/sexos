@@ -59,8 +59,7 @@ impl LinearScanout {
     }
 }
 
-/// Service-owned slot. A successful reservation stays occupied when callers
-/// drop their borrow or a subsequent registration RPC fails.
+/// The retained range for one qualified headless copy batch.
 #[derive(Debug)]
 pub struct CopyVramReservation {
     extent: Range,
@@ -70,6 +69,8 @@ impl CopyVramReservation {
     pub fn extent(&self) -> Range { self.extent }
 }
 
+/// Service-owned slot. A successful reservation stays occupied when callers
+/// drop their borrow or a subsequent registration RPC fails.
 #[derive(Debug, Default)]
 pub struct DisplayVram {
     instance: Option<DisplayInstance>,
