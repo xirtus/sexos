@@ -201,10 +201,26 @@ impl<'m, 'a> Session<'m, 'a> {
 
     /// Free an RM object (and everything under it).
     pub fn free(&mut self, m: &mut impl Mmio, c: &mut impl Clock, client: u32, object: u32) -> Result<(), Error> {
+        self.free_receipt(m, c, client, object).map(|_| ())
+    }
+
+    /// R535 rpc_free_v03_00, function 10. Nouveau requests zero output bytes.
+    /// Distinguish a header-only acknowledgment from an identified object reply.
+    /// Neither establishes GPU idleness or completion of prior DMA.
+    pub fn free_receipt(&mut self, m: &mut impl Mmio, c: &mut impl Clock, client: u32, object: u32) -> Result<FreeReply, Error> {
         let mut req = [0u8; 16];
         wr32(&mut req, 0, client);
         wr32(&mut req, 8, object);
-        self.call(m, c, FN_FREE, &req).map(|_| ())
+        let r = self.call(m, c, FN_FREE, &req)?;
+        if r.is_empty() { return Ok(FreeReply::HeaderOnly); }
+        if r.len() != req.len() || r[..12] != req[..12] {
+            return Err(Error::Gsp("unexpected RM_FREE reply"));
+        }
+        match rd32(r, 12) {
+            Some(0) => Ok(FreeReply::Object { client, object }),
+            Some(status) => Err(Error::Rm { what: FN_FREE, status }),
+            None => Err(Error::Gsp("missing RM_FREE status")),
+        }
     }
 
     /// Our own client, its device and subdevice: what display and channels hang off.
@@ -325,6 +341,14 @@ mod class_tests {
         wr32(&mut params, 0, (MAX_DEVICE_CLASSES + 1) as u32);
         assert_eq!(DeviceClasses::parse(&params).unwrap_err(), Error::Gsp("invalid RM class count"));
     }
+}
+
+/// Transport evidence from RM_FREE. Callers must retain backing after an
+/// uncertain transaction and independently establish channel quiescence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FreeReply {
+    HeaderOnly,
+    Object { client: u32, object: u32 },
 }
 
 /// `rpc_gsp_rm_alloc_v03_00` + params.

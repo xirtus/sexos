@@ -519,6 +519,19 @@ impl Sim {
             }
             rm::FN_FREE => {
                 let object = r32(&body, 8);
+                assert_eq!(body.len(),16);
+                assert_eq!(r32(&body,4),0);
+                assert_eq!(r32(&body,12),0);
+                match object {
+                    0xffff0001 => body.clear(),
+                    0xffff0002 => { body.pop(); }
+                    0xffff0003 => body.push(0),
+                    0xffff0004 => w32(&mut body,0,1),
+                    0xffff0005 => w32(&mut body,4,1),
+                    0xffff0006 => w32(&mut body,8,1),
+                    0xffff0007 => w32(&mut body,12,0x35),
+                    _ => {}
+                }
                 self.objects.retain(|o| o.0 != object);
                 self.gsp_send(function, &body);
             }
@@ -1175,6 +1188,21 @@ fn samples_only_present_ga104_heads_before_display_allocation() {
         assert!(s.ga104_head_modes(sim, t, ada, &info, &display).is_err());
         assert_eq!(sim.calls.len(), calls);
         assert!(sim.display_instance.is_none());
+    });
+    result.unwrap();
+}
+
+#[test]
+fn distinguishes_header_only_free_from_object_status() {
+    let (result,_,_,_) = run_then(0,false,true,|sim,time,mem,report| {
+        let mut s = rm::Session::new(mem,report.cmdq_seq,report.app_version);
+        let mut free = |object| s.free_receipt(sim,time,rm::CLIENT,object);
+        assert_eq!(free(0xffff0000), Ok(rm::FreeReply::Object { client:rm::CLIENT, object:0xffff0000 }));
+        assert_eq!(free(0xffff0001), Ok(rm::FreeReply::HeaderOnly));
+        for object in 0xffff0002..=0xffff0006 {
+            assert!(matches!(free(object),Err(Error::Gsp(_))));
+        }
+        assert_eq!(free(0xffff0007), Err(Error::Rm { what:10,status:0x35 }));
     });
     result.unwrap();
 }
