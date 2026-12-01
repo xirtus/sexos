@@ -39,6 +39,7 @@ pub mod boot_console;
 pub mod chip;
 pub mod dcb;
 pub mod display;
+pub mod display_dma;
 pub mod display_vram;
 pub mod elf;
 pub mod falcon;
