@@ -29,6 +29,8 @@ compile_error!("diagnostic-vram-alloc requires an allocation-only GPU build");
 
 extern crate alloc;
 mod inventory;
+#[cfg(feature = "diagnostic-boot-vtd-samples")]
+mod boot_vtd;
 #[cfg(feature = "diagnostic-vram-alloc")]
 mod vram_alloc;
 #[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy"))]
@@ -451,7 +453,14 @@ pub extern "C" fn _start() -> ! {
     };
     let vbios: &'static mut [u8] = unsafe { &mut *core::ptr::addr_of_mut!(VBIOS) };
     let started = sex_pdx::get_ticks();
-    let report = match boot::boot(&mut bar0, &mut Tsc, &cfg, &f, vbios, &mut mem, &mut BootLog::new(started)) {
+    #[cfg(feature = "diagnostic-boot-vtd-samples")]
+    let mut boot_clock = boot_vtd::SampleClock::new(chip.chipset == 0x174);
+    #[cfg(not(feature = "diagnostic-boot-vtd-samples"))]
+    let mut boot_clock = Tsc;
+    let result = boot::boot(&mut bar0, &mut boot_clock, &cfg, &f, vbios, &mut mem, &mut BootLog::new(started));
+    #[cfg(feature = "diagnostic-boot-vtd-samples")]
+    boot_clock.finish();
+    let report = match result {
         Ok(r) => {
             log!("[nvidia.gsp.ready] chipset={:#x} vram_mib={} wpr2_lo={:#x} wpr2_hi={:#x} events={} ms={}", r.chipset, r.fb_size >> 20,
                 r.wpr2_lo, r.wpr2_hi, r.events, sex_pdx::get_ticks() - started);

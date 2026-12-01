@@ -134,6 +134,24 @@ impl Step {
     }
 }
 
+/// Clock phases entered before the corresponding boot work starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Wait { Prelude, Sec2Unload, Prepare, FwsecFrts, GspRiscv, Sec2Load, GspInit, CpuSequencer }
+
+impl Wait {
+    pub const COUNT: usize = Self::CpuSequencer as usize + 1;
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Prelude => "prelude", Self::Sec2Unload => "sec2_unload",
+            Self::Prepare => "prepare", Self::FwsecFrts => "fwsec_frts",
+            Self::GspRiscv => "gsp_riscv", Self::Sec2Load => "sec2_load",
+            Self::GspInit => "gsp_init", Self::CpuSequencer => "cpu_sequencer",
+        }
+    }
+}
+
 /// What the boot learned, for the log and for later stages.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Report {
@@ -230,6 +248,7 @@ pub fn boot(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, f: &Firmware, v
     let fail = |step| move |error| Failed { step, error };
 
     // 1. Chip and memory.
+    c.boot_wait(Wait::Prelude);
     let boot0 = m.read(regs::PMC_BOOT_0);
     let chip = Chip::decode(boot0).ok_or(Failed { step: Step::Chip, error: Error::UnsupportedChip(boot0) })?;
     if !chip.gsp_boot_supported() { return Err(Failed { step: Step::Chip, error: Error::UnsupportedChip(boot0) }); }
@@ -240,8 +259,10 @@ pub fn boot(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, f: &Firmware, v
     if wpr2_hi != 0 {
         match f.booter_unload {
             Some(u) => {
+                c.boot_wait(Wait::Sec2Unload);
                 unload_wpr2(m, c, u, &mut mem.booter, 0).map_err(fail(Step::Chip))?;
                 r.unloaded_wpr2 = true;
+                c.boot_wait(Wait::Prelude);
             }
             None => return Err(Failed { step: Step::Chip, error: Error::Wpr2Busy(wpr2_hi) }),
         }
@@ -268,10 +289,12 @@ pub fn boot(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, f: &Firmware, v
 
     // 4. System memory: GSP-RM image + radix3, signature, bootloader, meta,
     //    LibOS arguments and logs, RM arguments, queues and first RPCs.
+    c.boot_wait(Wait::Prepare);
     prepare(m, &l, &booter, &bl_desc, bl, &rm, cfg, mem, &mut r).map_err(fail(Step::Prepare))?;
     log.step(Step::Prepare, &r);
 
     // 5. FWSEC-FRTS on the GSP falcon carves WPR2.
+    c.boot_wait(Wait::FwsecFrts);
     let (idx, a, b) = run_fwsec(m, c, &fwsec, &mut mem.fwsec, FwsecCommand::Frts {
         addr: l.frts.addr, size: l.frts.size,
     }).map_err(fail(Step::Fwsec))?;
@@ -284,12 +307,14 @@ pub fn boot(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, f: &Firmware, v
     log.step(Step::Fwsec, &r);
 
     // 6. GSP into RISC-V mode, pointed at the LibOS arguments.
+    c.boot_wait(Wait::GspRiscv);
     GSP.reset_riscv(m, c).map_err(fail(Step::Riscv))?;
     GSP.wr(m, regs::falcon::MAILBOX0, mem.libos.bus as u32);
     GSP.wr(m, regs::falcon::MAILBOX1, (mem.libos.bus >> 32) as u32);
     log.step(Step::Riscv, &r);
 
     // 7. Booter on SEC2 loads GSP-RM into WPR2 and starts it.
+    c.boot_wait(Wait::Sec2Load);
     let fuse = booter.fuse_register().ok_or(Failed { step: Step::Booter, error: Error::NoSignature("booter: unknown engine") })?;
     let idx = booter.signature_index(m.read(fuse)).map_err(fail(Step::Booter))?;
     r.booter_sig = idx;
@@ -301,6 +326,7 @@ pub fn boot(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, f: &Firmware, v
     log.step(Step::Booter, &r);
 
     // 8. Wait for GSP_INIT_DONE, serving the CPU sequencer meanwhile.
+    c.boot_wait(Wait::GspInit);
     wait_init_done(m, c, cfg, mem, &mut r, bl_desc.app_version, log).map_err(fail(Step::InitDone))?;
     log.step(Step::InitDone, &r);
     Ok(r)
@@ -376,10 +402,12 @@ fn wait_init_done(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, mem: &mut
                     rpc::EV_RC_TRIGGERED | rpc::EV_MMU_FAULT_QUEUED => r.boot_fault_seen = true,
                     rpc::EV_GSP_INIT_DONE => { r.init_done = true; return Ok(()); }
                     rpc::EV_GSP_RUN_CPU_SEQUENCER => {
+                        c.boot_wait(Wait::CpuSequencer);
                         log.sequencer(&msg, None);
                         let result = sequencer::run(m, c, &mem.scratch[..msg.len], &resume, &mut saved);
                         log.sequencer(&msg, Some(&result));
                         result?;
+                        c.boot_wait(Wait::GspInit);
                         r.sequencer_runs += 1;
                     }
                     _ => {} // logs, user shared data, perf updates: not needed yet

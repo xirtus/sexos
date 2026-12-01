@@ -910,8 +910,12 @@ impl Mmio for Sim {
     }
 }
 
-struct Ticks(u64);
-impl Clock for Ticks { fn delay_us(&mut self, us: u32) { self.0 += us as u64; } }
+#[derive(Default)]
+struct Ticks(u64, Vec<boot::Wait>);
+impl Clock for Ticks {
+    fn delay_us(&mut self, us: u32) { self.0 += us as u64; }
+    fn boot_wait(&mut self, wait: boot::Wait) { self.1.push(wait); }
+}
 
 fn boot_config() -> Config {
     Config { system: rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, boot_console: None, max_user_va: 0x7fff_ffff_f000 }, init_polls: 1000 }
@@ -963,7 +967,7 @@ fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>,
         }
     }
     let mut observed = ObservedBoot::default();
-    let mut t = Ticks(0);
+    let mut t = Ticks::default();
     let r = boot::boot(&mut sim, &mut t, &cfg, &f, &mut vb, &mut mem, &mut observed);
     if let Ok(rep) = &r {
         let [(function, before, None), (_, after_seq, Some(Ok(2)))] = observed.sequence.as_slice() else {
@@ -981,8 +985,13 @@ fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>,
 
 #[test]
 fn boots_to_init_done() {
-    let (r, sim, steps, _) = run(0, false, true);
+    use boot::Wait;
+    let (r, sim, steps, time) = run(0, false, true);
     let r = r.unwrap();
+    assert_eq!(time.1, [
+        Wait::Prelude, Wait::Prepare, Wait::FwsecFrts, Wait::GspRiscv,
+        Wait::Sec2Load, Wait::GspInit, Wait::CpuSequencer, Wait::GspInit,
+    ]);
     assert_eq!(steps, [Step::Chip, Step::Vbios, Step::Layout, Step::Prepare, Step::Fwsec, Step::Riscv, Step::Booter, Step::InitDone]);
     assert!(r.init_done);
     assert!(!r.unloaded_wpr2);
@@ -1032,7 +1041,7 @@ fn refuses_when_wpr2_is_already_set() {
     let mut d = || Dma::new(it.next().unwrap(), 0);
     let mut mem = Memory { fwsec: d(), booter: d(), rm_image: d(), radix3_l0: d(), radix3_l1: d(), radix3_l2: d(), signature: d(), bootloader: d(), wpr_meta: d(), libos: d(), loginit: d(), logintr: d(), logrm: d(), rmargs: d(), shm: d(), scratch: &mut scratch };
     let cfg = Config { system: Default::default(), init_polls: 1 };
-    let e = boot::boot(&mut sim, &mut Ticks(0), &cfg, &f, &mut [0u8; 16], &mut mem, &mut |_: Step, _: &boot::Report| {}).unwrap_err();
+    let e = boot::boot(&mut sim, &mut Ticks::default(), &cfg, &f, &mut [0u8; 16], &mut mem, &mut |_: Step, _: &boot::Report| {}).unwrap_err();
     assert_eq!((e.step, e.error), (Step::Chip, Error::Wpr2Busy(0x7fff0)));
 }
 
@@ -1058,10 +1067,11 @@ fn unloads_stale_wpr2_and_boots() {
     let cfg = boot_config();
     let mut vb = vec![0u8; 1 << 20];
     let mut steps = vec![];
-    let mut t = Ticks(0);
+    let mut t = Ticks::default();
     let r = boot::boot(&mut sim, &mut t, &cfg, &f, &mut vb, &mut mem, &mut |s: Step, _: &boot::Report| steps.push(s)).unwrap();
     assert!(r.init_done);
     assert!(r.unloaded_wpr2);
+    assert_eq!(&t.1[..3], &[boot::Wait::Prelude, boot::Wait::Sec2Unload, boot::Wait::Prelude]);
     assert_eq!(sim.sec2.ran, 2, "SEC2 ran booter_unload then booter_load");
     assert_eq!(steps, [Step::Chip, Step::Vbios, Step::Layout, Step::Prepare, Step::Fwsec, Step::Riscv, Step::Booter, Step::InitDone]);
 }
@@ -1083,7 +1093,7 @@ fn fails_when_booter_unload_leaves_wpr2_busy() {
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
     let mut mem = Memory::carve(&mut arena, ARENA_BUS, &sizes, &mut scratch).unwrap();
     let cfg = Config { system: Default::default(), init_polls: 1 };
-    let e = boot::boot(&mut sim, &mut Ticks(0), &cfg, &f, &mut [0u8; 16], &mut mem, &mut |_: Step, _: &boot::Report| {}).unwrap_err();
+    let e = boot::boot(&mut sim, &mut Ticks::default(), &cfg, &f, &mut [0u8; 16], &mut mem, &mut |_: Step, _: &boot::Report| {}).unwrap_err();
     assert_eq!((e.step, e.error), (Step::Chip, Error::Wpr2Busy(0x7fff0)));
     assert_eq!(sim.sec2.ran, 1);
 }

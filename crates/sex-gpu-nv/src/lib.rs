@@ -92,6 +92,9 @@ pub trait Mmio {
 pub trait Clock {
     fn delay_us(&mut self, us: u32);
 
+    /// Observe the start of a labeled boot wait without changing its result.
+    fn boot_wait(&mut self, _wait: boot::Wait) {}
+
     /// Diagnostics can reject an RPC boundary even when no delay was needed.
     fn checkpoint(&mut self) -> Result<(), Error> { Ok(()) }
 }
