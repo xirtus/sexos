@@ -28,6 +28,7 @@
 compile_error!("diagnostic-vram-alloc requires an allocation-only GPU build");
 
 extern crate alloc;
+mod hdmi_probe;
 mod inventory;
 #[cfg(feature = "diagnostic-boot-vtd-samples")]
 mod boot_vtd;
@@ -119,6 +120,7 @@ fn report_producers(session: &Session<'_, '_>, phase: &str) {
 struct HdmiHotplug {
     path: DigitalPath,
     last: Option<bool>,
+    probe: hdmi_probe::HdmiProbe,
 }
 
 impl HdmiHotplug {
@@ -177,8 +179,10 @@ impl IdleDiagnostics {
                 }
             }
             // RM connection state is available independently of the GPIO.
-            if probe_ready && (self.first_monitor_probe || plugged) {
-                report_hdmi_monitor(&mut self.inventory, session, bar0, route.path, route.last);
+            if probe_ready && route.probe.take(self.first_monitor_probe, route.last, plugged) {
+                let disconnected =
+                    report_hdmi_monitor(&mut self.inventory, session, bar0, route.path, route.last);
+                route.probe.complete(disconnected);
             }
         }
         if probe_ready {
@@ -223,18 +227,25 @@ fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0, hotplug: &mut
 fn report_hdmi_monitor(
     inventory: &mut HdmiInventory, session: &mut Session<'_, '_>, bar0: &mut Bar0,
     path: DigitalPath, hpd: Option<bool>,
-) {
+) -> bool {
     match inventory.probe(session, bar0, &mut Tsc, path) {
         Ok(Some(monitor)) => {
             let edid = &monitor.edid;
             log!("[nvidia.display.hdmi_edid] path={} connector={} hpd={:?} display={:#x} vendor={} product={:#06x} name={:?} extensions={} modes={} preferred={:?} selected={:?} max_tmds_khz={:?}",
                 path.dcb_index, monitor.connector.index, hpd, monitor.display_id, edid.vendor_str(), edid.product,
                 edid.name, edid.extensions, edid.modes.len(), edid.preferred(), monitor.mode, edid.max_tmds_clock_khz);
+            false
         }
-        Ok(None) => log!("[nvidia.display.hdmi_edid] path={} connector={} hpd={:?} unavailable=rm_disconnected",
-            path.dcb_index, path.connector_index, hpd),
-        Err(error) => log!("[nvidia.display.hdmi_edid] path={} connector={} hpd={:?} unavailable={:?}",
-            path.dcb_index, path.connector_index, hpd, error),
+        Ok(None) => {
+            log!("[nvidia.display.hdmi_edid] path={} connector={} hpd={:?} unavailable=rm_disconnected",
+                path.dcb_index, path.connector_index, hpd);
+            true
+        }
+        Err(error) => {
+            log!("[nvidia.display.hdmi_edid] path={} connector={} hpd={:?} unavailable={:?}",
+                path.dcb_index, path.connector_index, hpd, error);
+            false
+        }
     }
 }
 
@@ -592,7 +603,7 @@ fn report_board_routes(rom: &[u8], chip: Chip, bar0: &mut Bar0) -> Vec<HdmiHotpl
         if chip.chipset != 0x174 || !path.is_hdmi_tmds() {
             continue;
         }
-        let mut route = HdmiHotplug { path, last: None };
+        let mut route = HdmiHotplug { path, last: None, probe: hdmi_probe::HdmiProbe::default() };
         if let Some(gpio) = route.path.hpd_gpio {
             let sample = gpio.sample_ga104(bar0);
             route.last = sample.asserted;
