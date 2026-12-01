@@ -464,6 +464,11 @@ fn rm_bringup<'m, 'dma>(
         info.name_str(), info.short_name_str(), info.fb_length >> 20, info.fb_usable >> 20, info.fb_bus_width, info.fb_ram_type,
         info.l2_cache_size >> 10, info.gpcs, info.tpcs, info.mobile as u8, info.vbios_valid as u8, info.vbios_sub_vendor, info.vbios_sub_device);
     inventory::emit(&info, &report.layout, sex_pdx::write_serial_record);
+    if chip.chipset == 0x174 {
+        let exclusions = sex_gpu_nv::display_vram::FirmwareVramExclusions::from_reports(&info, report);
+        log!("[nvidia.rm.vram_firmware] vga_workspace_raw={:x?} bar1_pde={:#x} bar2_pde={:#x} known_exclusions={:?}",
+            report.vga_workspace_raw, info.bar1_pde_base, info.bar2_pde_base, exclusions);
+    }
     iommu_snapshot("rm_static");
     if let Err(e) = s.open_device(bar0, &mut Tsc) {
         log!("[nvidia.rm.failed] step=device reason={:?}", e); return None

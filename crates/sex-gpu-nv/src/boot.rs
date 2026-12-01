@@ -143,6 +143,8 @@ pub struct Report {
     pub vbios_version: [u8; 5],
     pub vbios_len: usize,
     pub layout: FbLayout,
+    /// Unnormalized PDISP workspace register sampled before firmware init.
+    pub vga_workspace_raw: Option<u32>,
     pub fwsec_sig: u32,
     pub booter_sig: u32,
     pub wpr2_lo: u32,
@@ -256,8 +258,8 @@ pub fn boot(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, f: &Firmware, v
     let (bl_desc, bl) = fw::bootloader(f.bootloader).map_err(fail(Step::Layout))?;
     let rm = fw::gsp_rm(f.gsp, chip.signature_section()).map_err(fail(Step::Layout))?;
     r.app_version = bl_desc.app_version;
-    let vga = Some(m.read(regs::PDISP_VGA_WORKSPACE_BASE));
-    let l = FbLayout::compute(r.fb_size, vga, bl.len() as u64, rm.image.len() as u64).map_err(fail(Step::Layout))?;
+    r.vga_workspace_raw = Some(m.read(regs::PDISP_VGA_WORKSPACE_BASE));
+    let l = FbLayout::compute(r.fb_size, r.vga_workspace_raw, bl.len() as u64, rm.image.len() as u64).map_err(fail(Step::Layout))?;
     r.layout = l;
     log.step(Step::Layout, &r);
 

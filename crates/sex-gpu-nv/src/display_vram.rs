@@ -60,6 +60,49 @@ impl LinearScanout {
 }
 
 /// The retained range for one qualified headless copy batch.
+/// Firmware ranges that can be derived from the native boot and R535 report.
+/// Other inherited allocations still require separate evidence.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FirmwareVramExclusions {
+    pub ceiling: u64,
+    pub bar1_root: Range,
+}
+
+impl FirmwareVramExclusions {
+    pub fn from_reports(info: &StaticInfo, report: &Report) -> Result<Self, Error> {
+        const PAGE: u64 = crate::copy_vm::PAGE_BYTES as u64;
+        let firmware = report.layout.non_wpr_heap;
+        let fb = info.fb_length;
+        if report.chipset != 0x174 || !report.init_done || report.fb_size != fb
+            || report.layout.fb_size != fb || firmware.addr == 0 || firmware.size == 0
+            || !firmware.addr.checked_add(firmware.size).is_some_and(|end| end <= fb)
+        {
+            return Err(Error::Gsp("inconsistent GA104 firmware VRAM extent"));
+        }
+
+        let raw = report.vga_workspace_raw.filter(|&value| value != u32::MAX)
+            .ok_or(Error::Gsp("unreadable VGA workspace reservation"))?;
+        let mut ceiling = firmware.addr;
+        // R535 dev_disp.h: valid bit 3 and base field 31:8, in 64 KiB units.
+        // Nouveau normalizes a low raw address for WPR placement. Keep the
+        // original address as a conservative ceiling for host allocations.
+        if raw & 8 != 0 {
+            let address = u64::from(raw & 0xffff_ff00) << 8;
+            if address == 0 || address >= fb {
+                return Err(Error::Gsp("VGA workspace base outside usable VRAM"));
+            }
+            ceiling = ceiling.min(address);
+        }
+
+        // Nouveau v6.13 r535_bar_bar1_init wraps precisely one local 4 KiB page.
+        let bar1 = info.bar1_pde_base;
+        if bar1 % PAGE != 0 || !bar1.checked_add(PAGE).is_some_and(|end| end <= fb) {
+            return Err(Error::Gsp("invalid firmware BAR1 root extent"));
+        }
+        Ok(Self { ceiling, bar1_root: Range { addr: bar1, size: PAGE } })
+    }
+}
+
 #[derive(Debug)]
 pub struct CopyVramReservation {
     extent: Range,
@@ -97,7 +140,7 @@ impl DisplayVram {
         &mut self, info: &StaticInfo, firmware_start: u64, live: Option<&[Range]>,
     ) -> Result<&DisplayInstance, Error> {
         if self.instance.is_some() { return Err(Error::Gsp("display instance already reserved")); }
-        let extent = find_extent(info, firmware_start, live, &self.reservations(), INSTANCE_SIZE, INSTANCE_SIZE)?;
+        let extent = find_extent(info, firmware_start, live, self.reservations().into_iter().flatten(), INSTANCE_SIZE, INSTANCE_SIZE)?;
         Ok(self.instance.insert(DisplayInstance {
             address: extent.addr, ramht_attempted: false, channels_reserved: false, tmds_attempted: false,
             registration: crate::display::CommonStage::Reserved,
@@ -111,9 +154,17 @@ impl DisplayVram {
     pub fn reserve_copy_batch(
         &mut self, info: &StaticInfo, firmware_start: u64, live: Option<&[Range]>,
     ) -> Result<Range, Error> {
+        self.reserve_copy_extent(info, firmware_start, live, None)
+    }
+
+    fn reserve_copy_extent(
+        &mut self, info: &StaticInfo, upper_bound: u64, live: Option<&[Range]>,
+        firmware_bar1_root: Option<Range>,
+    ) -> Result<Range, Error> {
         if self.copy_batch.is_some() { return Err(Error::Gsp("copy batch already reserved")); }
-        let limit = firmware_start.min(info.fb_length).min(1 << 37);
-        let extent = find_extent(info, limit, live, &self.reservations(), COPY_BATCH_BYTES, 4096)?;
+        let limit = upper_bound.min(info.fb_length).min(1 << 37);
+        let exclusions = self.reservations().into_iter().flatten().chain(firmware_bar1_root);
+        let extent = find_extent(info, limit, live, exclusions, COPY_BATCH_BYTES, 4096)?;
         self.copy_batch = Some(extent);
         Ok(extent)
     }
@@ -133,15 +184,14 @@ impl DisplayVram {
         &mut self, info: &StaticInfo, report: &Report, boot_framebuffers_disjoint: Option<bool>,
         heads: HeadModes, inherited: &[Range],
     ) -> Result<CopyVramReservation, Error> {
-        if report.chipset != 0x174 || !report.init_done || report.fb_size != info.fb_length
-            || report.layout.non_wpr_heap.size == 0
-            || boot_framebuffers_disjoint != Some(true)
+        if boot_framebuffers_disjoint != Some(true)
             || heads.ip_version >> 16 != 0x0401 || heads.present == 0 || heads.present & !0xf != 0
             || heads.sleep != heads.present || heads.snooze != 0 || heads.awake != 0
         {
             return Err(Error::Gsp("unqualified headless GA104 VRAM ownership"));
         }
-        let extent = self.reserve_copy_batch(info, report.layout.non_wpr_heap.addr, Some(inherited))?;
+        let exclusions = FirmwareVramExclusions::from_reports(info, report)?;
+        let extent = self.reserve_copy_extent(info, exclusions.ceiling, Some(inherited), Some(exclusions.bar1_root))?;
         Ok(CopyVramReservation { extent })
     }
 
@@ -155,7 +205,7 @@ impl DisplayVram {
         let pitch_bytes = (u32::from(width) * 4).next_multiple_of(64);
         let bytes = (u64::from(pitch_bytes) * u64::from(height)).next_multiple_of(INSTANCE_SIZE);
         let limit = firmware_start.min(info.fb_length).min(1 << 37);
-        let extent = find_extent(info, limit, live, &self.reservations(), bytes, INSTANCE_SIZE)?;
+        let extent = find_extent(info, limit, live, self.reservations().into_iter().flatten(), bytes, INSTANCE_SIZE)?;
         Ok(self.scanout.insert(LinearScanout { extent, pitch_bytes, width, height, test_pattern: TestPattern::Unstaged }))
     }
 
@@ -220,7 +270,7 @@ impl DisplayVram {
     ) -> Result<&crate::display_notifier::SyncPage, Error> {
         if self.sync.is_some() { return Err(Error::Gsp("display sync page already reserved")); }
         let limit = firmware_start.min(info.fb_length).min(1 << 37);
-        let extent = find_extent(info, limit, live, &self.reservations(), 4096, 4096)?;
+        let extent = find_extent(info, limit, live, self.reservations().into_iter().flatten(), 4096, 4096)?;
         Ok(self.sync.insert(crate::display_notifier::SyncPage::new(extent)))
     }
 
@@ -312,7 +362,7 @@ impl DisplayVram {
     }
 }
 
-fn find_extent(info: &StaticInfo, limit: u64, live: Option<&[Range]>, siblings: &[Option<Range>],
+fn find_extent(info: &StaticInfo, limit: u64, live: Option<&[Range]>, exclusions: impl Iterator<Item = Range> + Clone,
                bytes: u64, alignment: u64) -> Result<Range, Error> {
     let live = live.ok_or(Error::Gsp("unknown live VRAM allocations"))?;
     for range in live {
@@ -327,9 +377,9 @@ fn find_extent(info: &StaticInfo, limit: u64, live: Option<&[Range]>, siblings: 
             let Some(end) = addr.checked_add(bytes) else { break };
             if end > limit || end - 1 > region.limit { break; }
             // Advance past every intersecting exclusion, regardless of input order.
-            let blocked_until = live.iter().chain(siblings.iter().flatten())
+            let blocked_until = live.iter().copied().chain(exclusions.clone())
                 .filter(|r| r.addr < end && addr < r.end())
-                .map(Range::end).max();
+                .map(|range| range.end()).max();
             match blocked_until {
                 Some(next) => start = next,
                 None => return Ok(Range { addr, size: bytes }),

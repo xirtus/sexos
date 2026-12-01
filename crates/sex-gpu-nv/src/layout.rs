@@ -58,6 +58,7 @@ impl FbLayout {
     pub fn compute(fb_size: u64, vga_reg: Option<u32>, boot_size: u64, elf_size: u64) -> Result<FbLayout, Error> {
         if fb_size < (512 << 20) { return Err(Error::Gsp("layout: video memory too small")); }
         let vga = vga_workspace_addr(fb_size, vga_reg);
+        if vga >= fb_size { return Err(Error::Gsp("layout: VGA workspace outside video memory")); }
         let mut l = FbLayout { fb_size, vga_workspace: Range { addr: vga, size: fb_size - vga }, ..Default::default() };
         let bios_addr = vga;
         l.frts = Range { addr: align_down(bios_addr, 0x2_0000) - FRTS_SIZE, size: FRTS_SIZE };

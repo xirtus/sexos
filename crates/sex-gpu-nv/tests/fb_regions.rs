@@ -309,7 +309,7 @@ fn headless_copy_requires_correlated_evidence_and_reserves_past_inherited_vram()
     bytes[1752..1760].copy_from_slice(&fb.to_le_bytes());
     let info = StaticInfo::parse(&bytes).unwrap();
     let report = Report {
-        chipset: 0x174, fb_size: fb, init_done: true,
+        chipset: 0x174, fb_size: fb, init_done: true, vga_workspace_raw: Some(0),
         layout: FbLayout::compute(fb, None, 1 << 20, 36 << 20).unwrap(),
         ..Report::default()
     };
@@ -332,4 +332,45 @@ fn headless_copy_requires_correlated_evidence_and_reserves_past_inherited_vram()
         let instance = owner.reserve_instance(&info, report.layout.non_wpr_heap.addr, Some(&inherited)).unwrap();
         assert!(first.extent().end() <= instance.extent().addr);
     }
+}
+
+#[test]
+fn inherited_firmware_exclusions_keep_the_raw_vga_floor_and_rm_bar1_page() {
+    use sex_gpu_nv::{boot::Report, display_vram::{DisplayVram, FirmwareVramExclusions},
+                     head_state::HeadModes, layout::{FbLayout, Range}};
+    let fb = 8u64 << 30;
+    let mut bytes = reply(&[(0x2080000, 0x1f28dffff, 0, true, false)]);
+    bytes[848 + 28] = 1;
+    bytes[1752..1760].copy_from_slice(&fb.to_le_bytes());
+    bytes[2088..2096].copy_from_slice(&0x2089000u64.to_le_bytes());
+    let info = StaticInfo::parse(&bytes).unwrap();
+    let low_vga = 0x2090000u64;
+    let raw = (low_vga >> 8) as u32 | 8;
+    let report = Report {
+        chipset: 0x174, fb_size: fb, init_done: true, vga_workspace_raw: Some(raw),
+        layout: FbLayout::compute(fb, Some(raw), 1 << 20, 36 << 20).unwrap(),
+        ..Report::default()
+    };
+    assert_eq!(report.layout.vga_workspace.addr, fb - 0x20000);
+    let fixed = FirmwareVramExclusions::from_reports(&info, &report).unwrap();
+    assert_eq!(fixed.ceiling, low_vga);
+    assert_eq!(fixed.bar1_root, Range { addr: 0x2089000, size: 4096 });
+
+    let heads = HeadModes { ip_version: 0x04010000, present: 15, sleep: 15, snooze: 0, awake: 0 };
+    let inherited = [Range { addr: 0x2080000, size: 0x9000 }];
+    let mut owner = DisplayVram::default();
+    // Correlated native-boot fixtures and an explicit inherited allocation.
+    assert!(unsafe { owner.reserve_headless_copy_batch(&info, &report, Some(true), heads, &inherited) }.is_err());
+    let disabled = Report { vga_workspace_raw: Some(0), ..report };
+    let extent = unsafe { owner.reserve_headless_copy_batch(&info, &disabled, Some(true), heads, &inherited) }
+        .unwrap().extent();
+    assert_eq!(extent.addr, fixed.bar1_root.end());
+
+    for invalid_raw in [None, Some(u32::MAX), Some(8), Some((fb >> 8) as u32 | 8)] {
+        let bad = Report { vga_workspace_raw: invalid_raw, ..report };
+        assert!(FirmwareVramExclusions::from_reports(&info, &bad).is_err());
+    }
+    bytes[2088..2096].copy_from_slice(&(fb - 1).to_le_bytes());
+    assert!(FirmwareVramExclusions::from_reports(&StaticInfo::parse(&bytes).unwrap(), &report).is_err());
+    assert!(FbLayout::compute(fb, Some(u32::MAX), 1 << 20, 36 << 20).is_err());
 }
