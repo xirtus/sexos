@@ -38,6 +38,8 @@ pub mod capability_slot;
 pub mod capability_table;
 #[cfg(target_arch = "x86_64")]
 pub mod pci_command;
+#[cfg(target_arch = "x86_64")]
+mod boot_fb_inventory;
 pub mod virtio_boot;
 pub mod entropy_source;
 pub mod clock_source;
@@ -250,6 +252,7 @@ pub fn kernel_init() {
     });
     let pstore = crash_log::pstore_usable(mmap);
     memory::manager::init(mmap, hhdm.offset);
+    boot_display::capture_framebuffers(hhdm.offset, mmap);
     crash_log::init(hhdm.offset, pstore);
     // What stopped the last start stays on screen for a moment before this one goes on.
     if crash_log::show_earlier_on_boot_screen() { console::pause_seconds(4); }

@@ -4,13 +4,20 @@
 extern crate self as sex_pdx;
 pub use sex_net_config as network_config;
 #[path="../kernel/src/boot_network_state.rs"]mod boot_network_state;
+#[path="../kernel/src/boot_fb_inventory.rs"]mod boot_fb_inventory;
+mod boot_display {
+    pub fn nvidia_console(bar1: u64, inst: u64) -> Option<[u64;4]> {
+        let h = 0xffff_8000_0000_0000;
+        crate::boot_fb_inventory::Inventory::capture(h, [(h + 0x400000, 4096, 256)].into_iter(), |_,_| true)?.console(bar1, inst)
+    }
+}
 mod boot_network{pub fn query(caller:u32)->Option<[u64;4]>{super::boot_network_state::Info::new(13,super::network_config::Config::CONTROLLED)?.query(caller)}}
 #[macro_export]macro_rules! serial_println{($($a:tt)*)=>{}}
 pub const SLOT_DMA_REGION:u64=32;
 #[path="../crates/sex-pdx/src/pci_command.rs"]pub mod pci_command;
 /// NICs are leased by product id, never by class; no class lease applies here.
 #[path="../crates/sex-pdx/src/nvidia_gpu.rs"]pub mod nvidia_gpu;
-mod device_lease{#[derive(PartialEq)]pub struct Kind;#[allow(non_upper_case_globals)]impl Kind{pub const NvidiaGpu:Kind=Kind;pub fn view_max(&self)->u64{65536}pub fn of_class(_:u32)->Option<Kind>{None}pub fn registers_end(&self)->u64{u64::MAX}pub fn dma(&self)->(u32,u64){(0,0)}pub fn dma_slot(&self)->u64{sex_pdx::SLOT_DMA_REGION}}}
+mod device_lease{#[derive(PartialEq)]pub struct Kind;#[allow(non_upper_case_globals)]impl Kind{pub const NvidiaGpu:Kind=Kind;pub fn view_max(&self)->u64{65536}pub fn of_class(class:u32)->Option<Kind>{(class==0x030200).then_some(Kind)}pub fn registers_end(&self)->u64{65536}pub fn dma(&self)->(u32,u64){(0,0)}pub fn dma_slot(&self)->u64{sex_pdx::SLOT_DMA_REGION}}}
 #[path="../crates/sex-pdx/src/memory_region.rs"]pub mod memory_region;
 #[path="../kernel/src/capability_slot.rs"]mod capability_slot;
 #[path="../kernel/src/nic_boot.rs"]mod nic_boot;
@@ -196,4 +203,30 @@ fn display_constants_match_sex_pdx(){
     for line in ["pub const INTEL_SLOT:u64=27;","pub const INTEL_REGISTERS:u64=0xd0000;","pub const AMD_SLOT:u64=29;","pub const AMD_REGISTERS:u64=0x40000;"]{
         assert!(real.contains(line),"{line} drifted from crates/sex-pdx/src/display_frames.rs");
     }
+}
+
+#[test]
+fn boot_console_query_requires_the_gpu_lease_and_returns_only_its_console() {
+    setup(0);
+    let mut p = pd();
+    let request = nvidia_gpu::QUERY_BOOT_CONSOLE;
+    assert_eq!(mechanism::identity(&p,19,request,0,0,0)[0], w::DENIED);
+    untouched();
+    mutate_pci(&mut p, |d| {
+        d.vendor_id = 0x10de;
+        d.command.as_mut().unwrap().vendor_id = 0x10de;
+        d.class = 0x030200;
+    });
+    assert_eq!(mechanism::identity(&p,19,request,1,0,0)[0], w::DENIED);
+    untouched();
+    {
+        let mut locked = MODEL.lock().unwrap();
+        let config = &mut locked.as_mut().unwrap().config;
+        config.insert(address(0x10), 0x200000);
+        config.insert(address(0x14), 0x400000);
+        config.insert(address(0x1c), 0x600000);
+    }
+    assert_eq!(mechanism::identity(&p,19,request,0,0,0), [0,1,0x400000,4096,256]);
+    MODEL.lock().unwrap().as_mut().unwrap().config.insert(address(0x14), 0x800000);
+    assert_eq!(mechanism::identity(&p,19,request,0,0,0), [0,1,0,0,0]);
 }

@@ -35,6 +35,14 @@ pub fn identity(pd:&ProtectionDomain,slot:u64,a:u64,b:u64,c:u64,d:u64)->[u64;5] 
     if a==w::QUERY_WINDOW && b|c|d==0 { return window(pd,slot); }
     if a==w::QUERY_SUBSYSTEM && b|c|d==0 { return subsystem(pd,slot); }
     if a==sex_pdx::nvidia_gpu::QUERY_BARS && b|c|d==0 { return nvidia_bars(pd,slot); }
+    if a==sex_pdx::nvidia_gpu::QUERY_BOOT_CONSOLE && b|c|d==0 {
+        let [status, _, fb, inst, _] = nvidia_bars(pd,slot);
+        if status != 0 { return fail; }
+        return match crate::boot_display::nvidia_console(fb,inst) {
+            Some([count,base,pitch,height]) => [0,count,base,pitch,height],
+            None => fail,
+        };
+    }
     if a|b|c|d!=0{return fail;}
     let Some((slot,vendor,product))=held(pd,slot,0,0).map(|(s,u)|(s,u.grant().vendor_id,u.grant().device_id)).or_else(||display_registers(pd,slot))else{return fail;};
     crate::serial_println!("[pci.device.identity] pd={} slot={} vendor={} product={} runtime_mint=0",pd.id,slot,vendor,product);[0,vendor as u64,product as u64,0,0]
