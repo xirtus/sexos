@@ -461,6 +461,7 @@ pub extern "C" fn _start() -> ! {
     let cfg = Config {
         system: SystemInfo { bar0: bars.bar0, bar1: bars.bar1, bar_inst: bars.bar3, bus: bars.bus, devfn: bars.devfn, boot_console, max_user_va: MAX_USER_VA },
         init_polls: INIT_POLLS,
+        observe_before_init_rpcs: cfg!(feature = "diagnostic-gsp-empty-start") && chip.chipset == 0x174,
     };
     let vbios: &'static mut [u8] = unsafe { &mut *core::ptr::addr_of_mut!(VBIOS) };
     let started = sex_pdx::get_ticks();

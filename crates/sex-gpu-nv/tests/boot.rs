@@ -246,8 +246,28 @@ impl Sim {
         let shm = r64(&rmargs, 0);
         let l = msgq::shared_layout();
         assert_eq!((r32(&rmargs, 8), r64(&rmargs, 16) as usize, r64(&rmargs, 24) as usize), (l.pte_count, l.cmdq_off, l.msgq_off));
-        // The two RPCs GSP-RM reads at start.
         let q = self.bus(shm, l.total).to_vec();
+        let initial_put = r32(&q, l.cmdq_off + 16);
+        assert!(initial_put == 0 || initial_put == 2);
+        assert_eq!(r32(&q, l.msgq_off + 16), 0, "fresh firmware receives an empty message queue");
+        if self.fail_booter { self.regs.insert(regs::SEC2_BASE + F::MAILBOX0, 0xbad); return; }
+        self.regs.insert(regs::SEC2_BASE + F::MAILBOX0, 0);
+        self.regs.insert(regs::GSP_BASE + F::ADDR2 + F::RISCV_CPUCTL, F::RISCV_CPUCTL_ACTIVE);
+        self.shm = shm;
+        if initial_put == 0 {
+            let entries = l.cmdq_off + msgq::PAGE;
+            assert!(q[entries..entries + 2 * msgq::PAGE].iter().all(|&byte| byte == 0));
+            self.cmd_read = 0;
+            self.cmd_seq = 0;
+            self.notes.push("gsp started with an empty command queue".into());
+        } else {
+            self.start_gsp_init();
+        }
+    }
+
+    fn start_gsp_init(&mut self) {
+        let l = msgq::shared_layout();
+        let q = self.bus(self.shm, l.total).to_vec();
         assert_eq!(r32(&q, l.cmdq_off + 16), 2, "two command elements");
         for (slot, f) in [(0usize, rpc::FN_GSP_SET_SYSTEM_INFO), (1, rpc::FN_SET_REGISTRY)] {
             let e = &q[l.cmdq_off + 0x1000 + slot * 0x1000..][..0x1000];
@@ -255,16 +275,11 @@ impl Sim {
             assert_eq!((r32(e, 36), r32(e, 40), &e[52..56], r32(e, 60)), (slot as u32, 1, &b"VRPC"[..], f));
         }
         assert!(self.doorbells >= 1);
-        if self.fail_booter { self.regs.insert(regs::SEC2_BASE + F::MAILBOX0, 0xbad); return; }
-        self.regs.insert(regs::SEC2_BASE + F::MAILBOX0, 0);
-        self.regs.insert(regs::GSP_BASE + F::ADDR2 + F::RISCV_CPUCTL, F::RISCV_CPUCTL_ACTIVE);
         // GSP-RM starts, asks for a sequencer run, then says it is ready.
         let mut seq = vec![0u8; 40 + 6 * 4];
         w32(&mut seq, 0, 16); w32(&mut seq, 4, 5);
         let cmd = [0u32, 0x1234, 0xcafe, 3, 5, 0];
         for (i, v) in cmd.iter().enumerate() { w32(&mut seq, 40 + i * 4, *v); }
-        assert_eq!(r32(&q, l.msgq_off + 16), 0, "fresh firmware receives an empty message queue");
-        self.shm = shm;
         self.msg_slot = 0;
         self.cmd_read = 2;
         self.cmd_seq = 2;
@@ -899,7 +914,10 @@ impl Mmio for Sim {
             Some((b, F::CPUCTL)) if v & F::CPUCTL_STARTCPU != 0 => self.start(b),
             Some((b, F::QUEUE_HEAD0)) if b == regs::GSP_BASE => {
                 self.doorbells += 1;
-                if self.shm != 0 { self.serve_rm(); }
+                if self.shm != 0 {
+                    if self.cmd_seq == 0 { self.start_gsp_init(); }
+                    else { self.serve_rm(); }
+                }
             }
             Some((b, F::ENGINE_RESET)) if v & 1 != 0 => {
                 // A reset clears the BROM setup and the halted bit.
@@ -918,7 +936,7 @@ impl Clock for Ticks {
 }
 
 fn boot_config() -> Config {
-    Config { system: rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, boot_console: None, max_user_va: 0x7fff_ffff_f000 }, init_polls: 1000 }
+    Config { system: rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, boot_console: None, max_user_va: 0x7fff_ffff_f000 }, init_polls: 1000, observe_before_init_rpcs: false }
 }
 
 fn run(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool) -> (Result<boot::Report, boot::Failed>, Sim, Vec<Step>, Ticks) {
@@ -932,6 +950,13 @@ fn run_then(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool, after: imp
 
 fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>,
                  after: impl FnOnce(&mut Sim, &mut Ticks, &mut Memory, &boot::Report, Dma<'_>))
+    -> (Result<boot::Report, boot::Failed>, Sim, Vec<Step>, Ticks)
+{
+    run_with_config(fwsec_fuse, fail_booter, init_status, boot_config(), after)
+}
+
+fn run_with_config(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>, cfg: Config,
+                   after: impl FnOnce(&mut Sim, &mut Ticks, &mut Memory, &boot::Report, Dma<'_>))
     -> (Result<boot::Report, boot::Failed>, Sim, Vec<Step>, Ticks)
 {
     let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(700)); // 700 pages: radix3 level 2 spans two pages
@@ -948,7 +973,6 @@ fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>,
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
     let (mut mem, tail) = Memory::carve_with_tail(&mut arena, ARENA_BUS, &sizes, &mut scratch).unwrap();
-    let cfg = boot_config();
     let mut vb = vec![0u8; 1 << 20];
     #[derive(Default)]
     struct ObservedBoot {
@@ -981,6 +1005,20 @@ fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>,
         after(&mut sim, &mut t, &mut mem, rep, tail);
     }
     (r, sim, observed.steps, t)
+}
+
+#[test]
+fn diagnostic_holds_the_queue_empty_until_after_sec2_boot() {
+    use boot::Wait;
+    let cfg = Config { observe_before_init_rpcs: true, ..boot_config() };
+    let (result, sim, _, time) = run_with_config(0, false, Some(0), cfg, |_, _, _, _, _| {});
+    let report = result.unwrap();
+    assert!(report.init_done);
+    assert_eq!(report.cmdq_seq, 2);
+    assert!(sim.notes.iter().any(|note| note == "gsp started with an empty command queue"));
+    assert!(time.1.windows(3).any(|steps| steps == [Wait::Sec2Load, Wait::BeforeInitRpcs, Wait::GspInit]));
+    let (_, _, _, baseline) = run(0, false, true);
+    assert_eq!(time.0 - baseline.0, 32_000);
 }
 
 #[test]
@@ -1040,7 +1078,7 @@ fn refuses_when_wpr2_is_already_set() {
     let mut it = z.iter_mut();
     let mut d = || Dma::new(it.next().unwrap(), 0);
     let mut mem = Memory { fwsec: d(), booter: d(), rm_image: d(), radix3_l0: d(), radix3_l1: d(), radix3_l2: d(), signature: d(), bootloader: d(), wpr_meta: d(), libos: d(), loginit: d(), logintr: d(), logrm: d(), rmargs: d(), shm: d(), scratch: &mut scratch };
-    let cfg = Config { system: Default::default(), init_polls: 1 };
+    let cfg = Config { system: Default::default(), init_polls: 1, observe_before_init_rpcs: false };
     let e = boot::boot(&mut sim, &mut Ticks::default(), &cfg, &f, &mut [0u8; 16], &mut mem, &mut |_: Step, _: &boot::Report| {}).unwrap_err();
     assert_eq!((e.step, e.error), (Step::Chip, Error::Wpr2Busy(0x7fff0)));
 }
@@ -1092,7 +1130,7 @@ fn fails_when_booter_unload_leaves_wpr2_busy() {
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
     let mut mem = Memory::carve(&mut arena, ARENA_BUS, &sizes, &mut scratch).unwrap();
-    let cfg = Config { system: Default::default(), init_polls: 1 };
+    let cfg = Config { system: Default::default(), init_polls: 1, observe_before_init_rpcs: false };
     let e = boot::boot(&mut sim, &mut Ticks::default(), &cfg, &f, &mut [0u8; 16], &mut mem, &mut |_: Step, _: &boot::Report| {}).unwrap_err();
     assert_eq!((e.step, e.error), (Step::Chip, Error::Wpr2Busy(0x7fff0)));
     assert_eq!(sim.sec2.ran, 1);

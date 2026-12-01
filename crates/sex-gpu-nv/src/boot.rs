@@ -3,7 +3,7 @@
 //! a boot photo of the screen is enough to see where real hardware stopped.
 
 use crate::falcon::{GSP, SEC2};
-use crate::fw::{self, FalconUcode};
+use crate::fw;
 use crate::layout::{self, FbLayout, SysmemRefs};
 use crate::msgq::{self, Queues};
 use crate::regs;
@@ -137,10 +137,10 @@ impl Step {
 /// Clock phases entered before the corresponding boot work starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub enum Wait { Prelude, Sec2Unload, Prepare, FwsecFrts, GspRiscv, Sec2Load, GspInit, CpuSequencer }
+pub enum Wait { Prelude, Sec2Unload, Prepare, FwsecFrts, GspRiscv, Sec2Load, GspInit, CpuSequencer, BeforeInitRpcs }
 
 impl Wait {
-    pub const COUNT: usize = Self::CpuSequencer as usize + 1;
+    pub const COUNT: usize = Self::BeforeInitRpcs as usize + 1;
 
     pub fn name(self) -> &'static str {
         match self {
@@ -148,6 +148,7 @@ impl Wait {
             Self::Prepare => "prepare", Self::FwsecFrts => "fwsec_frts",
             Self::GspRiscv => "gsp_riscv", Self::Sec2Load => "sec2_load",
             Self::GspInit => "gsp_init", Self::CpuSequencer => "cpu_sequencer",
+            Self::BeforeInitRpcs => "before_init_rpcs",
         }
     }
 }
@@ -188,6 +189,8 @@ pub struct Config {
     pub system: SystemInfo,
     /// Polls of the message queue while waiting for `GSP_INIT_DONE` (10 us each).
     pub init_polls: u32,
+    /// Diagnostic only. Start GSP with a valid but empty command queue for 32 ms.
+    pub observe_before_init_rpcs: bool,
 }
 
 /// Boot milestones and optional observations around firmware-requested work.
@@ -290,7 +293,13 @@ pub fn boot(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, f: &Firmware, v
     // 4. System memory: GSP-RM image + radix3, signature, bootloader, meta,
     //    LibOS arguments and logs, RM arguments, queues and first RPCs.
     c.boot_wait(Wait::Prepare);
-    prepare(m, &l, &booter, &bl_desc, bl, &rm, cfg, mem, &mut r).map_err(fail(Step::Prepare))?;
+    prepare(&l, &bl_desc, bl, &rm, mem).map_err(fail(Step::Prepare))?;
+    if !cfg.observe_before_init_rpcs {
+        queue_init_rpcs(m, cfg, mem, &mut r).map_err(fail(Step::Prepare))?;
+    } else {
+        // The empty queue has no publication fence from Queues::push.
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    }
     log.step(Step::Prepare, &r);
 
     // 5. FWSEC-FRTS on the GSP falcon carves WPR2.
@@ -325,6 +334,14 @@ pub fn boot(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, f: &Firmware, v
     if !GSP.riscv_active(m) { return Err(Failed { step: Step::Booter, error: Error::Gsp("GSP RISC-V core not running after Booter") }); }
     log.step(Step::Booter, &r);
 
+    if cfg.observe_before_init_rpcs {
+        c.boot_wait(Wait::BeforeInitRpcs);
+        log.init_checkpoint(mem, None);
+        c.delay_us(32_000);
+        log.init_checkpoint(mem, None);
+        queue_init_rpcs(m, cfg, mem, &mut r).map_err(fail(Step::InitDone))?;
+    }
+
     // 8. Wait for GSP_INIT_DONE, serving the CPU sequencer meanwhile.
     c.boot_wait(Wait::GspInit);
     wait_init_done(m, c, cfg, mem, &mut r, bl_desc.app_version, log).map_err(fail(Step::InitDone))?;
@@ -332,8 +349,7 @@ pub fn boot(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, f: &Firmware, v
     Ok(r)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn prepare(m: &mut impl Mmio, l: &FbLayout, _booter: &FalconUcode, bl_desc: &fw::RiscvDesc, bl: &[u8], rm: &fw::GspRm, cfg: &Config, mem: &mut Memory, r: &mut Report) -> Result<(), Error> {
+fn prepare(l: &FbLayout, bl_desc: &fw::RiscvDesc, bl: &[u8], rm: &fw::GspRm, mem: &mut Memory) -> Result<(), Error> {
     let fit = |d: &Dma, n: usize| if d.len() < n { Err(Error::BufferTooSmall { need: n, have: d.len() }) } else { Ok(()) };
     fit(&mem.rm_image, rm.image.len())?;
     mem.rm_image.cpu[..rm.image.len()].copy_from_slice(rm.image);
@@ -368,9 +384,11 @@ fn prepare(m: &mut impl Mmio, l: &FbLayout, _booter: &FalconUcode, bl_desc: &fw:
     fit(&mem.rmargs, libos::RMARGS_SIZE)?;
     libos::write_rmargs(mem.rmargs.cpu, mem.shm.bus, sl.pte_count, sl.cmdq_off as u64, sl.msgq_off as u64);
     libos::write_region(mem.libos.cpu, 3, "RMARGS", mem.rmargs.bus, mem.rmargs.len() as u64);
+    Ok(())
+}
 
-    // First RPCs, read by GSP-RM as it starts.
-    let mut q = Queues::new(sl);
+fn queue_init_rpcs(m: &mut impl Mmio, cfg: &Config, mem: &mut Memory, r: &mut Report) -> Result<(), Error> {
+    let mut q = Queues::new(msgq::shared_layout());
     let (scratch, payload) = mem.scratch.split_at_mut(msgq::MAX_MSG.min(mem.scratch.len() / 2));
     let mut info = [0u8; rpc::SYSTEM_INFO_SIZE];
     rpc::system_info(&mut info, &cfg.system);
