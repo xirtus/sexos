@@ -80,6 +80,24 @@ impl Session<'_, '_> {
         Ok(rd32(reply, 4).unwrap())
     }
 
+    /// A zero input display ID reads RM's saved SOR map. This call does not
+    /// request assignment or establish current connector ownership.
+    pub fn saved_sor_map(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<crate::sor::SorMap, Error> {
+        use crate::{rm, sor};
+        let mut req = [0; CONTROL_HDR + sor::PARAM_BYTES];
+        rm::control_request(&mut req, CLIENT, DISPLAY_COMMON, sor::DFP_ASSIGN_SOR, &sor::query_saved_map());
+        let reply = self.call(m, c, rm::FN_GSP_RM_CONTROL, &req)?;
+        if reply.get(..12) != Some(&req[..12]) {
+            return Err(Error::Gsp("unexpected saved SOR map reply"));
+        }
+        match rd32(reply, 12) {
+            Some(0) if rd32(reply, 16) == Some(sor::PARAM_BYTES as u32) && reply.len() == req.len() =>
+                sor::decode_map(&reply[CONTROL_HDR..]),
+            Some(status) if status != 0 => Err(Error::Rm { what: sor::DFP_ASSIGN_SOR, status }),
+            _ => Err(Error::Gsp("invalid saved SOR map reply length")),
+        }
+    }
+
     /// Return the display active on a head, including firmware-inherited routes.
     /// The R535 client-only filter is intentionally clear.
     pub fn active_display(&mut self, m: &mut impl Mmio, c: &mut impl Clock, head: u32)

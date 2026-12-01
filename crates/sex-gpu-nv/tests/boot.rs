@@ -507,6 +507,12 @@ impl Sim {
                                 _ => body.truncate(rm::CONTROL_HDR + 48),
                             }
                         }
+                        0x731152 => {
+                            assert_eq!(p, &[0; 80]);
+                            w32(p, 48, 8);
+                            w32(p, 52, 1);
+                            p[72] = 1;
+                        }
                         0x730122 => {
                             assert_eq!(p.len(), 16);
                             assert_eq!((r32(p, 0), r32(p, 4), r32(p, 12)), (0, 0, 0));
@@ -866,6 +872,9 @@ fn queries_display_common_over_the_rm_queues() {
         s.control(sim, t, info.internal_client, info.internal_subdevice, WRITE_INST_MEM, &params).unwrap();
         s.open_display_common(sim, t).unwrap();
         assert_eq!(s.supported_display_mask(sim, t).unwrap(), 0x8000_0008);
+        let saved = s.saved_sor_map(sim, t).unwrap();
+        assert_eq!(saved.panel_reserved, 1);
+        assert_eq!(saved.entries, [(0, 0), (8, 1), (0, 0), (0, 0)]);
         use sex_gpu_nv::display::OutputResource;
         assert_eq!(s.active_display(sim, t, 0).unwrap(), None);
         let id = s.active_display(sim, t, 1).unwrap().unwrap();
