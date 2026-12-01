@@ -175,3 +175,16 @@ fn rm_rpc_layouts() {
     assert_eq!((s.name_str(), s.fb_length, s.internal_subdevice), ("GPU", 8 << 30, 0x5e));
     assert!(rm::StaticInfo::parse(&b[..2000]).is_err());
 }
+
+#[test]
+fn unloading_guest_driver_v1f_07_matches_native_abi() {
+    use rpc::GuestDriverUnload::{DriverExit, Suspend};
+    assert_eq!(rpc::FN_UNLOADING_GUEST_DRIVER, 47);
+    for (request, pm, level) in [(DriverExit, 0, 0u32), (Suspend, 1, 3u32)] {
+        let bytes = request.payload();
+        assert_eq!(bytes.len(), 8);
+        assert_eq!(bytes[0], pm);
+        assert_eq!(&bytes[1..4], &[0, 0, 0]); // GC6 and C alignment padding
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), level);
+    }
+}

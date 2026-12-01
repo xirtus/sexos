@@ -3,6 +3,27 @@
 
 use crate::{wr16, wr32, wr64, Error};
 
+pub const FN_UNLOADING_GUEST_DRIVER: u32 = 47;
+
+/// Native 535.113.01 unload requests supported by nouveau on GA10x.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuestDriverUnload {
+    DriverExit,
+    Suspend,
+}
+
+impl GuestDriverUnload {
+    /// Encode rpc_unloading_guest_driver_v1F_07. The GC6 flag remains clear.
+    /// Suspend requires separate saved-state DMA metadata for the booter.
+    pub const fn payload(self) -> [u8; 8] {
+        let (in_pm_transition, level) = match self {
+            Self::DriverExit => (0, 0),
+            Self::Suspend => (1, 3),
+        };
+        [in_pm_transition, 0, 0, 0, level, 0, 0, 0]
+    }
+}
+
 pub const FN_GSP_SET_SYSTEM_INFO: u32 = 72;
 pub const FN_SET_REGISTRY: u32 = 73;
 pub const FN_CONTINUATION_RECORD: u32 = 71;
