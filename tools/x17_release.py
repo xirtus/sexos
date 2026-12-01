@@ -174,7 +174,9 @@ def fetch_exact(url, staging, expected, timeout):
     for line in spindle_receipts(command, timeout):
         if line.startswith(('remote> fetch ', 'spindle> fetch ', 'remote> pkg ', 'spindle> pkg ')):
             raise RuntimeError('another Spindle download command appeared before the receipt')
-        if '; resuming (' not in line and (
+        if line.startswith('fetch: ') and '; resuming (' in line:
+            print(f'[release] {line}', flush=True)
+        elif (
             line == 'A download is already running.' or line.startswith(('fetch: ', 'Not saved'))
         ):
             raise RuntimeError(line)
@@ -193,11 +195,14 @@ def replace_staged(staging, destination):
             raise RuntimeError(line)
 
 
-def fetch_program(host, port, program, timeout=300):
+def fetch_program(host, port, program, timeout=None):
     destination = f'/bin/{program.name}'
     staging = f'/bin/.sexos-ota-{program.name}-{uuid4().hex[:12]}'
-    fetch_exact(f'http://{host}:{port}/programs/{quote(program.name)}',
-                staging, program.stat().st_size, timeout)
+    size = program.stat().st_size
+    # Leave large transfers enough time to finish Spindle's in-place resumes.
+    if timeout is None:
+        timeout = max(300, 60 + size // (32 * 1024))
+    fetch_exact(f'http://{host}:{port}/programs/{quote(program.name)}', staging, size, timeout)
     replace_staged(staging, destination)
 
 
