@@ -2533,6 +2533,7 @@ where
         let value_bytes = match &*value {
             Object::Integer(value) => &value.to_le_bytes() as &[u8],
             Object::Buffer(bytes) => bytes,
+            Object::String(string) => string.as_bytes(),
             _ => Err(AmlError::ObjectNotOfExpectedType { expected: ObjectType::Integer, got: value.typ() })?,
         };
         let access_width_bits = field.flags.access_type_bytes()? * 8;

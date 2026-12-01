@@ -12,6 +12,8 @@ use acpi::{Handle, PciAddress, PhysicalMapping};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
+thread_local! { static BYTE_WRITES: std::cell::RefCell<Vec<(usize, u8)>> = const { std::cell::RefCell::new(Vec::new()) }; }
+
 static NOTIFIED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 #[derive(Clone)]
@@ -23,7 +25,7 @@ impl acpi::Handler for Host {
     fn read_u16(&self, _: usize) -> u16 { 0 }
     fn read_u32(&self, _: usize) -> u32 { 0 }
     fn read_u64(&self, _: usize) -> u64 { 0 }
-    fn write_u8(&self, _: usize, _: u8) {}
+    fn write_u8(&self, address: usize, value: u8) { BYTE_WRITES.with_borrow_mut(|writes| writes.push((address, value))); }
     fn write_u16(&self, _: usize, _: u16) {}
     fn write_u32(&self, _: usize, _: u32) {}
     fn write_u64(&self, _: usize, _: u64) {}
@@ -185,5 +187,43 @@ fn mid_on_method_arguments_stores_and_returns_a_bounded_slice() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn mid_to_wide_systemmemory_field_writes_string_bytes() {
+    use acpi::aml::object::{FieldFlags, FieldUnit, FieldUnitKind, MethodFlags};
+    use acpi::aml::op_region::{OpRegion, RegionSpace};
+    let path = |s| AmlName::from_str(s).unwrap();
+    let aml = interpreter_with(&[0; 36]);
+    let region = Object::OpRegion(OpRegion { space: RegionSpace::SystemMemory, base: 0x1000,
+        length: 32, parent_device_path: AmlName::root() }).wrap();
+    let field = Object::FieldUnit(FieldUnit { kind: FieldUnitKind::Normal { region },
+        flags: FieldFlags(1), bit_index: 0, bit_length: 256 }).wrap();
+    let mut ns = aml.namespace.lock();
+    ns.insert(path(r"\AAAA"), field).unwrap();
+    // Return(Mid(Arg0, Zero, 31, AAAA)), where AAAA is Dell's 256-bit ByteAcc field.
+    ns.insert(path(r"\TEST"), Object::Method { flags: MethodFlags(1),
+        code: vec![0xa4, 0x9e, 0x68, 0, 0x0a, 31, b'A', b'A', b'A', b'A'] }.wrap()).unwrap();
+    drop(ns);
+    for input in ["", "NVIDIA", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"] {
+        BYTE_WRITES.with_borrow_mut(Vec::clear);
+        let result = aml.evaluate(path(r"\TEST"), vec![Object::String(input.into()).wrap()]).unwrap();
+        let expected = &input[..input.len().min(31)];
+        assert_eq!(result.as_string().unwrap(), expected);
+        BYTE_WRITES.with_borrow(|writes| {
+            let bytes: Vec<_> = (0..32).map(|i| (0x1000+i, expected.as_bytes().get(i).copied().unwrap_or(0))).collect();
+            assert_eq!(*writes, bytes);
+        });
+    }
+}
+
+#[test]
+fn x17_debug_table_when_supplied() {
+    let Ok(file) = std::env::var("X17_ADEBUG_AML") else { return };
+    let aml = interpreter_with(&std::fs::read(file).unwrap());
+    for input in ["PEG1 off", "PEG1 on"] {
+        let result = aml.evaluate(AmlName::from_str(r"\MDBG").unwrap(), vec![Object::String(input.into()).wrap()]).unwrap();
+        assert_eq!(result.as_integer(), Ok(0));
     }
 }
