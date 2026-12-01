@@ -4,6 +4,9 @@
 
   tools/x17_release.py --run CI_RUN_ID --version N [--host 192.168.1.177] [--port 8792]
 
+For a component test, pass --overlay BOOT_IMG --overlay-receipt JSON and
+use the parent build as CI_RUN_ID. Programs and firmware come from that run.
+
 1. Downloads the run's `sexos-image` artifact and takes `iso_root/boot.img`, every program
    in `iso_root/programs/`, and (for --nvidia) the NVIDIA GSP pack `iso_root/firmware/NVGSP.PAK`.
 2. Signs the boot image as release N with ~/sexos-release-key/release.key and serves it.
@@ -17,7 +20,7 @@
    at most per file). With --fetch-programs, Spindle fetches each file over HTTP and
    checks its byte count before atomically replacing the file in /bin.
 """
-import argparse, functools, http.server, json, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time
+import argparse, functools, http.server, json, os, re, runpy, shutil, subprocess, sys, tarfile, tempfile, threading, time
 from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
@@ -262,9 +265,21 @@ def stage_nvidia_pack(host, port, pack):
     replace_staged(staging, destination)
 
 
+def stage_overlay(parent, source, receipt_path):
+    candidate = parent.with_name('boot-overlay.img')
+    shutil.copyfile(source, candidate)
+    receipt = json.loads(receipt_path.read_text())
+    verify = runpy.run_path(str(ROOT / 'scripts/x17_boot_overlay.py'))['verify']
+    verify(parent, candidate, receipt)
+    print(f"[release] verified component image {receipt['image_sha256']}", flush=True)
+    return candidate
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--run', required=True, help='GitHub Actions run id with a sexos-image artifact')
+    p.add_argument('--overlay', type=Path, help='local component boot image built from this run')
+    p.add_argument('--overlay-receipt', type=Path, help='JSON from scripts/x17_boot_overlay.py')
     p.add_argument('--version', required=True, type=int)
     p.add_argument('--host', default='192.168.1.177', help="this Mac's address as the x17 sees it")
     p.add_argument('--port', type=int, default=8792)
@@ -286,6 +301,8 @@ def main():
         accepted = rf'^\[files\.update\.healthy\] slot=\w trial=None version={a.version}\b'
         if not state().get('connected') or not re.search(accepted, log_text(), re.M):
             p.error('--nvidia-first with --skip-update requires the accepted signed version on Tether')
+    if bool(a.overlay) != bool(a.overlay_receipt):
+        p.error('--overlay and --overlay-receipt are required together')
 
     work = Path(tempfile.mkdtemp(prefix='x17-release-'))
     print(f'[release] work dir {work}', flush=True)
@@ -294,6 +311,12 @@ def main():
     sh('tar', '--zstd', '-xf', str(work / 'image.tar.zst'), '-C', str(work), *members)
     (work / 'image.tar.zst').unlink()
     image = work / 'iso_root/boot.img'
+    if a.overlay:
+        try:
+            image = stage_overlay(image, a.overlay, a.overlay_receipt)
+        except (OSError, ValueError) as error:
+            shutil.rmtree(work, ignore_errors=True)
+            sys.exit(f'[release] invalid boot overlay: {error}')
     ota = work / 'ota'
     ota.mkdir()
     sh('cargo', 'run', '-q', '--release', '--manifest-path', str(ROOT / 'tools/sexos-release/Cargo.toml'), '--',

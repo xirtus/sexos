@@ -10,6 +10,11 @@ import subprocess
 import tempfile
 
 
+GPU = "servers/sexgpu-nv"
+KERNEL = "sexos-kernel"
+SPINDLE = "apps/spindle"
+
+
 def sha256(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -29,6 +34,25 @@ def inventory(image, directory):
         for path in directory.rglob("*")
         if path.is_file()
     }
+
+
+def verify(base, candidate, receipt):
+    """Recheck a staged candidate against the parent before signing."""
+    if not isinstance(receipt, dict):
+        raise ValueError("invalid overlay receipt")
+    modules = receipt.get("modules")
+    if not isinstance(modules, dict) or GPU not in modules or modules.keys() - {GPU, KERNEL, SPINDLE}:
+        raise ValueError("invalid overlay module inventory")
+    if receipt.get("parent_sha256") != sha256(base):
+        raise ValueError("parent boot image does not match the overlay receipt")
+    if receipt.get("image_sha256") != sha256(candidate) or candidate.stat().st_size != base.stat().st_size:
+        raise ValueError("candidate boot image does not match the overlay receipt")
+    with tempfile.TemporaryDirectory(prefix="x17-verify-overlay-") as work:
+        scratch = Path(work)
+        before = inventory(base, scratch / "before")
+        after = inventory(candidate, scratch / "after")
+        if modules.keys() - before.keys() or after != (before | modules):
+            raise ValueError("overlay changed boot files outside the recorded replacements")
 
 
 def compose(base, base_sha256, output, modules):
@@ -75,11 +99,11 @@ def main():
     parser.add_argument("--kernel", type=Path, help="rebuilt kernel when test changes require it")
     parser.add_argument("--spindle", type=Path, help="rebuilt boot Spindle when test changes require it")
     args = parser.parse_args()
-    modules = {"servers/sexgpu-nv": args.gpu}
+    modules = {GPU: args.gpu}
     if args.kernel is not None:
-        modules["sexos-kernel"] = args.kernel
+        modules[KERNEL] = args.kernel
     if args.spindle is not None:
-        modules["apps/spindle"] = args.spindle
+        modules[SPINDLE] = args.spindle
     try:
         print(json.dumps(compose(args.base, args.base_sha256, args.output, modules), indent=2))
     except (OSError, ValueError) as error:
