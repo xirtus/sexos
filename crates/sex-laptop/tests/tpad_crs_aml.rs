@@ -5,6 +5,7 @@
 //! against it in a `While`; the interpreter failed with "LogicalOp on Uninitialized".
 use acpi::aml::namespace::AmlName;
 use acpi::aml::object::{Object, WrappedObject};
+use acpi::aml::op_region::OpRegion;
 use acpi::aml::{AmlError, Interpreter};
 use acpi::registers::FixedRegisters;
 use acpi::sdt::fadt::Fadt;
@@ -13,6 +14,14 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 thread_local! { static BYTE_WRITES: std::cell::RefCell<Vec<(usize, u8)>> = const { std::cell::RefCell::new(Vec::new()) }; }
+
+struct GpioMemory {
+    value: u64,
+    accesses: Vec<(String, usize, Option<u64>)>,
+}
+thread_local! {
+    static GPIO_MEMORY: std::cell::RefCell<Option<GpioMemory>> = const { std::cell::RefCell::new(None) };
+}
 
 static NOTIFIED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
@@ -29,6 +38,24 @@ impl acpi::Handler for Host {
     fn write_u16(&self, _: usize, _: u16) {}
     fn write_u32(&self, _: usize, _: u32) {}
     fn write_u64(&self, _: usize, _: u64) {}
+    fn access_aml_memory(&self, region: &OpRegion, offset: usize, width: usize, write: Option<u64>) -> Result<u64, AmlError> {
+        let address = region.base as usize + offset;
+        if let Some(result) = GPIO_MEMORY.with_borrow_mut(|state| {
+            let state = state.as_mut()?;
+            assert_eq!(address, 0x2000 + 11 * 0x10);
+            state.accesses.push((region.parent_device_path.as_string(), width, write));
+            Some(match write {
+                Some(value) => { state.value = value; 0 }
+                None => state.value,
+            })
+        }) {
+            return Ok(result);
+        }
+        if width == 1 {
+            if let Some(value) = write { self.write_u8(address, value as u8); }
+        }
+        Ok(0)
+    }
     fn read_io_u8(&self, _: u16) -> u8 { 0 }
     fn read_io_u16(&self, _: u16) -> u16 { 0 }
     fn read_io_u32(&self, _: u16) -> u32 { 0 }
@@ -290,4 +317,36 @@ fn standalone_lnot_consumes_exactly_one_termarg() {
         let result = aml.evaluate(path.clone(), vec![Object::Integer(input).wrap()]).unwrap();
         assert_eq!(result.as_integer(), Ok(expected));
     }
+}
+
+/// Keep Dell's real GGOV/SGOV bodies, substituting only the GPIO group base
+/// calculation and SystemMemory backend. The pad output is bit 0.
+#[test]
+fn x17_gpio_leaves_preserve_region_scope_when_tables_supplied() {
+    let Ok(directory) = std::env::var("X17_POWER_TABLES") else { return };
+    let dsdt = std::fs::read(std::path::Path::new(&directory).join("DSDT-ALIENWRE-315-0.aml")).unwrap();
+    let aml = interpreter_with(&dsdt);
+    let path = |value| AmlName::from_str(value).unwrap();
+    aml.namespace.lock().insert(path(r"\_SB.GADR"), Object::native_method(2, |args| {
+        assert_eq!(args[0].as_integer(), Ok(0));
+        assert_eq!(args[1].as_integer(), Ok(2));
+        Ok(Object::Integer(0x2000).wrap())
+    }).wrap()).unwrap();
+    GPIO_MEMORY.with_borrow_mut(|state| *state = Some(GpioMemory {
+        value: 0xa0,
+        accesses: Vec::new(),
+    }));
+    let selector = || Object::Integer(11).wrap();
+    let read = || aml.evaluate(path(r"\_SB.GGOV"), vec![selector()]).unwrap().as_integer();
+    assert_eq!(read(), Ok(0));
+    aml.evaluate(path(r"\_SB.SGOV"), vec![selector(), Object::Integer(1).wrap()]).unwrap();
+    assert_eq!(read(), Ok(1));
+    let state = GPIO_MEMORY.with_borrow_mut(|state| state.take().unwrap());
+    assert_eq!(state.value, 0xa1);
+    assert_eq!(state.accesses, [
+        (r"\_SB_.GGOV".into(), 1, None),
+        (r"\_SB_.SGOV".into(), 1, None),
+        (r"\_SB_.SGOV".into(), 1, Some(0xa1)),
+        (r"\_SB_.GGOV".into(), 1, None),
+    ]);
 }
