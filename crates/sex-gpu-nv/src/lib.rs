@@ -42,6 +42,7 @@ pub mod dcb;
 pub mod display;
 pub mod display_vram;
 pub mod elf;
+pub mod external_vas;
 pub mod falcon;
 pub mod fifo;
 pub mod fw;
