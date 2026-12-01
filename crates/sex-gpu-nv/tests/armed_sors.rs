@@ -51,3 +51,47 @@ fn retains_each_raw_word_on_decode_failure_and_none_on_inventory_failure() {
         assert_eq!(reads,expected);
     }
 }
+
+#[test]
+fn captures_privring_around_each_bank_without_accepting_assembly_as_armed() {
+    use sex_gpu_nv::head_state::PrivRingHubFault;
+    use sex_gpu_nv::Error;
+
+    struct Ordered<'a>(&'a [(u32, u32)]);
+    impl Mmio for Ordered<'_> {
+        fn read(&mut self, offset: u32) -> u32 {
+            let (&(expected, value), rest) = self.0.split_first().unwrap();
+            assert_eq!(offset, expected);
+            self.0 = rest;
+            value
+        }
+        fn write(&mut self, _: u32, _: u32) { panic!("diagnostic must never write"); }
+    }
+
+    let modes = HeadModes { ip_version: 0x04010000, present: 15, sleep: 15, snooze: 0, awake: 0 };
+    let reads = [
+        (0x610060, 0x050f), (0x610074, 0x0404),
+        (0x120058, 0), (0x12005c, 0), (0x120070, 2),
+        (0x680300, 0), (0x680340, 0),
+        (0x120058, 0x2200), (0x12005c, 0), (0x120070, 2),
+        (0x122920, 0x680340), (0x122924, 1), (0x122928, 2),
+        (0x688300, 0xfc426488), (0x688340, 0xb40d23e8),
+        (0x120058, 0x100), (0x12005c, 0x20), (0x120070, 2),
+        (0x122120, 0x688300), (0x122124, 3), (0x122128, 4),
+    ];
+    let mut registers = Ordered(&reads);
+    let result = modes.diagnose_sor_banks(&mut registers).unwrap();
+    assert!(registers.0.is_empty());
+    assert_eq!(result.assembly, [0; 4]);
+    assert_eq!(result.armed, [0xfc426488, 0, 0xb40d23e8, 0]);
+    assert_eq!(result.before.hub, [None; 8]);
+    assert_eq!(result.after_assembly.hub[1], Some(PrivRingHubFault {
+        address: 0x680340, data: 1, status: 2,
+    }));
+    assert_eq!(result.after_assembly.hub.iter().flatten().count(), 1);
+    assert_eq!(result.after_armed.hub[0], Some(PrivRingHubFault {
+        address: 0x688300, data: 3, status: 4,
+    }));
+    assert_eq!(result.after_armed.intr1, 0x20);
+    assert_eq!(result.decode_armed(), Err(Error::Gsp("invalid GA104 armed SOR owner mask")));
+}

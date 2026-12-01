@@ -60,6 +60,82 @@ pub struct ArmedSors {
     pub control: [u32; 4],
 }
 
+const SOR_ASSEMBLY: u32 = 0x680300;
+const SOR_ARMED: u32 = 0x688300;
+const SOR_STRIDE: u32 = 0x20;
+
+/// Raw pending HUB transaction detail from NVIDIA's BAR0 PRIVRING.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrivRingHubFault {
+    pub address: u32,
+    pub data: u32,
+    pub status: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrivRingObservation {
+    pub intr0: u32,
+    pub intr1: u32,
+    pub hub_count: u32,
+    pub hub: [Option<PrivRingHubFault>; 8],
+}
+
+impl PrivRingObservation {
+    fn read(m: &mut impl Mmio) -> Self {
+        // Nouveau gk104_privring_intr reads these without acknowledgement.
+        let intr0 = m.read(0x120058);
+        let intr1 = m.read(0x12005c);
+        let hub_count = m.read(0x120070);
+        let mut hub = [None; 8];
+        if intr0 != u32::MAX && hub_count != u32::MAX {
+            for (id, fault) in hub.iter_mut().enumerate().take(hub_count as usize) {
+                if intr0 & (0x100 << id) == 0 { continue; }
+                let base = 0x122120 + id as u32 * 0x800;
+                *fault = Some(PrivRingHubFault {
+                    address: m.read(base), data: m.read(base + 4), status: m.read(base + 8),
+                });
+            }
+        }
+        Self { intr0, intr1, hub_count, hub }
+    }
+}
+
+/// Raw BAR0 comparison for GV100-derived SOR bank addresses. R535 inherits
+/// routes through RM queries, so its host BAR0 words need separate validation.
+#[derive(Debug)]
+pub struct SorBankDiagnostics {
+    present_heads: u8,
+    pub present_sors: u8,
+    pub assembly: [u32; 4],
+    pub armed: [u32; 4],
+    pub before: PrivRingObservation,
+    pub after_assembly: PrivRingObservation,
+    pub after_armed: PrivRingObservation,
+}
+
+impl SorBankDiagnostics {
+    pub fn decode_armed(&self) -> Result<ArmedSors, Error> {
+        decode_armed(self.present_heads, self.present_sors, self.armed)
+    }
+}
+
+fn decode_armed(present_heads: u8, present: u8, control: [u32; 4]) -> Result<ArmedSors, Error> {
+    if control.iter().any(|&word| word == u32::MAX || word as u8 & !present_heads != 0) {
+        return Err(Error::Gsp("invalid GA104 armed SOR owner mask"));
+    }
+    Ok(ArmedSors { present, control })
+}
+
+fn read_sor_bank(m: &mut impl Mmio, base: u32, present: u8, mut raw: impl FnMut(usize, u32)) -> [u32; 4] {
+    let mut control = [0; 4];
+    for (id, value) in control.iter_mut().enumerate() {
+        if present & (1 << id) == 0 { continue; }
+        *value = m.read(base + id as u32 * SOR_STRIDE);
+        raw(id, *value);
+    }
+    control
+}
+
 impl HeadModes {
     /// Call after this boot's verified GA104/DISPv0401 head sample. Nouveau
     /// ga102_sor uses gv100_sor_cnt and gv100_sor_state's armed (+0x8000) bank.
@@ -72,6 +148,28 @@ impl HeadModes {
     /// entire decoded result. The observer receives no ownership attestation.
     pub fn armed_sors_observed(&self, m: &mut impl Mmio, mut raw: impl FnMut(usize, u32))
         -> Result<ArmedSors, Error> {
+        let present = self.sor_inventory(m)?;
+        let control = read_sor_bank(m, SOR_ARMED, present, &mut raw);
+        decode_armed(self.present, present, control)
+    }
+
+    /// Observe each present bank separately with PRIVRING snapshots around
+    /// the reads. The register samples are read-only and neither acknowledge
+    /// a pending error nor attribute it to a specific read.
+    pub fn diagnose_sor_banks(&self, m: &mut impl Mmio) -> Result<SorBankDiagnostics, Error> {
+        let present_sors = self.sor_inventory(m)?;
+        let before = PrivRingObservation::read(m);
+        let assembly = read_sor_bank(m, SOR_ASSEMBLY, present_sors, |_, _| {});
+        let after_assembly = PrivRingObservation::read(m);
+        let armed = read_sor_bank(m, SOR_ARMED, present_sors, |_, _| {});
+        let after_armed = PrivRingObservation::read(m);
+        Ok(SorBankDiagnostics {
+            present_heads: self.present, present_sors, assembly, armed,
+            before, after_assembly, after_armed,
+        })
+    }
+
+    fn sor_inventory(&self, m: &mut impl Mmio) -> Result<u8, Error> {
         if self.ip_version >> 16 != 0x0401 {
             return Err(Error::Gsp("unsupported SOR register layout"));
         }
@@ -83,15 +181,6 @@ impl HeadModes {
             || !(1..=4).contains(&slots) || present == 0 || u32::from(present) >= 1 << slots {
             return Err(Error::Gsp("inconsistent GA104 SOR inventory"));
         }
-        let mut result = ArmedSors { present, control: [0; 4] };
-        for (id, value) in result.control.iter_mut().enumerate() {
-            if present & (1 << id) == 0 { continue; }
-            *value = m.read(0x688300 + id as u32 * 0x20);
-            raw(id, *value);
-        }
-        if result.control.iter().any(|&word| word == u32::MAX || word as u8 & !self.present != 0) {
-            return Err(Error::Gsp("invalid GA104 armed SOR owner mask"));
-        }
-        Ok(result)
+        Ok(present)
     }
 }

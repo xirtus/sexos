@@ -617,27 +617,7 @@ fn rm_bringup<'m, 'dma>(
                         evidence.current_pramin_base),
                     Err(e) => log!("[nvidia.copy.vram_preflight] unavailable reason={:?}", e),
                 }
-                let mut raw = [None; 4];
-                match modes.armed_sors_observed(bar0, |id, word| raw[id] = Some(word)) {
-                    Ok(snapshot) => {
-                        for (id, ctrl) in snapshot.control.iter().enumerate() {
-                            if snapshot.present & (1 << id) != 0 {
-                                log!("[nvidia.display.sor_armed] id={} control={:#x} owner_heads={:#x} protocol={:#x}",
-                                    id, ctrl, ctrl & 0xff, (ctrl >> 8) & 0xf);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        log!("[nvidia.display.sor_armed] unavailable reason={:?}", e);
-                        for (id, word) in raw.into_iter().enumerate() {
-                            if let Some(word) = word {
-                                log!("[nvidia.display.sor_raw] id={} reg={:#x} word={:#010x} present_heads={:#x} absent_owner_bits={:#x} all_ones={}",
-                                    id, 0x688300 + id * 0x20, word, modes.present,
-                                    word as u8 & !modes.present, (word == u32::MAX) as u8);
-                            }
-                        }
-                    }
-                }
+                report_sor_banks(modes, bar0);
             }
             Err(e) => {
                 log!("[nvidia.rm.head_modes] unavailable reason={:?}", e);
@@ -681,6 +661,51 @@ fn rm_bringup<'m, 'dma>(
         Err(e) => log!("[nvidia.rm.interrupts] unavailable reason={:?}", e),
     }
     Some((s, info))
+}
+
+fn report_sor_banks(modes: sex_gpu_nv::head_state::HeadModes, bar0: &mut Bar0) {
+    let sample = match modes.diagnose_sor_banks(bar0) {
+        Ok(sample) => sample,
+        Err(e) => {
+            log!("[nvidia.display.sor_armed] unavailable reason={:?}", e);
+            return;
+        }
+    };
+    for (phase, state) in [("before", sample.before), ("after_assembly", sample.after_assembly), ("after_armed", sample.after_armed)] {
+        log!("[nvidia.display.sor_privring] phase={} intr0={:#010x} intr1={:#010x} hub_count={:#x}",
+            phase, state.intr0, state.intr1, state.hub_count);
+        for (id, fault) in state.hub.into_iter().enumerate() {
+            if let Some(fault) = fault {
+                log!("[nvidia.display.sor_privring.hub] phase={} hub={} address={:#010x} data={:#010x} status={:#010x}",
+                    phase, id, fault.address, fault.data, fault.status);
+            }
+        }
+    }
+    for id in 0..4 {
+        if sample.present_sors & (1 << id) == 0 { continue; }
+        log!("[nvidia.display.sor_banks] id={} assembly_reg={:#x} assembly={:#010x} armed_reg={:#x} armed={:#010x}",
+            id, 0x680300 + id * 0x20, sample.assembly[id], 0x688300 + id * 0x20, sample.armed[id]);
+    }
+    match sample.decode_armed() {
+        Ok(armed) => {
+            for (id, ctrl) in armed.control.iter().enumerate() {
+                if armed.present & (1 << id) != 0 {
+                    log!("[nvidia.display.sor_armed] id={} control={:#x} owner_heads={:#x} protocol={:#x}",
+                        id, ctrl, ctrl & 0xff, (ctrl >> 8) & 0xf);
+                }
+            }
+        }
+        Err(e) => {
+            log!("[nvidia.display.sor_armed] unavailable reason={:?}", e);
+            for (id, word) in sample.armed.into_iter().enumerate() {
+                if sample.present_sors & (1 << id) != 0 {
+                    log!("[nvidia.display.sor_raw] id={} reg={:#x} word={:#010x} present_heads={:#x} absent_owner_bits={:#x} all_ones={}",
+                        id, 0x688300 + id * 0x20, word, modes.present,
+                        word as u8 & !modes.present, (word == u32::MAX) as u8);
+                }
+            }
+        }
+    }
 }
 
 fn report_copy_routes(session: &mut Session<'_, '_>, bar0: &mut Bar0, info: &rm::StaticInfo, chip: Chip) {
