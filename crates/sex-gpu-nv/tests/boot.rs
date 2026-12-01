@@ -223,6 +223,13 @@ impl Sim {
                     rm::NV01_ROOT => { assert_eq!(r32(&body, 32), object); 0 }
                     rm::NV01_DEVICE_0 => { assert_eq!(r32(&body, 36), client, "hClientShare"); 0 }
                     rm::NV20_SUBDEVICE_0 => 0,
+                    rm::FERMI_VASPACE_A => {
+                        assert_eq!(class, 0x90f1);
+                        assert_eq!(&body[rm::ALLOC_HDR..], &[0; 48]);
+                        if !self.objects.contains(&(parent, rm::NV01_DEVICE_0)) { 0x1e }
+                        else if self.objects.iter().any(|o| o.0 == object) { 0x35 }
+                        else { 0 }
+                    }
                     _ => 0x56, // NV_ERR_INVALID_CLASS
                 };
                 let status = if known_parent { status } else { 0x1e /* NV_ERR_INVALID_OBJECT_PARENT */ };
@@ -511,4 +518,25 @@ fn validates_work_submit_token_control() {
         assert_eq!(query(7), Err(Error::Rm { what: 0xc36f_0108, status: 0x22 }));
     });
     result.unwrap();
+}
+
+#[test]
+fn allocates_empty_va_space_under_device() {
+    let (result, sim, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+        let mut s = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+        s.open_device(sim, time).unwrap();
+        let va = 0x90f1_0000;
+        for invalid in [0, rm::CLIENT, rm::DEVICE] {
+            assert!(s.alloc_va_space(sim, time, rm::CLIENT, rm::DEVICE, invalid).is_err());
+        }
+        assert_eq!(s.alloc_va_space(sim, time, rm::CLIENT, rm::SUBDEVICE, va),
+                   Err(Error::Rm { what: 0x90f1, status: 0x1e }));
+        s.alloc_va_space(sim, time, rm::CLIENT, rm::DEVICE, va).unwrap();
+        assert!(sim.objects.contains(&(va, 0x90f1)));
+        assert!(matches!(s.alloc_va_space(sim, time, rm::CLIENT, rm::DEVICE, va), Err(Error::Rm { .. })));
+        s.free(sim, time, rm::CLIENT, va).unwrap();
+        assert!(!sim.objects.iter().any(|o| o.0 == va));
+    });
+    result.unwrap();
+    assert_eq!(sim.calls, [103, 103, 103, 103, 103, 103, 10]);
 }

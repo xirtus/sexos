@@ -23,6 +23,7 @@ pub const FN_GSP_RM_ALLOC: u32 = 103;
 pub const NV01_ROOT: u32 = 0x0;
 pub const NV01_DEVICE_0: u32 = 0x80;
 pub const NV20_SUBDEVICE_0: u32 = 0x2080;
+pub const FERMI_VASPACE_A: u32 = 0x90f1;
 
 /// Handles, as nouveau picks them (`nvkm/subdev/gsp/rm/handles.h`).
 pub const CLIENT: u32 = 0xc1d0_0001;
@@ -167,6 +168,19 @@ impl<'m, 'a> Session<'m, 'a> {
         wr32(&mut device, 4, CLIENT); // hClientShare
         self.alloc(m, c, CLIENT, CLIENT, DEVICE, NV01_DEVICE_0, &device)?;
         self.alloc(m, c, CLIENT, DEVICE, SUBDEVICE, NV20_SUBDEVICE_0, &[0u8; 4])
+    }
+
+    /// Allocate an empty GPU VA space under the caller's device, as in
+    /// r535_mmu_promote_vmm. The caller chooses a fresh object handle and frees it
+    /// after any channels and mappings have quiesced. This does not install PDEs.
+    pub fn alloc_va_space(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                          client: u32, device: u32, object: u32) -> Result<(), Error> {
+        if client == 0 || device == 0 || object == 0 || client == device || object == client || object == device {
+            return Err(Error::Gsp("VA space: invalid object handles"));
+        }
+        // NV_VASPACE_ALLOCATION_PARAMETERS (535.113.01 nvos.h), 48 bytes.
+        // GPU_NEW index, no flags, default size and page size, no fixed VA range.
+        self.alloc(m, c, client, device, object, FERMI_VASPACE_A, &[0; 48])
     }
 
     /// The display engine as GSP-RM sees it (heads, windows), from its internal subdevice.
