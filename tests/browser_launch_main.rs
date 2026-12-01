@@ -21,6 +21,36 @@ pub const ERR_SERVICE_NOT_READY:u64=2;pub const EV_KEY:u64=1;pub const EV_WHEEL:
 #[path="../servers/silk-shell/src/launcher.rs"]mod launcher;
 /// Voyeur frecency double: the launcher records a run; ranking is tests/voyeur_search.rs.
 mod voyeur{pub unsafe fn launched(_:usize){}}
+mod display_boot {
+    pub fn quiet_desktop() -> bool { unsafe { super::QUIET_DESKTOP } }
+}
+mod spotlight_glue {
+    pub unsafe fn start_program(name: &str) -> bool {
+        super::STARTED_PROGRAMS.push(name.to_owned());
+        super::PROGRAM_ACCEPTED
+    }
+}
+static mut QUIET_DESKTOP: bool = false;
+static mut PROGRAM_ACCEPTED: bool = false;
+static mut STARTED_PROGRAMS: Vec<String> = Vec::new();
+
+#[test]
+fn quiet_desktop_runs_graphical_kaleidoscope_without_reader_fallback() {
+    let _lock = LOCK.lock().unwrap();
+    unsafe {
+        reset();
+        QUIET_DESKTOP = true;
+        assert_eq!(launcher_row_title(Command::FocusBrowser, "Open Browser"), "Open Kaleidoscope");
+        assert!(!open_browser_in_active_scene());
+        PROGRAM_ACCEPTED = true;
+        assert!(open_browser_in_active_scene());
+        assert_eq!(STARTED_PROGRAMS.as_slice(), ["kaleidoscope", "kaleidoscope"]);
+        assert!(EFFECTS.is_empty());
+        assert!(CALLS.is_empty());
+        reset();
+    }
+}
+
 pub mod app_lifecycle{
  pub use crate::lifecycle_types::{CatalogInfo,LifecycleInfo,ActivationInfo,DENIED,LIVE,RETRY};
  pub fn catalog(slot:usize)->Result<CatalogInfo,u64>{unsafe{crate::HELD.iter().copied().find(|c|c.as_ref().is_ok_and(|c|crate::slot(c.target_pd)==slot)).unwrap_or(Err(DENIED))}}
@@ -57,6 +87,7 @@ fn slot(target:u32)->usize{match target{15=>40,30=>154,31=>158,_=>usize::MAX}}
 fn held(target:u32,task:u32,surface:u64)->a::CatalogInfo{a::CatalogInfo{target_pd:target,task_id:task,surface_id:surface,coordinator_pd:3}}
 fn receipt(target:u32,task:u32,surface:u64,state:u64)->Result<a::ActivationInfo,u64>{Ok(a::ActivationInfo{successor:target,task,surface,state,source_pinned:false})}
 unsafe fn reset(){
+ QUIET_DESKTOP=false;PROGRAM_ACCEPTED=false;STARTED_PROGRAMS.clear();
  APP_CUSTODY=[Some(app_custody::Entry::new(40,15,150,300)),Some(app_custody::Entry::new(154,30,300,343)),Some(app_custody::Entry::new(158,31,310,344))];
  HELD=[Ok(held(15,150,300)),Ok(held(30,300,343)),Ok(held(31,310,344))];LIVE=[Err(a::LIVE);3];
  ACTIVATION=[receipt(30,300,343,0),receipt(31,310,344,0)];COMMIT=[Err(a::RETRY);2];
