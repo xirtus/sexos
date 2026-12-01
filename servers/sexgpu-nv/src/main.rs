@@ -249,7 +249,7 @@ pub extern "C" fn _start() -> ! {
         Err(e) => { log!("[nvidia.gsp.failed] step={} reason={:?} ms={}", e.step.name(), e.error, sex_pdx::get_ticks() - started); park() }
     };
     report_board_routes(&vbios[..report.vbios_len]);
-    rm_bringup(&mut bar0, &mut mem, &report);
+    rm_bringup(&mut bar0, &mut mem, &report, chip);
     iommu_snapshot("after_rm");
     park()
 }
@@ -272,7 +272,7 @@ fn report_board_routes(rom: &[u8]) {
 
 /// Stage N4c: ask GSP-RM what it found, then open our own client, device and subdevice
 /// and read the display engine's shape (heads), which N5 builds on.
-fn rm_bringup(bar0: &mut Bar0, mem: &mut Memory, report: &Report) {
+fn rm_bringup(bar0: &mut Bar0, mem: &mut Memory, report: &Report, chip: Chip) {
     let mut s = Session::new(mem, report.cmdq_seq, report.app_version);
     let info = match s.static_info(bar0, &mut Tsc) {
         Ok(i) => i,
@@ -286,14 +286,17 @@ fn rm_bringup(bar0: &mut Bar0, mem: &mut Memory, report: &Report) {
         log!("[nvidia.rm.failed] step=device reason={:?}", e); return
     }
     log!("[nvidia.rm.device] client={:#x} device={:#x} subdevice={:#x}", rm::CLIENT, rm::DEVICE, rm::SUBDEVICE);
-    match s.display_static_info(bar0, &mut Tsc, &info) {
-        Ok(d) => log!("[nvidia.rm.display] heads={} windows={:#x} primary_vga={} internal_active={:#x} i2c_port={} hw_sys_cap={:#x} fb_remapper={}",
-            d.heads, d.window_mask, d.primary_vga as u8, d.internal_active_mask, d.i2c_port, d.hw_sys_cap, d.fb_remapper_enabled as u8),
+    let display = match s.display_static_info(bar0, &mut Tsc, &info) {
+        Ok(d) => {
+            log!("[nvidia.rm.display] heads={} windows={:#x} primary_vga={} internal_active={:#x} i2c_port={} hw_sys_cap={:#x} fb_remapper={}",
+                d.heads, d.window_mask, d.primary_vga as u8, d.internal_active_mask, d.i2c_port, d.hw_sys_cap, d.fb_remapper_enabled as u8);
+            d
+        }
         Err(e) => {
             log!("[nvidia.rm.failed] step=display reason={:?}", e);
             return;
         }
-    }
+    };
     log!("[nvidia.rm.ready] other_events={}", s.other_events);
 
     // Class presence is a capability receipt. No channel or engine is created.
@@ -307,6 +310,13 @@ fn rm_bringup(bar0: &mut Bar0, mem: &mut Memory, report: &Report) {
         Err(e) => log!("[nvidia.rm.classes] unavailable reason={:?}", e),
     }
     report_copy_routes(&mut s, bar0, &info);
+    if chip.chipset == 0x174 {
+        match s.ga104_head_modes(bar0, &mut Tsc, chip, &info, &display) {
+            Ok(modes) => log!("[nvidia.rm.head_modes] ip={:#x} present={:#x} sleep={:#x} snooze={:#x} awake={:#x}",
+                modes.ip_version, modes.present, modes.sleep, modes.snooze, modes.awake),
+            Err(e) => log!("[nvidia.rm.head_modes] unavailable reason={:?}", e),
+        }
+    }
 }
 
 fn report_copy_routes(session: &mut Session<'_, '_>, bar0: &mut Bar0, info: &rm::StaticInfo) {
