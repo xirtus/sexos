@@ -103,6 +103,44 @@ impl FirmwareVramExclusions {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct CopyVramPreflight {
+    pub firmware_pool_candidate: Range,
+    pub current_pramin_base: u64,
+}
+
+/// Check source-backed prerequisites on the original native GPU lease before
+/// display allocation. The candidate only excludes known firmware ranges and
+/// cannot authorize touching it without a complete inherited VRAM handoff.
+pub fn observe_headless_copy_pool(
+    mmio: &mut impl crate::Mmio, info: &StaticInfo, report: &Report,
+    boot_framebuffers_disjoint: Option<bool>, heads: HeadModes, rm_fault_observed: bool,
+) -> Result<CopyVramPreflight, Error> {
+    check_headless_evidence(boot_framebuffers_disjoint, heads)?;
+    if report.boot_fault_seen || report.unloaded_wpr2 || rm_fault_observed {
+        return Err(Error::Gsp("unclean GSP/RM generation"));
+    }
+    let firmware = FirmwareVramExclusions::from_reports(info, report)?;
+    let candidate = find_extent(
+        info, firmware.ceiling.min(1 << 37), Some(core::slice::from_ref(&firmware.bar1_root)),
+        core::iter::empty(), COPY_BATCH_BYTES, 4096,
+    )?;
+    let current_pramin_base = crate::pramin::observe_ga104_local_window(mmio, report.boot0, info.fb_length)?;
+    Ok(CopyVramPreflight { firmware_pool_candidate: candidate, current_pramin_base })
+}
+
+fn check_headless_evidence(disjoint: Option<bool>, heads: HeadModes) -> Result<(), Error> {
+    if disjoint != Some(true) {
+        return Err(Error::Gsp("no complete disjoint boot framebuffer evidence"));
+    }
+    if heads.ip_version >> 16 != 0x0401 || heads.present == 0 || heads.present & !0xf != 0
+        || heads.sleep != heads.present || heads.snooze != 0 || heads.awake != 0
+    {
+        return Err(Error::Gsp("no verified sleeping GA104 display heads"));
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct CopyVramReservation {
     extent: Range,
@@ -184,12 +222,7 @@ impl DisplayVram {
         &mut self, info: &StaticInfo, report: &Report, boot_framebuffers_disjoint: Option<bool>,
         heads: HeadModes, inherited: &[Range],
     ) -> Result<CopyVramReservation, Error> {
-        if boot_framebuffers_disjoint != Some(true)
-            || heads.ip_version >> 16 != 0x0401 || heads.present == 0 || heads.present & !0xf != 0
-            || heads.sleep != heads.present || heads.snooze != 0 || heads.awake != 0
-        {
-            return Err(Error::Gsp("unqualified headless GA104 VRAM ownership"));
-        }
+        check_headless_evidence(boot_framebuffers_disjoint, heads)?;
         let exclusions = FirmwareVramExclusions::from_reports(info, report)?;
         let extent = self.reserve_copy_extent(info, exclusions.ceiling, Some(inherited), Some(exclusions.bar1_root))?;
         Ok(CopyVramReservation { extent })

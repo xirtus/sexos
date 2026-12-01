@@ -374,3 +374,66 @@ fn inherited_firmware_exclusions_keep_the_raw_vga_floor_and_rm_bar1_page() {
     assert!(FirmwareVramExclusions::from_reports(&StaticInfo::parse(&bytes).unwrap(), &report).is_err());
     assert!(FbLayout::compute(fb, Some(u32::MAX), 1 << 20, 36 << 20).is_err());
 }
+
+#[test]
+fn copy_pool_preflight_reads_only_the_current_pramin_selector_and_gpu_identity() {
+    use sex_gpu_nv::{boot::Report, display_vram::{observe_headless_copy_pool, COPY_BATCH_BYTES},
+                     head_state::HeadModes, layout::{FbLayout, Range}, regs, Error, Mmio};
+
+    struct Registers { boot0: u32, selector: u32, reads: Vec<u32> }
+    impl Mmio for Registers {
+        fn read(&mut self, offset: u32) -> u32 {
+            self.reads.push(offset);
+            match offset {
+                regs::PMC_BOOT_0 => self.boot0,
+                0x1700 => self.selector,
+                _ => panic!("unexpected PRAMIN preflight read"),
+            }
+        }
+        fn write(&mut self, _: u32, _: u32) { panic!("preflight must never write"); }
+    }
+
+    let fb = 8u64 << 30;
+    let mut bytes = reply(&[(0x2080000, 0x1f28dffff, 0, true, false)]);
+    bytes[848 + 28] = 1;
+    bytes[1752..1760].copy_from_slice(&fb.to_le_bytes());
+    bytes[2088..2096].copy_from_slice(&0x2080000u64.to_le_bytes());
+    let info = StaticInfo::parse(&bytes).unwrap();
+    let boot0 = 0xb74000a1;
+    let report = Report {
+        boot0, chipset: 0x174, fb_size: fb, init_done: true, vga_workspace_raw: Some(0),
+        layout: FbLayout::compute(fb, None, 1 << 20, 36 << 20).unwrap(),
+        ..Report::default()
+    };
+    let heads = HeadModes { ip_version: 0x04010000, present: 15, sleep: 15, snooze: 0, awake: 0 };
+    let mut dev = Registers { boot0, selector: 0x20, reads: Vec::new() };
+
+    for (disjoint, generation, observed) in [
+        (None, report, false),
+        (Some(false), report, false),
+        (Some(true), Report { unloaded_wpr2: true, ..report }, false),
+        (Some(true), Report { boot_fault_seen: true, ..report }, false),
+        (Some(true), report, true),
+    ] {
+        assert!(observe_headless_copy_pool(&mut dev, &info, &generation, disjoint, heads, observed).is_err());
+    }
+    assert!(dev.reads.is_empty());
+
+    let sample = observe_headless_copy_pool(&mut dev, &info, &report, Some(true), heads, false).unwrap();
+    assert_eq!(sample.current_pramin_base, 0x200000);
+    assert_eq!(sample.firmware_pool_candidate, Range { addr: 0x2081000, size: COPY_BATCH_BYTES });
+    assert_eq!(dev.reads, [regs::PMC_BOOT_0, 0x1700]);
+
+    for (selector, reason) in [
+        (u32::MAX, "PRAMIN selector unreadable"),
+        (0x02000000, "PRAMIN window is not targeting local VRAM"),
+        ((fb >> 16) as u32, "PRAMIN window outside local VRAM"),
+    ] {
+        dev.selector = selector;
+        assert_eq!(observe_headless_copy_pool(&mut dev, &info, &report, Some(true), heads, false),
+                   Err(Error::Gsp(reason)));
+    }
+    dev.boot0 ^= 1;
+    assert_eq!(observe_headless_copy_pool(&mut dev, &info, &report, Some(true), heads, false),
+               Err(Error::Gsp("unverified GA104 PRAMIN device")));
+}

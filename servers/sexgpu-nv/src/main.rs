@@ -396,7 +396,7 @@ pub extern "C" fn _start() -> ! {
         }
     };
     report_firmware_log_puts(&mem, "init_done");
-    let session = rm_bringup(&mut bar0, &mut mem, &report, chip);
+    let session = rm_bringup(&mut bar0, &mut mem, &report, chip, framebuffer_disjoint.ok());
     let mut hotplug = report_board_routes(&vbios[..report.vbios_len], chip, &mut bar0);
     iommu_snapshot("after_rm");
     #[cfg(feature = "diagnostic-gsp-reload")]
@@ -420,7 +420,7 @@ pub extern "C" fn _start() -> ! {
             result => { log!("[nvidia.reload] stopped fresh_boot={:?} pool=retained",result); park() }
         };
         if !reload::quiet(baseline) {log!("[nvidia.reload] stopped fresh_iommu pool=retained"); park()}
-        let Some(mut fresh_session) = rm_bringup(&mut bar0, &mut mem, &fresh, chip) else {park()};
+        let Some(mut fresh_session) = rm_bringup(&mut bar0, &mut mem, &fresh, chip, framebuffer_disjoint.ok()) else {park()};
         if !matches!(fresh_session.poll_events(&mut bar0,&mut reload::GuardClock(baseline),64), Ok(0..=63))
             || fresh_session.first_fault().is_some() || !reload::quiet(baseline) {
             log!("[nvidia.reload] stopped fresh_rm_or_iommu pool=retained");
@@ -477,6 +477,7 @@ fn report_board_routes(rom: &[u8], chip: Chip, bar0: &mut Bar0) -> Vec<HdmiHotpl
 /// and read the display engine's shape (heads), which N5 builds on.
 fn rm_bringup<'m, 'dma>(
     bar0: &mut Bar0, mem: &'m mut Memory<'dma>, report: &Report, chip: Chip,
+    boot_framebuffers_disjoint: Option<bool>,
 ) -> Option<Session<'m, 'dma>> {
     let mut s = Session::new(mem, report.cmdq_seq, report.app_version);
     let info = match s.static_info(bar0, &mut Tsc) {
@@ -528,6 +529,15 @@ fn rm_bringup<'m, 'dma>(
             Ok(modes) => {
                 log!("[nvidia.rm.head_modes] ip={:#x} present={:#x} sleep={:#x} snooze={:#x} awake={:#x}",
                     modes.ip_version, modes.present, modes.sleep, modes.snooze, modes.awake);
+                let pool = sex_gpu_nv::display_vram::observe_headless_copy_pool(
+                    bar0, &info, report, boot_framebuffers_disjoint, modes, s.first_fault().is_some(),
+                );
+                match pool {
+                    Ok(evidence) => log!("[nvidia.copy.vram_preflight] candidate={:#x}+{:#x} pramin_base={:#x} gap=inherited_allocation_handoff",
+                        evidence.firmware_pool_candidate.addr, evidence.firmware_pool_candidate.size,
+                        evidence.current_pramin_base),
+                    Err(e) => log!("[nvidia.copy.vram_preflight] unavailable reason={:?}", e),
+                }
                 let mut raw = [None; 4];
                 match modes.armed_sors_observed(bar0, |id, word| raw[id] = Some(word)) {
                     Ok(snapshot) => {
@@ -550,7 +560,10 @@ fn rm_bringup<'m, 'dma>(
                     }
                 }
             }
-            Err(e) => log!("[nvidia.rm.head_modes] unavailable reason={:?}", e),
+            Err(e) => {
+                log!("[nvidia.rm.head_modes] unavailable reason={:?}", e);
+                log!("[nvidia.copy.vram_preflight] unavailable reason=head_state_unavailable");
+            }
         }
     }
     if chip.chipset == 0x174 {

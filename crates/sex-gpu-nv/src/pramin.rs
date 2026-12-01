@@ -10,6 +10,30 @@ const SELECTOR: u32 = 0x001700;
 const APERTURE: u32 = 0x700000;
 const WINDOW: u64 = 1 << 20;
 
+/// Inspect the existing window selector. No aperture access or remap occurs.
+pub(crate) fn observe_ga104_local_window(
+    mmio: &mut impl Mmio, expected_boot0: u32, fb_bytes: u64,
+) -> Result<u64, Error> {
+    let chip = crate::chip::Chip::decode(mmio.read(crate::regs::PMC_BOOT_0));
+    if !chip.is_some_and(|chip| chip.chipset == 0x174 && chip.boot0 == expected_boot0) {
+        return Err(Error::Gsp("unverified GA104 PRAMIN device"));
+    }
+    let selector = mmio.read(SELECTOR);
+    if selector == u32::MAX {
+        return Err(Error::Gsp("PRAMIN selector unreadable"));
+    }
+    // NVIDIA R535 dev_bus.h documents PBUS_BAR0_WINDOW target[25:24],
+    // where zero selects video memory. Nouveau GA104 uses the same selector.
+    if (selector >> 24) & 3 != 0 {
+        return Err(Error::Gsp("PRAMIN window is not targeting local VRAM"));
+    }
+    let base = u64::from(selector & 0x00ff_ffff) << 16;
+    if !base.checked_add(WINDOW).is_some_and(|end| end <= fb_bytes) {
+        return Err(Error::Gsp("PRAMIN window outside local VRAM"));
+    }
+    Ok(base)
+}
+
 /// Write and verify one unpublished VRAM page, then restore the selector.
 ///
 /// # Safety
