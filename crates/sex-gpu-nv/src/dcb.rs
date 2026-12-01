@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Firmware-described digital paths in NVIDIA's Device Control Block 4.x.
 //! Parses only the cached first PCI ROM image. A path describes board wiring;
-//! plug state and the currently selected head require separate RM controls.
+//! GA104 can sample an internal hotplug GPIO without selecting a head.
 extern crate alloc;
 
 use alloc::vec::Vec;
-use crate::{rd16, rd32, vbios::Vbios, Error};
+use crate::{rd16, rd32, vbios::Vbios, Error, Mmio};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DigitalPath {
@@ -15,13 +15,38 @@ pub struct DigitalPath {
     pub connector_type: u8,
     pub edid_port: u8,
     /// Board-declared internal hotplug GPIO, if unambiguous and decodable.
-    pub hpd_gpio: Option<u8>,
+    pub hpd_gpio: Option<HpdGpio>,
     pub possible_heads: u8,
     /// Version 4.1 digital paths specify pad macros and pad links here.
     /// Version 4.0 uses output resources and sublinks.
     pub assignment_mask: u8,
     pub link_mask: u8,
     pub hdmi_enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HpdGpio {
+    pin: u8,
+    active_high: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HpdSample {
+    pub register: u32,
+    pub raw: u32,
+    pub asserted: Option<bool>,
+}
+
+impl HpdGpio {
+    pub fn pin(self) -> u8 { self.pin }
+
+    /// GA104 uses Nouveau's ga102_gpio_sense register and input bit.
+    pub fn sample_ga104(self, mmio: &mut impl Mmio) -> HpdSample {
+        let register = 0x021200 + u32::from(self.pin) * 4;
+        let raw = mmio.read(register);
+        let asserted = (raw != u32::MAX).then_some((raw & (1 << 14) != 0) == self.active_high);
+        HpdSample { register, raw, asserted }
+    }
 }
 
 #[derive(Debug)]
@@ -40,7 +65,7 @@ fn records(table: &[u8], min_header: usize, min_stride: usize) -> Result<core::s
 
 // Nouveau connEp, nvkm_conn_new and dcb_gpio_parse. XPIO and ambiguous
 // descriptors are deliberately outside this internal-GPIO diagnostic.
-fn hpd_gpio(image: &[u8], dcb: &[u8], connector: &[u8]) -> Option<u8> {
+fn hpd_gpio(image: &[u8], dcb: &[u8], connector: &[u8]) -> Option<HpdGpio> {
     let mut mask = (connector[1] >> 4) & 3;
     if connector.len() >= 4 {
         mask |= ((connector[2] & 3) << 2) | ((connector[3] & 7) << 4);
@@ -53,8 +78,14 @@ fn hpd_gpio(image: &[u8], dcb: &[u8], connector: &[u8]) -> Option<u8> {
         0x40 => (4, 0x1f), 0x41 => (5, 0x3f), _ => return None,
     };
     let mut matches = records(gpio,4,stride).ok()?.filter(|entry| entry[1] == tag);
-    let pin = matches.next()?[0] & line_mask;
-    matches.next().is_none().then_some(pin)
+    let entry = matches.next()?;
+    let pin = entry[0] & line_mask;
+    // Nouveau dcb_gpio_parse + nvkm_gpio_get compare the input level to log[1] bit 0.
+    let active_high = match stride {
+        4 => entry[3] & (1 << 5) != 0,
+        _ => entry[4] & (1 << 6) != 0,
+    };
+    matches.next().is_none().then_some(HpdGpio { pin, active_high })
 }
 
 impl Vbios<'_> {
