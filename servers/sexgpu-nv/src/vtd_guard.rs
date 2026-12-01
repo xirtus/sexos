@@ -11,7 +11,7 @@ const PREFLIGHT_MS: u64 = 5_000;
 const TIMER_SLICE_MS: u64 = 10;
 const EVENT_BUDGET: u32 = 64;
 
-fn snapshot(label: &str) -> Result<VtdFaultCounts, Error> {
+pub(super) fn snapshot(label: &str) -> Result<VtdFaultCounts, Error> {
     let counters = dma_lend::vtd_fault_counts()
         .map_err(|_| Error::Gsp("Intel VT-d fault classification unavailable"))?;
     if counters.unit_overflows.is_none() {

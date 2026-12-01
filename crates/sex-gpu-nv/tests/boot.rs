@@ -338,7 +338,7 @@ impl Sim {
                     rm::NV01_ROOT => { assert_eq!(r32(&body, 32), object); 0 }
                     rm::NV01_DEVICE_0 => { assert_eq!(r32(&body, 36), client, "hClientShare"); 0 }
                     rm::NV20_SUBDEVICE_0 => 0,
-                    0x73 if self.display_instance.is_some() || (201..=205).contains(&self.fail_step) => {
+                    0x73 if self.display_instance.is_some() || (201..=209).contains(&self.fail_step) => {
                         assert_eq!((client, parent, object), (rm::CLIENT, rm::DEVICE, 0x0073_0000));
                         assert_eq!(body.len(), rm::ALLOC_HDR);
                         0
@@ -636,7 +636,14 @@ impl Sim {
                             assert_eq!(p.len(), 16);
                             assert_eq!((r32(p, 0), r32(p, 8), r32(p, 12)), (0, 0, 0));
                             let head = r32(p, 4);
-                            if self.hdmi_720p && self.reg(0x680000) == 0 {
+                            if (206..=209).contains(&self.fail_step) {
+                                self.lifecycle.push(head);
+                                match (self.fail_step, head) {
+                                    (207, 2) => w32(p, 12, 8),
+                                    (209, 2) => w32(&mut body, 8, 0x730127),
+                                    _ => {}
+                                }
+                            } else if self.hdmi_720p && self.reg(0x680000) == 0 {
                                 let active = match (self.fail_step, head) {
                                     (61, 1) => 16,
                                     (62, 3) => 8,
@@ -753,7 +760,7 @@ impl Sim {
                     self.gsp_send(rpc::EV_MMU_FAULT_QUEUED,&[]);
                 }
                 match (self.fail_step, object) {
-                    (104, 0x7777) | (105, 0xf1f0000a) | (203, 0x0073_0000) => {
+                    (104, 0x7777) | (105, 0xf1f0000a) | (203 | 208, 0x0073_0000) => {
                         w32(&mut body, 12, 0x35);
                         self.gsp_send(function, &body);
                         return;
@@ -1229,6 +1236,29 @@ fn hdmi_route_without_gpio_uses_temporary_read_only_inventory() {
             }
         });
         boot.unwrap();
+    }
+}
+
+#[test]
+fn temporary_active_display_inventory_requires_cleanup_and_correlation() {
+    for (step, expected) in [
+        (206, Ok([None; 4])),
+        (207, Ok([None, None, Some(8), None])),
+        (208, Err(Error::Rm { what: rm::FN_FREE, status: 0x35 })),
+        (209, Err(Error::Gsp("uncorrelated active display reply"))),
+    ] {
+        let (result, sim, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+            let mut s = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            s.open_device(sim, time).unwrap();
+            sim.fail_step = step;
+            assert_eq!(s.inspect_active_displays(sim, time, 0b1101), expected);
+        });
+        result.unwrap();
+        assert_eq!(sim.display_instance, None);
+        let queried: &[u32] = if step == 209 { &[0, 2] } else { &[0, 2, 3] };
+        assert_eq!(sim.lifecycle, queried);
+        assert_eq!(sim.free_requests, [0x0073_0000]);
+        assert_eq!(sim.objects.contains(&(0x0073_0000, 0x73)), step == 208);
     }
 }
 

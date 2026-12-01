@@ -1,80 +1,107 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Explicit diagnostic build only. No external client is ever accepted by
 //! this sole BOOT-leased loader. Its first RM tree has no channels or mappings.
-use super::{reject_unimplemented_requests, Bar0, Chip, Session, Tsc, Vbios};
-use sex_gpu_nv::{Clock, Error};
-use sex_pdx::dma_lend::{self, Info};
+use super::{park, reject_unimplemented_requests, vtd_guard::{self, check_events, GuardClock},
+    Bar0, Chip, Session, Vbios};
+use sex_gpu_nv::{boot::{self, Step}, rpc, Error};
+use sex_pdx::{dma_lend::VtdFaultCounts, serial_record as log};
 
-pub(super) fn quiet(initial: Info) -> bool {
-    let now = dma_lend::info();
-    initial.active
-        && initial.domain != 0
-        && initial.faults == 0
-        && now.active
-        && now.domain == initial.domain
-        && now.faults == initial.faults
-        && initial.pages_lent == 0
-        && now.pages_lent == 0
-}
+const LABEL: &str = "[nvidia.reload]";
 
-/// A transition can spend seconds polling firmware. Recheck the domain whenever
-/// the synchronous driver waits and park in place on any loss of evidence.
-pub(super) struct GuardClock(pub Info);
-impl Clock for GuardClock {
-    fn delay_us(&mut self, us: u32) {
-        if !quiet(self.0) {
-            sex_pdx::serial_record!("[nvidia.reload] stopped fault_while_polling pool=retained");
-            super::park();
-        }
-        Tsc.delay_us(us);
-    }
+pub(super) fn initial_vtd() -> Result<VtdFaultCounts, Error> {
+    vtd_guard::snapshot(LABEL)
 }
 
 pub(super) fn unload(
     mut session: Session<'_, '_>,
     bar: &mut Bar0,
     chip: Chip,
-    initial: Info,
+    initial: Result<VtdFaultCounts, Error>,
     bios: &Vbios,
     image: &[u8],
-) -> Result<(), Error> {
-    let mut clock = GuardClock(initial);
-    let fault = Error::Gsp("unqualified IOMMU or RM event state");
-    let start = sex_pdx::get_ticks();
-    loop {
-        reject_unimplemented_requests();
-        if !quiet(initial) || session.first_fault().is_some() {
-            return Err(fault);
+) -> Result<GuardClock, Error> {
+    // An unchanged post-boot classified baseline is enough for observation.
+    // Only the pre-boot, fault-and-overflow-free baseline can authorize unload.
+    let baseline = vtd_guard::establish_baseline(&mut session, bar, LABEL)?;
+    let mut clock = GuardClock(baseline, LABEL);
+    log!("{} observation_vtd initial={:?} current={:?}", LABEL, initial, baseline);
+
+    let can_unload = initial == Ok(baseline) && baseline.drained == 0 && baseline.unit_overflows == Some(0);
+    if can_unload {
+        let start = sex_pdx::get_ticks();
+        loop {
+            reject_unimplemented_requests();
+            check_events(&mut session, bar, &mut clock)?;
+            if sex_pdx::get_ticks().wrapping_sub(start) >= 5000 {
+                break;
+            }
+            sex_pdx::sys_wait_self_ticks(50).map_err(|_| Error::Gsp("reload poll timer failed"))?;
         }
-        let n = session.poll_events(bar, &mut clock, 64)?;
-        if n == 64 || session.first_fault().is_some() || !quiet(initial) {
-            return Err(fault);
-        }
-        if sex_pdx::get_ticks().wrapping_sub(start) >= 5000 {
-            break;
-        }
-        sex_pdx::sys_wait_self_ticks(50).map_err(|_| Error::Gsp("reload poll timer failed"))?;
     }
+
     let info = session.static_info(bar, &mut clock)?;
+    check_events(&mut session, bar, &mut clock)?;
     let display = session.display_static_info(bar, &mut clock, &info)?;
+    check_events(&mut session, bar, &mut clock)?;
     let heads = session.ga104_head_modes(bar, &mut clock, chip, &info, &display)?;
-    let sors = heads.armed_sors(bar)?;
-    if heads.sleep != heads.present
-        || heads.snooze != 0
-        || heads.awake != 0
-        || sors.control.iter().any(|&c| c & 0xff != 0)
+    check_events(&mut session, bar, &mut clock)?;
+
+    // The pinned GET_ACTIVE control includes inherited firmware routes. It
+    // identifies active displays but does not certify an otherwise opaque SOR.
+    let active = session.inspect_active_displays(bar, &mut clock, heads.present);
+    log!("{} display present={:#x} sleep={:#x} snooze={:#x} awake={:#x} active_with_cleanup={:x?}",
+        LABEL, heads.present, heads.sleep, heads.snooze, heads.awake, active);
+    let active = active?;
+    check_events(&mut session, bar, &mut clock)?;
+    let sors = heads.armed_sors_observed(bar, |id, word| {
+        log!("{} raw_armed_sor id={} word={:#010x}", LABEL, id, word);
+    });
+    if heads.sleep != heads.present || heads.snooze != 0 || heads.awake != 0
+        || active.iter().any(Option::is_some)
     {
-        return Err(Error::Gsp("display head or SOR in use"));
+        return Err(Error::Gsp("active display or non-sleeping head"));
     }
-    if session.poll_events(bar, &mut clock, 64)? == 64
-        || session.first_fault().is_some()
-        || !quiet(initial)
-    {
-        return Err(fault);
+    if sors?.control.iter().any(|&word| word as u8 != 0) {
+        return Err(Error::Gsp("armed SOR in use"));
     }
+    if !can_unload {
+        return Err(Error::Gsp("no unchanged fault-free pre-boot VT-d baseline for unload"));
+    }
+
+    check_events(&mut session, bar, &mut clock)?;
     session.close_device_and_unload(bar, &mut clock, bios, image)?;
-    if !quiet(initial) {
-        return Err(fault);
+    clock.check()?;
+    Ok(clock)
+}
+
+pub(super) struct RepackLog<'a>(pub &'a GuardClock, pub super::BootLog);
+
+impl RepackLog<'_> {
+    fn check(&self, stage: &str) {
+        if let Err(error) = self.0.check() {
+            log!("{} stopped repack_step={} reason={:?} pool=retained", LABEL, stage, error);
+            park()
+        }
     }
-    Ok(())
+}
+
+impl boot::Log for RepackLog<'_> {
+    fn step(&mut self, step: Step, report: &boot::Report) {
+        self.check(step.name());
+        self.1.step(step, report);
+    }
+
+    fn init_checkpoint(&mut self, mem: &boot::Memory<'_>, event: Option<sex_gpu_nv::msgq::Rpc>) {
+        self.check("init");
+        if event.is_some_and(|msg| matches!(msg.function, rpc::EV_RC_TRIGGERED | rpc::EV_MMU_FAULT_QUEUED)) {
+            log!("{} stopped fault_during_fresh_init pool=retained", LABEL);
+            park()
+        }
+        self.1.init_checkpoint(mem, event);
+    }
+
+    fn sequencer(&mut self, msg: &sex_gpu_nv::msgq::Rpc, result: Option<&Result<u32, Error>>) {
+        self.check("sequencer");
+        self.1.sequencer(msg, result);
+    }
 }

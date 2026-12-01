@@ -313,15 +313,60 @@ impl Session<'_, '_> {
     pub fn active_display(&mut self, m: &mut impl Mmio, c: &mut impl Clock, head: u32)
         -> Result<Option<u32>, Error>
     {
+        let mut request = [0; CONTROL_HDR + 16];
         let mut params = [0; 16];
         wr32(&mut params, 4, head);
-        let reply = self.control(m, c, CLIENT, DISPLAY_COMMON, GET_ACTIVE, &params)?;
-        if reply[..12] != params[..12] { return Err(Error::Gsp("active display reply for different head")); }
-        match rd32(reply, 12).unwrap() {
+        crate::rm::control_request(&mut request, CLIENT, DISPLAY_COMMON, GET_ACTIVE, &params);
+        let reply = self.call(m, c, crate::rm::FN_GSP_RM_CONTROL, &request)?;
+        if reply.get(..12) != Some(&request[..12]) {
+            return Err(Error::Gsp("uncorrelated active display reply"));
+        }
+        match rd32(reply, 12) {
+            Some(0) if reply.len() == request.len() && rd32(reply, 16) == Some(16) => {}
+            Some(status) if status != 0 => return Err(Error::Rm { what: GET_ACTIVE, status }),
+            _ => return Err(Error::Gsp("invalid active display reply length")),
+        }
+        let params = &reply[CONTROL_HDR..];
+        if params[..12] != request[CONTROL_HDR..CONTROL_HDR + 12] {
+            return Err(Error::Gsp("active display reply for different head"));
+        }
+        match rd32(params, 12).unwrap() {
             0 => Ok(None),
             id if id.is_power_of_two() => Ok(Some(id)),
             _ => Err(Error::Gsp("active display reply has multiple IDs")),
         }
+    }
+
+    /// Open a temporary read-only display-common object, query every present
+    /// GA104 head with the client filter clear, and require cleanup acknowledgment
+    /// before returning the inventory. An unconfirmed cleanup keeps the session
+    /// unqualified for unload. Call only with the display-common handle
+    /// available in the current session. This does not establish SOR or VRAM
+    /// ownership.
+    pub fn inspect_active_displays(
+        &mut self, m: &mut impl Mmio, c: &mut impl Clock, present: u8,
+    ) -> Result<[Option<u32>; 4], Error> {
+        if present == 0 || present & !0xf != 0 || self.first_fault().is_some() {
+            return Err(Error::Gsp("unqualified active display inventory"));
+        }
+        self.open_display_common(m, c)?;
+        let result = (|| {
+            let mut displays = [None; 4];
+            for (head, display) in displays.iter_mut().enumerate() {
+                if present & (1 << head) != 0 {
+                    if self.first_fault().is_some() {
+                        return Err(Error::Gsp("fault during active display inventory"));
+                    }
+                    *display = self.active_display(m, c, head as u32)?;
+                }
+            }
+            Ok(displays)
+        })();
+        if self.first_fault().is_some() {
+            return Err(Error::Gsp("fault during active display inventory"));
+        }
+        self.close_display_common(m, c)?;
+        result
     }
 
     /// Read the RG scanline for the selected GA104 head. RM must report the

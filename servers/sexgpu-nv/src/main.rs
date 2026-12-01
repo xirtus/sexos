@@ -31,7 +31,7 @@ extern crate alloc;
 mod inventory;
 #[cfg(feature = "diagnostic-vram-alloc")]
 mod vram_alloc;
-#[cfg(any(feature = "diagnostic-vram-alloc", all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-gsp-reload"))))]
+#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy"))]
 mod vtd_guard;
 #[cfg(feature = "diagnostic-gsp-reload")]
 mod reload;
@@ -392,7 +392,7 @@ pub extern "C" fn _start() -> ! {
     // Enable Memory Space decode and Bus Master BEFORE touching BAR0: firmware
     // on Optimus laptops often leaves the dGPU with Memory Decode off.
     #[cfg(feature = "diagnostic-gsp-reload")]
-    let baseline = sex_pdx::dma_lend::info();
+    let baseline = reload::initial_vtd();
     iommu_snapshot("before_command");
     match sex_pdx::device_command(n::SLOT, c::NIC_BITS as u64, 0) {
         Ok(r) if r.after & c::NIC_BITS == c::NIC_BITS => {}
@@ -519,19 +519,20 @@ pub extern "C" fn _start() -> ! {
                 log!("[nvidia.reload] blocked missing_authenticated_image_or_vbios");
                 park()
             };
-            if let Err(e) = reload::unload(session, &mut bar0, chip, baseline, &bios, unload) {
-                log!("[nvidia.reload] stopped reason={:?} pool=retained", e);
-                park()
-            }
-            log!("[nvidia.reload] unloaded pool=retained");
-            let fresh = match boot::boot(&mut bar0, &mut reload::GuardClock(baseline), &cfg, &f, vbios, &mut mem, &mut BootLog::new(sex_pdx::get_ticks())) {
-                Ok(r) if !r.boot_fault_seen && !r.unloaded_wpr2 => r,
-                result => { log!("[nvidia.reload] stopped fresh_boot={:?} pool=retained",result); park() }
+            let mut clock = match reload::unload(session, &mut bar0, chip, baseline, &bios, unload) {
+                Ok(clock) => clock,
+                Err(error) => { log!("[nvidia.reload] stopped reason={:?} pool=retained", error); park() }
             };
-            if !reload::quiet(baseline) {log!("[nvidia.reload] stopped fresh_iommu pool=retained"); park()}
-            let Some((mut fresh_session, _)) = rm_bringup(&mut bar0, &mut mem, &fresh, chip, framebuffer_disjoint.ok()) else {park()};
-            if !matches!(fresh_session.poll_events(&mut bar0,&mut reload::GuardClock(baseline),64), Ok(0..=63))
-                || fresh_session.first_fault().is_some() || !reload::quiet(baseline) {
+            log!("[nvidia.reload] unloaded pool=retained");
+            let observe_clock = vtd_guard::GuardClock(clock.0, clock.1);
+            let mut repack_log = reload::RepackLog(&observe_clock, BootLog::new(sex_pdx::get_ticks()));
+            let fresh = match boot::boot(&mut bar0, &mut clock, &cfg, &f, vbios, &mut mem, &mut repack_log) {
+                Ok(r) if !r.boot_fault_seen && !r.unloaded_wpr2 => r,
+                result => { log!("[nvidia.reload] stopped fresh_boot={:?} pool=retained", result); park() }
+            };
+            if clock.check().is_err() { log!("[nvidia.reload] stopped fresh_iommu pool=retained"); park() }
+            let Some((mut fresh_session, _)) = rm_bringup(&mut bar0, &mut mem, &fresh, chip, framebuffer_disjoint.ok()) else { park() };
+            if vtd_guard::check_events(&mut fresh_session, &mut bar0, &mut clock).is_err() {
                 log!("[nvidia.reload] stopped fresh_rm_or_iommu pool=retained");
                 park()
             }
