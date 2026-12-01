@@ -38,3 +38,31 @@ fn acquired_external_route_yields_ordered_hdmi_controls_and_core_methods() {
     a[72] = 4;
     assert!(plan(&a, 1, 1, caps).is_err());
 }
+
+#[test]
+fn avi_vic16_checksum_and_od_packet_abi() {
+    assert_eq!(SET_OD_PACKET, 0x730288);
+    let golden = [
+        0x82, 2, 13, 0x25, 0x12, 0x28, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    assert_eq!(vic16_avi(false, false), golden);
+    for (qs, h2, checksum) in [
+        (false, false, 0x25),
+        (true, false, 0x1d),
+        (false, true, 0xe5),
+        (true, true, 0xdd),
+    ] {
+        let p = vic16_avi(qs, h2);
+        assert_eq!(p[3], checksum);
+        assert_eq!(p.iter().copied().fold(0u8, u8::wrapping_add), 0);
+    }
+    let mut expected = [0u8; 60];
+    expected[5] = 0x20;
+    expected[8] = 1;
+    expected[12] = 17;
+    expected[21..38].copy_from_slice(&golden);
+    assert_eq!(vic16_avi_control(0x2000, false, false).unwrap(), expected);
+    for invalid in [0, 3] {
+        assert!(vic16_avi_control(invalid, true, true).is_err());
+    }
+}
