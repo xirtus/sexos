@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+//! Coherent DMA backing and byte-for-byte verification for the first GA104 copy.
+
+use core::ops::Range;
+use core::sync::atomic::{fence, Ordering};
+use crate::{copy_vm, pte, Dma, Error};
+
+const PAGE: usize = copy_vm::PAGE_BYTES;
+const DATA_OFFSET: usize = 64;
+pub const COPY_BYTES: usize = 64;
+const END: usize = DATA_OFFSET + COPY_BYTES;
+const SOURCE_GUARD: u8 = 0xa6;
+const DESTINATION_GUARD: u8 = 0x5b;
+const DMA_LIMIT: u64 = 1 << 47;
+const PAGE_COUNT: usize = 5;
+
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub enum Page {
+    Source,
+    Destination,
+    Fence,
+    Ring,
+    Push,
+}
+
+impl Page {
+    fn offset(self) -> usize { self as usize * PAGE }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verification {
+    Pending,
+    DataMismatch,
+    GuardChanged,
+    Complete,
+}
+
+/// Retain this owner and the VRAM backing together until the channel has been
+/// stopped and the VM detached. An unused tail can remain independently owned.
+pub struct SmokeDma<'a> {
+    data: Dma<'a>,
+    method: Dma<'a>,
+    window: u64,
+}
+
+impl<'a> SmokeDma<'a> {
+    /// Split the unused post-boot region into five exclusive pages and the
+    /// exact-size coherent fault method buffer reported by GSP-RM.
+    pub fn reserve(tail: Dma<'a>, method_bytes: u32, window: u64) -> Result<(Self, Dma<'a>), Error> {
+        if window == 0 || window >= 1 << 40 || window % copy_vm::WINDOW_BYTES != 0 {
+            return Err(Error::Gsp("invalid copy DMA virtual window"));
+        }
+        let bus = tail.bus;
+        let method_bytes = method_bytes as usize;
+        let data_bytes = PAGE_COUNT * PAGE;
+        let needed = method_bytes.checked_next_multiple_of(PAGE)
+            .and_then(|size| size.checked_add(data_bytes))
+            .ok_or(Error::Gsp("copy method buffer length overflow"))?;
+        if bus == 0 || bus % PAGE as u64 != 0 || tail.cpu.as_ptr().align_offset(4) != 0
+            || method_bytes == 0 || !bus.checked_add(tail.len() as u64).is_some_and(|end| end <= DMA_LIMIT)
+        {
+            return Err(Error::Gsp("invalid coherent copy DMA range"));
+        }
+        if tail.len() < needed {
+            return Err(Error::BufferTooSmall { need: needed, have: tail.len() });
+        }
+        let (data, rest) = tail.cpu.split_at_mut(data_bytes);
+        let (method_pages, unused) = rest.split_at_mut(needed - data_bytes);
+        data.fill(0);
+        method_pages.fill(0);
+        data[Page::Source.offset()..Page::Source.offset() + PAGE].fill(SOURCE_GUARD);
+        data[Page::Destination.offset()..Page::Destination.offset() + PAGE].fill(DESTINATION_GUARD);
+        for (i, byte) in data[DATA_OFFSET..END].iter_mut().enumerate() { *byte = pattern(i); }
+        let method = Dma::new(&mut method_pages[..method_bytes], bus + data_bytes as u64);
+        Ok((Self { data: Dma::new(data, bus), method, window }, Dma::new(unused, bus + needed as u64)))
+    }
+
+    pub fn method_range(&self) -> Range<u64> {
+        self.method.bus..self.method.bus + self.method.len() as u64
+    }
+
+    pub fn page_va(&self, page: Page) -> u64 { self.window + page.offset() as u64 }
+
+    pub fn mappings(&self) -> [copy_vm::Mapping; PAGE_COUNT] {
+        [Page::Source, Page::Destination, Page::Fence, Page::Ring, Page::Push].map(|page| {
+            let bus = self.data.bus + page.offset() as u64;
+            let access = match page {
+                Page::Destination | Page::Fence => pte::Access::ReadWrite,
+                _ => pte::Access::ReadOnly,
+            };
+            copy_vm::Mapping { va: self.page_va(page), aperture: pte::Aperture::CoherentSystem,
+                               backing: bus..bus + PAGE as u64, page: bus, access }
+        })
+    }
+
+    pub fn transfer_addresses(&self) -> (u64, u64, u64) {
+        (self.page_va(Page::Source) + DATA_OFFSET as u64,
+         self.page_va(Page::Destination) + DATA_OFFSET as u64, self.page_va(Page::Fence))
+    }
+
+    /// # Safety
+    /// No GPU access to this CPU-mutated page may be in flight. Use the Ring
+    /// backend's barriers for publication after preparing the packet.
+    pub unsafe fn page_mut(&mut self, page: Page) -> &mut [u8] {
+        let offset = page.offset();
+        &mut self.data.cpu[offset..offset + PAGE]
+    }
+
+    /// Observe one fresh, nonzero completion token followed by the complete
+    /// source and destination pages. The latter detects out-of-range writes.
+    ///
+    /// # Safety
+    /// The GPU owns the in-flight destination, the fence was zero at launch,
+    /// and no other work can write these pages before or after this token.
+    pub unsafe fn verify(&self, token: u32) -> Verification {
+        let addr = self.data.cpu.as_ptr();
+        let fence_ptr = unsafe { addr.add(Page::Fence.offset()).cast::<u32>() };
+        // reserve checked the base alignment, and the fence is at a page boundary.
+        if token == 0 || u32::from_le(unsafe { fence_ptr.read_volatile() }) != token {
+            return Verification::Pending;
+        }
+        fence(Ordering::Acquire);
+        for offset in 0..PAGE {
+            let src = unsafe { addr.add(Page::Source.offset() + offset).read_volatile() };
+            let dst = unsafe { addr.add(Page::Destination.offset() + offset).read_volatile() };
+            if (DATA_OFFSET..END).contains(&offset) {
+                let expected = pattern(offset - DATA_OFFSET);
+                if src != expected || dst != expected { return Verification::DataMismatch; }
+            } else if src != SOURCE_GUARD || dst != DESTINATION_GUARD {
+                return Verification::GuardChanged;
+            }
+        }
+        Verification::Complete
+    }
+}
+
+fn pattern(index: usize) -> u8 { (index as u8).wrapping_mul(53) ^ 0xb7 }

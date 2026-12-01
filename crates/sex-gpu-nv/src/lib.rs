@@ -38,6 +38,7 @@ pub mod boot;
 pub mod boot_console;
 pub mod channel;
 pub mod chip;
+pub mod copy_dma;
 pub mod copy_vm;
 pub mod dcb;
 pub mod display;
