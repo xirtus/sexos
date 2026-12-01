@@ -312,6 +312,10 @@ fn power_on(o: &mut Off) -> bool {
         return false;
     }
     o.on = true;
+    // same_function checked every ID against this saved header after restore.
+    for (function, header) in &o.saved {
+        serial_println!("[gpu.wake.identity] at={} id={:04x}:{:04x}", function, header[0] as u16, header[0] >> 16);
+    }
     serial_println!("[gpu.power] at={} action=on ok=1 cold={} waited_ms={}", o.gpu, o.cold as u8, waited);
     true
 }

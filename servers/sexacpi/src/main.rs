@@ -652,15 +652,15 @@ fn power_off_gpus(aml: &Aml) -> Vec<Parked> {
         let g = Gpu { index, gpu: unpack(info[1] & 0xFFFF), label: w::gpu_product((info[1] >> 32) as u16, info[4] as u16), chain, port_alone: (info[1] >> 16) & 1 != 0 };
         let (gpu_node, port_node, gate) = gpu_off(aml, &g);
         let mut p = Parked { g, gpu_node, port_node, on: false };
-        if gate && gpu_on(aml, &mut p, "gate") { gpu_park(aml, &mut p, "gate"); }
+        if gate && gpu_on(aml, &mut p, "gate", 0) { gpu_park(aml, &mut p, "gate", 0); }
         parked.push(p);
     }
     parked
 }
 
 /// Power back on: firmware `_ON` (port first), then the kernel restores the headers.
-fn gpu_on(aml: &Aml, p: &mut Parked, why: &str) -> bool {
-    if p.on { serial_println!("[sexacpi.gpu] at={} action=on ok=1 already=1 by={}", p.g.gpu, why); return true; }
+fn gpu_on(aml: &Aml, p: &mut Parked, why: &str, request: u64) -> bool {
+    if p.on { serial_println!("[sexacpi.gpu] at={} action=on ok=1 already=1 by={} request={}", p.g.gpu, why, request); return true; }
     bounded(|| {
         if let Some(n) = &p.port_node { acpi_on(aml, n); }
         if let Some(n) = &p.gpu_node { acpi_on(aml, n); }
@@ -670,8 +670,8 @@ fn gpu_on(aml: &Aml, p: &mut Parked, why: &str) -> bool {
     p.on = r[0] == w::OK && r[1] != 0;
     let restored = p.on && r[2] != 0;
     serial_println!("[gpu.power.cycle] at={} on={} restored={}", p.g.gpu, p.on as u8, restored as u8);
-    serial_println!("[sexacpi.gpu] at={} name=\"{}\" action=on ok={} restored={} answers={} by={}", p.g.gpu, p.g.label,
-        p.on as u8, restored as u8, answers(p.g.gpu) as u8, why);
+    serial_println!("[sexacpi.gpu] at={} name=\"{}\" action=on ok={} restored={} answers={} by={} request={}", p.g.gpu, p.g.label,
+        p.on as u8, restored as u8, answers(p.g.gpu) as u8, why, request);
     // The power came on but the GPU never answered: cut it again, so it is not left
     // powered with nothing able to turn it off.
     if !p.on { let (gpu_node, port_node, _) = gpu_off(aml, &p.g); p.gpu_node = gpu_node; p.port_node = port_node; }
@@ -679,11 +679,11 @@ fn gpu_on(aml: &Aml, p: &mut Parked, why: &str) -> bool {
 }
 
 /// Back to D3cold the way boot does it.
-fn gpu_park(aml: &Aml, p: &mut Parked, why: &str) {
-    if !p.on { serial_println!("[sexacpi.gpu] at={} action=off ok=1 already=1 by={}", p.g.gpu, why); return; }
+fn gpu_park(aml: &Aml, p: &mut Parked, why: &str, request: u64) {
+    if !p.on { serial_println!("[sexacpi.gpu] at={} action=off ok=1 already=1 by={} request={}", p.g.gpu, why, request); return; }
     let ok = dgpu(w::DGPU_PREPARE, p.g.index, 0, 0)[0] == w::OK;
     if ok { let (gpu_node, port_node, _) = gpu_off(aml, &p.g); p.gpu_node = gpu_node; p.port_node = port_node; p.on = false; }
-    serial_println!("[sexacpi.gpu] at={} name=\"{}\" action=off ok={} answers={} by={}", p.g.gpu, p.g.label, ok as u8, answers(p.g.gpu) as u8, why);
+    serial_println!("[sexacpi.gpu] at={} name=\"{}\" action=off ok={} answers={} by={} request={}", p.g.gpu, p.g.label, ok as u8, answers(p.g.gpu) as u8, why, request);
 }
 
 /// `CTL_DGPU` from the desktop (Spindle's `gpu nvidia on|off`).
@@ -693,7 +693,11 @@ pub(crate) fn dgpu_control(aml: &Aml, parked: &mut [Parked], value: u8) {
         serial_println!("[sexacpi.gpu] index={} action={} ok=0 reason=not_parked_at_boot", index, if value & 1 == w::DGPU_ON { "on" } else { "off" });
         return;
     };
-    if value & 1 == w::DGPU_ON { gpu_on(aml, p, "desktop"); } else { gpu_park(aml, p, "desktop"); }
+    static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
+    let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+    let on = value & 1 == w::DGPU_ON;
+    serial_println!("[gpu.request] at={} action={} request={}", p.g.gpu, if on { "on" } else { "off" }, request);
+    if on { gpu_on(aml, p, "desktop", request); } else { gpu_park(aml, p, "desktop", request); }
 }
 
 // ── Bring-up ───────────────────────────────────────────────────────────────
