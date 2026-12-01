@@ -23,6 +23,8 @@
 #![no_std]
 #![no_main]
 
+mod inventory;
+
 use sex_gpu_nv::boot::{self, Config, Firmware, Memory, Report, Sizes, Step};
 use sex_gpu_nv::pack::{self, Pack};
 use sex_gpu_nv::rm::{self, Session};
@@ -156,7 +158,12 @@ pub extern "C" fn _start() -> ! {
         use sex_gpu_nv::boot_console::{BootConsole, BootFramebuffer};
         let row = matched.map(|f| BootFramebuffer { physical_base: f.base, pitch_bytes: f.pitch, height: f.height });
         let console = BootConsole::from_inventory(bars.bar1, bars.bar3, Some(row.as_slice())).ok()?;
-        log!("[nvidia.boot_console] frames_checked={} console_bytes={}", count, console.bytes());
+        let aperture = match row {
+            Some(f) if f.physical_base == bars.bar1 => "bar1",
+            Some(_) => "instance_plus_16m",
+            None => "none",
+        };
+        log!("[nvidia.boot_console] frames_checked={} console_bytes={} inventory=complete aperture={}", count, console.bytes(), aperture);
         Some(console)
     });
     if boot_console.is_none() { log!("[nvidia.boot_console] inventory=unknown"); }
@@ -238,13 +245,14 @@ fn rm_bringup(bar0: &mut Bar0, mem: &mut Memory, report: &Report) {
     log!("[nvidia.rm] name=\"{}\" chip={} vram_mib={} usable_mib={} bus_bits={} ram_type={} l2_kib={} gpcs={} tpcs={} mobile={} vbios_valid={} subsystem={:04x}:{:04x}",
         info.name_str(), info.short_name_str(), info.fb_length >> 20, info.fb_usable >> 20, info.fb_bus_width, info.fb_ram_type,
         info.l2_cache_size >> 10, info.gpcs, info.tpcs, info.mobile as u8, info.vbios_valid as u8, info.vbios_sub_vendor, info.vbios_sub_device);
+    inventory::emit(&info, &report.layout, sex_pdx::write_serial_record);
     if let Err(e) = s.open_device(bar0, &mut Tsc) {
         log!("[nvidia.rm.failed] step=device reason={:?}", e); return
     }
     log!("[nvidia.rm.device] client={:#x} device={:#x} subdevice={:#x}", rm::CLIENT, rm::DEVICE, rm::SUBDEVICE);
     match s.display_static_info(bar0, &mut Tsc, &info) {
-        Ok(d) => log!("[nvidia.rm.display] heads={} windows={:#x} primary_vga={} internal_active={:#x} i2c_port={}",
-            d.heads, d.window_mask, d.primary_vga as u8, d.internal_active_mask, d.i2c_port),
+        Ok(d) => log!("[nvidia.rm.display] heads={} windows={:#x} primary_vga={} internal_active={:#x} i2c_port={} hw_sys_cap={:#x} fb_remapper={}",
+            d.heads, d.window_mask, d.primary_vga as u8, d.internal_active_mask, d.i2c_port, d.hw_sys_cap, d.fb_remapper_enabled as u8),
         Err(e) => log!("[nvidia.rm.failed] step=display reason={:?}", e),
     }
     log!("[nvidia.rm.ready] other_events={}", s.other_events);

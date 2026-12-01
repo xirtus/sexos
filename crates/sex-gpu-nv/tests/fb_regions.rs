@@ -93,3 +93,27 @@ fn display_slot_never_combines_fragments_or_uses_restricted_regions() {
     assert!(owner.reserve_instance(&info, 0x40000, Some(&[])).is_err());
     assert_eq!(owner.reserve_instance(&info, 0x50000, Some(&[])).unwrap().address(), 0x40000);
 }
+
+#[path = "../../../servers/sexgpu-nv/src/inventory.rs"]
+mod inventory_receipts;
+
+#[test]
+fn native_receipts_fit_serial_records_and_cover_every_firmware_interval() {
+    let mut descriptors = [(0, 0, 0, true, false); 16];
+    for (i, desc) in descriptors.iter_mut().enumerate() {
+        let base = (i as u64 + 1) << 56;
+        *desc = (base, base + 0xffff, 0x10000, true, true);
+    }
+    let mut bytes = reply(&descriptors);
+    for i in 0..16 { bytes[848 + i * 48 + 28] = 1; }
+    let info = StaticInfo::parse(&bytes).unwrap();
+    let layout = sex_gpu_nv::layout::FbLayout::compute(8 << 30, None, 1 << 20, 36 << 20).unwrap();
+    let mut lines = Vec::new();
+    inventory_receipts::emit(&info, &layout, |args| lines.push(args.to_string()));
+    assert_eq!(lines.len(), 17);
+    assert_eq!(lines[0], format!("[nvidia.rm.vram] regions=16 firmware_start={:#x} fb_bytes=0x200000000", layout.non_wpr_heap.addr));
+    for (i, &(base, limit, _, _, _)) in descriptors.iter().enumerate() {
+        assert_eq!(lines[i+1], format!("[nvidia.rm.vram.region] index={i} base={base:#x} limit_inclusive={limit:#x} reserved_bytes=0x10000 protected=1 iso=1 compressed=1"));
+        assert!(lines[i+1].len() < 256);
+    }
+}
