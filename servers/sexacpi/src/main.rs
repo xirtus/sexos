@@ -37,6 +37,7 @@ use sex_pdx::power as w;
 use sex_pdx::serial_println;
 
 mod fadt_check;
+mod gpu_branch_inputs;
 mod laptop;
 mod touchpad;
 mod wmi;
@@ -457,6 +458,7 @@ fn acpi_off(aml: &Aml, all: &[AmlName], ours: &[AmlName], dev: &AmlName, log: &m
         let before = resource_on(aml, r);
         serial_println!("[gpu.park] resource={} sta_before={} call_off={}", r, state_label(before), (before != Some(false)) as u8);
         if before == Some(false) { let _ = write!(log, " {}=already_off", r); off += 1; continue; }
+        if r.as_string() == r"\_SB_.PC00.PEG1.PG00" { park_branch_inputs(aml); }
         power_method(aml, r, "_OFF", "park");
         let sta = resource_on(aml, r);
         serial_println!("[gpu.park] resource={} sta_after={}", r, state_label(sta));
@@ -464,6 +466,19 @@ fn acpi_off(aml: &Aml, all: &[AmlName], ours: &[AmlName], dev: &AmlName, log: &m
         if sta != Some(true) { off += 1; }
     }
     off
+}
+fn park_branch_inputs(aml: &Aml) {
+    let inputs = gpu_branch_inputs::sample(
+        |path| aml.namespace.lock().get(name(path)?).ok(),
+        |address| {
+            spend(1);
+            let reply = w::call4(w::FW_MEM, address, 2, 0);
+            (reply[0] == w::OK).then_some(reply[1] as u16)
+        },
+    );
+    if let Some(inputs) = inputs {
+        serial_println!("[gpu.park] tdgc={} dgcx={} osys={:?}", inputs.tdgc, inputs.dgcx, inputs.osys);
+    }
 }
 fn state_label(state: Option<bool>) -> &'static str {
     match state { Some(true) => "1", Some(false) => "0", None => "unknown" }

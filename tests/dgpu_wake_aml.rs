@@ -11,6 +11,9 @@ macro_rules! serial_println {
 fn resources(_: &Aml, dev: &AmlName) -> Vec<AmlName> {
     if *dev == "PEG1" { vec!["PG00"] } else { vec![] }
 }
+trait PathString { fn as_string(&self) -> String; }
+impl PathString for AmlName { fn as_string(&self) -> String { self.to_string() } }
+fn park_branch_inputs(_: &Aml) { panic!("test names are not the x17 resource") }
 fn needed_elsewhere(_: &Aml, _: &[AmlName], _: &[AmlName], _: &AmlName) -> bool { false }
 thread_local! { static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 fn resource_on(aml: &Aml, _: &AmlName) -> Option<bool> {
