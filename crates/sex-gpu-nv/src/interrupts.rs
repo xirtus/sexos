@@ -75,9 +75,43 @@ impl<'a> Table<'a> {
         })
     }
 
+    /// The GA104 VFN has eight 32-bit leaves. Require one routable GSP stall
+    /// vector and keep its firmware index distinct from the PCI MSI slot.
+    pub fn ga104_gsp_route(&self) -> Result<Entry, Error> {
+        let mut rows = self.entries().filter(|row| row.engine == Engine::Gsp);
+        let route = rows.next().ok_or(Error::Gsp("missing GSP interrupt table route"))?;
+        if route.stall >= 256 || rows.next().is_some() {
+            return Err(Error::Gsp("invalid GA104 GSP stall route"));
+        }
+        Ok(route)
+    }
+
     /// Start/end pairs in NV2080_INTR_CATEGORY order. 0xff denotes an invalid subtree.
     pub fn subtree_ranges(&self) -> impl ExactSizeIterator<Item = (u8, u8)> + '_ {
         self.subtrees.chunks_exact(2).map(|s| (s[0], s[1]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wr32;
+
+    #[test]
+    fn ga104_route_requires_one_in_range_gsp_stall_vector() {
+        let mut bytes = [0; PARAM_BYTES];
+        let route = |bytes: &[u8]| Table::parse(bytes).unwrap().ga104_gsp_route();
+        assert!(route(&bytes).is_err());
+        wr32(&mut bytes, 0, 1);
+        wr32(&mut bytes, 4, 49);
+        wr32(&mut bytes, 12, 255);
+        assert_eq!(route(&bytes).unwrap().stall, 255);
+        wr32(&mut bytes, 12, 256);
+        assert!(route(&bytes).is_err());
+        wr32(&mut bytes, 12, 255);
+        wr32(&mut bytes, 0, 2);
+        wr32(&mut bytes, 4 + ROW_BYTES, 49);
+        assert!(route(&bytes).is_err());
     }
 }
 
