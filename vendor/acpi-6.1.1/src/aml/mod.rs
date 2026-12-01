@@ -889,12 +889,18 @@ where
                         let timeout = context.next_u16()?;
 
                         // TODO: should we do something with the sync level??
-                        if mutex == self.global_lock_mutex {
-                            self.acquire_global_lock(timeout)?;
+                        let acquired = if mutex == self.global_lock_mutex {
+                            self.acquire_global_lock(timeout)
                         } else {
-                            self.handler.acquire(mutex, timeout)?;
-                        }
-
+                            self.handler.acquire(mutex, timeout)
+                        };
+                        // DefAcquire is a TermArg: Zero on acquisition, Ones on timeout.
+                        let value = match acquired {
+                            Ok(()) => 0,
+                            Err(AmlError::MutexAcquireTimeout) => u64::MAX,
+                            Err(error) => return Err(error),
+                        };
+                        context.contribute_arg(Argument::Object(Object::Integer(value).wrap()));
                         context.retire_op(op);
                     }
                     Opcode::Release => {

@@ -43,7 +43,19 @@ impl acpi::Handler for Host {
     fn stall(&self, _: u64) {}
     fn sleep(&self, _: u64) {}
     fn create_mutex(&self) -> Handle { Handle(1) }
-    fn acquire(&self, _: Handle, _: u16) -> Result<(), AmlError> { Ok(()) }
+    fn acquire(&self, handle: Handle, timeout: u16) -> Result<(), AmlError> {
+        match handle {
+            Handle(20..=22) => {
+                assert_eq!(timeout, 1000);
+                match handle {
+                    Handle(21) => Err(AmlError::MutexAcquireTimeout),
+                    Handle(22) => Err(AmlError::InvalidFieldFlags),
+                    _ => Ok(()),
+                }
+            }
+            _ => Ok(()),
+        }
+    }
     fn release(&self, _: Handle) {}
     fn handle_notify(&self, _: &WrappedObject, value: u64) { NOTIFIED.lock().unwrap().push(value) }
 }
@@ -173,4 +185,28 @@ fn selected_ini_reports_original_calls_and_traversal_skips() {
     drop(ns);
     assert_eq!(aml.initialize_namespace_observing(Some(&target)), Outcome::TraversalError(AmlError::LibUnimplemented));
     assert_eq!(aml.initialize_namespace_observing(Some(&earlier)), Outcome::InvalidStatus);
+}
+
+#[test]
+fn acquire_produces_a_termarg_or_discards_the_statement_result() {
+    use acpi::aml::object::MethodFlags;
+    let path = |s| AmlName::from_str(s).unwrap();
+    let aml = interpreter_with(&[0; 36]);
+    // Store(Acquire(MMUT, 1000), Local0), precisely the x17 MDBG instruction.
+    const STORE: &[u8] = &[0x70, 0x5b, 0x23, b'M', b'M', b'U', b'T', 0xe8, 0x03, 0x60];
+    let method = |body: Vec<u8>| Object::Method { flags: MethodFlags(0), code: body }.wrap();
+    let mut ns = aml.namespace.lock();
+    ns.insert(path(r"\MDBG"), method([STORE, &[0xa4, 0x93, 0x60, 0x00]].concat())).unwrap(); // Return(LEqual(Local0, Zero))
+    ns.insert(path(r"\VALU"), method([STORE, &[0xa4, 0x60]].concat())).unwrap(); // Return(Local0)
+    ns.insert(path(r"\BARE"), method([&STORE[1..9], &[0xa4, 0x01]].concat())).unwrap(); // Acquire(...); Return(One)
+    drop(ns);
+    for (handle, expected) in [(20, 0), (21, u64::MAX)] {
+        aml.namespace.lock().insert(path(r"\MMUT"), Object::Mutex { mutex: Handle(handle), sync_level: 0 }.wrap()).unwrap();
+        for (entry, value) in [(r"\MDBG", if expected == 0 { u64::MAX } else { 0 }), (r"\VALU", expected), (r"\BARE", 1)] {
+            let got = aml.evaluate(path(entry), Vec::new()).unwrap();
+            assert_eq!(got.as_integer(), Ok(value));
+        }
+    }
+    aml.namespace.lock().insert(path(r"\MMUT"), Object::Mutex { mutex: Handle(22), sync_level: 0 }.wrap()).unwrap();
+    assert!(matches!(aml.evaluate(path(r"\VALU"), Vec::new()), Err(AmlError::InvalidFieldFlags)));
 }
