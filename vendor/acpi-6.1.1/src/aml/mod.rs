@@ -2151,27 +2151,16 @@ where
         else {
             return Err(AmlError::LibUnimplemented)
         };
-        let index = index.clone().unwrap_transparent_reference().as_integer()? as usize;
-        let length = length.clone().unwrap_transparent_reference().as_integer()? as usize;
+        let index = usize::try_from(index.clone().unwrap_transparent_reference().as_integer()?).unwrap_or(usize::MAX);
+        let length = usize::try_from(length.clone().unwrap_transparent_reference().as_integer()?).unwrap_or(usize::MAX);
+        let source = source.clone().unwrap_transparent_reference();
 
-        let result = match **source {
-            Object::String(ref string) => {
-                if index >= string.len() {
-                    Object::String(String::new())
-                } else {
-                    let upper = usize::min(index + length, index + string.len());
-                    let chars = &string[index..upper];
-                    Object::String(String::from(chars))
-                }
-            }
-            Object::Buffer(ref buffer) => {
-                if index >= buffer.len() {
-                    Object::Buffer(vec![])
-                } else {
-                    let upper = usize::min(index + length, index + buffer.len());
-                    let bytes = &buffer[index..upper];
-                    Object::Buffer(bytes.to_vec())
-                }
+        let result = match &*source {
+            Object::String(string) => Object::String(string.chars().skip(index).take(length).collect()),
+            Object::Buffer(buffer) => {
+                let start = index.min(buffer.len());
+                let end = start + length.min(buffer.len() - start);
+                Object::Buffer(buffer[start..end].to_vec())
             }
             _ => Err(AmlError::InvalidOperationOnObject { op: Operation::Mid, typ: source.typ() })?,
         }
