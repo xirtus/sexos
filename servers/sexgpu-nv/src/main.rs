@@ -28,6 +28,8 @@ extern crate alloc;
 mod inventory;
 #[cfg(feature = "diagnostic-gsp-reload")]
 mod reload;
+#[cfg(all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-gsp-reload")))]
+mod sysmem_copy;
 
 use alloc::vec::Vec;
 use sex_gpu_nv::boot::{self, Config, Firmware, Memory, Report, Sizes, Step};
@@ -403,43 +405,64 @@ pub extern "C" fn _start() -> ! {
     };
     report_firmware_log_puts(&mem, "init_done");
     let session = rm_bringup(&mut bar0, &mut mem, &report, chip, framebuffer_disjoint.ok());
-    let mut hotplug = report_board_routes(&vbios[..report.vbios_len], chip, &mut bar0);
-    iommu_snapshot("after_rm");
-    #[cfg(feature = "diagnostic-gsp-reload")]
-    if let Some(session) = session {
-        if framebuffer_disjoint != Ok(true) || cfg.system.boot_console.is_none_or(|console| console.bytes() != 0) || chip.chipset != 0x174 || report.boot_fault_seen || report.unloaded_wpr2 {
-            log!("[nvidia.reload] blocked initial_evidence framebuffer_disjoint={:?} boot_fault={}", framebuffer_disjoint, report.boot_fault_seen);
-            let mut session = session;
+    #[cfg(all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-gsp-reload")))]
+    {
+        if let Some((mut session, info)) = session {
+            let result = sysmem_copy::run(
+                &mut session, &mut bar0, &report, chip, &info,
+                id.vendor, id.product, bars, runtime_dma,
+            );
+            match result {
+                Ok(()) => log!("[nvidia.copy.sysmem] complete pool=retained vas=attached"),
+                Err(e) => log!("[nvidia.copy.sysmem] stopped reason={:?} pool=retained", e),
+            }
+        } else {
+            log!("[nvidia.copy.sysmem] unavailable reason=rm_bringup_failed");
+        }
+        park()
+    }
+    #[cfg(all(feature = "diagnostic-sysmem-copy", feature = "diagnostic-gsp-reload"))]
+    log!("[nvidia.copy.sysmem] unavailable reason=conflicting_reload_diagnostic");
+    #[cfg(any(not(feature = "diagnostic-sysmem-copy"), feature = "diagnostic-gsp-reload"))]
+    {
+        let mut hotplug = report_board_routes(&vbios[..report.vbios_len], chip, &mut bar0);
+        iommu_snapshot("after_rm");
+        #[cfg(feature = "diagnostic-gsp-reload")]
+        if let Some((session, _)) = session {
+            if framebuffer_disjoint != Ok(true) || cfg.system.boot_console.is_none_or(|console| console.bytes() != 0) || chip.chipset != 0x174 || report.boot_fault_seen || report.unloaded_wpr2 {
+                log!("[nvidia.reload] blocked initial_evidence framebuffer_disjoint={:?} boot_fault={}", framebuffer_disjoint, report.boot_fault_seen);
+                let mut session = session;
+                serve_rm_events(&mut session, &mut bar0, &mut hotplug);
+            }
+            let (Some(unload), Ok(bios)) = (booter_unload, Vbios::parse(&vbios[..report.vbios_len])) else {
+                log!("[nvidia.reload] blocked missing_authenticated_image_or_vbios");
+                park()
+            };
+            if let Err(e) = reload::unload(session, &mut bar0, chip, baseline, &bios, unload) {
+                log!("[nvidia.reload] stopped reason={:?} pool=retained", e);
+                park()
+            }
+            log!("[nvidia.reload] unloaded pool=retained");
+            let fresh = match boot::boot(&mut bar0, &mut reload::GuardClock(baseline), &cfg, &f, vbios, &mut mem, &mut BootLog { started:sex_pdx::get_ticks() }) {
+                Ok(r) if !r.boot_fault_seen && !r.unloaded_wpr2 => r,
+                result => { log!("[nvidia.reload] stopped fresh_boot={:?} pool=retained",result); park() }
+            };
+            if !reload::quiet(baseline) {log!("[nvidia.reload] stopped fresh_iommu pool=retained"); park()}
+            let Some((mut fresh_session, _)) = rm_bringup(&mut bar0, &mut mem, &fresh, chip, framebuffer_disjoint.ok()) else {park()};
+            if !matches!(fresh_session.poll_events(&mut bar0,&mut reload::GuardClock(baseline),64), Ok(0..=63))
+                || fresh_session.first_fault().is_some() || !reload::quiet(baseline) {
+                log!("[nvidia.reload] stopped fresh_rm_or_iommu pool=retained");
+                park()
+            }
+            log!("[nvidia.reload] complete generations=2 pool=retained");
+            serve_rm_events(&mut fresh_session, &mut bar0, &mut hotplug);
+        }
+        #[cfg(not(feature = "diagnostic-gsp-reload"))]
+        if let Some((mut session, _)) = session {
             serve_rm_events(&mut session, &mut bar0, &mut hotplug);
         }
-        let (Some(unload), Ok(bios)) = (booter_unload, Vbios::parse(&vbios[..report.vbios_len])) else {
-            log!("[nvidia.reload] blocked missing_authenticated_image_or_vbios");
-            park()
-        };
-        if let Err(e) = reload::unload(session, &mut bar0, chip, baseline, &bios, unload) {
-            log!("[nvidia.reload] stopped reason={:?} pool=retained", e);
-            park()
-        }
-        log!("[nvidia.reload] unloaded pool=retained");
-        let fresh = match boot::boot(&mut bar0, &mut reload::GuardClock(baseline), &cfg, &f, vbios, &mut mem, &mut BootLog { started:sex_pdx::get_ticks() }) {
-            Ok(r) if !r.boot_fault_seen && !r.unloaded_wpr2 => r,
-            result => { log!("[nvidia.reload] stopped fresh_boot={:?} pool=retained",result); park() }
-        };
-        if !reload::quiet(baseline) {log!("[nvidia.reload] stopped fresh_iommu pool=retained"); park()}
-        let Some(mut fresh_session) = rm_bringup(&mut bar0, &mut mem, &fresh, chip, framebuffer_disjoint.ok()) else {park()};
-        if !matches!(fresh_session.poll_events(&mut bar0,&mut reload::GuardClock(baseline),64), Ok(0..=63))
-            || fresh_session.first_fault().is_some() || !reload::quiet(baseline) {
-            log!("[nvidia.reload] stopped fresh_rm_or_iommu pool=retained");
-            park()
-        }
-        log!("[nvidia.reload] complete generations=2 pool=retained");
-        serve_rm_events(&mut fresh_session, &mut bar0, &mut hotplug);
+        park()
     }
-    #[cfg(not(feature = "diagnostic-gsp-reload"))]
-    if let Some(mut session) = session {
-        serve_rm_events(&mut session, &mut bar0, &mut hotplug);
-    }
-    park()
 }
 
 fn report_firmware_log_puts(mem: &Memory<'_>, phase: &str) {
@@ -484,7 +507,7 @@ fn report_board_routes(rom: &[u8], chip: Chip, bar0: &mut Bar0) -> Vec<HdmiHotpl
 fn rm_bringup<'m, 'dma>(
     bar0: &mut Bar0, mem: &'m mut Memory<'dma>, report: &Report, chip: Chip,
     boot_framebuffers_disjoint: Option<bool>,
-) -> Option<Session<'m, 'dma>> {
+) -> Option<(Session<'m, 'dma>, rm::StaticInfo)> {
     let mut s = Session::new(mem, report.cmdq_seq, report.app_version);
     let info = match s.static_info(bar0, &mut Tsc) {
         Ok(i) => i,
@@ -618,7 +641,7 @@ fn rm_bringup<'m, 'dma>(
         }
         Err(e) => log!("[nvidia.rm.interrupts] unavailable reason={:?}", e),
     }
-    Some(s)
+    Some((s, info))
 }
 
 fn report_copy_routes(session: &mut Session<'_, '_>, bar0: &mut Bar0, info: &rm::StaticInfo, chip: Chip) {

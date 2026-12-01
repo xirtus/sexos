@@ -9,7 +9,7 @@ use crate::{channel::{CopyChannel, HostChannelReservation}, channel_lifecycle::{
             external_vas::{ExternalVas, TeardownReceipt}, pramin, pte, rm::Session, tlb, Clock, Dma, Error, Mmio};
 
 const PAGE: u64 = PAGE_BYTES as u64;
-const FENCE_TOKEN: u32 = 1;
+pub const FENCE_TOKEN: u32 = 1;
 const RING_ENTRIES: u32 = (PAGE_BYTES / 8) as u32;
 const EVENT_BUDGET: u32 = 16;
 
