@@ -242,6 +242,27 @@ impl Sim {
                         else if self.objects.iter().any(|o| o.0 == object) { 0x35 }
                         else { 0 }
                     }
+                    0xc56f => {
+                        let p = &body[rm::ALLOC_HDR..];
+                        let mut expected = [0u8; 360];
+                        w64(&mut expected, 8, 0x12345000);
+                        for (off, val) in [(16,512),(20,0x201210),(28,0x90f10000),(128,11),(244,20)] {
+                            w32(&mut expected, off, val);
+                        }
+                        for (off, base, size, space, cache) in [
+                            (144,0x2000,4096,2,1),(168,0x4400,512,2,1),
+                            (192,0x2000,512,2,1),(216,0x19000,0x1234,1,0),
+                        ] {
+                            w64(&mut expected, off, base);
+                            w64(&mut expected, off+8, size);
+                            w32(&mut expected, off+16, space);
+                            w32(&mut expected, off+20, cache);
+                        }
+                        assert_eq!(p, expected);
+                        assert_eq!((client,parent,object),(rm::CLIENT,rm::DEVICE,0xf1f0000a));
+                        if !self.objects.contains(&(r32(p,28), rm::FERMI_VASPACE_A)) { 0x1e }
+                        else { 0 }
+                    }
                     _ => 0x56, // NV_ERR_INVALID_CLASS
                 };
                 let status = if known_parent { status } else { 0x1e /* NV_ERR_INVALID_OBJECT_PARENT */ };
@@ -775,4 +796,34 @@ fn allocates_empty_va_space_under_device() {
     });
     result.unwrap();
     assert_eq!(sim.calls, [103, 103, 103, 103, 103, 103, 10]);
+}
+
+#[test]
+fn allocates_copy_channel_with_explicit_backing() {
+    let (result, sim, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+        let mut s = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+        s.open_device(sim, time).unwrap();
+        let mut channel = sex_gpu_nv::channel::CopyChannel {
+            va_space: 0x90f10000, channel_id: 10, runqueue: 1, copy_engine_type: 11,
+            ring_va: 0x12345000..0x12346000, instance_vram: 0x2000..0x3000,
+            userd_vram_page: 0x4000..0x5000, method_dma: 0x19000..0x1a234,
+            reported_method_bytes: 0x1234,
+        };
+        // These ranges are synthetic and only the host queue mock consumes them.
+        unsafe {
+            assert_eq!(s.alloc_copy_channel(sim,time,&channel), Err(Error::Rm {what:0xc56f,status:0x1e}));
+            s.alloc_va_space(sim,time,rm::CLIENT,rm::DEVICE,channel.va_space).unwrap();
+            s.alloc_copy_channel(sim,time,&channel).unwrap();
+            channel.channel_id = 15;
+            assert!(s.alloc_copy_channel(sim,time,&channel).is_err());
+        }
+        channel.channel_id = 10;
+        channel.method_dma.end -= 1;
+        assert!(channel.encode().is_err());
+        channel.method_dma.end += 1;
+        channel.userd_vram_page = channel.instance_vram.clone();
+        assert!(channel.encode().is_err());
+    });
+    result.unwrap();
+    assert_eq!(sim.calls, [103; 6]);
 }
