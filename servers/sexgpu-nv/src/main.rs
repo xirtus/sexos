@@ -408,6 +408,18 @@ fn rm_bringup<'m, 'dma>(
             Err(e) => log!("[nvidia.rm.head_modes] unavailable reason={:?}", e),
         }
     }
+    match s.interrupt_table(bar0, &mut Tsc, &info) {
+        Ok(table) => {
+            use sex_gpu_nv::interrupts::Engine;
+            log!("[nvidia.rm.interrupts] entries={}", table.entries().len());
+            for entry in table.entries() {
+                if matches!(entry.engine, Engine::Other(_)) { continue; }
+                log!("[nvidia.rm.interrupt] engine={:?} idx={} pmc={:#x} stall={:#x} nonstall={:#x}",
+                    entry.engine, entry.engine_idx, entry.pmc_intr_mask, entry.stall, entry.nonstall);
+            }
+        }
+        Err(e) => log!("[nvidia.rm.interrupts] unavailable reason={:?}", e),
+    }
     Some(s)
 }
 
