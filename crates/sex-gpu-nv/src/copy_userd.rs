@@ -38,6 +38,16 @@ impl CopyUserd {
         })
     }
 
+    pub(crate) fn require_fresh(&self, mmio: &mut impl Mmio) -> Result<(), Error> {
+        if self.uncertain { return Err(Error::Gsp("copy notification is uncertain")); }
+        pramin::with_window(mmio, self.slot + GP_GET, |mmio, offset| {
+            if mmio.read(offset) != 0 || mmio.read(offset + (GP_PUT - GP_GET) as u32) != 0 {
+                return Err(Error::Gsp("copy channel is not initially empty"));
+            }
+            Ok(())
+        })
+    }
+
     /// Publish the ring index, verify the coherent readback, then ring the
     /// owned doorbell. A successful return does not attest GPU completion.
     ///

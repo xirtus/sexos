@@ -1207,7 +1207,10 @@ fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
             channel_id: 10, runqueue: 1, engine: 11, copy_object: 0x7777,
         };
         let mut images = [[0; 4096]; 5];
-        let mut probe = unsafe { copy_probe::start(&mut session, sim, time, &mut images, config, dma) }.unwrap();
+        let prepared = unsafe { copy_probe::prepare(&mut session, sim, time, &mut images, config, dma) }.unwrap();
+        assert_eq!(sim.reg(0x180648c), 0, "arming leaves GP_PUT at zero");
+        assert!(!sim.notes.iter().any(|line| line == "copy probe completed"));
+        let mut probe = unsafe { prepared.publish(&mut session, sim, time) }.unwrap();
         assert_eq!(probe.completion(&mut session, sim, time), Ok(Verification::Complete));
         probe.request_stop(&mut session, sim, time).unwrap();
         assert_eq!(probe.completion(&mut session, sim, time), Ok(Verification::Complete));
@@ -1215,6 +1218,34 @@ fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
     result.unwrap();
     assert_eq!(sim.notes.iter().filter(|line| *line == "copy probe completed").count(), 1);
     assert_eq!(sim.lifecycle, [0xa06f0104, 0xa06f0103, 0xc7b5, 0xc36f0108, 0xa06f0103]);
+}
+
+#[test]
+fn refuses_work_after_a_fault_between_channel_setup_and_submission() {
+    use sex_gpu_nv::{copy_dma::SmokeDma, copy_probe};
+    let (result, sim, _, _) = run_with_tail(0, false, Some(0), |sim, time, memory, report, tail| {
+        sim.copy_dma = Some(tail.bus);
+        let (dma, _) = SmokeDma::reserve(tail, 0x1234, 0x400000).unwrap();
+        let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
+        session.open_device(sim, time).unwrap();
+        let config = copy_probe::Config {
+            vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
+            channel_id: 10, runqueue: 1, engine: 11, copy_object: 0x7777,
+        };
+        let mut images = [[0; 4096]; 5];
+        let prepared = unsafe { copy_probe::prepare(&mut session, sim, time, &mut images, config, dma) }.unwrap();
+        sim.gsp_send(rpc::EV_MMU_FAULT_QUEUED, &[]);
+        assert!(matches!(
+            unsafe { prepared.publish(&mut session, sim, time) },
+            Err(copy_probe::Failure {
+                stage: copy_probe::Stage::Ring, error: Error::Gsp("GSP reported a fault during the copy probe"),
+            })
+        ));
+        assert_eq!(sim.reg(0x180648c), 0);
+    });
+    result.unwrap();
+    assert!(!sim.notes.iter().any(|line| line == "copy probe completed"));
+    assert!(sim.objects.contains(&(0xf1f0000a, 0xc56f)));
 }
 
 #[test]

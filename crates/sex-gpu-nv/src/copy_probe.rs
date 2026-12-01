@@ -47,6 +47,41 @@ pub struct Probe<'a> {
     channel: CopyLifecycle<()>,
 }
 
+/// An owned, scheduled channel with a verified empty ring. Holding this
+/// permits observing real RM allocation separately from executing GPU work.
+pub struct Prepared<'a> {
+    probe: Probe<'a>,
+    userd: CopyUserd,
+    token: u32,
+    bounce: u64,
+}
+
+impl<'a> Prepared<'a> {
+    /// Publish the first and only copy batch.
+    ///
+    /// # Safety
+    /// Keep the original device, session and exclusive ownership from
+    /// [`prepare`]. Retain the mappings through verified teardown even if
+    /// publication fails. The MMIO and RM references must identify that lease.
+    pub unsafe fn publish(mut self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
+                          clock: &mut impl Clock) -> Result<Probe<'a>, Failure> {
+        let ring_failure = |error| Failure { stage: Stage::Ring, error };
+        if !fault_free_snapshot(session, io, clock).map_err(ring_failure)? {
+            return Err(ring_failure(Error::Gsp("GSP event backlog before copy publication")));
+        }
+        unsafe { queue_roundtrip(io, &mut self.userd, &mut self.probe.dma, self.token, self.bounce) }
+            .map_err(ring_failure)?;
+        Ok(self.probe)
+    }
+
+    /// Request runlist removal without ever publishing an entry. The backing
+    /// still belongs to the original owner until verified hardware teardown.
+    pub fn request_stop(mut self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
+                        clock: &mut impl Clock) -> Result<(), Error> {
+        self.probe.request_stop(session, io, clock)
+    }
+}
+
 impl Probe<'_> {
     /// Process observed GSP faults before reporting data completion. An empty
     /// queue and a valid fence still leave teardown and fault ordering unproven.
@@ -65,8 +100,8 @@ impl Probe<'_> {
     }
 }
 
-/// Stage private tables, attach a VAS, allocate and arm one copy channel, and
-/// publish the two 64-byte transfers with a fence on the second leg.
+/// Stage private tables, attach a VAS and arm one copy channel. Check its
+/// initial USERD pointers and leave its GPFIFO and doorbell untouched.
 ///
 /// # Safety
 /// Supply the exclusively owned GA104 PF, session and eight-page VRAM lease
@@ -75,12 +110,12 @@ impl Probe<'_> {
 /// method buffer size, and reserve both handles. The backing must remain
 /// pinned and unavailable for reuse even if any operation returns an error.
 /// This function cannot attest DMA quiescence. Do not rerun after uncertainty.
-pub unsafe fn start<'a>(
+pub unsafe fn prepare<'a>(
     session: &mut Session<'_, '_>, io: &mut impl Mmio, clock: &mut impl Clock,
     images: &mut [[u8; PAGE_BYTES]; TABLE_PAGES], config: Config, dma: SmokeDma<'a>,
-) -> Result<Probe<'a>, Failure> {
+) -> Result<Prepared<'a>, Failure> {
     let failure = |stage| move |error| Failure { stage, error };
-    let mut dma = ManuallyDrop::new(dma);
+    let dma = ManuallyDrop::new(dma);
     if config.vram.end.checked_sub(config.vram.start) != Some(COPY_BATCH_BYTES) {
         return Err(failure(Stage::Layout)(Error::Gsp("invalid copy VRAM batch")));
     }
@@ -124,14 +159,25 @@ pub unsafe fn start<'a>(
     let mut channel = unsafe { CopyLifecycle::from_allocated(&plan, config.copy_object, ()) }
         .map_err(|_| failure(Stage::CopyEngine)(Error::Gsp("invalid copy engine handle")))?;
     let token = channel.prepare(session, io, clock).map_err(failure(Stage::CopyEngine))?;
-    let mut userd = unsafe { CopyUserd::new(&plan, token) }.map_err(failure(Stage::Ring))?;
+    let userd = unsafe { CopyUserd::new(&plan, token) }.map_err(failure(Stage::Ring))?;
+    userd.require_fresh(io).map_err(failure(Stage::Ring))?;
     if !fault_free_snapshot(session, io, clock).map_err(failure(Stage::Ring))? {
-        return Err(failure(Stage::Ring)(Error::Gsp("GSP event backlog before copy publication")));
+        return Err(failure(Stage::Ring)(Error::Gsp("GSP event backlog after copy channel setup")));
     }
+    Ok(Prepared { probe: Probe { dma, channel }, userd, token, bounce })
+}
 
-    // SAFETY: the preparation above owns the newly scheduled, empty channel.
-    unsafe { queue_roundtrip(io, &mut userd, &mut dma, token, bounce) }.map_err(failure(Stage::Ring))?;
-    Ok(Probe { dma, channel })
+/// Prepare and immediately submit the two 64-byte copies and a fence.
+///
+/// # Safety
+/// The ownership and backing requirements of [`prepare`] and
+/// [`Prepared::publish`] apply through hardware teardown, including errors.
+pub unsafe fn start<'a>(
+    session: &mut Session<'_, '_>, io: &mut impl Mmio, clock: &mut impl Clock,
+    images: &mut [[u8; PAGE_BYTES]; TABLE_PAGES], config: Config, dma: SmokeDma<'a>,
+) -> Result<Probe<'a>, Failure> {
+    let prepared = unsafe { prepare(session, io, clock, images, config, dma) }?;
+    unsafe { prepared.publish(session, io, clock) }
 }
 
 fn fault_free_snapshot(session: &mut Session<'_, '_>, io: &mut impl Mmio,
@@ -146,10 +192,7 @@ fn fault_free_snapshot(session: &mut Session<'_, '_>, io: &mut impl Mmio,
 unsafe fn queue_roundtrip<M: Mmio>(
     io: &mut M, userd: &mut CopyUserd, dma: &mut SmokeDma<'_>, token: u32, bounce: u64,
 ) -> Result<(), Error> {
-    let get = userd.get(io)?;
-    if get != 0 {
-        return Err(Error::Gsp("copy channel is not initially empty"));
-    }
+    userd.require_fresh(io)?;
     let (source, destination, fence_addr) = dma.transfer_addresses();
     let methods = push::copy_roundtrip(source, bounce, destination, COPY_BYTES as u32, fence_addr, FENCE_TOKEN)
         .ok_or(Error::Gsp("copy roundtrip addresses invalid"))?;
@@ -165,7 +208,7 @@ unsafe fn queue_roundtrip<M: Mmio>(
         slot.copy_from_slice(&word.to_le_bytes());
     }
     let ring_page = unsafe { dma.page_mut(Page::Ring) };
-    let mut port = Port { io, userd, ring_page, get, put: 0, error: None };
+    let mut port = Port { io, userd, ring_page, put: 0, error: None };
     let mut ring = Ring::new(RING_ENTRIES, token).map_err(|_| Error::Gsp("invalid copy GPFIFO"))?;
     match ring.submit_push(&mut port, push_addr, packet.len() as u32) {
         Ok(_) => Ok(()),
@@ -177,7 +220,6 @@ struct Port<'a, M> {
     io: &'a mut M,
     userd: &'a mut CopyUserd,
     ring_page: &'a mut [u8],
-    get: u32,
     put: u32,
     error: Option<Error>,
 }
@@ -189,7 +231,7 @@ impl<M: Mmio> Channel for Port<'_, M> {
     }
     fn read_userd(&self, offset: usize) -> u32 {
         assert_eq!(offset, USERD_GP_GET);
-        self.get
+        0
     }
     fn write_userd(&mut self, offset: usize, value: u32) {
         assert_eq!(offset, USERD_GP_PUT);
