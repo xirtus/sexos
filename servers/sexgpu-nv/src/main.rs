@@ -17,7 +17,8 @@
 //! then `[nvidia.gsp.ready] ...` or `[nvidia.gsp.failed] step=<name> reason=...`.
 //! After that (stage N4c) it asks GSP-RM what it found and opens its own RM objects:
 //! `[nvidia.rm] name="..." vram_mib= ...`, `[nvidia.rm.device]`, `[nvidia.rm.display] heads= ...`,
-//! `[nvidia.rm.ready]`, or `[nvidia.rm.failed] step= reason=`.
+//! `[nvidia.rm.ready]`, or `[nvidia.rm.failed] step= reason=`. An optional
+//! `[nvidia.rm.classes]` receipt records the device classes advertised by RM.
 //! Without a GPU it logs `[sexgpu-nv.idle] gpu=none`. Afterwards it sleeps in
 //! `sys_wait_self` and answers messages with "not yet" (display is stage N5).
 #![no_std]
@@ -275,4 +276,15 @@ fn rm_bringup(bar0: &mut Bar0, mem: &mut Memory, report: &Report) {
         }
     }
     log!("[nvidia.rm.ready] other_events={}", s.other_events);
+
+    // Class presence is a capability receipt. No channel or engine is created.
+    match s.device_classes(bar0, &mut Tsc, rm::CLIENT, rm::DEVICE) {
+        Ok(classes) => {
+            let entries = classes.entries();
+            log!("[nvidia.rm.classes] count={} c56f={} c561={} c6b5={} c7b5={}",
+                entries.len(), entries.contains(&0xc56f) as u8, entries.contains(&0xc561) as u8,
+                entries.contains(&0xc6b5) as u8, entries.contains(&0xc7b5) as u8);
+        }
+        Err(e) => log!("[nvidia.rm.classes] unavailable reason={:?}", e),
+    }
 }
