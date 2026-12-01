@@ -75,7 +75,19 @@ fn reject_unimplemented_requests() {
     }
 }
 
+fn report_producers(session: &Session<'_, '_>, phase: &str) {
+    let first = session.producer_sample();
+    let second = session.producer_sample();
+    log!("[nvidia.gsp.producers] phase={} queues_cmd_put_get_msg_put_get={:?} logs_init_intr_rm={:?} samples_differ={}",
+        phase, first.0, first.1, first != second);
+    if first != second {
+        log!("[nvidia.gsp.producers.second] phase={} queues_cmd_put_get_msg_put_get={:?} logs_init_intr_rm={:?}",
+            phase, second.0, second.1);
+    }
+}
+
 fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0) -> ! {
+    report_producers(session, "idle_start");
     let idle_started = sex_pdx::get_ticks();
     let checkpoints = [(250, "idle_250ms"), (1_000, "idle_1s"), (5_000, "idle_5s")];
     let mut next_checkpoint = 0;
@@ -101,6 +113,7 @@ fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0) -> ! {
         }
         if let Some(&(after, phase)) = checkpoints.get(next_checkpoint) {
             if sex_pdx::get_ticks().wrapping_sub(idle_started) >= after {
+                report_producers(session, phase);
                 iommu_snapshot(phase);
                 next_checkpoint += 1;
             }

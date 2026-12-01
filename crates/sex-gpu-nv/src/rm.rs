@@ -94,6 +94,15 @@ pub struct Session<'m, 'a> {
 }
 
 impl<'m, 'a> Session<'m, 'a> {
+    /// Read the four queue indices and the INIT/INTR/RM log producer words.
+    /// This accesses coherent memory only and never consumes a queue entry.
+    pub fn producer_sample(&self) -> (Result<[u32; 4], Error>, [Option<u64>; 3]) {
+        use crate::libos::log_put;
+        (self.q.indices(self.mem.shm.cpu), [
+            log_put(&self.mem.loginit), log_put(&self.mem.logintr), log_put(&self.mem.logrm),
+        ])
+    }
+
     /// `cmdq_seq` and `app_version` come from the boot's [`crate::boot::Report`].
     /// Construct once for freshly booted queues. Recreating a session over queues
     /// with an outstanding reply cannot reestablish request/reply synchronization.
