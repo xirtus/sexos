@@ -51,12 +51,20 @@ pub(super) struct FlrStatus {
     pub(super) device_capabilities: u32,
     pub(super) device_status: u16,
     pub(super) command: u16,
+    device_control: u16,
 }
 
 impl FlrStatus {
     // PCI_EXP_DEVCAP_FLR and PCI_EXP_DEVSTA_TRPND.
     pub(super) fn supported(&self) -> bool { self.device_capabilities & (1 << 28) != 0 }
     pub(super) fn transaction_pending(&self) -> bool { self.device_status & (1 << 5) != 0 }
+
+    /// Device Control occupies the low half of the config dword. The upper
+    /// half is Device Status, whose error fields are write-one-to-clear.
+    pub(super) fn reset_write(&self) -> Option<u32> {
+        (self.supported() && self.command & (1 << 2) == 0)
+            .then_some(u32::from(self.device_control | 1 << 15))
+    }
 }
 
 pub(super) fn read_flr(
@@ -76,7 +84,8 @@ pub(super) fn read_flr(
     if command_status as u16 == u16::MAX || device_capabilities == u32::MAX || device_status == u16::MAX {
         return Err(Unavailable::ConfigRead);
     }
-    Ok(FlrStatus { capability, device_capabilities, device_status, command: command_status as u16 })
+    Ok(FlrStatus { capability, device_capabilities, device_status, command: command_status as u16,
+        device_control: control_status as u16 })
 }
 
 #[cfg(test)]
@@ -128,6 +137,19 @@ mod tests {
             if count == 0 { GPU } else { u32::MAX }
         };
         assert_eq!(read_flr(GPU, Ok(0x90), read), Err(Unavailable::Identity(u32::MAX)));
+    }
+
+    #[test]
+    fn reset_write_requires_bus_master_disabled_and_preserves_error_status() {
+        let mut space = config();
+        space[0x94 / 4] = 1 << 28;
+        space[0x98 / 4] = 0x000f_1234;
+        assert_eq!(sample(&space).unwrap().reset_write(), Some(0x9234));
+        space[0x04 / 4] |= 1 << 2;
+        assert_eq!(sample(&space).unwrap().reset_write(), None);
+        space[0x04 / 4] &= !(1 << 2);
+        space[0x94 / 4] = 0;
+        assert_eq!(sample(&space).unwrap().reset_write(), None);
     }
 
     #[test]

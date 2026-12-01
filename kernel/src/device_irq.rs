@@ -391,10 +391,10 @@ pub fn reset_begin(pd: u32) -> bool {
     let mut started = false;
     for r in RECORDS.lock().iter().flatten().filter(|r| r.pd == pd && r.pcie != 0) {
         let dev = device(r);
-        // The function must still be the one BOOT leased, and say it can reset itself.
-        if dev.read_u32(0x00) != r.lease.vendor as u32 | (r.lease.device as u32) << 16 { continue; }
-        if dev.read_u32(r.pcie + 4) & 1 << 28 == 0 { continue; }
-        dev.write_u32(r.pcie + 8, dev.read_u32(r.pcie + 8) | 1 << 15);
+        let expected = u32::from(r.lease.vendor) | (u32::from(r.lease.device) << 16);
+        let Ok(status) = crate::pci_flr_receipt::read_flr(expected, Ok(r.pcie), |at| dev.read_u32(at)) else { continue; };
+        let Some(value) = status.reset_write() else { continue; };
+        dev.write_u32(r.pcie + 8, value);
         crate::serial_println!("[device.reset.flr] pd={} {:02x}:{:02x}.{}", pd, r.lease.bus, r.lease.dev, r.lease.func);
         started = true;
     }
