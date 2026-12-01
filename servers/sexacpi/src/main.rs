@@ -467,6 +467,36 @@ fn acpi_off(aml: &Aml, all: &[AmlName], ours: &[AmlName], dev: &AmlName, log: &m
     }
     off
 }
+fn report_pc00_init(outcome: acpi::aml::DeviceInitOutcome) {
+    use acpi::aml::DeviceInitOutcome as Init;
+    let (status, error) = match outcome {
+        Init::Skipped(sta) => {
+            serial_println!("[gpu.park] pc00_ini=skipped sta={:#x}", sta);
+            return;
+        }
+        Init::NotVisited => ("not_visited", None),
+        Init::TraversalError(error) => ("traversal_error", Some(error)),
+        Init::InvalidStatus => ("sta_invalid", None),
+        Init::StatusError(error) => ("sta_error", Some(error)),
+        Init::Absent => ("absent", None),
+        Init::Completed => ("ok", None),
+        Init::MethodError(error) => ("error", Some(error)),
+    };
+    let reason = match error {
+        None => "none",
+        Some(AmlError::UninitializedLogicalOperand { opcode, .. }) => {
+            serial_println!("[gpu.park] pc00_ini={} reason=uninitialized_logical opcode_offset={:#x}", status, opcode);
+            return;
+        }
+        Some(AmlError::ObjectDoesNotExist(_)) => "missing_object",
+        Some(AmlError::InvalidOperationOnObject { .. }) => "invalid_operation",
+        Some(AmlError::NoHandlerForRegionAccess(_)) => "region_handler",
+        Some(AmlError::ObjectNotOfExpectedType { .. }) => "wrong_type",
+        Some(AmlError::LibUnimplemented) => "unimplemented",
+        Some(_) => "other",
+    };
+    serial_println!("[gpu.park] pc00_ini={} reason={}", status, reason);
+}
 fn park_branch_inputs(aml: &Aml) {
     let inputs = gpu_branch_inputs::sample(
         |path| aml.namespace.lock().get(name(path)?).ok(),
@@ -684,7 +714,9 @@ pub extern "C" fn _start() -> ! {
         let ec = laptop::ec_install(aml, &acpi_devices(aml));
         // Interrupts go through the APIC: tell the firmware before _INI runs.
         if let Some(pic) = name("\\_PIC") { let _ = aml.evaluate_if_present(pic, alloc::vec![WrappedObject::new(Object::Integer(1))]); }
-        aml.initialize_namespace();
+        let target = name(r"\_SB_.PC00");
+        let outcome = aml.initialize_namespace_observing(target.as_ref());
+        report_pc00_init(outcome);
         if let Some(dev) = &ec { laptop::ec_connect(aml, dev); }
         let mut s5 = u64::MAX;
         if let Some(o) = eval(aml, &AmlName::root(), "\\_S5", Vec::new()) {

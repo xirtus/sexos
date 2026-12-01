@@ -124,3 +124,53 @@ fn logical_error_identifies_nested_method_and_both_operand_byte_ranges() {
         assert_eq!((right.1, &code[right.0..end]), (rhs_type, rhs));
     }
 }
+
+#[test]
+fn selected_ini_reports_original_calls_and_traversal_skips() {
+    use acpi::aml::{DeviceInitOutcome as Outcome, namespace::NamespaceLevelKind};
+    use std::{cell::Cell, rc::Rc};
+    let path = |s| AmlName::from_str(s).unwrap();
+    let target = path(r"\_SB.PC00");
+    for (status, method, expected, calls) in [
+        (None, None, Outcome::Absent, 0),
+        (None, Some(true), Outcome::Completed, 1),
+        (Some(Ok(15)), Some(false), Outcome::MethodError(AmlError::DivideByZero), 1),
+        (Some(Ok(0)), Some(true), Outcome::Skipped(0), 0),
+        (Some(Err(AmlError::InvalidFieldFlags)), Some(true), Outcome::StatusError(AmlError::InvalidFieldFlags), 0),
+    ] {
+        let aml = interpreter_with(&[0; 36]);
+        let ini_calls = Rc::new(Cell::new(0));
+        let sta_calls = Rc::new(Cell::new(0));
+        let mut ns = aml.namespace.lock();
+        ns.add_level(target.clone(), NamespaceLevelKind::Device).unwrap();
+        let has_status = status.is_some();
+        if let Some(result) = status {
+            let count = sta_calls.clone();
+            ns.insert(path(r"\_SB.PC00._STA"), Object::native_method(0, move |_| {
+                count.set(count.get() + 1);
+                result.clone().map(|v| Object::Integer(v).wrap())
+            }).wrap()).unwrap();
+        }
+        if let Some(succeeds) = method {
+            let count = ini_calls.clone();
+            ns.insert(path(r"\_SB.PC00._INI"), Object::native_method(0, move |_| {
+                count.set(count.get() + 1);
+                if succeeds { Ok(Object::Integer(0).wrap()) } else { Err(AmlError::DivideByZero) }
+            }).wrap()).unwrap();
+        }
+        drop(ns);
+        assert_eq!(aml.initialize_namespace_observing(Some(&target)), expected);
+        assert_eq!(ini_calls.get(), calls);
+        assert_eq!(sta_calls.get(), u32::from(has_status));
+    }
+    let aml = interpreter_with(&[0; 36]);
+    assert_eq!(aml.initialize_namespace_observing(Some(&target)), Outcome::NotVisited);
+    let earlier = path(r"\_SB.AAAA");
+    let mut ns = aml.namespace.lock();
+    ns.add_level(earlier.clone(), NamespaceLevelKind::Device).unwrap();
+    ns.insert(path(r"\_SB.AAAA._STA"), Object::String("bad".into()).wrap()).unwrap();
+    ns.add_level(target.clone(), NamespaceLevelKind::Device).unwrap();
+    drop(ns);
+    assert_eq!(aml.initialize_namespace_observing(Some(&target)), Outcome::TraversalError(AmlError::LibUnimplemented));
+    assert_eq!(aml.initialize_namespace_observing(Some(&earlier)), Outcome::InvalidStatus);
+}

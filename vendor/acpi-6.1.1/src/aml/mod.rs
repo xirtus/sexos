@@ -212,6 +212,12 @@ where
     /// operation region handlers registered. Specifically, it will call relevant `_STA`, `_INI`,
     /// and `_REG` methods.
     pub fn initialize_namespace(&self) {
+        self.initialize_namespace_observing(None);
+    }
+
+    /// Initialize as usual while retaining the original traversal outcome for one device.
+    pub fn initialize_namespace_observing(&self, target: Option<&AmlName>) -> DeviceInitOutcome {
+        let mut observed = DeviceInitOutcome::NotVisited;
         /*
          * This should match the initialization order of ACPICA and uACPI.
          */
@@ -251,23 +257,35 @@ where
                         .evaluate_if_present(AmlName::from_str("_STA").unwrap().resolve(path)?, vec![])
                     {
                         Ok(Some(result)) => {
-                            let Object::Integer(result) = *result else { return Err(AmlError::LibUnimplemented) };
+                            let Object::Integer(result) = *result else {
+                                if target == Some(path) { observed = DeviceInitOutcome::InvalidStatus; }
+                                return Err(AmlError::LibUnimplemented);
+                            };
                             let status = DeviceStatus(result);
-                            status.present() && status.functioning()
+                            let initialize = status.present() && status.functioning();
+                            if !initialize && target == Some(path) { observed = DeviceInitOutcome::Skipped(result); }
+                            initialize
                         }
                         Ok(None) => true,
                         Err(err) => {
                             warn!("Failed to evaluate _STA for device {}: {:?}", path, err);
+                            if target == Some(path) { observed = DeviceInitOutcome::StatusError(err); }
                             false
                         }
                     };
 
                     if should_initialize {
                         num_devices_initialized += 1;
-                        if let Err(err) =
-                            self.evaluate_if_present(AmlName::from_str("_INI").unwrap().resolve(path)?, vec![])
-                        {
+                        let result = self.evaluate_if_present(AmlName::from_str("_INI").unwrap().resolve(path)?, vec![]);
+                        if let Err(err) = &result {
                             warn!("Failed to evaluate _INI for device {}: {:?}", path, err);
+                        }
+                        if target == Some(path) {
+                            observed = match result {
+                                Ok(Some(_)) => DeviceInitOutcome::Completed,
+                                Ok(None) => DeviceInitOutcome::Absent,
+                                Err(err) => DeviceInitOutcome::MethodError(err),
+                            };
                         }
                         Ok(true)
                     } else {
@@ -282,9 +300,11 @@ where
         });
         if let Err(err) = init_status {
             warn!("Error while traversing namespace for devices: {:?}", err);
+            if matches!(observed, DeviceInitOutcome::NotVisited) { observed = DeviceInitOutcome::TraversalError(err); }
         }
 
         info!("Initialized {} devices", num_devices_initialized);
+        observed
     }
 
     pub fn acquire_global_lock(&self, timeout: u16) -> Result<(), AmlError> {
@@ -3425,6 +3445,19 @@ pub enum Operation {
     ResetEvent,
     SignalEvent,
     WaitEvent,
+}
+
+/// What the original namespace traversal observed for one selected device.
+#[derive(Debug, PartialEq)]
+pub enum DeviceInitOutcome {
+    NotVisited,
+    TraversalError(AmlError),
+    Skipped(u64),
+    InvalidStatus,
+    StatusError(AmlError),
+    Absent,
+    Completed,
+    MethodError(AmlError),
 }
 
 #[derive(Clone, PartialEq, Debug)]
