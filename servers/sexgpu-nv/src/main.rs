@@ -362,6 +362,7 @@ fn rm_bringup<'m, 'dma>(
 
 fn report_copy_routes(session: &mut Session<'_, '_>, bar0: &mut Bar0, info: &rm::StaticInfo, chip: Chip) {
     let mut base = 0;
+    let mut caps_routes = [const { None }; 10];
     loop {
         let page = match session.fifo_devices(bar0, &mut Tsc, info, base) {
             Ok(page) => page,
@@ -379,6 +380,8 @@ fn report_copy_routes(session: &mut Session<'_, '_>, bar0: &mut Bar0, info: &rm:
                         route.index, geometry.channels, geometry.channel_ram, geometry.pbdma[0], geometry.pbdma[1]),
                     Err(e) => log!("[nvidia.rm.copy_geometry] ce={} unavailable reason={:?}", route.index, e),
                 }
+                let index = route.index as usize;
+                caps_routes[index] = Some(route);
             }
         }
         let Some(next) = page.next_base() else { break };
@@ -387,5 +390,12 @@ fn report_copy_routes(session: &mut Session<'_, '_>, bar0: &mut Bar0, info: &rm:
     match session.copy_fault_method_buffer_size(bar0, &mut Tsc, info) {
         Ok(bytes) => log!("[nvidia.rm.fifo] method_buffer_bytes={}", bytes),
         Err(e) => log!("[nvidia.rm.fifo] method_buffer_unavailable reason={:?}", e),
+    }
+    for route in caps_routes.iter().flatten() {
+        match session.physical_copy_caps(bar0, &mut Tsc, info, route) {
+            Ok(caps) => log!("[nvidia.rm.copy_caps] ce={} engine={:#x} raw={:02x?} async_sysmem={}",
+                route.index, caps.engine_type, caps.table, caps.supports_async_sysmem_copy() as u8),
+            Err(e) => log!("[nvidia.rm.copy_caps] ce={} unavailable reason={:?}", route.index, e),
+        }
     }
 }
