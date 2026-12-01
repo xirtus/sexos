@@ -463,7 +463,7 @@ fn acpi_off(aml: &Aml, all: &[AmlName], ours: &[AmlName], dev: &AmlName, log: &m
         let sta = resource_on(aml, r);
         serial_println!("[gpu.park] resource={} sta_after={}", r, state_label(sta));
         let _ = write!(log, " {}._OFF sta={}", r, match sta { Some(true) => "1", Some(false) => "0", None => "none" });
-        if sta != Some(true) { off += 1; }
+        if sta == Some(false) { off += 1; }
     }
     off
 }
@@ -588,7 +588,14 @@ fn gpu_off(aml: &Aml, g: &Gpu) -> (Option<AmlName>, Option<AmlName>, bool) {
     };
     let _ = dgpu(w::DGPU_DONE, g.index, off as u64, 1);
     let gone = !answers(g.gpu);
-    let state = if gone { "d3cold" } else if off > 0 { "d3cold_requested" } else { "d3hot" };
+    // A dedicated bridge in D3hot can hide the endpoint even when its
+    // power-resource method failed. Keep that observation distinct from cold.
+    let state = match (gone, off > 0) {
+        (true, true) => "d3cold",
+        (false, true) => "d3cold_requested",
+        (true, false) => "link_inaccessible",
+        (false, false) => "d3hot",
+    };
     serial_println!("[gpu.power] at={} name=\"{}\" action=off state={} gpu_node={} port={} port_node={} resources_off={} config_gone={} steps:{}",
         g.gpu, g.label, state, gpu_node, port, port_node.as_ref().map_or(String::from("kept_on"), |p| p.as_string()), off, gone as u8, log);
     (Some(gpu_node), port_node, gate)
