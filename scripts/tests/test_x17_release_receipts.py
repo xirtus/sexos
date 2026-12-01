@@ -69,6 +69,49 @@ class ReleaseReceiptTests(unittest.TestCase):
                 self.assertEqual([call[0] for call in calls], ['fetch', 'fetch', 'move'])
                 self.assertEqual(calls[-1][-1], '/NVGSP.PAK')
 
+    def test_system_update_requires_a_fresh_reply_before_sending(self):
+        calls = []
+
+        def no_live_reply(command, timeout, **options):
+            calls.append(command)
+            yield from ()
+
+        with patch.dict(receipts.__globals__, {'spindle_receipts': no_live_reply}):
+            with self.assertRaisesRegex(RuntimeError, 'did not confirm'):
+                receipts.__globals__['install_system_release']('127.0.0.1', 8224, 94)
+        self.assertEqual(calls, ['hw boot.kernel_entry'])
+
+    def test_system_update_requires_install_receipt_and_fresh_accepted_boot(self):
+        calls = []
+        replies = iter([
+            '[boot.kernel_entry] tsc=42',
+            'Version 93 is in system slot A',
+            'Version 94 is in system slot B',
+            '[boot.kernel_entry] tsc=42',
+            '[boot.kernel_entry] tsc=43',
+        ])
+
+        def live_receipts(command, timeout, **options):
+            calls.append(command)
+            yield next(replies)
+            if command.startswith('update '):
+                yield next(replies)
+
+        def send(*args):
+            calls.append(args)
+            return SimpleNamespace(returncode=0)
+
+        with patch.dict(receipts.__globals__, {
+            'spindle_receipts': live_receipts,
+            'tether': send,
+            'log_text': lambda: ('[boot.kernel_entry] tsc=43\n'
+                                 '[files.update.healthy] slot=B trial=None version=94 ok=1\n'),
+        }):
+            receipts.__globals__['install_system_release']('127.0.0.1', 8224, 94)
+        self.assertEqual(calls, ['hw boot.kernel_entry', 'update http://127.0.0.1:8224/',
+                                 'hw boot.kernel_entry', ('send', 'restart', '--wait', '0'),
+                                 'hw boot.kernel_entry'])
+
     def test_same_boot_replay_completes_without_resending(self):
         self.check_replay(42, 'Saved 123 bytes')
 

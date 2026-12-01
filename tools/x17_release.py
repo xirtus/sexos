@@ -20,6 +20,7 @@ use the parent build as CI_RUN_ID. Programs and firmware come from that run.
    at most per file). With --fetch-programs, Spindle fetches each file over HTTP and
    checks its byte count before atomically replacing the file in /bin.
 """
+from contextlib import closing
 import argparse, functools, http.server, json, os, re, runpy, shutil, subprocess, sys, tarfile, tempfile, threading, time
 from pathlib import Path
 from urllib.parse import quote
@@ -187,6 +188,54 @@ def spindle_receipts(command, timeout, *, replay=True):
     raise SpindleReceiptTimeout('timed out waiting for the Spindle receipt')
 
 
+def live_spindle_boot():
+    """Get the running kernel's identity from a fresh read-only Spindle reply."""
+    with closing(spindle_receipts('hw boot.kernel_entry', 30, replay=False)) as lines:
+        for line in lines:
+            if match := re.fullmatch(r'\[boot\.kernel_entry\] tsc=(\d+)', line):
+                return match[1]
+    raise RuntimeError('Spindle did not confirm its running boot')
+
+
+def install_system_release(host, port, version):
+    boot = live_spindle_boot()
+    command = f'update http://{host}:{port}/'
+    success = re.compile(rf'Version {version} is in system slot (\w)\b')
+    with closing(spindle_receipts(command, 1800)) as lines:
+        for line in lines:
+            if match := success.match(line):
+                slot = match[1]
+                print(f'[release] {line}', flush=True)
+                break
+            if line.startswith(('Not updated', 'update: ', 'Up to date', 'An update is already running')):
+                raise RuntimeError(f'update failed: {line}')
+        else:
+            raise RuntimeError('no update installation receipt')
+    if live_spindle_boot() != boot:
+        raise RuntimeError('x17 changed boot before the update restart')
+    sent = tether('send', 'restart', '--wait', '0')
+    if sent.returncode:
+        raise RuntimeError(sent.stderr.strip() or 'Spindle restart send failed')
+    print('[release] restarting; waiting for the x17 to come back on the tether', flush=True)
+    accepted = re.compile(rf'^\[files\.update\.healthy\] slot={slot} trial=None version={version} '
+                          r'.*\b(?:ok|unchanged)=1\b', re.M)
+    end = time.monotonic() + 900
+    while time.monotonic() < end:
+        transcript = log_text()
+        accepted_boot = re.search(r'^\[boot\.kernel_entry\] tsc=(\d+)\b', transcript[:8192], re.M)
+        if accepted_boot and accepted_boot[1] != boot and accepted.search(transcript):
+            try:
+                confirmed = live_spindle_boot()
+            except (OSError, RuntimeError):
+                pass  # The socket may still be reconnecting after the reboot.
+            else:
+                if confirmed == accepted_boot[1]:
+                    print(f'[release] version {version} is running and accepted on slot {slot}', flush=True)
+                    return
+        time.sleep(5)
+    raise RuntimeError('version did not come up healthy within 15 minutes')
+
+
 def fetch_exact(url, staging, expected, timeout):
     command = f'fetch {url} {staging}'
     for line in spindle_receipts(command, timeout):
@@ -341,23 +390,13 @@ def main():
         server = http.server.ThreadingHTTPServer(('0.0.0.0', a.port), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
     if not a.skip_update:
-        if not state().get('connected'):
-            sys.exit('[release] the x17 is not on the Spindle tether (tether HOST in Spindle)')
-        since = len(log_text())
-        tether('send', f'update http://{a.host}:{a.port}/')
-        m = wait_log(r'Version \d+ is in system slot \w|Not updated[^\n]*|update: [^\n]*|Up to date[^\n]*', since, 1800)
-        if not m or 'is in system slot' not in m[0]:
-            sys.exit(f'[release] update failed: {m[0] if m else "no answer in 30 minutes"}')
-        print(f'[release] {m[0]}', flush=True)
-        since = len(log_text())
-        tether('send', 'restart')
-        print('[release] restarting; waiting for the x17 to come back on the tether', flush=True)
-        end = time.time() + 900
-        while time.time() < end and not re.search(rf'\[files\.update\.healthy\] slot=\w trial=None version={a.version} ', log_text()):
-            time.sleep(5)
-        if not re.search(rf'\[files\.update\.healthy\] slot=\w trial=None version={a.version} ', log_text()):
-            sys.exit('[release] version did not come up healthy within 15 minutes; the next start falls back by itself')
-        print(f'[release] version {a.version} is running and accepted', flush=True)
+        try:
+            install_system_release(a.host, a.port, a.version)
+        except (OSError, RuntimeError) as error:
+            server.shutdown()
+            server.server_close()
+            shutil.rmtree(work, ignore_errors=True)
+            sys.exit(f'[release] {error}')
 
     if a.nvidia_first:
         try:
