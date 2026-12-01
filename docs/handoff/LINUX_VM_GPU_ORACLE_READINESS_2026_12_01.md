@@ -57,3 +57,19 @@ The existing [Crossdress Linux plan](CROSSDRESS_LINUX_VM_PLAN_2026_11_29.md#L68-
 describes L3 and G1–G3 as future work. Its 2026-11-29 “no real Linux yet”
 snapshot predates the L1 MSR implementation; the L1 ledger is the newer status
 for guest userspace.
+
+## Exact R535 oracle path
+
+An external USB SSD boot of Linux v6.13 Nouveau is the quickest R535 GSP RPC
+oracle to try without changing the internal Void 595 installation. Its GA102
+path selects firmware `535.113.01`, and its R535 driver can log request and
+reply payloads with `nouveau.debug=gsp=trace`. This covers the RPC layer, not
+all BAR MMIO writes or CE pushbuffers. See the upstream
+[firmware selection](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/ga102.c#L152-L182),
+[RPC trace path](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c#L259-L396), and
+[debug option parser](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/core/option.c#L94-L125).
+Use the matching R535 firmware extraction described by
+[NVIDIA](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/main/nouveau/extract-firmware-nouveau.txt).
+An NVIDIA 535.113.01 open-module boot is a second candidate after an isolated
+kernel/module build succeeds; do not assume it will build on Void's current
+Linux 7 kernel.
