@@ -36,6 +36,7 @@ struct Sim {
     /// RM objects GSP-RM holds (handle, class) and every RPC function it answered.
     display_instance: Option<u64>,
     edid_size: u32,
+    display_ip: u32,
     objects: Vec<(u32, u32)>,
     calls: Vec<u32>,
 }
@@ -248,6 +249,11 @@ impl Sim {
                     let p = &mut body[rm::CONTROL_HDR..];
                     w32(p, 0, 0x12345678); w32(p, 4, 0xff); p[8] = 1; w32(p, 12, 4); p[16] = 1; w32(p, 24, 0b1);
                     0
+                } else if cmd == 0x2080_0a4b && object == 0xcaf0_0002 {
+                    assert_eq!(r32(&body, 0), 0xc1e0_0004);
+                    assert_eq!(&body[rm::CONTROL_HDR..], &[0; 4]);
+                    w32(&mut body, rm::CONTROL_HDR, self.display_ip);
+                    0
                 } else if cmd == 0x0080_0292 && self.objects.contains(&(object, rm::NV01_DEVICE_0)) {
                     assert_eq!(r32(&body, 0), rm::CLIENT);
                     assert_eq!(r32(&body, 16), 644);
@@ -440,7 +446,7 @@ fn run_then(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool, after: imp
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse, fail_booter, send_init_done, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, objects: vec![], calls: vec![],
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![],
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -499,7 +505,7 @@ fn refuses_when_wpr2_is_already_set() {
     // Without booter_unload, a stale WPR2 fails at Step::Chip with Error::Wpr2Busy.
     let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(4));
     let f = Firmware { booter_load: &bt, booter_unload: None, bootloader: &bl, gsp: &gsp };
-    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, objects: vec![], calls: vec![] };
+    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![] };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 4096];
     let mut z: Vec<Vec<u8>> = (0..15).map(|_| vec![]).collect();
@@ -523,7 +529,7 @@ fn unloads_stale_wpr2_and_boots() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, objects: vec![], calls: vec![],
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![],
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     sim.regs.insert(regs::PFB_WPR2_ADDR_LO, 0x70000);
@@ -552,7 +558,7 @@ fn fails_when_booter_unload_leaves_wpr2_busy() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![],
         doorbells: 0, fwsec_fuse: 0, fail_booter: true, send_init_done: true, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, objects: vec![], calls: vec![],
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![],
     };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -663,4 +669,42 @@ fn queries_display_common_over_the_rm_queues() {
     });
     boot_result.unwrap();
     assert_eq!(sim.display_instance, Some(0x1_0001_0000));
+}
+
+#[test]
+fn samples_only_present_ga104_heads_before_display_allocation() {
+    use sex_gpu_nv::head_state::HeadModes;
+    let (result, _, _, _) = run_then(0, false, true, |sim, t, mem, rep| {
+        let mut s = rm::Session::new(mem, rep.cmdq_seq, rep.app_version);
+        let info = s.static_info(sim, t).unwrap();
+        let display = s.display_static_info(sim, t, &info).unwrap();
+        let chip = Chip::decode(rep.boot0).unwrap();
+        sim.regs.insert(0x610060, 0b1101);
+        sim.regs.insert(0x610074, 4);
+        sim.regs.insert(0x612078, 0x10); // head 0 sleeping
+        sim.regs.insert(0x612878, u32::MAX); // fused off
+        sim.regs.insert(0x613078, 0x100); // head 2 snoozing
+        sim.regs.insert(0x613878, 0x200); // head 3 awake
+        assert_eq!(s.ga104_head_modes(sim, t, chip, &info, &display).unwrap(), HeadModes {
+            ip_version: 0x04010000, present: 13, sleep: 1, snooze: 4, awake: 8,
+        });
+        for (reg, bad) in [(0x610060, 0), (0x610060, 0x80), (0x610060, u32::MAX),
+                           (0x610074, 2), (0x610074, u32::MAX), (0x613878, 0x300)] {
+            let old = sim.regs.insert(reg, bad).unwrap();
+            assert!(s.ga104_head_modes(sim, t, chip, &info, &display).is_err());
+            sim.regs.insert(reg, old);
+        }
+        sim.regs.insert(0x613078, 0);
+        sim.regs.insert(0x613878, 0);
+        let sleeping = s.ga104_head_modes(sim, t, chip, &info, &display).unwrap();
+        assert_eq!((sleeping.sleep, sleeping.snooze, sleeping.awake), (13, 0, 0));
+        sim.display_ip = 0x0404_0000;
+        assert!(s.ga104_head_modes(sim, t, chip, &info, &display).is_err());
+        let calls = sim.calls.len();
+        let ada = Chip::decode(0x1940_0000).unwrap();
+        assert!(s.ga104_head_modes(sim, t, ada, &info, &display).is_err());
+        assert_eq!(sim.calls.len(), calls);
+        assert!(sim.display_instance.is_none());
+    });
+    result.unwrap();
 }
