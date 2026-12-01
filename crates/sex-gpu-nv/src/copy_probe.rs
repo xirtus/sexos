@@ -247,8 +247,22 @@ pub unsafe fn prepare_coherent<'a>(
     session: &mut Session<'_, '_>, io: &mut impl Mmio, clock: &mut impl Clock,
     config: CoherentConfig, tail: Dma<'a>,
 ) -> Result<Prepared<'a>, Failure> {
+    unsafe { prepare_coherent_seeded(session, io, clock, config, tail, 0xb7) }
+        .map(|(prepared, _)| prepared)
+}
+
+/// Like [`prepare_coherent`], with a seeded payload and the untouched DMA
+/// suffix. The suffix excludes every page reachable by this allocation.
+///
+/// # Safety
+/// The ownership and pinning requirements of [`prepare_coherent`] apply,
+/// including on failure. Never merge the used prefix back into the suffix.
+pub unsafe fn prepare_coherent_seeded<'a>(
+    session: &mut Session<'_, '_>, io: &mut impl Mmio, clock: &mut impl Clock,
+    config: CoherentConfig, tail: Dma<'a>, seed: u8,
+) -> Result<(Prepared<'a>, Dma<'a>), Failure> {
     let failure = |stage| move |error| Failure { stage, error };
-    let (dma, tail) = SmokeDma::reserve(tail, config.method_bytes, config.window)
+    let (dma, tail) = SmokeDma::reserve_seeded(tail, config.method_bytes, config.window, seed)
         .map_err(failure(Stage::Layout))?;
     let dma = ManuallyDrop::new(dma);
     const TABLES_AND_INSTANCE: usize = (TABLE_PAGES + 1) * PAGE_BYTES;
@@ -259,7 +273,8 @@ pub unsafe fn prepare_coherent<'a>(
     let (memory, rest) = tail.cpu.split_at_mut(TABLES_AND_INSTANCE);
     let mut tables = ManuallyDrop::new(Dma::new(memory, tail.bus));
     let userd_io = tail.bus + TABLES_AND_INSTANCE as u64;
-    let mut userd = ManuallyDrop::new(Dma::new(&mut rest[..PAGE_BYTES], userd_io));
+    let (userd_page, unused) = rest.split_at_mut(PAGE_BYTES);
+    let mut userd = ManuallyDrop::new(Dma::new(userd_page, userd_io));
     let instance = userd_io - PAGE;
     let ring = dma.page_va(Page::Ring);
     let plan = CopyChannel {
@@ -278,7 +293,7 @@ pub unsafe fn prepare_coherent<'a>(
     finish_prepare(session, io, clock, PrepareChannel {
         plan, copy_object: config.copy_object, root, dma, userd_dma: Some(userd),
         backing: ProbeBacking::Coherent { _tables_and_instance: tables }, bounce: None,
-    })
+    }).map(|prepared| (prepared, Dma::new(unused, userd_io + PAGE)))
 }
 
 struct PrepareChannel<'a> {

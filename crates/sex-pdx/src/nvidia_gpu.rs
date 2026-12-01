@@ -21,6 +21,52 @@ pub const SLOT: u64 = 16;
 /// The DMA pool: the service's ordinary pool slot.
 pub const SLOT_DMA: u64 = crate::SLOT_DMA_REGION;
 pub const SLOT_FIRMWARE: u64 = 24;
+/// BOOT grants Spindle the control route when the NVIDIA service is present.
+pub const SWEEP_SLOT: u64 = 265;
+pub const SWEEP_OP: u64 = 0x4e56_5301;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SweepRequest {
+    pub sequence: u64,
+    pub seed: u8,
+}
+
+impl SweepRequest {
+    pub fn from_message(message: crate::PdxMessage) -> Option<Self> {
+        if message.type_id != SWEEP_OP || message.arg0 == 0 || message.arg2 != 0
+            || !crate::app_catalog::SPINDLE_TARGETS.contains(&message.caller_pd)
+        {
+            return None;
+        }
+        Some(Self { sequence: message.arg0, seed: u8::try_from(message.arg1).ok()? })
+    }
+
+    pub fn enqueue(self) -> Result<u64, u64> {
+        crate::pdx_call_checked(SWEEP_SLOT, SWEEP_OP, self.sequence, u64::from(self.seed), 0)
+    }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::*;
+
+    #[test]
+    fn only_catalogued_spindle_can_request_a_bounded_seed() {
+        let mut message = crate::PdxMessage {
+            type_id: SWEEP_OP, arg0: 1, arg1: 255, arg2: 0,
+            caller_pd: crate::app_catalog::SPINDLE_TARGETS[0], caller_task: 1,
+        };
+        assert_eq!(SweepRequest::from_message(message), Some(SweepRequest { sequence: 1, seed: 255 }));
+        message.arg1 = 256;
+        assert_eq!(SweepRequest::from_message(message), None);
+        message.arg1 = 255;
+        message.arg2 = 1;
+        assert_eq!(SweepRequest::from_message(message), None);
+        message.arg2 = 0;
+        message.caller_pd = 13;
+        assert_eq!(SweepRequest::from_message(message), None);
+    }
+}
 /// All of BAR0 on Turing to Ada.
 pub const REGISTER_BYTES: u64 = 16 << 20;
 pub const DMA_REGION_ID: u32 = 0x4500;

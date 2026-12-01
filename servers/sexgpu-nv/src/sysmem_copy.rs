@@ -103,76 +103,149 @@ fn select_route(
     Err(Error::Gsp("no qualified asynchronous sysmem copy route"))
 }
 
+const BATCH_PASSES: u16 = 2;
+const EPOCH_PASSES: u16 = 4;
+
+pub(super) struct Sweep<'dma> {
+    tail: Option<Dma<'dma>>,
+    host: HostCopyChannels,
+    next: u16,
+    baseline: Option<VtdFaultCounts>,
+}
+
+impl<'dma> Sweep<'dma> {
+    /// Construct once, before any channel allocations in the exclusive GPU epoch.
+    pub(super) fn new(tail: Dma<'dma>) -> Self {
+        Self { tail: Some(tail), host: unsafe { HostCopyChannels::new() }, next: 0, baseline: None }
+    }
+
+    pub(super) fn can_run_batch(&self) -> bool {
+        self.tail.is_some() && self.next + BATCH_PASSES <= EPOCH_PASSES
+    }
+
+    pub(super) fn run_batch(
+        &mut self, session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report,
+        chip: Chip, info: &StaticInfo, vendor: u16, product: u16, bars: n::Bars, seed: u8,
+    ) -> Result<(), Error> {
+        if !self.can_run_batch() {
+            return Err(Error::Gsp("copy sweep budget exhausted or prior result uncertain"));
+        }
+        self.run_payloads(session, bar0, report, chip, info, vendor, product, bars, &[seed, seed ^ 0xff])
+    }
+
+    fn run_payloads(
+        &mut self, session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report,
+        chip: Chip, info: &StaticInfo, vendor: u16, product: u16, bars: n::Bars, payloads: &[u8],
+    ) -> Result<(), Error> {
+        // Do not restore the suffix on any error. The underlying BOOT lease
+        // stays held, including any prefixes used by previous passes.
+        let tail = self.tail.take().ok_or(Error::Gsp("missing copy sweep tail"))?;
+        self.tail = Some(self.execute_batch(session, bar0, report, chip, info, vendor, product, bars, tail, payloads)?);
+        Ok(())
+    }
+
+    fn execute_batch(
+        &mut self, session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report,
+        chip: Chip, info: &StaticInfo, vendor: u16, product: u16, bars: n::Bars,
+        mut tail: Dma<'dma>, payloads: &[u8],
+    ) -> Result<Dma<'dma>, Error> {
+        let lease = device::at_slot(n::SLOT).ok_or(Error::Gsp("missing NVIDIA BOOT PCI lease"))?;
+        if vendor != 0x10de || !sex_gpu_nv::chip::GA104_LAPTOP_IDS.contains(&product)
+            || lease.vendor != vendor || lease.device != product || lease.class >> 16 != 3
+            || lease.bus != bars.bus || (lease.dev << 3 | lease.func) != bars.devfn
+            || chip.chipset != 0x174 || report.chipset != chip.chipset || report.boot0 != chip.boot0
+            || bar0.read(sex_gpu_nv::regs::PMC_BOOT_0) != chip.boot0
+            || boot::FW_VERSION != "535.113.01" || !report.init_done || report.unloaded_wpr2
+            || report.boot_fault_seen || session.first_fault().is_some()
+            || !info.vbios_valid || info.fb_length != report.fb_size
+        {
+            return Err(Error::Gsp("unqualified fresh GA104/R535 identity or prior firmware fault"));
+        }
+
+        let baseline = match self.baseline {
+            Some(existing) => existing,
+            None => {
+                let initial = snapshot()?;
+                self.baseline = Some(initial);
+                initial
+            }
+        };
+        let mut clock = GuardClock(baseline);
+        let start = sex_pdx::get_ticks();
+        loop {
+            check_events(session, bar0, &mut clock)?;
+            if sex_pdx::get_ticks().wrapping_sub(start) >= QUIET_MS { break; }
+            clock.pause()?;
+        }
+        log!("[nvidia.copy.sysmem] vtd did={} stable_drained={} classified_zero={} quiet_ms={}",
+            baseline.domain, baseline.drained, baseline.page_zero_reads, QUIET_MS);
+
+        let classes = session.device_classes(bar0, &mut clock, rm::CLIENT, rm::DEVICE)?;
+        if !classes.entries().contains(&0xc56f) || !classes.entries().contains(&0xc7b5) {
+            return Err(Error::Gsp("R535 did not report both C56F and C7B5"));
+        }
+        let route = select_route(session, bar0, &mut clock, info, chip)?;
+        let method_bytes = session.copy_fault_method_buffer_size(bar0, &mut clock, info)?;
+        if method_bytes == 0 {
+            return Err(Error::Gsp("R535 returned an empty copy method buffer"));
+        }
+
+        for &payload_seed in payloads {
+            // A later run cannot reuse any USERD key, handle or DMA prefix.
+            tail = run_pass(session, bar0, &mut clock, chip, &route, &mut self.host,
+                self.next, method_bytes, tail, payload_seed)?;
+            self.next += 1;
+        }
+        Ok(tail)
+    }
+}
+
+/// The original boot-time diagnostic submits exactly once.
+#[cfg(not(feature = "diagnostic-sysmem-sweep"))]
 pub(super) fn run(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip, info: &StaticInfo,
     vendor: u16, product: u16, bars: n::Bars, tail: Dma<'_>,
 ) -> Result<(), Error> {
-    let lease = device::at_slot(n::SLOT).ok_or(Error::Gsp("missing NVIDIA BOOT PCI lease"))?;
-    if vendor != 0x10de || !sex_gpu_nv::chip::GA104_LAPTOP_IDS.contains(&product)
-        || lease.vendor != vendor || lease.device != product || lease.class >> 16 != 3
-        || lease.bus != bars.bus || (lease.dev << 3 | lease.func) != bars.devfn
-        || chip.chipset != 0x174 || report.chipset != chip.chipset || report.boot0 != chip.boot0
-        || bar0.read(sex_gpu_nv::regs::PMC_BOOT_0) != chip.boot0
-        || boot::FW_VERSION != "535.113.01" || !report.init_done || report.unloaded_wpr2
-        || report.boot_fault_seen || session.first_fault().is_some()
-        || !info.vbios_valid || info.fb_length != report.fb_size
-    {
-        return Err(Error::Gsp("unqualified fresh GA104/R535 identity or prior firmware fault"));
-    }
+    Sweep::new(tail).run_payloads(session, bar0, report, chip, info, vendor, product, bars, &[0xb7])
+}
 
-    let baseline = snapshot()?;
-    let mut clock = GuardClock(baseline);
-    let start = sex_pdx::get_ticks();
-    loop {
-        check_events(session, bar0, &mut clock)?;
-        if sex_pdx::get_ticks().wrapping_sub(start) >= QUIET_MS { break; }
-        clock.pause()?;
-    }
-    log!("[nvidia.copy.sysmem] vtd did={} stable_drained={} classified_zero={} quiet_ms={}",
-        baseline.domain, baseline.drained, baseline.page_zero_reads, QUIET_MS);
-
-    let classes = session.device_classes(bar0, &mut clock, rm::CLIENT, rm::DEVICE)?;
-    if !classes.entries().contains(&0xc56f) || !classes.entries().contains(&0xc7b5) {
-        return Err(Error::Gsp("R535 did not report both C56F and C7B5"));
-    }
-    let route = select_route(session, bar0, &mut clock, info, chip)?;
-    let method_bytes = session.copy_fault_method_buffer_size(bar0, &mut clock, info)?;
-    if method_bytes == 0 {
-        return Err(Error::Gsp("R535 returned an empty copy method buffer"));
-    }
-
+fn run_pass<'dma>(
+    session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
+    chip: Chip, route: &CopyRoute, host: &mut HostCopyChannels, ordinal: u16, method_bytes: u32,
+    tail: Dma<'dma>, seed: u8,
+) -> Result<Dma<'dma>, Error> {
     // Nouveau v6.13 creates an empty host USERD-page allocator and chooses
-    // its first key. This sole BOOT service has not allocated any channels.
+    // unused keys sequentially. The allocator retains every used key.
     // A live CHRAM record is a veto; the fixed C56F allocation is the grant.
-    const CHID: u16 = 0;
-    if route.ga104_channel_state(bar0, chip, CHID)? != 0 {
-        return Err(Error::Gsp("first host channel ID has nonzero CHRAM"));
+    let chid = ordinal * 8; // first slot of each exclusive USERD page key
+    if route.ga104_channel_state(bar0, chip, chid)? != 0 {
+        return Err(Error::Gsp("candidate host channel ID has nonzero CHRAM"));
     }
-    let mut host = unsafe { HostCopyChannels::new() };
-    let channel = host.reserve(bar0, chip, &route, CHID)?;
+    let channel = host.reserve(bar0, chip, route, chid)?;
     // R535 alloc_channel.h: a standalone C56F uses the default runqueue.
     let config = CoherentConfig {
-        vaspace: 0x90fe_0002, channel, runqueue: 0, copy_object: 0x0000_7777,
-        method_bytes, window: 0x0040_0000,
+        vaspace: 0x90fe_0002 + u32::from(ordinal), channel, runqueue: 0,
+        copy_object: 0x0000_7777 + u32::from(ordinal),
+        method_bytes, window: 0x0040_0000 + u64::from(ordinal) * sex_gpu_nv::copy_vm::WINDOW_BYTES,
     };
-    check_events(session, bar0, &mut clock)?;
-    log!("[nvidia.copy.sysmem] prepare ce={} runlist={} chid={} runqueue=0 method_bytes={} tail_bytes={}",
-        route.index, route.runlist, CHID, method_bytes, tail.len());
+    check_events(session, bar0, clock)?;
+    log!("[nvidia.copy.sysmem] prepare pass={} ce={} runlist={} chid={} seed={:#x} runqueue=0 method_bytes={} tail_bytes={}",
+        ordinal, route.index, route.runlist, chid, seed, method_bytes, tail.len());
 
     // _start carves this exclusive coherent tail from the held BOOT DMA
     // region. Both this path and any asynchronous timeout retain the pool.
-    let prepared = unsafe { copy_probe::prepare_coherent(session, bar0, &mut clock, config, tail) }
+    let (prepared, unused) = unsafe { copy_probe::prepare_coherent_seeded(session, bar0, clock, config, tail, seed) }
         .map_err(|failure| {
             log!("[nvidia.copy.sysmem] prepare_failed stage={:?} reason={:?}", failure.stage, failure.error);
             failure.error
         })?;
-    check_events(session, bar0, &mut clock)?;
-    let probe = unsafe { prepared.publish(session, bar0, &mut clock) }.map_err(|failure| failure.error)?;
-    log!("[nvidia.copy.sysmem] submitted ce={} chid={} entries=1 bytes={}", route.index, CHID, COPY_BYTES);
+    check_events(session, bar0, clock)?;
+    let probe = unsafe { prepared.publish(session, bar0, clock) }.map_err(|failure| failure.error)?;
+    log!("[nvidia.copy.sysmem] submitted ce={} chid={} entries=1 bytes={}", route.index, chid, COPY_BYTES);
     let start = sex_pdx::get_ticks();
     loop {
         clock.check()?;
-        match probe.completion(session, bar0, &mut clock)? {
+        match probe.completion(session, bar0, clock)? {
             Verification::Complete => break,
             Verification::DataMismatch => return Err(Error::Gsp("coherent copy data mismatch")),
             Verification::GuardChanged => return Err(Error::Gsp("coherent copy changed guard bytes")),
@@ -186,16 +259,16 @@ pub(super) fn run(
     clock.check()?;
     log!("[nvidia.copy.sysmem] fence gp_get=1 gp_put=1 value={:#x} bytes={} guards=verified",
         copy_probe::FENCE_TOKEN, COPY_BYTES);
-    let retired = unsafe { probe.request_completed_retirement(session, bar0, &mut clock) }?;
+    let retired = unsafe { probe.request_completed_retirement(session, bar0, clock) }?;
     log!("[nvidia.copy.sysmem] stop cmd=0xa06f0112 b_immediate=0 ack=ok close={:?}", retired.channel_close);
 
     // The STOP/FREE receipt is not proof of a drained PCIe fabric. Leave
     // VAS, USERD, PDB and all DMA memory held even on success.
     let stop = sex_pdx::get_ticks();
     loop {
-        check_events(session, bar0, &mut clock)?;
+        check_events(session, bar0, clock)?;
         if sex_pdx::get_ticks().wrapping_sub(stop) >= QUIET_MS { break; }
         clock.pause()?;
     }
-    Ok(())
+    Ok(unused)
 }

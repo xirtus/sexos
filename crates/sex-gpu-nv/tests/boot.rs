@@ -1791,7 +1791,9 @@ fn prepares_completes_and_retires_a_copy_backed_entirely_by_coherent_dma() {
                 vaspace: 0x90fe0002, channel: reserve_mock_copy_channel(sim),
                 runqueue: 1, copy_object: 0x7777, method_bytes: 0x1234, window: 0x400000,
             };
-            let prepared = unsafe { copy_probe::prepare_coherent(&mut session, sim, time, config, tail) };
+            let base = tail.bus;
+            let len = tail.len();
+            let prepared = unsafe { copy_probe::prepare_coherent_seeded(&mut session, sim, time, config, tail, 0xe3) };
             if reject {
                 let error = if failure == 113 { Error::Rm { what: 0xc56f, status: 0x35 } }
                     else { Error::Gsp("unexpected coherent channel backing reply") };
@@ -1801,7 +1803,9 @@ fn prepares_completes_and_retires_a_copy_backed_entirely_by_coherent_dma() {
                 return;
             }
             assert!(!sim.notes.iter().any(|line| line == "coherent copy completed"));
-            let probe = unsafe { prepared.unwrap().publish(&mut session, sim, time) }.unwrap();
+            let (prepared, unused) = prepared.unwrap();
+            assert_eq!((unused.bus, unused.len()), (base + 0xe000, len - 0xe000));
+            let probe = unsafe { prepared.publish(&mut session, sim, time) }.unwrap();
             assert_eq!(probe.completion(&mut session, sim, time), Ok(Verification::Complete));
             let mut retired = unsafe { probe.request_completed_retirement(&mut session, sim, time) }.unwrap();
             // Sim independently verifies all accesses synchronous and drained.

@@ -42,12 +42,21 @@ pub struct SmokeDma<'a> {
     data: Dma<'a>,
     method: Dma<'a>,
     window: u64,
+    seed: u8,
 }
 
 impl<'a> SmokeDma<'a> {
     /// Split the unused post-boot region into five exclusive pages and the
     /// exact-size coherent fault method buffer reported by GSP-RM.
     pub fn reserve(tail: Dma<'a>, method_bytes: u32, window: u64) -> Result<(Self, Dma<'a>), Error> {
+        Self::reserve_seeded(tail, method_bytes, window, 0xb7)
+    }
+
+    /// The diagnostic payload is byte i multiplied by 53 modulo 256,
+    /// XORed with the seed. The verifier checks both original and copied bytes.
+    pub(crate) fn reserve_seeded(tail: Dma<'a>, method_bytes: u32, window: u64, seed: u8)
+        -> Result<(Self, Dma<'a>), Error>
+    {
         if window == 0 || window >= 1 << 40 || window % copy_vm::WINDOW_BYTES != 0 {
             return Err(Error::Gsp("invalid copy DMA virtual window"));
         }
@@ -71,9 +80,9 @@ impl<'a> SmokeDma<'a> {
         method_pages.fill(0);
         data[Page::Source.offset()..Page::Source.offset() + PAGE].fill(SOURCE_GUARD);
         data[Page::Destination.offset()..Page::Destination.offset() + PAGE].fill(DESTINATION_GUARD);
-        for (i, byte) in data[DATA_OFFSET..END].iter_mut().enumerate() { *byte = pattern(i); }
+        for (i, byte) in data[DATA_OFFSET..END].iter_mut().enumerate() { *byte = pattern(i, seed); }
         let method = Dma::new(&mut method_pages[..method_bytes], bus + data_bytes as u64);
-        Ok((Self { data: Dma::new(data, bus), method, window }, Dma::new(unused, bus + needed as u64)))
+        Ok((Self { data: Dma::new(data, bus), method, window, seed }, Dma::new(unused, bus + needed as u64)))
     }
 
     pub fn method_range(&self) -> Range<u64> {
@@ -125,7 +134,7 @@ impl<'a> SmokeDma<'a> {
             let src = unsafe { addr.add(Page::Source.offset() + offset).read_volatile() };
             let dst = unsafe { addr.add(Page::Destination.offset() + offset).read_volatile() };
             if (DATA_OFFSET..END).contains(&offset) {
-                let expected = pattern(offset - DATA_OFFSET);
+                let expected = pattern(offset - DATA_OFFSET, self.seed);
                 if src != expected || dst != expected { return Verification::DataMismatch; }
             } else if src != SOURCE_GUARD || dst != DESTINATION_GUARD {
                 return Verification::GuardChanged;
@@ -135,4 +144,29 @@ impl<'a> SmokeDma<'a> {
     }
 }
 
-fn pattern(index: usize) -> u8 { (index as u8).wrapping_mul(53) ^ 0xb7 }
+fn pattern(index: usize, seed: u8) -> u8 { (index as u8).wrapping_mul(53) ^ seed }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_distinct_seeded_payloads_only_match_their_own_backing() {
+        let bus = 0x5000_0000;
+        let mut arena = [0xcc; 12 * PAGE];
+        let (mut first, rest) = SmokeDma::reserve_seeded(Dma::new(&mut arena, bus), PAGE as u32, 0x40_0000, 0x35).unwrap();
+        let (mut second, rest) = SmokeDma::reserve_seeded(rest, PAGE as u32, 0x60_0000, 0xca).unwrap();
+        assert!(rest.is_empty());
+        let mut first_bytes = [0; COPY_BYTES];
+        first_bytes.copy_from_slice(&unsafe { first.page_mut(Page::Source) }[DATA_OFFSET..END]);
+        for copy in [&mut first, &mut second] {
+            unsafe {
+                copy.page_mut(Page::Fence)[..4].copy_from_slice(&1u32.to_le_bytes());
+                copy.page_mut(Page::Destination)[DATA_OFFSET..END].copy_from_slice(&first_bytes);
+            }
+        }
+        assert_eq!(unsafe { first.verify(1) }, Verification::Complete);
+        assert_eq!(unsafe { second.verify(1) }, Verification::DataMismatch);
+        assert_eq!(second.mappings()[0].page - first.mappings()[0].page, 6 * PAGE as u64);
+    }
+}

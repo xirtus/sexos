@@ -1010,6 +1010,14 @@ pub fn init() {
         pd.grant_capability(sex_pdx::app_lifecycle::SELF_CATALOG_SLOT as u64,crate::capability::CapabilityData::AppLifecycle(
             crate::app_resource_state::LifecycleGrant{target_pd:id,task_id:unsafe{(*task).id},holder_pd:id,rights:crate::app_resource_state::QUERY,ack_bit:0}));
     }
+    if sexgpu_id != 0 {
+        let slot = sex_pdx::nvidia_gpu::SWEEP_SLOT;
+        for id in sex_pdx::app_catalog::SPINDLE_TARGETS {
+            let Some(pd) = crate::ipc::DOMAIN_REGISTRY.get(id) else { continue };
+            assert!(pd.find_capability(slot as u32).is_none(), "BOOT_NVIDIA_SWEEP_SLOT_COLLISION");
+            pd.grant_capability(slot, crate::capability::CapabilityData::Domain(sexgpu_id));
+        }
+    }
     // All plans describe actual catalog Browsers. Preflight all slots before writing.
     assert_eq!(crate::ipc::BOOT_PHASE.load(core::sync::atomic::Ordering::Acquire),crate::ipc::BootPhase::RegistryBuild as u8,"BOOT_SOURCE_GENESIS_PHASE");
     assert_eq!(sexnet_id,13,"BOOT_SOURCE_HOLDER");

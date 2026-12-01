@@ -7,6 +7,7 @@
 
 use crate::sweep_math::{decikelvin_to_celsius_tenths, parse_profile_name};
 use crate::Scrollback;
+use core::sync::atomic::{AtomicU64, Ordering};
 use sex_pdx::power as p;
 
 struct Text {
@@ -173,18 +174,45 @@ pub fn fan_command(sb: &mut Scrollback) {
 pub fn gpu_command(args: &[u8], sb: &mut Scrollback) {
     let mut words = args.split(|b| *b == b' ').filter(|w| !w.is_empty());
     let (Some(b"nvidia"), what) = (words.next(), words.next()) else {
-        sb.push(b"Usage: gpu nvidia on|off|status");
+        sb.push(b"Usage: gpu nvidia on|off|status|sweep [0-255]|sweep-status");
         return;
     };
     let value = match what {
         Some(b"on") => p::DGPU_ON,
         Some(b"off") => p::DGPU_OFF,
+        Some(b"sweep") => {
+            let seed = match words.next() {
+                None => Some(0),
+                Some(value) => core::str::from_utf8(value).ok().and_then(|value| value.parse::<u8>().ok()),
+            };
+            let Some(seed) = seed.filter(|_| words.next().is_none()) else {
+                sb.push(b"Usage: gpu nvidia sweep [0-255]");
+                return;
+            };
+            static NEXT_SWEEP: AtomicU64 = AtomicU64::new(1);
+            NEXT_SWEEP.fetch_max(sex_pdx::get_ticks(), Ordering::Relaxed);
+            let sequence = NEXT_SWEEP.fetch_add(1, Ordering::Relaxed);
+            let request = sex_pdx::nvidia_gpu::SweepRequest { sequence, seed };
+            match request.enqueue() {
+                Ok(_) => say!(sb, "NVIDIA sweep request {} queued. See `gpu nvidia sweep-status`.", sequence),
+                Err(e) => say!(sb, "NVIDIA sweep could not be queued (status={:#x}).", e),
+            }
+            return;
+        }
+        Some(b"sweep-status") => {
+            let before = sb.total_lines;
+            crate::hw_command::newest(b"[nvidia.copy.sweep]", sb);
+            if sb.total_lines == before {
+                sb.push(b"No NVIDIA sweep receipt. Start the NVIDIA sweep test image first.");
+            }
+            return;
+        }
         Some(b"status") | None => {
             crate::hw_command::newest(b"[sexacpi.gpu]", sb);
             crate::hw_command::newest(b"[gpu.power] ", sb);
             return;
         }
-        _ => { sb.push(b"Usage: gpu nvidia on|off|status"); return; }
+        _ => { sb.push(b"Usage: gpu nvidia on|off|status|sweep [0-255]|sweep-status"); return; }
     };
     // Index 0: the first GPU the kernel parked (the x17 has one).
     match p::control(p::CTL_DGPU, value) {

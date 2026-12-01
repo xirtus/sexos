@@ -30,6 +30,8 @@ mod inventory;
 mod reload;
 #[cfg(all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-gsp-reload")))]
 mod sysmem_copy;
+#[cfg(all(feature = "diagnostic-sysmem-sweep", not(feature = "diagnostic-gsp-reload")))]
+mod copy_sweep;
 
 use alloc::vec::Vec;
 use sex_gpu_nv::boot::{self, Config, Firmware, Memory, Report, Sizes, Step};
@@ -405,7 +407,7 @@ pub extern "C" fn _start() -> ! {
     };
     report_firmware_log_puts(&mem, "init_done");
     let session = rm_bringup(&mut bar0, &mut mem, &report, chip, framebuffer_disjoint.ok());
-    #[cfg(all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-gsp-reload")))]
+    #[cfg(all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-sysmem-sweep"), not(feature = "diagnostic-gsp-reload")))]
     {
         if let Some((mut session, info)) = session {
             let result = sysmem_copy::run(
@@ -419,6 +421,15 @@ pub extern "C" fn _start() -> ! {
         } else {
             log!("[nvidia.copy.sysmem] unavailable reason=rm_bringup_failed");
         }
+        park()
+    }
+    #[cfg(all(feature = "diagnostic-sysmem-sweep", not(feature = "diagnostic-gsp-reload")))]
+    {
+        if let Some((mut session, info)) = session {
+            copy_sweep::serve(&mut session, &mut bar0, &report, chip, &info,
+                id.vendor, id.product, bars, runtime_dma);
+        }
+        log!("[nvidia.copy.sweep] unavailable reason=rm_bringup_failed");
         park()
     }
     #[cfg(all(feature = "diagnostic-sysmem-copy", feature = "diagnostic-gsp-reload"))]
