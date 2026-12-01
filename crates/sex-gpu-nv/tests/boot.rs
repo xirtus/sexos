@@ -248,6 +248,16 @@ impl Sim {
                     let p = &mut body[rm::CONTROL_HDR..];
                     w32(p, 0, 0x12345678); w32(p, 4, 0xff); p[8] = 1; w32(p, 12, 4); p[16] = 1; w32(p, 24, 0b1);
                     0
+                } else if cmd == 0x0080_0292 && self.objects.contains(&(object, rm::NV01_DEVICE_0)) {
+                    assert_eq!(r32(&body, 0), rm::CLIENT);
+                    assert_eq!(r32(&body, 16), 644);
+                    let p = &mut body[rm::CONTROL_HDR..];
+                    assert_eq!(p, &[0; 644]);
+                    w32(p, 0, 3);
+                    for (i, class) in [0xc56f, 0xc6b5, 0xc7b5].into_iter().enumerate() {
+                        w32(p, 4 + i * 4, class);
+                    }
+                    0
                 } else if cmd == 0x2080_0a49 && object == 0xcaf0_0002 {
                     assert_eq!(r32(&body, 0), 0xc1e0_0004);
                     let p = &body[rm::CONTROL_HDR..];
@@ -330,6 +340,19 @@ impl Sim {
         let s = self.msg_slot;
         w32(self.bus_mut(shm + l.msgq_off as u64 + 16, 4), 0, s);
     }
+}
+
+#[test]
+fn reads_classes_from_the_allocated_rm_device() {
+    let (boot_result, _, _, _) = run_then(0, false, true, |sim, t, mem, rep| {
+        let mut session = rm::Session::new(mem, rep.cmdq_seq, rep.app_version);
+        session.open_device(sim, t).unwrap();
+        let classes = session.device_classes(sim, t, rm::CLIENT, rm::DEVICE).unwrap();
+        assert_eq!(classes.entries(), &[0xc56f, 0xc6b5, 0xc7b5]);
+        let rejected = session.device_classes(sim, t, rm::CLIENT, rm::SUBDEVICE).unwrap_err();
+        assert_eq!(rejected, Error::Rm { what: 0x0080_0292, status: 0x22 });
+    });
+    boot_result.unwrap();
 }
 
 impl Mmio for Sim {
