@@ -175,6 +175,9 @@ pub struct Config {
 /// Boot milestones and optional observations around firmware-requested work.
 pub trait Log {
     fn step(&mut self, step: Step, r: &Report);
+    /// Observe an existing receive poll without changing the firmware sequence.
+    /// Event checkpoints are taken before processing the received event.
+    fn init_checkpoint(&mut self, _mem: &Memory<'_>, _event: Option<msgq::Rpc>) {}
     /// The result is absent before execution. Afterward it includes the number
     /// of operations executed or the error that stopped the sequencer.
     fn sequencer(&mut self, _msg: &msgq::Rpc, _result: Option<&Result<u32, Error>>) {}
@@ -358,9 +361,13 @@ fn wait_init_done(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, mem: &mut
     let mut q = Queues::new(msgq::shared_layout());
     let resume = sequencer::Resume { libos_bus: mem.libos.bus, app_version };
     let mut saved = [0u32; 8];
-    for _ in 0..cfg.init_polls.max(1) {
+    for poll in 0..cfg.init_polls.max(1) {
+        if poll % 128 == 0 {
+            log.init_checkpoint(mem, None);
+        }
         match q.recv(mem.shm.cpu, mem.scratch)? {
             Some(msg) => {
+                log.init_checkpoint(mem, Some(msg));
                 r.events += 1;
                 if msg.result != 0 {
                     return Err(Error::Rpc { function: msg.function, status: msg.result });

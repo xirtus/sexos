@@ -936,10 +936,15 @@ fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>,
     #[derive(Default)]
     struct ObservedBoot {
         steps: Vec<Step>,
+        checkpoints: Vec<Option<u32>>,
         sequence: Vec<(u32, u32, Option<Result<u32, Error>>)>,
     }
     impl boot::Log for ObservedBoot {
         fn step(&mut self, step: Step, _: &boot::Report) { self.steps.push(step); }
+        fn init_checkpoint(&mut self, mem: &Memory<'_>, event: Option<msgq::Rpc>) {
+            assert!(msgq::Queues::new(msgq::shared_layout()).indices(mem.shm.cpu).is_ok());
+            self.checkpoints.push(event.map(|msg| msg.function));
+        }
         fn sequencer(&mut self, msg: &msgq::Rpc, result: Option<&Result<u32, Error>>) {
             self.sequence.push((msg.function, msg.sequence, result.copied()));
         }
@@ -952,6 +957,10 @@ fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>,
             panic!("expected matching sequencer observations, got {:?}", observed.sequence);
         };
         assert_eq!((*function, *before), (rpc::EV_GSP_RUN_CPU_SEQUENCER, *after_seq));
+        assert_eq!(observed.checkpoints.first(), Some(&None));
+        let events: Vec<_> = observed.checkpoints.iter().flatten().copied().collect();
+        assert_eq!(events.len(), rep.events as usize);
+        assert_eq!(events, [0x100c, rpc::EV_GSP_RUN_CPU_SEQUENCER, rpc::EV_GSP_INIT_DONE]);
         after(&mut sim, &mut t, &mut mem, rep, tail);
     }
     (r, sim, observed.steps, t)

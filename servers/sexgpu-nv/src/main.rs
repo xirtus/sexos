@@ -286,10 +286,38 @@ fn step_line(s: Step, r: &Report) {
     }
 }
 
-struct BootLog { started: u64 }
+struct BootLog {
+    started: u64,
+    last_faults: Option<u64>,
+    idle_records: u8,
+    event_records: u8,
+}
+
+impl BootLog {
+    fn new(started: u64) -> Self {
+        Self { started, last_faults: None, idle_records: 0, event_records: 0 }
+    }
+}
 
 impl boot::Log for BootLog {
     fn step(&mut self, step: Step, report: &Report) { step_line(step, report); }
+
+    fn init_checkpoint(&mut self, mem: &Memory<'_>, event: Option<sex_gpu_nv::msgq::Rpc>) {
+        let records = if event.is_some() { &mut self.event_records } else { &mut self.idle_records };
+        if *records >= 16 { return; }
+        let Ok(faults) = sex_pdx::dma_lend::vtd_fault_counts() else { return; };
+        if event.is_none() {
+            if self.last_faults == Some(faults.drained) { return; }
+            self.last_faults = Some(faults.drained);
+        }
+        *records += 1;
+        use sex_gpu_nv::{libos::log_put, msgq};
+        let queues = msgq::Queues::new(msgq::shared_layout()).indices(mem.shm.cpu);
+        let puts = [log_put(&mem.loginit), log_put(&mem.logintr), log_put(&mem.logrm)];
+        log!("[nvidia.gsp.dma_onset] ms={} event={:?} seq={:?} did={} drained={} zero={} queues={:?} log_put={:?}",
+            sex_pdx::get_ticks().wrapping_sub(self.started), event.map(|msg| msg.function),
+            event.map(|msg| msg.sequence), faults.domain, faults.drained, faults.page_zero_reads, queues, puts);
+    }
 
     fn sequencer(&mut self, msg: &sex_gpu_nv::msgq::Rpc, result: Option<&Result<u32, sex_gpu_nv::Error>>) {
         let phase = if result.is_some() { "after_sequencer" } else { "before_sequencer" };
@@ -391,7 +419,7 @@ pub extern "C" fn _start() -> ! {
     };
     let vbios: &'static mut [u8] = unsafe { &mut *core::ptr::addr_of_mut!(VBIOS) };
     let started = sex_pdx::get_ticks();
-    let report = match boot::boot(&mut bar0, &mut Tsc, &cfg, &f, vbios, &mut mem, &mut BootLog { started }) {
+    let report = match boot::boot(&mut bar0, &mut Tsc, &cfg, &f, vbios, &mut mem, &mut BootLog::new(started)) {
         Ok(r) => {
             log!("[nvidia.gsp.ready] chipset={:#x} vram_mib={} wpr2_lo={:#x} wpr2_hi={:#x} events={} ms={}", r.chipset, r.fb_size >> 20,
                 r.wpr2_lo, r.wpr2_hi, r.events, sex_pdx::get_ticks() - started);
@@ -454,7 +482,7 @@ pub extern "C" fn _start() -> ! {
                 park()
             }
             log!("[nvidia.reload] unloaded pool=retained");
-            let fresh = match boot::boot(&mut bar0, &mut reload::GuardClock(baseline), &cfg, &f, vbios, &mut mem, &mut BootLog { started:sex_pdx::get_ticks() }) {
+            let fresh = match boot::boot(&mut bar0, &mut reload::GuardClock(baseline), &cfg, &f, vbios, &mut mem, &mut BootLog::new(sex_pdx::get_ticks())) {
                 Ok(r) if !r.boot_fault_seen && !r.unloaded_wpr2 => r,
                 result => { log!("[nvidia.reload] stopped fresh_boot={:?} pool=retained",result); park() }
             };
