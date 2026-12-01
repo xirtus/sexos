@@ -36,3 +36,18 @@ fn reads_only_present_armed_sors_and_checks_head_masks() {
         assert!(modes.armed_sors(&mut invalid).is_err());
     }
 }
+
+#[test]
+fn retains_each_raw_word_on_decode_failure_and_none_on_inventory_failure() {
+    let modes = HeadModes { ip_version: 0x04010000, present: 15, sleep: 15, snooze: 0, awake: 0 };
+    for (caps, raw, expected) in [
+        (0x050f, u32::MAX, [Some(0x208),None,Some(u32::MAX),None]),
+        (0x050f, 0x110, [Some(0x208),None,Some(0x110),None]),
+        (0x051f, 0, [None;4]),
+    ] {
+        let mut reads = [None;4];
+        let mut registers = Registers(caps,0x0404,raw);
+        assert!(modes.armed_sors_observed(&mut registers,|id,val| reads[id]=Some(val)).is_err());
+        assert_eq!(reads,expected);
+    }
+}
