@@ -892,6 +892,32 @@ fn queries_display_common_over_the_rm_queues() {
         assert_eq!((monitor.vendor_str(), monitor.product, monitor.name.as_str()), ("DEL", 0x1234, "Test Monitor"));
         assert_eq!((monitor.extensions, monitor.bad_extensions), (1, 0));
         assert!(!monitor.modes.is_empty());
+        use sex_gpu_nv::scanout::{plan_1080p60, LinearImage, Method};
+        let image = LinearImage { context: 0xbeef, offset: 0x100000000, allocation_bytes: 7680 * 1080, pitch_bytes: 7680 };
+        let plan = plan_1080p60(&monitor, 1, 2, 0xf, 0xff, image).unwrap();
+        let words = |methods: &[Method]| methods.iter().flat_map(|m| m.packet()).collect::<Vec<_>>();
+        assert_eq!(words(&plan.core_setup), [
+            0x41100,1, 0x42464,0x04650898, 0x42468,0x0004002b, 0x4246c,0x002800bf,
+            0x42470,0x0460083f, 0x42474,1, 0x42408,0, 0x4240c,148500000, 0x42428,148500000,
+            0x42430,0x1114, 0x4244c,0x04380780, 0x42458,0x04380780, 0x42404,0xfc000040,
+        ]);
+        assert_eq!(words(&plan.window_setup), [
+            0x40308,1, 0x40224,0x04380780, 0x40228,0, 0x4022c,0xe6, 0x40230,120, 0x40240,0xbeef,
+            0x40260,0x01000000, 0x40290,0, 0x40298,0x04380780, 0x402a4,0x04380780,
+        ]);
+        assert_eq!(words(&plan.window_update), [0x40370,1, 0x40374,4, 0x40200,1]);
+        assert_eq!(words(&plan.core_update), [0x40218,0, 0x4021c,4, 0x40200,1]);
+        for invalid in [LinearImage { context: 0, ..image }, LinearImage { offset: 1, ..image },
+                LinearImage { offset: 1 << 40, ..image }, LinearImage { offset: (1 << 40) - 256, ..image }, LinearImage { allocation_bytes: 256, ..image },
+                LinearImage { pitch_bytes: 7681, ..image }, LinearImage { pitch_bytes: 8192 * 64, ..image }] {
+            assert!(plan_1080p60(&monitor, 1, 2, 0xf, 0xff, invalid).is_err());
+        }
+        for (head, window, heads, windows) in [(1,0,15,255), (0,0,0,255), (0,0,15,0), (255,255,15,255)] {
+            assert!(plan_1080p60(&monitor, head, window, heads, windows, image).is_err());
+        }
+        let mut other = monitor.clone();
+        other.modes.clear();
+        assert!(plan_1080p60(&other, 1, 2, 0xf, 0xff, image).is_err());
         let before_disconnect = sim.calls.len();
         assert!(s.tmds_monitor(sim, t, 1 << 31).unwrap().is_none());
         assert_eq!(sim.calls.len() - before_disconnect, 1);

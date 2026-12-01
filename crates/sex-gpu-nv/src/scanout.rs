@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+//! Offline GA104 C67D/C67E method planning for one unscaled, linear XRGB8888
+//! window at CTA VIC 16. No channel submission, link changes, or memory access.
+use sex_kms::{edid::Edid, mode::cta_vic};
+use crate::Error;
+
+/// A channel method byte offset and its data dword, not BAR0 MMIO.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Method(pub u32, pub u32);
+
+impl Method {
+    /// NVC37B DMA incrementing packet, one dword of method data.
+    pub fn packet(self) -> [u32; 2] { [(1 << 18) | self.0, self.1] }
+}
+
+/// The caller supplies an already bound linear DMA context and the extent of
+/// its scanout allocation, measured from the context origin.
+#[derive(Clone, Copy, Debug)]
+pub struct LinearImage {
+    pub context: u32,
+    pub offset: u64,
+    pub allocation_bytes: u64,
+    pub pitch_bytes: u32,
+}
+
+/// Stage the core and window payloads, then kick window_update before core_update.
+/// A live commit must separately arrange channel ownership, notifier completion,
+/// color/composition state, and the HDMI output before applying these fragments.
+#[derive(Debug)]
+pub struct ScanoutPlan {
+    pub core_setup: [Method; 13],
+    pub window_setup: [Method; 10],
+    pub window_update: [Method; 3],
+    pub core_update: [Method; 3],
+}
+
+fn pair(x: u16, y: u16) -> u32 { u32::from(x) | (u32::from(y) << 16) }
+
+pub fn plan_1080p60(edid: &Edid, head: u8, window: u8, present_heads: u8, present_windows: u32,
+    image: LinearImage) -> Result<ScanoutPlan, Error>
+{
+    let timing = cta_vic(16).unwrap();
+    if !edid.digital || !edid.modes.iter().any(|m| m.same_timing(&timing)) {
+        return Err(Error::Gsp("digital monitor does not advertise 1080p60"));
+    }
+    if window >= 8 || window / 2 != head || present_heads & (1 << head) == 0
+        || present_windows & (1 << window) == 0 {
+        return Err(Error::Gsp("GA104 window/head assignment unavailable"));
+    }
+    let pitch = image.pitch_bytes;
+    if image.context == 0 || pitch < u32::from(timing.hdisplay) * 4 || pitch % 64 != 0
+        || pitch / 64 > 0x1fff || image.offset % 256 != 0 || image.offset >> 8 > u32::MAX as u64 {
+        return Err(Error::Gsp("invalid GA104 linear surface"));
+    }
+    let footprint = u64::from(pitch) * u64::from(timing.vdisplay);
+    if image.allocation_bytes < footprint || image.offset + footprint > 1u64 << 40
+        || image.offset.checked_add(image.allocation_bytes).is_none() {
+        return Err(Error::Gsp("scanout allocation too short or overflowing"));
+    }
+    let head_offset = u32::from(head) * 0x400;
+    let window_offset = u32::from(window) * 0x80;
+    let h = |method, data| Method(method + head_offset, data);
+    let size = pair(timing.hdisplay, timing.vdisplay);
+    let blank_x = timing.htotal - timing.hsync_start - 1;
+    let blank_y = timing.vtotal - timing.vsync_start - 1;
+    let win_mask = 1 << window;
+    let clock_hz = timing.clock_khz * 1000;
+    Ok(ScanoutPlan {
+        core_setup: [
+            Method(0x1000 + window_offset, u32::from(head)), // WINDOW_SET_CONTROL: owner
+            h(0x2064, pair(timing.htotal, timing.vtotal)),
+            h(0x2068, pair(timing.hsync_end - timing.hsync_start - 1, timing.vsync_end - timing.vsync_start - 1)),
+            h(0x206c, pair(blank_x, blank_y)),
+            h(0x2070, pair(blank_x + timing.hdisplay, blank_y + timing.vdisplay)),
+            h(0x2074, 1), h(0x2008, 0), // progressive, no second field
+            h(0x200c, clock_hz), h(0x2028, clock_hz),
+            h(0x2030, 0x1114), // head usage bounds as in headc57d_mode
+            h(0x204c, size), h(0x2058, size), // viewport input/output, 1:1
+            h(0x2004, (0x3f << 26) | (4 << 4)), // no external packet window, RGB 8 bpc, +H/+V
+        ],
+        window_setup: [
+            Method(0x0308, 1), // non-tearing, one refresh
+            Method(0x0224, size), Method(0x0228, 0), Method(0x022c, 0xe6), // X8R8G8B8
+            Method(0x0230, pitch / 64), Method(0x0240, image.context),
+            Method(0x0260, (image.offset >> 8) as u32),
+            Method(0x0290, 0), Method(0x0298, size), Method(0x02a4, size),
+        ],
+        window_update: [Method(0x0370, 1), Method(0x0374, win_mask), Method(0x0200, 1)],
+        core_update: [Method(0x0218, 0), Method(0x021c, win_mask), Method(0x0200, 1)],
+    })
+}
