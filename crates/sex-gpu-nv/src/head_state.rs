@@ -64,6 +64,14 @@ impl HeadModes {
     /// Call after this boot's verified GA104/DISPv0401 head sample. Nouveau
     /// ga102_sor uses gv100_sor_cnt and gv100_sor_state's armed (+0x8000) bank.
     pub fn armed_sors(&self, m: &mut impl Mmio) -> Result<ArmedSors, Error> {
+        self.armed_sors_observed(m, |_, _| {})
+    }
+
+    /// Report raw words only for SORs authorized by the verified inventory.
+    /// Sampling continues across invalid words; any such word rejects the
+    /// entire decoded result. The observer receives no ownership attestation.
+    pub fn armed_sors_observed(&self, m: &mut impl Mmio, mut raw: impl FnMut(usize, u32))
+        -> Result<ArmedSors, Error> {
         if self.ip_version >> 16 != 0x0401 {
             return Err(Error::Gsp("unsupported SOR register layout"));
         }
@@ -79,9 +87,10 @@ impl HeadModes {
         for (id, value) in result.control.iter_mut().enumerate() {
             if present & (1 << id) == 0 { continue; }
             *value = m.read(0x688300 + id as u32 * 0x20);
-            if *value == u32::MAX || *value as u8 & !self.present != 0 {
-                return Err(Error::Gsp("invalid GA104 armed SOR owner mask"));
-            }
+            raw(id, *value);
+        }
+        if result.control.iter().any(|&word| word == u32::MAX || word as u8 & !self.present != 0) {
+            return Err(Error::Gsp("invalid GA104 armed SOR owner mask"));
         }
         Ok(result)
     }

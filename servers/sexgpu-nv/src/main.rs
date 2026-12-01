@@ -435,7 +435,8 @@ fn rm_bringup<'m, 'dma>(
             Ok(modes) => {
                 log!("[nvidia.rm.head_modes] ip={:#x} present={:#x} sleep={:#x} snooze={:#x} awake={:#x}",
                     modes.ip_version, modes.present, modes.sleep, modes.snooze, modes.awake);
-                match modes.armed_sors(bar0) {
+                let mut raw = [None; 4];
+                match modes.armed_sors_observed(bar0, |id, word| raw[id] = Some(word)) {
                     Ok(snapshot) => {
                         for (id, ctrl) in snapshot.control.iter().enumerate() {
                             if snapshot.present & (1 << id) != 0 {
@@ -444,7 +445,16 @@ fn rm_bringup<'m, 'dma>(
                             }
                         }
                     }
-                    Err(e) => log!("[nvidia.display.sor_armed] unavailable reason={:?}", e),
+                    Err(e) => {
+                        log!("[nvidia.display.sor_armed] unavailable reason={:?}", e);
+                        for (id, word) in raw.into_iter().enumerate() {
+                            if let Some(word) = word {
+                                log!("[nvidia.display.sor_raw] id={} reg={:#x} word={:#010x} present_heads={:#x} absent_owner_bits={:#x} all_ones={}",
+                                    id, 0x688300 + id * 0x20, word, modes.present,
+                                    word as u8 & !modes.present, (word == u32::MAX) as u8);
+                            }
+                        }
+                    }
                 }
             }
             Err(e) => log!("[nvidia.rm.head_modes] unavailable reason={:?}", e),
