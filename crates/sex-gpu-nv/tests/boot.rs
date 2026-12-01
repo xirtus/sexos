@@ -831,6 +831,28 @@ fn request_layouts_match_nvidia() {
 }
 
 #[test]
+fn reads_only_bounded_ga104_copy_runlist_geometry() {
+    use sex_gpu_nv::fifo::{CopyRoute, RunlistGeometry};
+    let (r, mut sim, _, _) = run(0, false, true);
+    let chip = Chip::decode(r.unwrap().boot0).unwrap();
+    let route = CopyRoute { index: 0, descriptor: 0x52, runlist: 4, runlist_base: 0x904000 };
+    sim.regs.insert(0x904004, 0x91400b);
+    sim.regs.insert(0x904010, 0x80040800);
+    sim.regs.insert(0x904014, 0x80041000);
+    assert_eq!(route.ga104_geometry(&mut sim, chip), Ok(RunlistGeometry {
+        channels: 2048, channel_ram: 0x914000, pbdma: [Some(0x40800), Some(0x41000)],
+    }));
+    sim.regs.insert(0x904010, 0);
+    assert_eq!(route.ga104_geometry(&mut sim, chip).unwrap().pbdma, [None, Some(0x41000)]);
+    sim.regs.insert(0x904010, 0x80040400); // not a PBDMA register stride
+    assert!(route.ga104_geometry(&mut sim, chip).is_err());
+    sim.regs.insert(0x904004, 0x00ff_f00c); // channel RAM would run out of BAR0
+    assert!(route.ga104_geometry(&mut sim, chip).is_err());
+    let invalid = CopyRoute { runlist_base: u32::MAX, ..route };
+    assert!(invalid.ga104_geometry(&mut sim, chip).is_err());
+}
+
+#[test]
 fn reads_paginated_copy_routes_and_method_buffer_size() {
     use sex_gpu_nv::fifo::CopyRoute;
     let (result, _, _, _) = run_then(0, false, true, |sim, time, memory, report| {

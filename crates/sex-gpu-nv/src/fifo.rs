@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Read-only R535 FIFO inventory, as advertised by the firmware.
 
-use crate::{rd32, Error};
+use crate::{chip::Chip, rd32, Error, Mmio};
 
 pub const DEVICE_TABLE_ENTRIES: u32 = 32;
 pub const DEVICE_TABLE_LIMIT: u32 = 256;
@@ -23,6 +23,53 @@ pub struct CopyRoute {
     pub descriptor: u32,
     pub runlist: u32,
     pub runlist_base: u32,
+}
+
+const BAR0_END: u32 = 0x100_0000;
+const MAX_CHANNELS: u32 = 4096;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RunlistGeometry {
+    pub channels: u32,
+    pub channel_ram: u32,
+    pub pbdma: [Option<u32>; 2],
+}
+
+impl CopyRoute {
+    /// Read GA104's runlist channel geometry and the enabled PBDMA slots.
+    /// These are register locations and capacity, not free channel IDs.
+    pub fn ga104_geometry(&self, mmio: &mut impl Mmio, chip: Chip) -> Result<RunlistGeometry, Error> {
+        let base = self.runlist_base;
+        if chip.chipset != 0x174 || base == 0 || base & 3 != 0 || base > BAR0_END - 0x18 {
+            return Err(Error::Gsp("invalid GA104 runlist base"));
+        }
+        // Nouveau v6.13 ga100_runl_new: channel config at +0x004 and two
+        // PBDMA config words at +0x010/+0x014.
+        let config = mmio.read(base + 0x004);
+        let channels = 1u32 << (config & 0xf);
+        let channel_ram = config & !0xf;
+        if config == u32::MAX || channels > MAX_CHANNELS || channel_ram == 0
+            || channel_ram > BAR0_END - channels * 4 {
+            return Err(Error::Gsp("invalid GA104 channel RAM geometry"));
+        }
+        let mut pbdma = [None; 2];
+        for (index, addr) in pbdma.iter_mut().enumerate() {
+            let value = mmio.read(base + 0x010 + index as u32 * 4);
+            if value == u32::MAX { return Err(Error::Gsp("unreadable GA104 PBDMA config")); }
+            if value & (1 << 31) != 0 {
+                let register = value & 0x03ff_fc00;
+                if !(0x04_0000..BAR0_END).contains(&register)
+                    || (register - 0x04_0000) % 0x800 != 0 {
+                    return Err(Error::Gsp("invalid GA104 PBDMA register"));
+                }
+                *addr = Some(register);
+            }
+        }
+        if pbdma == [None, None] || pbdma[0].is_some() && pbdma[0] == pbdma[1] {
+            return Err(Error::Gsp("invalid GA104 runlist PBDMA slots"));
+        }
+        Ok(RunlistGeometry { channels, channel_ram, pbdma })
+    }
 }
 
 pub struct DevicePage<'a> {

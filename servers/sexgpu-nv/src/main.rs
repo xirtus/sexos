@@ -309,7 +309,7 @@ fn rm_bringup(bar0: &mut Bar0, mem: &mut Memory, report: &Report, chip: Chip) {
         }
         Err(e) => log!("[nvidia.rm.classes] unavailable reason={:?}", e),
     }
-    report_copy_routes(&mut s, bar0, &info);
+    report_copy_routes(&mut s, bar0, &info, chip);
     if chip.chipset == 0x174 {
         match s.ga104_head_modes(bar0, &mut Tsc, chip, &info, &display) {
             Ok(modes) => log!("[nvidia.rm.head_modes] ip={:#x} present={:#x} sleep={:#x} snooze={:#x} awake={:#x}",
@@ -319,7 +319,7 @@ fn rm_bringup(bar0: &mut Bar0, mem: &mut Memory, report: &Report, chip: Chip) {
     }
 }
 
-fn report_copy_routes(session: &mut Session<'_, '_>, bar0: &mut Bar0, info: &rm::StaticInfo) {
+fn report_copy_routes(session: &mut Session<'_, '_>, bar0: &mut Bar0, info: &rm::StaticInfo, chip: Chip) {
     let mut base = 0;
     loop {
         let page = match session.fifo_devices(bar0, &mut Tsc, info, base) {
@@ -332,6 +332,13 @@ fn report_copy_routes(session: &mut Session<'_, '_>, bar0: &mut Bar0, info: &rm:
         for route in page.copy_routes() {
             log!("[nvidia.rm.copy_route] ce={} descriptor={:#x} runlist={} runlist_base={:#x}",
                 route.index, route.descriptor, route.runlist, route.runlist_base);
+            if chip.chipset == 0x174 {
+                match route.ga104_geometry(bar0, chip) {
+                    Ok(geometry) => log!("[nvidia.rm.copy_geometry] ce={} channels={} chram={:#x} pbdma0={:?} pbdma1={:?}",
+                        route.index, geometry.channels, geometry.channel_ram, geometry.pbdma[0], geometry.pbdma[1]),
+                    Err(e) => log!("[nvidia.rm.copy_geometry] ce={} unavailable reason={:?}", route.index, e),
+                }
+            }
         }
         let Some(next) = page.next_base() else { break };
         base = next;
