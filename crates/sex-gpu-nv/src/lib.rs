@@ -56,6 +56,7 @@ pub mod regs;
 pub mod rm;
 pub mod rpc;
 pub mod sequencer;
+pub mod tlb;
 pub mod vbios;
 
 /// 32-bit register access to BAR0 (the 16 MiB register window).
