@@ -539,8 +539,16 @@ fn rm_bringup<'m, 'dma>(
             log!("[nvidia.rm.interrupts] entries={}", table.entries().len());
             if chip.chipset == 0x174 {
                 match table.ga104_gsp_route() {
-                    Ok(route) => log!("[nvidia.irq.gsp] stall={} nonstall={} pmc_mask={:#x}",
-                        route.stall, route.nonstall, route.pmc_intr_mask),
+                    Ok(route) => {
+                        log!("[nvidia.irq.gsp] stall={} nonstall={} pmc_mask={:#x}",
+                            route.stall(), route.nonstall, route.pmc_intr_mask);
+                        match route.observe(bar0) {
+                            Ok(sample) => log!("[nvidia.irq.gsp_state] falcon={:#x} riscv_mask={:#x} vfn_top={:#x} vfn_leaf={:?} message_irq={} routed_pending={}",
+                                sample.falcon_status, sample.riscv_mask, sample.vfn_top,
+                                sample.vfn_leaf, sample.message_irq, sample.routed_pending),
+                            Err(e) => log!("[nvidia.irq.gsp_state] unavailable reason={:?}", e),
+                        }
+                    }
                     Err(e) => log!("[nvidia.irq.gsp] unavailable reason={:?}", e),
                 }
             }
