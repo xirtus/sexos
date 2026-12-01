@@ -259,6 +259,7 @@ pub extern "C" fn _start() -> ! {
         Some(console)
     });
     if boot_console.is_none() { log!("[nvidia.boot_console] inventory=unknown"); }
+    log!("[nvidia.boot_framebuffers] gpu_apertures_disjoint={:?}", n::boot_framebuffers_disjoint(n::SLOT));
 
     // Enable Memory Space decode and Bus Master BEFORE touching BAR0: firmware
     // on Optimus laptops often leaves the dGPU with Memory Decode off.
