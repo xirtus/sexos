@@ -11,6 +11,7 @@ use crate::{channel::CopyChannel, channel_lifecycle::CopyLifecycle,
 const PAGE: u64 = PAGE_BYTES as u64;
 const FENCE_TOKEN: u32 = 1;
 const RING_ENTRIES: u32 = (PAGE_BYTES / 8) as u32;
+const EVENT_BUDGET: u32 = 16;
 
 pub struct Config {
     pub vram: Range<u64>,
@@ -47,9 +48,15 @@ pub struct Probe<'a> {
 }
 
 impl Probe<'_> {
-    pub fn completion(&self) -> Verification {
+    /// Process observed GSP faults before reporting data completion. An empty
+    /// queue and a valid fence still leave teardown and fault ordering unproven.
+    pub fn completion(&self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
+                      clock: &mut impl Clock) -> Result<Verification, Error> {
+        if !fault_free_snapshot(session, io, clock)? {
+            return Ok(Verification::Pending);
+        }
         // SAFETY: the constructor owns this one-shot, zero-initialized fence.
-        unsafe { self.dma.verify(FENCE_TOKEN) }
+        Ok(unsafe { self.dma.verify(FENCE_TOKEN) })
     }
 
     pub fn request_stop(&mut self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
@@ -118,10 +125,22 @@ pub unsafe fn start<'a>(
         .map_err(|_| failure(Stage::CopyEngine)(Error::Gsp("invalid copy engine handle")))?;
     let token = channel.prepare(session, io, clock).map_err(failure(Stage::CopyEngine))?;
     let mut userd = unsafe { CopyUserd::new(&plan, token) }.map_err(failure(Stage::Ring))?;
+    if !fault_free_snapshot(session, io, clock).map_err(failure(Stage::Ring))? {
+        return Err(failure(Stage::Ring)(Error::Gsp("GSP event backlog before copy publication")));
+    }
 
     // SAFETY: the preparation above owns the newly scheduled, empty channel.
     unsafe { queue_roundtrip(io, &mut userd, &mut dma, token, bounce) }.map_err(failure(Stage::Ring))?;
     Ok(Probe { dma, channel })
+}
+
+fn fault_free_snapshot(session: &mut Session<'_, '_>, io: &mut impl Mmio,
+                       clock: &mut impl Clock) -> Result<bool, Error> {
+    let drained = session.poll_events(io, clock, EVENT_BUDGET)?;
+    if session.first_fault().is_some() {
+        return Err(Error::Gsp("GSP reported a fault during the copy probe"));
+    }
+    Ok(drained < EVENT_BUDGET)
 }
 
 unsafe fn queue_roundtrip<M: Mmio>(

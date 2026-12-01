@@ -108,6 +108,47 @@ impl<'m, 'a> Session<'m, 'a> {
     /// implied; the production owner must preserve observations across calls.
     pub fn first_fault(&self) -> Option<FaultNotice> { self.first_fault }
 
+    /// Service a bounded number of unsolicited GSP messages between RPCs.
+    /// Reaching `limit` makes no claim about the rest of the queue. A timeout
+    /// or protocol error leaves the transport unusable until verified reset.
+    pub fn poll_events(&mut self, m: &mut impl Mmio, c: &mut impl Clock, limit: u32) -> Result<u32, Error> {
+        if self.awaiting_reply { return Err(Error::Gsp("previous RPC reply remains outstanding")); }
+        let half = self.mem.scratch.len() / 2;
+        for index in 0..limit {
+            let received = self.q.recv(self.mem.shm.cpu, &mut self.mem.scratch[half..]);
+            let message = match received {
+                Ok(None) => return Ok(index),
+                Ok(Some(message)) => message,
+                Err(error) => {
+                    self.awaiting_reply = true;
+                    return Err(error);
+                }
+            };
+            if message.function < rpc::FIRST_EVENT {
+                self.awaiting_reply = true;
+                return Err(Error::Gsp("unsolicited RM reply"));
+            }
+            if let Err(error) = self.observe_event(m, c, message, half) {
+                self.awaiting_reply = true;
+                return Err(error);
+            }
+        }
+        Ok(limit)
+    }
+
+    fn observe_event(&mut self, m: &mut impl Mmio, c: &mut impl Clock, message: msgq::Rpc,
+                     half: usize) -> Result<(), Error> {
+        let payload = &self.mem.scratch[half..half + message.len];
+        self.other_events = self.other_events.saturating_add(1);
+        if self.first_fault.is_none() {
+            self.first_fault = FaultNotice::decode(message.function, message.result, payload);
+        }
+        if message.function == rpc::EV_GSP_RUN_CPU_SEQUENCER {
+            sequencer::run(m, c, payload, &self.resume, &mut self.saved)?;
+        }
+        Ok(())
+    }
+
     /// Send `function` with `payload` and wait for GSP-RM's answer to it; returns the
     /// answer's payload. Sequencer scripts are run meanwhile, other messages skipped.
     pub fn call(&mut self, m: &mut impl Mmio, c: &mut impl Clock, function: u32, payload: &[u8]) -> Result<&[u8], Error> {
@@ -127,16 +168,7 @@ impl<'m, 'a> Session<'m, 'a> {
                     if msg.result != 0 { return Err(Error::Rpc { function, status: msg.result }); }
                     return Ok(&self.mem.scratch[half..half + msg.len]);
                 }
-                Some(msg) => {
-                    self.other_events = self.other_events.saturating_add(1);
-                    if self.first_fault.is_none() {
-                        self.first_fault = FaultNotice::decode(msg.function, msg.result,
-                            &self.mem.scratch[half..half + msg.len]);
-                    }
-                    if msg.function == rpc::EV_GSP_RUN_CPU_SEQUENCER {
-                        sequencer::run(m, c, &self.mem.scratch[half..half + msg.len], &self.resume, &mut self.saved)?;
-                    }
-                }
+                Some(msg) => self.observe_event(m, c, msg, half)?,
                 None => c.delay_us(10),
             }
         }

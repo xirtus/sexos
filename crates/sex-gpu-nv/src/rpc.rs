@@ -7,6 +7,7 @@ pub const FN_GSP_SET_SYSTEM_INFO: u32 = 72;
 pub const FN_SET_REGISTRY: u32 = 73;
 pub const FN_CONTINUATION_RECORD: u32 = 71;
 
+pub const FIRST_EVENT: u32 = 0x1000;
 pub const EV_GSP_INIT_DONE: u32 = 0x1001;
 pub const EV_GSP_RUN_CPU_SEQUENCER: u32 = 0x1002;
 pub const EV_POST_EVENT: u32 = 0x1003;

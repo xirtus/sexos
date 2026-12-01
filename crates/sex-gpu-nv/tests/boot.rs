@@ -81,6 +81,9 @@ impl Sim {
         self.bus_mut(bus + 0x1000 + 64, 64).copy_from_slice(&inbound);
         w32(self.bus_mut(bus + 0x2000, 4), 0, 1);
         self.notes.push("copy probe completed".into());
+        if self.fail_step == 8 {
+            self.gsp_send(rpc::EV_MMU_FAULT_QUEUED, &[]);
+        }
     }
 
     fn bus(&self, addr: u64, len: usize) -> &[u8] {
@@ -1113,9 +1116,9 @@ fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
         };
         let mut images = [[0; 4096]; 5];
         let mut probe = unsafe { copy_probe::start(&mut session, sim, time, &mut images, config, dma) }.unwrap();
-        assert_eq!(probe.completion(), Verification::Complete);
+        assert_eq!(probe.completion(&mut session, sim, time), Ok(Verification::Complete));
         probe.request_stop(&mut session, sim, time).unwrap();
-        assert_eq!(probe.completion(), Verification::Complete);
+        assert_eq!(probe.completion(&mut session, sim, time), Ok(Verification::Complete));
     });
     result.unwrap();
     assert_eq!(sim.notes.iter().filter(|line| *line == "copy probe completed").count(), 1);
@@ -1125,7 +1128,7 @@ fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
 #[test]
 fn copy_probe_keeps_an_absent_fence_pending_and_refuses_a_bad_publication() {
     use sex_gpu_nv::{copy_dma::{SmokeDma, Verification}, copy_probe};
-    for fault in [6, 7] {
+    for fault in [6, 7, 8] {
         let (result, sim, _, _) = run_with_tail(0, false, true, |sim, time, memory, report, tail| {
             sim.copy_dma = Some(tail.bus);
             sim.fail_step = fault;
@@ -1139,7 +1142,11 @@ fn copy_probe_keeps_an_absent_fence_pending_and_refuses_a_bad_publication() {
             let mut images = [[0; 4096]; 5];
             let probe = unsafe { copy_probe::start(&mut session, sim, time, &mut images, config, dma) };
             if fault == 6 {
-                assert_eq!(probe.unwrap().completion(), Verification::Pending);
+                assert_eq!(probe.unwrap().completion(&mut session, sim, time), Ok(Verification::Pending));
+            } else if fault == 8 {
+                assert_eq!(probe.unwrap().completion(&mut session, sim, time),
+                           Err(Error::Gsp("GSP reported a fault during the copy probe")));
+                assert_eq!(session.first_fault(), Some(rm::FaultNotice::MmuFaultQueued));
             } else {
                 assert!(matches!(probe, Err(copy_probe::Failure {
                     stage: copy_probe::Stage::Ring, error: Error::Gsp("copy GP_PUT readback mismatch"),
@@ -1147,7 +1154,7 @@ fn copy_probe_keeps_an_absent_fence_pending_and_refuses_a_bad_publication() {
             }
         });
         result.unwrap();
-        assert!(sim.notes.iter().all(|line| line != "copy probe completed"));
+        assert_eq!(sim.notes.iter().any(|line| line == "copy probe completed"), fault == 8);
         // No automatic FREE or detach may recycle possibly reachable backing.
         assert!(sim.objects.contains(&(0x90fe0000, 0x90f1)));
         assert!(sim.objects.contains(&(0xf1f0000a, 0xc56f)));
@@ -1203,6 +1210,26 @@ fn distinguishes_header_only_free_from_object_status() {
             assert!(matches!(free(object),Err(Error::Gsp(_))));
         }
         assert_eq!(free(0xffff0007), Err(Error::Rm { what:10,status:0x35 }));
+    });
+    result.unwrap();
+}
+
+#[test]
+fn idle_queue_service_is_bounded_and_marks_an_unsolicited_reply_uncertain() {
+    let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+        let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+        sim.gsp_send(rpc::EV_UCODE_LIBOS_PRINT, b"healthy");
+        sim.gsp_send(rpc::EV_MMU_FAULT_QUEUED, &[]);
+        assert_eq!(session.poll_events(sim, time, 1), Ok(1));
+        assert_eq!(session.first_fault(), None);
+        assert_eq!(session.poll_events(sim, time, 4), Ok(1));
+        assert_eq!(session.first_fault(), Some(rm::FaultNotice::MmuFaultQueued));
+
+        sim.gsp_send(rm::FN_FREE, &[]);
+        assert_eq!(session.poll_events(sim, time, 4), Err(Error::Gsp("unsolicited RM reply")));
+        let calls = sim.calls.len();
+        assert_eq!(session.static_info(sim, time), Err(Error::Gsp("previous RPC reply remains outstanding")));
+        assert_eq!(sim.calls.len(), calls);
     });
     result.unwrap();
 }
