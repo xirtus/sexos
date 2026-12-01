@@ -258,6 +258,27 @@ impl Sim {
                         w32(p, 4 + i * 4, class);
                     }
                     0
+                } else if cmd == 0x2080_1112 && object == 0xcaf0_0002 {
+                    assert_eq!(r32(&body, 0), 0xc1e0_0004);
+                    assert_eq!(r32(&body, 16), 3212);
+                    let p = &mut body[rm::CONTROL_HDR..];
+                    let base = r32(p, 0);
+                    assert!(p[4..].iter().all(|&byte| byte == 0));
+                    w32(p, 4, 2);
+                    p[8] = u8::from(base == 0 || base == 224);
+                    w32(p, 12 + 2 * 4, 1); // graphics, never a copy route
+                    w32(p, 112, 0x52);
+                    w32(p, 112 + 2 * 4, 9 + u32::from(base != 0));
+                    w32(p, 112 + 3 * 4, 4);
+                    w32(p, 112 + 11 * 4, 0x90_4000);
+                    0
+                } else if cmd == 0x2080_2a08 && object == 0xcaf0_0002 {
+                    assert_eq!(r32(&body, 0), 0xc1e0_0004);
+                    assert_eq!(r32(&body, 16), 4);
+                    let p = &mut body[rm::CONTROL_HDR..];
+                    assert_eq!(p, &[0; 4]);
+                    w32(p, 0, 0x1400);
+                    0
                 } else if cmd == 0x2080_0a49 && object == 0xcaf0_0002 {
                     assert_eq!(r32(&body, 0), 0xc1e0_0004);
                     let p = &body[rm::CONTROL_HDR..];
@@ -581,6 +602,32 @@ fn request_layouts_match_nvidia() {
     let mut c = [0u8; rm::CONTROL_HDR + 4];
     rm::control_request(&mut c, 1, 2, 0x2080_0a01, &[7, 0, 0, 0]);
     assert_eq!([r32(&c, 0), r32(&c, 4), r32(&c, 8), r32(&c, 12), r32(&c, 16), r32(&c, 20), c[24] as u32], [1, 2, 0x2080_0a01, 0, 4, 0, 7]);
+}
+
+#[test]
+fn reads_paginated_copy_routes_and_method_buffer_size() {
+    use sex_gpu_nv::fifo::CopyRoute;
+    let (result, _, _, _) = run_then(0, false, true, |sim, time, memory, report| {
+        let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
+        let info = session.static_info(sim, time).unwrap();
+        let calls = sim.calls.len();
+        assert!(session.fifo_devices(sim, time, &info, 1).is_err());
+        assert!(session.fifo_devices(sim, time, &info, 256).is_err());
+        assert_eq!(sim.calls.len(), calls);
+
+        let first = session.fifo_devices(sim, time, &info, 0).unwrap();
+        assert_eq!(first.next_base(), Some(32));
+        assert_eq!(first.copy_routes().collect::<Vec<_>>(), [CopyRoute {
+            index: 0, descriptor: 0x52, runlist: 4, runlist_base: 0x90_4000,
+        }]);
+        let second = session.fifo_devices(sim, time, &info, 32).unwrap();
+        assert_eq!(second.next_base(), None);
+        assert_eq!(second.copy_routes().next().unwrap().index, 1);
+        assert!(matches!(session.fifo_devices(sim, time, &info, 224),
+                         Err(Error::Gsp("invalid FIFO continuation"))));
+        assert_eq!(session.copy_fault_method_buffer_size(sim, time, &info), Ok(0x1400));
+    });
+    result.unwrap();
 }
 
 #[test]

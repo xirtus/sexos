@@ -42,6 +42,7 @@ pub mod display;
 pub mod display_vram;
 pub mod elf;
 pub mod falcon;
+pub mod fifo;
 pub mod fw;
 pub mod layout;
 pub mod libos;

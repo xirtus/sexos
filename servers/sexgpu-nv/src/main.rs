@@ -306,4 +306,28 @@ fn rm_bringup(bar0: &mut Bar0, mem: &mut Memory, report: &Report) {
         }
         Err(e) => log!("[nvidia.rm.classes] unavailable reason={:?}", e),
     }
+    report_copy_routes(&mut s, bar0, &info);
+}
+
+fn report_copy_routes(session: &mut Session<'_, '_>, bar0: &mut Bar0, info: &rm::StaticInfo) {
+    let mut base = 0;
+    loop {
+        let page = match session.fifo_devices(bar0, &mut Tsc, info, base) {
+            Ok(page) => page,
+            Err(e) => {
+                log!("[nvidia.rm.fifo] unavailable base={} reason={:?}", base, e);
+                return;
+            }
+        };
+        for route in page.copy_routes() {
+            log!("[nvidia.rm.copy_route] ce={} descriptor={:#x} runlist={} runlist_base={:#x}",
+                route.index, route.descriptor, route.runlist, route.runlist_base);
+        }
+        let Some(next) = page.next_base() else { break };
+        base = next;
+    }
+    match session.copy_fault_method_buffer_size(bar0, &mut Tsc, info) {
+        Ok(bytes) => log!("[nvidia.rm.fifo] method_buffer_bytes={}", bytes),
+        Err(e) => log!("[nvidia.rm.fifo] method_buffer_unavailable reason={:?}", e),
+    }
 }

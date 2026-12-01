@@ -39,6 +39,9 @@ pub const DISPLAY_STATIC_INFO_SIZE: usize = 28;
 
 /// `NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2` on the application's RM device.
 pub const CTRL_GPU_GET_CLASSLIST_V2: u32 = 0x0080_0292;
+/// R535 FIFO topology and CE fault method buffer size on the internal subdevice.
+const CTRL_FIFO_GET_DEVICE_INFO_TABLE: u32 = 0x2080_1112;
+const CTRL_CE_GET_FAULT_METHOD_BUFFER_SIZE: u32 = 0x2080_2a08;
 pub const MAX_DEVICE_CLASSES: usize = 160;
 const CLASS_LIST_PARAMS: usize = 4 + MAX_DEVICE_CLASSES * 4;
 
@@ -199,6 +202,35 @@ impl<'m, 'a> Session<'m, 'a> {
             i2c_port: rd32(r, 20).unwrap_or(0),
             internal_active_mask: rd32(r, 24).unwrap_or(0),
         })
+    }
+
+    pub fn fifo_devices(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                        s: &StaticInfo, base: u32) -> Result<crate::fifo::DevicePage<'_>, Error> {
+        use crate::fifo::{DevicePage, DEVICE_TABLE_BYTES, DEVICE_TABLE_ENTRIES, DEVICE_TABLE_LIMIT};
+        if base >= DEVICE_TABLE_LIMIT || base % DEVICE_TABLE_ENTRIES != 0 {
+            return Err(Error::Gsp("invalid FIFO base index"));
+        }
+        let mut request = [0; CONTROL_HDR + DEVICE_TABLE_BYTES];
+        let (client, object, cmd) = (s.internal_client, s.internal_subdevice, CTRL_FIFO_GET_DEVICE_INFO_TABLE);
+        control_header(&mut request, client, object, cmd, DEVICE_TABLE_BYTES);
+        wr32(&mut request, CONTROL_HDR, base);
+        let reply = self.call(m, c, FN_GSP_RM_CONTROL, &request)?;
+        if rd32(reply, 0) != Some(client) || rd32(reply, 4) != Some(object) || rd32(reply, 8) != Some(cmd) {
+            return Err(Error::Gsp("unexpected FIFO table reply"));
+        }
+        match rd32(reply, 12) {
+            Some(0) if rd32(reply, 16) == Some(DEVICE_TABLE_BYTES as u32) && reply.len() == request.len() =>
+                DevicePage::parse(&reply[CONTROL_HDR..], base),
+            Some(status) if status != 0 => Err(Error::Rm { what: cmd, status }),
+            _ => Err(Error::Gsp("invalid FIFO table reply length")),
+        }
+    }
+
+    pub fn copy_fault_method_buffer_size(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                                         s: &StaticInfo) -> Result<u32, Error> {
+        let bytes = self.control(m, c, s.internal_client, s.internal_subdevice,
+                                 CTRL_CE_GET_FAULT_METHOD_BUFFER_SIZE, &[0; 4])?;
+        rd32(bytes, 0).ok_or(Error::Gsp("missing copy fault method buffer size"))
     }
 }
 
