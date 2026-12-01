@@ -869,12 +869,18 @@ where
                         let timeout = context.next_u16()?;
 
                         // TODO: should we do something with the sync level??
-                        if mutex == self.global_lock_mutex {
-                            self.acquire_global_lock(timeout)?;
+                        let acquired = if mutex == self.global_lock_mutex {
+                            self.acquire_global_lock(timeout)
                         } else {
-                            self.handler.acquire(mutex, timeout)?;
-                        }
-
+                            self.handler.acquire(mutex, timeout)
+                        };
+                        // DefAcquire is a TermArg: Zero on acquisition, Ones on timeout.
+                        let value = match acquired {
+                            Ok(()) => 0,
+                            Err(AmlError::MutexAcquireTimeout) => u64::MAX,
+                            Err(error) => return Err(error),
+                        };
+                        context.contribute_arg(Argument::Object(Object::Integer(value).wrap()));
                         context.retire_op(op);
                     }
                     Opcode::Release => {
@@ -1657,9 +1663,9 @@ where
                     context.start(OpInFlight::new(Opcode::CreateField, &[ResolveBehaviour::TermArg; 3]))
                 }
 
+                Opcode::LNot => context.start(OpInFlight::new(opcode, &[ResolveBehaviour::TermArg])),
                 Opcode::LAnd
                 | Opcode::LOr
-                | Opcode::LNot
                 | Opcode::LNotEqual
                 | Opcode::LLessEqual
                 | Opcode::LGreaterEqual
@@ -2124,27 +2130,16 @@ where
         else {
             return Err(AmlError::LibUnimplemented)
         };
-        let index = index.clone().unwrap_transparent_reference().as_integer()? as usize;
-        let length = length.clone().unwrap_transparent_reference().as_integer()? as usize;
+        let index = usize::try_from(index.clone().unwrap_transparent_reference().as_integer()?).unwrap_or(usize::MAX);
+        let length = usize::try_from(length.clone().unwrap_transparent_reference().as_integer()?).unwrap_or(usize::MAX);
+        let source = source.clone().unwrap_transparent_reference();
 
-        let result = match **source {
-            Object::String(ref string) => {
-                if index >= string.len() {
-                    Object::String(String::new())
-                } else {
-                    let upper = usize::min(index + length, index + string.len());
-                    let chars = &string[index..upper];
-                    Object::String(String::from(chars))
-                }
-            }
-            Object::Buffer(ref buffer) => {
-                if index >= buffer.len() {
-                    Object::Buffer(vec![])
-                } else {
-                    let upper = usize::min(index + length, index + buffer.len());
-                    let bytes = &buffer[index..upper];
-                    Object::Buffer(bytes.to_vec())
-                }
+        let result = match &*source {
+            Object::String(string) => Object::String(string.chars().skip(index).take(length).collect()),
+            Object::Buffer(buffer) => {
+                let start = index.min(buffer.len());
+                let end = start + length.min(buffer.len() - start);
+                Object::Buffer(buffer[start..end].to_vec())
             }
             _ => Err(AmlError::InvalidOperationOnObject { op: Operation::Mid, typ: source.typ() })?,
         }
@@ -2517,6 +2512,7 @@ where
         let value_bytes = match &*value {
             Object::Integer(value) => &value.to_le_bytes() as &[u8],
             Object::Buffer(bytes) => bytes,
+            Object::String(string) => string.as_bytes(),
             _ => Err(AmlError::ObjectNotOfExpectedType { expected: ObjectType::Integer, got: value.typ() })?,
         };
         let access_width_bits = field.flags.access_type_bytes()? * 8;
