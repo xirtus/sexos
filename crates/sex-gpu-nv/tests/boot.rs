@@ -246,7 +246,7 @@ impl Sim {
                 let (object, cmd) = (r32(&body, 4), r32(&body, 8));
                 let status = if cmd == rm::CTRL_INTERNAL_DISPLAY_GET_STATIC_INFO && object == 0xcaf0_0002 {
                     let p = &mut body[rm::CONTROL_HDR..];
-                    w32(p, 4, 0xff); w32(p, 12, 4); p[16] = 1; w32(p, 24, 0b1);
+                    w32(p, 0, 0x12345678); w32(p, 4, 0xff); p[8] = 1; w32(p, 12, 4); p[16] = 1; w32(p, 24, 0b1);
                     0
                 } else if cmd == 0x2080_0a49 && object == 0xcaf0_0002 {
                     assert_eq!(r32(&body, 0), 0xc1e0_0004);
@@ -528,6 +528,7 @@ fn talks_to_gsp_rm_after_init_done() {
         s.open_device(sim, t).unwrap();
         let d = s.display_static_info(sim, t, &info).unwrap();
         assert_eq!((d.heads, d.window_mask, d.primary_vga, d.internal_active_mask), (4, 0xff, true, 1));
+        assert_eq!((d.hw_sys_cap, d.fb_remapper_enabled), (0x12345678, true));
         // Errors carry RM's status.
         assert_eq!(s.alloc(sim, t, rm::CLIENT, rm::SUBDEVICE, 0x1234, 0xc57d, &[]), Err(Error::Rm { what: 0xc57d, status: 0x56 }));
         assert_eq!(s.control(sim, t, rm::CLIENT, rm::SUBDEVICE, 0x2080_0101, &[0; 8]).map(|_| ()), Err(Error::Rm { what: 0x2080_0101, status: 0x22 }));
