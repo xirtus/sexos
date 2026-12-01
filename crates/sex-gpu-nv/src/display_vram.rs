@@ -14,6 +14,7 @@ pub struct DisplayInstance {
     address: u64,
     ramht_attempted: bool,
     pub(crate) channels_reserved: bool,
+    pub(crate) tmds_attempted: bool,
     pub(crate) registration: crate::display::CommonStage,
 }
 
@@ -70,7 +71,7 @@ impl DisplayVram {
         let siblings = [self.copy_batch, self.scanout.as_ref().map(LinearScanout::extent)];
         let extent = find_extent(info, firmware_start, live, &siblings, INSTANCE_SIZE, INSTANCE_SIZE)?;
         Ok(self.instance.insert(DisplayInstance {
-            address: extent.addr, ramht_attempted: false, channels_reserved: false,
+            address: extent.addr, ramht_attempted: false, channels_reserved: false, tmds_attempted: false,
             registration: crate::display::CommonStage::Reserved,
         }))
     }

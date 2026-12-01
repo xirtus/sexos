@@ -36,6 +36,24 @@ pub enum CommonStage {
     Open,
 }
 
+pub struct TmdsAssignment {
+    display: u32,
+    excluded: u8,
+    sor: u8,
+    params: [u8; crate::sor::PARAM_BYTES],
+}
+
+impl TmdsAssignment {
+    pub fn sor(&self) -> u8 { self.sor }
+
+    /// The armed link and head inventory must be from this same connection.
+    pub fn vic16(&self, link: u8, head: u8, present_heads: u8, caps: crate::hdmi::SinkCaps)
+        -> Result<crate::hdmi::HdmiFragments, Error>
+    {
+        crate::hdmi::vic16_fragments(&self.params, self.display, self.excluded, link, head, present_heads, caps)
+    }
+}
+
 impl crate::display_vram::DisplayInstance {
     pub fn common_stage(&self) -> CommonStage { self.registration }
 }
@@ -77,6 +95,28 @@ impl crate::display_vram::DisplayVram {
         if status != 0 { return Err(Error::Rm { what: NV04_DISPLAY_COMMON, status }); }
         i.registration = CommonStage::Open;
         Ok(())
+    }
+
+    /// Request one external TMDS assignment for this display owner. Retain
+    /// ownership after any unconfirmed reply and leave the route reserved.
+    ///
+    /// # Safety
+    /// Establish exclusive display ownership, verify that this display ID is
+    /// an external TMDS sink, and supply every occupied or reserved SOR in
+    /// `excluded`. The open RM session must be from this owner.
+    pub unsafe fn assign_tmds(&mut self, session: &mut Session<'_, '_>, m: &mut impl Mmio,
+        c: &mut impl Clock, display: u32, excluded: u8,
+    ) -> Result<TmdsAssignment, Error> {
+        use crate::sor;
+        let request = sor::external_assignment(display, excluded)?;
+        let i = self.instance_mut().ok_or(Error::Gsp("missing display instance"))?;
+        if i.registration != CommonStage::Open || i.tmds_attempted {
+            return Err(Error::Gsp("display route assignment unavailable"));
+        }
+        i.tmds_attempted = true;
+        let params = session.sor_control(m, c, &request)?;
+        let sor = sor::assigned_external(&params, display, excluded)?;
+        Ok(TmdsAssignment { display, excluded, sor, params })
     }
 }
 
@@ -138,18 +178,24 @@ impl Session<'_, '_> {
     /// A zero input display ID reads RM's saved SOR map. This call does not
     /// request assignment or establish current connector ownership.
     pub fn saved_sor_map(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<crate::sor::SorMap, Error> {
+        let params = self.sor_control(m, c, &crate::sor::query_saved_map())?;
+        crate::sor::decode_map(&params)
+    }
+
+    fn sor_control(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                   params: &[u8; crate::sor::PARAM_BYTES]) -> Result<[u8; crate::sor::PARAM_BYTES], Error> {
         use crate::{rm, sor};
         let mut req = [0; CONTROL_HDR + sor::PARAM_BYTES];
-        rm::control_request(&mut req, CLIENT, DISPLAY_COMMON, sor::DFP_ASSIGN_SOR, &sor::query_saved_map());
+        rm::control_request(&mut req, CLIENT, DISPLAY_COMMON, sor::DFP_ASSIGN_SOR, params);
         let reply = self.call(m, c, rm::FN_GSP_RM_CONTROL, &req)?;
         if reply.get(..12) != Some(&req[..12]) {
-            return Err(Error::Gsp("unexpected saved SOR map reply"));
+            return Err(Error::Gsp("unexpected SOR control reply"));
         }
         match rd32(reply, 12) {
             Some(0) if rd32(reply, 16) == Some(sor::PARAM_BYTES as u32) && reply.len() == req.len() =>
-                sor::decode_map(&reply[CONTROL_HDR..]),
+                Ok(reply[CONTROL_HDR..].try_into().unwrap()),
             Some(status) if status != 0 => Err(Error::Rm { what: sor::DFP_ASSIGN_SOR, status }),
-            _ => Err(Error::Gsp("invalid saved SOR map reply length")),
+            _ => Err(Error::Gsp("invalid SOR control reply length")),
         }
     }
 

@@ -572,8 +572,13 @@ impl Sim {
                             }
                         }
                         0x731152 => {
-                            assert_eq!(p, &[0; 80]);
-                            w32(p, 48, 8);
+                            let display = r32(p, 4);
+                            if display == 0 {
+                                assert_eq!(p, &[0; 80]);
+                            } else {
+                                assert_eq!(p, &sex_gpu_nv::sor::external_assignment(8, 1).unwrap());
+                            }
+                            w32(p, 48, if display != 0 && self.fail_step == 42 { 24 } else { 8 });
                             w32(p, 52, 1);
                             p[72] = 1;
                         }
@@ -1596,6 +1601,38 @@ fn stages_scanout_ramht_after_registration_and_keeps_failed_bindings_unpublished
             } else {
                 assert!(matches!(result, Err(Error::Gsp("PRAMIN page readback mismatch"))));
                 assert_eq!([sim.reg(entry), sim.reg(entry + 4)], [0, 0]);
+            }
+        });
+        result.unwrap();
+    }
+}
+
+#[test]
+fn assigns_an_external_tmds_route_once_and_rejects_a_shared_reply() {
+    use sex_gpu_nv::{display_vram::DisplayVram, hdmi::SinkCaps};
+    for fail in [0, 42] {
+        let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+            let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            let info = session.static_info(sim, time).unwrap();
+            session.open_device(sim, time).unwrap();
+            let mut owner = DisplayVram::default();
+            owner.reserve_instance(&info, report.layout.non_wpr_heap.addr, Some(&[])).unwrap();
+            assert!(unsafe { owner.assign_tmds(&mut session, sim, time, 8, 1) }.is_err());
+            unsafe { owner.register_and_open_common(&mut session, sim, time, &info) }.unwrap();
+            assert_eq!(session.saved_sor_map(sim, time).unwrap().panel_reserved, 1);
+            sim.fail_step = fail;
+            let result = unsafe { owner.assign_tmds(&mut session, sim, time, 8, 1) };
+            let calls = sim.calls.len();
+            assert!(unsafe { owner.assign_tmds(&mut session, sim, time, 8, 1) }.is_err());
+            assert_eq!(sim.calls.len(), calls);
+            if fail == 0 {
+                let route = result.unwrap();
+                assert_eq!(route.sor(), 1);
+                let caps = SinkCaps { scdc: false, scrambling: false, scramble_low_rates: false };
+                let fragments = route.vic16(2, 1, 0xf, caps).unwrap();
+                assert_eq!(fragments.core[1].packet(), [0x40320, 0x202]);
+            } else {
+                assert!(matches!(result, Err(Error::Gsp("shared, reserved or excluded SOR"))));
             }
         });
         result.unwrap();
