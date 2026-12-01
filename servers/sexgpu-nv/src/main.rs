@@ -281,8 +281,15 @@ pub extern "C" fn _start() -> ! {
                 r.wpr2_lo, r.wpr2_hi, r.events, sex_pdx::get_ticks() - started);
             r
         }
-        Err(e) => { log!("[nvidia.gsp.failed] step={} reason={:?} ms={}", e.step.name(), e.error, sex_pdx::get_ticks() - started); park() }
+        Err(e) => {
+            log!("[nvidia.gsp.failed] step={} reason={:?} ms={}", e.step.name(), e.error, sex_pdx::get_ticks() - started);
+            if matches!(e.step, Step::Fwsec | Step::Riscv | Step::Booter | Step::InitDone) {
+                report_firmware_log_puts(&mem, "boot_failed");
+            }
+            park()
+        }
     };
+    report_firmware_log_puts(&mem, "init_done");
     report_board_routes(&vbios[..report.vbios_len]);
     let session = rm_bringup(&mut bar0, &mut mem, &report, chip);
     iommu_snapshot("after_rm");
@@ -290,6 +297,12 @@ pub extern "C" fn _start() -> ! {
         serve_rm_events(&mut session, &mut bar0);
     }
     park()
+}
+
+fn report_firmware_log_puts(mem: &Memory<'_>, phase: &str) {
+    use sex_gpu_nv::libos::log_put;
+    log!("[nvidia.gsp.log_put] phase={} init={:x?} intr={:x?} rm={:x?}",
+        phase, log_put(&mem.loginit), log_put(&mem.logintr), log_put(&mem.logrm));
 }
 
 fn report_board_routes(rom: &[u8]) {
