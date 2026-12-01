@@ -19,8 +19,8 @@ pub trait Channel {
     fn read_userd(&self, offset: usize) -> u32;
     /// `VOLTA_USERMODE_A.NOTIFY_CHANNEL_PENDING = token`.
     fn doorbell(&mut self, token: u32);
-    /// Orders the entry writes before the GPPut write (SFENCE on x86 for WC mappings).
-    fn barrier(&mut self) {}
+    /// Order preceding device-visible writes before the next publication (SFENCE for x86 WC mappings).
+    fn barrier(&mut self);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +28,7 @@ pub enum Error {
     /// The GPU has not consumed enough entries yet.
     Full,
     BadSize,
+    InvalidSegment,
 }
 
 pub struct Ring {
@@ -64,6 +65,13 @@ impl Ring {
         self.get = c.read_userd(USERD_GP_GET) % self.entries;
     }
 
+    /// Submit one mapped push-buffer segment. Invalid inputs leave the ring and USERD
+    /// untouched. The caller retains ownership of all DMA mappings through completion.
+    pub fn submit_push<C: Channel>(&mut self, c: &mut C, addr: u64, words: u32) -> Result<u32, Error> {
+        let entry = crate::push::try_gp_entry(addr, words).ok_or(Error::InvalidSegment)?;
+        self.submit(c, &[entry])
+    }
+
     /// Queues push-buffer segments (already encoded with [`crate::push::gp_entry`]) and
     /// kicks the GPU once for all of them.
     pub fn submit<C: Channel>(&mut self, c: &mut C, segments: &[u64]) -> Result<u32, Error> {
@@ -79,6 +87,7 @@ impl Ring {
         }
         c.barrier();
         c.write_userd(USERD_GP_PUT, self.put);
+        c.barrier();
         c.doorbell(self.token);
         Ok(self.put)
     }
