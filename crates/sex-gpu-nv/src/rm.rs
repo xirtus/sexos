@@ -175,6 +175,24 @@ impl<'m, 'a> Session<'m, 'a> {
         Err(Error::Gsp("timed out waiting for an RPC reply"))
     }
 
+    /// End this command session after its owner has drained clients and GPU work.
+    /// Success observes a successful DRIVER_EXIT reply followed by the exact
+    /// R535 LibOS processor-suspended mailbox value. All mappings and DMA storage
+    /// must remain owned through the subsequent firmware and WPR teardown.
+    pub fn driver_exit(mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
+        const PROCESSOR_SUSPENDED: u32 = 0x8000_0000;
+        match GSP.rd(m, regs::falcon::MAILBOX0) {
+            PROCESSOR_SUSPENDED => return Err(Error::Gsp("processor already reported suspended")),
+            u32::MAX => return Err(Error::Gsp("GSP mailbox unavailable before driver exit")),
+            _ => {}
+        }
+        self.call(m, c, rpc::FN_UNLOADING_GUEST_DRIVER, &rpc::GuestDriverUnload::DriverExit.payload())?;
+        // NVIDIA 535.113.01 _kgspIsProcessorSuspended compares the entire word.
+        crate::wait_for(m, c, GSP.base + regs::falcon::MAILBOX0, u32::MAX,
+                        PROCESSOR_SUSPENDED, self.polls, 10)?;
+        Ok(())
+    }
+
     /// What GSP-RM found while starting: the GPU's name, memory, units, handles.
     pub fn static_info(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<StaticInfo, Error> {
         let req = [0u8; STATIC_INFO_SIZE];

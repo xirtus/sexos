@@ -42,6 +42,7 @@ struct Sim {
     lifecycle: Vec<u32>,
     fail_step: usize,
     copy_dma: Option<u64>,
+    exit_reply: Option<(u32, u32)>, // RPC status and subsequent mailbox value
 }
 
 impl Sim {
@@ -613,6 +614,16 @@ impl Sim {
                 self.objects.retain(|o| o.0 != object);
                 self.gsp_send(function, &body);
             }
+            rpc::FN_UNLOADING_GUEST_DRIVER => {
+                assert_eq!(body, [0; 8], "native DRIVER_EXIT payload");
+                if let Some((status, mailbox)) = self.exit_reply {
+                    let at = self.shm + (msgq::shared_layout().msgq_off + 0x1000
+                                          + self.msg_slot as usize * 0x1000) as u64;
+                    self.gsp_send(function, &[]);
+                    w32(self.bus_mut(at + 64, 4), 0, status);
+                    self.regs.insert(regs::GSP_BASE + F::MAILBOX0, mailbox);
+                }
+            }
             // Synthetic function exercises an explicit firmware transport error.
             0xffff_1234 => {
                 let at = self.shm + (msgq::shared_layout().msgq_off + 0x1000
@@ -735,7 +746,7 @@ fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>,
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse, fail_booter, init_status, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -811,7 +822,7 @@ fn refuses_when_wpr2_is_already_set() {
     // Without booter_unload, a stale WPR2 fails at Step::Chip with Error::Wpr2Busy.
     let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(4));
     let f = Firmware { booter_load: &bt, booter_unload: None, bootloader: &bl, gsp: &gsp };
-    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None };
+    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None, exit_reply: None };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 4096];
     let mut z: Vec<Vec<u8>> = (0..15).map(|_| vec![]).collect();
@@ -835,7 +846,7 @@ fn unloads_stale_wpr2_and_boots() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     sim.regs.insert(regs::PFB_WPR2_ADDR_LO, 0x70000);
@@ -864,7 +875,7 @@ fn fails_when_booter_unload_leaves_wpr2_busy() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![],
         doorbells: 0, fwsec_fuse: 0, fail_booter: true, init_status: Some(0), notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
     };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -1636,5 +1647,35 @@ fn assigns_an_external_tmds_route_once_and_rejects_a_shared_reply() {
             }
         });
         result.unwrap();
+    }
+}
+
+#[test]
+fn driver_exit_requires_ack_and_new_exact_suspension_mailbox() {
+    let mailbox = regs::GSP_BASE + F::MAILBOX0;
+    let suspended = 0x8000_0000;
+    for (before, reply, expected, commands) in [
+        (0, Some((0, suspended)), Ok(()), 1),
+        (0, Some((0, suspended | 1)), Err(Error::Timeout { reg: mailbox, last: suspended | 1 }), 1),
+        (0, Some((0, u32::MAX)), Err(Error::Timeout { reg: mailbox, last: u32::MAX }), 1),
+        (0, Some((0x56, suspended)), Err(Error::Rpc { function: 47, status: 0x56 }), 1),
+        (0, None, Err(Error::Gsp("timed out waiting for an RPC reply")), 1),
+        (suspended, None, Err(Error::Gsp("processor already reported suspended")), 0),
+        (u32::MAX, None, Err(Error::Gsp("GSP mailbox unavailable before driver exit")), 0),
+    ] {
+        let (boot, _, _, _) = run_then(0, false, true, |sim, clock, mem, report| {
+            let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            session.polls = 3;
+            sim.regs.insert(mailbox, before);
+            sim.exit_reply = reply;
+            let wpr2 = sim.reg(regs::PFB_WPR2_ADDR_HI);
+            let booter_runs = sim.sec2.ran;
+            assert_eq!(session.driver_exit(sim, clock), expected);
+            assert_eq!(sim.calls.iter().filter(|&&f| f == rpc::FN_UNLOADING_GUEST_DRIVER).count(), commands);
+            assert_ne!(wpr2, 0);
+            assert_eq!(sim.reg(regs::PFB_WPR2_ADDR_HI), wpr2);
+            assert_eq!(sim.sec2.ran, booter_runs);
+        });
+        boot.unwrap();
     }
 }
