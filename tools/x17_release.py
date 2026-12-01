@@ -122,6 +122,10 @@ def bridge(method, params, timeout=900):
         return {'ok': False, 'error': r.stdout + r.stderr}
 
 
+class SpindleReceiptTimeout(RuntimeError):
+    pass
+
+
 def spindle_receipts(command, timeout, *, replay=True):
     """Read an exact command echo, optionally following same-boot reconnects."""
     current = state()
@@ -177,7 +181,7 @@ def spindle_receipts(command, timeout, *, replay=True):
                 yield line
     finally:
         receipts.close()
-    raise RuntimeError('timed out waiting for the Spindle receipt')
+    raise SpindleReceiptTimeout('timed out waiting for the Spindle receipt')
 
 
 def fetch_exact(url, staging, expected, timeout):
@@ -213,7 +217,14 @@ def fetch_program(host, port, program, timeout=None):
     # Leave large transfers enough time to finish Spindle's in-place resumes.
     if timeout is None:
         timeout = max(300, 60 + size // (32 * 1024))
-    fetch_exact(f'http://{host}:{port}/programs/{quote(program.name)}', staging, size, timeout)
+    try:
+        fetch_exact(f'http://{host}:{port}/programs/{quote(program.name)}', staging, size, timeout)
+    except SpindleReceiptTimeout:
+        # A completed download can outlive its console receipt. The unique
+        # staging path and exact size/checksum let us recover it safely.
+        if spindle_file_sum(staging, replay=True) != local_file_sum(program):
+            raise
+        print(f'[release] {program.name}: verified staged bytes after missing transfer receipt', flush=True)
     replace_staged(staging, destination)
 
 
