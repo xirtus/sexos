@@ -37,6 +37,7 @@
 pub mod boot;
 pub mod chip;
 pub mod elf;
+pub mod external_vas;
 pub mod falcon;
 pub mod fw;
 pub mod layout;
