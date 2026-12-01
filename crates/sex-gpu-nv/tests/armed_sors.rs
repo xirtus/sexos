@@ -95,3 +95,36 @@ fn captures_privring_around_each_bank_without_accepting_assembly_as_armed() {
     assert_eq!(result.after_armed.intr1, 0x20);
     assert_eq!(result.decode_armed(), Err(Error::Gsp("invalid GA104 armed SOR owner mask")));
 }
+
+#[test]
+fn rejects_v92_armed_words_with_owners_outside_the_head_inventory() {
+    struct V92;
+    impl Mmio for V92 {
+        fn read(&mut self, offset: u32) -> u32 {
+            match offset {
+                0x610060 => 0x0f0f,
+                0x610074 => 0x0404,
+                0x688300 => 0xfc426488,
+                0x688320 => 0x7e11a38e,
+                0x688340 => 0xb40b23e0,
+                0x688360 => 0x0c198de6,
+                _ => panic!("unexpected read {offset:#x}"),
+            }
+        }
+        fn write(&mut self, _: u32, _: u32) {
+            panic!("unexpected write");
+        }
+    }
+
+    let modes = HeadModes {
+        ip_version: 0x04010000,
+        present: 0xf,
+        sleep: 0xf,
+        snooze: 0,
+        awake: 0,
+    };
+    assert_eq!(
+        modes.armed_sors(&mut V92),
+        Err(sex_gpu_nv::Error::Gsp("invalid GA104 armed SOR owner mask"))
+    );
+}

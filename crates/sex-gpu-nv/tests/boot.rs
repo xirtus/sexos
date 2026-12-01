@@ -2633,7 +2633,8 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
     ] {
         let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
             let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
-            let info = session.static_info(sim, time).unwrap();
+            let mut info = session.static_info(sim, time).unwrap();
+            info.bar1_pde_base = 0;
             session.open_device(sim, time).unwrap();
             let mut owner = DisplayVram::default();
             sim.hdmi_720p = true;
@@ -2646,7 +2647,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
             let mut request = HdmiDiagnostic {
                 path, connector: Connector { index: connector_index, kind: 0x61, location: 4 },
                 display_id: 8, head: 1, window: 2, present_heads: 0xf,
-                present_windows: 4, firmware_start: report.layout.non_wpr_heap.addr,
+                present_windows: 4, boot_report: report,
                 live_vram: &[], image_handle: 0xbeef, sync_handle: 0x123,
             };
             let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
@@ -2659,17 +2660,34 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
             assert!(owner.instance().is_none());
             request.window = 2;
 
+            let calls = sim.calls.len();
+            let report_without_vga = boot::Report { vga_workspace_raw: None, ..*report };
+            request.boot_report = &report_without_vga;
+            assert!(matches!(unsafe {
+                request.prepare(&mut owner, &mut session, sim, time, &info, &mut scratch, page(0x8000), page(0x9000))
+            }, Err(Error::Gsp("unreadable VGA workspace reservation"))));
+            let report_low_vga = boot::Report { vga_workspace_raw: Some(0x108), ..*report };
+            request.boot_report = &report_low_vga;
+            assert!(matches!(unsafe {
+                request.prepare(&mut owner, &mut session, sim, time, &info, &mut scratch, page(0x8000), page(0x9000))
+            }, Err(Error::Gsp("no eligible VRAM extent"))));
+            assert!(owner.instance().is_none());
+            assert_eq!(sim.calls.len(), calls);
+            assert_eq!(sim.display_instance, None);
+            request.boot_report = report;
+
             let prepared = unsafe {
                 request.prepare(&mut owner, &mut session, sim, time, &info, &mut scratch, page(0x8000), page(0x9000))
             };
             let instance = owner.instance().unwrap();
             assert_eq!(instance.common_stage(), CommonStage::Open);
+            assert!(instance.address() >= 0x10000, "instance excludes the BAR1 root");
             let scanout_start = instance.extent().end() as u32;
             assert!(sim.lifecycle.is_empty(), "no SOR or HDMI configuration");
             assert_eq!(sim.reg(0x680000), 0, "no core channel publication");
             if (dcb_index, connector_index, edid_size) == (5, 3, 256) {
                 let mut prepared = prepared.unwrap();
-                assert!(owner.sync_page().unwrap().extent().addr > u64::from(scanout_start));
+                assert_eq!(owner.sync_page().unwrap().extent().addr, 0x1000, "sync excludes the BAR1 root");
                 assert_eq!(prepared.plan.mode(), HdmiMode::P720p60);
                 assert_eq!(prepared.channels.stage(), ChannelStage::Reserved);
                 assert_eq!(sim.reg(scanout_start), 0x00ffffff);

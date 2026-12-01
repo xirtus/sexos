@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Prepare one initial GA104 HDMI diagnostic image under an existing owner.
 
+extern crate alloc;
+
+use alloc::vec::Vec;
 use sex_kms::edid::Edid;
 
 use crate::{
+    boot::Report,
     copy_vm::PAGE_BYTES,
     dcb::{DigitalPath, DigitalTopology},
     display::{ConfiguredHdmi, Connector, OutputResource, TmdsAssignment},
     display_dma::{ChannelStage, DisplayChannels},
-    display_vram::DisplayVram,
+    display_vram::{DisplayVram, FirmwareVramExclusions},
     hdmi::SinkCaps,
     head_state::HeadModes,
     layout::Range,
@@ -142,7 +146,7 @@ pub struct HdmiDiagnostic<'a> {
     pub window: u8,
     pub present_heads: u8,
     pub present_windows: u32,
-    pub firmware_start: u64,
+    pub boot_report: &'a Report,
     pub live_vram: &'a [Range],
     pub image_handle: u32,
     pub sync_handle: u32,
@@ -474,9 +478,8 @@ impl HdmiDiagnostic<'_> {
     /// # Safety
     /// The owner has exclusive control of a fresh GA104 display epoch,
     /// serialized VRAM/PRAMIN access, and an already open RM device on this
-    /// GPU. The inventory must cover all live VRAM and come from the same
-    /// epoch as the DCB path and RM connector. The aperture
-    /// must target local VRAM. The two coherent DMA pages must be pinned and
+    /// GPU. Use the boot report, DCB path, RM connector and complete live
+    /// VRAM inventory from the same epoch. The aperture must target local VRAM. The two coherent DMA pages must be pinned and
     /// mapped to this GPU. Keep the owner and mappings through verified
     /// teardown/reset, including after any failure.
     pub unsafe fn prepare(
@@ -502,8 +505,16 @@ impl HdmiDiagnostic<'_> {
         {
             return Err(Error::Gsp("invalid HDMI diagnostic selection"));
         }
-        let live = Some(self.live_vram);
-        owner.reserve_instance(info, self.firmware_start, live)?;
+        let firmware = FirmwareVramExclusions::from_reports(info, self.boot_report)?;
+        let mut exclusions = Vec::new();
+        exclusions
+            .try_reserve_exact(self.live_vram.len().saturating_add(1))
+            .map_err(|_| Error::Gsp("cannot retain HDMI VRAM exclusions"))?;
+        exclusions.extend_from_slice(self.live_vram);
+        exclusions.push(firmware.bar1_root);
+        let live = Some(exclusions.as_slice());
+        let limit = firmware.ceiling.min(info.fb_length).min(1 << 37);
+        owner.reserve_instance(info, limit, live)?;
         unsafe { owner.register_and_open_common(session, m, c, info) }?;
 
         if session.supported_display_mask(m, c)? & self.display_id == 0 {
@@ -517,13 +528,13 @@ impl HdmiDiagnostic<'_> {
         let timing = scanout::select_hdmi_mode(&edid)?.timing();
         owner.reserve_linear_scanout(
             info,
-            self.firmware_start,
+            limit,
             live,
             timing.hdisplay,
             timing.vdisplay,
         )?;
         let sync_extent = owner
-            .reserve_sync_page(info, self.firmware_start, live)?
+            .reserve_sync_page(info, limit, live)?
             .extent();
 
         unsafe { owner.stage_scanout_test_pattern(m, scratch) }?;

@@ -120,6 +120,8 @@ impl SorBankDiagnostics {
 }
 
 fn decode_armed(present_heads: u8, present: u8, control: [u32; 4]) -> Result<ArmedSors, Error> {
+    // R535 clc67d.h defines the full low byte as OWNER_MASK. Zero means
+    // unowned. Bits naming absent heads make the readback untrustworthy.
     if control.iter().any(|&word| word == u32::MAX || word as u8 & !present_heads != 0) {
         return Err(Error::Gsp("invalid GA104 armed SOR owner mask"));
     }
