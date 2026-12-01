@@ -40,7 +40,12 @@ pub(super) struct GuardClock(pub(super) VtdFaultCounts, pub(super) &'static str)
 
 impl GuardClock {
     pub(super) fn check(&self) -> Result<(), Error> {
-        if snapshot(self.1)? != self.0 {
+        let current = snapshot(self.1)?;
+        if current != self.0 {
+            log!("{} vtd_changed did={}->{} drained={}->{} zero={}->{} pfo={:?}->{:?}",
+                self.1, self.0.domain, current.domain, self.0.drained, current.drained,
+                self.0.page_zero_reads, current.page_zero_reads,
+                self.0.unit_overflows, current.unit_overflows);
             return Err(Error::Gsp("VT-d counters changed during GPU diagnostic"));
         }
         Ok(())

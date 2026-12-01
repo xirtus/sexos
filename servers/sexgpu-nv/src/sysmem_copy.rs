@@ -142,11 +142,13 @@ impl<'dma> Sweep<'dma> {
             baseline.unit_overflows.unwrap());
 
         #[cfg(feature = "diagnostic-sysmem-sweep")]
-        copy_status::phase(n::SweepPhase::Route);
+        copy_status::route_step(n::SweepDetail::ClassList);
         let classes = session.device_classes(bar0, &mut clock, rm::CLIENT, rm::DEVICE)?;
         if !classes.entries().contains(&0xc56f) || !classes.entries().contains(&0xc7b5) {
             return Err(Error::Gsp("R535 did not report both C56F and C7B5"));
         }
+        #[cfg(feature = "diagnostic-sysmem-sweep")]
+        copy_status::route_step(n::SweepDetail::EngineRoute);
         let Some(route) = select_route(session, bar0, &mut clock, info, chip, engine)? else {
             check_events(session, bar0, &mut clock)?;
             if engine.is_some() {
@@ -156,6 +158,8 @@ impl<'dma> Sweep<'dma> {
             }
             return Err(Error::Gsp("no qualified asynchronous sysmem copy route"));
         };
+        #[cfg(feature = "diagnostic-sysmem-sweep")]
+        copy_status::route_step(n::SweepDetail::MethodBuffer);
         let method_bytes = session.copy_fault_method_buffer_size(bar0, &mut clock, info)?;
         if method_bytes == 0 {
             return Err(Error::Gsp("R535 returned an empty copy method buffer"));

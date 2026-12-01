@@ -43,6 +43,10 @@ pub(super) fn phase(phase: SweepPhase) {
     update(|status| { status.phase = phase; status.detail = SweepDetail::None; });
 }
 
+pub(super) fn route_step(detail: SweepDetail) {
+    update(|status| { status.phase = SweepPhase::Route; status.detail = detail; });
+}
+
 pub(super) fn pass_completed() {
     update(|status| status.completed_passes += 1);
 }

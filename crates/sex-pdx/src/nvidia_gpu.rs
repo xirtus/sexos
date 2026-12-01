@@ -133,12 +133,16 @@ impl SweepReason {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub enum SweepDetail { None, Layout, Tables, ChannelMemory, AddressSpace, Tlb, Channel, CopyEngine, Ring }
+pub enum SweepDetail {
+    None, Layout, Tables, ChannelMemory, AddressSpace, Tlb, Channel, CopyEngine, Ring,
+    ClassList, EngineRoute, MethodBuffer,
+}
 
 impl SweepDetail {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 12] = [
         Self::None, Self::Layout, Self::Tables, Self::ChannelMemory, Self::AddressSpace,
-        Self::Tlb, Self::Channel, Self::CopyEngine, Self::Ring,
+        Self::Tlb, Self::Channel, Self::CopyEngine, Self::Ring, Self::ClassList,
+        Self::EngineRoute, Self::MethodBuffer,
     ];
 }
 
