@@ -5,7 +5,7 @@ const DCB_OUTPUT_TMDS: u8 = 0x02;
 
 use crate::{
     copy_vm::PAGE_BYTES,
-    dcb::DigitalPath,
+    dcb::{DigitalPath, DigitalTopology},
     display::{ConfiguredHdmi, Connector, OutputResource, TmdsAssignment},
     display_dma::{ChannelStage, DisplayChannels},
     display_vram::DisplayVram,
@@ -38,12 +38,26 @@ pub struct PreparedHdmi {
     pub plan: ScanoutPlan,
     pub channels: DisplayChannels,
     display_id: u32,
+    path: DigitalPath,
     link: TmdsLink,
     head: u8,
     present_heads: u8,
     mode: HdmiMode,
     sync_handle: u32,
     sync_extent: Range,
+}
+
+/// One source-side observation of a running GA104 HDMI path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HdmiSourceState {
+    pub display_id: u32,
+    pub head: u8,
+    pub sor: u8,
+    pub link: TmdsLink,
+    pub pad_macro: u8,
+    pub pad_link: u8,
+    pub programmed_clock_hz: u32,
+    pub scanlines: [u32; 2],
 }
 
 /// The logical TMDS link comes from the selected output's R535 protocol.
@@ -133,6 +147,16 @@ impl PreparedHdmi {
                 "HDMI diagnostic channels are no longer reserved",
             ));
         }
+        self.check_acquired(acquired)?;
+
+        // R535 registers each DMA pushbuffer before allocating its channel.
+        unsafe { self.channels.open(session, m, c, info) }?;
+        let route = unsafe { acquired.configure(session, m, c, caps) }?;
+        self.channels
+            .stage_notified_hdmi(m, &self.plan, &route, self.sync_handle)
+    }
+
+    fn check_acquired(&self, acquired: &AcquiredHdmi) -> Result<(), Error> {
         if acquired.assignment.display_id() != self.display_id
             || acquired.link != self.link
             || acquired.head != self.head
@@ -145,11 +169,95 @@ impl PreparedHdmi {
             ));
         }
 
-        // R535 registers each DMA pushbuffer before allocating its channel.
-        unsafe { self.channels.open(session, m, c, info) }?;
-        let route = unsafe { acquired.configure(session, m, c, caps) }?;
-        self.channels
-            .stage_notified_hdmi(m, &self.plan, &route, self.sync_handle)
+        Ok(())
+    }
+
+    /// Correlate the prepared connector's DCB 4.1 pad with the armed SOR,
+    /// configured raster and advancing RM scanline. The caller supplies
+    /// current GA104 inventory and the original topology from this GPU.
+    /// These sequential source observations do not measure the line clock
+    /// or the sink's electrical lock.
+    pub fn qualify_source(
+        &self,
+        acquired: &AcquiredHdmi,
+        topology: &DigitalTopology,
+        heads: &HeadModes,
+        session: &mut Session<'_, '_>,
+        m: &mut impl Mmio,
+        c: &mut impl Clock,
+    ) -> Result<HdmiSourceState, Error> {
+        self.check_acquired(acquired)?;
+        if self.channels.stage() != ChannelStage::Completed || heads.present != self.present_heads {
+            return Err(Error::Gsp("HDMI source has no completed scanout"));
+        }
+        if topology.dcb_version != 0x41
+            || !topology.paths.contains(&self.path)
+            || !self.path.assignment_mask.is_power_of_two()
+            || self.path.assignment_mask & !0xf != 0
+            || !matches!(self.path.link_mask, 1 | 2)
+            || (self.path.assignment_mask == 8 && self.path.link_mask == 2)
+        {
+            return Err(Error::Gsp("HDMI source has no unique DCB 4.1 pad"));
+        }
+        let sor = acquired.sor();
+        let armed = heads.armed_sors(m)?;
+        // Nouveau GA102 selects gv100_sor_state for the armed SOR bank.
+        let control = armed.control[usize::from(sor)];
+        if armed.present & (1 << sor) == 0
+            || control as u8 != 1 << self.head
+            || (control >> 8) & 0xf != self.link as u32
+        {
+            return Err(Error::Gsp("armed HDMI SOR does not match scanout"));
+        }
+
+        // GA102 selects gm200_sor_route_get. The DCB 4.1 pad's register
+        // reports one-based SOR index in bits 3:0 and SOR sublink in bit 4.
+        let pad_macro = self.path.assignment_mask.trailing_zeros() as u8;
+        let pad_link = self.path.link_mask.trailing_zeros() as u8;
+        let pad = m.read(0x612308 + u32::from(pad_macro) * 0x100 + u32::from(pad_link) * 0x80);
+        let expected_pad = (u32::from(self.link == TmdsLink::B) << 4) | (u32::from(sor) + 1);
+        if pad == u32::MAX || pad & 0x1f != expected_pad {
+            return Err(Error::Gsp("HDMI board pad does not match acquired SOR"));
+        }
+
+        // GA102's gv100_head_state reads raster totals and nominal pixel
+        // frequency from the armed bank, not a physical clock counter.
+        let timing = self.mode.timing();
+        let head_offset = u32::from(self.head) * 0x400;
+        let totals = m.read(0x68a064 + head_offset);
+        let programmed_clock_hz = m.read(0x68a00c + head_offset);
+        if totals != (u32::from(timing.vtotal) << 16 | u32::from(timing.htotal))
+            || programmed_clock_hz != timing.clock_khz * 1000
+        {
+            return Err(Error::Gsp("armed HDMI raster does not match planned mode"));
+        }
+
+        let first = session.active_scanline(m, c, self.head, self.display_id)?;
+        c.delay_us(100);
+        let second = session.active_scanline(m, c, self.head, self.display_id)?;
+        let (Some(first), Some(second)) = (first, second) else {
+            return Err(Error::Gsp("HDMI source has no active raster"));
+        };
+        let scanlines = [first.line, second.line];
+        if first.line == second.line
+            || scanlines
+                .iter()
+                .any(|&line| line >= u32::from(timing.vtotal))
+        {
+            return Err(Error::Gsp(
+                "HDMI source scanline did not advance within raster",
+            ));
+        }
+        Ok(HdmiSourceState {
+            display_id: self.display_id,
+            head: self.head,
+            sor,
+            link: self.link,
+            pad_macro,
+            pad_link,
+            programmed_clock_hz,
+            scanlines,
+        })
     }
 
     /// Publish the separate core owner update, then the interlocked window
@@ -331,6 +439,7 @@ impl HdmiDiagnostic<'_> {
             plan,
             channels,
             display_id: self.display_id,
+            path: self.path,
             link,
             head: self.head,
             present_heads: self.present_heads,

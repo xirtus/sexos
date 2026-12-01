@@ -608,6 +608,8 @@ impl Sim {
                                 52 => { w32(p, 4, 2); 10 }
                                 53 => { self.fail_step = 54; 10 }
                                 55 => 31,
+                                59 => { self.fail_step = 55; 10 }
+                                60 => 750,
                                 _ => 10,
                             };
                             w32(p, 8, line);
@@ -2322,8 +2324,8 @@ fn sole_idle_client_restarts_on_same_pool_only_after_complete_unload() {
 #[test]
 fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
     use sex_gpu_nv::{
-        dcb::DigitalPath, display::{CommonStage, Connector}, display_dma::ChannelStage,
-        display_vram::DisplayVram, hdmi::SinkCaps, hdmi_diagnostic::{HdmiDiagnostic, TmdsLink},
+        dcb::{DigitalPath, DigitalTopology}, display::{CommonStage, Connector}, display_dma::ChannelStage,
+        display_vram::DisplayVram, hdmi::SinkCaps, hdmi_diagnostic::{HdmiDiagnostic, HdmiSourceState, TmdsLink},
         scanout::HdmiMode,
     };
     for (dcb_index, connector_index, edid_size, fail) in [
@@ -2339,7 +2341,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
             sim.edid_size = edid_size;
             let path = DigitalPath {
                 dcb_index, output_type: 2, connector_index: 3, connector_type: 0x61,
-                edid_port: 0, hpd_gpio: None, possible_heads: 0xf, assignment_mask: 3,
+                edid_port: 0, hpd_gpio: None, possible_heads: 0xf, assignment_mask: 2,
                 link_mask: 2, hdmi_enabled: true,
             };
             let mut request = HdmiDiagnostic {
@@ -2453,6 +2455,45 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                     let puts = [(0x680000, 14), (0x692000, 44), (0x680000, 52)];
                     assert_eq!(commit.writes, puts[..if fail == 44 { 1 } else { 3 }]);
                     assert_eq!(commit.sim.lifecycle.contains(&0x730288), matches!(fail, 0 | 47));
+
+                    if fail == 0 {
+                        let topology = DigitalTopology { dcb_version: 0x41, paths: vec![path] };
+                        assert!(matches!(prepared.qualify_source(
+                            &acquired, &topology, &heads, &mut session, &mut commit, time,
+                        ), Err(Error::Gsp("armed HDMI SOR does not match scanout"))));
+                        commit.sim.regs.insert(0x688320, 0x202);
+                        assert!(matches!(prepared.qualify_source(
+                            &acquired, &topology, &heads, &mut session, &mut commit, time,
+                        ), Err(Error::Gsp("HDMI board pad does not match acquired SOR"))));
+                        commit.sim.regs.insert(0x612488, 0x12);
+                        commit.sim.regs.insert(0x68a464, 0x02ee0672);
+                        assert!(matches!(prepared.qualify_source(
+                            &acquired, &topology, &heads, &mut session, &mut commit, time,
+                        ), Err(Error::Gsp("armed HDMI raster does not match planned mode"))));
+                        commit.sim.regs.insert(0x68a40c, 74_250_000);
+                        for step in [55, 60] {
+                            commit.sim.fail_step = step;
+                            assert!(matches!(prepared.qualify_source(
+                                &acquired, &topology, &heads, &mut session, &mut commit, time,
+                            ), Err(Error::Gsp("HDMI source scanline did not advance within raster"))));
+                        }
+                        let unrelated_rom = DigitalTopology {
+                            dcb_version: 0x41, paths: vec![DigitalPath { connector_index: 7, ..path }],
+                        };
+                        assert!(matches!(prepared.qualify_source(
+                            &acquired, &unrelated_rom, &heads, &mut session, &mut commit, time,
+                        ), Err(Error::Gsp("HDMI source has no unique DCB 4.1 pad"))));
+                        commit.sim.fail_step = 59;
+                        assert_eq!(prepared.qualify_source(
+                            &acquired, &topology, &heads, &mut session, &mut commit, time,
+                        ), Ok(HdmiSourceState {
+                            display_id: 8, head: 1, sor: 1, link: TmdsLink::B,
+                            pad_macro: 1, pad_link: 1, programmed_clock_hz: 74_250_000,
+                            scanlines: [10, 31],
+                        }));
+                        assert_eq!(commit.writes, puts);
+                        assert_eq!(commit.sim.lifecycle, [0x730273, 0x730293, 0x730288]);
+                    }
 
                     let calls = commit.sim.calls.len();
                     assert_eq!(unsafe {
