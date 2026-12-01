@@ -168,8 +168,13 @@ pub struct Config {
     pub init_polls: u32,
 }
 
-/// One line per finished step, for the service's log.
-pub trait Log { fn step(&mut self, step: Step, r: &Report); }
+/// Boot milestones and optional observations around firmware-requested work.
+pub trait Log {
+    fn step(&mut self, step: Step, r: &Report);
+    /// The result is absent before execution. Afterward it includes the number
+    /// of operations executed or the error that stopped the sequencer.
+    fn sequencer(&mut self, _msg: &msgq::Rpc, _result: Option<&Result<u32, Error>>) {}
+}
 impl<F: FnMut(Step, &Report)> Log for F { fn step(&mut self, step: Step, r: &Report) { self(step, r) } }
 
 /// Tear down a stale WPR2 (left by a previous OS / warm boot) by running `booter_unload` on SEC2.
@@ -267,7 +272,7 @@ pub fn boot(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, f: &Firmware, v
     log.step(Step::Booter, &r);
 
     // 8. Wait for GSP_INIT_DONE, serving the CPU sequencer meanwhile.
-    wait_init_done(m, c, cfg, mem, &mut r, bl_desc.app_version).map_err(fail(Step::InitDone))?;
+    wait_init_done(m, c, cfg, mem, &mut r, bl_desc.app_version, log).map_err(fail(Step::InitDone))?;
     log.step(Step::InitDone, &r);
     Ok(r)
 }
@@ -322,7 +327,8 @@ fn prepare(m: &mut impl Mmio, l: &FbLayout, _booter: &FalconUcode, bl_desc: &fw:
     Ok(())
 }
 
-fn wait_init_done(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, mem: &mut Memory, r: &mut Report, app_version: u32) -> Result<(), Error> {
+fn wait_init_done(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, mem: &mut Memory,
+                  r: &mut Report, app_version: u32, log: &mut impl Log) -> Result<(), Error> {
     let mut q = Queues::new(msgq::shared_layout());
     let resume = sequencer::Resume { libos_bus: mem.libos.bus, app_version };
     let mut saved = [0u32; 8];
@@ -336,7 +342,10 @@ fn wait_init_done(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, mem: &mut
                 match msg.function {
                     rpc::EV_GSP_INIT_DONE => { r.init_done = true; return Ok(()); }
                     rpc::EV_GSP_RUN_CPU_SEQUENCER => {
-                        sequencer::run(m, c, &mem.scratch[..msg.len], &resume, &mut saved)?;
+                        log.sequencer(&msg, None);
+                        let result = sequencer::run(m, c, &mem.scratch[..msg.len], &resume, &mut saved);
+                        log.sequencer(&msg, Some(&result));
+                        result?;
                         r.sequencer_runs += 1;
                     }
                     _ => {} // logs, user shared data, perf updates: not needed yet

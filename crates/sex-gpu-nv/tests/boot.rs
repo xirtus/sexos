@@ -689,11 +689,28 @@ fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>,
     let (mut mem, tail) = Memory::carve_with_tail(&mut arena, ARENA_BUS, &sizes, &mut scratch).unwrap();
     let cfg = Config { system: rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, boot_console: None, max_user_va: 0x7fff_ffff_f000 }, init_polls: 1000 };
     let mut vb = vec![0u8; 1 << 20];
-    let mut steps = vec![];
+    #[derive(Default)]
+    struct ObservedBoot {
+        steps: Vec<Step>,
+        sequence: Vec<(u32, u32, Option<Result<u32, Error>>)>,
+    }
+    impl boot::Log for ObservedBoot {
+        fn step(&mut self, step: Step, _: &boot::Report) { self.steps.push(step); }
+        fn sequencer(&mut self, msg: &msgq::Rpc, result: Option<&Result<u32, Error>>) {
+            self.sequence.push((msg.function, msg.sequence, result.copied()));
+        }
+    }
+    let mut observed = ObservedBoot::default();
     let mut t = Ticks(0);
-    let r = boot::boot(&mut sim, &mut t, &cfg, &f, &mut vb, &mut mem, &mut |s: Step, _: &boot::Report| steps.push(s));
-    if let Ok(rep) = &r { after(&mut sim, &mut t, &mut mem, rep, tail); }
-    (r, sim, steps, t)
+    let r = boot::boot(&mut sim, &mut t, &cfg, &f, &mut vb, &mut mem, &mut observed);
+    if let Ok(rep) = &r {
+        let [(function, before, None), (_, after_seq, Some(Ok(2)))] = observed.sequence.as_slice() else {
+            panic!("expected matching sequencer observations, got {:?}", observed.sequence);
+        };
+        assert_eq!((*function, *before), (rpc::EV_GSP_RUN_CPU_SEQUENCER, *after_seq));
+        after(&mut sim, &mut t, &mut mem, rep, tail);
+    }
+    (r, sim, observed.steps, t)
 }
 
 #[test]

@@ -201,6 +201,19 @@ fn step_line(s: Step, r: &Report) {
     }
 }
 
+struct BootLog { started: u64 }
+
+impl boot::Log for BootLog {
+    fn step(&mut self, step: Step, report: &Report) { step_line(step, report); }
+
+    fn sequencer(&mut self, msg: &sex_gpu_nv::msgq::Rpc, result: Option<&Result<u32, sex_gpu_nv::Error>>) {
+        let phase = if result.is_some() { "after_sequencer" } else { "before_sequencer" };
+        log!("[nvidia.gsp.sequencer] phase={} sequence={} bytes={} result={:?} ms={}",
+            phase, msg.sequence, msg.len, result, sex_pdx::get_ticks().wrapping_sub(self.started));
+        iommu_snapshot(phase);
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     unsafe { ALLOCATOR.lock().init(core::ptr::addr_of_mut!(HEAP) as *mut u8, HEAP_BYTES); }
@@ -284,7 +297,7 @@ pub extern "C" fn _start() -> ! {
     };
     let vbios: &'static mut [u8] = unsafe { &mut *core::ptr::addr_of_mut!(VBIOS) };
     let started = sex_pdx::get_ticks();
-    let report = match boot::boot(&mut bar0, &mut Tsc, &cfg, &f, vbios, &mut mem, &mut |s: Step, r: &Report| step_line(s, r)) {
+    let report = match boot::boot(&mut bar0, &mut Tsc, &cfg, &f, vbios, &mut mem, &mut BootLog { started }) {
         Ok(r) => {
             log!("[nvidia.gsp.ready] chipset={:#x} vram_mib={} wpr2_lo={:#x} wpr2_hi={:#x} events={} ms={}", r.chipset, r.fb_size >> 20,
                 r.wpr2_lo, r.wpr2_hi, r.events, sex_pdx::get_ticks() - started);
