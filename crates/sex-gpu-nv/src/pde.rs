@@ -54,3 +54,38 @@ pub fn plan(vm: Range<u64>, reserved_va: Range<u64>, backing_bytes: u64, root: u
     }
     Some(Plan { va_first: reserved_va.start, va_last: reserved_va.end - 1, levels, count })
 }
+
+/// Populate an empty dual PDE in an unpublished, zero-initialized PD0 image.
+/// The caller supplies the VA base represented by this directory and the pinned
+/// VRAM allocation containing its initialized 4 KiB small-page table. This
+/// edits ordinary host bytes only. The VM owner must retain the table and
+/// directory through publication, invalidation, and any uncertain outcome.
+/// Layout follows Nouveau gp100_vmm_pd0_pde and gp100_vmm_desc_12.
+pub fn install_fresh_small_table(
+    directory: &mut [u8; 4096],
+    directory_va: u64,
+    table_va: u64,
+    owned_vram: Range<u64>,
+    table_address: u64,
+) -> Option<()> {
+    const TABLE_SPAN: u64 = 1 << 21;
+    if directory_va % WINDOW_BYTES != 0 || directory_va >= 1 << 49
+        || table_va % TABLE_SPAN != 0 || table_address % PAGE != 0
+        || table_address < owned_vram.start
+        || table_address.checked_add(PAGE)? > owned_vram.end.min(1 << 37) {
+        return None;
+    }
+    let relative = table_va.checked_sub(directory_va)?;
+    if relative >= WINDOW_BYTES {
+        return None;
+    }
+    let offset = (relative / TABLE_SPAN) as usize * 16;
+    let pair = &mut directory[offset..offset + 16];
+    if pair.iter().any(|&byte| byte != 0) {
+        return None;
+    }
+    // Low word describes the big-page table, high word the small-page table.
+    let small = (table_address >> 4) | (1 << 1);
+    pair[8..].copy_from_slice(&small.to_le_bytes());
+    Some(())
+}
