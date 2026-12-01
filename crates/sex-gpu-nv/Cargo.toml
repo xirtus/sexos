@@ -9,3 +9,4 @@ description = "Native NVIDIA GPU driver logic for SexOS: GSP-RM boot on Ampere (
 path = "src/lib.rs"
 
 [dependencies]
+sex-kms = { path = "../sex-kms" }
