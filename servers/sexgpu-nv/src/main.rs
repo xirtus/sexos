@@ -19,8 +19,8 @@
 //! `[nvidia.rm] name="..." vram_mib= ...`, `[nvidia.rm.device]`, `[nvidia.rm.display] heads= ...`,
 //! `[nvidia.rm.ready]`, or `[nvidia.rm.failed] step= reason=`. An optional
 //! `[nvidia.rm.classes]` receipt records the device classes advertised by RM.
-//! Without a GPU it logs `[sexgpu-nv.idle] gpu=none`. Afterwards it sleeps in
-//! `sys_wait_self` and answers messages with "not yet" (display is stage N5).
+//! Without a GPU it logs `[sexgpu-nv.idle] gpu=none`. After RM starts the
+//! service retains its session and observes unsolicited firmware messages.
 #![no_std]
 #![no_main]
 
@@ -63,11 +63,46 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 /// Sleep for good: only messages wake us, and each is answered "not yet".
 fn park() -> ! {
     loop {
-        while let Some(m) = sex_pdx::pdx_try_listen_raw(0) {
-            if m.type_id <= 1 { continue; }
-            let _ = sex_pdx::pdx_reply(m.caller_pd, u64::MAX);
-        }
+        reject_unimplemented_requests();
         sex_pdx::sys_wait_self();
+    }
+}
+
+fn reject_unimplemented_requests() {
+    while let Some(m) = sex_pdx::pdx_try_listen_raw(0) {
+        if m.type_id <= 1 { continue; }
+        let _ = sex_pdx::pdx_reply(m.caller_pd, u64::MAX);
+    }
+}
+
+fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0) -> ! {
+    let mut fault_logged = false;
+    loop {
+        reject_unimplemented_requests();
+        // Clear coalesced notifications before a timed wait; a leftover bit
+        // otherwise wakes it immediately on every pass.
+        let _ = sex_pdx::device::irq_take();
+        const BUDGET: u32 = 64;
+        let handled = match session.poll_events(bar0, &mut Tsc, BUDGET) {
+            Ok(count) => count,
+            Err(error) => {
+                log!("[nvidia.rm.events] stopped reason={:?}", error);
+                park()
+            }
+        };
+        if !fault_logged {
+            if let Some(fault) = session.first_fault() {
+                log!("[nvidia.rm.events] first_fault={:?}", fault);
+                fault_logged = true;
+            }
+        }
+        // No GPU interrupt route has been qualified. Sleep rather than spin
+        // and shorten this pause only when a complete drain budget was used.
+        let ticks = if handled == BUDGET { 10 } else { sex_pdx::SELF_WAIT_MAX_TICKS };
+        if let Err(error) = sex_pdx::sys_wait_self_ticks(ticks) {
+            log!("[nvidia.rm.events] stopped timer_error={}", error);
+            park()
+        }
     }
 }
 
@@ -249,8 +284,11 @@ pub extern "C" fn _start() -> ! {
         Err(e) => { log!("[nvidia.gsp.failed] step={} reason={:?} ms={}", e.step.name(), e.error, sex_pdx::get_ticks() - started); park() }
     };
     report_board_routes(&vbios[..report.vbios_len]);
-    rm_bringup(&mut bar0, &mut mem, &report, chip);
+    let session = rm_bringup(&mut bar0, &mut mem, &report, chip);
     iommu_snapshot("after_rm");
+    if let Some(mut session) = session {
+        serve_rm_events(&mut session, &mut bar0);
+    }
     park()
 }
 
@@ -272,18 +310,20 @@ fn report_board_routes(rom: &[u8]) {
 
 /// Stage N4c: ask GSP-RM what it found, then open our own client, device and subdevice
 /// and read the display engine's shape (heads), which N5 builds on.
-fn rm_bringup(bar0: &mut Bar0, mem: &mut Memory, report: &Report, chip: Chip) {
+fn rm_bringup<'m, 'dma>(
+    bar0: &mut Bar0, mem: &'m mut Memory<'dma>, report: &Report, chip: Chip,
+) -> Option<Session<'m, 'dma>> {
     let mut s = Session::new(mem, report.cmdq_seq, report.app_version);
     let info = match s.static_info(bar0, &mut Tsc) {
         Ok(i) => i,
-        Err(e) => { log!("[nvidia.rm.failed] step=static_info reason={:?}", e); return }
+        Err(e) => { log!("[nvidia.rm.failed] step=static_info reason={:?}", e); return None }
     };
     log!("[nvidia.rm] name=\"{}\" chip={} vram_mib={} usable_mib={} bus_bits={} ram_type={} l2_kib={} gpcs={} tpcs={} mobile={} vbios_valid={} subsystem={:04x}:{:04x}",
         info.name_str(), info.short_name_str(), info.fb_length >> 20, info.fb_usable >> 20, info.fb_bus_width, info.fb_ram_type,
         info.l2_cache_size >> 10, info.gpcs, info.tpcs, info.mobile as u8, info.vbios_valid as u8, info.vbios_sub_vendor, info.vbios_sub_device);
     inventory::emit(&info, &report.layout, sex_pdx::write_serial_record);
     if let Err(e) = s.open_device(bar0, &mut Tsc) {
-        log!("[nvidia.rm.failed] step=device reason={:?}", e); return
+        log!("[nvidia.rm.failed] step=device reason={:?}", e); return None
     }
     log!("[nvidia.rm.device] client={:#x} device={:#x} subdevice={:#x}", rm::CLIENT, rm::DEVICE, rm::SUBDEVICE);
     let display = match s.display_static_info(bar0, &mut Tsc, &info) {
@@ -294,7 +334,7 @@ fn rm_bringup(bar0: &mut Bar0, mem: &mut Memory, report: &Report, chip: Chip) {
         }
         Err(e) => {
             log!("[nvidia.rm.failed] step=display reason={:?}", e);
-            return;
+            return None;
         }
     };
     log!("[nvidia.rm.ready] other_events={}", s.other_events);
@@ -317,6 +357,7 @@ fn rm_bringup(bar0: &mut Bar0, mem: &mut Memory, report: &Report, chip: Chip) {
             Err(e) => log!("[nvidia.rm.head_modes] unavailable reason={:?}", e),
         }
     }
+    Some(s)
 }
 
 fn report_copy_routes(session: &mut Session<'_, '_>, bar0: &mut Bar0, info: &rm::StaticInfo, chip: Chip) {
