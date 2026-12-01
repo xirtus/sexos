@@ -24,11 +24,14 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
 mod inventory;
 #[cfg(feature = "diagnostic-gsp-reload")]
 mod reload;
 
+use alloc::vec::Vec;
 use sex_gpu_nv::boot::{self, Config, Firmware, Memory, Report, Sizes, Step};
+use sex_gpu_nv::dcb::{HpdGpio, HpdSample};
 use sex_gpu_nv::pack::{self, Pack};
 use sex_gpu_nv::rm::{self, Session};
 use sex_gpu_nv::vbios::Vbios;
@@ -88,12 +91,27 @@ fn report_producers(session: &Session<'_, '_>, phase: &str) {
     }
 }
 
-fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0) -> ! {
+struct HdmiHotplug {
+    path: u8,
+    connector: u8,
+    gpio: HpdGpio,
+    last: Option<bool>,
+}
+
+impl HdmiHotplug {
+    fn report(&self, sample: HpdSample, changed: bool) {
+        log!("[nvidia.display.hdmi_hpd] path={} connector={} pin={} reg={:#x} raw={:#010x} asserted={:?} changed={}",
+            self.path, self.connector, self.gpio.pin(), sample.register, sample.raw, sample.asserted, changed as u8);
+    }
+}
+
+fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0, hotplug: &mut [HdmiHotplug]) -> ! {
     report_producers(session, "idle_start");
     let idle_started = sex_pdx::get_ticks();
     let checkpoints = [(250, "idle_250ms"), (1_000, "idle_1s"), (5_000, "idle_5s")];
     let mut next_checkpoint = 0;
     let mut fault_logged = false;
+    let mut hotplug_sampled = idle_started;
     loop {
         reject_unimplemented_requests();
         // Clear coalesced notifications before a timed wait; a leftover bit
@@ -113,11 +131,22 @@ fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0) -> ! {
                 fault_logged = true;
             }
         }
+        let now = sex_pdx::get_ticks();
         if let Some(&(after, phase)) = checkpoints.get(next_checkpoint) {
-            if sex_pdx::get_ticks().wrapping_sub(idle_started) >= after {
+            if now.wrapping_sub(idle_started) >= after {
                 report_producers(session, phase);
                 iommu_snapshot(phase);
                 next_checkpoint += 1;
+            }
+        }
+        if !hotplug.is_empty() && now.wrapping_sub(hotplug_sampled) >= 250 {
+            hotplug_sampled = now;
+            for route in hotplug.iter_mut() {
+                let sample = route.gpio.sample_ga104(bar0);
+                if sample.asserted != route.last {
+                    route.report(sample, true);
+                    route.last = sample.asserted;
+                }
             }
         }
         // No GPU interrupt route has been qualified. Sleep rather than spin
@@ -343,7 +372,7 @@ pub extern "C" fn _start() -> ! {
     };
     report_firmware_log_puts(&mem, "init_done");
     let session = rm_bringup(&mut bar0, &mut mem, &report, chip);
-    report_board_routes(&vbios[..report.vbios_len], chip, &mut bar0);
+    let mut hotplug = report_board_routes(&vbios[..report.vbios_len], chip, &mut bar0);
     iommu_snapshot("after_rm");
     #[cfg(feature = "diagnostic-gsp-reload")]
     if let Some(session) = session {
@@ -377,7 +406,7 @@ pub extern "C" fn _start() -> ! {
     }
     #[cfg(not(feature = "diagnostic-gsp-reload"))]
     if let Some(mut session) = session {
-        serve_rm_events(&mut session, &mut bar0);
+        serve_rm_events(&mut session, &mut bar0, &mut hotplug);
     }
     park()
 }
@@ -388,15 +417,16 @@ fn report_firmware_log_puts(mem: &Memory<'_>, phase: &str) {
         phase, log_put(&mem.loginit), log_put(&mem.logintr), log_put(&mem.logrm));
 }
 
-fn report_board_routes(rom: &[u8], chip: Chip, bar0: &mut Bar0) {
+fn report_board_routes(rom: &[u8], chip: Chip, bar0: &mut Bar0) -> Vec<HdmiHotplug> {
     let topology = match Vbios::parse(rom).and_then(|vbios| vbios.digital_topology()) {
         Ok(topology) => topology,
         Err(e) => {
             log!("[nvidia.vbios.dcb] unavailable reason={:?}", e);
-            return;
+            return Vec::new();
         }
     };
     log!("[nvidia.vbios.dcb] version={:#x} paths={}", topology.dcb_version, topology.paths.len());
+    let mut hotplug = Vec::new();
     for path in topology.paths {
         log!("[nvidia.vbios.path] index={} output={:#x} connector={} type={:#x} edid={} heads={:#x} assignment={:#x} links={:#x} hdmi={} hpd_gpio={:?}",
             path.dcb_index, path.output_type, path.connector_index, path.connector_type,
@@ -409,13 +439,15 @@ fn report_board_routes(rom: &[u8], chip: Chip, bar0: &mut Bar0) {
         }
         if let Some(gpio) = path.hpd_gpio {
             let sample = gpio.sample_ga104(bar0);
-            log!("[nvidia.display.hdmi_hpd] path={} connector={} pin={} reg={:#x} raw={:#010x} asserted={:?}",
-                path.dcb_index, path.connector_index, gpio.pin(), sample.register, sample.raw, sample.asserted);
+            let route = HdmiHotplug { path: path.dcb_index, connector: path.connector_index, gpio, last: sample.asserted };
+            route.report(sample, false);
+            hotplug.push(route);
         } else {
             log!("[nvidia.display.hdmi_hpd] path={} connector={} unavailable=no_unique_internal_gpio",
                 path.dcb_index, path.connector_index);
         }
     }
+    hotplug
 }
 
 /// Stage N4c: ask GSP-RM what it found, then open our own client, device and subdevice
