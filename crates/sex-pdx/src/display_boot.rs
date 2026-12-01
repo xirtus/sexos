@@ -158,3 +158,13 @@ mod tests {
         assert_eq!(Physical::unpack(p.pack()), p);
     }
 }
+
+/// Reference VM fixtures retain the tiled diagnostic desktop.
+pub fn quiet_desktop() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    { core::arch::x86_64::__cpuid(1).ecx & (1 << 31) == 0 }
+    #[cfg(not(target_arch = "x86_64"))]
+    { true }
+}
+/// Only the registered window manager may reveal a cold-start frame.
+pub const OP_REVEAL_BOOT_FRAME: u64 = 0x36b;

@@ -9,9 +9,17 @@ impl Group {
     }
 }
 #[derive(Clone, Copy)]
-pub struct FrameGroups { metrics:sex_pdx::desktop_style::chrome::Metrics, groups: [Option<Group>; CATALOG_CAPACITY] }
+pub struct FrameGroups { boot_hidden: u8, metrics:sex_pdx::desktop_style::chrome::Metrics, groups: [Option<Group>; CATALOG_CAPACITY] }
 impl FrameGroups {
-    pub const fn new() -> Self { Self { metrics:sex_pdx::desktop_style::chrome::Metrics::new(1), groups: [None; CATALOG_CAPACITY] } }
+    pub const fn new() -> Self { Self { boot_hidden: 0, metrics:sex_pdx::desktop_style::chrome::Metrics::new(1), groups: [None; CATALOG_CAPACITY] } }
+    pub fn begin_quiet_boot(&mut self) { self.boot_hidden = 7; }
+    fn boot_bit(sid: u64) -> u8 {
+        match sid { 200 => 1, 201 | 156 => 2, 300 => 4, _ => 0 }
+    }
+    pub fn reveal_boot_frame(&mut self, sid: u64) {
+        if sid == 201 { self.boot_hidden &= !Self::boot_bit(sid); }
+    }
+    pub fn boot_hidden(&self, sid: u64) -> bool { self.boot_hidden & Self::boot_bit(sid) != 0 }
     pub fn set_scale(&mut self,scale:u32){self.metrics=sex_pdx::desktop_style::chrome::Metrics::new(scale);}
     pub fn metrics(&self)->sex_pdx::desktop_style::chrome::Metrics{self.metrics}
     pub fn rect(&self,s:&Surface,w:usize,h:usize)->(usize,usize,usize,usize){rect_below(s,w,h,self.metrics.bar()as usize)}
@@ -65,7 +73,7 @@ impl FrameGroups {
     /// windows, even before the sanctioned Shell parent has first appeared.
     /// Other groups retain their existing early-surface presentation policy.
     pub fn independent(&self, s: &Surface) -> bool {
-        s.active && !self.child_group(s).map_or(false, |g| g.frame_seen || g.parent_required())
+        s.active && !self.boot_hidden(s.surface_id) && !self.child_group(s).map_or(false, |g| g.frame_seen || g.parent_required())
     }
     /// Admission diagnostic only. No visibility, fitting or PRESENT completion
     /// follows from the existence of a catalog or an awaiting child.
