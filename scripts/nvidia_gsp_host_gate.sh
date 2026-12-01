@@ -28,7 +28,8 @@ $R --crate-type=rlib --crate-name sex_gpu_nv -L "$TEST_DIR" \
   crates/sex-gpu-nv/src/lib.rs --out-dir "$TEST_DIR"
 for t in crates/sex-gpu-nv/tests/*.rs; do
   name="sex-gpu-nv-$(basename "$t" .rs)"
-  $R --test -L "$TEST_DIR" --extern sex_gpu_nv="$TEST_DIR/libsex_gpu_nv.rlib" "$t" -o "$TEST_DIR/$name"
+  $R --test -L "$TEST_DIR" --extern sex_gpu_nv="$TEST_DIR/libsex_gpu_nv.rlib" \
+    --extern sex_kms="$TEST_DIR/libsex_kms.rlib" "$t" -o "$TEST_DIR/$name"
   "$TEST_DIR/$name" -q
 done
 echo "[gate.nvidia.result] PASS scope=gsp_boot_logic_host_not_gpu"
