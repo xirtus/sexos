@@ -652,7 +652,9 @@ impl Mmio for Sim {
         if self.copy_dma.is_some() && (0x700000..0x800000).contains(&a) {
             let address = (self.reg(0x1700) << 16) + a - 0x700000;
             let value = self.reg(address);
-            return value ^ u32::from(self.fail_step == 7 && address == 0x180648c && value != 0);
+            let bad_userd = self.fail_step == 7 && address == 0x180648c && value != 0;
+            let bad_descriptor = self.fail_step == 41 && address & 0xffff == 0x2000 && value == 5;
+            return value ^ u32::from(bad_userd || bad_descriptor);
         }
         if (regs::PROM..regs::PROM + regs::PROM_SIZE).contains(&a) {
             assert_eq!(self.reg(regs::PCI_ROM_SHADOW) & 1, 0, "ROM read with the shadow on");
@@ -1528,6 +1530,47 @@ fn opens_display_root_and_channels_and_retains_partial_failure() {
             drop(channels);
             assert!(DisplayChannels::reserve(&mut owner,2,4,page(0xa000),page(0xb000)).is_err());
             assert_eq!(sim.calls.len(),calls);
+        });
+        result.unwrap();
+    }
+}
+
+#[test]
+fn stages_scanout_ramht_after_registration_and_keeps_failed_bindings_unpublished() {
+    use sex_gpu_nv::{display_ramht, display_vram::DisplayVram};
+    for fail in [0, 41] {
+        let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+            let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            let info = session.static_info(sim, time).unwrap();
+            session.open_device(sim, time).unwrap();
+            let mut owner = DisplayVram::default();
+            let limit = report.layout.non_wpr_heap.addr;
+            let instance = owner.reserve_instance(&info, limit, Some(&[])).unwrap().address() as u32;
+            let surface = owner.reserve_linear_scanout(&info, limit, Some(&[]), 1920, 1080).unwrap().extent();
+            let mut scratch = [0; 4096];
+            assert!(unsafe { owner.bind_linear_scanout(sim, &mut scratch, 2, 0xbeef) }.is_err());
+            unsafe { owner.register_and_open_common(&mut session, sim, time, &info) }.unwrap();
+            let binding = display_ramht::linear_window_binding(
+                &[[0; 2]; display_ramht::SLOTS], 2, 0xbeef, rm::CLIENT, 0x2000, surface, info.fb_length,
+            ).unwrap();
+            let entry = instance + binding.slot as u32 * 8;
+            sim.copy_dma = Some(0); // enable the simulated PRAMIN window
+            sim.regs.insert(0x1700, 0xa);
+            sim.fail_step = fail;
+            let result = unsafe { owner.bind_linear_scanout(sim, &mut scratch, 2, 0xbeef) };
+            assert_eq!(sim.reg(0x1700), 0xa);
+            assert!(unsafe { owner.bind_linear_scanout(sim, &mut scratch, 2, 0xbeef) }.is_err());
+            if fail == 0 {
+                let image = result.unwrap();
+                assert_eq!((image.context, image.offset, image.pitch_bytes), (0xbeef, 0, 7680));
+                assert_eq!([sim.reg(entry), sim.reg(entry + 4)], binding.entry);
+                for (index, word) in binding.descriptor.into_iter().enumerate() {
+                    assert_eq!(sim.reg(instance + 0x2000 + index as u32 * 4), word);
+                }
+            } else {
+                assert!(matches!(result, Err(Error::Gsp("PRAMIN page readback mismatch"))));
+                assert_eq!([sim.reg(entry), sim.reg(entry + 4)], [0, 0]);
+            }
         });
         result.unwrap();
     }

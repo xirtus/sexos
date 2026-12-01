@@ -12,6 +12,7 @@ pub const COPY_BATCH_BYTES: u64 = 8 * 4096;
 #[derive(Debug)]
 pub struct DisplayInstance {
     address: u64,
+    ramht_attempted: bool,
     pub(crate) channels_reserved: bool,
     pub(crate) registration: crate::display::CommonStage,
 }
@@ -68,7 +69,10 @@ impl DisplayVram {
         if self.instance.is_some() { return Err(Error::Gsp("display instance already reserved")); }
         let siblings = [self.copy_batch, self.scanout.as_ref().map(LinearScanout::extent)];
         let extent = find_extent(info, firmware_start, live, &siblings, INSTANCE_SIZE, INSTANCE_SIZE)?;
-        Ok(self.instance.insert(DisplayInstance { address: extent.addr, channels_reserved: false, registration: crate::display::CommonStage::Reserved }))
+        Ok(self.instance.insert(DisplayInstance {
+            address: extent.addr, ramht_attempted: false, channels_reserved: false,
+            registration: crate::display::CommonStage::Reserved,
+        }))
     }
 
     /// Reserve eight contiguous 4 KiB pages in the same host heap as display.
@@ -99,6 +103,51 @@ impl DisplayVram {
         let siblings = [self.instance().map(DisplayInstance::extent), self.copy_batch];
         let extent = find_extent(info, limit, live, &siblings, bytes, INSTANCE_SIZE)?;
         Ok(self.scanout.insert(LinearScanout { extent, pitch_bytes }))
+    }
+
+    /// Install the first binding in the fresh instance RAMHT. The descriptor
+    /// and empty portion of the table must be visible before the entry.
+    ///
+    /// # Safety
+    /// Hold the exclusive GA104 display epoch, the VRAM allocations, and the
+    /// CPU's PRAMIN selector for this operation. The registered instance must
+    /// be unused by every display engine and firmware client. Keep the owner
+    /// and both allocations pinned until verified teardown, even on error.
+    pub unsafe fn bind_linear_scanout(
+        &mut self, m: &mut impl crate::Mmio, scratch: &mut [u8; crate::copy_vm::PAGE_BYTES],
+        window: u8, context: u32,
+    ) -> Result<crate::scanout::LinearImage, Error> {
+        use crate::{copy_vm::PAGE_BYTES, display::CommonStage, display_ramht, pramin, rm, wr32};
+        static EMPTY_RAMHT: [[u32; 2]; display_ramht::SLOTS] = [[0; 2]; display_ramht::SLOTS];
+        let surface = self.scanout.as_ref().ok_or(Error::Gsp("missing linear scanout reservation"))?;
+        let instance = self.instance.as_mut().ok_or(Error::Gsp("missing display instance"))?;
+        if instance.registration != CommonStage::Open || instance.ramht_attempted || instance.channels_reserved {
+            return Err(Error::Gsp("display RAMHT is not available for initial binding"));
+        }
+        let descriptor_offset = display_ramht::TABLE_BYTES;
+        let extent = surface.extent();
+        let binding = display_ramht::linear_window_binding(
+            &EMPTY_RAMHT, window, context, rm::CLIENT, descriptor_offset as u32, extent, extent.end(),
+        )?;
+        let instance_extent = instance.extent();
+        let owned = instance_extent.addr..instance_extent.end();
+        instance.ramht_attempted = true;
+
+        scratch.fill(0);
+        for (index, word) in binding.descriptor.into_iter().enumerate() {
+            wr32(scratch, index * 4, word);
+        }
+        unsafe { pramin::stage_page(m, owned.clone(), instance_extent.addr + descriptor_offset as u64, scratch) }?;
+        scratch.fill(0);
+        let entry_offset = binding.slot * 8;
+        let entry_page = entry_offset / PAGE_BYTES;
+        let other_page = 1 - entry_page;
+        unsafe { pramin::stage_page(m, owned.clone(), instance_extent.addr + (other_page * PAGE_BYTES) as u64, scratch) }?;
+        for (index, word) in binding.entry.into_iter().enumerate() {
+            wr32(scratch, entry_offset % PAGE_BYTES + index * 4, word);
+        }
+        unsafe { pramin::stage_page(m, owned, instance_extent.addr + (entry_page * PAGE_BYTES) as u64, scratch) }?;
+        Ok(surface.image(context))
     }
 }
 
