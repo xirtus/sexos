@@ -379,9 +379,9 @@ fn report_board_routes(rom: &[u8]) {
     };
     log!("[nvidia.vbios.dcb] version={:#x} paths={}", topology.dcb_version, topology.paths.len());
     for path in topology.paths {
-        log!("[nvidia.vbios.path] index={} output={:#x} connector={} type={:#x} edid={} heads={:#x} assignment={:#x} links={:#x} hdmi={}",
+        log!("[nvidia.vbios.path] index={} output={:#x} connector={} type={:#x} edid={} heads={:#x} assignment={:#x} links={:#x} hdmi={} hpd_gpio={:?}",
             path.dcb_index, path.output_type, path.connector_index, path.connector_type,
-            path.edid_port, path.possible_heads, path.assignment_mask, path.link_mask, path.hdmi_enabled as u8);
+            path.edid_port, path.possible_heads, path.assignment_mask, path.link_mask, path.hdmi_enabled as u8, path.hpd_gpio);
     }
 }
 
