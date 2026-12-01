@@ -343,6 +343,7 @@ def main():
                 fetch_program(a.host, a.port, prog)
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
                 server.shutdown()
+                server.server_close()
                 shutil.rmtree(work, ignore_errors=True)
                 sys.exit(f'[release] programs not refreshed after {prog.name}: {error}')
             ok = True
@@ -372,6 +373,7 @@ def finish(a, server, work):
     finally:
         if server:
             server.shutdown()
+            server.server_close()
         shutil.rmtree(work, ignore_errors=True)
 
 
