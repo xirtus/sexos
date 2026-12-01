@@ -1125,22 +1125,24 @@ fn queries_display_common_over_the_rm_queues() {
         assert_eq!(words(&plan.window_setup), [
             0x40308,1, 0x40224,0x04380780, 0x40228,0, 0x4022c,0xe6, 0x40230,120, 0x40240,0xbeef,
             0x40260,0x01000000, 0x40290,0, 0x40298,0x04380780, 0x402a4,0x04380780,
+            0x402ec,0xff0, 0x402f0,0xff, 0x402f4,0x4422,
+            0x402f8,0xffff0000, 0x402fc,0xffff0000, 0x40300,0xffff0000, 0x40304,0xffff0000,
         ]);
         assert_eq!(words(&plan.window_update), [0x40370,1, 0x40374,4, 0x40200,1]);
         assert_eq!(words(&plan.core_update), [0x40218,0, 0x4021c,4, 0x40200,1]);
         let mut core_page = [0xa5; 256];
         let mut window_page = [0xa5; 256];
-        assert!(plan.encode(&mut core_page, &mut window_page[..103]).is_err());
+        assert!(plan.encode(&mut core_page, &mut window_page[..159]).is_err());
         assert_eq!(core_page, [0xa5; 256]);
         assert_eq!(window_page, [0xa5; 256]);
         let puts = plan.encode(&mut core_page, &mut window_page).unwrap();
-        assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (8, 26, 38));
+        assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (8, 40, 38));
         let bytes = |methods: &[Method]| words(methods).into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
         assert_eq!(&core_page[..32], bytes(&plan.owner_update));
         assert_eq!(&core_page[32..128], bytes(&plan.core_setup));
         assert_eq!(&core_page[128..152], bytes(&plan.core_update));
-        assert_eq!(&window_page[..80], bytes(&plan.window_setup));
-        assert_eq!(&window_page[80..104], bytes(&plan.window_update));
+        assert_eq!(&window_page[..136], bytes(&plan.window_setup));
+        assert_eq!(&window_page[136..160], bytes(&plan.window_update));
         assert_eq!(&core_page[152..], &[0xa5; 104]);
         for invalid in [LinearImage { context: 0, ..image }, LinearImage { offset: 1, ..image },
                 LinearImage { offset: 1 << 40, ..image }, LinearImage { offset: (1 << 40) - 256, ..image }, LinearImage { allocation_bytes: 256, ..image },
@@ -2052,7 +2054,7 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     unsafe { channels.open(&mut session, sim, time, &info) }.unwrap();
                     assert!(channels.stage_notified_hdmi(sim, &plan, &route, 0).is_err());
                     let notified = plan.encode_notified_hdmi(&mut core, &mut window, &route, 0x123).unwrap();
-                    assert_eq!((notified.owner_update, notified.window_update, notified.core_update), (14, 30, 52));
+                    assert_eq!((notified.owner_update, notified.window_update, notified.core_update), (14, 44, 52));
                     if fallback {
                         // Linux DRM CTA VIC 4 timing packed by Nouveau's headc57d_mode.
                         let expected = [
@@ -2069,8 +2071,8 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     assert_eq!((r32(&core, 0), r32(&core, 4)), (0x40208, 0x123));
                     assert_eq!((r32(&core, 32), r32(&core, 36)), (0x4021c, 0));
                     assert_eq!((r32(&core, 184), r32(&core, 188)), (0x4021c, 4));
-                    assert_eq!((r32(&window, 80), r32(&window, 84)), (0x4021c, 0x123));
-                    assert_eq!((r32(&window, 88), r32(&window, 92)), (0x40220, 0xe0));
+                    assert_eq!((r32(&window, 136), r32(&window, 140)), (0x4021c, 0x123));
+                    assert_eq!((r32(&window, 144), r32(&window, 148)), (0x40220, 0xe0));
                     assert_eq!(channels.stage_notified_hdmi(sim, &plan, &route, 0x123), Ok(notified));
                     let sync = owner.sync_page().unwrap();
                     let mut commit = DisplayCommit { sim, sync_addr, withhold_owner: fail == 44, withhold_window: false, writes: Vec::new() };
@@ -2079,7 +2081,7 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     if fail == 0 {
                         let completed = result.unwrap();
                         assert_eq!(channels.stage(), ChannelStage::Completed);
-                        assert_eq!(commit.writes, [(0x680000, 14), (0x692000, 30), (0x680000, 52)]);
+                        assert_eq!(commit.writes, [(0x680000, 14), (0x692000, 44), (0x680000, 52)]);
                         unsafe { completed.send_avi(&mut session, &mut commit, time, false, false) }.unwrap();
                         assert_eq!(commit.sim.lifecycle.last(), Some(&0x730288));
                     } else {
@@ -2119,7 +2121,7 @@ impl Mmio for DisplayCommit<'_> {
         match self.writes.as_slice() {
             [(0x680000, 14)] if !self.withhold_owner => { self.sim.regs.insert(core, 0x80000000); }
             [(0x680000, 14)] => {}
-            [_, (0x692000, 30)] => assert_eq!(self.sim.reg(window), 0),
+            [_, (0x692000, 44)] => assert_eq!(self.sim.reg(window), 0),
             [_, _, (0x680000, 52)] => {
                 if !self.withhold_window { self.sim.regs.insert(window, 0x40000000); }
                 self.sim.regs.insert(core, 0x80000000);
@@ -2335,7 +2337,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                     assert_eq!(prepared.channels.stage(), ChannelStage::Open);
                 } else {
                     let puts = staged.unwrap();
-                    assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (14, 30, 52));
+                    assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (14, 44, 52));
                     assert_eq!(prepared.channels.stage(), ChannelStage::Staged);
                     let sync_addr = owner.sync_page().unwrap().extent().addr as u32;
                     let mut commit = DisplayCommit {
@@ -2361,7 +2363,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                     } else {
                         ChannelStage::Completed
                     });
-                    let puts = [(0x680000, 14), (0x692000, 30), (0x680000, 52)];
+                    let puts = [(0x680000, 14), (0x692000, 44), (0x680000, 52)];
                     assert_eq!(commit.writes, puts[..if fail == 44 { 1 } else { 3 }]);
                     assert_eq!(commit.sim.lifecycle.contains(&0x730288), matches!(fail, 0 | 47));
 

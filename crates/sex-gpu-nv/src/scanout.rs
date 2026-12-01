@@ -62,7 +62,7 @@ pub struct ScanoutPlan {
     mode: HdmiMode,
     pub owner_update: [Method; 4],
     pub core_setup: [Method; 12],
-    pub window_setup: [Method; 10],
+    pub window_setup: [Method; 17],
     pub window_update: [Method; 3],
     pub core_update: [Method; 3],
 }
@@ -234,6 +234,13 @@ fn plan_mode(mode: HdmiMode, head: u8, window: u8, present_heads: u8, present_wi
             Method(0x0230, pitch / 64), Method(0x0240, image.context),
             Method(0x0260, (image.offset >> 8) as u32),
             Method(0x0290, 0), Method(0x0298, size), Method(0x02a4, size),
+            // Nouveau's C67E calls wndwc37e_blend_set. One plane has
+            // normalized zpos 0, K1=255, and no per-pixel blending.
+            Method(0x02ec, 0xff0), // depth 255, color key disabled
+            Method(0x02f0, 0xff), // K1=255, K2=0
+            Method(0x02f4, 0x4422), // source K1, destination 1-K1
+            Method(0x02f8, 0xffff0000), Method(0x02fc, 0xffff0000),
+            Method(0x0300, 0xffff0000), Method(0x0304, 0xffff0000),
         ],
         window_update: [Method(0x0370, 1), Method(0x0374, win_mask), Method(0x0200, 1)],
         core_update: [Method(0x0218, 0), Method(0x021c, win_mask), Method(0x0200, 1)],
