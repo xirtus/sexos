@@ -57,6 +57,7 @@ pub mod fifo;
 pub mod fw;
 pub mod head_state;
 pub mod hdmi;
+pub mod hdmi_diagnostic;
 pub mod interrupts;
 pub mod layout;
 pub mod libos;

@@ -175,14 +175,21 @@ pub fn plan_hdmi(edid: &Edid, head: u8, window: u8, present_heads: u8, present_w
     plan_mode(select_hdmi_mode(edid)?, head, window, present_heads, present_windows, image)
 }
 
-fn plan_mode(mode: HdmiMode, head: u8, window: u8, present_heads: u8, present_windows: u32,
-    image: LinearImage) -> Result<ScanoutPlan, Error>
+pub(crate) fn validate_head_window(head: u8, window: u8, present_heads: u8, present_windows: u32)
+    -> Result<(), Error>
 {
-    let timing = mode.timing();
     if window >= 8 || window / 2 != head || present_heads & (1 << head) == 0
         || present_windows & (1 << window) == 0 {
         return Err(Error::Gsp("GA104 window/head assignment unavailable"));
     }
+    Ok(())
+}
+
+fn plan_mode(mode: HdmiMode, head: u8, window: u8, present_heads: u8, present_windows: u32,
+    image: LinearImage) -> Result<ScanoutPlan, Error>
+{
+    let timing = mode.timing();
+    validate_head_window(head, window, present_heads, present_windows)?;
     let pitch = image.pitch_bytes;
     if image.context == 0 || pitch < u32::from(timing.hdisplay) * 4 || pitch % 64 != 0
         || pitch / 64 > 0x1fff || image.offset % 256 != 0 || image.offset >> 8 > u32::MAX as u64 {
