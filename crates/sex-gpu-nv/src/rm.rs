@@ -51,6 +51,9 @@ pub struct Session<'m, 'a> {
     q: Queues,
     resume: sequencer::Resume,
     saved: [u32; 8],
+    // Replies are matched by function. Keep this set after an uncertain exit:
+    // a later request of the same function could otherwise accept the old reply.
+    awaiting_reply: bool,
     pub polls: u32,
     /// Messages that were not the awaited reply (logs, notices, sequencer runs).
     pub other_events: u32,
@@ -58,26 +61,31 @@ pub struct Session<'m, 'a> {
 
 impl<'m, 'a> Session<'m, 'a> {
     /// `cmdq_seq` and `app_version` come from the boot's [`crate::boot::Report`].
+    /// Construct once for freshly booted queues. Recreating a session over queues
+    /// with an outstanding reply cannot reestablish request/reply synchronization.
     pub fn new(mem: &'m mut Memory<'a>, cmdq_seq: u32, app_version: u32) -> Self {
         let resume = sequencer::Resume { libos_bus: mem.libos.bus, app_version };
         let mut q = Queues::new(msgq::shared_layout());
         q.seq = cmdq_seq;
-        Session { mem, q, resume, saved: [0; 8], polls: DEFAULT_POLLS, other_events: 0 }
+        Session { mem, q, resume, saved: [0; 8], awaiting_reply: false, polls: DEFAULT_POLLS, other_events: 0 }
     }
 
     /// Send `function` with `payload` and wait for GSP-RM's answer to it; returns the
     /// answer's payload. Sequencer scripts are run meanwhile, other messages skipped.
     pub fn call(&mut self, m: &mut impl Mmio, c: &mut impl Clock, function: u32, payload: &[u8]) -> Result<&[u8], Error> {
+        if self.awaiting_reply { return Err(Error::Gsp("previous RPC reply remains outstanding")); }
         let half = self.mem.scratch.len() / 2;
         {
             let (tx, _) = self.mem.scratch.split_at_mut(half);
             self.q.push(self.mem.shm.cpu, tx, function, payload)?;
         }
+        self.awaiting_reply = true;
         GSP.wr(m, regs::falcon::QUEUE_HEAD0, 0);
         for _ in 0..self.polls.max(1) {
             let rx = &mut self.mem.scratch[half..];
             match self.q.recv(self.mem.shm.cpu, rx)? {
                 Some(msg) if msg.function == function => {
+                    self.awaiting_reply = false;
                     if msg.result != 0 { return Err(Error::Rpc { function, status: msg.result }); }
                     return Ok(&self.mem.scratch[half..half + msg.len]);
                 }

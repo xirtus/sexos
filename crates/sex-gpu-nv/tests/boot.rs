@@ -323,6 +323,13 @@ impl Sim {
                 self.objects.retain(|o| o.0 != object);
                 self.gsp_send(function, &body);
             }
+            // Synthetic function exercises an explicit firmware transport error.
+            0xffff_1234 => {
+                let at = self.shm + (msgq::shared_layout().msgq_off + 0x1000
+                                      + self.msg_slot as usize * 0x1000) as u64;
+                self.gsp_send(function, &[]);
+                w32(self.bus_mut(at + 64, 4), 0, 0x56);
+            }
             other => panic!("unexpected RPC {other}"),
         }
     }
@@ -618,4 +625,50 @@ fn queries_display_common_over_the_rm_queues() {
     });
     boot_result.unwrap();
     assert_eq!(sim.display_instance, Some(0x1_0001_0000));
+}
+
+#[test]
+fn uncertain_rpc_blocks_late_same_function_reply() {
+    let (r, _, _, _) = run_then(0, false, true, |sim, t, mem, rep| {
+        let mut s = rm::Session::new(mem, rep.cmdq_seq, rep.app_version);
+        // The first poll consumes an asynchronous notice; the answer remains queued.
+        s.polls = 1;
+        assert_eq!(s.static_info(sim, t), Err(Error::Gsp("timed out waiting for an RPC reply")));
+        let bells = sim.doorbells;
+        s.polls = rm::DEFAULT_POLLS;
+        assert_eq!(s.static_info(sim, t), Err(Error::Gsp("previous RPC reply remains outstanding")));
+        assert_eq!(sim.calls, [rm::FN_GET_GSP_STATIC_INFO]);
+        assert_eq!(sim.doorbells, bells);
+    });
+    r.unwrap();
+}
+
+#[test]
+fn queue_full_and_explicit_firmware_status_leave_session_usable() {
+    let (r, _, _, _) = run_then(0, false, true, |sim, t, mem, rep| {
+        let read_ptr = sim.shm + msgq::shared_layout().msgq_off as u64 + 32;
+        let mut s = rm::Session::new(mem, rep.cmdq_seq, rep.app_version);
+        // Producer at 2, consumer at 3: no free entry.
+        w32(sim.bus_mut(read_ptr, 4), 0, 3);
+        let bells = sim.doorbells;
+        assert_eq!(s.static_info(sim, t), Err(Error::QueueFull));
+        assert_eq!(sim.doorbells, bells);
+        w32(sim.bus_mut(read_ptr, 4), 0, 2);
+        assert_eq!(s.call(sim, t, 0xffff_1234, &[]),
+                   Err(Error::Rpc { function: 0xffff_1234, status: 0x56 }));
+        assert!(s.static_info(sim, t).is_ok());
+    });
+    r.unwrap();
+}
+
+#[test]
+fn interrupted_sequencer_leaves_answer_outstanding() {
+    let (r, _, _, _) = run_then(0, false, true, |sim, t, mem, rep| {
+        sim.gsp_send(rpc::EV_GSP_RUN_CPU_SEQUENCER, &[]);
+        let mut s = rm::Session::new(mem, rep.cmdq_seq, rep.app_version);
+        assert!(s.static_info(sim, t).is_err());
+        assert_eq!(s.static_info(sim, t), Err(Error::Gsp("previous RPC reply remains outstanding")));
+        assert_eq!(sim.calls, [rm::FN_GET_GSP_STATIC_INFO]);
+    });
+    r.unwrap();
 }
