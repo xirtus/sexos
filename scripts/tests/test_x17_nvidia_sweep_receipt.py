@@ -41,6 +41,18 @@ class SweepReceiptTests(unittest.TestCase):
         self.assertEqual([row['channel'] for batch in results['sweeps'] for row in batch['passes']],
                          [0, 8, 16, 24])
 
+    def test_unsupported_engine_does_not_claim_or_consume_a_pass(self):
+        ready = '[nvidia.copy.sweep] ready\n'
+        skipped = (
+            '[nvidia.copy.sweep] accepted caller=12 sequence=19 seed=12 engine=Some(9)\n'
+            '[nvidia.copy.sweep] skipped caller=12 sequence=19 reason=unsupported_engine\n'
+        )
+        good = fixture().replace(ready, ready + skipped)
+        self.assertEqual([row['sequence'] for row in inspect(good)['sweeps']], [20, 21])
+        bad = good.replace('[nvidia.copy.sweep] skipped', '[nvidia.copy.sysmem] prepare pass=0\n[nvidia.copy.sweep] skipped')
+        with self.assertRaisesRegex(ValueError, 'skipped request emitted work'):
+            inspect(bad)
+
     def test_rejects_stale_wrong_or_incomplete_receipts(self):
         for transcript in (
             fixture() + '\n[boot.kernel_entry] tsc=721',

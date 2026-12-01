@@ -10,6 +10,7 @@ SWEEP = '[nvidia.copy.sweep] '
 COPY = '[nvidia.copy.sysmem] '
 ACCEPT = re.compile(r'accepted caller=(\d+) sequence=(\d+) seed=(\d+)(?: engine=(?:None|Some\((\d+)\)))?')
 COMPLETE = re.compile(r'complete caller=(\d+) sequence=(\d+) pool=retained')
+SKIP = re.compile(r'skipped caller=(\d+) sequence=(\d+) reason=unsupported_engine')
 PREPARE = re.compile(
     r'prepare pass=(\d+) ce=(\d+) runlist=(\d+) chid=(\d+) seed=(0x[0-9a-f]+) '
     r'runqueue=0 method_bytes=(\d+) tail_bytes=(\d+)'
@@ -93,6 +94,7 @@ def inspect(transcript, version=87):
     ready = next((i for i, line in enumerate(lines) if line == SWEEP + 'ready'), None)
     require(ready is not None, 'missing resident sweep readiness')
     checked = {}
+    skipped = set()
     pending = None
     for index, line in enumerate(lines[ready + 1:], ready + 1):
         if not line.startswith(SWEEP):
@@ -114,6 +116,19 @@ def inspect(transcript, version=87):
             result = batch(lines[start + 1:index], caller, sequence, seed, engine, version)
             require(key not in checked or checked[key] == result, 'conflicting replay of a sweep')
             checked[key] = result
+            pending = None
+        elif match := SKIP.fullmatch(payload):
+            key = tuple(map(int, match.groups()))
+            if pending is None and key in skipped:
+                continue
+            require(pending is not None and key == pending[:2] and pending[3] is not None,
+                    'uncorrelated unsupported engine')
+            require(not any(line.startswith((
+                COPY + 'prepare ', COPY + 'prepare_failed ', COPY + 'submitted ',
+                COPY + 'fence ', COPY + 'terminal_sys_fence ', COPY + 'stop ',
+                COPY + 'stopped ', COPY + 'unavailable ',
+            )) for line in lines[pending[4] + 1:index]), 'skipped request emitted work')
+            skipped.add(key)
             pending = None
         elif payload.startswith(('stopped ', 'unavailable ')):
             raise ValueError(payload)

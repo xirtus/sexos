@@ -4,7 +4,7 @@
 use sex_gpu_nv::{boot::Report, chip::Chip, rm::{Session, StaticInfo}, Dma};
 use sex_pdx::{nvidia_gpu as n, serial_record as log};
 
-use super::{sysmem_copy::Sweep, Bar0, HdmiHotplug, IdleDiagnostics, Tsc};
+use super::{sysmem_copy::{BatchOutcome, Sweep}, Bar0, HdmiHotplug, IdleDiagnostics, Tsc};
 
 pub(super) fn serve(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip,
@@ -40,13 +40,19 @@ pub(super) fn serve(
                     continue;
                 }
                 accepted[index] = request.sequence;
-                copy_started = true;
                 let _ = sex_pdx::pdx_reply(caller, request.sequence);
                 log!("[nvidia.copy.sweep] accepted caller={} sequence={} seed={} engine={:?}",
                     caller, request.sequence, request.seed, request.engine);
                 match sweep.run_batch(session, bar0, report, chip, info, vendor, product, bars, request) {
-                    Ok(()) => log!("[nvidia.copy.sweep] complete caller={} sequence={} pool=retained",
-                        caller, request.sequence),
+                    Ok(BatchOutcome::Complete) => {
+                        copy_started = true;
+                        log!("[nvidia.copy.sweep] complete caller={} sequence={} pool=retained",
+                            caller, request.sequence);
+                    }
+                    Ok(BatchOutcome::UnsupportedEngine) => {
+                        log!("[nvidia.copy.sweep] skipped caller={} sequence={} reason=unsupported_engine",
+                            caller, request.sequence);
+                    }
                     Err(error) => {
                         stopped = true;
                         log!("[nvidia.copy.sweep] stopped caller={} sequence={} reason={:?} pool=retained",
@@ -68,7 +74,7 @@ pub(super) fn serve(
             log!("[nvidia.copy.sweep] stopped reason=idle_rm_events pool=retained");
         }
         if !stopped {
-            // Keep monitor RPC traffic out of the copy epoch after its first request.
+            // Keep monitor RPC traffic out of the epoch once a copy has run.
             diagnostics.tick(session, bar0, hotplug, !copy_started);
             if !ready && diagnostics.baseline_complete() {
                 ready = true;
