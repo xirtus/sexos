@@ -450,36 +450,44 @@ fn resource_on(aml: &Aml, r: &AmlName) -> Option<bool> { eval_int(aml, r, "_STA"
 /// One device's ACPI part of going to D3cold: `_PS3`, then its unshared resources off.
 fn acpi_off(aml: &Aml, all: &[AmlName], ours: &[AmlName], dev: &AmlName, log: &mut String) -> usize {
     use core::fmt::Write;
-    if eval(aml, dev, "_PS3", Vec::new()).is_some() { let _ = write!(log, " {}._PS3", dev); }
+    if power_method(aml, dev, "_PS3", "park") { let _ = write!(log, " {}._PS3", dev); }
     let mut off = 0;
     for r in resources(aml, dev).iter().rev() {
         if needed_elsewhere(aml, all, ours, r) { let _ = write!(log, " {}=shared", r); continue; }
-        if resource_on(aml, r) == Some(false) { let _ = write!(log, " {}=already_off", r); off += 1; continue; }
-        eval(aml, r, "_OFF", Vec::new());
+        let before = resource_on(aml, r);
+        serial_println!("[gpu.park] resource={} sta_before={} call_off={}", r, state_label(before), (before != Some(false)) as u8);
+        if before == Some(false) { let _ = write!(log, " {}=already_off", r); off += 1; continue; }
+        power_method(aml, r, "_OFF", "park");
         let sta = resource_on(aml, r);
+        serial_println!("[gpu.park] resource={} sta_after={}", r, state_label(sta));
         let _ = write!(log, " {}._OFF sta={}", r, match sta { Some(true) => "1", Some(false) => "0", None => "none" });
         if sta != Some(true) { off += 1; }
     }
     off
 }
+fn state_label(state: Option<bool>) -> &'static str {
+    match state { Some(true) => "1", Some(false) => "0", None => "unknown" }
+}
 /// Report the result of the actual method invocation, including optional methods that
 /// firmware did not define. Keep the method path on its own compact Tether line.
-fn wake_method(aml: &Aml, node: &AmlName, method: &str) {
+fn power_method(aml: &Aml, node: &AmlName, method: &str, phase: &str) -> bool {
     let before = DENIED.load(Ordering::Relaxed);
     let result = eval_result(aml, node, method, Vec::new());
     let refused = DENIED.load(Ordering::Relaxed).wrapping_sub(before);
     let outcome = match result { Ok(Some(_)) => "ok", Ok(None) => "absent", Err(_) => "error" };
-    serial_println!("[gpu.wake] {}.{} result={} refused={}", node, method, outcome, refused);
-    if let Err(error) = result { wake_error(aml, error); }
+    let completed = matches!(result, Ok(Some(_)));
+    serial_println!("[gpu.{}] {}.{} result={} refused={}", phase, node, method, outcome, refused);
+    if let Err(error) = result { power_error(aml, error, phase); }
+    completed
 }
-fn wake_error(aml: &Aml, error: AmlError) {
+fn power_error(aml: &Aml, error: AmlError, phase: &str) {
     let AmlError::UninitializedLogicalOperand { method, opcode, left, right, end } = error else {
-        serial_println!("[gpu.wake] aml_error={:?}", error);
+        serial_println!("[gpu.{}] aml_error={:?}", phase, error);
         return;
     };
-    serial_println!("[gpu.wake] logical_method={}", method);
-    serial_println!("[gpu.wake] op_at={:#x} lhs={:?}@{:#x} rhs={:?}@{:#x} end={:#x}",
-        opcode, left.1, left.0, right.1, right.0, end);
+    serial_println!("[gpu.{}] logical_method={}", phase, method);
+    serial_println!("[gpu.{}] op_at={:#x} lhs={:?}@{:#x} rhs={:?}@{:#x} end={:#x}",
+        phase, opcode, left.1, left.0, right.1, right.0, end);
     let Ok(obj) = aml.namespace.lock().get(method) else { return };
     let Object::Method { code, .. } = &*obj else { return };
     // Exact offsets above remain available even when a compound operand is longer
@@ -491,18 +499,18 @@ fn wake_error(aml: &Aml, error: AmlError) {
             use core::fmt::Write;
             let mut hex = String::new();
             for byte in part { let _ = write!(hex, "{:02x}", byte); }
-            serial_println!("[gpu.wake] {}@{:#x} {}", label, start + i * 24, hex);
+            serial_println!("[gpu.{}] {}@{:#x} {}", phase, label, start + i * 24, hex);
         }
     }
 }
 fn acpi_on(aml: &Aml, dev: &AmlName) {
     for r in resources(aml, dev) {
         let state = resource_on(aml, &r);
-        let label = match state { Some(true) => "1", Some(false) => "0", None => "unknown" };
+        let label = state_label(state);
         serial_println!("[gpu.wake] resource={} sta={} call_on={}", r, label, (state != Some(true)) as u8);
-        if state != Some(true) { wake_method(aml, &r, "_ON"); }
+        if state != Some(true) { power_method(aml, &r, "_ON", "wake"); }
     }
-    wake_method(aml, dev, "_PS0");
+    power_method(aml, dev, "_PS0", "wake");
 }
 
 struct Gpu { index: usize, gpu: Bdf, label: &'static str, chain: Vec<Bdf>, port_alone: bool }
