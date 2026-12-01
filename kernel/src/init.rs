@@ -1169,8 +1169,14 @@ pub fn init() {
 
     serial_println!("init: Revoking kernel write access...");
 
-    // Enqueue all registered PD tasks onto scheduler runqueue
+    // Keep the diagnostic reader's BOOT identity and grants on the physical
+    // desktop, but leave its task dormant. Kaleidoscope launches as a program.
+    let quiet_desktop = sex_pdx::display_boot::quiet_desktop();
     for pd_id in 1..crate::program_records::BASE {
+        if quiet_desktop && pd_id == kaleido_id {
+            serial_println!("[bootgraph.boot.dormant] target=kaleidoscope id={} reason=quiet_desktop", pd_id);
+            continue;
+        }
         if let Some(pd) = crate::ipc::DOMAIN_REGISTRY.get(pd_id) {
             if !crate::app_resources::activation_permitted(pd_id) {continue;}
             let task_ptr = pd.main_task.load(core::sync::atomic::Ordering::Acquire);

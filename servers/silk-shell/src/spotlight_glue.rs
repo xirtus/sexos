@@ -201,9 +201,7 @@ fn program_needs_network(name: &str) -> bool {
 unsafe fn dispatch_launch(target: LaunchTarget) {
     match target {
         LaunchTarget::Browser => {
-            if !launch_named_program("kaleidoscope", true) {
-                let _ = crate::open_browser_in_active_scene();
-            }
+            let _ = crate::spotlight_glue::start_program("kaleidoscope");
         }
         LaunchTarget::Spindle => {
             if !launch_named_program("spindle", true) {
@@ -220,7 +218,9 @@ unsafe fn dispatch_launch(target: LaunchTarget) {
             }
         }
         LaunchTarget::Files => {
-            if !launch_named_program("loom", false) {
+            if sex_pdx::display_boot::quiet_desktop() {
+                let _ = crate::open_loom();
+            } else if !launch_named_program("loom", false) {
                 let _ = crate::open_linen_in_active_scene();
             }
         }

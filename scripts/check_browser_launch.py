@@ -109,7 +109,7 @@ def run(out, fixture, name, body, catalog, *, enabled=True, expected=None):
         assert f'test {expected} ... FAILED' in log, name + ': wrong rejection case'
         print('[browser.launch.control] rejected=' + name + ' case=' + expected)
         return 1
-    count = 8 if enabled else 5
+    count = 9 if enabled else 6
     assert result.returncode == 0 and f'test result: ok. {count} passed;' in log, name + ': fixture failed/count changed\n'+log[-1200:]
     for case in CASES if enabled else CASES[:3]:
         assert f'test {case} ... ok' in log, name + ': missing ' + case
@@ -162,7 +162,7 @@ def check(root, out):
                   source_sha256={str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
                                  for path in sorted(set(dependencies))})
     (out / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
-    print('[browser.launch.host] PASS source_catalog=actual3 default_cases=5 complete_cases=8 compiled_mutants=4 native_activation=0')
+    print('[browser.launch.host] PASS source_catalog=actual3 default_cases=6 complete_cases=9 compiled_mutants=4 native_activation=0')
     return result
 
 

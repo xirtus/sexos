@@ -4969,6 +4969,7 @@ fn finish_display_transactions(lifecycle: &mut surface_lifecycle::Lifecycle, pub
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
+    if sex_pdx::display_boot::quiet_desktop() { unsafe { FRAME_GROUPS.begin_quiet_boot(); } }
     // Declare 60 Hz frame deadline class explicitly from userspace (syscall 104).
     let _ = sex_pdx::sched::deadline(16_000);
     let mut restriction=sex_pdx::restricted_helper_provider::Provider::new();
@@ -6286,6 +6287,12 @@ pub extern "C" fn _start() -> ! {
                                 needs_surface_redraw = true;
                             }
                         }
+                    }
+                }
+                sex_pdx::display_boot::OP_REVEAL_BOOT_FRAME => {
+                    if msg.caller_pd == 3 && DISPLAY_WM_PD.load(core::sync::atomic::Ordering::Acquire) == 3 {
+                        unsafe { FRAME_GROUPS.reveal_boot_frame(msg.arg0); }
+                        needs_surface_redraw = true;
                     }
                 }
                 0xED => {
