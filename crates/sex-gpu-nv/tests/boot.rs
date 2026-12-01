@@ -40,6 +40,7 @@ struct Sim {
     objects: Vec<(u32, u32)>,
     calls: Vec<u32>,
     lifecycle: Vec<u32>,
+    free_requests: Vec<u32>,
     fail_step: usize,
     copy_dma: Option<u64>,
     exit_reply: Option<(u32, u32)>, // RPC status and subsequent mailbox value
@@ -167,7 +168,10 @@ impl Sim {
             assert_eq!(self.notes.last().map(String::as_str), Some("fwsec sb"));
             self.notes.push("driver exit booter unload".into());
             self.regs.insert(regs::SEC2_BASE + F::MAILBOX0, 0);
-            if !self.fail_booter { self.regs.insert(regs::PFB_WPR2_ADDR_HI, 0); }
+            if !self.fail_booter {
+                self.regs.insert(regs::PFB_WPR2_ADDR_HI, 0);
+                self.shm = 0; // This firmware incarnation no longer handles doorbells.
+            }
             return;
         }
         if meta_bus == 0 {
@@ -223,7 +227,9 @@ impl Sim {
         w32(&mut seq, 0, 16); w32(&mut seq, 4, 5);
         let cmd = [0u32, 0x1234, 0xcafe, 3, 5, 0];
         for (i, v) in cmd.iter().enumerate() { w32(&mut seq, 40 + i * 4, *v); }
+        assert_eq!(r32(&q, l.msgq_off + 16), 0, "fresh firmware receives an empty message queue");
         self.shm = shm;
+        self.msg_slot = 0;
         self.cmd_read = 2;
         self.gsp_send(0x100c, b"log line");
         self.gsp_send(rpc::EV_GSP_RUN_CPU_SEQUENCER, &seq);
@@ -620,6 +626,12 @@ impl Sim {
                 assert_eq!(body.len(),16);
                 assert_eq!(r32(&body,4),0);
                 assert_eq!(r32(&body,12),0);
+                self.free_requests.push(object);
+                if object == rm::DEVICE && self.fail_step == 101 {
+                    w32(&mut body, 12, 0x35);
+                    self.gsp_send(function, &body);
+                    return;
+                }
                 match object {
                     0xffff0001 => body.clear(),
                     0xffff0002 => { body.pop(); }
@@ -748,6 +760,10 @@ impl Mmio for Sim {
 struct Ticks(u64);
 impl Clock for Ticks { fn delay_us(&mut self, us: u32) { self.0 += us as u64; } }
 
+fn boot_config() -> Config {
+    Config { system: rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, boot_console: None, max_user_va: 0x7fff_ffff_f000 }, init_polls: 1000 }
+}
+
 fn run(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool) -> (Result<boot::Report, boot::Failed>, Sim, Vec<Step>, Ticks) {
     run_then(fwsec_fuse, fail_booter, send_init_done, |_, _, _, _| {})
 }
@@ -770,12 +786,12 @@ fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>,
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse, fail_booter, init_status, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
     let (mut mem, tail) = Memory::carve_with_tail(&mut arena, ARENA_BUS, &sizes, &mut scratch).unwrap();
-    let cfg = Config { system: rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, boot_console: None, max_user_va: 0x7fff_ffff_f000 }, init_polls: 1000 };
+    let cfg = boot_config();
     let mut vb = vec![0u8; 1 << 20];
     #[derive(Default)]
     struct ObservedBoot {
@@ -846,7 +862,7 @@ fn refuses_when_wpr2_is_already_set() {
     // Without booter_unload, a stale WPR2 fails at Step::Chip with Error::Wpr2Busy.
     let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(4));
     let f = Firmware { booter_load: &bt, booter_unload: None, bootloader: &bl, gsp: &gsp };
-    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None, exit_reply: None };
+    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 4096];
     let mut z: Vec<Vec<u8>> = (0..15).map(|_| vec![]).collect();
@@ -870,14 +886,14 @@ fn unloads_stale_wpr2_and_boots() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     sim.regs.insert(regs::PFB_WPR2_ADDR_LO, 0x70000);
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
     let mut mem = Memory::carve(&mut arena, ARENA_BUS, &sizes, &mut scratch).unwrap();
-    let cfg = Config { system: rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, boot_console: None, max_user_va: 0x7fff_ffff_f000 }, init_polls: 1000 };
+    let cfg = boot_config();
     let mut vb = vec![0u8; 1 << 20];
     let mut steps = vec![];
     let mut t = Ticks(0);
@@ -899,7 +915,7 @@ fn fails_when_booter_unload_leaves_wpr2_busy() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![],
         doorbells: 0, fwsec_fuse: 0, fail_booter: true, init_status: Some(0), notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
     };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -1784,5 +1800,49 @@ fn native_exit_runs_sb_then_sec2_and_checks_wpr2() {
             assert_eq!(sim.reg(regs::PFB_WPR2_ADDR_HI) == 0, success);
         });
         boot.unwrap();
+    }
+}
+
+
+#[test]
+fn sole_idle_client_restarts_on_same_pool_only_after_complete_unload() {
+    for failure in ["none", "device_free", "exit_ack", "wpr2"] {
+        let (first, _, _, _) = run_then(0, false, true, |sim, clock, mem, report| {
+            let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(700));
+            let fw = Firmware { booter_load: &bt, booter_unload: Some(&bt), bootloader: &bl, gsp: &gsp };
+            let mut image = sim.rom.clone();
+            let pool = sim.arena;
+            let queue = (mem.shm.bus, mem.shm.cpu.as_ptr());
+            let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            session.open_device(sim, clock).unwrap();
+            let tree = sim.objects.clone();
+            let start = sim.free_requests.len();
+            sim.fail_step = if failure == "device_free" { 101 } else { 0 };
+            sim.exit_reply = Some((if failure == "exit_ack" { 0x56 } else { 0 }, 0x8000_0000));
+            sim.fail_booter = failure == "wpr2";
+            let bios = sex_gpu_nv::vbios::Vbios::parse(&image).unwrap();
+            let result = session.close_device_and_unload(sim, clock, &bios, &bt);
+            let transaction = result.and_then(|()| {
+                assert!(sim.objects.is_empty());
+                let cfg = boot_config();
+                let fresh = boot::boot(sim, clock, &cfg, &fw, &mut image, mem, &mut |_, _: &boot::Report| {})
+                    .map_err(|e| e.error)?;
+                assert!(!fresh.unloaded_wpr2);
+                let mut session = rm::Session::new(mem, fresh.cmdq_seq, fresh.app_version);
+                session.open_device(sim, clock)
+            });
+            assert_eq!(sim.arena, pool);
+            assert_eq!((mem.shm.bus, mem.shm.cpu.as_ptr()), queue);
+            let exit_called = sim.calls.contains(&rpc::FN_UNLOADING_GUEST_DRIVER);
+            assert_eq!(exit_called, failure != "device_free");
+            assert_eq!(sim.notes.iter().filter(|n| n.starts_with("fwsec frts")).count(),
+                       if failure == "none" { 2 } else { 1 });
+            assert_eq!(&sim.free_requests[start..], if failure == "device_free" {
+                &[rm::SUBDEVICE, rm::DEVICE][..]
+            } else { &[rm::SUBDEVICE, rm::DEVICE, rm::CLIENT][..] });
+            assert_eq!(transaction.is_ok(), failure == "none", "{failure}: {transaction:?}");
+            if transaction.is_ok() { assert_eq!(sim.objects, tree); }
+        });
+        first.unwrap();
     }
 }

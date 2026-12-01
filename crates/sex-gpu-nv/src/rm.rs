@@ -192,6 +192,18 @@ impl<'m, 'a> Session<'m, 'a> {
         crate::boot::finish_driver_exit(m, c, self.mem, vbios, unload)
     }
 
+    /// Close the sole, idle client created by open_device, then perform native
+    /// exit. The caller must already have stopped submissions, observed all work
+    /// complete and retired any additional RM objects. An error can leave a
+    /// partially closed tree: retain the pool and do not start another boot.
+    pub fn close_device_and_unload(mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                                   vbios: &crate::vbios::Vbios, unload: &[u8]) -> Result<(), Error> {
+        for object in [SUBDEVICE, DEVICE, CLIENT] {
+            self.free(m, c, CLIENT, object)?;
+        }
+        self.driver_exit_and_unload(m, c, vbios, unload)
+    }
+
     fn request_driver_exit(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
         const PROCESSOR_SUSPENDED: u32 = 0x8000_0000;
         match GSP.rd(m, regs::falcon::MAILBOX0) {
