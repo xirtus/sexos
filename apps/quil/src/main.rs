@@ -1099,9 +1099,27 @@ extern "C" fn main() -> ! {
     app.tab();
     app.draw(&mut window);
     sex_pdx::serial_record!("[quil.code.ready] target={} task={} keymap={}", window.target, window.task, match app.keymap { Keymap::Vim => "vim", Keymap::Emacs => "emacs", Keymap::VsCode => "vscode" });
+    let mut close_warned = false;
     loop {
         match window.next_within(100) {
-            Some(Event::Close) => { sex_pdx::serial_record!("[quil.code.closed] target={} task={}", window.target, window.task); window.close() }
+            Some(Event::Close) => {
+                if window.close_confirmed() || !app.tabs.list.iter().any(|tab| tab.ed.modified()) {
+                    sex_pdx::serial_record!("[quil.code.closed] target={} task={}", window.target, window.task);
+                    window.close()
+                }
+                if close_warned { continue; }
+                close_warned = true;
+                app.status = String::from("Unsaved changes: Close again to discard them.");
+                while let Err(sex_pdx::ERR_SERVICE_NOT_READY) = sex_pdx::pdx_call_checked(
+                    sex_pdx::SLOT_SHELL,
+                    sex_pdx::app_lifecycle::OP_APP_CLOSE_DECLINED,
+                    window.target as u64,
+                    window.task as u64,
+                    sex_pdx::app_lifecycle::DECLINE_UNSAVED,
+                ) {
+                    sex_pdx::sys_yield();
+                }
+            }
             Some(Event::Resize { .. }) | Some(Event::Drop { .. }) | Some(Event::DragEnded { .. }) => {}
             Some(Event::KeyUp(k)) => {
                 if matches!(k.code, 0x5B | 0x5C) {

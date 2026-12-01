@@ -3398,6 +3398,10 @@ fn startup_incarnation(catalog:sex_pdx::app_lifecycle::CatalogInfo)->Option<&'st
 pub extern "C" fn _start() -> ! {
     let catalog=sex_pdx::app_lifecycle::catalog(sex_pdx::app_lifecycle::SELF_CATALOG_SLOT).expect("QUIL_SELF_AUTHORITY");
     let incarnation=startup_incarnation(catalog).expect("QUIL_CATALOG_SUBJECT");
+    if !sex_pdx::app_catalog::legacy_quil_desktop() {
+        sex_pdx::serial_record!("[quil.legacy.retired] reason=native_desktop");
+        sex_pdx::task_finish(0);
+    }
     unsafe{DOCUMENT_WORKSPACE=sex_pdx::document_view::WorkspaceRefresh::new(catalog.target_pd,catalog.task_id);}
     QUIL_DOMAIN.store(catalog.target_pd,core::sync::atomic::Ordering::Release);
     unsafe { assert!(DOCUMENT_IO.set_snapshot(sex_pdx::document_snapshot_view(catalog.target_pd,false).expect("QUIL_SNAPSHOT_AUTHORITY"))); }

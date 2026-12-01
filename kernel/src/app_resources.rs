@@ -200,6 +200,17 @@ pub fn reserve_successor_from(predecessor:u32,successor:u32,holder:u32,slot:usiz
 pub fn activation_permitted(target:u32)->bool{
     !TARGETS.iter().enumerate().any(|(i,t)|t.load(Ordering::Acquire)==target && DORMANT[i].load(Ordering::Acquire))
 }
+/// The installed payload omits the legacy editor. Leave its catalog layout in
+/// place and fence its original row before first admission. Its successors
+/// are already dormant and can only activate after an attested predecessor exit.
+pub fn disable_boot_quil() {
+    boot();
+    let target = sex_pdx::app_catalog::boot_incarnation(sex_pdx::app_catalog::App::Quil).target;
+    let index = TARGETS.iter().position(|id| id.load(Ordering::Acquire) == target)
+        .expect("BOOT_LEGACY_QUIL_ROW");
+    assert!(!DORMANT[index].swap(true, Ordering::AcqRel), "BOOT_LEGACY_QUIL_ALREADY_DORMANT");
+    crate::serial_println!("[boot.quil.legacy] target={} admitted=0", target);
+}
 /// Compare descriptive catalog data with actual BOOT-owned subjects and held
 /// grants before sealing or scheduling. Catalog lookup never grants authority.
 pub fn audit_boot_catalog(coordinator:u32){
@@ -281,9 +292,10 @@ pub fn accepts_ipc(target:u32)->bool{
 }
 pub fn status(pd:&ProtectionDomain,slot:u64,kind:u64)->[u64;5]{
     let result=(||{let g=grant(pd,slot)?;let apps=apps_lock!().ok_or(RETRY)?;
-        let app=apps.iter().find(|a|a.ready&&a.target==g.target_pd).ok_or(DENIED)?;
+        let (index,app)=apps.iter().enumerate().find(|(_,a)|a.ready&&a.target==g.target_pd).ok_or(DENIED)?;
         g.authorize(pd.id,app.target,app.boot_task,QUERY)?;
         if kind==1{return Ok([0,app.target as u64,app.task as u64,app.surface,app.coordinator as u64])}
+        if kind==2{return Ok([0,DORMANT[index].load(Ordering::Acquire) as u64,0,0,0])}
         if kind!=0{return Err(INVALID)}dead(app)?;
         Ok([0,app.target as u64,app.task as u64,REQUIRED as u64,app.acked as u64])
     })();result.unwrap_or_else(|e|[e,0,0,0,0])

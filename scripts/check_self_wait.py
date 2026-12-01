@@ -365,17 +365,17 @@ def _task_ordinals_ok(records):
 # Only this actual reviewed Shell/API/kernel cohort is admitted; future merge
 # combinations need independent review and an exact new fingerprint.
 PASSIVE_OBSERVER_SOURCES = {'servers/silk-shell/src/wait_observer.rs': '99900d657e10aa0aca89e34bdd2b632207aebe2e1655eeb5bc0a16a03b73c5fc',
- 'servers/silk-shell/src/main.rs': 'wait-v1:be9e938c6bbdc5e952457d2f9f366404b6d1a3bb14d3990b036606bee9a83069',
+ 'servers/silk-shell/src/main.rs': 'wait-v1:c8fa96bc50f22f0425eee880fa674c678e695e584be081a115db90f8b2395601',  # native startup wake and legacy row query
  'crates/sex-pdx/src/system_stats.rs': '80a340a08a8ca1a73ec9e8ca0a719b0614e7b555870424f3cf3656c5f014f7e6',
  'crates/sex-pdx/src/crash_log.rs': '4d69a414fb8d0132b788372a724b3e29b029b6f99ebd9eff2219f803775b2e6e',  # OP_HOTSWAP_PART + hotswap_part (no observer change), 2026-11-27
  'crates/sex-pdx/src/web.rs': '404f9c07116a41ef3ac80c797ffea6d54e008ca038aaac79fa7b4e81c5ca91c4',  # web protocol words for H2/H3 (no observer change), 2026-11-25
  # core_view: Relaxed reads only (reviewed by the microkernel thread, 2026-11-20); #396 Denim counter merged (x17 PR sweep, 2026-11-21).
  'kernel/src/cpu_account.rs': 'bb3ecda737e713e83d364896a51d106bdee7324471278c5eb7632e5b6aecd8e2',
  'kernel/src/core_local.rs': '9f13b0943fc45d50ee0425d070124ea4f5b51d127ea3ba9b372f8831d0c15a31',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
- 'kernel/src/app_resources.rs': 'a1ea50bd67e79b18ae7d66a53995220c456777c746fc9188d3d2abd08bd6bff7',  # a holder given up on is not waited for (no observer change), 2026-11-30  # program memory grants logged per 64 MiB (no observer change; Zebra #963), 2026-11-30  # exit notice and release-wait log lines say what a row waits for (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
+ 'kernel/src/app_resources.rs': '99f4d2503234f8191bd51332100cf0e5a2e10990656c55d42050521113b18295',  # dormant legacy Quil row and held query
  'kernel/src/service_restart.rs': '5224d3114b65cd81ba91b5917109012024086fff128e1dc21bba50c2aa44c099',  # starts_again and gone accessors (no observer change), 2026-11-30  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
  'kernel/src/crash_log.rs': 'b3993601fc9b62fcd055f08843a88614bd349b021eea21852a34058033a006f5',  # events and answers go through the domain's inbox (no observer change; K1e part 1), 2026-11-30
- 'crates/sex-pdx/src/app_catalog.rs': 'f513161fbd83ce19525cfe3d8bc94992ee96a6b48f7f8dafefe999c8fae60b92'}  # program rows 9-16 (no observer change), 2026-11-28
+ 'crates/sex-pdx/src/app_catalog.rs': '8b5bdd79ba2a2d74281d6699da22b9e5754949fe5ecda03883d0a9a017b25035'}  # native desktop policy helper
 
 
 def passive_observer_source(root,core):

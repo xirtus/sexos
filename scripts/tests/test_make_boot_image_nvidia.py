@@ -3,6 +3,7 @@ on every ISO entry, and older installs have 32 MiB system slots). Its NVIDIA ent
 pack from the EFI system partition instead (/EFI/SEXOS/NVGSP.PAK, put there by Spindle
 `firmware nvidia`), so installed systems get the NVIDIA driver over the air."""
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -43,6 +44,18 @@ class InstalledConfig(unittest.TestCase):
         src=(ROOT/'scripts'/'make_boot_image.py').read_text()
         self.assertNotIn('NVGSP.PAK)',src)
         self.assertNotIn('nvidia-gsp',src)
+
+    def test_installed_image_omits_legacy_quil(self):
+        self.assertIn('MODULE_PATH=boot:///servers/quil',self.iso)
+        self.assertNotIn('MODULE_PATH=boot:///servers/quil',self.cfg)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for module in ('apps/hello','servers/silk-shell','servers/quil','programs/quil'):
+                path=root/module
+                path.parent.mkdir(exist_ok=True)
+                path.touch()
+            self.assertEqual(set(mod.installed_modules(root)),
+                             {root/'apps/hello',root/'servers/silk-shell'})
 
 
 if __name__=='__main__':unittest.main()

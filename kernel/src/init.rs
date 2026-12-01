@@ -100,12 +100,16 @@ pub fn init() {
 
     // Fixed Spawn Order (Deterministic IDs)
     let module_paths = ["sexdisplay", "sexdrive", "silk-shell", "sexinput", "sexusb", "silkbar", "linen", "sexstore", "quil", "sexbell", "sexfiles", "spindle", "sexnet", "sext", "kaleidoscope"];
+    let legacy_quil = modules.modules().iter().any(|module| module.path().ends_with("/servers/quil"));
     crate::app_resources::plan_boot_apps(&sex_pdx::app_catalog::TARGETS);
     for (i, target) in module_paths.iter().enumerate() {
         let domain_id = (i + 1) as u8;
+        // Keep the fixed catalog identities in an installed image. The small
+        // bootstrap ELF just supplies the reserved layout; these rows never run.
+        let image = if *target == "quil" && !legacy_quil { "hello" } else { target };
         for module in modules.modules() {
             let path = module.path();
-            if path.contains(target) {
+            if path.contains(image) {
                 serial_println!("[bootgraph.pd.spawn.begin] pd={}", target);
                 let key=sex_pdx::organs::service_key(domain_id);
                 let cost=crate::boot_cost::now();
@@ -189,7 +193,7 @@ pub fn init() {
     use sex_pdx::app_catalog::{self as apps, App};
     assert_eq!((quil_id,spindle_id,kaleido_id),(apps::boot_incarnation(App::Quil).target,apps::boot_incarnation(App::Spindle).target,apps::boot_incarnation(App::Browser).target),"BOOT_CATALOG_SPAWN_ORDER");
     for incarnation in apps::INCARNATIONS.iter().filter(|i|i.ordinal!=0||i.app==App::Program) {
-        let name=match incarnation.app{App::Quil=>"quil",App::Spindle=>"spindle",App::Browser=>"kaleidoscope",App::Program=>"hello"};
+        let name=match incarnation.app{App::Quil if legacy_quil=>"quil",App::Quil|App::Program=>"hello",App::Spindle=>"spindle",App::Browser=>"kaleidoscope"};
         let module=modules.modules().iter().find(|m|m.path().contains(name)).expect("BOOT_SUCCESSOR_MODULE");
         let key=if incarnation.app==App::Program{sex_pdx::organs::program_key(incarnation.ordinal) as u32}else{apps::boot_incarnation(incarnation.app).target};
         let (layout,pkey)=(u8::try_from(incarnation.target).expect("BOOT_SUCCESSOR_LAYOUT"),u8::try_from(key).expect("BOOT_SUCCESSOR_KEY"));
@@ -1147,6 +1151,7 @@ pub fn init() {
         serial_println!("[boot.history.participant] index={} target={} task={} holder={} immutable=1 runtime_mint=0",index,participant.target,participant.task,sexfiles_id);
     }
     crate::app_resources::audit_boot_catalog(silkshell_id);
+    if !legacy_quil { crate::app_resources::disable_boot_quil(); }
     crate::scheduler::seal_self_wait_inventory();
     for plan in sex_pdx::browser_sources::PLANS.iter().copied(){
         let info=verify_browser_source_grants(seed_holder,plan);

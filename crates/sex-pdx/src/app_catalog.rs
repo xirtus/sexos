@@ -175,6 +175,16 @@ pub const fn app_of(target: u32) -> Option<App> {
     None
 }
 pub const fn is_quil(target: u32) -> bool { matches!(app_of(target), Some(App::Quil)) }
+
+/// The old Quil server and its Shell frame are part of the reference VM
+/// desktop used by the document and app-lifecycle gates.
+pub fn legacy_quil_desktop() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    { core::arch::x86_64::__cpuid(1).ecx & (1 << 31) != 0 }
+    #[cfg(not(target_arch = "x86_64"))]
+    { false }
+}
+
 pub const fn is_spindle(target: u32) -> bool { matches!(app_of(target), Some(App::Spindle)) }
 pub const fn is_browser(target: u32) -> bool { matches!(app_of(target), Some(App::Browser)) }
 /// Whether this incarnation's content sits inside a separate Shell frame.

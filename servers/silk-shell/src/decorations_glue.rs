@@ -80,7 +80,7 @@ unsafe fn act(frame: u32, action: Action, via: &str) {
     // Any action but Close is on the window the person is working with.
     if action != Action::Close && crate::FOCUSED_SURFACE_ID != sid { let _ = crate::try_set_focus(sid); }
     let ok = match action {
-        Action::Close => crate::is_closeable_surface(sid) && crate::bg_apps_glue::close_window(sid),
+        Action::Close => crate::bg_apps_glue::quit_surface(sid),
         Action::Minimise => crate::minimize_frame(frame),
         Action::ToggleMaximise => crate::toggle_zoom_frame(frame),
         // The same toggle as Super+Shift+V.

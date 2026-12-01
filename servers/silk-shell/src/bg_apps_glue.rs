@@ -512,9 +512,8 @@ pub unsafe fn open_about() {
     sex_pdx::serial_record!("[shell.bg_apps.overlay] open=1 kind=about_sexos");
 }
 
-/// Interactive Window Close (`×`, `MenuAction::CloseWindow`, `Super+Ctrl+W`, `Alt+F4`,
-/// or Switcher `[×]`): resolves per-app `ClosePolicy` (`KeepInSilkBar`, `QuitApp`, or `Ask`).
-pub unsafe fn close_window(sid: u64) -> bool {
+/// The Switcher's app action honors the saved background-app policy.
+unsafe fn close_window(sid: u64) -> bool {
     if sid == 0 || !crate::is_closeable_surface(sid) {
         return false;
     }
@@ -592,21 +591,14 @@ pub unsafe fn close_window(sid: u64) -> bool {
     }
 }
 
-/// Explicitly quits an open or parked app (`Super+Q`, `MenuAction::QuitApp`, Popover `Quit`).
+/// Requests an ordinary app exit, including the app's unsaved-work handling.
 pub unsafe fn quit_surface(sid: u64) -> bool {
-    if sid == 0 {
+    if sid == 0 || !crate::is_closeable_surface(sid) {
         return false;
     }
     let c = ctrl();
     if c.overlay == OverlayKind::CloseConfirm && c.confirm_sid as u64 == sid {
         c.close_overlay();
-    }
-    for slot in (*core::ptr::addr_of_mut!(crate::FRAMES)).iter_mut() {
-        if let Some(frame) = slot {
-            if frame.tabs.iter().flatten().any(|t| t.surface_id == sid) {
-                frame.flags &= !crate::FRAME_FLAG_PARKED;
-            }
-        }
     }
     let ok = crate::close_surface_from_frame_light(sid);
     sync();

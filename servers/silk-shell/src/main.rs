@@ -401,10 +401,17 @@ unsafe fn program_end_receive(msg:&sex_pdx::PdxMessage)->bool {
 /// and the user's next Close is sent as confirmed.
 unsafe fn shell_close_declined_receive(msg:&sex_pdx::PdxMessage)->bool {
     if msg.type_id!=sex_pdx::app_lifecycle::OP_APP_CLOSE_DECLINED {return false;}
-    for entry in APP_CUSTODY.iter_mut().flatten() {
-        if entry.target==msg.caller_pd && entry.task==msg.caller_task && entry.decline_close(msg.caller_pd,[msg.arg0,msg.arg1,msg.arg2]) {
-            sex_pdx::serial_record!("[shell.app.close.declined] target={} task={} reason=unsaved next_close=confirmed",entry.target,entry.task);
-        }
+    let restored = APP_CUSTODY.iter_mut().flatten().find_map(|entry| {
+        (entry.target==msg.caller_pd && entry.task==msg.caller_task
+            && entry.decline_close(msg.caller_pd,[msg.arg0,msg.arg1,msg.arg2]))
+            .then(|| entry.shell_surface().unwrap_or(entry.surface))
+    });
+    if let Some(sid) = restored {
+        // Pending Close can temporarily remove the frame from hit testing.
+        // Restore its geometry and focus before the user sees the warning.
+        tile_active_scene_frames();
+        let _ = try_set_focus(sid);
+        sex_pdx::serial_record!("[shell.app.close.declined] target={} task={} reason=unsaved next_close=confirmed",msg.caller_pd,msg.caller_task);
     }
     true
 }
@@ -9883,7 +9890,12 @@ static mut HOVERED_FRAME_ID: u32 = 0;
 static mut HOVER_KIND: u32 = HOVER_NONE;
 static mut HOVERED_FRAME_LIGHT: u32 = FRAME_LIGHT_NONE;
 static mut FOCUS_ID: u64 = 0;
-static mut FOCUSED_SURFACE_ID: u64 = SURFACE_ID_QUIL;
+static mut FOCUSED_SURFACE_ID: u64 = 0;
+static LEGACY_QUIL_WINDOW: AtomicBool = AtomicBool::new(false);
+
+fn legacy_quil_window() -> bool {
+    LEGACY_QUIL_WINDOW.load(Ordering::Relaxed)
+}
 /// Active workspace/scene index (0..WORKSPACE_COUNT-1).
 static mut ACTIVE_SCENE_IDX: u8 = 0;
 /// Atlas snapshot: derived overview of all Scenes.
@@ -10766,7 +10778,7 @@ unsafe fn wm_action(action: wm::WmAction) -> bool {
             _ => false,
         },
         A::Close => bg_apps_glue::quit_focused_or_close(),
-        A::CloseWindow => FOCUSED_SURFACE_ID != 0 && is_closeable_surface(FOCUSED_SURFACE_ID) && bg_apps_glue::close_window(FOCUSED_SURFACE_ID),
+        A::CloseWindow => bg_apps_glue::quit_surface(FOCUSED_SURFACE_ID),
         A::Fullscreen => toggle_zoom_focused_frame(),
         A::ToggleFloating => match selected_frame_id() {
             Some(fid) => {
@@ -10925,7 +10937,7 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
         desktop_keys::Action::Bluetooth=>bt_panel::toggle_power(),
         desktop_keys::Action::Close=>{
             let sid=FOCUSED_SURFACE_ID;
-            if sid!=0 && is_closeable_surface(sid){let _=bg_apps_glue::close_window(sid);}
+            let _=bg_apps_glue::quit_surface(sid);
             true
         }
         desktop_keys::Action::ToggleMaximize=>{
@@ -12708,7 +12720,7 @@ fn surface_is_alive(sid: u64) -> bool {
         SURFACE_ID_TEST3    => unsafe { SURFACE_102_ALIVE },
         SURFACE_ID_TEST4    => unsafe { SURFACE_103_ALIVE },
         SURFACE_ID_LINEN    => true,  // linen never destroys its surface
-        SURFACE_ID_QUIL     => true,  // quil never destroys its surface
+        SURFACE_ID_QUIL     => legacy_quil_window(),
         SURFACE_ID_MESH     => true,  // mesh never destroys its surface
         SURFACE_ID_COLLAR   => true,  // collar never destroys its surface
         SURFACE_ID_BELL_PLACEHOLDER => true,  // bell placeholder never destroys its surface
@@ -12759,12 +12771,14 @@ unsafe fn record_tombstone_event(
         sid, old_state, new_state, reason, generation);
 }
 
-/// Returns true if `sid` is in the tombstone ring (recently closed, must
-/// not be focused, dragged, hovered, or restored as live).
+/// Returns true if the ring records a close transition for `sid`.
+/// Clearing focus during a pending close is an observation, not a transition.
 unsafe fn is_tombstoned(sid: u64) -> bool {
     for i in 0..TOMBSTONE_RING_SIZE {
         if let Some(ref event) = TOMBSTONE_RING[i] {
-            if event.surface_id == sid {
+            if event.surface_id == sid
+                && matches!(event.new_state, LifecycleState::Closing | LifecycleState::Tombstoned | LifecycleState::Destroyed)
+            {
                 return true;
             }
         }
@@ -13057,6 +13071,7 @@ unsafe fn lifecycle_init_all() {
     // Legacy descriptors remain allocated until an explicit mapping path;
     // tiling and metadata registration are not capability genesis.
     for &(sid, state) in &BOOT_LIFECYCLE_SURFACES {
+        if sid == SURFACE_ID_QUIL && !legacy_quil_window() { continue; }
         lifecycle_register(sid, state);
     }
     serial_println!("[lifecycle.state.init] lifecycle model initialized");
@@ -14875,6 +14890,9 @@ unsafe fn open_app_in_active_scene_by_sid(sid: u64) {
 }
 
 unsafe fn open_quil_in_active_scene() -> bool {
+    if !legacy_quil_window() {
+        return spotlight_glue::start_program("quil");
+    }
     let Ok(instance)=quil_activation_info(false) else{return false};
     if instance.state==1 {
         launcher_focus_discard();
@@ -17860,6 +17878,7 @@ fn launcher_live_action(target:u32)->Option<launcher::LiveAction>{
     }
 }
 fn launcher_row_title(command:Command,fallback:&'static str)->&'static str{
+    if command == Command::FocusQuil && !legacy_quil_window() { return fallback; }
     if matches!(command,Command::FocusBrowser) && app_catalog::count(app_catalog::App::Browser)==1 {
         return browser_active_frame().and_then(|(target,_)|launcher_live_action(target)).map_or(fallback,|a|a.browser_title());
     }
@@ -18544,7 +18563,10 @@ fn quil_reserve_remaining()->Option<u8>{app_reserve_remaining(app_catalog::App::
 fn quil_reserve_label(fallback:&'static str,available:bool,reason:&str)->&'static str{
     launcher::reserve_label(fallback,available,reason,quil_reserve_remaining())
 }
-fn quil_launcher_status()->(bool,&'static str,&'static str){app_launcher_status(app_catalog::App::Quil)}
+fn quil_launcher_status()->(bool,&'static str,&'static str){
+    if !legacy_quil_window() { return (true, "READY / OPEN", "shipped_program"); }
+    app_launcher_status(app_catalog::App::Quil)
+}
 fn quil_has_focus()->bool{unsafe{FOCUSED_SURFACE_ID==SURFACE_ID_QUIL || quil_activation_info(false).map_or(false,|i|i.state==2&&FOCUSED_SURFACE_ID==i.surface)}}
 fn quil_route_slot()->u64{app_route_slot(app_catalog::App::Quil,SLOT_QUIL)}
 
@@ -18811,7 +18833,9 @@ unsafe fn palette_execute_selected() -> bool {
         }
         Command::FocusQuil => {
             let open_ok = open_quil_in_active_scene();
-            let sid = if open_ok {quil_activation_info(false).map_or(SURFACE_ID_QUIL,|i|if i.state==2{i.surface}else{SURFACE_ID_QUIL})} else { 0 };
+            let sid = if open_ok && legacy_quil_window() {
+                quil_activation_info(false).map_or(SURFACE_ID_QUIL,|i|if i.state==2{i.surface}else{SURFACE_ID_QUIL})
+            } else { 0 };
             serial_println!(
                 "[shell.palette.focus.result] target=QUIL sid={} ok={}",
                 sid,
@@ -25962,7 +25986,7 @@ unsafe fn click_hit_test_and_focus(px: i32, py: i32, buttons_val: u8) -> (HitTar
                     // ── CLOSE action: destroy active surface ──
                     if let Some(surface_id) = active_surface_for_frame(frame_id) {
                         if is_closeable_surface(surface_id) {
-                            if bg_apps_glue::close_window(surface_id) {
+                            if bg_apps_glue::quit_surface(surface_id) {
                                 unsafe {
                                     static mut FRAME_LIGHT_CLOSE_BUDGET: u32 = 8;
                                     let b = &mut FRAME_LIGHT_CLOSE_BUDGET;
@@ -26649,6 +26673,17 @@ fn pop_startup_message() -> Option<sex_pdx::PdxMessage> {
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
+    let legacy_quil = app_catalog::legacy_quil_desktop() && loop {
+        let slot = app_catalog::boot_incarnation(app_catalog::App::Quil).lifecycle_slot;
+        match sex_pdx::app_lifecycle::dormant(slot) {
+            Ok(dormant) => break !dormant,
+            Err(sex_pdx::app_lifecycle::RETRY) => sys_yield(),
+            Err(_) => break false,
+        }
+    };
+    LEGACY_QUIL_WINDOW.store(legacy_quil, Ordering::Relaxed);
+    let boot_focus = if legacy_quil { SURFACE_ID_QUIL } else { SURFACE_ID_LINEN };
+    let boot_surface_count = if legacy_quil { 2 } else { 1 };
     let geometry=sex_pdx::display_boot::geometry().expect("BOOT_SHELL_DISPLAY_GEOMETRY");
     DESKTOP_WIDTH.store(geometry.width,core::sync::atomic::Ordering::Release);DESKTOP_HEIGHT.store(geometry.height,core::sync::atomic::Ordering::Release);
     let physical=sex_pdx::display_boot::physical().expect("BOOT_SHELL_DISPLAY_SCALE");
@@ -26727,10 +26762,11 @@ pub extern "C" fn _start() -> ! {
         serial_println!("[tab.core.attach] frame=1 tab=0 surface={}", SURFACE_ID_APP);
         serial_println!("[tab.core.attach] frame=1 tab=1 surface={}", SURFACE_ID_STATIC);
 
-        // Ensure boot-visible Quil/Linen surfaces have frame ownership mappings.
-        // Without this, focused surface 201 can exist without frame_for_surface() resolving.
-        if let Some(fid) = ensure_quil_frame() {
-            serial_println!("[shell.frame.surface.map] frame={} sid={} kind=boot_attach active=1", fid, SURFACE_ID_QUIL);
+        FOCUSED_SURFACE_ID = boot_focus;
+        if legacy_quil {
+            if let Some(fid) = ensure_quil_frame() {
+                serial_println!("[shell.frame.surface.map] frame={} sid={} kind=boot_attach active=1", fid, SURFACE_ID_QUIL);
+            }
         }
         if let Some(fid) = ensure_linen_frame() {
             serial_println!("[shell.frame.surface.map] frame={} sid={} kind=boot_attach active=1", fid, SURFACE_ID_LINEN);
@@ -26880,9 +26916,9 @@ pub extern "C" fn _start() -> ! {
     let boot_quil_y = content_y;
     let boot_quil_w = main_w;
     let boot_quil_h = tile_h;
-    let boot_linen_x = content_x + boot_quil_w as i32 + gutter as i32;
+    let boot_linen_x = if legacy_quil { content_x + boot_quil_w as i32 + gutter as i32 } else { content_x };
     let boot_linen_y = content_y;
-    let linen_w: u32 = side_w;
+    let linen_w: u32 = if legacy_quil { side_w } else { content_w };
     let linen_h: u32 = tile_h;
 
     unsafe {
@@ -26896,13 +26932,13 @@ pub extern "C" fn _start() -> ! {
         SURFACE_200_H = linen_h;
     }
 
-    pdx_call(SLOT_DISPLAY, 0xEC, SURFACE_ID_QUIL,
-        (boot_quil_y as u64) << 32 | boot_quil_x as u64,
-        (boot_quil_h as u64) << 32 | boot_quil_w as u64);
-    serial_println!("[silk-shell] Boot 0xEC surface 201 (Quil) created");
-    serial_println!("[silk-shell.boot.surface.create] sid={} owner=quil", SURFACE_ID_QUIL);
-    // Send startup chrome metadata immediately, including close_allowed bit.
-    {
+    if legacy_quil {
+        pdx_call(SLOT_DISPLAY, 0xEC, SURFACE_ID_QUIL,
+            (boot_quil_y as u64) << 32 | boot_quil_x as u64,
+            (boot_quil_h as u64) << 32 | boot_quil_w as u64);
+        serial_println!("[silk-shell] Boot 0xEC surface 201 (Quil) created");
+        serial_println!("[silk-shell.boot.surface.create] sid={} owner=quil", SURFACE_ID_QUIL);
+
         let close_allowed = unsafe { is_closeable_surface(SURFACE_ID_QUIL) };
         let chrome_flags: u64 = 1u64 | (1u64 << 1) | ((close_allowed as u64) << 5);
         let arg2 = 0u64 | (chrome_flags << 8);
@@ -26911,8 +26947,8 @@ pub extern "C" fn _start() -> ! {
             "[shell.frame.light.startup.seed] frame={} sid={} close_allowed={} sent=1",
             QUIL_FRAME_ID, SURFACE_ID_QUIL, close_allowed as u8
         );
+        serial_println!("[shell.surface.chrome.info.send] surface={} owner=quil top_bar=1 chrome_visible=1", SURFACE_ID_QUIL);
     }
-    serial_println!("[shell.surface.chrome.info.send] surface={} owner=quil top_bar=1 chrome_visible=1", SURFACE_ID_QUIL);
 
     pdx_call(SLOT_DISPLAY, 0xEC, SURFACE_ID_LINEN,
         (boot_linen_y as u64) << 32 | boot_linen_x as u64,
@@ -26934,16 +26970,16 @@ pub extern "C" fn _start() -> ! {
     // Deferred: linen_paint_surface() moved to after main loop starts
     // to prevent linen_sync_reply() from dropping OP_HID_EVENT messages.
     serial_println!("[silk-shell.linen.paint.defer] reason=avoid_input_drop");
-    serial_println!("[silk-shell.ui.ready] surfaces=2");
+    serial_println!("[silk-shell.ui.ready] surfaces={}", boot_surface_count);
     serial_println!("[boot.firstpaint.shell_ready] ok=1");
-    serial_println!("[silk-shell.boot.layout.tiled] mode=2pane main_sid={} side_sid={} gutter={}",
-        SURFACE_ID_QUIL, SURFACE_ID_LINEN, gutter);
 
     // Deterministic boot-readiness proof for Linen/Quil visibility ordering.
     unsafe {
         static mut UI_BOOT_PROOF_BUDGET: u32 = 1;
-        if UI_BOOT_PROOF_BUDGET > 0 {
+        if legacy_quil && UI_BOOT_PROOF_BUDGET > 0 {
             UI_BOOT_PROOF_BUDGET -= 1;
+            serial_println!("[silk-shell.boot.layout.tiled] mode=2pane main_sid={} side_sid={} gutter={}",
+                SURFACE_ID_QUIL, SURFACE_ID_LINEN, gutter);
 
             // bounds checks
             if boot_quil_w > 0 && boot_quil_h > 0 {
@@ -26978,17 +27014,15 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    // Initialize focus on surface 201 (syncs sexdisplay z-order + color)
-    pdx_call(SLOT_DISPLAY, 0xED, SURFACE_ID_QUIL, 0, 0);
-    serial_println!("[silk-shell] Boot focus set to surface 201 (Quil)");
-    if surface_is_alive(SURFACE_ID_QUIL) && !unsafe { is_tombstoned(SURFACE_ID_QUIL) } {
-        serial_println!("[silk-shell.boot.focus] sid={} valid=1", SURFACE_ID_QUIL);
+    pdx_call(SLOT_DISPLAY, 0xED, boot_focus, 0, 0);
+    if surface_is_alive(boot_focus) && !unsafe { is_tombstoned(boot_focus) } {
+        serial_println!("[silk-shell.boot.focus] sid={} valid=1", boot_focus);
     } else {
-        serial_println!("[silk-shell.boot.reject] sid={} reason=focus_invalid", SURFACE_ID_QUIL);
+        serial_println!("[silk-shell.boot.reject] sid={} reason=focus_invalid", boot_focus);
     }
     // A3: Sync initial FocusRef from boot focus.
     unsafe { sync_focus_ref(); }
-    serial_println!("[silk-shell.boot.ui.ready] surfaces=2 focus={}", SURFACE_ID_QUIL);
+    serial_println!("[silk-shell.boot.ui.ready] surfaces={} focus={}", boot_surface_count, boot_focus);
 
 
     // Send initial tab metadata for frame 1 (surface 100: 1 tab, active tab 0)
@@ -27732,6 +27766,7 @@ pub extern "C" fn _start() -> ! {
                 }
                 if let Some(t)=unsafe{autofill_routes::wake()}{let _=sex_pdx::sys_wait_self_ticks(t);continue;}
                 if let Some(t)=unsafe{tray_wake()}{let _=sex_pdx::sys_wait_self_ticks(t);continue;}
+                if let Some(t)=unsafe{boot_windows::wake()}{let _=sex_pdx::sys_wait_self_ticks(t);continue;}
                 if let Some(t) = lock::next_wake() { let _ = sex_pdx::sys_wait_self_ticks(t.min(60_000) + 1); continue; }
                 pdx_listen_raw(0)
             }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Builds the boot partition `install` writes to a disk: FAT with Limine's UEFI loader, its
-configuration, the kernel and every module, exactly as on the ISO."""
+configuration, the kernel and its installed modules."""
 import argparse,subprocess,tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
@@ -29,14 +29,19 @@ def sectors_for(sizes,pack_bytes):
 NVIDIA_ENTRY=':SexOS with NVIDIA GPU'
 NV_ISO_PACK='boot:///firmware/NVGSP.PAK'
 NV_ESP_PACK='boot:///EFI/SEXOS/NVGSP.PAK'
+LEGACY_QUIL='servers/quil'
 def installed_cfg(text,wifi):
- """The ISO's limine.cfg as an installed system boots it: no install image, no Wi-Fi line
- without the pack, and the NVIDIA entry's firmware read from the ESP."""
+ """Drop the install image and diagnostic Quil module, and resolve firmware paths."""
  out=[]
  for l in text.splitlines(True):
   if 'boot:///boot.img' in l or (not wifi and 'boot:///firmware/wifi.pack' in l):continue
+  if l.strip()==f'MODULE_PATH=boot:///{LEGACY_QUIL}':continue
   out.append(l.replace(NV_ISO_PACK,NV_ESP_PACK))
  return ''.join(out)
+
+def installed_modules(root):
+ return [f for sub in ('servers','apps') for f in sorted((root/sub).iterdir())
+         if f.is_file() and f.relative_to(root).as_posix()!=LEGACY_QUIL]
 
 def recorder_module(root, config):
  seen_in_entry=False
@@ -62,7 +67,8 @@ def main():
  installed=installed_cfg((a.root/'limine.cfg').read_text(),pack.is_file())
  record=recorder_module(a.root,installed)
  # Everything copied in, plus room for FAT tables and the loader.
- files=[a.root/'sexos-kernel']+[f for sub in ('servers','apps') for f in (a.root/sub).iterdir() if f.is_file()]+([pack] if pack.is_file() else [])+([record] if record is not None else [])
+ modules=installed_modules(a.root)
+ files=[a.root/'sexos-kernel']+modules+([pack] if pack.is_file() else [])+([record] if record is not None else [])
  firmware_bytes=pack.stat().st_size if pack.is_file() else 0
  sectors=sectors_for([f.stat().st_size for f in files],firmware_bytes)
  with img.open('wb') as f:f.truncate(sectors*512)
@@ -79,9 +85,8 @@ def main():
  cfg=Path(tmp_cfg:=str(img)+'.cfg');cfg.write_text(installed)
  run('mcopy','-i',str(img),str(cfg),'::/limine.cfg');cfg.unlink()
  run('mcopy','-i',str(img),str(a.root/'sexos-kernel'),'::/sexos-kernel')
- for sub in ('servers','apps'):
-  for f in sorted((a.root/sub).iterdir()):
-   if f.is_file():run('mcopy','-i',str(img),str(f),f'::/{sub}/{f.name}')
+ for f in modules:
+  run('mcopy','-i',str(img),str(f),f'::/{f.relative_to(a.root).as_posix()}')
  if record is not None:
   run('mmd','-i',str(img),'::/programs')
   run('mcopy','-i',str(img),str(record),'::/programs/record')

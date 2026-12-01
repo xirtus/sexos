@@ -300,9 +300,7 @@ unsafe fn dispatch_action(action: MenuAction) {
         }
         MenuAction::CloseWindow => {
             let sid = crate::FOCUSED_SURFACE_ID;
-            if sid != 0 && crate::is_closeable_surface(sid) {
-                let _ = crate::bg_apps_glue::close_window(sid);
-            }
+            let _ = crate::bg_apps_glue::quit_surface(sid);
         }
         MenuAction::QuitApp => {
             let sid = crate::FOCUSED_SURFACE_ID;

@@ -90,6 +90,15 @@ pub fn catalog(slot: usize) -> Result<CatalogInfo,u64> {
     let r=query(slot,1)?;
     Ok(CatalogInfo { target_pd:u32::try_from(r[0]).map_err(|_|INVALID)?, task_id:u32::try_from(r[1]).map_err(|_|INVALID)?, surface_id:r[2], coordinator_pd:u32::try_from(r[3]).map_err(|_|INVALID)? })
 }
+/// A query against a held row. Dormant rows cannot accept work or run.
+#[cfg(target_arch = "x86_64")]
+pub fn dormant(slot: usize) -> Result<bool,u64> {
+    match query(slot,2)? {
+        [0,0,0,0] => Ok(false),
+        [1,0,0,0] => Ok(true),
+        _ => Err(INVALID),
+    }
+}
 #[cfg(target_arch = "x86_64")]
 pub fn info(slot: usize) -> Result<LifecycleInfo,u64> {
     let r=query(slot,0)?;
