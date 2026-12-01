@@ -412,6 +412,19 @@ impl Sim {
                     match cmd {
                         0xa06f0104 => assert_eq!(p,&[11,0,0,0]),
                         0xa06f0103 => assert_eq!(p, if self.lifecycle.len()==1 { &[1,0] } else { &[0,0] }),
+                        0xa06f0112 => {
+                            assert_eq!(p, &[0]);
+                            self.lifecycle.push(cmd);
+                            match self.fail_step {
+                                114 => w32(&mut body, 12, 0x35),
+                                115 => return, // Missing stop acknowledgement
+                                116 => self.gsp_send(rpc::EV_MMU_FAULT_QUEUED, &[]),
+                                117 => { body.pop(); }
+                                _ => {}
+                            }
+                            self.gsp_send(function, &body);
+                            return;
+                        }
                         0xc36f0108 => {
                             assert_eq!(p,&[0;4]);
                             w32(&mut body,rm::CONTROL_HDR,0x1234);
@@ -682,6 +695,7 @@ impl Sim {
                         return;
                     }
                     (106, 0x7777) | (109, 0x90fe0002) => body.clear(),
+                    (118, 0x7777) => self.gsp_send(rpc::EV_MMU_FAULT_QUEUED, &[]),
                     (110, 0x90fe0000) => {
                         w32(&mut body, 12, 0x35);
                         self.gsp_send(function, &body);
@@ -1641,6 +1655,43 @@ fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
     result.unwrap();
     assert_eq!(sim.notes.iter().filter(|line| *line == "copy probe completed").count(), 1);
     assert_eq!(sim.lifecycle, [0xa06f0104, 0xa06f0103, 0xc7b5, 0xc36f0108, 0xa06f0103]);
+}
+
+#[test]
+fn completed_copy_retirement_requires_acknowledged_idle_stop_before_free() {
+    use sex_gpu_nv::{copy_dma::SmokeDma, copy_probe};
+    for fault in [0, 6, 104, 114, 115, 116, 117, 118] {
+        let (result, sim, _, _) = run_with_tail(0, false, Some(0), |sim, time, memory, report, tail| {
+            sim.copy_dma = Some(tail.bus);
+            let (dma, _) = SmokeDma::reserve(tail, 0x1234, 0x400000).unwrap();
+            let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
+            session.open_device(sim, time).unwrap();
+            let mut owner = sex_gpu_nv::display_vram::DisplayVram::default();
+            let config = copy_probe::Config {
+                vram: reserve_mock_copy_vram(&mut owner, &mut session, sim, time, &report),
+                vaspace: 0x90fe0000, channel: reserve_mock_copy_channel(sim),
+                runqueue: 1, copy_object: 0x7777,
+            };
+            let mut images = [[0; 4096]; 5];
+            sim.fail_step = fault;
+            let probe = unsafe { copy_probe::start(&mut session, sim, time, &mut images, config, dma) }.unwrap();
+            let result = unsafe { probe.request_completed_retirement(&mut session, sim, time) };
+            assert_eq!(result.is_ok(), fault == 0);
+            if let Ok(retired) = result {
+                assert_eq!(retired.channel_close.channel,
+                           rm::FreeReply::Object { client: rm::CLIENT, object: 0xf1f0000a });
+            }
+        });
+        result.unwrap();
+        assert_eq!(sim.lifecycle.contains(&0xa06f0112), fault != 6);
+        assert_eq!(sim.lifecycle.iter().filter(|&&op| op == 0xa06f0103).count(), 1);
+        assert_eq!(sim.free_requests, match fault {
+            0 => &[0x7777, 0xf1f0000a][..],
+            104 | 118 => &[0x7777][..],
+            _ => &[],
+        });
+        assert!(sim.objects.iter().any(|object| object.0 == 0x90fe0000));
+    }
 }
 
 #[test]

@@ -6,6 +6,8 @@ use core::mem::ManuallyDrop;
 pub const BIND: u32 = 0xa06f0104;
 pub const SCHEDULE: u32 = 0xa06f0103;
 pub const COPY_CLASS: u32 = 0xc7b5;
+// R535 ctrla06fgpfifo.h, forwarded to GSP by kchannelCtrlCmdStopChannel.
+const STOP_CHANNEL: u32 = 0xa06f0112;
 
 #[derive(PartialEq)]
 enum State {
@@ -130,6 +132,25 @@ impl<B> CopyLifecycle<B> {
         Ok(())
     }
 
+    /// Wait for idle and request unbind and removal of a completed channel.
+    pub(crate) fn stop_completed(
+        &mut self,
+        s: &mut rm::Session<'_, '_>,
+        m: &mut impl Mmio,
+        c: &mut impl Clock,
+    ) -> Result<(), Error> {
+        if self.state != State::Ready {
+            return Err(Error::Gsp("channel is not ready for stop"));
+        }
+        self.state = State::Uncertain;
+        self.control(s, m, c, STOP_CHANNEL, &[0])?; // bImmediate = NV_FALSE
+        if s.first_fault().is_some() {
+            return Err(Error::Gsp("GSP fault during completed channel stop"));
+        }
+        self.state = State::Disabled;
+        Ok(())
+    }
+
     /// Close the CE child, then its C56F channel, after runlist removal.
     /// Acknowledgements leave backing pinned and do not prove DMA quiescence.
     ///
@@ -142,12 +163,27 @@ impl<B> CopyLifecycle<B> {
         m: &mut impl Mmio,
         c: &mut impl Clock,
     ) -> Result<CloseReceipt, Error> {
+        self.close_objects(s, m, c)
+    }
+
+    pub(crate) fn close_objects(
+        &mut self,
+        s: &mut rm::Session<'_, '_>,
+        m: &mut impl Mmio,
+        c: &mut impl Clock,
+    ) -> Result<CloseReceipt, Error> {
         if self.state != State::Disabled {
             return Err(Error::Gsp("channel is not ready for object close"));
         }
         self.state = State::Uncertain;
         let copy_object = s.free_receipt(m, c, rm::CLIENT, self.object)?;
+        if s.first_fault().is_some() {
+            return Err(Error::Gsp("GSP fault during copy object close"));
+        }
         let channel = s.free_receipt(m, c, rm::CLIENT, self.channel)?;
+        if s.first_fault().is_some() {
+            return Err(Error::Gsp("GSP fault during copy channel close"));
+        }
         self.state = State::ObjectsClosed;
         Ok(CloseReceipt { copy_object, channel })
     }

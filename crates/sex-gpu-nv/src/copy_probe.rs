@@ -57,7 +57,7 @@ pub struct Prepared<'a> {
     bounce: u64,
 }
 
-/// An unpublished channel whose child and channel close requests succeeded.
+/// A channel whose child and channel close requests succeeded.
 /// Its VAS and backing remain owned until the caller verifies teardown.
 pub struct Retired<'a> {
     _dma: ManuallyDrop<SmokeDma<'a>>,
@@ -114,11 +114,11 @@ impl<'a> Prepared<'a> {
         self.probe.request_stop(session, io, clock)?;
         // SAFETY: Prepared never published a GPFIFO entry or a doorbell.
         let channel_close = unsafe { self.probe.channel.close_empty(session, io, clock) }?;
-        Ok(Retired { _dma: self.probe.dma, _vram: self.probe.vram, vas: self.probe.vas, channel_close })
+        Ok(self.probe.into_retired(channel_close))
     }
 }
 
-impl Probe<'_> {
+impl<'a> Probe<'a> {
     /// Require FIFO consumption as well as the CE fence and byte verification.
     /// These observations leave teardown and fault ordering unproven.
     pub fn completion(&self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
@@ -131,6 +131,32 @@ impl Probe<'_> {
         }
         // SAFETY: the constructor owns this one-shot, zero-initialized fence.
         Ok(unsafe { self.dma.verify(FENCE_TOKEN) })
+    }
+
+    /// After completion, ask RM to stop the channel and close both objects.
+    /// Any missing acknowledgement, fault, or incomplete copy retains backing.
+    ///
+    /// # Safety
+    /// Use the original exclusive session and GPU. Call after observing this
+    /// one-shot copy complete and before any other stop or teardown request.
+    /// Keep the VAS and all backing pinned until independently verified teardown.
+    pub unsafe fn request_completed_retirement(mut self, session: &mut Session<'_, '_>,
+                                               io: &mut impl Mmio, clock: &mut impl Clock)
+        -> Result<Retired<'a>, Error>
+    {
+        if self.completion(session, io, clock)? != Verification::Complete {
+            return Err(Error::Gsp("copy round trip is not verified complete"));
+        }
+        self.channel.stop_completed(session, io, clock)?;
+        if !fault_free_snapshot(session, io, clock)? {
+            return Err(Error::Gsp("GSP event backlog after completed channel stop"));
+        }
+        let channel_close = self.channel.close_objects(session, io, clock)?;
+        Ok(self.into_retired(channel_close))
+    }
+
+    fn into_retired(self, channel_close: CloseReceipt) -> Retired<'a> {
+        Retired { _dma: self.dma, _vram: self.vram, vas: self.vas, channel_close }
     }
 
     pub fn request_stop(&mut self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
