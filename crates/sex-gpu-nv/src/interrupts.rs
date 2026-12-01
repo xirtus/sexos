@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! R535 INTERNAL_INTR_GET_KERNEL_TABLE, ctrl2080internal.h and engine_idx.h.
 //! The firmware's GPU interrupt vector numbers are distinct from host IRQs.
-use crate::{rd16, rd32, rm, Clock, Error, Mmio};
+use crate::{rd16, rd32, regs, rm, Clock, Error, Mmio};
 
 const CMD: u32 = 0x20800a5c;
 const ROWS: usize = 128;
@@ -29,6 +29,63 @@ pub struct Entry {
     pub pmc_intr_mask: u32,
     pub stall: u32,
     pub nonstall: u32,
+}
+
+pub struct Ga104GspRoute {
+    stall: u32,
+    pub nonstall: u32,
+    pub pmc_intr_mask: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ga104GspIrqSnapshot {
+    pub falcon_status: u32,
+    pub riscv_mask: u32,
+    pub vfn_top: u32,
+    pub vfn_leaf: Option<u32>,
+    pub message_irq: bool,
+    pub routed_pending: bool,
+}
+
+impl Ga104GspRoute {
+    pub fn stall(&self) -> u32 { self.stall }
+
+    /// Observe both sides of the route without clearing pending state or
+    /// enabling delivery. Register layout follows Nouveau v6.13's
+    /// ga100_vfn, tu102_vfn_intr_pending, and ga102_gsp_flcn.
+    pub fn observe(&self, m: &mut impl Mmio) -> Result<Ga104GspIrqSnapshot, Error> {
+        const VFN: u32 = 0x00b8_0000;
+        const STATUS_TOP: u32 = VFN + 0x1600;
+        const STATUS_LEAVES: u32 = VFN + 0x1000;
+        const MESSAGE: u32 = 0x40;
+
+        let stall_leaf = self.stall / 32;
+        let stall_bit = 1 << (self.stall % 32);
+        let vfn_top = m.read(STATUS_TOP);
+        let falcon_status = m.read(regs::GSP_BASE + regs::falcon::IRQSTAT);
+        let riscv_mask = m.read(regs::GSP_BASE + regs::falcon::ADDR2 + regs::falcon::RISCV_IRQMASK);
+        if [vfn_top, falcon_status, riscv_mask].contains(&u32::MAX) {
+            return Err(Error::Gsp("unreadable GA104 GSP interrupt registers"));
+        }
+
+        let vfn_leaf = if vfn_top & (1 << (stall_leaf / 2)) != 0 {
+            let leaf = m.read(STATUS_LEAVES + stall_leaf * 4);
+            if leaf == u32::MAX {
+                return Err(Error::Gsp("unreadable GA104 GSP interrupt leaf"));
+            }
+            Some(leaf)
+        } else {
+            None
+        };
+        Ok(Ga104GspIrqSnapshot {
+            falcon_status,
+            riscv_mask,
+            vfn_top,
+            vfn_leaf,
+            message_irq: falcon_status & riscv_mask & MESSAGE != 0,
+            routed_pending: vfn_leaf.is_some_and(|leaf| leaf & stall_bit != 0),
+        })
+    }
 }
 
 pub struct Table<'a> {
@@ -77,13 +134,17 @@ impl<'a> Table<'a> {
 
     /// The GA104 VFN has eight 32-bit leaves. Require one routable GSP stall
     /// vector and keep its firmware index distinct from the PCI MSI slot.
-    pub fn ga104_gsp_route(&self) -> Result<Entry, Error> {
+    pub fn ga104_gsp_route(&self) -> Result<Ga104GspRoute, Error> {
         let mut rows = self.entries().filter(|row| row.engine == Engine::Gsp);
         let route = rows.next().ok_or(Error::Gsp("missing GSP interrupt table route"))?;
         if route.stall >= 256 || rows.next().is_some() {
             return Err(Error::Gsp("invalid GA104 GSP stall route"));
         }
-        Ok(route)
+        Ok(Ga104GspRoute {
+            stall: route.stall,
+            nonstall: route.nonstall,
+            pmc_intr_mask: route.pmc_intr_mask,
+        })
     }
 
     /// Start/end pairs in NV2080_INTR_CATEGORY order. 0xff denotes an invalid subtree.
@@ -112,6 +173,37 @@ mod tests {
         wr32(&mut bytes, 0, 2);
         wr32(&mut bytes, 4 + ROW_BYTES, 49);
         assert!(route(&bytes).is_err());
+    }
+
+    #[test]
+    fn ga104_snapshot_distinguishes_falcon_and_vfn_and_never_writes() {
+        struct Registers { top: u32, mask: u32, leaf: Option<u32> }
+        impl Mmio for Registers {
+            fn read(&mut self, reg: u32) -> u32 {
+                match reg {
+                    0xb81600 => self.top,
+                    0x110008 => 0x40,
+                    0x111528 => self.mask,
+                    0xb81014 => self.leaf.expect("leaf group was clear"),
+                    _ => panic!("unexpected register {reg:#x}"),
+                }
+            }
+            fn write(&mut self, _: u32, _: u32) {
+                panic!("snapshot wrote to hardware");
+            }
+        }
+        let route = Ga104GspRoute { stall: 191, nonstall: 0, pmc_intr_mask: 0 };
+        let mut regs = Registers { top: 4, mask: 0, leaf: Some(1 << 31) };
+        let snapshot = route.observe(&mut regs).unwrap();
+        assert!(!snapshot.message_irq && snapshot.routed_pending);
+        regs.mask = 0x40;
+        regs.top = 8;
+        regs.leaf = None;
+        let snapshot = route.observe(&mut regs).unwrap();
+        assert!(snapshot.message_irq && !snapshot.routed_pending);
+        regs.top = 4;
+        regs.leaf = Some(u32::MAX);
+        assert!(route.observe(&mut regs).is_err());
     }
 }
 
