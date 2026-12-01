@@ -173,9 +173,15 @@ fn firmware<'a>(p: &Pack<'a>, name: &str) -> Option<&'a [u8]> {
     Some(f.data)
 }
 
-// The kernel rate-limits individual fault records globally. OP_INFO reads the
-// caller's cumulative, already-drained count, including records past that cap.
+// Individual records are rate-limited. These counters include all records
+// drained for the caller's domain, even after the serial cap is reached.
 fn iommu_snapshot(phase: &str) {
+    if let Ok(counts) = sex_pdx::dma_lend::vtd_fault_counts() {
+        log!("[nvidia.iommu] phase={} did={} drained_faults={} page_zero_reads={} other_faults={}",
+            phase, counts.domain, counts.drained, counts.page_zero_reads,
+            counts.drained.saturating_sub(counts.page_zero_reads));
+        return;
+    }
     let info = sex_pdx::dma_lend::info();
     if info.active {
         log!("[nvidia.iommu] phase={} did={} drained_faults={}", phase, info.domain, info.faults);

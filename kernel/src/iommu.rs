@@ -48,6 +48,7 @@ struct Unit {
     va: u64,
     hhdm: u64,
     enabled: bool,
+    vtd_fault_overflows: u64,
     hw: Hw,
 }
 
@@ -69,6 +70,7 @@ struct Domain {
     window: Window<WINDOW_WORDS>,
     loans: Vec<Loan>,
     faults: u64,
+    page_zero_reads: u64,
     /// Every unit translating this service's devices is on. Only then do
     /// device addresses from loans mean anything; otherwise LEND is refused.
     active: bool,
@@ -312,7 +314,13 @@ impl Unit {
                     // F is write-one-to-clear, in the record's top dword.
                     self.w32(at + 12, 1 << 31);
                 }
-                if status & vtd::FSTS_PFO != 0 { self.w32(vtd::FSTS, vtd::FSTS_PFO); }
+                if status & vtd::FSTS_PFO != 0 {
+                    self.w32(vtd::FSTS, vtd::FSTS_PFO);
+                    self.vtd_fault_overflows = self.vtd_fault_overflows.saturating_add(1);
+                    if self.vtd_fault_overflows.is_power_of_two() {
+                        serial_println!("[iommu.fault.overflow] unit_base={:#x} observations={}", self.phys, self.vtd_fault_overflows);
+                    }
+                }
             }
             Hw::Amd { events, .. } => {
                 let tail = self.r64(amdvi::EVENT_TAIL) & 0x7fff0;
@@ -469,7 +477,7 @@ fn find_units(firmware: &Firmware, hhdm: u64) -> Option<(Vec<Unit>, u8, u32, boo
             for d in dmar.units() {
                 if d.segment != 0 { serial_println!("[iommu.unit.skip] base={:#x} segment={} reason=segment", d.register_base, d.segment); continue; }
                 let va = map_registers(d.register_base, d.register_bytes.max(PAGE));
-                let mut u = Unit { phys: d.register_base, va, hhdm, enabled: false,
+                let mut u = Unit { phys: d.register_base, va, hhdm, enabled: false, vtd_fault_overflows: 0,
                     hw: Hw::Vtd { cap: Cap(0), ecap: Ecap(0), root: 0, contexts: [0; 256] } };
                 let (cap, ecap) = (Cap(u.r64(vtd::CAP)), Ecap(u.r64(vtd::ECAP)));
                 u.hw = Hw::Vtd { cap, ecap, root: 0, contexts: [0; 256] };
@@ -493,7 +501,7 @@ fn find_units(firmware: &Firmware, hhdm: u64) -> Option<(Vec<Unit>, u8, u32, boo
             for d in ivrs.units() {
                 if d.segment != 0 { serial_println!("[iommu.unit.skip] base={:#x} segment={} reason=segment", d.register_base, d.segment); continue; }
                 let va = map_registers(d.register_base, 0x4000);
-                let mut u = Unit { phys: d.register_base, va, hhdm, enabled: false,
+                let mut u = Unit { phys: d.register_base, va, hhdm, enabled: false, vtd_fault_overflows: 0,
                     hw: Hw::Amd { features: 0, devices: 0, blocked: 0, commands: 0, tail: 0, events: 0 } };
                 let features = u.r64(amdvi::EXTENDED_FEATURES);
                 if let Hw::Amd { features: f, .. } = &mut u.hw { *f = features; }
@@ -621,7 +629,7 @@ pub fn init_boot() {
             table.prepare(&mut state.frames, base, abi::WINDOW_BYTES).expect("IOMMU_WINDOW_TABLES");
             serial_println!("[iommu.domain] pd={} did={} levels={} lend_window={:#x} lend_bytes={}", pd, did, levels, base, abi::WINDOW_BYTES);
             state.next_did += 1;
-            state.domains.push(Domain { pd, did, table, window: Window::new(base), loans: Vec::new(), faults: 0, active: false, stuck: 0 });
+            state.domains.push(Domain { pd, did, table, window: Window::new(base), loans: Vec::new(), faults: 0, page_zero_reads: 0, active: false, stuck: 0 });
         }
         let Some(dom) = state.domains.iter().find(|x| x.pd == pd) else { continue };
         let (root, did) = (dom.table.root, dom.did);
@@ -703,7 +711,12 @@ fn drain_faults(state: &mut State) -> usize {
     for u in state.units.iter_mut().filter(|u| u.enabled) { u.take_faults(&mut faults); }
     for f in &faults {
         let owner = state.devices.iter().find(|d| d.bdf == f.source).map(|d| d.pd).unwrap_or(0);
-        if let Some(dom) = state.domains.iter_mut().find(|d| d.pd == owner && owner != 0) { dom.faults += 1; }
+        if let Some(dom) = state.domains.iter_mut().find(|d| d.pd == owner && owner != 0) {
+            dom.faults = dom.faults.saturating_add(1);
+            if state.vendor == Vendor::Intel && f.address == 0 && !f.write && f.reason == 0x06 {
+                dom.page_zero_reads = dom.page_zero_reads.saturating_add(1);
+            }
+        }
         if FAULTS_LOGGED.fetch_add(1, Ordering::Relaxed) < FAULT_LOG_LIMIT {
             let (b, d, fu) = fmt(f.source);
             serial_println!("[iommu.fault] device={:02x}:{:02x}.{} owner_pd={} address={:#x} access={} reason={:#x} {} blocked=1",
@@ -722,6 +735,16 @@ pub fn call(pd: &crate::capability::ProtectionDomain, op: u64, a: u64, b: u64, c
     let state = guard.as_mut();
     let domain = state.as_ref().and_then(|s| s.domains.iter().position(|x| x.pd == pd.id));
     match op {
+        abi::OP_VTD_FAULT_COUNTS => {
+            if a | b | c | d != 0 { return deny; }
+            match (state, domain) {
+                (Some(s), Some(i)) if s.vendor == Vendor::Intel && s.domains[i].active => {
+                    let dom = &s.domains[i];
+                    [0, dom.did as u64, dom.faults, dom.page_zero_reads, 0]
+                }
+                _ => [abi::NO_IOMMU, 0, 0, 0, 0],
+            }
+        }
         abi::OP_INFO => {
             if a | b | c | d != 0 { return deny; }
             match (state, domain) {

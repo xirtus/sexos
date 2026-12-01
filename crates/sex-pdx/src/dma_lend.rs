@@ -32,6 +32,9 @@ pub const OP_RETURN_CLIENT: u64 = 4;
 /// Any program: rsi = page-aligned address of its own heap, rdx = bytes (0 withdraws).
 /// The next direct read may have the drive write there (Files lends it, once).
 pub const OP_OFFER: u64 = 5;
+/// Active VT-d domain only. Returns caller domain, drained faults, and blocked
+/// read-not-permitted records for IOVA page zero. Counts may omit overflow.
+pub const OP_VTD_FAULT_COUNTS: u64 = 6;
 
 /// The device may read the memory (the service sends it data).
 pub const DEVICE_READ: u64 = 1;
@@ -57,6 +60,9 @@ pub const WINDOW_BYTES: u64 = 128 * 1024 * 1024;
 pub struct Info { pub active: bool, pub domain: u64, pub faults: u64, pub pages_lent: u64 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VtdFaultCounts { pub domain: u64, pub drained: u64, pub page_zero_reads: u64 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Loan { pub device_address: u64, pub pages: u64 }
 
 fn call(op: u64, a: u64, b: u64, c: u64, d: u64) -> [u64; 5] {
@@ -73,6 +79,12 @@ pub fn info() -> Info {
     let r = call(OP_INFO, 0, 0, 0, 0);
     if r[0] != 0 { return Info { active: false, domain: 0, faults: 0, pages_lent: 0 }; }
     Info { active: r[1] == 1, domain: r[2], faults: r[3], pages_lent: r[4] }
+}
+
+pub fn vtd_fault_counts() -> Result<VtdFaultCounts, u64> {
+    let [status, domain, drained, page_zero_reads, _] = call(OP_VTD_FAULT_COUNTS, 0, 0, 0, 0);
+    if status != 0 { return Err(status); }
+    Ok(VtdFaultCounts { domain, drained, page_zero_reads })
 }
 
 /// Lend `bytes` at `offset` of the region held at `slot` to this service's devices.
