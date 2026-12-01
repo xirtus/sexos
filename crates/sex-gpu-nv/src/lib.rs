@@ -52,6 +52,7 @@ pub mod radix3;
 pub mod regs;
 pub mod rm;
 pub mod rpc;
+pub mod scanout;
 pub mod sequencer;
 pub mod vbios;
 
