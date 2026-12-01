@@ -470,7 +470,30 @@ fn wake_method(aml: &Aml, node: &AmlName, method: &str) {
     let refused = DENIED.load(Ordering::Relaxed).wrapping_sub(before);
     let outcome = match result { Ok(Some(_)) => "ok", Ok(None) => "absent", Err(_) => "error" };
     serial_println!("[gpu.wake] {}.{} result={} refused={}", node, method, outcome, refused);
-    if let Err(error) = result { serial_println!("[gpu.wake] aml_error={:?}", error); }
+    if let Err(error) = result { wake_error(aml, error); }
+}
+fn wake_error(aml: &Aml, error: AmlError) {
+    let AmlError::UninitializedLogicalOperand { method, opcode, left, right, end } = error else {
+        serial_println!("[gpu.wake] aml_error={:?}", error);
+        return;
+    };
+    serial_println!("[gpu.wake] logical_method={}", method);
+    serial_println!("[gpu.wake] op_at={:#x} lhs={:?}@{:#x} rhs={:?}@{:#x} end={:#x}",
+        opcode, left.1, left.0, right.1, right.0, end);
+    let Ok(obj) = aml.namespace.lock().get(method) else { return };
+    let Object::Method { code, .. } = &*obj else { return };
+    // Exact offsets above remain available even when a compound operand is longer
+    // than the excerpt. Include preceding instructions to help explain Local/Arg use.
+    for (label, start, stop) in [("before", opcode.saturating_sub(48), opcode), ("op", opcode, left.0),
+                                 ("lhs", left.0, right.0), ("rhs", right.0, end)] {
+        let Some(bytes) = code.get(start..stop) else { continue };
+        for (i, part) in bytes[..bytes.len().min(64)].chunks(24).enumerate() {
+            use core::fmt::Write;
+            let mut hex = String::new();
+            for byte in part { let _ = write!(hex, "{:02x}", byte); }
+            serial_println!("[gpu.wake] {}@{:#x} {}", label, start + i * 24, hex);
+        }
+    }
 }
 fn acpi_on(aml: &Aml, dev: &AmlName) {
     for r in resources(aml, dev) {

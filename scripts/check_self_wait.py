@@ -239,7 +239,9 @@ ACPI_AUX_COHORTS=(
  # Runtime GPU power with display backlight support; wait loop unchanged.
  ('1e93602e19e904b623e9a3b6e3592341a1184e116403d6244432ccbe08a26e81','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
  # Wake diagnostics leave the ACPI wait loop unchanged.
- ('51248636fd84d37b0266a1e2109c8d1e6c0e426bc0ba70d11e81b271ee4e6227','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'))
+ ('51248636fd84d37b0266a1e2109c8d1e6c0e426bc0ba70d11e81b271ee4e6227','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'),
+ # Bounded AML operand receipts leave the wait loop unchanged.
+ ('57a3f670f326c078ccaf0cdb953bbaa686506a545cb394ed13f83581a9ace225','53cfae9941a964d34dcded191f63869afbc79defba257ab4b7d2a1736cbb96f4'))
 
 def _acpi_wait_profile(text,root,source,seals):
     result=dict(ok=False,task=50,ticks=64,source_sha256={},scope='optional sampled ACPI wait-role admission; no inferred park or user-return proof')
