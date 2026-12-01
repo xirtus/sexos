@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-//! Planning for a single display instance in one GPU ownership epoch. The service
+//! Private display and copy allocations in one GPU ownership epoch. The service
 //! must retain one owner until confirmed hardware teardown/reset, and serialize
 //! other VRAM allocations with it. This module performs no device I/O.
 use crate::layout::Range;
@@ -7,6 +7,7 @@ use crate::rm::StaticInfo;
 use crate::Error;
 
 pub const INSTANCE_SIZE: u64 = 65536;
+pub const COPY_BATCH_BYTES: u64 = 8 * 4096;
 
 #[derive(Debug)]
 pub struct DisplayInstance {
@@ -25,6 +26,7 @@ impl DisplayInstance {
 #[derive(Debug, Default)]
 pub struct DisplayVram {
     instance: Option<DisplayInstance>,
+    copy_batch: Option<Range>,
 }
 
 impl DisplayVram {
@@ -38,28 +40,49 @@ impl DisplayVram {
         &mut self, info: &StaticInfo, firmware_start: u64, live: Option<&[Range]>,
     ) -> Result<&DisplayInstance, Error> {
         if self.instance.is_some() { return Err(Error::Gsp("display instance already reserved")); }
-        let live = live.ok_or(Error::Gsp("unknown live VRAM allocations"))?;
-        for range in live {
-            if range.size == 0 || range.addr.checked_add(range.size).is_none() {
-                return Err(Error::Gsp("invalid live VRAM allocation"));
-            }
-        }
-
-        for region in info.regions().iter().filter(|r| r.display_heap_eligible()) {
-            let mut start = region.base;
-            while let Some(addr) = start.checked_next_multiple_of(INSTANCE_SIZE) {
-                let Some(end) = addr.checked_add(INSTANCE_SIZE) else { break };
-                if end > firmware_start || end - 1 > region.limit { break; }
-                // Advance past every intersecting exclusion, regardless of input order.
-                let blocked_until = live.iter()
-                    .filter(|r| r.addr < end && addr < r.end())
-                    .map(Range::end).max();
-                match blocked_until {
-                    Some(next) => start = next,
-                    None => return Ok(self.instance.insert(DisplayInstance { address: addr })),
-                }
-            }
-        }
-        Err(Error::Gsp("no eligible display instance extent"))
+        let extent = find_extent(info, firmware_start, live, self.copy_batch, INSTANCE_SIZE, INSTANCE_SIZE)?;
+        Ok(self.instance.insert(DisplayInstance { address: extent.addr }))
     }
+
+    /// Reserve eight contiguous 4 KiB pages in the same host heap as display.
+    /// The owner keeps the complete batch occupied through any later failure.
+    /// Supply the first firmware-owned byte and complete GPU-local inventory
+    /// under the same serialized device owner as reserve_instance().
+    pub fn reserve_copy_batch(
+        &mut self, info: &StaticInfo, firmware_start: u64, live: Option<&[Range]>,
+    ) -> Result<Range, Error> {
+        if self.copy_batch.is_some() { return Err(Error::Gsp("copy batch already reserved")); }
+        let limit = firmware_start.min(info.fb_length).min(1 << 37);
+        let extent = find_extent(info, limit, live, self.instance().map(DisplayInstance::extent),
+                                 COPY_BATCH_BYTES, 4096)?;
+        self.copy_batch = Some(extent);
+        Ok(extent)
+    }
+}
+
+fn find_extent(info: &StaticInfo, limit: u64, live: Option<&[Range]>, sibling: Option<Range>,
+               bytes: u64, alignment: u64) -> Result<Range, Error> {
+    let live = live.ok_or(Error::Gsp("unknown live VRAM allocations"))?;
+    for range in live {
+        if range.size == 0 || range.addr.checked_add(range.size).is_none() {
+            return Err(Error::Gsp("invalid live VRAM allocation"));
+        }
+    }
+
+    for region in info.regions().iter().filter(|r| r.display_heap_eligible()) {
+        let mut start = region.base;
+        while let Some(addr) = start.checked_next_multiple_of(alignment) {
+            let Some(end) = addr.checked_add(bytes) else { break };
+            if end > limit || end - 1 > region.limit { break; }
+            // Advance past every intersecting exclusion, regardless of input order.
+            let blocked_until = live.iter().chain(sibling.iter())
+                .filter(|r| r.addr < end && addr < r.end())
+                .map(Range::end).max();
+            match blocked_until {
+                Some(next) => start = next,
+                None => return Ok(Range { addr, size: bytes }),
+            }
+        }
+    }
+    Err(Error::Gsp("no eligible VRAM extent"))
 }

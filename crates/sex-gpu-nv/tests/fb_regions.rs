@@ -117,3 +117,41 @@ fn native_receipts_fit_serial_records_and_cover_every_firmware_interval() {
         assert!(lines[i+1].len() < 256);
     }
 }
+
+#[test]
+fn copy_batch_and_display_share_one_owner_in_either_order() {
+    use sex_gpu_nv::{display_vram::{DisplayVram, COPY_BATCH_BYTES}, layout::Range};
+    let mut bytes = reply(&[(0, 0x3ffff, 0, true, false)]);
+    bytes[848 + 28] = 1;
+    bytes[1752..1760].copy_from_slice(&0x40000u64.to_le_bytes());
+    let info = StaticInfo::parse(&bytes).unwrap();
+    let scanout = [Range { addr: 0, size: 0xff01 }];
+    for copy_first in [false, true] {
+        let mut owner = DisplayVram::default();
+        assert!(owner.reserve_copy_batch(&info, 0x40000, None).is_err());
+        assert!(owner.reserve_copy_batch(&info, 0x17fff, Some(&scanout)).is_err());
+        let batch = copy_first.then(|| owner.reserve_copy_batch(&info, 0x40000, Some(&scanout)).unwrap());
+        let display = owner.reserve_instance(&info, 0x40000, Some(&scanout)).unwrap().extent();
+        let batch = batch.unwrap_or_else(|| owner.reserve_copy_batch(&info, 0x40000, Some(&scanout)).unwrap());
+        assert_eq!(batch.size, COPY_BATCH_BYTES);
+        assert!(batch.end() <= display.addr || display.end() <= batch.addr);
+        assert!(batch.addr >= scanout[0].end() && batch.addr % 4096 == 0);
+        assert!(owner.reserve_copy_batch(&info, 0x40000, Some(&[])).is_err());
+    }
+}
+
+#[test]
+fn copy_batch_requires_one_complete_region_below_fb_and_firmware() {
+    use sex_gpu_nv::display_vram::DisplayVram;
+    let mut bytes = reply(&[(0, 0x3fff, 0, true, false), (0x4000, 0x7fff, 0, true, false),
+                            (0x8000, 0xffff, 1, true, false), (0x10000, 0x17fff, 0, true, true),
+                            (0x20000, 0x27fff, 0, true, false)]);
+    for i in 0..5 { bytes[848 + i * 48 + 28] = 1; }
+    bytes[1752..1760].copy_from_slice(&0x27fffu64.to_le_bytes());
+    let mut owner = DisplayVram::default();
+    assert!(owner.reserve_copy_batch(&StaticInfo::parse(&bytes).unwrap(), 0x28000, Some(&[])).is_err());
+    bytes[1752..1760].copy_from_slice(&0x28000u64.to_le_bytes());
+    let info = StaticInfo::parse(&bytes).unwrap();
+    assert!(owner.reserve_copy_batch(&info, 0x27fff, Some(&[])).is_err());
+    assert_eq!(owner.reserve_copy_batch(&info, 0x28000, Some(&[])).unwrap().addr, 0x20000);
+}
