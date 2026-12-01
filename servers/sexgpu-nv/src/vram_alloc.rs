@@ -28,10 +28,19 @@ pub(super) fn probe(
             let result = unsafe { owner.allocate(session, bar0, &mut clock, info.fb_length) };
             // A failed allocation may have left an outstanding reply. Avoid
             // processing any further RM work on that path.
-            let postflight = if result.is_ok() { observe_after_allocation(session, bar0, &mut clock) } else { clock.check() };
-            let extent = if postflight.is_ok() { owner.extent() } else { None };
-            log!("{} result={:?} postflight={:?} extent={:x?} handle={:#x} pool=retained",
-                LABEL, result, postflight, extent, owner.handle());
+            match result {
+                Ok(()) => {
+                    let checked = observe_after_allocation(session, bar0, &mut clock)
+                        .and_then(|()| owner.extent().ok_or(Error::Gsp("missing verified VRAM extent")));
+                    match checked {
+                        Ok(extent) => log!("{} complete handle={:#x} addr={:#x} bytes={} pool=retained",
+                            LABEL, owner.handle(), extent.addr, extent.size),
+                        Err(reason) => log!("{} stopped step=postflight reason={:?} pool=retained", LABEL, reason),
+                    }
+                }
+                Err(reason) => log!("{} stopped step=allocate reason={:?} stable_vtd={} pool=retained",
+                    LABEL, reason, clock.check().is_ok() as u8),
+            }
         }
         Err(reason) => log!("{} unavailable reason={:?}", LABEL, reason),
     }
