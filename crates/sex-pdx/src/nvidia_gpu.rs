@@ -31,20 +31,66 @@ pub const FIRMWARE_REGION_ID: u32 = 0x4501;
 /// SYS_IDENTITY query: the GPU's BAR0, BAR1 and BAR3 bus addresses and its bus/devfn,
 /// which GSP-RM must be told (`GSP_SET_SYSTEM_INFO`). Answers only an NVIDIA GPU lease.
 pub const QUERY_BARS: u64 = 3;
+/// Complete boot framebuffer count and the largest matching console geometry
+/// on this GPU. A failed query means no complete classification is available.
+pub const QUERY_BOOT_CONSOLE: u64 = 4;
+pub const MAX_BOOT_FRAMEBUFFERS: usize = 64;
 
 /// What [`bars`] reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bars { pub bar0: u64, pub bar1: u64, pub bar3: u64, pub bus: u8, pub devfn: u8 }
 
 /// The held GPU's BAR addresses and location.
+#[cfg(target_arch = "x86_64")]
 pub fn bars(slot: u64) -> Result<Bars, u64> {
+    let [a,b,c,d] = query(slot, QUERY_BARS)?;
+    if a == 0 || d > 0xffff { return Err(crate::pci_command::IO); }
+    Ok(Bars { bar0: a, bar1: b, bar3: c, bus: (d >> 8) as u8, devfn: d as u8 })
+}
+
+pub struct ConsoleGeometry { pub base: u64, pub pitch: u64, pub height: u64 }
+
+/// Unrelated framebuffer descriptors are retained privately by BOOT.
+#[cfg(target_arch = "x86_64")]
+pub fn boot_console(slot: u64, bars: Bars) -> Result<(u64, Option<ConsoleGeometry>), u64> {
+    decode_console(bars, query(slot, QUERY_BOOT_CONSOLE)?)
+}
+
+fn decode_console(bars: Bars, words: [u64; 4]) -> Result<(u64, Option<ConsoleGeometry>), u64> {
+    let [count, base, pitch, height] = words;
+    let io = crate::pci_command::IO;
+    if count > MAX_BOOT_FRAMEBUFFERS as u64 || bars.bar1 == 0 || bars.bar3 == 0 { return Err(io); }
+    let legacy = bars.bar3.checked_add(16 << 20).ok_or(io)?;
+    if base == 0 && pitch == 0 && height == 0 { return Ok((count, None)); }
+    if count == 0 || base == 0 || pitch == 0 || height == 0 ||
+        (base != bars.bar1 && base != legacy) { return Err(io); }
+    if pitch.checked_mul(height).and_then(|size| base.checked_add(size - 1)).is_none() {
+        return Err(io);
+    }
+    Ok((count, Some(ConsoleGeometry { base, pitch, height })))
+}
+
+#[cfg(target_arch = "x86_64")]
+fn query(slot: u64, kind: u64) -> Result<[u64; 4], u64> {
     let (status, a, b, c, d): (u64, u64, u64, u64, u64);
     unsafe { core::arch::asm!("syscall",
         inlateout("rax") crate::pci_command::SYS_IDENTITY => status, in("rdi") slot,
-        inlateout("rsi") QUERY_BARS => a, inlateout("rdx") 0u64 => b,
+        inlateout("rsi") kind => a, inlateout("rdx") 0u64 => b,
         inlateout("r10") 0u64 => c, inlateout("r8") 0u64 => d,
         out("rcx") _, out("r11") _, options(nostack)); }
     if status != 0 { return Err(status); }
-    if a == 0 || d > 0xffff { return Err(crate::pci_command::IO); }
-    Ok(Bars { bar0: a, bar1: b, bar3: c, bus: (d >> 8) as u8, devfn: d as u8 })
+    Ok([a,b,c,d])
+}
+
+#[cfg(test)]
+mod console_tests {
+    use super::*;
+    #[test]
+    fn malformed_console_reply_does_not_report_absence() {
+        let bars = Bars { bar0: 0x1000, bar1: 0x4000, bar3: 0x8000, bus: 1, devfn: 0 };
+        for words in [[65,0,0,0], [0,0x4000,4,1], [1,0,4,1], [1,0x5000,4,1], [1,0x4000,u64::MAX,2]] {
+            assert!(decode_console(bars, words).is_err());
+        }
+        assert!(decode_console(bars, [3,0,0,0]).unwrap().1.is_none());
+    }
 }
