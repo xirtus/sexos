@@ -20,7 +20,12 @@ TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sexos-nv.XXXXXX")"
 trap 'rm -rf "$TEST_DIR"' EXIT
 R="rustc --edition=2021 -O -C overflow-checks=on"
 $R --crate-type=rlib --crate-name sex_kms crates/sex-kms/src/lib.rs --out-dir "$TEST_DIR"
-$R --crate-type=rlib --extern sex_kms="$TEST_DIR/libsex_kms.rlib" --crate-name sex_gpu_nv crates/sex-gpu-nv/src/lib.rs --out-dir "$TEST_DIR"
+$R --crate-type=rlib --crate-name sex_bobbin crates/sex-bobbin/src/lib.rs --out-dir "$TEST_DIR"
+$R --crate-type=rlib --crate-name sex_satin --extern sex_bobbin="$TEST_DIR/libsex_bobbin.rlib" \
+  crates/sex-satin/src/lib.rs --out-dir "$TEST_DIR"
+$R --crate-type=rlib --crate-name sex_gpu_nv -L "$TEST_DIR" \
+  --extern sex_kms="$TEST_DIR/libsex_kms.rlib" --extern sex_satin="$TEST_DIR/libsex_satin.rlib" \
+  crates/sex-gpu-nv/src/lib.rs --out-dir "$TEST_DIR"
 for t in crates/sex-gpu-nv/tests/*.rs; do
   name="sex-gpu-nv-$(basename "$t" .rs)"
   $R --test -L "$TEST_DIR" --extern sex_gpu_nv="$TEST_DIR/libsex_gpu_nv.rlib" "$t" -o "$TEST_DIR/$name"
