@@ -29,6 +29,9 @@ pub struct SystemInfo {
     pub bar_inst: u64,
     pub bus: u8,
     pub devfn: u8,
+    /// An explicitly classified OS framebuffer inventory. None preserves the
+    /// legacy unset wire field and supplies no evidence of VRAM ownership.
+    pub boot_console: Option<crate::boot_console::BootConsole>,
     pub max_user_va: u64,
 }
 
@@ -39,6 +42,7 @@ pub fn system_info(out: &mut [u8; SYSTEM_INFO_SIZE], i: &SystemInfo) {
     wr64(out, 8, i.bar1);
     wr64(out, 16, i.bar_inst);
     wr64(out, 24, ((i.bus as u64) << 8) | i.devfn as u64);
+    if let Some(console) = i.boot_console { wr64(out, 48, console.bytes()); }
     wr64(out, 56, i.max_user_va);
     wr32(out, 64, crate::regs::PCI_CONFIG_MIRROR);
     wr32(out, 68, crate::regs::PCI_CONFIG_MIRROR_SIZE);
