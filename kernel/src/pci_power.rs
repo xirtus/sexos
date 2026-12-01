@@ -28,10 +28,18 @@ struct Hw;
 impl Hw {
     fn page(f: Bdf) -> Option<u64> { PAGES.lock().iter().find(|p| p.0 == key(f)).map(|p| p.1) }
 }
+
+/// Read from a function's boot-validated ECAM mapping. An absent mapping
+/// returns None, even when the function is still reachable through CF8/CFC.
+pub(crate) fn read_ecam(f: Bdf, at: u16) -> Option<u32> {
+    let va = Hw::page(f)?;
+    Some(unsafe { ((va + (at as u64 & 0xFFC)) as *const u32).read_volatile() })
+}
+
 impl Config for Hw {
     fn read(&mut self, f: Bdf, at: u16) -> u32 {
-        match Self::page(f) {
-            Some(va) => unsafe { ((va + (at as u64 & 0xFFC)) as *const u32).read_volatile() },
+        match read_ecam(f, at) {
+            Some(value) => value,
             None if at < 256 => unsafe { pci_config_read(f.bus, f.dev, f.func, at as u8 & 0xFC) },
             None => u32::MAX,
         }
