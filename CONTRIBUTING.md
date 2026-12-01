@@ -11,6 +11,9 @@ easier to review than broad rewrites.
   `scripts/entrypoint_build.sh`). Do not add a second build path.
 - Run the image under QEMU with `./dev.sh run-nographic` or `./dev.sh run`.
 
+For opt-in host-side behavior comparisons against a reference implementation,
+see [Rust Anything for SexOS](docs/handoff/RUST_ANYTHING_WORKFLOW_2026_11_30.md).
+
 ## Pull requests
 
 - One concern per PR. Include the exact commands you ran and the observed
