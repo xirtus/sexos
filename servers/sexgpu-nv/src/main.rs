@@ -346,16 +346,37 @@ struct BootLog {
     last_faults: Option<u64>,
     idle_records: u8,
     event_records: u8,
+    #[cfg(feature = "diagnostic-ga104-flush-page")]
+    flush_page: Option<(Bar0, u32)>,
 }
 
 impl BootLog {
     fn new(started: u64) -> Self {
-        Self { started, last_faults: None, idle_records: 0, event_records: 0 }
+        Self {
+            started, last_faults: None, idle_records: 0, event_records: 0,
+            #[cfg(feature = "diagnostic-ga104-flush-page")]
+            flush_page: None,
+        }
     }
 }
 
 impl boot::Log for BootLog {
-    fn step(&mut self, step: Step, report: &Report) { step_line(step, report); }
+    fn step(&mut self, step: Step, report: &Report) {
+        #[cfg(feature = "diagnostic-ga104-flush-page")]
+        if matches!(step, Step::Riscv | Step::Booter | Step::InitDone) {
+            if let Some((mmio, expected)) = &mut self.flush_page {
+                let regs = sex_gpu_nv::flush_page::Registers::read(mmio);
+                let ok = regs.matches(*expected);
+                log!("[nvidia.fb_flush] phase={} low={:#010x} high={:#010x} expected={:#010x} ok={}",
+                    step.name(), regs.low, regs.high, *expected, ok as u8);
+                if !ok {
+                    log!("[nvidia.gsp.failed] step=fb_flush reason=readback phase={}", step.name());
+                    park();
+                }
+            }
+        }
+        step_line(step, report);
+    }
 
     fn init_checkpoint(&mut self, mem: &Memory<'_>, event: Option<sex_gpu_nv::msgq::Rpc>) {
         let records = if event.is_some() { &mut self.event_records } else { &mut self.idle_records };
@@ -465,6 +486,39 @@ pub extern "C" fn _start() -> ! {
         Ok(m) => m,
         Err(e) => { log!("[nvidia.gsp.failed] step=dma reason={:?} pool={} need={}", e, pool.length, sizes.total()); park() }
     };
+    #[cfg(feature = "diagnostic-ga104-flush-page")]
+    let (_flush_dma, flush_readback, runtime_dma) = if chip.chipset == 0x174 {
+        use sex_gpu_nv::flush_page::{self, PAGE_BYTES};
+        let iommu = sex_pdx::dma_lend::info();
+        let wpr2 = bar0.read(sex_gpu_nv::regs::PFB_WPR2_ADDR_HI);
+        if !iommu.active || iommu.domain == 0 || iommu.pages_lent != 0 || wpr2 != 0
+            || runtime_dma.len() < PAGE_BYTES
+        {
+            log!("[nvidia.fb_flush.failed] reason=precondition iommu={} did={} lent={} wpr2={:#x} tail={}",
+                iommu.active as u8, iommu.domain, iommu.pages_lent, wpr2, runtime_dma.len());
+            log!("[nvidia.gsp.failed] step=fb_flush reason=precondition");
+            park();
+        }
+        // Retain this page in the boot DMA lease for the service lifetime.
+        // Only the disjoint residual tail goes to the runtime probes.
+        let flush_bus = runtime_dma.bus;
+        let (page, rest) = runtime_dma.cpu.split_at_mut(PAGE_BYTES);
+        let mut page = sex_gpu_nv::Dma::new(page, flush_bus);
+        let (word, before, after) = match flush_page::publish(&mut bar0, &mut page) {
+            Ok(receipt) => receipt,
+            Err(e) => {
+                log!("[nvidia.fb_flush.failed] reason={:?} bus={:#x}", e, flush_bus);
+                log!("[nvidia.gsp.failed] step=fb_flush reason=publish");
+                park();
+            }
+        };
+        log!("[nvidia.fb_flush] phase=published bus={:#x} did={} before_low={:#010x} before_high={:#010x} low={:#010x} high={:#010x}",
+            flush_bus, iommu.domain, before.low, before.high, after.low, after.high);
+        (Some(page), Some((Bar0 { base: bar0.base, length: bar0.length }, word)),
+            sex_gpu_nv::Dma::new(rest, flush_bus + PAGE_BYTES as u64))
+    } else {
+        (None, None, runtime_dma)
+    };
     log!("[nvidia.dma] pool_bytes={} need={} bus={:#x} runtime_bytes={}",
         pool.length, sizes.total(), bus, runtime_dma.len());
 
@@ -480,7 +534,10 @@ pub extern "C" fn _start() -> ! {
     let mut boot_clock = boot_vtd::SampleClock::new(chip.chipset == 0x174);
     #[cfg(not(feature = "diagnostic-boot-vtd-samples"))]
     let mut boot_clock = Tsc;
-    let result = boot::boot(&mut bar0, &mut boot_clock, &cfg, &f, vbios, &mut mem, &mut BootLog::new(started));
+    let mut boot_log = BootLog::new(started);
+    #[cfg(feature = "diagnostic-ga104-flush-page")]
+    { boot_log.flush_page = flush_readback; }
+    let result = boot::boot(&mut bar0, &mut boot_clock, &cfg, &f, vbios, &mut mem, &mut boot_log);
     #[cfg(feature = "diagnostic-boot-vtd-samples")]
     boot_clock.finish();
     let report = match result {

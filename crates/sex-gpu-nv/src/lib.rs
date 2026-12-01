@@ -35,6 +35,7 @@
 #![no_std]
 
 pub mod boot;
+pub mod flush_page;
 pub mod boot_console;
 pub mod channel;
 pub mod channel_lifecycle;
