@@ -37,6 +37,11 @@ pub const STATIC_INFO_SIZE: usize = 2168;
 pub const CTRL_INTERNAL_DISPLAY_GET_STATIC_INFO: u32 = 0x2080_0a01;
 pub const DISPLAY_STATIC_INFO_SIZE: usize = 28;
 
+/// `NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2` on the application's RM device.
+pub const CTRL_GPU_GET_CLASSLIST_V2: u32 = 0x0080_0292;
+pub const MAX_DEVICE_CLASSES: usize = 160;
+const CLASS_LIST_PARAMS: usize = 4 + MAX_DEVICE_CLASSES * 4;
+
 /// Messages are awaited this many times 10 us (nouveau allows seconds per RPC).
 pub const DEFAULT_POLLS: u32 = 200_000;
 
@@ -156,6 +161,24 @@ impl<'m, 'a> Session<'m, 'a> {
         self.alloc(m, c, CLIENT, DEVICE, SUBDEVICE, NV20_SUBDEVICE_0, &[0u8; 4])
     }
 
+    /// Fetch the inline R535 device class list without passing a host pointer to RM.
+    pub fn device_classes(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                          client: u32, device: u32) -> Result<DeviceClasses, Error> {
+        let mut request = [0; CONTROL_HDR + CLASS_LIST_PARAMS];
+        control_header(&mut request, client, device, CTRL_GPU_GET_CLASSLIST_V2, CLASS_LIST_PARAMS);
+        let reply = self.call(m, c, FN_GSP_RM_CONTROL, &request)?;
+        if rd32(reply, 0) != Some(client) || rd32(reply, 4) != Some(device)
+            || rd32(reply, 8) != Some(CTRL_GPU_GET_CLASSLIST_V2) {
+            return Err(Error::Gsp("unexpected RM class list reply"));
+        }
+        match rd32(reply, 12) {
+            Some(0) if rd32(reply, 16) == Some(CLASS_LIST_PARAMS as u32)
+                && reply.len() == request.len() => DeviceClasses::parse(&reply[CONTROL_HDR..]),
+            Some(status) if status != 0 => Err(Error::Rm { what: CTRL_GPU_GET_CLASSLIST_V2, status }),
+            _ => Err(Error::Gsp("invalid RM class list reply length")),
+        }
+    }
+
     /// The display engine as GSP-RM sees it (heads, windows), from its internal subdevice.
     pub fn display_static_info(&mut self, m: &mut impl Mmio, c: &mut impl Clock, s: &StaticInfo) -> Result<DisplayInfo, Error> {
         let r = self.control(m, c, s.internal_client, s.internal_subdevice, CTRL_INTERNAL_DISPLAY_GET_STATIC_INFO, &[0u8; DISPLAY_STATIC_INFO_SIZE])?;
@@ -168,6 +191,38 @@ impl<'m, 'a> Session<'m, 'a> {
             i2c_port: rd32(r, 20).unwrap_or(0),
             internal_active_mask: rd32(r, 24).unwrap_or(0),
         })
+    }
+}
+
+#[derive(Debug)]
+pub struct DeviceClasses {
+    classes: [u32; MAX_DEVICE_CLASSES],
+    count: usize,
+}
+
+impl DeviceClasses {
+    fn parse(params: &[u8]) -> Result<Self, Error> {
+        let count = rd32(params, 0).ok_or(Error::Gsp("missing RM class count"))? as usize;
+        if count > MAX_DEVICE_CLASSES { return Err(Error::Gsp("invalid RM class count")); }
+        let mut classes = [0; MAX_DEVICE_CLASSES];
+        for (index, class) in classes[..count].iter_mut().enumerate() {
+            *class = rd32(params, 4 + index * 4).ok_or(Error::Gsp("short RM class list"))?;
+        }
+        Ok(Self { classes, count })
+    }
+
+    pub fn entries(&self) -> &[u32] { &self.classes[..self.count] }
+}
+
+#[cfg(test)]
+mod class_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_a_count_beyond_the_fixed_class_array() {
+        let mut params = [0; CLASS_LIST_PARAMS];
+        wr32(&mut params, 0, (MAX_DEVICE_CLASSES + 1) as u32);
+        assert_eq!(DeviceClasses::parse(&params).unwrap_err(), Error::Gsp("invalid RM class count"));
     }
 }
 
