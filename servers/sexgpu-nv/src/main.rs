@@ -127,6 +127,17 @@ fn firmware<'a>(p: &Pack<'a>, name: &str) -> Option<&'a [u8]> {
     Some(f.data)
 }
 
+// The kernel rate-limits individual fault records globally. OP_INFO reads the
+// caller's cumulative, already-drained count, including records past that cap.
+fn iommu_snapshot(phase: &str) {
+    let info = sex_pdx::dma_lend::info();
+    if info.active {
+        log!("[nvidia.iommu] phase={} did={} drained_faults={}", phase, info.domain, info.faults);
+    } else {
+        log!("[nvidia.iommu] phase={} active=0", phase);
+    }
+}
+
 fn step_line(s: Step, r: &Report) {
     match s {
         Step::Chip => log!("[nvidia.gsp] step=chip boot0={:#010x} chipset={:#x} vram_mib={} unloaded_wpr2={}", r.boot0, r.chipset, r.fb_size >> 20, r.unloaded_wpr2 as u8),
@@ -138,6 +149,9 @@ fn step_line(s: Step, r: &Report) {
         Step::Booter => log!("[nvidia.gsp] step=booter signature={} app_version={:#x}", r.booter_sig, r.app_version),
         Step::InitDone => log!("[nvidia.gsp] step=init_done events={} sequencer_runs={}", r.events, r.sequencer_runs),
         other => log!("[nvidia.gsp] step={}", other.name()),
+    }
+    if matches!(s, Step::Prepare | Step::Fwsec | Step::Booter | Step::InitDone) {
+        iommu_snapshot(s.name());
     }
 }
 
@@ -170,6 +184,7 @@ pub extern "C" fn _start() -> ! {
 
     // Enable Memory Space decode and Bus Master BEFORE touching BAR0: firmware
     // on Optimus laptops often leaves the dGPU with Memory Decode off.
+    iommu_snapshot("before_command");
     match sex_pdx::device_command(n::SLOT, c::NIC_BITS as u64, 0) {
         Ok(r) if r.after & c::NIC_BITS == c::NIC_BITS => {}
         other => { log!("[nvidia.gsp.failed] step=command ok={}", other.is_ok() as u8); park() }
@@ -231,6 +246,7 @@ pub extern "C" fn _start() -> ! {
         Err(e) => { log!("[nvidia.gsp.failed] step={} reason={:?} ms={}", e.step.name(), e.error, sex_pdx::get_ticks() - started); park() }
     };
     rm_bringup(&mut bar0, &mut mem, &report);
+    iommu_snapshot("after_rm");
     park()
 }
 
