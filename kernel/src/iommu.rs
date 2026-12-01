@@ -78,7 +78,39 @@ struct Domain {
     stuck: u64,
 }
 
-struct Device { bdf: Bdf, pd: u32, unit: usize }
+struct Device {
+    bdf: Bdf,
+    pd: u32,
+    unit: usize,
+    fault_window: vtd::FaultWindow,
+    unit_mismatch_logged: bool,
+}
+
+impl Device {
+    fn new(bdf: Bdf, pd: u32, unit: usize) -> Self {
+        Self { bdf, pd, unit, fault_window: vtd::FaultWindow::default(), unit_mismatch_logged: false }
+    }
+
+    fn observe_vtd_fault(&mut self, unit: usize, unit_base: u64, fault: Fault) {
+        if self.unit != unit {
+            if !self.unit_mismatch_logged {
+                self.unit_mismatch_logged = true;
+                let (bus, dev, function) = fmt(fault.source);
+                serial_println!("[iommu.fault.unit_mismatch] device={:02x}:{:02x}.{} pd={} actual={} expected={} base={:#x}",
+                    bus, dev, function, self.pd, unit, self.unit, unit_base);
+            }
+            return;
+        }
+        if let Some(run) = self.fault_window.record(fault) {
+            let (bus, dev, function) = fmt(fault.source);
+            serial_println!("[iommu.fault.window] device={:02x}:{:02x}.{} pd={} unit={:#x} records={}-{} page_zero={} same={} first={:#x}/{:#x}/{} last={:#x}/{:#x}/{}",
+                bus, dev, function, self.pd, unit_base, run.first_record, run.last_record,
+                run.page_zero_reads, run.matching_first, run.first.address, run.first.reason,
+                if run.first.write { "W" } else { "R" }, run.last.address, run.last.reason,
+                if run.last.write { "W" } else { "R" });
+        }
+    }
+}
 
 struct State {
     vendor: Vendor,
@@ -259,7 +291,7 @@ impl Unit {
                 self.w32(vtd::FECTL, vtd::FECTL_IM);
                 self.w64(vtd::RTADDR, root);
                 let ok = self.command(vtd::SRTP, true) && self.invalidate_context() && self.invalidate_iotlb(None);
-                self.take_faults(&mut stale);
+                self.take_faults(|fault| stale.push(fault));
                 let ok = ok && self.command(vtd::TE, true);
                 if ok && self.r32(vtd::PMEN) & (1 << 31) != 0 {
                     // Firmware's boot-time DMA protection; our tables replace it.
@@ -291,7 +323,7 @@ impl Unit {
                     for did in 0..dids { ok &= self.submit(amdvi::invalidate_domain(did)); }
                 }
                 ok = ok && self.sync();
-                self.take_faults(&mut stale);
+                self.take_faults(|fault| stale.push(fault));
                 if !ok { self.w64(amdvi::CONTROL, 0); }
                 self.enabled = ok;
             }
@@ -299,18 +331,26 @@ impl Unit {
         (self.enabled, stale.len())
     }
 
-    fn take_faults(&mut self, out: &mut Vec<Fault>) {
+    fn take_faults(&mut self, mut record: impl FnMut(Fault)) {
         match self.hw {
             Hw::Vtd { cap, .. } => {
                 let status = self.r32(vtd::FSTS);
                 if status & (vtd::FSTS_PPF | vtd::FSTS_PFO) == 0 { return; }
+                let mut batch = 0;
+                let mut first_sid = None;
+                let mut differing = 0;
                 let records = cap.fault_records();
                 let first = ((status >> 8) & 0xff) as usize;
                 for n in 0..records {
                     let at = cap.fault_offset() + ((first + n) % records) * 16;
                     let high = self.r64(at + 8);
                     let Some(fault) = vtd::decode_fault(self.r64(at), high) else { continue };
-                    out.push(fault);
+                    if status & vtd::FSTS_PFO != 0 {
+                        batch += 1;
+                        let sid = fault.source.sid();
+                        if *first_sid.get_or_insert(sid) != sid { differing += 1; }
+                    }
+                    record(fault);
                     // F is write-one-to-clear, in the record's top dword.
                     self.w32(at + 12, 1 << 31);
                 }
@@ -318,7 +358,10 @@ impl Unit {
                     self.w32(vtd::FSTS, vtd::FSTS_PFO);
                     self.vtd_fault_overflows = self.vtd_fault_overflows.saturating_add(1);
                     if self.vtd_fault_overflows.is_power_of_two() {
-                        serial_println!("[iommu.fault.overflow] unit_base={:#x} observations={}", self.phys, self.vtd_fault_overflows);
+                        // Report only the records recovered in this drain.
+                        // PFO itself carries no requester ID for lost records.
+                        serial_println!("[iommu.fault.overflow] unit_base={:#x} observations={} drained_batch={} sample_sid={:04x?} other_sid_records={}",
+                            self.phys, self.vtd_fault_overflows, batch, first_sid, differing);
                     }
                 }
             }
@@ -329,7 +372,7 @@ impl Unit {
                     let e = self.mem(events + head);
                     let (lo, hi) = unsafe { (core::ptr::read_volatile(e), core::ptr::read_volatile(e.add(1))) };
                     unsafe { core::ptr::write_volatile(e, 0); core::ptr::write_volatile(e.add(1), 0); }
-                    if let Some(f) = amdvi::decode_event(lo, hi) { out.push(f); }
+                    if let Some(f) = amdvi::decode_event(lo, hi) { record(f); }
                     head = (head + 16) % amdvi::RING_BYTES;
                 }
                 self.w64(amdvi::EVENT_HEAD, head);
@@ -641,7 +684,7 @@ pub fn init_boot() {
             }
             let unit = unit_index(&state.units, &firmware, source).unwrap_or(unit);
             assert!(state.units[unit].attach(&mut state.frames, source, Some((root, did)), levels), "IOMMU_CONTEXT");
-            state.devices.push(Device { bdf: source, pd, unit });
+            state.devices.push(Device::new(source, pd, unit));
             let (b, d, f) = fmt(source);
             serial_println!("[iommu.device] {:02x}:{:02x}.{} pd={} did={} unit={} translation=domain{}", b, d, f, pd, did, unit, how);
         }
@@ -665,7 +708,7 @@ pub fn init_boot() {
             let (_, did, table) = firmware_domains.iter().find(|f| f.0 == target).unwrap();
             let _ = table.map_range(&mut state.frames, r.start, r.start, r.end - r.start, r.rights);
             state.units[unit].attach(&mut state.frames, target, Some((table.root, *did)), levels);
-            if !state.devices.iter().any(|d| d.bdf == target) { state.devices.push(Device { bdf: target, pd: 0, unit }); }
+            if !state.devices.iter().any(|d| d.bdf == target) { state.devices.push(Device::new(target, 0, unit)); }
             let (b, d, fu) = fmt(target);
             serial_println!("[iommu.device] {:02x}:{:02x}.{} pd=0 did={} translation=firmware_reserved base={:#x} bytes={}", b, d, fu, did, r.start, r.end - r.start);
         }
@@ -708,12 +751,22 @@ pub fn poll() {
 
 fn drain_faults(state: &mut State) -> usize {
     let mut faults = Vec::new();
-    for u in state.units.iter_mut().filter(|u| u.enabled) { u.take_faults(&mut faults); }
-    for f in &faults {
-        let owner = state.devices.iter().find(|d| d.bdf == f.source).map(|d| d.pd).unwrap_or(0);
+    for (index, unit) in state.units.iter_mut().enumerate().filter(|(_, unit)| unit.enabled) {
+        unit.take_faults(|fault| faults.push((index, fault)));
+    }
+    for &(index, f) in &faults {
+        let owner = match state.devices.iter_mut().find(|d| d.bdf == f.source) {
+            Some(device) => {
+                if state.vendor == Vendor::Intel {
+                    device.observe_vtd_fault(index, state.units[index].phys, f);
+                }
+                device.pd
+            }
+            None => 0,
+        };
         if let Some(dom) = state.domains.iter_mut().find(|d| d.pd == owner && owner != 0) {
             dom.faults = dom.faults.saturating_add(1);
-            if state.vendor == Vendor::Intel && f.address == 0 && !f.write && f.reason == 0x06 {
+            if state.vendor == Vendor::Intel && vtd::is_page_zero_read(f) {
                 dom.page_zero_reads = dom.page_zero_reads.saturating_add(1);
             }
         }
@@ -1000,7 +1053,7 @@ impl TestAccess<'_> {
     pub fn logs_every_fault(&self) -> bool { self.state.vendor == Vendor::Intel }
     pub fn faults_from(&mut self, bdf: Bdf) -> Vec<Fault> {
         let mut all = Vec::new();
-        self.state.units[self.unit].take_faults(&mut all);
+        self.state.units[self.unit].take_faults(|fault| all.push(fault));
         for f in &all {
             let (b, d, fu) = fmt(f.source);
             serial_println!("[iommu.fault] device={:02x}:{:02x}.{} owner_pd=selftest address={:#x} access={} reason={:#x} {} blocked=1",
