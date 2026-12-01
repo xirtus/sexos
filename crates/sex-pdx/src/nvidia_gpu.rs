@@ -24,6 +24,10 @@ pub const SLOT_FIRMWARE: u64 = 24;
 /// BOOT grants Spindle the control route when the NVIDIA service is present.
 pub const SWEEP_SLOT: u64 = 265;
 pub const SWEEP_OP: u64 = 0x4e56_5301;
+pub const SWEEP_STATUS_OP: u64 = 0x4e56_5302;
+/// A sequence occupies 47 bits of a status receipt, below the reply tag.
+pub const SWEEP_MAX_SEQUENCE: u64 = (1 << 47) - 1;
+const SWEEP_STATUS_TAG: u64 = 1 << 63;
 pub const COPY_ENGINE_COUNT: u8 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +39,7 @@ pub struct SweepRequest {
 
 impl SweepRequest {
     pub fn from_message(message: crate::PdxMessage) -> Option<Self> {
-        if message.type_id != SWEEP_OP || message.arg0 == 0
+        if message.type_id != SWEEP_OP || !(1..=SWEEP_MAX_SEQUENCE).contains(&message.arg0)
             || message.arg2 > u64::from(COPY_ENGINE_COUNT)
             || !crate::app_catalog::SPINDLE_TARGETS.contains(&message.caller_pd)
         {
@@ -55,9 +59,171 @@ impl SweepRequest {
     }
 }
 
+/// Zero asks for the calling Spindle's latest accepted request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SweepQuery(pub u64);
+
+impl SweepQuery {
+    pub fn from_message(message: crate::PdxMessage) -> Option<Self> {
+        if message.type_id != SWEEP_STATUS_OP || message.arg0 > SWEEP_MAX_SEQUENCE
+            || message.arg1 != 0 || message.arg2 != 0
+            || !crate::app_catalog::SPINDLE_TARGETS.contains(&message.caller_pd)
+        {
+            return None;
+        }
+        Some(Self(message.arg0))
+    }
+
+    pub fn matches(self, status: SweepStatus) -> bool { self.0 == 0 || self.0 == status.sequence }
+
+    pub fn enqueue(self) -> Result<u64, u64> {
+        crate::pdx_call_checked(SWEEP_SLOT, SWEEP_STATUS_OP, self.0, 0, 0)
+    }
+
+    /// The reply tag distinguishes a status from the unsigned sweep ACK.
+    pub fn reply(word: u64) -> u64 { SWEEP_STATUS_TAG | word }
+
+    pub fn is_reply(word: u64) -> bool { word & SWEEP_STATUS_TAG != 0 && word != u64::MAX }
+
+    /// A legacy responder returns all ones. Only a tagged empty reply means
+    /// no matching status exists for this caller.
+    pub fn decode_reply(self, reply: u64) -> Result<Option<SweepStatus>, u64> {
+        if !Self::is_reply(reply) { return Err(u64::MAX); }
+        let word = reply & !SWEEP_STATUS_TAG;
+        if word == 0 { return Ok(None); }
+        SweepStatus::decode(word).filter(|&status| self.matches(status)).map(Some).ok_or(u64::MAX)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SweepPhase {
+    Accepted, DeviceCheck, VtdPreflight, Route, Prepare, Publish, Verify, Retire, Complete,
+}
+
+impl SweepPhase {
+    const ALL: [Self; 9] = [
+        Self::Accepted, Self::DeviceCheck, Self::VtdPreflight, Self::Route, Self::Prepare,
+        Self::Publish, Self::Verify, Self::Retire, Self::Complete,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SweepOutcome { Running, Stopped, Complete, Skipped }
+
+impl SweepOutcome {
+    const ALL: [Self; 4] = [Self::Running, Self::Stopped, Self::Complete, Self::Skipped];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SweepReason {
+    None, Vtd, Rm, Rpc, Timeout, GpuEvent, Timer, DataMismatch, GuardChanged,
+    EngineUnsupported, Resource, Device, Protocol, ServiceFault, VtdPending, VtdUnstable,
+}
+
+impl SweepReason {
+    const ALL: [Self; 16] = [
+        Self::None, Self::Vtd, Self::Rm, Self::Rpc, Self::Timeout, Self::GpuEvent, Self::Timer,
+        Self::DataMismatch, Self::GuardChanged, Self::EngineUnsupported, Self::Resource,
+        Self::Device, Self::Protocol, Self::ServiceFault, Self::VtdPending, Self::VtdUnstable,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SweepDetail { None, Layout, Tables, ChannelMemory, AddressSpace, Tlb, Channel, CopyEngine, Ring }
+
+impl SweepDetail {
+    const ALL: [Self; 9] = [
+        Self::None, Self::Layout, Self::Tables, Self::ChannelMemory, Self::AddressSpace,
+        Self::Tlb, Self::Channel, Self::CopyEngine, Self::Ring,
+    ];
+}
+
+/// The retained snapshot of one accepted request. Completed passes are
+/// counted within that batch. Detail identifies a failed probe substep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SweepStatus {
+    pub sequence: u64,
+    pub phase: SweepPhase,
+    pub outcome: SweepOutcome,
+    pub reason: SweepReason,
+    pub detail: SweepDetail,
+    pub completed_passes: u8,
+}
+
+impl SweepStatus {
+    pub fn encode(self) -> Option<u64> {
+        if !(1..=SWEEP_MAX_SEQUENCE).contains(&self.sequence) || self.completed_passes > 2 {
+            return None;
+        }
+        Some(self.sequence << 16 | (self.phase as u64) << 12 | (self.outcome as u64) << 10
+            | (self.reason as u64) << 6 | (self.detail as u64) << 2 | u64::from(self.completed_passes))
+    }
+
+    pub fn decode(word: u64) -> Option<Self> {
+        let sequence = word >> 16;
+        if !(1..=SWEEP_MAX_SEQUENCE).contains(&sequence) || word & 3 == 3 { return None; }
+        let status = Self {
+            sequence,
+            phase: *SweepPhase::ALL.get((word >> 12 & 0xf) as usize)?,
+            outcome: SweepOutcome::ALL[(word >> 10 & 3) as usize],
+            reason: *SweepReason::ALL.get((word >> 6 & 0xf) as usize)?,
+            detail: *SweepDetail::ALL.get((word >> 2 & 0xf) as usize)?,
+            completed_passes: (word & 3) as u8,
+        };
+        if status.outcome == SweepOutcome::Complete {
+            return (status.phase == SweepPhase::Complete && status.completed_passes == 2
+                && status.reason == SweepReason::None).then_some(status);
+        }
+        (status.phase != SweepPhase::Complete).then_some(status)
+    }
+}
+
 #[cfg(test)]
 mod sweep_tests {
     use super::*;
+
+    #[test]
+    fn status_query_matches_only_the_callers_requested_sequence() {
+        let mut message = crate::PdxMessage {
+            type_id: SWEEP_STATUS_OP, arg0: SWEEP_MAX_SEQUENCE, arg1: 0, arg2: 0,
+            caller_pd: crate::app_catalog::SPINDLE_TARGETS[0], caller_task: 1,
+        };
+        let query = SweepQuery::from_message(message).unwrap();
+        let status = SweepStatus {
+            sequence: SWEEP_MAX_SEQUENCE, phase: SweepPhase::Prepare, outcome: SweepOutcome::Stopped,
+            reason: SweepReason::Rm, detail: SweepDetail::AddressSpace, completed_passes: 1,
+        };
+        let word = status.encode().unwrap();
+        assert_eq!(SweepStatus::decode(word), Some(status));
+        assert_eq!(query.decode_reply(SweepQuery::reply(word)), Ok(Some(status)));
+        assert_eq!(query.decode_reply(SweepQuery::reply(0)), Ok(None));
+        assert!(query.decode_reply(status.sequence).is_err());
+        assert!(query.decode_reply(u64::MAX).is_err());
+        assert!(SweepQuery(status.sequence - 1).decode_reply(SweepQuery::reply(word)).is_err());
+        let complete = SweepStatus { phase: SweepPhase::Complete, outcome: SweepOutcome::Complete,
+            reason: SweepReason::None, completed_passes: 2, ..status };
+        assert_eq!(SweepStatus::decode(complete.encode().unwrap()), Some(complete));
+        assert_eq!(SweepStatus::decode(SweepStatus { completed_passes: 1, ..complete }.encode().unwrap()), None);
+        assert!(query.matches(status));
+        assert!(SweepQuery(0).matches(status));
+        assert!(!SweepQuery(status.sequence - 1).matches(status));
+        assert_eq!(SweepStatus::decode(0), None);
+        assert_eq!(SweepStatus::decode(u64::MAX), None);
+        assert_eq!(SweepStatus { completed_passes: 3, ..status }.encode(), None);
+
+        message.arg0 += 1;
+        assert_eq!(SweepQuery::from_message(message), None);
+        message.arg0 = 0;
+        message.arg2 = 1;
+        assert_eq!(SweepQuery::from_message(message), None);
+        message.arg2 = 0;
+        message.caller_pd = 13;
+        assert_eq!(SweepQuery::from_message(message), None);
+    }
 
     #[test]
     fn only_catalogued_spindle_can_request_a_bounded_seed() {

@@ -58,10 +58,14 @@ impl Clock for GuardClock {
 
     fn delay_us(&mut self, us: u32) {
         if let Err(error) = self.check() {
+            #[cfg(all(feature = "diagnostic-sysmem-sweep", not(feature = "diagnostic-gsp-reload")))]
+            super::copy_status::stop(error);
             // An RM reply is outstanding. Park without issuing further RPCs.
             log!("{} stopped waiting_for_rm reason={:?} pool=retained", self.1, error);
             park();
         }
+        #[cfg(all(feature = "diagnostic-sysmem-sweep", not(feature = "diagnostic-gsp-reload")))]
+        super::copy_status::poll_waiting();
         Tsc.delay_us(us);
     }
 }

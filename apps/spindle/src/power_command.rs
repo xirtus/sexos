@@ -168,11 +168,77 @@ pub fn fan_command(sb: &mut Scrollback) {
     }
 }
 
+const PENDING_STATUS: u64 = 1 << 63;
+const GPU_REPLY_TIMEOUT_MS: u64 = 10_000;
+static GPU_PENDING: AtomicU64 = AtomicU64::new(0);
+static GPU_PENDING_SINCE: AtomicU64 = AtomicU64::new(0);
+
+fn gpu_reply_pending(sb: &mut Scrollback) -> bool {
+    if GPU_PENDING.load(Ordering::Relaxed) == 0 { return false; }
+    if sex_pdx::get_ticks().wrapping_sub(GPU_PENDING_SINCE.load(Ordering::Relaxed)) >= GPU_REPLY_TIMEOUT_MS {
+        GPU_PENDING.store(0, Ordering::Relaxed);
+        return false;
+    }
+    sb.push(b"Waiting for the previous NVIDIA sweep reply.");
+    true
+}
+
+fn expect_gpu_reply(request: u64) {
+    GPU_PENDING_SINCE.store(sex_pdx::get_ticks(), Ordering::Relaxed);
+    GPU_PENDING.store(request, Ordering::Relaxed);
+}
+
+fn sweep_log_fallback(sb: &mut Scrollback) {
+    let before = sb.total_lines;
+    crate::hw_command::newest(b"[nvidia.copy.sweep]", sb);
+    if sb.total_lines == before {
+        sb.push(b"No NVIDIA sweep receipt. Start the NVIDIA sweep test image first.");
+    }
+}
+
+/// PD53 replies are delivered to Spindle's normal inbox. Keep one operation
+/// pending so legacy refusals can be interpreted in request order.
+pub fn gpu_receive(message: sex_pdx::PdxMessage, sb: &mut Scrollback) -> bool {
+    use sex_pdx::nvidia_gpu::{SweepQuery, GPU_PD};
+
+    if message.type_id != 1 || message.caller_pd != GPU_PD { return false; }
+    let request = GPU_PENDING.load(Ordering::Relaxed);
+    if request == 0 { return true; }
+    let reply = message.arg0;
+    let sequence = request & !PENDING_STATUS;
+    if request & PENDING_STATUS != 0 {
+        if let Ok(status) = SweepQuery(sequence).decode_reply(reply) {
+            GPU_PENDING.store(0, Ordering::Relaxed);
+            match status {
+                Some(status) => {
+                    say!(sb, "NVIDIA sweep sequence={} phase={:?} result={:?}",
+                        status.sequence, status.phase, status.outcome);
+                    say!(sb, "  completed_passes={} reason={:?} detail={:?}",
+                        status.completed_passes, status.reason, status.detail);
+                }
+                None if sequence == 0 => sb.push(b"No retained NVIDIA sweep for this Spindle."),
+                None => say!(sb, "No retained NVIDIA sweep for sequence {}.", sequence),
+            }
+        } else if reply == u64::MAX {
+            GPU_PENDING.store(0, Ordering::Relaxed);
+            sweep_log_fallback(sb);
+        }
+    } else if reply == sequence || reply == u64::MAX {
+        GPU_PENDING.store(0, Ordering::Relaxed);
+        if reply == sequence {
+            say!(sb, "NVIDIA sweep request {} queued. See `gpu nvidia sweep-status`.", sequence);
+        } else {
+            say!(sb, "NVIDIA sweep request {} rejected. See `gpu nvidia sweep-status`.", sequence);
+        }
+    }
+    true
+}
+
 /// `gpu nvidia on|off|status`: the RTX 3070 the kernel parked in D3cold at boot, back on
 /// or off at run time (sexacpi runs the firmware's `_ON`/`_OFF`; the kernel restores the
 /// saved PCI headers). Power only: the driver is not started yet. Logs `[sexacpi.gpu]`.
 pub fn gpu_command(args: &[u8], sb: &mut Scrollback) {
-    const USAGE: &[u8] = b"Usage: gpu nvidia on|off|status|sweep [seed [ce]]|sweep-status";
+    const USAGE: &[u8] = b"Usage: gpu nvidia on|off|status|sweep [seed [ce]]|sweep-status [sequence]";
     let mut words = args.split(|b| *b == b' ').filter(|w| !w.is_empty());
     let (Some(b"nvidia"), what) = (words.next(), words.next()) else {
         sb.push(USAGE);
@@ -191,27 +257,32 @@ pub fn gpu_command(args: &[u8], sb: &mut Scrollback) {
                 sb.push(b"Usage: gpu nvidia sweep [seed 0-255 [ce 0-9]]");
                 return;
             };
+            if gpu_reply_pending(sb) { return; }
             static NEXT_SWEEP: AtomicU64 = AtomicU64::new(1);
             NEXT_SWEEP.fetch_max(sex_pdx::get_ticks(), Ordering::Relaxed);
             let sequence = NEXT_SWEEP.fetch_add(1, Ordering::Relaxed);
             let request = sex_pdx::nvidia_gpu::SweepRequest { sequence, seed, engine };
             match request.enqueue() {
-                Ok(ack) if ack == sequence => {
-                    say!(sb, "NVIDIA sweep request {} queued. See `gpu nvidia sweep-status`.", sequence);
-                }
-                Ok(u64::MAX) => {
-                    say!(sb, "NVIDIA sweep request {} rejected. See `gpu nvidia sweep-status`.", sequence);
-                }
-                Ok(ack) => say!(sb, "NVIDIA sweep request {} returned unexpected acknowledgement {:#x}.", sequence, ack),
+                Ok(_) => expect_gpu_reply(sequence),
                 Err(e) => say!(sb, "NVIDIA sweep could not be queued (status={:#x}).", e),
             }
             return;
         }
         Some(b"sweep-status") => {
-            let before = sb.total_lines;
-            crate::hw_command::newest(b"[nvidia.copy.sweep]", sb);
-            if sb.total_lines == before {
-                sb.push(b"No NVIDIA sweep receipt. Start the NVIDIA sweep test image first.");
+            use sex_pdx::nvidia_gpu::{SweepQuery, SWEEP_MAX_SEQUENCE};
+
+            let sequence = words.next().map_or(Some(0), |word| {
+                core::str::from_utf8(word).ok().and_then(|text| text.parse::<u64>().ok())
+                    .filter(|seq| (1..=SWEEP_MAX_SEQUENCE).contains(seq))
+            });
+            let (Some(sequence), None) = (sequence, words.next()) else {
+                sb.push(b"Usage: gpu nvidia sweep-status [sequence]");
+                return;
+            };
+            if gpu_reply_pending(sb) { return; }
+            match SweepQuery(sequence).enqueue() {
+                Ok(_) => expect_gpu_reply(PENDING_STATUS | sequence),
+                Err(_) => sweep_log_fallback(sb),
             }
             return;
         }

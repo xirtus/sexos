@@ -7,6 +7,9 @@ use sex_pdx::{device, dma_lend::VtdFaultCounts, nvidia_gpu as n, serial_record a
 
 use super::{vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
 
+#[cfg(feature = "diagnostic-sysmem-sweep")]
+use super::copy_status;
+
 const COPY_TIMEOUT_MS: u64 = 2_000;
 const LABEL: &str = "[nvidia.copy.sysmem]";
 
@@ -103,6 +106,8 @@ impl<'dma> Sweep<'dma> {
         chip: Chip, info: &StaticInfo, vendor: u16, product: u16, bars: n::Bars,
         mut tail: Dma<'dma>, payloads: &[u8], engine: Option<u8>,
     ) -> Result<(Dma<'dma>, BatchOutcome), Error> {
+        #[cfg(feature = "diagnostic-sysmem-sweep")]
+        copy_status::phase(n::SweepPhase::DeviceCheck);
         let lease = device::at_slot(n::SLOT).ok_or(Error::Gsp("missing NVIDIA BOOT PCI lease"))?;
         if vendor != 0x10de || !sex_gpu_nv::chip::GA104_LAPTOP_IDS.contains(&product)
             || lease.vendor != vendor || lease.device != product || lease.class >> 16 != 3
@@ -116,6 +121,8 @@ impl<'dma> Sweep<'dma> {
             return Err(Error::Gsp("unqualified fresh GA104/R535 identity or prior firmware fault"));
         }
 
+        #[cfg(feature = "diagnostic-sysmem-sweep")]
+        copy_status::phase(n::SweepPhase::VtdPreflight);
         let mut clock = GuardClock(match self.baseline {
             Some(existing) => {
                 let mut clock = GuardClock(existing, LABEL);
@@ -134,6 +141,8 @@ impl<'dma> Sweep<'dma> {
             baseline.domain, baseline.drained, baseline.page_zero_reads, QUIET_MS,
             baseline.unit_overflows.unwrap());
 
+        #[cfg(feature = "diagnostic-sysmem-sweep")]
+        copy_status::phase(n::SweepPhase::Route);
         let classes = session.device_classes(bar0, &mut clock, rm::CLIENT, rm::DEVICE)?;
         if !classes.entries().contains(&0xc56f) || !classes.entries().contains(&0xc7b5) {
             return Err(Error::Gsp("R535 did not report both C56F and C7B5"));
@@ -158,6 +167,8 @@ impl<'dma> Sweep<'dma> {
             tail = run_pass(session, bar0, &mut clock, chip, &route, &mut self.host,
                 self.next, method_bytes, tail, payload_seed)?;
             self.next += 1;
+            #[cfg(feature = "diagnostic-sysmem-sweep")]
+            copy_status::pass_completed();
         }
         Ok((tail, BatchOutcome::Complete))
     }
@@ -178,6 +189,8 @@ fn run_pass<'dma>(
     chip: Chip, route: &CopyRoute, host: &mut HostCopyChannels, ordinal: u16, method_bytes: u32,
     tail: Dma<'dma>, seed: u8,
 ) -> Result<Dma<'dma>, Error> {
+    #[cfg(feature = "diagnostic-sysmem-sweep")]
+    copy_status::phase(n::SweepPhase::Prepare);
     // Nouveau v6.13 creates an empty host USERD-page allocator and chooses
     // unused keys sequentially. The allocator retains every used key.
     // A live CHRAM record is a veto; the fixed C56F allocation is the grant.
@@ -200,11 +213,21 @@ fn run_pass<'dma>(
     // region. Both this path and any asynchronous timeout retain the pool.
     let (prepared, unused) = unsafe { copy_probe::prepare_coherent_seeded(session, bar0, clock, config, tail, seed) }
         .map_err(|failure| {
+            #[cfg(feature = "diagnostic-sysmem-sweep")]
+            copy_status::prepare_failure(failure.stage);
             log!("[nvidia.copy.sysmem] prepare_failed stage={:?} reason={:?}", failure.stage, failure.error);
             failure.error
         })?;
     check_events(session, bar0, clock)?;
-    let probe = unsafe { prepared.publish(session, bar0, clock) }.map_err(|failure| failure.error)?;
+    #[cfg(feature = "diagnostic-sysmem-sweep")]
+    copy_status::phase(n::SweepPhase::Publish);
+    let probe = unsafe { prepared.publish(session, bar0, clock) }.map_err(|failure| {
+        #[cfg(feature = "diagnostic-sysmem-sweep")]
+        copy_status::prepare_failure(failure.stage);
+        failure.error
+    })?;
+    #[cfg(feature = "diagnostic-sysmem-sweep")]
+    copy_status::phase(n::SweepPhase::Verify);
     log!("[nvidia.copy.sysmem] submitted ce={} chid={} entries=1 bytes={}", route.index, chid, COPY_BYTES);
     let start = sex_pdx::get_ticks();
     loop {
@@ -224,6 +247,8 @@ fn run_pass<'dma>(
     log!("[nvidia.copy.sysmem] fence gp_get=1 gp_put=1 value={:#x} bytes={} guards=verified",
         copy_probe::FENCE_TOKEN, COPY_BYTES);
     log!("[nvidia.copy.sysmem] terminal_sys_fence value={:#x}", copy_probe::TERMINAL_FENCE_TOKEN);
+    #[cfg(feature = "diagnostic-sysmem-sweep")]
+    copy_status::phase(n::SweepPhase::Retire);
     let retired = unsafe { probe.request_completed_retirement(session, bar0, clock) }?;
     // RM_FREE already checked the client and object. Keep both reply forms
     // inside Spindle's 158-byte hardware-report limit.

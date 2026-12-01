@@ -40,6 +40,8 @@ mod reload;
 #[cfg(all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-gsp-reload")))]
 mod sysmem_copy;
 #[cfg(all(feature = "diagnostic-sysmem-sweep", not(feature = "diagnostic-gsp-reload")))]
+mod copy_status;
+#[cfg(all(feature = "diagnostic-sysmem-sweep", not(feature = "diagnostic-gsp-reload")))]
 mod copy_sweep;
 
 use alloc::vec::Vec;
@@ -75,11 +77,13 @@ const MAX_USER_VA: u64 = 0x7fff_ffff_f000;
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
+    #[cfg(all(feature = "diagnostic-sysmem-sweep", not(feature = "diagnostic-gsp-reload")))]
+    copy_status::finish(n::SweepOutcome::Stopped, n::SweepReason::ServiceFault);
     log!("[sexgpu-nv.panic] {}", info);
     park()
 }
 
-/// Sleep for good: only messages wake us, and each is answered "not yet".
+/// Sleep for good and keep answering read-only status queries.
 fn park() -> ! {
     loop {
         reject_unimplemented_requests();
@@ -89,8 +93,15 @@ fn park() -> ! {
 
 fn reject_unimplemented_requests() {
     while let Some(m) = sex_pdx::pdx_try_listen_raw(0) {
-        if m.type_id <= 1 { continue; }
-        let _ = sex_pdx::pdx_reply(m.caller_pd, u64::MAX);
+        reply_or_reject(m);
+    }
+}
+
+fn reply_or_reject(message: sex_pdx::PdxMessage) {
+    #[cfg(all(feature = "diagnostic-sysmem-sweep", not(feature = "diagnostic-gsp-reload")))]
+    if copy_status::reply(message) { return; }
+    if message.type_id > 1 {
+        let _ = sex_pdx::pdx_reply(message.caller_pd, u64::MAX);
     }
 }
 

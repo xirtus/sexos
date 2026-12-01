@@ -4,7 +4,7 @@
 use sex_gpu_nv::{boot::Report, chip::Chip, rm::{Session, StaticInfo}, Dma};
 use sex_pdx::{nvidia_gpu as n, serial_record as log};
 
-use super::{sysmem_copy::{BatchOutcome, Sweep}, Bar0, HdmiHotplug, IdleDiagnostics, Tsc};
+use super::{copy_status, sysmem_copy::{BatchOutcome, Sweep}, Bar0, HdmiHotplug, IdleDiagnostics, Tsc};
 
 pub(super) fn serve(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip,
@@ -40,20 +40,24 @@ pub(super) fn serve(
                     continue;
                 }
                 accepted[index] = request.sequence;
+                copy_status::accepted(index, request.sequence);
                 let _ = sex_pdx::pdx_reply(caller, request.sequence);
                 log!("[nvidia.copy.sweep] accepted caller={} sequence={} seed={} engine={:?}",
                     caller, request.sequence, request.seed, request.engine);
                 match sweep.run_batch(session, bar0, report, chip, info, vendor, product, bars, request) {
                     Ok(BatchOutcome::Complete) => {
+                        copy_status::finish(n::SweepOutcome::Complete, n::SweepReason::None);
                         copy_started = true;
                         log!("[nvidia.copy.sweep] complete caller={} sequence={} pool=retained",
                             caller, request.sequence);
                     }
                     Ok(BatchOutcome::UnsupportedEngine) => {
+                        copy_status::finish(n::SweepOutcome::Skipped, n::SweepReason::EngineUnsupported);
                         log!("[nvidia.copy.sweep] skipped caller={} sequence={} reason=unsupported_engine",
                             caller, request.sequence);
                     }
                     Err(error) => {
+                        copy_status::stop(error);
                         stopped = true;
                         log!("[nvidia.copy.sweep] stopped caller={} sequence={} reason={:?} pool=retained",
                             caller, request.sequence, error);
@@ -61,9 +65,7 @@ pub(super) fn serve(
                 }
                 continue;
             }
-            if message.type_id > 1 {
-                let _ = sex_pdx::pdx_reply(caller, u64::MAX);
-            }
+            super::reply_or_reject(message);
             continue;
         }
         let _ = sex_pdx::device::irq_take();
