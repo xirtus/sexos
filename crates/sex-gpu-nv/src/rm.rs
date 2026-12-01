@@ -189,6 +189,11 @@ impl<'m, 'a> Session<'m, 'a> {
     pub fn driver_exit_and_unload(mut self, m: &mut impl Mmio, c: &mut impl Clock,
                                   vbios: &crate::vbios::Vbios, unload: &[u8]) -> Result<(), Error> {
         self.request_driver_exit(m, c)?;
+        // The processor is suspended. Do not overwrite shared queues that
+        // still contain an unexamined event or reply from this generation.
+        if self.q.pending(self.mem.shm.cpu) {
+            return Err(Error::Gsp("pending message after driver exit"));
+        }
         crate::boot::finish_driver_exit(m, c, self.mem, vbios, unload)
     }
 
@@ -199,12 +204,14 @@ impl<'m, 'a> Session<'m, 'a> {
     pub fn close_device_and_unload(mut self, m: &mut impl Mmio, c: &mut impl Clock,
                                    vbios: &crate::vbios::Vbios, unload: &[u8]) -> Result<(), Error> {
         for object in [SUBDEVICE, DEVICE, CLIENT] {
+            if self.first_fault().is_some() { return Err(Error::Gsp("fault before driver close")); }
             self.free(m, c, CLIENT, object)?;
         }
         self.driver_exit_and_unload(m, c, vbios, unload)
     }
 
     fn request_driver_exit(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
+        if self.first_fault().is_some() { return Err(Error::Gsp("fault before driver exit")); }
         const PROCESSOR_SUSPENDED: u32 = 0x8000_0000;
         match GSP.rd(m, regs::falcon::MAILBOX0) {
             PROCESSOR_SUSPENDED => return Err(Error::Gsp("processor already reported suspended")),
@@ -212,6 +219,7 @@ impl<'m, 'a> Session<'m, 'a> {
             _ => {}
         }
         self.call(m, c, rpc::FN_UNLOADING_GUEST_DRIVER, &rpc::GuestDriverUnload::DriverExit.payload())?;
+        if self.first_fault().is_some() { return Err(Error::Gsp("fault during driver exit")); }
         // NVIDIA 535.113.01 _kgspIsProcessorSuspended compares the entire word.
         crate::wait_for(m, c, GSP.base + regs::falcon::MAILBOX0, u32::MAX,
                         PROCESSOR_SUSPENDED, self.polls, 10)?;

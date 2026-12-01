@@ -25,6 +25,8 @@
 #![no_main]
 
 mod inventory;
+#[cfg(feature = "diagnostic-gsp-reload")]
+mod reload;
 
 use sex_gpu_nv::boot::{self, Config, Firmware, Memory, Report, Sizes, Step};
 use sex_gpu_nv::pack::{self, Pack};
@@ -227,7 +229,10 @@ pub extern "C" fn _start() -> ! {
     log!("[nvidia.gpu] vendor={:#06x} device={:#06x} bar0={:#x} bar1={:#x} bar3={:#x} bus={:02x}:{:02x}.{} view_bytes={}",
         id.vendor, id.product, bars.bar0, bars.bar1, bars.bar3, bars.bus, bars.devfn >> 3, bars.devfn & 7, view.length);
 
-    let boot_console = n::boot_console(n::SLOT, bars).ok().and_then(|(count, matched)| {
+    let frames = n::boot_console(n::SLOT, bars).ok();
+    #[cfg(feature = "diagnostic-gsp-reload")]
+    let empty_frames = matches!(frames, Some((0, None)));
+    let boot_console = frames.and_then(|(count, matched)| {
         use sex_gpu_nv::boot_console::{BootConsole, BootFramebuffer};
         let row = matched.map(|f| BootFramebuffer { physical_base: f.base, pitch_bytes: f.pitch, height: f.height });
         let console = BootConsole::from_inventory(bars.bar1, bars.bar3, Some(row.as_slice())).ok()?;
@@ -243,6 +248,8 @@ pub extern "C" fn _start() -> ! {
 
     // Enable Memory Space decode and Bus Master BEFORE touching BAR0: firmware
     // on Optimus laptops often leaves the dGPU with Memory Decode off.
+    #[cfg(feature = "diagnostic-gsp-reload")]
+    let baseline = sex_pdx::dma_lend::info();
     iommu_snapshot("before_command");
     match sex_pdx::device_command(n::SLOT, c::NIC_BITS as u64, 0) {
         Ok(r) if r.after & c::NIC_BITS == c::NIC_BITS => {}
@@ -276,6 +283,10 @@ pub extern "C" fn _start() -> ! {
         Ok(s) => s,
         Err(e) => { log!("[nvidia.gsp.failed] step=firmware reason={:?}", e); park() }
     };
+    // Size the pool for both signed Booters, then disallow fallback unloading
+    // of firmware this diagnostic invocation did not start.
+    #[cfg(feature = "diagnostic-gsp-reload")]
+    let f = Firmware { booter_unload: None, ..f };
 
     // Memory: the DMA pool, cut into the boot's buffers.
     let pool = region(n::SLOT_DMA, QUERY_VIEW | READ | WRITE | DMA_ADDRESS)
@@ -315,6 +326,37 @@ pub extern "C" fn _start() -> ! {
     report_board_routes(&vbios[..report.vbios_len]);
     let session = rm_bringup(&mut bar0, &mut mem, &report, chip);
     iommu_snapshot("after_rm");
+    #[cfg(feature = "diagnostic-gsp-reload")]
+    if let Some(session) = session {
+        if !empty_frames || chip.chipset != 0x174 || report.boot_fault_seen || report.unloaded_wpr2 {
+            log!("[nvidia.reload] blocked initial_evidence empty_frames={} boot_fault={}", empty_frames, report.boot_fault_seen);
+            let mut session = session;
+            serve_rm_events(&mut session, &mut bar0);
+        }
+        let (Some(unload), Ok(bios)) = (booter_unload, Vbios::parse(&vbios[..report.vbios_len])) else {
+            log!("[nvidia.reload] blocked missing_authenticated_image_or_vbios");
+            park()
+        };
+        if let Err(e) = reload::unload(session, &mut bar0, chip, baseline, &bios, unload) {
+            log!("[nvidia.reload] stopped reason={:?} pool=retained", e);
+            park()
+        }
+        log!("[nvidia.reload] unloaded pool=retained");
+        let fresh = match boot::boot(&mut bar0, &mut reload::GuardClock(baseline), &cfg, &f, vbios, &mut mem, &mut BootLog { started:sex_pdx::get_ticks() }) {
+            Ok(r) if !r.boot_fault_seen && !r.unloaded_wpr2 => r,
+            result => { log!("[nvidia.reload] stopped fresh_boot={:?} pool=retained",result); park() }
+        };
+        if !reload::quiet(baseline) {log!("[nvidia.reload] stopped fresh_iommu pool=retained"); park()}
+        let Some(mut fresh_session) = rm_bringup(&mut bar0, &mut mem, &fresh, chip) else {park()};
+        if !matches!(fresh_session.poll_events(&mut bar0,&mut reload::GuardClock(baseline),64), Ok(0..=63))
+            || fresh_session.first_fault().is_some() || !reload::quiet(baseline) {
+            log!("[nvidia.reload] stopped fresh_rm_or_iommu pool=retained");
+            park()
+        }
+        log!("[nvidia.reload] complete generations=2 pool=retained");
+        serve_rm_events(&mut fresh_session,&mut bar0);
+    }
+    #[cfg(not(feature = "diagnostic-gsp-reload"))]
     if let Some(mut session) = session {
         serve_rm_events(&mut session, &mut bar0);
     }

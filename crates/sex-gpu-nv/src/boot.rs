@@ -151,6 +151,8 @@ pub struct Report {
     pub events: u32,
     pub sequencer_runs: u32,
     pub init_done: bool,
+    /// RC or queued MMU fault observed before the first session could poll.
+    pub boot_fault_seen: bool,
     /// True if a stale WPR2 (warm boot) was torn down via `booter_unload`.
     pub unloaded_wpr2: bool,
     /// Commands queued so far: the next command's sequence number (for [`crate::rm::Session`]).
@@ -362,6 +364,7 @@ fn wait_init_done(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, mem: &mut
                     return Err(Error::Rpc { function: msg.function, status: msg.result });
                 }
                 match msg.function {
+                    rpc::EV_RC_TRIGGERED | rpc::EV_MMU_FAULT_QUEUED => r.boot_fault_seen = true,
                     rpc::EV_GSP_INIT_DONE => { r.init_done = true; return Ok(()); }
                     rpc::EV_GSP_RUN_CPU_SEQUENCER => {
                         log.sequencer(&msg, None);

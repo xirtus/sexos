@@ -636,6 +636,9 @@ impl Sim {
                     self.gsp_send(function, &body);
                     return;
                 }
+                if self.fail_step == 102 && object == rm::SUBDEVICE {
+                    self.gsp_send(rpc::EV_MMU_FAULT_QUEUED,&[]);
+                }
                 match object {
                     0xffff0001 => body.clear(),
                     0xffff0002 => { body.pop(); }
@@ -657,6 +660,7 @@ impl Sim {
                     self.gsp_send(function, &[]);
                     w32(self.bus_mut(at + 64, 4), 0, status);
                     self.regs.insert(regs::GSP_BASE + F::MAILBOX0, mailbox);
+                    if self.fail_step == 103 { self.gsp_send(rpc::EV_MMU_FAULT_QUEUED,&[]); }
                 }
             }
             // Synthetic function exercises an explicit firmware transport error.
@@ -1867,7 +1871,7 @@ fn native_exit_runs_sb_then_sec2_and_checks_wpr2() {
 
 #[test]
 fn sole_idle_client_restarts_on_same_pool_only_after_complete_unload() {
-    for failure in ["none", "device_free", "exit_ack", "wpr2"] {
+    for failure in ["none", "device_free", "fault_in_free", "fault_after_exit", "exit_ack", "wpr2"] {
         let (first, _, _, _) = run_then(0, false, true, |sim, clock, mem, report| {
             let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(700));
             let fw = Firmware { booter_load: &bt, booter_unload: Some(&bt), bootloader: &bl, gsp: &gsp };
@@ -1878,7 +1882,7 @@ fn sole_idle_client_restarts_on_same_pool_only_after_complete_unload() {
             session.open_device(sim, clock).unwrap();
             let tree = sim.objects.clone();
             let start = sim.free_requests.len();
-            sim.fail_step = if failure == "device_free" { 101 } else { 0 };
+            sim.fail_step = match failure { "device_free" => 101, "fault_in_free" => 102, "fault_after_exit" => 103, _ => 0 };
             sim.exit_reply = Some((if failure == "exit_ack" { 0x56 } else { 0 }, 0x8000_0000));
             sim.fail_booter = failure == "wpr2";
             let bios = sex_gpu_nv::vbios::Vbios::parse(&image).unwrap();
@@ -1895,12 +1899,13 @@ fn sole_idle_client_restarts_on_same_pool_only_after_complete_unload() {
             assert_eq!(sim.arena, pool);
             assert_eq!((mem.shm.bus, mem.shm.cpu.as_ptr()), queue);
             let exit_called = sim.calls.contains(&rpc::FN_UNLOADING_GUEST_DRIVER);
-            assert_eq!(exit_called, failure != "device_free");
+            assert_eq!(exit_called, !matches!(failure, "device_free" | "fault_in_free"));
             assert_eq!(sim.notes.iter().filter(|n| n.starts_with("fwsec frts")).count(),
                        if failure == "none" { 2 } else { 1 });
             assert_eq!(&sim.free_requests[start..], if failure == "device_free" {
                 &[rm::SUBDEVICE, rm::DEVICE][..]
-            } else { &[rm::SUBDEVICE, rm::DEVICE, rm::CLIENT][..] });
+            } else if failure == "fault_in_free" { &[rm::SUBDEVICE][..] }
+            else { &[rm::SUBDEVICE, rm::DEVICE, rm::CLIENT][..] });
             assert_eq!(transaction.is_ok(), failure == "none", "{failure}: {transaction:?}");
             if transaction.is_ok() { assert_eq!(sim.objects, tree); }
         });
