@@ -48,6 +48,20 @@ impl CopyUserd {
         })
     }
 
+    /// A fresh one-shot ring publishes only index 1. GP_GET reaching that
+    /// index records FIFO consumption, separately from the CE's data fence.
+    pub(crate) fn consumed_one(&self, mmio: &mut impl Mmio) -> Result<bool, Error> {
+        if self.uncertain { return Err(Error::Gsp("copy notification is uncertain")); }
+        pramin::with_window(mmio, self.slot + GP_GET, |mmio, offset| {
+            let get = mmio.read(offset);
+            let put = mmio.read(offset + (GP_PUT - GP_GET) as u32);
+            if put != 1 || get > 1 {
+                return Err(Error::Gsp("unexpected one-shot copy FIFO indices"));
+            }
+            Ok(get == put)
+        })
+    }
+
     /// Publish the ring index, verify the coherent readback, then ring the
     /// owned doorbell. A successful return does not attest GPU completion.
     ///

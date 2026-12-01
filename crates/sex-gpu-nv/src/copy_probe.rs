@@ -45,6 +45,7 @@ pub struct Failure {
 pub struct Probe<'a> {
     dma: ManuallyDrop<SmokeDma<'a>>,
     channel: CopyLifecycle<()>,
+    userd: CopyUserd,
     vas: ExternalVas,
 }
 
@@ -52,7 +53,6 @@ pub struct Probe<'a> {
 /// permits observing real RM allocation separately from executing GPU work.
 pub struct Prepared<'a> {
     probe: Probe<'a>,
-    userd: CopyUserd,
     token: u32,
     bounce: u64,
 }
@@ -90,7 +90,7 @@ impl<'a> Prepared<'a> {
         if !fault_free_snapshot(session, io, clock).map_err(ring_failure)? {
             return Err(ring_failure(Error::Gsp("GSP event backlog before copy publication")));
         }
-        unsafe { queue_roundtrip(io, &mut self.userd, &mut self.probe.dma, self.token, self.bounce) }
+        unsafe { queue_roundtrip(io, &mut self.probe.userd, &mut self.probe.dma, self.token, self.bounce) }
             .map_err(ring_failure)?;
         Ok(self.probe)
     }
@@ -118,11 +118,14 @@ impl<'a> Prepared<'a> {
 }
 
 impl Probe<'_> {
-    /// Process observed GSP faults before reporting data completion. An empty
-    /// queue and a valid fence still leave teardown and fault ordering unproven.
+    /// Require FIFO consumption as well as the CE fence and byte verification.
+    /// These observations leave teardown and fault ordering unproven.
     pub fn completion(&self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
                       clock: &mut impl Clock) -> Result<Verification, Error> {
         if !fault_free_snapshot(session, io, clock)? {
+            return Ok(Verification::Pending);
+        }
+        if !self.userd.consumed_one(io)? {
             return Ok(Verification::Pending);
         }
         // SAFETY: the constructor owns this one-shot, zero-initialized fence.
@@ -199,7 +202,7 @@ pub unsafe fn prepare<'a>(
     if !fault_free_snapshot(session, io, clock).map_err(failure(Stage::Ring))? {
         return Err(failure(Stage::Ring)(Error::Gsp("GSP event backlog after copy channel setup")));
     }
-    Ok(Prepared { probe: Probe { dma, channel, vas }, userd, token, bounce })
+    Ok(Prepared { probe: Probe { dma, channel, userd, vas }, token, bounce })
 }
 
 /// Prepare and immediately submit the two 64-byte copies and a fence.

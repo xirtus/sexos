@@ -71,6 +71,9 @@ impl Sim {
             0x20038090, 0, 0x402000, 1,
             0x20048100, 0, 0x405000, 0, 0x401040, 0x20018106, 64, 0x200180c0, 0x18e,
         ]);
+        if self.fail_step != 9 {
+            self.regs.insert(0x1806488, 1); // C56F USERD GP_GET
+        }
         if self.fail_step == 6 { return; }
 
         let outbound: [u8; 64] = self.bus(bus + 64, 64).try_into().unwrap();
@@ -1511,6 +1514,36 @@ fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
     result.unwrap();
     assert_eq!(sim.notes.iter().filter(|line| *line == "copy probe completed").count(), 1);
     assert_eq!(sim.lifecycle, [0xa06f0104, 0xa06f0103, 0xc7b5, 0xc36f0108, 0xa06f0103]);
+}
+
+#[test]
+fn copy_probe_requires_consumed_fifo_entry_even_with_matching_fence_and_bytes() {
+    use sex_gpu_nv::{copy_dma::{SmokeDma, Verification}, copy_probe};
+    let (result, sim, _, _) = run_with_tail(0, false, Some(0), |sim, time, memory, report, tail| {
+        sim.copy_dma = Some(tail.bus);
+        let (dma, _) = SmokeDma::reserve(tail, 0x1234, 0x400000).unwrap();
+        let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
+        session.open_device(sim, time).unwrap();
+        let config = copy_probe::Config {
+            vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
+            channel_id: 10, runqueue: 1, engine: 11, copy_object: 0x7777,
+        };
+        let mut images = [[0; 4096]; 5];
+        sim.fail_step = 9; // synthesize matching data and fence before GP_GET advances
+        let probe = unsafe { copy_probe::start(&mut session, sim, time, &mut images, config, dma) }.unwrap();
+        assert_eq!(probe.completion(&mut session, sim, time), Ok(Verification::Pending));
+        for (get, put) in [(2, 1), (1, 0), (u32::MAX, 1)] {
+            sim.regs.insert(0x1806488, get);
+            sim.regs.insert(0x180648c, put);
+            assert_eq!(probe.completion(&mut session, sim, time),
+                       Err(Error::Gsp("unexpected one-shot copy FIFO indices")));
+        }
+        sim.regs.insert(0x1806488, 1);
+        sim.regs.insert(0x180648c, 1);
+        assert_eq!(probe.completion(&mut session, sim, time), Ok(Verification::Complete));
+    });
+    result.unwrap();
+    assert!(sim.notes.iter().any(|line| line == "copy probe completed"));
 }
 
 #[test]
