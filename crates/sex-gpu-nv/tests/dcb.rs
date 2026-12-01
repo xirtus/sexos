@@ -35,7 +35,7 @@ fn preserves_shared_connector_paths_and_versioned_assignment() {
         assert_eq!(topo.dcb_version, version);
         assert_eq!(topo.paths.len(), 2);
         assert_eq!(topo.paths[0], DigitalPath { dcb_index: 0, output_type: 2, connector_index: 1,
-            connector_type: 0x61, edid_port: 7, possible_heads: 15, assignment_mask: 4,
+            connector_type: 0x61, hpd_gpio: None, edid_port: 7, possible_heads: 15, assignment_mask: 4,
             link_mask: 2, hdmi_enabled: true });
         assert_eq!((topo.paths[1].dcb_index, topo.paths[1].output_type, topo.paths[1].connector_index), (2, 6, 1));
     }
@@ -53,4 +53,26 @@ fn rejects_malformed_tables_without_reading_the_following_pci_image() {
     w16(&mut rom, DCB+0x14, 0xffb);
     rom[0xffb..0x1000].copy_from_slice(&[0x40, 5, 1, 4, 0]);
     assert!(Vbios::parse(&rom).unwrap().digital_topology().is_err());
+}
+
+#[test]
+fn resolves_unique_internal_hpd_gpio_without_claiming_plug_state() {
+    let mut rom = board();
+    let gpio = 0x600;
+    w16(&mut rom, DCB + 0x0a, gpio as u16);
+    rom[CON+12] = 4; // connector HPD G (function 0x60)
+    rom[gpio..gpio+9].copy_from_slice(&[0x41,4,1,5, 0x37,0x60,0,0,0]);
+    let pin = |r:&[u8]| Vbios::parse(r).unwrap().digital_topology().unwrap().paths[0].hpd_gpio;
+    assert_eq!(pin(&rom),Some(0x37));
+    rom[gpio]=0x40;
+    assert_eq!(pin(&rom),Some(0x17));
+    rom[CON+10]=0x10; // multiple HPD functions
+    assert_eq!(pin(&rom),None);
+    rom[CON+10]=0;
+    rom[gpio+2]=2;
+    rom[gpio+10]=0x60;
+    assert_eq!(pin(&rom),None);
+    rom[gpio+2]=1;
+    rom[gpio+3]=3; // incomplete GPIO entry
+    assert_eq!(pin(&rom),None);
 }

@@ -14,6 +14,8 @@ pub struct DigitalPath {
     pub connector_index: u8,
     pub connector_type: u8,
     pub edid_port: u8,
+    /// Board-declared internal hotplug GPIO, if unambiguous and decodable.
+    pub hpd_gpio: Option<u8>,
     pub possible_heads: u8,
     /// Version 4.1 digital paths specify pad macros and pad links here.
     /// Version 4.0 uses output resources and sublinks.
@@ -34,6 +36,25 @@ fn records(table: &[u8], min_header: usize, min_stride: usize) -> Result<core::s
     if start < min_header || stride < min_stride { return Err(Error::BadFirmware("invalid DCB table dimensions")); }
     let data = table.get(start..start + count * stride).ok_or(Error::BadFirmware("DCB entries truncated"))?;
     Ok(data.chunks_exact(stride))
+}
+
+// Nouveau connEp, nvkm_conn_new and dcb_gpio_parse. XPIO and ambiguous
+// descriptors are deliberately outside this internal-GPIO diagnostic.
+fn hpd_gpio(image: &[u8], dcb: &[u8], connector: &[u8]) -> Option<u8> {
+    let mut mask = (connector[1] >> 4) & 3;
+    if connector.len() >= 4 {
+        mask |= ((connector[2] & 3) << 2) | ((connector[3] & 7) << 4);
+    }
+    if !mask.is_power_of_two() { return None; }
+    let tag = [0x07,0x08,0x51,0x52,0x5e,0x5f,0x60][mask.trailing_zeros() as usize];
+    let ptr = rd16(dcb, 0x0a).filter(|p| *p != 0)?;
+    let gpio = image.get(usize::from(ptr)..)?;
+    let (stride, line_mask) = match gpio.first()? {
+        0x40 => (4, 0x1f), 0x41 => (5, 0x3f), _ => return None,
+    };
+    let mut matches = records(gpio,4,stride).ok()?.filter(|entry| entry[1] == tag);
+    let pin = matches.next()?[0] & line_mask;
+    matches.next().is_none().then_some(pin)
 }
 
 impl Vbios<'_> {
@@ -65,6 +86,7 @@ impl Vbios<'_> {
             let conf = rd32(entry, 4).unwrap();
             paths.push(DigitalPath {
                 dcb_index: index as u8, output_type, connector_index, connector_type: connector[0],
+                hpd_gpio: hpd_gpio(image, table, connector),
                 edid_port: ((word >> 4) & 0xf) as u8, possible_heads: ((word >> 8) & 0xf) as u8,
                 assignment_mask: ((word >> 24) & 0xf) as u8, link_mask: ((conf >> 4) & 3) as u8,
                 hdmi_enabled: conf & (1 << 17) != 0,
