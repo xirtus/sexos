@@ -3,7 +3,7 @@
 
 use core::{mem::ManuallyDrop, ops::Range, sync::atomic::{fence, Ordering}};
 use sex_satin::{push, ring::{Channel, Ring, USERD_GP_GET, USERD_GP_PUT}};
-use crate::{channel::CopyChannel, channel_lifecycle::CopyLifecycle,
+use crate::{channel::CopyChannel, channel_lifecycle::{CloseReceipt, CopyLifecycle},
             copy_dma::{Page, SmokeDma, Verification, COPY_BYTES}, copy_userd::CopyUserd,
             copy_vm::{self, Mapping, PAGE_BYTES, TABLE_PAGES}, display_vram::COPY_BATCH_BYTES,
             external_vas::ExternalVas, pramin, pte, rm::Session, tlb, Clock, Error, Mmio};
@@ -79,6 +79,19 @@ impl<'a> Prepared<'a> {
     pub fn request_stop(mut self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
                         clock: &mut impl Clock) -> Result<(), Error> {
         self.probe.request_stop(session, io, clock)
+    }
+
+    /// Remove the unpublished channel from the runlist and request close of
+    /// both RM objects. The external VAS and all host backing remain pinned.
+    ///
+    /// # Safety
+    /// Use the original exclusive session and GPU from [`prepare`]. Keep the
+    /// backing reserved until independently verified teardown or device reset.
+    pub unsafe fn request_retirement(mut self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
+                                     clock: &mut impl Clock) -> Result<CloseReceipt, Error> {
+        self.probe.request_stop(session, io, clock)?;
+        // SAFETY: Prepared never published a GPFIFO entry or a doorbell.
+        unsafe { self.probe.channel.close_empty(session, io, clock) }
     }
 }
 

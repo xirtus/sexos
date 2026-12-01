@@ -647,6 +647,15 @@ impl Sim {
                 if self.fail_step == 102 && object == rm::SUBDEVICE {
                     self.gsp_send(rpc::EV_MMU_FAULT_QUEUED,&[]);
                 }
+                match (self.fail_step, object) {
+                    (104, 0x7777) | (105, 0xf1f0000a) => {
+                        w32(&mut body, 12, 0x35);
+                        self.gsp_send(function, &body);
+                        return;
+                    }
+                    (106, 0x7777) => body.clear(),
+                    _ => {}
+                }
                 match object {
                     0xffff0001 => body.clear(),
                     0xffff0002 => { body.pop(); }
@@ -1332,6 +1341,77 @@ fn binds_schedules_creates_copy_object_and_disables_without_releasing_pins() {
         assert_eq!(sim.lifecycle,&expected[..if fail==0 {5} else {fail}]);
         assert_eq!(drops.get(),u32::from(fail==0));
     }
+}
+
+#[test]
+fn empty_channel_close_preserves_pins_and_stops_at_the_first_failure() {
+    use sex_gpu_nv::channel_lifecycle::{CloseReceipt, CopyLifecycle};
+    use std::{cell::Cell, rc::Rc};
+
+    struct Pin(Rc<Cell<u32>>);
+    impl Drop for Pin {
+        fn drop(&mut self) { self.0.set(self.0.get() + 1); }
+    }
+    let plan = sex_gpu_nv::channel::CopyChannel {
+        va_space: 0x90f10000, channel_id: 10, runqueue: 1, copy_engine_type: 11,
+        ring_va: 0x12345000..0x12346000, instance_vram: 0x2000..0x3000,
+        userd_vram_page: 0x4000..0x5000, method_dma: 0x19000..0x1a234,
+        reported_method_bytes: 0x1234,
+    };
+    for (fail, closes) in [(5, 0), (104, 1), (105, 2), (106, 2)] {
+        let drops = Rc::new(Cell::new(0));
+        let (result, sim, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+            let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            session.open_device(sim, time).unwrap();
+            session.alloc_va_space(sim, time, rm::CLIENT, rm::DEVICE, plan.va_space).unwrap();
+            unsafe { session.alloc_copy_channel(sim, time, &plan).unwrap(); }
+            let mut lifecycle = unsafe {
+                CopyLifecycle::from_allocated(&plan, 0x7777, Pin(drops.clone()))
+            }.ok().unwrap();
+            lifecycle.prepare(&mut session, sim, time).unwrap();
+            assert!(unsafe { lifecycle.close_empty(&mut session, sim, time) }.is_err());
+
+            sim.fail_step = fail;
+            assert_eq!(lifecycle.disable(&mut session, sim, time).is_ok(), fail != 5);
+            let receipt = unsafe { lifecycle.close_empty(&mut session, sim, time) };
+            if fail == 106 {
+                assert_eq!(receipt, Ok(CloseReceipt {
+                    copy_object: rm::FreeReply::HeaderOnly,
+                    channel: rm::FreeReply::Object { client: rm::CLIENT, object: plan.handle() },
+                }));
+            } else {
+                assert!(receipt.is_err());
+            }
+            assert!(unsafe { lifecycle.close_empty(&mut session, sim, time) }.is_err());
+        });
+        result.unwrap();
+        assert_eq!(sim.free_requests, [0x7777, plan.handle()][..closes]);
+        assert_eq!(drops.get(), 0);
+    }
+}
+
+#[test]
+fn prepared_retirement_closes_only_the_empty_channel_objects() {
+    use sex_gpu_nv::{copy_dma::SmokeDma, copy_probe};
+    let (result, sim, _, _) = run_with_tail(0, false, Some(0), |sim, time, memory, report, tail| {
+        sim.copy_dma = Some(tail.bus);
+        let (dma, _) = SmokeDma::reserve(tail, 0x1234, 0x400000).unwrap();
+        let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
+        session.open_device(sim, time).unwrap();
+        let config = copy_probe::Config {
+            vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
+            channel_id: 10, runqueue: 1, engine: 11, copy_object: 0x7777,
+        };
+        let mut images = [[0; 4096]; 5];
+        let prepared = unsafe { copy_probe::prepare(&mut session, sim, time, &mut images, config, dma) }.unwrap();
+        let receipt = unsafe { prepared.request_retirement(&mut session, sim, time) }.unwrap();
+        assert_eq!(receipt.channel, rm::FreeReply::Object { client: rm::CLIENT, object: 0xf1f0000a });
+        assert_eq!(sim.reg(0x180648c), 0);
+    });
+    result.unwrap();
+    assert_eq!(sim.free_requests, [0x7777, 0xf1f0000a]);
+    assert!(sim.objects.iter().any(|object| object.0 == 0x90fe0000));
+    assert!(!sim.notes.iter().any(|line| line == "copy probe completed"));
 }
 
 #[test]

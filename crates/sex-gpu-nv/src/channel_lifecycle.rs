@@ -12,7 +12,16 @@ enum State {
     Allocated,
     Ready,
     Disabled,
+    ObjectsClosed,
     Uncertain,
+}
+
+/// R535 object-close acknowledgements. The caller still owns all backing and
+/// the external VAS remains attached.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CloseReceipt {
+    pub copy_object: rm::FreeReply,
+    pub channel: rm::FreeReply,
 }
 
 /// Dropping this record deliberately retains its pins, including on errors.
@@ -119,6 +128,28 @@ impl<B> CopyLifecycle<B> {
         self.control(s, m, c, SCHEDULE, &[0, 0])?;
         self.state = State::Disabled;
         Ok(())
+    }
+
+    /// Close the CE child, then its C56F channel, after runlist removal.
+    /// Acknowledgements leave backing pinned and do not prove DMA quiescence.
+    ///
+    /// # Safety
+    /// Use the original exclusive session and GPU. The ring must have remained
+    /// empty throughout the channel's lifetime, with no doorbell publication.
+    pub unsafe fn close_empty(
+        &mut self,
+        s: &mut rm::Session<'_, '_>,
+        m: &mut impl Mmio,
+        c: &mut impl Clock,
+    ) -> Result<CloseReceipt, Error> {
+        if self.state != State::Disabled {
+            return Err(Error::Gsp("channel is not ready for object close"));
+        }
+        self.state = State::Uncertain;
+        let copy_object = s.free_receipt(m, c, rm::CLIENT, self.object)?;
+        let channel = s.free_receipt(m, c, rm::CLIENT, self.channel)?;
+        self.state = State::ObjectsClosed;
+        Ok(CloseReceipt { copy_object, channel })
     }
 
     fn control(
