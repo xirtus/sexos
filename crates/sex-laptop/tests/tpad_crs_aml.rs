@@ -291,3 +291,33 @@ fn standalone_lnot_consumes_exactly_one_termarg() {
         assert_eq!(result.as_integer(), Ok(expected));
     }
 }
+
+/// Replay the unmodified x17 BIOS 1.32 tables when an archive is available.
+/// HGST enables the power methods at table load. Region accesses use Host's
+/// zero-memory / absent-PCI stubs, so this tests AML control flow only.
+#[test]
+fn x17_pg00_cycle_when_tables_supplied() {
+    let Ok(directory) = std::env::var("X17_POWER_TABLES") else { return };
+    let directory = std::path::Path::new(&directory);
+    let path = |s| AmlName::from_str(s).unwrap();
+    for p1gp in [0, 1] {
+        let aml = interpreter_with(&[0; 36]);
+        for file in ["DSDT-ALIENWRE-315-0.aml", "SSDT-ADebTabl-340-2.aml",
+                     "SSDT-SaSsdt-329-0.aml", "SSDT-Opt2Tabl-314-5.aml"] {
+            if file == "SSDT-SaSsdt-329-0.aml" {
+                aml.namespace.lock().insert(path(r"\HGST"), Object::Integer(1).wrap()).unwrap();
+            }
+            let table = std::fs::read(directory.join(file)).unwrap();
+            aml.load_table(&table[36..]).unwrap();
+        }
+        for (name, value) in [(r"\OSYS", 2018), (r"\P1GP", p1gp)] {
+            aml.namespace.lock().insert(path(name), Object::Integer(value).wrap()).unwrap();
+        }
+        let state = || aml.evaluate(path(r"\_SB.PC00.PEG1.PG00._STA"), vec![]).unwrap().as_integer().unwrap();
+        assert_eq!(state(), 1);
+        for (method, expected) in [(r"\_SB.PC00.PEG1.PG00._OFF", 0), (r"\_SB.PC00.PEG1.PG00._ON", 1)] {
+            aml.evaluate(path(method), vec![]).unwrap();
+            assert_eq!(state(), expected, "{method}, P1GP={p1gp}");
+        }
+    }
+}
