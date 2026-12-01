@@ -215,7 +215,9 @@ def replace_staged(staging, destination):
 
 def fetch_program(host, port, program, timeout=None):
     destination = f'/bin/{program.name}'
-    staging = f'/bin/.sexos-ota-{program.name}-{uuid4().hex[:12]}'
+    # Spindle keeps 110 bytes of the remote command echo. Including the
+    # program name twice can truncate the exact echo while the fetch succeeds.
+    staging = f'/bin/.ota-{uuid4().hex[:12]}'
     size = program.stat().st_size
     # Leave large transfers enough time to finish Spindle's in-place resumes.
     if timeout is None:
