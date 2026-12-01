@@ -1,5 +1,6 @@
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -12,6 +13,40 @@ stage_pack = receipts.__globals__['stage_nvidia_pack']
 
 
 class ReleaseReceiptTests(unittest.TestCase):
+    def test_early_nvidia_boot_still_refreshes_apps(self):
+        calls = []
+
+        def stage_files(*command, **kwargs):
+            if command[0] == 'gh':
+                (Path(command[-1]) / 'image.tar.zst').touch()
+            elif command[0] == 'tar':
+                tree = Path(command[command.index('-C') + 1]) / 'iso_root'
+                (tree / 'programs').mkdir(parents=True)
+                (tree / 'firmware').mkdir()
+                for filename in ('boot.img', 'programs/first', 'firmware/NVGSP.PAK'):
+                    (tree / filename).write_bytes(b'fixture')
+            elif command[0] == 'cargo':
+                (Path(command[-1]) / 'sexos-update.txt').write_text('fixture')
+            else:
+                self.fail(f'Unexpected command {command}')
+
+        def nvidia_boot(args):
+            self.assertEqual(args.nvidia_pack.read_bytes(), b'fixture')
+            calls.append('nvidia')
+
+        with patch.dict(receipts.__globals__, {
+            'state': lambda: {'connected': True},
+            'log_text': lambda: '[files.update.healthy] slot=A trial=None version=82 unchanged=1\n',
+            'sh': stage_files,
+            'nvidia_receipt': nvidia_boot,
+            'fetch_program': lambda host, port, program: calls.append(program.name),
+        }), patch.object(sys, 'argv', [
+            'x17_release.py', '--run', 'fixture', '--version', '82', '--port', '0',
+            '--skip-update', '--fetch-programs', '--nvidia', '--nvidia-first',
+        ]):
+            receipts.__globals__['main']()
+        self.assertEqual(calls, ['nvidia', 'first'])
+
     def test_reuses_matching_pack_and_checks_new_pack_before_replacing(self):
         with tempfile.TemporaryDirectory() as tmp:
             pack = Path(tmp) / 'NVGSP.PAK'
