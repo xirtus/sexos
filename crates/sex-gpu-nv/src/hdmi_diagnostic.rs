@@ -34,7 +34,7 @@ pub struct HdmiMonitor {
 
 impl HdmiInventory {
     /// Call on the service's open RM device while this session owns the
-    /// display-common handle. HPD must be freshly sampled on this GA104 path.
+    /// display-common handle. RM detects the sink on the matched HDMI path.
     /// RM refusal or uncertain cleanup stops this inventory for the epoch.
     pub fn probe(
         &mut self,
@@ -42,9 +42,8 @@ impl HdmiInventory {
         m: &mut impl Mmio,
         c: &mut impl Clock,
         path: DigitalPath,
-        asserted: Option<bool>,
     ) -> Result<Option<HdmiMonitor>, Error> {
-        if asserted != Some(true) || !path.is_hdmi_tmds() {
+        if !path.is_hdmi_tmds() {
             return Ok(None);
         }
         if self.stopped {

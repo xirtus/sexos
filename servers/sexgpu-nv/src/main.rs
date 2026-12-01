@@ -98,14 +98,13 @@ fn report_producers(session: &Session<'_, '_>, phase: &str) {
 
 struct HdmiHotplug {
     path: DigitalPath,
-    gpio: HpdGpio,
     last: Option<bool>,
 }
 
 impl HdmiHotplug {
-    fn report(&self, sample: HpdSample, changed: bool) {
+    fn report(&self, gpio: HpdGpio, sample: HpdSample, changed: bool) {
         log!("[nvidia.display.hdmi_hpd] path={} connector={} pin={} reg={:#x} raw={:#010x} asserted={:?} changed={}",
-            self.path.dcb_index, self.path.connector_index, self.gpio.pin(), sample.register, sample.raw, sample.asserted, changed as u8);
+            self.path.dcb_index, self.path.connector_index, gpio.pin(), sample.register, sample.raw, sample.asserted, changed as u8);
     }
 }
 
@@ -148,14 +147,18 @@ impl IdleDiagnostics {
         }
         self.hotplug_sampled = now;
         for route in hotplug {
-            let sample = route.gpio.sample_ga104(bar0);
-            let changed = sample.asserted != route.last;
-            if changed {
-                route.report(sample, true);
-                route.last = sample.asserted;
+            let mut plugged = false;
+            if let Some(gpio) = route.path.hpd_gpio {
+                let sample = gpio.sample_ga104(bar0);
+                if sample.asserted != route.last {
+                    route.report(gpio, sample, true);
+                    route.last = sample.asserted;
+                    plugged = sample.asserted == Some(true);
+                }
             }
-            if probe_ready && sample.asserted == Some(true) && (self.first_monitor_probe || changed) {
-                report_hdmi_monitor(&mut self.inventory, session, bar0, route.path, sample);
+            // RM connection state is available independently of the GPIO.
+            if probe_ready && (self.first_monitor_probe || plugged) {
+                report_hdmi_monitor(&mut self.inventory, session, bar0, route.path, route.last);
             }
         }
         if probe_ready {
@@ -199,19 +202,19 @@ fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0, hotplug: &mut
 
 fn report_hdmi_monitor(
     inventory: &mut HdmiInventory, session: &mut Session<'_, '_>, bar0: &mut Bar0,
-    path: DigitalPath, sample: HpdSample,
+    path: DigitalPath, hpd: Option<bool>,
 ) {
-    match inventory.probe(session, bar0, &mut Tsc, path, sample.asserted) {
+    match inventory.probe(session, bar0, &mut Tsc, path) {
         Ok(Some(monitor)) => {
             let edid = &monitor.edid;
-            log!("[nvidia.display.hdmi_edid] path={} connector={} display={:#x} vendor={} product={:#06x} name={:?} extensions={} modes={} preferred={:?} selected={:?} max_tmds_khz={:?}",
-                path.dcb_index, monitor.connector.index, monitor.display_id, edid.vendor_str(), edid.product,
+            log!("[nvidia.display.hdmi_edid] path={} connector={} hpd={:?} display={:#x} vendor={} product={:#06x} name={:?} extensions={} modes={} preferred={:?} selected={:?} max_tmds_khz={:?}",
+                path.dcb_index, monitor.connector.index, hpd, monitor.display_id, edid.vendor_str(), edid.product,
                 edid.name, edid.extensions, edid.modes.len(), edid.preferred(), monitor.mode, edid.max_tmds_clock_khz);
         }
-        Ok(None) => log!("[nvidia.display.hdmi_edid] path={} connector={} unavailable=rm_disconnected",
-            path.dcb_index, path.connector_index),
-        Err(error) => log!("[nvidia.display.hdmi_edid] path={} connector={} unavailable={:?}",
-            path.dcb_index, path.connector_index, error),
+        Ok(None) => log!("[nvidia.display.hdmi_edid] path={} connector={} hpd={:?} unavailable=rm_disconnected",
+            path.dcb_index, path.connector_index, hpd),
+        Err(error) => log!("[nvidia.display.hdmi_edid] path={} connector={} hpd={:?} unavailable={:?}",
+            path.dcb_index, path.connector_index, hpd, error),
     }
 }
 
@@ -551,15 +554,16 @@ fn report_board_routes(rom: &[u8], chip: Chip, bar0: &mut Bar0) -> Vec<HdmiHotpl
         if chip.chipset != 0x174 || !path.is_hdmi_tmds() {
             continue;
         }
-        if let Some(gpio) = path.hpd_gpio {
+        let mut route = HdmiHotplug { path, last: None };
+        if let Some(gpio) = route.path.hpd_gpio {
             let sample = gpio.sample_ga104(bar0);
-            let route = HdmiHotplug { path, gpio, last: sample.asserted };
-            route.report(sample, false);
-            hotplug.push(route);
+            route.last = sample.asserted;
+            route.report(gpio, sample, false);
         } else {
             log!("[nvidia.display.hdmi_hpd] path={} connector={} unavailable=no_unique_internal_gpio",
                 path.dcb_index, path.connector_index);
         }
+        hotplug.push(route);
     }
     hotplug
 }
