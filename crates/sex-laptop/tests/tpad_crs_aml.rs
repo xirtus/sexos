@@ -210,3 +210,30 @@ fn acquire_produces_a_termarg_or_discards_the_statement_result() {
     aml.namespace.lock().insert(path(r"\MMUT"), Object::Mutex { mutex: Handle(22), sync_level: 0 }.wrap()).unwrap();
     assert!(matches!(aml.evaluate(path(r"\VALU"), Vec::new()), Err(AmlError::InvalidFieldFlags)));
 }
+
+#[test]
+fn mid_on_method_arguments_stores_and_returns_a_bounded_slice() {
+    use acpi::aml::object::MethodFlags;
+    let aml = interpreter_with(&[0; 36]);
+    let path = |s| AmlName::from_str(s).unwrap();
+    for (entry, local) in [(r"\DEST", 0x60), (r"\EXPR", 0x61)] {
+        // Store(Mid(Arg0, Arg1, Arg2, Local0), Local1); Return(Local0 or Local1).
+        let code = vec![0x70, 0x9e, 0x68, 0x69, 0x6a, 0x60, 0x61, 0xa4, local];
+        aml.namespace.lock().insert(path(entry), Object::Method { flags: MethodFlags(3), code }.wrap()).unwrap();
+        for (index, length, expected) in [
+            (1, 2, "BC"), (1, 0, ""), (1, u64::MAX, "BCD"),
+            (4, 1, ""), (u64::MAX, u64::MAX, ""),
+        ] {
+            for source in [Object::String("ABCD".into()), Object::Buffer(b"ABCD".to_vec())] {
+                let string = matches!(source, Object::String(_));
+                let got = aml.evaluate(path(entry), vec![source.wrap(), Object::Integer(index).wrap(),
+                                                       Object::Integer(length).wrap()]).unwrap();
+                match &*got {
+                    Object::String(s) if string => assert_eq!(s, expected),
+                    Object::Buffer(b) if !string => assert_eq!(b, expected.as_bytes()),
+                    _ => panic!("Mid changed the operand type"),
+                }
+            }
+        }
+    }
+}
