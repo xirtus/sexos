@@ -53,13 +53,14 @@ impl Sim {
     fn run_coherent_copy(&mut self, bus: u64, token: u32) {
         assert_eq!(token, 0x1234);
         assert_eq!(r32(self.bus(bus + 0xd48c, 4), 0), 1, "coherent GP_PUT precedes doorbell");
-        assert_eq!(r64(self.bus(bus + 0x3000, 8), 0), (15u64 << 42) | 0x404000);
-        let packet = self.bus(bus + 0x4000, 15 * 4);
-        let words = (0..15).map(|i| r32(packet, i * 4)).collect::<Vec<_>>();
+        assert_eq!(r64(self.bus(bus + 0x3000, 8), 0), (21u64 << 42) | 0x404000);
+        let packet = self.bus(bus + 0x4000, 21 * 4);
+        let words = (0..21).map(|i| r32(packet, i * 4)).collect::<Vec<_>>();
         assert_eq!(words, [
             0x20018000, 0xc7b5,
             0x20038090, 0, 0x402000, 1,
             0x20048100, 0, 0x400040, 0, 0x401040, 0x20018106, 64, 0x200180c0, 0x18e,
+            0x20038090, 0, 0x402004, 2, 0x200180c0, 0x0400000c,
         ]);
         let entry = |page: u64, offset| r64(self.bus(bus + page + offset, 8), 0);
         for (page, offset, child) in [(0xb000, 0, 0xa000), (0xa000, 0, 0x9000),
@@ -91,14 +92,15 @@ impl Sim {
         assert_eq!(page_entry(0x1800000, 3 * 8), ((bus + 0x3000) >> 4) | 0xcd);
         assert_eq!(page_entry(0x1800000, 5 * 8), 0x180781);
         let entry = r64(self.bus(bus + 0x3000, 8), 0);
-        assert_eq!(entry, (24u64 << 42) | 0x404000);
-        let packet = self.bus(bus + 0x4000, 24 * 4);
-        let words = (0..24).map(|i| r32(packet, i * 4)).collect::<Vec<_>>();
+        assert_eq!(entry, (30u64 << 42) | 0x404000);
+        let packet = self.bus(bus + 0x4000, 30 * 4);
+        let words = (0..30).map(|i| r32(packet, i * 4)).collect::<Vec<_>>();
         assert_eq!(words, [
             0x20018000, 0xc7b5,
             0x20048100, 0, 0x400040, 0, 0x405000, 0x20018106, 64, 0x200180c0, 0x186,
             0x20038090, 0, 0x402000, 1,
             0x20048100, 0, 0x405000, 0, 0x401040, 0x20018106, 64, 0x200180c0, 0x18e,
+            0x20038090, 0, 0x402004, 2, 0x200180c0, 0x0400000c,
         ]);
         if self.fail_step != 9 {
             self.regs.insert(0x1806488, 1); // C56F USERD GP_GET
@@ -115,6 +117,7 @@ impl Sim {
         }
         self.bus_mut(bus + 0x1000 + 64, 64).copy_from_slice(&inbound);
         w32(self.bus_mut(bus + 0x2000, 4), 0, 1);
+        w32(self.bus_mut(bus + 0x2004, 4), 0, 2);
         self.notes.push("copy probe completed".into());
         if self.fail_step == 8 {
             self.gsp_send(rpc::EV_MMU_FAULT_QUEUED, &[]);
@@ -1816,7 +1819,17 @@ fn prepares_completes_and_retires_a_copy_backed_entirely_by_coherent_dma() {
             let (prepared, unused) = prepared.unwrap();
             assert_eq!((unused.bus, unused.len()), (base + 0xe000, len - 0xe000));
             let probe = unsafe { prepared.publish(&mut session, sim, time) }.unwrap();
+            // The doorbell emulates FIFO consumption and the original copy.
+            // The independent terminal semaphore can arrive later.
+            assert_eq!(r32(sim.bus(base + 0x2000, 4), 0), 1);
+            assert_eq!(r32(sim.bus(base + 0x2004, 4), 0), 0);
+            assert_eq!(probe.completion(&mut session, sim, time), Ok(Verification::Pending));
+            w32(sim.bus_mut(base + 0x2004, 4), 0, 2);
             assert_eq!(probe.completion(&mut session, sim, time), Ok(Verification::Complete));
+            // A terminal token also cannot stand in for the original copy fence.
+            w32(sim.bus_mut(base + 0x2000, 4), 0, 0);
+            assert_eq!(probe.completion(&mut session, sim, time), Ok(Verification::Pending));
+            w32(sim.bus_mut(base + 0x2000, 4), 0, 1);
             let mut retired = unsafe { probe.request_completed_retirement(&mut session, sim, time) }.unwrap();
             // Sim independently verifies all accesses synchronous and drained.
             let receipt = unsafe { retired.request_vas_teardown(&mut session, sim, time) }.unwrap();

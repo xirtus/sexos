@@ -10,6 +10,7 @@ use crate::{channel::{CopyChannel, HostChannelReservation}, channel_lifecycle::{
 
 const PAGE: u64 = PAGE_BYTES as u64;
 pub const FENCE_TOKEN: u32 = 1;
+pub const TERMINAL_FENCE_TOKEN: u32 = 2;
 const RING_ENTRIES: u32 = (PAGE_BYTES / 8) as u32;
 const EVENT_BUDGET: u32 = 16;
 
@@ -135,7 +136,7 @@ impl<'a> Prepared<'a> {
 }
 
 impl<'a> Probe<'a> {
-    /// Require FIFO consumption as well as the CE fence and byte verification.
+    /// Require FIFO consumption, both CE fences and byte verification.
     /// These observations leave teardown and fault ordering unproven.
     pub fn completion(&self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
                       clock: &mut impl Clock) -> Result<Verification, Error> {
@@ -145,7 +146,10 @@ impl<'a> Probe<'a> {
         if !self.userd.consumed_one(io)? {
             return Ok(Verification::Pending);
         }
-        // SAFETY: the constructor owns this one-shot, zero-initialized fence.
+        // SAFETY: this packet owns both one-shot, zero-initialized fence words.
+        if !unsafe { self.dma.terminal_fence_reached(TERMINAL_FENCE_TOKEN) } {
+            return Ok(Verification::Pending);
+        }
         Ok(unsafe { self.dma.verify(FENCE_TOKEN) })
     }
 
@@ -363,31 +367,35 @@ unsafe fn queue_copy<M: Mmio>(
     userd.require_fresh(io)?;
     let (source, destination, fence_addr) = dma.transfer_addresses();
     let invalid = Error::Gsp("invalid one-shot copy addresses");
-    let mut packet = [0; 24];
+    let terminal = push::copy_terminal_sys_fence(dma.terminal_fence_address(), TERMINAL_FENCE_TOKEN)
+        .ok_or(invalid)?;
+    let mut packet = [0; 30];
     push::Push::new(&mut packet[..2])
         .inc(push::SUBC_COPY, push::method::SET_OBJECT, &[push::AMPERE_DMA_COPY_B])
         .map_err(|_| Error::Gsp("copy object binding packet invalid"))?;
     let words = if let Some(bounce) = bounce {
         let methods = push::copy_roundtrip(source, bounce, destination, COPY_BYTES as u32, fence_addr, FENCE_TOKEN)
             .ok_or(invalid)?;
-        packet[2..].copy_from_slice(&methods);
-        packet.len()
+        packet[2..2 + methods.len()].copy_from_slice(&methods);
+        2 + methods.len()
     } else {
         let methods = push::copy_linear(source, destination, COPY_BYTES as u32, fence_addr, FENCE_TOKEN)
             .ok_or(invalid)?;
         packet[2..2 + methods.len()].copy_from_slice(&methods);
         2 + methods.len()
     };
+    let end = words + terminal.len();
+    packet[words..end].copy_from_slice(&terminal);
     let push_addr = dma.page_va(Page::Push);
     // SAFETY: no producer has published an entry referencing these two pages.
     let push_page = unsafe { dma.page_mut(Page::Push) };
-    for (slot, word) in push_page.chunks_exact_mut(4).zip(&packet[..words]) {
+    for (slot, word) in push_page.chunks_exact_mut(4).zip(&packet[..end]) {
         slot.copy_from_slice(&word.to_le_bytes());
     }
     let ring_page = unsafe { dma.page_mut(Page::Ring) };
     let mut port = Port { io, userd, ring_page, put: 0, error: None };
     let mut ring = Ring::new(RING_ENTRIES, token).map_err(|_| Error::Gsp("invalid copy GPFIFO"))?;
-    match ring.submit_push(&mut port, push_addr, words as u32) {
+    match ring.submit_push(&mut port, push_addr, end as u32) {
         Ok(_) => Ok(()),
         Err(_) => Err(port.error.unwrap_or(Error::Gsp("copy GPFIFO publication rejected"))),
     }

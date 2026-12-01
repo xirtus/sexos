@@ -9,6 +9,7 @@ const PAGE: usize = copy_vm::PAGE_BYTES;
 const DATA_OFFSET: usize = 64;
 pub const COPY_BYTES: usize = 64;
 const END: usize = DATA_OFFSET + COPY_BYTES;
+const TERMINAL_FENCE_OFFSET: usize = size_of::<u32>();
 const SOURCE_GUARD: u8 = 0xa6;
 const DESTINATION_GUARD: u8 = 0x5b;
 const DMA_LIMIT: u64 = 1 << 47;
@@ -106,6 +107,24 @@ impl<'a> SmokeDma<'a> {
     pub fn transfer_addresses(&self) -> (u64, u64, u64) {
         (self.page_va(Page::Source) + DATA_OFFSET as u64,
          self.page_va(Page::Destination) + DATA_OFFSET as u64, self.page_va(Page::Fence))
+    }
+
+    pub(crate) fn terminal_fence_address(&self) -> u64 {
+        self.page_va(Page::Fence) + TERMINAL_FENCE_OFFSET as u64
+    }
+
+    /// # Safety
+    /// The terminal fence was zero at launch and only this copy's terminal packet
+    /// can write it.
+    pub(crate) unsafe fn terminal_fence_reached(&self, token: u32) -> bool {
+        let offset = Page::Fence.offset() + TERMINAL_FENCE_OFFSET;
+        // reserve checked alignment and this is the second word of the fence page.
+        let ptr = unsafe { self.data.cpu.as_ptr().add(offset).cast::<u32>() };
+        if token == 0 || u32::from_le(unsafe { ptr.read_volatile() }) != token {
+            return false;
+        }
+        fence(Ordering::Acquire);
+        true
     }
 
     /// # Safety
