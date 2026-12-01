@@ -540,6 +540,7 @@ struct SimChannel {
 }
 
 impl Channel for SimChannel {
+    fn barrier(&mut self) {} // Single-threaded coherent simulator.
     fn write_entry(&mut self, slot: u32, entry: u64) {
         self.gpfifo[slot as usize] = entry;
     }
@@ -618,7 +619,7 @@ impl Ctx {
         for (i, w) in words[..n].iter().enumerate() {
             self.ch.gpu.w32(pb + 4 * i as u64, *w);
         }
-        self.ring.submit(&mut self.ch, &[push::gp_entry(pb, n as u32)]).unwrap();
+        self.ring.submit_push(&mut self.ch, pb, n as u32).unwrap();
         assert!(Timeline::reached(self.ch.gpu.r32(self.fence.address), point), "fence not released");
     }
 }
@@ -704,13 +705,14 @@ fn ring_wraps_and_backs_off() {
     }
     // 200 submissions through a 64-entry ring: GPGet keeps up, so none fail.
     for _ in 0..200 {
-        cx.ring.submit(&mut cx.ch, &[push::gp_entry(pb, n as u32)]).unwrap();
+        cx.ring.submit_push(&mut cx.ch, pb, n as u32).unwrap();
     }
     assert_eq!(cx.ring.put(), 200 % 64);
     assert_eq!(cx.ch.doorbells, 200);
     // A ring whose GPU never advances fills and then refuses.
     struct Stuck([u32; 64]);
     impl Channel for Stuck {
+        fn barrier(&mut self) {}
         fn write_entry(&mut self, _: u32, _: u64) {}
         fn write_userd(&mut self, o: usize, v: u32) {
             self.0[o / 4] = v
