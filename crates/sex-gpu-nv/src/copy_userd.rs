@@ -77,6 +77,16 @@ impl<'a> CopyUserd<'a> {
 
     pub(crate) fn token(&self) -> u32 { self.token }
 
+    /// One-shot R535 diagnostic. Call only before publishing a ring entry.
+    pub(crate) fn diagnostic_r535_doorbell(&mut self, runlist: u32, chid: u16) -> Result<u32, Error> {
+        if self.uncertain || self.token != 0 || runlist != 1 || !matches!(chid, 0 | 8) {
+            return Err(Error::Gsp("unexpected R535 doorbell diagnostic channel"));
+        }
+        // Nouveau R535 r535_chan_doorbell_handle: runlist ID in bits 22:16.
+        self.token = (runlist << 16) | u32::from(chid);
+        Ok(self.token)
+    }
+
     pub fn get(&self, mmio: &mut impl Mmio) -> Result<u32, Error> {
         let (get, _) = self.indices(mmio)?;
         if get >= RING_ENTRIES { return Err(Error::Gsp("invalid copy GP_GET")); }

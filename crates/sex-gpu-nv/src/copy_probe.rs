@@ -112,6 +112,12 @@ impl Retired<'_> {
 impl<'a> Prepared<'a> {
     pub fn token(&self) -> u32 { self.token }
 
+    /// Test the Nouveau R535 doorbell value on the two reserved CE2 channels.
+    /// RM's returned token is retained in `token()` for the diagnostic log.
+    pub fn diagnostic_r535_doorbell(&mut self, runlist: u32, chid: u16) -> Result<u32, Error> {
+        self.probe.userd.diagnostic_r535_doorbell(runlist, chid)
+    }
+
     /// Publish the first and only copy batch.
     ///
     /// # Safety

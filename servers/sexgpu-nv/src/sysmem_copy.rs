@@ -248,7 +248,7 @@ fn run_pass<'dma>(
         // The DMA tail and RM object remain held through completion or failure.
         unsafe { copy_probe::prepare_coherent_vram_seeded(session, bar0, clock, config, tail, seed, allocation) }
     };
-    let (prepared, unused) = prepared
+    let (mut prepared, unused) = prepared
         .map_err(|failure| {
             #[cfg(feature = "diagnostic-sysmem-sweep")]
             copy_status::prepare_failure(failure.stage);
@@ -256,6 +256,14 @@ fn run_pass<'dma>(
             failure.error
         })?;
     check_events(session, bar0, clock)?;
+    #[cfg(feature = "diagnostic-nouveau-doorbell")]
+    {
+        log!("{} diagnostic_doorbell_candidate rm_token={:#010x} runlist={} chid={}",
+            LABEL, prepared.token(), route.runlist, chid);
+        let alternative = prepared.diagnostic_r535_doorbell(route.runlist, chid)?;
+        log!("{} diagnostic_doorbell rm_token={:#010x} nouveau_token={:#010x} runlist={} chid={}",
+            LABEL, prepared.token(), alternative, route.runlist, chid);
+    }
     log!("{} channel ce={} chid={} token={:#010x} doorbell=0xbb0090 chram={:?}",
         LABEL, route.index, chid, prepared.token(), route.ga104_channel_state(bar0, chip, chid));
     log!("{} pbdma_before={:?}", LABEL, route.ga104_pbdma_readbacks(bar0, chip, chid));
