@@ -296,7 +296,15 @@ impl Service {
     }
     /// Moves encrypted bytes between the flows and their sessions, each turn of the service.
     pub fn pump(&mut self, engine: &mut Engine<'static>) {
-        for (i, slot) in self.slots.iter_mut().enumerate() { slot.pump(i, engine); }
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            if let Some((owner, flow)) = slot.owner.filter(|(owner, _)| sex_pdx::app_catalog::SPINDLE_TARGETS.contains(&owner.pd)) {
+                if let Some(drop) = engine.open_take_drop(i) {
+                    sex_pdx::serial_record!("[sexnet.spindle.tcp.drop] pd={} flow={} state={:?} reason={:?} local={} remote={} tick={}",
+                        owner.pd, flow, drop.state, drop.reason, drop.local, drop.remote, sex_pdx::get_ticks());
+                }
+            }
+            slot.pump(i, engine);
+        }
         self.pump_secure_resolve(engine);
         if self.attached {
             let sockets = &mut self.sockets;

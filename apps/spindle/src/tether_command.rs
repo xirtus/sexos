@@ -238,6 +238,8 @@ pub struct Tether {
     /// When the call out was made: an answer lost on the way is asked for again.
     sent_at: u64,
     call: Call,
+    net_kind: u8,
+    net_flow: u8,
     next_at: u64,
     deadline: u64,
     /// Said once that it waits for DHCP.
@@ -282,7 +284,7 @@ pub struct Tether {
 }
 
 pub static mut TETHER: Tether = Tether {
-    phase: Phase::Idle, seq: 0, sent: false, sent_at: 0, call: Call::Plain, next_at: 0, deadline: 0, told_v4: false,
+    phase: Phase::Idle, seq: 0, sent: false, sent_at: 0, call: Call::Plain, net_kind: 0, net_flow: 0, next_at: 0, deadline: 0, told_v4: false,
     host: [0; 128], host_len: 0, port: DEFAULT_PORT, address: [0; 4],
     out: [0; OUT_MAX], out_len: 0, log_at: 0, log_total: 0, lines_sent: 0,
     inbound: [0; IN_MAX], in_len: 0, queue: [[0; CMD_MAX]; QUEUE], queue_len: [0; QUEUE],
@@ -745,6 +747,8 @@ impl Tether {
             self.sent = true;
             self.sent_at = sex_pdx::get_ticks();
             self.call = call;
+            self.net_kind = kind;
+            self.net_flow = flow;
         } else {
             self.next_at = sex_pdx::get_ticks() + POLL_MS;
         }
@@ -957,6 +961,8 @@ impl Tether {
         }
         if status == w::BUSY && self.phase == Phase::ResolveAsk { self.next_at = now + POLL_MS * 5; return true; }
         if !matches!(status, w::OK | w::WAIT) {
+            sex_pdx::serial_record!("[spindle.tether.net_error] phase={:?} call={:?} op={} flow={} seq={:#x} status={} value={} tick={}",
+                self.phase, self.call, self.net_kind, self.net_flow, seq, status, value, now);
             let reason = match status {
                 w::OFFLINE => "no network (join Wi-Fi with `wifi join N PASSWORD`, or plug in Ethernet)",
                 w::NO_NAME => "name not found (use the computer's IP address)",
