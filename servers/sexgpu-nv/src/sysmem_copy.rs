@@ -256,6 +256,9 @@ fn run_pass<'dma>(
             failure.error
         })?;
     check_events(session, bar0, clock)?;
+    log!("{} channel ce={} chid={} token={:#010x} doorbell=0xbb0090 chram={:?}",
+        LABEL, route.index, chid, prepared.token(), route.ga104_channel_state(bar0, chip, chid));
+    log!("{} pbdma_before={:?}", LABEL, route.ga104_pbdma_readbacks(bar0, chip, chid));
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Publish);
     let probe = unsafe { prepared.publish(session, bar0, clock) }.map_err(|failure| {
@@ -263,6 +266,9 @@ fn run_pass<'dma>(
         copy_status::prepare_failure(failure.stage);
         failure.error
     })?;
+    log!("{} published progress={:?} chram={:?}", LABEL, probe.progress(bar0),
+        route.ga104_channel_state(bar0, chip, chid));
+    log!("{} pbdma_after={:?}", LABEL, route.ga104_pbdma_readbacks(bar0, chip, chid));
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Verify);
     log!("{} submitted ce={} chid={} entries=1 bytes={}", LABEL, route.index, chid, COPY_BYTES);
@@ -280,6 +286,10 @@ fn run_pass<'dma>(
             let chram = route.ga104_channel_state(bar0, chip, chid);
             log!("{} timeout ce={} chid={} progress={:?} chram={:?}",
                 LABEL, route.index, chid, progress, chram);
+            log!("{} pbdma_timeout={:?}", LABEL,
+                route.ga104_pbdma_readbacks(bar0, chip, chid));
+            log!("{} rm_events={} rm_fault={:?}", LABEL,
+                session.other_events, session.first_fault());
             return Err(Error::Gsp("coherent copy completion timed out"));
         }
         clock.pause()?;

@@ -134,6 +134,11 @@ impl<'a> SmokeDma<'a> {
         (first, terminal)
     }
 
+    pub(crate) fn first_ring_entry(&self) -> u64 {
+        let ptr = unsafe { self.data.cpu.as_ptr().add(Page::Ring.offset()).cast::<u64>() };
+        u64::from_le(unsafe { ptr.read_volatile() })
+    }
+
     /// # Safety
     /// No GPU access to this CPU-mutated page may be in flight. Use the Ring
     /// backend's barriers for publication after preparing the packet.

@@ -75,6 +75,8 @@ impl<'a> CopyUserd<'a> {
         self.indices(mmio)
     }
 
+    pub(crate) fn token(&self) -> u32 { self.token }
+
     pub fn get(&self, mmio: &mut impl Mmio) -> Result<u32, Error> {
         let (get, _) = self.indices(mmio)?;
         if get >= RING_ENTRIES { return Err(Error::Gsp("invalid copy GP_GET")); }

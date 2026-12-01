@@ -35,7 +35,45 @@ pub struct RunlistGeometry {
     pub pbdma: [Option<u32>; 2],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PbdmaReadback {
+    pub base: u32,
+    pub status: u32,
+    pub sched: u32,
+    pub intr0: u32,
+    pub intr1: u32,
+    pub gp_indices: Option<(u32, u32)>,
+}
+
 impl CopyRoute {
+    /// Read the selected runlist's PBDMA slots. Hardware GP indices describe
+    /// this channel only while CHRAM says it is resident on a PBDMA.
+    pub fn ga104_pbdma_readbacks(&self, mmio: &mut impl Mmio, chip: Chip,
+                                 channel: u16) -> Result<[Option<PbdmaReadback>; 2], Error> {
+        let geometry = self.ga104_geometry(mmio, chip)?;
+        let chram = self.ga104_channel_state(mmio, chip, channel)?;
+        let mut result = [None; 2];
+        for (slot, base) in result.iter_mut().zip(geometry.pbdma) {
+            let Some(base) = base else { continue };
+            // NVIDIA GA100 dev_pbdma.ref: offsets relative to the selected
+            // 0x800-byte PBDMA register bank. These reads do not acknowledge IRQs.
+            let status = mmio.read(base + 0x100);
+            let sched = mmio.read(base + 0x15c);
+            let intr0 = mmio.read(base + 0x108);
+            let intr1 = mmio.read(base + 0x148);
+            if [status, sched, intr0, intr1].contains(&u32::MAX) {
+                return Err(Error::Gsp("unreadable GA104 PBDMA status"));
+            }
+            let gp_indices = if chram & (1 << 6) != 0 {
+                Some((mmio.read(base + 0x14), mmio.read(base)))
+            } else {
+                None
+            };
+            *slot = Some(PbdmaReadback { base, status, sched, intr0, intr1, gp_indices });
+        }
+        Ok(result)
+    }
+
     /// Sample a GA104 channel's CHRAM state without changing scheduling.
     /// A zero value means no state was observed. The RM allocator may still
     /// own the channel, so this sample cannot authorize using the ID.

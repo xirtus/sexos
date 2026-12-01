@@ -75,6 +75,8 @@ pub struct CopyProgress {
     pub gp_put: u32,
     pub copy_fence: u32,
     pub terminal_fence: u32,
+    pub token: u32,
+    pub ring_entry: u64,
 }
 
 /// An owned, scheduled channel with a verified empty ring. Holding this
@@ -108,6 +110,8 @@ impl Retired<'_> {
 }
 
 impl<'a> Prepared<'a> {
+    pub fn token(&self) -> u32 { self.token }
+
     /// Publish the first and only copy batch.
     ///
     /// # Safety
@@ -151,7 +155,8 @@ impl<'a> Probe<'a> {
     pub fn progress(&self, io: &mut impl Mmio) -> Result<CopyProgress, Error> {
         let (gp_get, gp_put) = self.userd.snapshot_indices(io)?;
         let (copy_fence, terminal_fence) = self.dma.fence_words();
-        Ok(CopyProgress { gp_get, gp_put, copy_fence, terminal_fence })
+        Ok(CopyProgress { gp_get, gp_put, copy_fence, terminal_fence,
+            token: self.userd.token(), ring_entry: self.dma.first_ring_entry() })
     }
 
     /// Require FIFO consumption, both CE fences and byte verification.
