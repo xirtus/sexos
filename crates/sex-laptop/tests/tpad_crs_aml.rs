@@ -94,3 +94,11 @@ fn x17_touchpad_crs_variant() {
     let r = aml.evaluate(AmlName::from_str("\\_SB.I2C0.TPAD._CRS").unwrap(), Vec::new());
     assert!(r.is_ok(), "{:?}", r.err());
 }
+
+#[test]
+fn independent_evaluation_after_nested_error_returns_its_own_value() {
+    let aml = interpreter_with(include_bytes!("fixtures/nested_failure.aml"));
+    assert!(aml.evaluate(AmlName::from_str("\\OUTR").unwrap(), vec![]).is_err());
+    let result = aml.evaluate(AmlName::from_str("\\GOOD").unwrap(), vec![]).unwrap();
+    assert_eq!(result.as_integer(), Ok(0x77));
+}
