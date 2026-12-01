@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Prepare one initial GA104 HDMI diagnostic image under an existing owner.
 
-const DCB_OUTPUT_TMDS: u8 = 0x02;
+use sex_kms::edid::Edid;
 
 use crate::{
     copy_vm::PAGE_BYTES,
@@ -16,6 +16,123 @@ use crate::{
     scanout::{self, HdmiMode, ScanoutPlan, ScanoutPuts},
     Clock, Dma, Error, Mmio,
 };
+
+/// Reads a temporary RM display-common object without registering hardware
+/// instance memory. Keep one inventory state per exclusive RM session.
+#[derive(Default)]
+pub struct HdmiInventory {
+    stopped: bool,
+}
+
+#[derive(Debug)]
+pub struct HdmiMonitor {
+    pub display_id: u32,
+    pub connector: Connector,
+    pub edid: Edid,
+    pub mode: Option<HdmiMode>,
+}
+
+impl HdmiInventory {
+    /// Call on the service's open RM device while this session owns the
+    /// display-common handle. HPD must be freshly sampled on this GA104 path.
+    /// RM refusal or uncertain cleanup stops this inventory for the epoch.
+    pub fn probe(
+        &mut self,
+        s: &mut Session<'_, '_>,
+        m: &mut impl Mmio,
+        c: &mut impl Clock,
+        path: DigitalPath,
+        asserted: Option<bool>,
+    ) -> Result<Option<HdmiMonitor>, Error> {
+        if asserted != Some(true) || !path.is_hdmi_tmds() {
+            return Ok(None);
+        }
+        if self.stopped {
+            return Err(Error::Gsp("HDMI inventory stopped for this RM session"));
+        }
+
+        self.stopped = true;
+        s.open_display_common(m, c)?;
+        let result = Self::monitor(s, m, c, path);
+        s.close_display_common(m, c)?;
+        self.stopped = false;
+        result
+    }
+
+    fn monitor(
+        s: &mut Session<'_, '_>,
+        m: &mut impl Mmio,
+        c: &mut impl Clock,
+        path: DigitalPath,
+    ) -> Result<Option<HdmiMonitor>, Error> {
+        let mut remaining = s.supported_display_mask(m, c)?;
+        let mut matched = None;
+        while remaining != 0 {
+            let id = 1 << remaining.trailing_zeros();
+            remaining &= !id;
+            let Some((_, connector)) = correlate_output(s, m, c, path, id)? else {
+                continue;
+            };
+            if matched.replace((id, connector)).is_some() {
+                return Err(Error::Gsp("ambiguous RM display for HDMI path"));
+            }
+        }
+        let (display_id, connector) =
+            matched.ok_or(Error::Gsp("no RM display matches HDMI path"))?;
+        let Some(edid) = current_hdmi_edid(s, m, c, display_id)? else {
+            return Ok(None);
+        };
+        let mode = scanout::select_hdmi_mode(&edid).ok();
+        Ok(Some(HdmiMonitor {
+            display_id,
+            connector,
+            edid,
+            mode,
+        }))
+    }
+}
+
+fn correlate_output(
+    s: &mut Session<'_, '_>,
+    m: &mut impl Mmio,
+    c: &mut impl Clock,
+    path: DigitalPath,
+    id: u32,
+) -> Result<Option<(TmdsLink, Connector)>, Error> {
+    let output = s.output_resource(m, c, id)?;
+    if output.dcb_index != u32::from(path.dcb_index) {
+        return Ok(None);
+    }
+    let link = TmdsLink::hdmi(output)?;
+    let data = s.connector_data(m, c, id)?;
+    let mut matches = data.entries().iter().copied().filter(|entry| {
+        entry.index == u32::from(path.connector_index)
+            && entry.kind == u32::from(path.connector_type)
+    });
+    let Some(connector) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.next().is_some() {
+        return Err(Error::Gsp("ambiguous RM HDMI connector data"));
+    }
+    Ok(Some((link, connector)))
+}
+
+fn current_hdmi_edid(
+    s: &mut Session<'_, '_>,
+    m: &mut impl Mmio,
+    c: &mut impl Clock,
+    id: u32,
+) -> Result<Option<Edid>, Error> {
+    let edid = s.tmds_monitor(m, c, id)?;
+    if edid
+        .as_ref()
+        .is_some_and(|edid| !edid.hdmi || edid.bad_extensions != 0)
+    {
+        return Err(Error::Gsp("HDMI diagnostic requires a valid HDMI EDID"));
+    }
+    Ok(edid)
+}
 
 /// The caller selects the connector and supplies inventory from the same boot.
 pub struct HdmiDiagnostic<'a> {
@@ -367,9 +484,7 @@ impl HdmiDiagnostic<'_> {
             self.present_windows,
         )?;
         if !self.display_id.is_power_of_two()
-            || !self.path.hdmi_enabled
-            || self.path.output_type != DCB_OUTPUT_TMDS
-            || !matches!(self.path.connector_type, 0x60 | 0x61 | 0x63)
+            || !self.path.is_hdmi_tmds()
             || self.path.possible_heads & (1 << self.head) == 0
         {
             return Err(Error::Gsp("invalid HDMI diagnostic selection"));
@@ -381,22 +496,11 @@ impl HdmiDiagnostic<'_> {
         if session.supported_display_mask(m, c)? & self.display_id == 0 {
             return Err(Error::Gsp("HDMI diagnostic connector does not match RM"));
         }
-        let output = session.output_resource(m, c, self.display_id)?;
-        if output.dcb_index != u32::from(self.path.dcb_index)
-            || !session
-                .connector_data(m, c, self.display_id)?
-                .entries()
-                .contains(&self.connector)
-        {
-            return Err(Error::Gsp("HDMI diagnostic connector does not match RM"));
-        }
-        let link = TmdsLink::hdmi(output)?;
-        let edid = session
-            .tmds_monitor(m, c, self.display_id)?
+        let (link, _) = correlate_output(session, m, c, self.path, self.display_id)?
+            .filter(|(_, connector)| *connector == self.connector)
+            .ok_or(Error::Gsp("HDMI diagnostic connector does not match RM"))?;
+        let edid = current_hdmi_edid(session, m, c, self.display_id)?
             .ok_or(Error::Gsp("HDMI diagnostic has no connected monitor"))?;
-        if !edid.hdmi || edid.bad_extensions != 0 {
-            return Err(Error::Gsp("HDMI diagnostic requires a valid HDMI EDID"));
-        }
         let timing = scanout::select_hdmi_mode(&edid)?.timing();
         owner.reserve_linear_scanout(
             info,

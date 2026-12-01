@@ -304,7 +304,7 @@ impl Sim {
                     rm::NV01_ROOT => { assert_eq!(r32(&body, 32), object); 0 }
                     rm::NV01_DEVICE_0 => { assert_eq!(r32(&body, 36), client, "hClientShare"); 0 }
                     rm::NV20_SUBDEVICE_0 => 0,
-                    0x73 if self.display_instance.is_some() => {
+                    0x73 if self.display_instance.is_some() || (201..=204).contains(&self.fail_step) => {
                         assert_eq!((client, parent, object), (rm::CLIENT, rm::DEVICE, 0x0073_0000));
                         assert_eq!(body.len(), rm::ALLOC_HDR);
                         0
@@ -570,7 +570,7 @@ impl Sim {
                             base[127] = 0u8.wrapping_sub(base.iter().copied().fold(0, u8::wrapping_add));
                             if self.edid_size == 384 { base[127] ^= 1; }
                             let cta = &mut p[144..272];
-                            let vic = if self.hdmi_720p { 4 } else { 16 };
+                            let vic = if self.fail_step == 204 { 1 } else if self.hdmi_720p { 4 } else { 16 };
                             cta[..10].copy_from_slice(&[2, 3, 10, 0, 0x41, vic, 0x63, 3, 12, 0]);
                             cta[127] = 0u8.wrapping_sub(cta.iter().copied().fold(0, u8::wrapping_add));
                         }
@@ -579,7 +579,7 @@ impl Sim {
                             assert_eq!(r32(p, 0), 0);
                             let id = r32(p, 4);
                             assert!(p[8..].iter().all(|b| *b == 0));
-                            if id == 8 {
+                            if id == 8 || (id == 0x8000_0000 && self.fail_step == 202) {
                                 for (offset, value) in [(8, 1), (12, 8), (16, 2), (20, 3), (24, 0x61),
                                                        (28, 4), (32, 7), (36, 0x46), (40, 1), (68, 2)] {
                                     w32(p, offset, value);
@@ -631,12 +631,18 @@ impl Sim {
                                     p[48] = tmds as u8;
                                     p[49] = (!tmds) as u8;
                                 }
+                                0x8000_0000 if (201..=204).contains(&self.fail_step) => {
+                                    w32(p, 36, if self.fail_step == 202 { 5 } else { 6 });
+                                    w32(p, 12, 2);
+                                    w32(p, 16, 1);
+                                }
                                 1 => p[49] = 2,
                                 2 => w32(p, 4, 8),
                                 _ => body.truncate(rm::CONTROL_HDR + 48),
                             }
                         }
                         0x731152 => {
+                            assert!(!(201..=204).contains(&self.fail_step), "inventory must not access SOR assignment");
                             let display = r32(p, 4);
                             if display == 0 {
                                 assert_eq!(p, &[0; 80]);
@@ -691,7 +697,7 @@ impl Sim {
                     self.gsp_send(rpc::EV_MMU_FAULT_QUEUED,&[]);
                 }
                 match (self.fail_step, object) {
-                    (104, 0x7777) | (105, 0xf1f0000a) => {
+                    (104, 0x7777) | (105, 0xf1f0000a) | (203, 0x0073_0000) => {
                         w32(&mut body, 12, 0x35);
                         self.gsp_send(function, &body);
                         return;
@@ -1098,6 +1104,59 @@ fn reads_paginated_copy_routes_and_method_buffer_size() {
         assert_eq!(session.copy_fault_method_buffer_size(sim, time, &info), Ok(0x1400));
     });
     result.unwrap();
+}
+
+#[test]
+fn asserted_hdmi_hpd_only_uses_temporary_read_only_inventory() {
+    use sex_gpu_nv::{dcb::DigitalPath, hdmi_diagnostic::HdmiInventory, scanout::HdmiMode};
+
+    for step in [0, 201, 202, 203, 204] {
+        let (boot, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+            let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            session.open_device(sim, time).unwrap();
+            sim.fail_step = step;
+            sim.hdmi_720p = true;
+            let path = DigitalPath {
+                dcb_index: 5, output_type: 2, connector_index: 3, connector_type: 0x61,
+                edid_port: 0, hpd_gpio: None, possible_heads: 0xf, assignment_mask: 2,
+                link_mask: 2, hdmi_enabled: true,
+            };
+            let mut inventory = HdmiInventory::default();
+            let calls = sim.calls.len();
+            for level in [None, Some(false)] {
+                assert!(inventory.probe(&mut session, sim, time, path, level).unwrap().is_none());
+            }
+            assert_eq!(sim.calls.len(), calls);
+
+            let result = inventory.probe(&mut session, sim, time, path, Some(true));
+            match step {
+                0 => assert!(matches!(result, Err(Error::Rm { what: 0x73, .. }))),
+                202 => assert!(matches!(result, Err(Error::Gsp("ambiguous RM display for HDMI path")))),
+                203 => assert!(matches!(result, Err(Error::Rm { what: rm::FN_FREE, status: 0x35 }))),
+                201 | 204 => {
+                    let monitor = result.unwrap().unwrap();
+                    assert_eq!((monitor.display_id, monitor.connector.index, monitor.edid.vendor_str()), (8, 3, "DEL"));
+                    assert_eq!(monitor.mode, (step == 201).then_some(HdmiMode::P720p60));
+                }
+                _ => unreachable!(),
+            }
+            assert!(sim.display_instance.is_none());
+            assert!(sim.lifecycle.is_empty());
+            assert_eq!(sim.free_requests, if step == 0 { vec![] } else { vec![0x0073_0000] });
+            assert_eq!(sim.objects.contains(&(0x0073_0000, 0x73)), step == 203);
+            if step == 201 {
+                assert!(inventory.probe(&mut session, sim, time, path, Some(true)).unwrap().is_some());
+                assert_eq!(sim.free_requests, [0x0073_0000; 2]);
+            }
+            if matches!(step, 0 | 203) {
+                let calls = sim.calls.len();
+                assert!(matches!(inventory.probe(&mut session, sim, time, path, Some(true)),
+                    Err(Error::Gsp("HDMI inventory stopped for this RM session"))));
+                assert_eq!(sim.calls.len(), calls);
+            }
+        });
+        boot.unwrap();
+    }
 }
 
 #[test]

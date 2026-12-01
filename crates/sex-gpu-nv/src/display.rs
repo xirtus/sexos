@@ -144,7 +144,7 @@ impl crate::display_vram::DisplayVram {
     pub unsafe fn register_and_open_common(&mut self, session: &mut Session<'_, '_>,
         m: &mut impl Mmio, c: &mut impl Clock, info: &crate::rm::StaticInfo) -> Result<(), Error>
     {
-        use crate::rm::{self, ALLOC_HDR};
+        use crate::rm;
         let i = self.instance_mut().ok_or(Error::Gsp("missing display instance reservation"))?;
         if i.registration != CommonStage::Reserved {
             return Err(Error::Gsp("display registration already attempted"));
@@ -159,15 +159,8 @@ impl crate::display_vram::DisplayVram {
         }
         let status = rd32(r, 12).unwrap();
         if status != 0 { return Err(Error::Rm { what: WRITE_INST_MEM, status }); }
-        let mut alloc = [0; ALLOC_HDR];
-        rm::alloc_request(&mut alloc, CLIENT, DEVICE, DISPLAY_COMMON, NV04_DISPLAY_COMMON, &[]);
         i.registration = CommonStage::AllocationUnconfirmed;
-        let r = session.call(m, c, rm::FN_GSP_RM_ALLOC, &alloc)?;
-        if r.len() < ALLOC_HDR || r[..16] != alloc[..16] || rd32(r, 20) != Some(0) {
-            return Err(Error::Gsp("uncorrelated display common allocation"));
-        }
-        let status = rd32(r, 16).unwrap();
-        if status != 0 { return Err(Error::Rm { what: NV04_DISPLAY_COMMON, status }); }
+        session.open_display_common(m, c)?;
         i.registration = CommonStage::Open;
         Ok(())
     }
@@ -270,7 +263,20 @@ impl Session<'_, '_> {
 
     /// Allocate the display-common object under the driver's already-open device.
     pub fn open_display_common(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
-        self.alloc(m, c, CLIENT, DEVICE, DISPLAY_COMMON, NV04_DISPLAY_COMMON, &[])
+        const ALLOC_HDR: usize = crate::rm::ALLOC_HDR;
+        let mut request = [0; ALLOC_HDR];
+        crate::rm::alloc_request(&mut request, CLIENT, DEVICE, DISPLAY_COMMON, NV04_DISPLAY_COMMON, &[]);
+        let reply = self.call(m, c, crate::rm::FN_GSP_RM_ALLOC, &request)?;
+        if reply.len() < ALLOC_HDR || reply[..16] != request[..16] || rd32(reply, 20) != Some(0) {
+            return Err(Error::Gsp("uncorrelated display common allocation"));
+        }
+        let status = rd32(reply, 16).unwrap();
+        if status != 0 { return Err(Error::Rm { what: NV04_DISPLAY_COMMON, status }); }
+        Ok(())
+    }
+
+    pub(crate) fn close_display_common(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
+        self.free(m, c, CLIENT, DISPLAY_COMMON)
     }
 
     pub fn supported_display_mask(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<u32, Error> {
@@ -391,6 +397,9 @@ impl Session<'_, '_> {
         let mut frame = [0; CONTROL_HDR + EDID_HDR + MAX_EDID];
         wr32(&mut frame, CONTROL_HDR + 4, id);
         let reply = self.control_frame(m, c, CLIENT, DISPLAY_COMMON, GET_EDID_V2, &mut frame)?;
+        if rd32(reply, 0) != Some(0) || rd32(reply, 4) != Some(id) {
+            return Err(Error::Gsp("TMDS EDID reply for different display"));
+        }
         let size = rd32(reply, 8).unwrap() as usize;
         let bytes = reply[EDID_HDR..].get(..size).ok_or(Error::Gsp("oversized TMDS EDID"))?;
         if size % BLOCK != 0 || size < total_len(bytes) {
@@ -406,6 +415,7 @@ impl Session<'_, '_> {
     pub fn connector_data(&mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32) -> Result<ConnectorData, Error> {
         let params = display_params::<72>(id, 4)?;
         let reply = self.control(m, c, CLIENT, DISPLAY_COMMON, GET_CONNECTOR_DATA, &params)?;
+        if reply[..8] != params[..8] { return Err(Error::Gsp("connector reply for different display")); }
         let count = rd32(reply, 16).unwrap() as usize;
         let mut entries = [Connector::default(); 4];
         let valid = entries.get_mut(..count).ok_or(Error::Gsp("too many display connectors"))?;

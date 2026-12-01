@@ -24,6 +24,14 @@ pub struct DigitalPath {
     pub hdmi_enabled: bool,
 }
 
+impl DigitalPath {
+    /// Physical HDMI connector with a board-described TMDS path.
+    pub fn is_hdmi_tmds(self) -> bool {
+        self.hdmi_enabled && self.output_type == 0x02
+            && matches!(self.connector_type, 0x60 | 0x61 | 0x63)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HpdGpio {
     pin: u8,

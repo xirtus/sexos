@@ -31,7 +31,8 @@ mod reload;
 
 use alloc::vec::Vec;
 use sex_gpu_nv::boot::{self, Config, Firmware, Memory, Report, Sizes, Step};
-use sex_gpu_nv::dcb::{HpdGpio, HpdSample};
+use sex_gpu_nv::dcb::{DigitalPath, HpdGpio, HpdSample};
+use sex_gpu_nv::hdmi_diagnostic::HdmiInventory;
 use sex_gpu_nv::pack::{self, Pack};
 use sex_gpu_nv::rm::{self, Session};
 use sex_gpu_nv::vbios::Vbios;
@@ -92,8 +93,7 @@ fn report_producers(session: &Session<'_, '_>, phase: &str) {
 }
 
 struct HdmiHotplug {
-    path: u8,
-    connector: u8,
+    path: DigitalPath,
     gpio: HpdGpio,
     last: Option<bool>,
 }
@@ -101,7 +101,7 @@ struct HdmiHotplug {
 impl HdmiHotplug {
     fn report(&self, sample: HpdSample, changed: bool) {
         log!("[nvidia.display.hdmi_hpd] path={} connector={} pin={} reg={:#x} raw={:#010x} asserted={:?} changed={}",
-            self.path, self.connector, self.gpio.pin(), sample.register, sample.raw, sample.asserted, changed as u8);
+            self.path.dcb_index, self.path.connector_index, self.gpio.pin(), sample.register, sample.raw, sample.asserted, changed as u8);
     }
 }
 
@@ -112,6 +112,8 @@ fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0, hotplug: &mut
     let mut next_checkpoint = 0;
     let mut fault_logged = false;
     let mut hotplug_sampled = idle_started;
+    let mut first_hotplug_sample = true;
+    let mut inventory = HdmiInventory::default();
     loop {
         reject_unimplemented_requests();
         // Clear coalesced notifications before a timed wait; a leftover bit
@@ -139,15 +141,20 @@ fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0, hotplug: &mut
                 next_checkpoint += 1;
             }
         }
-        if !hotplug.is_empty() && now.wrapping_sub(hotplug_sampled) >= 250 {
+        if !hotplug.is_empty() && (first_hotplug_sample || now.wrapping_sub(hotplug_sampled) >= 250) {
             hotplug_sampled = now;
             for route in hotplug.iter_mut() {
                 let sample = route.gpio.sample_ga104(bar0);
-                if sample.asserted != route.last {
+                let changed = sample.asserted != route.last;
+                if changed {
                     route.report(sample, true);
                     route.last = sample.asserted;
                 }
+                if sample.asserted == Some(true) && (first_hotplug_sample || changed) {
+                    report_hdmi_monitor(&mut inventory, session, bar0, route.path, sample);
+                }
             }
+            first_hotplug_sample = false;
         }
         // No GPU interrupt route has been qualified. Sleep rather than spin
         // and shorten this pause only when a complete drain budget was used.
@@ -156,6 +163,24 @@ fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0, hotplug: &mut
             log!("[nvidia.rm.events] stopped timer_error={}", error);
             park()
         }
+    }
+}
+
+fn report_hdmi_monitor(
+    inventory: &mut HdmiInventory, session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    path: DigitalPath, sample: HpdSample,
+) {
+    match inventory.probe(session, bar0, &mut Tsc, path, sample.asserted) {
+        Ok(Some(monitor)) => {
+            let edid = &monitor.edid;
+            log!("[nvidia.display.hdmi_edid] path={} connector={} display={:#x} vendor={} product={:#06x} name={:?} extensions={} modes={} preferred={:?} selected={:?} max_tmds_khz={:?}",
+                path.dcb_index, monitor.connector.index, monitor.display_id, edid.vendor_str(), edid.product,
+                edid.name, edid.extensions, edid.modes.len(), edid.preferred(), monitor.mode, edid.max_tmds_clock_khz);
+        }
+        Ok(None) => log!("[nvidia.display.hdmi_edid] path={} connector={} unavailable=rm_disconnected",
+            path.dcb_index, path.connector_index),
+        Err(error) => log!("[nvidia.display.hdmi_edid] path={} connector={} unavailable={:?}",
+            path.dcb_index, path.connector_index, error),
     }
 }
 
@@ -432,14 +457,12 @@ fn report_board_routes(rom: &[u8], chip: Chip, bar0: &mut Bar0) -> Vec<HdmiHotpl
             path.dcb_index, path.output_type, path.connector_index, path.connector_type,
             path.edid_port, path.possible_heads, path.assignment_mask, path.link_mask, path.hdmi_enabled as u8, path.hpd_gpio.map(|gpio| gpio.pin()));
         // DCB connector type distinguishes physical HDMI from HDMI-capable DP paths.
-        if chip.chipset != 0x174 || !path.hdmi_enabled
-            || !matches!(path.connector_type, 0x60 | 0x61 | 0x63)
-        {
+        if chip.chipset != 0x174 || !path.is_hdmi_tmds() {
             continue;
         }
         if let Some(gpio) = path.hpd_gpio {
             let sample = gpio.sample_ga104(bar0);
-            let route = HdmiHotplug { path: path.dcb_index, connector: path.connector_index, gpio, last: sample.asserted };
+            let route = HdmiHotplug { path, gpio, last: sample.asserted };
             route.report(sample, false);
             hotplug.push(route);
         } else {
