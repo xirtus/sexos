@@ -109,6 +109,8 @@ impl DisplayVram {
         Ok(self.scanout.insert(LinearScanout { extent, pitch_bytes }))
     }
 
+    pub fn sync_page(&self) -> Option<&crate::display_notifier::SyncPage> { self.sync.as_ref() }
+
     /// Keep the GPU-writable completion records in one dedicated VRAM page.
     pub fn reserve_sync_page(
         &mut self, info: &StaticInfo, firmware_start: u64, live: Option<&[Range]>,
@@ -117,6 +119,46 @@ impl DisplayVram {
         let limit = firmware_start.min(info.fb_length).min(1 << 37);
         let extent = find_extent(info, limit, live, &self.reservations(), 4096, 4096)?;
         Ok(self.sync.insert(crate::display_notifier::SyncPage::new(extent)))
+    }
+
+    /// Initialize a fresh image binding and a writable sync binding on each
+    /// channel. Hold the owner through every partial write or failed readback.
+    ///
+    /// # Safety
+    /// Hold the exclusive GPU epoch and PRAMIN selector, own all three VRAM
+    /// allocations, and verify no channel or firmware client uses this RAMHT.
+    pub unsafe fn bind_scanout_and_sync(&mut self, m: &mut impl crate::Mmio,
+        scratch: &mut [u8; crate::copy_vm::PAGE_BYTES], window: u8, image_handle: u32, sync_handle: u32,
+    ) -> Result<crate::scanout::LinearImage, Error> {
+        use crate::{copy_vm::PAGE_BYTES, display::CommonStage, display_ramht, pramin, rm, wr32};
+        let surface = self.scanout.as_ref().ok_or(Error::Gsp("missing linear scanout reservation"))?;
+        let sync = self.sync.as_ref().ok_or(Error::Gsp("missing display sync reservation"))?;
+        let instance = self.instance.as_mut().ok_or(Error::Gsp("missing display instance"))?;
+        if instance.registration != CommonStage::Open || instance.ramht_attempted || instance.channels_reserved {
+            return Err(Error::Gsp("display RAMHT is not available for initial binding"));
+        }
+        let bindings = display_ramht::fresh_bindings(window,image_handle,sync_handle,rm::CLIENT,
+                                                     surface.extent(),sync.extent())?;
+        let base = instance.address();
+        let owned = base..instance.extent().end();
+        instance.ramht_attempted = true;
+        scratch.fill(0);
+        for (idx,b) in bindings.iter().enumerate() {
+            for (word,value) in b.descriptor.iter().enumerate() { wr32(scratch,idx*32+word*4,*value); }
+        }
+        unsafe { pramin::stage_page(m,owned.clone(),base + display_ramht::TABLE_BYTES as u64,scratch) }?;
+        for page in 0..display_ramht::TABLE_BYTES/PAGE_BYTES {
+            scratch.fill(0);
+            for b in &bindings {
+                let offset = b.slot*8;
+                if offset / PAGE_BYTES == page {
+                    wr32(scratch,offset%PAGE_BYTES,b.entry[0]);
+                    wr32(scratch,offset%PAGE_BYTES+4,b.entry[1]);
+                }
+            }
+            unsafe { pramin::stage_page(m,owned.clone(),base + (page*PAGE_BYTES) as u64,scratch) }?;
+        }
+        Ok(surface.image(image_handle))
     }
 
     /// Install the first binding in the fresh instance RAMHT. The descriptor

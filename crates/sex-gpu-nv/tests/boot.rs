@@ -1616,8 +1616,9 @@ fn stages_scanout_ramht_after_registration_and_keeps_failed_bindings_unpublished
             let limit = report.layout.non_wpr_heap.addr;
             let instance = owner.reserve_instance(&info, limit, Some(&[])).unwrap().address() as u32;
             let surface = owner.reserve_linear_scanout(&info, limit, Some(&[]), 1920, 1080).unwrap().extent();
+            let sync_extent = owner.reserve_sync_page(&info, limit, Some(&[])).unwrap().extent();
             let mut scratch = [0; 4096];
-            assert!(unsafe { owner.bind_linear_scanout(sim, &mut scratch, 2, 0xbeef) }.is_err());
+            assert!(unsafe { owner.bind_scanout_and_sync(sim, &mut scratch, 2, 0xbeef, 0x123) }.is_err());
             unsafe { owner.register_and_open_common(&mut session, sim, time, &info) }.unwrap();
             let binding = display_ramht::linear_window_binding(
                 &[[0; 2]; display_ramht::SLOTS], 2, 0xbeef, rm::CLIENT, 0x2000, surface, info.fb_length,
@@ -1626,9 +1627,9 @@ fn stages_scanout_ramht_after_registration_and_keeps_failed_bindings_unpublished
             sim.copy_dma = Some(0); // enable the simulated PRAMIN window
             sim.regs.insert(0x1700, 0xa);
             sim.fail_step = fail;
-            let result = unsafe { owner.bind_linear_scanout(sim, &mut scratch, 2, 0xbeef) };
+            let result = unsafe { owner.bind_scanout_and_sync(sim, &mut scratch, 2, 0xbeef, 0x123) };
             assert_eq!(sim.reg(0x1700), 0xa);
-            assert!(unsafe { owner.bind_linear_scanout(sim, &mut scratch, 2, 0xbeef) }.is_err());
+            assert!(unsafe { owner.bind_scanout_and_sync(sim, &mut scratch, 2, 0xbeef, 0x123) }.is_err());
             if fail == 0 {
                 let image = result.unwrap();
                 assert_eq!((image.context, image.offset, image.pitch_bytes), (0xbeef, 0, 7680));
@@ -1637,7 +1638,15 @@ fn stages_scanout_ramht_after_registration_and_keeps_failed_bindings_unpublished
                     assert_eq!(sim.reg(instance + 0x2000 + index as u32 * 4), word);
                 }
                 use sex_gpu_nv::display_notifier::{Record, Status};
-                let sync = owner.reserve_sync_page(&info, limit, Some(&[])).unwrap();
+                let sync = owner.sync_page().unwrap();
+                let all = display_ramht::fresh_bindings(2,0xbeef,0x123,rm::CLIENT,surface,sync_extent).unwrap();
+                for (idx, b) in all.iter().enumerate() {
+                    let offset = instance + b.slot as u32 * 8;
+                    assert_eq!([sim.reg(offset),sim.reg(offset+4)], b.entry);
+                    for (j,w) in b.descriptor.iter().enumerate() {
+                        assert_eq!(sim.reg(instance + 0x2000 + 32*idx as u32 + 4*j as u32), *w);
+                    }
+                }
                 let base = sync.extent().addr as u32;
                 let record = Record::Window { id: 2, alternate: false };
                 let status = base + record.offset().unwrap() as u32;

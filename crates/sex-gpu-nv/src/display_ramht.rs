@@ -27,8 +27,32 @@ pub fn linear_window_binding(
     surface: Range,
     fb_bytes: u64,
 ) -> Result<Binding, Error> {
-    if window >= 8
-        || handle == 0
+    if window >= 8 {
+        return Err(Error::Gsp("invalid display window"));
+    }
+    binding(
+        |slot| table[slot],
+        u32::from(window) + 1,
+        handle,
+        client,
+        descriptor_offset,
+        surface,
+        fb_bytes,
+        5,
+    )
+}
+
+fn binding(
+    entry_at: impl Fn(usize) -> [u32; 2],
+    user: u32,
+    handle: u32,
+    client: u32,
+    descriptor_offset: u32,
+    surface: Range,
+    fb_bytes: u64,
+    flags: u32,
+) -> Result<Binding, Error> {
+    if handle == 0
         || client == 0
         || descriptor_offset < TABLE_BYTES as u32
         || descriptor_offset % 16 != 0
@@ -43,7 +67,6 @@ pub fn linear_window_binding(
     if surface.size == 0 || surface.addr % 256 != 0 || end % 256 != 0 || end > fb_bytes {
         return Err(Error::Gsp("inexact or out-of-range display DMA extent"));
     }
-    let user = u32::from(window) + 1;
     let context = (user << 25) | (descriptor_offset << 9) | (client & 0x3fff);
     // For this limited profile, serialize only offsets and client IDs that do
     // not change each other's low bits in Nouveau's OR encoding.
@@ -61,11 +84,11 @@ pub fn linear_window_binding(
     let mut free = None;
     for probe in 0..SLOTS {
         let slot = (hash as usize + probe) % SLOTS;
-        let [old_handle, old_context] = table[slot];
+        let [old_handle, old_context] = entry_at(slot);
         if old_handle == handle && old_context >> 25 == user {
             return Err(Error::Gsp("duplicate display RAMHT binding"));
         }
-        if free.is_none() && table[slot] == [0, 0] {
+        if free.is_none() && [old_handle, old_context] == [0, 0] {
             free = Some(slot);
         }
     }
@@ -75,11 +98,80 @@ pub fn linear_window_binding(
         slot: free.ok_or(Error::Gsp("display RAMHT full"))?,
         entry: [handle, context],
         descriptor: [
-            5,
+            flags,
             start as u32,
             (start >> 32) as u32,
             limit as u32,
             (limit >> 32) as u32,
         ],
     })
+}
+
+/// Fresh private RAMHT. The first page after the table holds three 24-byte
+/// descriptors at 32-byte spacing. Only the two prior entries need a shadow.
+/// Nouveau passes no gf119_dma_v0 extension for the sync context, selecting
+/// PAGE_SP (0x40), RW (0x04), VRAM (0x01) in gv100_dmaobj_new.
+pub fn fresh_bindings(
+    window: u8,
+    image_handle: u32,
+    sync_handle: u32,
+    client: u32,
+    image: Range,
+    sync: Range,
+) -> Result<[Binding; 3], Error> {
+    let image_end = image
+        .addr
+        .checked_add(image.size)
+        .ok_or(Error::Gsp("invalid image extent"))?;
+    let sync_end = sync
+        .addr
+        .checked_add(sync.size)
+        .ok_or(Error::Gsp("invalid sync extent"))?;
+    if window >= 8
+        || sync.size != 4096
+        || sync.addr % 4096 != 0
+        || (sync.addr < image_end && image.addr < sync_end)
+    {
+        return Err(Error::Gsp("invalid display sync allocation"));
+    }
+    let user = u32::from(window) + 1;
+    let image = binding(
+        |_| [0, 0],
+        user,
+        image_handle,
+        client,
+        0x2000,
+        image,
+        image_end,
+        5,
+    )?;
+    let core = binding(
+        |i| if i == image.slot { image.entry } else { [0, 0] },
+        0,
+        sync_handle,
+        client,
+        0x2020,
+        sync,
+        sync_end,
+        0x45,
+    )?;
+    let wndw = binding(
+        |i| {
+            if i == image.slot {
+                image.entry
+            } else if i == core.slot {
+                core.entry
+            } else {
+                [0, 0]
+            }
+        },
+        user,
+        sync_handle,
+        client,
+        0x2040,
+        sync,
+        sync_end,
+        0x45,
+    )?;
+    Ok([image, core, wndw])
 }

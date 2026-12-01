@@ -39,3 +39,35 @@ fn rejects_inexact_extent_and_invalid_instance_layout() {
         );
     }
 }
+
+#[test]
+fn sync_contexts_are_channel_scoped_and_bound_to_a_separate_page() {
+    let img = Range {
+        addr: 0x80000,
+        size: 0x10000,
+    };
+    let sync = Range {
+        addr: 0x90000,
+        size: 4096,
+    };
+    let p = |i, s, r| fresh_bindings(2, i, s, 0xc1d00001, img, r);
+    let b = p(0xc1, 1, sync).unwrap(); // image hashes to slot 1, same as core sync
+    assert_eq!(b.each_ref().map(|b| b.slot), [1, 2, 193]);
+    assert_eq!(
+        b.each_ref().map(|b| b.entry),
+        [[0xc1, 0x6400001], [1, 0x404001], [1, 0x6408001]]
+    );
+    assert_eq!(b[0].descriptor, [5, 0x800, 0, 0x8ff, 0]);
+    assert_eq!(b[1].descriptor, [0x45, 0x900, 0, 0x90f, 0]);
+    assert_eq!(b[2].descriptor, b[1].descriptor);
+    assert!(p(1, 1, sync).is_err());
+    assert!(p(
+        2,
+        1,
+        Range {
+            addr: 0x80000,
+            ..sync
+        }
+    )
+    .is_err());
+}
