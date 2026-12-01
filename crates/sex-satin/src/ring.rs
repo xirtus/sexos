@@ -19,6 +19,8 @@ pub trait Channel {
     fn read_userd(&self, offset: usize) -> u32;
     /// `VOLTA_USERMODE_A.NOTIFY_CHANNEL_PENDING = token`.
     fn doorbell(&mut self, token: u32);
+    /// A failed notification may already be visible after USERD publication.
+    fn notify(&mut self, token: u32) -> bool { self.doorbell(token); true }
     /// Order preceding device-visible writes before the next publication (SFENCE for x86 WC mappings).
     fn barrier(&mut self);
 }
@@ -29,6 +31,7 @@ pub enum Error {
     Full,
     BadSize,
     InvalidSegment,
+    NotificationUncertain,
 }
 
 pub struct Ring {
@@ -88,8 +91,7 @@ impl Ring {
         c.barrier();
         c.write_userd(USERD_GP_PUT, self.put);
         c.barrier();
-        c.doorbell(self.token);
-        Ok(self.put)
+        if c.notify(self.token) { Ok(self.put) } else { Err(Error::NotificationUncertain) }
     }
 }
 
