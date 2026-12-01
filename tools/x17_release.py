@@ -20,6 +20,7 @@
 import argparse, functools, http.server, json, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time
 from pathlib import Path
 from urllib.parse import quote
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = Path.home() / 'Projects/Sex/sexwork'
@@ -122,11 +123,16 @@ def bridge(method, params, timeout=900):
 
 
 def spindle_receipts(command, timeout):
-    """Read output after the exact command echo in the current Spindle session."""
+    """Follow a unique command's exact echo across reconnects of the same boot."""
     current = state()
-    if not current.get('connected') or not current.get('session'):
+    session = current.get('session')
+    if not current.get('connected') or not session:
         raise RuntimeError('x17 is disconnected from Spindle')
-    with (TETHER / 'logs' / current['session']).open('rb') as receipts:
+    logs = TETHER / 'logs'
+    boot_line = re.compile(rb'^\[boot\.kernel_entry\] tsc=\d+\r?\n', re.M)
+    receipts = (logs / session).open('rb')
+    try:
+        boot = boot_line.search(receipts.read(8192))
         receipts.seek(0, 2)
         sent = tether('send', command, '--wait', '0')
         if sent.returncode:
@@ -138,8 +144,19 @@ def spindle_receipts(command, timeout):
             raw = receipts.readline()
             if not raw.endswith(b'\n'):
                 receipts.seek(cursor)
-                if session_name() != current['session']:
-                    raise RuntimeError('Spindle reconnected before the fetch receipt')
+                new_session = session_name()
+                if new_session and new_session != session:
+                    if boot is None:
+                        raise RuntimeError('Spindle reconnected before the fetch receipt')
+                    with (logs / new_session).open('rb') as replay:
+                        new_boot = boot_line.search(replay.read(8192))
+                    if new_boot is not None:
+                        if new_boot[0] != boot[0]:
+                            raise RuntimeError('x17 changed boot before the Spindle receipt')
+                        receipts.close()
+                        receipts = (logs / new_session).open('rb')
+                        session = new_session
+                        echoed = False
                 time.sleep(0.2)
                 continue
             line = raw.decode('utf-8', 'replace').strip()
@@ -147,12 +164,14 @@ def spindle_receipts(command, timeout):
                 echoed = True
             elif echoed:
                 yield line
+    finally:
+        receipts.close()
     raise RuntimeError('timed out waiting for the Spindle receipt')
 
 
 def fetch_program(host, port, program, timeout=300):
     destination = f'/bin/{program.name}'
-    staging = f'/bin/.sexos-ota-{program.name}'
+    staging = f'/bin/.sexos-ota-{program.name}-{uuid4().hex[:12]}'
     command = f'fetch http://{host}:{port}/programs/{quote(program.name)} {staging}'
     expected = program.stat().st_size
     for line in spindle_receipts(command, timeout):
