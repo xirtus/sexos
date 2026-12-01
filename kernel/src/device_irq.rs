@@ -347,15 +347,40 @@ fn device(r: &Record) -> crate::hal::pci::PciDevice {
 
 /// BOOT, as a restartable service is captured: remember how each of its devices is set up.
 pub fn snapshot(pd: u32) {
+    use crate::pci_flr_receipt as flr;
+    use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
+
+    let mut gpu_lease = false;
     for r in RECORDS.lock().iter_mut().flatten().filter(|r| r.pd == pd) {
         let dev = device(r);
-        for (i, at) in SAVED.iter().enumerate() { r.saved[i] = dev.read_u32(*at); }
-        let mut at = if dev.read_u32(0x04) & CAP_LIST != 0 { byte(&dev, 0x34) & !3 } else { 0 };
-        for _ in 0..48 {
-            if at < 0x40 { break; }
-            if byte(&dev, at) == 0x10 { r.pcie = at; r.devctl = [dev.read_u32(at + 8), dev.read_u32(at + 0x28)]; break; }
-            at = byte(&dev, at + 1) & !3;
+        let read = |at| dev.read_u32(at);
+        for (i, at) in SAVED.iter().enumerate() { r.saved[i] = read(*at); }
+        let pcie = flr::pcie_capability(read);
+        if let Ok(at) = pcie {
+            if let Some(control2) = at.checked_add(0x28) {
+                r.pcie = at;
+                r.devctl = [read(at + 8), read(control2)];
+            }
         }
+        if pd == GPU_PD && r.lease.slot == SLOT && r.lease.vendor == 0x10de {
+            gpu_lease = true;
+            let bdf = sex_pcipm::Bdf::new(dev.bus, dev.dev, dev.func);
+            let expected = u32::from(dev.vendor_id) | (u32::from(dev.device_id) << 16);
+            match flr::read_flr(expected, pcie, read) {
+                Ok(s) => {
+                    crate::serial_println!("[nvidia.pci.flr] pd={} slot={} at={} id={:04x}:{:04x} available=1 pcie_cap={:#x} devcap={:#010x} devsta={:#06x} flr={} transaction_pending={}",
+                        pd, SLOT, bdf, dev.vendor_id, dev.device_id, s.capability,
+                        s.device_capabilities, s.device_status, s.supported() as u8, s.transaction_pending() as u8);
+                }
+                Err(e) => {
+                    crate::serial_println!("[nvidia.pci.flr] pd={} slot={} at={} id={:04x}:{:04x} available=0 reason={} detail={:#x?}",
+                        pd, SLOT, bdf, dev.vendor_id, dev.device_id, e.reason(), e);
+                }
+            }
+        }
+    }
+    if pd == GPU_PD && !gpu_lease {
+        crate::serial_println!("[nvidia.pci.flr] pd={} slot={} available=0 reason=no_nvidia_lease", pd, SLOT);
     }
 }
 

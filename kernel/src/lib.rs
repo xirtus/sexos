@@ -75,6 +75,7 @@ pub mod pixel_pages;
 pub mod history_recovery;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod pci_bar_bounds;
+mod pci_flr_receipt;
 pub(crate) mod nic_boot;
 pub(crate) mod device_lease;
 pub mod device_irq;
