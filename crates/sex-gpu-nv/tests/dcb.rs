@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 mod common;
 use common::{vbios, w16, w32};
-use sex_gpu_nv::{dcb::DigitalPath, vbios::Vbios};
+use sex_gpu_nv::{dcb::DigitalPath, vbios::Vbios, Mmio};
 
 const DCB: usize = 0x300;
 const CON: usize = 0x500;
@@ -62,7 +62,7 @@ fn resolves_unique_internal_hpd_gpio_without_claiming_plug_state() {
     w16(&mut rom, DCB + 0x0a, gpio as u16);
     rom[CON+12] = 4; // connector HPD G (function 0x60)
     rom[gpio..gpio+9].copy_from_slice(&[0x41,4,1,5, 0x37,0x60,0,0,0]);
-    let pin = |r:&[u8]| Vbios::parse(r).unwrap().digital_topology().unwrap().paths[0].hpd_gpio;
+    let pin = |r:&[u8]| Vbios::parse(r).unwrap().digital_topology().unwrap().paths[0].hpd_gpio.map(|gpio| gpio.pin());
     assert_eq!(pin(&rom),Some(0x37));
     rom[gpio]=0x40;
     assert_eq!(pin(&rom),Some(0x17));
@@ -75,4 +75,35 @@ fn resolves_unique_internal_hpd_gpio_without_claiming_plug_state() {
     rom[gpio+2]=1;
     rom[gpio+3]=3; // incomplete GPIO entry
     assert_eq!(pin(&rom),None);
+}
+
+struct HpdMmio(u32);
+
+impl Mmio for HpdMmio {
+    fn read(&mut self, register: u32) -> u32 {
+        assert_eq!(register, 0x021200 + 0x17 * 4);
+        self.0
+    }
+
+    fn write(&mut self, _: u32, _: u32) {
+        panic!("HPD sensing must not write registers");
+    }
+}
+
+#[test]
+fn senses_hpd_using_board_polarity_and_rejects_unreadable_mmio() {
+    let gpio = 0x600;
+    let mut rom = board();
+    w16(&mut rom, DCB + 0x0a, gpio as u16);
+    rom[CON + 12] = 4;
+    for (version, stride, polarity_byte, polarity_mask) in [(0x40, 4, 3, 1 << 5), (0x41, 5, 4, 1 << 6)] {
+        rom[gpio..gpio + 9].copy_from_slice(&[version, 4, 1, stride, 0x17, 0x60, 0, 0, 0]);
+        for active_high in [false, true] {
+            rom[gpio + 4 + polarity_byte] = if active_high { polarity_mask } else { 0 };
+            let route = Vbios::parse(&rom).unwrap().digital_topology().unwrap().paths[0].hpd_gpio.unwrap();
+            assert_eq!(route.sample_ga104(&mut HpdMmio(0)).asserted, Some(!active_high));
+            assert_eq!(route.sample_ga104(&mut HpdMmio(1 << 14)).asserted, Some(active_high));
+            assert_eq!(route.sample_ga104(&mut HpdMmio(u32::MAX)).asserted, None);
+        }
+    }
 }

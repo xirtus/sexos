@@ -342,8 +342,8 @@ pub extern "C" fn _start() -> ! {
         }
     };
     report_firmware_log_puts(&mem, "init_done");
-    report_board_routes(&vbios[..report.vbios_len]);
     let session = rm_bringup(&mut bar0, &mut mem, &report, chip);
+    report_board_routes(&vbios[..report.vbios_len], chip, &mut bar0);
     iommu_snapshot("after_rm");
     #[cfg(feature = "diagnostic-gsp-reload")]
     if let Some(session) = session {
@@ -388,7 +388,7 @@ fn report_firmware_log_puts(mem: &Memory<'_>, phase: &str) {
         phase, log_put(&mem.loginit), log_put(&mem.logintr), log_put(&mem.logrm));
 }
 
-fn report_board_routes(rom: &[u8]) {
+fn report_board_routes(rom: &[u8], chip: Chip, bar0: &mut Bar0) {
     let topology = match Vbios::parse(rom).and_then(|vbios| vbios.digital_topology()) {
         Ok(topology) => topology,
         Err(e) => {
@@ -400,7 +400,21 @@ fn report_board_routes(rom: &[u8]) {
     for path in topology.paths {
         log!("[nvidia.vbios.path] index={} output={:#x} connector={} type={:#x} edid={} heads={:#x} assignment={:#x} links={:#x} hdmi={} hpd_gpio={:?}",
             path.dcb_index, path.output_type, path.connector_index, path.connector_type,
-            path.edid_port, path.possible_heads, path.assignment_mask, path.link_mask, path.hdmi_enabled as u8, path.hpd_gpio);
+            path.edid_port, path.possible_heads, path.assignment_mask, path.link_mask, path.hdmi_enabled as u8, path.hpd_gpio.map(|gpio| gpio.pin()));
+        // DCB connector type distinguishes physical HDMI from HDMI-capable DP paths.
+        if chip.chipset != 0x174 || !path.hdmi_enabled
+            || !matches!(path.connector_type, 0x60 | 0x61 | 0x63)
+        {
+            continue;
+        }
+        if let Some(gpio) = path.hpd_gpio {
+            let sample = gpio.sample_ga104(bar0);
+            log!("[nvidia.display.hdmi_hpd] path={} connector={} pin={} reg={:#x} raw={:#010x} asserted={:?}",
+                path.dcb_index, path.connector_index, gpio.pin(), sample.register, sample.raw, sample.asserted);
+        } else {
+            log!("[nvidia.display.hdmi_hpd] path={} connector={} unavailable=no_unique_internal_gpio",
+                path.dcb_index, path.connector_index);
+        }
     }
 }
 
