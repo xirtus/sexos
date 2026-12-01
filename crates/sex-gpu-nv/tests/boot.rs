@@ -36,6 +36,7 @@ struct Sim {
     /// RM objects GSP-RM holds (handle, class) and every RPC function it answered.
     display_instance: Option<u64>,
     edid_size: u32,
+    hdmi_720p: bool,
     display_ip: u32,
     objects: Vec<(u32, u32)>,
     calls: Vec<u32>,
@@ -545,7 +546,8 @@ impl Sim {
                             base[127] = 0u8.wrapping_sub(base.iter().copied().fold(0, u8::wrapping_add));
                             if self.edid_size == 384 { base[127] ^= 1; }
                             let cta = &mut p[144..272];
-                            cta[..6].copy_from_slice(&[2, 3, 6, 0, 0x41, 16]); // CTA VIC 16
+                            let vic = if self.hdmi_720p { 4 } else { 16 };
+                            cta[..6].copy_from_slice(&[2, 3, 6, 0, 0x41, vic]);
                             cta[127] = 0u8.wrapping_sub(cta.iter().copied().fold(0, u8::wrapping_add));
                         }
                         0x730250 => {
@@ -615,7 +617,13 @@ impl Sim {
                             self.lifecycle.push(cmd);
                         }
                         0x730288 => {
-                            assert_eq!(p, &sex_gpu_nv::hdmi::vic16_avi_control(8, false, false).unwrap());
+                            let (vic, checksum) = if self.hdmi_720p { (4, 0x31) } else { (16, 0x25) };
+                            let mut expected = [0; 60];
+                            expected[4] = 8;
+                            expected[8] = 1;
+                            expected[12] = 17;
+                            expected[21..29].copy_from_slice(&[0x82, 2, 13, checksum, 0x12, 0x28, 0, vic]);
+                            assert_eq!(p, &expected);
                             self.lifecycle.push(cmd);
                         }
                         _ => panic!("unexpected display control {cmd:#x}"),
@@ -794,7 +802,7 @@ fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>,
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse, fail_booter, init_status, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -870,7 +878,7 @@ fn refuses_when_wpr2_is_already_set() {
     // Without booter_unload, a stale WPR2 fails at Step::Chip with Error::Wpr2Busy.
     let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(4));
     let f = Firmware { booter_load: &bt, booter_unload: None, bootloader: &bl, gsp: &gsp };
-    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None };
+    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 4096];
     let mut z: Vec<Vec<u8>> = (0..15).map(|_| vec![]).collect();
@@ -894,7 +902,7 @@ fn unloads_stale_wpr2_and_boots() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     sim.regs.insert(regs::PFB_WPR2_ADDR_LO, 0x70000);
@@ -923,7 +931,7 @@ fn fails_when_booter_unload_leaves_wpr2_busy() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![],
         doorbells: 0, fwsec_fuse: 0, fail_booter: true, init_status: Some(0), notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
     };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -1700,8 +1708,8 @@ fn stages_scanout_ramht_after_registration_and_keeps_failed_bindings_unpublished
 #[test]
 fn assigns_and_configures_an_external_tmds_route_once() {
     use sex_gpu_nv::{display_dma::{ChannelStage, DisplayChannels}, display_vram::DisplayVram,
-                     hdmi::SinkCaps, scanout::plan_1080p60};
-    for fail in [0, 42, 43, 44] {
+                     hdmi::SinkCaps, scanout::{plan_hdmi, select_hdmi_mode, HdmiMode}};
+    for (fail, fallback) in [(0, false), (0, true), (42, false), (43, false), (44, false)] {
         let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
             let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
             let info = session.static_info(sim, time).unwrap();
@@ -1722,24 +1730,42 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                 let caps = SinkCaps { scdc: false, scrambling: false, scramble_low_rates: false };
                 let fragments = route.vic16(2, 1, 0xf, caps).unwrap();
                 assert_eq!(fragments.core[1].packet(), [0x40320, 0x202]);
-                let configured = unsafe { route.configure_vic16(&mut session, sim, time, 2, 1, 0xf, caps) };
+                sim.hdmi_720p = fallback;
+                let monitor = session.tmds_monitor(sim, time, 8).unwrap().unwrap();
+                let mode = select_hdmi_mode(&monitor).unwrap();
+                assert_eq!(mode, if fallback { HdmiMode::P720p60 } else { HdmiMode::P1080p60 });
+                let configured = unsafe {
+                    if fallback {
+                        route.configure_hdmi(&mut session, sim, time, 2, 1, 0xf, caps, mode)
+                    } else {
+                        route.configure_vic16(&mut session, sim, time, 2, 1, 0xf, caps)
+                    }
+                };
                 let calls = sim.calls.len();
                 assert!(unsafe { route.configure_vic16(&mut session, sim, time, 2, 1, 0xf, caps) }.is_err());
                 assert_eq!(sim.calls.len(), calls);
                 assert_eq!(sim.lifecycle, [0x730273, 0x730293]);
                 if fail != 43 {
                     let route = configured.unwrap();
-                    let monitor = session.tmds_monitor(sim, time, 8).unwrap().unwrap();
                     let limit = report.layout.non_wpr_heap.addr;
-                    owner.reserve_linear_scanout(&info, limit, Some(&[]), 1920, 1080).unwrap();
+                    let timing = mode.timing();
+                    owner.reserve_linear_scanout(&info, limit, Some(&[]), timing.hdisplay, timing.vdisplay).unwrap();
                     let sync_addr = owner.reserve_sync_page(&info, limit, Some(&[])).unwrap().extent().addr as u32;
                     sim.copy_dma = Some(0); // enable the simulated PRAMIN view
                     let image = unsafe { owner.bind_scanout_and_sync(sim, &mut [0; 4096], 2, 0xbeef, 0x123) }.unwrap();
-                    let plan = plan_1080p60(&monitor, 1, 2, 0xf, 0xff, image).unwrap();
-                    let wrong = plan_1080p60(&monitor, 0, 0, 0xf, 0xff, image).unwrap();
+                    let plan = plan_hdmi(&monitor, 1, 2, 0xf, 0xff, image).unwrap();
+                    let wrong = plan_hdmi(&monitor, 0, 0, 0xf, 0xff, image).unwrap();
                     let mut core = [0; 256];
                     let mut window = [0; 256];
                     assert!(wrong.encode_hdmi(&mut core, &mut window, &route).is_err());
+                    if !fallback {
+                        let mut other_monitor = monitor.clone();
+                        other_monitor.max_tmds_clock_khz = Some(100_000);
+                        other_monitor.modes.push(HdmiMode::P720p60.timing());
+                        let wrong_mode = plan_hdmi(&other_monitor, 1, 2, 0xf, 0xff, image).unwrap();
+                        assert_eq!(wrong_mode.encode_notified_hdmi(&mut core, &mut window, &route, 0x123),
+                                   Err(Error::Gsp("HDMI route has a different scanout mode")));
+                    }
                     let puts = plan.encode_hdmi(&mut core, &mut window, &route).unwrap();
                     assert_eq!((puts.owner_update, puts.core_update), (8, 42));
                     assert_eq!((r32(&core, 32), r32(&core, 36)), (0x42420, 8));
@@ -1750,6 +1776,19 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     assert!(channels.stage_notified_hdmi(sim, &plan, &route, 0).is_err());
                     let notified = plan.encode_notified_hdmi(&mut core, &mut window, &route, 0x123).unwrap();
                     assert_eq!((notified.owner_update, notified.window_update, notified.core_update), (14, 30, 52));
+                    if fallback {
+                        // Linux DRM CTA VIC 4 timing packed by Nouveau's headc57d_mode.
+                        let expected = [
+                            0x42464, 0x02ee0672, 0x42468, 0x00040027,
+                            0x4246c, 0x00180103, 0x42470, 0x02e80603,
+                            0x42474, 1, 0x42408, 0, 0x4240c, 74250000, 0x42428, 74250000,
+                            0x42430, 0x1114, 0x4244c, 0x02d00500, 0x42458, 0x02d00500,
+                            0x42404, 0xfc000040,
+                        ];
+                        assert_eq!(expected, std::array::from_fn(|i| r32(&core, 72 + 4 * i)));
+                        assert_eq!((r32(&window, 8), r32(&window, 12)), (0x40224, 0x02d00500));
+                        assert_eq!((r32(&window, 32), r32(&window, 36)), (0x40230, 80));
+                    }
                     assert_eq!((r32(&core, 0), r32(&core, 4)), (0x40208, 0x123));
                     assert_eq!((r32(&core, 32), r32(&core, 36)), (0x4021c, 0));
                     assert_eq!((r32(&core, 184), r32(&core, 188)), (0x4021c, 4));

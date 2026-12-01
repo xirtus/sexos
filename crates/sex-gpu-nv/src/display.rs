@@ -2,6 +2,7 @@
 //! Display-common inventory controls from NVIDIA 535.113.01 ctrl0073system.h
 //! and ctrl0073specific.h. Call after display instance memory is registered.
 use crate::rm::{Session, CLIENT, CONTROL_HDR, DEVICE};
+use crate::scanout::HdmiMode;
 use crate::{rd32, rd64, wr32, wr64, Clock, Error, Mmio};
 
 pub const WRITE_INST_MEM: u32 = 0x2080_0a49;
@@ -49,6 +50,7 @@ pub struct TmdsAssignment {
 pub struct ConfiguredHdmi {
     pub(crate) head: u8,
     pub(crate) display: u32,
+    pub(crate) mode: HdmiMode,
     pub(crate) core: [crate::scanout::Method; 2],
 }
 
@@ -56,6 +58,7 @@ pub struct ConfiguredHdmi {
 pub struct CompletedHdmi {
     pub(crate) head: u8,
     pub(crate) display: u32,
+    pub(crate) mode: HdmiMode,
 }
 
 impl CompletedHdmi {
@@ -72,7 +75,7 @@ impl CompletedHdmi {
         if s.active_display(m, c, u32::from(self.head))? != Some(self.display) {
             return Err(Error::Gsp("committed HDMI display is not active on its head"));
         }
-        let params = crate::hdmi::vic16_avi_control(self.display, rgb_quant_selectable, hdmi2_sink)?;
+        let params = crate::hdmi::avi_control(self.mode, self.display, rgb_quant_selectable, hdmi2_sink)?;
         s.write_display_control(m, c, crate::hdmi::SET_OD_PACKET, &params)
     }
 }
@@ -87,7 +90,7 @@ impl TmdsAssignment {
         crate::hdmi::vic16_fragments(&self.params, self.display, self.excluded, link, head, present_heads, caps)
     }
 
-    /// Apply the R535 HDMI controls in the order used by Nouveau.
+    /// Apply the R535 HDMI controls for the 1080p60 path.
     ///
     /// # Safety
     /// Keep this route exclusive in the same session and epoch. Verify the
@@ -98,15 +101,28 @@ impl TmdsAssignment {
         &mut self, s: &mut Session<'_, '_>, m: &mut impl Mmio, c: &mut impl Clock,
         link: u8, head: u8, present_heads: u8, caps: crate::hdmi::SinkCaps,
     ) -> Result<ConfiguredHdmi, Error> {
+        unsafe { self.configure_hdmi(s, m, c, link, head, present_heads, caps, HdmiMode::P1080p60) }
+    }
+
+    /// Apply the R535 HDMI controls in Nouveau's order for the selected mode.
+    ///
+    /// # Safety
+    /// Keep the route exclusive in the same session and epoch. Verify the
+    /// sink, timing, acquired link and head, and complete any required
+    /// sink-side SCDC setup. Retain the route after any failure.
+    pub unsafe fn configure_hdmi(
+        &mut self, s: &mut Session<'_, '_>, m: &mut impl Mmio, c: &mut impl Clock,
+        link: u8, head: u8, present_heads: u8, caps: crate::hdmi::SinkCaps, mode: HdmiMode,
+    ) -> Result<ConfiguredHdmi, Error> {
         if self.configuration_attempted {
             return Err(Error::Gsp("HDMI configuration already attempted"));
         }
-        let fragments = self.vic16(link, head, present_heads, caps)?;
+        let fragments = crate::hdmi::single_link_fragments(&self.params, self.display, self.excluded, link, head, present_heads, caps)?;
         self.configuration_attempted = true;
         for (cmd, params) in fragments.controls {
             s.write_display_control(m, c, cmd, &params)?;
         }
-        Ok(ConfiguredHdmi { head, display: self.display, core: fragments.core })
+        Ok(ConfiguredHdmi { head, display: self.display, mode, core: fragments.core })
     }
 }
 

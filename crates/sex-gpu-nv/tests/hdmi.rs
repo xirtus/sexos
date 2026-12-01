@@ -69,17 +69,19 @@ fn avi_vic16_checksum_and_od_packet_abi() {
 
 #[test]
 fn vic16_respects_the_edid_tmds_limit() {
-    use sex_gpu_nv::scanout::{plan_1080p60, LinearImage};
+    use sex_gpu_nv::scanout::{plan_1080p60, select_hdmi_mode, HdmiMode, LinearImage};
     use sex_gpu_nv::Error;
     use sex_kms::edid::{Edid, HEADER};
 
-    let fixture = |blocks: &[u8]| {
+    let fixture = |vics: &[u8], blocks: &[u8]| {
         let mut bytes = [0u8; 256];
         bytes[..8].copy_from_slice(&HEADER);
         bytes[18..21].copy_from_slice(&[1, 4, 0x80]);
         bytes[126] = 1;
-        bytes[128..134].copy_from_slice(&[2, 3, (6 + blocks.len()) as u8, 0, 0x41, 16]);
-        bytes[134..134 + blocks.len()].copy_from_slice(blocks);
+        let blocks_start = 133 + vics.len();
+        bytes[128..133].copy_from_slice(&[2, 3, (5 + vics.len() + blocks.len()) as u8, 0, 0x40 | vics.len() as u8]);
+        bytes[133..blocks_start].copy_from_slice(vics);
+        bytes[blocks_start..blocks_start + blocks.len()].copy_from_slice(blocks);
         for block in bytes.chunks_exact_mut(128) {
             block[127] = 0u8.wrapping_sub(block[..127].iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)));
         }
@@ -90,7 +92,7 @@ fn vic16_respects_the_edid_tmds_limit() {
     let legacy = |rate| [0x67, 0x03, 0x0c, 0, 0, 0, 0, rate];
 
     for (rate, max) in [(0, None), (29, Some(145_000)), (30, Some(150_000))] {
-        let edid = fixture(&legacy(rate));
+        let edid = fixture(&[16], &legacy(rate));
         assert_eq!(edid.max_tmds_clock_khz, max);
         if rate == 29 {
             assert_eq!(plan(&edid).err(), Some(Error::Gsp("1080p60 exceeds sink TMDS clock limit")));
@@ -102,11 +104,21 @@ fn vic16_respects_the_edid_tmds_limit() {
     let forum_vsdb = [0x67, 0xd8, 0x5d, 0xc4, 1, 120, 0x80, 0];
     let forum_scdb = [0xe7, 0x79, 0, 0, 1, 120, 0x80, 0];
     for forum in [forum_vsdb, forum_scdb] {
-        let edid = fixture(&[forum, legacy(29)].concat());
+        let edid = fixture(&[16], &[forum, legacy(29)].concat());
         assert_eq!(edid.max_tmds_clock_khz, Some(600_000));
         assert!(plan(&edid).is_ok());
     }
 
     // An HDMI VSDB that overruns the collection cannot declare a limit.
-    assert_eq!(fixture(&[0x68, 0x03, 0x0c, 0, 0, 0, 0, 29]).max_tmds_clock_khz, None);
+    assert_eq!(fixture(&[16], &[0x68, 0x03, 0x0c, 0, 0, 0, 0, 29]).max_tmds_clock_khz, None);
+
+    for (vics, rate, expected) in [
+        (&[4, 16][..], 30, Some(HdmiMode::P1080p60)),
+        (&[16, 4][..], 29, Some(HdmiMode::P720p60)),
+        (&[4][..], 15, Some(HdmiMode::P720p60)),
+        (&[16, 4][..], 14, None),
+        (&[16][..], 29, None),
+    ] {
+        assert_eq!(select_hdmi_mode(&fixture(vics, &legacy(rate))).ok(), expected);
+    }
 }

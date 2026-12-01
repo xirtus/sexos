@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Offline GA104 C67D/C67E method planning for one unscaled, linear XRGB8888
-//! window at CTA VIC 16. No channel submission, link changes, or memory access.
-use sex_kms::{edid::Edid, mode::cta_vic};
+//! window at CTA VIC 16 or 4. No channel submission, link changes, or memory access.
+use sex_kms::{edid::Edid, mode::{cta_vic, Mode}};
 use crate::Error;
 
 /// A channel method byte offset and its data dword, not BAR0 MMIO.
@@ -23,6 +23,35 @@ pub struct LinearImage {
     pub pitch_bytes: u32,
 }
 
+/// Progressive 16:9 RGB 8-bpc modes supported by the HDMI commit path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HdmiMode {
+    P1080p60 = 16,
+    P720p60 = 4,
+}
+
+impl HdmiMode {
+    pub fn timing(self) -> Mode { cta_vic(self as u8).unwrap() }
+
+    fn advertised(self, edid: &Edid) -> bool {
+        let timing = self.timing();
+        edid.digital && edid.modes.iter().any(|mode| mode.same_timing(&timing))
+    }
+
+    fn fits_tmds(self, edid: &Edid) -> bool {
+        // For RGB 8 bpc the TMDS character rate equals the pixel clock.
+        edid.max_tmds_clock_khz.is_none_or(|max| self.timing().clock_khz <= max)
+    }
+}
+
+/// Prefer 1080p60, then try 720p60 if the sink advertises it and can carry it.
+/// Select before allocating and drawing the unscaled framebuffer.
+pub fn select_hdmi_mode(edid: &Edid) -> Result<HdmiMode, Error> {
+    [HdmiMode::P1080p60, HdmiMode::P720p60].into_iter()
+        .find(|mode| mode.advertised(edid) && mode.fits_tmds(edid))
+        .ok_or(Error::Gsp("digital monitor has no supported HDMI scanout mode"))
+}
+
 /// The owner update is committed independently and must complete before the
 /// interlocked window/core updates. A live commit also arranges notifier
 /// completion, color/composition state, and the HDMI output.
@@ -30,6 +59,7 @@ pub struct LinearImage {
 pub struct ScanoutPlan {
     pub(crate) window: u8,
     head: u8,
+    mode: HdmiMode,
     pub owner_update: [Method; 4],
     pub core_setup: [Method; 12],
     pub window_setup: [Method; 10],
@@ -47,6 +77,8 @@ pub struct ScanoutPuts {
 }
 
 impl ScanoutPlan {
+    pub fn mode(&self) -> HdmiMode { self.mode }
+
     /// Stage little-endian method words for the two channels together.
     /// Check both capacities before writing either page.
     pub fn encode(&self, core: &mut [u8], window: &mut [u8]) -> Result<ScanoutPuts, Error> {
@@ -56,7 +88,7 @@ impl ScanoutPlan {
     /// Include the confirmed HDMI route on the head this scanout targets.
     pub fn encode_hdmi(&self, core: &mut [u8], window: &mut [u8], route: &crate::display::ConfiguredHdmi)
         -> Result<ScanoutPuts, Error> {
-        if self.head != route.head { return Err(Error::Gsp("HDMI route is on a different head")); }
+        self.check_hdmi_route(route)?;
         self.encode_route(core, window, &route.core, None)
     }
 
@@ -66,8 +98,14 @@ impl ScanoutPlan {
     pub fn encode_notified_hdmi(
         &self, core: &mut [u8], window: &mut [u8], route: &crate::display::ConfiguredHdmi, sync: u32,
     ) -> Result<ScanoutPuts, Error> {
-        if self.head != route.head { return Err(Error::Gsp("HDMI route is on a different head")); }
+        self.check_hdmi_route(route)?;
         self.encode_route(core, window, &route.core, Some(sync))
+    }
+
+    fn check_hdmi_route(&self, route: &crate::display::ConfiguredHdmi) -> Result<(), Error> {
+        if self.head != route.head { return Err(Error::Gsp("HDMI route is on a different head")); }
+        if self.mode != route.mode { return Err(Error::Gsp("HDMI route has a different scanout mode")); }
+        Ok(())
     }
 
     fn encode_route(&self, core: &mut [u8], window: &mut [u8], route: &[Method], sync: Option<u32>)
@@ -120,14 +158,27 @@ fn pair(x: u16, y: u16) -> u32 { u32::from(x) | (u32::from(y) << 16) }
 pub fn plan_1080p60(edid: &Edid, head: u8, window: u8, present_heads: u8, present_windows: u32,
     image: LinearImage) -> Result<ScanoutPlan, Error>
 {
-    let timing = cta_vic(16).unwrap();
-    if !edid.digital || !edid.modes.iter().any(|m| m.same_timing(&timing)) {
+    let mode = HdmiMode::P1080p60;
+    if !mode.advertised(edid) {
         return Err(Error::Gsp("digital monitor does not advertise 1080p60"));
     }
-    // The fixed RGB 8-bpc stream has one TMDS character per pixel.
-    if edid.max_tmds_clock_khz.is_some_and(|max| timing.clock_khz > max) {
+    if !mode.fits_tmds(edid) {
         return Err(Error::Gsp("1080p60 exceeds sink TMDS clock limit"));
     }
+    plan_mode(mode, head, window, present_heads, present_windows, image)
+}
+
+/// Build the unscaled packet for the highest-priority supported HDMI mode.
+pub fn plan_hdmi(edid: &Edid, head: u8, window: u8, present_heads: u8, present_windows: u32,
+    image: LinearImage) -> Result<ScanoutPlan, Error>
+{
+    plan_mode(select_hdmi_mode(edid)?, head, window, present_heads, present_windows, image)
+}
+
+fn plan_mode(mode: HdmiMode, head: u8, window: u8, present_heads: u8, present_windows: u32,
+    image: LinearImage) -> Result<ScanoutPlan, Error>
+{
+    let timing = mode.timing();
     if window >= 8 || window / 2 != head || present_heads & (1 << head) == 0
         || present_windows & (1 << window) == 0 {
         return Err(Error::Gsp("GA104 window/head assignment unavailable"));
@@ -153,6 +204,7 @@ pub fn plan_1080p60(edid: &Edid, head: u8, window: u8, present_heads: u8, presen
     Ok(ScanoutPlan {
         window,
         head,
+        mode,
         owner_update: [
             // Nouveau completes the ownership update with no window interlock.
             Method(0x1000 + window_offset, u32::from(head)),

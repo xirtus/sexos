@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! R535 single-link TMDS fragments for an exclusively acquired, initially
-//! unbound SOR and one CTA VIC 16 RGB 8-bpc sink. No I/O or channel submission.
-use crate::{scanout::Method, sor, wr32, Error};
+//! unbound SOR and a progressive RGB 8-bpc sink. No I/O or channel submission.
+use crate::{scanout::{HdmiMode, Method}, sor, wr32, Error};
 
 pub const SET_HDMI_ENABLE: u32 = 0x730273;
 pub const SET_HDMI_SINK_CAPS: u32 = 0x730293;
@@ -22,9 +22,21 @@ pub struct HdmiFragments {
 
 /// Assignment params must come from a successful correlated nonzero-ID
 /// DFP_ASSIGN_SOR. Supply the acquired link, current head presence, and sink
-/// capabilities from the same connection. The caller verifies VIC 16, HDMI
+/// capabilities from the same connection. The caller verifies timing, HDMI
 /// sink identity and exclusive ownership separately.
 pub fn vic16_fragments(
+    assignment: &[u8],
+    display: u32,
+    excluded: u8,
+    link: u8,
+    head: u8,
+    present_heads: u8,
+    caps: SinkCaps,
+) -> Result<HdmiFragments, Error> {
+    single_link_fragments(assignment, display, excluded, link, head, present_heads, caps)
+}
+
+pub(crate) fn single_link_fragments(
     assignment: &[u8],
     display: u32,
     excluded: u8,
@@ -72,26 +84,31 @@ pub fn vic16_fragments(
 
 pub const SET_OD_PACKET: u32 = 0x730288;
 
-/// AVI v2 for an initial, progressive 2D VIC 16 mode with RGB888. This matches
+/// AVI v2 for an initial, progressive 16:9 CTA mode with RGB888. This matches
 /// Nouveau's full RGB range request and DRM's sink-dependent Q/YQ fields.
 /// The caller must establish the two capabilities from the connected sink.
-/// A fresh VIC 16 stream requires no HDMI-VIC or stereo vendor packet.
-pub fn vic16_avi(rgb_quant_selectable: bool, hdmi2_sink: bool) -> [u8; 17] {
+/// These CTA modes require no HDMI-VIC or stereo vendor packet.
+fn avi(mode: HdmiMode, rgb_quant_selectable: bool, hdmi2_sink: bool) -> [u8; 17] {
     let mut packet = [0u8; 17];
     packet[..3].copy_from_slice(&[0x82, 2, 13]);
     packet[4] = 0x12; // active-format information present, underscan, RGB
     packet[5] = 0x28; // 16:9, active aspect same as picture
     packet[6] = if rgb_quant_selectable { 2 << 2 } else { 0 };
-    packet[7] = 16;
+    packet[7] = mode as u8;
     packet[8] = u8::from(hdmi2_sink) << 6;
     packet[3] = 0u8.wrapping_sub(packet.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)));
     packet
 }
 
+pub fn vic16_avi(rgb_quant_selectable: bool, hdmi2_sink: bool) -> [u8; 17] {
+    avi(HdmiMode::P1080p60, rgb_quant_selectable, hdmi2_sink)
+}
+
 /// NV0073_CTRL_SPECIFIC_SET_OD_PACKET_PARAMS for an already active display.
 /// R535 documents AVI after modeset and before GCP AVMute disable. Use the
 /// active head derived from displayId, continuous transmission at VBLANK.
-pub fn vic16_avi_control(
+pub(crate) fn avi_control(
+    mode: HdmiMode,
     display: u32,
     rgb_quant_selectable: bool,
     hdmi2_sink: bool,
@@ -99,11 +116,19 @@ pub fn vic16_avi_control(
     if !display.is_power_of_two() {
         return Err(Error::Gsp("expected a single active HDMI display"));
     }
-    let packet = vic16_avi(rgb_quant_selectable, hdmi2_sink);
+    let packet = avi(mode, rgb_quant_selectable, hdmi2_sink);
     let mut params = [0u8; 60];
     wr32(&mut params, 4, display);
     wr32(&mut params, 8, 1);
     wr32(&mut params, 12, packet.len() as u32);
     params[21..21 + packet.len()].copy_from_slice(&packet);
     Ok(params)
+}
+
+pub fn vic16_avi_control(
+    display: u32,
+    rgb_quant_selectable: bool,
+    hdmi2_sink: bool,
+) -> Result<[u8; 60], Error> {
+    avi_control(HdmiMode::P1080p60, display, rgb_quant_selectable, hdmi2_sink)
 }
