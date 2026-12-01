@@ -41,6 +41,14 @@ pub struct TmdsAssignment {
     excluded: u8,
     sor: u8,
     params: [u8; crate::sor::PARAM_BYTES],
+    configuration_attempted: bool,
+}
+
+/// Route methods whose HDMI controls received success receipts from RM.
+/// An HDMI infoframe and a completed display commit are still required.
+pub struct ConfiguredHdmi {
+    pub(crate) head: u8,
+    pub(crate) core: [crate::scanout::Method; 2],
 }
 
 impl TmdsAssignment {
@@ -51,6 +59,39 @@ impl TmdsAssignment {
         -> Result<crate::hdmi::HdmiFragments, Error>
     {
         crate::hdmi::vic16_fragments(&self.params, self.display, self.excluded, link, head, present_heads, caps)
+    }
+
+    /// Apply the R535 HDMI controls in the order used by Nouveau.
+    ///
+    /// # Safety
+    /// Keep this route exclusive in the same session and epoch. Verify the
+    /// sink's 1080p60 support, acquired link and head, and complete any
+    /// required sink-side SCDC setup before calling. An error retains the
+    /// route and must not be followed by another configuration attempt.
+    pub unsafe fn configure_vic16(
+        &mut self, s: &mut Session<'_, '_>, m: &mut impl Mmio, c: &mut impl Clock,
+        link: u8, head: u8, present_heads: u8, caps: crate::hdmi::SinkCaps,
+    ) -> Result<ConfiguredHdmi, Error> {
+        if self.configuration_attempted {
+            return Err(Error::Gsp("HDMI configuration already attempted"));
+        }
+        let fragments = self.vic16(link, head, present_heads, caps)?;
+        self.configuration_attempted = true;
+        for (cmd, params) in fragments.controls {
+            let mut req = [0; CONTROL_HDR + 12];
+            crate::rm::control_request(&mut req, CLIENT, DISPLAY_COMMON, cmd, &params);
+            let reply = s.call(m, c, crate::rm::FN_GSP_RM_CONTROL, &req)?;
+            if reply.len() < CONTROL_HDR || reply[..12] != req[..12] {
+                return Err(Error::Gsp("uncorrelated HDMI control reply"));
+            }
+            let status = rd32(reply, 12).unwrap();
+            if status != 0 { return Err(Error::Rm { what: cmd, status }); }
+            let size = rd32(reply, 16).unwrap();
+            if !matches!((reply.len() - CONTROL_HDR, size), (0, 0 | 12) | (12, 12)) {
+                return Err(Error::Gsp("invalid HDMI control response length"));
+            }
+        }
+        Ok(ConfiguredHdmi { head, core: fragments.core })
     }
 }
 
@@ -116,7 +157,7 @@ impl crate::display_vram::DisplayVram {
         i.tmds_attempted = true;
         let params = session.sor_control(m, c, &request)?;
         let sor = sor::assigned_external(&params, display, excluded)?;
-        Ok(TmdsAssignment { display, excluded, sor, params })
+        Ok(TmdsAssignment { display, excluded, sor, params, configuration_attempted: false })
     }
 }
 

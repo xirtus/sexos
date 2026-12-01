@@ -29,6 +29,7 @@ pub struct LinearImage {
 #[derive(Debug)]
 pub struct ScanoutPlan {
     pub(crate) window: u8,
+    head: u8,
     pub owner_update: [Method; 4],
     pub core_setup: [Method; 12],
     pub window_setup: [Method; 10],
@@ -49,9 +50,21 @@ impl ScanoutPlan {
     /// Stage little-endian method words for the two channels together.
     /// Check both capacities before writing either page.
     pub fn encode(&self, core: &mut [u8], window: &mut [u8]) -> Result<ScanoutPuts, Error> {
+        self.encode_route(core, window, &[])
+    }
+
+    /// Include the confirmed HDMI route on the head this scanout targets.
+    pub fn encode_hdmi(&self, core: &mut [u8], window: &mut [u8], route: &crate::display::ConfiguredHdmi)
+        -> Result<ScanoutPuts, Error> {
+        if self.head != route.head { return Err(Error::Gsp("HDMI route is on a different head")); }
+        self.encode_route(core, window, &route.core)
+    }
+
+    fn encode_route(&self, core: &mut [u8], window: &mut [u8], route: &[Method]) -> Result<ScanoutPuts, Error> {
         const METHOD_BYTES: usize = 8;
         let owner_update = self.owner_update.len() * METHOD_BYTES;
-        let core_setup = owner_update + self.core_setup.len() * METHOD_BYTES;
+        let route_end = owner_update + route.len() * METHOD_BYTES;
+        let core_setup = route_end + self.core_setup.len() * METHOD_BYTES;
         let window_setup = self.window_setup.len() * METHOD_BYTES;
         let core_update = core_setup + self.core_update.len() * METHOD_BYTES;
         let window_update = window_setup + self.window_update.len() * METHOD_BYTES;
@@ -66,7 +79,8 @@ impl ScanoutPlan {
             }
         };
         write(core, &self.owner_update);
-        write(&mut core[owner_update..], &self.core_setup);
+        write(&mut core[owner_update..], route);
+        write(&mut core[route_end..], &self.core_setup);
         write(&mut core[core_setup..], &self.core_update);
         write(window, &self.window_setup);
         write(&mut window[window_setup..], &self.window_update);
@@ -108,6 +122,7 @@ pub fn plan_1080p60(edid: &Edid, head: u8, window: u8, present_heads: u8, presen
     let clock_hz = timing.clock_khz * 1000;
     Ok(ScanoutPlan {
         window,
+        head,
         owner_update: [
             // Nouveau completes the ownership update with no window interlock.
             Method(0x1000 + window_offset, u32::from(head)),

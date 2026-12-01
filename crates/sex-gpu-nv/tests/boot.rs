@@ -589,9 +589,14 @@ impl Sim {
                             let connected = r32(p, 8) & 8;
                             w32(p, 8, connected);
                         }
+                        0x730273 | 0x730293 => {
+                            assert_eq!(p.len(), 12);
+                            assert_eq!((r32(p, 0), r32(p, 4), r32(p, 8)), (0, 8, u32::from(cmd == 0x730273)));
+                            self.lifecycle.push(cmd);
+                        }
                         _ => panic!("unexpected display control {cmd:#x}"),
                     }
-                    0
+                    if cmd == 0x730293 && self.fail_step == 43 { 0x56 } else { 0 }
                 } else { 0x22 }; // NV_ERR_NOT_SUPPORTED
                 w32(&mut body, 12, status);
                 self.gsp_send(function, &body);
@@ -1619,9 +1624,9 @@ fn stages_scanout_ramht_after_registration_and_keeps_failed_bindings_unpublished
 }
 
 #[test]
-fn assigns_an_external_tmds_route_once_and_rejects_a_shared_reply() {
-    use sex_gpu_nv::{display_vram::DisplayVram, hdmi::SinkCaps};
-    for fail in [0, 42] {
+fn assigns_and_configures_an_external_tmds_route_once() {
+    use sex_gpu_nv::{display_dma::DisplayChannels, display_vram::DisplayVram, hdmi::SinkCaps, scanout::{plan_1080p60, LinearImage}};
+    for fail in [0, 42, 43] {
         let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
             let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
             let info = session.static_info(sim, time).unwrap();
@@ -1636,12 +1641,37 @@ fn assigns_an_external_tmds_route_once_and_rejects_a_shared_reply() {
             let calls = sim.calls.len();
             assert!(unsafe { owner.assign_tmds(&mut session, sim, time, 8, 1) }.is_err());
             assert_eq!(sim.calls.len(), calls);
-            if fail == 0 {
-                let route = result.unwrap();
+            if fail != 42 {
+                let mut route = result.unwrap();
                 assert_eq!(route.sor(), 1);
                 let caps = SinkCaps { scdc: false, scrambling: false, scramble_low_rates: false };
                 let fragments = route.vic16(2, 1, 0xf, caps).unwrap();
                 assert_eq!(fragments.core[1].packet(), [0x40320, 0x202]);
+                let configured = unsafe { route.configure_vic16(&mut session, sim, time, 2, 1, 0xf, caps) };
+                let calls = sim.calls.len();
+                assert!(unsafe { route.configure_vic16(&mut session, sim, time, 2, 1, 0xf, caps) }.is_err());
+                assert_eq!(sim.calls.len(), calls);
+                assert_eq!(sim.lifecycle, [0x730273, 0x730293]);
+                if fail == 0 {
+                    let route = configured.unwrap();
+                    let monitor = session.tmds_monitor(sim, time, 8).unwrap().unwrap();
+                    let image = LinearImage { context: 0xbeef, offset: 0, allocation_bytes: 7680 * 1080, pitch_bytes: 7680 };
+                    let plan = plan_1080p60(&monitor, 1, 2, 0xf, 0xff, image).unwrap();
+                    let wrong = plan_1080p60(&monitor, 0, 0, 0xf, 0xff, image).unwrap();
+                    let mut core = [0; 256];
+                    let mut window = [0; 256];
+                    assert!(wrong.encode_hdmi(&mut core, &mut window, &route).is_err());
+                    let puts = plan.encode_hdmi(&mut core, &mut window, &route).unwrap();
+                    assert_eq!((puts.owner_update, puts.core_update), (32, 168));
+                    assert_eq!((r32(&core, 32), r32(&core, 36)), (0x42420, 8));
+                    assert_eq!((r32(&core, 40), r32(&core, 44)), (0x40320, 0x202));
+                    let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
+                    let mut channels = DisplayChannels::reserve(&mut owner, 2, 4, page(0x8000), page(0x9000)).unwrap();
+                    unsafe { channels.open(&mut session, sim, time, &info) }.unwrap();
+                    assert_eq!(channels.stage_hdmi(&plan, &route), Ok(puts));
+                } else {
+                    assert!(matches!(configured, Err(Error::Rm { what: 0x730293, status: 0x56 })));
+                }
             } else {
                 assert!(matches!(result, Err(Error::Gsp("shared, reserved or excluded SOR"))));
             }

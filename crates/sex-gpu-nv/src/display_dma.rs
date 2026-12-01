@@ -222,11 +222,24 @@ impl DisplayChannels {
     /// Write a one-shot scanout packet into the two freshly opened, empty
     /// channels' coherent pages. This leaves their PUT registers unchanged.
     pub fn stage_scanout(&mut self, plan: &crate::scanout::ScanoutPlan) -> Result<crate::scanout::ScanoutPuts, Error> {
+        self.stage_plan(plan, None)
+    }
+
+    pub fn stage_hdmi(&mut self, plan: &crate::scanout::ScanoutPlan, route: &crate::display::ConfiguredHdmi)
+        -> Result<crate::scanout::ScanoutPuts, Error> {
+        self.stage_plan(plan, Some(route))
+    }
+
+    fn stage_plan(&mut self, plan: &crate::scanout::ScanoutPlan, route: Option<&crate::display::ConfiguredHdmi>)
+        -> Result<crate::scanout::ScanoutPuts, Error> {
         if self.stage != ChannelStage::Open || self.window != plan.window {
             return Err(Error::Gsp("scanout plan does not match a fresh display channel"));
         }
         let [core, window] = &mut self.pages;
-        let puts = plan.encode(core.cpu, window.cpu)?;
+        let puts = match route {
+            Some(route) => plan.encode_hdmi(core.cpu, window.cpu, route)?,
+            None => plan.encode(core.cpu, window.cpu)?,
+        };
         self.stage = ChannelStage::Staged;
         Ok(puts)
     }
