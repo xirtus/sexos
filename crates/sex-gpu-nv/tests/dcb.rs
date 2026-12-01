@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+mod common;
+use common::{vbios, w16, w32};
+use sex_gpu_nv::{dcb::DigitalPath, vbios::Vbios};
+
+const DCB: usize = 0x300;
+const CON: usize = 0x500;
+const OUT: usize = DCB + 0x20;
+
+fn board() -> Vec<u8> {
+    let mut rom = vbios();
+    w16(&mut rom, 0x36, DCB as u16);
+    rom[DCB..DCB+4].copy_from_slice(&[0x41, 0x20, 6, 8]);
+    w32(&mut rom, DCB+6, 0x4edc_bdcb);
+    w16(&mut rom, DCB+0x14, CON as u16);
+    rom[CON..CON+5].copy_from_slice(&[0x40, 5, 2, 4, 0]);
+    rom[CON+5] = 0x47;
+    rom[CON+9] = 0x61;
+    w32(&mut rom, OUT, 0x0400_1f72);
+    w32(&mut rom, OUT+4, (1 << 17) | (2 << 4));
+    w32(&mut rom, OUT+8, 0xf);
+    w32(&mut rom, OUT+16, 0x0400_1f76);
+    w32(&mut rom, OUT+24, (1 << 28) | 0xf002); // virtual
+    w32(&mut rom, OUT+32, 0xe);
+    w32(&mut rom, OUT+40, 0xf002); // unreachable after EOL
+    rom
+}
+
+#[test]
+fn preserves_shared_connector_paths_and_versioned_assignment() {
+    let mut rom = board();
+    for version in [0x40, 0x41] {
+        rom[DCB] = version;
+        let topo = Vbios::parse(&rom).unwrap().digital_topology().unwrap();
+        assert_eq!(topo.dcb_version, version);
+        assert_eq!(topo.paths.len(), 2);
+        assert_eq!(topo.paths[0], DigitalPath { dcb_index: 0, output_type: 2, connector_index: 1,
+            connector_type: 0x61, edid_port: 7, possible_heads: 15, assignment_mask: 4,
+            link_mask: 2, hdmi_enabled: true });
+        assert_eq!((topo.paths[1].dcb_index, topo.paths[1].output_type, topo.paths[1].connector_index), (2, 6, 1));
+    }
+}
+
+#[test]
+fn rejects_malformed_tables_without_reading_the_following_pci_image() {
+    for (offset, byte) in [(DCB, 0x42), (DCB+1, 8), (DCB+3, 7), (DCB+6, 0),
+                           (CON, 0), (CON+1, 0), (CON+3, 1), (OUT+17, 0xff)] {
+        let mut rom = board();
+        rom[offset] = byte;
+        assert!(Vbios::parse(&rom).unwrap().digital_topology().is_err());
+    }
+    let mut rom = board();
+    w16(&mut rom, DCB+0x14, 0xffb);
+    rom[0xffb..0x1000].copy_from_slice(&[0x40, 5, 1, 4, 0]);
+    assert!(Vbios::parse(&rom).unwrap().digital_topology().is_err());
+}
