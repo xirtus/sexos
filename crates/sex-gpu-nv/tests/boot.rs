@@ -713,6 +713,8 @@ impl Sim {
                             assert_eq!((r32(p, 0), r32(p, 4), r32(p, 12)), (0, 0, 0));
                             let connected = if self.fail_step == 205 { 0 } else { r32(p, 8) & 8 };
                             w32(p, 8, connected);
+                            if self.fail_step == 206 { w32(p, 0, 1); }
+                            if self.fail_step == 207 { w32(p, 8, connected | 16); }
                         }
                         0x730273 | 0x730293 => {
                             assert_eq!(p.len(), 12);
@@ -1289,6 +1291,11 @@ fn queries_display_common_over_the_rm_queues() {
                                      Connector { index: 7, kind: 0x46, location: 1 }]);
         assert!(s.display_connected(sim, t, 8).unwrap());
         assert!(!s.display_connected(sim, t, 1 << 31).unwrap());
+        for step in [206, 207] {
+            sim.fail_step = step;
+            assert_eq!(s.tmds_monitor(sim, t, 8).unwrap_err(), Error::Gsp("uncorrelated display connection state"));
+        }
+        sim.fail_step = 0;
         assert!(s.connector_data(sim, t, 1 << 31).is_err());
         let monitor = s.tmds_monitor(sim, t, 8).unwrap().unwrap();
         assert_eq!((monitor.vendor_str(), monitor.product, monitor.name.as_str()), ("DEL", 0x1234, "Test Monitor"));

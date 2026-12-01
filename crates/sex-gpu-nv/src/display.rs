@@ -382,7 +382,13 @@ impl Session<'_, '_> {
     pub fn display_connected(&mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32) -> Result<bool, Error> {
         let params = display_params::<16>(id, 8)?;
         let reply = self.control(m, c, CLIENT, DISPLAY_COMMON, GET_CONNECT_STATE, &params)?;
-        Ok(rd32(reply, 8).unwrap() & id != 0)
+        let connected = rd32(reply, 8).unwrap();
+        // R535 returns a subset of the requested mask and preserves the
+        // subdevice and detection flags.
+        if reply[..8] != params[..8] || connected & !id != 0 {
+            return Err(Error::Gsp("uncorrelated display connection state"));
+        }
+        Ok(connected == id)
     }
 
     /// Query a TMDS/HDMI display ID. A disconnected output has no EDID.
