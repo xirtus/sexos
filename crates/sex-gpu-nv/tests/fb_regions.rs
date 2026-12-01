@@ -155,3 +155,45 @@ fn copy_batch_requires_one_complete_region_below_fb_and_firmware() {
     assert!(owner.reserve_copy_batch(&info, 0x27fff, Some(&[])).is_err());
     assert_eq!(owner.reserve_copy_batch(&info, 0x28000, Some(&[])).unwrap().addr, 0x20000);
 }
+
+#[test]
+fn reserves_and_binds_scanout_without_overlapping_copy_or_inherited_buffers() {
+    use sex_gpu_nv::{display_ramht::{linear_window_binding, SLOTS}, display_vram::DisplayVram, layout::Range};
+    // Region map reported by the x17's v75 native R535 boot.
+    let mut bytes = reply(&[
+        (0, 0x207ffff, 0x2080000, false, false),
+        (0x2080000, 0x1f28dffff, 0, true, false),
+        (0x1f28e0000, 0x1f598ffff, 0x30b0000, true, false),
+        (0x1f5990000, 0x1f59fffff, 0x70000, false, false),
+        (0x1f5a00000, 0x1ffffffff, 0xa600000, false, false),
+    ]);
+    for index in [1, 2] { bytes[848 + index * 48 + 28] = 1; }
+    bytes[1752..1760].copy_from_slice(&(8u64 << 30).to_le_bytes());
+    let info = StaticInfo::parse(&bytes).unwrap();
+    let inherited = [Range { addr: 0x2080000, size: 0x18000 }];
+    let live = Some(inherited.as_slice());
+    let firmware = 0x1f5a00000;
+    for scanout_first in [false, true] {
+        let mut owner = DisplayVram::default();
+        let reserve_scanout = |owner: &mut DisplayVram| {
+            let surface = owner.reserve_linear_scanout(&info, firmware, live, 1920, 1080).unwrap();
+            let extent = surface.extent();
+            let image = surface.image(0xbeef);
+            assert_eq!((image.context, image.offset, image.pitch_bytes), (0xbeef, 0, 7680));
+            assert_eq!(image.allocation_bytes, 0x7f0000);
+            let binding = linear_window_binding(&[[0; 2]; SLOTS], 2, 0xbeef, 1, 0x2000, extent, info.fb_length).unwrap();
+            assert_eq!(binding.descriptor[1], (extent.addr >> 8) as u32);
+            assert_eq!(binding.descriptor[3], ((extent.end() - 1) >> 8) as u32);
+            extent
+        };
+        assert!(owner.reserve_linear_scanout(&info, firmware, None, 1920, 1080).is_err());
+        let scanout = scanout_first.then(|| reserve_scanout(&mut owner));
+        let inst = owner.reserve_instance(&info, firmware, live).unwrap().extent();
+        let copy = owner.reserve_copy_batch(&info, firmware, live).unwrap();
+        let scanout = scanout.unwrap_or_else(|| reserve_scanout(&mut owner));
+        assert!(owner.reserve_linear_scanout(&info, firmware, live, 1920, 1080).is_err());
+        for exclusion in [inherited[0], inst, copy] {
+            assert!(scanout.end() <= exclusion.addr || exclusion.end() <= scanout.addr);
+        }
+    }
+}
