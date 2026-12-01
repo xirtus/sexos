@@ -48,6 +48,7 @@ pub mod layout;
 pub mod libos;
 pub mod msgq;
 pub mod pack;
+pub mod pde;
 pub mod radix3;
 pub mod regs;
 pub mod rm;
