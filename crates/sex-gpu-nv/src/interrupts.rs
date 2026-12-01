@@ -37,6 +37,36 @@ pub struct Ga104GspRoute {
     pub pmc_intr_mask: u32,
 }
 
+const VFN: u32 = 0x00b8_0000;
+const STATUS_TOP: u32 = VFN + 0x1600;
+const STATUS_LEAVES: u32 = VFN + 0x1000;
+const REARM_TOP: u32 = VFN + 0x1608;
+const UNARM_TOP: u32 = VFN + 0x1610;
+const TOP_GROUPS: u32 = 0xf;
+const MSI_REARM: u32 = 0x0008_8704;
+const IRQ_MESSAGE: u32 = 0x40;
+const FALCON_RETRIGGER: u32 = regs::GSP_BASE + 0x3e8;
+const FALCON_STATUS: u32 = regs::GSP_BASE + regs::falcon::IRQSTAT;
+const RISCV_MASK: u32 = regs::GSP_BASE + regs::falcon::ADDR2 + regs::falcon::RISCV_IRQMASK;
+
+/// A live GA104 PF BAR0 with exclusive ownership of all VFN top-level gates and
+/// the device's plain MSI intake. Implementations must serialize the entire
+/// service and own shutdown/recovery when it leaves the gates unarmed. A
+/// firmware routing-table row or a masked PCI notification is insufficient.
+pub trait ExclusiveGa104PlainMsi: Mmio {}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ga104GspIrqService {
+    NoPending,
+    /// The owned VFN leaf fired without an enabled Falcon cause. VFN is unarmed.
+    NoFalconCause,
+    Message,
+    /// Unexpected enabled Falcon bits were left uncleared for owner recovery.
+    UnexpectedFalcon { causes: u32, message_scheduled: bool },
+    /// Another VFN source is pending. The primitive has left its bits alone.
+    UnexpectedVfn { top: u32, leaf: Option<u32>, paired_leaf: Option<u32> },
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Ga104GspIrqSnapshot {
     pub falcon_status: u32,
@@ -54,16 +84,11 @@ impl Ga104GspRoute {
     /// enabling delivery. Register layout follows Nouveau v6.13's
     /// ga100_vfn, tu102_vfn_intr_pending, and ga102_gsp_flcn.
     pub fn observe(&self, m: &mut impl Mmio) -> Result<Ga104GspIrqSnapshot, Error> {
-        const VFN: u32 = 0x00b8_0000;
-        const STATUS_TOP: u32 = VFN + 0x1600;
-        const STATUS_LEAVES: u32 = VFN + 0x1000;
-        const MESSAGE: u32 = 0x40;
-
         let stall_leaf = self.stall / 32;
         let stall_bit = 1 << (self.stall % 32);
         let vfn_top = m.read(STATUS_TOP);
-        let falcon_status = m.read(regs::GSP_BASE + regs::falcon::IRQSTAT);
-        let riscv_mask = m.read(regs::GSP_BASE + regs::falcon::ADDR2 + regs::falcon::RISCV_IRQMASK);
+        let falcon_status = m.read(FALCON_STATUS);
+        let riscv_mask = m.read(RISCV_MASK);
         if [vfn_top, falcon_status, riscv_mask].contains(&u32::MAX) {
             return Err(Error::Gsp("unreadable GA104 GSP interrupt registers"));
         }
@@ -82,9 +107,83 @@ impl Ga104GspRoute {
             riscv_mask,
             vfn_top,
             vfn_leaf,
-            message_irq: falcon_status & riscv_mask & MESSAGE != 0,
+            message_irq: falcon_status & riscv_mask & IRQ_MESSAGE != 0,
             routed_pending: vfn_leaf.is_some_and(|leaf| leaf & stall_bit != 0),
         })
+    }
+
+    /// Service a delivered plain MSI under the caller's exclusive ownership.
+    ///
+    /// Linux v6.13 Nouveau core/intr.c and subdev/vfn/tu102.c define the
+    /// top-level envelope and leaf reset. GA104's gp100 PCI rearm is BAR0
+    /// 0x88704 (subdev/pci/gp100.c and nv40.c). R535's GSP handler clears the
+    /// message bit before scheduling work and retriggers via falcon/ga100.c.
+    /// The callback must enqueue work without draining the queue synchronously.
+    ///
+    /// Unexpected causes and unreadable registers leave VFN unarmed. Unlike
+    /// Nouveau's complete dispatcher, this primitive has no policy to mask
+    /// unknown Falcon causes or to disable an unrelated VFN leaf.
+    pub fn service_plain_msi(
+        &self,
+        m: &mut impl ExclusiveGa104PlainMsi,
+        schedule_message: impl FnOnce(),
+    ) -> Result<Ga104GspIrqService, Error> {
+        use Ga104GspIrqService::*;
+        let leaf = self.stall / 32;
+        let bit = 1 << (self.stall % 32);
+        let group = 1 << (leaf / 2);
+        let leaf_reg = STATUS_LEAVES + leaf * 4;
+        let paired_reg = STATUS_LEAVES + (leaf ^ 1) * 4;
+
+        m.write(UNARM_TOP, TOP_GROUPS);
+        m.write(MSI_REARM, 0);
+        let top = m.read(STATUS_TOP);
+        if top == u32::MAX {
+            return Err(Error::Gsp("unreadable GA104 VFN pending state"));
+        }
+        if top & !group != 0 {
+            return Ok(UnexpectedVfn { top, leaf: None, paired_leaf: None });
+        }
+        if top == 0 {
+            m.write(REARM_TOP, TOP_GROUPS);
+            return Ok(NoPending);
+        }
+
+        let pending = m.read(leaf_reg);
+        let paired = m.read(paired_reg);
+        if [pending, paired, m.read(regs::PMC_BOOT_0)].contains(&u32::MAX) {
+            return Err(Error::Gsp("unreadable GA104 VFN leaf or device"));
+        }
+        if pending & !bit != 0 || paired != 0 {
+            return Ok(UnexpectedVfn { top, leaf: Some(pending), paired_leaf: Some(paired) });
+        }
+        if pending == 0 {
+            m.write(REARM_TOP, TOP_GROUPS);
+            return Ok(NoPending);
+        }
+
+        m.write(leaf_reg, bit);
+        let raw = m.read(FALCON_STATUS);
+        let mask = m.read(RISCV_MASK);
+        if [raw, mask].contains(&u32::MAX) {
+            return Err(Error::Gsp("unreadable GA104 Falcon interrupt state"));
+        }
+        let enabled = raw & mask;
+        let unknown = enabled & !IRQ_MESSAGE;
+        let message = enabled & IRQ_MESSAGE != 0;
+        if message {
+            m.write(regs::GSP_BASE + regs::falcon::IRQSCLR, IRQ_MESSAGE);
+            schedule_message();
+            m.write(FALCON_RETRIGGER, 1);
+        }
+        if unknown != 0 {
+            return Ok(UnexpectedFalcon { causes: unknown, message_scheduled: message });
+        }
+        if !message {
+            return Ok(NoFalconCause);
+        }
+        m.write(REARM_TOP, TOP_GROUPS);
+        Ok(Message)
     }
 }
 
@@ -157,6 +256,117 @@ impl<'a> Table<'a> {
 mod tests {
     use super::*;
     use crate::wr32;
+
+    extern crate std;
+    use core::cell::RefCell;
+    use std::vec::Vec;
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Op {
+        Read(u32),
+        Write(u32, u32),
+        Schedule,
+    }
+
+    struct IrqMmio<'a> {
+        trace: &'a RefCell<Vec<Op>>,
+        top: u32,
+        leaf: u32,
+        paired: u32,
+        status: u32,
+        mask: u32,
+    }
+
+    impl Mmio for IrqMmio<'_> {
+        fn read(&mut self, offset: u32) -> u32 {
+            self.trace.borrow_mut().push(Op::Read(offset));
+            match offset {
+                0xb81600 => self.top,
+                0xb81014 => self.leaf,
+                0xb81010 => self.paired,
+                0x000000 => 0x174000a1,
+                0x110008 => self.status,
+                0x111528 => self.mask,
+                _ => panic!("unexpected read at {offset:#x}"),
+            }
+        }
+
+        fn write(&mut self, offset: u32, value: u32) {
+            self.trace.borrow_mut().push(Op::Write(offset, value));
+        }
+    }
+
+    impl ExclusiveGa104PlainMsi for IrqMmio<'_> {}
+
+    fn run_irq(top: u32, leaf: u32, paired: u32, status: u32, mask: u32)
+        -> (Result<Ga104GspIrqService, Error>, Vec<Op>)
+    {
+        let trace = RefCell::new(Vec::new());
+        let route = Ga104GspRoute { stall: 191, nonstall: 0, pmc_intr_mask: 0 };
+        let mut regs = IrqMmio { trace: &trace, top, leaf, paired, status, mask };
+        let result = route.service_plain_msi(&mut regs, || trace.borrow_mut().push(Op::Schedule));
+        (result, trace.into_inner())
+    }
+
+    #[test]
+    fn ga104_service_follows_nouveau_message_ack_order() {
+        use Op::*;
+        // The set but masked status bit is never acknowledged.
+        let (result, trace) = run_irq(4, 1 << 31, 0, 0x48, 0x40);
+        assert_eq!(result.unwrap(), Ga104GspIrqService::Message);
+        assert_eq!(trace, [
+            Write(0xb81610, 0xf), Write(0x088704, 0), Read(0xb81600),
+            Read(0xb81014), Read(0xb81010), Read(0x000000),
+            Write(0xb81014, 1 << 31), Read(0x110008), Read(0x111528),
+            Write(0x110004, 0x40), Schedule, Write(0x1103e8, 1), Write(0xb81608, 0xf),
+        ]);
+    }
+
+    #[test]
+    fn ga104_service_preserves_unknown_falcon_causes_and_leaves_intake_off() {
+        use Op::*;
+        for message in [false, true] {
+            let enabled = 8 | if message { 0x40 } else { 0 };
+            let (result, trace) = run_irq(4, 1 << 31, 0, enabled, enabled);
+            assert_eq!(result.unwrap(), Ga104GspIrqService::UnexpectedFalcon {
+                causes: 8,
+                message_scheduled: message,
+            });
+            let after_mask = trace.iter().position(|op| *op == Read(0x111528)).unwrap() + 1;
+            let expected: &[Op] = if message {
+                &[Write(0x110004, 0x40), Schedule, Write(0x1103e8, 1)]
+            } else {
+                &[]
+            };
+            assert_eq!(&trace[after_mask..], expected);
+        }
+    }
+
+    #[test]
+    fn ga104_service_does_not_acknowledge_other_vfn_sources() {
+        use Op::*;
+        for (top, leaf, paired) in [(8, 0, 0), (4, 1 << 31 | 1, 0), (4, 1 << 31, 1)] {
+            let (result, trace) = run_irq(top, leaf, paired, 0x40, 0x40);
+            assert!(matches!(result.unwrap(), Ga104GspIrqService::UnexpectedVfn { .. }));
+            assert_eq!(trace.into_iter().filter(|op| matches!(op, Write(..) | Schedule)).collect::<Vec<_>>(),
+                       [Write(0xb81610, 0xf), Write(0x088704, 0)]);
+        }
+    }
+
+    #[test]
+    fn ga104_service_rearms_an_empty_irq_but_not_a_stale_or_unreadable_source() {
+        use Op::*;
+        let (result, trace) = run_irq(0, 0, 0, 0x40, 0x40);
+        assert_eq!(result.unwrap(), Ga104GspIrqService::NoPending);
+        assert_eq!(trace, [Write(0xb81610, 0xf), Write(0x088704, 0), Read(0xb81600), Write(0xb81608, 0xf)]);
+        let (result, trace) = run_irq(4, 1 << 31, 0, 0x40, 0);
+        assert_eq!(result.unwrap(), Ga104GspIrqService::NoFalconCause);
+        assert_eq!(trace.last(), Some(&Read(0x111528)));
+        let (result, trace) = run_irq(4, u32::MAX, 0, 0x40, 0x40);
+        assert!(result.is_err());
+        assert!(!trace.contains(&Write(0xb81014, 1 << 31)));
+        assert!(!trace.contains(&Write(0xb81608, 0xf)));
+    }
 
     #[test]
     fn ga104_route_requires_one_in_range_gsp_stall_vector() {
