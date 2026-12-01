@@ -335,6 +335,42 @@ fn headless_copy_requires_correlated_evidence_and_reserves_past_inherited_vram()
 }
 
 #[test]
+fn host_epoch_pins_one_copy_batch_and_skips_inherited_and_bar_roots() {
+    use sex_gpu_nv::{boot::Report, display_vram::{DisplayVram, HostVramEpoch, COPY_BATCH_BYTES},
+                     head_state::HeadModes, layout::{FbLayout, Range}};
+    let fb = 8u64 << 30;
+    let base = 0x2080000u64;
+    let mut bytes = reply(&[(base, base + 0x2ffff, 0, true, false)]);
+    bytes[848 + 28] = 1;
+    bytes[1752..1760].copy_from_slice(&fb.to_le_bytes());
+    bytes[2088..2096].copy_from_slice(&(base + 0x9000).to_le_bytes());
+    let info = StaticInfo::parse(&bytes).unwrap();
+    let report = Report { chipset: 0x174, fb_size: fb, init_done: true,
+        vga_workspace_raw: Some(0), layout: FbLayout::compute(fb, None, 1 << 20, 36 << 20).unwrap(),
+        ..Report::default() };
+    let heads = HeadModes { ip_version: 0x04010000, present: 15, sleep: 15, snooze: 0, awake: 0 };
+    let inherited = [Range { addr: base, size: 0x8000 }];
+    let mut owner = DisplayVram::default();
+    // Fixture represents a fresh, exclusively owned host GPU generation.
+    let first = unsafe { HostVramEpoch::establish(&mut owner, &info, &report, Some(true), heads, &inherited) }
+        .unwrap().reserve_copy_batch().unwrap();
+    assert_eq!(first.extent(), Range { addr: base + 0xa000, size: COPY_BATCH_BYTES });
+    drop(first);
+    assert!(unsafe { HostVramEpoch::establish(&mut owner, &info, &report, Some(true), heads, &inherited) }
+        .unwrap().reserve_copy_batch().is_err());
+
+    for (reserved, protected) in [(1, false), (0, true)] {
+        let mut restricted = reply(&[(base, base + 0x2ffff, reserved, true, protected)]);
+        restricted[848 + 28] = 1;
+        restricted[1752..1760].copy_from_slice(&fb.to_le_bytes());
+        let restricted = StaticInfo::parse(&restricted).unwrap();
+        let mut separate_owner = DisplayVram::default();
+        assert!(unsafe { HostVramEpoch::establish(&mut separate_owner, &restricted, &report,
+            Some(true), heads, &[]) }.unwrap().reserve_copy_batch().is_err());
+    }
+}
+
+#[test]
 fn inherited_firmware_exclusions_keep_the_raw_vga_floor_and_rm_bar1_page() {
     use sex_gpu_nv::{boot::Report, display_vram::{DisplayVram, FirmwareVramExclusions},
                      head_state::HeadModes, layout::{FbLayout, Range}};

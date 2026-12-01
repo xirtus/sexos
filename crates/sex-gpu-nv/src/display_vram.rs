@@ -177,6 +177,55 @@ impl CopyVramReservation {
     pub fn extent(&self) -> Range { self.extent }
 }
 
+/// One host allocator lease for a fresh GA104/R535 GPU generation. The
+/// reservation lives in `DisplayVram`, so dropping this borrow cannot free it.
+pub struct HostVramEpoch<'a> {
+    owner: &'a mut DisplayVram,
+    info: &'a StaticInfo,
+    firmware: FirmwareVramExclusions,
+    inherited: &'a [Range],
+}
+
+impl<'a> HostVramEpoch<'a> {
+    /// Establish the sole host allocator for this GPU generation.
+    ///
+    /// # Safety
+    /// The caller must hold the exclusive, fresh GA104/R535 GPU lease, prove
+    /// that no other host allocator can claim VRAM, and give every inherited
+    /// live GPU-local allocation in `inherited`. Keep `owner` alive across
+    /// failures until hardware teardown or reset is confirmed. Reestablish a
+    /// new epoch only after that confirmation.
+    pub unsafe fn establish(
+        owner: &'a mut DisplayVram, info: &'a StaticInfo, report: &Report,
+        boot_framebuffers_disjoint: Option<bool>, heads: HeadModes,
+        inherited: &'a [Range],
+    ) -> Result<Self, Error> {
+        check_headless_evidence(boot_framebuffers_disjoint, heads)?;
+        if report.boot_fault_seen || report.unloaded_wpr2 {
+            return Err(Error::Gsp("unclean GSP/RM generation"));
+        }
+        let firmware = FirmwareVramExclusions::from_reports(info, report)?;
+        for range in inherited {
+            if range.size == 0 || range.addr.checked_add(range.size).is_none()
+                || range.end() > info.fb_length {
+                return Err(Error::Gsp("invalid inherited VRAM allocation"));
+            }
+        }
+        Ok(Self { owner, info, firmware, inherited })
+    }
+
+    /// Pin eight contiguous 4 KiB pages. The slot remains occupied if this
+    /// return value or the epoch borrow is dropped, including after an RPC
+    /// failure. `DisplayVram` is the retained device owner.
+    pub fn reserve_copy_batch(&mut self) -> Result<CopyVramReservation, Error> {
+        let extent = self.owner.reserve_copy_extent(
+            self.info, self.firmware.ceiling, Some(self.inherited),
+            Some(self.firmware.bar1_root),
+        )?;
+        Ok(CopyVramReservation { extent })
+    }
+}
+
 /// Service-owned slot. A successful reservation stays occupied when callers
 /// drop their borrow or a subsequent registration RPC fails.
 #[derive(Debug, Default)]
@@ -249,10 +298,9 @@ impl DisplayVram {
         &mut self, info: &StaticInfo, report: &Report, boot_framebuffers_disjoint: Option<bool>,
         heads: HeadModes, inherited: &[Range],
     ) -> Result<CopyVramReservation, Error> {
-        check_headless_evidence(boot_framebuffers_disjoint, heads)?;
-        let exclusions = FirmwareVramExclusions::from_reports(info, report)?;
-        let extent = self.reserve_copy_extent(info, exclusions.ceiling, Some(inherited), Some(exclusions.bar1_root))?;
-        Ok(CopyVramReservation { extent })
+        // Safety: this method inherits the same exclusive-lease contract.
+        unsafe { HostVramEpoch::establish(self, info, report, boot_framebuffers_disjoint, heads, inherited)? }
+            .reserve_copy_batch()
     }
 
     /// Reserve one linear XRGB8888 surface in the same VRAM heap as the
