@@ -39,3 +39,41 @@ fn rejects_spilling_pages_or_unrepresentable_addresses() {
     }
     assert!(copy_leaf(CoherentSystem, 0..4096, 0, ReadWrite).is_none());
 }
+
+#[test]
+fn copy_leaf_vs_pinned_uvm_c_encoders() {
+    // The two UVM encoders use GENERIC_MEMORY (kind 6); the GA104 copy staging
+    // profile uses Nouveau's uncompressed pitch (kind 0). Compare every other bit.
+    let vectors: &[(u8, u8, u64, u64)] = include!("common/uvm_leaf.inc");
+    assert_eq!(vectors.len(), 32);
+    for &(ap, prot, page, uvm) in vectors {
+        let aperture = match ap {
+            0 => LocalVideo,
+            1 => CoherentSystem,
+            _ => panic!("aperture"),
+        };
+        let access = match prot {
+            1 => ReadOnly,
+            2 => ReadWrite,
+            _ => panic!("access"),
+        };
+        let word = copy_leaf(aperture, page..page + 4096, page, access);
+        let accepted = page % 4096 == 0
+            && match aperture {
+                LocalVideo => page < 1 << 37,
+                CoherentSystem => page != 0 && page < 1 << 47,
+            };
+        assert_eq!(uvm >> 56, 6);
+        if accepted {
+            assert_eq!(
+                word,
+                Some(uvm ^ (6 << 56)),
+                "ap={ap} prot={prot} page={page:#x}"
+            );
+        } else {
+            // UVM's low-level C helper can emit a word for these inputs; the
+            // SexOS encoder validates alignment, DMA width and its staging scope.
+            assert_eq!(word, None, "ap={ap} prot={prot} page={page:#x}");
+        }
+    }
+}
