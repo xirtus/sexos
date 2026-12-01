@@ -15,7 +15,7 @@ pub const FUNCTION: u32 = 4;
 pub const CLASS: u32 = 0x82; // NV01_MEMORY_LIST_FBMEM
 pub const PAGE_BYTES: u64 = 4096;
 pub const MAX_PAGES: usize = 8; // bounded 32 KiB laboratory registration
-pub const FIXED_BYTES: usize = 48; // includes pte_desc and its 8-byte alignment
+pub const FIXED_BYTES: usize = 56; // first PTE after 8-byte-aligned pte_desc
 pub const MAX_BYTES: usize = FIXED_BYTES + MAX_PAGES * 8;
 
 // NVOS02: CONTIGUOUS=0 in bits 7:4, VIDMEM=2 in bits 11:8,
@@ -79,9 +79,9 @@ impl Registration {
         wr32(out, 24, FORMAT);
         wr64(out, 32, self.bytes);
         wr32(out, 40, pages as u32);
-        // pte_desc: idr=0, reserved=0, length in bits 31:16;
-        // 44..47 is alignment padding before the first NvU64 PTE.
-        wr32(out, 44, (pages as u32) << 16);
+        // 44..47 pads pte_desc to 8 bytes. Its bitfield starts at 48;
+        // 52..55 pads the first NvU64 PTE to 8 bytes.
+        wr32(out, 48, (pages as u32) << 16);
         for i in 0..pages {
             wr64(out, FIXED_BYTES + i * 8, (self.physical >> 12) + i as u64);
         }
@@ -119,7 +119,7 @@ mod tests {
     fn encodes_nouveau_r535_vidmem_registration() {
         let mut body = [0xff; MAX_BYTES];
         let n = one_page().encode(&mut body).unwrap();
-        assert_eq!(n, 56);
+        assert_eq!(n, 64);
         assert_eq!(rd32(&body, 0), Some(0xc1d0_0001));
         assert_eq!(rd32(&body, 4), Some(0xde1d_0000));
         assert_eq!(rd32(&body, 8), Some(0x8200_0001));
@@ -130,9 +130,11 @@ mod tests {
         assert_eq!(rd32(&body, 28), Some(0));
         assert_eq!(rd64(&body, 32), Some(4096));
         assert_eq!(rd32(&body, 40), Some(1));
-        assert_eq!(rd32(&body, 44), Some(1 << 16));
-        assert_eq!(rd64(&body, 48), Some(0x10000));
-        assert_eq!(body[56], 0xff); // caller's unused tail is untouched
+        assert_eq!(rd32(&body, 44), Some(0));
+        assert_eq!(rd32(&body, 48), Some(1 << 16));
+        assert_eq!(rd32(&body, 52), Some(0));
+        assert_eq!(rd64(&body, 56), Some(0x10000));
+        assert_eq!(body[64], 0xff); // caller's unused tail is untouched
         assert_eq!(one_page().decode_reply(&body[..n]), Ok(Reply::Echoed));
         assert_eq!(one_page().decode_reply(&[]), Ok(Reply::Acknowledged));
     }
@@ -141,11 +143,11 @@ mod tests {
     fn contiguous_pages_and_bounds() {
         let mut body = [0; MAX_BYTES];
         let reg = Registration { bytes: 3 * PAGE_BYTES, ..one_page() };
-        assert_eq!(reg.encode(&mut body), Ok(72));
-        assert_eq!(rd64(&body, 48), Some(0x10000));
-        assert_eq!(rd64(&body, 56), Some(0x10001));
-        assert_eq!(rd64(&body, 64), Some(0x10002));
-        assert_eq!(rd32(&body, 44), Some(3 << 16));
+        assert_eq!(reg.encode(&mut body), Ok(80));
+        assert_eq!(rd64(&body, 56), Some(0x10000));
+        assert_eq!(rd64(&body, 64), Some(0x10001));
+        assert_eq!(rd64(&body, 72), Some(0x10002));
+        assert_eq!(rd32(&body, 48), Some(3 << 16));
         assert_eq!(Registration { bytes: 9 * PAGE_BYTES, ..one_page() }.encode(&mut body),
             Err(Error::Gsp("VRAM memory-list exceeds smoke-test bound")));
         assert_eq!(Registration { physical: 1, ..one_page() }.encode(&mut body),
@@ -158,10 +160,10 @@ mod tests {
     fn rejects_short_buffer_and_mismatched_echo() {
         let mut short = [0; FIXED_BYTES];
         assert_eq!(one_page().encode(&mut short),
-            Err(Error::BufferTooSmall { need: 56, have: FIXED_BYTES }));
+            Err(Error::BufferTooSmall { need: 64, have: FIXED_BYTES }));
         let mut body = [0; MAX_BYTES];
         let n = one_page().encode(&mut body).unwrap();
-        body[48] ^= 1;
+        body[56] ^= 1;
         assert_eq!(one_page().decode_reply(&body[..n]),
             Err(Error::Gsp("uncorrelated VRAM memory-list reply")));
     }
