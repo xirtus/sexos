@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! One allocation receipt per boot in the dedicated VRAM allocation build.
+//! One allocation per boot, with explicitly enabled retirement after postflight.
 
 use sex_gpu_nv::{boot::{self, Report}, chip::{Chip, GA104_LAPTOP_IDS}, rm::{Session, StaticInfo},
     rm_vram::CopyVramAllocation, Error, Mmio};
@@ -33,8 +33,21 @@ pub(super) fn probe(
                     let checked = observe_after_allocation(session, bar0, &mut clock)
                         .and_then(|()| owner.extent().ok_or(Error::Gsp("missing verified VRAM extent")));
                     match checked {
-                        Ok(extent) => log!("{} complete handle={:#x} addr={:#x} bytes={} pool=retained",
-                            LABEL, owner.handle(), extent.addr, extent.size),
+                        Ok(extent) => {
+                            log!("{} complete handle={:#x} addr={:#x} bytes={} pool=retained",
+                                LABEL, owner.handle(), extent.addr, extent.size);
+                            #[cfg(feature = "diagnostic-vram-retire")]
+                            {
+                                // SAFETY: the allocation-only probe does not map,
+                                // bind or submit the extent and uses the same session.
+                                match unsafe { owner.retire_never_bound(session, bar0, &mut clock) } {
+                                    Ok(receipt) => log!("{} retired client={:#x} handle={:#x} never_bound=1",
+                                        LABEL, receipt.client, receipt.handle),
+                                    Err(reason) => log!("{} stopped step=retire reason={:?} pool=retained",
+                                        LABEL, reason),
+                                }
+                            }
+                        }
                         Err(reason) => log!("{} stopped step=postflight reason={:?} pool=retained", LABEL, reason),
                     }
                 }

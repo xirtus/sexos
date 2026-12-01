@@ -31,8 +31,10 @@ const ADDRESS_CEILING: u64 = 1 << 37;
 enum State {
     #[default]
     Fresh,
-    Uncertain,
+    AllocationUncertain,
     Allocated(Range),
+    RetirementUncertain { _extent: Range },
+    Retired,
 }
 
 /// Custody of the dedicated RM handle for one private 32 KiB allocation.
@@ -43,13 +45,20 @@ pub struct CopyVramAllocation {
     state: State,
 }
 
+/// Exact client and dedicated object acknowledged by RM FREE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NeverBoundRetirement {
+    pub client: u32,
+    pub handle: u32,
+}
+
 impl CopyVramAllocation {
     pub fn handle(&self) -> u32 { COPY_VRAM_HANDLE }
 
     pub fn extent(&self) -> Option<Range> {
         match self.state {
             State::Allocated(extent) => Some(extent),
-            State::Fresh | State::Uncertain => None,
+            _ => None,
         }
     }
 
@@ -68,6 +77,38 @@ impl CopyVramAllocation {
         let request = self.begin(framebuffer_bytes)?;
         let reply = session.call(io, clock, rm::FN_GSP_RM_ALLOC, &request)?;
         self.accept(reply, &request, framebuffer_bytes)
+    }
+
+    /// Explicitly retire a verified, never-bound VRAM allocation.
+    ///
+    /// # Safety
+    /// Use the same RM generation and client as allocation. The caller must
+    /// ensure that the object and physical extent have never been bound,
+    /// mapped, or submitted to hardware and that no one can use the extent
+    /// during or after retirement.
+    pub unsafe fn retire_never_bound(
+        &mut self, session: &mut Session<'_, '_>, io: &mut impl Mmio, clock: &mut impl Clock,
+    ) -> Result<NeverBoundRetirement, Error> {
+        let Some(extent) = self.extent() else {
+            return Err(Error::Gsp("no verified copy VRAM allocation available for retirement"));
+        };
+        // Hide the extent from users and retain custody before publishing FREE.
+        // Even an ambiguous reply leaves this owner terminal and non-reusable.
+        self.state = State::RetirementUncertain { _extent: extent };
+        if session.first_fault().is_some() {
+            return Err(Error::Gsp("RM fault before copy VRAM FREE"));
+        }
+        let handle = self.handle();
+        match session.free_receipt(io, clock, rm::CLIENT, handle)? {
+            rm::FreeReply::Object { client, object } if (client, object) == (rm::CLIENT, handle) => {
+                if session.first_fault().is_some() {
+                    return Err(Error::Gsp("RM fault during copy VRAM FREE"));
+                }
+                self.state = State::Retired;
+                Ok(NeverBoundRetirement { client, handle })
+            }
+            _ => Err(Error::Gsp("copy VRAM FREE missing correlated object receipt")),
+        }
     }
 
     fn begin(&mut self, framebuffer_bytes: u64) -> Result<[u8; FRAME_BYTES], Error> {
@@ -89,7 +130,7 @@ impl CopyVramAllocation {
 
         let mut request = [0; FRAME_BYTES];
         rm::alloc_request(&mut request, rm::CLIENT, rm::SUBDEVICE, self.handle(), CLASS, &params);
-        self.state = State::Uncertain;
+        self.state = State::AllocationUncertain;
         Ok(request)
     }
 

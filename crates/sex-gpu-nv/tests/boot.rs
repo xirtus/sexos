@@ -353,6 +353,14 @@ impl Sim {
                     rm::NV01_ROOT => { assert_eq!(r32(&body, 32), object); 0 }
                     rm::NV01_DEVICE_0 => { assert_eq!(r32(&body, 36), client, "hClientShare"); 0 }
                     rm::NV20_SUBDEVICE_0 => 0,
+                    0x0040 => {
+                        assert_eq!((client, parent, object), (rm::CLIENT, rm::SUBDEVICE, 0x0040_c001));
+                        assert_eq!(body.len(), rm::ALLOC_HDR + 120);
+                        assert_eq!(r64(&body, rm::ALLOC_HDR + 80), u64::MAX);
+                        w64(&mut body, rm::ALLOC_HDR + 80, 0x2000);
+                        w64(&mut body, rm::ALLOC_HDR + 88, 0x7fff);
+                        0
+                    }
                     0x73 if self.display_instance.is_some() || (201..=209).contains(&self.fail_step) => {
                         assert_eq!((client, parent, object), (rm::CLIENT, rm::DEVICE, 0x0073_0000));
                         assert_eq!(body.len(), rm::ALLOC_HDR);
@@ -775,6 +783,15 @@ impl Sim {
                     self.gsp_send(rpc::EV_MMU_FAULT_QUEUED,&[]);
                 }
                 match (self.fail_step, object) {
+                    (220, 0x0040_c001) => body.clear(),
+                    (221, 0x0040_c001) => w32(&mut body, 8, 0x0040_c002),
+                    (222, 0x0040_c001) => {
+                        w32(&mut body, 12, 0x35);
+                        self.gsp_send(function, &body);
+                        return;
+                    }
+                    (223, 0x0040_c001) => return,
+                    (224, 0x0040_c001) => self.gsp_send(rpc::EV_MMU_FAULT_QUEUED, &[]),
                     (104, 0x7777) | (105, 0xf1f0000a) | (203 | 208, 0x0073_0000) => {
                         w32(&mut body, 12, 0x35);
                         self.gsp_send(function, &body);
@@ -2128,6 +2145,44 @@ fn samples_only_present_ga104_heads_before_display_allocation() {
         assert!(sim.display_instance.is_none());
     });
     result.unwrap();
+}
+
+#[test]
+fn retires_never_bound_vram_only_on_an_identified_free_and_never_retries() {
+    use sex_gpu_nv::rm_vram::{CopyVramAllocation, NeverBoundRetirement};
+
+    for fail_step in [0, 220, 221, 222, 223, 224] {
+        let (result, _, _, _) = run_then(0, false, true, |sim, clock, mem, report| {
+            let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            session.open_device(sim, clock).unwrap();
+            sim.fail_step = fail_step;
+            let mut owner = CopyVramAllocation::default();
+            let handle = owner.handle();
+            let fb = 8 << 30;
+            assert!(unsafe { owner.retire_never_bound(&mut session, sim, clock) }.is_err());
+            assert!(sim.free_requests.is_empty());
+            unsafe { owner.allocate(&mut session, sim, clock, fb) }.unwrap();
+            assert_eq!(owner.extent().map(|extent| extent.addr), Some(0x2000));
+            let reply = unsafe { owner.retire_never_bound(&mut session, sim, clock) };
+            let expected = match fail_step {
+                0 => Ok(NeverBoundRetirement { client: rm::CLIENT, handle }),
+                220 => Err(Error::Gsp("copy VRAM FREE missing correlated object receipt")),
+                221 => Err(Error::Gsp("unexpected RM_FREE reply")),
+                222 => Err(Error::Rm { what: rm::FN_FREE, status: 0x35 }),
+                223 => Err(Error::Gsp("timed out waiting for an RPC reply")),
+                224 => Err(Error::Gsp("RM fault during copy VRAM FREE")),
+                _ => unreachable!(),
+            };
+            assert_eq!(reply, expected);
+            assert!(owner.extent().is_none());
+            let calls = sim.calls.len();
+            assert!(unsafe { owner.retire_never_bound(&mut session, sim, clock) }.is_err());
+            assert!(unsafe { owner.allocate(&mut session, sim, clock, fb) }.is_err());
+            assert_eq!(sim.calls.len(), calls);
+            assert_eq!(sim.free_requests, [handle]);
+        });
+        result.unwrap();
+    }
 }
 
 #[test]
