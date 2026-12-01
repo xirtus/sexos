@@ -423,6 +423,20 @@ impl Sim {
                     w32(p, 112 + 3 * 4, 4);
                     w32(p, 112 + 11 * 4, 0x90_4000);
                     0
+                } else if cmd == 0x2080_2a07 && object == 0xcaf0_0002 {
+                    assert_eq!(r32(&body, 0), 0xc1e0_0004);
+                    assert_eq!(r32(&body, 16), 8);
+                    let p = &mut body[rm::CONTROL_HDR..];
+                    assert_eq!(p.len(), 8);
+                    assert_eq!(&p[4..], &[0;4]);
+                    match r32(p,0) {
+                        9 => p[4] = 0x2d, // GRCE plus sysmem
+                        10 => p[4] = 0x22, // shared PCE plus sysmem
+                        11 => p[4] = 0x0c, // read/write preferences only
+                        12 => w32(p, 0, 13),
+                        _ => {}
+                    }
+                    0
                 } else if cmd == 0x2080_2a08 && object == 0xcaf0_0002 {
                     assert_eq!(r32(&body, 0), 0xc1e0_0004);
                     assert_eq!(r32(&body, 16), 4);
@@ -1315,4 +1329,27 @@ fn retains_first_async_fault_while_receiving_normal_replies() {
         });
         result.unwrap();
     }
+}
+
+#[test]
+fn distinguishes_async_copy_capability_from_graphics_and_performance_bits() {
+    use sex_gpu_nv::fifo::CopyRoute;
+    let (result, _, _, _) = run_then(0, false, true, |sim,time,mem,report| {
+        let mut s = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+        let info = s.static_info(sim,time).unwrap();
+        let mut route = CopyRoute { index:0, descriptor:0x52, runlist:4, runlist_base:0x904000 };
+        for (index, eligible) in [(0,false),(1,true),(2,false)] {
+            route.index = index;
+            let caps = s.physical_copy_caps(sim,time,&info,&route).unwrap();
+            assert_eq!(caps.engine_type,9+index);
+            assert_eq!(caps.supports_async_sysmem_copy(),eligible);
+        }
+        route.index = 3;
+        assert!(s.physical_copy_caps(sim,time,&info,&route).is_err());
+        let calls = sim.calls.len();
+        route.index = 10;
+        assert!(s.physical_copy_caps(sim,time,&info,&route).is_err());
+        assert_eq!(sim.calls.len(), calls);
+    });
+    result.unwrap();
 }

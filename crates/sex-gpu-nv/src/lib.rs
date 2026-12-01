@@ -38,6 +38,7 @@ pub mod boot;
 pub mod boot_console;
 pub mod channel;
 pub mod channel_lifecycle;
+pub mod ce_caps;
 pub mod chip;
 pub mod copy_dma;
 pub mod copy_probe;
