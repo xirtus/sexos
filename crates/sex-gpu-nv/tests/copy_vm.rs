@@ -117,3 +117,52 @@ fn stages_verified_pages_across_aperture_windows_and_stops_on_bad_readback() {
         }
     }
 }
+
+#[test]
+fn stages_coherent_copy_tables_at_the_owned_iova_without_mmio() {
+    use sex_gpu_nv::{copy_vm::stage_coherent, Dma};
+    let mut tables = [0xab; (TABLE_PAGES + 1) * PAGE_BYTES];
+    let base = 0x1234_5678_0000;
+    let window = (3 << 47) | (4 << 38) | (5 << 29) | (6 << 21);
+    let mappings = [
+        Mapping {
+            va: window, aperture: Aperture::CoherentSystem,
+            backing: 0x5000_0000..0x5000_1000, page: 0x5000_0000, access: Access::ReadOnly,
+        },
+        Mapping {
+            va: window + 0x1000, aperture: Aperture::CoherentSystem,
+            backing: 0x5000_1000..0x5000_2000, page: 0x5000_1000, access: Access::ReadWrite,
+        },
+    ];
+    let root = unsafe { stage_coherent(&mut Dma::new(&mut tables, base), window, &mappings) }.unwrap();
+    assert_eq!(root, base + 0x4000);
+    assert_eq!(entry(&tables, 4 * PAGE_BYTES + 3 * 8), ((base + 0x3000) >> 4) | 0xc);
+    assert_eq!(entry(&tables, 3 * PAGE_BYTES + 4 * 8), ((base + 0x2000) >> 4) | 0xc);
+    assert_eq!(entry(&tables, 2 * PAGE_BYTES + 5 * 8), ((base + 0x1000) >> 4) | 0xc);
+    assert_eq!(entry(&tables, PAGE_BYTES + 6 * 16), 0);
+    assert_eq!(entry(&tables, PAGE_BYTES + 6 * 16 + 8), (base >> 4) | 0xc);
+    assert_eq!(entry(&tables, 0), 0x0500_00cd);
+    assert_eq!(entry(&tables, 8), 0x0500_018d);
+    assert!(tables[TABLE_PAGES * PAGE_BYTES..].iter().all(|&byte| byte == 0xab));
+}
+
+#[test]
+fn coherent_copy_tables_refuse_aliased_and_unqualified_dma_backing() {
+    use sex_gpu_nv::{copy_vm::stage_coherent, Dma};
+    let mut tables = [0xab; TABLE_PAGES * PAGE_BYTES];
+    let base = 0x8000;
+    let window = 0x400000;
+    let mapping = |page| Mapping {
+        va: window, aperture: Aperture::CoherentSystem,
+        backing: page..page + PAGE_BYTES as u64, page, access: Access::ReadWrite,
+    };
+    for bus in [0, base + 1, (1 << 47) - 0x4000, u64::MAX] {
+        assert!(unsafe { stage_coherent(&mut Dma::new(&mut tables, bus), window, &[mapping(0x10000)]) }.is_err());
+    }
+    for page in [base, base + 0x4000] {
+        assert!(unsafe { stage_coherent(&mut Dma::new(&mut tables, base), window, &[mapping(page)]) }.is_err());
+    }
+    let short = &mut tables[..(TABLE_PAGES - 1) * PAGE_BYTES];
+    assert!(unsafe { stage_coherent(&mut Dma::new(short, base), window, &[mapping(0x10000)]) }.is_err());
+    assert!(tables.iter().all(|&byte| byte == 0xab));
+}
