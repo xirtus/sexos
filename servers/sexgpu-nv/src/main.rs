@@ -152,6 +152,15 @@ pub extern "C" fn _start() -> ! {
     log!("[nvidia.gpu] vendor={:#06x} device={:#06x} bar0={:#x} bar1={:#x} bar3={:#x} bus={:02x}:{:02x}.{} view_bytes={}",
         id.vendor, id.product, bars.bar0, bars.bar1, bars.bar3, bars.bus, bars.devfn >> 3, bars.devfn & 7, view.length);
 
+    let boot_console = n::boot_console(n::SLOT, bars).ok().and_then(|(count, matched)| {
+        use sex_gpu_nv::boot_console::{BootConsole, BootFramebuffer};
+        let row = matched.map(|f| BootFramebuffer { physical_base: f.base, pitch_bytes: f.pitch, height: f.height });
+        let console = BootConsole::from_inventory(bars.bar1, bars.bar3, Some(row.as_slice())).ok()?;
+        log!("[nvidia.boot_console] frames_checked={} console_bytes={}", count, console.bytes());
+        Some(console)
+    });
+    if boot_console.is_none() { log!("[nvidia.boot_console] inventory=unknown"); }
+
     // Enable Memory Space decode and Bus Master BEFORE touching BAR0: firmware
     // on Optimus laptops often leaves the dGPU with Memory Decode off.
     match sex_pdx::device_command(n::SLOT, c::NIC_BITS as u64, 0) {
@@ -201,7 +210,7 @@ pub extern "C" fn _start() -> ! {
 
     calibrate();
     let cfg = Config {
-        system: SystemInfo { bar0: bars.bar0, bar1: bars.bar1, bar_inst: bars.bar3, bus: bars.bus, devfn: bars.devfn, boot_console: None, max_user_va: MAX_USER_VA },
+        system: SystemInfo { bar0: bars.bar0, bar1: bars.bar1, bar_inst: bars.bar3, bus: bars.bus, devfn: bars.devfn, boot_console, max_user_va: MAX_USER_VA },
         init_polls: INIT_POLLS,
     };
     let vbios: &'static mut [u8] = unsafe { &mut *core::ptr::addr_of_mut!(VBIOS) };
