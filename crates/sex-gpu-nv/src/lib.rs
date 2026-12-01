@@ -54,6 +54,7 @@ pub mod falcon;
 pub mod fifo;
 pub mod fw;
 pub mod head_state;
+pub mod interrupts;
 pub mod layout;
 pub mod libos;
 pub mod msgq;

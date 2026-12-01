@@ -413,6 +413,32 @@ impl Sim {
                         w32(p, 4 + i * 4, class);
                     }
                     0
+                } else if cmd == 0x2080_0a5c && object == 0xcaf0_0002 {
+                    assert_eq!(r32(&body, 0), 0xc1e0_0004);
+                    assert_eq!(r32(&body, 16), 2068);
+                    assert_eq!(&body[rm::CONTROL_HDR..], &[0;2068]);
+                    let p = &mut body[rm::CONTROL_HDR..];
+                    w32(p, 0, 4);
+                    for (i, engine) in [49u16, 17, 2, 0x1234].into_iter().enumerate() {
+                        let row = 4 + i * 16;
+                        p[row..row+2].copy_from_slice(&engine.to_le_bytes());
+                        p[row+2..row+4].fill(0xa5); // C padding
+                        w32(p,row+4,0x1010);
+                        w32(p,row+8,0);
+                        w32(p,row+12,u32::MAX);
+                    }
+                    p[2052..2066].copy_from_slice(&[1,2,3,4,5,6,7,8,9,10,11,12,255,255]);
+                    // Vary fixture responses on repeated query in the isolated mock.
+                    match self.calls.iter().filter(|&&f| f == 76).count() {
+                        2 => w32(p,0,129),
+                        3 => {body.pop();}
+                        4 => w32(&mut body,16,2067),
+                        5 => w32(&mut body,4,rm::SUBDEVICE),
+                        6 => w32(&mut body,12,0x56),
+                        _ => {}
+                    }
+                    self.gsp_send(function,&body);
+                    return;
                 } else if cmd == 0x2080_1112 && object == 0xcaf0_0002 {
                     assert_eq!(r32(&body, 0), 0xc1e0_0004);
                     assert_eq!(r32(&body, 16), 3212);
@@ -1432,6 +1458,28 @@ fn pins_instance_after_unconfirmed_display_common_open() {
         assert!(unsafe { owner.register_and_open_common(&mut s, sim, t, &info) }.is_err());
         assert_eq!(sim.calls.len(), calls);
         assert!(owner.reserve_instance(&info, rep.layout.non_wpr_heap.addr, Some(&[])).is_err());
+    });
+    result.unwrap();
+}
+
+#[test]
+fn reads_firmware_interrupt_vectors_on_the_internal_subdevice() {
+    use sex_gpu_nv::interrupts::Engine;
+    let (result, _, _, _) = run_then(0,false,true,|sim,time,mem,report| {
+        let mut s = rm::Session::new(mem,report.cmdq_seq,report.app_version);
+        let info = s.static_info(sim,time).unwrap();
+        let table = s.interrupt_table(sim,time,&info).unwrap();
+        let mut entries = table.entries();
+        assert_eq!(entries.len(),4);
+        let gsp = entries.next().unwrap();
+        assert_eq!((gsp.engine_idx,gsp.engine,gsp.pmc_intr_mask,gsp.stall,gsp.nonstall),
+                   (49,Engine::Gsp,0x1010,0,u32::MAX));
+        assert_eq!(entries.map(|e|e.engine).collect::<Vec<_>>(),
+                   [Engine::Copy(2),Engine::Display,Engine::Other(0x1234)]);
+        assert_eq!(table.subtree_ranges().collect::<Vec<_>>(),
+                   [(1,2),(3,4),(5,6),(7,8),(9,10),(11,12),(255,255)]);
+        for _ in 0..4 {assert!(matches!(s.interrupt_table(sim,time,&info),Err(Error::Gsp(_))));}
+        assert!(matches!(s.interrupt_table(sim,time,&info),Err(Error::Rm {what:0x20800a5c,status:0x56})));
     });
     result.unwrap();
 }
