@@ -70,6 +70,19 @@ fn libos_args_and_rmargs() {
 }
 
 #[test]
+fn libos_log_put_reads_the_first_aligned_word_only() {
+    #[repr(align(8))]
+    struct Aligned([u8; 16]);
+
+    let mut buf = Aligned([0; 16]);
+    buf.0[..8].copy_from_slice(&0x0123_4567_89ab_cdefu64.to_le_bytes());
+    buf.0[8..].fill(0xff);
+    assert_eq!(libos::log_put(&Dma::new(&mut buf.0, 0x1000)), Some(0x0123_4567_89ab_cdef));
+    assert_eq!(libos::log_put(&Dma::new(&mut buf.0[1..], 0x1001)), None);
+    assert_eq!(libos::log_put(&Dma::new(&mut buf.0[..7], 0x1000)), None);
+}
+
+#[test]
 fn radix3_tables() {
     let (mut a, mut b, mut c) = (vec![0u8; 4096], vec![0u8; 4096], vec![0u8; radix3::lvl2_len(0x2448000)]);
     assert_eq!(c.len(), 0x2448000 / 4096 * 8 / 4096 * 4096 + 4096 * ((0x2448000 / 4096 * 8) % 4096 != 0) as usize);
