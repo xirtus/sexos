@@ -112,7 +112,7 @@ fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0, hotplug: &mut
     let mut next_checkpoint = 0;
     let mut fault_logged = false;
     let mut hotplug_sampled = idle_started;
-    let mut first_hotplug_sample = true;
+    let mut first_monitor_probe = true;
     let mut inventory = HdmiInventory::default();
     loop {
         reject_unimplemented_requests();
@@ -141,7 +141,11 @@ fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0, hotplug: &mut
                 next_checkpoint += 1;
             }
         }
-        if !hotplug.is_empty() && (first_hotplug_sample || now.wrapping_sub(hotplug_sampled) >= 250) {
+        // Keep the original idle DMA checkpoints free of the new display RPCs.
+        let monitor_probe_ready = next_checkpoint == checkpoints.len();
+        if !hotplug.is_empty() && ((first_monitor_probe && monitor_probe_ready)
+            || now.wrapping_sub(hotplug_sampled) >= 250)
+        {
             hotplug_sampled = now;
             for route in hotplug.iter_mut() {
                 let sample = route.gpio.sample_ga104(bar0);
@@ -150,11 +154,13 @@ fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0, hotplug: &mut
                     route.report(sample, true);
                     route.last = sample.asserted;
                 }
-                if sample.asserted == Some(true) && (first_hotplug_sample || changed) {
+                if monitor_probe_ready && sample.asserted == Some(true) && (first_monitor_probe || changed) {
                     report_hdmi_monitor(&mut inventory, session, bar0, route.path, sample);
                 }
             }
-            first_hotplug_sample = false;
+            if monitor_probe_ready {
+                first_monitor_probe = false;
+            }
         }
         // No GPU interrupt route has been qualified. Sleep rather than spin
         // and shorten this pause only when a complete drain budget was used.
