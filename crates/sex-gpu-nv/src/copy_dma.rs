@@ -127,6 +127,13 @@ impl<'a> SmokeDma<'a> {
         true
     }
 
+    pub(crate) fn fence_words(&self) -> (u32, u32) {
+        let ptr = unsafe { self.data.cpu.as_ptr().add(Page::Fence.offset()).cast::<u32>() };
+        let first = u32::from_le(unsafe { ptr.read_volatile() });
+        let terminal = u32::from_le(unsafe { ptr.add(1).read_volatile() });
+        (first, terminal)
+    }
+
     /// # Safety
     /// No GPU access to this CPU-mutated page may be in flight. Use the Ring
     /// backend's barriers for publication after preparing the packet.

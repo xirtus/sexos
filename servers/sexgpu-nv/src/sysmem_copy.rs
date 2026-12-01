@@ -276,6 +276,10 @@ fn run_pass<'dma>(
             Verification::Pending => {}
         }
         if sex_pdx::get_ticks().wrapping_sub(start) >= COPY_TIMEOUT_MS {
+            let progress = probe.progress(bar0);
+            let chram = route.ga104_channel_state(bar0, chip, chid);
+            log!("{} timeout ce={} chid={} progress={:?} chram={:?}",
+                LABEL, route.index, chid, progress, chram);
             return Err(Error::Gsp("coherent copy completion timed out"));
         }
         clock.pause()?;

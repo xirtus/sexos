@@ -71,6 +71,10 @@ impl<'a> CopyUserd<'a> {
         }
     }
 
+    pub(crate) fn snapshot_indices(&self, mmio: &mut impl Mmio) -> Result<(u32, u32), Error> {
+        self.indices(mmio)
+    }
+
     pub fn get(&self, mmio: &mut impl Mmio) -> Result<u32, Error> {
         let (get, _) = self.indices(mmio)?;
         if get >= RING_ENTRIES { return Err(Error::Gsp("invalid copy GP_GET")); }

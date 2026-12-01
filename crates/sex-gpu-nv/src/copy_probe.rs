@@ -69,6 +69,14 @@ pub struct Probe<'a> {
     vas: ExternalVas,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyProgress {
+    pub gp_get: u32,
+    pub gp_put: u32,
+    pub copy_fence: u32,
+    pub terminal_fence: u32,
+}
+
 /// An owned, scheduled channel with a verified empty ring. Holding this
 /// permits observing real RM allocation separately from executing GPU work.
 pub struct Prepared<'a> {
@@ -140,6 +148,12 @@ impl<'a> Prepared<'a> {
 }
 
 impl<'a> Probe<'a> {
+    pub fn progress(&self, io: &mut impl Mmio) -> Result<CopyProgress, Error> {
+        let (gp_get, gp_put) = self.userd.snapshot_indices(io)?;
+        let (copy_fence, terminal_fence) = self.dma.fence_words();
+        Ok(CopyProgress { gp_get, gp_put, copy_fence, terminal_fence })
+    }
+
     /// Require FIFO consumption, both CE fences and byte verification.
     /// These observations leave teardown and fault ordering unproven.
     pub fn completion(&self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
