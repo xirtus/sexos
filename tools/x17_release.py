@@ -4,6 +4,9 @@
 
   tools/x17_release.py --run CI_RUN_ID --version N [--host 192.168.1.177] [--port 8792]
 
+For a component test, pass --overlay BOOT_IMG --overlay-receipt JSON and
+use the parent build as CI_RUN_ID. Programs and firmware come from that run.
+
 1. Downloads the run's `sexos-image` artifact and takes `iso_root/boot.img`, every program
    in `iso_root/programs/`, and (for --nvidia) the NVIDIA GSP pack `iso_root/firmware/NVGSP.PAK`.
 2. Signs the boot image as release N with ~/sexos-release-key/release.key and serves it.
@@ -16,7 +19,7 @@
    (`tether-bridge call fs_write`) when it is connected, else Spindle's push-file (16 MiB
    at most per file).
 """
-import argparse, functools, http.server, json, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time
+import argparse, functools, http.server, json, os, re, runpy, shutil, subprocess, sys, tarfile, tempfile, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,9 +79,21 @@ def bridge(method, params, timeout=900):
         return {'ok': False, 'error': r.stdout + r.stderr}
 
 
+def stage_overlay(parent, source, receipt_path):
+    candidate = parent.with_name('boot-overlay.img')
+    shutil.copyfile(source, candidate)
+    receipt = json.loads(receipt_path.read_text())
+    verify = runpy.run_path(str(ROOT / 'scripts/x17_boot_overlay.py'))['verify']
+    verify(parent, candidate, receipt)
+    print(f"[release] verified component image {receipt['image_sha256']}", flush=True)
+    return candidate
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--run', required=True, help='GitHub Actions run id with a sexos-image artifact')
+    p.add_argument('--overlay', type=Path, help='local component boot image built from this run')
+    p.add_argument('--overlay-receipt', type=Path, help='JSON from scripts/x17_boot_overlay.py')
     p.add_argument('--version', required=True, type=int)
     p.add_argument('--host', default='192.168.1.177', help="this Mac's address as the x17 sees it")
     p.add_argument('--port', type=int, default=8792)
@@ -88,6 +103,8 @@ def main():
     p.add_argument('--nvidia', action='store_true',
                    help='afterwards put the GSP pack on the ESP (firmware nvidia), start the "SexOS with NVIDIA GPU" entry once and print its receipt')
     a = p.parse_args()
+    if bool(a.overlay) != bool(a.overlay_receipt):
+        p.error('--overlay and --overlay-receipt are required together')
 
     work = Path(tempfile.mkdtemp(prefix='x17-release-'))
     print(f'[release] work dir {work}', flush=True)
@@ -96,6 +113,12 @@ def main():
     sh('tar', '--zstd', '-xf', str(work / 'image.tar.zst'), '-C', str(work), *members)
     (work / 'image.tar.zst').unlink()
     image = work / 'iso_root/boot.img'
+    if a.overlay:
+        try:
+            image = stage_overlay(image, a.overlay, a.overlay_receipt)
+        except (OSError, ValueError) as error:
+            shutil.rmtree(work, ignore_errors=True)
+            sys.exit(f'[release] invalid boot overlay: {error}')
     ota = work / 'ota'
     ota.mkdir()
     sh('cargo', 'run', '-q', '--release', '--manifest-path', str(ROOT / 'tools/sexos-release/Cargo.toml'), '--',
