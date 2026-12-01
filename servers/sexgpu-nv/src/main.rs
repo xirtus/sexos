@@ -29,6 +29,7 @@ mod inventory;
 use sex_gpu_nv::boot::{self, Config, Firmware, Memory, Report, Sizes, Step};
 use sex_gpu_nv::pack::{self, Pack};
 use sex_gpu_nv::rm::{self, Session};
+use sex_gpu_nv::vbios::Vbios;
 use sex_gpu_nv::{chip::Chip, rpc::SystemInfo, Clock, Mmio};
 use sex_pdx::memory_region::{DMA_ADDRESS, QUERY_VIEW, READ, WRITE};
 use sex_pdx::nvidia_gpu as n;
@@ -247,9 +248,26 @@ pub extern "C" fn _start() -> ! {
         }
         Err(e) => { log!("[nvidia.gsp.failed] step={} reason={:?} ms={}", e.step.name(), e.error, sex_pdx::get_ticks() - started); park() }
     };
+    report_board_routes(&vbios[..report.vbios_len]);
     rm_bringup(&mut bar0, &mut mem, &report);
     iommu_snapshot("after_rm");
     park()
+}
+
+fn report_board_routes(rom: &[u8]) {
+    let topology = match Vbios::parse(rom).and_then(|vbios| vbios.digital_topology()) {
+        Ok(topology) => topology,
+        Err(e) => {
+            log!("[nvidia.vbios.dcb] unavailable reason={:?}", e);
+            return;
+        }
+    };
+    log!("[nvidia.vbios.dcb] version={:#x} paths={}", topology.dcb_version, topology.paths.len());
+    for path in topology.paths {
+        log!("[nvidia.vbios.path] index={} output={:#x} connector={} type={:#x} edid={} heads={:#x} assignment={:#x} links={:#x} hdmi={}",
+            path.dcb_index, path.output_type, path.connector_index, path.connector_type,
+            path.edid_port, path.possible_heads, path.assignment_mask, path.link_mask, path.hdmi_enabled as u8);
+    }
 }
 
 /// Stage N4c: ask GSP-RM what it found, then open our own client, device and subdevice
