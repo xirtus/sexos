@@ -1691,7 +1691,7 @@ where
                     context.start(OpInFlight::new(Opcode::CreateField, &[ResolveBehaviour::TermArg; 3]))
                 }
 
-                Opcode::LNot => context.start(OpInFlight::new(opcode, &[ResolveBehaviour::TermArg; 2])),
+                Opcode::LNot => context.start(OpInFlight::new(opcode, &[ResolveBehaviour::TermArg])),
                 Opcode::LAnd
                 | Opcode::LOr
                 | Opcode::LNotEqual

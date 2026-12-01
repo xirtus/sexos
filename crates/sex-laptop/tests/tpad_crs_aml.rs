@@ -277,3 +277,17 @@ fn x17_debug_table_when_supplied() {
         assert_eq!(result.as_integer(), Ok(0));
     }
 }
+
+#[test]
+fn standalone_lnot_consumes_exactly_one_termarg() {
+    use acpi::aml::object::MethodFlags;
+    let aml = interpreter_with(&[0; 36]);
+    let path = AmlName::from_str(r"\NEGT").unwrap();
+    // Store(LNot(Arg0), Local0); Return(Local0). The Store target follows the sole operand.
+    let code = vec![0x70, 0x92, 0x68, 0x60, 0xa4, 0x60];
+    aml.namespace.lock().insert(path.clone(), Object::Method { flags: MethodFlags(1), code }.wrap()).unwrap();
+    for (input, expected) in [(0, u64::MAX), (1, 0), (0x1234, 0)] {
+        let result = aml.evaluate(path.clone(), vec![Object::Integer(input).wrap()]).unwrap();
+        assert_eq!(result.as_integer(), Ok(expected));
+    }
+}
