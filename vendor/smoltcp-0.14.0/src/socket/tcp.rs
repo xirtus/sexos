@@ -120,6 +120,22 @@ pub enum State {
     TimeWait,
 }
 
+/// Transport evidence for an unexpected TCP drop.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum DropReason {
+    Timeout,
+    PeerReset,
+    LocalAddressLost,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct DropEvent {
+    pub reason: DropReason,
+    pub state: State,
+    pub local: IpEndpoint,
+    pub remote: IpEndpoint,
+}
+
 impl fmt::Display for State {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match *self {
@@ -514,6 +530,7 @@ pub struct Socket<'a> {
     remote_mss: usize,
     /// The timestamp of the last packet received.
     remote_last_ts: Option<Instant>,
+    drop_event: Option<DropEvent>,
     /// The sequence number of the last packet received, used for sACK
     local_rx_last_seq: Option<TcpSeqNumber>,
     /// The ACK number of the last packet received.
@@ -610,6 +627,7 @@ impl<'a> Socket<'a> {
             remote_has_sack: false,
             remote_mss: DEFAULT_MSS,
             remote_last_ts: None,
+            drop_event: None,
             local_rx_last_ack: None,
             local_rx_last_seq: None,
             local_rx_dup_acks: 0,
@@ -901,6 +919,21 @@ impl<'a> Socket<'a> {
         self.state
     }
 
+    /// Return the latest unexpected drop once, retaining the endpoints even after close.
+    pub fn take_drop_event(&mut self) -> Option<DropEvent> {
+        self.drop_event.take()
+    }
+
+    fn drop_event(&self, reason: DropReason) -> Option<DropEvent> {
+        let tuple = self.tuple?;
+        (self.state != State::Closed).then_some(DropEvent {
+            reason,
+            state: self.state,
+            local: tuple.local,
+            remote: tuple.remote,
+        })
+    }
+
     fn reset(&mut self) {
         let rx_cap_log2 =
             mem::size_of::<usize>() * 8 - self.rx_buffer.capacity().leading_zeros() as usize;
@@ -924,6 +957,7 @@ impl<'a> Socket<'a> {
         self.remote_win_shift = rx_cap_log2.saturating_sub(16) as u8;
         self.remote_mss = DEFAULT_MSS;
         self.remote_last_ts = None;
+        self.drop_event = None;
         self.ack_delay_timer = AckDelayTimer::Idle;
         self.challenge_ack_timer = Instant::from_secs(0);
 
@@ -1894,6 +1928,7 @@ impl<'a> Socket<'a> {
             // RSTs in any other state close the socket.
             (_, TcpControl::Rst) => {
                 tcp_trace!("received RST");
+                self.drop_event = self.drop_event(DropReason::PeerReset);
                 self.set_state(State::Closed);
                 self.tuple = None;
                 return None;
@@ -2447,7 +2482,11 @@ impl<'a> Socket<'a> {
         // an RST packet with the now-invalid source IP.
         if !cx.has_ip_addr(tuple.local.addr) {
             net_debug!("source IP address no longer available, closing socket");
+            let drop_event = self
+                .drop_event(DropReason::LocalAddressLost)
+                .or(self.drop_event);
             self.reset();
+            self.drop_event = drop_event;
             return Ok(());
         }
 
@@ -2470,6 +2509,9 @@ impl<'a> Socket<'a> {
         if self.timed_out(cx.now()) {
             // If a timeout expires, we should abort the connection.
             net_debug!("timeout exceeded");
+            if let Some(event) = self.drop_event(DropReason::Timeout) {
+                self.drop_event = Some(event);
+            }
             self.set_state(State::Closed);
         } else if self.timer.should_retransmit(cx.now()) {
             if let Timer::Retransmit { .. } = self.timer {
@@ -5421,6 +5463,13 @@ mod test {
             }
         );
         assert_eq!(s.state, State::Closed);
+        assert_eq!(s.take_drop_event(), Some(DropEvent {
+            reason: DropReason::PeerReset,
+            state: State::Established,
+            local: LOCAL_END,
+            remote: REMOTE_END,
+        }));
+        assert_eq!(s.take_drop_event(), None);
     }
 
     #[test]
@@ -8599,6 +8648,33 @@ mod test {
             ..RECV_TEMPL
         }));
         assert_eq!(s.state, State::Closed);
+        assert_eq!(s.take_drop_event(), Some(DropEvent {
+            reason: DropReason::Timeout,
+            state: State::SynSent,
+            local: LOCAL_END,
+            remote: REMOTE_END,
+        }));
+        assert_eq!(s.take_drop_event(), None);
+    }
+
+    #[test]
+    fn test_drop_event_survives_source_address_reset() {
+        let mut s = socket_established();
+        let local = IpEndpoint {
+            addr: OTHER_ADDR.into(),
+            port: LOCAL_PORT,
+        };
+        s.socket.tuple = Some(Tuple { local, remote: REMOTE_END });
+        recv_nothing!(s, time 250);
+        assert_eq!(s.state, State::Closed);
+        assert_eq!(s.local_endpoint(), None);
+        assert_eq!(s.take_drop_event(), Some(DropEvent {
+            reason: DropReason::LocalAddressLost,
+            state: State::Established,
+            local,
+            remote: REMOTE_END,
+        }));
+        assert_eq!(s.take_drop_event(), None);
     }
 
     #[test]

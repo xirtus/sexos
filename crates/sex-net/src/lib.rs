@@ -8,7 +8,7 @@ extern crate alloc;
 use smoltcp::{iface::{Config as InterfaceConfig,Interface,SocketHandle,SocketSet,SocketStorage},
     phy::{self,Device,DeviceCapabilities,Medium},socket::{dhcpv4,tcp,udp},
     time::{Duration,Instant},wire::{EthernetAddress,HardwareAddress,IpAddress,IpCidr,IpListenEndpoint,Ipv4Address,Ipv6Address}};
-pub use smoltcp::socket::tcp::State;
+pub use smoltcp::socket::tcp::{DropEvent, State};
 pub use smoltcp::iface::SocketStorage as Storage;
 pub use smoltcp::socket::udp::PacketMetadata as DnsMetadata;
 pub mod dns_wire;
@@ -603,6 +603,10 @@ impl<'a> Engine<'a>{
     /// A flow nothing is using in the stack, so a new caller can take it without cutting
     /// off a connection still finishing.
     pub fn open_idle(&self,flow:usize)->bool{self.tcp_handle(flow).is_ok_and(|h|self.flows.get::<tcp::Socket>(h).state()==State::Closed)}
+    pub fn open_take_drop(&mut self, flow: usize) -> Option<DropEvent> {
+        let handle = self.tcp_handle(flow).ok()?;
+        self.flows.get_mut::<tcp::Socket>(handle).take_drop_event()
+    }
     pub fn open_state(&self,flow:usize)->OpenState{
         let Ok(handle)=self.tcp_handle(flow) else{return OpenState::Closed};
         let flow=self.flows.get::<tcp::Socket>(handle);
