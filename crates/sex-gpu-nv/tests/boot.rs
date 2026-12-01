@@ -1454,7 +1454,7 @@ fn empty_channel_close_preserves_pins_and_stops_at_the_first_failure() {
 }
 
 #[test]
-fn prepared_retirement_closes_only_the_empty_channel_objects() {
+fn prepared_retirement_keeps_the_vas_until_explicit_teardown() {
     use sex_gpu_nv::{copy_dma::SmokeDma, copy_probe};
     let (result, sim, _, _) = run_with_tail(0, false, Some(0), |sim, time, memory, report, tail| {
         sim.copy_dma = Some(tail.bus);
@@ -1467,13 +1467,22 @@ fn prepared_retirement_closes_only_the_empty_channel_objects() {
         };
         let mut images = [[0; 4096]; 5];
         let prepared = unsafe { copy_probe::prepare(&mut session, sim, time, &mut images, config, dma) }.unwrap();
-        let receipt = unsafe { prepared.request_retirement(&mut session, sim, time) }.unwrap();
-        assert_eq!(receipt.channel, rm::FreeReply::Object { client: rm::CLIENT, object: 0xf1f0000a });
+        let mut retired = unsafe { prepared.request_retirement(&mut session, sim, time) }.unwrap();
+        assert_eq!(retired.channel_close.channel,
+            rm::FreeReply::Object { client: rm::CLIENT, object: 0xf1f0000a });
+        assert_eq!(sim.free_requests, [0x7777, 0xf1f0000a]);
+        assert!(sim.objects.contains(&(0x90fe0000, 0x90f1)));
+        // The fixture has never published GPU work and models drained DMA.
+        let teardown = unsafe { retired.request_vas_teardown(&mut session, sim, time) }.unwrap();
+        assert_eq!(teardown.vaspace, 0x90fe0000);
+        assert_eq!(teardown.free,
+            rm::FreeReply::Object { client: rm::CLIENT, object: 0x90fe0000 });
+        assert!(unsafe { retired.request_vas_teardown(&mut session, sim, time) }.is_err());
         assert_eq!(sim.reg(0x180648c), 0);
     });
     result.unwrap();
-    assert_eq!(sim.free_requests, [0x7777, 0xf1f0000a]);
-    assert!(sim.objects.iter().any(|object| object.0 == 0x90fe0000));
+    assert_eq!(sim.free_requests, [0x7777, 0xf1f0000a, 0x90fe0000]);
+    assert!(!sim.objects.iter().any(|object| object.0 == 0x90fe0000));
     assert!(!sim.notes.iter().any(|line| line == "copy probe completed"));
 }
 

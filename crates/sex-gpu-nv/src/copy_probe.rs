@@ -6,7 +6,7 @@ use sex_satin::{push, ring::{Channel, Ring, USERD_GP_GET, USERD_GP_PUT}};
 use crate::{channel::CopyChannel, channel_lifecycle::{CloseReceipt, CopyLifecycle},
             copy_dma::{Page, SmokeDma, Verification, COPY_BYTES}, copy_userd::CopyUserd,
             copy_vm::{self, Mapping, PAGE_BYTES, TABLE_PAGES}, display_vram::COPY_BATCH_BYTES,
-            external_vas::ExternalVas, pramin, pte, rm::Session, tlb, Clock, Error, Mmio};
+            external_vas::{ExternalVas, TeardownReceipt}, pramin, pte, rm::Session, tlb, Clock, Error, Mmio};
 
 const PAGE: u64 = PAGE_BYTES as u64;
 const FENCE_TOKEN: u32 = 1;
@@ -45,6 +45,7 @@ pub struct Failure {
 pub struct Probe<'a> {
     dma: ManuallyDrop<SmokeDma<'a>>,
     channel: CopyLifecycle<()>,
+    vas: ExternalVas,
 }
 
 /// An owned, scheduled channel with a verified empty ring. Holding this
@@ -54,6 +55,26 @@ pub struct Prepared<'a> {
     userd: CopyUserd,
     token: u32,
     bounce: u64,
+}
+
+/// An unpublished channel whose child and channel close requests succeeded.
+/// Its VAS and backing remain owned until the caller verifies teardown.
+pub struct Retired<'a> {
+    _dma: ManuallyDrop<SmokeDma<'a>>,
+    vas: ExternalVas,
+    pub channel_close: CloseReceipt,
+}
+
+impl Retired<'_> {
+    /// Ask RM to detach and free this probe's original VAS.
+    ///
+    /// # Safety
+    /// Use the original session and prove that all GPU references and PCI DMA
+    /// have drained. Keep all backing reserved through verified teardown.
+    pub unsafe fn request_vas_teardown(&mut self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
+                                       clock: &mut impl Clock) -> Result<TeardownReceipt, Error> {
+        unsafe { self.vas.request_teardown(session, io, clock) }
+    }
 }
 
 impl<'a> Prepared<'a> {
@@ -88,10 +109,11 @@ impl<'a> Prepared<'a> {
     /// Use the original exclusive session and GPU from [`prepare`]. Keep the
     /// backing reserved until independently verified teardown or device reset.
     pub unsafe fn request_retirement(mut self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
-                                     clock: &mut impl Clock) -> Result<CloseReceipt, Error> {
+                                     clock: &mut impl Clock) -> Result<Retired<'a>, Error> {
         self.probe.request_stop(session, io, clock)?;
         // SAFETY: Prepared never published a GPFIFO entry or a doorbell.
-        unsafe { self.probe.channel.close_empty(session, io, clock) }
+        let channel_close = unsafe { self.probe.channel.close_empty(session, io, clock) }?;
+        Ok(Retired { _dma: self.probe.dma, vas: self.probe.vas, channel_close })
     }
 }
 
@@ -177,7 +199,7 @@ pub unsafe fn prepare<'a>(
     if !fault_free_snapshot(session, io, clock).map_err(failure(Stage::Ring))? {
         return Err(failure(Stage::Ring)(Error::Gsp("GSP event backlog after copy channel setup")));
     }
-    Ok(Prepared { probe: Probe { dma, channel }, userd, token, bounce })
+    Ok(Prepared { probe: Probe { dma, channel, vas }, userd, token, bounce })
 }
 
 /// Prepare and immediately submit the two 64-byte copies and a fence.
