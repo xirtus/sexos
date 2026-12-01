@@ -188,11 +188,12 @@ fn reserves_and_binds_scanout_without_overlapping_copy_or_inherited_buffers() {
         };
         assert!(owner.reserve_linear_scanout(&info, firmware, None, 1920, 1080).is_err());
         let scanout = scanout_first.then(|| reserve_scanout(&mut owner));
+        let sync = owner.reserve_sync_page(&info, firmware, live).unwrap().extent();
         let inst = owner.reserve_instance(&info, firmware, live).unwrap().extent();
         let copy = owner.reserve_copy_batch(&info, firmware, live).unwrap();
         let scanout = scanout.unwrap_or_else(|| reserve_scanout(&mut owner));
         assert!(owner.reserve_linear_scanout(&info, firmware, live, 1920, 1080).is_err());
-        for exclusion in [inherited[0], inst, copy] {
+        for exclusion in [inherited[0], inst, copy, sync] {
             assert!(scanout.end() <= exclusion.addr || exclusion.end() <= scanout.addr);
         }
     }

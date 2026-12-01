@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-//! Offline C67D/C67E notifier methods and decoding of a caller-synchronized
-//! snapshot of Nouveau's dedicated 4 KiB VRAM sync page.
-use crate::{scanout::Method, Error};
+//! C67D/C67E notifier methods, record decoding, and CPU access to an owned
+//! VRAM sync page through the GA104 instance-memory aperture.
+use crate::{layout::Range, pramin, scanout::Method, Error, Mmio};
 
 /// Write these sixteen bytes to the selected idle record and establish GPU
 /// visibility before each submission, including reuse for the second core update.
@@ -38,12 +38,51 @@ impl Record {
             return Err(Error::Gsp("expected complete display sync page"));
         }
         let offset = self.offset()?;
-        match crate::rd32(page, offset).unwrap() >> 30 {
-            0 => Ok(Status::NotBegun),
-            1 => Ok(Status::Begun),
-            2 => Ok(Status::Finished),
-            _ => Err(Error::Gsp("reserved display notifier status")),
-        }
+        status_word(crate::rd32(page, offset).unwrap())
+    }
+}
+
+fn status_word(word: u32) -> Result<Status, Error> {
+    match word >> 30 {
+        0 => Ok(Status::NotBegun),
+        1 => Ok(Status::Begun),
+        2 => Ok(Status::Finished),
+        _ => Err(Error::Gsp("reserved display notifier status")),
+    }
+}
+
+#[derive(Debug)]
+pub struct SyncPage { extent: Range }
+
+impl SyncPage {
+    pub(crate) fn new(extent: Range) -> Self { Self { extent } }
+    pub fn extent(&self) -> Range { self.extent }
+
+    /// Reset and verify a specific notification record.
+    ///
+    /// # Safety
+    /// Hold the exclusive PRAMIN selector and keep the allocation pinned.
+    /// Verify the GPU has released the selected record before overwriting it.
+    pub unsafe fn reset(&self, m: &mut impl Mmio, record: Record) -> Result<(), Error> {
+        let address = self.extent.addr + record.offset()? as u64;
+        pramin::with_window(m, address, |m, base| {
+            for offset in [0, 4, 8, 12] { m.write(base + offset, 0); }
+            if [0, 4, 8, 12].into_iter().all(|offset| m.read(base + offset) == 0) {
+                Ok(())
+            } else {
+                Err(Error::Gsp("display notifier reset readback mismatch"))
+            }
+        })
+    }
+
+    /// Read the status directly from VRAM without reusing a CPU snapshot.
+    ///
+    /// # Safety
+    /// This device and its exclusive PRAMIN selector must match the pinned
+    /// sync page. The caller keeps the page owned through completion.
+    pub unsafe fn status(&self, m: &mut impl Mmio, record: Record) -> Result<Status, Error> {
+        let address = self.extent.addr + record.offset()? as u64;
+        pramin::with_window(m, address, |m, offset| status_word(m.read(offset)))
     }
 }
 

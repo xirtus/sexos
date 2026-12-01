@@ -1614,6 +1614,18 @@ fn stages_scanout_ramht_after_registration_and_keeps_failed_bindings_unpublished
                 for (index, word) in binding.descriptor.into_iter().enumerate() {
                     assert_eq!(sim.reg(instance + 0x2000 + index as u32 * 4), word);
                 }
+                use sex_gpu_nv::display_notifier::{Record, Status};
+                let sync = owner.reserve_sync_page(&info, limit, Some(&[])).unwrap();
+                let base = sync.extent().addr as u32;
+                let record = Record::Window { id: 2, alternate: false };
+                let status = base + record.offset().unwrap() as u32;
+                sim.regs.insert(status, 0x8000_0000);
+                sim.regs.insert(base, 0x4000_0000);
+                assert_eq!(unsafe { sync.status(sim, record) }, Ok(Status::Finished));
+                unsafe { sync.reset(sim, record) }.unwrap();
+                assert_eq!(unsafe { sync.status(sim, record) }, Ok(Status::NotBegun));
+                assert_eq!(unsafe { sync.status(sim, Record::Core) }, Ok(Status::Begun));
+                assert_eq!(sim.reg(0x1700), 0xa);
             } else {
                 assert!(matches!(result, Err(Error::Gsp("PRAMIN page readback mismatch"))));
                 assert_eq!([sim.reg(entry), sim.reg(entry + 4)], [0, 0]);

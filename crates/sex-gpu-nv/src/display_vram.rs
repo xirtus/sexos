@@ -53,12 +53,18 @@ pub struct DisplayVram {
     instance: Option<DisplayInstance>,
     copy_batch: Option<Range>,
     scanout: Option<LinearScanout>,
+    sync: Option<crate::display_notifier::SyncPage>,
 }
 
 impl DisplayVram {
     pub fn instance(&self) -> Option<&DisplayInstance> { self.instance.as_ref() }
 
     pub(crate) fn instance_mut(&mut self) -> Option<&mut DisplayInstance> { self.instance.as_mut() }
+
+    fn reservations(&self) -> [Option<Range>; 4] {
+        [self.instance().map(DisplayInstance::extent), self.copy_batch,
+         self.scanout.as_ref().map(LinearScanout::extent), self.sync.as_ref().map(|p| p.extent())]
+    }
 
     /// `firmware_start` is Report.layout.non_wpr_heap.addr, the exclusive upper
     /// bound. Supply all live scanout and other allocations as GPU-local ranges.
@@ -68,8 +74,7 @@ impl DisplayVram {
         &mut self, info: &StaticInfo, firmware_start: u64, live: Option<&[Range]>,
     ) -> Result<&DisplayInstance, Error> {
         if self.instance.is_some() { return Err(Error::Gsp("display instance already reserved")); }
-        let siblings = [self.copy_batch, self.scanout.as_ref().map(LinearScanout::extent)];
-        let extent = find_extent(info, firmware_start, live, &siblings, INSTANCE_SIZE, INSTANCE_SIZE)?;
+        let extent = find_extent(info, firmware_start, live, &self.reservations(), INSTANCE_SIZE, INSTANCE_SIZE)?;
         Ok(self.instance.insert(DisplayInstance {
             address: extent.addr, ramht_attempted: false, channels_reserved: false, tmds_attempted: false,
             registration: crate::display::CommonStage::Reserved,
@@ -85,8 +90,7 @@ impl DisplayVram {
     ) -> Result<Range, Error> {
         if self.copy_batch.is_some() { return Err(Error::Gsp("copy batch already reserved")); }
         let limit = firmware_start.min(info.fb_length).min(1 << 37);
-        let siblings = [self.instance().map(DisplayInstance::extent), self.scanout.as_ref().map(LinearScanout::extent)];
-        let extent = find_extent(info, limit, live, &siblings, COPY_BATCH_BYTES, 4096)?;
+        let extent = find_extent(info, limit, live, &self.reservations(), COPY_BATCH_BYTES, 4096)?;
         self.copy_batch = Some(extent);
         Ok(extent)
     }
@@ -101,9 +105,18 @@ impl DisplayVram {
         let pitch_bytes = (u32::from(width) * 4).next_multiple_of(64);
         let bytes = (u64::from(pitch_bytes) * u64::from(height)).next_multiple_of(INSTANCE_SIZE);
         let limit = firmware_start.min(info.fb_length).min(1 << 37);
-        let siblings = [self.instance().map(DisplayInstance::extent), self.copy_batch];
-        let extent = find_extent(info, limit, live, &siblings, bytes, INSTANCE_SIZE)?;
+        let extent = find_extent(info, limit, live, &self.reservations(), bytes, INSTANCE_SIZE)?;
         Ok(self.scanout.insert(LinearScanout { extent, pitch_bytes }))
+    }
+
+    /// Keep the GPU-writable completion records in one dedicated VRAM page.
+    pub fn reserve_sync_page(
+        &mut self, info: &StaticInfo, firmware_start: u64, live: Option<&[Range]>,
+    ) -> Result<&crate::display_notifier::SyncPage, Error> {
+        if self.sync.is_some() { return Err(Error::Gsp("display sync page already reserved")); }
+        let limit = firmware_start.min(info.fb_length).min(1 << 37);
+        let extent = find_extent(info, limit, live, &self.reservations(), 4096, 4096)?;
+        Ok(self.sync.insert(crate::display_notifier::SyncPage::new(extent)))
     }
 
     /// Install the first binding in the fresh instance RAMHT. The descriptor
