@@ -150,10 +150,6 @@ impl<'dma> Sweep<'dma> {
         if !classes.entries().contains(&0xc56f) || !classes.entries().contains(&0xc7b5) {
             return Err(Error::Gsp("R535 did not report both C56F and C7B5"));
         }
-        #[cfg(feature = "diagnostic-vram-roundtrip")]
-        if !classes.entries().contains(&0x0040) {
-            return Err(Error::Gsp("R535 did not advertise NV01_MEMORY_LOCAL_USER"));
-        }
         #[cfg(feature = "diagnostic-sysmem-sweep")]
         copy_status::route_step(n::SweepDetail::EngineRoute);
         let Some(route) = select_route(session, bar0, &mut clock, info, chip, engine)? else {
