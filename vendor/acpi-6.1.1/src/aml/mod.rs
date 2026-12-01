@@ -76,7 +76,6 @@ where
     handler: H,
     pub namespace: Spinlock<Namespace>,
     pub object_token: Spinlock<ObjectToken>,
-    context_stack: Spinlock<Vec<MethodContext>>,
     dsdt_revision: u8,
     region_handlers: Spinlock<BTreeMap<RegionSpace, Box<dyn RegionHandler>>>,
 
@@ -111,7 +110,6 @@ where
             handler,
             namespace: Spinlock::new(Namespace::new(global_lock_mutex)),
             object_token: Spinlock::new(unsafe { ObjectToken::create_interpreter_token() }),
-            context_stack: Spinlock::new(Vec::new()),
             dsdt_revision,
             region_handlers: Spinlock::new(BTreeMap::new()),
             global_lock_mutex,
@@ -372,6 +370,8 @@ where
     }
 
     fn do_execute_method(&self, mut context: MethodContext) -> Result<WrappedObject, AmlError> {
+        // Only this invocation may resume its callers, including after a nested error.
+        let mut callers = Vec::new();
         /*
          * This is the main loop that executes operations. Every op is handled at the top-level of
          * the loop to prevent pathological stack growth from nested operations.
@@ -917,7 +917,7 @@ where
                             let new_context =
                                 MethodContext::new_from_method(method.clone(), args, method_scope.clone())?;
                             let old_context = mem::replace(&mut context, new_context);
-                            self.context_stack.lock().push(old_context);
+                            callers.push(old_context);
                             context.retire_op(op);
                         } else if let Object::NativeMethod { ref f, .. } = **method {
                             let result = f(&args)?;
@@ -930,7 +930,7 @@ where
                         let [Argument::Object(object)] = &op.arguments[..] else { return Err(AmlError::LibUnimplemented) };
                         let object = object.clone().unwrap_transparent_reference();
 
-                        if let Some(last) = self.context_stack.lock().pop() {
+                        if let Some(last) = callers.pop() {
                             context = last;
                             context.contribute_arg(Argument::Object(object.clone()));
                             context.retire_op(op);
@@ -1020,6 +1020,14 @@ where
              * Now that we've retired as many in-flight operations as we have arguments for, move
              * forward in the AML stream.
              */
+            let opcode_pc = context.current_block.pc;
+            // The next TermArg starts here once the left argument has retired. Nested
+            // operations and method calls carry their own in-flight state.
+            if let Some(op) = context.in_flight.last_mut()
+                && let [Argument::LogicalSite { right, .. }, Argument::Object(_)] = &mut op.arguments[..]
+            {
+                *right = opcode_pc;
+            }
             let opcode = match context.opcode() {
                 Ok(opcode) => opcode,
                 Err(AmlError::RunOutOfStream) => {
@@ -1034,7 +1042,7 @@ where
                         BlockKind::Method { method_scope } => {
                             self.namespace.lock().remove_level(method_scope)?;
 
-                            if let Some(prev_context) = self.context_stack.lock().pop() {
+                            if let Some(prev_context) = callers.pop() {
                                 context = prev_context;
                                 continue;
                             } else {
@@ -1657,16 +1665,19 @@ where
                     context.start(OpInFlight::new(Opcode::CreateField, &[ResolveBehaviour::TermArg; 3]))
                 }
 
+                Opcode::LNot => context.start(OpInFlight::new(opcode, &[ResolveBehaviour::TermArg; 2])),
                 Opcode::LAnd
                 | Opcode::LOr
-                | Opcode::LNot
                 | Opcode::LNotEqual
                 | Opcode::LLessEqual
                 | Opcode::LGreaterEqual
                 | Opcode::LEqual
                 | Opcode::LGreater
                 | Opcode::LLess => {
-                    context.start(OpInFlight::new(opcode, &[ResolveBehaviour::TermArg; 2]));
+                    let left = context.current_block.pc;
+                    context.start(OpInFlight::new_with(opcode,
+                        vec![Argument::LogicalSite { opcode: opcode_pc, left, right: left }],
+                        &[ResolveBehaviour::Placeholder, ResolveBehaviour::TermArg, ResolveBehaviour::TermArg]));
                 }
 
                 Opcode::ToBuffer | Opcode::ToDecimalString | Opcode::ToHexString | Opcode::ToInteger => {
@@ -1921,9 +1932,19 @@ where
             return Ok(());
         }
 
-        let [Argument::Object(left), Argument::Object(right)] = &op.arguments[..] else { return Err(AmlError::LibUnimplemented) };
+        let [Argument::LogicalSite { opcode, left: lhs, right: rhs }, Argument::Object(left), Argument::Object(right)] =
+            &op.arguments[..] else { return Err(AmlError::LibUnimplemented) };
         let left = left.clone().unwrap_transparent_reference();
         let right = right.clone().unwrap_transparent_reference();
+        if (left.typ() == ObjectType::Uninitialized || right.typ() == ObjectType::Uninitialized)
+            && let Some(method) = context.block_stack.iter().chain(core::iter::once(&context.current_block)).find_map(|b|
+                if let BlockKind::Method { method_scope } = &b.kind { Some(method_scope) } else { None })
+        {
+            return Err(AmlError::UninitializedLogicalOperand {
+                method: method.clone(), opcode: *opcode, left: (*lhs, left.typ()),
+                right: (*rhs, right.typ()), end: context.current_block.pc,
+            });
+        }
 
         /*
          * SexOS: strings and buffers compare as whole byte sequences (ACPI 6.5 §19.6.69 and
@@ -2416,7 +2437,7 @@ where
             },
 
             Argument::Namestring(_) => return Err(AmlError::LibUnimplemented),
-            Argument::ByteData(_) | Argument::DWordData(_) | Argument::TrackedPc(_) | Argument::PkgLength(_) => {
+            Argument::ByteData(_) | Argument::DWordData(_) | Argument::TrackedPc(_) | Argument::LogicalSite { .. } | Argument::PkgLength(_) => {
                 return Err(AmlError::LibUnimplemented)
             }
         }
@@ -2861,6 +2882,7 @@ enum Argument {
     ByteData(u8),
     DWordData(u32),
     TrackedPc(usize),
+    LogicalSite { opcode: usize, left: usize, right: usize },
     PkgLength(usize),
 }
 
@@ -3431,6 +3453,14 @@ pub enum AmlError {
 
     MethodArgCountIncorrect,
 
+    /// Method-body offsets identify the opcode and each TermArg, including nested calls.
+    UninitializedLogicalOperand {
+        method: AmlName,
+        opcode: usize,
+        left: (usize, ObjectType),
+        right: (usize, ObjectType),
+        end: usize,
+    },
     InvalidOperationOnObject {
         op: Operation,
         typ: ObjectType,
