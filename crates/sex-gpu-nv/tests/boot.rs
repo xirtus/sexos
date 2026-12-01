@@ -547,7 +547,7 @@ impl Sim {
                             if self.edid_size == 384 { base[127] ^= 1; }
                             let cta = &mut p[144..272];
                             let vic = if self.hdmi_720p { 4 } else { 16 };
-                            cta[..6].copy_from_slice(&[2, 3, 6, 0, 0x41, vic]);
+                            cta[..10].copy_from_slice(&[2, 3, 10, 0, 0x41, vic, 0x63, 3, 12, 0]);
                             cta[127] = 0u8.wrapping_sub(cta.iter().copied().fold(0, u8::wrapping_add));
                         }
                         0x730250 => {
@@ -2038,18 +2038,14 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
         dcb::DigitalPath, display::{CommonStage, Connector}, display_dma::ChannelStage,
         display_vram::DisplayVram, hdmi_diagnostic::HdmiDiagnostic, scanout::HdmiMode,
     };
-    use sex_kms::edid::Edid;
-
-    for (dcb_index, connector_index) in [(4, 3), (5, 7), (5, 3)] {
+    for (dcb_index, connector_index, edid_size) in [(4, 3, 256), (5, 7, 256), (5, 3, 128), (5, 3, 256)] {
         let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
             let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
             let info = session.static_info(sim, time).unwrap();
             session.open_device(sim, time).unwrap();
             let mut owner = DisplayVram::default();
-            let mut edid = Edid::default();
-            edid.digital = true;
-            edid.hdmi = true;
-            edid.modes.push(HdmiMode::P720p60.timing());
+            sim.hdmi_720p = true;
+            sim.edid_size = edid_size;
             let path = DigitalPath {
                 dcb_index, output_type: 2, connector_index: 3, connector_type: 0x61,
                 edid_port: 0, hpd_gpio: None, possible_heads: 0xf, assignment_mask: 3,
@@ -2057,7 +2053,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
             };
             let mut request = HdmiDiagnostic {
                 path, connector: Connector { index: connector_index, kind: 0x61, location: 4 },
-                display_id: 8, edid: &edid, head: 1, window: 2, present_heads: 0xf,
+                display_id: 8, head: 1, window: 2, present_heads: 0xf,
                 present_windows: 4, firmware_start: report.layout.non_wpr_heap.addr,
                 live_vram: &[], image_handle: 0xbeef, sync_handle: 0x123,
             };
@@ -2077,11 +2073,11 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
             let instance = owner.instance().unwrap();
             assert_eq!(instance.common_stage(), CommonStage::Open);
             let scanout_start = instance.extent().end() as u32;
-            assert!(owner.sync_page().unwrap().extent().addr > u64::from(scanout_start));
             assert!(sim.lifecycle.is_empty(), "no SOR or HDMI configuration");
             assert_eq!(sim.reg(0x680000), 0, "no core channel publication");
-            if (dcb_index, connector_index) == (5, 3) {
+            if (dcb_index, connector_index, edid_size) == (5, 3, 256) {
                 let mut prepared = prepared.unwrap();
+                assert!(owner.sync_page().unwrap().extent().addr > u64::from(scanout_start));
                 assert_eq!(prepared.plan.mode(), HdmiMode::P720p60);
                 assert_eq!(prepared.channels.stage(), ChannelStage::Reserved);
                 assert_eq!(sim.reg(scanout_start), 0x00ffffff);
@@ -2089,9 +2085,13 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                 unsafe { prepared.channels.open(&mut session, sim, time, &info) }.unwrap();
                 assert_eq!(prepared.channels.stage(), ChannelStage::Open);
             } else {
-                assert!(matches!(prepared, Err(Error::Gsp("HDMI diagnostic connector does not match RM"))));
-                assert_eq!(sim.reg(scanout_start), 0, "connector mismatch stopped before image writes");
-                assert!(owner.reserve_linear_scanout(&info, request.firmware_start, Some(&[]), 1280, 720).is_err());
+                assert!(matches!(prepared, Err(Error::Gsp(reason)) if reason == if edid_size == 128 {
+                    "incomplete TMDS EDID"
+                } else {
+                    "HDMI diagnostic connector does not match RM"
+                }));
+                assert!(owner.sync_page().is_none());
+                assert_eq!(sim.reg(scanout_start), 0, "invalid connector or EDID stopped before image writes");
             }
         });
         result.unwrap();

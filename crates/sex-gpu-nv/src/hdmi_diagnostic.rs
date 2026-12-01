@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Prepare one initial GA104 HDMI diagnostic image under an existing owner.
 
-use sex_kms::edid::Edid;
-
 const DCB_OUTPUT_TMDS: u8 = 0x02;
 
 use crate::{
@@ -22,7 +20,6 @@ pub struct HdmiDiagnostic<'a> {
     pub path: DigitalPath,
     pub connector: Connector,
     pub display_id: u32,
-    pub edid: &'a Edid,
     pub head: u8,
     pub window: u8,
     pub present_heads: u8,
@@ -41,15 +38,15 @@ pub struct PreparedHdmi {
 }
 
 impl HdmiDiagnostic<'_> {
-    /// Reserve private VRAM, correlate the selected output with RM, stage
-    /// color bars, and prepare the initial scanout and channel reservations.
+    /// Register the display instance, correlate the selected output with RM,
+    /// read its live EDID, and stage color bars and channel reservations.
     /// Channel opening and physical SOR acquisition are subsequent operations.
     ///
     /// # Safety
     /// The owner has exclusive control of a fresh GA104 display epoch,
     /// serialized VRAM/PRAMIN access, and an already open RM device on this
     /// GPU. The inventory must cover all live VRAM and come from the same
-    /// epoch as the DCB path, RM connector, and validated EDID. The aperture
+    /// epoch as the DCB path and RM connector. The aperture
     /// must target local VRAM. The two coherent DMA pages must be pinned and
     /// mapped to this GPU. Keep the owner and mappings through verified
     /// teardown/reset, including after any failure.
@@ -75,26 +72,14 @@ impl HdmiDiagnostic<'_> {
             || self.path.output_type != DCB_OUTPUT_TMDS
             || !matches!(self.path.connector_type, 0x60 | 0x61 | 0x63)
             || self.path.possible_heads & (1 << self.head) == 0
-            || !self.edid.hdmi
-            || self.edid.bad_extensions != 0
         {
             return Err(Error::Gsp("invalid HDMI diagnostic selection"));
         }
-        let timing = scanout::select_hdmi_mode(self.edid)?.timing();
         let live = Some(self.live_vram);
         owner.reserve_instance(info, self.firmware_start, live)?;
-        owner.reserve_linear_scanout(
-            info,
-            self.firmware_start,
-            live,
-            timing.hdisplay,
-            timing.vdisplay,
-        )?;
-        owner.reserve_sync_page(info, self.firmware_start, live)?;
         unsafe { owner.register_and_open_common(session, m, c, info) }?;
 
         if session.supported_display_mask(m, c)? & self.display_id == 0
-            || !session.display_connected(m, c, self.display_id)?
             || session.output_resource(m, c, self.display_id)?.dcb_index
                 != u32::from(self.path.dcb_index)
             || !session
@@ -104,6 +89,14 @@ impl HdmiDiagnostic<'_> {
         {
             return Err(Error::Gsp("HDMI diagnostic connector does not match RM"));
         }
+        let edid = session.tmds_monitor(m, c, self.display_id)?
+            .ok_or(Error::Gsp("HDMI diagnostic has no connected monitor"))?;
+        if !edid.hdmi || edid.bad_extensions != 0 {
+            return Err(Error::Gsp("HDMI diagnostic requires a valid HDMI EDID"));
+        }
+        let timing = scanout::select_hdmi_mode(&edid)?.timing();
+        owner.reserve_linear_scanout(info, self.firmware_start, live, timing.hdisplay, timing.vdisplay)?;
+        owner.reserve_sync_page(info, self.firmware_start, live)?;
 
         unsafe { owner.stage_scanout_test_pattern(m, scratch) }?;
         let image = unsafe {
@@ -116,7 +109,7 @@ impl HdmiDiagnostic<'_> {
             )
         }?;
         let plan = scanout::plan_hdmi(
-            self.edid,
+            &edid,
             self.head,
             self.window,
             self.present_heads,
