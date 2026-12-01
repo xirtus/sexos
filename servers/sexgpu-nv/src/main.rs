@@ -76,6 +76,9 @@ fn reject_unimplemented_requests() {
 }
 
 fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0) -> ! {
+    let idle_started = sex_pdx::get_ticks();
+    let checkpoints = [(250, "idle_250ms"), (1_000, "idle_1s"), (5_000, "idle_5s")];
+    let mut next_checkpoint = 0;
     let mut fault_logged = false;
     loop {
         reject_unimplemented_requests();
@@ -94,6 +97,12 @@ fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0) -> ! {
             if let Some(fault) = session.first_fault() {
                 log!("[nvidia.rm.events] first_fault={:?}", fault);
                 fault_logged = true;
+            }
+        }
+        if let Some(&(after, phase)) = checkpoints.get(next_checkpoint) {
+            if sex_pdx::get_ticks().wrapping_sub(idle_started) >= after {
+                iommu_snapshot(phase);
+                next_checkpoint += 1;
             }
         }
         // No GPU interrupt route has been qualified. Sleep rather than spin
@@ -335,10 +344,12 @@ fn rm_bringup<'m, 'dma>(
         info.name_str(), info.short_name_str(), info.fb_length >> 20, info.fb_usable >> 20, info.fb_bus_width, info.fb_ram_type,
         info.l2_cache_size >> 10, info.gpcs, info.tpcs, info.mobile as u8, info.vbios_valid as u8, info.vbios_sub_vendor, info.vbios_sub_device);
     inventory::emit(&info, &report.layout, sex_pdx::write_serial_record);
+    iommu_snapshot("rm_static");
     if let Err(e) = s.open_device(bar0, &mut Tsc) {
         log!("[nvidia.rm.failed] step=device reason={:?}", e); return None
     }
     log!("[nvidia.rm.device] client={:#x} device={:#x} subdevice={:#x}", rm::CLIENT, rm::DEVICE, rm::SUBDEVICE);
+    iommu_snapshot("rm_device");
     let display = match s.display_static_info(bar0, &mut Tsc, &info) {
         Ok(d) => {
             log!("[nvidia.rm.display] heads={} windows={:#x} primary_vga={} internal_active={:#x} i2c_port={} hw_sys_cap={:#x} fb_remapper={}",
@@ -351,6 +362,7 @@ fn rm_bringup<'m, 'dma>(
         }
     };
     log!("[nvidia.rm.ready] other_events={}", s.other_events);
+    iommu_snapshot("rm_display");
 
     // Class presence is a capability receipt. No channel or engine is created.
     match s.device_classes(bar0, &mut Tsc, rm::CLIENT, rm::DEVICE) {
