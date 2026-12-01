@@ -36,6 +36,16 @@ pub(crate) fn read_ecam(f: Bdf, at: u16) -> Option<u32> {
     Some(unsafe { ((va + (at as u64 & 0xFFC)) as *const u32).read_volatile() })
 }
 
+/// Optional Downstream Port Containment status and Root Port PIO status.
+/// Read only when the port advertises DPC Root Port Extensions.
+pub(crate) fn dpc_status(port: Bdf) -> Option<(u16, u32)> {
+    let at = sex_pcipm::find_ext_cap(&mut Hw, port, 0x1d)?;
+    if at > 0xff0 || read_ecam(port, at + 4)? & (1 << 5) == 0 { return None; }
+    let status = read_ecam(port, at + 8)?;
+    let pio = read_ecam(port, at + 12)?;
+    (status != u32::MAX && pio != u32::MAX).then_some((status as u16, pio))
+}
+
 impl Config for Hw {
     fn read(&mut self, f: Bdf, at: u16) -> u32 {
         match read_ecam(f, at) {
