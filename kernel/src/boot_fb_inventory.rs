@@ -40,12 +40,43 @@ impl Inventory {
         }
         Some([self.count as u64, found.base, found.pitch, found.height])
     }
+
+    /// Prove disjointness without probing live BAR sizes. A PCI memory BAR's
+    /// power-of-two size divides its assigned base. The lowest set bit of the
+    /// base thus bounds the aperture length from above.
+    pub(crate) fn disjoint_from_bars(&self, bars: [u64; 3]) -> Option<bool> {
+        for base in bars {
+            if base == 0 || base & 0xf != 0 { return None; }
+            let max_size = 1u64 << base.trailing_zeros();
+            let end = base.checked_add(max_size)?;
+            for frame in &self.rows[..self.count] {
+                let frame_end = frame.base + frame.pitch * frame.height;
+                if frame.base < end && base < frame_end { return Some(false); }
+            }
+        }
+        Some(true)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     const H: u64 = 0xffff_8000_0000_0000;
+
+    #[test]
+    fn checks_whole_frame_against_conservative_bar_extents() {
+        let bars = [0x8300_0000, 0x60_0000_0000, 0x62_0000_0000];
+        let disjoint = |base, bytes, bars| {
+            Inventory::capture(H, [(H + base, bytes, 1)].into_iter(), |_, _| true)
+                .unwrap().disjoint_from_bars(bars)
+        };
+        assert_eq!(disjoint(0x40_0000_0000, 0x7e_9000, bars), Some(true));
+        assert_eq!(disjoint(bars[1] + 4096, 4096, bars), Some(false));
+        assert_eq!(disjoint(bars[0] - 4096, 8192, bars), Some(false));
+        assert_eq!(disjoint(bars[0] - 4096, 4096, bars), Some(true));
+        assert_eq!(disjoint(0x1000, 4096, [0, bars[1], bars[2]]), None);
+        assert_eq!(disjoint(0x1000, 4096, [1 << 63, bars[1], bars[2]]), None);
+    }
 
     #[test]
     fn checks_entire_inventory_before_exporting_owned_geometry() {

@@ -34,6 +34,8 @@ pub const QUERY_BARS: u64 = 3;
 /// Complete boot framebuffer count and the largest matching console geometry
 /// on this GPU. A failed query means no complete classification is available.
 pub const QUERY_BOOT_CONSOLE: u64 = 4;
+/// Check every captured boot framebuffer against the held GPU's BAR bounds.
+pub const QUERY_BOOT_FRAMEBUFFERS_DISJOINT: u64 = 5;
 pub const MAX_BOOT_FRAMEBUFFERS: usize = 64;
 
 /// What [`bars`] reports.
@@ -54,6 +56,17 @@ pub struct ConsoleGeometry { pub base: u64, pub pitch: u64, pub height: u64 }
 #[cfg(target_arch = "x86_64")]
 pub fn boot_console(slot: u64, bars: Bars) -> Result<(u64, Option<ConsoleGeometry>), u64> {
     decode_console(bars, query(slot, QUERY_BOOT_CONSOLE)?)
+}
+
+/// Returns true only when the complete boot framebuffer inventory is disjoint
+/// from this GPU's BARs. A false result indicates a possible overlap.
+#[cfg(target_arch = "x86_64")]
+pub fn boot_framebuffers_disjoint(slot: u64) -> Result<bool, u64> {
+    match query(slot, QUERY_BOOT_FRAMEBUFFERS_DISJOINT)? {
+        [1, 0, 0, 0] => Ok(true),
+        [0, 0, 0, 0] => Ok(false),
+        _ => Err(crate::pci_command::IO),
+    }
 }
 
 fn decode_console(bars: Bars, words: [u64; 4]) -> Result<(u64, Option<ConsoleGeometry>), u64> {
