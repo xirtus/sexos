@@ -48,7 +48,33 @@ pub struct TmdsAssignment {
 /// An HDMI infoframe and a completed display commit are still required.
 pub struct ConfiguredHdmi {
     pub(crate) head: u8,
+    pub(crate) display: u32,
     pub(crate) core: [crate::scanout::Method; 2],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CompletedHdmi {
+    pub(crate) head: u8,
+    pub(crate) display: u32,
+}
+
+impl CompletedHdmi {
+    /// Issue AVI after the notified commit, before clearing AVMute.
+    ///
+    /// # Safety
+    /// The caller retains this display's exclusive route in the same RM
+    /// session, with its link and active output. Supply capabilities observed
+    /// from that sink and retain the route after any failure.
+    pub unsafe fn send_avi(
+        self, s: &mut Session<'_, '_>, m: &mut impl Mmio, c: &mut impl Clock,
+        rgb_quant_selectable: bool, hdmi2_sink: bool,
+    ) -> Result<(), Error> {
+        if s.active_display(m, c, u32::from(self.head))? != Some(self.display) {
+            return Err(Error::Gsp("committed HDMI display is not active on its head"));
+        }
+        let params = crate::hdmi::vic16_avi_control(self.display, rgb_quant_selectable, hdmi2_sink)?;
+        s.write_display_control(m, c, crate::hdmi::SET_OD_PACKET, &params)
+    }
 }
 
 impl TmdsAssignment {
@@ -78,20 +104,9 @@ impl TmdsAssignment {
         let fragments = self.vic16(link, head, present_heads, caps)?;
         self.configuration_attempted = true;
         for (cmd, params) in fragments.controls {
-            let mut req = [0; CONTROL_HDR + 12];
-            crate::rm::control_request(&mut req, CLIENT, DISPLAY_COMMON, cmd, &params);
-            let reply = s.call(m, c, crate::rm::FN_GSP_RM_CONTROL, &req)?;
-            if reply.len() < CONTROL_HDR || reply[..12] != req[..12] {
-                return Err(Error::Gsp("uncorrelated HDMI control reply"));
-            }
-            let status = rd32(reply, 12).unwrap();
-            if status != 0 { return Err(Error::Rm { what: cmd, status }); }
-            let size = rd32(reply, 16).unwrap();
-            if !matches!((reply.len() - CONTROL_HDR, size), (0, 0 | 12) | (12, 12)) {
-                return Err(Error::Gsp("invalid HDMI control response length"));
-            }
+            s.write_display_control(m, c, cmd, &params)?;
         }
-        Ok(ConfiguredHdmi { head, core: fragments.core })
+        Ok(ConfiguredHdmi { head, display: self.display, core: fragments.core })
     }
 }
 
@@ -206,6 +221,26 @@ fn display_params<const N: usize>(display_id: u32, offset: usize) -> Result<[u8;
 }
 
 impl Session<'_, '_> {
+    fn write_display_control(&mut self, m: &mut impl Mmio, c: &mut impl Clock, cmd: u32,
+                             params: &[u8]) -> Result<(), Error> {
+        let mut scratch = [0; CONTROL_HDR + 60];
+        let req = scratch.get_mut(..CONTROL_HDR + params.len())
+            .ok_or(Error::Gsp("display control payload too large"))?;
+        crate::rm::control_request(req, CLIENT, DISPLAY_COMMON, cmd, params);
+        let reply = self.call(m, c, crate::rm::FN_GSP_RM_CONTROL, req)?;
+        if reply.len() < CONTROL_HDR || reply[..12] != req[..12] {
+            return Err(Error::Gsp("uncorrelated HDMI control reply"));
+        }
+        let status = rd32(reply, 12).unwrap();
+        if status != 0 { return Err(Error::Rm { what: cmd, status }); }
+        let size = rd32(reply, 16).unwrap() as usize;
+        let header_only = reply.len() == CONTROL_HDR && (size == 0 || size == params.len());
+        if !header_only && (reply.len() != req.len() || size != params.len()) {
+            return Err(Error::Gsp("invalid HDMI control response length"));
+        }
+        Ok(())
+    }
+
     /// Allocate the display-common object under the driver's already-open device.
     pub fn open_display_common(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<(), Error> {
         self.alloc(m, c, CLIENT, DEVICE, DISPLAY_COMMON, NV04_DISPLAY_COMMON, &[])

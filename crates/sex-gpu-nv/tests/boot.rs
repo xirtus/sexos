@@ -614,6 +614,10 @@ impl Sim {
                             assert_eq!((r32(p, 0), r32(p, 4), r32(p, 8)), (0, 8, u32::from(cmd == 0x730273)));
                             self.lifecycle.push(cmd);
                         }
+                        0x730288 => {
+                            assert_eq!(p, &sex_gpu_nv::hdmi::vic16_avi_control(8, false, false).unwrap());
+                            self.lifecycle.push(cmd);
+                        }
                         _ => panic!("unexpected display control {cmd:#x}"),
                     }
                     if cmd == 0x730293 && self.fail_step == 43 { 0x56 } else { 0 }
@@ -1746,9 +1750,11 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     let result = unsafe { channels.commit_notified_hdmi(&mut commit, time, sync) };
                     assert!(unsafe { channels.commit_notified_hdmi(&mut commit, time, sync) }.is_err());
                     if fail == 0 {
-                        assert_eq!(result, Ok(()));
+                        let completed = result.unwrap();
                         assert_eq!(channels.stage(), ChannelStage::Completed);
                         assert_eq!(commit.writes, [(0x680000, 14), (0x692000, 30), (0x680000, 52)]);
+                        unsafe { completed.send_avi(&mut session, &mut commit, time, false, false) }.unwrap();
+                        assert_eq!(commit.sim.lifecycle.last(), Some(&0x730288));
                     } else {
                         assert_eq!(result, Err(Error::Gsp("display notifier timeout")));
                         assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);

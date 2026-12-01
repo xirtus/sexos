@@ -108,7 +108,7 @@ pub struct DisplayChannels {
     setups: [Setup; 2],
     stage: ChannelStage,
     window: u8,
-    notified: Option<crate::scanout::ScanoutPuts>,
+    notified: Option<(crate::scanout::ScanoutPuts, u8, u32)>,
 }
 
 impl DisplayChannels {
@@ -245,7 +245,7 @@ impl DisplayChannels {
         route: &crate::display::ConfiguredHdmi, sync: u32,
     ) -> Result<crate::scanout::ScanoutPuts, Error> {
         let puts = self.stage_plan(m, plan.window, |core, window| plan.encode_notified_hdmi(core, window, route, sync))?;
-        self.notified = Some(puts);
+        self.notified = Some((puts, route.head, route.display));
         Ok(puts)
     }
 
@@ -287,12 +287,12 @@ impl DisplayChannels {
     pub unsafe fn commit_notified_hdmi(
         &mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
         sync: &crate::display_notifier::SyncPage,
-    ) -> Result<(), Error> {
+    ) -> Result<crate::display::CompletedHdmi, Error> {
         use crate::display_notifier::Record;
         if self.stage != ChannelStage::Staged {
             return Err(Error::Gsp("display commit is not staged"));
         }
-        let puts = self.notified.take().ok_or(Error::Gsp("display commit has no notifier"))?;
+        let (puts, head, display) = self.notified.take().ok_or(Error::Gsp("display commit has no notifier"))?;
         self.stage = ChannelStage::CommitUnconfirmed;
         self.require_fresh(m)?;
         unsafe { sync.reset(m, Record::Core) }?;
@@ -306,7 +306,7 @@ impl DisplayChannels {
         advance(m, CORE_USER, puts.owner_update, puts.core_update)?;
         unsafe { wait_commit(m, c, sync, Some(window)) }?;
         self.stage = ChannelStage::Completed;
-        Ok(())
+        Ok(crate::display::CompletedHdmi { head, display })
     }
 }
 
