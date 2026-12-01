@@ -64,6 +64,7 @@ pub mod regs;
 pub mod rm;
 pub mod rpc;
 pub mod scanout;
+pub mod sor;
 pub mod sequencer;
 pub mod tlb;
 pub mod vbios;
