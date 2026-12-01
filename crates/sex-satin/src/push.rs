@@ -128,10 +128,18 @@ impl<'a> Push<'a> {
 /// `ENTRY0.GET[31:2]` = address bits 31:2, `ENTRY1.GET_HI[7:0]` = bits 39:32,
 /// `ENTRY1.LENGTH[30:10]` = length in words.
 pub fn gp_entry(addr: u64, words: u32) -> u64 {
-    debug_assert!(addr % 4 == 0 && addr >> 40 == 0 && words < (1 << 21));
-    let e0 = (addr as u32) & !3;
-    let e1 = ((addr >> 32) as u32 & 0xff) | (words << 10);
-    (e1 as u64) << 32 | e0 as u64
+    try_gp_entry(addr, words).expect("unrepresentable GPFIFO push segment")
+}
+
+/// Validate the entire push-buffer fetch before building a normal (non-opcode) entry.
+pub fn try_gp_entry(addr: u64, words: u32) -> Option<u64> {
+    if words == 0 || words >= 1 << 21 || addr % 4 != 0
+        || addr > (1u64 << 40) - u64::from(words) * 4 {
+        return None;
+    }
+    let e0 = addr as u32;
+    let e1 = (addr >> 32) as u32 | (words << 10);
+    Some((e1 as u64) << 32 | e0 as u64)
 }
 
 /// Per-channel compute state, sent once after the channel is made: bind the class and

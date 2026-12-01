@@ -137,3 +137,33 @@ fn copy_engine_linear_packet_and_fence() {
         assert!(push::copy_linear(src, dst, bytes, fence, 1).is_none());
     }
 }
+
+#[test]
+fn checked_copy_packet_submission() {
+    use sex_satin::ring::{self, Channel, Ring};
+
+    #[derive(Debug, PartialEq)]
+    enum Event { Entry(u32, u64), Barrier, Put(usize, u32), Doorbell(u32) }
+    struct Recorder(Vec<Event>);
+    impl Channel for Recorder {
+        fn write_entry(&mut self, slot: u32, entry: u64) { self.0.push(Event::Entry(slot, entry)); }
+        fn write_userd(&mut self, offset: usize, value: u32) { self.0.push(Event::Put(offset, value)); }
+        fn read_userd(&self, _: usize) -> u32 { 0 }
+        fn barrier(&mut self) { self.0.push(Event::Barrier); }
+        fn doorbell(&mut self, token: u32) { self.0.push(Event::Doorbell(token)); }
+    }
+
+    let mut ring = Ring::new(8, 0x77).unwrap();
+    let mut ch = Recorder(Vec::new());
+    let limit = 1u64 << 40;
+    for (addr, words) in [(1, 13), (limit, 13), (limit - 48, 13), (0, 1 << 21), (0, 0)] {
+        assert_eq!(ring.submit_push(&mut ch, addr, words), Err(ring::Error::InvalidSegment));
+    }
+    assert_eq!(ring.put(), 0);
+    assert!(ch.0.is_empty());
+
+    let packet = push::copy_linear(0x1000, 0x2000, 64, 0x3000, 1).unwrap();
+    ring.submit_push(&mut ch, limit - 52, packet.len() as u32).unwrap();
+    assert_eq!(ch.0, [Event::Entry(0, 0x0000_34ff_ffff_ffcc), Event::Barrier,
+        Event::Put(ring::USERD_GP_PUT, 1), Event::Barrier, Event::Doorbell(0x77)]);
+}
