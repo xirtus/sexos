@@ -84,7 +84,7 @@ fn radix3_tables() {
 #[test]
 fn rpc_payloads() {
     let mut s = [0u8; rpc::SYSTEM_INFO_SIZE];
-    rpc::system_info(&mut s, &rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, max_user_va: 0x7fff_ffff_f000 });
+    rpc::system_info(&mut s, &rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, boot_console: None, max_user_va: 0x7fff_ffff_f000 });
     // GspSystemInfo offsets: phys @0/8/16, BDF @24, maxUserVa @56, mirror @64/68, size 664
     assert_eq!((r64(&s, 0), r64(&s, 8), r64(&s, 16), r64(&s, 24), r64(&s, 56), r32(&s, 64), r32(&s, 68)), (0xa000_0000, 0x40_0000_0000, 0x42_0000_0000, 0x100, 0x7fff_ffff_f000, 0x88000, 0x1000));
     let mut reg = [0u8; 512];

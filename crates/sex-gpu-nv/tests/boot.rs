@@ -392,7 +392,7 @@ fn run_then(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool, after: imp
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
     let mut mem = Memory::carve(&mut arena, ARENA_BUS, &sizes, &mut scratch).unwrap();
-    let cfg = Config { system: rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, max_user_va: 0x7fff_ffff_f000 }, init_polls: 1000 };
+    let cfg = Config { system: rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, boot_console: None, max_user_va: 0x7fff_ffff_f000 }, init_polls: 1000 };
     let mut vb = vec![0u8; 1 << 20];
     let mut steps = vec![];
     let mut t = Ticks(0);
@@ -477,7 +477,7 @@ fn unloads_stale_wpr2_and_boots() {
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
     let mut mem = Memory::carve(&mut arena, ARENA_BUS, &sizes, &mut scratch).unwrap();
-    let cfg = Config { system: rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, max_user_va: 0x7fff_ffff_f000 }, init_polls: 1000 };
+    let cfg = Config { system: rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, boot_console: None, max_user_va: 0x7fff_ffff_f000 }, init_polls: 1000 };
     let mut vb = vec![0u8; 1 << 20];
     let mut steps = vec![];
     let mut t = Ticks(0);

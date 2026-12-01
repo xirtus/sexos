@@ -35,6 +35,7 @@
 #![no_std]
 
 pub mod boot;
+pub mod boot_console;
 pub mod chip;
 pub mod display;
 pub mod display_vram;
