@@ -443,6 +443,10 @@ fn report_copy_routes(session: &mut Session<'_, '_>, bar0: &mut Bar0, info: &rm:
                         route.index, geometry.channels, geometry.channel_ram, geometry.pbdma[0], geometry.pbdma[1]),
                     Err(e) => log!("[nvidia.rm.copy_geometry] ce={} unavailable reason={:?}", route.index, e),
                 }
+                match route.ga104_channel_state(bar0, chip, 0) {
+                    Ok(state) => log!("[nvidia.rm.copy_channel] ce={} chid=0 state={:#x}", route.index, state),
+                    Err(e) => log!("[nvidia.rm.copy_channel] ce={} chid=0 unavailable reason={:?}", route.index, e),
+                }
                 let index = route.index as usize;
                 caps_routes[index] = Some(route);
             }

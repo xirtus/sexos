@@ -36,6 +36,23 @@ pub struct RunlistGeometry {
 }
 
 impl CopyRoute {
+    /// Sample a GA104 channel's CHRAM state without changing scheduling.
+    /// A zero value means no state was observed. The RM allocator may still
+    /// own the channel, so this sample cannot authorize using the ID.
+    pub fn ga104_channel_state(&self, mmio: &mut impl Mmio, chip: Chip, channel: u16) -> Result<u32, Error> {
+        let geometry = self.ga104_geometry(mmio, chip)?;
+        let channel = u32::from(channel);
+        if channel >= geometry.channels {
+            return Err(Error::Gsp("GA104 channel outside runlist"));
+        }
+        // R535 dev_runlist.h: NV_CHRAM_CHANNEL(i) is one word per channel.
+        let state = mmio.read(geometry.channel_ram + channel * 4);
+        if state == u32::MAX {
+            return Err(Error::Gsp("unreadable GA104 channel state"));
+        }
+        Ok(state)
+    }
+
     /// Read GA104's runlist channel geometry and the enabled PBDMA slots.
     /// These are register locations and capacity, not free channel IDs.
     pub fn ga104_geometry(&self, mmio: &mut impl Mmio, chip: Chip) -> Result<RunlistGeometry, Error> {

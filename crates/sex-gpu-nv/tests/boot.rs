@@ -985,6 +985,13 @@ fn reads_only_bounded_ga104_copy_runlist_geometry() {
     assert_eq!(route.ga104_geometry(&mut sim, chip), Ok(RunlistGeometry {
         channels: 2048, channel_ram: 0x914000, pbdma: [Some(0x40800), Some(0x41000)],
     }));
+    sim.regs.insert(0x914000, 0);
+    sim.regs.insert(0x915ffc, 0x0a);
+    assert_eq!(route.ga104_channel_state(&mut sim, chip, 0), Ok(0));
+    assert_eq!(route.ga104_channel_state(&mut sim, chip, 2047), Ok(0x0a));
+    assert!(route.ga104_channel_state(&mut sim, chip, 2048).is_err());
+    sim.regs.insert(0x914000, u32::MAX);
+    assert!(route.ga104_channel_state(&mut sim, chip, 0).is_err());
     sim.regs.insert(0x904010, 0);
     assert_eq!(route.ga104_geometry(&mut sim, chip).unwrap().pbdma, [None, Some(0x41000)]);
     sim.regs.insert(0x904010, 0x80040400); // not a PBDMA register stride
