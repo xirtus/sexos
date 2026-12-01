@@ -1684,8 +1684,9 @@ fn stages_scanout_ramht_after_registration_and_keeps_failed_bindings_unpublished
 
 #[test]
 fn assigns_and_configures_an_external_tmds_route_once() {
-    use sex_gpu_nv::{display_dma::DisplayChannels, display_vram::DisplayVram, hdmi::SinkCaps, scanout::{plan_1080p60, LinearImage}};
-    for fail in [0, 42, 43] {
+    use sex_gpu_nv::{display_dma::{ChannelStage, DisplayChannels}, display_vram::DisplayVram,
+                     hdmi::SinkCaps, scanout::plan_1080p60};
+    for fail in [0, 42, 43, 44] {
         let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
             let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
             let info = session.static_info(sim, time).unwrap();
@@ -1711,10 +1712,14 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                 assert!(unsafe { route.configure_vic16(&mut session, sim, time, 2, 1, 0xf, caps) }.is_err());
                 assert_eq!(sim.calls.len(), calls);
                 assert_eq!(sim.lifecycle, [0x730273, 0x730293]);
-                if fail == 0 {
+                if fail != 43 {
                     let route = configured.unwrap();
                     let monitor = session.tmds_monitor(sim, time, 8).unwrap().unwrap();
-                    let image = LinearImage { context: 0xbeef, offset: 0, allocation_bytes: 7680 * 1080, pitch_bytes: 7680 };
+                    let limit = report.layout.non_wpr_heap.addr;
+                    owner.reserve_linear_scanout(&info, limit, Some(&[]), 1920, 1080).unwrap();
+                    let sync_addr = owner.reserve_sync_page(&info, limit, Some(&[])).unwrap().extent().addr as u32;
+                    sim.copy_dma = Some(0); // enable the simulated PRAMIN view
+                    let image = unsafe { owner.bind_scanout_and_sync(sim, &mut [0; 4096], 2, 0xbeef, 0x123) }.unwrap();
                     let plan = plan_1080p60(&monitor, 1, 2, 0xf, 0xff, image).unwrap();
                     let wrong = plan_1080p60(&monitor, 0, 0, 0xf, 0xff, image).unwrap();
                     let mut core = [0; 256];
@@ -1736,6 +1741,19 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     assert_eq!((r32(&window, 80), r32(&window, 84)), (0x4021c, 0x123));
                     assert_eq!((r32(&window, 88), r32(&window, 92)), (0x40220, 0xe0));
                     assert_eq!(channels.stage_notified_hdmi(sim, &plan, &route, 0x123), Ok(notified));
+                    let sync = owner.sync_page().unwrap();
+                    let mut commit = DisplayCommit { sim, sync_addr, withhold_owner: fail == 44, writes: Vec::new() };
+                    let result = unsafe { channels.commit_notified_hdmi(&mut commit, time, sync) };
+                    assert!(unsafe { channels.commit_notified_hdmi(&mut commit, time, sync) }.is_err());
+                    if fail == 0 {
+                        assert_eq!(result, Ok(()));
+                        assert_eq!(channels.stage(), ChannelStage::Completed);
+                        assert_eq!(commit.writes, [(0x680000, 14), (0x692000, 30), (0x680000, 52)]);
+                    } else {
+                        assert_eq!(result, Err(Error::Gsp("display notifier timeout")));
+                        assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
+                        assert_eq!(commit.writes, [(0x680000, 14)]);
+                    }
                 } else {
                     assert!(matches!(configured, Err(Error::Rm { what: 0x730293, status: 0x56 })));
                 }
@@ -1744,6 +1762,36 @@ fn assigns_and_configures_an_external_tmds_route_once() {
             }
         });
         result.unwrap();
+    }
+}
+
+struct DisplayCommit<'a> {
+    sim: &'a mut Sim,
+    sync_addr: u32,
+    withhold_owner: bool,
+    writes: Vec<(u32, u32)>,
+}
+
+impl Mmio for DisplayCommit<'_> {
+    fn read(&mut self, address: u32) -> u32 { self.sim.read(address) }
+
+    fn write(&mut self, address: u32, value: u32) {
+        self.sim.write(address, value);
+        if !matches!(address, 0x680000 | 0x692000) { return; }
+        self.writes.push((address, value));
+        let core = self.sync_addr;
+        let window = core + 0xe0;
+        assert_eq!(self.sim.reg(core), 0, "reset core before each update");
+        match self.writes.as_slice() {
+            [(0x680000, 14)] if !self.withhold_owner => { self.sim.regs.insert(core, 0x80000000); }
+            [(0x680000, 14)] => {}
+            [_, (0x692000, 30)] => assert_eq!(self.sim.reg(window), 0),
+            [_, _, (0x680000, 52)] => {
+                self.sim.regs.insert(window, 0x40000000);
+                self.sim.regs.insert(core, 0x80000000);
+            }
+            writes => panic!("unexpected display PUT sequence {writes:?}"),
+        }
     }
 }
 

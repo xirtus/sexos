@@ -3,6 +3,11 @@
 //! pushbuffer. The memory owner must keep each DMA page pinned and mapped to
 //! this GPU for the entire channel lifetime, including failed setup recovery.
 use crate::{rd32, rm, wr32, wr64, Error};
+use core::sync::atomic::{fence, Ordering};
+
+const CORE_USER: u32 = 0x680000;
+const WINDOW_USER: u32 = 0x690000;
+const USER_PAGE_BYTES: u32 = 0x1000;
 
 pub const PUSHBUFFER_CONTROL: u32 = 0x2080_0a58;
 pub const DISPLAY_ROOT_CLASS: u32 = 0xc670;
@@ -92,6 +97,8 @@ pub enum ChannelStage {
     WindowAllocation,
     Open,
     Staged,
+    CommitUnconfirmed,
+    Completed,
 }
 
 /// Holds distinct service-lifetime DMA pages even after a partial failure.
@@ -101,6 +108,7 @@ pub struct DisplayChannels {
     setups: [Setup; 2],
     stage: ChannelStage,
     window: u8,
+    notified: Option<crate::scanout::ScanoutPuts>,
 }
 
 impl DisplayChannels {
@@ -138,6 +146,7 @@ impl DisplayChannels {
             setups,
             stage: ChannelStage::Reserved,
             window,
+            notified: None,
         })
     }
 
@@ -235,7 +244,9 @@ impl DisplayChannels {
         &mut self, m: &mut impl crate::Mmio, plan: &crate::scanout::ScanoutPlan,
         route: &crate::display::ConfiguredHdmi, sync: u32,
     ) -> Result<crate::scanout::ScanoutPuts, Error> {
-        self.stage_plan(m, plan.window, |core, window| plan.encode_notified_hdmi(core, window, route, sync))
+        let puts = self.stage_plan(m, plan.window, |core, window| plan.encode_notified_hdmi(core, window, route, sync))?;
+        self.notified = Some(puts);
+        Ok(puts)
     }
 
     fn stage_plan(&mut self, m: &mut impl crate::Mmio, window: u8,
@@ -246,15 +257,84 @@ impl DisplayChannels {
         }
         // R535's r535_chan_user maps C67D at 0x680000 and one C67E page
         // per window. PUT and GET are dword pointers at offsets 0 and 4.
-        let window = 0x690000 + u32::from(self.window) * 0x1000;
-        for base in [0x680000, window] {
-            if m.read(base) != 0 || m.read(base + 4) != 0 {
-                return Err(Error::Gsp("display DMA channel has nonzero PUT or GET"));
-            }
-        }
+        self.require_fresh(m)?;
         let [core, window] = &mut self.pages;
         let puts = encode(core.cpu, window.cpu)?;
         self.stage = ChannelStage::Staged;
         Ok(puts)
     }
+
+    fn require_fresh(&self, m: &mut impl crate::Mmio) -> Result<(), Error> {
+        for base in [CORE_USER, self.window_user()] {
+            if m.read(base) != 0 || m.read(base + 4) != 0 {
+                return Err(Error::Gsp("display DMA channel has nonzero PUT or GET"));
+            }
+        }
+        Ok(())
+    }
+
+    fn window_user(&self) -> u32 { WINDOW_USER + u32::from(self.window) * USER_PAGE_BYTES }
+
+    /// Run the separate owner update, then the interlocked window/core pair.
+    /// Success records the two channels' notifier observations. The caller
+    /// still verifies the active connector and sends the AVI information.
+    ///
+    /// # Safety
+    /// The selected GPU, pinned pages, coherent pushbuffers, bound sync and
+    /// image contexts, and staged HDMI route must be from the same exclusive
+    /// local display epoch. Retain all of them after any failure. The caller
+    /// must arrange the output's HDMI mute, link and composition state.
+    pub unsafe fn commit_notified_hdmi(
+        &mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
+        sync: &crate::display_notifier::SyncPage,
+    ) -> Result<(), Error> {
+        use crate::display_notifier::Record;
+        if self.stage != ChannelStage::Staged {
+            return Err(Error::Gsp("display commit is not staged"));
+        }
+        let puts = self.notified.take().ok_or(Error::Gsp("display commit has no notifier"))?;
+        self.stage = ChannelStage::CommitUnconfirmed;
+        self.require_fresh(m)?;
+        unsafe { sync.reset(m, Record::Core) }?;
+        advance(m, CORE_USER, 0, puts.owner_update)?;
+        unsafe { wait_commit(m, c, sync, None) }?;
+
+        let window = Record::Window { id: self.window, alternate: false };
+        unsafe { sync.reset(m, Record::Core) }?;
+        unsafe { sync.reset(m, window) }?;
+        advance(m, self.window_user(), 0, puts.window_update)?;
+        advance(m, CORE_USER, puts.owner_update, puts.core_update)?;
+        unsafe { wait_commit(m, c, sync, Some(window)) }?;
+        self.stage = ChannelStage::Completed;
+        Ok(())
+    }
+}
+
+fn advance(m: &mut impl crate::Mmio, base: u32, from: u32, to: u32) -> Result<(), Error> {
+    if to <= from || to >= 1024 || m.read(base) != from {
+        return Err(Error::Gsp("unexpected display DMA PUT before submission"));
+    }
+    // The registered pushbuffer is coherent sysmem. Finish its CPU writes
+    // before publishing its new range to the display channel.
+    fence(Ordering::SeqCst);
+    m.write(base, to);
+    if m.read(base) != to { return Err(Error::Gsp("display DMA PUT readback mismatch")); }
+    Ok(())
+}
+
+unsafe fn wait_commit(
+    m: &mut impl crate::Mmio, c: &mut impl crate::Clock, sync: &crate::display_notifier::SyncPage,
+    window: Option<crate::display_notifier::Record>,
+) -> Result<(), Error> {
+    use crate::display_notifier::{Record, Status};
+    for _ in 0..20_000 {
+        let core_finished = unsafe { sync.status(m, Record::Core) }? == Status::Finished;
+        let window_started = match window {
+            Some(record) => unsafe { sync.status(m, record) }? != Status::NotBegun,
+            None => true,
+        };
+        if core_finished && window_started { return Ok(()); }
+        c.delay_us(100);
+    }
+    Err(Error::Gsp("display notifier timeout"))
 }
