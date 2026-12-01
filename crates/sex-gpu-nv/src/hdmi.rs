@@ -16,7 +16,7 @@ pub struct SinkCaps {
 pub struct HdmiFragments {
     /// Issue ENABLE then SINK_CAPS. Confirm each RM reply before proceeding.
     pub controls: [(u32, [u8; 12]); 2],
-    /// Stage after configuring HDMI infoframes, before the interlocked update.
+    /// Stage after configuring HDMI controls, before the interlocked update.
     pub core: [Method; 2],
 }
 
