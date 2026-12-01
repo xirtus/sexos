@@ -284,6 +284,18 @@ impl Sim {
                         assert_eq!(body.len(), rm::ALLOC_HDR);
                         0
                     }
+                    0xc670 if self.objects.contains(&(0x00730000,0x73)) => {
+                        assert_eq!((parent,object,body.len()),(rm::DEVICE,0xc6700000,rm::ALLOC_HDR));
+                        0
+                    }
+                    0xc67d | 0xc67e => {
+                        let index = if class == 0xc67d { 0 } else { 2 };
+                        assert_eq!((parent,object),(0xc6700000,class<<16 | index));
+                        let mut params = [0;32];
+                        w32(&mut params,0,index);
+                        assert_eq!(&body[rm::ALLOC_HDR..],&params);
+                        if self.fail_step == 40 && index == 2 { 0x35 } else { 0 }
+                    }
                     rm::FERMI_VASPACE_A => {
                         assert_eq!(class, 0x90f1);
                         let mut params = [0; 48];
@@ -473,6 +485,14 @@ impl Sim {
                     let p = &mut body[rm::CONTROL_HDR..];
                     assert_eq!(p, &[0; 4]);
                     w32(p, 0, 0x1400);
+                    0
+                } else if cmd == 0x2080_0a58 && object == 0xcaf0_0002 {
+                    let p = &body[rm::CONTROL_HDR..];
+                    let class = r32(p,28);
+                    assert!(class == 0xc67d || class == 0xc67e);
+                    let window = class == 0xc67e;
+                    assert_eq!((r32(p,0),r64(p,8),r64(p,16),r32(p,24),r32(p,32),p[36]),
+                        (1,if window { 0x9000 } else { 0x8000 },4095,1,if window { 2 } else { 0 },1));
                     0
                 } else if cmd == 0x2080_0a49 && object == 0xcaf0_0002 {
                     assert_eq!(r32(&body, 0), 0xc1e0_0004);
@@ -1482,4 +1502,33 @@ fn reads_firmware_interrupt_vectors_on_the_internal_subdevice() {
         assert!(matches!(s.interrupt_table(sim,time,&info),Err(Error::Rm {what:0x20800a5c,status:0x56})));
     });
     result.unwrap();
+}
+
+#[test]
+fn opens_display_root_and_channels_and_retains_partial_failure() {
+    use sex_gpu_nv::{display_dma::{ChannelStage, DisplayChannels}, display_vram::DisplayVram, Dma};
+    for fail in [0,40] {
+        let (result, _, _, _) = run_then(0,false,true,|sim,t,mem,rep| {
+            let mut s = rm::Session::new(mem, rep.cmdq_seq, rep.app_version);
+            let info = s.static_info(sim,t).unwrap();
+            s.open_device(sim,t).unwrap();
+            let mut owner = DisplayVram::default();
+            owner.reserve_instance(&info,rep.layout.non_wpr_heap.addr,Some(&[])).unwrap();
+            unsafe { owner.register_and_open_common(&mut s,sim,t,&info) }.unwrap();
+            let page = |bus| Dma::new(Box::leak(Box::new([0xa5;4096])),bus);
+            assert!(DisplayChannels::reserve(&mut owner,2,4,page(0x8000),page(0x8000)).is_err());
+            let mut channels = DisplayChannels::reserve(&mut owner,2,4,page(0x8000),page(0x9000)).unwrap();
+            sim.fail_step = fail;
+            let opened = unsafe { channels.open(&mut s,sim,t,&info) };
+            assert_eq!(opened.is_ok(),fail == 0);
+            assert_eq!(channels.stage(),if fail == 0 { ChannelStage::Open } else { ChannelStage::WindowAllocation });
+            assert!(sim.objects.contains(&(0xc67d0000,0xc67d)));
+            let calls = sim.calls.len();
+            assert!(unsafe { channels.open(&mut s,sim,t,&info) }.is_err());
+            drop(channels);
+            assert!(DisplayChannels::reserve(&mut owner,2,4,page(0xa000),page(0xb000)).is_err());
+            assert_eq!(sim.calls.len(),calls);
+        });
+        result.unwrap();
+    }
 }

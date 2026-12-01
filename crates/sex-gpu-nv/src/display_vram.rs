@@ -12,6 +12,7 @@ pub const COPY_BATCH_BYTES: u64 = 8 * 4096;
 #[derive(Debug)]
 pub struct DisplayInstance {
     address: u64,
+    pub(crate) channels_reserved: bool,
     pub(crate) registration: crate::display::CommonStage,
 }
 
@@ -44,7 +45,7 @@ impl DisplayVram {
     ) -> Result<&DisplayInstance, Error> {
         if self.instance.is_some() { return Err(Error::Gsp("display instance already reserved")); }
         let extent = find_extent(info, firmware_start, live, self.copy_batch, INSTANCE_SIZE, INSTANCE_SIZE)?;
-        Ok(self.instance.insert(DisplayInstance { address: extent.addr, registration: crate::display::CommonStage::Reserved }))
+        Ok(self.instance.insert(DisplayInstance { address: extent.addr, channels_reserved: false, registration: crate::display::CommonStage::Reserved }))
     }
 
     /// Reserve eight contiguous 4 KiB pages in the same host heap as display.

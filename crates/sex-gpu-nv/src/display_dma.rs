@@ -80,3 +80,139 @@ impl Setup {
         Ok(())
     }
 }
+
+/// Last attempted operation. Each preceding operation has a correlated receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelStage {
+    Reserved,
+    RootAllocation,
+    CoreRegistration,
+    CoreAllocation,
+    WindowRegistration,
+    WindowAllocation,
+    Open,
+}
+
+/// Holds distinct service-lifetime DMA pages even after a partial failure.
+/// Dropping this value provides no mechanism for reclaiming either page.
+pub struct DisplayChannels {
+    pages: [crate::Dma<'static>; 2],
+    setups: [Setup; 2],
+    stage: ChannelStage,
+}
+
+impl DisplayChannels {
+    /// Reserve both fresh pages and the fixed root/channel handle set in the
+    /// instance's GPU epoch. This operation has no hardware side effects.
+    pub fn reserve(
+        owner: &mut crate::display_vram::DisplayVram,
+        window: u8,
+        windows: u32,
+        core_page: crate::Dma<'static>,
+        window_page: crate::Dma<'static>,
+    ) -> Result<Self, Error> {
+        let i = owner
+            .instance_mut()
+            .ok_or(Error::Gsp("missing display instance"))?;
+        if i.common_stage() != crate::display::CommonStage::Open || i.channels_reserved {
+            return Err(Error::Gsp("display channels unavailable"));
+        }
+        if core_page.len() != 4096 || window_page.len() != 4096 || core_page.bus == window_page.bus
+        {
+            return Err(Error::Gsp(
+                "display channels require two distinct DMA pages",
+            ));
+        }
+        let encode = |ch, page| {
+            fresh_coherent_channel(ch, windows, rm::CLIENT, DISPLAY_ROOT_CLASS << 16, page)
+        };
+        let setups = [
+            encode(Channel::Core, core_page.bus)?,
+            encode(Channel::Window(window), window_page.bus)?,
+        ];
+        i.channels_reserved = true;
+        Ok(Self {
+            pages: [core_page, window_page],
+            setups,
+            stage: ChannelStage::Reserved,
+        })
+    }
+
+    pub fn stage(&self) -> ChannelStage {
+        self.stage
+    }
+
+    /// # Safety
+    /// The caller owns the exclusive GA104 display epoch, the three fixed
+    /// handles and two coherent DMA mappings for this GPU. It must keep those
+    /// mappings active until confirmed teardown/reset, including on error.
+    /// Both the open common object and RM session must belong to this epoch.
+    pub unsafe fn open(
+        &mut self,
+        s: &mut rm::Session<'_, '_>,
+        m: &mut impl crate::Mmio,
+        c: &mut impl crate::Clock,
+        info: &rm::StaticInfo,
+    ) -> Result<(), Error> {
+        if self.stage != ChannelStage::Reserved {
+            return Err(Error::Gsp("display channel setup already attempted"));
+        }
+        for page in &mut self.pages {
+            page.cpu.fill(0);
+        }
+        let mut root = [0; rm::ALLOC_HDR];
+        rm::alloc_request(
+            &mut root,
+            rm::CLIENT,
+            rm::DEVICE,
+            DISPLAY_ROOT_CLASS << 16,
+            DISPLAY_ROOT_CLASS,
+            &[],
+        );
+        self.stage = ChannelStage::RootAllocation;
+        let r = s.call(m, c, rm::FN_GSP_RM_ALLOC, &root)?;
+        if r.len() < rm::ALLOC_HDR || r[..16] != root[..16] || rd32(r, 20) != Some(0) {
+            return Err(Error::Gsp("uncorrelated GA104 display root allocation"));
+        }
+        let status = rd32(r, 16).unwrap();
+        if status != 0 {
+            return Err(Error::Rm {
+                what: DISPLAY_ROOT_CLASS,
+                status,
+            });
+        }
+
+        for (setup, (register, allocate)) in self.setups.iter().zip([
+            (ChannelStage::CoreRegistration, ChannelStage::CoreAllocation),
+            (
+                ChannelStage::WindowRegistration,
+                ChannelStage::WindowAllocation,
+            ),
+        ]) {
+            let mut ctl = [0; rm::CONTROL_HDR + 40];
+            rm::control_request(
+                &mut ctl,
+                info.internal_client,
+                info.internal_subdevice,
+                PUSHBUFFER_CONTROL,
+                &setup.pushbuffer,
+            );
+            self.stage = register;
+            let r = s.call(m, c, rm::FN_GSP_RM_CONTROL, &ctl)?;
+            if r.len() < rm::CONTROL_HDR || r[..12] != ctl[..12] {
+                return Err(Error::Gsp("uncorrelated display pushbuffer registration"));
+            }
+            let status = rd32(r, 12).unwrap();
+            if status != 0 {
+                return Err(Error::Rm {
+                    what: PUSHBUFFER_CONTROL,
+                    status,
+                });
+            }
+            self.stage = allocate;
+            setup.check_alloc_reply(s.call(m, c, rm::FN_GSP_RM_ALLOC, &setup.alloc)?)?;
+        }
+        self.stage = ChannelStage::Open;
+        Ok(())
+    }
+}
