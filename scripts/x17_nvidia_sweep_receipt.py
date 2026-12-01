@@ -29,7 +29,7 @@ def require(condition, reason):
 
 def batch(lines, caller, sequence, seed):
     require(any(COPY in line and re.fullmatch(
-        r'vtd did=[1-9]\d* stable_drained=(\d+) classified_zero=\1 quiet_ms=250',
+        r'vtd did=[1-9]\d* stable_drained=(\d+) classified_zero=\1 quiet_ms=250(?: unit_overflows=\d+)?',
         line.removeprefix(COPY),
     ) for line in lines), 'missing stable classified VT-d baseline')
     stages = []

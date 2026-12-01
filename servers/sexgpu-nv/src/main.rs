@@ -256,9 +256,9 @@ fn firmware<'a>(p: &Pack<'a>, name: &str) -> Option<&'a [u8]> {
 // drained for the caller's domain, even after the serial cap is reached.
 fn iommu_snapshot(phase: &str) {
     if let Ok(counts) = sex_pdx::dma_lend::vtd_fault_counts() {
-        log!("[nvidia.iommu] phase={} did={} drained_faults={} page_zero_reads={} other_faults={}",
+        log!("[nvidia.iommu] phase={} did={} drained_faults={} page_zero_reads={} other_faults={} unit_overflows={:?}",
             phase, counts.domain, counts.drained, counts.page_zero_reads,
-            counts.drained.saturating_sub(counts.page_zero_reads));
+            counts.drained.saturating_sub(counts.page_zero_reads), counts.unit_overflows);
         return;
     }
     let info = sex_pdx::dma_lend::info();

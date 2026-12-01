@@ -8,6 +8,7 @@ use sex_pdx::{device, dma_lend::{self, VtdFaultCounts}, nvidia_gpu as n, serial_
 use super::{park, reject_unimplemented_requests, Bar0, Tsc};
 
 const QUIET_MS: u64 = 250;
+const PREFLIGHT_MS: u64 = 5_000;
 const COPY_TIMEOUT_MS: u64 = 2_000;
 const TIMER_SLICE_MS: u64 = 10;
 const EVENT_BUDGET: u32 = 64;
@@ -15,6 +16,9 @@ const EVENT_BUDGET: u32 = 64;
 fn snapshot() -> Result<VtdFaultCounts, Error> {
     let counters = dma_lend::vtd_fault_counts()
         .map_err(|_| Error::Gsp("Intel VT-d fault classification unavailable"))?;
+    if counters.unit_overflows.is_none() {
+        return Err(Error::Gsp("Intel VT-d unit overflow count unavailable"));
+    }
     let binding = dma_lend::info();
     if !binding.active || binding.domain == 0 || binding.domain != counters.domain
         || binding.pages_lent != 0 || binding.faults != counters.drained
@@ -64,6 +68,31 @@ fn check_events(
         return Err(Error::Gsp("RM fault or event backlog during copy diagnostic"));
     }
     clock.check()
+}
+
+fn establish_baseline(session: &mut Session<'_, '_>, bar0: &mut Bar0) -> Result<VtdFaultCounts, Error> {
+    let started = sex_pdx::get_ticks();
+    let mut stable_since = started;
+    let mut baseline = snapshot()?;
+    loop {
+        if session.poll_events(bar0, &mut Tsc, EVENT_BUDGET)? == EVENT_BUDGET || session.first_fault().is_some() {
+            return Err(Error::Gsp("RM fault or event backlog before copy diagnostic"));
+        }
+        let now = sex_pdx::get_ticks();
+        let current = snapshot()?;
+        if current != baseline {
+            baseline = current;
+            stable_since = now;
+        }
+        if now.wrapping_sub(stable_since) >= QUIET_MS {
+            return Ok(baseline);
+        }
+        if now.wrapping_sub(started) >= PREFLIGHT_MS {
+            return Err(Error::Gsp("VT-d did not reach a quiet preflight window"));
+        }
+        reject_unimplemented_requests();
+        sex_pdx::sys_wait_self_ticks(TIMER_SLICE_MS).map_err(|_| Error::Gsp("copy diagnostic timer failed"))?;
+    }
 }
 
 fn select_route(
@@ -162,23 +191,27 @@ impl<'dma> Sweep<'dma> {
             return Err(Error::Gsp("unqualified fresh GA104/R535 identity or prior firmware fault"));
         }
 
-        let baseline = match self.baseline {
-            Some(existing) => existing,
+        let mut clock = GuardClock(match self.baseline {
+            Some(existing) => {
+                let mut clock = GuardClock(existing);
+                let start = sex_pdx::get_ticks();
+                loop {
+                    check_events(session, bar0, &mut clock)?;
+                    if sex_pdx::get_ticks().wrapping_sub(start) >= QUIET_MS { break; }
+                    clock.pause()?;
+                }
+                existing
+            }
             None => {
-                let initial = snapshot()?;
+                let initial = establish_baseline(session, bar0)?;
                 self.baseline = Some(initial);
                 initial
             }
-        };
-        let mut clock = GuardClock(baseline);
-        let start = sex_pdx::get_ticks();
-        loop {
-            check_events(session, bar0, &mut clock)?;
-            if sex_pdx::get_ticks().wrapping_sub(start) >= QUIET_MS { break; }
-            clock.pause()?;
-        }
-        log!("[nvidia.copy.sysmem] vtd did={} stable_drained={} classified_zero={} quiet_ms={}",
-            baseline.domain, baseline.drained, baseline.page_zero_reads, QUIET_MS);
+        });
+        let baseline = clock.0;
+        log!("[nvidia.copy.sysmem] vtd did={} stable_drained={} classified_zero={} quiet_ms={} unit_overflows={}",
+            baseline.domain, baseline.drained, baseline.page_zero_reads, QUIET_MS,
+            baseline.unit_overflows.unwrap());
 
         let classes = session.device_classes(bar0, &mut clock, rm::CLIENT, rm::DEVICE)?;
         if !classes.entries().contains(&0xc56f) || !classes.entries().contains(&0xc7b5) {

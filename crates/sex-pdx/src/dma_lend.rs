@@ -60,7 +60,14 @@ pub const WINDOW_BYTES: u64 = 128 * 1024 * 1024;
 pub struct Info { pub active: bool, pub domain: u64, pub faults: u64, pub pages_lent: u64 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct VtdFaultCounts { pub domain: u64, pub drained: u64, pub page_zero_reads: u64 }
+pub struct VtdFaultCounts {
+    pub domain: u64,
+    pub drained: u64,
+    pub page_zero_reads: u64,
+    /// Overflow observations on units that translate the caller's devices.
+    /// The count includes an overflow that hardware is still reporting.
+    pub unit_overflows: Option<u64>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Loan { pub device_address: u64, pub pages: u64 }
@@ -82,9 +89,10 @@ pub fn info() -> Info {
 }
 
 pub fn vtd_fault_counts() -> Result<VtdFaultCounts, u64> {
-    let [status, domain, drained, page_zero_reads, _] = call(OP_VTD_FAULT_COUNTS, 0, 0, 0, 0);
+    let [status, domain, drained, page_zero_reads, overflow_epoch] = call(OP_VTD_FAULT_COUNTS, 0, 0, 0, 0);
     if status != 0 { return Err(status); }
-    Ok(VtdFaultCounts { domain, drained, page_zero_reads })
+    Ok(VtdFaultCounts { domain, drained, page_zero_reads,
+        unit_overflows: overflow_epoch.checked_sub(1) })
 }
 
 /// Lend `bytes` at `offset` of the region held at `slot` to this service's devices.

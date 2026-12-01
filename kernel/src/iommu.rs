@@ -740,7 +740,19 @@ pub fn call(pd: &crate::capability::ProtectionDomain, op: u64, a: u64, b: u64, c
             match (state, domain) {
                 (Some(s), Some(i)) if s.vendor == Vendor::Intel && s.domains[i].active => {
                     let dom = &s.domains[i];
-                    [0, dom.did as u64, dom.faults, dom.page_zero_reads, 0]
+                    // PFO belongs to the remapping unit, not to a requester.
+                    // Count each applicable unit once and preserve a pending PFO
+                    // between this read and the next timer drain.
+                    let mut epoch = 1u64;
+                    let mut has_unit = false;
+                    for (unit_index, unit) in s.units.iter().enumerate() {
+                        if s.devices.iter().any(|device| device.pd == dom.pd && device.unit == unit_index) {
+                            has_unit = true;
+                            let pending = u64::from(unit.r32(vtd::FSTS) & vtd::FSTS_PFO != 0);
+                            epoch = epoch.saturating_add(unit.vtd_fault_overflows).saturating_add(pending);
+                        }
+                    }
+                    [0, dom.did as u64, dom.faults, dom.page_zero_reads, if has_unit { epoch } else { 0 }]
                 }
                 _ => [abi::NO_IOMMU, 0, 0, 0, 0],
             }
