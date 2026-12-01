@@ -35,6 +35,8 @@ pub struct Edid {
     /// Every timing the monitor offers, preferred first, duplicates removed.
     pub modes: Vec<Mode>,
     pub hdmi: bool,
+    /// Maximum TMDS character rate advertised in CTA HDMI data, in kHz.
+    pub max_tmds_clock_khz: Option<u32>,
     pub audio: bool,
     /// Extension blocks the header announced.
     pub extensions: u8,
@@ -104,11 +106,13 @@ impl Edid {
             if let Some(m) = cvt_rb(w, h, (s[1] & 0x3f) as u16 + 60) { e.push(m); }
         }
         let blocks = (bytes.len() / BLOCK).min(1 + e.extensions as usize);
+        let mut forum_tmds_clock_khz = None;
         for n in 1..blocks {
             let x = &bytes[n * BLOCK..(n + 1) * BLOCK];
             if !checksum_ok(x) { e.bad_extensions += 1; continue; }
-            if x[0] == 0x02 { e.cta(x); }
+            if x[0] == 0x02 { e.cta(x, &mut forum_tmds_clock_khz); }
         }
+        e.max_tmds_clock_khz = forum_tmds_clock_khz.or(e.max_tmds_clock_khz);
         Ok(e)
     }
 
@@ -117,14 +121,16 @@ impl Edid {
         self.modes.push(m);
     }
 
-    fn cta(&mut self, x: &[u8]) {
+    fn cta(&mut self, x: &[u8], forum_tmds_clock_khz: &mut Option<u32>) {
         let dtd = (x[2] as usize).min(127);
         if x[1] >= 2 && x[3] & 0x40 != 0 { self.audio = true; }
         let mut i = 4;
         while i < dtd {
             let tag = x[i] >> 5;
             let len = (x[i] & 0x1f) as usize;
-            let body = &x[(i + 1).min(dtd)..(i + 1 + len).min(dtd)];
+            let end = i + 1 + len;
+            if end > dtd { break; }
+            let body = &x[i + 1..end];
             match tag {
                 1 => if !body.is_empty() { self.audio = true; },
                 2 => for &v in body {
@@ -133,11 +139,27 @@ impl Edid {
                 },
                 3 if body.len() >= 3 => {
                     let oui = body[0] as u32 | (body[1] as u32) << 8 | (body[2] as u32) << 16;
-                    if oui == 0x000C03 || oui == 0xC45DD8 { self.hdmi = true; }
+                    if oui == 0x000C03 {
+                        self.hdmi = true;
+                        if let Some(&rate) = body.get(6).filter(|&&rate| rate != 0) {
+                            self.max_tmds_clock_khz = Some(u32::from(rate) * 5_000);
+                        }
+                    } else if oui == 0xC45DD8 {
+                        self.hdmi = true;
+                    }
                 }
                 _ => {}
             }
-            i += 1 + len;
+            // The Forum vendor block and extended sink capability block put
+            // Max_TMDS_Character_Rate at the same payload offset. Linux DRM
+            // uses this field in place of the legacy maximum above 340 MHz.
+            if len >= 7 && ((tag == 3 && body.starts_with(&[0xd8, 0x5d, 0xc4]))
+                || (tag == 7 && body[0] == 0x79))
+            {
+                let rate = u32::from(body[4]) * 5_000;
+                if rate > 340_000 { *forum_tmds_clock_khz = Some(rate); }
+            }
+            i = end;
         }
         if dtd >= 4 {
             let mut o = dtd;

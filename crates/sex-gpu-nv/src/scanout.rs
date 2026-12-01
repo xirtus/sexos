@@ -124,6 +124,10 @@ pub fn plan_1080p60(edid: &Edid, head: u8, window: u8, present_heads: u8, presen
     if !edid.digital || !edid.modes.iter().any(|m| m.same_timing(&timing)) {
         return Err(Error::Gsp("digital monitor does not advertise 1080p60"));
     }
+    // The fixed RGB 8-bpc stream has one TMDS character per pixel.
+    if edid.max_tmds_clock_khz.is_some_and(|max| timing.clock_khz > max) {
+        return Err(Error::Gsp("1080p60 exceeds sink TMDS clock limit"));
+    }
     if window >= 8 || window / 2 != head || present_heads & (1 << head) == 0
         || present_windows & (1 << window) == 0 {
         return Err(Error::Gsp("GA104 window/head assignment unavailable"));
