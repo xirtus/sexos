@@ -591,7 +591,7 @@ impl Sim {
                             match r32(p, 4) {
                                 8 | 16 => {
                                     let tmds = r32(p, 4) == 8;
-                                    for (at, v) in [(8, 3), (12, 2), (16, if tmds { 1 } else { 8 }),
+                                    for (at, v) in [(8, 3), (12, 2), (16, if tmds { if self.hdmi_720p { 2 } else { 1 } } else { 8 }),
                                             (20, 4), (24, 2), (28, 1), (32, 7), (36, 5)] {
                                         w32(p, at, v);
                                     }
@@ -609,7 +609,8 @@ impl Sim {
                             if display == 0 {
                                 assert_eq!(p, &[0; 80]);
                             } else {
-                                assert_eq!(p, &sex_gpu_nv::sor::external_assignment(8, 1).unwrap());
+                                let excluded = if self.hdmi_720p { 0xd } else { 1 };
+                                assert_eq!(p, &sex_gpu_nv::sor::external_assignment(8, excluded).unwrap());
                             }
                             w32(p, 48, if display != 0 && self.fail_step == 42 { 24 } else { 8 });
                             w32(p, 52, 1);
@@ -2141,9 +2142,12 @@ fn sole_idle_client_restarts_on_same_pool_only_after_complete_unload() {
 fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
     use sex_gpu_nv::{
         dcb::DigitalPath, display::{CommonStage, Connector}, display_dma::ChannelStage,
-        display_vram::DisplayVram, hdmi_diagnostic::HdmiDiagnostic, scanout::HdmiMode,
+        display_vram::DisplayVram, hdmi::SinkCaps, hdmi_diagnostic::{HdmiDiagnostic, TmdsLink},
+        scanout::HdmiMode,
     };
-    for (dcb_index, connector_index, edid_size) in [(4, 3, 256), (5, 7, 256), (5, 3, 128), (5, 3, 256)] {
+    for (dcb_index, connector_index, edid_size, fail) in [
+        (4, 3, 256, 0), (5, 7, 256, 0), (5, 3, 128, 0), (5, 3, 256, 0), (5, 3, 256, 42),
+    ] {
         let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
             let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
             let info = session.static_info(sim, time).unwrap();
@@ -2189,6 +2193,48 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                 assert_eq!(sim.reg(scanout_start + 160 * 4), 0x00ffff00);
                 unsafe { prepared.channels.open(&mut session, sim, time, &info) }.unwrap();
                 assert_eq!(prepared.channels.stage(), ChannelStage::Open);
+
+                sim.regs.insert(0x610060, 0x70f);
+                sim.regs.insert(0x610074, 0x404);
+                sim.regs.insert(0x688340, 1);
+                let inventory = session.display_static_info(sim, time, &info).unwrap();
+                let chip = Chip::decode(report.boot0).unwrap();
+                let heads = session.ga104_head_modes(sim, time, chip, &info, &inventory).unwrap();
+
+                sim.regs.insert(0x688320, u32::MAX);
+                assert!(matches!(unsafe {
+                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
+                }, Err(Error::Gsp("invalid GA104 armed SOR owner mask"))));
+                sim.regs.insert(0x688320, 2);
+                assert!(matches!(unsafe {
+                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
+                }, Err(Error::Gsp("no free HDMI diagnostic SOR"))));
+
+                sim.regs.insert(0x688320, 0);
+                sim.fail_step = fail;
+                let acquired = unsafe {
+                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
+                };
+                assert!(matches!(unsafe {
+                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
+                }, Err(Error::Gsp("display route assignment unavailable"))));
+                assert_eq!(owner.instance().unwrap().common_stage(), CommonStage::Open);
+                assert!(owner.sync_page().is_some());
+                assert_eq!(sim.reg(0x680000), 0);
+                if fail != 0 {
+                    assert!(matches!(acquired, Err(Error::Gsp("shared, reserved or excluded SOR"))));
+                    assert!(sim.lifecycle.is_empty());
+                    return;
+                }
+
+                let mut acquired = acquired.unwrap();
+                assert_eq!((acquired.sor(), acquired.link()), (1, TmdsLink::B));
+                let caps = SinkCaps { scdc: false, scrambling: false, scramble_low_rates: false };
+                let configured = unsafe { acquired.configure(&mut session, sim, time, caps) }.unwrap();
+                let mut core = [0; 256];
+                let mut window = [0; 256];
+                prepared.plan.encode_notified_hdmi(&mut core, &mut window, &configured, 0x123).unwrap();
+                assert_eq!((r32(&core, 64), r32(&core, 68)), (0x40320, 0x202));
             } else {
                 assert!(matches!(prepared, Err(Error::Gsp(reason)) if reason == if edid_size == 128 {
                     "incomplete TMDS EDID"

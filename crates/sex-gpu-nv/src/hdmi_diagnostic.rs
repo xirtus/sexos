@@ -6,12 +6,14 @@ const DCB_OUTPUT_TMDS: u8 = 0x02;
 use crate::{
     copy_vm::PAGE_BYTES,
     dcb::DigitalPath,
-    display::Connector,
+    display::{ConfiguredHdmi, Connector, OutputResource, TmdsAssignment},
     display_dma::DisplayChannels,
     display_vram::DisplayVram,
+    hdmi::SinkCaps,
+    head_state::HeadModes,
     layout::Range,
     rm::{Session, StaticInfo},
-    scanout::{self, ScanoutPlan},
+    scanout::{self, HdmiMode, ScanoutPlan},
     Clock, Dma, Error, Mmio,
 };
 
@@ -35,6 +37,127 @@ pub struct HdmiDiagnostic<'a> {
 pub struct PreparedHdmi {
     pub plan: ScanoutPlan,
     pub channels: DisplayChannels,
+    display_id: u32,
+    link: TmdsLink,
+    head: u8,
+    present_heads: u8,
+    mode: HdmiMode,
+}
+
+/// The logical TMDS link comes from the selected output's R535 protocol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TmdsLink {
+    A = 1,
+    B = 2,
+}
+
+impl TmdsLink {
+    fn hdmi(output: OutputResource) -> Result<Self, Error> {
+        // R535 OR_GET_INFO enumerates SOR type 2 and TMDS protocols 1/2/5.
+        // Nouveau uses link A for HDMI even when the path offers dual TMDS.
+        match (output.resource_type, output.protocol) {
+            (2, 1 | 5) => Ok(Self::A),
+            (2, 2) => Ok(Self::B),
+            _ => Err(Error::Gsp("HDMI diagnostic output is not SOR TMDS")),
+        }
+    }
+}
+
+/// Correlated RM assignment under the caller's still-exclusive display owner.
+/// A hardware route and an active sink are only established by later steps.
+pub struct AcquiredHdmi {
+    assignment: TmdsAssignment,
+    link: TmdsLink,
+    head: u8,
+    present_heads: u8,
+    mode: HdmiMode,
+}
+
+impl AcquiredHdmi {
+    pub fn sor(&self) -> u8 {
+        self.assignment.sor()
+    }
+
+    pub fn link(&self) -> TmdsLink {
+        self.link
+    }
+
+    /// # Safety
+    /// Retain the same exclusive owner and RM epoch. Supply capabilities from
+    /// this sink and complete any required sink-side SCDC setup. Keep the
+    /// assignment and its owner pinned even if RM returns an error.
+    pub unsafe fn configure(
+        &mut self,
+        session: &mut Session<'_, '_>,
+        m: &mut impl Mmio,
+        c: &mut impl Clock,
+        caps: SinkCaps,
+    ) -> Result<ConfiguredHdmi, Error> {
+        unsafe {
+            self.assignment.configure_hdmi(
+                session,
+                m,
+                c,
+                self.link as u8,
+                self.head,
+                self.present_heads,
+                caps,
+                self.mode,
+            )
+        }
+    }
+}
+
+impl PreparedHdmi {
+    /// Apply the R535 SOR allocation used by Nouveau. Protect unavailable,
+    /// armed and RM-reserved SORs as well as any caller-supplied exclusions.
+    ///
+    /// # Safety
+    /// Retain the exclusive, quiescent epoch from prepare, including the
+    /// original display owner and mappings. Supply this epoch's verified
+    /// GA104 head inventory and every other held or reserved SOR in
+    /// `excluded`. The connector and sink must remain stable. R535 provides no
+    /// matching release RPC in Nouveau. Keep the owner pinned after any
+    /// assignment attempt, including errors.
+    pub unsafe fn acquire_tmds(
+        &self,
+        owner: &mut DisplayVram,
+        session: &mut Session<'_, '_>,
+        m: &mut impl Mmio,
+        c: &mut impl Clock,
+        heads: &HeadModes,
+        excluded: u8,
+    ) -> Result<AcquiredHdmi, Error> {
+        if heads.present != self.present_heads || excluded & !0xf != 0 {
+            return Err(Error::Gsp("invalid HDMI diagnostic SOR inventory"));
+        }
+        let armed = heads.armed_sors(m)?;
+        let mut unavailable = excluded | (!armed.present & 0xf);
+        for (id, &control) in armed.control.iter().enumerate() {
+            if armed.present & (1 << id) != 0 && control as u8 != 0 {
+                unavailable |= 1 << id;
+            }
+        }
+        let saved = session.saved_sor_map(m, c)?;
+        unavailable |= saved.panel_reserved;
+        for (id, &(display_mask, _)) in saved.entries.iter().enumerate() {
+            if display_mask & !self.display_id != 0 {
+                unavailable |= 1 << id;
+            }
+        }
+        if unavailable == 0xf {
+            return Err(Error::Gsp("no free HDMI diagnostic SOR"));
+        }
+
+        let assignment = unsafe { owner.assign_tmds(session, m, c, self.display_id, unavailable) }?;
+        Ok(AcquiredHdmi {
+            assignment,
+            link: self.link,
+            head: self.head,
+            present_heads: self.present_heads,
+            mode: self.mode,
+        })
+    }
 }
 
 impl HdmiDiagnostic<'_> {
@@ -79,9 +202,11 @@ impl HdmiDiagnostic<'_> {
         owner.reserve_instance(info, self.firmware_start, live)?;
         unsafe { owner.register_and_open_common(session, m, c, info) }?;
 
-        if session.supported_display_mask(m, c)? & self.display_id == 0
-            || session.output_resource(m, c, self.display_id)?.dcb_index
-                != u32::from(self.path.dcb_index)
+        if session.supported_display_mask(m, c)? & self.display_id == 0 {
+            return Err(Error::Gsp("HDMI diagnostic connector does not match RM"));
+        }
+        let output = session.output_resource(m, c, self.display_id)?;
+        if output.dcb_index != u32::from(self.path.dcb_index)
             || !session
                 .connector_data(m, c, self.display_id)?
                 .entries()
@@ -89,13 +214,21 @@ impl HdmiDiagnostic<'_> {
         {
             return Err(Error::Gsp("HDMI diagnostic connector does not match RM"));
         }
-        let edid = session.tmds_monitor(m, c, self.display_id)?
+        let link = TmdsLink::hdmi(output)?;
+        let edid = session
+            .tmds_monitor(m, c, self.display_id)?
             .ok_or(Error::Gsp("HDMI diagnostic has no connected monitor"))?;
         if !edid.hdmi || edid.bad_extensions != 0 {
             return Err(Error::Gsp("HDMI diagnostic requires a valid HDMI EDID"));
         }
         let timing = scanout::select_hdmi_mode(&edid)?.timing();
-        owner.reserve_linear_scanout(info, self.firmware_start, live, timing.hdisplay, timing.vdisplay)?;
+        owner.reserve_linear_scanout(
+            info,
+            self.firmware_start,
+            live,
+            timing.hdisplay,
+            timing.vdisplay,
+        )?;
         owner.reserve_sync_page(info, self.firmware_start, live)?;
 
         unsafe { owner.stage_scanout_test_pattern(m, scratch) }?;
@@ -123,6 +256,15 @@ impl HdmiDiagnostic<'_> {
             core_page,
             window_page,
         )?;
-        Ok(PreparedHdmi { plan, channels })
+        let mode = plan.mode();
+        Ok(PreparedHdmi {
+            plan,
+            channels,
+            display_id: self.display_id,
+            link,
+            head: self.head,
+            present_heads: self.present_heads,
+            mode,
+        })
     }
 }
