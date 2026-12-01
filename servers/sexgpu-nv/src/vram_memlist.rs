@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! One-shot registration of an exclusively reserved 32 KiB VRAM range.
+//! The host does not write the selected VRAM range, map it into a GPU VAS,
+//! create a channel, or submit CE work. GSP-RM may update its own metadata.
+
+use sex_gpu_nv::{
+    boot::{self, Report}, chip::{Chip, GA104_LAPTOP_IDS},
+    display_vram::{DisplayVram, HostVramEpoch, COPY_BATCH_BYTES},
+    memory_list::{self, Registration}, rm::{self, FreeReply, Session, StaticInfo},
+    Error,
+};
+use sex_pdx::{device, nvidia_gpu as n, pci_command::Identity, serial_record as log};
+
+use super::{park, vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
+
+const LABEL: &str = "[nvidia.vram.memlist]";
+const HANDLE: u32 = 0x8200_c001;
+
+pub(super) fn probe(
+    session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip,
+    info: &StaticInfo, id: Identity, bars: n::Bars, framebuffer_disjoint: Option<bool>,
+) -> ! {
+    let mut owner = DisplayVram::default();
+    match run_once(session, bar0, report, chip, info, id, bars, framebuffer_disjoint, &mut owner) {
+        Ok(free) => log!("{} complete registration=correlated free={:?} range=retained_by_owner", LABEL, free),
+        Err(e) => log!("{} stopped reason={:?} range=retained_by_owner", LABEL, e),
+    }
+    // The owner and its reservation remain live for this GPU generation even
+    // if FREE returned an incomplete receipt or an RPC timed out.
+    park()
+}
+
+fn run_once(
+    session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip,
+    info: &StaticInfo, id: Identity, bars: n::Bars, framebuffer_disjoint: Option<bool>,
+    owner: &mut DisplayVram,
+) -> Result<FreeReply, Error> {
+    let lease = device::at_slot(n::SLOT).ok_or(Error::Gsp("missing NVIDIA BOOT PCI lease"))?;
+    if id.vendor != 0x10de || !GA104_LAPTOP_IDS.contains(&id.product)
+        || lease.vendor != id.vendor || lease.device != id.product || lease.class >> 16 != 3
+        || lease.bus != bars.bus || (lease.dev << 3 | lease.func) != bars.devfn
+        || n::bars(n::SLOT) != Ok(bars) || chip.chipset != 0x174
+        || report.chipset != chip.chipset || report.boot0 != chip.boot0
+        || report.boot_fault_seen || report.unloaded_wpr2 || !report.init_done
+        || boot::FW_VERSION != "535.113.01" || !info.vbios_valid
+        || info.fb_length != report.fb_size || session.first_fault().is_some()
+    {
+        return Err(Error::Gsp("unqualified fresh GA104/R535 memory-list lease"));
+    }
+    let mut clock = GuardClock(vtd_guard::establish_baseline(session, bar0, LABEL)?, LABEL);
+    let display = session.display_static_info(bar0, &mut clock, info)?;
+    let heads = session.ga104_head_modes(bar0, &mut clock, chip, info, &display)?;
+    check_events(session, bar0, &mut clock)?;
+
+    // BOOT grants this GPU to PD 53 instead of Display (nvidia_gpu.rs:5-8).
+    // This feature enters immediately after native boot and RM's read-only
+    // inventory/open_device path; no copy or display allocation branch runs.
+    // Firmware-owned extents are excluded by HostVramEpoch's report checks.
+    // Therefore the fresh SexOS host allocation inventory is explicitly empty.
+    let inherited = [];
+    // SAFETY: one-shot branch under the sole BOOT GPU lease; no other host
+    // VRAM allocator has run in this generation. Keep `owner` through park().
+    let reservation = unsafe {
+        HostVramEpoch::establish(owner, info, report, framebuffer_disjoint, heads, &inherited)?
+    }.reserve_copy_batch()?;
+    let extent = reservation.extent();
+    if extent.size != COPY_BATCH_BYTES {
+        return Err(Error::Gsp("unexpected memory-list reservation size"));
+    }
+    let registration = Registration {
+        client: rm::CLIENT, device: rm::DEVICE, memory: HANDLE,
+        physical: extent.addr, bytes: extent.size,
+    };
+    let mut request = [0; memory_list::MAX_BYTES];
+    let len = registration.encode(&mut request)?;
+    check_events(session, bar0, &mut clock)?;
+    log!("{} attempt class={:#x} handle={:#x} addr={:#x} bytes={} pages={} head_sleep={:#x}",
+        LABEL, memory_list::CLASS, HANDLE, extent.addr, extent.size,
+        extent.size / memory_list::PAGE_BYTES, heads.sleep);
+    let reply = session.call(bar0, &mut clock, memory_list::FUNCTION, &request[..len])?;
+    let shape = registration.decode_reply(reply)?;
+    log!("{} registered handle={:#x} reply={:?} physical_custody=host_epoch", LABEL, HANDLE, shape);
+    check_events(session, bar0, &mut clock)?;
+
+    // Observe a quiet postflight before freeing this never-mapped registration.
+    let start = sex_pdx::get_ticks();
+    while sex_pdx::get_ticks().wrapping_sub(start) < QUIET_MS {
+        check_events(session, bar0, &mut clock)?;
+        clock.pause()?;
+    }
+    let free = session.free_receipt(bar0, &mut clock, rm::CLIENT, HANDLE)?;
+    match free {
+        FreeReply::Object { client, object } if (client, object) == (rm::CLIENT, HANDLE) => {
+            check_events(session, bar0, &mut clock)?;
+            log!("{} freed client={:#x} handle={:#x} receipt=object never_mapped=1 never_submitted=1",
+                LABEL, client, object);
+            Ok(free)
+        }
+        FreeReply::HeaderOnly => {
+            // Nouveau R535 also accepts a function-10 acknowledgment with no
+            // payload. This is the only FREE in this fresh, one-shot branch;
+            // the session matched the function and zero result. The host
+            // reservation still remains occupied until reset.
+            check_events(session, bar0, &mut clock)?;
+            log!("{} freed handle={:#x} receipt=header_only never_mapped=1 never_submitted=1",
+                LABEL, HANDLE);
+            Ok(free)
+        }
+        _ => Err(Error::Gsp("memory-list FREE identified a different object")),
+    }
+}

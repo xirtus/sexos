@@ -371,6 +371,45 @@ fn host_epoch_pins_one_copy_batch_and_skips_inherited_and_bar_roots() {
 }
 
 #[test]
+fn fresh_headless_epoch_encodes_one_eight_page_memory_list_without_reusing_it() {
+    use sex_gpu_nv::{boot::Report, display_vram::{DisplayVram, HostVramEpoch, COPY_BATCH_BYTES},
+                     head_state::HeadModes, layout::FbLayout, memory_list::{self, Registration}, rm};
+    let fb = 8u64 << 30;
+    let base = 0x2080000u64;
+    let mut bytes = reply(&[(base, base + 0x2ffff, 0, true, false)]);
+    bytes[848 + 28] = 1;
+    bytes[1752..1760].copy_from_slice(&fb.to_le_bytes());
+    bytes[2088..2096].copy_from_slice(&(base + 0x9000).to_le_bytes());
+    let info = StaticInfo::parse(&bytes).unwrap();
+    let report = Report { chipset: 0x174, fb_size: fb, init_done: true,
+        vga_workspace_raw: Some(0), layout: FbLayout::compute(fb, None, 1 << 20, 36 << 20).unwrap(),
+        ..Report::default() };
+    let heads = HeadModes { ip_version: 0x04010000, present: 15, sleep: 15, snooze: 0, awake: 0 };
+    let mut owner = DisplayVram::default();
+    // This fixture models the sole fresh host allocator. No host allocation
+    // precedes it, so its inherited inventory is explicitly empty.
+    assert!(unsafe { HostVramEpoch::establish(&mut owner, &info, &report, None, heads, &[]) }.is_err());
+    let reservation = unsafe { HostVramEpoch::establish(&mut owner, &info, &report, Some(true), heads, &[]) }
+        .unwrap().reserve_copy_batch().unwrap();
+    let extent = reservation.extent();
+    assert_eq!(extent.size, COPY_BATCH_BYTES);
+    assert_ne!(extent.addr, info.bar1_pde_base);
+    let registration = Registration { client: rm::CLIENT, device: rm::DEVICE,
+        memory: 0x8200_c001, physical: extent.addr, bytes: extent.size };
+    let mut body = [0u8; memory_list::MAX_BYTES];
+    assert_eq!(registration.encode(&mut body), Ok(120));
+    assert_eq!(u32::from_le_bytes(body[12..16].try_into().unwrap()), memory_list::CLASS);
+    assert_eq!(u32::from_le_bytes(body[48..52].try_into().unwrap()), 8 << 16);
+    for i in 0..8 {
+        let at = 56 + 8 * i;
+        assert_eq!(u64::from_le_bytes(body[at..at + 8].try_into().unwrap()), (extent.addr >> 12) + i as u64);
+    }
+    drop(reservation);
+    assert!(unsafe { HostVramEpoch::establish(&mut owner, &info, &report, Some(true), heads, &[]) }
+        .unwrap().reserve_copy_batch().is_err());
+}
+
+#[test]
 fn inherited_firmware_exclusions_keep_the_raw_vga_floor_and_rm_bar1_page() {
     use sex_gpu_nv::{boot::Report, display_vram::{DisplayVram, FirmwareVramExclusions},
                      head_state::HeadModes, layout::{FbLayout, Range}};
