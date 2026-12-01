@@ -294,13 +294,15 @@ fn standalone_lnot_consumes_exactly_one_termarg() {
 
 /// Replay the unmodified x17 BIOS 1.32 tables when an archive is available.
 /// HGST enables the power methods at table load. Region accesses use Host's
-/// zero-memory / absent-PCI stubs, so this tests AML control flow only.
+/// zero-memory / absent-PCI stubs. Inject the PEG1 vendor and logical GPIO
+/// selectors; only the GGOV/SGOV pad access and MCUI IPC leaves are replaced.
+/// Pin 11 models power-enable; pin 22 models reset; both are active high.
 #[test]
 fn x17_pg00_cycle_when_tables_supplied() {
     let Ok(directory) = std::env::var("X17_POWER_TABLES") else { return };
     let directory = std::path::Path::new(&directory);
     let path = |s| AmlName::from_str(s).unwrap();
-    for p1gp in [0, 1] {
+    for (p1gp, vendor) in [(0, 0x8086), (1, 0xffff), (1, 0x8086)] {
         let aml = interpreter_with(&[0; 36]);
         for file in ["DSDT-ALIENWRE-315-0.aml", "SSDT-ADebTabl-340-2.aml",
                      "SSDT-SaSsdt-329-0.aml", "SSDT-Opt2Tabl-314-5.aml"] {
@@ -310,14 +312,44 @@ fn x17_pg00_cycle_when_tables_supplied() {
             let table = std::fs::read(directory.join(file)).unwrap();
             aml.load_table(&table[36..]).unwrap();
         }
-        for (name, value) in [(r"\OSYS", 2018), (r"\P1GP", p1gp)] {
+        for (name, value) in [(r"\OSYS", 2018), (r"\P1GP", p1gp),
+                              (r"\_SB.PC00.P1VI", vendor), (r"\PWA1", 1), (r"\HRA1", 1),
+                              (r"\PWG1", 11), (r"\HRG1", 22)] {
             aml.namespace.lock().insert(path(name), Object::Integer(value).wrap()).unwrap();
         }
+        let rail = std::rc::Rc::new(std::cell::Cell::new(1u64));
+        let trace = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut ns = aml.namespace.lock();
+        for (name, argc) in [(r"\_SB.GGOV", 1), (r"\_SB.SGOV", 2), (r"\MCUI", 2)] {
+            let (rail, trace) = (rail.clone(), trace.clone());
+            ns.insert(path(name), Object::native_method(argc, move |args| {
+                let a = args[0].as_integer()?;
+                let b = args.get(1).map(|v| v.as_integer()).transpose()?.unwrap_or(0);
+                trace.borrow_mut().push((name, a, b));
+                let result = match name {
+                    r"\_SB.GGOV" => { assert_eq!(a, 11); rail.get() },
+                    r"\_SB.SGOV" if a == 11 => { rail.set(b); 0 },
+                    _ => 0,
+                };
+                Ok(Object::Integer(result).wrap())
+            }).wrap()).unwrap();
+        }
+        drop(ns);
         let state = || aml.evaluate(path(r"\_SB.PC00.PEG1.PG00._STA"), vec![]).unwrap().as_integer().unwrap();
         assert_eq!(state(), 1);
         for (method, expected) in [(r"\_SB.PC00.PEG1.PG00._OFF", 0), (r"\_SB.PC00.PEG1.PG00._ON", 1)] {
             aml.evaluate(path(method), vec![]).unwrap();
             assert_eq!(state(), expected, "{method}, P1GP={p1gp}");
+            let events = trace.take();
+            let gpio_read = (r"\_SB.GGOV", 11, 0);
+            let expected_events: &[_] = match (p1gp, vendor, expected) {
+                (0, _, _) | (_, 0xffff, 0) => &[],
+                (_, 0xffff, 1) => &[(r"\MCUI", 9, 1)],
+                (_, _, 0) => &[gpio_read, (r"\MCUI", 9, 0), (r"\_SB.SGOV", 22, 1), (r"\_SB.SGOV", 11, 0)],
+                _ => &[(r"\MCUI", 9, 1), gpio_read, (r"\_SB.SGOV", 11, 1), (r"\_SB.SGOV", 22, 0)],
+            };
+            assert_eq!(events, expected_events, "{method}, P1GP={p1gp}, P1VI={vendor:#x}");
+            assert_eq!(rail.get(), if p1gp == 1 && vendor != 0xffff { expected } else { 1 });
         }
     }
 }
