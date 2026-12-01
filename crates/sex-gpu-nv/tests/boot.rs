@@ -2214,7 +2214,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
         scanout::HdmiMode,
     };
     for (dcb_index, connector_index, edid_size, fail) in [
-        (4, 3, 256, 0), (5, 7, 256, 0), (5, 3, 128, 0), (5, 3, 256, 0), (5, 3, 256, 42),
+        (4, 3, 256, 0), (5, 7, 256, 0), (5, 3, 128, 0), (5, 3, 256, 0), (5, 3, 256, 42), (5, 3, 256, 43),
     ] {
         let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
             let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
@@ -2259,9 +2259,6 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                 assert_eq!(prepared.channels.stage(), ChannelStage::Reserved);
                 assert_eq!(sim.reg(scanout_start), 0x00ffffff);
                 assert_eq!(sim.reg(scanout_start + 160 * 4), 0x00ffff00);
-                unsafe { prepared.channels.open(&mut session, sim, time, &info) }.unwrap();
-                assert_eq!(prepared.channels.stage(), ChannelStage::Open);
-
                 sim.regs.insert(0x610060, 0x70f);
                 sim.regs.insert(0x610074, 0x404);
                 sim.regs.insert(0x688340, 1);
@@ -2289,7 +2286,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                 assert_eq!(owner.instance().unwrap().common_stage(), CommonStage::Open);
                 assert!(owner.sync_page().is_some());
                 assert_eq!(sim.reg(0x680000), 0);
-                if fail != 0 {
+                if fail == 42 {
                     assert!(matches!(acquired, Err(Error::Gsp("shared, reserved or excluded SOR"))));
                     assert!(sim.lifecycle.is_empty());
                     return;
@@ -2298,11 +2295,24 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                 let mut acquired = acquired.unwrap();
                 assert_eq!((acquired.sor(), acquired.link()), (1, TmdsLink::B));
                 let caps = SinkCaps { scdc: false, scrambling: false, scramble_low_rates: false };
-                let configured = unsafe { acquired.configure(&mut session, sim, time, caps) }.unwrap();
-                let mut core = [0; 256];
-                let mut window = [0; 256];
-                prepared.plan.encode_notified_hdmi(&mut core, &mut window, &configured, 0x123).unwrap();
-                assert_eq!((r32(&core, 64), r32(&core, 68)), (0x40320, 0x202));
+                let staged = unsafe {
+                    prepared.stage_acquired(&mut acquired, &mut session, sim, time, &info, caps)
+                };
+                assert_eq!(sim.lifecycle, [0x730273, 0x730293]);
+                assert_eq!((sim.reg(0x680000), sim.reg(0x692000)), (0, 0));
+                let calls = sim.calls.len();
+                assert!(unsafe {
+                    prepared.stage_acquired(&mut acquired, &mut session, sim, time, &info, caps)
+                }.is_err());
+                assert_eq!(sim.calls.len(), calls);
+                if fail == 43 {
+                    assert_eq!(staged, Err(Error::Rm { what: 0x730293, status: 0x56 }));
+                    assert_eq!(prepared.channels.stage(), ChannelStage::Open);
+                } else {
+                    let puts = staged.unwrap();
+                    assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (14, 30, 52));
+                    assert_eq!(prepared.channels.stage(), ChannelStage::Staged);
+                }
             } else {
                 assert!(matches!(prepared, Err(Error::Gsp(reason)) if reason == if edid_size == 128 {
                     "incomplete TMDS EDID"

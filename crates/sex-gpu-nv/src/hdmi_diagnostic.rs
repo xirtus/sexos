@@ -7,13 +7,13 @@ use crate::{
     copy_vm::PAGE_BYTES,
     dcb::DigitalPath,
     display::{ConfiguredHdmi, Connector, OutputResource, TmdsAssignment},
-    display_dma::DisplayChannels,
+    display_dma::{ChannelStage, DisplayChannels},
     display_vram::DisplayVram,
     hdmi::SinkCaps,
     head_state::HeadModes,
     layout::Range,
     rm::{Session, StaticInfo},
-    scanout::{self, HdmiMode, ScanoutPlan},
+    scanout::{self, HdmiMode, ScanoutPlan, ScanoutPuts},
     Clock, Dma, Error, Mmio,
 };
 
@@ -42,6 +42,7 @@ pub struct PreparedHdmi {
     head: u8,
     present_heads: u8,
     mode: HdmiMode,
+    sync_handle: u32,
 }
 
 /// The logical TMDS link comes from the selected output's R535 protocol.
@@ -109,6 +110,47 @@ impl AcquiredHdmi {
 }
 
 impl PreparedHdmi {
+    /// Open the reserved channel pair, configure the acquired HDMI route, and
+    /// write the notified scanout packets into their coherent pushbuffers.
+    ///
+    /// # Safety
+    /// Keep this prepared display and acquisition in the same exclusive
+    /// epoch, with the original VRAM and DMA mappings pinned. Use current
+    /// sink capabilities and finish any required sink-side SCDC setup before
+    /// calling. Retain both objects if opening or staging fails.
+    pub unsafe fn stage_acquired(
+        &mut self,
+        acquired: &mut AcquiredHdmi,
+        session: &mut Session<'_, '_>,
+        m: &mut impl Mmio,
+        c: &mut impl Clock,
+        info: &StaticInfo,
+        caps: SinkCaps,
+    ) -> Result<ScanoutPuts, Error> {
+        if self.channels.stage() != ChannelStage::Reserved {
+            return Err(Error::Gsp(
+                "HDMI diagnostic channels are no longer reserved",
+            ));
+        }
+        if acquired.assignment.display_id() != self.display_id
+            || acquired.link != self.link
+            || acquired.head != self.head
+            || acquired.present_heads != self.present_heads
+            || acquired.mode != self.mode
+            || self.plan.mode() != self.mode
+        {
+            return Err(Error::Gsp(
+                "HDMI acquisition does not match prepared scanout",
+            ));
+        }
+
+        // R535 registers each DMA pushbuffer before allocating its channel.
+        unsafe { self.channels.open(session, m, c, info) }?;
+        let route = unsafe { acquired.configure(session, m, c, caps) }?;
+        self.channels
+            .stage_notified_hdmi(m, &self.plan, &route, self.sync_handle)
+    }
+
     /// Apply the R535 SOR allocation used by Nouveau. Protect unavailable,
     /// armed and RM-reserved SORs as well as any caller-supplied exclusions.
     ///
@@ -265,6 +307,7 @@ impl HdmiDiagnostic<'_> {
             head: self.head,
             present_heads: self.present_heads,
             mode,
+            sync_handle: self.sync_handle,
         })
     }
 }

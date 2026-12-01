@@ -83,6 +83,8 @@ impl CompletedHdmi {
 impl TmdsAssignment {
     pub fn sor(&self) -> u8 { self.sor }
 
+    pub(crate) fn display_id(&self) -> u32 { self.display }
+
     /// The armed link and head inventory must be from this same connection.
     pub fn vic16(&self, link: u8, head: u8, present_heads: u8, caps: crate::hdmi::SinkCaps)
         -> Result<crate::hdmi::HdmiFragments, Error>
