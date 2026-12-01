@@ -46,6 +46,7 @@ struct Sim {
     fail_step: usize,
     copy_dma: Option<u64>,
     coherent_copy: bool,
+    coherent_vram: Option<[u8; 64]>,
     exit_reply: Option<(u32, u32)>, // RPC status and subsequent mailbox value
 }
 
@@ -53,15 +54,26 @@ impl Sim {
     fn run_coherent_copy(&mut self, bus: u64, token: u32) {
         assert_eq!(token, 0x1234);
         assert_eq!(r32(self.bus(bus + 0xd48c, 4), 0), 1, "coherent GP_PUT precedes doorbell");
-        assert_eq!(r64(self.bus(bus + 0x3000, 8), 0), (21u64 << 42) | 0x404000);
-        let packet = self.bus(bus + 0x4000, 21 * 4);
-        let words = (0..21).map(|i| r32(packet, i * 4)).collect::<Vec<_>>();
-        assert_eq!(words, [
-            0x20018000, 0xc7b5,
-            0x20038090, 0, 0x402000, 1,
-            0x20048100, 0, 0x400040, 0, 0x401040, 0x20018106, 64, 0x200180c0, 0x18e,
-            0x20038090, 0, 0x402004, 2, 0x200180c0, 0x0400000c,
-        ]);
+        let count = if self.coherent_vram.is_some() { 30 } else { 21 };
+        assert_eq!(r64(self.bus(bus + 0x3000, 8), 0), (count as u64) << 42 | 0x404000);
+        let packet = self.bus(bus + 0x4000, count * 4);
+        let words = (0..count).map(|i| r32(packet, i * 4)).collect::<Vec<_>>();
+        if self.coherent_vram.is_some() {
+            assert_eq!(words, [
+                0x20018000, 0xc7b5,
+                0x20048100, 0, 0x400040, 0, 0x405000, 0x20018106, 64, 0x200180c0, 0x186,
+                0x20038090, 0, 0x402000, 1,
+                0x20048100, 0, 0x405000, 0, 0x401040, 0x20018106, 64, 0x200180c0, 0x18e,
+                0x20038090, 0, 0x402004, 2, 0x200180c0, 0x0400000c,
+            ]);
+        } else {
+            assert_eq!(words, [
+                0x20018000, 0xc7b5,
+                0x20038090, 0, 0x402000, 1,
+                0x20048100, 0, 0x400040, 0, 0x401040, 0x20018106, 64, 0x200180c0, 0x18e,
+                0x20038090, 0, 0x402004, 2, 0x200180c0, 0x0400000c,
+            ]);
+        }
         let entry = |page: u64, offset| r64(self.bus(bus + page + offset, 8), 0);
         for (page, offset, child) in [(0xb000, 0, 0xa000), (0xa000, 0, 0x9000),
                                       (0x9000, 0, 0x8000), (0x8000, 40, 0x7000)] {
@@ -70,9 +82,18 @@ impl Sim {
         for (slot, flags) in [(0, 0xcd), (1, 0x8d), (2, 0x8d), (3, 0xcd), (4, 0xcd)] {
             assert_eq!(entry(0x7000, slot * 8), ((bus + slot * 0x1000) >> 4) | flags);
         }
-        assert_eq!(entry(0x7000, 5 * 8), 0, "no round-trip bounce mapping");
         let source: [u8; 64] = self.bus(bus + 64, 64).try_into().unwrap();
-        self.bus_mut(bus + 0x1040, 64).copy_from_slice(&source);
+        let bounce_pte = entry(0x7000, 5 * 8);
+        let copied = if let Some(vram) = &mut self.coherent_vram {
+            assert!(self.objects.contains(&(0x0040_c001, 0x0040)));
+            assert_eq!(bounce_pte, 0x281, "local VRAM page at RM offset 0x2000");
+            *vram = source;
+            *vram
+        } else {
+            assert_eq!(bounce_pte, 0, "no round-trip bounce mapping");
+            source
+        };
+        self.bus_mut(bus + 0x1040, 64).copy_from_slice(&copied);
         w32(self.bus_mut(bus + 0xd488, 4), 0, 1);
         w32(self.bus_mut(bus + 0x2000, 4), 0, 1);
         self.notes.push("coherent copy completed".into());
@@ -985,7 +1006,7 @@ fn run_with_config(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>,
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse, fail_booter, init_status, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, coherent_copy: false, exit_reply: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, coherent_copy: false, coherent_vram: None, exit_reply: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -1088,7 +1109,7 @@ fn refuses_when_wpr2_is_already_set() {
     // Without booter_unload, a stale WPR2 fails at Step::Chip with Error::Wpr2Busy.
     let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(4));
     let f = Firmware { booter_load: &bt, booter_unload: None, bootloader: &bl, gsp: &gsp };
-    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, coherent_copy: false, exit_reply: None };
+    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, coherent_copy: false, coherent_vram: None, exit_reply: None };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 4096];
     let mut z: Vec<Vec<u8>> = (0..15).map(|_| vec![]).collect();
@@ -1112,7 +1133,7 @@ fn unloads_stale_wpr2_and_boots() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, coherent_copy: false, exit_reply: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, coherent_copy: false, coherent_vram: None, exit_reply: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     sim.regs.insert(regs::PFB_WPR2_ADDR_LO, 0x70000);
@@ -1142,7 +1163,7 @@ fn fails_when_booter_unload_leaves_wpr2_busy() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![],
         doorbells: 0, fwsec_fuse: 0, fail_booter: true, init_status: Some(0), notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, coherent_copy: false, exit_reply: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, coherent_copy: false, coherent_vram: None, exit_reply: None,
     };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -1915,6 +1936,60 @@ fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
     result.unwrap();
     assert_eq!(sim.notes.iter().filter(|line| *line == "copy probe completed").count(), 1);
     assert_eq!(sim.lifecycle, [0xa06f0104, 0xa06f0103, 0xc7b5, 0xc36f0108, 0xa06f0103]);
+}
+
+#[test]
+fn runs_coherent_vram_round_trip_and_keeps_the_rm_object() {
+    use sex_gpu_nv::{copy_dma::Verification, copy_probe, rm_vram::CopyVramAllocation};
+
+    for case in [0, 1, 113] {
+        let (result, _, _, _) = run_with_tail(0, false, Some(0), |sim, clock, memory, report, tail| {
+            let base = tail.bus;
+            sim.copy_dma = Some(base);
+            sim.coherent_copy = true;
+            sim.coherent_vram = Some([0xff; 64]);
+            sim.fail_step = case;
+            let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
+            session.open_device(sim, clock).unwrap();
+            let mut allocation = CopyVramAllocation::default();
+            let handle = allocation.handle();
+            if case != 1 {
+                unsafe { allocation.allocate(&mut session, sim, clock, 8 << 30) }.unwrap();
+            }
+            let config = copy_probe::CoherentConfig {
+                vaspace: 0x90fe0002, channel: reserve_mock_copy_channel(sim),
+                runqueue: 1, copy_object: 0x7777, method_bytes: 0x1234, window: 0x400000,
+            };
+            let calls = sim.calls.len();
+            let prepared = unsafe { copy_probe::prepare_coherent_vram_seeded(
+                &mut session, sim, clock, config, tail, 0xe3, allocation,
+            ) };
+            if case == 1 {
+                assert!(matches!(prepared, Err(copy_probe::Failure { stage: copy_probe::Stage::Layout, .. })));
+                assert_eq!(sim.calls.len(), calls);
+                return;
+            }
+            if case == 113 {
+                assert!(matches!(prepared, Err(copy_probe::Failure { stage: copy_probe::Stage::Channel, .. })));
+            } else {
+                let (prepared, unused) = prepared.unwrap();
+                assert_eq!(unused.bus, base + 0xe000);
+                assert_eq!(sim.coherent_vram, Some([0xff; 64]));
+                let probe = unsafe { prepared.publish(&mut session, sim, clock) }.unwrap();
+                assert_eq!(sim.coherent_vram.as_ref().unwrap(), sim.bus(base + 64, 64));
+                assert_eq!(probe.completion(&mut session, sim, clock), Ok(Verification::Pending));
+                w32(sim.bus_mut(base + 0x2004, 4), 0, 2);
+                assert_eq!(probe.completion(&mut session, sim, clock), Ok(Verification::Complete));
+                let mut retired = unsafe { probe.request_completed_retirement(&mut session, sim, clock) }.unwrap();
+                // Sim executes all accesses inside the synchronous doorbell handler.
+                let receipt = unsafe { retired.request_vas_teardown(&mut session, sim, clock) }.unwrap();
+                assert_eq!(receipt.vaspace, 0x90fe0002);
+            }
+            assert!(sim.objects.contains(&(handle, 0x0040)));
+            assert!(!sim.free_requests.contains(&handle));
+        });
+        result.unwrap();
+    }
 }
 
 #[test]
