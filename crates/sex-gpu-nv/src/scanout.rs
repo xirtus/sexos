@@ -50,24 +50,49 @@ impl ScanoutPlan {
     /// Stage little-endian method words for the two channels together.
     /// Check both capacities before writing either page.
     pub fn encode(&self, core: &mut [u8], window: &mut [u8]) -> Result<ScanoutPuts, Error> {
-        self.encode_route(core, window, &[])
+        self.encode_route(core, window, &[], None)
     }
 
     /// Include the confirmed HDMI route on the head this scanout targets.
     pub fn encode_hdmi(&self, core: &mut [u8], window: &mut [u8], route: &crate::display::ConfiguredHdmi)
         -> Result<ScanoutPuts, Error> {
         if self.head != route.head { return Err(Error::Gsp("HDMI route is on a different head")); }
-        self.encode_route(core, window, &route.core)
+        self.encode_route(core, window, &route.core, None)
     }
 
-    fn encode_route(&self, core: &mut [u8], window: &mut [u8], route: &[Method]) -> Result<ScanoutPuts, Error> {
+    /// Include methods for a sync handle already bound on both channels. The
+    /// caller resets the core record before each kick and waits for owner
+    /// completion before exposing either of the interlocked packets.
+    pub fn encode_notified_hdmi(
+        &self, core: &mut [u8], window: &mut [u8], route: &crate::display::ConfiguredHdmi, sync: u32,
+    ) -> Result<ScanoutPuts, Error> {
+        if self.head != route.head { return Err(Error::Gsp("HDMI route is on a different head")); }
+        self.encode_route(core, window, &route.core, Some(sync))
+    }
+
+    fn encode_route(&self, core: &mut [u8], window: &mut [u8], route: &[Method], sync: Option<u32>)
+        -> Result<ScanoutPuts, Error> {
+        use crate::display_notifier as notifier;
         const METHOD_BYTES: usize = 8;
-        let owner_update = self.owner_update.len() * METHOD_BYTES;
+        let notified_owner;
+        let window_arm;
+        let notified_core;
+        let (owner, arm_window, update_core): (&[Method], &[Method], &[Method]) = if let Some(handle) = sync {
+            let [arm, cursor, windows, update, disarm] = notifier::core_update(0);
+            notified_owner = [notifier::core_context(handle)?, self.owner_update[0], arm, cursor, windows, update, disarm];
+            window_arm = notifier::window_arm(handle, self.window, false)?;
+            notified_core = notifier::core_update(1 << self.window);
+            (&notified_owner, &window_arm, &notified_core)
+        } else {
+            (&self.owner_update, &[], &self.core_update)
+        };
+        let owner_update = owner.len() * METHOD_BYTES;
         let route_end = owner_update + route.len() * METHOD_BYTES;
         let core_setup = route_end + self.core_setup.len() * METHOD_BYTES;
         let window_setup = self.window_setup.len() * METHOD_BYTES;
-        let core_update = core_setup + self.core_update.len() * METHOD_BYTES;
-        let window_update = window_setup + self.window_update.len() * METHOD_BYTES;
+        let window_armed = window_setup + arm_window.len() * METHOD_BYTES;
+        let core_update = core_setup + update_core.len() * METHOD_BYTES;
+        let window_update = window_armed + self.window_update.len() * METHOD_BYTES;
         for (need, have) in [(core_update, core.len()), (window_update, window.len())] {
             if have < need { return Err(Error::BufferTooSmall { need, have }); }
         }
@@ -78,12 +103,13 @@ impl ScanoutPlan {
                 crate::wr32(bytes, 4, data);
             }
         };
-        write(core, &self.owner_update);
+        write(core, owner);
         write(&mut core[owner_update..], route);
         write(&mut core[route_end..], &self.core_setup);
-        write(&mut core[core_setup..], &self.core_update);
+        write(&mut core[core_setup..], update_core);
         write(window, &self.window_setup);
-        write(&mut window[window_setup..], &self.window_update);
+        write(&mut window[window_setup..], arm_window);
+        write(&mut window[window_armed..], &self.window_update);
         Ok(ScanoutPuts { owner_update: (owner_update / 4) as u32, window_update: (window_update / 4) as u32,
                          core_update: (core_update / 4) as u32 })
     }

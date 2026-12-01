@@ -223,17 +223,25 @@ impl DisplayChannels {
     /// channels' coherent pages. This leaves their PUT registers unchanged.
     pub fn stage_scanout(&mut self, m: &mut impl crate::Mmio, plan: &crate::scanout::ScanoutPlan)
         -> Result<crate::scanout::ScanoutPuts, Error> {
-        self.stage_plan(m, plan, None)
+        self.stage_plan(m, plan.window, |core, window| plan.encode(core, window))
     }
 
     pub fn stage_hdmi(&mut self, m: &mut impl crate::Mmio, plan: &crate::scanout::ScanoutPlan,
                       route: &crate::display::ConfiguredHdmi) -> Result<crate::scanout::ScanoutPuts, Error> {
-        self.stage_plan(m, plan, Some(route))
+        self.stage_plan(m, plan.window, |core, window| plan.encode_hdmi(core, window, route))
     }
 
-    fn stage_plan(&mut self, m: &mut impl crate::Mmio, plan: &crate::scanout::ScanoutPlan,
-                  route: Option<&crate::display::ConfiguredHdmi>) -> Result<crate::scanout::ScanoutPuts, Error> {
-        if self.stage != ChannelStage::Open || self.window != plan.window {
+    pub fn stage_notified_hdmi(
+        &mut self, m: &mut impl crate::Mmio, plan: &crate::scanout::ScanoutPlan,
+        route: &crate::display::ConfiguredHdmi, sync: u32,
+    ) -> Result<crate::scanout::ScanoutPuts, Error> {
+        self.stage_plan(m, plan.window, |core, window| plan.encode_notified_hdmi(core, window, route, sync))
+    }
+
+    fn stage_plan(&mut self, m: &mut impl crate::Mmio, window: u8,
+                  encode: impl FnOnce(&mut [u8], &mut [u8]) -> Result<crate::scanout::ScanoutPuts, Error>)
+        -> Result<crate::scanout::ScanoutPuts, Error> {
+        if self.stage != ChannelStage::Open || self.window != window {
             return Err(Error::Gsp("scanout plan does not match a fresh display channel"));
         }
         // R535's r535_chan_user maps C67D at 0x680000 and one C67E page
@@ -245,10 +253,7 @@ impl DisplayChannels {
             }
         }
         let [core, window] = &mut self.pages;
-        let puts = match route {
-            Some(route) => plan.encode_hdmi(core.cpu, window.cpu, route)?,
-            None => plan.encode(core.cpu, window.cpu)?,
-        };
+        let puts = encode(core.cpu, window.cpu)?;
         self.stage = ChannelStage::Staged;
         Ok(puts)
     }

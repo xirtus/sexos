@@ -1711,7 +1711,15 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
                     let mut channels = DisplayChannels::reserve(&mut owner, 2, 4, page(0x8000), page(0x9000)).unwrap();
                     unsafe { channels.open(&mut session, sim, time, &info) }.unwrap();
-                    assert_eq!(channels.stage_hdmi(sim, &plan, &route), Ok(puts));
+                    assert!(channels.stage_notified_hdmi(sim, &plan, &route, 0).is_err());
+                    let notified = plan.encode_notified_hdmi(&mut core, &mut window, &route, 0x123).unwrap();
+                    assert_eq!((notified.owner_update, notified.window_update, notified.core_update), (14, 30, 52));
+                    assert_eq!((r32(&core, 0), r32(&core, 4)), (0x40208, 0x123));
+                    assert_eq!((r32(&core, 32), r32(&core, 36)), (0x4021c, 0));
+                    assert_eq!((r32(&core, 184), r32(&core, 188)), (0x4021c, 4));
+                    assert_eq!((r32(&window, 80), r32(&window, 84)), (0x4021c, 0x123));
+                    assert_eq!((r32(&window, 88), r32(&window, 92)), (0x40220, 0xe0));
+                    assert_eq!(channels.stage_notified_hdmi(sim, &plan, &route, 0x123), Ok(notified));
                 } else {
                     assert!(matches!(configured, Err(Error::Rm { what: 0x730293, status: 0x56 })));
                 }
