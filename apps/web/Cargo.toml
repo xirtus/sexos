@@ -37,7 +37,7 @@ sex-media = { path = "../../crates/sex-media" }
 sex-webaudio = { path = "../../crates/sex-webaudio" }
 sex-uvc = { path = "../../crates/sex-uvc" }
 sex-image = { path = "../../crates/sex-image" }
-sex-gl = { path = "../../crates/sex-gl" }
+sex-gl = { path = "../../crates/sex-gl", features = ["native-shaders"] }
 sex-fetch = { path = "../../crates/sex-fetch" }
 sex-shields = { path = "../../crates/sex-shields" }
 sex-extensions = { path = "../../crates/sex-extensions" }
@@ -46,5 +46,6 @@ sex-ice = { path = "../../crates/sex-ice" }
 serde_json = { version = "1.0.154", default-features = false, features = ["alloc"] }
 
 [features]
+gl-profile = ["sex-js/gl-profile"]
 jit-profile = ["baseline-jit", "sex-js/jit-profile"]
 baseline-jit = ["sex-js/baseline-jit"]

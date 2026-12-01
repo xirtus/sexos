@@ -77,6 +77,16 @@ async function start() {
   scene.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -4.2, 1], 16);
   scene.set([0.4, 0.8, 1.0], 32);
   let angle = 0;
+  function drawCube(commands) {
+    commands.setPipeline(pipeline);
+    commands.setVertexBuffer(0, vb);
+    commands.setIndexBuffer(ib, 'uint16');
+    commands.setBindGroup(0, group);
+    commands.drawIndexed(idx.length);
+  }
+  const recorder = device.createRenderBundleEncoder({ colorFormats: [format], depthStencilFormat: 'depth24plus' });
+  drawCube(recorder);
+  const cube = recorder.finish();
   function draw() {
     scene[35] = angle;
     device.queue.writeBuffer(ub, 0, scene);
@@ -85,11 +95,8 @@ async function start() {
       colorAttachments: [{ view: ctx.getCurrentTexture().createView(), clearValue: { r: 0.97, g: 0.97, b: 0.98, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
       depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
     });
-    pass.setPipeline(pipeline);
-    pass.setVertexBuffer(0, vb);
-    pass.setIndexBuffer(ib, 'uint16');
-    pass.setBindGroup(0, group);
-    pass.drawIndexed(idx.length);
+    if (frames % 2) drawCube(pass);
+    else pass.executeBundles([cube]);
     pass.end();
     device.queue.submit([enc.finish()]);
   }

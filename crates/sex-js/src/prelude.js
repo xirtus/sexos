@@ -5,6 +5,8 @@
 (function () {
   'use strict';
   const H = globalThis.__host;
+  const workerCodec = globalThis.__sx_worker_codec;
+  delete globalThis.__sx_worker_codec;
   const intrinsicEval = globalThis.eval;
   const defineOwn = Object.defineProperty;
   const nativeString = String;
@@ -28,7 +30,7 @@
   delete globalThis.__host;
   const OP = { LOG: 1, BY_ID: 2, QUERY: 3, INFO: 4, GET_ATTR: 5, SET_ATTR: 6, REMOVE_ATTR: 7, GET_TEXT: 8, SET_TEXT: 9,
     GET_HTML: 10, SET_HTML: 11, CREATE_ELEMENT: 12, CREATE_TEXT: 13, INSERT: 14, DETACH: 15, PARENT: 16, CHILDREN: 17,
-    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, MSE_TRACE: 92, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91 };
+    ATTR_NAMES: 18, VIEWPORT: 19, NAVIGATE: 20, CLICKABLE: 21, RECT: 22, LOCATION: 23, CANVAS: 24, MEASURE: 25, HIT: 26, VALUE: 27, CARET: 28, MEDIA: 48, GL: 64, GL_QUERY: 65, FETCH: 66, FETCH_BODY: 67, FETCH_ABORT: 97, FETCH_HEAD: 68, COOKIE: 69, MEDIA_APPEND: 70, MSE_TRACE: 92, CANVAS_PIXELS: 93, CLASSIC_SCRIPT: 71, FRAME: 31, POST_MESSAGE: 32, STORAGE: 33, IDB: 34, CAPTURE: 40, RECORDER: 80, PICTURE: 81, RTC: 42, AUDIO: 41, AUDIO_DATA: 77, ADOPTED_STYLES: 35, MATCHES: 36, SVG_CONTEXT: 37, POSITION: 38, HISTORY: 43, WS: 73, WS_TAKE: 74, UTF8_DECODE: 90, UTF8_ENCODE: 91, BASE64_DECODE: 95, GL_FRAME_START: 98, GL_FRAME_END: 99, BITMAP_DECODE: 100, DECOMPRESS: 101 };
   const nodes = new Map();
   const defaultChecked = new WeakMap();
 
@@ -166,7 +168,7 @@
       super(type, init); init = init || {};
       this.key = init.key || ''; this.code = init.code || '';
       this.ctrlKey = !!init.ctrlKey; this.shiftKey = !!init.shiftKey; this.altKey = !!init.altKey; this.metaKey = !!init.metaKey;
-      this.repeat = false;
+      this.repeat = !!init.repeat;
     }
   }
   class CustomEvent extends Event { constructor(type, init) { super(type, init); this.detail = init && init.detail !== undefined ? init.detail : null; } }
@@ -402,9 +404,13 @@
     hasChildNodes() { return kids(this).length > 0; }
     _sibling(d, elementsOnly) {
       const p = parentOf(this); if (!p) return null;
-      let c = kids(p); if (elementsOnly) c = c.filter(n => n.nodeType === 1);
-      const i = c.indexOf(this);
-      return c[i + d] || null;
+      const c = kids(p);
+      const index = c.indexOf(this);
+      if (index < 0) return null;
+      for (let i = index + d; i >= 0 && i < c.length; i += d) {
+        if (!elementsOnly || c[i].nodeType === 1) return c[i];
+      }
+      return null;
     }
     get nextSibling() { return this._sibling(1, false); }
     get previousSibling() { return this._sibling(-1, false); }
@@ -1214,6 +1220,57 @@
       return copy;
     }
   }
+  const bitmapSources = new WeakMap();
+  class ImageBitmap {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    get width() { return bitmapSources.get(this)?.width || 0; }
+    get height() { return bitmapSources.get(this)?.height || 0; }
+    close() {
+      const state = bitmapSources.get(this);
+      if (state?.canvas) { flushCanvases(); state.canvas.width = state.canvas.height = 0; }
+      bitmapSources.set(this, null);
+    }
+  }
+  function bitmapCanvas(bitmap) {
+    const state = bitmapSources.get(bitmap);
+    if (!state) throw domError('The ImageBitmap was closed', 'InvalidStateError');
+    if (!state.canvas) {
+      const c = document.createElement('canvas');
+      c.width = state.width;
+      c.height = state.height;
+      c.getContext('2d').putImageData(state, 0, 0);
+      state.canvas = c;
+      state.data = null;
+    }
+    return state.canvas;
+  }
+  async function createImageBitmap(source, ...args) {
+    if (!(source instanceof Blob)) return source;
+    const raw = H(OP.BITMAP_DECODE | 0x10000, wholeBuffer(source._b));
+    if (!raw) throw domError('Could not decode image', 'InvalidStateError');
+    const dims = new DataView(raw);
+    const width = dims.getUint32(0, true), height = dims.getUint32(4, true);
+    const bitmap = Object.create(ImageBitmap.prototype);
+    bitmapSources.set(bitmap, {width, height, data: new Uint8ClampedArray(raw, 8), canvas: null});
+    const cropped = args.length >= 4;
+    const options = (cropped ? args[4] : args[0]) || {};
+    if (!cropped && options.resizeWidth == null && options.resizeHeight == null && options.imageOrientation !== 'flipY') return bitmap;
+    let [x,y,w,h] = cropped ? args.slice(0,4).map(v => v | 0) : [0,0,width,height];
+    if (!w || !h) throw new RangeError('Empty source rectangle');
+    if (w < 0) { x += w; w = -w; }
+    if (h < 0) { y += h; h = -h; }
+    const rw = options.resizeWidth ?? Math.ceil(w * (options.resizeHeight ?? h) / h);
+    const rh = options.resizeHeight ?? Math.ceil(h * rw / w);
+    if (!(rw >= 1 && rh >= 1 && rw <= 4096 && rh <= 4096 && rw*rh <= 8388608)) throw new RangeError('Invalid bitmap size');
+    const c = document.createElement('canvas'); c.width = rw; c.height = rh;
+    const ctx = c.getContext('2d');
+    if (options.imageOrientation === 'flipY') { ctx.translate(0,c.height); ctx.scale(1,-1); }
+    ctx.drawImage(bitmap, x,y,w,h, 0,0,c.width,c.height);
+    ctx._flush();
+    bitmap.close();
+    bitmapSources.set(bitmap, {width:c.width, height:c.height, canvas:c});
+    return bitmap;
+  }
   class HTMLCanvasElement extends HTMLElement {
     get width() { return +(this.getAttribute('width') || 300); }
     set width(v) { this.setAttribute('width', Math.max(0, Math.floor(+v) || 0)); this._resized(); }
@@ -1362,6 +1419,7 @@
     // drawImage(src, sx, sy, sw, sh, dx, dy, dw, dh). A canvas source shows what it has drawn so far.
     drawImage(src, ...a) {
       let name, w, h;
+      if (bitmapSources.has(src)) src = bitmapCanvas(src);
       if (src && src.tagName === 'CANVAS') {
         // The copy must see the source as it is now: what this canvas queued before goes
         // first, then the source's own drawing, then the copy.
@@ -1381,9 +1439,34 @@
       if (a.length < 8 && !(w > 0 && h > 0)) { sw = sh = -1; }
       this._c('di', name.replace(/[\x1e\x1f]/g, ' '), num(sx), num(sy), num(sw), num(sh), num(dx), num(dy), num(dw === undefined ? sw : dw), num(dh === undefined ? sh : dh));
     }
-    getImageData(x, y, w, h) { return { width: w, height: h, data: new Uint8ClampedArray(Math.max(0, w * h * 4)) }; }
+    getImageData(x, y, w, h) {
+      x |= 0; y |= 0; w |= 0; h |= 0;
+      if (!w || !h) throw new DOMException('Empty image', 'IndexSizeError');
+      if (w < 0) { x += w; w = -w; }
+      if (h < 0) { y += h; h = -h; }
+      if (w * h > 8388608) throw new RangeError('ImageData exceeds canvas size limit');
+      this._flush();
+      const b = H(OP.CANVAS_PIXELS | 0x10000, this.canvas._id, 'get', x, y, w, h);
+      if (b && !b.byteLength) throw new DOMException('Canvas pixels are not origin-clean', 'SecurityError');
+      return { width: w, height: h, data: new Uint8ClampedArray(b || w * h * 4) };
+    }
     createImageData(w, h) { return { width: w, height: h, data: new Uint8ClampedArray(Math.max(0, w * h * 4)) }; }
-    putImageData() {}
+    putImageData(img, dx, dy, sx = 0, sy = 0, sw = img.width, sh = img.height) {
+      const {width: w, height: h, data} = img;
+      if (!(data instanceof Uint8ClampedArray) || data.length !== w*h*4) throw new TypeError('Invalid ImageData');
+      dx |= 0; dy |= 0; sx |= 0; sy |= 0; sw |= 0; sh |= 0;
+      if (sw < 0) { sx += sw; sw = -sw; }
+      if (sh < 0) { sy += sh; sh = -sh; }
+      const x = Math.max(0, sx, -dx), y = Math.max(0, sy, -dy);
+      const width = Math.min(w, sx + sw, this.canvas.width - dx) - x;
+      const height = Math.min(h, sy + sh, this.canvas.height - dy) - y;
+      if (width <= 0 || height <= 0) return;
+      this._flush();
+      // Send just the touched span. A full procedural texture uses its buffer directly.
+      const start = data.byteOffset + 4*(y*w+x), end = start + 4*((height-1)*w+width);
+      const bytes = start === 0 && end === data.buffer.byteLength ? data.buffer : data.buffer.slice(start, end);
+      H(OP.CANVAS_PIXELS, this.canvas._id, 'put', dx+x, dy+y, width, height, w, bytes);
+    }
   }
   // Video and sound. The browser decodes and plays them (sex-media); scripts send it
   // requests and it answers with 'media' dispatches carrying each element's state.
@@ -3351,6 +3434,7 @@
     MAX_VERTEX_UNIFORM_COMPONENTS: 0x8B4A, MAX_FRAGMENT_UNIFORM_COMPONENTS: 0x8B49, MAX_ELEMENT_INDEX: 0x8D6B,
     UNIFORM_BUFFER: 0x8A11, COPY_READ_BUFFER: 0x8F36, COPY_WRITE_BUFFER: 0x8F37, PIXEL_PACK_BUFFER: 0x88EB, PIXEL_UNPACK_BUFFER: 0x88EC,
     TRANSFORM_FEEDBACK_BUFFER: 0x8C8E, VERTEX_ARRAY_BINDING: 0x85B5, READ_FRAMEBUFFER: 0x8CA8, DRAW_FRAMEBUFFER: 0x8CA9,
+    DRAW_FRAMEBUFFER_BINDING: 0x8CA6, READ_FRAMEBUFFER_BINDING: 0x8CAA,
     UNSIGNED_INT_VEC2: 0x8DC6, UNSIGNED_INT_VEC3: 0x8DC7, UNSIGNED_INT_VEC4: 0x8DC8, SAMPLER_3D: 0x8B5F, SAMPLER_2D_SHADOW: 0x8B62,
     SAMPLER_2D_ARRAY: 0x8DC1, STATIC_READ: 0x88E5, DYNAMIC_READ: 0x88E9, STREAM_READ: 0x88E1, STATIC_COPY: 0x88E6,
     DYNAMIC_COPY: 0x88EA, STREAM_COPY: 0x88E2, UNPACK_ROW_LENGTH: 0xCF2, UNPACK_SKIP_ROWS: 0xCF3, UNPACK_SKIP_PIXELS: 0xCF4,
@@ -3407,7 +3491,15 @@
     get drawingBufferHeight() { return this.canvas.height; }
     get drawingBufferColorSpace() { return 'srgb'; }
     set drawingBufferColorSpace(v) {}
-    _c(...a) { this._q.push(a.join(FS)); dirtyContexts.add(this); if (this._q.length >= 4096) this._flush(); }
+    _c(...a) {
+      if (inAnimationFrame && !graphicsStartupRequested) {
+        graphicsStartupRequested = true;
+        graphicsStartupActive = H(OP.GL_FRAME_START);
+      }
+      this._q.push(a.join(FS));
+      dirtyContexts.add(this);
+      if (this._q.length >= 4096) this._flush();
+    }
     _data(v) {
       const b = bytesOf(v);
       if (!b) return [0, 0];
@@ -3617,8 +3709,18 @@
     getTexParameter() { return null; }
     generateMipmap(t) { this._c('gm', t); }
     _picture(target, src) {
+      if (bitmapSources.has(src)) src = bitmapCanvas(src);
       if (src && src.tagName === 'IMG') { this._c('tP', target, this._boundTex(target), src.getAttribute('src') || ''); return true; }
-      if (src && src.tagName === 'CANVAS') { this._c('tP', target, this._boundTex(target), 'canvas:' + src._id); return true; }
+      if (src && src.tagName === 'CANVAS') {
+        if (src._ctx instanceof CanvasRenderingContext2D) {
+          src._ctx._flush();
+          if (H(OP.CANVAS_PIXELS, src._id, 'snapshot') === 'denied')
+            throw new DOMException('Canvas pixels are not origin-clean', 'SecurityError');
+        }
+        this._c('tP', target, this._boundTex(target), 'canvas:' + src._id);
+        this._flush();
+        return true;
+      }
       if (src && typeof src.width === 'number' && src.data && ArrayBuffer.isView(src.data)) {
         const [o, l] = this._data(src.data);
         this._c('ti', target, 0, src.width, src.height, 0x1908, 0x1401, o, l);
@@ -3628,7 +3730,7 @@
     }
     texImage2D(target, level, ifmt, a, b, c, d, e, f) {
       if (arguments.length === 6) { if (!this._picture(target, c)) this._c('ti', target, level, 0, 0, 0x1908, 0x1401); return; }
-      const [w, h, fmt, type, pixels] = [a, b, d, e, f];
+      const [w, h, fmt, type, pixels] = [a | 0, b | 0, d, e, f];
       if (pixels && !ArrayBuffer.isView(pixels) && !(pixels instanceof ArrayBuffer)) { this._picture(target, pixels); return; }
       const f2 = fmt === 0x1908 || fmt === 0x1907 ? fmt : (ifmt === 0x1907 || ifmt === 0x8051 ? 0x1907 : fmt);
       if (pixels) { const [o, l] = this._data(pixels); this._c('ti', target, level, w, h, f2, type, o, l); }
@@ -3636,7 +3738,7 @@
     }
     texSubImage2D(target, level, x, y, a, b, c, d, e) {
       if (arguments.length === 7) return; // pictures into part of a texture: not yet
-      const [w, h, fmt, type, pixels] = [a, b, c, d, e];
+      const [w, h, fmt, type, pixels] = [a | 0, b | 0, c, d, e];
       if (!pixels || !(ArrayBuffer.isView(pixels) || pixels instanceof ArrayBuffer)) return;
       const st = this._s;
       if (st.rowLength || st.skipRows || st.skipPixels) {
@@ -3662,6 +3764,7 @@
       this._c('ts', target, level, x, y, w, h, fmt, type, o, l);
     }
     texStorage2D(target, levels, ifmt, w, h) {
+      w |= 0; h |= 0;
       const sized = this._sized(ifmt);
       if (target === 0x8513) { for (let f = 0; f < 6; f++) this._c('ti', 0x8515 + f, 0, w, h, sized[0], sized[1]); }
       else this._c('ti', target, 0, w, h, sized[0], sized[1]);
@@ -3895,10 +3998,33 @@
     toString() { return this.href; },
   };
 
+  let activeHistoryId = 0, activeHistoryState = null;
+  const historyStates = new Map();
+  function setHistoryState(action, state, url) {
+    if (!H(OP.HISTORY, 'length')) return;
+    const copy = structuredClone(state);
+    const id = H(OP.HISTORY, action, url == null ? '' : String(url));
+    if (!id) throw domError('The address must belong to this origin.', 'SecurityError');
+    if (action === 'replace') historyStates.delete(activeHistoryId);
+    activeHistoryId = Number(id);
+    activeHistoryState = structuredClone(copy);
+    historyStates.set(activeHistoryId, copy);
+  }
+  const history = {
+    get length() { return Number(H(OP.HISTORY, 'length')) || 1; },
+    get state() { return activeHistoryState; },
+    pushState(state, unused, url) { setHistoryState('push', state, url); },
+    replaceState(state, unused, url) { setHistoryState('replace', state, url); },
+    back() { this.go(-1); },
+    forward() { this.go(1); },
+    go(delta = 0) { H(OP.HISTORY, 'go', String(delta | 0)); },
+  };
+
   // ---- Timers ----
   let timerSeq = 0;
   const timers = new Map();
-  let frames = [];
+  const frames = new Map();
+  let inAnimationFrame = false, graphicsStartupRequested = false, graphicsStartupActive = false;
   function addTimer(fn, ms, args, repeat) {
     const id = ++timerSeq;
     ms = Math.max(0, +ms || 0);
@@ -3908,23 +4034,38 @@
   function runTimers(now) {
     // Each timer due now runs once per tick, in due order.
     const due = [...timers.entries()].filter(([, t]) => t.due <= now).sort((a, b) => a[1].due - b[1].due);
+    let ran = 0;
     for (const [id, t] of due) {
       if (!timers.has(id)) continue;
+      // Yield between callbacks so a busy timer queue cannot hold up the next
+      // network poll, frame or audio buffer. Unrun timers retain their due time.
+      if (ran && (ran >= 16 || performance.now() - now >= 4)) break;
+      ran++;
       if (t.every) t.due = Math.max(t.due + t.every, now); else timers.delete(id);
       try { typeof t.fn === 'function' ? t.fn(...t.args) : (0, eval)(String(t.fn)); } catch (e) { report(e); }
     }
-    if (frames.length) {
-      const run = frames; frames = [];
-      for (const f of run) if (f.fn) { try { f.fn(now); } catch (e) { report(e); } }
+    if (frames.size) {
+      // Snapshot handles so callbacks can cancel siblings and queue the next frame.
+      for (const id of [...frames.keys()]) {
+        if (!frames.has(id)) continue;
+        const callback = frames.get(id);
+        frames.delete(id);
+        inAnimationFrame = true;
+        try { callback(now); } catch (e) { report(e); } finally {
+          inAnimationFrame = false;
+          if (graphicsStartupActive) { H(OP.GL_FRAME_END); graphicsStartupActive = false; }
+        }
+      }
     }
     runRejectionTasks();
     return nextTimer();
   }
   function nextTimer() {
     let next = -1;
-    for (const t of timers.values()) { const w = Math.max(0, Math.ceil(t.due - performance.now())); if (next < 0 || w < next) next = w; }
+    const now = performance.now();
+    for (const t of timers.values()) { const w = Math.max(0, Math.ceil(t.due - now)); if (next < 0 || w < next) next = w; }
     if (rejectionHead) next = 0;
-    if (frames.length) next = next < 0 ? 16 : Math.min(next, 16);
+    if (frames.size) next = next < 0 ? 16 : Math.min(next, 16);
     return next;
   }
 
@@ -3993,28 +4134,77 @@
       gl._c('bb', 0x8892, this._id); gl._c('bd', 0x8892, o, l);
     }
   }
+  // Bytes per texel, GL component format and component type.
+  const gpuTextureFormats = {
+    r8unorm: [1,0x1903,0x1401], rg8unorm: [2,0x8227,0x1401],
+    r16float: [2,0x1903,0x140b], rg16float: [4,0x8227,0x140b], rgba16float: [8,0x1908,0x140b],
+    r32float: [4,0x1903,0x1406], rg32float: [8,0x8227,0x1406], rgba32float: [16,0x1908,0x1406]
+  };
   class GPUTexture extends GPUObjectBase {
     constructor(d, canvasCtx) {
       super(d);
       [this.width, this.height, this.depthOrArrayLayers] = gpuSize(d.size || [1, 1, 1]);
       this.format = d.format || 'rgba8unorm'; this.usage = d.usage | 0; this.dimension = d.dimension || '2d';
       this.mipLevelCount = d.mipLevelCount || 1; this.sampleCount = d.sampleCount || 1;
-      this._canvas = canvasCtx || null; this._px = null; this._pic = null; this._ver = 1; this._in = new Map();
+      this._target = this.dimension === '3d' ? 0x806f : this.depthOrArrayLayers > 1 ? 0x8c1a : 0x0de1;
+      this._layout = gpuTextureFormats[this.format] || [4,0x1908,0x1401];
+      this._levels = new Map();
+      this._canvas = canvasCtx || null; this._pic = null; this._ver = 1; this._in = new Map();
     }
     createView(d) { return new GPUTextureView(this, d); }
-    destroy() {}
+    destroy() {
+      if (this._renderTarget) this._renderTarget.gl.deleteFramebuffer(this._renderTarget.fb);
+      this._renderTarget = null;
+      for (const gl of this._in.keys()) gl.deleteTexture(this);
+      this._in.clear();
+      this._levels.clear();
+      this._pic = null;
+    }
+    _bindTarget(gl, view) {
+      this._upload(gl, 0);
+      const mip = view.baseMipLevel || 0, layer = view.baseArrayLayer || 0;
+      if (!this._renderTarget) this._renderTarget = {gl, fb:gl.createFramebuffer(), levels:new Set([0, ...this._levels.keys()])};
+      const r = this._renderTarget;
+      if (!r.levels.has(mip) && !this._levels.has(mip)) {
+        const w = Math.max(1, this.width >> mip), h = Math.max(1, this.height >> mip);
+        const [,fmt,ty] = this._layout;
+        if (this._target === 0x0de1) gl._c('ti', this._target, mip, w, h, fmt, ty);
+        else gl._c('ti3', this._target, mip, w, h, this.depthOrArrayLayers, fmt, ty);
+      }
+      r.levels.add(mip);
+      gl.bindFramebuffer(0x8D40, r.fb);
+      if (r.mip !== mip || r.layer !== layer) {
+        gl._c('ft', 0x8CE0, this._target, this._id, 1, layer, mip);
+        r.mip = mip; r.layer = layer;
+      }
+    }
     _upload(gl, unit) {
-      gl._c('at', 0x84C0 + unit); gl._c('bt', 0xDE1, this._id);
+      gl._c('at', 0x84C0 + unit); gl._c('bt', this._target, this._id);
       if (this._in.get(gl) === this._ver) return;
       this._in.set(gl, this._ver);
+      const rendered = this._renderTarget;
+      if (rendered && rendered.version === this._ver && rendered.gl !== gl) {
+        rendered.gl._flush();
+        gl._ask('share-texture', rendered.gl.canvas._id, this._id);
+        return;
+      }
       if (this._pic) { gl._c('ps', 0x9240, this._pic[1] ? 1 : 0); gl._c('ps', 0x9241, 0); gl._c('tP', 0xDE1, this._id, this._pic[0]); gl._c('ps', 0x9240, 0); return; }
-      const px = this._px || new Uint8Array(this.width * this.height * 4);
-      const [o, l] = gl._data(px);
       gl._c('ps', 0xCF5, 1);
-      gl._c('ti', 0xDE1, 0, this.width, this.height, 0x1908, 0x1401, o, l);
+      const [,fmt,ty] = this._layout;
+      const levels = [...new Set([0, ...this._levels.keys()])].sort((a,b) => a-b);
+      for (const level of levels) {
+        const pixels = this._levels.get(level);
+        const w = Math.max(1,this.width >> level), h = Math.max(1,this.height >> level);
+        const data = pixels ? gl._data(pixels) : [];
+        if (this._target === 0x0de1) gl._c('ti',this._target,level,w,h,fmt,ty,...data);
+        else {
+          const depth = this.dimension === '3d' ? Math.max(1,this.depthOrArrayLayers >> level) : this.depthOrArrayLayers;
+          gl._c('ti3',this._target,level,w,h,depth,fmt,ty,...data);
+        }
+      }
     }
   }
-  class GPUTextureView extends GPUObjectBase { constructor(t, d) { super(d); this.texture = t; } }
+  class GPUTextureView extends GPUObjectBase { constructor(t, d) { super(d); this.texture = t; this.baseMipLevel = d?.baseMipLevel || 0; this.baseArrayLayer = d?.baseArrayLayer || 0; } }
   class GPUSampler extends GPUObjectBase {
     constructor(d) {
       super(d); d = d || {};
@@ -4032,7 +4222,18 @@
   class GPUQuerySet extends GPUObjectBase { destroy() {} }
   class GPURenderPipeline extends GPUObjectBase {
     constructor(d) {
-      super(d); this._d = d; this._in = new Set();
+      super(d);
+      // Three.js reuses its descriptor immediately after creation. Commands
+      // own copies of their input dictionaries and retain the GPU resources.
+      const vertex = { ...d.vertex, buffers: Array.from(d.vertex.buffers || [], buffer => buffer && ({
+        ...buffer, attributes: Array.from(buffer.attributes || [], attr => ({...attr}))
+      })) };
+      const fragment = d.fragment && { ...d.fragment, targets: Array.from(d.fragment.targets || [], t => t && ({
+        ...t, blend: t.blend && {color:{...t.blend.color}, alpha:{...t.blend.alpha}}
+      })) };
+      this._d = {vertex, fragment, primitive:{...d.primitive},
+        depthStencil:d.depthStencil && {...d.depthStencil}};
+      this._in = new Set();
       this._vs = d.vertex.module._code;
       this._fs = d.fragment ? d.fragment.module._code : this._vs;
     }
@@ -4063,19 +4264,44 @@
     }
   }
 
-  class GPURenderPassEncoder {
-    constructor(enc, d) { this._cmds = []; enc._passes.push({ d, cmds: this._cmds }); }
+  class GPURenderCommands extends GPUObjectBase {
+    constructor(d) { super(d); this._cmds = []; }
     setPipeline(p) { this._cmds.push(['pipe', p]); }
     setVertexBuffer(slot, buf, offset = 0, size) { this._cmds.push(['vb', slot, buf, offset]); }
     setIndexBuffer(buf, format, offset = 0) { this._cmds.push(['ib', buf, format, offset]); }
     setBindGroup(i, g) { this._cmds.push(['bg', i, g]); }
+    draw(n, inst = 1, first = 0) { this._cmds.push(['draw', n, inst, first]); }
+    drawIndexed(n, inst = 1, first = 0, base = 0) { this._cmds.push(['drawi', n, inst, first, base]); }
+    pushDebugGroup() {} popDebugGroup() {} insertDebugMarker() {}
+  }
+  class GPURenderBundle extends GPUObjectBase {}
+  class GPURenderBundleEncoder extends GPURenderCommands {
+    finish(d) {
+      const bundle = new GPURenderBundle(d);
+      bundle._cmds = this._cmds;
+      this._cmds = null;
+      return bundle;
+    }
+  }
+  class GPURenderPassEncoder extends GPURenderCommands {
+    constructor(enc, d) {
+      super(d);
+      const colorAttachments = Array.from(d.colorAttachments || [], a => a && ({
+        ...a, clearValue:gpuColor(a.clearValue || a.clearColor)
+      }));
+      enc._passes.push({d:{colorAttachments, depthStencilAttachment:d.depthStencilAttachment && {...d.depthStencilAttachment}}, cmds:this._cmds});
+    }
+    executeBundles(bundles) {
+      for (const bundle of bundles) {
+        this._cmds.push(['resetBindings']);
+        for (const command of bundle._cmds) this._cmds.push(command);
+      }
+      this._cmds.push(['resetBindings']);
+    }
     setViewport(x, y, w, h, mn, mx) { this._cmds.push(['vp', x, y, w, h, mn, mx]); }
     setScissorRect(x, y, w, h) { this._cmds.push(['sc', x, y, w, h]); }
     setBlendConstant(c) { this._cmds.push(['bc', gpuColor(c)]); }
     setStencilReference() {}
-    draw(n, inst = 1, first = 0) { this._cmds.push(['draw', n, inst, first]); }
-    drawIndexed(n, inst = 1, first = 0, base = 0) { this._cmds.push(['drawi', n, inst, first, base]); }
-    pushDebugGroup() {} popDebugGroup() {} insertDebugMarker() {}
     end() {}
   }
   class GPUCommandBuffer extends GPUObjectBase {}
@@ -4089,13 +4315,20 @@
     finish() { const b = new GPUCommandBuffer(); b._passes = this._passes; return b; }
   }
 
-  function gpuRunPass(pass) {
+  function gpuRunPass(pass, queue) {
     const d = pass.d;
     const ca = d.colorAttachments && d.colorAttachments[0];
     const tex = ca && ca.view && (ca.view.texture || ca.view);
     const cc = tex && tex._canvas;
-    if (!cc || !cc._gl) return;
-    const gl = cc._gl, W = cc.canvas.width, H = cc.canvas.height;
+    if (!tex) return;
+    const view = ca.view;
+    const mip = view.baseMipLevel || 0, layer = view.baseArrayLayer || 0;
+    if (!cc && (tex.dimension !== '2d' || mip < 0 || mip >= tex.mipLevelCount || mip > 15 ||
+        layer < 0 || layer >= tex.depthOrArrayLayers)) return;
+    const gl = cc ? cc._gl : queue._renderContext();
+    if (!gl) return;
+    const W = Math.max(1, tex.width >> mip), H = Math.max(1, tex.height >> mip);
+    if (!cc) tex._bindTarget(gl, view);
     gl._c('vp', 0, 0, W, H); gl._c('dr', 0, 1); gl._c('en', 0xC11, 0); gl._c('cm', 1, 1, 1, 1); gl._c('dm', 1);
     let mask = 0;
     if (ca.loadOp === 'clear') { gl._c('cc', ...gpuColor(ca.clearValue || ca.clearColor).map(numStr)); mask |= 0x4000; }
@@ -4163,6 +4396,8 @@
     };
     for (const c of pass.cmds) {
       switch (c[0]) {
+        case 'resetBindings':
+          pipe = null; index = null; vbs.length = 0; groups.length = 0; break;
         case 'pipe': pipe = c[1]; break;
         case 'vb': vbs[c[1]] = [c[2], c[3]]; break;
         case 'ib': index = [c[1], c[2], c[3]]; break;
@@ -4190,11 +4425,24 @@
         }
       }
     }
+    if (!cc) {
+      gl.bindFramebuffer(0x8D40, null);
+      tex._renderTarget.version = ++tex._ver;
+      tex._in.set(gl, tex._ver);
+    }
   }
 
   class GPUQueue extends GPUObjectBase {
+    _renderContext() {
+      if (!this._gl) {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        this._gl = new WebGLRenderingContext(canvas);
+      }
+      return this._gl;
+    }
     submit(buffers) {
-      for (const b of buffers || []) for (const p of b._passes || []) { if (p.copy) p.copy(); else gpuRunPass(p); }
+      for (const b of buffers || []) for (const p of b._passes || []) { if (p.copy) p.copy(); else gpuRunPass(p, this); }
     }
     writeBuffer(buf, offset, data, dataOffset = 0, size) {
       const src = bytesOf(data);
@@ -4207,22 +4455,65 @@
     writeTexture(dst, data, layout, size) {
       const t = dst.texture, src = bytesOf(data);
       if (!t || !src) return;
-      const [w, h] = gpuSize(size);
-      const [ox, oy] = gpuOrigin(dst.origin);
-      const bpr = (layout && layout.bytesPerRow) || w * 4, base = (layout && layout.offset) || 0;
-      if (!t._px) t._px = new Uint8Array(t.width * t.height * 4);
+      const [w,h,depth] = gpuSize(size), [ox,oy,oz] = gpuOrigin(dst.origin);
+      const level = dst.mipLevel || 0;
+      if (!Number.isInteger(level) || level < 0 || level >= t.mipLevelCount || level > 15) return;
+      const tw = Math.max(1,t.width >> level), th = Math.max(1,t.height >> level);
+      const td = t.dimension === '3d' ? Math.max(1,t.depthOrArrayLayers >> level) : t.depthOrArrayLayers;
+      const bpp = t._layout[0], row = w*bpp;
+      const stride = layout?.bytesPerRow ?? row, rows = layout?.rowsPerImage ?? h, start = layout?.offset ?? 0;
+      if (![w,h,depth,ox,oy,oz,stride,rows,start].every(Number.isSafeInteger) ||
+          w <= 0 || h <= 0 || depth <= 0 || ox < 0 || oy < 0 || oz < 0 ||
+          ox+w > tw || oy+h > th || oz+depth > td || stride < row || rows < h || start < 0 ||
+          start + ((depth-1)*rows + h-1)*stride + row > src.length || tw*th*td*bpp > (256 << 20)) return;
+      let pixels = t._levels.get(level);
+      if (!pixels) { pixels = new Uint8Array(tw*th*td*bpp); t._levels.set(level,pixels); }
       const bgra = t.format.startsWith('bgra');
-      for (let y = 0; y < h && oy + y < t.height; y++) {
-        for (let x = 0; x < w && ox + x < t.width; x++) {
-          const s = base + y * bpr + x * 4, d = ((oy + y) * t.width + ox + x) * 4;
-          t._px[d] = src[s + (bgra ? 2 : 0)]; t._px[d + 1] = src[s + 1]; t._px[d + 2] = src[s + (bgra ? 0 : 2)]; t._px[d + 3] = src[s + 3];
+      for (let z = 0; z < depth; z++) {
+        const from = start + z*rows*stride, to = (((oz+z)*th+oy)*tw+ox)*bpp;
+        if (!bgra && w === tw && stride === row) {
+          pixels.set(src.subarray(from,from+h*row),to);
+          continue;
+        }
+        for (let y = 0; y < h; y++) {
+          const a = from+y*stride, d = to+y*tw*bpp;
+          pixels.set(src.subarray(a,a+row),d);
+          if (bgra) for (let x = d; x < d+row; x+=4) {
+            const b = pixels[x]; pixels[x] = pixels[x+2]; pixels[x+2] = b;
+          }
         }
       }
       t._pic = null; t._ver++;
+      if (t._renderTarget && t._renderTarget.version === t._ver - 1) {
+        // Preserve texels produced by the pass outside the write rectangle.
+        const gl = t._renderTarget.gl, [,fmt,ty] = t._layout;
+        gl._c('at', 0x84C0); gl._c('bt', t._target, t._id);
+        gl._c('ps', 0xCF5, 1);
+        const array = t._target !== 0x0de1;
+        if (!t._renderTarget.levels.has(level)) {
+          const data = gl._data(pixels);
+          if (array) gl._c('ti3', t._target, level, tw, th, td, fmt, ty, ...data);
+          else gl._c('ti', t._target, level, tw, th, fmt, ty, ...data);
+          t._renderTarget.levels.add(level);
+        } else {
+          const patch = new Uint8Array(row*h*depth);
+          for (let z = 0; z < depth; z++) for (let y = 0; y < h; y++) {
+            const start = (((oz+z)*th+oy+y)*tw+ox)*bpp;
+            patch.set(pixels.subarray(start,start+row),(z*h+y)*row);
+          }
+          const data = gl._data(patch);
+          if (array) gl._c('ts3', t._target, level, ox, oy, oz, w, h, depth, fmt, ty, ...data);
+          else gl._c('ts', t._target, level, ox, oy, w, h, fmt, ty, ...data);
+        }
+        t._renderTarget.version = t._ver;
+        t._in.set(gl, t._ver);
+      }
     }
     copyExternalImageToTexture(src, dst) {
-      const s = src.source || src, t = dst.texture;
+      let s = src.source || src;
+      const t = dst.texture;
       if (!t || !s) return;
+      if (bitmapSources.has(s)) s = bitmapCanvas(s);
       const addr = s.tagName === 'IMG' ? s.getAttribute('src') || '' : s.tagName === 'CANVAS' ? 'canvas:' + s._id : null;
       if (addr === null) return;
       t._pic = [addr, !!src.flipY]; t._ver++;
@@ -4256,6 +4547,7 @@
     createRenderPipelineAsync(d) { return Promise.resolve(new GPURenderPipeline(d)); }
     createComputePipeline(d) { return { label: '', getBindGroupLayout: () => new GPUBindGroupLayout() }; }
     createComputePipelineAsync(d) { return Promise.resolve(this.createComputePipeline(d)); }
+    createRenderBundleEncoder(d) { return new GPURenderBundleEncoder(d); }
     createCommandEncoder(d) { return new GPUCommandEncoder(d); }
     createQuerySet(d) { return new GPUQuerySet(d); }
     pushErrorScope() {}
@@ -4280,6 +4572,7 @@
     configure(cfg) {
       this._cfg = cfg;
       if (!this._gl) this._gl = new WebGLRenderingContext(this.canvas, { alpha: cfg.alphaMode === 'premultiplied', depth: true });
+      if (!cfg.device.queue._gl) cfg.device.queue._gl = this._gl;
     }
     unconfigure() { this._cfg = null; }
     getConfiguration() { return this._cfg; }
@@ -4636,6 +4929,33 @@
       });
     }
   }
+  class DecompressionStream {
+    constructor(format) {
+      format = String(format);
+      if (!['gzip','deflate','deflate-raw'].includes(format)) throw new TypeError('Unsupported compression format');
+      const chunks = [];
+      let length = 0;
+      const pair = new TransformStream({
+        transform(chunk) {
+          const bytes = bytesOf(chunk);
+          if (!bytes) throw new TypeError('Expected a BufferSource');
+          length += bytes.length;
+          if (length > 32 << 20) throw new RangeError('Compressed input exceeds limit');
+          chunks.push(bytes.slice());
+        },
+        flush(controller) {
+          const joined = new Uint8Array(length);
+          let offset = 0;
+          for (const bytes of chunks) { joined.set(bytes,offset); offset += bytes.length; }
+          chunks.length = 0;
+          const result = H(OP.DECOMPRESS | 0x10000, format, joined.buffer);
+          if (!result) throw new TypeError('Invalid compressed data or decoded size exceeds limit');
+          if (result.byteLength) controller.enqueue(new Uint8Array(result));
+        },
+      });
+      Object.defineProperties(this, {readable:{value:pair.readable}, writable:{value:pair.writable}});
+    }
+  }
   class CountQueuingStrategy {
     constructor(o) { this.highWaterMark = o.highWaterMark; }
     size() { return 1; }
@@ -4860,10 +5180,10 @@
     return String(body);
   }
   // One request to the browser; `done(status, length)` runs when it is loaded.
-  function ask(url, method, headers, body, done, credentials) {
+  function ask(url, method, headers, body, done, credentials, stream) {
     // The body first: it may add a Content-Type the header lines must carry.
     const bytes = bodyBytes(body, headers) || '';
-    const id = H(OP.FETCH, url, method, headers._lines(), bytes, credentials ? '1' : '');
+    const id = H(OP.FETCH, url, method, headers._lines(), bytes, credentials ? '1' : '', stream ? '1' : '');
     if (id === null) return null;
     fetches.set(+id, done);
     return +id;
@@ -4881,6 +5201,29 @@
     const signal = init.signal || (like ? from.signal : undefined);
     const credentials = String(init.credentials || (like && from.credentials) || 'same-origin') === 'include';
     if (signal && signal.aborted) return Promise.reject(signal.reason);
+    if (/^blob:/i.test(url)) {
+      const key = url.split('#', 1)[0];
+      const blob = blobUrls.get(key);
+      if (method !== 'GET' || !(blob instanceof Blob)) return Promise.reject(new TypeError('Failed to fetch ' + url));
+      const head = { 'content-type': blob.type, 'content-length': String(blob.size) };
+      const range = headers.get('range');
+      let payload = blob, status = 200;
+      if (range !== null) {
+        const m = /^bytes=(\d*)-(\d*)$/i.exec(range);
+        if (!m || (!m[1] && !m[2])) return Promise.reject(new TypeError('Invalid blob range'));
+        const start = m[1] ? Number(m[1]) : Math.max(0, blob.size - Number(m[2]));
+        const end = m[1] && m[2] ? Math.min(blob.size - 1, Number(m[2])) : blob.size - 1;
+        if (start > end) return Promise.reject(new TypeError('Unsatisfiable blob range'));
+        payload = blob.slice(start, end + 1, blob.type);
+        head['content-length'] = String(payload.size);
+        head['content-range'] = 'bytes ' + start + '-' + end + '/' + blob.size;
+        status = 206;
+      }
+      const response = new Response(payload, { status, statusText: STATUS_TEXT[status], headers: head });
+      response.url = key;
+      response.type = 'basic';
+      return Promise.resolve(response);
+    }
     // data: addresses are answered here, as a browser does, without the network.
     if (/^data:/i.test(url)) {
       const comma = url.indexOf(',');
@@ -4889,7 +5232,7 @@
       const b64 = /;base64$/i.test(meta);
       let bytes;
       try {
-        if (b64) { const bin = atob(decodeURIComponent(payload).replace(/\s+/g, '')); bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); }
+        if (b64) bytes = base64Bytes(payload.includes('%') ? decodeURIComponent(payload) : payload);
         else bytes = new TextEncoder().encode(decodeURIComponent(payload));
       } catch (e) { return Promise.reject(new TypeError('Failed to fetch')); }
       const type = (b64 ? meta.slice(0, -7) : meta) || 'text/plain;charset=US-ASCII';
@@ -4899,16 +5242,36 @@
     }
     const send = body => new Promise((resolve, reject) => {
       let id = null;
-      // An aborted load is forgotten; the browser drops its body when it comes.
-      const stop = () => { if (id !== null && fetches.delete(id)) reject(signal.reason); };
-      id = ask(url, method, headers, body, (id, status, length) => {
+      // Compare the page's timeout with the queued and active transport phases.
+      const askedAt = signal ? performance.now() : 0;
+      const abortTransport = stage => {
+        const reason = signal.reason;
+        let name = typeof reason;
+        try { if (reason && typeof reason.name === 'string') name = reason.name.slice(0, 40); } catch (_) {}
+        mseProbe('fetch-abort', id + ' ' + stage + ' elapsed_ms=' + Math.round(performance.now() - askedAt) + ' reason=' + name, 24);
+        H(OP.FETCH_ABORT, '' + id);
+      };
+      const stop = () => {
+        if (id !== null && fetches.delete(id)) { abortTransport('before-headers'); reject(signal.reason); }
+      };
+      id = ask(url, method, headers, body, (id, status, length, streamingBody) => {
         if (signal) signal.removeEventListener('abort', stop);
         if (status === 0) { reject(new TypeError('Failed to fetch ' + url)); return; }
         const head = replyHead(id, url);
         const r = new Response(FROM_BROWSER, [id, status, head.url, head.headers]);
+        if (streamingBody) {
+          r._id = null;
+          r._src = streamingBody;
+          if (signal) {
+            const response = incomingBodies.get(id);
+            const abort = () => { response.controller.error(signal.reason); abortTransport('body'); forgetIncoming(id); };
+            signal.addEventListener('abort', abort);
+            response.cleanup = () => signal.removeEventListener('abort', abort);
+          }
+        }
         r.redirected = head.url !== url && !url.startsWith('/') && url.indexOf('://') > 0;
         resolve(r);
-      }, credentials);
+      }, credentials, true);
       if (id === null) reject(new TypeError('Failed to fetch ' + url));
       else if (signal) signal.addEventListener('abort', stop);
     });
@@ -4947,8 +5310,38 @@
     }
   }
   withBody(Request);
+  const incomingBodies = new Map();
+  function forgetIncoming(id) {
+    const entry = incomingBodies.get(id);
+    if (entry && entry.cleanup) entry.cleanup();
+    incomingBodies.delete(id);
+  }
+  function fetchStart(id, status) {
+    const receive = fetches.get(id);
+    mseProbe(receive ? 'fetch-stream-delivered' : 'fetch-stream-discarded', id, 16);
+    if (!receive) { H(OP.FETCH_HEAD, '' + id); return; }
+    fetches.delete(id);
+    const body = new ReadableStream({
+      type: 'bytes',
+      start(controller) { incomingBodies.set(id, { controller }); },
+      cancel() { H(OP.FETCH_ABORT, '' + id); forgetIncoming(id); },
+    });
+    receive(id, status, 0, body);
+  }
+  function fetchChunk(id, end, size) {
+    const entry = incomingBodies.get(id);
+    const bytes = size ? H(OP.FETCH_BODY | 0x10000, '' + id) : null;
+    if (!entry) return;
+    if (end < 0) entry.controller.error(new TypeError('Network error while reading response'));
+    else {
+      if (bytes !== null) entry.controller.enqueue(new Uint8Array(bytes));
+      if (end) entry.controller.close();
+    }
+    if (end) forgetIncoming(id);
+  }
   function fetched(id, status, length) {
     const f = fetches.get(+id);
+    if (length >= 256 * 1024) mseProbe(f ? 'large-fetch-delivered' : 'large-fetch-discarded', id + ' ' + length, 16);
     if (!f) { H(OP.FETCH_BODY | 0x10000, '' + id); return; }
     fetches.delete(+id);
     f(+id, status, length);
@@ -4974,7 +5367,7 @@
     overrideMimeType() {}
     getResponseHeader(k) { return this._rh.get(k); }
     getAllResponseHeaders() { return this.readyState >= 2 ? this._rh._lines() : ''; }
-    abort() { if (this._id !== null) fetches.delete(this._id); this._id = null; this.readyState = 0; this._fire('abort'); this._fire('loadend'); }
+    abort() { if (this._id !== null && fetches.delete(this._id)) H(OP.FETCH_ABORT, '' + this._id); this._id = null; this.readyState = 0; this._fire('abort'); this._fire('loadend'); }
     send(body) {
       if (this.readyState !== 1) throw domError('InvalidStateError');
       this._fire('loadstart');
@@ -5062,6 +5455,15 @@
     }
   }
 
+  // Blink's URLSearchParamsIterationSource keeps an index into the current list.
+  // https://chromium.googlesource.com/chromium/src/+/9c154767b6158bf2ffafb6901db3f1b43fcc7d48/third_party/blink/renderer/core/url/url_search_params.cc
+  function* queryItems(params, field) {
+    for (let i = 0; i < params._l.length; i++) {
+      const pair = params._l[i];
+      yield field === undefined ? pair.slice() : pair[field];
+    }
+  }
+
   // Query strings.
   class URLSearchParams {
     constructor(init) {
@@ -5089,11 +5491,14 @@
     }
     append(k, v) { this._l.push([String(k), String(v)]); this._sync(); }
     delete(k) { this._l = this._l.filter(p => p[0] !== String(k)); this._sync(); }
-    forEach(fn) { for (const [k, v] of this._l) fn(v, k, this); }
-    entries() { return this._l.map(p => p.slice())[Symbol.iterator](); }
-    keys() { return this._l.map(p => p[0])[Symbol.iterator](); }
-    values() { return this._l.map(p => p[1])[Symbol.iterator](); }
-    [Symbol.iterator]() { return this.entries(); }
+    forEach(fn, thisArg) {
+      if (typeof fn !== 'function') throw new TypeError('callback must be callable');
+      for (const [key, value] of queryItems(this)) Reflect.apply(fn, thisArg, [value, key, this]);
+    }
+    entries() { return queryItems(this); }
+    keys() { return queryItems(this, 0); }
+    values() { return queryItems(this, 1); }
+    [Symbol.iterator]() { return queryItems(this); }
     sort() { this._l.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0); this._sync(); }
     get size() { return this._l.length; }
     // A URL's own parameters write themselves back into its query.
@@ -5225,24 +5630,19 @@
     }
     return out.join('');
   }
-  const B64_INDEX = new Int16Array(128).fill(-1);
-  for (let i = 0; i < 64; i++) B64_INDEX[B64.charCodeAt(i)] = i;
   function latin1(codes, n) {
     const parts = [];
     for (let i = 0; i < n; i += 8192) parts.push(String.fromCharCode.apply(null, codes.subarray(i, Math.min(n, i + 8192))));
     return parts.join('');
   }
+  function base64Bytes(s) {
+    const bytes = H(OP.BASE64_DECODE | 0x10000, String(s));
+    if (bytes === null) throw domError('The string to be decoded is not correctly encoded.');
+    return new Uint8Array(bytes);
+  }
   function atob(s) {
-    s = String(s).replace(/[\t\n\f\r ]/g, '').replace(/-/g, '+').replace(/_/g, '/');
-    if (s.length % 4 === 0) s = s.replace(/==?$/, '');
-    if (s.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(s)) throw domError('The string to be decoded is not correctly encoded.');
-    const out = new Uint8Array((s.length * 3) >> 2);
-    let bits = 0, acc = 0, n = 0;
-    for (let i = 0; i < s.length; i++) {
-      acc = ((acc << 6) | B64_INDEX[s.charCodeAt(i)]) & 0xFFFFFF; bits += 6;
-      if (bits >= 8) { bits -= 8; out[n++] = (acc >> bits) & 255; }
-    }
-    return latin1(out, n);
+    const bytes = base64Bytes(s);
+    return latin1(bytes, bytes.length);
   }
   // UTF-8 both ways is the engine's (a byte at a time in script took seconds on a
   // large response).
@@ -5484,6 +5884,59 @@
     }
     close() { this._closed = true; if (this._other) this._other._other = null; }
   }
+  // Parent messages run on later tasks. Each pump executes one bounded worker
+  // task and delivers at most one reply before yielding to the page.
+  const workerStates = new WeakMap();
+  function armWorker(worker, delay) {
+    const s = workerStates.get(worker);
+    if (!s || s.closed) return;
+    if (s.timer !== null) timers.delete(s.timer);
+    // An opaque task key cannot be cancelled through page timer IDs.
+    s.timer = {};
+    timers.set(s.timer,{due:performance.now()+delay, every:0, args:[], fn:() => {
+      s.timer = null;
+      if (s.closed) return;
+      const state = H(96,'pump',s.id);
+      if (state === 'message') {
+        const data = workerCodec.unpack(H(96|65536,'take',s.id));
+        try { worker.dispatchEvent(new MessageEvent('message',{data})); }
+        finally { armWorker(worker,0); }
+      } else if (state == null || state === 'closed' || state.startsWith('error\t')) {
+        s.closed = true;
+        if (state !== 'closed') {
+          const e = new Event('error',{cancelable:true});
+          e.message = state?.slice(6) || 'Worker stopped';
+          worker.dispatchEvent(e);
+        }
+      } else if (Number(state) >= 0) armWorker(worker,Number(state));
+    }});
+  }
+  class Worker extends EventTarget {
+    constructor(url, options = {}) {
+      super();
+      if ((options.type ?? 'classic') !== 'classic') throw domError('Only classic workers are available','NotSupportedError');
+      const address = String(url), blob = blobUrls.get(address);
+      if (!(blob instanceof Blob)) throw domError('Worker requires a live local Blob URL','SecurityError');
+      const id = H(96,'new',wholeBuffer(blob._b),address,String(options.name ?? ''));
+      if (id == null) throw domError('Worker resource limit reached','QuotaExceededError');
+      workerStates.set(this,{id,closed:false,timer:null});
+      armWorker(this,0);
+    }
+    postMessage(data, transfer) {
+      const s = workerStates.get(this);
+      if (s.closed) return;
+      workerCodec.post(bytes => H(96,'post',s.id,bytes), data, transfer);
+      armWorker(this,0);
+    }
+    terminate() {
+      const s = workerStates.get(this);
+      if (!s.closed) H(96,'terminate',s.id);
+      s.closed = true;
+      if (s.timer !== null) timers.delete(s.timer);
+      s.timer = null;
+    }
+  }
+  globalThis.Worker = Worker;
   class MessageChannel {
     constructor() { this.port1 = new MessagePort(); this.port2 = new MessagePort(); this.port1._other = this.port2; this.port2._other = this.port1; }
   }
@@ -5978,14 +6431,14 @@
       mediaCapabilities, sendBeacon, gpu: new GPU(),
       mediaDevices, permissions: { query: permissionQuery } },
     screen: { get width() { return view()[0]; }, get height() { return view()[1]; } },
-    history: { length: 1, state: null, pushState() {}, replaceState() {}, back() {}, forward() {}, go() {} },
+    history,
     localStorage: lastingStorage(), sessionStorage: storage(), Storage,
     setTimeout: (fn, ms, ...args) => addTimer(fn, ms, args, false),
     setInterval: (fn, ms, ...args) => addTimer(fn, ms, args, true),
     clearTimeout: id => { timers.delete(id); },
     clearInterval: id => { timers.delete(id); },
-    requestAnimationFrame: fn => { const f = { id: ++timerSeq, fn }; frames.push(f); return f.id; },
-    cancelAnimationFrame: id => { for (const f of frames) if (f.id === id) f.fn = null; },
+    requestAnimationFrame: fn => { const id = ++timerSeq; frames.set(id, fn); return id; },
+    cancelAnimationFrame: id => { frames.delete(id); },
     queueMicrotask: fn => { Promise.resolve().then(fn); },
     alert: m => log(1, ['alert:', m === undefined ? '' : m]),
     confirm: () => false, prompt: () => null,
@@ -6012,11 +6465,11 @@
     WebGLRenderbuffer, WebGLVertexArrayObject, WebGLUniformLocation, WebGLActiveInfo, WebGLShaderPrecisionFormat,
     WebGLQuery, WebGLSampler, WebGLSync, WebGLTransformFeedback,
     GPU, GPUAdapter, GPUDevice, GPUBuffer, GPUTexture, GPUTextureView, GPUSampler, GPUShaderModule, GPUBindGroup,
-    GPUBindGroupLayout, GPUPipelineLayout, GPURenderPipeline, GPUCommandEncoder, GPUCommandBuffer, GPURenderPassEncoder,
+    GPUBindGroupLayout, GPUPipelineLayout, GPURenderPipeline, GPUCommandEncoder, GPUCommandBuffer, GPURenderPassEncoder, GPURenderBundleEncoder, GPURenderBundle,
     GPUQueue, GPUCanvasContext, GPUBufferUsage, GPUTextureUsage, GPUShaderStage, GPUMapMode, GPUColorWrite,
-    createImageBitmap: src => Promise.resolve(src),
+    ImageBitmap, createImageBitmap,
     fetch, Request, Response, Headers, ReadableStream, ReadableStreamDefaultReader, ReadableStreamDefaultController,
-    WritableStream, WritableStreamDefaultWriter, TransformStream, CountQueuingStrategy, ByteLengthQueuingStrategy,
+    WritableStream, WritableStreamDefaultWriter, TransformStream, DecompressionStream, CountQueuingStrategy, ByteLengthQueuingStrategy,
     TextDecoderStream, TextEncoderStream, URL, URLSearchParams, XMLHttpRequest, WebSocket, CloseEvent,
     DOMException, DOMRect, DOMRectReadOnly, Range, Animation, KeyframeEffect, ShadowRoot, HTMLSlotElement, CSSStyleSheet,
     MessageEvent, MessagePort, MessageChannel, BroadcastChannel, postMessage, DOMParser, XMLSerializer, Intl,
@@ -6041,6 +6494,7 @@
   Object.defineProperty(window, 'top', { get: () => frameInfo().parent ? remoteWindow(-1) : window, configurable: true });
   Object.defineProperty(window, 'parent', { get: () => frameInfo().parent ? remoteWindow(-1) : window, configurable: true });
 
+  const pressedCodes = new Set();
   const KEY_TYPES = new Set(['keydown', 'keyup', 'keypress']);
   // Rejection notifications are DOM tasks after a complete microtask checkpoint.
   // Only the C-held callback can add records; pending/outstanding state is per VM.
@@ -6170,11 +6624,21 @@
     const f = String(msg).split('\t');
     switch (f[0]) {
       case 'mouse': return mouseInput(f);
+      case 'history-traverse':
+        activeHistoryId = Number(f[1]);
+        activeHistoryState = historyStates.has(activeHistoryId) ? structuredClone(historyStates.get(activeHistoryId)) : null;
+        window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+        return 0;
+      case 'history-forget':
+        for (const id of f.slice(1)) historyStates.delete(Number(id));
+        return 0;
       case 'flush': return 0;
       case 'tick': return runTimers(performance.now());
       case 'next-timer': return nextTimer();
       case 'script-error': report(detail); return 0;
       case 'script-error-muted': log(2, ['Script error.']); notifyError(null, 'Script error.'); return 0;
+      case 'fetchstart': fetchStart(+f[1], +f[2]); return 0;
+      case 'fetchchunk': fetchChunk(+f[1], +f[2], +f[3]); return 0;
       case 'fetched': fetched(f[1], +f[2], +f[3]); return 0;
       case 'ws': wsEvent(f); return 0;
       case 'media': mediaState(f); return 0;
@@ -6216,7 +6680,11 @@
       }
       case 'key': {
         if (!KEY_TYPES.has(f[1])) return 0;
-        const ev = new KeyboardEvent(f[1], { key: f[2] || '', code: f[3] || '', bubbles: true, cancelable: true, ctrlKey: f[4] === '1' });
+        const code = f[3] || '';
+        const repeat = f[1] === 'keydown' && pressedCodes.has(code);
+        if (code && f[1] === 'keydown') pressedCodes.add(code);
+        if (code && f[1] === 'keyup' && !pressedCodes.delete(code)) return 0;
+        const ev = new KeyboardEvent(f[1], { key: f[2] || '', code, repeat, bubbles: true, cancelable: true, ctrlKey: f[4] === '1', shiftKey: f[5] === '1', altKey: f[6] === '1' });
         const target = document._active || document.body || document;
         target.dispatchEvent(ev);
         if (ev.defaultPrevented) return 1;

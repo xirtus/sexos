@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! What C++ code needs from the C library beyond C: running static constructors and
-//! recording `atexit` work. A SexOS program ends by finishing its task, so exit-time
-//! destructors are recorded and run only through `exit()`.
+//! recording destructors for program exit or explicit DSO finalization.
+use alloc::vec::Vec;
+use spin::Mutex;
 use crate::{c_int, c_void};
 
 #[cfg(any(target_os = "none", target_os = "hermit"))]
@@ -27,16 +28,25 @@ pub unsafe fn run_constructors() {
 #[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
 pub static mut __dso_handle: *mut c_void = core::ptr::null_mut();
 
-const MAX_EXIT: usize = 64;
-static mut AT_EXIT: [(usize, usize); MAX_EXIT] = [(0, 0); MAX_EXIT];
-static COUNT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+struct Destructor {
+    call: unsafe extern "C" fn(*mut c_void),
+    arg: usize,
+    dso: usize,
+}
 
-/// Records a destructor for `exit()`. Static objects register here.
+static AT_EXIT: Mutex<Vec<Destructor>> = Mutex::new(Vec::new());
+
 #[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
-pub unsafe extern "C" fn __cxa_atexit(f: unsafe extern "C" fn(*mut c_void), arg: *mut c_void, _dso: *mut c_void) -> c_int {
-    let i = COUNT.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
-    if i >= MAX_EXIT { return 0; } // never run: the program ends without them
-    unsafe { (*core::ptr::addr_of_mut!(AT_EXIT))[i] = (f as usize, arg as usize) };
+pub unsafe extern "C" fn __cxa_atexit(
+    call: unsafe extern "C" fn(*mut c_void),
+    arg: *mut c_void,
+    dso: *mut c_void,
+) -> c_int {
+    let mut entries = AT_EXIT.lock();
+    if entries.try_reserve(1).is_err() {
+        return -1;
+    }
+    entries.push(Destructor { call, arg: arg as usize, dso: dso as usize });
     0
 }
 
@@ -46,12 +56,82 @@ pub unsafe extern "C" fn atexit(f: unsafe extern "C" fn()) -> c_int {
     unsafe { __cxa_atexit(call, f as *mut c_void, core::ptr::null_mut()) }
 }
 
-/// Runs recorded exit work, newest first. Called by `exit()`.
-pub(crate) fn run_at_exit() {
-    let n = COUNT.swap(0, core::sync::atomic::Ordering::AcqRel).min(MAX_EXIT);
-    for i in (0..n).rev() {
-        let (f, arg) = unsafe { (*core::ptr::addr_of!(AT_EXIT))[i] };
-        let f: unsafe extern "C" fn(*mut c_void) = unsafe { core::mem::transmute(f) };
-        unsafe { f(arg as *mut c_void) };
+/// Claim each entry before releasing the lock. A callback may register another
+/// destructor or call back into finalization before it returns.
+#[cfg_attr(any(target_os = "none", target_os = "hermit"), no_mangle)]
+pub unsafe extern "C" fn __cxa_finalize(dso: *mut c_void) {
+    loop {
+        let entry = {
+            let mut entries = AT_EXIT.lock();
+            if dso.is_null() {
+                entries.pop()
+            } else {
+                entries.iter().rposition(|entry| entry.dso == dso as usize)
+                    .map(|i| entries.remove(i))
+            }
+        };
+        let Some(entry) = entry else { return };
+        unsafe { (entry.call)(entry.arg as *mut c_void) };
     }
+}
+
+pub(crate) fn run_at_exit() {
+    unsafe { __cxa_finalize(core::ptr::null_mut()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finalizes_by_dso_in_reverse_order_including_new_registrations() {
+        static LOG: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+        static FIRST: u8 = 1;
+        static SECOND: u8 = 2;
+        let first = core::ptr::addr_of!(FIRST) as *mut c_void;
+        let second = core::ptr::addr_of!(SECOND) as *mut c_void;
+
+        unsafe extern "C" fn record(arg: *mut c_void) {
+            LOG.lock().push(arg as usize);
+        }
+        unsafe extern "C" fn add(arg: *mut c_void) {
+            unsafe { __cxa_atexit(record, 101 as *mut c_void, arg) };
+        }
+        unsafe {
+            for i in 1..=100 {
+                assert_eq!(__cxa_atexit(record, i as *mut c_void, first), 0);
+            }
+            assert_eq!(__cxa_atexit(record, 102 as *mut c_void, second), 0);
+            assert_eq!(__cxa_atexit(add, first, first), 0);
+            __cxa_finalize(first);
+            __cxa_finalize(first);
+            assert_eq!(*LOG.lock(), (1..=101).rev().collect::<Vec<_>>());
+            __cxa_finalize(second);
+            assert_eq!(LOG.lock().last(), Some(&102));
+        }
+    }
+
+    #[test]
+    fn concurrent_finalizers_claim_each_entry_once() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: [AtomicUsize; 128] = [const { AtomicUsize::new(0) }; 128];
+        static DSO: u8 = 3;
+
+        unsafe extern "C" fn count(arg: *mut c_void) {
+            CALLS[arg as usize].fetch_add(1, Ordering::Relaxed);
+        }
+        let dso = || core::ptr::addr_of!(DSO) as *mut c_void;
+        std::thread::scope(|scope| {
+            for start in (0..CALLS.len()).step_by(16) {
+                scope.spawn(move || {
+                    for i in start..start + 16 {
+                        unsafe { assert_eq!(__cxa_atexit(count, i as *mut c_void, dso()), 0) };
+                    }
+                    unsafe { __cxa_finalize(dso()) };
+                });
+            }
+        });
+        assert!(CALLS.iter().all(|calls| calls.load(Ordering::Relaxed) == 1));
+    }
+
 }

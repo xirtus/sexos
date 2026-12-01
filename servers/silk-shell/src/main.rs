@@ -10906,7 +10906,7 @@ unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
                         if changed{keyboard_preedit_notice();}app_input_poll();return true;
                     }
                     let key=keyboard_layout::typing(APP_MODIFIERS.key(shortcut),code).with_keypad(keypad);
-                    if !APP_INPUT.push(app_input::Item{destination,input:app_input::Input::Key(key)}){
+                    if !APP_INPUT.push_program_key(destination, key, KEY_REPEATING) {
                         sex_pdx::serial_record!("[shell.app.input.full] capacity=32 pd={} task={} accepted=0",destination.subject.pd,destination.subject.task);
                     }else{program_held_note(code,key,destination);if !KEY_REPEATING{KEY_REPEAT.press(code,sex_pdx::get_ticks());}}
                     app_input_poll();return true;

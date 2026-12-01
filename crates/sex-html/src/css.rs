@@ -2,8 +2,9 @@
 //! CSS: style sheets into rules, selectors and declarations, and selector matching.
 //!
 //! Declarations stay as text until the cascade needs them (see `style`). `@media`
-//! blocks are kept when their query fits the viewport width; `@supports` content is
-//! kept; `@keyframes` and `@font-face` are collected; other at-rules (`@import`, ...) are skipped.
+//! blocks are kept when their query fits the viewport width. Feature queries are
+//! evaluated against native renderer support. The parser collects `@keyframes` and
+//! `@font-face` and skips unknown at-rules.
 use crate::dom::{Dom, Kind, NodeId};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -19,7 +20,7 @@ pub struct Declaration {
 pub enum AttrOp { Exists, Equals(String), Word(String), Prefix(String), Suffix(String), Contains(String), Dash(String) }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pseudo { FirstChild, LastChild, OnlyChild, Link, Root, Empty, NthChild(i32, i32), Not(Vec<Selector>), Is(Vec<Selector>), Where(Vec<Selector>),
+pub enum Pseudo { FirstChild, LastChild, OnlyChild, Link, Root, Empty, NthChild(i32, i32), NthLastChild(i32, i32), FirstOfType, LastOfType, Not(Vec<Selector>), Is(Vec<Selector>), Where(Vec<Selector>),
     /// The element a script's query was called on (the root element in style sheets).
     Scope,
     /// `:has()`: some element, reached from this one by the combinator, matches.
@@ -34,9 +35,13 @@ pub struct Compound {
     pub classes: Vec<String>,
     pub attrs: Vec<(String, AttrOp)>,
     pub pseudo: Vec<Pseudo>,
-    /// A pseudo-class or element this engine never matches (`:hover`, `::before`, ...).
+    pub(crate) generated: Option<Generated>,
+    /// A pseudo-class or element the engine does not support.
     pub never: bool,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Generated { Before = 1, After = 2 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Combinator { Descendant, Child, Next, Subsequent }
@@ -162,11 +167,14 @@ fn prelude_end(b: &[u8], mut i: usize) -> usize {
 
 pub fn parse_sheet(css: &str, viewport_width: i32) -> Sheet {
     let mut sheet = Sheet::default();
-    parse_rules(css, viewport_width, &mut sheet);
+    parse_rules(css, viewport_width, &mut sheet, 0);
     sheet
 }
 
-fn parse_rules(css: &str, vw: i32, sheet: &mut Sheet) {
+const MAX_CSS_NESTING: usize = 32;
+
+fn parse_rules(css: &str, vw: i32, sheet: &mut Sheet, depth: usize) {
+    if depth >= MAX_CSS_NESTING { return; }
     let b = css.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -181,8 +189,9 @@ fn parse_rules(css: &str, vw: i32, sheet: &mut Sheet) {
         if let Some(at) = prelude.strip_prefix('@') {
             let name = at.split(|c: char| c.is_whitespace() || c == '(').next().unwrap_or("").to_ascii_lowercase();
             match name.as_str() {
-                "media" => if media_matches(&at[5..], vw) { parse_rules(inner, vw, sheet) },
-                "supports" | "layer" | "document" | "-moz-document" | "container" => parse_rules(inner, vw, sheet),
+                "media" => if media_matches(&at[5..], vw) { parse_rules(inner, vw, sheet, depth + 1) },
+                "supports" => if supports_matches(&at[8..]) { parse_rules(inner, vw, sheet, depth + 1) },
+                "layer" | "document" | "-moz-document" | "container" => parse_rules(inner, vw, sheet, depth + 1),
                 "keyframes" | "-webkit-keyframes" | "-moz-keyframes" => {
                     let name = at[name.len()..].trim().trim_matches(|c| c == '"' || c == '\'');
                     sheet.keyframes.push((String::from(name), parse_frames(inner)));
@@ -199,6 +208,77 @@ fn parse_rules(css: &str, vw: i32, sheet: &mut Sheet) {
         }
         i = close;
     }
+}
+
+/// Evaluate the supported subset of CSS feature queries. Unknown declarations
+/// and future query forms are false, so they cannot accidentally enable styles
+/// for a feature the layout engine does not implement.
+pub fn supports_matches(condition: &str) -> bool {
+    let lower = condition.to_ascii_lowercase();
+    let mut input = lower.trim_matches(css_space);
+    let result = supports_condition(&mut input, 0);
+    input.is_empty() && result == Some(true)
+}
+
+fn css_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
+}
+
+fn after_keyword<'a>(input: &'a str, keyword: &str) -> Option<&'a str> {
+    let rest = input.strip_prefix(keyword)?;
+    rest.starts_with(css_space).then(|| rest.trim_start_matches(css_space))
+}
+
+fn supports_condition(input: &mut &str, depth: usize) -> Option<bool> {
+    if depth >= MAX_CSS_NESTING { return None; }
+    if let Some(rest) = after_keyword(input, "not") {
+        *input = rest;
+        return Some(!supports_term(input, depth)?);
+    }
+    let mut result = supports_term(input, depth)?;
+    let mut operator = None;
+    loop {
+        let rest = input.trim_start_matches(css_space);
+        if rest.len() == input.len() { break; }
+        let (op, tail) = if let Some(tail) = after_keyword(rest, "and") {
+            ("and", tail)
+        } else if let Some(tail) = after_keyword(rest, "or") {
+            ("or", tail)
+        } else { break; };
+        if operator.is_some() && operator != Some(op) { return None; }
+        operator = Some(op);
+        *input = tail;
+        let value = supports_term(input, depth)?;
+        result = if op == "and" { result && value } else { result || value };
+    }
+    Some(result)
+}
+
+fn supports_term(input: &mut &str, depth: usize) -> Option<bool> {
+    *input = input.strip_prefix('(')?.trim_start_matches(css_space);
+    if input.starts_with('(') || after_keyword(input, "not").is_some() {
+        let result = supports_condition(input, depth + 1)?;
+        *input = input.trim_start_matches(css_space).strip_prefix(')')?;
+        return Some(result);
+    }
+    let mut nested = 0usize;
+    let end = input.bytes().position(|b| match b {
+        b'(' => { nested += 1; false }
+        b')' if nested == 0 => true,
+        b')' => { nested -= 1; false }
+        _ => false,
+    })?;
+    let declaration = &input[..end];
+    *input = &input[end + 1..];
+    let (name, value) = declaration.split_once(':')?;
+    let name = name.trim_matches(css_space);
+    let value = value.trim_matches(css_space);
+    if value.is_empty() || value.contains(';') { return None; }
+    Some(match name {
+        "display" => matches!(value, "none" | "block" | "inline" | "inline-block" | "list-item" | "table" | "table-row" | "table-cell" | "flex" | "grid" | "flow-root" | "contents"),
+        "color" | "background-color" => crate::style::parse_color_with(value, 0).is_some(),
+        _ => false,
+    })
 }
 
 /// The frames inside `@keyframes`: `from`, `to` and percentages, sorted by offset.
@@ -389,6 +469,7 @@ fn parse_selector_depth(text: &str, nesting: usize) -> Option<Selector> {
             return None;
         }
         let (compound, next) = parse_compound(text, i, nesting)?;
+        if compound.generated.is_some() && (nesting > 0 || !text[next..].trim().is_empty()) { return None; }
         parts.push(compound);
         i = next;
     }
@@ -409,6 +490,7 @@ fn compound_specificity(c: &Compound) -> u32 {
         };
     }
     if c.tag.is_some() { s += 1; }
+    if c.generated.is_some() { s += 1; }
     s
 }
 
@@ -446,6 +528,10 @@ fn parse_compound(text: &str, mut i: usize, nesting: usize) -> Option<(Compound,
                     arg = &text[i + 1..j.min(b.len())];
                     i = (j + 1).min(b.len());
                 }
+                if matches!(name.as_str(), "before" | "after") && b.get(e) != Some(&b'(') {
+                    c.generated = Some(if name == "before" { Generated::Before } else { Generated::After });
+                    break;
+                }
                 if element { c.never = true; continue; }
                 match name.as_str() {
                     "first-child" => c.pseudo.push(Pseudo::FirstChild),
@@ -454,6 +540,12 @@ fn parse_compound(text: &str, mut i: usize, nesting: usize) -> Option<(Compound,
                     "link" | "any-link" => c.pseudo.push(Pseudo::Link),
                     "root" => c.pseudo.push(Pseudo::Root),
                     "empty" => c.pseudo.push(Pseudo::Empty),
+                    "first-of-type" => c.pseudo.push(Pseudo::FirstOfType),
+                    "last-of-type" => c.pseudo.push(Pseudo::LastOfType),
+                    "nth-last-child" => {
+                        let (a, b) = parse_nth(arg)?;
+                        c.pseudo.push(Pseudo::NthLastChild(a, b));
+                    }
                     "nth-child" => { let (a, bb) = parse_nth(arg)?; c.pseudo.push(Pseudo::NthChild(a, bb)); }
                     "not" | "is" | "where" | "matches" | "-webkit-any" => {
                         let mut inner = Vec::new();
@@ -545,6 +637,10 @@ fn parse_attr(inner: &str) -> Option<(String, AttrOp)> {
 }
 
 pub fn matches(dom: &Dom, node: NodeId, sel: &Selector) -> bool {
+    sel.parts.last().is_some_and(|last| last.generated.is_none()) && matches_element(dom, node, sel)
+}
+
+pub(crate) fn matches_element(dom: &Dom, node: NodeId, sel: &Selector) -> bool {
     matches_from(dom, node, sel, sel.parts.len() - 1, None)
 }
 
@@ -619,6 +715,29 @@ fn parent_element(dom: &Dom, node: NodeId) -> Option<NodeId> {
     dom.nodes[node].parent.filter(|p| matches!(dom.nodes[*p].kind, Kind::Element { .. }))
 }
 
+// Count only element siblings. A detached element has position one.
+fn sibling_position(dom: &Dom, node: NodeId, from_end: bool, of_type: bool) -> i64 {
+    let Some(parent) = dom.nodes[node].parent else { return 1 };
+    let siblings = &dom.nodes[parent].children;
+    let tag = dom.tag(node);
+    let counts = |sibling: &&NodeId| {
+        dom.tag(**sibling).is_some_and(|name| !of_type || Some(name) == tag)
+    };
+    let before_node = |sibling: &&NodeId| **sibling != node;
+    let preceding = if from_end {
+        siblings.iter().rev().take_while(before_node).filter(counts).count()
+    } else {
+        siblings.iter().take_while(before_node).filter(counts).count()
+    };
+    preceding as i64 + 1
+}
+
+fn matches_nth(position: i64, a: i32, b: i32) -> bool {
+    let delta = position - i64::from(b);
+    let step = i64::from(a);
+    delta == 0 || (step != 0 && delta % step == 0 && delta / step >= 0)
+}
+
 pub fn matches_compound(dom: &Dom, node: NodeId, c: &Compound) -> bool {
     if c.never { return false; }
     let Kind::Element { tag, .. } = &dom.nodes[node].kind else { return false };
@@ -646,12 +765,10 @@ pub fn matches_compound(dom: &Dom, node: NodeId, c: &Compound) -> bool {
             Pseudo::Link => tag == "a" && dom.attr(node, "href").is_some(),
             Pseudo::Root => tag == "html",
             Pseudo::Empty => dom.nodes[node].children.is_empty(),
-            Pseudo::NthChild(a, b) => {
-                let mut index = 1;
-                let mut p = dom.prev_element(node);
-                while let Some(n) = p { index += 1; p = dom.prev_element(n); }
-                if *a == 0 { index == *b } else { let d = index - b; d % a == 0 && d / a >= 0 }
-            }
+            Pseudo::FirstOfType => sibling_position(dom, node, false, true) == 1,
+            Pseudo::LastOfType => sibling_position(dom, node, true, true) == 1,
+            Pseudo::NthChild(a, b) => matches_nth(sibling_position(dom, node, false, false), *a, *b),
+            Pseudo::NthLastChild(a, b) => matches_nth(sibling_position(dom, node, true, false), *a, *b),
             Pseudo::Not(inner) => !inner.iter().any(|s| matches(dom, node, s)),
             Pseudo::Is(inner) | Pseudo::Where(inner) => inner.iter().any(|s| matches(dom, node, s)),
             Pseudo::Scope => match dom.scope.get() { Some(s) => s == node, None => tag == "html" },

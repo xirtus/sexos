@@ -59,7 +59,7 @@ def main():
   # Establish a visible canvas before starting the timed autoplay fixture.
   live_viewport(g,ROOT,surface)
   g['focus'](surface);time.sleep(.3);s=len(t());q.key('slash');keys(url);q.key('ret')
-  can=console(r'can (\S+ \S+ \S+)',s,1200);assert can[1]=='mp4=maybe webm=maybe avi=no',can[0]
+  can=console(r'can (\S+ \S+ \S+)',s,1200);assert can[1]=='mp4=maybe webm=probably avi=no',can[0]
   opened=g['wait'](r'\[web.media.opened\] node=\d+ format=\S+ video=h264 audio=aac w=320 h=240 ms=\d+ sound=1',s,600)
   meta=console(r'meta (\d+)x(\d+) (\S+)',s,120);assert meta.groups()==('320','240','2.0'),meta[0]
   paused=console(r'paused at (\S+) paused=(\w+)',s,120);assert paused[2]=='true',paused[0]

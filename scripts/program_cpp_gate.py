@@ -24,7 +24,7 @@ def main():
   m=g['wait'](r'\[cpp\.(ok|fail)\] target=(\d+) task=(\d+) passed=(\d+)/(\d+)\n',s,600)
   if m[1]!='ok':
    time.sleep(1);raise AssertionError('C++ checks failed: '+''.join(re.findall(r'\[cpp\.log\] [^\n]*\n',t()[s:])))
-  assert m[4]==m[5] and int(m[5])>=10,f'not every check ran: {m[0]}'
+  assert m[4]==m[5] and int(m[5])>=12,f'not every check ran: {m[0]}'
   return dict(target=int(m[2]),task=int(m[3]),passed=int(m[4]))
  def close(r):
   s=len(t());g['focus'](SURFACE[r['target']]);time.sleep(.5);q.key('f11')

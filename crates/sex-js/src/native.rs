@@ -19,7 +19,7 @@ extern "C" {
     fn sxn_eval(i: *mut c_void, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, out: *mut u32) -> i32;
     fn sxn_module(i: *mut c_void, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, out: *mut u32) -> i32;
     fn sxn_ready(i: *mut c_void, a: u32, out: *mut u32) -> i32;
-    fn sxn_dispatch(i: *mut c_void, a: u32, b: u32, c: u32, out: *mut u32) -> i32;
+    fn sxn_dispatch(i: *mut c_void, a: u32, b: u32, c: u32, d: u32, out: *mut u32) -> i32;
     fn sxn_world(i: *mut c_void, a: u32, out: *mut u32) -> i32;
 }
 
@@ -80,6 +80,14 @@ unsafe extern "C" fn w2c_dom_call(ctx: *mut Ctx, op: u32, ptr: u32, len: u32) ->
 }
 
 #[no_mangle]
+unsafe extern "C" fn w2c_dom_memsync(ctx: *mut Ctx, world: u32, id: u32, ptr: u32, len: u32, write: u32) -> u32 {
+    let ctx = unsafe { &mut *ctx };
+    let data = unsafe { memory(ctx) };
+    let page = unsafe { &mut *ctx.page };
+    super::sync_guest_memory(page, data, world, id, ptr, len, write) as u32
+}
+
+#[no_mangle]
 unsafe extern "C" fn w2c_dom_result(ctx: *mut Ctx, out: u32) {
     let ctx = unsafe { &mut *ctx };
     let data = unsafe { memory(ctx) };
@@ -89,9 +97,10 @@ unsafe extern "C" fn w2c_dom_result(ctx: *mut Ctx, out: u32) {
 }
 
 #[no_mangle]
-unsafe extern "C" fn w2c_wasi__snapshot__preview1_clock_time_get(ctx: *mut Ctx, _id: u32, _p: u64, at: u32) -> u32 {
+unsafe extern "C" fn w2c_wasi__snapshot__preview1_clock_time_get(ctx: *mut Ctx, id: u32, _p: u64, at: u32) -> u32 {
     let ctx = unsafe { &mut *ctx };
-    let now = unsafe { (*ctx.page).now_ns() };
+    let page = unsafe { &mut *ctx.page };
+    let now = if id == 0 { page.realtime_ns() } else { page.now_ns() };
     let data = unsafe { memory(ctx) };
     match data.get_mut(at as usize..at as usize + 8) { Some(d) => { d.copy_from_slice(&now.to_le_bytes()); 0 } None => 21 }
 }
@@ -215,8 +224,8 @@ impl<P: Page + 'static> Native<P> {
         self.run(|i, o| unsafe { sxn_module(i, a.0 as u32, a.1 as u32, a.2 as u32, a.3 as u32, a.4 as u32, a.5 as u32, o) })
     }
     pub fn ready(&mut self, a: i32) -> Result<i32, Error> { self.run(|i, o| unsafe { sxn_ready(i, a as u32, o) }) }
-    pub fn dispatch(&mut self, a: (i32, i32, i32)) -> Result<i32, Error> {
-        self.run(|i, o| unsafe { sxn_dispatch(i, a.0 as u32, a.1 as u32, a.2 as u32, o) })
+    pub fn dispatch(&mut self, a: (i32, i32, i32, i32)) -> Result<i32, Error> {
+        self.run(|i, o| unsafe { sxn_dispatch(i, a.0 as u32, a.1 as u32, a.2 as u32, a.3 as u32, o) })
     }
     pub fn world(&mut self, a: i32) -> Result<i32, Error> { self.run(|i, o| unsafe { sxn_world(i, a as u32, o) }) }
     pub fn write(&mut self, at: usize, bytes: &[u8]) -> Result<(), Error> {

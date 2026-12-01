@@ -12,11 +12,34 @@ use sex_gl::Context;
 pub struct GlCanvas {
     pub ctx: Context,
     pub alpha: bool,
+    #[cfg(feature = "gl-profile")]
+    pub profile: GlProfile,
     /// The frame last shown on the page (compare with `ctx.frame`).
     pub shown: u64,
     /// Picture uploads waiting for their pixels: (target, texture, address, flip y,
     /// premultiply).
     pub pictures: Vec<(u32, u32, String, bool, bool)>,
+}
+
+/// Host replay timing. Groups are fixed so an input page cannot grow the report.
+#[cfg(feature = "gl-profile")]
+#[derive(Default)]
+pub struct GlProfile {
+    pub clock: Option<fn() -> u64>,
+    pub batches: u64,
+    pub stages: BTreeMap<&'static str, (u64, u64)>,
+}
+
+#[cfg(feature = "gl-profile")]
+fn stage(op: &str) -> &'static str {
+    match op {
+        "da" | "dai" => "draw arrays",
+        "de" | "dei" => "draw indexed",
+        "co" | "lp" | "gp" => "compile/link",
+        "bd" | "bs" | "bz" | "ti" | "ts" | "ti3" | "ts3" | "tP" | "gm" => "upload/mipmap",
+        "cl" | "blt" | "rz" => "clear/blit/resize",
+        _ => "state",
+    }
 }
 
 fn n<T: core::str::FromStr + Default>(f: &[&str], i: usize) -> T { f.get(i).and_then(|s| s.parse().ok()).unwrap_or_default() }
@@ -32,12 +55,25 @@ fn f32s(b: &[u8]) -> Vec<f32> { b.chunks_exact(4).map(|c| f32::from_le_bytes([c[
 fn i32s(b: &[u8]) -> Vec<i32> { b.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect() }
 
 impl GlCanvas {
-    pub fn new(width: u32, height: u32, alpha: bool) -> Self { GlCanvas { ctx: Context::new(width, height), alpha, shown: u64::MAX, pictures: Vec::new() } }
+    pub fn new(width: u32, height: u32, alpha: bool) -> Self {
+        GlCanvas {
+            ctx: Context::new(width, height),
+            alpha,
+            #[cfg(feature = "gl-profile")]
+            profile: GlProfile::default(),
+            shown: u64::MAX,
+            pictures: Vec::new(),
+        }
+    }
 
     /// Runs one batch.
     pub fn run(&mut self, cmds: &str, data: &[u8], pictures: &[(String, alloc::rc::Rc<sex_image::Image>)]) {
+        #[cfg(feature = "gl-profile")]
+        if self.profile.clock.is_some() { self.profile.batches += 1; }
         let c = &mut self.ctx;
         for cmd in cmds.split('\u{1e}') {
+            #[cfg(feature = "gl-profile")]
+            let started = self.profile.clock.map(|clock| clock());
             let f: Vec<&str> = cmd.split('\u{1f}').collect();
             let a = &f[1..];
             match f[0] {
@@ -59,6 +95,7 @@ impl GlCanvas {
                 "ps" => c.pixel_store(n(a, 0), n(a, 1)),
                 "cl" => c.clear(n(a, 0)),
                 "fb" => c.bind_framebuffer(n(a, 0)),
+                "ft" if n::<u32>(a, 3) == 1 => c.framebuffer_texture_view(n(a, 0), n(a, 2), n(a, 4), n(a, 5), true),
                 "ft" => c.framebuffer_texture(n(a, 0), n(a, 1), n(a, 2)),
                 "fr" => c.framebuffer_renderbuffer(n(a, 0), n(a, 1)),
                 "rb" => c.bind_renderbuffer(n(a, 0)),
@@ -123,6 +160,13 @@ impl GlCanvas {
                 "gx" => c.gpu_bind_texture(n(a, 0), n(a, 1), n(a, 2), n(a, 3)),
                 "gs" => c.gpu_bind_sampler(n(a, 0), n(a, 1), n(a, 2), [n(a, 3), n(a, 4), n(a, 5), n(a, 6)]),
                 _ => {}
+            }
+            #[cfg(feature = "gl-profile")]
+            if let (Some(clock), Some(start)) = (self.profile.clock, started) {
+                let elapsed = clock().saturating_sub(start);
+                let (calls, ns) = self.profile.stages.entry(stage(f[0])).or_default();
+                *calls += 1;
+                *ns += elapsed;
             }
         }
     }
@@ -192,4 +236,6 @@ fn picture(pending: &mut Vec<(u32, u32, String, bool, bool)>, c: &mut Context, a
 #[derive(Default)]
 pub struct GlCanvases {
     pub by_node: BTreeMap<usize, GlCanvas>,
+    #[cfg(feature = "gl-profile")]
+    pub profile_clock: Option<fn() -> u64>,
 }

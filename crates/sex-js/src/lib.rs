@@ -20,6 +20,8 @@ pub mod code_cache;
 pub mod document;
 pub mod storage;
 pub mod webgl;
+mod wasm;
+mod worker;
 #[cfg(sexjs_native)]
 mod native;
 pub use document::{ClassicScript, Document, FetchAsk, WsAsk};
@@ -55,6 +57,9 @@ fn prelude() -> &'static str {
 
 /// Page operations, `__host`'s first argument. Node ids travel as decimal strings.
 pub mod op {
+    /// Page-owned WebAssembly modules, instances and cooperative import callbacks.
+    pub const WASM: u32 = 94;
+    pub const WORKER: u32 = 96;
     /// (level 0..=2, text): console output.
     pub const LOG: u32 = 1;
     pub const BY_ID: u32 = 2;
@@ -109,6 +114,8 @@ pub mod op {
     /// (node, other): `compareDocumentPosition` bits of other relative to node, in one
     /// call instead of listing the whole document (jQuery sorts every result with it).
     pub const POSITION: u32 = 38;
+    /// Read or request browser session-history changes.
+    pub const HISTORY: u32 = 43;
     /// (video or audio element, verb, argument): play, pause, seek SECONDS, load,
     /// volume 0..1, muted 0/1, loop 0/1; queued for the browser. The browser answers
     /// with `media` dispatches carrying the element's state and its events.
@@ -118,6 +125,8 @@ pub mod op {
     pub const MEDIA_APPEND: u32 = 70;
     /// (stage, detail): bounded browser-internal milestones in the JS-to-MSE path.
     pub const MSE_TRACE: u32 = 92;
+    /// Synchronous Canvas2D pixel writes, reads and texture-source snapshots.
+    pub const CANVAS_PIXELS: u32 = 93;
     /// (base, specifier): the module's address (asked by the engine, not the prelude).
     pub const MODULE_RESOLVE: u32 = 29;
     /// (address): the module's source, or nothing when the browser has not loaded it.
@@ -139,6 +148,8 @@ pub mod op {
     pub const SOURCE_MUTED: u32 = 72;
     /// (id): the loaded bytes, once (text or, with bit 16, an ArrayBuffer).
     pub const FETCH_BODY: u32 = 67;
+    /// Drop a pending request or stop receiving its response body.
+    pub const FETCH_ABORT: u32 = 97;
     /// (id): the reply's final address, a newline, then its headers as `name: value`
     /// lines (Set-Cookie left out).
     pub const FETCH_HEAD: u32 = 68;
@@ -230,12 +241,17 @@ pub mod op {
 
 /// What scripts act on. A `None` result is JavaScript `null`.
 pub trait Page {
+    /// Synchronizes an existing QuickJS ArrayBuffer with this realm's sole
+    /// exported Wasm memory. Both stores retain ownership of their bytes.
+    fn sync_wasm_memory(&mut self, _world: u8, _id: u32, _bytes: &mut [u8], _write: bool) -> bool { false }
     fn call(&mut self, op: u32, args: &[&str]) -> Option<String>;
     /// Ops from [`BYTE_OPS`] up take raw byte arguments (ArrayBuffers) and may answer
     /// with bytes (an ArrayBuffer when the script asks for one).
     fn call_bytes(&mut self, op: u32, args: &[&[u8]]) -> Option<Vec<u8>> { let _ = (op, args); None }
     /// Nanoseconds on a monotonic clock, for `Date.now`, timers and the time budget.
     fn now_ns(&mut self) -> u64;
+    /// Unix epoch nanoseconds for CLOCK_REALTIME. Deterministic harnesses can use their own clock.
+    fn realtime_ns(&mut self) -> u64 { self.now_ns() }
     /// The clock that `jit-profile` attributions use: [`Page::now_ns`] unless the page
     /// has a separate one (a replay benchmark keeps page time virtual but profiles in
     /// real time).
@@ -273,10 +289,69 @@ pub const BYTE_OPS: u32 = 64;
 /// script they took seconds on a large response.
 pub const OP_UTF8_DECODE: u32 = 90;
 pub const OP_UTF8_ENCODE: u32 = 91;
+const OP_BASE64_DECODE: u32 = 95;
+const OP_BITMAP_DECODE: u32 = 100;
+const OP_DECOMPRESS: u32 = 101;
+
+/// Forgiving base64 with the URL-safe aliases historically accepted by atob.
+pub fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() / 4 * 3);
+    let mut acc = 0u16;
+    let mut bits = 0;
+    let mut padding = 0;
+    for &byte in input {
+        let value = match byte {
+            b' ' | b'\t' | b'\n' | b'\r' | 12 => continue,
+            b'=' if padding < 2 => { padding += 1; continue; }
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        if padding != 0 { return None; }
+        acc = (acc << 6) | u16::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    match (bits, padding) {
+        (0 | 2 | 4, 0) | (2, 1) | (4, 2) => Some(out),
+        _ => None,
+    }
+}
+
+/// A width/height prefix followed by straight RGBA8 in scanline order.
+fn decode_bitmap(encoded: &[u8]) -> Option<Vec<u8>> {
+    let limit = sex_image::Limits {
+        max_width: 4096,
+        max_height: 4096,
+        max_pixels: 8 << 20,
+        ..sex_image::Limits::PHOTO
+    };
+    let src = sex_image::decode(encoded, &limit).ok()?;
+    let mut bytes = Vec::with_capacity(8 + src.pixels.len() * 4);
+    bytes.extend_from_slice(&(src.width as u32).to_le_bytes());
+    bytes.extend_from_slice(&(src.height as u32).to_le_bytes());
+    for pixel in src.pixels {
+        bytes.extend_from_slice(&pixel.rotate_left(8).to_be_bytes());
+    }
+    Some(bytes)
+}
 
 /// The engine's own ops; `None` when `op` is the page's.
 fn engine_op(op: u32, args: &[&[u8]]) -> Option<Option<Vec<u8>>> {
     match op {
+        OP_DECOMPRESS => Some(args.first().and_then(|b| core::str::from_utf8(b).ok()).and_then(|format| {
+            let input = *args.get(1)?;
+            if input.len() > 32 << 20 { return None; }
+            sex_fetch::decompress(format, input, 64 << 20).ok()
+        })),
+        OP_BITMAP_DECODE => Some(args.first().and_then(|source| decode_bitmap(source))),
+        OP_BASE64_DECODE => Some(decode_base64(args.first().copied().unwrap_or(b""))),
         // Invalid sequences become U+FFFD, as TextDecoder's replacement mode does.
         OP_UTF8_DECODE => Some(Some(String::from_utf8_lossy(args.first().copied().unwrap_or(b"")).into_owned().into_bytes())),
         // The engine hands text over as WTF-8: a lone surrogate (ED A0..BF xx) becomes U+FFFD.
@@ -356,7 +431,7 @@ struct Wasmi<P: Page + 'static> {
     eval: TypedFunc<(i32, i32, i32, i32, i32, i32), i32>,
     module: TypedFunc<(i32, i32, i32, i32, i32, i32), i32>,
     ready: TypedFunc<i32, i32>,
-    dispatch: TypedFunc<(i32, i32, i32), i32>,
+    dispatch: TypedFunc<(i32, i32, i32, i32), i32>,
     world: TypedFunc<i32, i32>,
     #[cfg(feature = "baseline-jit")]
     own_cache_stats: Option<TypedFunc<(), i32>>,
@@ -379,7 +454,7 @@ impl<P: Page + 'static> Vm<P> {
     fn eval(&mut self, a: (i32, i32, i32, i32, i32, i32)) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.eval.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.eval(a) } }
     fn module(&mut self, a: (i32, i32, i32, i32, i32, i32)) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.module.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.module(a) } }
     fn ready(&mut self, a: i32) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.ready.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.ready(a) } }
-    fn dispatch(&mut self, a: (i32, i32, i32)) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.dispatch.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.dispatch(a) } }
+    fn dispatch(&mut self, a: (i32, i32, i32, i32)) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.dispatch.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.dispatch(a) } }
     fn world(&mut self, a: i32) -> Result<i32, Error> { match self { Vm::Wasmi(w) => w.world.call(&mut w.store, a).map_err(trapped), #[cfg(sexjs_native)] Vm::Native(v) => v.world(a) } }
     fn memory_bytes(&self) -> usize { match self { Vm::Wasmi(w) => w.memory.data(&w.store).len(), #[cfg(sexjs_native)] Vm::Native(v) => v.memory_bytes() } }
 }
@@ -415,7 +490,7 @@ impl<P: Page + 'static> Script<P> {
         {
             let mut vm = native::Native::new(page, limits.memory_bytes)?;
             if vm.init(limits.heap_bytes as i32)? != 0 { return Err(Error::Engine(String::from("init"))); }
-            return Self::start(Vm::Native(vm), limits);
+            return Self::start_realm(Vm::Native(vm), limits, prelude());
         }
         #[allow(unreachable_code)]
         Self::with_engine(QUICKJS_WASM, page, limits)
@@ -424,12 +499,14 @@ impl<P: Page + 'static> Script<P> {
     /// Whether this build runs scripts as machine code rather than on the interpreter.
     pub const NATIVE: bool = cfg!(sexjs_native);
 
-    fn start(vm: Vm<P>, limits: Limits) -> Result<Self, Error> {
+    fn start_realm(vm: Vm<P>, limits: Limits, bootstrap: &str) -> Result<Self, Error> {
         let mut script = Self { vm, worlds: 1, budget_ms: 0, load_budget_ms: 0, #[cfg(feature = "baseline-jit")] execution_ns: 0 };
         // The prelude is ours: no time budget, which a slow machine could exceed.
         #[cfg(feature = "baseline-jit")]
         script.set_jit_enabled(false);
-        script.eval(prelude(), "prelude.js")?;
+        script.eval(include_str!("webassembly.js"), "webassembly.js")?;
+        script.eval(include_str!("worker_codec.js"), "worker-codec.js")?;
+        script.eval(bootstrap, "prelude.js")?;
         #[cfg(feature = "baseline-jit")]
         script.set_jit_enabled(true);
         script.budget_ms = limits.budget_ms as i32;
@@ -440,15 +517,20 @@ impl<P: Page + 'static> Script<P> {
     /// Loads `wasm` (a quickjs.wasm build) on the wasmi interpreter.
 
     pub fn with_engine(wasm: &[u8], page: P, limits: Limits) -> Result<Self, Error> {
+        Self::interpreted_realm(wasm, page, limits, prelude(), None)
+    }
+
+    fn interpreted_realm(wasm: &[u8], page: P, limits: Limits, bootstrap: &str, fuel: Option<u64>) -> Result<Self, Error> {
         let e = |m: &str| Error::Engine(String::from(m));
         let mut config = Config::default();
         // Translate each function when it first runs: a page uses a small part of the engine.
-        config.compilation_mode(wasmi::CompilationMode::Lazy);
+        config.compilation_mode(wasmi::CompilationMode::Lazy).consume_fuel(fuel.is_some());
         let engine = Engine::new(&config);
         let module = Module::new(&engine, wasm).map_err(|x| Error::Engine(format!("{x}")))?;
         let store_limits = StoreLimitsBuilder::new().memory_size(limits.memory_bytes).memories(1).tables(4).table_elements(100_000).instances(1).build();
         let mut store = Store::new(&engine, State { #[cfg(feature = "jit-profile")] profile: ExecutionProfile::default(), page, result: Vec::new(), limits: store_limits, #[cfg(feature = "baseline-jit")] jit: baseline::Jit::default() });
         store.limiter(|s| &mut s.limits);
+        if let Some(n) = fuel { store.set_fuel(n).map_err(trapped)?; }
         let mut linker = Linker::<State<P>>::new(&engine);
         link(&mut linker).map_err(|_| e("link"))?;
         let instance = linker.instantiate_and_start(&mut store, &module).map_err(|x| Error::Engine(format!("{x}")))?;
@@ -468,7 +550,7 @@ impl<P: Page + 'static> Script<P> {
             store, memory,
         };
         if start.call(&mut w.store, limits.heap_bytes as i32).map_err(|x| Error::Engine(format!("{x}")))? != 0 { return Err(e("init")); }
-        Self::start(Vm::Wasmi(w), limits)
+        Self::start_realm(Vm::Wasmi(w), limits, bootstrap)
     }
 
     pub fn page(&self) -> &P { self.vm.page() }
@@ -572,7 +654,7 @@ impl<P: Page + 'static> Script<P> {
             1 => {
                 self.worlds |= 1 << (world & 15);
                 prepare(self.vm.page_mut());
-                let r = self.eval(prelude(), "prelude.js");
+                let r = self.eval(include_str!("webassembly.js"), "webassembly.js").and_then(|_| self.eval(include_str!("worker_codec.js"), "worker-codec.js")).and_then(|_| self.eval(prelude(), "prelude.js"));
                 if let Err(e) = r { let _ = self.vm.world(0); return Err(e); }
                 true
             }
@@ -591,10 +673,14 @@ impl<P: Page + 'static> Script<P> {
     /// `key\tTYPE\tKEY`, `load`. Returns its result (-1 if it threw).
     pub fn dispatch(&mut self, message: &str) -> Result<i32, Error> {
         let m = self.put(message.as_bytes())?;
-        // A fetch's arrival may run a script the page inserted (a player's multi-megabyte
-        // bundle): that gets the load budget, as the page's own scripts do.
-        let budget = if message.starts_with("fetched\t") { self.load_budget_ms.max(self.budget_ms) } else { self.budget_ms };
-        let r = self.timed(|vm| vm.dispatch((m, message.len() as i32, budget)));
+        // Resource completion can resume page initialization in a promise job,
+        // including scene construction after the last texture image decodes.
+        let resource_load = message.starts_with("fetched\t") || message.starts_with("pictures\n");
+        let budget = if resource_load { self.load_budget_ms.max(self.budget_ms) } else { self.budget_ms };
+        // A first WebGL frame can compile many material variants. Keep its total
+        // callback budget within the caller's load limit and 80 seconds.
+        let graphics_budget = self.load_budget_ms.min(80_000);
+        let r = self.timed(|vm| vm.dispatch((m, message.len() as i32, budget, graphics_budget)));
         self.vm.free(m);
         r
     }
@@ -648,6 +734,13 @@ impl<P: Page + 'static> Script<P> {
     pub fn memory_bytes(&self) -> usize { self.vm.memory_bytes() }
 }
 
+fn sync_guest_memory(page: &mut dyn Page, memory: &mut [u8], world: u32, id: u32, ptr: u32, len: u32, write: u32) -> bool {
+    if world >= 16 || write > 1 { return false; }
+    let Some(end) = (ptr as usize).checked_add(len as usize) else { return false };
+    let Some(view) = memory.get_mut(ptr as usize..end) else { return false };
+    page.sync_wasm_memory(world as u8, id, view, write == 1)
+}
+
 fn link<P: Page + 'static>(linker: &mut Linker<State<P>>) -> Result<(), wasmi::errors::LinkerError> {
     type C<'a, P> = Caller<'a, State<P>>;
     fn mem<P>(c: &C<'_, P>) -> Option<Memory> { match c.get_export("memory") { Some(Extern::Memory(m)) => Some(m), _ => None } }
@@ -667,6 +760,11 @@ fn link<P: Page + 'static>(linker: &mut Linker<State<P>>) -> Result<(), wasmi::e
             Some(r) => { let n = r.len() as i32; state.result = r; n }
             None => -1,
         }
+    })?;
+    linker.func_wrap("dom", "memsync", |mut c: C<'_, P>, world: u32, id: u32, ptr: u32, len: u32, write: u32| -> i32 {
+        let Some(memory) = mem(&c) else { return 0 };
+        let (data, state) = memory.data_and_store_mut(&mut c);
+        sync_guest_memory(&mut state.page, data, world, id, ptr, len, write) as i32
     })?;
     linker.func_wrap("dom", "result", |mut c: C<'_, P>, out: i32| {
         let Some(m) = mem(&c) else { return };
@@ -699,8 +797,8 @@ fn link<P: Page + 'static>(linker: &mut Linker<State<P>>) -> Result<(), wasmi::e
         { let _ = (&mut c, pc, len, argv, argc, out); 0 }
     })?;
     const W: &str = "wasi_snapshot_preview1";
-    linker.func_wrap(W, "clock_time_get", |mut c: C<'_, P>, _id: i32, _p: i64, at: i32| -> i32 {
-        let now = c.data_mut().page.now_ns();
+    linker.func_wrap(W, "clock_time_get", |mut c: C<'_, P>, id: i32, _p: i64, at: i32| -> i32 {
+        let now = if id == 0 { c.data_mut().page.realtime_ns() } else { c.data_mut().page.now_ns() };
         let Some(m) = mem(&c) else { return 21 };
         if m.write(&mut c, at as u32 as usize, &now.to_le_bytes()).is_err() { return 21; }
         0

@@ -9,3 +9,13 @@ description = "Software WebGL for SexOS: GLSL ES shaders (translated and parsed 
 naga = { version = "30.0.1", default-features = false, features = ["glsl-in", "wgsl-in"] }
 pp-rs = "0.2.1"
 libm = "0.2"
+
+[features]
+native-shaders = ["dep:sex-app", "dep:sex-pdx", "dep:libc"]
+
+[target.'cfg(all(target_arch = "x86_64", target_os = "none"))'.dependencies]
+sex-app = { path = "../sex-app", default-features = false, optional = true }
+sex-pdx = { path = "../sex-pdx", default-features = false, optional = true }
+
+[target.'cfg(all(target_arch = "x86_64", target_os = "linux"))'.dependencies]
+libc = { version = "0.2", default-features = false, optional = true }

@@ -119,6 +119,7 @@ pub struct Style {
     pub line_height: i32,
     pub align: Align,
     pub white_space: WhiteSpace,
+    pub pixelated_images: bool,
     pub underline: bool,
     pub strike: bool,
     pub transform: Transform,
@@ -133,6 +134,7 @@ pub struct Style {
     pub radius: i32,
     pub width: Len,
     pub height: Len,
+    pub(crate) generated: [Option<GeneratedBlock>; 2],
     pub min_width: Len,
     pub max_width: Len,
     pub min_height: Len,
@@ -208,6 +210,7 @@ impl Style {
             line_height: 0,
             align: Align::Left,
             white_space: WhiteSpace::Normal,
+            pixelated_images: false,
             underline: false,
             strike: false,
             transform: Transform::None,
@@ -221,6 +224,7 @@ impl Style {
             radius: 0,
             width: Len::Auto,
             height: Len::Auto,
+            generated: [None; 2],
             min_width: Len::Auto,
             max_width: Len::Auto,
             min_height: Len::Auto,
@@ -271,6 +275,7 @@ impl Style {
         s.line_height = parent.line_height;
         s.align = parent.align;
         s.white_space = parent.white_space;
+        s.pixelated_images = parent.pixelated_images;
         s.underline = parent.underline;
         s.strike = parent.strike;
         s.transform = parent.transform;
@@ -374,6 +379,8 @@ pub struct Cascade<'a> {
     pub animating: core::cell::Cell<bool>,
 }
 
+type CascadeDeclarations<'a> = (Vec<&'a Declaration>, Vec<&'a Declaration>);
+
 impl<'a> Cascade<'a> {
     /// `sheets[0]` is the user-agent sheet; the rest are the page's, in document order.
     pub fn new(sheets: Vec<&'a Sheet>) -> Self {
@@ -394,16 +401,17 @@ impl<'a> Cascade<'a> {
         c
     }
 
-    /// (normal, important) declarations in cascade order.
-    fn declarations(&self, dom: &Dom, node: NodeId) -> (Vec<&'a Declaration>, Vec<&'a Declaration>) {
-        let mut found: Vec<Applied> = Vec::new();
+    /// Declarations for the element, ::before and ::after in cascade order.
+    fn declarations(&self, dom: &Dom, node: NodeId) -> [CascadeDeclarations<'a>; 3] {
+        let mut found: [Vec<Applied>; 3] = Default::default();
         let mut consider = |list: Option<&Vec<(u16, u32, u16)>>| {
             for &(si, ri, xi) in list.into_iter().flatten() {
                 if self.sheets[si as usize].scope.is_some_and(|root| dom.style_scope(node) != root) { continue; }
                 let sel = &self.sheets[si as usize].rules[ri as usize].selectors[xi as usize];
-                if css::matches(dom, node, sel) {
+                if css::matches_element(dom, node, sel) {
                     let origin = if si == 0 { 0u64 } else { 1 };
-                    found.push(Applied { key: (origin << 62) | ((sel.specificity as u64) << 32) | ((si as u64) << 24), rule: ri, decl: si as u32 });
+                    let bucket = sel.parts.last().unwrap().generated.map_or(0, |pseudo| pseudo as usize);
+                    found[bucket].push(Applied { key: (origin << 62) | ((sel.specificity as u64) << 32) | ((si as u64) << 24), rule: ri, decl: si as u32 });
                 }
             }
         };
@@ -418,24 +426,49 @@ impl<'a> Cascade<'a> {
         }
         if let Some(tag) = dom.tag(node) { consider(self.by_tag.get(tag)); }
         consider(Some(&self.universal));
-        // Same selector matched through two buckets counts once; order is stable.
-        found.sort_by(|a, b| a.key.cmp(&b.key).then(a.decl.cmp(&b.decl)).then(a.rule.cmp(&b.rule)));
-        found.dedup_by(|a, b| a.key == b.key && a.rule == b.rule && a.decl == b.decl);
-        let mut normal = Vec::new();
-        let mut important = Vec::new();
-        for a in &found {
-            for d in &self.sheets[a.decl as usize].rules[a.rule as usize].declarations {
-                if d.important { important.push(d) } else { normal.push(d) }
+        found.map(|mut found| {
+            // Same selector matched through two buckets counts once; order is stable.
+            found.sort_by(|a, b| a.key.cmp(&b.key).then(a.decl.cmp(&b.decl)).then(a.rule.cmp(&b.rule)));
+            found.dedup_by(|a, b| a.key == b.key && a.rule == b.rule && a.decl == b.decl);
+            let mut normal = Vec::new();
+            let mut important = Vec::new();
+            for a in &found {
+                for d in &self.sheets[a.decl as usize].rules[a.rule as usize].declarations {
+                    if d.important { important.push(d) } else { normal.push(d) }
+                }
             }
-        }
-        (normal, important)
+            (normal, important)
+        })
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GeneratedBlock {
+    pub padding: [Len; 2],
+}
+
+fn generated_block(declarations: (Vec<&Declaration>, Vec<&Declaration>), parent: &Style, ctx: &Ctx) -> Option<GeneratedBlock> {
+    let (normal, important) = declarations;
+    let ordered: Vec<_> = normal.into_iter().chain(important).collect();
+    let value = |name| {
+        let v = &ordered.iter().rev().find(|d| d.name == name)?.value;
+        substitute_vars(v, &parent.vars, 0)
+    };
+    let content = value("content")?;
+    if !matches!(content.trim(), "\"\"" | "''") || !value("display").is_some_and(|v| v.trim().eq_ignore_ascii_case("block")) { return None; }
+    let mut style = Style::inherit(parent);
+    for d in ordered {
+        let Some(value) = substitute_vars(&d.value, &parent.vars, 0) else { continue };
+        apply(&mut style, &Declaration { name: d.name.clone(), value, important: d.important }, ctx, false);
+    }
+    (style.position == Position::Static && style.float == Float::None)
+        .then_some(GeneratedBlock { padding: [style.padding[0], style.padding[2]] })
 }
 
 pub fn compute(dom: &Dom, cascade: &Cascade, node: NodeId, parent: &Style, root_font: i32, viewport: (i32, i32)) -> Style {
     let mut style = Style::inherit(parent);
     let Kind::Element { .. } = &dom.nodes[node].kind else { return style };
-    let (normal, important) = cascade.declarations(dom, node);
+    let [(normal, important), before, after] = cascade.declarations(dom, node);
     let inline = dom.attr(node, "style").map(css::parse_declarations).unwrap_or_default();
     let ctx = Ctx { parent, root_font, viewport };
     presentational_hints(dom, node, &mut style, &ctx);
@@ -520,6 +553,8 @@ pub fn compute(dom: &Dom, cascade: &Cascade, node: NodeId, parent: &Style, root_
         if style.display == Display::Inline { style.display = Display::Block; }
     }
     if style.float != Float::None && style.display == Display::Inline { style.display = Display::Block; }
+    let generated_ctx = Ctx { parent: &style, root_font, viewport };
+    style.generated = [generated_block(before, &style, &generated_ctx), generated_block(after, &style, &generated_ctx)];
     style
 }
 
@@ -1335,6 +1370,11 @@ fn apply(s: &mut Style, d: &Declaration, ctx: &Ctx, font_only: bool) {
             }
         }
         "text-align" => s.align = match lv.as_str() { "center" | "-webkit-center" => Align::Center, "right" | "end" | "-webkit-right" => Align::Right, "justify" => Align::Justify, "left" | "start" => Align::Left, _ => s.align },
+        "image-rendering" => match lv.as_str() {
+            "pixelated" | "crisp-edges" => s.pixelated_images = true,
+            "auto" | "smooth" | "high-quality" => s.pixelated_images = false,
+            _ => {}
+        },
         "white-space" | "white-space-collapse" | "text-wrap" | "text-wrap-mode" => s.white_space = match lv.as_str() {
             "pre" => WhiteSpace::Pre, "nowrap" => WhiteSpace::NoWrap, "pre-wrap" | "break-spaces" | "preserve" => WhiteSpace::PreWrap,
             "pre-line" => WhiteSpace::PreLine, "normal" | "wrap" | "collapse" => WhiteSpace::Normal, _ => s.white_space,
@@ -1361,7 +1401,12 @@ fn apply(s: &mut Style, d: &Declaration, ctx: &Ctx, font_only: bool) {
             "unset" => s.pointer_events = ctx.parent.pointer_events,
             _ => {},
         },
-        "visibility" => s.hidden = lv == "hidden" || lv == "collapse",
+        "visibility" => match lv.as_str() {
+            "hidden" | "collapse" => s.hidden = true,
+            "visible" | "initial" => s.hidden = false,
+            "unset" => s.hidden = ctx.parent.hidden,
+            _ => {},
+        },
         "margin" | "padding" => {
             let vals: Option<Vec<Len>> = words(v).iter().map(|w| parse_len(w, s, ctx)).collect();
             if let Some(sides) = vals.as_deref().and_then(sides) {
@@ -1639,6 +1684,7 @@ fn inherit_one(s: &mut Style, name: &str, p: &Style) {
     match name {
         "color" => s.color = p.color,
         "pointer-events" => s.pointer_events = p.pointer_events,
+        "visibility" => s.hidden = p.hidden,
         "background-color" | "background" => s.background = p.background,
         "font-size" => s.font_size = p.font_size,
         "font-weight" => s.bold = p.bold,
@@ -1684,15 +1730,8 @@ pub fn parse_color(v: &str) -> Option<u32> { parse_color_with(&v.trim().to_ascii
 pub fn parse_color_with(v: &str, current: u32) -> Option<u32> {
     let v = v.trim();
     if let Some(hex) = v.strip_prefix('#') {
-        let d: Option<Vec<u32>> = hex.chars().map(|c| c.to_digit(16)).collect();
-        let d = d?;
-        return Some(match d.len() {
-            3 => 0xFF00_0000 | (d[0] * 17) << 16 | (d[1] * 17) << 8 | d[2] * 17,
-            4 => (d[3] * 17) << 24 | (d[0] * 17) << 16 | (d[1] * 17) << 8 | d[2] * 17,
-            6 => 0xFF00_0000 | (d[0] << 20 | d[1] << 16 | d[2] << 12 | d[3] << 8 | d[4] << 4 | d[5]),
-            8 => (d[6] << 4 | d[7]) << 24 | (d[0] << 20 | d[1] << 16 | d[2] << 12 | d[3] << 8 | d[4] << 4 | d[5]),
-            _ => return None,
-        });
+        let (r, g, b, a) = crate::servo_color::parse_hash_color(hex.as_bytes()).ok()?;
+        return Some(u32::from_be_bytes([a, r, g, b]));
     }
     if let Some(args) = v.strip_prefix("rgba(").or(v.strip_prefix("rgb(")).and_then(|r| r.strip_suffix(')')) {
         let parts: Vec<&str> = args.split(|c: char| c == ',' || c == '/' || c.is_whitespace()).filter(|p| !p.is_empty()).collect();

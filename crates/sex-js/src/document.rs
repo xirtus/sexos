@@ -10,7 +10,41 @@ use sex_html::dom::{Dom, Kind, NodeId};
 /// The `media_bytes` index of a whole file (a Blob played through an object URL).
 pub const MEDIA_FILE: u32 = u32::MAX;
 
+pub type CanvasPixels = alloc::boxed::Box<dyn FnMut(&mut Document, NodeId, &[&[u8]]) -> Option<Vec<u8>>>;
+
+/// Session navigation requests from a document hosted by a desktop browser.
+pub enum HistoryRequest {
+    Push(String, u32),
+    Replace(String, u32),
+    Go(isize),
+}
+
+pub struct PageHistory {
+    cursor: usize,
+    length: usize,
+    next_state: u32,
+    pending: Vec<HistoryRequest>,
+}
+
+impl PageHistory {
+    pub fn new(cursor: usize, length: usize) -> Self {
+        Self { cursor, length, next_state: 0, pending: Vec::new() }
+    }
+
+    pub fn set_position(&mut self, cursor: usize, length: usize) {
+        self.cursor = cursor;
+        self.length = length;
+    }
+
+    pub fn take_requests(&mut self) -> Vec<HistoryRequest> {
+        core::mem::take(&mut self.pending)
+    }
+}
+
 pub struct Document {
+    wasm: crate::wasm::Hub,
+    workers: crate::worker::Workers,
+    pub canvas_pixels: Option<CanvasPixels>,
     #[cfg(feature = "jit-profile")]
     pub query_profile: Vec<(String, u64, u64)>,
     /// Real time for `jit-profile` attributions when `clock` is virtual (the page bench).
@@ -23,6 +57,7 @@ pub struct Document {
     pub dom: Dom,
     /// The page's address, for `location`.
     pub url: String,
+    pub history: Option<PageHistory>,
     pub viewport: (i32, i32),
     /// Set by any change to the tree; the browser clears it after laying out again.
     pub dirty: bool,
@@ -67,6 +102,7 @@ pub struct Document {
     pub pictures: Vec<(String, alloc::rc::Rc<sex_image::Image>)>,
     /// `fetch`/XHR requests the browser has not loaded yet.
     pub fetches: Vec<FetchAsk>,
+    pub fetch_aborts: Vec<u32>,
     /// Classic script resources: loaded/evaluated by the browser, not fetch().
     pub classic_scripts: Vec<ClassicScript>,
     /// Pictures `<img>` elements outside the document asked for (op PICTURE).
@@ -87,6 +123,8 @@ pub struct Document {
     pub cookies: Option<alloc::rc::Rc<core::cell::RefCell<sex_fetch::Jar>>>,
     /// Seconds since 1970, for cookie expiry.
     pub wall: fn() -> u64,
+    /// Epoch of the monotonic clock, sampled at page creation.
+    pub clock_epoch_ns: u64,
     /// WebSocket requests not taken by the browser yet.
     pub ws_asks: Vec<WsAsk>,
     /// Messages that came for each socket, oldest first: (id, bytes).
@@ -153,6 +191,8 @@ pub struct FetchAsk {
     pub body: Vec<u8>,
     /// True when the script requested cross-origin credentials (`credentials: 'include'` or `withCredentials`).
     pub credentials: bool,
+    /// Fetch can consume an incremental body; XHR completes through its existing callback.
+    pub stream: bool,
 }
 impl FetchAsk {
     /// The request headers as pairs, skipping malformed lines.
@@ -231,7 +271,7 @@ fn rough_measure(font: &str, text: &str) -> i32 {
 
 impl Document {
     pub fn new(dom: Dom, url: &str, viewport: (i32, i32), clock: fn() -> u64) -> Self {
-        Self { #[cfg(feature = "jit-profile")] query_profile: Vec::new(), #[cfg(feature = "jit-profile")] profile_clock: None, selectors: Vec::new(), resource_owner: NEXT_RESOURCE_OWNER.fetch_add(1, Ordering::Relaxed), source_policies: Default::default(), source_policy_overflow: false, dom, url: String::from(url), viewport, dirty: false, log: Vec::new(), navigate: None, navigate_post: None, navigate_type: String::new(), referrer: String::new(), parent_origin: None, outbox: Vec::new(), rects: Vec::new(), layers: Vec::new(), pointer_events: Vec::new(), clock, canvas_queue: Vec::new(), measure: rough_measure, gl: Default::default(), pictures: Vec::new(), fetches: Vec::new(), classic_scripts: Vec::new(), picture_asks: Vec::new(), bodies: Vec::new(), media: Vec::new(), media_bytes: Vec::new(), mse_trace: Vec::new(), heads: Vec::new(), next_fetch: 0, cookies: None, wall: || 0, storage: None, ws_asks: Vec::new(), ws_in: Vec::new(), next_ws: 0, modules: Default::default(), modules_wanted: Vec::new(), import_map: Vec::new(), code_cache: None, capture: None, capture_asks: Vec::new(), capture_use: None, rtc: None, screen_use: None, recorders: Default::default(), audio: None, audio_alive: alloc::rc::Rc::new(()), ext_key: String::new(), ext_outbox: Vec::new(), ext_tab: String::new() }
+        Self { canvas_pixels: None, #[cfg(feature = "jit-profile")] query_profile: Vec::new(), #[cfg(feature = "jit-profile")] profile_clock: None, selectors: Vec::new(), resource_owner: NEXT_RESOURCE_OWNER.fetch_add(1, Ordering::Relaxed), source_policies: Default::default(), source_policy_overflow: false, dom, url: String::from(url), history: None, viewport, dirty: false, log: Vec::new(), navigate: None, navigate_post: None, navigate_type: String::new(), referrer: String::new(), parent_origin: None, outbox: Vec::new(), rects: Vec::new(), layers: Vec::new(), pointer_events: Vec::new(), clock, canvas_queue: Vec::new(), measure: rough_measure, gl: Default::default(), pictures: Vec::new(), fetches: Vec::new(), fetch_aborts: Vec::new(), classic_scripts: Vec::new(), picture_asks: Vec::new(), bodies: Vec::new(), media: Vec::new(), media_bytes: Vec::new(), mse_trace: Vec::new(), heads: Vec::new(), next_fetch: 0, cookies: None, wall: || 0, clock_epoch_ns: 0, storage: None, ws_asks: Vec::new(), ws_in: Vec::new(), next_ws: 0, modules: Default::default(), modules_wanted: Vec::new(), import_map: Vec::new(), code_cache: None, capture: None, capture_asks: Vec::new(), capture_use: None, rtc: None, screen_use: None, recorders: Default::default(), audio: None, audio_alive: alloc::rc::Rc::new(()), ext_key: String::new(), ext_outbox: Vec::new(), ext_tab: String::new(), wasm: Default::default(), workers: Default::default() }
     }
 
     /// Takes each element's laid-out box from the browser's layout, for
@@ -347,7 +387,11 @@ pub fn resolve_module(map: &[(String, String)], base: &str, spec: &str) -> Strin
 }
 
 impl Page for Document {
+    fn sync_wasm_memory(&mut self, world: u8, id: u32, bytes: &mut [u8], write: bool) -> bool {
+        self.wasm.sync_memory(world, id, bytes, write)
+    }
     fn now_ns(&mut self) -> u64 { (self.clock)() }
+    fn realtime_ns(&mut self) -> u64 { self.clock_epoch_ns.saturating_add((self.clock)()) }
     #[cfg(feature = "jit-profile")]
     fn profile_ns(&mut self) -> u64 { self.profile_clock.unwrap_or(self.clock)() }
     fn take_wanted_modules(&mut self) -> Vec<String> { core::mem::take(&mut self.modules_wanted) }
@@ -355,6 +399,8 @@ impl Page for Document {
     fn call_bytes(&mut self, operation: u32, a: &[&[u8]]) -> Option<Vec<u8>> {
         let text = |i: usize| a.get(i).and_then(|b| core::str::from_utf8(b).ok()).unwrap_or("");
         match operation {
+            op if op & !0xf00 == op::WORKER => return self.workers.call((op >> 8) as u8, a, self.clock, self.clock_epoch_ns),
+            op if op & !0xf00 == op::WASM => return self.wasm.call((op >> 8) as u8, a),
             op::MSE_TRACE => {
                 if self.mse_trace.len() < 32 {
                     let stage = text(0);
@@ -380,12 +426,16 @@ impl Page for Document {
                 self.classic_scripts.push(ClassicScript { node, url: String::from(src), cors: self.dom.attr(node, "crossorigin").is_some(), owner: self.resource_owner });
                 return Some(b"1".to_vec());
             }
+            op::FETCH_ABORT => {
+                self.fetch_aborts.push(text(0).parse().ok()?);
+                return Some(Vec::new());
+            }
             op::FETCH => {
                 // A page may not have more than 64 requests waiting at once.
                 if self.fetches.len() >= 64 { return None; }
                 self.next_fetch += 1;
                 let method = text(1).trim().to_ascii_uppercase();
-                self.fetches.push(FetchAsk { id: self.next_fetch, url: String::from(text(0)), method, headers: String::from(text(2)), body: a.get(3).map(|b| b.to_vec()).unwrap_or_default(), credentials: text(4) == "1" });
+                self.fetches.push(FetchAsk { id: self.next_fetch, url: String::from(text(0)), method, headers: String::from(text(2)), body: a.get(3).map(|b| b.to_vec()).unwrap_or_default(), credentials: text(4) == "1", stream: text(5) == "1" });
                 return Some(format!("{}", self.next_fetch).into_bytes());
             }
             op::AUDIO_DATA => {
@@ -461,8 +511,16 @@ impl Page for Document {
         let node: NodeId = text(0).parse().ok()?;
         if node >= self.dom.nodes.len() { return None; }
         match operation {
+            op::CANVAS_PIXELS if self.dom.tag(node) == Some("canvas") => {
+                let mut renderer = self.canvas_pixels.take()?;
+                let result = renderer(self, node, &a[1..]);
+                self.canvas_pixels = Some(renderer);
+                result
+            }
             op::GL => {
                 let canvas = self.gl.by_node.get_mut(&node)?;
+                #[cfg(feature = "gl-profile")]
+                { canvas.profile.clock = self.gl.profile_clock; }
                 canvas.run(text(1), a.get(2).copied().unwrap_or(&[]), &self.pictures);
                 Some(Vec::new())
             }
@@ -473,6 +531,13 @@ impl Page for Document {
                     let alpha = text(4) != "0";
                     self.gl.by_node.entry(node).or_insert_with(|| crate::webgl::GlCanvas::new(w, h, alpha));
                     return Some(Vec::from(&b"1"[..]));
+                }
+                if text(1) == "share-texture" {
+                    let source: NodeId = text(2).parse().ok()?;
+                    let id: u32 = text(3).parse().ok()?;
+                    let texture = self.gl.by_node.get(&source)?.ctx.textures.get(&id)?.clone();
+                    self.gl.by_node.get_mut(&node)?.ctx.textures.insert(id, texture);
+                    return Some(Vec::new());
                 }
                 self.gl.by_node.get_mut(&node)?.query(text(1), &a[2..])
             }
@@ -754,6 +819,50 @@ impl Page for Document {
                 None
             }
             op::LOCATION => Some(self.url.clone()),
+            op::HISTORY => {
+                let history = self.history.as_mut()?;
+                match a {
+                    ["length"] => Some(format!("{}", history.length)),
+                    ["go", delta] => {
+                        history.pending.push(HistoryRequest::Go(delta.parse().ok()?));
+                        None
+                    }
+                    [action @ ("push" | "replace"), href] => {
+                        let url = if href.is_empty() {
+                            self.url.clone()
+                        } else {
+                            sex_html::url::resolve(&self.url, href)?
+                        };
+                        // Reject parser discrepancies before comparing normalized HTTP origins.
+                        if url.chars().any(|c| c.is_ascii_control() || c == '\\') {
+                            return None;
+                        }
+                        let base = sex_fetch::Url::parse(&self.url).ok()?;
+                        let target = sex_fetch::Url::parse(&url).ok()?;
+                        if base.origin() != target.origin() {
+                            return None;
+                        }
+                        let fragment = sex_html::url::fragment(&url).1;
+                        let mut address = format!("{}{}", target.origin(), target.target);
+                        if let Some(fragment) = fragment {
+                            address.push('#');
+                            address.push_str(fragment);
+                        }
+                        history.next_state = history.next_state.checked_add(1)?;
+                        let id = history.next_state;
+                        self.url.clone_from(&address);
+                        if *action == "push" {
+                            history.cursor += 1;
+                            history.length = history.cursor + 1;
+                            history.pending.push(HistoryRequest::Push(address, id));
+                        } else {
+                            history.pending.push(HistoryRequest::Replace(address, id));
+                        }
+                        Some(format!("{id}"))
+                    }
+                    _ => None,
+                }
+            }
             op::FRAME => Some(alloc::format!("{}\t{}", self.referrer, self.parent_origin.as_deref().unwrap_or(""))),
             op::EXTENSION => match *a.first()? {
                 "key" => { let k = core::mem::take(&mut self.ext_key); (!k.is_empty()).then_some(k) }

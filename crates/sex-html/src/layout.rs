@@ -37,7 +37,7 @@ pub enum Bullet { Disc, Circle, Square }
 pub enum Item {
     Rect { x: i32, y: i32, w: i32, h: i32, color: u32, radius: i32 },
     Text { x: i32, baseline: i32, font: FontKey, color: u32, text: String, underline: bool, strike: bool },
-    Image { x: i32, y: i32, w: i32, h: i32, src: String, alt: String },
+    Image { x: i32, y: i32, w: i32, h: i32, src: String, alt: String, pixelated: bool },
     Bullet { x: i32, y: i32, size: i32, color: u32, kind: Bullet },
 }
 
@@ -809,14 +809,19 @@ impl<'a> Layout<'a> {
     }
 
     fn list_index(&self, n: NodeId) -> i32 {
-        if let Some(v) = self.dom.attr(n, "value").and_then(|v| v.trim().parse().ok()) { return v; }
         let parent = self.dom.nodes[n].parent.unwrap_or(0);
-        let mut i: i32 = self.dom.attr(parent, "start").and_then(|v| v.trim().parse().ok()).unwrap_or(1);
-        for c in self.dom.element_children(parent) {
-            if c == n { break; }
-            if self.display(c) == Display::ListItem { i += 1; }
+        let mut ordinal = self.dom.attr(parent, "start").and_then(html_integer).unwrap_or(1);
+        for child in self.dom.element_children(parent) {
+            if self.display(child) != Display::ListItem { continue; }
+            if self.dom.tag(child) == Some("li") {
+                if let Some(value) = self.dom.attr(child, "value").and_then(html_integer) {
+                    ordinal = value;
+                }
+            }
+            if child == n { break; }
+            ordinal = ordinal.saturating_add(1);
         }
-        i
+        ordinal
     }
 
     /// An inline `<svg>`'s own size: its viewBox (its width and height attributes are
@@ -840,12 +845,16 @@ impl<'a> Layout<'a> {
     fn flow(&mut self, n: NodeId, cx: i32, cy: i32, cw: i32) -> (i32, Option<i32>) {
         let s = self.style(n).unwrap();
         let gap = if s.display == Display::Flex { s.gap } else { 0 };
-        let mut y = cy;
+        // Empty generated blocks can reserve room with percentage padding.
+        let [before, after] = s.generated.map(|block| block.map_or(0, |block| {
+            block.padding.into_iter().map(|length| length.or_zero(cw).max(0)).sum()
+        }));
+        let mut y = cy + before;
         let mut pending_margin = 0;
         let mut first_baseline = None;
         let mut inline_run: Vec<NodeId> = Vec::new();
         let children = self.flat_children(n);
-        let mut first_block = true;
+        let mut first_block = before == 0;
         for c in children.iter().copied().chain(core::iter::once(usize::MAX)) {
             if c != usize::MAX && self.out_of_flow(c) {
                 // Placed by its containing block; without offsets it sits where it would have.
@@ -887,7 +896,7 @@ impl<'a> Layout<'a> {
             first_block = false;
         }
         y += pending_margin.max(0);
-        (y - cy, first_baseline)
+        (y - cy + after, first_baseline)
     }
 
     /// Children with `display: contents` unwrapped.
@@ -1062,7 +1071,7 @@ impl<'a> Layout<'a> {
                 let w = w.max(s.min_width.resolve(cw).unwrap_or(0));
                 let h = h.max(match s.min_height { Len::Pct(_) | Len::Mix(..) => self.def_h.and_then(|d| s.min_height.resolve(d)).unwrap_or(0), m => m.resolve(0).unwrap_or(0) });
                 let alt = String::from(self.dom.attr(n, "alt").unwrap_or(""));
-                if w > 0 && h > 0 { self.items.push(Item::Image { x: s.border[LEFT], y: s.border[TOP], w, h, src, alt }); }
+                if w > 0 && h > 0 { self.items.push(Item::Image { x: s.border[LEFT], y: s.border[TOP], w, h, src, alt, pixelated: s.pixelated_images }); }
                 (w + s.border[LEFT] + s.border[RIGHT], h + s.border[TOP] + s.border[BOTTOM])
             }
             "input" | "select" | "textarea" if s.display != Display::None => self.control(n, s, tag, Some(cw)),
@@ -1879,6 +1888,15 @@ fn transform(w: &str, t: Transform, cap: &mut bool) -> String {
             out
         }
     }
+}
+
+/// Native implementation of Blink's ParseHTMLInteger rules for signed HTML attributes.
+/// https://chromium.googlesource.com/chromium/src/+/3d81e41b6f3ac8bcae63b32e8145c9eb0cd60a2d/third_party/blink/renderer/core/html/parser/html_parser_idioms.cc
+fn html_integer(input: &str) -> Option<i32> {
+    let input = input.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
+    let sign_len = usize::from(input.starts_with(['+', '-']));
+    let digits = input.as_bytes()[sign_len..].iter().take_while(|b| b.is_ascii_digit()).count();
+    input[..sign_len + digits].parse().ok()
 }
 
 fn itoa(n: i32) -> String { alloc::format!("{}", n) }

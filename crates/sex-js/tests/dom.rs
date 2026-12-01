@@ -16,6 +16,145 @@ fn logs(s: &mut Script<Document>) -> Vec<String> {
 }
 
 #[test]
+fn decompression_stream_accepts_split_gzip_and_rejects_corrupt_data() {
+    let mut s = page("");
+    s.eval(r#"
+        async function decode(bytes) {
+            const source = new ReadableStream({start(c){
+                c.enqueue(bytes.subarray(0, 7)); c.enqueue(bytes.subarray(7)); c.close();
+            }});
+            return new Response(source.pipeThrough(new DecompressionStream('gzip'))).text();
+        }
+        (async () => {
+            const bytes = new Uint8Array([31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 203, 203, 207, 44, 78, 85, 72, 170, 44, 73, 45, 6, 0, 4, 32, 79, 50, 11, 0, 0, 0]);
+            console.log(await decode(bytes));
+            bytes[bytes.length-8] ^= 1;
+            try { await decode(bytes); } catch (e) { console.log(e.name); }
+        })();
+    "#, "compression.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:noise bytes", "0:TypeError"]);
+}
+
+#[test]
+fn webgpu_recorded_commands_own_descriptor_values() {
+    let mut s = page("");
+    s.eval(r#"
+        (async () => {
+            const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+            const module = device.createShaderModule({code: ''});
+            const attr = {shaderLocation:0,offset:4,format:'float32'};
+            const vertex = {module,entryPoint:'before',buffers:[{arrayStride:8,attributes:[attr]}]};
+            const desc = {vertex, fragment:{module, entryPoint:'color', targets:[{format:'rgba8unorm'}]}};
+            const pipeline = device.createRenderPipeline(desc);
+            const attachment = {view:device.createTexture({size:[1,1],format:'rgba8unorm'}).createView(),
+                                clearValue:[1,0,0,1], loadOp:'clear', storeOp:'store'};
+            const encoder = device.createCommandEncoder();
+            encoder.beginRenderPass({colorAttachments:[attachment]}).end();
+            attr.offset = 0; vertex.entryPoint = 'after'; desc.vertex = null; desc.fragment = null;
+            attachment.clearValue[0] = 0; attachment.view = null;
+            const recorded = encoder.finish()._passes[0].d.colorAttachments[0];
+            console.log(pipeline._d.vertex.entryPoint, pipeline._d.vertex.buffers[0].attributes[0].offset,
+                        pipeline._d.fragment.entryPoint, !!recorded.view, recorded.clearValue[0]);
+        })();
+    "#, "recorded-descriptors.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:before 4 color true 1"]);
+}
+
+#[test]
+fn webgpu_offscreen_color_survives_submission_and_canvas_configuration() {
+    let mut s = page("<canvas id=screen width=4 height=4></canvas>");
+    s.eval(r#"
+        (async () => {
+            const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+            const tex = device.createTexture({size:[8,8,2], mipLevelCount:2, format:'rgba8unorm',
+                usage:GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST});
+            const module = device.createShaderModule({code:`
+                @group(0) @binding(0) var img: texture_2d_array<f32>;
+                @vertex fn vert(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+                    var points = array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
+                    return vec4f(points[i],0,1);
+                }
+                @fragment fn green() -> @location(0) vec4f { return vec4f(0,1,0,1); }
+                @fragment fn frag(@builtin(position) p: vec4f) -> @location(0) vec4f {
+                    if (p.x < 1) { return textureLoad(img,vec2i(0,0),0,0); }
+                    if (p.x < 2) { return textureLoad(img,vec2i(1,0),1,1); }
+                    if (p.x < 3) { return textureLoad(img,vec2i(0,0),0,1); }
+                    return textureLoad(img,vec2i(1,3),1,1);
+                }`});
+            const flat = device.createRenderPipeline({vertex:{module,entryPoint:'vert'},
+                fragment:{module,entryPoint:'green',targets:[{format:'rgba8unorm'}]}});
+            const encoder = device.createCommandEncoder();
+            for (const [baseMipLevel, color] of [[0,[1,0,0,1]], [1,[1,0,1,1]]]) {
+                const view = tex.createView({dimension:'2d', baseMipLevel, mipLevelCount:1, baseArrayLayer:0, arrayLayerCount:1});
+                encoder.beginRenderPass({colorAttachments:[{view, loadOp:'clear', clearValue:color, storeOp:'store'}]}).end();
+            }
+            const view = tex.createView({dimension:'2d',baseMipLevel:1,mipLevelCount:1,baseArrayLayer:1,arrayLayerCount:1});
+            const offscreen = encoder.beginRenderPass({colorAttachments:[{view,
+                loadOp:'clear', clearValue:[0,0,1,1], storeOp:'store'}]});
+            offscreen.setPipeline(flat);
+            offscreen.setScissorRect(0,0,4,1);
+            offscreen.draw(3); offscreen.end();
+            device.queue.submit([encoder.finish()]);
+            device.queue.writeTexture({texture:tex,origin:[1,3,1],mipLevel:1},new Uint8Array([255,255,0,255]),{},[1,1]);
+            const ctx = document.getElementById('screen').getContext('webgpu');
+            ctx.configure({device, format:'rgba8unorm'});
+            const pipeline = device.createRenderPipeline({vertex:{module,entryPoint:'vert'},
+                fragment:{module,entryPoint:'frag',targets:[{format:'rgba8unorm'}]}});
+            const group = device.createBindGroup({layout:pipeline.getBindGroupLayout(0),
+                entries:[{binding:0,resource:tex.createView()}]});
+            const screen = device.createCommandEncoder();
+            const pass = screen.beginRenderPass({colorAttachments:[{view:ctx.getCurrentTexture().createView(),
+                loadOp:'clear',clearValue:[1,0,0,1],storeOp:'store'}]});
+            pass.setPipeline(pipeline); pass.setBindGroup(0,group); pass.draw(3); pass.end();
+            device.queue.submit([screen.finish()]);
+            const pixel = new Uint8Array(4), gl = ctx._gl;
+            for (let x = 0; x < 4; x++) {
+                gl.readPixels(x,1,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+                console.log(pixel.join(','));
+            }
+        })();
+    "#, "offscreen.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:255,0,0,255", "0:0,255,0,255", "0:255,0,255,255", "0:255,255,0,255"]);
+}
+
+#[test]
+fn webgpu_volume_upload_honors_stride_offset_and_layer() {
+    let mut s = page("");
+    s.eval(r#"
+        (async () => {
+            const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+            const t = device.createTexture({size:[3,2,2], format:'r8unorm', usage:GPUTextureUsage.COPY_DST});
+            device.queue.writeTexture({texture:t,origin:[1,0,1]},new Uint8Array([9,1,2,9,9,3,4]),
+                {offset:1,bytesPerRow:4},[2,2]);
+            console.log(t._levels.get(0).join(','));
+        })();
+    "#, "volume-upload.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:0,0,0,0,0,0,0,1,2,0,3,4"]);
+}
+
+#[test]
+fn fractional_webgl_target_has_distinct_read_and_draw_bindings() {
+    let mut s = page("<canvas id=display></canvas>");
+    s.eval(r#"
+        const gl = document.getElementById('display').getContext('webgl2');
+        const target = gl.createFramebuffer(), texture = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 4.5, 3.2);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target);
+        gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+        gl.clearColor(0, 1, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        console.log(gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) === null,
+                    gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) === target);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target);
+        const px = new Uint8Array(4);
+        gl.readPixels(3, 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        console.log(px.join(','));
+    "#, "render-target.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:true true", "0:0,255,0,255"]);
+}
+
+#[test]
 fn evaluates_and_logs() {
     let mut s = page("<p>hi</p>");
     s.eval("console.log('sum', 1 + 2, {a: [1, 2]}, 0.1 + 0.2)", "t.js").unwrap();
@@ -48,6 +187,18 @@ fn stale_thumbnail_response_does_not_fire_an_image_event() {
     assert!(logs(&mut s).is_empty());
     s.dispatch("pictures\ncurrent.webp\t1\t120\t90").unwrap();
     assert_eq!(logs(&mut s), ["0:load 120 90"]);
+}
+
+#[test]
+fn text_node_element_siblings_start_at_the_text_node() {
+    let mut s = page("<div id=row>lead<i></i>middle<b></b>tail</div>");
+    s.eval(r#"
+        const [lead, left, middle, right, tail] = document.getElementById('row').childNodes;
+        console.log(lead.previousElementSibling === null, lead.nextElementSibling === left,
+                    middle.previousElementSibling === left, middle.nextElementSibling === right,
+                    tail.previousElementSibling === right, tail.nextElementSibling === null);
+    "#, "siblings.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:true true true true true true"]);
 }
 
 #[test]
@@ -142,6 +293,26 @@ fn timers_run_in_order() {
 }
 
 #[test]
+fn animation_frame_callbacks_can_cancel_siblings() {
+    let mut s = page("");
+    s.eval(r#"
+        let firstTime;
+        requestAnimationFrame(function (time) {
+            firstTime = time;
+            console.log('first', this === window);
+            cancelAnimationFrame(sibling);
+            requestAnimationFrame(() => console.log('nested'));
+        });
+        const sibling = requestAnimationFrame(() => console.log('cancelled'));
+        requestAnimationFrame(time => console.log('same time', time === firstTime));
+    "#, "frame.js").unwrap();
+    assert!(s.dispatch("tick").unwrap() >= 0);
+    assert_eq!(logs(&mut s), ["0:first true", "0:same time true"]);
+    assert_eq!(s.dispatch("tick").unwrap(), -1);
+    assert_eq!(logs(&mut s), ["0:nested"]);
+}
+
+#[test]
 fn location_and_navigation() {
     let mut s = page("<a id=x href='../other.html'>o</a>");
     s.eval(r#"
@@ -158,6 +329,100 @@ fn runaway_script_is_stopped() {
     assert_eq!(s.eval("for(;;){}", "loop.js"), Err(sex_js::Error::Thrown));
     s.eval("console.log('alive')", "t.js").unwrap();
     assert_eq!(logs(&mut s).last().unwrap(), "0:alive");
+}
+
+#[test]
+fn decoded_image_can_resume_expensive_page_initialization() {
+    fn advancing_clock() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NS: AtomicU64 = AtomicU64::new(0);
+        NS.fetch_add(1_000_000, Ordering::Relaxed)
+    }
+
+    let limits = Limits { budget_ms: 100, load_budget_ms: 1000, ..Limits::default() };
+    let doc = Document::new(sex_html::parse::parse(""), "", (8, 8), advancing_clock);
+    let mut s = Script::new(doc, limits).unwrap();
+    s.eval(r#"
+        const texture = new Image();
+        texture.src = "texture.png";
+        texture.decode().then(() => {
+            const end = performance.now() + 220;
+            while (performance.now() < end) {
+                for (let i = 0; i < 12000; i++) Math.imul(i, i);
+            }
+            console.log("scene ready");
+        });
+    "#, "init.js").unwrap();
+    s.dispatch("pictures\ntexture.png\t1\t16\t16").unwrap();
+    assert!(logs(&mut s).iter().any(|line| line == "0:scene ready"));
+}
+
+#[test]
+fn webgl_startup_budget_ends_with_first_graphics_callback() {
+    fn advancing_clock() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NS: AtomicU64 = AtomicU64::new(0);
+        NS.fetch_add(1_000_000, Ordering::Relaxed)
+    }
+    let limits = Limits { budget_ms: 100, load_budget_ms: 1000, ..Limits::default() };
+    let doc = Document::new(sex_html::parse::parse(""), "", (8, 8), advancing_clock);
+    let mut s = Script::new(doc, limits).unwrap();
+    s.eval(r#"
+        const gl = document.createElement('canvas').getContext('webgl');
+        function work() {
+            const end = performance.now() + 220;
+            while (performance.now() < end) {
+                for (let i = 0; i < 12000; i++) Math.imul(i, i);
+            }
+        }
+        requestAnimationFrame(() => { gl.clearColor(0, 0, 0, 1); work(); console.log('first'); });
+        requestAnimationFrame(() => { work(); console.log('sibling'); });
+    "#, "setup.js").unwrap();
+    s.dispatch("tick").unwrap();
+    let first = logs(&mut s);
+    assert!(first.iter().any(|l| l == "0:first"), "{first:?}");
+    assert!(first.iter().any(|l| l.contains("interrupted")), "{first:?}");
+    assert!(!first.iter().any(|l| l == "0:sibling"));
+    s.eval("requestAnimationFrame(() => { gl.clearColor(0, 0, 0, 1); work(); console.log('again'); });", "later.js").unwrap();
+    s.dispatch("tick").unwrap();
+    let later = logs(&mut s);
+    assert!(later.iter().any(|l| l.contains("interrupted")), "{later:?}");
+    assert!(!later.iter().any(|l| l == "0:again"));
+}
+
+#[test]
+fn native_draw_time_has_a_separate_bounded_allowance() {
+    use sex_js::{op, Page};
+    struct SlowRenderer { doc: Document, now: u64, draw_ns: u64 }
+    impl Page for SlowRenderer {
+        fn now_ns(&mut self) -> u64 { self.now }
+        fn call(&mut self, operation: u32, args: &[&str]) -> Option<String> { self.doc.call(operation, args) }
+        fn call_bytes(&mut self, operation: u32, args: &[&[u8]]) -> Option<Vec<u8>> {
+            if operation == op::GL { self.now += self.draw_ns; }
+            self.doc.call_bytes(operation, args)
+        }
+    }
+    let renderer = SlowRenderer {doc: Document::new(sex_html::parse::parse(""), "", (8, 8), clock), now: 0, draw_ns: 500_000_000};
+    let limits = Limits {budget_ms: 20, load_budget_ms: 200, ..Limits::default()};
+    let mut s = Script::new(renderer, limits).unwrap();
+    s.eval(r#"
+        const gl = document.createElement('canvas').getContext('webgl2');
+        function draw() {
+            gl.clearColor(1, 0, 0, 1);
+            gl.getError();
+            for (let i = 0; i < 60000; i++) Math.imul(i, i);
+            console.log('finished');
+        }
+        requestAnimationFrame(draw);
+    "#, "slow-render.js").unwrap();
+    s.dispatch("tick").unwrap();
+    assert!(s.page_mut().doc.log.iter().any(|(_, line)| line == "finished"));
+    s.page_mut().doc.log.clear();
+    s.page_mut().draw_ns = 2_000_000_000;
+    s.eval("requestAnimationFrame(draw)", "again.js").unwrap();
+    let _ = s.dispatch("tick");
+    assert!(s.page_mut().doc.log.iter().any(|(_, line)| line.contains("interrupted")));
+    assert!(!s.page_mut().doc.log.iter().any(|(_, line)| line == "finished"));
 }
 
 #[test]
@@ -445,6 +710,26 @@ fn forms_take_typing_clicks_and_submit() {
 }
 
 #[test]
+fn closure_cells_survive_reuse_and_cycle_collection() {
+    let limits = Limits { heap_bytes: 8 << 20, ..Limits::default() };
+    let mut script = Script::new(Document::new(sex_html::parse::parse(""), "", (1, 1), clock), limits).unwrap();
+    script.eval(r#"
+        function make(seed) {
+            let value = seed;
+            const cycle = { read: () => [value, cycle] };
+            return [() => ++value, cycle.read];
+        }
+        const [increment, retained] = make(42);
+        for (let i = 0; i < 20000; ++i) {
+            const [next, read] = make(i);
+            if (next() !== i + 1 || read()[0] !== i + 1) throw Error('stale capture');
+        }
+        console.log(increment(), retained()[0], retained()[1].read === retained);
+    "#, "closure-gc.js").unwrap();
+    assert_eq!(logs(&mut script), ["0:43 43 true"]);
+}
+
+#[test]
 fn running_out_of_script_heap_says_so() {
     let dom = sex_html::parse::parse("<p>x</p>");
     let limits = Limits { memory_bytes: 64 << 20, heap_bytes: 8 << 20, ..Limits::default() };
@@ -574,6 +859,64 @@ fn old_dom_apis_are_there() {
         console.log(c.nodeType, c.data, document.body.textContent.includes('hidden'), typeof Comment, document.fonts.status, window instanceof Window && window instanceof EventTarget);
     "#, "t").unwrap();
     assert_eq!(logs(&mut s), ["0:P,P", "0:hey 5 true", "0:2 0", "0:http://example.test/x.js#r=1 false", "0:8 hidden false function loaded true"]);
+}
+
+#[test]
+fn decodes_large_binary_data_url_and_checks_padding() {
+    let mut s = page("");
+    s.eval(r#"
+        const unit = 'AP+A', count = 131072;
+        fetch('data:application/octet-stream;base64,' + unit.repeat(count) + '%2Fw%3D%3D')
+            .then(r => r.bytes()).then(b => console.log(b.length, b[0], b[1], b[2], b[b.length - 1]));
+        console.log(atob(' -_8= ').charCodeAt(0), atob('YQ').charCodeAt(0));
+        for (const value of ['A', 'AA=', 'AAA==', '=AAA', 'AA=A', 'AA!A']) {
+            try { atob(value); console.log('accepted', value); } catch (_) {}
+        }
+    "#, "data.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:251 97", "0:393217 0 255 128 255"]);
+}
+
+#[test]
+fn chunked_fetch_resolves_before_eof_and_propagates_network_errors() {
+    let mut s = page("");
+    s.eval(r#"
+        async function watch() {
+            const r = await fetch('/stream');
+            console.log('headers', r.status, r.headers.get('content-type'));
+            const reader = r.body.getReader();
+            for (;;) {
+                const part = await reader.read();
+                if (part.done) break;
+                console.log('piece', Array.from(part.value).join(','));
+            }
+            console.log('closed');
+        }
+        watch().catch(e => console.log(e.name));
+    "#, "stream.js").unwrap();
+    for fail in [false, true] {
+        if fail { s.eval("watch().catch(e => console.log(e.name))", "again.js").unwrap(); }
+        let ask = s.page_mut().fetches.pop().unwrap();
+        assert!(ask.stream);
+        let id = ask.id;
+        s.page_mut().keep_head(id, "http://example.test/stream", "content-type: application/octet-stream");
+        s.dispatch(&format!("fetchstart\t{id}\t200")).unwrap();
+        assert_eq!(logs(&mut s), ["0:headers 200 application/octet-stream"]);
+        s.page_mut().keep_body(id, 200, vec![0, 255]);
+        s.dispatch(&format!("fetchchunk\t{id}\t0\t2")).unwrap();
+        assert_eq!(logs(&mut s), ["0:piece 0,255"]);
+        s.dispatch(&format!("fetchchunk\t{id}\t{}\t0", if fail { -1 } else { 1 })).unwrap();
+        assert_eq!(logs(&mut s), [if fail { "0:TypeError" } else { "0:closed" }]);
+    }
+}
+
+#[test]
+fn cancelling_a_network_response_stops_its_exchange() {
+    let mut s = page("");
+    s.eval("fetch('/stream').then(r => r.body.cancel())", "cancel.js").unwrap();
+    let id = s.page_mut().fetches.pop().unwrap().id;
+    s.page_mut().keep_head(id, "http://example.test/stream", "");
+    s.dispatch(&format!("fetchstart\t{id}\t200")).unwrap();
+    assert_eq!(s.page().fetch_aborts, [id]);
 }
 
 #[test]
@@ -1873,6 +2216,27 @@ fn code_cache_runs_the_same_scripts_and_modules() {
 }
 
 #[test]
+fn fetches_page_owned_blob_urls_without_network() {
+    let mut s = page("");
+    s.eval(r#"
+        (async () => {
+            const url = URL.createObjectURL(new Blob([new Uint8Array([0, 200, 42])], {type:'image/png'}));
+            const all = await fetch(url + '#image');
+            console.log(all.url === url, all.status, all.headers.get('content-type'), all.headers.get('content-length'), [...await all.bytes()]);
+            const part = await fetch(new Request(url, {headers:{Range:'bytes=-2'}}));
+            console.log(part.status, part.headers.get('content-range'), [...await part.bytes()]);
+            for (const opts of [{method:'POST'}, {headers:{Range:'bytes=9-'}}]) {
+                try { await fetch(url, opts); } catch (e) { console.log(e.name); }
+            }
+            URL.revokeObjectURL(url);
+            try { await fetch(url); } catch (e) { console.log(e.name); }
+        })();
+    "#, "blob-fetch.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:true 200 image/png 3 [0,200,42]", "0:206 bytes 1-2/3 [200,42]", "0:TypeError", "0:TypeError", "0:TypeError"]);
+    assert!(s.page().fetches.is_empty());
+}
+
+#[test]
 fn streams_and_fetch_bodies() {
     let mut s = page("<p>x</p>");
     s.eval(r#"
@@ -1929,6 +2293,7 @@ fn streams_and_fetch_bodies() {
     s.dispatch("flush").unwrap();
     let asked = std::mem::take(&mut s.page_mut().fetches);
     assert_eq!(asked.len(), 3);
+    assert_eq!(s.page().fetch_aborts, [asked[1].id]);
     assert_eq!((asked[0].method.as_str(), &asked[0].body[..]), ("POST", &[1u8, 2, 3][..]));
     assert_eq!((asked[2].url.as_str(), asked[2].method.as_str(), &asked[2].body[..]), ("/req", "PUT", &b"hey"[..]));
     s.page_mut().keep_head(asked[0].id, "http://example.test/videoplayback", "content-type: application/vnd.yt-ump\r\n");
@@ -2124,3 +2489,92 @@ fn mse_bootstrap_trace_reaches_first_append() {
     assert_eq!(s.page().media_bytes.len(), 1);
 }
 
+
+#[test]
+fn url_search_params_iterators_follow_the_live_query() {
+    let mut s = page("");
+    s.eval(r#"
+        const url = new URL('https://example.test/?a=1&b=2');
+        const p = url.searchParams;
+        const entries = p[Symbol.iterator](), keys = p.keys(), values = p.values();
+        entries.next().value[1] = 'changed';
+        console.log(p.get('a'), keys.next().value, values.next().value);
+        url.search = '?u=3&v=4';
+        console.log(entries.next().value.join('='), keys.next().value, values.next().value);
+        p.append('w', '5');
+        console.log(entries.next().value.join('='), keys.next().value, values.next().value);
+        const seen = [], receiver = {};
+        p.forEach(function(value, key, owner) {
+            seen.push(key + value);
+            if (this !== receiver || owner !== p) throw Error('callback arguments');
+            if (key === 'u') owner.delete('v');
+        }, receiver);
+        console.log(seen.join(','));
+    "#, "url-iteration.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:1 a 1", "0:v=4 v 4", "0:w=5 w 5", "0:u3,w5"]);
+}
+
+#[test]
+fn page_can_call_wasm_with_a_js_import_and_observe_memory() {
+    let mut s = page("<body></body>");
+    // One imported function. bump() stores its result at offset zero and returns it.
+    s.eval(r#"
+      const moduleBytes = Uint8Array.from(atob("AGFzbQEAAAABCgJgAX8Bf2AAAX8CDAEDZW52BHN0ZXAAAAMCAQEFAwEAAQcRAgZtZW1vcnkCAARidW1wAAEKFQETAEEAQQAoAgAQADYCAEEAKAIACw=="), c => c.charCodeAt(0));
+      const module = new WebAssembly.Module(moduleBytes);
+      const instance = new WebAssembly.Instance(module, {env:{step:x=>x+1}});
+      const view = new Uint32Array(instance.exports.memory.buffer);
+      view[0] = 41;
+      console.log(WebAssembly.validate(moduleBytes), instance.exports.bump(), view[0]);
+    "#, "wasm.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:true 42 42"]);
+}
+
+#[test]
+fn game_keys_stay_down_until_release() {
+    let mut s = page("<body></body>");
+    s.eval("for(const type of ['keydown','keyup']) window.addEventListener(type,e=>console.log(e.type,e.code,e.repeat))","keys.js").unwrap();
+    for event in ["keydown","keydown","keyup","keyup"] {
+        s.dispatch(&format!("key\t{event}\tw\tKeyW\t0")).unwrap();
+    }
+    assert_eq!(logs(&mut s), ["0:keydown KeyW false","0:keydown KeyW true","0:keyup KeyW false"]);
+}
+
+#[test]
+fn civil_dates_and_timer_durations_use_distinct_origins() {
+    let mut doc = Document::new(sex_html::parse::parse("<body></body>"), "", (32, 32), || 5_000_000);
+    doc.clock_epoch_ns = 1_800_000_000_000_000_000;
+    let mut s = Script::new(doc, Limits::default()).unwrap();
+    s.eval("console.log(Date.now(),new Date().getTime(),performance.now())","clock.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:1800000000005 1800000000005 0"]);
+}
+
+#[test]
+fn timer_bursts_yield_to_io_and_preserve_order() {
+    let mut s = page("");
+    s.eval("for(let i=0;i<40;i++) setTimeout(()=>console.log(i),0)", "timers.js").unwrap();
+    s.dispatch("tick").unwrap();
+    let mut seen = logs(&mut s);
+    assert!(!seen.is_empty() && seen.len() < 40);
+    for _ in 0..40 {
+        s.dispatch("tick").unwrap();
+        seen.extend(logs(&mut s));
+        if seen.len() == 40 { break; }
+    }
+    assert_eq!(seen, (0..40).map(|i| format!("0:{i}")).collect::<Vec<_>>());
+}
+
+#[test]
+fn exported_wasm_table_preserves_retrieved_functions_after_mutation() {
+    let mut s = page("");
+    s.eval(r#"
+      const bytes = Uint8Array.from(atob("AGFzbQEAAAABBgFgAX8BfwMCAQAEBQFwAQIEBxECCGRpc3BhdGNoAQACaWQAAAkHAQBBAAsBAAoGAQQAIAAL"), c => c.charCodeAt(0));
+      const {dispatch,id} = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
+      const saved = dispatch.get(0);
+      dispatch.set(0,null);
+      const oldSize = dispatch.grow(1,saved);
+      dispatch.set(1,id);
+      console.log(dispatch instanceof WebAssembly.Table, oldSize, dispatch.length,
+                  dispatch.get(0), saved(3), dispatch.get(1)(4), dispatch.get(2)(5));
+    "#, "table.js").unwrap();
+    assert_eq!(logs(&mut s), ["0:true 2 3 null 3 4 5"]);
+}

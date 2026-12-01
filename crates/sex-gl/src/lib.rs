@@ -256,10 +256,20 @@ impl Texture {
         }
     }
 
-    /// texelFetch at (x, y) of 2D textures, and of cube face `z`; out of range reads zero.
-    pub fn load(&self, c: [i32; 3]) -> [u32; 4] {
-        let face = if self.target == TEXTURE_CUBE_MAP || self.layered() { c[2].max(0) as usize } else { 0 };
-        let Some(l) = self.faces.get(face) else { return [0; 4] };
+    fn level(&self, face: usize, mip: usize) -> Option<&Level> {
+        if mip == 0 { self.faces.get(face) } else { self.mips.get(face)?.get(mip - 1) }
+    }
+
+    fn level_mut(&mut self, face: usize, mip: usize) -> Option<&mut Level> {
+        if mip == 0 { self.faces.get_mut(face) } else { self.mips.get_mut(face)?.get_mut(mip - 1) }
+    }
+
+    /// Integer texture coordinates, array layer or cube face, and mip level.
+    pub fn load(&self, c: [i32; 3]) -> [u32; 4] { self.load_level(c, 0) }
+
+    fn load_level(&self, c: [i32; 3], mip: usize) -> [u32; 4] {
+        let face = if self.target == TEXTURE_CUBE_MAP || self.layered() { c[2] as usize } else { 0 };
+        let Some(l) = self.level(face, mip) else { return [0; 4] };
         if c[0] < 0 || c[1] < 0 || c[0] >= l.width as i32 || c[1] >= l.height as i32 { return [0; 4]; }
         l.bits(c[0], c[1])
     }
@@ -400,6 +410,15 @@ pub struct ShaderObj {
     pub compiled: Option<Shader>,
 }
 
+impl ShaderObj {
+    fn checked_for_link<'a>(&'a self, temporary: &'a mut Option<Shader>) -> &'a Shader {
+        match &self.compiled {
+            Some(shader) if shader.source == self.source => shader,
+            _ => temporary.insert(Shader::compile(self.stage, &self.source)),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ProgramObj {
     pub shaders: Vec<u32>,
@@ -412,6 +431,8 @@ pub struct ProgramObj {
 
 /// A WebGL drawing buffer and its state.
 pub struct Context {
+    #[cfg(feature = "native-shaders")]
+    native_counts: [core::sync::atomic::AtomicU64; 2],
     pub width: u32,
     pub height: u32,
     pub color: Vec<u32>,
@@ -458,6 +479,9 @@ pub struct Context {
 pub struct Framebuffer {
     /// Texture and face (0 for 2D, 0..6 for cube faces).
     pub color: Option<(u32, usize)>,
+    /// WebGPU attachment texel (0, 0) addresses the top row.
+    pub top_left: bool,
+    pub mip: usize,
     /// A colour renderbuffer, used when there is no colour texture.
     pub color_rb: Option<u32>,
     pub depth: Vec<f32>,
@@ -465,10 +489,20 @@ pub struct Framebuffer {
     pub rb_pixels: Vec<u32>,
 }
 
+fn flip_color_rows(pixels: &mut [u32], width: usize) {
+    let height = pixels.len() / width;
+    for y in 0..height / 2 {
+        let (head, tail) = pixels.split_at_mut((height - 1 - y) * width);
+        head[y * width..(y + 1) * width].swap_with_slice(&mut tail[..width]);
+    }
+}
+
 impl Context {
     pub fn new(width: u32, height: u32) -> Self {
         let (w, h) = (width.clamp(1, MAX_SIZE), height.clamp(1, MAX_SIZE));
         Context {
+            #[cfg(feature = "native-shaders")]
+            native_counts: Default::default(),
             width: w, height: h, color: vec![0; (w * h) as usize], depth: vec![1.0; (w * h) as usize],
             buffers: BTreeMap::new(), textures: BTreeMap::new(), shaders: BTreeMap::new(), programs: BTreeMap::new(),
             vaos: BTreeMap::new(), default_vao: Vao::default(), vao: 0, current: 0, array_buffer: 0,
@@ -481,6 +515,22 @@ impl Context {
             scissor_box: [0, 0, w as i32, h as i32], scissor_test: false, polygon_offset: [0.0; 2], polygon_offset_fill: false,
             clear_color: [0.0; 4], clear_depth: 1.0, unpack_alignment: 4, flip_y: false, premultiply: false, error: NO_ERROR, frame: 0,
             framebuffers: BTreeMap::new(), renderbuffers: BTreeMap::new(), renderbuffer: 0, fb: 0, canvas: None,
+        }
+    }
+
+    /// Counts accumulated over completed draws (including every raster band) since the last read.
+    #[cfg(feature = "native-shaders")]
+    pub fn take_native_counts(&mut self) -> (u64, u64) {
+        let [blocks, steps] = &mut self.native_counts;
+        (core::mem::take(blocks.get_mut()), core::mem::take(steps.get_mut()))
+    }
+
+    #[cfg(feature = "native-shaders")]
+    fn record_native(&self, wide: Option<&exec::WideMachine>) {
+        if let Some((blocks, steps)) = wide.map(exec::WideMachine::native_counts).filter(|v| v.0 != 0) {
+            use core::sync::atomic::Ordering;
+            self.native_counts[0].fetch_add(blocks, Ordering::Relaxed);
+            self.native_counts[1].fetch_add(steps, Ordering::Relaxed);
         }
     }
 
@@ -839,23 +889,23 @@ impl Context {
 
     #[allow(clippy::too_many_arguments)]
     pub fn tex_sub_image(&mut self, target: u32, level: i32, x: u32, y: u32, width: u32, height: u32, format: u32, ty: u32, data: &[u8]) {
-        if level != 0 { return; }
+        if !(0..MAX_LEVELS as i32).contains(&level) { return self.err(INVALID_VALUE); }
         let Some((_, face)) = self.bound_texture(target) else { return self.err(INVALID_OPERATION) };
-        self.sub_image(target, face, x, y, width, height, format, ty, data);
+        self.sub_image(target, face, level as usize, x, y, width, height, format, ty, data);
     }
 
     /// Writes client texels into level `face` (cube face or layer) of the bound texture.
     #[allow(clippy::too_many_arguments)]
-    fn sub_image(&mut self, target: u32, face: usize, x: u32, y: u32, width: u32, height: u32, format: u32, ty: u32, data: &[u8]) {
-        let class = match self.bound_texture(target).and_then(|(t, _)| t.faces.get(face)) { Some(l) => l.class, None => return self.err(INVALID_OPERATION) };
+    fn sub_image(&mut self, target: u32, face: usize, level: usize, x: u32, y: u32, width: u32, height: u32, format: u32, ty: u32, data: &[u8]) {
+        let class = match self.bound_texture(target).and_then(|(t, _)| t.level(face, level)) { Some(l) => l.class, None => return self.err(INVALID_OPERATION) };
         let (raw, px) = if class != Class::Norm {
             match self.convert_raw(width, height, format, ty, class, data) { Some(r) => (r, Vec::new()), None => return self.err(INVALID_OPERATION) }
         } else {
             match self.convert(width, height, format, ty, data) { Some(p) => (Vec::new(), p), None => return self.err(INVALID_OPERATION) }
         };
         let Some((t, _)) = self.bound_texture(target) else { return };
-        let l = &mut t.faces[face];
-        if x + width > l.width || y + height > l.height { return self.err(INVALID_VALUE); }
+        let Some(l) = t.level_mut(face, level) else { return };
+        if x > l.width || width > l.width - x || y > l.height || height > l.height - y { return self.err(INVALID_VALUE); }
         for row in 0..height {
             if class != Class::Norm {
                 let d = (4 * ((y + row) * l.width + x)) as usize;
@@ -872,7 +922,7 @@ impl Context {
     /// texImage3D / texStorage3D: `depth` layers (2D arrays) or slices (3D), each a level.
     #[allow(clippy::too_many_arguments)]
     pub fn tex_image_3d(&mut self, target: u32, level: i32, width: u32, height: u32, depth: u32, format: u32, ty: u32, data: Option<&[u8]>) {
-        if level != 0 { return; }
+        if !(0..MAX_LEVELS as i32).contains(&level) { return self.err(INVALID_VALUE); }
         if !matches!(target, TEXTURE_3D | TEXTURE_2D_ARRAY) { return self.err(INVALID_ENUM); }
         if width > MAX_SIZE || height > MAX_SIZE || depth > MAX_SIZE || (width as u64 * height as u64 * depth as u64) > 1 << 26 { return self.err(INVALID_VALUE); }
         let class = Class::of(format, ty);
@@ -889,18 +939,29 @@ impl Context {
             faces.push(l);
         }
         let Some((t, _)) = self.bound_texture(target) else { return self.err(INVALID_OPERATION) };
-        t.faces = faces;
+        if level == 0 {
+            t.faces = faces;
+            t.mips.clear();
+        } else {
+            if depth as usize > t.faces.len() { return self.err(INVALID_VALUE); }
+            t.mips.resize(t.faces.len(), Vec::new());
+            for (layer, image) in faces.into_iter().enumerate() {
+                let chain = &mut t.mips[layer];
+                if chain.len() < level as usize { chain.resize(level as usize, Level::default()); }
+                chain[level as usize - 1] = image;
+            }
+        }
     }
 
     /// texSubImage3D: a box of texels, `depth` layers from layer `z`.
     #[allow(clippy::too_many_arguments)]
     pub fn tex_sub_image_3d(&mut self, target: u32, level: i32, x: u32, y: u32, z: u32, width: u32, height: u32, depth: u32, format: u32, ty: u32, data: &[u8]) {
-        if level != 0 { return; }
+        if !(0..MAX_LEVELS as i32).contains(&level) { return self.err(INVALID_VALUE); }
         if !matches!(target, TEXTURE_3D | TEXTURE_2D_ARRAY) { return self.err(INVALID_ENUM); }
         let layer = self.image_bytes(width, height, format, ty);
         for i in 0..depth as usize {
             let Some(part) = data.get(i * layer..(i + 1) * layer) else { return self.err(INVALID_OPERATION) };
-            self.sub_image(target, z as usize + i, x, y, width, height, format, ty, part);
+            self.sub_image(target, z as usize + i, level as usize, x, y, width, height, format, ty, part);
         }
     }
 
@@ -940,16 +1001,10 @@ impl Context {
     }
     pub fn link_program(&mut self, id: u32) {
         let Some(p) = self.programs.get(&id) else { return };
-        let mut vs = None;
-        let mut fs = None;
-        for s in &p.shaders {
-            if let Some(so) = self.shaders.get(s) {
-                let c = Shader::compile(so.stage, &so.source);
-                match so.stage { Stage::Vertex => vs = Some(c), Stage::Fragment => fs = Some(c) }
-            }
-        }
-        let res = match (vs, fs) {
-            (Some(v), Some(f)) => Program::link(&v, &f, &p.bindings),
+        let attached = |stage| p.shaders.iter().rev().filter_map(|id| self.shaders.get(id))
+            .find(|shader| shader.stage == stage);
+        let res = match (attached(Stage::Vertex), attached(Stage::Fragment)) {
+            (Some(v), Some(f)) => Program::link(v.checked_for_link(&mut None), f.checked_for_link(&mut None), &p.bindings),
             _ => Err("ERROR: a program needs a vertex and a fragment shader".into()),
         };
         let p = self.programs.get_mut(&id).unwrap();
@@ -1193,6 +1248,8 @@ impl Context {
                 let mut shader = FragShader { prog, m: prog.fs.machine(), wide: None, tex: &tex_fs, fin: fin.clone(), quads };
                 let mut target = Target { width: w, height: h, y0: *y0, color: c, depth: d };
                 raster::assemble(&mut target, &fixed, mode, &local, &verts, &mut shader);
+                #[cfg(feature = "native-shaders")]
+                self.record_native(shader.wide.as_ref());
             };
             let job = Shared(&job);
             run(bands.len(), &|i| (job.get())(i));
@@ -1201,6 +1258,8 @@ impl Context {
         let mut shader = FragShader { prog, m: prog.fs.machine(), wide: None, tex: &tex_fs, fin, quads };
         let mut target = Target { width: w, height: h, y0: 0, color, depth };
         raster::assemble(&mut target, &fixed, mode, &local, &verts, &mut shader);
+        #[cfg(feature = "native-shaders")]
+        self.record_native(shader.wide.as_ref());
         Ok(())
     }
 
@@ -1223,7 +1282,7 @@ impl Context {
     /// The size a framebuffer draws at: its colour attachment's.
     fn fb_size(&self, f: &Framebuffer) -> Option<(u32, u32)> {
         if let Some((t, face)) = f.color {
-            let l = self.textures.get(&t)?.faces.get(face)?;
+            let l = self.textures.get(&t)?.level(face, f.mip)?;
             return (l.width > 0 && l.height > 0).then_some((l.width, l.height));
         }
         f.color_rb.and_then(|r| self.renderbuffers.get(&r).copied()).filter(|s| s.0 > 0 && s.1 > 0)
@@ -1235,9 +1294,10 @@ impl Context {
         let Some(mut f) = self.framebuffers.remove(&id) else { return };
         let (w, h) = (self.width, self.height);
         f.depth = core::mem::take(&mut self.depth);
-        let color = core::mem::take(&mut self.color);
+        let mut color = core::mem::take(&mut self.color);
+        if f.top_left { flip_color_rows(&mut color, w as usize); }
         match f.color {
-            Some((t, face)) => if let Some(l) = self.textures.get_mut(&t).and_then(|t| t.faces.get_mut(face)) {
+            Some((t, face)) => if let Some(l) = self.textures.get_mut(&t).and_then(|t| t.level_mut(face, f.mip)) {
                 if l.width == w && l.height == h {
                     match l.class {
                         Class::Norm => l.px = color,
@@ -1252,21 +1312,23 @@ impl Context {
     }
     /// Draws into the framebuffer's attachments as they are now.
     fn fb_load(&mut self) {
-        let Some(f) = self.framebuffers.get(&self.fb).cloned() else { return };
-        let (w, h) = self.fb_size(&f).unwrap_or((1, 1));
+        let Some(f) = self.framebuffers.get(&self.fb) else { return };
+        let (w, h) = self.fb_size(f).unwrap_or((1, 1));
+        let f = self.framebuffers.get_mut(&self.fb).unwrap();
         let n = (w * h) as usize;
-        let color = match f.color {
-            Some((t, face)) => match self.textures.get(&t).and_then(|t| t.faces.get(face)) {
+        let mut color = match f.color {
+            Some((t, face)) => match self.textures.get(&t).and_then(|t| t.level(face, f.mip)) {
                 Some(l) if l.class == Class::Norm && l.px.len() == n => l.px.clone(),
                 Some(l) if l.class == Class::Float && l.raw.len() == 4 * n => (0..n).map(|i| raster::pack([0, 1, 2, 3].map(|k| f32::from_bits(l.raw[4 * i + k])))).collect(),
                 _ => vec![0; n],
             },
-            None => if f.rb_pixels.len() == n { f.rb_pixels.clone() } else { vec![0; n] },
+            None => if f.rb_pixels.len() == n { core::mem::take(&mut f.rb_pixels) } else { vec![0; n] },
         };
+        if f.top_left { flip_color_rows(&mut color, w as usize); }
         self.width = w;
         self.height = h;
         self.color = color;
-        self.depth = if f.depth.len() == n { f.depth } else { vec![1.0; n] };
+        self.depth = if f.depth.len() == n { core::mem::take(&mut f.depth) } else { vec![1.0; n] };
     }
     pub fn bind_framebuffer(&mut self, id: u32) {
         if id == self.fb { return; }
@@ -1286,12 +1348,18 @@ impl Context {
     /// Attaches a texture (or nothing, with 0) to the bound framebuffer's colour; depth
     /// attachments keep the framebuffer's own depth buffer.
     pub fn framebuffer_texture(&mut self, attachment: u32, target: u32, texture: u32) {
+        let face = if (TEXTURE_CUBE_MAP_POSITIVE_X..TEXTURE_CUBE_MAP_POSITIVE_X + 6).contains(&target) { (target - TEXTURE_CUBE_MAP_POSITIVE_X) as usize } else { 0 };
+        self.framebuffer_texture_view(attachment, texture, face, 0, false);
+    }
+
+    pub fn framebuffer_texture_view(&mut self, attachment: u32, texture: u32, face: usize, mip: usize, top_left: bool) {
         if self.fb == 0 { return self.err(INVALID_OPERATION); }
         if attachment != COLOR_ATTACHMENT0 { return; }
-        let face = if (TEXTURE_CUBE_MAP_POSITIVE_X..TEXTURE_CUBE_MAP_POSITIVE_X + 6).contains(&target) { (target - TEXTURE_CUBE_MAP_POSITIVE_X) as usize } else { 0 };
         self.fb_store();
         let f = self.framebuffers.entry(self.fb).or_default();
         f.color = (texture != 0).then_some((texture, face));
+        f.mip = mip;
+        f.top_left = top_left;
         f.color_rb = None;
         self.fb_load();
     }
@@ -1302,6 +1370,8 @@ impl Context {
         let f = self.framebuffers.entry(self.fb).or_default();
         f.color = None;
         f.color_rb = (rb != 0).then_some(rb);
+        f.mip = 0;
+        f.top_left = false;
         self.fb_load();
     }
     pub fn bind_renderbuffer(&mut self, id: u32) { self.renderbuffer = id; if id != 0 { self.renderbuffers.entry(id).or_insert((0, 0)); } }
@@ -1422,8 +1492,8 @@ impl Textures for DrawTextures<'_> {
             None => [0.0, 0.0, 0.0, 1.0],
         }
     }
-    fn load(&self, global: u32, coord: [i32; 3]) -> [u32; 4] {
-        self.by_global.get(global as usize).copied().flatten().map_or([0; 4], |t| t.load(coord))
+    fn load_level(&self, global: u32, coord: [i32; 3], level: usize) -> [u32; 4] {
+        self.by_global.get(global as usize).copied().flatten().map_or([0; 4], |t| t.load_level(coord, level))
     }
     fn size(&self, global: u32) -> [u32; 3] {
         self.by_global.get(global as usize).copied().flatten().map_or([0; 3], |t| match t.faces.first() { Some(l) => [l.width, l.height, if t.layered() { t.faces.len() as u32 } else { 1 }], None => [0; 3] })

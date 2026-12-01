@@ -15,7 +15,30 @@
 #include <unordered_map>
 #include <vector>
 
+extern "C" int __cxa_atexit(void (*)(void*), void*, void*);
+extern "C" void __cxa_finalize(void*);
+
 namespace {
+
+struct FinalizerProbe {
+  int first_dso, second_dso;
+  int trace = 0;
+  bool registered = true;
+};
+
+template <int Digit>
+void record(void* arg) {
+  auto& p = *static_cast<FinalizerProbe*>(arg);
+  p.trace = p.trace * 10 + Digit;
+}
+
+void reenter(void* arg) {
+  auto& p = *static_cast<FinalizerProbe*>(arg);
+  p.trace = p.trace * 10 + 4;
+  p.registered = __cxa_atexit(record<3>, arg, &p.first_dso) == 0;
+  __cxa_finalize(&p.first_dso);
+  p.trace = p.trace * 10 + 5;
+}
 
 // A global with a constructor: runs only if the program runs .init_array.
 struct Registry {
@@ -49,6 +72,18 @@ extern "C" int cpp_demo(char* out, unsigned long size) {
   };
 
   check("static constructor", registry.names.size() == 1 && registry.names[0] == "constructed");
+
+  FinalizerProbe probe{};
+  bool registered = __cxa_atexit(record<1>, &probe, &probe.first_dso) == 0 &&
+                    __cxa_atexit(record<2>, &probe, &probe.second_dso) == 0 &&
+                    __cxa_atexit(reenter, &probe, &probe.first_dso) == 0;
+  // The nested finalizer runs the newly registered 3 and older 1 before reenter returns.
+  __cxa_finalize(&probe.first_dso);
+  check("reentrant destructor order", registered && probe.registered && probe.trace == 4315);
+  __cxa_finalize(&probe.first_dso);
+  __cxa_finalize(&probe.second_dso);
+  __cxa_finalize(&probe.second_dso);
+  check("per-DSO finalization", probe.trace == 43152);
 
   std::vector<int> v;
   for (int i = 0; i < 1000; ++i) v.push_back((i * 7919) % 1000);

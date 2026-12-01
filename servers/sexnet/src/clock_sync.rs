@@ -64,8 +64,7 @@ impl Sync {
                     _ => { *resolving = None; return self.failed(now, "no_server"); }
                 };
                 *resolving = None;
-                // IPv6 first: it was asked only when the machine can use it.
-                let Some(server) = found.v6.map(Address::V6).or(found.v4.map(Address::V4)) else { return self.failed(now, "no_server") };
+                let Some(server) = engine.open_answer_order(found).next() else { return self.failed(now, "no_server") };
                 let Some(k) = socket(engine) else { return self.failed(now, "socket") };
                 if engine.open_udp_bind(k, 0).is_err() { release(engine, k); return self.failed(now, "bind"); }
                 let Ok(sent) = sex_pdx::civil_time_ms() else { release(engine, k); return self.failed(now, "clock") };

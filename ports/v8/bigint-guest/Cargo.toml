@@ -1,0 +1,13 @@
+[package]
+name = "v8bigint"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+sex-pdx = { path = "../../../crates/sex-pdx" }
+
+[profile.release]
+panic = "abort"

@@ -980,3 +980,20 @@ fn queries(e:&mut Engine<'static>,now:&mut u64)->Vec<(u16,Vec<u8>)>{let mut v=Ve
  for _ in 0..400{now+=100;e.advance(now);while e.take_frame().is_some(){}}
  assert_eq!(e.open_state(flow),OpenState::Closed,"unacknowledged data times out");
 }
+
+#[test]
+fn site_local_source_prefers_routed_ipv4_for_global_destinations() {
+    let global = [0x20; 16];
+    let mut local = [0; 16];
+    local[..2].copy_from_slice(&[0xfe, 0xc0]);
+    let v4 = Some([192, 0, 2, 1]);
+    let both = Answers { v4, v6: Some(global) };
+    assert_eq!(both.ordered(Some(local), true), [v4.map(Address::V4), Some(Address::V6(global))]);
+    for (source, routed) in [(global, true), (local, false)] {
+        assert_eq!(both.ordered(Some(source), routed)[0], Some(Address::V6(global)));
+    }
+    let nearby = Answers { v4, v6: Some(local) };
+    assert_eq!(nearby.ordered(Some(local), true)[0], Some(Address::V6(local)));
+    let only6 = Answers { v4: None, ..both };
+    assert_eq!(only6.ordered(Some(local), true).into_iter().flatten().next(), Some(Address::V6(global)));
+}

@@ -23,12 +23,17 @@ pub struct WideMachine {
     one: Machine,
     ret: u32,
     scratch: Vec<u32>,
+    native_blocks: u64,
+    native_steps: u64,
     /// The invocations are 2x2 quads of pixels (lanes 4q.. are (x, y), (x+1, y),
     /// (x, y+1), (x+1, y+1)), so derivatives and mip levels come from neighbours.
     pub quads: bool,
 }
 
 impl WideMachine {
+    /// Native blocks and interpreter steps they replaced over this machine's lifetime.
+    pub fn native_counts(&self) -> (u64, u64) { (self.native_blocks, self.native_steps) }
+
     /// Output lane `k` of invocation `lane` after a run.
     #[inline]
     pub fn out(&self, lane: usize, k: u32) -> u32 { self.regs[(self.ret + k) as usize][lane] }
@@ -82,6 +87,8 @@ impl StageCode {
             one: self.machine(),
             ret: self.entry.ret_off,
             scratch: Vec::new(),
+            native_blocks: 0,
+            native_steps: 0,
             quads: false,
         }
     }
@@ -114,30 +121,25 @@ impl StageCode {
         self.exec_wide(m, live, u, tex)
     }
 
-    fn exec_wide(&self, m: &mut WideMachine, mut active: u32, u: &[u32], tex: &dyn Textures) -> u32 {
-        let steps = &self.steps[..];
-        let len = steps.len() as u32;
-        m.pcs = [0; W];
-        // Set while every active invocation is at the same step.
-        let mut shared = Some(0u32);
-        loop {
-            let (pc, mask) = match shared {
-                Some(pc) => (pc, active),
-                None => {
-                    let mut pc = u32::MAX;
-                    for l in 0..W { if (active >> l) & 1 != 0 && m.pcs[l] < pc { pc = m.pcs[l]; } }
-                    let mut mask = 0;
-                    for l in 0..W { if (active >> l) & 1 != 0 && m.pcs[l] == pc { mask |= 1 << l; } }
-                    if mask == active { shared = Some(pc); }
-                    (pc, mask)
+    /// Run straight-line instructions without updating or scanning program counters.
+    /// Stop at a control-flow instruction or the next possible lane join.
+    fn wide_span<const FULL: bool>(&self, m: &mut WideMachine, start: u32, end: u32,
+        mask: u32, u: &[u32], tex: &dyn Textures) -> u32 {
+        let r = &mut m.regs;
+        let mut steps = self.steps[start as usize..end as usize].iter().enumerate();
+        while let Some((i, step)) = steps.next() {
+            #[cfg(all(feature = "native-shaders", target_arch = "x86_64", any(target_os = "none", target_os = "linux")))]
+            if FULL {
+                if let Some(skip) = self.native.as_ref().and_then(|code|
+                    code.run(start + i as u32, end, r, &mut m.mem, u)) {
+                    m.native_blocks += 1;
+                    m.native_steps += skip as u64;
+                    if skip > 1 { steps.nth(skip - 2); }
+                    continue;
                 }
-            };
-            if pc >= len || active == 0 { break; }
-            let full = mask == active;
-            let mut next = pc + 1;
-            let r = &mut m.regs;
-            match &steps[pc as usize] {
-                Step::Op(op) => if full { self.op_w::<true>(r, &m.mem, op, u, tex, mask, m.quads) } else { self.op_w::<false>(r, &m.mem, op, u, tex, mask, m.quads) },
+            }
+            match step {
+                Step::Op(op) => self.op_w::<FULL>(r, &m.mem, op, u, tex, mask, m.quads),
                 &Step::Eval { code, h } => {
                     let (c, f) = self.code(code as usize);
                     let one = &mut m.one;
@@ -159,42 +161,87 @@ impl StageCode {
                         }
                     }
                 }
-                &Step::StoreAt { off, val, n } => if full && mask == ALL {
-                    m.mem[off as usize..(off + n) as usize].copy_from_slice(&r[val as usize..(val + n) as usize]);
-                } else {
-                    for l in 0..W {
-                        if (mask >> l) & 1 == 0 { continue; }
-                        for k in 0..n { m.mem[(off + k) as usize][l] = r[(val + k) as usize][l]; }
+                &Step::StoreAt { off, val: src, n } | &Step::ToMem { off, src, n } => {
+                    let dest = &mut m.mem[off as usize..(off + n) as usize];
+                    let values = &r[src as usize..(src + n) as usize];
+                    if FULL {
+                        dest.copy_from_slice(values);
+                    } else {
+                        let lanes = lane_mask(mask);
+                        for (row, value) in dest.iter_mut().zip(values) {
+                            for l in 0..W { row[l] = (value[l] & lanes[l]) | (row[l] & !lanes[l]); }
+                        }
                     }
-                },
-                &Step::ToMem { off, src, n } => for l in 0..W {
-                    if (mask >> l) & 1 == 0 { continue; }
-                    for k in 0..n { m.mem[(off + k) as usize][l] = r[(src + k) as usize][l]; }
-                },
-                &Step::Zero { off, n } => for l in 0..W {
-                    if (mask >> l) & 1 == 0 { continue; }
-                    for k in 0..n { m.mem[(off + k) as usize][l] = 0; }
-                },
-                &Step::Jump(to) => next = to,
-                &Step::JumpIfZero { cond, to } => { self.branch(m, mask, &mut shared, |r, l| r[cond as usize][l] == 0, pc, to); continue; }
-                &Step::JumpIfNonZero { cond, to } => { self.branch(m, mask, &mut shared, |r, l| r[cond as usize][l] != 0, pc, to); continue; }
-                &Step::JumpIfEq { sel, val, to } => { self.branch(m, mask, &mut shared, |r, l| r[sel as usize][l] == val, pc, to); continue; }
-                &Step::LoopEnter(ctr) => for l in 0..W { if (mask >> l) & 1 != 0 { m.loops[ctr as usize][l] = 0; } },
-                &Step::LoopBack { ctr, to } => {
-                    let loops = &mut m.loops;
-                    self.branch_with(&mut m.pcs, mask, &mut shared, |l| {
-                        let k = &mut loops[ctr as usize][l];
-                        *k += 1;
-                        *k < LOOP_LIMIT
-                    }, pc, to);
-                    continue;
                 }
-                Step::Kill => {
-                    active &= !mask;
-                    if active != 0 { shared = None; }
-                    continue;
+                &Step::Zero { off, n } => {
+                    let dest = &mut m.mem[off as usize..(off + n) as usize];
+                    if FULL {
+                        dest.fill([0; W]);
+                    } else {
+                        let lanes = lane_mask(mask);
+                        for row in dest { for l in 0..W { row[l] &= !lanes[l]; } }
+                    }
                 }
                 Step::Nop => {}
+                _ => return start + i as u32,
+            }
+        }
+        end
+    }
+
+    fn exec_wide(&self, m: &mut WideMachine, mut active: u32, u: &[u32], tex: &dyn Textures) -> u32 {
+        let steps = &self.steps[..];
+        let len = steps.len() as u32;
+        m.pcs = [0; W];
+        // Set while every active invocation is at the same step.
+        let mut shared = Some(0u32);
+        loop {
+            let (pc, mask, end) = match shared {
+                Some(pc) => (pc, active, len),
+                None => {
+                    let mut pc = u32::MAX;
+                    for l in 0..W { if (active >> l) & 1 != 0 && m.pcs[l] < pc { pc = m.pcs[l]; } }
+                    let mut mask = 0;
+                    let mut join = len;
+                    for l in 0..W {
+                        if (active >> l) & 1 == 0 { continue; }
+                        if m.pcs[l] == pc { mask |= 1 << l; }
+                        else { join = join.min(m.pcs[l]); }
+                    }
+                    if mask == active { shared = Some(pc); }
+                    (pc, mask, join)
+                }
+            };
+            if pc >= len || active == 0 { break; }
+            let mut next = if mask == active {
+                self.wide_span::<true>(m, pc, end, mask, u, tex)
+            } else {
+                self.wide_span::<false>(m, pc, end, mask, u, tex)
+            };
+            if next == pc {
+                next = pc + 1;
+                match &steps[pc as usize] {
+                    &Step::Jump(to) => next = to,
+                    &Step::JumpIfZero { cond, to } => { self.branch(m, mask, &mut shared, |r, l| r[cond as usize][l] == 0, pc, to); continue; }
+                    &Step::JumpIfNonZero { cond, to } => { self.branch(m, mask, &mut shared, |r, l| r[cond as usize][l] != 0, pc, to); continue; }
+                    &Step::JumpIfEq { sel, val, to } => { self.branch(m, mask, &mut shared, |r, l| r[sel as usize][l] == val, pc, to); continue; }
+                    &Step::LoopEnter(ctr) => for l in 0..W { if (mask >> l) & 1 != 0 { m.loops[ctr as usize][l] = 0; } },
+                    &Step::LoopBack { ctr, to } => {
+                        let loops = &mut m.loops;
+                        self.branch_with(&mut m.pcs, mask, &mut shared, |l| {
+                            let k = &mut loops[ctr as usize][l];
+                            *k += 1;
+                            *k < LOOP_LIMIT
+                        }, pc, to);
+                        continue;
+                    }
+                    Step::Kill => {
+                        active &= !mask;
+                        if active != 0 { shared = None; }
+                        continue;
+                    }
+                    _ => unreachable!(),
+                }
             }
             match &mut shared {
                 Some(p) => *p = next,

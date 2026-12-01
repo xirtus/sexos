@@ -2,22 +2,30 @@
  * The native tier's runtime: what wasm2c's output of quickjs.wasm needs (memory,
  * tables, traps), plus the entry points sex-js calls. Linear memory keeps explicit
  * bounds checks, so scripts stay confined to it as they were under wasmi. Memory
- * comes from Rust's allocator (sexjs_rt_realloc). Traps unwind to the entry point
- * with __builtin_setjmp/longjmp; no Rust frame is ever between the two. */
-#include "qjs.h"
+ * comes from Rust's allocator (sexjs_rt_realloc). Traps unwind to the entry point's
+ * C jump buffer without crossing a Rust frame. */
+#include "instance.h"
 #include <math.h>
+#include <setjmp.h>
 
 void *sexjs_rt_realloc(void *ptr, size_t old_size, size_t new_size); /* zeroes growth */
 
 WASM_RT_THREAD_LOCAL uint32_t wasm_rt_call_stack_depth;
-static WASM_RT_THREAD_LOCAL void **catcher; /* the innermost entry point's jump buffer */
+#ifdef SEXJS_HOST_SETJMP
+#define SX_SETJMP setjmp
+#define SX_LONGJMP longjmp
+#else
+#define SX_SETJMP __builtin_setjmp
+#define SX_LONGJMP __builtin_longjmp
+#endif
+static WASM_RT_THREAD_LOCAL jmp_buf *catcher; /* the innermost entry point's jump buffer */
 static WASM_RT_THREAD_LOCAL int trap_code;
 
 bool wasm_rt_is_initialized(void) { return true; }
 
 void wasm_rt_trap(wasm_rt_trap_t code) {
   trap_code = (int)code == 0 ? 1 : (int)code;
-  __builtin_longjmp(catcher, 1);
+  SX_LONGJMP(*catcher, 1);
 }
 
 void sexjs_abort(void) { wasm_rt_trap(WASM_RT_TRAP_UNREACHABLE); }
@@ -61,13 +69,19 @@ void wasm_rt_free_funcref_table(wasm_rt_funcref_table_t *t) {
 /* Entry points. Each returns 0, or the trap code if the engine trapped (it is unusable
  * then, as under wasmi). Nested entries (a page op that calls back in) restore the
  * outer catcher. */
+#ifdef SEXJS_HOST_SETJMP
+#define SET_DEPTH_POINTER(i) (((sexjs_native_instance *)(i))->depth = &wasm_rt_call_stack_depth)
+#else
+#define SET_DEPTH_POINTER(i) ((void)0)
+#endif
+
 #define ENTER                                                   \
-  void *jb[5]; void **outer = catcher; uint32_t depth = wasm_rt_call_stack_depth; \
-  catcher = jb;                                                 \
-  if (__builtin_setjmp(jb)) { catcher = outer; wasm_rt_call_stack_depth = depth; return trap_code; }
+  jmp_buf jb; jmp_buf *outer = catcher; uint32_t depth = wasm_rt_call_stack_depth; \
+  SET_DEPTH_POINTER(i); catcher = &jb;                          \
+  if (SX_SETJMP(jb)) { catcher = outer; wasm_rt_call_stack_depth = depth; return trap_code; }
 #define LEAVE catcher = outer; return 0;
 
-size_t sxn_size(void) { return sizeof(w2c_sexjs); }
+size_t sxn_size(void) { return sizeof(sexjs_native_instance); }
 
 int sxn_instantiate(w2c_sexjs *i, void *ctx, uint64_t max_bytes) {
   ENTER
@@ -88,7 +102,7 @@ int sxn_release(w2c_sexjs *i, u32 p) { ENTER w2c_sexjs_sx_free(i, p); LEAVE }
 int sxn_eval(w2c_sexjs *i, u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 *out) { ENTER *out = w2c_sexjs_sx_eval(i, a, b, c, d, e, f); LEAVE }
 int sxn_module(w2c_sexjs *i, u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 *out) { ENTER *out = w2c_sexjs_sx_module(i, a, b, c, d, e, f); LEAVE }
 int sxn_ready(w2c_sexjs *i, u32 a, u32 *out) { ENTER *out = w2c_sexjs_sx_modules_ready(i, a); LEAVE }
-int sxn_dispatch(w2c_sexjs *i, u32 a, u32 b, u32 c, u32 *out) { ENTER *out = w2c_sexjs_sx_dispatch(i, a, b, c); LEAVE }
+int sxn_dispatch(w2c_sexjs *i, u32 a, u32 b, u32 c, u32 d, u32 *out) { ENTER *out = w2c_sexjs_sx_dispatch(i, a, b, c, d); LEAVE }
 int sxn_world(w2c_sexjs *i, u32 a, u32 *out) { ENTER *out = w2c_sexjs_sx_world(i, a); LEAVE }
 
 /* Round to nearest, ties to even (the default mode; nothing changes it). Not every

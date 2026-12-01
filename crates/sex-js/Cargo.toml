@@ -6,6 +6,8 @@ license = "GPL-3.0-only"
 description = "JavaScript for SexOS web pages: QuickJS-NG in Wasm, as machine code (wasm2c) or on wasmi, with a DOM over sex-html"
 
 [dependencies]
+wasmparser = { version = "0.228.0", default-features = false }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
 # MIT/Apache-2.0: no_std + alloc, libm for float math. auto-dispatch: tail-call dispatch
 # in optimized builds (about 1.6x fewer host instructions per script than the loop), the
 # loop interpreter in unoptimized ones, whose stack would grow per instruction otherwise.
@@ -18,6 +20,7 @@ sex-webaudio = { path = "../sex-webaudio" }
 sha2 = { version = "=0.10.9", default-features = false, features = ["force-soft"] }
 
 [features]
+gl-profile = []
 jit-profile = ["baseline-jit"]
 # Experimental forward-control-flow int32/boolean QuickJS bytecode compiler; disabled by default.
 baseline-jit = []
@@ -26,6 +29,5 @@ baseline-jit = []
 sex-app = { path = "../sex-app" }
 
 [dev-dependencies]
-serde_json = "1"
 sex-rtc = { path = "../sex-rtc" }
 sex-ice = { path = "../sex-ice" }

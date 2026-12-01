@@ -2169,6 +2169,15 @@ pub mod net {
         let (family, b) = w::address_of(bytes)?;
         Some(if family == w::FAMILY_V4 { IpAddr::V4(b.try_into().ok()?) } else { IpAddr::V6(b.try_into().ok()?) })
     }
+    fn resolved_addresses(reply: (u8, u32), data: &[u8]) -> Result<[Option<IpAddr>; 2], Error> {
+        let n = ok(reply)? as usize;
+        let mut addresses = [None; 2];
+        for (slot, bytes) in addresses.iter_mut().take(n).zip(data.chunks_exact(w::ADDRESS_BYTES)) {
+            *slot = ip_of(bytes);
+        }
+        addresses[0].ok_or(Error::NoName)?;
+        Ok(addresses)
+    }
     fn endpoint(bytes: &[u8]) -> Option<(IpAddr, u16)> { Some((ip_of(bytes)?, u16::from_be_bytes([*bytes.get(17)?, *bytes.get(18)?]))) }
     /// Lets a flow number go without telling the service (it holds nothing under it).
     fn release(flow: Flow) { FLOWS_HELD[flow.0 as usize / 64].fetch_and(!(1u64 << (flow.0 % 64)), Ordering::AcqRel); }
@@ -2603,7 +2612,7 @@ pub mod net {
     pub struct Exchange {
         flow: Flow, get_head: bool, raw: alloc::vec::Vec<u8>, cap: usize, max: usize,
         head_end: Option<usize>, framing: Option<sex_fetch::Framing>, chunks: sex_fetch::ChunkScan,
-        began: u64, start: u64, idle: u32, calls: u32, empty: u32, peer_done: bool, whole: bool,
+        began: u64, start: u64, last_poll: u64, idle: u32, calls: u32, empty: u32, peer_done: bool, whole: bool,
         setup: Setup, host: alloc::string::String, port: u16, tls: bool, out: alloc::vec::Vec<u8>,
         /// Where the name led, in the order to try, and which one is being tried.
         addresses: [Option<IpAddr>; 2], trying: usize, connect_at: u64,
@@ -2689,7 +2698,7 @@ pub mod net {
             let now = sex_pdx::get_ticks();
             let setup = if kept.is_some() { Setup::Send { at: 0 } } else { Setup::Up };
             Ok(Exchange { flow, get_head, raw: alloc::vec::Vec::new(), cap, max,
-                head_end: None, framing: None, chunks: sex_fetch::ChunkScan::new(), began: now, start: now, idle: 0, calls: 0, empty: 0, peer_done: false, whole: false,
+                head_end: None, framing: None, chunks: sex_fetch::ChunkScan::new(), began: now, start: now, last_poll: now, idle: 0, calls: 0, empty: 0, peer_done: false, whole: false,
                 setup, host: alloc::string::String::from(host), port, tls, out, addresses: [None; 2], trying: 0, connect_at: 0,
                 reused: kept.is_some(), body_end: None, drained: 0,
                 timing: ExchangeTiming::new(exchange_phase(setup), now) })
@@ -2722,28 +2731,31 @@ pub mod net {
                         self.setup = match known { Some(a) => { self.addresses = a; self.trying = 0; Setup::Connect { asked: false } } None => Setup::Resolve { asked: false } };
                     } else { moved = false; }
                 }
-                Setup::Resolve { asked: false } => {
+                Setup::Resolve { asked } => {
                     let held = unsafe { *core::ptr::addr_of!(RESOLVING) };
-                    if held.is_some_and(|f| f != flow) { moved = false; }
+                    if !asked && held.is_some_and(|f| f != flow) { moved = false; }
                     else {
-                        region()?[..self.host.len()].copy_from_slice(self.host.as_bytes());
-                        let r = call(window, w::RESOLVE_ALL, self.host.len() as u64)?;
-                        if r.0 == w::BUSY { moved = false; } else { ok(r)?; unsafe { RESOLVING = Some(flow); } self.setup = Setup::Resolve { asked: true }; }
-                    }
-                }
-                Setup::Resolve { asked: true } => {
-                    let r = call(window, w::RESOLVE_ALL, 0)?;
-                    if r.0 == w::WAIT { moved = false; }
-                    else {
-                        unsafe { RESOLVING = None; }
-                        let n = ok(r)? as usize;
-                        let region = region()?;
-                        self.addresses = [None; 2];
-                        for (i, slot) in self.addresses.iter_mut().enumerate().take(n) { *slot = ip_of(&region[i * w::ADDRESS_BYTES..]); }
-                        if self.addresses[0].is_none() { return Err(Error::NoName); }
-                        remember(&self.host, self.addresses);
-                        self.trying = 0;
-                        self.setup = Setup::Connect { asked: false };
+                        let data = region()?;
+                        let len = if asked { 0 } else {
+                            data[..self.host.len()].copy_from_slice(self.host.as_bytes());
+                            self.host.len() as u64
+                        };
+                        let reply = call(window, w::RESOLVE_ALL, len);
+                        if asked && !matches!(reply, Ok((w::WAIT, _))) { unsafe { RESOLVING = None; } }
+                        match reply? {
+                            (w::BUSY, _) if !asked => moved = false,
+                            (w::WAIT, _) => {
+                                unsafe { RESOLVING = Some(flow); }
+                                self.setup = Setup::Resolve { asked: true };
+                                moved = !asked;
+                            }
+                            reply => {
+                                self.addresses = resolved_addresses(reply, data)?;
+                                remember(&self.host, self.addresses);
+                                self.trying = 0;
+                                self.setup = Setup::Connect { asked: false };
+                            }
+                        }
                     }
                 }
                 Setup::Connect { asked: false } => {
@@ -2805,6 +2817,17 @@ pub mod net {
         /// Polls in a row that found nothing new; a caller with nothing else to do
         /// yields while this is small and sleeps once it grows.
         pub fn idle(&self) -> u32 { self.idle }
+        /// The transport operation being polled, including when it just failed.
+        pub fn phase(&self) -> &'static str {
+            match exchange_phase(self.setup) {
+                ExchangePhase::Up => "up",
+                ExchangePhase::Dns => "dns",
+                ExchangePhase::Connect => "connect",
+                ExchangePhase::Tls => "tls",
+                ExchangePhase::Send => "send",
+                ExchangePhase::Receive => "receive",
+            }
+        }
         /// Bytes of the reply so far, before decoding.
         pub fn received(&self) -> usize { self.raw.len() }
         fn enough(&mut self) -> bool {
@@ -2829,8 +2852,22 @@ pub mod net {
         /// closed); the flow is closed then. An error closes it too.
         pub fn poll(&mut self, window: &mut Window) -> Result<bool, Error> {
             if self.whole { return Ok(true); }
-            // Sixty seconds without a byte is too slow; a long download that keeps moving is not.
-            if sex_pdx::get_ticks().saturating_sub(self.began) > 60_000 { self.cancel(window); return Err(Error::TooSlow); }
+            let now = sex_pdx::get_ticks();
+            let gap = now.saturating_sub(core::mem::replace(&mut self.last_poll, now));
+            let idle = now.saturating_sub(self.began);
+            let phase = self.phase();
+            let result = self.poll_ready(window);
+            if idle > 60_000 {
+                // Setup and receive advance began on progress. A peer close gets
+                // one final read for bytes that arrived with the close.
+                let expired = result == Ok(false) && !self.peer_done && now.saturating_sub(self.began) > 60_000;
+                sex_pdx::serial_record!("[net.poll.deadline] flow={} phase={} gap_ms={} idle_ms={} expired={}",
+                    self.flow.0, phase, gap, idle, expired as u8);
+                if expired { self.cancel(window); return Err(Error::TooSlow); }
+            }
+            result
+        }
+        fn poll_ready(&mut self, window: &mut Window) -> Result<bool, Error> {
             if self.setup != Setup::Done {
                 if let Err(e) = self.set_up(window) {
                     if self.reused { self.fresh(window)?; return Ok(false); }
@@ -2885,10 +2922,22 @@ pub mod net {
             }
             sex_pdx::serial_record!("[net.receive.stats] bytes={} calls={} empty={} ticks={} flow={} reused={} kept={} retry={} up_ms={} dns_ms={} connect_ms={} tls_ms={} send_ms={} first_byte_ms={} body_ms={}", self.raw.len() + self.drained, self.calls, self.empty, now.saturating_sub(self.start), self.flow.0, self.reused as u8, keep as u8, self.timing.retries, self.timing.up, self.timing.dns, self.timing.connect, self.timing.tls, self.timing.send, self.timing.first_byte_wait(), self.timing.body_time(now));
         }
+        /// Tighten the response limit when navigation discovers the body is media.
+        /// Keep the decompressor and the transport under the same limits as a fresh exchange.
+        pub fn limit_body(&mut self, max: usize) {
+            self.max = self.max.min(max);
+            self.cap = self.cap.min(max.saturating_add(sex_fetch::HEAD_MAX).saturating_add(max / 8 + 4096));
+        }
         /// The reply's head, once it has arrived.
         pub fn head(&self) -> Option<sex_fetch::Head> {
             self.head_end?;
             sex_fetch::parse_head(&self.raw).ok().flatten().map(|(h, _)| h)
+        }
+        /// Chunked transport bytes received so far, including framing. The caller
+        /// uses an independent ChunkScan to deliver payload while poll tracks EOF.
+        pub fn chunked_body(&self) -> Option<&[u8]> {
+            if self.framing != Some(sex_fetch::Framing::Chunked) { return None; }
+            self.raw.get(self.head_end?..)
         }
         /// For a reply whose body can be used as it arrives (a length or an until-close
         /// body, not compressed, not chunked): moves the body bytes that came since the
@@ -2938,7 +2987,7 @@ pub mod net {
             let flow = take_flow()?;
             let now = sex_pdx::get_ticks();
             let ex = Exchange { flow, get_head: false, raw: alloc::vec::Vec::new(), cap: usize::MAX, max: usize::MAX,
-                head_end: None, framing: None, chunks: sex_fetch::ChunkScan::new(), began: now, start: now, idle: 0, calls: 0, empty: 0, peer_done: false, whole: false,
+                head_end: None, framing: None, chunks: sex_fetch::ChunkScan::new(), began: now, start: now, last_poll: now, idle: 0, calls: 0, empty: 0, peer_done: false, whole: false,
                 setup: Setup::Up, host: alloc::string::String::from(host), port, tls, out: first, addresses: [None; 2], trying: 0, connect_at: 0,
                 reused: false, body_end: None, drained: 0,
                 timing: ExchangeTiming::new(ExchangePhase::Up, now) };
