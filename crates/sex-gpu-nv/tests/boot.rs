@@ -580,10 +580,26 @@ impl Sim {
                             assert_eq!((r32(p, 0), r32(p, 8), r32(p, 12)), (0, 0, 0));
                             match r32(p, 4) {
                                 0 => w32(p, 12, 0),
-                                1 => w32(p, 12, if self.fail_step == 46 { 16 } else { 8 }),
+                                1 => w32(p, 12, if matches!(self.fail_step, 46 | 54) { 16 } else { 8 }),
                                 2 => w32(p, 12, 3), // malformed mask
                                 _ => w32(p, 4, 0), // wrong head echoed
                             }
+                        }
+                        0x730108 => {
+                            assert_eq!(p.len(), 20);
+                            assert_eq!(r32(p, 0), 0);
+                            assert_eq!(r32(p, 4), 1);
+                            assert_eq!(&p[8..], &[0; 12]);
+                            let line = match self.fail_step {
+                                51 => u32::MAX,
+                                52 => { w32(p, 4, 2); 10 }
+                                53 => { self.fail_step = 54; 10 }
+                                55 => 31,
+                                _ => 10,
+                            };
+                            w32(p, 8, line);
+                            if self.fail_step == 57 { body.truncate(rm::CONTROL_HDR + 12); }
+                            if self.fail_step == 58 { w32(&mut body, 8, 0x730109); }
                         }
                         0x73028b => {
                             assert_eq!(p.len(), 56);
@@ -640,7 +656,7 @@ impl Sim {
                         }
                         _ => panic!("unexpected display control {cmd:#x}"),
                     }
-                    if matches!((cmd, self.fail_step), (0x730293, 43) | (0x730288, 47)) { 0x56 } else { 0 }
+                    if matches!((cmd, self.fail_step), (0x730293, 43) | (0x730288, 47) | (0x730108, 56)) { 0x56 } else { 0 }
                 } else { 0x22 }; // NV_ERR_NOT_SUPPORTED
                 w32(&mut body, 12, status);
                 self.gsp_send(function, &body);
@@ -1090,6 +1106,26 @@ fn queries_display_common_over_the_rm_queues() {
         assert_eq!(s.active_display(sim, t, 0).unwrap(), None);
         let id = s.active_display(sim, t, 1).unwrap().unwrap();
         assert_eq!(id, 8);
+        use sex_gpu_nv::display::ActiveScanline;
+        let calls = sim.calls.len();
+        assert_eq!(s.active_scanline(sim, t, 4, 8), Err(Error::Gsp("invalid scanline target")));
+        assert_eq!(s.active_scanline(sim, t, 1, 3), Err(Error::Gsp("invalid scanline target")));
+        assert_eq!(sim.calls.len(), calls);
+        assert_eq!(s.active_scanline(sim, t, 0, 8), Err(Error::Gsp("scanline display is not active on its head")));
+        for (step, expected) in [
+            (0, Ok(Some(ActiveScanline { head: 1, display: 8, line: 10 }))),
+            (55, Ok(Some(ActiveScanline { head: 1, display: 8, line: 31 }))),
+            (51, Ok(None)),
+            (52, Err(Error::Gsp("scanline reply for different head"))),
+            (53, Err(Error::Gsp("scanline display changed during sample"))),
+            (56, Err(Error::Rm { what: 0x730108, status: 0x56 })),
+            (57, Err(Error::Gsp("invalid scanline control reply length"))),
+            (58, Err(Error::Gsp("uncorrelated scanline control reply"))),
+        ] {
+            sim.fail_step = step;
+            assert_eq!(s.active_scanline(sim, t, 1, 8), expected);
+        }
+        sim.fail_step = 0;
         let route = s.output_resource(sim, t, id).unwrap();
         assert_eq!(route, OutputResource { index: 3, resource_type: 2, protocol: 1, dither_type: 4,
             dither_algorithm: 2, location: 1, root_port_id: 7, dcb_index: 5,

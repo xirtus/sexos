@@ -11,6 +11,7 @@ const NV04_DISPLAY_COMMON: u32 = 0x73;
 const GET_SUPPORTED: u32 = 0x0073_0120;
 const GET_CONNECT_STATE: u32 = 0x0073_0122;
 const GET_ACTIVE: u32 = 0x0073_0126;
+const GET_SCANLINE: u32 = 0x0073_0108;
 const OR_GET_INFO: u32 = 0x0073_028b;
 const GET_EDID_V2: u32 = 0x0073_0245;
 const GET_CONNECTOR_DATA: u32 = 0x0073_0250;
@@ -201,6 +202,14 @@ pub struct Connector {
     pub location: u32,
 }
 
+/// A single R535 raster-generator observation for an active display head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveScanline {
+    pub head: u8,
+    pub display: u32,
+    pub line: u32,
+}
+
 /// R535 output resource for a single display ID. The protocol is interpreted
 /// within the resource type (for example, SOR TMDS and DP).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,6 +316,44 @@ impl Session<'_, '_> {
             id if id.is_power_of_two() => Ok(Some(id)),
             _ => Err(Error::Gsp("active display reply has multiple IDs")),
         }
+    }
+
+    /// Read the RG scanline for the selected GA104 head. RM must report the
+    /// same display on that head before and after the read. An invalid mode
+    /// yields `None`. This observation gives neither timing nor sink lock.
+    pub fn active_scanline(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                           head: u8, display: u32) -> Result<Option<ActiveScanline>, Error> {
+        if head >= 4 || !display.is_power_of_two() {
+            return Err(Error::Gsp("invalid scanline target"));
+        }
+        let rm_head = u32::from(head);
+        if self.active_display(m, c, rm_head)? != Some(display) {
+            return Err(Error::Gsp("scanline display is not active on its head"));
+        }
+        // R535 ctrl0073system.h, NV0073_CTRL_SYSTEM_GET_SCANLINE_PARAMS.
+        const PARAM_BYTES: usize = 20;
+        let mut params = [0; PARAM_BYTES];
+        wr32(&mut params, 4, rm_head);
+        let mut request = [0; CONTROL_HDR + PARAM_BYTES];
+        crate::rm::control_request(&mut request, CLIENT, DISPLAY_COMMON, GET_SCANLINE, &params);
+        let reply = self.call(m, c, crate::rm::FN_GSP_RM_CONTROL, &request)?;
+        if reply.get(..12) != Some(&request[..12]) {
+            return Err(Error::Gsp("uncorrelated scanline control reply"));
+        }
+        match rd32(reply, 12) {
+            Some(0) if rd32(reply, 16) == Some(PARAM_BYTES as u32) && reply.len() == request.len() => {}
+            Some(status) if status != 0 => return Err(Error::Rm { what: GET_SCANLINE, status }),
+            _ => return Err(Error::Gsp("invalid scanline control reply length")),
+        }
+        let reply = &reply[CONTROL_HDR..];
+        if reply[..8] != params[..8] {
+            return Err(Error::Gsp("scanline reply for different head"));
+        }
+        let line = rd32(reply, 8).unwrap();
+        if self.active_display(m, c, rm_head)? != Some(display) {
+            return Err(Error::Gsp("scanline display changed during sample"));
+        }
+        Ok((line != u32::MAX).then_some(ActiveScanline { head, display, line }))
     }
 
     /// Resolve the physical output resource associated with one RM display ID.
