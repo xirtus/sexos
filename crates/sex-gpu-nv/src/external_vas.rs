@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Device controls for a fresh, externally owned GA104 VAS with a pinned root.
-//! NVIDIA 535.113.01 ctrl0080dma.h and Nouveau r535_mmu_vaspace_new/del.
+//! NVIDIA 535.113.01 ctrl0080dma.h, nvGpuOpsUnsetPageDirectory and
+//! gvaspaceExternalRootDirRevoke; Nouveau r535_mmu_vaspace_del.
 
 use crate::rm::{self, Session, CLIENT, DEVICE};
 use crate::{rd32, wr32, wr64, Clock, Error, Mmio};
@@ -14,7 +15,16 @@ enum State {
     New,
     Allocated,
     Attached,
+    Closed,
     Uncertain,
+}
+
+/// Firmware acknowledged UNSET and the FREE of the exact requested VAS.
+/// External page tables and mappings remain owned by the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TeardownReceipt {
+    pub vaspace: u32,
+    pub free: rm::FreeReply,
 }
 
 /// The owner must preserve this object's identity across GSP sessions and
@@ -151,6 +161,28 @@ impl ExternalVas {
         self.update(s, m, c, UNSET, &params)?;
         self.state = State::Allocated;
         Ok(())
+    }
+
+    /// Restore the VAS's RM page-directory state, then close the VAS object.
+    /// A failure leaves ownership uncertain. Neither reply establishes DMA
+    /// quiescence or transfers ownership of the root and its backing.
+    ///
+    /// # Safety
+    /// Use the original GPU and session. Independently establish that all GPU
+    /// references to this VAS have retired and its GPU/PCI DMA has drained.
+    /// Prevent new use and retain the root, tables, mappings, and handle until
+    /// teardown is independently verified or a reset provides equivalent proof.
+    pub unsafe fn request_teardown(
+        &mut self,
+        s: &mut Session<'_, '_>,
+        m: &mut impl Mmio,
+        c: &mut impl Clock,
+    ) -> Result<TeardownReceipt, Error> {
+        unsafe { self.detach(s, m, c) }?;
+        self.state = State::Uncertain;
+        let free = s.free_receipt(m, c, CLIENT, self.handle)?;
+        self.state = State::Closed;
+        Ok(TeardownReceipt { vaspace: self.handle, free })
     }
 
     fn update(

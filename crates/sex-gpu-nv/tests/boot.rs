@@ -390,6 +390,13 @@ impl Sim {
                     };
                     assert!(self.objects.contains(&(va, 0x90f1)));
                     if va == 0x90fe0001 { w32(&mut body, 16, 0); }
+                    if cmd == 0x801814 {
+                        match self.fail_step {
+                            107 => w32(&mut body, 12, 0x35),
+                            108 => { body.pop(); }
+                            _ => {}
+                        }
+                    }
                     self.gsp_send(function, &body);
                     return;
                 }
@@ -653,7 +660,14 @@ impl Sim {
                         self.gsp_send(function, &body);
                         return;
                     }
-                    (106, 0x7777) => body.clear(),
+                    (106, 0x7777) | (109, 0x90fe0002) => body.clear(),
+                    (110, 0x90fe0000) => {
+                        w32(&mut body, 12, 0x35);
+                        self.gsp_send(function, &body);
+                        return;
+                    }
+                    (111, 0x90fe0000) => w32(&mut body, 8, 0x90fe0002),
+                    (112, 0x90fe0000) => return,
                     _ => {}
                 }
                 match object {
@@ -1295,6 +1309,55 @@ fn external_vram_root_attach_detach_and_uncertain_reply() {
     });
     result.unwrap();
     assert_eq!(sim.calls, [103,103,103,103,76,76,10,103,76,103,76,76,10]);
+}
+
+#[test]
+fn external_vas_teardown_checks_unset_before_free_and_never_retries() {
+    use sex_gpu_nv::external_vas::{ExternalVas, TeardownReceipt};
+
+    for fail in [0, 107, 108, 109, 110, 111, 112] {
+        let handle = if fail == 109 { 0x90fe0002 } else { 0x90fe0000 };
+        let (result, sim, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+            let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            session.open_device(sim, time).unwrap();
+            let page = 0x123456000..0x123457000;
+            // The mock has no live channels or DMA on this VAS.
+            let mut vas = unsafe {
+                if fail == 109 { ExternalVas::coherent_sysmem(handle, page) }
+                else { ExternalVas::new(handle, page) }
+            }.unwrap();
+            vas.allocate(&mut session, sim, time).unwrap();
+            assert!(unsafe { vas.request_teardown(&mut session, sim, time) }.is_err());
+            unsafe { vas.attach(&mut session, sim, time) }.unwrap();
+
+            sim.fail_step = fail;
+            let reply = unsafe { vas.request_teardown(&mut session, sim, time) };
+            match fail {
+                0 => assert_eq!(reply, Ok(TeardownReceipt {
+                    vaspace: handle,
+                    free: rm::FreeReply::Object { client: rm::CLIENT, object: handle },
+                })),
+                109 => assert_eq!(reply, Ok(TeardownReceipt {
+                    vaspace: handle, free: rm::FreeReply::HeaderOnly,
+                })),
+                107 => assert_eq!(reply, Err(Error::Rm { what: 0x801814, status: 0x35 })),
+                110 => assert_eq!(reply, Err(Error::Rm { what: rm::FN_FREE, status: 0x35 })),
+                _ => assert!(reply.is_err()),
+            }
+            assert!(unsafe { vas.request_teardown(&mut session, sim, time) }.is_err());
+            assert!(unsafe { vas.attach(&mut session, sim, time) }.is_err());
+            assert!(vas.allocate(&mut session, sim, time).is_err());
+        });
+        result.unwrap();
+        let mut calls = vec![103, 103, 103, 103, 76, 76];
+        if matches!(fail, 107 | 108) {
+            assert!(sim.free_requests.is_empty());
+        } else {
+            calls.push(rm::FN_FREE);
+            assert_eq!(sim.free_requests, [handle]);
+        }
+        assert_eq!(sim.calls, calls);
+    }
 }
 
 #[test]
