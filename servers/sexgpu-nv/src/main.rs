@@ -109,15 +109,64 @@ impl HdmiHotplug {
     }
 }
 
+const IDLE_CHECKPOINTS: [(u64, &str); 3] =
+    [(250, "idle_250ms"), (1_000, "idle_1s"), (5_000, "idle_5s")];
+
+struct IdleDiagnostics {
+    started: u64,
+    next_checkpoint: usize,
+    hotplug_sampled: u64,
+    first_monitor_probe: bool,
+    inventory: HdmiInventory,
+}
+
+impl IdleDiagnostics {
+    fn new(session: &Session<'_, '_>) -> Self {
+        report_producers(session, "idle_start");
+        let now = sex_pdx::get_ticks();
+        Self { started: now, next_checkpoint: 0, hotplug_sampled: now,
+            first_monitor_probe: true, inventory: HdmiInventory::default() }
+    }
+
+    fn baseline_complete(&self) -> bool { self.next_checkpoint == IDLE_CHECKPOINTS.len() }
+
+    fn tick(&mut self, session: &mut Session<'_, '_>, bar0: &mut Bar0,
+            hotplug: &mut [HdmiHotplug], allow_monitor_rpc: bool) {
+        let now = sex_pdx::get_ticks();
+        if let Some(&(after, phase)) = IDLE_CHECKPOINTS.get(self.next_checkpoint) {
+            if now.wrapping_sub(self.started) >= after {
+                report_producers(session, phase);
+                iommu_snapshot(phase);
+                self.next_checkpoint += 1;
+            }
+        }
+        let probe_ready = allow_monitor_rpc && self.baseline_complete();
+        if hotplug.is_empty() || (!(self.first_monitor_probe && probe_ready)
+            && now.wrapping_sub(self.hotplug_sampled) < 250)
+        {
+            return;
+        }
+        self.hotplug_sampled = now;
+        for route in hotplug {
+            let sample = route.gpio.sample_ga104(bar0);
+            let changed = sample.asserted != route.last;
+            if changed {
+                route.report(sample, true);
+                route.last = sample.asserted;
+            }
+            if probe_ready && sample.asserted == Some(true) && (self.first_monitor_probe || changed) {
+                report_hdmi_monitor(&mut self.inventory, session, bar0, route.path, sample);
+            }
+        }
+        if probe_ready {
+            self.first_monitor_probe = false;
+        }
+    }
+}
+
 fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0, hotplug: &mut [HdmiHotplug]) -> ! {
-    report_producers(session, "idle_start");
-    let idle_started = sex_pdx::get_ticks();
-    let checkpoints = [(250, "idle_250ms"), (1_000, "idle_1s"), (5_000, "idle_5s")];
-    let mut next_checkpoint = 0;
+    let mut diagnostics = IdleDiagnostics::new(session);
     let mut fault_logged = false;
-    let mut hotplug_sampled = idle_started;
-    let mut first_monitor_probe = true;
-    let mut inventory = HdmiInventory::default();
     loop {
         reject_unimplemented_requests();
         // Clear coalesced notifications before a timed wait; a leftover bit
@@ -137,35 +186,7 @@ fn serve_rm_events(session: &mut Session<'_, '_>, bar0: &mut Bar0, hotplug: &mut
                 fault_logged = true;
             }
         }
-        let now = sex_pdx::get_ticks();
-        if let Some(&(after, phase)) = checkpoints.get(next_checkpoint) {
-            if now.wrapping_sub(idle_started) >= after {
-                report_producers(session, phase);
-                iommu_snapshot(phase);
-                next_checkpoint += 1;
-            }
-        }
-        // Keep the original idle DMA checkpoints free of the new display RPCs.
-        let monitor_probe_ready = next_checkpoint == checkpoints.len();
-        if !hotplug.is_empty() && ((first_monitor_probe && monitor_probe_ready)
-            || now.wrapping_sub(hotplug_sampled) >= 250)
-        {
-            hotplug_sampled = now;
-            for route in hotplug.iter_mut() {
-                let sample = route.gpio.sample_ga104(bar0);
-                let changed = sample.asserted != route.last;
-                if changed {
-                    route.report(sample, true);
-                    route.last = sample.asserted;
-                }
-                if monitor_probe_ready && sample.asserted == Some(true) && (first_monitor_probe || changed) {
-                    report_hdmi_monitor(&mut inventory, session, bar0, route.path, sample);
-                }
-            }
-            if monitor_probe_ready {
-                first_monitor_probe = false;
-            }
-        }
+        diagnostics.tick(session, bar0, hotplug, true);
         // No GPU interrupt route has been qualified. Sleep rather than spin
         // and shorten this pause only when a complete drain budget was used.
         let ticks = if handled == BUDGET { 10 } else { sex_pdx::SELF_WAIT_MAX_TICKS };
@@ -454,8 +475,10 @@ pub extern "C" fn _start() -> ! {
     #[cfg(all(feature = "diagnostic-sysmem-sweep", not(feature = "diagnostic-gsp-reload")))]
     {
         if let Some((mut session, info)) = session {
+            let mut hotplug = report_board_routes(&vbios[..report.vbios_len], chip, &mut bar0);
+            iommu_snapshot("after_rm");
             copy_sweep::serve(&mut session, &mut bar0, &report, chip, &info,
-                id.vendor, id.product, bars, runtime_dma);
+                id.vendor, id.product, bars, runtime_dma, &mut hotplug);
         }
         log!("[nvidia.copy.sweep] unavailable reason=rm_bringup_failed");
         park()

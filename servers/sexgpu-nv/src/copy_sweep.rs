@@ -4,16 +4,19 @@
 use sex_gpu_nv::{boot::Report, chip::Chip, rm::{Session, StaticInfo}, Dma};
 use sex_pdx::{nvidia_gpu as n, serial_record as log};
 
-use super::{sysmem_copy::Sweep, Bar0, Tsc};
+use super::{sysmem_copy::Sweep, Bar0, HdmiHotplug, IdleDiagnostics, Tsc};
 
 pub(super) fn serve(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip,
     info: &StaticInfo, vendor: u16, product: u16, bars: n::Bars, tail: Dma<'_>,
+    hotplug: &mut [HdmiHotplug],
 ) -> ! {
     let mut sweep = Sweep::new(tail);
+    let mut diagnostics = IdleDiagnostics::new(session);
     let mut stopped = false;
+    let mut ready = false;
+    let mut copy_started = false;
     let mut accepted = [0; sex_pdx::app_catalog::SPINDLE_TARGETS.len()];
-    log!("[nvidia.copy.sweep] ready");
     loop {
         if let Some(message) = sex_pdx::pdx_try_listen_raw(0) {
             let caller = message.caller_pd;
@@ -23,6 +26,8 @@ pub(super) fn serve(
                     Some("replayed_request")
                 } else if stopped {
                     Some("stopped")
+                } else if !ready {
+                    Some("collecting_idle_baseline")
                 } else if !sweep.can_run_batch() {
                     Some("pool_budget_exhausted")
                 } else {
@@ -35,6 +40,7 @@ pub(super) fn serve(
                     continue;
                 }
                 accepted[index] = request.sequence;
+                copy_started = true;
                 let _ = sex_pdx::pdx_reply(caller, request.sequence);
                 log!("[nvidia.copy.sweep] accepted caller={} sequence={} seed={}",
                     caller, request.sequence, request.seed);
@@ -60,6 +66,14 @@ pub(super) fn serve(
         {
             stopped = true;
             log!("[nvidia.copy.sweep] stopped reason=idle_rm_events pool=retained");
+        }
+        if !stopped {
+            // Keep monitor RPC traffic out of the copy epoch after its first request.
+            diagnostics.tick(session, bar0, hotplug, !copy_started);
+            if !ready && diagnostics.baseline_complete() {
+                ready = true;
+                log!("[nvidia.copy.sweep] ready");
+            }
         }
         let _ = sex_pdx::sys_wait_self_ticks(sex_pdx::SELF_WAIT_MAX_TICKS);
     }
