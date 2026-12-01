@@ -23,15 +23,56 @@ pub struct LinearImage {
     pub pitch_bytes: u32,
 }
 
-/// Stage the core and window payloads, then kick window_update before core_update.
-/// A live commit must separately arrange channel ownership, notifier completion,
-/// color/composition state, and the HDMI output before applying these fragments.
+/// The owner update is committed independently and must complete before the
+/// interlocked window/core updates. A live commit also arranges notifier
+/// completion, color/composition state, and the HDMI output.
 #[derive(Debug)]
 pub struct ScanoutPlan {
-    pub core_setup: [Method; 13],
+    pub(crate) window: u8,
+    pub owner_update: [Method; 4],
+    pub core_setup: [Method; 12],
     pub window_setup: [Method; 10],
     pub window_update: [Method; 3],
     pub core_update: [Method; 3],
+}
+
+/// Byte positions in the two fresh DMA pages. A live commit must arrange the
+/// output and completion notifications before advancing either channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanoutPuts {
+    pub owner_update: u32,
+    pub window_update: u32,
+    pub core_update: u32,
+}
+
+impl ScanoutPlan {
+    /// Stage little-endian method words for the two channels together.
+    /// Check both capacities before writing either page.
+    pub fn encode(&self, core: &mut [u8], window: &mut [u8]) -> Result<ScanoutPuts, Error> {
+        const METHOD_BYTES: usize = 8;
+        let owner_update = self.owner_update.len() * METHOD_BYTES;
+        let core_setup = owner_update + self.core_setup.len() * METHOD_BYTES;
+        let window_setup = self.window_setup.len() * METHOD_BYTES;
+        let core_update = core_setup + self.core_update.len() * METHOD_BYTES;
+        let window_update = window_setup + self.window_update.len() * METHOD_BYTES;
+        for (need, have) in [(core_update, core.len()), (window_update, window.len())] {
+            if have < need { return Err(Error::BufferTooSmall { need, have }); }
+        }
+        let write = |out: &mut [u8], methods: &[Method]| {
+            for (bytes, method) in out.chunks_exact_mut(METHOD_BYTES).zip(methods) {
+                let [opcode, data] = method.packet();
+                crate::wr32(bytes, 0, opcode);
+                crate::wr32(bytes, 4, data);
+            }
+        };
+        write(core, &self.owner_update);
+        write(&mut core[owner_update..], &self.core_setup);
+        write(&mut core[core_setup..], &self.core_update);
+        write(window, &self.window_setup);
+        write(&mut window[window_setup..], &self.window_update);
+        Ok(ScanoutPuts { owner_update: owner_update as u32, window_update: window_update as u32,
+                         core_update: core_update as u32 })
+    }
 }
 
 fn pair(x: u16, y: u16) -> u32 { u32::from(x) | (u32::from(y) << 16) }
@@ -66,8 +107,13 @@ pub fn plan_1080p60(edid: &Edid, head: u8, window: u8, present_heads: u8, presen
     let win_mask = 1 << window;
     let clock_hz = timing.clock_khz * 1000;
     Ok(ScanoutPlan {
+        window,
+        owner_update: [
+            // Nouveau completes the ownership update with no window interlock.
+            Method(0x1000 + window_offset, u32::from(head)),
+            Method(0x0218, 0), Method(0x021c, 0), Method(0x0200, 1),
+        ],
         core_setup: [
-            Method(0x1000 + window_offset, u32::from(head)), // WINDOW_SET_CONTROL: owner
             h(0x2064, pair(timing.htotal, timing.vtotal)),
             h(0x2068, pair(timing.hsync_end - timing.hsync_start - 1, timing.vsync_end - timing.vsync_start - 1)),
             h(0x206c, pair(blank_x, blank_y)),

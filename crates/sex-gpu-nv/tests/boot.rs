@@ -1009,8 +1009,9 @@ fn queries_display_common_over_the_rm_queues() {
         let image = LinearImage { context: 0xbeef, offset: 0x100000000, allocation_bytes: 7680 * 1080, pitch_bytes: 7680 };
         let plan = plan_1080p60(&monitor, 1, 2, 0xf, 0xff, image).unwrap();
         let words = |methods: &[Method]| methods.iter().flat_map(|m| m.packet()).collect::<Vec<_>>();
+        assert_eq!(words(&plan.owner_update), [0x41100,1, 0x40218,0, 0x4021c,0, 0x40200,1]);
         assert_eq!(words(&plan.core_setup), [
-            0x41100,1, 0x42464,0x04650898, 0x42468,0x0004002b, 0x4246c,0x002800bf,
+            0x42464,0x04650898, 0x42468,0x0004002b, 0x4246c,0x002800bf,
             0x42470,0x0460083f, 0x42474,1, 0x42408,0, 0x4240c,148500000, 0x42428,148500000,
             0x42430,0x1114, 0x4244c,0x04380780, 0x42458,0x04380780, 0x42404,0xfc000040,
         ]);
@@ -1020,6 +1021,20 @@ fn queries_display_common_over_the_rm_queues() {
         ]);
         assert_eq!(words(&plan.window_update), [0x40370,1, 0x40374,4, 0x40200,1]);
         assert_eq!(words(&plan.core_update), [0x40218,0, 0x4021c,4, 0x40200,1]);
+        let mut core_page = [0xa5; 256];
+        let mut window_page = [0xa5; 256];
+        assert!(plan.encode(&mut core_page, &mut window_page[..103]).is_err());
+        assert_eq!(core_page, [0xa5; 256]);
+        assert_eq!(window_page, [0xa5; 256]);
+        let puts = plan.encode(&mut core_page, &mut window_page).unwrap();
+        assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (32, 104, 152));
+        let bytes = |methods: &[Method]| words(methods).into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+        assert_eq!(&core_page[..32], bytes(&plan.owner_update));
+        assert_eq!(&core_page[32..128], bytes(&plan.core_setup));
+        assert_eq!(&core_page[128..152], bytes(&plan.core_update));
+        assert_eq!(&window_page[..80], bytes(&plan.window_setup));
+        assert_eq!(&window_page[80..104], bytes(&plan.window_update));
+        assert_eq!(&core_page[152..], &[0xa5; 104]);
         for invalid in [LinearImage { context: 0, ..image }, LinearImage { offset: 1, ..image },
                 LinearImage { offset: 1 << 40, ..image }, LinearImage { offset: (1 << 40) - 256, ..image }, LinearImage { allocation_bytes: 256, ..image },
                 LinearImage { pitch_bytes: 7681, ..image }, LinearImage { pitch_bytes: 8192 * 64, ..image }] {
@@ -1525,6 +1540,17 @@ fn opens_display_root_and_channels_and_retains_partial_failure() {
             assert_eq!(opened.is_ok(),fail == 0);
             assert_eq!(channels.stage(),if fail == 0 { ChannelStage::Open } else { ChannelStage::WindowAllocation });
             assert!(sim.objects.contains(&(0xc67d0000,0xc67d)));
+            if fail == 0 {
+                use sex_gpu_nv::scanout::{plan_1080p60, LinearImage};
+                let monitor = s.tmds_monitor(sim, t, 8).unwrap().unwrap();
+                let image = LinearImage { context: 0xbeef, offset: 0, allocation_bytes: 7680 * 1080, pitch_bytes: 7680 };
+                let plan = plan_1080p60(&monitor, 1, 2, 0xf, 0xff, image).unwrap();
+                let wrong = plan_1080p60(&monitor, 1, 3, 0xf, 0xff, image).unwrap();
+                assert!(channels.stage_scanout(&wrong).is_err());
+                assert_eq!(channels.stage_scanout(&plan).unwrap().core_update, 152);
+                assert_eq!(channels.stage(), ChannelStage::Staged);
+                assert!(channels.stage_scanout(&plan).is_err());
+            }
             let calls = sim.calls.len();
             assert!(unsafe { channels.open(&mut s,sim,t,&info) }.is_err());
             drop(channels);

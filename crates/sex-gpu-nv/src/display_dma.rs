@@ -91,6 +91,7 @@ pub enum ChannelStage {
     WindowRegistration,
     WindowAllocation,
     Open,
+    Staged,
 }
 
 /// Holds distinct service-lifetime DMA pages even after a partial failure.
@@ -99,6 +100,7 @@ pub struct DisplayChannels {
     pages: [crate::Dma<'static>; 2],
     setups: [Setup; 2],
     stage: ChannelStage,
+    window: u8,
 }
 
 impl DisplayChannels {
@@ -135,6 +137,7 @@ impl DisplayChannels {
             pages: [core_page, window_page],
             setups,
             stage: ChannelStage::Reserved,
+            window,
         })
     }
 
@@ -214,5 +217,17 @@ impl DisplayChannels {
         }
         self.stage = ChannelStage::Open;
         Ok(())
+    }
+
+    /// Write a one-shot scanout packet into the two freshly opened, empty
+    /// channels' coherent pages. This leaves their PUT registers unchanged.
+    pub fn stage_scanout(&mut self, plan: &crate::scanout::ScanoutPlan) -> Result<crate::scanout::ScanoutPuts, Error> {
+        if self.stage != ChannelStage::Open || self.window != plan.window {
+            return Err(Error::Gsp("scanout plan does not match a fresh display channel"));
+        }
+        let [core, window] = &mut self.pages;
+        let puts = plan.encode(core.cpu, window.cpu)?;
+        self.stage = ChannelStage::Staged;
+        Ok(puts)
     }
 }
