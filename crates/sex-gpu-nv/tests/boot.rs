@@ -244,6 +244,22 @@ impl Sim {
             }
             rm::FN_GSP_RM_CONTROL => {
                 let (object, cmd) = (r32(&body, 4), r32(&body, 8));
+                // Stand-in handles for the token control only. No channel is allocated.
+                if cmd == rm::CTRL_GPFIFO_GET_WORK_SUBMIT_TOKEN {
+                    assert_eq!(r32(&body, 0), rm::CLIENT);
+                    assert_eq!((body.len(), r32(&body, 16), r32(&body, 24)), (28, 4, 0));
+                    match object {
+                        1 => w32(&mut body, 24, 0xfedc_ba98),
+                        2 => w32(&mut body, 16, 0),
+                        3 => { body.pop(); }
+                        4 => body.push(0),
+                        5 => w32(&mut body, 4, 6),
+                        6 => {}
+                        _ => w32(&mut body, 12, 0x22),
+                    }
+                    self.gsp_send(function, &body);
+                    return;
+                }
                 let status = if cmd == rm::CTRL_INTERNAL_DISPLAY_GET_STATIC_INFO && object == 0xcaf0_0002 {
                     let p = &mut body[rm::CONTROL_HDR..];
                     w32(p, 0, 0x12345678); w32(p, 4, 0xff); p[8] = 1; w32(p, 12, 4); p[16] = 1; w32(p, 24, 0b1);
@@ -718,4 +734,17 @@ fn interrupted_sequencer_leaves_answer_outstanding() {
         assert_eq!(sim.calls, [rm::FN_GET_GSP_STATIC_INFO]);
     });
     r.unwrap();
+}
+
+#[test]
+fn validates_work_submit_token_control() {
+    let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+        let mut s = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+        let mut query = |channel| s.channel_work_submit_token(sim, time, rm::CLIENT, channel);
+        assert_eq!(query(1), Ok(0xfedc_ba98));
+        for handle in [2, 3, 4, 5] { assert!(matches!(query(handle), Err(Error::Gsp(_)))); }
+        assert_eq!(query(6), Ok(0), "zero is an opaque token too");
+        assert_eq!(query(7), Err(Error::Rm { what: 0xc36f_0108, status: 0x22 }));
+    });
+    result.unwrap();
 }

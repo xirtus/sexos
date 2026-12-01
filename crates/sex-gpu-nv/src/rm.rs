@@ -45,6 +45,9 @@ const CTRL_CE_GET_FAULT_METHOD_BUFFER_SIZE: u32 = 0x2080_2a08;
 pub const MAX_DEVICE_CLASSES: usize = 160;
 const CLASS_LIST_PARAMS: usize = 4 + MAX_DEVICE_CLASSES * 4;
 
+/// NVIDIA 535.113.01 ctrlc36f.h: one opaque NvU32 on an already-allocated channel.
+pub const CTRL_GPFIFO_GET_WORK_SUBMIT_TOKEN: u32 = 0xc36f_0108;
+
 /// Messages are awaited this many times 10 us (nouveau allows seconds per RPC).
 pub const DEFAULT_POLLS: u32 = 200_000;
 
@@ -148,6 +151,26 @@ impl<'m, 'a> Session<'m, 'a> {
             Some(0) => Err(Error::Gsp("RM_CONTROL reply too short")),
             Some(status) => Err(Error::Rm { what: cmd, status }),
             None => Err(Error::Gsp("RM_CONTROL reply too short")),
+        }
+    }
+
+    /// Request the existing channel's doorbell token without changing its schedule.
+    /// This control does not establish ownership of its USERD or any DMA buffer.
+    pub fn channel_work_submit_token(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                                     client: u32, channel: u32) -> Result<u32, Error> {
+        let cmd = CTRL_GPFIFO_GET_WORK_SUBMIT_TOKEN;
+        let mut req = [0; CONTROL_HDR + 4];
+        control_request(&mut req, client, channel, cmd, &[0; 4]);
+        let reply = self.call(m, c, FN_GSP_RM_CONTROL, &req)?;
+        if rd32(reply, 0) != Some(client) || rd32(reply, 4) != Some(channel)
+            || rd32(reply, 8) != Some(cmd) {
+            return Err(Error::Gsp("work submit token: unexpected RM_CONTROL reply"));
+        }
+        match rd32(reply, 12) {
+            Some(0) if rd32(reply, 16) == Some(4) && reply.len() == CONTROL_HDR + 4 =>
+                rd32(reply, CONTROL_HDR).ok_or(Error::Gsp("work submit token: missing token")),
+            Some(status) if status != 0 => Err(Error::Rm { what: cmd, status }),
+            _ => Err(Error::Gsp("work submit token: bad parameter length")),
         }
     }
 
