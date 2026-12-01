@@ -12,23 +12,28 @@ const TIMER_SLICE_MS: u64 = 10;
 const EVENT_BUDGET: u32 = 64;
 
 pub(super) fn snapshot(label: &str) -> Result<VtdFaultCounts, Error> {
-    let counters = dma_lend::vtd_fault_counts()
-        .map_err(|_| Error::Gsp("Intel VT-d fault classification unavailable"))?;
+    drained_snapshot(label)?.ok_or(Error::Gsp("VT-d fault record pending during GPU diagnostic"))
+}
+
+fn drained_snapshot(label: &str) -> Result<Option<VtdFaultCounts>, Error> {
+    let counters = match dma_lend::drained_vtd_fault_counts() {
+        Ok(counters) => counters,
+        Err(dma_lend::VTD_PENDING) => return Ok(None),
+        Err(dma_lend::VTD_ACTIVE_LOANS) => return Err(Error::Gsp("VT-d DMA loans are active")),
+        Err(_) => return Err(Error::Gsp("Intel VT-d drained fault classification unavailable")),
+    };
     if counters.unit_overflows.is_none() {
         return Err(Error::Gsp("Intel VT-d unit overflow count unavailable"));
     }
-    let binding = dma_lend::info();
-    if !binding.active || binding.domain == 0 || binding.domain != counters.domain
-        || binding.pages_lent != 0 || binding.faults != counters.drained
-    {
-        return Err(Error::Gsp("unstable VT-d domain or DMA loan state"));
+    if counters.domain == 0 {
+        return Err(Error::Gsp("invalid VT-d DMA domain"));
     }
     if counters.drained != counters.page_zero_reads {
         log!("{} vtd did={} drained={} classified_zero={}",
             label, counters.domain, counters.drained, counters.page_zero_reads);
         return Err(Error::Gsp("VT-d faults outside classified page-zero reads"));
     }
-    Ok(counters)
+    Ok(Some(counters))
 }
 
 pub(super) struct GuardClock(pub(super) VtdFaultCounts, pub(super) &'static str);
@@ -72,20 +77,20 @@ pub(super) fn check_events(
 
 pub(super) fn establish_baseline(session: &mut Session<'_, '_>, bar0: &mut Bar0, label: &str) -> Result<VtdFaultCounts, Error> {
     let started = sex_pdx::get_ticks();
-    let mut stable_since = started;
-    let mut baseline = snapshot(label)?;
+    let mut candidate = None;
     loop {
         if session.poll_events(bar0, &mut Tsc, EVENT_BUDGET)? == EVENT_BUDGET || session.first_fault().is_some() {
             return Err(Error::Gsp("RM fault or event backlog before GPU diagnostic"));
         }
+        let current = drained_snapshot(label)?;
         let now = sex_pdx::get_ticks();
-        let current = snapshot(label)?;
-        if current != baseline {
-            baseline = current;
-            stable_since = now;
-        }
-        if now.wrapping_sub(stable_since) >= QUIET_MS {
-            return Ok(baseline);
+        match (current, candidate) {
+            (Some(current), Some((previous, since))) if current == previous => {
+                if now.wrapping_sub(since) >= QUIET_MS {
+                    return Ok(current);
+                }
+            }
+            (current, _) => candidate = current.map(|counts| (counts, now)),
         }
         if now.wrapping_sub(started) >= PREFLIGHT_MS {
             return Err(Error::Gsp("VT-d did not reach a quiet preflight window"));

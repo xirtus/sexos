@@ -736,9 +736,16 @@ pub fn call(pd: &crate::capability::ProtectionDomain, op: u64, a: u64, b: u64, c
     let domain = state.as_ref().and_then(|s| s.domains.iter().position(|x| x.pd == pd.id));
     match op {
         abi::OP_VTD_FAULT_COUNTS => {
-            if a | b | c | d != 0 { return deny; }
+            if a > abi::VTD_DRAIN_AND_CHECK || b | c | d != 0 { return deny; }
             match (state, domain) {
                 (Some(s), Some(i)) if s.vendor == Vendor::Intel && s.domains[i].active => {
+                    let require_drained = a == abi::VTD_DRAIN_AND_CHECK;
+                    if require_drained {
+                        if s.domains[i].window.pages_used() != 0 {
+                            return [abi::VTD_ACTIVE_LOANS, 0, 0, 0, 0];
+                        }
+                        drain_faults(s);
+                    }
                     let dom = &s.domains[i];
                     // PFO belongs to the remapping unit, not to a requester.
                     // Count each applicable unit once and preserve a pending PFO
@@ -748,7 +755,12 @@ pub fn call(pd: &crate::capability::ProtectionDomain, op: u64, a: u64, b: u64, c
                     for (unit_index, unit) in s.units.iter().enumerate() {
                         if s.devices.iter().any(|device| device.pd == dom.pd && device.unit == unit_index) {
                             has_unit = true;
-                            let pending = u64::from(unit.r32(vtd::FSTS) & vtd::FSTS_PFO != 0);
+                            if require_drained && !unit.enabled { return [abi::NO_IOMMU, 0, 0, 0, 0]; }
+                            let status = unit.r32(vtd::FSTS);
+                            if require_drained && status & vtd::FSTS_PPF != 0 {
+                                return [abi::VTD_PENDING, 0, 0, 0, 0];
+                            }
+                            let pending = u64::from(status & vtd::FSTS_PFO != 0);
                             epoch = epoch.saturating_add(unit.vtd_fault_overflows).saturating_add(pending);
                         }
                     }

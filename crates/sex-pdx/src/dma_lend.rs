@@ -35,6 +35,9 @@ pub const OP_OFFER: u64 = 5;
 /// Active VT-d domain only. Returns caller domain, drained faults, and blocked
 /// read-not-permitted records for IOVA page zero. Counts may omit overflow.
 pub const OP_VTD_FAULT_COUNTS: u64 = 6;
+/// For a caller with no outstanding loans, drain recorded faults and reject a
+/// snapshot if a unit is still reporting a pending record after the drain.
+pub const VTD_DRAIN_AND_CHECK: u64 = 1;
 
 /// The device may read the memory (the service sends it data).
 pub const DEVICE_READ: u64 = 1;
@@ -50,6 +53,10 @@ pub const EXHAUSTED: u64 = u64::MAX - 2;
 /// RETURN: the IOMMU did not confirm its flush. The device may still reach
 /// the memory; treat it as still lent (the device address is never reused).
 pub const UNCERTAIN: u64 = u64::MAX - 3;
+/// A fresh VT-d record was pending after the drain. Retry during preflight.
+pub const VTD_PENDING: u64 = u64::MAX - 4;
+/// An outstanding loan prevents a quiescence snapshot.
+pub const VTD_ACTIVE_LOANS: u64 = u64::MAX - 5;
 
 /// Most loans a service may hold at once.
 pub const MAX_LOANS: usize = 64;
@@ -89,7 +96,16 @@ pub fn info() -> Info {
 }
 
 pub fn vtd_fault_counts() -> Result<VtdFaultCounts, u64> {
-    let [status, domain, drained, page_zero_reads, overflow_epoch] = call(OP_VTD_FAULT_COUNTS, 0, 0, 0, 0);
+    vtd_counts(0)
+}
+
+/// Atomically check the loan state and sample a freshly drained VT-d domain.
+pub fn drained_vtd_fault_counts() -> Result<VtdFaultCounts, u64> {
+    vtd_counts(VTD_DRAIN_AND_CHECK)
+}
+
+fn vtd_counts(mode: u64) -> Result<VtdFaultCounts, u64> {
+    let [status, domain, drained, page_zero_reads, overflow_epoch] = call(OP_VTD_FAULT_COUNTS, mode, 0, 0, 0);
     if status != 0 { return Err(status); }
     Ok(VtdFaultCounts { domain, drained, page_zero_reads,
         unit_overflows: overflow_epoch.checked_sub(1) })
