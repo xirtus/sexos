@@ -365,8 +365,21 @@ fn rm_bringup<'m, 'dma>(
     report_copy_routes(&mut s, bar0, &info, chip);
     if chip.chipset == 0x174 {
         match s.ga104_head_modes(bar0, &mut Tsc, chip, &info, &display) {
-            Ok(modes) => log!("[nvidia.rm.head_modes] ip={:#x} present={:#x} sleep={:#x} snooze={:#x} awake={:#x}",
-                modes.ip_version, modes.present, modes.sleep, modes.snooze, modes.awake),
+            Ok(modes) => {
+                log!("[nvidia.rm.head_modes] ip={:#x} present={:#x} sleep={:#x} snooze={:#x} awake={:#x}",
+                    modes.ip_version, modes.present, modes.sleep, modes.snooze, modes.awake);
+                match modes.armed_sors(bar0) {
+                    Ok(snapshot) => {
+                        for (id, ctrl) in snapshot.control.iter().enumerate() {
+                            if snapshot.present & (1 << id) != 0 {
+                                log!("[nvidia.display.sor_armed] id={} control={:#x} owner_heads={:#x} protocol={:#x}",
+                                    id, ctrl, ctrl & 0xff, (ctrl >> 8) & 0xf);
+                            }
+                        }
+                    }
+                    Err(e) => log!("[nvidia.display.sor_armed] unavailable reason={:?}", e),
+                }
+            }
             Err(e) => log!("[nvidia.rm.head_modes] unavailable reason={:?}", e),
         }
     }

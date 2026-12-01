@@ -51,3 +51,38 @@ impl Session<'_, '_> {
         Ok(snapshot)
     }
 }
+
+/// Armed SOR control readback, indexed by hardware SOR ID. Entries outside
+/// `present` have no meaning. This supplies no connector or VRAM ownership.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArmedSors {
+    pub present: u8,
+    pub control: [u32; 4],
+}
+
+impl HeadModes {
+    /// Call after this boot's verified GA104/DISPv0401 head sample. Nouveau
+    /// ga102_sor uses gv100_sor_cnt and gv100_sor_state's armed (+0x8000) bank.
+    pub fn armed_sors(&self, m: &mut impl Mmio) -> Result<ArmedSors, Error> {
+        if self.ip_version >> 16 != 0x0401 {
+            return Err(Error::Gsp("unsupported SOR register layout"));
+        }
+        let caps = m.read(0x610060);
+        let counts = m.read(0x610074);
+        let present = (caps >> 8) as u8;
+        let slots = (counts >> 8) & 15;
+        if caps == u32::MAX || counts == u32::MAX || caps as u8 != self.present
+            || !(1..=4).contains(&slots) || present == 0 || u32::from(present) >= 1 << slots {
+            return Err(Error::Gsp("inconsistent GA104 SOR inventory"));
+        }
+        let mut result = ArmedSors { present, control: [0; 4] };
+        for (id, value) in result.control.iter_mut().enumerate() {
+            if present & (1 << id) == 0 { continue; }
+            *value = m.read(0x688300 + id as u32 * 0x20);
+            if *value == u32::MAX || *value as u8 & !self.present != 0 {
+                return Err(Error::Gsp("invalid GA104 armed SOR owner mask"));
+            }
+        }
+        Ok(result)
+    }
+}
