@@ -69,6 +69,7 @@ pub mod pte;
 pub mod radix3;
 pub mod regs;
 pub mod rm;
+pub mod rm_vram;
 pub mod rpc;
 pub mod scanout;
 pub mod sor;
