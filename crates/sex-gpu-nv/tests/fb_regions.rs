@@ -298,3 +298,38 @@ fn stages_scanout_bars_and_padding_across_pramin_windows() {
         assert_eq!(owner.reserve_sync_page(&info, limit, Some(&[])).unwrap().extent().addr, extent.end());
     }
 }
+
+#[test]
+fn headless_copy_requires_correlated_evidence_and_reserves_past_inherited_vram() {
+    use sex_gpu_nv::{boot::Report, display_vram::{DisplayVram, COPY_BATCH_BYTES},
+                     head_state::HeadModes, layout::{FbLayout, Range}};
+    let fb = 8u64 << 30;
+    let mut bytes = reply(&[(0x2080000, 0x1f28dffff, 0, true, false)]);
+    bytes[848 + 28] = 1;
+    bytes[1752..1760].copy_from_slice(&fb.to_le_bytes());
+    let info = StaticInfo::parse(&bytes).unwrap();
+    let report = Report {
+        chipset: 0x174, fb_size: fb, init_done: true,
+        layout: FbLayout::compute(fb, None, 1 << 20, 36 << 20).unwrap(),
+        ..Report::default()
+    };
+    let sleeping = HeadModes { ip_version: 0x04010000, present: 15, sleep: 15, snooze: 0, awake: 0 };
+    let awake = HeadModes { sleep: 14, awake: 1, ..sleeping };
+    let inherited = [Range { addr: 0x2080000, size: 0x9000 }];
+    let mut owner = DisplayVram::default();
+    // These are fixture observations for the original exclusive simulated GPU epoch.
+    unsafe {
+        assert!(owner.reserve_headless_copy_batch(&info, &report, None, sleeping, &inherited).is_err());
+        assert!(owner.reserve_headless_copy_batch(&info, &report, Some(false), sleeping, &inherited).is_err());
+        assert!(owner.reserve_headless_copy_batch(&info, &report, Some(true), awake, &inherited).is_err());
+        let mismatched = Report { fb_size: fb / 2, ..report };
+        assert!(owner.reserve_headless_copy_batch(&info, &mismatched, Some(true), sleeping, &inherited).is_err());
+        let zero_heap = Report { layout: FbLayout::default(), ..report };
+        assert!(owner.reserve_headless_copy_batch(&info, &zero_heap, Some(true), sleeping, &inherited).is_err());
+        let first = owner.reserve_headless_copy_batch(&info, &report, Some(true), sleeping, &inherited).unwrap();
+        assert_eq!(first.extent(), Range { addr: 0x2089000, size: COPY_BATCH_BYTES });
+        assert!(owner.reserve_headless_copy_batch(&info, &report, Some(true), sleeping, &inherited).is_err());
+        let instance = owner.reserve_instance(&info, report.layout.non_wpr_heap.addr, Some(&inherited)).unwrap();
+        assert!(first.extent().end() <= instance.extent().addr);
+    }
+}

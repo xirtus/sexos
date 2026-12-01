@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! One-shot GA104 sysmem → VRAM → sysmem probe on an exclusively owned device.
 
-use core::{mem::ManuallyDrop, ops::Range, sync::atomic::{fence, Ordering}};
+use core::{mem::ManuallyDrop, sync::atomic::{fence, Ordering}};
 use sex_satin::{push, ring::{Channel, Ring, USERD_GP_GET, USERD_GP_PUT}};
 use crate::{channel::{CopyChannel, HostChannelReservation}, channel_lifecycle::{CloseReceipt, CopyLifecycle},
             copy_dma::{Page, SmokeDma, Verification, COPY_BYTES}, copy_userd::CopyUserd,
-            copy_vm::{self, Mapping, PAGE_BYTES, TABLE_PAGES}, display_vram::COPY_BATCH_BYTES,
+            copy_vm::{self, Mapping, PAGE_BYTES, TABLE_PAGES}, display_vram::CopyVramReservation,
             external_vas::{ExternalVas, TeardownReceipt}, pramin, pte, rm::Session, tlb, Clock, Error, Mmio};
 
 const PAGE: u64 = PAGE_BYTES as u64;
@@ -14,7 +14,7 @@ const RING_ENTRIES: u32 = (PAGE_BYTES / 8) as u32;
 const EVENT_BUDGET: u32 = 16;
 
 pub struct Config {
-    pub vram: Range<u64>,
+    pub vram: CopyVramReservation,
     pub vaspace: u32,
     pub channel: HostChannelReservation,
     pub runqueue: u8,
@@ -45,6 +45,7 @@ pub struct Probe<'a> {
     dma: ManuallyDrop<SmokeDma<'a>>,
     channel: CopyLifecycle<()>,
     userd: CopyUserd,
+    vram: CopyVramReservation,
     vas: ExternalVas,
 }
 
@@ -60,6 +61,7 @@ pub struct Prepared<'a> {
 /// Its VAS and backing remain owned until the caller verifies teardown.
 pub struct Retired<'a> {
     _dma: ManuallyDrop<SmokeDma<'a>>,
+    _vram: CopyVramReservation,
     vas: ExternalVas,
     pub channel_close: CloseReceipt,
 }
@@ -112,7 +114,7 @@ impl<'a> Prepared<'a> {
         self.probe.request_stop(session, io, clock)?;
         // SAFETY: Prepared never published a GPFIFO entry or a doorbell.
         let channel_close = unsafe { self.probe.channel.close_empty(session, io, clock) }?;
-        Ok(Retired { _dma: self.probe.dma, vas: self.probe.vas, channel_close })
+        Ok(Retired { _dma: self.probe.dma, _vram: self.probe.vram, vas: self.probe.vas, channel_close })
     }
 }
 
@@ -146,8 +148,7 @@ impl Probe<'_> {
 /// must have hardware evidence for C56F/C7B5, runqueue and method buffer size.
 /// The channel reservation and its firmware-reported copy route must belong
 /// to this exclusive host epoch. Reserve both RM handles and keep the entire
-/// private USERD page pinned. The backing must remain
-/// pinned and unavailable for reuse even if any operation returns an error.
+/// backing pinned and unavailable for reuse even if any operation returns an error.
 /// This function cannot attest DMA quiescence. Do not rerun after uncertainty.
 pub unsafe fn prepare<'a>(
     session: &mut Session<'_, '_>, io: &mut impl Mmio, clock: &mut impl Clock,
@@ -155,10 +156,7 @@ pub unsafe fn prepare<'a>(
 ) -> Result<Prepared<'a>, Failure> {
     let failure = |stage| move |error| Failure { stage, error };
     let dma = ManuallyDrop::new(dma);
-    if config.vram.end.checked_sub(config.vram.start) != Some(COPY_BATCH_BYTES) {
-        return Err(failure(Stage::Layout)(Error::Gsp("invalid copy VRAM batch")));
-    }
-    let base = config.vram.start;
+    let base = config.vram.extent().addr;
     let pages = |index: u64| base + index * PAGE..base + (index + 1) * PAGE;
     let window = dma.page_va(Page::Source);
     let ring = dma.page_va(Page::Ring);
@@ -203,7 +201,7 @@ pub unsafe fn prepare<'a>(
     if !fault_free_snapshot(session, io, clock).map_err(failure(Stage::Ring))? {
         return Err(failure(Stage::Ring)(Error::Gsp("GSP event backlog after copy channel setup")));
     }
-    Ok(Prepared { probe: Probe { dma, channel, userd, vas }, token, bounce })
+    Ok(Prepared { probe: Probe { dma, channel, userd, vram: config.vram, vas }, token, bounce })
 }
 
 /// Prepare and immediately submit the two 64-byte copies and a fence.

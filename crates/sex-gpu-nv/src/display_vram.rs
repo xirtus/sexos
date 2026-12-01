@@ -2,7 +2,7 @@
 //! Private display and copy allocations in one GPU ownership epoch. The service
 //! must retain one owner until confirmed hardware teardown/reset, and serialize
 //! other VRAM allocations with it. Explicit staging methods use PRAMIN.
-use crate::layout::Range;
+use crate::{boot::Report, head_state::HeadModes, layout::Range};
 use crate::rm::StaticInfo;
 use crate::Error;
 
@@ -61,6 +61,15 @@ impl LinearScanout {
 
 /// Service-owned slot. A successful reservation stays occupied when callers
 /// drop their borrow or a subsequent registration RPC fails.
+#[derive(Debug)]
+pub struct CopyVramReservation {
+    extent: Range,
+}
+
+impl CopyVramReservation {
+    pub fn extent(&self) -> Range { self.extent }
+}
+
 #[derive(Debug, Default)]
 pub struct DisplayVram {
     instance: Option<DisplayInstance>,
@@ -106,6 +115,33 @@ impl DisplayVram {
         let extent = find_extent(info, limit, live, &self.reservations(), COPY_BATCH_BYTES, 4096)?;
         self.copy_batch = Some(extent);
         Ok(extent)
+    }
+
+    /// Reserve a batch from the host VRAM pool described by Nouveau's R535
+    /// static FB region import and framebuffer allocator. The boot console
+    /// proof and head snapshot qualify the headless path only.
+    ///
+    /// # Safety
+    /// Use the sole host VRAM allocator for this GA104/R535 epoch. Correlate
+    /// the kernel's complete boot framebuffer aperture proof, the RM info,
+    /// and the head sample to the same lease. Keep display state stable and
+    /// supply exact local ranges for any other inherited allocations. An
+    /// empty list requires independent evidence that none exist. Retain the
+    /// allocator and reservation through uncertain or incomplete teardown.
+    pub unsafe fn reserve_headless_copy_batch(
+        &mut self, info: &StaticInfo, report: &Report, boot_framebuffers_disjoint: Option<bool>,
+        heads: HeadModes, inherited: &[Range],
+    ) -> Result<CopyVramReservation, Error> {
+        if report.chipset != 0x174 || !report.init_done || report.fb_size != info.fb_length
+            || report.layout.non_wpr_heap.size == 0
+            || boot_framebuffers_disjoint != Some(true)
+            || heads.ip_version >> 16 != 0x0401 || heads.present == 0 || heads.present & !0xf != 0
+            || heads.sleep != heads.present || heads.snooze != 0 || heads.awake != 0
+        {
+            return Err(Error::Gsp("unqualified headless GA104 VRAM ownership"));
+        }
+        let extent = self.reserve_copy_batch(info, report.layout.non_wpr_heap.addr, Some(inherited))?;
+        Ok(CopyVramReservation { extent })
     }
 
     /// Reserve one linear XRGB8888 surface in the same VRAM heap as the

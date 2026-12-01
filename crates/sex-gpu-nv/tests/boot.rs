@@ -1458,6 +1458,23 @@ fn empty_channel_close_preserves_pins_and_stops_at_the_first_failure() {
     }
 }
 
+fn reserve_mock_copy_vram(
+    owner: &mut sex_gpu_nv::display_vram::DisplayVram, session: &mut rm::Session<'_, '_>,
+    sim: &mut Sim, time: &mut impl Clock, report: &boot::Report,
+) -> sex_gpu_nv::display_vram::CopyVramReservation {
+    let info = session.static_info(sim, time).unwrap();
+    let display = session.display_static_info(sim, time, &info).unwrap();
+    sim.regs.insert(0x610060, 0xf);
+    sim.regs.insert(0x610074, 4);
+    let heads = session.ga104_head_modes(sim, time, Chip::decode(report.boot0).unwrap(), &info, &display).unwrap();
+    // The simulated kernel has a disjoint boot framebuffer. The simulated
+    // inherited firmware pool owns the first 24 MiB of local memory.
+    let inherited = [sex_gpu_nv::layout::Range { addr: 0, size: 0x1800000 }];
+    let vram = unsafe { owner.reserve_headless_copy_batch(&info, report, Some(true), heads, &inherited) }.unwrap();
+    assert_eq!(vram.extent().addr, 0x1800000);
+    vram
+}
+
 fn mock_copy_route(sim: &mut Sim, index: u32, base: u32) -> sex_gpu_nv::fifo::CopyRoute {
     let route = sex_gpu_nv::fifo::CopyRoute {
         index, descriptor: 0x793ceb00 + index, runlist: index - 1, runlist_base: base,
@@ -1505,8 +1522,9 @@ fn rm_can_reject_a_host_reserved_channel_without_any_bind_or_publish() {
         let route = mock_copy_route(sim, 2, 0xc00400);
         let chip = Chip::decode(0xb74000a1).unwrap();
         let mut host = unsafe { HostCopyChannels::new() };
+        let mut owner = sex_gpu_nv::display_vram::DisplayVram::default();
         let config = copy_probe::Config {
-            vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
+            vram: reserve_mock_copy_vram(&mut owner, &mut session, sim, time, &report), vaspace: 0x90fe0000,
             channel: host.reserve(sim, chip, &route, 10).unwrap(),
             runqueue: 1, copy_object: 0x7777,
         };
@@ -1533,8 +1551,9 @@ fn prepared_retirement_keeps_the_vas_until_explicit_teardown() {
         let (dma, _) = SmokeDma::reserve(tail, 0x1234, 0x400000).unwrap();
         let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
         session.open_device(sim, time).unwrap();
+        let mut owner = sex_gpu_nv::display_vram::DisplayVram::default();
         let config = copy_probe::Config {
-            vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
+            vram: reserve_mock_copy_vram(&mut owner, &mut session, sim, time, &report), vaspace: 0x90fe0000,
             channel: reserve_mock_copy_channel(sim), runqueue: 1, copy_object: 0x7777,
         };
         let mut images = [[0; 4096]; 5];
@@ -1567,8 +1586,9 @@ fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
         sim.copy_dma = Some(bus);
         let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
         session.open_device(sim, time).unwrap();
+        let mut owner = sex_gpu_nv::display_vram::DisplayVram::default();
         let config = copy_probe::Config {
-            vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
+            vram: reserve_mock_copy_vram(&mut owner, &mut session, sim, time, &report), vaspace: 0x90fe0000,
             channel: reserve_mock_copy_channel(sim), runqueue: 1, copy_object: 0x7777,
         };
         let mut images = [[0; 4096]; 5];
@@ -1593,8 +1613,9 @@ fn copy_probe_requires_consumed_fifo_entry_even_with_matching_fence_and_bytes() 
         let (dma, _) = SmokeDma::reserve(tail, 0x1234, 0x400000).unwrap();
         let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
         session.open_device(sim, time).unwrap();
+        let mut owner = sex_gpu_nv::display_vram::DisplayVram::default();
         let config = copy_probe::Config {
-            vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
+            vram: reserve_mock_copy_vram(&mut owner, &mut session, sim, time, &report), vaspace: 0x90fe0000,
             channel: reserve_mock_copy_channel(sim), runqueue: 1, copy_object: 0x7777,
         };
         let mut images = [[0; 4096]; 5];
@@ -1623,8 +1644,9 @@ fn refuses_work_after_a_fault_between_channel_setup_and_submission() {
         let (dma, _) = SmokeDma::reserve(tail, 0x1234, 0x400000).unwrap();
         let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
         session.open_device(sim, time).unwrap();
+        let mut owner = sex_gpu_nv::display_vram::DisplayVram::default();
         let config = copy_probe::Config {
-            vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
+            vram: reserve_mock_copy_vram(&mut owner, &mut session, sim, time, &report), vaspace: 0x90fe0000,
             channel: reserve_mock_copy_channel(sim), runqueue: 1, copy_object: 0x7777,
         };
         let mut images = [[0; 4096]; 5];
@@ -1653,8 +1675,9 @@ fn copy_probe_keeps_an_absent_fence_pending_and_refuses_a_bad_publication() {
             let (dma, _) = SmokeDma::reserve(tail, 0x1234, 0x400000).unwrap();
             let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
             session.open_device(sim, time).unwrap();
+            let mut owner = sex_gpu_nv::display_vram::DisplayVram::default();
             let config = copy_probe::Config {
-                vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
+                vram: reserve_mock_copy_vram(&mut owner, &mut session, sim, time, &report), vaspace: 0x90fe0000,
                 channel: reserve_mock_copy_channel(sim), runqueue: 1, copy_object: 0x7777,
             };
             let mut images = [[0; 4096]; 5];
