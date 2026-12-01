@@ -29,6 +29,49 @@ KEY = Path.home() / 'sexos-release-key/release.key'
 PUSHFILE_MAX = 16 * 1024 * 1024
 
 
+class ReleaseHandler(http.server.SimpleHTTPRequestHandler):
+    """Serve Spindle's open-ended byte range when a transfer resumes."""
+
+    def send_head(self):
+        request = re.fullmatch(r'bytes=([0-9]{1,20})-', self.headers.get('Range', ''))
+        path = self.translate_path(self.path)
+        if request is None or not os.path.isfile(path):
+            return super().send_head()
+        try:
+            stream = open(path, 'rb')
+        except OSError:
+            self.send_error(404, 'File not found')
+            return None
+        try:
+            info = os.fstat(stream.fileno())
+            start, size = int(request[1]), info.st_size
+            if start >= size:
+                stream.close()
+                self.send_response(416)
+                self.send_header('Content-Range', f'bytes */{size}')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return None
+            stream.seek(start)
+            self.send_response(206)
+            self.send_header('Content-Type', self.guess_type(path))
+            self.send_header('Content-Range', f'bytes {start}-{size - 1}/{size}')
+            self.send_header('Content-Length', str(size - start))
+            self.send_header('Last-Modified', self.date_time_string(info.st_mtime))
+            self.end_headers()
+            return stream
+        except BaseException:
+            stream.close()
+            raise
+
+    def copyfile(self, source, outputfile):
+        try:
+            super().copyfile(source, outputfile)
+        except (BrokenPipeError, ConnectionResetError):
+            # The client can request the remaining bytes on a new connection.
+            pass
+
+
 def sh(*cmd, **kw):
     return subprocess.run(cmd, check=True, capture_output=True, text=True, **kw).stdout
 
@@ -168,7 +211,7 @@ def main():
     if a.fetch_programs:
         (ota / 'programs').symlink_to(work / 'iso_root/programs', target_is_directory=True)
     if not a.skip_update or a.nvidia or a.fetch_programs:
-        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(ota))
+        handler = functools.partial(ReleaseHandler, directory=str(ota))
         server = http.server.ThreadingHTTPServer(('0.0.0.0', a.port), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
     if not a.skip_update:
