@@ -20,6 +20,7 @@ fn eval_result(_: &Aml, node: &AmlName, method: &str, _: Vec<()>) -> Result<Opti
         _ => panic!("unexpected AML method"),
     }
 }
+fn wake_error(_: &Aml, error: &str) { serial_println!("[gpu.wake] aml_error={:?}", error); }
 include!(env!("DGPU_WAKE_AML_SOURCE"));
 
 #[test]

@@ -102,3 +102,25 @@ fn independent_evaluation_after_nested_error_returns_its_own_value() {
     let result = aml.evaluate(AmlName::from_str("\\GOOD").unwrap(), vec![]).unwrap();
     assert_eq!(result.as_integer(), Ok(0x77));
 }
+
+#[test]
+fn logical_error_identifies_nested_method_and_both_operand_byte_ranges() {
+    use acpi::aml::object::ObjectType::{Integer, Uninitialized};
+    let aml = interpreter_with(include_bytes!("fixtures/nested_failure.aml"));
+    let indexed_element: &[u8] = &[0x83, 0x88, b'P', b'K', b'G', b'0', 1, 0];
+    for (entry, failing, lhs, lhs_type, rhs, rhs_type) in [
+        ("\\OUTR", "\\FAIL", indexed_element, Uninitialized, &[0][..], Integer),
+        ("\\RIGH", "\\RIGH", &b"PICK"[..], Integer, indexed_element, Uninitialized),
+    ] {
+        let error = aml.evaluate(AmlName::from_str(entry).unwrap(), vec![]).unwrap_err();
+        let AmlError::UninitializedLogicalOperand { method, opcode, left, right, end } = error else {
+            panic!("unexpected error {error:?}");
+        };
+        assert_eq!(method, AmlName::from_str(failing).unwrap());
+        let object = aml.namespace.lock().get(method).unwrap();
+        let Object::Method { code, .. } = &*object else { panic!("expected method") };
+        assert_eq!(&code[opcode..left.0], &[0x93]); // LEqual
+        assert_eq!((left.1, &code[left.0..right.0]), (lhs_type, lhs));
+        assert_eq!((right.1, &code[right.0..end]), (rhs_type, rhs));
+    }
+}
