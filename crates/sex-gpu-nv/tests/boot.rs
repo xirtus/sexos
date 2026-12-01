@@ -225,7 +225,9 @@ impl Sim {
                     rm::NV20_SUBDEVICE_0 => 0,
                     rm::FERMI_VASPACE_A => {
                         assert_eq!(class, 0x90f1);
-                        assert_eq!(&body[rm::ALLOC_HDR..], &[0; 48]);
+                        let mut params = [0; 48];
+                        if (0x90fe_0000..=0x90fe_0002).contains(&object) { params[4] = 8; }
+                        assert_eq!(&body[rm::ALLOC_HDR..], &params);
                         if !self.objects.contains(&(parent, rm::NV01_DEVICE_0)) { 0x1e }
                         else if self.objects.iter().any(|o| o.0 == object) { 0x35 }
                         else { 0 }
@@ -240,6 +242,30 @@ impl Sim {
             rm::FN_GSP_RM_CONTROL => {
                 let (object, cmd) = (r32(&body, 4), r32(&body, 8));
                 // Stand-in handles for the token control only. No channel is allocated.
+                if cmd == 0x801813 || cmd == 0x801814 {
+                    assert_eq!((r32(&body, 0), object), (rm::CLIENT, rm::DEVICE));
+                    let p = &body[rm::CONTROL_HDR..];
+                    assert_eq!(p.len(), r32(&body, 16) as usize);
+                    let va = if cmd == 0x801813 {
+                        assert_eq!(p.len(), 32);
+                        assert_eq!(r64(p, 0), 0x123456000);
+                        assert_eq!(r32(p, 8), 4);
+                        let coh = r32(p,16) == 0x90fe0002;
+                        assert_eq!(r32(p, 12), if coh {9} else {0});
+                        assert_eq!(r32(p, 20), 0);
+                        assert_eq!(r32(p, 24), u32::from(coh));
+                        assert_eq!(r32(p, 28), if coh {u32::MAX} else {0});
+                        r32(p, 16)
+                    } else {
+                        assert_eq!(p.len(), 8);
+                        assert_eq!(r32(p, 4), u32::from(r32(p,0)==0x90fe0002));
+                        r32(p, 0)
+                    };
+                    assert!(self.objects.contains(&(va, 0x90f1)));
+                    if va == 0x90fe0001 { w32(&mut body, 16, 0); }
+                    self.gsp_send(function, &body);
+                    return;
+                }
                 if cmd == rm::CTRL_GPFIFO_GET_WORK_SUBMIT_TOKEN {
                     assert_eq!(r32(&body, 0), rm::CLIENT);
                     assert_eq!((body.len(), r32(&body, 16), r32(&body, 24)), (28, 4, 0));
@@ -539,4 +565,40 @@ fn allocates_empty_va_space_under_device() {
     });
     result.unwrap();
     assert_eq!(sim.calls, [103, 103, 103, 103, 103, 103, 10]);
+}
+
+#[test]
+fn external_vram_root_attach_detach_and_uncertain_reply() {
+    let (result, sim, _, _) = run_then(0, false, true, |sim,time,mem,report| {
+        use sex_gpu_nv::external_vas::ExternalVas;
+        let mut s = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+        s.open_device(sim,time).unwrap();
+        // This test owns all mock objects. The virtual device executes no DMA.
+        unsafe {
+            assert!(ExternalVas::new(2, 4096..8191).is_none());
+            assert!(ExternalVas::new(rm::DEVICE, 4096..8192).is_none());
+            assert!(ExternalVas::coherent_sysmem(2, 0..4096).is_none());
+            for handle in [0x90fe0000, 0x90fe0001, 0x90fe0002] {
+                let page = 0x123456000..0x123457000;
+                let mut v = if handle == 0x90fe0002 { ExternalVas::coherent_sysmem(handle,page) }
+                            else { ExternalVas::new(handle,page) }.unwrap();
+                assert!(v.attach(&mut s,sim,time).is_err());
+                v.allocate(&mut s,sim,time).unwrap();
+                assert!(v.detach(&mut s,sim,time).is_err());
+                if handle != 0x90fe0001 {
+                    v.attach(&mut s,sim,time).unwrap();
+                    assert!(v.attach(&mut s,sim,time).is_err());
+                    v.detach(&mut s,sim,time).unwrap();
+                    assert!(v.detach(&mut s,sim,time).is_err());
+                    s.free(sim,time,rm::CLIENT,handle).unwrap();
+                } else {
+                    assert!(v.attach(&mut s,sim,time).is_err());
+                    assert!(v.attach(&mut s,sim,time).is_err());
+                    assert!(v.detach(&mut s,sim,time).is_err());
+                }
+            }
+        }
+    });
+    result.unwrap();
+    assert_eq!(sim.calls, [103,103,103,103,76,76,10,103,76,103,76,76,10]);
 }
