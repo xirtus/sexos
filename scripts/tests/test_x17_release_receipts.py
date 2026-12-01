@@ -8,9 +8,32 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 receipts = runpy.run_path(str(ROOT / 'tools/x17_release.py'))['spindle_receipts']
+stage_pack = receipts.__globals__['stage_nvidia_pack']
 
 
 class ReleaseReceiptTests(unittest.TestCase):
+    def test_reuses_matching_pack_and_checks_new_pack_before_replacing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = Path(tmp) / 'NVGSP.PAK'
+            pack.write_bytes(b'hello')
+            expected = (5, 0xa430d84680aabd0b)
+            calls = []
+            checksums = [expected, None, (5, 0), None, expected]
+            with patch.dict(stage_pack.__globals__, {
+                'spindle_file_sum': lambda path, **kwargs: checksums.pop(0),
+                'fetch_exact': lambda *args: calls.append(('fetch', *args)),
+                'replace_staged': lambda *args: calls.append(('move', *args)),
+                'uuid4': lambda: SimpleNamespace(hex='0' * 32),
+            }):
+                stage_pack('127.0.0.1', 80, pack)
+                self.assertEqual(calls, [])
+                with self.assertRaisesRegex(RuntimeError, 'checksum does not match'):
+                    stage_pack('127.0.0.1', 80, pack)
+                self.assertEqual([call[0] for call in calls], ['fetch'])
+                stage_pack('127.0.0.1', 80, pack)
+                self.assertEqual([call[0] for call in calls], ['fetch', 'fetch', 'move'])
+                self.assertEqual(calls[-1][-1], '/NVGSP.PAK')
+
     def test_same_boot_replay_completes_without_resending(self):
         self.check_replay(42, 'Saved 123 bytes')
 

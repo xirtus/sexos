@@ -122,8 +122,8 @@ def bridge(method, params, timeout=900):
         return {'ok': False, 'error': r.stdout + r.stderr}
 
 
-def spindle_receipts(command, timeout):
-    """Follow a unique command's exact echo across reconnects of the same boot."""
+def spindle_receipts(command, timeout, *, replay=True):
+    """Read an exact command echo, optionally following same-boot reconnects."""
     current = state()
     session = current.get('session')
     if not current.get('connected') or not session:
@@ -146,8 +146,8 @@ def spindle_receipts(command, timeout):
                 receipts.seek(cursor)
                 new_session = session_name()
                 if new_session and new_session != session:
-                    if boot is None:
-                        raise RuntimeError('Spindle reconnected before the fetch receipt')
+                    if not replay or boot is None:
+                        raise RuntimeError('Spindle reconnected before the receipt')
                     with (logs / new_session).open('rb') as replay:
                         new_boot = boot_line.search(replay.read(8192))
                     if new_boot is not None:
@@ -169,11 +169,8 @@ def spindle_receipts(command, timeout):
     raise RuntimeError('timed out waiting for the Spindle receipt')
 
 
-def fetch_program(host, port, program, timeout=300):
-    destination = f'/bin/{program.name}'
-    staging = f'/bin/.sexos-ota-{program.name}-{uuid4().hex[:12]}'
-    command = f'fetch http://{host}:{port}/programs/{quote(program.name)} {staging}'
-    expected = program.stat().st_size
+def fetch_exact(url, staging, expected, timeout):
+    command = f'fetch {url} {staging}'
     for line in spindle_receipts(command, timeout):
         if line.startswith(('remote> fetch ', 'spindle> fetch ', 'remote> pkg ', 'spindle> pkg ')):
             raise RuntimeError('another Spindle download command appeared before the receipt')
@@ -185,12 +182,57 @@ def fetch_program(host, port, program, timeout=300):
             received = int(match[1])
             if received != expected:
                 raise RuntimeError(f'expected {expected} bytes, received {received}')
-            break
+            return
+
+
+def replace_staged(staging, destination):
     for line in spindle_receipts(f'mv {staging} {destination}', 30):
         if line == 'ok':
             return
         if line:
             raise RuntimeError(line)
+
+
+def fetch_program(host, port, program, timeout=300):
+    destination = f'/bin/{program.name}'
+    staging = f'/bin/.sexos-ota-{program.name}-{uuid4().hex[:12]}'
+    fetch_exact(f'http://{host}:{port}/programs/{quote(program.name)}',
+                staging, program.stat().st_size, timeout)
+    replace_staged(staging, destination)
+
+
+def local_file_sum(path):
+    size = 0
+    checksum = 0xcbf29ce484222325
+    with path.open('rb') as stream:
+        while chunk := stream.read(1024 * 1024):
+            size += len(chunk)
+            for byte in chunk:
+                checksum = ((checksum ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+    return size, checksum
+
+
+def spindle_file_sum(path, *, replay=False):
+    # Only a unique staging path can distinguish its echo across reconnects.
+    for line in spindle_receipts(f'sum {path}', 180, replay=replay):
+        if match := re.fullmatch(r'(\d+) bytes, fnv ([0-9a-fA-F]{16})', line):
+            return int(match[1]), int(match[2], 16)
+        if line:
+            return None
+
+
+def stage_nvidia_pack(host, port, pack):
+    destination = '/NVGSP.PAK'
+    expected = local_file_sum(pack)
+    if spindle_file_sum(destination) == expected:
+        print(f'[release] verified the existing GSP pack in the x17 store ({expected[0]} bytes)',
+              flush=True)
+        return
+    staging = f'/.sexos-ota-nvgsp-{uuid4().hex[:12]}'
+    fetch_exact(f'http://{host}:{port}/NVGSP.PAK', staging, expected[0], 1800)
+    if spindle_file_sum(staging, replay=True) != expected:
+        raise RuntimeError('the downloaded GSP pack checksum does not match')
+    replace_staged(staging, destination)
 
 
 def main():
@@ -294,6 +336,7 @@ def finish(a, server, work):
     """The NVIDIA run when asked (it still needs the server and the pack), then clean up."""
     try:
         if a.nvidia:
+            a.nvidia_pack = work / 'ota/NVGSP.PAK'
             nvidia_receipt(a)
     finally:
         if server:
@@ -308,11 +351,10 @@ def nvidia_receipt(a):
     """The GSP pack onto the x17's EFI system partition (served by this script's HTTP server,
     still up), then one start of the NVIDIA GPU entry (Files puts the usual default back as
     it starts), then every [nvidia.*] / [sexgpu-nv.*] line of that start."""
-    since = len(log_text())
-    tether('send', f'fetch http://{a.host}:{a.port}/NVGSP.PAK /NVGSP.PAK')
-    m = wait_log(r'Saved \d+ bytes|fetch[^\n]*(?:fail|refus|error)[^\n]*', since, 1800)
-    if not m or not m[0].startswith('Saved'):
-        sys.exit(f'[release] nvidia: pack download: {m[0] if m else "no answer in 30 minutes"}')
+    try:
+        stage_nvidia_pack(a.host, a.port, a.nvidia_pack)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        sys.exit(f'[release] nvidia: pack staging: {error}')
     since = len(log_text())
     tether('send', 'firmware nvidia')
     m = wait_log(r'Firmware copied to[^\n]*|Not copied[^\n]*', since, 300)
