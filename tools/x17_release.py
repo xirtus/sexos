@@ -132,7 +132,18 @@ def spindle_receipts(command, timeout, *, replay=True):
     boot_line = re.compile(rb'^\[boot\.kernel_entry\] tsc=\d+\r?\n', re.M)
     receipts = (logs / session).open('rb')
     try:
-        boot = boot_line.search(receipts.read(8192))
+        ready_deadline = time.monotonic() + min(timeout, 60)
+        while time.monotonic() < ready_deadline:
+            transcript = receipts.read()
+            if b'\n--- spindle ---\n' in transcript:
+                break
+            if session_name() != session:
+                raise RuntimeError('Spindle reconnected before the command was sent')
+            receipts.seek(0)
+            time.sleep(0.2)
+        else:
+            raise RuntimeError('Spindle boot log did not finish before the command')
+        boot = boot_line.search(transcript[:8192])
         receipts.seek(0, 2)
         sent = tether('send', command, '--wait', '0')
         if sent.returncode:
@@ -253,9 +264,17 @@ def main():
                    help='use Spindle HTTP fetch for /bin instead of bridge or push-file')
     p.add_argument('--nvidia', action='store_true',
                    help='afterwards put the GSP pack on the ESP (firmware nvidia), start the "SexOS with NVIDIA GPU" entry once and print its receipt')
+    p.add_argument('--nvidia-first', action='store_true',
+                   help='collect the NVIDIA receipt after the signed boot, before refreshing the apps')
     a = p.parse_args()
     if a.no_programs and a.fetch_programs:
         p.error('--no-programs and --fetch-programs are mutually exclusive')
+    if a.nvidia_first and (not a.nvidia or a.no_programs):
+        p.error('--nvidia-first requires --nvidia and an app refresh')
+    if a.nvidia_first and a.skip_update:
+        accepted = rf'^\[files\.update\.healthy\] slot=\w trial=None version={a.version}\b'
+        if not state().get('connected') or not re.search(accepted, log_text(), re.M):
+            p.error('--nvidia-first with --skip-update requires the accepted signed version on Tether')
 
     work = Path(tempfile.mkdtemp(prefix='x17-release-'))
     print(f'[release] work dir {work}', flush=True)
@@ -271,6 +290,7 @@ def main():
     shutil.copyfile(image, ota / 'sexos-boot.img')
     if a.nvidia:
         shutil.copyfile(work / 'iso_root/firmware/NVGSP.PAK', ota / 'NVGSP.PAK')
+        a.nvidia_pack = ota / 'NVGSP.PAK'
     print('[release] ' + (ota / 'sexos-update.txt').read_text().replace('\n', ' '), flush=True)
 
     server = None
@@ -299,6 +319,13 @@ def main():
             sys.exit('[release] version did not come up healthy within 15 minutes; the next start falls back by itself')
         print(f'[release] version {a.version} is running and accepted', flush=True)
 
+    if a.nvidia_first:
+        try:
+            nvidia_receipt(a)
+        except BaseException:
+            finish(a, server, work)
+            raise
+        print('[release] NVIDIA boot sampled; continuing the app refresh', flush=True)
     if a.no_programs:
         print('[release] done: boot slot only (--no-programs)', flush=True)
         finish(a, server, work)
@@ -340,8 +367,7 @@ def main():
 def finish(a, server, work):
     """The NVIDIA run when asked (it still needs the server and the pack), then clean up."""
     try:
-        if a.nvidia:
-            a.nvidia_pack = work / 'ota/NVGSP.PAK'
+        if a.nvidia and not a.nvidia_first:
             nvidia_receipt(a)
     finally:
         if server:

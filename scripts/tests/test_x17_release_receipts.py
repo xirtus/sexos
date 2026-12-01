@@ -47,13 +47,14 @@ class ReleaseReceiptTests(unittest.TestCase):
             tether_root = Path(tmp)
             logs = tether_root / 'logs'
             logs.mkdir()
-            (logs / 'first.log').write_text('[boot.kernel_entry] tsc=42\n')
+            (logs / 'first.log').write_text('[boot.kernel_entry] tsc=42\n--- spindle ---\n')
             calls = []
 
             def send(*args):
                 calls.append(args)
                 (logs / 'second.log').write_text(
                     f'[boot.kernel_entry] tsc={second_tsc}\n'
+                    '--- spindle ---\n'
                     'remote> fetch unrelated /bin/other\n'
                     'Saved 456 bytes\n'
                     f'remote> {command}\n'
@@ -73,3 +74,20 @@ class ReleaseReceiptTests(unittest.TestCase):
                 finally:
                     reader.close()
                     self.assertEqual(calls, [('send', command, '--wait', '0')])
+
+    def test_incomplete_boot_transcript_never_sends_a_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tether_root = Path(tmp)
+            logs = tether_root / 'logs'
+            logs.mkdir()
+            (logs / 'short.log').write_text('[boot.kernel_entry] tsc=42\n')
+            calls = []
+            with patch.dict(receipts.__globals__, {
+                'TETHER': tether_root,
+                'state': lambda: {'connected': True, 'session': 'short.log'},
+                'session_name': lambda: 'new.log',
+                'tether': lambda *args: calls.append(args),
+            }):
+                with self.assertRaisesRegex(RuntimeError, 'before the command was sent'):
+                    next(receipts('mv staging installed', 1))
+            self.assertEqual(calls, [])
