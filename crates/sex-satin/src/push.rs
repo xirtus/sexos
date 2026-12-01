@@ -196,8 +196,33 @@ pub fn release_semaphore(p: &mut Push, addr: u64, payload: u32) -> Result<(), Er
     p.inc(SUBC_COMPUTE, method::SET_REPORT_SEMAPHORE_A, &[(addr >> 32) as u32, addr as u32, payload, d])
 }
 
+const CE_VA_LIMIT: u64 = 1 << 49;
+const CE_FLUSH_ENABLE: u32 = 1 << 2;
 const CE_RELEASE_ONE_WORD: u32 = 1 << 3;
-const CE_COPY_WITH_FLUSH: u32 = 2 | (1 << 2) | (1 << 7) | (1 << 8);
+const CE_DISABLE_PLC: u32 = 1 << 26;
+const CE_COPY_WITH_FLUSH: u32 = 2 | CE_FLUSH_ENABLE | (1 << 7) | (1 << 8);
+
+/// Encode the terminal AMPERE_DMA_COPY_B tracking semaphore used by NVIDIA R535 UVM.
+/// Append it after the copy methods on the same bound copy subchannel. The caller
+/// supplies a separate, aligned coherent GPU VA initialized to a different value
+/// and keeps the mapping live until teardown is verified.
+pub fn copy_terminal_sys_fence(fence: u64, payload: u32) -> Option<[u32; 6]> {
+    if fence > CE_VA_LIMIT - 4 || fence % 4 != 0 {
+        return None;
+    }
+
+    // R535 535.113.01 uvm_volta_ce.c releases a one-word semaphore with
+    // DATA_TRANSFER_TYPE=NONE and FLUSH_TYPE=SYS (both zero). Its C7B5
+    // plc_mode implementation in uvm_ampere_ce.c adds DISABLE_PLC.
+    Some([
+        header(SEC_OP_INC_METHOD, SUBC_COPY, 0x0240, 3),
+        (fence >> 32) as u32,
+        fence as u32,
+        payload,
+        header(SEC_OP_INC_METHOD, SUBC_COPY, 0x0300, 1),
+        CE_FLUSH_ENABLE | CE_RELEASE_ONE_WORD | CE_DISABLE_PLC,
+    ])
+}
 
 fn copy_ranges_overlap(a: u64, a_len: u64, b: u64, b_len: u64) -> bool {
     a < b + b_len && b < a + a_len
@@ -208,10 +233,9 @@ fn copy_ranges_overlap(a: u64, a_len: u64, b: u64, b_len: u64) -> bool {
 /// mappings and keeps them live until the one-word completion semaphore is observed.
 /// Method offsets and bit fields follow NVIDIA's clc7b5.h.
 pub fn copy_linear(src: u64, dst: u64, bytes: u32, fence: u64, payload: u32) -> Option<[u32; 13]> {
-    const VA_LIMIT: u64 = 1 << 49;
     let bytes64 = u64::from(bytes);
-    if bytes == 0 || src > VA_LIMIT - bytes64 || dst > VA_LIMIT - bytes64
-        || fence > VA_LIMIT - 4 || fence % 4 != 0 {
+    if bytes == 0 || src > CE_VA_LIMIT - bytes64 || dst > CE_VA_LIMIT - bytes64
+        || fence > CE_VA_LIMIT - 4 || fence % 4 != 0 {
         return None;
     }
     // Do not alias the transfer or overwrite its own completion semaphore.

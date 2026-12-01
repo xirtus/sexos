@@ -139,6 +139,23 @@ fn copy_engine_linear_packet_and_fence() {
 }
 
 #[test]
+fn copy_engine_r535_terminal_sys_fence() {
+    assert_eq!(
+        push::copy_terminal_sys_fence(0x1_2345_89ab_cdec, 0x1234_abcd),
+        Some([
+            0x2003_8090, 0x1_2345, 0x89ab_cdec, 0x1234_abcd,
+            0x2001_80c0, 0x0400_000c,
+        ]),
+    );
+
+    let limit = 1u64 << 49;
+    assert!(push::copy_terminal_sys_fence(limit - 4, 1).is_some());
+    for fence in [limit - 3, limit, u64::MAX, 0x1002] {
+        assert_eq!(push::copy_terminal_sys_fence(fence, 1), None);
+    }
+}
+
+#[test]
 fn checked_copy_packet_submission() {
     use sex_satin::ring::{self, Channel, Ring};
 
