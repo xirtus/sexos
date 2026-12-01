@@ -11,7 +11,10 @@ use super::{vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
 use super::copy_status;
 
 const COPY_TIMEOUT_MS: u64 = 2_000;
-const LABEL: &str = "[nvidia.copy.sysmem]";
+#[cfg(feature = "diagnostic-vram-roundtrip")]
+pub(super) const LABEL: &str = "[nvidia.copy.vram]";
+#[cfg(not(feature = "diagnostic-vram-roundtrip"))]
+pub(super) const LABEL: &str = "[nvidia.copy.sysmem]";
 
 fn select_route(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
@@ -40,7 +43,7 @@ fn select_route(
         let caps = match session.physical_copy_caps(bar0, clock, info, &route) {
             Ok(caps) => caps,
             Err(Error::Rm { status, .. }) => {
-                log!("[nvidia.copy.sysmem] ce={} unavailable rm_status={:#x}", route.index, status);
+                log!("{} ce={} unavailable rm_status={:#x}", LABEL, route.index, status);
                 continue;
             }
             Err(error) => return Err(error),
@@ -137,8 +140,8 @@ impl<'dma> Sweep<'dma> {
             None => vtd_guard::establish_baseline(session, bar0, LABEL)?,
         }, LABEL);
         let baseline = clock.0;
-        log!("[nvidia.copy.sysmem] vtd did={} stable_drained={} classified_zero={} quiet_ms={} unit_overflows={}",
-            baseline.domain, baseline.drained, baseline.page_zero_reads, QUIET_MS,
+        log!("{} vtd did={} stable_drained={} classified_zero={} quiet_ms={} unit_overflows={}",
+            LABEL, baseline.domain, baseline.drained, baseline.page_zero_reads, QUIET_MS,
             baseline.unit_overflows.unwrap());
 
         #[cfg(feature = "diagnostic-sysmem-sweep")]
@@ -146,6 +149,10 @@ impl<'dma> Sweep<'dma> {
         let classes = session.device_classes(bar0, &mut clock, rm::CLIENT, rm::DEVICE)?;
         if !classes.entries().contains(&0xc56f) || !classes.entries().contains(&0xc7b5) {
             return Err(Error::Gsp("R535 did not report both C56F and C7B5"));
+        }
+        #[cfg(feature = "diagnostic-vram-roundtrip")]
+        if !classes.entries().contains(&0x0040) {
+            return Err(Error::Gsp("R535 did not advertise NV01_MEMORY_LOCAL_USER"));
         }
         #[cfg(feature = "diagnostic-sysmem-sweep")]
         copy_status::route_step(n::SweepDetail::EngineRoute);
@@ -169,7 +176,10 @@ impl<'dma> Sweep<'dma> {
         for &payload_seed in payloads {
             // A later run cannot reuse any USERD key, handle or DMA prefix.
             tail = run_pass(session, bar0, &mut clock, chip, &route, &mut self.host,
-                self.next, method_bytes, tail, payload_seed)?;
+                self.next, method_bytes, tail, payload_seed,
+                #[cfg(feature = "diagnostic-vram-roundtrip")]
+                (info, report),
+            )?;
             self.next += 1;
             #[cfg(feature = "diagnostic-sysmem-sweep")]
             copy_status::pass_completed();
@@ -192,6 +202,7 @@ fn run_pass<'dma>(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
     chip: Chip, route: &CopyRoute, host: &mut HostCopyChannels, ordinal: u16, method_bytes: u32,
     tail: Dma<'dma>, seed: u8,
+    #[cfg(feature = "diagnostic-vram-roundtrip")] reports: (&StaticInfo, &Report),
 ) -> Result<Dma<'dma>, Error> {
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Prepare);
@@ -210,16 +221,38 @@ fn run_pass<'dma>(
         method_bytes, window: 0x0040_0000 + u64::from(ordinal) * sex_gpu_nv::copy_vm::WINDOW_BYTES,
     };
     check_events(session, bar0, clock)?;
-    log!("[nvidia.copy.sysmem] prepare pass={} ce={} runlist={} chid={} seed={:#x} runqueue=0 method_bytes={} tail_bytes={}",
-        ordinal, route.index, route.runlist, chid, seed, method_bytes, tail.len());
+    log!("{} prepare pass={} ce={} runlist={} chid={} seed={:#x} runqueue=0 method_bytes={} tail_bytes={}",
+        LABEL, ordinal, route.index, route.runlist, chid, seed, method_bytes, tail.len());
 
     // _start carves this exclusive coherent tail from the held BOOT DMA
     // region. Both this path and any asynchronous timeout retain the pool.
-    let (prepared, unused) = unsafe { copy_probe::prepare_coherent_seeded(session, bar0, clock, config, tail, seed) }
+    #[cfg(not(feature = "diagnostic-vram-roundtrip"))]
+    let prepared = unsafe { copy_probe::prepare_coherent_seeded(session, bar0, clock, config, tail, seed) };
+    #[cfg(feature = "diagnostic-vram-roundtrip")]
+    let prepared = {
+        use sex_gpu_nv::{display_vram::FirmwareVramExclusions, rm_vram::CopyVramAllocation};
+        let (info, report) = reports;
+        let exclusions = FirmwareVramExclusions::from_reports(info, report)?;
+        let mut allocation = CopyVramAllocation::default();
+        // SAFETY: this diagnostic runs once on a fresh exclusive RM client;
+        // the dedicated handle is unused and remains owned even on error.
+        unsafe { allocation.allocate(session, bar0, clock, info.fb_length) }?;
+        let extent = allocation.extent().ok_or(Error::Gsp("missing verified copy VRAM allocation"))?;
+        let end = extent.end();
+        if end > exclusions.ceiling || (extent.addr < exclusions.bar1_root.end() && exclusions.bar1_root.addr < end) {
+            return Err(Error::Gsp("copy VRAM allocation overlaps firmware VRAM"));
+        }
+        check_events(session, bar0, clock)?;
+        log!("{} bounce handle={:#x} addr={:#x} bytes={}", LABEL, allocation.handle(), extent.addr, extent.size);
+        // SAFETY: RM returned the exclusive local extent for this generation.
+        // The DMA tail and RM object remain held through completion or failure.
+        unsafe { copy_probe::prepare_coherent_vram_seeded(session, bar0, clock, config, tail, seed, allocation) }
+    };
+    let (prepared, unused) = prepared
         .map_err(|failure| {
             #[cfg(feature = "diagnostic-sysmem-sweep")]
             copy_status::prepare_failure(failure.stage);
-            log!("[nvidia.copy.sysmem] prepare_failed stage={:?} reason={:?}", failure.stage, failure.error);
+            log!("{} prepare_failed stage={:?} reason={:?}", LABEL, failure.stage, failure.error);
             failure.error
         })?;
     check_events(session, bar0, clock)?;
@@ -232,7 +265,7 @@ fn run_pass<'dma>(
     })?;
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Verify);
-    log!("[nvidia.copy.sysmem] submitted ce={} chid={} entries=1 bytes={}", route.index, chid, COPY_BYTES);
+    log!("{} submitted ce={} chid={} entries=1 bytes={}", LABEL, route.index, chid, COPY_BYTES);
     let start = sex_pdx::get_ticks();
     loop {
         clock.check()?;
@@ -248,9 +281,9 @@ fn run_pass<'dma>(
         clock.pause()?;
     }
     clock.check()?;
-    log!("[nvidia.copy.sysmem] fence gp_get=1 gp_put=1 value={:#x} bytes={} guards=verified",
-        copy_probe::FENCE_TOKEN, COPY_BYTES);
-    log!("[nvidia.copy.sysmem] terminal_sys_fence value={:#x}", copy_probe::TERMINAL_FENCE_TOKEN);
+    log!("{} fence gp_get=1 gp_put=1 value={:#x} bytes={} guards=verified",
+        LABEL, copy_probe::FENCE_TOKEN, COPY_BYTES);
+    log!("{} terminal_sys_fence value={:#x}", LABEL, copy_probe::TERMINAL_FENCE_TOKEN);
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Retire);
     let retired = unsafe { probe.request_completed_retirement(session, bar0, clock) }?;
@@ -260,8 +293,8 @@ fn run_pass<'dma>(
         rm::FreeReply::HeaderOnly => None,
         rm::FreeReply::Object { object, .. } => Some(object),
     };
-    log!("[nvidia.copy.sysmem] stop cmd=0xa06f0112 b_immediate=0 ack=ok copy_free={:?} channel_free={:?}",
-        object(retired.channel_close.copy_object), object(retired.channel_close.channel));
+    log!("{} stop cmd=0xa06f0112 b_immediate=0 ack=ok copy_free={:?} channel_free={:?}",
+        LABEL, object(retired.channel_close.copy_object), object(retired.channel_close.channel));
 
     // The STOP/FREE receipt is not proof of a drained PCIe fabric. Leave
     // VAS, USERD, PDB and all DMA memory held even on success.

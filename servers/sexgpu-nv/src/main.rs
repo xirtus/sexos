@@ -26,6 +26,8 @@
 
 #[cfg(all(feature = "diagnostic-vram-alloc", any(feature = "diagnostic-sysmem-copy", feature = "diagnostic-gsp-reload")))]
 compile_error!("diagnostic-vram-alloc requires an allocation-only GPU build");
+#[cfg(all(feature = "diagnostic-vram-roundtrip", any(feature = "diagnostic-sysmem-sweep", feature = "diagnostic-gsp-reload")))]
+compile_error!("diagnostic-vram-roundtrip requires one fresh copy generation");
 
 extern crate alloc;
 mod hdmi_probe;
@@ -572,11 +574,11 @@ pub extern "C" fn _start() -> ! {
                 id.vendor, id.product, bars, runtime_dma,
             );
             match result {
-                Ok(()) => log!("[nvidia.copy.sysmem] complete pool=retained vas=attached"),
-                Err(e) => log!("[nvidia.copy.sysmem] stopped reason={:?} pool=retained", e),
+                Ok(()) => log!("{} complete pool=retained vas=attached", sysmem_copy::LABEL),
+                Err(e) => log!("{} stopped reason={:?} pool=retained", sysmem_copy::LABEL, e),
             }
         } else {
-            log!("[nvidia.copy.sysmem] unavailable reason=rm_bringup_failed");
+            log!("{} unavailable reason=rm_bringup_failed", sysmem_copy::LABEL);
         }
         park()
     }
