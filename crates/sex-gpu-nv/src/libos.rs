@@ -43,6 +43,9 @@ pub fn write_rmargs(out: &mut [u8], shm_bus: u64, pte_count: u32, cmdq_off: u64,
     // transition), gpuInstance 0, profiler args: all zero.
 }
 
+/// Read the raw producer word from an offline log buffer snapshot.
+pub fn log_words(buf: &[u8]) -> u64 { crate::rd64(buf, 0).unwrap_or(0) }
+
 /// Observe the R535 logging queue's raw put pointer in coherent DMA memory.
 /// The value alone does not establish the position or size of a log record.
 pub fn log_put(buf: &Dma<'_>) -> Option<u64> {
