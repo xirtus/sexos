@@ -1206,3 +1206,29 @@ fn distinguishes_header_only_free_from_object_status() {
     });
     result.unwrap();
 }
+
+#[test]
+fn retains_first_async_fault_while_receiving_normal_replies() {
+    use rm::FaultNotice;
+    let mut rc = [0u8; 20];
+    for (i, v) in [11, 0x123, 31, 2].into_iter().enumerate() { w32(&mut rc, i*4, v); }
+    rc[16..].copy_from_slice(&[0x34,0x12,0xff,0xff]); // two bytes of C tail padding
+    for (event, body, expected) in [
+        (0x1004, &rc[..], FaultNotice::Recovery {engine:11,chid:0x123,exception:31,scope:2,partition:0x1234}),
+        (0x1004, &rc[..18], FaultNotice::Malformed {event:0x1004,bytes:18,result:0}),
+        (0x1005, &rc[..0], FaultNotice::MmuFaultQueued),
+        (0x1005, &rc[..1], FaultNotice::Malformed {event:0x1005,bytes:1,result:0}),
+    ] {
+        let (result, _, _, _) = run_then(0,false,true,|sim,time,mem,report| {
+            let mut s = rm::Session::new(mem,report.cmdq_seq,report.app_version);
+            assert_eq!(s.first_fault(),None);
+            sim.gsp_send(event,body);
+            s.free(sim,time,rm::CLIENT,10).unwrap();
+            assert_eq!(s.first_fault(),Some(expected));
+            sim.gsp_send(rpc::EV_MMU_FAULT_QUEUED,&[]);
+            s.free(sim,time,rm::CLIENT,11).unwrap();
+            assert_eq!(s.first_fault(),Some(expected));
+        });
+        result.unwrap();
+    }
+}

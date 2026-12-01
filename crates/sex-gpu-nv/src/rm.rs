@@ -52,6 +52,32 @@ pub const CTRL_GPFIFO_GET_WORK_SUBMIT_TOKEN: u32 = 0xc36f_0108;
 /// Messages are awaited this many times 10 us (nouveau allows seconds per RPC).
 pub const DEFAULT_POLLS: u32 = 200_000;
 
+/// First fault notice consumed while this session waited for replies. Its
+/// absence gives no ordering guarantee against a pending or future GPU event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultNotice {
+    /// R535 rpc_rc_triggered_v17_02. chid is the raw firmware field.
+    Recovery { engine: u32, chid: u32, exception: u32, scope: u32, partition: u16 },
+    /// R535's empty MMU notice directs the host to service the fault buffer.
+    MmuFaultQueued,
+    Malformed { event: u32, bytes: usize, result: u32 },
+}
+
+impl FaultNotice {
+    fn decode(event: u32, result: u32, body: &[u8]) -> Option<Self> {
+        match event {
+            rpc::EV_RC_TRIGGERED if result == 0 && body.len() == 20 => Some(Self::Recovery {
+                engine: rd32(body, 0)?, chid: rd32(body, 4)?, exception: rd32(body, 8)?,
+                scope: rd32(body, 12)?, partition: crate::rd16(body, 16)?,
+            }),
+            rpc::EV_MMU_FAULT_QUEUED if result == 0 && body.is_empty() => Some(Self::MmuFaultQueued),
+            rpc::EV_RC_TRIGGERED | rpc::EV_MMU_FAULT_QUEUED =>
+                Some(Self::Malformed { event, bytes: body.len(), result }),
+            _ => None,
+        }
+    }
+}
+
 /// The driver's half of the RPC channel after `GSP_INIT_DONE`.
 pub struct Session<'m, 'a> {
     mem: &'m mut Memory<'a>,
@@ -64,6 +90,7 @@ pub struct Session<'m, 'a> {
     pub polls: u32,
     /// Messages that were not the awaited reply (logs, notices, sequencer runs).
     pub other_events: u32,
+    first_fault: Option<FaultNotice>,
 }
 
 impl<'m, 'a> Session<'m, 'a> {
@@ -74,8 +101,12 @@ impl<'m, 'a> Session<'m, 'a> {
         let resume = sequencer::Resume { libos_bus: mem.libos.bus, app_version };
         let mut q = Queues::new(msgq::shared_layout());
         q.seq = cmdq_seq;
-        Session { mem, q, resume, saved: [0; 8], awaiting_reply: false, polls: DEFAULT_POLLS, other_events: 0 }
+        Session { mem, q, resume, saved: [0; 8], awaiting_reply: false, polls: DEFAULT_POLLS, other_events: 0, first_fault: None }
     }
+
+    /// This sticky record spans this Session only. No drain or health check is
+    /// implied; the production owner must preserve observations across calls.
+    pub fn first_fault(&self) -> Option<FaultNotice> { self.first_fault }
 
     /// Send `function` with `payload` and wait for GSP-RM's answer to it; returns the
     /// answer's payload. Sequencer scripts are run meanwhile, other messages skipped.
@@ -97,7 +128,11 @@ impl<'m, 'a> Session<'m, 'a> {
                     return Ok(&self.mem.scratch[half..half + msg.len]);
                 }
                 Some(msg) => {
-                    self.other_events += 1;
+                    self.other_events = self.other_events.saturating_add(1);
+                    if self.first_fault.is_none() {
+                        self.first_fault = FaultNotice::decode(msg.function, msg.result,
+                            &self.mem.scratch[half..half + msg.len]);
+                    }
                     if msg.function == rpc::EV_GSP_RUN_CPU_SEQUENCER {
                         sequencer::run(m, c, &self.mem.scratch[half..half + msg.len], &self.resume, &mut self.saved)?;
                     }
