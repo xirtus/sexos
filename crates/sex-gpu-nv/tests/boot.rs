@@ -35,6 +35,7 @@ struct Sim {
     cmd_read: u32,
     /// RM objects GSP-RM holds (handle, class) and every RPC function it answered.
     display_instance: Option<u64>,
+    edid_size: u32,
     objects: Vec<(u32, u32)>,
     calls: Vec<u32>,
 }
@@ -262,6 +263,24 @@ impl Sim {
                             assert_eq!(p, &[0; 12]);
                             w32(p, 4, 0x8000_0008);
                         }
+                        0x730245 => {
+                            assert_eq!(p.len(), 2064);
+                            assert_eq!((r32(p, 0), r32(p, 4)), (0, 8));
+                            assert!(p[8..].iter().all(|b| *b == 0));
+                            w32(p, 8, self.edid_size);
+                            let base = &mut p[16..144];
+                            base[..8].copy_from_slice(&[0, 255, 255, 255, 255, 255, 255, 0]);
+                            base[8..12].copy_from_slice(&[0x10, 0xac, 0x34, 0x12]); // DEL
+                            base[18..21].copy_from_slice(&[1, 4, 0x80]);
+                            base[57] = 0xfc;
+                            base[59..71].copy_from_slice(b"Test Monitor");
+                            base[126] = 1;
+                            base[127] = 0u8.wrapping_sub(base.iter().copied().fold(0, u8::wrapping_add));
+                            if self.edid_size == 384 { base[127] ^= 1; }
+                            let cta = &mut p[144..272];
+                            cta[..6].copy_from_slice(&[2, 3, 6, 0, 0x41, 16]); // CTA VIC 16
+                            cta[127] = 0u8.wrapping_sub(cta.iter().copied().fold(0, u8::wrapping_add));
+                        }
                         0x730250 => {
                             assert_eq!(p.len(), 72);
                             assert_eq!(r32(p, 0), 0);
@@ -368,7 +387,7 @@ fn run_then(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool, after: imp
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse, fail_booter, send_init_done, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, objects: vec![], calls: vec![],
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, objects: vec![], calls: vec![],
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -427,7 +446,7 @@ fn refuses_when_wpr2_is_already_set() {
     // Without booter_unload, a stale WPR2 fails at Step::Chip with Error::Wpr2Busy.
     let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(4));
     let f = Firmware { booter_load: &bt, booter_unload: None, bootloader: &bl, gsp: &gsp };
-    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, objects: vec![], calls: vec![] };
+    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, objects: vec![], calls: vec![] };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 4096];
     let mut z: Vec<Vec<u8>> = (0..15).map(|_| vec![]).collect();
@@ -451,7 +470,7 @@ fn unloads_stale_wpr2_and_boots() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, objects: vec![], calls: vec![],
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, objects: vec![], calls: vec![],
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     sim.regs.insert(regs::PFB_WPR2_ADDR_LO, 0x70000);
@@ -480,7 +499,7 @@ fn fails_when_booter_unload_leaves_wpr2_busy() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![],
         doorbells: 0, fwsec_fuse: 0, fail_booter: true, send_init_done: true, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, objects: vec![], calls: vec![],
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, objects: vec![], calls: vec![],
     };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -556,6 +575,18 @@ fn queries_display_common_over_the_rm_queues() {
         assert!(s.display_connected(sim, t, 8).unwrap());
         assert!(!s.display_connected(sim, t, 1 << 31).unwrap());
         assert!(s.connector_data(sim, t, 1 << 31).is_err());
+        let monitor = s.tmds_monitor(sim, t, 8).unwrap().unwrap();
+        assert_eq!((monitor.vendor_str(), monitor.product, monitor.name.as_str()), ("DEL", 0x1234, "Test Monitor"));
+        assert_eq!((monitor.extensions, monitor.bad_extensions), (1, 0));
+        assert!(!monitor.modes.is_empty());
+        let before_disconnect = sim.calls.len();
+        assert!(s.tmds_monitor(sim, t, 1 << 31).unwrap().is_none());
+        assert_eq!(sim.calls.len() - before_disconnect, 1);
+        for (size, reason) in [(128, "incomplete TMDS EDID"), (255, "incomplete TMDS EDID"),
+                               (2049, "oversized TMDS EDID"), (384, "invalid TMDS EDID checksum")] {
+            sim.edid_size = size;
+            assert_eq!(s.tmds_monitor(sim, t, 8).unwrap_err(), Error::Gsp(reason));
+        }
         let sent = sim.calls.len();
         assert!(s.display_connected(sim, t, 0).is_err());
         assert!(s.connector_data(sim, t, 3).is_err());

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Display-common inventory controls from NVIDIA 535.113.01 ctrl0073system.h
 //! and ctrl0073specific.h. Call after display instance memory is registered.
-use crate::rm::{Session, CLIENT, DEVICE};
+use crate::rm::{Session, CLIENT, CONTROL_HDR, DEVICE};
 use crate::{rd32, wr32, wr64, Clock, Error, Mmio};
 
 pub const WRITE_INST_MEM: u32 = 0x2080_0a49;
@@ -9,6 +9,7 @@ const DISPLAY_COMMON: u32 = 0x0073_0000;
 const NV04_DISPLAY_COMMON: u32 = 0x73;
 const GET_SUPPORTED: u32 = 0x0073_0120;
 const GET_CONNECT_STATE: u32 = 0x0073_0122;
+const GET_EDID_V2: u32 = 0x0073_0245;
 const GET_CONNECTOR_DATA: u32 = 0x0073_0250;
 
 /// Encode the R535 internal subdevice control for a planned, held extent.
@@ -64,6 +65,30 @@ impl Session<'_, '_> {
         let params = display_params::<16>(id, 8)?;
         let reply = self.control(m, c, CLIENT, DISPLAY_COMMON, GET_CONNECT_STATE, &params)?;
         Ok(rd32(reply, 8).unwrap() & id != 0)
+    }
+
+    /// Query a TMDS/HDMI display ID. A disconnected output has no EDID.
+    /// R535 reads HDMI through DDC with zero flags; DisplayPort uses AUX.
+    pub fn tmds_monitor(&mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32)
+        -> Result<Option<sex_kms::edid::Edid>, Error>
+    {
+        use sex_kms::edid::{total_len, Edid, EdidError, BLOCK};
+        if !self.display_connected(m, c, id)? { return Ok(None); }
+        const EDID_HDR: usize = 16;
+        const MAX_EDID: usize = 2048;
+        let mut frame = [0; CONTROL_HDR + EDID_HDR + MAX_EDID];
+        wr32(&mut frame, CONTROL_HDR + 4, id);
+        let reply = self.control_frame(m, c, CLIENT, DISPLAY_COMMON, GET_EDID_V2, &mut frame)?;
+        let size = rd32(reply, 8).unwrap() as usize;
+        let bytes = reply[EDID_HDR..].get(..size).ok_or(Error::Gsp("oversized TMDS EDID"))?;
+        if size % BLOCK != 0 || size < total_len(bytes) {
+            return Err(Error::Gsp("incomplete TMDS EDID"));
+        }
+        Edid::parse(bytes).map(Some).map_err(|error| Error::Gsp(match error {
+            EdidError::TooShort => "short TMDS EDID",
+            EdidError::BadHeader => "invalid TMDS EDID header",
+            EdidError::BadChecksum => "invalid TMDS EDID checksum",
+        }))
     }
 
     pub fn connector_data(&mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32) -> Result<ConnectorData, Error> {

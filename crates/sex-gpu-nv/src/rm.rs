@@ -115,9 +115,18 @@ impl<'m, 'a> Session<'m, 'a> {
         let mut req = [0u8; CONTROL_HDR + 512];
         let n = CONTROL_HDR + params.len();
         if n > req.len() { return Err(Error::BufferTooSmall { need: n, have: req.len() }); }
-        control_request(&mut req[..n], client, object, cmd, params);
-        let want = params.len();
-        let r = self.call(m, c, FN_GSP_RM_CONTROL, &req[..n])?;
+        req[CONTROL_HDR..n].copy_from_slice(params);
+        self.control_frame(m, c, client, object, cmd, &mut req[..n])
+    }
+
+    /// Submit a frame whose caller initialized the parameter area. Large controls
+    /// can prepare it directly without a second stack copy of their parameters.
+    pub(crate) fn control_frame(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+        client: u32, object: u32, cmd: u32, frame: &mut [u8],
+    ) -> Result<&[u8], Error> {
+        let want = frame.len().checked_sub(CONTROL_HDR).ok_or(Error::Gsp("short RM control frame"))?;
+        control_header(frame, client, object, cmd, want);
+        let r = self.call(m, c, FN_GSP_RM_CONTROL, frame)?;
         match rd32(r, 12) {
             Some(0) if r.len() >= CONTROL_HDR + want => Ok(&r[CONTROL_HDR..CONTROL_HDR + want]),
             Some(0) => Err(Error::Gsp("RM_CONTROL reply too short")),
@@ -174,12 +183,16 @@ pub fn alloc_request(out: &mut [u8], client: u32, parent: u32, object: u32, clas
 
 /// `rpc_gsp_rm_control_v03_00` + params.
 pub fn control_request(out: &mut [u8], client: u32, object: u32, cmd: u32, params: &[u8]) {
+    control_header(out, client, object, cmd, params.len());
+    out[CONTROL_HDR..CONTROL_HDR + params.len()].copy_from_slice(params);
+}
+
+fn control_header(out: &mut [u8], client: u32, object: u32, cmd: u32, size: usize) {
     out[..CONTROL_HDR].fill(0);
     wr32(out, 0, client);
     wr32(out, 4, object);
     wr32(out, 8, cmd);
-    wr32(out, 16, params.len() as u32);
-    out[CONTROL_HDR..CONTROL_HDR + params.len()].copy_from_slice(params);
+    wr32(out, 16, size as u32);
 }
 
 const MAX_FB_REGIONS: usize = 16;

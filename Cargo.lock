@@ -7704,6 +7704,9 @@ dependencies = [
 [[package]]
 name = "sex-gpu-nv"
 version = "0.1.0"
+dependencies = [
+ "sex-kms",
+]
 
 [[package]]
 name = "sex-graphics"
