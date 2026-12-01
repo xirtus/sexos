@@ -376,6 +376,35 @@ fn inherited_firmware_exclusions_keep_the_raw_vga_floor_and_rm_bar1_page() {
 }
 
 #[test]
+fn hdmi_candidates_fit_only_below_the_firmware_ceiling() {
+    use sex_gpu_nv::{
+        display_vram::{hdmi_vram_candidate, FirmwareVramExclusions, HdmiVramCandidate},
+        layout::Range, scanout::HdmiMode,
+    };
+
+    let mut bytes = reply(&[(0x2080000, 0x1f28dffff, 0, true, false)]);
+    bytes[848 + 28] = 1;
+    bytes[1752..1760].copy_from_slice(&(8u64 << 30).to_le_bytes());
+    let info = StaticInfo::parse(&bytes).unwrap();
+    let mut firmware = FirmwareVramExclusions {
+        ceiling: 0x2900000,
+        bar1_root: Range { addr: 0x2089000, size: 4096 },
+    };
+    for (mode, size) in [(HdmiMode::P720p60, 0x390000), (HdmiMode::P1080p60, 0x7f0000)] {
+        assert_eq!(hdmi_vram_candidate(&info, &firmware, mode).unwrap(), HdmiVramCandidate {
+            instance: Range { addr: 0x2090000, size: 0x10000 },
+            scanout: Range { addr: 0x20a0000, size },
+            sync: Range { addr: 0x2080000, size: 4096 },
+        });
+    }
+    firmware.ceiling = 0x2430000;
+    assert!(hdmi_vram_candidate(&info, &firmware, HdmiMode::P720p60).is_ok());
+    assert!(hdmi_vram_candidate(&info, &firmware, HdmiMode::P1080p60).is_err());
+    firmware.ceiling = 0x242ffff;
+    assert!(hdmi_vram_candidate(&info, &firmware, HdmiMode::P720p60).is_err());
+}
+
+#[test]
 fn copy_pool_preflight_reads_only_the_current_pramin_selector_and_gpu_identity() {
     use sex_gpu_nv::{boot::Report, display_vram::{observe_headless_copy_pool, COPY_BATCH_BYTES},
                      head_state::HeadModes, layout::{FbLayout, Range}, regs, Error, Mmio};

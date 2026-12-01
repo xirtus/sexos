@@ -103,6 +103,33 @@ impl FirmwareVramExclusions {
     }
 }
 
+/// Local VRAM layout for the existing one-window diagnostic. These are
+/// candidates that only exclude known firmware ranges.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HdmiVramCandidate {
+    pub instance: Range,
+    pub scanout: Range,
+    pub sync: Range,
+}
+
+/// Nouveau R535 places display RAMIN/RAMHT in local VRAM and uses VRAM for
+/// the scanout and notifier DMA contexts. C67D/C67E pushbuffers are separate
+/// and may live in coherent sysmem. This check makes no reservations and
+/// cannot replace a verified inherited-allocation handoff.
+pub fn hdmi_vram_candidate(
+    info: &StaticInfo, firmware: &FirmwareVramExclusions, mode: crate::scanout::HdmiMode,
+) -> Result<HdmiVramCandidate, Error> {
+    let ceiling = firmware.ceiling.min(info.fb_length).min(1 << 37);
+    let known = Some(core::slice::from_ref(&firmware.bar1_root));
+    let timing = mode.timing();
+    // Reuse the real placement rules in a temporary, local-only owner.
+    let mut layout = DisplayVram::default();
+    let instance = layout.reserve_instance(info, ceiling, known)?.extent();
+    let scanout = layout.reserve_linear_scanout(info, ceiling, known, timing.hdisplay, timing.vdisplay)?.extent();
+    let sync = layout.reserve_sync_page(info, ceiling, known)?.extent();
+    Ok(HdmiVramCandidate { instance, scanout, sync })
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct CopyVramPreflight {
     pub firmware_pool_candidate: Range,

@@ -498,6 +498,17 @@ fn rm_bringup<'m, 'dma>(
         let exclusions = sex_gpu_nv::display_vram::FirmwareVramExclusions::from_reports(&info, report);
         log!("[nvidia.rm.vram_firmware] vga_workspace_raw={:x?} bar1_pde={:#x} bar2_pde={:#x} known_exclusions={:?}",
             report.vga_workspace_raw, info.bar1_pde_base, info.bar2_pde_base, exclusions);
+        use sex_gpu_nv::{display_vram::hdmi_vram_candidate, scanout::HdmiMode};
+        if let Ok(firmware) = exclusions {
+            for mode in [HdmiMode::P720p60, HdmiMode::P1080p60] {
+                match hdmi_vram_candidate(&info, &firmware, mode) {
+                    Ok(layout) => log!("[nvidia.display.vram_preflight] mode={:?} instance={:#x}+{:#x} scanout={:#x}+{:#x} sync={:#x}+{:#x} gap=inherited_allocation_handoff",
+                        mode, layout.instance.addr, layout.instance.size, layout.scanout.addr, layout.scanout.size,
+                        layout.sync.addr, layout.sync.size),
+                    Err(error) => log!("[nvidia.display.vram_preflight] mode={:?} unavailable={:?}", mode, error),
+                }
+            }
+        }
     }
     iommu_snapshot("rm_static");
     if let Err(e) = s.open_device(bar0, &mut Tsc) {
