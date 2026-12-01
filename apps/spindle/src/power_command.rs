@@ -172,29 +172,37 @@ pub fn fan_command(sb: &mut Scrollback) {
 /// or off at run time (sexacpi runs the firmware's `_ON`/`_OFF`; the kernel restores the
 /// saved PCI headers). Power only: the driver is not started yet. Logs `[sexacpi.gpu]`.
 pub fn gpu_command(args: &[u8], sb: &mut Scrollback) {
+    const USAGE: &[u8] = b"Usage: gpu nvidia on|off|status|sweep [seed [ce]]|sweep-status";
     let mut words = args.split(|b| *b == b' ').filter(|w| !w.is_empty());
     let (Some(b"nvidia"), what) = (words.next(), words.next()) else {
-        sb.push(b"Usage: gpu nvidia on|off|status|sweep [0-255]|sweep-status");
+        sb.push(USAGE);
         return;
     };
     let value = match what {
         Some(b"on") => p::DGPU_ON,
         Some(b"off") => p::DGPU_OFF,
         Some(b"sweep") => {
-            let seed = match words.next() {
-                None => Some(0),
-                Some(value) => core::str::from_utf8(value).ok().and_then(|value| value.parse::<u8>().ok()),
-            };
-            let Some(seed) = seed.filter(|_| words.next().is_none()) else {
-                sb.push(b"Usage: gpu nvidia sweep [0-255]");
+            let parse = |text| core::str::from_utf8(text).ok().and_then(|text| text.parse::<u8>().ok());
+            let seed = words.next().map_or(Some(0), parse);
+            let engine = words.next().map_or(Some(None), |word| {
+                parse(word).filter(|&ce| ce < sex_pdx::nvidia_gpu::COPY_ENGINE_COUNT).map(Some)
+            });
+            let (Some(seed), Some(engine), None) = (seed, engine, words.next()) else {
+                sb.push(b"Usage: gpu nvidia sweep [seed 0-255 [ce 0-9]]");
                 return;
             };
             static NEXT_SWEEP: AtomicU64 = AtomicU64::new(1);
             NEXT_SWEEP.fetch_max(sex_pdx::get_ticks(), Ordering::Relaxed);
             let sequence = NEXT_SWEEP.fetch_add(1, Ordering::Relaxed);
-            let request = sex_pdx::nvidia_gpu::SweepRequest { sequence, seed };
+            let request = sex_pdx::nvidia_gpu::SweepRequest { sequence, seed, engine };
             match request.enqueue() {
-                Ok(_) => say!(sb, "NVIDIA sweep request {} queued. See `gpu nvidia sweep-status`.", sequence),
+                Ok(ack) if ack == sequence => {
+                    say!(sb, "NVIDIA sweep request {} queued. See `gpu nvidia sweep-status`.", sequence);
+                }
+                Ok(u64::MAX) => {
+                    say!(sb, "NVIDIA sweep request {} rejected. See `gpu nvidia sweep-status`.", sequence);
+                }
+                Ok(ack) => say!(sb, "NVIDIA sweep request {} returned unexpected acknowledgement {:#x}.", sequence, ack),
                 Err(e) => say!(sb, "NVIDIA sweep could not be queued (status={:#x}).", e),
             }
             return;
@@ -212,7 +220,7 @@ pub fn gpu_command(args: &[u8], sb: &mut Scrollback) {
             crate::hw_command::newest(b"[gpu.power] ", sb);
             return;
         }
-        _ => { sb.push(b"Usage: gpu nvidia on|off|status|sweep [0-255]|sweep-status"); return; }
+        _ => { sb.push(USAGE); return; }
     };
     // Index 0: the first GPU the kernel parked (the x17 has one).
     match p::control(p::CTL_DGPU, value) {

@@ -97,9 +97,9 @@ fn establish_baseline(session: &mut Session<'_, '_>, bar0: &mut Bar0) -> Result<
 
 fn select_route(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
-    info: &StaticInfo, chip: Chip,
+    info: &StaticInfo, chip: Chip, requested: Option<u8>,
 ) -> Result<CopyRoute, Error> {
-    let mut routes = [const { None::<CopyRoute> }; 10];
+    let mut routes = [const { None::<CopyRoute> }; n::COPY_ENGINE_COUNT as usize];
     let mut base = 0;
     loop {
         let page = session.fifo_devices(bar0, clock, info, base)?;
@@ -116,7 +116,9 @@ fn select_route(
         let Some(next) = page.next_base() else { break };
         base = next;
     }
-    for route in routes.into_iter().flatten() {
+    for route in routes.into_iter().flatten()
+        .filter(|route| requested.is_none_or(|index| route.index == u32::from(index)))
+    {
         let caps = match session.physical_copy_caps(bar0, clock, info, &route) {
             Ok(caps) => caps,
             Err(Error::Rm { status, .. }) => {
@@ -126,10 +128,13 @@ fn select_route(
             Err(error) => return Err(error),
         };
         if caps.supports_async_sysmem_copy() && route.ga104_geometry(bar0, chip).is_ok() {
-            return Ok(route); // Ascending CE index, each identity checked above.
+            return Ok(route); // Automatic selection prefers the lowest qualified CE.
         }
     }
-    Err(Error::Gsp("no qualified asynchronous sysmem copy route"))
+    Err(Error::Gsp(match requested {
+        Some(_) => "requested copy engine is not a qualified asynchronous sysmem route",
+        None => "no qualified asynchronous sysmem copy route",
+    }))
 }
 
 const BATCH_PASSES: u16 = 2;
@@ -154,29 +159,31 @@ impl<'dma> Sweep<'dma> {
 
     pub(super) fn run_batch(
         &mut self, session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report,
-        chip: Chip, info: &StaticInfo, vendor: u16, product: u16, bars: n::Bars, seed: u8,
+        chip: Chip, info: &StaticInfo, vendor: u16, product: u16, bars: n::Bars, request: n::SweepRequest,
     ) -> Result<(), Error> {
         if !self.can_run_batch() {
             return Err(Error::Gsp("copy sweep budget exhausted or prior result uncertain"));
         }
-        self.run_payloads(session, bar0, report, chip, info, vendor, product, bars, &[seed, seed ^ 0xff])
+        let seed = request.seed;
+        self.run_payloads(session, bar0, report, chip, info, vendor, product, bars, &[seed, seed ^ 0xff], request.engine)
     }
 
     fn run_payloads(
         &mut self, session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report,
         chip: Chip, info: &StaticInfo, vendor: u16, product: u16, bars: n::Bars, payloads: &[u8],
+        engine: Option<u8>,
     ) -> Result<(), Error> {
         // Do not restore the suffix on any error. The underlying BOOT lease
         // stays held, including any prefixes used by previous passes.
         let tail = self.tail.take().ok_or(Error::Gsp("missing copy sweep tail"))?;
-        self.tail = Some(self.execute_batch(session, bar0, report, chip, info, vendor, product, bars, tail, payloads)?);
+        self.tail = Some(self.execute_batch(session, bar0, report, chip, info, vendor, product, bars, tail, payloads, engine)?);
         Ok(())
     }
 
     fn execute_batch(
         &mut self, session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report,
         chip: Chip, info: &StaticInfo, vendor: u16, product: u16, bars: n::Bars,
-        mut tail: Dma<'dma>, payloads: &[u8],
+        mut tail: Dma<'dma>, payloads: &[u8], engine: Option<u8>,
     ) -> Result<Dma<'dma>, Error> {
         let lease = device::at_slot(n::SLOT).ok_or(Error::Gsp("missing NVIDIA BOOT PCI lease"))?;
         if vendor != 0x10de || !sex_gpu_nv::chip::GA104_LAPTOP_IDS.contains(&product)
@@ -217,7 +224,7 @@ impl<'dma> Sweep<'dma> {
         if !classes.entries().contains(&0xc56f) || !classes.entries().contains(&0xc7b5) {
             return Err(Error::Gsp("R535 did not report both C56F and C7B5"));
         }
-        let route = select_route(session, bar0, &mut clock, info, chip)?;
+        let route = select_route(session, bar0, &mut clock, info, chip, engine)?;
         let method_bytes = session.copy_fault_method_buffer_size(bar0, &mut clock, info)?;
         if method_bytes == 0 {
             return Err(Error::Gsp("R535 returned an empty copy method buffer"));
@@ -239,7 +246,7 @@ pub(super) fn run(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip, info: &StaticInfo,
     vendor: u16, product: u16, bars: n::Bars, tail: Dma<'_>,
 ) -> Result<(), Error> {
-    Sweep::new(tail).run_payloads(session, bar0, report, chip, info, vendor, product, bars, &[0xb7])
+    Sweep::new(tail).run_payloads(session, bar0, report, chip, info, vendor, product, bars, &[0xb7], None)
 }
 
 fn run_pass<'dma>(

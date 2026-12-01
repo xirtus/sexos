@@ -24,25 +24,34 @@ pub const SLOT_FIRMWARE: u64 = 24;
 /// BOOT grants Spindle the control route when the NVIDIA service is present.
 pub const SWEEP_SLOT: u64 = 265;
 pub const SWEEP_OP: u64 = 0x4e56_5301;
+pub const COPY_ENGINE_COUNT: u8 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SweepRequest {
     pub sequence: u64,
     pub seed: u8,
+    pub engine: Option<u8>,
 }
 
 impl SweepRequest {
     pub fn from_message(message: crate::PdxMessage) -> Option<Self> {
-        if message.type_id != SWEEP_OP || message.arg0 == 0 || message.arg2 != 0
+        if message.type_id != SWEEP_OP || message.arg0 == 0
+            || message.arg2 > u64::from(COPY_ENGINE_COUNT)
             || !crate::app_catalog::SPINDLE_TARGETS.contains(&message.caller_pd)
         {
             return None;
         }
-        Some(Self { sequence: message.arg0, seed: u8::try_from(message.arg1).ok()? })
+        Some(Self {
+            sequence: message.arg0,
+            seed: u8::try_from(message.arg1).ok()?,
+            engine: (message.arg2 as u8).checked_sub(1),
+        })
     }
 
     pub fn enqueue(self) -> Result<u64, u64> {
-        crate::pdx_call_checked(SWEEP_SLOT, SWEEP_OP, self.sequence, u64::from(self.seed), 0)
+        // Zero preserves the original automatic selection.
+        let engine = self.engine.map_or(0, |index| u64::from(index) + 1);
+        crate::pdx_call_checked(SWEEP_SLOT, SWEEP_OP, self.sequence, u64::from(self.seed), engine)
     }
 }
 
@@ -56,11 +65,13 @@ mod sweep_tests {
             type_id: SWEEP_OP, arg0: 1, arg1: 255, arg2: 0,
             caller_pd: crate::app_catalog::SPINDLE_TARGETS[0], caller_task: 1,
         };
-        assert_eq!(SweepRequest::from_message(message), Some(SweepRequest { sequence: 1, seed: 255 }));
+        assert_eq!(SweepRequest::from_message(message), Some(SweepRequest { sequence: 1, seed: 255, engine: None }));
         message.arg1 = 256;
         assert_eq!(SweepRequest::from_message(message), None);
         message.arg1 = 255;
-        message.arg2 = 1;
+        message.arg2 = 10;
+        assert_eq!(SweepRequest::from_message(message), Some(SweepRequest { sequence: 1, seed: 255, engine: Some(9) }));
+        message.arg2 = 11;
         assert_eq!(SweepRequest::from_message(message), None);
         message.arg2 = 0;
         message.caller_pd = 13;

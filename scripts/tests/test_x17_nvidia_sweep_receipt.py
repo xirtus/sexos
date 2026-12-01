@@ -53,3 +53,15 @@ class SweepReceiptTests(unittest.TestCase):
             with self.subTest(transcript=transcript[:95]):
                 with self.assertRaises(ValueError):
                     inspect(transcript)
+
+    def test_requires_requested_engine_and_overflow_counters(self):
+        transcript = fixture().replace('version=87', 'version=88')
+        transcript = transcript.replace('seed=170\n', 'seed=170 engine=Some(3)\n')
+        with self.assertRaisesRegex(ValueError, 'VT-d baseline'):
+            inspect(transcript, version=88)
+        transcript = transcript.replace('quiet_ms=250', 'quiet_ms=250 unit_overflows=16')
+        with self.assertRaisesRegex(ValueError, 'wrong copy engine'):
+            inspect(transcript, version=88)
+        prefix, second = transcript.split('engine=Some(3)\n')
+        result = inspect(prefix + 'engine=Some(3)\n' + second.replace(' ce=2 ', ' ce=3 '), version=88)
+        self.assertEqual([item['requested_engine'] for item in result['sweeps']], [None, 3])

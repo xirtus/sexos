@@ -8,7 +8,7 @@ import re
 
 SWEEP = '[nvidia.copy.sweep] '
 COPY = '[nvidia.copy.sysmem] '
-ACCEPT = re.compile(r'accepted caller=(\d+) sequence=(\d+) seed=(\d+)')
+ACCEPT = re.compile(r'accepted caller=(\d+) sequence=(\d+) seed=(\d+)(?: engine=(?:None|Some\((\d+)\)))?')
 COMPLETE = re.compile(r'complete caller=(\d+) sequence=(\d+) pool=retained')
 PREPARE = re.compile(
     r'prepare pass=(\d+) ce=(\d+) runlist=(\d+) chid=(\d+) seed=(0x[0-9a-f]+) '
@@ -27,9 +27,10 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def batch(lines, caller, sequence, seed):
+def batch(lines, caller, sequence, seed, engine, version):
+    overflow = r' unit_overflows=\d+' if version >= 88 else r'(?: unit_overflows=\d+)?'
     require(any(COPY in line and re.fullmatch(
-        r'vtd did=[1-9]\d* stable_drained=(\d+) classified_zero=\1 quiet_ms=250(?: unit_overflows=\d+)?',
+        r'vtd did=[1-9]\d* stable_drained=(\d+) classified_zero=\1 quiet_ms=250' + overflow,
         line.removeprefix(COPY),
     ) for line in lines), 'missing stable classified VT-d baseline')
     stages = []
@@ -46,8 +47,12 @@ def batch(lines, caller, sequence, seed):
         prep = PREPARE.fullmatch(stages[offset])
         require(prep, f'missing copy preparation in request {sequence}')
         ordinal, ce, runlist, chid, raw_seed, method, tail = (int(value, 0) for value in prep.groups())
-        require(int(expected_seed) == raw_seed and chid == ordinal * 8 and method > 0 and tail > 0,
+        require(expected_seed == raw_seed and chid == ordinal * 8 and method > 0 and tail > 0,
                 f'mismatched copy preparation in request {sequence}')
+        require(0 <= ce < 10 and (engine is None or ce == engine),
+                f'wrong copy engine in request {sequence}')
+        require(not passes or (ce, runlist) == (passes[0]['engine'], passes[0]['runlist']),
+                f'copy route changed during request {sequence}')
         require(stages[offset + 1] == f'submitted ce={ce} chid={chid} entries=1 bytes=64',
                 f'wrong submission in request {sequence}')
         require(stages[offset + 2] == FENCE, f'wrong fence in request {sequence}')
@@ -58,7 +63,7 @@ def batch(lines, caller, sequence, seed):
                     f'FREE acknowledgement for another object in request {sequence}')
         passes.append(dict(pass_number=ordinal, engine=ce, runlist=runlist, channel=chid,
                            seed=raw_seed, remaining_dma_bytes=tail))
-    return dict(caller=caller, sequence=sequence, seed=seed, passes=passes)
+    return dict(caller=caller, sequence=sequence, seed=seed, requested_engine=engine, passes=passes)
 
 
 def inspect(transcript, version=87):
@@ -84,16 +89,18 @@ def inspect(transcript, version=87):
         payload = line.removeprefix(SWEEP)
         if match := ACCEPT.fullmatch(payload):
             require(pending is None, 'overlapping accepted sweep requests')
-            caller, sequence, seed = map(int, match.groups())
-            require(sequence > 0 and 0 <= seed <= 255, 'invalid accepted sweep request')
-            pending = caller, sequence, seed, index
+            caller, sequence, seed = map(int, match.groups()[:3])
+            engine = None if match[4] is None else int(match[4])
+            require(sequence > 0 and 0 <= seed <= 255 and (engine is None or 0 <= engine < 10),
+                    'invalid accepted sweep request')
+            pending = caller, sequence, seed, engine, index
         elif match := COMPLETE.fullmatch(payload):
             key = tuple(map(int, match.groups()))
             if pending is None and key in checked:
                 continue  # A focused Spindle status query can repeat the final record.
             require(pending is not None and key == pending[:2], 'uncorrelated completion')
-            caller, sequence, seed, start = pending
-            result = batch(lines[start + 1:index], caller, sequence, seed)
+            caller, sequence, seed, engine, start = pending
+            result = batch(lines[start + 1:index], caller, sequence, seed, engine, version)
             require(key not in checked or checked[key] == result, 'conflicting replay of a sweep')
             checked[key] = result
             pending = None

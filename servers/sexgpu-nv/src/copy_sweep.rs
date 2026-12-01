@@ -42,9 +42,9 @@ pub(super) fn serve(
                 accepted[index] = request.sequence;
                 copy_started = true;
                 let _ = sex_pdx::pdx_reply(caller, request.sequence);
-                log!("[nvidia.copy.sweep] accepted caller={} sequence={} seed={}",
-                    caller, request.sequence, request.seed);
-                match sweep.run_batch(session, bar0, report, chip, info, vendor, product, bars, request.seed) {
+                log!("[nvidia.copy.sweep] accepted caller={} sequence={} seed={} engine={:?}",
+                    caller, request.sequence, request.seed, request.engine);
+                match sweep.run_batch(session, bar0, report, chip, info, vendor, product, bars, request) {
                     Ok(()) => log!("[nvidia.copy.sweep] complete caller={} sequence={} pool=retained",
                         caller, request.sequence),
                     Err(error) => {
