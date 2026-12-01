@@ -500,14 +500,15 @@ fn report_pc00_init(outcome: acpi::aml::DeviceInitOutcome) {
 fn park_branch_inputs(aml: &Aml) {
     let inputs = gpu_branch_inputs::sample(
         |path| aml.namespace.lock().get(name(path)?).ok(),
-        |address| {
+        |address, width| {
             spend(1);
-            let reply = w::call4(w::FW_MEM, address, 2, 0);
-            (reply[0] == w::OK).then_some(reply[1] as u16)
+            let reply = w::call4(w::FW_MEM, address, u64::from(width), 0);
+            (reply[0] == w::OK).then_some(reply[1])
         },
     );
     if let Some(inputs) = inputs {
-        serial_println!("[gpu.park] tdgc={} dgcx={} osys={:?}", inputs.tdgc, inputs.dgcx, inputs.osys);
+        serial_println!("[gpu.park] tdgc={} dgcx={} osys={:?} p1gp={:?} hgst={:?}",
+            inputs.tdgc, inputs.dgcx, inputs.osys, inputs.p1gp, inputs.hgst);
     }
 }
 fn state_label(state: Option<bool>) -> &'static str {
