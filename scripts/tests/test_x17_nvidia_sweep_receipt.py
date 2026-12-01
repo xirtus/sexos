@@ -5,7 +5,9 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-inspect = runpy.run_path(str(ROOT / 'scripts/x17_nvidia_sweep_receipt.py'))['inspect']
+receipt = runpy.run_path(str(ROOT / 'scripts/x17_nvidia_sweep_receipt.py'))
+inspect = receipt['inspect']
+inspect_flush = receipt['inspect_flush']
 
 
 def fixture():
@@ -34,6 +36,33 @@ def fixture():
 
 
 class SweepReceiptTests(unittest.TestCase):
+    def test_flush_reports_faults_independently_of_copy_completion(self):
+        identity = fixture().replace('version=87', 'version=94').split('[nvidia.copy.sweep] ready')[0]
+        publication = ('[nvidia.fb_flush] phase=published bus=0x4e566000 did=7 '
+                       'before_low=0x00000000 before_high=0x00000000 low=0x004e5660 high=0x00000000')
+        readbacks = [f'[nvidia.fb_flush] phase={phase} low=0x004e5660 high=0x00000000 expected=0x004e5660 ok=1'
+                     for phase in ('riscv', 'booter', 'init_done')]
+        points = [f'[nvidia.iommu] phase={phase} did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)'
+                  for phase in receipt['FLUSH_VTD_PHASES']]
+
+        def inspect_points(*checkpoints):
+            return inspect_flush(identity + '\n'.join([publication, *readbacks, *checkpoints]))
+
+        self.assertEqual(inspect_points(*points)['outcome'], 'no_new_page_zero_observed')
+        clean_end = points[-1]
+        with_zero = clean_end.replace('drained_faults=0 page_zero_reads=0', 'drained_faults=1 page_zero_reads=1')
+        result = inspect_points(*points[:-1], with_zero)
+        self.assertEqual((result['outcome'], result['new_page_zero_reads']), ('page_zero_observed', 1))
+        for unknown in ('Some(1)', 'None'):
+            result = inspect_points(*points[:-1], clean_end.replace('Some(0)', unknown))
+            self.assertEqual(result['outcome'], 'inconclusive_overflow')
+        with self.assertRaisesRegex(ValueError, 'missing or out-of-order'):
+            inspect_points(*points[:-1])
+        with self.assertRaisesRegex(ValueError, 'inconsistent VT-d counters'):
+            inspect_points(*points[:-1], clean_end.replace('did=7', 'did=8'))
+        with self.assertRaisesRegex(ValueError, 'conflicting VT-d counters'):
+            inspect_points(*points, with_zero)
+
     def test_validates_both_requests_on_one_boot(self):
         results = inspect(fixture())
         self.assertEqual(results['boot_tsc'], 720)

@@ -26,6 +26,16 @@ STOP = re.compile(
     r'stop cmd=0xa06f0112 b_immediate=0 ack=ok '
     r'copy_free=(?:None|Some\((\d+)\)) channel_free=(?:None|Some\((\d+)\))'
 )
+FLUSH_PUBLISHED = re.compile(
+    r'\[nvidia\.fb_flush\] phase=published bus=(0x[0-9a-f]+) did=([1-9]\d*) '
+    r'before_low=(0x[0-9a-f]+) before_high=(0x[0-9a-f]+) '
+    r'low=(0x[0-9a-f]+) high=(0x[0-9a-f]+)'
+)
+BOOT_VTD = re.compile(
+    r'\[nvidia\.iommu\] phase=(\S+) did=([1-9]\d*) drained_faults=(\d+) '
+    r'page_zero_reads=(\d+) other_faults=(\d+) unit_overflows=(?:Some\((\d+)\)|None)'
+)
+FLUSH_VTD_PHASES = ('before_command', 'booter', 'init_done', 'after_rm', 'idle_5s')
 
 
 def require(condition, reason):
@@ -78,9 +88,12 @@ def batch(lines, caller, sequence, seed, engine, version):
     return dict(caller=caller, sequence=sequence, seed=seed, requested_engine=engine, passes=passes)
 
 
-def inspect(transcript, version=87):
+def hardware_lines(transcript):
     # Filtered `hw` output may indent a continuation after its 100-byte wrap.
-    lines = re.sub(r'\n  +', ' ', transcript).splitlines()
+    return re.sub(r'\n  +', ' ', transcript).splitlines()
+
+
+def boot_identity(lines, version):
     boots = {m[1] for line in lines if (m := re.fullmatch(r'\[boot\.kernel_entry\] tsc=(\d+)', line))}
     require(len(boots) == 1, 'expected one kernel boot identity')
     versions = {int(m[1]) for line in lines if (m := re.match(
@@ -91,6 +104,57 @@ def inspect(transcript, version=87):
             'missing x17 RTX 3070 PCI identity')
     require('[sexgpu-nv.start] firmware=535.113.01' in lines,
             'missing the pinned R535 firmware start')
+    return int(next(iter(boots)))
+
+
+def inspect_flush(transcript, version=94):
+    """Verify the programmed flush page and classify boot VT-d independently of copies."""
+    lines = hardware_lines(transcript)
+    boot = boot_identity(lines, version)
+    programs = {match.groups() for line in lines if (match := FLUSH_PUBLISHED.fullmatch(line))}
+    require(len(programs) == 1, 'expected one GA104 flush-page publication')
+    bus, domain, original_low, original_high, low, high = (int(field, 0) for field in programs.pop())
+    require(0 < bus < 1 << 40 and bus % 4096 == 0 and original_high == high == 0 and low == bus >> 8,
+            'flush-page readback disagrees with the DMA address')
+    for phase in ('riscv', 'booter', 'init_done'):
+        readback = (f'[nvidia.fb_flush] phase={phase} low={low:#010x} high={high:#010x} '
+                    f'expected={low:#010x} ok=1')
+        require(readback in lines, f'missing {phase} flush-page readback')
+
+    checkpoints = {}
+    for line in lines:
+        if not (match := BOOT_VTD.fullmatch(line)) or match[1] not in FLUSH_VTD_PHASES:
+            continue
+        phase = match[1]
+        did, drained, zero, other = map(int, match.groups()[1:5])
+        overflows = None if match[6] is None else int(match[6])
+        require(did == domain and drained == zero + other, f'inconsistent VT-d counters at {phase}')
+        sample = dict(drained=drained, page_zero=zero, other=other, unit_overflows=overflows)
+        require(phase not in checkpoints or checkpoints[phase] == sample, f'conflicting VT-d counters at {phase}')
+        checkpoints[phase] = sample
+    require(tuple(checkpoints) == FLUSH_VTD_PHASES, 'missing or out-of-order flush-page VT-d checkpoints')
+    for previous, current in zip(FLUSH_VTD_PHASES, FLUSH_VTD_PHASES[1:]):
+        for field in ('drained', 'page_zero', 'other', 'unit_overflows'):
+            start, end = checkpoints[previous][field], checkpoints[current][field]
+            if start is not None and end is not None:
+                require(start <= end, f'VT-d counters regressed at {current}')
+    before, after = checkpoints['before_command'], checkpoints['idle_5s']
+    new_zero = after['page_zero'] - before['page_zero']
+    if new_zero:
+        outcome = 'page_zero_observed'
+    elif any(sample['unit_overflows'] is None for sample in checkpoints.values()) or (
+        after['unit_overflows'] != before['unit_overflows']
+    ):
+        outcome = 'inconclusive_overflow'
+    else:
+        outcome = 'no_new_page_zero_observed'
+    return dict(boot_tsc=boot, version=version, dma_bus=bus, domain=domain, original_low=original_low,
+                through_phase='idle_5s', new_page_zero_reads=new_zero, outcome=outcome, checkpoints=checkpoints)
+
+
+def inspect(transcript, version=87):
+    lines = hardware_lines(transcript)
+    boot = boot_identity(lines, version)
     ready = next((i for i, line in enumerate(lines) if line == SWEEP + 'ready'), None)
     require(ready is not None, 'missing resident sweep readiness')
     checked = {}
@@ -139,15 +203,18 @@ def inspect(transcript, version=87):
     require([item['pass_number'] for item in passes] == [0, 1, 2, 3], 'non-distinct pass ordinals')
     sizes = [item['remaining_dma_bytes'] for item in passes]
     require(all(first > second for first, second in zip(sizes, sizes[1:])), 'DMA tail did not advance')
-    return dict(boot_tsc=int(next(iter(boots))), version=version, dma_pool_retained=True, sweeps=results)
+    return dict(boot_tsc=boot, version=version, dma_pool_retained=True, sweeps=results)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('session', type=Path)
-    parser.add_argument('--version', type=int, default=87)
+    parser.add_argument('--version', type=int)
+    parser.add_argument('--flush', action='store_true', help='verify flush programming and boot VT-d counters')
     args = parser.parse_args()
     try:
-        print(json.dumps(inspect(args.session.read_text(errors='replace'), args.version), indent=2))
+        verify = inspect_flush if args.flush else inspect
+        version = args.version if args.version is not None else (94 if args.flush else 87)
+        print(json.dumps(verify(args.session.read_text(errors='replace'), version), indent=2))
     except (OSError, ValueError) as exc:
         parser.exit(1, f'Incomplete x17 NVIDIA sweep receipt: {exc}\n')
