@@ -382,9 +382,10 @@ impl PreparedHdmi {
     ///
     /// # Safety
     /// Retain the original exclusive display owner, pushbuffers, route and
-    /// mappings. The caller must arrange the link, composition and AVMute,
-    /// and supply the capabilities from this sink. Keep everything pinned
-    /// after an error until a verified teardown/reset. Never replay a commit.
+    /// mappings. This is the first video-only mode on the isolated route.
+    /// Arrange its link and color state, leave audio disabled, and supply
+    /// capabilities from this sink. Keep everything pinned after an error
+    /// until verified teardown/reset. Never replay a commit.
     pub unsafe fn publish_staged(
         &mut self,
         owner: &DisplayVram,
@@ -402,8 +403,9 @@ impl PreparedHdmi {
         unsafe { completed.send_avi(session, m, c, rgb_quant_selectable, hdmi2_sink) }
     }
 
-    /// Apply the R535 SOR allocation used by Nouveau. Protect unavailable,
-    /// armed and RM-reserved SORs as well as any caller-supplied exclusions.
+    /// Apply the R535 SOR allocation used by Nouveau for a first video mode.
+    /// Refuse an active target head or a display active on another head.
+    /// Protect armed, unavailable and RM-reserved SORs.
     ///
     /// # Safety
     /// Retain the exclusive, quiescent epoch from prepare, including the
@@ -425,6 +427,18 @@ impl PreparedHdmi {
             return Err(Error::Gsp("invalid HDMI diagnostic SOR inventory"));
         }
         let armed = heads.armed_sors(m)?;
+        // GET_ACTIVE with the client filter clear includes firmware routes.
+        // First video enable has no prior stream to mute or replace.
+        for head in 0..4 {
+            if heads.present & (1 << head) == 0 {
+                continue;
+            }
+            if let Some(display) = session.active_display(m, c, u32::from(head))? {
+                if head == self.head || display == self.display_id {
+                    return Err(Error::Gsp("HDMI target head or display is already active"));
+                }
+            }
+        }
         let mut unavailable = excluded | (!armed.present & 0xf);
         for (id, &control) in armed.control.iter().enumerate() {
             if armed.present & (1 << id) != 0 && control as u8 != 0 {

@@ -33,6 +33,7 @@ struct Sim {
     shm: u64,
     msg_slot: u32,
     cmd_read: u32,
+    cmd_seq: u32,
     /// RM objects GSP-RM holds (handle, class) and every RPC function it answered.
     display_instance: Option<u64>,
     edid_size: u32,
@@ -235,6 +236,7 @@ impl Sim {
         self.shm = shm;
         self.msg_slot = 0;
         self.cmd_read = 2;
+        self.cmd_seq = 2;
         self.gsp_send(0x100c, b"log line");
         self.gsp_send(rpc::EV_GSP_RUN_CPU_SEQUENCER, &seq);
         if let Some(status) = self.init_status {
@@ -253,10 +255,11 @@ impl Sim {
             let e = self.bus(shm + (l.cmdq_off + 0x1000 + self.cmd_read as usize * 0x1000) as u64, 0x1000).to_vec();
             assert_eq!(msgq::checksum(&e), 0, "command checksum");
             assert_eq!(r32(&e, 40), 1, "one-page commands");
-            assert_eq!(r32(&e, 36), self.cmd_read, "command sequence numbers continue the boot's");
+            assert_eq!(r32(&e, 36), self.cmd_seq, "command sequence numbers continue the boot's");
             let (function, len) = (r32(&e, 60), r32(&e, 56) as usize - 32);
             let body = e[80..80 + len].to_vec();
             self.cmd_read = (self.cmd_read + 1) % msgq::ENTRIES;
+            self.cmd_seq = self.cmd_seq.wrapping_add(1);
             let at = shm + l.msgq_off as u64 + 32;
             let read = self.cmd_read;
             w32(self.bus_mut(at, 4), 0, read);
@@ -591,11 +594,21 @@ impl Sim {
                         0x730126 => {
                             assert_eq!(p.len(), 16);
                             assert_eq!((r32(p, 0), r32(p, 8), r32(p, 12)), (0, 0, 0));
-                            match r32(p, 4) {
-                                0 => w32(p, 12, 0),
-                                1 => w32(p, 12, if matches!(self.fail_step, 46 | 54) { 16 } else { 8 }),
-                                2 => w32(p, 12, 3), // malformed mask
-                                _ => w32(p, 4, 0), // wrong head echoed
+                            let head = r32(p, 4);
+                            if self.hdmi_720p && self.reg(0x680000) == 0 {
+                                let active = match (self.fail_step, head) {
+                                    (61, 1) => 16,
+                                    (62, 3) => 8,
+                                    _ => 0,
+                                };
+                                w32(p, 12, active);
+                            } else {
+                                match head {
+                                    0 => w32(p, 12, 0),
+                                    1 => w32(p, 12, if matches!(self.fail_step, 46 | 54) { 16 } else { 8 }),
+                                    2 => w32(p, 12, 3), // malformed mask
+                                    _ => w32(p, 4, 0), // wrong head echoed
+                                }
                             }
                         }
                         0x730108 => {
@@ -642,7 +655,7 @@ impl Sim {
                             }
                         }
                         0x731152 => {
-                            assert!(!(201..=204).contains(&self.fail_step), "inventory must not access SOR assignment");
+                            assert!(!matches!(self.fail_step, 61 | 62 | 201..=204), "SOR assignment must not be reached");
                             let display = r32(p, 4);
                             if display == 0 {
                                 assert_eq!(p, &[0; 80]);
@@ -757,7 +770,7 @@ impl Sim {
         w32(e, 40, 1);
         w32(e, 48, 0x0300_0000); e[52..56].copy_from_slice(b"VRPC"); w32(e, 56, 32 + body.len() as u32); w32(e, 60, function);
         e[80..80 + body.len()].copy_from_slice(body);
-        self.msg_slot += 1;
+        self.msg_slot = (self.msg_slot + 1) % msgq::ENTRIES;
         let s = self.msg_slot;
         w32(self.bus_mut(shm + l.msgq_off as u64 + 16, 4), 0, s);
     }
@@ -868,7 +881,7 @@ fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>,
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse, fail_booter, init_status, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -944,7 +957,7 @@ fn refuses_when_wpr2_is_already_set() {
     // Without booter_unload, a stale WPR2 fails at Step::Chip with Error::Wpr2Busy.
     let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(4));
     let f = Firmware { booter_load: &bt, booter_unload: None, bootloader: &bl, gsp: &gsp };
-    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None };
+    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 4096];
     let mut z: Vec<Vec<u8>> = (0..15).map(|_| vec![]).collect();
@@ -968,7 +981,7 @@ fn unloads_stale_wpr2_and_boots() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     sim.regs.insert(regs::PFB_WPR2_ADDR_LO, 0x70000);
@@ -997,7 +1010,7 @@ fn fails_when_booter_unload_leaves_wpr2_busy() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![],
         doorbells: 0, fwsec_fuse: 0, fail_booter: true, init_status: Some(0), notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
     };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -2451,6 +2464,14 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                 }, Err(Error::Gsp("no free HDMI diagnostic SOR"))));
 
                 sim.regs.insert(0x688320, 0);
+                if fail == 0 {
+                    for occupied in [61, 62] {
+                        sim.fail_step = occupied;
+                        assert!(matches!(unsafe {
+                            prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
+                        }, Err(Error::Gsp("HDMI target head or display is already active"))));
+                    }
+                }
                 sim.fail_step = fail;
                 let acquired = unsafe {
                     prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)

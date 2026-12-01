@@ -283,7 +283,8 @@ impl DisplayChannels {
     /// The selected GPU, pinned pages, coherent pushbuffers, bound sync and
     /// image contexts, and staged HDMI route must be from the same exclusive
     /// local display epoch. Retain all of them after any failure. The caller
-    /// must arrange the output's HDMI mute, link and composition state.
+    /// must arrange the link and composition state. Replacing an existing
+    /// stream also requires the caller to manage its mute state.
     pub unsafe fn commit_notified_hdmi(
         &mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
         sync: &crate::display_notifier::SyncPage,

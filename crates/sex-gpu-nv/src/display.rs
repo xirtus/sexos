@@ -63,7 +63,7 @@ pub struct CompletedHdmi {
 }
 
 impl CompletedHdmi {
-    /// Issue AVI after the notified commit, before clearing AVMute.
+    /// Issue AVI after the notified commit and before any AVMute clear.
     ///
     /// # Safety
     /// The caller retains this display's exclusive route in the same RM
