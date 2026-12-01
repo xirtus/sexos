@@ -484,6 +484,33 @@ fn rm_bringup<'m, 'dma>(
             Err(e) => log!("[nvidia.rm.head_modes] unavailable reason={:?}", e),
         }
     }
+    if chip.chipset == 0x174 {
+        if let Some(lease) = sex_pdx::device::at_slot(n::SLOT) {
+            log!("[nvidia.irq.pci] mode={} vectors={} notification_bits={:#x}",
+                lease.mode.name(), lease.vectors, lease.bits());
+        } else {
+            log!("[nvidia.irq.pci] unavailable reason=no_device_record");
+        }
+    }
+    match s.interrupt_table(bar0, &mut Tsc, &info) {
+        Ok(table) => {
+            use sex_gpu_nv::interrupts::Engine;
+            log!("[nvidia.rm.interrupts] entries={}", table.entries().len());
+            if chip.chipset == 0x174 {
+                match table.ga104_gsp_route() {
+                    Ok(route) => log!("[nvidia.irq.gsp] stall={} nonstall={} pmc_mask={:#x}",
+                        route.stall, route.nonstall, route.pmc_intr_mask),
+                    Err(e) => log!("[nvidia.irq.gsp] unavailable reason={:?}", e),
+                }
+            }
+            for entry in table.entries() {
+                if matches!(entry.engine, Engine::Other(_)) { continue; }
+                log!("[nvidia.rm.interrupt] engine={:?} idx={} pmc={:#x} stall={:#x} nonstall={:#x}",
+                    entry.engine, entry.engine_idx, entry.pmc_intr_mask, entry.stall, entry.nonstall);
+            }
+        }
+        Err(e) => log!("[nvidia.rm.interrupts] unavailable reason={:?}", e),
+    }
     Some(s)
 }
 

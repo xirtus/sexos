@@ -444,7 +444,7 @@ pub fn control_request(out: &mut [u8], client: u32, object: u32, cmd: u32, param
     out[CONTROL_HDR..CONTROL_HDR + params.len()].copy_from_slice(params);
 }
 
-fn control_header(out: &mut [u8], client: u32, object: u32, cmd: u32, size: usize) {
+pub(crate) fn control_header(out: &mut [u8], client: u32, object: u32, cmd: u32, size: usize) {
     out[..CONTROL_HDR].fill(0);
     wr32(out, 0, client);
     wr32(out, 4, object);
