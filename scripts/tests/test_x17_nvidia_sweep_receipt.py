@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import runpy
 import unittest
 
@@ -65,3 +66,19 @@ class SweepReceiptTests(unittest.TestCase):
         prefix, second = transcript.split('engine=Some(3)\n')
         result = inspect(prefix + 'engine=Some(3)\n' + second.replace(' ce=2 ', ' ce=3 '), version=88)
         self.assertEqual([item['requested_engine'] for item in result['sweeps']], [None, 3])
+
+    def test_requires_a_distinct_terminal_fence_on_v89(self):
+        transcript = fixture().replace('version=87', 'version=89')
+        transcript = transcript.replace('quiet_ms=250', 'quiet_ms=250 unit_overflows=16')
+        with self.assertRaisesRegex(ValueError, 'complete copy passes'):
+            inspect(transcript, version=89)
+        transcript = transcript.replace(
+            'guards=verified\n', 'guards=verified\n[nvidia.copy.sysmem] terminal_sys_fence value=0x2\n')
+        transcript = re.sub(
+            r'close=CloseReceipt \{ copy_object: Object \{ client: 3251634177, object: (\d+) \}, channel: HeaderOnly \}',
+            r'copy_free=Some(\1) channel_free=None', transcript)
+        self.assertEqual(len(inspect(transcript, version=89)['sweeps']), 2)
+        with self.assertRaisesRegex(ValueError, 'wrong terminal SYS fence'):
+            inspect(transcript.replace('value=0x2', 'value=0x1', 1), version=89)
+        with self.assertRaisesRegex(ValueError, 'FREE acknowledgement'):
+            inspect(transcript.replace('channel_free=None', 'channel_free=Some(42)', 1), version=89)

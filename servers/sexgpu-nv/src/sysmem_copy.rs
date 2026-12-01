@@ -299,8 +299,16 @@ fn run_pass<'dma>(
     clock.check()?;
     log!("[nvidia.copy.sysmem] fence gp_get=1 gp_put=1 value={:#x} bytes={} guards=verified",
         copy_probe::FENCE_TOKEN, COPY_BYTES);
+    log!("[nvidia.copy.sysmem] terminal_sys_fence value={:#x}", copy_probe::TERMINAL_FENCE_TOKEN);
     let retired = unsafe { probe.request_completed_retirement(session, bar0, clock) }?;
-    log!("[nvidia.copy.sysmem] stop cmd=0xa06f0112 b_immediate=0 ack=ok close={:?}", retired.channel_close);
+    // RM_FREE already checked the client and object. Keep both reply forms
+    // inside Spindle's 158-byte hardware-report limit.
+    let object = |reply| match reply {
+        rm::FreeReply::HeaderOnly => None,
+        rm::FreeReply::Object { object, .. } => Some(object),
+    };
+    log!("[nvidia.copy.sysmem] stop cmd=0xa06f0112 b_immediate=0 ack=ok copy_free={:?} channel_free={:?}",
+        object(retired.channel_close.copy_object), object(retired.channel_close.channel));
 
     // The STOP/FREE receipt is not proof of a drained PCIe fabric. Leave
     // VAS, USERD, PDB and all DMA memory held even on success.

@@ -15,10 +15,15 @@ PREPARE = re.compile(
     r'runqueue=0 method_bytes=(\d+) tail_bytes=(\d+)'
 )
 FENCE = 'fence gp_get=1 gp_put=1 value=0x1 bytes=64 guards=verified'
+TERMINAL = 'terminal_sys_fence value=0x2'
 FREE = r'(?:HeaderOnly|Object \{ client: 3251634177, object: \d+ \})'
-STOP = re.compile(
+LEGACY_STOP = re.compile(
     rf'stop cmd=0xa06f0112 b_immediate=0 ack=ok close=CloseReceipt '
     rf'\{{ copy_object: ({FREE}), channel: ({FREE}) \}}'
+)
+STOP = re.compile(
+    r'stop cmd=0xa06f0112 b_immediate=0 ack=ok '
+    r'copy_free=(?:None|Some\((\d+)\)) channel_free=(?:None|Some\((\d+)\))'
 )
 
 
@@ -39,11 +44,12 @@ def batch(lines, caller, sequence, seed, engine, version):
             payload = line.removeprefix(COPY)
             require(not payload.startswith(('prepare_failed ', 'stopped ', 'unavailable ')),
                     f'copy halted during request {sequence}')
-            if payload.startswith(('prepare ', 'submitted ', 'fence ', 'stop ')):
+            if payload.startswith(('prepare ', 'submitted ', 'fence ', 'terminal_sys_fence ', 'stop ')):
                 stages.append(payload)
-    require(len(stages) == 8, f'expected two complete copy passes in request {sequence}')
+    pass_stages = 5 if version >= 89 else 4
+    require(len(stages) == 2 * pass_stages, f'expected two complete copy passes in request {sequence}')
     passes = []
-    for offset, expected_seed in zip((0, 4), (seed, seed ^ 0xff)):
+    for offset, expected_seed in zip((0, pass_stages), (seed, seed ^ 0xff)):
         prep = PREPARE.fullmatch(stages[offset])
         require(prep, f'missing copy preparation in request {sequence}')
         ordinal, ce, runlist, chid, raw_seed, method, tail = (int(value, 0) for value in prep.groups())
@@ -56,10 +62,15 @@ def batch(lines, caller, sequence, seed, engine, version):
         require(stages[offset + 1] == f'submitted ce={ce} chid={chid} entries=1 bytes=64',
                 f'wrong submission in request {sequence}')
         require(stages[offset + 2] == FENCE, f'wrong fence in request {sequence}')
-        stop = STOP.fullmatch(stages[offset + 3])
+        if version >= 89:
+            require(stages[offset + 3] == TERMINAL, f'wrong terminal SYS fence in request {sequence}')
+        compact = version >= 89
+        stop = (STOP if compact else LEGACY_STOP).fullmatch(stages[offset + pass_stages - 1])
         require(stop, f'missing STOP and both FREE acknowledgements in request {sequence}')
         for reply, handle in zip(stop.groups(), (0x7777 + ordinal, 0xf1f00000 | chid)):
-            require(reply == 'HeaderOnly' or reply.endswith(f'object: {handle} }}'),
+            matches_handle = (reply is None or int(reply) == handle) if compact else (
+                reply == 'HeaderOnly' or reply.endswith(f'object: {handle} }}'))
+            require(matches_handle,
                     f'FREE acknowledgement for another object in request {sequence}')
         passes.append(dict(pass_number=ordinal, engine=ce, runlist=runlist, channel=chid,
                            seed=raw_seed, remaining_dma_bytes=tail))
