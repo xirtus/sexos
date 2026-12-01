@@ -249,8 +249,8 @@ pub extern "C" fn _start() -> ! {
         id.vendor, id.product, bars.bar0, bars.bar1, bars.bar3, bars.bus, bars.devfn >> 3, bars.devfn & 7, view.length);
 
     let frames = n::boot_console(n::SLOT, bars).ok();
-    #[cfg(feature = "diagnostic-gsp-reload")]
-    let framebuffer_disjoint = n::boot_framebuffers_disjoint(n::SLOT) == Ok(true);
+    let framebuffer_disjoint = n::boot_framebuffers_disjoint(n::SLOT);
+    log!("[nvidia.boot_framebuffers] gpu_apertures_disjoint={:?}", framebuffer_disjoint);
     let boot_console = frames.and_then(|(count, matched)| {
         use sex_gpu_nv::boot_console::{BootConsole, BootFramebuffer};
         let row = matched.map(|f| BootFramebuffer { physical_base: f.base, pitch_bytes: f.pitch, height: f.height });
@@ -347,8 +347,8 @@ pub extern "C" fn _start() -> ! {
     iommu_snapshot("after_rm");
     #[cfg(feature = "diagnostic-gsp-reload")]
     if let Some(session) = session {
-        if !framebuffer_disjoint || cfg.system.boot_console.is_none_or(|console| console.bytes() != 0) || chip.chipset != 0x174 || report.boot_fault_seen || report.unloaded_wpr2 {
-            log!("[nvidia.reload] blocked initial_evidence framebuffer_disjoint={} boot_fault={}", framebuffer_disjoint, report.boot_fault_seen);
+        if framebuffer_disjoint != Ok(true) || cfg.system.boot_console.is_none_or(|console| console.bytes() != 0) || chip.chipset != 0x174 || report.boot_fault_seen || report.unloaded_wpr2 {
+            log!("[nvidia.reload] blocked initial_evidence framebuffer_disjoint={:?} boot_fault={}", framebuffer_disjoint, report.boot_fault_seen);
             let mut session = session;
             serve_rm_events(&mut session, &mut bar0);
         }
