@@ -2,98 +2,13 @@
 //! The opt-in first C7B5 copy keeps the entire BOOT DMA pool pinned.
 use sex_gpu_nv::{boot::{self, Report}, channel::HostCopyChannels, chip::Chip,
     copy_dma::{Verification, COPY_BYTES}, copy_probe::{self, CoherentConfig},
-    fifo::CopyRoute, rm::{self, Session, StaticInfo}, Clock, Dma, Error, Mmio};
-use sex_pdx::{device, dma_lend::{self, VtdFaultCounts}, nvidia_gpu as n, serial_record as log};
+    fifo::CopyRoute, rm::{self, Session, StaticInfo}, Dma, Error, Mmio};
+use sex_pdx::{device, dma_lend::VtdFaultCounts, nvidia_gpu as n, serial_record as log};
 
-use super::{park, reject_unimplemented_requests, Bar0, Tsc};
+use super::{vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
 
-const QUIET_MS: u64 = 250;
-const PREFLIGHT_MS: u64 = 5_000;
 const COPY_TIMEOUT_MS: u64 = 2_000;
-const TIMER_SLICE_MS: u64 = 10;
-const EVENT_BUDGET: u32 = 64;
-
-fn snapshot() -> Result<VtdFaultCounts, Error> {
-    let counters = dma_lend::vtd_fault_counts()
-        .map_err(|_| Error::Gsp("Intel VT-d fault classification unavailable"))?;
-    if counters.unit_overflows.is_none() {
-        return Err(Error::Gsp("Intel VT-d unit overflow count unavailable"));
-    }
-    let binding = dma_lend::info();
-    if !binding.active || binding.domain == 0 || binding.domain != counters.domain
-        || binding.pages_lent != 0 || binding.faults != counters.drained
-    {
-        return Err(Error::Gsp("unstable VT-d domain or DMA loan state"));
-    }
-    if counters.drained != counters.page_zero_reads {
-        log!("[nvidia.copy.sysmem] vtd did={} drained={} classified_zero={}",
-            counters.domain, counters.drained, counters.page_zero_reads);
-        return Err(Error::Gsp("VT-d faults outside classified page-zero reads"));
-    }
-    Ok(counters)
-}
-
-struct GuardClock(VtdFaultCounts);
-
-impl GuardClock {
-    fn check(&self) -> Result<(), Error> {
-        if snapshot()? != self.0 {
-            return Err(Error::Gsp("new VT-d fault during copy diagnostic"));
-        }
-        Ok(())
-    }
-
-    fn pause(&self) -> Result<(), Error> {
-        reject_unimplemented_requests();
-        sex_pdx::sys_wait_self_ticks(TIMER_SLICE_MS).map_err(|_| Error::Gsp("copy diagnostic timer failed"))?;
-        self.check()
-    }
-}
-
-impl Clock for GuardClock {
-    fn delay_us(&mut self, us: u32) {
-        if let Err(error) = self.check() {
-            // An RM reply is outstanding. Park without issuing further RPCs.
-            log!("[nvidia.copy.sysmem] stopped waiting_for_rm reason={:?} pool=retained", error);
-            park();
-        }
-        Tsc.delay_us(us);
-    }
-}
-
-fn check_events(
-    session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
-) -> Result<(), Error> {
-    if session.poll_events(bar0, clock, EVENT_BUDGET)? == EVENT_BUDGET || session.first_fault().is_some() {
-        return Err(Error::Gsp("RM fault or event backlog during copy diagnostic"));
-    }
-    clock.check()
-}
-
-fn establish_baseline(session: &mut Session<'_, '_>, bar0: &mut Bar0) -> Result<VtdFaultCounts, Error> {
-    let started = sex_pdx::get_ticks();
-    let mut stable_since = started;
-    let mut baseline = snapshot()?;
-    loop {
-        if session.poll_events(bar0, &mut Tsc, EVENT_BUDGET)? == EVENT_BUDGET || session.first_fault().is_some() {
-            return Err(Error::Gsp("RM fault or event backlog before copy diagnostic"));
-        }
-        let now = sex_pdx::get_ticks();
-        let current = snapshot()?;
-        if current != baseline {
-            baseline = current;
-            stable_since = now;
-        }
-        if now.wrapping_sub(stable_since) >= QUIET_MS {
-            return Ok(baseline);
-        }
-        if now.wrapping_sub(started) >= PREFLIGHT_MS {
-            return Err(Error::Gsp("VT-d did not reach a quiet preflight window"));
-        }
-        reject_unimplemented_requests();
-        sex_pdx::sys_wait_self_ticks(TIMER_SLICE_MS).map_err(|_| Error::Gsp("copy diagnostic timer failed"))?;
-    }
-}
+const LABEL: &str = "[nvidia.copy.sysmem]";
 
 fn select_route(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
@@ -200,7 +115,7 @@ impl<'dma> Sweep<'dma> {
 
         let mut clock = GuardClock(match self.baseline {
             Some(existing) => {
-                let mut clock = GuardClock(existing);
+                let mut clock = GuardClock(existing, LABEL);
                 let start = sex_pdx::get_ticks();
                 loop {
                     check_events(session, bar0, &mut clock)?;
@@ -210,11 +125,11 @@ impl<'dma> Sweep<'dma> {
                 existing
             }
             None => {
-                let initial = establish_baseline(session, bar0)?;
+                let initial = vtd_guard::establish_baseline(session, bar0, LABEL)?;
                 self.baseline = Some(initial);
                 initial
             }
-        });
+        }, LABEL);
         let baseline = clock.0;
         log!("[nvidia.copy.sysmem] vtd did={} stable_drained={} classified_zero={} quiet_ms={} unit_overflows={}",
             baseline.domain, baseline.drained, baseline.page_zero_reads, QUIET_MS,

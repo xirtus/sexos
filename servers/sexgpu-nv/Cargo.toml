@@ -13,5 +13,6 @@ linked_list_allocator = "0.10.5"
 
 [features]
 diagnostic-gsp-reload = []
+diagnostic-vram-alloc = []
 diagnostic-sysmem-copy = []
 diagnostic-sysmem-sweep = ["diagnostic-sysmem-copy"]

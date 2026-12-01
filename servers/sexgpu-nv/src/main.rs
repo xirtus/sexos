@@ -24,8 +24,15 @@
 #![no_std]
 #![no_main]
 
+#[cfg(all(feature = "diagnostic-vram-alloc", any(feature = "diagnostic-sysmem-copy", feature = "diagnostic-gsp-reload")))]
+compile_error!("diagnostic-vram-alloc requires an allocation-only GPU build");
+
 extern crate alloc;
 mod inventory;
+#[cfg(feature = "diagnostic-vram-alloc")]
+mod vram_alloc;
+#[cfg(any(feature = "diagnostic-vram-alloc", all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-gsp-reload"))))]
+mod vtd_guard;
 #[cfg(feature = "diagnostic-gsp-reload")]
 mod reload;
 #[cfg(all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-gsp-reload")))]
@@ -421,7 +428,7 @@ pub extern "C" fn _start() -> ! {
     };
     // Size the pool for both signed Booters, then disallow fallback unloading
     // of firmware this diagnostic invocation did not start.
-    #[cfg(feature = "diagnostic-gsp-reload")]
+    #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-vram-alloc"))]
     let f = Firmware { booter_unload: None, ..f };
 
     // Memory: the DMA pool, cut into the boot's buffers.
@@ -460,6 +467,14 @@ pub extern "C" fn _start() -> ! {
     };
     report_firmware_log_puts(&mem, "init_done");
     let session = rm_bringup(&mut bar0, &mut mem, &report, chip, framebuffer_disjoint.ok());
+    #[cfg(feature = "diagnostic-vram-alloc")]
+    {
+        if let Some((mut session, info)) = session {
+            vram_alloc::probe(&mut session, &mut bar0, &report, chip, &info, id, bars);
+        }
+        log!("[nvidia.vram.alloc] unavailable reason=rm_bringup_failed");
+        park()
+    }
     #[cfg(all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-sysmem-sweep"), not(feature = "diagnostic-gsp-reload")))]
     {
         if let Some((mut session, info)) = session {
@@ -489,7 +504,7 @@ pub extern "C" fn _start() -> ! {
     }
     #[cfg(all(feature = "diagnostic-sysmem-copy", feature = "diagnostic-gsp-reload"))]
     log!("[nvidia.copy.sysmem] unavailable reason=conflicting_reload_diagnostic");
-    #[cfg(any(not(feature = "diagnostic-sysmem-copy"), feature = "diagnostic-gsp-reload"))]
+    #[cfg(all(not(feature = "diagnostic-vram-alloc"), any(not(feature = "diagnostic-sysmem-copy"), feature = "diagnostic-gsp-reload")))]
     {
         let mut hotplug = report_board_routes(&vbios[..report.vbios_len], chip, &mut bar0);
         iommu_snapshot("after_rm");
