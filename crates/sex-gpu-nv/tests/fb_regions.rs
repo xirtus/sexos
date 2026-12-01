@@ -288,6 +288,12 @@ fn stages_scanout_bars_and_padding_across_pramin_windows() {
 
         assert_eq!(unsafe { owner.stage_scanout_test_pattern(&mut device, &mut scratch) },
                    Err(Error::Gsp("scanout test pattern already attempted")));
+        if fault.is_some() {
+            let error = Error::Gsp("incomplete scanout test pattern");
+            assert_eq!(unsafe { owner.bind_linear_scanout(&mut device, &mut scratch, 0, 1) }.unwrap_err(), error);
+            assert_eq!(unsafe { owner.bind_scanout_and_sync(&mut device, &mut scratch, 0, 1, 2) }.unwrap_err(), error);
+            assert_eq!(device.words.len(), ((written_end - start) / 4) as usize);
+        }
         assert!(owner.reserve_linear_scanout(&info, limit, Some(&[]), width, height).is_err());
         assert_eq!(owner.reserve_sync_page(&info, limit, Some(&[])).unwrap().extent().addr, extent.end());
     }

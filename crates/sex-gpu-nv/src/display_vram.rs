@@ -31,12 +31,22 @@ pub struct LinearScanout {
     pitch_bytes: u32,
     width: u16,
     height: u16,
-    test_pattern_attempted: bool,
+    test_pattern: TestPattern,
 }
+
+#[derive(Debug, PartialEq, Eq)]
+enum TestPattern { Unstaged, Incomplete, Complete }
 
 impl LinearScanout {
     pub fn extent(&self) -> Range { self.extent }
     pub fn pitch_bytes(&self) -> u32 { self.pitch_bytes }
+
+    fn require_bindable(&self) -> Result<(), Error> {
+        if self.test_pattern == TestPattern::Incomplete {
+            return Err(Error::Gsp("incomplete scanout test pattern"));
+        }
+        Ok(())
+    }
 
     /// The DMA context for this particular extent starts at the first pixel.
     pub fn image(&self, context: u32) -> crate::scanout::LinearImage {
@@ -109,7 +119,7 @@ impl DisplayVram {
         let bytes = (u64::from(pitch_bytes) * u64::from(height)).next_multiple_of(INSTANCE_SIZE);
         let limit = firmware_start.min(info.fb_length).min(1 << 37);
         let extent = find_extent(info, limit, live, &self.reservations(), bytes, INSTANCE_SIZE)?;
-        Ok(self.scanout.insert(LinearScanout { extent, pitch_bytes, width, height, test_pattern_attempted: false }))
+        Ok(self.scanout.insert(LinearScanout { extent, pitch_bytes, width, height, test_pattern: TestPattern::Unstaged }))
     }
 
     /// Write and verify an eight-bar RGB test image, zeroing row and allocation
@@ -131,7 +141,7 @@ impl DisplayVram {
             return Err(Error::Gsp("display scanout may already be bound"));
         }
         let surface = self.scanout.as_mut().ok_or(Error::Gsp("missing linear scanout reservation"))?;
-        if surface.test_pattern_attempted {
+        if surface.test_pattern != TestPattern::Unstaged {
             return Err(Error::Gsp("scanout test pattern already attempted"));
         }
         let extent = surface.extent;
@@ -147,7 +157,7 @@ impl DisplayVram {
             return Err(Error::Gsp("invalid scanout test pattern layout"));
         }
 
-        surface.test_pattern_attempted = true;
+        surface.test_pattern = TestPattern::Incomplete;
         for offset in (0..extent.size).step_by(PAGE_BYTES) {
             scratch.fill(0);
             for (word_index, word) in scratch.chunks_exact_mut(4).enumerate() {
@@ -161,6 +171,7 @@ impl DisplayVram {
             }
             unsafe { pramin::stage_page(m, extent.addr..end, extent.addr + offset, scratch) }?;
         }
+        surface.test_pattern = TestPattern::Complete;
         Ok(())
     }
 
@@ -187,6 +198,7 @@ impl DisplayVram {
     ) -> Result<crate::scanout::LinearImage, Error> {
         use crate::{copy_vm::PAGE_BYTES, display::CommonStage, display_ramht, pramin, rm, wr32};
         let surface = self.scanout.as_ref().ok_or(Error::Gsp("missing linear scanout reservation"))?;
+        surface.require_bindable()?;
         let sync = self.sync.as_ref().ok_or(Error::Gsp("missing display sync reservation"))?;
         let instance = self.instance.as_mut().ok_or(Error::Gsp("missing display instance"))?;
         if instance.registration != CommonStage::Open || instance.ramht_attempted || instance.channels_reserved {
@@ -231,6 +243,7 @@ impl DisplayVram {
         use crate::{copy_vm::PAGE_BYTES, display::CommonStage, display_ramht, pramin, rm, wr32};
         static EMPTY_RAMHT: [[u32; 2]; display_ramht::SLOTS] = [[0; 2]; display_ramht::SLOTS];
         let surface = self.scanout.as_ref().ok_or(Error::Gsp("missing linear scanout reservation"))?;
+        surface.require_bindable()?;
         let instance = self.instance.as_mut().ok_or(Error::Gsp("missing display instance"))?;
         if instance.registration != CommonStage::Open || instance.ramht_attempted || instance.channels_reserved {
             return Err(Error::Gsp("display RAMHT is not available for initial binding"));
