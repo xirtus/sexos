@@ -123,10 +123,23 @@ struct Off {
 }
 static OFF: spin::Mutex<Vec<Off>> = spin::Mutex::new(Vec::new());
 
-fn save(b: Bdf) -> [u32; 16] { let mut h = [0u32; 16]; for i in 1..16 { h[i] = rd(b, (i * 4) as u8); } h }
+fn save(b: Bdf) -> [u32; 16] {
+    let mut h = [0; 16];
+    for (i, value) in h.iter_mut().enumerate() { *value = rd(b, (i * 4) as u8); }
+    h
+}
+
+fn same_function(f: Bdf, h: &[u32; 16]) -> bool { rd(f, 0) == h[0] }
+
 fn restore(b: Bdf, h: &[u32; 16]) {
     // BARs and the rest first, the command register (with its W1C status half cleared) last.
-    for i in 2..16 { if i != 3 { wr(b, (i * 4) as u8, h[i]); } }
+    let bridge = (h[3] >> 16) & 0x7f == 1;
+    for (i, &value) in h.iter().enumerate().skip(2) {
+        if i == 3 { continue; }
+        // A Type 1 header pairs I/O base/limit with W1C Secondary Status.
+        let value = if bridge && i == 7 { value & 0xffff } else { value };
+        wr(b, (i * 4) as u8, value);
+    }
     wr(b, 0x0C, h[3] & 0x0000_FFFF);
     wr(b, 0x04, h[1] & 0xFFFF);
 }
@@ -193,7 +206,15 @@ fn prepare(o: &mut Off) -> bool {
     if funcs.first() != Some(&o.gpu) || (!o.saved.is_empty() && !o.saved.iter().map(|(f, _)| f).eq(funcs.iter())) {
         return false;
     }
-    o.saved = funcs.iter().map(|f| (*f, save(*f))).collect();
+    let saved: Vec<_> = funcs.iter().map(|f| (*f, save(*f))).collect();
+    let expected_gpu = u32::from(o.vendor) | (u32::from(o.device) << 16);
+    if saved[0].1[0] != expected_gpu
+        || saved.iter().any(|(_, h)| matches!(h[0] as u16, 0 | 1 | 0xffff))
+        || o.saved.iter().zip(&saved).any(|((_, old), (_, new))| old[0] != new[0])
+    {
+        return false;
+    }
+    o.saved = saved;
     o.port_saved = o.port_alone.then(|| save(o.port));
     park_saved(o);
     true
@@ -201,7 +222,7 @@ fn prepare(o: &mut Off) -> bool {
 
 /// Roll back a partial wake without saving the damaged configuration over our good copy.
 fn park_saved(o: &mut Off) {
-    for (f, _) in &o.saved { if exists(*f) { set_pm_state(*f, 3); } }
+    for (f, h) in &o.saved { if same_function(*f, h) { set_pm_state(*f, 3); } }
     stall_us(10_000); // D0 -> D3hot needs 10 ms before the next access.
     o.port_d3 = false;
     o.cold = false;
@@ -229,8 +250,7 @@ fn bars_restored(f: Bdf, h: &[u32; 16]) -> bool {
 
 /// Compare config mechanisms for the known functions. Even an active
 /// PCIe data link does not guarantee a configuration completion.
-fn config_trace(at: Bdf, phase: &str) {
-    let legacy = rd(at, 0);
+fn config_trace(at: Bdf, phase: &str, legacy: u32) {
     let ecam = crate::pci_power::read_ecam(sex_pcipm::Bdf::new(at.bus, at.dev, at.func), 0);
     serial_println!("[gpu.wake.config] phase={} at={} legacy={:08x} ecam={:08x?}", phase, at, legacy, ecam);
 }
@@ -238,15 +258,30 @@ fn config_trace(at: Bdf, phase: &str) {
 /// Read-only snapshots around parent restoration. Link Status is the raw PCIe
 /// capability word (+0x12); missing capabilities are printed as None.
 fn wake_port_trace(o: &Off, phase: &str) {
-    let link = capability(o.port, 0x10).and_then(|p| p.checked_add(0x10)).map(|at| rd(o.port, at) >> 16);
+    let express = capability(o.port, 0x10);
+    let link = express.and_then(|p| p.checked_add(0x10)).map(|at| rd(o.port, at) >> 16);
+    let root_control = express.and_then(|p| p.checked_add(0x1c)).map(|at| rd(o.port, at));
+    let port = sex_pcipm::Bdf::new(o.port.bus, o.port.dev, o.port.func);
+    let before = crate::pci_power::dpc_status(port);
+    let gpu = rd(o.gpu, 0);
+    let after = crate::pci_power::dpc_status(port);
     serial_println!("[gpu.wake] phase={} port={} pm={:?} buses={:08x} link={:x?} gpu={}",
-        phase, o.port, pm_state(o.port), rd(o.port, 0x18), link, exists(o.gpu) as u8);
+        phase, o.port, pm_state(o.port), rd(o.port, 0x18), link, (gpu as u16 != 0xffff) as u8);
     if let Some(link) = link.filter(|&value| value != 0xffff) {
         serial_println!("[gpu.wake.link] phase={} dll_active={} training={} speed_code={} lanes={}",
             phase, (link >> 13) & 1, (link >> 11) & 1, link & 0xf, (link >> 4) & 0x3f);
     }
-    config_trace(o.port, phase);
-    for (function, _) in &o.saved { config_trace(*function, phase); }
+    serial_println!("[gpu.wake.bridge] phase={} secondary_status={:04x} bridge_control={:04x} root_control_cap={:08x?}",
+        phase, rd(o.port, 0x1c) >> 16, rd(o.port, 0x3c) >> 16, root_control);
+    if let (Some((before_status, before_pio)), Some((after_status, after_pio))) = (before, after) {
+        serial_println!("[gpu.wake.dpc] phase={} status={:04x}->{:04x} pio={:08x}->{:08x} config_errors_new={:x}",
+            phase, before_status, after_status, before_pio, after_pio, (after_pio & !before_pio) & 7);
+    }
+    config_trace(o.port, phase, rd(o.port, 0));
+    for (function, _) in &o.saved {
+        let legacy = if *function == o.gpu { gpu } else { rd(*function, 0) };
+        config_trace(*function, phase, legacy);
+    }
 }
 
 /// Back to D0 with the configuration restored, once the ACPI service has turned the
@@ -258,17 +293,19 @@ fn power_on(o: &mut Off) -> bool {
         o.port_d3 = false;
         wake_port_trace(o, "port_restored");
     }
-    // After D3cold the link retrains: up to a second before the device answers.
+    // Wait for the original identity of every function. PCIe may return a
+    // temporary CRS vendor ID (0x0001), and siblings can become ready later.
+    let all_ready = || !o.saved.is_empty() && o.saved.iter().all(|(f, h)| same_function(*f, h));
     let mut waited = 0;
-    while !exists(o.gpu) && waited < 1_000 { stall_us(1_000); waited += 1; }
-    if !exists(o.gpu) { wake_port_trace(o, "no_answer"); serial_println!("[gpu.power] at={} action=on ok=0 reason=no_answer", o.gpu); return false; }
+    while !all_ready() && waited < 1_000 { stall_us(1_000); waited += 1; }
+    if !all_ready() { wake_port_trace(o, "no_answer"); serial_println!("[gpu.power] at={} action=on ok=0 reason=no_answer", o.gpu); return false; }
     for (f, h) in &o.saved {
         set_pm_state(*f, 0);
         stall_us(10_000);
         restore(*f, h);
     }
     let restored = !o.saved.is_empty() && o.saved.iter().all(|(f, h)|
-        exists(*f) && pm_state(*f).map_or(true, |s| s == 0) && bars_restored(*f, h));
+        same_function(*f, h) && pm_state(*f).map_or(true, |s| s == 0) && bars_restored(*f, h));
     if !restored {
         park_saved(o);
         serial_println!("[gpu.power] at={} action=on ok=0 reason=restore_failed", o.gpu);
