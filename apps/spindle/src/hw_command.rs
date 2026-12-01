@@ -21,31 +21,7 @@
 use sex_pdx::crash_log as log;
 use sex_pdx::serial_println;
 
-/// Tags of the lines that say what hardware was found and how its driver got on.
-pub const TAGS: &[&[u8]] = &[
-    b"[hw.", b"[kernel.vmd.", b"[kernel.pci.nvme.found]", b"[gpu.", b"[iommu.enabled]", b"[iommu.absent]",
-    b"[display.intel", b"[sexdrive.nvme.drive]", b"[sexdrive.nvme.namespace", b"[sexdrive.nvme.refused]",
-    b"[sexdrive.nvme.reprovision.err]", b"[sexdrive.nvme.irq", b"[device.irq.", b"[sexdrive.nvme2.", b"[sexdrive.raid.serve]",
-    b"[sexdrive.disk.", b"[sexdrive.ahci.", b"[wifi.chip", b"[wifi.firmware]", b"[wifi.alive]", b"[wifi.ready]",
-    b"[wifi.failed]", b"[wifi.lease.bad]", b"[wifi.link.up]", b"[bell.hda.ready]", b"[bell.hda.codec]",
-    // Only the few lines per service that say how it got on: `hw` shows the newest 160,
-    // so a chatty prefix (every page fault, every packet) pushes the drives out.
-    b"[sexnet.nic.", b"[sexnet.phase", b"[sexnet.wifi.", b"[sexnet.irq", b"[sexnet.usb.link", b"[net.dhcp.lease]",
-    b"fault.kill", b"[service.restarted]", b"[service.stack.overflow]", b"[usb.host.controller.found]", b"[sexusb.device]",
-    b"[sexusb.device.refused]", b"[sexusb.device.fail]", b"[sexacpi.ready]", b"[sexacpi.tables]", b"[sexacpi.start",
-    b"[sexacpi.ec]", b"[sexacpi.ec.error", b"[sexacpi.touchpad", b"[sexacpi.aml.", b"[sexacpi.awcc", b"[sexacpi.fadt.refused", b"[sexacpi.window.refused",
-    b"[crash.record]", b"[files.fs.foreign]", b"[files.media.", b"[kernel.safe_start]",
-    b"[kernel.ps2", b"[kernel.pci.xhci", b"[devmgr.lease", b"[ps2.port", b"[sexusb.controller", b"[iommu.boot_options]", b"[spindle.autorun", b"[spindle.tether.",
-    b"[timer.source]", b"[shell.boot.windows]",
-    b"[kernel.cap.class.", b"[kernel.pci.class.", b"[sexinput.touchpad", b"[sexinput.i2c", b"[touchpad.",
-];
-
-/// Whether `line` is a hardware line: one of `TAGS`, at its start or after a prefix.
-pub fn is_hardware(line: &[u8]) -> bool {
-    let start = line.iter().position(|&b| b == b'[').unwrap_or(line.len());
-    let line = &line[start..];
-    TAGS.iter().any(|t| line.starts_with(t))
-}
+use crate::hw_report_filter::is_hardware;
 
 fn contains(line: &[u8], needle: &[u8]) -> bool {
     needle.is_empty() || line.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))

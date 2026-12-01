@@ -105,6 +105,7 @@ mod volume_command;
 mod wifi_command;
 mod tui_commands;
 mod hw_command;
+mod hw_report_filter;
 mod tether_command;
 mod desk;
 mod autoconf;
