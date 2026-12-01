@@ -49,7 +49,18 @@ impl<'a> Memory<'a> {
     /// Cut every buffer out of one GPU-visible pool (a service's DMA pool), page by
     /// page, in the order the fields are listed. `bus` is the pool's first bus address.
     pub fn carve(pool: &'a mut [u8], bus: u64, sizes: &Sizes, scratch: &'a mut [u8]) -> Result<Memory<'a>, Error> {
+        Self::carve_with_tail(pool, bus, sizes, scratch).map(|(memory, _)| memory)
+    }
+
+    /// Keep a disjoint DMA range for the post-boot driver while RM continues
+    /// to use the boot buffers.
+    pub fn carve_with_tail(
+        pool: &'a mut [u8], bus: u64, sizes: &Sizes, scratch: &'a mut [u8],
+    ) -> Result<(Memory<'a>, Dma<'a>), Error> {
         if bus % 4096 != 0 { return Err(Error::BadFirmware("DMA pool is not page aligned")); }
+        if bus.checked_add(pool.len() as u64).is_none() {
+            return Err(Error::BadFirmware("DMA pool bus range overflows"));
+        }
         if pool.len() < sizes.total() { return Err(Error::BufferTooSmall { need: sizes.total(), have: pool.len() }); }
         if scratch.len() < 2 * msgq::MAX_MSG { return Err(Error::BufferTooSmall { need: 2 * msgq::MAX_MSG, have: scratch.len() }); }
         let mut rest = pool;
@@ -62,13 +73,14 @@ impl<'a> Memory<'a> {
             at += n as u64;
             d
         };
-        Ok(Memory {
+        let memory = Memory {
             fwsec: take(sizes.fwsec_max), booter: take(sizes.booter), rm_image: take(sizes.rm_image),
             radix3_l0: take(4096), radix3_l1: take(4096), radix3_l2: take(sizes.radix3_l2),
             signature: take(sizes.signature), bootloader: take(sizes.bootloader), wpr_meta: take(4096),
             libos: take(4096), loginit: take(libos::LOG_BUFFER_SIZE), logintr: take(libos::LOG_BUFFER_SIZE),
             logrm: take(libos::LOG_BUFFER_SIZE), rmargs: take(libos::RMARGS_SIZE), shm: take(sizes.shm), scratch,
-        })
+        };
+        Ok((memory, Dma::new(rest, at)))
     }
 }
 

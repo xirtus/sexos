@@ -225,11 +225,12 @@ pub extern "C" fn _start() -> ! {
     let Some((pool, bus)) = pool else { log!("[nvidia.gsp.failed] step=dma reason=no_pool"); park() };
     let pool_bytes: &'static mut [u8] = unsafe { core::slice::from_raw_parts_mut(pool.virtual_address as *mut u8, pool.length as usize) };
     let scratch: &'static mut [u8] = unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) };
-    let mut mem = match Memory::carve(pool_bytes, bus, &sizes, scratch) {
+    let (mut mem, runtime_dma) = match Memory::carve_with_tail(pool_bytes, bus, &sizes, scratch) {
         Ok(m) => m,
         Err(e) => { log!("[nvidia.gsp.failed] step=dma reason={:?} pool={} need={}", e, pool.length, sizes.total()); park() }
     };
-    log!("[nvidia.dma] pool_bytes={} need={} bus={:#x}", pool.length, sizes.total(), bus);
+    log!("[nvidia.dma] pool_bytes={} need={} bus={:#x} runtime_bytes={}",
+        pool.length, sizes.total(), bus, runtime_dma.len());
 
     calibrate();
     let cfg = Config {
