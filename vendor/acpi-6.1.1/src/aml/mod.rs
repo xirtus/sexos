@@ -76,7 +76,6 @@ where
     handler: H,
     pub namespace: Spinlock<Namespace>,
     pub object_token: Spinlock<ObjectToken>,
-    context_stack: Spinlock<Vec<MethodContext>>,
     dsdt_revision: u8,
     region_handlers: Spinlock<BTreeMap<RegionSpace, Box<dyn RegionHandler>>>,
 
@@ -111,7 +110,6 @@ where
             handler,
             namespace: Spinlock::new(Namespace::new(global_lock_mutex)),
             object_token: Spinlock::new(unsafe { ObjectToken::create_interpreter_token() }),
-            context_stack: Spinlock::new(Vec::new()),
             dsdt_revision,
             region_handlers: Spinlock::new(BTreeMap::new()),
             global_lock_mutex,
@@ -372,6 +370,8 @@ where
     }
 
     fn do_execute_method(&self, mut context: MethodContext) -> Result<WrappedObject, AmlError> {
+        // Only this invocation may resume its callers, including after a nested error.
+        let mut callers = Vec::new();
         /*
          * This is the main loop that executes operations. Every op is handled at the top-level of
          * the loop to prevent pathological stack growth from nested operations.
@@ -869,12 +869,18 @@ where
                         let timeout = context.next_u16()?;
 
                         // TODO: should we do something with the sync level??
-                        if mutex == self.global_lock_mutex {
-                            self.acquire_global_lock(timeout)?;
+                        let acquired = if mutex == self.global_lock_mutex {
+                            self.acquire_global_lock(timeout)
                         } else {
-                            self.handler.acquire(mutex, timeout)?;
-                        }
-
+                            self.handler.acquire(mutex, timeout)
+                        };
+                        // DefAcquire is a TermArg: Zero on acquisition, Ones on timeout.
+                        let value = match acquired {
+                            Ok(()) => 0,
+                            Err(AmlError::MutexAcquireTimeout) => u64::MAX,
+                            Err(error) => return Err(error),
+                        };
+                        context.contribute_arg(Argument::Object(Object::Integer(value).wrap()));
                         context.retire_op(op);
                     }
                     Opcode::Release => {
@@ -917,7 +923,7 @@ where
                             let new_context =
                                 MethodContext::new_from_method(method.clone(), args, method_scope.clone())?;
                             let old_context = mem::replace(&mut context, new_context);
-                            self.context_stack.lock().push(old_context);
+                            callers.push(old_context);
                             context.retire_op(op);
                         } else if let Object::NativeMethod { ref f, .. } = **method {
                             let result = f(&args)?;
@@ -930,7 +936,7 @@ where
                         let [Argument::Object(object)] = &op.arguments[..] else { return Err(AmlError::LibUnimplemented) };
                         let object = object.clone().unwrap_transparent_reference();
 
-                        if let Some(last) = self.context_stack.lock().pop() {
+                        if let Some(last) = callers.pop() {
                             context = last;
                             context.contribute_arg(Argument::Object(object.clone()));
                             context.retire_op(op);
@@ -1034,7 +1040,7 @@ where
                         BlockKind::Method { method_scope } => {
                             self.namespace.lock().remove_level(method_scope)?;
 
-                            if let Some(prev_context) = self.context_stack.lock().pop() {
+                            if let Some(prev_context) = callers.pop() {
                                 context = prev_context;
                                 continue;
                             } else {
@@ -1657,9 +1663,9 @@ where
                     context.start(OpInFlight::new(Opcode::CreateField, &[ResolveBehaviour::TermArg; 3]))
                 }
 
+                Opcode::LNot => context.start(OpInFlight::new(opcode, &[ResolveBehaviour::TermArg])),
                 Opcode::LAnd
                 | Opcode::LOr
-                | Opcode::LNot
                 | Opcode::LNotEqual
                 | Opcode::LLessEqual
                 | Opcode::LGreaterEqual
@@ -2124,27 +2130,16 @@ where
         else {
             return Err(AmlError::LibUnimplemented)
         };
-        let index = index.clone().unwrap_transparent_reference().as_integer()? as usize;
-        let length = length.clone().unwrap_transparent_reference().as_integer()? as usize;
+        let index = usize::try_from(index.clone().unwrap_transparent_reference().as_integer()?).unwrap_or(usize::MAX);
+        let length = usize::try_from(length.clone().unwrap_transparent_reference().as_integer()?).unwrap_or(usize::MAX);
+        let source = source.clone().unwrap_transparent_reference();
 
-        let result = match **source {
-            Object::String(ref string) => {
-                if index >= string.len() {
-                    Object::String(String::new())
-                } else {
-                    let upper = usize::min(index + length, index + string.len());
-                    let chars = &string[index..upper];
-                    Object::String(String::from(chars))
-                }
-            }
-            Object::Buffer(ref buffer) => {
-                if index >= buffer.len() {
-                    Object::Buffer(vec![])
-                } else {
-                    let upper = usize::min(index + length, index + buffer.len());
-                    let bytes = &buffer[index..upper];
-                    Object::Buffer(bytes.to_vec())
-                }
+        let result = match &*source {
+            Object::String(string) => Object::String(string.chars().skip(index).take(length).collect()),
+            Object::Buffer(buffer) => {
+                let start = index.min(buffer.len());
+                let end = start + length.min(buffer.len() - start);
+                Object::Buffer(buffer[start..end].to_vec())
             }
             _ => Err(AmlError::InvalidOperationOnObject { op: Operation::Mid, typ: source.typ() })?,
         }
@@ -2517,6 +2512,7 @@ where
         let value_bytes = match &*value {
             Object::Integer(value) => &value.to_le_bytes() as &[u8],
             Object::Buffer(bytes) => bytes,
+            Object::String(string) => string.as_bytes(),
             _ => Err(AmlError::ObjectNotOfExpectedType { expected: ObjectType::Integer, got: value.typ() })?,
         };
         let access_width_bits = field.flags.access_type_bytes()? * 8;
