@@ -2,13 +2,15 @@
 //! Display-common inventory controls from NVIDIA 535.113.01 ctrl0073system.h
 //! and ctrl0073specific.h. Call after display instance memory is registered.
 use crate::rm::{Session, CLIENT, CONTROL_HDR, DEVICE};
-use crate::{rd32, wr32, wr64, Clock, Error, Mmio};
+use crate::{rd32, rd64, wr32, wr64, Clock, Error, Mmio};
 
 pub const WRITE_INST_MEM: u32 = 0x2080_0a49;
 const DISPLAY_COMMON: u32 = 0x0073_0000;
 const NV04_DISPLAY_COMMON: u32 = 0x73;
 const GET_SUPPORTED: u32 = 0x0073_0120;
 const GET_CONNECT_STATE: u32 = 0x0073_0122;
+const GET_ACTIVE: u32 = 0x0073_0126;
+const OR_GET_INFO: u32 = 0x0073_028b;
 const GET_EDID_V2: u32 = 0x0073_0245;
 const GET_CONNECTOR_DATA: u32 = 0x0073_0250;
 
@@ -28,6 +30,23 @@ pub struct Connector {
     pub index: u32,
     pub kind: u32,
     pub location: u32,
+}
+
+/// R535 output resource for a single display ID. The protocol is interpreted
+/// within the resource type (for example, SOR TMDS and DP).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutputResource {
+    pub index: u32,
+    pub resource_type: u32,
+    pub protocol: u32,
+    pub dither_type: u32,
+    pub dither_algorithm: u32,
+    pub location: u32,
+    pub root_port_id: u32,
+    pub dcb_index: u32,
+    pub vbios_address: u64,
+    pub lit_by_vbios: bool,
+    pub dynamic: bool,
 }
 
 #[derive(Debug)]
@@ -59,6 +78,39 @@ impl Session<'_, '_> {
     pub fn supported_display_mask(&mut self, m: &mut impl Mmio, c: &mut impl Clock) -> Result<u32, Error> {
         let reply = self.control(m, c, CLIENT, DISPLAY_COMMON, GET_SUPPORTED, &[0; 12])?;
         Ok(rd32(reply, 4).unwrap())
+    }
+
+    /// Return the display active on a head, including firmware-inherited routes.
+    /// The R535 client-only filter is intentionally clear.
+    pub fn active_display(&mut self, m: &mut impl Mmio, c: &mut impl Clock, head: u32)
+        -> Result<Option<u32>, Error>
+    {
+        let mut params = [0; 16];
+        wr32(&mut params, 4, head);
+        let reply = self.control(m, c, CLIENT, DISPLAY_COMMON, GET_ACTIVE, &params)?;
+        if reply[..12] != params[..12] { return Err(Error::Gsp("active display reply for different head")); }
+        match rd32(reply, 12).unwrap() {
+            0 => Ok(None),
+            id if id.is_power_of_two() => Ok(Some(id)),
+            _ => Err(Error::Gsp("active display reply has multiple IDs")),
+        }
+    }
+
+    /// Resolve the physical output resource associated with one RM display ID.
+    pub fn output_resource(&mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32)
+        -> Result<OutputResource, Error>
+    {
+        let params = display_params::<56>(id, 4)?;
+        let r = self.control(m, c, CLIENT, DISPLAY_COMMON, OR_GET_INFO, &params)?;
+        if r[..8] != params[..8] { return Err(Error::Gsp("output resource reply for different display")); }
+        if r[48] > 1 || r[49] > 1 { return Err(Error::Gsp("invalid output resource flags")); }
+        Ok(OutputResource {
+            index: rd32(r, 8).unwrap(), resource_type: rd32(r, 12).unwrap(),
+            protocol: rd32(r, 16).unwrap(), dither_type: rd32(r, 20).unwrap(),
+            dither_algorithm: rd32(r, 24).unwrap(), location: rd32(r, 28).unwrap(),
+            root_port_id: rd32(r, 32).unwrap(), dcb_index: rd32(r, 36).unwrap(),
+            vbios_address: rd64(r, 40).unwrap(), lit_by_vbios: r[48] == 1, dynamic: r[49] == 1,
+        })
     }
 
     pub fn display_connected(&mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32) -> Result<bool, Error> {

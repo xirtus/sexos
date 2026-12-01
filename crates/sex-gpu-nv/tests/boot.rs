@@ -396,6 +396,36 @@ impl Sim {
                                 w32(p, 16, 5); // Malformed firmware reply.
                             }
                         }
+                        0x730126 => {
+                            assert_eq!(p.len(), 16);
+                            assert_eq!((r32(p, 0), r32(p, 8), r32(p, 12)), (0, 0, 0));
+                            match r32(p, 4) {
+                                0 => w32(p, 12, 0),
+                                1 => w32(p, 12, 8),
+                                2 => w32(p, 12, 3), // malformed mask
+                                _ => w32(p, 4, 0), // wrong head echoed
+                            }
+                        }
+                        0x73028b => {
+                            assert_eq!(p.len(), 56);
+                            assert_eq!(r32(p, 0), 0);
+                            assert!(p[8..].iter().all(|b| *b == 0));
+                            match r32(p, 4) {
+                                8 | 16 => {
+                                    let tmds = r32(p, 4) == 8;
+                                    for (at, v) in [(8, 3), (12, 2), (16, if tmds { 1 } else { 8 }),
+                                            (20, 4), (24, 2), (28, 1), (32, 7), (36, 5)] {
+                                        w32(p, at, v);
+                                    }
+                                    w64(p, 40, 0x1_0000_abcd);
+                                    p[48] = tmds as u8;
+                                    p[49] = (!tmds) as u8;
+                                }
+                                1 => p[49] = 2,
+                                2 => w32(p, 4, 8),
+                                _ => body.truncate(rm::CONTROL_HDR + 48),
+                            }
+                        }
                         0x730122 => {
                             assert_eq!(p.len(), 16);
                             assert_eq!((r32(p, 0), r32(p, 4), r32(p, 12)), (0, 0, 0));
@@ -716,6 +746,21 @@ fn queries_display_common_over_the_rm_queues() {
         s.control(sim, t, info.internal_client, info.internal_subdevice, WRITE_INST_MEM, &params).unwrap();
         s.open_display_common(sim, t).unwrap();
         assert_eq!(s.supported_display_mask(sim, t).unwrap(), 0x8000_0008);
+        use sex_gpu_nv::display::OutputResource;
+        assert_eq!(s.active_display(sim, t, 0).unwrap(), None);
+        let id = s.active_display(sim, t, 1).unwrap().unwrap();
+        assert_eq!(id, 8);
+        let route = s.output_resource(sim, t, id).unwrap();
+        assert_eq!(route, OutputResource { index: 3, resource_type: 2, protocol: 1, dither_type: 4,
+            dither_algorithm: 2, location: 1, root_port_id: 7, dcb_index: 5,
+            vbios_address: 0x1_0000_abcd, lit_by_vbios: true, dynamic: false });
+        let dp = s.output_resource(sim, t, 16).unwrap();
+        assert_eq!((dp.protocol, dp.dynamic, dp.lit_by_vbios), (8, true, false));
+        for head in [2, 3] { assert!(s.active_display(sim, t, head).is_err()); }
+        for invalid_reply in [1, 2, 4] { assert!(s.output_resource(sim, t, invalid_reply).is_err()); }
+        let before_invalid = sim.calls.len();
+        for invalid_id in [0, 3] { assert!(s.output_resource(sim, t, invalid_id).is_err()); }
+        assert_eq!(sim.calls.len(), before_invalid);
         let data = s.connector_data(sim, t, 8).unwrap();
         assert_eq!((data.flags, data.ddc_partners, data.platform), (1, 8, 2));
         assert_eq!(data.entries(), &[Connector { index: 3, kind: 0x61, location: 4 },
