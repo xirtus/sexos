@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+//! One-shot GA104 sysmem → VRAM → sysmem probe on an exclusively owned device.
+
+use core::{mem::ManuallyDrop, ops::Range, sync::atomic::{fence, Ordering}};
+use sex_satin::{push, ring::{Channel, Ring, USERD_GP_GET, USERD_GP_PUT}};
+use crate::{channel::CopyChannel, channel_lifecycle::CopyLifecycle,
+            copy_dma::{Page, SmokeDma, Verification, COPY_BYTES}, copy_userd::CopyUserd,
+            copy_vm::{self, Mapping, PAGE_BYTES, TABLE_PAGES}, display_vram::COPY_BATCH_BYTES,
+            external_vas::ExternalVas, pramin, pte, rm::Session, tlb, Clock, Error, Mmio};
+
+const PAGE: u64 = PAGE_BYTES as u64;
+const FENCE_TOKEN: u32 = 1;
+const RING_ENTRIES: u32 = (PAGE_BYTES / 8) as u32;
+
+pub struct Config {
+    pub vram: Range<u64>,
+    pub vaspace: u32,
+    pub channel_id: u16,
+    pub runqueue: u8,
+    pub engine: u32,
+    pub copy_object: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Layout,
+    Tables,
+    ChannelMemory,
+    AddressSpace,
+    Tlb,
+    Channel,
+    CopyEngine,
+    Ring,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub stage: Stage,
+    pub error: Error,
+}
+
+/// Backing remains pinned after completion and after requesting schedule
+/// removal. This first probe retains it until an independently verified reset.
+pub struct Probe<'a> {
+    dma: ManuallyDrop<SmokeDma<'a>>,
+    channel: CopyLifecycle<()>,
+}
+
+impl Probe<'_> {
+    pub fn completion(&self) -> Verification {
+        // SAFETY: the constructor owns this one-shot, zero-initialized fence.
+        unsafe { self.dma.verify(FENCE_TOKEN) }
+    }
+
+    pub fn request_stop(&mut self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
+                        clock: &mut impl Clock) -> Result<(), Error> {
+        self.channel.disable(session, io, clock)
+    }
+}
+
+/// Stage private tables, attach a VAS, allocate and arm one copy channel, and
+/// publish the two 64-byte transfers with a fence on the second leg.
+///
+/// # Safety
+/// Supply the exclusively owned GA104 PF, session and eight-page VRAM lease
+/// after establishing inherited display and allocator ownership. The caller
+/// must have hardware evidence for C56F/C7B5, engine/runqueue, channel ID and
+/// method buffer size, and reserve both handles. The backing must remain
+/// pinned and unavailable for reuse even if any operation returns an error.
+/// This function cannot attest DMA quiescence. Do not rerun after uncertainty.
+pub unsafe fn start<'a>(
+    session: &mut Session<'_, '_>, io: &mut impl Mmio, clock: &mut impl Clock,
+    images: &mut [[u8; PAGE_BYTES]; TABLE_PAGES], config: Config, dma: SmokeDma<'a>,
+) -> Result<Probe<'a>, Failure> {
+    let failure = |stage| move |error| Failure { stage, error };
+    let mut dma = ManuallyDrop::new(dma);
+    if config.vram.end.checked_sub(config.vram.start) != Some(COPY_BATCH_BYTES) {
+        return Err(failure(Stage::Layout)(Error::Gsp("invalid copy VRAM batch")));
+    }
+    let base = config.vram.start;
+    let pages = |index: u64| base + index * PAGE..base + (index + 1) * PAGE;
+    let window = dma.page_va(Page::Source);
+    let ring = dma.page_va(Page::Ring);
+    let method_dma = dma.method_range();
+    let plan = CopyChannel {
+        va_space: config.vaspace, channel_id: config.channel_id, runqueue: config.runqueue,
+        copy_engine_type: config.engine, ring_va: ring..ring + PAGE,
+        instance_vram: pages(5), userd_vram_page: pages(6),
+        reported_method_bytes: (method_dma.end - method_dma.start) as u32, method_dma,
+    };
+    plan.encode().map_err(failure(Stage::Layout))?;
+
+    let bounce = window + 5 * PAGE;
+    let [source_map, destination_map, fence_map, ring_map, push_map] = dma.mappings();
+    let mappings = [source_map, destination_map, fence_map, ring_map, push_map, Mapping {
+        va: bounce, aperture: pte::Aperture::LocalVideo, backing: pages(7),
+        page: pages(7).start, access: pte::Access::ReadWrite,
+    }];
+    let tables = base..base + TABLE_PAGES as u64 * PAGE;
+    let root = unsafe { copy_vm::stage(io, images, window, tables, &mappings) }
+        .map_err(failure(Stage::Tables))?;
+    // Once the hierarchy has been copied out, reuse a scratch page to clear
+    // independent RAMFC and USERD storage before giving them to RM.
+    images[0].fill(0);
+    for index in 5..=6 {
+        let page = pages(index);
+        unsafe { pramin::stage_page(io, page.clone(), page.start, &images[0]) }
+            .map_err(failure(Stage::ChannelMemory))?;
+    }
+
+    let mut vas = unsafe { ExternalVas::new(config.vaspace, root..root + PAGE) }
+        .ok_or_else(|| failure(Stage::Layout)(Error::Gsp("invalid copy page directory placement")))?;
+    vas.allocate(session, io, clock).map_err(failure(Stage::AddressSpace))?;
+    unsafe { vas.attach(session, io, clock) }.map_err(failure(Stage::AddressSpace))?;
+    unsafe { tlb::invalidate_new(io, clock, root, tlb::Aperture::LocalVram) }.map_err(failure(Stage::Tlb))?;
+    unsafe { session.alloc_copy_channel(io, clock, &plan) }.map_err(failure(Stage::Channel))?;
+    let mut channel = unsafe { CopyLifecycle::from_allocated(&plan, config.copy_object, ()) }
+        .map_err(|_| failure(Stage::CopyEngine)(Error::Gsp("invalid copy engine handle")))?;
+    let token = channel.prepare(session, io, clock).map_err(failure(Stage::CopyEngine))?;
+    let mut userd = unsafe { CopyUserd::new(&plan, token) }.map_err(failure(Stage::Ring))?;
+
+    // SAFETY: the preparation above owns the newly scheduled, empty channel.
+    unsafe { queue_roundtrip(io, &mut userd, &mut dma, token, bounce) }.map_err(failure(Stage::Ring))?;
+    Ok(Probe { dma, channel })
+}
+
+unsafe fn queue_roundtrip<M: Mmio>(
+    io: &mut M, userd: &mut CopyUserd, dma: &mut SmokeDma<'_>, token: u32, bounce: u64,
+) -> Result<(), Error> {
+    let get = userd.get(io)?;
+    if get != 0 {
+        return Err(Error::Gsp("copy channel is not initially empty"));
+    }
+    let (source, destination, fence_addr) = dma.transfer_addresses();
+    let methods = push::copy_roundtrip(source, bounce, destination, COPY_BYTES as u32, fence_addr, FENCE_TOKEN)
+        .ok_or(Error::Gsp("copy roundtrip addresses invalid"))?;
+    let mut packet = [0; 24];
+    push::Push::new(&mut packet[..2])
+        .inc(push::SUBC_COPY, push::method::SET_OBJECT, &[push::AMPERE_DMA_COPY_B])
+        .map_err(|_| Error::Gsp("copy object binding packet invalid"))?;
+    packet[2..].copy_from_slice(&methods);
+    let push_addr = dma.page_va(Page::Push);
+    // SAFETY: no producer has published an entry referencing these two pages.
+    let push_page = unsafe { dma.page_mut(Page::Push) };
+    for (slot, word) in push_page.chunks_exact_mut(4).zip(&packet) {
+        slot.copy_from_slice(&word.to_le_bytes());
+    }
+    let ring_page = unsafe { dma.page_mut(Page::Ring) };
+    let mut port = Port { io, userd, ring_page, get, put: 0, error: None };
+    let mut ring = Ring::new(RING_ENTRIES, token).map_err(|_| Error::Gsp("invalid copy GPFIFO"))?;
+    match ring.submit_push(&mut port, push_addr, packet.len() as u32) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(port.error.unwrap_or(Error::Gsp("copy GPFIFO publication rejected"))),
+    }
+}
+
+struct Port<'a, M> {
+    io: &'a mut M,
+    userd: &'a mut CopyUserd,
+    ring_page: &'a mut [u8],
+    get: u32,
+    put: u32,
+    error: Option<Error>,
+}
+
+impl<M: Mmio> Channel for Port<'_, M> {
+    fn write_entry(&mut self, index: u32, entry: u64) {
+        let at = index as usize * 8;
+        self.ring_page[at..at + 8].copy_from_slice(&entry.to_le_bytes());
+    }
+    fn read_userd(&self, offset: usize) -> u32 {
+        assert_eq!(offset, USERD_GP_GET);
+        self.get
+    }
+    fn write_userd(&mut self, offset: usize, value: u32) {
+        assert_eq!(offset, USERD_GP_PUT);
+        self.put = value;
+    }
+    fn barrier(&mut self) { fence(Ordering::SeqCst); }
+    fn doorbell(&mut self, _: u32) {
+        // SAFETY: Satin orders the complete DMA packet and ring entry before
+        // this call, and the port is used only for its private coherent arena.
+        self.error = unsafe { self.userd.publish_and_notify(self.io, self.put) }.err();
+    }
+    fn notify(&mut self, token: u32) -> bool {
+        self.doorbell(token);
+        self.error.is_none()
+    }
+}

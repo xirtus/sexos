@@ -25,6 +25,13 @@ pub unsafe fn stage_page(
     if address % page != 0 || address < owned_vram.start || !fits {
         return Err(Error::Gsp("PRAMIN page outside owned VRAM"));
     }
+    with_window(mmio, address, |mmio, offset| write_and_verify(mmio, offset, bytes))
+}
+
+pub(crate) fn with_window<M: Mmio, T>(
+    mmio: &mut M, address: u64,
+    access: impl FnOnce(&mut M, u32) -> Result<T, Error>,
+) -> Result<T, Error> {
     let saved = mmio.read(SELECTOR);
     if saved == u32::MAX { return Err(Error::Gsp("PRAMIN selector unreadable")); }
 
@@ -33,7 +40,7 @@ pub unsafe fn stage_page(
     let target = (base >> 16) as u32;
     mmio.write(SELECTOR, target);
     let result = if mmio.read(SELECTOR) == target {
-        write_and_verify(mmio, offset, bytes)
+        access(mmio, offset)
     } else {
         Err(Error::Gsp("PRAMIN selector did not latch"))
     };

@@ -41,9 +41,48 @@ struct Sim {
     calls: Vec<u32>,
     lifecycle: Vec<u32>,
     fail_step: usize,
+    copy_dma: Option<u64>,
 }
 
 impl Sim {
+    fn run_copy_probe(&mut self, bus: u64, token: u32) {
+        assert_eq!(token, 0x1234);
+        assert_eq!(self.reg(0x180648c), 1, "GP_PUT must precede the doorbell");
+        assert_eq!(self.reg(0x1700), 0, "PRAMIN selector restored before doorbell");
+        let page_entry = |page: u32, off: u32| {
+            u64::from(self.reg(page + off)) | (u64::from(self.reg(page + off + 4)) << 32)
+        };
+        assert_eq!(page_entry(0x1804000, 0), 0x180302);
+        assert_eq!(page_entry(0x1803000, 0), 0x180202);
+        assert_eq!(page_entry(0x1802000, 0), 0x180102);
+        assert_eq!(page_entry(0x1801000, 2 * 16 + 8), 0x180002);
+        assert_eq!(page_entry(0x1800000, 3 * 8), ((bus + 0x3000) >> 4) | 0xcd);
+        assert_eq!(page_entry(0x1800000, 5 * 8), 0x180781);
+        let entry = r64(self.bus(bus + 0x3000, 8), 0);
+        assert_eq!(entry, (24u64 << 42) | 0x404000);
+        let packet = self.bus(bus + 0x4000, 24 * 4);
+        let words = (0..24).map(|i| r32(packet, i * 4)).collect::<Vec<_>>();
+        assert_eq!(words, [
+            0x20018000, 0xc7b5,
+            0x20048100, 0, 0x400040, 0, 0x405000, 0x20018106, 64, 0x200180c0, 0x186,
+            0x20038090, 0, 0x402000, 1,
+            0x20048100, 0, 0x405000, 0, 0x401040, 0x20018106, 64, 0x200180c0, 0x18e,
+        ]);
+        if self.fail_step == 6 { return; }
+
+        let outbound: [u8; 64] = self.bus(bus + 64, 64).try_into().unwrap();
+        for (index, word) in outbound.chunks_exact(4).enumerate() {
+            self.regs.insert(0x1807000 + index as u32 * 4, u32::from_le_bytes(word.try_into().unwrap()));
+        }
+        let mut inbound = [0; 64];
+        for (index, word) in inbound.chunks_exact_mut(4).enumerate() {
+            word.copy_from_slice(&self.reg(0x1807000 + index as u32 * 4).to_le_bytes());
+        }
+        self.bus_mut(bus + 0x1000 + 64, 64).copy_from_slice(&inbound);
+        w32(self.bus_mut(bus + 0x2000, 4), 0, 1);
+        self.notes.push("copy probe completed".into());
+    }
+
     fn bus(&self, addr: u64, len: usize) -> &[u8] {
         let o = (addr - ARENA_BUS) as usize;
         assert!(o + len <= self.arena_len, "DMA outside system memory: {addr:#x}+{len:#x}");
@@ -250,13 +289,17 @@ impl Sim {
                     0xc56f => {
                         let p = &body[rm::ALLOC_HDR..];
                         let mut expected = [0u8; 360];
-                        w64(&mut expected, 8, 0x12345000);
-                        for (off, val) in [(16,512),(20,0x201210),(28,0x90f10000),(128,11),(244,20)] {
+                        let (ring, vas, instance, userd, method) = match self.copy_dma {
+                            Some(bus) => (0x403000, 0x90fe0000, 0x1805000, 0x1806400, bus + 0x5000),
+                            None => (0x12345000, 0x90f10000, 0x2000, 0x4400, 0x19000),
+                        };
+                        w64(&mut expected, 8, ring);
+                        for (off, val) in [(16,512),(20,0x201210),(28,vas),(128,11),(244,20)] {
                             w32(&mut expected, off, val);
                         }
                         for (off, base, size, space, cache) in [
-                            (144,0x2000,4096,2,1),(168,0x4400,512,2,1),
-                            (192,0x2000,512,2,1),(216,0x19000,0x1234,1,0),
+                            (144,instance,4096,2,1),(168,userd,512,2,1),
+                            (192,instance,512,2,1),(216,method,0x1234,1,0),
                         ] {
                             w64(&mut expected, off, base);
                             w64(&mut expected, off+8, size);
@@ -290,7 +333,8 @@ impl Sim {
                     assert_eq!(p.len(), r32(&body, 16) as usize);
                     let va = if cmd == 0x801813 {
                         assert_eq!(p.len(), 32);
-                        assert_eq!(r64(p, 0), 0x123456000);
+                        let root = if self.copy_dma.is_some() { 0x1804000 } else { 0x123456000 };
+                        assert_eq!(r64(p, 0), root);
                         assert_eq!(r32(p, 8), 4);
                         let coh = r32(p,16) == 0x90fe0002;
                         assert_eq!(r32(p, 12), if coh {9} else {0});
@@ -519,6 +563,11 @@ fn reads_classes_from_the_allocated_rm_device() {
 
 impl Mmio for Sim {
     fn read(&mut self, a: u32) -> u32 {
+        if self.copy_dma.is_some() && (0x700000..0x800000).contains(&a) {
+            let address = (self.reg(0x1700) << 16) + a - 0x700000;
+            let value = self.reg(address);
+            return value ^ u32::from(self.fail_step == 7 && address == 0x180648c && value != 0);
+        }
         if (regs::PROM..regs::PROM + regs::PROM_SIZE).contains(&a) {
             assert_eq!(self.reg(regs::PCI_ROM_SHADOW) & 1, 0, "ROM read with the shadow on");
             let i = (a - regs::PROM) as usize;
@@ -537,6 +586,20 @@ impl Mmio for Sim {
         }
     }
     fn write(&mut self, a: u32, v: u32) {
+        if let Some(bus) = self.copy_dma {
+            if (0x700000..0x800000).contains(&a) {
+                self.regs.insert((self.reg(0x1700) << 16) + a - 0x700000, v);
+                return;
+            }
+            if a == 0xb830b0 {
+                assert_eq!((self.reg(0xb830a0), self.reg(0xb830a4), v), (0x18040, 0, 0x80000001));
+                return;
+            }
+            if a == 0xbb0090 {
+                self.run_copy_probe(bus, v);
+                return;
+            }
+        }
         self.regs.insert(a, v);
         match self.which(a) {
             Some((b, F::DMATRFCMD)) => self.dma(b),
@@ -563,6 +626,13 @@ fn run(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool) -> (Result<boot
 
 /// Boot, then (if it worked) hand the live simulation and memory to `after`.
 fn run_then(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool, after: impl FnOnce(&mut Sim, &mut Ticks, &mut Memory, &boot::Report)) -> (Result<boot::Report, boot::Failed>, Sim, Vec<Step>, Ticks) {
+    run_with_tail(fwsec_fuse, fail_booter, send_init_done, |sim, time, memory, report, _| after(sim, time, memory, report))
+}
+
+fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool,
+                 after: impl FnOnce(&mut Sim, &mut Ticks, &mut Memory, &boot::Report, Dma<'_>))
+    -> (Result<boot::Report, boot::Failed>, Sim, Vec<Step>, Ticks)
+{
     let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(700)); // 700 pages: radix3 level 2 spans two pages
     let f = Firmware { booter_load: &bt, booter_unload: None, bootloader: &bl, gsp: &gsp };
     let chip = Chip::decode(0x174000a1).unwrap();
@@ -572,17 +642,17 @@ fn run_then(fwsec_fuse: u32, fail_booter: bool, send_init_done: bool, after: imp
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse, fail_booter, send_init_done, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0,
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
-    let mut mem = Memory::carve(&mut arena, ARENA_BUS, &sizes, &mut scratch).unwrap();
+    let (mut mem, tail) = Memory::carve_with_tail(&mut arena, ARENA_BUS, &sizes, &mut scratch).unwrap();
     let cfg = Config { system: rpc::SystemInfo { bar0: 0xa000_0000, bar1: 0x40_0000_0000, bar_inst: 0x42_0000_0000, bus: 1, devfn: 0, boot_console: None, max_user_va: 0x7fff_ffff_f000 }, init_polls: 1000 };
     let mut vb = vec![0u8; 1 << 20];
     let mut steps = vec![];
     let mut t = Ticks(0);
     let r = boot::boot(&mut sim, &mut t, &cfg, &f, &mut vb, &mut mem, &mut |s: Step, _: &boot::Report| steps.push(s));
-    if let Ok(rep) = &r { after(&mut sim, &mut t, &mut mem, rep); }
+    if let Ok(rep) = &r { after(&mut sim, &mut t, &mut mem, rep, tail); }
     (r, sim, steps, t)
 }
 
@@ -631,7 +701,7 @@ fn refuses_when_wpr2_is_already_set() {
     // Without booter_unload, a stale WPR2 fails at Step::Chip with Error::Wpr2Busy.
     let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(4));
     let f = Firmware { booter_load: &bt, booter_unload: None, bootloader: &bl, gsp: &gsp };
-    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0 };
+    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 4096];
     let mut z: Vec<Vec<u8>> = (0..15).map(|_| vec![]).collect();
@@ -655,7 +725,7 @@ fn unloads_stale_wpr2_and_boots() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse: 0, fail_booter: false, send_init_done: true, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0,
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     sim.regs.insert(regs::PFB_WPR2_ADDR_LO, 0x70000);
@@ -684,7 +754,7 @@ fn fails_when_booter_unload_leaves_wpr2_busy() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![],
         doorbells: 0, fwsec_fuse: 0, fail_booter: true, send_init_done: true, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0,
+        shm: 0, msg_slot: 0, cmd_read: 0, display_instance: None, edid_size: 256, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], fail_step: 0, copy_dma: None,
     };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -1012,6 +1082,62 @@ fn binds_schedules_creates_copy_object_and_disables_without_releasing_pins() {
         result.unwrap();
         assert_eq!(sim.lifecycle,&expected[..if fail==0 {5} else {fail}]);
         assert_eq!(drops.get(),u32::from(fail==0));
+    }
+}
+
+#[test]
+fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
+    use sex_gpu_nv::{copy_dma::{SmokeDma, Verification}, copy_probe};
+    let (result, sim, _, _) = run_with_tail(0, false, true, |sim, time, memory, report, tail| {
+        let bus = tail.bus;
+        let (dma, _) = SmokeDma::reserve(tail, 0x1234, 0x400000).unwrap();
+        sim.copy_dma = Some(bus);
+        let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
+        session.open_device(sim, time).unwrap();
+        let config = copy_probe::Config {
+            vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
+            channel_id: 10, runqueue: 1, engine: 11, copy_object: 0x7777,
+        };
+        let mut images = [[0; 4096]; 5];
+        let mut probe = unsafe { copy_probe::start(&mut session, sim, time, &mut images, config, dma) }.unwrap();
+        assert_eq!(probe.completion(), Verification::Complete);
+        probe.request_stop(&mut session, sim, time).unwrap();
+        assert_eq!(probe.completion(), Verification::Complete);
+    });
+    result.unwrap();
+    assert_eq!(sim.notes.iter().filter(|line| *line == "copy probe completed").count(), 1);
+    assert_eq!(sim.lifecycle, [0xa06f0104, 0xa06f0103, 0xc7b5, 0xc36f0108, 0xa06f0103]);
+}
+
+#[test]
+fn copy_probe_keeps_an_absent_fence_pending_and_refuses_a_bad_publication() {
+    use sex_gpu_nv::{copy_dma::{SmokeDma, Verification}, copy_probe};
+    for fault in [6, 7] {
+        let (result, sim, _, _) = run_with_tail(0, false, true, |sim, time, memory, report, tail| {
+            sim.copy_dma = Some(tail.bus);
+            sim.fail_step = fault;
+            let (dma, _) = SmokeDma::reserve(tail, 0x1234, 0x400000).unwrap();
+            let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
+            session.open_device(sim, time).unwrap();
+            let config = copy_probe::Config {
+                vram: 0x1800000..0x1808000, vaspace: 0x90fe0000,
+                channel_id: 10, runqueue: 1, engine: 11, copy_object: 0x7777,
+            };
+            let mut images = [[0; 4096]; 5];
+            let probe = unsafe { copy_probe::start(&mut session, sim, time, &mut images, config, dma) };
+            if fault == 6 {
+                assert_eq!(probe.unwrap().completion(), Verification::Pending);
+            } else {
+                assert!(matches!(probe, Err(copy_probe::Failure {
+                    stage: copy_probe::Stage::Ring, error: Error::Gsp("copy GP_PUT readback mismatch"),
+                })));
+            }
+        });
+        result.unwrap();
+        assert!(sim.notes.iter().all(|line| line != "copy probe completed"));
+        // No automatic FREE or detach may recycle possibly reachable backing.
+        assert!(sim.objects.contains(&(0x90fe0000, 0x90f1)));
+        assert!(sim.objects.contains(&(0xf1f0000a, 0xc56f)));
     }
 }
 

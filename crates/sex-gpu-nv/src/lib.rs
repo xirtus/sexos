@@ -40,6 +40,8 @@ pub mod channel;
 pub mod channel_lifecycle;
 pub mod chip;
 pub mod copy_dma;
+pub mod copy_probe;
+pub mod copy_userd;
 pub mod copy_vm;
 pub mod dcb;
 pub mod display;
