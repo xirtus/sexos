@@ -1408,7 +1408,7 @@ impl Tether {
             } else {
                 let res = log::hotswap_server(pd, &[]);
                 match res {
-                    Ok(entry) => say!(sb, "hotswap: ok {} pd={} entry={:#x} bytes={}", name_str, pd, entry, len),
+                    Ok(entry) => say!(sb, "hotswap: ok {} pd={} entry={:#x} bytes={} fnv={:016x}", name_str, pd, entry, len, got),
                     Err(code) => say!(sb, "hotswap: err {} pd={} code={}", name_str, pd, code),
                 }
             }
