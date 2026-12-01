@@ -415,6 +415,30 @@ pub trait Handler: Clone {
     fn write_u32(&self, address: usize, value: u32);
     fn write_u64(&self, address: usize, value: u64);
 
+    /// Access SystemMemory for an AML operation region, with the region's defining scope.
+    #[cfg(feature = "aml")]
+    fn access_aml_memory(
+        &self,
+        region: &aml::op_region::OpRegion,
+        offset: usize,
+        width: usize,
+        write: Option<u64>,
+    ) -> Result<u64, aml::AmlError> {
+        let address = region.base as usize + offset;
+        match (width, write) {
+            (1, None) => return Ok(self.read_u8(address) as u64),
+            (2, None) => return Ok(self.read_u16(address) as u64),
+            (4, None) => return Ok(self.read_u32(address) as u64),
+            (8, None) => return Ok(self.read_u64(address)),
+            (1, Some(value)) => self.write_u8(address, value as u8),
+            (2, Some(value)) => self.write_u16(address, value as u16),
+            (4, Some(value)) => self.write_u32(address, value as u32),
+            (8, Some(value)) => self.write_u64(address, value),
+            _ => return Err(aml::AmlError::LibUnimplemented),
+        }
+        Ok(0)
+    }
+
     // TODO: would be nice to provide defaults that just do the actual port IO on x86?
     fn read_io_u8(&self, port: u16) -> u8;
     fn read_io_u16(&self, port: u16) -> u16;

@@ -2649,16 +2649,7 @@ where
         trace!("Native field read. Region = {:?}, offset = {:#x}, length={:#x}", region, offset, length);
 
         match region.space {
-            RegionSpace::SystemMemory => Ok({
-                let address = region.base as usize + offset;
-                match length {
-                    1 => self.handler.read_u8(address) as u64,
-                    2 => self.handler.read_u16(address) as u64,
-                    4 => self.handler.read_u32(address) as u64,
-                    8 => self.handler.read_u64(address),
-                    _ => return Err(AmlError::LibUnimplemented),
-                }
-            }),
+            RegionSpace::SystemMemory => self.handler.access_aml_memory(region, offset, length, None),
             RegionSpace::SystemIO => Ok({
                 let address = region.base as u16 + offset as u16;
                 match length {
@@ -2721,17 +2712,7 @@ where
         );
 
         match region.space {
-            RegionSpace::SystemMemory => {
-                let address = region.base as usize + offset;
-                match length {
-                    1 => self.handler.write_u8(address, value as u8),
-                    2 => self.handler.write_u16(address, value as u16),
-                    4 => self.handler.write_u32(address, value as u32),
-                    8 => self.handler.write_u64(address, value),
-                    _ => return Err(AmlError::LibUnimplemented),
-                }
-                Ok(())
-            }
+            RegionSpace::SystemMemory => self.handler.access_aml_memory(region, offset, length, Some(value)).map(|_| ()),
             RegionSpace::SystemIO => {
                 let address = region.base as u16 + offset as u16;
                 match length {

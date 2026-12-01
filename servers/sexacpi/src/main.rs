@@ -23,6 +23,7 @@ extern crate alloc;
 
 use acpi::aml::namespace::{AmlName, NamespaceLevelKind};
 use acpi::aml::object::{Object, WrappedObject};
+use acpi::aml::op_region::OpRegion;
 use acpi::aml::{AmlError, Interpreter};
 use acpi::registers::FixedRegisters;
 use acpi::sdt::fadt::Fadt;
@@ -144,6 +145,8 @@ pub(crate) fn bounded<R>(f: impl FnOnce() -> R) -> R {
 // ── Hardware, through the kernel's firmware window ────────────────────────
 
 static DENIED: AtomicU64 = AtomicU64::new(0);
+// AML runs on one service task. Scope the Dell GPIO receipt to PG00._ON/_OFF.
+static TRACE_PG00_GPIO: AtomicBool = AtomicBool::new(false);
 fn window(reply: [u64; 5], what: &str, at: u64) -> u64 {
     if reply[0] != w::OK {
         if DENIED.fetch_add(1, Ordering::Relaxed) < 8 { serial_println!("[sexacpi.window.refused] {}={:#x} status={:#x}", what, at, reply[0]); }
@@ -156,9 +159,16 @@ pub(crate) fn io(port: u16, width: u64, write: Option<u64>) -> u64 {
     let arg = port as u64 | width << 16 | (write.is_some() as u64) << 24;
     window(w::call4(w::FW_IO, arg, write.unwrap_or(0), 0), "port", port as u64)
 }
-fn mem(address: usize, width: u64, write: Option<u64>) -> u64 {
+fn mem(address: usize, width: u64, write: Option<u64>, gpio_method: Option<&str>) -> u64 {
     spend(1);
-    window(w::call4(w::FW_MEM, address as u64, width | (write.is_some() as u64) << 8, write.unwrap_or(0)), "memory", address as u64)
+    let reply = w::call4(w::FW_MEM, address as u64, width | (write.is_some() as u64) << 8, write.unwrap_or(0));
+    if let Some(method) = gpio_method {
+        let op = if write.is_some() { "write" } else { "read" };
+        let value = write.unwrap_or(reply[1]);
+        serial_println!("[gpu.gpio] method={} op={} addr={:#x} width={} value={:#x} status={:#x}",
+            method, op, address, width, value, reply[0]);
+    }
+    window(reply, "memory", address as u64)
 }
 fn pci(a: PciAddress, offset: u16, width: u64, write: Option<u64>) -> u64 {
     spend(1);
@@ -175,14 +185,34 @@ impl acpi::Handler for Fw {
         panic!("map_physical_region({:#x}) has no ring-3 meaning", physical_address)
     }
     fn unmap_physical_region<T>(_region: &PhysicalMapping<Self, T>) {}
-    fn read_u8(&self, a: usize) -> u8 { mem(a, 1, None) as u8 }
-    fn read_u16(&self, a: usize) -> u16 { mem(a, 2, None) as u16 }
-    fn read_u32(&self, a: usize) -> u32 { mem(a, 4, None) as u32 }
-    fn read_u64(&self, a: usize) -> u64 { mem(a, 8, None) }
-    fn write_u8(&self, a: usize, v: u8) { mem(a, 1, Some(v as u64)); }
-    fn write_u16(&self, a: usize, v: u16) { mem(a, 2, Some(v as u64)); }
-    fn write_u32(&self, a: usize, v: u32) { mem(a, 4, Some(v as u64)); }
-    fn write_u64(&self, a: usize, v: u64) { mem(a, 8, Some(v)); }
+    fn read_u8(&self, a: usize) -> u8 { mem(a, 1, None, None) as u8 }
+    fn read_u16(&self, a: usize) -> u16 { mem(a, 2, None, None) as u16 }
+    fn read_u32(&self, a: usize) -> u32 { mem(a, 4, None, None) as u32 }
+    fn read_u64(&self, a: usize) -> u64 { mem(a, 8, None, None) }
+    fn write_u8(&self, a: usize, v: u8) { mem(a, 1, Some(v as u64), None); }
+    fn write_u16(&self, a: usize, v: u16) { mem(a, 2, Some(v as u64), None); }
+    fn write_u32(&self, a: usize, v: u32) { mem(a, 4, Some(v as u64), None); }
+    fn write_u64(&self, a: usize, v: u64) { mem(a, 8, Some(v), None); }
+    fn access_aml_memory(&self, region: &OpRegion, offset: usize, width: usize, write: Option<u64>) -> Result<u64, AmlError> {
+        let mask = match width {
+            1 => u8::MAX as u64,
+            2 => u16::MAX as u64,
+            4 => u32::MAX as u64,
+            8 => u64::MAX,
+            _ => return Err(AmlError::LibUnimplemented),
+        };
+        let method = if TRACE_PG00_GPIO.load(Ordering::Relaxed) {
+            match region.parent_device_path.as_string().as_str() {
+                r"\_SB_.GGOV" => Some("GGOV"),
+                r"\_SB_.SGOV" => Some("SGOV"),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let value = mem(region.base as usize + offset, width as u64, write.map(|v| v & mask), method);
+        Ok(value & mask)
+    }
     fn read_io_u8(&self, p: u16) -> u8 { io(p, 1, None) as u8 }
     fn read_io_u16(&self, p: u16) -> u16 { io(p, 2, None) as u16 }
     fn read_io_u32(&self, p: u16) -> u32 { io(p, 4, None) as u32 }
@@ -518,7 +548,10 @@ fn state_label(state: Option<bool>) -> &'static str {
 /// firmware did not define. Keep the method path on its own compact Tether line.
 fn power_method(aml: &Aml, node: &AmlName, method: &str, phase: &str) -> bool {
     let before = DENIED.load(Ordering::Relaxed);
+    let trace_gpio = matches!(method, "_ON" | "_OFF") && node.as_string() == r"\_SB_.PC00.PEG1.PG00";
+    TRACE_PG00_GPIO.store(trace_gpio, Ordering::Relaxed);
     let result = eval_result(aml, node, method, Vec::new());
+    TRACE_PG00_GPIO.store(false, Ordering::Relaxed);
     let refused = DENIED.load(Ordering::Relaxed).wrapping_sub(before);
     let outcome = match result { Ok(Some(_)) => "ok", Ok(None) => "absent", Err(_) => "error" };
     let completed = matches!(result, Ok(Some(_)));
