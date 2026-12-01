@@ -379,7 +379,7 @@ pub extern "C" fn _start() -> ! {
         if framebuffer_disjoint != Ok(true) || cfg.system.boot_console.is_none_or(|console| console.bytes() != 0) || chip.chipset != 0x174 || report.boot_fault_seen || report.unloaded_wpr2 {
             log!("[nvidia.reload] blocked initial_evidence framebuffer_disjoint={:?} boot_fault={}", framebuffer_disjoint, report.boot_fault_seen);
             let mut session = session;
-            serve_rm_events(&mut session, &mut bar0);
+            serve_rm_events(&mut session, &mut bar0, &mut hotplug);
         }
         let (Some(unload), Ok(bios)) = (booter_unload, Vbios::parse(&vbios[..report.vbios_len])) else {
             log!("[nvidia.reload] blocked missing_authenticated_image_or_vbios");
@@ -402,7 +402,7 @@ pub extern "C" fn _start() -> ! {
             park()
         }
         log!("[nvidia.reload] complete generations=2 pool=retained");
-        serve_rm_events(&mut fresh_session,&mut bar0);
+        serve_rm_events(&mut fresh_session, &mut bar0, &mut hotplug);
     }
     #[cfg(not(feature = "diagnostic-gsp-reload"))]
     if let Some(mut session) = session {
