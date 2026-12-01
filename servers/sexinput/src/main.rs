@@ -153,8 +153,6 @@ fn normalize_pointer_report_v1(
     let dx = report.dx as i32;
     let dy = report.dy as i32;
 
-    let mut reason = "none";
-
     // Emit ABS/REL movement FIRST so cursor position is current
     // before any button click is processed at silk-shell.
     if report.is_abs {
@@ -162,23 +160,16 @@ fn normalize_pointer_report_v1(
         let x=dx.clamp(0,32767)as u64;let y=dy.clamp(0,32767)as u64;
         emit(x,y,EV_ABS);count+=1;
         sex_pdx::serial_record!("[sexinput.tablet.absolute] x={} y={} normalized_in_shell=1",x,y);
-    } else {
-        if dx != 0 || dy != 0 {
-            if reason == "none" { reason = "motion"; }
-        }
-        if reason != "none" {
-            unsafe {
-                static mut POINTER_FORWARD_BUDGET: u32 = 2048;
-                if POINTER_FORWARD_BUDGET > 0 {
-                    POINTER_FORWARD_BUDGET -= 1;
-                    serial_println!("[sexinput.pointer.forward.reason={}]", reason);
-                }
-            }
-            if dx != 0 || dy != 0 {
-                emit(dx as u64, dy as u64, EV_REL);
-                count += 1;
+    } else if dx != 0 || dy != 0 {
+        unsafe {
+            static mut POINTER_FORWARD_BUDGET: u32 = 16;
+            if POINTER_FORWARD_BUDGET > 0 {
+                POINTER_FORWARD_BUDGET -= 1;
+                serial_println!("[sexinput.pointer.forward.reason=motion]");
             }
         }
+        emit(dx as u64, dy as u64, EV_REL);
+        count += 1;
     }
 
     // Emit BTN events AFTER ABS/REL so cursor position is current
