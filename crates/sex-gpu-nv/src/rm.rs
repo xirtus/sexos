@@ -274,7 +274,20 @@ impl<'m, 'a> Session<'m, 'a> {
             return Err(Error::Gsp("unexpected copy channel allocation reply"));
         }
         match rd32(r, 16) {
-            Some(0) => Ok(()),
+            Some(0) => {
+                // R535 callers allow zero out-parameter bytes. If firmware
+                // returns descriptors, reject any changed GPU backing before bind.
+                if channel.aperture == crate::pte::Aperture::CoherentSystem && r.len() != ALLOC_HDR {
+                    if r.len() != req.len() || rd32(r, 20) != Some(PARAM_BYTES as u32)
+                        || r[ALLOC_HDR + 8..ALLOC_HDR + 32] != req[ALLOC_HDR + 8..ALLOC_HDR + 32]
+                        || rd32(r, ALLOC_HDR + 128) != Some(channel.copy_engine_type)
+                        || r[ALLOC_HDR + 144..ALLOC_HDR + 240] != req[ALLOC_HDR + 144..ALLOC_HDR + 240]
+                    {
+                        return Err(Error::Gsp("unexpected coherent channel backing reply"));
+                    }
+                }
+                Ok(())
+            },
             Some(status) => Err(Error::Rm { what: CLASS, status }),
             None => Err(Error::Gsp("missing copy channel allocation status")),
         }

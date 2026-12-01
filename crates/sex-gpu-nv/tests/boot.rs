@@ -45,10 +45,38 @@ struct Sim {
     free_requests: Vec<u32>,
     fail_step: usize,
     copy_dma: Option<u64>,
+    coherent_copy: bool,
     exit_reply: Option<(u32, u32)>, // RPC status and subsequent mailbox value
 }
 
 impl Sim {
+    fn run_coherent_copy(&mut self, bus: u64, token: u32) {
+        assert_eq!(token, 0x1234);
+        assert_eq!(r32(self.bus(bus + 0xd48c, 4), 0), 1, "coherent GP_PUT precedes doorbell");
+        assert_eq!(r64(self.bus(bus + 0x3000, 8), 0), (15u64 << 42) | 0x404000);
+        let packet = self.bus(bus + 0x4000, 15 * 4);
+        let words = (0..15).map(|i| r32(packet, i * 4)).collect::<Vec<_>>();
+        assert_eq!(words, [
+            0x20018000, 0xc7b5,
+            0x20038090, 0, 0x402000, 1,
+            0x20048100, 0, 0x400040, 0, 0x401040, 0x20018106, 64, 0x200180c0, 0x18e,
+        ]);
+        let entry = |page: u64, offset| r64(self.bus(bus + page + offset, 8), 0);
+        for (page, offset, child) in [(0xb000, 0, 0xa000), (0xa000, 0, 0x9000),
+                                      (0x9000, 0, 0x8000), (0x8000, 40, 0x7000)] {
+            assert_eq!(entry(page, offset), ((bus + child) >> 4) | 0xc);
+        }
+        for (slot, flags) in [(0, 0xcd), (1, 0x8d), (2, 0x8d), (3, 0xcd), (4, 0xcd)] {
+            assert_eq!(entry(0x7000, slot * 8), ((bus + slot * 0x1000) >> 4) | flags);
+        }
+        assert_eq!(entry(0x7000, 5 * 8), 0, "no round-trip bounce mapping");
+        let source: [u8; 64] = self.bus(bus + 64, 64).try_into().unwrap();
+        self.bus_mut(bus + 0x1040, 64).copy_from_slice(&source);
+        w32(self.bus_mut(bus + 0xd488, 4), 0, 1);
+        w32(self.bus_mut(bus + 0x2000, 4), 0, 1);
+        self.notes.push("coherent copy completed".into());
+    }
+
     fn run_copy_probe(&mut self, bus: u64, token: u32) {
         assert_eq!(token, 0x1234);
         assert_eq!(self.reg(0x180648c), 1, "GP_PUT must precede the doorbell");
@@ -337,6 +365,7 @@ impl Sim {
                         let p = &body[rm::ALLOC_HDR..];
                         let mut expected = [0u8; 360];
                         let (ring, vas, instance, userd, method) = match self.copy_dma {
+                            Some(bus) if self.coherent_copy => (0x403000, 0x90fe0002, bus + 0xc000, bus + 0xd400, bus + 0x5000),
                             Some(bus) => (0x403000, 0x90fe0000, 0x1805000, 0x1806400, bus + 0x5000),
                             None => (0x12345000, 0x90f10000, 0x2000, 0x4400, 0x19000),
                         };
@@ -344,9 +373,10 @@ impl Sim {
                         for (off, val) in [(16,512),(20,0x201210),(28,vas),(128,11),(244,20)] {
                             w32(&mut expected, off, val);
                         }
+                        let (space, cache) = if self.coherent_copy { (1, 0) } else { (2, 1) };
                         for (off, base, size, space, cache) in [
-                            (144,instance,4096,2,1),(168,userd,512,2,1),
-                            (192,instance,512,2,1),(216,method,0x1234,1,0),
+                            (144,instance,4096,space,cache),(168,userd,512,space,cache),
+                            (192,instance,512,space,cache),(216,method,0x1234,1,0),
                         ] {
                             w64(&mut expected, off, base);
                             w64(&mut expected, off+8, size);
@@ -357,7 +387,10 @@ impl Sim {
                         assert_eq!((client,parent,object),(rm::CLIENT,rm::DEVICE,0xf1f0000a));
                         if !self.objects.contains(&(r32(p,28), rm::FERMI_VASPACE_A)) { 0x1e }
                         else if self.fail_step == 113 { 0x35 }
-                        else { 0 }
+                        else {
+                            if self.fail_step == 119 { w32(&mut body, rm::ALLOC_HDR + 184, 2); }
+                            0
+                        }
                     }
                     0xc7b5 => {
                         assert_eq!((client,parent,object),(rm::CLIENT,0xf1f0000a,0x7777));
@@ -381,7 +414,11 @@ impl Sim {
                     assert_eq!(p.len(), r32(&body, 16) as usize);
                     let va = if cmd == 0x801813 {
                         assert_eq!(p.len(), 32);
-                        let root = if self.copy_dma.is_some() { 0x1804000 } else { 0x123456000 };
+                        let root = match self.copy_dma {
+                            Some(bus) if self.coherent_copy => bus + 0xb000,
+                            Some(_) => 0x1804000,
+                            None => 0x123456000,
+                        };
                         assert_eq!(r64(p, 0), root);
                         assert_eq!(r32(p, 8), 4);
                         let coh = r32(p,16) == 0x90fe0002;
@@ -791,6 +828,8 @@ fn reads_classes_from_the_allocated_rm_device() {
 
 impl Mmio for Sim {
     fn read(&mut self, a: u32) -> u32 {
+        assert!(!self.coherent_copy || a != 0x1700 && !(0x700000..0x800000).contains(&a),
+                "coherent copy must not read PRAMIN");
         if self.copy_dma.is_some() && (0x700000..0x800000).contains(&a) {
             let address = (self.reg(0x1700) << 16) + a - 0x700000;
             let value = self.reg(address);
@@ -816,17 +855,23 @@ impl Mmio for Sim {
         }
     }
     fn write(&mut self, a: u32, v: u32) {
+        assert!(!self.coherent_copy || a != 0x1700 && !(0x700000..0x800000).contains(&a),
+                "coherent copy must not write PRAMIN");
         if let Some(bus) = self.copy_dma {
             if (0x700000..0x800000).contains(&a) {
                 self.regs.insert((self.reg(0x1700) << 16) + a - 0x700000, v);
                 return;
             }
             if a == 0xb830b0 {
-                assert_eq!((self.reg(0xb830a0), self.reg(0xb830a4), v), (0x18040, 0, 0x80000001));
+                let root = bus + 0xb000;
+                let expected = if self.coherent_copy { ((root >> 8) as u32 | 2, (root >> 40) as u32) }
+                    else { (0x18040, 0) };
+                assert_eq!((self.reg(0xb830a0), self.reg(0xb830a4), v), (expected.0, expected.1, 0x80000001));
                 return;
             }
             if a == 0xbb0090 {
-                self.run_copy_probe(bus, v);
+                if self.coherent_copy { self.run_coherent_copy(bus, v); }
+                else { self.run_copy_probe(bus, v); }
                 return;
             }
         }
@@ -881,7 +926,7 @@ fn run_with_tail(fwsec_fuse: u32, fail_booter: bool, init_status: Option<u32>,
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse, fail_booter, init_status, notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, coherent_copy: false, exit_reply: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -957,7 +1002,7 @@ fn refuses_when_wpr2_is_already_set() {
     // Without booter_unload, a stale WPR2 fails at Step::Chip with Error::Wpr2Busy.
     let (bl, bt, gsp) = (bootloader(), booter(), gsp_elf(4));
     let f = Firmware { booter_load: &bt, booter_unload: None, bootloader: &bl, gsp: &gsp };
-    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None };
+    let mut sim = Sim { regs: HashMap::new(), rom: vbios(), arena: std::ptr::null_mut(), arena_len: 0, gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![], doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![], shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, coherent_copy: false, exit_reply: None };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 4096];
     let mut z: Vec<Vec<u8>> = (0..15).map(|_| vec![]).collect();
@@ -981,7 +1026,7 @@ fn unloads_stale_wpr2_and_boots() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: sex_gpu_nv::fw::gsp_rm(&gsp, ".fwsignature_ga10x").unwrap().image.to_vec(),
         doorbells: 0, fwsec_fuse: 0, fail_booter: false, init_status: Some(0), notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, coherent_copy: false, exit_reply: None,
     };
     sim.regs.insert(regs::PCI_ROM_SHADOW, 1);
     sim.regs.insert(regs::PFB_WPR2_ADDR_LO, 0x70000);
@@ -1010,7 +1055,7 @@ fn fails_when_booter_unload_leaves_wpr2_busy() {
         regs: HashMap::new(), rom: vbios(), arena: arena.as_mut_ptr(), arena_len: arena.len(),
         gsp: Falcon::new(), sec2: Falcon::new(), rm_image: vec![],
         doorbells: 0, fwsec_fuse: 0, fail_booter: true, init_status: Some(0), notes: vec![],
-        shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, exit_reply: None,
+        shm: 0, msg_slot: 0, cmd_read: 0, cmd_seq: 0, display_instance: None, edid_size: 256, hdmi_720p: false, display_ip: 0x04010000, objects: vec![], calls: vec![], lifecycle: vec![], free_requests: vec![], fail_step: 0, copy_dma: None, coherent_copy: false, exit_reply: None,
     };
     sim.regs.insert(regs::PFB_WPR2_ADDR_HI, 0x7fff0);
     let mut scratch = vec![0u8; 2 * msgq::MAX_MSG];
@@ -1383,8 +1428,8 @@ fn allocates_copy_channel_with_explicit_backing() {
         s.open_device(sim, time).unwrap();
         let mut channel = sex_gpu_nv::channel::CopyChannel {
             va_space: 0x90f10000, channel_id: 10, runqueue: 1, copy_engine_type: 11,
-            ring_va: 0x12345000..0x12346000, instance_vram: 0x2000..0x3000,
-            userd_vram_page: 0x4000..0x5000, method_dma: 0x19000..0x1a234,
+            ring_va: 0x12345000..0x12346000, aperture: sex_gpu_nv::pte::Aperture::LocalVideo, instance: 0x2000..0x3000,
+            userd_page: 0x4000..0x5000, method_dma: 0x19000..0x1a234,
             reported_method_bytes: 0x1234,
         };
         // These ranges are synthetic and only the host queue mock consumes them.
@@ -1399,7 +1444,7 @@ fn allocates_copy_channel_with_explicit_backing() {
         channel.method_dma.end -= 1;
         assert!(channel.encode().is_err());
         channel.method_dma.end += 1;
-        channel.userd_vram_page = channel.instance_vram.clone();
+        channel.userd_page = channel.instance.clone();
         assert!(channel.encode().is_err());
     });
     result.unwrap();
@@ -1506,8 +1551,8 @@ fn binds_schedules_creates_copy_object_and_disables_without_releasing_pins() {
             s.open_device(sim,time).unwrap();
             let plan = sex_gpu_nv::channel::CopyChannel {
                 va_space:0x90f10000, channel_id:10, runqueue:1, copy_engine_type:11,
-                ring_va:0x12345000..0x12346000, instance_vram:0x2000..0x3000,
-                userd_vram_page:0x4000..0x5000, method_dma:0x19000..0x1a234, reported_method_bytes:0x1234,
+                ring_va:0x12345000..0x12346000, aperture: sex_gpu_nv::pte::Aperture::LocalVideo, instance:0x2000..0x3000,
+                userd_page:0x4000..0x5000, method_dma:0x19000..0x1a234, reported_method_bytes:0x1234,
             };
             s.alloc_va_space(sim,time,rm::CLIENT,rm::DEVICE,plan.va_space).unwrap();
             // The host mock owns the simulated queue and has no hardware DMA.
@@ -1548,8 +1593,8 @@ fn empty_channel_close_preserves_pins_and_stops_at_the_first_failure() {
     }
     let plan = sex_gpu_nv::channel::CopyChannel {
         va_space: 0x90f10000, channel_id: 10, runqueue: 1, copy_engine_type: 11,
-        ring_va: 0x12345000..0x12346000, instance_vram: 0x2000..0x3000,
-        userd_vram_page: 0x4000..0x5000, method_dma: 0x19000..0x1a234,
+        ring_va: 0x12345000..0x12346000, aperture: sex_gpu_nv::pte::Aperture::LocalVideo, instance: 0x2000..0x3000,
+        userd_page: 0x4000..0x5000, method_dma: 0x19000..0x1a234,
         reported_method_bytes: 0x1234,
     };
     for (fail, closes) in [(5, 0), (104, 1), (105, 2), (106, 2)] {
@@ -1729,6 +1774,50 @@ fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
     result.unwrap();
     assert_eq!(sim.notes.iter().filter(|line| *line == "copy probe completed").count(), 1);
     assert_eq!(sim.lifecycle, [0xa06f0104, 0xa06f0103, 0xc7b5, 0xc36f0108, 0xa06f0103]);
+}
+
+#[test]
+fn prepares_completes_and_retires_a_copy_backed_entirely_by_coherent_dma() {
+    use sex_gpu_nv::{copy_dma::Verification, copy_probe};
+    for failure in [0, 113, 119] {
+        let reject = failure != 0;
+        let (result, sim, _, _) = run_with_tail(0, false, Some(0), |sim, time, memory, report, tail| {
+            sim.copy_dma = Some(tail.bus);
+            sim.coherent_copy = true;
+            sim.fail_step = failure;
+            let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
+            session.open_device(sim, time).unwrap();
+            let config = copy_probe::CoherentConfig {
+                vaspace: 0x90fe0002, channel: reserve_mock_copy_channel(sim),
+                runqueue: 1, copy_object: 0x7777, method_bytes: 0x1234, window: 0x400000,
+            };
+            let prepared = unsafe { copy_probe::prepare_coherent(&mut session, sim, time, config, tail) };
+            if reject {
+                let error = if failure == 113 { Error::Rm { what: 0xc56f, status: 0x35 } }
+                    else { Error::Gsp("unexpected coherent channel backing reply") };
+                assert!(matches!(prepared, Err(copy_probe::Failure {
+                    stage: copy_probe::Stage::Channel, error: actual,
+                }) if actual == error));
+                return;
+            }
+            assert!(!sim.notes.iter().any(|line| line == "coherent copy completed"));
+            let probe = unsafe { prepared.unwrap().publish(&mut session, sim, time) }.unwrap();
+            assert_eq!(probe.completion(&mut session, sim, time), Ok(Verification::Complete));
+            let mut retired = unsafe { probe.request_completed_retirement(&mut session, sim, time) }.unwrap();
+            // Sim independently verifies all accesses synchronous and drained.
+            let receipt = unsafe { retired.request_vas_teardown(&mut session, sim, time) }.unwrap();
+            assert_eq!(receipt.vaspace, 0x90fe0002);
+        });
+        result.unwrap();
+        assert_eq!(sim.notes.iter().any(|line| line == "coherent copy completed"), !reject);
+        if reject {
+            assert!(sim.lifecycle.is_empty());
+            assert!(sim.free_requests.is_empty());
+            assert!(sim.objects.iter().any(|object| object.0 == 0x90fe0002));
+        } else {
+            assert_eq!(sim.free_requests, [0x7777, 0xf1f0000a, 0x90fe0002]);
+        }
+    }
 }
 
 #[test]

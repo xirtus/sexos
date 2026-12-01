@@ -4,8 +4,8 @@ use sex_gpu_nv::{channel::CopyChannel, copy_userd::CopyUserd, Error, Mmio};
 fn plan() -> CopyChannel {
     CopyChannel {
         channel_id: 10, runqueue: 0, copy_engine_type: 9, va_space: 0x9000,
-        ring_va: 0x400000..0x401000, instance_vram: 0x1ff000..0x200000,
-        userd_vram_page: 0x200000..0x201000, method_dma: 0x50000000..0x50001400,
+        ring_va: 0x400000..0x401000, aperture: sex_gpu_nv::pte::Aperture::LocalVideo, instance: 0x1ff000..0x200000,
+        userd_page: 0x200000..0x201000, method_dma: 0x50000000..0x50001400,
         reported_method_bytes: 0x1400,
     }
 }

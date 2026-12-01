@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-//! One-shot GA104 sysmem → VRAM → sysmem probe on an exclusively owned device.
+//! One-shot GA104 copy probes on an exclusively owned device.
 
 use core::{mem::ManuallyDrop, sync::atomic::{fence, Ordering}};
 use sex_satin::{push, ring::{Channel, Ring, USERD_GP_GET, USERD_GP_PUT}};
 use crate::{channel::{CopyChannel, HostChannelReservation}, channel_lifecycle::{CloseReceipt, CopyLifecycle},
             copy_dma::{Page, SmokeDma, Verification, COPY_BYTES}, copy_userd::CopyUserd,
             copy_vm::{self, Mapping, PAGE_BYTES, TABLE_PAGES}, display_vram::CopyVramReservation,
-            external_vas::{ExternalVas, TeardownReceipt}, pramin, pte, rm::Session, tlb, Clock, Error, Mmio};
+            external_vas::{ExternalVas, TeardownReceipt}, pramin, pte, rm::Session, tlb, Clock, Dma, Error, Mmio};
 
 const PAGE: u64 = PAGE_BYTES as u64;
 const FENCE_TOKEN: u32 = 1;
@@ -19,6 +19,21 @@ pub struct Config {
     pub channel: HostChannelReservation,
     pub runqueue: u8,
     pub copy_object: u32,
+}
+
+/// Host inputs for one C7B5 sysmem-to-sysmem batch.
+pub struct CoherentConfig {
+    pub vaspace: u32,
+    pub channel: HostChannelReservation,
+    pub runqueue: u8,
+    pub copy_object: u32,
+    pub method_bytes: u32,
+    pub window: u64,
+}
+
+enum ProbeBacking<'a> {
+    Local { _reservation: CopyVramReservation },
+    Coherent { _tables_and_instance: ManuallyDrop<Dma<'a>> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,8 +59,8 @@ pub struct Failure {
 pub struct Probe<'a> {
     dma: ManuallyDrop<SmokeDma<'a>>,
     channel: CopyLifecycle<()>,
-    userd: CopyUserd,
-    vram: CopyVramReservation,
+    userd: CopyUserd<'a>,
+    backing: ProbeBacking<'a>,
     vas: ExternalVas,
 }
 
@@ -54,14 +69,15 @@ pub struct Probe<'a> {
 pub struct Prepared<'a> {
     probe: Probe<'a>,
     token: u32,
-    bounce: u64,
+    bounce: Option<u64>,
 }
 
 /// A channel whose child and channel close requests succeeded.
 /// Its VAS and backing remain owned until the caller verifies teardown.
 pub struct Retired<'a> {
     _dma: ManuallyDrop<SmokeDma<'a>>,
-    _vram: CopyVramReservation,
+    _backing: ProbeBacking<'a>,
+    _userd: CopyUserd<'a>,
     vas: ExternalVas,
     pub channel_close: CloseReceipt,
 }
@@ -91,7 +107,7 @@ impl<'a> Prepared<'a> {
         if !fault_free_snapshot(session, io, clock).map_err(ring_failure)? {
             return Err(ring_failure(Error::Gsp("GSP event backlog before copy publication")));
         }
-        unsafe { queue_roundtrip(io, &mut self.probe.userd, &mut self.probe.dma, self.token, self.bounce) }
+        unsafe { queue_copy(io, &mut self.probe.userd, &mut self.probe.dma, self.token, self.bounce) }
             .map_err(ring_failure)?;
         Ok(self.probe)
     }
@@ -156,7 +172,7 @@ impl<'a> Probe<'a> {
     }
 
     fn into_retired(self, channel_close: CloseReceipt) -> Retired<'a> {
-        Retired { _dma: self.dma, _vram: self.vram, vas: self.vas, channel_close }
+        Retired { _dma: self.dma, _backing: self.backing, _userd: self.userd, vas: self.vas, channel_close }
     }
 
     pub fn request_stop(&mut self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
@@ -190,7 +206,7 @@ pub unsafe fn prepare<'a>(
     let plan = CopyChannel {
         va_space: config.vaspace, channel_id: config.channel.id, runqueue: config.runqueue,
         copy_engine_type: config.channel.engine, ring_va: ring..ring + PAGE,
-        instance_vram: pages(5), userd_vram_page: pages(6),
+        aperture: pte::Aperture::LocalVideo, instance: pages(5), userd_page: pages(6),
         reported_method_bytes: (method_dma.end - method_dma.start) as u32, method_dma,
     };
     plan.encode().map_err(failure(Stage::Layout))?;
@@ -213,21 +229,95 @@ pub unsafe fn prepare<'a>(
             .map_err(failure(Stage::ChannelMemory))?;
     }
 
-    let mut vas = unsafe { ExternalVas::new(config.vaspace, root..root + PAGE) }
-        .ok_or_else(|| failure(Stage::Layout)(Error::Gsp("invalid copy page directory placement")))?;
+    finish_prepare(session, io, clock, PrepareChannel {
+        plan, copy_object: config.copy_object, root, dma, userd_dma: None,
+        backing: ProbeBacking::Local { _reservation: config.vram }, bounce: Some(bounce),
+    })
+}
+
+/// Stage a sysmem-only private PDB, instance/RAMFC and USERD. This prepares
+/// one empty channel; firmware rejection stops before bind or publication.
+///
+/// # Safety
+/// The tail must be a coherent DMA lease for the original exclusive GA104 PF
+/// and be disjoint from all firmware buffers. Prove class/route support and
+/// method size and reserve both RM handles. Hold this lease and its IOMMU
+/// mapping through independently verified teardown on every outcome.
+pub unsafe fn prepare_coherent<'a>(
+    session: &mut Session<'_, '_>, io: &mut impl Mmio, clock: &mut impl Clock,
+    config: CoherentConfig, tail: Dma<'a>,
+) -> Result<Prepared<'a>, Failure> {
+    let failure = |stage| move |error| Failure { stage, error };
+    let (dma, tail) = SmokeDma::reserve(tail, config.method_bytes, config.window)
+        .map_err(failure(Stage::Layout))?;
+    let dma = ManuallyDrop::new(dma);
+    const TABLES_AND_INSTANCE: usize = (TABLE_PAGES + 1) * PAGE_BYTES;
+    const REQUIRED: usize = TABLES_AND_INSTANCE + PAGE_BYTES;
+    if tail.len() < REQUIRED {
+        return Err(failure(Stage::Layout)(Error::BufferTooSmall { need: REQUIRED, have: tail.len() }));
+    }
+    let (memory, rest) = tail.cpu.split_at_mut(TABLES_AND_INSTANCE);
+    let mut tables = ManuallyDrop::new(Dma::new(memory, tail.bus));
+    let userd_io = tail.bus + TABLES_AND_INSTANCE as u64;
+    let mut userd = ManuallyDrop::new(Dma::new(&mut rest[..PAGE_BYTES], userd_io));
+    let instance = userd_io - PAGE;
+    let ring = dma.page_va(Page::Ring);
+    let plan = CopyChannel {
+        va_space: config.vaspace, channel_id: config.channel.id, runqueue: config.runqueue,
+        copy_engine_type: config.channel.engine, ring_va: ring..ring + PAGE,
+        aperture: pte::Aperture::CoherentSystem,
+        instance: instance..instance + PAGE, userd_page: userd_io..userd_io + PAGE,
+        method_dma: dma.method_range(), reported_method_bytes: config.method_bytes,
+    };
+    plan.encode().map_err(failure(Stage::Layout))?;
+
+    tables.cpu[TABLES_AND_INSTANCE - PAGE_BYTES..].fill(0);
+    userd.cpu.fill(0);
+    let root = unsafe { copy_vm::stage_coherent(&mut tables, config.window, &dma.mappings()) }
+        .map_err(failure(Stage::Tables))?;
+    finish_prepare(session, io, clock, PrepareChannel {
+        plan, copy_object: config.copy_object, root, dma, userd_dma: Some(userd),
+        backing: ProbeBacking::Coherent { _tables_and_instance: tables }, bounce: None,
+    })
+}
+
+struct PrepareChannel<'a> {
+    plan: CopyChannel,
+    copy_object: u32,
+    root: u64,
+    dma: ManuallyDrop<SmokeDma<'a>>,
+    userd_dma: Option<ManuallyDrop<Dma<'a>>>,
+    backing: ProbeBacking<'a>,
+    bounce: Option<u64>,
+}
+
+fn finish_prepare<'a>(
+    session: &mut Session<'_, '_>, io: &mut impl Mmio, clock: &mut impl Clock, setup: PrepareChannel<'a>,
+) -> Result<Prepared<'a>, Failure> {
+    let failure = |stage| move |error| Failure { stage, error };
+    let PrepareChannel { plan, copy_object, root, dma, userd_dma, backing, bounce } = setup;
+    let range = root..root + PAGE;
+    let (vas, tlb_aperture) = match plan.aperture {
+        pte::Aperture::LocalVideo => (unsafe { ExternalVas::new(plan.va_space, range) }, tlb::Aperture::LocalVram),
+        pte::Aperture::CoherentSystem => (unsafe { ExternalVas::coherent_sysmem(plan.va_space, range) }, tlb::Aperture::CoherentSystem),
+    };
+    let mut vas = vas.ok_or_else(|| failure(Stage::Layout)(Error::Gsp("invalid copy page directory placement")))?;
     vas.allocate(session, io, clock).map_err(failure(Stage::AddressSpace))?;
     unsafe { vas.attach(session, io, clock) }.map_err(failure(Stage::AddressSpace))?;
-    unsafe { tlb::invalidate_new(io, clock, root, tlb::Aperture::LocalVram) }.map_err(failure(Stage::Tlb))?;
+    unsafe { tlb::invalidate_new(io, clock, root, tlb_aperture) }.map_err(failure(Stage::Tlb))?;
     unsafe { session.alloc_copy_channel(io, clock, &plan) }.map_err(failure(Stage::Channel))?;
-    let mut channel = unsafe { CopyLifecycle::from_allocated(&plan, config.copy_object, ()) }
+    let mut channel = unsafe { CopyLifecycle::from_allocated(&plan, copy_object, ()) }
         .map_err(|_| failure(Stage::CopyEngine)(Error::Gsp("invalid copy engine handle")))?;
     let token = channel.prepare(session, io, clock).map_err(failure(Stage::CopyEngine))?;
-    let userd = unsafe { CopyUserd::new(&plan, token) }.map_err(failure(Stage::Ring))?;
+    let userd = match userd_dma {
+        Some(page) => unsafe { CopyUserd::new_coherent(&plan, token, page) },
+        None => unsafe { CopyUserd::new(&plan, token) },
+    }.map_err(failure(Stage::Ring))?;
     userd.require_fresh(io).map_err(failure(Stage::Ring))?;
     if !fault_free_snapshot(session, io, clock).map_err(failure(Stage::Ring))? {
         return Err(failure(Stage::Ring)(Error::Gsp("GSP event backlog after copy channel setup")));
     }
-    Ok(Prepared { probe: Probe { dma, channel, userd, vram: config.vram, vas }, token, bounce })
+    Ok(Prepared { probe: Probe { dma, channel, userd, backing, vas }, token, bounce })
 }
 
 /// Prepare and immediately submit the two 64-byte copies and a fence.
@@ -252,42 +342,51 @@ fn fault_free_snapshot(session: &mut Session<'_, '_>, io: &mut impl Mmio,
     Ok(drained < EVENT_BUDGET)
 }
 
-unsafe fn queue_roundtrip<M: Mmio>(
-    io: &mut M, userd: &mut CopyUserd, dma: &mut SmokeDma<'_>, token: u32, bounce: u64,
+unsafe fn queue_copy<M: Mmio>(
+    io: &mut M, userd: &mut CopyUserd<'_>, dma: &mut SmokeDma<'_>, token: u32, bounce: Option<u64>,
 ) -> Result<(), Error> {
     userd.require_fresh(io)?;
     let (source, destination, fence_addr) = dma.transfer_addresses();
-    let methods = push::copy_roundtrip(source, bounce, destination, COPY_BYTES as u32, fence_addr, FENCE_TOKEN)
-        .ok_or(Error::Gsp("copy roundtrip addresses invalid"))?;
+    let invalid = Error::Gsp("invalid one-shot copy addresses");
     let mut packet = [0; 24];
     push::Push::new(&mut packet[..2])
         .inc(push::SUBC_COPY, push::method::SET_OBJECT, &[push::AMPERE_DMA_COPY_B])
         .map_err(|_| Error::Gsp("copy object binding packet invalid"))?;
-    packet[2..].copy_from_slice(&methods);
+    let words = if let Some(bounce) = bounce {
+        let methods = push::copy_roundtrip(source, bounce, destination, COPY_BYTES as u32, fence_addr, FENCE_TOKEN)
+            .ok_or(invalid)?;
+        packet[2..].copy_from_slice(&methods);
+        packet.len()
+    } else {
+        let methods = push::copy_linear(source, destination, COPY_BYTES as u32, fence_addr, FENCE_TOKEN)
+            .ok_or(invalid)?;
+        packet[2..2 + methods.len()].copy_from_slice(&methods);
+        2 + methods.len()
+    };
     let push_addr = dma.page_va(Page::Push);
     // SAFETY: no producer has published an entry referencing these two pages.
     let push_page = unsafe { dma.page_mut(Page::Push) };
-    for (slot, word) in push_page.chunks_exact_mut(4).zip(&packet) {
+    for (slot, word) in push_page.chunks_exact_mut(4).zip(&packet[..words]) {
         slot.copy_from_slice(&word.to_le_bytes());
     }
     let ring_page = unsafe { dma.page_mut(Page::Ring) };
     let mut port = Port { io, userd, ring_page, put: 0, error: None };
     let mut ring = Ring::new(RING_ENTRIES, token).map_err(|_| Error::Gsp("invalid copy GPFIFO"))?;
-    match ring.submit_push(&mut port, push_addr, packet.len() as u32) {
+    match ring.submit_push(&mut port, push_addr, words as u32) {
         Ok(_) => Ok(()),
         Err(_) => Err(port.error.unwrap_or(Error::Gsp("copy GPFIFO publication rejected"))),
     }
 }
 
-struct Port<'a, M> {
+struct Port<'a, 'dma, M> {
     io: &'a mut M,
-    userd: &'a mut CopyUserd,
+    userd: &'a mut CopyUserd<'dma>,
     ring_page: &'a mut [u8],
     put: u32,
     error: Option<Error>,
 }
 
-impl<M: Mmio> Channel for Port<'_, M> {
+impl<M: Mmio> Channel for Port<'_, '_, M> {
     fn write_entry(&mut self, index: u32, entry: u64) {
         let at = index as usize * 8;
         self.ring_page[at..at + 8].copy_from_slice(&entry.to_le_bytes());

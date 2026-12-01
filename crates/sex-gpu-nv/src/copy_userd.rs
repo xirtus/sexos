@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! CPU access to a private C56F USERD slot and the GA104 PF user doorbell.
 
-use crate::{channel::CopyChannel, chip::Chip, pramin, regs, Error, Mmio};
+use core::{mem::ManuallyDrop, sync::atomic::{fence, Ordering}};
+use crate::{channel::CopyChannel, chip::Chip, pramin, pte::Aperture, regs, Dma, Error, Mmio};
 
 // NVIDIA 535.113.01 clc56f.h, Nvc56fControl.
 const GP_GET: u64 = 0x88;
@@ -12,54 +13,85 @@ const RING_ENTRIES: u32 = 512;
 // NOTIFY_CHANNEL_PENDING is the inherited usermode method at 0x90.
 const NOTIFY_CHANNEL_PENDING: u32 = 0xbb0090;
 
-pub struct CopyUserd {
-    slot: u64,
+enum Backing<'a> {
+    Local(u64),
+    Coherent { page: ManuallyDrop<Dma<'a>>, slot: usize },
+}
+
+pub struct CopyUserd<'a> {
+    backing: Backing<'a>,
     token: u32,
     uncertain: bool,
 }
 
-impl CopyUserd {
+impl<'a> CopyUserd<'a> {
     /// # Safety
     /// This plan and token identify the live channel allocated on this GA104
     /// physical function. The owner pins the USERD page, has exclusive use of
     /// the aperture and submit path, and has verified the BAR0 mappings.
     pub unsafe fn new(plan: &CopyChannel, token: u32) -> Result<Self, Error> {
         plan.encode()?;
-        let slot = plan.userd_vram_page.start + u64::from(plan.channel_id % 8) * USERD_BYTES;
-        Ok(Self { slot, token, uncertain: false })
+        if plan.aperture != Aperture::LocalVideo {
+            return Err(Error::Gsp("copy USERD page is not local VRAM"));
+        }
+        let slot = plan.userd_page.start + u64::from(plan.channel_id % 8) * USERD_BYTES;
+        Ok(Self { backing: Backing::Local(slot), token, uncertain: false })
+    }
+
+    /// # Safety
+    /// The exact coherent page must back this already allocated channel on
+    /// the original GPU. Retain the mapping through independently verified teardown.
+    pub(crate) unsafe fn new_coherent(
+        plan: &CopyChannel, token: u32, page: ManuallyDrop<Dma<'a>>,
+    ) -> Result<Self, Error> {
+        plan.encode()?;
+        if plan.aperture != Aperture::CoherentSystem || page.bus != plan.userd_page.start
+            || page.len() != 4096 || page.cpu.as_ptr().align_offset(4) != 0
+        {
+            return Err(Error::Gsp("copy USERD backing does not match coherent descriptor"));
+        }
+        let slot = usize::from(plan.channel_id % 8) * USERD_BYTES as usize;
+        Ok(Self { backing: Backing::Coherent { page, slot }, token, uncertain: false })
+    }
+
+    fn indices(&self, mmio: &mut impl Mmio) -> Result<(u32, u32), Error> {
+        if self.uncertain { return Err(Error::Gsp("copy notification is uncertain")); }
+        match &self.backing {
+            Backing::Local(slot) => pramin::with_window(mmio, slot + GP_GET, |mmio, offset| {
+                Ok((mmio.read(offset), mmio.read(offset + (GP_PUT - GP_GET) as u32)))
+            }),
+            Backing::Coherent { page, slot } => {
+                let read = |at: u64| {
+                    // The constructor checked alignment and the complete owned slot.
+                    let ptr = unsafe { page.cpu.as_ptr().add(slot + at as usize).cast::<u32>() };
+                    u32::from_le(unsafe { ptr.read_volatile() })
+                };
+                Ok((read(GP_GET), read(GP_PUT)))
+            }
+        }
     }
 
     pub fn get(&self, mmio: &mut impl Mmio) -> Result<u32, Error> {
-        if self.uncertain { return Err(Error::Gsp("copy notification is uncertain")); }
-        pramin::with_window(mmio, self.slot + GP_GET, |mmio, offset| {
-            let index = mmio.read(offset);
-            if index >= RING_ENTRIES { return Err(Error::Gsp("invalid copy GP_GET")); }
-            Ok(index)
-        })
+        let (get, _) = self.indices(mmio)?;
+        if get >= RING_ENTRIES { return Err(Error::Gsp("invalid copy GP_GET")); }
+        Ok(get)
     }
 
     pub(crate) fn require_fresh(&self, mmio: &mut impl Mmio) -> Result<(), Error> {
-        if self.uncertain { return Err(Error::Gsp("copy notification is uncertain")); }
-        pramin::with_window(mmio, self.slot + GP_GET, |mmio, offset| {
-            if mmio.read(offset) != 0 || mmio.read(offset + (GP_PUT - GP_GET) as u32) != 0 {
-                return Err(Error::Gsp("copy channel is not initially empty"));
-            }
-            Ok(())
-        })
+        if self.indices(mmio)? != (0, 0) {
+            return Err(Error::Gsp("copy channel is not initially empty"));
+        }
+        Ok(())
     }
 
-    /// A fresh one-shot ring publishes only index 1. GP_GET reaching that
-    /// index records FIFO consumption, separately from the CE's data fence.
+    /// GP_GET reaching the only published index records FIFO consumption
+    /// separately from the CE's data fence.
     pub(crate) fn consumed_one(&self, mmio: &mut impl Mmio) -> Result<bool, Error> {
-        if self.uncertain { return Err(Error::Gsp("copy notification is uncertain")); }
-        pramin::with_window(mmio, self.slot + GP_GET, |mmio, offset| {
-            let get = mmio.read(offset);
-            let put = mmio.read(offset + (GP_PUT - GP_GET) as u32);
-            if put != 1 || get > 1 {
-                return Err(Error::Gsp("unexpected one-shot copy FIFO indices"));
-            }
-            Ok(get == put)
-        })
+        let (get, put) = self.indices(mmio)?;
+        if put != 1 || get > 1 {
+            return Err(Error::Gsp("unexpected one-shot copy FIFO indices"));
+        }
+        Ok(get == put)
     }
 
     /// Publish the ring index, verify the coherent readback, then ring the
@@ -74,11 +106,21 @@ impl CopyUserd {
         if put >= RING_ENTRIES { return Err(Error::Gsp("invalid copy GP_PUT")); }
         require_ga104(mmio)?;
         self.uncertain = true;
-        pramin::with_window(mmio, self.slot + GP_PUT, |mmio, offset| {
-            mmio.write(offset, put);
-            if mmio.read(offset) != put { return Err(Error::Gsp("copy GP_PUT readback mismatch")); }
-            Ok(())
-        })?;
+        match &mut self.backing {
+            Backing::Local(slot) => pramin::with_window(mmio, *slot + GP_PUT, |mmio, offset| {
+                mmio.write(offset, put);
+                if mmio.read(offset) != put { return Err(Error::Gsp("copy GP_PUT readback mismatch")); }
+                Ok(())
+            })?,
+            Backing::Coherent { page, slot } => {
+                let ptr = unsafe { page.cpu.as_mut_ptr().add(*slot + GP_PUT as usize).cast::<u32>() };
+                unsafe { ptr.write_volatile(put.to_le()) };
+                fence(Ordering::SeqCst);
+                if u32::from_le(unsafe { ptr.read_volatile() }) != put {
+                    return Err(Error::Gsp("copy GP_PUT readback mismatch"));
+                }
+            }
+        }
         mmio.write(NOTIFY_CHANNEL_PENDING, self.token);
         // Read a non-destructive register of the same PCI function to order
         // posted writes. This proves reachability, not that a channel executed.

@@ -2,7 +2,7 @@
 //! Single-page GPFIFO variant of Nouveau v6.13 r535_chan_ramfc_write.
 //! Offsets are from NVIDIA 535.113.01 alloc/alloc_channel.h.
 
-use crate::{chip::Chip, fifo::CopyRoute, wr32, wr64, Error, Mmio};
+use crate::{chip::Chip, fifo::CopyRoute, pte::Aperture, wr32, wr64, Error, Mmio};
 use core::ops::Range;
 
 pub const CLASS: u32 = 0xc56f;
@@ -69,8 +69,8 @@ impl HostCopyChannels {
 
 
 /// Values furnished by the live FIFO discovery and backing owners. All ranges
-/// are half-open. The ring is GPU VA, instance and USERD are local VRAM,
-/// and the method buffer is a coherent device DMA address. The smoke profile
+/// are half-open. The ring is GPU VA, instance and USERD use the selected
+/// aperture, and the method buffer is a coherent device DMA address. The smoke profile
 /// uses a single 512-entry ring below 1 TiB. This cap is a placement policy.
 pub struct CopyChannel {
     pub va_space: u32,
@@ -78,8 +78,9 @@ pub struct CopyChannel {
     pub runqueue: u8,
     pub copy_engine_type: u32,
     pub ring_va: Range<u64>,
-    pub instance_vram: Range<u64>,
-    pub userd_vram_page: Range<u64>,
+    pub aperture: Aperture,
+    pub instance: Range<u64>,
+    pub userd_page: Range<u64>,
     pub method_dma: Range<u64>,
     pub reported_method_bytes: u32,
 }
@@ -94,6 +95,12 @@ impl CopyChannel {
             r.start % 4096 == 0
                 && r.end.checked_sub(r.start) == Some(4096)
                 && r.end <= (1u64 << bits)
+        };
+        // R535 g_mem_desc_nvoc.h and nv_memory_type.h. kernel_channel.c
+        // passes these descriptor fields through memdescCreate/Describe.
+        let (bits, space, cache) = match self.aperture {
+            Aperture::LocalVideo => (37, 2, 1),
+            Aperture::CoherentSystem => (47, 1, 0),
         };
         let id = u32::from(self.channel_id);
         let slot = id % u32::from(CHANNELS_PER_USERD);
@@ -112,9 +119,14 @@ impl CopyChannel {
             .contains(&self.va_space)
             || !page(&self.ring_va, 40u32)
             || self.ring_va.start == 0
-            || !page(&self.instance_vram, 37u32)
-            || !page(&self.userd_vram_page, 37u32)
-            || self.instance_vram.start == self.userd_vram_page.start
+            || !page(&self.instance, bits)
+            || !page(&self.userd_page, bits)
+            || self.instance.start == self.userd_page.start
+            || self.aperture == Aperture::CoherentSystem
+                && [&self.instance, &self.userd_page].into_iter().any(|range| {
+                    range.start == 0
+                        || range.start < self.method_dma.end && self.method_dma.start < range.end
+                })
             || self.method_dma.start == 0
             || self.method_dma.start % 4096 != 0
             || self.reported_method_bytes == 0
@@ -137,15 +149,15 @@ impl CopyChannel {
             wr32(&mut out, offset + 16, space);
             wr32(&mut out, offset + 20, cache);
         };
-        descriptor(144, self.instance_vram.start, 4096, 2, 1);
+        descriptor(144, self.instance.start, 4096, space, cache);
         descriptor(
             168,
-            self.userd_vram_page.start + u64::from(slot) * 512,
+            self.userd_page.start + u64::from(slot) * 512,
             512,
-            2,
-            1,
+            space,
+            cache,
         );
-        descriptor(192, self.instance_vram.start, 512, 2, 1);
+        descriptor(192, self.instance.start, 512, space, cache);
         descriptor(
             216,
             self.method_dma.start,
