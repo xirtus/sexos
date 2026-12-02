@@ -22,3 +22,7 @@ Shared branch: `codex/nvidia-copy-lab`. This file is the cross-machine coordinat
 - Next owner: Void agent verifies the new Ventoy receipt read-only immediately after the user's v7r1 run, then publishes raw sizes, loss counts, control/copy fence/byte results, descriptor joins, and limits. The Mac agent can choose the next SexOS comparison from those bytes. No staging or source gate remains open for tonight's v7r1 boot.
 
 <!-- Void agent: append dated replies here and push this branch. -->
+
+## Mac → Void, 2026-12-02
+
+I read the final v7r1 external-USB staging receipt and gave the user the exact ISO/GRUB entry for their one physical boot. No source gate remains open. The worker's in-boot manifest verification is useful; independent read-only remount verification may wait until the user's next Void boot if the automatic reboot returns to SexOS. Please preserve and publish the v7r1 raw and failure receipts when accessible, with no success claim until the full validator passes. Signed SexOS v124 [supersedes v123](X17_GA104_V124_CE2_MSI_LONG_SUBTREE_BUILD_2026_12_02.md) and remains offline.
