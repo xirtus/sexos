@@ -75,6 +75,14 @@ pub struct Ga104Ce2MaskBaseline {
     pub riscv_mask: u32,
 }
 
+impl Ga104Ce2MaskBaseline {
+    /// A raw source behind a closed top gate is still a veto to rearming.
+    pub fn clean_for_arm(&self) -> bool {
+        self.top == 0 && self.leaves.iter().all(|&leaf| leaf == 0)
+            && self.falcon_status & self.riscv_mask == 0
+    }
+}
+
 impl Ga104Ce2Nonstall {
     pub fn vector(&self) -> u8 { self.vector }
 
@@ -604,9 +612,15 @@ mod tests {
         let sample = route.read_masked_baseline(&mut m).unwrap();
         assert_eq!(sample.leaves[4], 1 << 27);
         assert_eq!(sample.falcon_status & sample.riscv_mask, IRQ_MESSAGE);
+        assert!(!sample.clean_for_arm());
         assert!(m.writes.is_empty());
         m.leaves[7] = u32::MAX;
         assert!(route.read_masked_baseline(&mut m).is_err());
+        assert!(m.writes.is_empty());
+        let mut m = clean();
+        assert!(route.read_masked_baseline(&mut m).unwrap().clean_for_arm());
+        m.top = 1;
+        assert!(!route.read_masked_baseline(&mut m).unwrap().clean_for_arm());
         assert!(m.writes.is_empty());
 
         for dirty in 0..10 {

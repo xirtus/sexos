@@ -201,8 +201,18 @@ impl<'dma> Sweep<'dma> {
             let table = session.interrupt_table(bar0, &mut clock, info)?;
             let irq_route = table.ga104_ce2_nonstall()?;
             #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
-            log!("[nvidia.irq.ce2_arm] phase=route gsp_stall={} ce2_nonstall={}",
-                table.ga104_gsp_route()?.stall(), irq_route.vector());
+            {
+                log!("[nvidia.irq.ce2_arm] phase=route gsp_stall={} ce2_nonstall={}",
+                    table.ga104_gsp_route()?.stall(), irq_route.vector());
+                // Include otherwise omitted Engine::Other rows. Leaf 5/6
+                // ownership cannot be inferred from GSP/CE2 alone.
+                for entry in table.entries() {
+                    if (128..224).contains(&entry.stall) || (128..224).contains(&entry.nonstall) {
+                        log!("[nvidia.irq.ce2_arm] phase=route_row idx={} stall={:#x} nonstall={:#x}",
+                            entry.engine_idx, entry.stall, entry.nonstall);
+                    }
+                }
+            }
             if irq_route.vector() != 7 || route.index != 2 {
                 return Err(Error::Gsp("unexpected CE2 nonstall source for IRQ diagnostic"));
             }
@@ -371,6 +381,22 @@ fn run_pass<'dma>(
                 s.leaves[0], s.leaves[1], s.leaves[2], s.leaves[3]);
             log!("[nvidia.irq.ce2_arm] phase=preflight leaves_4_7={:#x},{:#x},{:#x},{:#x}",
                 s.leaves[4], s.leaves[5], s.leaves[6], s.leaves[7]);
+            if !s.clean_for_arm() {
+                // A second read distinguishes a transient change from a
+                // persistent raw source. Neither result permits arming in
+                // this epoch; no VFN register is written here.
+                let start = sex_pdx::get_ticks();
+                while sex_pdx::get_ticks().wrapping_sub(start) < QUIET_MS {
+                    clock.pause()?;
+                }
+                let later = irq_route.read_masked_baseline(bar0)?;
+                log!("[nvidia.irq.ce2_arm] phase=idle_250ms top={:#x} falcon={:#x} enabled={:#x} leaves_0_3={:#x},{:#x},{:#x},{:#x}",
+                    later.top, later.falcon_status, later.falcon_status & later.riscv_mask,
+                    later.leaves[0], later.leaves[1], later.leaves[2], later.leaves[3]);
+                log!("[nvidia.irq.ce2_arm] phase=idle_250ms leaves_4_7={:#x},{:#x},{:#x},{:#x} unchanged={}",
+                    later.leaves[4], later.leaves[5], later.leaves[6], later.leaves[7], later == s);
+                return Err(Error::Gsp("masked CE2 arm blocked by dirty first raw baseline"));
+            }
         }
         if pci_pending != 0 {
             return Err(Error::Gsp("stale NVIDIA MSI pending before CE2 source probe"));
