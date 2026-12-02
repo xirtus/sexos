@@ -38,3 +38,13 @@ The first follow-on image should implement only `idle`, `copy_control`, `copy_a`
 ## Faster build workflow
 
 Use a single versioned build driver that takes a read-only accepted ISO and a manifest of exact input hashes. It creates a fresh reflink source/ISO tree, checks patch order (`v5 -> v6 -> v7 -> follow-on`), builds only changed Nouveau objects plus a full module link, installs/signs/compresses, replaces both module locations, updates worker and GRUB, replays boot metadata, and emits a machine-readable receipt. Reject drift before staging. Keep module build, userspace probes, ISO packaging and QEMU export as distinct checkpoints so a failed producer does not require redoing earlier verified work. Archive failed logs and hashes alongside successful receipts.
+
+`prepare_build.py MANIFEST.json NEW_TREE` implements the first checkpoint only.
+Its input follows `build_manifest.schema.json`: a hashed baseline ISO, an
+already patched source tree with hashed sentinel files, an ordered patch list,
+and each patch's SHA-256. It verifies before copying, requires Btrfs reflinks,
+runs `git apply --check` then `git apply` for each new patch, and writes
+`NEW_TREE.build-stage.json`. Every later gate remains `PENDING`; this script
+does not build modules, package an ISO, access Ventoy, or boot hardware.
+
+Fixture check: `python3 -m unittest discover -s work/follow-on-harness -p 'test_*.py'`.
