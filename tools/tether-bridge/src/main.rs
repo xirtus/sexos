@@ -495,6 +495,71 @@ mod tests {
     }
 
     #[test]
+    fn console_restart_waiter_ends_when_session_closes_or_is_replaced() {
+        use std::sync::mpsc;
+
+        fn read_frame(socket: &mut TcpStream, decoder: &mut FrameDecoder) -> Frame {
+            let mut buf = [0u8; 4096];
+            loop {
+                if let Some(frame) = decoder.next_frame().unwrap() {
+                    return frame;
+                }
+                let n = socket.read(&mut buf).unwrap();
+                assert!(n > 0);
+                decoder.push(&buf[..n]).unwrap();
+            }
+        }
+
+        for preempt in [false, true] {
+            let (listen, control, state) = start_test_bridge(None);
+            let connect = || {
+                let mut socket = TcpStream::connect(&listen).unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut hello = MAGIC.to_vec();
+                Frame::control(
+                    FrameKind::Hello,
+                    format!("{{\"role\":\"sexos-tether\",\"capability\":{}}}", CapabilityMode::FullControl as u8).into_bytes(),
+                ).encode(&mut hello);
+                socket.write_all(&hello).unwrap();
+                let mut decoder = FrameDecoder::new(true);
+                assert_eq!(read_frame(&mut socket, &mut decoder).kind, FrameKind::Hello);
+                assert_eq!(read_frame(&mut socket, &mut decoder).kind, FrameKind::AuthOk);
+                (socket, decoder)
+            };
+            let (mut socket, mut decoder) = connect();
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while !state.connected.load(std::sync::atomic::Ordering::SeqCst) {
+                assert!(std::time::Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
+            let (tx, rx) = mpsc::channel();
+            let addr = control.clone();
+            thread::spawn(move || {
+                let reply = control_call(&addr, r#"{"method":"console","params":{"line":"restart"}}"#).unwrap();
+                tx.send(reply).unwrap();
+            });
+            let request = read_frame(&mut socket, &mut decoder);
+            assert_eq!(request.kind, FrameKind::RpcRequest);
+            assert!(String::from_utf8(request.payload).unwrap().contains("restart"));
+            let replacement = if preempt {
+                // The first connection has not sent any frames after the handshake.
+                // Keep it open and exercise preemption instead of EOF.
+                Some(connect())
+            } else {
+                drop(socket);
+                None
+            };
+            let reply = rx.recv_timeout(Duration::from_secs(3)).expect("pending console call must end with its session");
+            assert!(reply.contains("\"id\":1"), "{reply}");
+            assert!(reply.contains("session_ended"), "{reply}");
+            let status = control_call(&control, r#"{"method":"status"}"#).unwrap();
+            assert!(status.contains(&format!("\"connected\":{preempt}")), "{status}");
+            assert!(status.contains("\"active_lease\":\"\""), "{status}");
+            drop(replacement);
+        }
+    }
+
+    #[test]
     fn second_live_app_on_same_machine_is_refused_not_flapping() {
         use tether_proto::frame::HEARTBEAT_PONG;
         let (listen_addr, _ctrl, state) = start_test_bridge(None);

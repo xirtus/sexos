@@ -52,7 +52,8 @@ pub struct BridgeConfig {
 }
 
 struct PendingRpc {
-    tx: mpsc::Sender<String>,
+    id: u64,
+    tx: mpsc::Sender<Result<String, String>>,
     chunks: Arc<Mutex<Vec<u8>>>,
 }
 
@@ -111,6 +112,16 @@ impl BridgeState {
         }
     }
 
+    fn end_session_rpcs(&self) {
+        for (_, pending) in self.pending_rpcs.lock().unwrap().drain() {
+            let _ = pending.tx.send(Err(rpc_err_json(
+                pending.id,
+                "session_ended",
+                "SexOS session ended before the RPC replied. The command outcome is unknown.",
+            )));
+        }
+    }
+
     pub fn status_json(&self) -> String {
         let connected = self.connected.load(Ordering::SeqCst);
         let peer = self
@@ -150,6 +161,8 @@ impl BridgeState {
         if method_name == "status" {
             return rpc_ok_json(id, &self.status_json());
         }
+        let session = self.out_tx.lock().unwrap();
+        let session_gen = self.session_gen.load(Ordering::SeqCst);
         if !self.connected.load(Ordering::SeqCst) {
             return rpc_err_json(id, "not_connected", "SexOS Tether app is not connected");
         }
@@ -161,6 +174,7 @@ impl BridgeState {
         };
 
         let cap = *self.capability_mode.lock().unwrap();
+        drop(session);
         if !cap.allows(method) {
             return rpc_err_json(
                 id,
@@ -337,14 +351,21 @@ impl BridgeState {
 
         // Exclusive lease for mutating operations so fanned-out agents never stomp on SexOS.
         let _lease_guard = if method.is_mutating() {
-            let guard = self.mutating_lease.lock().unwrap();
-            *self.active_lease_holder.lock().unwrap() =
-                Some(format!("{}:{}", caller, method.as_name()));
-            Some(guard)
+            Some(self.mutating_lease.lock().unwrap())
         } else {
             None
         };
 
+        // Register under the same lock that replaces or closes the session writer.
+        // A command waiting for the hardware lease must not cross a reconnect.
+        let writer = self.out_tx.lock().unwrap();
+        let Some(writer_tx) = writer.as_ref().filter(|_| self.session_gen.load(Ordering::SeqCst) == session_gen) else {
+            return rpc_err_json(id, "session_ended", "SexOS session ended before the RPC was sent");
+        };
+        let writer_tx = writer_tx.clone();
+        if method.is_mutating() {
+            *self.active_lease_holder.lock().unwrap() = Some(format!("{}:{}", caller, method.as_name()));
+        }
         let (tx, rx) = mpsc::channel();
         let chunks = Arc::new(Mutex::new(Vec::new()));
         // RPC IDs eventually wrap. Keep ACP chat lanes, control and logs reserved,
@@ -359,9 +380,10 @@ impl BridgeState {
             }
             let mut pending = self.pending_rpcs.lock().unwrap();
             if pending.contains_key(&candidate) { continue; }
-            pending.insert(candidate, PendingRpc { tx, chunks: Arc::clone(&chunks) });
+            pending.insert(candidate, PendingRpc { id, tx, chunks: Arc::clone(&chunks) });
             break candidate;
         };
+        drop(writer);
 
         let payload = format!(
             "{{\"id\":{},\"method\":\"{}\",\"caller\":\"{}\",\"params\":{}}}",
@@ -377,7 +399,8 @@ impl BridgeState {
             timeout
         };
 
-        let mut send_res = self.send_frame(Frame::new(
+        let send = |frame| writer_tx.send(frame).map_err(|_| String::from("SexOS session writer closed"));
+        let mut send_res = send(Frame::new(
             stream_id,
             FrameKind::RpcRequest,
             0,
@@ -387,7 +410,7 @@ impl BridgeState {
         if send_res.is_ok() {
             if let Some(bytes) = stream_bytes {
                 for chunk in bytes.chunks(STREAM_CHUNK_BYTES) {
-                    if let Err(e) = self.send_frame(Frame::new(
+                    if let Err(e) = send(Frame::new(
                         stream_id,
                         FrameKind::RpcStreamChunk,
                         FLAG_BINARY,
@@ -398,7 +421,7 @@ impl BridgeState {
                     }
                 }
                 if send_res.is_ok() {
-                    send_res = self.send_frame(Frame::new(
+                    send_res = send(Frame::new(
                         stream_id,
                         FrameKind::RpcStreamEnd,
                         FLAG_END_STREAM,
@@ -410,7 +433,7 @@ impl BridgeState {
 
         let res = match send_res {
             Ok(()) => match rx.recv_timeout(wait_timeout) {
-                Ok(reply) => {
+                Ok(Ok(reply)) => {
                     if method == RpcMethod::Screenshot {
                         let bytes = chunks.lock().unwrap();
                         if !bytes.is_empty() {
@@ -438,8 +461,9 @@ impl BridgeState {
                         reply
                     }
                 }
+                Ok(Err(error)) => error,
                 Err(_) => {
-                    let _ = self.send_frame(Frame::new(stream_id, FrameKind::Cancel, 0, Vec::new()));
+                    let _ = send(Frame::new(stream_id, FrameKind::Cancel, 0, Vec::new()));
                     rpc_err_json(id, "timeout", "Timed out waiting for SexOS RPC response")
                 }
             },
@@ -1285,7 +1309,18 @@ fn dispatch_incoming_frame(
     cfg: &BridgeConfig,
     state: &BridgeState,
     out_tx: &mpsc::Sender<Frame>,
+    session_gen: u64,
 ) {
+    // Once another session takes over, frames that were buffered on this socket
+    // must not affect the new writer, capability state or pending RPCs.
+    let _session = match frame.kind {
+        FrameKind::RpcStreamChunk | FrameKind::RpcResponse | FrameKind::CapabilitySync | FrameKind::KillSwitch => {
+            let session = state.out_tx.lock().unwrap();
+            if session.is_none() || state.session_gen.load(Ordering::SeqCst) != session_gen { return; }
+            Some(session)
+        }
+        _ => None,
+    };
     match frame.kind {
         FrameKind::AcpJson => {
             if let Ok(s) = core::str::from_utf8(&frame.payload) {
@@ -1320,7 +1355,7 @@ fn dispatch_incoming_frame(
         FrameKind::RpcResponse => {
             let reply = String::from_utf8_lossy(&frame.payload).into_owned();
             if let Some(pending) = state.pending_rpcs.lock().unwrap().remove(&frame.stream_id) {
-                let _ = pending.tx.send(reply);
+                let _ = pending.tx.send(Ok(reply));
             }
         }
         FrameKind::CapabilitySync => {
@@ -1341,11 +1376,11 @@ fn dispatch_incoming_frame(
             if active {
                 let mut pending = state.pending_rpcs.lock().unwrap();
                 for (_, p) in pending.drain() {
-                    let _ = p.tx.send(rpc_err_json(
-                        0,
+                    let _ = p.tx.send(Err(rpc_err_json(
+                        p.id,
                         "kill_switch",
                         "Aborted by SexOS Kill Switch",
-                    ));
+                    )));
                 }
             }
         }
@@ -1395,6 +1430,7 @@ pub fn handle_sexos_session(
     // this one is refused instead of preempting it. A session that has gone quiet (no
     // frame for DUPLICATE_LIVE) is taken over as before: that is a reconnect.
     let ip = peer.rsplit_once(':').map(|(h, _)| String::from(h)).unwrap_or_else(|| peer.clone());
+    let mut writer = state.out_tx.lock().unwrap();
     if let Some((live_ip, at)) = state.live_peer.lock().unwrap().clone() {
         if live_ip == ip && at.elapsed() < DUPLICATE_LIVE && state.connected.load(Ordering::SeqCst) {
             eprintln!("tether-bridge: refused {}: another Tether on that machine is connected and live", peer);
@@ -1404,6 +1440,7 @@ pub fn handle_sexos_session(
     }
     let my_gen = state.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let stream = Arc::new(stream);
+    state.end_session_rpcs();
 
     // Preempt any prior live session immediately so its reader & writer threads wake up,
     // drop their TcpStream refs, and never leak TCP FDs across reconnects.
@@ -1423,7 +1460,8 @@ pub fn handle_sexos_session(
     *state.capability_mode.lock().unwrap() = cap;
 
     let (out_tx, out_rx) = mpsc::channel::<Frame>();
-    *state.out_tx.lock().unwrap() = Some(out_tx.clone());
+    *writer = Some(out_tx.clone());
+    drop(writer);
 
     let session_closed = Arc::new(AtomicBool::new(false));
     let write_stream = Arc::clone(&stream);
@@ -1469,7 +1507,7 @@ pub fn handle_sexos_session(
 
     // Drain any frames already buffered in `dec` from the handshake read.
     while let Ok(Some(frame)) = dec.next_frame() {
-        dispatch_incoming_frame(frame, &mut acp, cfg, &state, &out_tx);
+        dispatch_incoming_frame(frame, &mut acp, cfg, &state, &out_tx, my_gen);
     }
 
     let mut tmp = [0u8; 8192];
@@ -1517,7 +1555,7 @@ pub fn handle_sexos_session(
                 loop {
                     match dec.next_frame() {
                         Ok(Some(frame)) => {
-                            dispatch_incoming_frame(frame, &mut acp, cfg, &state, &out_tx);
+                            dispatch_incoming_frame(frame, &mut acp, cfg, &state, &out_tx, my_gen);
                         }
                         Ok(None) => break,
                         Err(e) => {
@@ -1539,13 +1577,16 @@ pub fn handle_sexos_session(
     let _ = stream.shutdown(Shutdown::Both);
 
     // Only clear shared state if no newer session has already preempted us.
+    let mut writer = state.out_tx.lock().unwrap();
     if state.session_gen.load(Ordering::SeqCst) == my_gen {
         state.connected.store(false, Ordering::SeqCst);
         *state.peer_addr.lock().unwrap() = None;
-        *state.out_tx.lock().unwrap() = None;
+        *writer = None;
         *state.active_stream.lock().unwrap() = None;
         *state.live_peer.lock().unwrap() = None;
+        state.end_session_rpcs();
     }
+    drop(writer);
 
     // CRITICAL: drop `acp` (kills child & closes its stdout reader's `out_tx` clone)
     // and our own `out_tx` BEFORE joining `writer_handle` so `out_rx` disconnects
@@ -1675,14 +1716,14 @@ mod lane_tests {
         ];
         for (lane, agent, _) in chats {
             let select = format!("{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tether/agent\",\"params\":{{\"agent\":\"{}\"}}}}", agent);
-            dispatch_incoming_frame(Frame::acp_on(lane, select.as_bytes()), &mut lanes, &cfg, &state, &tx);
-            dispatch_incoming_frame(Frame::acp_on(lane, b"{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"initialize\"}"), &mut lanes, &cfg, &state, &tx);
-            dispatch_incoming_frame(Frame::acp_on(lane, b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"session/new\"}"), &mut lanes, &cfg, &state, &tx);
+            dispatch_incoming_frame(Frame::acp_on(lane, select.as_bytes()), &mut lanes, &cfg, &state, &tx, 0);
+            dispatch_incoming_frame(Frame::acp_on(lane, b"{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"initialize\"}"), &mut lanes, &cfg, &state, &tx, 0);
+            dispatch_incoming_frame(Frame::acp_on(lane, b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"session/new\"}"), &mut lanes, &cfg, &state, &tx, 0);
         }
         assert_eq!(lanes.backends.len(), 3);
         for (lane, _, text) in chats {
             let prompt = format!("{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"session/prompt\",\"params\":{{\"text\":\"{}\"}}}}", text);
-            dispatch_incoming_frame(Frame::acp_on(lane, prompt.as_bytes()), &mut lanes, &cfg, &state, &tx);
+            dispatch_incoming_frame(Frame::acp_on(lane, prompt.as_bytes()), &mut lanes, &cfg, &state, &tx, 0);
         }
         let mut received: HashMap<u32, Vec<String>> = HashMap::new();
         for _ in 0..15 {
@@ -1709,7 +1750,7 @@ mod lane_tests {
         let (tx, rx) = mpsc::channel();
         let mut lanes = AcpLanes::new(&cfg, &tx);
         let bad = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tether/agent\",\"params\":{\"agent\":\"codex\"}}";
-        dispatch_incoming_frame(Frame::acp_on(STREAM_ACP_CLAUDE, bad), &mut lanes, &cfg, &state, &tx);
+        dispatch_incoming_frame(Frame::acp_on(STREAM_ACP_CLAUDE, bad), &mut lanes, &cfg, &state, &tx, 0);
         let reply = rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(reply.stream_id, STREAM_ACP_CLAUDE);
         assert!(String::from_utf8_lossy(&reply.payload).contains("agent does not match ACP lane"));
