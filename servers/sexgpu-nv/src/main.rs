@@ -839,6 +839,14 @@ fn rm_bringup<'m, 'dma>(
                     }
                     Err(e) => log!("[nvidia.irq.gsp] unavailable reason={:?}", e),
                 }
+                match table.ga104_ce2_nonstall() {
+                    Ok(route) => match route.observe(bar0) {
+                        Ok(sample) => log!("[nvidia.irq.ce2_state] phase=rm_init nonstall={} vfn_top={:#x} vfn_leaf={:?} routed_pending={}",
+                            route.vector(), sample.vfn_top, sample.vfn_leaf, sample.routed_pending),
+                        Err(e) => log!("[nvidia.irq.ce2_state] phase=rm_init nonstall={} unavailable reason={:?}", route.vector(), e),
+                    },
+                    Err(e) => log!("[nvidia.irq.ce2_state] phase=rm_init unavailable reason={:?}", e),
+                }
             }
             for entry in table.entries() {
                 if matches!(entry.engine, Engine::Other(_)) { continue; }

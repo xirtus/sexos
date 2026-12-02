@@ -49,6 +49,47 @@ const FALCON_RETRIGGER: u32 = regs::GSP_BASE + 0x3e8;
 const FALCON_STATUS: u32 = regs::GSP_BASE + regs::falcon::IRQSTAT;
 const RISCV_MASK: u32 = regs::GSP_BASE + regs::falcon::ADDR2 + regs::falcon::RISCV_IRQMASK;
 
+pub struct Ga104Ce2Nonstall {
+    vector: u8,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ga104Ce2IrqSnapshot {
+    pub vfn_top: u32,
+    pub vfn_leaf: Option<u32>,
+    pub routed_pending: bool,
+}
+
+impl Ga104Ce2Nonstall {
+    pub fn vector(&self) -> u8 { self.vector }
+
+    /// Observe the PF VFN route without clearing pending state or arming it.
+    /// A set bit records pending state for a route, independent of PCI delivery
+    /// and the channel's DMA fence. Layout follows Nouveau v6.13 tu102_vfn.
+    pub fn observe(&self, m: &mut impl Mmio) -> Result<Ga104Ce2IrqSnapshot, Error> {
+        let leaf = u32::from(self.vector / 32);
+        let bit = 1 << (self.vector % 32);
+        let vfn_top = m.read(STATUS_TOP);
+        if vfn_top == u32::MAX {
+            return Err(Error::Gsp("unreadable GA104 VFN pending state"));
+        }
+        let vfn_leaf = if vfn_top & (1 << (leaf / 2)) != 0 {
+            let pending = m.read(STATUS_LEAVES + leaf * 4);
+            if pending == u32::MAX {
+                return Err(Error::Gsp("unreadable GA104 CE2 interrupt leaf"));
+            }
+            Some(pending)
+        } else {
+            None
+        };
+        Ok(Ga104Ce2IrqSnapshot {
+            vfn_top,
+            vfn_leaf,
+            routed_pending: vfn_leaf.is_some_and(|pending| pending & bit != 0),
+        })
+    }
+}
+
 /// A live GA104 PF BAR0 with exclusive ownership of all VFN top-level gates and
 /// the device's plain MSI intake. Implementations must serialize the entire
 /// service and own shutdown/recovery when it leaves the gates unarmed. A
@@ -246,6 +287,19 @@ impl<'a> Table<'a> {
         })
     }
 
+    /// Require a unique CE2 row with a valid nonstall route. The firmware's
+    /// vector index is local to VFN and spans eight 32-bit leaves.
+    pub fn ga104_ce2_nonstall(&self) -> Result<Ga104Ce2Nonstall, Error> {
+        let mut rows = self.entries().filter(|row| row.engine == Engine::Copy(2));
+        let route = rows.next().ok_or(Error::Gsp("missing CE2 interrupt table route"))?;
+        let vector = u8::try_from(route.nonstall)
+            .map_err(|_| Error::Gsp("invalid GA104 CE2 nonstall vector"))?;
+        if rows.next().is_some() {
+            return Err(Error::Gsp("duplicate CE2 interrupt table route"));
+        }
+        Ok(Ga104Ce2Nonstall { vector })
+    }
+
     /// Start/end pairs in NV2080_INTR_CATEGORY order. 0xff denotes an invalid subtree.
     pub fn subtree_ranges(&self) -> impl ExactSizeIterator<Item = (u8, u8)> + '_ {
         self.subtrees.chunks_exact(2).map(|s| (s[0], s[1]))
@@ -383,6 +437,68 @@ mod tests {
         wr32(&mut bytes, 0, 2);
         wr32(&mut bytes, 4 + ROW_BYTES, 49);
         assert!(route(&bytes).is_err());
+    }
+
+    #[test]
+    fn ga104_ce2_route_uses_the_unique_nonstall_vector() {
+        let mut bytes = [0; PARAM_BYTES];
+        let route = |bytes: &[u8]| Table::parse(bytes).unwrap().ga104_ce2_nonstall();
+        wr32(&mut bytes, 0, 2);
+        wr32(&mut bytes, 4, 16);
+        wr32(&mut bytes, 16, 6);
+        wr32(&mut bytes, 4 + ROW_BYTES, 18);
+        wr32(&mut bytes, 16 + ROW_BYTES, 8);
+        assert!(route(&bytes).is_err());
+
+        wr32(&mut bytes, 4 + ROW_BYTES, 17);
+        wr32(&mut bytes, 12 + ROW_BYTES, u32::MAX);
+        for vector in [0, 7, 255] {
+            wr32(&mut bytes, 16 + ROW_BYTES, vector);
+            assert_eq!(u32::from(route(&bytes).unwrap().vector()), vector);
+        }
+        for vector in [256, u32::MAX] {
+            wr32(&mut bytes, 16 + ROW_BYTES, vector);
+            assert!(route(&bytes).is_err());
+        }
+        wr32(&mut bytes, 16 + ROW_BYTES, 7);
+        wr32(&mut bytes, 4, 17);
+        assert!(route(&bytes).is_err());
+    }
+
+    #[test]
+    fn ga104_ce2_observation_reads_only_the_selected_leaf_when_its_group_is_pending() {
+        struct Registers<'a>(&'a [(u32, u32)]);
+        impl Mmio for Registers<'_> {
+            fn read(&mut self, reg: u32) -> u32 {
+                let ((expected_reg, value), rest) = self.0.split_first().expect("unexpected read");
+                assert_eq!(reg, *expected_reg);
+                self.0 = rest;
+                *value
+            }
+            fn write(&mut self, _: u32, _: u32) {
+                panic!("CE2 observation wrote to hardware");
+            }
+        }
+
+        for (vector, top, leaf_reg) in [(7, 1, 0xb81000), (255, 8, 0xb8101c)] {
+            let route = Ga104Ce2Nonstall { vector };
+            let mut regs = Registers(&[(0xb81600, top ^ 0b1111)]);
+            let snapshot = route.observe(&mut regs).unwrap();
+            assert_eq!(snapshot.vfn_leaf, None);
+            assert!(!snapshot.routed_pending);
+            let bit = 1u32 << (vector % 32);
+            for leaf in [1, 1 | bit] {
+                let reads = [(0xb81600, top), (leaf_reg, leaf)];
+                let mut regs = Registers(&reads);
+                let snapshot = route.observe(&mut regs).unwrap();
+                assert!(regs.0.is_empty());
+                assert_eq!(snapshot.vfn_top, top);
+                assert_eq!(snapshot.vfn_leaf, Some(leaf));
+                assert_eq!(snapshot.routed_pending, leaf & bit != 0);
+            }
+            assert!(route.observe(&mut Registers(&[(0xb81600, u32::MAX)])).is_err());
+            assert!(route.observe(&mut Registers(&[(0xb81600, top), (leaf_reg, u32::MAX)])).is_err());
+        }
     }
 
     #[test]
