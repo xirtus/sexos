@@ -244,8 +244,8 @@ fn report_hdmi_monitor(
     match result {
         Ok(Some(monitor)) => {
             let edid = &monitor.edid;
-            log!("[nvidia.display.hdmi_edid] path={} connector={} hpd={:?} display={:#x} vendor={} product={:#06x} name={:?} extensions={} modes={} preferred={:?} selected={:?} max_tmds_khz={:?} dfp_flags={:#010x} dfp_flags2={:#010x} hdmi_capable={} hdmi_allowed={}",
-                path.dcb_index, monitor.connector.index, hpd, monitor.display_id, edid.vendor_str(), edid.product,
+            log!("[nvidia.display.hdmi_edid] path={} connector={} hpd={:?} display={:#x} bytes={} fnv64={:016x} stable=1 vendor={} product={:#06x} name={:?} extensions={} modes={} preferred={:?} selected={:?} max_tmds_khz={:?} dfp_flags={:#010x} dfp_flags2={:#010x} hdmi_capable={} hdmi_allowed={}",
+                path.dcb_index, monitor.connector.index, hpd, monitor.display_id, monitor.edid_bytes, monitor.edid_fingerprint, edid.vendor_str(), edid.product,
                 edid.name, edid.extensions, edid.modes.len(), edid.preferred(), monitor.mode, edid.max_tmds_clock_khz,
                 monitor.dfp.flags, monitor.dfp.flags2, monitor.dfp.hdmi_capable() as u8, monitor.dfp.hdmi_allowed() as u8);
             false

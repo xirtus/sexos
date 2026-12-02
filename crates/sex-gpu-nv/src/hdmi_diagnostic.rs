@@ -42,6 +42,9 @@ pub struct HdmiMonitor {
     pub display_id: u32,
     pub connector: Connector,
     pub edid: Edid,
+    /// Identity of two matching, complete GET_EDID_V2 replies.
+    pub edid_bytes: usize,
+    pub edid_fingerprint: u64,
     pub dfp: DfpInfo,
     pub mode: Option<HdmiMode>,
 }
@@ -102,13 +105,16 @@ impl HdmiInventory {
         // Nouveau R535 probes DFP capabilities after GET_CONNECT_STATE and
         // obtains EDID separately via its TMDS output.
         let dfp = s.dfp_info(m, c, display_id)?;
-        let edid = s.read_tmds_edid(m, c, display_id)?;
-        validate_hdmi_edid(&edid)?;
-        let mode = scanout::select_hdmi_mode(&edid).ok();
+        let snapshot = s.stable_tmds_edid(m, c, display_id)?
+            .ok_or(Error::Gsp("HDMI monitor disconnected during EDID read"))?;
+        validate_hdmi_edid(&snapshot.edid)?;
+        let mode = scanout::select_hdmi_mode(&snapshot.edid).ok();
         Ok(Some(HdmiMonitor {
             display_id,
             connector,
-            edid,
+            edid: snapshot.edid,
+            edid_bytes: snapshot.bytes,
+            edid_fingerprint: snapshot.fingerprint,
             dfp,
             mode,
         }))
@@ -147,11 +153,12 @@ fn current_hdmi_edid(
     c: &mut impl Clock,
     id: u32,
 ) -> Result<Option<Edid>, Error> {
-    let edid = s.tmds_monitor(m, c, id)?;
-    if let Some(edid) = &edid {
-        validate_hdmi_edid(edid)?;
+    let snapshot = s.stable_tmds_edid(m, c, id)?;
+    if let Some(snapshot) = snapshot {
+        validate_hdmi_edid(&snapshot.edid)?;
+        return Ok(Some(snapshot.edid));
     }
-    Ok(edid)
+    Ok(None)
 }
 
 fn validate_hdmi_edid(edid: &Edid) -> Result<(), Error> {

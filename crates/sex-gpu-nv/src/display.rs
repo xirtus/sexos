@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Display-common inventory controls from NVIDIA 535.113.01 ctrl0073system.h
 //! and ctrl0073specific.h. Call after display instance memory is registered.
+extern crate alloc;
+
+use alloc::vec::Vec;
 use crate::rm::{Session, CLIENT, CONTROL_HDR, DEVICE};
 use crate::scanout::HdmiMode;
 use crate::{rd32, rd64, wr32, wr64, Clock, Error, Mmio};
@@ -16,6 +19,21 @@ const OR_GET_INFO: u32 = 0x0073_028b;
 const DFP_GET_INFO: u32 = 0x0073_1140;
 const GET_EDID_V2: u32 = 0x0073_0245;
 const GET_CONNECTOR_DATA: u32 = 0x0073_0250;
+
+/// Parsed EDID with the identity of the exact bytes RM returned. The
+/// fingerprint is for comparing two reads, not for authenticating a sink.
+pub(crate) struct TmdsEdidSnapshot {
+    pub edid: sex_kms::edid::Edid,
+    pub bytes: usize,
+    pub fingerprint: u64,
+    raw: Vec<u8>,
+}
+
+fn edid_fingerprint(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+    })
+}
 
 /// Encode the R535 internal subdevice control for a planned, held extent.
 pub fn instance_memory_params(instance: &crate::display_vram::DisplayInstance) -> [u8; 24] {
@@ -543,6 +561,29 @@ impl Session<'_, '_> {
     pub(crate) fn read_tmds_edid(&mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32)
         -> Result<sex_kms::edid::Edid, Error>
     {
+        self.read_tmds_edid_snapshot(m, c, id).map(|snapshot| snapshot.edid)
+    }
+
+    /// Require two identical complete EDID replies before using a connected
+    /// sink for a first HDMI mode. Hotplug and DDC can change between calls.
+    pub(crate) fn stable_tmds_edid(&mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32)
+        -> Result<Option<TmdsEdidSnapshot>, Error>
+    {
+        if !self.display_connected(m, c, id)? {
+            return Ok(None);
+        }
+        let first = self.read_tmds_edid_snapshot(m, c, id)?;
+        let second = self.read_tmds_edid_snapshot(m, c, id)?;
+        if first.raw != second.raw
+        {
+            return Err(Error::Gsp("HDMI EDID changed between reads"));
+        }
+        Ok(Some(first))
+    }
+
+    pub(crate) fn read_tmds_edid_snapshot(&mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32)
+        -> Result<TmdsEdidSnapshot, Error>
+    {
         use sex_kms::edid::{total_len, Edid, EdidError, BLOCK};
         const EDID_HDR: usize = 16;
         const MAX_EDID: usize = 2048;
@@ -557,11 +598,15 @@ impl Session<'_, '_> {
         if size % BLOCK != 0 || size < total_len(bytes) {
             return Err(Error::Gsp("incomplete TMDS EDID"));
         }
-        Edid::parse(bytes).map_err(|error| Error::Gsp(match error {
+        let edid = Edid::parse(bytes).map_err(|error| Error::Gsp(match error {
             EdidError::TooShort => "short TMDS EDID",
             EdidError::BadHeader => "invalid TMDS EDID header",
             EdidError::BadChecksum => "invalid TMDS EDID checksum",
-        }))
+        }))?;
+        let mut raw = Vec::new();
+        raw.try_reserve_exact(size).map_err(|_| Error::Gsp("cannot retain HDMI EDID bytes"))?;
+        raw.extend_from_slice(bytes);
+        Ok(TmdsEdidSnapshot { edid, bytes: size, fingerprint: edid_fingerprint(bytes), raw })
     }
 
     pub fn connector_data(&mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32) -> Result<ConnectorData, Error> {
