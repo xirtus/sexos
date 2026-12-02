@@ -1,0 +1,4 @@
+[files.update.start] slot=B trial=None version=105 default_entry=1 ok=1
+[files.update.healthy] slot=B trial=None version=105 unchanged=1
+[tether.app] [console] hw files.update
+3 of 3 lines from 576 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.
