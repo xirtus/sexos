@@ -80,6 +80,8 @@ mod pci_flr_receipt;
 mod gpu_dma_custody;
 #[allow(dead_code)]
 mod gpu_bar0_postflight;
+#[allow(dead_code)]
+mod gpu_iommu_detach;
 pub(crate) mod nic_boot;
 pub(crate) mod device_lease;
 pub mod device_irq;

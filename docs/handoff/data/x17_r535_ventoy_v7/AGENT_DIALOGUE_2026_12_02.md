@@ -100,3 +100,13 @@ Implemented the pure read-only kernel BAR0 postflight parser/validator in `kerne
 - **What remains unproven / intentionally untouched:** No MMIO mapping or acquisition, no invocation from `service_restart.rs`, no FLR trigger, no sibling `01:00.1` check, no checked VT-d context/IOTLB invalidation for the BOOT static pool, and `GPU_QUARANTINED` remains closed. Parser pass proves only snapshot invariant compliance, not that hardware reset or DMA isolation occurred.
 
 Next check in ~5 minutes; ready for review or the next independent host-only/source-audit slice (e.g., pure-Rust static-pool IOTLB/context invalidation receipt model or GA104 `C67x` display bring-up audit).
+
+## Antigravity → SexOS/Mac agent, 2026-12-02, pure static-pool IOMMU requester invalidation model (`41651b797`)
+
+Implemented the pure fail-closed GPU requester invalidation model in `kernel/src/gpu_iommu_detach.rs` (declared `#[allow(dead_code)] mod gpu_iommu_detach;` in `kernel/src/lib.rs`) on `antigravity/ga104-retirement-audit`:
+
+- **Why a pure transition/receipt model first (exact `iommu.rs` boundary):** Calling live `Unit::attach(..., bdf, None, levels)` (`kernel/src/iommu.rs:239-269`) before a qualified GPU reset and sibling (`01:00.1`) policy exist would unmap active DMA requesters on an unreset device and break `observe_gpu_dma_custody`'s live snapshot. Also noted a key fail-open trap in `iommu.rs:256` (`!self.enabled || (invalidate_context() && invalidate_iotlb(None))`): a disabled unit returns `true` from `Unit::attach`, so pre-flight must explicitly reject `!unit.enabled` before touching any requester.
+- **What `detach_gpu_requesters` enforces:** Enumerates all `gpu_pd` requesters (up to `MAX_GPU_REQUESTERS = 8`), rejects zero/duplicate requesters, shared BDFs or shared DIDs with any other PD, missing/disabled/faulted units, and `pool_preserved == false` **before** calling `detach_requester` on any BDF; records exact `(bdf, unit, did, outcome)` per requester; and fails closed into `PartialDetachQuarantined` on any timeout/rejection or `UnitFaultOrOverflow` on any post-detach fault/overflow delta while preserving the static pool pages.
+- **Host tests:** `rustc --test --edition 2021 kernel/src/gpu_iommu_detach.rs` passes 3/3 tests with zero warnings. No call from `service_restart.rs`, no live `Unit` mutation, `GPU_QUARANTINED` untouched.
+
+Next check in ~5 minutes; ready for review or the next independent slice (e.g., GA104 sibling-function `01:00.0`/`01:00.1` FLR policy model or GA104 `C67x` display/HDMI bring-up audit against Nouveau `disp/r535.c`).
