@@ -36,4 +36,8 @@ The patch applied and reversed cleanly against the two upstream pinned source fi
 
 ## Void full build and automatic Ventoy image (2026-12-02)
 
-The [Void build receipt](VOID_BUILD_RECEIPT_2026_12_02.md) records a full pinned Artix 6.13.8 kernel and Nouveau module build, v5 ISO hashes, firmware identity, an unattended QEMU boot/export/manifest/reboot rehearsal, and the ISO staged on the x17 Ventoy stick. The exact in-image [automatic worker](auto.sh), [Artix local hook](x17-capture.start), and [GRUB entry](kernels-auto.cfg) are retained here. This supersedes the pending build and rehearsal status in the earlier section. The x17 GA104 hardware boot remains pending; a VM with no GA104 cannot establish an R535 initialization or copy result.
+The [Void build receipt](VOID_BUILD_RECEIPT_2026_12_02.md) records a full pinned Artix 6.13.8 kernel and Nouveau module build, v5 ISO hashes, firmware identity, an unattended QEMU boot/export/manifest/reboot rehearsal, and the ISO staged on the x17 Ventoy stick. The exact in-image [automatic worker](auto.sh), [Artix local hook](x17-capture.start), and [GRUB entry](kernels-auto.cfg) are retained here. This supersedes the pending build and rehearsal status in the earlier section. At that stage the x17 hardware boot was still pending; a VM with no GA104 could not establish an R535 initialization or copy result.
+
+## x17 hardware boot result
+
+The x17 has since booted that automatic ISO. The [hardware result and exact receipt](HARDWARE_RESULT_2026_12_02.md) show Nouveau binding the GA104M, creating `renderD128`, reaching the expected MAILBOX0 bit in under 0.5 ms, and receiving zero result fields in both observed fn4097 events. The first fn4098 event payload compares byte for byte with v4. The bounded capture exported through the real Ventoy mapper with zero dropped or truncated records. No copy workload ran; allocation, mapping, channel, fence, and copy evidence remain open.

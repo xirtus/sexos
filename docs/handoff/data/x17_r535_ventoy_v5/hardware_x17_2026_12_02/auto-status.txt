@@ -1,0 +1,4 @@
+auto_export=success
+gpu_state=nouveau_bound
+boot_id=ea4e4b72-c111-423f-a8da-0bf203b03b0e
+receipt=/run/x17-ventoy/x17-nouveau-535/captures/v5-ea4e4b72-c111-423f-a8da-0bf203b03b0e

@@ -1,0 +1,4 @@
+01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GA104M [GeForce RTX 3070 Mobile / Max-Q] [10de:24dd] (rev a1)
+	Subsystem: Dell Device [1028:0a8f]
+	Kernel driver in use: nouveau
+	Kernel modules: nouveau
