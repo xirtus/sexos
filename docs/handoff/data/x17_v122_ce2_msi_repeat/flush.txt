@@ -1,0 +1,12 @@
+[nvidia.fb_flush] phase=published bus=0x52566000 did=7 before_low=0x00000000 before_high=0x00000000 low=0x00525660 high=0x00000000
+[nvidia.gsp] step=chip boot0=0xb74000a1 chipset=0x174 vram_mib=8192 unloaded_wpr2=0
+[nvidia.gsp] step=vbios bytes=595968 version=94.04.47.00.3f
+[nvidia.gsp] step=layout frts=0x1ffe00000 wpr2=0x1f5b00000+0xa400000 heap_mib=125 elf=0x1fd9b0000
+[nvidia.gsp] step=prepare
+[nvidia.gsp] step=fwsec_frts signature=2 wpr2_lo=0x1ffe000 wpr2_hi=0x1ffee00
+[nvidia.fb_flush] phase=riscv low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.gsp] step=riscv
+[nvidia.fb_flush] phase=booter low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.gsp] step=booter signature=0 app_version=0x0
+[nvidia.fb_flush] phase=init_done low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.gsp] step=init_done events=5 sequencer_runs=1
