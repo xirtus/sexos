@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The opt-in first C7B5 copy keeps the entire BOOT DMA pool pinned.
+//! The opt-in C7B5 copy diagnostic keeps the entire BOOT DMA pool pinned.
 use sex_gpu_nv::{boot::{self, Report}, channel::HostCopyChannels, chip::Chip,
     copy_dma::{Verification, COPY_BYTES}, copy_probe::{self, CoherentConfig},
     fifo::CopyRoute, rm::{self, Session, StaticInfo}, Dma, Error, Mmio};
@@ -11,7 +11,7 @@ use super::{vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
 use super::copy_status;
 
 #[cfg(feature = "diagnostic-vram-roundtrip")]
-use sex_gpu_nv::{display_vram::DisplayVram, memory_list::{self, RegisteredCopyVram}};
+use sex_gpu_nv::{display_vram::DisplayVram, memory_list::{self, RegisteredCopyPage, RegisteredCopyVram}};
 
 const COPY_TIMEOUT_MS: u64 = 2_000;
 #[cfg(feature = "diagnostic-vram-roundtrip")]
@@ -60,6 +60,9 @@ fn select_route(
 
 const BATCH_PASSES: u16 = 2;
 const EPOCH_PASSES: u16 = 4;
+
+#[cfg(feature = "diagnostic-vram-roundtrip")]
+const VRAM_SEEDS: [u8; 2] = [0xb7, 0x48];
 
 pub(super) enum BatchOutcome {
     Complete,
@@ -188,10 +191,10 @@ impl<'dma> Sweep<'dma> {
 
         #[cfg(feature = "diagnostic-vram-roundtrip")]
         let mut registration = {
-            if route.index != 2 || route.runlist != 1 || payloads.len() != 1 || self.next != 0
+            if route.index != 2 || route.runlist != 1 || payloads != VRAM_SEEDS || self.next != 0
                 || n::bars(n::SLOT) != Ok(bars)
             {
-                return Err(Error::Gsp("VRAM copy requires the verified CE2 runlist and one fresh pass"));
+                return Err(Error::Gsp("VRAM copy requires the verified CE2 runlist and one fresh two-pass batch"));
             }
             // SAFETY: this standalone branch has the sole fresh GPU lease;
             // it shares the same boot framebuffer and head checks as v104.
@@ -208,7 +211,7 @@ impl<'dma> Sweep<'dma> {
                 unsafe { RegisteredCopyVram::register(session, bar0, &mut clock, reservation) }?;
             check_events(session, bar0, &mut clock)?;
             log!("{} registered handle={:#x} reply={:?}", LABEL, memory_list::COPY_HANDLE, reply);
-            Some(registered)
+            registered
         };
 
         self.baseline = Some(baseline);
@@ -217,7 +220,7 @@ impl<'dma> Sweep<'dma> {
             tail = run_pass(session, bar0, &mut clock, chip, &route, &mut self.host,
                 self.next, method_bytes, tail, payload_seed,
                 #[cfg(feature = "diagnostic-vram-roundtrip")]
-                registration.take().ok_or(Error::Gsp("VRAM copy registration already consumed"))?,
+                registration.reserve_page()?,
             )?;
             self.next += 1;
             #[cfg(feature = "diagnostic-sysmem-sweep")]
@@ -227,7 +230,7 @@ impl<'dma> Sweep<'dma> {
     }
 }
 
-/// The original boot-time diagnostic submits exactly once.
+/// Run the bounded boot-time diagnostic.
 #[cfg(not(feature = "diagnostic-sysmem-sweep"))]
 pub(super) fn run(
     sweep: &mut Sweep<'_>, session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip, info: &StaticInfo,
@@ -241,7 +244,11 @@ pub(super) fn run(
     };
     #[cfg(not(feature = "diagnostic-vram-roundtrip"))]
     let engine = None;
-    match sweep.run_payloads(session, bar0, report, chip, info, vendor, product, bars, &[0xb7], engine)? {
+    #[cfg(feature = "diagnostic-vram-roundtrip")]
+    let payloads = &VRAM_SEEDS[..];
+    #[cfg(not(feature = "diagnostic-vram-roundtrip"))]
+    let payloads = &[0xb7];
+    match sweep.run_payloads(session, bar0, report, chip, info, vendor, product, bars, payloads, engine)? {
         BatchOutcome::Complete => Ok(()),
         BatchOutcome::UnsupportedEngine => Err(Error::Gsp("verified VRAM copy engine unavailable")),
     }
@@ -251,7 +258,7 @@ fn run_pass<'dma>(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
     chip: Chip, route: &CopyRoute, host: &mut HostCopyChannels, ordinal: u16, method_bytes: u32,
     tail: Dma<'dma>, seed: u8,
-    #[cfg(feature = "diagnostic-vram-roundtrip")] registration: RegisteredCopyVram,
+    #[cfg(feature = "diagnostic-vram-roundtrip")] page: RegisteredCopyPage,
 ) -> Result<Dma<'dma>, Error> {
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Prepare);
@@ -278,8 +285,9 @@ fn run_pass<'dma>(
     #[cfg(not(feature = "diagnostic-vram-roundtrip"))]
     let prepared = unsafe { copy_probe::prepare_coherent_seeded(session, bar0, clock, config, tail, seed) };
     #[cfg(feature = "diagnostic-vram-roundtrip")]
-    let prepared = unsafe {
-        copy_probe::prepare_coherent_vram_seeded(session, bar0, clock, config, tail, seed, registration)
+    let prepared = {
+        log!("{} bounce pass={} addr={:#x}", LABEL, ordinal, page.extent().addr);
+        unsafe { copy_probe::prepare_coherent_vram_seeded(session, bar0, clock, config, tail, seed, page) }
     };
     let (mut prepared, unused) = prepared
         .map_err(|failure| {
@@ -373,6 +381,8 @@ fn run_pass<'dma>(
         clock.pause()?;
     }
     report_pcie("after_quiet");
+    #[cfg(feature = "diagnostic-vram-roundtrip")]
+    log!("{} pass_complete pass={} chid={} seed={:#x} bytes={}", LABEL, ordinal, chid, seed, COPY_BYTES);
     Ok(unused)
 }
 

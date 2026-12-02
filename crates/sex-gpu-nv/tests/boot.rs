@@ -46,25 +46,33 @@ struct Sim {
     fail_step: usize,
     copy_dma: Option<u64>,
     coherent_copy: bool,
-    coherent_vram: Option<[u8; 64]>,
+    coherent_vram: Option<[[u8; 64]; 2]>,
     exit_reply: Option<(u32, u32)>, // RPC status and subsequent mailbox value
 }
 
 impl Sim {
     fn run_coherent_copy(&mut self, bus: u64, token: u32) {
-        assert_eq!(token, 0x1234);
-        assert_eq!(r32(self.bus(bus + 0xd48c, 4), 0), 1, "coherent GP_PUT precedes doorbell");
+        let pass = u32::from(self.objects.contains(&(0x90fe0003, 0x90f1)));
+        let window = 0x400000 + pass * 0x200000;
+        let userd = if self.coherent_vram.is_some() {
+            assert_eq!(token, 0x10000 + pass * 8);
+            bus + 0xd000
+        } else {
+            assert_eq!(token, 0x1234);
+            bus + 0xd400
+        };
+        assert_eq!(r32(self.bus(userd + 0x8c, 4), 0), 1, "coherent GP_PUT precedes doorbell");
         let count = if self.coherent_vram.is_some() { 30 } else { 21 };
-        assert_eq!(r64(self.bus(bus + 0x3000, 8), 0), (count as u64) << 42 | 0x404000);
+        assert_eq!(r64(self.bus(bus + 0x3000, 8), 0), (count as u64) << 42 | u64::from(window + 0x4000));
         let packet = self.bus(bus + 0x4000, count * 4);
         let words = (0..count).map(|i| r32(packet, i * 4)).collect::<Vec<_>>();
         if self.coherent_vram.is_some() {
             assert_eq!(words, [
                 0x20018000, 0xc7b5,
-                0x20048100, 0, 0x400040, 0, 0x405000, 0x20018106, 64, 0x200180c0, 0x186,
-                0x20038090, 0, 0x402000, 1,
-                0x20048100, 0, 0x405000, 0, 0x401040, 0x20018106, 64, 0x200180c0, 0x18e,
-                0x20038090, 0, 0x402004, 2, 0x200180c0, 0x0400000c,
+                0x20048100, 0, window + 0x40, 0, window + 0x5000, 0x20018106, 64, 0x200180c0, 0x186,
+                0x20038090, 0, window + 0x2000, 1,
+                0x20048100, 0, window + 0x5000, 0, window + 0x1040, 0x20018106, 64, 0x200180c0, 0x18e,
+                0x20038090, 0, window + 0x2004, 2, 0x200180c0, 0x0400000c,
             ]);
         } else {
             assert_eq!(words, [
@@ -76,7 +84,7 @@ impl Sim {
         }
         let entry = |page: u64, offset| r64(self.bus(bus + page + offset, 8), 0);
         for (page, offset, child) in [(0xb000, 0, 0xa000), (0xa000, 0, 0x9000),
-                                      (0x9000, 0, 0x8000), (0x8000, 40, 0x7000)] {
+                                      (0x9000, 0, 0x8000), (0x8000, 40 + pass as u64 * 16, 0x7000)] {
             assert_eq!(entry(page, offset), ((bus + child) >> 4) | 0xc);
         }
         for (slot, flags) in [(0, 0xcd), (1, 0x8d), (2, 0x8d), (3, 0xcd), (4, 0xcd)] {
@@ -86,15 +94,15 @@ impl Sim {
         let bounce_pte = entry(0x7000, 5 * 8);
         let copied = if let Some(vram) = &mut self.coherent_vram {
             assert!(self.objects.contains(&(0x8200_c001, 0x82)));
-            assert_eq!(bounce_pte, 0x180081, "local PTE points at the first registered VRAM page");
-            *vram = source;
-            *vram
+            assert_eq!(bounce_pte, 0x180081 + u64::from(pass) * 0x100, "local PTE points at the pass-owned VRAM page");
+            vram[pass as usize] = source;
+            vram[pass as usize]
         } else {
             assert_eq!(bounce_pte, 0, "no round-trip bounce mapping");
             source
         };
         self.bus_mut(bus + 0x1040, 64).copy_from_slice(&copied);
-        w32(self.bus_mut(bus + 0xd488, 4), 0, 1);
+        w32(self.bus_mut(userd + 0x88, 4), 0, 1);
         w32(self.bus_mut(bus + 0x2000, 4), 0, 1);
         self.notes.push("coherent copy completed".into());
     }
@@ -422,7 +430,7 @@ impl Sim {
                     rm::FERMI_VASPACE_A => {
                         assert_eq!(class, 0x90f1);
                         let mut params = [0; 48];
-                        if (0x90fe_0000..=0x90fe_0002).contains(&object) { params[4] = 8; }
+                        if (0x90fe_0000..=0x90fe_0003).contains(&object) { params[4] = 8; }
                         assert_eq!(&body[rm::ALLOC_HDR..], &params);
                         if !self.objects.contains(&(parent, rm::NV01_DEVICE_0)) { 0x1e }
                         else if self.objects.iter().any(|o| o.0 == object) { 0x35 }
@@ -431,13 +439,23 @@ impl Sim {
                     0xc56f => {
                         let p = &body[rm::ALLOC_HDR..];
                         let mut expected = [0u8; 360];
+                        let (flags, channel) = if self.coherent_vram.is_some() {
+                            let pass = u32::from(self.objects.contains(&(0x90fe0003, 0x90f1)));
+                            (0x200000 + pass * 0x1000, 0xf1f00000 + pass * 8)
+                        } else {
+                            (0x201210, 0xf1f0000a)
+                        };
                         let (ring, vas, instance, userd, method) = match self.copy_dma {
+                            Some(bus) if self.coherent_vram.is_some() => {
+                                let pass = (channel & 8) >> 3;
+                                (0x403000 + pass as u64 * 0x200000, 0x90fe0002 + pass, bus + 0xc000, bus + 0xd000, bus + 0x5000)
+                            }
                             Some(bus) if self.coherent_copy => (0x403000, 0x90fe0002, bus + 0xc000, bus + 0xd400, bus + 0x5000),
                             Some(bus) => (0x403000, 0x90fe0000, 0x1805000, 0x1806400, bus + 0x5000),
                             None => (0x12345000, 0x90f10000, 0x2000, 0x4400, 0x19000),
                         };
                         w64(&mut expected, 8, ring);
-                        for (off, val) in [(16,512),(20,0x201210),(28,vas),(128,11),(244,20)] {
+                        for (off, val) in [(16,512),(20,flags),(28,vas),(128,11),(244,20)] {
                             w32(&mut expected, off, val);
                         }
                         let (space, cache) = if self.coherent_copy { (1, 0) } else { (2, 1) };
@@ -451,7 +469,7 @@ impl Sim {
                             w32(&mut expected, off+20, cache);
                         }
                         assert_eq!(p, expected);
-                        assert_eq!((client,parent,object),(rm::CLIENT,rm::DEVICE,0xf1f0000a));
+                        assert_eq!((client,parent,object),(rm::CLIENT,rm::DEVICE,channel));
                         if !self.objects.contains(&(r32(p,28), rm::FERMI_VASPACE_A)) { 0x1e }
                         else if self.fail_step == 113 { 0x35 }
                         else {
@@ -460,7 +478,13 @@ impl Sim {
                         }
                     }
                     0xc7b5 => {
-                        assert_eq!((client,parent,object),(rm::CLIENT,0xf1f0000a,0x7777));
+                        let (channel, copy) = if self.coherent_vram.is_some() {
+                            let pass = u32::from(self.objects.contains(&(0x90fe0003, 0x90f1)));
+                            (0xf1f00000 + pass * 8, 0x7777 + pass)
+                        } else {
+                            (0xf1f0000a, 0x7777)
+                        };
+                        assert_eq!((client,parent,object),(rm::CLIENT,channel,copy));
                         assert_eq!(&body[rm::ALLOC_HDR..], &[1,0,0,0,11,0,0,0]);
                         assert!(self.objects.contains(&(parent,0xc56f)));
                         self.lifecycle.push(class);
@@ -488,7 +512,7 @@ impl Sim {
                         };
                         assert_eq!(r64(p, 0), root);
                         assert_eq!(r32(p, 8), 4);
-                        let coh = r32(p,16) == 0x90fe0002;
+                        let coh = matches!(r32(p,16), 0x90fe0002 | 0x90fe0003);
                         assert_eq!(r32(p, 12), if coh {9} else {0});
                         assert_eq!(r32(p, 20), 0);
                         assert_eq!(r32(p, 24), u32::from(coh));
@@ -496,7 +520,7 @@ impl Sim {
                         r32(p, 16)
                     } else {
                         assert_eq!(p.len(), 8);
-                        assert_eq!(r32(p, 4), u32::from(r32(p,0)==0x90fe0002));
+                        assert_eq!(r32(p, 4), u32::from(matches!(r32(p,0), 0x90fe0002 | 0x90fe0003)));
                         r32(p, 0)
                     };
                     assert!(self.objects.contains(&(va, 0x90f1)));
@@ -511,14 +535,13 @@ impl Sim {
                     self.gsp_send(function, &body);
                     return;
                 }
-                if object == 0xf1f0000a {
-                    assert!(self.objects.contains(&(object,0xc56f)));
+                if self.objects.contains(&(object,0xc56f)) {
                     let p = &body[rm::CONTROL_HDR..];
                     assert_eq!(r32(&body,0),rm::CLIENT);
                     assert_eq!(r32(&body,16) as usize,p.len());
                     match cmd {
                         0xa06f0104 => assert_eq!(p,&[11,0,0,0]),
-                        0xa06f0103 => assert_eq!(p, if self.lifecycle.len()==1 { &[1,0] } else { &[0,0] }),
+                        0xa06f0103 => assert_eq!(p, if self.lifecycle.last() == Some(&0xa06f0104) { &[1,0] } else { &[0,0] }),
                         0xa06f0112 => {
                             assert_eq!(p, &[0]);
                             self.lifecycle.push(cmd);
@@ -534,7 +557,8 @@ impl Sim {
                         }
                         0xc36f0108 => {
                             assert_eq!(p,&[0;4]);
-                            w32(&mut body,rm::CONTROL_HDR,0x1234);
+                            let token = if self.coherent_vram.is_some() { 0 } else { 0x1234 };
+                            w32(&mut body,rm::CONTROL_HDR,token);
                         }
                         _ => panic!("unexpected channel control"),
                     }
@@ -2024,7 +2048,7 @@ fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
 }
 
 #[test]
-fn runs_coherent_vram_round_trip_and_keeps_the_rm_object() {
+fn runs_two_coherent_vram_round_trips_in_one_epoch() {
     use sex_gpu_nv::{copy_dma::Verification, copy_probe, display_vram::DisplayVram, memory_list::{self, RegisteredCopyVram}};
 
     for case in [0, 1, 2, 113] {
@@ -2032,7 +2056,7 @@ fn runs_coherent_vram_round_trip_and_keeps_the_rm_object() {
             let base = tail.bus;
             sim.copy_dma = Some(base);
             sim.coherent_copy = true;
-            sim.coherent_vram = Some([0xff; 64]);
+            sim.coherent_vram = Some([[0xff; 64]; 2]);
             sim.fail_step = case;
             let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
             session.open_device(sim, clock).unwrap();
@@ -2048,30 +2072,64 @@ fn runs_coherent_vram_round_trip_and_keeps_the_rm_object() {
                 assert!(owner.reserve_copy_batch(&session.static_info(sim, clock).unwrap(), 0x2000000, Some(&[])).is_err());
                 return;
             }
-            let (registration, shape) = registration.unwrap();
+            let (mut registration, shape) = registration.unwrap();
             assert_eq!(shape, memory_list::Reply::Acknowledged);
-            let config = copy_probe::CoherentConfig {
-                vaspace: 0x90fe0002, channel: reserve_mock_copy_channel(sim),
-                runqueue: 1, copy_object: 0x7777, method_bytes: 0x1234, window: 0x400000,
-            };
-            let prepared = unsafe { copy_probe::prepare_coherent_vram_seeded(
-                &mut session, sim, clock, config, tail, 0xe3, registration,
-            ) };
-            if case == 113 {
-                assert!(matches!(prepared, Err(copy_probe::Failure { stage: copy_probe::Stage::Channel, .. })));
-            } else {
-                let (prepared, unused) = prepared.unwrap();
+            let route = mock_copy_route(sim, 2, 0xc00400);
+            let chip = Chip::decode(report.boot0).unwrap();
+            let mut host = unsafe { sex_gpu_nv::channel::HostCopyChannels::new() };
+            let mut tail = tail;
+            let mut previous = [0; 64];
+            for (pass, seed) in [0xb7, 0x48].into_iter().enumerate() {
+                let base = tail.bus;
+                sim.copy_dma = Some(base);
+                let chid = pass as u16 * 8;
+                let config = copy_probe::CoherentConfig {
+                    vaspace: 0x90fe0002 + pass as u32,
+                    channel: host.reserve(sim, chip, &route, chid).unwrap(),
+                    runqueue: 0, copy_object: 0x7777 + pass as u32, method_bytes: 0x1234,
+                    window: 0x400000 + pass as u64 * sex_gpu_nv::copy_vm::WINDOW_BYTES,
+                };
+                let page = registration.reserve_page().unwrap();
+                assert_eq!(page.extent().addr, 0x1800000 + pass as u64 * 4096);
+                let prepared = unsafe {
+                    copy_probe::prepare_coherent_vram_seeded(&mut session, sim, clock, config, tail, seed, page)
+                };
+                if case == 113 {
+                    assert!(matches!(prepared, Err(copy_probe::Failure { stage: copy_probe::Stage::Channel, .. })));
+                    assert_eq!(registration.reserve_page().unwrap().extent().addr, 0x1801000);
+                    break;
+                }
+                let (mut prepared, unused) = prepared.unwrap();
                 assert_eq!(unused.bus, base + 0xe000);
-                assert_eq!(sim.coherent_vram, Some([0xff; 64]));
+                assert_eq!(prepared.diagnostic_r535_doorbell(route.runlist, chid), Ok(0x10000 + u32::from(chid)));
                 let probe = unsafe { prepared.publish(&mut session, sim, clock) }.unwrap();
-                assert_eq!(sim.coherent_vram.as_ref().unwrap(), sim.bus(base + 64, 64));
+                let copied: [u8; 64] = sim.bus(base + 64, 64).try_into().unwrap();
+                assert_eq!(sim.coherent_vram.unwrap()[pass], copied);
+                assert_eq!(sim.coherent_vram.unwrap()[1 - pass], if pass == 0 { [0xff; 64] } else { previous });
                 assert_eq!(probe.completion(&mut session, sim, clock), Ok(Verification::Pending));
                 w32(sim.bus_mut(base + 0x2004, 4), 0, 2);
+                if pass != 0 {
+                    assert_ne!(copied, previous);
+                    sim.bus_mut(base + 0x1040, 64).copy_from_slice(&previous);
+                    assert_eq!(probe.completion(&mut session, sim, clock), Ok(Verification::DataMismatch));
+                    sim.bus_mut(base + 0x1040, 64).copy_from_slice(&copied);
+                }
                 assert_eq!(probe.completion(&mut session, sim, clock), Ok(Verification::Complete));
-                let mut retired = unsafe { probe.request_completed_retirement(&mut session, sim, clock) }.unwrap();
-                // Sim executes all accesses inside the synchronous doorbell handler.
-                let receipt = unsafe { retired.request_vas_teardown(&mut session, sim, clock) }.unwrap();
-                assert_eq!(receipt.vaspace, 0x90fe0002);
+                let retired = unsafe { probe.request_completed_retirement(&mut session, sim, clock) }.unwrap();
+                assert!(matches!(retired.channel_close.channel, rm::FreeReply::Object { object, .. }
+                    if object == 0xf1f00000 + u32::from(chid)));
+                assert!(sim.objects.contains(&(0x90fe0002, 0x90f1)));
+                assert_eq!(sim.bus(base + 0x1040, 64), &copied);
+                previous = copied;
+                tail = unused;
+            }
+            if case == 0 {
+                assert_eq!(sim.free_requests, [0x7777, 0xf1f00000, 0x7778, 0xf1f00008]);
+                assert!(sim.objects.contains(&(0x90fe0003, 0x90f1)));
+                for index in 2..memory_list::MAX_PAGES {
+                    assert_eq!(registration.reserve_page().unwrap().extent().addr, 0x1800000 + index as u64 * 4096);
+                }
+                assert!(registration.reserve_page().is_err());
             }
             assert!(sim.objects.contains(&(memory_list::COPY_HANDLE, memory_list::CLASS)));
             assert!(!sim.free_requests.contains(&memory_list::COPY_HANDLE));

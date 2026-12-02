@@ -7,7 +7,7 @@ use crate::{channel::{CopyChannel, HostChannelReservation}, channel_lifecycle::{
             copy_dma::{Page, SmokeDma, Verification, COPY_BYTES}, copy_userd::CopyUserd,
             copy_vm::{self, Mapping, PAGE_BYTES, TABLE_PAGES}, display_vram::CopyVramReservation,
             external_vas::{ExternalVas, TeardownReceipt}, pramin, pte, rm::Session,
-            memory_list::RegisteredCopyVram, tlb, Clock, Dma, Error, Mmio};
+            memory_list::RegisteredCopyPage, tlb, Clock, Dma, Error, Mmio};
 
 const PAGE: u64 = PAGE_BYTES as u64;
 pub const FENCE_TOKEN: u32 = 1;
@@ -37,7 +37,7 @@ enum ProbeBacking<'a> {
     Local { _reservation: CopyVramReservation },
     Coherent {
         _tables_and_instance: ManuallyDrop<Dma<'a>>,
-        _registration: Option<ManuallyDrop<RegisteredCopyVram>>,
+        _registered_page: Option<RegisteredCopyPage>,
     },
 }
 
@@ -311,28 +311,28 @@ pub unsafe fn prepare_coherent_seeded<'a>(
 }
 
 /// Prepare coherent sysmem copy backing and one GPU-local bounce page reserved by the host and registered with RM.
-/// The registration is consumed and remains reserved even if preparation or later
+/// The page is consumed and remains reserved even if preparation or later
 /// channel/VAS teardown fails.
 ///
 /// # Safety
 /// Meet the ownership and pinning requirements of prepare_coherent_seeded.
-/// Supply a verified registration from this exact session generation and client.
-/// Its physical extent must be unused by other GPU work. Keep it reserved until
+/// Supply a page from a verified registration in this session generation and client.
+/// Keep its registration and physical backing reserved until
 /// independently verified full reset, including on every failure path.
 pub unsafe fn prepare_coherent_vram_seeded<'a>(
     session: &mut Session<'_, '_>, io: &mut impl Mmio, clock: &mut impl Clock,
-    config: CoherentConfig, tail: Dma<'a>, seed: u8, registration: RegisteredCopyVram,
+    config: CoherentConfig, tail: Dma<'a>, seed: u8, page: RegisteredCopyPage,
 ) -> Result<(Prepared<'a>, Dma<'a>), Failure> {
-    unsafe { prepare_coherent_inner(session, io, clock, config, tail, seed, Some(ManuallyDrop::new(registration))) }
+    unsafe { prepare_coherent_inner(session, io, clock, config, tail, seed, Some(page)) }
 }
 
 unsafe fn prepare_coherent_inner<'a>(
     session: &mut Session<'_, '_>, io: &mut impl Mmio, clock: &mut impl Clock,
     config: CoherentConfig, tail: Dma<'a>, seed: u8,
-    registration: Option<ManuallyDrop<RegisteredCopyVram>>,
+    registered_page: Option<RegisteredCopyPage>,
 ) -> Result<(Prepared<'a>, Dma<'a>), Failure> {
     let failure = |stage| move |error| Failure { stage, error };
-    let bounce_mapping = if let Some(owner) = &registration {
+    let bounce_mapping = if let Some(owner) = &registered_page {
         let invalid = failure(Stage::Layout)(Error::Gsp("invalid registered copy VRAM extent"));
         let extent = owner.extent();
         let end = extent.addr.checked_add(extent.size).ok_or(invalid)?;
@@ -382,7 +382,7 @@ unsafe fn prepare_coherent_inner<'a>(
     }.map_err(failure(Stage::Tables))?;
     finish_prepare(session, io, clock, PrepareChannel {
         plan, copy_object: config.copy_object, root, dma, userd_dma: Some(userd),
-        backing: ProbeBacking::Coherent { _tables_and_instance: tables, _registration: registration }, bounce,
+        backing: ProbeBacking::Coherent { _tables_and_instance: tables, _registered_page: registered_page }, bounce,
     }).map(|prepared| (prepared, Dma::new(unused, userd_io + PAGE)))
 }
 

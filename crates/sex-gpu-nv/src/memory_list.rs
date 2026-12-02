@@ -53,10 +53,31 @@ pub enum ReplyError {
 /// the physical owner. This object never issues FREE on drop.
 pub struct RegisteredCopyVram {
     reservation: CopyVramReservation,
+    next_page: u64,
+}
+
+/// A single-use page from the retained RM registration. Dropping this page
+/// does not return it to the allocator or free its registration.
+pub struct RegisteredCopyPage(Range);
+
+impl RegisteredCopyPage {
+    pub fn extent(&self) -> Range { self.0 }
 }
 
 impl RegisteredCopyVram {
     pub fn extent(&self) -> Range { self.reservation.extent() }
+
+    /// Claim the next unused physical page in this registered extent.
+    pub fn reserve_page(&mut self) -> Result<RegisteredCopyPage, Error> {
+        let extent = self.extent();
+        let next = self.next_page + PAGE_BYTES;
+        if next > extent.size {
+            return Err(Error::Gsp("registered copy VRAM pages exhausted"));
+        }
+        let page = Range { addr: extent.addr + self.next_page, size: PAGE_BYTES };
+        self.next_page = next;
+        Ok(RegisteredCopyPage(page))
+    }
 
     /// Register the reserved batch under the dedicated copy handle.
     ///
@@ -84,7 +105,7 @@ impl RegisteredCopyVram {
         if session.first_fault().is_some() {
             return Err(Error::Gsp("RM fault during VRAM copy registration"));
         }
-        Ok((Self { reservation }, shape))
+        Ok((Self { reservation, next_page: 0 }, shape))
     }
 }
 
