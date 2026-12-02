@@ -48,6 +48,7 @@ const BLOCK_LEAVES: u32 = VFN + 0x1400;
 const REARM_TOP: u32 = VFN + 0x1608;
 const UNARM_TOP: u32 = VFN + 0x1610;
 const TOP_GROUPS: u32 = 0xf;
+const CE2_TOP_GROUP: u32 = 1;
 const MSI_REARM: u32 = 0x0008_8704;
 const IRQ_MESSAGE: u32 = 0x40;
 const FALCON_RETRIGGER: u32 = regs::GSP_BASE + 0x3e8;
@@ -67,7 +68,7 @@ pub struct Ga104Ce2IrqSnapshot {
 
 /// Read-only masked-arm preflight. Raw leaf bits are visible even when the
 /// VFN top is not routed; they are not evidence of PCI delivery.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ga104Ce2MaskBaseline {
     pub top: u32,
     pub leaves: [u32; 8],
@@ -135,6 +136,52 @@ impl Ga104Ce2Nonstall {
     pub fn arm_masked_once(&self, m: &mut impl Mmio) {
         m.write(ALLOW_LEAVES, 1 << 7);
         m.write(REARM_TOP, TOP_GROUPS);
+    }
+
+    /// The R535 dev_vm.h EN_SET/EN_CLEAR SUBTREE(i) fields are bit-indexed.
+    /// GA100's Nouveau VFN uses these TU102 register operations. This x17-only
+    /// gate permits the exact stable v119 off-group state but never changes it.
+    pub fn validate_group0_baseline(
+        &self, first: &Ga104Ce2MaskBaseline, later: &Ga104Ce2MaskBaseline,
+    ) -> Result<(), Error> {
+        const EXPECTED: [u32; 8] = [0, 0, 0, 0, 0x0800_0000, 0x1ee, 0x4, 0];
+        if self.vector != 7 || first != later || first.top != 0
+            || first.leaves != EXPECTED || first.falcon_status != IRQ_MESSAGE
+            || first.riscv_mask != 0x0104_9042
+        {
+            return Err(Error::Gsp("group0 CE2 arm requires exact stable x17 R535 off-group state"));
+        }
+        Ok(())
+    }
+
+    /// Enable only subtree 0. Caller must keep PCI MSI masked and hold the
+    /// exclusive one-shot diagnostic epoch through `quiesce_group0_once`.
+    pub fn arm_group0_once(&self, m: &mut impl Mmio) {
+        m.write(ALLOW_LEAVES, 1 << 7);
+        m.write(REARM_TOP, CE2_TOP_GROUP);
+    }
+
+    /// Read-only result gate after the verified CE2 fence. Off-group bits and
+    /// Falcon state must remain exactly as at preflight; no source is acked.
+    pub fn validate_group0_result(
+        &self, m: &mut impl Mmio, baseline: &Ga104Ce2MaskBaseline,
+    ) -> Result<(), Error> {
+        let sample = self.read_masked_baseline(m)?;
+        if sample.top != CE2_TOP_GROUP || sample.leaves[0] != 1 << 7
+            || sample.leaves[1..] != baseline.leaves[1..]
+            || sample.falcon_status != baseline.falcon_status
+            || sample.riscv_mask != baseline.riscv_mask
+        {
+            return Err(Error::Gsp("group0 CE2 result changed off-group state or missed route"));
+        }
+        Ok(())
+    }
+
+    /// Fail closed by unarming every top group, but block only the CE2 leaf
+    /// allow bit. No raw leaf, GSP Falcon bit, or unknown source is reset.
+    pub fn quiesce_group0_once(&self, m: &mut impl Mmio) {
+        m.write(UNARM_TOP, TOP_GROUPS);
+        m.write(BLOCK_LEAVES, 1 << 7);
     }
 
     /// Verify the one allowed source reached the VFN top after the copy
@@ -645,6 +692,32 @@ mod tests {
         m.top = 0;
         assert!(route.validate_masked_result(&mut m).is_err());
         assert!(m.writes.is_empty());
+
+        // v119's off-group raw state is permitted only for a group0-only
+        // experiment and must survive the result unchanged.
+        let mut m = clean();
+        m.leaves = [0, 0, 0, 0, 0x0800_0000, 0x1ee, 0x4, 0];
+        m.falcon = IRQ_MESSAGE;
+        m.mask = 0x0104_9042;
+        let baseline = route.read_masked_baseline(&mut m).unwrap();
+        route.validate_group0_baseline(&baseline, &baseline).unwrap();
+        let mut changed = baseline;
+        changed.leaves[5] ^= 1;
+        assert!(route.validate_group0_baseline(&baseline, &changed).is_err());
+        changed = baseline;
+        changed.top = 1;
+        assert!(route.validate_group0_baseline(&baseline, &changed).is_err());
+        assert!(m.writes.is_empty());
+        route.arm_group0_once(&mut m);
+        assert_eq!(m.writes, [(ALLOW_LEAVES, 0x80), (REARM_TOP, 1)]);
+        m.top = 1;
+        m.leaves[0] = 0x80;
+        route.validate_group0_result(&mut m, &baseline).unwrap();
+        m.leaves[6] ^= 1;
+        assert!(route.validate_group0_result(&mut m, &baseline).is_err());
+        route.quiesce_group0_once(&mut m);
+        assert_eq!(&m.writes[2..], &[(UNARM_TOP, TOP_GROUPS), (BLOCK_LEAVES, 0x80)]);
+        assert!(!m.writes.iter().any(|(reg, _)| *reg >= STATUS_LEAVES && *reg < ALLOW_LEAVES));
     }
 
     #[test]

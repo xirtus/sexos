@@ -202,8 +202,13 @@ impl<'dma> Sweep<'dma> {
             let irq_route = table.ga104_ce2_nonstall()?;
             #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
             {
+                let gsp_stall = table.ga104_gsp_route()?.stall();
+                #[cfg(feature = "diagnostic-ce2-irq-group0-arm")]
+                if gsp_stall != 155 {
+                    return Err(Error::Gsp("group0 CE2 probe requires x17 R535 GSP vector 155"));
+                }
                 log!("[nvidia.irq.ce2_arm] phase=route gsp_stall={} ce2_nonstall={}",
-                    table.ga104_gsp_route()?.stall(), irq_route.vector());
+                    gsp_stall, irq_route.vector());
                 // Include otherwise omitted Engine::Other rows. Leaf 5/6
                 // ownership cannot be inferred from GSP/CE2 alone.
                 for entry in table.entries() {
@@ -268,6 +273,9 @@ impl<'dma> Sweep<'dma> {
             );
             #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
             if arm_attempted {
+                #[cfg(feature = "diagnostic-ce2-irq-group0-arm")]
+                irq_route.quiesce_group0_once(bar0);
+                #[cfg(not(feature = "diagnostic-ce2-irq-group0-arm"))]
                 irq_route.quiesce_masked_once(bar0);
                 log!("[nvidia.irq.ce2_arm] phase=quiesced pci_msi=masked leaf_reset=none");
             }
@@ -316,6 +324,8 @@ fn run_pass<'dma>(
     #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
     arm_attempted: &mut bool,
 ) -> Result<Dma<'dma>, Error> {
+    #[cfg(feature = "diagnostic-ce2-irq-group0-arm")]
+    let mut group0_baseline = None;
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Prepare);
     // Nouveau v6.13 creates an empty host USERD-page allocator and chooses
@@ -395,7 +405,17 @@ fn run_pass<'dma>(
                     later.leaves[0], later.leaves[1], later.leaves[2], later.leaves[3]);
                 log!("[nvidia.irq.ce2_arm] phase=idle_250ms leaves_4_7={:#x},{:#x},{:#x},{:#x} unchanged={}",
                     later.leaves[4], later.leaves[5], later.leaves[6], later.leaves[7], later == s);
+                #[cfg(feature = "diagnostic-ce2-irq-group0-arm")]
+                {
+                    irq_route.validate_group0_baseline(&s, &later)?;
+                    group0_baseline = Some(later);
+                }
+                #[cfg(not(feature = "diagnostic-ce2-irq-group0-arm"))]
                 return Err(Error::Gsp("masked CE2 arm blocked by dirty first raw baseline"));
+            }
+            #[cfg(feature = "diagnostic-ce2-irq-group0-arm")]
+            if group0_baseline.is_none() {
+                return Err(Error::Gsp("group0 CE2 probe requires exact v119 off-group state"));
             }
         }
         if pci_pending != 0 {
@@ -414,11 +434,33 @@ fn run_pass<'dma>(
             // The single plain MSI remains masked for the full experiment.
             // Mark before attempting writes so the caller always closes the
             // gate, including an ambiguous MMIO/preflight failure.
+            #[cfg(feature = "diagnostic-ce2-irq-group0-arm")]
+            irq_route.validate_group0_baseline(
+                &group0_baseline.ok_or(Error::Gsp("missing group0 baseline"))?,
+                &irq_route.read_masked_baseline(bar0)?,
+            )?;
+            #[cfg(not(feature = "diagnostic-ce2-irq-group0-arm"))]
             irq_route.validate_masked_baseline(bar0)?;
             *arm_attempted = true;
+            #[cfg(feature = "diagnostic-ce2-irq-group0-arm")]
+            {
+                irq_route.arm_group0_once(bar0);
+                // Detect accidental routing of a dirty off-group before any
+                // copy submission. The caller's cleanup unarms all groups.
+                let now = irq_route.read_masked_baseline(bar0)?;
+                let before = group0_baseline.ok_or(Error::Gsp("missing group0 postarm baseline"))?;
+                if now.top != 0 || now.leaves != before.leaves
+                    || now.falcon_status != before.falcon_status
+                    || now.riscv_mask != before.riscv_mask
+                {
+                    return Err(Error::Gsp("group0 rearm exposed or changed off-group source"));
+                }
+                log!("[nvidia.irq.ce2_arm] phase=group0_rearm top=0x0 offgroup=stable pci_msi=masked");
+            }
+            #[cfg(not(feature = "diagnostic-ce2-irq-group0-arm"))]
             irq_route.arm_masked_once(bar0);
             log!("[nvidia.irq.ce2_arm] phase=armed vector=7 pci_msi=masked leaf_allow={:#x} top_rearm={:#x}",
-                1u32 << 7, 0xfu32);
+                1u32 << 7, if cfg!(feature = "diagnostic-ce2-irq-group0-arm") { 1u32 } else { 0xfu32 });
         }
     }
     #[cfg(feature = "diagnostic-nouveau-doorbell")]
@@ -493,6 +535,10 @@ fn run_pass<'dma>(
             if pci_pending != 0 {
                 return Err(Error::Gsp("masked CE2 probe saw PCI pending"));
             }
+            #[cfg(feature = "diagnostic-ce2-irq-group0-arm")]
+            irq_route.validate_group0_result(bar0,
+                &group0_baseline.ok_or(Error::Gsp("missing group0 result baseline"))?)?;
+            #[cfg(not(feature = "diagnostic-ce2-irq-group0-arm"))]
             irq_route.validate_masked_result(bar0)?;
             log!("[nvidia.irq.ce2_arm] phase=routed_source vector=7 top=0x1 raw_leaf=0x80 pci_msi=masked");
         }
