@@ -10,6 +10,41 @@ pub struct Ga104PfDispatcher {
     ce2: u8,
 }
 
+/// Classification of raw VFN state, independent of top routing or PCI MSI.
+/// A named vector is not yet an acknowledgment grant: GSP also needs its
+/// Falcon cause and CE2 needs a completed fence plus shared-PF ownership.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ga104PfOwnershipReceipt {
+    pub top: u32,
+    pub gsp_raw: bool,
+    pub ce2_raw: bool,
+    pub unknown_raw: [u32; 8],
+    pub falcon_enabled: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ga104PfArmGate {
+    Clean,
+    UnknownRaw,
+    GspRaw,
+    Ce2Raw,
+    FalconCause,
+    TopPending,
+}
+
+impl Ga104PfOwnershipReceipt {
+    /// This gate is deliberately stricter than a delivered-IRQ dispatcher:
+    /// even a known but unacknowledged raw source vetoes initial top rearm.
+    pub fn arm_gate(&self) -> Ga104PfArmGate {
+        if self.unknown_raw.iter().any(|&bits| bits != 0) { return Ga104PfArmGate::UnknownRaw; }
+        if self.gsp_raw { return Ga104PfArmGate::GspRaw; }
+        if self.ce2_raw { return Ga104PfArmGate::Ce2Raw; }
+        if self.falcon_enabled != 0 { return Ga104PfArmGate::FalconCause; }
+        if self.top != 0 { return Ga104PfArmGate::TopPending; }
+        Ga104PfArmGate::Clean
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ga104PfIrqService {
     NoPending,
@@ -38,6 +73,24 @@ impl Table<'_> {
 impl Ga104PfDispatcher {
     pub fn gsp_vector(&self) -> u8 { self.gsp }
     pub fn ce2_vector(&self) -> u8 { self.ce2 }
+
+    /// Classify a read-only all-leaf sample from the same GPU epoch as the
+    /// R535 table that created this dispatcher. No MMIO operation occurs.
+    pub fn classify_raw(&self, sample: &Ga104Ce2MaskBaseline) -> Ga104PfOwnershipReceipt {
+        let mut unknown_raw = sample.leaves;
+        let gsp_leaf = usize::from(self.gsp / 32);
+        let gsp_bit = 1u32 << (self.gsp % 32);
+        let ce2_leaf = usize::from(self.ce2 / 32);
+        let ce2_bit = 1u32 << (self.ce2 % 32);
+        let gsp_raw = unknown_raw[gsp_leaf] & gsp_bit != 0;
+        let ce2_raw = unknown_raw[ce2_leaf] & ce2_bit != 0;
+        unknown_raw[gsp_leaf] &= !gsp_bit;
+        unknown_raw[ce2_leaf] &= !ce2_bit;
+        Ga104PfOwnershipReceipt {
+            top: sample.top, gsp_raw, ce2_raw, unknown_raw,
+            falcon_enabled: sample.falcon_status & sample.riscv_mask,
+        }
+    }
 
     /// Service one delivered plain MSI. The caller must hold exclusive PF
     /// interrupt ownership, preserve DMA buffers until `ce2_fence_complete`
@@ -152,6 +205,45 @@ mod tests {
         Registers { top, leaves, falcon: IRQ_MESSAGE, mask: IRQ_MESSAGE, writes: [(0, 0); 8], len: 0 }
     }
     fn dispatcher() -> Ga104PfDispatcher { Ga104PfDispatcher { gsp: 155, ce2: 7 } }
+
+    fn raw_sample() -> Ga104Ce2MaskBaseline {
+        Ga104Ce2MaskBaseline { top: 0, leaves: [0; 8], falcon_status: 0, riscv_mask: IRQ_MESSAGE }
+    }
+
+    #[test]
+    fn v119_raw_sources_veto_initial_arm_without_confusing_known_gsp_with_unknowns() {
+        let mut sample = raw_sample();
+        sample.leaves[4] = 0x0800_0000; // GSP stall vector 155.
+        sample.leaves[5] = 0x1ee;       // Unowned vectors 161–168.
+        sample.leaves[6] = 0x4;         // Unowned vector 194.
+        sample.falcon_status = IRQ_MESSAGE;
+        let receipt = dispatcher().classify_raw(&sample);
+        assert!(receipt.gsp_raw);
+        assert!(!receipt.ce2_raw);
+        assert_eq!(receipt.unknown_raw[4], 0);
+        assert_eq!(receipt.unknown_raw[5], 0x1ee);
+        assert_eq!(receipt.unknown_raw[6], 0x4);
+        assert_eq!(receipt.falcon_enabled, IRQ_MESSAGE);
+        assert_eq!(receipt.arm_gate(), Ga104PfArmGate::UnknownRaw);
+    }
+
+    #[test]
+    fn raw_ownership_gate_requires_clean_top_falcon_and_both_owned_vectors() {
+        let clean = raw_sample();
+        assert_eq!(dispatcher().classify_raw(&clean).arm_gate(), Ga104PfArmGate::Clean);
+        let mut sample = clean;
+        sample.leaves[4] = 0x0800_0000;
+        assert_eq!(dispatcher().classify_raw(&sample).arm_gate(), Ga104PfArmGate::GspRaw);
+        sample.leaves[4] = 0;
+        sample.leaves[0] = 1 << 7;
+        assert_eq!(dispatcher().classify_raw(&sample).arm_gate(), Ga104PfArmGate::Ce2Raw);
+        sample.leaves[0] = 0;
+        sample.falcon_status = IRQ_MESSAGE;
+        assert_eq!(dispatcher().classify_raw(&sample).arm_gate(), Ga104PfArmGate::FalconCause);
+        sample.falcon_status = 0;
+        sample.top = 1;
+        assert_eq!(dispatcher().classify_raw(&sample).arm_gate(), Ga104PfArmGate::TopPending);
+    }
 
     #[test]
     fn ce2_ack_occurs_only_after_fence_and_before_rearm() {

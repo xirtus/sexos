@@ -4,7 +4,7 @@
 use crate::{rd16, rd32, regs, rm, Clock, Error, Mmio};
 
 mod pf;
-pub use pf::{Ga104PfDispatcher, Ga104PfIrqService};
+pub use pf::{Ga104PfArmGate, Ga104PfDispatcher, Ga104PfIrqService, Ga104PfOwnershipReceipt};
 
 const CMD: u32 = 0x20800a5c;
 const ROWS: usize = 128;
