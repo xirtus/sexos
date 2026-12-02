@@ -393,8 +393,8 @@ fn run_pass<'dma>(
                 s.leaves[4], s.leaves[5], s.leaves[6], s.leaves[7]);
             if !s.clean_for_arm() {
                 // A second read distinguishes a transient change from a
-                // persistent raw source. Neither result permits arming in
-                // this epoch; no VFN register is written here.
+                // persistent raw source. The all-clean probe stops here;
+                // the separate group-0 probe requires exact stable v119 state.
                 let start = sex_pdx::get_ticks();
                 while sex_pdx::get_ticks().wrapping_sub(start) < QUIET_MS {
                     clock.pause()?;
@@ -446,7 +446,7 @@ fn run_pass<'dma>(
             {
                 irq_route.arm_group0_once(bar0);
                 // Detect accidental routing of a dirty off-group before any
-                // copy submission. The caller's cleanup unarms all groups.
+                // copy submission. Cleanup clears only group 0; PCI stays masked.
                 let now = irq_route.read_masked_baseline(bar0)?;
                 let before = group0_baseline.ok_or(Error::Gsp("missing group0 postarm baseline"))?;
                 if now.top != 0 || now.leaves != before.leaves

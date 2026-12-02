@@ -177,10 +177,10 @@ impl Ga104Ce2Nonstall {
         Ok(())
     }
 
-    /// Fail closed by unarming every top group, but block only the CE2 leaf
-    /// allow bit. No raw leaf, GSP Falcon bit, or unknown source is reset.
+    /// Undo only the group-0 top enable and CE2 leaf allow written by this
+    /// probe. No other group's state or raw/GSP cause is changed.
     pub fn quiesce_group0_once(&self, m: &mut impl Mmio) {
-        m.write(UNARM_TOP, TOP_GROUPS);
+        m.write(UNARM_TOP, CE2_TOP_GROUP);
         m.write(BLOCK_LEAVES, 1 << 7);
     }
 
@@ -716,7 +716,7 @@ mod tests {
         m.leaves[6] ^= 1;
         assert!(route.validate_group0_result(&mut m, &baseline).is_err());
         route.quiesce_group0_once(&mut m);
-        assert_eq!(&m.writes[2..], &[(UNARM_TOP, TOP_GROUPS), (BLOCK_LEAVES, 0x80)]);
+        assert_eq!(&m.writes[2..], &[(UNARM_TOP, CE2_TOP_GROUP), (BLOCK_LEAVES, 0x80)]);
         assert!(!m.writes.iter().any(|(reg, _)| *reg >= STATUS_LEAVES && *reg < ALLOW_LEAVES));
     }
 

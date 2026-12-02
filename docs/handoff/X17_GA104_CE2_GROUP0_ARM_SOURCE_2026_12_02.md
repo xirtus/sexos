@@ -41,8 +41,9 @@ unknown vector, and it never unmasks PCI MSI. It cannot demonstrate CPU
 interrupt delivery or interrupt-driven completion.
 
 After any arm attempt, including MMIO ambiguity, timeout, or success, cleanup
-unarms all four top groups and blocks only the CE2 leaf allow bit. It does
-not reset raw leaves or touch GSP Falcon cause. The existing diagnostic
+clears only group 0 (`TOP_EN_CLEAR=0x1`) and blocks only the CE2 leaf allow
+bit. Groups 1–3 retain their existing top-enable state. It does not reset
+raw leaves or touch GSP Falcon cause. The existing diagnostic
 retains DMA backing on failure; any raw CE2 bit left after the fence requires
 a new GPU epoch for another attempt. If group 2/3 unexpectedly routes, the
 safe disposition is a GPU reset or fresh boot, not an acknowledgment of
