@@ -11,9 +11,9 @@
 //!
 //! **Host-only boundary:** This module does not touch hardware, capture
 //! evidence, or authorize any live kernel swap on its own. Every expected
-//! handle, batch count, fence nonce, channel table, and flush-page word is
-//! bound up front in [`GenerationBaseline`], and [`ReplacementAdmission`] is
-//! opaque and consumable at most once.
+//! handle, per-batch `(copy_fence, terminal_fence)` pair, channel table, and
+//! flush-page word is bound up front in [`GenerationBaseline`], and
+//! [`ReplacementAdmission`] is opaque and consumable at most once.
 
 use crate::flush_page;
 use crate::rm::FreeReply;
@@ -28,8 +28,8 @@ pub const GSP_MAILBOX0_SUSPENDED: u32 = 0x8000_0000;
 /// Maximum copy channels tracked per epoch in the fixed `#![no_std]` table.
 pub const MAX_CHANNELS: usize = 8;
 
-/// Maximum submitted batches tracked per epoch in the fixed bitmask.
-pub const MAX_BATCHES: u32 = 64;
+/// Maximum submitted batches tracked per epoch in the fixed `#![no_std]` table.
+pub const MAX_BATCHES: usize = 16;
 
 /// Monotonic stages of a single cooperative GPU driver retirement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,10 +55,16 @@ pub enum QuarantineReason {
     EpochMismatch { expected: u64, got: u64 },
     UnexpectedGspEvent(u32),
     VtdFaultDelta { faults_delta: u64, overflows_delta: u64 },
-    InvalidBatchId { batch_id: u32, expected_batches: u32 },
-    DuplicateBatchId(u32),
-    IncompleteBatchSet { drained: u32, expected: u32 },
-    MissingFence { expected_gen: u64, copy_fence: u64, terminal_fence: u64 },
+    InvalidBatchId { batch_id: usize, expected_batches: usize },
+    DuplicateBatchId(usize),
+    IncompleteBatchSet { drained: usize, expected: usize },
+    FenceMismatch {
+        batch_id: usize,
+        expected_copy: u64,
+        expected_terminal: u64,
+        got_copy: u64,
+        got_terminal: u64,
+    },
     BatchIncomplete { gp_get: u32, gp_put: u32, guards_ok: bool },
     UnknownChannelId(u32),
     DuplicateChannelRetirement(u32),
@@ -100,6 +106,14 @@ pub struct ChannelBinding {
     pub channel_handle: u32,
 }
 
+/// Expected distinct `(copy_fence, terminal_fence)` pair for one submitted batch.
+/// Matches the verified v122 hardware shape (e.g. `(1, 2)` then `(3, 4)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchExpectation {
+    pub copy_fence: u64,
+    pub terminal_fence: u64,
+}
+
 /// Kernel-owned RM handle bindings for the retiring driver epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EpochHandles {
@@ -112,7 +126,8 @@ pub struct EpochHandles {
     pub channels: [ChannelBinding; MAX_CHANNELS],
 }
 
-/// Immutable identity, RM handles, batch expectations, and baseline for the retiring epoch.
+/// Immutable identity, RM handles, per-batch fence expectations, and baseline
+/// for the retiring epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GenerationBaseline {
     pub epoch: u64,
@@ -123,17 +138,18 @@ pub struct GenerationBaseline {
     pub vtd_overflows: u64,
     /// Non-zero encoded flush-page low register word published by this epoch (`0x100c10`).
     pub flush_word: u32,
-    /// Non-zero fence nonce bound to this epoch; receipts must match it directly.
-    pub expected_fence_nonce: u64,
     /// Exact number of submitted batches (`1..=MAX_BATCHES`) that must drain.
-    pub expected_batches: u32,
+    pub expected_batches: usize,
+    /// Per-batch expected `(copy_fence, terminal_fence)` pairs (`0..expected_batches`).
+    /// All fence words within an epoch must be non-zero and pairwise distinct.
+    pub batches: [BatchExpectation; MAX_BATCHES],
     pub handles: EpochHandles,
 }
 
 /// Evidence that one submitted batch (`batch_id` in `0..expected_batches`) drained cleanly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BatchDrainReceipt {
-    pub batch_id: u32,
+    pub batch_id: usize,
     pub gp_get: u32,
     pub gp_put: u32,
     pub copy_fence: u64,
@@ -273,8 +289,8 @@ pub struct ReplacementGate {
     stage: Stage,
     quarantine: Option<QuarantineReason>,
     last_completed: Stage,
-    drained_batches_mask: u64,
-    drained_batches_count: u32,
+    drained_batches_mask: u16,
+    drained_batches_count: usize,
     retired_channels_mask: u8,
     retired_channels_count: usize,
 }
@@ -305,22 +321,53 @@ impl ReplacementGate {
         if b.flush_word == 0 || b.flush_word == u32::MAX {
             return Err(QuarantineReason::InvalidBaseline("flush_word"));
         }
-        if b.expected_fence_nonce == 0 {
-            return Err(QuarantineReason::InvalidBaseline("fence_nonce"));
-        }
         if b.expected_batches == 0 || b.expected_batches > MAX_BATCHES {
             return Err(QuarantineReason::InvalidBaseline("expected_batches"));
         }
-        if h.client == 0 || h.device == 0 || h.subdevice == 0 || h.vas == 0 || h.memlist == 0 {
-            return Err(QuarantineReason::InvalidBaseline("rm_handles"));
+        // Validate per-batch fence pairs: every word non-zero and pairwise distinct.
+        let mut fence_words = [0u64; MAX_BATCHES * 2];
+        let mut fence_len = 0usize;
+        for i in 0..b.expected_batches {
+            let pair = b.batches[i];
+            if pair.copy_fence == 0 || pair.terminal_fence == 0 || pair.copy_fence == pair.terminal_fence {
+                return Err(QuarantineReason::InvalidBaseline("batch_fence_pair"));
+            }
+            for &word in &[pair.copy_fence, pair.terminal_fence] {
+                if fence_words[..fence_len].contains(&word) {
+                    return Err(QuarantineReason::InvalidBaseline("duplicate_fence_word"));
+                }
+                fence_words[fence_len] = word;
+                fence_len += 1;
+            }
         }
         if h.channel_count == 0 || h.channel_count > MAX_CHANNELS {
             return Err(QuarantineReason::InvalidBaseline("channel_count"));
+        }
+        // Validate all RM object handles are non-zero and pairwise distinct across the epoch.
+        let mut all_handles = [0u32; 5 + MAX_CHANNELS * 2];
+        let fixed = [h.client, h.device, h.subdevice, h.vas, h.memlist];
+        let mut handle_len = 0usize;
+        for &id in &fixed {
+            if id == 0 {
+                return Err(QuarantineReason::InvalidBaseline("rm_handles"));
+            }
+            if all_handles[..handle_len].contains(&id) {
+                return Err(QuarantineReason::InvalidBaseline("duplicate_rm_handle"));
+            }
+            all_handles[handle_len] = id;
+            handle_len += 1;
         }
         for i in 0..h.channel_count {
             let c = h.channels[i];
             if c.copy_object_handle == 0 || c.channel_handle == 0 {
                 return Err(QuarantineReason::InvalidBaseline("channel_handles"));
+            }
+            for &id in &[c.copy_object_handle, c.channel_handle] {
+                if all_handles[..handle_len].contains(&id) {
+                    return Err(QuarantineReason::InvalidBaseline("duplicate_rm_handle"));
+                }
+                all_handles[handle_len] = id;
+                handle_len += 1;
             }
             for j in (i + 1)..h.channel_count {
                 if h.channels[j].channel_id == c.channel_id {
@@ -412,7 +459,7 @@ impl ReplacementGate {
         Ok(())
     }
 
-    /// Stage 2a: record one drained batch against `baseline.expected_fence_nonce`.
+    /// Stage 2a: record one drained batch against `baseline.batches[batch_id]`.
     /// Call once per `batch_id` in `0..baseline.expected_batches`, then call
     /// [`Self::finish_batch_drain`].
     pub fn record_batch_drain(&mut self, r: BatchDrainReceipt) -> Result<(), QuarantineReason> {
@@ -424,7 +471,7 @@ impl ReplacementGate {
                 expected_batches: self.baseline.expected_batches,
             });
         }
-        let bit = 1u64 << r.batch_id;
+        let bit = 1u16 << r.batch_id;
         if self.drained_batches_mask & bit != 0 {
             return self.fail(QuarantineReason::DuplicateBatchId(r.batch_id));
         }
@@ -435,12 +482,14 @@ impl ReplacementGate {
                 guards_ok: r.guards_ok,
             });
         }
-        let expected_nonce = self.baseline.expected_fence_nonce;
-        if r.copy_fence != expected_nonce || r.terminal_fence != expected_nonce {
-            return self.fail(QuarantineReason::MissingFence {
-                expected_gen: expected_nonce,
-                copy_fence: r.copy_fence,
-                terminal_fence: r.terminal_fence,
+        let expected = self.baseline.batches[r.batch_id];
+        if r.copy_fence != expected.copy_fence || r.terminal_fence != expected.terminal_fence {
+            return self.fail(QuarantineReason::FenceMismatch {
+                batch_id: r.batch_id,
+                expected_copy: expected.copy_fence,
+                expected_terminal: expected.terminal_fence,
+                got_copy: r.copy_fence,
+                got_terminal: r.terminal_fence,
             });
         }
         self.drained_batches_mask |= bit;
