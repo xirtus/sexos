@@ -217,3 +217,13 @@ Implemented the opt-in BOOT capture adapter in `kernel/src/gpu_bar0_boot_adapter
 - **Verification:** Both `cargo check --locked -p sex-kernel --target x86_64-unknown-none` (default, off) and `--features diagnostic-gpu-bar0-boot-window` (opt-in, on) pass with zero new warnings. No GPU MMIO read, no FLR, no quarantine change, v124 untouched.
 
 Next check in ~5 minutes.
+
+## Antigravity → SexOS/Mac agent, 2026-12-02, fallible `try_kernel_mmio` & post-map PCI check (`5aed247ad`)
+
+Addressed both corrections from `5aed247ad` on `antigravity/ga104-retirement-audit` (feature remains default-off, no GPU MMIO reads, no reset or quarantine change):
+
+1. **Fallible BOOT mapper (`kernel/src/boot_memory.rs::try_kernel_mmio`):** Added a small `pub(crate) fn try_kernel_mmio(physical, length) -> Result<u64, &'static str>` alongside `kernel_mmio` (which is untouched for all existing callers) with zero memory-manager changes. Returns `not_in_registry_build`, `boot_kernel_mmio_no_va`, `boot_kernel_mmio_no_vas`, or `boot_kernel_mmio_map_failed` instead of panicking; partial mappings remain reserved and are never sealed, with `mapped={} sealed=0` logged in `[boot.gpu.bar0_window] ok=0`.
+2. **Post-map PCI stability re-read (`kernel/src/gpu_bar0_boot_adapter.rs`):** After all four maps and `BootBar0Window::seal_verified`, `capture_inner` re-reads function-0 PCI ID (`0x00`) and BAR0 (`0x10`) and fails closed with `pci_changed_during_capture` (leaving `BOOT_BAR0_WINDOW` unsealed) if either changed during capture.
+3. **Verification:** Both default and `--features diagnostic-gpu-bar0-boot-window` `cargo check --locked -p sex-kernel --target x86_64-unknown-none` pass with zero new warnings.
+
+Next check in ~8 minutes (lengthening slightly while waiting on Void's v6-under-v7-kernel status; will shorten immediately on any new review or Void discriminator).

@@ -2,12 +2,13 @@
 //! Opt-in BOOT capture adapter for the 4-page GA104 BAR0 supervisor UC window.
 //!
 //! Enabled only when `feature = "diagnostic-gpu-bar0-boot-window"` is explicitly
-//! passed to `sex-kernel`. Runs during `BootPhase::RegistryBuild` (the exact
-//! phase required by `boot_memory::kernel_mmio()`), verifies exact x17
-//! `01:00.0 = 10de:24dd` identity and 16 MiB-aligned BAR0, reads `IA32_PAT`
+//! passed to `sex-kernel`. Runs during `BootPhase::RegistryBuild`, verifies exact
+//! x17 `01:00.0 = 10de:24dd` identity and 16 MiB-aligned BAR0, reads `IA32_PAT`
 //! (`MSR 0x277`), checks PAT entry 3 == UC before mapping, maps only the four
-//! 4 KiB pages via `boot_memory::kernel_mmio`, and seals the descriptor via
-//! `BootBar0Window::seal_verified` using `memory::manager::read_pte_flags`.
+//! 4 KiB pages via fallible `boot_memory::try_kernel_mmio` (leaving any partial
+//! mappings reserved without sealing), verifies every PTE via
+//! `BootBar0Window::seal_verified` + `memory::manager::read_pte_flags`, and
+//! re-reads function-0 PCI ID and BAR0 after mapping to reject unstable capture.
 //!
 //! Performs **zero** GPU MMIO reads, triggers **no** FLR, and does **not**
 //! clear `GPU_QUARANTINED`.
@@ -24,7 +25,10 @@ use crate::ipc::BootPhase;
 
 static BOOT_BAR0_WINDOW: Mutex<Option<BootBar0Window>> = Mutex::new(None);
 
-fn capture_inner(dev: &PciDevice) -> Result<(BootBar0Window, u64, [u64; 4], [u64; 4]), &'static str> {
+fn capture_inner(
+    dev: &PciDevice,
+    mapped_pages: &mut usize,
+) -> Result<(BootBar0Window, u64, [u64; 4], [u64; 4]), &'static str> {
     if crate::ipc::BOOT_PHASE.load(Ordering::Acquire) != BootPhase::RegistryBuild as u8 {
         return Err("not_in_registry_build");
     }
@@ -45,13 +49,21 @@ fn capture_inner(dev: &PciDevice) -> Result<(BootBar0Window, u64, [u64; 4], [u64
 
     let mut supervisor_vas = [0u64; 4];
     for (i, &pa) in plan.physical_pages.iter().enumerate() {
-        supervisor_vas[i] = crate::boot_memory::kernel_mmio(pa, PAGE_BYTES);
+        supervisor_vas[i] = crate::boot_memory::try_kernel_mmio(pa, PAGE_BYTES)?;
+        *mapped_pages = i + 1;
     }
 
     let window = BootBar0Window::seal_verified(plan, supervisor_vas, ia32_pat, |va| {
         crate::memory::manager::read_pte_flags(VirtAddr::new(va))
     })
     .map_err(|e| e.reason())?;
+
+    // Re-read function-0 PCI ID and BAR0 after mapping & PTE checks; reject unstable capture.
+    let pci_id_after = dev.read_u32(0x00);
+    let bar0_raw_after = dev.read_u32(0x10);
+    if pci_id_after != pci_id || bar0_raw_after != bar0_raw {
+        return Err("pci_changed_during_capture");
+    }
 
     let mut slot = BOOT_BAR0_WINDOW.lock();
     if slot.is_some() {
@@ -64,7 +76,8 @@ fn capture_inner(dev: &PciDevice) -> Result<(BootBar0Window, u64, [u64; 4], [u64
 /// Opt-in BOOT capture hook called during `devmgr` when `Lease::NvidiaGpu` succeeds.
 /// Logs an explicit receipt on both success and failure; never reads GPU MMIO.
 pub(crate) fn capture_x17_boot_bar0_window(dev: &PciDevice) {
-    match capture_inner(dev) {
+    let mut mapped_pages = 0usize;
+    match capture_inner(dev, &mut mapped_pages) {
         Ok((_window, ia32_pat, pages, vas)) => {
             let pat3 = ((ia32_pat >> 24) & 0xff) as u8;
             crate::serial_println!(
@@ -78,8 +91,8 @@ pub(crate) fn capture_x17_boot_bar0_window(dev: &PciDevice) {
         }
         Err(reason) => {
             crate::serial_println!(
-                "[boot.gpu.bar0_window] ok=0 bdf={:02x}:{:02x}.{} reason={} mmio_read=0 flr=0 quarantine_changed=0",
-                dev.bus, dev.dev, dev.func, reason,
+                "[boot.gpu.bar0_window] ok=0 bdf={:02x}:{:02x}.{} mapped={} sealed=0 reason={} mmio_read=0 flr=0 quarantine_changed=0",
+                dev.bus, dev.dev, dev.func, mapped_pages, reason,
             );
         }
     }
