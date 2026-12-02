@@ -309,6 +309,11 @@ impl TetherApp {
         self.update_tray();
     }
 
+    fn stop_reconnecting(&mut self, window: &mut Window) {
+        self.auto_reconnect = false;
+        self.disconnect(window);
+    }
+
     fn send_frame(&mut self, window: &mut Window, frame: Frame) {
         if let Some(d) = self.duplex.as_mut() {
             if d.ready() && d.send(window, &frame.to_bytes()).is_err() {
@@ -524,7 +529,8 @@ impl TetherApp {
                 changed || activity
             }
             Err(e) => {
-                self.push_console(format!("Connection closed by host ({:?}).", e));
+                let stage = d.stage();
+                self.push_console(format!("Tether connection lost (transport stage: {}, {:?}).", stage, e));
                 self.disconnect(window);
                 true
             }
@@ -568,10 +574,12 @@ impl TetherApp {
                 self.update_tray();
                 for agent in 0..AGENTS.len() { self.start_agent(window, agent); }
             }
-            FrameKind::AuthErr => {
+            FrameKind::AuthErr if matches!(self.phase, ConnPhase::WaitingChallenge | ConnPhase::WaitingAuthOk) => {
                 let msg = String::from_utf8_lossy(&frame.payload).into_owned();
-                self.push_chat(format!("[err] Pairing rejected: {}", msg));
-                self.disconnect(window);
+                self.stop_reconnecting(window);
+                self.status_line = format!("Pairing rejected: {}", msg);
+                self.push_console(format!("Pairing rejected: {}", msg));
+                self.push_chat(format!("[err] {}", self.status_line));
             }
             FrameKind::AcpJson => {
                 let text = String::from_utf8_lossy(&frame.payload).into_owned();
@@ -1294,7 +1302,7 @@ impl TetherApp {
             return;
         }
         if text == "/disconnect" {
-            self.disconnect(window);
+            self.stop_reconnecting(window);
             return;
         }
         if text == "/help" {
@@ -1339,9 +1347,10 @@ impl TetherApp {
         match action {
             HitAction::ToggleConnect => {
                 if self.phase == ConnPhase::Disconnected {
+                    self.auto_reconnect = !self.host.is_empty();
                     self.connect(window);
                 } else {
-                    self.disconnect(window);
+                    self.stop_reconnecting(window);
                 }
             }
             HitAction::CycleCapability => self.cycle_capability(window),
@@ -1643,7 +1652,7 @@ pub extern "C" fn _start() -> ! {
                     dirty = true;
                 }
                 tray::Event::MenuChosen { row: 1, .. } => {
-                    app.disconnect(&mut window);
+                    app.stop_reconnecting(&mut window);
                     dirty = true;
                 }
                 _ => {}
