@@ -1,0 +1,3 @@
+remote> hw service.hotswap.err
+[service.hotswap.err] pd=53 reason=gpu_reset_unverified
+1 of 1 lines from 539 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.

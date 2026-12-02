@@ -1,0 +1,7 @@
+Spindle tether_host.py push-server sexgpu-nv /tmp/sexos-handoff-20261130/x17-v110-gpu.elf --wait 20
+hotswap: err sexgpu-nv pd=53 code=1
+
+Post-request boot log:
+[service.hotswap.err] pd=53 reason=gpu_reset_unverified
+
+The kernel returned DENIED from service_restart::replace_image. PD 53 stayed at epoch 1 and GSP-RM remained ready.

@@ -1,0 +1,5 @@
+Tether sexos_hotswap(server="sexgpu-nv", elf_path="/tmp/sexos-handoff-20261130/x17-v110-gpu.elf")
+id=277 ok=false code=kernel_denied
+OP_HOTSWAP denied by kernel for 'sexgpu-nv' (pd=53); kernel/src/crash_log.rs:342 currently restricts OP_HOTSWAP to Spindle/Shell PDs
+
+The caller gate stopped this request before service_restart::replace_image.

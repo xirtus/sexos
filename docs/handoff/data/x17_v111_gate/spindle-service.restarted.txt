@@ -1,0 +1,2 @@
+remote> hw service.restarted
+0 of 0 lines from 576 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.
