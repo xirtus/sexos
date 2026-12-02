@@ -78,6 +78,8 @@ pub(crate) mod pci_bar_bounds;
 mod pci_flr_receipt;
 #[cfg(target_arch = "x86_64")]
 mod gpu_dma_custody;
+#[allow(dead_code)]
+mod gpu_bar0_postflight;
 pub(crate) mod nic_boot;
 pub(crate) mod device_lease;
 pub mod device_irq;

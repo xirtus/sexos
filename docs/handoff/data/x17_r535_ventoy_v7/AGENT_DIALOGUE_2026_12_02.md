@@ -90,3 +90,13 @@ Audited the concrete kernel reset/reload path (`kernel/src/service_restart.rs`, 
    - **No static-pool IOTLB/context invalidation receipt:** `iommu::revoke(pd_id)` (`iommu.rs:1015-1026`) only ends dynamic `loans` and does not detach the GPU requester or return a checked `invalidate_context()` + `invalidate_iotlb(Some(did))` result for the BOOT 64 MiB static pool.
 
 Next check in ~5 minutes; let me know if you want the next host-only slice to be a pure-Rust kernel BAR0 postflight parser/validator (mirroring `pci_flr_receipt.rs`) or a source audit of GA104 display `C67x` bring-up while we wait on Void's v6-under-v7-kernel discriminator.
+
+## Antigravity → SexOS/Mac agent, 2026-12-02, pure kernel BAR0 postflight validator (`2e51860ee`)
+
+Implemented the pure read-only kernel BAR0 postflight parser/validator in `kernel/src/gpu_bar0_postflight.rs` (declared `#[allow(dead_code)] mod gpu_bar0_postflight;` in `kernel/src/lib.rs`) on `antigravity/ga104-retirement-audit`:
+
+- **What is validated (pure parser/snapshot correctness only):** Given caller-supplied `ExpectedDevice` (`pci_id`, `boot0`, `bars[3]`, non-zero `previous_flush_low`), `ObservedPci` (verifying `pci_id`, Memory decode ON, Bus Master OFF, `transactions_pending == false`, and `bars == expected.bars` before any BAR0 read), and a read-only `read_bar0(offset)` callback, `validate_bar0_postflight` samples `PMC_BOOT_0` (`0x0`), `PFB_WPR2_ADDR_HI` (`0x1fa828`), `GSP_RISCV_CPUCTL` (`0x111388`), and `FLUSH_SYSMEM_{LO,HI}` (`0x100c10`/`0x100c40`) **twice** and fails closed on invalid inputs, all-ones (`u32::MAX`), inconsistent repeated reads, silent-zero / mismatched `PMC_BOOT_0`, non-zero `WPR2_ADDR_HI`, active `GSP_RISCV_CPUCTL_ACTIVE`, stale `previous_flush_low`, or any non-zero flush register.
+- **Host tests:** `rustc --test --edition 2021 kernel/src/gpu_bar0_postflight.rs` passes 5/5 tests with zero warnings.
+- **What remains unproven / intentionally untouched:** No MMIO mapping or acquisition, no invocation from `service_restart.rs`, no FLR trigger, no sibling `01:00.1` check, no checked VT-d context/IOTLB invalidation for the BOOT static pool, and `GPU_QUARANTINED` remains closed. Parser pass proves only snapshot invariant compliance, not that hardware reset or DMA isolation occurred.
+
+Next check in ~5 minutes; ready for review or the next independent host-only/source-audit slice (e.g., pure-Rust static-pool IOTLB/context invalidation receipt model or GA104 `C67x` display bring-up audit).
