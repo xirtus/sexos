@@ -65,8 +65,36 @@ pub struct Ga104Ce2IrqSnapshot {
     pub routed_pending: bool,
 }
 
+/// Read-only masked-arm preflight. Raw leaf bits are visible even when the
+/// VFN top is not routed; they are not evidence of PCI delivery.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ga104Ce2MaskBaseline {
+    pub top: u32,
+    pub leaves: [u32; 8],
+    pub falcon_status: u32,
+    pub riscv_mask: u32,
+}
+
 impl Ga104Ce2Nonstall {
     pub fn vector(&self) -> u8 { self.vector }
+
+    /// Sample every raw leaf before the allow gate. Never acknowledges, masks,
+    /// or rearms a VFN bit. A failed MMIO read is not a clean baseline.
+    pub fn read_masked_baseline(&self, m: &mut impl Mmio) -> Result<Ga104Ce2MaskBaseline, Error> {
+        let top = m.read(STATUS_TOP);
+        let mut leaves = [0; 8];
+        for (i, leaf) in leaves.iter_mut().enumerate() {
+            *leaf = m.read(STATUS_LEAVES + i as u32 * 4);
+        }
+        let falcon_status = m.read(FALCON_STATUS);
+        let riscv_mask = m.read(RISCV_MASK);
+        if top == u32::MAX || leaves.contains(&u32::MAX)
+            || falcon_status == u32::MAX || riscv_mask == u32::MAX
+        {
+            return Err(Error::Gsp("unreadable masked CE2 baseline registers"));
+        }
+        Ok(Ga104Ce2MaskBaseline { top, leaves, falcon_status, riscv_mask })
+    }
 
     /// One-shot, PCI-masked source experiment. The caller owns the sole PF
     /// diagnostic epoch and has masked its one plain MSI vector. All eight
@@ -77,19 +105,18 @@ impl Ga104Ce2Nonstall {
         if self.vector != 7 {
             return Err(Error::Gsp("masked CE2 arm requires verified vector 7"));
         }
-        let top = m.read(STATUS_TOP);
         let boot = m.read(regs::PMC_BOOT_0);
-        if top != 0 || boot == u32::MAX {
+        if boot == u32::MAX {
             return Err(Error::Gsp("masked CE2 arm requires clean VFN top and device"));
         }
-        for leaf in 0..8 {
-            if m.read(STATUS_LEAVES + leaf * 4) != 0 {
-                return Err(Error::Gsp("masked CE2 arm requires all raw VFN leaves clear"));
-            }
+        let sample = self.read_masked_baseline(m)?;
+        if sample.top != 0 {
+            return Err(Error::Gsp("masked CE2 arm requires clean VFN top and device"));
         }
-        let falcon = m.read(FALCON_STATUS);
-        let mask = m.read(RISCV_MASK);
-        if falcon == u32::MAX || mask == u32::MAX || falcon & mask != 0 {
+        if sample.leaves.iter().any(|&leaf| leaf != 0) {
+            return Err(Error::Gsp("masked CE2 arm requires all raw VFN leaves clear"));
+        }
+        if sample.falcon_status & sample.riscv_mask != 0 {
             return Err(Error::Gsp("masked CE2 arm requires clean GSP Falcon cause"));
         }
         Ok(())
@@ -570,6 +597,17 @@ mod tests {
         route.quiesce_masked_once(&mut m);
         assert_eq!(&m.writes[2..], &[(UNARM_TOP, TOP_GROUPS), (BLOCK_LEAVES, 0x80)]);
         assert!(!m.writes.iter().any(|(reg, _)| *reg >= STATUS_LEAVES && *reg < ALLOW_LEAVES));
+
+        let mut m = clean();
+        m.leaves[4] = 1 << 27;
+        m.falcon = IRQ_MESSAGE;
+        let sample = route.read_masked_baseline(&mut m).unwrap();
+        assert_eq!(sample.leaves[4], 1 << 27);
+        assert_eq!(sample.falcon_status & sample.riscv_mask, IRQ_MESSAGE);
+        assert!(m.writes.is_empty());
+        m.leaves[7] = u32::MAX;
+        assert!(route.read_masked_baseline(&mut m).is_err());
+        assert!(m.writes.is_empty());
 
         for dirty in 0..10 {
             let mut m = clean();

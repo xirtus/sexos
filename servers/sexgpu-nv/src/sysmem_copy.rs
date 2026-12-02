@@ -200,6 +200,9 @@ impl<'dma> Sweep<'dma> {
         let irq_route = {
             let table = session.interrupt_table(bar0, &mut clock, info)?;
             let irq_route = table.ga104_ce2_nonstall()?;
+            #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
+            log!("[nvidia.irq.ce2_arm] phase=route gsp_stall={} ce2_nonstall={}",
+                table.ga104_gsp_route()?.stall(), irq_route.vector());
             if irq_route.vector() != 7 || route.index != 2 {
                 return Err(Error::Gsp("unexpected CE2 nonstall source for IRQ diagnostic"));
             }
@@ -358,8 +361,18 @@ fn run_pass<'dma>(
         }
         device::irq_mask(n::SLOT, 0)
             .map_err(|_| Error::Gsp("cannot mask NVIDIA MSI for CE2 source probe"))?;
-        let prior = device::irq_take();
-        if prior & lease.bits() != 0 {
+        let pci_pending = device::irq_take() & lease.bits();
+        #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
+        {
+            let s = irq_route.read_masked_baseline(bar0)?;
+            log!("[nvidia.irq.ce2_arm] phase=preflight top={:#x} falcon={:#x} riscv_mask={:#x} enabled={:#x} pci_mask_request=ok pci_pending={:#x}",
+                s.top, s.falcon_status, s.riscv_mask, s.falcon_status & s.riscv_mask, pci_pending);
+            log!("[nvidia.irq.ce2_arm] phase=preflight leaves_0_3={:#x},{:#x},{:#x},{:#x}",
+                s.leaves[0], s.leaves[1], s.leaves[2], s.leaves[3]);
+            log!("[nvidia.irq.ce2_arm] phase=preflight leaves_4_7={:#x},{:#x},{:#x},{:#x}",
+                s.leaves[4], s.leaves[5], s.leaves[6], s.leaves[7]);
+        }
+        if pci_pending != 0 {
             return Err(Error::Gsp("stale NVIDIA MSI pending before CE2 source probe"));
         }
         let baseline = irq_route.observe(bar0)?;

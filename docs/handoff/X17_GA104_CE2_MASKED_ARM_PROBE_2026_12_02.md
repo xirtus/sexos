@@ -51,3 +51,30 @@ acknowledgment and CPU interrupt delivery.
 
 Host checks: `cargo test -p sex-gpu-nv masked_ce2_arm --lib` and
 `cargo check --locked -p sexgpu-nv --features diagnostic-ce2-irq-masked-arm --target x86_64-unknown-none`.
+
+## v117 preflight veto and next read-only receipt
+
+On a fresh v117 NVIDIA boot, CE2 vector 7 had `top=0`, `raw_leaf=0`, and no
+routed pending bit before the one-pass experiment. The all-eight-leaf baseline
+then returned `masked CE2 arm requires all raw VFN leaves clear`; no CE2 allow,
+top rearm, or copy submission occurred. The retained pool and zero sampled
+RTX VT-d faults leave the cause unresolved because v117 did not print the
+dirty leaf index.
+
+The next host-staged revision logs three short read-only lines before the
+baseline veto: VFN top plus GSP Falcon status/mask/enabled cause and the
+successful PCI MSI mask request plus pending bit, then raw leaves 0–3, then
+raw leaves 4–7. It also prints the GSP stall and CE2 nonstall vectors from
+the same R535 routing table. The PCI API confirms `irq_mask` succeeded but
+does not expose a separate hardware mask readback; `pci_mask_request=ok`
+states only that fact. Sampling does not reset, allow, block, or rearm any VFN
+leaf. An unreadable register or any dirty leaf still stops before arming.
+
+Earlier x17 R535 receipts repeatedly report GSP stall vector **155**, which
+maps to raw leaf 4 bit 27 (`0x08000000`), with Falcon status `0x40` and an
+enabled `0x40` message cause. Nouveau's [R535 GSP handler](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c#L3467-L3515)
+handles that message cause separately from CE2. A v117 dirty leaf 4 bit 27
+would therefore be consistent with GSP activity, but the present receipt
+does **not** identify it. Other leaf values need their own routing-table
+classification. None justifies clearing a GSP or unknown bit to force the
+CE2 experiment through the gate.
