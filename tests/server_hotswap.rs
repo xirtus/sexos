@@ -7,10 +7,12 @@
 extern crate alloc;
 extern crate self as spin;
 extern crate self as sex_pdx;
+extern crate self as x86_64;
 
 mod nvidia_gpu { pub const GPU_PD: u32 = 53; }
 
 use std::collections::HashMap;
+pub use std::sync::MutexGuard;
 #[path = "../kernel/src/ipc_v2/inbox.rs"]
 pub mod inbox;
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -42,6 +44,12 @@ pub mod program_code;
 mod capability_slot;
 #[path = "../kernel/src/task_ownership.rs"]
 pub mod task_ownership;
+#[path = "../kernel/src/program_workers.rs"]
+mod program_workers;
+#[path = "../crates/sex-pdx/src/program_threads.rs"]
+mod program_threads;
+#[path = "../kernel/src/self_wait.rs"]
+pub mod self_wait;
 
 #[macro_export]
 macro_rules! serial_println { ($($t:tt)*) => {{ let _ = format_args!($($t)*); }}; }
@@ -61,22 +69,47 @@ mod ipc_v2 {
     }
 }
 mod scheduler {
-    pub use crate::task_ownership;
-    pub struct Context { pub pd_id: u64, pub pd_ptr: *const crate::capability::ProtectionDomain, pub rip: u64, pub rsp: u64 }
-    pub struct Task { pub id: u32, pub context: Context, pub state: task_ownership::TaskOwnership }
+    pub use crate::{self_wait, task_ownership};
+    #[derive(Default)]
+    pub struct Context {
+        pub pd_id: u64, pub pd_ptr: *const crate::capability::ProtectionDomain, pub rip: u64, pub rsp: u64,
+        pub rdi: u64, pub fs_base: u64, pub kstack_top: u64,
+    }
+    pub struct Task {
+        pub id: u32,
+        pub context: Context,
+        pub state: task_ownership::TaskOwnership,
+        pub home: std::sync::atomic::AtomicU32,
+        pub wait_deadline: self_wait::Deadline,
+        pub kernel_frame: Box<[u64; 16]>,
+    }
     impl Task {
+        pub fn with_kernel_stack(id: u32, entry: u64, stack: u64, pd: &crate::capability::ProtectionDomain, _: bool, _: usize) -> Self {
+            let mut task = Self {
+                id, context: Context::default(), state: task_ownership::TaskOwnership::new(),
+                home: Default::default(), wait_deadline: self_wait::Deadline::new(),
+                kernel_frame: Box::new([0; 16]),
+            };
+            task.rearm(id, entry, stack, pd);
+            task
+        }
         pub fn rearm(&mut self, id: u32, entry: u64, stack: u64, pd: &crate::capability::ProtectionDomain) {
             self.id = id;
-            self.context = Context { pd_id: pd.id as u64, pd_ptr: pd, rip: entry, rsp: stack };
+            self.context = Context {
+                pd_id: pd.id as u64, pd_ptr: pd, rip: entry, rsp: stack,
+                kstack_top: self.kernel_frame.as_mut_ptr() as u64, ..Context::default()
+            };
             self.state = task_ownership::TaskOwnership::new();
         }
     }
-    pub struct Scheduler;
-    pub static SCHEDULERS: [Scheduler; 1] = [Scheduler];
+    pub struct Scheduler { pub current_task: std::sync::atomic::AtomicPtr<Task> }
+    pub static SCHEDULERS: [Scheduler; 1] = [Scheduler { current_task: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()) }];
     impl Scheduler { pub fn activate_task(&self, t: *mut Task) -> bool { unsafe { (*t).state.activate() } } }
     pub fn unpark_thread(_: *mut Task) {}
     pub fn purge_handoff_for_task(_: *mut Task) -> usize { 0 }
     pub fn purge_handoff_for_pd(_: u32) -> usize { 0 }
+    pub unsafe fn finish_current_task(_: *const crate::interrupts::SyscallRegs) -> ! { unreachable!() }
+    pub unsafe fn yield_and_switch(_: *const crate::interrupts::SyscallRegs) -> ! { unreachable!() }
 }
 
 static REGISTRY: [AtomicPtr<capability::ProtectionDomain>; 1024] = [const { AtomicPtr::new(std::ptr::null_mut()) }; 1024];
@@ -96,8 +129,11 @@ mod capability {
         pub fn new(id: u32, task: u32) -> &'static Self {
             let main = Box::into_raw(Box::new(scheduler::Task {
                 id: task,
-                context: scheduler::Context { pd_id: id as u64, pd_ptr: std::ptr::null(), rip: 0x4000, rsp: 0x9000 },
+                context: scheduler::Context { pd_id: id as u64, rip: 0x4000, rsp: 0x9000, ..Default::default() },
                 state: task_ownership::TaskOwnership::new(),
+                home: Default::default(),
+                wait_deadline: self_wait::Deadline::new(),
+                kernel_frame: Box::new([0; 16]),
             }));
             let pd = Box::leak(Box::new(Self {
                 id, pku_key: 3, main_task: AtomicPtr::new(main),
@@ -166,7 +202,47 @@ pub struct HhdmResp { pub offset: u64 }
 pub struct HhdmReq;
 impl HhdmReq { pub fn response(&self) -> Option<HhdmResp> { Some(HhdmResp { offset: 0 }) } }
 pub static HHDM_REQUEST: HhdmReq = HhdmReq;
-mod smp { pub mod tlb { pub fn flush_pages(_: usize, _: impl Iterator<Item = u64>) {} } }
+mod smp {
+    pub static ONLINE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    pub fn logical_home(_: u64) -> u32 { 0 }
+    pub fn program_cores() -> u32 { 1 }
+    pub fn program_core(_: u32) -> u32 { 0 }
+    pub mod tlb {
+        pub fn flush_pages(_: usize, _: impl Iterator<Item = u64>) {}
+        pub fn service() {}
+    }
+}
+mod core_local {
+    pub struct CoreLocal { pub core_id: u32, pub last_fs_base: std::sync::atomic::AtomicU64 }
+    impl CoreLocal {
+        pub fn get() -> &'static Self {
+            static CORE: CoreLocal = CoreLocal { core_id: 0, last_fs_base: std::sync::atomic::AtomicU64::new(0) };
+            &CORE
+        }
+        pub fn current_pd_ref(&self) -> &'static crate::capability::ProtectionDomain {
+            crate::ipc::DOMAIN_REGISTRY.get(crate::nvidia_gpu::GPU_PD).unwrap()
+        }
+    }
+}
+mod app_resources {
+    pub fn spawn_worker(_: &crate::capability::ProtectionDomain, _: u64, _: u64, _: u64) -> Result<u64, u64> { unreachable!() }
+    pub fn live_run(_: &crate::capability::ProtectionDomain) -> Result<u64, u64> { unreachable!() }
+}
+mod app_resource_state { pub const RECALL: u64 = 42; }
+mod denim { pub fn recall(_: u32) { unreachable!() } }
+mod syscalls {
+    pub fn user_bytes_readable(_: u64, _: usize) -> bool { unreachable!() }
+    pub fn user_bytes_writable(_: u64, _: usize) -> bool { unreachable!() }
+}
+mod smap { pub fn user<T>(_: impl FnOnce() -> T) -> T { unreachable!() } }
+pub fn sys_yield() { unreachable!() }
+pub fn task_finish(_: u64) -> ! { unreachable!() }
+pub struct VirtAddr;
+impl VirtAddr { pub fn new(_: u64) -> Self { unreachable!() } }
+mod registers { pub mod model_specific {
+    pub struct FsBase;
+    impl FsBase { pub fn write(_: crate::VirtAddr) { unreachable!() } }
+} }
 mod pci_command {
     use std::sync::atomic::{AtomicU32, Ordering};
     pub static GPU_QUIESCE_CALLS: AtomicU32 = AtomicU32::new(0);
@@ -180,20 +256,27 @@ mod iommu {
     pub fn revoke(pd: u32) { assert_ne!(pd, crate::nvidia_gpu::GPU_PD); }
 }
 mod device_irq {
+    use std::sync::{Arc, Barrier};
+    pub static SPAWN_IN_FLIGHT: crate::Mutex<Option<Arc<Barrier>>> = crate::Mutex::new(None);
+    pub fn holds_lease(pd: u32) -> bool {
+        let pause = SPAWN_IN_FLIGHT.lock().take();
+        if let Some(pause) = pause {
+            pause.wait();
+            pause.wait();
+        }
+        pd == crate::nvidia_gpu::GPU_PD
+    }
     pub fn snapshot(_: u32) {}
     pub fn reset_begin(pd: u32) -> bool { assert_ne!(pd, crate::nvidia_gpu::GPU_PD); false }
     pub fn reset_end(pd: u32) { assert_ne!(pd, crate::nvidia_gpu::GPU_PD); }
 }
-mod program_workers {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    pub static GPU_WORKERS_EXITED: AtomicBool = AtomicBool::new(false);
-    pub fn end(_: u32) {}
-    pub fn all_dead(pd: u32) -> bool {
-        pd != crate::nvidia_gpu::GPU_PD || GPU_WORKERS_EXITED.load(Ordering::Relaxed)
-    }
-}
+
 mod console { pub fn stop(_: std::fmt::Arguments) -> ! { panic!("unexpected desktop stop") } }
-mod interrupts { pub static TICKS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(100); }
+mod interrupts {
+    pub static TICKS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(100);
+    #[derive(Default)]
+    pub struct SyscallRegs { pub rsi: u64, pub rdx: u64, pub r10: u64, pub r8: u64, pub rax: u64, pub rdi: u64 }
+}
 
 #[path = "../kernel/src/service_restart.rs"]
 mod service_restart;
@@ -308,11 +391,34 @@ fn gpu_rejects_replacement_and_quarantines_the_dead_generation() {
     assert!(!service_restart::down(id));
     assert!(boot_memory::existing_leaf_address(base).is_none());
 
+    let spawn = || {
+        let mut regs = interrupts::SyscallRegs { rsi: 0x6000, rdx: 0xa000, ..Default::default() };
+        let status = program_workers::spawn_service(&mut regs);
+        (status, regs.rsi)
+    };
+    assert_eq!(spawn().0, program_threads::OK);
+    let worker = program_workers::find(id, |_| true).unwrap();
+    let worker_state = unsafe { &(*worker).state };
+    assert_eq!(worker_state.try_admit(|| Ok::<(), ()>(())), task_ownership::Admission::Published);
+    assert!(worker_state.begin_dispatch(0));
+    assert!(worker_state.attach(0));
+
+    let in_flight = std::sync::Arc::new(std::sync::Barrier::new(2));
+    *device_irq::SPAWN_IN_FLIGHT.lock() = Some(in_flight.clone());
+    let late_spawn = std::thread::spawn(spawn);
+    in_flight.wait();
+
     assert!(unsafe { (*main).state.exit() });
-    assert!(service_restart::poll(), "wait for GPU worker exit");
+    let waiting = service_restart::poll();
+    in_flight.wait();
+    assert_eq!(late_spawn.join().unwrap(), (program_threads::DENIED, 0));
+    assert!(waiting, "wait for GPU worker exit");
     assert!(service_restart::down(id));
+    assert!(worker_state.snapshot().exited);
     assert_eq!(pci_command::GPU_QUIESCE_CALLS.load(Ordering::Relaxed), 0);
-    program_workers::GPU_WORKERS_EXITED.store(true, Ordering::Relaxed);
+    assert!(worker_state.begin_switch_out(0));
+    assert!(unsafe { worker_state.release_after_stack_switch(0) });
+    assert!(program_workers::all_dead(id));
     service_restart::poll();
     interrupts::TICKS.fetch_add(200, Ordering::Relaxed);
     service_restart::poll();
