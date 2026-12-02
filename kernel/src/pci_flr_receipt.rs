@@ -7,6 +7,8 @@ pub(super) enum Unavailable {
     MissingPcie,
     InvalidCapabilityList,
     ConfigRead,
+    InvalidBar,
+    UnstableBars,
 }
 
 impl Unavailable {
@@ -17,8 +19,57 @@ impl Unavailable {
             Self::MissingPcie => "no_pcie_capability",
             Self::InvalidCapabilityList => "invalid_capability_list",
             Self::ConfigRead => "config_unreadable",
+            Self::InvalidBar => "invalid_gpu_bar",
+            Self::UnstableBars => "gpu_bars_changed",
         }
     }
+}
+
+/// GA104 PF BAR addresses sampled after containment. This is read-only
+/// evidence; stable BARs do not imply a reset or release any DMA backing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Ga104Bars {
+    pub(super) bar0: u64,
+    pub(super) bar1: u64,
+    pub(super) bar3: u64,
+}
+
+fn ga104_bars_once(read: &impl Fn(u8) -> u32) -> Result<Ga104Bars, Unavailable> {
+    let bar0 = read(0x10);
+    let bar1 = read(0x14);
+    let bar1_hi = read(0x18);
+    let bar3 = read(0x1c);
+    let bar3_hi = read(0x20);
+    if [bar0, bar1, bar1_hi, bar3, bar3_hi].contains(&u32::MAX) {
+        return Err(Unavailable::ConfigRead);
+    }
+    // GA104 uses a 32-bit register BAR and two 64-bit memory BARs.
+    if bar0 & 0x7 != 0 || bar1 & 0x7 != 4 || bar3 & 0x7 != 4 {
+        return Err(Unavailable::InvalidBar);
+    }
+    let bars = Ga104Bars {
+        bar0: u64::from(bar0 & !0xf),
+        bar1: (u64::from(bar1_hi) << 32) | u64::from(bar1 & !0xf),
+        bar3: (u64::from(bar3_hi) << 32) | u64::from(bar3 & !0xf),
+    };
+    if bars.bar0 == 0 || bars.bar1 == 0 || bars.bar3 == 0 {
+        return Err(Unavailable::InvalidBar);
+    }
+    Ok(bars)
+}
+
+pub(super) fn read_ga104_bars(
+    expected_id: u32,
+    read: impl Fn(u8) -> u32,
+) -> Result<Ga104Bars, Unavailable> {
+    let id = read(0);
+    if id != expected_id { return Err(Unavailable::Identity(id)); }
+    let first = ga104_bars_once(&read)?;
+    let second = ga104_bars_once(&read)?;
+    let id = read(0);
+    if id != expected_id { return Err(Unavailable::Identity(id)); }
+    if first != second { return Err(Unavailable::UnstableBars); }
+    Ok(first)
 }
 
 /// The type-0/1 standard capability list. Follow its links, never fixed offsets.
@@ -108,6 +159,11 @@ mod tests {
         config[0x34 / 4] = 0x50;
         config[0x50 / 4] = 0x9005;
         config[0x90 / 4] = 0x0002_0010;
+        config[0x10 / 4] = 0x6000_0000;
+        config[0x14 / 4] = 0x8000_000c;
+        config[0x18 / 4] = 0x0000_0001;
+        config[0x1c / 4] = 0xa000_0004;
+        config[0x20 / 4] = 0x0000_0001;
         config
     }
 
@@ -196,5 +252,35 @@ mod tests {
         space[0x50 / 4] = 0xfc05;
         space[0xfc / 4] = 0x10;
         assert_eq!(sample(&space), Err(Unavailable::InvalidCapabilityList));
+    }
+
+    #[test]
+    fn reads_64_bit_bars_and_rejects_unstable_or_unreadable_postflight() {
+        let space = config();
+        let read = |at| space[usize::from(at) / 4];
+        assert_eq!(read_ga104_bars(GPU, read), Ok(Ga104Bars {
+            bar0: 0x6000_0000, bar1: 0x1_8000_0000, bar3: 0x1_a000_0000,
+        }));
+
+        let bar1_reads = core::cell::Cell::new(0);
+        let changing = |at| {
+            if at == 0x14 {
+                let n = bar1_reads.get();
+                bar1_reads.set(n + 1);
+                if n == 1 { return 0x9000_000c; }
+            }
+            space[usize::from(at) / 4]
+        };
+        assert_eq!(read_ga104_bars(GPU, changing), Err(Unavailable::UnstableBars));
+
+        for (at, value, expected) in [
+            (0x10, u32::MAX, Unavailable::ConfigRead),
+            (0x14, 0x8000_0000, Unavailable::InvalidBar),
+            (0x20, u32::MAX, Unavailable::ConfigRead),
+            (0x1c, 0, Unavailable::InvalidBar),
+        ] {
+            let broken = |offset| if offset == at { value } else { read(offset) };
+            assert_eq!(read_ga104_bars(GPU, broken), Err(expected));
+        }
     }
 }

@@ -447,9 +447,10 @@ fn poll_one(index: usize) -> bool {
         match crate::pci_command::observe_gpu_quiesce(pd) {
             Ok(r) => {
                 crate::serial_println!(
-                    "[service.restart.gpu_containment] pd={} bdf={:02x}:{:02x}.{} command={:#06x} pending={} contained={} reset_verified=0",
+                    "[service.restart.gpu_containment] pd={} bdf={:02x}:{:02x}.{} command={:#06x} pending={} contained={} bar0={:#x} bar1={:#x} bar3={:#x} reset_verified=0",
                     s.pd, r.bus, r.device, r.function,
                     r.config_command, r.transaction_pending as u8, r.contained as u8,
+                    r.bar0, r.bar1, r.bar3,
                 );
             }
             Err(reason) => {

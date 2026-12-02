@@ -154,11 +154,14 @@ pub struct GpuQuiesceReceipt {
     pub config_command: u16,
     pub transaction_pending: bool,
     pub contained: bool,
+    pub bar0: u64,
+    pub bar1: u64,
+    pub bar3: u64,
 }
 
 pub fn observe_gpu_quiesce(pd: &ProtectionDomain) -> Result<GpuQuiesceReceipt, &'static str> {
     use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
-    use crate::pci_flr_receipt::{pcie_capability, read_flr};
+    use crate::pci_flr_receipt::{pcie_capability, read_flr, read_ga104_bars};
     if pd.id != GPU_PD { return Err("wrong_domain"); }
     let Some((_, _, device)) = held_device(pd, SLOT, 0, 0)
         else { return Err("missing_gpu_lease"); };
@@ -171,11 +174,18 @@ pub fn observe_gpu_quiesce(pd: &ProtectionDomain) -> Result<GpuQuiesceReceipt, &
         crate::hal::pci::pci_config_read(device.bus, device.dev, device.func, offset)
     };
     let status = read_flr(expected, pcie_capability(read), read).map_err(|e| e.reason())?;
+    let bars = read_ga104_bars(expected, read).map_err(|e| e.reason())?;
+    let status_after = read_flr(expected, pcie_capability(read), read).map_err(|e| e.reason())?;
+    if status.command != status_after.command
+        || status.device_status != status_after.device_status
+        || status.capability != status_after.capability
+    { return Err("pci_state_changed"); }
     Ok(GpuQuiesceReceipt {
         bus: device.bus, device: device.dev, function: device.func,
         config_command: status.command,
         transaction_pending: status.transaction_pending(),
         contained: status.contained_after(status.command),
+        bar0: bars.bar0, bar1: bars.bar1, bar3: bars.bar3,
     })
 }
 

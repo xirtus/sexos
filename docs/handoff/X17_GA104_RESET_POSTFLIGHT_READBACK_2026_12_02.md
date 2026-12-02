@@ -1,0 +1,11 @@
+# GA104 reset postflight readback preparation
+
+The PD 53 replacement gate remains `gpu_reset_unverified`. The v111 x17 denial proved that this gate holds at epoch 1. The v115 run proved two CE2 VRAM round trips with zero sampled RTX VT-d faults, but did not reset the GPU or replace PD 53 on the same boot.
+
+The kernel now extends its **read-only crash containment receipt** with PCI BAR0, BAR1 and BAR3 addresses for the exact leased NVIDIA PF. It reads the 32-bit BAR0 and the two 64-bit BARs twice, checks that the values are stable and correctly typed, and brackets the reads with PCI identity and command/status samples. Unreadable, changed, zero or malformed values produce an unavailable receipt. The log still says `reset_verified=0` and does not admit another GPU image, detach the VT-d requester, write FLR, or release the fixed `0x50000000..=0x53ffffff` DMA pool.
+
+The physical A → B → A gate is still an independently qualified reset or complete cooperative retirement on one boot. In particular, after old workers stop, the kernel must prove old GPU references and PCI transactions have drained; mask old interrupts; detach the exact requester and aliases with successful context/IOTLB invalidation or retain the fixed mapping under exclusive kernel custody; execute and verify a qualified reset; compare postflight identity/BARs with the boot baseline; establish WPR2, GSP, channel, interrupt and framebuffer flush-pointer reset state; then grant a new epoch a fresh pool and VRAM lease. A command-bit readback or stable BARs alone cannot pass this gate.
+
+Host verification: the six isolated `pci_flr_receipt` unit tests pass, including a test of 64-bit BAR decoding and unstable/unreadable config rejection. `cargo +nightly check --locked -p sex-kernel --target x86_64-sex.json -Zbuild-std=core,compiler_builtins,alloc -Zbuild-std-features=compiler-builtins-mem` passes. No x17 reset or swap was attempted.
+
+Reference: [retirement and replacement gate](X17_GA104_RETIREMENT_2026_12_01.md), [v111 live denial](X17_TETHER_DUPLICATE_AND_V111_2026_12_01.md), [v115 copy result](X17_GA104_V115_CE2_SOURCE_2026_12_02.md). The BAR layout is the one already used by the SexOS NVIDIA boot path in `kernel/src/pci_command.rs`; the readback adds evidence, not a new hardware claim.
