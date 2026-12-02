@@ -1,0 +1,9 @@
+status=PASS
+reason=verified_nvidia_vulkan_copy_and_ioctl_trace
+copy_exit=0
+copy_valid=yes
+ioctl_trace_valid=yes
+trace_class=userspace NVIDIA ioctl sequence; no GSP RPC payload
+trace_path=/home/xirtus_void/Documents/Codex/2026-12-01/investigate-an-external-usb-ssd-boot/outputs/void-nvidia-boot-captures/boot-fa266ae5-88fe-4ccf-a447-60e48a9f7bb7/ioctl.log
+copy_path=/home/xirtus_void/Documents/Codex/2026-12-01/investigate-an-external-usb-ssd-boot/outputs/void-nvidia-boot-captures/boot-fa266ae5-88fe-4ccf-a447-60e48a9f7bb7/copy.txt
+ioctl_trace_bytes=137950

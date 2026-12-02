@@ -1,0 +1,11 @@
+Model: 		 NVIDIA GeForce RTX 3070 Laptop GPU
+IRQ:   		 162
+GPU UUID: 	 GPU-c1aae223-3cd0-aa6f-65ad-d90707445a57
+Video BIOS: 	 94.04.47.00.3f
+Bus Type: 	 PCIe
+DMA Size: 	 47 bits
+DMA Mask: 	 0x7fffffffffff
+Bus Location: 	 0000:01:00.0
+Device Minor: 	 0
+GPU Firmware: 	 595.58.03
+GPU Excluded:	 No
