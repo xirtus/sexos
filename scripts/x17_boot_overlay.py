@@ -25,6 +25,28 @@ def verify_gpu_elf(path):
         raise ValueError("GPU ELF must be x86-64 ET_DYN (build with PIC and -pie)")
 
 
+def verify_kernel_elf(path):
+    """Limine's x86 kernel entry and every load segment must be higher-half."""
+    data = path.read_bytes()
+    if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<HH", data, 16) != (2, 62):
+        raise ValueError("kernel ELF must be x86-64 ET_EXEC")
+    entry, phoff = struct.unpack_from("<QQ", data, 24)
+    phentsize, phnum = struct.unpack_from("<HH", data, 54)
+    higher_half = 0xffff_ffff_8000_0000
+    if entry < higher_half or phentsize < 56 or phnum == 0 or phoff + phentsize * phnum > len(data):
+        raise ValueError("kernel ELF must have a higher-half entry and complete program headers")
+    loads = 0
+    for index in range(phnum):
+        offset = phoff + index * phentsize
+        p_type, _flags, _file_offset, vaddr, _paddr, _file_size, mem_size, _align = struct.unpack_from("<IIQQQQQQ", data, offset)
+        if p_type == 1:
+            loads += 1
+            if vaddr < higher_half or mem_size == 0:
+                raise ValueError("kernel ELF has a lower-half or empty load segment")
+    if loads == 0:
+        raise ValueError("kernel ELF has no load segments")
+
+
 def sha256(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -67,6 +89,8 @@ def verify(base, candidate, receipt):
 
 def compose(base, base_sha256, output, modules):
     verify_gpu_elf(modules[GPU])
+    if KERNEL in modules:
+        verify_kernel_elf(modules[KERNEL])
     output_path = output.resolve()
     if output_path == base.resolve() or any(output_path == source.resolve() for source in modules.values()):
         raise ValueError("output must be distinct from the parent image and replacement files")
