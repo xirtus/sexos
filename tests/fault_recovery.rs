@@ -9,6 +9,8 @@
 extern crate self as spin;
 extern crate self as sex_pdx;
 
+mod nvidia_gpu { pub const GPU_PD: u32 = 53; }
+
 #[path = "../kernel/src/ipc_v2/inbox.rs"]
 pub mod inbox;
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};

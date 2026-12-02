@@ -12,7 +12,10 @@
 //! masked interrupt vectors put back. Calls made while it is down are refused (callers
 //! retry), and a caller whose call the dead run took gets `PEER_RESTARTED` from a
 //! service that answers every call, so it can send it again: exactly one answer each.
+//! GPU replacement requires a separate hardware retirement boundary. The generic
+//! service path keeps an exited GPU generation down and retains its backing.
 use core::sync::atomic::{AtomicU32, Ordering};
+use sex_pdx::nvidia_gpu::GPU_PD;
 use spin::Mutex;
 
 /// Code and data of one service fit its 16 MiB slot; the stack is 64 KiB under its top
@@ -43,6 +46,8 @@ static SERVICE_IDS:[AtomicU32;SERVICES]=[const{AtomicU32::new(0)};SERVICES];
 static RESTARTS: [AtomicU32; SERVICES] = [const { AtomicU32::new(0) }; SERVICES];
 static LOOP: [AtomicU32; SERVICES] = [const { AtomicU32::new(0) }; SERVICES];
 static LAST_RESTART: [core::sync::atomic::AtomicU64; SERVICES] = [const { core::sync::atomic::AtomicU64::new(0) }; SERVICES];
+// The GPU service stays in custody after a failed run, even after closing IPC.
+static GPU_QUARANTINED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static GAVE_UP: [core::sync::atomic::AtomicBool; SERVICES] = [const { core::sync::atomic::AtomicBool::new(false) }; SERVICES];
 /// The tick a dead service's device reset settles; 0 while it is not being reset.
 static RESET_AT: [core::sync::atomic::AtomicU64; SERVICES] = [const { core::sync::atomic::AtomicU64::new(0) }; SERVICES];
@@ -196,9 +201,8 @@ pub fn keep(pd: u32, va: u64, pages: u64) -> bool {
     true
 }
 
-/// How many times the service in domain `pd` has been started again.
-/// Whether `pd` is a service that starts again when its task ends: restartable, and
-/// not given up on. Its demand pages and its place as a holder outlive each run.
+/// Whether `pd` retains its service resources after exit. This includes a
+/// quarantined GPU whose device may still hold references to those resources.
 pub fn starts_again(pd: u32) -> bool {
     SERVICE_IDS.iter().position(|id| pd != 0 && id.load(Ordering::Acquire) == pd).is_some_and(|i| !GAVE_UP[i].load(Ordering::Acquire))
 }
@@ -206,6 +210,7 @@ pub fn starts_again(pd: u32) -> bool {
 pub fn gone(pd: u32) -> bool {
     SERVICE_IDS.iter().position(|id| pd != 0 && id.load(Ordering::Acquire) == pd).is_some_and(|i| GAVE_UP[i].load(Ordering::Acquire))
 }
+/// How many times the service in domain `pd` has been started again.
 pub fn restarts_of(pd: u32) -> u32 {
     SERVICE_IDS.iter().position(|id|pd!=0&&id.load(Ordering::Acquire)==pd)
         .map_or(0,|i|RESTARTS[i].load(Ordering::Acquire))
@@ -294,6 +299,7 @@ pub fn replace_image(target_pd: u32, elf: &[u8]) -> Result<u64, u64> {
     use sex_pdx::crash_log as w;
     let err = |r: &str, c: u64| { crate::serial_println!("[service.hotswap.err] pd={} reason={}", target_pd, r); Err(c) };
     let Some(index) = SERVICE_IDS.iter().position(|id| target_pd != 0 && id.load(Ordering::Acquire) == target_pd) else { return err("not_restartable", w::NOT_FOUND) };
+    if target_pd == GPU_PD { return err("gpu_reset_unverified", w::DENIED); }
     let Some(domain) = crate::ipc::DOMAIN_REGISTRY.get(target_pd) else { return err("no_domain", w::NOT_FOUND) };
     let (pkey, base) = (domain.pku_key, code_base(target_pd as u8));
     let Ok(parsed) = crate::program_image::parse(elf, SLOT_BYTES) else { return err("bad_elf", w::INVALID) };
@@ -378,6 +384,14 @@ fn apply_swap(s: &mut Service, pd: &crate::capability::ProtectionDomain, swap: &
     crate::smp::tlb::flush_pages(usize::MAX, core::iter::empty());
 }
 
+fn close_run(pd: u32, endpoint_error: u64) {
+    DOWN.fetch_or(1 << pd, Ordering::AcqRel);
+    crate::scheduler::purge_handoff_for_pd(pd);
+    crate::program_workers::end(pd);
+    let v2_woken = crate::ipc_v2::syscall::teardown_pd(pd, endpoint_error);
+    if v2_woken != 0 { crate::serial_println!("[service.restart.ipc_v2] pd={} woken={}", pd, v2_woken); }
+}
+
 fn poll_one(index: usize) -> bool {
     let Some(mut s) = SERVICE[index].try_lock() else { return true };
     if s.pd == 0 || GAVE_UP[index].load(Ordering::Relaxed) { return false; }
@@ -423,6 +437,17 @@ fn poll_one(index: usize) -> bool {
         return false;
     }
     if state.phase != crate::scheduler::task_ownership::Phase::Dead || state.owner_core.is_some() { return true; }
+    if s.pd == GPU_PD {
+        if GPU_QUARANTINED.load(Ordering::Relaxed) { return false; }
+        if !down(s.pd) { close_run(s.pd, sex_pdx::endpoint::E_CLOSED); }
+        if !crate::program_workers::all_dead(s.pd) { return true; }
+        // Clearing Bus Master is containment. Keep the DMA mappings and
+        // backing owned until a GPU-specific retirement or reset proves safety.
+        crate::pci_command::quiesce(pd);
+        GPU_QUARANTINED.store(true, Ordering::Relaxed);
+        crate::serial_println!("[service.restart.quarantined] pd={} reason=gpu_reset_unverified", s.pd);
+        return false;
+    }
     if now.saturating_sub(LAST_RESTART[index].load(Ordering::Relaxed)) > CRASH_LOOP_TICKS { LOOP[index].store(0, Ordering::Relaxed); }
     if LOOP[index].load(Ordering::Relaxed) >= MAX_RESTARTS {
         GAVE_UP[index].store(true, Ordering::Relaxed);
@@ -434,12 +459,7 @@ fn poll_one(index: usize) -> bool {
     }
     // First the device: no more DMA, no loans, and a reset where it has one.
     if RESET_AT[index].load(Ordering::Relaxed) == 0 {
-        DOWN.fetch_or(1 << s.pd, Ordering::AcqRel);
-        crate::scheduler::purge_handoff_for_pd(s.pd);
-        // Worker tasks the dead run started (per-core driver queues) end with it.
-        crate::program_workers::end(s.pd);
-        let v2_woken = crate::ipc_v2::syscall::teardown_pd(s.pd, sex_pdx::endpoint::E_RESTARTED);
-        if v2_woken != 0 { crate::serial_println!("[service.restart.ipc_v2] pd={} woken={}", s.pd, v2_woken); }
+        close_run(s.pd, sex_pdx::endpoint::E_RESTARTED);
         crate::pci_command::quiesce(pd);
         crate::iommu::revoke(s.pd);
         let flr = resets_devices(s.pd) && crate::device_irq::reset_begin(s.pd);

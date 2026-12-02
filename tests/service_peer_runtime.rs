@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 extern crate self as spin;
 extern crate self as sex_pdx;
+
+mod nvidia_gpu { pub const GPU_PD: u32 = 53; }
 use std::sync::atomic::{AtomicPtr,Ordering};
 #[path="../kernel/src/ipc_v2/inbox.rs"]pub mod inbox;
 pub struct Mutex<T>(std::sync::Mutex<T>);

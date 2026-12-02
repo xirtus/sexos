@@ -8,6 +8,8 @@ extern crate alloc;
 extern crate self as spin;
 extern crate self as sex_pdx;
 
+mod nvidia_gpu { pub const GPU_PD: u32 = 53; }
+
 use std::collections::HashMap;
 #[path = "../kernel/src/ipc_v2/inbox.rs"]
 pub mod inbox;
@@ -48,7 +50,16 @@ pub mod endpoint {
     pub const E_CLOSED: u64 = 0xFFFF_FFFF_FFFF_FFF3;
     pub const E_RESTARTED: u64 = 0xFFFF_FFFF_FFFF_FFF7;
 }
-mod ipc_v2 { pub mod syscall { pub fn teardown_pd(_: u32, _: u64) -> usize { 0 } } }
+mod ipc_v2 {
+    pub mod syscall {
+        pub fn teardown_pd(pd: u32, error: u64) -> usize {
+            if pd == crate::nvidia_gpu::GPU_PD {
+                assert_eq!(error, crate::endpoint::E_CLOSED);
+            }
+            0
+        }
+    }
+}
 mod scheduler {
     pub use crate::task_ownership;
     pub struct Context { pub pd_id: u64, pub pd_ptr: *const crate::capability::ProtectionDomain, pub rip: u64, pub rsp: u64 }
@@ -156,10 +167,31 @@ pub struct HhdmReq;
 impl HhdmReq { pub fn response(&self) -> Option<HhdmResp> { Some(HhdmResp { offset: 0 }) } }
 pub static HHDM_REQUEST: HhdmReq = HhdmReq;
 mod smp { pub mod tlb { pub fn flush_pages(_: usize, _: impl Iterator<Item = u64>) {} } }
-mod pci_command { pub fn quiesce(_: &crate::capability::ProtectionDomain) {} }
-mod iommu { pub fn revoke(_: u32) {} }
-mod device_irq { pub fn snapshot(_: u32) {} pub fn reset_begin(_: u32) -> bool { false } pub fn reset_end(_: u32) {} }
-mod program_workers { pub fn end(_: u32) {} pub fn all_dead(_: u32) -> bool { true } }
+mod pci_command {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    pub static GPU_QUIESCE_CALLS: AtomicU32 = AtomicU32::new(0);
+    pub fn quiesce(pd: &crate::capability::ProtectionDomain) {
+        if pd.id == crate::nvidia_gpu::GPU_PD {
+            GPU_QUIESCE_CALLS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+mod iommu {
+    pub fn revoke(pd: u32) { assert_ne!(pd, crate::nvidia_gpu::GPU_PD); }
+}
+mod device_irq {
+    pub fn snapshot(_: u32) {}
+    pub fn reset_begin(pd: u32) -> bool { assert_ne!(pd, crate::nvidia_gpu::GPU_PD); false }
+    pub fn reset_end(pd: u32) { assert_ne!(pd, crate::nvidia_gpu::GPU_PD); }
+}
+mod program_workers {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    pub static GPU_WORKERS_EXITED: AtomicBool = AtomicBool::new(false);
+    pub fn end(_: u32) {}
+    pub fn all_dead(pd: u32) -> bool {
+        pd != crate::nvidia_gpu::GPU_PD || GPU_WORKERS_EXITED.load(Ordering::Relaxed)
+    }
+}
 mod console { pub fn stop(_: std::fmt::Arguments) -> ! { panic!("unexpected desktop stop") } }
 mod interrupts { pub static TICKS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(100); }
 
@@ -257,8 +289,46 @@ fn hotswap_server_name_mapping_and_header_parsing() {
     assert!(wire::parse_hotswap_header("SEXOS-HOTSWAP sexbell 64 deadbeef extra").is_none());
 }
 
+// The tests below share the restart table, pending slot, and timer.
+static RESTART_TEST: Mutex<()> = Mutex::new(());
+
+#[test]
+fn gpu_rejects_replacement_and_quarantines_the_dead_generation() {
+    let _test = RESTART_TEST.lock();
+    let id = nvidia_gpu::GPU_PD;
+    let pd = capability::ProtectionDomain::new(id, id);
+    service_restart::capture(id, id as u8);
+    let main = pd.main_task.load(Ordering::Acquire);
+    let old_entry = unsafe { (*main).context.rip };
+    let base = 0x4000_0000u64 + u64::from(id - 1) * 0x0100_0000;
+    let validated_shape = make_pie_elf(&[0x90, 0xc3], 0xdead_beef, true);
+
+    assert_eq!(service_restart::replace_image(id, &validated_shape), Err(wire::DENIED));
+    assert!(!service_restart::end_requested(id));
+    assert!(!service_restart::down(id));
+    assert!(boot_memory::existing_leaf_address(base).is_none());
+
+    assert!(unsafe { (*main).state.exit() });
+    assert!(service_restart::poll(), "wait for GPU worker exit");
+    assert!(service_restart::down(id));
+    assert_eq!(pci_command::GPU_QUIESCE_CALLS.load(Ordering::Relaxed), 0);
+    program_workers::GPU_WORKERS_EXITED.store(true, Ordering::Relaxed);
+    service_restart::poll();
+    interrupts::TICKS.fetch_add(200, Ordering::Relaxed);
+    service_restart::poll();
+    assert_eq!(pci_command::GPU_QUIESCE_CALLS.load(Ordering::Relaxed), 1);
+    assert_eq!(service_restart::restarts_of(id), 0);
+    assert!(service_restart::down(id));
+    assert!(!service_restart::gone(id), "resource ownership persists");
+    assert_eq!(unsafe { (*main).context.rip }, old_entry);
+    assert_eq!(unsafe { (*main).state.snapshot().phase }, task_ownership::Phase::Dead);
+    assert_eq!(service_restart::replace_image(id, &validated_shape), Err(wire::DENIED));
+    assert!(boot_memory::existing_leaf_address(base).is_none());
+}
+
 #[test]
 fn hotswap_rejects_bad_magic_non_restartable_and_wrpkru_then_swaps_cleanly() {
+    let _test = RESTART_TEST.lock();
     let pd = capability::ProtectionDomain::new(10, 100);
     service_restart::capture(10, 10);
 
