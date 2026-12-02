@@ -1,0 +1,11 @@
+remote> hw nvidia.copy.vram
+[nvidia.copy.vram_preflight] candidate=0x2080000+0x8000 pramin_base=0x0
+  gap=inherited_allocation_handoff
+[nvidia.copy.vram] vtd did=7 stable_drained=0 classified_zero=0 quiet_ms=250 unit_overflows=0
+[nvidia.copy.vram] register class=0x82 handle=0x8200c001 addr=0x2080000 bytes=32768
+[nvidia.copy.vram] registered handle=0x8200c001 reply=Acknowledged
+[nvidia.copy.vram] prepare pass=0 ce=2 runlist=1 chid=0 seed=0xb7 runqueue=0 method_bytes=20480
+  tail_bytes=27889664
+[nvidia.copy.vram] bounce pass=0 addr=0x2080000
+[nvidia.copy.vram] stopped reason=Gsp("masked CE2 arm requires all raw VFN leaves clear")
+  pool=retained
