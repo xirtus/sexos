@@ -1,0 +1,2 @@
+remote> hw nvidia.rm.ready
+[nvidia.rm.ready] other_events=0

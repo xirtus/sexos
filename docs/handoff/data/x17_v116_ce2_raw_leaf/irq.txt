@@ -1,0 +1,5 @@
+remote> hw nvidia.irq.ce2_source
+[nvidia.irq.ce2_source] phase=before vector=7 top=0x0 leaf=None raw_leaf=0x0 pending=false
+[nvidia.irq.ce2_source] phase=after_submit vector=7 top=0x0 leaf=None raw_leaf=0x80 pending=false
+[nvidia.irq.ce2_source] phase=after_fence vector=7 top=0x0 leaf=None raw_leaf=0x80 pending=false
+  pci_pending=0x0
