@@ -1,0 +1,1 @@
+[device.irq.unmask] pd=53 slot=16 vector_index=0 mode=msi core=0 aimed=1

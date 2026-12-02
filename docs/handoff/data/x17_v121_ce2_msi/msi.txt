@@ -1,0 +1,6 @@
+remote> hw nvidia.irq.ce2_msi
+[nvidia.irq.ce2_msi] phase=unmasked slot=16 vectors=1 intake=exclusive_boot_probe
+[nvidia.irq.ce2_msi] phase=delivered fence=pending pci_masked=1
+[nvidia.irq.ce2_msi] phase=ce2_ack vector=7 fence=verified offgroup=untouched
+[nvidia.irq.ce2_msi] phase=post_cleanup top=0x0 leaf0=0x0 off4=0x8000000 off5=0x1ee off6=0x4
+  falcon=0x40 pci_pending=0x0
