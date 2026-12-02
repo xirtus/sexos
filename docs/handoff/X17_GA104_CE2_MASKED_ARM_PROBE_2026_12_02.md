@@ -2,8 +2,8 @@
 
 ## v116 hardware gate
 
-The v116 x17 receipt observed two verified 64-byte CE2 VRAM round trips. On
-the second pass, VFN leaf 0 changed from `0x0` to `0x80` (R535 CE2 nonstall
+The v116 x17 receipt observed two verified 64-byte CE2 VRAM round trips. During
+the source probe, VFN leaf 0 changed from `0x0` to `0x80` (R535 CE2 nonstall
 vector 7), while VFN top and PCI pending stayed zero. PCI MSI remained masked.
 This demonstrates a raw CE2 source, not a routed interrupt or CPU delivery.
 The raw bit was still set after the fence. There is no qualified acknowledgment
