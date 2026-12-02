@@ -1,0 +1,425 @@
+diff --git a/drivers/gpu/drm/nouveau/nouveau_drm.c b/drivers/gpu/drm/nouveau/nouveau_drm.c
+index 107f63f..f025e0f 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_drm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_drm.c
+@@ -71,6 +71,7 @@
+ #include "nouveau_exec.h"
+ #include "nouveau_uvmm.h"
+ #include "nouveau_sched.h"
++#include "nvkm/subdev/gsp/r535_boot_capture.h"
+ 
+ DECLARE_DYNDBG_CLASSMAP(drm_debug_classes, DD_CLASS_TYPE_DISJOINT_BITS, 0,
+ 			"DRM_UT_CORE",
+@@ -1423,6 +1424,10 @@ err_free:
+ static int __init
+ nouveau_drm_init(void)
+ {
++#ifdef CONFIG_PCI
++	int ret;
++#endif
++
+ 	driver_pci = driver_stub;
+ 	driver_platform = driver_stub;
+ 
+@@ -1444,7 +1449,11 @@ nouveau_drm_init(void)
+ 	nouveau_backlight_ctor();
+ 
+ #ifdef CONFIG_PCI
+-	return pci_register_driver(&nouveau_drm_pci_driver);
++	nouveau_r535_boot_capture_init();
++	ret = pci_register_driver(&nouveau_drm_pci_driver);
++	if (ret)
++		nouveau_r535_boot_capture_fini();
++	return ret;
+ #else
+ 	return 0;
+ #endif
+@@ -1458,6 +1467,7 @@ nouveau_drm_exit(void)
+ 
+ #ifdef CONFIG_PCI
+ 	pci_unregister_driver(&nouveau_drm_pci_driver);
++	nouveau_r535_boot_capture_fini();
+ #endif
+ 	nouveau_backlight_dtor();
+ 	nouveau_unregister_dsm_handler();
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c
+index 9c83bab..f417c19 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c
+@@ -20,6 +20,7 @@
+  * OTHER DEALINGS IN THE SOFTWARE.
+  */
+ #include "priv.h"
++#include "r535_boot_capture.h"
+ 
+ #include <core/pci.h>
+ #include <subdev/timer.h>
+@@ -55,7 +56,14 @@
+ 
+ #include <linux/acpi.h>
+ #include <linux/ctype.h>
++#include <linux/debugfs.h>
++#include <linux/ktime.h>
++#include <linux/module.h>
++#include <linux/moduleparam.h>
++#include <linux/mutex.h>
++#include <linux/pci.h>
+ #include <linux/parser.h>
++#include <linux/sizes.h>
+ 
+ #define GSP_MSG_MIN_SIZE GSP_PAGE_SIZE
+ #define GSP_MSG_MAX_SIZE GSP_PAGE_MIN_SIZE * 16
+@@ -72,6 +80,164 @@ struct r535_gsp_msg {
+ 
+ #define GSP_MSG_HDR_SIZE offsetof(struct r535_gsp_msg, data)
+ 
++/* Module lifetime keeps the first boot available after a failed PCI probe. */
++#define R535_BOOT_CAPTURE_SIZE SZ_64K
++#define R535_BOOT_CAPTURE_PAYLOAD SZ_8K
++#define R535_BOOT_MAILBOX0 0x110040
++#define R535_BOOT_TRANSITIONS 8
++
++enum r535_boot_kind {
++	R535_BOOT_REQUEST = 1,
++	R535_BOOT_REPLY,
++	R535_BOOT_EVENT,
++	R535_BOOT_MAILBOX,
++	R535_BOOT_SEC2_BEGIN,
++	R535_BOOT_SEC2_END,
++};
++
++struct r535_boot_header {
++	u8 magic[8];
++	__le32 capacity;
++	__le32 used;
++	__le32 dropped;
++	__le32 truncated;
++};
++
++struct r535_boot_record {
++	__le64 ns;
++	__le32 kind;
++	__le32 function;
++	__le32 original;
++	__le32 captured;
++};
++
++static bool r535_boot_capture;
++module_param_named(r535_boot_capture, r535_boot_capture, bool, 0400);
++MODULE_PARM_DESC(r535_boot_capture, "Capture x17 GA104 R535 startup in debugfs");
++
++static struct dentry *r535_boot_debugfs;
++static DEFINE_MUTEX(r535_boot_lock);
++static struct r535_boot_header r535_boot_header = {
++	.magic = "R535V5",
++	.capacity = cpu_to_le32(R535_BOOT_CAPTURE_SIZE - sizeof(struct r535_boot_header)),
++};
++static_assert(sizeof(struct r535_boot_header) == 24);
++static_assert(sizeof(struct r535_boot_record) == 24);
++static u8 r535_boot_records[R535_BOOT_CAPTURE_SIZE - sizeof(struct r535_boot_header)];
++
++static bool
++r535_boot_enabled(struct nvkm_gsp *gsp)
++{
++	struct device *dev = gsp->subdev.device->dev;
++
++	return r535_boot_debugfs && dev_is_pci(dev) &&
++	       to_pci_dev(dev)->vendor == PCI_VENDOR_ID_NVIDIA &&
++	       to_pci_dev(dev)->device == 0x24dd &&
++	       !strcmp(dev_name(dev), "0000:01:00.0");
++}
++
++static void
++r535_boot_increment(__le32 *counter)
++{
++	u32 value = le32_to_cpu(*counter);
++
++	if (value != U32_MAX)
++		*counter = cpu_to_le32(value + 1);
++}
++
++static void
++r535_boot_record(u64 ns, enum r535_boot_kind kind, u32 fn, const void *data, u32 size)
++{
++	u32 captured = min_t(u32, size, R535_BOOT_CAPTURE_PAYLOAD);
++	struct r535_boot_record record = {
++		.ns = cpu_to_le64(ns),
++		.kind = cpu_to_le32(kind),
++		.function = cpu_to_le32(fn),
++		.original = cpu_to_le32(size),
++		.captured = cpu_to_le32(captured),
++	};
++	u32 used;
++
++	mutex_lock(&r535_boot_lock);
++	used = le32_to_cpu(r535_boot_header.used);
++	if (sizeof(record) + captured > sizeof(r535_boot_records) - used) {
++		r535_boot_increment(&r535_boot_header.dropped);
++		goto unlock;
++	}
++	if (captured < size)
++		r535_boot_increment(&r535_boot_header.truncated);
++	memcpy(r535_boot_records + used, &record, sizeof(record));
++	memcpy(r535_boot_records + used + sizeof(record), data, captured);
++	r535_boot_header.used = cpu_to_le32(used + sizeof(record) + captured);
++unlock:
++	mutex_unlock(&r535_boot_lock);
++}
++
++static int
++r535_boot_open(struct inode *inode, struct file *file)
++{
++	u8 *snapshot = kvmalloc(R535_BOOT_CAPTURE_SIZE, GFP_KERNEL);
++	u32 used;
++
++	if (!snapshot)
++		return -ENOMEM;
++
++	mutex_lock(&r535_boot_lock);
++	used = le32_to_cpu(r535_boot_header.used);
++	memcpy(snapshot, &r535_boot_header, sizeof(r535_boot_header));
++	memcpy(snapshot + sizeof(r535_boot_header), r535_boot_records, used);
++	mutex_unlock(&r535_boot_lock);
++	file->private_data = snapshot;
++	return 0;
++}
++
++static ssize_t
++r535_boot_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
++{
++	struct r535_boot_header *snapshot = file->private_data;
++	u32 size = sizeof(*snapshot) + le32_to_cpu(snapshot->used);
++
++	return simple_read_from_buffer(buf, count, pos, snapshot, size);
++}
++
++static int
++r535_boot_release(struct inode *inode, struct file *file)
++{
++	kvfree(file->private_data);
++	return 0;
++}
++
++static const struct file_operations r535_boot_fops = {
++	.owner = THIS_MODULE,
++	.open = r535_boot_open,
++	.read = r535_boot_read,
++	.release = r535_boot_release,
++};
++
++void
++nouveau_r535_boot_capture_init(void)
++{
++	if (!r535_boot_capture)
++		return;
++
++	r535_boot_debugfs = debugfs_create_file("nouveau_r535_boot_v5", 0400, NULL,
++					       NULL, &r535_boot_fops);
++	if (IS_ERR(r535_boot_debugfs))
++		r535_boot_debugfs = NULL;
++}
++
++void
++nouveau_r535_boot_capture_fini(void)
++{
++	debugfs_remove(r535_boot_debugfs);
++}
++
++static bool
++r535_boot_rpc(u32 fn)
++{
++	return fn == 72 || fn == 73 || fn == 4098 || fn == 4097;
++}
++
+ static int
+ r535_rpc_status_to_errno(uint32_t rpc_status)
+ {
+@@ -274,31 +440,42 @@ r535_gsp_msg_recv(struct nvkm_gsp *gsp, int fn, u32 repc)
+ 	struct nvkm_subdev *subdev = &gsp->subdev;
+ 	struct nvfw_gsp_rpc *msg;
+ 	int time = 4000000, i;
+-	u32 size;
++	bool captured;
++	u32 size, received;
+ 
+ retry:
+ 	msg = r535_gsp_msgq_wait(gsp, sizeof(*msg), &size, &time);
+ 	if (IS_ERR_OR_NULL(msg))
+ 		return msg;
+ 
+-	msg = r535_gsp_msgq_recv(gsp, msg->length, &time);
++	received = msg->length;
++	msg = r535_gsp_msgq_recv(gsp, received, &time);
+ 	if (IS_ERR_OR_NULL(msg))
+ 		return msg;
+ 
++	captured = received >= sizeof(*msg) && r535_boot_rpc(msg->function) &&
++		   r535_boot_enabled(gsp);
++	if (captured)
++		r535_boot_record(ktime_get_ns(), msg->function >= 4096 ? R535_BOOT_EVENT :
++				 R535_BOOT_REPLY, msg->function, msg, received);
++
+ 	if (msg->rpc_result) {
+-		r535_gsp_msg_dump(gsp, msg, NV_DBG_ERROR);
++		if (!captured)
++			r535_gsp_msg_dump(gsp, msg, NV_DBG_ERROR);
+ 		r535_gsp_msg_done(gsp, msg);
+ 		return ERR_PTR(-EINVAL);
+ 	}
+ 
+-	r535_gsp_msg_dump(gsp, msg, NV_DBG_TRACE);
++	if (!captured)
++		r535_gsp_msg_dump(gsp, msg, NV_DBG_TRACE);
+ 
+ 	if (fn && msg->function == fn) {
+ 		if (repc) {
+ 			if (msg->length < sizeof(*msg) + repc) {
+ 				nvkm_error(subdev, "msg len %d < %zd\n",
+ 					   msg->length, sizeof(*msg) + repc);
+-				r535_gsp_msg_dump(gsp, msg, NV_DBG_ERROR);
++				if (!captured)
++					r535_gsp_msg_dump(gsp, msg, NV_DBG_ERROR);
+ 				r535_gsp_msg_done(gsp, msg);
+ 				return ERR_PTR(-EIO);
+ 			}
+@@ -320,7 +497,7 @@ retry:
+ 		}
+ 	}
+ 
+-	if (i == gsp->msgq.ntfy_nr)
++	if (!captured && i == gsp->msgq.ntfy_nr)
+ 		r535_gsp_msg_dump(gsp, msg, NV_DBG_WARN);
+ 
+ 	r535_gsp_msg_done(gsp, msg);
+@@ -374,7 +551,9 @@ r535_gsp_rpc_send(struct nvkm_gsp *gsp, void *argv, bool wait, u32 repc)
+ 	void *repv = NULL;
+ 	int ret;
+ 
+-	if (gsp->subdev.debug >= NV_DBG_TRACE) {
++	if (r535_boot_rpc(fn) && r535_boot_enabled(gsp)) {
++		r535_boot_record(ktime_get_ns(), R535_BOOT_REQUEST, fn, rpc, rpc->length);
++	} else if (gsp->subdev.debug >= NV_DBG_TRACE) {
+ 		nvkm_trace(&gsp->subdev, "rpc fn:%d len:0x%x/0x%zx\n", rpc->function,
+ 			   rpc->length, rpc->length - sizeof(*rpc));
+ 		print_hex_dump(KERN_INFO, "rpc: ", DUMP_PREFIX_OFFSET, 16, 1,
+@@ -1742,6 +1921,69 @@ r535_gsp_msg_post_event(void *priv, u32 fn, void *repv, u32 repc)
+ 	return 0;
+ }
+ 
++struct r535_boot_mailbox {
++	__le64 elapsed_ns;
++	__le64 timer_result;
++	__le32 addr;
++	__le32 mask;
++	__le32 expected;
++	__le32 timeout_us;
++	__le32 initial;
++	__le32 first;
++	__le32 final;
++	__le32 reads;
++	__le32 changes;
++	__le32 reserved;
++	struct {
++		__le64 since_start_ns;
++		__le32 value;
++		__le32 reserved;
++	} transitions[R535_BOOT_TRANSITIONS];
++};
++
++static_assert(sizeof(struct r535_boot_mailbox) == 184);
++
++static void
++r535_boot_mailbox_poll(struct nvkm_device *device, u32 addr, u32 mask, u32 data, u32 usec)
++{
++	struct r535_boot_mailbox sample = {
++		.addr = cpu_to_le32(addr),
++		.mask = cpu_to_le32(mask),
++		.expected = cpu_to_le32(data),
++		.timeout_us = cpu_to_le32(usec),
++	};
++	u32 previous, value, reads = 1, changes = 0;
++	u64 start = ktime_get_ns();
++	s64 taken;
++
++	/* Preserve the discarded pre-read and every original PTIMER-based poll read. */
++	previous = nvkm_rd32(device, addr);
++	sample.initial = cpu_to_le32(previous);
++	taken = nvkm_usec(device, usec,
++		NVKM_DELAY
++		value = nvkm_rd32(device, addr);
++		if (reads++ == 1)
++			sample.first = cpu_to_le32(value);
++		if (value != previous) {
++			if (changes < ARRAY_SIZE(sample.transitions)) {
++				sample.transitions[changes].since_start_ns =
++					cpu_to_le64(ktime_get_ns() - start);
++				sample.transitions[changes].value = cpu_to_le32(value);
++			}
++			changes++;
++			previous = value;
++		}
++		if ((value & mask) == data)
++			break;
++	);
++	sample.elapsed_ns = cpu_to_le64(ktime_get_ns() - start);
++	sample.timer_result = cpu_to_le64(taken);
++	sample.final = cpu_to_le32(value);
++	sample.reads = cpu_to_le32(reads);
++	sample.changes = cpu_to_le32(changes);
++	r535_boot_record(start, R535_BOOT_MAILBOX, 4098, &sample, sizeof(sample));
++}
++
+ /**
+  * r535_gsp_msg_run_cpu_sequencer() -- process I/O commands from the GSP
+  * @priv: gsp pointer
+@@ -1795,6 +2037,11 @@ r535_gsp_msg_run_cpu_sequencer(void *priv, u32 fn, void *repv, u32 repc)
+ 			u32 usec = cmd->payload.regPoll.timeout ?: 4000000;
+ 			//u32 error = cmd->payload.regPoll.error;
+ 
++			if (addr == R535_BOOT_MAILBOX0 && r535_boot_enabled(gsp)) {
++				r535_boot_mailbox_poll(device, addr, mask, data, usec);
++				break;
++			}
++
+ 			nvkm_trace(subdev, "seq poll %06x %08x %08x %d\n", addr, mask, data, usec);
+ 			nvkm_rd32(device, addr);
+ 			nvkm_usec(device, usec,
+@@ -1909,9 +2156,24 @@ r535_gsp_booter_unload(struct nvkm_gsp *gsp, u32 mbox0, u32 mbox1)
+ static int
+ r535_gsp_booter_load(struct nvkm_gsp *gsp, u32 mbox0, u32 mbox1)
+ {
++	bool capture = r535_boot_enabled(gsp);
++	__le32 sample[3];
+ 	int ret;
+ 
++	if (capture) {
++		sample[0] = cpu_to_le32(mbox0);
++		sample[1] = cpu_to_le32(mbox1);
++		r535_boot_record(ktime_get_ns(), R535_BOOT_SEC2_BEGIN, 0, sample,
++				 2 * sizeof(sample[0]));
++	}
++
+ 	ret = nvkm_falcon_fw_boot(&gsp->booter.load, &gsp->subdev, true, &mbox0, &mbox1, 0, 0);
++	if (capture) {
++		sample[0] = cpu_to_le32(mbox0);
++		sample[1] = cpu_to_le32(mbox1);
++		sample[2] = cpu_to_le32(ret);
++		r535_boot_record(ktime_get_ns(), R535_BOOT_SEC2_END, 0, sample, sizeof(sample));
++	}
+ 	if (ret)
+ 		return ret;
+ 
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535_boot_capture.h b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535_boot_capture.h
+new file mode 100644
+index 0000000..b607868
+--- /dev/null
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535_boot_capture.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef NVKM_R535_BOOT_CAPTURE_H
++#define NVKM_R535_BOOT_CAPTURE_H
++
++void nouveau_r535_boot_capture_init(void);
++void nouveau_r535_boot_capture_fini(void);
++
++#endif
