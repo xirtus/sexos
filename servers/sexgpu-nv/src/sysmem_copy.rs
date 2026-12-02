@@ -337,8 +337,9 @@ fn run_pass<'dma>(
             return Err(Error::Gsp("stale NVIDIA MSI pending before CE2 source probe"));
         }
         let baseline = irq_route.observe(bar0)?;
-        log!("[nvidia.irq.ce2_source] phase=before vector={} top={:#x} leaf={:?} pending={}",
-            irq_route.vector(), baseline.vfn_top, baseline.vfn_leaf, baseline.routed_pending);
+        let raw_leaf = irq_route.observe_raw_leaf(bar0)?;
+        log!("[nvidia.irq.ce2_source] phase=before vector={} top={:#x} leaf={:?} raw_leaf={:#x} pending={}",
+            irq_route.vector(), baseline.vfn_top, baseline.vfn_leaf, raw_leaf, baseline.routed_pending);
         if baseline.routed_pending {
             return Err(Error::Gsp("CE2 source already pending before diagnostic"));
         }
@@ -371,8 +372,9 @@ fn run_pass<'dma>(
     #[cfg(feature = "diagnostic-ce2-irq-source")]
     if ordinal == 1 {
         let sample = irq_route.observe(bar0)?;
-        log!("[nvidia.irq.ce2_source] phase=after_submit vector={} top={:#x} leaf={:?} pending={}",
-            irq_route.vector(), sample.vfn_top, sample.vfn_leaf, sample.routed_pending);
+        let raw_leaf = irq_route.observe_raw_leaf(bar0)?;
+        log!("[nvidia.irq.ce2_source] phase=after_submit vector={} top={:#x} leaf={:?} raw_leaf={:#x} pending={}",
+            irq_route.vector(), sample.vfn_top, sample.vfn_leaf, raw_leaf, sample.routed_pending);
     }
     let start = sex_pdx::get_ticks();
     loop {
@@ -386,8 +388,8 @@ fn run_pass<'dma>(
         if sex_pdx::get_ticks().wrapping_sub(start) >= COPY_TIMEOUT_MS {
             #[cfg(feature = "diagnostic-ce2-irq-source")]
             if ordinal == 1 {
-                log!("[nvidia.irq.ce2_source] phase=timeout sample={:?}",
-                    irq_route.observe(bar0));
+                log!("[nvidia.irq.ce2_source] phase=timeout sample={:?} raw_leaf={:?}",
+                    irq_route.observe(bar0), irq_route.observe_raw_leaf(bar0));
             }
             let progress = probe.progress(bar0);
             let chram = route.ga104_channel_state(bar0, chip, chid);
@@ -405,10 +407,11 @@ fn run_pass<'dma>(
     #[cfg(feature = "diagnostic-ce2-irq-source")]
     if ordinal == 1 {
         let sample = irq_route.observe(bar0)?;
+        let raw_leaf = irq_route.observe_raw_leaf(bar0)?;
         let pci_pending = device::irq_take() & device::at_slot(n::SLOT)
             .ok_or(Error::Gsp("missing NVIDIA IRQ lease"))?.bits();
-        log!("[nvidia.irq.ce2_source] phase=after_fence vector={} top={:#x} leaf={:?} pending={} pci_pending={:#x}",
-            irq_route.vector(), sample.vfn_top, sample.vfn_leaf, sample.routed_pending, pci_pending);
+        log!("[nvidia.irq.ce2_source] phase=after_fence vector={} top={:#x} leaf={:?} raw_leaf={:#x} pending={} pci_pending={:#x}",
+            irq_route.vector(), sample.vfn_top, sample.vfn_leaf, raw_leaf, sample.routed_pending, pci_pending);
     }
     log!("{} fence gp_get=1 gp_put=1 value={:#x} bytes={} guards=verified",
         LABEL, copy_probe::FENCE_TOKEN, bytes);
