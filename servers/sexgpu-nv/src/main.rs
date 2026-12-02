@@ -33,6 +33,8 @@ compile_error!("diagnostic-vram-roundtrip requires one fresh copy generation");
 
 extern crate alloc;
 mod hdmi_probe;
+#[cfg(feature = "diagnostic-vram-roundtrip")]
+mod copy_preflight;
 mod inventory;
 #[cfg(feature = "diagnostic-boot-vtd-samples")]
 mod boot_vtd;

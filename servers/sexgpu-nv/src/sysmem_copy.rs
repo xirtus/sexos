@@ -157,6 +157,11 @@ impl<'dma> Sweep<'dma> {
             LABEL, baseline.domain, baseline.drained, baseline.page_zero_reads, QUIET_MS,
             baseline.unit_overflows.unwrap());
 
+        #[cfg(feature = "diagnostic-vram-roundtrip")]
+        if !super::copy_preflight::fault_free(baseline.drained, baseline.page_zero_reads, baseline.unit_overflows) {
+            return Err(Error::Gsp("VRAM copy requires a fault- and overflow-free VT-d baseline"));
+        }
+
         #[cfg(feature = "diagnostic-sysmem-sweep")]
         copy_status::route_step(n::SweepDetail::ClassList);
         let classes = session.device_classes(bar0, &mut clock, rm::CLIENT, rm::DEVICE)?;
