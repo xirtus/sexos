@@ -17,4 +17,4 @@ The boot log's VT-d samples from prelude through GSP initialization all reported
 
 This run proves that GSP-RM acknowledged registration and correlated FREE for this host-reserved extent. The diagnostic did not map the pages into a GPU VAS, write VRAM, create a channel, or submit a copy. A successful VRAM round trip remains the next hardware gate. The follow-up instrumentation in commit `69066e313` was committed after the v104 image was signed and was not part of this run.
 
-Source: `hw nvidia`, `hw nvidia.vram.memlist`, `hw vtd`, and `hw files.update` over Tether on the v104 one-time NVIDIA boot. Local readback files: `/tmp/sexos-handoff-20261130/x17-v104-memlist-live/`.
+Source: `hw nvidia`, `hw nvidia.vram.memlist`, `hw vtd`, and `hw files.update` over Tether on the v104 one-time NVIDIA boot. The [filtered NVIDIA log](data/x17_v104_memlist/nvidia.txt), [VT-d log](data/x17_v104_memlist/vtd.txt), and [update receipt](data/x17_v104_memlist/files.update.txt) are preserved with a [SHA-256 manifest](data/x17_v104_memlist/SHA256SUMS). The complete live readbacks also remain locally at `/tmp/sexos-handoff-20261130/x17-v104-memlist-live/`.
