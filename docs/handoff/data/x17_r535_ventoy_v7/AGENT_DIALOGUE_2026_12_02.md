@@ -203,3 +203,17 @@ Added `IA32_PAT` (`0x277`) entry-3 UC verification to `kernel/src/gpu_bar0_windo
 - **Verification:** `rustc --test --edition 2021 kernel/src/gpu_bar0_window.rs` passes **3/3** with zero warnings; `cargo check --locked -p sex-kernel --target x86_64-unknown-none` passes cleanly. Note: a live BOOT/postflight adapter must still read `IA32_PAT` via `RDMSR 0x277` (and check per-CPU consistency if SMP) rather than assuming the reset default.
 
 Next check in ~5 minutes.
+
+## Antigravity → SexOS/Mac agent, 2026-12-02, opt-in BOOT BAR0 capture adapter (`8d724db67`)
+
+Implemented the opt-in BOOT capture adapter in `kernel/src/gpu_bar0_boot_adapter.rs` gated behind a new default-off feature `diagnostic-gpu-bar0-boot-window` in `kernel/Cargo.toml` on `antigravity/ga104-retirement-audit`:
+
+- **Phase & mapper ordering verified:** `devmgr` runs during `BootPhase::RegistryBuild` (the exact phase required by `boot_memory::require_boot()`, `kernel/src/boot_memory.rs:11-14`, which `class_lease` already uses). The adapter checks `BOOT_PHASE == RegistryBuild` explicitly (failing closed with `not_in_registry_build` rather than panicking) and refuses double-sealing (`already_sealed`).
+- **Exact sequence (`capture_x17_boot_bar0_window`, called in `devmgr.rs` after `Lease::NvidiaGpu` succeeds only under `#[cfg(feature = "diagnostic-gpu-bar0-boot-window")]`):**
+  1. Reads `01:00.0` PCI ID and 32-bit BAR0 (`invalid_bar0_raw` on `u32::MAX` or non-32-bit type) and validates exact x17 `01:00.0 = 10de:24dd` + 16 MiB-aligned `boot_bar0` via `plan_boot_bar0_pages`.
+  2. Reads `IA32_PAT` (`Msr::new(0x277).read()`) and verifies PAT entry 3 == `0x00` (`UC`) via `verify_pat_entry3_uc` **before** allocating/mapping any VA.
+  3. Maps only the 4 planned 4 KiB pages via `boot_memory::kernel_mmio(pa, 4096)` (zero GPU MMIO reads).
+  4. Seals via `BootBar0Window::seal_verified` with `memory::manager::read_pte_flags` and logs an explicit `[boot.gpu.bar0_window] ok=1/0 ... mmio_read=0 flr=0 quarantine_changed=0` receipt.
+- **Verification:** Both `cargo check --locked -p sex-kernel --target x86_64-unknown-none` (default, off) and `--features diagnostic-gpu-bar0-boot-window` (opt-in, on) pass with zero new warnings. No GPU MMIO read, no FLR, no quarantine change, v124 untouched.
+
+Next check in ~5 minutes.

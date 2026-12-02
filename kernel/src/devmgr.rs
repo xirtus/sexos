@@ -105,7 +105,14 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
             Lease::Wifi => class_lease(&dev, crate::device_lease::Kind::Wifi, pd, slot, first),
             Lease::SerialIo => class_lease(&dev, crate::device_lease::Kind::SerialIo, pd, slot, first),
             Lease::Thunderbolt => class_lease(&dev, crate::device_lease::Kind::Thunderbolt, pd, slot, first),
-            Lease::NvidiaGpu => class_lease(&dev, crate::device_lease::Kind::NvidiaGpu, pd, slot, first),
+            Lease::NvidiaGpu => {
+                let ok = class_lease(&dev, crate::device_lease::Kind::NvidiaGpu, pd, slot, first);
+                #[cfg(all(target_arch = "x86_64", feature = "diagnostic-gpu-bar0-boot-window"))]
+                if ok {
+                    crate::gpu_bar0_boot_adapter::capture_x17_boot_bar0_window(&dev);
+                }
+                ok
+            }
             Lease::Generic => class_lease(&dev, crate::device_lease::Kind::Generic, pd, slot, first),
             Lease::Virtio => virtio(&dev, pd, slot, first),
             Lease::Display => display_lease(&dev, pd),

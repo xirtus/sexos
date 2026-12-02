@@ -86,6 +86,8 @@ mod gpu_iommu_detach;
 mod gpu_flr_policy;
 #[allow(dead_code)]
 mod gpu_bar0_window;
+#[cfg(all(target_arch = "x86_64", feature = "diagnostic-gpu-bar0-boot-window"))]
+mod gpu_bar0_boot_adapter;
 mod gpu_sibling_receipt;
 pub(crate) mod nic_boot;
 pub(crate) mod device_lease;
