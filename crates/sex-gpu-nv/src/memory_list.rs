@@ -3,13 +3,12 @@
 //!
 //! This registers physical pages with GSP-RM; it does not allocate or reserve
 //! VRAM. The caller must first own an unreserved framebuffer extent and must
-//! keep it owned until a correlated FREE or full GPU reset. No live driver path
-//! calls this module yet.
+//! keep it owned until a correlated FREE or full GPU reset.
 //!
 //! Layout: NVIDIA 535.113.01 `rpc_alloc_memory_v13_01` and `pte_desc`;
 //! field choices: Nouveau v6.13 `r535.c:fbsr_memlist` for VIDMEM.
 
-use crate::{rd32, rd64, wr32, wr64, Error};
+use crate::{wr32, wr64, Error};
 
 pub const FUNCTION: u32 = 4;
 pub const CLASS: u32 = 0x82; // NV01_MEMORY_LIST_FBMEM
@@ -39,6 +38,13 @@ pub enum Reply {
     Acknowledged,
     /// The reply echoed the exact registration request.
     Echoed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplyError {
+    InvalidRequest(Error),
+    Length { expected: usize, actual: usize },
+    EchoMismatch { offset: usize },
 }
 
 impl Registration {
@@ -90,17 +96,17 @@ impl Registration {
 
     /// Decode a successful function-4 reply after the RPC layer checked its
     /// function and result. Never interpret a request echo as new VRAM custody.
-    pub fn decode_reply(self, body: &[u8]) -> Result<Reply, Error> {
+    pub fn decode_reply(self, body: &[u8]) -> Result<Reply, ReplyError> {
+        let mut expected = [0; MAX_BYTES];
+        let len = self.encode(&mut expected).map_err(ReplyError::InvalidRequest)?;
         if body.is_empty() {
             return Ok(Reply::Acknowledged);
         }
-        let mut expected = [0; MAX_BYTES];
-        let len = self.encode(&mut expected)?;
-        if body.len() != len || body != &expected[..len]
-            || rd32(body, 12) != Some(CLASS)
-            || rd64(body, 32) != Some(self.bytes)
-        {
-            return Err(Error::Gsp("uncorrelated VRAM memory-list reply"));
+        if body.len() != len {
+            return Err(ReplyError::Length { expected: len, actual: body.len() });
+        }
+        if let Some(offset) = body.iter().zip(&expected).position(|(actual, expected)| actual != expected) {
+            return Err(ReplyError::EchoMismatch { offset });
         }
         Ok(Reply::Echoed)
     }
@@ -109,6 +115,7 @@ impl Registration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{rd32, rd64};
 
     fn one_page() -> Registration {
         Registration { client: 0xc1d0_0001, device: 0xde1d_0000,
@@ -163,8 +170,17 @@ mod tests {
             Err(Error::BufferTooSmall { need: 64, have: FIXED_BYTES }));
         let mut body = [0; MAX_BYTES];
         let n = one_page().encode(&mut body).unwrap();
+        assert_eq!(one_page().decode_reply(&body[..FIXED_BYTES]),
+            Err(ReplyError::Length { expected: n, actual: FIXED_BYTES }));
+        assert_eq!(one_page().decode_reply(&body[..n + 1]),
+            Err(ReplyError::Length { expected: n, actual: n + 1 }));
         body[56] ^= 1;
         assert_eq!(one_page().decode_reply(&body[..n]),
-            Err(Error::Gsp("uncorrelated VRAM memory-list reply")));
+            Err(ReplyError::EchoMismatch { offset: 56 }));
+        body[8] ^= 1;
+        assert_eq!(one_page().decode_reply(&body[..n]),
+            Err(ReplyError::EchoMismatch { offset: 8 }));
+        assert_eq!(Registration { memory: 0, ..one_page() }.decode_reply(&[]),
+            Err(ReplyError::InvalidRequest(Error::Gsp("invalid VRAM memory-list registration"))));
     }
 }

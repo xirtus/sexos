@@ -7,7 +7,7 @@ use sex_gpu_nv::{
     boot::{self, Report}, chip::{Chip, GA104_LAPTOP_IDS},
     display_vram::{DisplayVram, HostVramEpoch, COPY_BATCH_BYTES},
     memory_list::{self, Registration}, rm::{self, FreeReply, Session, StaticInfo},
-    Error,
+    Error, Mmio,
 };
 use sex_pdx::{device, nvidia_gpu as n, pci_command::Identity, serial_record as log};
 
@@ -41,6 +41,7 @@ fn run_once(
         || lease.bus != bars.bus || (lease.dev << 3 | lease.func) != bars.devfn
         || n::bars(n::SLOT) != Ok(bars) || chip.chipset != 0x174
         || report.chipset != chip.chipset || report.boot0 != chip.boot0
+        || bar0.read(sex_gpu_nv::regs::PMC_BOOT_0) != chip.boot0
         || report.boot_fault_seen || report.unloaded_wpr2 || !report.init_done
         || boot::FW_VERSION != "535.113.01" || !info.vbios_valid
         || info.fb_length != report.fb_size || session.first_fault().is_some()
@@ -51,6 +52,8 @@ fn run_once(
     let display = session.display_static_info(bar0, &mut clock, info)?;
     let heads = session.ga104_head_modes(bar0, &mut clock, chip, info, &display)?;
     check_events(session, bar0, &mut clock)?;
+    log!("{} reservation_preflight boot_framebuffers_disjoint={:?} ip={:#x} present={:#x} sleep={:#x} snooze={:#x} awake={:#x}",
+        LABEL, framebuffer_disjoint, heads.ip_version, heads.present, heads.sleep, heads.snooze, heads.awake);
 
     // BOOT grants this GPU to PD 53 instead of Display (nvidia_gpu.rs:5-8).
     // This feature enters immediately after native boot and RM's read-only
@@ -74,12 +77,16 @@ fn run_once(
     let mut request = [0; memory_list::MAX_BYTES];
     let len = registration.encode(&mut request)?;
     check_events(session, bar0, &mut clock)?;
-    log!("{} attempt class={:#x} handle={:#x} addr={:#x} bytes={} pages={} head_sleep={:#x}",
-        LABEL, memory_list::CLASS, HANDLE, extent.addr, extent.size,
-        extent.size / memory_list::PAGE_BYTES, heads.sleep);
+    log!("{} attempt function={} class={:#x} client={:#x} device={:#x} handle={:#x} addr={:#x} bytes={} pages={} request_bytes={}",
+        LABEL, memory_list::FUNCTION, memory_list::CLASS, registration.client, registration.device,
+        HANDLE, extent.addr, extent.size, extent.size / memory_list::PAGE_BYTES, len);
     let reply = session.call(bar0, &mut clock, memory_list::FUNCTION, &request[..len])?;
-    let shape = registration.decode_reply(reply)?;
-    log!("{} registered handle={:#x} reply={:?} physical_custody=host_epoch", LABEL, HANDLE, shape);
+    let shape = registration.decode_reply(reply).map_err(|error| {
+        log!("{} reply_rejected handle={:#x} reply_bytes={} reason={:?}", LABEL, HANDLE, reply.len(), error);
+        Error::Gsp("uncorrelated VRAM memory-list reply")
+    })?;
+    log!("{} registered handle={:#x} reply_bytes={} reply={:?} physical_custody=host_epoch",
+        LABEL, HANDLE, reply.len(), shape);
     check_events(session, bar0, &mut clock)?;
 
     // Observe a quiet postflight before freeing this never-mapped registration.
@@ -88,6 +95,7 @@ fn run_once(
         check_events(session, bar0, &mut clock)?;
         clock.pause()?;
     }
+    log!("{} free_attempt client={:#x} handle={:#x}", LABEL, rm::CLIENT, HANDLE);
     let free = session.free_receipt(bar0, &mut clock, rm::CLIENT, HANDLE)?;
     match free {
         FreeReply::Object { client, object } if (client, object) == (rm::CLIENT, HANDLE) => {
