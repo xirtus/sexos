@@ -514,7 +514,7 @@ fn perform_host_handshake(
     stream: &mut TcpStream,
     dec: &mut FrameDecoder,
     pin: Option<&str>,
-) -> Result<CapabilityMode, String> {
+) -> Result<(CapabilityMode, Frame), String> {
     // 1. Send magic + Hello
     let mut hello_wire = Vec::new();
     hello_wire.extend_from_slice(&MAGIC);
@@ -539,7 +539,7 @@ fn perform_host_handshake(
     let cap = CapabilityMode::from_u8(cap_u8).unwrap_or(CapabilityMode::Observe);
 
     // 3. Optional PIN mutual challenge-response
-    if let Some(expected_pin) = pin {
+    let host_tag = if let Some(expected_pin) = pin {
         let nonce = generate_nonce();
         let chal = Frame::control(FrameKind::AuthChallenge, nonce.to_vec());
         stream.write_all(&chal.to_bytes()).map_err(|e| e.to_string())?;
@@ -557,15 +557,12 @@ fn perform_host_handshake(
             let _ = stream.write_all(&err.to_bytes());
             return Err(String::from("invalid pairing PIN"));
         }
-        let host_tag = compute_auth_tag(expected_pin, &nonce, b"host-bridge");
-        let ok = Frame::control(FrameKind::AuthOk, host_tag.to_vec());
-        stream.write_all(&ok.to_bytes()).map_err(|e| e.to_string())?;
+        compute_auth_tag(expected_pin, &nonce, b"host-bridge").to_vec()
     } else {
-        let ok = Frame::control(FrameKind::AuthOk, Vec::new());
-        stream.write_all(&ok.to_bytes()).map_err(|e| e.to_string())?;
-    }
+        Vec::new()
+    };
 
-    Ok(cap)
+    Ok((cap, Frame::control(FrameKind::AuthOk, host_tag)))
 }
 
 enum AcpBackend {
@@ -1417,7 +1414,7 @@ pub fn handle_sexos_session(
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
 
     let mut dec = FrameDecoder::new(true);
-    let cap = match perform_host_handshake(&mut stream, &mut dec, cfg.pin.as_deref()) {
+    let (cap, auth_ok) = match perform_host_handshake(&mut stream, &mut dec, cfg.pin.as_deref()) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("tether-bridge: handshake failed with {}: {}", peer, e);
@@ -1434,9 +1431,15 @@ pub fn handle_sexos_session(
     if let Some((live_ip, at)) = state.live_peer.lock().unwrap().clone() {
         if live_ip == ip && at.elapsed() < DUPLICATE_LIVE && state.connected.load(Ordering::SeqCst) {
             eprintln!("tether-bridge: refused {}: another Tether on that machine is connected and live", peer);
+            let reject = Frame::control(FrameKind::AuthErr, b"Another Tether window is already connected. Switch to that window.".to_vec());
+            let _ = stream.write_all(&reject.to_bytes());
             let _ = stream.shutdown(Shutdown::Both);
             return;
         }
+    }
+    if let Err(e) = stream.write_all(&auth_ok.to_bytes()) {
+        eprintln!("tether-bridge: could not finish handshake with {}: {}", peer, e);
+        return;
     }
     let my_gen = state.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let stream = Arc::new(stream);

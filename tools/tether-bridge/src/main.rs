@@ -563,7 +563,7 @@ mod tests {
     fn second_live_app_on_same_machine_is_refused_not_flapping() {
         use tether_proto::frame::HEARTBEAT_PONG;
         let (listen_addr, _ctrl, state) = start_test_bridge(None);
-        let connect = || -> (TcpStream, FrameDecoder) {
+        let connect = |expected| -> (TcpStream, FrameDecoder) {
             let mut s = TcpStream::connect(&listen_addr).unwrap();
             s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
             let mut dec = FrameDecoder::new(true);
@@ -576,7 +576,15 @@ mod tests {
                 let n = s.read(&mut buf).unwrap();
                 assert!(n > 0);
                 dec.push(&buf[..n]).unwrap();
-                while let Some(f) = dec.next_frame().unwrap() { if f.kind == FrameKind::AuthOk { break 'auth; } }
+                while let Some(frame) = dec.next_frame().unwrap() {
+                    if matches!(frame.kind, FrameKind::AuthOk | FrameKind::AuthErr) {
+                        assert_eq!(frame.kind, expected);
+                        if expected == FrameKind::AuthErr {
+                            assert!(String::from_utf8_lossy(&frame.payload).contains("already connected"));
+                        }
+                        break 'auth;
+                    }
+                }
             }
             (s, dec)
         };
@@ -591,14 +599,18 @@ mod tests {
             }
         };
         // The first copy is live (it has pinged since authenticating).
-        let (mut a, mut da) = connect();
+        let (mut a, mut da) = connect(FrameKind::AuthOk);
         assert!(pong(&mut a, &mut da));
         thread::sleep(Duration::from_millis(50));
-        // A second copy from the same machine is refused: its socket closes...
-        let (mut b, _db) = connect();
+        // The duplicate never reaches AuthOk. It gets a reason before its socket closes.
+        let (mut b, _db) = connect(FrameKind::AuthErr);
         let mut buf = [0u8; 64];
         b.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        assert!(matches!(b.read(&mut buf), Ok(0) | Err(_)), "duplicate should be closed");
+        match b.read(&mut buf) {
+            Ok(0) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            result => panic!("expected duplicate socket to close, got {result:?}"),
+        }
         // ...and the first keeps working.
         assert!(pong(&mut a, &mut da), "live session must survive a duplicate");
         assert!(state.connected.load(std::sync::atomic::Ordering::SeqCst));
