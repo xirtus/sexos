@@ -1,0 +1,21 @@
+# v119 GA104 VFN leaf 5/6 source audit
+
+## Classification
+
+The v119 raw reads are from real VFN interrupt leaf registers, **not an adjacent static-status range**. NVIDIA R535's [GA102 `dev_vm.h`](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/inc/swref/published/ampere/ga102/dev_vm.h#L26-L60) defines eight `CPU_INTR_LEAF(i)` words at VFN `+0x1000 + 4*i` and a separate top pending word at `+0x1600`. Nouveau v6.13 [selects `ga100_vfn_new` for GA104](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/device/base.c#L2597-L2622); its [TU102 VFN operations](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/subdev/vfn/tu102.c#L25-L90) use the same offsets and read a raw leaf only when the top bit for its two-leaf subtree is set. R535's [vector macros](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/nvidia/arch/nvalloc/common/inc/dev_ctrl_defines.h#L30-L78) make vector = `32 * leaf + bit` and subtree = `leaf / 2`.
+
+| v119 read | Decoded vectors | Subtree | Known owner |
+| --- | --- | --- | --- |
+| leaf 4 `0x08000000` | 155 | 2 | GSP stall, from the same boot's R535 table |
+| leaf 5 `0x000001ee` | 161, 162, 163, 165, 166, 167, 168 | 2 | Not identified by the logged engine table rows |
+| leaf 6 `0x00000004` | 194 | 3 | Not identified by the logged engine table rows |
+
+The GSP's vector 155 has an independently observed enabled Falcon `0x40` cause. The two values are consistent with a latched GSP source, but the v119 snapshot does not establish which caused the other or that any raw source is currently delivered to the CPU. `TOP=0`, PCI pending 0, and unchanged raw values after 250 ms mean **no top-routed pending interrupt was observed**; they do not turn the raw bits into configuration fields or prove them harmless. [v119 receipt](X17_GA104_V119_CE2_ROUTE_IDLE_2026_12_02.md) and [raw rows](data/x17_v119_ce2_route_idle/irq.txt).
+
+## Ownership limit
+
+R535's [`GET_KERNEL_TABLE` ABI](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/sdk/nvidia/inc/ctrl/ctrl2080/ctrl2080internal.h#L1410-L1462) has *both* engine vector rows and a seven-category `subtreeMap` (including runlist and UVM owned/shared categories). The v119 diagnostic logged every table row with a vector in 128–223; none names 161–168 or 194. It did **not** log the subtree map or all client vector allocations. Their precise owners cannot be assigned from this receipt. In particular, NVIDIA's [GA100 interrupt code](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/nvidia/src/kernel/gpu/intr/arch/ampere/intr_ga100.c#L130-L177) says engine stall vectors are expected in leaf 6 on that HAL, but this x17 R535 table puts the observed GSP/display rows in leaf 4. That source is not a basis for labelling vector 194 as an engine fault on GA104. Nouveau's [R535 VFN constructor](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/subdev/vfn/r535.c#L27-L54) also copies the interrupt operations but omits the legacy static `intrs` map; its GA100 static map does not identify the unknown leaf 5/6 bits under GSP-RM.
+
+## Safe handling
+
+No owner has acknowledged leaf 5/6, so do not write their W1C leaf bits, allow/block bits, or rearm their subtrees as a guessed service action. Nouveau's [interrupt core](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/core/intr.c#L154-L214) resets only a registered handler's bit and blocks unhandled bits only after the interrupt dispatcher has sampled active top-routed leaves. A read-only next capture should log all seven `subtreeMap` pairs from the existing SexOS `Table::subtree_ranges()`, the complete engine table, and the current leaf-enable readbacks, alongside top/raw/Falcon state before and after GSP queue service. That can classify a subtree; exact vector ownership still needs a matching registration or R535 trace. Keep PCI MSI masked and the current unknown leaves untouched. The host-staged CE2 [group-0 probe](X17_GA104_CE2_GROUP0_ARM_SOURCE_2026_12_02.md) targets only subtree 0; it remains a bounded hypothesis, not general PF interrupt service or permission to clear these leaves.
