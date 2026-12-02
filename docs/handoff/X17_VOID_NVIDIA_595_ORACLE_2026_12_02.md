@@ -45,3 +45,5 @@ Daybreak recommends phase-marked differential Vulkan probes, a bounded 595 UAPI-
 ## Nouveau comparison status
 
 The earlier Linux 6.13 Artix/Nouveau/535.113.01 boot loaded GSP firmware but failed `GSP_INIT_DONE` with `0x59`, so it never reached a copy. The first Garuda 6.19 custom boot produced no receipt. A corrected automatic Garuda v2 ISO has been staged on Ventoy but has **not** produced a runtime result. Keep all three cases distinct.
+
+The [R535 Ventoy trace research](X17_R535_VENTOY_TRACE_RESEARCH_2026_12_02.md) now exports the original v4 boot receipt and a reproducibly extracted 6,224-byte `GSP_RUN_CPU_SEQUENCER` **GSP-to-CPU event payload**. It records the preceding sequencer poll timeout and the subsequent `0x59` result. This event is separate from the still-missing allocation, mapping, channel, and copy request/reply evidence.

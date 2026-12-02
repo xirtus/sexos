@@ -1,0 +1,8 @@
+kernel=6.13.8-artix1-1
+cmdline=BOOT_IMAGE=/boot/vmlinuz-x86_64 lang=en_US keytable=us tz=UTC label=ARTIX_202504 overlay=livefs copytoram=y nouveau.modeset=2 nouveau.config=NvGspRm=1 nouveau.debug=gsp=trace log_buf_len=16M loglevel=7 x17.gsp.autorun=1
+ventoy_device=/dev/sdb1
+ventoy_partuuid=a1f12885-01
+gpu=01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GA104M [GeForce RTX 3070 Mobile / Max-Q] [10de:24dd] (rev a1)
+	Subsystem: Dell Device [1028:0a8f]
+	Kernel modules: nouveau
+internal_mounts=
