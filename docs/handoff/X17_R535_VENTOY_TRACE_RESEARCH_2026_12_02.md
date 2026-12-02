@@ -25,7 +25,7 @@ cmp -s docs/handoff/data/x17_r535_ventoy_v4/gsp-msg-4098-event-payload.bin \
 sha256sum /tmp/gsp-msg-4098-reextracted.bin
 ```
 
-The command was run locally: `cmp` exit **0** and both files SHA-256 **`02cd06b2b22c33f366676801430028ff8e5c8822e35f891ee8a3c1506e388aff`**. The source log SHA-256 is `5509e49b62c5fd03d4ebe2ae8357565c0d9081b7064a955b1ad3a99f0f286e80`. The [derived manifest](data/x17_r535_ventoy_v4/DERIVED_SHA256SUMS) records extractor and payload hashes.
+The [saved re-extraction transcript](data/x17_r535_ventoy_v4/REEXTRACTION.txt) shows `cmp` exit **0** and both files SHA-256 **`02cd06b2b22c33f366676801430028ff8e5c8822e35f891ee8a3c1506e388aff`**. The source log SHA-256 is `5509e49b62c5fd03d4ebe2ae8357565c0d9081b7064a955b1ad3a99f0f286e80`. The [derived manifest](data/x17_r535_ventoy_v4/DERIVED_SHA256SUMS) records extractor, payload, and transcript hashes.
 
 ## Failure before copy and next boot target
 
