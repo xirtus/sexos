@@ -1,0 +1,6 @@
+x17 v6 AUTO: bounded copy worker running
+mount: /run/x17-ventoy: fsconfig() failed: /dev/sda1: Can't open blockdev.
+       dmesg(1) may have more information after failed mount system call.
+x17 v6 AUTO: startup=/run/x17-ventoy/x17-nouveau-535/captures/v5-deec2a70-ba4d-4695-bf34-422a8c510a64 gpu=nouveau_bound
+control exit=0 bytes=27336
+copy exit=0 bytes=27336

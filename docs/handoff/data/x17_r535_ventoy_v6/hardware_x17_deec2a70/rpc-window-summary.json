@@ -1,0 +1,101 @@
+{
+  "control": {
+    "snapshot_sha256": "01754f9626643a7b0576b815c07a64ab757554ea7cf07081c3fd91ce1ec8c381",
+    "bytes": 27336,
+    "records": 202,
+    "dropped": 0,
+    "truncated": 0,
+    "functions": {
+      "FREE:reply": 42,
+      "FREE:request": 42,
+      "GSP_RM_ALLOC:reply": 42,
+      "GSP_RM_ALLOC:request": 42,
+      "GSP_RM_CONTROL:reply": 17,
+      "GSP_RM_CONTROL:request": 17
+    },
+    "alloc_classes": {
+      "0x0": 6,
+      "0x2080": 6,
+      "0x80": 6,
+      "0x902d": 2,
+      "0x90f1": 6,
+      "0xa140": 2,
+      "0xc56f": 4,
+      "0xc797": 3,
+      "0xc7b5": 4,
+      "0xc7c0": 3
+    },
+    "rm_controls": {
+      "0x2080012b": 3,
+      "0x90f10106": 6,
+      "0xa06f0103": 4,
+      "0xa06f0104": 4
+    },
+    "reply_statuses": {
+      "RM_ALLOC:0x0": 42,
+      "RM_CONTROL:0x0": 17
+    },
+    "ampere_dma_copy_b_request_record_offsets": [
+      6820,
+      16080,
+      20348,
+      21768
+    ]
+  },
+  "copy": {
+    "snapshot_sha256": "dd848af04003e74b2774872ef471f5a5c2b7aadc7ee2027de11f00345948e78a",
+    "bytes": 27336,
+    "records": 202,
+    "dropped": 0,
+    "truncated": 0,
+    "functions": {
+      "FREE:reply": 42,
+      "FREE:request": 42,
+      "GSP_RM_ALLOC:reply": 42,
+      "GSP_RM_ALLOC:request": 42,
+      "GSP_RM_CONTROL:reply": 17,
+      "GSP_RM_CONTROL:request": 17
+    },
+    "alloc_classes": {
+      "0x0": 6,
+      "0x2080": 6,
+      "0x80": 6,
+      "0x902d": 2,
+      "0x90f1": 6,
+      "0xa140": 2,
+      "0xc56f": 4,
+      "0xc797": 3,
+      "0xc7b5": 4,
+      "0xc7c0": 3
+    },
+    "rm_controls": {
+      "0x2080012b": 3,
+      "0x90f10106": 6,
+      "0xa06f0103": 4,
+      "0xa06f0104": 4
+    },
+    "reply_statuses": {
+      "RM_ALLOC:0x0": 42,
+      "RM_CONTROL:0x0": 17
+    },
+    "ampere_dma_copy_b_request_record_offsets": [
+      6820,
+      16080,
+      20348,
+      21768
+    ]
+  },
+  "record_shapes_identical": true,
+  "class_names": {
+    "0xc56f": "AMPERE_CHANNEL_GPFIFO_A",
+    "0xc7b5": "AMPERE_DMA_COPY_B",
+    "0xc797": "AMPERE_B",
+    "0xc7c0": "AMPERE_COMPUTE_B"
+  },
+  "control_names": {
+    "0xa06f0103": "NVA06F_CTRL_CMD_GPFIFO_SCHEDULE",
+    "0xa06f0104": "NVA06F_CTRL_CMD_BIND",
+    "0x90f10106": "NV90F1_CTRL_CMD_VASPACE_COPY_SERVER_RESERVED_PDES",
+    "0x2080012b": "NV2080_CTRL_CMD_GPU_PROMOTE_CTX"
+  }
+}

@@ -1,0 +1,21 @@
+boot.bin: OK
+boot.json: OK
+boot.txt: OK
+build-provenance.txt: OK
+cmdline.txt: OK
+dmesg.txt: OK
+driver.txt: OK
+lspci.txt: OK
+mounts.txt: OK
+swaps.txt: OK
+boot.bin: OK
+boot.json: OK
+boot.txt: OK
+build-provenance.txt: OK
+cmdline.txt: OK
+dmesg.txt: OK
+driver.txt: OK
+lspci.txt: OK
+mounts.txt: OK
+swaps.txt: OK
+/run/x17-ventoy/x17-nouveau-535/captures/v5-deec2a70-ba4d-4695-bf34-422a8c510a64

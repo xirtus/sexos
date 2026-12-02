@@ -1,0 +1,1 @@
+BOOT_IMAGE=/boot/vmlinuz-x86_64 lang=en_US keytable=us tz=UTC label=ARTIX_202504 overlay=livefs copytoram=y nouveau.modeset=2 nouveau.config=NvGspRm=1 nouveau.r535_boot_capture=1 x17.r535.v6.auto=1 log_buf_len=16M loglevel=7

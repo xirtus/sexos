@@ -1,0 +1,185 @@
+{
+  "format": 5,
+  "snapshot_sha256": "8d991737228a2ddf3490fc01d68eccfb5a4c4732fbe53a21b1b7e7db902a5340",
+  "used_bytes": 14082,
+  "capacity_bytes": 65512,
+  "dropped_records": 0,
+  "truncated_records": 0,
+  "first_event_to_mailbox_ns": 367,
+  "records": [
+    {
+      "kind": "request",
+      "monotonic_ns": 1985655431,
+      "function": 72,
+      "original_bytes": 696,
+      "captured_bytes": 696,
+      "header_version": 50331648,
+      "signature": 1129337430,
+      "wire_length": 696,
+      "result": 4294967295,
+      "result_private": 4294967295,
+      "sequence": 0,
+      "payload_sha256": "a21efa630bc73503cc34a7ebb06d2aaf263355d94b3f4f0f8876b4bc7d21824d"
+    },
+    {
+      "kind": "request",
+      "monotonic_ns": 1985656732,
+      "function": 73,
+      "original_bytes": 114,
+      "captured_bytes": 114,
+      "header_version": 50331648,
+      "signature": 1129337430,
+      "wire_length": 114,
+      "result": 4294967295,
+      "result_private": 4294967295,
+      "sequence": 0,
+      "payload_sha256": "edcb0abcaadbf423f6a9767046dd7b04c08fd762dfa6b7f74a90dd53160a90c2"
+    },
+    {
+      "kind": "sec2_begin",
+      "monotonic_ns": 1985866360,
+      "function": 0,
+      "original_bytes": 8,
+      "captured_bytes": 8,
+      "mailbox0": 451452928,
+      "mailbox1": 1
+    },
+    {
+      "kind": "sec2_end",
+      "monotonic_ns": 2137040382,
+      "function": 0,
+      "original_bytes": 12,
+      "captured_bytes": 12,
+      "mailbox0": 451452928,
+      "mailbox1": 1,
+      "return": 0
+    },
+    {
+      "kind": "event",
+      "monotonic_ns": 3216210124,
+      "function": 4098,
+      "original_bytes": 6256,
+      "captured_bytes": 6256,
+      "header_version": 50331648,
+      "signature": 1129337430,
+      "wire_length": 6256,
+      "result": 0,
+      "result_private": 0,
+      "sequence": 0,
+      "payload_sha256": "02cd06b2b22c33f366676801430028ff8e5c8822e35f891ee8a3c1506e388aff"
+    },
+    {
+      "kind": "mailbox",
+      "monotonic_ns": 3216210491,
+      "function": 4098,
+      "original_bytes": 184,
+      "captured_bytes": 184,
+      "elapsed_ns": 429986,
+      "ptimer_result_ns": 424128,
+      "address": 1114176,
+      "mask": 2147483648,
+      "expected": 2147483648,
+      "timeout_us": 4000000,
+      "pre_read": 0,
+      "first": 0,
+      "final": 2147483648,
+      "reads": 112,
+      "changes": 1,
+      "transitions": [
+        {
+          "since_start_ns": 429969,
+          "value": 2147483648
+        }
+      ],
+      "unrecorded_changes": 0
+    },
+    {
+      "kind": "event",
+      "monotonic_ns": 3642229223,
+      "function": 4097,
+      "original_bytes": 32,
+      "captured_bytes": 32,
+      "header_version": 50331648,
+      "signature": 1129337430,
+      "wire_length": 32,
+      "result": 0,
+      "result_private": 0,
+      "sequence": 0,
+      "payload_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "matches_v4_init_done_result": false
+    },
+    {
+      "kind": "sec2_begin",
+      "monotonic_ns": 12379162647,
+      "function": 0,
+      "original_bytes": 8,
+      "captured_bytes": 8,
+      "mailbox0": 3317559296,
+      "mailbox1": 1
+    },
+    {
+      "kind": "sec2_end",
+      "monotonic_ns": 12917554654,
+      "function": 0,
+      "original_bytes": 12,
+      "captured_bytes": 12,
+      "mailbox0": 3317559296,
+      "mailbox1": 1,
+      "return": 0
+    },
+    {
+      "kind": "event",
+      "monotonic_ns": 13271384267,
+      "function": 4098,
+      "original_bytes": 6256,
+      "captured_bytes": 6256,
+      "header_version": 50331648,
+      "signature": 1129337430,
+      "wire_length": 6256,
+      "result": 0,
+      "result_private": 0,
+      "sequence": 0,
+      "payload_sha256": "6cd682d0329385f909cacc1a09501ee5134849eee295f4d312ba2ea52e5a3e45"
+    },
+    {
+      "kind": "mailbox",
+      "monotonic_ns": 13271384847,
+      "function": 4098,
+      "original_bytes": 184,
+      "captured_bytes": 184,
+      "elapsed_ns": 431880,
+      "ptimer_result_ns": 426048,
+      "address": 1114176,
+      "mask": 2147483648,
+      "expected": 2147483648,
+      "timeout_us": 4000000,
+      "pre_read": 0,
+      "first": 0,
+      "final": 2147483648,
+      "reads": 117,
+      "changes": 1,
+      "transitions": [
+        {
+          "since_start_ns": 431862,
+          "value": 2147483648
+        }
+      ],
+      "unrecorded_changes": 0
+    },
+    {
+      "kind": "event",
+      "monotonic_ns": 13671872363,
+      "function": 4097,
+      "original_bytes": 32,
+      "captured_bytes": 32,
+      "header_version": 50331648,
+      "signature": 1129337430,
+      "wire_length": 32,
+      "result": 0,
+      "result_private": 0,
+      "sequence": 0,
+      "payload_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "matches_v4_init_done_result": false
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+gpu=NVIDIA GeForce RTX 3070 Laptop GPU (NVK GA104) vendor=10de device=24dd driverID=24 driverName=NVK driverInfo=Mesa 25.0.3-arch1.1
+deviceUUID=7401de10dd2400000100000100000000 driverUUID=09a7c5486fe4453cb469af7dbfb49517
+queue_family=0 queue_flags=0xf graphics=yes compute=yes transfer=yes queue_count=1
+staging_memory_type=2 property_flags=0xe heap_index=1 heap_flags=0x0 heap_size=24909971456 allocation_size=4096 host_visible=yes
+device_local_memory_type=0 property_flags=0x1 heap_index=0 heap_flags=0x1 heap_size=8589934592 allocation_size=4096 host_visible=no
+readback_memory_type=2 property_flags=0xe heap_index=1 heap_flags=0x0 heap_size=24909971456 allocation_size=4096 host_visible=yes
+fence_result=0
+mode=no-copy copy_commands=0 bytes_each=4096 expected_fnv64=f445382fdf747325 actual_fnv64=f445382fdf747325 full_byte_match=yes
