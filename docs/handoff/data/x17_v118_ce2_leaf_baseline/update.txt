@@ -1,0 +1,2 @@
+remote> hw files.update.healthy
+[files.update.healthy] slot=B trial=None version=118 unchanged=1

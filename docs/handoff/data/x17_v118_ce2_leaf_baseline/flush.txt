@@ -1,0 +1,6 @@
+remote> hw nvidia.fb_flush
+[nvidia.fb_flush] phase=published bus=0x52566000 did=7 before_low=0x00000000 before_high=0x00000000
+  low=0x00525660 high=0x00000000
+[nvidia.fb_flush] phase=riscv low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.fb_flush] phase=booter low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.fb_flush] phase=init_done low=0x00525660 high=0x00000000 expected=0x00525660 ok=1

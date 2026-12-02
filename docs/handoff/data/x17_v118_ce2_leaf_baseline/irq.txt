@@ -1,0 +1,6 @@
+remote> hw nvidia.irq.ce2_arm
+[nvidia.irq.ce2_arm] phase=route gsp_stall=155 ce2_nonstall=7
+[nvidia.irq.ce2_arm] phase=preflight top=0x0 falcon=0x40 riscv_mask=0x1049042 enabled=0x40
+  pci_mask_request=ok pci_pending=0x0
+[nvidia.irq.ce2_arm] phase=preflight leaves_0_3=0x0,0x0,0x0,0x0
+[nvidia.irq.ce2_arm] phase=preflight leaves_4_7=0x8000000,0x1ee,0x4,0x0
