@@ -11,7 +11,8 @@ use super::{vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
 use super::copy_status;
 
 #[cfg(feature = "diagnostic-vram-roundtrip")]
-use sex_gpu_nv::{display_vram::DisplayVram, memory_list::{self, RegisteredCopyPage, RegisteredCopyVram}};
+use sex_gpu_nv::{copy_dma::CopyPayload, display_vram::DisplayVram,
+    memory_list::{self, RegisteredCopyPage, RegisteredCopyVram}};
 
 const COPY_TIMEOUT_MS: u64 = 2_000;
 #[cfg(feature = "diagnostic-vram-roundtrip")]
@@ -63,6 +64,8 @@ const EPOCH_PASSES: u16 = 4;
 
 #[cfg(feature = "diagnostic-vram-roundtrip")]
 const VRAM_SEEDS: [u8; 2] = [0xb7, 0x48];
+#[cfg(feature = "diagnostic-vram-roundtrip-long")]
+const VRAM_LONG_BYTES: usize = sex_gpu_nv::copy_dma::MAX_COPY_BYTES;
 
 pub(super) enum BatchOutcome {
     Complete,
@@ -276,6 +279,12 @@ fn run_pass<'dma>(
         copy_object: 0x0000_7777 + u32::from(ordinal),
         method_bytes, window: 0x0040_0000 + u64::from(ordinal) * sex_gpu_nv::copy_vm::WINDOW_BYTES,
     };
+    // The fresh two-pass VRAM batch must retire the 64-byte golden pass
+    // before it can use the second page, channel, and payload.
+    #[cfg(feature = "diagnostic-vram-roundtrip-long")]
+    let bytes = if ordinal == 1 { VRAM_LONG_BYTES } else { COPY_BYTES };
+    #[cfg(not(feature = "diagnostic-vram-roundtrip-long"))]
+    let bytes = COPY_BYTES;
     check_events(session, bar0, clock)?;
     log!("{} prepare pass={} ce={} runlist={} chid={} seed={:#x} runqueue=0 method_bytes={} tail_bytes={}",
         LABEL, ordinal, route.index, route.runlist, chid, seed, method_bytes, tail.len());
@@ -287,7 +296,8 @@ fn run_pass<'dma>(
     #[cfg(feature = "diagnostic-vram-roundtrip")]
     let prepared = {
         log!("{} bounce pass={} addr={:#x}", LABEL, ordinal, page.extent().addr);
-        unsafe { copy_probe::prepare_coherent_vram_seeded(session, bar0, clock, config, tail, seed, page) }
+        let payload = CopyPayload::new(bytes, seed).ok_or(Error::Gsp("invalid VRAM copy payload length"))?;
+        unsafe { copy_probe::prepare_coherent_vram_payload(session, bar0, clock, config, tail, payload, page) }
     };
     let (mut prepared, unused) = prepared
         .map_err(|failure| {
@@ -320,7 +330,7 @@ fn run_pass<'dma>(
     log!("{} pbdma_after={:?}", LABEL, route.ga104_pbdma_readbacks(bar0, chip, chid));
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Verify);
-    log!("{} submitted ce={} chid={} entries=1 bytes={}", LABEL, route.index, chid, COPY_BYTES);
+    log!("{} submitted ce={} chid={} entries=1 bytes={}", LABEL, route.index, chid, bytes);
     let start = sex_pdx::get_ticks();
     loop {
         clock.check()?;
@@ -345,7 +355,7 @@ fn run_pass<'dma>(
     }
     clock.check()?;
     log!("{} fence gp_get=1 gp_put=1 value={:#x} bytes={} guards=verified",
-        LABEL, copy_probe::FENCE_TOKEN, COPY_BYTES);
+        LABEL, copy_probe::FENCE_TOKEN, bytes);
     log!("{} terminal_sys_fence value={:#x}", LABEL, copy_probe::TERMINAL_FENCE_TOKEN);
     report_pcie("before_stop");
     #[cfg(feature = "diagnostic-sysmem-sweep")]
@@ -382,7 +392,7 @@ fn run_pass<'dma>(
     }
     report_pcie("after_quiet");
     #[cfg(feature = "diagnostic-vram-roundtrip")]
-    log!("{} pass_complete pass={} chid={} seed={:#x} bytes={}", LABEL, ordinal, chid, seed, COPY_BYTES);
+    log!("{} pass_complete pass={} chid={} seed={:#x} bytes={}", LABEL, ordinal, chid, seed, bytes);
     Ok(unused)
 }
 
