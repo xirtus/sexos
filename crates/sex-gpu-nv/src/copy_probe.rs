@@ -4,7 +4,7 @@
 use core::{mem::ManuallyDrop, sync::atomic::{fence, Ordering}};
 use sex_satin::{push, ring::{Channel, Ring, USERD_GP_GET, USERD_GP_PUT}};
 use crate::{channel::{CopyChannel, HostChannelReservation}, channel_lifecycle::{CloseReceipt, CopyLifecycle},
-            copy_dma::{Page, SmokeDma, Verification, COPY_BYTES}, copy_userd::CopyUserd,
+            copy_dma::{CopyPayload, Page, SmokeDma, Verification}, copy_userd::CopyUserd,
             copy_vm::{self, Mapping, PAGE_BYTES, TABLE_PAGES}, display_vram::CopyVramReservation,
             external_vas::{ExternalVas, TeardownReceipt}, pramin, pte, rm::Session,
             memory_list::RegisteredCopyPage, tlb, Clock, Dma, Error, Mmio};
@@ -307,7 +307,7 @@ pub unsafe fn prepare_coherent_seeded<'a>(
     session: &mut Session<'_, '_>, io: &mut impl Mmio, clock: &mut impl Clock,
     config: CoherentConfig, tail: Dma<'a>, seed: u8,
 ) -> Result<(Prepared<'a>, Dma<'a>), Failure> {
-    unsafe { prepare_coherent_inner(session, io, clock, config, tail, seed, None) }
+    unsafe { prepare_coherent_inner(session, io, clock, config, tail, CopyPayload::seeded(seed), None) }
 }
 
 /// Prepare coherent sysmem copy backing and one GPU-local bounce page reserved by the host and registered with RM.
@@ -323,12 +323,23 @@ pub unsafe fn prepare_coherent_vram_seeded<'a>(
     session: &mut Session<'_, '_>, io: &mut impl Mmio, clock: &mut impl Clock,
     config: CoherentConfig, tail: Dma<'a>, seed: u8, page: RegisteredCopyPage,
 ) -> Result<(Prepared<'a>, Dma<'a>), Failure> {
-    unsafe { prepare_coherent_inner(session, io, clock, config, tail, seed, Some(page)) }
+    unsafe { prepare_coherent_vram_payload(session, io, clock, config, tail, CopyPayload::seeded(seed), page) }
+}
+
+/// Prepare a seeded VRAM round trip with a checked single-page transfer size.
+///
+/// # Safety
+/// The ownership and pinning requirements of [`prepare_coherent_vram_seeded`] apply.
+pub unsafe fn prepare_coherent_vram_payload<'a>(
+    session: &mut Session<'_, '_>, io: &mut impl Mmio, clock: &mut impl Clock,
+    config: CoherentConfig, tail: Dma<'a>, payload: CopyPayload, page: RegisteredCopyPage,
+) -> Result<(Prepared<'a>, Dma<'a>), Failure> {
+    unsafe { prepare_coherent_inner(session, io, clock, config, tail, payload, Some(page)) }
 }
 
 unsafe fn prepare_coherent_inner<'a>(
     session: &mut Session<'_, '_>, io: &mut impl Mmio, clock: &mut impl Clock,
-    config: CoherentConfig, tail: Dma<'a>, seed: u8,
+    config: CoherentConfig, tail: Dma<'a>, payload: CopyPayload,
     registered_page: Option<RegisteredCopyPage>,
 ) -> Result<(Prepared<'a>, Dma<'a>), Failure> {
     let failure = |stage| move |error| Failure { stage, error };
@@ -345,7 +356,7 @@ unsafe fn prepare_coherent_inner<'a>(
     } else {
         None
     };
-    let (dma, tail) = SmokeDma::reserve_seeded(tail, config.method_bytes, config.window, seed)
+    let (dma, tail) = SmokeDma::reserve_payload(tail, config.method_bytes, config.window, payload)
         .map_err(failure(Stage::Layout))?;
     let dma = ManuallyDrop::new(dma);
     const TABLES_AND_INSTANCE: usize = (TABLE_PAGES + 1) * PAGE_BYTES;
@@ -460,12 +471,12 @@ unsafe fn queue_copy<M: Mmio>(
         .inc(push::SUBC_COPY, push::method::SET_OBJECT, &[push::AMPERE_DMA_COPY_B])
         .map_err(|_| Error::Gsp("copy object binding packet invalid"))?;
     let words = if let Some(bounce) = bounce {
-        let methods = push::copy_roundtrip(source, bounce, destination, COPY_BYTES as u32, fence_addr, FENCE_TOKEN)
+        let methods = push::copy_roundtrip(source, bounce, destination, dma.transfer_bytes(), fence_addr, FENCE_TOKEN)
             .ok_or(invalid)?;
         packet[2..2 + methods.len()].copy_from_slice(&methods);
         2 + methods.len()
     } else {
-        let methods = push::copy_linear(source, destination, COPY_BYTES as u32, fence_addr, FENCE_TOKEN)
+        let methods = push::copy_linear(source, destination, dma.transfer_bytes(), fence_addr, FENCE_TOKEN)
             .ok_or(invalid)?;
         packet[2..2 + methods.len()].copy_from_slice(&methods);
         2 + methods.len()

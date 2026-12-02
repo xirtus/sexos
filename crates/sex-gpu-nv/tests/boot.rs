@@ -46,7 +46,7 @@ struct Sim {
     fail_step: usize,
     copy_dma: Option<u64>,
     coherent_copy: bool,
-    coherent_vram: Option<[[u8; 64]; 2]>,
+    coherent_vram: Option<[Vec<u8>; 2]>,
     exit_reply: Option<(u32, u32)>, // RPC status and subsequent mailbox value
 }
 
@@ -66,12 +66,13 @@ impl Sim {
         assert_eq!(r64(self.bus(bus + 0x3000, 8), 0), (count as u64) << 42 | u64::from(window + 0x4000));
         let packet = self.bus(bus + 0x4000, count * 4);
         let words = (0..count).map(|i| r32(packet, i * 4)).collect::<Vec<_>>();
+        let bytes = self.coherent_vram.as_ref().map_or(64, |vram| vram[pass as usize].len());
         if self.coherent_vram.is_some() {
             assert_eq!(words, [
                 0x20018000, 0xc7b5,
-                0x20048100, 0, window + 0x40, 0, window + 0x5000, 0x20018106, 64, 0x200180c0, 0x186,
+                0x20048100, 0, window + 0x40, 0, window + 0x5000, 0x20018106, bytes as u32, 0x200180c0, 0x186,
                 0x20038090, 0, window + 0x2000, 1,
-                0x20048100, 0, window + 0x5000, 0, window + 0x1040, 0x20018106, 64, 0x200180c0, 0x18e,
+                0x20048100, 0, window + 0x5000, 0, window + 0x1040, 0x20018106, bytes as u32, 0x200180c0, 0x18e,
                 0x20038090, 0, window + 0x2004, 2, 0x200180c0, 0x0400000c,
             ]);
         } else {
@@ -90,18 +91,18 @@ impl Sim {
         for (slot, flags) in [(0, 0xcd), (1, 0x8d), (2, 0x8d), (3, 0xcd), (4, 0xcd)] {
             assert_eq!(entry(0x7000, slot * 8), ((bus + slot * 0x1000) >> 4) | flags);
         }
-        let source: [u8; 64] = self.bus(bus + 64, 64).try_into().unwrap();
+        let source = self.bus(bus + 64, bytes).to_vec();
         let bounce_pte = entry(0x7000, 5 * 8);
         let copied = if let Some(vram) = &mut self.coherent_vram {
             assert!(self.objects.contains(&(0x8200_c001, 0x82)));
             assert_eq!(bounce_pte, 0x180081 + u64::from(pass) * 0x100, "local PTE points at the pass-owned VRAM page");
-            vram[pass as usize] = source;
-            vram[pass as usize]
+            vram[pass as usize].copy_from_slice(&source);
+            vram[pass as usize].clone()
         } else {
             assert_eq!(bounce_pte, 0, "no round-trip bounce mapping");
             source
         };
-        self.bus_mut(bus + 0x1040, 64).copy_from_slice(&copied);
+        self.bus_mut(bus + 0x1040, bytes).copy_from_slice(&copied);
         w32(self.bus_mut(userd + 0x88, 4), 0, 1);
         w32(self.bus_mut(bus + 0x2000, 4), 0, 1);
         self.notes.push("coherent copy completed".into());
@@ -2049,14 +2050,14 @@ fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
 
 #[test]
 fn runs_two_coherent_vram_round_trips_in_one_epoch() {
-    use sex_gpu_nv::{copy_dma::Verification, copy_probe, display_vram::DisplayVram, memory_list::{self, RegisteredCopyVram}};
+    use sex_gpu_nv::{copy_dma::{CopyPayload, Verification, MAX_COPY_BYTES}, copy_probe, display_vram::DisplayVram, memory_list::{self, RegisteredCopyVram}};
 
     for case in [0, 1, 2, 113] {
         let (result, _, _, _) = run_with_tail(0, false, Some(0), |sim, clock, memory, report, tail| {
             let base = tail.bus;
             sim.copy_dma = Some(base);
             sim.coherent_copy = true;
-            sim.coherent_vram = Some([[0xff; 64]; 2]);
+            sim.coherent_vram = Some([vec![0xff; 64], vec![0xff; MAX_COPY_BYTES]]);
             sim.fail_step = case;
             let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
             session.open_device(sim, clock).unwrap();
@@ -2078,8 +2079,8 @@ fn runs_two_coherent_vram_round_trips_in_one_epoch() {
             let chip = Chip::decode(report.boot0).unwrap();
             let mut host = unsafe { sex_gpu_nv::channel::HostCopyChannels::new() };
             let mut tail = tail;
-            let mut previous = [0; 64];
-            for (pass, seed) in [0xb7, 0x48].into_iter().enumerate() {
+            let mut previous = vec![0; 64];
+            for (pass, (seed, bytes)) in [(0xb7, 64), (0x48, MAX_COPY_BYTES)].into_iter().enumerate() {
                 let base = tail.bus;
                 sim.copy_dma = Some(base);
                 let chid = pass as u16 * 8;
@@ -2092,7 +2093,12 @@ fn runs_two_coherent_vram_round_trips_in_one_epoch() {
                 let page = registration.reserve_page().unwrap();
                 assert_eq!(page.extent().addr, 0x1800000 + pass as u64 * 4096);
                 let prepared = unsafe {
-                    copy_probe::prepare_coherent_vram_seeded(&mut session, sim, clock, config, tail, seed, page)
+                    if pass == 0 {
+                        copy_probe::prepare_coherent_vram_seeded(&mut session, sim, clock, config, tail, seed, page)
+                    } else {
+                        let payload = CopyPayload::new(bytes, seed).unwrap();
+                        copy_probe::prepare_coherent_vram_payload(&mut session, sim, clock, config, tail, payload, page)
+                    }
                 };
                 if case == 113 {
                     assert!(matches!(prepared, Err(copy_probe::Failure { stage: copy_probe::Stage::Channel, .. })));
@@ -2103,23 +2109,32 @@ fn runs_two_coherent_vram_round_trips_in_one_epoch() {
                 assert_eq!(unused.bus, base + 0xe000);
                 assert_eq!(prepared.diagnostic_r535_doorbell(route.runlist, chid), Ok(0x10000 + u32::from(chid)));
                 let probe = unsafe { prepared.publish(&mut session, sim, clock) }.unwrap();
-                let copied: [u8; 64] = sim.bus(base + 64, 64).try_into().unwrap();
-                assert_eq!(sim.coherent_vram.unwrap()[pass], copied);
-                assert_eq!(sim.coherent_vram.unwrap()[1 - pass], if pass == 0 { [0xff; 64] } else { previous });
+                let copied = sim.bus(base + 64, bytes).to_vec();
+                let vram = sim.coherent_vram.as_ref().unwrap();
+                assert_eq!(vram[pass], copied);
+                if pass == 0 {
+                    assert!(vram[1].iter().all(|byte| *byte == 0xff));
+                } else {
+                    assert_eq!(vram[0], previous);
+                }
                 assert_eq!(probe.completion(&mut session, sim, clock), Ok(Verification::Pending));
                 w32(sim.bus_mut(base + 0x2004, 4), 0, 2);
                 if pass != 0 {
-                    assert_ne!(copied, previous);
+                    assert_ne!(&copied[..previous.len()], previous);
                     sim.bus_mut(base + 0x1040, 64).copy_from_slice(&previous);
                     assert_eq!(probe.completion(&mut session, sim, clock), Ok(Verification::DataMismatch));
-                    sim.bus_mut(base + 0x1040, 64).copy_from_slice(&copied);
+                    sim.bus_mut(base + 0x1040, 64).copy_from_slice(&copied[..64]);
                 }
+                let guard = base + 0x1040 + bytes as u64;
+                sim.bus_mut(guard, 1)[0] ^= 1;
+                assert_eq!(probe.completion(&mut session, sim, clock), Ok(Verification::GuardChanged));
+                sim.bus_mut(guard, 1)[0] ^= 1;
                 assert_eq!(probe.completion(&mut session, sim, clock), Ok(Verification::Complete));
                 let retired = unsafe { probe.request_completed_retirement(&mut session, sim, clock) }.unwrap();
                 assert!(matches!(retired.channel_close.channel, rm::FreeReply::Object { object, .. }
                     if object == 0xf1f00000 + u32::from(chid)));
                 assert!(sim.objects.contains(&(0x90fe0002, 0x90f1)));
-                assert_eq!(sim.bus(base + 0x1040, 64), &copied);
+                assert_eq!(sim.bus(base + 0x1040, bytes), &copied);
                 previous = copied;
                 tail = unused;
             }
