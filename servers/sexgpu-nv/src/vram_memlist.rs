@@ -5,7 +5,7 @@
 
 use sex_gpu_nv::{
     boot::Report, chip::Chip,
-    display_vram::{CopyVramReservation, DisplayVram, HostVramEpoch},
+    display_vram::{qualify_boot_copy_pool, CopyVramReservation, DisplayVram, HostVramEpoch},
     rm::{Session, StaticInfo}, Error,
 };
 use sex_pdx::serial_record as log;
@@ -126,21 +126,31 @@ pub(super) unsafe fn reserve(
     report: &Report, chip: Chip, info: &StaticInfo, framebuffer_disjoint: Option<bool>,
     owner: &mut DisplayVram,
 ) -> Result<CopyVramReservation, Error> {
+    if sex_pdx::crash_log::self_epoch() != Ok(1) {
+        return Err(Error::Gsp("boot VRAM reservation requires the initial driver epoch"));
+    }
+    let host_pool = qualify_boot_copy_pool(info, report)?;
     let display = session.display_static_info(bar0, clock, info)?;
     let heads = session.ga104_head_modes(bar0, clock, chip, info, &display)?;
     check_events(session, bar0, clock)?;
     log!("{} reservation_preflight boot_framebuffers_disjoint={:?} ip={:#x} present={:#x} sleep={:#x} snooze={:#x} awake={:#x}",
         LABEL, framebuffer_disjoint, heads.ip_version, heads.present, heads.sleep, heads.snooze, heads.awake);
 
-    // BOOT grants this GPU to PD 53 instead of Display (nvidia_gpu.rs:5-8).
-    // This feature enters immediately after native boot and RM's read-only
-    // inventory/open_device path; no copy or display allocation branch runs.
-    // Firmware-owned extents are excluded by HostVramEpoch's report checks.
-    // Therefore the fresh SexOS host allocation inventory is explicitly empty.
-    let inherited = [];
-    // SAFETY: one-shot branch under the sole BOOT GPU lease; no other host
-    // VRAM allocator has run in this generation. Keep `owner` through park().
-    unsafe {
-        HostVramEpoch::establish(owner, info, report, framebuffer_disjoint, heads, &inherited)?
-    }.reserve_copy_batch()
+    // The complete R535 partition identifies the host-managed region and
+    // excludes firmware carveouts, including both BAR roots. BOOT grants the
+    // initial NVIDIA lease to PD 53 instead of Display. The complete Limine
+    // framebuffer inventory is disjoint and every present NVIDIA head is
+    // asleep. This service has made no host VRAM allocations at this point.
+    // SAFETY: each caller independently qualifies the original lease and
+    // keeps this sole host allocator alive through park().
+    let reservation = unsafe {
+        HostVramEpoch::establish(owner, info, report, framebuffer_disjoint, heads, &[])?
+    }.reserve_copy_batch()?;
+    let extent = reservation.extent();
+    if extent.addr < host_pool.addr || extent.end() > host_pool.end() {
+        return Err(Error::Gsp("copy reservation lies outside the boot VRAM host region"));
+    }
+    log!("{} host_pool addr={:#x} bytes={:#x} bar_roots=reserved driver_epoch=1",
+        LABEL, host_pool.addr, host_pool.size);
+    Ok(reservation)
 }

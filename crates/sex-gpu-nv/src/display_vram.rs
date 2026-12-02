@@ -177,6 +177,52 @@ impl CopyVramReservation {
     pub fn extent(&self) -> Range { self.extent }
 }
 
+/// Qualify the firmware partition for the boot-only host-copy allocator.
+/// NVIDIA R535's FB region control defines reserved bytes as the amount a
+/// host allocator must leave to RM. Nouveau R535 imports unreserved,
+/// unprotected, ISO/compressed regions into its VRAM allocator. This
+/// diagnostic requires a complete partition with one such host region and
+/// fully reserved carveouts. The caller separately proves exclusive BOOT
+/// custody and the absence of inherited scanout.
+pub fn qualify_boot_copy_pool(info: &StaticInfo, report: &Report) -> Result<Range, Error> {
+    const PAGE: u64 = crate::copy_vm::PAGE_BYTES as u64;
+    let firmware = FirmwareVramExclusions::from_reports(info, report)?;
+    let mut next = 0;
+    let mut host = None;
+    let mut bar1_reserved = false;
+    let mut bar2_reserved = false;
+    let bar2 = info.bar2_pde_base;
+    if firmware.bar1_root.addr == 0 || bar2 == 0 || bar2 == firmware.bar1_root.addr
+        || bar2 % PAGE != 0 || !bar2.checked_add(PAGE).is_some_and(|end| end <= info.fb_length)
+    {
+        return Err(Error::Gsp("invalid boot VRAM BAR roots"));
+    }
+    for region in info.regions() {
+        let end = region.limit + 1; // StaticInfo rejects inclusive-end overflow.
+        let size = end - region.base;
+        if region.base != next || region.base % PAGE != 0 || end % PAGE != 0 || end > info.fb_length {
+            return Err(Error::Gsp("incomplete boot VRAM partition"));
+        }
+        next = end;
+        if region.display_heap_eligible() {
+            if host.is_some() || region.base == 0 || size < COPY_BATCH_BYTES || end > firmware.ceiling {
+                return Err(Error::Gsp("ambiguous boot VRAM host region"));
+            }
+            host = Some(Range { addr: region.base, size });
+        } else {
+            if region.reserved != size {
+                return Err(Error::Gsp("incomplete boot VRAM carveout"));
+            }
+            bar1_reserved |= region.base <= firmware.bar1_root.addr && firmware.bar1_root.end() <= end;
+            bar2_reserved |= region.base <= bar2 && bar2 + PAGE <= end;
+        }
+    }
+    if next != info.fb_length || !bar1_reserved || !bar2_reserved {
+        return Err(Error::Gsp("boot VRAM partition lacks reserved BAR roots"));
+    }
+    host.ok_or(Error::Gsp("missing boot VRAM host region"))
+}
+
 /// One host allocator lease for a fresh GA104/R535 GPU generation. The
 /// reservation lives in `DisplayVram`, so dropping this borrow cannot free it.
 pub struct HostVramEpoch<'a> {

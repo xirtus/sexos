@@ -541,3 +541,65 @@ fn copy_pool_preflight_reads_only_the_current_pramin_selector_and_gpu_identity()
     assert_eq!(observe_headless_copy_pool(&mut dev, &info, &report, Some(true), heads, false),
                Err(Error::Gsp("unverified GA104 PRAMIN device")));
 }
+
+#[test]
+fn boot_copy_pool_requires_the_complete_x17_partition() {
+    use sex_gpu_nv::{
+        boot::Report, display_vram::{qualify_boot_copy_pool, DisplayVram, HostVramEpoch},
+        head_state::HeadModes, layout::{FbLayout, Range},
+    };
+
+    let fb = 8u64 << 30;
+    let partition = [
+        (0, 0x207ffff, 0x2080000, false, false),
+        (0x2080000, 0x1f28dffff, 0, true, false),
+        (0x1f28e0000, 0x1f598ffff, 0x30b0000, true, false),
+        (0x1f5990000, 0x1f59fffff, 0x70000, false, false),
+        (0x1f5a00000, 0x1ffffffff, 0xa600000, false, false),
+    ];
+    let encode = |regions: &[_], bar1: u64, bar2: u64| {
+        let mut bytes = reply(regions);
+        bytes[848 + 48 + 28] = 1;
+        bytes[848 + 2 * 48 + 28] = 1;
+        bytes[1752..1760].copy_from_slice(&fb.to_le_bytes());
+        bytes[2088..2096].copy_from_slice(&bar1.to_le_bytes());
+        bytes[2096..2104].copy_from_slice(&bar2.to_le_bytes());
+        StaticInfo::parse(&bytes).unwrap()
+    };
+    let bar1 = 0x1f44a6000;
+    let bar2 = 0x1f5993000;
+    let report = Report {
+        chipset: 0x174, fb_size: fb, init_done: true, vga_workspace_raw: Some(1),
+        layout: FbLayout::compute(fb, Some(1), 1 << 20, 36 << 20).unwrap(),
+        ..Report::default()
+    };
+    let info = encode(&partition, bar1, bar2);
+    assert_eq!(qualify_boot_copy_pool(&info, &report),
+        Ok(Range { addr: 0x2080000, size: 0x1f28e0000 - 0x2080000 }));
+    let heads = HeadModes { ip_version: 0x04010000, present: 15, sleep: 15, snooze: 0, awake: 0 };
+    let mut owner = DisplayVram::default();
+    let mut epoch = unsafe { HostVramEpoch::establish(&mut owner, &info, &report, Some(true), heads, &[]) }.unwrap();
+    assert_eq!(epoch.reserve_copy_batch().unwrap().extent(),
+        Range { addr: 0x2080000, size: 0x8000 });
+
+    let mut missing_page = partition;
+    missing_page[1].0 += 4096;
+    let mut partial_carveout = partition;
+    partial_carveout[0].2 -= 4096;
+    let mut second_host_region = partition;
+    second_host_region[2].2 = 0;
+    for bad in [
+        encode(&missing_page, bar1, bar2),
+        encode(&partial_carveout, bar1, bar2),
+        encode(&second_host_region, bar1, bar2),
+        encode(&partition[..4], bar1, bar2),
+        encode(&partition, 0x2080000, bar2),
+        encode(&partition, bar1, 0x2080000),
+        encode(&partition, bar1, bar1),
+        encode(&partition, bar1, 0),
+    ] {
+        assert!(qualify_boot_copy_pool(&bad, &report).is_err());
+    }
+    let vga_inside = Report { vga_workspace_raw: Some(0x20908), ..report };
+    assert!(qualify_boot_copy_pool(&info, &vga_inside).is_err());
+}
