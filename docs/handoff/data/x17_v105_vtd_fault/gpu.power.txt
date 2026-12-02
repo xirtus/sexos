@@ -1,0 +1,8 @@
+[gpu.power] at=00:02.0 action=keep reason=integrated
+[gpu.power] at=01:00.0 name="GeForce RTX 3070 Laptop" action=off state=d3hot acpi=pending
+[gpu.power] at=01:00.0 name="GeForce RTX 3070 Laptop" action=off state=d3cold
+  gpu_node=\_SB_.PC00.PEG1.PEGP port=00:01.0 port_node=\_SB_.PC00.PEG1 resources_off=1
+  config_gone=1 steps: \_SB_.PC00.PEG1.PEGP._PS3 \_SB_.PC00.PEG1._PS3 \_SB_.PC00.PEG1.PG00._OFF
+[tether.app] [console] hw gpu.power
+[tether.app] [console] hw gpu.power
+5 of 5 lines from 539 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.

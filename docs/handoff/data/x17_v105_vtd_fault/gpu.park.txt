@@ -1,0 +1,10 @@
+[gpu.park] pc00_ini=ok reason=none
+[gpu.park] \_SB_.PC00.PEG1.PEGP._PS3 result=ok refused=0
+[gpu.park] \_SB_.PC00.PEG1._PS3 result=ok refused=0
+[gpu.park] resource=\_SB_.PC00.PEG1.PG00 sta_before=1 call_off=1
+[gpu.park] tdgc=0 dgcx=0 osys=Some(2018) p1gp=Some(1) hgst=Some(1)
+[gpu.park] \_SB_.PC00.PEG1.PG00._OFF result=ok refused=0
+[gpu.park] resource=\_SB_.PC00.PEG1.PG00 sta_after=0
+[tether.app] [console] hw gpu.park
+[tether.app] [console] hw gpu.park
+9 of 9 lines from 555 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.
