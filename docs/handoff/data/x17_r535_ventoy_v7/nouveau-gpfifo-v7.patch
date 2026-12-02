@@ -1,0 +1,233 @@
+diff --git a/drivers/gpu/drm/nouveau/nouveau_dma.c b/drivers/gpu/drm/nouveau/nouveau_dma.c
+--- a/drivers/gpu/drm/nouveau/nouveau_dma.c
++++ b/drivers/gpu/drm/nouveau/nouveau_dma.c
+@@ -29,6 +29,154 @@
+ #include "nouveau_vmm.h"
+ 
+ #include <nvif/user.h>
++#include <linux/debugfs.h>
++#include <linux/fs.h>
++#include <linux/ktime.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/uaccess.h>
++
++#define R535_GPFIFO_V7_MAX 256
++struct r535_gpfifo_v7_header {
++	char magic[8];
++	__le32 version, epoch, count, dropped, record_size;
++} __packed;
++struct r535_gpfifo_v7_record {
++	__le64 time_ns, push_va;
++	__le32 epoch, push_bytes, runlist, chid, token, ring_index;
++	__le32 entry_lo, entry_hi, gp_get_before, gp_get_after, gp_put_after, flags;
++} __packed;
++static_assert(sizeof(struct r535_gpfifo_v7_header) == 28);
++static_assert(sizeof(struct r535_gpfifo_v7_record) == 64);
++static bool r535_gpfifo_capture;
++module_param_named(r535_gpfifo_capture, r535_gpfifo_capture, bool, 0400);
++MODULE_PARM_DESC(r535_gpfifo_capture, "Opt-in bounded x17 GPFIFO readback capture");
++static bool r535_gpfifo_armed;
++static u32 r535_gpfifo_epoch;
++static DEFINE_SPINLOCK(r535_gpfifo_lock);
++static struct dentry *r535_gpfifo_data, *r535_gpfifo_arm;
++static struct r535_gpfifo_v7_header r535_gpfifo_header = {
++	.magic = "R535GPF7", .version = cpu_to_le32(1),
++	.record_size = cpu_to_le32(sizeof(struct r535_gpfifo_v7_record)),
++};
++static struct r535_gpfifo_v7_record r535_gpfifo_records[R535_GPFIFO_V7_MAX];
++
++static void
++r535_gpfifo_record(const struct r535_gpfifo_v7_record *record)
++{
++	unsigned long irqflags;
++	u32 count;
++
++	spin_lock_irqsave(&r535_gpfifo_lock, irqflags);
++	if (le32_to_cpu(record->epoch) != r535_gpfifo_epoch) {
++		r535_gpfifo_header.dropped =
++			cpu_to_le32(le32_to_cpu(r535_gpfifo_header.dropped) + 1);
++		spin_unlock_irqrestore(&r535_gpfifo_lock, irqflags);
++		return;
++	}
++	count = le32_to_cpu(r535_gpfifo_header.count);
++	if (count < R535_GPFIFO_V7_MAX) {
++		r535_gpfifo_records[count] = *record;
++		r535_gpfifo_header.count = cpu_to_le32(count + 1);
++	} else {
++		r535_gpfifo_header.dropped =
++			cpu_to_le32(le32_to_cpu(r535_gpfifo_header.dropped) + 1);
++	}
++	spin_unlock_irqrestore(&r535_gpfifo_lock, irqflags);
++}
++
++static int
++r535_gpfifo_open(struct inode *inode, struct file *file)
++{
++	struct r535_gpfifo_v7_header *snapshot;
++	unsigned long irqflags;
++	size_t size = sizeof(r535_gpfifo_header) + sizeof(r535_gpfifo_records);
++
++	snapshot = kvmalloc(size, GFP_KERNEL);
++	if (!snapshot)
++		return -ENOMEM;
++	spin_lock_irqsave(&r535_gpfifo_lock, irqflags);
++	memcpy(snapshot, &r535_gpfifo_header, sizeof(r535_gpfifo_header));
++	memcpy((u8 *)snapshot + sizeof(*snapshot), r535_gpfifo_records,
++	       le32_to_cpu(r535_gpfifo_header.count) * sizeof(r535_gpfifo_records[0]));
++	spin_unlock_irqrestore(&r535_gpfifo_lock, irqflags);
++	file->private_data = snapshot;
++	return 0;
++}
++
++static ssize_t
++r535_gpfifo_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
++{
++	struct r535_gpfifo_v7_header *snapshot = file->private_data;
++	size_t size = sizeof(*snapshot) + le32_to_cpu(snapshot->count) *
++						 sizeof(r535_gpfifo_records[0]);
++	return simple_read_from_buffer(buf, count, pos, snapshot, size);
++}
++
++static int
++r535_gpfifo_release(struct inode *inode, struct file *file)
++{
++	kvfree(file->private_data);
++	return 0;
++}
++
++static ssize_t
++r535_gpfifo_arm_write(struct file *file, const char __user *buf,
++		      size_t count, loff_t *pos)
++{
++	char command[2];
++	unsigned long irqflags;
++
++	if (!count || count > sizeof(command) ||
++	    copy_from_user(command, buf, count) ||
++	    (count == 2 && command[1] != '\n') ||
++	    (command[0] != '0' && command[0] != '1'))
++		return -EINVAL;
++	spin_lock_irqsave(&r535_gpfifo_lock, irqflags);
++	WRITE_ONCE(r535_gpfifo_armed, false);
++	if (command[0] == '1') {
++		r535_gpfifo_epoch++;
++		r535_gpfifo_header.epoch = cpu_to_le32(r535_gpfifo_epoch);
++		r535_gpfifo_header.count = 0;
++		r535_gpfifo_header.dropped = 0;
++		WRITE_ONCE(r535_gpfifo_armed, true);
++	}
++	spin_unlock_irqrestore(&r535_gpfifo_lock, irqflags);
++	return count;
++}
++
++static const struct file_operations r535_gpfifo_data_fops = {
++	.owner = THIS_MODULE, .open = r535_gpfifo_open,
++	.read = r535_gpfifo_read, .release = r535_gpfifo_release,
++};
++static const struct file_operations r535_gpfifo_arm_fops = {
++	.owner = THIS_MODULE, .write = r535_gpfifo_arm_write,
++};
++
++void
++nouveau_r535_gpfifo_capture_init(void)
++{
++	if (!r535_gpfifo_capture)
++		return;
++	r535_gpfifo_data = debugfs_create_file("nouveau_r535_gpfifo_v7", 0400,
++						NULL, NULL, &r535_gpfifo_data_fops);
++	if (IS_ERR(r535_gpfifo_data))
++		r535_gpfifo_data = NULL;
++	if (!r535_gpfifo_data)
++		return;
++	r535_gpfifo_arm = debugfs_create_file("nouveau_r535_gpfifo_arm_v7", 0200,
++						NULL, NULL, &r535_gpfifo_arm_fops);
++	if (IS_ERR(r535_gpfifo_arm))
++		r535_gpfifo_arm = NULL;
++}
++
++void
++nouveau_r535_gpfifo_capture_fini(void)
++{
++	debugfs_remove(r535_gpfifo_arm);
++	debugfs_remove(r535_gpfifo_data);
++}
+ 
+ /* Fetch and adjust GPU GET pointer
+  *
+@@ -75,6 +223,10 @@
+ 	struct nvif_user *user = &chan->cli->drm->client.device.user;
+ 	struct nouveau_bo *pb = chan->push.buffer;
+ 	int ip = (chan->dma.ib_put * 2) + chan->dma.ib_base;
++	bool capture = READ_ONCE(r535_gpfifo_armed);
++	u32 epoch = capture ? READ_ONCE(r535_gpfifo_epoch) : 0;
++	u32 gp_get_before = capture ? nvif_rd32(chan->userd, 0x88) : 0;
++	u32 ring_index = chan->dma.ib_put;
+ 
+ 	BUG_ON(chan->dma.ib_free < 1);
+ 	WARN_ON(length > NV50_DMA_PUSH_MAX_LENGTH);
+@@ -92,6 +244,26 @@
+ 	nvif_wr32(chan->userd, 0x8c, chan->dma.ib_put);
+ 	if (user->func && user->func->doorbell)
+ 		user->func->doorbell(user, chan->token);
++	if (capture) {
++		struct r535_gpfifo_v7_record record = {
++			.time_ns = cpu_to_le64(ktime_get_ns()),
++			.push_va = cpu_to_le64(offset),
++			.epoch = cpu_to_le32(epoch),
++			.push_bytes = cpu_to_le32(length),
++			.runlist = cpu_to_le32(chan->runlist),
++			.chid = cpu_to_le32(chan->chid),
++			.token = cpu_to_le32(chan->token),
++			.ring_index = cpu_to_le32(ring_index),
++			.entry_lo = cpu_to_le32(nouveau_bo_rd32(pb, ip - 2)),
++			.entry_hi = cpu_to_le32(nouveau_bo_rd32(pb, ip - 1)),
++			.gp_get_before = cpu_to_le32(gp_get_before),
++			.gp_get_after = cpu_to_le32(nvif_rd32(chan->userd, 0x88)),
++			.gp_put_after = cpu_to_le32(nvif_rd32(chan->userd, 0x8c)),
++			.flags = cpu_to_le32((no_prefetch ? 1 : 0) |
++					((user->func && user->func->doorbell) ? 2 : 0)),
++		};
++		r535_gpfifo_record(&record);
++	}
+ 	chan->dma.ib_free--;
+ }
+ 
+diff --git a/drivers/gpu/drm/nouveau/nouveau_dma.h b/drivers/gpu/drm/nouveau/nouveau_dma.h
+--- a/drivers/gpu/drm/nouveau/nouveau_dma.h
++++ b/drivers/gpu/drm/nouveau/nouveau_dma.h
+@@ -33,6 +33,8 @@
+ int nouveau_dma_wait(struct nouveau_channel *, int slots, int size);
+ void nv50_dma_push(struct nouveau_channel *, u64 addr, u32 length,
+ 		   bool no_prefetch);
++void nouveau_r535_gpfifo_capture_init(void);
++void nouveau_r535_gpfifo_capture_fini(void);
+ 
+ /*
+  * There's a hw race condition where you can't jump to your PUT offset,
+diff --git a/drivers/gpu/drm/nouveau/nouveau_drm.c b/drivers/gpu/drm/nouveau/nouveau_drm.c
+--- a/drivers/gpu/drm/nouveau/nouveau_drm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_drm.c
+@@ -1450,9 +1450,12 @@
+ 
+ #ifdef CONFIG_PCI
+ 	nouveau_r535_boot_capture_init();
++	nouveau_r535_gpfifo_capture_init();
+ 	ret = pci_register_driver(&nouveau_drm_pci_driver);
+-	if (ret)
++	if (ret) {
++		nouveau_r535_gpfifo_capture_fini();
+ 		nouveau_r535_boot_capture_fini();
++	}
+ 	return ret;
+ #else
+ 	return 0;
+@@ -1467,6 +1470,7 @@
+ 
+ #ifdef CONFIG_PCI
+ 	pci_unregister_driver(&nouveau_drm_pci_driver);
++	nouveau_r535_gpfifo_capture_fini();
+ 	nouveau_r535_boot_capture_fini();
+ #endif
+ 	nouveau_backlight_dtor();
