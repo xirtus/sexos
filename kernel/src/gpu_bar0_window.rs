@@ -27,6 +27,17 @@ pub(crate) const GA104_BAR0_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB
 pub(crate) const PCI_COMMAND_MEM_SPACE: u16 = 0x0002;
 pub(crate) const PCI_COMMAND_BUS_MASTER: u16 = 0x0004;
 
+/// x86_64 4 KiB leaf PTE bits matching `kernel/src/boot_memory.rs::kernel_mmio`
+/// (`PRESENT | WRITABLE | NO_EXECUTE | NO_CACHE | WRITE_THROUGH`, `pkey = 0`, `USER = 0`, `PAT/PS = 0`).
+pub(crate) const PTE_PRESENT: u64 = 1 << 0;
+pub(crate) const PTE_USER: u64 = 1 << 2;
+pub(crate) const PTE_PWT: u64 = 1 << 3;
+pub(crate) const PTE_PCD: u64 = 1 << 4;
+pub(crate) const PTE_PAT_OR_PS: u64 = 1 << 7;
+pub(crate) const PTE_ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
+pub(crate) const PTE_PKEY_MASK: u64 = 0xf << 59;
+pub(crate) const PTE_NX: u64 = 1 << 63;
+
 /// The four 4 KiB page bases inside GA104 BAR0 required for postflight.
 pub(crate) const POSTFLIGHT_PAGE_OFFSETS: [u32; 4] = [
     0x0000_0000, // PMC_BOOT_0
@@ -75,6 +86,13 @@ pub(crate) enum Bar0WindowError {
     WrongBootDevice { bdf: u16, pci_id: u32 },
     InvalidBootBar0(u64),
     InvalidSupervisorVa { index: usize, va: u64 },
+    PteReadFailed { index: usize, va: u64 },
+    PteNotPresent { index: usize, pte: u64 },
+    PteUserAccessible { index: usize, pte: u64 },
+    PteExecutable { index: usize, pte: u64 },
+    PteNonZeroPkey { index: usize, pte: u64 },
+    PteWrongCacheAttr { index: usize, pte: u64 },
+    PteWrongPhysicalPage { index: usize, expected_pa: u64, observed_pa: u64 },
     GuardIdentityMismatch,
     Bar0Drifted { boot_bar0: u64, current_bar0: u64 },
     MemoryDecodeDisabled(u16),
@@ -90,6 +108,13 @@ impl Bar0WindowError {
             Self::WrongBootDevice { .. } => "wrong_boot_gpu_device",
             Self::InvalidBootBar0(_) => "invalid_boot_bar0",
             Self::InvalidSupervisorVa { .. } => "invalid_supervisor_bar0_va",
+            Self::PteReadFailed { .. } => "bar0_pte_read_failed",
+            Self::PteNotPresent { .. } => "bar0_pte_not_present",
+            Self::PteUserAccessible { .. } => "bar0_pte_user_accessible",
+            Self::PteExecutable { .. } => "bar0_pte_executable",
+            Self::PteNonZeroPkey { .. } => "bar0_pte_nonzero_pkey",
+            Self::PteWrongCacheAttr { .. } => "bar0_pte_wrong_cache_attr",
+            Self::PteWrongPhysicalPage { .. } => "bar0_pte_wrong_physical_page",
             Self::GuardIdentityMismatch => "bar0_guard_identity_mismatch",
             Self::Bar0Drifted { .. } => "bar0_physical_address_drifted",
             Self::MemoryDecodeDisabled(_) => "bar0_mem_decode_disabled",
@@ -131,8 +156,45 @@ pub(crate) fn plan_boot_bar0_pages(
     Ok(BootBar0Plan { bdf, pci_id, boot_bar0, physical_pages })
 }
 
+/// Verify a raw 64-bit x86_64 leaf PTE (as returned by `memory::manager::read_pte_flags`)
+/// maps `expected_pa` as a 4 KiB supervisor-only, non-executable, pkey-0, UC
+/// (`PCD=1, PWT=1, PAT/PS=0`) page matching `boot_memory::kernel_mmio`.
+pub(crate) fn verify_supervisor_uc_pte(
+    index: usize,
+    expected_pa: u64,
+    raw_pte: u64,
+) -> Result<(), Bar0WindowError> {
+    if raw_pte & PTE_PRESENT == 0 {
+        return Err(Bar0WindowError::PteNotPresent { index, pte: raw_pte });
+    }
+    if raw_pte & PTE_USER != 0 {
+        return Err(Bar0WindowError::PteUserAccessible { index, pte: raw_pte });
+    }
+    if raw_pte & PTE_NX == 0 {
+        return Err(Bar0WindowError::PteExecutable { index, pte: raw_pte });
+    }
+    if raw_pte & PTE_PKEY_MASK != 0 {
+        return Err(Bar0WindowError::PteNonZeroPkey { index, pte: raw_pte });
+    }
+    // Require PCD=1, PWT=1, and PAT/PS=0 (rejects WB, WT, WC/PAT, and 2 MiB/1 GiB huge pages).
+    let uc_bits = raw_pte & (PTE_PCD | PTE_PWT | PTE_PAT_OR_PS);
+    if uc_bits != (PTE_PCD | PTE_PWT) {
+        return Err(Bar0WindowError::PteWrongCacheAttr { index, pte: raw_pte });
+    }
+    let observed_pa = raw_pte & PTE_ADDR_MASK;
+    if observed_pa != expected_pa {
+        return Err(Bar0WindowError::PteWrongPhysicalPage {
+            index,
+            expected_pa,
+            observed_pa,
+        });
+    }
+    Ok(())
+}
+
 impl BootBar0Window {
-    /// Seal the 4 supervisor-only UC virtual page bases allocated at BOOT.
+    /// Seal the 4 supervisor-only UC virtual page bases allocated at BOOT
+    /// (mathematical plan only; does not inspect PTEs).
     pub(crate) fn seal(plan: BootBar0Plan, supervisor_vas: [u64; 4]) -> Result<Self, Bar0WindowError> {
         for (index, &va) in supervisor_vas.iter().enumerate() {
             if !is_canonical_high_half_page(va) || supervisor_vas[..index].contains(&va) {
@@ -145,6 +207,22 @@ impl BootBar0Window {
             boot_bar0: plan.boot_bar0,
             supervisor_vas,
         })
+    }
+
+    /// Seal the 4 supervisor VAs only after a read-only PTE lookup (e.g.
+    /// `memory::manager::read_pte_flags`) confirms every page maps its exact
+    /// planned physical BAR0 page with supervisor-only, NX, pkey-0, UC flags.
+    pub(crate) fn seal_verified(
+        plan: BootBar0Plan,
+        supervisor_vas: [u64; 4],
+        mut read_pte: impl FnMut(u64) -> Result<u64, &'static str>,
+    ) -> Result<Self, Bar0WindowError> {
+        let win = Self::seal(plan, supervisor_vas)?;
+        for (index, (&va, &pa)) in supervisor_vas.iter().zip(plan.physical_pages.iter()).enumerate() {
+            let raw_pte = read_pte(va).map_err(|_| Bar0WindowError::PteReadFailed { index, va })?;
+            verify_supervisor_uc_pte(index, pa, raw_pte)?;
+        }
+        Ok(win)
     }
 
     fn check_guard(&self, guard: RuntimePciGuard) -> Result<(), Bar0WindowError> {
@@ -299,5 +377,61 @@ mod tests {
             win.verify_post_read_guard(before, after_cmd),
             Err(Bar0WindowError::GuardChangedDuringReads { before, after: after_cmd })
         );
+    }
+
+    #[test]
+    fn seal_verified_checks_exact_physical_page_and_supervisor_uc_pte_attributes() {
+        let plan = plan_boot_bar0_pages(X17_GPU_BDF, X17_GPU_PCI_ID, X17_BAR0).unwrap();
+        let make_uc_pte = |pa: u64| pa | PTE_PRESENT | (1 << 1) | PTE_PWT | PTE_PCD | PTE_NX;
+
+        // Exact matching supervisor-only UC PTEs succeed
+        let ok_win = BootBar0Window::seal_verified(plan, SUP_VAS, |va| {
+            let idx = SUP_VAS.iter().position(|&v| v == va).unwrap();
+            Ok(make_uc_pte(plan.physical_pages[idx]))
+        });
+        assert!(ok_win.is_ok());
+
+        // Wrong physical page on page 3 (WPR2 page) is rejected
+        let wrong_pa = BootBar0Window::seal_verified(plan, SUP_VAS, |va| {
+            let idx = SUP_VAS.iter().position(|&v| v == va).unwrap();
+            let pa = if idx == 3 { plan.physical_pages[idx] + PAGE_BYTES } else { plan.physical_pages[idx] };
+            Ok(make_uc_pte(pa))
+        })
+        .unwrap_err();
+        assert_eq!(
+            wrong_pa,
+            Bar0WindowError::PteWrongPhysicalPage {
+                index: 3,
+                expected_pa: 0x831f_a000,
+                observed_pa: 0x831f_b000,
+            }
+        );
+        assert_eq!(wrong_pa.reason(), "bar0_pte_wrong_physical_page");
+
+        // Wrong cache attributes: WB (PCD=0, PWT=0) and PAT/huge-page (bit 7 = 1) rejected
+        for bad_flags in [PTE_PRESENT | PTE_NX, PTE_PRESENT | PTE_PWT | PTE_PCD | PTE_PAT_OR_PS | PTE_NX] {
+            let err = BootBar0Window::seal_verified(plan, SUP_VAS, |va| {
+                let idx = SUP_VAS.iter().position(|&v| v == va).unwrap();
+                Ok(plan.physical_pages[idx] | bad_flags)
+            })
+            .unwrap_err();
+            assert_eq!(err.reason(), "bar0_pte_wrong_cache_attr");
+        }
+
+        // User-accessible PTE rejected
+        let user_err = BootBar0Window::seal_verified(plan, SUP_VAS, |va| {
+            let idx = SUP_VAS.iter().position(|&v| v == va).unwrap();
+            Ok(make_uc_pte(plan.physical_pages[idx]) | PTE_USER)
+        })
+        .unwrap_err();
+        assert_eq!(user_err.reason(), "bar0_pte_user_accessible");
+
+        // Executable PTE (missing NX) rejected
+        let exec_err = BootBar0Window::seal_verified(plan, SUP_VAS, |va| {
+            let idx = SUP_VAS.iter().position(|&v| v == va).unwrap();
+            Ok(make_uc_pte(plan.physical_pages[idx]) & !PTE_NX)
+        })
+        .unwrap_err();
+        assert_eq!(exec_err.reason(), "bar0_pte_executable");
     }
 }

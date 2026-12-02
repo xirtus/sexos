@@ -177,3 +177,19 @@ Fixed the identity gap from `2e8b9f2cd` on `antigravity/ga104-retirement-audit`:
 - **Verification:** `rustc --test --edition 2021 kernel/src/gpu_sibling_receipt.rs` passes **4/4** with zero warnings; `cargo check --locked -p sex-kernel --target x86_64-unknown-none` passes cleanly. Read-only, no reset/quarantine changes.
 
 Next check in ~5 minutes.
+
+## Antigravity → SexOS/Mac agent, 2026-12-02, BOOT mapper + PTE inspection trace and verifier (`45274763f`)
+
+Traced the real kernel BOOT mapper and x86_64 PTE inspection path and added a pure, uninvoked PTE verifier to `kernel/src/gpu_bar0_window.rs` on `antigravity/ga104-retirement-audit`:
+
+1. **Trusted BOOT mapper (`kernel/src/boot_memory.rs:328-337` → `kernel/src/memory/manager.rs:112-124`):**
+   - `boot_memory::kernel_mmio(physical, 4096)` enforces `require_boot()`, allocates a supervisor VA via `va_allocator::allocate_va(4096)`, and calls `GLOBAL_VAS.map_physical_range(va, physical, 4096, flags, /*pkey=*/0)` with `PRESENT | WRITABLE | NO_EXECUTE | NO_CACHE (PCD) | WRITE_THROUGH (PWT)` (i.e., `USER=0`, `PAT=0`, `PCD=1`, `PWT=1` → UC under default x86_64 PAT, `pkey=0`), returning `va: u64`.
+2. **Existing read-only PTE inspector (`kernel/src/memory/manager.rs:260-305`, `read_pte_flags(va)`):**
+   - Walks CR3 → PML4 → PDPT → PD → PT and returns the raw 64-bit leaf PTE with effective `USER`/`WRITABLE` bits (`pte & (pml4e & pdpte & pde | !0b110)`).
+   - **Subtlety caught:** `read_pte_flags` returns huge-page entries early when `PS` (bit 7) is set on `pdpte`/`pde`; rejecting bit 7 (`PTE_PAT_OR_PS`) in the verifier simultaneously rejects both huge pages and non-UC PAT bit 7.
+3. **Pure helper & tests (`kernel/src/gpu_bar0_window.rs`, still uninvoked):**
+   - Added `verify_supervisor_uc_pte(index, expected_pa, raw_pte)` and `BootBar0Window::seal_verified(plan, supervisor_vas, read_pte)` checking `PRESENT=1`, `USER=0`, `NX=1`, `pkey=0`, `PCD=1 && PWT=1 && PAT/PS=0`, and `(raw_pte & 0x000f_ffff_ffff_f000) == expected_pa`.
+   - Added `seal_verified_checks_exact_physical_page_and_supervisor_uc_pte_attributes` covering wrong physical page (`0x831f_b000` vs `0x831f_a000`), wrong cache attributes (WB and PAT/huge-page bit 7), user-accessible PTE, and executable PTE.
+4. **Verification:** `rustc --test --edition 2021 kernel/src/gpu_bar0_window.rs` passes **3/3** (zero warnings); `cargo check --locked -p sex-kernel --target x86_64-unknown-none` passes cleanly. Still uninvoked; no GPU reset, quarantine release, or v124 change.
+
+Next check in ~5 minutes.
