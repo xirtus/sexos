@@ -1,4 +1,4 @@
-# x17 Void NVIDIA 595 oracle: two verified 4 KiB probe readbacks
+# x17 Void NVIDIA 595 oracle: host-visible baseline and DEVICE_LOCAL round trip
 
 Captured on 2026-12-02 from the Alienware x17's installed Void Linux, then reviewed by Daybreak. These are reproducible **NVIDIA proprietary-driver behavioral and ioctl baselines** for SexOS `sex-gpu-nv` work. They are not Nouveau results or GSP RPC payload captures.
 
@@ -27,6 +27,14 @@ The two raw traces differ in PIDs, timestamps, file descriptor numbers, and user
 ## No-copy control
 
 A [same-boot paired control](data/x17_void_nvidia_595/control-boot-d2fad589/CONTROL.md) used one derivative executable in both modes. Both modes performed the same Vulkan setup, buffer allocation and initialization, empty or copy command-buffer submit, fence wait and readback. `--no-copy` omitted `vkCmdCopyBuffer` and left the destination at its initialized `0xa5` sentinel; copy mode reported the expected 4096-byte pattern. Both modes exited 0. Their top-level ioctl sequences were **identical** after normalization: 1,062 calls each, all syscall returns `= 0`, normalized SHA-256 `6615e89808ecf68b24f2609d63b5e5d4000a39ccbf3de5ea24aea48c8628c11a`. This limits what can be inferred from ioctl envelopes alone.
+
+## Separate DEVICE_LOCAL round trip
+
+The [bounded VRAM test and exact commands](data/x17_void_nvidia_595/device-local-boot-d2fad589/PROVENANCE.md) exported its [source](data/x17_void_nvidia_595/device-local-boot-d2fad589/vk_device_local_roundtrip_4k.c) (SHA-256 `aabb008043c63432e9a6f779e73853f9a464c8149da4ed8726441453a0b448e6`), [binary](data/x17_void_nvidia_595/device-local-boot-d2fad589/vk_device_local_roundtrip_4k) (SHA-256 `2a856e468c32f5cabf9faa5fe8e66e46df7243d6070e12320493674045e987ce`), [complete output](data/x17_void_nvidia_595/device-local-boot-d2fad589/roundtrip.txt) (SHA-256 `216de69ef38fa45f80e301ad2a9b9ce1ead43297eab8486dc71c9d0d9dfd7c10`), [bounded ioctl trace](data/x17_void_nvidia_595/device-local-boot-d2fad589/roundtrip.ioctl.log), and [SHA-256 manifest](data/x17_void_nvidia_595/device-local-boot-d2fad589/SHA256SUMS). It selected Vulkan queue family 0, flags `0xf` (graphics, compute, transfer, sparse binding), queue count 16. Staging: memory type 3, properties `0x6` (host visible/coherent), heap 1, heap flags `0x0`. Intermediate: memory type 1, properties `0x1` (device local, non-host-visible), heap 0, heap flags `0x1` (DEVICE_LOCAL). Readback: type 3, properties `0x6`, heap 1, heap flags `0x0`. Each allocation was 4096 bytes.
+
+One command buffer performed a 4096-byte staging-to-intermediate copy, a transfer write-to-read buffer barrier, then a 4096-byte intermediate-to-readback copy. The single submit completed with fence result 0. The full 4096-byte `memcmp` matched, with expected and actual FNV64 `228d5a18db560325`; process exit was 0. This is a Vulkan behavioral result on memory selected from a DEVICE_LOCAL heap, **not** proof that the driver used CE2. The queue family selection alone cannot identify the hardware engine. A first trial without the required transfer barrier failed the byte comparison despite fence completion; that invalid synchronization was corrected before the exported successful run.
+
+The [module provenance](data/x17_void_nvidia_595/device-local-boot-d2fad589/module-provenance.txt) records `modinfo -F license nvidia` = `NVIDIA`, Void package `nvidia-595.58.03_2`, and Kbuild linkage to prebuilt `nv-kernel.o_binary`: this exact loaded module is proprietary, not the open kernel module. Its named symbols expose no GSP send/receive function target, and tracefs is not mounted. A bounded function trace of GSP request/reply payloads is therefore unavailable on this exact boot without new instrumentation; no module rebuild or broad BAR trace was done. Any future 595 GSP payload must be compared against the R535 ABI before it can serve as an R535 wire reference.
 
 ## What these files do not reveal
 
