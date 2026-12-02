@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-//! Host-testable cooperative retirement and A -> B -> A replacement admission gate.
+//! Host-only model of the cooperative retirement and A -> B -> A replacement
+//! admission gate.
 //!
 //! Models the exact sequence and quarantine invariants in
 //! `docs/handoff/X17_GA104_RETIREMENT_2026_12_01.md` plus source-backed checks
@@ -8,9 +9,11 @@
 //! v6.13 Nouveau (`nvkm/subdev/gsp/r535.c:1885-1924,2334-2389`,
 //! `nvkm/subdev/gsp/fwsec.c:315-334`).
 //!
-//! This module does not touch hardware or admit any live kernel swap on its own;
-//! it enforces monotonic stage ordering and sticky quarantine on any ambiguous,
-//! timed-out, or faulted transition.
+//! **Host-only boundary:** This module does not touch hardware, capture
+//! evidence, or authorize any live kernel swap on its own. Every expected
+//! handle, batch count, fence nonce, channel table, and flush-page word is
+//! bound up front in [`GenerationBaseline`], and [`ReplacementAdmission`] is
+//! opaque and consumable at most once.
 
 use crate::flush_page;
 use crate::rm::FreeReply;
@@ -21,6 +24,12 @@ pub const PCI_COMMAND_BUS_MASTER: u16 = 0x0004;
 /// Exact GSP suspension mailbox word checked by OpenRM 535.113.01
 /// `_kgspIsProcessorSuspended` (`kernel_gsp_tu102.c:941`).
 pub const GSP_MAILBOX0_SUSPENDED: u32 = 0x8000_0000;
+
+/// Maximum copy channels tracked per epoch in the fixed `#![no_std]` table.
+pub const MAX_CHANNELS: usize = 8;
+
+/// Maximum submitted batches tracked per epoch in the fixed bitmask.
+pub const MAX_BATCHES: u32 = 64;
 
 /// Monotonic stages of a single cooperative GPU driver retirement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,15 +50,29 @@ pub enum Stage {
 /// replacement and keeps its DMA pool, handles, and VRAM reservations pinned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuarantineReason {
+    InvalidBaseline(&'static str),
     OutOfOrder { expected: Stage, got: Stage },
     EpochMismatch { expected: u64, got: u64 },
     UnexpectedGspEvent(u32),
     VtdFaultDelta { faults_delta: u64, overflows_delta: u64 },
+    InvalidBatchId { batch_id: u32, expected_batches: u32 },
+    DuplicateBatchId(u32),
+    IncompleteBatchSet { drained: u32, expected: u32 },
     MissingFence { expected_gen: u64, copy_fence: u64, terminal_fence: u64 },
     BatchIncomplete { gp_get: u32, gp_put: u32, guards_ok: bool },
+    UnknownChannelId(u32),
+    DuplicateChannelRetirement(u32),
+    IncompleteChannelSet { retired: usize, expected: usize },
     ChannelStopFailed,
     ChannelNotIdle,
     UncertainFree(&'static str),
+    WrongFreeHandle {
+        what: &'static str,
+        expected_client: u32,
+        expected_object: u32,
+        got_client: u32,
+        got_object: u32,
+    },
     VasUnsetFailed,
     HeadlessDisplayActive,
     GspExitAckFailed(u32),
@@ -64,10 +87,32 @@ pub enum QuarantineReason {
     UncertainIotlbInvalidation(u64),
     ResetTimeout,
     ResetPostflightIdentityMismatch,
+    FlushPageMismatchBeforeReset { expected: u32, observed: flush_page::Registers },
+    FlushPageStillPointsToOldEpoch(u32),
     FlushPageNotReset(flush_page::Registers),
 }
 
-/// Immutable identity and baseline for the retiring driver epoch.
+/// Kernel-owned RM handle bindings for a single copy channel in an epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelBinding {
+    pub channel_id: u32,
+    pub copy_object_handle: u32,
+    pub channel_handle: u32,
+}
+
+/// Kernel-owned RM handle bindings for the retiring driver epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EpochHandles {
+    pub client: u32,
+    pub device: u32,
+    pub subdevice: u32,
+    pub vas: u32,
+    pub memlist: u32,
+    pub channel_count: usize,
+    pub channels: [ChannelBinding; MAX_CHANNELS],
+}
+
+/// Immutable identity, RM handles, batch expectations, and baseline for the retiring epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GenerationBaseline {
     pub epoch: u64,
@@ -76,13 +121,19 @@ pub struct GenerationBaseline {
     pub expected_bars: [u64; 3],
     pub vtd_faults: u64,
     pub vtd_overflows: u64,
+    /// Non-zero encoded flush-page low register word published by this epoch (`0x100c10`).
     pub flush_word: u32,
+    /// Non-zero fence nonce bound to this epoch; receipts must match it directly.
+    pub expected_fence_nonce: u64,
+    /// Exact number of submitted batches (`1..=MAX_BATCHES`) that must drain.
+    pub expected_batches: u32,
+    pub handles: EpochHandles,
 }
 
-/// Evidence that every submitted batch in the retiring epoch drained cleanly.
+/// Evidence that one submitted batch (`batch_id` in `0..expected_batches`) drained cleanly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BatchDrainReceipt {
-    pub generation_nonce: u64,
+    pub batch_id: u32,
     pub gp_get: u32,
     pub gp_put: u32,
     pub copy_fence: u64,
@@ -95,6 +146,7 @@ pub struct BatchDrainReceipt {
 /// Evidence for retiring one copy channel (`STOP` -> idle -> `FREE` copy -> `FREE` channel).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChannelRetirementReceipt {
+    pub channel_id: u32,
     pub stop_ok: bool,
     pub chram_idle: bool,
     pub copy_object_free: FreeReply,
@@ -115,7 +167,6 @@ pub struct VasTeardownReceipt {
 /// Evidence for retiring the class `0x82` (`NV01_MEMORY_LIST_FBMEM`) registration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemListRetirementReceipt {
-    pub handle: u32,
     pub free_reply: FreeReply,
     pub host_extent_retained: bool,
     pub unexpected_event: Option<u32>,
@@ -138,6 +189,9 @@ pub struct GspUnloadReceipt {
     pub boot0_after_unload: u32,
     /// `NV_PRISCV_RISCV_CPUCTL_ACTIVE` must be false after FWSEC-SB / unload.
     pub gsp_riscv_active: bool,
+    /// Pre-reset flush-page readback (`0x100c10`/`0x100c40`); must still match
+    /// `baseline.flush_word` before reset so the subsequent reset-to-zero is observed.
+    pub flush_regs_before_reset: flush_page::Registers,
     pub vtd_faults: u64,
     pub vtd_overflows: u64,
     pub unexpected_event: Option<u32>,
@@ -172,33 +226,109 @@ pub struct ResetPostflightReceipt {
     pub vtd_overflows: u64,
 }
 
-/// One-shot kernel admission token produced only when every stage succeeded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Opaque, non-`Copy` admission token minted at most once by [`ReplacementGate::admit_replacement`].
+///
+/// Consumed by value via [`Self::consume`] so a single retirement cannot mint
+/// or activate multiple replacements. Host-only model until the kernel owns
+/// evidence capture and admission.
+#[derive(Debug, PartialEq, Eq)]
 pub struct ReplacementAdmission {
+    old_epoch: u64,
+    new_epoch: u64,
+    old_image_hash: [u8; 32],
+    new_image_hash: [u8; 32],
+    _private: (),
+}
+
+/// Consumed admission payload returned once by [`ReplacementAdmission::consume`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConsumedAdmission {
     pub old_epoch: u64,
     pub new_epoch: u64,
     pub old_image_hash: [u8; 32],
     pub new_image_hash: [u8; 32],
-    pub backing_quarantined: bool,
+}
+
+impl ReplacementAdmission {
+    pub fn old_epoch(&self) -> u64 { self.old_epoch }
+    pub fn new_epoch(&self) -> u64 { self.new_epoch }
+    pub fn old_image_hash(&self) -> [u8; 32] { self.old_image_hash }
+    pub fn new_image_hash(&self) -> [u8; 32] { self.new_image_hash }
+
+    /// Consume this one-shot admission token by value.
+    pub fn consume(self) -> ConsumedAdmission {
+        ConsumedAdmission {
+            old_epoch: self.old_epoch,
+            new_epoch: self.new_epoch,
+            old_image_hash: self.old_image_hash,
+            new_image_hash: self.new_image_hash,
+        }
+    }
 }
 
 /// Monotonic cooperative retirement and replacement admission state machine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct ReplacementGate {
     baseline: GenerationBaseline,
     stage: Stage,
     quarantine: Option<QuarantineReason>,
     last_completed: Stage,
+    drained_batches_mask: u64,
+    drained_batches_count: u32,
+    retired_channels_mask: u8,
+    retired_channels_count: usize,
 }
 
 impl ReplacementGate {
     pub fn new(baseline: GenerationBaseline) -> Self {
-        Self {
+        let mut gate = Self {
             baseline,
             stage: Stage::Live,
             quarantine: None,
             last_completed: Stage::Live,
+            drained_batches_mask: 0,
+            drained_batches_count: 0,
+            retired_channels_mask: 0,
+            retired_channels_count: 0,
+        };
+        if let Err(reason) = Self::validate_baseline(&baseline) {
+            gate.quarantine = Some(reason);
         }
+        gate
+    }
+
+    fn validate_baseline(b: &GenerationBaseline) -> Result<(), QuarantineReason> {
+        let h = &b.handles;
+        if b.expected_boot0 == 0 || b.expected_boot0 == u32::MAX {
+            return Err(QuarantineReason::InvalidBaseline("boot0"));
+        }
+        if b.flush_word == 0 || b.flush_word == u32::MAX {
+            return Err(QuarantineReason::InvalidBaseline("flush_word"));
+        }
+        if b.expected_fence_nonce == 0 {
+            return Err(QuarantineReason::InvalidBaseline("fence_nonce"));
+        }
+        if b.expected_batches == 0 || b.expected_batches > MAX_BATCHES {
+            return Err(QuarantineReason::InvalidBaseline("expected_batches"));
+        }
+        if h.client == 0 || h.device == 0 || h.subdevice == 0 || h.vas == 0 || h.memlist == 0 {
+            return Err(QuarantineReason::InvalidBaseline("rm_handles"));
+        }
+        if h.channel_count == 0 || h.channel_count > MAX_CHANNELS {
+            return Err(QuarantineReason::InvalidBaseline("channel_count"));
+        }
+        for i in 0..h.channel_count {
+            let c = h.channels[i];
+            if c.copy_object_handle == 0 || c.channel_handle == 0 {
+                return Err(QuarantineReason::InvalidBaseline("channel_handles"));
+            }
+            for j in (i + 1)..h.channel_count {
+                if h.channels[j].channel_id == c.channel_id {
+                    return Err(QuarantineReason::InvalidBaseline("duplicate_channel_id"));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn stage(&self) -> Stage { self.stage }
@@ -245,9 +375,26 @@ impl ReplacementGate {
         Ok(())
     }
 
-    fn check_identified_free(&mut self, what: &'static str, reply: FreeReply) -> Result<(), QuarantineReason> {
+    fn check_identified_free(
+        &mut self,
+        what: &'static str,
+        expected_client: u32,
+        expected_object: u32,
+        reply: FreeReply,
+    ) -> Result<(), QuarantineReason> {
         match reply {
-            FreeReply::Object { .. } => Ok(()),
+            FreeReply::Object { client, object }
+                if client == expected_client && object == expected_object =>
+            {
+                Ok(())
+            }
+            FreeReply::Object { client, object } => self.fail(QuarantineReason::WrongFreeHandle {
+                what,
+                expected_client,
+                expected_object,
+                got_client: client,
+                got_object: object,
+            }),
             FreeReply::HeaderOnly => self.fail(QuarantineReason::UncertainFree(what)),
         }
     }
@@ -265,10 +412,22 @@ impl ReplacementGate {
         Ok(())
     }
 
-    /// Stage 2: verify every submitted batch completed with this epoch's nonce.
+    /// Stage 2a: record one drained batch against `baseline.expected_fence_nonce`.
+    /// Call once per `batch_id` in `0..baseline.expected_batches`, then call
+    /// [`Self::finish_batch_drain`].
     pub fn record_batch_drain(&mut self, r: BatchDrainReceipt) -> Result<(), QuarantineReason> {
         self.require_stage(Stage::AdmissionSealed)?;
         self.check_event(r.unexpected_event)?;
+        if r.batch_id >= self.baseline.expected_batches {
+            return self.fail(QuarantineReason::InvalidBatchId {
+                batch_id: r.batch_id,
+                expected_batches: self.baseline.expected_batches,
+            });
+        }
+        let bit = 1u64 << r.batch_id;
+        if self.drained_batches_mask & bit != 0 {
+            return self.fail(QuarantineReason::DuplicateBatchId(r.batch_id));
+        }
         if r.gp_get != r.gp_put || !r.guards_ok || !r.irq_masked_and_synced {
             return self.fail(QuarantineReason::BatchIncomplete {
                 gp_get: r.gp_get,
@@ -276,70 +435,118 @@ impl ReplacementGate {
                 guards_ok: r.guards_ok,
             });
         }
-        if r.copy_fence != r.generation_nonce || r.terminal_fence != r.generation_nonce || r.generation_nonce == 0 {
+        let expected_nonce = self.baseline.expected_fence_nonce;
+        if r.copy_fence != expected_nonce || r.terminal_fence != expected_nonce {
             return self.fail(QuarantineReason::MissingFence {
-                expected_gen: r.generation_nonce,
+                expected_gen: expected_nonce,
                 copy_fence: r.copy_fence,
                 terminal_fence: r.terminal_fence,
+            });
+        }
+        self.drained_batches_mask |= bit;
+        self.drained_batches_count += 1;
+        Ok(())
+    }
+
+    /// Stage 2b: advance to `BatchesDrained` only after every expected batch drained.
+    pub fn finish_batch_drain(&mut self) -> Result<(), QuarantineReason> {
+        self.require_stage(Stage::AdmissionSealed)?;
+        if self.drained_batches_count != self.baseline.expected_batches {
+            return self.fail(QuarantineReason::IncompleteBatchSet {
+                drained: self.drained_batches_count,
+                expected: self.baseline.expected_batches,
             });
         }
         self.advance(Stage::BatchesDrained);
         Ok(())
     }
 
-    /// Stage 3: verify channel STOP, CHRAM idle, and identified object FREEs.
+    /// Stage 3a: record retirement of one channel bound in `baseline.handles.channels`.
+    /// Rejects unknown or duplicate channel IDs and mismatched RM FREE handles.
     pub fn record_channel_retirement(&mut self, r: ChannelRetirementReceipt) -> Result<(), QuarantineReason> {
         self.require_stage(Stage::BatchesDrained)?;
         self.check_event(r.unexpected_event)?;
+        let count = self.baseline.handles.channel_count;
+        let Some(idx) = (0..count).find(|&i| self.baseline.handles.channels[i].channel_id == r.channel_id) else {
+            return self.fail(QuarantineReason::UnknownChannelId(r.channel_id));
+        };
+        let bit = 1u8 << idx;
+        if self.retired_channels_mask & bit != 0 {
+            return self.fail(QuarantineReason::DuplicateChannelRetirement(r.channel_id));
+        }
         if !r.stop_ok {
             return self.fail(QuarantineReason::ChannelStopFailed);
         }
         if !r.chram_idle {
             return self.fail(QuarantineReason::ChannelNotIdle);
         }
-        self.check_identified_free("copy_object", r.copy_object_free)?;
-        self.check_identified_free("channel", r.channel_free)?;
+        let binding = self.baseline.handles.channels[idx];
+        let client = self.baseline.handles.client;
+        self.check_identified_free("copy_object", client, binding.copy_object_handle, r.copy_object_free)?;
+        self.check_identified_free("channel", client, binding.channel_handle, r.channel_free)?;
+        self.retired_channels_mask |= bit;
+        self.retired_channels_count += 1;
+        Ok(())
+    }
+
+    /// Stage 3b: advance to `ChannelsRetired` only after every bound channel retired.
+    pub fn finish_channel_retirement(&mut self) -> Result<(), QuarantineReason> {
+        self.require_stage(Stage::BatchesDrained)?;
+        let expected = self.baseline.handles.channel_count;
+        if self.retired_channels_count != expected {
+            return self.fail(QuarantineReason::IncompleteChannelSet {
+                retired: self.retired_channels_count,
+                expected,
+            });
+        }
         self.advance(Stage::ChannelsRetired);
         Ok(())
     }
 
-    /// Stage 4: verify external VAS UNSET, identified FREE, and clean VT-d.
+    /// Stage 4: verify external VAS UNSET, identified FREE of `baseline.handles.vas`, and clean VT-d.
     pub fn record_vas_teardown(&mut self, r: VasTeardownReceipt) -> Result<(), QuarantineReason> {
         self.require_stage(Stage::ChannelsRetired)?;
         self.check_event(r.unexpected_event)?;
         if !r.unset_ok {
             return self.fail(QuarantineReason::VasUnsetFailed);
         }
-        self.check_identified_free("vas", r.vas_free)?;
+        self.check_identified_free("vas", self.baseline.handles.client, self.baseline.handles.vas, r.vas_free)?;
         self.check_vtd(r.vtd_faults, r.vtd_overflows)?;
         self.advance(Stage::VasRetired);
         Ok(())
     }
 
-    /// Stage 5: verify class `0x82` memory-list FREE while retaining host VRAM extent.
+    /// Stage 5: verify class `0x82` memory-list FREE of `baseline.handles.memlist`
+    /// while retaining the host VRAM extent through the reset boundary.
     pub fn record_memlist_retirement(&mut self, r: MemListRetirementReceipt) -> Result<(), QuarantineReason> {
         self.require_stage(Stage::VasRetired)?;
         self.check_event(r.unexpected_event)?;
-        if r.handle == 0 || !r.host_extent_retained {
+        if !r.host_extent_retained {
             return self.fail(QuarantineReason::UncertainFree("memlist_0x82"));
         }
-        self.check_identified_free("memlist_0x82", r.free_reply)?;
+        self.check_identified_free(
+            "memlist_0x82",
+            self.baseline.handles.client,
+            self.baseline.handles.memlist,
+            r.free_reply,
+        )?;
         self.advance(Stage::MemListRetired);
         Ok(())
     }
 
-    /// Stage 6: verify headless qualification, client/device/subdevice FREEs,
+    /// Stage 6: verify headless qualification, exact subdevice/device/client FREEs,
     /// `UNLOADING_GUEST_DRIVER`, `MAILBOX0 == 0x8000_0000`, `FWSEC-SB`,
-    /// `WPR2_ADDR_HI == 0`, live `PMC_BOOT_0`, and `!gsp_riscv_active`.
+    /// `WPR2_ADDR_HI == 0`, live `PMC_BOOT_0`, `!gsp_riscv_active`, and pre-reset flush word.
     pub fn record_gsp_unload(&mut self, r: GspUnloadReceipt) -> Result<(), QuarantineReason> {
         self.require_stage(Stage::MemListRetired)?;
         self.check_event(r.unexpected_event)?;
         if !r.headless_qualified {
             return self.fail(QuarantineReason::HeadlessDisplayActive);
         }
-        self.check_identified_free("subdevice", r.subdevice_free)?;
-        self.check_identified_free("device", r.device_free)?;
-        self.check_identified_free("client", r.client_free)?;
+        let h = self.baseline.handles;
+        self.check_identified_free("subdevice", h.client, h.subdevice, r.subdevice_free)?;
+        self.check_identified_free("device", h.client, h.device, r.device_free)?;
+        self.check_identified_free("client", h.client, h.client, r.client_free)?;
         if r.exit_rpc_status != 0 {
             return self.fail(QuarantineReason::GspExitAckFailed(r.exit_rpc_status));
         }
@@ -363,6 +570,12 @@ impl ReplacementGate {
         }
         if r.gsp_riscv_active {
             return self.fail(QuarantineReason::GspRiscvStillActive);
+        }
+        if !r.flush_regs_before_reset.matches(self.baseline.flush_word) {
+            return self.fail(QuarantineReason::FlushPageMismatchBeforeReset {
+                expected: self.baseline.flush_word,
+                observed: r.flush_regs_before_reset,
+            });
         }
         self.check_vtd(r.vtd_faults, r.vtd_overflows)?;
         self.advance(Stage::GspUnloaded);
@@ -389,7 +602,7 @@ impl ReplacementGate {
     }
 
     /// Stage 8: qualify reset postflight (identity, BARs, WPR2==0, RISC-V inactive,
-    /// Bus Master off, flush-page registers reset to 0).
+    /// Bus Master off, flush-page registers reset from `baseline.flush_word` to `(0, 0)`).
     pub fn record_reset_postflight(&mut self, r: ResetPostflightReceipt) -> Result<(), QuarantineReason> {
         self.require_stage(Stage::PciQuiesced)?;
         if r.timed_out {
@@ -410,6 +623,9 @@ impl ReplacementGate {
         if r.gsp_riscv_active {
             return self.fail(QuarantineReason::GspRiscvStillActive);
         }
+        if r.flush_regs.matches(self.baseline.flush_word) {
+            return self.fail(QuarantineReason::FlushPageStillPointsToOldEpoch(self.baseline.flush_word));
+        }
         if r.flush_regs.low != 0 || r.flush_regs.high != 0 {
             return self.fail(QuarantineReason::FlushPageNotReset(r.flush_regs));
         }
@@ -418,7 +634,7 @@ impl ReplacementGate {
         Ok(())
     }
 
-    /// Final stage: mint a one-shot replacement admission for `new_epoch == old_epoch + 1`.
+    /// Final stage: mint a one-shot, non-`Copy` admission token for `new_epoch == old_epoch + 1`.
     pub fn admit_replacement(
         &mut self,
         new_epoch: u64,
@@ -435,7 +651,7 @@ impl ReplacementGate {
             new_epoch,
             old_image_hash: self.baseline.image_hash,
             new_image_hash,
-            backing_quarantined: false,
+            _private: (),
         })
     }
 }
