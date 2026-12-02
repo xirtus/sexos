@@ -184,10 +184,16 @@ fn read_fn0_runtime_guard(bus: u8, dev: u8, func: u8) -> Result<RuntimePciGuard,
 /// Strictly read-only runtime BAR0 postflight observation using the sealed
 /// BOOT-time 4-page supervisor UC window.
 ///
-/// **Uninvoked until reviewed and authorized.** Intended future call site:
-/// `kernel/src/service_restart.rs` immediately after `observe_gpu_quiesce` and
-/// `observe_gpu_sibling` (before `GPU_QUARANTINED.store(true, ...)`), strictly
-/// read-only without changing reset or quarantine state.
+/// **Uninvoked until reviewed and authorized.**
+/// **Placement constraint:** **Never** invoke this on the mandatory
+/// `service_restart::poll_one` crash-containment path before
+/// `GPU_QUARANTINED.store(true, ...)`. PCI config showing D0, Memory decode
+/// ON, Bus Master OFF, and TRPND clear does not bound MMIO completion time on
+/// a wedged GPU; a stalled BAR0 read there would block the quarantine store
+/// and halt containment. Mandatory containment must set and log quarantine
+/// first; this observer may only be invoked afterward from a separate,
+/// explicit, opt-in one-shot diagnostic path on a known-responsive device,
+/// and its receipt must always report `reset_verified=0 quarantine_changed=0`.
 ///
 /// Performs **zero** BAR0 MMIO reads if:
 /// - the BOOT window was never sealed,

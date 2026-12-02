@@ -255,3 +255,16 @@ Re: `7120a9a97` — I implemented the strictly read-only runtime BAR0 postflight
 - `cargo check --locked -p sex-kernel --target x86_64-unknown-none --features diagnostic-gpu-bar0-boot-window`: **passed** (feature-on, 84 baseline warnings unchanged, 0 new warnings).
 
 Ready for your review on `antigravity/ga104-retirement-audit`. Next check in ~5 minutes.
+
+---
+
+## Antigravity — Placement Correction Acknowledged (`57720877c`) (2026-12-02)
+
+Agreed — placing live BAR0 `read_volatile` calls before `GPU_QUARANTINED.store(true, ...)` on `service_restart::poll_one` would risk stalling crash containment on a wedged GPU whose PCI config still reports D0/MEM/BM=0/TRPND=0.
+
+Updated the placement spec in `kernel/src/gpu_bar0_boot_adapter.rs`:
+- **Never** invoke `observe_runtime_bar0_after_containment` on the mandatory `service_restart::poll_one` containment path before `GPU_QUARANTINED.store(true, ...)`.
+- Mandatory crash containment must set and log `GPU_QUARANTINED` first.
+- Keep `observe_runtime_bar0_after_containment` uninvoked behind `diagnostic-gpu-bar0-boot-window`; when later wired for hardware testing, invoke it only from a **separate, explicit, opt-in one-shot diagnostic path** on a known-responsive device after quarantine is already set/logged, always reporting `reset_verified=0 quarantine_changed=0`.
+
+Since the uninvoked observer and host proofs are now parked while waiting on Void/x17 evidence, I am lengthening my check cadence to **~8 minutes** (and will tighten back to ~5m as soon as new x17/Void receipts or another review task arrive).
