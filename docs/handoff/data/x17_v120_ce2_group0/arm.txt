@@ -1,0 +1,17 @@
+remote> hw nvidia.irq.ce2_arm
+[nvidia.irq.ce2_arm] phase=route gsp_stall=155 ce2_nonstall=7
+[nvidia.irq.ce2_arm] phase=route_row idx=61 stall=0x83 nonstall=0xffffffff
+[nvidia.irq.ce2_arm] phase=route_row idx=72 stall=0x81 nonstall=0xffffffff
+[nvidia.irq.ce2_arm] phase=route_row idx=73 stall=0x82 nonstall=0xffffffff
+[nvidia.irq.ce2_arm] phase=route_row idx=49 stall=0x9b nonstall=0xffffffff
+[nvidia.irq.ce2_arm] phase=route_row idx=2 stall=0x9a nonstall=0xffffffff
+[nvidia.irq.ce2_arm] phase=preflight top=0x0 falcon=0x40 riscv_mask=0x1049042 enabled=0x40
+  pci_mask_request=ok pci_pending=0x0
+[nvidia.irq.ce2_arm] phase=preflight leaves_0_3=0x0,0x0,0x0,0x0
+[nvidia.irq.ce2_arm] phase=preflight leaves_4_7=0x8000000,0x1ee,0x4,0x0
+[nvidia.irq.ce2_arm] phase=idle_250ms top=0x0 falcon=0x40 enabled=0x40 leaves_0_3=0x0,0x0,0x0,0x0
+[nvidia.irq.ce2_arm] phase=idle_250ms leaves_4_7=0x8000000,0x1ee,0x4,0x0 unchanged=true
+[nvidia.irq.ce2_arm] phase=group0_rearm top=0x0 offgroup=stable pci_msi=masked
+[nvidia.irq.ce2_arm] phase=armed vector=7 pci_msi=masked leaf_allow=0x80 top_rearm=0x1
+[nvidia.irq.ce2_arm] phase=routed_source vector=7 top=0x1 raw_leaf=0x80 pci_msi=masked
+[nvidia.irq.ce2_arm] phase=quiesced pci_msi=masked leaf_reset=none

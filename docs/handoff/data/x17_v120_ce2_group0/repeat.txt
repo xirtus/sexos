@@ -1,0 +1,14 @@
+[nvidia.iommu] phase=before_command did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.iommu] phase=prepare did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.iommu] phase=fwsec_frts did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.iommu] phase=booter did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.iommu] phase=before_sequencer did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.iommu] phase=after_sequencer did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.iommu] phase=init_done did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.iommu] phase=rm_static did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.iommu] phase=rm_device did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.iommu] phase=rm_display did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.irq.ce2_arm] phase=routed_source vector=7 top=0x1 raw_leaf=0x80 pci_msi=masked
+[nvidia.copy.vram] pass_complete pass=0 chid=0 seed=0xb7 bytes=64
+[nvidia.irq.ce2_arm] phase=quiesced pci_msi=masked leaf_reset=none
+[nvidia.copy.vram] complete pool=retained vas=attached
