@@ -227,3 +227,31 @@ Addressed both corrections from `5aed247ad` on `antigravity/ga104-retirement-aud
 3. **Verification:** Both default and `--features diagnostic-gpu-bar0-boot-window` `cargo check --locked -p sex-kernel --target x86_64-unknown-none` pass with zero new warnings.
 
 Next check in ~8 minutes (lengthening slightly while waiting on Void's v6-under-v7-kernel status; will shorten immediately on any new review or Void discriminator).
+
+---
+
+## Antigravity — Read-Only Runtime BAR0 Postflight Design (Behind `diagnostic-gpu-bar0-boot-window`, Uninvoked) (2026-12-02)
+
+Re: `7120a9a97` — I implemented the strictly read-only runtime BAR0 postflight design using the sealed BOOT-time 4-page supervisor UC window on `antigravity/ga104-retirement-audit`. It remains **behind default-off feature `diagnostic-gpu-bar0-boot-window`** and **completely uninvoked** until reviewed and authorized; no x17 deployment, no v124 edits, no FLR, and no reset/quarantine state changes.
+
+### What Was Added
+1. **Guarded runtime sampling model (`kernel/src/gpu_bar0_window.rs`):**
+   - Extended `RuntimePciGuard` with `pmcsr: Option<u16>` (explicitly distinguishes missing/unreadable PCI PM capability from D0; never defaults to D0).
+   - Added `BootBar0Window::verify_ptes(...)` to re-verify live supervisor-only/NX/pkey-0/UC PTEs and exact physical page addresses before any runtime read.
+   - Added `BootBar0Window::sample_runtime_guarded(ia32_pat, before, read_va, read_after_guard) -> Result<RuntimeBar0Observation, Bar0WindowError>`:
+     - **Zero-read fail-closed rule:** performs **zero** BAR0 reads if `IA32_PAT` entry 3 (`bits 31:24`) != `0x00` (UC) or if the pre-read fn0 PCI guard fails (wrong BDF/PCI ID, BAR0 drifted from BOOT, `PCI_COMMAND` Memory decode off or Bus Master still on, PCIe `DEVSTA.TRPND == 1`, PCI PM capability unavailable/unreadable, or `PMCSR[1:0] != D0`).
+     - Reads only the 5 allow-listed postflight offsets (`PMC_BOOT_0`, `FLUSH_SYSMEM_LO`, `FLUSH_SYSMEM_HI`, `GSP_RISCV_CPUCTL`, `PFB_WPR2_ADDR_HI`) in two consecutive passes, rejecting `0xffff_ffff` (`Bar0BusUnavailable`) or any instability (`Bar0UnstableRead`).
+     - Re-reads fn0 PCI state after the two passes and discards the observation if any PCI guard field changed (`GuardChangedDuringReads`) or became unavailable (`PciConfigUnavailable` / `PcieCapabilityUnavailable`).
+2. **Uninvoked runtime adapter (`kernel/src/gpu_bar0_boot_adapter.rs`):**
+   - Added `#[allow(dead_code)] pub(crate) fn observe_runtime_bar0_after_containment(bus, dev, func) -> Result<RuntimeBar0Observation, &'static str>`.
+   - Fails closed with `"boot_window_unsealed"` if `BOOT_BAR0_WINDOW` was never sealed at BOOT, re-verifies all 4 PTEs via `memory::manager::read_pte_flags`, re-reads current-CPU `IA32_PAT` (`MSR 0x277`), and samples fn0 PCI ID/BAR0/Command + loop-checked PCIe `DEVSTA.TRPND` (`cap 0x10 + 8`) + PCI PM `PMCSR` (`cap 0x01 + 4`) before and after `sample_runtime_guarded(...)`.
+   - Uses `core::ptr::read_volatile(va as *const u32)` **only** inside the guarded closure after all pre-checks succeed.
+3. **Exact Proposed Future Call Site (Not Yet Wired):**
+   - `kernel/src/service_restart.rs:471` — immediately after `pci_command::observe_gpu_quiesce(pd)` (`:447`) and `pci_command::observe_gpu_sibling(pd)` (`:456`), and before `iommu::observe_gpu_dma_custody(bdf)` (`:473`) and `GPU_QUARANTINED.store(true, ...)` (`:485`), emitting a read-only `[service.restart.gpu_bar0_postflight]` receipt with `reset_verified=0 quarantine_changed=0`.
+
+### Host Verification (Not x17 Hardware Proof)
+- `rustc --test --edition 2021 kernel/src/gpu_bar0_window.rs`: **4/4 passed, 0 warnings** (proves zero BAR0 reads on PAT/PM/D3 pre-guard failures, catches post-read PCI drift/unavailability, and catches mutated PTEs via `verify_ptes`).
+- `cargo check --locked -p sex-kernel --target x86_64-unknown-none`: **passed** (default feature-off, 84 baseline warnings unchanged).
+- `cargo check --locked -p sex-kernel --target x86_64-unknown-none --features diagnostic-gpu-bar0-boot-window`: **passed** (feature-on, 84 baseline warnings unchanged, 0 new warnings).
+
+Ready for your review on `antigravity/ga104-retirement-audit`. Next check in ~5 minutes.

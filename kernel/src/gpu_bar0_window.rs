@@ -84,6 +84,21 @@ pub(crate) struct RuntimePciGuard {
     pub(crate) current_bar0: u64,
     pub(crate) config_command: u16,
     pub(crate) transactions_pending: bool,
+    /// `None` if PCI PM capability is missing or unreadable (never defaulted to D0).
+    pub(crate) pmcsr: Option<u16>,
+}
+
+/// Raw two-pass read-only BAR0 observation captured through a sealed [`BootBar0Window`].
+/// Does not imply reset completion or quarantine release; callers must feed this
+/// into `gpu_bar0_postflight` for post-reset qualification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RuntimeBar0Observation {
+    pub(crate) ia32_pat: u64,
+    pub(crate) boot0: u32,
+    pub(crate) flush_low: u32,
+    pub(crate) flush_high: u32,
+    pub(crate) gsp_riscv_cpuctl: u32,
+    pub(crate) wpr2_hi: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,11 +115,17 @@ pub(crate) enum Bar0WindowError {
     PteWrongCacheAttr { index: usize, pte: u64 },
     PteWrongPhysicalPage { index: usize, expected_pa: u64, observed_pa: u64 },
     GuardIdentityMismatch,
+    PciConfigUnavailable,
+    PcieCapabilityUnavailable,
     Bar0Drifted { boot_bar0: u64, current_bar0: u64 },
     MemoryDecodeDisabled(u16),
     BusMasterEnabled(u16),
     TransactionsPending,
+    PmCapabilityUnavailable,
+    NotInD0(u16),
     GuardChangedDuringReads { before: RuntimePciGuard, after: RuntimePciGuard },
+    Bar0BusUnavailable { offset: u32 },
+    Bar0UnstableRead { offset: u32, first: u32, second: u32 },
     OffsetNotPermitted(u32),
 }
 
@@ -123,11 +144,17 @@ impl Bar0WindowError {
             Self::PteWrongCacheAttr { .. } => "bar0_pte_wrong_cache_attr",
             Self::PteWrongPhysicalPage { .. } => "bar0_pte_wrong_physical_page",
             Self::GuardIdentityMismatch => "bar0_guard_identity_mismatch",
+            Self::PciConfigUnavailable => "bar0_pci_config_unavailable",
+            Self::PcieCapabilityUnavailable => "bar0_pcie_cap_unavailable",
             Self::Bar0Drifted { .. } => "bar0_physical_address_drifted",
             Self::MemoryDecodeDisabled(_) => "bar0_mem_decode_disabled",
             Self::BusMasterEnabled(_) => "bar0_bus_master_enabled",
             Self::TransactionsPending => "bar0_transactions_pending",
+            Self::PmCapabilityUnavailable => "bar0_pm_cap_unavailable",
+            Self::NotInD0(_) => "bar0_function_not_in_d0",
             Self::GuardChangedDuringReads { .. } => "bar0_pci_guard_changed_during_reads",
+            Self::Bar0BusUnavailable { .. } => "bar0_bus_unavailable",
+            Self::Bar0UnstableRead { .. } => "bar0_unstable_read",
             Self::OffsetNotPermitted(_) => "bar0_offset_not_permitted",
         }
     }
@@ -246,6 +273,25 @@ impl BootBar0Window {
         Ok(win)
     }
 
+    /// Re-verify that all 4 sealed supervisor VAs still map their exact BOOT
+    /// physical BAR0 pages with supervisor-only, NX, pkey-0, UC PTE flags.
+    pub(crate) fn verify_ptes(
+        &self,
+        mut read_pte: impl FnMut(u64) -> Result<u64, &'static str>,
+    ) -> Result<(), Bar0WindowError> {
+        for (index, (&va, &off)) in self
+            .supervisor_vas
+            .iter()
+            .zip(POSTFLIGHT_PAGE_OFFSETS.iter())
+            .enumerate()
+        {
+            let pa = self.boot_bar0 + u64::from(off);
+            let raw_pte = read_pte(va).map_err(|_| Bar0WindowError::PteReadFailed { index, va })?;
+            verify_supervisor_uc_pte(index, pa, raw_pte)?;
+        }
+        Ok(())
+    }
+
     fn check_guard(&self, guard: RuntimePciGuard) -> Result<(), Bar0WindowError> {
         if guard.bdf != self.bdf || guard.pci_id != self.pci_id {
             return Err(Bar0WindowError::GuardIdentityMismatch);
@@ -264,6 +310,16 @@ impl BootBar0Window {
         }
         if guard.transactions_pending {
             return Err(Bar0WindowError::TransactionsPending);
+        }
+        let Some(pmcsr) = guard.pmcsr else {
+            return Err(Bar0WindowError::PmCapabilityUnavailable);
+        };
+        if pmcsr == u16::MAX {
+            return Err(Bar0WindowError::PmCapabilityUnavailable);
+        }
+        let d_state = pmcsr & 0x0003;
+        if d_state != 0 {
+            return Err(Bar0WindowError::NotInD0(d_state));
         }
         Ok(())
     }
@@ -289,8 +345,8 @@ impl BootBar0Window {
         Ok(self.supervisor_vas[idx] + in_page)
     }
 
-    /// Recheck PCI identity, BAR0, and Command/TRPND **after** BAR0 reads complete
-    /// and verify no PCI state changed across the read window.
+    /// Recheck PCI identity, BAR0, Command, TRPND, and PMCSR D0 **after** BAR0 reads
+    /// complete and verify no PCI state changed across the read window.
     pub(crate) fn verify_post_read_guard(
         &self,
         before: RuntimePciGuard,
@@ -302,6 +358,66 @@ impl BootBar0Window {
             return Err(Bar0WindowError::GuardChangedDuringReads { before, after });
         }
         Ok(())
+    }
+
+    /// Execute a strictly read-only, two-pass runtime BAR0 observation gated by:
+    /// 1. current CPU `IA32_PAT` entry 3 == UC,
+    /// 2. pre-read PCI identity / BAR0 / Command / TRPND / PM D0 guard,
+    /// 3. two consecutive reads of all 5 allowed offsets via pre-mapped VAs
+    ///    (rejecting `u32::MAX` or any instability across the two passes), and
+    /// 4. post-read PCI guard matching `before`.
+    ///
+    /// Performs **zero** BAR0 reads if PAT or the pre-read PCI guard fails.
+    pub(crate) fn sample_runtime_guarded(
+        &self,
+        ia32_pat: u64,
+        before: RuntimePciGuard,
+        mut read_va: impl FnMut(u64) -> u32,
+        mut read_after_guard: impl FnMut() -> Result<RuntimePciGuard, Bar0WindowError>,
+    ) -> Result<RuntimeBar0Observation, Bar0WindowError> {
+        verify_pat_entry3_uc(ia32_pat)?;
+        self.check_guard(before)?;
+
+        let mut vas = [0u64; 5];
+        for (i, &off) in ALLOWED_OFFSETS.iter().enumerate() {
+            vas[i] = self.resolve_read_va(before, off)?;
+        }
+
+        let mut first = [0u32; 5];
+        for (i, &va) in vas.iter().enumerate() {
+            let v = read_va(va);
+            if v == u32::MAX {
+                return Err(Bar0WindowError::Bar0BusUnavailable { offset: ALLOWED_OFFSETS[i] });
+            }
+            first[i] = v;
+        }
+        let mut second = [0u32; 5];
+        for (i, &va) in vas.iter().enumerate() {
+            let v = read_va(va);
+            if v == u32::MAX {
+                return Err(Bar0WindowError::Bar0BusUnavailable { offset: ALLOWED_OFFSETS[i] });
+            }
+            if v != first[i] {
+                return Err(Bar0WindowError::Bar0UnstableRead {
+                    offset: ALLOWED_OFFSETS[i],
+                    first: first[i],
+                    second: v,
+                });
+            }
+            second[i] = v;
+        }
+
+        let after = read_after_guard()?;
+        self.verify_post_read_guard(before, after)?;
+
+        Ok(RuntimeBar0Observation {
+            ia32_pat,
+            boot0: first[0],
+            flush_low: first[1],
+            flush_high: first[2],
+            gsp_riscv_cpuctl: first[3],
+            wpr2_hi: first[4],
+        })
     }
 }
 
@@ -324,6 +440,7 @@ mod tests {
             current_bar0: X17_BAR0,
             config_command: PCI_COMMAND_MEM_SPACE,
             transactions_pending: false,
+            pmcsr: Some(0),
         }
     }
 
@@ -468,5 +585,82 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(exec_err.reason(), "bar0_pte_executable");
+    }
+
+    #[test]
+    fn sample_runtime_guarded_never_reads_bar0_when_pre_guards_fail_and_catches_post_drift() {
+        const DEFAULT_PAT: u64 = 0x0007_0406_0007_0406;
+        let plan = plan_boot_bar0_pages(X17_GPU_BDF, X17_GPU_PCI_ID, X17_BAR0).unwrap();
+        let win = BootBar0Window::seal(plan, SUP_VAS).unwrap();
+
+        // Pre-guard failures must perform ZERO BAR0 VA reads
+        let mut touched = false;
+        let mut fail_if_read = |_va: u64| { touched = true; 0 };
+
+        let mut no_pm = ok_guard();
+        no_pm.pmcsr = None;
+        assert_eq!(
+            win.sample_runtime_guarded(DEFAULT_PAT, no_pm, &mut fail_if_read, || Ok(no_pm)),
+            Err(Bar0WindowError::PmCapabilityUnavailable)
+        );
+
+        let mut d3 = ok_guard();
+        d3.pmcsr = Some(3);
+        assert_eq!(
+            win.sample_runtime_guarded(DEFAULT_PAT, d3, &mut fail_if_read, || Ok(d3)),
+            Err(Bar0WindowError::NotInD0(3))
+        );
+
+        let bad_pat = DEFAULT_PAT | (0x06 << 24);
+        assert_eq!(
+            win.sample_runtime_guarded(bad_pat, ok_guard(), &mut fail_if_read, || Ok(ok_guard())),
+            Err(Bar0WindowError::PatEntry3NotUc { ia32_pat: bad_pat, entry3: 0x06 })
+        );
+        assert!(!touched, "BAR0 must never be read when PAT or PCI pre-guards fail");
+
+        // Clean two-pass observation succeeds
+        let fake_va = |va: u64| match va {
+            v if v == SUP_VAS[0] => 0x1740_00a1,
+            v if v == SUP_VAS[1] + 0xc10 => 0x0050_0100,
+            v if v == SUP_VAS[1] + 0xc40 => 0,
+            v if v == SUP_VAS[2] + 0x388 => 0,
+            v if v == SUP_VAS[3] + 0x828 => 0,
+            other => panic!("unexpected VA {other:#x}"),
+        };
+        let obs = win.sample_runtime_guarded(DEFAULT_PAT, ok_guard(), fake_va, || Ok(ok_guard())).unwrap();
+        assert_eq!(obs.boot0, 0x1740_00a1);
+        assert_eq!(obs.flush_low, 0x0050_0100);
+        assert_eq!(obs.wpr2_hi, 0);
+
+        // Post-read PCI drift or unavailable post-guard discards the observation
+        let mut after_bm = ok_guard();
+        after_bm.config_command = PCI_COMMAND_MEM_SPACE | PCI_COMMAND_BUS_MASTER;
+        assert_eq!(
+            win.sample_runtime_guarded(DEFAULT_PAT, ok_guard(), fake_va, || Ok(after_bm)),
+            Err(Bar0WindowError::BusMasterEnabled(PCI_COMMAND_MEM_SPACE | PCI_COMMAND_BUS_MASTER))
+        );
+        assert_eq!(
+            win.sample_runtime_guarded(DEFAULT_PAT, ok_guard(), fake_va, || Err(Bar0WindowError::PciConfigUnavailable)),
+            Err(Bar0WindowError::PciConfigUnavailable)
+        );
+        assert_eq!(
+            win.sample_runtime_guarded(DEFAULT_PAT, ok_guard(), fake_va, || Err(Bar0WindowError::PcieCapabilityUnavailable)),
+            Err(Bar0WindowError::PcieCapabilityUnavailable)
+        );
+
+        // Live PTE re-verification rejects mutated page tables before any runtime read
+        let uc = PTE_PRESENT | PTE_NX | PTE_PCD | PTE_PWT;
+        assert!(win.verify_ptes(|va| {
+            let idx = SUP_VAS.iter().position(|&v| v == va).unwrap();
+            Ok((plan.physical_pages[idx] & PTE_ADDR_MASK) | uc)
+        }).is_ok());
+        assert!(matches!(
+            win.verify_ptes(|va| {
+                let idx = SUP_VAS.iter().position(|&v| v == va).unwrap();
+                let flags = if idx == 2 { uc | PTE_USER } else { uc };
+                Ok((plan.physical_pages[idx] & PTE_ADDR_MASK) | flags)
+            }),
+            Err(Bar0WindowError::PteUserAccessible { index: 2, .. })
+        ));
     }
 }
