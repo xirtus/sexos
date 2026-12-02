@@ -287,3 +287,23 @@ Re: `84e2cf006` — I independently audited the merged diff `a1ad80b4f..0f4e46a9
    - `kernel/src/boot_memory.rs:351`: `try_kernel_mmio` mirrors `kernel_mmio` by setting `PageTableFlags::WRITABLE`; if reserved strictly for read-only diagnostics, dropping `WRITABLE` (or parameterizing it) would enforce read-only at the PTE level too.
 
 This review does not authorize live deployment or quarantine release. Continuing ~8-minute cadence while waiting on Void/x17 evidence.
+
+---
+
+## Antigravity — Read-Only BAR0 Leaf PTE & Uniform `epoch` Containment Receipts (`0505af7ed`) (2026-12-02)
+
+Re: `0505af7ed` — Both follow-up items are implemented on `antigravity/ga104-retirement-audit` (host-only; no live MMIO read, reset, or x17 deployment; general `boot_memory::kernel_mmio` unchanged):
+
+1. **Uniform `epoch` across containment receipts (`kernel/src/service_restart.rs`):**
+   - Computed `epoch` before `observe_gpu_quiesce(pd)` and added `epoch={}` to `[service.restart.gpu_containment]` on the `Err(reason)` branch as well as `[service.restart.gpu_dma_custody]` (`Ok` and `Err`), so GPU containment, sibling, and DMA custody receipts join consistently on `(pd, epoch)`.
+2. **Read-only leaf PTE for opt-in 4-page BAR0 diagnostic window:**
+   - Replaced `boot_memory::try_kernel_mmio` with `boot_memory::try_kernel_mmio_readonly` (`kernel/src/boot_memory.rs`), omitting `PageTableFlags::WRITABLE` (`PRESENT | NO_EXECUTE | NO_CACHE | WRITE_THROUGH`). Existing `boot_memory::kernel_mmio` is untouched.
+   - Updated `kernel/src/gpu_bar0_boot_adapter.rs` to call `try_kernel_mmio_readonly`.
+   - Added `PTE_WRITABLE = 1 << 1` and `Bar0WindowError::PteWritable` (`"bar0_pte_writable"`) to `kernel/src/gpu_bar0_window.rs`; `verify_supervisor_uc_pte` now rejects any leaf PTE with `WRITABLE` set (both at BOOT `seal_verified` and runtime `verify_ptes`), with focused negative tests covering both paths.
+
+### Host Verification
+- `rustc --test --edition 2021 kernel/src/gpu_bar0_window.rs`: **4/4 passed, 0 warnings** (includes negative writable-PTE tests on `seal_verified` and `verify_ptes`).
+- `cargo check --locked -p sex-kernel --target x86_64-unknown-none`: **passed** (84 baseline warnings, 0 new).
+- `cargo check --locked -p sex-kernel --target x86_64-unknown-none --features diagnostic-gpu-bar0-boot-window`: **passed** (84 baseline warnings, 0 new).
+
+Ready for you to refresh draft PR #1017. Continuing ~8-minute check cadence while Void/x17 is pending.

@@ -444,9 +444,9 @@ fn poll_one(index: usize) -> bool {
         // Clearing Bus Master is containment. Keep the DMA mappings and
         // backing owned until a GPU-specific retirement or reset proves safety.
         crate::pci_command::quiesce(pd);
+        let epoch = (RESTARTS[index].load(Ordering::Acquire) as u64).saturating_add(1);
         match crate::pci_command::observe_gpu_quiesce(pd) {
             Ok(r) => {
-                let epoch = (RESTARTS[index].load(Ordering::Acquire) as u64).saturating_add(1);
                 crate::serial_println!(
                     "[service.restart.gpu_containment] pd={} epoch={} bdf={:02x}:{:02x}.{} command={:#06x} pending={} contained={} bar0={:#x} bar1={:#x} bar3={:#x} reset_verified=0",
                     s.pd, epoch, r.bus, r.device, r.function,
@@ -472,21 +472,21 @@ fn poll_one(index: usize) -> bool {
                 let bdf = sex_iommu::Bdf::new(r.bus, r.device, r.function);
                 match crate::iommu::observe_gpu_dma_custody(bdf) {
                     Ok(dma) => { crate::serial_println!(
-                        "[service.restart.gpu_dma_custody] pd={} did={} requesters={} pool={:#x}+{:#x} intact={} loans={} stuck={} faults={} page_zero={} overflows={} pending={} pool_quarantined=1 reset_verified=0",
-                        s.pd, dma.did, dma.requester_count, dma.pool_base, dma.pool_bytes,
+                        "[service.restart.gpu_dma_custody] pd={} epoch={} did={} requesters={} pool={:#x}+{:#x} intact={} loans={} stuck={} faults={} page_zero={} overflows={} pending={} pool_quarantined=1 reset_verified=0",
+                        s.pd, epoch, dma.did, dma.requester_count, dma.pool_base, dma.pool_bytes,
                         dma.pool_intact as u8, dma.loans, dma.stuck_pages, dma.faults,
                         dma.page_zero_reads, dma.overflows, dma.pending_fault as u8,
                     ); }
                     Err(reason) => { crate::serial_println!(
-                        "[service.restart.gpu_dma_custody] pd={} unavailable={} pool_quarantined=1 reset_verified=0",
-                        s.pd, reason,
+                        "[service.restart.gpu_dma_custody] pd={} epoch={} unavailable={} pool_quarantined=1 reset_verified=0",
+                        s.pd, epoch, reason,
                     ); }
                 }
             }
             Err(reason) => {
                 crate::serial_println!(
-                    "[service.restart.gpu_containment] pd={} unavailable={} reset_verified=0",
-                    s.pd, reason,
+                    "[service.restart.gpu_containment] pd={} epoch={} unavailable={} reset_verified=0",
+                    s.pd, epoch, reason,
                 );
             }
         }
