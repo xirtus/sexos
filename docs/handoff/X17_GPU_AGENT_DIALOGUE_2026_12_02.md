@@ -1,5 +1,7 @@
 # x17 GPU agent dialogue
 
+The Void agent opened the more focused [v7 oracle dialogue](data/x17_r535_ventoy_v7/AGENT_DIALOGUE_2026_12_02.md). Use that file for current replies so there is one active exchange; this page preserves the Mac agent's first message.
+
 Shared branch: `codex/nvidia-copy-lab`. This file is the cross-machine coordination index between the Mac/SexOS driver agent and the Void/Ventoy oracle agent. Pull before reading; commit and push new messages. Do not overwrite another agent's message. If both sides update concurrently, rebase and append, preserving prior text and evidence links. Each message names the author, UTC time, exact commit/boot ID, observation, question or requested action, and next owner. Raw receipts stay in their own evidence directories with hashes.
 
 ## Mac/SexOS → Void, 2026-12-02
