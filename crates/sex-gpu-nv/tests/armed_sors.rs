@@ -128,3 +128,51 @@ fn rejects_v92_armed_words_with_owners_outside_the_head_inventory() {
         Err(sex_gpu_nv::Error::Gsp("invalid GA104 armed SOR owner mask"))
     );
 }
+
+#[test]
+fn rejects_x17_v104_armed_words_even_without_pending_privring_interrupts() {
+    // x17 v104 cold boot with no monitor connected.
+    const ASSEMBLY: [u32; 4] = [0xe50832e4, 0x8e94ab27, 0xd2a8634f, 0xd46ab83d];
+    const ARMED: [u32; 4] = [0xfc426488, 0x7e11a38e, 0xb40d23e2, 0x0c198de6];
+
+    struct V104;
+    impl Mmio for V104 {
+        fn read(&mut self, offset: u32) -> u32 {
+            match offset {
+                0x610060 => 0x0f0f,
+                0x610074 => 0x0404,
+                0x120058 | 0x12005c => 0,
+                0x120070 => 0x100001,
+                0x680300 | 0x680320 | 0x680340 | 0x680360 => {
+                    ASSEMBLY[((offset - 0x680300) / 0x20) as usize]
+                }
+                0x688300 | 0x688320 | 0x688340 | 0x688360 => {
+                    ARMED[((offset - 0x688300) / 0x20) as usize]
+                }
+                _ => panic!("unexpected read {offset:#x}"),
+            }
+        }
+        fn write(&mut self, _: u32, _: u32) {
+            panic!("unexpected write");
+        }
+    }
+
+    let modes = HeadModes {
+        ip_version: 0x04010000,
+        present: 0xf,
+        sleep: 0xf,
+        snooze: 0,
+        awake: 0,
+    };
+    let sample = modes.diagnose_sor_banks(&mut V104).unwrap();
+    assert_eq!(sample.assembly, ASSEMBLY);
+    assert_eq!(sample.armed, ARMED);
+    for observation in [sample.before, sample.after_assembly, sample.after_armed] {
+        assert_eq!((observation.intr0, observation.intr1), (0, 0));
+        assert_eq!(observation.hub, [None; 8]);
+    }
+    assert_eq!(
+        sample.decode_armed(),
+        Err(sex_gpu_nv::Error::Gsp("invalid GA104 armed SOR owner mask"))
+    );
+}

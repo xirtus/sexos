@@ -120,8 +120,9 @@ impl SorBankDiagnostics {
 }
 
 fn decode_armed(present_heads: u8, present: u8, control: [u32; 4]) -> Result<ArmedSors, Error> {
-    // R535 clc67d.h defines the full low byte as OWNER_MASK. Zero means
-    // unowned. Bits naming absent heads make the readback untrustworthy.
+    // R535 clc67d.h defines OWNER_MASK[7:0], including HEAD4 through
+    // HEAD7. Zero means unowned. Keep the full field when validating the
+    // sample so absent-head bits cannot be mistaken for a valid route.
     if control.iter().any(|&word| word == u32::MAX || word as u8 & !present_heads != 0) {
         return Err(Error::Gsp("invalid GA104 armed SOR owner mask"));
     }
@@ -139,8 +140,9 @@ fn read_sor_bank(m: &mut impl Mmio, base: u32, present: u8, mut raw: impl FnMut(
 }
 
 impl HeadModes {
-    /// Call after this boot's verified GA104/DISPv0401 head sample. Nouveau
-    /// ga102_sor uses gv100_sor_cnt and gv100_sor_state's armed (+0x8000) bank.
+    /// Call after this boot's verified GA104/DISPv0401 head sample. Nouveau's
+    /// native GA102 display path uses gv100_sor_cnt and gv100_sor_state's
+    /// armed (+0x8000) bank. Its GSP path obtains inherited routes from RM.
     pub fn armed_sors(&self, m: &mut impl Mmio) -> Result<ArmedSors, Error> {
         self.armed_sors_observed(m, |_, _| {})
     }
