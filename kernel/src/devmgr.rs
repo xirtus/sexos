@@ -79,6 +79,25 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
             // speakers; it must not take the sound slot.
             Lease::Hda if crate::device_lease::display_audio(&dev) => {
                 serial_println!("[kernel.cap.class.skip] kind=Hda reason=display_audio vendor={:04x} device={:04x}", dev.vendor_id, dev.device_id);
+                if dev.vendor_id == 0x10de && dev.func == 1 {
+                    let gpu_id = unsafe { crate::hal::pci::pci_config_read(dev.bus, dev.dev, 0, 0x00) };
+                    match crate::gpu_sibling_receipt::read_x17_ga104_sibling(dev.bus, dev.dev, gpu_id, |off| dev.read_u32(off)) {
+                        Ok(sr) => {
+                            serial_println!(
+                                "[devmgr.gpu_sibling] boot_epoch=1 gpu_bdf={:02x}:{:02x}.0 gpu_id={:#010x} bdf={:02x}:{:02x}.{} id={:#010x} command={:#06x} mem={} bm={} pm={:?} pcie_cap={:?} pending={:?} bar0={:#x} leased=0",
+                                dev.bus, dev.dev, gpu_id, dev.bus, dev.dev, dev.func,
+                                sr.pci_id, sr.command, sr.mem_decode as u8, sr.bus_master as u8,
+                                sr.pm, sr.pcie_cap, sr.transactions_pending, sr.bar0,
+                            );
+                        }
+                        Err(err) => {
+                            serial_println!(
+                                "[devmgr.gpu_sibling] boot_epoch=1 gpu_bdf={:02x}:{:02x}.0 gpu_id={:#010x} bdf={:02x}:{:02x}.{} unavailable={} leased=0",
+                                dev.bus, dev.dev, gpu_id, dev.bus, dev.dev, dev.func, err.reason(),
+                            );
+                        }
+                    }
+                }
                 false
             }
             Lease::Hda => class_lease(&dev, crate::device_lease::Kind::Hda, pd, slot, first),
@@ -86,7 +105,14 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
             Lease::Wifi => class_lease(&dev, crate::device_lease::Kind::Wifi, pd, slot, first),
             Lease::SerialIo => class_lease(&dev, crate::device_lease::Kind::SerialIo, pd, slot, first),
             Lease::Thunderbolt => class_lease(&dev, crate::device_lease::Kind::Thunderbolt, pd, slot, first),
-            Lease::NvidiaGpu => class_lease(&dev, crate::device_lease::Kind::NvidiaGpu, pd, slot, first),
+            Lease::NvidiaGpu => {
+                let ok = class_lease(&dev, crate::device_lease::Kind::NvidiaGpu, pd, slot, first);
+                #[cfg(all(target_arch = "x86_64", feature = "diagnostic-gpu-bar0-boot-window"))]
+                if ok {
+                    crate::gpu_bar0_boot_adapter::capture_x17_boot_bar0_window(&dev);
+                }
+                ok
+            }
             Lease::Generic => class_lease(&dev, crate::device_lease::Kind::Generic, pd, slot, first),
             Lease::Virtio => virtio(&dev, pd, slot, first),
             Lease::Display => display_lease(&dev, pd),

@@ -205,8 +205,29 @@ pub trait Log {
 }
 impl<F: FnMut(Step, &Report)> Log for F { fn step(&mut self, step: Step, r: &Report) { self(step, r) } }
 
-/// Run the signed SEC2 unload booter and verify that WPR2 is down.
-fn unload_wpr2(m: &mut impl Mmio, c: &mut impl Clock, ucode_bytes: &[u8], buf: &mut Dma, mailbox: u32) -> Result<(), Error> {
+/// Non-suspend / non-GC6 booter unload mailbox value in NVIDIA OpenRM 535.113.01
+/// (`kernel_gsp_booter_tu102.c:138`) and Linux v6.13 Nouveau (`r535.c:2337`).
+const UNLOAD_NO_SR_MAILBOX: u32 = 0xff;
+
+/// Verify BAR0 still reports the expected live chip, WPR2 is down, and GSP RISC-V is inactive.
+fn verify_wpr2_cleared(m: &mut impl Mmio, expected_boot0: u32) -> Result<(), Error> {
+    let boot0 = m.read(regs::PMC_BOOT_0);
+    if boot0 != expected_boot0 {
+        return Err(Error::Gsp("PMC_BOOT_0 mismatch during WPR2 unload postflight"));
+    }
+    let wpr2_hi = m.read(regs::PFB_WPR2_ADDR_HI);
+    if wpr2_hi != 0 {
+        return Err(Error::Wpr2Busy(wpr2_hi));
+    }
+    if GSP.riscv_active(m) {
+        return Err(Error::Gsp("GSP RISC-V still active after unload"));
+    }
+    Ok(())
+}
+
+/// Run the signed SEC2 unload booter and verify that WPR2 is down on the same live chip.
+fn unload_wpr2(m: &mut impl Mmio, c: &mut impl Clock, ucode_bytes: &[u8], buf: &mut Dma,
+               mailbox: u32, expected_boot0: u32) -> Result<(), Error> {
     let unload = fw::booter(ucode_bytes)?;
     let fuse = unload.fuse_register().ok_or(Error::NoSignature("booter_unload: unknown engine"))?;
     let idx = unload.signature_index(m.read(fuse))?;
@@ -214,9 +235,7 @@ fn unload_wpr2(m: &mut impl Mmio, c: &mut impl Clock, ucode_bytes: &[u8], buf: &
     if buf.len() < need { return Err(Error::BufferTooSmall { need, have: buf.len() }); }
     unload.stage(buf.cpu, idx)?;
     SEC2.run_hs(m, c, buf.bus, &unload, mailbox, Some(mailbox))?;
-    let wpr2_hi = m.read(regs::PFB_WPR2_ADDR_HI);
-    if wpr2_hi != 0 { return Err(Error::Wpr2Busy(wpr2_hi)); }
-    Ok(())
+    verify_wpr2_cleared(m, expected_boot0)
 }
 
 fn run_fwsec(m: &mut impl Mmio, c: &mut impl Clock, fwsec: &crate::vbios::Fwsec,
@@ -234,14 +253,18 @@ fn run_fwsec(m: &mut impl Mmio, c: &mut impl Clock, fwsec: &crate::vbios::Fwsec,
 /// Native, non-GC6 GA10x exit after the processor has acknowledged suspension.
 pub(crate) fn finish_driver_exit(m: &mut impl Mmio, c: &mut impl Clock, mem: &mut Memory,
                                  vbios: &Vbios, unload: &[u8]) -> Result<(), Error> {
+    let expected_boot0 = m.read(regs::PMC_BOOT_0);
+    if !Chip::decode(expected_boot0).is_some_and(|chip| chip.gsp_boot_supported()) {
+        return Err(Error::UnsupportedChip(expected_boot0));
+    }
     // run_hs resets the GSP Falcon before loading the SB image into IMEM/DMEM.
     let (_, _, mailbox1) = run_fwsec(m, c, &vbios.fwsec()?, &mut mem.fwsec, FwsecCommand::Sb)?;
     let err = m.read(regs::SB_ERR_SCRATCH) & 0xffff;
     if err != 0 { return Err(Error::FalconFailed { falcon: "fwsec-sb", mbox0: err, mbox1: mailbox1 }); }
     match m.read(regs::PFB_WPR2_ADDR_HI) {
-        0 => Ok(()),
+        0 => verify_wpr2_cleared(m, expected_boot0),
         u32::MAX => Err(Error::Wpr2Busy(u32::MAX)),
-        _ => unload_wpr2(m, c, unload, &mut mem.booter, 0xff),
+        _ => unload_wpr2(m, c, unload, &mut mem.booter, UNLOAD_NO_SR_MAILBOX, expected_boot0),
     }
 }
 
@@ -263,7 +286,7 @@ pub fn boot(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, f: &Firmware, v
         match f.booter_unload {
             Some(u) => {
                 c.boot_wait(Wait::Sec2Unload);
-                unload_wpr2(m, c, u, &mut mem.booter, 0).map_err(fail(Step::Chip))?;
+                unload_wpr2(m, c, u, &mut mem.booter, UNLOAD_NO_SR_MAILBOX, boot0).map_err(fail(Step::Chip))?;
                 r.unloaded_wpr2 = true;
                 c.boot_wait(Wait::Prelude);
             }

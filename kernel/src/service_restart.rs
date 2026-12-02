@@ -446,12 +446,29 @@ fn poll_one(index: usize) -> bool {
         crate::pci_command::quiesce(pd);
         match crate::pci_command::observe_gpu_quiesce(pd) {
             Ok(r) => {
+                let epoch = (RESTARTS[index].load(Ordering::Acquire) as u64).saturating_add(1);
                 crate::serial_println!(
-                    "[service.restart.gpu_containment] pd={} bdf={:02x}:{:02x}.{} command={:#06x} pending={} contained={} bar0={:#x} bar1={:#x} bar3={:#x} reset_verified=0",
-                    s.pd, r.bus, r.device, r.function,
+                    "[service.restart.gpu_containment] pd={} epoch={} bdf={:02x}:{:02x}.{} command={:#06x} pending={} contained={} bar0={:#x} bar1={:#x} bar3={:#x} reset_verified=0",
+                    s.pd, epoch, r.bus, r.device, r.function,
                     r.config_command, r.transaction_pending as u8, r.contained as u8,
                     r.bar0, r.bar1, r.bar3,
                 );
+                match crate::pci_command::observe_gpu_sibling(pd) {
+                    Ok((sb, sd, sf, sr)) => {
+                        crate::serial_println!(
+                            "[service.restart.gpu_sibling] pd={} epoch={} gpu_bdf={:02x}:{:02x}.{} bdf={:02x}:{:02x}.{} id={:#010x} command={:#06x} mem={} bm={} pm={:?} pcie_cap={:?} pending={:?} bar0={:#x} reset_verified=0",
+                            s.pd, epoch, r.bus, r.device, r.function, sb, sd, sf,
+                            sr.pci_id, sr.command, sr.mem_decode as u8, sr.bus_master as u8,
+                            sr.pm, sr.pcie_cap, sr.transactions_pending, sr.bar0,
+                        );
+                    }
+                    Err(reason) => {
+                        crate::serial_println!(
+                            "[service.restart.gpu_sibling] pd={} epoch={} gpu_bdf={:02x}:{:02x}.{} unavailable={} reset_verified=0",
+                            s.pd, epoch, r.bus, r.device, r.function, reason,
+                        );
+                    }
+                }
                 let bdf = sex_iommu::Bdf::new(r.bus, r.device, r.function);
                 match crate::iommu::observe_gpu_dma_custody(bdf) {
                     Ok(dma) => { crate::serial_println!(

@@ -23,6 +23,18 @@ impl Registers {
     pub fn matches(self, word: u32) -> bool {
         self.low == word && self.high == 0
     }
+
+    /// True only when both `0x100c10` and `0x100c40` are zero (reset-consistent).
+    pub fn is_cleared(self) -> bool {
+        self.low == 0 && self.high == 0
+    }
+}
+
+/// Verify that `NV_PFB_FBHUB_PCIE_FLUSH_SYSMEM_ADDR_{LO,HI}` (`0x100c10`/`0x100c40`)
+/// have returned to `(0, 0)` before any DMA pool reuse across driver epochs.
+pub fn verify_reset(mmio: &mut impl Mmio) -> Result<(), Registers> {
+    let regs = Registers::read(mmio);
+    if regs.is_cleared() { Ok(()) } else { Err(regs) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,5 +142,17 @@ mod tests {
         }
         let mut mmio = Fake { drop_write: true, ..Fake::default() };
         assert!(matches!(publish(&mut mmio, &mut page), Err(Error::Readback { expected: 0x10, .. })));
+    }
+
+    #[test]
+    fn verify_reset_requires_both_flush_registers_zero() {
+        let mut clean = Fake::default();
+        assert_eq!(verify_reset(&mut clean), Ok(()));
+        assert_eq!(clean.accesses, [Access::Read(LOW), Access::Read(HIGH)]);
+
+        for (low, high) in [(0x0050_0100, 0), (0, 1), (u32::MAX, u32::MAX)] {
+            let mut stale = Fake { low, high, ..Fake::default() };
+            assert_eq!(verify_reset(&mut stale), Err(Registers { low, high }));
+        }
     }
 }

@@ -10,6 +10,9 @@ arm64 = []
 # Phase 6: fail-closed halt if S1POE absent (default off: dev banner +
 # continue with isolation=none). x86 builds never enable it.
 arm64-require-poe = []
+# Opt-in diagnostic: map and PTE-verify the 4 GA104 BAR0 postflight pages at BOOT
+# (default off; performs zero GPU MMIO reads, no FLR, and no quarantine release).
+diagnostic-gpu-bar0-boot-window = []
 
 # ── x86_64 reference binary (src/main.rs, auto-discovered) ─────────────────
 # ── AArch64 Phase-2 image (entry + PL011 serial only) ──────────────────────

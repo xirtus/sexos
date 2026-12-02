@@ -229,27 +229,30 @@ impl Sim {
         assert_eq!((self.reg(a2 + F::BROM_ENGIDMASK), self.reg(a2 + F::BROM_CURR_UCODE_ID)), (1, 3));
         let sign = self.reg(a2 + F::BROM_PARAADDR0) as usize;
         assert!(self.sec2.dmem[sign..sign + SIG].iter().all(|&b| b == 0xb0), "Booter signature for fuse 1");
-        // Booter gets GspFwWprMeta's address in the mailboxes (or 0 for booter_unload).
+        // Booter gets GspFwWprMeta's address in the mailboxes (or 0xff/0xff for non-SR booter_unload).
         let meta_bus = self.reg(regs::SEC2_BASE + F::MAILBOX0) as u64 | (self.reg(regs::SEC2_BASE + F::MAILBOX1) as u64) << 32;
         if meta_bus == 0x0000_00ff_0000_00ff {
-            assert_eq!(self.notes.last().map(String::as_str), Some("fwsec sb"));
-            self.notes.push("driver exit booter unload".into());
             self.regs.insert(regs::SEC2_BASE + F::MAILBOX0, 0);
-            if !self.fail_booter {
-                self.regs.insert(regs::PFB_WPR2_ADDR_HI, 0);
-                self.shm = 0; // This firmware incarnation no longer handles doorbells.
+            if self.notes.last().map(String::as_str) == Some("fwsec sb") {
+                self.notes.push("driver exit booter unload".into());
+                if !self.fail_booter {
+                    self.regs.insert(regs::PFB_WPR2_ADDR_HI, 0);
+                    self.shm = 0; // This firmware incarnation no longer handles doorbells.
+                    if self.fail_step == 120 {
+                        // Simulate silent-zero PCIe link drop right as WPR2 reads 0.
+                        self.regs.insert(regs::PMC_BOOT_0, 0);
+                    } else if self.fail_step == 121 {
+                        // Simulate GSP RISC-V still reporting ACTIVE despite WPR2 == 0.
+                        self.regs.insert(regs::GSP_BASE + F::ADDR2 + F::RISCV_CPUCTL, F::RISCV_CPUCTL_ACTIVE);
+                    }
+                }
+            } else {
+                if !self.fail_booter {
+                    self.regs.insert(regs::PFB_WPR2_ADDR_LO, 0);
+                    self.regs.insert(regs::PFB_WPR2_ADDR_HI, 0);
+                    self.notes.push("booter_unload cleared wpr2".into());
+                }
             }
-            return;
-        }
-        if meta_bus == 0 {
-            if self.fail_booter {
-                self.regs.insert(regs::SEC2_BASE + F::MAILBOX0, 0);
-                return; // leave PFB_WPR2_ADDR_HI set to simulate stuck WPR2
-            }
-            self.regs.insert(regs::PFB_WPR2_ADDR_LO, 0);
-            self.regs.insert(regs::PFB_WPR2_ADDR_HI, 0);
-            self.regs.insert(regs::SEC2_BASE + F::MAILBOX0, 0);
-            self.notes.push("booter_unload cleared wpr2".into());
             return;
         }
         let meta = self.bus(meta_bus, 256).to_vec();
@@ -870,6 +873,11 @@ impl Sim {
                     self.gsp_send(function, &body);
                     return;
                 }
+                if object == rm::DEVICE && self.fail_step == 122 {
+                    // Simulate uncertain header-only RM_FREE reply during close_device_and_unload.
+                    self.gsp_send(function, &[]);
+                    return;
+                }
                 if self.fail_step == 102 && object == rm::SUBDEVICE {
                     self.gsp_send(rpc::EV_MMU_FAULT_QUEUED,&[]);
                 }
@@ -979,7 +987,7 @@ impl Mmio for Sim {
             return if i + 4 <= self.rom.len() { r32(&self.rom, i) } else { 0xffff_ffff };
         }
         match a {
-            regs::PMC_BOOT_0 => 0x174000a1,
+            regs::PMC_BOOT_0 => self.regs.get(&regs::PMC_BOOT_0).copied().unwrap_or(0x174000a1),
             regs::PFB_VIDMEM_SIZE_MB => 8192,
             0x824148 => 1,              // SEC2 ucode 3 fuse
             0x8241c0 => self.fwsec_fuse, // GSP ucode 1 fuse
@@ -1028,8 +1036,10 @@ impl Mmio for Sim {
                 }
             }
             Some((b, F::ENGINE_RESET)) if v & 1 != 0 => {
-                // A reset clears the BROM setup and the halted bit.
-                for r in [F::ADDR2 + F::BROM_MOD_SEL, F::CPUCTL] { self.regs.remove(&(b + r)); }
+                // A reset clears the BROM setup, halted bit, and RISC-V active bit.
+                for r in [F::ADDR2 + F::BROM_MOD_SEL, F::CPUCTL, F::ADDR2 + F::RISCV_CPUCTL] {
+                    self.regs.remove(&(b + r));
+                }
             }
             _ => {}
         }
@@ -2963,6 +2973,44 @@ fn sole_idle_client_restarts_on_same_pool_only_after_complete_unload() {
         });
         first.unwrap();
     }
+}
+
+#[test]
+fn native_exit_rejects_silent_zero_boot0_and_active_riscv_with_zero_wpr2() {
+    for (fail_step, expected) in [
+        (120, Error::Gsp("PMC_BOOT_0 mismatch during WPR2 unload postflight")),
+        (121, Error::Gsp("GSP RISC-V still active after unload")),
+    ] {
+        let (boot, _, _, _) = run_then(0, false, true, |sim, clock, mem, report| {
+            let session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            sim.exit_reply = Some((0, 0x8000_0000));
+            sim.fail_step = fail_step;
+            let image = sim.rom.clone();
+            let bios = sex_gpu_nv::vbios::Vbios::parse(&image).unwrap();
+            let result = session.driver_exit_and_unload(sim, clock, &bios, &booter());
+            assert_eq!(result, Err(expected));
+            assert_eq!(sim.reg(regs::PFB_WPR2_ADDR_HI), 0);
+        });
+        boot.unwrap();
+    }
+}
+
+#[test]
+fn close_device_and_unload_rejects_header_only_free() {
+    let (boot, _, _, _) = run_then(0, false, true, |sim, clock, mem, report| {
+        let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+        session.open_device(sim, clock).unwrap();
+        let start = sim.free_requests.len();
+        sim.fail_step = 122; // HeaderOnly empty reply on DEVICE FREE
+        sim.exit_reply = Some((0, 0x8000_0000));
+        let image = sim.rom.clone();
+        let bios = sex_gpu_nv::vbios::Vbios::parse(&image).unwrap();
+        let result = session.close_device_and_unload(sim, clock, &bios, &booter());
+        assert_eq!(result, Err(Error::Gsp("uncertain header-only RM_FREE on driver close")));
+        assert_eq!(&sim.free_requests[start..], &[rm::SUBDEVICE, rm::DEVICE]);
+        assert!(!sim.calls.contains(&rpc::FN_UNLOADING_GUEST_DRIVER));
+    });
+    boot.unwrap();
 }
 
 #[test]

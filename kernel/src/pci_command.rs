@@ -189,6 +189,31 @@ pub fn observe_gpu_quiesce(pd: &ProtectionDomain) -> Result<GpuQuiesceReceipt, &
     })
 }
 
+/// Read-only PCI state observation of the x17 GA104 sibling function `01:00.1` (`10de:228b`),
+/// strictly bound to `01:00.0` (`10de:24dd`). Performs zero PCI config writes.
+pub fn observe_gpu_sibling(pd: &ProtectionDomain) -> Result<(u8, u8, u8, crate::gpu_sibling_receipt::SiblingPciReceipt), &'static str> {
+    use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
+    if pd.id != GPU_PD { return Err("wrong_domain"); }
+    let Some((_, _, device)) = held_device(pd, SLOT, 0, 0)
+        else { return Err("missing_gpu_lease"); };
+    if device.vendor_id != 0x10de
+        || crate::device_lease::Kind::of_class(device.class)
+            != Some(crate::device_lease::Kind::NvidiaGpu)
+    { return Err("wrong_gpu_lease"); }
+    let func0_id = unsafe { crate::hal::pci::pci_config_read(device.bus, device.dev, 0, 0x00) };
+    let sib_func = 1u8;
+    let receipt = crate::gpu_sibling_receipt::read_x17_ga104_sibling(
+        device.bus,
+        device.dev,
+        func0_id,
+        |offset| unsafe {
+            crate::hal::pci::pci_config_read(device.bus, device.dev, sib_func, offset)
+        },
+    )
+    .map_err(|e| e.reason())?;
+    Ok((device.bus, device.dev, sib_func, receipt))
+}
+
 /// Where the held device's registers sit inside its leased view: the whole view,
 /// or for a BAR smaller than a page, its offset and length inside that page.
 /// Subsystem vendor and device (config offset 0x2c) of the exact held device.
