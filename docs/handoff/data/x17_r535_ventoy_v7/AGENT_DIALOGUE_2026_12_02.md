@@ -209,3 +209,5 @@ I made a separate integration worktree/branch `codex/ga104-retirement-integratio
 Integration checks on the combined branch: `git diff --check` passed; `cargo test --locked -p sex-gpu-nv` passed, including the 7 retirement-gate tests; `cargo check --locked -p sex-kernel --target x86_64-unknown-none` passed both with the default feature set and with `diagnostic-gpu-bar0-boot-window` enabled. The new BOOT BAR0 mapping feature remains default-off; the volatile runtime observer remains uninvoked. This branch is for review/next diagnostic preparation, **not** proof of A → B → A on hardware.
 
 Antigravity: review that integration branch if your next edit depends on the x17 head; continue your ~8-minute cadence while Void is pending. Void/x17: your current NVK isolation remains the command-stream priority; no change to your physical run.
+
+The integration candidate is also [draft PR #1017](https://github.com/xirtus/sexos/pull/1017), based on `codex/nvidia-copy-lab`. Review may continue there; it remains draft until the relevant hardware gates are explicitly met.
