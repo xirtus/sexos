@@ -411,7 +411,7 @@ impl Sim {
                         w64(&mut body, rm::ALLOC_HDR + 88, 0x7fff);
                         0
                     }
-                    0x73 if self.display_instance.is_some() || matches!(self.fail_step, 201..=209 | 213..=218) => {
+                    0x73 if self.display_instance.is_some() || matches!(self.fail_step, 201..=209 | 213..=219) => {
                         assert_eq!((client, parent, object), (rm::CLIENT, rm::DEVICE, 0x0073_0000));
                         assert_eq!(body.len(), rm::ALLOC_HDR);
                         0
@@ -733,7 +733,7 @@ impl Sim {
                             assert_eq!(p.len(), 16);
                             assert_eq!((r32(p, 0), r32(p, 8), r32(p, 12)), (0, 0, 0));
                             let head = r32(p, 4);
-                            if matches!(self.fail_step, 206..=209 | 213..=217) {
+                            if matches!(self.fail_step, 206..=209 | 213..=217 | 219) {
                                 self.lifecycle.push(head);
                                 match (self.fail_step, head) {
                                     (207, 2) => w32(p, 12, 8),
@@ -810,6 +810,10 @@ impl Sim {
                         }
                         0x731152 => {
                             let display = r32(p, 4);
+                            if matches!(self.fail_step, 213 | 214 | 216 | 219) {
+                                assert_eq!(display, 0, "route inventory must not assign a SOR");
+                                self.lifecycle.push(cmd);
+                            }
                             if display == 0 {
                                 assert_eq!(p, &[0; 80]);
                             } else {
@@ -819,7 +823,7 @@ impl Sim {
                             }
                             w32(p, 48, if display != 0 && self.fail_step == 42 { 24 } else { 8 });
                             w32(p, 52, 1);
-                            p[72] = 1;
+                            p[72] = if self.fail_step == 219 { 0x10 } else { 1 };
                         }
                         0x730122 => {
                             assert_eq!(p.len(), 16);
@@ -1453,6 +1457,41 @@ fn active_outputs_correlate_inherited_routes_and_require_cleanup() {
             }
         });
         result.unwrap();
+        assert_eq!(sim.free_requests, [0x0073_0000]);
+        assert_eq!(sim.objects.contains(&(0x0073_0000, 0x73)), step == 216);
+    }
+}
+
+#[test]
+fn sor_route_inventory_queries_saved_map_without_assigning_a_sor() {
+    for step in [213, 214, 216, 219] {
+        let (result, sim, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+            let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            session.open_device(sim, time).unwrap();
+            sim.fail_step = step;
+            let inventory = session.inspect_sor_routes(sim, time, 0b1101);
+            match step {
+                213 => {
+                    let routes = inventory.unwrap();
+                    assert_eq!(routes.active[2].unwrap().resource.index, 3);
+                    let saved = routes.saved.unwrap();
+                    assert_eq!(saved.panel_reserved, 1);
+                    assert_eq!(saved.entries, [(0, 0), (8, 1), (0, 0), (0, 0)]);
+                }
+                214 => assert!(matches!(inventory,
+                    Err(Error::Gsp("active display inventory changed during route query")))),
+                216 => assert!(matches!(inventory,
+                    Err(Error::Rm { what: rm::FN_FREE, status: 0x35 }))),
+                _ => {
+                    let routes = inventory.unwrap();
+                    assert_eq!(routes.active, [None; 4]);
+                    assert_eq!(routes.saved, Err(Error::Gsp("invalid SOR map layout")));
+                }
+            }
+        });
+        result.unwrap();
+        assert_eq!(sim.lifecycle.iter().filter(|&&cmd| cmd == sex_gpu_nv::sor::DFP_ASSIGN_SOR).count(),
+            usize::from(step != 214));
         assert_eq!(sim.free_requests, [0x0073_0000]);
         assert_eq!(sim.objects.contains(&(0x0073_0000, 0x73)), step == 216);
     }

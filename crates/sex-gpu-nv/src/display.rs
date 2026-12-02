@@ -240,6 +240,14 @@ pub struct ActiveOutput {
     pub resource: OutputResource,
 }
 
+/// Firmware-reported routes and the separately saved XBAR configuration.
+/// This observation does not grant SOR or VRAM ownership.
+#[derive(Debug)]
+pub struct SorRouteInventory {
+    pub active: [Option<ActiveOutput>; 4],
+    pub saved: Result<crate::sor::SorMap, Error>,
+}
+
 #[derive(Debug)]
 pub struct ConnectorData {
     pub flags: u32,
@@ -375,6 +383,19 @@ impl Session<'_, '_> {
         &mut self, m: &mut impl Mmio, c: &mut impl Clock, present: u8,
     ) -> Result<[Option<ActiveOutput>; 4], Error> {
         self.inspect_display_common(m, c, present, |session, m, c| session.active_outputs(m, c, present))
+    }
+
+    /// Compare inherited active routes with the saved XBAR map using one
+    /// temporary display-common object. An unsupported saved-map query still
+    /// leaves the active routes useful if cleanup succeeds and RM stays healthy.
+    pub fn inspect_sor_routes(
+        &mut self, m: &mut impl Mmio, c: &mut impl Clock, present: u8,
+    ) -> Result<SorRouteInventory, Error> {
+        self.inspect_display_common(m, c, present, |session, m, c| {
+            let active = session.active_outputs(m, c, present)?;
+            let saved = session.saved_sor_map(m, c);
+            Ok(SorRouteInventory { active, saved })
+        })
     }
 
     fn inspect_display_common<M: Mmio, C: Clock, T>(

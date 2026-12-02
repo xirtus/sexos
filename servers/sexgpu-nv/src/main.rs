@@ -777,9 +777,9 @@ fn rm_bringup<'m, 'dma>(
                 }
                 report_sor_banks(modes, bar0);
                 #[cfg(feature = "diagnostic-hdmi-rm-inventory")]
-                match s.inspect_active_outputs(bar0, clock, modes.present) {
-                    Ok(outputs) => {
-                        for (head, output) in outputs.iter().enumerate() {
+                match s.inspect_sor_routes(bar0, clock, modes.present) {
+                    Ok(routes) => {
+                        for (head, output) in routes.active.iter().enumerate() {
                             if modes.present & (1 << head) == 0 { continue; }
                             if let Some(output) = output {
                                 log!("[nvidia.display.rm_route] head={} display={:#x} type={} index={} protocol={} dcb={}",
@@ -788,6 +788,16 @@ fn rm_bringup<'m, 'dma>(
                             } else {
                                 log!("[nvidia.display.rm_route] head={} display=none", head);
                             }
+                        }
+                        match routes.saved {
+                            Ok(map) => {
+                                log!("[nvidia.display.rm_sor_map] panel_reserved={:#x}", map.panel_reserved);
+                                for (id, (display_mask, kind)) in map.entries.into_iter().enumerate() {
+                                    log!("[nvidia.display.rm_sor_map] id={} display_mask={:#x} type={}",
+                                        id, display_mask, kind);
+                                }
+                            }
+                            Err(e) => log!("[nvidia.display.rm_sor_map] unavailable reason={:?}", e),
                         }
                     }
                     Err(e) => {
