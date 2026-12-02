@@ -82,6 +82,8 @@ mod gpu_dma_custody;
 mod gpu_bar0_postflight;
 #[allow(dead_code)]
 mod gpu_iommu_detach;
+#[allow(dead_code)]
+mod gpu_flr_policy;
 pub(crate) mod nic_boot;
 pub(crate) mod device_lease;
 pub mod device_irq;
