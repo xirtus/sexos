@@ -336,11 +336,12 @@ pub fn kernel_mmio(physical: u64, length: u64) -> u64 {
     va
 }
 
-/// Fallible counterpart to [`kernel_mmio`] for opt-in BOOT diagnostics that must
-/// emit an explicit failure receipt instead of panicking on VA or map exhaustion.
+/// Fallible read-only counterpart to [`kernel_mmio`] for opt-in BOOT
+/// diagnostics that must emit an explicit failure receipt instead of panicking
+/// on VA or map exhaustion and must never map a writable leaf PTE.
 /// Preserves existing [`kernel_mmio`] behavior for all other callers.
 #[allow(dead_code)]
-pub(crate) fn try_kernel_mmio(physical: u64, length: u64) -> Result<u64, &'static str> {
+pub(crate) fn try_kernel_mmio_readonly(physical: u64, length: u64) -> Result<u64, &'static str> {
     if crate::ipc::BOOT_PHASE.load(core::sync::atomic::Ordering::Acquire)
         != BootPhase::RegistryBuild as u8
     {
@@ -348,7 +349,7 @@ pub(crate) fn try_kernel_mmio(physical: u64, length: u64) -> Result<u64, &'stati
     }
     let va = crate::memory::va_allocator::allocate_va(length as usize)
         .ok_or("boot_kernel_mmio_no_va")?;
-    let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE
+    let flags = PageTableFlags::PRESENT | PageTableFlags::NO_EXECUTE
         | PageTableFlags::NO_CACHE | PageTableFlags::WRITE_THROUGH;
     let mut vas = crate::memory::manager::GLOBAL_VAS.lock();
     let mgr = vas.as_mut().ok_or("boot_kernel_mmio_no_vas")?;

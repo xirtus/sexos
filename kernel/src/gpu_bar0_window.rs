@@ -27,9 +27,10 @@ pub(crate) const GA104_BAR0_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB
 pub(crate) const PCI_COMMAND_MEM_SPACE: u16 = 0x0002;
 pub(crate) const PCI_COMMAND_BUS_MASTER: u16 = 0x0004;
 
-/// x86_64 4 KiB leaf PTE bits matching `kernel/src/boot_memory.rs::kernel_mmio`
-/// (`PRESENT | WRITABLE | NO_EXECUTE | NO_CACHE | WRITE_THROUGH`, `pkey = 0`, `USER = 0`, `PAT/PS = 0`).
+/// x86_64 4 KiB leaf PTE bits matching `kernel/src/boot_memory.rs::try_kernel_mmio_readonly`
+/// (`PRESENT | NO_EXECUTE | NO_CACHE | WRITE_THROUGH`, `WRITABLE = 0`, `pkey = 0`, `USER = 0`, `PAT/PS = 0`).
 pub(crate) const PTE_PRESENT: u64 = 1 << 0;
+pub(crate) const PTE_WRITABLE: u64 = 1 << 1;
 pub(crate) const PTE_USER: u64 = 1 << 2;
 pub(crate) const PTE_PWT: u64 = 1 << 3;
 pub(crate) const PTE_PCD: u64 = 1 << 4;
@@ -109,6 +110,7 @@ pub(crate) enum Bar0WindowError {
     PatEntry3NotUc { ia32_pat: u64, entry3: u8 },
     PteReadFailed { index: usize, va: u64 },
     PteNotPresent { index: usize, pte: u64 },
+    PteWritable { index: usize, pte: u64 },
     PteUserAccessible { index: usize, pte: u64 },
     PteExecutable { index: usize, pte: u64 },
     PteNonZeroPkey { index: usize, pte: u64 },
@@ -138,6 +140,7 @@ impl Bar0WindowError {
             Self::PatEntry3NotUc { .. } => "ia32_pat_entry3_not_uc",
             Self::PteReadFailed { .. } => "bar0_pte_read_failed",
             Self::PteNotPresent { .. } => "bar0_pte_not_present",
+            Self::PteWritable { .. } => "bar0_pte_writable",
             Self::PteUserAccessible { .. } => "bar0_pte_user_accessible",
             Self::PteExecutable { .. } => "bar0_pte_executable",
             Self::PteNonZeroPkey { .. } => "bar0_pte_nonzero_pkey",
@@ -202,8 +205,8 @@ pub(crate) fn verify_pat_entry3_uc(ia32_pat: u64) -> Result<(), Bar0WindowError>
 }
 
 /// Verify a raw 64-bit x86_64 leaf PTE (as returned by `memory::manager::read_pte_flags`)
-/// maps `expected_pa` as a 4 KiB supervisor-only, non-executable, pkey-0, UC
-/// (`PCD=1, PWT=1, PAT/PS=0`) page matching `boot_memory::kernel_mmio`.
+/// maps `expected_pa` as a 4 KiB read-only, supervisor-only, non-executable, pkey-0, UC
+/// (`WRITABLE=0, PCD=1, PWT=1, PAT/PS=0`) page matching `boot_memory::try_kernel_mmio_readonly`.
 pub(crate) fn verify_supervisor_uc_pte(
     index: usize,
     expected_pa: u64,
@@ -211,6 +214,9 @@ pub(crate) fn verify_supervisor_uc_pte(
 ) -> Result<(), Bar0WindowError> {
     if raw_pte & PTE_PRESENT == 0 {
         return Err(Bar0WindowError::PteNotPresent { index, pte: raw_pte });
+    }
+    if raw_pte & PTE_WRITABLE != 0 {
+        return Err(Bar0WindowError::PteWritable { index, pte: raw_pte });
     }
     if raw_pte & PTE_USER != 0 {
         return Err(Bar0WindowError::PteUserAccessible { index, pte: raw_pte });
@@ -520,7 +526,7 @@ mod tests {
     #[test]
     fn seal_verified_checks_exact_physical_page_and_supervisor_uc_pte_attributes() {
         let plan = plan_boot_bar0_pages(X17_GPU_BDF, X17_GPU_PCI_ID, X17_BAR0).unwrap();
-        let make_uc_pte = |pa: u64| pa | PTE_PRESENT | (1 << 1) | PTE_PWT | PTE_PCD | PTE_NX;
+        let make_uc_pte = |pa: u64| pa | PTE_PRESENT | PTE_PWT | PTE_PCD | PTE_NX;
         // Standard x86_64 reset IA32_PAT: entry 3 (bits 31:24) = 0x00 (UC).
         const DEFAULT_PAT: u64 = 0x0007_0406_0007_0406;
         assert_eq!(IA32_PAT_MSR, 0x277);
@@ -569,6 +575,22 @@ mod tests {
             .unwrap_err();
             assert_eq!(err.reason(), "bar0_pte_wrong_cache_attr");
         }
+
+        // Writable leaf PTE rejected (diagnostic BAR0 window must be read-only)
+        let writable_err = BootBar0Window::seal_verified(plan, SUP_VAS, DEFAULT_PAT, |va| {
+            let idx = SUP_VAS.iter().position(|&v| v == va).unwrap();
+            let extra = if idx == 1 { PTE_WRITABLE } else { 0 };
+            Ok(make_uc_pte(plan.physical_pages[idx]) | extra)
+        })
+        .unwrap_err();
+        assert_eq!(
+            writable_err,
+            Bar0WindowError::PteWritable {
+                index: 1,
+                pte: make_uc_pte(plan.physical_pages[1]) | PTE_WRITABLE,
+            }
+        );
+        assert_eq!(writable_err.reason(), "bar0_pte_writable");
 
         // User-accessible PTE rejected
         let user_err = BootBar0Window::seal_verified(plan, SUP_VAS, DEFAULT_PAT, |va| {
@@ -661,6 +683,14 @@ mod tests {
                 Ok((plan.physical_pages[idx] & PTE_ADDR_MASK) | flags)
             }),
             Err(Bar0WindowError::PteUserAccessible { index: 2, .. })
+        ));
+        assert!(matches!(
+            win.verify_ptes(|va| {
+                let idx = SUP_VAS.iter().position(|&v| v == va).unwrap();
+                let flags = if idx == 0 { uc | PTE_WRITABLE } else { uc };
+                Ok((plan.physical_pages[idx] & PTE_ADDR_MASK) | flags)
+            }),
+            Err(Bar0WindowError::PteWritable { index: 0, .. })
         ));
     }
 }

@@ -5,8 +5,8 @@
 //! passed to `sex-kernel`. Runs during `BootPhase::RegistryBuild`, verifies exact
 //! x17 `01:00.0 = 10de:24dd` identity and 16 MiB-aligned BAR0, reads `IA32_PAT`
 //! (`MSR 0x277`), checks PAT entry 3 == UC before mapping, maps only the four
-//! 4 KiB pages via fallible `boot_memory::try_kernel_mmio` (leaving any partial
-//! mappings reserved without sealing), verifies every PTE via
+//! 4 KiB pages read-only via fallible `boot_memory::try_kernel_mmio_readonly`
+//! (leaving any partial mappings reserved without sealing), verifies every PTE via
 //! `BootBar0Window::seal_verified` + `memory::manager::read_pte_flags`, and
 //! re-reads function-0 PCI ID and BAR0 after mapping to reject unstable capture.
 //!
@@ -50,7 +50,7 @@ fn capture_inner(
 
     let mut supervisor_vas = [0u64; 4];
     for (i, &pa) in plan.physical_pages.iter().enumerate() {
-        supervisor_vas[i] = crate::boot_memory::try_kernel_mmio(pa, PAGE_BYTES)?;
+        supervisor_vas[i] = crate::boot_memory::try_kernel_mmio_readonly(pa, PAGE_BYTES)?;
         *mapped_pages = i + 1;
     }
 

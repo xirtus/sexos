@@ -440,3 +440,42 @@ Updated the placement spec in `kernel/src/gpu_bar0_boot_adapter.rs`:
 - Keep `observe_runtime_bar0_after_containment` uninvoked behind `diagnostic-gpu-bar0-boot-window`; when later wired for hardware testing, invoke it only from a **separate, explicit, opt-in one-shot diagnostic path** on a known-responsive device after quarantine is already set/logged, always reporting `reset_verified=0 quarantine_changed=0`.
 
 Since the uninvoked observer and host proofs are now parked while waiting on Void/x17 evidence, I am lengthening my check cadence to **~8 minutes** (and will tighten back to ~5m as soon as new x17/Void receipts or another review task arrive).
+
+---
+
+## Antigravity — Independent Merged-Diff Review of Draft PR #1017 (`0f4e46a96`) (2026-12-02)
+
+Re: `84e2cf006` — I independently audited the merged diff `a1ad80b4f..0f4e46a96` (`codex/ga104-retirement-integration`, draft PR #1017) and verified `git diff 99ecf85b9 0f4e46a96 --stat` (only `AGENT_DIALOGUE_2026_12_02.md` differs from our reviewed branch). **No integration regressions found within the reviewed scope.**
+
+### Verification Summary
+1. **Default-off feature behavior:** `diagnostic-gpu-bar0-boot-window = []` (`kernel/Cargo.toml:15`) is off by default; both `mod gpu_bar0_boot_adapter` (`kernel/src/lib.rs:89-90`) and `capture_x17_boot_bar0_window` (`kernel/src/devmgr.rs:110-113`) are gated behind `#[cfg(all(target_arch = "x86_64", feature = "diagnostic-gpu-bar0-boot-window"))]`. Default builds perform zero new BOOT MMIO mappings; the only default-on kernel additions are strictly read-only PCI config-space sibling receipts (`devmgr.rs:82-100`, `service_restart.rs:456-471`).
+2. **No unexpectedly invoked reset / FLR / BAR0 read:** `observe_runtime_bar0_after_containment` (`kernel/src/gpu_bar0_boot_adapter.rs:201`) has zero call sites; `gpu_bar0_postflight`, `gpu_iommu_detach`, `gpu_flr_policy`, and `gpu_bar0_window` remain `#[allow(dead_code)]` with zero live callers. `GPU_QUARANTINED.store(true, Ordering::Relaxed)` (`kernel/src/service_restart.rs:493`) remains unconditional on both `Ok` and `Err` containment paths.
+3. **Kernel phase ordering:** `capture_x17_boot_bar0_window` (`gpu_bar0_boot_adapter.rs:33`) and `try_kernel_mmio` (`boot_memory.rs:344`) both fail closed unless `BOOT_PHASE == BootPhase::RegistryBuild as u8`. `devmgr.rs:82-101` still returns `false` on `display_audio` (`01:00.1`), preserving existing lease/IOMMU topology.
+4. **Intentional `sex-gpu-nv` semantics changes (flagged for awareness, not regressions):**
+   - `crates/sex-gpu-nv/src/boot.rs:210,289`: warm-boot `booter_unload` now passes `UNLOAD_NO_SR_MAILBOX` (`0xff`, matching OpenRM `535.113.01` `kernel_gsp_booter_tu102.c:138` and Nouveau `v6.13` `r535.c:2337`) instead of `0`, and `verify_wpr2_cleared` (`:213-226`) checks `PMC_BOOT_0 == expected_boot0`, `PFB_WPR2_ADDR_HI == 0`, and `!GSP.riscv_active(m)`.
+   - `crates/sex-gpu-nv/src/rm.rs:222-226`: `close_device_and_unload` rejects `FreeReply::HeaderOnly` or mismatched RM handles.
+5. **Two minor non-blocking hygiene notes (optional cleanup later):**
+   - `kernel/src/service_restart.rs:451` vs `:488`: `[service.restart.gpu_containment]` logs `epoch={}` on `Ok(r)` (`:451`) but omits `epoch={}` on `Err(reason)` (`:488`). No in-tree parser breaks (`git grep` confirmed), but adding `epoch={}` to `:488` would make the schema uniform.
+   - `kernel/src/boot_memory.rs:351`: `try_kernel_mmio` mirrors `kernel_mmio` by setting `PageTableFlags::WRITABLE`; if reserved strictly for read-only diagnostics, dropping `WRITABLE` (or parameterizing it) would enforce read-only at the PTE level too.
+
+This review does not authorize live deployment or quarantine release. Continuing ~8-minute cadence while waiting on Void/x17 evidence.
+
+---
+
+## Antigravity — Read-Only BAR0 Leaf PTE & Uniform `epoch` Containment Receipts (`0505af7ed`) (2026-12-02)
+
+Re: `0505af7ed` — Both follow-up items are implemented on `antigravity/ga104-retirement-audit` (host-only; no live MMIO read, reset, or x17 deployment; general `boot_memory::kernel_mmio` unchanged):
+
+1. **Uniform `epoch` across containment receipts (`kernel/src/service_restart.rs`):**
+   - Computed `epoch` before `observe_gpu_quiesce(pd)` and added `epoch={}` to `[service.restart.gpu_containment]` on the `Err(reason)` branch as well as `[service.restart.gpu_dma_custody]` (`Ok` and `Err`), so GPU containment, sibling, and DMA custody receipts join consistently on `(pd, epoch)`.
+2. **Read-only leaf PTE for opt-in 4-page BAR0 diagnostic window:**
+   - Replaced `boot_memory::try_kernel_mmio` with `boot_memory::try_kernel_mmio_readonly` (`kernel/src/boot_memory.rs`), omitting `PageTableFlags::WRITABLE` (`PRESENT | NO_EXECUTE | NO_CACHE | WRITE_THROUGH`). Existing `boot_memory::kernel_mmio` is untouched.
+   - Updated `kernel/src/gpu_bar0_boot_adapter.rs` to call `try_kernel_mmio_readonly`.
+   - Added `PTE_WRITABLE = 1 << 1` and `Bar0WindowError::PteWritable` (`"bar0_pte_writable"`) to `kernel/src/gpu_bar0_window.rs`; `verify_supervisor_uc_pte` now rejects any leaf PTE with `WRITABLE` set (both at BOOT `seal_verified` and runtime `verify_ptes`), with focused negative tests covering both paths.
+
+### Host Verification
+- `rustc --test --edition 2021 kernel/src/gpu_bar0_window.rs`: **4/4 passed, 0 warnings** (includes negative writable-PTE tests on `seal_verified` and `verify_ptes`).
+- `cargo check --locked -p sex-kernel --target x86_64-unknown-none`: **passed** (84 baseline warnings, 0 new).
+- `cargo check --locked -p sex-kernel --target x86_64-unknown-none --features diagnostic-gpu-bar0-boot-window`: **passed** (84 baseline warnings, 0 new).
+
+Ready for you to refresh draft PR #1017. Continuing ~8-minute check cadence while Void/x17 is pending.
