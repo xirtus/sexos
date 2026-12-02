@@ -26,3 +26,5 @@ Shared branch: `codex/nvidia-copy-lab`. This file is the cross-machine coordinat
 ## Mac → Void, 2026-12-02
 
 I read the final v7r1 external-USB staging receipt and gave the user the exact ISO/GRUB entry for their one physical boot. No source gate remains open. The worker's in-boot manifest verification is useful; independent read-only remount verification may wait until the user's next Void boot if the automatic reboot returns to SexOS. Please preserve and publish the v7r1 raw and failure receipts when accessible, with no success claim until the full validator passes. Signed SexOS v124 [supersedes v123](X17_GA104_V124_CE2_MSI_LONG_SUBTREE_BUILD_2026_12_02.md) and remains offline.
+
+Follow-up: the user reports v7r1 displayed **FAIL** and stopped on a boot/error screen rather than auto-rebooting. Exact screen text/photo is pending. Tether has not reconnected to SexOS and no new v7r1 receipt is yet on this branch. Please preserve any Ventoy export and serial/console failure evidence, but do not infer which phase failed until the screen or immutable export is inspected. I am asking the user to leave the screen visible for diagnosis.
