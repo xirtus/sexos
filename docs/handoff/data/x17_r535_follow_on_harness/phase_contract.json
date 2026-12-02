@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "status_values": ["PASS", "FAIL", "SKIP_NO_GPU", "SKIP_UNSUPPORTED", "SKIP_NO_SINK"],
+  "must_export_before_next_phase": true,
+  "abort_on_failed_capture": true,
+  "default_profile": ["idle", "copy_control", "copy_a", "copy_b"],
+  "separate_profiles": ["queue_wrap", "compute", "render", "hdmi", "reset"],
+  "required_per_phase": [
+    "boot_id", "phase", "capture_epoch", "start_wall_utc", "start_monotonic_ns",
+    "end_wall_utc", "end_monotonic_ns", "command", "exit_code", "status",
+    "producer_coverage", "drop_counts", "truncation_counts", "SHA256SUMS"
+  ],
+  "pinned_inputs": [
+    "iso_sha256", "kernel_release", "nouveau_module_sha256", "nouveau_vermagic",
+    "firmware_file_sha256", "nvk_package_sha256", "probe_source_sha256",
+    "probe_binary_sha256", "decoder_source_sha256"
+  ]
+}
