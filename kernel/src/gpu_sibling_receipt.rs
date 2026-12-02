@@ -8,6 +8,10 @@
 //! PCIe Transactions Pending, Command (Memory decode / Bus Master), and
 //! stable 32-bit BAR0 across two consecutive reads.
 
+pub(crate) const X17_GPU_BUS: u8 = 1;
+pub(crate) const X17_GPU_DEV: u8 = 0;
+pub(crate) const X17_GPU_ID: u32 = 0x24dd_10de;
+pub(crate) const X17_HDA_ID: u32 = 0x228b_10de;
 pub(crate) const PCI_COMMAND_MEM_SPACE: u16 = 0x0002;
 pub(crate) const PCI_COMMAND_BUS_MASTER: u16 = 0x0004;
 pub(crate) const PCIE_DEVSTA_TRPND: u16 = 1 << 5;
@@ -25,6 +29,7 @@ pub(crate) enum PmState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SiblingError {
+    WrongGpuFunction { bus: u8, dev: u8, func0_id: u32 },
     Identity(u32),
     ConfigRead,
     InvalidCapabilityList,
@@ -35,6 +40,7 @@ pub(crate) enum SiblingError {
 impl SiblingError {
     pub(crate) fn reason(self) -> &'static str {
         match self {
+            Self::WrongGpuFunction { .. } => "wrong_x17_gpu_function",
             Self::Identity(u32::MAX) => "sibling_identity_unreadable",
             Self::Identity(_) => "sibling_identity_changed",
             Self::ConfigRead => "sibling_config_unreadable",
@@ -175,6 +181,20 @@ pub(crate) fn read_sibling_pci(
     Ok(first)
 }
 
+/// Strictly bound x17 GA104 diagnostic: requires `01:00.0 == 10de:24dd` and
+/// `01:00.1 == 10de:228b` before returning a read-only sibling receipt.
+pub(crate) fn read_x17_ga104_sibling(
+    bus: u8,
+    dev: u8,
+    func0_id: u32,
+    read_fn1: impl FnMut(u8) -> u32,
+) -> Result<SiblingPciReceipt, SiblingError> {
+    if bus != X17_GPU_BUS || dev != X17_GPU_DEV || func0_id != X17_GPU_ID {
+        return Err(SiblingError::WrongGpuFunction { bus, dev, func0_id });
+    }
+    read_sibling_pci(X17_HDA_ID, read_fn1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,5 +276,30 @@ mod tests {
         .unwrap_err();
         assert_eq!(err_bar, SiblingError::UnstableState);
         assert_eq!(err_bar.reason(), "sibling_pci_state_changed");
+    }
+
+    #[test]
+    fn rejects_wrong_x17_gpu_or_sibling_device_ids() {
+        let mut fn1_touched = false;
+        // Wrong bus/dev
+        assert_eq!(
+            read_x17_ga104_sibling(2, 0, X17_GPU_ID, |_| { fn1_touched = true; 0 }),
+            Err(SiblingError::WrongGpuFunction { bus: 2, dev: 0, func0_id: X17_GPU_ID })
+        );
+        // Wrong function 0 GPU ID (e.g. 10de:249c instead of x17 10de:24dd)
+        let err_gpu = read_x17_ga104_sibling(1, 0, 0x249c_10de, |_| { fn1_touched = true; 0 }).unwrap_err();
+        assert_eq!(err_gpu.reason(), "wrong_x17_gpu_function");
+        assert!(!fn1_touched, "must not read fn1 when fn0 does not match x17 01:00.0 10de:24dd");
+
+        // Correct fn0 (01:00.0 = 10de:24dd), but wrong fn1 audio ID (e.g. 10de:228e instead of 10de:228b)
+        let err_sib = read_x17_ga104_sibling(1, 0, X17_GPU_ID, |off| {
+            if off == 0x00 { 0x228e_10de } else { fake_hda(off) }
+        })
+        .unwrap_err();
+        assert_eq!(err_sib, SiblingError::Identity(0x228e_10de));
+        assert_eq!(err_sib.reason(), "sibling_identity_changed");
+
+        // Exact x17 match succeeds
+        assert!(read_x17_ga104_sibling(1, 0, X17_GPU_ID, fake_hda).is_ok());
     }
 }

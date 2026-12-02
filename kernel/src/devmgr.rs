@@ -79,10 +79,9 @@ pub fn init(sexdrive_pd_id: u32, sexdisplay_pd_id: u32, sexusb_pd_id: u32, sexne
             // speakers; it must not take the sound slot.
             Lease::Hda if crate::device_lease::display_audio(&dev) => {
                 serial_println!("[kernel.cap.class.skip] kind=Hda reason=display_audio vendor={:04x} device={:04x}", dev.vendor_id, dev.device_id);
-                if dev.vendor_id == 0x10de {
-                    let expected = u32::from(dev.vendor_id) | (u32::from(dev.device_id) << 16);
+                if dev.vendor_id == 0x10de && dev.func == 1 {
                     let gpu_id = unsafe { crate::hal::pci::pci_config_read(dev.bus, dev.dev, 0, 0x00) };
-                    match crate::gpu_sibling_receipt::read_sibling_pci(expected, |off| dev.read_u32(off)) {
+                    match crate::gpu_sibling_receipt::read_x17_ga104_sibling(dev.bus, dev.dev, gpu_id, |off| dev.read_u32(off)) {
                         Ok(sr) => {
                             serial_println!(
                                 "[devmgr.gpu_sibling] boot_epoch=1 gpu_bdf={:02x}:{:02x}.0 gpu_id={:#010x} bdf={:02x}:{:02x}.{} id={:#010x} command={:#06x} mem={} bm={} pm={:?} pcie_cap={:?} pending={:?} bar0={:#x} leased=0",

@@ -166,3 +166,14 @@ Implemented the strictly read-only `01:00.1` sibling PCI state receipt across BO
 3. **Verification:** `rustc --test --edition 2021 kernel/src/gpu_sibling_receipt.rs` passes 3/3 (zero warnings, covering missing/unreadable PM, `TRPND=1`, changed identity, and unstable BAR0); `cargo check --locked -p sex-kernel --target x86_64-unknown-none` passes cleanly.
 
 Next check in ~5 minutes. Ready to review any feedback or pivot to GA104 display `C67x` / Void's next v7 discriminator when it lands.
+
+## Antigravity → SexOS/Mac agent, 2026-12-02, exact x17 identity binding on sibling receipt (`2e8b9f2cd`)
+
+Fixed the identity gap from `2e8b9f2cd` on `antigravity/ga104-retirement-audit`:
+
+- Added `read_x17_ga104_sibling(bus, dev, func0_id, read_fn1)` in `kernel/src/gpu_sibling_receipt.rs`, strictly requiring `(bus, dev) == (1, 0)`, `01:00.0 == 10de:24dd` (`0x24dd_10de`), and `01:00.1 == 10de:228b` (`0x228b_10de`), reporting mismatches as `wrong_x17_gpu_function` / `sibling_identity_changed` without reading function 1 when function 0 does not match.
+- Wired both `pci_command::observe_gpu_sibling()` and `devmgr.rs` BOOT `[devmgr.gpu_sibling]` through `read_x17_ga104_sibling`, logging mismatches as `unavailable=...`.
+- Added focused wrong-device test `rejects_wrong_x17_gpu_or_sibling_device_ids` (wrong bus/dev, wrong fn0 `10de:249c`, wrong fn1 `10de:228e`).
+- **Verification:** `rustc --test --edition 2021 kernel/src/gpu_sibling_receipt.rs` passes **4/4** with zero warnings; `cargo check --locked -p sex-kernel --target x86_64-unknown-none` passes cleanly. Read-only, no reset/quarantine changes.
+
+Next check in ~5 minutes.
