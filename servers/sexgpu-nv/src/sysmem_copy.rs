@@ -10,6 +10,9 @@ use super::{vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
 #[cfg(feature = "diagnostic-sysmem-sweep")]
 use super::copy_status;
 
+#[cfg(feature = "diagnostic-vram-roundtrip")]
+use sex_gpu_nv::{display_vram::DisplayVram, memory_list::{self, RegisteredCopyVram}};
+
 const COPY_TIMEOUT_MS: u64 = 2_000;
 #[cfg(feature = "diagnostic-vram-roundtrip")]
 pub(super) const LABEL: &str = "[nvidia.copy.vram]";
@@ -68,12 +71,22 @@ pub(super) struct Sweep<'dma> {
     host: HostCopyChannels,
     next: u16,
     baseline: Option<VtdFaultCounts>,
+    #[cfg(feature = "diagnostic-vram-roundtrip")]
+    vram: DisplayVram,
+    #[cfg(feature = "diagnostic-vram-roundtrip")]
+    framebuffer_disjoint: Option<bool>,
 }
 
 impl<'dma> Sweep<'dma> {
     /// Construct once, before any channel allocations in the exclusive GPU epoch.
     pub(super) fn new(tail: Dma<'dma>) -> Self {
-        Self { tail: Some(tail), host: unsafe { HostCopyChannels::new() }, next: 0, baseline: None }
+        Self {
+            tail: Some(tail), host: unsafe { HostCopyChannels::new() }, next: 0, baseline: None,
+            #[cfg(feature = "diagnostic-vram-roundtrip")]
+            vram: DisplayVram::default(),
+            #[cfg(feature = "diagnostic-vram-roundtrip")]
+            framebuffer_disjoint: None,
+        }
     }
 
     pub(super) fn can_run_batch(&self) -> bool {
@@ -168,13 +181,38 @@ impl<'dma> Sweep<'dma> {
             return Err(Error::Gsp("R535 returned an empty copy method buffer"));
         }
 
+        #[cfg(feature = "diagnostic-vram-roundtrip")]
+        let mut registration = {
+            if route.index != 2 || route.runlist != 1 || payloads.len() != 1 || self.next != 0
+                || n::bars(n::SLOT) != Ok(bars)
+            {
+                return Err(Error::Gsp("VRAM copy requires the verified CE2 runlist and one fresh pass"));
+            }
+            // SAFETY: this standalone branch has the sole fresh GPU lease;
+            // it shares the same boot framebuffer and head checks as v104.
+            let reservation = unsafe {
+                super::vram_memlist::reserve(session, bar0, &mut clock, report,
+                    chip, info, self.framebuffer_disjoint, &mut self.vram)
+            }?;
+            let extent = reservation.extent();
+            log!("{} register class={:#x} handle={:#x} addr={:#x} bytes={}",
+                LABEL, memory_list::CLASS, memory_list::COPY_HANDLE, extent.addr, extent.size);
+            // SAFETY: the fresh, exclusive epoch owns this extent and handle.
+            // Nothing frees either after mapping, including preparation failure.
+            let (registered, reply) =
+                unsafe { RegisteredCopyVram::register(session, bar0, &mut clock, reservation) }?;
+            check_events(session, bar0, &mut clock)?;
+            log!("{} registered handle={:#x} reply={:?}", LABEL, memory_list::COPY_HANDLE, reply);
+            Some(registered)
+        };
+
         self.baseline = Some(baseline);
         for &payload_seed in payloads {
             // A later run cannot reuse any USERD key, handle or DMA prefix.
             tail = run_pass(session, bar0, &mut clock, chip, &route, &mut self.host,
                 self.next, method_bytes, tail, payload_seed,
                 #[cfg(feature = "diagnostic-vram-roundtrip")]
-                (info, report),
+                registration.take().ok_or(Error::Gsp("VRAM copy registration already consumed"))?,
             )?;
             self.next += 1;
             #[cfg(feature = "diagnostic-sysmem-sweep")]
@@ -187,18 +225,28 @@ impl<'dma> Sweep<'dma> {
 /// The original boot-time diagnostic submits exactly once.
 #[cfg(not(feature = "diagnostic-sysmem-sweep"))]
 pub(super) fn run(
-    session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip, info: &StaticInfo,
-    vendor: u16, product: u16, bars: n::Bars, tail: Dma<'_>,
+    sweep: &mut Sweep<'_>, session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip, info: &StaticInfo,
+    vendor: u16, product: u16, bars: n::Bars,
+    #[cfg(feature = "diagnostic-vram-roundtrip")] framebuffer_disjoint: Option<bool>,
 ) -> Result<(), Error> {
-    Sweep::new(tail).run_payloads(session, bar0, report, chip, info, vendor, product, bars, &[0xb7], None)
-        .map(|_| ())
+    #[cfg(feature = "diagnostic-vram-roundtrip")]
+    let engine = {
+        sweep.framebuffer_disjoint = framebuffer_disjoint;
+        Some(2)
+    };
+    #[cfg(not(feature = "diagnostic-vram-roundtrip"))]
+    let engine = None;
+    match sweep.run_payloads(session, bar0, report, chip, info, vendor, product, bars, &[0xb7], engine)? {
+        BatchOutcome::Complete => Ok(()),
+        BatchOutcome::UnsupportedEngine => Err(Error::Gsp("verified VRAM copy engine unavailable")),
+    }
 }
 
 fn run_pass<'dma>(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
     chip: Chip, route: &CopyRoute, host: &mut HostCopyChannels, ordinal: u16, method_bytes: u32,
     tail: Dma<'dma>, seed: u8,
-    #[cfg(feature = "diagnostic-vram-roundtrip")] reports: (&StaticInfo, &Report),
+    #[cfg(feature = "diagnostic-vram-roundtrip")] registration: RegisteredCopyVram,
 ) -> Result<Dma<'dma>, Error> {
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Prepare);
@@ -225,24 +273,8 @@ fn run_pass<'dma>(
     #[cfg(not(feature = "diagnostic-vram-roundtrip"))]
     let prepared = unsafe { copy_probe::prepare_coherent_seeded(session, bar0, clock, config, tail, seed) };
     #[cfg(feature = "diagnostic-vram-roundtrip")]
-    let prepared = {
-        use sex_gpu_nv::{display_vram::FirmwareVramExclusions, rm_vram::CopyVramAllocation};
-        let (info, report) = reports;
-        let exclusions = FirmwareVramExclusions::from_reports(info, report)?;
-        let mut allocation = CopyVramAllocation::default();
-        // SAFETY: this diagnostic runs once on a fresh exclusive RM client;
-        // the dedicated handle is unused and remains owned even on error.
-        unsafe { allocation.allocate(session, bar0, clock, info.fb_length) }?;
-        let extent = allocation.extent().ok_or(Error::Gsp("missing verified copy VRAM allocation"))?;
-        let end = extent.end();
-        if end > exclusions.ceiling || (extent.addr < exclusions.bar1_root.end() && exclusions.bar1_root.addr < end) {
-            return Err(Error::Gsp("copy VRAM allocation overlaps firmware VRAM"));
-        }
-        check_events(session, bar0, clock)?;
-        log!("{} bounce handle={:#x} addr={:#x} bytes={}", LABEL, allocation.handle(), extent.addr, extent.size);
-        // SAFETY: RM returned the exclusive local extent for this generation.
-        // The DMA tail and RM object remain held through completion or failure.
-        unsafe { copy_probe::prepare_coherent_vram_seeded(session, bar0, clock, config, tail, seed, allocation) }
+    let prepared = unsafe {
+        copy_probe::prepare_coherent_vram_seeded(session, bar0, clock, config, tail, seed, registration)
     };
     let (mut prepared, unused) = prepared
         .map_err(|failure| {

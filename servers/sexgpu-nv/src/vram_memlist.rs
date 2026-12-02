@@ -4,18 +4,26 @@
 //! create a channel, or submit CE work. GSP-RM may update its own metadata.
 
 use sex_gpu_nv::{
-    boot::{self, Report}, chip::{Chip, GA104_LAPTOP_IDS},
-    display_vram::{DisplayVram, HostVramEpoch, COPY_BATCH_BYTES},
-    memory_list::{self, Registration}, rm::{self, FreeReply, Session, StaticInfo},
-    Error, Mmio,
+    boot::Report, chip::Chip,
+    display_vram::{CopyVramReservation, DisplayVram, HostVramEpoch},
+    rm::{Session, StaticInfo}, Error,
 };
-use sex_pdx::{device, nvidia_gpu as n, pci_command::Identity, serial_record as log};
+use sex_pdx::serial_record as log;
+use super::{vtd_guard::{check_events, GuardClock}, Bar0};
 
-use super::{park, vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
+#[cfg(feature = "diagnostic-vram-memlist")]
+use {
+    sex_gpu_nv::{boot, chip::GA104_LAPTOP_IDS, display_vram::COPY_BATCH_BYTES,
+        memory_list::{self, Registration}, rm::{self, FreeReply}, Mmio},
+    sex_pdx::{device, nvidia_gpu as n, pci_command::Identity},
+    super::{park, vtd_guard::{self, QUIET_MS}},
+};
 
 const LABEL: &str = "[nvidia.vram.memlist]";
-const HANDLE: u32 = 0x8200_c001;
+#[cfg(feature = "diagnostic-vram-memlist")]
+const HANDLE: u32 = memory_list::COPY_HANDLE;
 
+#[cfg(feature = "diagnostic-vram-memlist")]
 pub(super) fn probe(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip,
     info: &StaticInfo, id: Identity, bars: n::Bars, framebuffer_disjoint: Option<bool>,
@@ -30,6 +38,7 @@ pub(super) fn probe(
     park()
 }
 
+#[cfg(feature = "diagnostic-vram-memlist")]
 fn run_once(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip,
     info: &StaticInfo, id: Identity, bars: n::Bars, framebuffer_disjoint: Option<bool>,
@@ -49,23 +58,11 @@ fn run_once(
         return Err(Error::Gsp("unqualified fresh GA104/R535 memory-list lease"));
     }
     let mut clock = GuardClock(vtd_guard::establish_baseline(session, bar0, LABEL)?, LABEL);
-    let display = session.display_static_info(bar0, &mut clock, info)?;
-    let heads = session.ga104_head_modes(bar0, &mut clock, chip, info, &display)?;
-    check_events(session, bar0, &mut clock)?;
-    log!("{} reservation_preflight boot_framebuffers_disjoint={:?} ip={:#x} present={:#x} sleep={:#x} snooze={:#x} awake={:#x}",
-        LABEL, framebuffer_disjoint, heads.ip_version, heads.present, heads.sleep, heads.snooze, heads.awake);
-
-    // BOOT grants this GPU to PD 53 instead of Display (nvidia_gpu.rs:5-8).
-    // This feature enters immediately after native boot and RM's read-only
-    // inventory/open_device path; no copy or display allocation branch runs.
-    // Firmware-owned extents are excluded by HostVramEpoch's report checks.
-    // Therefore the fresh SexOS host allocation inventory is explicitly empty.
-    let inherited = [];
-    // SAFETY: one-shot branch under the sole BOOT GPU lease; no other host
-    // VRAM allocator has run in this generation. Keep `owner` through park().
+    // SAFETY: this branch has the sole fresh BOOT GPU lease and no host
+    // allocations have run. The caller retains the owner through park().
     let reservation = unsafe {
-        HostVramEpoch::establish(owner, info, report, framebuffer_disjoint, heads, &inherited)?
-    }.reserve_copy_batch()?;
+        reserve(session, bar0, &mut clock, report, chip, info, framebuffer_disjoint, owner)
+    }?;
     let extent = reservation.extent();
     if extent.size != COPY_BATCH_BYTES {
         return Err(Error::Gsp("unexpected memory-list reservation size"));
@@ -116,4 +113,34 @@ fn run_once(
         }
         _ => Err(Error::Gsp("memory-list FREE identified a different object")),
     }
+}
+
+/// Reserve the boot-only copy batch after checking the boot framebuffer and
+/// live display heads.
+///
+/// # Safety
+/// Qualify the original exclusive lease and call before any host display or
+/// VRAM allocations. Retain the owner and reservation until full GPU reset.
+pub(super) unsafe fn reserve(
+    session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
+    report: &Report, chip: Chip, info: &StaticInfo, framebuffer_disjoint: Option<bool>,
+    owner: &mut DisplayVram,
+) -> Result<CopyVramReservation, Error> {
+    let display = session.display_static_info(bar0, clock, info)?;
+    let heads = session.ga104_head_modes(bar0, clock, chip, info, &display)?;
+    check_events(session, bar0, clock)?;
+    log!("{} reservation_preflight boot_framebuffers_disjoint={:?} ip={:#x} present={:#x} sleep={:#x} snooze={:#x} awake={:#x}",
+        LABEL, framebuffer_disjoint, heads.ip_version, heads.present, heads.sleep, heads.snooze, heads.awake);
+
+    // BOOT grants this GPU to PD 53 instead of Display (nvidia_gpu.rs:5-8).
+    // This feature enters immediately after native boot and RM's read-only
+    // inventory/open_device path; no copy or display allocation branch runs.
+    // Firmware-owned extents are excluded by HostVramEpoch's report checks.
+    // Therefore the fresh SexOS host allocation inventory is explicitly empty.
+    let inherited = [];
+    // SAFETY: one-shot branch under the sole BOOT GPU lease; no other host
+    // VRAM allocator has run in this generation. Keep `owner` through park().
+    unsafe {
+        HostVramEpoch::establish(owner, info, report, framebuffer_disjoint, heads, &inherited)?
+    }.reserve_copy_batch()
 }

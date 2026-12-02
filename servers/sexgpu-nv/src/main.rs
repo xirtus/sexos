@@ -38,7 +38,7 @@ mod inventory;
 mod boot_vtd;
 #[cfg(feature = "diagnostic-vram-alloc")]
 mod vram_alloc;
-#[cfg(feature = "diagnostic-vram-memlist")]
+#[cfg(any(feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-roundtrip"))]
 mod vram_memlist;
 #[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy"))]
 mod vtd_guard;
@@ -580,10 +580,13 @@ pub extern "C" fn _start() -> ! {
     }
     #[cfg(all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-sysmem-sweep"), not(feature = "diagnostic-gsp-reload")))]
     {
+        let mut copy = sysmem_copy::Sweep::new(runtime_dma);
         if let Some((mut session, info)) = session {
             let result = sysmem_copy::run(
-                &mut session, &mut bar0, &report, chip, &info,
-                id.vendor, id.product, bars, runtime_dma,
+                &mut copy, &mut session, &mut bar0, &report, chip, &info,
+                id.vendor, id.product, bars,
+                #[cfg(feature = "diagnostic-vram-roundtrip")]
+                framebuffer_disjoint.ok(),
             );
             match result {
                 Ok(()) => log!("{} complete pool=retained vas=attached", sysmem_copy::LABEL),

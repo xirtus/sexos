@@ -8,10 +8,12 @@
 //! Layout: NVIDIA 535.113.01 `rpc_alloc_memory_v13_01` and `pte_desc`;
 //! field choices: Nouveau v6.13 `r535.c:fbsr_memlist` for VIDMEM.
 
-use crate::{wr32, wr64, Error};
+use crate::{display_vram::{CopyVramReservation, COPY_BATCH_BYTES}, layout::Range,
+    rm::{self, Session}, wr32, wr64, Clock, Error, Mmio};
 
 pub const FUNCTION: u32 = 4;
 pub const CLASS: u32 = 0x82; // NV01_MEMORY_LIST_FBMEM
+pub const COPY_HANDLE: u32 = 0x8200_c001;
 pub const PAGE_BYTES: u64 = 4096;
 pub const MAX_PAGES: usize = 8; // bounded 32 KiB laboratory registration
 pub const FIXED_BYTES: usize = 56; // first PTE after 8-byte-aligned pte_desc
@@ -45,6 +47,45 @@ pub enum ReplyError {
     InvalidRequest(Error),
     Length { expected: usize, actual: usize },
     EchoMismatch { offset: usize },
+}
+
+/// A successful registration of the copy batch. The host allocator remains
+/// the physical owner. This object never issues FREE on drop.
+pub struct RegisteredCopyVram {
+    reservation: CopyVramReservation,
+}
+
+impl RegisteredCopyVram {
+    pub fn extent(&self) -> Range { self.reservation.extent() }
+
+    /// Register the reserved batch under the dedicated copy handle.
+    ///
+    /// # Safety
+    /// Use the same fresh R535 GPU generation as the reservation, with an
+    /// unused copy handle. Keep the host owner pinned through reset on every
+    /// outcome. Do not free a registration used by a live or uncertain VAS.
+    pub unsafe fn register(
+        session: &mut Session<'_, '_>, mmio: &mut impl Mmio, clock: &mut impl Clock,
+        reservation: CopyVramReservation,
+    ) -> Result<(Self, Reply), Error> {
+        let extent = reservation.extent();
+        if extent.size != COPY_BATCH_BYTES || session.first_fault().is_some() {
+            return Err(Error::Gsp("unqualified VRAM copy registration"));
+        }
+        let registration = Registration {
+            client: rm::CLIENT, device: rm::DEVICE, memory: COPY_HANDLE,
+            physical: extent.addr, bytes: extent.size,
+        };
+        let mut request = [0; MAX_BYTES];
+        let len = registration.encode(&mut request)?;
+        let reply = session.call(mmio, clock, FUNCTION, &request[..len])?;
+        let shape = registration.decode_reply(reply)
+            .map_err(|_| Error::Gsp("uncorrelated VRAM memory-list reply"))?;
+        if session.first_fault().is_some() {
+            return Err(Error::Gsp("RM fault during VRAM copy registration"));
+        }
+        Ok((Self { reservation }, shape))
+    }
 }
 
 impl Registration {
