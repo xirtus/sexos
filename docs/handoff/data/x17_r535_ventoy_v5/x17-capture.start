@@ -1,0 +1,22 @@
+#!/bin/sh
+# Artix runit executes local.d before it starts SDDM or console services.
+case " $(cat /proc/cmdline) " in
+  *" x17.r535.auto=1 "*)
+    rm -f /etc/runit/runsvdir/default/sddm
+    printf 'x17 v5 AUTO: starting bounded R535 startup capture\n' >/dev/console
+    mkdir -p /run/x17
+    /usr/bin/setsid -f /usr/bin/nohup /opt/x17/v5/auto.sh \
+      </dev/null >/run/x17/v5-start.log 2>&1
+    exit 0
+    ;;
+  *" x17.gsp.autorun=1 "*) ;;
+  *) exit 0 ;;
+esac
+
+# Change only the live RAM overlay. Keep a text console visible.
+rm -f /etc/runit/runsvdir/default/sddm
+printf 'x17: starting bounded Nouveau GSP copy capture\n' >/dev/console
+mkdir -p /run/x17
+/usr/bin/setsid -f /usr/bin/nohup /opt/x17/standalone-worker.sh \
+  </dev/null >/run/x17/worker.log 2>&1
+exit 0
