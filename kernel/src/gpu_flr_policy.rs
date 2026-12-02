@@ -6,9 +6,10 @@
 //! - `docs/handoff/data/x17_v107_copy/nvidia.txt`: `01:00.0` (`10de:24dd`,
 //!   class `030000`) is leased exclusively to `sexgpu-nv` (`PD 53`, `did=7`,
 //!   `pcie_cap=0x78`, `devcap=0x112c8de1` -> `flr=1`, `transaction_pending=0`).
-//!   Sibling `01:00.1` (`10de:228b`, class `040300`, GA104 HD Audio) is mapped
-//!   to `Service::Bell` / `Support::Planned` with `max_devices = 0` in
-//!   `crates/sex-hwdb/src/manifest.rs:167` (unleased today on x17).
+//! - `kernel/src/device_lease.rs:124-131` (`display_audio`) + `kernel/src/devmgr.rs:80-83`:
+//!   `01:00.1` (`10de:228b`, class `040300`, GA104 HD Audio) is skipped during
+//!   ordinary HDA leasing (`reason=display_audio`) and is therefore **unleased**
+//!   and absent from `iommu::State.devices` for `GPU_PD` today on x17.
 //! - PCIe Base Spec §6.6.2 defines FLR as function-local, but NVIDIA GA104
 //!   graphics (`01:00.0`) and HDMI/DP HDA (`01:00.1`) share display/audio rails
 //!   and clocks; this fail-closed policy treats `01:00.1` as affected until
@@ -16,6 +17,12 @@
 //! - Neither NVIDIA OpenRM `535.113.01` (`kgspUnloadRm_IMPL`) nor Linux
 //!   `v6.13` Nouveau (`r535_gsp_fini`) triggers PCIe FLR during normal unload;
 //!   FLR is strictly a post-unload hardware reset layer.
+//!
+//! **Caller-supplied facts boundary:** `gsp_unloaded`, `sibling.owner`, and
+//! `pmcsr: Option<u16>` are caller-supplied facts in this pure model. Any live
+//! adapter must derive them from kernel-owned receipts and pass `pmcsr = None`
+//! when the PCI PM capability is missing or unreadable (never encoding an
+//! unreadable PMCSR as `0` / D0).
 //!
 //! **Scope boundary:** Pure plan/validator only. Never writes PCI config space,
 //! never triggers FLR, never maps BAR0 (`boot_memory::kernel_mmio()` is
@@ -34,7 +41,7 @@ pub(crate) const PCI_PMCSR_STATE_MASK: u16 = 0x0003; // 0 = D0
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SiblingOwner {
-    /// Unleased (current x17 state: `sexbell` has `max_devices = 0`).
+    /// Unleased (current x17 state: skipped by `devmgr.rs:80-83` `display_audio`).
     Unleased,
     /// Explicitly quiesced and owned by `GPU_PD`.
     QuiescedGpuPd,
@@ -50,7 +57,8 @@ pub(crate) struct GpuFunctionState {
     pub(crate) config_command: u16,
     pub(crate) devcap: u32,
     pub(crate) transactions_pending: bool,
-    pub(crate) pmcsr: u16,
+    /// `None` if PCI PM capability is missing or unreadable (never defaulted to D0).
+    pub(crate) pmcsr: Option<u16>,
     pub(crate) bars: [u64; 3],
 }
 
@@ -61,7 +69,8 @@ pub(crate) struct SiblingAudioState {
     pub(crate) owner: SiblingOwner,
     pub(crate) config_command: u16,
     pub(crate) transactions_pending: bool,
-    pub(crate) pmcsr: u16,
+    /// `None` if PCI PM capability is missing or unreadable (never defaulted to D0).
+    pub(crate) pmcsr: Option<u16>,
     pub(crate) bar0: u64,
 }
 
@@ -110,12 +119,14 @@ pub(crate) enum FlrPolicyError {
     WrongSiblingIdentity { bdf: u16, pci_id: u32 },
     SiblingForeignOwnerActive(u32),
     FlrNotSupported(u32),
+    PmCapabilityUnavailable { bdf: u16 },
     NotInD0 { bdf: u16, pm_state: u16 },
     BusMasterEnabled { bdf: u16, command: u16 },
     TransactionsPending { bdf: u16 },
     InvalidBars { bdf: u16 },
     FlrTimeout,
     PostFlrIdentityMismatch { bdf: u16, expected: u32, observed: u32 },
+    PostFlrOwnershipChanged { expected: u32, observed: u32 },
     PostFlrSiblingBarsCorrupted { expected: u64, observed: u64 },
 }
 
@@ -127,15 +138,31 @@ impl FlrPolicyError {
             Self::WrongSiblingIdentity { .. } => "wrong_sibling_identity",
             Self::SiblingForeignOwnerActive(_) => "sibling_foreign_owner_active",
             Self::FlrNotSupported(_) => "flr_not_supported",
+            Self::PmCapabilityUnavailable { .. } => "pm_capability_unavailable",
             Self::NotInD0 { .. } => "function_not_in_d0",
             Self::BusMasterEnabled { .. } => "bus_master_enabled",
             Self::TransactionsPending { .. } => "transactions_pending",
             Self::InvalidBars { .. } => "invalid_bars",
             Self::FlrTimeout => "flr_timeout",
             Self::PostFlrIdentityMismatch { .. } => "post_flr_identity_mismatch",
+            Self::PostFlrOwnershipChanged { .. } => "post_flr_ownership_changed",
             Self::PostFlrSiblingBarsCorrupted { .. } => "post_flr_sibling_bars_corrupted",
         }
     }
+}
+
+fn check_d0(bdf: u16, pmcsr: Option<u16>) -> Result<(), FlrPolicyError> {
+    let Some(word) = pmcsr else {
+        return Err(FlrPolicyError::PmCapabilityUnavailable { bdf });
+    };
+    if word == u16::MAX {
+        return Err(FlrPolicyError::PmCapabilityUnavailable { bdf });
+    }
+    let state = word & PCI_PMCSR_STATE_MASK;
+    if state != 0 {
+        return Err(FlrPolicyError::NotInD0 { bdf, pm_state: state });
+    }
+    Ok(())
 }
 
 fn valid_gpu_bars(bars: [u64; 3]) -> bool {
@@ -167,9 +194,7 @@ pub(crate) fn qualify_pre_flr(pre: PreFlrSnapshot) -> Result<QualifiedFlrPlan, F
     if g.devcap & PCIE_DEVCAP_FLR == 0 {
         return Err(FlrPolicyError::FlrNotSupported(g.devcap));
     }
-    if g.pmcsr & PCI_PMCSR_STATE_MASK != 0 {
-        return Err(FlrPolicyError::NotInD0 { bdf: g.bdf, pm_state: g.pmcsr & PCI_PMCSR_STATE_MASK });
-    }
+    check_d0(g.bdf, g.pmcsr)?;
     if g.config_command & PCI_COMMAND_BUS_MASTER != 0 {
         return Err(FlrPolicyError::BusMasterEnabled { bdf: g.bdf, command: g.config_command });
     }
@@ -187,9 +212,7 @@ pub(crate) fn qualify_pre_flr(pre: PreFlrSnapshot) -> Result<QualifiedFlrPlan, F
     if let SiblingOwner::ForeignPd(pd) = s.owner {
         return Err(FlrPolicyError::SiblingForeignOwnerActive(pd));
     }
-    if s.pmcsr & PCI_PMCSR_STATE_MASK != 0 {
-        return Err(FlrPolicyError::NotInD0 { bdf: s.bdf, pm_state: s.pmcsr & PCI_PMCSR_STATE_MASK });
-    }
+    check_d0(s.bdf, s.pmcsr)?;
     if s.config_command & PCI_COMMAND_BUS_MASTER != 0 {
         return Err(FlrPolicyError::BusMasterEnabled { bdf: s.bdf, command: s.config_command });
     }
@@ -224,9 +247,13 @@ pub(crate) fn validate_post_flr(
             observed: g.pci_id,
         });
     }
-    if g.pmcsr & PCI_PMCSR_STATE_MASK != 0 {
-        return Err(FlrPolicyError::NotInD0 { bdf: g.bdf, pm_state: g.pmcsr & PCI_PMCSR_STATE_MASK });
+    if g.owner_pd != GPU_PD {
+        return Err(FlrPolicyError::PostFlrOwnershipChanged {
+            expected: GPU_PD,
+            observed: g.owner_pd,
+        });
     }
+    check_d0(g.bdf, g.pmcsr)?;
     if g.config_command & PCI_COMMAND_BUS_MASTER != 0 {
         return Err(FlrPolicyError::BusMasterEnabled { bdf: g.bdf, command: g.config_command });
     }
@@ -245,9 +272,7 @@ pub(crate) fn validate_post_flr(
     if let SiblingOwner::ForeignPd(pd) = s.owner {
         return Err(FlrPolicyError::SiblingForeignOwnerActive(pd));
     }
-    if s.pmcsr & PCI_PMCSR_STATE_MASK != 0 {
-        return Err(FlrPolicyError::NotInD0 { bdf: s.bdf, pm_state: s.pmcsr & PCI_PMCSR_STATE_MASK });
-    }
+    check_d0(s.bdf, s.pmcsr)?;
     if s.config_command & PCI_COMMAND_BUS_MASTER != 0 {
         return Err(FlrPolicyError::BusMasterEnabled { bdf: s.bdf, command: s.config_command });
     }
@@ -289,9 +314,9 @@ mod tests {
             pci_id: X17_GPU_PCI_ID,
             owner_pd: GPU_PD,
             config_command: PCI_COMMAND_MEM_SPACE,
-            devcap: 0x112c_8de1, // exact x17 v107 DEVCAP with FLR bit 28 set
+            devcap: 0x112c_8de1,
             transactions_pending: false,
-            pmcsr: 0,
+            pmcsr: Some(0),
             bars: X17_GPU_BARS,
         }
     }
@@ -303,7 +328,7 @@ mod tests {
             owner: SiblingOwner::Unleased,
             config_command: 0,
             transactions_pending: false,
-            pmcsr: 0,
+            pmcsr: Some(0),
             bar0: X17_HDA_BAR0,
         }
     }
@@ -314,14 +339,12 @@ mod tests {
         let plan = qualify_pre_flr(pre).unwrap();
         assert_eq!((plan.gpu_bdf, plan.sibling_bdf), (X17_GPU_BDF, X17_HDA_BDF));
 
-        // Case 1: BARs and Memory decode already restored -> ReadyForBar0Postflight
         let post_ready = PostFlrSnapshot { timed_out: false, gpu: ok_gpu(), sibling: ok_sibling() };
         assert_eq!(
             validate_post_flr(plan, post_ready).unwrap().bar_status,
             BarRestoreStatus::ReadyForBar0Postflight
         );
 
-        // Case 2: FLR cleared GPU BARs and decode -> NeedsBarAndDecodeRestore
         let mut cleared_gpu = ok_gpu();
         cleared_gpu.bars = [0, 0, 0];
         cleared_gpu.config_command = 0;
@@ -335,22 +358,23 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unloaded_gsp_foreign_sibling_d3_bus_master_and_pending_tx() {
-        // GSP not unloaded first
+    fn rejects_unloaded_gsp_foreign_sibling_missing_pm_d3_bus_master_and_pending_tx() {
         let mut pre = PreFlrSnapshot { gsp_unloaded: false, gpu: ok_gpu(), sibling: ok_sibling() };
         assert_eq!(qualify_pre_flr(pre).unwrap_err().reason(), "gsp_not_unloaded_before_flr");
 
-        // Foreign owner (Bell PD 10) holding 01:00.1
         pre.gsp_unloaded = true;
         pre.sibling.owner = SiblingOwner::ForeignPd(10);
         assert_eq!(qualify_pre_flr(pre), Err(FlrPolicyError::SiblingForeignOwnerActive(10)));
 
-        // Sibling in D3hot (PMCSR = 3)
+        // Unreadable/missing PM capability must not be encoded as D0
         pre.sibling = ok_sibling();
-        pre.sibling.pmcsr = 3;
+        pre.sibling.pmcsr = None;
+        assert_eq!(qualify_pre_flr(pre), Err(FlrPolicyError::PmCapabilityUnavailable { bdf: X17_HDA_BDF }));
+
+        pre.sibling = ok_sibling();
+        pre.sibling.pmcsr = Some(3);
         assert_eq!(qualify_pre_flr(pre), Err(FlrPolicyError::NotInD0 { bdf: X17_HDA_BDF, pm_state: 3 }));
 
-        // Sibling Bus Master still ON
         pre.sibling = ok_sibling();
         pre.sibling.config_command = PCI_COMMAND_BUS_MASTER;
         assert_eq!(
@@ -358,15 +382,22 @@ mod tests {
             Err(FlrPolicyError::BusMasterEnabled { bdf: X17_HDA_BDF, command: PCI_COMMAND_BUS_MASTER })
         );
 
-        // GPU Transactions Pending still set
         pre.sibling = ok_sibling();
         pre.gpu.transactions_pending = true;
         assert_eq!(qualify_pre_flr(pre), Err(FlrPolicyError::TransactionsPending { bdf: X17_GPU_BDF }));
     }
 
     #[test]
-    fn rejects_post_flr_timeout_identity_loss_and_corrupted_sibling_bar() {
+    fn rejects_post_flr_ownership_change_timeout_identity_loss_and_corrupted_sibling_bar() {
         let plan = qualify_pre_flr(PreFlrSnapshot { gsp_unloaded: true, gpu: ok_gpu(), sibling: ok_sibling() }).unwrap();
+
+        // Changed/foreign GPU owner_pd after FLR is rejected
+        let mut stolen_gpu = ok_gpu();
+        stolen_gpu.owner_pd = 1;
+        assert_eq!(
+            validate_post_flr(plan, PostFlrSnapshot { timed_out: false, gpu: stolen_gpu, sibling: ok_sibling() }),
+            Err(FlrPolicyError::PostFlrOwnershipChanged { expected: GPU_PD, observed: 1 })
+        );
 
         let post_to = PostFlrSnapshot { timed_out: true, gpu: ok_gpu(), sibling: ok_sibling() };
         assert_eq!(validate_post_flr(plan, post_to), Err(FlrPolicyError::FlrTimeout));
