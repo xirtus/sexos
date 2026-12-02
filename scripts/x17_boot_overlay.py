@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 
@@ -13,6 +14,15 @@ import tempfile
 GPU = "servers/sexgpu-nv"
 KERNEL = "sexos-kernel"
 SPINDLE = "apps/spindle"
+
+
+def verify_gpu_elf(path):
+    """The boot loader rebases GPU PD 53; an ET_EXEC image faults on its globals."""
+    with path.open("rb") as stream:
+        header = stream.read(20)
+    if (len(header) < 20 or header[:6] != b"\x7fELF\x02\x01"
+            or struct.unpack_from("<HH", header, 16) != (3, 62)):
+        raise ValueError("GPU ELF must be x86-64 ET_DYN (build with PIC and -pie)")
 
 
 def sha256(path):
@@ -56,6 +66,7 @@ def verify(base, candidate, receipt):
 
 
 def compose(base, base_sha256, output, modules):
+    verify_gpu_elf(modules[GPU])
     output_path = output.resolve()
     if output_path == base.resolve() or any(output_path == source.resolve() for source in modules.values()):
         raise ValueError("output must be distinct from the parent image and replacement files")

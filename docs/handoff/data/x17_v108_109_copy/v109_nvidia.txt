@@ -1,0 +1,225 @@
+[kernel.cap.class.grant] pd=53 slot=16 kind=NvidiaGpu bytes=16777216
+[devmgr.lease] 01:00.0 10de:24dd service=sexgpu-nv pd=53 slot=16 kind=NvidiaGpu nth=1
+[nvidia.pci.flr] pd=53 slot=16 at=01:00.0 id=10de:24dd available=1 pcie_cap=0x78 devcap=0x112c8de1
+  devsta=0x0009 flr=1 transaction_pending=0
+[nvidia.driver.epoch] pd=53 epoch=Ok(1)
+[nvidia.gpu] vendor=0x10de device=0x24dd bar0=0x83000000 bar1=0x6000000000 bar3=0x6200000000
+  bus=01:00.0 view_bytes=16777216
+[nvidia.boot_framebuffers] gpu_apertures_disjoint=Ok(true)
+[nvidia.boot_console] frames_checked=1 console_bytes=0 inventory=complete aperture=none
+[nvidia.iommu] phase=before_command did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.firmware] file=booter_load-535.113.01.bin bytes=59768 sha256=ok
+[nvidia.firmware] file=bootloader-535.113.01.bin bytes=20588 sha256=ok
+[nvidia.firmware] file=gsp-535.113.01.bin bytes=38061600 sha256=ok
+[nvidia.firmware] file=booter_unload-535.113.01.bin bytes=39544 sha256=ok
+[nvidia.fb_flush] phase=published bus=0x52566000 did=7 before_low=0x00000000 before_high=0x00000000
+  low=0x00525660 high=0x00000000
+[nvidia.dma] pool_bytes=67108864 need=39215104 bus=0x50000000 runtime_bytes=27889664
+[nvidia.gsp.vtd_sample] phase=prelude point=enter boot_us=0 phase_us=0 did=7 drained=0 zero=0
+  other=0 overflows=Some(0)
+[nvidia.gsp] step=chip boot0=0xb74000a1 chipset=0x174 vram_mib=8192 unloaded_wpr2=0
+[nvidia.gsp] step=vbios bytes=595968 version=94.04.47.00.3f
+[nvidia.gsp] step=layout frts=0x1ffe00000 wpr2=0x1f5b00000+0xa400000 heap_mib=125 elf=0x1fd9b0000
+[nvidia.gsp.vtd_sample] phase=prepare point=enter boot_us=113481 phase_us=0 did=7 drained=0 zero=0
+  other=0 overflows=Some(0)
+[nvidia.gsp] step=prepare
+[nvidia.iommu] phase=prepare did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=fwsec_frts point=enter boot_us=118636 phase_us=0 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.gsp] step=fwsec_frts signature=2 wpr2_lo=0x1ffe000 wpr2_hi=0x1ffee00
+[nvidia.iommu] phase=fwsec_frts did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_riscv point=enter boot_us=342882 phase_us=0 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.fb_flush] phase=riscv low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.gsp] step=riscv
+[nvidia.gsp.vtd_sample] phase=sec2_load point=enter boot_us=343112 phase_us=0 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.fb_flush] phase=booter low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.gsp] step=booter signature=0 app_version=0x0
+[nvidia.iommu] phase=booter did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=enter boot_us=501687 phase_us=0 did=7 drained=0 zero=0
+  other=0 overflows=Some(0)
+[nvidia.gsp.dma_onset] ms=500 event=None seq=None did=7 drained=0 zero=0 queues=Ok([2, 0, 0, 0])
+  log_put=[Some(0), Some(0), Some(0)]
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=754027 phase_us=252339 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=1006179 phase_us=504492 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=1259245 phase_us=757557 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=1511651 phase_us=1009963 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.dma_onset] ms=1579 event=Some(4098) seq=Some(0) did=7 drained=0 zero=0 queues=Ok([2, 2,
+  2, 2]) log_put=[Some(103), Some(0), Some(220)]
+[nvidia.gsp.vtd_sample] phase=cpu_sequencer point=enter boot_us=1582449 phase_us=0 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.sequencer] phase=before_sequencer sequence=0 bytes=6224 result=None ms=1579
+[nvidia.iommu] phase=before_sequencer did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.gsp.sequencer] phase=after_sequencer sequence=0 bytes=6224 result=Some(Ok(417)) ms=1587
+[nvidia.iommu] phase=after_sequencer did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=1763835 phase_us=173212 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.dma_onset] ms=1848 event=Some(4123) seq=Some(0) did=7 drained=0 zero=0 queues=Ok([2, 2,
+  3, 3]) log_put=[Some(103), Some(0), Some(264)]
+[nvidia.gsp.dma_onset] ms=1852 event=Some(4108) seq=Some(0) did=7 drained=0 zero=0 queues=Ok([2, 2,
+  5, 4]) log_put=[Some(103), Some(0), Some(264)]
+[nvidia.gsp.dma_onset] ms=1852 event=Some(4108) seq=Some(0) did=7 drained=0 zero=0 queues=Ok([2, 2,
+  5, 5]) log_put=[Some(103), Some(0), Some(264)]
+[nvidia.gsp.dma_onset] ms=2005 event=Some(4097) seq=Some(0) did=7 drained=0 zero=0 queues=Ok([2, 2,
+  6, 6]) log_put=[Some(295), Some(2), Some(321)]
+[nvidia.fb_flush] phase=init_done low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.gsp] step=init_done events=5 sequencer_runs=1
+[nvidia.iommu] phase=init_done did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.gsp.ready] chipset=0x174 vram_mib=8192 wpr2_lo=0x1ffe000 wpr2_hi=0x1ffee00 events=5 ms=2005
+[nvidia.gsp.log_put] phase=init_done init=Some(127) intr=Some(2) rm=Some(141)
+[nvidia.rm] name="NVIDIA GeForce RTX 3070 Laptop GPU" chip=GA104-B vram_mib=8192 usable_mib=7944
+  bus_bits=256 ram_type=17 l2_kib=4096 gpcs=6 tpcs=20 mobile=1 vbios_valid=1 subsystem=4d50:4449
+[nvidia.rm.vram] regions=5 firmware_start=0x1f5a00000 fb_bytes=0x200000000
+[nvidia.rm.vram.region] index=0 base=0x0 limit_inclusive=0x207ffff reserved_bytes=0x2080000
+  protected=0 iso=0 compressed=0
+[nvidia.rm.vram.region] index=1 base=0x2080000 limit_inclusive=0x1f28dffff reserved_bytes=0x0
+  protected=0 iso=1 compressed=1
+[nvidia.rm.vram.region] index=2 base=0x1f28e0000 limit_inclusive=0x1f598ffff
+  reserved_bytes=0x30b0000 protected=0 iso=1 compressed=1
+[nvidia.rm.vram.region] index=3 base=0x1f5990000 limit_inclusive=0x1f59fffff reserved_bytes=0x70000
+  protected=0 iso=0 compressed=0
+[nvidia.rm.vram.region] index=4 base=0x1f5a00000 limit_inclusive=0x1ffffffff
+  reserved_bytes=0xa600000 protected=0 iso=0 compressed=0
+[nvidia.rm.vram_firmware] vga_workspace_raw=Some(1) bar1_pde=0x1f44a6000 bar2_pde=0x1f5993000
+  known_exclusions=Ok(FirmwareVramExclusions { ceiling: 8415870976, bar1_root: Range { addr:
+  8393482240, size: 4096 } })
+[nvidia.display.vram_preflight] mode=P720p60 instance=0x2080000+0x10000 scanout=0x2090000+0x390000
+  sync=0x2420000+0x1000 gap=inherited_allocation_handoff
+[nvidia.display.vram_preflight] mode=P1080p60 instance=0x2080000+0x10000 scanout=0x2090000+0x7f0000
+  sync=0x2880000+0x1000 gap=inherited_allocation_handoff
+[nvidia.iommu] phase=rm_static did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.rm.device] client=0xc1d00001 device=0xde1d0000 subdevice=0x5d1d0000
+[nvidia.iommu] phase=rm_device did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.rm.display] heads=4 windows=0xff primary_vga=0 internal_active=0x2000 i2c_port=16
+  hw_sys_cap=0xf0f fb_remapper=0
+[nvidia.rm.ready] other_events=0
+[nvidia.iommu] phase=rm_display did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.rm.classes] count=58 c56f=1 c561=1 c6b5=0 c7b5=1
+[nvidia.rm.copy_route] ce=0 descriptor=0x793ceb00 runlist=0 runlist_base=0xc00000
+[nvidia.rm.copy_geometry] ce=0 channels=2048 chram=0xc20000 pbdma0=Some(262144) pbdma1=Some(264192)
+[nvidia.rm.copy_channel] ce=0 chid=0 state=0x0
+[nvidia.rm.copy_route] ce=1 descriptor=0x793ceb01 runlist=0 runlist_base=0xc00000
+[nvidia.rm.copy_geometry] ce=1 channels=2048 chram=0xc20000 pbdma0=Some(262144) pbdma1=Some(264192)
+[nvidia.rm.copy_channel] ce=1 chid=0 state=0x0
+[nvidia.rm.copy_route] ce=2 descriptor=0x793ceb02 runlist=1 runlist_base=0xc00400
+[nvidia.rm.copy_geometry] ce=2 channels=2048 chram=0xc22000 pbdma0=Some(266240) pbdma1=None
+[nvidia.rm.copy_channel] ce=2 chid=0 state=0x0
+[nvidia.rm.copy_route] ce=3 descriptor=0x793ceb03 runlist=2 runlist_base=0xc00800
+[nvidia.rm.copy_geometry] ce=3 channels=2048 chram=0xc24000 pbdma0=Some(268288) pbdma1=None
+[nvidia.rm.copy_channel] ce=3 chid=0 state=0x0
+[nvidia.rm.copy_route] ce=4 descriptor=0x793ceb04 runlist=8 runlist_base=0xc00c00
+[nvidia.rm.copy_geometry] ce=4 channels=2048 chram=0xc26000 pbdma0=Some(280576) pbdma1=None
+[nvidia.rm.copy_channel] ce=4 chid=0 state=0x0
+[nvidia.rm.fifo] method_buffer_bytes=20480
+[nvidia.rm.copy_caps] ce=0 engine=0x9 raw=[e3, 03] async_sysmem=0
+[nvidia.rm.copy_caps] ce=1 engine=0xa raw=[e3, 03] async_sysmem=0
+[nvidia.rm.copy_caps] ce=2 engine=0xb raw=[e2, 03] async_sysmem=1
+[nvidia.rm.copy_caps] ce=3 engine=0xc raw=[e2, 03] async_sysmem=1
+[nvidia.rm.copy_caps] ce=4 engine=0xd raw=[e0, 03] async_sysmem=1
+[nvidia.rm.head_modes] ip=0x4010000 present=0xf sleep=0xf snooze=0x0 awake=0x0
+[nvidia.copy.vram_preflight] candidate=0x2080000+0x8000 pramin_base=0x0
+  gap=inherited_allocation_handoff
+[nvidia.display.sor_privring] phase=before intr0=0x00000000 intr1=0x00000000 hub_count=0x100001
+[nvidia.display.sor_privring] phase=after_assembly intr0=0x00000000 intr1=0x00000000
+  hub_count=0x100001
+[nvidia.display.sor_privring] phase=after_armed intr0=0x00000000 intr1=0x00000000 hub_count=0x100001
+[nvidia.display.sor_banks] id=0 assembly_reg=0x680300 assembly=0xe50832e4 armed_reg=0x688300
+  armed=0xfc426088
+[nvidia.display.sor_banks] id=1 assembly_reg=0x680320 assembly=0x8e95ab27 armed_reg=0x688320
+  armed=0x3c11a3ae
+[nvidia.display.sor_banks] id=2 assembly_reg=0x680340 assembly=0x92a8624f armed_reg=0x688340
+  armed=0xb40b23ea
+[nvidia.display.sor_banks] id=3 assembly_reg=0x680360 assembly=0xd56a983d armed_reg=0x688360
+  armed=0x0c1d8de6
+[nvidia.display.sor_armed] unavailable reason=Gsp("invalid GA104 armed SOR owner mask")
+[nvidia.display.sor_raw] id=0 reg=0x688300 word=0xfc426088 present_heads=0xf absent_owner_bits=0x80
+  all_ones=0
+[nvidia.display.sor_raw] id=1 reg=0x688320 word=0x3c11a3ae present_heads=0xf absent_owner_bits=0xa0
+  all_ones=0
+[nvidia.display.sor_raw] id=2 reg=0x688340 word=0xb40b23ea present_heads=0xf absent_owner_bits=0xe0
+  all_ones=0
+[nvidia.display.sor_raw] id=3 reg=0x688360 word=0x0c1d8de6 present_heads=0xf absent_owner_bits=0xe0
+  all_ones=0
+[nvidia.irq.pci] mode=msi vectors=1 notification_bits=0x1
+[nvidia.rm.interrupts] entries=25
+[nvidia.irq.gsp] stall=155 nonstall=4294967295 pmc_mask=0x0
+[nvidia.irq.gsp_state] falcon=0x40 riscv_mask=0x1049042 vfn_top=0x0 vfn_leaf=None message_irq=true
+  routed_pending=false
+[nvidia.rm.interrupt] engine=Gsp idx=49 pmc=0x0 stall=0x9b nonstall=0xffffffff
+[nvidia.rm.interrupt] engine=Display idx=2 pmc=0x0 stall=0x9a nonstall=0xffffffff
+[nvidia.rm.interrupt] engine=Graphics idx=82 pmc=0x0 stall=0xffffffff nonstall=0x0
+[nvidia.rm.interrupt] engine=Encode(0) idx=38 pmc=0x0 stall=0xffffffff nonstall=0x1
+[nvidia.rm.interrupt] engine=Decode(0) idx=64 pmc=0x0 stall=0xffffffff nonstall=0x3
+[nvidia.rm.interrupt] engine=Copy(0) idx=15 pmc=0x0 stall=0xffffffff nonstall=0xffffffff
+[nvidia.rm.interrupt] engine=Copy(1) idx=16 pmc=0x0 stall=0xffffffff nonstall=0xffffffff
+[nvidia.rm.interrupt] engine=Copy(2) idx=17 pmc=0x0 stall=0xffffffff nonstall=0x7
+[nvidia.rm.interrupt] engine=Copy(3) idx=18 pmc=0x0 stall=0xffffffff nonstall=0x8
+[nvidia.rm.interrupt] engine=Copy(4) idx=19 pmc=0x0 stall=0xffffffff nonstall=0xa
+[nvidia.rm.interrupt] engine=Ofa idx=80 pmc=0x0 stall=0xffffffff nonstall=0x9
+[nvidia.copy.vram] vtd did=7 stable_drained=0 classified_zero=0 quiet_ms=250 unit_overflows=0
+[nvidia.vram.memlist] reservation_preflight boot_framebuffers_disjoint=Some(true) ip=0x4010000
+  present=0xf sleep=0xf snooze=0x0 awake=0x0
+[nvidia.vram.memlist] host_pool addr=0x2080000 bytes=0x1f0860000 bar_roots=reserved driver_epoch=1
+[nvidia.copy.vram] register class=0x82 handle=0x8200c001 addr=0x2080000 bytes=32768
+[nvidia.copy.vram] registered handle=0x8200c001 reply=Acknowledged
+[nvidia.copy.vram] prepare pass=0 ce=2 runlist=1 chid=0 seed=0xb7 runqueue=0 method_bytes=20480
+  tail_bytes=27889664
+[nvidia.copy.vram] bounce pass=0 addr=0x2080000
+[nvidia.copy.vram] diagnostic_doorbell_candidate rm_token=0x00000000 runlist=1 chid=0
+[nvidia.copy.vram] diagnostic_doorbell rm_token=0x00000000 nouveau_token=0x00010000 runlist=1 chid=0
+[nvidia.copy.vram] channel ce=2 chid=0 token=0x00000000 doorbell=0xbb0090 chram=Ok(2)
+[nvidia.copy.vram] pbdma_before=Ok([Some(PbdmaReadback { base: 266240, status: 268505361, sched: 0,
+  intr0: 0, intr1: 0, gp_indices: None }), None])
+[nvidia.copy.vram] published progress=Ok(CopyProgress { gp_get: 0, gp_put: 1, copy_fence: 0,
+  terminal_fence: 0, token: 65536, ring_entry: 131941399543808 }) chram=Ok(1102)
+[nvidia.copy.vram] pbdma_after=Ok([Some(PbdmaReadback { base: 266240, status: 268505361, sched:
+  8192, intr0: 0, intr1: 0, gp_indices: Some((1, 1)) }), None])
+[nvidia.copy.vram] submitted ce=2 chid=0 entries=1 bytes=64
+[nvidia.copy.vram] fence gp_get=1 gp_put=1 value=0x1 bytes=64 guards=verified
+[nvidia.copy.vram] terminal_sys_fence value=0x2
+[nvidia.copy.vram] pcie phase=before_stop cap=0x78 devsta=0x0 bus_master=1 transaction_pending=0
+[nvidia.copy.vram] chram_idle ce=2 chid=0
+[nvidia.copy.vram] stop cmd=0xa06f0112 b_immediate=0 ack=ok copy_free=Some(30583)
+  channel_free=Some(4059037696)
+[nvidia.copy.vram] pcie phase=after_quiet cap=0x78 devsta=0x0 bus_master=1 transaction_pending=0
+[nvidia.copy.vram] pass_complete pass=0 chid=0 seed=0xb7 bytes=64
+[nvidia.copy.vram] prepare pass=1 ce=2 runlist=1 chid=8 seed=0x48 runqueue=0 method_bytes=20480
+  tail_bytes=27820032
+[nvidia.copy.vram] bounce pass=1 addr=0x2081000
+[nvidia.copy.vram] diagnostic_doorbell_candidate rm_token=0x00000000 runlist=1 chid=8
+[nvidia.copy.vram] diagnostic_doorbell rm_token=0x00000000 nouveau_token=0x00010008 runlist=1 chid=8
+[nvidia.copy.vram] channel ce=2 chid=8 token=0x00000000 doorbell=0xbb0090 chram=Ok(2)
+[nvidia.copy.vram] pbdma_before=Ok([Some(PbdmaReadback { base: 266240, status: 268505361, sched: 0,
+  intr0: 0, intr1: 0, gp_indices: None }), None])
+[nvidia.copy.vram] published progress=Ok(CopyProgress { gp_get: 0, gp_put: 1, copy_fence: 0,
+  terminal_fence: 0, token: 65544, ring_entry: 131941401640960 }) chram=Ok(1102)
+[nvidia.copy.vram] pbdma_after=Ok([Some(PbdmaReadback { base: 266240, status: 268505361, sched:
+  8192, intr0: 0, intr1: 0, gp_indices: Some((1, 1)) }), None])
+[nvidia.copy.vram] submitted ce=2 chid=8 entries=1 bytes=64
+[nvidia.copy.vram] fence gp_get=1 gp_put=1 value=0x1 bytes=64 guards=verified
+[nvidia.copy.vram] terminal_sys_fence value=0x2
+[nvidia.copy.vram] pcie phase=before_stop cap=0x78 devsta=0x0 bus_master=1 transaction_pending=0
+[nvidia.copy.vram] chram_idle ce=2 chid=8
+[nvidia.copy.vram] stop cmd=0xa06f0112 b_immediate=0 ack=ok copy_free=Some(30584)
+  channel_free=Some(4059037704)
+[nvidia.copy.vram] pcie phase=after_quiet cap=0x78 devsta=0x0 bus_master=1 transaction_pending=0
+[nvidia.copy.vram] pass_complete pass=1 chid=8 seed=0x48 bytes=64
+[nvidia.copy.vram] complete pool=retained vas=attached
+[tether.app] [console] hw nvidia.fb_flush
+[tether.app] [console] hw nvidia
+160 of 165 lines from 576 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.

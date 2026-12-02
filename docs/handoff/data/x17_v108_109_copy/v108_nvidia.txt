@@ -1,0 +1,18 @@
+[hw.device] 01:00.0 10de:24dd class=030000 NVIDIA GeForce RTX 3070 Laptop (GA104)
+  service=sexdisplay support=firmware
+[hw.warning] 01:00.0 NVIDIA GPU has no native driver yet: the picture comes from the firmware
+  framebuffer. On a laptop, Hybrid mode lets the Intel GPU drive the panel
+[hw.device] 01:00.1 10de:228b class=040300 NVIDIA GA104 HD Audio (HDMI/DP) service=sexbell
+  support=planned
+[kernel.pci.class.found] 01:00.0 kind=NvidiaGpu vendor=10de device=24dd
+[boot.class.command] pd=53 slot=16 kind=NvidiaGpu bus=1 device=0 function=0 vendor=0x10de
+  product=0x24dd allowed=6 dma_region=0x4500 dma_bytes=67108864 runtime_mint=0
+[kernel.cap.class.grant] pd=53 slot=16 kind=NvidiaGpu bytes=16777216
+[devmgr.lease] 01:00.0 10de:24dd service=sexgpu-nv pd=53 slot=16 kind=NvidiaGpu nth=1
+[nvidia.pci.flr] pd=53 slot=16 at=01:00.0 id=10de:24dd available=1 pcie_cap=0x78 devcap=0x112c8de1
+  devsta=0x0009 flr=1 transaction_pending=0
+[tether.app] [console] hw nvidia.copy.vram
+[tether.app] [console] hw nvidia.copy
+[tether.app] [console] hw nvidia.gpu
+[tether.app] [console] hw nvidia
+12 of 12 lines from 557 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.

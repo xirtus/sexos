@@ -1,0 +1,95 @@
+[boot.memory.mmio] pd=53 slot=16 bytes=16777216 actual_bytes=16777216
+[boot.class.command] pd=53 slot=16 kind=NvidiaGpu bus=1 device=0 function=0 vendor=0x10de
+  product=0x24dd allowed=6 dma_region=0x4500 dma_bytes=67108864 runtime_mint=0
+[boot.memory.region] pd=53 slot=32 region=17664 bytes=67108864 rights=15 peer=0
+[boot.memory.region] pd=53 slot=24 region=17665 bytes=38203392 rights=3 peer=0
+[boot.firmware.region] pd=53 bytes=38203392 module=NVGSP.PAK
+[kernel.cap.class.grant] pd=53 slot=16 kind=NvidiaGpu bytes=16777216
+[devmgr.lease] 01:00.0 10de:24dd service=sexgpu-nv pd=53 slot=16 kind=NvidiaGpu nth=1
+[device.irq.msi] pd=53 slot=16 01:00.0 vector=0x54 bit=0 wide=1 masking=0 apic=0 masked=1
+[nvidia.pci.flr] pd=53 slot=16 at=01:00.0 id=10de:24dd available=1 pcie_cap=0x78 devcap=0x112c8de1
+  devsta=0x0009 flr=1 transaction_pending=0
+[boot.service.restartable] pd=53 task=53 pages=322 entry=0x7400d800
+[iommu.domain.pool] pd=53 did=7 base=0x50000000 bytes=67108864 identity=1
+[iommu.domain] pd=53 did=7 levels=4 lend_window=0x40000000 lend_bytes=134217728
+[iommu.device] 01:00.0 pd=53 did=7 unit=2 translation=domain
+[paging.fault.trap] pd=53 addr=0x362000 rip=0x74020b82 error=0x6 eligible=1
+fault.kill [paging.fault.terminal] pd=53 reason=dispatch_failed status=3
+[crash.record] seq=1 kind=3 pd=53 vector=14 rip=0x74020b82
+[pci.command.quiesce] pd=53 slot=16 before=0 after=0
+[iommu.loans.revoked] pd=53 pages=0
+[service.restarted] pd=53 task=53 restarts=1 pages=322 dropped_messages=0 admitted=1
+[crash.record] seq=2 kind=4 pd=53 restarts=1
+[paging.fault.trap] pd=53 addr=0x362000 rip=0x74020b82 error=0x6 eligible=1
+fault.kill [paging.fault.terminal] pd=53 reason=dispatch_failed status=3
+[crash.record] seq=3 kind=3 pd=53 vector=14 rip=0x74020b82
+[pci.command.quiesce] pd=53 slot=16 before=1024 after=1024
+[iommu.loans.revoked] pd=53 pages=0
+[service.restarted] pd=53 task=53 restarts=2 pages=322 dropped_messages=0 admitted=1
+[crash.record] seq=4 kind=4 pd=53 restarts=2
+[paging.fault.trap] pd=53 addr=0x362000 rip=0x74020b82 error=0x6 eligible=1
+fault.kill [paging.fault.terminal] pd=53 reason=dispatch_failed status=3
+[crash.record] seq=5 kind=3 pd=53 vector=14 rip=0x74020b82
+[pci.command.quiesce] pd=53 slot=16 before=1024 after=1024
+[iommu.loans.revoked] pd=53 pages=0
+[service.restarted] pd=53 task=53 restarts=3 pages=322 dropped_messages=0 admitted=1
+[crash.record] seq=6 kind=4 pd=53 restarts=3
+[paging.fault.trap] pd=53 addr=0x362000 rip=0x74020b82 error=0x6 eligible=1
+fault.kill [paging.fault.terminal] pd=53 reason=dispatch_failed status=3
+[crash.record] seq=7 kind=3 pd=53 vector=14 rip=0x74020b82
+[pci.command.quiesce] pd=53 slot=16 before=1024 after=1024
+[iommu.loans.revoked] pd=53 pages=0
+[service.restarted] pd=53 task=53 restarts=4 pages=322 dropped_messages=0 admitted=1
+[crash.record] seq=8 kind=4 pd=53 restarts=4
+[files.crash.kept] slot=31 index=288 seq=1 kind=3 pd=53
+[files.crash.kept] slot=32 index=289 seq=2 kind=4 pd=53
+[files.crash.kept] slot=33 index=290 seq=3 kind=3 pd=53
+[files.crash.kept] slot=34 index=291 seq=4 kind=4 pd=53
+[files.crash.kept] slot=35 index=292 seq=5 kind=3 pd=53
+[files.crash.kept] slot=36 index=293 seq=6 kind=4 pd=53
+[files.crash.kept] slot=37 index=294 seq=7 kind=3 pd=53
+[files.crash.kept] slot=38 index=295 seq=8 kind=4 pd=53
+[paging.fault.trap] pd=53 addr=0x362000 rip=0x74020b82 error=0x6 eligible=1
+fault.kill [paging.fault.terminal] pd=53 reason=dispatch_failed status=3
+[crash.record] seq=9 kind=3 pd=53 vector=14 rip=0x74020b82
+[pci.command.quiesce] pd=53 slot=16 before=1024 after=1024
+[iommu.loans.revoked] pd=53 pages=0
+[service.restarted] pd=53 task=53 restarts=5 pages=322 dropped_messages=0 admitted=1
+[crash.record] seq=10 kind=4 pd=53 restarts=5
+[paging.fault.trap] pd=53 addr=0x362000 rip=0x74020b82 error=0x6 eligible=1
+fault.kill [paging.fault.terminal] pd=53 reason=dispatch_failed status=3
+[crash.record] seq=11 kind=3 pd=53 vector=14 rip=0x74020b82
+[pci.command.quiesce] pd=53 slot=16 before=1024 after=1024
+[iommu.loans.revoked] pd=53 pages=0
+[service.restarted] pd=53 task=53 restarts=6 pages=322 dropped_messages=0 admitted=1
+[crash.record] seq=12 kind=4 pd=53 restarts=6
+[paging.fault.trap] pd=53 addr=0x362000 rip=0x74020b82 error=0x6 eligible=1
+fault.kill [paging.fault.terminal] pd=53 reason=dispatch_failed status=3
+[crash.record] seq=13 kind=3 pd=53 vector=14 rip=0x74020b82
+[pci.command.quiesce] pd=53 slot=16 before=1024 after=1024
+[iommu.loans.revoked] pd=53 pages=0
+[service.restarted] pd=53 task=53 restarts=7 pages=322 dropped_messages=0 admitted=1
+[crash.record] seq=14 kind=4 pd=53 restarts=7
+[paging.fault.trap] pd=53 addr=0x362000 rip=0x74020b82 error=0x6 eligible=1
+fault.kill [paging.fault.terminal] pd=53 reason=dispatch_failed status=3
+[crash.record] seq=15 kind=3 pd=53 vector=14 rip=0x74020b82
+[pci.command.quiesce] pd=53 slot=16 before=1024 after=1024
+[iommu.loans.revoked] pd=53 pages=0
+[service.restarted] pd=53 task=53 restarts=8 pages=322 dropped_messages=0 admitted=1
+[crash.record] seq=16 kind=4 pd=53 restarts=8
+[paging.fault.trap] pd=53 addr=0x362000 rip=0x74020b82 error=0x6 eligible=1
+fault.kill [paging.fault.terminal] pd=53 reason=dispatch_failed status=3
+[crash.record] seq=17 kind=3 pd=53 vector=14 rip=0x74020b82
+[crash.record] seq=18 kind=5 pd=53 restarts=8
+[files.crash.kept] slot=39 index=296 seq=9 kind=3 pd=53
+[files.crash.kept] slot=40 index=297 seq=10 kind=4 pd=53
+[files.crash.kept] slot=41 index=298 seq=11 kind=3 pd=53
+[files.crash.kept] slot=42 index=299 seq=12 kind=4 pd=53
+[files.crash.kept] slot=43 index=300 seq=13 kind=3 pd=53
+[files.crash.kept] slot=44 index=301 seq=14 kind=4 pd=53
+[files.crash.kept] slot=45 index=302 seq=15 kind=3 pd=53
+[files.crash.kept] slot=46 index=303 seq=16 kind=4 pd=53
+[files.crash.kept] slot=47 index=304 seq=17 kind=3 pd=53
+[files.crash.kept] slot=48 index=305 seq=18 kind=5 pd=53
+[tether.app] [console] hw pd=53
+92 of 92 lines from 576 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.

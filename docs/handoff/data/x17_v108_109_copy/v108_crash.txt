@@ -1,0 +1,40 @@
+[crash.pstore] available=1 found=0
+[crash.record] seq=1 kind=3 pd=53 vector=14 rip=0x74020b82
+[crash.record] seq=2 kind=4 pd=53 restarts=1
+[crash.record] seq=3 kind=3 pd=53 vector=14 rip=0x74020b82
+[crash.record] seq=4 kind=4 pd=53 restarts=2
+[crash.record] seq=5 kind=3 pd=53 vector=14 rip=0x74020b82
+[crash.record] seq=6 kind=4 pd=53 restarts=3
+[crash.record] seq=7 kind=3 pd=53 vector=14 rip=0x74020b82
+[crash.record] seq=8 kind=4 pd=53 restarts=4
+[files.crash.ring] readable=1 kept=40
+[files.crash.kept] slot=31 index=288 seq=1 kind=3 pd=53
+[files.crash.kept] slot=32 index=289 seq=2 kind=4 pd=53
+[files.crash.kept] slot=33 index=290 seq=3 kind=3 pd=53
+[files.crash.kept] slot=34 index=291 seq=4 kind=4 pd=53
+[files.crash.kept] slot=35 index=292 seq=5 kind=3 pd=53
+[files.crash.kept] slot=36 index=293 seq=6 kind=4 pd=53
+[files.crash.kept] slot=37 index=294 seq=7 kind=3 pd=53
+[files.crash.kept] slot=38 index=295 seq=8 kind=4 pd=53
+[crash.record] seq=9 kind=3 pd=53 vector=14 rip=0x74020b82
+[crash.record] seq=10 kind=4 pd=53 restarts=5
+[crash.record] seq=11 kind=3 pd=53 vector=14 rip=0x74020b82
+[crash.record] seq=12 kind=4 pd=53 restarts=6
+[crash.record] seq=13 kind=3 pd=53 vector=14 rip=0x74020b82
+[crash.record] seq=14 kind=4 pd=53 restarts=7
+[crash.record] seq=15 kind=3 pd=53 vector=14 rip=0x74020b82
+[crash.record] seq=16 kind=4 pd=53 restarts=8
+[crash.record] seq=17 kind=3 pd=53 vector=14 rip=0x74020b82
+[crash.record] seq=18 kind=5 pd=53 restarts=8
+[files.crash.kept] slot=39 index=296 seq=9 kind=3 pd=53
+[files.crash.kept] slot=40 index=297 seq=10 kind=4 pd=53
+[files.crash.kept] slot=41 index=298 seq=11 kind=3 pd=53
+[files.crash.kept] slot=42 index=299 seq=12 kind=4 pd=53
+[files.crash.kept] slot=43 index=300 seq=13 kind=3 pd=53
+[files.crash.kept] slot=44 index=301 seq=14 kind=4 pd=53
+[files.crash.kept] slot=45 index=302 seq=15 kind=3 pd=53
+[files.crash.kept] slot=46 index=303 seq=16 kind=4 pd=53
+[files.crash.kept] slot=47 index=304 seq=17 kind=3 pd=53
+[files.crash.kept] slot=48 index=305 seq=18 kind=5 pd=53
+[tether.app] [console] hw crash
+39 of 39 lines from 576 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.
