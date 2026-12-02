@@ -1,0 +1,4 @@
+[crash.pstore] available=1 found=0
+[files.crash.ring] readable=1 kept=48
+[tether.app] [console] hw crash
+3 of 3 lines from 576 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.
