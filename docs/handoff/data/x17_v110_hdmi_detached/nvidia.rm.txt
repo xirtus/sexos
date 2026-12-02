@@ -1,0 +1,57 @@
+[nvidia.rm] name="NVIDIA GeForce RTX 3070 Laptop GPU" chip=GA104-B vram_mib=8192 usable_mib=7944
+  bus_bits=256 ram_type=17 l2_kib=4096 gpcs=6 tpcs=20 mobile=1 vbios_valid=1 subsystem=4d50:4449
+[nvidia.rm.vram] regions=5 firmware_start=0x1f5a00000 fb_bytes=0x200000000
+[nvidia.rm.vram.region] index=0 base=0x0 limit_inclusive=0x207ffff reserved_bytes=0x2080000
+  protected=0 iso=0 compressed=0
+[nvidia.rm.vram.region] index=1 base=0x2080000 limit_inclusive=0x1f28dffff reserved_bytes=0x0
+  protected=0 iso=1 compressed=1
+[nvidia.rm.vram.region] index=2 base=0x1f28e0000 limit_inclusive=0x1f598ffff
+  reserved_bytes=0x30b0000 protected=0 iso=1 compressed=1
+[nvidia.rm.vram.region] index=3 base=0x1f5990000 limit_inclusive=0x1f59fffff reserved_bytes=0x70000
+  protected=0 iso=0 compressed=0
+[nvidia.rm.vram.region] index=4 base=0x1f5a00000 limit_inclusive=0x1ffffffff
+  reserved_bytes=0xa600000 protected=0 iso=0 compressed=0
+[nvidia.rm.vram_firmware] vga_workspace_raw=Some(1) bar1_pde=0x1f44a6000 bar2_pde=0x1f5993000
+  known_exclusions=Ok(FirmwareVramExclusions { ceiling: 8415870976, bar1_root: Range { addr:
+  8393482240, size: 4096 } })
+[nvidia.rm.device] client=0xc1d00001 device=0xde1d0000 subdevice=0x5d1d0000
+[nvidia.rm.display] heads=4 windows=0xff primary_vga=0 internal_active=0x2000 i2c_port=16
+  hw_sys_cap=0xf0f fb_remapper=0
+[nvidia.rm.ready] other_events=0
+[nvidia.rm.classes] count=58 c56f=1 c561=1 c6b5=0 c7b5=1
+[nvidia.rm.copy_route] ce=0 descriptor=0x793ceb00 runlist=0 runlist_base=0xc00000
+[nvidia.rm.copy_geometry] ce=0 channels=2048 chram=0xc20000 pbdma0=Some(262144) pbdma1=Some(264192)
+[nvidia.rm.copy_channel] ce=0 chid=0 state=0x0
+[nvidia.rm.copy_route] ce=1 descriptor=0x793ceb01 runlist=0 runlist_base=0xc00000
+[nvidia.rm.copy_geometry] ce=1 channels=2048 chram=0xc20000 pbdma0=Some(262144) pbdma1=Some(264192)
+[nvidia.rm.copy_channel] ce=1 chid=0 state=0x0
+[nvidia.rm.copy_route] ce=2 descriptor=0x793ceb02 runlist=1 runlist_base=0xc00400
+[nvidia.rm.copy_geometry] ce=2 channels=2048 chram=0xc22000 pbdma0=Some(266240) pbdma1=None
+[nvidia.rm.copy_channel] ce=2 chid=0 state=0x0
+[nvidia.rm.copy_route] ce=3 descriptor=0x793ceb03 runlist=2 runlist_base=0xc00800
+[nvidia.rm.copy_geometry] ce=3 channels=2048 chram=0xc24000 pbdma0=Some(268288) pbdma1=None
+[nvidia.rm.copy_channel] ce=3 chid=0 state=0x0
+[nvidia.rm.copy_route] ce=4 descriptor=0x793ceb04 runlist=8 runlist_base=0xc00c00
+[nvidia.rm.copy_geometry] ce=4 channels=2048 chram=0xc26000 pbdma0=Some(280576) pbdma1=None
+[nvidia.rm.copy_channel] ce=4 chid=0 state=0x0
+[nvidia.rm.fifo] method_buffer_bytes=20480
+[nvidia.rm.copy_caps] ce=0 engine=0x9 raw=[e3, 03] async_sysmem=0
+[nvidia.rm.copy_caps] ce=1 engine=0xa raw=[e3, 03] async_sysmem=0
+[nvidia.rm.copy_caps] ce=2 engine=0xb raw=[e2, 03] async_sysmem=1
+[nvidia.rm.copy_caps] ce=3 engine=0xc raw=[e2, 03] async_sysmem=1
+[nvidia.rm.copy_caps] ce=4 engine=0xd raw=[e0, 03] async_sysmem=1
+[nvidia.rm.head_modes] ip=0x4010000 present=0xf sleep=0xf snooze=0x0 awake=0x0
+[nvidia.rm.interrupts] entries=25
+[nvidia.rm.interrupt] engine=Gsp idx=49 pmc=0x0 stall=0x9b nonstall=0xffffffff
+[nvidia.rm.interrupt] engine=Display idx=2 pmc=0x0 stall=0x9a nonstall=0xffffffff
+[nvidia.rm.interrupt] engine=Graphics idx=82 pmc=0x0 stall=0xffffffff nonstall=0x0
+[nvidia.rm.interrupt] engine=Encode(0) idx=38 pmc=0x0 stall=0xffffffff nonstall=0x1
+[nvidia.rm.interrupt] engine=Decode(0) idx=64 pmc=0x0 stall=0xffffffff nonstall=0x3
+[nvidia.rm.interrupt] engine=Copy(0) idx=15 pmc=0x0 stall=0xffffffff nonstall=0xffffffff
+[nvidia.rm.interrupt] engine=Copy(1) idx=16 pmc=0x0 stall=0xffffffff nonstall=0xffffffff
+[nvidia.rm.interrupt] engine=Copy(2) idx=17 pmc=0x0 stall=0xffffffff nonstall=0x7
+[nvidia.rm.interrupt] engine=Copy(3) idx=18 pmc=0x0 stall=0xffffffff nonstall=0x8
+[nvidia.rm.interrupt] engine=Copy(4) idx=19 pmc=0x0 stall=0xffffffff nonstall=0xa
+[nvidia.rm.interrupt] engine=Ofa idx=80 pmc=0x0 stall=0xffffffff nonstall=0x9
+[tether.app] [console] hw nvidia.rm
+47 of 47 lines from 576 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.

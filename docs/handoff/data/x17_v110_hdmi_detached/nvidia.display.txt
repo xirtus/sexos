@@ -1,0 +1,32 @@
+[nvidia.display.vram_preflight] mode=P720p60 instance=0x2080000+0x10000 scanout=0x2090000+0x390000
+  sync=0x2420000+0x1000 gap=inherited_allocation_handoff
+[nvidia.display.vram_preflight] mode=P1080p60 instance=0x2080000+0x10000 scanout=0x2090000+0x7f0000
+  sync=0x2880000+0x1000 gap=inherited_allocation_handoff
+[nvidia.display.sor_privring] phase=before intr0=0x00000000 intr1=0x00000000 hub_count=0x100001
+[nvidia.display.sor_privring] phase=after_assembly intr0=0x00000000 intr1=0x00000000
+  hub_count=0x100001
+[nvidia.display.sor_privring] phase=after_armed intr0=0x00000000 intr1=0x00000000 hub_count=0x100001
+[nvidia.display.sor_banks] id=0 assembly_reg=0x680300 assembly=0xe50832e4 armed_reg=0x688300
+  armed=0xfc424488
+[nvidia.display.sor_banks] id=1 assembly_reg=0x680320 assembly=0x8e94ab27 armed_reg=0x688320
+  armed=0x7e11a3ae
+[nvidia.display.sor_banks] id=2 assembly_reg=0x680340 assembly=0xd2a86a4e armed_reg=0x688340
+  armed=0xb40921e8
+[nvidia.display.sor_banks] id=3 assembly_reg=0x680360 assembly=0xd56eb83d armed_reg=0x688360
+  armed=0x0c198de6
+[nvidia.display.sor_armed] unavailable reason=Gsp("invalid GA104 armed SOR owner mask")
+[nvidia.display.sor_raw] id=0 reg=0x688300 word=0xfc424488 present_heads=0xf absent_owner_bits=0x80
+  all_ones=0
+[nvidia.display.sor_raw] id=1 reg=0x688320 word=0x7e11a3ae present_heads=0xf absent_owner_bits=0xa0
+  all_ones=0
+[nvidia.display.sor_raw] id=2 reg=0x688340 word=0xb40921e8 present_heads=0xf absent_owner_bits=0xe0
+  all_ones=0
+[nvidia.display.sor_raw] id=3 reg=0x688360 word=0x0c198de6 present_heads=0xf absent_owner_bits=0xe0
+  all_ones=0
+[nvidia.display.hdmi_hpd] path=3 connector=2 pin=27 reg=0x2126c raw=0x00005000 asserted=Some(false)
+  changed=0
+[nvidia.display.hdmi_route] path=3 connector=2 location=2 hpd=Some(false) display=0x1000 link=A
+  connected=0
+[nvidia.display.hdmi_edid] path=3 connector=2 hpd=Some(false) unavailable=rm_disconnected
+[tether.app] [console] hw nvidia.display
+18 of 18 lines from 576 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.
