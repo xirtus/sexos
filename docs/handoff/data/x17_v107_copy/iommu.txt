@@ -1,0 +1,62 @@
+[iommu.unit] index=0 vendor=intel base=0xfed90000 version=0x40 include_all=0 sagaw=0x4 mgaw=39
+  domains=256 coherent=0 pass_through=1 queued_invalidation=1 interrupt_remap=1 caching_mode=0
+  firmware_te=0
+[iommu.unit] index=1 vendor=intel base=0xfed84000 version=0x10 include_all=0 sagaw=0x4 mgaw=39
+  domains=256 coherent=0 pass_through=1 queued_invalidation=1 interrupt_remap=1 caching_mode=0
+  firmware_te=0
+[iommu.unit] index=2 vendor=intel base=0xfed91000 version=0x10 include_all=1 sagaw=0x4 mgaw=39
+  domains=256 coherent=0 pass_through=1 queued_invalidation=1 interrupt_remap=1 caching_mode=0
+  firmware_te=0
+[iommu.domain.pool] pd=1 did=1 base=0x48000000 bytes=16850944 identity=1
+[iommu.domain.reserved] pd=1 did=1 base=0x66000000 bytes=75497472
+[iommu.domain] pd=1 did=1 levels=4 lend_window=0x40000000 lend_bytes=134217728
+[iommu.device] 00:02.0 pd=1 did=1 unit=0 translation=domain
+[iommu.domain.pool] pd=2 did=2 base=0x890480000 bytes=524288 identity=1
+[iommu.domain] pd=2 did=2 levels=4 lend_window=0x40000000 lend_bytes=134217728
+[iommu.device] 02:00.0 pd=2 did=2 unit=2 translation=domain
+[iommu.domain] pd=4 did=3 levels=4 lend_window=0x40000000 lend_bytes=134217728
+[iommu.device] 00:15.0 pd=4 did=3 unit=2 translation=domain
+[iommu.domain.pool] pd=5 did=4 base=0x2f80000 bytes=65536 identity=1
+[iommu.domain.pool] pd=5 did=4 base=0x890800000 bytes=3145728 identity=1
+[iommu.domain] pd=5 did=4 levels=4 lend_window=0x40000000 lend_bytes=134217728
+[iommu.device] 00:0d.0 pd=5 did=4 unit=2 translation=domain
+[iommu.device] 00:0d.2 pd=5 did=4 unit=2 translation=domain
+[iommu.device] 00:14.0 pd=5 did=4 unit=2 translation=domain
+[iommu.domain.pool] pd=10 did=5 base=0x2fc0000 bytes=262144 identity=1
+[iommu.domain] pd=10 did=5 levels=4 lend_window=0x40000000 lend_bytes=134217728
+[iommu.device] 00:1f.3 pd=10 did=5 unit=2 translation=domain
+[iommu.domain.pool] pd=13 did=6 base=0x890000000 bytes=4194304 identity=1
+[iommu.domain.pool] pd=13 did=6 base=0x890440000 bytes=262144 identity=1
+[iommu.domain] pd=13 did=6 levels=4 lend_window=0x40000000 lend_bytes=134217728
+[iommu.device] 3d:00.0 pd=13 did=6 unit=2 translation=domain
+[iommu.device] 3e:00.0 pd=13 did=6 unit=2 translation=domain
+[iommu.domain.pool] pd=53 did=7 base=0x50000000 bytes=67108864 identity=1
+[iommu.domain] pd=53 did=7 levels=4 lend_window=0x40000000 lend_bytes=134217728
+[iommu.device] 01:00.0 pd=53 did=7 unit=2 translation=domain
+[iommu.unit.enable] index=0 base=0xfed90000 translation=on stale_faults=0
+[iommu.unit.idle] index=1 base=0xfed84000 translation=off reason=no_leased_devices
+[iommu.unit.enable] index=2 base=0xfed91000 translation=on stale_faults=0
+[iommu.enabled] vendor=intel units=3 enabled=2 domains=7 devices=10 levels=4 coherent=0
+  table_frames=568/1024 unleased=blocked lend_syscall=90
+[nvidia.iommu] phase=before_command did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.iommu] phase=prepare did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.iommu] phase=fwsec_frts did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.iommu] phase=booter did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.iommu] phase=before_sequencer did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.iommu] phase=after_sequencer did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.iommu] phase=init_done did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.iommu] phase=rm_static did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.iommu] phase=rm_device did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[nvidia.iommu] phase=rm_display did=7 drained_faults=0 page_zero_reads=0 other_faults=0
+  unit_overflows=Some(0)
+[tether.app] [console] hw iommu
+44 of 44 lines from 576 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.
