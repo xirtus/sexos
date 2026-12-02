@@ -1,0 +1,27 @@
+[nvidia.gsp.vtd_sample] phase=prelude point=enter boot_us=0 phase_us=0 did=7 drained=0 zero=0
+  other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=prepare point=enter boot_us=113161 phase_us=0 did=7 drained=0 zero=0
+  other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=fwsec_frts point=enter boot_us=118259 phase_us=0 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_riscv point=enter boot_us=342292 phase_us=0 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=sec2_load point=enter boot_us=342556 phase_us=0 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=enter boot_us=500573 phase_us=0 did=7 drained=0 zero=0
+  other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=752931 phase_us=252357 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=1006846 phase_us=506272 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=1259175 phase_us=758601 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=1511505 phase_us=1010931 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=cpu_sequencer point=enter boot_us=1573512 phase_us=0 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=1763839 phase_us=181761 did=7 drained=0
+  zero=0 other=0 overflows=Some(0)
+[nvidia.copy.vram] vtd did=7 stable_drained=0 classified_zero=0 quiet_ms=250 unit_overflows=0
+[tether.app] [console] hw vtd
+14 of 14 lines from 553 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.

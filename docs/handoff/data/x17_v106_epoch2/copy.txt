@@ -1,0 +1,7 @@
+[nvidia.copy.vram_preflight] candidate=0x2080000+0x8000 pramin_base=0x0
+  gap=inherited_allocation_handoff
+[nvidia.copy.vram] vtd did=7 stable_drained=0 classified_zero=0 quiet_ms=250 unit_overflows=0
+[nvidia.copy.vram] stopped reason=Gsp("boot VRAM reservation requires the initial driver epoch")
+  pool=retained
+[tether.app] [console] hw nvidia.copy.vram
+4 of 4 lines from 515 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.

@@ -1,0 +1,122 @@
+[gpu.power] at=01:00.0 name="GeForce RTX 3070 Laptop" action=keep reason=driver service=sexgpu-nv
+[hw.device] 00:00.0 8086:9a36 class=060000 Intel host bridge service=kernel support=platform
+[hw.device] 00:01.0 8086:9a01 class=060400 Intel PCI bridge service=kernel support=platform
+[hw.device] 00:01.1 8086:9a05 class=060400 Intel PCI bridge service=kernel support=platform
+[hw.device] 00:02.0 8086:9a60 class=030000 Intel UHD Graphics (Tiger Lake-H GT1) service=sexdisplay
+  support=firmware
+[hw.device] 00:04.0 8086:9a03 class=118000 Intel signal processing controller service=kernel
+  support=platform
+[hw.device] 00:06.0 8086:9a0f class=060400 Intel PCI bridge service=kernel support=platform
+[hw.device] 00:07.0 8086:9a2b class=060400 Intel PCI bridge service=kernel support=platform
+[hw.device] 00:0a.0 8086:9a0d class=118000 Intel signal processing controller service=kernel
+  support=platform
+[hw.device] 00:0d.0 8086:9a17 class=0c0330 Intel USB 3 controller (xHCI) service=sexusb
+  support=driven
+[hw.device] 00:0d.2 8086:9a1f class=0c0340 Intel Tiger Lake-H Thunderbolt 4 NHI service=sexusb
+  support=in_progress
+[hw.device] 00:12.0 8086:43fc class=070000 Intel communication controller service=none support=none
+[hw.device] 00:14.0 8086:43ed class=0c0330 Intel Tiger Lake-H USB 3.2 xHCI service=sexusb
+  support=driven
+[hw.device] 00:14.2 8086:43ef class=050000 Intel memory controller service=kernel support=platform
+[hw.device] 00:15.0 8086:43e8 class=0c8000 Intel serial bus controller service=sexinput
+  support=in_progress
+[hw.device] 00:16.0 8086:43e0 class=078000 Intel communication controller service=none support=none
+[hw.device] 00:1c.0 8086:43bc class=060400 Intel PCI bridge service=kernel support=platform
+[hw.device] 00:1c.5 8086:43bd class=060400 Intel PCI bridge service=kernel support=platform
+[hw.device] 00:1f.0 8086:438b class=060100 Intel ISA/LPC bridge service=kernel support=platform
+[hw.device] 00:1f.3 8086:43c8 class=040100 Intel Tiger Lake-H HD Audio (cAVS) service=sexbell
+  support=driven
+[hw.device] 00:1f.4 8086:43a3 class=0c0500 Intel SMBus controller service=kernel support=platform
+[hw.device] 00:1f.5 8086:43a4 class=0c8000 Intel Tiger Lake-H SPI Flash service=kernel
+  support=platform
+[hw.device] 01:00.0 10de:24dd class=030000 NVIDIA GeForce RTX 3070 Laptop (GA104)
+  service=sexdisplay support=firmware
+[hw.device] 01:00.1 10de:228b class=040300 NVIDIA GA104 HD Audio (HDMI/DP) service=sexbell
+  support=planned
+[hw.device] 02:00.0 1344:5405 class=010802 Micron NVMe SSD service=sexdrive support=driven
+[hw.device] 3d:00.0 10ec:3000 class=020000 Realtek Killer E3000/E3100G 2.5GbE (RTL8125 family)
+  service=sexnet support=driven
+[hw.device] 3e:00.0 8086:2725 class=028000 Intel Wi-Fi 6E AX210 / Killer AX1675x service=sexnet
+  support=in_progress
+[devmgr.lease] 00:02.0 8086:9a60 service=sexdisplay pd=1 slot=27 kind=IntelDisplay nth=1
+[devmgr.lease] 00:0d.0 8086:9a17 service=sexusb pd=5 slot=8 kind=Xhci nth=1
+[devmgr.lease] 00:0d.2 8086:9a1f service=sexusb pd=5 slot=29 kind=Thunderbolt nth=2
+[devmgr.lease] 00:14.0 8086:43ed service=sexusb pd=5 slot=160 kind=Xhci nth=3
+[devmgr.lease] 00:15.0 8086:43e8 service=sexinput pd=4 slot=28 kind=SerialIo nth=1
+[devmgr.lease] 00:1f.3 8086:43c8 service=sexbell pd=10 slot=20 kind=Hda nth=1
+[devmgr.lease] 01:00.0 10de:24dd service=sexgpu-nv pd=53 slot=16 kind=NvidiaGpu nth=1
+[devmgr.lease] 02:00.0 1344:5405 service=sexdrive pd=2 slot=16 kind=Nvme nth=1
+[devmgr.lease] 3d:00.0 10ec:3000 service=sexnet pd=13 slot=19 kind=Nic nth=1
+[devmgr.lease] 3e:00.0 8086:2725 service=sexnet pd=13 slot=22 kind=Wifi nth=2
+[devmgr.manifest] services=8 drive=1 usb=3 net=2 bell=1 display=1 input=1 gpu=1 saddle=0
+[boot.app.route] target=9 slot=6 service=3 runtime_mint=0
+[boot.service.arena] pd=11 base=0x40000ae00000 pages=32768000 key=11
+[boot.service.arena] pd=13 base=0x401f4b000000 pages=32768000 key=13
+[boot.service.arena] pd=51 base=0x403f4b000000 pages=32768000 key=14
+[boot.service.restartable] pd=13 task=13 pages=707 entry=0x4c041f40
+[boot.service.restartable] pd=11 task=11 pages=1388 entry=0x4a06ed40
+[boot.service.restartable] pd=4 task=4 pages=59 entry=0x43005e20
+[boot.service.restartable] pd=10 task=10 pages=109 entry=0x49015870
+[boot.service.restartable] pd=1 task=1 pages=2039 entry=0x406736c0
+[boot.service.restartable] pd=3 task=3 pages=176 entry=0x42134510
+[boot.service.restartable] pd=51 task=51 pages=532 entry=0x720028f0
+[boot.service.restartable] pd=54 task=54 pages=17 entry=0x75002a10
+[boot.service.restartable] pd=2 task=2 pages=25 entry=0x410194f0
+[boot.service.restartable] pd=5 task=5 pages=32 entry=0x44026840
+[boot.service.restartable] pd=50 task=50 pages=918 entry=0x7102cc20
+[boot.service.restartable] pd=52 task=52 pages=275 entry=0x7300f150
+[boot.service.restartable] pd=53 task=53 pages=324 entry=0x7400d550
+[boot.app.route] target=15 slot=5 service=1 runtime_mint=0
+[boot.app.route] target=15 slot=6 service=3 runtime_mint=0
+[boot.app.route] target=15 slot=1 service=11 runtime_mint=0
+[boot.browser.service.route] target=30 task=30 slot=18 service=13 checked=1 readback=1
+  runtime_mint=0
+[boot.browser.service.route] target=30 task=30 slot=12 service=10 checked=1 readback=1
+  runtime_mint=0
+[boot.browser.service.route] target=31 task=31 slot=18 service=13 checked=1 readback=1
+  runtime_mint=0
+[boot.browser.service.route] target=31 task=31 slot=12 service=10 checked=1 readback=1
+  runtime_mint=0
+[boot.spindle.net.route] target=12 task=12 slot=18 service=13 fixed_peer=1 nic_metadata=0
+  runtime_mint=0
+[boot.spindle.net.route] target=17 task=17 slot=18 service=13 fixed_peer=1 nic_metadata=0
+  runtime_mint=0
+[boot.spindle.net.route] target=24 task=24 slot=18 service=13 fixed_peer=1 nic_metadata=0
+  runtime_mint=0
+[boot.spindle.net.route] target=25 task=25 slot=18 service=13 fixed_peer=1 nic_metadata=0
+  runtime_mint=0
+[boot.spindle.net.route] target=26 task=26 slot=18 service=13 fixed_peer=1 nic_metadata=0
+  runtime_mint=0
+[boot.spindle.net.route] target=27 task=27 slot=18 service=13 fixed_peer=1 nic_metadata=0
+  runtime_mint=0
+[boot.spindle.net.route] target=28 task=28 slot=18 service=13 fixed_peer=1 nic_metadata=0
+  runtime_mint=0
+[boot.spindle.net.route] target=29 task=29 slot=18 service=13 fixed_peer=1 nic_metadata=0
+  runtime_mint=0
+[boot.spindle.net.route] target=40 task=40 slot=18 service=13 fixed_peer=1 nic_metadata=0
+  runtime_mint=0
+[service.stack.grow] pd=13 grown_kib=4 depth_kib=68
+[service.restarted] pd=53 task=53 restarts=1 pages=324 dropped_messages=0 admitted=1
+[app.service.ack] target=41 task=41 holder=13 role=8 acked=8 required=31
+[service.memory] pd=11 granted=64 held=64 free_pages=7580727
+[app.service.ack] target=41 task=41 holder=11 role=4 acked=12 required=31
+[service.memory] pd=11 granted=256 held=320 free_pages=7580457
+[service.memory] pd=11 granted=256 held=576 free_pages=7580200
+[service.memory] pd=11 granted=256 held=832 free_pages=7579944
+[service.memory] pd=11 granted=256 held=1088 free_pages=7579687
+[service.memory] pd=11 granted=256 held=1344 free_pages=7579431
+[service.memory] pd=11 granted=256 held=1600 free_pages=7579174
+[service.memory] pd=11 granted=256 held=1856 free_pages=7578918
+[service.memory] pd=11 granted=256 held=2112 free_pages=7578661
+[service.memory] pd=11 granted=256 held=2368 free_pages=7578405
+[service.memory] pd=11 granted=256 held=2624 free_pages=7578148
+[service.stack.grow] pd=1 grown_kib=4 depth_kib=68
+[app.service.ack] target=41 task=41 holder=3 role=1 acked=13 required=31
+[app.service.ack] target=41 task=41 holder=10 role=16 acked=29 required=31
+[app.service.ack] target=41 task=41 holder=1 role=2 acked=31 required=31
+[service.memory] pd=11 granted=256 held=2880 free_pages=7577889
+[service.memory] pd=13 granted=256 held=256 free_pages=7577286
+[service.memory] pd=13 granted=64 held=320 free_pages=7577222
+[service.memory] pd=13 granted=256 held=576 free_pages=7575337
+[tether.app] [console] hw service
+95 of 95 lines from 576 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.

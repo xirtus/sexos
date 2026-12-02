@@ -1,0 +1,8 @@
+[crash.pstore] available=1 found=0
+[crash.record] seq=1 kind=3 pd=53 vector=13 rip=0x7400d799
+[crash.record] seq=2 kind=4 pd=53 restarts=1
+[files.crash.ring] readable=1 kept=46
+[files.crash.kept] slot=29 index=286 seq=1 kind=3 pd=53
+[files.crash.kept] slot=30 index=287 seq=2 kind=4 pd=53
+[tether.app] [console] hw crash
+7 of 7 lines from 576 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.
