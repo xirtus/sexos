@@ -1,0 +1,32 @@
+ioctl_lines=1062
+request_count=460 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0x2a
+request_count=137 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0x29
+request_count=120 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0x4a
+request_count=62 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0x57
+request_count=60 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0x2b
+request_count=55 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0x58
+request_count=43 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0x4e
+request_count=41 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0x4f
+request_count=16 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0xc9
+request_count=12 request=DRM_IOCTL_VERSION
+request_count=10 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0xce
+request_count=10 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0xcf
+request_count=5 request=_IOC(_IOC_READ|_IOC_WRITE, 0x64, 0x43
+request_count=4 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0x5e
+request_count=3 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0x27
+request_count=3 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0x54
+request_count=3 request=DRM_IOCTL_AMDGPU_FENCE_TO_HANDLE
+request_count=3 request=DRM_IOCTL_GEM_CLOSE
+request_count=2 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0xd2
+request_count=2 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0xd6
+request_count=2 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0xc8
+request_count=2 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0xd7
+request_count=2 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0xd4
+request_count=2 request=_IOC(_IOC_READ|_IOC_WRITE, 0x6d, 0
+request_count=1 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0x34
+request_count=1 request=_IOC(_IOC_READ|_IOC_WRITE, 0x46, 0x41
+device_count=995 device=/dev/nvidiactl<char 195:255
+device_count=41 device=/dev/nvidia0<char 195:0
+device_count=18 device=/dev/dri/renderD128<char 226:128
+device_count=6 device=/dev/dri/renderD129<char 226:129
+device_count=2 device=/dev/nvidia-modeset<char 195:254
