@@ -63,6 +63,8 @@ impl Clock for GuardClock {
 
     fn delay_us(&mut self, us: u32) {
         if let Err(error) = self.check() {
+            #[cfg(feature = "diagnostic-ce2-irq-msi")]
+            let _ = sex_pdx::device::irq_mask(sex_pdx::nvidia_gpu::SLOT, 0);
             #[cfg(all(feature = "diagnostic-sysmem-sweep", not(feature = "diagnostic-gsp-reload")))]
             super::copy_status::stop(error);
             // An RM reply is outstanding. Park without issuing further RPCs.

@@ -262,6 +262,8 @@ impl<'dma> Sweep<'dma> {
             // A later run cannot reuse any USERD key, handle or DMA prefix.
             #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
             let mut arm_attempted = false;
+            #[cfg(feature = "diagnostic-ce2-irq-msi")]
+            let mut msi_attempted = false;
             let pass = run_pass(session, bar0, &mut clock, chip, &route, &mut self.host,
                 self.next, method_bytes, tail, payload_seed,
                 #[cfg(feature = "diagnostic-vram-roundtrip")]
@@ -270,14 +272,41 @@ impl<'dma> Sweep<'dma> {
                 &irq_route,
                 #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
                 &mut arm_attempted,
+                #[cfg(feature = "diagnostic-ce2-irq-msi")]
+                &mut msi_attempted,
             );
+            #[cfg(feature = "diagnostic-ce2-irq-msi")]
+            let msi_close = if msi_attempted {
+                device::irq_mask(n::SLOT, 0)
+                    .map_err(|_| Error::Gsp("cannot remask NVIDIA MSI after CE2 diagnostic"))
+            } else { Ok(()) };
             #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
             if arm_attempted {
                 #[cfg(feature = "diagnostic-ce2-irq-group0-arm")]
                 irq_route.quiesce_group0_once(bar0);
                 #[cfg(not(feature = "diagnostic-ce2-irq-group0-arm"))]
                 irq_route.quiesce_masked_once(bar0);
+            }
+            #[cfg(feature = "diagnostic-ce2-irq-msi")]
+            msi_close?;
+            #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
+            if arm_attempted {
                 log!("[nvidia.irq.ce2_arm] phase=quiesced pci_msi=masked leaf_reset=none");
+                #[cfg(feature = "diagnostic-ce2-irq-msi")]
+                {
+                    let post = irq_route.read_masked_baseline(bar0)?;
+                    let pending = device::irq_take() & device::at_slot(n::SLOT)
+                        .ok_or(Error::Gsp("missing NVIDIA lease after CE2 MSI cleanup"))?.bits();
+                    log!("[nvidia.irq.ce2_msi] phase=post_cleanup top={:#x} leaf0={:#x} off4={:#x} off5={:#x} off6={:#x} falcon={:#x} pci_pending={:#x}",
+                        post.top, post.leaves[0], post.leaves[4], post.leaves[5], post.leaves[6], post.falcon_status, pending);
+                    if pass.is_ok() && (post.top != 0 || post.leaves !=
+                        [0, 0, 0, 0, 0x0800_0000, 0x1ee, 0x4, 0]
+                        || post.falcon_status != 0x40 || post.riscv_mask != 0x0104_9042
+                        || pending != 0)
+                    {
+                        return Err(Error::Gsp("CE2 MSI post-cleanup state did not return to baseline"));
+                    }
+                }
             }
             tail = pass?;
             self.next += 1;
@@ -323,6 +352,8 @@ fn run_pass<'dma>(
     irq_route: &sex_gpu_nv::interrupts::Ga104Ce2Nonstall,
     #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
     arm_attempted: &mut bool,
+    #[cfg(feature = "diagnostic-ce2-irq-msi")]
+    msi_attempted: &mut bool,
 ) -> Result<Dma<'dma>, Error> {
     #[cfg(feature = "diagnostic-ce2-irq-group0-arm")]
     let mut group0_baseline = None;
@@ -431,7 +462,7 @@ fn run_pass<'dma>(
         prepared.request_nonblocking_irq();
         #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
         {
-            // The single plain MSI remains masked for the full experiment.
+            // The source and group-0 arm preflight runs with PCI MSI masked.
             // Mark before attempting writes so the caller always closes the
             // gate, including an ambiguous MMIO/preflight failure.
             #[cfg(feature = "diagnostic-ce2-irq-group0-arm")]
@@ -474,6 +505,26 @@ fn run_pass<'dma>(
     log!("{} channel ce={} chid={} token={:#010x} doorbell=0xbb0090 chram={:?}",
         LABEL, route.index, chid, prepared.token(), route.ga104_channel_state(bar0, chip, chid));
     log!("{} pbdma_before={:?}", LABEL, route.ga104_pbdma_readbacks(bar0, chip, chid));
+    #[cfg(feature = "diagnostic-ce2-irq-msi")]
+    let mut msi_delivered = false;
+    #[cfg(feature = "diagnostic-ce2-irq-msi")]
+    {
+        let lease = device::at_slot(n::SLOT).ok_or(Error::Gsp("missing CE2 MSI lease before unmask"))?;
+        if lease.mode != device::Mode::Msi || lease.vectors != 1
+            || device::irq_take() & lease.bits() != 0
+        {
+            return Err(Error::Gsp("CE2 MSI intake is not exclusively clean before unmask"));
+        }
+        // This boot-only diagnostic runs before the resident RM/copy loops.
+        // Mark before the syscall so outer cleanup masks even on ambiguity.
+        *msi_attempted = true;
+        device::irq_unmask(n::SLOT, 0)
+            .map_err(|_| Error::Gsp("cannot unmask one-shot CE2 PCI MSI"))?;
+        if device::irq_take() & lease.bits() != 0 {
+            return Err(Error::Gsp("PCI MSI arrived before CE2 copy publication"));
+        }
+        log!("[nvidia.irq.ce2_msi] phase=unmasked slot={} vectors=1 intake=exclusive_boot_probe", n::SLOT);
+    }
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Publish);
     let probe = unsafe { prepared.publish(session, bar0, clock) }.map_err(|failure| {
@@ -497,6 +548,16 @@ fn run_pass<'dma>(
     let start = sex_pdx::get_ticks();
     loop {
         clock.check()?;
+        #[cfg(feature = "diagnostic-ce2-irq-msi")]
+        if !msi_delivered {
+            let lease = device::at_slot(n::SLOT).ok_or(Error::Gsp("missing CE2 MSI lease during copy"))?;
+            if device::irq_take() & lease.bits() != 0 {
+                msi_delivered = true;
+                device::irq_mask(n::SLOT, 0)
+                    .map_err(|_| Error::Gsp("cannot mask delivered CE2 MSI"))?;
+                log!("[nvidia.irq.ce2_msi] phase=delivered fence=pending pci_masked=1");
+            }
+        }
         match probe.completion(session, bar0, clock)? {
             Verification::Complete => break,
             Verification::DataMismatch => return Err(Error::Gsp("coherent copy data mismatch")),
@@ -522,6 +583,20 @@ fn run_pass<'dma>(
         clock.pause()?;
     }
     clock.check()?;
+    #[cfg(feature = "diagnostic-ce2-irq-msi")]
+    if !msi_delivered {
+        let lease = device::at_slot(n::SLOT).ok_or(Error::Gsp("missing CE2 MSI lease after fence"))?;
+        let start = sex_pdx::get_ticks();
+        while sex_pdx::get_ticks().wrapping_sub(start) < QUIET_MS {
+            if device::irq_take() & lease.bits() != 0 {
+                msi_delivered = true;
+                device::irq_mask(n::SLOT, 0)
+                    .map_err(|_| Error::Gsp("cannot mask late CE2 MSI"))?;
+                break;
+            }
+            clock.pause()?;
+        }
+    }
     #[cfg(feature = "diagnostic-ce2-irq-source")]
     if ordinal == IRQ_PASS {
         let sample = irq_route.observe(bar0)?;
@@ -532,15 +607,32 @@ fn run_pass<'dma>(
             irq_route.vector(), sample.vfn_top, sample.vfn_leaf, raw_leaf, sample.routed_pending, pci_pending);
         #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
         {
+            #[cfg(feature = "diagnostic-ce2-irq-msi")]
+            if !msi_delivered {
+                return Err(Error::Gsp("CE2 fence complete but PCI MSI was not delivered"));
+            }
+            #[cfg(feature = "diagnostic-ce2-irq-msi")]
+            if pci_pending != 0 {
+                return Err(Error::Gsp("extra CE2 PCI MSI pending after first delivery"));
+            }
+            #[cfg(not(feature = "diagnostic-ce2-irq-msi"))]
             if pci_pending != 0 {
                 return Err(Error::Gsp("masked CE2 probe saw PCI pending"));
             }
             #[cfg(feature = "diagnostic-ce2-irq-group0-arm")]
             irq_route.validate_group0_result(bar0,
                 &group0_baseline.ok_or(Error::Gsp("missing group0 result baseline"))?)?;
+            log!("[nvidia.irq.ce2_arm] phase=routed_source vector=7 top=0x1 raw_leaf=0x80 pci_msi={}",
+                if cfg!(feature = "diagnostic-ce2-irq-msi") { "delivered_then_masked" } else { "masked" });
+            #[cfg(feature = "diagnostic-ce2-irq-msi")]
+            {
+                irq_route.ack_group0_completed(bar0,
+                    &group0_baseline.ok_or(Error::Gsp("missing group0 ack baseline"))?,
+                    msi_delivered, true)?;
+                log!("[nvidia.irq.ce2_msi] phase=ce2_ack vector=7 fence=verified offgroup=untouched");
+            }
             #[cfg(not(feature = "diagnostic-ce2-irq-group0-arm"))]
             irq_route.validate_masked_result(bar0)?;
-            log!("[nvidia.irq.ce2_arm] phase=routed_source vector=7 top=0x1 raw_leaf=0x80 pci_msi=masked");
         }
     }
     log!("{} fence gp_get=1 gp_put=1 value={:#x} bytes={} guards=verified",

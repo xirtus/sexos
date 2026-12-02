@@ -177,6 +177,24 @@ impl Ga104Ce2Nonstall {
         Ok(())
     }
 
+    /// Acknowledge only the owned CE2 leaf after a delivered PCI notification
+    /// and verified DMA fence. Recheck the complete VFN/Falcon state first;
+    /// never reset GSP or an unknown off-group bit. No top rearm occurs.
+    pub fn ack_group0_completed(
+        &self, m: &mut impl Mmio, baseline: &Ga104Ce2MaskBaseline,
+        pci_delivered: bool, fence_verified: bool,
+    ) -> Result<(), Error> {
+        if !pci_delivered || !fence_verified {
+            return Err(Error::Gsp("CE2 leaf ack requires PCI delivery and verified fence"));
+        }
+        self.validate_group0_result(m, baseline)?;
+        m.write(STATUS_LEAVES, 1 << 7);
+        if self.observe_raw_leaf(m)? & (1 << 7) != 0 {
+            return Err(Error::Gsp("CE2 leaf ack did not clear raw source"));
+        }
+        Ok(())
+    }
+
     /// Undo only the group-0 top enable and CE2 leaf allow written by this
     /// probe. No other group's state or raw/GSP cause is changed.
     pub fn quiesce_group0_once(&self, m: &mut impl Mmio) {
@@ -718,6 +736,44 @@ mod tests {
         route.quiesce_group0_once(&mut m);
         assert_eq!(&m.writes[2..], &[(UNARM_TOP, CE2_TOP_GROUP), (BLOCK_LEAVES, 0x80)]);
         assert!(!m.writes.iter().any(|(reg, _)| *reg >= STATUS_LEAVES && *reg < ALLOW_LEAVES));
+    }
+
+    #[test]
+    fn ce2_msi_ack_requires_delivered_notification_and_fence_and_preserves_offgroups() {
+        struct Registers { top: u32, leaves: [u32; 8], writes: Vec<(u32, u32)> }
+        impl Mmio for Registers {
+            fn read(&mut self, reg: u32) -> u32 {
+                match reg {
+                    STATUS_TOP => self.top,
+                    STATUS_LEAVES..=0xb8101c => self.leaves[((reg - STATUS_LEAVES) / 4) as usize],
+                    FALCON_STATUS => IRQ_MESSAGE,
+                    RISCV_MASK => 0x0104_9042,
+                    _ => panic!("unexpected read {reg:#x}"),
+                }
+            }
+            fn write(&mut self, reg: u32, value: u32) {
+                self.writes.push((reg, value));
+                if reg == STATUS_LEAVES { self.leaves[0] &= !value; }
+            }
+        }
+        let baseline = Ga104Ce2MaskBaseline {
+            top: 0, leaves: [0, 0, 0, 0, 0x0800_0000, 0x1ee, 0x4, 0],
+            falcon_status: IRQ_MESSAGE, riscv_mask: 0x0104_9042,
+        };
+        let mut m = Registers { top: 1, leaves: baseline.leaves, writes: Vec::new() };
+        m.leaves[0] = 0x80;
+        let route = Ga104Ce2Nonstall { vector: 7 };
+        assert!(route.ack_group0_completed(&mut m, &baseline, false, true).is_err());
+        assert!(route.ack_group0_completed(&mut m, &baseline, true, false).is_err());
+        assert!(m.writes.is_empty());
+        m.leaves[5] ^= 1;
+        assert!(route.ack_group0_completed(&mut m, &baseline, true, true).is_err());
+        assert!(m.writes.is_empty());
+        m.leaves[5] ^= 1;
+        route.ack_group0_completed(&mut m, &baseline, true, true).unwrap();
+        assert_eq!(m.writes, [(STATUS_LEAVES, 0x80)]);
+        assert_eq!(m.leaves[0], 0);
+        assert_eq!(&m.leaves[1..], &baseline.leaves[1..]);
     }
 
     #[test]
