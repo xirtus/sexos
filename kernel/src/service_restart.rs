@@ -444,6 +444,21 @@ fn poll_one(index: usize) -> bool {
         // Clearing Bus Master is containment. Keep the DMA mappings and
         // backing owned until a GPU-specific retirement or reset proves safety.
         crate::pci_command::quiesce(pd);
+        match crate::pci_command::observe_gpu_quiesce(pd) {
+            Ok(r) => {
+                crate::serial_println!(
+                    "[service.restart.gpu_containment] pd={} bdf={:02x}:{:02x}.{} command={:#06x} pending={} contained={} reset_verified=0",
+                    s.pd, r.bus, r.device, r.function,
+                    r.config_command, r.transaction_pending as u8, r.contained as u8,
+                );
+            }
+            Err(reason) => {
+                crate::serial_println!(
+                    "[service.restart.gpu_containment] pd={} unavailable={} reset_verified=0",
+                    s.pd, reason,
+                );
+            }
+        }
         GPU_QUARANTINED.store(true, Ordering::Relaxed);
         crate::serial_println!("[service.restart.quarantined] pd={} reason=gpu_reset_unverified", s.pd);
         return false;

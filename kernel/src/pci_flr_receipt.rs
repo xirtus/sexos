@@ -59,6 +59,14 @@ impl FlrStatus {
     pub(super) fn supported(&self) -> bool { self.device_capabilities & (1 << 28) != 0 }
     pub(super) fn transaction_pending(&self) -> bool { self.device_status & (1 << 5) != 0 }
 
+    /// PCI containment after clearing Bus Master. This is only an observation:
+    /// it does not retire GPU references or authorize a reset or DMA reuse.
+    pub(super) fn contained_after(&self, command_readback: u16) -> bool {
+        self.command == command_readback
+            && command_readback & (1 << 2) == 0 // PCI_COMMAND_BUS_MASTER
+            && !self.transaction_pending()
+    }
+
     /// Device Control occupies the low half of the config dword. The upper
     /// half is Device Status, whose error fields are write-one-to-clear.
     pub(super) fn reset_write(&self) -> Option<u32> {
@@ -150,6 +158,20 @@ mod tests {
         space[0x04 / 4] &= !(1 << 2);
         space[0x94 / 4] = 0;
         assert_eq!(sample(&space).unwrap().reset_write(), None);
+    }
+
+    #[test]
+    fn containment_requires_matching_command_and_no_pending_transaction() {
+        let mut space = config();
+        space[0x04 / 4] = (1 << 20) | 0x0002;
+        let clean = sample(&space).unwrap();
+        assert!(clean.contained_after(0x0002));
+        assert!(!clean.contained_after(0x0006));
+        space[0x04 / 4] |= 0x0004;
+        assert!(!sample(&space).unwrap().contained_after(0x0006));
+        space[0x04 / 4] &= !0x0004;
+        space[0x98 / 4] = 1 << 21;
+        assert!(!sample(&space).unwrap().contained_after(0x0002));
     }
 
     #[test]

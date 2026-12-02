@@ -145,6 +145,40 @@ pub fn quiesce(pd:&ProtectionDomain){
     }
 }
 
+/// Exact NVIDIA PF containment observation after the ordinary quiesce pass.
+/// It is read-only and cannot prove reset or DMA retirement.
+pub struct GpuQuiesceReceipt {
+    pub bus: u8,
+    pub device: u8,
+    pub function: u8,
+    pub config_command: u16,
+    pub transaction_pending: bool,
+    pub contained: bool,
+}
+
+pub fn observe_gpu_quiesce(pd: &ProtectionDomain) -> Result<GpuQuiesceReceipt, &'static str> {
+    use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
+    use crate::pci_flr_receipt::{pcie_capability, read_flr};
+    if pd.id != GPU_PD { return Err("wrong_domain"); }
+    let Some((_, _, device)) = held_device(pd, SLOT, 0, 0)
+        else { return Err("missing_gpu_lease"); };
+    if device.vendor_id != 0x10de
+        || crate::device_lease::Kind::of_class(device.class)
+            != Some(crate::device_lease::Kind::NvidiaGpu)
+    { return Err("wrong_gpu_lease"); }
+    let expected = u32::from(device.vendor_id) | (u32::from(device.device_id) << 16);
+    let read = |offset| unsafe {
+        crate::hal::pci::pci_config_read(device.bus, device.dev, device.func, offset)
+    };
+    let status = read_flr(expected, pcie_capability(read), read).map_err(|e| e.reason())?;
+    Ok(GpuQuiesceReceipt {
+        bus: device.bus, device: device.dev, function: device.func,
+        config_command: status.command,
+        transaction_pending: status.transaction_pending(),
+        contained: status.contained_after(status.command),
+    })
+}
+
 /// Where the held device's registers sit inside its leased view: the whole view,
 /// or for a BAR smaller than a page, its offset and length inside that page.
 /// Subsystem vendor and device (config offset 0x2c) of the exact held device.
