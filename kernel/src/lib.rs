@@ -76,6 +76,8 @@ pub mod history_recovery;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod pci_bar_bounds;
 mod pci_flr_receipt;
+#[cfg(target_arch = "x86_64")]
+mod gpu_dma_custody;
 pub(crate) mod nic_boot;
 pub(crate) mod device_lease;
 pub mod device_irq;

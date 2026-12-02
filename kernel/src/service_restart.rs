@@ -452,6 +452,19 @@ fn poll_one(index: usize) -> bool {
                     r.config_command, r.transaction_pending as u8, r.contained as u8,
                     r.bar0, r.bar1, r.bar3,
                 );
+                let bdf = sex_iommu::Bdf::new(r.bus, r.device, r.function);
+                match crate::iommu::observe_gpu_dma_custody(bdf) {
+                    Ok(dma) => { crate::serial_println!(
+                        "[service.restart.gpu_dma_custody] pd={} did={} requesters={} pool={:#x}+{:#x} intact={} loans={} stuck={} faults={} page_zero={} overflows={} pending={} pool_quarantined=1 reset_verified=0",
+                        s.pd, dma.did, dma.requester_count, dma.pool_base, dma.pool_bytes,
+                        dma.pool_intact as u8, dma.loans, dma.stuck_pages, dma.faults,
+                        dma.page_zero_reads, dma.overflows, dma.pending_fault as u8,
+                    ); }
+                    Err(reason) => { crate::serial_println!(
+                        "[service.restart.gpu_dma_custody] pd={} unavailable={} pool_quarantined=1 reset_verified=0",
+                        s.pd, reason,
+                    ); }
+                }
             }
             Err(reason) => {
                 crate::serial_println!(

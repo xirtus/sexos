@@ -1025,6 +1025,65 @@ pub fn revoke(pd_id: u32) {
     serial_println!("[iommu.loans.revoked] pd={} pages={}", pd_id, ended);
 }
 
+/// Snapshot BOOT pool custody after a GPU run exits. The whole fixed mapping
+/// stays installed and quarantined; this observation never detaches a requester
+/// or authorizes another PD 53 epoch.
+pub struct GpuDmaCustodyReceipt {
+    pub did: u16,
+    pub requester_count: usize,
+    pub pool_base: u64,
+    pub pool_bytes: u64,
+    pub pool_intact: bool,
+    pub loans: usize,
+    pub stuck_pages: u64,
+    pub faults: u64,
+    pub page_zero_reads: u64,
+    pub overflows: u64,
+    pub pending_fault: bool,
+}
+
+pub fn observe_gpu_dma_custody(bdf: Bdf) -> Result<GpuDmaCustodyReceipt, &'static str> {
+    use sex_pdx::nvidia_gpu as gpu;
+
+    let pd = crate::ipc::DOMAIN_REGISTRY.get(gpu::GPU_PD).ok_or("missing_gpu_domain")?;
+    let Some(CapabilityData::Region(pool)) = pd.find_capability(gpu::SLOT_DMA as u32).map(|c| c.data)
+        else { return Err("missing_gpu_pool"); };
+    let base = pool.dma_base.ok_or("gpu_pool_without_dma_base")?;
+    if pool.region_id != gpu::DMA_REGION_ID || pool.length != gpu::DMA_BYTES || pool.peer_pd.is_some() {
+        return Err("wrong_gpu_pool");
+    }
+    let mut guard = STATE.lock();
+    let s = guard.as_mut().ok_or("iommu_unavailable")?;
+    let i = s.domains.iter().position(|d| d.pd == gpu::GPU_PD).ok_or("gpu_domain_unmapped")?;
+    if !s.devices.iter().any(|d| d.pd == gpu::GPU_PD && d.bdf == bdf) {
+        return Err("gpu_requester_unmapped");
+    }
+    let requesters: Vec<usize> = s.devices.iter().filter(|d| d.pd == gpu::GPU_PD).map(|d| d.unit).collect();
+    if requesters.is_empty() || requesters.iter().any(|&u| !s.units[u].enabled) {
+        return Err("gpu_unit_unavailable");
+    }
+    let pool_intact = {
+        let (domains, frames) = (&s.domains, &mut s.frames);
+        crate::gpu_dma_custody::pool_identity_mapped(base, pool.length, READ | WRITE,
+            |at| domains[i].table.translate(frames, at))
+    };
+    let mut overflows = 0u64;
+    let mut pending_fault = false;
+    for (index, unit) in s.units.iter().enumerate() {
+        if !requesters.contains(&index) { continue; }
+        overflows = overflows.saturating_add(unit.vtd_fault_overflows);
+        if matches!(unit.hw, Hw::Vtd { .. }) {
+            pending_fault |= unit.r32(vtd::FSTS) & (vtd::FSTS_PPF | vtd::FSTS_PFO) != 0;
+        }
+    }
+    let dom = &s.domains[i];
+    Ok(GpuDmaCustodyReceipt {
+        did: dom.did, requester_count: requesters.len(), pool_base: base, pool_bytes: pool.length,
+        pool_intact, loans: dom.loans.len(), stuck_pages: dom.stuck,
+        faults: dom.faults, page_zero_reads: dom.page_zero_reads, overflows, pending_fault,
+    })
+}
+
 /// For the self-test: run `f` with the unit translating `bdf`, its frames and a fresh domain id.
 pub(crate) fn with_unit<R>(bdf: Bdf, f: impl FnOnce(&mut TestAccess) -> R) -> Option<R> {
     let mut guard = STATE.lock();
