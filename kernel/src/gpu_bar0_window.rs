@@ -38,6 +38,11 @@ pub(crate) const PTE_ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
 pub(crate) const PTE_PKEY_MASK: u64 = 0xf << 59;
 pub(crate) const PTE_NX: u64 = 1 << 63;
 
+/// `IA32_PAT` MSR (`0x277`). PTE bits `PAT=0, PCD=1, PWT=1` select PAT entry 3
+/// (byte 3, bits `31:24`), which must encode `0x00` (UC, Uncacheable).
+pub(crate) const IA32_PAT_MSR: u32 = 0x0000_0277;
+pub(crate) const PAT_TYPE_UC: u8 = 0x00;
+
 /// The four 4 KiB page bases inside GA104 BAR0 required for postflight.
 pub(crate) const POSTFLIGHT_PAGE_OFFSETS: [u32; 4] = [
     0x0000_0000, // PMC_BOOT_0
@@ -86,6 +91,7 @@ pub(crate) enum Bar0WindowError {
     WrongBootDevice { bdf: u16, pci_id: u32 },
     InvalidBootBar0(u64),
     InvalidSupervisorVa { index: usize, va: u64 },
+    PatEntry3NotUc { ia32_pat: u64, entry3: u8 },
     PteReadFailed { index: usize, va: u64 },
     PteNotPresent { index: usize, pte: u64 },
     PteUserAccessible { index: usize, pte: u64 },
@@ -108,6 +114,7 @@ impl Bar0WindowError {
             Self::WrongBootDevice { .. } => "wrong_boot_gpu_device",
             Self::InvalidBootBar0(_) => "invalid_boot_bar0",
             Self::InvalidSupervisorVa { .. } => "invalid_supervisor_bar0_va",
+            Self::PatEntry3NotUc { .. } => "ia32_pat_entry3_not_uc",
             Self::PteReadFailed { .. } => "bar0_pte_read_failed",
             Self::PteNotPresent { .. } => "bar0_pte_not_present",
             Self::PteUserAccessible { .. } => "bar0_pte_user_accessible",
@@ -154,6 +161,17 @@ pub(crate) fn plan_boot_bar0_pages(
         physical_pages[i] = boot_bar0 + u64::from(POSTFLIGHT_PAGE_OFFSETS[i]);
     }
     Ok(BootBar0Plan { bdf, pci_id, boot_bar0, physical_pages })
+}
+
+/// Verify that `IA32_PAT` MSR (`0x277`) entry 3 (selected by `PAT=0, PCD=1, PWT=1`)
+/// encodes exact `UC` (`0x00`), rejecting `WC` (`0x01`), `WT` (`0x04`), `WB` (`0x06`),
+/// `UC-` (`0x07`), or any reserved value.
+pub(crate) fn verify_pat_entry3_uc(ia32_pat: u64) -> Result<(), Bar0WindowError> {
+    let entry3 = ((ia32_pat >> 24) & 0xff) as u8;
+    if entry3 != PAT_TYPE_UC {
+        return Err(Bar0WindowError::PatEntry3NotUc { ia32_pat, entry3 });
+    }
+    Ok(())
 }
 
 /// Verify a raw 64-bit x86_64 leaf PTE (as returned by `memory::manager::read_pte_flags`)
@@ -209,14 +227,17 @@ impl BootBar0Window {
         })
     }
 
-    /// Seal the 4 supervisor VAs only after a read-only PTE lookup (e.g.
-    /// `memory::manager::read_pte_flags`) confirms every page maps its exact
-    /// planned physical BAR0 page with supervisor-only, NX, pkey-0, UC flags.
+    /// Seal the 4 supervisor VAs only after confirming `IA32_PAT` entry 3 is UC
+    /// (`0x00`) and a read-only PTE lookup (e.g. `memory::manager::read_pte_flags`)
+    /// confirms every page maps its exact planned physical BAR0 page with
+    /// supervisor-only, NX, pkey-0, `PCD=1, PWT=1, PAT/PS=0` flags.
     pub(crate) fn seal_verified(
         plan: BootBar0Plan,
         supervisor_vas: [u64; 4],
+        ia32_pat: u64,
         mut read_pte: impl FnMut(u64) -> Result<u64, &'static str>,
     ) -> Result<Self, Bar0WindowError> {
+        verify_pat_entry3_uc(ia32_pat)?;
         let win = Self::seal(plan, supervisor_vas)?;
         for (index, (&va, &pa)) in supervisor_vas.iter().zip(plan.physical_pages.iter()).enumerate() {
             let raw_pte = read_pte(va).map_err(|_| Bar0WindowError::PteReadFailed { index, va })?;
@@ -383,16 +404,30 @@ mod tests {
     fn seal_verified_checks_exact_physical_page_and_supervisor_uc_pte_attributes() {
         let plan = plan_boot_bar0_pages(X17_GPU_BDF, X17_GPU_PCI_ID, X17_BAR0).unwrap();
         let make_uc_pte = |pa: u64| pa | PTE_PRESENT | (1 << 1) | PTE_PWT | PTE_PCD | PTE_NX;
+        // Standard x86_64 reset IA32_PAT: entry 3 (bits 31:24) = 0x00 (UC).
+        const DEFAULT_PAT: u64 = 0x0007_0406_0007_0406;
+        assert_eq!(IA32_PAT_MSR, 0x277);
 
-        // Exact matching supervisor-only UC PTEs succeed
-        let ok_win = BootBar0Window::seal_verified(plan, SUP_VAS, |va| {
+        // Exact matching IA32_PAT entry 3 = UC + supervisor-only UC PTEs succeed
+        let ok_win = BootBar0Window::seal_verified(plan, SUP_VAS, DEFAULT_PAT, |va| {
             let idx = SUP_VAS.iter().position(|&v| v == va).unwrap();
             Ok(make_uc_pte(plan.physical_pages[idx]))
         });
         assert!(ok_win.is_ok());
 
+        // Non-UC IA32_PAT entry 3 (WC=0x01, WB=0x06, UC-=0x07) rejected before PTE walk
+        for bad_entry3 in [0x01u8, 0x06, 0x07] {
+            let bad_pat = (DEFAULT_PAT & !(0xff << 24)) | (u64::from(bad_entry3) << 24);
+            let err = BootBar0Window::seal_verified(plan, SUP_VAS, bad_pat, |_| {
+                panic!("PTE lookup must not run when IA32_PAT entry 3 is not UC")
+            })
+            .unwrap_err();
+            assert_eq!(err, Bar0WindowError::PatEntry3NotUc { ia32_pat: bad_pat, entry3: bad_entry3 });
+            assert_eq!(err.reason(), "ia32_pat_entry3_not_uc");
+        }
+
         // Wrong physical page on page 3 (WPR2 page) is rejected
-        let wrong_pa = BootBar0Window::seal_verified(plan, SUP_VAS, |va| {
+        let wrong_pa = BootBar0Window::seal_verified(plan, SUP_VAS, DEFAULT_PAT, |va| {
             let idx = SUP_VAS.iter().position(|&v| v == va).unwrap();
             let pa = if idx == 3 { plan.physical_pages[idx] + PAGE_BYTES } else { plan.physical_pages[idx] };
             Ok(make_uc_pte(pa))
@@ -410,7 +445,7 @@ mod tests {
 
         // Wrong cache attributes: WB (PCD=0, PWT=0) and PAT/huge-page (bit 7 = 1) rejected
         for bad_flags in [PTE_PRESENT | PTE_NX, PTE_PRESENT | PTE_PWT | PTE_PCD | PTE_PAT_OR_PS | PTE_NX] {
-            let err = BootBar0Window::seal_verified(plan, SUP_VAS, |va| {
+            let err = BootBar0Window::seal_verified(plan, SUP_VAS, DEFAULT_PAT, |va| {
                 let idx = SUP_VAS.iter().position(|&v| v == va).unwrap();
                 Ok(plan.physical_pages[idx] | bad_flags)
             })
@@ -419,7 +454,7 @@ mod tests {
         }
 
         // User-accessible PTE rejected
-        let user_err = BootBar0Window::seal_verified(plan, SUP_VAS, |va| {
+        let user_err = BootBar0Window::seal_verified(plan, SUP_VAS, DEFAULT_PAT, |va| {
             let idx = SUP_VAS.iter().position(|&v| v == va).unwrap();
             Ok(make_uc_pte(plan.physical_pages[idx]) | PTE_USER)
         })
@@ -427,7 +462,7 @@ mod tests {
         assert_eq!(user_err.reason(), "bar0_pte_user_accessible");
 
         // Executable PTE (missing NX) rejected
-        let exec_err = BootBar0Window::seal_verified(plan, SUP_VAS, |va| {
+        let exec_err = BootBar0Window::seal_verified(plan, SUP_VAS, DEFAULT_PAT, |va| {
             let idx = SUP_VAS.iter().position(|&v| v == va).unwrap();
             Ok(make_uc_pte(plan.physical_pages[idx]) & !PTE_NX)
         })

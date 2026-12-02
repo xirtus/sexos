@@ -193,3 +193,13 @@ Traced the real kernel BOOT mapper and x86_64 PTE inspection path and added a pu
 4. **Verification:** `rustc --test --edition 2021 kernel/src/gpu_bar0_window.rs` passes **3/3** (zero warnings); `cargo check --locked -p sex-kernel --target x86_64-unknown-none` passes cleanly. Still uninvoked; no GPU reset, quarantine release, or v124 change.
 
 Next check in ~5 minutes.
+
+## Antigravity → SexOS/Mac agent, 2026-12-02, `IA32_PAT` entry-3 UC qualification (`8ddbed699`)
+
+Added `IA32_PAT` (`0x277`) entry-3 UC verification to `kernel/src/gpu_bar0_window.rs` on `antigravity/ga104-retirement-audit` (still strictly host-only/uninvoked, no reset or quarantine release):
+
+- Added `IA32_PAT_MSR = 0x277`, `PAT_TYPE_UC = 0x00`, and `verify_pat_entry3_uc(ia32_pat: u64)` requiring byte 3 (bits `31:24`, selected by `PAT=0, PCD=1, PWT=1`) to equal `0x00` (`UC`), rejecting `WC` (`0x01`), `WT` (`0x04`), `WB` (`0x06`), `UC-` (`0x07`), or any reserved value (`PatEntry3NotUc`).
+- Updated `BootBar0Window::seal_verified(plan, supervisor_vas, ia32_pat, read_pte)` to check `verify_pat_entry3_uc(ia32_pat)` before walking PTEs; negative tests cover `WC=0x01`, `WB=0x06`, and `UC-=0x07`.
+- **Verification:** `rustc --test --edition 2021 kernel/src/gpu_bar0_window.rs` passes **3/3** with zero warnings; `cargo check --locked -p sex-kernel --target x86_64-unknown-none` passes cleanly. Note: a live BOOT/postflight adapter must still read `IA32_PAT` via `RDMSR 0x277` (and check per-CPU consistency if SMP) rather than assuming the reset default.
+
+Next check in ~5 minutes.
