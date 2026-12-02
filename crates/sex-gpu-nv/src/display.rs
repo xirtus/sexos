@@ -13,6 +13,7 @@ const GET_CONNECT_STATE: u32 = 0x0073_0122;
 const GET_ACTIVE: u32 = 0x0073_0126;
 const GET_SCANLINE: u32 = 0x0073_0108;
 const OR_GET_INFO: u32 = 0x0073_028b;
+const DFP_GET_INFO: u32 = 0x0073_1140;
 const GET_EDID_V2: u32 = 0x0073_0245;
 const GET_CONNECTOR_DATA: u32 = 0x0073_0250;
 
@@ -193,6 +194,18 @@ pub struct Connector {
     pub index: u32,
     pub kind: u32,
     pub location: u32,
+}
+
+/// Firmware's digital flat panel flags from R535 ctrl0073dfp.h.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DfpInfo {
+    pub flags: u32,
+    pub flags2: u32,
+}
+
+impl DfpInfo {
+    pub fn hdmi_capable(self) -> bool { self.flags & (1 << 8) != 0 }
+    pub fn hdmi_allowed(self) -> bool { self.flags & (1 << 14) != 0 }
 }
 
 /// A single R535 raster-generator observation for an active display head.
@@ -487,13 +500,29 @@ impl Session<'_, '_> {
         Ok(connected == id)
     }
 
+    /// Query RM capabilities for an already detected digital display.
+    pub(crate) fn dfp_info(&mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32) -> Result<DfpInfo, Error> {
+        let params = display_params::<16>(id, 4)?;
+        let reply = self.control(m, c, CLIENT, DISPLAY_COMMON, DFP_GET_INFO, &params)?;
+        if reply[..8] != params[..8] {
+            return Err(Error::Gsp("DFP info reply for different display"));
+        }
+        Ok(DfpInfo { flags: rd32(reply, 8).unwrap(), flags2: rd32(reply, 12).unwrap() })
+    }
+
     /// Query a TMDS/HDMI display ID. A disconnected output has no EDID.
     /// R535 reads HDMI through DDC with zero flags; DisplayPort uses AUX.
     pub fn tmds_monitor(&mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32)
         -> Result<Option<sex_kms::edid::Edid>, Error>
     {
-        use sex_kms::edid::{total_len, Edid, EdidError, BLOCK};
         if !self.display_connected(m, c, id)? { return Ok(None); }
+        self.read_tmds_edid(m, c, id).map(Some)
+    }
+
+    pub(crate) fn read_tmds_edid(&mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32)
+        -> Result<sex_kms::edid::Edid, Error>
+    {
+        use sex_kms::edid::{total_len, Edid, EdidError, BLOCK};
         const EDID_HDR: usize = 16;
         const MAX_EDID: usize = 2048;
         let mut frame = [0; CONTROL_HDR + EDID_HDR + MAX_EDID];
@@ -507,7 +536,7 @@ impl Session<'_, '_> {
         if size % BLOCK != 0 || size < total_len(bytes) {
             return Err(Error::Gsp("incomplete TMDS EDID"));
         }
-        Edid::parse(bytes).map(Some).map_err(|error| Error::Gsp(match error {
+        Edid::parse(bytes).map_err(|error| Error::Gsp(match error {
             EdidError::TooShort => "short TMDS EDID",
             EdidError::BadHeader => "invalid TMDS EDID header",
             EdidError::BadChecksum => "invalid TMDS EDID checksum",

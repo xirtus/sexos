@@ -10,7 +10,7 @@ use crate::{
     boot::Report,
     copy_vm::PAGE_BYTES,
     dcb::{DigitalPath, DigitalTopology},
-    display::{ConfiguredHdmi, Connector, OutputResource, TmdsAssignment},
+    display::{ConfiguredHdmi, Connector, DfpInfo, OutputResource, TmdsAssignment},
     display_dma::{ChannelStage, DisplayChannels},
     display_vram::{DisplayVram, FirmwareVramExclusions},
     hdmi::SinkCaps,
@@ -28,11 +28,21 @@ pub struct HdmiInventory {
     stopped: bool,
 }
 
+/// Correlated connector and connection state, available before any EDID read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HdmiConnection {
+    pub display_id: u32,
+    pub connector: Connector,
+    pub link: TmdsLink,
+    pub connected: bool,
+}
+
 #[derive(Debug)]
 pub struct HdmiMonitor {
     pub display_id: u32,
     pub connector: Connector,
     pub edid: Edid,
+    pub dfp: DfpInfo,
     pub mode: Option<HdmiMode>,
 }
 
@@ -46,6 +56,7 @@ impl HdmiInventory {
         m: &mut impl Mmio,
         c: &mut impl Clock,
         path: DigitalPath,
+        observe: impl FnOnce(HdmiConnection),
     ) -> Result<Option<HdmiMonitor>, Error> {
         if !path.is_hdmi_tmds() {
             return Ok(None);
@@ -56,7 +67,7 @@ impl HdmiInventory {
 
         self.stopped = true;
         s.open_display_common(m, c)?;
-        let result = Self::monitor(s, m, c, path);
+        let result = Self::monitor(s, m, c, path, observe);
         s.close_display_common(m, c)?;
         self.stopped = false;
         result
@@ -67,29 +78,38 @@ impl HdmiInventory {
         m: &mut impl Mmio,
         c: &mut impl Clock,
         path: DigitalPath,
+        observe: impl FnOnce(HdmiConnection),
     ) -> Result<Option<HdmiMonitor>, Error> {
         let mut remaining = s.supported_display_mask(m, c)?;
         let mut matched = None;
         while remaining != 0 {
             let id = 1 << remaining.trailing_zeros();
             remaining &= !id;
-            let Some((_, connector)) = correlate_output(s, m, c, path, id)? else {
+            let Some((link, connector)) = correlate_output(s, m, c, path, id)? else {
                 continue;
             };
-            if matched.replace((id, connector)).is_some() {
+            if matched.replace((id, link, connector)).is_some() {
                 return Err(Error::Gsp("ambiguous RM display for HDMI path"));
             }
         }
-        let (display_id, connector) =
+        let (display_id, link, connector) =
             matched.ok_or(Error::Gsp("no RM display matches HDMI path"))?;
-        let Some(edid) = current_hdmi_edid(s, m, c, display_id)? else {
+        let connected = s.display_connected(m, c, display_id)?;
+        observe(HdmiConnection { display_id, connector, link, connected });
+        if !connected {
             return Ok(None);
-        };
+        }
+        // Nouveau R535 probes DFP capabilities after GET_CONNECT_STATE and
+        // obtains EDID separately via its TMDS output.
+        let dfp = s.dfp_info(m, c, display_id)?;
+        let edid = s.read_tmds_edid(m, c, display_id)?;
+        validate_hdmi_edid(&edid)?;
         let mode = scanout::select_hdmi_mode(&edid).ok();
         Ok(Some(HdmiMonitor {
             display_id,
             connector,
             edid,
+            dfp,
             mode,
         }))
     }
@@ -128,13 +148,17 @@ fn current_hdmi_edid(
     id: u32,
 ) -> Result<Option<Edid>, Error> {
     let edid = s.tmds_monitor(m, c, id)?;
-    if edid
-        .as_ref()
-        .is_some_and(|edid| !edid.hdmi || edid.bad_extensions != 0)
-    {
-        return Err(Error::Gsp("HDMI diagnostic requires a valid HDMI EDID"));
+    if let Some(edid) = &edid {
+        validate_hdmi_edid(edid)?;
     }
     Ok(edid)
+}
+
+fn validate_hdmi_edid(edid: &Edid) -> Result<(), Error> {
+    if !edid.hdmi || edid.bad_extensions != 0 {
+        return Err(Error::Gsp("HDMI diagnostic requires a valid HDMI EDID"));
+    }
+    Ok(())
 }
 
 /// The caller selects the connector and supplies inventory from the same boot.

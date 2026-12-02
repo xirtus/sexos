@@ -402,7 +402,7 @@ impl Sim {
                         w64(&mut body, rm::ALLOC_HDR + 88, 0x7fff);
                         0
                     }
-                    0x73 if self.display_instance.is_some() || matches!(self.fail_step, 201..=209 | 213..=217) => {
+                    0x73 if self.display_instance.is_some() || matches!(self.fail_step, 201..=209 | 213..=218) => {
                         assert_eq!((client, parent, object), (rm::CLIENT, rm::DEVICE, 0x0073_0000));
                         assert_eq!(body.len(), rm::ALLOC_HDR);
                         0
@@ -662,8 +662,16 @@ impl Sim {
                             assert_eq!(p, &[0; 12]);
                             w32(p, 4, 0x8000_0008);
                         }
+                        0x731140 => {
+                            assert_ne!(self.fail_step, 205, "detached HDMI must not query DFP");
+                            assert_eq!(p.len(), 16);
+                            assert_eq!((r32(p, 0), r32(p, 4), r32(p, 8), r32(p, 12)), (0, 8, 0, 0));
+                            if self.fail_step == 218 { w32(p, 4, 16); }
+                            w32(p, 8, 0x4100);
+                            w32(p, 12, 0x20);
+                        }
                         0x730245 => {
-                            assert_ne!(self.fail_step, 205, "detached HDMI must not read EDID");
+                            assert!(!matches!(self.fail_step, 205 | 218), "EDID requires a connected, correlated DFP");
                             assert_eq!(p.len(), 2064);
                             assert_eq!((r32(p, 0), r32(p, 4)), (0, 8));
                             assert!(p[8..].iter().all(|b| *b == 0));
@@ -765,7 +773,7 @@ impl Sim {
                                         w32(p, 8, 2);
                                     }
                                 }
-                                0x8000_0000 if (201..=205).contains(&self.fail_step) => {
+                                0x8000_0000 if matches!(self.fail_step, 201..=205 | 218) => {
                                     w32(p, 36, if self.fail_step == 202 { 5 } else { 6 });
                                     w32(p, 12, 2);
                                     w32(p, 16, 1);
@@ -1315,7 +1323,7 @@ fn reads_paginated_copy_routes_and_method_buffer_size() {
 fn hdmi_route_without_gpio_uses_temporary_read_only_inventory() {
     use sex_gpu_nv::{dcb::DigitalPath, hdmi_diagnostic::HdmiInventory, scanout::HdmiMode};
 
-    for step in [0, 201, 202, 203, 204, 205] {
+    for step in [0, 201, 202, 203, 204, 205, 218] {
         let (boot, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
             let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
             session.open_device(sim, time).unwrap();
@@ -1329,19 +1337,31 @@ fn hdmi_route_without_gpio_uses_temporary_read_only_inventory() {
             let mut inventory = HdmiInventory::default();
             let calls = sim.calls.len();
             let dp = DigitalPath { connector_type: 0x46, ..path };
-            assert!(inventory.probe(&mut session, sim, time, dp).unwrap().is_none());
+            assert!(inventory.probe(&mut session, sim, time, dp, |_| panic!("non-HDMI path observed")).unwrap().is_none());
             assert_eq!(sim.calls.len(), calls);
 
-            let result = inventory.probe(&mut session, sim, time, path);
+            let mut observed = None;
+            let result = inventory.probe(&mut session, sim, time, path, |route| observed = Some(route));
+            match step {
+                0 | 202 => assert!(observed.is_none()),
+                _ => {
+                    let route = observed.unwrap_or_else(|| panic!("step {step}: {result:?}"));
+                    assert_eq!((route.display_id, route.connector.index), (8, 3));
+                    assert_eq!(route.connected, step != 205);
+                }
+            }
             match step {
                 0 => assert!(matches!(result, Err(Error::Rm { what: 0x73, .. }))),
                 202 => assert!(matches!(result, Err(Error::Gsp("ambiguous RM display for HDMI path")))),
                 203 => assert!(matches!(result, Err(Error::Rm { what: rm::FN_FREE, status: 0x35 }))),
                 205 => assert!(result.unwrap().is_none()),
+                218 => assert!(matches!(result, Err(Error::Gsp("DFP info reply for different display")))),
                 201 | 204 => {
                     let monitor = result.unwrap().unwrap();
                     assert_eq!((monitor.display_id, monitor.connector.index, monitor.edid.vendor_str()), (8, 3, "DEL"));
                     assert_eq!(monitor.mode, (step == 201).then_some(HdmiMode::P720p60));
+                    assert_eq!((monitor.dfp.flags, monitor.dfp.flags2), (0x4100, 0x20));
+                    assert!(monitor.dfp.hdmi_capable() && monitor.dfp.hdmi_allowed());
                 }
                 _ => unreachable!(),
             }
@@ -1350,12 +1370,12 @@ fn hdmi_route_without_gpio_uses_temporary_read_only_inventory() {
             assert_eq!(sim.free_requests, if step == 0 { vec![] } else { vec![0x0073_0000] });
             assert_eq!(sim.objects.contains(&(0x0073_0000, 0x73)), step == 203);
             if step == 201 {
-                assert!(inventory.probe(&mut session, sim, time, path).unwrap().is_some());
+                assert!(inventory.probe(&mut session, sim, time, path, |_| {}).unwrap().is_some());
                 assert_eq!(sim.free_requests, [0x0073_0000; 2]);
             }
             if matches!(step, 0 | 203) {
                 let calls = sim.calls.len();
-                assert!(matches!(inventory.probe(&mut session, sim, time, path),
+                assert!(matches!(inventory.probe(&mut session, sim, time, path, |_| {}),
                     Err(Error::Gsp("HDMI inventory stopped for this RM session"))));
                 assert_eq!(sim.calls.len(), calls);
             }

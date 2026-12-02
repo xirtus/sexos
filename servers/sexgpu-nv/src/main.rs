@@ -236,12 +236,18 @@ fn report_hdmi_monitor(
     inventory: &mut HdmiInventory, session: &mut Session<'_, '_>, bar0: &mut Bar0,
     path: DigitalPath, hpd: Option<bool>,
 ) -> bool {
-    match inventory.probe(session, bar0, &mut Tsc, path) {
+    let result = inventory.probe(session, bar0, &mut Tsc, path, |route| {
+        log!("[nvidia.display.hdmi_route] path={} connector={} location={} hpd={:?} display={:#x} link={:?} connected={}",
+            path.dcb_index, route.connector.index, route.connector.location, hpd, route.display_id,
+            route.link, route.connected as u8);
+    });
+    match result {
         Ok(Some(monitor)) => {
             let edid = &monitor.edid;
-            log!("[nvidia.display.hdmi_edid] path={} connector={} hpd={:?} display={:#x} vendor={} product={:#06x} name={:?} extensions={} modes={} preferred={:?} selected={:?} max_tmds_khz={:?}",
+            log!("[nvidia.display.hdmi_edid] path={} connector={} hpd={:?} display={:#x} vendor={} product={:#06x} name={:?} extensions={} modes={} preferred={:?} selected={:?} max_tmds_khz={:?} dfp_flags={:#010x} dfp_flags2={:#010x} hdmi_capable={} hdmi_allowed={}",
                 path.dcb_index, monitor.connector.index, hpd, monitor.display_id, edid.vendor_str(), edid.product,
-                edid.name, edid.extensions, edid.modes.len(), edid.preferred(), monitor.mode, edid.max_tmds_clock_khz);
+                edid.name, edid.extensions, edid.modes.len(), edid.preferred(), monitor.mode, edid.max_tmds_clock_khz,
+                monitor.dfp.flags, monitor.dfp.flags2, monitor.dfp.hdmi_capable() as u8, monitor.dfp.hdmi_allowed() as u8);
             false
         }
         Ok(None) => {
