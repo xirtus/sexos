@@ -1,0 +1,3 @@
+x17 attempt=20261202T125552Z ventoy=/dev/sdb1
+x17 result=FAIL reason=nouveau_render_timeout path=/run/x17-ventoy/x17-nouveau-535/captures/attempt-20261202T125552Z
+x17 rebooting in 15 seconds

@@ -1,0 +1,19 @@
+capture_utc=2026-12-02T01:42:46Z
+boot_id=d2fad589-1e26-4ea2-8841-eb4978491a70
+boot_medium=internal Void /dev/nvme0n1p3
+kernel=7.0.14_1
+cmdline=BOOT_IMAGE=/boot/vmlinuz-7.0.14_1 root=UUID=8d4a7d3c-b210-452c-8245-bc16b2f509e8 ro loglevel=4 nvidia-drm.modeset=1 epb=performance snd_intel_dspcfg.dsp_driver=3 snd_hda_intel.dmic_detect=1 snd_hda_intel.power_save=0 snd_hda_intel.model=dell-headset-multi snd_sof_intel_hda_generic.hda_model=dell-headset-multi snd_hda_intel.patch=,hda-jack-retask.fw
+gpu=01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GA104M [GeForce RTX 3070 Mobile / Max-Q] [10de:24dd] (rev a1)
+	Subsystem: Dell Device [1028:0a8f]
+	Kernel driver in use: nvidia
+	Kernel modules: nouveau, nvidia_drm, nvidia
+bound_driver=nvidia
+nvidia_package=nvidia-595.58.03_2
+nvidia_module=/lib/modules/7.0.14_1/kernel/drivers/video/nvidia.ko
+nvidia_module_sha256=7fb025c55e02b13bf6ca82dd7d544bc564a8c0ecf19f69594fb691e1f6d1b4f5
+firmware_path=/usr/lib/firmware/nvidia/595.58.03/gsp_ga10x.bin
+firmware_sha256=bedd3a55614bfa355ea8c7ff6c70adbd75381fe05fde347c00c26ef43f1a0675
+probe_sha256=480fb7b5c8a7f8789c2bf6b6b9258ffef07b79ea206a3ad1b0847ccd9667626d
+icd_sha256=8bf904abc1c5d6428a1f27cc5d4a3c9783d15231f17ce1ef8d25e9cab1f60d1c
+driver_version=595.58.03
+gsp_version=595.58.03

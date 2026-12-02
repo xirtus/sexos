@@ -1,0 +1,40 @@
+$ modinfo -F license nvidia
+NVIDIA
+$ modinfo -F version nvidia
+595.58.03
+$ modinfo -F filename nvidia
+/lib/modules/7.0.14_1/kernel/drivers/video/nvidia.ko
+$ xbps-query -p pkgver nvidia
+nvidia-595.58.03_2
+$ xbps-query -p pkgver nvidia-libs
+nvidia-libs-595.58.03_2
+$ sha256sum $(modinfo -F filename nvidia)
+7fb025c55e02b13bf6ca82dd7d544bc564a8c0ecf19f69594fb691e1f6d1b4f5  /lib/modules/7.0.14_1/kernel/drivers/video/nvidia.ko
+$ sed -n 19,42p /usr/src/nvidia-595.58.03/nvidia/nvidia.Kbuild
+# nv-kernel.o_binary is the core binary component of nvidia.ko, shared
+# across all UNIX platforms. Create a symlink, "nv-kernel.o" that
+# points to nv-kernel.o_binary, and add nv-kernel.o to the list of
+# objects to link into nvidia.ko.
+#
+# Note that:
+# - The kbuild "clean" rule will delete all objects in nvidia-y (which
+# is why we use a symlink instead of just adding nv-kernel.o_binary
+# to nvidia-y).
+# - kbuild normally uses the naming convention of ".o_shipped" for
+# binary files. That is not used here, because the kbuild rule to
+# create the "normal" object file from ".o_shipped" does a copy, not
+# a symlink. This file is quite large, so a symlink is preferred.
+# - The file added to nvidia-y should be relative to gmake's cwd.
+# But, the target for the symlink rule should be prepended with $(obj).
+# - The "symlink" command is called using kbuild's if_changed macro to
+# generate an .nv-kernel.o.cmd file which can be used on subsequent
+# runs to determine if the command line to create the symlink changed
+# and needs to be re-executed.
+#
+
+NVIDIA_BINARY_OBJECT := $(src)/nvidia/nv-kernel.o_binary
+NVIDIA_BINARY_OBJECT_O := nvidia/nv-kernel.o
+
+$ nm -a $(modinfo -F filename nvidia) | rg -i (gsp.*(send|recv|receive|rpc)|(send|recv|receive).*gsp)
+$ test -e /sys/kernel/tracing/available_filter_functions
+absent

@@ -1,0 +1,2 @@
+status=FAIL
+reason=nouveau_render_timeout

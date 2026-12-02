@@ -1,0 +1,3 @@
+gpu=NVIDIA GeForce RTX 3070 Laptop GPU vendor=10de device=24dd driverID=4 driverName=NVIDIA driverInfo=595.58.03
+deviceUUID=c1aae2233cd0aa6f65add90707445a57 driverUUID=4d57923b9f0d587fa383262812d65e19
+copy_bytes=4096 expected_fnv64=228d5a18db560325 actual_fnv64=228d5a18db560325 match=yes
