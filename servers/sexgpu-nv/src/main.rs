@@ -258,7 +258,12 @@ fn report_hdmi_monitor(
         Err(error) => {
             log!("[nvidia.display.hdmi_edid] path={} connector={} hpd={:?} unavailable={:?}",
                 path.dcb_index, path.connector_index, hpd, error);
-            false
+            // A sink may settle its DDC bytes after HPD rises. Retry only
+            // these locally verified observations on the existing bounded
+            // hotplug cadence; an uncertain RM reply still stops probing.
+            matches!(error,
+                sex_gpu_nv::Error::Gsp("HDMI EDID changed between reads")
+                | sex_gpu_nv::Error::Gsp("HDMI monitor disconnected during EDID read"))
         }
     }
 }
