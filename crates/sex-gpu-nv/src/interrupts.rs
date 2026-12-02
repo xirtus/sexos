@@ -63,6 +63,18 @@ pub struct Ga104Ce2IrqSnapshot {
 impl Ga104Ce2Nonstall {
     pub fn vector(&self) -> u8 { self.vector }
 
+    /// Read the CE2 leaf even when the top-level group is clear. This is a
+    /// diagnostic only: the raw bit is not proof of routed or PCI-delivered
+    /// pending state. It never changes VFN allow, arm, or acknowledge state.
+    pub fn observe_raw_leaf(&self, m: &mut impl Mmio) -> Result<u32, Error> {
+        let leaf = u32::from(self.vector / 32);
+        let raw = m.read(STATUS_LEAVES + leaf * 4);
+        if raw == u32::MAX {
+            return Err(Error::Gsp("unreadable GA104 CE2 raw interrupt leaf"));
+        }
+        Ok(raw)
+    }
+
     /// Observe the PF VFN route without clearing pending state or arming it.
     /// A set bit records pending state for a route, independent of PCI delivery
     /// and the channel's DMA fence. Layout follows Nouveau v6.13 tu102_vfn.
@@ -499,6 +511,25 @@ mod tests {
             assert!(route.observe(&mut Registers(&[(0xb81600, u32::MAX)])).is_err());
             assert!(route.observe(&mut Registers(&[(0xb81600, top), (leaf_reg, u32::MAX)])).is_err());
         }
+    }
+
+    #[test]
+    fn ga104_ce2_raw_leaf_observation_is_read_only_and_independent_of_top() {
+        struct Registers { reads: usize }
+        impl Mmio for Registers {
+            fn read(&mut self, reg: u32) -> u32 {
+                assert_eq!(reg, 0xb81000);
+                self.reads += 1;
+                1 << 7
+            }
+            fn write(&mut self, _: u32, _: u32) {
+                panic!("raw CE2 observation wrote to hardware");
+            }
+        }
+        let mut regs = Registers { reads: 0 };
+        let route = Ga104Ce2Nonstall { vector: 7 };
+        assert_eq!(route.observe_raw_leaf(&mut regs).unwrap(), 1 << 7);
+        assert_eq!(regs.reads, 1);
     }
 
     #[test]
