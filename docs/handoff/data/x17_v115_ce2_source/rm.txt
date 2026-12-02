@@ -1,0 +1,3 @@
+remote> hw nvidia.rm.ready
+[nvidia.rm.ready] other_events=0
+1 of 1 lines from 576 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.

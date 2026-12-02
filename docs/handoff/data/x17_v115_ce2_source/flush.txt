@@ -1,0 +1,7 @@
+remote> hw nvidia.fb_flush
+[nvidia.fb_flush] phase=published bus=0x4e566000 did=7 before_low=0x00000000 before_high=0x00000000
+  low=0x004e5660 high=0x00000000
+[nvidia.fb_flush] phase=riscv low=0x004e5660 high=0x00000000 expected=0x004e5660 ok=1
+[nvidia.fb_flush] phase=booter low=0x004e5660 high=0x00000000 expected=0x004e5660 ok=1
+[nvidia.fb_flush] phase=init_done low=0x004e5660 high=0x00000000 expected=0x004e5660 ok=1
+4 of 4 lines from 576 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.

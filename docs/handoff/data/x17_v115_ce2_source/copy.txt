@@ -1,0 +1,50 @@
+remote> hw nvidia.copy.vram
+[nvidia.copy.vram_preflight] candidate=0x2080000+0x8000 pramin_base=0x0
+  gap=inherited_allocation_handoff
+[nvidia.copy.vram] vtd did=7 stable_drained=0 classified_zero=0 quiet_ms=250 unit_overflows=0
+[nvidia.copy.vram] register class=0x82 handle=0x8200c001 addr=0x2080000 bytes=32768
+[nvidia.copy.vram] registered handle=0x8200c001 reply=Acknowledged
+[nvidia.copy.vram] prepare pass=0 ce=2 runlist=1 chid=0 seed=0xb7 runqueue=0 method_bytes=20480
+  tail_bytes=27889664
+[nvidia.copy.vram] bounce pass=0 addr=0x2080000
+[nvidia.copy.vram] diagnostic_doorbell_candidate rm_token=0x00000000 runlist=1 chid=0
+[nvidia.copy.vram] diagnostic_doorbell rm_token=0x00000000 nouveau_token=0x00010000 runlist=1 chid=0
+[nvidia.copy.vram] channel ce=2 chid=0 token=0x00000000 doorbell=0xbb0090 chram=Ok(2)
+[nvidia.copy.vram] pbdma_before=Ok([Some(PbdmaReadback { base: 266240, status: 268505361, sched: 0,
+  intr0: 0, intr1: 0, gp_indices: None }), None])
+[nvidia.copy.vram] published progress=Ok(CopyProgress { gp_get: 0, gp_put: 1, copy_fence: 0,
+  terminal_fence: 0, token: 65536, ring_entry: 131941399543808 }) chram=Ok(1102)
+[nvidia.copy.vram] pbdma_after=Ok([Some(PbdmaReadback { base: 266240, status: 268505361, sched:
+  8192, intr0: 0, intr1: 0, gp_indices: Some((1, 1)) }), None])
+[nvidia.copy.vram] submitted ce=2 chid=0 entries=1 bytes=64
+[nvidia.copy.vram] fence gp_get=1 gp_put=1 value=0x1 bytes=64 guards=verified
+[nvidia.copy.vram] terminal_sys_fence value=0x2
+[nvidia.copy.vram] pcie phase=before_stop cap=0x78 devsta=0x0 bus_master=1 transaction_pending=0
+[nvidia.copy.vram] chram_idle ce=2 chid=0
+[nvidia.copy.vram] stop cmd=0xa06f0112 b_immediate=0 ack=ok copy_free=Some(30583)
+  channel_free=Some(4059037696)
+[nvidia.copy.vram] pcie phase=after_quiet cap=0x78 devsta=0x0 bus_master=1 transaction_pending=0
+[nvidia.copy.vram] pass_complete pass=0 chid=0 seed=0xb7 bytes=64
+[nvidia.copy.vram] prepare pass=1 ce=2 runlist=1 chid=8 seed=0x48 runqueue=0 method_bytes=20480
+  tail_bytes=27820032
+[nvidia.copy.vram] bounce pass=1 addr=0x2081000
+[nvidia.copy.vram] diagnostic_doorbell_candidate rm_token=0x00000000 runlist=1 chid=8
+[nvidia.copy.vram] diagnostic_doorbell rm_token=0x00000000 nouveau_token=0x00010008 runlist=1 chid=8
+[nvidia.copy.vram] channel ce=2 chid=8 token=0x00000000 doorbell=0xbb0090 chram=Ok(2)
+[nvidia.copy.vram] pbdma_before=Ok([Some(PbdmaReadback { base: 266240, status: 268505361, sched: 0,
+  intr0: 0, intr1: 0, gp_indices: None }), None])
+[nvidia.copy.vram] published progress=Ok(CopyProgress { gp_get: 0, gp_put: 1, copy_fence: 0,
+  terminal_fence: 0, token: 65544, ring_entry: 131941401640960 }) chram=Ok(1102)
+[nvidia.copy.vram] pbdma_after=Ok([Some(PbdmaReadback { base: 266240, status: 268505361, sched:
+  8192, intr0: 0, intr1: 0, gp_indices: Some((1, 1)) }), None])
+[nvidia.copy.vram] submitted ce=2 chid=8 entries=1 bytes=64
+[nvidia.copy.vram] fence gp_get=1 gp_put=1 value=0x1 bytes=64 guards=verified
+[nvidia.copy.vram] terminal_sys_fence value=0x2
+[nvidia.copy.vram] pcie phase=before_stop cap=0x78 devsta=0x0 bus_master=1 transaction_pending=0
+[nvidia.copy.vram] chram_idle ce=2 chid=8
+[nvidia.copy.vram] stop cmd=0xa06f0112 b_immediate=0 ack=ok copy_free=Some(30584)
+  channel_free=Some(4059037704)
+[nvidia.copy.vram] pcie phase=after_quiet cap=0x78 devsta=0x0 bus_master=1 transaction_pending=0
+[nvidia.copy.vram] pass_complete pass=1 chid=8 seed=0x48 bytes=64
+[nvidia.copy.vram] complete pool=retained vas=attached
+37 of 37 lines from 576 KiB of the boot log (its start and newest part). hw all | hw TEXT for more.
