@@ -213,6 +213,13 @@ impl<'dma> Sweep<'dma> {
                 }
                 log!("[nvidia.irq.ce2_arm] phase=route gsp_stall={} ce2_nonstall={}",
                     gsp_stall, irq_route.vector());
+                // R535's seven category ranges can classify subtrees, but
+                // they do not by themselves assign each raw vector an owner.
+                // Preserve all seven pairs for the later Linux IRQ diff.
+                for (category, (start, end)) in table.subtree_ranges().enumerate() {
+                    log!("[nvidia.irq.ce2_arm] phase=subtree_category idx={} start={:#x} end={:#x}",
+                        category, start, end);
+                }
                 // Include otherwise omitted Engine::Other rows. Leaf 5/6
                 // ownership cannot be inferred from GSP/CE2 alone.
                 for entry in table.entries() {
