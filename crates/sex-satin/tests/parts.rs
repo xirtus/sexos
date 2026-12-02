@@ -147,6 +147,9 @@ fn copy_engine_r535_terminal_sys_fence() {
             0x2001_80c0, 0x0400_000c,
         ]),
     );
+    let irq = push::copy_terminal_sys_fence_irq(0x1_2345_89ab_cdec, 0x1234_abcd, true).unwrap();
+    assert_eq!(&irq[..5], &push::copy_terminal_sys_fence(0x1_2345_89ab_cdec, 0x1234_abcd).unwrap()[..5]);
+    assert_eq!(irq[5], 0x0400_004c);
 
     let limit = 1u64 << 49;
     assert!(push::copy_terminal_sys_fence(limit - 4, 1).is_some());

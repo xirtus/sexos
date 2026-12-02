@@ -192,6 +192,16 @@ impl<'dma> Sweep<'dma> {
             return Err(Error::Gsp("R535 returned an empty copy method buffer"));
         }
 
+        #[cfg(feature = "diagnostic-ce2-irq-source")]
+        let irq_route = {
+            let table = session.interrupt_table(bar0, &mut clock, info)?;
+            let irq_route = table.ga104_ce2_nonstall()?;
+            if irq_route.vector() != 7 || route.index != 2 {
+                return Err(Error::Gsp("unexpected CE2 nonstall source for IRQ diagnostic"));
+            }
+            irq_route
+        };
+
         #[cfg(feature = "diagnostic-vram-roundtrip")]
         let mut registration = {
             if route.index != 2 || route.runlist != 1 || payloads != VRAM_SEEDS || self.next != 0
@@ -224,6 +234,8 @@ impl<'dma> Sweep<'dma> {
                 self.next, method_bytes, tail, payload_seed,
                 #[cfg(feature = "diagnostic-vram-roundtrip")]
                 registration.reserve_page()?,
+                #[cfg(feature = "diagnostic-ce2-irq-source")]
+                &irq_route,
             )?;
             self.next += 1;
             #[cfg(feature = "diagnostic-sysmem-sweep")]
@@ -262,6 +274,8 @@ fn run_pass<'dma>(
     chip: Chip, route: &CopyRoute, host: &mut HostCopyChannels, ordinal: u16, method_bytes: u32,
     tail: Dma<'dma>, seed: u8,
     #[cfg(feature = "diagnostic-vram-roundtrip")] page: RegisteredCopyPage,
+    #[cfg(feature = "diagnostic-ce2-irq-source")]
+    irq_route: &sex_gpu_nv::interrupts::Ga104Ce2Nonstall,
 ) -> Result<Dma<'dma>, Error> {
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Prepare);
@@ -307,6 +321,29 @@ fn run_pass<'dma>(
             failure.error
         })?;
     check_events(session, bar0, clock)?;
+    #[cfg(feature = "diagnostic-ce2-irq-source")]
+    if ordinal == 1 {
+        // BOOT starts the plain MSI vector masked. Keep it masked throughout
+        // this source-only probe; a shared PF dispatcher is not qualified.
+        let lease = device::at_slot(n::SLOT)
+            .ok_or(Error::Gsp("missing NVIDIA IRQ lease"))?;
+        if lease.mode != device::Mode::Msi || lease.vectors != 1 {
+            return Err(Error::Gsp("IRQ source probe requires one plain MSI vector"));
+        }
+        device::irq_mask(n::SLOT, 0)
+            .map_err(|_| Error::Gsp("cannot mask NVIDIA MSI for CE2 source probe"))?;
+        let prior = device::irq_take();
+        if prior & lease.bits() != 0 {
+            return Err(Error::Gsp("stale NVIDIA MSI pending before CE2 source probe"));
+        }
+        let baseline = irq_route.observe(bar0)?;
+        log!("[nvidia.irq.ce2_source] phase=before vector={} top={:#x} leaf={:?} pending={}",
+            irq_route.vector(), baseline.vfn_top, baseline.vfn_leaf, baseline.routed_pending);
+        if baseline.routed_pending {
+            return Err(Error::Gsp("CE2 source already pending before diagnostic"));
+        }
+        prepared.request_nonblocking_irq();
+    }
     #[cfg(feature = "diagnostic-nouveau-doorbell")]
     {
         log!("{} diagnostic_doorbell_candidate rm_token={:#010x} runlist={} chid={}",
@@ -331,6 +368,12 @@ fn run_pass<'dma>(
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Verify);
     log!("{} submitted ce={} chid={} entries=1 bytes={}", LABEL, route.index, chid, bytes);
+    #[cfg(feature = "diagnostic-ce2-irq-source")]
+    if ordinal == 1 {
+        let sample = irq_route.observe(bar0)?;
+        log!("[nvidia.irq.ce2_source] phase=after_submit vector={} top={:#x} leaf={:?} pending={}",
+            irq_route.vector(), sample.vfn_top, sample.vfn_leaf, sample.routed_pending);
+    }
     let start = sex_pdx::get_ticks();
     loop {
         clock.check()?;
@@ -341,6 +384,11 @@ fn run_pass<'dma>(
             Verification::Pending => {}
         }
         if sex_pdx::get_ticks().wrapping_sub(start) >= COPY_TIMEOUT_MS {
+            #[cfg(feature = "diagnostic-ce2-irq-source")]
+            if ordinal == 1 {
+                log!("[nvidia.irq.ce2_source] phase=timeout sample={:?}",
+                    irq_route.observe(bar0));
+            }
             let progress = probe.progress(bar0);
             let chram = route.ga104_channel_state(bar0, chip, chid);
             log!("{} timeout ce={} chid={} progress={:?} chram={:?}",
@@ -354,6 +402,14 @@ fn run_pass<'dma>(
         clock.pause()?;
     }
     clock.check()?;
+    #[cfg(feature = "diagnostic-ce2-irq-source")]
+    if ordinal == 1 {
+        let sample = irq_route.observe(bar0)?;
+        let pci_pending = device::irq_take() & device::at_slot(n::SLOT)
+            .ok_or(Error::Gsp("missing NVIDIA IRQ lease"))?.bits();
+        log!("[nvidia.irq.ce2_source] phase=after_fence vector={} top={:#x} leaf={:?} pending={} pci_pending={:#x}",
+            irq_route.vector(), sample.vfn_top, sample.vfn_leaf, sample.routed_pending, pci_pending);
+    }
     log!("{} fence gp_get=1 gp_put=1 value={:#x} bytes={} guards=verified",
         LABEL, copy_probe::FENCE_TOKEN, bytes);
     log!("{} terminal_sys_fence value={:#x}", LABEL, copy_probe::TERMINAL_FENCE_TOKEN);

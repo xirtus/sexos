@@ -199,6 +199,7 @@ pub fn release_semaphore(p: &mut Push, addr: u64, payload: u32) -> Result<(), Er
 const CE_VA_LIMIT: u64 = 1 << 49;
 const CE_FLUSH_ENABLE: u32 = 1 << 2;
 const CE_RELEASE_ONE_WORD: u32 = 1 << 3;
+const CE_INTERRUPT_NON_BLOCKING: u32 = 2 << 5;
 const CE_DISABLE_PLC: u32 = 1 << 26;
 const CE_COPY_WITH_FLUSH: u32 = 2 | CE_FLUSH_ENABLE | (1 << 7) | (1 << 8);
 
@@ -207,6 +208,15 @@ const CE_COPY_WITH_FLUSH: u32 = 2 | CE_FLUSH_ENABLE | (1 << 7) | (1 << 8);
 /// supplies a separate, aligned coherent GPU VA initialized to a different value
 /// and keeps the mapping live until teardown is verified.
 pub fn copy_terminal_sys_fence(fence: u64, payload: u32) -> Option<[u32; 6]> {
+    copy_terminal_sys_fence_irq(fence, payload, false)
+}
+
+/// Opt-in source probe for C7B5's NON_BLOCKING interrupt type. The caller
+/// must keep the PCI vector masked until the shared VFN dispatcher is ready.
+/// The ordinary one-word fence and its verification remain mandatory.
+pub fn copy_terminal_sys_fence_irq(
+    fence: u64, payload: u32, nonblocking_irq: bool,
+) -> Option<[u32; 6]> {
     if fence > CE_VA_LIMIT - 4 || fence % 4 != 0 {
         return None;
     }
@@ -220,7 +230,8 @@ pub fn copy_terminal_sys_fence(fence: u64, payload: u32) -> Option<[u32; 6]> {
         fence as u32,
         payload,
         header(SEC_OP_INC_METHOD, SUBC_COPY, 0x0300, 1),
-        CE_FLUSH_ENABLE | CE_RELEASE_ONE_WORD | CE_DISABLE_PLC,
+        CE_FLUSH_ENABLE | CE_RELEASE_ONE_WORD | CE_DISABLE_PLC
+            | if nonblocking_irq { CE_INTERRUPT_NON_BLOCKING } else { 0 },
     ])
 }
 

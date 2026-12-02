@@ -85,6 +85,7 @@ pub struct Prepared<'a> {
     probe: Probe<'a>,
     token: u32,
     bounce: Option<u64>,
+    nonblocking_irq: bool,
 }
 
 /// A channel whose child and channel close requests succeeded.
@@ -112,6 +113,10 @@ impl Retired<'_> {
 impl<'a> Prepared<'a> {
     pub fn token(&self) -> u32 { self.token }
 
+    /// Request a CE nonblocking source for a separately masked, one-shot
+    /// diagnostic. This does not arm PCI delivery or replace fence checks.
+    pub fn request_nonblocking_irq(&mut self) { self.nonblocking_irq = true; }
+
     /// Test the Nouveau R535 doorbell value on the two reserved CE2 channels.
     /// RM's returned token is retained in `token()` for the diagnostic log.
     pub fn diagnostic_r535_doorbell(&mut self, runlist: u32, chid: u16) -> Result<u32, Error> {
@@ -130,7 +135,8 @@ impl<'a> Prepared<'a> {
         if !fault_free_snapshot(session, io, clock).map_err(ring_failure)? {
             return Err(ring_failure(Error::Gsp("GSP event backlog before copy publication")));
         }
-        unsafe { queue_copy(io, &mut self.probe.userd, &mut self.probe.dma, self.token, self.bounce) }
+        unsafe { queue_copy(io, &mut self.probe.userd, &mut self.probe.dma,
+            self.token, self.bounce, self.nonblocking_irq) }
             .map_err(ring_failure)?;
         Ok(self.probe)
     }
@@ -433,7 +439,8 @@ fn finish_prepare<'a>(
     if !fault_free_snapshot(session, io, clock).map_err(failure(Stage::Ring))? {
         return Err(failure(Stage::Ring)(Error::Gsp("GSP event backlog after copy channel setup")));
     }
-    Ok(Prepared { probe: Probe { dma, channel, userd, backing, vas }, token, bounce })
+    Ok(Prepared { probe: Probe { dma, channel, userd, backing, vas }, token, bounce,
+        nonblocking_irq: false })
 }
 
 /// Prepare and immediately submit the two 64-byte copies and a fence.
@@ -460,11 +467,13 @@ fn fault_free_snapshot(session: &mut Session<'_, '_>, io: &mut impl Mmio,
 
 unsafe fn queue_copy<M: Mmio>(
     io: &mut M, userd: &mut CopyUserd<'_>, dma: &mut SmokeDma<'_>, token: u32, bounce: Option<u64>,
+    nonblocking_irq: bool,
 ) -> Result<(), Error> {
     userd.require_fresh(io)?;
     let (source, destination, fence_addr) = dma.transfer_addresses();
     let invalid = Error::Gsp("invalid one-shot copy addresses");
-    let terminal = push::copy_terminal_sys_fence(dma.terminal_fence_address(), TERMINAL_FENCE_TOKEN)
+    let terminal = push::copy_terminal_sys_fence_irq(
+        dma.terminal_fence_address(), TERMINAL_FENCE_TOKEN, nonblocking_irq)
         .ok_or(invalid)?;
     let mut packet = [0; 30];
     push::Push::new(&mut packet[..2])
