@@ -12,8 +12,32 @@ use crate::{channel::{CopyChannel, HostChannelReservation}, channel_lifecycle::{
 const PAGE: u64 = PAGE_BYTES as u64;
 pub const FENCE_TOKEN: u32 = 1;
 pub const TERMINAL_FENCE_TOKEN: u32 = 2;
+/// Private payload pairs for the bounded two-pass interrupt diagnostic.
+pub const fn diagnostic_fence_tokens(pass: u16) -> Option<(u32, u32)> {
+    match pass {
+        0 => Some((1, 2)),
+        1 => Some((3, 4)),
+        _ => None,
+    }
+}
 const RING_ENTRIES: u32 = (PAGE_BYTES / 8) as u32;
 const EVENT_BUDGET: u32 = 16;
+
+#[cfg(test)]
+mod diagnostic_token_tests {
+    use super::*;
+
+    #[test]
+    fn two_pass_fence_tokens_are_distinct_and_bounded() {
+        let first = diagnostic_fence_tokens(0).unwrap();
+        let second = diagnostic_fence_tokens(1).unwrap();
+        assert_eq!(first, (FENCE_TOKEN, TERMINAL_FENCE_TOKEN));
+        assert_eq!(second, (3, 4));
+        assert_ne!(first.0, second.0);
+        assert_ne!(first.1, second.1);
+        assert_eq!(diagnostic_fence_tokens(2), None);
+    }
+}
 
 pub struct Config {
     pub vram: CopyVramReservation,
@@ -67,6 +91,8 @@ pub struct Probe<'a> {
     userd: CopyUserd<'a>,
     backing: ProbeBacking<'a>,
     vas: ExternalVas,
+    copy_fence_token: u32,
+    terminal_fence_token: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +139,17 @@ impl Retired<'_> {
 impl<'a> Prepared<'a> {
     pub fn token(&self) -> u32 { self.token }
 
+    /// Use distinct nonzero fence payloads for a separately owned submission.
+    /// Must be set before publication; each probe has private zeroed fence words.
+    pub fn set_fence_tokens(&mut self, copy: u32, terminal: u32) -> Result<(), Error> {
+        if copy == 0 || terminal == 0 || copy == terminal {
+            return Err(Error::Gsp("copy fence tokens must be nonzero and distinct"));
+        }
+        self.probe.copy_fence_token = copy;
+        self.probe.terminal_fence_token = terminal;
+        Ok(())
+    }
+
     /// Request a CE nonblocking source for a separately masked, one-shot
     /// diagnostic. This does not arm PCI delivery or replace fence checks.
     pub fn request_nonblocking_irq(&mut self) { self.nonblocking_irq = true; }
@@ -136,7 +173,8 @@ impl<'a> Prepared<'a> {
             return Err(ring_failure(Error::Gsp("GSP event backlog before copy publication")));
         }
         unsafe { queue_copy(io, &mut self.probe.userd, &mut self.probe.dma,
-            self.token, self.bounce, self.nonblocking_irq) }
+            self.token, self.bounce, self.nonblocking_irq,
+            self.probe.copy_fence_token, self.probe.terminal_fence_token) }
             .map_err(ring_failure)?;
         Ok(self.probe)
     }
@@ -182,10 +220,10 @@ impl<'a> Probe<'a> {
             return Ok(Verification::Pending);
         }
         // SAFETY: this packet owns both one-shot, zero-initialized fence words.
-        if !unsafe { self.dma.terminal_fence_reached(TERMINAL_FENCE_TOKEN) } {
+        if !unsafe { self.dma.terminal_fence_reached(self.terminal_fence_token) } {
             return Ok(Verification::Pending);
         }
-        Ok(unsafe { self.dma.verify(FENCE_TOKEN) })
+        Ok(unsafe { self.dma.verify(self.copy_fence_token) })
     }
 
     /// After completion, ask RM to stop the channel and close both objects.
@@ -439,7 +477,8 @@ fn finish_prepare<'a>(
     if !fault_free_snapshot(session, io, clock).map_err(failure(Stage::Ring))? {
         return Err(failure(Stage::Ring)(Error::Gsp("GSP event backlog after copy channel setup")));
     }
-    Ok(Prepared { probe: Probe { dma, channel, userd, backing, vas }, token, bounce,
+    Ok(Prepared { probe: Probe { dma, channel, userd, backing, vas,
+        copy_fence_token: FENCE_TOKEN, terminal_fence_token: TERMINAL_FENCE_TOKEN }, token, bounce,
         nonblocking_irq: false })
 }
 
@@ -467,25 +506,25 @@ fn fault_free_snapshot(session: &mut Session<'_, '_>, io: &mut impl Mmio,
 
 unsafe fn queue_copy<M: Mmio>(
     io: &mut M, userd: &mut CopyUserd<'_>, dma: &mut SmokeDma<'_>, token: u32, bounce: Option<u64>,
-    nonblocking_irq: bool,
+    nonblocking_irq: bool, copy_fence_token: u32, terminal_fence_token: u32,
 ) -> Result<(), Error> {
     userd.require_fresh(io)?;
     let (source, destination, fence_addr) = dma.transfer_addresses();
     let invalid = Error::Gsp("invalid one-shot copy addresses");
     let terminal = push::copy_terminal_sys_fence_irq(
-        dma.terminal_fence_address(), TERMINAL_FENCE_TOKEN, nonblocking_irq)
+        dma.terminal_fence_address(), terminal_fence_token, nonblocking_irq)
         .ok_or(invalid)?;
     let mut packet = [0; 30];
     push::Push::new(&mut packet[..2])
         .inc(push::SUBC_COPY, push::method::SET_OBJECT, &[push::AMPERE_DMA_COPY_B])
         .map_err(|_| Error::Gsp("copy object binding packet invalid"))?;
     let words = if let Some(bounce) = bounce {
-        let methods = push::copy_roundtrip(source, bounce, destination, dma.transfer_bytes(), fence_addr, FENCE_TOKEN)
+        let methods = push::copy_roundtrip(source, bounce, destination, dma.transfer_bytes(), fence_addr, copy_fence_token)
             .ok_or(invalid)?;
         packet[2..2 + methods.len()].copy_from_slice(&methods);
         2 + methods.len()
     } else {
-        let methods = push::copy_linear(source, destination, dma.transfer_bytes(), fence_addr, FENCE_TOKEN)
+        let methods = push::copy_linear(source, destination, dma.transfer_bytes(), fence_addr, copy_fence_token)
             .ok_or(invalid)?;
         packet[2..2 + methods.len()].copy_from_slice(&methods);
         2 + methods.len()

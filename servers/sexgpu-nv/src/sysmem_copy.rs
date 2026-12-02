@@ -68,6 +68,10 @@ const VRAM_SEEDS: [u8; 2] = [0xb7, 0x48];
 const IRQ_PASS: u16 = 0;
 #[cfg(all(feature = "diagnostic-ce2-irq-source", not(feature = "diagnostic-ce2-irq-masked-arm")))]
 const IRQ_PASS: u16 = 1;
+#[cfg(feature = "diagnostic-ce2-irq-source")]
+fn irq_pass(ordinal: u16) -> bool {
+    ordinal == IRQ_PASS || (cfg!(feature = "diagnostic-ce2-irq-msi-repeat") && ordinal == 1)
+}
 #[cfg(feature = "diagnostic-vram-roundtrip-long")]
 const VRAM_LONG_BYTES: usize = sex_gpu_nv::copy_dma::MAX_COPY_BYTES;
 
@@ -232,8 +236,13 @@ impl<'dma> Sweep<'dma> {
                 return Err(Error::Gsp("VRAM copy requires the verified CE2 runlist and fresh epoch"));
             }
             #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
+            #[cfg(not(feature = "diagnostic-ce2-irq-msi-repeat"))]
             if payloads != [VRAM_SEEDS[0]] {
                 return Err(Error::Gsp("masked CE2 arm requires exactly one fresh copy pass"));
+            }
+            #[cfg(feature = "diagnostic-ce2-irq-msi-repeat")]
+            if payloads != VRAM_SEEDS {
+                return Err(Error::Gsp("repeated CE2 MSI requires exactly two fresh copy passes"));
             }
             #[cfg(not(feature = "diagnostic-ce2-irq-masked-arm"))]
             if payloads != VRAM_SEEDS {
@@ -297,8 +306,8 @@ impl<'dma> Sweep<'dma> {
                     let post = irq_route.read_masked_baseline(bar0)?;
                     let pending = device::irq_take() & device::at_slot(n::SLOT)
                         .ok_or(Error::Gsp("missing NVIDIA lease after CE2 MSI cleanup"))?.bits();
-                    log!("[nvidia.irq.ce2_msi] phase=post_cleanup top={:#x} leaf0={:#x} off4={:#x} off5={:#x} off6={:#x} falcon={:#x} pci_pending={:#x}",
-                        post.top, post.leaves[0], post.leaves[4], post.leaves[5], post.leaves[6], post.falcon_status, pending);
+                    log!("[nvidia.irq.ce2_msi] phase=post_cleanup pass={} top={:#x} leaf0={:#x} off4={:#x} off5={:#x} off6={:#x} falcon={:#x} pci_pending={:#x}",
+                        self.next, post.top, post.leaves[0], post.leaves[4], post.leaves[5], post.leaves[6], post.falcon_status, pending);
                     if pass.is_ok() && (post.top != 0 || post.leaves !=
                         [0, 0, 0, 0, 0x0800_0000, 0x1ee, 0x4, 0]
                         || post.falcon_status != 0x40 || post.riscv_mask != 0x0104_9042
@@ -333,8 +342,10 @@ pub(super) fn run(
     let engine = None;
     #[cfg(all(feature = "diagnostic-vram-roundtrip", not(feature = "diagnostic-ce2-irq-masked-arm")))]
     let payloads = &VRAM_SEEDS[..];
-    #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
+    #[cfg(all(feature = "diagnostic-ce2-irq-masked-arm", not(feature = "diagnostic-ce2-irq-msi-repeat")))]
     let payloads = &VRAM_SEEDS[..1];
+    #[cfg(feature = "diagnostic-ce2-irq-msi-repeat")]
+    let payloads = &VRAM_SEEDS[..];
     #[cfg(not(feature = "diagnostic-vram-roundtrip"))]
     let payloads = &[0xb7];
     match sweep.run_payloads(session, bar0, report, chip, info, vendor, product, bars, payloads, engine)? {
@@ -374,7 +385,8 @@ fn run_pass<'dma>(
         method_bytes, window: 0x0040_0000 + u64::from(ordinal) * sex_gpu_nv::copy_vm::WINDOW_BYTES,
     };
     // The ordinary two-pass VRAM batch retires the golden pass before using
-    // the second page; the masked IRQ experiment has only one pass.
+    // the second page; the repeated IRQ experiment retires and validates
+    // the first channel before rearming group 0 for the next pass.
     #[cfg(feature = "diagnostic-vram-roundtrip-long")]
     let bytes = if ordinal == 1 { VRAM_LONG_BYTES } else { COPY_BYTES };
     #[cfg(not(feature = "diagnostic-vram-roundtrip-long"))]
@@ -400,11 +412,20 @@ fn run_pass<'dma>(
             log!("{} prepare_failed stage={:?} reason={:?}", LABEL, failure.stage, failure.error);
             failure.error
         })?;
+    #[cfg(feature = "diagnostic-ce2-irq-msi-repeat")]
+    {
+        // Each pass owns a fresh zeroed fence page and a distinct payload pair.
+        let (copy, terminal) = copy_probe::diagnostic_fence_tokens(ordinal)
+            .ok_or(Error::Gsp("CE2 MSI pass exceeds fence sequence"))?;
+        prepared.set_fence_tokens(copy, terminal)?;
+        log!("[nvidia.irq.ce2_repeat] phase=fence_tokens pass={} copy={:#x} terminal={:#x}",
+            ordinal, copy, terminal);
+    }
     check_events(session, bar0, clock)?;
     #[cfg(feature = "diagnostic-ce2-irq-source")]
-    if ordinal == IRQ_PASS {
-        // BOOT starts the plain MSI vector masked. Keep it masked throughout
-        // this source-only probe; a shared PF dispatcher is not qualified.
+    if irq_pass(ordinal) {
+        // BOOT starts the plain MSI vector masked. The opt-in MSI probe may
+        // briefly unmask it only after group-0 ownership checks below.
         let lease = device::at_slot(n::SLOT)
             .ok_or(Error::Gsp("missing NVIDIA IRQ lease"))?;
         if lease.mode != device::Mode::Msi || lease.vectors != 1 {
@@ -523,7 +544,7 @@ fn run_pass<'dma>(
         if device::irq_take() & lease.bits() != 0 {
             return Err(Error::Gsp("PCI MSI arrived before CE2 copy publication"));
         }
-        log!("[nvidia.irq.ce2_msi] phase=unmasked slot={} vectors=1 intake=exclusive_boot_probe", n::SLOT);
+        log!("[nvidia.irq.ce2_msi] phase=unmasked pass={} slot={} vectors=1 intake=exclusive_boot_probe", ordinal, n::SLOT);
     }
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Publish);
@@ -539,7 +560,7 @@ fn run_pass<'dma>(
     copy_status::phase(n::SweepPhase::Verify);
     log!("{} submitted ce={} chid={} entries=1 bytes={}", LABEL, route.index, chid, bytes);
     #[cfg(feature = "diagnostic-ce2-irq-source")]
-    if ordinal == IRQ_PASS {
+    if irq_pass(ordinal) {
         let sample = irq_route.observe(bar0)?;
         let raw_leaf = irq_route.observe_raw_leaf(bar0)?;
         log!("[nvidia.irq.ce2_source] phase=after_submit vector={} top={:#x} leaf={:?} raw_leaf={:#x} pending={}",
@@ -555,7 +576,7 @@ fn run_pass<'dma>(
                 msi_delivered = true;
                 device::irq_mask(n::SLOT, 0)
                     .map_err(|_| Error::Gsp("cannot mask delivered CE2 MSI"))?;
-                log!("[nvidia.irq.ce2_msi] phase=delivered fence=pending pci_masked=1");
+                log!("[nvidia.irq.ce2_msi] phase=delivered pass={} fence=pending pci_masked=1", ordinal);
             }
         }
         match probe.completion(session, bar0, clock)? {
@@ -566,7 +587,7 @@ fn run_pass<'dma>(
         }
         if sex_pdx::get_ticks().wrapping_sub(start) >= COPY_TIMEOUT_MS {
             #[cfg(feature = "diagnostic-ce2-irq-source")]
-            if ordinal == IRQ_PASS {
+            if irq_pass(ordinal) {
                 log!("[nvidia.irq.ce2_source] phase=timeout sample={:?} raw_leaf={:?}",
                     irq_route.observe(bar0), irq_route.observe_raw_leaf(bar0));
             }
@@ -592,13 +613,14 @@ fn run_pass<'dma>(
                 msi_delivered = true;
                 device::irq_mask(n::SLOT, 0)
                     .map_err(|_| Error::Gsp("cannot mask late CE2 MSI"))?;
+                log!("[nvidia.irq.ce2_msi] phase=delivered pass={} fence=verified pci_masked=1", ordinal);
                 break;
             }
             clock.pause()?;
         }
     }
     #[cfg(feature = "diagnostic-ce2-irq-source")]
-    if ordinal == IRQ_PASS {
+    if irq_pass(ordinal) {
         let sample = irq_route.observe(bar0)?;
         let raw_leaf = irq_route.observe_raw_leaf(bar0)?;
         let pci_pending = device::irq_take() & device::at_slot(n::SLOT)
@@ -629,15 +651,19 @@ fn run_pass<'dma>(
                 irq_route.ack_group0_completed(bar0,
                     &group0_baseline.ok_or(Error::Gsp("missing group0 ack baseline"))?,
                     msi_delivered, true)?;
-                log!("[nvidia.irq.ce2_msi] phase=ce2_ack vector=7 fence=verified offgroup=untouched");
+                log!("[nvidia.irq.ce2_msi] phase=ce2_ack pass={} vector=7 fence=verified offgroup=untouched", ordinal);
             }
             #[cfg(not(feature = "diagnostic-ce2-irq-group0-arm"))]
             irq_route.validate_masked_result(bar0)?;
         }
     }
+    let (copy_fence_token, terminal_fence_token) = if cfg!(feature = "diagnostic-ce2-irq-msi-repeat") {
+        copy_probe::diagnostic_fence_tokens(ordinal)
+            .ok_or(Error::Gsp("CE2 MSI pass exceeds fence sequence"))?
+    } else { (copy_probe::FENCE_TOKEN, copy_probe::TERMINAL_FENCE_TOKEN) };
     log!("{} fence gp_get=1 gp_put=1 value={:#x} bytes={} guards=verified",
-        LABEL, copy_probe::FENCE_TOKEN, bytes);
-    log!("{} terminal_sys_fence value={:#x}", LABEL, copy_probe::TERMINAL_FENCE_TOKEN);
+        LABEL, copy_fence_token, bytes);
+    log!("{} terminal_sys_fence value={:#x}", LABEL, terminal_fence_token);
     report_pcie("before_stop");
     #[cfg(feature = "diagnostic-sysmem-sweep")]
     copy_status::phase(n::SweepPhase::Retire);

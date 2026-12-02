@@ -774,6 +774,24 @@ mod tests {
         assert_eq!(m.writes, [(STATUS_LEAVES, 0x80)]);
         assert_eq!(m.leaves[0], 0);
         assert_eq!(&m.leaves[1..], &baseline.leaves[1..]);
+        route.quiesce_group0_once(&mut m);
+        m.top = 0; // Model the verified post-cleanup readback, not the write itself.
+        let clean = route.read_masked_baseline(&mut m).unwrap();
+        route.validate_group0_baseline(&baseline, &clean).unwrap();
+        m.leaves[6] ^= 1;
+        let changed = route.read_masked_baseline(&mut m).unwrap();
+        assert!(route.validate_group0_baseline(&baseline, &changed).is_err());
+        m.leaves[6] ^= 1;
+        route.arm_group0_once(&mut m);
+        m.top = 1;
+        m.leaves[0] = 0x80;
+        route.ack_group0_completed(&mut m, &baseline, true, true).unwrap();
+        route.quiesce_group0_once(&mut m);
+        assert_eq!(m.writes, [
+            (STATUS_LEAVES, 0x80), (UNARM_TOP, 1), (BLOCK_LEAVES, 0x80),
+            (ALLOW_LEAVES, 0x80), (REARM_TOP, 1), (STATUS_LEAVES, 0x80),
+            (UNARM_TOP, 1), (BLOCK_LEAVES, 0x80),
+        ]);
     }
 
     #[test]
