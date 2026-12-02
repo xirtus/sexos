@@ -163,7 +163,7 @@ pub fn capture(pd_id: u32, domain_id: u8) {
     }
     s.pd = pd_id;
     s.entry = unsafe { (*main).context.rip };
-    s.stack_top = unsafe { (*main).context.rsp };
+    s.stack_top = top;
     crate::device_irq::snapshot(pd_id);
     SERVICE_IDS[index].store(pd_id,Ordering::Release);
     crate::serial_println!("[boot.service.restartable] pd={} task={} pages={} entry={:#x}", pd_id, unsafe{(*main).id}, s.count, s.entry);
