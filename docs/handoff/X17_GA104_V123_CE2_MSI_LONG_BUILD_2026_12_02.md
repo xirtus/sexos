@@ -1,5 +1,7 @@
 # x17 GA104 v123 long second-copy MSI candidate (not deployed)
 
+Superseded by the signed, also undeployed [v124 candidate](X17_GA104_V124_CE2_MSI_LONG_SUBTREE_BUILD_2026_12_02.md), which includes the same long-copy/MSI experiment plus a read-only seven-category interrupt-table log. Keep v123 only as a build receipt; do not install it ahead of v124.
+
 After [v122's two-pass physical result](X17_GA104_V122_CE2_MSI_REPEAT_HARDWARE_2026_12_02.md), the existing `diagnostic-vram-roundtrip-long` feature was combined with `diagnostic-ce2-irq-msi-repeat`. No source change was needed: pass 0 remains a 64-byte copy with fence payloads 1/2, and pass 1 requests 3,968 bytes with payloads 3/4, a separate channel, USERD, VRAM page and DMA backing. The 3,968-byte copy passed without MSI in [v112](X17_GA104_V112_LONG_COPY_2026_12_01.md); the combined behavior is **not yet hardware proven**.
 
 `cargo check --locked -p sexgpu-nv --features diagnostic-ce2-irq-msi-repeat,diagnostic-vram-roundtrip-long --target x86_64-unknown-none` and a release build with PIC/PIE passed. The x86-64 ET_DYN GPU ELF SHA-256 is `e5da18e3137321d027589d85370a1f382025177bf6a1e88cc73e86b22594e3b2`. `scripts/x17_boot_overlay.py` used the accepted signed v122 parent image SHA-256 `6e0459544247c19f0df908659a50501fc06976cda50c0e837a558ba11a5920cd`, replaced only `servers/sexgpu-nv`, and reported 26 unchanged files. The unchanged v122 kernel already passed the high-half ELF gate.
