@@ -1,0 +1,87 @@
+--- work/v5-kernel/linux-6.13.8/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c	2026-12-02 07:30:14.054756591 +0100
++++ work/v6-agent/linux-6.13.8/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c	2026-12-02 11:27:01.322030847 +0100
+@@ -64,6 +64,7 @@
+ #include <linux/pci.h>
+ #include <linux/parser.h>
+ #include <linux/sizes.h>
++#include <linux/uaccess.h>
+ 
+ #define GSP_MSG_MIN_SIZE GSP_PAGE_SIZE
+ #define GSP_MSG_MAX_SIZE GSP_PAGE_MIN_SIZE * 16
+@@ -116,6 +117,8 @@
+ MODULE_PARM_DESC(r535_boot_capture, "Capture x17 GA104 R535 startup in debugfs");
+ 
+ static struct dentry *r535_boot_debugfs;
++static struct dentry *r535_copy_arm_debugfs;
++static bool r535_copy_armed;
+ static DEFINE_MUTEX(r535_boot_lock);
+ static struct r535_boot_header r535_boot_header = {
+ 	.magic = "R535V5",
+@@ -214,6 +217,38 @@
+ 	.release = r535_boot_release,
+ };
+ 
++static ssize_t
++r535_copy_arm_write(struct file *file, const char __user *buf, size_t count,
++		    loff_t *pos)
++{
++	char command[2];
++
++	if (!count || count > sizeof(command) ||
++	    copy_from_user(command, buf, count))
++		return -EINVAL;
++	if (count == 2 && command[1] != '\n')
++		return -EINVAL;
++	if (command[0] != '0' && command[0] != '1')
++		return -EINVAL;
++
++	mutex_lock(&r535_boot_lock);
++	WRITE_ONCE(r535_copy_armed, false);
++	if (command[0] == '1') {
++		r535_boot_header.used = 0;
++		r535_boot_header.dropped = 0;
++		r535_boot_header.truncated = 0;
++		memset(r535_boot_records, 0, sizeof(r535_boot_records));
++		WRITE_ONCE(r535_copy_armed, true);
++	}
++	mutex_unlock(&r535_boot_lock);
++	return count;
++}
++
++static const struct file_operations r535_copy_arm_fops = {
++	.owner = THIS_MODULE,
++	.write = r535_copy_arm_write,
++};
++
+ void
+ nouveau_r535_boot_capture_init(void)
+ {
+@@ -224,18 +259,27 @@
+ 					       NULL, &r535_boot_fops);
+ 	if (IS_ERR(r535_boot_debugfs))
+ 		r535_boot_debugfs = NULL;
++	if (r535_boot_debugfs) {
++		r535_copy_arm_debugfs = debugfs_create_file("nouveau_r535_copy_arm_v6",
++						  0200, NULL, NULL,
++						  &r535_copy_arm_fops);
++		if (IS_ERR(r535_copy_arm_debugfs))
++			r535_copy_arm_debugfs = NULL;
++	}
+ }
+ 
+ void
+ nouveau_r535_boot_capture_fini(void)
+ {
+ 	debugfs_remove(r535_boot_debugfs);
++	debugfs_remove(r535_copy_arm_debugfs);
+ }
+ 
+ static bool
+ r535_boot_rpc(u32 fn)
+ {
+-	return fn == 72 || fn == 73 || fn == 4098 || fn == 4097;
++	return READ_ONCE(r535_copy_armed) || fn == 72 || fn == 73 ||
++	       fn == 4098 || fn == 4097;
+ }
+ 
+ static int

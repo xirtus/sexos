@@ -1,0 +1,10 @@
+{
+  "format": 5,
+  "snapshot_sha256": "90c8f2cc2df2501cc27e8ae500a09761322882d1f60c182969d295fac72bb572",
+  "used_bytes": 0,
+  "capacity_bytes": 65512,
+  "dropped_records": 0,
+  "truncated_records": 0,
+  "first_event_to_mailbox_ns": null,
+  "records": []
+}

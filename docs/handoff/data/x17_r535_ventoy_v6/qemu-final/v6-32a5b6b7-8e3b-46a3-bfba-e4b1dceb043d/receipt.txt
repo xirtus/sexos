@@ -1,0 +1,15 @@
+boot_id=32a5b6b7-8e3b-46a3-bfba-e4b1dceb043d
+kernel=6.13.8-artix1-1-x17-r535-v5
+physical=/dev/sda1
+mounted=/dev/sda1
+gpu_state=absent
+startup_receipt=/run/x17-ventoy/x17-nouveau-535/captures/v5-32a5b6b7-8e3b-46a3-bfba-e4b1dceb043d
+startup_manifest_sha256=c539e364fabee02075dfabc3b04ea326645d6d00e06e887ca6061d4d08a270bc
+probe_source_sha256=3407f8517f6b26b4cfbd4df08ce849fd6c38c104e431d0b02c7d9e724fc984d1
+probe_binary_sha256=1e4fe59700fa3270363f49d878d15fa27e090f5ab3a51c4dbb2415b82b97a997
+nvk_package_sha256=8ae50cf7359cb85f2ee2734b971fa2d95ab92d6399619b2c27c43fbc3748202a
+nouveau_module_sha256=5ce83019e701f85af8717d176c5c1856df0d978d9c17349b3fac1c020f7dd7d5
+control_command=timeout 25s env VK_DRIVER_FILES=<staged-nvk-icd> /opt/x17/v6/device-local-roundtrip --no-copy
+copy_command=timeout 25s env VK_DRIVER_FILES=<staged-nvk-icd> /opt/x17/v6/device-local-roundtrip
+render_node_ready=no
+copy_arm_present=yes

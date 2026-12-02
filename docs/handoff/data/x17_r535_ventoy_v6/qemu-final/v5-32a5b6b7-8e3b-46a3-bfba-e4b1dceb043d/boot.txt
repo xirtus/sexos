@@ -1,0 +1,9 @@
+boot_id=32a5b6b7-8e3b-46a3-bfba-e4b1dceb043d
+kernel=6.13.8-artix1-1-x17-r535-v5
+ventoy_mounted=/dev/sda1
+ventoy_physical=/dev/sda1
+ventoy_partuuid=a1f12885-01
+ventoy_uuid=4E21-0000
+ventoy_label=Ventoy
+capture_parameter=Y
+render_nodes_for_01:00.0:
