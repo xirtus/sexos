@@ -6,10 +6,15 @@
 
 extern crate alloc;
 
+pub mod live_dictation;
 pub mod ptt_router;
 pub mod spectral_denoise;
 pub mod vad_stream;
 
+pub use live_dictation::{
+    DesktopVoiceAction, DictationEvent, DictationOutcome, DictationStats, ParsedTranscript,
+    VoiceCommandParser, VoiceDictationConfig, VoiceDictationPipeline,
+};
 pub use ptt_router::{
     analyze_pcm_frame, isqrt_u64, AbortReason, IntentTarget, JotIntent, PttAction, PttController,
     PttKeyEvent, PttState, PttTrigger, RoutedVoiceCommand, SilkShellIntent, SplicyIntent,
