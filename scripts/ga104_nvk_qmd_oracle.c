@@ -1,11 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* Compare one host QMD against the pinned Mesa 25.0.3 NAK encoder. */
 #include "nv_device_info.h"
-#include "util/macros.h"
-/* GCC 15 reports padding in Mesa's deliberately fixed NAK union. Mesa
- * itself builds the library with this layout; keep the same enum ABI. */
-#undef PRAGMA_DIAGNOSTIC_ERROR
-#define PRAGMA_DIAGNOSTIC_ERROR(X)
 #include "nak.h"
 
 #include <dlfcn.h>

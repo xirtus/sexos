@@ -121,6 +121,9 @@ run sudo chroot "$root" /bin/sh -ec '
     python3 /audit/producer/prepare_mesa.py --check /audit/mesa-25.0.3
     python3 /audit/producer/prepare_mesa.py /audit/mesa-25.0.3
     cd /audit/mesa-25.0.3
+    # GCC 15 treats a padding warning in this standalone NAK header as an
+    # error. Removing only the diagnostic pragma preserves every ABI field.
+    sed -i "/PRAGMA_DIAGNOSTIC_ERROR(-Wpadded)/d" src/nouveau/compiler/nak.h
     meson setup build --buildtype=debug \
         -Dvulkan-drivers=nouveau -Dgallium-drivers=[] -Dplatforms=[] \
         -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled \
@@ -174,7 +177,7 @@ if timeout --signal=TERM --kill-after=5s 30s sudo chroot "$root" /bin/sh -ec '
     cd /audit/mesa-25.0.3
     cc -std=gnu11 -O2 -Wall -Wextra \
         -DUTIL_ARCH_LITTLE_ENDIAN=1 -DUTIL_ARCH_BIG_ENDIAN=0 \
-        -Iinclude -Isrc -Isrc/c11 -Isrc/compiler -Isrc/compiler/nir -Isrc/nouveau/compiler \
+        -Iinclude -Isrc -Isrc/compiler -Isrc/compiler/nir -Isrc/nouveau/compiler \
         -Isrc/nouveau/headers -Ibuild/src -Ibuild/src/compiler \
         -Ibuild/src/compiler/nir -Ibuild/src/nouveau/compiler \
         /audit/qmd-oracle.c -ldl -o /audit/qmd-oracle
@@ -189,7 +192,7 @@ if timeout --signal=TERM --kill-after=5s 30s sudo chroot "$root" /bin/sh -ec '
 else
     qmd_status=$?
 fi
-tail -n 100 "$scratch/qmd-oracle.log" > "$log_dir/qmd-oracle.txt"
+{ head -n 30 "$scratch/qmd-oracle.log"; printf '\n[final 60 lines]\n'; tail -n 60 "$scratch/qmd-oracle.log"; } > "$log_dir/qmd-oracle.txt"
 cat "$log_dir/qmd-oracle.txt" >> "$log"
 printf 'qmd_oracle_exit=%s\n' "$qmd_status" >> "$log"
 if [[ -f "$root/audit/qmd-nak.bin" ]]; then
