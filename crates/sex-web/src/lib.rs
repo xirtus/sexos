@@ -31,11 +31,16 @@ pub mod svg;
 pub mod tab_suspend;
 pub mod mse;
 pub mod mse_buffer;
+pub mod page_pipeline;
 pub mod reader;
 pub mod selftest;
 pub mod session;
 pub mod session_tabs;
 pub mod yt_compat;
+pub use page_pipeline::{
+    select_yt_format_for_rung, DocumentOutcome, PagePipeline, PipelineStats, PreparedPage,
+    RequestAction, DEFAULT_CACHE_BUDGET_BYTES, DEFAULT_CACHE_MAX_AGE_MS,
+};
 pub use mse_buffer::{
     coalesce_ranges, AbrConfig, AbrController, AbrDecision, AbrReason, AppendResult, MediaSegment,
     QualityRung, SourceBuffer, SourceBufferError, TimeRange, DEFAULT_GAP_TOLERANCE_MS,
