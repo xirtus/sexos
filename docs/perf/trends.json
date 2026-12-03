@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-03T23:03:07Z",
+  "updated_at": "2026-12-03T23:22:54Z",
   "waves": [
     {
       "wave_id": "baseline",
@@ -1301,6 +1301,47 @@
       },
       "handoff": {
         "total_ledger_files": 659,
+        "recent_wave_ledgers": 290
+      },
+      "tests": {
+        "test_file_count": 182,
+        "test_method_count": 1675
+      },
+      "kvm": {
+        "headline_measured": 0,
+        "headline_total": 15,
+        "tcg_baselines": 8,
+        "metrics": {}
+      }
+    },
+    {
+      "wave_id": "wave-32",
+      "label": "wave-32",
+      "git_rev": "3d444d94c",
+      "git_branch": "next-wave/integrated",
+      "timestamp": "2026-12-03T23:22:54Z",
+      "commit_subject": "Merge branch 'next-wave/w32-l10-fuzz-w31-html-css' into next-wave/integrated",
+      "kernel": {
+        "non_blank_lines": 23455,
+        "budget": 24700,
+        "headroom_lines": 1245,
+        "utilization_pct": 94.96,
+        "rust_file_count": 135
+      },
+      "desktop_ui": {
+        "sexdisplay_alpha_over_1080p_ms": 0.51,
+        "sexdisplay_glass_blur_1080p_ms": 4.29,
+        "sex_vt_full_frame_160x48_ms": 1.52,
+        "vellum_pdf_1080p_render_ms": 20.0,
+        "swar_elf_scan_mb_s": 6253.2
+      },
+      "fuzz": {
+        "target_count": 97,
+        "seeded_target_count": 97,
+        "total_seed_files": 318
+      },
+      "handoff": {
+        "total_ledger_files": 669,
         "recent_wave_ledgers": 290
       },
       "tests": {
