@@ -297,4 +297,6 @@ PINS = (
 
     ('timed', 'kernel/src/syscalls/mod.rs', 'fn-v1:896ca2b606569dc76f51e9b72cf640ea3c21910a2a8b347d1a45d3678d01fdeb'),  # syscalls 0/28/29/53/100/101 read and post through the domain's inbox; the wait predicate is inbox.waiting(), same arm/park order (K1e part 1), 2026-11-30
 
+    ('timed', 'servers/sexnet/src/main.rs', '5fe557b29fd830b62c24673735fb7baa9c0b64519048b5cb0c131ce6b01d13b4'),  # Wave 1 L4: batched RX/TX drain & L1 DNS cache; timed-wait semantics unchanged, 2026-12-02
+
 )
