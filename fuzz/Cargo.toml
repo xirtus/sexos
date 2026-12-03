@@ -636,6 +636,18 @@ path = "fuzz_targets/fuzz_kaleidoscope_http_media.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_es2024_stdlib_crypto"
+path = "fuzz_targets/fuzz_es2024_stdlib_crypto.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_wasm_jit_workers_loop"
+path = "fuzz_targets/fuzz_wasm_jit_workers_loop.rs"
+test = false
+doc = false
+
 
 
 
