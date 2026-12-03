@@ -70,6 +70,8 @@ mod graphics_smoke;
 mod graphics_golden;
 #[cfg(feature = "diagnostic-gr-golden-fresh-vas")]
 mod graphics_fresh_vas;
+#[cfg(feature = "diagnostic-compute-gr-fresh-token")]
+mod token_serial;
 #[cfg(any(
     feature = "diagnostic-compute-gr-child",
     feature = "diagnostic-compute-gr-fresh-c56f",

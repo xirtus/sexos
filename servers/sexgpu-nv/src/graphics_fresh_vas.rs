@@ -544,9 +544,13 @@ fn probe_compute_child(
                         {
                             let chram_before = bar0.read(chram);
                             log!(
-                                "{} phase=before client={:#x} vas={:#x} channel={:#x} object={:#x} runlist={} chid={} chram={:#010x} gp_get={} gp_put={}",
+                                "{} phase=owner client={:#x} vas={:#x} channel={:#x} object={:#x} runlist={} chid={}",
                                 TOKEN, object.client(), r535_vas::VAS_HANDLE, object.channel(),
-                                object.object(), route.runlist, CHID, chram_before, gp_get, gp_put
+                                object.object(), route.runlist, CHID
+                            );
+                            log!(
+                                "{} phase=before chram={:#010x} gp_get={} gp_put={}",
+                                TOKEN, chram_before, gp_get, gp_put
                             );
                             if route.runlist >= 128 || (gp_get, gp_put) != (0, 0)
                                 || !sex_gpu_nv::fifo::gr_channel_ready(chram_before)
@@ -559,18 +563,24 @@ fn probe_compute_child(
                                 object.client(), object.channel()
                             );
                             log!(
-                                "{} phase=token_request function=76 command=0xc36f0108 pf_candidate={:#010x} layer=rm_body data={:02x?}",
-                                TOKEN, pf_candidate, trace.request()
+                                "{} phase=token_request function=76 command=0xc36f0108 pf_candidate={:#010x} layer=rm_body",
+                                TOKEN, pf_candidate
+                            );
+                            super::token_serial::body(
+                                TOKEN, "request", Some(trace.request().len()), Some(trace.request()),
+                                sex_pdx::write_serial_record
                             );
                             // This control may generate internal token state. No
                             // subsequent operation publishes work or consumes it.
                             let result = session.channel_work_submit_token_observed(
                                 bar0, &mut clock, &mut trace
                             );
-                            log!(
-                                "{} phase=token_reply layer=rm_body bytes={:?} data={:02x?} result={:x?}",
-                                TOKEN, trace.reply_len(), trace.reply(), result
+                            log!("{} phase=token_reply layer=rm_body", TOKEN);
+                            super::token_serial::body(
+                                TOKEN, "reply", trace.reply_len(), trace.reply(),
+                                sex_pdx::write_serial_record
                             );
+                            log!("{} phase=token_result result={:x?}", TOKEN, result);
                             let (get_after, put_after) = owner.observe_fresh_compute_userd(
                                 &reservation, &route, object
                             ).unwrap_or_else(|error| stop(TOKEN, "after_userd", error));
@@ -580,11 +590,15 @@ fn probe_compute_child(
                                 TOKEN, chram_after, get_after, put_after
                             );
                             let token = result.unwrap_or_else(|error| stop(TOKEN, "token_rpc", error));
+                            if token != 0 && token != pf_candidate {
+                                log!(
+                                    "{} phase=token_conflict rm_token={:#010x} pf_candidate={:#010x} backing=retained submission=none",
+                                    TOKEN, token, pf_candidate
+                                );
+                                park();
+                            }
                             wait_child_quiet(session, bar0, &mut clock)
                                 .unwrap_or_else(|error| stop(TOKEN, "post_token_quiet", error));
-                            if token != 0 && token != pf_candidate {
-                                stop(TOKEN, "token_conflict", Error::Gsp("GR RM token conflicts with PF candidate"));
-                            }
                             if (get_after, put_after) != (0, 0)
                                 || !sex_gpu_nv::fifo::gr_channel_ready(chram_after)
                                     .unwrap_or_else(|error| stop(TOKEN, "after_chram", error))
@@ -592,9 +606,8 @@ fn probe_compute_child(
                                 stop(TOKEN, "after_state", Error::Gsp("GR state changed after token query"));
                             }
                             log!(
-                                "{} complete client={:#x} channel={:#x} object={:#x} rm_token={:#010x} pf_candidate={:#010x} quiet_ms={} backing=retained submission=none",
-                                TOKEN, object.client(), object.channel(), object.object(), token,
-                                pf_candidate, vtd_guard::QUIET_MS
+                                "{} complete rm_token={:#010x} pf_candidate={:#010x} quiet_ms={} backing=retained submission=none",
+                                TOKEN, token, pf_candidate, vtd_guard::QUIET_MS
                             );
                         }
                     }

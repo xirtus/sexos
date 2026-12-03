@@ -140,16 +140,24 @@ CHRAM on the same retained VAS/channel/object/route, and attempts one
 never writes the GPFIFO ring, USERD PUT or the doorbell, and retains all
 backing through the final park.
 
-Preserve `[nvidia.compute.fresh_token]` records for the initial state, the
-exact 28-byte prepared RM request body, the returned RM body and result, and
-the immediate post-RPC CHRAM and USERD sample. The transport validates its
+Preserve the `[nvidia.compute.fresh_token]` owner and initial state records,
+the exact 28-byte prepared RM request, the returned RM body and separate
+`token_result`, and the immediate post-RPC CHRAM and USERD sample.
+Both direct serial and Spindle receive the same bounded rows. For each
+body, `token_body` gives the byte count, row count and completeness.
+Reconstruct `token_body_row` records in contiguous offset order and verify
+the SHA-256 in `token_body_sha`. The digest also distinguishes a complete
+empty RM body from a missing one. The transport validates its
 own envelope and can return an error without exposing an RM body. The
 diagnostic records the observed body length and omits bytes for bodies
 larger than the bounded 28-byte capture. A prepared request marker alone
 does not prove enqueue. A correlated status-zero reply provides the raw
 token, and the separately logged PF candidate uses the reserved runlist
-and CHID. Zero is preserved as zero. A conflicting nonzero token, changed
-queue state, malformed reply, timeout or fault parks the epoch.
+and CHID. The runlist bound follows PF doorbell bits 22:16. Zero is
+preserved as zero. A conflicting nonzero token emits `phase=token_conflict`
+after the successful RPC result and parks the epoch. Changed queue state,
+malformed reply, timeout and faults also park the epoch.
+[NVIDIA GA100 PF doorbell register](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/inc/swref/published/ampere/ga100/dev_ctrl.h#L24-L25)
 
 Require the same child identity, exact 28-byte correlated RM reply, token
 zero or equal to the PF candidate, enabled idle CHRAM and GET=PUT=0 in both
