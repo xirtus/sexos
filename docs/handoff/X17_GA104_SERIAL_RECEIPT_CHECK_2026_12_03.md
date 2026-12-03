@@ -1,0 +1,56 @@
+# x17 GA104 serial receipt check
+
+Use the [host checker](../../scripts/x17_ga104_serial_receipt.py) on
+unfiltered serial from separate x17 boots of signed v179 (fresh VAS),
+v182 (C56F allocation only), and v181 (golden promotion and C797
+initialization), in that order. Keep each boot's original serial file,
+its corresponding signed release bundle and the independent record of
+which image booted. Python 3.11 or later is required.
+
+```sh
+python3 scripts/x17_ga104_serial_receipt.py \
+  --v179 /path/to/v179/sexos-boot.img /path/to/v179.serial \
+  --v182 /path/to/v182/sexos-boot.img /path/to/v182.serial \
+  --v181 /path/to/v181/sexos-boot.img /path/to/v181.serial \
+  > /path/to/ga104-receipt-result.json
+```
+
+For an incremental check, supply only the available prefix of that chain.
+Exit 0 means every supplied stage passed. `complete_chain` is true only
+when all three passed. Exit 1 returns a JSON stop reason and stops the
+dependent stages. Successful stages report the image and original serial
+SHA-256 values, the terminal line, and the raw control-body hashes.
+Verification reads the image and serial files without modifying them.
+
+The checker pins the signed image digests and joins the ordered serial
+records within each boot. It requires the source's first-epoch x17
+identity, a single native GA104 GSP ready record, clean VT-d checkpoints
+on the same domain, the complete echoed reserved-PDE request and reply,
+and matching before/after root bytes. The PD1 slot is reported as the
+observed value. Zero can pass. v182 and v181 also require the correlated
+C56F allocation telemetry and approved changed-word offsets. v182
+requires its allocation-only park record. v181 requires the full 560-byte
+promotion parameter capture with the matching client, channel and entry
+count, a correlated promotion receipt and a C797 initialization/FREE
+receipt.
+
+The parser flags missing or truncated records, wrong image or epoch, RM
+status 31, GSP failures and VT-d faults separately. It keeps scheduling
+and the installed RAMIN/PDB unverified. v181's `scheduled=0` is the
+historical marker for the path with zero explicit schedule RPCs.
+A positive scheduling or PDB assertion on a fresh diagnostic record is
+a stop. A coherent sequence does not qualify a new GPU epoch, channel
+execution, or DMA retirement.
+
+The pinned image digest checks the supplied file. It does not attest
+which image the target actually booted or cryptographically link a raw
+log to that file. Use the signed release verifier and the independent
+boot/load custody record for that linkage. The 132-page checks rely on
+the driver's verification receipts. The serial carries root slices and
+the control bodies, with no full table-page dump. A stopped or
+truncated capture cannot fill in unobserved records.
+
+The test suite includes synthetic complete and negative cases and the
+archived v159 status-31 witness. The staged v179/v182/v181 QEMU fallback
+logs have no native GA104 receipt and stop as incomplete. A complete
+native pass from any of the three signed images remains pending.
