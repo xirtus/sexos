@@ -1,0 +1,22 @@
+bind = SUPER, RETURN, exec, ghostty
+bind = SUPER, Q, killactive,
+windowrulev2 = float, class:^(pavucontrol)$
+[colors.primary]
+background = '#1e1e2e'
+foreground = '#cdd6f4'
+<DT><A HREF="https://sexos.dev/docs">SexOS Docs</A>
+[user]
+	name = Ada
+	email = ada@sexos.dev
+[init]
+	defaultBranch = main
+[alias]
+	st = status -sb
+Host prod
+  HostName 10.0.0.5
+  User deploy
+  Port 2222
+  IdentityFile ~/.ssh/id_ed25519
+-----BEGIN OPENSSH PRIVATE KEY-----
+SECRET
+-----END OPENSSH PRIVATE KEY-----
