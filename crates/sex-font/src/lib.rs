@@ -7,13 +7,14 @@
 //! font is bytes, a glyph is a function of those bytes and a size.
 #![no_std]
 
-// Only the OpenType inspector allocates; glyph rendering stays allocation-free so
-// servers without an allocator (sexdisplay) can keep linking this crate.
-#[cfg(feature = "inspect")]
+// Core outline rasterization, fixed-arena cache, and shared font pool stay
+// allocation-free; `glyph_atlas`, `shaper_fast`, and `inspect` use `alloc`.
 extern crate alloc;
 
 pub mod cache;
 pub mod fallback;
+#[forbid(unsafe_code)]
+pub mod glyph_atlas;
 #[cfg(feature = "inspect")]
 #[forbid(unsafe_code)]
 pub mod inspect;
@@ -23,14 +24,21 @@ mod gamma_tables;
 pub mod pool_client;
 pub mod raster;
 #[forbid(unsafe_code)]
+pub mod shaper_fast;
+#[forbid(unsafe_code)]
 pub mod shared_pool;
 
+pub use glyph_atlas::{AtlasError, AtlasKey, AtlasRegion, AtlasTelemetry, GlyphAtlas};
 #[cfg(feature = "inspect")]
 pub use inspect::{
     font_collection_count, inspect_font, FontClass, FontMetadata, Panose, ScriptRange,
     UnicodeCoverage,
 };
 pub use pool_client::{FontPoolClient, PoolStats, ResolveSource, ResolvedFace};
+pub use shaper_fast::{
+    AsciiGlyphMetric, KernTable, LigatureRule, LineMetrics, ShapedGlyph, ShaperFast, WrapMode,
+    WrappedText,
+};
 pub use shared_pool::{
     family_hash, fnv1a_64, pack_pool, required_pool_size, FontEntry, FontEntryIter, FontSpec,
     PoolError, PoolHeader, SharedFontPool, FAMILY_GEIST_MONO, FAMILY_GEIST_SANS,
