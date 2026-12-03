@@ -26,6 +26,7 @@ mod encode_proof;
 mod kodi;
 mod library;
 mod queue_sync;
+mod theater;
 mod thumb;
 
 use alloc::boxed::Box;
