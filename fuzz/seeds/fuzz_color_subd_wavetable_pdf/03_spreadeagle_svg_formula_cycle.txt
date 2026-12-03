@@ -1,0 +1,1 @@
+<script>alert(1)</script>=SUM(A1:B3)+IF(C1>0,"A1",B2)
