@@ -9,10 +9,13 @@ pub mod decor_lut;
 pub mod frame_pace;
 pub mod frame_pipeline;
 pub mod glass;
+pub mod hdr_gamut;
 pub mod monitors;
 pub mod scene_graph;
 pub mod simd_blit;
 pub mod spring;
+pub mod subpixel_text;
+pub mod vrr_pacer;
 pub mod wallpaper_cache;
 
 use sex_pdx::Rect;
