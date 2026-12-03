@@ -1,0 +1,34 @@
+name: GA104 NVK native x86 build
+
+on:
+  pull_request:
+    branches: [master, codex/ga104-compute-graphics-integration]
+    paths:
+      - .github/workflows/ga104-nvk-native-x86.yml
+      - scripts/ga104_nvk_native_x86_build.sh
+      - docs/handoff/data/x17_r535_ventoy_gr/nvk_producer/**
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build combined Mesa capture patch in native Void x86-64
+        env:
+          GA104_LOG_DIR: ${{ runner.temp }}/ga104-nvk-build
+        run: bash scripts/ga104_nvk_native_x86_build.sh
+      - name: Publish bounded build receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ga104-nvk-native-x86-build
+          path: |
+            ${{ runner.temp }}/ga104-nvk-build/summary.txt
+            ${{ runner.temp }}/ga104-nvk-build/build.log.gz
+            ${{ runner.temp }}/ga104-nvk-build/libvulkan_nouveau.stripped.so
+          if-no-files-found: error
+          retention-days: 3
