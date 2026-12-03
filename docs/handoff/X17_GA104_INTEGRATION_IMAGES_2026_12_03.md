@@ -89,9 +89,12 @@ The runs exited at the configured timeout, status 124. See the
 
 ## Physical diagnostic gates
 
-- **v169 fresh golden VAS.** Capture all 132 owned VRAM pages before and after
-  `COPY_SERVER_RESERVED_PDES`, the correlated RM replies, the raw PD1 slot,
-  and clean VT-d counters. The diagnostic has no channel or doorbell.
+- **v169 fresh golden VAS.** Verify all 132 owned VRAM pages through PRAMIN
+  before and after `COPY_SERVER_RESERVED_PDES`; retain the decoded control
+  receipt, logged root bytes, raw PD1 slot, and clean VT-d counters. The
+  staged v169 image does not export every raw page or the raw RPC. Its
+  diagnostic has no channel, promotion request, or doorbell, so a pass proves
+  VAS handoff only and cannot explain the earlier promotion status 31.
 - **v170 CE2 same channel.** Capture two packets per CE2 channel, distinct
   fences, raw ring entries, `GP_GET=GP_PUT`, guard bytes and clean retirement.
 - **v171 survivor bracket.** Capture read-only HDA and old-DMA custody on both

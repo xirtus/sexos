@@ -12,7 +12,7 @@ use sex_gpu_nv::{
     gr_golden::{GoldenContext, GoldenPlan},
     gr_vm::{self, R535LocalImage},
     pramin,
-    r535_vas::{self, R535Vas},
+    r535_vas::{self, ControlTrace, R535Vas},
     rm::{Session, StaticInfo},
     rm_tree::{self, RmTree},
     Error,
@@ -104,8 +104,9 @@ pub(super) fn probe(
     // SAFETY: all context reservations, directory pages, and RM owners remain
     // pinned through the final park. The new GPU_NEW VAS has no host mappings
     // in the server interval, and no other caller can mutate this hierarchy.
+    let mut control_trace = ControlTrace::new();
     let staged = unsafe {
-        vas.stage_with_pre_control(session, bar0, &mut clock, |bar0| {
+        vas.stage_with_pre_control_trace(session, bar0, &mut clock, |bar0| {
             log!("{} phase=vas_alloc status=0 correlated=1", LABEL);
             image.verify_before_control(|address, page| read(bar0, &image, address, page))?;
             log!("{} phase=before_control pages_verified={} root={:#x} pd1_slot={} pd1_word={:#018x}",
@@ -113,8 +114,25 @@ pub(super) fn probe(
             log!("{} phase=before_control_root root={:#x} root_bytes={:02x?}",
                 LABEL, root.physical, root_bytes);
             Ok(())
-        })
+        }, Some(&mut control_trace))
     };
+    if let Some(request) = control_trace.request() {
+        log!("{} phase=control_raw side=request bytes={} rows={} complete=1",
+            LABEL, request.len(), request.len() / 16);
+        for (index, row) in request.chunks_exact(16).enumerate() {
+            log!("{} phase=control_raw_row side=request offset={:#04x} data={:02x?}",
+                LABEL, index * 16, row);
+        }
+    }
+    log!("{} phase=control_raw side=reply bytes={:?} complete={}", LABEL,
+        control_trace.reply_len(),
+        (control_trace.reply_len() == Some(sex_gpu_nv::reserved_pdes::FRAME_BYTES)) as u8);
+    if let Some(reply) = control_trace.reply() {
+        for (index, row) in reply.chunks(16).enumerate() {
+            log!("{} phase=control_raw_row side=reply offset={:#04x} data={:02x?}",
+                LABEL, index * 16, row);
+        }
+    }
     log!(
         "{} phase=vas_stage state={:?} reply={:?}",
         LABEL,

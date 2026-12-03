@@ -16,6 +16,34 @@ pub const VAS_HANDLE: u32 = 0x90f1_0000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase { New, AllocationAttempted, Allocated, ControlAttempted, Ready }
 
+/// Bounded raw control exchange for an offline R535 byte comparison. The
+/// request survives a timeout; a malformed/oversized reply is reported with
+/// its original length and is never presented as a complete capture.
+pub struct ControlTrace {
+    request: [u8; reserved_pdes::FRAME_BYTES],
+    reply: [u8; reserved_pdes::FRAME_BYTES],
+    attempted: bool,
+    reply_len: Option<usize>,
+}
+
+impl ControlTrace {
+    pub const fn new() -> Self {
+        Self { request: [0; reserved_pdes::FRAME_BYTES],
+            reply: [0; reserved_pdes::FRAME_BYTES], attempted: false, reply_len: None }
+    }
+
+    pub fn request(&self) -> Option<&[u8; reserved_pdes::FRAME_BYTES]> {
+        self.attempted.then_some(&self.request)
+    }
+
+    pub fn reply(&self) -> Option<&[u8]> {
+        self.reply_len.filter(|len| *len <= self.reply.len())
+            .map(|len| &self.reply[..len])
+    }
+
+    pub fn reply_len(&self) -> Option<usize> { self.reply_len }
+}
+
 /// A level descriptor tied to an actual retained host VRAM reservation.
 /// The reservation's `DisplayVram` owner must also remain alive in this epoch.
 #[derive(Clone, Copy)]
@@ -156,6 +184,20 @@ impl<'a> R535Vas<'a> {
         &mut self, session: &mut Session<'_, '_>, mmio: &mut M,
         clock: &mut impl Clock, verify: impl FnOnce(&mut M) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        unsafe { self.stage_with_pre_control_trace(session, mmio, clock, verify, None) }
+    }
+
+    /// Variant that retains the raw request and reply for a bounded serial
+    /// dump after the call. The trace must stay with the VAS owner until the
+    /// caller has recorded it; it is never a completion or retirement proof.
+    ///
+    /// # Safety
+    /// The same requirements as [Self::stage] apply.
+    pub unsafe fn stage_with_pre_control_trace<M: Mmio>(
+        &mut self, session: &mut Session<'_, '_>, mmio: &mut M,
+        clock: &mut impl Clock, verify: impl FnOnce(&mut M) -> Result<(), Error>,
+        mut trace: Option<&mut ControlTrace>,
+    ) -> Result<(), Error> {
         if session.first_fault().is_some() {
             return Err(Error::Gsp("GSP fault before reserved PDE VAS stage"));
         }
@@ -173,7 +215,17 @@ impl<'a> R535Vas<'a> {
             }
             Step::Verify => verify.take().unwrap()(mmio),
             Step::Control => {
+                if let Some(trace) = trace.as_deref_mut() {
+                    trace.request.copy_from_slice(frame.bytes());
+                    trace.attempted = true;
+                }
                 let reply = session.call(mmio, clock, rm::FN_GSP_RM_CONTROL, frame.bytes())?;
+                if let Some(trace) = trace.as_deref_mut() {
+                    trace.reply_len = Some(reply.len());
+                    if reply.len() <= trace.reply.len() {
+                        trace.reply[..reply.len()].copy_from_slice(reply);
+                    }
+                }
                 frame.parse_reply(reply)?;
                 if session.poll_events(mmio, clock, 16)? == 16
                     || session.first_fault().is_some() {
@@ -206,6 +258,22 @@ fn run_steps(phase: &mut Phase, mut call: impl FnMut(Step) -> Result<(), Error>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_control_trace_never_exposes_incomplete_reply() {
+        let mut trace = ControlTrace::new();
+        assert!(trace.request().is_none());
+        assert!(trace.reply().is_none());
+        trace.attempted = true;
+        trace.request[0] = 0xa5;
+        assert_eq!(trace.request().unwrap()[0], 0xa5);
+        trace.reply_len = Some(reserved_pdes::FRAME_BYTES + 1);
+        assert!(trace.reply().is_none());
+        assert_eq!(trace.reply_len(), Some(reserved_pdes::FRAME_BYTES + 1));
+        trace.reply_len = Some(reserved_pdes::FRAME_BYTES);
+        trace.reply[0] = 0x5a;
+        assert_eq!(trace.reply().unwrap()[0], 0x5a);
+    }
 
     #[test]
     fn allocation_uncertainty_blocks_control_and_retry() {
