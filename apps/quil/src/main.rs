@@ -124,13 +124,19 @@ fn write_buffer(buf: &Buffer, path: &[u8]) -> Result<(usize, u64), u8> {
 
 struct Painter {
     px: &'static mut [u32],
-    font: sex_font::Font<'static>,
+    font: Option<sex_font::Font<'static>>,
     acc: Vec<i32>,
     glyphs: BTreeMap<u32, Vec<u8>>,
     w: usize,
     h: usize,
 }
 impl Painter {
+    #[allow(dead_code)]
+    fn bind_font_pool(&mut self, pool_bytes: &'static [u8]) {
+        let client = sex_font::FontPoolClient::try_bind_bytes(Some(pool_bytes));
+        self.font = client.resolve_font_pool_only("Geist Mono", sex_font::Weight::Regular, false);
+        self.glyphs.clear();
+    }
     fn rect(&mut self, x: usize, y: usize, w: usize, h: usize, c: u32) {
         let p = &mut *self.px;
         if self.w * self.h > p.len() { return; }
@@ -146,7 +152,9 @@ impl Painter {
         if !self.glyphs.contains_key(&scalar) {
             let mut cover = vec![0u8; CELL_W * CELL_H];
             self.acc.fill(0);
-            let ok = sex_font::draw_cell(&self.font, scalar, CELL_W, CELL_H, &mut self.acc, &mut cover);
+            let ok = self.font.as_ref().is_some_and(|font| {
+                sex_font::draw_cell(font, scalar, CELL_W, CELL_H, &mut self.acc, &mut cover)
+            });
             if !ok { cover.fill(0); for y in 3..CELL_H - 3 { cover[y * CELL_W + 1] = 160; cover[y * CELL_W + CELL_W - 2] = 160; } }
             if self.glyphs.len() > 4096 { self.glyphs.clear(); }
             self.glyphs.insert(scalar, cover);
@@ -1070,7 +1078,8 @@ fn display_cols(line: &[u8]) -> usize {
 extern "C" fn main() -> ! {
     let mut window = Window::open();
     window.title(b"Quil");
-    let font = sex_font::Font::new(sex_font::GEIST_MONO).unwrap_or_else(|| sex_pdx::task_finish(4));
+    let font_pool = sex_font::FontPoolClient::unmapped();
+    let font = font_pool.resolve_font_pool_only("Geist Mono", sex_font::Weight::Regular, false);
     let (w, h) = window.size();
     let p = Painter { px: window.pixels(), font, acc: vec![0; sex_font::raster::scratch_len(CELL_W, CELL_H)], glyphs: BTreeMap::new(), w, h };
     let mut app = App {
