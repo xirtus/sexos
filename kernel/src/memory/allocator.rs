@@ -261,14 +261,3 @@ pub fn init_heap(
 
     Ok(())
 }
-
-/// SERIAL_DIET_V1: budgeted memlend map trace (called from syscall 50 path).
-/// len == 0 => begin marker with cap_slot; len > 0 => ok marker with va/len.
-pub fn diet_memlend_log(a: u64, len: u64) {
-    if !alloc_log() { return; }
-    if len == 0 {
-        crate::serial_println!("[kernel.memlend.map.begin] cap_slot={}", a);
-    } else {
-        crate::serial_println!("[kernel.memlend.map.ok] va={:#x} len={}", a, len);
-    }
-}

@@ -381,6 +381,33 @@ pub fn report_latency() {
         serial_println!("[sched.latency] class={} wakes={} avg_cycles={} max_cycles={} preemptions={} hist={:?}",
             ["interactive", "normal"][class], n, total.load(Ordering::Relaxed) / n, worst.load(Ordering::Relaxed), PREEMPTIONS.load(Ordering::Relaxed), hist);
     }
+    let mut loads = [balance::CoreLoad::IDLE; 128];
+    let snap = core_loads(&mut loads);
+    if snap.len() > 1 {
+        let total: u32 = snap.iter().map(|c| c.runnable as u32).sum();
+        let dl_cores: u32 = snap.iter().map(|c| c.has_deadline as u32).sum();
+        serial_println!("[sched.balance] cores={} runnable={} dl_cores={} wake0={} victim0={:?}",
+            snap.len(), total, dl_cores, balance::pick_wake_core(0, snap), balance::pick_steal_victim(0, snap));
+    }
+}
+
+/// Fills `out` with per-core load snapshots for the currently online cores.
+pub fn core_loads<'a>(out: &'a mut [balance::CoreLoad]) -> &'a [balance::CoreLoad] {
+    let n = (crate::smp::ONLINE.load(Ordering::Acquire) as usize).min(SCHEDULERS.len()).min(out.len());
+    for (i, slot) in out[..n].iter_mut().enumerate() { *slot = SCHEDULERS[i].core_load(); }
+    &out[..n]
+}
+
+/// Recommends a wake target core for `home` from live per-core load snapshots.
+pub fn pick_wake_core(home: u32) -> u32 {
+    let mut loads = [balance::CoreLoad::IDLE; 128];
+    balance::pick_wake_core(home as usize, core_loads(&mut loads)) as u32
+}
+
+/// Recommends a steal victim core for idle core `me` from live per-core load snapshots.
+pub fn pick_steal_victim(me: u32) -> Option<u32> {
+    let mut loads = [balance::CoreLoad::IDLE; 128];
+    balance::pick_steal_victim(me as usize, core_loads(&mut loads)).map(|c| c as u32)
 }
 
 pub struct Scheduler {
@@ -761,6 +788,10 @@ impl Scheduler {
         let depth = |bottom: &core::sync::atomic::AtomicUsize, top: &core::sync::atomic::AtomicUsize| bottom.load(Ordering::Acquire).wrapping_sub(top.load(Ordering::Acquire));
         depth(&self.runqueue.bottom, &self.runqueue.top) + depth(&self.urgent.bottom, &self.urgent.top)
             + !self.handoff.load(Ordering::Relaxed).is_null() as usize + !self.current_task.load(Ordering::Relaxed).is_null() as usize
+    }
+    /// Snapshot of this core's scheduling load for `balance` decisions and telemetry.
+    pub fn core_load(&self) -> balance::CoreLoad {
+        balance::CoreLoad::new(self.load().min(u16::MAX as usize) as u16, !self.deadline.is_empty() || self.budget.running(), self.core_id < 2)
     }
     fn running_normal(&self) -> bool {
         let current = self.current_task.load(Ordering::Acquire);

@@ -1,88 +1,58 @@
 use acpi::{AcpiTables, PhysicalMapping, Handler};
 use acpi::platform::interrupt::InterruptModel;
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use x86_64::VirtAddr;
-use crate::serial_println;
+use crate::{apic_timer, serial_println};
 use alloc::vec::Vec;
 use spin::Mutex;
 use lazy_static::lazy_static;
 
 #[derive(Clone, Copy)]
-pub struct SexAcpiHandler {
-    pub physical_memory_offset: VirtAddr,
-}
+pub struct SexAcpiHandler { pub physical_memory_offset: VirtAddr }
 
 impl Handler for SexAcpiHandler {
     unsafe fn map_physical_region<T>(&self, physical_address: usize, size: usize) -> PhysicalMapping<Self, T> {
         let virt_addr = self.physical_memory_offset + physical_address as u64;
         PhysicalMapping {
-            physical_start: physical_address,
-            virtual_start: NonNull::new(virt_addr.as_mut_ptr()).unwrap(),
-            region_length: size,
-            mapped_length: size,
-            handler: self.clone(),
+            physical_start: physical_address, virtual_start: NonNull::new(virt_addr.as_mut_ptr()).unwrap(),
+            region_length: size, mapped_length: size, handler: *self,
         }
     }
-
-    fn unmap_physical_region<T>(_mapping: &PhysicalMapping<Self, T>) {
-        // No-op
-    }
-
+    fn unmap_physical_region<T>(_: &PhysicalMapping<Self, T>) {}
     fn read_u8(&self, _: usize) -> u8 { 0 }
     fn read_u16(&self, _: usize) -> u16 { 0 }
     fn read_u32(&self, _: usize) -> u32 { 0 }
     fn read_u64(&self, _: usize) -> u64 { 0 }
-    fn write_u8(&self, _: usize, _: u8) { /* no-op */ }
-    fn write_u16(&self, _: usize, _: u16) { /* no-op */ }
-    fn write_u32(&self, _: usize, _: u32) { /* no-op */ }
-    fn write_u64(&self, _: usize, _: u64) { /* no-op */ }
+    fn write_u8(&self, _: usize, _: u8) {}
+    fn write_u16(&self, _: usize, _: u16) {}
+    fn write_u32(&self, _: usize, _: u32) {}
+    fn write_u64(&self, _: usize, _: u64) {}
     fn read_io_u8(&self, _: u16) -> u8 { 0xFF }
     fn read_io_u16(&self, _: u16) -> u16 { 0xFFFF }
     fn read_io_u32(&self, _: u16) -> u32 { 0xFFFF_FFFF }
-    fn write_io_u8(&self, _: u16, _: u8) { /* no-op */ }
-    fn write_io_u16(&self, _: u16, _: u16) { /* no-op */ }
-    fn write_io_u32(&self, _: u16, _: u32) { /* no-op */ }
+    fn write_io_u8(&self, _: u16, _: u8) {}
+    fn write_io_u16(&self, _: u16, _: u16) {}
+    fn write_io_u32(&self, _: u16, _: u32) {}
     fn read_pci_u8(&self, _: acpi::PciAddress, _: u16) -> u8 { 0xFF }
     fn read_pci_u16(&self, _: acpi::PciAddress, _: u16) -> u16 { 0xFFFF }
     fn read_pci_u32(&self, _: acpi::PciAddress, _: u16) -> u32 { 0xFFFF_FFFF }
-    fn write_pci_u8(&self, _: acpi::PciAddress, _: u16, _: u8) { /* no-op */ }
-    fn write_pci_u16(&self, _: acpi::PciAddress, _: u16, _: u16) { /* no-op */ }
-    fn write_pci_u32(&self, _: acpi::PciAddress, _: u16, _: u32) { /* no-op */ }
+    fn write_pci_u8(&self, _: acpi::PciAddress, _: u16, _: u8) {}
+    fn write_pci_u16(&self, _: acpi::PciAddress, _: u16, _: u16) {}
+    fn write_pci_u32(&self, _: acpi::PciAddress, _: u16, _: u32) {}
     fn nanos_since_boot(&self) -> u64 { 0 }
-    fn stall(&self, _: u64) { /* no-op */ }
-    fn sleep(&self, _: u64) { /* no-op */ }
+    fn stall(&self, _: u64) {}
+    fn sleep(&self, _: u64) {}
     fn create_mutex(&self) -> acpi::Handle { acpi::Handle(0) }
     fn acquire(&self, _: acpi::Handle, _: u16) -> Result<(), acpi::aml::AmlError> { Ok(()) }
-    fn release(&self, _: acpi::Handle) { /* no-op */ }
+    fn release(&self, _: acpi::Handle) {}
 }
 
-pub struct ProcessorInfo {
-    pub id: u32,
-    pub local_apic_id: u8,
-    pub is_bsp: bool,
-}
-
-pub struct IoApicInfo {
-    pub id: u8,
-    pub address: u32,
-    pub global_system_interrupt_base: u32,
-}
-
-pub struct SexPciRegion {
-    pub segment: u16,
-    pub bus_start: u8,
-    pub bus_end: u8,
-    pub phys_addr: usize,
-}
-
-/// Stored MADT Interrupt Source Override entry for IOAPIC polarity/trigger correction.
+pub struct ProcessorInfo { pub id: u32, pub local_apic_id: u8, pub is_bsp: bool }
+pub struct IoApicInfo { pub id: u8, pub address: u32, pub global_system_interrupt_base: u32 }
+pub struct SexPciRegion { pub segment: u16, pub bus_start: u8, pub bus_end: u8, pub phys_addr: usize }
 #[derive(Clone, Copy)]
-pub struct IsoOverride {
-    pub isa_source: u8,
-    pub gsi: u32,
-    pub active_low: bool,
-    pub level_triggered: bool,
-}
+pub struct IsoOverride { pub isa_source: u8, pub gsi: u32, pub active_low: bool, pub level_triggered: bool }
 
 lazy_static! {
     pub static ref PROCESSORS: Mutex<Vec<ProcessorInfo>> = Mutex::new(Vec::new());
@@ -92,63 +62,42 @@ lazy_static! {
     pub static ref ISO_OVERRIDES: Mutex<[Option<IsoOverride>; 256]> = Mutex::new([None; 256]);
 }
 
-pub static LAPIC_ADDR: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-static X2APIC_ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-static TSC_DEADLINE_ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-static TSC_PER_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-static CORE_DEADLINE: [core::sync::atomic::AtomicU64; 256] = [const { core::sync::atomic::AtomicU64::new(0) }; 256];
+pub static LAPIC_ADDR: AtomicU64 = AtomicU64::new(0);
+static X2APIC_ENABLED: AtomicBool = AtomicBool::new(false);
+static TSC_DEADLINE_ENABLED: AtomicBool = AtomicBool::new(false);
+static TSC_PER_US: AtomicU64 = AtomicU64::new(0);
+static CORE_DEADLINE: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
 
-#[inline] pub fn is_x2apic() -> bool { X2APIC_ENABLED.load(core::sync::atomic::Ordering::Acquire) }
-#[inline] pub fn is_tsc_deadline() -> bool { TSC_DEADLINE_ENABLED.load(core::sync::atomic::Ordering::Acquire) }
-
-#[inline]
-unsafe fn rdmsr(msr: u32) -> u64 { x86_64::registers::model_specific::Msr::new(msr).read() }
-#[inline]
-unsafe fn wrmsr(msr: u32, val: u64) { x86_64::registers::model_specific::Msr::new(msr).write(val); }
-
-#[inline]
-fn core_slot() -> usize {
-    crate::core_local::CoreLocal::try_get().map_or(0, |c| (c.core_id as usize) % 256)
-}
+#[inline] pub fn is_x2apic() -> bool { X2APIC_ENABLED.load(Ordering::Acquire) }
+#[inline] pub fn is_tsc_deadline() -> bool { TSC_DEADLINE_ENABLED.load(Ordering::Acquire) }
+#[inline] unsafe fn rdmsr(msr: u32) -> u64 { x86_64::registers::model_specific::Msr::new(msr).read() }
+#[inline] unsafe fn wrmsr(msr: u32, val: u64) { x86_64::registers::model_specific::Msr::new(msr).write(val); }
+#[inline] fn core_slot() -> usize { crate::core_local::CoreLocal::try_get().map_or(0, |c| (c.core_id as usize) % 256) }
 
 unsafe fn enable_x2apic_on_core() {
-    let base = rdmsr(crate::apic_timer::IA32_APIC_BASE_MSR);
-    wrmsr(crate::apic_timer::IA32_APIC_BASE_MSR, crate::apic_timer::enable_x2apic_base(base));
+    let base = rdmsr(apic_timer::IA32_APIC_BASE_MSR);
+    wrmsr(apic_timer::IA32_APIC_BASE_MSR, apic_timer::enable_x2apic_base(base));
 }
 
 #[inline]
 unsafe fn read_lapic(mmio_off: isize, x2_msr: u32) -> u32 {
-    if is_x2apic() {
-        rdmsr(x2_msr) as u32
-    } else {
-        let lapic = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire) as *const u32;
-        lapic.offset(mmio_off).read_volatile()
-    }
+    if is_x2apic() { rdmsr(x2_msr) as u32 }
+    else { (LAPIC_ADDR.load(Ordering::Acquire) as *const u32).offset(mmio_off).read_volatile() }
 }
 
 #[inline]
 unsafe fn write_lapic(mmio_off: isize, x2_msr: u32, val: u32) {
-    if is_x2apic() {
-        wrmsr(x2_msr, val as u64);
-    } else {
-        let lapic = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire) as *mut u32;
-        lapic.offset(mmio_off).write_volatile(val);
-    }
+    if is_x2apic() { wrmsr(x2_msr, val as u64); }
+    else { (LAPIC_ADDR.load(Ordering::Acquire) as *mut u32).offset(mmio_off).write_volatile(val); }
 }
 
 /// Fast End-Of-Interrupt: single MSR write in x2APIC mode, MMIO in xAPIC, PIC fallback.
 #[inline]
 pub unsafe fn send_eoi() {
-    if is_x2apic() {
-        wrmsr(crate::apic_timer::X2APIC_EOI, 0);
-        return;
-    }
-    let lapic_vaddr = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire);
-    if lapic_vaddr != 0 {
-        (lapic_vaddr as *mut u32).offset(0x0B0 / 4).write_volatile(0);
-    } else {
-        core::arch::asm!("mov al, 0x20", "out 0x20, al", "out 0xa0, al");
-    }
+    if is_x2apic() { wrmsr(apic_timer::X2APIC_EOI, 0); return; }
+    let lapic_vaddr = LAPIC_ADDR.load(Ordering::Acquire);
+    if lapic_vaddr != 0 { (lapic_vaddr as *mut u32).offset(0x0B0 / 4).write_volatile(0); }
+    else { core::arch::asm!("mov al, 0x20", "out 0x20, al", "out 0xa0, al"); }
 }
 
 pub fn init_apic(rsdp_addr: u64, physical_memory_offset: VirtAddr) {
@@ -305,36 +254,26 @@ pub unsafe fn map_irq(irq: u8, vector: u8, dest_lapic_id: u8, physical_memory_of
         gsi, io_apic.id, vector, dest_lapic_id, low_val);
 }
 
-pub unsafe fn send_ipi(lapic_id: u8, vector: u8, delivery_mode: u32) {
-    let cmd = (delivery_mode << 8) | (vector as u32);
+unsafe fn write_icr(dest: Option<u32>, cmd: u32, bounded: bool) {
     if is_x2apic() {
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-        wrmsr(crate::apic_timer::X2APIC_ICR, crate::apic_timer::x2apic_icr(lapic_id as u32, cmd));
+        core::sync::atomic::fence(Ordering::SeqCst);
+        wrmsr(apic_timer::X2APIC_ICR, apic_timer::x2apic_icr(dest.unwrap_or(0), cmd));
         return;
     }
-    let lapic_vaddr = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire);
-    if lapic_vaddr == 0 { return; }
-    let lapic_ptr = lapic_vaddr as *mut u32;
-    let icr_high = lapic_ptr.offset(0x310 / 4);
-    let icr_low = lapic_ptr.offset(0x300 / 4);
-    while (icr_low.read_volatile() & (1 << 12)) != 0 {}
-    icr_high.write_volatile((lapic_id as u32) << 24);
-    icr_low.write_volatile(cmd);
+    let lapic = LAPIC_ADDR.load(Ordering::Acquire) as *mut u32;
+    if lapic.is_null() { return; }
+    let mut spins = 0u32;
+    while lapic.offset(0x300 / 4).read_volatile() & (1 << 12) != 0 {
+        if bounded && spins >= 1_000_000 { break; }
+        spins += 1;
+        core::hint::spin_loop();
+    }
+    if let Some(id) = dest { lapic.offset(0x310 / 4).write_volatile(id << 24); }
+    lapic.offset(0x300 / 4).write_volatile(cmd);
 }
 
-pub unsafe fn broadcast_sipi(vector: u8) {
-    let cmd = (0b11 << 18) | (0b110 << 8) | (vector as u32);
-    if is_x2apic() {
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-        wrmsr(crate::apic_timer::X2APIC_ICR, crate::apic_timer::x2apic_icr(0, cmd));
-        return;
-    }
-    let lapic_vaddr = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire);
-    if lapic_vaddr == 0 { return; }
-    let lapic_ptr = lapic_vaddr as *mut u32;
-    let icr_low = lapic_ptr.offset(0x300 / 4);
-    while (icr_low.read_volatile() & (1 << 12)) != 0 {}
-    icr_low.write_volatile(cmd);
+pub unsafe fn send_ipi(lapic_id: u8, vector: u8, delivery_mode: u32) {
+    write_icr(Some(lapic_id as u32), (delivery_mode << 8) | (vector as u32), false);
 }
 
 /// Initializes the LAPIC timer for pre-emptive scheduling (Vector 0x20): one tick a
@@ -598,47 +537,17 @@ pub fn local_id() -> u32 {
 }
 /// Fixed delivery to every core but this one.
 pub fn send_to_others(vector: u8) {
-    let cmd = (0b11 << 18) | (1 << 14) | vector as u32;
-    if is_x2apic() {
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-        unsafe { wrmsr(crate::apic_timer::X2APIC_ICR, crate::apic_timer::x2apic_icr(0, cmd)); }
-        return;
-    }
-    let lapic = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire) as *mut u32;
-    unsafe {
-        while lapic.offset(0x300 / 4).read_volatile() & (1 << 12) != 0 { core::hint::spin_loop(); }
-        lapic.offset(0x300 / 4).write_volatile(cmd);
-    }
+    unsafe { write_icr(None, (0b11 << 18) | (1 << 14) | vector as u32, false); }
 }
 /// An NMI to every core but this one: the machine is stopping, and they halt in the NMI
 /// handler. Masked interrupts do not hold an NMI back.
 pub fn stop_others() {
-    let cmd = (0b11 << 18) | (1 << 14) | (0b100 << 8);
-    if is_x2apic() {
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-        unsafe { wrmsr(crate::apic_timer::X2APIC_ICR, crate::apic_timer::x2apic_icr(0, cmd)); }
-        return;
-    }
-    let lapic = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire) as *mut u32;
-    if lapic.is_null() { return; }
-    unsafe {
-        for _ in 0..1_000_000 { if lapic.offset(0x300 / 4).read_volatile() & (1 << 12) == 0 { break; } core::hint::spin_loop(); }
-        lapic.offset(0x300 / 4).write_volatile(cmd);
-    }
+    unsafe { write_icr(None, (0b11 << 18) | (1 << 14) | (0b100 << 8), true); }
 }
 /// Fixed delivery to one core. Core ids follow start order, so the table maps them.
 pub fn send_to_core(core: u32, vector: u8) {
     let Some(id) = crate::smp::local_apic_of(core) else { return };
     let cmd = (1 << 14) | vector as u32;
-    if is_x2apic() {
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-        unsafe { wrmsr(crate::apic_timer::X2APIC_ICR, crate::apic_timer::x2apic_icr(id, cmd)); }
-        return;
-    }
-    let lapic = LAPIC_ADDR.load(core::sync::atomic::Ordering::Acquire) as *mut u32;
-    x86_64::instructions::interrupts::without_interrupts(|| unsafe {
-        while lapic.offset(0x300 / 4).read_volatile() & (1 << 12) != 0 { core::hint::spin_loop(); }
-        lapic.offset(0x310 / 4).write_volatile(id << 24);
-        lapic.offset(0x300 / 4).write_volatile(cmd);
-    });
+    if is_x2apic() { unsafe { write_icr(Some(id), cmd, false); } return; }
+    x86_64::instructions::interrupts::without_interrupts(|| unsafe { write_icr(Some(id), cmd, false); });
 }

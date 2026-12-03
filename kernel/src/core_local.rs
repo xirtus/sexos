@@ -141,15 +141,3 @@ impl CoreLocal {
         unsafe { &*ptr }
     }
 }
-
-pub fn get_pd() -> u32 {
-    crate::core_local::CoreLocal::get().current_pd()
-}
-
-pub fn validate_core_state() {
-    let core = crate::core_local::CoreLocal::get();
-    let ptr = core.current_pd_ptr.load(Ordering::Acquire);
-    assert!(!ptr.is_null(), "CORELOCAL_PTR_NULL");
-    let expected_pkru = unsafe { (*ptr).current_pkru_mask.load(Ordering::Acquire) };
-    assert_eq!(expected_pkru, unsafe { crate::pku::rdpkru() }, "CORELOCAL_PKU_DESYNC");
-}

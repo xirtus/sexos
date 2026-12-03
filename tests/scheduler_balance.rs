@@ -181,3 +181,18 @@ fn scales_across_1_to_16_cores() {
         }
     }
 }
+
+#[test]
+fn live_scheduler_topology_keeps_service_cores_pinned_and_steals_from_program_cores() {
+    // Matches Scheduler::core_load() convention: cores 0..2 are pinned service/guest cores,
+    // while cores 2..n are movable program cores.
+    let loads = [
+        CoreLoad::new(4, false, true),  // core 0 (boot/services, pinned_only)
+        CoreLoad::new(3, true, true),   // core 1 (guest/services, pinned_only + deadline)
+        CoreLoad::IDLE,                 // core 2 (idle program core)
+        CoreLoad::new(3, false, false), // core 3 (overloaded program core)
+    ];
+    assert_eq!(pick_steal_victim(2, &loads), Some(3), "idle program core steals only from movable program core");
+    assert_eq!(pick_wake_core(0, &loads), 2, "busy service core wake spills to idle program core");
+    assert_eq!(pick_wake_core(2, &loads), 2, "idle program home stays cache-hot");
+}
