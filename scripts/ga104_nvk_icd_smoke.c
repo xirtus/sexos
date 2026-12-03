@@ -6,6 +6,7 @@
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
     if (argc != 2) {
         fprintf(stderr, "usage: %s /absolute/path/to/libvulkan_nouveau.so\n", argv[0]);
         return 2;
