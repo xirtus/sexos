@@ -2,14 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Unified Next-Wave Gate Runner for SexOS.
 
-Single-command stdlib-only CLI runner that executes all core SexOS Python
+Single-command stdlib-only CLI runner that executes all 14 core SexOS Python
 guardrail, proof, scoreboard, binary-budget, x17-proof, crash-recovery,
-readiness-audit, UI-naming, trend-tracker, and license/bridge test suites.
+readiness-audit, UI-naming, trend-tracker, license/bridge, and gate-runner
+self-verification test suites.
 
 Records per-suite pass/fail/skipped status, test count, and duration_ms,
 supports `--fast` (skipping slow ~30s proof suites when iterating) and
-`--suite` filtering, and emits optional JSON (`--json-out`) and Markdown
-(`--markdown-out`) reports.
+`--suite` filtering, and emits optional JSON (`--json-out`), Markdown
+(`--markdown-out`), and executive overview (`--exec-summary`) reports.
 """
 from __future__ import annotations
 
@@ -153,6 +154,14 @@ DEFAULT_SUITES: Tuple[GateSuite, ...] = (
         path="scripts/tests/test_license_and_bridge_guardrails.py",
         slow=False,
         description="SPDX license headers and Linux/compat bridge boundary guardrails.",
+    ),
+    GateSuite(
+        suite_id="gate-runner-self",
+        name="Unified Gate Runner Self-Tests",
+        category="assurance",
+        path="scripts/tests/test_run_next_wave_gates.py",
+        slow=False,
+        description="Self-verification of the 14-suite gate runner and executive summary generator.",
     ),
 )
 
@@ -622,6 +631,370 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _clean_md_cell(cell: str) -> str:
+    return cell.strip().replace("**", "").replace("`", "").strip()
+
+
+def parse_scoreboard_summary(scoreboard_text: str) -> Dict[str, Any]:
+    """Extract headline KVM coverage, Desktop UI budgets, SIMD speedups, and Climax TCG ratios."""
+    summary: Dict[str, Any] = {
+        "kvm_coverage": None,
+        "desktop_ui_budgets": None,
+        "climax_compute_tcg": None,
+        "climax_cache_tcg": None,
+        "desktop_ui_rows": [],
+    }
+    if not scoreboard_text:
+        return summary
+
+    kvm_match = re.search(r"KVM Coverage:\*\*\s*`([^`]+)`([^\n]*)", scoreboard_text)
+    if kvm_match:
+        summary["kvm_coverage"] = f"{kvm_match.group(1)}{kvm_match.group(2).strip() and ' ' + kvm_match.group(2).strip() or ''}".strip()
+
+    ui_match = re.search(r"Desktop UI & Interactive Budgets:\*\*\s*`([^`]+)`([^\n]*)", scoreboard_text)
+    if ui_match:
+        summary["desktop_ui_budgets"] = f"{ui_match.group(1)}{ui_match.group(2).strip() and ' ' + ui_match.group(2).strip() or ''}".strip()
+
+    comp_match = re.search(
+        r"\|\s*8\s*\|\s*Climax compute ratio[^|]*\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|\s*([^|]+?)\s*\|",
+        scoreboard_text,
+    )
+    if comp_match:
+        summary["climax_compute_tcg"] = _clean_md_cell(comp_match.group(1))
+
+    cache_match = re.search(
+        r"\|\s*8\s*\|\s*Climax cache/memory ratio[^|]*\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|\s*([^|]+?)\s*\|",
+        scoreboard_text,
+    )
+    if cache_match:
+        summary["climax_cache_tcg"] = _clean_md_cell(cache_match.group(1))
+
+    in_ui_section = False
+    for line in scoreboard_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("## Desktop UI & Interactive Responsiveness"):
+            in_ui_section = True
+            continue
+        if in_ui_section and (stripped.startswith("---") or stripped.startswith("## ")):
+            break
+        if in_ui_section and stripped.startswith("|"):
+            parts = [p.strip() for p in stripped.strip("|").split("|")]
+            if len(parts) >= 8 and parts[0] != "Component" and not parts[0].startswith(":---"):
+                notes = _clean_md_cell(parts[7])
+                speedup_match = re.search(r"(\d+(?:\.\d+)?x\s+vs\s+[^()]+)", notes)
+                summary["desktop_ui_rows"].append(
+                    {
+                        "component": _clean_md_cell(parts[0]),
+                        "metric": _clean_md_cell(parts[1]),
+                        "measured": _clean_md_cell(parts[4]),
+                        "budget": _clean_md_cell(parts[5]),
+                        "status": _clean_md_cell(parts[6]),
+                        "speedup": speedup_match.group(1).strip() if speedup_match else "",
+                        "notes": notes,
+                    }
+                )
+
+    return summary
+
+
+def parse_readiness_summary(readiness_text: str) -> Dict[str, Any]:
+    """Extract overall status, gate rollup counts, and area summaries from RELEASE_READINESS.md."""
+    summary: Dict[str, Any] = {
+        "overall_status": None,
+        "rollup": {},
+        "rollup_text": None,
+        "areas": [],
+    }
+    if not readiness_text:
+        return summary
+
+    status_match = re.search(r"Overall Status:\s*\*\*([A-Z]+)\*\*", readiness_text)
+    if status_match:
+        summary["overall_status"] = status_match.group(1)
+
+    rollup_match = re.search(r"Gate Rollup:\*\*\s*([^\n]+)", readiness_text)
+    if rollup_match:
+        raw_rollup = rollup_match.group(1).strip()
+        summary["rollup_text"] = raw_rollup
+        for label in ("GREEN", "WARN", "FAIL", "SKIPPED"):
+            cnt_match = re.search(rf"`(\d+)`\s*{label}", raw_rollup)
+            if cnt_match:
+                summary["rollup"][label.lower()] = int(cnt_match.group(1))
+
+    in_exec_table = False
+    for line in readiness_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("| Area | Status |"):
+            in_exec_table = True
+            continue
+        if in_exec_table:
+            if not stripped.startswith("|"):
+                break
+            parts = [p.strip() for p in stripped.strip("|").split("|")]
+            if len(parts) >= 3 and not parts[0].startswith(":---"):
+                summary["areas"].append(
+                    {
+                        "area": _clean_md_cell(parts[0]),
+                        "status": _clean_md_cell(parts[1]),
+                        "summary": _clean_md_cell(parts[2]),
+                    }
+                )
+
+    return summary
+
+
+def load_exec_summary_inputs(
+    root: Path,
+    *,
+    trends_path: Optional[Path] = None,
+    scoreboard_path: Optional[Path] = None,
+    readiness_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Read docs/perf/trends.json, SCOREBOARD.md, and RELEASE_READINESS.md for executive summary."""
+    t_path = trends_path if trends_path is not None else root / "docs" / "perf" / "trends.json"
+    s_path = scoreboard_path if scoreboard_path is not None else root / "docs" / "perf" / "SCOREBOARD.md"
+    r_path = readiness_path if readiness_path is not None else root / "docs" / "perf" / "RELEASE_READINESS.md"
+
+    trends_data: Dict[str, Any] = {}
+    if t_path.is_file():
+        try:
+            loaded = json.loads(t_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                trends_data = loaded
+        except (OSError, json.JSONDecodeError):
+            trends_data = {}
+
+    scoreboard_text = s_path.read_text(encoding="utf-8") if s_path.is_file() else ""
+    readiness_text = r_path.read_text(encoding="utf-8") if r_path.is_file() else ""
+
+    return {
+        "trends": trends_data,
+        "scoreboard": parse_scoreboard_summary(scoreboard_text),
+        "readiness": parse_readiness_summary(readiness_text),
+        "sources": {
+            "trends_json": t_path.is_file(),
+            "scoreboard_md": s_path.is_file(),
+            "readiness_md": r_path.is_file(),
+        },
+    }
+
+
+def _fmt_signed_int(delta: int) -> str:
+    return f"+{delta:,}" if delta > 0 else f"{delta:,}"
+
+
+def _fmt_pct_delta(base: float, latest: float) -> str:
+    if base == 0:
+        return "n/a"
+    pct = ((latest - base) / base) * 100.0
+    sign = "+" if pct > 0 else ""
+    return f"{sign}{pct:.1f}%"
+
+
+def render_executive_summary(
+    report: Mapping[str, Any],
+    inputs: Mapping[str, Any],
+) -> str:
+    """Render a concise executive Markdown overview from trends, scoreboard, readiness, and gate results."""
+    summary = report["summary"]
+    git_meta = report.get("git") or {}
+    branch = git_meta.get("branch") or "unknown"
+    head = git_meta.get("head") or "unknown"
+    overall_gate = str(report["overall_status"]).upper()
+    mode = str(report["mode"])
+    generated_at = str(report["generated_at"])
+
+    trends = inputs.get("trends") or {}
+    waves = trends.get("waves") if isinstance(trends.get("waves"), list) else []
+    baseline = waves[0] if waves else {}
+    latest = waves[-1] if waves else {}
+
+    scoreboard = inputs.get("scoreboard") or {}
+    readiness = inputs.get("readiness") or {}
+
+    base_label = str(baseline.get("label") or "Baseline")
+    latest_label = str(latest.get("label") or "Latest")
+    latest_rev = str(latest.get("git_rev") or head)
+    readiness_status = readiness.get("overall_status") or "UNKNOWN"
+
+    lines: List[str] = [
+        "# SexOS Multi-Wave Executive Summary",
+        "",
+        "> **Machine-generated by `scripts/run_next_wave_gates.py --exec-summary`.**",
+        "> Synthesizes [`docs/perf/trends.json`](./trends.json), [`docs/perf/SCOREBOARD.md`](./SCOREBOARD.md), "
+        "[`docs/perf/RELEASE_READINESS.md`](./RELEASE_READINESS.md), and the live 14-suite gate run.",
+        "",
+        f"- **Progression:** `{base_label}` -> **{latest_label}** (`{len(waves)}` tracked snapshots, latest `@ {latest_rev}`)",
+        f"- **Unified Gate Status:** **{overall_gate}** (`{mode}` mode: `{summary['passed_suites']}/{summary['executed_suites']}` executed suites passed, `{summary['skipped_suites']}` skipped, `{summary['missing_suites']}` missing, `{summary['total_suites']}` total; `{summary['passed_tests']}/{summary['total_tests']}` tests in `{summary['duration_ms']:.1f} ms`)",
+        f"- **Release Readiness:** **{readiness_status}**"
+        + (f" ({readiness['rollup_text']})" if readiness.get("rollup_text") else ""),
+        f"- **Git / Generated:** `{branch}` @ `{head}` (`{generated_at}`)",
+        "",
+        f"## Key Improvements ({base_label} -> {latest_label})",
+        "",
+        "| Area | Metric | Baseline | Latest | Change / Speedup |",
+        "| :--- | :--- | :---: | :---: | :--- |",
+    ]
+
+    if baseline and latest:
+        b_k = baseline.get("kernel") or {}
+        l_k = latest.get("kernel") or {}
+        if "non_blank_lines" in b_k and "non_blank_lines" in l_k:
+            b_lines = int(b_k["non_blank_lines"])
+            l_lines = int(l_k["non_blank_lines"])
+            budget = int(l_k.get("budget", 24700))
+            headroom = int(l_k.get("headroom_lines", budget - l_lines))
+            util = float(l_k.get("utilization_pct", (l_lines / budget * 100.0) if budget else 0.0))
+            delta_lines = l_lines - b_lines
+            lines.append(
+                f"| **Kernel Budget** | Non-blank Rust lines (`kernel/src`) | `{b_lines:,}` / `{budget:,}` "
+                f"| **`{l_lines:,}`** / `{budget:,}` | `{_fmt_signed_int(delta_lines)}` lines ({_fmt_pct_delta(b_lines, l_lines)}); "
+                f"`{headroom}` lines headroom (`{util:.2f}%`) |"
+            )
+
+        b_ui = baseline.get("desktop_ui") or {}
+        l_ui = latest.get("desktop_ui") or {}
+        if b_ui.get("sexdisplay_alpha_over_1080p_ms") and l_ui.get("sexdisplay_alpha_over_1080p_ms"):
+            b_val = float(b_ui["sexdisplay_alpha_over_1080p_ms"])
+            l_val = float(l_ui["sexdisplay_alpha_over_1080p_ms"])
+            speedup = b_val / l_val if l_val > 0 else 0.0
+            lines.append(
+                f"| **SIMD Display** | 1080p alpha-over frame time | `{b_val:.2f} ms` | **`{l_val:.2f} ms`** "
+                f"| **{speedup:.2f}x faster** (`{_fmt_pct_delta(b_val, l_val)}`, budget `<= 4.0 ms`) |"
+            )
+        if b_ui.get("sexdisplay_glass_blur_1080p_ms") and l_ui.get("sexdisplay_glass_blur_1080p_ms"):
+            b_val = float(b_ui["sexdisplay_glass_blur_1080p_ms"])
+            l_val = float(l_ui["sexdisplay_glass_blur_1080p_ms"])
+            speedup = b_val / l_val if l_val > 0 else 0.0
+            lines.append(
+                f"| **SIMD Display** | 1080p glass-blur frame time | `{b_val:.2f} ms` | **`{l_val:.2f} ms`** "
+                f"| **{speedup:.2f}x faster** (`{_fmt_pct_delta(b_val, l_val)}`, budget `<= 8.0 ms`) |"
+            )
+        if b_ui.get("swar_elf_scan_mb_s") and l_ui.get("swar_elf_scan_mb_s"):
+            b_val = float(b_ui["swar_elf_scan_mb_s"])
+            l_val = float(l_ui["swar_elf_scan_mb_s"])
+            speedup = l_val / b_val if b_val > 0 else 0.0
+            lines.append(
+                f"| **SWAR Loader** | `sex-pdx` ELF opcode scan | `{b_val:,.1f} MB/s` | **`{l_val:,.1f} MB/s`** "
+                f"| **{speedup:.2f}x faster** (`{_fmt_pct_delta(b_val, l_val)}`, budget `>= 2,000 MB/s`) |"
+            )
+
+        b_f = baseline.get("fuzz") or {}
+        l_f = latest.get("fuzz") or {}
+        if "target_count" in b_f and "target_count" in l_f:
+            b_tgt = int(b_f["target_count"])
+            l_tgt = int(l_f["target_count"])
+            l_seeded = int(l_f.get("seeded_target_count", l_tgt))
+            b_seeds = int(b_f.get("total_seed_files", 0))
+            l_seeds = int(l_f.get("total_seed_files", 0))
+            lines.append(
+                f"| **Fuzz Coverage** | Seeded fuzz targets / corpus | `{b_tgt}` targets (`{b_seeds}` seeds) "
+                f"| **`{l_seeded}/{l_tgt}`** (`{l_seeds}` seeds) "
+                f"| `{_fmt_signed_int(l_tgt - b_tgt)}` targets (`{_fmt_pct_delta(b_tgt, l_tgt)}`), "
+                f"`{_fmt_signed_int(l_seeds - b_seeds)}` seeds (`{_fmt_pct_delta(b_seeds, l_seeds)}`) |"
+            )
+
+        b_t = baseline.get("tests") or {}
+        l_t = latest.get("tests") or {}
+        if "test_method_count" in b_t and "test_method_count" in l_t:
+            b_m = int(b_t["test_method_count"])
+            l_m = int(l_t["test_method_count"])
+            b_files = int(b_t.get("test_file_count", 0))
+            l_files = int(l_t.get("test_file_count", 0))
+            lines.append(
+                f"| **Automated Tests** | Python test methods / files | `{b_m:,}` (`{b_files}` files) "
+                f"| **`{l_m:,}`** (`{l_files}` files) "
+                f"| `{_fmt_signed_int(l_m - b_m)}` methods (`{_fmt_pct_delta(b_m, l_m)}`), "
+                f"`{_fmt_signed_int(l_files - b_files)}` files |"
+            )
+
+        b_h = baseline.get("handoff") or {}
+        l_h = latest.get("handoff") or {}
+        if "total_ledger_files" in b_h and "total_ledger_files" in l_h:
+            b_led = int(b_h["total_ledger_files"])
+            l_led = int(l_h["total_ledger_files"])
+            lines.append(
+                f"| **Engineering Ledgers** | Handoff ledger receipts | `{b_led:,}` | **`{l_led:,}`** "
+                f"| `{_fmt_signed_int(l_led - b_led)}` wave ledgers (`{_fmt_pct_delta(b_led, l_led)}`) |"
+            )
+    else:
+        lines.append("| *Trends* | `docs/perf/trends.json` | — | — | *not available* |")
+
+    if len(waves) > 1:
+        lines.extend(
+            [
+                "",
+                "## Wave-by-Wave Trajectory",
+                "",
+                "| Wave | Commit | Kernel Lines (Headroom) | Fuzz Targets (Seeds) | Test Methods | Ledgers |",
+                "| :--- | :---: | :---: | :---: | ---: | ---: |",
+            ]
+        )
+        for wave in waves:
+            w_label = str(wave.get("label") or wave.get("wave_id") or "?")
+            w_rev = str(wave.get("git_rev") or "—")
+            w_k = wave.get("kernel") or {}
+            w_f = wave.get("fuzz") or {}
+            w_t = wave.get("tests") or {}
+            w_h = wave.get("handoff") or {}
+            k_str = (
+                f"{int(w_k['non_blank_lines']):,} ({int(w_k.get('headroom_lines', 0))})"
+                if "non_blank_lines" in w_k
+                else "—"
+            )
+            f_str = (
+                f"{int(w_f['target_count'])} ({int(w_f.get('total_seed_files', 0))})"
+                if "target_count" in w_f
+                else "—"
+            )
+            t_str = f"{int(w_t['test_method_count']):,}" if "test_method_count" in w_t else "—"
+            h_str = f"{int(w_h['total_ledger_files']):,}" if "total_ledger_files" in w_h else "—"
+            lines.append(f"| {w_label} | `{w_rev}` | {k_str} | {f_str} | {t_str} | {h_str} |")
+
+    lines.extend(["", "## Scoreboard & Readiness Highlights", ""])
+    if scoreboard.get("desktop_ui_budgets"):
+        lines.append(f"- **Desktop UI Budgets (`SCOREBOARD.md`):** {scoreboard['desktop_ui_budgets']}")
+    if scoreboard.get("climax_compute_tcg") or scoreboard.get("climax_cache_tcg"):
+        lines.append(
+            f"- **Climax TCG Ratios (SexOS / Linux):** Compute **{scoreboard.get('climax_compute_tcg') or 'n/a'}**, "
+            f"Cache/Memory **{scoreboard.get('climax_cache_tcg') or 'n/a'}**"
+        )
+    if scoreboard.get("kvm_coverage"):
+        lines.append(f"- **KVM `-cpu host` Coverage:** {scoreboard['kvm_coverage']}")
+
+    areas = readiness.get("areas") or []
+    if areas:
+        lines.extend(
+            [
+                "",
+                "| Readiness Area | Status | Summary |",
+                "| :--- | :---: | :--- |",
+            ]
+        )
+        for item in areas:
+            lines.append(f"| {item['area']} | **{item['status']}** | {item['summary']} |")
+
+    lines.extend(
+        [
+            "",
+            "## Gate Runner Snapshot",
+            "",
+            f"- **Command Mode:** `{mode}` — **{overall_gate}**",
+            (
+                f"- **Suites:** `{summary['passed_suites']}` passed, `{summary['failed_suites']}` failed, "
+                f"`{summary['skipped_suites']}` skipped, `{summary['missing_suites']}` missing "
+                f"(registered `{summary['total_suites']}`)"
+            ),
+            (
+                f"- **Tests Executed:** `{summary['passed_tests']}` / `{summary['total_tests']}` passed "
+                f"in `{summary['duration_ms']:.1f} ms`"
+            ),
+        ]
+    )
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def format_console_line(res: SuiteExecutionResult) -> str:
     """Format a compact one-line progress summary for terminal output."""
     badge = res.status.upper().ljust(7)
@@ -683,6 +1056,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional path to write the Markdown summary report.",
     )
     parser.add_argument(
+        "--exec-summary",
+        type=Path,
+        default=None,
+        help="Optional path to write the executive Markdown overview from trends, scoreboard, readiness, and gate results.",
+    )
+    parser.add_argument(
         "--quiet",
         action="store_true",
         help="Suppress per-suite progress lines on stdout.",
@@ -730,6 +1109,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.markdown_out is not None:
         args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
         args.markdown_out.write_text(render_markdown(report), encoding="utf-8")
+
+    if args.exec_summary is not None:
+        exec_inputs = load_exec_summary_inputs(root)
+        args.exec_summary.parent.mkdir(parents=True, exist_ok=True)
+        args.exec_summary.write_text(
+            render_executive_summary(report, exec_inputs),
+            encoding="utf-8",
+        )
 
     summary = report["summary"]
     if not args.quiet:

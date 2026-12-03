@@ -21,6 +21,7 @@ import run_next_wave_gates as gates  # noqa: E402
 class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
     def test_discover_live_repo_suites_all_exist(self) -> None:
         discovered = gates.discover_suites(ROOT)
+        self.assertEqual(len(discovered), 14, "Expected 14 registered core gate suites")
         self.assertEqual(len(discovered), len(gates.DEFAULT_SUITES))
         missing = [suite.suite_id for suite, exists in discovered if not exists]
         self.assertEqual(missing, [], f"Registered suites missing on disk: {missing}")
@@ -37,6 +38,11 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
         self.assertIn("ui-naming", ids)
         self.assertIn("trend-tracker", ids)
         self.assertIn("license-bridge", ids)
+        self.assertIn("gate-runner-self", ids)
+
+        self_suite = next(s for s, _ in discovered if s.suite_id == "gate-runner-self")
+        self.assertFalse(self_suite.slow)
+        self.assertEqual(self_suite.path, "scripts/tests/test_run_next_wave_gates.py")
 
     def test_discover_missing_suite_in_empty_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -50,6 +56,9 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
 
         self.assertIn("self-wait-source", skipped_ids)
         self.assertNotIn("self-wait-source", run_ids)
+        self.assertIn("gate-runner-self", run_ids)
+        self.assertEqual(len(to_run), 12)
+        self.assertEqual(len(skipped), 2)
         self.assertTrue(all(not s.slow for s in to_run))
         self.assertTrue(all(s.slow for s, _ in skipped))
         for _, reason in skipped:
@@ -369,6 +378,103 @@ class TestExecutionAndRendering(unittest.TestCase):
             md_text = md_out.read_text(encoding="utf-8")
             self.assertIn("**Overall Gate:** **PASS**", md_text)
             self.assertIn("| `binary-budget` |", md_text)
+
+
+class TestExecutiveSummary(unittest.TestCase):
+    def test_parse_live_docs_and_render_executive_summary(self) -> None:
+        inputs = gates.load_exec_summary_inputs(ROOT)
+        self.assertTrue(inputs["sources"]["trends_json"])
+        self.assertTrue(inputs["sources"]["scoreboard_md"])
+        self.assertTrue(inputs["sources"]["readiness_md"])
+
+        scoreboard = inputs["scoreboard"]
+        self.assertIsNotNone(scoreboard["desktop_ui_budgets"])
+        self.assertIn("5/5", scoreboard["desktop_ui_budgets"])
+        self.assertEqual(scoreboard["climax_compute_tcg"], "113.0%")
+        self.assertEqual(scoreboard["climax_cache_tcg"], "155.2%")
+        self.assertGreaterEqual(len(scoreboard["desktop_ui_rows"]), 5)
+
+        readiness = inputs["readiness"]
+        self.assertIn(readiness["overall_status"], ("GREEN", "WARN", "FAIL"))
+        self.assertGreaterEqual(len(readiness["areas"]), 6)
+
+        sample_report = gates.aggregate_report(
+            [
+                gates.SuiteExecutionResult(
+                    suite_id="gate-runner-self",
+                    name="Unified Gate Runner Self-Tests",
+                    category="assurance",
+                    path="scripts/tests/test_run_next_wave_gates.py",
+                    slow=False,
+                    status="pass",
+                    returncode=0,
+                    test_count=15,
+                    failures=0,
+                    errors=0,
+                    skipped_tests=0,
+                    duration_ms=110.0,
+                )
+            ],
+            root=ROOT,
+            fast=True,
+            generated_at="2026-12-03T04:40:00Z",
+            git_meta={"head": "f2fd36084", "branch": "next-wave/w6-l9-exec-summary"},
+        )
+        md = gates.render_executive_summary(sample_report, inputs)
+        self.assertIn("# SexOS Multi-Wave Executive Summary", md)
+        self.assertIn("Key Improvements", md)
+        self.assertIn("Kernel Budget", md)
+        self.assertIn("SIMD Display", md)
+        self.assertIn("SWAR Loader", md)
+        self.assertIn("Fuzz Coverage", md)
+        self.assertIn("Automated Tests", md)
+        self.assertIn("Wave-by-Wave Trajectory", md)
+        self.assertIn("Gate Runner Snapshot", md)
+        self.assertIn("**PASS**", md)
+
+    def test_exec_summary_handles_missing_docs_gracefully(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            inputs = gates.load_exec_summary_inputs(tmp)
+            self.assertFalse(inputs["sources"]["trends_json"])
+            self.assertFalse(inputs["sources"]["scoreboard_md"])
+            self.assertFalse(inputs["sources"]["readiness_md"])
+
+            report = gates.aggregate_report(
+                [],
+                root=tmp,
+                fast=True,
+                generated_at="2026-12-03T00:00:00Z",
+                git_meta={"head": "0000000", "branch": "empty"},
+            )
+            md = gates.render_executive_summary(report, inputs)
+            self.assertIn("# SexOS Multi-Wave Executive Summary", md)
+            self.assertIn("not available", md)
+
+    def test_cli_exec_summary_flag_writes_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            exec_out = Path(tmp_str) / "EXECUTIVE_SUMMARY.md"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = gates.main(
+                    [
+                        "--root",
+                        str(ROOT),
+                        "--fast",
+                        "--suite",
+                        "binary-budget",
+                        "--exec-summary",
+                        str(exec_out),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertTrue(exec_out.is_file())
+            text = exec_out.read_text(encoding="utf-8")
+            self.assertIn("# SexOS Multi-Wave Executive Summary", text)
+            self.assertIn("Baseline (origin/master)", text)
+            self.assertIn("2.59x faster", text)
+            self.assertIn("6.37x faster", text)
+            self.assertIn("**PASS**", text)
 
 
 TupleSuites = tuple[gates.GateSuite, gates.GateSuite, gates.GateSuite]
