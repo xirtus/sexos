@@ -402,7 +402,7 @@ const PROFILE_IDLE_LIMIT_US: [u32; 3] = [100, 500, 1000];
 struct Line([AtomicU64; 8]);
 static MONITOR_LINES: [Line; 64] = [const { Line([const { AtomicU64::new(0) }; 8]) }; 64];
 
-fn cpuid(leaf: u32, sub: u32) -> core::arch::x86_64::CpuidResult { unsafe { core::arch::x86_64::__cpuid_count(leaf, sub) } }
+fn cpuid(leaf: u32, sub: u32) -> core::arch::x86_64::CpuidResult { core::arch::x86_64::__cpuid_count(leaf, sub) }
 fn max_leaf() -> u32 { cpuid(0, 0).eax }
 fn max_ext_leaf() -> u32 { cpuid(0x8000_0000, 0).eax }
 

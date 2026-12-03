@@ -12,7 +12,7 @@ static SERIAL_PRESENT: AtomicBool = AtomicBool::new(false);
 /// If the port doesn't exist or is non-responsive, returns false.
 fn probe_com1() -> bool {
     use x86_64::instructions::port::Port;
-    let mut scratch: Port<u8> = unsafe { Port::new(0x3F8 + 7) };
+    let mut scratch: Port<u8> = Port::new(0x3F8 + 7);
     let probe_val: u8 = 0x5A;
     unsafe { scratch.write(probe_val); }
     let readback = unsafe { scratch.read() };

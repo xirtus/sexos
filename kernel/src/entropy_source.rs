@@ -8,8 +8,8 @@ use sex_pdx::entropy_source as w;
 fn supported()->bool{
     // RDSEED without the feature would #UD. No raw instruction is reached
     // unless both the maximum CPUID leaf and its exact feature bit exist.
-    unsafe{core::arch::x86_64::__cpuid(0).eax>=7
-        && core::arch::x86_64::__cpuid_count(7,0).ebx&(1<<18)!=0}
+    core::arch::x86_64::__cpuid(0).eax>=7
+        && core::arch::x86_64::__cpuid_count(7,0).ebx&(1<<18)!=0
 }
 fn sample()->Option<u64>{
     let word:u64;let carry:u8;

@@ -31,7 +31,7 @@ pub struct TokenIssuer { last: AtomicU64 }
 impl TokenIssuer {
     pub const fn new() -> Self { Self { last: AtomicU64::new(0) } }
     pub fn issue(&self) -> Result<u64, u64> {
-        self.last.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| old.checked_add(1))
+        self.last.try_update(Ordering::AcqRel, Ordering::Acquire, |old| old.checked_add(1))
             .map(|old| old + 1).map_err(|_| EXHAUSTED)
     }
 }

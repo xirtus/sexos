@@ -28,19 +28,6 @@ const _: () = assert!(core::mem::offset_of!(TaskContext, kstack_top) == 0xC0);
 const _: () = assert!(core::mem::offset_of!(TaskContext, fs_base) == 0xC8);
 const _: () = assert!(core::mem::offset_of!(TaskContext, gate_aux) == 0xD0);
 
-#[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskState {
-    Ready = 0,
-    Running = 1,
-    Blocked = 2,
-    Exited = 3,
-}
-
-pub const STATE_READY: u32 = 0;
-pub const STATE_RUNNING: u32 = 1;
-pub const STATE_BLOCKED: u32 = 2;
-
 #[path = "task_ownership.rs"]
 pub mod task_ownership;
 #[path = "fault_transaction.rs"]
@@ -144,7 +131,6 @@ impl Task {
     }
 
     pub fn with_kernel_stack(id: u32, entry_point: u64, stack_top: u64, pd: &ProtectionDomain, is_user: bool, kstack_bytes: usize) -> Self {
-        let pkru = pd.current_pkru_mask.load(Ordering::SeqCst);
         let selectors = crate::gdt::get_selectors();
 
         let (cs, ss, rflags) = if is_user {
@@ -491,7 +477,7 @@ impl Scheduler {
         if !lean { poll_paging_exit_notifications(); }
         if SCHED_TICK_ENTER_LOG_BUDGET.load(Ordering::Relaxed) != 0
             && SCHED_TICK_ENTER_LOG_BUDGET
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1))
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1))
                 .is_ok()
         {
             let b = self.runqueue.bottom.load(Ordering::Acquire);
@@ -499,13 +485,13 @@ impl Scheduler {
             serial_println!(
                 "scheduler.tick.enter core={} phase={} rq_depth={}",
                 self.core_id,
-                unsafe { crate::ipc::BOOT_CONTROLLER.phase() as u8 },
+                crate::ipc::BOOT_CONTROLLER.phase() as u8,
                 b.wrapping_sub(t)
             );
         }
         // Enforce hard execution gate
         assert!(
-            unsafe { crate::ipc::BOOT_CONTROLLER.phase() as u8 } >= crate::ipc::BootPhase::SchedulerRunning as u8,
+            crate::ipc::BOOT_CONTROLLER.phase() as u8 >= crate::ipc::BootPhase::SchedulerRunning as u8,
             "SCHEDULER_RUNNING_VIOLATION"
         );
 
@@ -583,7 +569,7 @@ impl Scheduler {
         // Do not touch current_task/current_pd until a real next task exists.
         if next_task.is_null() {
             if SCHED_NO_RUNNABLE_LOG_BUDGET
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1))
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1))
                 .is_ok()
             {
                 let current = self.current_task.load(Ordering::Acquire);
@@ -591,13 +577,13 @@ impl Scheduler {
                     serial_println!(
                         "sched.no_runnable.idle core={} phase={} runqueue_empty=true",
                         self.core_id,
-                        unsafe { crate::ipc::BOOT_CONTROLLER.phase() as u8 }
+                        crate::ipc::BOOT_CONTROLLER.phase() as u8
                     );
                 } else {
                     serial_println!(
                         "sched.no_runnable.preserve core={} phase={} runqueue_empty=true task={:#x}",
                         self.core_id,
-                        unsafe { crate::ipc::BOOT_CONTROLLER.phase() as u8 },
+                        crate::ipc::BOOT_CONTROLLER.phase() as u8,
                         current as u64
                     );
                 }
@@ -622,7 +608,7 @@ impl Scheduler {
         unsafe {
             if TASK_LIFECYCLE_LOG_BUDGET.load(Ordering::Relaxed) != 0
                 && TASK_LIFECYCLE_LOG_BUDGET
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1))
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1))
                     .is_ok()
             {
                 serial_println!(
@@ -652,7 +638,7 @@ impl Scheduler {
 
         if SCHED_PICK_NEXT_LOG_BUDGET.load(Ordering::Relaxed) != 0
             && SCHED_PICK_NEXT_LOG_BUDGET
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1))
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1))
                 .is_ok()
         {
             let next_pd_id = unsafe { (*next_task).context.pd_id };
@@ -757,13 +743,13 @@ impl Scheduler {
         let admitted = unsafe { (*task).state.try_admit(|| {
             let now = core::arch::x86_64::_rdtsc();
             // Wake latency counts real wakes, not a turn given up by yielding.
-            if woken { unsafe { (*task).woken_at.store(now, Ordering::Relaxed) }; }
+            if woken { (*task).woken_at.store(now, Ordering::Relaxed); }
             if woken && period != 0 && !home.budget.exhausted() && home.deadline.try_push(task, now + home.budget.cycles(period)).is_ok() { due = true; return Ok(()); }
             if handoff && !crate::service_restart::down(pd_id) && home.handoff.compare_exchange(ptr::null_mut(), task, Ordering::AcqRel, Ordering::Acquire).is_ok() { partner = true; return Ok(()); }
             // A service woken by an interactive caller's request runs with the caller's
             // class for that wake (K3b donation): Shell's call to Files does not queue
             // behind a busy program on Files' core.
-            let interactive = class_of(unsafe { (*task).context.pd_id }) == CLASS_INTERACTIVE
+            let interactive = class_of((*task).context.pd_id) == CLASS_INTERACTIVE
                 || (woken && self.donating.load(Ordering::Relaxed));
             let keep = sliced && interactive && home.kept.fetch_add(1, Ordering::Relaxed) < SLICED_KEEP;
             if (woken || keep) && interactive && home.urgent.try_push(task).is_ok() { urgent = true; return Ok(()); }
@@ -1126,7 +1112,6 @@ pub extern "C" fn idle_core() -> ! {
         crate::gdt::update_tss_rsp0(x86_64::VirtAddr::new((*next).kstack_top + 168));
         Scheduler::switch_to(ptr::null_mut(), next);
     }
-    unreachable!("IDLE_CORE_RETURNED")
 }
 
 /// Preserves the attached owner until a real replacement exists or its pending
@@ -1588,7 +1573,7 @@ fn note_dispatch(pd: u64) {
     }
     if now.wrapping_sub(ACTIVE_SECOND_START.load(Ordering::Relaxed)) >= ACTIVE_SECOND_TICKS {
         ACTIVE_SECOND_START.store(now, Ordering::Relaxed);
-        if ACTIVE_LOG_BUDGET.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_sub(1)).is_ok() {
+        if ACTIVE_LOG_BUDGET.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_sub(1)).is_ok() {
             let mask = ACTIVE_SECOND_MASK.swap(0, Ordering::Relaxed);
             serial_println!("[sched.active] tick={} second_distinct={} window_peak={} switches={} domains={:#x}", now,
                 mask.count_ones(),

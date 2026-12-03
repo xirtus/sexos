@@ -7,7 +7,7 @@ static KEYBOARD_READY: AtomicBool = AtomicBool::new(false);
 /// Probe i8042 controller at port 0x64 before attempting init.
 /// Reads status port; 0xFF on absent hardware indicates no controller.
 fn probe_i8042() -> bool {
-    let mut status: Port<u8> = unsafe { Port::new(0x64) };
+    let mut status: Port<u8> = Port::new(0x64);
     let s = unsafe { status.read() };
     if s == 0xFF {
         return false;

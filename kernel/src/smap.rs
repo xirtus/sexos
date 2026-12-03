@@ -33,7 +33,7 @@ pub fn user<R>(f: impl FnOnce() -> R) -> R {
 /// Turns SMAP on for this core when the CPU has it (after the IDT is loaded).
 pub fn enable_core() -> bool {
     use x86_64::registers::control::{Cr4, Cr4Flags};
-    if unsafe { core::arch::x86_64::__cpuid_count(7, 0) }.ebx & (1 << 20) == 0 { return false; }
+    if core::arch::x86_64::__cpuid_count(7, 0).ebx & (1 << 20) == 0 { return false; }
     unsafe { Cr4::update(|f| f.insert(Cr4Flags::SUPERVISOR_MODE_ACCESS_PREVENTION)); }
     ON.store(true, Ordering::Release);
     true
@@ -58,7 +58,7 @@ pub unsafe fn audit(frame: *mut u64, addr: u64, error: u64) -> bool {
                 let (mut at, mut n) = (*frame.add(3) & !7, 0);
                 let end = (at | 0xFFF) + 1;
                 while at < end && n < 3 {
-                    let off = (*(at as *const u64)).wrapping_sub(audit as usize as u64) as i64;
+                    let off = (*(at as *const u64)).wrapping_sub((audit as *const ()) as usize as u64) as i64;
                     if off != 0 && off.unsigned_abs() < 8 << 20 { CALLERS[i][n].store(off as u64, Ordering::Relaxed); n += 1; }
                     at += 8;
                 }
@@ -75,7 +75,7 @@ pub unsafe fn audit(frame: *mut u64, addr: u64, error: u64) -> bool {
         let (rip, info) = (RIP[i].load(Ordering::Acquire), INFO[i].load(Ordering::Acquire));
         if rip == 0 || info == 0 || info & 2 != 0 { continue; }
         // `from_audit` lets the host name the function: rip = address of smap::audit + it.
-        let from_audit = rip.wrapping_sub(audit as usize as u64) as i64;
+        let from_audit = rip.wrapping_sub((audit as *const ()) as usize as u64) as i64;
         let c = |k: usize| CALLERS[i][k].load(Ordering::Relaxed) as i64;
         if !crate::serial::try_print(format_args!("[smap.site] rip={:#x} from_audit={} addr={:#x} write={} callers={},{},{}\n",
             rip, from_audit, info & !7, info & 1, c(0), c(1), c(2))) { break; }

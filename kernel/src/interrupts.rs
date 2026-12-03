@@ -22,11 +22,6 @@ lazy_static! {
 
 static VECTOR_OWNERS: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
 
-pub fn register_irq_route(vector: u8, pd_id: u32) {
-    VECTOR_OWNERS[vector as usize].store(pd_id, Ordering::Release);
-    serial_println!("IRQ: Registered Vector {:#x} to PD {}", vector, pd_id);
-}
-
 lazy_static! {
     static ref IDT: InterruptDescriptorTable = {
         let mut idt = InterruptDescriptorTable::new();
@@ -107,8 +102,6 @@ pub struct SyscallRegs {
     pub rax: u64, pub rdi: u64, pub rsi: u64, pub rdx: u64,
     pub r10: u64, pub r8:  u64, pub r9:  u64, pub rcx: u64, pub r11: u64,
 }
-
-static SYSCALL_STUB_ENTER_RAW: [u8; 23] = *b"syscall.stub.enter.raw\n";
 
 #[no_mangle]
 pub extern "C" fn syscall_stub_after_swapgs() {

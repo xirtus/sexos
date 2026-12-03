@@ -1,5 +1,4 @@
 pub const KERNEL: u8 = 0;
-pub const SHARED: u8 = 14;
 pub const UNTRUSTED: u8 = 15;
 
 use core::sync::atomic::{AtomicU8, Ordering};
@@ -11,128 +10,58 @@ pub static PKU_ENABLED: AtomicU8 = AtomicU8::new(0);
 
 /// Checks if the CPU supports Memory Protection Keys (PKU).
 pub fn is_pku_supported() -> bool {
-    use raw_cpuid::CpuId;
-    let cpuid = CpuId::new();
-    if let Some(features) = cpuid.get_extended_feature_info() {
-        features.has_pku()
-    } else {
-        false
-    }
+    raw_cpuid::CpuId::new().get_extended_feature_info().is_some_and(|f| f.has_pku())
 }
 
 /// Enables Memory Protection Keys (PKU) in the CR4 register.
 pub unsafe fn enable_pku() {
     use x86_64::registers::control::{Cr4, Cr4Flags};
-    let mut flags = Cr4::read();
-    flags.insert(Cr4Flags::PROTECTION_KEY_USER);
-    Cr4::write(flags);
+    Cr4::update(|f| f.insert(Cr4Flags::PROTECTION_KEY_USER));
     crate::serial_println!("PKU: Protection Keys enabled in CR4.");
 }
 
 #[inline(always)]
-pub fn set_pku_enabled(enabled: bool) {
-    PKU_ENABLED.store(enabled as u8, Ordering::Release);
-}
+pub fn set_pku_enabled(enabled: bool) { PKU_ENABLED.store(enabled as u8, Ordering::Release); }
 
 #[inline(always)]
 pub unsafe fn rdpkru() -> u32 {
-    if PKU_ENABLED.load(Ordering::Acquire) == 0 {
-        return 0;
-    }
+    if PKU_ENABLED.load(Ordering::Acquire) == 0 { return 0; }
     let pkru: u32;
-    core::arch::asm!(
-        "xor ecx, ecx",
-        "rdpkru",
-        out("eax") pkru,
-        out("edx") _,
-        out("ecx") _,
-        options(nomem, nostack, preserves_flags)
-    );
+    core::arch::asm!("xor ecx, ecx", "rdpkru", out("eax") pkru, out("edx") _, out("ecx") _, options(nomem, nostack, preserves_flags));
     pkru
 }
 
 #[inline(always)]
 pub unsafe fn wrpkru(mask: u32) {
-    if PKU_ENABLED.load(Ordering::Acquire) == 0 {
-        let _ = mask;
-        return;
-    }
-    core::arch::asm!(
-        "xor ecx, ecx",
-        "xor edx, edx",
-        "wrpkru",
-        in("eax") mask,
-        out("ecx") _,
-        out("edx") _,
-        options(nomem, nostack)
-    );
+    if PKU_ENABLED.load(Ordering::Acquire) == 0 { return; }
+    core::arch::asm!("xor ecx, ecx", "xor edx, edx", "wrpkru", in("eax") mask, out("ecx") _, out("edx") _, options(nomem, nostack));
 }
 
 #[inline(always)]
-pub unsafe fn get_pkru() -> u32 {
-    rdpkru()
+unsafe fn write_pkey_and_invlpg(entry: *mut u64, pkey: u8, extra_bits: u64, va: u64) {
+    *entry = ((*entry | extra_bits) & !(0xF << 59)) | ((pkey as u64 & 0xF) << 59);
+    core::arch::asm!("invlpg [{}]", in(reg) va, options(nostack, preserves_flags));
 }
 
-/// A wrapper around the PKRU register.
-pub struct Pkru(pub u32);
-
 pub unsafe fn tag_virtual_address(va: u64, pkey: u8) {
-    use x86_64::registers::control::Cr3;
-    let hhdm_offset = crate::HHDM_REQUEST.response().unwrap().offset;
-    let (pml4_phys, _) = Cr3::read();
-    let pml4_virt = (pml4_phys.start_address().as_u64() + hhdm_offset) as *const u64;
+    let hhdm = crate::HHDM_REQUEST.response().unwrap().offset;
+    let pml4 = (x86_64::registers::control::Cr3::read().0.start_address().as_u64() + hhdm) as *const u64;
+    let (pml4_i, pdpt_i, pd_i, pt_i) = (((va >> 39) & 0x1FF) as usize, ((va >> 30) & 0x1FF) as usize, ((va >> 21) & 0x1FF) as usize, ((va >> 12) & 0x1FF) as usize);
 
-    let pml4_idx = (va >> 39) & 0x1FF;
-    let pdpt_idx = (va >> 30) & 0x1FF;
-    let pd_idx   = (va >> 21) & 0x1FF;
-    let pt_idx   = (va >> 12) & 0x1FF;
-
-    let pml4e = *pml4_virt.add(pml4_idx as usize);
+    let pml4e = *pml4.add(pml4_i);
     if (pml4e & 1) == 0 { return; }
-    let pdpt_virt = ((pml4e & 0xFFFF_FFFF_FFFF_F000) + hhdm_offset) as *const u64;
-
-    // Read PDPTE
-    let pdpte = *pdpt_virt.add(pdpt_idx as usize);
+    let pdpt = ((pml4e & 0xFFFF_FFFF_FFFF_F000) + hhdm) as *mut u64;
+    let pdpte = *pdpt.add(pdpt_i);
     if (pdpte & 1) == 0 { return; }
+    if (pdpte & (1 << 7)) != 0 { return write_pkey_and_invlpg(pdpt.add(pdpt_i), pkey, 0, va); }
 
-    // Check for 1GiB huge page (PS bit in PDPTE)
-    if (pdpte & (1 << 7)) != 0 {
-        let entry = pdpt_virt.add(pdpt_idx as usize) as *mut u64;
-        let mut val = *entry;
-        val &= !(0xF << 59);
-        val |= (pkey as u64 & 0xF) << 59;
-        *entry = val;
-        core::arch::asm!("invlpg [{}]", in(reg) va, options(nostack, preserves_flags));
-        return;
-    }
-
-    // Read PDE
-    let pde = *pdpt_virt.add(pdpt_idx as usize);
+    let pd = ((pdpte & 0xFFFF_FFFF_FFFF_F000) + hhdm) as *mut u64;
+    let pde = *pd.add(pd_i);
     if (pde & 1) == 0 { return; }
-    let pd_virt = ((pde & 0xFFFF_FFFF_FFFF_F000) + hhdm_offset) as *const u64;
+    if (pde & (1 << 7)) != 0 { return write_pkey_and_invlpg(pd.add(pd_i), pkey, 0, va); }
 
-    // Check for 2MiB huge page (PS bit in PDE)
-    if (pde & (1 << 7)) != 0 {
-        let entry = pd_virt.add(pd_idx as usize) as *mut u64;
-        let mut val = *entry;
-        val &= !(0xF << 59);
-        val |= (pkey as u64 & 0xF) << 59;
-        *entry = val;
-        core::arch::asm!("invlpg [{}]", in(reg) va, options(nostack, preserves_flags));
-        return;
-    }
-
-    // Read PTE (4KiB page)
-    let pte_ptr = *pd_virt.add(pd_idx as usize);
-    if (pte_ptr & 1) == 0 { return; }
-    let pt_virt = ((pte_ptr & 0xFFFF_FFFF_FFFF_F000) + hhdm_offset) as *mut u64;
-
-    let mut pte = *pt_virt.add(pt_idx as usize);
-    pte &= !(0xF << 59);
-    pte |= (pkey as u64 & 0xF) << 59;
-    *pt_virt.add(pt_idx as usize) = pte;
-
-    core::arch::asm!("invlpg [{}]", in(reg) va, options(nostack, preserves_flags));
+    let pt = ((pde & 0xFFFF_FFFF_FFFF_F000) + hhdm) as *mut u64;
+    write_pkey_and_invlpg(pt.add(pt_i), pkey, 0, va);
 }
 
 /// Replaces the huge-page entry at `slot` (`size` bytes, 1 GiB or 2 MiB) with a table
@@ -155,51 +84,32 @@ unsafe fn split_huge(slot: *mut u64, size: u64, va: u64) -> u64 {
 
 /// Set USER_ACCESSIBLE, WRITABLE, and PKEY on the terminal page table entry
 /// for the given virtual address. A 2MiB or 1GiB page holding it is split first.
-/// Must be called from ring 0 (kernel context).
 pub unsafe fn set_page_user_accessible(va: u64, pkey: u8) {
-    use x86_64::registers::control::Cr3;
-    let hhdm_offset = crate::HHDM_REQUEST.response().unwrap().offset;
-    let (pml4_phys, _) = Cr3::read();
-    let pml4_virt = (pml4_phys.start_address().as_u64() + hhdm_offset) as *mut u64;
+    let hhdm = crate::HHDM_REQUEST.response().unwrap().offset;
+    let pml4 = (x86_64::registers::control::Cr3::read().0.start_address().as_u64() + hhdm) as *mut u64;
+    let (pml4_i, pdpt_i, pd_i, pt_i) = (((va >> 39) & 0x1FF) as usize, ((va >> 30) & 0x1FF) as usize, ((va >> 21) & 0x1FF) as usize, ((va >> 12) & 0x1FF) as usize);
 
-    let pml4_idx = ((va >> 39) & 0x1FF) as usize;
-    let pdpt_idx = ((va >> 30) & 0x1FF) as usize;
-    let pd_idx   = ((va >> 21) & 0x1FF) as usize;
-    let pt_idx   = ((va >> 12) & 0x1FF) as usize;
-
-    // PML4 — skip if not present
-    let mut pml4e = *pml4_virt.add(pml4_idx);
+    let mut pml4e = *pml4.add(pml4_i);
     if (pml4e & 1) == 0 { return; }
     pml4e |= 0x6;
-    *pml4_virt.add(pml4_idx) = pml4e;
+    *pml4.add(pml4_i) = pml4e;
 
-    // PDPT
-    let pdpt_virt = ((pml4e & 0xFFFF_FFFF_FFFF_F000) + hhdm_offset) as *mut u64;
-    let mut pdpte = *pdpt_virt.add(pdpt_idx);
+    let pdpt = ((pml4e & 0xFFFF_FFFF_FFFF_F000) + hhdm) as *mut u64;
+    let mut pdpte = *pdpt.add(pdpt_i);
     if (pdpte & 1) == 0 { return; }
-    // A huge page is split first, before any bit changes: the user bit and key go on
-    // this 4 KiB page only, never on whatever else shares the huge page (audit S17).
-    if (pdpte & (1 << 7)) != 0 { pdpte = split_huge(pdpt_virt.add(pdpt_idx), 1 << 30, va); }
+    // A huge page is split first, before any bit changes (audit S17).
+    if (pdpte & (1 << 7)) != 0 { pdpte = split_huge(pdpt.add(pdpt_i), 1 << 30, va); }
     pdpte |= 0x6;
-    *pdpt_virt.add(pdpt_idx) = pdpte;
+    *pdpt.add(pdpt_i) = pdpte;
 
-    // PD
-    let pd_virt = ((pdpte & 0xFFFF_FFFF_FFFF_F000) + hhdm_offset) as *mut u64;
-    let mut pde = *pd_virt.add(pd_idx);
+    let pd = ((pdpte & 0xFFFF_FFFF_FFFF_F000) + hhdm) as *mut u64;
+    let mut pde = *pd.add(pd_i);
     if (pde & 1) == 0 { return; }
-    if (pde & (1 << 7)) != 0 { pde = split_huge(pd_virt.add(pd_idx), 1 << 21, va); }
+    if (pde & (1 << 7)) != 0 { pde = split_huge(pd.add(pd_i), 1 << 21, va); }
     pde |= 0x6;
-    *pd_virt.add(pd_idx) = pde;
+    *pd.add(pd_i) = pde;
 
-    // PT (4KiB page)
-    let pt_virt = ((pde & 0xFFFF_FFFF_FFFF_F000) + hhdm_offset) as *mut u64;
-    let pte = *pt_virt.add(pt_idx);
-    if (pte & 1) == 0 { return; }
-
-    let mut entry = pte;
-    entry |= 0x6 | (1 << 63);    // USER_ACCESSIBLE | WRITABLE | NO_EXECUTE
-    entry &= !(0xF << 59);
-    entry |= (pkey as u64 & 0xF) << 59;
-    *pt_virt.add(pt_idx) = entry;
-    core::arch::asm!("invlpg [{0}]", in(reg) va, options(nostack, preserves_flags));
+    let pt = ((pde & 0xFFFF_FFFF_FFFF_F000) + hhdm) as *mut u64;
+    if (*pt.add(pt_i) & 1) == 0 { return; }
+    write_pkey_and_invlpg(pt.add(pt_i), pkey, 0x6 | (1 << 63), va);
 }

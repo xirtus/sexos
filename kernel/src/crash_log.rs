@@ -42,7 +42,7 @@ pub fn init(hhdm: u64, pstore: bool) {
     let mut id = unsafe { core::arch::x86_64::_rdtsc() };
     let mut r = 0u64;
     // RDRAND only where CPUID says it exists (leaf 1, ECX bit 30); otherwise the TSC alone.
-    let rdrand = unsafe { core::arch::x86_64::__cpuid(1) }.ecx & (1 << 30) != 0;
+    let rdrand = core::arch::x86_64::__cpuid(1).ecx & (1 << 30) != 0;
     if rdrand && unsafe { core::arch::x86_64::_rdrand64_step(&mut r) } == 1 { id ^= r; }
     BOOT_ID.store(id | 1, Ordering::Relaxed);
     if !pstore { crate::serial_println!("[crash.pstore] available=0"); return; }
