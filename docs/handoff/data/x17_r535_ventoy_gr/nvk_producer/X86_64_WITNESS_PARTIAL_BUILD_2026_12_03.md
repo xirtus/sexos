@@ -1,8 +1,12 @@
 # NVK output witness: partial x86-64 build receipt
 
-This receipt covers the output-address witness added on
+This receipt covers **only the compute output-address witness subset** on
 `codex/ga104-compute-va-witness` at `c3a1719d37a37944e75840b0f874b1473abc0087`.
-It does **not** establish a linked Vulkan ICD or a GA104 hardware result.
+It is **not** a build of the combined integration head `14cf646c6`: that
+revision has 18 patched Mesa paths, including injected
+`nvk_oracle_target.c`, whereas this branch patches 16 paths. The graphics
+raw-target C unit was **not compiled** in this run. This receipt does not
+establish a linked Vulkan ICD or a GA104 hardware result.
 
 | Input | SHA-256 |
 | --- | --- |
@@ -24,7 +28,7 @@ meson setup build --buildtype=debug \
   -Dlibunwind=disabled -Dvalgrind=disabled
 ```
 
-The six witness-related C objects below **compiled successfully for x86-64**
+The six **compute-witness subset** C objects below **compiled successfully for x86-64**
 with Ninja in the Void rootfs (the first five in one command, the injected
 recorder in a second command):
 
@@ -37,7 +41,7 @@ src/nouveau/vulkan/libnvk.a.p/nvk_device_memory.c.o
 src/nouveau/vulkan/libnvk.a.p/nvk_oracle_capture.c.o
 ```
 
-The **full** `ninja -C build src/nouveau/vulkan/libvulkan_nouveau.so`
+The **full subset** `ninja -C build src/nouveau/vulkan/libvulkan_nouveau.so`
 did not link. Four bounded attempts, at `-j6`, `-j2`, `-j1`, and `-j4`,
 stopped in four different **unmodified** Mesa objects:
 
@@ -71,7 +75,10 @@ file build/src/nouveau/vulkan/libvulkan_nouveau.so
 sha256sum build/src/nouveau/vulkan/libvulkan_nouveau.so
 ```
 
-This native build command is a proposed validation step, not a result of
-this receipt. The previous full x86-64 ICD receipt in
+This native build command is a proposed validation step for this 16-path
+subset, not a result of this receipt. For the combined 18-path integration
+head, re-extract Mesa and run its own patcher, then compile
+`nvk_oracle_target.c.o` and link the ICD; neither occurred here. The previous
+full x86-64 ICD receipt in
 [`../X86_64_BUILD_RECEIPT_2026_12_03.md`](../X86_64_BUILD_RECEIPT_2026_12_03.md)
 applies to the earlier recorder revision, not this witness revision.
