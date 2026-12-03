@@ -121,9 +121,6 @@ run sudo chroot "$root" /bin/sh -ec '
     python3 /audit/producer/prepare_mesa.py --check /audit/mesa-25.0.3
     python3 /audit/producer/prepare_mesa.py /audit/mesa-25.0.3
     cd /audit/mesa-25.0.3
-    # GCC 15 treats a padding warning in this standalone NAK header as an
-    # error. Suppress that diagnostic without changing any ABI field.
-    sed -i "s/PRAGMA_DIAGNOSTIC_ERROR(-Wpadded)/PRAGMA_DIAGNOSTIC_IGNORED(-Wpadded)/" src/nouveau/compiler/nak.h
     meson setup build --buildtype=debug \
         -Dvulkan-drivers=nouveau -Dgallium-drivers=[] -Dplatforms=[] \
         -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled \
@@ -175,12 +172,8 @@ printf 'icd_smoke_exit=%s\n' "$smoke_status" >> "$log"
 # bitfield encoder. It runs on the native x86 CI host without a GPU.
 if timeout --signal=TERM --kill-after=5s 30s sudo chroot "$root" /bin/sh -ec '
     cd /audit/mesa-25.0.3
-    cc -std=gnu11 -O2 -Wall -Wextra \
-        -DUTIL_ARCH_LITTLE_ENDIAN=1 -DUTIL_ARCH_BIG_ENDIAN=0 \
-        -DHAVE_PTHREAD=1 -DHAVE_STRUCT_TIMESPEC=1 \
-        -Iinclude -Isrc -Isrc/compiler -Isrc/compiler/nir -Isrc/nouveau/compiler \
-        -Isrc/nouveau/headers -Ibuild/src -Ibuild/src/compiler \
-        -Ibuild/src/compiler/nir -Ibuild/src/nouveau/compiler \
+    cc -std=gnu11 -O2 -Wall -Wextra -Werror \
+        -Isrc -Isrc/nouveau/headers \
         /audit/qmd-oracle.c -ldl -o /audit/qmd-oracle
     /audit/qmd-oracle \
         /audit/mesa-25.0.3/build/src/nouveau/vulkan/libvulkan_nouveau.so \
