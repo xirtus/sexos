@@ -57,7 +57,8 @@ pub const FW_SENSORS: u64 = 22;
 /// `DGPU_INFO` -> [OK, gpu bdf | port_alone << 16 | chain_len << 20 | vendor << 32,
 ///   chain bdfs 0..4 (16 bits each, root port first), chain bdfs 4..8, device id].
 /// `DGPU_PORT_D3`: the root port above it to D3hot (only when the GPU is all behind it).
-/// `DGPU_DONE`: arg2 = resources turned off, arg3 = 1 if the ACPI node was found.
+/// `DGPU_DONE`: arg2 = resources turned off, arg3 = 1 if GPU PCI config vanished;
+///   returns [OK, cold, cold_generation, all_saved_functions_gone, saved_function_count].
 /// `DGPU_RESTORE`: back to D0, headers restored -> [OK, on, restored, waited_ms].
 /// `DGPU_PREPARE`: headers saved again and functions to D3hot, for another power-off.
 pub const FW_DGPU: u64 = 23;

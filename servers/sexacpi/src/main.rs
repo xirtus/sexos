@@ -625,8 +625,8 @@ fn gpu_off(aml: &Aml, g: &Gpu) -> (Option<AmlName>, Option<AmlName>, bool) {
     // off and PCI configuration stopped answering. A requested power cut is
     // insufficient evidence for releasing a prior GPU DMA generation.
     let receipt = dgpu(w::DGPU_DONE, g.index, off as u64, gone as u64);
-    serial_println!("[gpu.power.custody] at={} status={:#x} cold={} generation={}",
-        g.gpu, receipt[0], receipt[1], receipt[2]);
+    serial_println!("[gpu.power.custody] at={} status={:#x} cold={} generation={} group_gone={} functions={}",
+        g.gpu, receipt[0], receipt[1], receipt[2], receipt[3], receipt[4]);
     // A dedicated bridge in D3hot can hide the endpoint even when its
     // power-resource method failed. Keep that observation distinct from cold.
     let state = match (gone, off > 0) {

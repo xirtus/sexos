@@ -345,10 +345,15 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
             [w::OK, 0, 0, 0, 0]
         }
         w::DGPU_DONE => {
-            let confirmed = !o.on && arg2 > 0 && arg3 != 0 && rd(o.gpu, 0) as u16 == u16::MAX;
+            // A hidden VGA function does not prove that the whole device lost
+            // power. Keep the cold generation tied to every saved function,
+            // including the x17's NVIDIA HDA sibling.
+            let group_gone = !o.saved.is_empty()
+                && o.saved.iter().all(|(f, _)| rd(*f, 0) as u16 == u16::MAX);
+            let confirmed = !o.on && arg2 > 0 && arg3 != 0 && group_gone;
             if confirmed && !o.cold { o.cold_generation = o.cold_generation.saturating_add(1); }
             o.cold = confirmed;
-            [w::OK, confirmed as u64, o.cold_generation, 0, 0]
+            [w::OK, confirmed as u64, o.cold_generation, group_gone as u64, o.saved.len() as u64]
         }
         w::DGPU_RESTORE if !o.on => {
             let on = power_on(o);
