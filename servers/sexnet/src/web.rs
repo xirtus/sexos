@@ -36,6 +36,9 @@ pub mod doh_doq;
 #[allow(dead_code)]
 #[path = "qos_shaper.rs"]
 pub mod qos_shaper;
+#[allow(dead_code)]
+#[path = "net_pipeline.rs"]
+pub mod net_pipeline;
 
 // Room for a name's A and AAAA questions and both their answers at once.
 static mut DNS_RX: [u8; 2048] = [0; 2048];

@@ -676,7 +676,9 @@ impl QosShaper {
                 }
                 return Some(pkt);
             } else {
-                // Not enough deficit yet; rotate to the other queue and add quantum next turn.
+                // Not enough deficit yet; add one round's quantum for the next visit and rotate.
+                let q = self.queues[idx].quantum as i64;
+                self.queues[idx].deficit += q;
                 self.drr_cursor = next_idx;
             }
         }
