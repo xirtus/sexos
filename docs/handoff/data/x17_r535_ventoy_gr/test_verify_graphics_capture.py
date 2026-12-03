@@ -63,6 +63,20 @@ def phase(directory, draw, **fault):
         bind = record("bind", 7, 1)
         record("bind_op", bind, 0, 0, 0, 22, FRAG, 4096, VERT - HOST)
         record("bind_result", bind, 0)
+    raw_before = bytes((i * 37 + 11) & 0xff for i in range(4096))
+    raw_after = bytearray(raw_before)
+    raw_pixel = bytes.fromhex("ff0000ff" if draw else "0000ffff")
+    for start in (0, 0x10, 0x40, 0x50):
+        raw_after[start:start + 16] = raw_pixel * 4
+    if "raw_bad_pixel" in fault:
+        raw_after[0x50 + 2] ^= 1
+    if "raw_bad_guard" in fault:
+        raw_after[fault["raw_bad_guard"]] ^= 1
+    record("target_owner", TARGET, fault.get("raw_bo", 21), 0, 4096, 1, 0x1234)
+    if not fault.get("raw_missing_pre"):
+        record("target_raw", TARGET, 0, 21, 0, 4096, payload=raw_before)
+    if fault.get("raw_unavailable"):
+        record("target_raw_unavailable", TARGET, 0, 21, 0, 4096, 1)
     record("channel", 7, 24, 0xf, 0xc797, 0xc7c0)
     macro_rows = [(2, 3, CLEAR_WORDS), (10, 15, DRAW_WORDS)]
 
@@ -155,6 +169,8 @@ def phase(directory, draw, **fault):
             event(n + 4, kernel, 6, index=3), event(n + 8, kernel, 7, index=3), event(n + 9, kernel, 5),
         ))
         ring.append((n + 5, va, len(payload) + (4 if fault.get("ring") and index == 1 else 0), 0, index))
+    if not fault.get("raw_missing_post"):
+        record("target_raw", TARGET, 1, 21, 0, 4096, payload=raw_after)
     record("end", seq, len(producer))
 
     def write_receipt(name, blobs):
@@ -218,6 +234,8 @@ class GraphicsCaptureTest(unittest.TestCase):
         self.assertEqual(report["draw"]["draw"]["shaders"]["vertex"]["header"]["va"], VERT)
         self.assertEqual(report["draw"]["copy_candidate"]["source_va"], TARGET)
         self.assertEqual(report["draw"]["copy_candidate"]["destination_gem"]["handle"], 22)
+        self.assertEqual(report["draw"]["raw_target"]["gem"]["handle"], 21)
+        self.assertEqual(report["draw"]["raw_target"]["tail_unchanged_bytes"], 3584)
         self.assertEqual(report["draw"]["copy_candidate"]["preceding_wait"]["kernel_exec"], 62)
         self.assertIsNone(report["draw"]["copy_candidate"]["observed_copy_class"])
         explicit = self.verify(copy_class=0xc7b5)["draw"]["copy_candidate"]
@@ -303,6 +321,19 @@ class GraphicsCaptureTest(unittest.TestCase):
             ({"bad_readback": 0}, "expected pixels or host buffer guards"),
             ({"bad_readback": 4095}, "expected pixels or host buffer guards"),
             ({"shader": "fragment"}, "SPIR-V differs"),
+        ]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, reason):
+                self.verify(**bad)
+
+    def test_raw_tiled_target_requires_owned_before_after_page(self):
+        for bad, reason in [
+            ({"raw_bo": 22}, "raw target owner differs"),
+            ({"raw_missing_pre": True}, "raw C797 target BO is unavailable"),
+            ({"raw_missing_post": True}, "raw C797 target BO is unavailable"),
+            ({"raw_unavailable": True}, "raw C797 target BO is unavailable"),
+            ({"raw_bad_pixel": True}, "raw tiled C797 pixels differ"),
+            ({"raw_bad_guard": 512}, "C797 wrote beyond"),
+            ({"raw_bad_guard": 4095}, "C797 wrote beyond"),
         ]:
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, reason):
                 self.verify(**bad)

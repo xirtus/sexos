@@ -71,7 +71,8 @@ QUEUED_BIND_HEAD = BIND_HEAD.format(
 
 EDITS = {
     "meson.build": [
-        insert_after("  'nvk_queue.h',\n", "  'nvk_oracle_capture.c',\n"),
+        insert_after("  'nvk_queue.h',\n",
+                     "  'nvk_oracle_capture.c',\n  'nvk_oracle_target.c',\n"),
     ],
     "nvkmd/nvkmd.h": [
         insert_after("struct nvkmd_ctx_exec {\n", "   const void *oracle_map;\n"),
@@ -191,6 +192,8 @@ nvkmd_nouveau_exec_ctx_destroy""", """   NVK_ORACLE(CHANNEL, NULL, 0, ctx->ws_de
                  (uintptr_t)pMemoryUnmapInfo->memory, mem->mem->size_B);
 
 """),
+        insert_before("   nvkmd_mem_unref(mem->mem);\n\n   vk_device_memory_destroy",
+                      "   nvk_oracle_target_retire(mem->mem);\n\n"),
     ],
     "nvk_cmd_draw.c": [
         prepend_include('#include "nvk_cmd_buffer.h"\n'),
@@ -207,6 +210,21 @@ nvkmd_nouveau_exec_ctx_destroy""", """   NVK_ORACLE(CHANNEL, NULL, 0, ctx->ws_de
          NVK_ORACLE(TARGET, NULL, 0, addr, i, nil_format_to_color_target(capture_format),
                     level_extent_sa.width, level_extent_sa.height, level->row_stride_B,
                     layer_count, capture_layout);
+
+"""),
+    ],
+    "nvk_image.c": [
+        prepend_include('#include "nvk_image.h"\n'),
+        insert_before(
+            "   return VK_SUCCESS;\n}\n\nVKAPI_ATTR VkResult VKAPI_CALL\nnvk_BindImageMemory2",
+            """   if (mem && !image->disjoint && image->plane_count == 1 &&
+       image->vk.format == VK_FORMAT_R8G8B8A8_UNORM &&
+       image->vk.extent.width == 4 && image->vk.extent.height == 4 &&
+       image->vk.extent.depth == 1 &&
+       image->vk.tiling == VK_IMAGE_TILING_OPTIMAL &&
+       (image->vk.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
+      nvk_oracle_target_bind(mem->mem, image->planes[0].addr,
+                             info->memoryOffset);
 
 """),
     ],
@@ -229,7 +247,8 @@ def prepare(source: Path, check_only=False):
                 raise ValueError(f"patch anchor missing or ambiguous in {path}")
             updated = updated.replace(old, new, 1)
         changes[path] = updated.encode()
-    for name in ("nvk_oracle_capture.c", "nvk_oracle_capture.h"):
+    for name in ("nvk_oracle_capture.c", "nvk_oracle_capture.h",
+                 "nvk_oracle_target.c"):
         path = source / NVK / name
         if path.exists():
             raise ValueError(f"refusing to replace existing {path}")

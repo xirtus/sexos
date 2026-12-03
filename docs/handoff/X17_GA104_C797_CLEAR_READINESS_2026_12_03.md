@@ -94,6 +94,30 @@ does not prove the tiled page's unused bytes stayed zero.
    the 3584-byte page tail stays zero. Record unused GOB bytes without
    assuming that a hardware clear must preserve them. This requirement
    cannot be discharged by the converted copy destination.
+
+The instrumented Mesa 25.0.3 capture now has an optional **raw target BO
+witness**. Its source-pinned image-bind hook records the 4×4 RGBA8 target's
+GPU VA, Nouveau GEM handle, memory offset and allocation size, then attempts
+a read-only CPU `mmap` of that already allocated BO. A second read happens
+at `vkFreeMemory`, after the pinned workload's successful
+`vkWaitForFences` and full readback. It does not request a host-visible
+memory type, set `NOUVEAU_GEM_DOMAIN_MAPPABLE`, or submit GPU commands.
+The runner rejects a denied map and preserves the raw producer record with
+the reason. On a successful pair, the verifier joins the raw BO to the
+target's VM_BIND handle/offset, checks the four tiled pixel rows and compares
+the 3584 bytes outside its GOB against the **pre-render** page. It does not
+assume uninitialized VRAM started at zero. [Mesa image binding](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_image.c)
+· [Mesa memory free](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_device_memory.c)
+· [Nouveau BO map](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/winsys/nouveau_bo.c).
+
+This remains **unbuilt against the x17 Linux source and untested on silicon**.
+The original VRAM allocation lacks NVK's `CAN_MAP` flag, so Nouveau may
+reject CPU mapping; no raw witness then exists. Even a read-only BAR mapping
+can change host page tables or timing, so preserve a separate capture
+without this hook and compare its producer/EXEC/ring bytes before treating
+the mapped run as a command oracle. Keep exported raw pages local because
+the pre-render page contains uninitialized owned VRAM. Do not substitute the
+converted copy destination for this witness.
 3. After physical fresh golden and ordinary admission, qualify a
    correlated C797 ALLOC-only stage and a bounded C797 no-op fence
    on the same ownership path. A first clear then needs its own

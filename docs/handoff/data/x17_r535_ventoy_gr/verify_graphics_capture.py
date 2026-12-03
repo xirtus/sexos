@@ -69,6 +69,45 @@ def phase_output(directory, draw, copy):
     return hashes, binding
 
 
+def verify_raw_target(records, target, clear_push, last_exec_result, draw):
+    """Correlate one CPU read of the same tiled BO before and after the fence."""
+    va, gem = target["va"], target["gem"]
+    owner = [(row, raw) for row, raw in records
+             if row["kind"] == "target_owner" and row["va"] == va]
+    snapshots = [(row, bytes(raw)) for row, raw in records
+                 if row["kind"] == "target_raw" and row["va"] == va]
+    unavailable = [row for row, _ in records
+                   if row["kind"] == "target_raw_unavailable" and row["va"] == va]
+    if len(owner) != 1 or len(snapshots) != 2 or unavailable:
+        raise ValueError("raw C797 target BO is unavailable or ambiguous")
+    binding = owner[0][0]
+    if (binding["bo"] != gem["handle"] or binding["offset"] != gem["offset"]
+            or binding["offset"] + PAGE_BYTES > binding["allocation_bytes"]
+            or binding["seq"] >= clear_push or binding["flags"] & 1 == 0):
+        raise ValueError("raw target owner differs from the C797 VM_BIND")
+    ordered = sorted(snapshots, key=lambda item: item[0]["phase"])
+    before, after = ordered
+    if ([row["phase"] for row, _ in ordered] != [0, 1]
+            or before[0]["seq"] <= binding["seq"]
+            or before[0]["seq"] >= clear_push
+            or after[0]["seq"] <= last_exec_result):
+        raise ValueError("raw target snapshots do not bracket the graphics work")
+    if any(row[field] != binding[field] for row, _ in ordered
+           for field in ("va", "bo", "offset", "allocation_bytes")):
+        raise ValueError("raw target page differs from the bound BO")
+    if before[1][TARGET_BYTES:] != after[1][TARGET_BYTES:]:
+        raise ValueError("C797 wrote beyond the owned 64x8 tiled GOB")
+    expected = bytes.fromhex("ff0000ff" if draw else "0000ffff")
+    rows = (0, 0x10, 0x40, 0x50)
+    if any(after[1][start:start + 16] != expected * WIDTH for start in rows):
+        raise ValueError("raw tiled C797 pixels differ from the oracle color")
+    return {"va": va, "gem": gem, "pre_record": before[0]["seq"],
+            "post_record": after[0]["seq"],
+            "pre_sha256": sha256(before[1]).hexdigest(),
+            "post_sha256": sha256(after[1]).hexdigest(),
+            "tail_unchanged_bytes": PAGE_BYTES - TARGET_BYTES}
+
+
 def check_settings(regs, expected, message):
     if any(regs.get(method) != value for method, value in expected.items()):
         raise ValueError(message)
@@ -334,9 +373,16 @@ def verify_pair(control, draw):
     for name, phase in (("control", control), ("draw", draw)):
         records, joins, hashes = read_phase(phase)
         commands = verify_commands(records, joins, name == "draw")
+        exec_results = [row["seq"] for row, _ in records
+                        if row["kind"] == "exec_result"]
+        if not exec_results:
+            raise ValueError("graphics phase lacks a completed EXEC ioctl")
+        target_raw = verify_raw_target(records, commands["clear"]["target"],
+                                       commands["clear"]["producer_push"],
+                                       max(exec_results), name == "draw")
         output_hashes, binding = phase_output(phase, name == "draw", commands["copy_candidate"])
         result[name] = dict(commands, input_sha256=hashes, workload_output_sha256=output_hashes,
-                            host_readback_binding=binding)
+                            host_readback_binding=binding, raw_target=target_raw)
     for stream in ("producer", "exec", "ring"):
         if result["control"]["input_sha256"][stream] == result["draw"]["input_sha256"][stream]:
             raise ValueError(f"graphics control and draw phases reuse the same {stream} snapshot")

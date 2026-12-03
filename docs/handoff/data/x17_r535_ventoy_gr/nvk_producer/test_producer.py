@@ -40,6 +40,19 @@ int main(int argc, char **argv)
    NVK_ORACLE(HEADER, blob, 128, 0x402000, 5);
    NVK_ORACLE(QMD, blob, sizeof(blob), 0x400400, 0x402080, 0x401000, 1, 1, 1, 0xc7c0);
    NVK_ORACLE(MME, blob, 12, 8, 12, 0xc797);
+   const int graphics = getenv("NVK_ORACLE_WORKLOAD") &&
+      strcmp(getenv("NVK_ORACLE_WORKLOAD"), "graphics") == 0;
+   uint8_t raw_page[4096] = {0};
+   if (graphics) {
+      NVK_ORACLE(TARGET_OWNER, NULL, 0, 0x403000, 42, 0x4000,
+                 0x10000, 1, 0x1234);
+      if (getenv("RAW_MAP_DENIED"))
+         NVK_ORACLE(TARGET_RAW_UNAVAILABLE, NULL, 0,
+                    0x403000, 0, 42, 0x4000, 0x10000, 13);
+      else
+         NVK_ORACLE(TARGET_RAW, raw_page, sizeof(raw_page),
+                    0x403000, 0, 42, 0x4000, 0x10000);
+   }
    NVK_ORACLE(TARGET, NULL, 0, 0x403000, 0, 0xd5, 4, 4, 128, 1, 1);
    id = NVK_ORACLE(EXEC, NULL, 0, 7, 24, 1, 0, 1);
    if (strcmp(mode, "budget") == 0)
@@ -50,6 +63,9 @@ int main(int argc, char **argv)
       NVK_ORACLE(PUSH, blob, 8, id, 0, 0x400000, 8, 0);
    errno = ENODEV;
    NVK_ORACLE(EXEC_RESULT, NULL, 0, id, strcmp(mode, "ioctl-fail") == 0 ? 1 : 0);
+   if (graphics)
+      NVK_ORACLE(TARGET_RAW, raw_page, sizeof(raw_page),
+                 0x403000, 1, 42, 0x4000, 0x10000);
    if (errno != ENODEV)
       return 4;
    if (strcmp(mode, "early-exit") == 0)
@@ -178,6 +194,15 @@ subprocess.run([sys.argv[1], 'ok'], check=True)
         self.assertIn("vertex.spv", (graphics / "shader.sha256").read_text())
         self.assertIn("fragment.spv", (graphics / "shader.sha256").read_text())
         self.assertIn("vertex_used.spv", (graphics / "used_shader.sha256").read_text())
+        denied = self.root / "phase_graphics_map_denied"
+        run = subprocess.run([str(runner), str(denied), sys.executable,
+                              str(wrapper), str(self.binary)],
+                             env=dict(graphics_env, RAW_MAP_DENIED="1"),
+                             capture_output=True, text=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("CPU map unavailable", run.stderr)
+        self.assertTrue((denied / "producer.bin").exists())
+        self.assertFalse((denied / "producer-export").exists())
         short = self.root / "phase_short_pixels"
         run = subprocess.run([str(runner), str(short), sys.executable,
                               str(wrapper), str(self.binary)],
@@ -322,7 +347,7 @@ class PatcherTests(unittest.TestCase):
                 out = tree / NVK / name
                 out.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source / NVK / name, out)
-            self.assertEqual(len(prepare(tree, check_only=True)), len(EDITS) + 2)
+            self.assertEqual(len(prepare(tree, check_only=True)), len(EDITS) + 3)
             sentinel = tree / NVK / "nvk_queue.c"
             text = sentinel.read_text()
             sentinel.write_text(text + "\n")

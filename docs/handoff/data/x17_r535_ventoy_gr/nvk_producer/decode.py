@@ -17,6 +17,7 @@ KINDS = (
     "", "exec", "push", "exec_result", "bind", "bind_op", "bind_result",
     "qmd", "root", "program", "header", "shader_data", "target", "mme",
     "end", "channel", "ssbo", "buffer_copy", "memory_bind", "mapped_readback",
+    "target_owner", "target_raw", "target_raw_unavailable",
 )
 FIELDS = {
     "exec": "fd channel count waits signals",
@@ -38,9 +39,12 @@ FIELDS = {
     "buffer_copy": "src_va dst_va bytes src_buffer dst_buffer src_offset dst_offset command",
     "memory_bind": "buffer memory va offset bytes",
     "mapped_readback": "memory bytes",
+    "target_owner": "va bo offset allocation_bytes flags map_handle",
+    "target_raw": "va phase bo offset allocation_bytes",
+    "target_raw_unavailable": "va phase bo offset allocation_bytes reason",
 }
 RESOURCES = ("qmd", "root", "program", "header", "shader_data", "target")
-BLOBS = (*RESOURCES[:-1], "mme", "push", "ssbo", "mapped_readback")
+BLOBS = (*RESOURCES[:-1], "mme", "push", "ssbo", "mapped_readback", "target_raw")
 
 
 def read_records(raw):
@@ -75,14 +79,19 @@ def read_records(raw):
                 raise ValueError("invalid bounded SSBO descriptor witness")
             if name == "mapped_readback" and (size != 4096 or row["bytes"] < size):
                 raise ValueError("invalid mapped readback witness")
-        elif name in ("buffer_copy", "memory_bind") and size:
-            raise ValueError(f"unexpected payload on {name} witness")
             if name == "push" and (size != row["bytes"] or row["va"] % 4):
                 raise ValueError("push payload differs from EXEC descriptor")
             if name == "qmd" and (size != 256 or row["va"] % 256):
                 raise ValueError("invalid 256-byte QMD")
+            if name == "target_raw" and (size != 4096 or row["phase"] not in (0, 1)
+                                         or row["offset"] + size > row["allocation_bytes"]):
+                raise ValueError("invalid raw target snapshot")
+        elif name in ("buffer_copy", "memory_bind") and size:
+            raise ValueError(f"unexpected payload on {name} witness")
         elif size:
             raise ValueError(f"unexpected {name} payload")
+        if name == "target_raw_unavailable" and row["phase"] not in (0, 1):
+            raise ValueError("invalid raw target availability phase")
         records.append((row, payload))
     raise ValueError("capture is incomplete (footer missing)")
 
@@ -172,6 +181,21 @@ def validate(records):
     return fd
 
 
+def require_target_raw(records):
+    owners = [row for row, _ in records if row["kind"] == "target_owner"]
+    snapshots = [row for row, _ in records if row["kind"] == "target_raw"]
+    unavailable = [row for row, _ in records
+                   if row["kind"] == "target_raw_unavailable"]
+    if len(owners) != 1 or len(snapshots) != 2 or unavailable:
+        raise ValueError("graphics target CPU map unavailable or ambiguous")
+    owner = owners[0]
+    if ([row["phase"] for row in snapshots] != [0, 1]
+            or not owner["seq"] < snapshots[0]["seq"] < snapshots[1]["seq"]
+            or any(row[field] != owner[field] for row in snapshots
+                   for field in ("va", "bo", "offset", "allocation_bytes"))):
+        raise ValueError("graphics target raw snapshots lack one owned before/after page")
+
+
 def match_ring(jobs, report):
     ring = report.get("ring_join")
     if not isinstance(ring, dict) or not isinstance(ring.get("matches"), list):
@@ -249,13 +273,16 @@ def join_kernel(records, report):
     return joined
 
 
-def export(capture: Path, output: Path, kernel_report: Path | None = None):
+def export(capture: Path, output: Path, kernel_report: Path | None = None,
+           require_raw_target=False):
     if output.exists():
         raise ValueError(f"refusing to replace {output}")
     with capture.open("rb") as stream:
         raw = stream.read(LIMIT + 1)
     records = read_records(raw)
     fd = validate(records)
+    if require_raw_target:
+        require_target_raw(records)
     joined = None
     if kernel_report is not None:
         kernel_json = kernel_report.read_bytes()
@@ -287,9 +314,12 @@ def main():
     parser.add_argument("capture", type=Path)
     parser.add_argument("output", type=Path, help="new output directory")
     parser.add_argument("--kernel-exec-json", type=Path, help="same-phase extract_exec.py output")
+    parser.add_argument("--require-target-raw", action="store_true",
+                        help="reject a graphics phase without one mapped raw target page pair")
     args = parser.parse_args()
     try:
-        manifest = export(args.capture, args.output, args.kernel_exec_json)
+        manifest = export(args.capture, args.output, args.kernel_exec_json,
+                          args.require_target_raw)
     except (OSError, ValueError, TypeError, KeyError) as error:
         parser.exit(1, f"{error}\n")
     print(f"Verified {len(manifest['records'])} producer records")
