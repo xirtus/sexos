@@ -100,6 +100,39 @@ fn nvidia_post_unload_bar0(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
                 "[nvidia.kernel_bar0.post_unload] pd={} boot0={:#010x} wpr2_hi={:#010x} riscv_cpuctl={:#010x} flush_low={:#010x} flush_high={:#010x} reset_verified=0 pool_reusable=0",
                 pd.id, s.boot0, s.wpr2_hi, s.gsp_riscv_cpuctl, s.flush_low, s.flush_high,
             );
+            match observe_gpu_quiesce(pd) {
+                Ok(gpu) => { crate::serial_println!(
+                    "[nvidia.kernel_preflr.gpu] pd={} bdf={:02x}:{:02x}.{} command={:#06x} pending={} contained={} bars=[{:#x},{:#x},{:#x}] reset_verified=0",
+                    pd.id, gpu.bus, gpu.device, gpu.function, gpu.config_command,
+                    gpu.transaction_pending as u8, gpu.contained as u8,
+                    gpu.bar0, gpu.bar1, gpu.bar3,
+                ); }
+                Err(reason) => { crate::serial_println!(
+                    "[nvidia.kernel_preflr.gpu] pd={} unavailable={} reset_verified=0", pd.id, reason,
+                ); }
+            }
+            match observe_gpu_sibling(pd) {
+                Ok((bus, dev, func, sib)) => { crate::serial_println!(
+                    "[nvidia.kernel_preflr.sibling] pd={} bdf={:02x}:{:02x}.{} id={:#010x} command={:#06x} pm={:?} pending={:?} bar0={:#x} reset_verified=0",
+                    pd.id, bus, dev, func, sib.pci_id, sib.command, sib.pm,
+                    sib.transactions_pending, sib.bar0,
+                ); }
+                Err(reason) => { crate::serial_println!(
+                    "[nvidia.kernel_preflr.sibling] pd={} unavailable={} reset_verified=0", pd.id, reason,
+                ); }
+            }
+            let bdf = sex_iommu::Bdf::new(device.bus, device.dev, device.func);
+            match crate::iommu::observe_gpu_dma_custody(bdf) {
+                Ok(dma) => { crate::serial_println!(
+                    "[nvidia.kernel_preflr.dma] pd={} did={} requesters={} pool={:#x}+{:#x} intact={} loans={} stuck={} faults={} zero={} overflows={} pending={} reset_verified=0",
+                    pd.id, dma.did, dma.requester_count, dma.pool_base, dma.pool_bytes,
+                    dma.pool_intact as u8, dma.loans, dma.stuck_pages, dma.faults,
+                    dma.page_zero_reads, dma.overflows, dma.pending_fault as u8,
+                ); }
+                Err(reason) => { crate::serial_println!(
+                    "[nvidia.kernel_preflr.dma] pd={} unavailable={} reset_verified=0", pd.id, reason,
+                ); }
+            }
             [0, s.boot0.into(), s.wpr2_hi.into(), s.gsp_riscv_cpuctl.into(), s.flush_low.into()]
         }
         Err(reason) => {
