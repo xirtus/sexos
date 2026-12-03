@@ -564,6 +564,23 @@ class ReceiptTests(unittest.TestCase):
         self.stop("incomplete_log", log + "[nvidia.compute.child]\tphase=control_published", 187)
         self.stop("vtd_fault", log + receipt.C7C0 + "vtd_changed did=7->7 drained=0->1 zero=0->1 pfo=Some(0)->Some(0)\n", 187)
 
+    def test_child_stops_at_terminal_pd53_token_and_conflicting_copy(self):
+        copy_tag = "[nvidia.copy.same_channel]"
+        copy_payload = ("phase=verified pass=1 chid=8 packet=1 gp_get=1 gp_put=1 "
+                        "copy=0x1 terminal=0x2 seed=0x39 bytes=64 guards=verified")
+        for version in (183, 184, 185, 186, 187):
+            log = serial(version)
+            with self.subTest(version=version):
+                self.stop("driver_stopped", log + "[crash.record] seq=99 kind=1 pd=53", version)
+                self.stop("driver_stopped", log + "[service.restart.quarantined] pd=53", version)
+                self.stop("driver_stopped", log + "[service.restart.quarantined] pd=53\t", version)
+                self.stop("inconsistent_receipt", log + copy_tag + " " + copy_payload, version)
+                self.stop("incomplete_log", log + copy_tag, version)
+                self.stop("incomplete_log", log + copy_tag + "\t" + copy_payload, version)
+                unrelated = ("[crash.record] seq=99 kind=1 pd=530\n"
+                             "[service.restart.quarantined] owner_pd=53 pd=54")
+                self.assertEqual(receipt.Receipt(log + unrelated).verify(version)["scheduling"], "unverified")
+
     def test_child_route_geometry_and_preflight_order(self):
         log = serial(184)
         for old, bad in (

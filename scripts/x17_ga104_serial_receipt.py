@@ -41,8 +41,9 @@ BIND = "[nvidia.compute.fresh_bind] "
 SCHEDULE = "[nvidia.compute.fresh_schedule] "
 CHILD_PROMOTE = "[nvidia.compute.fresh_promote] "
 C7C0 = "[nvidia.compute.fresh_c7c0] "
-OTHER_CHILD = (
+CONFLICTING_DIAGNOSTICS = (
     "[nvidia.compute.child] ", "[nvidia.compute.admission] ", "[nvidia.graphics.child] ",
+    "[nvidia.copy.same_channel] ",
 )
 RECEIPT_PREFIXES = (FRESH, CHILD, BIND, SCHEDULE, CHILD_PROMOTE, C7C0)
 PREFLIGHT = "[nvidia.gr.preflight] "
@@ -65,7 +66,7 @@ EPOCH_CHANGE = (
     "[service.restart.gpu_containment] ", "[nvidia.kernel_flr.begin] ",
 )
 MONITORED_TAGS = frozenset(prefix.rstrip() for prefix in (
-    *RECEIPT_PREFIXES, *OTHER_CHILD, PREFLIGHT, BOOT_VT_D, DRIVER_EPOCH, DMA_ONSET,
+    *RECEIPT_PREFIXES, *CONFLICTING_DIAGNOSTICS, PREFLIGHT, BOOT_VT_D, DRIVER_EPOCH, DMA_ONSET,
     GSP_READY, KGR, IOMMU, *IOMMU_FAULT, IOMMU_OVERFLOW, CRASH, QUARANTINE,
     RM_EVENTS, *GSP_FAILURE, LEGACY_GOLDEN, *EPOCH_CHANGE,
 ))
@@ -171,8 +172,8 @@ class Receipt:
                 re.search(r"\bstatus:\s*31\b|\bstatus=(?:Some\(31\)|31\b)", line)
             ):
                 raise Stop("rm_status_31", where)
-            if line.startswith(OTHER_CHILD):
-                raise Stop("inconsistent_receipt", f"conflicting child diagnostic at {where}")
+            if line.startswith(CONFLICTING_DIAGNOSTICS):
+                raise Stop("inconsistent_receipt", f"conflicting GPU diagnostic at {where}")
             if line.startswith(IOMMU_OVERFLOW) or (
                 line.startswith(IOMMU_FAULT)
                 and re.search(r"\b(?:device=01:00\.0|(?:owner_)?pd=53)\b", line)
@@ -203,8 +204,7 @@ class Receipt:
                 require(int(dma[2]) == int(dma[3]) == 0, "vtd_fault", where)
                 require(int(dma[1]) > 0, "vtd_unavailable", where)
                 domains.add(int(dma[1]))
-            if (line.startswith(CRASH) and re.search(r"\bpd=53 (?:vector|restarts)=", line)
-                or line.startswith(QUARANTINE + "pd=53 ")):
+            if line.startswith((CRASH, QUARANTINE)) and re.search(r"(?:^|\s)pd=53(?=\s|$)", line):
                 raise Stop("driver_stopped", f"PD53 crash or quarantine at {where}")
             if line.startswith(IOMMU) and re.search(
                 r"\b(?:drained_faults|page_zero_reads|other_faults)=[1-9]\d*\b|"

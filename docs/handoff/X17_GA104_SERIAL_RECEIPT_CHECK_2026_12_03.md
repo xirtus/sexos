@@ -116,8 +116,9 @@ and the installed RAMIN/PDB unverified. Signed v181 at `89c8f5e70` emits
 at `1bf6e4c77` emits `schedule_rpc=none`.
 A positive hardware scheduling or PDB assertion on a fresh diagnostic record is
 a stop. A coherent sequence does not qualify a new GPU epoch, channel
-execution, or DMA retirement. Conflicting child diagnostic records stop
-the check through EOF. Monitored receipt and failure tags must have a
+execution, or DMA retirement. A PD53 crash or quarantine and conflicting
+GPU diagnostic records, including same-channel copy receipts, stop the
+check through EOF. Monitored receipt and failure tags must have a
 payload after the source's single ASCII space. The checker ignores unrelated
 serial tags.
 
