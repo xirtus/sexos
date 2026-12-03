@@ -357,18 +357,13 @@ fn survivor_custody() -> Result<(
     crate::gpu_sibling_receipt::SiblingPciReceipt,
     crate::gpu_survivor_readback::Dma,
 ), &'static str> {
-    use crate::gpu_sibling_receipt::PmState;
-
     if !crate::service_restart::gpu_crash_power_cut_ready() {
         return Err("quarantine_not_held");
     }
     let pd = crate::ipc::DOMAIN_REGISTRY.get(sex_pdx::nvidia_gpu::GPU_PD)
         .ok_or("missing_gpu_domain")?;
     let (bus, dev, func, sibling) = crate::pci_command::observe_gpu_sibling(pd)?;
-    if (bus, dev, func) != (1, 0, 1) || sibling.bus_master
-        || sibling.transactions_pending != Some(false)
-        || !matches!(sibling.pm, PmState::Present { d_state: 0, .. })
-    {
+    if (bus, dev, func) != (1, 0, 1) || !sibling.quiet_in_d0() {
         return Err("sibling_not_quiet_after_wake");
     }
     let dma = crate::iommu::observe_gpu_dma_custody(sex_iommu::Bdf::new(1, 0, 0))?;
