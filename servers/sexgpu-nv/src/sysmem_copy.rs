@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The opt-in C7B5 copy diagnostic keeps the entire BOOT DMA pool pinned.
 use sex_gpu_nv::{boot::{self, Report}, channel::HostCopyChannels, chip::Chip,
-    copy_dma::{Verification, COPY_BYTES}, copy_probe::{self, CoherentConfig},
+    copy_dma::{Verification, COPY_BYTES}, copy_probe::{self, CoherentConfig, Retired},
     fifo::CopyRoute, rm::{self, Session, StaticInfo}, Dma, Error, Mmio};
 use sex_pdx::{device, dma_lend::VtdFaultCounts, nvidia_gpu as n, serial_record as log};
 
@@ -82,11 +82,16 @@ pub(super) enum BatchOutcome {
 
 pub(super) struct Sweep<'dma> {
     tail: Option<Dma<'dma>>,
+    // Keep the VAS and all per-channel backing reachable after STOP/FREE.
+    // This is still not permission to free either before qualified teardown.
+    retired: [Option<Retired<'dma>>; EPOCH_PASSES as usize],
     host: HostCopyChannels,
     next: u16,
     baseline: Option<VtdFaultCounts>,
     #[cfg(feature = "diagnostic-vram-roundtrip")]
     vram: DisplayVram,
+    #[cfg(feature = "diagnostic-vram-roundtrip")]
+    registration: Option<RegisteredCopyVram>,
     #[cfg(feature = "diagnostic-vram-roundtrip")]
     framebuffer_disjoint: Option<bool>,
 }
@@ -95,9 +100,12 @@ impl<'dma> Sweep<'dma> {
     /// Construct once, before any channel allocations in the exclusive GPU epoch.
     pub(super) fn new(tail: Dma<'dma>) -> Self {
         Self {
-            tail: Some(tail), host: unsafe { HostCopyChannels::new() }, next: 0, baseline: None,
+            tail: Some(tail), retired: core::array::from_fn(|_| None),
+            host: unsafe { HostCopyChannels::new() }, next: 0, baseline: None,
             #[cfg(feature = "diagnostic-vram-roundtrip")]
             vram: DisplayVram::default(),
+            #[cfg(feature = "diagnostic-vram-roundtrip")]
+            registration: None,
             #[cfg(feature = "diagnostic-vram-roundtrip")]
             framebuffer_disjoint: None,
         }
@@ -236,7 +244,7 @@ impl<'dma> Sweep<'dma> {
         };
 
         #[cfg(feature = "diagnostic-vram-roundtrip")]
-        let mut registration = {
+        {
             if route.index != 2 || route.runlist != 1 || self.next != 0
                 || n::bars(n::SLOT) != Ok(bars)
             {
@@ -268,10 +276,12 @@ impl<'dma> Sweep<'dma> {
             // Nothing frees either after mapping, including preparation failure.
             let (registered, reply) =
                 unsafe { RegisteredCopyVram::register(session, bar0, &mut clock, reservation) }?;
+            // Retain the registration token even if a later event or copy
+            // phase fails. The DisplayVram owner holds the physical extent.
+            self.registration = Some(registered);
             check_events(session, bar0, &mut clock)?;
             log!("{} registered handle={:#x} reply={:?}", LABEL, memory_list::COPY_HANDLE, reply);
-            registered
-        };
+        }
 
         self.baseline = Some(baseline);
         for &payload_seed in payloads {
@@ -280,10 +290,14 @@ impl<'dma> Sweep<'dma> {
             let mut arm_attempted = false;
             #[cfg(feature = "diagnostic-ce2-irq-msi")]
             let mut msi_attempted = false;
+            #[cfg(feature = "diagnostic-vram-roundtrip")]
+            let page = self.registration.as_mut()
+                .ok_or(Error::Gsp("missing retained copy VRAM registration"))?
+                .reserve_page()?;
             let pass = run_pass(session, bar0, &mut clock, chip, &route, &mut self.host,
                 self.next, method_bytes, tail, payload_seed,
                 #[cfg(feature = "diagnostic-vram-roundtrip")]
-                registration.reserve_page()?,
+                page,
                 #[cfg(feature = "diagnostic-ce2-irq-source")]
                 &irq_route,
                 #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
@@ -303,6 +317,12 @@ impl<'dma> Sweep<'dma> {
                 #[cfg(not(feature = "diagnostic-ce2-irq-group0-arm"))]
                 irq_route.quiesce_masked_once(bar0);
             }
+            // On success, retain the VAS token before any later IRQ or quiet
+            // check can fail. The BOOT pool remains pinned on every error.
+            let pass = pass.map(|(unused, retired)| {
+                self.retired[self.next as usize] = Some(retired);
+                unused
+            });
             #[cfg(feature = "diagnostic-ce2-irq-msi")]
             msi_close?;
             #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
@@ -324,7 +344,21 @@ impl<'dma> Sweep<'dma> {
                     }
                 }
             }
-            tail = pass?;
+            let unused = pass?;
+            let stop = sex_pdx::get_ticks();
+            loop {
+                check_events(session, bar0, &mut clock)?;
+                if sex_pdx::get_ticks().wrapping_sub(stop) >= QUIET_MS { break; }
+                clock.pause()?;
+            }
+            report_pcie("after_quiet");
+            #[cfg(feature = "diagnostic-vram-roundtrip")]
+            log!("{} pass_complete pass={} chid={} seed={:#x} bytes={}",
+                LABEL, self.next, self.next * 8, payload_seed,
+                if cfg!(feature = "diagnostic-vram-roundtrip-long") && self.next == 1 {
+                    sex_gpu_nv::copy_dma::MAX_COPY_BYTES
+                } else { COPY_BYTES });
+            tail = unused;
             self.next += 1;
             #[cfg(feature = "diagnostic-sysmem-sweep")]
             copy_status::pass_completed();
@@ -372,7 +406,7 @@ fn run_pass<'dma>(
     arm_attempted: &mut bool,
     #[cfg(feature = "diagnostic-ce2-irq-msi")]
     msi_attempted: &mut bool,
-) -> Result<Dma<'dma>, Error> {
+) -> Result<(Dma<'dma>, Retired<'dma>), Error> {
     #[cfg(feature = "diagnostic-ce2-irq-group0-arm")]
     let mut group0_baseline = None;
     #[cfg(feature = "diagnostic-sysmem-sweep")]
@@ -696,18 +730,9 @@ fn run_pass<'dma>(
     log!("{} stop cmd=0xa06f0112 b_immediate=0 ack=ok copy_free={:?} channel_free={:?}",
         LABEL, object(retired.channel_close.copy_object), object(retired.channel_close.channel));
 
-    // The STOP/FREE receipt is not proof of a drained PCIe fabric. Leave
-    // VAS, USERD, PDB and all DMA memory held even on success.
-    let stop = sex_pdx::get_ticks();
-    loop {
-        check_events(session, bar0, clock)?;
-        if sex_pdx::get_ticks().wrapping_sub(stop) >= QUIET_MS { break; }
-        clock.pause()?;
-    }
-    report_pcie("after_quiet");
-    #[cfg(feature = "diagnostic-vram-roundtrip")]
-    log!("{} pass_complete pass={} chid={} seed={:#x} bytes={}", LABEL, ordinal, chid, seed, bytes);
-    Ok(unused)
+    // The caller installs this token into the generation owner before any
+    // later quiet or IRQ check. STOP/FREE alone does not prove PCI drain.
+    Ok((unused, retired))
 }
 
 fn report_pcie(phase: &str) {
