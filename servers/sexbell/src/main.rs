@@ -6,6 +6,10 @@ mod dsp;
 #[allow(dead_code)]
 mod eq;
 #[allow(dead_code)]
+mod convolver;
+#[allow(dead_code)]
+mod compressor_bus;
+#[allow(dead_code)]
 mod routing;
 mod sound;
 mod restricted;
