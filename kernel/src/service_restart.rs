@@ -48,6 +48,9 @@ static LOOP: [AtomicU32; SERVICES] = [const { AtomicU32::new(0) }; SERVICES];
 static LAST_RESTART: [core::sync::atomic::AtomicU64; SERVICES] = [const { core::sync::atomic::AtomicU64::new(0) }; SERVICES];
 // The GPU service stays in custody after a failed run, even after closing IPC.
 static GPU_QUARANTINED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+// Quarantine is published as soon as the old GPU task dies; containment may
+// need another poll to wait for its workers before touching PCI or the IOMMU.
+static GPU_CONTAINMENT_DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static GAVE_UP: [core::sync::atomic::AtomicBool; SERVICES] = [const { core::sync::atomic::AtomicBool::new(false) }; SERVICES];
 /// The tick a dead service's device reset settles; 0 while it is not being reset.
 static RESET_AT: [core::sync::atomic::AtomicU64; SERVICES] = [const { core::sync::atomic::AtomicU64::new(0) }; SERVICES];
@@ -447,8 +450,12 @@ fn poll_one(index: usize) -> bool {
     }
     if state.phase != crate::scheduler::task_ownership::Phase::Dead || state.owner_core.is_some() { return true; }
     if s.pd == GPU_PD {
-        if GPU_QUARANTINED.load(Ordering::Acquire) { return false; }
-        let staged = PENDING_PD.load(Ordering::Acquire) == GPU_PD;
+        if GPU_CONTAINMENT_DONE.load(Ordering::Acquire) { return false; }
+        let staged = PENDING_PD.load(Ordering::Acquire) == GPU_PD
+            && !GPU_QUARANTINED.load(Ordering::Acquire);
+        if !staged && !GPU_QUARANTINED.swap(true, Ordering::AcqRel) {
+            crate::serial_println!("[service.restart.quarantined] pd={} reason=gpu_reset_unverified", s.pd);
+        }
         if !down(s.pd) {
             close_run(s.pd, if staged { sex_pdx::endpoint::E_RESTARTED } else { sex_pdx::endpoint::E_CLOSED });
         }
@@ -504,11 +511,10 @@ fn poll_one(index: usize) -> bool {
                 }
             }
         }
-        // Latch quarantine before touching PCI or IOMMU diagnostics: an
-        // unresponsive device must not delay the state that forbids a new GPU
-        // epoch. Only the first poller performs containment and observations.
-        if GPU_QUARANTINED.swap(true, Ordering::AcqRel) { return false; }
-        crate::serial_println!("[service.restart.quarantined] pd={} reason=gpu_reset_unverified", s.pd);
+        // Only the first poller performs containment and observations. A
+        // failed staged admission also reaches here and must be contained.
+        GPU_QUARANTINED.store(true, Ordering::Release);
+        if GPU_CONTAINMENT_DONE.swap(true, Ordering::AcqRel) { return false; }
         // Clearing Bus Master is containment. Keep the DMA mappings and
         // backing owned until a GPU-specific retirement or reset proves safety.
         crate::pci_command::quiesce(pd);

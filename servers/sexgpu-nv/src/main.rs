@@ -656,6 +656,14 @@ pub extern "C" fn _start() -> ! {
             );
             match result {
                 Ok(()) => {
+                    #[cfg(feature = "diagnostic-copy-crash-after-fence")]
+                    {
+                        // Both CE fences and guard bytes are verified, but VAS,
+                        // RM registration, GSP, and DMA backing are still live.
+                        // Exercise the kernel's ungraceful PD53 containment.
+                        log!("[nvidia.crash_probe] phase=after_copy passes=2 reset_verified=0 pool=retained");
+                        sex_pdx::task_finish(0xfd);
+                    }
                     #[cfg(feature = "diagnostic-copy-retire-vas")]
                     match copy.request_retirement(&mut session, &mut bar0, bars) {
                         Ok(()) => {
