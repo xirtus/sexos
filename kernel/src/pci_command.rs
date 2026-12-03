@@ -54,6 +54,9 @@ pub fn identity(pd:&ProtectionDomain,slot:u64,a:u64,b:u64,c:u64,d:u64)->[u64;5] 
     if a == sex_pdx::nvidia_gpu::QUERY_PCIE_STATUS && b | c | d == 0 {
         return nvidia_pcie_status(pd, slot);
     }
+    if a == sex_pdx::nvidia_gpu::QUERY_BAR0_POST_UNLOAD && b | c | d == 0 {
+        return nvidia_post_unload_bar0(pd, slot);
+    }
     if a|b|c|d!=0{return fail;}
     let Some((slot,vendor,product))=held(pd,slot,0,0).map(|(s,u)|(s,u.grant().vendor_id,u.grant().device_id)).or_else(||display_registers(pd,slot))else{return fail;};
     crate::serial_println!("[pci.device.identity] pd={} slot={} vendor={} product={} runtime_mint=0",pd.id,slot,vendor,product);[0,vendor as u64,product as u64,0,0]
@@ -74,6 +77,38 @@ fn nvidia_pcie_status(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
     match read_flr(expected, pcie_capability(read), read) {
         Ok(status) => [0, status.capability.into(), status.device_capabilities.into(), status.device_status.into(), status.command.into()],
         Err(_) => [w::IO, 0, 0, 0, 0],
+    }
+}
+
+fn nvidia_post_unload_bar0(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
+    use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
+    let deny = [w::DENIED, 0, 0, 0, 0];
+    if !cfg!(feature = "diagnostic-gpu-bar0-post-unload") || pd.id != GPU_PD || slot != SLOT {
+        return deny;
+    }
+    let Some((_, _, device)) = held_device(pd, slot, 0, 0) else { return deny; };
+    if (device.bus, device.dev, device.func, device.vendor_id, device.device_id)
+        != (1, 0, 0, 0x10de, 0x24dd)
+    {
+        return deny;
+    }
+    match crate::gpu_bar0_boot_adapter::observe_runtime_bar0_after_containment(
+        device.bus, device.dev, device.func,
+    ) {
+        Ok(s) => {
+            crate::serial_println!(
+                "[nvidia.kernel_bar0.post_unload] pd={} boot0={:#010x} wpr2_hi={:#010x} riscv_cpuctl={:#010x} flush_low={:#010x} flush_high={:#010x} reset_verified=0 pool_reusable=0",
+                pd.id, s.boot0, s.wpr2_hi, s.gsp_riscv_cpuctl, s.flush_low, s.flush_high,
+            );
+            [0, s.boot0.into(), s.wpr2_hi.into(), s.gsp_riscv_cpuctl.into(), s.flush_low.into()]
+        }
+        Err(reason) => {
+            crate::serial_println!(
+                "[nvidia.kernel_bar0.post_unload] pd={} unavailable={} reset_verified=0 pool_reusable=0",
+                pd.id, reason,
+            );
+            [w::IO, 0, 0, 0, 0]
+        }
     }
 }
 

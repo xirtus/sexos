@@ -13,6 +13,8 @@ arm64-require-poe = []
 # Opt-in diagnostic: map and PTE-verify the 4 GA104 BAR0 postflight pages at BOOT
 # (default off; performs zero GPU MMIO reads, no FLR, and no quarantine release).
 diagnostic-gpu-bar0-boot-window = []
+# Opt-in PD 53 read-only BAR0 receipt after cooperative GSP unload and BM off.
+diagnostic-gpu-bar0-post-unload = ["diagnostic-gpu-bar0-boot-window"]
 
 # ── x86_64 reference binary (src/main.rs, auto-discovered) ─────────────────
 # ── AArch64 Phase-2 image (entry + PL011 serial only) ──────────────────────

@@ -265,6 +265,9 @@ pub const QUERY_BOOT_CONSOLE: u64 = 4;
 pub const QUERY_BOOT_FRAMEBUFFERS_DISJOINT: u64 = 5;
 /// Read PCIe state for the held NVIDIA GPU without changing its configuration.
 pub const QUERY_PCIE_STATUS: u64 = 6;
+/// Read-only kernel BAR0 receipt after the caller has disabled GPU Bus Master.
+/// Default-off kernel diagnostic; no reset, DMA release, or reuse authority.
+pub const QUERY_BAR0_POST_UNLOAD: u64 = 7;
 pub const MAX_BOOT_FRAMEBUFFERS: usize = 64;
 
 /// What [`bars`] reports.
@@ -326,6 +329,25 @@ pub fn pcie_status(slot: u64) -> Result<PcieStatus, u64> {
         device_capabilities: device_capabilities.try_into().map_err(|_| IO)?,
         device_status: device_status.try_into().map_err(|_| IO)?,
         command: command.try_into().map_err(|_| IO)?,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PostUnloadBar0 {
+    pub boot0: u32,
+    pub wpr2_hi: u32,
+    pub gsp_riscv_cpuctl: u32,
+    pub flush_low: u32,
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn post_unload_bar0(slot: u64) -> Result<PostUnloadBar0, u64> {
+    let [boot0, wpr2_hi, gsp_riscv_cpuctl, flush_low] = query(slot, QUERY_BAR0_POST_UNLOAD)?;
+    Ok(PostUnloadBar0 {
+        boot0: boot0.try_into().map_err(|_| crate::pci_command::IO)?,
+        wpr2_hi: wpr2_hi.try_into().map_err(|_| crate::pci_command::IO)?,
+        gsp_riscv_cpuctl: gsp_riscv_cpuctl.try_into().map_err(|_| crate::pci_command::IO)?,
+        flush_low: flush_low.try_into().map_err(|_| crate::pci_command::IO)?,
     })
 }
 

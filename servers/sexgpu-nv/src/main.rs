@@ -649,6 +649,16 @@ pub extern "C" fn _start() -> ! {
                                         } else {
                                             log!("[nvidia.copy.unload] complete old_flush={:?} flush_low={:#x} flush_high={:#x} pool=retained flr=0 reset_verified=0",
                                                 old_flush, regs.low, regs.high);
+                                            #[cfg(feature = "diagnostic-copy-kernel-bar0-post-unload")]
+                                            {
+                                                match sex_pdx::device_command(n::SLOT, 0, c::BUS_MASTER as u64) {
+                                                    Ok(reply) if reply.after & c::BUS_MASTER == 0 => {
+                                                        log!("[nvidia.copy.kernel_bar0] bus_master=off before={:#x} after={:#x}", reply.before, reply.after);
+                                                        log!("[nvidia.copy.kernel_bar0] receipt={:?}", n::post_unload_bar0(n::SLOT));
+                                                    }
+                                                    other => log!("[nvidia.copy.kernel_bar0] stopped reason=bus_master_not_cleared result={:?}", other),
+                                                }
+                                            }
                                         }
                                     }
                                     Err(e) => log!("[nvidia.copy.unload] stopped reason={:?} pool=retained reset_verified=0", e),
