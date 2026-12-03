@@ -46,6 +46,8 @@ use wasmi::{
 pub mod sexos;
 pub mod frame_fx;
 pub mod layout;
+pub mod linear_mem_guard;
+pub mod peephole_opt;
 pub mod simd_threads;
 
 pub use simd_threads::{AtomicError, AtomicWaitTable, V128, WaitBegin, WaitResult, WaitToken};
