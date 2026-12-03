@@ -211,6 +211,7 @@ impl<'a> GoldenContext<'a> {
                 aperture: Aperture::LocalVideo,
                 access: if self.plan.requirements.buffers[index].read_only {
                     Access::ReadOnly } else { Access::ReadWrite },
+                privileged: true,
             });
             mapped += 1;
         }
