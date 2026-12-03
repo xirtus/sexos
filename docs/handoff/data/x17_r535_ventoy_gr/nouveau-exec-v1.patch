@@ -1,0 +1,371 @@
+diff --git a/drivers/gpu/drm/nouveau/nouveau_drm.c b/drivers/gpu/drm/nouveau/nouveau_drm.c
+index 43090cb..430ffce 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_drm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_drm.c
+@@ -1451,8 +1451,10 @@ nouveau_drm_init(void)
+ #ifdef CONFIG_PCI
+ 	nouveau_r535_boot_capture_init();
+ 	nouveau_r535_gpfifo_capture_init();
++	nouveau_r535_exec_capture_init();
+ 	ret = pci_register_driver(&nouveau_drm_pci_driver);
+ 	if (ret) {
++		nouveau_r535_exec_capture_fini();
+ 		nouveau_r535_gpfifo_capture_fini();
+ 		nouveau_r535_boot_capture_fini();
+ 	}
+@@ -1470,6 +1472,7 @@ nouveau_drm_exit(void)
+ 
+ #ifdef CONFIG_PCI
+ 	pci_unregister_driver(&nouveau_drm_pci_driver);
++	nouveau_r535_exec_capture_fini();
+ 	nouveau_r535_gpfifo_capture_fini();
+ 	nouveau_r535_boot_capture_fini();
+ #endif
+diff --git a/drivers/gpu/drm/nouveau/nouveau_exec.c b/drivers/gpu/drm/nouveau/nouveau_exec.c
+index a0b5f1b..d7bbe32 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_exec.c
++++ b/drivers/gpu/drm/nouveau/nouveau_exec.c
+@@ -10,6 +10,205 @@
+ #include "nouveau_sched.h"
+ #include "nouveau_uvmm.h"
+ 
++#include <linux/debugfs.h>
++#include <linux/fs.h>
++#include <linux/ktime.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/uaccess.h>
++
++#define R535_EXEC_CAPACITY 1024
++
++enum r535_exec_kind {
++	R535_EXEC_REQUEST = 1,
++	R535_EXEC_COPIED,
++	R535_EXEC_PUSH,
++	R535_EXEC_SUBMIT,
++	R535_EXEC_RETURN,
++	R535_EXEC_RUN_BEGIN,
++	R535_EXEC_RUN_END,
++};
++
++struct r535_exec_record {
++	__le64 time_ns, seq, va;
++	__le32 kind, chid, index, length, flags, status;
++} __packed;
++
++struct r535_exec_snapshot {
++	char magic[8];
++	__le32 version, epoch, count, record_size, armed, reserved;
++	__le64 attempted, dropped;
++	struct r535_exec_record records[R535_EXEC_CAPACITY];
++} __packed;
++
++static_assert(sizeof(struct r535_exec_record) == 48);
++static_assert(offsetof(struct r535_exec_snapshot, records) == 48);
++static bool r535_exec_capture;
++module_param_named(r535_exec_capture, r535_exec_capture, bool, 0400);
++MODULE_PARM_DESC(r535_exec_capture, "Opt-in bounded x17 EXEC capture");
++static bool r535_exec_armed;
++static u64 r535_exec_seq, r535_exec_first;
++static DEFINE_SPINLOCK(r535_exec_lock);
++static struct dentry *r535_exec_data, *r535_exec_arm;
++static struct r535_exec_snapshot r535_exec_snapshot = {
++	.magic = "R535EXEC",
++	.version = cpu_to_le32(1),
++	.record_size = cpu_to_le32(sizeof(struct r535_exec_record)),
++};
++
++static void
++r535_exec_record_locked(u64 seq, u32 kind, u32 chid, u32 index,
++			 u64 va, u32 length, u32 flags, int status)
++{
++	struct r535_exec_snapshot *s = &r535_exec_snapshot;
++	u32 n = le32_to_cpu(s->count);
++
++	s->attempted = cpu_to_le64(le64_to_cpu(s->attempted) + 1);
++	if (n == R535_EXEC_CAPACITY) {
++		s->dropped = cpu_to_le64(le64_to_cpu(s->dropped) + 1);
++		return;
++	}
++	s->records[n] = (struct r535_exec_record) {
++		.time_ns = cpu_to_le64(ktime_get_ns()), .seq = cpu_to_le64(seq),
++		.kind = cpu_to_le32(kind), .chid = cpu_to_le32(chid),
++		.index = cpu_to_le32(index), .va = cpu_to_le64(va),
++		.length = cpu_to_le32(length), .flags = cpu_to_le32(flags),
++		.status = cpu_to_le32((u32)status),
++	};
++	s->count = cpu_to_le32(n + 1);
++}
++
++static u64
++r535_exec_begin(const struct drm_nouveau_exec *req)
++{
++	unsigned long irqflags;
++	u64 seq = 0;
++
++	if (!READ_ONCE(r535_exec_armed))
++		return 0;
++	spin_lock_irqsave(&r535_exec_lock, irqflags);
++	if (r535_exec_armed) {
++		seq = ++r535_exec_seq;
++		r535_exec_record_locked(seq, R535_EXEC_REQUEST, req->channel,
++					req->push_count, 0, 0, 0, 0);
++	}
++	spin_unlock_irqrestore(&r535_exec_lock, irqflags);
++	return seq;
++}
++
++static void
++r535_exec_record(u64 seq, u32 kind, u32 chid, u32 index,
++		 u64 va, u32 length, u32 flags, int status)
++{
++	unsigned long irqflags;
++
++	if (!seq)
++		return;
++	spin_lock_irqsave(&r535_exec_lock, irqflags);
++	/* Freezing stops new ioctls. Old callbacks remain in their own epoch. */
++	if (seq >= r535_exec_first)
++		r535_exec_record_locked(seq, kind, chid, index, va, length, flags, status);
++	spin_unlock_irqrestore(&r535_exec_lock, irqflags);
++}
++
++static int
++r535_exec_open(struct inode *inode, struct file *file)
++{
++	struct r535_exec_snapshot *snapshot;
++	unsigned long irqflags;
++	size_t length;
++
++	snapshot = kvmalloc(sizeof(*snapshot), GFP_KERNEL);
++	if (!snapshot)
++		return -ENOMEM;
++	spin_lock_irqsave(&r535_exec_lock, irqflags);
++	length = offsetof(struct r535_exec_snapshot, records) +
++		le32_to_cpu(r535_exec_snapshot.count) * sizeof(snapshot->records[0]);
++	memcpy(snapshot, &r535_exec_snapshot, length);
++	spin_unlock_irqrestore(&r535_exec_lock, irqflags);
++	file->private_data = snapshot;
++	return 0;
++}
++
++static ssize_t
++r535_exec_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
++{
++	struct r535_exec_snapshot *s = file->private_data;
++	size_t length = offsetof(struct r535_exec_snapshot, records) +
++		le32_to_cpu(s->count) * sizeof(s->records[0]);
++
++	return simple_read_from_buffer(buf, count, pos, s, length);
++}
++
++static int
++r535_exec_release(struct inode *inode, struct file *file)
++{
++	kvfree(file->private_data);
++	return 0;
++}
++
++static ssize_t
++r535_exec_arm_write(struct file *file, const char __user *buf, size_t count,
++		    loff_t *pos)
++{
++	struct r535_exec_snapshot *s = &r535_exec_snapshot;
++	unsigned long irqflags;
++	char command[2];
++
++	if (!count || count > sizeof(command) || copy_from_user(command, buf, count) ||
++	    (count == 2 && command[1] != '\n') ||
++	    (command[0] != '0' && command[0] != '1'))
++		return -EINVAL;
++	spin_lock_irqsave(&r535_exec_lock, irqflags);
++	if (command[0] == '1') {
++		s->epoch = cpu_to_le32(le32_to_cpu(s->epoch) + 1);
++		s->count = 0;
++		s->attempted = 0;
++		s->dropped = 0;
++		r535_exec_first = r535_exec_seq + 1;
++	}
++	s->armed = cpu_to_le32(command[0] == '1');
++	WRITE_ONCE(r535_exec_armed, command[0] == '1');
++	spin_unlock_irqrestore(&r535_exec_lock, irqflags);
++	return count;
++}
++
++static const struct file_operations r535_exec_data_fops = {
++	.owner = THIS_MODULE, .open = r535_exec_open,
++	.read = r535_exec_read, .release = r535_exec_release,
++};
++static const struct file_operations r535_exec_arm_fops = {
++	.owner = THIS_MODULE, .write = r535_exec_arm_write,
++};
++
++void
++nouveau_r535_exec_capture_init(void)
++{
++	if (!r535_exec_capture)
++		return;
++	r535_exec_data = debugfs_create_file("nouveau_r535_exec_v1", 0400,
++					    NULL, NULL, &r535_exec_data_fops);
++	if (IS_ERR_OR_NULL(r535_exec_data)) {
++		r535_exec_data = NULL;
++		return;
++	}
++	r535_exec_arm = debugfs_create_file("nouveau_r535_exec_arm_v1", 0200,
++					   NULL, NULL, &r535_exec_arm_fops);
++	if (IS_ERR_OR_NULL(r535_exec_arm)) {
++		r535_exec_arm = NULL;
++		debugfs_remove(r535_exec_data);
++		r535_exec_data = NULL;
++	}
++}
++
++void
++nouveau_r535_exec_capture_fini(void)
++{
++	debugfs_remove(r535_exec_arm);
++	debugfs_remove(r535_exec_data);
++}
++
+ /**
+  * DOC: Overview
+  *
+@@ -84,7 +283,7 @@
+  */
+ 
+ static int
+-nouveau_exec_job_submit(struct nouveau_job *job,
++nouveau_exec_job_submit_impl(struct nouveau_job *job,
+ 			struct drm_gpuvm_exec *vme)
+ {
+ 	struct nouveau_exec_job *exec_job = to_nouveau_exec_job(job);
+@@ -114,6 +313,17 @@ nouveau_exec_job_submit(struct nouveau_job *job,
+ 	return 0;
+ }
+ 
++static int
++nouveau_exec_job_submit(struct nouveau_job *job, struct drm_gpuvm_exec *vme)
++{
++	struct nouveau_exec_job *exec_job = to_nouveau_exec_job(job);
++	int ret = nouveau_exec_job_submit_impl(job, vme);
++
++	r535_exec_record(exec_job->capture_seq, R535_EXEC_SUBMIT, exec_job->chan->chid,
++			 exec_job->chan->runlist, 0, 0, 0, ret);
++	return ret;
++}
++
+ static void
+ nouveau_exec_job_armed_submit(struct nouveau_job *job,
+ 			      struct drm_gpuvm_exec *vme)
+@@ -134,9 +344,13 @@ nouveau_exec_job_run(struct nouveau_job *job)
+ 	ret = nouveau_dma_wait(chan, exec_job->push.count + 1, 16);
+ 	if (ret) {
+ 		NV_PRINTK(err, job->cli, "nv50cal_space: %d\n", ret);
++		r535_exec_record(exec_job->capture_seq, R535_EXEC_RUN_END,
++				 chan->chid, chan->runlist, 0, 0, 0, ret);
+ 		return ERR_PTR(ret);
+ 	}
+ 
++	r535_exec_record(exec_job->capture_seq, R535_EXEC_RUN_BEGIN,
++			 chan->chid, chan->runlist, 0, 0, 0, 0);
+ 	for (i = 0; i < exec_job->push.count; i++) {
+ 		struct drm_nouveau_exec_push *p = &exec_job->push.s[i];
+ 		bool no_prefetch = p->flags & DRM_NOUVEAU_EXEC_PUSH_NO_PREFETCH;
+@@ -145,6 +359,8 @@ nouveau_exec_job_run(struct nouveau_job *job)
+ 	}
+ 
+ 	ret = nouveau_fence_emit(fence);
++	r535_exec_record(exec_job->capture_seq, R535_EXEC_RUN_END,
++			 chan->chid, chan->runlist, 0, 0, 0, ret);
+ 	if (ret) {
+ 		nouveau_fence_unref(&exec_job->fence);
+ 		NV_PRINTK(err, job->cli, "error fencing pushbuf: %d\n", ret);
+@@ -233,6 +449,7 @@ nouveau_exec_job_init(struct nouveau_exec_job **pjob,
+ 
+ 	args.file_priv = __args->file_priv;
+ 	job->chan = __args->chan;
++	job->capture_seq = __args->capture_seq;
+ 
+ 	args.sched = __args->sched;
+ 	/* Plus one to account for the HW fence. */
+@@ -342,10 +559,9 @@ nouveau_exec_ufree(struct nouveau_exec_job_args *args)
+ 	u_free(args->out_sync.s);
+ }
+ 
+-int
+-nouveau_exec_ioctl_exec(struct drm_device *dev,
+-			void *data,
+-			struct drm_file *file_priv)
++static int
++nouveau_exec_ioctl_exec_impl(struct drm_device *dev, void *data,
++			     struct drm_file *file_priv, u64 capture_seq)
+ {
+ 	struct nouveau_abi16 *abi16 = nouveau_abi16_get(file_priv);
+ 	struct nouveau_cli *cli = nouveau_cli(file_priv);
+@@ -389,6 +605,19 @@ nouveau_exec_ioctl_exec(struct drm_device *dev,
+ 	if (ret)
+ 		goto out;
+ 
++	if (capture_seq) {
++		u32 i;
++
++		r535_exec_record(capture_seq, R535_EXEC_COPIED, req->channel,
++				 args.push.count, 0, 0, 0, 0);
++		for (i = 0; i < args.push.count; i++) {
++			const struct drm_nouveau_exec_push *p = &args.push.s[i];
++
++			r535_exec_record(capture_seq, R535_EXEC_PUSH, req->channel,
++					 i, p->va, p->va_len, p->flags, 0);
++		}
++	}
++	args.capture_seq = capture_seq;
+ 	args.sched = chan16->sched;
+ 	args.file_priv = file_priv;
+ 	args.chan = chan;
+@@ -402,3 +631,15 @@ out_free_args:
+ out:
+ 	return nouveau_abi16_put(abi16, ret);
+ }
++
++int
++nouveau_exec_ioctl_exec(struct drm_device *dev, void *data,
++			struct drm_file *file_priv)
++{
++	const struct drm_nouveau_exec *req = data;
++	u64 seq = r535_exec_begin(req);
++	int ret = nouveau_exec_ioctl_exec_impl(dev, data, file_priv, seq);
++
++	r535_exec_record(seq, R535_EXEC_RETURN, req->channel, 0, 0, 0, 0, ret);
++	return ret;
++}
+diff --git a/drivers/gpu/drm/nouveau/nouveau_exec.h b/drivers/gpu/drm/nouveau/nouveau_exec.h
+index 9b3b151..38857cc 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_exec.h
++++ b/drivers/gpu/drm/nouveau/nouveau_exec.h
+@@ -7,6 +7,7 @@
+ #include "nouveau_sched.h"
+ 
+ struct nouveau_exec_job_args {
++	u64 capture_seq;
+ 	struct drm_file *file_priv;
+ 	struct nouveau_sched *sched;
+ 	struct nouveau_channel *chan;
+@@ -28,6 +29,7 @@ struct nouveau_exec_job_args {
+ };
+ 
+ struct nouveau_exec_job {
++	u64 capture_seq;
+ 	struct nouveau_job base;
+ 	struct nouveau_fence *fence;
+ 	struct nouveau_channel *chan;
+@@ -44,6 +46,9 @@ struct nouveau_exec_job {
+ int nouveau_exec_job_init(struct nouveau_exec_job **job,
+ 			  struct nouveau_exec_job_args *args);
+ 
++void nouveau_r535_exec_capture_init(void);
++void nouveau_r535_exec_capture_fini(void);
++
+ int nouveau_exec_ioctl_exec(struct drm_device *dev, void *data,
+ 			    struct drm_file *file_priv);
+ 

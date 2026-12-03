@@ -35,6 +35,64 @@ confirms framing or layout support only. The method address and subchannel
 must be identified against the actual bound object before assigning a C7C0
 or C797 method name.
 
+## Bounded kernel EXEC recorder
+
+`nouveau-exec-v1.patch` instruments the pinned Nouveau v6.13.8 EXEC path.
+It records the channel and push count at ioctl entry, the kernel-copied push
+descriptors after `nouveau_exec_ucopy`, the `nouveau_exec_job_submit` result,
+the ioctl return, and the scheduler's asynchronous run bracket. Monotonic
+timestamps and an ioctl sequence carried by the job join those events. The
+existing v7 ring hooks provide the publication evidence. The EXEC hook reads
+no user data beyond Nouveau's existing copy and uses the original ioctl
+return path. An inactive capture performs no descriptor walk and requires
+no NVK interposer. [Pinned Nouveau EXEC source](https://github.com/gregkh/linux/blob/v6.13.8/drivers/gpu/drm/nouveau/nouveau_exec.c)
+
+On a **copy** of the pinned Artix tree, retain the v5/v6/v7r3 patches and
+check the additional patch before a matching module rebuild.
+
+```sh
+python3 docs/handoff/data/x17_r535_ventoy_gr/apply_exec_capture.py /path/to/copied-linux
+python3 docs/handoff/data/x17_r535_ventoy_gr/apply_exec_capture.py /path/to/copied-linux --apply
+```
+
+The checker pins the exact EXEC C/header preimages and requires the existing
+v7 init and teardown anchors. It was verified against public v6.13.8 files
+with the repository's v5 and v7 lifecycle changes applied. The complete
+Artix Nouveau module build, NVK enumeration check and physical receipts
+are pending.
+
+For a future capture build, opt in with `nouveau.r535_exec_capture=1` and
+`nouveau.r535_gpfifo_capture=1`. Arm both root-only debugfs files with
+`1` immediately before the same bounded workload, with the prior queue
+idle and no `LD_PRELOAD` interposer. Wait for workload fence and readback
+before freezing both with `0` and exporting their raw binary snapshots.
+
+| Recorder | Arm/freeze | Snapshot |
+| --- | --- | --- |
+| EXEC | `nouveau_r535_exec_arm_v1` | `nouveau_r535_exec_v1` |
+| GPFIFO/USERD | `nouveau_r535_gpfifo_arm_v7` | `nouveau_r535_gpfifo_v7` |
+
+EXEC retains up to 1,024 fixed 48-byte records per epoch (48 KiB plus
+header), with exact attempted and dropped event counts and no per-job
+capture allocation. Freezing stops new ioctl admission, and already tagged
+callbacks can finish in the same capture. A rearm starts a new epoch and
+excludes late callbacks from the previous epoch. Use a fresh snapshot if
+the decoder reports a pending callback. Export the same-phase logs, binaries,
+probe output and SHA-256 manifest together.
+
+```sh
+python3 docs/handoff/data/x17_r535_ventoy_gr/extract_exec.py exec.bin --ring ring.bin
+python3 -m unittest discover -s docs/handoff/data/x17_r535_ventoy_gr -p 'test_*.py'
+```
+
+The extractor preserves signed ioctl and submit results and rejects capture
+loss, incomplete jobs, and missing or ambiguous ring matches. It joins each
+successful job's descriptors by runlist, CHID, byte length, VA and no-prefetch
+order within its run bracket. Unmatched ring records may be kernel fences or
+other work. Ring and EXEC epoch counters are independent. This join still
+needs the producer's raw command bytes and workload receipt, and gives no
+physical engine or successful shader claim by itself.
+
 ## Next physical capture gate
 
 On the same x17 GA104M and pinned Nouveau 6.13.8, firmware 535.113.01, and
