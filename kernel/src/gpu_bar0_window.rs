@@ -9,7 +9,7 @@
 //! - page 0 (`+0x0000_0000`): `PMC_BOOT_0` (`0x0000_0000`)
 //! - page 1 (`+0x0010_0000`): `FLUSH_SYSMEM_LO` (`0x0010_0c10`), `FLUSH_SYSMEM_HI` (`0x0010_0c40`)
 //! - page 2 (`+0x0011_1000`): `GSP_RISCV_CPUCTL` (`0x0011_1388`)
-//! - page 3 (`+0x001f_a000`): `PFB_WPR2_ADDR_HI` (`0x001f_a828`)
+//! - page 3 (`+0x001f_a000`): `PFB_WPR2_ADDR_LO/HI` (`0x001f_a824/0x001f_a828`)
 //!
 //! **Mathematical-plan boundary:** The four `supervisor_vas` passed to
 //! [`BootBar0Window::seal`] are caller-supplied addresses in this pure model.
@@ -63,11 +63,12 @@ pub(crate) const POSTFLIGHT_PAGE_OFFSETS: [u32; 4] = [
 ];
 
 /// Exact 5 BAR0 register offsets permitted through the postflight window.
-pub(crate) const ALLOWED_OFFSETS: [u32; 5] = [
+pub(crate) const ALLOWED_OFFSETS: [u32; 6] = [
     0x0000_0000, // PMC_BOOT_0
     0x0010_0c10, // FLUSH_SYSMEM_LO
     0x0010_0c40, // FLUSH_SYSMEM_HI
     0x0011_1388, // GSP_RISCV_CPUCTL
+    0x001f_a824, // PFB_WPR2_ADDR_LO
     0x001f_a828, // PFB_WPR2_ADDR_HI
 ];
 
@@ -109,6 +110,7 @@ pub(crate) struct RuntimeBar0Observation {
     pub(crate) flush_low: u32,
     pub(crate) flush_high: u32,
     pub(crate) gsp_riscv_cpuctl: u32,
+    pub(crate) wpr2_lo: u32,
     pub(crate) wpr2_hi: u32,
 }
 
@@ -381,7 +383,7 @@ impl BootBar0Window {
     /// Execute a strictly read-only, two-pass runtime BAR0 observation gated by:
     /// 1. current CPU `IA32_PAT` entry 3 == UC,
     /// 2. pre-read PCI identity / BAR0 / Command / TRPND / PM D0 guard,
-    /// 3. two consecutive reads of all 5 allowed offsets via pre-mapped VAs
+    /// 3. two consecutive reads of all 6 allowed offsets via pre-mapped VAs
     ///    (rejecting `u32::MAX` or any instability across the two passes), and
     /// 4. post-read PCI guard matching `before`.
     ///
@@ -396,12 +398,12 @@ impl BootBar0Window {
         verify_pat_entry3_uc(ia32_pat)?;
         self.check_guard(before)?;
 
-        let mut vas = [0u64; 5];
+        let mut vas = [0u64; 6];
         for (i, &off) in ALLOWED_OFFSETS.iter().enumerate() {
             vas[i] = self.resolve_read_va(before, off)?;
         }
 
-        let mut first = [0u32; 5];
+        let mut first = [0u32; 6];
         for (i, &va) in vas.iter().enumerate() {
             let v = read_va(va);
             if v == u32::MAX {
@@ -409,7 +411,7 @@ impl BootBar0Window {
             }
             first[i] = v;
         }
-        let mut second = [0u32; 5];
+        let mut second = [0u32; 6];
         for (i, &va) in vas.iter().enumerate() {
             let v = read_va(va);
             if v == u32::MAX {
@@ -434,7 +436,8 @@ impl BootBar0Window {
             flush_low: first[1],
             flush_high: first[2],
             gsp_riscv_cpuctl: first[3],
-            wpr2_hi: first[4],
+            wpr2_lo: first[4],
+            wpr2_hi: first[5],
         })
     }
 }
@@ -463,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn plans_four_boot_pages_and_resolves_only_the_five_postflight_offsets() {
+    fn plans_four_boot_pages_and_resolves_only_the_six_postflight_offsets() {
         let plan = plan_boot_bar0_pages(X17_GPU_BDF, X17_GPU_PCI_ID, X17_BAR0).unwrap();
         assert_eq!(
             plan.physical_pages,
@@ -475,6 +478,7 @@ mod tests {
         assert_eq!(win.resolve_read_va(before, 0x0010_0c10), Ok(SUP_VAS[1] + 0xc10));
         assert_eq!(win.resolve_read_va(before, 0x0010_0c40), Ok(SUP_VAS[1] + 0xc40));
         assert_eq!(win.resolve_read_va(before, 0x0011_1388), Ok(SUP_VAS[2] + 0x388));
+        assert_eq!(win.resolve_read_va(before, 0x001f_a824), Ok(SUP_VAS[3] + 0x824));
         assert_eq!(win.resolve_read_va(before, 0x001f_a828), Ok(SUP_VAS[3] + 0x828));
         assert_eq!(win.verify_post_read_guard(before, ok_guard()), Ok(()));
 
@@ -664,12 +668,14 @@ mod tests {
             v if v == SUP_VAS[1] + 0xc10 => 0x0050_0100,
             v if v == SUP_VAS[1] + 0xc40 => 0,
             v if v == SUP_VAS[2] + 0x388 => 0,
+            v if v == SUP_VAS[3] + 0x824 => 0x01ff_e000,
             v if v == SUP_VAS[3] + 0x828 => 0,
             other => panic!("unexpected VA {other:#x}"),
         };
         let obs = win.sample_runtime_guarded(DEFAULT_PAT, ok_guard(), fake_va, || Ok(ok_guard())).unwrap();
         assert_eq!(obs.boot0, 0x1740_00a1);
         assert_eq!(obs.flush_low, 0x0050_0100);
+        assert_eq!(obs.wpr2_lo, 0x01ff_e000);
         assert_eq!(obs.wpr2_hi, 0);
 
         // Post-read PCI drift or unavailable post-guard discards the observation

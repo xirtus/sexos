@@ -402,8 +402,8 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
                 ) {
                     Ok(s) => {
                         serial_println!(
-                            "[gpu.recovery.bar0] boot0={:#010x} wpr2_hi={:#010x} riscv_cpuctl={:#010x} flush_low={:#010x} flush_high={:#010x} reset_verified=0 quarantine_changed=0",
-                            s.boot0, s.wpr2_hi, s.gsp_riscv_cpuctl, s.flush_low, s.flush_high,
+                            "[gpu.recovery.bar0] boot0={:#010x} wpr2_lo={:#010x} wpr2_hi={:#010x} riscv_cpuctl={:#010x} flush_low={:#010x} flush_high={:#010x} reset_verified=0 quarantine_changed=0",
+                            s.boot0, s.wpr2_lo, s.wpr2_hi, s.gsp_riscv_cpuctl, s.flush_low, s.flush_high,
                         );
                     }
                     Err(reason) => {
