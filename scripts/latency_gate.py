@@ -50,17 +50,20 @@ def main():
   return out,traces
  def trace(name,xs,traces):
   """Where one key's time went: the log lines between the key and its pixels, each
-  with the millisecond its last byte reached the host, for the slowest key and for a
-  median one. A line that arrives long after the one before it names the stage that
-  waited; lines less than 2 ms apart are left out."""
-  order=sorted(range(len(xs)),key=lambda i:xs[i])
-  for label,i in (('slowest',order[-1]),('median',order[len(order)//2])):
-   marks,new=traces[i];at=0;last=0.0;shown=[]
+  with the millisecond its last byte reached the host, for a median key and for the
+  slowest ones. A line that arrives long after the one before it names the stage that
+  waited. A median key leaves out lines less than 2 ms apart; a key a quarter slower
+  than the median (up to three of them) shows every line, since the extra work it met
+  is named by a line of its own."""
+  order=sorted(range(len(xs)),key=lambda i:xs[i]);mid=order[len(order)//2]
+  slow=[i for i in order[-3:] if xs[i]>=1.25*xs[mid]] or order[-1:]
+  for label,i in [('median',mid)]+[('slow',i) for i in reversed(slow)]:
+   marks,new=traces[i];at=0;last=0.0;shown=[];every=label=='slow' and xs[i]>=1.25*xs[mid]
    for line in new.split(b'\n')[:-1]:
     at+=len(line)+1;ms=next(m for m,size in marks if size>=at)
-    if ms-last>=2 or re.search(COMMIT.encode(),line):shown.append(f'{ms:7.1f} +{ms-last:5.1f} {line[:60].decode(errors="replace").strip()}')
+    if every or ms-last>=2 or re.search(COMMIT.encode(),line):shown.append(f'{ms:7.1f} +{ms-last:5.1f} {line[:150 if every else 60].decode(errors="replace").strip()}')
     last=ms
-   print(f'--- {name} {label} key {i}: {xs[i]:.1f} ms, key sent in {marks[0][0]:.1f} ms, {len(new)} log bytes, {new.count(10)} lines ---');print('\n'.join(shown[-40:]),flush=True)
+   print(f'--- {name} {label} key {i}: {xs[i]:.1f} ms, key sent in {marks[0][0]:.1f} ms, {len(new)} log bytes, {new.count(10)} lines ---');print('\n'.join(shown[-90:]),flush=True)
  def summary(xs):return {'keys':len(xs),'p50_ms':round(pct(xs,.5),1),'p95_ms':round(pct(xs,.95),1),'p99_ms':round(pct(xs,.99),1),'max_ms':round(max(xs),1)}
  try:
   g['wait'](r'\[app.private.retired\] target=41 ',0,120);time.sleep(2)
