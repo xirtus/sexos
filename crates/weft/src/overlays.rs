@@ -514,3 +514,188 @@ impl Ui {
     }
 
 }
+
+/// Visual severity for non-blocking status notifications in [`ToastQueue`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToastLevel {
+    #[default]
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+/// A single auto-expiring non-blocking notification managed by [`ToastQueue`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToastEntry {
+    pub id: u64,
+    pub message: String,
+    pub level: ToastLevel,
+    pub action: Option<(String, String)>,
+    pub created_ms: u64,
+    pub expires_ms: u64,
+}
+
+/// Lightweight, bounded, auto-expiring queue of non-blocking status toasts.
+///
+/// Apps can either manage status notifications directly with `ToastQueue` or flush
+/// them into [`Ui::toast`] when painting.
+#[derive(Clone, Debug)]
+pub struct ToastQueue {
+    entries: Vec<ToastEntry>,
+    next_id: u64,
+    max_visible: usize,
+}
+
+impl Default for ToastQueue {
+    fn default() -> Self {
+        Self::new(4)
+    }
+}
+
+impl ToastQueue {
+    pub fn new(max_visible: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            next_id: 1,
+            max_visible: max_visible.max(1),
+        }
+    }
+
+    /// Enqueues a toast expiring at `now_ms + ttl_ms` (evicting the oldest if full).
+    pub fn push(
+        &mut self,
+        message: impl Into<String>,
+        level: ToastLevel,
+        now_ms: u64,
+        ttl_ms: u64,
+    ) -> u64 {
+        self.push_inner(message.into(), level, None, now_ms, ttl_ms)
+    }
+
+    /// Enqueues a toast with an optional `(label, command_id)` action button.
+    pub fn push_with_action(
+        &mut self,
+        message: impl Into<String>,
+        level: ToastLevel,
+        action: (&str, &str),
+        now_ms: u64,
+        ttl_ms: u64,
+    ) -> u64 {
+        self.push_inner(
+            message.into(),
+            level,
+            Some((String::from(action.0), String::from(action.1))),
+            now_ms,
+            ttl_ms,
+        )
+    }
+
+    fn push_inner(
+        &mut self,
+        message: String,
+        level: ToastLevel,
+        action: Option<(String, String)>,
+        now_ms: u64,
+        ttl_ms: u64,
+    ) -> u64 {
+        if self.entries.len() >= self.max_visible {
+            self.entries.remove(0);
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.entries.push(ToastEntry {
+            id,
+            message,
+            level,
+            action,
+            created_ms: now_ms,
+            expires_ms: now_ms.saturating_add(ttl_ms),
+        });
+        id
+    }
+
+    /// Dismisses a toast by its id. Returns `true` if it was present.
+    pub fn dismiss(&mut self, id: u64) -> bool {
+        if let Some(pos) = self.entries.iter().position(|e| e.id == id) {
+            self.entries.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clears all active toasts.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Advances the queue clock to `now_ms`, removing any expired toasts.
+    /// Returns the number of expired toasts removed.
+    pub fn tick(&mut self, now_ms: u64) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.expires_ms > now_ms);
+        before - self.entries.len()
+    }
+
+    /// Milliseconds until the earliest active toast expires (for event-loop wakeups).
+    pub fn next_expiry(&self, now_ms: u64) -> Option<u64> {
+        self.entries
+            .iter()
+            .map(|e| e.expires_ms.saturating_sub(now_ms))
+            .min()
+    }
+
+    pub fn visible(&self) -> &[ToastEntry] {
+        &self.entries
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toast_queue_lifecycle_cap_dismiss_and_expiry() {
+        let mut q = ToastQueue::new(3);
+        assert!(q.is_empty());
+        assert_eq!(q.next_expiry(0), None);
+
+        let a = q.push("Grafted package", ToastLevel::Success, 1_000, 3_000);
+        let b = q.push_with_action("File pruned", ToastLevel::Warning, ("Undo", "app.undo"), 1_500, 4_000);
+        let c = q.push("Saved", ToastLevel::Info, 2_000, 2_500);
+        assert_eq!(q.len(), 3);
+        assert_eq!(q.next_expiry(2_000), Some(2_000)); // `a` expires at 4_000
+
+        // Pushing a 4th toast evicts the oldest (`a`).
+        let d = q.push("Connection lost", ToastLevel::Error, 2_100, 5_000);
+        assert_eq!(q.len(), 3);
+        assert_eq!(q.visible().iter().map(|e| e.id).collect::<Vec<_>>(), vec![b, c, d]);
+        assert_eq!(q.visible()[0].action, Some((String::from("Undo"), String::from("app.undo"))));
+
+        // Dismiss by id.
+        assert!(q.dismiss(b));
+        assert!(!q.dismiss(a));
+        assert_eq!(q.len(), 2);
+
+        // Tick before expiry removes nothing; tick at/after expiry prunes `c` (expires at 4_500).
+        assert_eq!(q.tick(4_499), 0);
+        assert_eq!(q.len(), 2);
+        assert_eq!(q.tick(4_500), 1);
+        assert_eq!(q.len(), 1);
+        assert_eq!(q.visible()[0].id, d);
+
+        // Tick past `d` (expires at 7_100) empties the queue.
+        assert_eq!(q.tick(7_100), 1);
+        assert!(q.is_empty());
+        assert_eq!(q.next_expiry(7_100), None);
+    }
+}

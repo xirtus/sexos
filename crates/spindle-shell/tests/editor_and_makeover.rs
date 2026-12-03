@@ -10,11 +10,14 @@
 //! - S8: Syntax-error preview before Enter
 
 use spindle_shell::editor::{
-    check_syntax, expand_abbr_at_cursor, format_syntax_preview, transpose_chars, KillRing,
-    UndoStack,
+    check_syntax, cursor_row_col, expand_abbr_at_cursor, format_duration, format_right_prompt,
+    format_syntax_preview, format_transient_prompt, insert_newline, needs_continuation,
+    transpose_chars, EditMode, KillRing, UndoStack, ViAction, ViEditor, ViState,
 };
 use spindle_shell::history::{self, Entry, Filter, History, NOT_FOUND};
-use spindle_shell::{Engine, MemHost, Step};
+use spindle_shell::{
+    help_flags_to_completions, parse_help_flags, CompletionKind, Engine, MemHost, Step, Value,
+};
 
 fn entry(cmd: &str, cwd: &str, exit: i32, started_ms: u64, session: u32) -> Entry {
     Entry {
@@ -292,4 +295,272 @@ fn s8_syntax_error_preview_before_enter() {
     let (ansi, rows) = format_syntax_preview(&d3, "let x = (ls | first", 80, true);
     assert_eq!(rows, 1);
     assert!(ansi.contains("\x1b["));
+}
+
+#[test]
+fn s9_vi_mode_motions_operators_undo_and_paste() {
+    let mut vi = ViEditor::new(EditMode::Vi);
+    let mut kr = KillRing::new();
+    let mut undo = UndoStack::new();
+    assert_eq!(vi.state, ViState::Insert);
+    assert_eq!(vi.state.badge(), "[I]");
+
+    let mut line = String::from("echo hello world");
+    let mut cur = line.len();
+
+    // In Insert mode, printable chars pass through.
+    assert_eq!(
+        vi.handle_char('a', &mut line, &mut cur, &mut kr, &mut undo),
+        ViAction::PassThrough
+    );
+
+    // Esc enters Normal mode and backs cursor up onto last char ('d').
+    assert_eq!(vi.handle_escape(&line, &mut cur), ViAction::Redraw);
+    assert_eq!(vi.state, ViState::Normal);
+    assert_eq!(vi.state.badge(), "[N]");
+    assert_eq!(cur, line.len() - 1);
+
+    // 0 / $ / h / l / w / b / e motions.
+    assert_eq!(vi.handle_char('0', &mut line, &mut cur, &mut kr, &mut undo), ViAction::Redraw);
+    assert_eq!(cur, 0);
+    assert_eq!(vi.handle_char('w', &mut line, &mut cur, &mut kr, &mut undo), ViAction::Redraw);
+    assert_eq!(cur, 5); // "hello"
+    assert_eq!(vi.handle_char('e', &mut line, &mut cur, &mut kr, &mut undo), ViAction::Redraw);
+    assert_eq!(cur, 9); // 'o' of "hello"
+    assert_eq!(vi.handle_char('b', &mut line, &mut cur, &mut kr, &mut undo), ViAction::Redraw);
+    assert_eq!(cur, 5);
+    assert_eq!(vi.handle_char('l', &mut line, &mut cur, &mut kr, &mut undo), ViAction::Redraw);
+    assert_eq!(cur, 6);
+    assert_eq!(vi.handle_char('h', &mut line, &mut cur, &mut kr, &mut undo), ViAction::Redraw);
+    assert_eq!(cur, 5);
+    assert_eq!(vi.handle_char('$', &mut line, &mut cur, &mut kr, &mut undo), ViAction::Redraw);
+    assert_eq!(cur, line.len() - 1);
+
+    // j / k navigate history.
+    assert_eq!(vi.handle_char('k', &mut line, &mut cur, &mut kr, &mut undo), ViAction::HistoryPrev);
+    assert_eq!(vi.handle_char('j', &mut line, &mut cur, &mut kr, &mut undo), ViAction::HistoryNext);
+
+    // x deletes char under cursor, p pastes it back after cursor.
+    vi.handle_char('0', &mut line, &mut cur, &mut kr, &mut undo);
+    vi.handle_char('x', &mut line, &mut cur, &mut kr, &mut undo);
+    assert_eq!(line, "cho hello world");
+    vi.handle_char('u', &mut line, &mut cur, &mut kr, &mut undo);
+    assert_eq!(line, "echo hello world");
+
+    // dw deletes word + trailing space, p pastes after cursor.
+    vi.handle_char('0', &mut line, &mut cur, &mut kr, &mut undo);
+    assert_eq!(vi.handle_char('d', &mut line, &mut cur, &mut kr, &mut undo), ViAction::None);
+    assert_eq!(vi.handle_char('w', &mut line, &mut cur, &mut kr, &mut undo), ViAction::Redraw);
+    assert_eq!(line, "hello world");
+    assert_eq!(cur, 0);
+    vi.handle_char('$', &mut line, &mut cur, &mut kr, &mut undo);
+    vi.handle_char('p', &mut line, &mut cur, &mut kr, &mut undo);
+    assert_eq!(line, "hello worldecho ");
+
+    // Undo back to "hello world", test D (delete to EOL) and C (change to EOL).
+    vi.handle_char('u', &mut line, &mut cur, &mut kr, &mut undo);
+    assert_eq!(line, "hello world");
+    vi.handle_char('0', &mut line, &mut cur, &mut kr, &mut undo);
+    vi.handle_char('w', &mut line, &mut cur, &mut kr, &mut undo); // at 'w'
+    vi.handle_char('D', &mut line, &mut cur, &mut kr, &mut undo);
+    assert_eq!(line, "hello ");
+
+    // cw deletes word and enters Insert mode.
+    vi.handle_char('0', &mut line, &mut cur, &mut kr, &mut undo);
+    vi.handle_char('c', &mut line, &mut cur, &mut kr, &mut undo);
+    vi.handle_char('w', &mut line, &mut cur, &mut kr, &mut undo);
+    assert_eq!(line, " ");
+    assert_eq!(vi.state, ViState::Insert);
+
+    // Esc -> dd clears entire line.
+    vi.handle_escape(&line, &mut cur);
+    line = String::from("  cargo test");
+    cur = 4;
+    vi.handle_char('I', &mut line, &mut cur, &mut kr, &mut undo);
+    assert_eq!(cur, 2); // first non-whitespace
+    assert_eq!(vi.state, ViState::Insert);
+    vi.handle_escape(&line, &mut cur);
+    vi.handle_char('A', &mut line, &mut cur, &mut kr, &mut undo);
+    assert_eq!(cur, line.len());
+    assert_eq!(vi.state, ViState::Insert);
+    vi.handle_escape(&line, &mut cur);
+    vi.handle_char('0', &mut line, &mut cur, &mut kr, &mut undo);
+    vi.handle_char('a', &mut line, &mut cur, &mut kr, &mut undo);
+    assert_eq!(cur, 1);
+    assert_eq!(vi.state, ViState::Insert);
+    vi.handle_escape(&line, &mut cur);
+    vi.handle_char('C', &mut line, &mut cur, &mut kr, &mut undo);
+    assert_eq!(line, "");
+    assert_eq!(vi.state, ViState::Insert);
+
+    line = String::from("rm -rf /tmp/foo");
+    cur = 3;
+    vi.handle_escape(&line, &mut cur);
+    vi.handle_char('d', &mut line, &mut cur, &mut kr, &mut undo);
+    vi.handle_char('d', &mut line, &mut cur, &mut kr, &mut undo);
+    assert_eq!(line, "");
+    assert_eq!(cur, 0);
+    assert_eq!(vi.handle_enter(), ViAction::Submit);
+    assert_eq!(vi.state, ViState::Insert);
+}
+
+#[test]
+fn s10_multiline_continuation_and_newline_insertion() {
+    // Complete lines do not need continuation.
+    assert!(!needs_continuation(""));
+    assert!(!needs_continuation("ls | where size > 1mb"));
+    assert!(!needs_continuation("echo \"hello world\""));
+    assert!(!needs_continuation("let x = [1 2 3]"));
+    assert!(!needs_continuation("echo \"|\" # trailing comment with ("));
+
+    // Unclosed quotes, brackets, braces, parens, trailing pipe, trailing backslash.
+    assert!(needs_continuation("echo \"unclosed"));
+    assert!(needs_continuation("echo 'unclosed"));
+    assert!(needs_continuation("ls |"));
+    assert!(needs_continuation("ls |   "));
+    assert!(needs_continuation("let x = (ls | first"));
+    assert!(needs_continuation("let xs = [1 2"));
+    assert!(needs_continuation("let rec = {a: 1"));
+    assert!(needs_continuation("echo foo \\"));
+
+    // Escaped quote inside double quotes does not close it.
+    assert!(needs_continuation("echo \"hello \\\""));
+    assert!(!needs_continuation("echo \"hello \\\"\""));
+
+    // Alt+Enter inserts literal newline and advances cursor.
+    let mut buf = String::from("ls |where size > 1mb");
+    let mut cur = 4;
+    insert_newline(&mut buf, &mut cur);
+    assert_eq!(buf, "ls |\nwhere size > 1mb");
+    assert_eq!(cur, 5);
+
+    // Visual cursor row/col across multi-line buffer.
+    let (r, c) = cursor_row_col(&buf, cur, 10, 6, 80);
+    assert_eq!((r, c), (1, 6));
+    let (r2, c2) = cursor_row_col(&buf, buf.len(), 10, 6, 80);
+    assert_eq!((r2, c2), (1, 6 + "where size > 1mb".len()));
+}
+
+#[test]
+fn s11_right_prompt_and_transient_prompt() {
+    assert_eq!(format_duration(0), "0ms");
+    assert_eq!(format_duration(142), "142ms");
+    assert_eq!(format_duration(3_250), "3.2s");
+    assert_eq!(format_duration(65_000), "1m05s");
+
+    // Plain right prompt aligns flush to cols = 60.
+    let rp = format_right_prompt(Some(142), 0, 60, 20, false);
+    assert!(rp.ends_with("142ms ✓"));
+    assert_eq!(20 + spindle_shell::width::str_width(&rp), 60);
+
+    // Non-zero exit code shows exit badge.
+    let rp_err = format_right_prompt(Some(3_200), 2, 60, 20, false);
+    assert!(rp_err.ends_with("3.2s ✗ 2"));
+    assert_eq!(20 + spindle_shell::width::str_width(&rp_err), 60);
+
+    // Narrow terminal hides right prompt cleanly.
+    assert!(format_right_prompt(Some(142), 0, 24, 20, false).is_empty());
+
+    // Coloured right prompt includes ANSI escapes.
+    let rp_col = format_right_prompt(Some(142), 0, 60, 20, true);
+    assert!(rp_col.contains("\x1b["));
+
+    // Transient prompt collapses to `> <command>`.
+    assert_eq!(format_transient_prompt("ls -la", false), "> ls -la");
+    let tp_col = format_transient_prompt("ls -la", true);
+    assert!(tp_col.contains(">\x1b[0m ls -la"));
+}
+
+#[test]
+fn s12_help_flag_description_parser_and_completion() {
+    let help = "\
+Usage: rg [OPTIONS] PATTERN [PATH ...]
+
+Options:
+  -i, --ignore-case          Case insensitive search
+  -n, --line-number          Show line numbers
+  --color <WHEN>             Controls when to use color
+  -o, --output=FILE          Write output to FILE
+  --help / -h                Print help information
+  -v                         Invert matching
+";
+    let flags = parse_help_flags(help);
+    assert_eq!(flags.len(), 6);
+    assert_eq!(flags[0].short, Some('i'));
+    assert_eq!(flags[0].long.as_deref(), Some("ignore-case"));
+    assert_eq!(flags[0].description, "Case insensitive search");
+
+    assert_eq!(flags[2].long.as_deref(), Some("color"));
+    assert_eq!(flags[2].value_hint.as_deref(), Some("<WHEN>"));
+    assert_eq!(flags[2].description, "Controls when to use color");
+
+    assert_eq!(flags[3].short, Some('o'));
+    assert_eq!(flags[3].long.as_deref(), Some("output"));
+    assert_eq!(flags[3].value_hint.as_deref(), Some("FILE"));
+
+    assert_eq!(flags[4].short, Some('h'));
+    assert_eq!(flags[4].long.as_deref(), Some("help"));
+
+    assert_eq!(flags[5].short, Some('v'));
+    assert_eq!(flags[5].long, None);
+    assert_eq!(flags[5].description, "Invert matching");
+
+    // Convert to completion candidates.
+    let cands = help_flags_to_completions(&flags, "--ig", 3..7);
+    assert_eq!(cands.len(), 1);
+    assert_eq!(cands[0].text, "--ignore-case");
+    assert_eq!(cands[0].kind, CompletionKind::Flag);
+    assert_eq!(cands[0].description, "Case insensitive search");
+
+    // Register into Engine and verify Tab completion for external command flags.
+    let mut engine = Engine::new();
+    let host = MemHost::new();
+    assert_eq!(engine.register_help_flags("rg", help), 6);
+    let hits = engine.complete("rg --co", 7, &host);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].text, "--color");
+    assert!(hits[0].description.contains("Controls when to use color"));
+}
+
+#[test]
+fn s13_spindle_rc_startup_config() {
+    let mut engine = Engine::new();
+    engine.color = false;
+    let mut host = MemHost::new();
+
+    let rc = "\
+# Spindle startup configuration
+alias ll = 'ls -la'
+abbr gs = 'git status'
+let greeting = \"hello spindle\"
+set edit-mode = vi
+set transient-prompt = true
+set theme = nord
+
+# Invalid line should be reported without aborting earlier/later lines
+unknown_cmd foo
+let answer = 42
+";
+    let report = engine.load_rc(rc, &mut host);
+    assert_eq!(report.applied, 7);
+    assert_eq!(report.errors.len(), 1);
+    assert_eq!(report.errors[0].0, 10);
+
+    assert_eq!(engine.aliases().get("ll").map(String::as_str), Some("ls -la"));
+    assert_eq!(engine.abbrs().get("gs").map(String::as_str), Some("git status"));
+    assert_eq!(engine.var("greeting"), Some(&Value::String("hello spindle".into())));
+    assert_eq!(engine.var("answer"), Some(&Value::Int(42)));
+    assert_eq!(engine.edit_mode, EditMode::Vi);
+    assert!(engine.transient_prompt);
+    assert_eq!(engine.theme_name, "nord");
+
+    // Interactive `set` lists settings and can toggle back to emacs.
+    let (out, code) = run_line(&mut engine, &mut host, "set");
+    assert_eq!(code, 0);
+    assert!(out.contains("edit-mode = vi"));
+    assert!(out.contains("transient-prompt = true"));
+
+    let (_, code) = run_line(&mut engine, &mut host, "set edit-mode = emacs");
+    assert_eq!(code, 0);
+    assert_eq!(engine.edit_mode, EditMode::Emacs);
 }

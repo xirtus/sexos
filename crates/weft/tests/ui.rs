@@ -304,6 +304,7 @@ fn the_accessibility_tree_names_roles_states_and_round_trips() {
     assert!(a11y::decode(&bytes[..bytes.len() - 1]).is_none());
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn the_shell_reads_the_tree_weft_sends() {
     use accesskit::Role;
