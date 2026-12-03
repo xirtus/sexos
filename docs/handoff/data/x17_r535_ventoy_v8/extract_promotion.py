@@ -85,12 +85,17 @@ def decode(raw: bytes, require_golden: bool = False) -> dict:
                           'request': request, 'reply': record})
     if pending:
         raise ValueError(f'{len(pending)} unpaired PROMOTE_CTX request(s)')
-    golden = sum(pair['kind'] == 'golden' for pair in pairs)
+    golden_seen = sum(pair['kind'] == 'golden' for pair in pairs)
+    golden = sum(pair['kind'] == 'golden' and
+                 pair['reply']['control_status'] == 0 and
+                 pair['reply']['rpc_outer_status'] == 0 and
+                 pair['reply']['rpc_private_status'] == 0 for pair in pairs)
     if require_golden and not golden:
-        raise ValueError('no golden nine-entry PROMOTE_CTX in snapshot')
+        raise ValueError('no successful golden nine-entry PROMOTE_CTX in snapshot')
     return {'format': 'r535-promotion-v8', 'snapshot_sha256': hashlib.sha256(raw).hexdigest(),
             'snapshot_bytes': len(raw), 'dropped_records': dropped,
-            'truncated_records': truncated, 'pairs': pairs, 'golden_pairs': golden}
+            'truncated_records': truncated, 'pairs': pairs,
+            'golden_seen': golden_seen, 'golden_pairs': golden}
 
 
 def main() -> None:

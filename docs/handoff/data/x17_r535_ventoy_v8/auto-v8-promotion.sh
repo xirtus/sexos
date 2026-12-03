@@ -251,7 +251,7 @@ for path in files:
     if data['dropped_records'] or data['truncated_records']:
         raise SystemExit('lossy promotion snapshot')
     count += data['golden_pairs']
-    print(f'{path.name} pairs={len(data["pairs"])} golden={data["golden_pairs"]}')
+    print(f'{path.name} pairs={len(data["pairs"])} golden_seen={data["golden_seen"]} golden_success={data["golden_pairs"]}')
 print(f'golden_pairs={count}')
 if count == 0:
     raise SystemExit('golden promotion pair missing')

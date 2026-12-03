@@ -40,11 +40,26 @@ class PromotionTest(unittest.TestCase):
 
     def test_missing_golden_and_loss_are_fail_closed(self):
         raw = bytearray(RAW.read_bytes())
-        with self.assertRaisesRegex(ValueError, 'no golden'):
+        with self.assertRaisesRegex(ValueError, 'no successful golden'):
             extract.decode(raw, require_golden=True)
         struct.pack_into('<I', raw, 16, 1)  # dropped counter
         with self.assertRaisesRegex(ValueError, 'lossy'):
             extract.decode(raw)
+
+    def test_failed_nine_entry_reply_is_not_a_golden_success(self):
+        raw = bytearray(RAW.read_bytes())
+        # The first complete child pair has eight entries. Change both wire
+        # counts to nine, then fail the RM control reply in the original bytes.
+        for offset in (7012, 7652):
+            struct.pack_into('<I', raw, offset + extract.RECORD.size +
+                             extract.RPC.size + extract.CONTROL.size + 40, 9)
+        struct.pack_into('<I', raw, 7652 + extract.RECORD.size +
+                         extract.RPC.size + 12, 31)
+        result = extract.decode(raw)
+        self.assertEqual(result['golden_seen'], 1)
+        self.assertEqual(result['golden_pairs'], 0)
+        with self.assertRaisesRegex(ValueError, 'no successful golden'):
+            extract.decode(raw, require_golden=True)
 
     def test_pinned_patch_anchors_are_unique(self):
         old = gsp_patch.OLD_FILTER + '\n' + gsp_patch.OLD_RECV + '\n' + gsp_patch.OLD_SEND
