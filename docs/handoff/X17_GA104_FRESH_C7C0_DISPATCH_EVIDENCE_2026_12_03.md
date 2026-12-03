@@ -178,7 +178,7 @@ doorbell notification, engine execution and completion unverified.
 
 The default-off `diagnostic-compute-gr-fresh-control` feature extends the
 verified token exchange with a single no-dispatch packet. **Require the
-physical v189 pass before signing or deploying the control.** The draft
+physical v189 pass before deploying the host-staged control.** The draft
 reuses the legacy eight-dword packet and makes no shader or QMD submission.
 The current x17 evidence includes no physical fresh-child publication.
 

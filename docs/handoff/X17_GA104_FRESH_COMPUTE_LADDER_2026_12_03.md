@@ -1,6 +1,6 @@
 # Current x17 GA104 fresh compute image ladder
 
-All ten signed images are staged locally under
+All eleven signed images are staged locally under
 `/tmp/sexos-handoff-20261130`. Each has host verification and awaits its
 physical GA104 pass in the recorded handoffs. QEMU covers the firmware
 framebuffer fallback. Preserve the Void R535 export, then require a
@@ -20,8 +20,9 @@ at golden C56F ALLOC, while v181 continues to golden promotion.
 | [v187 ordinary C7C0 ALLOC](X17_GA104_FRESH_COMPUTE_C7C0_V187_2026_12_03.md) | `b855bea462fac61e6cc16da2e5dbd95bfe289587` | `12bde252fcb9953c4d3a68e0d7784d5952339b0d6c76b9d6f410e5b1283f75ca` | Host verified, physical pending |
 | [v188 ordinary USERD/CHRAM observation](X17_GA104_FRESH_COMPUTE_USERD_V188_2026_12_03.md) | `9a31f3d6e638e43646f4217f12465b98799fc7e3` | `3de80d87406e09bc6091c877d88d6edd0b5826f6775852fda329a4b2252907fd` | Host verified, physical pending |
 | [v189 ordinary no-submit token RPC](X17_GA104_FRESH_COMPUTE_TOKEN_V189_2026_12_03.md) | `4d8846b1201d6728b112300462f7ba6cdabedbda` | `f20f28f92e0fdc7973873b1a5388318a98910bd8d780f5c3876fa38b50b38867` | Host verified, physical pending |
+| [v191 fresh shader-free C7C0 control](X17_GA104_FRESH_COMPUTE_CONTROL_V191_2026_12_03.md) | `0ff32888ce50a4277740b248fe0ec125343b2cf6` | `71647fdc75129713ad468667db6215e1a7c5ea49443e3b3ac5298497dae30d1a` | Host verified, hardware submission pending |
 
 v189 parks after the fresh-child token RPC with the C7C0 object and backing
-retained. A fresh-child no-dispatch submission remains a separate gate
-after the physical token receipt.
+retained. v191 is host-staged and requires the physical v189 pass before
+deployment. v190 is a separate graphics allocation branch.
 [Submission evidence and follow-on physical criteria](X17_GA104_FRESH_C7C0_DISPATCH_EVIDENCE_2026_12_03.md)
