@@ -12,6 +12,15 @@ python3 docs/handoff/data/x17_r535_ventoy_v8/extract_promotion.py \
 
 The three v6 control requests occur at raw record offsets `7012`, `16272`, and `21960` (replies `7652`, `16912`, `22600`). They are **ordinary child contexts** with `entryCount=8`, not Nouveau's nine-entry golden context. Each reply has status zero. Their entry IDs on the wire are `[0,4,2,3,5,6,9,10]`; this differs from the current SexOS golden staging order and must be compared against the exact patched Artix source before attributing v159 status 31 to order. The trace proves the 32-byte entry wire layout and a working child promotion on this exact GA104/R535 stack. It does not show the early golden exchange or establish a GPU PTE privilege bit.
 
+The later SexOS v160 diagnostic logged all 35 rows of its 560-byte golden request. `compare_sexos_log.py` reconstructs those rows and compares them to any successful v6 pair. Against v6 control pair 0, the first 48 header bytes differ only at `hChanClient` (+`0x0c`), channel object (+`0x10`), and entry count (+`0x28`), as expected for a different client and golden rather than child context. The v160 golden request orders IDs `[0,2,3,4,5,6,9,10,11]`; its ID 9/10 initialization differs from the child request as Nouveau's golden path suggests. Its VAs are near `0x0200_0000`, while the working Linux child VAs are near `0x8020_0000_00`; physical extents also differ. This is a byte-level layout check, **not** evidence that the VA range, PTE privilege, order, or nine-entry semantics are accepted by R535.
+
+```sh
+python3 docs/handoff/data/x17_r535_ventoy_v8/compare_sexos_log.py \
+  /path/to/session-20261203-020538.log \
+  docs/handoff/data/x17_r535_ventoy_v6/hardware_x17_deec2a70/v6-deec2a70-ba4d-4695-bf34-422a8c510a64/control.bin \
+  > /tmp/x17-v160-v6-promotion-comparison.json
+```
+
 ## Why a new boot hook is scoped
 
 v7r3 arms its 64 KiB GSP RPC recorder **after** the v5 startup export, when the test application starts. Nouveau's golden GR context may be promoted during driver initialization, before that arm. Re-running unchanged v7r3 could repeat only the already captured child exchanges. `patch_gsp_promotion.py` adds an unarmed filter for exactly GSP RM control function 76, command `0x2080012b`, to the pinned v5+v6 Nouveau GSP capture implementation. It retains its 8 KiB per-record and 64 KiB total bounds, records request and reply before any worker reset, and changes no RPC contents. `patch_v5_decoder.py` extends the startup decoder's function allowlist. `auto-v8-promotion.sh` preserves the v7r3 Ventoy identity/export/manifest loop, runs only a baseline and a push-dump/GPFIFO no-copy phase, extracts every promotion snapshot, and reports `CAPTURE_INCOMPLETE` unless a complete nine-entry golden pair survives with zero loss. The original binary remains in each exported manifest.

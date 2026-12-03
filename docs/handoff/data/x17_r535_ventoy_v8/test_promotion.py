@@ -3,9 +3,11 @@
 import importlib.util
 from pathlib import Path
 import struct
+import sys
 import unittest
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 RAW = HERE.parent / 'x17_r535_ventoy_v6/hardware_x17_deec2a70/v6-deec2a70-ba4d-4695-bf34-422a8c510a64/control.bin'
 
 
@@ -19,6 +21,7 @@ def module(name: str):
 extract = module('extract_promotion')
 gsp_patch = module('patch_gsp_promotion')
 decoder_patch = module('patch_v5_decoder')
+comparison = module('compare_sexos_log')
 
 
 class PromotionTest(unittest.TestCase):
@@ -50,6 +53,16 @@ class PromotionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'already present'):
             gsp_patch.apply(updated)
         self.assertIn(decoder_patch.NEW, decoder_patch.apply(decoder_patch.OLD))
+
+    def test_sexos_rows_require_exact_offsets_and_full_560_bytes(self):
+        first = extract.decode(RAW.read_bytes())['pairs'][0]['request']
+        payload = bytes.fromhex(first['params_hex'])
+        rows = [f'[nvidia.gr.golden] phase=promotion_request_row offset=0x{i:02x} '
+                f'data=[{", ".join(f"{b:02x}" for b in payload[i:i+16])}]'
+                for i in range(0, len(payload), 16)]
+        self.assertEqual(comparison.sexos_params('\n'.join(rows)), payload)
+        with self.assertRaisesRegex(ValueError, 'missing'):
+            comparison.sexos_params('\n'.join(rows[:5] + rows[6:]))
 
 
 if __name__ == '__main__':
