@@ -8,10 +8,22 @@
 #![no_std]
 extern crate alloc;
 
+pub mod app_profiles;
+pub mod audit_ring;
 pub mod diary_codec;
 pub mod protocol;
 pub mod schedule;
 pub mod service;
+
+pub use app_profiles::{
+    normalize_domain, normalize_path, AccessDecision, AccessDenyReason, AppProfile, DeviceKind,
+    DeviceLease, DevicePolicy, DomainPattern, FsAccess, FsOp, FsRule, LeaseError, NetRule,
+    PathError, PortSpec, ProfileRegistry,
+};
+pub use audit_ring::{
+    sha256, AuditAction, AuditDecision, AuditEntry, AuditIter, AuditRing, AuditVerifyError, Sha256,
+    GENESIS_HASH,
+};
 
 pub use diary_codec::{
     decode_jsonl, decode_jsonl_batch, encode_jsonl, encode_jsonl_batch, format_human_line,

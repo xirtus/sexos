@@ -7,6 +7,11 @@
 #![no_main]
 extern crate alloc;
 
+#[allow(dead_code)]
+mod app_profiles;
+#[allow(dead_code)]
+mod audit_ring;
+
 use collar::{
     encode_reply, CollarService, ConsentDecision, ConsentRequestId, ConsentStatus, DenyReason,
     MemoryDiary, ReplyStatus, OP_COLLAR_CHECK, OP_COLLAR_CONSENT_DECIDE, OP_COLLAR_CONSENT_POLL,
