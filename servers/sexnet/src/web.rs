@@ -18,6 +18,9 @@ pub mod loopback;
 pub mod tcp_autotune;
 #[path = "portal.rs"]
 pub mod portal;
+#[allow(dead_code)]
+#[path = "lan_drop.rs"]
+pub mod lan_drop;
 
 // Room for a name's A and AAAA questions and both their answers at once.
 static mut DNS_RX: [u8; 2048] = [0; 2048];

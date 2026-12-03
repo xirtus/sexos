@@ -34,6 +34,8 @@ mod snapshot;
 #[allow(dead_code)]
 mod scrub;
 #[allow(dead_code)]
+mod search_index;
+#[allow(dead_code)]
 mod ipc_v2;
 mod organize;
 mod recording_role;

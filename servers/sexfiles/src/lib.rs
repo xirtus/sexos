@@ -24,6 +24,7 @@ pub mod dir_cache;
 pub mod page_cache;
 pub mod snapshot;
 pub mod scrub;
+pub mod search_index;
 pub mod ipc_v2;
 mod organize;
 mod config_store;
