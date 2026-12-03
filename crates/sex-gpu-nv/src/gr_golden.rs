@@ -310,7 +310,7 @@ impl<'a> GoldenContext<'a> {
         subdevice: u32, channel: u32, mapped_va: [Option<u64>; N],
     ) -> Result<GrPromotionReceipt, Error> {
         if self.state != State::ChannelAllocated || self.channel != Some(channel)
-            || client != rm::CLIENT
+            || client != rm::CLIENT || subdevice != rm::SUBDEVICE
             || self.mapping.as_ref().is_none_or(|plan| plan.mapped_va != mapped_va) {
             return Err(Error::Gsp("golden GR promotion already attempted or wrong client"));
         }
