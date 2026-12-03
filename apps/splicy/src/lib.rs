@@ -24,12 +24,14 @@ pub mod dub_lipsync;
 pub mod editorial;
 pub mod keyframe_curves;
 pub mod media;
+pub mod motion_import;
 pub mod motion_track;
 pub mod optical_retime;
 pub mod proxy;
 pub mod render_dag;
 pub mod shorts;
 pub mod smart_ingest;
+pub mod stem_roundtrip;
 pub mod subtitles;
 pub mod timeline_edit;
 pub mod view;
@@ -127,6 +129,22 @@ pub use smart_ingest::{
     ProxyTranscodeJob, Sha256Hasher, SmartBin, DEFAULT_AROLL_MIN_DURATION_MS,
     DEFAULT_BROLL_HIGH_FPS, DEFAULT_PROXY_MIN_BITRATE_BPS, DEFAULT_PROXY_MIN_HEIGHT,
     DEFAULT_PROXY_MIN_WIDTH,
+};
+pub use stem_roundtrip::{
+    export_timeline_stems, frames_to_samples, relink_mastered_stems, revert_relink,
+    samples_to_frames, BackupClipRecord, LoudnessTarget, MasteredStemReturn, RelinkPolicy,
+    RelinkReport, RelinkStatus, RelinkWarning, SmpteTimecode, StemEntry, StemMarker, StemPack,
+    StemRelinkOutcome, StemRoundTripError, StemTrackKind, TimelineStemExportSpec,
+    DEFAULT_SAMPLE_RATE_HZ, DEFAULT_STEM_TRUE_PEAK_DBTP, LOUDNESS_BROADCAST_LUFS,
+    LOUDNESS_YOUTUBE_LUFS, SXST_MAGIC, SXST_VERSION,
+};
+pub use motion_import::{
+    encode_sxmg_package, parse_sxmg_header, premultiplied_to_straight_pixel,
+    straight_to_premultiplied_pixel, ColorSlotOverride, MotionImportError, MotionOverlayClip,
+    MotionRenderLayer, ResolvedTextSlot, RgbaFrame, SxmgColorSlot, SxmgHeader, SxmgPackage,
+    SxmgTextSlot, TextSlotOverride, ZDepthCompositeOp, ZDepthCompositeStats, ZDepthMode,
+    SXMG_FLAG_HAS_Z_BUFFER, SXMG_FLAG_LOWER_THIRD_PRESET, SXMG_FLAG_PREMULTIPLIED_ALPHA,
+    SXMG_MAGIC, SXMG_VERSION,
 };
 pub use view::LayoutMode;
 pub use vu::{TrackMeter, VuStrip, VU_STRIP_H};
