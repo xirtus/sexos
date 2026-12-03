@@ -18,6 +18,7 @@ pub mod capture;
 pub mod recorder;
 pub mod code_cache;
 pub mod document;
+pub mod idb_store;
 pub mod shape_ic;
 pub mod storage;
 pub mod typed_array_fast;
@@ -28,6 +29,10 @@ pub use document::{ClassicScript, Document, FetchAsk, WsAsk};
 pub use capture::{Capture, CaptureAsk, Decision};
 pub use recorder::Recorders;
 pub use code_cache::CodeCache;
+pub use idb_store::{
+    IdbDatabase, IdbEngine, IdbError, IdbKey, IdbRecord, IndexSpec, KeyRange, ObjectStore,
+    ObjectStoreOptions, SecondaryIndex, Transaction, TransactionMode,
+};
 pub use shape_ic::{PropertyIc, ShapeId, ShapeTable, SlotIdx, SlotObject};
 pub use typed_array_fast::{TypedArrayError, TypedArrayKind, TypedSlice, TypedSliceMut};
 

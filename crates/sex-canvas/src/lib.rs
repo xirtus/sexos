@@ -27,6 +27,14 @@ extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec;
 
+pub mod path_fast;
+
+pub use path_fast::{
+    fill_path, fill_polygons, flatten_cubic, flatten_quadratic, Affine2D, Canvas2DFast, FastPath,
+    FillMode, GradientLut, GradientStopFast, LinearGradientFast, PaintSource, PathVerb, Point2D,
+    RadialGradientFast, Spread, TransformStack, DEFAULT_FLATNESS_TOLERANCE, DEFAULT_LUT_SIZE,
+};
+
 pub use tiny_skia;
 use tiny_skia::{
     FillRule, GradientStop, LinearGradient, Paint, PathBuilder, PixmapMut, Point, Shader, SpreadMode,
