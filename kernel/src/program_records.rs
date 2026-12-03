@@ -72,8 +72,9 @@ const fn sizing(free_bytes:u64)->(usize,u64){
 static LOCKED:AtomicBool=AtomicBool::new(false);
 struct Held;
 impl Drop for Held{fn drop(&mut self){LOCKED.store(false,Ordering::Release);}}
-/// Interrupts must be off. Shell on core 0 and the guest core meet here.
-fn lock()->Held{while LOCKED.swap(true,Ordering::Acquire){core::hint::spin_loop();}Held}
+/// Interrupts must be off. Shell on core 0 and the guest core meet here. The holder may
+/// be waiting for this core to answer a shootdown (`start` copies the program file).
+fn lock()->Held{while LOCKED.swap(true,Ordering::Acquire){crate::smp::tlb::service();core::hint::spin_loop();}Held}
 fn try_lock()->Option<Held>{if LOCKED.swap(true,Ordering::Acquire){None}else{Some(Held)}}
 pub fn count()->u32{COUNT.load(Ordering::Relaxed) as u32}
 pub fn is_record(pd:u64)->bool{pd>=BASE as u64&&pd<BASE as u64+COUNT.load(Ordering::Relaxed) as u64}
