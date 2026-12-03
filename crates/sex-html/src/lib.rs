@@ -14,6 +14,7 @@ pub mod aria_roles;
 pub mod cascade_layers;
 pub mod container_queries;
 pub mod css;
+pub mod css_animations;
 pub mod css_modern;
 pub mod dom;
 pub mod event_dispatch;
@@ -21,6 +22,7 @@ pub mod grid;
 pub mod invalidation;
 mod query;
 pub mod layout;
+pub mod mutation_range;
 pub mod parse;
 pub mod shadow_dom;
 pub mod style;
@@ -45,6 +47,11 @@ pub use container_queries::{
     ContainerQuery, ContainerQueryError, ContainerType, ContainerUnit, ContainmentRequirement,
     Orientation, QueryValue, SizeDimension, SizeFeature, StyleQuery, WritingMode,
 };
+pub use css_animations::{
+    classify_property_dirty_flags, AnimatedValue, AnimationId, AnimationTimeline, CssTransition,
+    DirtyFlags, FillMode, IterationCount, Keyframe, KeyframeAnimation, KeyframeTrack,
+    PlaybackDirection, Rgba, TimelineSample, Transform2d,
+};
 pub use css_modern::{
     eval_cubic_bezier, eval_keyframes, DomRect, IntersectionEntry, IntersectionObserver,
     KeyframeStop, KeyframeValue, Keyframes, ResizeBox, ResizeObserver, ResizeObserverEntry,
@@ -61,6 +68,11 @@ pub use grid::{
 };
 pub use invalidation::{classify_style_change, InvalidationKind, LayoutInvalidation};
 pub use layout::{render, FontKey, Host, Item, Link, Page};
+pub use mutation_range::{
+    compare_points, node_length, BoundaryCompare, BoundaryPoint, DomRange, DomSelection,
+    MutationObserver, MutationObserverError, MutationObserverHub, MutationObserverInit,
+    MutationRecord, MutationType, ObserverId, RangeError,
+};
 pub use shadow_dom::{
     can_style_match, flatten_composed_tree, flatten_composed_tree_detailed,
     is_valid_custom_element_name, is_valid_shadow_host_tag, parse_scoping_selector, ComposedNode,
