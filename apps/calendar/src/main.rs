@@ -422,6 +422,23 @@ impl App {
             }
             return;
         }
+        // Standard Ctrl shortcuts: Ctrl+S save, Ctrl+E export ICS, Ctrl+N new item.
+        if key.control {
+            match key.code {
+                0x1F => { self.save(window); self.save_clock(window); self.status = String::from("Saved."); return; }
+                0x12 => { self.export(window); return; }
+                0x31 => {
+                    self.input.clear();
+                    self.ask = Some(match self.view {
+                        View::Clock => Ask::Alarm,
+                        View::Calendars => Ask::NewCalendar,
+                        _ => Ask::Event,
+                    });
+                    return;
+                }
+                _ => {}
+            }
+        }
         // Keys every view shares.
         match typed {
             Some(b'm') => return self.set_view(View::Month),

@@ -49,6 +49,8 @@ pub struct Ui {
 
 /// A one-line prompt in the status line.
 enum Ask {
+    /// Ctrl+O: a file name to open (or start blank if it does not exist yet).
+    Open(String),
     /// Ctrl+Shift+E: a file name; its extension picks the format.
     SaveAs(String),
     /// Ctrl+G: a page number.
@@ -87,6 +89,7 @@ mod code {
     pub const H: u8 = 0x23;
     pub const E: u8 = 0x12;
     pub const G: u8 = 0x22;
+    pub const O: u8 = 0x18;
     pub const P: u8 = 0x19;
     pub fn page_up(c: u8) -> bool { matches!(c, 0x49 | 0x68) }
     pub fn page_down(c: u8) -> bool { matches!(c, 0x51 | 0x6D) }
@@ -223,6 +226,7 @@ impl Ui {
         let status = if let Some(ask) = &self.ask {
             let said = |hint: &str| if self.message.is_empty() { hint.to_string() } else { self.message.clone() };
             match ask {
+                Ask::Open(name) => format!("Open: {name}_   {}", said("docx, doc, odt, rtf, html, md or txt; Enter opens, Esc closes")),
                 Ask::SaveAs(name) => format!("Save as: {name}_   {}", said("docx, odt, rtf, html, md, txt or pdf; Enter saves, Esc closes")),
                 Ask::GoTo(page) => format!("Go to page: {page}_   {}", said(&format!("1 to {pages}; Enter goes, Esc closes"))),
             }
@@ -306,10 +310,10 @@ impl Ui {
         }
     }
 
-    /// A key while the Save As or Go To prompt is open.
+    /// A key while the Open, Save As or Go To prompt is open.
     fn ask_key(&mut self, key: Key) {
         let Some(ask) = &mut self.ask else { return };
-        let text = match ask { Ask::SaveAs(t) | Ask::GoTo(t) => t };
+        let text = match ask { Ask::Open(t) | Ask::SaveAs(t) | Ask::GoTo(t) => t };
         match key.code {
             code::ESC => { self.ask = None; self.message.clear(); return; }
             code::BACKSPACE => { text.pop(); self.message.clear(); return; }
@@ -321,6 +325,25 @@ impl Ui {
         }
         let typed = text.trim().to_string();
         if typed.is_empty() { return; }
+        if matches!(ask, Ask::Open(_)) {
+            self.keep();
+            let opened = if std::fs::metadata(&typed).is_ok() { Book::open(&typed) } else { Ok(Book::blank(&typed)) };
+            match opened {
+                Ok(book) => {
+                    self.ask = None;
+                    self.book = book;
+                    self.name = typed.rsplit('/').next().unwrap_or(&typed).to_string();
+                    self.scroll = 0;
+                    self.recovered = false;
+                    self.unkept = None;
+                    self.invalidate();
+                    sex_std::record(&format!("[assuit.open] name={typed} pages={}", self.book.pages()));
+                    self.message = format!("Opened {}", self.name);
+                }
+                Err(e) => self.message = e,
+            }
+            return;
+        }
         if matches!(ask, Ask::GoTo(_)) {
             let Ok(n) = typed.parse::<usize>() else { self.message = format!("{typed} is not a page number"); return };
             self.ask = None;
@@ -366,6 +389,7 @@ impl Ui {
         if key.control {
             match (key.code, sex_app::typed(Key { control: false, ..key })) {
                 (code::E, _) if key.shift => { self.ask = Some(Ask::SaveAs(self.name.clone())); return; }
+                (code::O, _) if !key.shift => { self.ask = Some(Ask::Open(String::new())); return; }
                 (code::G, _) if !key.shift => { self.ask = Some(Ask::GoTo(String::new())); return; }
                 (code::P, _) if !key.shift => return self.export_pdf(),
                 (code::S, _) if key.shift => {
