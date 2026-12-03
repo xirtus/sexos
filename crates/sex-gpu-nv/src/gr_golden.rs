@@ -8,10 +8,44 @@
 //! allocator borrow and every reservation through uncertain RPC outcomes.
 
 use crate::{display_vram::{GrVramReservation, HostVramEpoch},
+    external_vas::ExternalVas, gr_vm::{self, MappedExtent},
     gr_context::{self, ContextRequirements, PromoteEntry, PromotionKind},
-    layout::Range, rm::{self, GrPromotionReceipt, Session}, Clock, Error, Mmio};
+    layout::Range, pte::{Access, Aperture}, pramin,
+    rm::{self, GrPromotionReceipt, Session}, tlb, wr32, wr64,
+    Clock, Dma, Error, Mmio};
 
 const N: usize = gr_context::CONTEXT_COUNT;
+const GOLDEN_CHANNEL_BYTES: u64 = 0x12000;
+const GOLDEN_METHOD_BYTES: u64 = 0x5000;
+const REGION_BYTES: u64 = (gr_vm::MAX_WINDOWS as u64) << 21;
+
+/// NVIDIA R535 `NV_CHANNELGPFIFO_ALLOCATION_PARAMETERS` for the direct golden
+/// channel in Nouveau `r535_gr_oneinit`. This channel never publishes GPFIFO.
+pub fn encode_golden_channel_params(vas: u32, backing: Range)
+    -> Result<[u8; crate::channel::PARAM_BYTES], Error>
+{
+    if vas == 0 || backing.size != GOLDEN_CHANNEL_BYTES || backing.addr % 4096 != 0
+        || backing.end() > 1 << 37 {
+        return Err(Error::Gsp("invalid golden GR channel backing"));
+    }
+    let mut out = [0u8; crate::channel::PARAM_BYTES];
+    wr32(&mut out, 16, 512); // gpFifoOffset stays zero
+    wr32(&mut out, 20, (1 << 5) | (1 << 21)); // privileged, fixed USERD page
+    wr32(&mut out, 28, vas);
+    wr32(&mut out, 128, 1); // GR0
+    let mut descriptor = |at: usize, base: u64, bytes: u64| {
+        wr64(&mut out, at, base);
+        wr64(&mut out, at + 8, bytes);
+        wr32(&mut out, at + 16, 2); // local VRAM
+        wr32(&mut out, at + 20, 1); // cacheable
+    };
+    descriptor(144, backing.addr, 4096); // instance
+    descriptor(168, backing.addr + 4096, 512); // USERD
+    descriptor(192, backing.addr, 512); // RAMFC
+    descriptor(216, backing.addr + 8192, GOLDEN_METHOD_BYTES);
+    wr32(&mut out, 244, 1 | (1 << 2) | (1 << 4)); // ADMIN, no notifiers
+    Ok(out)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotPlan {
@@ -56,7 +90,19 @@ impl GoldenPlan {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum State { Reserved, PromotionUncertain, Promoted, InitUncertain, Ready }
+enum State { Reserved, StageUncertain, Attached, ChannelUncertain, ChannelAllocated,
+    PromotionUncertain, Promoted, InitUncertain, Ready }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ZeroState { Unstaged, Uncertain, Verified }
+
+/// Eight mapped buffers and the nonmapped privilege-access buffer. These
+/// addresses are valid only in the golden channel's VAS.
+pub struct GoldenMappingPlan {
+    pub spans: [MappedExtent; N - 1],
+    pub mapped_va: [Option<u64>; N],
+    pub end_va: u64,
+}
 
 /// All golden GR context VRAM stays reserved in the shared `DisplayVram`
 /// allocator even if this value is dropped. Keep the allocator itself alive
@@ -65,6 +111,12 @@ pub struct GoldenContext<'a> {
     epoch: HostVramEpoch<'a>,
     plan: GoldenPlan,
     buffers: [GrVramReservation; N],
+    channel_backing: GrVramReservation,
+    tables: Option<Dma<'static>>,
+    vas: Option<ExternalVas>,
+    mapping: Option<GoldenMappingPlan>,
+    zero_state: ZeroState,
+    channel: Option<u32>,
     state: State,
     receipt: Option<GrPromotionReceipt>,
 }
@@ -79,7 +131,13 @@ impl<'a> GoldenContext<'a> {
                 reservation.alignment)?);
         }
         let buffers = pending.map(Option::unwrap);
-        Ok(Self { epoch, plan, buffers, state: State::Reserved, receipt: None })
+        // Nouveau r535_gr_oneinit keeps 0x12000 bytes of local instance,
+        // USERD and method-buffer backing for its privileged golden C56F.
+        let channel_backing = epoch.reserve_gr_context(GOLDEN_CHANNEL_BYTES, 4096)?;
+        Ok(Self { epoch, plan, buffers, channel_backing,
+            tables: None, vas: None, mapping: None,
+            zero_state: ZeroState::Unstaged, channel: None,
+            state: State::Reserved, receipt: None })
     }
 
     pub fn plan(&self) -> &GoldenPlan { &self.plan }
@@ -87,6 +145,142 @@ impl<'a> GoldenContext<'a> {
     pub fn extent(&self, id: u16) -> Option<Range> {
         self.plan.slots.iter().position(|slot| slot.id == id)
             .map(|index| self.buffers[index].extent())
+    }
+
+    pub fn channel_backing(&self) -> Range { self.channel_backing.extent() }
+
+    /// Zero and read back each KGR buffer marked for initialization and the
+    /// complete 0x12000-byte golden instance/USERD/method block. A failed
+    /// write permanently closes this owner until verified reset.
+    ///
+    /// # Safety
+    /// The caller has exclusive PRAMIN selector access, proven VRAM custody,
+    /// and no channel or firmware client can reference these fresh extents.
+    pub unsafe fn stage_initial_memory(&mut self, mmio: &mut impl Mmio,
+        scratch: &mut [u8; 4096]) -> Result<(), Error> {
+        if self.state != State::Reserved || self.zero_state != ZeroState::Unstaged {
+            return Err(Error::Gsp("golden GR memory already staged or attempted"));
+        }
+        self.zero_state = ZeroState::Uncertain;
+        scratch.fill(0);
+        let mut pages = 0usize;
+        for (index, required) in self.plan.requirements.buffers.iter().enumerate() {
+            if !required.initialize { continue; }
+            let extent = self.buffers[index].extent();
+            for offset in (0..extent.size).step_by(4096) {
+                pages += 1;
+                if pages > 1024 { return Err(Error::Gsp("golden GR zeroing page budget exceeded")); }
+                unsafe { pramin::stage_page(mmio, extent.addr..extent.end(),
+                    extent.addr + offset, scratch) }?;
+            }
+        }
+        let backing = self.channel_backing.extent();
+        for offset in (0..backing.size).step_by(4096) {
+            pages += 1;
+            if pages > 1024 { return Err(Error::Gsp("golden GR zeroing page budget exceeded")); }
+            unsafe { pramin::stage_page(mmio, backing.addr..backing.end(),
+                backing.addr + offset, scratch) }?;
+        }
+        self.zero_state = ZeroState::Verified;
+        Ok(())
+    }
+
+    /// Place the eight mapped golden context buffers in a private 256 MiB VA
+    /// region. ID 10 is nonmapped per Nouveau; ID 11 is mapped separately.
+    pub fn mapping_plan(&self, start_va: u64) -> Result<GoldenMappingPlan, Error> {
+        if start_va == 0 || start_va % (1 << 21) != 0 || start_va >= REGION_BYTES {
+            return Err(Error::Gsp("invalid golden GR context VA base"));
+        }
+        let mut next = start_va;
+        let mut mapped_va = [None; N];
+        let mut spans: [Option<MappedExtent>; N - 1] = core::array::from_fn(|_| None);
+        let mut mapped = 0;
+        for (index, slot) in self.plan.slots.iter().enumerate() {
+            if slot.id == 10 { continue; }
+            let extent = self.buffers[index].extent();
+            let align = slot.alignment;
+            let va = next.checked_add(align - 1)
+                .map(|value| value & !(align - 1))
+                .ok_or(Error::Gsp("golden GR context VA overflow"))?;
+            next = va.checked_add(extent.size)
+                .filter(|end| *end <= REGION_BYTES)
+                .ok_or(Error::Gsp("golden GR context exceeds VA region"))?;
+            mapped_va[index] = Some(va);
+            spans[mapped] = Some(MappedExtent {
+                gpu_va: va, backing: extent.addr..extent.end(),
+                aperture: Aperture::LocalVideo,
+                access: if self.plan.requirements.buffers[index].read_only {
+                    Access::ReadOnly } else { Access::ReadWrite },
+            });
+            mapped += 1;
+        }
+        if mapped != N - 1 { return Err(Error::Gsp("incomplete golden GR mapping plan")); }
+        Ok(GoldenMappingPlan { spans: spans.map(Option::unwrap), mapped_va, end_va: next })
+    }
+
+    /// Stage private multi-window page tables and attach the golden VAS.
+    /// This does not allocate or schedule the golden channel. The table lease
+    /// remains held after any error and may never be reused in this epoch.
+    ///
+    /// # Safety
+    /// The coherent table DMA and all nine VRAM extents belong to this GPU
+    /// epoch. Every buffer requiring initialization has been zeroed, and no
+    /// GPU can walk these tables until the attached VAS is acknowledged.
+    pub unsafe fn stage_and_attach(&mut self, session: &mut Session<'_, '_>,
+        mmio: &mut impl Mmio, clock: &mut impl Clock, handle: u32,
+        tables: Dma<'static>, start_va: u64) -> Result<u64, Error> {
+        if self.state != State::Reserved || self.zero_state != ZeroState::Verified
+            || self.tables.is_some() || self.vas.is_some() {
+            return Err(Error::Gsp("golden GR VAS already attempted"));
+        }
+        self.state = State::StageUncertain;
+        self.tables = Some(tables);
+        let plan = self.mapping_plan(start_va)?;
+        let root = unsafe { gr_vm::stage_coherent(self.tables.as_mut().unwrap(), &plan.spans) }?;
+        let vas = unsafe { ExternalVas::coherent_sysmem(handle, root..root + 4096) }
+            .ok_or(Error::Gsp("invalid golden GR VAS root"))?;
+        self.vas = Some(vas);
+        self.vas.as_mut().unwrap().allocate(session, mmio, clock)?;
+        unsafe { self.vas.as_mut().unwrap().attach(session, mmio, clock) }?;
+        unsafe { tlb::invalidate_new(mmio, clock, root, tlb::Aperture::CoherentSystem) }?;
+        self.mapping = Some(plan);
+        self.state = State::Attached;
+        Ok(root)
+    }
+
+    pub fn attached_vas(&self) -> Option<&ExternalVas> {
+        matches!(self.state, State::Attached | State::ChannelAllocated
+            | State::Promoted | State::Ready)
+            .then(|| self.vas.as_ref()).flatten()
+    }
+
+    /// Exact Nouveau R535 golden C56F allocation layout: no GPFIFO VA,
+    /// 512 entries, privileged/admin, local instance and method backing.
+    pub fn channel_params(&self) -> Result<[u8; crate::channel::PARAM_BYTES], Error> {
+        let vas = self.attached_vas()
+            .and_then(ExternalVas::attached_handle)
+            .ok_or(Error::Gsp("golden GR VAS is not attached"))?;
+        encode_golden_channel_params(vas, self.channel_backing.extent())
+    }
+
+    /// Allocate the privileged golden C56F without scheduling or publishing
+    /// an entry. The owner holds instance/USERD/method backing on any error.
+    ///
+    /// # Safety
+    /// Same verified fresh GA104/R535 generation, attached VAS, exclusive
+    /// channel handle and initialized local backing as `stage_and_attach`.
+    pub unsafe fn allocate_channel(&mut self, session: &mut Session<'_, '_>,
+        mmio: &mut impl Mmio, clock: &mut impl Clock,
+        channel: u32) -> Result<(), Error> {
+        if self.state != State::Attached || channel != 0xf1f0_0000 {
+            return Err(Error::Gsp("invalid golden GR channel allocation state/handle"));
+        }
+        let params = self.channel_params()?;
+        self.state = State::ChannelUncertain;
+        unsafe { session.alloc_gr_channel(mmio, clock, channel, 1, &params) }?;
+        self.channel = Some(channel);
+        self.state = State::ChannelAllocated;
+        Ok(())
     }
 
     /// Child channels reserve their private MAIN/PATCH buffers in the same
@@ -114,7 +308,9 @@ impl<'a> GoldenContext<'a> {
         mmio: &mut impl Mmio, clock: &mut impl Clock, client: u32,
         subdevice: u32, channel: u32, mapped_va: [Option<u64>; N],
     ) -> Result<GrPromotionReceipt, Error> {
-        if self.state != State::Reserved || client != rm::CLIENT {
+        if self.state != State::ChannelAllocated || self.channel != Some(channel)
+            || client != rm::CLIENT
+            || self.mapping.as_ref().is_none_or(|plan| plan.mapped_va != mapped_va) {
             return Err(Error::Gsp("golden GR promotion already attempted or wrong client"));
         }
         let mut entries = [PromoteEntry { gpu_physical: 0, gpu_virtual: 0,
@@ -241,6 +437,21 @@ mod tests {
         gr_context::parse(&raw, 0).unwrap()
     }
 
+    pub(crate) fn v154_requirements() -> ContextRequirements {
+        // x17 v154 read-only R535 KGR receipt, Dec 3 2026.
+        let live = [
+            (0x00usize, 995_328u32), (0x10, 20_480),
+            (0x11, 12_288), (0x12, 131_072),
+            (0x13, 8_720_896), (0x14, 524_288),
+            (0x17, 65_536), (0x18, 524_288),
+        ];
+        let mut raw = [0u8; gr_context::QUERY_BYTES];
+        for (source, bytes) in live {
+            raw[source * 8..source * 8 + 4].copy_from_slice(&bytes.to_le_bytes());
+        }
+        gr_context::parse(&raw, 0).unwrap()
+    }
+
     #[test]
     fn golden_plan_rounds_each_buffer_and_preserves_global_split() {
         let plan = GoldenPlan::from_kgr(requirements()).unwrap();
@@ -252,5 +463,38 @@ mod tests {
         assert_eq!(plan.slots[8].id, 11);
         assert_eq!(plan.total_reserve_bytes,
             plan.slots.iter().map(|slot| slot.reserve_bytes).sum());
+    }
+
+    #[test]
+    fn v154_kgr_requires_sixteen_mib_attribute_alignment() {
+        let requirements = v154_requirements();
+        assert_eq!(requirements.total_bytes, 11_780_608);
+        let plan = GoldenPlan::from_kgr(requirements).unwrap();
+        assert_eq!(plan.slots[4].id, 5);
+        assert_eq!(plan.slots[4].bytes, 8_720_896);
+        assert_eq!(plan.slots[4].alignment, 16 * 1024 * 1024);
+        assert_eq!(plan.slots[4].reserve_bytes, 10 * 1024 * 1024);
+        assert!(plan.total_reserve_bytes < 16 * 1024 * 1024);
+    }
+
+    #[test]
+    fn golden_channel_codec_matches_nouveau_r535_privileged_layout() {
+        let params = encode_golden_channel_params(0xf1f2_0001,
+            Range { addr: 0x1000_0000, size: GOLDEN_CHANNEL_BYTES }).unwrap();
+        let word = |at| u32::from_le_bytes(params[at..at + 4].try_into().unwrap());
+        let quad = |at| u64::from_le_bytes(params[at..at + 8].try_into().unwrap());
+        assert_eq!(quad(8), 0); // golden GPFIFO offset
+        assert_eq!(word(16), 512);
+        assert_eq!(word(20), (1 << 5) | (1 << 21));
+        assert_eq!(word(28), 0xf1f2_0001);
+        assert_eq!(word(128), 1);
+        assert_eq!(quad(144), 0x1000_0000); // instance
+        assert_eq!(quad(168), 0x1000_1000); // USERD
+        assert_eq!(quad(192), 0x1000_0000); // RAMFC
+        assert_eq!(quad(216), 0x1000_2000); // method buffer
+        assert_eq!(quad(224), 0x5000);
+        assert_eq!(word(244), 0x15); // ADMIN, no notifier types
+        assert!(encode_golden_channel_params(0, Range { addr: 0x1000_0000,
+            size: GOLDEN_CHANNEL_BYTES }).is_err());
     }
 }

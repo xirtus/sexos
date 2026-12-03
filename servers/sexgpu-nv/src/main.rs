@@ -46,6 +46,8 @@ mod copy_preflight;
 mod inventory;
 #[cfg(feature = "diagnostic-gr-preflight")]
 mod graphics_smoke;
+#[cfg(feature = "diagnostic-gr-golden")]
+mod graphics_golden;
 #[cfg(feature = "diagnostic-boot-vtd-samples")]
 mod boot_vtd;
 #[cfg(feature = "diagnostic-vram-alloc")]
@@ -623,7 +625,16 @@ pub extern "C" fn _start() -> ! {
     };
     report_firmware_log_puts(&mem, "init_done");
     let session = rm_bringup(&mut bar0, &mut Tsc, &mut mem, &report, chip, framebuffer_disjoint.ok());
-    #[cfg(feature = "diagnostic-gr-preflight")]
+    #[cfg(feature = "diagnostic-gr-golden")]
+    {
+        if let Some((mut session, info)) = session {
+            graphics_golden::probe(&mut session, &mut bar0, &report, chip,
+                &info, id.vendor, id.product, bars, framebuffer_disjoint.ok(), runtime_dma);
+        }
+        log!("[nvidia.gr.golden] unavailable reason=rm_bringup_failed submission=none");
+        park()
+    }
+    #[cfg(all(feature = "diagnostic-gr-preflight", not(feature = "diagnostic-gr-golden")))]
     {
         if let Some((mut session, info)) = session {
             match graphics_smoke::preflight(&mut session, &mut bar0, &report, chip, &info, id.vendor, id.product, bars) {

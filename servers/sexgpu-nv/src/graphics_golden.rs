@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! One-shot R535 golden GR setup. No GPFIFO entry or GR work is submitted.
+
+use sex_gpu_nv::{
+    boot::Report, chip::Chip,
+    display_vram::{qualify_boot_copy_pool, DisplayVram, HostVramEpoch},
+    gr_context, gr_golden::{GoldenContext, GoldenPlan}, gr_vm,
+    rm::{self, Session, StaticInfo}, Dma, Error,
+};
+use sex_pdx::{nvidia_gpu as n, serial_record as log};
+use super::{graphics_smoke, park, Bar0, Tsc};
+
+static mut ZERO_PAGE: [u8; 4096] = [0; 4096];
+const LABEL: &str = "[nvidia.gr.golden]";
+
+pub(super) fn probe(
+    session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report,
+    chip: Chip, info: &StaticInfo, vendor: u16, product: u16,
+    bars: n::Bars, framebuffer_disjoint: Option<bool>, runtime_dma: Dma<'static>,
+) -> ! {
+    let mut owner = DisplayVram::default();
+    let mut retained = None;
+    match run_once(session, bar0, report, chip, info, vendor, product, bars,
+        framebuffer_disjoint, runtime_dma, &mut owner, &mut retained) {
+        Ok(()) => log!("{} complete context=promoted c797=initialized submission=none", LABEL),
+        Err(error) => log!("{} stopped reason={:?} backing=retained submission=none", LABEL, error),
+    }
+    // The allocator, RM session and DMA pool remain live in this GPU epoch.
+    park()
+}
+
+fn run_once<'a>(
+    session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report,
+    chip: Chip, info: &'a StaticInfo, vendor: u16, product: u16,
+    bars: n::Bars, framebuffer_disjoint: Option<bool>, runtime_dma: Dma<'static>,
+    owner: &'a mut DisplayVram, retained: &mut Option<GoldenContext<'a>>,
+) -> Result<(), Error> {
+    graphics_smoke::preflight(session, bar0, report, chip, info, vendor, product, bars)?;
+    let service_epoch = sex_pdx::crash_log::self_epoch()
+        .map_err(|_| Error::Gsp("missing golden GR service epoch"))?;
+    if service_epoch != 1 { return Err(Error::Gsp("golden GR requires first GPU epoch")); }
+    let host = qualify_boot_copy_pool(info, report)?;
+    let mut clock = Tsc;
+    let display = session.display_static_info(bar0, &mut clock, info)?;
+    let heads = session.ga104_head_modes(bar0, &mut clock, chip, info, &display)?;
+    // SAFETY: the read-only preflight proved the fresh, exclusive GA104 lease
+    // and clean VT-d counters; no host VRAM allocations precede this branch.
+    let epoch = unsafe { HostVramEpoch::establish(owner, info, report,
+        framebuffer_disjoint, heads, &[]) }?;
+    let raw = session.gr_context_info(bar0, &mut clock,
+        info.internal_client, info.internal_subdevice)?;
+    let requirements = gr_context::parse(raw, 0)?;
+    let plan = GoldenPlan::from_kgr(requirements)?;
+    log!("{} phase=reserve kgr_bytes={} host_base={:#x} host_bytes={:#x}",
+        LABEL, plan.total_reserve_bytes, host.addr, host.size);
+    *retained = Some(GoldenContext::reserve(epoch, plan)?);
+    let golden = retained.as_mut().unwrap();
+    for slot in golden.plan().slots {
+        let extent = golden.extent(slot.id).ok_or(Error::Gsp("missing golden extent"))?;
+        if extent.addr < host.addr || extent.end() > host.end() {
+            return Err(Error::Gsp("golden extent outside host VRAM region"));
+        }
+        log!("{} phase=buffer id={} phys={:#x} bytes={} alignment={}",
+            LABEL, slot.id, extent.addr, extent.size, slot.alignment);
+    }
+    let backing = golden.channel_backing();
+    if backing.addr < host.addr || backing.end() > host.end() {
+        return Err(Error::Gsp("golden C56F backing outside host VRAM region"));
+    }
+    // SAFETY: all extents are freshly allocated in the sole host epoch; no
+    // channel can address them until the later, acknowledged C56F allocation.
+    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(ZERO_PAGE) };
+    unsafe { golden.stage_initial_memory(bar0, scratch) }?;
+    log!("{} phase=pramin_zero verified=1", LABEL);
+    let required = gr_vm::TABLE_PAGES * 4096;
+    if runtime_dma.bus % 4096 != 0 || runtime_dma.len() < required {
+        return Err(Error::Gsp("insufficient private golden GR table DMA"));
+    }
+    let (table_bytes, _unused) = runtime_dma.cpu.split_at_mut(required);
+    let tables = Dma::new(table_bytes, runtime_dma.bus);
+    // SAFETY: fresh mapped extents and private coherent table pages remain
+    // pinned in GoldenContext through the final park, including RPC errors.
+    let root = unsafe { golden.stage_and_attach(session, bar0, &mut clock,
+        0xf1e0_0000, tables, 0x0200_0000) }?;
+    log!("{} phase=vas attached=1 root={:#x}", LABEL, root);
+    unsafe { golden.allocate_channel(session, bar0, &mut clock, 0xf1f0_0000) }?;
+    log!("{} phase=channel allocated=1 handle={:#x} submission=none", LABEL, 0xf1f0_0000u32);
+    let mapped = golden.mapping_plan(0x0200_0000)?.mapped_va;
+    let receipt = unsafe { golden.promote(session, bar0, &mut clock,
+        rm::CLIENT, info.internal_subdevice, 0xf1f0_0000, mapped) }?;
+    log!("{} phase=promotion client={:#x} channel={:#x} entries={}",
+        LABEL, receipt.client(), receipt.channel(), receipt.entries());
+    let free = unsafe { golden.initialize_object(session, bar0, &mut clock,
+        0xf1f0_0000, 0xf1f0_0001) }?;
+    if golden.lease().is_none() { return Err(Error::Gsp("golden GR lease not ready")); }
+    log!("{} phase=c797 initialized=1 free={:?} submission=none", LABEL, free);
+    Ok(())
+}
