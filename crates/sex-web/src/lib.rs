@@ -58,6 +58,7 @@ pub mod sxui_bridge;
 pub mod web_workers;
 pub mod webauthn;
 pub mod webrtc;
+pub mod webrtc_realtime;
 pub mod websocket_client;
 pub mod yt_compat;
 pub use page_pipeline::{

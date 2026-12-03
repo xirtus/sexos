@@ -30,6 +30,7 @@ use alloc::vec::Vec;
 pub mod canvas_filters;
 pub mod offscreen_canvas;
 pub mod path_fast;
+pub mod svg2_canvas2d_gpu;
 pub mod svg_raster;
 pub mod text_canvas;
 

@@ -15,9 +15,12 @@ pub mod post_process;
 pub mod program;
 pub mod raster;
 pub mod threejs_materials;
+pub mod threejs_scene_graph;
 pub mod webgl2_ext;
+pub mod webgl2_glsl300;
 pub mod webgpu_compute;
 pub mod webxr_stereo;
+pub mod wgsl_webgpu_render;
 
 pub use gltf_loader_web::{
     parse_glb, trs_to_mat4, GltfAlphaMode, GltfAnimChannel, GltfAnimPath, GltfError,
