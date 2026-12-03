@@ -9,7 +9,7 @@ use sex_gpu_nv::{boot::Report, channel::HostCopyChannels, chip::Chip,
     tlb, Clock, Dma, Error, Mmio};
 use sex_pdx::serial_record as log;
 
-use super::{park, vtd_guard::{self, check_events, GuardClock}, Bar0};
+use super::{park, reject_unimplemented_requests, vtd_guard::{self, check_events, GuardClock}, Bar0};
 
 const LABEL: &str = "[nvidia.compute.admission]";
 const PAGE: usize = 4096;
@@ -150,7 +150,12 @@ fn admit(session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report,
 }
 
 pub(super) fn serve(session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report,
-                    chip: Chip, info: &StaticInfo, mut tail: Dma<'_>) -> ! {
+                    chip: Chip, info: &StaticInfo, mut tail: Dma<'_>,
+                    flush: Option<Dma<'_>>) -> ! {
+    let Some(flush) = flush else {
+        log!("{} stopped reason=missing_ga104_flush_lease", LABEL);
+        park()
+    };
     let mut host = unsafe { HostCopyChannels::new() };
     let result = admit(session, bar0, report, chip, info, &mut tail, &mut host);
     match result {
@@ -160,6 +165,11 @@ pub(super) fn serve(session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Rep
     }
     // No next user of this DMA lease exists. The PD and its VT-d mapping stay
     // live while parked; recovery must reset and retire this exact epoch.
-    let _ = (&tail, &host);
-    park()
+    loop {
+        // Keep the exact GA104 flush page, command tail and channel-key owner
+        // reachable throughout this diagnostic PD's lifetime.
+        core::hint::black_box((&tail, &flush, &host));
+        reject_unimplemented_requests();
+        sex_pdx::sys_wait_self();
+    }
 }

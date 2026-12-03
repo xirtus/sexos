@@ -2,10 +2,13 @@
 //! Per-channel R535 GR context ownership and promotion preparation.
 //! No channel schedule, class object, GPFIFO publication, or retirement here.
 
-use crate::{display_vram::GrVramReservation, external_vas::ExternalVas,
+use crate::{channel::{HostChannelReservation, PARAM_BYTES},
+    compute_channel::GrChannel, compute_probe::Windows,
+    copy_vm::Mapping, display_vram::GrVramReservation, external_vas::ExternalVas,
+    gr_child_dma::ChannelBacking,
     gr_context::{self, ContextRequirements, PromoteEntry, PromotionKind},
     gr_golden::{GoldenContext, GoldenLease, GoldenPlan, PromotedGrChannel}, gr_vm::{self, MappedExtent},
-    layout, pte::{Access, Aperture}, rm::{self, GrPromotionReceipt, Session},
+    fifo::GrRoute, layout, pte::{Access, Aperture}, rm::{self, GrPromotionReceipt, Session},
     tlb, Clock, Dma, Error, Mmio};
 
 const PRIVATE: usize = 2;
@@ -87,7 +90,9 @@ pub struct ChannelContextOwner<'golden, 'epoch, 'dma> {
     _private: [GrVramReservation; PRIVATE],
     plan: ChannelPlan,
     command: Option<Dma<'dma>>,
+    command_base: Option<u64>,
     tables: Option<Dma<'dma>>,
+    backing: Option<ChannelBacking<'dma>>,
     vas: Option<ExternalVas>,
     state: State,
     receipt: Option<GrPromotionReceipt>,
@@ -115,7 +120,8 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         }
         let plan = ChannelPlan::build(&requirements, &extents, start_va)?;
         Ok(Self { _golden: lease, _private: [main, patch], plan,
-            command: None, tables: None, vas: None, state: State::Reserved,
+            command: None, command_base: None, tables: None, backing: None,
+            vas: None, state: State::Reserved,
             receipt: None, admitted: None })
     }
 
@@ -131,15 +137,16 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
     /// through verified channel teardown/reset even after transport failure.
     pub unsafe fn stage_and_attach(&mut self, session: &mut Session<'_, '_>,
         mmio: &mut impl Mmio, clock: &mut impl Clock, handle: u32,
-        command_dma: Dma<'dma>, tables: Dma<'dma>,
+        command_dma: Dma<'dma>, tables: Dma<'dma>, backing: ChannelBacking<'dma>,
         command: &[MappedExtent; 8]) -> Result<u64, Error> {
         if self.state != State::Reserved || self.command.is_some()
-            || self.tables.is_some() || self.vas.is_some() {
+            || self.tables.is_some() || self.backing.is_some() || self.vas.is_some() {
             return Err(Error::Gsp("GR channel context already attempted"));
         }
         self.state = State::Uncertain;
         self.command = Some(command_dma);
         self.tables = Some(tables);
+        self.backing = Some(backing);
         let owned = self.command.as_ref().unwrap();
         let owned_end = owned.bus.checked_add(owned.len() as u64)
             .ok_or(Error::Gsp("GR command DMA extent overflow"))?;
@@ -157,6 +164,7 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
             }) {
             return Err(Error::Gsp("GR command pages lack the retained DMA lease"));
         }
+        self.command_base = Some(command_base);
         let spans: [MappedExtent; 16] = core::array::from_fn(|index| {
             if index < 8 { command[index].clone() }
             else { self.plan.spans[index - 8].clone() }
@@ -175,6 +183,48 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
     pub fn attached_vas(&self) -> Option<&ExternalVas> {
         matches!(self.state, State::Attached | State::Promoted)
             .then(|| self.vas.as_ref()).flatten()
+    }
+
+    pub fn channel_backing(&self) -> Option<&ChannelBacking<'dma>> {
+        matches!(self.state, State::Attached | State::Promoted)
+            .then(|| self.backing.as_ref()).flatten()
+    }
+
+    /// Prepare ordinary R535 C56F allocation bytes from the *retained*
+    /// command/instance/USERD/method leases and this attached VAS. This does
+    /// not issue ALLOC, bind, schedule, promote, or publish a ring entry.
+    pub fn prepare_c56f(&self, reservation: &HostChannelReservation,
+        route: &GrRoute) -> Result<[u8; PARAM_BYTES], Error> {
+        let command = self.command.as_ref()
+            .ok_or(Error::Gsp("GR command DMA not retained"))?;
+        let backing = self.channel_backing()
+            .ok_or(Error::Gsp("GR channel DMA not retained"))?;
+        let vas = self.attached_vas()
+            .ok_or(Error::Gsp("GR child VAS not attached"))?;
+        let command_base = self.command_base
+            .ok_or(Error::Gsp("GR command VA not staged"))?;
+        let page = |index| command_base + index * 4096;
+        let windows = Windows {
+            program: page(0)..page(1), root: page(1)..page(2),
+            qmd: page(2)..page(3), scratch: page(3)..page(4),
+            output: page(4)..page(5), push: page(5)..page(6),
+            fence: page(6)..page(7),
+        };
+        let mappings: [Mapping; 8] = core::array::from_fn(|index| {
+            let bus = command.bus + index as u64 * 4096;
+            Mapping { va: page(index as u64),
+                aperture: Aperture::CoherentSystem,
+                backing: bus..bus + 4096, page: bus,
+                access: if matches!(index, 3 | 4 | 6 | 7) {
+                    Access::ReadWrite } else { Access::ReadOnly },
+            }
+        });
+        GrChannel { channel_id: reservation.id, runqueue: 0,
+            ring_va: page(7)..page(8), aperture: Aperture::CoherentSystem,
+            instance: backing.instance_range(), userd_page: backing.userd_range(),
+            method_dma: backing.method_range(),
+            reported_method_bytes: backing.method_bytes(),
+        }.prepare(vas, reservation, route, &mappings, &windows)
     }
 
     pub fn promotion_receipt(&self) -> Option<GrPromotionReceipt> { self.receipt }
@@ -258,5 +308,43 @@ mod tests {
         assert!(ChannelPlan::build(&requirements, &extents, REGION_END - 0x1000).is_err());
         extents[3] = extents[2];
         assert!(ChannelPlan::build(&requirements, &extents, 0x0200_0000).is_err());
+    }
+
+    #[test]
+    fn v154_x17_kgr_sizes_stage_command_and_child_context_together() {
+        let mut raw = [0u8; gr_context::QUERY_BYTES];
+        for (source, bytes) in [(0x00usize, 995_328u32), (0x10, 20_480),
+            (0x11, 12_288), (0x12, 131_072), (0x13, 8_720_896),
+            (0x14, 524_288), (0x17, 65_536), (0x18, 524_288)] {
+            raw[source * 8..source * 8 + 4].copy_from_slice(&bytes.to_le_bytes());
+        }
+        let requirements = gr_context::parse(&raw, 0).unwrap();
+        assert_eq!(requirements.total_bytes, 11_780_608);
+        let golden = GoldenPlan::from_kgr(requirements).unwrap();
+        let mut physical = 0x0040_0000u64;
+        let extents: [layout::Range; CHANNEL_CONTEXTS] = core::array::from_fn(|index| {
+            let slot = golden.slots[index];
+            physical = (physical + slot.alignment - 1) & !(slot.alignment - 1);
+            let extent = layout::Range { addr: physical, size: slot.reserve_bytes };
+            physical += slot.reserve_bytes;
+            extent
+        });
+        let plan = ChannelPlan::build(&requirements, &extents, 0x0200_0000).unwrap();
+        assert_eq!(plan.promotion[4].id, 5);
+        assert_eq!(plan.promotion[4].gpu_virtual % (1 << 24), 0);
+        let commands: [MappedExtent; 8] = core::array::from_fn(|index| {
+            let bus = 0x5100_0000 + index as u64 * 4096;
+            MappedExtent { gpu_va: 0x0060_0000 + index as u64 * 4096,
+                backing: bus..bus + 4096, aperture: Aperture::CoherentSystem,
+                access: Access::ReadWrite }
+        });
+        let all: [MappedExtent; 16] = core::array::from_fn(|index| {
+            if index < 8 { commands[index].clone() }
+            else { plan.spans[index - 8].clone() }
+        });
+        let mut tables = [0u8; gr_vm::TABLE_PAGES * 4096];
+        let mut dma = Dma::new(&mut tables, 0x5200_0000);
+        let root = unsafe { gr_vm::stage_coherent(&mut dma, &all) }.unwrap();
+        assert_eq!(root, 0x5200_0000 + ((gr_vm::TABLE_PAGES - 1) * 4096) as u64);
     }
 }

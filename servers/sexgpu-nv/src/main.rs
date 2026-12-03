@@ -32,6 +32,8 @@ compile_error!("diagnostic-vram-memlist requires a standalone fresh GPU build");
 compile_error!("diagnostic-vram-roundtrip requires one fresh copy generation");
 #[cfg(all(feature = "diagnostic-compute-admission", any(feature = "diagnostic-sysmem-copy", feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-alloc", feature = "diagnostic-gsp-reload")))]
 compile_error!("diagnostic-compute-admission requires an exclusive fresh GPU epoch");
+#[cfg(all(feature = "diagnostic-compute-admission", not(feature = "diagnostic-ga104-flush-page")))]
+compile_error!("diagnostic-compute-admission requires the GA104 flush page");
 
 extern crate alloc;
 mod hdmi_probe;
@@ -620,7 +622,8 @@ pub extern "C" fn _start() -> ! {
     #[cfg(feature = "diagnostic-compute-admission")]
     {
         if let Some((mut session, info)) = session {
-            compute_smoke::serve(&mut session, &mut bar0, &report, chip, &info, runtime_dma);
+            compute_smoke::serve(&mut session, &mut bar0, &report, chip, &info,
+                runtime_dma, flush_dma);
         }
         log!("[nvidia.compute.admission] unavailable reason=rm_bringup_failed");
         park()
