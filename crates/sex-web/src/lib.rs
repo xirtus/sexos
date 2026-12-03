@@ -50,6 +50,7 @@ pub mod selftest;
 pub mod session;
 pub mod session_tabs;
 pub mod sxui_bridge;
+pub mod web_workers;
 pub mod webauthn;
 pub mod webrtc;
 pub mod websocket_client;
@@ -199,6 +200,12 @@ pub use history_clipboard::{
     ClipboardError, ClipboardLease, ClipboardStats, HistoryError, HistoryStack, PopStateEvent,
     ScrollRestoration, SessionHistoryEntry, UrlSearchParams, DEFAULT_MAX_CLIPBOARD_BYTES,
     DEFAULT_MAX_HISTORY_ENTRIES,
+};
+pub use web_workers::{
+    resolve_same_origin_script_url, BroadcastChannelId, BroadcastHub, BroadcastMessage,
+    MessageChannel, MessagePayload, MessagePort, PortId, SharedWorkerId, SharedWorkerKey,
+    SharedWorkerRegistry, TransferableBuffer, WebWorker, WorkerError, WorkerId, WorkerMessage,
+    WorkerPool, WorkerState, MAX_WORKERS_PER_ORIGIN,
 };
 pub use sex_image::Image;
 
