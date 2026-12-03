@@ -33,12 +33,11 @@ request](X17_GA104_FIRST_OFFSCREEN_DRAW_ORACLE_2026_12_03.md).
 First, an opt-in x17 run must prove the fresh golden C797 initialization,
 child BIND/SCHEDULE/PROMOTE, ordinary C797 allocation, clean VT-d/GSP state,
 mapped private target/push/fence pages, then a bounded no-op fence. Keep all
-backing pinned after timeout until teardown/reset is verified. Separately,
-the current `ChannelContextOwner::stage_and_attach` stages exactly eight
-command pages and eight context spans; `gr_vm` currently rejects more than
-16 spans. Its owner must be extended to retain and stage a seventeenth
-offscreen-target span before the local-video page can be attached. The
-new target reservation alone is not a live GPU mapping. Separately,
+backing pinned after timeout until teardown/reset is verified. The host-side
+`stage_and_attach_with_target` path now includes the private target as a
+seventeenth span and the page-table builder accepts that bounded count; a
+host test verifies its own leaf table. This has not run on the x17. The target
+reservation alone is still not a live GPU mapping. Separately,
 the no-draw/draw Void capture must provide raw NVK producer bytes joined to
 the EXEC descriptor and GPFIFO publication, with fence and full 64-byte
 readback. Only that capture can justify encoding a first C797 clear/draw

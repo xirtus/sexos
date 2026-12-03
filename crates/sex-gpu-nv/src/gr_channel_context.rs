@@ -189,6 +189,31 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         mmio: &mut impl Mmio, clock: &mut impl Clock, handle: u32,
         command_dma: Dma<'dma>, tables: Dma<'dma>, backing: ChannelBacking<'dma>,
         command: &[MappedExtent; 8]) -> Result<u64, Error> {
+        unsafe { self.stage_and_attach_extra(session, mmio, clock, handle,
+            command_dma, tables, backing, command, None) }
+    }
+
+    /// Stage a child VAS with one private offscreen target in addition to its
+    /// eight command pages and eight GR context spans. This still performs no
+    /// draw or GPFIFO submission.
+    ///
+    /// # Safety
+    /// The caller retains `target` and its exclusive local-VRAM reservation
+    /// through channel completion or verified teardown/reset, in addition to
+    /// every lease required by `stage_and_attach`.
+    pub unsafe fn stage_and_attach_with_target(&mut self, session: &mut Session<'_, '_>,
+        mmio: &mut impl Mmio, clock: &mut impl Clock, handle: u32,
+        command_dma: Dma<'dma>, tables: Dma<'dma>, backing: ChannelBacking<'dma>,
+        command: &[MappedExtent; 8],
+        target: &crate::graphics_offscreen::OffscreenTarget) -> Result<u64, Error> {
+        unsafe { self.stage_and_attach_extra(session, mmio, clock, handle,
+            command_dma, tables, backing, command, Some(target.mapping())) }
+    }
+
+    unsafe fn stage_and_attach_extra(&mut self, session: &mut Session<'_, '_>,
+        mmio: &mut impl Mmio, clock: &mut impl Clock, handle: u32,
+        command_dma: Dma<'dma>, tables: Dma<'dma>, backing: ChannelBacking<'dma>,
+        command: &[MappedExtent; 8], extra: Option<MappedExtent>) -> Result<u64, Error> {
         if self.state != State::Reserved || !self.private_zeroed || self.command.is_some()
             || self.tables.is_some() || self.backing.is_some() || self.vas.is_some() {
             return Err(Error::Gsp("GR channel context already attempted"));
@@ -215,11 +240,13 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
             return Err(Error::Gsp("GR command pages lack the retained DMA lease"));
         }
         self.command_base = Some(command_base);
-        let spans: [MappedExtent; 16] = core::array::from_fn(|index| {
+        let spans: [MappedExtent; 17] = core::array::from_fn(|index| {
             if index < 8 { command[index].clone() }
-            else { self.plan.spans[index - 8].clone() }
+            else if index < 16 { self.plan.spans[index - 8].clone() }
+            else { extra.clone().unwrap_or_else(|| command[0].clone()) }
         });
-        let root = unsafe { gr_vm::stage_coherent(self.tables.as_mut().unwrap(), &spans) }?;
+        let count = if extra.is_some() { 17 } else { 16 };
+        let root = unsafe { gr_vm::stage_coherent(self.tables.as_mut().unwrap(), &spans[..count]) }?;
         let vas = unsafe { ExternalVas::coherent_sysmem(handle, root..root + 4096) }
             .ok_or(Error::Gsp("invalid GR context root"))?;
         self.vas = Some(vas);
@@ -410,5 +437,16 @@ mod tests {
         let mut dma = Dma::new(&mut tables, 0x5200_0000);
         let root = unsafe { gr_vm::stage_coherent(&mut dma, &all) }.unwrap();
         assert_eq!(root, 0x5200_0000 + ((gr_vm::TABLE_PAGES - 1) * 4096) as u64);
+        let all_with_target: [MappedExtent; 17] = core::array::from_fn(|index| {
+            if index < 16 { all[index].clone() }
+            else { MappedExtent { gpu_va: 0x0080_0000,
+                backing: 0x0300_0000..0x0300_1000,
+                aperture: Aperture::LocalVideo, access: Access::ReadWrite,
+                privileged: false } }
+        });
+        let root = unsafe { gr_vm::stage_coherent(&mut dma, &all_with_target) }.unwrap();
+        assert_eq!(root, 0x5200_0000 + ((gr_vm::TABLE_PAGES - 1) * 4096) as u64);
+        assert_ne!(u64::from_le_bytes(dma.cpu[4 * 4096..4 * 4096 + 8]
+            .try_into().unwrap()), 0); // target's own 2 MiB leaf table
     }
 }

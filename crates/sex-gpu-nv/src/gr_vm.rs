@@ -73,7 +73,7 @@ fn stage_image(bytes: &mut [u8], address: u64, table_aperture: Aperture,
     if address == 0 || address % PAGE != 0
         || bytes.as_ptr().align_offset(8) != 0 || bytes.len() < required
         || !address.checked_add(required as u64).is_some_and(|end| end <= limit)
-        || spans.is_empty() || spans.len() > 16 {
+        || spans.is_empty() || spans.len() > 17 {
         return Err(invalid);
     }
     let base = spans[0].gpu_va & !(REGION - 1);
