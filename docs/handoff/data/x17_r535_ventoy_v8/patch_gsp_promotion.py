@@ -18,22 +18,8 @@ r535_boot_rpc(u32 fn)
 \t       fn == 4098 || fn == 4097;
 }
 '''
-RPC_STRUCT = '''struct nvfw_gsp_rpc {
-	u32 header_version;
-	u32 signature;
-	u32 length;
-	u32 function;
-	u32 rpc_result;
-	u32 rpc_result_private;
-	u32 sequence;
-	union {
-		u32 spare;
-		u32 cpuRmGfid;
-	};
-	u8  data[];
-};
-'''
-RPC_HELPER = '''
+NEW_FILTER = OLD_FILTER
+PROMOTE_HELPER = '''
 /* R535 GSP_RM_CONTROL=76; payload command at offset 8 of its 24-byte header.
  * Keep the v5/v6 8 KiB per-record and 64 KiB total bounds. This check adds no
  * MMIO reads and does not change the control's timing or return value.
@@ -65,12 +51,15 @@ NEW_SEND = '''if ((r535_boot_rpc(fn) || r535_boot_promote_rpc(rpc, rpc->length))
 def apply(source: str) -> str:
     if MARKER in source:
         raise ValueError("promotion filter already present")
-    for old, new in ((OLD_FILTER, OLD_FILTER), (RPC_STRUCT, RPC_STRUCT + RPC_HELPER),
-                     (OLD_RECV, NEW_RECV),
+    for old, new in ((OLD_FILTER, NEW_FILTER), (OLD_RECV, NEW_RECV),
                      (OLD_SEND, NEW_SEND)):
         if source.count(old) != 1:
             raise ValueError(f"expected one pinned v6 anchor, found {source.count(old)}: {old[:50]!r}")
         source = source.replace(old, new, 1)
+    anchor = "\t\tu32 cpuRmGfid;\n\t};\n\tu8  data[];\n};\n"
+    if source.count(anchor) != 1:
+        raise ValueError(f"expected one complete RPC struct anchor, found {source.count(anchor)}")
+    source = source.replace(anchor, anchor + PROMOTE_HELPER, 1)
     return source
 
 
