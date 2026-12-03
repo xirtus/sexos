@@ -86,6 +86,12 @@ sudo cp /etc/resolv.conf "$root/etc/resolv.conf"
 sudo mkdir -p "$root/audit/producer" "$root/audit/mesa-25.0.3"
 sudo cp -a "$producer/." "$root/audit/producer/"
 sudo cp "$repo_root/scripts/ga104_nvk_icd_smoke.c" "$root/audit/icd-smoke.c"
+sudo cp "$repo_root/scripts/ga104_nvk_qmd_oracle.c" "$root/audit/qmd-oracle.c"
+cargo run --locked --quiet --manifest-path "$repo_root/crates/sex-satin/Cargo.toml" \
+    --example ga104_qmd_oracle > "$scratch/qmd-expected.bin"
+test "$(stat -c %s "$scratch/qmd-expected.bin")" -eq 256
+sudo cp "$scratch/qmd-expected.bin" "$root/audit/qmd-expected.bin"
+cp "$scratch/qmd-expected.bin" "$log_dir/qmd-expected.bin"
 run sudo tar -xJf "$scratch/mesa.tar.xz" -C "$root/audit" \
     --no-same-owner
 run sudo mount --bind /dev "$root/dev"
@@ -161,3 +167,31 @@ tail -n 100 "$scratch/icd-smoke.log" > "$log_dir/icd-smoke.txt"
 cat "$log_dir/icd-smoke.txt" >> "$log"
 printf 'icd_smoke_exit=%s\n' "$smoke_status" >> "$log"
 (( smoke_status == 0 ))
+
+# This compares the compiled NAK function, not a second copy of SexOS's
+# bitfield encoder. It runs on the native x86 CI host without a GPU.
+if timeout --signal=TERM --kill-after=5s 30s sudo chroot "$root" /bin/sh -ec '
+    cd /audit/mesa-25.0.3
+    cc -std=c11 -O2 -Wall -Wextra -Werror \
+        -Isrc -Isrc/compiler -Isrc/compiler/nir -Isrc/nouveau/compiler \
+        -Isrc/nouveau/headers -Ibuild/src -Ibuild/src/compiler \
+        -Ibuild/src/compiler/nir -Ibuild/src/nouveau/compiler \
+        /audit/qmd-oracle.c -ldl -o /audit/qmd-oracle
+    /audit/qmd-oracle \
+        /audit/mesa-25.0.3/build/src/nouveau/vulkan/libvulkan_nouveau.so \
+        /audit/qmd-nak.bin
+    sha256sum /audit/qmd-expected.bin /audit/qmd-nak.bin
+    cmp -l /audit/qmd-expected.bin /audit/qmd-nak.bin | head -n 32 || true
+    cmp /audit/qmd-expected.bin /audit/qmd-nak.bin
+' > "$scratch/qmd-oracle.log" 2>&1; then
+    qmd_status=0
+else
+    qmd_status=$?
+fi
+tail -n 100 "$scratch/qmd-oracle.log" > "$log_dir/qmd-oracle.txt"
+cat "$log_dir/qmd-oracle.txt" >> "$log"
+printf 'qmd_oracle_exit=%s\n' "$qmd_status" >> "$log"
+if [[ -f "$root/audit/qmd-nak.bin" ]]; then
+    sudo cp "$root/audit/qmd-nak.bin" "$log_dir/qmd-nak.bin"
+fi
+(( qmd_status == 0 ))

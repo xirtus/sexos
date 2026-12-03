@@ -6,6 +6,9 @@ on:
     paths:
       - .github/workflows/ga104-nvk-native-x86.yml
       - scripts/ga104_nvk_native_x86_build.sh
+      - scripts/ga104_nvk_qmd_oracle.c
+      - crates/sex-satin/src/qmd.rs
+      - crates/sex-satin/examples/ga104_qmd_oracle.rs
       - docs/handoff/data/x17_r535_ventoy_gr/nvk_producer/**
   workflow_dispatch:
 
@@ -30,6 +33,9 @@ jobs:
             ${{ runner.temp }}/ga104-nvk-build/summary.txt
             ${{ runner.temp }}/ga104-nvk-build/build.log.gz
             ${{ runner.temp }}/ga104-nvk-build/icd-smoke.txt
+            ${{ runner.temp }}/ga104-nvk-build/qmd-oracle.txt
+            ${{ runner.temp }}/ga104-nvk-build/qmd-expected.bin
+            ${{ runner.temp }}/ga104-nvk-build/qmd-nak.bin
             ${{ runner.temp }}/ga104-nvk-build/libvulkan_nouveau.stripped.so
           if-no-files-found: error
           retention-days: 3

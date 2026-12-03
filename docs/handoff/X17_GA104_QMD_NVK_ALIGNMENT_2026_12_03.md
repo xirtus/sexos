@@ -27,3 +27,9 @@ Host verification: `cargo test --locked -q -p sex-satin` passed all suites;
 `cargo test --locked -q -p sex-gpu-nv --test compute_probe` passed eight tests
 with one pre-existing ignored test; the no-std x86-64 server check with
 `diagnostic-compute-gr-fresh-control` passed. No new x17 image was deployed.
+
+An additional native x86 CI gate now builds the pinned combined Mesa ICD,
+calls its exported `nak_fill_qmd` with the same fixed metadata as
+`sex-satin/examples/ga104_qmd_oracle.rs`, and byte-compares both 256-byte
+outputs. It publishes both bytes and a bounded diff on failure. This gate is
+pending its first CI result; it is a compiled-producer check without a GPU.
