@@ -48,13 +48,15 @@ mod inventory;
 mod graphics_smoke;
 #[cfg(feature = "diagnostic-gr-golden")]
 mod graphics_golden;
+#[cfg(feature = "diagnostic-compute-gr-child")]
+mod compute_child;
 #[cfg(feature = "diagnostic-boot-vtd-samples")]
 mod boot_vtd;
 #[cfg(feature = "diagnostic-vram-alloc")]
 mod vram_alloc;
 #[cfg(any(feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-roundtrip"))]
 mod vram_memlist;
-#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission"))]
+#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission", feature = "diagnostic-compute-gr-child"))]
 mod vtd_guard;
 #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-copy-gsp-unload"))]
 mod reload;

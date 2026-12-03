@@ -8,12 +8,29 @@ use crate::{channel::{HostChannelReservation, PARAM_BYTES},
     gr_child_dma::ChannelBacking,
     gr_context::{self, ContextRequirements, PromoteEntry, PromotionKind},
     gr_golden::{GoldenContext, GoldenLease, GoldenPlan, PromotedGrChannel}, gr_vm::{self, MappedExtent},
-    fifo::GrRoute, layout, pte::{Access, Aperture}, rm::{self, GrPromotionReceipt, GrScheduleReceipt, Session},
+    fifo::GrRoute, layout, pramin, pte::{Access, Aperture}, rm::{self, GrPromotionReceipt, GrScheduleReceipt, Session},
     tlb, Clock, Dma, Error, Mmio};
 
 const PRIVATE: usize = 2;
 const CHANNEL_CONTEXTS: usize = gr_context::CONTEXT_COUNT - 1;
 const REGION_END: u64 = (gr_vm::MAX_WINDOWS as u64) << 21;
+const MAX_PRIVATE_ZERO_PAGES: u64 = 1024;
+
+fn private_zero_pages(extents: [layout::Range; PRIVATE]) -> Result<u64, Error> {
+    let mut pages = 0u64;
+    for extent in extents {
+        if extent.addr == 0 || extent.addr % 4096 != 0 || extent.size == 0
+            || extent.size % 4096 != 0 || extent.end() > 1 << 37 {
+            return Err(Error::Gsp("invalid private GR zeroing extent"));
+        }
+        pages = pages.checked_add(extent.size / 4096)
+            .ok_or(Error::Gsp("GR private zeroing page count overflow"))?;
+    }
+    if pages > MAX_PRIVATE_ZERO_PAGES {
+        return Err(Error::Gsp("GR private context zeroing page budget exceeded"));
+    }
+    Ok(pages)
+}
 
 /// Eight R535 buffer VAs in one private channel VAS, including borrowed
 /// golden physical buffers that are independently remapped for this channel.
@@ -96,6 +113,7 @@ pub struct ChannelContextOwner<'golden, 'epoch, 'dma> {
     backing: Option<ChannelBacking<'dma>>,
     vas: Option<ExternalVas>,
     state: State,
+    private_zeroed: bool,
     receipt: Option<GrPromotionReceipt>,
     admitted: Option<PromotedGrChannel>,
 }
@@ -123,10 +141,37 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         Ok(Self { _golden: lease, _private: [main, patch], plan,
             command: None, command_base: None, tables: None, backing: None,
             vas: None, state: State::Reserved,
+            private_zeroed: false,
             receipt: None, admitted: None })
     }
 
     pub fn plan(&self) -> &ChannelPlan { &self.plan }
+
+    /// Zero and read back the private MAIN/PATCH VRAM before GSP may initialize
+    /// them. A failed page write leaves this owner permanently uncertain.
+    ///
+    /// # Safety
+    /// The caller holds exclusive PRAMIN selector access and this fresh GR
+    /// epoch's physical reservations; no channel can reach these pages yet.
+    pub unsafe fn stage_private_memory(&mut self, mmio: &mut impl Mmio,
+        scratch: &mut [u8; 4096]) -> Result<(), Error> {
+        if self.state != State::Reserved || self.private_zeroed {
+            return Err(Error::Gsp("GR private context zeroing already attempted"));
+        }
+        private_zero_pages(self._private.each_ref().map(GrVramReservation::extent))?;
+        self.state = State::Uncertain;
+        scratch.fill(0);
+        for reservation in &self._private {
+            let extent = reservation.extent();
+            for offset in (0..extent.size).step_by(4096) {
+                unsafe { pramin::stage_page(mmio, extent.addr..extent.end(),
+                    extent.addr + offset, scratch) }?;
+            }
+        }
+        self.private_zeroed = true;
+        self.state = State::Reserved;
+        Ok(())
+    }
 
     /// Stage all command and context pages under one coherent root, then
     /// allocate/attach its VAS. The owner retains command DMA, context VRAM,
@@ -140,7 +185,7 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         mmio: &mut impl Mmio, clock: &mut impl Clock, handle: u32,
         command_dma: Dma<'dma>, tables: Dma<'dma>, backing: ChannelBacking<'dma>,
         command: &[MappedExtent; 8]) -> Result<u64, Error> {
-        if self.state != State::Reserved || self.command.is_some()
+        if self.state != State::Reserved || !self.private_zeroed || self.command.is_some()
             || self.tables.is_some() || self.backing.is_some() || self.vas.is_some() {
             return Err(Error::Gsp("GR channel context already attempted"));
         }
@@ -276,6 +321,17 @@ mod tests {
             raw[at..at + 4].copy_from_slice(&0x1100u32.to_le_bytes());
         }
         gr_context::parse(&raw, 0).unwrap()
+    }
+
+    #[test]
+    fn private_zero_budget_checks_both_owned_extents_before_writing() {
+        let valid = [layout::Range { addr: 0x0100_0000, size: 995_328 + 64 * 4096 },
+            layout::Range { addr: 0x0200_0000, size: 20_480 }];
+        assert_eq!(private_zero_pages(valid), Ok(312));
+        let too_large = [layout::Range { size: 1024 * 4096, ..valid[0] }, valid[1]];
+        assert!(private_zero_pages(too_large).is_err());
+        let unaligned = [layout::Range { size: 4097, ..valid[0] }, valid[1]];
+        assert!(private_zero_pages(unaligned).is_err());
     }
 
     #[test]

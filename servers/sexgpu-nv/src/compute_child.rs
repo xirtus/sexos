@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Opt-in R535 child GR admission after golden C797 initialization.
+//! No GPFIFO entry, USERD PUT, or shader packet is published here.
+
+use sex_gpu_nv::{
+    boot::Report, channel::HostCopyChannels, chip::Chip,
+    gr_channel_context::ChannelContextOwner, gr_child_dma::ChildDma,
+    gr_context::ContextRequirements, gr_golden::GoldenContext,
+    gr_vm::MappedExtent, pte::{Access, Aperture}, rm::{self, Session, StaticInfo},
+    Dma, Error, Mmio,
+};
+use sex_pdx::serial_record as log;
+
+use super::{park, vtd_guard::{self, check_events, GuardClock}, Bar0};
+
+const LABEL: &str = "[nvidia.compute.child]";
+const CHID: u16 = 32;
+const VAS: u32 = 0xf1e0_0020;
+const COMMAND_VA: u64 = 0x0060_0000;
+const CONTEXT_VA: u64 = 0x0200_0000;
+const CHANNEL: u32 = 0xf1f0_0020;
+const OBJECT: u32 = 0xc7c0_0020;
+static mut ZERO_PAGE: [u8; 4096] = [0; 4096];
+
+fn command_spans(dma: &Dma<'_>) -> Result<[MappedExtent; 8], Error> {
+    if dma.bus == 0 || dma.bus % 4096 != 0 || dma.len() != 8 * 4096 {
+        return Err(Error::Gsp("invalid private GR command DMA"));
+    }
+    Ok(core::array::from_fn(|index| {
+        let bus = dma.bus + (index * 4096) as u64;
+        MappedExtent { gpu_va: COMMAND_VA + (index * 4096) as u64,
+            backing: bus..bus + 4096, aperture: Aperture::CoherentSystem,
+            access: if matches!(index, 3 | 4 | 6 | 7) {
+                Access::ReadWrite } else { Access::ReadOnly }, privileged: false }
+    }))
+}
+
+/// This function never returns, so the child owner and host channel
+/// reservation remain live even when an RM transaction fails.
+pub(super) fn probe<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    report: &Report, chip: Chip, info: &StaticInfo,
+    golden: &'g mut GoldenContext<'epoch>, requirements: ContextRequirements,
+    tail: Dma<'static>) -> ! {
+    let mut channels = unsafe { HostCopyChannels::new() };
+    let mut retained: Option<ChannelContextOwner<'g, 'epoch, 'static>> = None;
+    let result = run(session, bar0, report, chip, info, golden, requirements,
+        tail, &mut channels, &mut retained);
+    match result {
+        Ok(()) => log!("{} complete c7c0=allocated submission=none backing=retained", LABEL),
+        Err(error) => log!("{} stopped reason={:?} submission=none backing=retained", LABEL, error),
+    }
+    park()
+}
+
+fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    report: &Report, chip: Chip, info: &StaticInfo,
+    golden: &'g mut GoldenContext<'epoch>, requirements: ContextRequirements,
+    tail: Dma<'static>, channels: &mut HostCopyChannels,
+    retained: &mut Option<ChannelContextOwner<'g, 'epoch, 'static>>,
+) -> Result<(), Error> {
+    if chip.chipset != 0x174 || report.chipset != chip.chipset || !report.init_done
+        || report.boot_fault_seen || report.unloaded_wpr2 || golden.lease().is_none() {
+        return Err(Error::Gsp("unqualified golden GR compute epoch"));
+    }
+    let baseline = vtd_guard::establish_baseline(session, bar0, LABEL)?;
+    if baseline.drained != 0 || baseline.page_zero_reads != 0
+        || baseline.unit_overflows != Some(0) {
+        return Err(Error::Gsp("GR child requires zero VT-d faults"));
+    }
+    let mut clock = GuardClock(baseline, LABEL);
+    let classes = session.device_classes(bar0, &mut clock, rm::CLIENT, rm::DEVICE)?;
+    if !classes.entries().contains(&0xc56f) || !classes.entries().contains(&0xc7c0) {
+        return Err(Error::Gsp("GA104 C56F/C7C0 class unavailable"));
+    }
+    let mut base = 0;
+    let mut selected = None;
+    loop {
+        let page = session.fifo_devices(bar0, &mut clock, info, base)?;
+        for route in page.gr_routes() {
+            if route.ga104_geometry(bar0, chip).is_ok() {
+                if selected.is_some() {
+                    return Err(Error::Gsp("ambiguous GA104 GR route"));
+                }
+                selected = Some(route);
+            }
+        }
+        let Some(next) = page.next_base() else { break };
+        base = next;
+    }
+    let route = selected.ok_or(Error::Gsp("GA104 GR route unavailable"))?;
+    if route.index != 0 { return Err(Error::Gsp("GR0 route unavailable")); }
+    let geometry = route.ga104_geometry(bar0, chip)?;
+    if u32::from(CHID) >= geometry.channels
+        || bar0.read(geometry.channel_ram + u32::from(CHID) * 4) != 0 {
+        return Err(Error::Gsp("private GR CHRAM slot occupied"));
+    }
+    let reservation = channels.reserve_gr(bar0, chip, &route, CHID)?;
+    let method_bytes = session.copy_fault_method_buffer_size(bar0, &mut clock, info)?;
+    // Nouveau's ordinary R535 FIFO channels use this shared CE fault-method
+    // size. The privileged golden channel separately uses 0x5000 VRAM bytes.
+    *retained = Some(ChannelContextOwner::reserve(golden, requirements, CONTEXT_VA)?);
+    let (child, _unused) = ChildDma::reserve(tail, method_bytes)?;
+    let spans = command_spans(&child.command)?;
+    let owner = retained.as_mut().unwrap();
+    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(ZERO_PAGE) };
+    unsafe { owner.stage_private_memory(bar0, scratch) }?;
+    log!("{} phase=private_zero verified=1 main_patch=2", LABEL);
+    let root = unsafe { owner.stage_and_attach(session, bar0, &mut clock, VAS,
+        child.command, child.tables, child.channel, &spans) }?;
+    check_events(session, bar0, &mut clock)?;
+    log!("{} phase=vas attached=1 root={:#x} method_bytes={}", LABEL, root, method_bytes);
+    let params = owner.prepare_c56f(&reservation, &route)?;
+    let mut reply = None;
+    let allocation = unsafe { session.alloc_gr_channel_observed(bar0, &mut clock,
+        CHANNEL, 1, &params, &mut reply) };
+    if let Some(record) = reply {
+        log!("{} phase=c56f_reply bytes={} status={:?} params={:?} changes={}",
+            LABEL, record.reply_len, record.reply_status,
+            record.reply_param_bytes, record.changed_words);
+        for change in record.changed.into_iter().flatten() {
+            log!("{} phase=c56f_reply_word at={:#x} request={:#x} reply={:#x}",
+                LABEL, change.offset, change.requested, change.returned);
+        }
+    }
+    allocation?;
+    check_events(session, bar0, &mut clock)?;
+    let bound = unsafe { session.bind_gr_channel(bar0, &mut clock, CHANNEL, 1) }?;
+    check_events(session, bar0, &mut clock)?;
+    log!("{} phase=bound channel={:#x} engine={}", LABEL, bound.channel(), bound.engine());
+    let scheduled = unsafe { session.schedule_gr_channel(bar0, &mut clock, bound) }?;
+    check_events(session, bar0, &mut clock)?;
+    log!("{} phase=scheduled channel={:#x} engine={}", LABEL,
+        scheduled.channel(), scheduled.engine());
+    let promotion = unsafe { owner.promote(session, bar0, &mut clock, rm::SUBDEVICE, scheduled) }?;
+    log!("{} phase=promoted channel={:#x} entries={}", LABEL,
+        promotion.channel(), promotion.entries());
+    let promoted = owner.promoted_identity()
+        .ok_or(Error::Gsp("GR promotion admission missing"))?;
+    let object = unsafe { session.alloc_compute_object(bar0, &mut clock,
+        scheduled, promoted, OBJECT) }?;
+    check_events(session, bar0, &mut clock)?;
+    log!("{} phase=c7c0_allocated channel={:#x} object={:#x} publish=0", LABEL,
+        object.channel(), object.object());
+    Ok(())
+}
