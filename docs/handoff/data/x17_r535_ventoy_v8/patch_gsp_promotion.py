@@ -19,6 +19,7 @@ r535_boot_rpc(u32 fn)
 }
 '''
 NEW_FILTER = OLD_FILTER
+RPC_STRUCT_ANCHOR = "\t\tu32 cpuRmGfid;\n\t};\n\tu8  data[];\n};\n"
 PROMOTE_HELPER = '''
 /* R535 GSP_RM_CONTROL=76; payload command at offset 8 of its 24-byte header.
  * Keep the v5/v6 8 KiB per-record and 64 KiB total bounds. This check adds no
@@ -56,7 +57,7 @@ def apply(source: str) -> str:
         if source.count(old) != 1:
             raise ValueError(f"expected one pinned v6 anchor, found {source.count(old)}: {old[:50]!r}")
         source = source.replace(old, new, 1)
-    anchor = "\t\tu32 cpuRmGfid;\n\t};\n\tu8  data[];\n};\n"
+    anchor = RPC_STRUCT_ANCHOR
     if source.count(anchor) != 1:
         raise ValueError(f"expected one complete RPC struct anchor, found {source.count(anchor)}")
     source = source.replace(anchor, anchor + PROMOTE_HELPER, 1)
