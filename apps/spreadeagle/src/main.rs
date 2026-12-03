@@ -18,6 +18,8 @@
 //! The mouse picks cells and sheet tabs and the wheel scrolls.
 #![cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod book;
+pub mod chart_renderer;
+pub mod formula_audit;
 mod ods;
 mod pivot_table;
 mod solver_engine;
