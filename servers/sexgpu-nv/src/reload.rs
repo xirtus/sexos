@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Explicit diagnostic build only. No external client is ever accepted by
-//! this sole BOOT-leased loader. Its first RM tree has no channels or mappings.
+//! this sole BOOT-leased loader. A copy diagnostic may invoke unload only
+//! after its channels and mappings have returned identified retirement replies.
 use super::{park, reject_unimplemented_requests, vtd_guard::{self, check_events, GuardClock},
     Bar0, Chip, Session, Vbios};
 use sex_gpu_nv::{boot::{self, Step}, rpc, Error};

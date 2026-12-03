@@ -44,7 +44,7 @@ mod vram_alloc;
 mod vram_memlist;
 #[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy"))]
 mod vtd_guard;
-#[cfg(feature = "diagnostic-gsp-reload")]
+#[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-copy-gsp-unload"))]
 mod reload;
 #[cfg(all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-gsp-reload")))]
 mod sysmem_copy;
@@ -455,7 +455,7 @@ pub extern "C" fn _start() -> ! {
 
     // Enable Memory Space decode and Bus Master BEFORE touching BAR0: firmware
     // on Optimus laptops often leaves the dGPU with Memory Decode off.
-    #[cfg(feature = "diagnostic-gsp-reload")]
+    #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-copy-gsp-unload"))]
     let baseline = reload::initial_vtd();
     iommu_snapshot("before_command");
     match sex_pdx::device_command(n::SLOT, c::NIC_BITS as u64, 0) {
@@ -492,7 +492,7 @@ pub extern "C" fn _start() -> ! {
     };
     // Size the pool for both signed Booters, then disallow fallback unloading
     // of firmware this diagnostic invocation did not start.
-    #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-vram-alloc"))]
+    #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-vram-alloc", feature = "diagnostic-copy-gsp-unload"))]
     let f = Firmware { booter_unload: None, ..f };
 
     // Memory: the DMA pool, cut into the boot's buffers.
@@ -605,7 +605,30 @@ pub extern "C" fn _start() -> ! {
                 Ok(()) => {
                     #[cfg(feature = "diagnostic-copy-retire-vas")]
                     match copy.request_retirement(&mut session, &mut bar0, bars) {
-                        Ok(()) => log!("[nvidia.copy.retire] complete vas=closed registration=identified pool=retained reset_verified=0"),
+                        Ok(()) => {
+                            log!("[nvidia.copy.retire] complete vas=closed registration=identified pool=retained reset_verified=0");
+                            #[cfg(feature = "diagnostic-copy-gsp-unload")]
+                            {
+                                let (Some(unload), Ok(bios)) =
+                                    (booter_unload, Vbios::parse(&vbios[..report.vbios_len])) else {
+                                        log!("[nvidia.copy.unload] stopped reason=missing_authenticated_unload_or_vbios pool=retained");
+                                        park()
+                                    };
+                                let old_flush = boot_log.flush_page.as_ref().map(|(_, word)| *word);
+                                match reload::unload(session, &mut bar0, chip, baseline, &bios, unload) {
+                                    Ok(clock) => {
+                                        let regs = sex_gpu_nv::flush_page::Registers::read(&mut bar0);
+                                        if let Err(e) = clock.check() {
+                                            log!("[nvidia.copy.unload] stopped postflight={:?} pool=retained", e);
+                                        } else {
+                                            log!("[nvidia.copy.unload] complete old_flush={:?} flush_low={:#x} flush_high={:#x} pool=retained flr=0 reset_verified=0",
+                                                old_flush, regs.low, regs.high);
+                                        }
+                                    }
+                                    Err(e) => log!("[nvidia.copy.unload] stopped reason={:?} pool=retained reset_verified=0", e),
+                                }
+                            }
+                        }
                         Err(e) => log!("[nvidia.copy.retire] stopped reason={:?} pool=retained reset_verified=0", e),
                     }
                     #[cfg(not(feature = "diagnostic-copy-retire-vas"))]
