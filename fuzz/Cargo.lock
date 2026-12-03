@@ -3952,6 +3952,7 @@ dependencies = [
  "sex-torrent",
  "sex-volumes",
  "sex-vt",
+ "sex-wasm",
  "sex-web",
  "sex-wg",
  "sex-wifi",
