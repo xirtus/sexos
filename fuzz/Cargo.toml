@@ -612,6 +612,18 @@ path = "fuzz_targets/fuzz_pkg_ssh_archive_vt.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_liquid_glass_oobe_dnd"
+path = "fuzz_targets/fuzz_liquid_glass_oobe_dnd.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_color_subd_wavetable_pdf"
+path = "fuzz_targets/fuzz_color_subd_wavetable_pdf.rs"
+test = false
+doc = false
+
 
 
 
