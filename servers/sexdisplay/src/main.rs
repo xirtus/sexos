@@ -177,6 +177,10 @@ mod subpixel_text;
 #[allow(dead_code)]
 mod vrr_pacer;
 #[allow(dead_code)]
+mod damage_regions;
+#[allow(dead_code)]
+mod cursor_plane;
+#[allow(dead_code)]
 mod monitors;
 #[allow(dead_code)]
 mod capture;
