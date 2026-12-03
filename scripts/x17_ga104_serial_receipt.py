@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Check consecutive x17 v179, v182, v181, v183 and v184 serial receipts."""
+"""Check consecutive x17 v179, v182, v181, v183, v184 and v185 serial receipts."""
 
 import argparse
 import hashlib
@@ -15,6 +15,7 @@ IMAGES = {
     181: "b37ea2217c255a4a1b14a46c3276276ab64a443356dbdbdb1f1fcaab8946cf5d",
     183: "95c2893cd5d643371ca21745c99d613c3aa8397f690b47e40d3a45bf3199ac53",
     184: "b0db77aa1b9e7a7559cd4eb2cc9b1e343b5785bd5f1206bb7891cea354d9b320",
+    185: "f832c469a227662d94fede7a564bf00b796f948cecef439a2cda655712ec8f27",
 }
 SOURCES = {
     179: "0c67dae6fe74f00bdbb6387c77a378ff917e4d29",
@@ -22,6 +23,7 @@ SOURCES = {
     181: "89c8f5e70a49316e93d0e1b4cbdf4c5b19018829",
     183: "99b6c7c42dc1f4a96a9443ca060dcb07a2febe29",
     184: "99b6c7c42dc1f4a96a9443ca060dcb07a2febe29",
+    185: "1784cfd557a517a8eed18a43e36a11267711ff80",
 }
 CLIENT, DEVICE, SUBDEVICE = 0xC1D00002, 0xDE1D0000, 0x5D1D0000
 VAS, CHANNEL, OBJECT = 0x90F10000, 0xF1F00000, 0xF1F00001
@@ -31,7 +33,8 @@ COMMAND, PROMOTE = 0x90F10106, 0x2080012B
 FRESH = "[nvidia.gr.fresh_vas] "
 CHILD = "[nvidia.compute.fresh_c56f] "
 BIND = "[nvidia.compute.fresh_bind] "
-OTHER_CHILD = ("[nvidia.compute.child] ", "[nvidia.graphics.child] ", "[nvidia.compute.fresh_schedule] ")
+SCHEDULE = "[nvidia.compute.fresh_schedule] "
+OTHER_CHILD = ("[nvidia.compute.child] ", "[nvidia.graphics.child] ", "[nvidia.compute.fresh_promote] ")
 PREFLIGHT = "[nvidia.gr.preflight] "
 VT_D = PREFLIGHT + "phase=vtd "
 BOOT_VT_D = "[nvidia.gsp.vtd_sample] "
@@ -49,9 +52,9 @@ TERMINALS = {
     182: "complete channel=0xf1f00000 c56f=allocated pdb=unverified context=unpromoted c797=unallocated backing=retained submission=none",
     181: "complete context=promoted c797=initialized backing=retained submission=none",
 }
-CHANNEL_SCHEDULE = {182: "schedule_rpc=none", 181: "scheduled=0", 183: "schedule_rpc=none", 184: "schedule_rpc=none"}
-GOLDEN_PROMOTION = (181, 183, 184)
-CHILD_VERSIONS = (183, 184)
+CHANNEL_SCHEDULE = dict.fromkeys((182, 183, 184, 185), "schedule_rpc=none") | {181: "scheduled=0"}
+GOLDEN_PROMOTION = (181, 183, 184, 185)
+CHILD_VERSIONS = (183, 184, 185)
 PROMOTION_ENTRIES = ((0, 1), (4, 0), (2, 1), (3, 0), (5, 0), (6, 0), (9, 1), (10, 1), (11, 1))
 KGR_SOURCES = (0x00, 0x0D, 0x10, 0x11, 0x13, 0x14, 0x17, 0x18, 0x18)
 PAGE_BYTES = 4096
@@ -104,6 +107,8 @@ class Receipt:
                               if line.startswith(CHILD)]
         self.bind_records = [(i, line[len(BIND):]) for i, line in enumerate(lines, 1)
                              if line.startswith(BIND)]
+        self.schedule_records = [(i, line[len(SCHEDULE):]) for i, line in enumerate(lines, 1)
+                                 if line.startswith(SCHEDULE)]
         route_prefix = PREFLIGHT + "phase=route "
         self.routes = [(i, line[len(route_prefix):]) for i, line in enumerate(lines, 1)
                        if line.startswith(route_prefix)]
@@ -125,7 +130,7 @@ class Receipt:
         domains = set()
         for i, line in enumerate(lines, 1):
             where = f"line {i}"
-            if line.startswith(("[nvidia.gr.", "[nvidia.rm.failed]", CHILD, BIND)) and (
+            if line.startswith(("[nvidia.gr.", "[nvidia.rm.failed]", CHILD, BIND, SCHEDULE)) and (
                 re.search(r"\bstatus:\s*31\b|\bstatus=(?:Some\(31\)|31\b)", line)
             ):
                 raise Stop("rm_status_31", where)
@@ -176,9 +181,10 @@ class Receipt:
             if line.startswith(("[nvidia.gsp.failed] ", "[nvidia.rm.failed] ",
                                 "[nvidia.rm.events] first_fault=", "[nvidia.rm.events] stopped")):
                 raise Stop("gsp_failure", where)
-            if line.startswith((CHILD + "vtd ", CHILD + "vtd_changed ", BIND + "vtd ", BIND + "vtd_changed ")):
+            if line.startswith(tuple(prefix + marker for prefix in (CHILD, BIND, SCHEDULE)
+                                     for marker in ("vtd ", "vtd_changed "))):
                 raise Stop("vtd_fault", where)
-            if line.startswith(tuple(prefix + "stopped " for prefix in (FRESH, CHILD, BIND))):
+            if line.startswith(tuple(prefix + "stopped " for prefix in (FRESH, CHILD, BIND, SCHEDULE))):
                 if "x17_gpu_epoch_one_required" in line:
                     raise Stop("wrong_gpu_epoch", where)
                 if re.search(r"\bVT-d\b|phase=\S*vtd\b", line):
@@ -190,8 +196,9 @@ class Receipt:
                                 "[service.hotswap.gpu] ", "[service.restart.gpu_containment] ",
                                 "[nvidia.kernel_flr.begin] ")):
                 raise Stop("wrong_gpu_epoch", where)
-            if line.startswith((FRESH, CHILD, BIND)) and re.search(
-                r"\b(?:scheduled=(?!0(?:\s|$))\S+|schedule_rpc=(?!none(?:\s|$))\S+|"
+            schedule_allowed = "acknowledged" if line.startswith(SCHEDULE + "complete ") else "none"
+            if line.startswith((FRESH, CHILD, BIND, SCHEDULE)) and re.search(
+                rf"\b(?:scheduled=(?!0(?:\s|$))\S+|schedule_rpc=(?!{schedule_allowed}(?:\s|$))\S+|"
                 r"pdb=(?!unverified(?:\s|$))\S+|pdb_verified=1)\b", line
             ):
                 raise Stop("unsupported_scheduling_or_pdb_claim", where)
@@ -514,23 +521,45 @@ class Receipt:
             bound = f"client={CHILD_CLIENT:#x} channel={CHILD_CHANNEL:#x} engine=1"
             self.take("phase=bind_reply ", f"{bound} command=0xa06f0104 status=0 params=4 correlated=1",
                       records=self.bind_records)
-            final = self.take(
-                "complete ", rf"{bound} chram={chram} c56f=bound schedule_rpc=none child_promotion=none "
-                r"c7c0=unallocated quiet_ms=250 backing=retained submission=none",
-                records=self.bind_records,
-            )
+            if version == 184:
+                final = self.take(
+                    "complete ", rf"{bound} chram={chram} c56f=bound schedule_rpc=none child_promotion=none "
+                    r"c7c0=unallocated quiet_ms=250 backing=retained submission=none",
+                    records=self.bind_records,
+                )
+            else:
+                final, before_schedule = self.schedule(bound, runlist, chram)
         require(len(self.child_records) == 5 + changes + (version == 183)
-                and (version == 183 or len(self.bind_records) == 3),
-                "inconsistent_receipt", "unexpected child or BIND records")
+                and len(self.bind_records) == {183: 0, 184: 3, 185: 2}[version]
+                and len(self.schedule_records) == (3 if version == 185 else 0),
+                "inconsistent_receipt", "unexpected child, BIND, or SCHEDULE records")
         require(int(qualified[1], 16) != 0xffffffff and int(final[1], 16) != 0xffffffff,
                 "inconsistent_receipt", "child CHRAM observation is unreadable")
-        return {"client": f"{CHILD_CLIENT:#x}", "parent": f"{DEVICE:#x}", "vas": f"{VAS:#x}",
+        evidence = {"client": f"{CHILD_CLIENT:#x}", "parent": f"{DEVICE:#x}", "vas": f"{VAS:#x}",
                 "channel": f"{CHILD_CHANNEL:#x}", "chid": CHILD_CHID, "runlist": runlist,
                 "root": f"{root:#x}", "reserved_pd1_word": f"0x{vas[2]}",
                 "allocation_chram": f"0x{qualified[1]}", "terminal_chram": f"0x{final[1]}",
-                "allocation_quiet_ms": 250, "bind_quiet_ms": 250 if version == 184 else None,
+                "allocation_quiet_ms": 250, "bind_quiet_ms": 250 if version != 183 else None,
                 "quiet_evidence": "driver_reported", "installed_pdb": "unverified",
                 "scheduling": "unverified", "execution": "unverified"}
+        if version == 185:
+            evidence.update(schedule_rpc="acknowledged", schedule_quiet_ms=250,
+                            pre_schedule_chram=f"0x{before_schedule}")
+        return evidence
+
+    def schedule(self, owner, runlist, chram):
+        slot = f"{owner} runlist={runlist} chid={CHILD_CHID}"
+        before = self.take("phase=schedule_attempt ", rf"{slot} chram_before={chram}",
+                           records=self.schedule_records)
+        self.take("phase=schedule_reply ", f"{owner} command=0xa06f0103 status=0 params=2 echo=0100 correlated=1",
+                  records=self.schedule_records)
+        terminal = self.take(
+            "complete ", rf"{slot} chram_after={chram} schedule_rpc=acknowledged child_promotion=none "
+            r"c7c0=unallocated quiet_ms=250 backing=retained submission=none",
+            records=self.schedule_records,
+        )
+        require(int(before[1], 16) != 0xffffffff, "inconsistent_receipt", "pre-SCHEDULE CHRAM observation is unreadable")
+        return terminal, before[1]
 
     def verify(self, version):
         zero_line = None
@@ -556,7 +585,7 @@ class Receipt:
         if version in CHILD_VERSIONS:
             evidence["child"] = self.child(version)
         else:
-            require(not self.child_records and not self.bind_records,
+            require(not self.child_records and not self.bind_records and not self.schedule_records,
                     "inconsistent_receipt", "child records before the child diagnostic stage")
         return dict(evidence, terminal_line=self.cursor, scheduling="unverified", installed_pdb="unverified")
 
@@ -601,11 +630,13 @@ def main():
         results.append(check(version, *pair, prior_logs))
     passed = bool(results) and all(item["status"] == "pass" for item in results)
     golden_chain = len(results) >= 3 and all(item["status"] == "pass" for item in results[:3])
-    child_chain = passed and len(results) == len(IMAGES)
-    extended = any(getattr(args, f"v{version}") is not None for version in CHILD_VERSIONS)
+    child_chain = len(results) >= 5 and all(item["status"] == "pass" for item in results[:5])
+    schedule_chain = passed and len(results) == len(IMAGES)
+    extended = args.v183 is not None or args.v184 is not None
     report = {"status": "pass" if passed else "stop",
-              "complete_chain": child_chain if extended else golden_chain,
-              "complete_golden_chain": golden_chain, "complete_child_chain": child_chain, "stages": results}
+              "complete_chain": schedule_chain if args.v185 is not None else child_chain if extended else golden_chain,
+              "complete_golden_chain": golden_chain, "complete_child_chain": child_chain,
+              "complete_schedule_chain": schedule_chain, "stages": results}
     if not results:
         report["reason"] = "no_receipts"
     print(json.dumps(report, indent=2))

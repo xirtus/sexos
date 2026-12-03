@@ -4,8 +4,9 @@ Use the [host checker](../../scripts/x17_ga104_serial_receipt.py) on
 unfiltered serial from separate x17 boots of signed v179 (fresh VAS),
 v182 (golden C56F allocation only), and v181 (golden promotion and C797
 initialization), in that order. After those pass, the checker also accepts
-v183 (ordinary child C56F allocation only) followed by v184 (ordinary
-child BIND only). Keep each boot's original serial file,
+v183 (ordinary child C56F allocation only), v184 (ordinary child BIND
+only), and v185 (ordinary child SCHEDULE only), in that order.
+Keep each boot's original serial file,
 its corresponding signed release bundle and the independent record of
 which image booted. Python 3.11 or later is required.
 
@@ -16,14 +17,16 @@ python3 scripts/x17_ga104_serial_receipt.py \
   --v181 /path/to/v181/sexos-boot.img /path/to/v181.serial \
   --v183 /path/to/v183/sexos-boot.img /path/to/v183.serial \
   --v184 /path/to/v184/sexos-boot.img /path/to/v184.serial \
+  --v185 /path/to/v185/sexos-boot.img /path/to/v185.serial \
   > /path/to/ga104-receipt-result.json
 ```
 
 For an incremental check, supply only the available prefix of that chain.
 Exit 0 means every supplied stage passed. `complete_chain` covers the
-golden three-stage chain when no child stage was requested and covers
-all five stages otherwise. The separate `complete_golden_chain` and
-`complete_child_chain` fields identify the completed sequence. Exit 1
+golden three-stage chain by default, extends through v184 when v183
+or v184 is requested, and extends through v185 when it is requested.
+`complete_golden_chain`, `complete_child_chain`, and
+`complete_schedule_chain` identify the completed sequences. Exit 1
 returns a JSON stop reason and stops the dependent stages. Successful
 stages report the pinned source commit, image and original serial SHA-256
 values, the terminal line, and the raw control-body hashes.
@@ -49,7 +52,7 @@ alignment. Nonmapped ID 10 consumes no GPU VA. The full stage
 also requires a correlated promotion receipt and the identified C797 RM_FREE
 reply for the fresh client and object.
 
-Both child images are pinned to source `99b6c7c42`. Each repeats the
+v183 and v184 are pinned to source `99b6c7c42`. Each repeats the
 complete golden path before starting the child. The checker joins
 child MAIN/PATCH zeroing, correlated RM tree, verified 132-page VAS
 and retained table range, C56F allocation telemetry, GR0 runlist and
@@ -64,8 +67,15 @@ RM-event and same-domain VT-d quiet checks. The image does not export
 per-poll counters or the full child RM bodies. The JSON reports the quiet
 intervals as driver-reported, along with raw CHRAM. The checker stops on
 an all-ones CHRAM observation because it can be an unreadable MMIO sample.
-Installed child PDB,
-hardware scheduling and compute execution remain unverified.
+Installed child PDB, hardware scheduling and compute execution remain
+unverified.
+
+Signed v185 is pinned to `1784cfd55`. It repeats the golden and child
+C56F/BIND receipts in its own epoch. The SCHEDULE attempt follows the
+BIND quiet wait, uses the same child client, channel, engine, runlist and
+CHID, and must have a correlated reply for `0xa06f0103` with a two-byte
+`0100` echo. The final marker reports a further 250 ms quiet interval,
+acknowledged SCHEDULE, and retained backing.
 
 The parser flags missing or truncated records, wrong image or epoch, RM
 status 31, GSP failures, VT-d faults and PD53 crash or quarantine.
@@ -74,7 +84,7 @@ are cut off. It keeps scheduling
 and the installed RAMIN/PDB unverified. Signed v181 at `89c8f5e70` emits
 `scheduled=0` for the path with zero explicit schedule RPCs. Signed v182
 at `1bf6e4c77` emits `schedule_rpc=none`.
-A positive scheduling or PDB assertion on a fresh diagnostic record is
+A positive hardware scheduling or PDB assertion on a fresh diagnostic record is
 a stop. A coherent sequence does not qualify a new GPU epoch, channel
 execution, or DMA retirement.
 
@@ -89,5 +99,5 @@ truncated capture cannot fill in unobserved records.
 The test suite includes synthetic complete and negative cases, a
 byte-for-byte comparison with the archived R535 v6 control frame, and
 the archived v159 status-31 and GR0 route records, and an archived VT-d
-fault. The five staged QEMU fallback logs have no native GA104 receipt
+fault. The six staged QEMU fallback logs have no native GA104 receipt
 and stop as incomplete. Complete native receipts remain pending.

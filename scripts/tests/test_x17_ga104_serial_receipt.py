@@ -83,7 +83,7 @@ def serial(version, status=0, pd1_word=0, main_size=0x41000):
             vtd,
             f"phase=golden_channel client=0xc1d00002 handle=0xf1f00000 allocated=1 {schedule} submission=none",
         ]
-    if version in (181, 183, 184):
+    if version in (181, 183, 184, 185):
         packet = bytearray(560)
         struct.pack_into("<5I", packet, 0, 1, 0, 0, client, 0xf1f00000)
         struct.pack_into("<I", packet, 40, 9)
@@ -124,8 +124,8 @@ def serial(version, status=0, pd1_word=0, main_size=0x41000):
             vtd,
             "phase=c797_initialized client=0xc1d00002 free=Object { client: 3251634178, object: 4059037697 } submission=none",
         ]
-    lines.append(receipt.TERMINALS[181 if version in (183, 184) else version])
-    if version in (183, 184):
+    lines.append(receipt.TERMINALS[181 if version in (183, 184, 185) else version])
+    if version in (183, 184, 185):
         lines.insert(3, ARCHIVED_ROUTE)
         lines += child_lines(version)
     return f"{DRIVER_EPOCH}\n{BOOT_SAMPLE}\n" + "".join(
@@ -156,9 +156,19 @@ def child_lines(version):
             f"phase=c56f_qualified {allocated} chram=0x00000002 quiet_ms=250",
             "phase=bind_reply client=0xc1d00003 channel=0xf1f00020 engine=1 "
             "command=0xa06f0104 status=0 params=4 correlated=1",
-            "complete client=0xc1d00003 channel=0xf1f00020 engine=1 chram=0x00000002 "
-            "c56f=bound schedule_rpc=none child_promotion=none c7c0=unallocated quiet_ms=250 backing=retained submission=none",
         ))
+        if version == 184:
+            lines.append(receipt.BIND + "complete client=0xc1d00003 channel=0xf1f00020 engine=1 chram=0x00000002 "
+                         "c56f=bound schedule_rpc=none child_promotion=none c7c0=unallocated quiet_ms=250 "
+                         "backing=retained submission=none")
+        else:
+            lines.extend(receipt.SCHEDULE + line for line in (
+                "phase=schedule_attempt client=0xc1d00003 channel=0xf1f00020 engine=1 runlist=0 chid=32 chram_before=0x00000002",
+                "phase=schedule_reply client=0xc1d00003 channel=0xf1f00020 engine=1 "
+                "command=0xa06f0103 status=0 params=2 echo=0100 correlated=1",
+                "complete client=0xc1d00003 channel=0xf1f00020 engine=1 runlist=0 chid=32 chram_after=0x00000002 "
+                "schedule_rpc=acknowledged child_promotion=none c7c0=unallocated quiet_ms=250 backing=retained submission=none",
+            ))
     return lines
 
 
@@ -383,6 +393,31 @@ class ReceiptTests(unittest.TestCase):
         fault = next(line for line in faults if line.startswith("[iommu.fault.window] device=01:00.0 "))
         self.stop("vtd_fault", v183 + fault + "\n", 183)
 
+    def test_schedule_acknowledgment_requires_exact_owner_wire_and_quiet(self):
+        log = serial(185)
+        result = receipt.Receipt(log).verify(185)["child"]
+        self.assertEqual(result["schedule_rpc"], "acknowledged")
+        self.assertEqual(result["schedule_quiet_ms"], 250)
+        self.assertEqual(result["scheduling"], "unverified")
+        self.assertEqual(result["execution"], "unverified")
+        self.assertEqual(result["installed_pdb"], "unverified")
+        for before, after in (
+            ("command=0xa06f0103 status=0 params=2", "command=0xa06f0103 status=0 params=8"),
+            ("echo=0100", "echo=0001"),
+            ("phase=schedule_reply client=0xc1d00003", "phase=schedule_reply client=0xc1d00004"),
+            ("runlist=0 chid=32 chram_before", "runlist=1 chid=32 chram_before"),
+            ("c7c0=unallocated quiet_ms=250", "c7c0=unallocated quiet_ms=249"),
+        ):
+            with self.subTest(after=after):
+                self.stop("incomplete_log", log.replace(before, after, 1), 185)
+        self.stop("rm_status_31", log.replace("command=0xa06f0103 status=0", "command=0xa06f0103 status=31"), 185)
+        self.stop("inconsistent_receipt", log.replace("chram_before=0x00000002", "chram_before=0xffffffff"), 185)
+        schedule_lines = [line for line in log.splitlines() if line.startswith(receipt.SCHEDULE)]
+        out_of_order = log.replace("\n".join(schedule_lines), "\n".join([schedule_lines[1], schedule_lines[0], schedule_lines[2]]))
+        self.stop("inconsistent_receipt", out_of_order, 185)
+        self.stop("inconsistent_receipt", log + "[nvidia.compute.fresh_promote] phase=promotion_attempt\n", 185)
+        self.stop("gsp_failure", log + receipt.SCHEDULE + 'stopped phase=post_schedule_quiet reason=Gsp("RM fault or event backlog during GPU diagnostic") backing=retained submission=none\n', 185)
+
     def test_child_route_geometry_and_preflight_order(self):
         log = serial(184)
         for old, bad in (
@@ -440,6 +475,8 @@ class ReceiptTests(unittest.TestCase):
                     status = receipt.main()
                 return status, json.loads(sink.getvalue())
             self.assertEqual(cli(179, 182, 181, 183, 184)[1]["complete_chain"], True)
+            self.assertEqual(cli(179, 182, 181, 183, 184, 185)[1]["complete_schedule_chain"], True)
+            self.assertEqual(cli(179, 182, 181, 183, 185)[1]["stages"][-1]["reason"], "prerequisite_missing_or_stopped")
             self.assertEqual(cli(179, 182, 181)[1]["complete_chain"], True)
             self.assertEqual(cli(179, 182, 181, 183)[1]["complete_chain"], False)
             self.assertEqual(cli(179)[1]["complete_chain"], False)
