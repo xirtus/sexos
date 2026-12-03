@@ -27,8 +27,8 @@ target_snapshot(struct nvkmd_mem *mem, uint64_t va, uint64_t offset,
                  offset, bo->size, 0);
       return;
    }
-   /* The original non-mappable VRAM allocation and GPU command stream are
-    * unchanged. Nouveau may decline this observational read-only BAR map. */
+   /* The original non-mappable local allocation and GPU command stream are
+    * unchanged. Nouveau may decline this observational read-only CPU map. */
    void *map = mmap(NULL, bo->size, PROT_READ, MAP_SHARED,
                     bo->dev->fd, bo->map_handle);
    if (map == MAP_FAILED) {
