@@ -4,8 +4,10 @@ programs computing flat out (`run bench spin`). Each key typed into Spindle is t
 from the host's key event to Display committing Spindle's new text to the screen
 ([display.text.committed] for Spindle's surface). Reports p50/p95/p99 in ms for both
 phases and fails if the loaded p99 is above --max-p99-ms, or (with --max-over-idle-ms)
-more than that above the idle p99: what busy programs add, apart from the serial-log
-path every key's timing goes through (about 80 ms on KVM, idle or loaded). Under QEMU TCG the numbers
+the loaded p95 is more than that above the idle p95: what busy programs add, apart from the serial-log
+path every key's timing goes through (about 80 ms on KVM, idle or loaded). The comparison
+uses p95, not p99: with a few dozen keys p99 is the single slowest key, and one key
+on a shared CI host lands 100-130 ms late now and then, idle or loaded. Under QEMU TCG the numbers
 are far above real hardware; they are recorded to track regressions. The plan's target
 is p99 < 16 ms on hardware."""
 import argparse,json,os,re,shutil,time
@@ -69,8 +71,8 @@ def main():
   (a.out/'latency.json').write_text(json.dumps(res))
   assert still==0,'the load ended before the loaded keys were timed'
   assert res['loaded']['p99_ms']<=a.max_p99_ms,f"loaded p99 {res['loaded']['p99_ms']} ms over {a.max_p99_ms}: {res}"
-  over=round(res['loaded']['p99_ms']-res['idle']['p99_ms'],1)
-  assert a.max_over_idle_ms is None or over<=a.max_over_idle_ms,f"loaded p99 is {over} ms over idle, more than {a.max_over_idle_ms}: {res}"
+  over=round(res['loaded']['p95_ms']-res['idle']['p95_ms'],1)
+  assert a.max_over_idle_ms is None or over<=a.max_over_idle_ms,f"loaded p95 is {over} ms over idle p95, more than {a.max_over_idle_ms}: {res}"
   text=t();assert 'KERNEL PANIC' not in text
   print({'ok':True,**res})
  except (AssertionError,TimeoutError):
