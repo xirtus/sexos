@@ -211,7 +211,9 @@ class Receipt:
                 re.search(r"\bstatus:\s*31\b|\bstatus=(?:Some\(31\)|31\b)", line)
             ):
                 raise Stop("rm_status_31", where)
-            if line.startswith(CONFLICTING_DIAGNOSTICS):
+            if line.startswith(CONFLICTING_DIAGNOSTICS) or (
+                line.startswith(PREFLIGHT) and re.match(r"(?:complete|stopped|unavailable)(?=\s|$)", tail[1:])
+            ):
                 raise Stop("inconsistent_receipt", f"conflicting GPU diagnostic at {where}")
             if line.startswith(IOMMU_OVERFLOW) or (
                 line.startswith(IOMMU_FAULT)

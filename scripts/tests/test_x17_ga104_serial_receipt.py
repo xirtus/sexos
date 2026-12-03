@@ -784,6 +784,21 @@ class ReceiptTests(unittest.TestCase):
         self.stop("inconsistent_receipt", log + terminal, 189)
         self.stop("incomplete_log", log.removesuffix(terminal + "\n"), 189)
 
+    def test_preflight_only_terminals_conflict_with_fresh_receipts_through_eof(self):
+        tag = receipt.PREFLIGHT.rstrip()
+        for version in (179, 189, 190):
+            log = serial(version)
+            for terminal in ("complete mode=read_only submission=none",
+                             'stopped reason=Gsp("diagnostic unavailable") submission=none',
+                             "unavailable reason=rm_bringup_failed submission=none"):
+                with self.subTest(version=version, terminal=terminal):
+                    self.stop("inconsistent_receipt", log + f"{tag} {terminal}", version)
+                    self.stop("incomplete_log", log + f"{tag}\t{terminal}", version)
+                    self.stop("inconsistent_receipt", log + f"{tag} {terminal.split()[0]}", version)
+            self.stop("incomplete_log", log + tag, version)
+            shared = receipt.PREFLIGHT + "phase=context_info engine=1 entries=8 total_bytes=4096"
+            self.assertIn("terminal_line", receipt.Receipt(log + shared).verify(version))
+
     def test_v190_exact_allocation_receipt_and_uncertainty(self):
         child = receipt.Receipt(serial(190)).verify(190)["child"]
         self.assertEqual(child["c797_rpc"], "allocated")
