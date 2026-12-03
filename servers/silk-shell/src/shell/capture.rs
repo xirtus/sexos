@@ -21,6 +21,8 @@ pub(crate) unsafe fn share_effect(e: sex_pdx::screen_share::Effect<sex_pdx::clip
         }
     }
 }
+/// The screen-share picker is open on the overview.
+pub unsafe fn share_picking() -> bool { SHARE.picking.is_some() }
 /// The picker closes: `choice` is (kind, window), or None when the person said no.
 pub(crate) unsafe fn share_finish(choice: Option<(u64, u64)>) {
     let _ = OVERVIEW.end(false);
@@ -29,6 +31,9 @@ pub(crate) unsafe fn share_finish(choice: Option<(u64, u64)>) {
     sex_pdx::serial_record!("[shell.share.picked] kind={} surface={}", choice.map_or(0, |c| c.0), choice.map_or(0, |c| c.1));
     let e = SHARE.picked(choice, target);
     share_effect(e);
+    // The picker is the overview: its Desktop strip goes too (it stayed drawn before).
+    space_slide_glue::on_overview_closed();
+    sex_pdx::serial_record!("[shell.overview.close] keep=0 focus={} by=share", FOCUSED_SURFACE_ID);
 }
 pub(crate) unsafe fn share_click(px: i32, py: i32) {
     if px < 0 || py < 0 { return; }
@@ -36,8 +41,11 @@ pub(crate) unsafe fn share_click(px: i32, py: i32) {
     let picker = sex_pdx::screen_share::Picker::new(desktop_width() as usize, desktop_bar_height() as usize, sex_pdx::desktop_style::ui_scale());
     if picker.is_some_and(|p| p.on_button(x, y)) { share_finish(Some((sex_pdx::screen_share::SCREEN, 0))); return; }
     let hit = overview_layout().and_then(|l| l.card_at(x, y));
-    // Anywhere else does nothing: only a pick or Escape closes the picker.
-    if let Some(sid) = hit.and_then(|i| OVERVIEW.select(i)) { share_finish(Some((sex_pdx::screen_share::WINDOW, sid))); }
+    // A window card shares it; anywhere else cancels (the program hears no), as Esc does.
+    match hit.and_then(|i| OVERVIEW.select(i)) {
+        Some(sid) => share_finish(Some((sex_pdx::screen_share::WINDOW, sid))),
+        None => share_finish(None),
+    }
 }
 /// A left press on the "Stop sharing" pill.
 pub(crate) unsafe fn share_stop_hit(px: i32, py: i32) -> bool {
@@ -74,6 +82,7 @@ pub(crate) unsafe fn shell_share_message(msg: &sex_pdx::PdxMessage) -> bool {
                 let mut ordered = [0u64; sex_pdx::window_switcher::MAX_ENTRIES];
                 let count = switcher_windows(&mut ordered);
                 if !OVERVIEW.open_grid(&ordered[..count], FOCUSED_SURFACE_ID) { share_finish(None); return true; }
+                space_slide_glue::note_activity();
                 switcher_send(OVERVIEW.state());
                 share_view(s::View::Picking { asker: p.surface });
                 if let Some(l) = overview_layout() {

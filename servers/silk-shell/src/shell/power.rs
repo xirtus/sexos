@@ -113,3 +113,41 @@ unsafe fn power_button_dialog() {
     palette_render_list();
     sex_pdx::serial_record!("[shell.power.dialog] open=1 selected={}", COMMAND_LIST[COMMAND_PALETTE_SELECTED as usize % COMMAND_LIST.len()].name);
 }
+
+/// Runs palette row `index` (a Voyeur result Spotlight carried out).
+pub(crate) unsafe fn launcher_command_at(index: u8) -> bool {
+    COMMAND_LIST.get(index as usize).map_or(false, |c| launcher_command(c.name))
+}
+/// Runs a command palette row from the unified launcher (Spotlight's System
+/// tiles) by its palette name, as if the person pressed Enter on that row.
+pub(crate) unsafe fn launcher_command(name: &str) -> bool {
+    // Launcher tiles that open the modern view rather than a palette row.
+    // The palette's old text views are not shown from the launcher: each has a modern home.
+    let modern = match name {
+        "Desktop Overview" | "Open Atlas" => Some(overview_toggle()),
+        "Notifications" | "Open Bell" => Some(notify_center_glue::toggle()),
+        "Open Mesh" => Some(spotlight_glue::start_program("mesh") || open_mesh_in_active_scene()),
+        "Open Linen" => Some(spotlight_glue::start_program("loom") || open_linen_in_active_scene()),
+        "Open Collar" => Some(spotlight_glue::start_program("tatami")),
+        _ => None,
+    };
+    if let Some(ok) = modern {
+        sex_pdx::serial_record!("[shell.launcher.command] name={} ok={} view=modern", name, ok as u8);
+        return ok;
+    }
+    let Some(idx) = COMMAND_LIST.iter().position(|c| c.name == name) else {
+        sex_pdx::serial_record!("[shell.launcher.command] name={} ok=0 reason=unknown", name);
+        return false;
+    };
+    let (available, status, _) = palette_item_status(COMMAND_LIST[idx].command);
+    if !available {
+        sex_pdx::serial_record!("[shell.launcher.command] name={} ok=0 reason={}", name, status);
+        notify_panel(status.as_bytes());
+        return false;
+    }
+    COMMAND_PALETTE_SELECTED = idx as u8;
+    let ok = palette_execute_from_key();
+    COMMAND_PALETTE_SELECTED = 0;
+    sex_pdx::serial_record!("[shell.launcher.command] name={} ok={}", name, ok as u8);
+    ok
+}

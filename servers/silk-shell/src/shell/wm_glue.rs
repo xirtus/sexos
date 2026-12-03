@@ -84,8 +84,10 @@ pub(crate) unsafe fn wm_action(action: wm::WmAction) -> bool {
     use wm::WmAction as A;
     let before = (ACTIVE_SCENE_IDX, FOCUSED_SURFACE_ID);
     let done = match action {
-        A::Launcher => toggle_command_palette(),
-        A::Spotlight => spotlight_glue::toggle(),
+        // Super alone, Super+D and Super+Shift+D: one launcher (Spotlight search with
+        // Voyeur's results and the Control Hub docked). The old text palette is no
+        // longer shown to people; proofs still drive it directly.
+        A::Launcher | A::Spotlight | A::CommandPalette => spotlight_glue::toggle(),
         A::Terminal => toggle_spindle(),
         A::Workspace(n) => {
             if n < WORKSPACE_COUNT {
@@ -154,7 +156,7 @@ pub(crate) unsafe fn wm_action(action: wm::WmAction) -> bool {
         A::Scratchpad => wm_scratchpad_toggle(),
         A::Overview => overview_toggle(),
         A::ClipboardHistory => wifi_popover_glue::paste_from_clipboard() || clipboard_history_step(),
-        A::Notifications => toggle_bell(),
+        A::Notifications => notify_center_glue::toggle(),
         A::Wallpaper => desktop_look_step(1, 0),
         A::Animations => { let (look, on) = animations::cycle(); MOTION_ON = look == animations::Look::Full; motion_hint(0); if notify_panel(on) { NOTIFY_NOTICE_UNTIL = sex_pdx::get_ticks() + NOTIFY_SHOW_TICKS; } true }
         A::FrameMeter => { let (_, notice) = animations::toggle_frame_meter(); motion_hint(0); if notify_panel(notice) { NOTIFY_NOTICE_UNTIL = sex_pdx::get_ticks() + NOTIFY_SHOW_TICKS; } true }
@@ -195,7 +197,11 @@ pub(crate) unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
         wm::Chord::Pass=>{}
         wm::Chord::Consume=>return true,
         wm::Chord::Act(action)=>{
-            if COMMAND_PALETTE_OPEN && action!=wm::WmAction::Launcher {toggle_command_palette();}
+            if COMMAND_PALETTE_OPEN && action!=wm::WmAction::CommandPalette {toggle_command_palette();}
+            if spotlight_glue::is_open() && !matches!(action,wm::WmAction::Launcher|wm::WmAction::Spotlight|wm::WmAction::CommandPalette) {spotlight_glue::close("chord");}
+            if notify_center_glue::is_open() && action!=wm::WmAction::Notifications {notify_center_glue::close("chord");}
+            // Any other Super chord (Super alone too) leaves the overview / Desktop strip first.
+            if action!=wm::WmAction::Overview {overview_leave();}
             wm_action(action);return true;
         }
     }
@@ -205,6 +211,7 @@ pub(crate) unsafe fn desktop_shortcut(code:u8,value:u64)->bool {
     if FOCUSED_SURFACE_ID==SURFACE_ID_BELL_PLACEHOLDER&&sound_panel_key(code,value){return true;}
     let modifier=APP_MODIFIERS.observe(code,value)|keyboard_layout::observe(code,value);
     if screenshot_key(code,value) {return true;}
+    if notify_center_glue::key(code,value) {return true;}
     if spotlight_glue::key(code,value) {return true;}
     if silkbar_menus_glue::key(code,value) {return true;}
     if tray_key(code,value) {return true;}

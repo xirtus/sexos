@@ -67,10 +67,11 @@ mod scheduler {
 mod ipc {
  pub struct Registry;pub static DOMAIN_REGISTRY:Registry=Registry;
  impl Registry{pub fn get(&self,id:u32)->Option<&'static super::capability::ProtectionDomain>{match id{7=>Some(&super::PD),9=>Some(&super::PAGER),_=>None}}}
- pub fn safe_pdx_call(slot:u32,opcode:u64,a:u64,b:u64,c:u64)->Result<u64,u64>{
+ // The call entry of kernel/src/ipc/mailbox.rs: Ok carries the callee's domain.
+ pub fn call(slot:u32,opcode:u64,a:u64,b:u64,c:u64)->Result<u32,u64>{
   super::ROUTE.with(|r|{let mut r=r.borrow_mut();r.invocations.push(super::Invocation{slot,opcode,args:[a,b,c]});
    if r.early{assert_eq!(super::kernel_pagefault::query_fault(7,9,c),Err(super::RETRY));}
-   r.result})
+   r.result.map(|_|9)})
  }
 }
 fn setup()->*mut scheduler::Task{

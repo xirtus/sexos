@@ -74,7 +74,7 @@ pub unsafe fn tray_wake() -> Option<u64> {
     let now = sex_pdx::get_ticks();
     if let Some(t) = TRAY_WIFI_ASKED { return Some((t + 5_000).saturating_sub(now).clamp(1, 1_000)); }
     if TRAY_WIFI_DUE { return Some(TRAY_WIFI_RETRY.saturating_sub(now).clamp(1, 1_000)); }
-    [tray_items_glue::wake(), weather_glue::wake(), layout_plugin_glue::wake(), wifi_popover_glue::wake(), space_slide_glue::wake()].into_iter().flatten().min()
+    [tray_items_glue::wake(), weather_glue::wake(), layout_plugin_glue::wake(), wifi_popover_glue::wake(), space_slide_glue::wake(), hot_corners_glue::wake()].into_iter().flatten().min()
 }
 /// A volume or mute click made while another answer was owed to Shell: sent once that
 /// answer is in. The kernel keeps one unread reply per domain, so a second answer

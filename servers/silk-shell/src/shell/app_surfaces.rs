@@ -147,6 +147,12 @@ pub(crate) unsafe fn handle_app_surface_req_inner(surface_id: u64, title_id: u64
             (400u64) << 32 | 600u64);
     }
 
+    // A program's window carries its program's name until the program gives it one.
+    if let Some(name) = bg_apps_glue::launch_title(caller_pd) {
+        let words = (u64::from_le_bytes(name[..8].try_into().unwrap()), u64::from_le_bytes(name[8..].try_into().unwrap()));
+        pdx_call(SLOT_DISPLAY, sex_pdx::app_lifecycle::OP_APP_TITLE, frame_surface, words.0, words.1);
+    }
+
     // V3 Collar: auto-create grants from manifest capability bits.
     collar_auto_grant_from_manifest(&manifest);
 

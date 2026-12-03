@@ -43,6 +43,7 @@ mod decorations_glue;
 mod silkbar_menus_glue;
 mod wifi_popover_glue;
 mod spotlight_glue;
+mod notify_center_glue;
 mod meta_hub_glue;
 mod bg_apps_glue;
 mod tray_items;
@@ -1398,6 +1399,9 @@ pub extern "C" fn _start() -> ! {
                 OP_USB_MOUSE_REPORT => {
                     if msg.caller_pd!=sex_pdx::shell_ready::INPUT_PD_ID||msg.caller_task!=sex_pdx::shell_ready::INPUT_PD_ID {continue;}
                     if unsafe{DISPLAY_SCALE.pending()}{continue;}
+                    // Locked: its buttons must not click the windows under the lock surface
+                    // (the pointer itself moves through EV_REL/EV_ABS, `lock::input`).
+                    if lock::locked() {continue;}
                     // AP14: pointer producer shell marker
                     unsafe {
                         static mut PTR_PRODUCER_SHELL_EMITTED: bool = false;
@@ -1556,7 +1560,7 @@ pub extern "C" fn _start() -> ! {
                 OP_HID_EVENT => {
                     // Fixed BOOT sexinput main task, authenticated by IPC metadata.
                     if msg.caller_pd!=sex_pdx::shell_ready::INPUT_PD_ID || msg.caller_task!=sex_pdx::shell_ready::INPUT_PD_ID {continue;}
-                    if lock::input(msg.arg2, msg.arg0 as u8, msg.arg1) { continue; }
+                    if lock::input(msg.arg2, msg.arg0, msg.arg1) { continue; }
                     let scancode = msg.arg0 as u8;
                     let value = msg.arg1; // 1=pressed, 0=released
                     let event_class = msg.arg2; // EV_KEY, EV_REL, EV_ABS, EV_BTN
@@ -3078,6 +3082,7 @@ pub extern "C" fn _start() -> ! {
 
                             // ── Click-to-focus: left-button press edge (0→1 transition only) ──
                             if button == 1 {
+                                if pressed { overview_unstick(); }
                                 let pointer_ready = ABS_SEEN_VALID || POINTER_USB_STATE_INIT;
                                 if pressed && (INTERACTION == InteractionState::Idle || matches!(INTERACTION, InteractionState::PanelActive { .. })) {
                                     if !pointer_ready {

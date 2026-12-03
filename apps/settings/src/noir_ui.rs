@@ -520,6 +520,8 @@ pub enum Icon {
     Clock,
     Accessibility,
     Desktop,
+    /// A person (head and shoulders): Users & Accounts.
+    Person,
 }
 
 fn fast_sqrtf(x: f32) -> f32 {
@@ -743,6 +745,14 @@ pub fn draw_icon(
             stroke_line(&mut r, 7.0, 5.2, 7.0, 8.4, h);
             stroke_line(&mut r, 7.0, 8.4, 4.6, 12.2, h);
             stroke_line(&mut r, 7.0, 8.4, 9.4, 12.2, h);
+        }
+        Icon::Person => {
+            fill_disc(&mut r, 7.0, 4.6, 2.5);
+            stroke_line(&mut r, 4.9, 9.4, 9.1, 9.4, 1.0);
+            stroke_line(&mut r, 4.9, 9.4, 3.2, 11.6, 1.0);
+            stroke_line(&mut r, 9.1, 9.4, 10.8, 11.6, 1.0);
+            stroke_line(&mut r, 3.2, 11.6, 10.8, 11.6, 1.0);
+            stroke_line(&mut r, 4.4, 10.5, 9.6, 10.5, 1.0);
         }
         Icon::Desktop => {
             stroke_line(&mut r, 2.0, 2.6, 12.0, 2.6, h);

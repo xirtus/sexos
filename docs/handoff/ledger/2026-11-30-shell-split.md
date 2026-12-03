@@ -22,8 +22,10 @@ What changed:
   `pub(crate)`; types gained it with their fields. Nothing else.
 
 Proof that it is the same program: `scripts/shell_split_check.py` compares the
-compiler's MIR for the tree before and after. All 4,385 named items (6,143
-bodies) match; three differ only in the printer's closure numbering. The
+compiler's MIR for the tree before and after. On master `236e25a3` (2026-12-03)
+all 4,436 named items (6,242 bodies) match; three differ only in the printer's
+closure numbering. The same held on each earlier master the split was
+regenerated from, and on x17 test tree 57 against 57b. The
 release binary is not byte-identical: with the default profile the compiler
 partitions a multi-file crate differently, so text is 1.9% smaller (2,046,104
 to 2,007,160 bytes). The build profile is unchanged.
@@ -55,10 +57,13 @@ Carrying a branch written against the old single file:
 1. Small edit (a few lines): merge master, take master's `main.rs` and
    `shell/`, find the function with `shell_source.py where`, make the edit
    again there. New `mod x;` lines and `_start` edits still go in `main.rs`.
-2. Large edit: merge the last master commit before the split, run
-   `python3 scripts/shell_split.py` on your tree (it produces the same layout
-   from your `main.rs`), commit, then merge master. Conflicts are then inside
-   the matching module files.
+2. Large edit: merge the last master commit before the split, take
+   `scripts/shell_split.py`, `scripts/shell_split_map.py` and
+   `scripts/shell_source.py` from master, run `python3 scripts/shell_split.py`
+   on your tree (it produces the same layout from your `main.rs`), commit, then
+   merge master. Conflicts are then inside the matching module files. Until
+   master is merged, `python3 scripts/check_architectural_truth.py` names any
+   spec anchor that still points at `main.rs` and the module it moved to.
 3. A gate that reads Shell source: use `shell_source.flat(root)` or
    `shell_source.function(name, root)`, never `main.rs` by path, and put
    `shell_source.files(root)` in any list of hashed sources.

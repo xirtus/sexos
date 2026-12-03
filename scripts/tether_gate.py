@@ -119,6 +119,30 @@ def main():
         r = host('push-server', 'sexbell', str(ROOT / 'iso_root/servers/sexbell'), '--wait', '90')
         assert r.returncode == 0 and 'hotswap: ok sexbell' in r.stdout, (r.returncode, r.stdout[-800:], r.stderr[-400:])
         report['hotswap'] = re.search(r'hotswap: ok [^\n]*', r.stdout)[0]
+        # The swapped Bell is one of the services that must forget a program's run before
+        # its row is free again: after the swap a program opens, its window closes, the
+        # row is released, and the same again.
+        from quil_workflow_gate import palette_select, palette_commands
+        from program_launch_gate import TEXT
+        commands = palette_commands(ROOT)
+        for _ in range(2):
+            palette_select(g['key'], 'FocusProgram', commands)
+            s1 = len(t())
+            q.key('ret')
+            m = g['wait'](rf'\[hello.ready\] target=(\d+) task=(\d+) surface=(\d+) bytes={len(TEXT)}', s1, 90)
+            g['wait'](rf'\[display.text.committed\] target={m[1]} ', s1, 60)
+            time.sleep(1)
+            g['focus'](int(m[3]))
+            time.sleep(.5)
+            s1 = len(t())
+            q.key('f11')
+            g['wait'](rf'\[hello.closed\] target={m[1]} task={m[2]}', s1, 60)
+            g['wait'](rf'\[app.private.retired\] target={m[1]} task={m[2]} ', s1, 120)
+            # The new Bell acked for itself: the kernel did not have to give up on it.
+            g['wait'](rf'\[app\.service\.ack\] target={m[1]} task={m[2]} holder=10 role=16 acked=\d+ required=\d+\r?\n', s1, 10)
+        report['rows_released_after_hotswap'] = 2
+        g['focus'](153)
+        time.sleep(.5)
         r = host('send', 'install go', '--wait', '5')
         assert 'remote: refused' in r.stdout, r.stdout
         assert re.search(r'\[spindle\.tether\.refused\]', t()[s:]), 'refusal not logged'

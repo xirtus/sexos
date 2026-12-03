@@ -124,7 +124,7 @@ pub(crate) fn action_name(action: SurfaceAction) -> &'static str {
 /// main OP_HID_EVENT dispatch.  Used by linen_sync_reply and before-linen
 /// drain so button click/focus works even during blocking Linen fetch.
 pub(crate) unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
-    if lock::input(event_class, arg0 as u8, arg1) { return; }
+    if lock::input(event_class, arg0, arg1) { return; }
     // A scale starts only with no held buttons/drag. Consume pointer events
     // during its bounded publication handshake, so old hit geometry cannot
     // target newly painted controls; unrelated keyboard input remains live.
@@ -806,6 +806,7 @@ pub(crate) unsafe fn handle_hid_event(event_class: u64, arg0: u64, arg1: u64) {
                 return;
             }
 
+            if pressed { overview_unstick(); }
             let pointer_ready = ABS_SEEN_VALID || POINTER_USB_STATE_INIT;
             if pressed && (INTERACTION == InteractionState::Idle || matches!(INTERACTION, InteractionState::PanelActive { .. })) {
                 if !pointer_ready {

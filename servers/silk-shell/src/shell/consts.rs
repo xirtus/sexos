@@ -591,7 +591,7 @@ pub(crate) const COMMAND_LIST: [CommandDef; 23] = [
     CommandDef { command: Command::FocusBrowser, name: "Open Browser" },
     CommandDef { command: Command::FocusProgram, name: "Run Hello" },
     CommandDef { command: Command::ShutDown, name: "Shut Down" },
-    CommandDef { command: Command::Restart, name: "Restart" },
+    CommandDef { command: Command::Restart, name: "Reboot" },
     CommandDef { command: Command::BrightnessUp, name: "Brightness Up" },
     CommandDef { command: Command::BrightnessDown, name: "Brightness Down" },
     CommandDef { command: Command::PowerSaver, name: "Power Saver" },

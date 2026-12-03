@@ -32,15 +32,15 @@
       "status": "partial",
       "sources": [
         {
-          "path": "kernel/src/ipc/router.rs",
-          "anchor": "send_reply"
+          "path": "kernel/src/ipc/mailbox.rs",
+          "anchor": "pub fn reply("
         }
       ],
       "checks": [
         "reply_sender"
       ],
       "gaps": [
-        "Each accepted typed invocation now grants its callee one kernel-recorded reply to that caller, spent only on publication; a target ID alone cannot reply. Obligations are counted per caller, not bound to a specific invocation, so out-of-order replies within one caller remain indistinguishable; no native hostile-reply probe exists yet."
+        "Each accepted typed invocation is recorded in its callee's inbox as one answer owed to that caller, spent when the answer is sent and owed again if it cannot be delivered; a target ID alone cannot reply. Obligations are counted per caller, not bound to a specific invocation, so out-of-order replies within one caller remain indistinguishable; no native hostile-reply probe exists yet."
       ],
       "depends_on": [
         "PDX_SOLE_AUTHORITY"

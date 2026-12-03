@@ -24,8 +24,8 @@ loom = "0.7"
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [[test]]
-name = "model_reply_credit"
-path = "../../tests/model_reply_credit.rs"
+name = "model_inbox"
+path = "../../tests/model_inbox.rs"
 
 [[test]]
 name = "model_scheduler_queue"
@@ -65,3 +65,31 @@ path = "../../tests/model_scheduler_wait.rs"
 [[test]]
 name = "model_loom_scheduler"
 path = "../../tests/model_loom_scheduler.rs"
+
+[[test]]
+name = "model_program_workers"
+path = "../../tests/model_program_workers.rs"
+
+[[test]]
+name = "model_program_records"
+path = "../../tests/model_program_records.rs"
+
+[[test]]
+name = "model_program_timers"
+path = "../../tests/model_program_timers.rs"
+
+[[test]]
+name = "model_worker_lifecycle"
+path = "../../tests/model_worker_lifecycle.rs"
+
+[[test]]
+name = "model_record_lifecycle"
+path = "../../tests/model_record_lifecycle.rs"
+
+[[test]]
+name = "model_interrupt_wait"
+path = "../../tests/model_interrupt_wait.rs"
+
+[[test]]
+name = "model_pd_create"
+path = "../../tests/model_pd_create.rs"

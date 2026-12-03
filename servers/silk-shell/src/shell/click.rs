@@ -27,6 +27,7 @@ pub(crate) unsafe fn click_hit_test_and_focus(px: i32, py: i32, buttons_val: u8)
     if TRAY_VIEW.menu != sex_pdx::tray::Menu::None && py >= desktop_bar_height() { tray_click(px, py); return (HitTarget::None, true); }
     if buttons_val & 1 != 0 && meta_hub_glue::press(px, py) { return (HitTarget::None, true); }
     if spotlight_glue::press(px, py) { return (HitTarget::None, true); }
+    if notify_center_glue::press(px, py) { return (HitTarget::None, true); }
     if silkbar_menus_glue::press(px, py) { return (HitTarget::None, true); }
     if bg_apps_glue::press(px, py) { return (HitTarget::None, true); }
     if bt_panel::click(px, py, desktop_width(), desktop_bar_height()) { return (HitTarget::None, true); }
@@ -726,7 +727,7 @@ pub(crate) fn handle_silkbar_click(px: i32, py: i32) -> bool {
         Action::OpenBell => {
             serial_println!("[shell.silkbar.click] target=bell x={} y={}", ux, uy);
             unsafe {
-                if !toggle_bell() {
+                if !notify_center_glue::toggle() {
                     serial_println!("[shell.silkbar.click.reject] target=bell reason=collar_deny");
                     return false;
                 }

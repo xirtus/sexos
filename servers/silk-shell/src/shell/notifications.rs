@@ -14,8 +14,13 @@ pub(crate) fn notify_sender_name(pd: u16) -> &'static str {
         None => "System",
     }
 }
+/// Forgets every kept notification (the Notification Center's Clear all).
+pub(crate) unsafe fn notify_clear_history() {
+    NOTIFY_TOTAL = 0;
+    NOTIFY_RING = [sex_pdx::notify::Text::EMPTY; NOTIFY_HISTORY];
+}
 /// Newest first.
-unsafe fn notify_history() -> impl Iterator<Item = &'static sex_pdx::notify::Text> {
+pub(crate) unsafe fn notify_history() -> impl Iterator<Item = &'static sex_pdx::notify::Text> {
     let ring = &*core::ptr::addr_of!(NOTIFY_RING);
     let total = NOTIFY_TOTAL;
     (0..total.min(NOTIFY_HISTORY)).map(move |i| &ring[(total - 1 - i) % NOTIFY_HISTORY])
@@ -53,6 +58,7 @@ pub(crate) unsafe fn shell_notice(text: &[u8], urgency: u8) {
     t.len = n as u8; t.urgency = urgency;
     NOTIFY_RING[NOTIFY_TOTAL % NOTIFY_HISTORY] = t;
     NOTIFY_TOTAL += 1;
+    notify_center_glue::history_changed();
     let mut line = [0u8; sex_pdx::notify::TEXT_MAX];
     let mut k = 0;
     for &b in b"System: ".iter().chain(t.summary()) { if k < line.len() { line[k] = b; k += 1; } }
@@ -72,6 +78,7 @@ pub(crate) unsafe fn notification_receive(msg: &sex_pdx::PdxMessage) -> bool {
     if program_notify::hidden(text.sender) { sex_pdx::serial_record!("[shell.notify.hidden] id={} sender={}", text.id, text.sender); return true; }
     NOTIFY_RING[NOTIFY_TOTAL % NOTIFY_HISTORY] = text;
     NOTIFY_TOTAL += 1;
+    notify_center_glue::history_changed();
     // Buttons and a reply field its program gave for it (slice S2).
     tray_items_glue::notification(&text);
     // Panel line: "Sender: summary".

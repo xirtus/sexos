@@ -18,7 +18,7 @@ pub(crate) fn command_words(cmd: Command) -> &'static str {
         Command::FocusBrowser => "web internet html",
         Command::FocusProgram => "hello app program",
         Command::ShutDown => "power off halt",
-        Command::Restart => "power reboot",
+        Command::Restart => "power restart",
         Command::BrightnessUp => "screen backlight brighter display",
         Command::BrightnessDown => "screen backlight dimmer darker display",
         Command::PowerSaver => "battery profile energy quiet",
@@ -186,7 +186,7 @@ fn command_palette_selected_accent() -> u32 {
 ///   1: shared list background (neutral dark slate)
 ///   2: selected row highlight (full-width bright accent)
 ///   3-7: per-row left accent bars for the first five rows only
-pub(crate) fn command_palette_geometry()->sex_pdx::desktop_style::chrome::Rect{
+fn command_palette_geometry()->sex_pdx::desktop_style::chrome::Rect{
     chrome_metrics().centered_panel(desktop_width().max(0)as u32,desktop_height().max(0)as u32,COMMAND_PALETTE_BOOT_W,COMMAND_PALETTE_BOOT_H)
 }
 pub(crate) unsafe fn palette_render_list() {
@@ -426,6 +426,7 @@ pub(crate) unsafe fn palette_select_prev() {
 
 /// Set while the palette runs a command because the user pressed Enter.
 static mut PALETTE_FROM_KEY: bool = false;
+
 pub(crate) unsafe fn palette_execute_from_key() -> bool {
     PALETTE_FROM_KEY = true;
     let ok = palette_execute_selected();
