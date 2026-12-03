@@ -47,8 +47,13 @@ name: Kernel models and nightly fuzzing
       - 'crates/sex-dav/**'
       - 'crates/sex-wifi/**'
       - 'crates/sex-bt/**'
+      - 'crates/sex-collar/**'
+      - 'crates/sex-html/**'
+      - 'crates/sex-vt/**'
+      - 'crates/sex-net/**'
       - 'apps/fuzz/**'
       - 'scripts/isolation_matrix_gate.py'
+      - 'scripts/tests/test_service_recovery_matrix.py'
       - '.github/workflows/assurance.yml'
   push:
     branches: [master]
@@ -79,6 +84,11 @@ name: Kernel models and nightly fuzzing
       - 'crates/sex-dav/**'
       - 'crates/sex-wifi/**'
       - 'crates/sex-bt/**'
+      - 'crates/sex-collar/**'
+      - 'crates/sex-html/**'
+      - 'crates/sex-vt/**'
+      - 'crates/sex-net/**'
+      - 'scripts/tests/test_service_recovery_matrix.py'
   schedule:
     - cron: '15 3 * * *'
   workflow_dispatch:
@@ -269,24 +279,29 @@ jobs:
       with:
         workspaces: fuzz
         shared-key: network-parser-fuzz
-    - name: Check all network & air-facing fuzz targets
+    - name: Check all network, air-facing, and Wave 2 parser fuzz targets
       working-directory: fuzz
       run: |
         cargo check --locked \
           --bin fuzz_tls --bin fuzz_dtls --bin fuzz_srtp --bin fuzz_rtp \
           --bin fuzz_sdp --bin fuzz_ice --bin fuzz_wg --bin fuzz_ssh \
-          --bin fuzz_dav --bin fuzz_wifi_protocol --bin fuzz_bt_profiles
+          --bin fuzz_dav --bin fuzz_wifi_protocol --bin fuzz_bt_profiles \
+          --bin fuzz_collar_rules --bin fuzz_html_css --bin fuzz_vt_escape \
+          --bin fuzz_dns_wire
+    - name: Service crash-recovery & watchdog matrix
+      run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
     - name: Install cargo-fuzz
       run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
-    - name: Run time-capped fuzz smoke across network & air parsers
+    - name: Run time-capped fuzz smoke across network, air, and Wave 2 parsers
       working-directory: fuzz
       run: |
         set -euo pipefail
         if [ "$DEEP" = true ]; then BUDGET=120; else BUDGET=15; fi
-        echo "Network parser fuzz budget: ${BUDGET}s per target" | tee -a "$GITHUB_STEP_SUMMARY"
+        echo "Parser fuzz budget: ${BUDGET}s per target" | tee -a "$GITHUB_STEP_SUMMARY"
         for target in \
           fuzz_tls fuzz_dtls fuzz_srtp fuzz_rtp fuzz_sdp fuzz_ice \
-          fuzz_wg fuzz_ssh fuzz_dav fuzz_wifi_protocol fuzz_bt_profiles; do
+          fuzz_wg fuzz_ssh fuzz_dav fuzz_wifi_protocol fuzz_bt_profiles \
+          fuzz_collar_rules fuzz_html_css fuzz_vt_escape fuzz_dns_wire; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \
