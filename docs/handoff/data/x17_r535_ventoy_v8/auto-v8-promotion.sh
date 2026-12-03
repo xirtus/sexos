@@ -279,6 +279,13 @@ if [[ $? != 0 && $status == CAPTURE_PASS ]]; then
   status=CAPTURE_INCOMPLETE
   reason=startup_vas_root_missing_or_lossy
 fi
+# A successful startup VAS control may belong to an ordinary child VMM.
+# Correlate its client/object tree with the nine-entry golden promotion from
+# the raw records before treating this capture as a complete oracle.
+if [[ $status == CAPTURE_PASS ]]; then
+  status=CAPTURE_INCOMPLETE
+  reason=golden_vas_correlation_pending_review
+fi
 printf 'status=%s\nreason=%s\n' "$status" "$reason" > "$out/result.txt"
 dmesg | tail -c 16777216 > "$out/dmesg-last16MiB.txt"
 cp /opt/x17/v8/build-provenance.txt "$out/build-provenance.txt"
