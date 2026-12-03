@@ -733,6 +733,7 @@ class ReceiptTests(unittest.TestCase):
              "wrong_gpu_epoch"),
             ("[service.restart.callers]", "pd=53 told=1", "wrong_gpu_epoch"),
             ("[service.restart.callers.missed]", "pd=53 missed=1", "wrong_gpu_epoch"),
+            ("[service.restart.ipc_v2]", "pd=53 woken=1", "wrong_gpu_epoch"),
             ("[service.hung]", "pd=53 held_ticks=123 queued=1", "driver_stopped"),
             ("[service.stack.overflow]", "pd=53 addr=0x401000 rip=0x402000", "driver_stopped"),
             ("[crash.probe.hang]", "pd=53", "driver_stopped"),
@@ -747,6 +748,7 @@ class ReceiptTests(unittest.TestCase):
         self.stop("wrong_gpu_epoch", raw + "[service.restart.gpu_power_cut] pd=53", 189)
         for tail in ("[service.restart.gpu_power_cut] pd=530 epoch=1",
                      "[service.hung] pd=530 held_ticks=123 queued=1",
+                     "[service.restart.ipc_v2] pd=530 woken=1",
                      "[service.hotswap.ok] pd=5 entry=0x401000 bytes=8192",
                      "[service.hotswap.err] pd=53 reason=gpu_reset_unverified",
                      "[service.slow] pd=53 held_ticks=123 queued=1 parked=1"):

@@ -82,7 +82,7 @@ EPOCH_CHANGE = (
 )
 SERVICE_EPOCH_CHANGE = (
     "[service.hotswap.ok] ", "[service.restarted] ",
-    "[service.restart.callers] ", "[service.restart.callers.missed] ",
+    "[service.restart.callers] ", "[service.restart.callers.missed] ", "[service.restart.ipc_v2] ",
     "[service.restart.gpu_sibling] ", "[service.restart.gpu_dma_custody] ",
     "[service.restart.gpu_power_cut] ",
 )
