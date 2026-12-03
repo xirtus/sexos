@@ -58,8 +58,21 @@ pub mod hdr_gamut;
 #[path = "subpixel_text.rs"]
 pub mod subpixel_text;
 
+#[cfg(all(test, not(feature = "no_std")))]
+#[allow(dead_code)]
+#[path = "liquid_glass.rs"]
+pub mod liquid_glass;
+
+#[cfg(all(test, not(feature = "no_std")))]
+#[allow(dead_code)]
+#[path = "wallpaper_accent.rs"]
+pub mod wallpaper_accent;
+
 #[cfg(not(all(test, not(feature = "no_std"))))]
-use crate::{cursor_plane, damage_regions, hdr_gamut, subpixel_text, vrr_pacer};
+use crate::{
+    cursor_plane, damage_regions, hdr_gamut, liquid_glass, subpixel_text, vrr_pacer,
+    wallpaper_accent,
+};
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -76,9 +89,20 @@ pub use hdr_gamut::{
     apply_p3_to_srgb_span, p3_srgb8_to_srgb8, HdrTransfer, ToneMapConfig, ToneMapLut10,
 };
 #[allow(unused_imports)]
+pub use liquid_glass::{
+    apply_liquid_glass_panel, dual_kawase_downsample, dual_kawase_upsample,
+    render_sdf_drop_shadow, sdf_rounded_rect_q8, DropShadowConfig, GlassPanelRect,
+    LiquidGlassConfig,
+};
+#[allow(unused_imports)]
 pub use subpixel_text::{blend_subpixel_scanline_u32, Rgba32, SubpixelOrder};
 #[allow(unused_imports)]
 pub use vrr_pacer::{VrrConfig, VrrDecision, VrrPacer};
+#[allow(unused_imports)]
+pub use wallpaper_accent::{
+    derive_wcag_accent_theme, extract_wallpaper_palette, theme_from_wallpaper,
+    wcag_contrast_x100, AccentTheme, PaletteEntry, PixelFormat, ThemeMode, WCAG_AA_NORMAL_X100,
+};
 
 /// Maximum number of stationary opaque occluders tracked per frame.
 pub const MAX_FRAME_OCCLUDERS: usize = 16;
