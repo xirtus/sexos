@@ -4,7 +4,7 @@ from pathlib import Path
 
 from apply_exec_capture import DRIVER, patch_source
 from extract_exec import HEADER, RECORD, decode, join_ring
-from decode_gpfifo import HEADER as RING_HEADER, RECORD as RING_RECORD
+from decode_gpfifo import HEADER as RING_HEADER, RECORD as RING_RECORD, decode as decode_ring
 
 
 def event(ns, seq, kind, index=0, va=0, length=0, flags=0, status=0, chid=24):
@@ -56,6 +56,23 @@ class ExecSnapshotTest(unittest.TestCase):
         self.assertEqual(joined["ring_epoch"], 11)
         self.assertEqual([m["ring_index"] for m in joined["matches"]], [4, 5])
         self.assertEqual(joined["unmatched_ring_records"], 2)
+
+    def test_ring_rejects_40bit_and_slot_aliases(self):
+        for va, length, slot in [
+            (1 << 40, 4, 0), ((1 << 40) - 4, 8, 0), (0x400000, 4, 1024),
+        ]:
+            with self.subTest(va=va, length=length, slot=slot), self.assertRaisesRegex(
+                ValueError, "invalid GPFIFO push fields",
+            ):
+                decode_ring(ring_snapshot([(1, va, length, 0, slot)]))
+
+        maximum = decode_ring(ring_snapshot([(1, (1 << 40) - 4, 4, 1, 1023)]))
+        self.assertEqual(maximum["records"][0]["gp_put_after"], 0)
+
+        raw = bytearray(ring_snapshot([(1, 0x400000, 4, 0, 0)]))
+        raw[RING_HEADER.size + 45] |= 1  # entry_hi bit 8 is outside VA and length.
+        with self.assertRaisesRegex(ValueError, "ring readback differs"):
+            decode_ring(raw)
 
     def test_refuses_loss_incomplete_jobs_and_wrong_descriptor_order(self):
         for raw in (snapshot(self.rows, armed=1), snapshot(self.rows, dropped=1),

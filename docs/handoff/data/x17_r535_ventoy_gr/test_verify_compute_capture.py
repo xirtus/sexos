@@ -16,16 +16,17 @@ PROGRAM = 0x402080
 PUSH = 0x403000
 
 
-def raw_qmd(program=PROGRAM, root=ROOT, size=256, grid=1, threads=1, gprs=8):
+def raw_qmd(program=PROGRAM, root=ROOT, size=256, grid=1, threads=1, gprs=8, extra=0):
     w = ((3 << 580) | (program << 1536) | (root << 1024) | (gprs << 648) |
          ((size >> 4) << 1075) | (1 << 640) |
          (grid << 384) | (1 << 416) | (1 << 448) |
-         (threads << 592) | (1 << 608) | (1 << 624))
+         (threads << 592) | (1 << 608) | (1 << 624) | extra)
     return w.to_bytes(256, "little")
 
 
-def test_capture(directory, *, dispatch=True, qmd=None, pcas=QMD,
-                 action=3, bind_class=0xc7c0, remap=False, bad_ring=False):
+def test_capture(directory, *, dispatch=True, qmd=None, pcas=None,
+                 action=3, bind_class=0xc7c0, remap=False, bad_ring=False,
+                 alias=None, late_upload=False, sm=86, extra_methods=(), split=False):
     producer_records = bytearray(MAGIC)
     seq = 0
 
@@ -41,23 +42,45 @@ def test_capture(directory, *, dispatch=True, qmd=None, pcas=QMD,
     producer_record("bind_op", bind, 0, 0, 0, 42, 0x400000, 0x4000, 0)
     producer_record("bind_result", bind, 0)
     producer_record("channel", 7, 24, 0xf, 0xc797, 0xc7c0)
-    if dispatch:
-        producer_record("program", PROGRAM, 5, PROGRAM, 86, 8, payload=bytes(64))
+    qmd_va, program_va = QMD, PROGRAM
+    if alias is not None:
+        # Use three page-aligned VAs to make the corresponding same-GEM
+        # offsets overlap only for the requested pair.
+        vas = {"qmd": 0x400000, "root": ROOT, "program": 0x402000}
+        first, second = alias
+        bind = producer_record("bind", 7, 1)
+        producer_record("bind_op", bind, 0, 0, 0, 42, vas[second], 0x1000,
+                        vas[first] - 0x400000)
+        producer_record("bind_result", bind, 0)
+        qmd_va, program_va = vas["qmd"], vas["program"]
+    if pcas is None:
+        pcas = qmd_va
+
+    def upload():
+        producer_record("program", program_va, 5, program_va, sm, 8, payload=bytes(64))
         producer_record("root", ROOT, payload=bytes(256))
-        producer_record("qmd", QMD, PROGRAM, ROOT, 1, 1, 1, 0xc7c0,
-                        payload=raw_qmd() if qmd is None else qmd)
+        producer_record("qmd", qmd_va, program_va, ROOT, 1, 1, 1, 0xc7c0,
+                        payload=raw_qmd(program=program_va) if qmd is None else qmd)
         if remap:
             bind = producer_record("bind", 7, 1)
             producer_record("bind_op", bind, 0, 0, 0, 43, 0x400000, 0x1000, 0)
             producer_record("bind_result", bind, 0)
 
+    if dispatch and not split:
+        upload()
     pushes = [struct.pack("<II", 0x20012000, bind_class)]
+    if extra_methods:
+        pushes.append(struct.pack(f"<{len(extra_methods)}I", *extra_methods))
     if dispatch:
-        pushes += [struct.pack("<III", 0x200120ad, pcas >> 8, 0x800020b0 | action << 16)]
+        select = struct.pack("<II", 0x200120ad, pcas >> 8)
+        schedule = struct.pack("<I", 0x800020b0 | action << 16)
+        pushes.extend((select, schedule) if split else (select + schedule,))
 
     events = []
     ring_rows = []
     for i, payload in enumerate(pushes):
+        if split and i == len(pushes) - 1:
+            upload()
         va = PUSH + i * 0x100
         batch = producer_record("exec", 7, 24, 1)
         producer_record("push", batch, 0, va, len(payload), 0, payload=payload)
@@ -69,10 +92,16 @@ def test_capture(directory, *, dispatch=True, qmd=None, pcas=QMD,
                        event(n + 3, kseq, 4, index=3), event(n + 4, kseq, 6, index=3),
                        event(n + 8, kseq, 7, index=3), event(n + 9, kseq, 5)])
         ring_rows.append((n + 5, va, len(payload) + 4 * bad_ring, 0, i))
+    if late_upload:
+        producer_record("shader_data", qmd_va + 4, 5, payload=bytes(8))
     producer_record("end", seq, len(producer_records))
-    (directory / "producer.bin").write_bytes(producer_records)
-    (directory / "exec.bin").write_bytes(snapshot(events))
-    (directory / "ring.bin").write_bytes(ring_snapshot(ring_rows))
+    snapshots = {"producer.bin": producer_records, "exec.bin": snapshot(events),
+                 "ring.bin": ring_snapshot(ring_rows)}
+    for name, raw in snapshots.items():
+        (directory / name).write_bytes(raw)
+    (directory / "raw.sha256").write_text(
+        "".join(f"{hashlib.sha256(raw).hexdigest()}  {name}\n" for name, raw in snapshots.items())
+    )
 
 
 class ComputeCaptureTest(unittest.TestCase):
@@ -103,6 +132,43 @@ class ComputeCaptureTest(unittest.TestCase):
             self.verify(count=0)
         with self.assertRaisesRegex(ValueError, "exact dispatch count"):
             self.verify(count=0, dispatch=False, bind_class=0xc797)
+
+    def test_rejects_aliased_resources_and_late_captured_bytes(self):
+        for alias in [("qmd", "root"), ("qmd", "program"), ("root", "program")]:
+            with self.subTest(alias=alias), self.assertRaisesRegex(ValueError, "GEM ranges overlap"):
+                self.verify(alias=alias)
+        with self.assertRaisesRegex(ValueError, "later captured bytes overlap"):
+            self.verify(late_upload=True)
+
+    def test_rejects_queue_flags_sm_and_cross_push_schedule(self):
+        for bit in (136, 543, 512, 517):
+            with self.subTest(bit=bit), self.assertRaisesRegex(ValueError, "queue or dependent"):
+                self.verify(qmd=raw_qmd(extra=1 << bit))
+        with self.assertRaisesRegex(ValueError, "expected GA104 SM86"):
+            self.verify(sm=80)
+        with self.assertRaisesRegex(ValueError, "must share the NVK push"):
+            self.verify(split=True)
+
+    def test_rejects_c7c0_virtualization_and_macro_methods_in_both_phases(self):
+        for dispatch in (False, True):
+            for method in (0x029c, 0x3800, 0x3804, 0x3ffc):
+                with self.subTest(dispatch=dispatch, method=method), self.assertRaisesRegex(
+                    ValueError, "C7C0 QMD virtualization or MME",
+                ):
+                    self.verify(count=int(dispatch), dispatch=dispatch,
+                                extra_methods=(0x20012000 | (method >> 2), 1))
+        # NVK's graphics-subchannel invocation counter macro remains valid.
+        self.assertEqual(len(self.verify(extra_methods=(
+            0x20010000, 0xc797, 0xa0020e20, 0, 1,
+        ))["dispatches"]), 1)
+
+    def test_rejects_a_raw_stream_changed_after_the_phase_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            phase = Path(tmp)
+            test_capture(phase)
+            (phase / "ring.bin").write_bytes((phase / "ring.bin").read_bytes() + b"\0")
+            with self.assertRaisesRegex(ValueError, "phase runner manifest"):
+                verify_phase(phase, 1)
 
     def test_rejects_a_guessed_packet_or_resource_join(self):
         for fields, message in [

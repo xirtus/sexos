@@ -5,6 +5,7 @@
 import argparse
 from collections import defaultdict
 from hashlib import sha256
+from itertools import combinations
 import json
 from pathlib import Path
 
@@ -17,11 +18,14 @@ from nvk_producer import decode as producer
 AMPERE_COMPUTE_B = 0xC7C0
 COMPUTE_SUBCHANNEL = 1
 SET_OBJECT = 0x0000
+SET_QMD_VIRTUALIZATION_CONTROL = 0x029C
 SEND_PCAS_A = 0x02B4
 OTHER_PCAS_METHODS = (0x02B8, 0x02BC)
 SEND_SIGNALING_PCAS2_B = 0x02C0
 INVALIDATE_COPY_SCHEDULE = 3
 MESA_SHADER_COMPUTE = 5
+GA104_SHADER_MODEL = 86
+QUEUE_FIELDS = ("IS_QUEUE", "CTA_LAUNCH_QUEUE", "DEPENDENT_QMD0_ENABLE", "DEPENDENT_QMD1_ENABLE")
 
 
 def methods(payload):
@@ -57,6 +61,8 @@ def resolve_dispatch(qmd_va, resources, mappings):
     if not decoded["complete"] or qmd["class"] != AMPERE_COMPUTE_B:
         raise ValueError("expected the C7C0 QMD v03.00 bytes")
     fields = decoded["fields"]
+    if any(fields[name] != 0 for name in QUEUE_FIELDS):
+        raise ValueError("queue or dependent launch bits set in the direct C7C0 QMD")
     program_va = fields["PROGRAM_ADDRESS_LOWER"] | fields["PROGRAM_ADDRESS_UPPER"] << 32
     grid = [fields[f"CTA_RASTER_{dim}"] for dim in ("WIDTH", "HEIGHT", "DEPTH")]
     threads = [fields[f"CTA_THREAD_DIMENSION{i}"] for i in range(3)]
@@ -67,6 +73,8 @@ def resolve_dispatch(qmd_va, resources, mappings):
     program, code = require("program", program_va)
     if program["entry_va"] != program_va or program["stage"] != MESA_SHADER_COMPUTE:
         raise ValueError("QMD program bytes are not the captured compute entry")
+    if program["sm"] != GA104_SHADER_MODEL:
+        raise ValueError("expected GA104 SM86 program bytes")
     # Mesa 25.0.3 NAK qmd.rs uses these exact register/barrier fields and
     # rounds local memory to 16 bytes and shared memory to 256 bytes.
     scratch = (program["scratch_bytes"] + 15) & ~15
@@ -93,6 +101,32 @@ def resolve_dispatch(qmd_va, resources, mappings):
             "root": capture_bytes(root, root_data), "root_cbuf": root_slots[0]["index"],
             "grid": grid, "threads": threads, "constant_buffers": cbufs,
             "qmd_fields": fields}
+
+
+def verify_backing(records, dispatch):
+    """Reject byte aliases in the observed GEM objects during this phase."""
+    def span(row, size):
+        mapping = row["gem"]
+        offset = mapping["offset"]
+        return mapping["handle"], offset, offset + size
+
+    def overlaps(left, right):
+        a, start_a, end_a = left
+        b, start_b, end_b = right
+        return a == b and start_a < end_b and start_b < end_a
+
+    selected = [(dispatch[name]["record"], span(dispatch[name], dispatch[name]["bytes"]))
+                for name in ("qmd", "root", "program")]
+    if any(overlaps(a, b) for (_, a), (_, b) in combinations(selected, 2)):
+        raise ValueError("selected C7C0 QMD, root and program GEM ranges overlap")
+    # Captured pushes record CPU-observed bytes. QMD/root/program/header/data
+    # records cover producer uploads. Each GEM handle is scoped to one render
+    # fd, and the recorder cannot prove that a reused handle is a new object.
+    for row, payload in records:
+        if payload and "gem" in row:
+            observed = span(row, len(payload))
+            if any(row["seq"] > seq and overlaps(backing, observed) for seq, backing in selected):
+                raise ValueError("later captured bytes overlap selected C7C0 GEM backing")
 
 
 def verify(records, joins, expected_count):
@@ -130,6 +164,8 @@ def verify(records, joins, expected_count):
                             raise ValueError("C7C0 object bound outside the NVK compute subchannel")
                         bindings_seen.append(dict(loc, channel=channel, subchannel=subc))
                 elif bindings.get(key) == AMPERE_COMPUTE_B:
+                    if method == SET_QMD_VIRTUALIZATION_CONTROL or 0x3800 <= method <= 0x3ffc:
+                        raise ValueError("unsupported C7C0 QMD virtualization or MME method")
                     if method == SEND_PCAS_A:
                         if key in pending or value == 0:
                             raise ValueError("C7C0 PCAS address is zero or was replaced before scheduling")
@@ -137,9 +173,15 @@ def verify(records, joins, expected_count):
                     elif method == SEND_SIGNALING_PCAS2_B:
                         if value != INVALIDATE_COPY_SCHEDULE or key not in pending:
                             raise ValueError("unsupported C7C0 scheduling sequence")
+                        if len(dispatches) == expected_count:
+                            raise ValueError("capture exceeds the exact dispatch count")
                         qmd_va, pcas = pending.pop(key)
-                        dispatches.append(dict(resolve_dispatch(qmd_va, resources, mappings),
-                                               channel=channel, subchannel=subc, pcas=pcas, schedule=loc))
+                        if pcas["producer_push"] != loc["producer_push"]:
+                            raise ValueError("C7C0 PCAS address and schedule must share the NVK push")
+                        dispatch = resolve_dispatch(qmd_va, resources, mappings)
+                        verify_backing(records, dispatch)
+                        dispatches.append(dict(dispatch, channel=channel, subchannel=subc,
+                                               pcas=pcas, schedule=loc))
                     elif method in OTHER_PCAS_METHODS or key in pending:
                         raise ValueError("unexpected C7C0 method during direct scheduling")
                 elif subc == COMPUTE_SUBCHANNEL and method in (
@@ -159,20 +201,29 @@ def bounded_read(path, maximum):
     return data
 
 
-def verify_phase(directory, expected_count):
+def read_phase(directory):
     raw = {
         "producer": bounded_read(directory / "producer.bin", producer.LIMIT),
         "exec": bounded_read(directory / "exec.bin",
                              extract_exec.HEADER.size + extract_exec.CAPACITY * extract_exec.RECORD.size),
         "ring": bounded_read(directory / "ring.bin", RING_HEADER.size + RING_CAPACITY * RING_RECORD.size),
     }
+    hashes = {key: sha256(data).hexdigest() for key, data in raw.items()}
+    manifest = bounded_read(directory / "raw.sha256", 512)
+    expected = "".join(f"{digest}  {key}.bin\n" for key, digest in hashes.items()).encode("ascii")
+    if manifest != expected:
+        raise ValueError("raw capture hashes differ from the phase runner manifest")
     records = producer.read_records(raw["producer"])
     producer.validate(records)
     exec_report = extract_exec.decode(raw["exec"])
     exec_report["ring_join"] = extract_exec.join_ring(exec_report, raw["ring"])
     joins = producer.join_kernel(records, exec_report)
-    return dict(verify(records, joins, expected_count),
-                input_sha256={key: sha256(data).hexdigest() for key, data in raw.items()})
+    return records, joins, hashes
+
+
+def verify_phase(directory, expected_count):
+    records, joins, hashes = read_phase(directory)
+    return dict(verify(records, joins, expected_count), input_sha256=hashes)
 
 
 def main():
