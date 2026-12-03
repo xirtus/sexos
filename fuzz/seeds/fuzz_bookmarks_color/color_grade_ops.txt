@@ -1,0 +1,2 @@
+0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()_+-=[]{}|;:',.<>?/~`
+0000ffff80804040ff0000aa00ff00bb0000ffccffffffff00000000123456789abcdef0
