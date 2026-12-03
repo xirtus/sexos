@@ -445,6 +445,31 @@ class ReceiptTests(unittest.TestCase):
                 moved = log.replace(sample + zero, zero).replace(ARCHIVED_ROUTE, sample + ARCHIVED_ROUTE)
                 self.stop("inconsistent_receipt", moved, version)
 
+    def test_monitored_tags_require_a_payload_and_exact_separator(self):
+        log = serial(186)
+        for tag in ("[nvidia.gsp.failed]", "[nvidia.rm.failed]", "[nvidia.rm.events]",
+                    "[nvidia.gsp.vtd_sample]", "[nvidia.gsp.ready]", "[nvidia.driver.epoch]",
+                    "[nvidia.gsp.dma_onset]", "[nvidia.iommu]", "[nvidia.gr.preflight]",
+                    "[iommu.fault]", "[crash.record]", "[service.restart.quarantined]",
+                    "[nvidia.kernel_fresh_epoch]", "[nvidia.compute.fresh_c7c0]"):
+            with self.subTest(tag=tag):
+                self.stop("incomplete_log", log + tag, 186)
+                self.stop("incomplete_log", log + tag + " \t", 186)
+        for separator in ("\t", "", "  ", "\u00a0"):
+            with self.subTest(separator=separator):
+                self.stop("incomplete_log", log + "[nvidia.compute.fresh_c7c0]" + separator
+                          + "complete c7c0=allocated submission=none\n", 186)
+        self.stop("incomplete_log", log + " [nvidia.gsp.failed] step=boot reason=Timeout\n", 186)
+        self.stop("gsp_failure", log + "[nvidia.gsp.failed] step=boot reason=Timeout\n", 186)
+
+    def test_unknown_tags_and_incidental_mentions_are_ignored(self):
+        log = serial(186)
+        tail = ("[nvidia.gsp.failed_extra]\n"
+                "[nvidia.gr.unrelated]\tstatus: 31\n"
+                "log summary refers to [nvidia.gsp.failed]\n")
+        result = receipt.Receipt(log + tail).verify(186)
+        self.assertEqual(result["child"]["promotion_rpc"], "acknowledged")
+
     def test_child_promotion_requires_ordered_owner_echo_and_park(self):
         log = serial(186)
         result = receipt.Receipt(log).verify(186)["child"]

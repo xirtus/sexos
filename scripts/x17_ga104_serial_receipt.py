@@ -42,12 +42,30 @@ OTHER_CHILD = (
     "[nvidia.compute.fresh_c7c0] ",
 )
 RECEIPT_PREFIXES = (FRESH, CHILD, BIND, SCHEDULE, CHILD_PROMOTE)
-DIAGNOSTIC_TAGS = frozenset(prefix.rstrip() for prefix in (*RECEIPT_PREFIXES, *OTHER_CHILD))
 PREFLIGHT = "[nvidia.gr.preflight] "
 VT_D = PREFLIGHT + "phase=vtd "
 BOOT_VT_D = "[nvidia.gsp.vtd_sample] "
 DRIVER_EPOCH = "[nvidia.driver.epoch] "
 DMA_ONSET = "[nvidia.gsp.dma_onset] "
+GSP_READY = "[nvidia.gsp.ready] "
+KGR = "[nvidia.gr.ctx] "
+IOMMU = "[nvidia.iommu] "
+IOMMU_FAULT = ("[iommu.fault] ", "[iommu.fault.window] ", "[iommu.fault.unit_mismatch] ")
+IOMMU_OVERFLOW = "[iommu.fault.overflow] "
+CRASH = "[crash.record] "
+QUARANTINE = "[service.restart.quarantined] "
+RM_EVENTS = "[nvidia.rm.events] "
+GSP_FAILURE = ("[nvidia.gsp.failed] ", "[nvidia.rm.failed] ")
+LEGACY_GOLDEN = "[nvidia.gr.golden] "
+EPOCH_CHANGE = (
+    "[nvidia.kernel_fresh_epoch] ", "[nvidia.swap.image] ", "[service.hotswap.gpu] ",
+    "[service.restart.gpu_containment] ", "[nvidia.kernel_flr.begin] ",
+)
+MONITORED_TAGS = frozenset(prefix.rstrip() for prefix in (
+    *RECEIPT_PREFIXES, *OTHER_CHILD, PREFLIGHT, BOOT_VT_D, DRIVER_EPOCH, DMA_ONSET,
+    GSP_READY, KGR, IOMMU, *IOMMU_FAULT, IOMMU_OVERFLOW, CRASH, QUARANTINE,
+    RM_EVENTS, *GSP_FAILURE, LEGACY_GOLDEN, *EPOCH_CHANGE,
+))
 BOOT_VT_D_SAMPLE = re.compile(
     r"phase=\w+ point=(?:enter|leave|wait|return) boot_us=\d+ phase_us=\d+ "
     r"(?:did=(\d+) drained=(\d+) zero=(\d+) other=(\d+) overflows=(None|Some\(\d+\))|status=(\d+))"
@@ -125,11 +143,10 @@ class Receipt:
         self.classes = [(i, line) for i, line in enumerate(lines, 1)
                         if line.startswith(PREFLIGHT + "phase=class_list ")]
         self.gsp_ready = [(i, line) for i, line in enumerate(lines, 1)
-                          if line.startswith("[nvidia.gsp.ready] ")]
+                          if line.startswith(GSP_READY)]
         self.driver_epoch = [(i, line) for i, line in enumerate(lines, 1)
                              if line.startswith(DRIVER_EPOCH)]
-        self.kgr = [(i, line.removeprefix("[nvidia.gr.ctx] ")) for i, line in enumerate(lines, 1)
-                    if line.startswith("[nvidia.gr.ctx] ")]
+        self.kgr = [(i, line[len(KGR):]) for i, line in enumerate(lines, 1) if line.startswith(KGR)]
         self.boot_samples = []
         self.vtd = [(i, line[len(VT_D):]) for i, line in enumerate(lines, 1)
                     if line.startswith(VT_D)]
@@ -140,17 +157,19 @@ class Receipt:
         domains = set()
         for i, line in enumerate(lines, 1):
             where = f"line {i}"
-            if line.rstrip() in DIAGNOSTIC_TAGS:
-                raise Stop("incomplete_log", f"diagnostic tag without payload at {where}")
-            if line.startswith(("[nvidia.gr.", "[nvidia.rm.failed]", *RECEIPT_PREFIXES)) and (
+            before, closing, tail = line.lstrip().partition("]")
+            tag = before + closing
+            if tag in MONITORED_TAGS:
+                require(line.startswith(tag + " ") and len(tail) > 1 and not tail[1].isspace(),
+                        "incomplete_log", f"missing payload or invalid separator for {tag} at {where}")
+            if line.startswith((LEGACY_GOLDEN, *GSP_FAILURE, *RECEIPT_PREFIXES)) and (
                 re.search(r"\bstatus:\s*31\b|\bstatus=(?:Some\(31\)|31\b)", line)
             ):
                 raise Stop("rm_status_31", where)
             if line.startswith(OTHER_CHILD):
                 raise Stop("inconsistent_receipt", f"conflicting child diagnostic at {where}")
-            if line.startswith("[iommu.fault.overflow] ") or (
-                line.startswith(("[iommu.fault] ", "[iommu.fault.window] ",
-                                 "[iommu.fault.unit_mismatch] "))
+            if line.startswith(IOMMU_OVERFLOW) or (
+                line.startswith(IOMMU_FAULT)
                 and re.search(r"\b(?:device=01:00\.0|(?:owner_)?pd=53)\b", line)
             ):
                 raise Stop("vtd_fault", where)
@@ -179,19 +198,18 @@ class Receipt:
                 require(int(dma[2]) == int(dma[3]) == 0, "vtd_fault", where)
                 require(int(dma[1]) > 0, "vtd_unavailable", where)
                 domains.add(int(dma[1]))
-            if (line.startswith("[crash.record] ") and re.search(r"\bpd=53 (?:vector|restarts)=", line)
-                or line.startswith("[service.restart.quarantined] pd=53 ")):
+            if (line.startswith(CRASH) and re.search(r"\bpd=53 (?:vector|restarts)=", line)
+                or line.startswith(QUARANTINE + "pd=53 ")):
                 raise Stop("driver_stopped", f"PD53 crash or quarantine at {where}")
-            if line.startswith("[nvidia.iommu] ") and re.search(
+            if line.startswith(IOMMU) and re.search(
                 r"\b(?:drained_faults|page_zero_reads|other_faults)=[1-9]\d*\b|"
                 r"\bunit_overflows=Some\([1-9]\d*\)", line
             ):
                 raise Stop("vtd_fault", where)
-            if line.startswith("[nvidia.iommu] ") and (did := re.search(r"\bdid=(\d+)\b", line)):
+            if line.startswith(IOMMU) and (did := re.search(r"\bdid=(\d+)\b", line)):
                 require(int(did[1]) > 0, "vtd_unavailable", where)
                 domains.add(int(did[1]))
-            if line.startswith(("[nvidia.gsp.failed] ", "[nvidia.rm.failed] ",
-                                "[nvidia.rm.events] first_fault=", "[nvidia.rm.events] stopped")):
+            if line.startswith((*GSP_FAILURE, RM_EVENTS + "first_fault=", RM_EVENTS + "stopped")):
                 raise Stop("gsp_failure", where)
             if line.startswith(tuple(prefix + marker for prefix in RECEIPT_PREFIXES[1:]
                                      for marker in ("vtd ", "vtd_changed "))):
@@ -204,9 +222,7 @@ class Receipt:
                 if re.search(r"(?:GSP|RM) fault|event (?:drain|backlog)|saturated events|Timeout", line):
                     raise Stop("gsp_failure", where)
                 raise Stop("driver_stopped", where)
-            if line.startswith(("[nvidia.kernel_fresh_epoch] ", "[nvidia.swap.image] ",
-                                "[service.hotswap.gpu] ", "[service.restart.gpu_containment] ",
-                                "[nvidia.kernel_flr.begin] ")):
+            if line.startswith(EPOCH_CHANGE):
                 raise Stop("wrong_gpu_epoch", where)
             schedule_allowed = "acknowledged" if line.startswith(SCHEDULE + "complete ") else "none"
             if line.startswith(RECEIPT_PREFIXES) and re.search(
@@ -264,7 +280,7 @@ class Receipt:
         require(self.boot_samples, "incomplete_log", "missing boot VT-d samples")
         require(self.driver_epoch[0][0] < self.boot_samples[0] <= self.boot_samples[-1] < ready_line,
                 "wrong_gpu_epoch", "boot VT-d samples outside the first GSP boot")
-        require(ready_line < line and ready.startswith("[nvidia.gsp.ready] chipset=0x174 "),
+        require(ready_line < line and ready.startswith(GSP_READY + "chipset=0x174 "),
                 "wrong_gpu_epoch", "unexpected GSP identity or ready order")
         class_match = re.fullmatch(re.escape(PREFLIGHT) + r"phase=class_list c56f=1 c797=1 count=(\d+)", classes)
         require(class_match and 2 <= int(class_match[1]) <= 160,
