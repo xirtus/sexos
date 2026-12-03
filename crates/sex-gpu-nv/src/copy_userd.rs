@@ -13,6 +13,23 @@ const RING_ENTRIES: u32 = 512;
 // NOTIFY_CHANNEL_PENDING is the inherited usermode method at 0x90.
 const NOTIFY_CHANNEL_PENDING: u32 = 0xbb0090;
 
+pub(crate) fn coherent_slot(chid: u16) -> usize {
+    usize::from(chid % 8) * USERD_BYTES as usize
+}
+
+/// Read GET/PUT from a retained coherent USERD page without a submit token.
+pub(crate) fn coherent_indices(page: &Dma<'_>, slot: usize) -> Result<(u32, u32), Error> {
+    if page.len() != 4096 || page.cpu.as_ptr().align_offset(4) != 0
+        || slot % USERD_BYTES as usize != 0 || slot > page.len() - USERD_BYTES as usize {
+        return Err(Error::Gsp("invalid coherent USERD slot"));
+    }
+    let read = |at: u64| {
+        let ptr = unsafe { page.cpu.as_ptr().add(slot + at as usize).cast::<u32>() };
+        u32::from_le(unsafe { ptr.read_volatile() })
+    };
+    Ok((read(GP_GET), read(GP_PUT)))
+}
+
 enum Backing<'a> {
     Local(u64),
     Coherent { page: ManuallyDrop<Dma<'a>>, slot: usize },
@@ -50,7 +67,7 @@ impl<'a> CopyUserd<'a> {
         {
             return Err(Error::Gsp("copy USERD backing does not match coherent descriptor"));
         }
-        let slot = usize::from(plan.channel_id % 8) * USERD_BYTES as usize;
+        let slot = coherent_slot(plan.channel_id);
         Ok(Self { backing: Backing::Coherent { page, slot }, token, uncertain: false })
     }
 
@@ -65,7 +82,7 @@ impl<'a> CopyUserd<'a> {
         if page.len() != 4096 || page.cpu.as_ptr().align_offset(4) != 0 {
             return Err(Error::Gsp("invalid coherent USERD page"));
         }
-        let slot = usize::from(chid % 8) * USERD_BYTES as usize;
+        let slot = coherent_slot(chid);
         let page = ManuallyDrop::new(Dma::new(page.cpu, page.bus));
         Ok(Self { backing: Backing::Coherent { page, slot }, token, uncertain: false })
     }
@@ -76,14 +93,7 @@ impl<'a> CopyUserd<'a> {
             Backing::Local(slot) => pramin::with_window(mmio, slot + GP_GET, |mmio, offset| {
                 Ok((mmio.read(offset), mmio.read(offset + (GP_PUT - GP_GET) as u32)))
             }),
-            Backing::Coherent { page, slot } => {
-                let read = |at: u64| {
-                    // The constructor checked alignment and the complete owned slot.
-                    let ptr = unsafe { page.cpu.as_ptr().add(slot + at as usize).cast::<u32>() };
-                    u32::from_le(unsafe { ptr.read_volatile() })
-                };
-                Ok((read(GP_GET), read(GP_PUT)))
-            }
+            Backing::Coherent { page, slot } => coherent_indices(page, *slot),
         }
     }
 
@@ -179,4 +189,29 @@ fn require_ga104(mmio: &mut impl Mmio) -> Result<(), Error> {
         return Err(Error::Gsp("GA104 became unreachable during copy publication"));
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coherent_userd_snapshot_reads_only_the_selected_slot() {
+        #[repr(align(4))]
+        struct Page([u8; 4096]);
+        let mut bytes = Page([0; 4096]);
+        let slot = coherent_slot(33);
+        assert_eq!(slot, 512);
+        bytes.0[GP_GET as usize..GP_PUT as usize].copy_from_slice(&99u32.to_le_bytes());
+        bytes.0[slot + GP_GET as usize..slot + GP_PUT as usize]
+            .copy_from_slice(&7u32.to_le_bytes());
+        bytes.0[slot + GP_PUT as usize..slot + GP_PUT as usize + 4]
+            .copy_from_slice(&11u32.to_le_bytes());
+        let before = bytes.0;
+        let page = Dma::new(&mut bytes.0, 0x1000);
+        assert_eq!(coherent_indices(&page, slot), Ok((7, 11)));
+        assert!(coherent_indices(&page, 4096).is_err());
+        assert_eq!(page.cpu, &before);
+    }
 }

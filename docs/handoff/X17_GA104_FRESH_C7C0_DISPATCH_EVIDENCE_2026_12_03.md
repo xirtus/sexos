@@ -84,3 +84,47 @@ no-dispatch control and this complete paired shader receipt. Compare
 captured and emitted bytes with explicit handle/VA relocation, then require
 the exact fence, output, unchanged canaries and clean fault window on the
 owned SexOS mappings.
+
+## Fresh C7C0 USERD and CHRAM observation
+
+After a physical v187 C7C0 ALLOC-only pass, the default-off
+`diagnostic-compute-gr-fresh-userd` feature repeats the v187 sequence in a
+fresh epoch. After its existing 250 ms clean window, it takes one volatile
+GET/PUT sample from the same acknowledged child's retained coherent USERD
+slot and one raw BAR0 CHRAM sample, then parks. USERD uses a 512-byte
+channel slot `(CHID % 8) × 512`, with the C56F GET and PUT at slot offsets
+`0x88` and `0x8c`. The driver checks the ALLOC route, reservation, fresh
+client, promoted channel and C7C0 object receipt before accessing the
+page. The terminal `[nvidia.compute.fresh_userd]` line records both
+indices and raw CHRAM with `token_rpc=none backing=retained submission=none`.
+The observation takes no additional RM RPC and writes no GPU MMIO,
+USERD or GPFIFO. It reports raw values even if the slot is nonempty
+or CHRAM is disabled. The reads are sequential observations, and they
+do not establish installed PDB, sustained idleness or GPU execution.
+
+The existing `channel_work_submit_token` helper sends function 76 control
+`0xc36f0108` to the client-owned C56F, with one zero-initialized NvU32
+input/output field. It requires a matching client, C56F parent handle
+and command, status zero, a four-byte parameter size, and an exact
+28-byte RM body. The v187 fresh branch logs post-allocation CHRAM and
+stops before this RPC or a USERD sample. The legacy coherent-root control
+logs the RM token attempt immediately before its publication path.
+Both v6 raw RM windows have zero records for this command.
+
+The pinned ABI describes an optional work-token notifier write when
+the caller supplies an error context. The fresh child uses no such
+notifier, but the GA100 GSP branch calls
+`kfifoGenerateInternalWorkSubmitToken_HAL` before returning its token
+value. This leaves side-effect-free behavior unproven. Nouveau's
+independent PF doorbell derivation is `(runlist_id << 16) | chid`, and
+the physical SexOS zero-token fallback receipt is from CE2.
+A separate, explicitly authorized **no-submit token RPC** capture would
+retain the same fresh child and record the fully correlated 28-byte
+request/reply, raw token and route-derived candidate, paired CHRAM and
+USERD observations, and RM/VT-d quiet window. The returned zero value or
+a matching nonzero value would still leave physical GR notification and
+fence completion to the one-entry no-dispatch control.
+[R535 token ABI](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/sdk/nvidia/inc/ctrl/ctrlc36f.h#L127-L150) ·
+[R535 GA100 token generator](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/nvidia/src/kernel/gpu/fifo/arch/ampere/kernel_fifo_ga100.c#L171-L256) ·
+[Nouveau R535 PF token](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/fifo/r535.c#L43-L48) ·
+[CE2 hardware receipt](X17_GA104_DOORBELL_V100_2026_12_01.md)

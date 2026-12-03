@@ -516,12 +516,25 @@ fn probe_compute_child(
                     );
                     wait_child_quiet(session, bar0, &mut clock)
                         .unwrap_or_else(|error| stop(C7C0, "post_c7c0_quiet", error));
+                    #[cfg(not(feature = "diagnostic-compute-gr-fresh-userd"))]
                     log!(
                         "{} complete client={:#x} vas={:#x} channel={:#x} object={:#x} runlist={} chid={} chram_after={:#010x} c7c0=allocated quiet_ms={} backing=retained submission=none",
                         C7C0, object.client(), r535_vas::VAS_HANDLE, object.channel(),
                         object.object(), route.runlist, CHID, bar0.read(chram),
                         vtd_guard::QUIET_MS
                     );
+                    #[cfg(feature = "diagnostic-compute-gr-fresh-userd")]
+                    {
+                        const USERD: &str = "[nvidia.compute.fresh_userd]";
+                        let (gp_get, gp_put) = owner.observe_fresh_compute_userd(
+                            &reservation, &route, object
+                        ).unwrap_or_else(|error| stop(USERD, "observe_userd", error));
+                        log!(
+                            "{} complete client={:#x} vas={:#x} channel={:#x} object={:#x} runlist={} chid={} chram={:#010x} gp_get={} gp_put={} token_rpc=none backing=retained submission=none",
+                            USERD, object.client(), r535_vas::VAS_HANDLE, object.channel(),
+                            object.object(), route.runlist, CHID, bar0.read(chram), gp_get, gp_put
+                        );
+                    }
                 }
             }
         }

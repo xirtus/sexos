@@ -22,6 +22,7 @@ impl<'a> ChannelBacking<'a> {
     pub fn method_range(&self) -> Range<u64> {
         self.method.bus..self.method.bus + u64::from(self.method_bytes)
     }
+    pub(crate) fn userd(&self) -> &Dma<'a> { &self.userd }
     pub(crate) fn userd_mut(&mut self) -> &mut Dma<'a> { &mut self.userd }
     pub fn method_bytes(&self) -> u32 { self.method_bytes }
 }

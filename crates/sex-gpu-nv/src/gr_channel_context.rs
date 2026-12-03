@@ -7,7 +7,7 @@ use crate::{channel::{HostChannelReservation, PARAM_BYTES},
     copy_vm::Mapping, display_vram::GrVramReservation, external_vas::ExternalVas,
     gr_child_dma::ChannelBacking, gr_compute_control::{ComputeControl, ControlKind, GrControl},
     graphics_offscreen::GraphicsObjectReceipt,
-    copy_userd::CopyUserd,
+    copy_userd::{self, CopyUserd},
     gr_context::{self, ContextRequirements, PromoteEntry, PromotionKind},
     gr_golden::{self, GoldenContext, GoldenLease, GoldenPlan, PromotedGrChannel}, gr_vm::{self, MappedExtent},
     fifo::GrRoute, layout, pramin, pte::{Access, Aperture}, rm::{self, GrPromotionReceipt, GrScheduleReceipt, Session},
@@ -133,6 +133,7 @@ struct FreshChannelVas {
     subdevice: u32,
     handle: u32,
     pending_bind_engine: Option<u32>,
+    allocated_route: Option<GrRoute>,
 }
 
 impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
@@ -297,7 +298,7 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         self.command_base = Some(base);
         self.backing = Some(backing);
         self.fresh_vas = Some(FreshChannelVas {
-            client, device, subdevice, handle, pending_bind_engine: None,
+            client, device, subdevice, handle, pending_bind_engine: None, allocated_route: None,
         });
         self.state = State::Attached;
         Ok(())
@@ -353,7 +354,9 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         unsafe { session.alloc_gr_channel_for(mmio, clock, identity.client,
             identity.device, channel, reservation.engine, &params, telemetry) }?;
         self.allocated_channel = Some(channel);
-        self.fresh_vas.as_mut().unwrap().pending_bind_engine = Some(reservation.engine);
+        let owner = self.fresh_vas.as_mut().unwrap();
+        owner.pending_bind_engine = Some(reservation.engine);
+        owner.allocated_route = Some(*route);
         self.state = State::Attached;
         Ok(())
     }
@@ -436,6 +439,29 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
             method_dma: backing.method_range(),
             reported_method_bytes: backing.method_bytes(),
         }.encode_for_vas(vas, reservation, route, &mappings, &windows)
+    }
+
+    /// Read this acknowledged fresh child's coherent USERD without creating
+    /// any submission capability or writing to its backing.
+    pub fn observe_fresh_compute_userd(&self, reservation: &HostChannelReservation,
+        route: &GrRoute, object: rm::ComputeObjectReceipt) -> Result<(u32, u32), Error> {
+        let vas = self.fresh_vas.as_ref()
+            .ok_or(Error::Gsp("fresh GR observation lacks VAS"))?;
+        let promoted = self.admitted
+            .ok_or(Error::Gsp("fresh GR observation lacks promotion"))?;
+        let channel = 0xf1f0_0000 | u32::from(reservation.id);
+        if self.state != State::Promoted || self.control_attempted
+            || vas.allocated_route.as_ref() != Some(route)
+            || reservation.gr_route.as_ref() != Some(route) || reservation.engine != 1
+            || self.allocated_channel != Some(channel) || promoted.channel() != channel
+            || object.channel() != channel || promoted.client() != vas.client
+            || object.client() != vas.client
+        {
+            return Err(Error::Gsp("uncorrelated fresh GR USERD observation"));
+        }
+        let backing = self.channel_backing()
+            .ok_or(Error::Gsp("fresh GR observation lacks channel backing"))?;
+        copy_userd::coherent_indices(backing.userd(), copy_userd::coherent_slot(reservation.id))
     }
 
     /// Publish the single no-dispatch C7C0 control using the retained
