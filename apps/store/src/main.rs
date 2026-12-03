@@ -11,8 +11,10 @@
 #![no_std]
 #![no_main]
 
+mod delta_patch;
 mod graft_resolver;
 mod noir_ui;
+mod sig_verify;
 
 extern crate alloc;
 use alloc::format;
