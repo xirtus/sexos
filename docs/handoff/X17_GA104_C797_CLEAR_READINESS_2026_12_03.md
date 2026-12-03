@@ -1,0 +1,94 @@
+# x17 GA104 C797 clear readiness
+
+The closest graphics gate is a fresh ordinary C797 allocation and no-op
+fence. A shader-free offscreen clear still needs a layout-matched command
+and readback reference. SexOS source reviewed at `780f12275`. The Linux
+references are x17 GA104M `10de:24dd`, Nouveau 6.13.8, R535.113.01 and
+NVK Mesa 25.0.3.
+
+## What the captures establish
+
+| Capture | Evidence and limit |
+| --- | --- |
+| [v6 R535 control and copy windows](X17_GA104_R535_CHILD_BIND_ORACLE_2026_12_03.md) | Both raw files contain three ordinary C797 function-103 request/reply pairs after the corresponding child PROMOTE_CTX and before C7C0. Each echoes the entire 32-byte RM body with zero parameters and zero outer, outer-private and RM status. This is allocation evidence. |
+| [v7r3](data/x17_r535_ventoy_v7/HARDWARE_RESULT_A8966226_2026_12_03.md) | Physical 4 KiB copy and CPU-side GPFIFO/USERD observations. CHID 24, ring index 6 changes from 36 to 116 push bytes. No C797 clear/draw stream or direct raw producer-to-EXEC-to-ring join. |
+| [v8 startup](https://github.com/xirtus/sexos/blob/663a3f65f9108e70c6bb87ad58b71dccb27de410/docs/handoff/data/x17_r535_ventoy_v8/HARDWARE_RESULT_933018FB_2026_12_03.md) | Exact 560-byte, nine-entry golden PROMOTE_CTX request/reply and three local-VRAM reserved-PDE controls. Two controls share the golden client/VAS handle and have different roots. No function-103 allocation chain in this capture ties the golden channel to a unique root. The workloads were no-copy controls. |
+
+The v6 C797 records are at `0x2114/0x216c`, `0x4540/0x4598`, and
+`0x5ac8/0x5b20` in each file. The respective `client / C56F parent /
+C797 object` tuples are `c1d00003 / f1f00010 / beff003d`,
+`c1d00006 / f1f00010 / beff003d`, and
+`c1d00006 / f1f00018 / bf07003d`. The RM body starts 56 bytes into each
+record. Retain runtime owner handles when applying the allocation shape.
+
+## Existing SexOS path and missing bytes
+
+[Signed v174](X17_GA104_C797_CONTROL_V174_2026_12_03.md) stages a 40-byte
+C797 SET_OBJECT, NO_OPERATION and flushed one-word REPORT_SEMAPHORE
+control on the older boot-client/external-VAS path. Its physical fence
+remains pending in the retained receipts. The fresh golden/ordinary
+[v179–v189 ladder](X17_GA104_FRESH_COMPUTE_LADDER_2026_12_03.md) reaches
+a C7C0 no-submit token diagnostic. It provides no fresh ordinary C797
+allocation or fence receipt. The graphics publication helper requires
+the boot-client route and external VAS. The private 4 KiB target,
+17-span staging and fence storage are separate library pieces.
+[Graphics owner](../../crates/sex-gpu-nv/src/graphics_offscreen.rs)
+· [Child routing and publication](../../crates/sex-gpu-nv/src/gr_channel_context.rs).
+
+The offline clear represents slot/layer 0, one sample, uncompressed
+4×4 RGBA8 (`0xd5`), pitch layout (`0x1000`), 128-byte stride and an
+aligned target address. It specifies clip and clear rectangle, color
+endpoint words and effective `CLEAR_SURFACE 0x19d0/0x3c`. That last
+pair is the output of NVK's MME, whose load, start address, invocation
+and arguments need capture. Missing are the actual ordered push bytes
+from C797 binding and baseline state through color target setup, MME
+and render wait, the synchronization that makes the target readable,
+and proof that the target VA maps to the observed physical page. The
+offline one-word semaphore tail is a comparison reference.
+[SexOS clear-state comparison](../../crates/sex-gpu-nv/src/graphics_clear_state.rs)
+· [NVIDIA C797 ABI](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/sdk/nvidia/inc/class/clc797.h)
+· [Pinned NVK clear](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_clear.c).
+
+## Smallest paired capture and physical gate
+
+1. Capture no-clear and one opaque-blue clear on distinct fresh queues
+   with the same zero-initialized target, initialization and readback
+   path. Establish VK format/usage support and verify emitted layout,
+   stride and page mapping before calling it the linear reference.
+   Mesa 25.0.3 omits public linear color-attachment support. Its
+   `vkCmdClearColorImage` transfer path uses an internal rendering
+   view and can be checked for the required actual pitch-method stream.
+   Keep the existing optimal-tiled blue-control/red-triangle pair as
+   a separate, tiling-specific reference. Its 4 KiB copy witness does
+   not establish linear target layout or raw VRAM padding.
+   [NVK format features](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_image.c)
+   · [Linear color target source](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_draw.c)
+   · [Existing paired verifier](data/x17_r535_ventoy_gr/README.md#byte-level-c797-clear-and-triangle-join).
+2. Preserve the paired RM bodies, exact ordered producer chunks,
+   MME instruction/start RAM and invocation bytes, copied EXEC
+   descriptors and GPFIFO publication words for the same epoch.
+   Join by client/channel/CHID, ordered descriptors, VA and byte
+   length. Capture target format/pitch, BO/VA and PTE provenance,
+   USERD and token, initial and final fence, full before/after target
+   page and clean faults. Identify any readback copy separately.
+   Require zero trace loss. On the linear target the 16-byte pixel
+   rows at offsets 0, 128, 256 and 384 must stay zero in control and
+   become `00 00 ff ff` per pixel in the clear. All padding and tail
+   bytes stay zero. An unreadable physical page leaves that check open.
+3. After physical fresh golden and ordinary admission, qualify a
+   correlated C797 ALLOC-only stage and a bounded C797 no-op fence
+   on the same ownership path. A first clear then needs its own
+   retained target/push/fence/ring mappings, an empty initial ring,
+   one publication, ordered fence and full physical-page pixel/guard
+   check with clean RM and VT-d observations. Retain backing on timeout
+   or ambiguity until verified retirement or reset.
+
+## HDMI is a separate scanout gate
+
+A 4×4 offscreen result supplies render evidence. Visible output needs a
+powered-sink inventory, a qualified SOR/head route, a separate exclusive
+scanout-sized framebuffer with verified format and pitch, and the
+C67D/C67E update and vblank receipts. A CPU-staged test pattern can first
+isolate scanout from graphics. Confirm the intended pattern at the
+physical HDMI port, then verify retirement and repeat after replug.
+[HDMI readiness and powered-monitor capture](X17_GA104_HDMI_READINESS_2026_12_03.md).
