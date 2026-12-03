@@ -30,12 +30,16 @@ compile_error!("diagnostic-vram-alloc requires an allocation-only GPU build");
 compile_error!("diagnostic-vram-memlist requires a standalone fresh GPU build");
 #[cfg(all(feature = "diagnostic-vram-roundtrip", any(feature = "diagnostic-sysmem-sweep", feature = "diagnostic-gsp-reload")))]
 compile_error!("diagnostic-vram-roundtrip requires one fresh copy generation");
+#[cfg(all(feature = "diagnostic-gr-preflight", any(feature = "diagnostic-sysmem-copy", feature = "diagnostic-gsp-reload", feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist")))]
+compile_error!("diagnostic-gr-preflight requires its own fresh, read-only GPU build");
 
 extern crate alloc;
 mod hdmi_probe;
 #[cfg(feature = "diagnostic-vram-roundtrip")]
 mod copy_preflight;
 mod inventory;
+#[cfg(feature = "diagnostic-gr-preflight")]
+mod graphics_smoke;
 #[cfg(feature = "diagnostic-boot-vtd-samples")]
 mod boot_vtd;
 #[cfg(feature = "diagnostic-vram-alloc")]
@@ -613,6 +617,18 @@ pub extern "C" fn _start() -> ! {
     };
     report_firmware_log_puts(&mem, "init_done");
     let session = rm_bringup(&mut bar0, &mut Tsc, &mut mem, &report, chip, framebuffer_disjoint.ok());
+    #[cfg(feature = "diagnostic-gr-preflight")]
+    {
+        if let Some((mut session, info)) = session {
+            match graphics_smoke::preflight(&mut session, &mut bar0, &report, chip, &info, id.vendor, id.product, bars) {
+                Ok(()) => log!("[nvidia.gr.preflight] complete mode=read_only submission=none"),
+                Err(error) => log!("[nvidia.gr.preflight] stopped reason={:?} submission=none", error),
+            }
+        } else {
+            log!("[nvidia.gr.preflight] unavailable reason=rm_bringup_failed submission=none");
+        }
+        park()
+    }
     #[cfg(feature = "diagnostic-vram-memlist")]
     {
         if let Some((mut session, info)) = session {
