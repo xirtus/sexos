@@ -30,6 +30,10 @@ mod dentry_cache;
 mod dir_cache;
 mod page_cache;
 #[allow(dead_code)]
+mod compress;
+#[allow(dead_code)]
+mod crypto_extent;
+#[allow(dead_code)]
 mod snapshot;
 #[allow(dead_code)]
 mod scrub;
