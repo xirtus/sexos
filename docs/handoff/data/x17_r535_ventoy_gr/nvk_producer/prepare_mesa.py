@@ -124,7 +124,9 @@ nvkmd_nouveau_exec_ctx_destroy""", """   NVK_ORACLE(CHANNEL, NULL, 0, ctx->ws_de
     "nvk_cmd_dispatch.c": [
         prepend_include('#include "nvk_cmd_buffer.h"\n'),
         insert_after("   memcpy(root_desc_map, root, sizeof(*root));\n", """
-   NVK_ORACLE(ROOT, root, sizeof(*root), root_desc_addr);
+   NVK_ORACLE(ROOT, root, sizeof(*root), root_desc_addr,
+              root->sets[0].base_addr, root->sets[0].size,
+              offsetof(struct nvk_root_descriptor_table, sets));
 """),
         insert_after("""      result = nvk_cmd_buffer_upload_data(cmd, qmd, sizeof(qmd), 0x100, &qmd_addr);
       if (unlikely(result != VK_SUCCESS))
@@ -148,6 +150,45 @@ nvkmd_nouveau_exec_ctx_destroy""", """   NVK_ORACLE(CHANNEL, NULL, 0, ctx->ws_de
       if (shader->data_size)
          NVK_ORACLE(SHADER_DATA, shader->data_ptr, shader->data_size,
                     shader->data_addr, shader->info.stage);
+"""),
+    ],
+    "nvk_descriptor_set.c": [
+        prepend_include('#include "nvkmd/nvkmd.h"\n'),
+        insert_after("   const union nvk_buffer_descriptor desc = ssbo_desc(addr_range);\n   write_desc(set, binding, elem, &desc, sizeof(desc));\n", """   const struct nvk_descriptor_set_binding_layout *layout =
+      &set->layout->binding[binding];
+   const uint64_t desc_va = set->addr + layout->offset + elem * layout->stride;
+   NVK_ORACLE(SSBO, &desc, sizeof(desc), set->addr, desc_va,
+              addr_range.addr, addr_range.range, (uintptr_t)buffer,
+              binding, elem);
+"""),
+    ],
+    "nvk_cmd_copy.c": [
+        prepend_include('#include "nvk_cmd_buffer.h"\n'),
+        insert_after("      uint64_t size = region->size;\n", """
+      NVK_ORACLE(BUFFER_COPY, NULL, 0, src_addr, dst_addr, size,
+                 (uintptr_t)src, (uintptr_t)dst,
+                 region->srcOffset, region->dstOffset,
+                 (uintptr_t)cmd);
+"""),
+    ],
+    "nvk_buffer.c": [
+        prepend_include('#include "nvk_buffer.h"\n'),
+        insert_after("      VkResult result = nvk_bind_buffer_memory(dev, &pBindInfos[i]);\n", """
+      if (result == VK_SUCCESS) {
+         VK_FROM_HANDLE(nvk_buffer, capture_buffer, pBindInfos[i].buffer);
+         NVK_ORACLE(MEMORY_BIND, NULL, 0, (uintptr_t)capture_buffer,
+                    (uintptr_t)pBindInfos[i].memory,
+                    nvk_buffer_address(capture_buffer, 0),
+                    pBindInfos[i].memoryOffset, capture_buffer->vk.size);
+      }
+"""),
+    ],
+    "nvk_device_memory.c": [
+        prepend_include('#include "nvk_device_memory.h"\n'),
+        insert_before("   if (pMemoryUnmapInfo->flags & VK_MEMORY_UNMAP_RESERVE_BIT_EXT) {", """   if (mem->mem->map != NULL && mem->mem->size_B >= 4096)
+      NVK_ORACLE(MAPPED_READBACK, mem->mem->map, 4096,
+                 (uintptr_t)pMemoryUnmapInfo->memory, mem->mem->size_B);
+
 """),
     ],
     "nvk_cmd_draw.c": [

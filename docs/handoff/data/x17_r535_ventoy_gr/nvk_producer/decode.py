@@ -16,7 +16,7 @@ HEADER = struct.Struct("<11Q")
 KINDS = (
     "", "exec", "push", "exec_result", "bind", "bind_op", "bind_result",
     "qmd", "root", "program", "header", "shader_data", "target", "mme",
-    "end", "channel",
+    "end", "channel", "ssbo", "buffer_copy", "memory_bind", "mapped_readback",
 )
 FIELDS = {
     "exec": "fd channel count waits signals",
@@ -26,7 +26,7 @@ FIELDS = {
     "bind_op": "batch index op flags bo va bytes bo_offset",
     "bind_result": "batch status",
     "qmd": "va program_va root_va groups_x groups_y groups_z class shared_bytes",
-    "root": "va",
+    "root": "va set0_va set0_size set0_offset",
     "program": "va stage entry_va sm gprs control_barriers scratch_bytes call_stack_bytes",
     "header": "va stage",
     "shader_data": "va stage",
@@ -34,9 +34,13 @@ FIELDS = {
     "mme": "macro instruction_ram_dword class",
     "end": "records bytes",
     "channel": "fd channel engines graphics_class compute_class",
+    "ssbo": "set_va desc_va target_va size buffer binding elem",
+    "buffer_copy": "src_va dst_va bytes src_buffer dst_buffer src_offset dst_offset command",
+    "memory_bind": "buffer memory va offset bytes",
+    "mapped_readback": "memory bytes",
 }
 RESOURCES = ("qmd", "root", "program", "header", "shader_data", "target")
-BLOBS = (*RESOURCES[:-1], "mme", "push")
+BLOBS = (*RESOURCES[:-1], "mme", "push", "ssbo", "mapped_readback")
 
 
 def read_records(raw):
@@ -66,6 +70,13 @@ def read_records(raw):
         if name in BLOBS:
             if not size or (name in ("push", "qmd", "mme") and size % 4):
                 raise ValueError(f"missing or malformed {name} payload at record {seq}")
+            if name == "ssbo" and (size != 16 or row["binding"] or row["elem"]
+                                   or not row["target_va"] or not row["set_va"]):
+                raise ValueError("invalid bounded SSBO descriptor witness")
+            if name == "mapped_readback" and (size != 4096 or row["bytes"] < size):
+                raise ValueError("invalid mapped readback witness")
+        elif name in ("buffer_copy", "memory_bind") and size:
+            raise ValueError(f"unexpected payload on {name} witness")
             if name == "push" and (size != row["bytes"] or row["va"] % 4):
                 raise ValueError("push payload differs from EXEC descriptor")
             if name == "qmd" and (size != 256 or row["va"] % 256):

@@ -21,6 +21,10 @@ enum nvk_oracle_kind {
    NVK_ORACLE_MME,
    NVK_ORACLE_END,
    NVK_ORACLE_CHANNEL,
+   NVK_ORACLE_SSBO,
+   NVK_ORACLE_BUFFER_COPY,
+   NVK_ORACLE_MEMORY_BIND,
+   NVK_ORACLE_MAPPED_READBACK,
 };
 
 uint64_t nvk_oracle_record(enum nvk_oracle_kind kind, const void *data,
