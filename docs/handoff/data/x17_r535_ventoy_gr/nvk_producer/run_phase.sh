@@ -43,13 +43,18 @@ printf '%s\n' "$@" > "$out/command.argv"
 if [ -n "${NVK_ORACLE_ICD_PATH:-}" ]; then
     sha256sum "$NVK_ORACLE_ICD_PATH" > "$out/icd.sha256"
 fi
+if [ -n "${NVK_ORACLE_SHADER_PATH:-}" ]; then
+    cp "$NVK_ORACLE_SHADER_PATH" "$out/shader.spv"
+    (cd "$out" && sha256sum shader.spv > shader.sha256)
+fi
 
 # Arm before process creation so channel setup and workload share one window.
 armed=1
 printf '1\n' > "$exec_arm"
 printf '1\n' > "$ring_arm"
 set +e
-NVK_ORACLE_CAPTURE="$out/producer.bin" "$@" > "$out/workload.stdout" 2> "$out/workload.stderr"
+NVK_ORACLE_CAPTURE="$out/producer.bin" X17_ORACLE_OUTPUT="$out" \
+    "$@" > "$out/workload.stdout" 2> "$out/workload.stderr"
 workload_status=$?
 set -e
 printf '%s\n' "$workload_status" > "$out/workload.exit"
@@ -64,6 +69,13 @@ cat "$ring_data" > "$out/ring.bin"
     exit 1
 }
 (cd "$out" && sha256sum producer.bin exec.bin ring.bin > raw.sha256)
+if [ -e "$out/initial.bin" ] || [ -e "$out/readback.bin" ]; then
+    [ -s "$out/initial.bin" ] && [ -s "$out/readback.bin" ] || {
+        echo "incomplete workload readback in $out" >&2
+        exit 1
+    }
+    (cd "$out" && sha256sum initial.bin readback.bin > workload.sha256)
+fi
 python3 "$script_dir/../extract_exec.py" "$out/exec.bin" \
     --ring "$out/ring.bin" > "$out/kernel-exec.json"
 python3 "$script_dir/decode.py" "$out/producer.bin" "$out/producer-export" \
