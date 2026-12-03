@@ -37,9 +37,13 @@ use sex_pdx::power as w;
 use sex_pdx::serial_println;
 
 mod fadt_check;
+#[allow(dead_code)]
+mod fan_curve;
 mod laptop;
 #[allow(dead_code)]
 mod power_profile;
+#[allow(dead_code)]
+mod sleep_state;
 mod touchpad;
 mod wmi;
 
