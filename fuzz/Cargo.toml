@@ -660,6 +660,18 @@ path = "fuzz_targets/fuzz_editing_observers_woff2_a11y.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_http_cache_cors_csp_tls"
+path = "fuzz_targets/fuzz_http_cache_cors_csp_tls.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_oopif_spa_shields_oauth"
+path = "fuzz_targets/fuzz_oopif_spa_shields_oauth.rs"
+test = false
+doc = false
+
 
 
 
