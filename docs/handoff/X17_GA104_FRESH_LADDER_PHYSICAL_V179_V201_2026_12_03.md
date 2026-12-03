@@ -1,4 +1,4 @@
-# x17 GA104 fresh ladder: physical results through v200
+# x17 GA104 fresh ladder: physical results through v201
 
 The x17 ran signed, monotonic SexOS builds in separate fresh GPU epochs on
 December 3, 2026. The RTX 3070 Mobile (`10de:24dd`) uses R535 GSP-RM. Raw
@@ -19,6 +19,7 @@ they contain local network and monitor identification data.
 | v198 | The same C797 control completed, then R535 `STOP_CHANNEL` (`0xa06f0112`, `bImmediate=0`) returned correlated status zero. CHRAM changed from `0xc6` to `0x0`; GET/PUT remained 1, the exact fence and guard held, and the 250 ms post-stop window was clean. Object, channel, and DMA backing were retained. Signed image SHA-256: `ea56889ef8fc68a3b9ca5876e8ed063e26d392c614ca8f9b575654cc981e5bed`. |
 | v199 | Repeated the exact C797 fence and STOP, then `RM_FREE` returned identified acknowledgments for both C797 object `0xbeff003d` and C56F channel `0xf1f00020` under fresh client `0xc1d00003`. CHRAM stayed `0x0`; GET/PUT, fence and guard were unchanged after the post-close quiet window. VAS, client and DMA backing stayed pinned. Signed image SHA-256: `48d9d3a6574a19de3d31db5341a9d1e0ecc2c49bbfe46f78e4bc979e6785a870`. |
 | v200 | With both child frees identified and CHRAM zero, `RM_FREE` identified VAS `0x90f10000` under client `0xc1d00003`. CHRAM, GET/PUT, fence and guard remained unchanged through the clean post-free window. The RM client root and DMA backing remain retained. Signed image SHA-256: `2a2433b8e9cb6120fcd914ed181012083f4682fc9fcd32d8c93c7259c034d3e0`. |
+| v201 | After the same qualified sequence, `RM_FREE` identified the fresh client root `0xc1d00003`. CHRAM stayed zero and GET/PUT, fence and guard remained intact. The shared 64 MiB DMA pool remains IOMMU mapped and pinned. Signed image SHA-256: `1f6cbdf58866b4d7e5170e635027ea091775afe3711899ca12042a6255500af5`. |
 
 The pinned serial verifier passes the full v179, v180, v181, v183–v186,
 v190, v197 graphics chain on the original x17 logs. Its v197 terminal rule
@@ -32,10 +33,11 @@ fenced packet. The post-fence check therefore requires ENABLE, the exact
 fence and GPFIFO indices, no fault or active execution bits, and a quiet
 window. It is **not** a channel teardown or DMA unmap proof. Preserve
 in-flight backing until a separate stop/reset retirement barrier is proven.
-The v198 STOP reply, v199 identified child-object frees, and v200 VAS free
-advance that barrier but do not prove the fresh RM client has been freed or
-all GPU DMA has drained. Keep the IOMMU mapping until root closure and an
-independent retirement barrier are verified.
+The v198 STOP reply and identified frees of C797/C56F (v199), VAS (v200),
+and client root (v201) complete the RM object ladder. They still do not prove
+the shared DMA pool can be unmapped: GSP-RM and the retained golden client
+remain active. Keep the IOMMU mapping until a broader GPU quiescence or reset
+barrier is verified.
 
 Next physical gates: obtain a joined Linux shader/QMD/EXEC/ring/output oracle
 before a first C7C0 shader dispatch; and decode SOR ownership before writing
