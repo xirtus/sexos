@@ -9,7 +9,7 @@
 //! field choices: Nouveau v6.13 `r535.c:fbsr_memlist` for VIDMEM.
 
 use crate::{display_vram::{CopyVramReservation, COPY_BATCH_BYTES}, layout::Range,
-    rm::{self, Session}, wr32, wr64, Clock, Error, Mmio};
+    rm::{self, FreeReply, Session}, wr32, wr64, Clock, Error, Mmio};
 
 pub const FUNCTION: u32 = 4;
 pub const CLASS: u32 = 0x82; // NV01_MEMORY_LIST_FBMEM
@@ -54,6 +54,17 @@ pub enum ReplyError {
 pub struct RegisteredCopyVram {
     reservation: CopyVramReservation,
     next_page: u64,
+    free_state: FreeState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FreeState {
+    Registered,
+    /// An RM_FREE was sent. A transport error or header-only reply cannot
+    /// prove whether GSP removed the handle; never resend it in this epoch.
+    Uncertain,
+    /// RM echoed the exact client and class-0x82 memory handle.
+    Identified,
 }
 
 /// A single-use page from the retained RM registration. Dropping this page
@@ -66,9 +77,13 @@ impl RegisteredCopyPage {
 
 impl RegisteredCopyVram {
     pub fn extent(&self) -> Range { self.reservation.extent() }
+    pub fn free_state(&self) -> FreeState { self.free_state }
 
     /// Claim the next unused physical page in this registered extent.
     pub fn reserve_page(&mut self) -> Result<RegisteredCopyPage, Error> {
+        if self.free_state != FreeState::Registered {
+            return Err(Error::Gsp("VRAM copy registration is retiring"));
+        }
         let extent = self.extent();
         let next = self.next_page + PAGE_BYTES;
         if next > extent.size {
@@ -105,7 +120,39 @@ impl RegisteredCopyVram {
         if session.first_fault().is_some() {
             return Err(Error::Gsp("RM fault during VRAM copy registration"));
         }
-        Ok((Self { reservation, next_page: 0 }, shape))
+        Ok((Self { reservation, next_page: 0, free_state: FreeState::Registered }, shape))
+    }
+
+    /// Request RM_FREE for the dedicated class-0x82 registration once. An
+    /// identified reply confirms only the RM handle, not GPU or PCI idleness.
+    /// The host-owned VRAM extent remains reserved after every reply shape.
+    ///
+    /// # Safety
+    /// The caller must own the original client and GPU epoch, have retired
+    /// every VAS and channel that can reference this registration, and have
+    /// independently established that GPU and PCI DMA are drained. Keep the
+    /// host reservation pinned through a qualified reset even on success.
+    pub unsafe fn request_free_after_vas_retirement(
+        &mut self, session: &mut Session<'_, '_>, mmio: &mut impl Mmio,
+        clock: &mut impl Clock,
+    ) -> Result<FreeReply, Error> {
+        if self.free_state != FreeState::Registered {
+            return Err(Error::Gsp("VRAM copy registration FREE already attempted"));
+        }
+        if session.first_fault().is_some() {
+            return Err(Error::Gsp("RM fault before VRAM copy registration FREE"));
+        }
+        // Mark uncertain before submitting: a timeout must not permit replay.
+        self.free_state = FreeState::Uncertain;
+        let reply = session.free_receipt(mmio, clock, rm::CLIENT, COPY_HANDLE)?;
+        if matches!(reply, FreeReply::Object { client: rm::CLIENT, object: COPY_HANDLE }) {
+            self.free_state = FreeState::Identified;
+        }
+        if session.first_fault().is_some() {
+            self.free_state = FreeState::Uncertain;
+            return Err(Error::Gsp("RM fault during VRAM copy registration FREE"));
+        }
+        Ok(reply)
     }
 }
 

@@ -891,6 +891,15 @@ impl Sim {
                     }
                     (223, 0x0040_c001) => return,
                     (224, 0x0040_c001) => self.gsp_send(rpc::EV_MMU_FAULT_QUEUED, &[]),
+                    (225, 0x8200_c001) => body.clear(),
+                    (226, 0x8200_c001) => w32(&mut body, 8, 0x8200_c002),
+                    (227, 0x8200_c001) => {
+                        w32(&mut body, 12, 0x35);
+                        self.gsp_send(function, &body);
+                        return;
+                    }
+                    (228, 0x8200_c001) => return,
+                    (229, 0x8200_c001) => self.gsp_send(rpc::EV_MMU_FAULT_QUEUED, &[]),
                     (104, 0x7777) | (105, 0xf1f0000a) | (203 | 208 | 216, 0x0073_0000) => {
                         w32(&mut body, 12, 0x35);
                         self.gsp_send(function, &body);
@@ -2480,6 +2489,45 @@ fn retires_never_bound_vram_only_on_an_identified_free_and_never_retries() {
             assert!(unsafe { owner.allocate(&mut session, sim, clock, fb) }.is_err());
             assert_eq!(sim.calls.len(), calls);
             assert_eq!(sim.free_requests, [handle]);
+        });
+        result.unwrap();
+    }
+}
+
+#[test]
+fn registered_copy_vram_free_is_one_shot_and_never_releases_host_extent() {
+    use sex_gpu_nv::{display_vram::DisplayVram, memory_list::{FreeState, RegisteredCopyVram}};
+
+    for fail_step in [0, 225, 226, 227, 228, 229] {
+        let (result, _, _, _) = run_with_tail(0, false, Some(0), |sim, clock, memory, report, _| {
+            let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
+            session.open_device(sim, clock).unwrap();
+            let mut owner = DisplayVram::default();
+            let reservation = reserve_mock_copy_vram(&mut owner, &mut session, sim, clock, &report);
+            let (mut registration, _) = unsafe {
+                RegisteredCopyVram::register(&mut session, sim, clock, reservation)
+            }.unwrap();
+            let extent = registration.extent();
+            assert_eq!(registration.free_state(), FreeState::Registered);
+            sim.fail_step = fail_step;
+            // No VAS or channel was created in this case, so the registration
+            // has no GPU reference when FREE is requested.
+            let result = unsafe {
+                registration.request_free_after_vas_retirement(&mut session, sim, clock)
+            };
+            assert_eq!(result.is_ok(), fail_step == 0 || fail_step == 225);
+            assert_eq!(registration.free_state(), if fail_step == 0 {
+                FreeState::Identified
+            } else {
+                FreeState::Uncertain
+            }, "fail_step={fail_step}");
+            assert_eq!(registration.extent(), extent);
+            assert!(registration.reserve_page().is_err());
+            let calls = sim.calls.len();
+            assert!(unsafe {
+                registration.request_free_after_vas_retirement(&mut session, sim, clock)
+            }.is_err());
+            assert_eq!(sim.calls.len(), calls);
         });
         result.unwrap();
     }
