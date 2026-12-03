@@ -23,10 +23,12 @@ pub mod bookmarks;
 pub mod cache;
 pub mod canvas;
 pub mod chrome;
+pub mod cinema_handoff;
 pub mod devtools;
 pub mod downloads;
 pub mod find_in_page;
 pub mod frame_scheduler;
+pub mod media_session;
 pub mod memory_compactor;
 pub mod reader_mode;
 pub mod service_worker;
@@ -131,6 +133,17 @@ pub use sxui_bridge::{
     LauncherDesktopEntry, LauncherShortcut, NotificationPermission, PwaNotification,
     PwaWindowDescriptor, SxuiAppBridge, SxuiChromeStyle, DEFAULT_MAX_NOTIFICATION_QUEUE,
     DEFAULT_TITLEBAR_ACCENT_COLOR, DEFAULT_WINDOW_BACKGROUND_COLOR,
+};
+pub use media_session::{
+    ActionDispatchResult, ActionHandlerId, ArtworkSize, MediaArtwork, MediaMetadata,
+    MediaPositionState, MediaSession, MediaSessionAction, MediaSessionActionDetails,
+    MediaSessionError, MediaSessionHub, PlaybackState, DEFAULT_SEEK_OFFSET_MS, LIVE_DURATION_MS,
+    NORMAL_PLAYBACK_RATE_MILLI,
+};
+pub use cinema_handoff::{
+    decode_cinema_handoff, encode_cinema_handoff, AbrVariant, CinemaChapter, CinemaHandoffPayload,
+    HandoffError, HandoffSecurityScope, StreamFormat, MAX_HANDOFF_CHAPTERS, MAX_SXCH_PACKET_BYTES,
+    SXCH_MAGIC, SXCH_VERSION_V1,
 };
 pub use chrome::{
     bookmark_hit_at, bookmark_pills, build_context_menu, chrome_height, context_menu_contains,
