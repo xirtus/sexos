@@ -37,6 +37,12 @@ pub struct ExternalVas {
 }
 
 impl ExternalVas {
+    /// Exposes a VAS handle only after RM acknowledged the external root.
+    /// This is not evidence that any leaf mapping remains pinned or visible.
+    pub fn attached_handle(&self) -> Option<u32> {
+        (self.state == State::Attached).then_some(self.handle)
+    }
+
     /// # Safety
     /// Reserve a fresh handle under this driver's CLIENT/DEVICE and a private,
     /// initialized, GPU-visible, physically contiguous local VRAM page. Retain
