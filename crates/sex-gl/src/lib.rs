@@ -11,9 +11,21 @@ pub mod glsl;
 pub mod gpu;
 pub mod program;
 pub mod raster;
+pub mod threejs_materials;
 pub mod webgl2_ext;
 pub mod webgpu_compute;
 
+pub use threejs_materials::{
+    aces_filmic_tone_map, brdf_blinn_phong, brdf_ggx, d_ggx, distance_attenuation,
+    encode_output_rgba8, f_schlick, f_schlick_roughness, f_schlick_scalar, linear_to_srgb,
+    linear_to_srgb_channel, mat4_identity, mat4_look_at, mat4_mul, mat4_mul_vec4, mat4_ortho,
+    pack_rgba8_u32, shade_basic, shade_lambert, shade_phong, shade_physical, shade_standard,
+    shade_surface, spot_attenuation, srgb_to_linear, srgb_to_linear_channel, tone_map,
+    v_ggx_smith_correlated, AmbientLight, DirectionalLight, HemisphereLight, MeshBasicMaterial,
+    MeshLambertMaterial, MeshPhongMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PointLight,
+    RenderOutputConfig, SceneLights, ShaderOutput, ShadowMap2D, SpotLight, SurfaceInput,
+    ThreeMaterial, ToneMapping, DEFAULT_DIELECTRIC_F0, MIN_ROUGHNESS, RECIPROCAL_PI,
+};
 pub use webgl2_ext::{
     CubeFace, CubeMapTexture, FilterMode, InstanceAttribOffset, InstancedDrawCall,
     InstancedDrawKind, MipLevel, MipTexture, Std140Layout, Std140Type, UboBinding,
