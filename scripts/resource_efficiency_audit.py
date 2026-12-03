@@ -29,6 +29,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -481,6 +482,67 @@ def _resolve_include_size(source_file: Path, rel_asset: str) -> Optional[int]:
     return None
 
 
+def _classify_sex_font_dependency(cargo_text: str) -> Optional[str]:
+    """Classify an app's Cargo.toml dependency on `sex-font`.
+
+    Returns:
+      - "shared_pool" when `sex-font` sets `default-features = false` (or
+        `default_features = false`) and does NOT enable `bundled-fonts` /
+        `bundled_fonts`.
+      - "static" when `sex-font` is declared with default features enabled or
+        explicitly enables `bundled-fonts` / `bundled_fonts`.
+      - None when `sex-font` is not a dependency.
+    """
+    try:
+        manifest = tomllib.loads(cargo_text)
+    except tomllib.TOMLDecodeError:
+        match = re.search(r"^\s*sex-font\s*=(.*)$", cargo_text, re.MULTILINE)
+        if not match:
+            return None
+        rhs = match.group(1)
+        has_default_false = bool(
+            re.search(r"\bdefault[-_]features\s*=\s*false\b", rhs, re.IGNORECASE)
+        )
+        enables_bundled = bool(re.search(r'"bundled[-_]fonts"', rhs, re.IGNORECASE))
+        if has_default_false and not enables_bundled:
+            return "shared_pool"
+        return "static"
+
+    dep_tables: List[Mapping[str, Any]] = []
+    deps = manifest.get("dependencies")
+    if isinstance(deps, Mapping):
+        dep_tables.append(deps)
+    targets = manifest.get("target")
+    if isinstance(targets, Mapping):
+        for target_cfg in targets.values():
+            if isinstance(target_cfg, Mapping):
+                target_deps = target_cfg.get("dependencies")
+                if isinstance(target_deps, Mapping):
+                    dep_tables.append(target_deps)
+
+    saw_shared_pool = False
+    for table in dep_tables:
+        if "sex-font" not in table:
+            continue
+        spec = table["sex-font"]
+        if isinstance(spec, Mapping):
+            default_features = spec.get(
+                "default-features", spec.get("default_features", True)
+            )
+            features = spec.get("features", [])
+            enables_bundled = isinstance(features, list) and any(
+                str(f).lower() in ("bundled-fonts", "bundled_fonts") for f in features
+            )
+            if default_features is False and not enables_bundled:
+                saw_shared_pool = True
+            else:
+                return "static"
+        else:
+            return "static"
+
+    return "shared_pool" if saw_shared_pool else None
+
+
 def audit_static_font_assets(root: Path) -> Dict[str, Any]:
     """Scan apps/*/Cargo.toml and apps/*/src/ for embedded font/asset bloat."""
     apps_dir = root / "apps"
@@ -488,6 +550,7 @@ def audit_static_font_assets(root: Path) -> Dict[str, Any]:
     other_asset_embeds: List[Dict[str, Any]] = []
     bundled_font_cargo_flags: List[Dict[str, Any]] = []
     sex_font_consumers: List[str] = []
+    shared_font_pool_clients: List[str] = []
     apps_scanned = 0
 
     if apps_dir.is_dir():
@@ -501,7 +564,10 @@ def audit_static_font_assets(root: Path) -> Dict[str, Any]:
 
             if cargo_toml.is_file():
                 cargo_text = cargo_toml.read_text(encoding="utf-8", errors="replace")
-                if SEX_FONT_DEP_RE.search(cargo_text):
+                sex_font_mode = _classify_sex_font_dependency(cargo_text)
+                if sex_font_mode == "shared_pool":
+                    shared_font_pool_clients.append(app_name)
+                elif sex_font_mode == "static":
                     sex_font_consumers.append(app_name)
                 found_flags = sorted(
                     {m.group(1) for m in BUNDLED_FONT_FEATURE_RE.finditer(cargo_text)}
@@ -562,6 +628,7 @@ def audit_static_font_assets(root: Path) -> Dict[str, Any]:
         else 0
     )
     estimated_pool_savings_bytes = direct_font_bytes + duplicated_sex_font_bytes
+    estimated_pool_saved_bytes = sex_font_static_bytes * len(shared_font_pool_clients)
 
     direct_apps = sorted({e["app"] for e in direct_font_embeds})
     flagged_apps = sorted({e["app"] for e in bundled_font_cargo_flags})
@@ -573,19 +640,32 @@ def audit_static_font_assets(root: Path) -> Dict[str, Any]:
         len(sex_font_consumers) > 1 and sex_font_static_bytes > 0
     ):
         status = "warn"
+        migrated_note = (
+            f" ({len(shared_font_pool_clients)} app(s) already on SharedFontPool)"
+            if shared_font_pool_clients
+            else ""
+        )
         summary = (
             f"{len(direct_font_embeds)} direct app font include_bytes! "
             f"({direct_font_bytes:,} B across {len(direct_apps)} app(s)), "
             f"{len(bundled_font_cargo_flags)} app(s) with bundled-font Cargo features, "
             f"{len(sex_font_consumers)} app(s) linking static sex-font "
-            f"({sex_font_static_bytes:,} B per binary) -> "
+            f"({sex_font_static_bytes:,} B per binary){migrated_note} -> "
             f"~{estimated_pool_savings_bytes / (1024 * 1024):.1f} MiB SharedFontPool savings opportunity"
         )
     else:
         status = "green"
-        summary = (
-            f"0 direct app font embeds, 0 bundled-font Cargo flags across {apps_scanned} apps"
-        )
+        if shared_font_pool_clients:
+            saved_mib = estimated_pool_saved_bytes / (1024 * 1024)
+            summary = (
+                f"0 direct app font embeds, 0 bundled-font Cargo flags across {apps_scanned} apps; "
+                f"{len(shared_font_pool_clients)} app(s) migrated to SharedFontPool "
+                f"(default-features = false, ~{saved_mib:.1f} MiB saved)"
+            )
+        else:
+            summary = (
+                f"0 direct app font embeds, 0 bundled-font Cargo flags across {apps_scanned} apps"
+            )
 
     return {
         "status": status,
@@ -595,9 +675,11 @@ def audit_static_font_assets(root: Path) -> Dict[str, Any]:
         "direct_font_bytes": direct_font_bytes,
         "bundled_font_cargo_flags": bundled_font_cargo_flags,
         "sex_font_consumers": sorted(sex_font_consumers),
+        "shared_font_pool_clients": sorted(shared_font_pool_clients),
         "sex_font_static_embeds": sex_font_embeds,
         "sex_font_static_bytes": sex_font_static_bytes,
         "estimated_shared_font_pool_savings_bytes": estimated_pool_savings_bytes,
+        "estimated_shared_font_pool_saved_bytes": estimated_pool_saved_bytes,
         "migration_candidate_apps": migration_candidates,
         "other_asset_embeds_count": len(other_asset_embeds),
         "other_asset_embeds_bytes": other_asset_bytes,
@@ -784,6 +866,8 @@ def render_markdown(report: Mapping[str, Any]) -> str:
             f"- **Bundled-Font Cargo Feature Flags (`default_fonts` / `bundled-fonts`):** `{len(fonts['bundled_font_cargo_flags'])}` app(s)",
             f"- **Apps Linking Static `sex-font` Crate:** `{len(fonts['sex_font_consumers'])}` app(s) "
             f"(each statically embedding `{len(fonts['sex_font_static_embeds'])}` font/emoji blobs = {_fmt_bytes(fonts['sex_font_static_bytes'])})",
+            f"- **Apps Migrated to `SharedFontPool` (`default-features = false`):** `{len(fonts.get('shared_font_pool_clients', []))}` app(s) "
+            f"(~{fonts.get('estimated_shared_font_pool_saved_bytes', 0) / (1024 * 1024):.1f} MiB saved)",
             f"- **Estimated `SharedFontPool` Deduplication Opportunity:** **{_fmt_bytes(fonts['estimated_shared_font_pool_savings_bytes'])}**",
             f"- **Other App `include_bytes!` Assets (non-font):** `{fonts['other_asset_embeds_count']}` ({_fmt_bytes(fonts['other_asset_embeds_bytes'])})",
             "",
@@ -828,6 +912,19 @@ def render_markdown(report: Mapping[str, Any]) -> str:
                 f"{len(fonts['sex_font_consumers'])} apps currently depend on `crates/sex-font`, which statically embeds "
                 f"{len(fonts['sex_font_static_embeds'])} font/emoji files ({_fmt_bytes(fonts['sex_font_static_bytes'])}) via `include_bytes!`: "
                 f"{consumer_list}.",
+                "",
+            ]
+        )
+
+    if fonts.get("shared_font_pool_clients"):
+        client_list = ", ".join(f"`{a}`" for a in fonts["shared_font_pool_clients"])
+        lines.extend(
+            [
+                "### `SharedFontPool` Clients (`sex-font` with `default-features = false`)",
+                "",
+                f"{len(fonts['shared_font_pool_clients'])} app(s) use `sex-font` without `bundled-fonts` "
+                f"(saving ~{fonts.get('estimated_shared_font_pool_saved_bytes', 0) / (1024 * 1024):.1f} MiB of static font embeds): "
+                f"{client_list}.",
                 "",
             ]
         )
@@ -918,7 +1015,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         f"({s['kernel_and_zero_copy']['kernel']['non_blank_lines']}/{s['kernel_and_zero_copy']['kernel']['budget']}) | "
         f"Fonts={STATUS_BADGE[s['static_font_assets']['status']]} "
         f"({len(s['static_font_assets']['direct_font_embeds'])} direct, "
-        f"{len(s['static_font_assets']['sex_font_consumers'])} sex-font)"
+        f"{len(s['static_font_assets']['sex_font_consumers'])} sex-font, "
+        f"{len(s['static_font_assets']['shared_font_pool_clients'])} shared-pool)"
     )
 
     if args.strict and report["overall_status"] == "fail":

@@ -501,13 +501,19 @@ def audit_fuzz_inventory(root: Path) -> Dict[str, Any]:
 
 def _classify_ledger_wave(filename: str) -> str:
     stem = Path(filename).stem
-    if re.search(r"-w3-", stem):
-        return "wave3"
-    if re.search(r"-w2-", stem):
-        return "wave2"
-    if re.search(r"-l\d+-", stem):
+    wave_match = re.search(r"-w(\d+)(?:-|$)", stem, re.IGNORECASE)
+    if wave_match:
+        return f"wave{int(wave_match.group(1))}"
+    if re.search(r"-l\d+(?:-|$)", stem, re.IGNORECASE):
         return "wave1"
     return "other"
+
+
+def _wave_sort_key(wave_label: str) -> Tuple[int, int, str]:
+    match = re.fullmatch(r"wave(\d+)", wave_label)
+    if match:
+        return (0, int(match.group(1)), wave_label)
+    return (1, 0, wave_label)
 
 
 def audit_handoff_ledger(
@@ -548,6 +554,8 @@ def audit_handoff_ledger(
             }
         )
 
+    sorted_waves = dict(sorted(waves.items(), key=lambda kv: _wave_sort_key(kv[0])))
+
     if not all_md:
         status = "fail"
         summary = "0 ledger files found in docs/handoff/ledger"
@@ -556,7 +564,7 @@ def audit_handoff_ledger(
         summary = f"{len(all_md)} total ledger files, 0 matching prefix '{ledger_prefix}'"
     else:
         status = "green"
-        wave_parts = ", ".join(f"{k}={v}" for k, v in sorted(waves.items()))
+        wave_parts = ", ".join(f"{k}={v}" for k, v in sorted_waves.items())
         summary = f"{len(recent_md)} recent wave ledgers ({wave_parts}); {len(all_md)} total in ledger"
 
     return {
@@ -564,7 +572,7 @@ def audit_handoff_ledger(
         "total_ledger_files": len(all_md),
         "recent_prefix": ledger_prefix,
         "recent_count": len(recent_md),
-        "waves": dict(sorted(waves.items())),
+        "waves": sorted_waves,
         "milestones": milestones,
         "summary": summary,
     }
