@@ -200,7 +200,7 @@ pub(super) fn probe(
         log!("{} complete channel={:#x} c56f=allocated pdb=unverified context=unpromoted c797=unallocated backing=retained submission=none", LABEL, channel);
         core::hint::black_box((&tables, &golden, &image, &tree, &vas, &golden_reservation));
         #[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
-        probe_compute_child(session, bar0, chip, info, &mut golden, runtime_dma, &mut channels,
+        probe_compute_child(session, bar0, chip, info, &mut golden, &tree, runtime_dma, &mut channels,
             &_route, channel, &vas);
         #[cfg(not(feature = "diagnostic-compute-gr-fresh-c56f"))]
         {
@@ -304,6 +304,7 @@ fn probe_compute_child(
     chip: Chip,
     info: &StaticInfo,
     golden: &mut GoldenContext<'_>,
+    golden_tree: &RmTree,
     tail: Dma<'static>,
     channels: &mut HostCopyChannels,
     _golden_route: &GrRoute,
@@ -813,7 +814,7 @@ fn probe_compute_child(
                                                     #[cfg(feature = "diagnostic-graphics-gr-fresh-golden-root-free")]
                                                     {
                                                         const ROOT_FREE: &str = "[nvidia.graphics.golden_root_free]";
-                                                        if tree.identity().map(|identity| identity.0)
+                                                        if golden_tree.identity().map(|identity| identity.0)
                                                             != Some(rm_tree::FRESH_CLIENT)
                                                         {
                                                             stop_control(ROOT_FREE, "root_identity", Error::Gsp("golden GR root identity changed"), true);
