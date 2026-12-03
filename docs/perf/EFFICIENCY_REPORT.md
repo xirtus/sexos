@@ -4,7 +4,7 @@
 > Audits live server decomposition, kernel line budget & zero-copy adoption, and duplicated static font/asset bloat across `apps/`.
 
 - **Overall Status:** **GREEN**
-- **Git / Generated:** `next-wave/integrated` @ `7ac401568` (`2026-12-03T22:27:26Z`)
+- **Git / Generated:** `next-wave/integrated` @ `64d1a8c88` (`2026-12-03T23:03:07Z`)
 
 ## Executive Summary
 
