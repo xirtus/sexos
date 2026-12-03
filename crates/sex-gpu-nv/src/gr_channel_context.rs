@@ -379,18 +379,13 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
     /// or reset, even if publication returns an error.
     pub unsafe fn submit_compute_control(&mut self, mmio: &mut impl Mmio,
         chip: crate::chip::Chip, reservation: &HostChannelReservation, route: &GrRoute,
-        object: rm::ComputeObjectReceipt, token: u32) -> Result<ComputeControl<'_>, Error> {
+        object: rm::ComputeObjectReceipt, rm_token: Result<u32, Error>) -> Result<ComputeControl<'_>, Error> {
         let identity = self.admitted.ok_or(Error::Gsp("GR child has no promotion receipt"))?;
-        let chid = u32::from(reservation.id);
-        // Nouveau v6.13 r535_chan_doorbell_handle; require RM corroboration.
         if self.control_attempted || self.state != State::Promoted || self.vas.is_none()
-            || reservation.engine != 1 || route.index != 0
-            || route.runlist >= 128 || chid == 0
-            || object.client() != identity.client() || object.channel() != identity.channel()
-            || object.channel() != (0xf1f0_0000 | chid)
-            || token != ((route.runlist << 16) | chid) {
+            || object.client() != identity.client() || object.channel() != identity.channel() {
             return Err(Error::Gsp("uncorrelated or repeated C7C0 control submission"));
         }
+        let token = control_doorbell(reservation, route, object.channel(), rm_token)?;
         self.control_attempted = true;
         if !route.ga104_channel_ready(mmio, chip, reservation.id)? {
             return Err(Error::Gsp("C7C0 control channel became busy before publication"));
@@ -450,6 +445,26 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
     }
 }
 
+fn control_doorbell(reservation: &HostChannelReservation, route: &GrRoute, channel: u32,
+    rm_token: Result<u32, Error>) -> Result<u32, Error> {
+    let rm_token = rm_token?;
+    let chid = u32::from(reservation.id);
+    if reservation.engine != 1 || reservation.gr_route.as_ref() != Some(route)
+        || route.index != 0 || route.runlist >= 128 || chid == 0
+        || channel != (0xf1f0_0000 | chid) {
+        return Err(Error::Gsp("uncorrelated C7C0 doorbell route or channel"));
+    }
+    // NVIDIA 535.113.01 kfifoGenerateWorkSubmitToken_GA100 leaves the
+    // returned token zero on the GSP PF path. x17 v98 saw that reply.
+    // Nouveau v6.13 r535_chan_doorbell_handle computes the PF usermode
+    // token from the runlist and CHID, which x17 v99 verified on CE2.
+    let token = (route.runlist << 16) | chid;
+    if rm_token != 0 && rm_token != token {
+        return Err(Error::Gsp("C7C0 RM token conflicts with the reserved route"));
+    }
+    Ok(token)
+}
+
 fn command_base(owned: &Dma<'_>, command: &[MappedExtent; 8]) -> Result<u64, Error> {
     let owned_end = owned.bus.checked_add(owned.len() as u64)
         .ok_or(Error::Gsp("GR command DMA extent overflow"))?;
@@ -474,6 +489,22 @@ fn command_base(owned: &Dma<'_>, command: &[MappedExtent; 8]) -> Result<u64, Err
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn c7c0_doorbell_accepts_zero_only_for_the_reserved_route_and_channel() {
+        let route = GrRoute { index: 0, descriptor: 0, runlist: 3, runlist_base: 0x6000 };
+        let reservation = HostChannelReservation { id: 32, engine: 1, gr_route: Some(route) };
+        let channel = 0xf1f0_0020;
+        let token = 0x0003_0020;
+        assert_eq!(control_doorbell(&reservation, &route, channel, Ok(0)), Ok(token));
+        assert_eq!(control_doorbell(&reservation, &route, channel, Ok(token)), Ok(token));
+        assert!(control_doorbell(&reservation, &route, channel + 8, Ok(0)).is_err());
+        assert!(control_doorbell(&reservation, &GrRoute { runlist: 2, ..route }, channel, Ok(0)).is_err());
+        assert!(control_doorbell(&reservation, &GrRoute { runlist_base: 0x7000, ..route }, channel, Ok(0)).is_err());
+        assert!(control_doorbell(&reservation, &route, channel, Ok(token + 8)).is_err());
+        let failed = Error::Gsp("work submit token: unexpected RM_CONTROL reply");
+        assert_eq!(control_doorbell(&reservation, &route, channel, Err(failed)), Err(failed));
+    }
 
     fn requirements() -> ContextRequirements {
         let mut raw = [0u8; gr_context::QUERY_BYTES];

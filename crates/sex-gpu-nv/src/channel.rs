@@ -21,12 +21,13 @@ pub struct HostCopyChannels {
     reserved_pages: [u64; USERD_PAGE_KEYS / 64],
 }
 
-/// A host-reserved USERD page key and one channel slot on an observed CE route.
+/// A host-reserved USERD page key and one channel slot on an observed FIFO route.
 /// This becomes an allocated RM channel only when RM accepts the fixed request.
 #[derive(Debug)]
 pub struct HostChannelReservation {
     pub(crate) id: u16,
     pub(crate) engine: u32,
+    pub(crate) gr_route: Option<GrRoute>,
 }
 
 impl HostCopyChannels {
@@ -61,7 +62,9 @@ impl HostCopyChannels {
     ) -> Result<HostChannelReservation, Error> {
         let geometry = route.ga104_geometry(mmio, chip)?;
         if route.index > 7 { return Err(Error::Gsp("invalid GA104 GR engine route")); }
-        self.reserve_for_engine(geometry.channels, id, 1 + route.index)
+        let mut reservation = self.reserve_for_engine(geometry.channels, id, 1 + route.index)?;
+        reservation.gr_route = Some(*route);
+        Ok(reservation)
     }
 
     fn reserve_for_engine(
@@ -80,7 +83,7 @@ impl HostCopyChannels {
             return Err(Error::Gsp("GA104 host USERD page key already reserved"));
         }
         *word |= bit;
-        Ok(HostChannelReservation { id, engine })
+        Ok(HostChannelReservation { id, engine, gr_route: None })
     }
 }
 

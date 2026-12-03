@@ -94,9 +94,15 @@ Primary references: [NVIDIA R535 C7C0 class](https://github.com/NVIDIA/open-gpu-
 The default-off `diagnostic-compute-gr-control` feature adds one C7C0
 control packet after golden C797 initialization and successful ordinary
 child C56F allocation, bind, schedule, promotion and C7C0 allocation.
-It uses the child's coherent VAS and verifies the RM work-submit token
-against Nouveau's `(runlist_id << 16) | chid` before publication. A missing,
-zero or conflicting token stops the probe. [Nouveau v6.13 R535 FIFO](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/fifo/r535.c#L48-L52)
+It uses the child's coherent VAS and the PF usermode token
+`(runlist_id << 16) | chid` from the reserved GR route and admitted channel.
+A successful RM reply may supply the same token or zero. R535's PF GSP path
+can return zero while generating its internal token. x17 v98 observed that
+reply on CE2, and v99 completed the copy using the Nouveau token. An RPC
+failure, malformed reply or conflicting nonzero token stops the probe.
+[NVIDIA R535 token generation](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/nvidia/src/kernel/gpu/fifo/arch/ampere/kernel_fifo_ga100.c#L171-L256),
+[Nouveau v6.13 R535 FIFO](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/fifo/r535.c#L48-L52),
+[x17 v98–v100 doorbell receipts](X17_GA104_DOORBELL_V100_2026_12_01.md)
 
 The packet binds C7C0, invalidates scheduler caches and issues a flushed
 one-word C7C0 semaphore release. It has eight dwords and one GPFIFO

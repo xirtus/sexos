@@ -145,7 +145,6 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
         object.channel(), object.object());
     #[cfg(feature = "diagnostic-compute-gr-control")]
     {
-        let token = session.channel_work_submit_token(bar0, &mut clock, object.client(), object.channel())?;
         let ready_started = sex_pdx::get_ticks();
         loop {
             check_events(session, bar0, &mut clock)?;
@@ -158,8 +157,13 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
             }
             clock.pause()?;
         }
-        log!("{} phase=control_attempt runlist={} chid={} token={:#x}", LABEL, route.runlist, CHID, token);
-        let control = unsafe { owner.submit_compute_control(bar0, chip, &reservation, &route, object, token) }?;
+        let rm_token = session.channel_work_submit_token(bar0, &mut clock, object.client(), object.channel())
+            .and_then(|token| {
+                check_events(session, bar0, &mut clock)?;
+                Ok(token)
+            });
+        log!("{} phase=control_attempt runlist={} chid={} rm_token={:x?}", LABEL, route.runlist, CHID, rm_token);
+        let control = unsafe { owner.submit_compute_control(bar0, chip, &reservation, &route, object, rm_token) }?;
         log!("{} phase=control_published prior_get=0 prior_put=0 prior_fence=0 put=1 shader_dispatches=0", LABEL);
         let started = sex_pdx::get_ticks();
         let mut quiet_since = None;

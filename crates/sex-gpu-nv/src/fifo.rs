@@ -29,7 +29,7 @@ pub struct CopyRoute {
 
 /// An RM GR engine route advertised by this GPU's live FIFO device table.
 /// The route index is relative to RM_ENGINE_TYPE_GR0, not a channel ID.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GrRoute {
     pub index: u32,
     pub descriptor: u32,

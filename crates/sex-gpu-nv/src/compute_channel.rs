@@ -85,7 +85,8 @@ impl GrChannel {
     ) -> Result<[u8; PARAM_BYTES], Error> {
         if route.index > 7 { return Err(Error::Gsp("invalid GR route index")); }
         let engine = 1 + route.index;
-        if reservation.id != self.channel_id || reservation.engine != engine {
+        if reservation.id != self.channel_id || reservation.engine != engine
+            || reservation.gr_route.as_ref() != Some(route) {
             return Err(Error::Gsp("GR reservation does not match route"));
         }
         validate_mapped_windows(mappings, windows, &self.ring_va)?;
@@ -139,7 +140,7 @@ mod tests {
     fn gr_codec_matches_r535_offsets_and_rejects_wrong_route() {
         let w = windows(); let m = maps(&w);
         let route = GrRoute { index: 0, descriptor: 0x70, runlist: 2, runlist_base: 0x904000 };
-        let reservation = HostChannelReservation { id: 16, engine: 1 };
+        let reservation = HostChannelReservation { id: 16, engine: 1, gr_route: Some(route) };
         let encoded = channel().encode_for_vas(0xf1f20001, &reservation, &route, &m, &w).unwrap();
         assert_eq!(u32::from_le_bytes(encoded[128..132].try_into().unwrap()), 1);
         assert_eq!(u32::from_le_bytes(encoded[28..32].try_into().unwrap()), 0xf1f20001);
@@ -147,5 +148,7 @@ mod tests {
         assert_eq!(u32::from_le_bytes(encoded[16..20].try_into().unwrap()), 512);
         assert!(channel().encode_for_vas(0xf1f20001, &reservation,
             &GrRoute { index: 1, ..route }, &m, &w).is_err());
+        assert!(channel().encode_for_vas(0xf1f20001, &reservation,
+            &GrRoute { runlist_base: 0x908000, ..route }, &m, &w).is_err());
     }
 }
