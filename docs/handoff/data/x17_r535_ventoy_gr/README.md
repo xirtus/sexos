@@ -96,9 +96,10 @@ physical engine or successful shader claim by itself.
 ## Byte-level C7C0 dispatch join
 
 After the paired compute phase runner exports its raw snapshots, recheck
-the captures offline. The verifier derives the producer, EXEC, and GPFIFO
-join from the three binary files and does not trust a predecoded JSON
-receipt.
+the captures offline. The verifier checks the three binary files against
+the runner's `raw.sha256` and derives the producer, EXEC, and GPFIFO join
+from those bytes. A matching manifest detects file changes. Preserve the
+manifest with independent phase provenance to establish its origin.
 
 ```sh
 python3 verify_compute_capture.py /path/to/no-dispatch-phase --expect control
@@ -107,21 +108,23 @@ python3 verify_compute_capture.py /path/to/dispatch-phase --expect dispatch
 
 The verifier tracks the compute subchannel's C7C0 `SET_OBJECT` across
 pushes on the same CHID. For one direct dispatch it resolves the
-`SEND_PCAS_A` address, checks the NVK invalidate/copy/schedule method, and
-matches the 256-byte QMD to its program entry and root constant-buffer
-bytes. It compares grid, thread, register, barrier, and shared/scratch
-fields with the pinned workload and Mesa metadata. It checks that each
-selected VA still resolves to the same recorded GEM binding at
-publication. The resulting JSON records raw input and resource hashes,
-the exact method byte offsets, and their kernel EXEC and GPFIFO record
-identifiers. It rejects incomplete packets, experimental indirect launch
-sequences and stale or ambiguous resource evidence.
+`SEND_PCAS_A` address, requires the NVK invalidate/copy/schedule method
+in the same push, and matches the 256-byte QMD to its SM86 program entry
+and root constant-buffer bytes. It compares grid, thread, register,
+barrier, and shared/scratch fields with the pinned workload and Mesa
+metadata. It rejects queue or dependent launch bits, C7C0 QMD
+virtualization or MME methods, overlapping selected GEM byte ranges,
+and later captured bytes that overlap those ranges. The resulting JSON
+records raw input and resource hashes, the exact method byte offsets,
+and their kernel EXEC and GPFIFO record identifiers.
 
 This covers the bounded direct-dispatch command evidence only. It still
 requires the phase workload's independently verified input, output and
 fence evidence, fault-free hardware receipts, and RM object and mapping
-authority. QMD/root bytes here are CPU producer observations. They cannot
-attest GPU fetch or that firmware executed the shader. [Pinned NVK direct
+authority. QMD/root bytes and GEM mappings here come from producer-time
+uploads and accepted VM_BIND records. The kernel publication bracket has
+no matching GEM map or producer timestamp. The joined evidence cannot
+attest GPU fetch, uncaptured writes, or shader execution. [Pinned NVK direct
 dispatch](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_dispatch.c)
 and [NAK QMD encoding](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/compiler/nak/qmd.rs).
 
