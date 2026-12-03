@@ -43,3 +43,78 @@ use program_code::*;
             assert_eq!(got.map(|a| a as usize), slow(&code), "cut {cut} {code:02x?}");
         }
     }
+
+    /// Page-boundary equivalence across 4 KiB pages, 32-byte chunks, and primed boundaries.
+    #[test]
+    fn swar_exact_across_page_and_word_boundaries() {
+        fn slow(code: &[u8]) -> Option<usize> {
+            (0..code.len().saturating_sub(2)).find(|&i| code[i] == 0x0F && refused(code[i + 1], code[i + 2]))
+        }
+        let insns: [[u8; 3]; 3] = [[0x0F, 0x01, 0xEF], [0x0F, 0xAE, 0x28], [0x0F, 0xC7, 0x18]];
+        // Test every offset around 8-byte, 32-byte, and 4096-byte page boundaries.
+        let mut buf = vec![0x90u8; 8192];
+        for &pos in &[0usize, 1, 2, 6, 7, 8, 9, 30, 31, 32, 33, 4094, 4095, 4096, 4097, 8189] {
+            for insn in &insns {
+                buf.fill(0x90);
+                buf[pos..pos + 3].copy_from_slice(insn);
+                assert_eq!(check(&buf), Err(pos));
+                let mut s = Scan::new();
+                let p0 = s.feed(&buf[..4096], false);
+                let p1 = p0.or_else(|| s.feed(&buf[4096..], false));
+                assert_eq!(p1, Some(pos as i64));
+                // Also test Scan::primed on the second page directly.
+                if pos >= 4094 {
+                    let mut sp = Scan::primed([buf[4094], buf[4095]]);
+                    assert_eq!(sp.feed(&buf[4096..], true), Some(pos as i64 - 4096));
+                }
+            }
+        }
+        // Test every 0x0F offset 0..8 within an 8-byte word followed by harmless 0x0F sequences.
+        for off in 0..8usize {
+            let mut b = vec![0x90u8; 96];
+            b[32 + off] = 0x0F;
+            b[32 + off + 1] = 0x01;
+            b[32 + off + 2] = 0xEE; // RDPKRU (allowed)
+            b[64 + off] = 0x0F;
+            b[64 + off + 1] = 0x01;
+            b[64 + off + 2] = 0xEF; // WRPKRU (refused)
+            assert_eq!(check(&b).err(), slow(&b));
+            assert_eq!(check(&b), Err(64 + off));
+        }
+    }
+
+    #[test]
+    fn swar_throughput_benchmark() {
+        fn byte_scan(code: &[u8]) -> Option<usize> {
+            let mut h0 = 0u8;
+            let mut h1 = 0u8;
+            for (idx, &b) in code.iter().enumerate() {
+                if idx >= 2 && h0 == 0x0F && refused(h1, b) { return Some(idx - 2); }
+                h0 = h1;
+                h1 = b;
+            }
+            None
+        }
+        // 16 MiB realistic executable image (4096 x 4 KiB pages, ~1% benign 0x0F bytes).
+        let mut img = vec![0x90u8; 16 * 1024 * 1024];
+        for i in (0..img.len() - 4).step_by(101) {
+            img[i] = 0x0F;
+            img[i + 1] = 0x1F; // multi-byte NOP
+            img[i + 2] = 0x00;
+        }
+        let t0 = std::time::Instant::now();
+        let mut s = Scan::new();
+        for page in img.chunks_exact(4096) {
+            assert_eq!(s.feed(page, false), None);
+        }
+        let swar_us = t0.elapsed().as_micros().max(1);
+
+        let t1 = std::time::Instant::now();
+        let r = byte_scan(&img);
+        assert_eq!(r, None);
+        let byte_us = t1.elapsed().as_micros().max(1);
+        eprintln!(
+            "[bench.program_code] 16MiB swar={}us byte={}us speedup={:.2}x",
+            swar_us, byte_us, byte_us as f64 / swar_us as f64
+        );
+    }

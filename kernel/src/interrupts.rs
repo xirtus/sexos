@@ -326,8 +326,14 @@ pub unsafe extern "C" fn $name() {
 }
 }}
 // Interrupts that may switch tasks: the frame they push is the one switch_to resumes.
-switching_stub!(timer_interrupt_stub, timer_interrupt_handler);
+switching_stub!(timer_interrupt_stub, timer_interrupt_entry);
 switching_stub!(preempt_interrupt_stub, preempt_interrupt_handler);
+
+#[no_mangle]
+pub extern "C" fn timer_interrupt_entry(stack_frame: &mut InterruptStackFrame) {
+    crate::apic::on_timer_interrupt();
+    timer_interrupt_handler(stack_frame);
+}
 
 #[unsafe(naked)]
 pub unsafe extern "C" fn page_fault_stub() {
@@ -905,12 +911,7 @@ extern "x86-interrupt" fn tlb_shootdown_handler(_frame: InterruptStackFrame) {
 }
 
 pub unsafe fn send_eoi() {
-    let lapic_vaddr = crate::apic::LAPIC_ADDR.load(Ordering::Acquire);
-    if lapic_vaddr != 0 {
-        (lapic_vaddr as *mut u32).offset(0x0B0 / 4).write_volatile(0);
-    } else {
-        core::arch::asm!("mov al, 0x20", "out 0x20, al", "out 0xa0, al");
-    }
+    crate::apic::send_eoi();
 }
 
 /// Another core is stopping the machine: this one halts for good, so nothing draws over

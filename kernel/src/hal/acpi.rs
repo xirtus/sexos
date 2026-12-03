@@ -496,7 +496,7 @@ pub fn idle() {
         let v = p.load(Ordering::Relaxed);
         t.add(sex_idle::State { hint: v as u32 & 0xFF, latency_us: (v >> 8) as u32, kind: (v >> 40) as u8 });
     }
-    let before = crate::apic::until_tick_us();
+    let (before, before_tsc) = crate::apic::enter_idle_timer();
     let limit = PROFILE_IDLE_LIMIT_US[PROFILE.load(Ordering::Relaxed) as usize % 3];
     let pick = if t.is_empty() { None } else { sex_idle::choose(&t, &IDLE_HISTORY[core].lock(), before, limit) };
     IDLE_USAGE[core][pick.map_or(0, |i| i + 1)].fetch_add(1, Ordering::Relaxed);
@@ -510,9 +510,14 @@ pub fn idle() {
             }
         }
     }
-    // The timer is periodic: a later reading above the earlier one means the tick came.
-    let after = crate::apic::until_tick_us();
-    let slept = if after > before { before + crate::apic::TICK_US.saturating_sub(after) } else { before - after };
+    let slept = match crate::apic::exit_idle_timer(before_tsc) {
+        Some(us) => us,
+        None => {
+            // The timer is periodic: a later reading above the earlier one means the tick came.
+            let after = crate::apic::until_tick_us();
+            if after > before { before + crate::apic::TICK_US.saturating_sub(after) } else { before - after }
+        }
+    };
     IDLE_HISTORY[core].lock().record(slept);
 }
 

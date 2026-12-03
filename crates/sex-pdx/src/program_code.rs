@@ -54,21 +54,49 @@ impl Scan {
     /// of the first refused instruction's 0x0F; it may be negative when it starts in
     /// the priming bytes.
     pub fn feed(&mut self, bytes: &[u8], primed: bool) -> Option<i64> {
+        const MASK0F: u64 = 0x0F0F_0F0F_0F0F_0F0F;
+        const LO: u64 = 0x0101_0101_0101_0101;
+        const HI: u64 = 0x8080_8080_8080_8080;
+        #[inline(always)]
+        fn has_0f(word: &[u8]) -> u64 {
+            let w = u64::from_le_bytes([
+                word[0], word[1], word[2], word[3],
+                word[4], word[5], word[6], word[7],
+            ]) ^ MASK0F;
+            w.wrapping_sub(LO) & !w & HI
+        }
         let mut i = 0;
         while i < bytes.len() {
             // Every refused instruction starts with 0x0F: words holding none, after
             // history holding none, are skipped whole (a launch scans megabytes).
             if self.history[0] != 0x0F && self.history[1] != 0x0F {
                 let from = i;
-                while let Some(word) = bytes.get(i..i + 8) {
-                    let w = u64::from_le_bytes([word[0], word[1], word[2], word[3], word[4], word[5], word[6], word[7]]) ^ 0x0F0F_0F0F_0F0F_0F0F;
-                    if w.wrapping_sub(0x0101_0101_0101_0101) & !w & 0x8080_8080_8080_8080 != 0 { break }
+                while i + 32 <= bytes.len() {
+                    let m = has_0f(&bytes[i..i + 8])
+                        | has_0f(&bytes[i + 8..i + 16])
+                        | has_0f(&bytes[i + 16..i + 24])
+                        | has_0f(&bytes[i + 24..i + 32]);
+                    if m != 0 { break; }
+                    i += 32;
+                }
+                while i + 8 <= bytes.len() {
+                    let m = has_0f(&bytes[i..i + 8]);
+                    if m != 0 {
+                        // First 0x0F in little-endian word: lowest set bit is at 8*k + 7.
+                        i += (m.trailing_zeros() >> 3) as usize;
+                        break;
+                    }
                     i += 8;
                 }
                 if i > from {
-                    self.history = [bytes[i - 2], bytes[i - 1]];
-                    self.seen += (i - from) as u64;
-                    if i == bytes.len() { break }
+                    let delta = i - from;
+                    self.history = if delta >= 2 {
+                        [bytes[i - 2], bytes[i - 1]]
+                    } else {
+                        [self.history[1], bytes[i - 1]]
+                    };
+                    self.seen += delta as u64;
+                    if i == bytes.len() { break; }
                 }
             }
             let b = bytes[i];
