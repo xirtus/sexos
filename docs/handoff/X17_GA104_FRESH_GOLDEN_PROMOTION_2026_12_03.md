@@ -63,9 +63,12 @@ parked epoch, and do not infer a unique Linux VAS root from client and handle
 matching alone. This diagnostic does not prove a compute fence, pixel output,
 HDMI, or same-boot crash recovery.
 
-After v179, a smaller C56F-only parked run should prove the fresh VAS is
-retained through channel allocation before attempting promotion. The current
-feature has no park boundary between successful channel allocation and
-promotion; stage and review that boundary separately. Serial output is
+After v179, the default-off `diagnostic-gr-golden-fresh-c56f` feature added
+at `1bf6e4c77` provides a smaller parked run. It retains the fresh VAS and
+backing through channel allocation, checks RM events and VT-d, and stops
+before promotion. Its terminal marker explicitly says `pdb=unverified`:
+the correlated ALLOC reply does not prove which instance or subcontext PDB
+the GPU selected. The full promotion feature still has no park boundary
+between successful channel allocation and promotion. Serial output is
 insufficient to reconstruct complete raw C56F, promotion reply, or C797
 allocation bodies.
