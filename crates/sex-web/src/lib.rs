@@ -35,10 +35,12 @@ pub mod mse;
 pub mod mse_buffer;
 pub mod page_pipeline;
 pub mod pku_tab_sandbox;
+pub mod pwa_manifest;
 pub mod reader;
 pub mod selftest;
 pub mod session;
 pub mod session_tabs;
+pub mod sxui_bridge;
 pub mod webauthn;
 pub mod webrtc;
 pub mod yt_compat;
@@ -103,6 +105,19 @@ pub use service_worker::{
     CachedResponse, FetchError, FetchOutcome, FetchSource, FetchStrategy, RouteRule,
     ServiceWorkerEngine, ServiceWorkerRegistration, ServiceWorkerRegistry, SwError, SwState,
     SwStats, DEFAULT_SW_CACHE_NAME,
+};
+pub use pwa_manifest::{
+    evaluate_installability, evaluate_installability_with_registry, extract_origin, is_in_scope,
+    is_secure_context, parse_css_color, resolve_scope, resolve_start_url, resolve_url,
+    select_best_icon, DisplayMode, DisplayOverride, IconPurpose, IconSize, InstallabilityIssue,
+    InstallabilityReport, ManifestError, ManifestIcon, ManifestShortcut, WebAppManifest,
+    MIN_INSTALLABLE_ICON_PX,
+};
+pub use sxui_bridge::{
+    contrasting_foreground, derive_pwa_app_id, BridgeError, CollarCapabilityProfile,
+    LauncherDesktopEntry, LauncherShortcut, NotificationPermission, PwaNotification,
+    PwaWindowDescriptor, SxuiAppBridge, SxuiChromeStyle, DEFAULT_MAX_NOTIFICATION_QUEUE,
+    DEFAULT_TITLEBAR_ACCENT_COLOR, DEFAULT_WINDOW_BACKGROUND_COLOR,
 };
 pub use chrome::{
     bookmark_hit_at, bookmark_pills, build_context_menu, chrome_height, context_menu_contains,
