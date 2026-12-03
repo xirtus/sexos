@@ -113,6 +113,7 @@ impl ScanoutPlan {
         -> Result<ScanoutPuts, Error> {
         use crate::display_notifier as notifier;
         const METHOD_BYTES: usize = 8;
+        let notified = sync.is_some();
         let notified_init;
         let notified_owner;
         let window_arm;
@@ -152,14 +153,19 @@ impl ScanoutPlan {
         let align_put = |bytes: usize| (bytes + 15) & !15;
         let init_bytes = init.len() * METHOD_BYTES;
         let core_init = align_put(init_bytes);
+        // The initial notified commit programs the output route and head
+        // timing before the separate window-owner UPDATE, as Nouveau does.
+        let head_bytes = if notified { (route.len() + self.core_setup.len()) * METHOD_BYTES } else { 0 };
+        let owner_start = core_init + head_bytes;
         let owner_bytes = owner.len() * METHOD_BYTES;
-        let owner_data_end = core_init + owner_bytes;
+        let owner_data_end = owner_start + owner_bytes;
         let owner_update = align_put(owner_data_end);
-        let route_end = owner_update + route.len() * METHOD_BYTES;
+        let route_start = if notified { core_init } else { owner_update };
+        let route_end = route_start + route.len() * METHOD_BYTES;
         let core_setup = route_end + self.core_setup.len() * METHOD_BYTES;
         let window_setup = self.window_setup.len() * METHOD_BYTES;
         let window_armed = window_setup + arm_window.len() * METHOD_BYTES;
-        let core_data_end = core_setup + update_core.len() * METHOD_BYTES;
+        let core_data_end = if notified { owner_update } else { core_setup } + update_core.len() * METHOD_BYTES;
         let window_data_end = window_armed + self.window_update.len() * METHOD_BYTES;
         let core_update = align_put(core_data_end);
         let window_update = align_put(window_data_end);
@@ -175,11 +181,11 @@ impl ScanoutPlan {
         };
         write(core, init);
         core[init_bytes..core_init].fill(0);
-        write(&mut core[core_init..], owner);
-        core[owner_data_end..owner_update].fill(0);
-        write(&mut core[owner_update..], route);
+        write(&mut core[route_start..], route);
         write(&mut core[route_end..], &self.core_setup);
-        write(&mut core[core_setup..], update_core);
+        write(&mut core[owner_start..], owner);
+        core[owner_data_end..owner_update].fill(0);
+        write(&mut core[if notified { owner_update } else { core_setup }..], update_core);
         core[core_data_end..core_update].fill(0);
         write(window, &self.window_setup);
         write(&mut window[window_setup..], arm_window);
