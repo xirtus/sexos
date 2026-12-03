@@ -329,6 +329,77 @@ class BudgetEvaluationAndMarkdownTests(unittest.TestCase):
         self.assertIn("term", cfg["binaries"])
         self.assertIn("pdf", cfg["binaries"])
 
+    def test_expanded_manifest_covers_flagship_apps_and_core_servers(self):
+        cfg = json.loads((ROOT / "docs/perf/binary_budgets.json").read_text())
+        self.assertEqual(cfg["schema_version"], 1)
+        binaries = cfg["binaries"]
+        valid_categories = set(cfg["categories"].keys())
+        self.assertEqual(valid_categories, {"kernel", "server", "app"})
+
+        # Validate every entry adheres to schema v1 constraints.
+        for name, spec in binaries.items():
+            self.assertIn(spec["category"], valid_categories, f"{name}: invalid category")
+            self.assertIsInstance(spec.get("paths"), list, f"{name}: paths must be a list")
+            self.assertGreater(len(spec["paths"]), 0, f"{name}: paths must be non-empty")
+            self.assertIsInstance(spec.get("max_total_bytes"), int, f"{name}: max_total_bytes must be int")
+            self.assertGreater(spec["max_total_bytes"], 0, f"{name}: max_total_bytes must be > 0")
+            self.assertTrue(spec.get("notes", "").strip(), f"{name}: notes must be non-empty")
+
+        required_core_servers = {
+            "sexdisplay",
+            "sexfiles",
+            "sexnet",
+            "sexinput",
+            "sexbell",
+            "sext",
+            "collar",
+            "silk-shell",
+            "silkbar",
+            "linen",
+            "sexdrive",
+            "sexacpi",
+            "sexusb",
+            "sexstore",
+        }
+        for srv in required_core_servers:
+            self.assertIn(srv, binaries, f"missing core server budget: {srv}")
+            self.assertEqual(binaries[srv]["category"], "server")
+
+        required_flagship_apps = {
+            "kaleidoscope",
+            "splicy",
+            "polyamour",
+            "moan",
+            "play",
+            "brootlite",
+            "tether",
+            "store",
+            "term",
+            "jot",
+            "files",
+            "settings",
+            "pdf",
+            "spreadeagle",
+        }
+        for app in required_flagship_apps:
+            self.assertIn(app, binaries, f"missing flagship app budget: {app}")
+            self.assertEqual(binaries[app]["category"], "app")
+
+        # Post-Wave-19 font-dedup flagship apps must cap .rodata well below the
+        # legacy ~8.75 MiB (9,172,552 B) static sex-font bundle size.
+        static_font_bundle_bytes = 9_172_552
+        for app in ("kaleidoscope", "splicy", "polyamour", "moan", "play", "brootlite", "tether", "store"):
+            rodata_cap = binaries[app].get("max_rodata_bytes")
+            self.assertIsInstance(rodata_cap, int, f"{app}: expected max_rodata_bytes cap")
+            self.assertGreater(rodata_cap, 0)
+            self.assertLess(rodata_cap, static_font_bundle_bytes)
+            self.assertLessEqual(rodata_cap, binaries[app]["max_total_bytes"])
+
+        # Smoke-check evaluate_budgets against the live manifest (empty measured set).
+        report = bsb.evaluate_budgets(cfg, {}, strict_missing=False)
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["summary"]["missing"], len(binaries))
+
 
 if __name__ == "__main__":
     unittest.main()
