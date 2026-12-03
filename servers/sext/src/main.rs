@@ -3,6 +3,8 @@
 #![no_main]
 mod allocator;
 mod pager;
+#[allow(dead_code)]
+mod policy;
 mod workspace;
 use pager::{Backend, CleanupOutcome, Mapping, Outcome, Pager, ReleaseOutcome, WaitOutcome};
 use sex_pdx::{pdx_listen_raw, pdx_try_listen_raw, serial_record, sys_yield};
@@ -100,8 +102,10 @@ pub extern "C" fn _start() -> ! {
                             value: release_reply(message.arg1, ERR_PAGING_DENIED) })
                     },
                 }
-            } else {
+            } else if policy::classify_fault_opcode(message.type_id) == policy::FaultOpcode::CapabilityNotice {
                 FaultNotice::decode(message.type_id, caller, args).ok().map(Work::Fault)
+            } else {
+                None
             };
             if let Some(work) = work {
                 if let Some(client) = pager.client_index(message.caller_pd) {

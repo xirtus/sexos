@@ -2,6 +2,7 @@
 #![no_main]
 extern crate alloc;
 mod paging_probe;
+mod dsp;
 mod sound;
 mod restricted;
 mod resample;
