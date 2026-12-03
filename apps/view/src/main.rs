@@ -19,6 +19,7 @@ extern crate alloc;
 mod canvas;
 mod studio;
 mod thumb;
+mod transforms;
 
 use alloc::vec::Vec;
 use gaze_core::apply_full_develop;
