@@ -36,13 +36,20 @@ def verify_kernel_elf(path):
     if entry < higher_half or phentsize < 56 or phnum == 0 or phoff + phentsize * phnum > len(data):
         raise ValueError("kernel ELF must have a higher-half entry and complete program headers")
     loads = 0
+    page_flags = {}
     for index in range(phnum):
         offset = phoff + index * phentsize
-        p_type, _flags, _file_offset, vaddr, _paddr, _file_size, mem_size, _align = struct.unpack_from("<IIQQQQQQ", data, offset)
+        p_type, flags, _file_offset, vaddr, _paddr, _file_size, mem_size, _align = struct.unpack_from("<IIQQQQQQ", data, offset)
         if p_type == 1:
             loads += 1
             if vaddr < higher_half or mem_size == 0:
                 raise ValueError("kernel ELF has a lower-half or empty load segment")
+            first_page = vaddr >> 12
+            last_page = (vaddr + mem_size - 1) >> 12
+            for page in range(first_page, last_page + 1):
+                previous = page_flags.setdefault(page, flags)
+                if previous != flags:
+                    raise ValueError("kernel ELF has load segments with different permissions sharing a page")
     if loads == 0:
         raise ValueError("kernel ELF has no load segments")
 

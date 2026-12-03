@@ -15,6 +15,11 @@ SECTIONS {
         *(.rodata .rodata.*)
     }
 
+    /* Keep an emitted GOT off the last read-only page. Limine rejects
+       PT_LOAD segments with different permissions sharing one page. */
+    . = ALIGN(4K);
+    .got : { *(.got .got.*) }
+
     .data : ALIGN(4K) {
         /* Limine 7.x request table must be in one RW segment — no page-permission splits */
         KEEP(*(.limine_requests_start))
