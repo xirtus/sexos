@@ -792,6 +792,14 @@ class ReceiptTests(unittest.TestCase):
         self.stop("inconsistent_receipt", log + terminal, 189)
         self.stop("incomplete_log", log.removesuffix(terminal + "\n"), 189)
 
+    def test_fresh_graphics_publication_conflicts_with_v190_allocation_only(self):
+        log = serial(190)
+        tag = "[nvidia.graphics.fresh_control]"
+        payload = "phase=control_published slot=0 entry=0x0000280000605000 push_bytes=40 put=1 shader_dispatches=0"
+        self.stop("inconsistent_receipt", log + tag + " " + payload, 190)
+        self.stop("incomplete_log", log + tag, 190)
+        self.stop("incomplete_log", log + tag + "\t" + payload, 190)
+
     def test_preflight_only_terminals_conflict_with_fresh_receipts_through_eof(self):
         tag = receipt.PREFLIGHT.rstrip()
         for version in (179, 189, 190):

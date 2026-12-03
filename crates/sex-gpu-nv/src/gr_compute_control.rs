@@ -253,14 +253,16 @@ mod tests {
                 0x2000,
             ]
         );
-        assert_eq!(read_word(&control.command, RING + 4), 10 << 10);
-        assert_eq!(read_word(&control.command, RING + 8), 0);
+        assert_eq!(control.ring_entry().to_le_bytes(), [0x00, 0x50, 0x60, 0x00, 0, 0x28, 0, 0]);
+        assert!(control.command.cpu[RING + 8..].iter().all(|&byte| byte == 0));
         assert_eq!(io.bell, Some((0xbb0090, 0x10020)));
         let ptr = control.command.cpu.as_mut_ptr();
         write_word(ptr, FENCE, GRAPHICS_TOKEN);
         assert_eq!(control.completed(&mut io), Ok(false));
         control.userd.simulate_coherent_get(1);
-        assert_eq!(control.completed(&mut io), Ok(true));
+        assert_eq!(control.sample(&mut io), Ok(GrControlSample {
+            gp_get: 1, gp_put: 1, fence: GRAPHICS_TOKEN, guard: CONTROL_FENCE_GUARD, completed: true,
+        }));
         write_word(ptr, FENCE, COMPUTE_TOKEN);
         assert!(control.completed(&mut io).is_err());
         write_word(ptr, FENCE, GRAPHICS_TOKEN);

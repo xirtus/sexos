@@ -521,11 +521,67 @@ fn probe_compute_child(
                     );
                     wait_child_quiet(session, bar0, &mut clock)
                         .unwrap_or_else(|error| stop(C797, "post_c797_quiet", error));
+                    #[cfg(not(feature = "diagnostic-graphics-gr-fresh-control"))]
                     log!(
                         "{} complete client={:#x} vas={:#x} channel={:#x} object={:#x} runlist={} chid={} chram_after={:#010x} c797=allocated quiet_ms={} backing=retained submission=none",
                         C797, object.client(), r535_vas::VAS_HANDLE, object.channel(),
                         object.object(), route.runlist, CHID, bar0.read(chram), vtd_guard::QUIET_MS
                     );
+                    #[cfg(feature = "diagnostic-graphics-gr-fresh-control")]
+                    {
+                        const CONTROL: &str = "[nvidia.graphics.fresh_control]";
+                        check_events(session, bar0, &mut clock)
+                            .unwrap_or_else(|error| stop(CONTROL, "pre_token_events", error));
+                        let (get, put) = owner.observe_fresh_graphics_userd(&reservation, &route, object)
+                            .unwrap_or_else(|error| stop(CONTROL, "pre_token_userd", error));
+                        let before = bar0.read(chram);
+                        log!(
+                            "{} phase=before client={:#x} channel={:#x} object={:#x} runlist={} chid={} chram={:#010x} gp_get={} gp_put={}",
+                            CONTROL, object.client(), object.channel(), object.object(), route.runlist,
+                            CHID, before, get, put
+                        );
+                        if (get, put) != (0, 0) || route.runlist >= 128
+                            || !sex_gpu_nv::fifo::gr_channel_ready(before)
+                                .unwrap_or_else(|error| stop(CONTROL, "pre_token_chram", error))
+                        {
+                            stop(CONTROL, "pre_token_state", Error::Gsp("fresh C797 requires an idle empty channel"));
+                        }
+                        let token = session.channel_work_submit_token(
+                            bar0, &mut clock, object.client(), object.channel()
+                        ).unwrap_or_else(|error| stop(CONTROL, "token_rpc", error));
+                        let (get, put) = owner.observe_fresh_graphics_userd(&reservation, &route, object)
+                            .unwrap_or_else(|error| stop(CONTROL, "post_token_userd", error));
+                        let after = bar0.read(chram);
+                        let pf_candidate = (route.runlist << 16) | u32::from(CHID);
+                        log!(
+                            "{} phase=token rm_token={:#010x} pf_candidate={:#010x} chram={:#010x} gp_get={} gp_put={}",
+                            CONTROL, token, pf_candidate, after, get, put
+                        );
+                        if token != 0 && token != pf_candidate {
+                            stop(CONTROL, "token_conflict", Error::Gsp("fresh C797 token differs from PF route"));
+                        }
+                        if (get, put) != (0, 0) || !sex_gpu_nv::fifo::gr_channel_ready(after)
+                            .unwrap_or_else(|error| stop(CONTROL, "post_token_chram", error))
+                        {
+                            stop(CONTROL, "post_token_state", Error::Gsp("fresh C797 state changed after token query"));
+                        }
+                        wait_child_quiet(session, bar0, &mut clock)
+                            .unwrap_or_else(|error| stop(CONTROL, "post_token_quiet", error));
+                        // SAFETY: the C797 receipt and token identify this same retained
+                        // fresh VAS and reservation. Every backing lease survives park.
+                        let control = unsafe { owner.submit_fresh_graphics_control(
+                            bar0, chip, &vas, &reservation, &route, object, token
+                        ) }.unwrap_or_else(|error| stop_control(CONTROL, "publication", error, false));
+                        let started = sex_pdx::get_ticks();
+                        log!(
+                            "{} phase=control_published slot=0 entry={:#018x} push_bytes={} put=1 shader_dispatches=0",
+                            CONTROL, control.ring_entry(), sex_gpu_nv::graphics_probe::PACKET_BYTES
+                        );
+                        wait_fresh_control(CONTROL, session, bar0, &mut clock, &control,
+                            started, chip, &route);
+                        log!("{} complete c797=allocated shader_dispatches=0 backing=retained submission=control_fenced", CONTROL);
+                        core::hint::black_box(&control);
+                    }
                 }
                 #[cfg(feature = "diagnostic-compute-gr-fresh-c7c0")]
                 {
@@ -678,43 +734,13 @@ fn probe_compute_child(
                                     "{} phase=control_published slot=0 entry={:#018x} push_bytes=32 put=1 shader_dispatches=0",
                                     CONTROL, control.ring_entry()
                                 );
-                                let mut quiet_since = None;
-                                loop {
-                                    check_events(session, bar0, &mut clock)
-                                        .unwrap_or_else(|error| stop_control(CONTROL, "control_events", error, true));
-                                    let sample = control.sample(bar0)
-                                        .unwrap_or_else(|error| stop_control(CONTROL, "control_fence", error, true));
-                                    let chram_sample = route.ga104_channel_state(bar0, chip, CHID)
-                                        .unwrap_or_else(|error| stop_control(CONTROL, "control_chram", error, true));
-                                    let idle = sex_gpu_nv::fifo::gr_channel_ready(chram_sample)
-                                        .unwrap_or_else(|error| stop_control(CONTROL, "control_chram", error, true));
-                                    let now = sex_pdx::get_ticks();
-                                    if now.wrapping_sub(started) >= 1_000 {
-                                        stop_control(CONTROL, "control_wait",
-                                            Error::Gsp("fresh C7C0 control completion timeout"), true);
-                                    }
-                                    if sample.completed && idle {
-                                        let since = *quiet_since.get_or_insert(now);
-                                        if now.wrapping_sub(since) >= vtd_guard::QUIET_MS {
-                                            log!(
-                                                "{} phase=control_fenced get={} put={} fence={:#x} guard={:#x} chram={:#010x} quiet_ms={}",
-                                                CONTROL, sample.gp_get, sample.gp_put,
-                                                sample.fence, sample.guard, chram_sample,
-                                                vtd_guard::QUIET_MS
-                                            );
-                                            log!(
-                                                "{} complete c7c0=allocated shader_dispatches=0 backing=retained submission=control_fenced",
-                                                CONTROL
-                                            );
-                                            core::hint::black_box(&control);
-                                            break;
-                                        }
-                                    } else {
-                                        quiet_since = None;
-                                    }
-                                    clock.pause()
-                                        .unwrap_or_else(|error| stop_control(CONTROL, "control_wait", error, true));
-                                }
+                                wait_fresh_control(CONTROL, session, bar0, &mut clock, &control,
+                                    started, chip, &route);
+                                log!(
+                                    "{} complete c7c0=allocated shader_dispatches=0 backing=retained submission=control_fenced",
+                                    CONTROL
+                                );
+                                core::hint::black_box(&control);
                             }
                         }
                     }
@@ -893,7 +919,53 @@ fn stop(label: &str, phase: &str, error: Error) -> ! {
 }
 
 
-#[cfg(feature = "diagnostic-compute-gr-fresh-control")]
+#[cfg(any(
+    feature = "diagnostic-compute-gr-fresh-control",
+    feature = "diagnostic-graphics-gr-fresh-control",
+))]
+#[allow(clippy::too_many_arguments)]
+fn wait_fresh_control(
+    label: &str, session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    clock: &mut super::vtd_guard::GuardClock, control: &sex_gpu_nv::gr_compute_control::GrControl<'_>,
+    started: u64, chip: Chip, route: &GrRoute,
+) {
+    use super::{compute_child::CHID, vtd_guard::{check_events, QUIET_MS}};
+
+    let mut quiet_since = None;
+    loop {
+        check_events(session, bar0, clock)
+            .unwrap_or_else(|error| stop_control(label, "control_events", error, true));
+        let sample = control.sample(bar0)
+            .unwrap_or_else(|error| stop_control(label, "control_fence", error, true));
+        let chram = route.ga104_channel_state(bar0, chip, CHID)
+            .unwrap_or_else(|error| stop_control(label, "control_chram", error, true));
+        let idle = sex_gpu_nv::fifo::gr_channel_ready(chram)
+            .unwrap_or_else(|error| stop_control(label, "control_chram", error, true));
+        let now = sex_pdx::get_ticks();
+        if now.wrapping_sub(started) >= 1_000 {
+            stop_control(label, "control_wait", Error::Gsp("fresh GR control completion timeout"), true);
+        }
+        if sample.completed && idle {
+            let since = *quiet_since.get_or_insert(now);
+            if now.wrapping_sub(since) >= QUIET_MS {
+                log!(
+                    "{} phase=control_fenced get={} put={} fence={:#x} guard={:#x} chram={:#010x} quiet_ms={}",
+                    label, sample.gp_get, sample.gp_put, sample.fence, sample.guard, chram, QUIET_MS
+                );
+                return;
+            }
+        } else {
+            quiet_since = None;
+        }
+        clock.pause()
+            .unwrap_or_else(|error| stop_control(label, "control_wait", error, true));
+    }
+}
+
+#[cfg(any(
+    feature = "diagnostic-compute-gr-fresh-control",
+    feature = "diagnostic-graphics-gr-fresh-control",
+))]
 fn stop_control(label: &str, phase: &str, error: Error, published: bool) -> ! {
     let submission = if published { "control_published" } else { "uncertain" };
     log!("{} phase=control_error reason={:?}", label, error);
