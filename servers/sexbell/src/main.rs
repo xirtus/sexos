@@ -11,6 +11,8 @@ mod convolver;
 mod compressor_bus;
 #[allow(dead_code)]
 mod routing;
+#[allow(dead_code)]
+mod audio_pipeline;
 mod sound;
 mod restricted;
 mod resample;
