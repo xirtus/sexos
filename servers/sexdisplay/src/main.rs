@@ -171,6 +171,12 @@ mod color_temp;
 #[allow(dead_code)]
 mod a11y_filter;
 #[allow(dead_code)]
+mod hdr_gamut;
+#[allow(dead_code)]
+mod subpixel_text;
+#[allow(dead_code)]
+mod vrr_pacer;
+#[allow(dead_code)]
 mod monitors;
 #[allow(dead_code)]
 mod capture;
