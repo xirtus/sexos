@@ -85,8 +85,8 @@ run sudo chroot "$root" /bin/sh -ec '
         base-devel meson ninja pkg-config python3 python3-Mako python3-yaml \
         bison flex rust rust-bindgen cbindgen clang libdrm-devel \
         libpciaccess-devel eudev-libudev-devel zlib-devel libzstd-devel \
-        expat-devel glslang-devel SPIRV-Tools-devel vulkan-headers \
-        vulkan-loader-devel libelf-devel file
+        expat-devel glslang-devel SPIRV-Tools-devel Vulkan-Headers \
+        vulkan-loader-devel elfutils-devel file
     cc --version | head -n 1
     rustc --version
     meson --version
