@@ -65,6 +65,7 @@ pub mod gr_child_dma;
 pub mod gr_golden;
 pub mod gr_vm;
 pub mod graphics_probe;
+pub mod graphics_offscreen;
 pub mod head_state;
 pub mod hdmi;
 pub mod hdmi_diagnostic;
