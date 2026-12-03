@@ -56,6 +56,10 @@ pub mod quick_settings;
 pub mod shell_router;
 #[path = "semantic_spotlight.rs"]
 pub mod semantic_spotlight;
+#[path = "oobe_wizard.rs"]
+pub mod oobe_wizard;
+#[path = "x9_continuity.rs"]
+pub mod x9_continuity;
 
 #[cfg(not(test))]
 use crate::{
@@ -77,6 +81,11 @@ pub use monitor_workspaces::{
     MonitorWorkspaceManager, ReconnectReport, WindowId, WorkspaceBinding, WorkspaceId,
 };
 pub use notifications::{DndMode, NotificationCenter, Urgency};
+pub use oobe_wizard::{
+    AutoFallbackOutcome, BootMenuError, BootSlot, BootSlotId, CollarTrustProfile, HotswapBootMenu,
+    HotswapBootSummary, OobeConfig, OobeStep, OobeSummary, OobeValidationError, OobeWizard,
+    RebootAction, SlotHealth, TatamiImportSource, WallpaperAccent,
+};
 pub use overview::{OverviewAction, OverviewConfig, OverviewKey, OverviewLayout, OverviewWindow, SpaceInfo};
 pub use quick_settings::{
     AudioOutputDevice, AudioOutputKind, PowerProfile, QuickSettingsCenter, QuickSlider, QuickTile,
@@ -98,6 +107,10 @@ pub use spaces_mgr::{SpaceError, SpacesManager};
 pub use switcher::{SwitcherAction, SwitcherWindow, WindowSwitcher};
 pub use window_rules::{
     MatchPattern, MatchSpec, PlacementMode, RuleAction, RuleEngine, WindowActions, WindowRule,
+};
+pub use x9_continuity::{
+    ClipboardOffer, ContinuityError, ContinuityLimits, ContinuitySummary, DragCancelReason,
+    DragHandoffState, OfferStatus, ScreenEdge, X9ContinuityBridge, X9DeviceClass, X9Peer,
 };
 
 /// High-level desktop keyboard chords routed by `DesktopHub::dispatch_desktop_chord`.
@@ -246,6 +259,9 @@ pub struct DesktopHub {
     pub command_palette: CommandPalette,
     pub quick_settings: QuickSettingsCenter,
     pub spotlight: SemanticSpotlight,
+    pub oobe: OobeWizard,
+    pub boot_menu: HotswapBootMenu,
+    pub continuity: X9ContinuityBridge,
     clipboard_overlay_open: bool,
     work_area: scratchpad::Rect,
     screen_rect: session_restore::Rect,
@@ -278,6 +294,9 @@ impl DesktopHub {
             command_palette: CommandPalette::new(),
             quick_settings: QuickSettingsCenter::new(),
             spotlight: SemanticSpotlight::new(),
+            oobe: OobeWizard::new(),
+            boot_menu: HotswapBootMenu::default(),
+            continuity: X9ContinuityBridge::new(),
             clipboard_overlay_open: false,
             work_area: scratchpad::Rect::new(0, 0, w, h),
             screen_rect: session_restore::Rect::new(0, 0, w, h),
@@ -349,6 +368,24 @@ impl DesktopHub {
     #[inline]
     pub fn screen_rect(&self) -> session_restore::Rect {
         self.screen_rect
+    }
+
+    /// Compact summary of the 60-second First-Boot Onboarding Wizard (`OobeWizard`).
+    #[inline]
+    pub fn oobe_summary(&self) -> OobeSummary {
+        self.oobe.summary()
+    }
+
+    /// Compact summary of the graphical A/B `hotswap` rollback boot menu (`HotswapBootMenu`).
+    #[inline]
+    pub fn hotswap_boot_summary(&self) -> HotswapBootSummary {
+        self.boot_menu.summary()
+    }
+
+    /// Compact summary of the X9 Continuity clipboard and drag-and-drop bridge (`X9ContinuityBridge`).
+    #[inline]
+    pub fn continuity_summary(&self) -> ContinuitySummary {
+        self.continuity.summary()
     }
 
     /// Update viewport dimensions (e.g. after monitor hotplug/resolution change).
@@ -815,6 +852,7 @@ impl DesktopHub {
     pub fn tick(&mut self, now_ms: u64) -> LockPhase {
         let _ = self.notifications.tick(now_ms);
         let _ = self.clipboard.expire(now_ms);
+        let _ = self.continuity.expire_offers(now_ms);
         let was_locked = self.lock.is_locked();
         let phase = self.lock.tick(now_ms);
         if !was_locked && self.lock.is_locked() {
@@ -1397,5 +1435,52 @@ mod tests {
             HubAction::QuickSettings { open: false }
         );
         assert!(!hub.quick_settings.is_open());
+    }
+
+    #[test]
+    fn desktop_hub_oobe_hotswap_and_x9_continuity_summaries() {
+        let mut hub = DesktopHub::new(1920, 1080, 1_000);
+
+        // OOBE starts at Welcome with 60 seconds remaining.
+        let oobe0 = hub.oobe_summary();
+        assert_eq!(oobe0.step, OobeStep::Welcome);
+        assert_eq!(oobe0.estimated_seconds_remaining, 60);
+        assert!(!oobe0.completed);
+        hub.oobe.next_step().unwrap();
+        assert_eq!(hub.oobe_summary().step, OobeStep::LanguageKeymap);
+        assert_eq!(hub.oobe_summary().estimated_seconds_remaining, 55);
+
+        // Hotswap boot menu summary reflects rollback selection.
+        let boot0 = hub.hotswap_boot_summary();
+        assert_eq!(boot0.active_slot, BootSlotId::SlotA);
+        assert_eq!(boot0.selected_slot, BootSlotId::SlotA);
+        assert!(!boot0.pending_reboot_confirmation);
+        hub.boot_menu.select_rollback(Some("Verify rollback")).unwrap();
+        let boot1 = hub.hotswap_boot_summary();
+        assert_eq!(boot1.selected_slot, BootSlotId::SlotB);
+        assert!(boot1.pending_reboot_confirmation);
+
+        // X9 Continuity summary reflects peers, pending offers, and tick() TTL expiration.
+        hub.continuity
+            .register_peer(X9Peer::new(
+                7,
+                "SilkPad",
+                X9DeviceClass::Tablet,
+                Some(ScreenEdge::Right),
+                true,
+                1_000,
+            ))
+            .unwrap();
+        hub.continuity
+            .offer_clipboard(7, "text/plain", 42, Some(2_000), 1_000)
+            .unwrap();
+        let c1 = hub.continuity_summary();
+        assert_eq!(c1.trusted_peers, 1);
+        assert_eq!(c1.pending_clipboard_offers, 1);
+        assert_eq!(c1.drag_state_label, "Idle");
+
+        // Advancing hub.tick() past TTL expires the pending clipboard offer.
+        let _ = hub.tick(3_500);
+        assert_eq!(hub.continuity_summary().pending_clipboard_offers, 0);
     }
 }
