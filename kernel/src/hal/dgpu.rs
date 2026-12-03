@@ -405,6 +405,23 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
                             "[gpu.recovery.bar0] boot0={:#010x} wpr2_lo={:#010x} wpr2_hi={:#010x} riscv_cpuctl={:#010x} flush_low={:#010x} flush_high={:#010x} reset_verified=0 quarantine_changed=0",
                             s.boot0, s.wpr2_lo, s.wpr2_hi, s.gsp_riscv_cpuctl, s.flush_low, s.flush_high,
                         );
+                        #[cfg(feature = "diagnostic-gpu-elf-swap")]
+                        match crate::gpu_crash_ticket_adapter::observe_after_wake(
+                            o.cold_generation, o.cold, o.saved.len(), s,
+                        ) {
+                            Ok((nonce, epoch)) => {
+                                serial_println!(
+                                    "[gpu.recovery.ticket] nonce={} old_epoch={} issued=1 staging=blocked flr=0 pool_reusable=0",
+                                    nonce, epoch,
+                                );
+                            }
+                            Err(reason) => {
+                                serial_println!(
+                                    "[gpu.recovery.ticket] issued=0 reason={} staging=blocked flr=0 pool_reusable=0",
+                                    reason,
+                                );
+                            }
+                        }
                     }
                     Err(reason) => {
                         serial_println!(

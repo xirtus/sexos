@@ -91,6 +91,15 @@ pub(crate) struct RecoveryLedger {
     active_nonce: Option<u64>,
 }
 
+impl RecoveryLedger {
+    pub(crate) const fn new() -> Self {
+        Self {
+            highest_issued_nonce: 0,
+            active_nonce: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StagingFacts {
     pub owner_pd: u32,
