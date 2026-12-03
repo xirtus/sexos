@@ -12,7 +12,7 @@
 //! BOOT builds every table and the lending window's page tables before the
 //! capability graph is sealed; at runtime lending only fills prepared leaves.
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use sex_iommu::amdvi;
 use sex_iommu::dmar::Dmar;
 use sex_iommu::ivrs::Ivrs;
@@ -680,13 +680,17 @@ pub fn init_boot() {
         vendor.name(), state.units.len(), enabled, state.domains.len(), state.devices.len(), state.levels, state.frames.coherent as u8,
         state.frames.next, state.frames.count, abi::SYS_DMA);
     *STATE.lock() = Some(state);
-    if enabled > 0 { crate::iommu_selftest::run(); }
+    if enabled > 0 { ACTIVE.store(true, Ordering::Release); crate::iommu_selftest::run(); }
 }
 
 use crate::{boot_cmdline, boot_option};
 
+/// Set once in `init` when at least one IOMMU unit is enabled; lets idle ticks skip `poll`.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
 /// From the timer with IF masked: log and attribute faults, rate-limited.
 pub fn poll() {
+    if !ACTIVE.load(Ordering::Relaxed) { return; }
     if TICKS.fetch_add(1, Ordering::Relaxed) % 16 != 0 { return; }
     let Some(mut guard) = STATE.try_lock() else { return };
     let Some(state) = guard.as_mut() else { return };

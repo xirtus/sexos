@@ -281,7 +281,10 @@ fn message(regs: &SyscallRegs) -> Result<[u64; 4], u64> {
 /// A server is handed a caller's message: a reply capability for a call, and the
 /// words as its result.
 fn hand_over(server: TaskId, sender: &Sender, words: [u64; 4], handoff: bool) {
-    if let Some(cap) = ReplyCap::for_sender(sender) { let _ = ipc(server).reply.install(cap); }
+    if let Some(cap) = ReplyCap::for_sender(sender) {
+        let _ = ipc(server).reply.install(cap);
+        crate::scheduler::donate_deadline_from(sender.task as *mut Task, server as *mut Task);
+    }
     complete(server, [0, sender.badge, words[0], words[1], words[2], words[3]], handoff);
 }
 
@@ -304,7 +307,7 @@ unsafe fn send(regs: &mut SyscallRegs, slot: u32, kind: CallKind) -> u64 {
 fn reply(regs: &SyscallRegs, me: TaskId) -> u64 {
     let Ok(words) = message(regs) else { return E_BADMSG };
     match ipc(me).reply.take(&OBJECTS) {
-        Ok(cap) => { crate::scheduler::pair::note_answer(cap.caller as *mut Task); complete(cap.caller, [0, 0, words[0], words[1], words[2], words[3]], true); 0 }
+        Ok(cap) => { crate::scheduler::clear_donated_deadline(); crate::scheduler::pair::note_answer(cap.caller as *mut Task); complete(cap.caller, [0, 0, words[0], words[1], words[2], words[3]], true); 0 }
         Err(_) => E_GONE,
     }
 }
@@ -314,14 +317,16 @@ unsafe fn recv(regs: &mut SyscallRegs, slot: u32, me: TaskId) -> u64 {
     let state = ipc(me);
     if state.ready.swap(false, Ordering::AcqRel) { return finish(regs, state); }
     // A held call nobody answered: its caller hears E_GONE rather than waiting forever.
-    if let Ok(cap) = state.reply.take(&OBJECTS) { complete(cap.caller, [E_GONE, 0, 0, 0, 0, 0], false); }
+    if let Ok(cap) = state.reply.take(&OBJECTS) { crate::scheduler::clear_donated_deadline(); complete(cap.caller, [E_GONE, 0, 0, 0, 0, 0], false); }
     loop {
         match ENDPOINTS[entry].recv(me) {
             RecvOutcome::Message(s) if !OBJECTS.caller_live(pd_of(s.task), s.generation) => continue,
             RecvOutcome::Message(s) => {
                 let w = ipc(s.task).outbox.each_ref().map(|w| w.load(Ordering::Relaxed));
-                if let Some(cap) = ReplyCap::for_sender(&s) { let _ = state.reply.install(cap); }
-                else { complete(s.task, [0; 6], false); }
+                if let Some(cap) = ReplyCap::for_sender(&s) {
+                    let _ = state.reply.install(cap);
+                    crate::scheduler::donate_deadline_from(s.task as *mut Task, me as *mut Task);
+                } else { complete(s.task, [0; 6], false); }
                 regs.rdi = s.badge; regs.rsi = w[0]; regs.rdx = w[1]; regs.r10 = w[2]; regs.r8 = w[3];
                 return 0;
             }
