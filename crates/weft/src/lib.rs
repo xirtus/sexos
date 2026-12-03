@@ -31,6 +31,8 @@ pub mod command_bar;
 #[forbid(unsafe_code)]
 pub mod design_tokens;
 pub mod dnd;
+#[forbid(unsafe_code)]
+pub mod dnd_overlay;
 mod draw;
 pub mod edit;
 mod events;
@@ -43,6 +45,8 @@ pub mod input;
 #[forbid(unsafe_code)]
 pub mod layout_cache;
 pub mod menu;
+#[forbid(unsafe_code)]
+pub mod motion_presets;
 pub mod nav_chrome;
 mod overlays;
 pub mod paint;
@@ -84,6 +88,17 @@ pub use design_tokens::{
 pub use dnd::{
     DragOutcome, DragPayload, DragSession, DragState, DropTarget, QuickOpen, QuickOpenAction,
     QuickOpenItem, QuickOpenKind, QuickOpenMatch, DRAG_THRESHOLD_PX,
+};
+pub use dnd_overlay::{
+    compute_auto_scroll, AutoScrollConfig, AutoScrollDelta, AutoScrollEdges, DndOverlay,
+    DndOverlayEvent, DndOverlayState, DropEffect, DropZone, GhostCardLayout, HighlightRing,
+    LiquidGlassStyle,
+};
+pub use motion_presets::{
+    substep_240hz, MotionPolicy, SheetEvent, SheetLayout, SheetPresenter, SheetState, SpringSpec,
+    ToastAnchor, ToastEvent, ToastEventKind, ToastLifecycle, ToastSlotLayout, ToastStack,
+    TransitionPhase, WindowPose, WindowTransition, WindowTransitionKind, FRAME_DT_MS,
+    FRAME_DT_SECS, MOTION_HZ,
 };
 pub use focus_ring::{FocusDirection, FocusNode, FocusRingController, FocusTrapScope};
 pub use geom::{Point, Rect};
