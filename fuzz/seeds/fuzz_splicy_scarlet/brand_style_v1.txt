@@ -1,0 +1,27 @@
+SPLICY_BRAND_STYLE v1
+name=Scarlet Editorial
+version=1
+palette.primary=#EB2D4EFF
+palette.secondary=#181C26FF
+palette.accent=#FFCC33FF
+palette.background=#0E1016DC
+palette.text=#F8F9FCFF
+font.family=Inter
+font.weight=700
+font.italic=false
+transition.kind=cross_dissolve
+transition.duration_ms=250
+captions.position=bottom
+captions.font_size_px=48
+captions.highlight_active_word=true
+captions.highlight_color=#FFCC33FF
+captions.box_opacity_pct=75
+captions.max_chars_per_line=36
+grade.exposure_ev=00000000
+grade.contrast=3F800000
+grade.saturation=3F800000
+grade.temperature=00000000
+grade.lift=00000000,00000000,00000000
+grade.gamma=3F800000,3F800000,3F800000
+grade.gain=3F800000,3F800000,3F800000
+stinger=whoosh_01|on_cut|C0C00000

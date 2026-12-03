@@ -66,6 +66,8 @@ sex-net = { path = "../crates/sex-net" }
 spindle-shell = { path = "../crates/spindle-shell" }
 sex-web = { path = "../crates/sex-web" }
 splicy = { path = "../apps/splicy", default-features = false }
+polyamour = { path = "../apps/polyamour" }
+sex-gl = { path = "../crates/sex-gl" }
 weft = { path = "../crates/weft" }
 
 [[bin]]
@@ -371,6 +373,18 @@ doc = false
 [[bin]]
 name = "fuzz_web_pipeline"
 path = "fuzz_targets/fuzz_web_pipeline.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_splicy_scarlet"
+path = "fuzz_targets/fuzz_splicy_scarlet.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_gltf_pbr"
+path = "fuzz_targets/fuzz_gltf_pbr.rs"
 test = false
 doc = false
 
