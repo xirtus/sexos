@@ -27,6 +27,7 @@ pub mod scrub;
 pub mod search_index;
 pub mod trash;
 pub mod ipc_v2;
+pub mod x9_vfs;
 mod organize;
 mod config_store;
 mod password_store;
