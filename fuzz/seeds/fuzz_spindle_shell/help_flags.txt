@@ -1,0 +1,8 @@
+Usage: rg [OPTIONS] PATTERN [PATH...]
+
+Options:
+  -i, --ignore-case       Case insensitive search
+  -n, --line-number       Show line numbers
+  -C, --context=<NUM>     Show NUM lines before and after each match
+  --max-depth <NUM>       Descend at most NUM directories
+  -h, --help              Print help

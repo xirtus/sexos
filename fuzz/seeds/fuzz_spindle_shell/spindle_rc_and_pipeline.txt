@@ -1,0 +1,8 @@
+# Spindle rc startup config
+alias ll = ls -l
+abbr gs = git status
+let limit = 10mb
+export EDITOR = quil
+set edit-mode = vi
+set transient-prompt = true
+ls | where size > $limit | sort-by name | first 5
