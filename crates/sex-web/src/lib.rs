@@ -22,7 +22,9 @@ pub mod blocker;
 pub mod cache;
 pub mod canvas;
 pub mod chrome;
+pub mod downloads;
 pub mod find_in_page;
+pub mod reader_mode;
 pub mod smooth_scroll;
 pub mod svg;
 pub mod tab_suspend;
@@ -34,9 +36,16 @@ pub use blocker::{
     extract_host, fnv1a_domain, fnv1a_lower_bytes, BlockDecision, BlockStats, DomainBlocker,
     DEFAULT_TRACKER_RULES,
 };
+pub use downloads::{
+    sanitize_filename, DigestStatus, DownloadError, DownloadId, DownloadItem, DownloadManager,
+    DownloadState, ExpectedDigest, Fnv1a64Hasher, Sha256Hasher,
+};
 pub use find_in_page::{
     paint_find_highlights, FindMatch, FindState, ACTIVE_MATCH_BORDER, ACTIVE_MATCH_COLOR,
     MATCH_HIGHLIGHT_COLOR,
+};
+pub use reader_mode::{
+    extract_reader_article, extract_reader_article_from_dom, ReaderArticle, ReaderBlock,
 };
 pub use smooth_scroll::{SmoothScroll, SmoothScrollConfig};
 pub use tab_suspend::{
