@@ -140,9 +140,9 @@ pub fn frost_pixel(blurred: u32, p: &Params) -> u32 {
     mix256(q, p.tint, good)
 }
 
-/// One box pass of radius `r` over a line, the ends repeated past the edges.
+/// Scalar reference box pass of radius `r` over a line, the ends repeated past the edges.
 /// Each channel is the rounded mean of the 2r+1 pixels around it.
-pub fn box_line(src: &[u32], dst: &mut [u32], r: usize) {
+pub fn box_line_scalar(src: &[u32], dst: &mut [u32], r: usize) {
     let n = src.len().min(dst.len());
     if n == 0 { return; }
     let d = 2 * r as u32 + 1;
@@ -159,6 +159,241 @@ pub fn box_line(src: &[u32], dst: &mut [u32], r: usize) {
         sg = sg + ((inn >> 8) & 0xFF) - ((out >> 8) & 0xFF);
         sb = sb + (inn & 0xFF) - (out & 0xFF);
     }
+}
+
+/// Exact 24-bit fixed-point reciprocal for `d = 2*r + 1` (`1 <= r <= 127`):
+/// `((s + d/2) as u64 * recip) >> 24 == (s + d/2) / d` for all `s <= 255 * d`.
+#[inline(always)]
+const fn box_recip24(d: u32) -> u32 {
+    (((1u64 << 24) + d as u64 - 1) / d as u64) as u32
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn box_line_sse2(src: &[u32], dst: &mut [u32], r: usize) {
+    use core::arch::x86_64::*;
+    let n = src.len().min(dst.len());
+    if n == 0 { return; }
+    if r == 0 {
+        dst[..n].copy_from_slice(&src[..n]);
+        return;
+    }
+    // For r <= 127 (d <= 255), max channel sum is 255 * 255 = 65025, which fits
+    // in unsigned 16-bit lanes [B, G, R, 0] of an XMM register.
+    let d = 2 * r as u32 + 1;
+    let half16 = _mm_set1_epi16((d / 2) as i16);
+    let recip24 = box_recip24(d) as u64;
+    let recip16 = (((1u32 << 16) + d - 1) / d) as i16;
+    let v_recip16 = _mm_set1_epi16(recip16);
+    let use_mulhi16 = d <= 15; // Bit-exact for d^2 < 256 (includes scale-1 RADIUS=6, d=13).
+    let zero = _mm_setzero_si128();
+    let sptr = src.as_ptr();
+    let dptr = dst.as_mut_ptr();
+
+    macro_rules! unpack_px16 {
+        ($c:expr) => {{
+            let v = _mm_cvtsi32_si128(($c) as i32);
+            _mm_unpacklo_epi8(v, zero)
+        }};
+    }
+
+    macro_rules! div_pack16 {
+        ($sum:expr) => {{
+            let s = _mm_add_epi16($sum, half16);
+            if use_mulhi16 {
+                let q = _mm_mulhi_epu16(s, v_recip16);
+                let packed = _mm_packus_epi16(q, zero);
+                (_mm_cvtsi128_si32(packed) as u32) & 0x00FF_FFFF
+            } else {
+                let lo = _mm_cvtsi128_si64(s) as u64;
+                let b_val = (((lo & 0xFFFF) * recip24) >> 24) as u32;
+                let g_val = ((((lo >> 16) & 0xFFFF) * recip24) >> 24) as u32;
+                let r_val = ((((lo >> 32) & 0xFFFF) * recip24) >> 24) as u32;
+                (r_val << 16) | (g_val << 8) | b_val
+            }
+        }};
+    }
+
+    let first_px = *sptr;
+    let last_px = *sptr.add(n - 1);
+    let v_first = unpack_px16!(first_px);
+    let v_last = unpack_px16!(last_px);
+
+    // Initial window: (r + 1) copies of src[0] plus src[1..=r] clamped.
+    let init_k = (r + 1) as u32;
+    let mut sum = _mm_setr_epi16(
+        ((first_px & 0xFF) * init_k) as i16,
+        (((first_px >> 8) & 0xFF) * init_k) as i16,
+        (((first_px >> 16) & 0xFF) * init_k) as i16,
+        0, 0, 0, 0, 0,
+    );
+    for i in 1..=r {
+        let px = *sptr.add(i.min(n - 1));
+        sum = _mm_add_epi16(sum, unpack_px16!(px));
+    }
+
+    let left_end = r.min(n);
+    let mid_end = n.saturating_sub(r + 1).max(left_end);
+
+    // Phase 1: left edge (out is always src[0])
+    for x in 0..left_end {
+        *dptr.add(x) = div_pack16!(sum);
+        let inn = *sptr.add((x + r + 1).min(n - 1));
+        sum = _mm_sub_epi16(_mm_add_epi16(sum, unpack_px16!(inn)), v_first);
+    }
+    // Phase 2: interior (no bounds checks or clamps).
+    // On `x86_64-sex.json` (`+soft-float`), use explicit SSE2 inline asm for the
+    // hot interior loop when `use_mulhi16` holds (scale-1 RADIUS=6, d=13) so
+    // hardware `punpcklbw`/`paddw`/`psubw`/`pmulhuw`/`packuswb` are emitted.
+    if use_mulhi16 && mid_end > left_end {
+        let mut cur_sum = _mm_cvtsi128_si64(sum) as u64;
+        let half_w = (d / 2) as u32;
+        let half_packed: u32 = half_w | (half_w << 16);
+        let rec_w = (recip16 as u16) as u32;
+        let rec_packed: u32 = rec_w | (rec_w << 16);
+        let mut x = left_end;
+        let count = mid_end - left_end;
+        let dst_p = dptr.add(x);
+        let in_p = sptr.add(x + r + 1);
+        let out_p = sptr.add(x - r);
+        core::arch::asm!(
+            "pxor xmm7, xmm7",
+            "movq xmm0, {sumq}",
+            "movd xmm5, {hp:e}",
+            "pshufd xmm5, xmm5, 0",
+            "movd xmm6, {rp:e}",
+            "pshufd xmm6, xmm6, 0",
+            "2:",
+            "movdqa xmm1, xmm0",
+            "paddw xmm1, xmm5",
+            "pmulhuw xmm1, xmm6",
+            "packuswb xmm1, xmm7",
+            "movd {px:e}, xmm1",
+            "and {px:e}, 0x00FFFFFF",
+            "mov dword ptr [{dp}], {px:e}",
+            "movd xmm2, dword ptr [{ip}]",
+            "punpcklbw xmm2, xmm7",
+            "movd xmm3, dword ptr [{op}]",
+            "punpcklbw xmm3, xmm7",
+            "paddw xmm0, xmm2",
+            "psubw xmm0, xmm3",
+            "add {dp}, 4",
+            "add {ip}, 4",
+            "add {op}, 4",
+            "dec {cnt}",
+            "jnz 2b",
+            "movq {sumq}, xmm0",
+            sumq = inout(reg) cur_sum,
+            hp = in(reg) half_packed,
+            rp = in(reg) rec_packed,
+            dp = inout(reg) dst_p => _,
+            ip = inout(reg) in_p => _,
+            op = inout(reg) out_p => _,
+            cnt = inout(reg) count => _,
+            px = out(reg) _,
+        );
+        sum = _mm_cvtsi64_si128(cur_sum as i64);
+        let _ = &mut x;
+    } else {
+        for x in left_end..mid_end {
+            *dptr.add(x) = div_pack16!(sum);
+            let inn = *sptr.add(x + r + 1);
+            let out = *sptr.add(x - r);
+            sum = _mm_sub_epi16(_mm_add_epi16(sum, unpack_px16!(inn)), unpack_px16!(out));
+        }
+    }
+    // Phase 3: right edge (inn is always src[n - 1])
+    for x in mid_end..n {
+        *dptr.add(x) = div_pack16!(sum);
+        let out = if x >= r { unpack_px16!(*sptr.add(x - r)) } else { v_first };
+        sum = _mm_sub_epi16(_mm_add_epi16(sum, v_last), out);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn box_line_neon(src: &[u32], dst: &mut [u32], r: usize) {
+    use core::arch::aarch64::*;
+    let n = src.len().min(dst.len());
+    if n == 0 { return; }
+    if r == 0 {
+        dst[..n].copy_from_slice(&src[..n]);
+        return;
+    }
+    let d = 2 * r as u32 + 1;
+    let half = vdupq_n_u32(d / 2);
+    let recip = vdup_n_u32(box_recip24(d));
+    let sptr = src.as_ptr();
+    let dptr = dst.as_mut_ptr();
+
+    #[inline(always)]
+    unsafe fn unpack_px(c: u32) -> uint32x4_t {
+        let v = vreinterpret_u8_u32(vdup_n_u32(c));
+        let v16 = vget_low_u16(vmovl_u8(v));
+        vmovl_u16(v16)
+    }
+
+    #[inline(always)]
+    unsafe fn div_pack(sum: uint32x4_t, half: uint32x4_t, recip: uint32x2_t) -> u32 {
+        let s = vaddq_u32(sum, half);
+        let lo = vshrn_n_u64(vmull_u32(vget_low_u32(s), recip), 24);
+        let hi = vshrn_n_u64(vmull_u32(vget_high_u32(s), recip), 24);
+        let q16 = vmovn_u32(vcombine_u32(lo, hi));
+        let q8 = vmovn_u16(vcombine_u16(q16, q16));
+        vget_lane_u32(vreinterpret_u32_u8(q8), 0) & 0x00FF_FFFF
+    }
+
+    let v_first = unpack_px(*sptr);
+    let v_last = unpack_px(*sptr.add(n - 1));
+
+    let mut sum = vmulq_n_u32(v_first, (r + 1) as u32);
+    for i in 1..=r {
+        sum = vaddq_u32(sum, unpack_px(*sptr.add(i.min(n - 1))));
+    }
+
+    let left_end = r.min(n);
+    let mid_end = n.saturating_sub(r + 1).max(left_end);
+
+    for x in 0..left_end {
+        *dptr.add(x) = div_pack(sum, half, recip);
+        let inn = *sptr.add((x + r + 1).min(n - 1));
+        sum = vsubq_u32(vaddq_u32(sum, unpack_px(inn)), v_first);
+    }
+    for x in left_end..mid_end {
+        *dptr.add(x) = div_pack(sum, half, recip);
+        let inn = *sptr.add(x + r + 1);
+        let out = *sptr.add(x - r);
+        sum = vsubq_u32(vaddq_u32(sum, unpack_px(inn)), unpack_px(out));
+    }
+    for x in mid_end..n {
+        *dptr.add(x) = div_pack(sum, half, recip);
+        let out = if x >= r { unpack_px(*sptr.add(x - r)) } else { v_first };
+        sum = vsubq_u32(vaddq_u32(sum, v_last), out);
+    }
+}
+
+/// One box pass of radius `r` over a line, the ends repeated past the edges.
+/// Each channel is the rounded mean of the 2r+1 pixels around it.
+/// Uses SIMD running-sum + exact fixed-point reciprocal on x86_64 (SSE2) and
+/// aarch64 (NEON) for `1 <= r <= 127`, with bit-exact scalar fallback.
+pub fn box_line(src: &[u32], dst: &mut [u32], r: usize) {
+    if r == 0 {
+        let n = src.len().min(dst.len());
+        dst[..n].copy_from_slice(&src[..n]);
+        return;
+    }
+    if r <= 127 {
+        #[cfg(target_arch = "x86_64")]
+        {
+            unsafe { box_line_sse2(src, dst, r); }
+            return;
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            unsafe { box_line_neon(src, dst, r); }
+            return;
+        }
+    }
+    box_line_scalar(src, dst, r);
 }
 
 /// The frame the glass reads and writes.
@@ -233,4 +468,61 @@ pub fn frost(px: &mut dyn Pixels, inner: Rect, r: usize, bounds: (usize, usize, 
         for y in y0..y1 { px.set(x, y, frost_pixel(s.a[y - ry0], p)); }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod simd_tests {
+    use super::*;
+    extern crate std;
+    use std::time::Instant;
+    use std::vec;
+    use std::vec::Vec;
+
+    fn lcg(seed: &mut u64) -> u32 {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((*seed >> 32) as u32) & 0x00FF_FFFF
+    }
+
+    #[test]
+    fn box_line_simd_is_bit_exact_with_scalar() {
+        let mut seed = 0x5EED_0000_B10Cu64;
+        for &n in &[0usize, 1, 2, 5, 13, 64, 513, 1920] {
+            let src: Vec<u32> = (0..n).map(|_| lcg(&mut seed)).collect();
+            for &r in &[0usize, 1, 3, 6, 12, 18, 32] {
+                let mut dst_s = vec![0u32; n];
+                let mut dst_v = vec![0u32; n];
+                box_line_scalar(&src, &mut dst_s, r);
+                box_line(&src, &mut dst_v, r);
+                assert_eq!(dst_s, dst_v, "box_line mismatch at n={n} r={r}");
+            }
+        }
+    }
+
+    #[test]
+    fn box_line_microbenchmark() {
+        let mut seed = 0xB10C_BE4C_0001u64;
+        let src: Vec<u32> = (0..1920).map(|_| lcg(&mut seed)).collect();
+        let mut dst_s = vec![0u32; 1920];
+        let mut dst_v = vec![0u32; 1920];
+        const ITERS: usize = 5000;
+        let r = core::hint::black_box(12usize);
+        let t0 = Instant::now();
+        for _ in 0..ITERS {
+            box_line_scalar(&src, &mut dst_s, r);
+        }
+        let scalar_dt = t0.elapsed();
+        let t1 = Instant::now();
+        for _ in 0..ITERS {
+            box_line(&src, &mut dst_v, r);
+        }
+        let simd_dt = t1.elapsed();
+        assert_eq!(dst_s, dst_v);
+        std::eprintln!(
+            "[glass::box_line bench len=1920 r=12 x{}] scalar={:?} simd={:?} ({:.2}x)",
+            ITERS,
+            scalar_dt,
+            simd_dt,
+            scalar_dt.as_secs_f64() / simd_dt.as_secs_f64().max(1e-9),
+        );
+    }
 }

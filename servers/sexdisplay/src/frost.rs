@@ -115,25 +115,15 @@ pub fn glass(fb: *mut u32, w: usize, h: usize, total: usize, panel: Panel, inner
 /// The interior of `panel` as glass, or filled with `fill` when glass is off.
 pub fn glass_or(fb: *mut u32, w: usize, h: usize, total: usize, panel: Panel, inner: Rect, scale: u32, bar: usize, fill: u32) {
     if glass(fb, w, h, total, panel, inner, scale, bar) { return; }
-    for y in inner.1..(inner.1 + inner.3).min(h) {
-        for x in inner.0..(inner.0 + inner.2).min(w) {
-            let i = y * w + x;
-            if i < total { unsafe { core::ptr::write_volatile(fb.add(i), fill); } }
-        }
-    }
+    unsafe { crate::simd_blit::fill_rect(fb, w, inner.0, inner.1, inner.2, inner.3, w, h, total, fill); }
 }
 
 /// A rim `t` pixels thick around `r` (the edges only, so the glass inside stays).
 pub fn rim(fb: *mut u32, w: usize, h: usize, total: usize, r: Rect, t: usize, c: u32) {
     let (x, y, rw, rh) = r;
     let t = t.min(rw / 2).min(rh / 2);
-    let fill = |r: Rect| {
-        for yy in r.1..(r.1 + r.3).min(h) {
-            for xx in r.0..(r.0 + r.2).min(w) {
-                let i = yy * w + xx;
-                if i < total { unsafe { core::ptr::write_volatile(fb.add(i), c); } }
-            }
-        }
+    let fill = |rect: Rect| unsafe {
+        crate::simd_blit::fill_rect(fb, w, rect.0, rect.1, rect.2, rect.3, w, h, total, c);
     };
     fill((x, y, rw, t));
     fill((x, y + rh - t, rw, t));

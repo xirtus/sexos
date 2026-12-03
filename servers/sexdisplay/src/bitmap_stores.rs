@@ -156,6 +156,29 @@ impl<const N:usize> PublishedStores<N>{
             if let Some(p)=published.sample(owner,sid,x,y){*pixel=crate::bitmap_transaction::blend(p,*pixel);}
         }
     }
+    /// Returns the overlapping `(out_offset, src_slice)` for a 1x-scaled bitmap row
+    /// inside `view`, enabling SIMD straight-alpha blending in the compositor.
+    /// Returns `None` if no bitmap covers this row or if `scale != 1`.
+    pub fn row_span_1x(&self,owner:u32,sid:u64,view:crate::bitmap_transaction::Viewport,x0:usize,y:usize,len:usize)->Option<(usize,&[u32])>{
+        if len==0{return None;}
+        let index=self.installed_index(owner,sid)?;
+        let published=&self.published[index];
+        let local_y=i64::try_from(y).ok()?.checked_sub(view.y as i64)?;
+        if local_y<view.top as i64||local_y>=view.height.saturating_sub(view.inset) as i64{return None;}
+        let (gx,row)=published.row_slice_1x(owner,sid,local_y)?;
+        let min_lx=(view.inset as i64).max(gx);
+        let max_lx=(view.width.saturating_sub(view.inset) as i64).min(gx+row.len() as i64);
+        if min_lx>=max_lx{return None;}
+        let run_lx0=i64::try_from(x0).ok()?.checked_sub(view.x as i64)?;
+        let run_lx1=run_lx0.checked_add(len as i64)?;
+        let lo=run_lx0.max(min_lx);
+        let hi=run_lx1.min(max_lx);
+        if lo>=hi{return None;}
+        let out_off=(lo-run_lx0) as usize;
+        let src_off=(lo-gx) as usize;
+        let count=(hi-lo) as usize;
+        Some((out_off,&row[src_off..src_off+count]))
+    }
     pub fn scrub(&mut self){for published in &mut self.published{published.scrub();}}
     #[cfg(test)]
     pub fn pixels_scrubbed(&self)->bool{self.published.iter().all(Published::pixels_scrubbed)}
