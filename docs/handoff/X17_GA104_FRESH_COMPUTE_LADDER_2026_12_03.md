@@ -1,6 +1,6 @@
 # Current x17 GA104 fresh compute image ladder
 
-All eight signed images are staged locally under
+All nine signed images are staged locally under
 `/tmp/sexos-handoff-20261130`. Each has host verification and awaits its
 physical GA104 pass in the recorded handoffs. QEMU covers the firmware
 framebuffer fallback. Preserve the Void R535 export, then require a
@@ -18,7 +18,9 @@ at golden C56F ALLOC, while v181 continues to golden promotion.
 | [v185 ordinary SCHEDULE](X17_GA104_FRESH_COMPUTE_SCHEDULE_V185_2026_12_03.md) | `1784cfd557a517a8eed18a43e36a11267711ff80` | `f832c469a227662d94fede7a564bf00b796f948cecef439a2cda655712ec8f27` | Host verified, physical pending |
 | [v186 ordinary PROMOTE_CTX](X17_GA104_FRESH_COMPUTE_PROMOTION_V186_2026_12_03.md) | `a0fd2938ded675cba76c0ebb4fba4221b111e110` | `b67204fd6a8380b0dedf8bd2471ac11279fc268947f7bcdfd1cd9e872bc54bcf` | Host verified, physical pending |
 | [v187 ordinary C7C0 ALLOC](X17_GA104_FRESH_COMPUTE_C7C0_V187_2026_12_03.md) | `b855bea462fac61e6cc16da2e5dbd95bfe289587` | `12bde252fcb9953c4d3a68e0d7784d5952339b0d6c76b9d6f410e5b1283f75ca` | Host verified, physical pending |
+| [v188 ordinary USERD/CHRAM observation](X17_GA104_FRESH_COMPUTE_USERD_V188_2026_12_03.md) | `9a31f3d6e638e43646f4217f12465b98799fc7e3` | `3de80d87406e09bc6091c877d88d6edd0b5826f6775852fda329a4b2252907fd` | Host verified, physical pending |
 
-v187 parks with the C7C0 object and backing retained. A fresh-child
-no-dispatch control is the next submission gate after physical v187.
+v188 parks after one USERD/CHRAM sample with the C7C0 object and backing
+retained. A future fresh-child no-dispatch submission requires its own
+token and completion evidence.
 [Submission evidence and follow-on physical criteria](X17_GA104_FRESH_C7C0_DISPATCH_EVIDENCE_2026_12_03.md)
