@@ -99,3 +99,27 @@ doorbell. The raw CHRAM values record the slot before and after SCHEDULE
 without establishing its prior hardware scheduling state or any GPU
 execution. The v183 C56F-only and v184 BIND-only build options still stop
 at their original boundaries.
+
+## SexOS ordinary PROMOTE_CTX checkpoint
+
+Require a successful physical v185 SCHEDULE checkpoint before deploying
+`diagnostic-compute-gr-fresh-promote` in a fresh GPU epoch. This default-off
+build repeats golden initialization and child C56F ALLOC, BIND and SCHEDULE
+with their existing fault gates. It uses the retained child's original VAS
+and encodes the eight context rows in v6 order `0, 4, 2, 3, 5, 6, 9, 10`.
+MAIN and PATCH carry their own physical base and initialization size.
+The other six rows map the retained golden globals in the child VAS.
+Runtime addresses and handles come from the current owners.
+
+All three successful ordinary promotions in each v6 window echo the entire
+560-byte parameter block. The fresh child path requires that echo and a
+matching client, subdevice, command and status-zero reply. Require
+`phase=promotion_attempt` and `phase=promotion_reply` on the same client
+and channel with `params=560 entries=8 echo=exact correlated=1`. A further
+250 ms of clean RM events and VT-d counters is required for the terminal
+`[nvidia.compute.fresh_promote]` receipt with `child_promotion=acknowledged`,
+`c7c0=unallocated`, `backing=retained` and `submission=none`. The
+diagnostic parks on every outcome and holds the VAS, RM tree and all
+VRAM/DMA leases. It sends no C7C0 ALLOC and publishes no GPFIFO entry or
+doorbell. This receipt establishes RM acknowledgment. The v183, v184 and
+v185 feature options retain their original stop points.

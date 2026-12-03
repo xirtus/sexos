@@ -599,6 +599,30 @@ impl<'m, 'a> Session<'m, 'a> {
         client: u32, subdevice: u32,
         params: &[u8; crate::gr_context::PROMOTE_BYTES],
     ) -> Result<GrPromotionReceipt, Error> {
+        unsafe { self.promote_gr_context_inner(m, c, client, subdevice, params, false) }
+    }
+
+    /// The fresh ordinary child requires the full parameter echo observed on
+    /// all successful v6 R535 PROMOTE_CTX replies.
+    ///
+    /// # Safety
+    /// Same as `promote_gr_context_for`, with the retained fresh child VMM.
+    pub(crate) unsafe fn promote_gr_child_context_for(&mut self, m: &mut impl Mmio,
+        c: &mut impl Clock, client: u32, subdevice: u32,
+        params: &[u8; crate::gr_context::PROMOTE_BYTES],
+    ) -> Result<GrPromotionReceipt, Error> {
+        if client != crate::rm_tree::CHILD_CLIENT
+            || rd32(params, 40) != Some((crate::gr_context::CONTEXT_COUNT - 1) as u32)
+        {
+            return Err(Error::Gsp("invalid fresh GR child promotion identity/count"));
+        }
+        unsafe { self.promote_gr_context_inner(m, c, client, subdevice, params, true) }
+    }
+
+    unsafe fn promote_gr_context_inner(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+        client: u32, subdevice: u32, params: &[u8; crate::gr_context::PROMOTE_BYTES],
+        require_echo: bool,
+    ) -> Result<GrPromotionReceipt, Error> {
         use crate::gr_context::{PROMOTE_BYTES, PROMOTE_CTX};
         let channel = rd32(params, 16).ok_or(Error::Gsp("missing GR promotion channel"))?;
         let count = rd32(params, 40).ok_or(Error::Gsp("missing GR promotion entries"))?;
@@ -612,19 +636,8 @@ impl<'m, 'a> Session<'m, 'a> {
         let mut frame = [0u8; CONTROL_HDR + PROMOTE_BYTES];
         control_request(&mut frame, client, subdevice, PROMOTE_CTX, params);
         let reply = self.call(m, c, FN_GSP_RM_CONTROL, &frame)?;
-        if rd32(reply, 0) != Some(client) || rd32(reply, 4) != Some(subdevice)
-            || rd32(reply, 8) != Some(PROMOTE_CTX)
-        {
-            return Err(Error::Gsp("uncorrelated R535 GR promotion reply"));
-        }
-        match rd32(reply, 12) {
-            Some(0) if rd32(reply, 16) == Some(PROMOTE_BYTES as u32)
-                && reply.len() == frame.len() =>
-                Ok(GrPromotionReceipt { client, channel, entries: count }),
-            Some(0) => Err(Error::Gsp("invalid R535 GR promotion reply size")),
-            Some(status) => Err(Error::Rm { what: PROMOTE_CTX, status }),
-            None => Err(Error::Gsp("missing R535 GR promotion status")),
-        }
+        gr_promotion_ack(&frame, reply, require_echo)?;
+        Ok(GrPromotionReceipt { client, channel, entries: count })
     }
 
     /// Nouveau R535's golden-context trigger: allocate AMPERE_B on its
@@ -1032,6 +1045,34 @@ mod gr_channel_control_tests {
     }
 
     #[test]
+    fn fresh_gr_promotion_requires_the_exact_560_byte_echo() {
+        use crate::gr_context::{PROMOTE_BYTES, PROMOTE_CTX};
+        let client = crate::rm_tree::CHILD_CLIENT;
+        let mut params = [0; PROMOTE_BYTES];
+        wr32(&mut params, 0, 1);
+        wr32(&mut params, 12, client);
+        wr32(&mut params, 16, 0xf1f0_0010);
+        wr32(&mut params, 40, 8);
+        let mut request = [0; CONTROL_HDR + PROMOTE_BYTES];
+        control_request(&mut request, client, SUBDEVICE, PROMOTE_CTX, &params);
+        assert!(gr_promotion_ack(&request, &request, true).is_ok());
+        for at in [0, 4, 8, CONTROL_HDR + 12, CONTROL_HDR + 16, CONTROL_HDR + 40,
+            CONTROL_HDR + 48, request.len() - 1] {
+            let mut changed = request;
+            changed[at] ^= 1;
+            assert!(gr_promotion_ack(&request, &changed, true).is_err());
+        }
+        assert!(gr_promotion_ack(&request, &request[..request.len() - 1], true).is_err());
+        let mut changed = request;
+        changed[CONTROL_HDR + 48] ^= 1;
+        assert!(gr_promotion_ack(&request, &changed, false).is_ok());
+        let mut failed = request;
+        wr32(&mut failed, 12, 0x1f);
+        assert_eq!(gr_promotion_ack(&request, &failed, true),
+            Err(Error::Rm { what: PROMOTE_CTX, status: 0x1f }));
+    }
+
+    #[test]
     fn c7c0_requires_exact_parent_object_and_zero_parameter_reply() {
         let mut request = [0u8; ALLOC_HDR];
         alloc_request(&mut request, crate::rm_tree::CHILD_CLIENT, 0xf1f0_0008, 0xc7c0_0008,
@@ -1141,6 +1182,25 @@ fn bind_ack(reply: &[u8], client: u32, channel: u32, engine: [u8; 4]) -> Result<
     channel_control_ack(reply, client, channel, CTRL_GPFIFO_BIND, engine.len())?;
     if reply[CONTROL_HDR..] != engine {
         return Err(Error::Gsp("GR BIND reply engine differs from request"));
+    }
+    Ok(())
+}
+
+fn gr_promotion_ack(request: &[u8; CONTROL_HDR + crate::gr_context::PROMOTE_BYTES],
+    reply: &[u8], require_echo: bool) -> Result<(), Error> {
+    use crate::gr_context::{PROMOTE_BYTES, PROMOTE_CTX};
+    if reply.get(..12) != Some(&request[..12]) {
+        return Err(Error::Gsp("uncorrelated R535 GR promotion reply"));
+    }
+    match rd32(reply, 12) {
+        Some(0) if rd32(reply, 16) == Some(PROMOTE_BYTES as u32)
+            && reply.len() == request.len() => {},
+        Some(0) => return Err(Error::Gsp("invalid R535 GR promotion reply size")),
+        Some(status) => return Err(Error::Rm { what: PROMOTE_CTX, status }),
+        None => return Err(Error::Gsp("missing R535 GR promotion status")),
+    }
+    if require_echo && reply[CONTROL_HDR..] != request[CONTROL_HDR..] {
+        return Err(Error::Gsp("fresh GR child promotion reply differs from request"));
     }
     Ok(())
 }

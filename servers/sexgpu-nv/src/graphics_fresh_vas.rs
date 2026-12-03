@@ -456,11 +456,41 @@ fn probe_compute_child(
             );
             wait_child_quiet(session, bar0, &mut clock)
                 .unwrap_or_else(|error| stop(SCHEDULE, "post_schedule_quiet", error));
+            #[cfg(not(feature = "diagnostic-compute-gr-fresh-promote"))]
             log!(
                 "{} complete client={:#x} channel={:#x} engine={} runlist={} chid={} chram_after={:#010x} schedule_rpc=acknowledged child_promotion=none c7c0=unallocated quiet_ms={} backing=retained submission=none",
                 SCHEDULE, scheduled.client(), scheduled.channel(), scheduled.engine(),
                 route.runlist, CHID, bar0.read(chram), vtd_guard::QUIET_MS
             );
+            #[cfg(feature = "diagnostic-compute-gr-fresh-promote")]
+            {
+                const PROMOTE: &str = "[nvidia.compute.fresh_promote]";
+                let subdevice = rm_tree::FRESH_SUBDEVICE;
+                log!(
+                    "{} phase=promotion_attempt client={:#x} subdevice={:#x} vas={:#x} channel={:#x} chram_before={:#010x}",
+                    PROMOTE, scheduled.client(), subdevice, r535_vas::VAS_HANDLE,
+                    scheduled.channel(), bar0.read(chram)
+                );
+                check_events(session, bar0, &mut clock)
+                    .unwrap_or_else(|error| stop(PROMOTE, "pre_promotion_events", error));
+                // SAFETY: this scheduled receipt refers to the retained child,
+                // its VAS, and the same live session used for allocation.
+                let receipt = unsafe { owner.promote(
+                    session, bar0, &mut clock, subdevice, scheduled
+                ) }.unwrap_or_else(|error| stop(PROMOTE, "promotion", error));
+                log!(
+                    "{} phase=promotion_reply client={:#x} subdevice={:#x} channel={:#x} command=0x2080012b status=0 params={} entries={} echo=exact correlated=1",
+                    PROMOTE, receipt.client(), subdevice, receipt.channel(),
+                    gr_context::PROMOTE_BYTES, receipt.entries()
+                );
+                wait_child_quiet(session, bar0, &mut clock)
+                    .unwrap_or_else(|error| stop(PROMOTE, "post_promotion_quiet", error));
+                log!(
+                    "{} complete client={:#x} vas={:#x} channel={:#x} entries={} runlist={} chid={} chram_after={:#010x} child_promotion=acknowledged c7c0=unallocated quiet_ms={} backing=retained submission=none",
+                    PROMOTE, receipt.client(), r535_vas::VAS_HANDLE, receipt.channel(),
+                    receipt.entries(), route.runlist, CHID, bar0.read(chram), vtd_guard::QUIET_MS
+                );
+            }
         }
     }
     core::hint::black_box((&owner, &tree, &vas, &tables, &image, &channels, &reservation));

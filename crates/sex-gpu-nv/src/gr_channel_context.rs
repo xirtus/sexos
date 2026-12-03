@@ -541,8 +541,13 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         }
         let params = gr_context::encode_promotion(client, channel, &self.plan.promotion)?;
         self.state = State::Uncertain;
-        let receipt = unsafe { session.promote_gr_context_for(mmio, clock,
-            client, subdevice, &params) }?;
+        let receipt = if self.fresh_vas.is_some() {
+            unsafe { session.promote_gr_child_context_for(mmio, clock,
+                client, subdevice, &params) }
+        } else {
+            unsafe { session.promote_gr_context_for(mmio, clock,
+                client, subdevice, &params) }
+        }?;
         if receipt.client() != client || receipt.channel() != channel
             || receipt.entries() != CHANNEL_CONTEXTS as u32 {
             return Err(Error::Gsp("uncorrelated child GR promotion receipt"));
@@ -699,7 +704,12 @@ mod tests {
             extent
         });
         let plan = ChannelPlan::build(&requirements, &extents, 0x0200_0000).unwrap();
-        assert_eq!(plan.promotion[4].id, 5);
+        // v6 control.bin record 0x1b64, with this plan's owned addresses.
+        assert_eq!(plan.promotion.map(|entry| entry.id), [0, 4, 2, 3, 5, 6, 9, 10]);
+        assert_eq!(plan.promotion.map(|entry| entry.bytes),
+            [1_257_472, 0, 20_480, 0, 0, 0, 0, 0]);
+        assert_eq!(plan.promotion.map(|entry| entry.physical_attr), [4, 0, 4, 0, 0, 0, 0, 0]);
+        assert!(plan.promotion.iter().all(|entry| !entry.nonmapped));
         assert_eq!(plan.promotion[4].gpu_virtual % (1 << 24), 0);
         let commands: [MappedExtent; 8] = core::array::from_fn(|index| {
             let bus = 0x5100_0000 + index as u64 * 4096;
