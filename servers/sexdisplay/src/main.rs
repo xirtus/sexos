@@ -166,6 +166,8 @@ mod wallpaper_cache;
 mod color_temp;
 #[allow(dead_code)]
 mod a11y_filter;
+#[allow(dead_code)]
+mod monitors;
 mod desktop_widgets;
 mod decor_lut;
 mod decor;
