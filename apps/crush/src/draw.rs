@@ -4,12 +4,12 @@
 //! ASCII are drawn once per face and kept; anything else is drawn each time.
 use alloc::vec;
 use alloc::vec::Vec;
-use sex_font::{raster::scratch_len, Font};
+use sex_font::{raster::scratch_len, Font, FontPoolClient, Weight};
 
 pub struct Face {
     pub w: usize,
     pub h: usize,
-    font: Font<'static>,
+    font: Option<Font<'static>>,
     cache: Vec<u8>,
     ready: [bool; 95],
     acc: Vec<i32>,
@@ -18,11 +18,19 @@ pub struct Face {
 
 impl Face {
     pub fn new(w: usize, h: usize) -> Face {
-        let font = Font::new(sex_font::GEIST_MONO).unwrap_or_else(|| sex_pdx::task_finish(4));
+        Self::from_shared_pool(w, h, None)
+    }
+
+    /// Binds an optional mapped `SXFP` v1 [`sex_font::SharedFontPool`] region and
+    /// resolves Geist Mono zero-copy without statically embedded font blobs.
+    pub fn from_shared_pool(w: usize, h: usize, pool_bytes: Option<&'static [u8]>) -> Face {
+        let pool = FontPoolClient::try_bind_bytes(pool_bytes);
+        let font = pool.resolve_font_pool_only("Geist Mono", Weight::Regular, false);
         Face { w, h, font, cache: vec![0; 95 * w * h], ready: [false; 95], acc: vec![0; scratch_len(w, h)], scratch: vec![0; w * h] }
     }
     /// The glyph's coverage, `w * h` bytes, or None for a blank or missing one.
     fn coverage(&mut self, c: char) -> Option<&[u8]> {
+        let font = self.font.as_ref()?;
         let cell = self.w * self.h;
         let ascii = (c as u32).wrapping_sub(32);
         if c == ' ' { return None; }
@@ -31,14 +39,14 @@ impl Face {
             if !self.ready[i] {
                 self.acc.fill(0);
                 let out = &mut self.cache[i * cell..(i + 1) * cell];
-                sex_font::draw_cell(&self.font, c as u32, self.w, self.h, &mut self.acc, out);
+                sex_font::draw_cell(font, c as u32, self.w, self.h, &mut self.acc, out);
                 self.ready[i] = true;
             }
             return Some(&self.cache[i * cell..(i + 1) * cell]);
         }
         self.acc.fill(0);
         self.scratch.fill(0);
-        sex_font::draw_cell(&self.font, c as u32, self.w, self.h, &mut self.acc, &mut self.scratch).then_some(&self.scratch[..])
+        sex_font::draw_cell(font, c as u32, self.w, self.h, &mut self.acc, &mut self.scratch).then_some(&self.scratch[..])
     }
 }
 

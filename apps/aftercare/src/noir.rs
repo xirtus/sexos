@@ -2,7 +2,7 @@
 //! macOS Noir pixel-buffer rendering primitives for Aftercare (`sex-font` + `sex-theme`).
 
 use sex_font::raster::{scratch_len, FX};
-use sex_font::{Font, Render, Synthetic};
+use sex_font::{Font, FontPoolClient, Render, Synthetic, Weight};
 use sex_std::sex_app::Window;
 use sex_theme::candy_ui::{
     draw_candy_button, fill_rounded_rect, mix_rgb, ButtonState, ButtonStyle, CandyPalette,
@@ -116,9 +116,16 @@ pub struct NoirPainter {
 
 impl NoirPainter {
     pub fn new() -> Self {
+        Self::from_shared_pool(None)
+    }
+
+    /// Binds an optional mapped `SXFP` v1 [`sex_font::SharedFontPool`] region and
+    /// resolves Geist Sans + Geist Mono zero-copy without statically embedded blobs.
+    pub fn from_shared_pool(pool_bytes: Option<&'static [u8]>) -> Self {
+        let pool = FontPoolClient::try_bind_bytes(pool_bytes);
         Self {
-            sans: Font::new(sex_font::GEIST_SANS),
-            mono: Font::new(sex_font::GEIST_MONO),
+            sans: pool.resolve_font_pool_only("Geist Sans", Weight::Regular, false),
+            mono: pool.resolve_font_pool_only("Geist Mono", Weight::Regular, false),
             acc: vec![0; scratch_len(64, 64)],
             glyph: vec![0; 64 * 64],
         }
