@@ -23,6 +23,12 @@ rustc --edition 2021 --test -A dead_code apps/settings/src/facts.rs -o "$out/set
 # Live OTA update index parsing, URL builders and user-configurable dotfiles.conf.
 rustc --edition 2021 --test -A dead_code apps/settings/src/updates.rs -o "$out/settings-updates"
 "$out/settings-updates" -q
+# Atomic settings profile sync, semantic diffing, preset switcher, and rollback stack.
+rustc --edition 2021 --test -A dead_code apps/settings/src/profile_sync.rs -o "$out/settings-profile-sync"
+"$out/settings-profile-sync" -q
+# OS-wide accessibility configuration model and clamping/validation.
+rustc --edition 2021 --test -A dead_code apps/settings/src/a11y_settings.rs -o "$out/settings-a11y"
+"$out/settings-a11y" -q
 rustc --edition 2021 --test -A dead_code --extern sex_config="$out/libsex_config.rlib" tests/shortcuts.rs -o "$out/shortcuts"
 "$out/shortcuts" -q
 rustc --edition 2021 --test -A dead_code tests/screen_state.rs -o "$out/screen-state" && "$out/screen-state" -q
