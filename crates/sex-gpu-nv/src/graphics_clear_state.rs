@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+//! Offline method values for the first 4x4 GA104 RGBA8 clear control.
+//!
+//! Offsets and fields follow NVIDIA 535.113.01 clc797.h. The Mesa 25.0.3
+//! references are nvk_cmd_draw.c (linear color target and surface clip),
+//! nvk_cmd_clear.c (rectangle, clear values, and MME-emitted clear payload),
+//! and nil_formats.csv (R8G8B8A8_UNORM to A8B8G8R8).
+//!
+//! These method/value pairs are a comparison reference for a decoded
+//! capture. The last pair describes the method emitted inside NVK's MME
+//! macro. It is not a direct push instruction or a full GR state sequence.
+
+use crate::{
+    graphics_offscreen::{valid_page_va, PAGE},
+    Error,
+};
+
+pub const PITCH_LAYOUT: u32 = 1 << 12;
+pub const RGBA8_UNORM: u32 = 0xd5;
+pub const WIDTH: usize = 4;
+pub const HEIGHT: usize = 4;
+pub const ROW_BYTES: usize = WIDTH * 4;
+pub const PITCH_BYTES: usize = 128;
+pub const PIXEL_BYTES: usize = ROW_BYTES * HEIGHT;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClearState {
+    gpu_va: u64,
+    rgba: [bool; 4],
+}
+
+impl ClearState {
+    /// Validate a single page-aligned target in the private offscreen VAS
+    /// layout. Test colors use channel endpoints to give exact UNORM bytes.
+    /// At least one channel must differ from the CPU-staged zero target.
+    pub fn validate(
+        gpu_va: u64,
+        format: u32,
+        memory: u32,
+        pitch: u32,
+        height: u32,
+        rgba: [bool; 4],
+    ) -> Result<Self, Error> {
+        valid_page_va(gpu_va)?;
+        if format != RGBA8_UNORM || memory != PITCH_LAYOUT {
+            return Err(Error::Gsp("unsupported offscreen clear format or layout"));
+        }
+        if pitch != PITCH_BYTES as u32 || height != HEIGHT as u32 {
+            return Err(Error::Gsp("unsupported offscreen clear pitch or height"));
+        }
+        if rgba == [false; 4] {
+            return Err(Error::Gsp("offscreen clear color matches zero staging"));
+        }
+        Ok(Self { gpu_va, rgba })
+    }
+
+    /// Known register values for an uncompressed target 0, layer 0. The
+    /// reference assumes one sample. Order groups related registers for capture comparison.
+    pub fn methods(&self) -> [(u32, u32); 21] {
+        let [r, g, b, a] = self.rgba.map(|on| f32::from(u8::from(on)).to_bits());
+        [
+            (0x0800, (self.gpu_va >> 32) as u32), // SET_COLOR_TARGET_A
+            (0x0804, self.gpu_va as u32),         // SET_COLOR_TARGET_B
+            (0x0808, PITCH_BYTES as u32),         // SET_COLOR_TARGET_WIDTH
+            (0x080c, HEIGHT as u32),              // SET_COLOR_TARGET_HEIGHT
+            (0x0810, RGBA8_UNORM),                // SET_COLOR_TARGET_FORMAT
+            (0x0814, PITCH_LAYOUT),               // SET_COLOR_TARGET_MEMORY
+            (0x0818, 1),                          // SET_COLOR_TARGET_THIRD_DIMENSION
+            (0x081c, 0),                          // SET_COLOR_TARGET_ARRAY_PITCH
+            (0x0820, 0),                          // SET_COLOR_TARGET_LAYER
+            (0x19e0, 0),                          // SET_COLOR_COMPRESSION
+            (0x121c, 1),                          // SET_CT_SELECT
+            (0x0ff4, (WIDTH as u32) << 16),       // SET_SURFACE_CLIP_HORIZONTAL
+            (0x0ff8, (HEIGHT as u32) << 16),      // SET_SURFACE_CLIP_VERTICAL
+            (0x10f8, 1 << 4),                     // SET_CLEAR_SURFACE_CONTROL
+            (0x0d80, r),                          // SET_COLOR_CLEAR_VALUE(0)
+            (0x0d84, g),                          // SET_COLOR_CLEAR_VALUE(1)
+            (0x0d88, b),                          // SET_COLOR_CLEAR_VALUE(2)
+            (0x0d8c, a),                          // SET_COLOR_CLEAR_VALUE(3)
+            (0x0d6c, (WIDTH as u32) << 16),       // SET_CLEAR_RECT_HORIZONTAL
+            (0x0d70, (HEIGHT as u32) << 16),      // SET_CLEAR_RECT_VERTICAL
+            (0x19d0, 0x3c),                       // CLEAR_SURFACE from MME
+        ]
+    }
+
+    /// Check every pixel in the pitch-linear target and pack the four rows
+    /// into the 64-byte oracle comparison layout.
+    pub fn verify_readback(
+        &self,
+        target: &[u8; PAGE as usize],
+    ) -> Result<[u8; PIXEL_BYTES], Error> {
+        let pixel = self.rgba.map(|on| if on { 255 } else { 0 });
+        let mut packed = [0; PIXEL_BYTES];
+        for (row, output) in packed.chunks_exact_mut(ROW_BYTES).enumerate() {
+            let offset = row * PITCH_BYTES;
+            let input = &target[offset..offset + ROW_BYTES];
+            if input.chunks_exact(4).any(|actual| actual != pixel) {
+                return Err(Error::Gsp("offscreen clear pixel mismatch"));
+            }
+            output.copy_from_slice(input);
+        }
+        Ok(packed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COLOR: [bool; 4] = [true, false, false, true];
+
+    fn state(va: u64) -> ClearState {
+        ClearState::validate(va, RGBA8_UNORM, PITCH_LAYOUT, 128, 4, COLOR).unwrap()
+    }
+
+    #[test]
+    fn c797_clear_state_uses_exact_r535_fields() {
+        assert_eq!(
+            state(0xa5_7856_3000).methods(),
+            [
+                (0x0800, 0xa5),
+                (0x0804, 0x7856_3000),
+                (0x0808, 128),
+                (0x080c, 4),
+                (0x0810, 0xd5),
+                (0x0814, 0x1000),
+                (0x0818, 1),
+                (0x081c, 0),
+                (0x0820, 0),
+                (0x19e0, 0),
+                (0x121c, 1),
+                (0x0ff4, 0x0004_0000),
+                (0x0ff8, 0x0004_0000),
+                (0x10f8, 0x10),
+                (0x0d80, 0x3f80_0000),
+                (0x0d84, 0),
+                (0x0d88, 0),
+                (0x0d8c, 0x3f80_0000),
+                (0x0d6c, 0x0004_0000),
+                (0x0d70, 0x0004_0000),
+                (0x19d0, 0x3c),
+            ],
+        );
+        let max = state((1 << 40) - PAGE).methods();
+        assert_eq!(&max[..2], &[(0x0800, 0xff), (0x0804, 0xffff_f000)]);
+    }
+
+    #[test]
+    fn rejects_unaligned_and_unrepresentable_addresses() {
+        for va in [0, PAGE - 128, PAGE + 128, 1 << 40, u64::MAX & !(PAGE - 1)] {
+            assert!(ClearState::validate(va, RGBA8_UNORM, PITCH_LAYOUT, 128, 4, COLOR).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_unsupported_formats_layouts_and_dimensions() {
+        for (format, layout, pitch, height) in [
+            (0xcf, PITCH_LAYOUT, 128, 4),                    // BGRA
+            (0x100 | RGBA8_UNORM, PITCH_LAYOUT, 128, 4),     // format overflow
+            (RGBA8_UNORM, 0, 128, 4),                        // blocklinear
+            (RGBA8_UNORM, PITCH_LAYOUT | (1 << 4), 128, 4),  // non-default GOB
+            (RGBA8_UNORM, PITCH_LAYOUT | (1 << 16), 128, 4), // depth
+            (RGBA8_UNORM, PITCH_LAYOUT, 16, 4),              // packed width in bytes
+            (RGBA8_UNORM, PITCH_LAYOUT, 127, 4),
+            (RGBA8_UNORM, PITCH_LAYOUT, 256, 4),
+            (RGBA8_UNORM, PITCH_LAYOUT, 128, 0),
+            (RGBA8_UNORM, PITCH_LAYOUT, 128, 5),
+            (RGBA8_UNORM, PITCH_LAYOUT, 128, 1 << 17),
+        ] {
+            assert!(ClearState::validate(PAGE, format, layout, pitch, height, COLOR).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_cpu_zero_staging_as_clear_evidence() {
+        assert!(ClearState::validate(PAGE, RGBA8_UNORM, PITCH_LAYOUT, 128, 4, [false; 4]).is_err());
+        assert!(state(PAGE).verify_readback(&[0; PAGE as usize]).is_err());
+    }
+
+    #[test]
+    fn compares_all_pitched_pixels_without_treating_padding_as_pixels() {
+        let state = state(PAGE);
+        let mut page = [0xa5; PAGE as usize];
+        for row in 0..HEIGHT {
+            let offset = row * PITCH_BYTES;
+            for pixel in page[offset..offset + ROW_BYTES].chunks_exact_mut(4) {
+                pixel.copy_from_slice(&[255, 0, 0, 255]);
+            }
+        }
+        assert_eq!(
+            state.verify_readback(&page).unwrap(),
+            [255, 0, 0, 255].repeat(16).as_slice(),
+        );
+        page[(HEIGHT - 1) * PITCH_BYTES + ROW_BYTES - 1] = 0;
+        assert!(state.verify_readback(&page).is_err());
+    }
+}

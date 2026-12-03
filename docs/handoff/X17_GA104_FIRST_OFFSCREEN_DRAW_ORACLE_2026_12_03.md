@@ -54,6 +54,26 @@ match its clear color and the draw must match the fragment color on all 16
 pixels. Reject an all-zero draw delta, a timeout, a partial color match, or
 an EXEC/GPFIFO trace with unresolved producer join.
 
+## Offline C797 clear reference
+
+`sex_gpu_nv::graphics_clear_state::ClearState` records the documented method
+values for a deliberately narrow comparison case: uncompressed, single-sample
+linear RGBA8, slot 0, layer 0, with a 128-byte row pitch and one page-aligned
+target. Compare it only against captures whose resource metadata establishes
+that same layout. The four 16-byte pixel rows begin at byte offsets 0, 128,
+256, and 384 within the target page. The verifier compares every pixel with
+the selected nonzero endpoint color and produces the packed 64-byte result.
+
+The C797 header defines the register fields. Mesa's linear attachment path
+establishes the pitch units and alignment, its NIL table establishes the
+color format, and its clear MME emits the decoded `CLEAR_SURFACE` payload.
+Capture the macro invocation and correlate its software-decoded output
+before drawing conclusions from that method. The reference supplies method
+values for offline comparison and leaves submission to the hardware gate
+below. [Mesa 25.0.3 color target setup](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_draw.c),
+[Mesa 25.0.3 NIL format table](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/nil/nil_formats.csv),
+[Mesa 25.0.3 clear MME](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_clear.c).
+
 ## Join and handoff gate
 
 For each phase, join NVK raw push chunks to copied EXEC descriptors by

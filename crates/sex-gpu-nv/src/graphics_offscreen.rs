@@ -18,7 +18,7 @@ use crate::{
 };
 use core::{ops::Range, sync::atomic::{fence, Ordering}};
 
-const PAGE: u64 = 4096;
+pub(crate) const PAGE: u64 = 4096;
 pub const PIXELS: usize = 4 * 4;
 pub const READBACK_BYTES: usize = PIXELS * 4;
 
@@ -89,7 +89,7 @@ impl OffscreenTarget {
     }
 }
 
-fn valid_page_va(va: u64) -> Result<(), Error> {
+pub(crate) fn valid_page_va(va: u64) -> Result<(), Error> {
     if va == 0 || va % PAGE != 0 || !va.checked_add(PAGE).is_some_and(|end| end <= 1 << 40) {
         Err(Error::Gsp("invalid offscreen target GPU VA"))
     } else {
