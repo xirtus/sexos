@@ -181,6 +181,10 @@ mod damage_regions;
 #[allow(dead_code)]
 mod cursor_plane;
 #[allow(dead_code)]
+mod liquid_glass;
+#[allow(dead_code)]
+mod wallpaper_accent;
+#[allow(dead_code)]
 mod live_compositor;
 #[allow(dead_code)]
 mod monitors;
