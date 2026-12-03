@@ -25,6 +25,7 @@ extern crate alloc;
 
 mod dav;
 mod draw;
+pub mod rrule;
 mod views;
 
 use alloc::format;
