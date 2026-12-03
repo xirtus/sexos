@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
-//! One-shot GA104 copy probes on an exclusively owned device.
+//! GA104 copy probes on an exclusively owned device.
 
 use core::{mem::ManuallyDrop, sync::atomic::{fence, Ordering}};
 use sex_satin::{push, ring::{Channel, Ring, USERD_GP_GET, USERD_GP_PUT}};
@@ -26,6 +26,20 @@ pub const fn diagnostic_fence_tokens(epoch: u16, pass: u16) -> Option<(u32, u32)
         _ => None,
     }
 }
+
+/// A second packet on the same channel uses a disjoint fence namespace from
+/// every first packet in the admitted three-epoch diagnostic sequence.
+pub const fn diagnostic_second_fence_tokens(epoch: u16, pass: u16) -> Option<(u32, u32)> {
+    let Some((copy, terminal)) = diagnostic_fence_tokens(epoch, pass) else {
+        return None;
+    };
+    let (Some(copy), Some(terminal)) =
+        (copy.checked_add(0x100), terminal.checked_add(0x100))
+    else {
+        return None;
+    };
+    Some((copy, terminal))
+}
 const RING_ENTRIES: u32 = (PAGE_BYTES / 8) as u32;
 const EVENT_BUDGET: u32 = 16;
 
@@ -50,6 +64,25 @@ mod diagnostic_token_tests {
         assert_eq!(diagnostic_fence_tokens(0, 2), None);
         assert_eq!(diagnostic_fence_tokens(1, 2), None);
         assert_eq!(diagnostic_fence_tokens(3, 0), None);
+    }
+
+    #[test]
+    fn second_packet_tokens_never_alias_any_first_or_second_packet() {
+        let mut seen = [false; 0x10d];
+        for epoch in 0..3 {
+            for pass in 0..2 {
+                let first = diagnostic_fence_tokens(epoch, pass).unwrap();
+                let second = diagnostic_second_fence_tokens(epoch, pass).unwrap();
+                assert_eq!(second, (first.0 + 0x100, first.1 + 0x100));
+                for token in [first.0, first.1, second.0, second.1] {
+                    assert_ne!(token, 0);
+                    assert!(!seen[token as usize], "reused token {token:#x}");
+                    seen[token as usize] = true;
+                }
+            }
+        }
+        assert_eq!(diagnostic_second_fence_tokens(3, 0), None);
+        assert_eq!(diagnostic_second_fence_tokens(0, 2), None);
     }
 }
 
@@ -107,6 +140,10 @@ pub struct Probe<'a> {
     vas: ExternalVas,
     copy_fence_token: u32,
     terminal_fence_token: u32,
+    ring: Ring,
+    bounce: Option<u64>,
+    nonblocking_irq: bool,
+    published: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +153,7 @@ pub struct CopyProgress {
     pub copy_fence: u32,
     pub terminal_fence: u32,
     pub token: u32,
+    pub ring_slot: u32,
     pub ring_entry: u64,
 }
 
@@ -174,7 +212,7 @@ impl<'a> Prepared<'a> {
         self.probe.userd.diagnostic_r535_doorbell(runlist, chid)
     }
 
-    /// Publish the first and only copy batch.
+    /// Publish the first copy batch.
     ///
     /// # Safety
     /// Keep the original device, session and exclusive ownership from
@@ -186,8 +224,12 @@ impl<'a> Prepared<'a> {
         if !fault_free_snapshot(session, io, clock).map_err(ring_failure)? {
             return Err(ring_failure(Error::Gsp("GSP event backlog before copy publication")));
         }
-        unsafe { queue_copy(io, &mut self.probe.userd, &mut self.probe.dma,
-            self.token, self.bounce, self.nonblocking_irq,
+        self.probe.userd.require_fresh(io).map_err(ring_failure)?;
+        self.probe.bounce = self.bounce;
+        self.probe.nonblocking_irq = self.nonblocking_irq;
+        self.probe.published = 1;
+        unsafe { queue_copy(io, &mut self.probe.ring, &mut self.probe.userd, &mut self.probe.dma,
+            self.bounce, self.nonblocking_irq,
             self.probe.copy_fence_token, self.probe.terminal_fence_token) }
             .map_err(ring_failure)?;
         Ok(self.probe)
@@ -216,11 +258,49 @@ impl<'a> Prepared<'a> {
 }
 
 impl<'a> Probe<'a> {
+    /// Publish one more batch on the *same* scheduled C56F/C7B5 channel.
+    /// The first submission must have completed and its ring entry must be
+    /// consumed. Only one repeat is admitted by this bounded diagnostic.
+    ///
+    /// # Safety
+    /// Retain the original exclusive GPU/session and all DMA, VRAM, and VAS
+    /// leases through completion or verified reset, including every error.
+    /// Do not call after a timeout, notification ambiguity, or fault.
+    pub unsafe fn publish_second(&mut self, session: &mut Session<'_, '_>, io: &mut impl Mmio,
+                                 clock: &mut impl Clock, copy: u32, terminal: u32, seed: u8)
+        -> Result<(), Error>
+    {
+        if self.published != 1 || copy == 0 || terminal == 0 || copy == terminal
+            || [copy, terminal].contains(&self.copy_fence_token)
+            || [copy, terminal].contains(&self.terminal_fence_token)
+        {
+            return Err(Error::Gsp("invalid second copy fence sequence"));
+        }
+        if self.completion(session, io, clock)? != Verification::Complete {
+            return Err(Error::Gsp("first copy is not verified complete"));
+        }
+        if !fault_free_snapshot(session, io, clock)? {
+            return Err(Error::Gsp("GSP event backlog before second copy publication"));
+        }
+        // The verified terminal fence and GP_GET gate precede any CPU writes
+        // to the pages used by the first pushbuffer.
+        unsafe { self.dma.rearm_after_completion(seed) }?;
+        self.copy_fence_token = copy;
+        self.terminal_fence_token = terminal;
+        // An error after this point can follow USERD publication. Retain all
+        // ownership and forbid a third attempt until teardown/reset.
+        self.published = 2;
+        unsafe { queue_copy(io, &mut self.ring, &mut self.userd, &mut self.dma,
+            self.bounce, self.nonblocking_irq, copy, terminal) }
+    }
+
     pub fn progress(&self, io: &mut impl Mmio) -> Result<CopyProgress, Error> {
         let (gp_get, gp_put) = self.userd.snapshot_indices(io)?;
         let (copy_fence, terminal_fence) = self.dma.fence_words();
+        let last_slot = (self.ring.put() + RING_ENTRIES - 1) % RING_ENTRIES;
         Ok(CopyProgress { gp_get, gp_put, copy_fence, terminal_fence,
-            token: self.userd.token(), ring_entry: self.dma.first_ring_entry() })
+            token: self.userd.token(), ring_slot: last_slot,
+            ring_entry: self.dma.ring_entry_at(last_slot) })
     }
 
     /// Require FIFO consumption, both CE fences and byte verification.
@@ -230,7 +310,7 @@ impl<'a> Probe<'a> {
         if !fault_free_snapshot(session, io, clock)? {
             return Ok(Verification::Pending);
         }
-        if !self.userd.consumed_one(io)? {
+        if !self.userd.consumed_at(io, self.ring.put())? {
             return Ok(Verification::Pending);
         }
         // SAFETY: this packet owns both one-shot, zero-initialized fence words.
@@ -491,8 +571,10 @@ fn finish_prepare<'a>(
     if !fault_free_snapshot(session, io, clock).map_err(failure(Stage::Ring))? {
         return Err(failure(Stage::Ring)(Error::Gsp("GSP event backlog after copy channel setup")));
     }
+    let ring = Ring::new(RING_ENTRIES, token).map_err(|_| failure(Stage::Ring)(Error::Gsp("invalid copy GPFIFO")))?;
     Ok(Prepared { probe: Probe { dma, channel, userd, backing, vas,
-        copy_fence_token: FENCE_TOKEN, terminal_fence_token: TERMINAL_FENCE_TOKEN }, token, bounce,
+        copy_fence_token: FENCE_TOKEN, terminal_fence_token: TERMINAL_FENCE_TOKEN,
+        ring, bounce: None, nonblocking_irq: false, published: 0 }, token, bounce,
         nonblocking_irq: false })
 }
 
@@ -519,10 +601,9 @@ fn fault_free_snapshot(session: &mut Session<'_, '_>, io: &mut impl Mmio,
 }
 
 unsafe fn queue_copy<M: Mmio>(
-    io: &mut M, userd: &mut CopyUserd<'_>, dma: &mut SmokeDma<'_>, token: u32, bounce: Option<u64>,
+    io: &mut M, ring: &mut Ring, userd: &mut CopyUserd<'_>, dma: &mut SmokeDma<'_>, bounce: Option<u64>,
     nonblocking_irq: bool, copy_fence_token: u32, terminal_fence_token: u32,
 ) -> Result<(), Error> {
-    userd.require_fresh(io)?;
     let (source, destination, fence_addr) = dma.transfer_addresses();
     let invalid = Error::Gsp("invalid one-shot copy addresses");
     let terminal = push::copy_terminal_sys_fence_irq(
@@ -553,7 +634,6 @@ unsafe fn queue_copy<M: Mmio>(
     }
     let ring_page = unsafe { dma.page_mut(Page::Ring) };
     let mut port = Port { io, userd, ring_page, put: 0, error: None };
-    let mut ring = Ring::new(RING_ENTRIES, token).map_err(|_| Error::Gsp("invalid copy GPFIFO"))?;
     match ring.submit_push(&mut port, push_addr, end as u32) {
         Ok(_) => Ok(()),
         Err(_) => Err(port.error.unwrap_or(Error::Gsp("copy GPFIFO publication rejected"))),
