@@ -131,15 +131,32 @@ impl CopyRoute {
 }
 
 impl GrRoute {
-    /// Sample this GR route's own CHRAM slot without modifying scheduling.
-    pub fn ga104_channel_state(&self, mmio: &mut impl Mmio, chip: Chip, channel: u16) -> Result<u32, Error> {
-        self.ga104_geometry(mmio, chip)?.channel_state(mmio, channel)
+    /// Require this GR route's own slot to be enabled and fault-free.
+    /// A false result means the enabled channel is still busy.
+    pub fn ga104_channel_ready(&self, mmio: &mut impl Mmio, chip: Chip, channel: u16) -> Result<bool, Error> {
+        let state = self.ga104_geometry(mmio, chip)?.channel_state(mmio, channel)?;
+        gr_channel_ready(state)
     }
 
     /// Read-only route geometry. This does not reserve or schedule a channel.
     pub fn ga104_geometry(&self, mmio: &mut impl Mmio, chip: Chip) -> Result<RunlistGeometry, Error> {
         ga104_geometry(self.runlist_base, mmio, chip)
     }
+}
+
+fn gr_channel_ready(state: u32) -> Result<bool, Error> {
+    // NVIDIA 535.113.01 kernel-open/nvidia-uvm/hwref/ampere/ga100/dev_runlist.h:
+    // ENABLE is bit 1. Bit 0 is the write-only WRITE_CONTROL field.
+    const ENABLE: u32 = 1 << 1;
+    const FAULT: u32 = (1 << 4) | (1 << 5) | (1 << 12);
+    const BUSY: u32 = (1 << 2) | (1 << 3) | (1 << 6) | (1 << 7) | (0xf << 8);
+    if state & FAULT != 0 {
+        return Err(Error::Gsp("C7C0 control channel fault in CHRAM"));
+    }
+    if state & ENABLE == 0 {
+        return Err(Error::Gsp("C7C0 control channel disabled in CHRAM"));
+    }
+    Ok(state & BUSY == 0)
 }
 
 fn ga104_geometry(base: u32, mmio: &mut impl Mmio, chip: Chip) -> Result<RunlistGeometry, Error> {
@@ -228,6 +245,20 @@ impl<'a> DevicePage<'a> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gr_chram_requires_enable_and_distinguishes_busy_from_fault() {
+        for state in [0, 1] {
+            assert_eq!(gr_channel_ready(state), Err(Error::Gsp("C7C0 control channel disabled in CHRAM")));
+        }
+        assert_eq!(gr_channel_ready(0x2), Ok(true));
+        for bit in [2, 3, 6, 7, 8, 9, 10, 11] {
+            assert_eq!(gr_channel_ready(0x2 | (1 << bit)), Ok(false));
+        }
+        for bit in [4, 5, 12] {
+            assert_eq!(gr_channel_ready(0x2 | (1 << bit)), Err(Error::Gsp("C7C0 control channel fault in CHRAM")));
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -101,13 +101,16 @@ zero or conflicting token stops the probe. [Nouveau v6.13 R535 FIFO](https://git
 The packet binds C7C0, invalidates scheduler caches and issues a flushed
 one-word C7C0 semaphore release. It has eight dwords and one GPFIFO
 entry. The diagnostic requires GP_GET, GP_PUT and the private fence to
-start at zero. It publishes PUT=1, rings the checked doorbell, and
+start at zero. Before it publishes, the channel must be enabled in CHRAM
+(bit 1) and become idle within 250 ms. The archived v98 CE2 receipt recorded
+`0x2`, an enabled and idle CHRAM sample. The control publishes PUT=1, rings
+the checked doorbell, and
 requires GET=PUT=1, fence word `0xc7c00001`, the adjacent guard
 unchanged, and an idle GR channel through a 250 ms quiet interval.
 The wait has a 1000 ms budget. An RM fault or event backlog, VT-d
 counter change, CHRAM fault, unexpected state or timeout stops the
 probe. Every outcome parks the PD with the channel reservation, VAS,
-DMA and GR context mappings retained. [Mesa NVK 25.0.3 dispatch setup](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_dispatch.c) and [NVIDIA 535.113.01 C7C0 class](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/sdk/nvidia/inc/class/clc7c0.h)
+DMA and GR context mappings retained. [NVIDIA R535 GA100 CHRAM](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/kernel-open/nvidia-uvm/hwref/ampere/ga100/dev_runlist.h#L150-L190), [Mesa NVK 25.0.3 dispatch setup](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_dispatch.c) and [NVIDIA 535.113.01 C7C0 class](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/sdk/nvidia/inc/class/clc7c0.h)
 
 The control is host-tested. Physical proof still requires a signed
 diagnostic receipt for the entire admission and control sequence.

@@ -378,7 +378,7 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
     /// Retain this owner and the host reservation through verified retirement
     /// or reset, even if publication returns an error.
     pub unsafe fn submit_compute_control(&mut self, mmio: &mut impl Mmio,
-        reservation: &HostChannelReservation, route: &GrRoute,
+        chip: crate::chip::Chip, reservation: &HostChannelReservation, route: &GrRoute,
         object: rm::ComputeObjectReceipt, token: u32) -> Result<ComputeControl<'_>, Error> {
         let identity = self.admitted.ok_or(Error::Gsp("GR child has no promotion receipt"))?;
         let chid = u32::from(reservation.id);
@@ -392,6 +392,9 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
             return Err(Error::Gsp("uncorrelated or repeated C7C0 control submission"));
         }
         self.control_attempted = true;
+        if !route.ga104_channel_ready(mmio, chip, reservation.id)? {
+            return Err(Error::Gsp("C7C0 control channel became busy before publication"));
+        }
         let base = self.command_base.ok_or(Error::Gsp("missing GR command VA"))?;
         let command = self.command.as_mut().ok_or(Error::Gsp("missing GR command DMA"))?;
         let backing = self.backing.as_mut().ok_or(Error::Gsp("missing GR channel backing"))?;

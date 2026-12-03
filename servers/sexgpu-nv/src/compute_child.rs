@@ -20,6 +20,8 @@ const COMMAND_VA: u64 = 0x0060_0000;
 const CONTEXT_VA: u64 = 0x0200_0000;
 const CHANNEL: u32 = 0xf1f0_0020;
 const OBJECT: u32 = 0xc7c0_0020;
+#[cfg(feature = "diagnostic-compute-gr-control")]
+const CONTROL_IDLE_WAIT_MS: u64 = 250;
 static mut ZERO_PAGE: [u8; 4096] = [0; 4096];
 
 fn command_spans(dma: &Dma<'_>) -> Result<[MappedExtent; 8], Error> {
@@ -144,17 +146,27 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
     #[cfg(feature = "diagnostic-compute-gr-control")]
     {
         let token = session.channel_work_submit_token(bar0, &mut clock, object.client(), object.channel())?;
-        check_events(session, bar0, &mut clock)?;
-        check_channel(bar0, chip, &route)?;
+        let ready_started = sex_pdx::get_ticks();
+        loop {
+            check_events(session, bar0, &mut clock)?;
+            let idle = route.ga104_channel_ready(bar0, chip, CHID)?;
+            if sex_pdx::get_ticks().wrapping_sub(ready_started) >= CONTROL_IDLE_WAIT_MS {
+                return Err(Error::Gsp("C7C0 control channel did not reach idle before publication"));
+            }
+            if idle {
+                break;
+            }
+            clock.pause()?;
+        }
         log!("{} phase=control_attempt runlist={} chid={} token={:#x}", LABEL, route.runlist, CHID, token);
-        let control = unsafe { owner.submit_compute_control(bar0, &reservation, &route, object, token) }?;
+        let control = unsafe { owner.submit_compute_control(bar0, chip, &reservation, &route, object, token) }?;
         log!("{} phase=control_published prior_get=0 prior_put=0 prior_fence=0 put=1 shader_dispatches=0", LABEL);
         let started = sex_pdx::get_ticks();
         let mut quiet_since = None;
         loop {
             check_events(session, bar0, &mut clock)?;
             let completed = control.completed(bar0)?;
-            let idle = check_channel(bar0, chip, &route)?;
+            let idle = route.ga104_channel_ready(bar0, chip, CHID)?;
             let now = sex_pdx::get_ticks();
             if now.wrapping_sub(started) >= 1_000 {
                 return Err(Error::Gsp("C7C0 control completion timeout"));
@@ -174,16 +186,4 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
     }
     #[cfg(not(feature = "diagnostic-compute-gr-control"))]
     Ok("none")
-}
-
-#[cfg(feature = "diagnostic-compute-gr-control")]
-fn check_channel(bar0: &mut Bar0, chip: Chip, route: &sex_gpu_nv::fifo::GrRoute) -> Result<bool, Error> {
-    // R535 dev_runlist.h CHRAM flags, as used by the copy runlist guard.
-    const FAULT: u32 = (1 << 4) | (1 << 5) | (1 << 12);
-    const BUSY: u32 = (1 << 2) | (1 << 3) | (1 << 6) | (1 << 7) | (0xf << 8);
-    let state = route.ga104_channel_state(bar0, chip, CHID)?;
-    if state & FAULT != 0 {
-        return Err(Error::Gsp("C7C0 control channel fault in CHRAM"));
-    }
-    Ok(state & BUSY == 0)
 }
