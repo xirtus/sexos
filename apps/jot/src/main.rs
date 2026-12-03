@@ -8,7 +8,9 @@
 extern crate alloc;
 
 mod editor_ops;
+mod lsp_bridge;
 mod noir;
+mod outline_symbols;
 mod spell;
 
 use alloc::string::String;
