@@ -52,6 +52,77 @@ pub const CTRL_GPFIFO_GET_WORK_SUBMIT_TOKEN: u32 = 0xc36f_0108;
 /// Messages are awaited this many times 10 us (nouveau allows seconds per RPC).
 pub const DEFAULT_POLLS: u32 = 200_000;
 
+/// Bounded, read-only snapshot of an R535 C56F allocation reply. Offsets in
+/// `changed` are relative to `NV_CHANNEL_ALLOC_PARAMS`, not the RPC header.
+/// A successful status does not imply that the returned parameters echo the
+/// request; this record lets hardware runs establish the actual reply shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrAllocWordChange {
+    pub offset: u16,
+    pub requested: u32,
+    pub returned: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrAllocTelemetry {
+    pub reply_len: usize,
+    pub expected_len: usize,
+    pub reply_status: Option<u32>,
+    pub reply_param_bytes: Option<u32>,
+    pub changed_words: u16,
+    pub captured_changes: u8,
+    pub changed: [Option<GrAllocWordChange>; 12],
+}
+
+impl GrAllocTelemetry {
+    fn capture(request: &[u8], reply: &[u8]) -> Self {
+        let mut record = Self {
+            reply_len: reply.len(), expected_len: request.len(),
+            reply_status: rd32(reply, 16), reply_param_bytes: rd32(reply, 20),
+            changed_words: 0, captured_changes: 0, changed: [None; 12],
+        };
+        // Only complete returned words are comparable. A short reply is
+        // reported by reply_len, not misrepresented as changed zero words.
+        let available = reply.len().saturating_sub(ALLOC_HDR)
+            .min(request.len().saturating_sub(ALLOC_HDR)) / 4;
+        for index in 0..available {
+            let offset = ALLOC_HDR + index * 4;
+            let expected = rd32(request, offset).unwrap();
+            let returned = rd32(reply, offset).unwrap();
+            if expected != returned {
+                record.changed_words += 1;
+                let captured = usize::from(record.captured_changes);
+                if captured < record.changed.len() {
+                    record.changed[captured] = Some(GrAllocWordChange {
+                        offset: (index * 4) as u16, requested: expected, returned,
+                    });
+                    record.captured_changes += 1;
+                }
+            }
+        }
+        record
+    }
+}
+
+/// R535 channel allocation returns two RM-owned outputs in the full 360-byte
+/// `NV_CHANNEL_ALLOC_PARAMS`: `cid` at 0x84 and the transient internal
+/// `hPhysChannelGroup` at 0xf0. OpenRM increments `cid` and may allocate a
+/// KEPLER_CHANNEL_GROUP_A while constructing the channel. Neither output is a
+/// license to change the supplied VAS, USERD, instance or method backing.
+/// The returned group handle must not be used as a caller-owned RM handle.
+fn gr_alloc_backing_reply_matches(request: &[u8], reply: &[u8]) -> bool {
+    const BYTES: usize = crate::channel::PARAM_BYTES;
+    if request.len() != ALLOC_HDR + BYTES || reply.len() != request.len()
+        || rd32(reply, 20) != Some(BYTES as u32) {
+        return false;
+    }
+    (0..BYTES).step_by(4).all(|offset| {
+        offset == 0x84 || offset == 0xf0
+            || reply[ALLOC_HDR + offset..ALLOC_HDR + offset + 4]
+                == request[ALLOC_HDR + offset..ALLOC_HDR + offset + 4]
+    })
+}
+
 /// First fault notice consumed while this session waited for replies. Its
 /// absence gives no ordering guarantee against a pending or future GPU event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,6 +373,55 @@ impl<'m, 'a> Session<'m, 'a> {
         }
     }
 
+    /// Allocate a GR C56F after its page-table and channel backing were staged.
+    /// This does not bind, schedule, promote a GR context, or submit work.
+    ///
+    /// # Safety
+    /// The caller must own the attached VAS, exclusive channel ID, initialized
+    /// ring/instance/USERD/method backing, and all GPU mappings. Preserve every
+    /// lease through an uncertain reply and until verified teardown/reset.
+    pub unsafe fn alloc_gr_channel(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                                   handle: u32, engine: u32,
+                                   params: &[u8; crate::channel::PARAM_BYTES]) -> Result<(), Error> {
+        let mut telemetry = None;
+        // SAFETY: the caller retains exactly the same DMA and VAS leases.
+        unsafe { self.alloc_gr_channel_observed(m, c, handle, engine, params, &mut telemetry) }
+    }
+
+    /// As `alloc_gr_channel`, also captures a bounded copy of the reply before
+    /// any validation error. It issues no additional RPC or MMIO access.
+    ///
+    /// # Safety
+    /// The caller must satisfy `alloc_gr_channel`'s ownership contract.
+    pub unsafe fn alloc_gr_channel_observed(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                                   handle: u32, engine: u32,
+                                   params: &[u8; crate::channel::PARAM_BYTES],
+                                   telemetry: &mut Option<GrAllocTelemetry>) -> Result<(), Error> {
+        *telemetry = None;
+        use crate::channel::{CLASS, PARAM_BYTES};
+        let flags = rd32(params, 20).ok_or(Error::Gsp("missing GR channel flags"))?;
+        let channel_id = (((flags >> 12) & 0x1ff) << 3) | ((flags >> 8) & 7);
+        if !(1..=8).contains(&engine) || rd32(params, 128) != Some(engine)
+            || handle != (0xf1f00000 | channel_id)
+        {
+            return Err(Error::Gsp("invalid GR channel allocation identity"));
+        }
+        let mut req = [0; ALLOC_HDR + PARAM_BYTES];
+        alloc_request(&mut req, CLIENT, DEVICE, handle, CLASS, params);
+        let r = self.call(m, c, FN_GSP_RM_ALLOC, &req)?;
+        *telemetry = Some(GrAllocTelemetry::capture(&req, r));
+        if r.len() < ALLOC_HDR || rd32(r, 0) != Some(CLIENT) || rd32(r, 4) != Some(DEVICE)
+            || rd32(r, 8) != Some(handle) || rd32(r, 12) != Some(CLASS) {
+            return Err(Error::Gsp("unexpected GR channel allocation reply"));
+        }
+        match rd32(r, 16) {
+            Some(0) if gr_alloc_backing_reply_matches(&req, r) => Ok(()),
+            Some(0) => Err(Error::Gsp("unexpected GR channel backing reply")),
+            Some(status) => Err(Error::Rm { what: CLASS, status }),
+            None => Err(Error::Gsp("missing GR channel allocation status")),
+        }
+    }
+
     /// Run an RM control on `object`; returns the control's parameters as GSP-RM
     /// filled them in.
     pub fn control(&mut self, m: &mut impl Mmio, c: &mut impl Clock, client: u32, object: u32, cmd: u32, params: &[u8]) -> Result<&[u8], Error> {
@@ -310,6 +430,104 @@ impl<'m, 'a> Session<'m, 'a> {
         if n > req.len() { return Err(Error::BufferTooSmall { need: n, have: req.len() }); }
         req[CONTROL_HDR..n].copy_from_slice(params);
         self.control_frame(m, c, client, object, cmd, &mut req[..n])
+    }
+
+    /// R535 internal GR context-buffer inventory. The public 512-byte
+    /// control helper cannot carry the fixed 8 × 25 × 8-byte payload.
+    /// This is a read-only query; allocation/promotion is separate.
+    pub fn gr_context_info(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                           client: u32, subdevice: u32) -> Result<&[u8], Error> {
+        const CMD: u32 = 0x20800a32;
+        const PARAMS: usize = 8 * 25 * 8;
+        let mut frame = [0u8; CONTROL_HDR + PARAMS];
+        control_header(&mut frame, client, subdevice, CMD, PARAMS);
+        let reply = self.call(m, c, FN_GSP_RM_CONTROL, &frame)?;
+        if rd32(reply, 0) != Some(client) || rd32(reply, 4) != Some(subdevice)
+            || rd32(reply, 8) != Some(CMD) {
+            return Err(Error::Gsp("uncorrelated R535 GR context inventory"));
+        }
+        match rd32(reply, 12) {
+            Some(0) if rd32(reply, 16) == Some(PARAMS as u32)
+                && reply.len() == frame.len() => Ok(&reply[CONTROL_HDR..]),
+            Some(0) => Err(Error::Gsp("invalid R535 GR context inventory size")),
+            Some(status) => Err(Error::Rm { what: CMD, status }),
+            None => Err(Error::Gsp("missing R535 GR context status")),
+        }
+    }
+
+    /// Submit a fully owned R535 GR context to GSP-RM. A correlated success
+    /// acknowledges promotion, not GPU execution or permission to free any
+    /// underlying context memory.
+    ///
+    /// # Safety
+    /// The caller must hold the original client/channel, all VRAM context
+    /// allocations and their VAS mappings in this GPU generation. Keep them
+    /// pinned on every error, including an uncertain RPC reply, until a
+    /// verified channel teardown or device reset.
+    pub unsafe fn promote_gr_context(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+        client: u32, subdevice: u32,
+        params: &[u8; crate::gr_context::PROMOTE_BYTES],
+    ) -> Result<GrPromotionReceipt, Error> {
+        use crate::gr_context::{PROMOTE_BYTES, PROMOTE_CTX};
+        let channel = rd32(params, 16).ok_or(Error::Gsp("missing GR promotion channel"))?;
+        let count = rd32(params, 40).ok_or(Error::Gsp("missing GR promotion entries"))?;
+        if client != CLIENT || subdevice != SUBDEVICE || rd32(params, 0) != Some(1)
+            || rd32(params, 12) != Some(client) || channel == 0
+            || !(1..=16).contains(&count)
+        {
+            return Err(Error::Gsp("invalid R535 GR promotion identity"));
+        }
+        let mut frame = [0u8; CONTROL_HDR + PROMOTE_BYTES];
+        control_request(&mut frame, client, subdevice, PROMOTE_CTX, params);
+        let reply = self.call(m, c, FN_GSP_RM_CONTROL, &frame)?;
+        if rd32(reply, 0) != Some(client) || rd32(reply, 4) != Some(subdevice)
+            || rd32(reply, 8) != Some(PROMOTE_CTX)
+        {
+            return Err(Error::Gsp("uncorrelated R535 GR promotion reply"));
+        }
+        match rd32(reply, 12) {
+            Some(0) if rd32(reply, 16) == Some(PROMOTE_BYTES as u32)
+                && reply.len() == frame.len() =>
+                Ok(GrPromotionReceipt { client, channel, entries: count }),
+            Some(0) => Err(Error::Gsp("invalid R535 GR promotion reply size")),
+            Some(status) => Err(Error::Rm { what: PROMOTE_CTX, status }),
+            None => Err(Error::Gsp("missing R535 GR promotion status")),
+        }
+    }
+
+    /// Nouveau R535's golden-context trigger: allocate AMPERE_B on its
+    /// promoted channel, then close that temporary object. The channel and
+    /// all context buffers remain owned by the caller on every outcome.
+    ///
+    /// # Safety
+    /// The supplied channel has a correlated golden GR PROMOTE_CTX receipt
+    /// in this RM generation. Retain all GPU mappings and VRAM backing even
+    /// if either RPC fails or returns an ambiguous acknowledgment.
+    pub unsafe fn initialize_golden_gr_object(&mut self, m: &mut impl Mmio,
+        c: &mut impl Clock, channel: u32, object: u32,
+    ) -> Result<FreeReply, Error> {
+        const CLASS: u32 = crate::graphics_probe::AMPERE_B;
+        if channel == 0 || object == 0 || [CLIENT, DEVICE, SUBDEVICE, channel].contains(&object) {
+            return Err(Error::Gsp("invalid golden GR class object identity"));
+        }
+        let mut req = [0u8; ALLOC_HDR];
+        alloc_request(&mut req, CLIENT, channel, object, CLASS, &[]);
+        let reply = self.call(m, c, FN_GSP_RM_ALLOC, &req)?;
+        if reply.len() != ALLOC_HDR || reply[..16] != req[..16]
+            || rd32(reply, 20) != Some(0)
+        {
+            return Err(Error::Gsp("uncorrelated golden GR class allocation reply"));
+        }
+        match rd32(reply, 16) {
+            Some(0) => {},
+            Some(status) => return Err(Error::Rm { what: CLASS, status }),
+            None => return Err(Error::Gsp("missing golden GR class allocation status")),
+        }
+        let free = self.free_receipt(m, c, CLIENT, object)?;
+        if !matches!(free, FreeReply::Object { client: CLIENT, object: reply } if reply == object) {
+            return Err(Error::Gsp("uncorrelated golden GR class close reply"));
+        }
+        Ok(free)
     }
 
     /// Submit a frame whose caller initialized the parameter area. Large controls
@@ -492,12 +710,92 @@ mod class_tests {
     }
 }
 
+#[cfg(test)]
+mod gr_alloc_telemetry_tests {
+    use super::*;
+
+    #[test]
+    fn v157_accepts_only_rm_owned_cid_and_internal_group_outputs() {
+        let params = crate::gr_golden::encode_golden_channel_params(0xf1e0_0000,
+            crate::layout::Range { addr: 0x0210_0000, size: 0x12000 }).unwrap();
+        let mut request = [0u8; ALLOC_HDR + crate::channel::PARAM_BYTES];
+        alloc_request(&mut request, CLIENT, DEVICE, 0xf1f0_0000,
+            crate::channel::CLASS, &params);
+        let mut reply = request;
+        wr32(&mut reply, ALLOC_HDR + 0x84, 1); // RM session CID
+        wr32(&mut reply, ALLOC_HDR + 0xf0, 0xc9f0_0000); // internal TSG
+        assert!(gr_alloc_backing_reply_matches(&request, &reply));
+        wr32(&mut reply, ALLOC_HDR + 0x90, 0xdead_beef); // instance base
+        assert!(!gr_alloc_backing_reply_matches(&request, &reply));
+        reply = request;
+        wr32(&mut reply, 20, 0);
+        assert!(!gr_alloc_backing_reply_matches(&request, &reply));
+        assert!(!gr_alloc_backing_reply_matches(&request, &reply[..ALLOC_HDR]));
+    }
+
+    #[test]
+    fn reports_exact_length_and_bounded_parameter_differences() {
+        let mut request = [0u8; ALLOC_HDR + crate::channel::PARAM_BYTES];
+        alloc_request(&mut request, CLIENT, DEVICE, 0xf1f0_0000,
+            crate::channel::CLASS, &[0; crate::channel::PARAM_BYTES]);
+        let mut reply = request;
+        wr32(&mut reply, 16, 0);
+        wr32(&mut reply, ALLOC_HDR + 20, 0x1234);
+        wr32(&mut reply, ALLOC_HDR + 128, 0x5678);
+        let record = GrAllocTelemetry::capture(&request, &reply);
+        assert_eq!(record.reply_len, request.len());
+        assert_eq!(record.reply_param_bytes, Some(crate::channel::PARAM_BYTES as u32));
+        assert_eq!(record.changed_words, 2);
+        assert_eq!(record.changed[0].unwrap(), GrAllocWordChange {
+            offset: 20, requested: 0, returned: 0x1234,
+        });
+        assert_eq!(record.changed[1].unwrap().offset, 128);
+    }
+
+    #[test]
+    fn short_reply_does_not_read_absent_words() {
+        let request = [0u8; ALLOC_HDR + crate::channel::PARAM_BYTES];
+        let record = GrAllocTelemetry::capture(&request, &request[..ALLOC_HDR + 2]);
+        assert_eq!(record.reply_len, ALLOC_HDR + 2);
+        assert_eq!(record.changed_words, 0);
+        assert_eq!(record.captured_changes, 0);
+    }
+
+    #[test]
+    fn caps_logged_changes_without_losing_total_count() {
+        let request = [0u8; ALLOC_HDR + crate::channel::PARAM_BYTES];
+        let mut reply = request;
+        for index in 0..20 {
+            wr32(&mut reply, ALLOC_HDR + index * 4, (index + 1) as u32);
+        }
+        let record = GrAllocTelemetry::capture(&request, &reply);
+        assert_eq!(record.changed_words, 20);
+        assert_eq!(record.captured_changes, 12);
+        assert_eq!(record.changed[11].unwrap().offset, 44);
+    }
+}
+
 /// Transport evidence from RM_FREE. Callers must retain backing after an
 /// uncertain transaction and independently establish channel quiescence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FreeReply {
     HeaderOnly,
     Object { client: u32, object: u32 },
+}
+
+/// Correlated R535 GR context promotion control reply. All physical and GPU
+/// mappings remain the caller's responsibility after this receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrPromotionReceipt {
+    client: u32,
+    channel: u32,
+    entries: u32,
+}
+
+impl GrPromotionReceipt {
+    pub fn client(self) -> u32 { self.client }
+    pub fn channel(self) -> u32 { self.channel }
+    pub fn entries(self) -> u32 { self.entries }
 }
 
 /// `rpc_gsp_rm_alloc_v03_00` + params.
