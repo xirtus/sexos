@@ -21,16 +21,17 @@ C797 object` tuples are `c1d00003 / f1f00010 / beff003d`,
 `c1d00006 / f1f00018 / bf07003d`. The RM body starts 56 bytes into each
 record. Retain runtime owner handles when applying the allocation shape.
 
-## Existing SexOS path and missing bytes
+## Signed legacy control, fresh control, and missing bytes
 
 [Signed v174](X17_GA104_C797_CONTROL_V174_2026_12_03.md) stages a 40-byte
 C797 SET_OBJECT, NO_OPERATION and flushed one-word REPORT_SEMAPHORE
 control on the older boot-client/external-VAS path. Its physical fence
-remains pending in the retained receipts. The fresh golden/ordinary
-[v179–v189 ladder](X17_GA104_FRESH_COMPUTE_LADDER_2026_12_03.md) reaches
-a C7C0 no-submit token diagnostic. It provides no fresh ordinary C797
-allocation or fence receipt. The graphics publication helper requires
-the boot-client route and external VAS. The private 4 KiB target,
+remains pending in the retained receipts. Its graphics publication
+helper requires the boot-client route and external VAS.
+[Signed v192](X17_GA104_FRESH_GRAPHICS_CONTROL_V192_2026_12_03.md)
+stages the no-op fence for the fresh ordinary child in its retained VAS.
+Its checks are host-only. A dedicated physical receipt must use the
+pinned image and pass the v190 allocation gate after v186. The private 4 KiB target,
 17-span staging and fence storage are separate library pieces.
 [Graphics owner](../../crates/sex-gpu-nv/src/graphics_offscreen.rs)
 · [Child routing and publication](../../crates/sex-gpu-nv/src/gr_channel_context.rs).

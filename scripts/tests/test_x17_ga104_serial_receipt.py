@@ -184,16 +184,27 @@ def child_lines(version):
                                  "channel=0xf1f00020 entries=8 runlist=0 chid=32 chram_after=0x00000002 "
                                  "child_promotion=acknowledged c7c0=unallocated quiet_ms=250 "
                                  "backing=retained submission=none")
-                elif version == 190:
+                elif version in (190, 192):
                     lines.extend(receipt.C797 + line for line in (
                         "phase=c797_attempt client=0xc1d00003 vas=0x90f10000 channel=0xf1f00020 "
                         "object=0xbeff003d chram_before=0x00000002",
                         "phase=c797_reply client=0xc1d00003 channel=0xf1f00020 object=0xbeff003d "
                         "class=0xc797 status=0 params=0 body=32 echo=exact correlated=1",
-                        "complete client=0xc1d00003 vas=0x90f10000 channel=0xf1f00020 object=0xbeff003d "
-                        "runlist=0 chid=32 chram_after=0x00000003 c797=allocated quiet_ms=250 "
-                        "backing=retained submission=none",
                     ))
+                    if version == 190:
+                        lines.append(receipt.C797 + "complete client=0xc1d00003 vas=0x90f10000 "
+                                     "channel=0xf1f00020 object=0xbeff003d runlist=0 chid=32 "
+                                     "chram_after=0x00000003 c797=allocated quiet_ms=250 backing=retained submission=none")
+                    else:
+                        owner = "client=0xc1d00003 vas=0x90f10000 channel=0xf1f00020 object=0xbeff003d runlist=0 chid=32"
+                        lines.extend(row.replace(receipt.TOKEN, receipt.GRAPHICS_CONTROL, 1)
+                                     for row in token_lines(owner)[:-1])
+                        lines.extend(receipt.GRAPHICS_CONTROL + record for record in (
+                            "phase=control_attempt channel=0xf1f00020 runlist=0 chid=32 token=0x00000020",
+                            "phase=control_published slot=0 entry=0x0000280000605000 push_bytes=40 put=1 shader_dispatches=0",
+                            "phase=control_fenced get=1 put=1 fence=0xc7970001 guard=0x513ba710 chram=0x00000002 quiet_ms=250",
+                            "complete c797=allocated shader_dispatches=0 backing=retained submission=control_fenced",
+                        ))
                 else:
                     lines.extend(receipt.C7C0 + line for line in (
                         "phase=c7c0_attempt client=0xc1d00003 vas=0x90f10000 channel=0xf1f00020 "
@@ -938,6 +949,62 @@ class ReceiptTests(unittest.TestCase):
             "stopped phase=publication backing=retained submission=uncertain")
         self.stop("incomplete_log", after_publication + wrong_stop, 191)
 
+    def test_v192_exact_fence_and_failure_custody(self):
+        log = serial(192)
+        child = receipt.Receipt(log).verify(192)["child"]
+        self.assertEqual(child["c797_object"], "0xbeff003d")
+        self.assertEqual(child["token"]["rm_token"], "0x00000020")
+        control = child["control"]
+        self.assertEqual((control["entry_bytes"], control["push_bytes"], control["fence"]), (8, 40, "0xc7970001"))
+        self.assertEqual(control["submission"], "control_fenced")
+        tag = receipt.GRAPHICS_CONTROL
+        publication, fenced, terminal = log.splitlines()[-3:]
+        before_publication = log.split(publication, 1)[0]
+        after_publication = log.split(fenced, 1)[0]
+        nested = receipt.CHILD + 'stopped waiting_for_rm reason=Gsp("VT-d fault during GSP RPC") pool=retained'
+        for prefix, tail, expected, reason in (
+            (before_publication, tag + 'phase=control_error reason=Gsp("doorbell error")\n'
+             + tag + "stopped phase=publication backing=retained submission=uncertain", "uncertain", "control_fault"),
+            (after_publication, tag + 'phase=control_error reason=Gsp("fresh GR control completion timeout")\n'
+             + tag + "stopped phase=control_wait backing=retained submission=control_published",
+             "control_published", "control_timeout"),
+            (after_publication, nested, "control_published", "vtd_fault"),
+            (after_publication, "", "control_published", "incomplete_log"),
+            (log, "[nvidia.rm.events] first_fault=example", "control_published", "gsp_failure"),
+        ):
+            with self.subTest(tail=tail), self.assertRaises(receipt.Stop) as stopped:
+                receipt.Receipt(prefix + tail).verify(192)
+            self.assertEqual(stopped.exception.reason, reason)
+            self.assertEqual(stopped.exception.evidence_key, "control")
+            self.assertEqual(stopped.exception.evidence["submission"], expected)
+        self.stop("incomplete_log", log.replace("push_bytes=40", "push_bytes=32"), 192)
+        self.stop("incomplete_log", log.replace("fence=0xc7970001", "fence=0xc7c00001"), 192)
+        self.stop("inconsistent_receipt", log.replace(f"{fenced}\n{terminal}", f"{terminal}\n{fenced}"), 192)
+        self.stop("inconsistent_receipt", log + receipt.CONTROL + "phase=control_attempt foo=1", 192)
+
+    def test_v192_correlated_conflict_and_transport_park(self):
+        log = serial(192)
+        prefix = log.split(receipt.GRAPHICS_CONTROL, 1)[0]
+        owner = "client=0xc1d00003 vas=0x90f10000 channel=0xf1f00020 object=0xbeff003d runlist=0 chid=32"
+        tag = receipt.GRAPHICS_CONTROL
+        conflict_rows = token_lines(owner, 0x21)[:-2]
+        transport_rows = token_lines(owner, None)[:-1]
+        for rows, terminal, reason in (
+            (conflict_rows, 'stopped phase=token_conflict reason=Gsp("fresh C797 token differs from PF route")',
+             "token_conflict"),
+            (transport_rows, 'stopped phase=token_transport reason=Gsp("test transport")',
+             "token_transport_uncertain"),
+        ):
+            rows = [row.replace(receipt.TOKEN, tag, 1) for row in rows]
+            if reason == "token_transport_uncertain":
+                rows = [tag + 'phase=token_result result=Err(Gsp("test transport"))'
+                        if "phase=token_result " in row else row for row in rows]
+            source = prefix + "\n".join(rows + [tag + terminal + " backing=retained submission=none"])
+            with self.subTest(reason=reason), self.assertRaises(receipt.Stop) as stopped:
+                receipt.Receipt(source).verify(192)
+            self.assertEqual(stopped.exception.reason, reason)
+            self.assertEqual(stopped.exception.evidence["submission"], "none")
+
     def test_v190_exact_allocation_receipt_and_uncertainty(self):
         child = receipt.Receipt(serial(190)).verify(190)["child"]
         self.assertEqual(child["c797_rpc"], "allocated")
@@ -1137,6 +1204,13 @@ class ReceiptTests(unittest.TestCase):
             self.assertTrue(graphics["complete_chain"])
             self.assertTrue(graphics["complete_graphics_c797_chain"])
             self.assertFalse(graphics["complete_token_chain"])
+            status, graphics_control = cli(*receipt.GRAPHICS_CONTROL_CHAIN)
+            self.assertEqual(status, 0)
+            self.assertTrue(graphics_control["complete_graphics_control_chain"])
+            self.assertFalse(graphics_control["complete_compute_control_chain"])
+            status, missing_graphics_control = cli(*receipt.GRAPHICS_CHAIN[:-1], 192)
+            self.assertEqual(status, 1)
+            self.assertEqual(missing_graphics_control["stages"][-1]["reason"], "prerequisite_missing_or_stopped")
             status, missing = cli(*receipt.GRAPHICS_CHAIN[:6], 190)
             self.assertEqual(status, 1)
             self.assertEqual(missing["stages"][-1]["reason"], "prerequisite_missing_or_stopped")

@@ -22,6 +22,7 @@ IMAGES = {
     189: "f20f28f92e0fdc7973873b1a5388318a98910bd8d780f5c3876fa38b50b38867",
     190: "e16bb587884f316b29b2786555527a31c2657b0cd96eff4f05c5b7617bf0ae73",
     191: "71647fdc75129713ad468667db6215e1a7c5ea49443e3b3ac5298497dae30d1a",
+    192: "7858f540ba04fae68c246b7a2563d43d313397b06806ea16da030ae34774ccc4",
 }
 SOURCES = {
     179: "0c67dae6fe74f00bdbb6387c77a378ff917e4d29",
@@ -36,6 +37,7 @@ SOURCES = {
     189: "4d8846b1201d6728b112300462f7ba6cdabedbda",
     190: "5095ddc23715872506b098540334cee05bad218c",
     191: "0ff32888ce50a4277740b248fe0ec125343b2cf6",
+    192: "da2be0c78d3a521bf9dbc88d6a306dee6ca4f384",
 }
 CLIENT, DEVICE, SUBDEVICE = 0xC1D00002, 0xDE1D0000, 0x5D1D0000
 VAS, CHANNEL, OBJECT = 0x90F10000, 0xF1F00000, 0xF1F00001
@@ -54,23 +56,36 @@ USERD = "[nvidia.compute.fresh_userd] "
 TOKEN = "[nvidia.compute.fresh_token] "
 C797 = "[nvidia.graphics.fresh_c797] "
 CONTROL = "[nvidia.compute.fresh_control] "
+GRAPHICS_CONTROL = "[nvidia.graphics.fresh_control] "
 GUARD_PARK = "stopped waiting_for_rm "
 # compute_child::COMMAND_VA + compute_owned::PUSH_OFFSET, encoded by
 # sex_satin::push::try_gp_entry for one eight-dword push.
 CONTROL_ENTRY = "0x0000200000605000"
 CONTROL_ATTEMPT = "phase=control_attempt "
 CONTROL_PUBLICATION = "phase=control_published "
-CONTROL_PUBLICATION_FIELDS = f"slot=0 entry={CONTROL_ENTRY} push_bytes=32 put=1 shader_dispatches=0"
+CONTROL_STAGES = {
+    191: (CONTROL, CONTROL_ENTRY, 32, "c7c0", "0xc7c00001"),
+    192: (GRAPHICS_CONTROL, "0x0000280000605000", 40, "c797", "0xc7970001"),
+}
+
+
+def publication_fields(entry, push_bytes):
+    return f"slot=0 entry={entry} push_bytes={push_bytes} put=1 shader_dispatches=0"
+
+
+GRAPHICS_CONTROL_PHASES = (
+    CONTROL_ATTEMPT, CONTROL_PUBLICATION, "phase=control_fenced ", "phase=control_error ",
+    "stopped phase=publication ", "stopped phase=control_", "complete ",
+)
 READY_CHRAM_MASK = 0x1ffe
 CONFLICTING_DIAGNOSTICS = (
-    "[nvidia.graphics.fresh_control] ",
     "[nvidia.compute.child] ", "[nvidia.compute.admission] ", "[nvidia.graphics.child] ",
     # vram_preflight is a read-only RM inventory marker present in all staged ELFs.
     "[nvidia.copy.kernel_bar0] ", "[nvidia.copy.kernel_flr] ", "[nvidia.copy.retire] ",
     "[nvidia.copy.same_channel] ", "[nvidia.copy.sor_observe] ", "[nvidia.copy.sweep] ",
     "[nvidia.copy.sysmem] ", "[nvidia.copy.unload] ", "[nvidia.copy.vram] ",
 )
-RECEIPT_PREFIXES = (FRESH, CHILD, BIND, SCHEDULE, CHILD_PROMOTE, C7C0, USERD, TOKEN, C797, CONTROL)
+RECEIPT_PREFIXES = (FRESH, CHILD, BIND, SCHEDULE, CHILD_PROMOTE, C7C0, USERD, TOKEN, C797, CONTROL, GRAPHICS_CONTROL)
 PREFLIGHT = "[nvidia.gr.preflight] "
 VT_D = PREFLIGHT + "phase=vtd "
 BOOT_VT_D = "[nvidia.gsp.vtd_sample] "
@@ -122,7 +137,8 @@ TERMINALS = {
 TOKEN_CHAIN = (179, 182, 181, 183, 184, 185, 186, 187, 188, 189)
 COMPUTE_CHAIN = (*TOKEN_CHAIN, 191)
 GRAPHICS_CHAIN = (*COMPUTE_CHAIN[:7], 190)
-CHILD_VERSIONS = (*COMPUTE_CHAIN[3:], 190)
+GRAPHICS_CONTROL_CHAIN = (*GRAPHICS_CHAIN, 192)
+CHILD_VERSIONS = (*COMPUTE_CHAIN[3:], 190, 192)
 CHANNEL_SCHEDULE = dict.fromkeys((182, *CHILD_VERSIONS), "schedule_rpc=none") | {181: "scheduled=0"}
 GOLDEN_PROMOTION = (181, *CHILD_VERSIONS)
 PROMOTION_ENTRIES = ((0, 1), (4, 0), (2, 1), (3, 0), (5, 0), (6, 0), (9, 1), (10, 1), (11, 1))
@@ -189,6 +205,8 @@ class Receipt:
                               if line.startswith(C797)]
         self.control_records = [(i, line[len(CONTROL):]) for i, line in enumerate(lines, 1)
                                 if line.startswith(CONTROL)]
+        self.graphics_records = [(i, line[len(GRAPHICS_CONTROL):]) for i, line in enumerate(lines, 1)
+                                 if line.startswith(GRAPHICS_CONTROL)]
         self.guard_parks = [(i, record) for i, record in self.child_records if record.startswith(GUARD_PARK)]
         self.token_records = [(i, line[len(TOKEN):]) for i, line in enumerate(lines, 1)
                               if line.startswith(TOKEN)]
@@ -215,6 +233,16 @@ class Receipt:
         lines = self.lines
         domains = set()
         legacy_golden = None
+        control_label, entry, push_bytes, _, _ = CONTROL_STAGES.get(version, (None,) * 5)
+        # Observe custody independently so a fault row between attempt and acknowledgment
+        # cannot hide a later exact publication marker. Qualification still checks the full trace.
+        for i, line in enumerate(lines, 1):
+            if control_label:
+                if line.startswith(control_label + CONTROL_ATTEMPT):
+                    self.control_observed.setdefault("attempt_line", i)
+                if ("attempt_line" in self.control_observed and
+                    line == control_label + CONTROL_PUBLICATION + publication_fields(entry, push_bytes)):
+                    self.control_observed.setdefault("publication_line", i)
         for i, line in enumerate(lines, 1):
             where = f"line {i}"
             before, closing, tail = line.lstrip().partition("]")
@@ -222,18 +250,12 @@ class Receipt:
             if tag in MONITORED_TAGS:
                 require(line.startswith(tag + " ") and len(tail) > 1 and not tail[1].isspace(),
                         "incomplete_log", f"missing payload or invalid separator for {tag} at {where}")
-            if line.startswith(CONTROL) and version != 191:
-                raise Stop("inconsistent_receipt", f"conflicting compute control diagnostic at {where}")
-            if version == 191:
-                if line.startswith(CONTROL + CONTROL_ATTEMPT):
-                    self.control_observed.setdefault("attempt_line", i)
-                if ("attempt_line" in self.control_observed and
-                    line == CONTROL + CONTROL_PUBLICATION + CONTROL_PUBLICATION_FIELDS):
-                    self.control_observed.setdefault("publication_line", i)
+            if line.startswith((CONTROL, GRAPHICS_CONTROL)) and tag + " " != control_label:
+                raise Stop("inconsistent_receipt", f"conflicting control diagnostic at {where}")
             if line.startswith(LEGACY_GOLDEN):
                 legacy_golden = where
             # Rust's lower-hex Debug result is correlated with the raw RM reply below.
-            if not line.startswith(TOKEN) and line.startswith((LEGACY_GOLDEN, *GSP_FAILURE, *RECEIPT_PREFIXES)) and (
+            if not line.startswith((TOKEN, GRAPHICS_CONTROL + "phase=token_result ")) and line.startswith((LEGACY_GOLDEN, *GSP_FAILURE, *RECEIPT_PREFIXES)) and (
                 re.search(r"\bstatus:\s*31\b|\bstatus=(?:Some\(31\)|31\b)", line)
             ):
                 raise Stop("rm_status_31", where)
@@ -283,7 +305,7 @@ class Receipt:
                 domains.add(int(did[1]))
             if line.startswith((*GSP_FAILURE, RM_EVENTS + "first_fault=", RM_EVENTS + "stopped")):
                 raise Stop("gsp_failure", where)
-            if version == 191 and line.startswith(CHILD + "vtd_changed "):
+            if version in CONTROL_STAGES and line.startswith(CHILD + "vtd_changed "):
                 # A later retained stop can corroborate custody. This marker
                 # independently disqualifies the stage through EOF.
                 self.control_vtd_changes.append(i)
@@ -291,7 +313,7 @@ class Receipt:
                                        for marker in ("vtd ", "vtd_changed "))):
                 raise Stop("vtd_fault", where)
             stopped = tuple(prefix + "stopped " for prefix in RECEIPT_PREFIXES)
-            scoped_park = version == 191 and line.startswith((CONTROL + "stopped ", CHILD + GUARD_PARK))
+            scoped_park = control_label and line.startswith((control_label + "stopped ", CHILD + GUARD_PARK))
             if line.startswith(stopped) and not scoped_park and not line.startswith(TOKEN + "stopped phase=token_rpc "):
                 if "x17_gpu_epoch_one_required" in line:
                     raise Stop("wrong_gpu_epoch", where)
@@ -655,18 +677,18 @@ class Receipt:
                             r"c7c0=unallocated quiet_ms=250 backing=retained submission=none",
                             records=self.promotion_records,
                         )
-                    elif version == 190:
-                        final, before_c797 = self.c797(runlist, chram)
+                    elif version in (190, 192):
+                        final, before_c797 = self.c797(version, runlist, chram)
                     else:
                         final, before_c7c0 = self.c7c0(version, runlist, chram)
-        guard_records = len(self.guard_parks) + len(self.control_vtd_changes) if version == 191 else 0
+        guard_records = len(self.guard_parks) + len(self.control_vtd_changes) if version in CONTROL_STAGES else 0
         require(len(self.child_records) == 5 + changes + (version == 183) + guard_records
-                and len(self.bind_records) == {183: 0, 184: 3, 185: 2, 186: 2, 187: 2, 188: 2, 189: 2, 190: 2, 191: 2}[version]
-                and len(self.schedule_records) == {183: 0, 184: 0, 185: 3, 186: 2, 187: 2, 188: 2, 189: 2, 190: 2, 191: 2}[version]
-                and len(self.promotion_records) == {183: 0, 184: 0, 185: 0, 186: 3, 187: 2, 188: 2, 189: 2, 190: 2, 191: 2}[version]
+                and len(self.bind_records) == {183: 0, 184: 3, 185: 2, 186: 2, 187: 2, 188: 2, 189: 2, 190: 2, 191: 2, 192: 2}[version]
+                and len(self.schedule_records) == {183: 0, 184: 0, 185: 3, 186: 2, 187: 2, 188: 2, 189: 2, 190: 2, 191: 2, 192: 2}[version]
+                and len(self.promotion_records) == {183: 0, 184: 0, 185: 0, 186: 3, 187: 2, 188: 2, 189: 2, 190: 2, 191: 2, 192: 2}[version]
                 and len(self.c7c0_records) == {187: 3, 188: 2, 189: 2, 191: 2}.get(version, 0)
                 and len(self.userd_records) == (version == 188)
-                and len(self.c797_records) == (3 if version == 190 else 0),
+                and len(self.c797_records) == {190: 3, 192: 2}.get(version, 0),
                 "inconsistent_receipt", "unexpected child lifecycle records")
         require(int(qualified[1], 16) != 0xffffffff and (final is None or int(final[1], 16) != 0xffffffff),
                 "inconsistent_receipt", "child CHRAM observation is unreadable")
@@ -691,14 +713,17 @@ class Receipt:
             gp_get, gp_put = int(final[2]), int(final[3])
             require(max(gp_get, gp_put) < 512, "inconsistent_receipt", "USERD indices exceed the pinned ring size")
             evidence["userd"] = {"gp_get": gp_get, "gp_put": gp_put, "token_rpc": "none"}
-        if version in (189, 191):
-            evidence["token"], evidence["terminal_chram"] = self.token(version, runlist, chram)
-        if version == 191:
-            control = self.control(runlist, chram)
-            evidence.update(control=control, terminal_chram=control["chram"], submission=control["submission"])
-        if version == 190:
+        if version in (190, 192):
             evidence.update(c797_rpc="allocated", c797_object=f"{C797_OBJECT:#x}", c797_quiet_ms=250,
                             pre_c797_chram=f"0x{before_c797}", backing="retained", submission="none")
+        if version == 192:
+            self.token_records = [row for row in self.graphics_records if not row[1].startswith(GRAPHICS_CONTROL_PHASES)]
+            self.control_records = [row for row in self.graphics_records if row[1].startswith(GRAPHICS_CONTROL_PHASES)]
+        if version in (189, *CONTROL_STAGES):
+            evidence["token"], evidence["terminal_chram"] = self.token(version, runlist, chram)
+        if version in CONTROL_STAGES:
+            control = self.control(version, runlist, chram)
+            evidence.update(control=control, terminal_chram=control["chram"], submission=control["submission"])
         return evidence
 
     def schedule(self, owner, runlist, chram):
@@ -721,7 +746,7 @@ class Receipt:
         require(int(before[1], 16) != 0xffffffff, "inconsistent_receipt", "pre-promotion CHRAM observation is unreadable")
         return before[1]
 
-    def c797(self, runlist, chram):
+    def c797(self, version, runlist, chram):
         client = f"client={CHILD_CLIENT:#x}"
         object_handle = f"channel={CHILD_CHANNEL:#x} object={C797_OBJECT:#x}"
         owner = f"{client} vas={VAS:#x} {object_handle}"
@@ -729,11 +754,13 @@ class Receipt:
         self.take("phase=c797_reply ",
                   f"{client} {object_handle} class=0xc797 status=0 params=0 body=32 echo=exact correlated=1",
                   records=self.c797_records)
-        terminal = self.take(
-            "complete ", rf"{owner} runlist={runlist} chid={CHILD_CHID} chram_after={chram} "
-            r"c797=allocated quiet_ms=250 backing=retained submission=none",
-            records=self.c797_records,
-        )
+        terminal = None
+        if version == 190:
+            terminal = self.take(
+                "complete ", rf"{owner} runlist={runlist} chid={CHILD_CHID} chram_after={chram} "
+                r"c797=allocated quiet_ms=250 backing=retained submission=none",
+                records=self.c797_records,
+            )
         require(int(before[1], 16) != 0xffffffff, "inconsistent_receipt", "pre-C797 CHRAM observation is unreadable")
         return terminal, before[1]
 
@@ -793,9 +820,31 @@ class Receipt:
         def take(prefix, pattern):
             return self.take(prefix, pattern, records=self.token_records)
 
+        graphics = version == 192
+        object_handle = C797_OBJECT if graphics else C7C0_OBJECT
+        if graphics and self.guard_parks and not self.control_records and (
+            not self.token_records or self.token_records[-1][0] < self.guard_parks[0][0]
+            and not any(record.startswith("phase=token_reply ") for _, record in self.token_records)
+        ):
+            error = self.guard_park()
+            raise Stop("vtd_fault", "nested GuardClock parked before token reply",
+                       {"submission": "none", "backing": "retained", "stopped_reason": error})
+        if graphics and len(self.token_records) == 1:
+            stopped = take("stopped phase=", r'(pre_token_events|pre_token_userd) reason=(.+) backing=retained submission=none')
+            require(not self.control_records and not self.guard_parks, "inconsistent_receipt",
+                    "records follow an early token stop")
+            raise Stop("token_precondition", f"driver parked at {stopped[1]}",
+                       {"submission": "none", "backing": "retained", "stopped_reason": stopped[2]})
         owner = (f"client={CHILD_CLIENT:#x} vas={VAS:#x} channel={CHILD_CHANNEL:#x} "
-                 f"object={C7C0_OBJECT:#x} runlist={runlist} chid={CHILD_CHID}")
+                 f"object={object_handle:#x} runlist={runlist} chid={CHILD_CHID}")
         take("phase=owner ", owner)
+        if graphics and len(self.token_records) == 3:
+            take("phase=before ", rf"chram={chram} gp_get=[0-9]{{1,10}} gp_put=[0-9]{{1,10}}")
+            stopped = take("stopped phase=", r"(pre_token_chram|pre_token_state) reason=(.+) backing=retained submission=none")
+            require(not self.control_records and not self.guard_parks, "inconsistent_receipt",
+                    "records follow an early token stop")
+            raise Stop("token_precondition", f"driver parked at {stopped[1]}",
+                       {"submission": "none", "backing": "retained", "stopped_reason": stopped[2]})
         before = take("phase=before ", rf"chram={chram} gp_get=0 gp_put=0")
         # Pinned fifo::gr_channel_ready requires ENABLE and clears FAULT and BUSY.
         require(runlist < 128 and int(before[1], 16) & READY_CHRAM_MASK == 2,
@@ -808,9 +857,13 @@ class Receipt:
         take("phase=token_reply ", r"layer=rm_body")
         reply, reply_sha, reply_records, reply_bytes = self.token_body("reply")
         result = take("phase=token_result ", r"result=(Ok\([0-9a-f]{1,8}\)|Err\(.+\))")[1]
-        after = take("phase=after ", rf"chram={chram} gp_get=([0-9]{{1,10}}) gp_put=([0-9]{{1,10}})")
-        get_after, put_after = int(after[2]), int(after[3])
-        require(max(get_after, put_after) < 2**32, "inconsistent_receipt", "invalid raw USERD index")
+        userd = r"gp_get=([0-9]{1,10}) gp_put=([0-9]{1,10})"
+        if graphics:
+            userd = rf"(?:{userd}|userd=unavailable)"
+        after = take("phase=after ", rf"chram={chram} {userd}")
+        get_after, put_after = (None, None) if after[2] is None else (int(after[2]), int(after[3]))
+        require(get_after is None or max(get_after, put_after) < 2**32,
+                "inconsistent_receipt", "invalid raw USERD index")
         evidence = {"request_sha256": request_sha, "reply_sha256": reply_sha, "reply_bytes": reply_bytes,
                     "pf_candidate": f"{candidate:#010x}", "chram_before": f"0x{before[1]}",
                     "chram_after": f"0x{after[1]}", "gp_get_after": get_after, "gp_put_after": put_after,
@@ -820,9 +873,20 @@ class Receipt:
         valid = (status == 0 and len(reply) == 28 and struct.unpack_from("<I", reply, 16)[0] == 4)
         if status == 31:
             raise Stop("rm_status_31", "token RM_CONTROL body reported status 31")
+        if graphics and self.guard_parks and not self.control_records:
+            require(len(self.token_records) == count, "inconsistent_receipt", "records contradict nested token park")
+            error = self.guard_park()
+            raise Stop("vtd_fault", "nested GuardClock parked after token RPC",
+                       dict(evidence, stopped_reason=error))
+        if graphics and len(self.token_records) == count + 1 and self.token_records[-1][1].startswith("stopped phase=post_token_quiet "):
+            stopped = take("stopped phase=post_token_quiet ", r"reason=(.+) backing=retained submission=none")
+            require(not self.control_records, "inconsistent_receipt", "publication contradicts token quiet stop")
+            raise Stop("token_quiet_failed", "driver parked while checking post-token faults",
+                       dict(evidence, stopped_reason=stopped[1]))
         if result.startswith("Err("):
             require(not valid, "inconsistent_receipt", "token error contradicts successful reply")
-            terminal = take("stopped phase=token_rpc ", r"reason=(.+) backing=retained submission=none")
+            phase = "token_transport" if graphics and reply_bytes is None else "token_rpc"
+            terminal = take(f"stopped phase={phase} ", r"reason=(.+) backing=retained submission=none")
             reason = "token_transport_uncertain" if reply_bytes is None else "token_rpc_failed"
             stopped_error = terminal[1]
             if status is not None and status != 0:
@@ -882,7 +946,27 @@ class Receipt:
         evidence.update(rm_token=f"{token:#010x}")
         terminals = "quiet_ms=250 backing=retained submission=none"
         conflict = token not in (0, candidate)
+        if graphics and len(self.token_records) == count + 1:
+            after_chram = int(after[1], 16)
+            if conflict:
+                phase = "token_conflict"
+                error = re.escape('Gsp("fresh C797 token differs from PF route")')
+            elif get_after is None:
+                phase, error = "post_token_userd", ".+"
+            elif (get_after, put_after) == (0, 0) and after_chram == 0xffffffff:
+                phase, error = "post_token_chram", ".+"
+            else:
+                require((get_after, put_after) != (0, 0) or after_chram & READY_CHRAM_MASK != 2,
+                        "inconsistent_receipt", "post-token state stop contradicts captured state")
+                phase = "post_token_state"
+                error = re.escape('Gsp("fresh C797 state changed after token query")')
+            stopped = take(f"stopped phase={phase} ", rf"reason=({error}) backing=retained submission=none")
+            require(not self.control_records and not self.guard_parks, "inconsistent_receipt",
+                    "publication contradicts retained token stop")
+            raise Stop("token_conflict" if conflict else "token_postcondition", f"driver parked at {phase}",
+                       dict(evidence, quiet_ms=250, stopped_reason=stopped[1]))
         if conflict:
+            require(not graphics, "inconsistent_receipt", "conflicting nonzero token cannot authorize graphics control")
             take("phase=token_conflict ", f"rm_token={token:#010x} pf_candidate={candidate:#010x}")
         if version == 191 and self.guard_parks and (
             not self.control_records or self.guard_parks[0][0] < self.control_records[0][0]
@@ -910,7 +994,8 @@ class Receipt:
         return self.take(GUARD_PARK, r'reason=(Gsp\("[^"]*VT-d[^"]*"\)) pool=retained',
                          records=self.guard_parks)[1]
 
-    def control(self, runlist, chram):
+    def control(self, version, runlist, chram):
+        _, entry, push_bytes, object_name, fence = CONTROL_STAGES[version]
         def take(prefix, pattern):
             return self.take(prefix, pattern, records=self.control_records)
 
@@ -919,8 +1004,8 @@ class Receipt:
         has_publication = any(record.startswith(CONTROL_PUBLICATION) for _, record in self.control_records)
         evidence = {"submission": "uncertain"}
         if has_publication:
-            take(CONTROL_PUBLICATION, CONTROL_PUBLICATION_FIELDS)
-            evidence.update(submission="control_published", entry=CONTROL_ENTRY, entry_bytes=8, push_bytes=32)
+            take(CONTROL_PUBLICATION, publication_fields(entry, push_bytes))
+            evidence.update(submission="control_published", entry=entry, entry_bytes=8, push_bytes=push_bytes)
         if self.guard_parks:
             error = self.guard_park()
             require(len(self.control_records) == 1 + has_publication, "inconsistent_receipt",
@@ -941,19 +1026,20 @@ class Receipt:
             require(len(self.control_records) == 3 + has_publication, "inconsistent_receipt",
                     "unexpected records at retained control stop")
             reason = ("control_timeout" if stopped[1] == "control_wait" and
-                      error == 'Gsp("fresh C7C0 control completion timeout")' else "control_fault")
+                      error == ('Gsp("fresh GR control completion timeout")' if version == 192
+                                else 'Gsp("fresh C7C0 control completion timeout")') else "control_fault")
             raise Stop(reason, f"control stopped at {stopped[1]}",
                        dict(evidence, backing="retained", stopped_reason=error), evidence_key="control")
 
         require(has_publication, "incomplete_log", "missing control publication")
         fenced = take("phase=control_fenced ",
-                      rf"get=1 put=1 fence=0xc7c00001 guard=0x513ba710 chram={chram} quiet_ms=250")
+                      rf"get=1 put=1 fence={fence} guard=0x513ba710 chram={chram} quiet_ms=250")
         require(int(fenced[1], 16) & READY_CHRAM_MASK == 2,
                 "inconsistent_receipt", "terminal control CHRAM is not enabled and idle")
-        take("complete ", "c7c0=allocated shader_dispatches=0 backing=retained submission=control_fenced")
+        take("complete ", f"{object_name}=allocated shader_dispatches=0 backing=retained submission=control_fenced")
         require(len(self.control_records) == 4, "inconsistent_receipt", "unexpected control lifecycle records")
         return dict(evidence, submission="control_fenced", backing="retained", shader_dispatches=0,
-                    gp_get=1, gp_put=1, fence="0xc7c00001", guard="0x513ba710", chram=f"0x{fenced[1]}",
+                    gp_get=1, gp_put=1, fence=fence, guard="0x513ba710", chram=f"0x{fenced[1]}",
                     quiet_ms=250)
 
     def verify(self, version):
@@ -963,7 +1049,7 @@ class Receipt:
             require(not self.control_vtd_changes, "vtd_fault", "GuardClock reported changed VT-d counters")
             return evidence
         except Stop as exc:
-            if version == 191 and self.control_vtd_changes and exc.reason in (
+            if version in CONTROL_STAGES and self.control_vtd_changes and exc.reason in (
                 "vtd_fault", "control_fault", "control_timeout", "incomplete_log", "inconsistent_receipt"
             ):
                 line = self.control_vtd_changes[-1]
@@ -971,7 +1057,7 @@ class Receipt:
                     exc.evidence = None
                 exc.reason = "vtd_fault"
                 exc.detail = f"GuardClock reported changed VT-d counters at line {line}: {exc.detail}"
-            if version == 191 and exc.evidence is None and self.control_observed:
+            if version in CONTROL_STAGES and self.control_observed and (exc.evidence is None or exc.evidence_key != "control"):
                 # A global fault or truncated log may precede sequence checking.
                 # Report only the observed serial custody markers in that case.
                 published = "publication_line" in self.control_observed
@@ -981,7 +1067,7 @@ class Receipt:
             raise
 
     def verify_sequence(self, version):
-        require(version == 190 or not self.c797_records, "inconsistent_receipt", "conflicting C797 diagnostic")
+        require(version in (190, 192) or not self.c797_records, "inconsistent_receipt", "conflicting C797 diagnostic")
         require(version in (189, 191) or not self.token_records, "inconsistent_receipt", "conflicting token diagnostic")
         zero_line = None
         if version != 179:
@@ -1045,7 +1131,7 @@ def main():
         pair = getattr(args, f"v{version}")
         if pair is None:
             continue
-        chain = GRAPHICS_CHAIN if version == 190 else COMPUTE_CHAIN
+        chain = GRAPHICS_CONTROL_CHAIN if version in (190, 192) else COMPUTE_CHAIN
         if not passed_versions.issuperset(chain[:chain.index(version)]):
             results.append({"version": version, "image": str(pair[0]), "serial": str(pair[1]),
                             "status": "stop", "reason": "prerequisite_missing_or_stopped"})
@@ -1064,6 +1150,7 @@ def main():
     token_chain = passed_versions.issuperset(TOKEN_CHAIN)
     control_chain = passed_versions.issuperset(COMPUTE_CHAIN)
     graphics_chain = passed_versions.issuperset(GRAPHICS_CHAIN)
+    graphics_control_chain = passed_versions.issuperset(GRAPHICS_CONTROL_CHAIN)
     extended = args.v183 is not None or args.v184 is not None
     compute_complete = (
         control_chain if args.v191 is not None else token_chain if args.v189 is not None else
@@ -1072,12 +1159,14 @@ def main():
         schedule_chain if args.v185 is not None else child_chain if extended else golden_chain
     )
     report = {"status": "pass" if passed else "stop",
-              "complete_chain": compute_complete and (args.v190 is None or graphics_chain),
+              "complete_chain": compute_complete and (args.v190 is None or graphics_chain)
+              and (args.v192 is None or graphics_control_chain),
               "complete_golden_chain": golden_chain, "complete_child_chain": child_chain,
               "complete_schedule_chain": schedule_chain, "complete_promotion_chain": promotion_chain,
               "complete_c7c0_chain": c7c0_chain, "complete_userd_chain": userd_chain,
               "complete_token_chain": token_chain, "complete_compute_control_chain": control_chain,
               "complete_graphics_c797_chain": graphics_chain,
+              "complete_graphics_control_chain": graphics_control_chain,
               "stages": results}
     if not results:
         report["reason"] = "no_receipts"

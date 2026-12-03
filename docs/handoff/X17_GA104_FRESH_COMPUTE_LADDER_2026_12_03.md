@@ -24,5 +24,6 @@ at golden C56F ALLOC, while v181 continues to golden promotion.
 
 v189 parks after the fresh-child token RPC with the C7C0 object and backing
 retained. v191 is host-staged and requires the physical v189 pass before
-deployment. v190 is a separate graphics allocation branch.
+deployment. The separate graphics branch runs from physical v186 through
+v190 allocation to the [v192 C797 no-op fence](X17_GA104_FRESH_GRAPHICS_CONTROL_V192_2026_12_03.md).
 [Submission evidence and follow-on physical criteria](X17_GA104_FRESH_C7C0_DISPATCH_EVIDENCE_2026_12_03.md)
