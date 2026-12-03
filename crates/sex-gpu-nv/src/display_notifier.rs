@@ -58,6 +58,17 @@ impl SyncPage {
     pub(crate) fn new(extent: Range) -> Self { Self { extent } }
     pub fn extent(&self) -> Range { self.extent }
 
+    /// Capture the core notifier record from its owned VRAM page for a
+    /// stopped diagnostic. Reading through PRAMIN avoids a stale CPU shadow.
+    ///
+    /// # Safety
+    /// The caller holds this GPU epoch and the PRAMIN selector.
+    pub unsafe fn core_words(&self, m: &mut impl Mmio) -> Result<[u32; 4], Error> {
+        pramin::with_window(m, self.extent.addr, |m, base| {
+            Ok([0, 4, 8, 12].map(|offset| m.read(base + offset)))
+        })
+    }
+
     /// Reset and verify a specific notification record.
     ///
     /// # Safety

@@ -117,7 +117,21 @@ impl ScanoutPlan {
         let notified_core;
         let (owner, arm_window, update_core): (&[Method], &[Method], &[Method]) = if let Some(handle) = sync {
             let [arm, cursor, windows, update, disarm] = notifier::core_update(0);
-            notified_owner = [notifier::core_context(handle)?, self.owner_update[0], arm, cursor, windows, update, disarm];
+            // Match Nouveau corec57d_init before assigning the first owner.
+            // Every window needs its format and usage bounds in the core
+            // stream, including windows we do not yet scan out from.
+            let mut initial = [Method(0, 0); 31];
+            initial[0] = notifier::core_context(handle)?;
+            for i in 0..8 {
+                let at = 1 + i * 3;
+                let offset = (i as u32) * 0x80;
+                initial[at] = Method(0x1004 + offset, 0x0f);
+                initial[at + 1] = Method(0x1008 + offset, 0);
+                initial[at + 2] = Method(0x1010 + offset, 0x0011_7fff);
+            }
+            initial[25] = self.owner_update[0];
+            initial[26..31].copy_from_slice(&[arm, cursor, windows, update, disarm]);
+            notified_owner = initial;
             window_arm = notifier::window_arm(handle, self.window, false)?;
             notified_core = notifier::core_update(1 << self.window);
             (&notified_owner, &window_arm, &notified_core)

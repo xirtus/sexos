@@ -199,6 +199,24 @@ fn run_once(
             LABEL, prepared.plan.mode(), acquired.sor());
         if let Err(error) = unsafe { prepared.publish_staged(owner, session, bar0, &mut clock,
             false, monitor.edid.hdmi_forum.is_some()) } {
+            if let Some(sync) = owner.sync_page() {
+                match unsafe { sync.core_words(bar0) } {
+                    Ok(words) => log!("{} phase=publish_core_notifier words={:08x?}", LABEL, words),
+                    Err(read_error) => log!("{} phase=publish_core_notifier error={:?}", LABEL, read_error),
+                }
+            }
+            // Nouveau gv100_disp_exception decodes chid 0 from these three
+            // registers; leave them untouched so GSP-RM retains custody.
+            log!("{} phase=publish_exception intr={:#010x} other={:#010x} core_stat={:#010x} core_data={:#010x} core_code={:#010x} ctrl={:#010x}",
+                LABEL, bar0.read(0x611ec0), bar0.read(0x611854),
+                bar0.read(0x611020), bar0.read(0x611024), bar0.read(0x611028),
+                bar0.read(0x611c30));
+            log!("{} phase=publish_core_state channel={:#010x} pb_base_lo={:#010x} pb_base_hi={:#010x} pb_ctrl={:#010x} update={:#010x} context={:#010x} notify={:#010x} interlock={:#010x} owner={:#010x} head={:#010x}",
+                LABEL, bar0.read(0x6104e0), bar0.read(0x610b24),
+                bar0.read(0x610b20), bar0.read(0x610b28),
+                bar0.read(0x680200), bar0.read(0x680208),
+                bar0.read(0x68020c), bar0.read(0x68021c),
+                bar0.read(0x681000), bar0.read(0x613878));
             let window_base = 0x690000 + u32::from(window) * 0x1000;
             for sample in 0..3 {
                 log!("{} phase=publish_readback sample={} core_put={:#010x} core_get={:#010x} window_put={:#010x} window_get={:#010x} expected_owner_put={} expected_window_put={} expected_core_put={}",
