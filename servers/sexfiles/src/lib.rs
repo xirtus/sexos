@@ -24,6 +24,8 @@ pub mod dir_cache;
 pub mod page_cache;
 pub mod compress;
 pub mod crypto_extent;
+pub mod fde_vault;
+pub mod mirror_raid;
 pub mod readahead;
 pub mod extent_btree;
 pub mod snapshot;

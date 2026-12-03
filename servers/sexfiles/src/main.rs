@@ -34,6 +34,10 @@ mod compress;
 #[allow(dead_code)]
 mod crypto_extent;
 #[allow(dead_code)]
+mod fde_vault;
+#[allow(dead_code)]
+mod mirror_raid;
+#[allow(dead_code)]
 mod readahead;
 #[allow(dead_code)]
 mod extent_btree;
