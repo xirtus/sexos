@@ -7,7 +7,8 @@ initialization), in that order. After those pass, the checker also accepts
 v183 (ordinary child C56F allocation only), v184 (ordinary child BIND
 only), v185 (ordinary child SCHEDULE only), v186 (ordinary child
 PROMOTE_CTX only), v187 (ordinary child C7C0 allocation only), and
-v188 (ordinary child USERD/CHRAM observation), in that order.
+v188 (ordinary child USERD/CHRAM observation), and v189 (no-submit token
+RPC), in that order.
 Keep each boot's original serial file,
 its corresponding signed release bundle and the independent record of
 which image booted. Python 3.11 or later is required.
@@ -23,16 +24,17 @@ python3 scripts/x17_ga104_serial_receipt.py \
   --v186 /path/to/v186/sexos-boot.img /path/to/v186.serial \
   --v187 /path/to/v187/sexos-boot.img /path/to/v187.serial \
   --v188 /path/to/v188/sexos-boot.img /path/to/v188.serial \
+  --v189 /path/to/v189/sexos-boot.img /path/to/v189.serial \
   > /path/to/ga104-receipt-result.json
 ```
 
 For an incremental check, supply only the available prefix of that chain.
 Exit 0 means every supplied stage passed. `complete_chain` covers the
 golden three-stage chain by default, extends through v184 when v183
-or v184 is requested, and extends through v185, v186, v187, or v188 when requested.
+or v184 is requested, and extends through v185, v186, v187, v188, or v189 when requested.
 `complete_golden_chain`, `complete_child_chain`,
 `complete_schedule_chain`, `complete_promotion_chain`,
-`complete_c7c0_chain`, and `complete_userd_chain` identify the completed
+`complete_c7c0_chain`, `complete_userd_chain`, and `complete_token_chain` identify the completed
 sequences. Exit 1
 returns a JSON stop reason and stops the dependent stages. Successful
 stages report the pinned source commit, image and original serial SHA-256
@@ -122,6 +124,20 @@ independently. The terminal provides driver-reported evidence of the
 quiet check. CHRAM and USERD reads are sequential observations.
 Hardware PDB installation, scheduling, and execution remain unverified.
 
+Signed v189 is pinned to `4d8846b12` and requires the complete physical
+v188 chain. It repeats the C7C0 allocation and identifies the same
+retained child and route before the token operation. The parser checks
+the enabled, idle CHRAM and zero GET/PUT pre-state, reconstructs the
+ordered RM body rows, checks their SHA-256 digests, and correlates the
+returned token and PF candidate against the exact request and reply.
+The success marker follows a second enabled, idle CHRAM sample, zero
+GET/PUT, and a driver-reported 250 ms quiet check. A valid conflicting
+nonzero token stops with retained backing and no submission. An
+unavailable RM reply following a transport error stops with the request
+digest and the available post-state evidence. Request rows alone do not
+prove transport enqueue. Doorbell notification, installed PDB, hardware
+scheduling, execution, and retirement remain unverified.
+
 The parser flags missing or truncated records, wrong image or epoch, RM
 status 31, GSP failures, VT-d faults and PD53 crash or quarantine.
 It checks the available DMA-onset fault fields even when ancillary fields
@@ -149,5 +165,5 @@ truncated capture cannot fill in unobserved records.
 The test suite includes synthetic complete and negative cases, a
 byte-for-byte comparison with the archived R535 v6 control frame, and
 the archived v159 status-31 and GR0 route records, and an archived VT-d
-fault. The nine staged QEMU fallback logs have no native GA104 receipt
+fault. The ten staged QEMU fallback logs have no native GA104 receipt
 and stop as incomplete. Complete native receipts remain pending.

@@ -195,10 +195,42 @@ def child_lines(version):
                     if version == 187:
                         lines.append(receipt.C7C0 + f"complete {owner} chram_after=0x00000002 "
                                      "c7c0=allocated quiet_ms=250 backing=retained submission=none")
-                    else:
+                    elif version == 188:
                         lines.append(receipt.USERD + f"complete {owner} chram=0x00000002 "
                                      "gp_get=511 gp_put=0 token_rpc=none backing=retained submission=none")
+                    else:
+                        lines.extend(token_lines(owner))
     return lines
+
+
+def token_body(side, raw):
+    if raw is None:
+        return [f"phase=token_body side={side} bytes=None rows=0 complete=0"]
+    rows = [raw[i:i + 8] for i in range(0, len(raw), 8)]
+    return [f"phase=token_body side={side} bytes={len(raw)} rows={len(rows)} complete=1",
+            *(f"phase=token_body_row side={side} at={i * 8} data=[{', '.join(row.hex(' ').split())}]"
+              for i, row in enumerate(rows)),
+            f"phase=token_body_sha side={side} sha256={hashlib.sha256(raw).hexdigest()}"]
+
+
+def token_lines(owner, token=0x20):
+    request = bytes.fromhex("03 00 d0 c1 20 00 f0 f1 08 01 6f c3 00 00 00 00 04 00 00 00 00 00 00 00 00 00 00 00")
+    terminal = "quiet_ms=250 backing=retained submission=none"
+    no_reply = token is None
+    reply = None if no_reply else request[:24] + struct.pack("<I", token)
+    result = "Err(QueueFull)" if no_reply else f"Ok({token:x})"
+    if no_reply:
+        end = ["stopped phase=token_rpc reason=QueueFull backing=retained submission=none"]
+    else:
+        pair = f"rm_token={token:#010x} pf_candidate=0x00000020"
+        end = ([f"complete {pair} {terminal}"] if token in (0, 0x20) else
+               [f"phase=token_conflict {pair}", f"phase=token_conflict_park {terminal}"])
+    return [receipt.TOKEN + marker for marker in (
+        f"phase=owner {owner}", "phase=before chram=0x00000002 gp_get=0 gp_put=0",
+        "phase=token_request function=76 command=0xc36f0108 pf_candidate=0x00000020 layer=rm_body",
+        *token_body("request", request), "phase=token_reply layer=rm_body", *token_body("reply", reply),
+        f"phase=token_result result={result}", "phase=after chram=0x00000002 gp_get=0 gp_put=0", *end,
+    )]
 
 
 class ReceiptTests(unittest.TestCase):
@@ -611,6 +643,51 @@ class ReceiptTests(unittest.TestCase):
                 self.stop(reason, raw + tail, version)
         self.stop("rm_status_31", log.replace(reply, reply.replace("status=0", "status=31")), 188)
 
+    def test_v189_source_form_success_conflict_and_no_body(self):
+        log = serial(189)
+        owner = next(line.split("phase=owner ", 1)[1] for line in log.splitlines()
+                     if line.startswith(receipt.TOKEN + "phase=owner "))
+        prefix = log.split(receipt.TOKEN, 1)[0]
+        for token in (0, 0x20):
+            raw = prefix + "\n".join(token_lines(owner, token))
+            result = receipt.Receipt(raw).verify(189)["child"]
+            self.assertEqual(result["token"]["rm_token"], f"{token:#010x}")
+            self.assertEqual(result["token"]["doorbell"], "unverified")
+            self.assertEqual(result["execution"], "unverified")
+        for token, reason in ((0x21, "token_conflict"), (None, "token_transport_uncertain")):
+            with self.assertRaises(receipt.Stop) as outcome:
+                receipt.Receipt(prefix + "\n".join(token_lines(owner, token))).verify(189)
+            self.assertEqual(outcome.exception.reason, reason)
+            self.assertEqual(outcome.exception.evidence["backing"], "retained")
+            self.assertEqual(outcome.exception.evidence["submission"], "none")
+
+    def test_v189_rejects_status31_in_reassembled_reply(self):
+        lines = serial(189).splitlines()
+        start = next(i for i, line in enumerate(lines)
+                     if line.startswith(receipt.TOKEN + "phase=token_body side=reply "))
+        reply = struct.pack("<7I", 0xc1d00003, 0xf1f00020, 0xc36f0108, 31, 4, 0, 0)
+        lines[start:start + 6] = [receipt.TOKEN + row for row in token_body("reply", reply)]
+        self.stop("rm_status_31", "\n".join(lines), 189)
+
+    def test_v189_rejects_malformed_contradictory_and_faulting_evidence(self):
+        log = serial(189)
+        for old, new, reason in (
+            ("function=76 command=0xc36f0108", "function=75 command=0xc36f0108", "incomplete_log"),
+            ("phase=before chram=0x00000002", "phase=before chram=0x00000006", "inconsistent_receipt"),
+            ("phase=after chram=0x00000002 gp_get=0", "phase=after chram=0x00000002 gp_get=1", "inconsistent_receipt"),
+            ("result=Ok(20)", "result=Ok(21)", "inconsistent_receipt"),
+            ("at=24 data=[20, 00, 00, 00]", "at=24 data=[21, 00, 00, 00]", "inconsistent_receipt"),
+            ("complete rm_token=0x00000020", "complete rm_token=0x00000021", "incomplete_log"),
+        ):
+            with self.subTest(old=old):
+                self.assertIn(old, log)
+                self.stop(reason, log.replace(old, new), 189)
+        self.stop("incomplete_log", log + receipt.TOKEN.rstrip(), 189)
+        self.stop("vtd_fault", log + receipt.TOKEN + "vtd_changed did=7->7 drained=0->1 zero=0->1", 189)
+        terminal = log.splitlines()[-1]
+        self.stop("inconsistent_receipt", log + terminal, 189)
+        self.stop("incomplete_log", log.removesuffix(terminal + "\n"), 189)
+
     def test_userd_rejects_conflicting_token_diagnostic_through_eof(self):
         log = serial(188)
         tag = "[nvidia.compute.fresh_token]"
@@ -721,6 +798,9 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(cli(179, 182, 181, 183, 184, 186)[1]["stages"][-1]["reason"], "prerequisite_missing_or_stopped")
             self.assertEqual(cli(179, 182, 181, 183, 185)[1]["stages"][-1]["reason"], "prerequisite_missing_or_stopped")
             self.assertTrue(cli(*receipt.IMAGES)[1]["complete_userd_chain"])
+            self.assertTrue(cli(*receipt.IMAGES)[1]["complete_token_chain"])
+            self.assertEqual(cli(179, 182, 181, 183, 184, 185, 186, 187, 189)[1]["stages"][-1]["reason"],
+                             "prerequisite_missing_or_stopped")
             self.assertEqual(cli(179, 182, 181, 183, 184, 185, 186, 188)[1]["stages"][-1]["reason"],
                              "prerequisite_missing_or_stopped")
             self.assertEqual(cli(179, 182, 181)[1]["complete_chain"], True)

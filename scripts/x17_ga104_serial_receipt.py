@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Check consecutive x17 v179, v182, v181 and v183–v188 serial receipts."""
+"""Check consecutive x17 v179, v182, v181 and v183–v189 serial receipts."""
 
 import argparse
 import hashlib
@@ -19,6 +19,7 @@ IMAGES = {
     186: "b67204fd6a8380b0dedf8bd2471ac11279fc268947f7bcdfd1cd9e872bc54bcf",
     187: "12bde252fcb9953c4d3a68e0d7784d5952339b0d6c76b9d6f410e5b1283f75ca",
     188: "3de80d87406e09bc6091c877d88d6edd0b5826f6775852fda329a4b2252907fd",
+    189: "f20f28f92e0fdc7973873b1a5388318a98910bd8d780f5c3876fa38b50b38867",
 }
 SOURCES = {
     179: "0c67dae6fe74f00bdbb6387c77a378ff917e4d29",
@@ -30,6 +31,7 @@ SOURCES = {
     186: "a0fd2938ded675cba76c0ebb4fba4221b111e110",
     187: "b855bea462fac61e6cc16da2e5dbd95bfe289587",
     188: "9a31f3d6e638e43646f4217f12465b98799fc7e3",
+    189: "4d8846b1201d6728b112300462f7ba6cdabedbda",
 }
 CLIENT, DEVICE, SUBDEVICE = 0xC1D00002, 0xDE1D0000, 0x5D1D0000
 VAS, CHANNEL, OBJECT = 0x90F10000, 0xF1F00000, 0xF1F00001
@@ -44,15 +46,15 @@ SCHEDULE = "[nvidia.compute.fresh_schedule] "
 CHILD_PROMOTE = "[nvidia.compute.fresh_promote] "
 C7C0 = "[nvidia.compute.fresh_c7c0] "
 USERD = "[nvidia.compute.fresh_userd] "
+TOKEN = "[nvidia.compute.fresh_token] "
 CONFLICTING_DIAGNOSTICS = (
-    "[nvidia.compute.fresh_token] ",
     "[nvidia.compute.child] ", "[nvidia.compute.admission] ", "[nvidia.graphics.child] ",
     # vram_preflight is a read-only RM inventory marker present in all staged ELFs.
     "[nvidia.copy.kernel_bar0] ", "[nvidia.copy.kernel_flr] ", "[nvidia.copy.retire] ",
     "[nvidia.copy.same_channel] ", "[nvidia.copy.sor_observe] ", "[nvidia.copy.sweep] ",
     "[nvidia.copy.sysmem] ", "[nvidia.copy.unload] ", "[nvidia.copy.vram] ",
 )
-RECEIPT_PREFIXES = (FRESH, CHILD, BIND, SCHEDULE, CHILD_PROMOTE, C7C0, USERD)
+RECEIPT_PREFIXES = (FRESH, CHILD, BIND, SCHEDULE, CHILD_PROMOTE, C7C0, USERD, TOKEN)
 PREFLIGHT = "[nvidia.gr.preflight] "
 VT_D = PREFLIGHT + "phase=vtd "
 BOOT_VT_D = "[nvidia.gsp.vtd_sample] "
@@ -89,7 +91,7 @@ TERMINALS = {
     182: "complete channel=0xf1f00000 c56f=allocated pdb=unverified context=unpromoted c797=unallocated backing=retained submission=none",
     181: "complete context=promoted c797=initialized backing=retained submission=none",
 }
-CHILD_VERSIONS = (183, 184, 185, 186, 187, 188)
+CHILD_VERSIONS = (183, 184, 185, 186, 187, 188, 189)
 CHANNEL_SCHEDULE = dict.fromkeys((182, *CHILD_VERSIONS), "schedule_rpc=none") | {181: "scheduled=0"}
 GOLDEN_PROMOTION = (181, *CHILD_VERSIONS)
 PROMOTION_ENTRIES = ((0, 1), (4, 0), (2, 1), (3, 0), (5, 0), (6, 0), (9, 1), (10, 1), (11, 1))
@@ -101,8 +103,9 @@ PBDMA = r"(None|Some\(\d+\))"
 
 
 class Stop(Exception):
-    def __init__(self, reason, detail):
+    def __init__(self, reason, detail, evidence=None):
         self.reason, self.detail = reason, detail
+        self.evidence = evidence
 
 
 def require(condition, reason, detail):
@@ -150,6 +153,8 @@ class Receipt:
                                   if line.startswith(CHILD_PROMOTE)]
         self.c7c0_records = [(i, line[len(C7C0):]) for i, line in enumerate(lines, 1)
                              if line.startswith(C7C0)]
+        self.token_records = [(i, line[len(TOKEN):]) for i, line in enumerate(lines, 1)
+                              if line.startswith(TOKEN)]
         self.userd_records = [(i, line[len(USERD):]) for i, line in enumerate(lines, 1)
                               if line.startswith(USERD)]
         route_prefix = PREFLIGHT + "phase=route "
@@ -228,7 +233,8 @@ class Receipt:
             if line.startswith(tuple(prefix + marker for prefix in RECEIPT_PREFIXES[1:]
                                      for marker in ("vtd ", "vtd_changed "))):
                 raise Stop("vtd_fault", where)
-            if line.startswith(tuple(prefix + "stopped " for prefix in RECEIPT_PREFIXES)):
+            stopped = tuple(prefix + "stopped " for prefix in RECEIPT_PREFIXES)
+            if line.startswith(stopped) and not line.startswith(TOKEN + "stopped phase=token_rpc "):
                 if "x17_gpu_epoch_one_required" in line:
                     raise Stop("wrong_gpu_epoch", where)
                 if re.search(r"\bVT-d\b|phase=\S*vtd\b", line):
@@ -591,18 +597,18 @@ class Receipt:
                     else:
                         final, before_c7c0 = self.c7c0(version, runlist, chram)
         require(len(self.child_records) == 5 + changes + (version == 183)
-                and len(self.bind_records) == {183: 0, 184: 3, 185: 2, 186: 2, 187: 2, 188: 2}[version]
-                and len(self.schedule_records) == {183: 0, 184: 0, 185: 3, 186: 2, 187: 2, 188: 2}[version]
-                and len(self.promotion_records) == {183: 0, 184: 0, 185: 0, 186: 3, 187: 2, 188: 2}[version]
-                and len(self.c7c0_records) == {187: 3, 188: 2}.get(version, 0)
+                and len(self.bind_records) == {183: 0, 184: 3, 185: 2, 186: 2, 187: 2, 188: 2, 189: 2}[version]
+                and len(self.schedule_records) == {183: 0, 184: 0, 185: 3, 186: 2, 187: 2, 188: 2, 189: 2}[version]
+                and len(self.promotion_records) == {183: 0, 184: 0, 185: 0, 186: 3, 187: 2, 188: 2, 189: 2}[version]
+                and len(self.c7c0_records) == {187: 3, 188: 2, 189: 2}.get(version, 0)
                 and len(self.userd_records) == (version == 188),
                 "inconsistent_receipt", "unexpected child lifecycle records")
-        require(int(qualified[1], 16) != 0xffffffff and int(final[1], 16) != 0xffffffff,
+        require(int(qualified[1], 16) != 0xffffffff and (final is None or int(final[1], 16) != 0xffffffff),
                 "inconsistent_receipt", "child CHRAM observation is unreadable")
         evidence = {"client": f"{CHILD_CLIENT:#x}", "parent": f"{DEVICE:#x}", "vas": f"{VAS:#x}",
                 "channel": f"{CHILD_CHANNEL:#x}", "chid": CHILD_CHID, "runlist": runlist,
                 "root": f"{root:#x}", "reserved_pd1_word": f"0x{vas[2]}",
-                "allocation_chram": f"0x{qualified[1]}", "terminal_chram": f"0x{final[1]}",
+                "allocation_chram": f"0x{qualified[1]}", "terminal_chram": f"0x{final[1]}" if final is not None else None,
                 "allocation_quiet_ms": 250, "bind_quiet_ms": 250 if version != 183 else None,
                 "quiet_evidence": "driver_reported", "installed_pdb": "unverified",
                 "scheduling": "unverified", "execution": "unverified"}
@@ -620,6 +626,8 @@ class Receipt:
             gp_get, gp_put = int(final[2]), int(final[3])
             require(max(gp_get, gp_put) < 512, "inconsistent_receipt", "USERD indices exceed the pinned ring size")
             evidence["userd"] = {"gp_get": gp_get, "gp_put": gp_put, "token_rpc": "none"}
+        if version == 189:
+            evidence["token"], evidence["terminal_chram"] = self.token(runlist, chram)
         return evidence
 
     def schedule(self, owner, runlist, chram):
@@ -657,16 +665,105 @@ class Receipt:
                 r"c7c0=allocated quiet_ms=250 backing=retained submission=none",
                 records=self.c7c0_records,
             )
-        else:
+        elif version == 188:
             terminal = self.take(
                 "complete ", rf"{slot} chram={chram} gp_get=([0-9]{{1,10}}) gp_put=([0-9]{{1,10}}) "
                 r"token_rpc=none backing=retained submission=none",
                 records=self.userd_records,
             )
+        else:
+            terminal = None
         require(int(before[1], 16) != 0xffffffff, "inconsistent_receipt", "pre-C7C0 CHRAM observation is unreadable")
         return terminal, before[1]
 
+    def token_body(self, side):
+        def take(prefix, pattern):
+            return self.take(prefix, pattern, records=self.token_records)
+
+        record = take(f"phase=token_body side={side} ",
+                      r"bytes=(0|[1-9][0-9]?|None|Some\([0-9]{1,20}\)) rows=([0-4]) complete=([01])")
+        size, rows, complete = record.groups()
+        if complete == "0":
+            require(side == "reply" and rows == "0" and
+                    (size == "None" or (size.startswith("Some(") and 28 < int(size[5:-1]) < 2**64)),
+                    "inconsistent_receipt", "invalid unavailable token body")
+            return None, None, 1, None if size == "None" else int(size[5:-1])
+        require(size.isdecimal() and int(size) <= 28, "inconsistent_receipt", "invalid token body length")
+        size = int(size)
+        count = (size + 7) // 8
+        require(int(rows) == count, "inconsistent_receipt", "invalid token body row count")
+        body = bytearray()
+        for offset in range(0, size, 8):
+            width = min(8, size - offset)
+            words = ", ".join([r"[0-9a-f]{2}"] * width)
+            row = take(f"phase=token_body_row side={side} at={offset} ", rf"data=\[({words})\]")
+            body.extend(bytes.fromhex(row[1].replace(",", "")))
+        digest = take(f"phase=token_body_sha side={side} ", r"sha256=([0-9a-f]{64})")[1]
+        require(hashlib.sha256(body).hexdigest() == digest, "inconsistent_receipt", "token body digest mismatch")
+        return bytes(body), digest, count + 2, size
+
+    def token(self, runlist, chram):
+        def take(prefix, pattern):
+            return self.take(prefix, pattern, records=self.token_records)
+
+        owner = (f"client={CHILD_CLIENT:#x} vas={VAS:#x} channel={CHILD_CHANNEL:#x} "
+                 f"object={C7C0_OBJECT:#x} runlist={runlist} chid={CHILD_CHID}")
+        take("phase=owner ", owner)
+        before = take("phase=before ", rf"chram={chram} gp_get=0 gp_put=0")
+        # Pinned fifo::gr_channel_ready requires ENABLE and clears FAULT and BUSY.
+        ready_mask = 0x1ffe
+        require(runlist < 128 and int(before[1], 16) & ready_mask == 2,
+                "inconsistent_receipt", "token pre-state is not enabled and idle")
+        candidate = (runlist << 16) | CHILD_CHID
+        take("phase=token_request ", f"function=76 command=0xc36f0108 pf_candidate={candidate:#010x} layer=rm_body")
+        request, request_sha, request_records, _ = self.token_body("request")
+        expected_request = struct.pack("<7I", CHILD_CLIENT, CHILD_CHANNEL, 0xc36f0108, 0, 4, 0, 0)
+        require(request == expected_request, "inconsistent_receipt", "wrong token RM_CONTROL request")
+        take("phase=token_reply ", r"layer=rm_body")
+        reply, reply_sha, reply_records, reply_bytes = self.token_body("reply")
+        result = take("phase=token_result ", r"result=(Ok\([0-9a-f]{1,8}\)|Err\(.+\))")[1]
+        after = take("phase=after ", rf"chram={chram} gp_get=([0-9]{{1,10}}) gp_put=([0-9]{{1,10}})")
+        get_after, put_after = int(after[2]), int(after[3])
+        require(max(get_after, put_after) < 2**32, "inconsistent_receipt", "invalid raw USERD index")
+        evidence = {"request_sha256": request_sha, "reply_sha256": reply_sha, "reply_bytes": reply_bytes,
+                    "pf_candidate": f"{candidate:#010x}", "chram_before": f"0x{before[1]}",
+                    "chram_after": f"0x{after[1]}", "gp_get_after": get_after, "gp_put_after": put_after,
+                    "submission": "none", "doorbell": "unverified", "backing": "retained"}
+        count = 6 + request_records + reply_records
+        status = struct.unpack_from("<I", reply, 12)[0] if reply and reply[:12] == request[:12] and len(reply) >= 16 else None
+        valid = (status == 0 and len(reply) == 28 and struct.unpack_from("<I", reply, 16)[0] == 4)
+        if status == 31:
+            raise Stop("rm_status_31", "token RM_CONTROL body reported status 31")
+        if result.startswith("Err("):
+            require(not valid, "inconsistent_receipt", "token error contradicts successful reply")
+            terminal = take("stopped phase=token_rpc ", r"reason=(.+) backing=retained submission=none")
+            if status is not None and status != 0:
+                require(result == f"Err(Rm {{ what: c36f0108, status: {status:x} }})"
+                        and terminal[1] == f"Rm {{ what: {0xc36f0108}, status: {status} }}",
+                        "inconsistent_receipt", "token error does not match RM status")
+            require(len(self.token_records) == count + 1, "inconsistent_receipt", "unexpected token records")
+            reason = "token_transport_uncertain" if reply_bytes is None else "token_rpc_failed"
+            raise Stop(reason, "driver parked after token RPC error",
+                       dict(evidence, result=result))
+        require(valid, "inconsistent_receipt", "missing or uncorrelated successful token reply")
+        token = struct.unpack_from("<I", reply, 24)[0]
+        require(result == f"Ok({token:x})", "inconsistent_receipt", "result does not match raw RM token")
+        evidence.update(rm_token=f"{token:#010x}", quiet_ms=250)
+        terminals = "quiet_ms=250 backing=retained submission=none"
+        if token not in (0, candidate):
+            take("phase=token_conflict ", f"rm_token={token:#010x} pf_candidate={candidate:#010x}")
+            take("phase=token_conflict_park ", terminals)
+            require(len(self.token_records) == count + 2, "inconsistent_receipt", "unexpected token records")
+            raise Stop("token_conflict", "conflicting nonzero RM token, retained park",
+                       evidence)
+        take("complete ", f"rm_token={token:#010x} pf_candidate={candidate:#010x} {terminals}")
+        require(len(self.token_records) == count + 1
+                and (get_after, put_after) == (0, 0) and int(after[1], 16) & ready_mask == 2,
+                "inconsistent_receipt", "token post-state is not enabled and idle or unexpected token records")
+        return evidence, f"0x{after[1]}"
+
     def verify(self, version):
+        require(version == 189 or not self.token_records, "inconsistent_receipt", "conflicting token diagnostic")
         zero_line = None
         if version != 179:
             self.take("phase=golden_zero ", r"verified=1 pre_vas=1")
@@ -712,6 +809,8 @@ def check(version, image, log, prior_logs):
         result.update(evidence, status="pass")
     except Stop as exc:
         result.update(reason=exc.reason, detail=exc.detail)
+        if exc.evidence is not None:
+            result["token"] = exc.evidence
     except (OSError, ValueError, struct.error) as exc:
         result.update(reason="input_error", detail=str(exc))
     return result
@@ -740,14 +839,17 @@ def main():
     schedule_chain = len(results) >= 6 and all(item["status"] == "pass" for item in results[:6])
     promotion_chain = len(results) >= 7 and all(item["status"] == "pass" for item in results[:7])
     c7c0_chain = len(results) >= 8 and all(item["status"] == "pass" for item in results[:8])
-    userd_chain = passed and len(results) == len(IMAGES)
+    userd_chain = len(results) >= 9 and all(item["status"] == "pass" for item in results[:9])
+    token_chain = passed and len(results) == len(IMAGES)
     extended = args.v183 is not None or args.v184 is not None
     report = {"status": "pass" if passed else "stop",
-              "complete_chain": (userd_chain if args.v188 is not None else c7c0_chain if args.v187 is not None else promotion_chain if args.v186 is not None else
+              "complete_chain": (token_chain if args.v189 is not None else userd_chain if args.v188 is not None else
+                                 c7c0_chain if args.v187 is not None else promotion_chain if args.v186 is not None else
                                  schedule_chain if args.v185 is not None else child_chain if extended else golden_chain),
               "complete_golden_chain": golden_chain, "complete_child_chain": child_chain,
               "complete_schedule_chain": schedule_chain, "complete_promotion_chain": promotion_chain,
               "complete_c7c0_chain": c7c0_chain, "complete_userd_chain": userd_chain,
+              "complete_token_chain": token_chain,
               "stages": results}
     if not results:
         report["reason"] = "no_receipts"
