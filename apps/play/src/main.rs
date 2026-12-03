@@ -22,6 +22,7 @@
 extern crate alloc;
 mod brootlite;
 mod captions;
+mod cinema_receiver;
 mod encode_proof;
 mod hls_dash;
 mod kodi;
