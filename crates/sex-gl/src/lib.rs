@@ -9,13 +9,26 @@ extern crate alloc;
 pub mod canvas_gl_bridge;
 pub mod exec;
 pub mod glsl;
+pub mod gltf_loader_web;
 pub mod gpu;
+pub mod post_process;
 pub mod program;
 pub mod raster;
 pub mod threejs_materials;
 pub mod webgl2_ext;
 pub mod webgpu_compute;
 pub mod webxr_stereo;
+
+pub use gltf_loader_web::{
+    parse_glb, trs_to_mat4, GltfAlphaMode, GltfAnimChannel, GltfAnimPath, GltfError,
+    GltfInterpolation, GltfMesh, GltfNode, GltfPbrMaterial, GltfPrimitive, GltfSkin,
+    GltfThreeJsRenderable, GltfWebScene, CHUNK_TYPE_BIN, CHUNK_TYPE_JSON, GLB_HEADER_LEN,
+    GLB_MAGIC, GLB_VERSION,
+};
+pub use post_process::{
+    aces_filmic_safe, sanitize_hdr_channel, PostProcessConfig, PostProcessError,
+    PostProcessPipeline,
+};
 
 pub use canvas_gl_bridge::{
     Canvas3dAttributes, Canvas3dContext, Canvas3dError, Canvas3dStats, CanvasContextKind,
