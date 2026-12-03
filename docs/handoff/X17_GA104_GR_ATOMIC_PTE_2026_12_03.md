@@ -1,0 +1,7 @@
+# GA104 GR context PTE atomic-disable bit
+
+After v161 still returned `NV_ERR_INVALID_ARGUMENT` for golden `GPU_PROMOTE_CTX`, the GP100 page-table source exposed another exact mismatch. Nouveau R535 maps GR context buffers through `r535_gr_promote_ctx` with `.priv=1` and optional `.ro`; `gp100_vmm_valid` begins with `map->type=0` and adds valid, aperture, volatility, privilege, read-only, and kind bits. It does **not** set bit 7. SexOS's `gr_vm` had reused `pte::copy_leaf`, which unconditionally sets bit 7 (`ATOMIC_DISABLE`) for CE copy pages. v161 added privilege bit 5 but retained bit 7, so its result did not test the complete Nouveau GR leaf encoding.
+
+The new `pte::gr_context_leaf` encodes local-video GR leaves with valid, privileged, optional read-only, and physical-address bits, leaving bit 7 clear. `gr_vm` uses it only for explicitly privileged local-video context spans; the coherent command pages and CE copy PTE path remain separate. A host test checks bit 7 is clear on GR leaves and remains under the established copy mapping for coherent pages. Library tests and the no_std golden diagnostic check pass. **No x17 result yet**; golden promotion could still reject for entry order, VA placement, or another mapping precondition.
+
+Source: [Nouveau R535 GR mapping](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/gr/r535.c#L1458-L1485) and [GP100 PTE type construction](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmmgp100.c#L401-L481).

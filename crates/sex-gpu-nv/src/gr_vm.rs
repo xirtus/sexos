@@ -32,8 +32,11 @@ impl MappedExtent {
 
 fn leaf(span: &MappedExtent, physical: u64) -> Option<u64> {
     if span.privileged && span.aperture != Aperture::LocalVideo { return None; }
-    let encoded = pte::copy_leaf(span.aperture, span.backing.clone(), physical, span.access)?;
-    Some(encoded | (u64::from(span.privileged) << 5))
+    if span.privileged {
+        pte::gr_context_leaf(span.backing.clone(), physical, span.access)
+    } else {
+        pte::copy_leaf(span.aperture, span.backing.clone(), physical, span.access)
+    }
 }
 
 /// Stage the private table image and return its coherent root IOVA. Span
@@ -148,11 +151,12 @@ mod tests {
         assert_ne!(word(dma.cpu, 16 * PAGE as usize), 0); // context first leaf
         assert_ne!(word(dma.cpu, 17 * PAGE as usize), 0); // context crossing 2 MiB
         assert_eq!(word(dma.cpu, 16 * PAGE as usize),
-            pte::copy_leaf(Aperture::LocalVideo, 0x0200_0000..0x0220_1000,
-                0x0200_0000, Access::ReadWrite).unwrap() | (1 << 5));
+            pte::gr_context_leaf(0x0200_0000..0x0220_1000,
+                0x0200_0000, Access::ReadWrite).unwrap());
         assert_eq!(word(dma.cpu, 17 * PAGE as usize),
-            pte::copy_leaf(Aperture::LocalVideo, 0x0200_0000..0x0220_1000,
-                0x0220_0000, Access::ReadWrite).unwrap() | (1 << 5));
+            pte::gr_context_leaf(0x0200_0000..0x0220_1000,
+                0x0220_0000, Access::ReadWrite).unwrap());
+        assert_eq!(word(dma.cpu, 16 * PAGE as usize) & (1 << 7), 0);
         assert_eq!(word(dma.cpu, 3 * PAGE as usize) & (1 << 5), 0);
         let pd0 = MAX_WINDOWS * PAGE as usize;
         for index in [3, 16, 17] {

@@ -40,3 +40,15 @@ pub fn copy_leaf(aperture: Aperture, owned: Range<u64>, page: u64, access: Acces
     // VALID = 1, ATOMIC_DISABLE = 1. Kind zero is uncompressed pitch.
     Some((page >> 4) | aperture_bits | read_only | (1 << 7) | 1)
 }
+
+/// GP100 local-video leaf for Nouveau R535 GR context buffers. Nouveau maps
+/// these with `.priv = 1`, optional `.ro`, pitch kind, and no atomic-disable
+/// bit. Keep this distinct from the CE copy-buffer leaf above.
+pub fn gr_context_leaf(owned: Range<u64>, page: u64, access: Access) -> Option<u64> {
+    const PAGE: u64 = 4096;
+    let end = page.checked_add(PAGE)?;
+    if page % PAGE != 0 || page < owned.start || end > owned.end || end > 1 << 37 {
+        return None;
+    }
+    Some((page >> 4) | (1 << 5) | (u64::from(access == Access::ReadOnly) << 6) | 1)
+}
