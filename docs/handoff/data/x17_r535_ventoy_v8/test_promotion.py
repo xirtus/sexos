@@ -63,9 +63,12 @@ class PromotionTest(unittest.TestCase):
             extract.decode(raw, require_golden=True)
 
     def test_pinned_patch_anchors_are_unique(self):
-        old = gsp_patch.OLD_FILTER + '\n' + gsp_patch.OLD_RECV + '\n' + gsp_patch.OLD_SEND
+        old = (gsp_patch.OLD_FILTER + '\n' + gsp_patch.RPC_STRUCT +
+               '\n' + gsp_patch.OLD_RECV + '\n' + gsp_patch.OLD_SEND)
         updated = gsp_patch.apply(old)
         self.assertIn(gsp_patch.MARKER, updated)
+        self.assertGreater(updated.index(gsp_patch.MARKER), updated.index(gsp_patch.RPC_STRUCT))
+        self.assertLess(updated.index(gsp_patch.MARKER), updated.index(gsp_patch.NEW_RECV))
         self.assertIn('0x90f10106', updated)
         with self.assertRaisesRegex(ValueError, 'already present'):
             gsp_patch.apply(updated)
