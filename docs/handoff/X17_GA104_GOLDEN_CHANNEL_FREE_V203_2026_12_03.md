@@ -21,4 +21,20 @@ SHA-256 is `eac6fab71b649c495600701500f9f1726ff384d705377da10b18002a8d4d709f`.
 The overlay changed only `servers/sexgpu-nv` from physically accepted v202;
 26 boot files remain unchanged. Signed v203 image SHA-256 is
 `47c4b50c71d6dcd072a2c036d5a8869e35f11d59d294b3879bdcfed24d4085ca`.
-`sexos-release verify` accepted version 203. Physical x17 result is pending.
+`sexos-release verify` accepted version 203.
+
+## Physical result
+
+The x17 accepted v203 in slot A and reached the NVIDIA desktop. The child
+C797 control again completed and the child root teardown passed. The golden
+channel was empty before `FREE`; the R535 reply identified client
+`0xc1d00002` and channel `0xf1f00000`. After a 250 ms clean window its
+CHRAM remained `0x00000000`. GSP event and VT-d checks passed, and the live
+`hw iommu.fault` filter returned no fault lines. The golden VAS, RM client,
+global GR context buffers, GSP and shared DMA pool remain pinned.
+
+The raw 516,411-byte Tether session SHA-256 is
+`9fb1ba05b297218df41d2b88572ed3c88817e52651e5c52c70aaf25b5934cc16`.
+It is archived privately in `xirtus/sexosdotfiles` commit `be1e9b7` with
+the deterministic gzip hash in the manifest. This is a channel-retirement
+result, not a VAS, GSP-unload, reset or DMA-reuse result.
