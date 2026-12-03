@@ -3,6 +3,13 @@
 use crate::capability::{CapabilityData,ProtectionDomain};
 use sex_pdx::{pci_command as w,memory_region as m};
 
+#[derive(Clone, Copy)]
+struct NvidiaFlrAttempt { started: u64, old_flush_low: u32 }
+
+// A diagnostic FLR may start only once per boot. Even a failed post-read keeps
+// the old DMA generation quarantined and refuses a second reset attempt.
+static NVIDIA_FLR_ATTEMPT: spin::Mutex<Option<NvidiaFlrAttempt>> = spin::Mutex::new(None);
+
 fn held(pd:&ProtectionDomain,slot:u64,set:u64,clear:u64)->Option<(u32,w::Update)> {
     held_device(pd,slot,set,clear).map(|(slot,update,_)|(slot,update))
 }
@@ -56,6 +63,12 @@ pub fn identity(pd:&ProtectionDomain,slot:u64,a:u64,b:u64,c:u64,d:u64)->[u64;5] 
     }
     if a == sex_pdx::nvidia_gpu::QUERY_BAR0_POST_UNLOAD && b | c | d == 0 {
         return nvidia_post_unload_bar0(pd, slot);
+    }
+    if a == sex_pdx::nvidia_gpu::QUERY_FLR_BEGIN && b | c | d == 0 {
+        return nvidia_flr_begin(pd, slot);
+    }
+    if a == sex_pdx::nvidia_gpu::QUERY_FLR_PCI_AFTER && b | c | d == 0 {
+        return nvidia_flr_pci_after(pd, slot);
     }
     if a|b|c|d!=0{return fail;}
     let Some((slot,vendor,product))=held(pd,slot,0,0).map(|(s,u)|(s,u.grant().vendor_id,u.grant().device_id)).or_else(||display_registers(pd,slot))else{return fail;};
@@ -151,6 +164,80 @@ fn nvidia_post_unload_bar0(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
             [w::IO, 0, 0, 0, 0]
         }
     }
+}
+
+/// Phase one only: qualified PCIe FLR. BARs, VT-d, and the old DMA pool are
+/// intentionally left untouched. A later postflight must prove reset safety.
+fn nvidia_flr_begin(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
+    use core::sync::atomic::Ordering;
+    use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
+    let deny = [w::DENIED, 0, 0, 0, 0];
+    if !cfg!(feature = "diagnostic-gpu-flr-pci") || pd.id != GPU_PD || slot != SLOT {
+        return deny;
+    }
+    let Some((_, _, device)) = held_device(pd, slot, 0, 0) else { return deny; };
+    if (device.bus, device.dev, device.func, device.vendor_id, device.device_id)
+        != (1, 0, 0, 0x10de, 0x24dd) { return deny; }
+    let mut attempt = NVIDIA_FLR_ATTEMPT.lock();
+    if attempt.is_some() { return [w::DENIED, 0, 0, 0, 0]; }
+    let Ok(bar0) = crate::gpu_bar0_boot_adapter::observe_runtime_bar0_after_containment(1, 0, 0)
+    else { return [w::IO, 0, 0, 0, 0]; };
+    if let Err(reason) = nvidia_qualify_pre_flr(pd, bar0) {
+        crate::serial_println!("[nvidia.kernel_flr.begin] eligible=0 reason={} flr=0 pool_reusable=0", reason);
+        return [w::DENIED, 0, 0, 0, 0];
+    }
+    let read = |offset| unsafe { crate::hal::pci::pci_config_read(1, 0, 0, offset) };
+    let Ok(status) = crate::pci_flr_receipt::read_flr(
+        crate::gpu_flr_policy::X17_GPU_PCI_ID,
+        crate::pci_flr_receipt::pcie_capability(read), read,
+    ) else { return [w::IO, 0, 0, 0, 0]; };
+    let Some(write) = status.reset_write() else { return [w::DENIED, 0, 0, 0, 0]; };
+    let at = status.capability + 8;
+    let started = crate::interrupts::TICKS.load(Ordering::Acquire);
+    *attempt = Some(NvidiaFlrAttempt { started, old_flush_low: bar0.flush_low });
+    drop(attempt);
+    // Device Control low half only: upper Device Status RW1C half is zero.
+    unsafe { crate::hal::pci::pci_config_write(1, 0, 0, at, write); }
+    crate::serial_println!(
+        "[nvidia.kernel_flr.begin] pd={} bdf=01:00.0 devctl_at={:#x} tick={} old_flush_low={:#x} flr=1 reset_verified=0 pool_reusable=0",
+        pd.id, at, started, bar0.flush_low,
+    );
+    [0, started, u64::from(bar0.flush_low), u64::from(at), 0]
+}
+
+/// Phase two is a PCI-only receipt after the mandatory 100 ms FLR settle.
+/// It never restores BARs, touches BAR0, invalidates VT-d, or releases DMA.
+fn nvidia_flr_pci_after(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
+    use core::sync::atomic::Ordering;
+    use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
+    if !cfg!(feature = "diagnostic-gpu-flr-pci") || pd.id != GPU_PD || slot != SLOT {
+        return [w::DENIED, 0, 0, 0, 0];
+    }
+    let Some(a) = *NVIDIA_FLR_ATTEMPT.lock() else { return [w::DENIED, 0, 0, 0, 0]; };
+    let elapsed = crate::interrupts::TICKS.load(Ordering::Acquire).saturating_sub(a.started);
+    if elapsed < 100 { return [w::IO, elapsed, 0, 0, 0]; }
+    let read = |f, at| unsafe { crate::hal::pci::pci_config_read(1, 0, f, at) };
+    let gpu_id = read(0, 0);
+    let sibling_id = read(1, 0);
+    let gpu_command = read(0, 4);
+    let sibling_command = read(1, 4);
+    let gpu_bar0 = read(0, 0x10);
+    let gpu_bar1 = read(0, 0x14);
+    let gpu_bar1_hi = read(0, 0x18);
+    let gpu_bar3 = read(0, 0x1c);
+    let gpu_bar3_hi = read(0, 0x20);
+    let sibling_bar0 = read(1, 0x10);
+    crate::serial_println!(
+        "[nvidia.kernel_flr.pci_after] pd={} elapsed={} gpu_id={:#010x} sibling_id={:#010x} gpu_command={:#010x} sibling_command={:#010x} gpu_bars_raw=[{:#010x},{:#010x},{:#010x},{:#010x},{:#010x}] sibling_bar0_raw={:#010x} old_flush_low={:#x} reset_verified=0 pool_reusable=0",
+        pd.id, elapsed, gpu_id, sibling_id, gpu_command, sibling_command,
+        gpu_bar0, gpu_bar1, gpu_bar1_hi, gpu_bar3, gpu_bar3_hi,
+        sibling_bar0, a.old_flush_low,
+    );
+    if gpu_id != crate::gpu_flr_policy::X17_GPU_PCI_ID
+        || sibling_id != crate::gpu_flr_policy::X17_HDA_PCI_ID {
+        return [w::IO, elapsed, u64::from(gpu_id), u64::from(sibling_id), 0];
+    }
+    [0, elapsed, u64::from(gpu_command), u64::from(sibling_command), u64::from(gpu_bar0)]
 }
 
 /// Bind the pure x17 FLR precondition model to kernel-owned, read-only facts.

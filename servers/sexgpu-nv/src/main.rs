@@ -655,6 +655,25 @@ pub extern "C" fn _start() -> ! {
                                                     Ok(reply) if reply.after & c::BUS_MASTER == 0 => {
                                                         log!("[nvidia.copy.kernel_bar0] bus_master=off before={:#x} after={:#x}", reply.before, reply.after);
                                                         log!("[nvidia.copy.kernel_bar0] receipt={:?}", n::post_unload_bar0(n::SLOT));
+                                                        #[cfg(feature = "diagnostic-copy-kernel-flr-pci")]
+                                                        {
+                                                            match n::flr_begin(n::SLOT) {
+                                                                Ok(begin) => {
+                                                                    log!("[nvidia.copy.kernel_flr] begin={:?} pool=retained reset_verified=0", begin);
+                                                                    let started = sex_pdx::get_ticks();
+                                                                    for _ in 0..1024 {
+                                                                        if sex_pdx::get_ticks().saturating_sub(started) >= 110 { break; }
+                                                                        let _ = sex_pdx::sys_wait_self_ticks(64);
+                                                                    }
+                                                                    if sex_pdx::get_ticks().saturating_sub(started) >= 100 {
+                                                                        log!("[nvidia.copy.kernel_flr] pci_after={:?} pool=retained reset_verified=0", n::flr_pci_after(n::SLOT));
+                                                                    } else {
+                                                                        log!("[nvidia.copy.kernel_flr] wait_timeout pool=retained reset_verified=0");
+                                                                    }
+                                                                }
+                                                                Err(reason) => log!("[nvidia.copy.kernel_flr] stopped reason={} pool=retained reset_verified=0", reason),
+                                                            }
+                                                        }
                                                     }
                                                     other => log!("[nvidia.copy.kernel_bar0] stopped reason=bus_master_not_cleared result={:?}", other),
                                                 }

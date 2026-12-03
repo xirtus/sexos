@@ -268,6 +268,10 @@ pub const QUERY_PCIE_STATUS: u64 = 6;
 /// Read-only kernel BAR0 receipt after the caller has disabled GPU Bus Master.
 /// Default-off kernel diagnostic; no reset, DMA release, or reuse authority.
 pub const QUERY_BAR0_POST_UNLOAD: u64 = 7;
+/// Opt-in x17 diagnostic. Starts one guarded function-level reset; the old DMA
+/// pool stays mapped and reserved. The companion query only reads PCI config.
+pub const QUERY_FLR_BEGIN: u64 = 8;
+pub const QUERY_FLR_PCI_AFTER: u64 = 9;
 pub const MAX_BOOT_FRAMEBUFFERS: usize = 64;
 
 /// What [`bars`] reports.
@@ -349,6 +353,16 @@ pub fn post_unload_bar0(slot: u64) -> Result<PostUnloadBar0, u64> {
         gsp_riscv_cpuctl: gsp_riscv_cpuctl.try_into().map_err(|_| crate::pci_command::IO)?,
         flush_low: flush_low.try_into().map_err(|_| crate::pci_command::IO)?,
     })
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn flr_begin(slot: u64) -> Result<[u64; 4], u64> {
+    query(slot, QUERY_FLR_BEGIN)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn flr_pci_after(slot: u64) -> Result<[u64; 4], u64> {
+    query(slot, QUERY_FLR_PCI_AFTER)
 }
 
 fn decode_console(bars: Bars, words: [u64; 4]) -> Result<(u64, Option<ConsoleGeometry>), u64> {
