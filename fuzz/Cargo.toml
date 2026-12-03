@@ -648,6 +648,18 @@ path = "fuzz_targets/fuzz_wasm_jit_workers_loop.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_html5_flex_stacking_css4"
+path = "fuzz_targets/fuzz_html5_flex_stacking_css4.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_editing_observers_woff2_a11y"
+path = "fuzz_targets/fuzz_editing_observers_woff2_a11y.rs"
+test = false
+doc = false
+
 
 
 
