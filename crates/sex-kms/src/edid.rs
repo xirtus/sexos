@@ -161,8 +161,10 @@ impl Edid {
                             self.max_tmds_clock_khz = Some(u32::from(rate) * 5_000);
                         }
                     } else if oui == 0xC45DD8 {
-                        self.hdmi = true;
-                        self.hdmi_forum = Some(forum_caps(body));
+                        if body.len() >= 7 {
+                            self.hdmi = true;
+                            self.hdmi_forum = Some(forum_caps(body));
+                        }
                     }
                 }
                 _ => {}
@@ -176,7 +178,7 @@ impl Edid {
                 let rate = u32::from(body[4]) * 5_000;
                 if rate > 340_000 { *forum_tmds_clock_khz = Some(rate); }
             }
-            if tag == 7 && body.first() == Some(&0x79) {
+            if tag == 7 && body.len() >= 7 && body[0] == 0x79 {
                 self.hdmi = true;
                 self.hdmi_forum = Some(forum_caps(body));
             }

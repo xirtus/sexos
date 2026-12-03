@@ -61,13 +61,26 @@ fn hdmi_forum_capabilities_are_sink_receipts() {
     assert_eq!((caps.vrr_min_hz, caps.vrr_max_hz), (Some(40), Some(144)));
 
     // Truncated gaming fields cannot become an affirmative capability.
-    let cta = &mut bytes[128..256];
-    cta[4] = 0x67;
-    cta[2] = 12;
-    cta[11..127].fill(0);
-    fixtures::fix(cta);
+    {
+        let cta = &mut bytes[128..256];
+        cta[4] = 0x67;
+        cta[2] = 12;
+        cta[11..127].fill(0);
+        fixtures::fix(cta);
+    }
     let short = Edid::parse(&bytes).unwrap().hdmi_forum.unwrap();
     assert!(!short.allm && !short.vrr_supported);
+
+    // Linux DRM requires at least seven payload bytes for either Forum form.
+    let cta = &mut bytes[128..256];
+    cta[4] = 0xe1;
+    cta[5] = 0x79;
+    cta[2] = 6;
+    cta[6..127].fill(0);
+    fixtures::fix(cta);
+    let malformed = Edid::parse(&bytes).unwrap();
+    assert!(malformed.hdmi_forum.is_none());
+    assert!(!malformed.hdmi);
 }
 
 #[test]
