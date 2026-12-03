@@ -3,8 +3,9 @@
 These signed images are staged locally and have **not** run on the x17. QEMU
 proved the default firmware-framebuffer fallback, signature and ELF gates; it
 cannot validate the GA104 diagnostic paths. The x17 remains in Void for the
-R535 v8 raw export and same-boot fn103 allocation capture. Do not infer a
-golden VAS root from matching client or handle values across boots.
+R535 v8 raw export and same-boot function 103 allocation and function 10 FREE
+capture. Do not infer a golden VAS root from matching client or handle values
+across boots.
 
 | Image | Source commit | SHA-256 | Physical gate |
 | --- | --- | --- | --- |
@@ -20,10 +21,11 @@ install. v165 and v164 are superseded for plain serial/hardware receipts:
 their long records could hide decisive fields in Spindle's display path.
 
 The first evidence gate remains the unmodified v8 `boot.bin` from PR #1024,
-then a separate fn103 capture that contains the allocation chain, reserved-PDE
-control and golden promotion in **one raw recording**. The offline correlator
-is on `codex/ga104-r535-alloc-correlator` at `62c5bb19a` and returns
-`ambiguous` if lifecycle evidence is insufficient. After the x17 returns to
+then a separate capture that contains the allocation chain, FREE boundaries,
+reserved-PDE control and golden promotion in **one raw recording**. The offline
+correlator is on `codex/ga104-r535-alloc-correlator` at `670e920e6` and
+returns `ambiguous` if two roots remain in one live VAS generation or the
+lifecycle evidence is insufficient. After the x17 returns to
 SexOS, run each diagnostic on its own qualified GPU epoch and preserve full
 raw serial, signed-image identity and VT-d fault counters. None of these
 receipts alone proves compute, graphics, HDMI or crash recovery.
