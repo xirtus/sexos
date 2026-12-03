@@ -13,3 +13,9 @@ They describe a successful **child** VAS control (`client=0xc1d00002`,
 `VAS=0x90f10000`, three local-VRAM levels). They do not identify Nouveau's
 golden VAS or prove SexOS's page-table ownership. The R535 header is
 [NVIDIA 535.113.01 `ctrl90f1.h`](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/sdk/nvidia/inc/ctrl/ctrl90f1.h#L251-L315).
+
+`r535_promote_ctx_v6_child_request.bin` is the 584-byte R535 ordinary GR
+PROMOTE_CTX RM request body from the v6 x17 `control.bin` record at
+`0x1b64`. Extract with `dd bs=1 skip=7068 count=584` from the snapshot
+linked in the [child oracle handoff](../../../../docs/handoff/X17_GA104_R535_CHILD_BIND_ORACLE_2026_12_03.md).
+Fixture SHA-256 `606a8bc2bb713f3f6570a09855e70787c17ef26731a75e4ed5996edcdf798047`.

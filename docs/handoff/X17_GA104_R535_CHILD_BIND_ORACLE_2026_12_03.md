@@ -109,7 +109,12 @@ with their existing fault gates. It uses the retained child's original VAS
 and encodes the eight context rows in v6 order `0, 4, 2, 3, 5, 6, 9, 10`.
 MAIN and PATCH carry their own physical base and initialization size.
 The other six rows map the retained golden globals in the child VAS.
-Runtime addresses and handles come from the current owners.
+Runtime addresses and handles come from the current owners. In all six
+v6 requests, inactive slot 8 carries buffer ID 11 at parameter offsets
+332–333. Nouveau writes the ID before skipping the unrestricted
+privilege-map row, leaving the active entry count at eight. SexOS mirrors
+those two bytes only for fresh ordinary promotions. Their firmware
+semantic effect remains unverified.
 
 All three successful ordinary promotions in each v6 window echo the entire
 560-byte parameter block. The fresh child path requires that echo and a

@@ -137,6 +137,18 @@ pub fn encode_promotion(client: u32, channel: u32, entries: &[PromoteEntry])
     Ok(out)
 }
 
+/// Match Nouveau's ordinary child wire image. It writes the unrestricted
+/// privilege-map ID before skipping that row in the ordinary case, so the
+/// ID remains on the wire beyond entryCount. The row has no backing fields.
+pub(crate) fn encode_fresh_child_promotion(
+    client: u32, channel: u32, entries: &[PromoteEntry; CONTEXT_COUNT - 1],
+) -> Result<[u8; PROMOTE_BYTES], Error> {
+    const INACTIVE_ID_OFFSET: usize = 48 + (CONTEXT_COUNT - 1) * 32 + 28;
+    let mut params = encode_promotion(client, channel, entries)?;
+    params[INACTIVE_ID_OFFSET..INACTIVE_ID_OFFSET + 2].copy_from_slice(&11u16.to_le_bytes());
+    Ok(params)
+}
+
 // Source indices are NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_*.
 // Promote IDs are NV2080_CTRL_GPU_PROMOTE_CTX_BUFFER_ID_*.
 const SELECTED: [(u8, u16, bool, bool, bool); 8] = [

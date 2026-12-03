@@ -1045,6 +1045,42 @@ mod gr_channel_control_tests {
     }
 
     #[test]
+    fn fresh_gr_promotion_request_matches_v6_body() {
+        use crate::gr_context::{self, PromoteEntry, PROMOTE_BYTES, PROMOTE_CTX};
+        let entries = [
+            (0, 0x8020020000, 0x1f1a40000, 0x133000),
+            (4, 0x8020160000, 0, 0),
+            (2, 0x802001b000, 0x1f28ba000, 0x5000),
+            (3, 0x8020180000, 0, 0),
+            (5, 0x8021000000, 0, 0),
+            (6, 0x8020190000, 0, 0),
+            (9, 0x8020210000, 0, 0),
+            (10, 0x8020220000, 0, 0),
+        ].map(|(id, gpu_virtual, gpu_physical, bytes)| PromoteEntry {
+            id, gpu_virtual, gpu_physical, bytes,
+            physical_attr: if bytes != 0 { 4 } else { 0 },
+            initialize: bytes != 0, nonmapped: false,
+        });
+        let client = crate::rm_tree::CHILD_CLIENT;
+        let channel = 0xf1f0_0010;
+        let params = gr_context::encode_fresh_child_promotion(client, channel, &entries).unwrap();
+        let mut frame = [0; CONTROL_HDR + PROMOTE_BYTES];
+        control_request(&mut frame, client, SUBDEVICE, PROMOTE_CTX, &params);
+        let fixture = include_bytes!("../tests/fixtures/r535_promote_ctx_v6_child_request.bin");
+        assert_eq!(&frame, fixture);
+        assert!(gr_promotion_ack(&frame, fixture, true).is_ok());
+
+        let mut wrong_inactive_id = *fixture;
+        wrong_inactive_id[CONTROL_HDR + 332] = 0;
+        assert!(gr_promotion_ack(&frame, &wrong_inactive_id, true).is_err());
+
+        let legacy = gr_context::encode_promotion(client, channel, &entries).unwrap();
+        let mut without_inactive_id = params;
+        without_inactive_id[332..334].fill(0);
+        assert_eq!(legacy, without_inactive_id);
+    }
+
+    #[test]
     fn fresh_gr_promotion_requires_the_exact_560_byte_echo() {
         use crate::gr_context::{PROMOTE_BYTES, PROMOTE_CTX};
         let client = crate::rm_tree::CHILD_CLIENT;

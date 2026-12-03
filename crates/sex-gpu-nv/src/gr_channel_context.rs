@@ -539,9 +539,14 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
             || scheduled.client() != client || subdevice != expected_subdevice {
             return Err(Error::Gsp("GR channel VAS not ready for promotion"));
         }
-        let params = gr_context::encode_promotion(client, channel, &self.plan.promotion)?;
+        let fresh = self.fresh_vas.is_some();
+        let params = if fresh {
+            gr_context::encode_fresh_child_promotion(client, channel, &self.plan.promotion)
+        } else {
+            gr_context::encode_promotion(client, channel, &self.plan.promotion)
+        }?;
         self.state = State::Uncertain;
-        let receipt = if self.fresh_vas.is_some() {
+        let receipt = if fresh {
             unsafe { session.promote_gr_child_context_for(mmio, clock,
                 client, subdevice, &params) }
         } else {
