@@ -1,0 +1,1 @@
+[boot.gpu.bar0_window] ok=0 bdf=01:00.0 mapped=4 sealed=0 reason=invalid_supervisor_bar0_va mmio_read=0 flr=0 quarantine_changed=0

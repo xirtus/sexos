@@ -13,7 +13,7 @@
 //!
 //! **Mathematical-plan boundary:** The four `supervisor_vas` passed to
 //! [`BootBar0Window::seal`] are caller-supplied addresses in this pure model.
-//! Checking 48-bit x86_64 high-half canonicality and uniqueness does **not**
+//! Checking the kernel's BOOT shared-VA arena and uniqueness does **not**
 //! prove that page tables actually map those VAs to `physical_pages` with
 //! supervisor-only UC attributes; a trusted BOOT mapper must create and verify
 //! those PTEs before any live pointer dereference. Never calls `kernel_mmio`,
@@ -24,6 +24,16 @@ pub(crate) const X17_GPU_BDF: u16 = 0x0100; // 01:00.0
 pub(crate) const X17_GPU_PCI_ID: u32 = 0x24dd_10de;
 pub(crate) const PAGE_BYTES: u64 = 4096;
 pub(crate) const GA104_BAR0_BYTES: u64 = 16 * 1024 * 1024; // 16 MiB
+// `memory::va_allocator` currently reserves kernel MMIO VAs in this canonical
+// low-half range. Supervisor-only access is established by PTE.USER=0, not by
+// a high-half address. Keep these bounds in sync with that allocator.
+const KERNEL_MMIO_VA_START: u64 = 0x4000_0000_0000;
+const KERNEL_MMIO_VA_END: u64 = 0x4444_4444_0000;
+#[cfg(not(test))]
+const _: () = {
+    assert!(KERNEL_MMIO_VA_START == crate::memory::va_allocator::SHARED_VA_START);
+    assert!(KERNEL_MMIO_VA_END == crate::memory::va_allocator::SHARED_VA_END);
+};
 pub(crate) const PCI_COMMAND_MEM_SPACE: u16 = 0x0002;
 pub(crate) const PCI_COMMAND_BUS_MASTER: u16 = 0x0004;
 
@@ -163,10 +173,12 @@ impl Bar0WindowError {
     }
 }
 
-/// True only for 48-bit x86_64 canonical high-half (supervisor) 4 KiB-aligned VAs:
-/// bits `63:47` must all be `1` (`va >= 0xffff_8000_0000_0000`).
-fn is_canonical_high_half_page(va: u64) -> bool {
-    va & (PAGE_BYTES - 1) == 0 && (va >> 47) == 0x1_ffff
+/// BOOT `try_kernel_mmio_readonly` obtains its VAs from the shared allocator.
+/// This range is canonical low-half; the verified PTE, not the VA sign bit,
+/// makes each page supervisor-only.
+fn is_kernel_mmio_arena_page(va: u64) -> bool {
+    va >= KERNEL_MMIO_VA_START && va < KERNEL_MMIO_VA_END
+        && va & (PAGE_BYTES - 1) == 0
 }
 
 /// Compute the 4 physical 4 KiB pages to map supervisor-only UC at BOOT.
@@ -248,7 +260,7 @@ impl BootBar0Window {
     /// (mathematical plan only; does not inspect PTEs).
     pub(crate) fn seal(plan: BootBar0Plan, supervisor_vas: [u64; 4]) -> Result<Self, Bar0WindowError> {
         for (index, &va) in supervisor_vas.iter().enumerate() {
-            if !is_canonical_high_half_page(va) || supervisor_vas[..index].contains(&va) {
+            if !is_kernel_mmio_arena_page(va) || supervisor_vas[..index].contains(&va) {
                 return Err(Bar0WindowError::InvalidSupervisorVa { index, va });
             }
         }
@@ -433,10 +445,10 @@ mod tests {
 
     const X17_BAR0: u64 = 0x8300_0000;
     const SUP_VAS: [u64; 4] = [
-        0xffff_8800_0001_0000,
-        0xffff_8800_0001_1000,
-        0xffff_8800_0001_2000,
-        0xffff_8800_0001_3000,
+        0x4000_0001_0000,
+        0x4000_0001_1000,
+        0x4000_0001_2000,
+        0x4000_0001_3000,
     ];
 
     fn ok_guard() -> RuntimePciGuard {
@@ -473,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_wrong_device_noncanonical_bit47_va_and_post_read_guard_drift() {
+    fn rejects_wrong_device_out_of_arena_va_and_post_read_guard_drift() {
         // Wrong BDF or wrong PCI ID rejected before producing any page addresses
         assert_eq!(
             plan_boot_bar0_pages(0x0101, X17_GPU_PCI_ID, X17_BAR0),
@@ -490,7 +502,7 @@ mod tests {
 
         let plan = plan_boot_bar0_pages(X17_GPU_BDF, X17_GPU_PCI_ID, X17_BAR0).unwrap();
 
-        // Noncanonical 48-bit address (bits 63:48 = 0xffff, bit 47 = 0) rejected!
+        // Noncanonical and high-half addresses are outside this BOOT mapper's arena.
         let mut noncanonical = SUP_VAS;
         noncanonical[1] = 0xffff_0000_0001_0000;
         assert_eq!(
@@ -498,12 +510,18 @@ mod tests {
             Err(Bar0WindowError::InvalidSupervisorVa { index: 1, va: 0xffff_0000_0001_0000 })
         );
 
-        // Low-half user VA rejected at seal time
+        // An unrelated low-half user VA is outside the kernel MMIO arena.
         let mut low_half = SUP_VAS;
         low_half[2] = 0x0000_0000_1000_0000;
         assert_eq!(
             BootBar0Window::seal(plan, low_half),
             Err(Bar0WindowError::InvalidSupervisorVa { index: 2, va: low_half[2] })
+        );
+        let mut beyond_arena = SUP_VAS;
+        beyond_arena[3] = KERNEL_MMIO_VA_END;
+        assert_eq!(
+            BootBar0Window::seal(plan, beyond_arena),
+            Err(Bar0WindowError::InvalidSupervisorVa { index: 3, va: KERNEL_MMIO_VA_END })
         );
 
         let win = BootBar0Window::seal(plan, SUP_VAS).unwrap();

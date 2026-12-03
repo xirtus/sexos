@@ -1,0 +1,9 @@
+[nvidia.copy.vram] fence gp_get=1 gp_put=1 value=0x1 bytes=64 guards=verified
+[nvidia.copy.vram] terminal_sys_fence value=0x2
+[nvidia.copy.vram] stop cmd=0xa06f0112 b_immediate=0 ack=ok copy_free=Some(30583) channel_free=Some(4059037696)
+[nvidia.copy.vram] pass_complete pass=0 chid=0 seed=0xb7 bytes=64
+[nvidia.copy.vram] fence gp_get=1 gp_put=1 value=0x3 bytes=3968 guards=verified
+[nvidia.copy.vram] terminal_sys_fence value=0x4
+[nvidia.copy.vram] stop cmd=0xa06f0112 b_immediate=0 ack=ok copy_free=Some(30584) channel_free=Some(4059037704)
+[nvidia.copy.vram] pass_complete pass=1 chid=8 seed=0x48 bytes=3968
+[nvidia.copy.vram] complete pool=retained vas=attached
