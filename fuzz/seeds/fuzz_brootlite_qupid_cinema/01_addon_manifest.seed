@@ -1,0 +1,1 @@
+{"id":"org.sexos.cinemeta","name":"Cinemeta","version":"1.0.0","base_url":"https://v3-cinemeta.strem.io","allowed_domains":["*.strem.io"],"resources":["catalog","meta","stream","subtitles"],"max_timeout_ms":5000,"max_response_bytes":524288}

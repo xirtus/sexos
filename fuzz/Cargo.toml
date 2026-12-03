@@ -537,6 +537,18 @@ path = "fuzz_targets/fuzz_store_delta_usb_hid.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_collar_enforcer_acpi"
+path = "fuzz_targets/fuzz_collar_enforcer_acpi.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_brootlite_qupid_cinema"
+path = "fuzz_targets/fuzz_brootlite_qupid_cinema.rs"
+test = false
+doc = false
+
 
 
 
