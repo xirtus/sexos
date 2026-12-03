@@ -27,3 +27,26 @@ with no archives or build tree.
 This establishes a native x86-64 **compile and link**, including the compute
 witness and graphics target hook. It does not establish Vulkan loader success,
 NVK enumeration, GPU execution, output pixels, or x17 hardware behavior.
+
+## Bounded Void transfer artifact
+
+A second [native x86-64 run](https://github.com/xirtus/sexos/actions/runs/47129516022)
+at PR head `da1824c8742326dde7aebb139e68abcc845b8975` also passed (3m58s,
+exit 0). GitHub checked out synthetic merge commit
+`8248c1dae8d8c685260994b3ead64d492f40329d`. Its unstripped ICD hash
+matched the first run exactly. The workflow stripped unneeded symbols from a
+copy and uploaded the 19,241,408-byte (`18.35 MiB`) x86-64 ELF as
+`libvulkan_nouveau.stripped.so` in the `ga104-nvk-native-x86-build` artifact.
+The artifact has **three-day retention** and a 64 MiB per-file cap.
+
+| Second-run artifact | SHA-256 |
+| --- | --- |
+| Stripped ICD | `25a90c8006ceed1ea2a3db6fc850fc8eac0b9ae1e2312408736856f397939282` |
+| `summary.txt` | `e68d84901e1827c70d8ac462f917ac8b5b86aa28adf335879e4e9d53bde00dc4` |
+| `build.log.gz` | `c1f9b41f70e9e43239c528301f44e0da0fd4872ee8d2f3e7e4ff97e3fa43c2a9` |
+
+The stripped file is a **candidate for read-only loader checks on x17 Void**,
+not a proven x17 driver. Before use, verify its SHA-256 and run `ldd` there:
+the CI rootfs uses current Void glibc, libdrm, and Vulkan packages, which may
+not match x17's installed versions. Do not infer successful NVK enumeration
+or GPU execution from this build artifact.
