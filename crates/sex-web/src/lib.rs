@@ -27,6 +27,7 @@ pub mod chrome;
 pub mod cinema_handoff;
 pub mod devtools;
 pub mod downloads;
+pub mod fetch_streams;
 pub mod find_in_page;
 pub mod frame_scheduler;
 pub mod media_session;
@@ -49,6 +50,7 @@ pub mod session_tabs;
 pub mod sxui_bridge;
 pub mod webauthn;
 pub mod webrtc;
+pub mod websocket_client;
 pub mod yt_compat;
 pub use page_pipeline::{
     select_yt_format_for_rung, DocumentOutcome, PagePipeline, PipelineStats, PreparedPage,
@@ -167,6 +169,22 @@ pub use privacy_shields::{
     RedirectHop, ShieldConfig, ShieldLevel, ShieldRequestDecision, ShieldStats,
     DEFAULT_BOUNCE_GRACE_MS, DEFAULT_CNAME_TRACKER_RULES, SEC_GPC_HEADER_NAME,
     SEC_GPC_HEADER_VALUE,
+};
+pub use fetch_streams::{
+    is_cors_safelisted_method, is_cors_safelisted_request_header, is_forbidden_method,
+    is_forbidden_request_header, is_forbidden_response_header, parse_url_origin, AbortController,
+    AbortListenerId, AbortSignal, CorsMode, CredentialsMode, FetchApiError, FetchRequest,
+    FetchResponse, HeaderGuard, Headers, HeadersError, ReadableStream, ReadableStreamController,
+    RedirectAction, RedirectMode, ResponseType, StreamError, StreamQueue, StreamState,
+    WritableStream, DEFAULT_HIGH_WATER_MARK, DEFAULT_MAX_REDIRECTS,
+};
+pub use websocket_client::{
+    apply_xor_mask, base64_encode, compute_sec_websocket_accept, is_valid_wire_close_code,
+    sha1_digest, verify_sec_websocket_accept, WsClient, WsError, WsEvent, WsFrame, WsOpcode,
+    WsState, CLOSE_GOING_AWAY, CLOSE_INTERNAL_ERROR, CLOSE_INVALID_PAYLOAD,
+    CLOSE_MANDATORY_EXTENSION, CLOSE_MESSAGE_TOO_BIG, CLOSE_NORMAL, CLOSE_POLICY_VIOLATION,
+    CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_DATA, DEFAULT_MAX_MESSAGE_BYTES,
+    MAX_CONTROL_PAYLOAD_BYTES, WS_GUID,
 };
 pub use sex_image::Image;
 
