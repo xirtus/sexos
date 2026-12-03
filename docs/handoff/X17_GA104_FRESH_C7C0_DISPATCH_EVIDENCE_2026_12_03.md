@@ -118,7 +118,7 @@ notifier, but the GA100 GSP branch calls
 value. This leaves side-effect-free behavior unproven. Nouveau's
 independent PF doorbell derivation is `(runlist_id << 16) | chid`, and
 the physical SexOS zero-token fallback receipt is from CE2.
-A separate, explicitly authorized **no-submit token RPC** capture would
+A separate **no-submit token RPC** capture would
 retain the same fresh child and record the fully correlated 28-byte
 request/reply, raw token and route-derived candidate, paired CHRAM and
 USERD observations, and RM/VT-d quiet window. The returned zero value or
