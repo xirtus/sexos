@@ -346,9 +346,10 @@ class TestCliAndRendering(unittest.TestCase):
 
         fonts = report["sections"]["static_font_assets"]
         self.assertGreater(fonts["apps_scanned"], 50)
-        direct_apps = {e["app"] for e in fonts["direct_font_embeds"]}
-        self.assertIn("moan-studio", direct_apps)
-        self.assertGreater(len(fonts["sex_font_consumers"]), 10)
+        self.assertEqual(fonts["direct_font_embeds"], [])
+        self.assertEqual(fonts["sex_font_consumers"], [])
+        self.assertGreaterEqual(len(fonts["shared_font_pool_clients"]), 28)
+        self.assertEqual(fonts["status"], "green")
 
         md = audit.render_markdown(report)
         self.assertIn("## 1. Server Monolith Decomposition Tracker", md)
