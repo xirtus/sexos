@@ -42,6 +42,9 @@ pub mod isoc_stream;
 #[allow(dead_code)]
 #[path = "hid_descriptor.rs"]
 pub mod hid_descriptor;
+#[allow(dead_code)]
+#[path = "ctap2_hid.rs"]
+pub mod ctap2_hid;
 
 use crate::{send_report_to_sexinput, record_device_wheel, OP_USB_KEYBOARD_REPORT, OP_USB_MOUSE_REPORT};
 
