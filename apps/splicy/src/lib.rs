@@ -21,11 +21,13 @@ pub mod cache;
 pub mod color_grade;
 pub mod compositor;
 pub mod editorial;
+pub mod keyframe_curves;
 pub mod media;
 pub mod proxy;
 pub mod render_dag;
 pub mod shorts;
 pub mod subtitles;
+pub mod timeline_edit;
 pub mod view;
 pub mod vu;
 pub mod waveform;
@@ -88,6 +90,16 @@ pub use compositor::{
 pub use subtitles::{
     format_srt_timecode, format_vtt_timecode, parse_timecode, QaIssue, QaIssueKind, SubtitleCue,
     SubtitleError, SubtitleTrack, DEFAULT_MAX_CPS,
+};
+pub use keyframe_curves::{
+    evaluate_cubic_bezier, evaluate_curve, AnimProperty, BezierHandles, ClipKeyframes,
+    CurveInterpolation, EvaluatedProperties, Keyframe, KeyframeTrack,
+};
+pub use timeline_edit::{
+    solve_three_column_layout, ClipId, EditTool, EditTrackKind, EditorCommand, KeyCode,
+    LayoutRect, LinkGroupId, MagneticTimeline, Modifiers, ShortcutDecoder, ThreeColumnConfig,
+    ThreeColumnLayout, TimelineClip, TimelineEditError, TimelineTrack, TrackId, TrimMode,
+    TrimOutcome, WorkspacePane,
 };
 pub use view::LayoutMode;
 pub use vu::{TrackMeter, VuStrip, VU_STRIP_H};
