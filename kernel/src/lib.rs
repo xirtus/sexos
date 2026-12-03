@@ -28,6 +28,7 @@ pub mod hal;
 pub mod pku;
 #[cfg(target_arch = "x86_64")]
 pub mod smap;
+pub mod cpu_hardening;
 pub mod gate;
 pub mod jitter;
 pub mod fpu;
