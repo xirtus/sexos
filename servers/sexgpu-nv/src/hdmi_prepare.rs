@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Fresh-epoch HDMI preparation. This stops before SOR acquisition or scanout
+//! submission, retaining every VRAM and DMA allocation through service park.
+
+use sex_gpu_nv::{
+    boot::{self, Report}, chip::{Chip, GA104_LAPTOP_IDS},
+    display_dma::ChannelStage,
+    display_vram::{observe_headless_copy_pool, DisplayVram, HostVramEpoch},
+    hdmi_diagnostic::{HdmiDiagnostic, HdmiInventory, PreparedHdmi}, rm::{Session, StaticInfo},
+    vbios::Vbios, Dma, Error, Mmio,
+};
+use sex_pdx::{device, nvidia_gpu as n, pci_command::Identity, serial_record as log};
+use super::{vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
+
+const LABEL: &str = "[nvidia.hdmi.prepare]";
+
+pub(super) fn probe(
+    session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip,
+    info: &StaticInfo, id: Identity, bars: n::Bars, framebuffer_disjoint: Option<bool>,
+    rom: &[u8], runtime_dma: Dma<'static>,
+) -> ! {
+    let mut owner = DisplayVram::default();
+    let prepared = match run_once(session, bar0, report, chip, info, id, bars,
+        framebuffer_disjoint, rom, runtime_dma, &mut owner)
+    {
+        Ok(prepared) => {
+            log!("{} complete stage=prepared sor=unassigned update=not_submitted vram=retained dma=retained", LABEL);
+            Some(prepared)
+        }
+        Err(error) => {
+            log!("{} stopped reason={:?} sor=unassigned update=not_submitted vram=retained dma=retained", LABEL, error);
+            None
+        }
+    };
+    // GSP and display objects can retain the instance, scanout and DMA pages
+    // after any partial RPC failure. The BOOT lease keeps them mapped here.
+    loop {
+        core::hint::black_box((&owner, &prepared));
+        super::reject_unimplemented_requests();
+        sex_pdx::sys_wait_self();
+    }
+}
+
+fn run_once(
+    session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip,
+    info: &StaticInfo, id: Identity, bars: n::Bars, framebuffer_disjoint: Option<bool>,
+    rom: &[u8], runtime_dma: Dma<'static>, owner: &mut DisplayVram,
+) -> Result<PreparedHdmi, Error> {
+    let lease = device::at_slot(n::SLOT).ok_or(Error::Gsp("missing NVIDIA BOOT PCI lease"))?;
+    if id.vendor != 0x10de || !GA104_LAPTOP_IDS.contains(&id.product)
+        || lease.vendor != id.vendor || lease.device != id.product || lease.class >> 16 != 3
+        || lease.bus != bars.bus || (lease.dev << 3 | lease.func) != bars.devfn
+        || n::bars(n::SLOT) != Ok(bars) || chip.chipset != 0x174
+        || report.chipset != chip.chipset || report.boot0 != chip.boot0
+        || bar0.read(sex_gpu_nv::regs::PMC_BOOT_0) != chip.boot0
+        || report.boot_fault_seen || report.unloaded_wpr2 || !report.init_done
+        || boot::FW_VERSION != "535.113.01" || !info.vbios_valid
+        || info.fb_length != report.fb_size || session.first_fault().is_some()
+        || framebuffer_disjoint != Some(true)
+    {
+        return Err(Error::Gsp("unqualified fresh GA104/R535 HDMI lease"));
+    }
+    let service_epoch = sex_pdx::crash_log::self_epoch()
+        .map_err(|_| Error::Gsp("missing HDMI allocator service epoch"))?;
+    let gpu_epoch = n::current_epoch(n::SLOT)
+        .map_err(|_| Error::Gsp("missing HDMI allocator GPU epoch"))?;
+    if service_epoch != 1 || gpu_epoch != 1 {
+        return Err(Error::Gsp("HDMI preparation requires the original GPU epoch"));
+    }
+    if runtime_dma.bus & 0xfff != 0 || runtime_dma.len() < 8192 {
+        return Err(Error::Gsp("HDMI preparation requires two mapped DMA pages"));
+    }
+    let vbios = Vbios::parse(rom)?;
+    let topology = vbios.digital_topology()?;
+    let mut paths = topology.paths.iter().copied().filter(|path| path.is_hdmi_tmds());
+    let path = paths.next().ok_or(Error::Gsp("no physical HDMI TMDS path"))?;
+    if paths.next().is_some() {
+        return Err(Error::Gsp("ambiguous physical HDMI TMDS paths"));
+    }
+    let hpd = path.hpd_gpio.ok_or(Error::Gsp("HDMI HPD GPIO unavailable"))?
+        .sample_ga104(bar0);
+    if hpd.asserted != Some(true) {
+        return Err(Error::Gsp("powered HDMI sink not asserted"));
+    }
+    let mut clock = GuardClock(vtd_guard::establish_baseline(session, bar0, LABEL)?, LABEL);
+    let display = session.display_static_info(bar0, &mut clock, info)?;
+    let heads = session.ga104_head_modes(bar0, &mut clock, chip, info, &display)?;
+    check_events(session, bar0, &mut clock)?;
+    let aperture = observe_headless_copy_pool(
+        bar0, info, report, framebuffer_disjoint, heads, session.first_fault().is_some(),
+    )?;
+    log!("{} pramin_local_base={:#x} firmware_pool_candidate={:#x}+{:#x}",
+        LABEL, aperture.current_pramin_base, aperture.firmware_pool_candidate.addr,
+        aperture.firmware_pool_candidate.size);
+
+    // This branch starts on the first exclusive BOOT GPU lease. GSP's FB
+    // region table and boot report describe firmware allocations; the boot
+    // framebuffer aperture is disjoint, all NVIDIA heads are asleep, and no
+    // host VRAM allocator or display submission runs before this point.
+    // SAFETY: this is the sole host allocator of this fresh GPU generation;
+    // no host GPU-local allocations are inherited. Retain `owner` in probe.
+    let epoch = unsafe { HostVramEpoch::establish(
+        owner, info, report, framebuffer_disjoint, heads, &[],
+    ) }?;
+    drop(epoch);
+    log!("{} admitted epoch=1 head_sleep={:#x} framebuffer_disjoint=1 host_vram_inherited=0",
+        LABEL, heads.sleep);
+
+    let mut inventory = HdmiInventory::default();
+    let monitor = inventory.probe(session, bar0, &mut clock, path, |_| {})?
+        .ok_or(Error::Gsp("HDMI monitor disconnected during inventory"))?;
+    if !monitor.dfp.hdmi_capable() || !monitor.dfp.hdmi_allowed()
+        || monitor.mode.is_none()
+    {
+        return Err(Error::Gsp("HDMI monitor or TMDS mode not admitted"));
+    }
+    let possible = path.possible_heads & heads.present & heads.sleep;
+    let head = u8::try_from(possible.trailing_zeros())
+        .ok().filter(|head| *head < 4)
+        .ok_or(Error::Gsp("no sleeping head for HDMI path"))?;
+    let windows = display.window_mask & (3 << (u32::from(head) * 2));
+    let window = u8::try_from(windows.trailing_zeros())
+        .ok().filter(|window| *window < 8)
+        .ok_or(Error::Gsp("no window for HDMI head"))?;
+    check_events(session, bar0, &mut clock)?;
+    log!("{} route path={} connector={} display={:#x} head={} window={} mode={:?} edid_fnv64={:016x}",
+        LABEL, path.dcb_index, path.connector_index, monitor.display_id, head, window,
+        monitor.mode, monitor.edid_fingerprint);
+
+    let bus = runtime_dma.bus;
+    let (core_cpu, rest) = runtime_dma.cpu.split_at_mut(4096);
+    let (window_cpu, _) = rest.split_at_mut(4096);
+    let core_page = Dma::new(core_cpu, bus);
+    let window_page = Dma::new(window_cpu, bus + 4096);
+    let request = HdmiDiagnostic {
+        path, connector: monitor.connector, display_id: monitor.display_id,
+        head, window, present_heads: heads.present,
+        present_windows: display.window_mask, boot_report: report,
+        live_vram: &[], image_handle: 0xbeef, sync_handle: 0x123,
+    };
+    let mut scratch = [0u8; 4096];
+    // SAFETY: fresh exclusive GPU/host VRAM epoch qualified above, and both
+    // coherent pages are within the BOOT-pinned, IOMMU-mapped runtime pool.
+    // `owner` stays live through the diverging probe/park path on all results.
+    let prepared = unsafe { request.prepare(owner, session, bar0, &mut clock,
+        info, &mut scratch, core_page, window_page) }?;
+    if prepared.channels.stage() != ChannelStage::Reserved {
+        return Err(Error::Gsp("HDMI channels not retained after preparation"));
+    }
+    check_events(session, bar0, &mut clock)?;
+    let start = sex_pdx::get_ticks();
+    while sex_pdx::get_ticks().wrapping_sub(start) < QUIET_MS {
+        check_events(session, bar0, &mut clock)?;
+        clock.pause()?;
+    }
+    log!("{} prepared mode={:?} instance={:#x} core_dma={:#x} window_dma={:#x} channels={:?}",
+        LABEL, prepared.plan.mode(), owner.instance().unwrap().address(), bus, bus + 4096,
+        prepared.channels.stage());
+    Ok(prepared)
+}

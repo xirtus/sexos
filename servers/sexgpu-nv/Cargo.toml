@@ -19,6 +19,7 @@ diagnostic-compute-admission = ["diagnostic-ga104-flush-page", "diagnostic-boot-
 diagnostic-compute-gr-channel-alloc = ["diagnostic-compute-admission"]
 diagnostic-gsp-reload = []
 diagnostic-hdmi-rm-inventory = []
+diagnostic-hdmi-prepare = ["diagnostic-hdmi-rm-inventory", "diagnostic-ga104-flush-page", "diagnostic-boot-vtd-samples"]
 diagnostic-vram-alloc = []
 diagnostic-vram-retire = ["diagnostic-vram-alloc"]
 diagnostic-vram-memlist = []

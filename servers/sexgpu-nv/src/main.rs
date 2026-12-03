@@ -36,6 +36,12 @@ compile_error!("diagnostic-gr-preflight requires its own fresh, read-only GPU bu
 compile_error!("diagnostic-compute-admission requires an exclusive fresh GPU epoch");
 #[cfg(all(feature = "diagnostic-compute-admission", not(feature = "diagnostic-ga104-flush-page")))]
 compile_error!("diagnostic-compute-admission requires the GA104 flush page");
+#[cfg(all(feature = "diagnostic-hdmi-prepare", any(
+    feature = "diagnostic-compute-admission", feature = "diagnostic-sysmem-copy",
+    feature = "diagnostic-gr-preflight", feature = "diagnostic-vram-alloc",
+    feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload",
+)))]
+compile_error!("diagnostic-hdmi-prepare requires its own fresh GA104 GPU epoch");
 
 #[cfg(all(feature = "diagnostic-graphics-gr-control", any(
     feature = "diagnostic-compute-gr-control",
@@ -62,6 +68,8 @@ compile_error!("fresh C797 and C7C0 allocation diagnostics are mutually exclusiv
 
 extern crate alloc;
 mod hdmi_probe;
+#[cfg(feature = "diagnostic-hdmi-prepare")]
+mod hdmi_prepare;
 #[cfg(feature = "diagnostic-compute-admission")]
 mod compute_smoke;
 #[cfg(feature = "diagnostic-vram-roundtrip")]
@@ -89,7 +97,7 @@ mod boot_vtd;
 mod vram_alloc;
 #[cfg(any(feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-roundtrip"))]
 mod vram_memlist;
-#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission", feature = "diagnostic-compute-gr-child", feature = "diagnostic-compute-gr-fresh-c56f"))]
+#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission", feature = "diagnostic-compute-gr-child", feature = "diagnostic-compute-gr-fresh-c56f", feature = "diagnostic-hdmi-prepare"))]
 mod vtd_guard;
 #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-copy-gsp-unload"))]
 mod reload;
@@ -679,6 +687,15 @@ pub extern "C" fn _start() -> ! {
     };
     report_firmware_log_puts(&mem, "init_done");
     let session = rm_bringup(&mut bar0, &mut Tsc, &mut mem, &report, chip, framebuffer_disjoint.ok());
+    #[cfg(feature = "diagnostic-hdmi-prepare")]
+    {
+        if let Some((mut session, info)) = session {
+            hdmi_prepare::probe(&mut session, &mut bar0, &report, chip, &info,
+                id, bars, framebuffer_disjoint.ok(), &vbios[..report.vbios_len], runtime_dma);
+        }
+        log!("[nvidia.hdmi.prepare] unavailable reason=rm_bringup_failed");
+        park()
+    }
     #[cfg(feature = "diagnostic-gr-golden")]
     {
         if let Some((mut session, info)) = session {
@@ -956,7 +973,7 @@ pub extern "C" fn _start() -> ! {
     }
     #[cfg(all(feature = "diagnostic-sysmem-copy", feature = "diagnostic-gsp-reload"))]
     log!("[nvidia.copy.sysmem] unavailable reason=conflicting_reload_diagnostic");
-    #[cfg(all(not(feature = "diagnostic-compute-admission"), not(feature = "diagnostic-gr-preflight"), not(feature = "diagnostic-vram-alloc"), not(feature = "diagnostic-vram-memlist"), any(not(feature = "diagnostic-sysmem-copy"), feature = "diagnostic-gsp-reload")))]
+    #[cfg(all(not(feature = "diagnostic-compute-admission"), not(feature = "diagnostic-gr-preflight"), not(feature = "diagnostic-vram-alloc"), not(feature = "diagnostic-vram-memlist"), not(feature = "diagnostic-hdmi-prepare"), any(not(feature = "diagnostic-sysmem-copy"), feature = "diagnostic-gsp-reload")))]
     {
         let mut hotplug = report_board_routes(&vbios[..report.vbios_len], chip, &mut bar0);
         iommu_snapshot("after_rm");
