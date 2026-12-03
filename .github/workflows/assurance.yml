@@ -61,7 +61,9 @@ name: Kernel models and nightly fuzzing
       - 'crates/sex-wasm/**'
       - 'crates/weft/**'
       - 'servers/collar/**'
+      - 'servers/sexdisplay/**'
       - 'servers/sexfiles/**'
+      - 'servers/sexnet/**'
       - 'servers/silk-shell/src/palette_engine.rs'
       - 'servers/silk-shell/src/collar_policy.rs'
       - 'apps/settings/src/grants.rs'
@@ -120,7 +122,9 @@ name: Kernel models and nightly fuzzing
       - 'crates/sex-wasm/**'
       - 'crates/weft/**'
       - 'servers/collar/**'
+      - 'servers/sexdisplay/**'
       - 'servers/sexfiles/**'
+      - 'servers/sexnet/**'
       - 'servers/silk-shell/src/palette_engine.rs'
       - 'servers/silk-shell/src/collar_policy.rs'
       - 'apps/settings/src/grants.rs'
@@ -323,7 +327,7 @@ jobs:
       with:
         workspaces: fuzz
         shared-key: network-parser-fuzz
-    - name: Check all network, air-facing, and Wave 2–19 parser fuzz targets
+    - name: Check all network, air-facing, and Wave 2–20 parser fuzz targets
       working-directory: fuzz
       run: |
         cargo check --locked \
@@ -345,7 +349,8 @@ jobs:
           --bin fuzz_js_regexp_promise --bin fuzz_css_container_xr \
           --bin fuzz_gc_intern_sched --bin fuzz_hpack_wasm_opt \
           --bin fuzz_interop_bridges --bin fuzz_sexfont_atlas_shaper \
-          --bin fuzz_sexfiles_compress_aead --bin fuzz_web_autofill_shields
+          --bin fuzz_sexfiles_compress_aead --bin fuzz_web_autofill_shields \
+          --bin fuzz_sexdisplay_compositor --bin fuzz_sexnet_pipeline
     - name: Service crash-recovery & watchdog matrix
       run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
     - name: UI naming & zero-sudo guardrails
@@ -354,7 +359,7 @@ jobs:
       run: python3 -m unittest scripts/tests/test_license_and_bridge_guardrails.py
     - name: Install cargo-fuzz
       run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
-    - name: Run time-capped fuzz smoke across network, air, and Wave 2–19 parsers
+    - name: Run time-capped fuzz smoke across network, air, and Wave 2–20 parsers
       working-directory: fuzz
       run: |
         set -euo pipefail
@@ -376,7 +381,8 @@ jobs:
           fuzz_js_regexp_promise fuzz_css_container_xr \
           fuzz_gc_intern_sched fuzz_hpack_wasm_opt \
           fuzz_interop_bridges fuzz_sexfont_atlas_shaper \
-          fuzz_sexfiles_compress_aead fuzz_web_autofill_shields; do
+          fuzz_sexfiles_compress_aead fuzz_web_autofill_shields \
+          fuzz_sexdisplay_compositor fuzz_sexnet_pipeline; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \
