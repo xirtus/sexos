@@ -44,6 +44,10 @@ mod outline;
 mod annotations;
 #[allow(dead_code)]
 mod toc_search;
+#[allow(dead_code)]
+pub mod pdf_forms;
+#[allow(dead_code)]
+pub mod pdf_redact;
 #[cfg(target_os = "hermit")]
 mod viewer;
 
