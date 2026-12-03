@@ -28,6 +28,8 @@ TERMINALS = {
     182: "complete channel=0xf1f00000 c56f=allocated pdb=unverified context=unpromoted c797=unallocated backing=retained submission=none",
     181: "complete context=promoted c797=initialized backing=retained submission=none",
 }
+CHANNEL_SCHEDULE = {182: "schedule_rpc=none", 181: "scheduled=0"}
+PROMOTION_ENTRIES = ((0, 1), (4, 0), (2, 1), (3, 0), (5, 0), (6, 0), (9, 1), (10, 1), (11, 1))
 
 
 class Stop(Exception):
@@ -52,6 +54,13 @@ def atomic_rows(records, label, count):
         require(len(row) == 16, "incomplete_log", f"{label}: short row at line {line}")
         data.extend(row)
     return bytes(data)
+
+
+def reserved_pde_frame(start, end, levels):
+    header = struct.pack("<8I3Q2I", CLIENT, VAS, COMMAND, 0, 184, 0, 0, 0,
+                         0x20000000, start, end - 1, 3, 0)
+    levels = b"".join(struct.pack("<QQIB3x", p, n, 1, shift) for p, n, shift in levels)
+    return header + levels + bytes(72)
 
 
 class Receipt:
@@ -143,7 +152,7 @@ class Receipt:
         require(any(before < i < self.cursor for i, _ in self.vtd), "incomplete_log",
                 f"missing clean VT-d sample between lines {before} and {self.cursor}")
 
-    def vas(self):
+    def vas(self, zero_line):
         epoch = self.take("phase=custody ",
                           r"epoch=(\d+) pci=([0-9a-f]{4}:[0-9a-f]{4}) bdf=([0-9a-f:.]+) "
                           r"host=0x[0-9a-f]+\+0x[0-9a-f]+ selector_base=0x[0-9a-f]+ table_slot=\d+")
@@ -157,7 +166,11 @@ class Receipt:
                 "wrong_gpu_epoch", "unexpected GSP identity or ready order")
         require(re.fullmatch(re.escape(PREFLIGHT) + r"phase=class_list c56f=1 c797=1 count=[1-9]\d*", classes),
                 "inconsistent_receipt", "C56F/C797 class preflight did not qualify")
-        self.clean_between(line)
+        if zero_line is None:
+            self.clean_between(line)
+        else:
+            require(sum(line < sample < zero_line for sample, _ in self.vtd) >= 2,
+                    "incomplete_log", "expected preflight and pre-zero VT-d samples before golden_zero")
         custody = self.cursor
         tree = self.take("phase=rm_tree ", rf"client={HEX} device={HEX} subdevice={HEX} state=Ready reply=Ok\(\(\)\)")
         require(tuple(int(word, 16) for word in tree.groups()) == (CLIENT, DEVICE, SUBDEVICE),
@@ -195,10 +208,7 @@ class Receipt:
         request = self.rows("phase=control_raw_row side=request ", 13)
         self.take("phase=control_raw side=reply ", r"bytes=Some\(208\) complete=1")
         reply = self.rows("phase=control_raw_row side=reply ", 13)
-        expected_frame = struct.pack("<8I3Q2I", CLIENT, VAS, COMMAND, 0, 184, 0, 0, 0,
-                                     0x20000000, start, end - 1, 3, 0)
-        expected_frame += b"".join(struct.pack("<QQIB3x", p, n, 1, shift) for p, n, shift in expected)
-        expected_frame += bytes(72)
+        expected_frame = reserved_pde_frame(start, end, expected)
         require(request == expected_frame, "inconsistent_receipt", "raw reserved-PDE request differs from VAS plan")
         status = struct.unpack_from("<I", reply, 12)[0]
         require(status != 31, "rm_status_31", "raw reserved-PDE reply status")
@@ -240,7 +250,8 @@ class Receipt:
                     "inconsistent_receipt", f"bad allocation diff at line {i}")
             self.cursor, previous_offset = i, offset
         allocation = self.cursor
-        schedule = "schedule_rpc=none" if version == 182 else "scheduled=0"
+        # v181 was signed before 1bf6e4c77 renamed this field.
+        schedule = CHANNEL_SCHEDULE[version]
         self.take("phase=golden_channel ", f"client={CLIENT:#x} handle={CHANNEL:#x} allocated=1 {schedule} submission=none")
         self.clean_between(allocation)
 
@@ -251,26 +262,27 @@ class Receipt:
         require(packet[:48] == expected_header and packet[48 + 9 * 32:] == bytes(7 * 32),
                 "inconsistent_receipt", "promotion parameter identity, entry count, or padding mismatch")
         entries = struct.iter_unpack("<QQQIHBB", packet[48:48 + 9 * 32])
-        seen = set()
-        for phys, va, size, attr, ident, init, nonmapped in entries:
-            require(ident in {0, 2, 3, 4, 5, 6, 9, 10, 11} - seen
+        for (phys, va, size, attr, ident, init, nonmapped), expected in zip(entries, PROMOTION_ENTRIES):
+            require((ident, init) == expected
                     and nonmapped == (ident == 10) and (va == 0 if nonmapped else va > 0 and va % 4096 == 0)
-                    and init in (0, 1) and (phys > 0 and size > 0 and attr == 4 if init else phys == size == attr == 0),
+                    and (phys > 0 and size > 0 and attr == 4 if init else phys == size == attr == 0),
                     "inconsistent_receipt", "invalid promotion parameter entry")
-            seen.add(ident)
         sent = self.cursor
         self.take("phase=golden_promoted ", f"client={CLIENT:#x} channel={CHANNEL:#x} entries=9 submission=none")
         self.clean_between(sent)
         promoted = self.cursor
-        free = rf"(?:HeaderOnly|Object \{{ client: {CLIENT}, object: {OBJECT} \}})"
-        self.take("phase=c797_initialized ", rf"client={CLIENT:#x} free={free} submission=none")
+        reply = self.take("phase=c797_initialized ", rf"client={CLIENT:#x} free=(.+) submission=none")
+        require(reply[1] == f"Object {{ client: {CLIENT}, object: {OBJECT} }}",
+                "inconsistent_receipt", "C797 initialization requires the identified RM_FREE object")
         self.clean_between(promoted)
         return hashlib.sha256(packet).hexdigest()
 
     def verify(self, version):
+        zero_line = None
         if version != 179:
             self.take("phase=golden_zero ", r"verified=1 pre_vas=1")
-        evidence = self.vas()
+            zero_line = self.cursor
+        evidence = self.vas(zero_line)
         post_vas = self.cursor
         if version == 179:
             self.take("complete ", re.escape(TERMINALS[179].removeprefix("complete ")))

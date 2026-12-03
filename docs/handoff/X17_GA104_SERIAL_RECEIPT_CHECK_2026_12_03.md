@@ -31,13 +31,14 @@ observed value. Zero can pass. v182 and v181 also require the correlated
 C56F allocation telemetry and approved changed-word offsets. v182
 requires its allocation-only park record. v181 requires the full 560-byte
 promotion parameter capture with the matching client, channel and entry
-count, a correlated promotion receipt and a C797 initialization/FREE
-receipt.
+count, a correlated promotion receipt and the identified C797 RM_FREE
+reply for the fresh client and object.
 
 The parser flags missing or truncated records, wrong image or epoch, RM
 status 31, GSP failures and VT-d faults separately. It keeps scheduling
-and the installed RAMIN/PDB unverified. v181's `scheduled=0` is the
-historical marker for the path with zero explicit schedule RPCs.
+and the installed RAMIN/PDB unverified. Signed v181 at `89c8f5e70` emits
+`scheduled=0` for the path with zero explicit schedule RPCs. Signed v182
+at `1bf6e4c77` emits `schedule_rpc=none`.
 A positive scheduling or PDB assertion on a fresh diagnostic record is
 a stop. A coherent sequence does not qualify a new GPU epoch, channel
 execution, or DMA retirement.
@@ -50,7 +51,8 @@ the driver's verification receipts. The serial carries root slices and
 the control bodies, with no full table-page dump. A stopped or
 truncated capture cannot fill in unobserved records.
 
-The test suite includes synthetic complete and negative cases and the
-archived v159 status-31 witness. The staged v179/v182/v181 QEMU fallback
+The test suite includes synthetic complete and negative cases, a
+byte-for-byte comparison with the archived R535 v6 control frame, and
+the archived v159 status-31 witness. The staged v179/v182/v181 QEMU fallback
 logs have no native GA104 receipt and stop as incomplete. A complete
 native pass from any of the three signed images remains pending.

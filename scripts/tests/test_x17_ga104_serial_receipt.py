@@ -76,17 +76,20 @@ def serial(version, status=0, pd1_word=0):
         packet = bytearray(560)
         struct.pack_into("<5I", packet, 0, 1, 0, 0, client, 0xf1f00000)
         struct.pack_into("<I", packet, 40, 9)
-        for i, ident in enumerate((0, 2, 3, 4, 5, 6, 9, 10, 11)):
+        for i, ident in enumerate((0, 4, 2, 3, 5, 6, 9, 10, 11)):
             nonmapped = ident == 10
+            init = ident in (0, 2, 9, 10, 11)
             struct.pack_into("<QQQIHBB", packet, 48 + i * 32,
-                             0, 0 if nonmapped else 0x2000000 + i * 4096, 0, 0, ident, 0, nonmapped)
+                             0x2400000 + i * 4096 if init else 0,
+                             0 if nonmapped else 0x2000000 + i * 4096,
+                             4096 if init else 0, 4 if init else 0, ident, init, nonmapped)
         lines += [
             "phase=promotion_request bytes=560 rows=35 control=0x2080012b",
             *rows("phase=promotion_request_row ", packet),
             vtd,
             "phase=golden_promoted client=0xc1d00002 channel=0xf1f00000 entries=9 submission=none",
             vtd,
-            "phase=c797_initialized client=0xc1d00002 free=HeaderOnly submission=none",
+            "phase=c797_initialized client=0xc1d00002 free=Object { client: 3251634178, object: 4059037697 } submission=none",
         ]
     lines.append(receipt.TERMINALS[version])
     return "".join(
@@ -113,6 +116,32 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual(parsed["pd1_word"], "0x0000000000000000")
         self.assertEqual(receipt.Receipt(serial(179, pd1_word=0x42)).verify(179)["pd1_word"],
                          "0x0000000000000042")
+
+    def test_v181_pinned_schedule_and_identified_free(self):
+        log = serial(181)
+        self.assertIn("allocated=1 scheduled=0 submission=none\n", log)
+        self.assertIn("promotion_parameters_sha256", receipt.Receipt(log).verify(181))
+        self.stop("incomplete_log", log.replace("scheduled=0", "schedule_rpc=none"), 181)
+        for bad in ("HeaderOnly", "Object { client: 3251634178, object: 4059037696 }"):
+            with self.subTest(bad=bad):
+                self.stop("inconsistent_receipt",
+                          log.replace("Object { client: 3251634178, object: 4059037697 }", bad), 181)
+
+    def test_frame_matches_archived_r535_bytes(self):
+        fixtures = Path(__file__).resolve().parents[2] / "crates/sex-gpu-nv/tests/fixtures"
+        request = (fixtures / "r535_reserved_pdes_v6_child_request.bin").read_bytes()
+        reply = (fixtures / "r535_reserved_pdes_v6_child_reply.bin").read_bytes()
+        levels = [(0x1f28c5000, 0x20, 47), (0x1f28b1000, 0x1000, 38), (0x1f28b4000, 0x1000, 29)]
+        self.assertEqual(receipt.reserved_pde_frame(0x100000000, 0x120000000, levels), request)
+        self.assertEqual(reply, request)
+
+    def test_root_bytes_and_pre_zero_vtd_order(self):
+        log = serial(181)
+        sample = receipt.VT_D + "domain=7 drained=0 zero=0 overflow=Some(0)\n"
+        self.stop("incomplete_log", log.replace(sample, "", 1), 181)
+        after = next(line for line in log.splitlines(keepends=True) if "phase=after_control_root " in line)
+        self.stop("inconsistent_receipt", log.replace(after, after.replace("[02,", "[01,", 1)), 181)
+        self.stop("incomplete_log", log.replace(after, after[:-8] + "...]\n"), 181)
 
     def test_missing_duplicate_and_truncated_rows(self):
         good = serial(179)
