@@ -9,6 +9,8 @@
 #![no_std]
 extern crate alloc;
 
+pub mod a11y_tree;
+pub mod aria_roles;
 pub mod css;
 pub mod css_modern;
 pub mod dom;
@@ -19,6 +21,15 @@ pub mod layout;
 pub mod parse;
 pub mod style;
 pub mod url;
+
+pub use a11y_tree::{
+    compute_accessible_description, compute_accessible_name, A11yNode, A11yNodeId, A11yTree,
+    FocusWalker, LiveAnnouncement, LiveRegionDiff,
+};
+pub use aria_roles::{
+    implicit_heading_level, implicit_role, parse_aria_props, parse_explicit_role, resolve_role,
+    resolve_role_in_dom, AriaLive, AriaProps, AriaRole, TriState,
+};
 
 pub use css_modern::{
     eval_cubic_bezier, eval_keyframes, DomRect, IntersectionEntry, IntersectionObserver,
