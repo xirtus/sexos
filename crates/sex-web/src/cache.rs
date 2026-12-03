@@ -118,6 +118,11 @@ impl AssetCache {
         self.entries.get(url).and_then(|e| e.etag.as_deref())
     }
 
+    /// Returns the stored `Content-Type` header for `url`, if cached.
+    pub fn content_type_of(&self, url: &str) -> Option<&str> {
+        self.entries.get(url).map(|e| e.content_type.as_str())
+    }
+
     /// Refreshes an existing entry's freshness timestamp after a `304 Not Modified`.
     pub fn revalidate(&mut self, url: &str, now_ms: u64, max_age_ms: u64) -> bool {
         self.tick += 1;
