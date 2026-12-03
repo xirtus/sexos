@@ -22,8 +22,8 @@ fn grid() -> Grid {
         shared_bytes: 0,
         barriers: 0,
         root_bytes: 256,
-        scratch_per_sm: 256,
-        sm_count: 4,
+        scratch_per_tpc: 0x8000,
+        tpc_count: 2,
         fence_token: 7,
     }
 }
@@ -40,6 +40,7 @@ fn r535_class_gate_builds_a_bounded_draft_with_distinct_release() {
     assert_eq!(p.fence_token(), 7);
     assert_eq!(p.packet()[0], 0x2001_2000); // INC, one word, compute subchannel 1, SET_OBJECT.
     assert_eq!(p.packet()[1], push::AMPERE_COMPUTE_B);
+    assert_eq!(&p.packet()[11..15], &[0x2003_20b9, 0, 0x8000, 0xff]);
     assert_eq!(&p.packet()[p.packet().len() - 7..], &[
         0x8000_20a6, // IMMD 0, INVALIDATE_SKED_CACHES.
         0x2001_25a6, 0x1011, // INVALIDATE_SHADER_CACHES_NO_WFI.
@@ -75,7 +76,7 @@ fn rejects_fence_reuse_and_scratch_or_grid_overcommit() {
     g.fence_token = 0;
     assert!(matches!(draft(&[0xc56f, 0xc7c0], &windows(), g), Err(Error::InvalidLaunch)));
     let mut g = grid();
-    g.scratch_per_sm = 0x1_0000;
+    g.scratch_per_tpc = 0x1_0000;
     assert!(matches!(draft(&[0xc56f, 0xc7c0], &windows(), g), Err(Error::InvalidLaunch)));
     let mut g = grid();
     g.groups[2] = 0;
@@ -83,6 +84,18 @@ fn rejects_fence_reuse_and_scratch_or_grid_overcommit() {
     let mut g = grid();
     g.root_bytes = 131_072;
     assert!(matches!(draft(&[0xc56f, 0xc7c0], &windows(), g), Err(Error::InvalidLaunch)));
+}
+
+#[test]
+fn scratch_requires_aligned_stride_and_space_for_every_tpc() {
+    let classes = [0xc56f, 0xc7c0];
+    let mut g = grid();
+    g.scratch_per_tpc = 256;
+    assert!(matches!(draft(&classes, &windows(), g), Err(Error::InvalidLaunch)));
+
+    let mut w = windows();
+    w.scratch.end -= 1;
+    assert!(matches!(draft(&classes, &w, grid()), Err(Error::InvalidLaunch)));
 }
 
 #[test]
@@ -103,7 +116,7 @@ fn qmd_encoding_rejects_values_outside_field_bounds() {
         groups: [u32::MAX, u16::MAX.into(), u16::MAX.into()],
         shared_bytes: qmd::MAX_SHARED,
         barriers: 31,
-        root: (1 << 49) - 256,
+        root: (1 << 49) - 131_072,
         root_bytes: 131_056,
         release: Some(((1 << 40) - 4, u32::MAX)),
     };
@@ -118,7 +131,12 @@ fn qmd_encoding_rejects_values_outside_field_bounds() {
     assert_eq!(qmd::build(&launch), Err(qmd::Error::Overflow("CONSTANT_BUFFER_SIZE_SHIFTED4")));
     launch.root_bytes = u32::MAX;
     assert_eq!(qmd::build(&launch), Err(qmd::Error::Overflow("CONSTANT_BUFFER_SIZE_SHIFTED4")));
-    launch.root_bytes = 131_056;
+    launch.root = (1 << 49) - 256;
+    launch.root_bytes = 256;
+    assert!(qmd::build(&launch).is_ok());
+    launch.root_bytes = 257;
+    assert_eq!(qmd::build(&launch), Err(qmd::Error::Overflow("CONSTANT_BUFFER_RANGE")));
+
     launch.local_size = [u32::MAX; 3];
     assert_eq!(qmd::build(&launch), Err(qmd::Error::Overflow("CTA_THREAD_DIMENSION")));
 }
@@ -130,16 +148,16 @@ fn compute_methods_reject_out_of_field_values_before_writing() {
     let mut setup = push::ComputeSetup {
         local_memory: (1 << 49) - 1,
         local_memory_bytes: 4096,
-        local_per_sm: (1 << 40) - 1,
+        local_per_tpc: (1 << 40) - 1,
         max_sm_count: 512,
     };
     assert_eq!(push::compute_setup(&mut p, &setup),
                Err(push::Error::FieldOutOfRange("MAX_SM_COUNT")));
     setup.max_sm_count = 511;
-    setup.local_per_sm = 1 << 40;
+    setup.local_per_tpc = 1 << 40;
     assert_eq!(push::compute_setup(&mut p, &setup),
                Err(push::Error::FieldOutOfRange("SHADER_LOCAL_MEMORY_NON_THROTTLED_SIZE")));
-    setup.local_per_sm -= 1;
+    setup.local_per_tpc -= 1;
     setup.local_memory = 1 << 49;
     assert_eq!(push::compute_setup(&mut p, &setup),
                Err(push::Error::FieldOutOfRange("SHADER_LOCAL_MEMORY_ADDRESS")));
@@ -202,7 +220,7 @@ assert [(p["mode"], p["subchannel"]) for p in push["packets"]] == [("INC", 1)] *
 assert [(p["method"], p["arguments"]) for p in push["packets"]] == [
     (0x0000, [0xC7C0]), (0x02A0, [0, 0xFE000000]),
     (0x07B0, [0, 0xFF000000]), (0x0790, [0, 0x130000]),
-    (0x02E4, [0, 256, 4]), (0x0298, [0]), (0x1698, [0x1011]),
+    (0x02E4, [0, 0x8000, 0xff]), (0x0298, [0]), (0x1698, [0x1011]),
     (0x02B4, [0x3f001200]), (0x02C0, [3]),
 ], push
 "#])

@@ -17,6 +17,8 @@ pub const CHANNEL_CLASS: u32 = push::AMPERE_CHANNEL_GPFIFO_A;
 pub const COMPUTE_CLASS: u32 = push::AMPERE_COMPUTE_B;
 pub const PACKET_WORDS: usize = 64;
 const GPU_VA_LIMIT: u64 = 1 << 40;
+const SCRATCH_TPC_ALIGN: u64 = 0x8000;
+const NON_THROTTLED_MAX_SM_COUNT: u32 = 0xff;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -51,8 +53,10 @@ pub struct Grid {
     pub shared_bytes: u32,
     pub barriers: u32,
     pub root_bytes: u32,
-    pub scratch_per_sm: u64,
-    pub sm_count: u32,
+    /// Shader local-memory stride, in bytes per TPC.
+    pub scratch_per_tpc: u64,
+    /// Number of TPCs whose local memory the supplied scratch window covers.
+    pub tpc_count: u32,
     /// A private, initially zero completion word receives this exact value.
     pub fence_token: u32,
 }
@@ -125,11 +129,14 @@ pub fn draft(classes: &[u32], w: &Windows, g: Grid) -> Result<Draft, Error> {
     bounded("fence", &w.fence, 4, 4)?;
     if !disjoint(w) { return Err(Error::Overlap); }
     let threads = g.local_size.iter().try_fold(1u64, |n, &d| n.checked_mul(u64::from(d)));
-    let scratch_needed = g.scratch_per_sm.checked_mul(u64::from(g.sm_count));
+    // NVK 25.0.3 nvk_slm_area_ensure rounds each TPC stride to 32 KiB
+    // before allocating the extent for all TPCs.
+    let scratch_needed = g.scratch_per_tpc.checked_mul(u64::from(g.tpc_count));
     if g.fence_token == 0 || g.registers == 0 || g.registers > 511
         || g.local_size.contains(&0) || g.groups.contains(&0)
         || !matches!(threads, Some(1..=1024))
-        || g.sm_count == 0 || g.scratch_per_sm == 0
+        || g.tpc_count == 0 || g.scratch_per_tpc == 0
+        || g.scratch_per_tpc % SCRATCH_TPC_ALIGN != 0
         || scratch_needed.is_none_or(|n| n > w.scratch.end - w.scratch.start)
         || g.barriers > 31 || g.root_bytes == 0 || g.root_bytes > 131_056
         || ((u64::from(g.root_bytes) + 15) & !15) > w.root.end - w.root.start
@@ -150,8 +157,9 @@ pub fn draft(classes: &[u32], w: &Windows, g: Grid) -> Result<Draft, Error> {
     push::compute_setup(&mut push, &ComputeSetup {
         local_memory: w.scratch.start,
         local_memory_bytes: w.scratch.end - w.scratch.start,
-        local_per_sm: g.scratch_per_sm,
-        max_sm_count: g.sm_count,
+        local_per_tpc: g.scratch_per_tpc,
+        // NVK's emitted MAX_SM_COUNT value is independent of TPC count.
+        max_sm_count: NON_THROTTLED_MAX_SM_COUNT,
     }).map_err(Error::Push)?;
     // Mesa NVK 25.0.3, nvk_cmd_buffer_begin_compute: invalidate scheduler
     // caches at primary command-buffer start. C7C0 inherits the same method.

@@ -214,7 +214,13 @@ pub fn build(l: &Launch) -> Result<Qmd, Error> {
     q.set(cb_valid(0), 1)?;
     q.set(cb_addr_lower(0), l.root & 0xffff_ffff)?;
     q.set(cb_addr_upper(0), l.root >> 32)?;
-    q.set(cb_size_shifted4(0), u64::from(l.root_bytes.div_ceil(16)))?;
+    let root_size_shifted4 = u64::from(l.root_bytes.div_ceil(16));
+    q.set(cb_size_shifted4(0), root_size_shifted4)?;
+    // The CB address is 49 bits. Its fetch must also fit after rounding
+    // the requested size to the descriptor's 16-byte granularity.
+    if l.root > (1 << 49) - root_size_shifted4 * 16 {
+        return Err(Error::Overflow("CONSTANT_BUFFER_RANGE"));
+    }
     q.set(PROGRAM_ADDRESS_LOWER, l.program & 0xffff_ffff)?;
     q.set(PROGRAM_ADDRESS_UPPER, l.program >> 32)?;
     q.set(SASS_VERSION, 0x86)?;
