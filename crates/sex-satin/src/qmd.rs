@@ -76,7 +76,7 @@ pub fn cb_size_shifted4(i: u32) -> Field {
 pub const STRUCTURE_SIZE_ONE_WORD: u32 = 1;
 pub const MEMBAR_FE_SYSMEMBAR: u32 = 1;
 pub const API_VISIBLE_CALL_LIMIT_NO_CHECK: u32 = 1;
-pub const SAMPLER_INDEX_VIA_HEADER_INDEX: u32 = 1;
+pub const SAMPLER_INDEX_INDEPENDENTLY: u32 = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -155,7 +155,7 @@ pub struct Launch {
 /// `gv100_sm_config_smem_size`: the SM's L1/shared split, in the QMD's encoding.
 pub fn sm_config_smem(bytes: u32) -> u32 {
     let kb = if bytes > 64 * 1024 {
-        100
+        96
     } else if bytes > 32 * 1024 {
         64
     } else if bytes > 16 * 1024 {
@@ -168,8 +168,9 @@ pub fn sm_config_smem(bytes: u32) -> u32 {
     kb / 4 + 1
 }
 
-/// GA10x has 100 KiB of shared memory per SM, 99 KiB for one block.
-pub const MAX_SHARED: u32 = 99 * 1024;
+/// NVK 25.0.3 caps this dispatch path at 48 KiB, regardless of a larger
+/// hardware per-SM capacity. Keep this builder within the pinned oracle ABI.
+pub const MAX_SHARED: u32 = 48 * 1024;
 
 pub fn build(l: &Launch) -> Result<Qmd, Error> {
     if l.program % 256 != 0 {
@@ -186,23 +187,16 @@ pub fn build(l: &Launch) -> Result<Qmd, Error> {
         return Err(Error::Overflow("CTA_THREAD_DIMENSION"));
     }
     let mut q = Qmd::default();
-    q.set(QMD_GROUP_ID, 0x3f)?;
     q.set(SM_GLOBAL_CACHING_ENABLE, 1)?;
-    q.set(INVALIDATE_TEXTURE_HEADER_CACHE, 1)?;
-    q.set(INVALIDATE_TEXTURE_SAMPLER_CACHE, 1)?;
-    q.set(INVALIDATE_TEXTURE_DATA_CACHE, 1)?;
-    q.set(INVALIDATE_SHADER_DATA_CACHE, 1)?;
-    q.set(INVALIDATE_INSTRUCTION_CACHE, 1)?;
-    q.set(INVALIDATE_SHADER_CONSTANT_CACHE, 1)?;
     q.set(API_VISIBLE_CALL_LIMIT, API_VISIBLE_CALL_LIMIT_NO_CHECK as u64)?;
-    q.set(SAMPLER_INDEX, SAMPLER_INDEX_VIA_HEADER_INDEX as u64)?;
+    q.set(SAMPLER_INDEX, SAMPLER_INDEX_INDEPENDENTLY as u64)?;
     q.set(CTA_RASTER_WIDTH, l.groups[0] as u64)?;
     q.set(CTA_RASTER_HEIGHT, l.groups[1] as u64)?;
     q.set(CTA_RASTER_DEPTH, l.groups[2] as u64)?;
     let smem = (l.shared_bytes + 0xff) & !0xff;
     q.set(SHARED_MEMORY_SIZE, smem as u64)?;
-    q.set(MIN_SM_CONFIG_SHARED_MEM_SIZE, sm_config_smem(8 * 1024) as u64)?;
-    q.set(MAX_SM_CONFIG_SHARED_MEM_SIZE, sm_config_smem(MAX_SHARED + 1024) as u64)?;
+    q.set(MIN_SM_CONFIG_SHARED_MEM_SIZE, sm_config_smem(smem) as u64)?;
+    q.set(MAX_SM_CONFIG_SHARED_MEM_SIZE, sm_config_smem(MAX_SHARED) as u64)?;
     q.set(TARGET_SM_CONFIG_SHARED_MEM_SIZE, sm_config_smem(smem) as u64)?;
     q.set(QMD_VERSION, 0)?;
     q.set(QMD_MAJOR_VERSION, 3)?;
@@ -223,7 +217,8 @@ pub fn build(l: &Launch) -> Result<Qmd, Error> {
     }
     q.set(PROGRAM_ADDRESS_LOWER, l.program & 0xffff_ffff)?;
     q.set(PROGRAM_ADDRESS_UPPER, l.program >> 32)?;
-    q.set(SASS_VERSION, 0x86)?;
+    // NAK's Qmd3_0::new leaves SASS_VERSION zero. The shader header and ISA
+    // are separate from this field; do not infer a value from GA104's SM86.
     if let Some((addr, payload)) = l.release {
         if addr % 4 != 0 {
             return Err(Error::Align("release"));

@@ -23,7 +23,7 @@ fn qmd_fields_land_where_nvidia_says() {
     let q = qmd::build(&launch()).unwrap();
     assert_eq!(q.get(qmd::QMD_MAJOR_VERSION), 3);
     assert_eq!(q.get(qmd::QMD_VERSION), 0);
-    assert_eq!(q.get(qmd::SASS_VERSION), 0x86);
+    assert_eq!(q.get(qmd::SASS_VERSION), 0);
     assert_eq!(q.get(qmd::CTA_RASTER_WIDTH), 100);
     assert_eq!(q.get(qmd::CTA_RASTER_HEIGHT), 3);
     assert_eq!(q.get(qmd::CTA_THREAD_DIMENSION0), 64);
@@ -31,14 +31,17 @@ fn qmd_fields_land_where_nvidia_says() {
     assert_eq!(q.get(qmd::REGISTER_COUNT_V), 24);
     assert_eq!(q.get(qmd::SHARED_MEMORY_SIZE), 0x1400);
     assert_eq!(q.get(qmd::TARGET_SM_CONFIG_SHARED_MEM_SIZE), 8 / 4 + 1);
-    assert_eq!(q.get(qmd::MAX_SM_CONFIG_SHARED_MEM_SIZE), 100 / 4 + 1);
+    assert_eq!(q.get(qmd::MIN_SM_CONFIG_SHARED_MEM_SIZE), 8 / 4 + 1);
+    assert_eq!(q.get(qmd::MAX_SM_CONFIG_SHARED_MEM_SIZE), 64 / 4 + 1);
     assert_eq!(q.get(qmd::PROGRAM_ADDRESS_LOWER), 0x1000);
     assert_eq!(q.get(qmd::PROGRAM_ADDRESS_UPPER), 2);
     assert_eq!(q.get(qmd::cb_size_shifted4(0)), 0x28);
     assert_eq!(q.get(qmd::RELEASE0_ENABLE), 1);
     assert_eq!(q.get(qmd::RELEASE0_PAYLOAD_LOWER), 7);
-    // Word 4 holds QMD_GROUP_ID (bits 133:128) and SM_GLOBAL_CACHING_ENABLE (134).
-    assert_eq!(q.0[4] & 0x7f, 0x7f);
+    // NAK starts QMD_GROUP_ID at zero and enables global caching only.
+    assert_eq!(q.0[4] & 0x7f, 0x40);
+    assert_eq!(q.get(qmd::SAMPLER_INDEX), 0);
+    assert_eq!(q.get(qmd::INVALIDATE_INSTRUCTION_CACHE), 0);
     // Constant buffer 0 starts at bit 1024, word 32.
     assert_eq!(q.0[32], 0x2000);
     assert_eq!(q.bytes().len(), 256);
@@ -58,6 +61,19 @@ fn qmd_refuses_bad_launches() {
     let mut l = launch();
     l.groups = [1, 1 << 16, 1];
     assert_eq!(qmd::build(&l), Err(qmd::Error::Overflow("CTA_RASTER_HEIGHT")));
+    let mut l = launch();
+    l.shared_bytes = 48 * 1024 + 1;
+    assert_eq!(qmd::build(&l), Err(qmd::Error::Overflow("SHARED_MEMORY_SIZE")));
+}
+
+#[test]
+fn qmd_smem_configuration_tracks_nvk_requested_size() {
+    let mut l = launch();
+    l.shared_bytes = 40 * 1024;
+    let q = qmd::build(&l).unwrap();
+    assert_eq!(q.get(qmd::MIN_SM_CONFIG_SHARED_MEM_SIZE), 64 / 4 + 1);
+    assert_eq!(q.get(qmd::TARGET_SM_CONFIG_SHARED_MEM_SIZE), 64 / 4 + 1);
+    assert_eq!(q.get(qmd::MAX_SM_CONFIG_SHARED_MEM_SIZE), 64 / 4 + 1);
 }
 
 #[test]

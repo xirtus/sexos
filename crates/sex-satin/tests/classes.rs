@@ -57,7 +57,7 @@ fn qmd_fields_match_nvidia() {
         ("RELEASE0_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD", qmd::STRUCTURE_SIZE_ONE_WORD),
         ("RELEASE0_MEMBAR_TYPE_FE_SYSMEMBAR", qmd::MEMBAR_FE_SYSMEMBAR),
         ("API_VISIBLE_CALL_LIMIT_NO_CHECK", qmd::API_VISIBLE_CALL_LIMIT_NO_CHECK),
-        ("SAMPLER_INDEX_VIA_HEADER_INDEX", qmd::SAMPLER_INDEX_VIA_HEADER_INDEX),
+        ("SAMPLER_INDEX_INDEPENDENTLY", qmd::SAMPLER_INDEX_INDEPENDENTLY),
     ] {
         assert_eq!(num(define(QMD_H, &format!("NVC7C0_QMDV03_00_{name}")).unwrap()), v as u64, "{name}");
     }
