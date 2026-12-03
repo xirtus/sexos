@@ -22,6 +22,8 @@ pub mod remote_display;
 pub mod remote_audio;
 #[allow(dead_code)]
 pub mod render_offload;
+#[allow(dead_code)]
+pub mod fabric_session;
 
 use alloc::format;
 use alloc::string::String;
