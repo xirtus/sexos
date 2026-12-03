@@ -13,6 +13,8 @@ struct NvidiaFlrAttempt {
     sibling_bar0: u32,
     pci_observed: bool,
     restored: bool,
+    vtd_detached: bool,
+    vtd_reattach_attempted: bool,
 }
 
 // A diagnostic FLR may start only once per boot. Even a failed post-read keeps
@@ -81,6 +83,9 @@ pub fn identity(pd:&ProtectionDomain,slot:u64,a:u64,b:u64,c:u64,d:u64)->[u64;5] 
     }
     if a == sex_pdx::nvidia_gpu::QUERY_FLR_RESTORE_BARS && b | c | d == 0 {
         return nvidia_flr_restore_bars(pd, slot);
+    }
+    if a == sex_pdx::nvidia_gpu::QUERY_FLR_VTD_REATTACH && b | c | d == 0 {
+        return nvidia_flr_vtd_reattach(pd, slot);
     }
     if a|b|c|d!=0{return fail;}
     let Some((slot,vendor,product))=held(pd,slot,0,0).map(|(s,u)|(s,u.grant().vendor_id,u.grant().device_id)).or_else(||display_registers(pd,slot))else{return fail;};
@@ -220,6 +225,7 @@ fn nvidia_flr_begin(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
         bars: plan.pre_gpu_bars, bars_raw,
         sibling_bar0: plan.pre_sibling_bar0 as u32,
         pci_observed: false, restored: false,
+        vtd_detached: false, vtd_reattach_attempted: false,
     });
     drop(attempt);
     // Device Control low half only: upper Device Status RW1C half is zero.
@@ -374,10 +380,15 @@ fn nvidia_flr_restore_bars(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
             if cfg!(feature = "diagnostic-gpu-vtd-detach") {
                 let bdf = sex_iommu::Bdf::new(1, 0, 0);
                 match crate::iommu::detach_x17_gpu_requester_after_reset(bdf) {
-                    Ok(r) => { crate::serial_println!(
+                    Ok(r) => {
+                        if let Some(ref mut state) = *NVIDIA_FLR_ATTEMPT.lock() {
+                            state.vtd_detached = true;
+                        }
+                        crate::serial_println!(
                         "[nvidia.kernel_flr.vtd_detach] ok=1 pd={} did={} requesters={} pool_preserved={} context_invalidated=1 iotlb_invalidated=1 pool_reusable=0",
                         r.pd, r.did, r.count, r.pool_preserved as u8,
-                    ); }
+                        );
+                    }
                     Err(reason) => { crate::serial_println!(
                         "[nvidia.kernel_flr.vtd_detach] ok=0 reason={} pool_reusable=0", reason,
                     ); }
@@ -390,6 +401,42 @@ fn nvidia_flr_restore_bars(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
                 "[nvidia.kernel_flr.bar0_postflight] ok=0 reason={} boot0={:#010x} wpr2_hi={:#010x} riscv_cpuctl={:#010x} flush_low={:#010x} flush_high={:#010x} reset_verified=0 pool_reusable=0",
                 e.reason(), observed.boot0, observed.wpr2_hi, observed.gsp_riscv_cpuctl,
                 observed.flush_low, observed.flush_high,
+            );
+            [w::IO, 0, 0, 0, 0]
+        }
+    }
+}
+
+fn nvidia_flr_vtd_reattach(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
+    use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
+    if !cfg!(feature = "diagnostic-gpu-vtd-reattach") || pd.id != GPU_PD || slot != SLOT {
+        return [w::DENIED, 0, 0, 0, 0];
+    }
+    let mut state = NVIDIA_FLR_ATTEMPT.lock();
+    let Some(ref mut attempt) = *state else { return [w::DENIED, 0, 0, 0, 0]; };
+    if !attempt.restored || !attempt.vtd_detached || attempt.vtd_reattach_attempted {
+        return [w::DENIED, 0, 0, 0, 0];
+    }
+    attempt.vtd_reattach_attempted = true;
+    drop(state);
+    let read = |at| unsafe { crate::hal::pci::pci_config_read(1, 0, 0, at) };
+    if read(0) != crate::gpu_flr_policy::X17_GPU_PCI_ID
+        || read(4) as u16 & 0x6 != 0x2
+    {
+        return [w::IO, 0, 0, 0, 0];
+    }
+    let bdf = sex_iommu::Bdf::new(1, 0, 0);
+    match crate::iommu::reattach_x17_gpu_requester_after_reset(bdf) {
+        Ok((did, unit)) => {
+            crate::serial_println!(
+                "[nvidia.kernel_flr.vtd_reattach] ok=1 pd={} did={} unit={} context_present=1 iotlb_invalidated=1 bus_master=0 pool_reusable=0",
+                pd.id, did, unit,
+            );
+            [0, u64::from(did), unit as u64, 0, 0]
+        }
+        Err(reason) => {
+            crate::serial_println!(
+                "[nvidia.kernel_flr.vtd_reattach] ok=0 reason={} pool_reusable=0", reason,
             );
             [w::IO, 0, 0, 0, 0]
         }

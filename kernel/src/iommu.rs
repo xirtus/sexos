@@ -1154,6 +1154,54 @@ pub(crate) fn detach_x17_gpu_requester_after_reset(
     ).map_err(|e| e.reason())
 }
 
+/// Restore only the exact BOOT GPU domain context after a confirmed detach.
+/// The caller must keep PCI Bus Master off and retain every old pool page.
+pub(crate) fn reattach_x17_gpu_requester_after_reset(
+    bdf: Bdf,
+) -> Result<(u16, usize), &'static str> {
+    use sex_pdx::nvidia_gpu as gpu;
+    if (bdf.bus, bdf.dev, bdf.func) != (1, 0, 0) { return Err("wrong_gpu_requester"); }
+    let custody = observe_gpu_dma_custody(bdf)?;
+    if custody.requester_count != 1 || !custody.pool_intact || custody.loans != 0
+        || custody.stuck_pages != 0 || custody.faults != 0
+        || custody.page_zero_reads != 0 || custody.overflows != 0 || custody.pending_fault
+    { return Err("gpu_dma_custody_not_quiet"); }
+    let mut guard = STATE.lock();
+    let s = guard.as_mut().ok_or("iommu_unavailable")?;
+    if s.vendor != Vendor::Intel { return Err("x17_vtd_only"); }
+    let domain = s.domains.iter().find(|d| d.pd == gpu::GPU_PD && d.did == custody.did)
+        .ok_or("gpu_domain_changed")?;
+    let root = domain.table.root;
+    let did = domain.did;
+    let targets: Vec<_> = s.devices.iter().filter(|d| d.pd == gpu::GPU_PD).collect();
+    if targets.len() != 1 || targets[0].bdf != bdf { return Err("gpu_requester_set_changed"); }
+    let unit = targets[0].unit;
+    if s.devices.iter().any(|d| d.pd != gpu::GPU_PD && d.bdf == bdf)
+        || !s.units.get(unit).is_some_and(|u| u.enabled && u.vtd_fault_overflows == 0)
+    { return Err("gpu_requester_or_unit_changed"); }
+    let levels = s.levels;
+    let (units, frames) = (&mut s.units, &mut s.frames);
+    let u = &mut units[unit];
+    let Hw::Vtd { contexts, .. } = &u.hw else { return Err("x17_vtd_only"); };
+    let table = contexts[bdf.bus as usize];
+    let at = bdf.devfn() as usize * 2;
+    if table == 0 || frames.read(table, at) != 0 || frames.read(table, at + 1) != 0 {
+        return Err("gpu_context_not_detached");
+    }
+    if !u.attach(frames, bdf, Some((root, did)), levels) {
+        return Err("gpu_context_or_iotlb_invalidation_failed");
+    }
+    let aw = if levels == 4 { 2 } else { 1 };
+    let expected = vtd::context_entry(root, aw, did);
+    if frames.read(table, at) != expected.0 || frames.read(table, at + 1) != expected.1 {
+        return Err("gpu_context_reattach_readback_mismatch");
+    }
+    if u.r32(vtd::FSTS) & (vtd::FSTS_PPF | vtd::FSTS_PFO) != 0
+        || u.vtd_fault_overflows != 0
+    { return Err("gpu_unit_fault_after_reattach"); }
+    Ok((did, unit))
+}
+
 /// For the self-test: run `f` with the unit translating `bdf`, its frames and a fresh domain id.
 pub(crate) fn with_unit<R>(bdf: Bdf, f: impl FnOnce(&mut TestAccess) -> R) -> Option<R> {
     let mut guard = STATE.lock();

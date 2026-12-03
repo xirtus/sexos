@@ -669,7 +669,12 @@ pub extern "C" fn _start() -> ! {
                                                                         let pci_after = n::flr_pci_after(n::SLOT);
                                                                         log!("[nvidia.copy.kernel_flr] pci_after={:?} pool=retained reset_verified=0", pci_after);
                                                                         if pci_after.is_ok() {
-                                                                            log!("[nvidia.copy.kernel_flr] restore={:?} pool=retained reset_verified=0", n::flr_restore_bars(n::SLOT));
+                                                                            let restored = n::flr_restore_bars(n::SLOT);
+                                                                            log!("[nvidia.copy.kernel_flr] restore={:?} pool=retained reset_verified=0", restored);
+                                                                            #[cfg(feature = "diagnostic-copy-kernel-vtd-reattach")]
+                                                                            if restored.is_ok() {
+                                                                                log!("[nvidia.copy.kernel_flr] reattach={:?} pool=retained reset_verified=0", n::flr_vtd_reattach(n::SLOT));
+                                                                            }
                                                                         }
                                                                     } else {
                                                                         log!("[nvidia.copy.kernel_flr] wait_timeout pool=retained reset_verified=0");

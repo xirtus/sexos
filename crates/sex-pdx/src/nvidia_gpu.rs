@@ -275,6 +275,9 @@ pub const QUERY_FLR_PCI_AFTER: u64 = 9;
 /// Restore only the pre-FLR BAR values and Memory decode after the PCI receipt.
 /// Bus Master stays off and DMA remains reserved.
 pub const QUERY_FLR_RESTORE_BARS: u64 = 10;
+/// Restore the original VT-d requester context after a proven detach.
+/// PCI Bus Master and DMA reuse remain disabled.
+pub const QUERY_FLR_VTD_REATTACH: u64 = 11;
 pub const MAX_BOOT_FRAMEBUFFERS: usize = 64;
 
 /// What [`bars`] reports.
@@ -371,6 +374,11 @@ pub fn flr_pci_after(slot: u64) -> Result<[u64; 4], u64> {
 #[cfg(target_arch = "x86_64")]
 pub fn flr_restore_bars(slot: u64) -> Result<[u64; 4], u64> {
     query(slot, QUERY_FLR_RESTORE_BARS)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn flr_vtd_reattach(slot: u64) -> Result<[u64; 4], u64> {
+    query(slot, QUERY_FLR_VTD_REATTACH)
 }
 
 fn decode_console(bars: Bars, words: [u64; 4]) -> Result<(u64, Option<ConsoleGeometry>), u64> {
