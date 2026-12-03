@@ -54,6 +54,14 @@ pub(super) fn unload(
         LABEL, heads.present, heads.sleep, heads.snooze, heads.awake, active);
     let active = active?;
     check_events(&mut session, bar, &mut clock)?;
+    // Keep the raw BAR0 ambiguity separate from RM's saved crossbar map.
+    // Neither observation alone authorizes display teardown.
+    #[cfg(feature = "diagnostic-copy-gsp-unload")]
+    {
+        let routes = session.inspect_sor_routes(bar, &mut clock, heads.present)?;
+        log!("{} sor_routes active={:?} saved={:?}", LABEL, routes.active, routes.saved);
+        check_events(&mut session, bar, &mut clock)?;
+    }
     let sors = heads.armed_sors_observed(bar, |id, word| {
         log!("{} raw_armed_sor id={} word={:#010x}", LABEL, id, word);
     });
