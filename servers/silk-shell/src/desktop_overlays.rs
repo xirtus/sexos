@@ -173,6 +173,41 @@ pub(crate) unsafe fn wm_scratchpad_toggle() -> bool {
     if let Some(sid) = active_surface_for_frame(fid) { try_set_focus(sid); }
     true
 }
+pub(crate) static mut SCRATCHPAD_MGR: scratchpad::ScratchpadManager =
+    scratchpad::ScratchpadManager::with_defaults();
+pub(crate) static mut WINDOW_RULE_TABLE: scratchpad::WindowRuleTable =
+    scratchpad::WindowRuleTable::with_defaults();
+
+pub(crate) unsafe fn wm_named_scratchpad_toggle(slot: u8) -> bool {
+    let area = wm_work_area();
+    let sp_area = scratchpad::Rect::new(area.x, area.y, area.w, area.h);
+    let mgr = &mut *core::ptr::addr_of_mut!(SCRATCHPAD_MGR);
+    let Some(action) = mgr.toggle(slot as usize, ACTIVE_SCENE_IDX, sp_area) else {
+        return false;
+    };
+    match action {
+        scratchpad::ScratchpadAction::Hide { window_id: Some(fid), .. } => minimize_frame(fid),
+        scratchpad::ScratchpadAction::Hide { window_id: None, .. } => true,
+        scratchpad::ScratchpadAction::Show { window_id: Some(fid), space, geometry, .. } => {
+            let current_scene = FRAMES.iter().flatten().find(|f| f.frame_id == fid).map(|f| f.scene_id);
+            if current_scene != Some(space) {
+                let _ = reparent_frame_to_scene(fid, space, "named_scratchpad");
+            }
+            wm_set_flag(fid, FRAME_FLAG_FLOATING, true);
+            if frame_is_minimized(fid) { restore_minimized_frame(fid); }
+            if let Some(sid) = active_surface_for_frame(fid) {
+                apply_window_geometry(sid, geometry.x, geometry.y, geometry.w, geometry.h);
+                try_set_focus(sid);
+            }
+            true
+        }
+        scratchpad::ScratchpadAction::Show { slot: 0, window_id: None, .. } => {
+            // Slot 0 defaults to Spindle dropdown.
+            toggle_spindle()
+        }
+        scratchpad::ScratchpadAction::Show { window_id: None, .. } => false,
+    }
+}
 pub(crate) unsafe fn wm_action(action: wm::WmAction) -> bool {
     use wm::WmAction as A;
     let before = (ACTIVE_SCENE_IDX, FOCUSED_SURFACE_ID);
@@ -265,6 +300,7 @@ pub(crate) unsafe fn wm_action(action: wm::WmAction) -> bool {
         A::SwapMaster => wm_swap_master(),
         A::SnapHalf(dir) => wm_snap_focused(tiling::SnapZone::from_dir(to_tiling_dir(dir))),
         A::ToggleSmartGaps => { WM_SMART_GAPS = !WM_SMART_GAPS; tile_active_scene_frames(); true }
+        A::NamedScratchpad(slot) => wm_named_scratchpad_toggle(slot),
     };
     sex_pdx::serial_record!("[shell.wm.action] action={:?} done={} scene={}->{} focus={}->{} layout={}",
         action, done as u8, before.0, ACTIVE_SCENE_IDX, before.1, FOCUSED_SURFACE_ID, wm_tiling().layout.name());

@@ -477,6 +477,38 @@ pub fn swap_direction<T>(
     Some(target)
 }
 
+/// Compute floating/scratchpad geometry as a percentage of `work_area`.
+///
+/// Shared by `scratchpad.rs` window rules and Silk Shell's floating placement path.
+/// - `dropdown`: horizontally centered, anchored 12 px below `work_area.y`.
+/// - `centered`: centered on both axes when `dropdown` is false.
+pub fn compute_floating_rect(
+    work_area: Rect,
+    width_pct: u8,
+    height_pct: u8,
+    centered: bool,
+    dropdown: bool,
+) -> Rect {
+    let wp = (width_pct.clamp(10, 100)) as u64;
+    let hp = (height_pct.clamp(10, 100)) as u64;
+    let w = ((work_area.w as u64 * wp) / 100).max(1) as u32;
+    let h = ((work_area.h as u64 * hp) / 100).max(1) as u32;
+    let x = if centered || dropdown {
+        work_area.x + (work_area.w.saturating_sub(w) / 2) as i32
+    } else {
+        work_area.x
+    };
+    let y = if dropdown {
+        let top_pad = 12u32.min(work_area.h.saturating_sub(h));
+        work_area.y + top_pad as i32
+    } else if centered {
+        work_area.y + (work_area.h.saturating_sub(h) / 2) as i32
+    } else {
+        work_area.y
+    };
+    Rect { x, y, w, h }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

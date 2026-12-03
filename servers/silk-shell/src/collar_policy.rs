@@ -1108,3 +1108,77 @@ pub(crate) unsafe fn bell_emit_object_link_event(object_id: u64, buffer_id: u64)
     serial_println!("[bell.event.done] reason=emitted");
 }
 
+// ── Collar Consent Card State Machine Wiring ──────────────────────────────────
+
+/// Shell-owned Collar consent card queue and keyboard/timeout state machine.
+pub(crate) static mut COLLAR_CONSENT_CARD: collar_card::ConsentCardState =
+    collar_card::ConsentCardState::new();
+
+pub(crate) unsafe fn collar_consent_is_active() -> bool {
+    (*core::ptr::addr_of!(COLLAR_CONSENT_CARD)).is_active()
+}
+
+pub(crate) unsafe fn collar_consent_enqueue(card: collar_card::PendingConsentCard) -> bool {
+    let ok = (*core::ptr::addr_of_mut!(COLLAR_CONSENT_CARD)).enqueue(card);
+    if ok {
+        serial_println!(
+            "[collar.consent.enqueue] id={} actor={} right={} target={} pending={}",
+            card.request_id,
+            card.actor.as_str(),
+            card.right_label.as_str(),
+            card.target.as_str(),
+            (*core::ptr::addr_of!(COLLAR_CONSENT_CARD)).pending_count()
+        );
+    }
+    ok
+}
+
+pub(crate) unsafe fn collar_consent_key(
+    scancode: u8,
+    pressed: bool,
+    now_ms: u64,
+) -> Option<collar_card::ConsentCardOutcome> {
+    let outcome = (*core::ptr::addr_of_mut!(COLLAR_CONSENT_CARD))
+        .handle_scancode(scancode, pressed, now_ms)?;
+    match outcome {
+        collar_card::ConsentCardOutcome::ApprovedOnce { request_id, ttl_secs, pdx } => {
+            serial_println!(
+                "[collar.consent.decide] op=0x{:x} id={} decision=approve_once ttl={}",
+                pdx.opcode, request_id, ttl_secs
+            );
+        }
+        collar_card::ConsentCardOutcome::ApprovedAndRemembered {
+            request_id,
+            ttl_secs,
+            pdx,
+            reload_opcode,
+        } => {
+            serial_println!(
+                "[collar.consent.decide] op=0x{:x} id={} decision=approve_remember ttl={} reload_op=0x{:x}",
+                pdx.opcode, request_id, ttl_secs, reload_opcode
+            );
+        }
+        collar_card::ConsentCardOutcome::Denied { request_id, reason, pdx } => {
+            serial_println!(
+                "[collar.consent.decide] op=0x{:x} id={} decision=deny reason={:?}",
+                pdx.opcode, request_id, reason
+            );
+        }
+    }
+    Some(outcome)
+}
+
+pub(crate) unsafe fn collar_consent_tick(now_ms: u64) -> usize {
+    let mut timed_out = [None; collar_card::MAX_PENDING_CARDS];
+    let n = (*core::ptr::addr_of_mut!(COLLAR_CONSENT_CARD)).tick(now_ms, &mut timed_out);
+    for outcome in timed_out[..n].iter().flatten() {
+        if let collar_card::ConsentCardOutcome::Denied { request_id, pdx, .. } = outcome {
+            serial_println!(
+                "[collar.consent.timeout] op=0x{:x} id={} decision=deny reason=timeout",
+                pdx.opcode, request_id
+            );
+        }
+    }
+    n
+}
+

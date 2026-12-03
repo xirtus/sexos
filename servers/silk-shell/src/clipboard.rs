@@ -88,6 +88,8 @@ pub struct Broker {
     cursor: usize,
     history: [Option<Publication>; HISTORY],
     history_bytes: [[u8; MAX_BYTES]; HISTORY],
+    #[cfg(not(test))]
+    pro_history: crate::clipboard_history::ClipboardHistory,
 }
 
 fn erase(bytes: &mut [u8]) {
@@ -107,6 +109,8 @@ impl Broker {
             stage: [0; MAX_BYTES], committed: [0; MAX_BYTES], read_snapshot: [0; MAX_BYTES],
             ticket: 0, generation: 0, cursor: 0,
             history: [None; HISTORY], history_bytes: [[0; MAX_BYTES]; HISTORY],
+            #[cfg(not(test))]
+            pro_history: crate::clipboard_history::ClipboardHistory::new(),
         }
     }
     /// Registration never replaces a catalog or clears a retirement fence.
@@ -247,6 +251,11 @@ impl Broker {
                 // Old publication and all unused tails are erased before the
                 // replacement becomes readable. No buffer is moved/copied whole.
                 self.keep_history(supplied);
+                #[cfg(not(test))]
+                {
+                    let owner_tag = alloc::format!("pd:{}", subject.pd);
+                    self.pro_history.push_bytes(&self.stage[..len], &owner_tag, false, now);
+                }
                 erase(&mut self.committed); self.committed[..len].copy_from_slice(&self.stage[..len]);
                 self.generation = generation; self.publication = Some(publication);
                 self.clear_transaction();
@@ -289,6 +298,8 @@ impl Broker {
     /// At most four IPC attempts, round-robin, with no busy wait. Full is
     /// pre-effect and retains identical packet words; only Accepted advances.
     pub fn poll<F: FnMut(Participant, Packet) -> Admission>(&mut self, now: u64, budget: usize, mut send: F) -> usize {
+        #[cfg(not(test))]
+        self.pro_history.expire(now);
         self.deadline(now, true);
         let mut attempts = 0;
         for _ in 0..DOCUMENT_COUNT {
@@ -330,6 +341,11 @@ impl Broker {
         while i < HISTORY {
             if self.history[i].is_some_and(|p| p.owner == subject) { self.history_remove(i); } else { i += 1; }
         }
+        #[cfg(not(test))]
+        {
+            let owner_tag = alloc::format!("pd:{}", subject.pd);
+            self.pro_history.remove_by_source(&owner_tag);
+        }
         if let Some(t) = self.transaction.as_ref() {
             if t.owner == index { self.clear_transaction(); }
             else if t.mode == Mode::Read && t.producer == Some(index) {
@@ -351,6 +367,11 @@ impl Broker {
         let digest = hash(bytes);
         let publication = Publication { owner, source: Source { generation: generation as u64, revision: 0 }, len: bytes.len(), generation, hash: digest };
         self.keep_history(digest);
+        #[cfg(not(test))]
+        {
+            let owner_tag = alloc::format!("pd:{}", owner.pd);
+            self.pro_history.push_bytes(bytes, &owner_tag, false, 0);
+        }
         erase(&mut self.committed); self.committed[..bytes.len()].copy_from_slice(bytes);
         self.generation = generation; self.publication = Some(publication);
         Ok(publication)
@@ -362,6 +383,11 @@ impl Broker {
         let mut i = 0;
         while i < HISTORY {
             if self.history[i].is_some_and(|p| p.owner == subject) { self.history_remove(i); forgot = true; } else { i += 1; }
+        }
+        #[cfg(not(test))]
+        {
+            let owner_tag = alloc::format!("pd:{}", subject.pd);
+            if self.pro_history.remove_by_source(&owner_tag) > 0 { forgot = true; }
         }
         if let Some(t) = self.transaction.as_ref() {
             if t.mode == Mode::Read && t.producer.is_none() && t.producer_subject == subject {
@@ -416,11 +442,28 @@ impl Broker {
     }
     /// The current publication's bytes.
     pub fn current_text(&self) -> Option<&[u8]> { self.publication.map(|p| &self.committed[..p.len]) }
+
+    #[cfg(not(test))]
+    pub fn pro_history(&self) -> &crate::clipboard_history::ClipboardHistory {
+        &self.pro_history
+    }
+
+    #[cfg(not(test))]
+    pub fn pro_history_mut(&mut self) -> &mut crate::clipboard_history::ClipboardHistory {
+        &mut self.pro_history
+    }
+
+    #[cfg(not(test))]
+    pub fn expire_history(&mut self, now_ms: u64) -> usize {
+        self.pro_history.expire(now_ms)
+    }
 }
 impl Drop for Broker {
     fn drop(&mut self) {
         erase(&mut self.stage); erase(&mut self.committed); erase(&mut self.read_snapshot);
         for bytes in &mut self.history_bytes { erase(bytes); }
         for slot in &mut self.slots { slot.erase_pending(); slot.receipt = None; }
+        #[cfg(not(test))]
+        self.pro_history.clear_all();
     }
 }
