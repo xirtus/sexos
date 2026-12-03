@@ -1418,6 +1418,8 @@ fn hdmi_route_without_gpio_uses_temporary_read_only_inventory() {
                     let monitor = result.unwrap().unwrap();
                     assert_eq!((monitor.display_id, monitor.connector.index, monitor.edid.vendor_str()), (8, 3, "DEL"));
                     assert_eq!(monitor.edid_bytes, 256);
+                    assert_eq!(monitor.edid_raw.len(), monitor.edid_bytes);
+                    assert_eq!(&monitor.edid_raw[..8], &[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
                     assert_ne!(monitor.edid_fingerprint, 0);
                     assert_eq!(monitor.mode, (step == 201).then_some(HdmiMode::P720p60));
                     assert_eq!((monitor.dfp.flags, monitor.dfp.flags2), (0x4100, 0x20));

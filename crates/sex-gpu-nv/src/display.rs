@@ -26,7 +26,7 @@ pub(crate) struct TmdsEdidSnapshot {
     pub edid: sex_kms::edid::Edid,
     pub bytes: usize,
     pub fingerprint: u64,
-    raw: Vec<u8>,
+    pub(crate) raw: Vec<u8>,
 }
 
 fn edid_fingerprint(bytes: &[u8]) -> u64 {

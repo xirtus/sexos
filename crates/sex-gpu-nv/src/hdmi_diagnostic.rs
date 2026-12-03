@@ -45,6 +45,9 @@ pub struct HdmiMonitor {
     /// Identity of two matching, complete GET_EDID_V2 replies.
     pub edid_bytes: usize,
     pub edid_fingerprint: u64,
+    /// Complete first GET_EDID_V2 payload. The second payload was compared
+    /// byte for byte before this monitor was admitted.
+    pub edid_raw: Vec<u8>,
     pub dfp: DfpInfo,
     pub mode: Option<HdmiMode>,
 }
@@ -115,6 +118,7 @@ impl HdmiInventory {
             edid: snapshot.edid,
             edid_bytes: snapshot.bytes,
             edid_fingerprint: snapshot.fingerprint,
+            edid_raw: snapshot.raw,
             dfp,
             mode,
         }))

@@ -310,6 +310,11 @@ fn report_hdmi_monitor(
                 path.dcb_index, monitor.connector.index, hpd, monitor.display_id, monitor.edid_bytes, monitor.edid_fingerprint, edid.vendor_str(), edid.product,
                 edid.name, edid.extensions, edid.modes.len(), edid.preferred(), monitor.mode, edid.max_tmds_clock_khz,
                 monitor.dfp.flags, monitor.dfp.flags2, monitor.dfp.hdmi_capable() as u8, monitor.dfp.hdmi_allowed() as u8);
+            #[cfg(feature = "diagnostic-hdmi-rm-inventory")]
+            for (index, row) in monitor.edid_raw.chunks(16).enumerate() {
+                log!("[nvidia.display.hdmi_edid_raw] path={} connector={} display={:#x} offset={:#x} data={:02x?}",
+                    path.dcb_index, monitor.connector.index, monitor.display_id, index * 16, row);
+            }
             false
         }
         Ok(None) => {
