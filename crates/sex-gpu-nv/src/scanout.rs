@@ -71,6 +71,7 @@ pub struct ScanoutPlan {
 /// A live commit must arrange output and completion notifications first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanoutPuts {
+    pub core_init: u32,
     pub owner_update: u32,
     pub window_update: u32,
     pub core_update: u32,
@@ -112,15 +113,16 @@ impl ScanoutPlan {
         -> Result<ScanoutPuts, Error> {
         use crate::display_notifier as notifier;
         const METHOD_BYTES: usize = 8;
+        let notified_init;
         let notified_owner;
         let window_arm;
         let notified_core;
-        let (owner, arm_window, update_core): (&[Method], &[Method], &[Method]) = if let Some(handle) = sync {
+        let (init, owner, arm_window, update_core): (&[Method], &[Method], &[Method], &[Method]) = if let Some(handle) = sync {
             let [arm, cursor, windows, update, disarm] = notifier::core_update(0);
             // Match Nouveau corec57d_init before assigning the first owner.
             // Every window needs its format and usage bounds in the core
             // stream, including windows we do not yet scan out from.
-            let mut initial = [Method(0, 0); 31];
+            let mut initial = [Method(0, 0); 25];
             initial[0] = notifier::core_context(handle)?;
             for i in 0..8 {
                 let at = 1 + i * 3;
@@ -129,21 +131,23 @@ impl ScanoutPlan {
                 initial[at + 1] = Method(0x1008 + offset, 0);
                 initial[at + 2] = Method(0x1010 + offset, 0x0011_7fff);
             }
-            initial[25] = self.owner_update[0];
-            initial[26..31].copy_from_slice(&[arm, cursor, windows, update, disarm]);
-            notified_owner = initial;
+            notified_init = initial;
+            notified_owner = [self.owner_update[0], arm, cursor, windows, update, disarm];
             window_arm = notifier::window_arm(handle, self.window, false)?;
             notified_core = notifier::core_update(1 << self.window);
-            (&notified_owner, &window_arm, &notified_core)
+            (&notified_init, &notified_owner, &window_arm, &notified_core)
         } else {
-            (&self.owner_update, &[], &self.core_update)
+            (&[], &self.owner_update, &[], &self.core_update)
         };
         // C67D PUT accepts complete 16-byte DMA blocks. The x17 read back
         // PUT=12 after writing 14 and fetched only the first six packets;
         // the UPDATE packet was left behind. NVC67D_DMA_DATA_NOP is zero.
         let align_put = |bytes: usize| (bytes + 15) & !15;
+        let init_bytes = init.len() * METHOD_BYTES;
+        let core_init = align_put(init_bytes);
         let owner_bytes = owner.len() * METHOD_BYTES;
-        let owner_update = align_put(owner_bytes);
+        let owner_data_end = core_init + owner_bytes;
+        let owner_update = align_put(owner_data_end);
         let route_end = owner_update + route.len() * METHOD_BYTES;
         let core_setup = route_end + self.core_setup.len() * METHOD_BYTES;
         let window_setup = self.window_setup.len() * METHOD_BYTES;
@@ -162,8 +166,10 @@ impl ScanoutPlan {
                 crate::wr32(bytes, 4, data);
             }
         };
-        write(core, owner);
-        core[owner_bytes..owner_update].fill(0);
+        write(core, init);
+        core[init_bytes..core_init].fill(0);
+        write(&mut core[core_init..], owner);
+        core[owner_data_end..owner_update].fill(0);
         write(&mut core[owner_update..], route);
         write(&mut core[route_end..], &self.core_setup);
         write(&mut core[core_setup..], update_core);
@@ -172,7 +178,7 @@ impl ScanoutPlan {
         write(&mut window[window_setup..], arm_window);
         write(&mut window[window_armed..], &self.window_update);
         window[window_data_end..window_update].fill(0);
-        Ok(ScanoutPuts { owner_update: (owner_update / 4) as u32, window_update: (window_update / 4) as u32,
+        Ok(ScanoutPuts { core_init: (core_init / 4) as u32, owner_update: (owner_update / 4) as u32, window_update: (window_update / 4) as u32,
                          core_update: (core_update / 4) as u32 })
     }
 }

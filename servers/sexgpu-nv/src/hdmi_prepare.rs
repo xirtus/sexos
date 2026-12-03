@@ -189,7 +189,7 @@ fn run_once(
         }?;
         check_events(session, bar0, &mut clock)?;
         log!("{} phase=stage_channels complete puts={:?} channels={:?}", LABEL,
-            (puts.owner_update, puts.window_update, puts.core_update), prepared.channels.stage());
+            (puts.core_init, puts.owner_update, puts.window_update, puts.core_update), prepared.channels.stage());
 
         session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
             monitor.edid_bytes, monitor.edid_fingerprint)?;

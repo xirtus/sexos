@@ -296,8 +296,13 @@ impl DisplayChannels {
         let (puts, head, display, mode) = self.notified.take().ok_or(Error::Gsp("display commit has no notifier"))?;
         self.stage = ChannelStage::CommitUnconfirmed;
         self.require_fresh(m)?;
+        if puts.core_init == 0 || puts.core_init >= puts.owner_update {
+            return Err(Error::Gsp("missing separate display core initialization"));
+        }
+        advance(m, CORE_USER, 0, puts.core_init)?;
+        wait_get(m, c, CORE_USER, puts.core_init)?;
         unsafe { sync.reset(m, Record::Core) }?;
-        advance(m, CORE_USER, 0, puts.owner_update)?;
+        advance(m, CORE_USER, puts.core_init, puts.owner_update)?;
         unsafe { wait_commit(m, c, sync, None) }?;
 
         let window = Record::Window { id: self.window, alternate: false };
@@ -309,6 +314,14 @@ impl DisplayChannels {
         self.stage = ChannelStage::Completed;
         Ok(crate::display::CompletedHdmi { head, display, mode })
     }
+}
+
+fn wait_get(m: &mut impl crate::Mmio, c: &mut impl crate::Clock, base: u32, target: u32) -> Result<(), Error> {
+    for _ in 0..20_000 {
+        if m.read(base + 4) == target { return Ok(()); }
+        c.delay_us(100);
+    }
+    Err(Error::Gsp("display DMA initialization GET timeout"))
 }
 
 fn advance(m: &mut impl crate::Mmio, base: u32, from: u32, to: u32) -> Result<(), Error> {
