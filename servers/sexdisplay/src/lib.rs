@@ -1,12 +1,15 @@
 #![no_std]
 extern crate alloc;
 
+pub mod a11y_filter;
+pub mod color_temp;
 pub mod damage;
 pub mod decor_lut;
 pub mod frame_pace;
 pub mod glass;
 pub mod simd_blit;
 pub mod spring;
+pub mod wallpaper_cache;
 
 use sex_pdx::Rect;
 
