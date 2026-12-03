@@ -104,6 +104,25 @@ impl GrAllocTelemetry {
     }
 }
 
+/// R535 channel allocation returns two RM-owned outputs in the full 360-byte
+/// `NV_CHANNEL_ALLOC_PARAMS`: `cid` at 0x84 and the transient internal
+/// `hPhysChannelGroup` at 0xf0. OpenRM increments `cid` and may allocate a
+/// KEPLER_CHANNEL_GROUP_A while constructing the channel. Neither output is a
+/// license to change the supplied VAS, USERD, instance or method backing.
+/// The returned group handle must not be used as a caller-owned RM handle.
+fn gr_alloc_backing_reply_matches(request: &[u8], reply: &[u8]) -> bool {
+    const BYTES: usize = crate::channel::PARAM_BYTES;
+    if request.len() != ALLOC_HDR + BYTES || reply.len() != request.len()
+        || rd32(reply, 20) != Some(BYTES as u32) {
+        return false;
+    }
+    (0..BYTES).step_by(4).all(|offset| {
+        offset == 0x84 || offset == 0xf0
+            || reply[ALLOC_HDR + offset..ALLOC_HDR + offset + 4]
+                == request[ALLOC_HDR + offset..ALLOC_HDR + offset + 4]
+    })
+}
+
 /// First fault notice consumed while this session waited for replies. Its
 /// absence gives no ordering guarantee against a pending or future GPU event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -396,10 +415,7 @@ impl<'m, 'a> Session<'m, 'a> {
             return Err(Error::Gsp("unexpected GR channel allocation reply"));
         }
         match rd32(r, 16) {
-            Some(0) if r.len() == ALLOC_HDR || r.len() == req.len()
-                && rd32(r, 20) == Some(PARAM_BYTES as u32)
-                && r[ALLOC_HDR + 8..ALLOC_HDR + 32] == req[ALLOC_HDR + 8..ALLOC_HDR + 32]
-                && r[ALLOC_HDR + 128..ALLOC_HDR + 240] == req[ALLOC_HDR + 128..ALLOC_HDR + 240] => Ok(()),
+            Some(0) if gr_alloc_backing_reply_matches(&req, r) => Ok(()),
             Some(0) => Err(Error::Gsp("unexpected GR channel backing reply")),
             Some(status) => Err(Error::Rm { what: CLASS, status }),
             None => Err(Error::Gsp("missing GR channel allocation status")),
@@ -697,6 +713,25 @@ mod class_tests {
 #[cfg(test)]
 mod gr_alloc_telemetry_tests {
     use super::*;
+
+    #[test]
+    fn v157_accepts_only_rm_owned_cid_and_internal_group_outputs() {
+        let params = crate::gr_golden::encode_golden_channel_params(0xf1e0_0000,
+            crate::layout::Range { addr: 0x0210_0000, size: 0x12000 }).unwrap();
+        let mut request = [0u8; ALLOC_HDR + crate::channel::PARAM_BYTES];
+        alloc_request(&mut request, CLIENT, DEVICE, 0xf1f0_0000,
+            crate::channel::CLASS, &params);
+        let mut reply = request;
+        wr32(&mut reply, ALLOC_HDR + 0x84, 1); // RM session CID
+        wr32(&mut reply, ALLOC_HDR + 0xf0, 0xc9f0_0000); // internal TSG
+        assert!(gr_alloc_backing_reply_matches(&request, &reply));
+        wr32(&mut reply, ALLOC_HDR + 0x90, 0xdead_beef); // instance base
+        assert!(!gr_alloc_backing_reply_matches(&request, &reply));
+        reply = request;
+        wr32(&mut reply, 20, 0);
+        assert!(!gr_alloc_backing_reply_matches(&request, &reply));
+        assert!(!gr_alloc_backing_reply_matches(&request, &reply[..ALLOC_HDR]));
+    }
 
     #[test]
     fn reports_exact_length_and_bounded_parameter_differences() {
