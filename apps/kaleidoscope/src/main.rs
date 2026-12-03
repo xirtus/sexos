@@ -33,6 +33,10 @@ mod browser_command;
 mod browser_session;
 #[allow(dead_code)]
 mod cinema_bridge;
+#[allow(dead_code)]
+mod site_compat_harness;
+#[allow(dead_code)]
+mod x9_sync_vault;
 mod html_text;
 mod regex;
 mod fmath;
