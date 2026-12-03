@@ -1,0 +1,71 @@
+# x17 fresh-client golden GR promotion diagnostic
+
+The default-off `diagnostic-gr-golden-fresh-promotion` feature extends the
+existing fresh-VAS diagnostic. It uses a separate R535 ROOT/DEVICE/
+SUBDEVICE tree, allocates `FERMI_VASPACE_A`, hands the verified local-VRAM
+directory image to GSP with `COPY_SERVER_RESERVED_PDES`, then admits that
+same VAS into the retained golden-context owner. It allocates an unscheduled
+privileged C56F without an explicit bind or schedule RPC, sends the nine-entry `GPU_PROMOTE_CTX`, and, only after a
+correlated success, initializes and frees the temporary C797 object. It
+never publishes GPFIFO, dispatches a shader, draws, or changes the display.
+
+The ordering follows Nouveau v6.13 R535's per-VMM client and golden channel
+path. KGR extents flagged for initialization and the full channel backing are
+zeroed and read back **before** the VAS is published to GSP. The diagnostic checks the GSP event/fault state after
+channel allocation and before promotion. Every RM tree, VAS directory,
+context extent, channel backing and table image remains in scope through
+`park()`, including after an uncertain reply; no retry or drop-time FREE is
+attempted.
+
+## Host gate
+
+Integration source: `89c8f5e70` on `codex/ga104-compute-graphics-integration`.
+`cargo check --locked -p sexgpu-nv --target x86_64-unknown-none
+--no-default-features --features diagnostic-gr-golden-fresh-promotion` passed.
+The release x86-64 static PIE linked with `RUSTFLAGS='-C relocation-model=pic
+-C link-arg=-pie'`; `cargo test --locked -p sex-gpu-nv --lib` passed 115 tests.
+The previous `diagnostic-gr-golden-fresh-vas` feature still compiles. An
+independent code review found and verified fixes for three pre-commit issues:
+owner scope, KGR zeroing order and the pre-promotion GSP fault gate. These
+checks establish source and host build validity only.
+
+## Physical gate
+
+First preserve the existing original v8 R535 `boot.bin` and obtain a new
+same-boot fn103 ALLOC / fn10 FREE lifecycle trace. The v8 export has the
+successful nine-entry request but does not resolve two same-client/handle VAS
+roots. Compare the request and reserved-PDE exchange with SexOS. Verify the
+fresh-VAS-only signed diagnostic on x17 before extending it to promotion.
+The signed image for this feature has **not** been staged or run.
+
+For a later one-shot x17 run, retain the signed image hash, exact source
+revision, complete serial log and VT-d/GSP fault counters. Require, in order:
+
+1. First GA104 GPU epoch, qualified host VRAM, disjoint boot framebuffer,
+   zero initial faults, and `phase=golden_zero verified=1 pre_vas=1`.
+2. Correlated fresh RM tree, 132 locally staged/read-back table pages, full
+   zero-status 208-byte `COPY_SERVER_RESERVED_PDES` exchange, verified
+   post-control page image with changes confined to the expected PD1 slot,
+   and clean event/VT-d state.
+3. `phase=golden_vas admitted=1` with the same fresh client and VAS handle;
+   a C56F allocation receipt with size, status and parameter differences,
+   plus a clean event drain. No explicit bind or schedule RPC is issued;
+   channel scheduling state is not proven by this run.
+4. All 35 ordered 16-byte `promotion_request_row` records, a 560-byte
+   request, and a correlated zero-status promotion marker for the same client/channel.
+   Compare exact and normalized bytes against the Linux golden pair; a
+   status-31 reply is still a failure and does not authorize C797.
+5. Correlated C797 initialization marker and FREE receipt, clean final faults and the
+   terminal `context=promoted c797=initialized submission=none` marker.
+
+Stop on the first incomplete or mismatched receipt, keep all backing in the
+parked epoch, and do not infer a unique Linux VAS root from client and handle
+matching alone. This diagnostic does not prove a compute fence, pixel output,
+HDMI, or same-boot crash recovery.
+
+After v179, a smaller C56F-only parked run should prove the fresh VAS is
+retained through channel allocation before attempting promotion. The current
+feature has no park boundary between successful channel allocation and
+promotion; stage and review that boundary separately. Serial output is
+insufficient to reconstruct complete raw C56F, promotion reply, or C797
+allocation bodies.
