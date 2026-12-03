@@ -68,6 +68,8 @@ pub const DGPU_PORT_D3: u64 = 1;
 pub const DGPU_DONE: u64 = 2;
 pub const DGPU_RESTORE: u64 = 3;
 pub const DGPU_PREPARE: u64 = 4;
+/// Read-only admission for waking a crash-parked GPU. No PCI or ACPI writes.
+pub const DGPU_RECOVERY_WAKE_READY: u64 = 5;
 /// `FW_CONTROL`: the next queued `CONTROL` word for the ACPI service -> [OK, word], or
 /// [UNAVAILABLE] when none is waiting.
 pub const FW_CONTROL: u64 = 24;

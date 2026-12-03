@@ -330,6 +330,12 @@ fn power_on(o: &mut Off) -> bool {
 
 fn pack(b: Bdf) -> u64 { w::bdf(b.bus, b.dev, b.func) as u64 }
 
+fn quarantined_gpu_dma_quiet() -> bool {
+    let Ok(dma) = crate::iommu::observe_gpu_dma_custody(sex_iommu::Bdf::new(1, 0, 0)) else { return false };
+    dma.requester_count == 1 && dma.pool_intact && dma.loans == 0 && dma.stuck_pages == 0
+        && dma.faults == 0 && dma.page_zero_reads == 0 && dma.overflows == 0 && !dma.pending_fault
+}
+
 fn crash_power_cut_qualified(o: &Off) -> bool {
     use sex_pdx::nvidia_gpu::GPU_PD;
     if !o.recovery_only || (o.gpu.bus, o.gpu.dev, o.gpu.func, o.vendor, o.device)
@@ -343,9 +349,7 @@ fn crash_power_cut_qualified(o: &Off) -> bool {
     { return false; }
     let Ok((1, 0, 1, sibling)) = crate::pci_command::observe_gpu_sibling(pd) else { return false };
     if sibling.bus_master || sibling.transactions_pending != Some(false) { return false; }
-    let Ok(dma) = crate::iommu::observe_gpu_dma_custody(sex_iommu::Bdf::new(1, 0, 0)) else { return false };
-    dma.requester_count == 1 && dma.pool_intact && dma.loans == 0 && dma.stuck_pages == 0
-        && dma.faults == 0 && dma.page_zero_reads == 0 && dma.overflows == 0 && !dma.pending_fault
+    quarantined_gpu_dma_quiet()
 }
 
 /// `FW_DGPU`, for the ACPI service (FIRMWARE right).
@@ -378,9 +382,16 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
             o.cold = confirmed;
             [w::OK, confirmed as u64, o.cold_generation, group_gone as u64, o.saved.len() as u64]
         }
-        // Recovery power cuts are one-way until a separate reset and DMA
-        // retirement admission path is implemented. No desktop wake shortcut.
-        w::DGPU_RESTORE if !o.on && !o.recovery_only => {
+        w::DGPU_RECOVERY_WAKE_READY if o.recovery_only && !o.on && o.cold
+            && o.cold_generation > 0 && crate::service_restart::gpu_crash_power_cut_ready()
+            && !o.saved.is_empty()
+            && o.saved.iter().all(|(f, _)| rd(*f, 0) as u16 == u16::MAX)
+            && quarantined_gpu_dma_quiet() => {
+            [w::OK, 1, o.cold_generation, o.saved.len() as u64, 0]
+        }
+        w::DGPU_RESTORE if !o.on && (!o.recovery_only
+            || (o.cold && o.cold_generation > 0 && crate::service_restart::gpu_crash_power_cut_ready()
+                && quarantined_gpu_dma_quiet())) => {
             let on = power_on(o);
             [w::OK, on as u64, on as u64, 0, 0]
         }

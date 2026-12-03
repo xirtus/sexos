@@ -673,8 +673,12 @@ fn power_off_gpus(aml: &Aml) -> Vec<Parked> {
 /// Power back on: firmware `_ON` (port first), then the kernel restores the headers.
 fn gpu_on(aml: &Aml, p: &mut Parked, why: &str, request: u64) -> bool {
     if p.recovery_only {
-        serial_println!("[sexacpi.gpu] at={} action=on ok=0 reason=recovery_cut_one_way by={} request={}", p.g.gpu, why, request);
-        return false;
+        let ready = dgpu(w::DGPU_RECOVERY_WAKE_READY, p.g.index, 0, 0);
+        if ready[0] != w::OK || ready[1] == 0 {
+            serial_println!("[sexacpi.gpu] at={} action=on ok=0 reason=recovery_wake_unverified by={} request={}", p.g.gpu, why, request);
+            return false;
+        }
+        serial_println!("[gpu.recovery.wake] at={} cold_generation={} functions={} pool=quarantined", p.g.gpu, ready[2], ready[3]);
     }
     if p.on { serial_println!("[sexacpi.gpu] at={} action=on ok=1 already=1 by={} request={}", p.g.gpu, why, request); return true; }
     bounded(|| {
