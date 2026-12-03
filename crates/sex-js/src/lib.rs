@@ -19,6 +19,8 @@ pub mod recorder;
 pub mod code_cache;
 pub mod document;
 pub mod idb_store;
+pub mod promise_microtask;
+pub mod regexp_engine;
 pub mod shape_ic;
 pub mod storage;
 pub mod typed_array_fast;
@@ -33,6 +35,11 @@ pub use idb_store::{
     IdbDatabase, IdbEngine, IdbError, IdbKey, IdbRecord, IndexSpec, KeyRange, ObjectStore,
     ObjectStoreOptions, SecondaryIndex, Transaction, TransactionMode,
 };
+pub use promise_microtask::{
+    AsyncPoll, AsyncTaskRunner, MicrotaskQueue, Promise, PromiseId, PromiseRuntime, PromiseState,
+    PromiseValue, ReactionResult, SettledStatus,
+};
+pub use regexp_engine::{RegExp, RegExpError, RegExpFlags, RegExpMatch};
 pub use shape_ic::{PropertyIc, ShapeId, ShapeTable, SlotIdx, SlotObject};
 pub use typed_array_fast::{TypedArrayError, TypedArrayKind, TypedSlice, TypedSliceMut};
 
