@@ -393,6 +393,26 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
             || (o.cold && o.cold_generation > 0 && crate::service_restart::gpu_crash_power_cut_ready()
                 && quarantined_gpu_dma_quiet())) => {
             let on = power_on(o);
+            if on && o.recovery_only && cfg!(feature = "diagnostic-gpu-elf-swap") {
+                // The explicit cold-wake diagnostic is past quarantine and
+                // verified physical power loss. Observe reset state without
+                // granting an epoch or changing the old DMA custody.
+                match crate::gpu_bar0_boot_adapter::observe_runtime_bar0_after_containment(
+                    o.gpu.bus, o.gpu.dev, o.gpu.func,
+                ) {
+                    Ok(s) => {
+                        serial_println!(
+                            "[gpu.recovery.bar0] boot0={:#010x} wpr2_hi={:#010x} riscv_cpuctl={:#010x} flush_low={:#010x} flush_high={:#010x} reset_verified=0 quarantine_changed=0",
+                            s.boot0, s.wpr2_hi, s.gsp_riscv_cpuctl, s.flush_low, s.flush_high,
+                        );
+                    }
+                    Err(reason) => {
+                        serial_println!(
+                            "[gpu.recovery.bar0] unavailable={} reset_verified=0 quarantine_changed=0", reason,
+                        );
+                    }
+                }
+            }
             [w::OK, on as u64, on as u64, 0, 0]
         }
         w::DGPU_PREPARE if o.on && (!o.recovery_only || crash_power_cut_qualified(o)) && prepare(o) => [w::OK, 0, 0, 0, 0],
