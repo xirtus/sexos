@@ -7,6 +7,7 @@ pub mod damage;
 pub mod decor_lut;
 pub mod frame_pace;
 pub mod glass;
+pub mod monitors;
 pub mod simd_blit;
 pub mod spring;
 pub mod wallpaper_cache;
