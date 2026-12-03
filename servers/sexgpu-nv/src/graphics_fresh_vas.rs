@@ -690,6 +690,35 @@ fn probe_compute_child(
                                         .unwrap_or_else(|error| stop_control(CONTROL, "control_chram", error, true));
                                     let now = sex_pdx::get_ticks();
                                     if now.wrapping_sub(started) >= 1_000 {
+                                        // Read-only failure snapshot before parking the
+                                        // submission and retaining all DMA backing.
+                                        log!(
+                                            "{} phase=control_timeout get={} put={} fence={:#x} guard={:#x} chram={:#010x} idle={} entry={:#018x}",
+                                            CONTROL, sample.gp_get, sample.gp_put, sample.fence,
+                                            sample.guard, chram_sample, idle as u8, control.ring_entry()
+                                        );
+                                        match route.ga104_geometry(bar0, chip) {
+                                            Ok(geometry) => {
+                                                log!("{} phase=control_timeout_runlist runlist={} base={:#x} channel_ram={:#x} pbdma={:?}",
+                                                    CONTROL, route.runlist, route.runlist_base,
+                                                    geometry.channel_ram, geometry.pbdma);
+                                                for (slot, base) in geometry.pbdma.into_iter().enumerate() {
+                                                    if let Some(base) = base {
+                                                        log!(
+                                                            "{} phase=control_timeout_pbdma slot={} base={:#x} status={:#010x} sched={:#010x} intr0={:#010x} intr1={:#010x}",
+                                                            CONTROL, slot, base, bar0.read(base + 0x100),
+                                                            bar0.read(base + 0x15c), bar0.read(base + 0x108),
+                                                            bar0.read(base + 0x148)
+                                                        );
+                                                        if chram_sample & (1 << 6) != 0 {
+                                                            log!("{} phase=control_timeout_pbdma_indices slot={} hw_get={:#010x} hw_put={:#010x}",
+                                                                CONTROL, slot, bar0.read(base + 0x14), bar0.read(base));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Err(error) => log!("{} phase=control_timeout_runlist error={:?}", CONTROL, error),
+                                        }
                                         stop_control(CONTROL, "control_wait",
                                             Error::Gsp("fresh C7C0 control completion timeout"), true);
                                     }
