@@ -43,54 +43,18 @@ impl Vendor {
     fn format(self) -> Format { match self { Vendor::Intel => Format::Vtd, Vendor::Amd => Format::AmdVi } }
 }
 
-struct Unit {
-    phys: u64,
-    va: u64,
-    hhdm: u64,
-    enabled: bool,
-    hw: Hw,
-}
+struct Unit { phys: u64, va: u64, hhdm: u64, enabled: bool, hw: Hw }
 
 enum Hw {
     Vtd { cap: Cap, ecap: Ecap, root: u64, contexts: [u64; 256] },
-    /// `devices` is the device table every AMD unit shares; `blocked` an empty
-    /// page table that every device nobody leased points at (domain 0), so its
-    /// DMA faults and is logged. `commands` is the ring page, followed by the
-    /// completion-wait semaphore page.
     Amd { features: u64, devices: u64, blocked: u64, commands: u64, tail: u64, events: u64 },
 }
 struct Loan { address: u64, pages: u64 }
-
-struct Domain {
-    pd: u32,
-    did: u16,
-    table: Table,
-    window: Window<WINDOW_WORDS>,
-    loans: Vec<Loan>,
-    faults: u64,
-    /// Every unit translating this service's devices is on. Only then do
-    /// device addresses from loans mean anything; otherwise LEND is refused.
-    active: bool,
-    /// Pages whose IOTLB flush did not complete: never handed out again.
-    stuck: u64,
-}
-
+struct Domain { pd: u32, did: u16, table: Table, window: Window<WINDOW_WORDS>, loans: Vec<Loan>, faults: u64, active: bool, stuck: u64 }
 struct Device { bdf: Bdf, pd: u32, unit: usize }
-
-struct State {
-    vendor: Vendor,
-    units: Vec<Unit>,
-    domains: Vec<Domain>,
-    devices: Vec<Device>,
-    levels: u8,
-    frames: KernelFrames,
-    /// Next free domain id (services, firmware-reserved devices, self-test).
-    next_did: u16,
-}
+struct State { vendor: Vendor, units: Vec<Unit>, domains: Vec<Domain>, devices: Vec<Device>, levels: u8, frames: KernelFrames, next_did: u16 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
-
-/// Table frames come from one BOOT reservation, sized for the domains found.
 struct KernelFrames { hhdm: u64, coherent: bool, base: u64, next: u64, count: u64 }
 
 impl Frames for KernelFrames {
@@ -231,18 +195,10 @@ impl Unit {
         }
     }
 
-    /// Forget cached translations of one domain; false if the unit did not confirm.
     fn invalidate_domain(&mut self, did: u16) -> bool {
-        match self.hw {
-            Hw::Vtd { .. } => self.invalidate_iotlb(Some(did)),
-            Hw::Amd { .. } => self.submit(amdvi::invalidate_domain(did)) && self.sync(),
-        }
+        match self.hw { Hw::Vtd { .. } => self.invalidate_iotlb(Some(did)), Hw::Amd { .. } => self.submit(amdvi::invalidate_domain(did)) && self.sync() }
     }
-
-    /// Does a new mapping need a flush (the unit may cache "not present")?
-    fn flush_after_map(&self) -> bool {
-        match self.hw { Hw::Vtd { cap, .. } => cap.caching_mode(), Hw::Amd { .. } => true }
-    }
+    fn flush_after_map(&self) -> bool { match self.hw { Hw::Vtd { cap, .. } => cap.caching_mode(), Hw::Amd { .. } => true } }
 
     /// Program the root of translation and turn translation on.
     fn enable(&mut self, max_bus: u8, dids: u16) -> (bool, usize) {

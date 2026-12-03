@@ -1,78 +1,43 @@
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+
 // SERIAL_DIET_V1: budget for per-alloc diagnostics; boot keeps full trace.
-static ALLOC_LOG_BUDGET: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(200);
+static ALLOC_LOG_BUDGET: AtomicU32 = AtomicU32::new(200);
 #[inline(always)]
 fn alloc_log() -> bool {
-    let b = &ALLOC_LOG_BUDGET;
-    let v = b.load(core::sync::atomic::Ordering::Relaxed);
+    let v = ALLOC_LOG_BUDGET.load(Ordering::Relaxed);
     if v == 0 { return false; }
-    b.store(v - 1, core::sync::atomic::Ordering::Relaxed);
+    ALLOC_LOG_BUDGET.store(v - 1, Ordering::Relaxed);
     true
 }
-use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
-// ── AP1 Overlap Diagnostic Ring Buffer ──
-// Tracks the last 64 BootInfoFrameAllocator allocations so that
-// GLOBAL_ALLOCATOR can detect duplicate physical frame handouts.
+// AP1 overlap diagnostic ring buffer (last 64 BootInfoFrameAllocator frames).
 const DIAG_RING_SIZE: usize = 64;
-static DIAG_BOOT_FRAME_RING: [AtomicU64; DIAG_RING_SIZE] =
-    [const { AtomicU64::new(0) }; DIAG_RING_SIZE];
+static DIAG_BOOT_FRAME_RING: [AtomicU64; DIAG_RING_SIZE] = [const { AtomicU64::new(0) }; DIAG_RING_SIZE];
 static DIAG_BOOT_FRAME_IDX: AtomicU64 = AtomicU64::new(0);
 
-/// Record a BootInfoFrameAllocator allocation for overlap detection.
 pub fn diag_record_boot_frame(phys: u64) {
-    let idx = DIAG_BOOT_FRAME_IDX.fetch_add(1, Ordering::Relaxed) as usize % DIAG_RING_SIZE;
-    DIAG_BOOT_FRAME_RING[idx].store(phys, Ordering::Relaxed);
+    DIAG_BOOT_FRAME_RING[DIAG_BOOT_FRAME_IDX.fetch_add(1, Ordering::Relaxed) as usize % DIAG_RING_SIZE].store(phys, Ordering::Relaxed);
 }
-
-/// Check whether `phys` was recently allocated by BootInfoFrameAllocator.
-fn diag_check_overlap(phys: u64) -> bool {
-    for entry in DIAG_BOOT_FRAME_RING.iter() {
-        if entry.load(Ordering::Relaxed) == phys {
-            return true;
-        }
-    }
-    false
-}
+fn diag_check_overlap(phys: u64) -> bool { DIAG_BOOT_FRAME_RING.iter().any(|e| e.load(Ordering::Relaxed) == phys) }
 
 pub const MAX_ORDER: usize = 18; // Up to 1 GiB
 pub const PAGE_SIZE: u64 = 4096;
 pub const MAX_CORES: usize = 128;
 
-/// One entry per physical page. Only the first page of a free block is marked free;
-/// every other page reads as in use, so zeroed metadata hands nothing out.
 #[repr(C)]
-pub struct PageMetadata {
-    pub state: AtomicU8, // FREE: the head of a free block of `order`; anything else: not free
-    pub order: AtomicU8,
-    pub next: AtomicU64,
-    pub prev: AtomicU64,
-}
+pub struct PageMetadata { pub state: AtomicU8, pub order: AtomicU8, pub next: AtomicU64, pub prev: AtomicU64 }
 const FREE: u8 = 1;
-/// List end. Physical page 0 is never handed out (real-mode IVT and BIOS data).
 const NIL: u64 = 0;
-
 struct Lists { heads: [u64; MAX_ORDER + 1] }
 
-/// The physical page allocator: a binary buddy system with doubly linked free lists,
-/// so a block's buddy leaves its list in O(1) when the two merge. One lock, held with
-/// interrupts off, covers it; every operation is O(MAX_ORDER). Correctness comes first:
-/// the earlier lock-free version could hand out a page twice after a merge, and its
-/// `reserve_frame` did not protect a page that sat inside a larger free block.
 pub struct LockFreeBuddyAllocator {
-    lists: spin::Mutex<Lists>,
-    pub metadata_base: AtomicU64,
-    pub total_pages: AtomicU64,
-    free_pages: AtomicU64,
+    lists: spin::Mutex<Lists>, pub metadata_base: AtomicU64, pub total_pages: AtomicU64, free_pages: AtomicU64,
 }
 
 impl LockFreeBuddyAllocator {
     pub const fn new() -> Self {
-        Self {
-            lists: spin::Mutex::new(Lists { heads: [NIL; MAX_ORDER + 1] }),
-            metadata_base: AtomicU64::new(0),
-            total_pages: AtomicU64::new(0),
-            free_pages: AtomicU64::new(0),
-        }
+        Self { lists: spin::Mutex::new(Lists { heads: [NIL; MAX_ORDER + 1] }),
+            metadata_base: AtomicU64::new(0), total_pages: AtomicU64::new(0), free_pages: AtomicU64::new(0) }
     }
 
     pub unsafe fn init_metadata(&self, metadata_vaddr: u64, total_pages: u64) {
@@ -234,30 +199,14 @@ pub fn init_heap(
     mapper: &mut impl x86_64::structures::paging::Mapper<x86_64::structures::paging::Size4KiB>,
     frame_allocator: &mut impl x86_64::structures::paging::FrameAllocator<x86_64::structures::paging::Size4KiB>,
 ) -> Result<(), x86_64::structures::paging::mapper::MapToError<x86_64::structures::paging::Size4KiB>> {
-    use x86_64::{
-        structures::paging::{Page, PageTableFlags},
-        VirtAddr,
-    };
-
-    let page_range = {
-        let heap_start = VirtAddr::new(crate::HEAP_START as u64);
-        let heap_end = heap_start + (crate::HEAP_INITIAL as u64) - 1u64;
-        let heap_start_page = Page::containing_address(heap_start);
-        let heap_end_page = Page::containing_address(heap_end);
-        Page::range_inclusive(heap_start_page, heap_end_page)
-    };
-
-    for page in page_range {
-        let frame = frame_allocator
-            .allocate_frame()
-            .ok_or(x86_64::structures::paging::mapper::MapToError::FrameAllocationFailed)?;
-        let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE;
+    use x86_64::{structures::paging::{mapper::MapToError, Page, PageTableFlags}, VirtAddr};
+    let start = VirtAddr::new(crate::HEAP_START as u64);
+    let range = Page::range_inclusive(Page::containing_address(start), Page::containing_address(start + crate::HEAP_INITIAL as u64 - 1));
+    let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE;
+    for page in range {
+        let frame = frame_allocator.allocate_frame().ok_or(MapToError::FrameAllocationFailed)?;
         unsafe { mapper.map_to(page, frame, flags, frame_allocator)?.flush() };
     }
-
-    unsafe {
-        crate::ALLOCATOR.lock().init(crate::HEAP_START as *mut u8, crate::HEAP_INITIAL);
-    }
-
+    unsafe { crate::ALLOCATOR.lock().init(crate::HEAP_START as *mut u8, crate::HEAP_INITIAL); }
     Ok(())
 }

@@ -178,53 +178,33 @@ pub fn teardown_task(task: *mut Task, status: u64) -> usize {
     woken
 }
 
-/// Tears down all IPC v2 state for protection domain `pd` on server restart or
-/// PD retirement: detaches its tasks from all endpoint/notification wait queues,
-/// closes every endpoint/notification owned by `pd`, wakes every foreign client
-/// blocked on them (or awaiting an unanswered reply from `pd`) with `status`,
-/// and ends `pd`'s object incarnation. Returns total clients woken.
 pub fn teardown_pd(pd: u32, status: u64) -> usize {
     if pd == 0 { return 0; }
-    let mut woken = 0;
-    if let Some(domain) = crate::ipc::DOMAIN_REGISTRY.get(pd) {
-        woken += teardown_task(domain.main_task.load(Ordering::Acquire), status);
-    }
+    let mut woken = crate::ipc::DOMAIN_REGISTRY.get(pd)
+        .map_or(0, |d| teardown_task(d.main_task.load(Ordering::Acquire), status));
+    let mut wake_foreign = |task: TaskId| if task != 0 && pd_of(task) != pd {
+        complete(task, [status, 0, 0, 0, 0, 0], false); woken += 1;
+    };
     for entry in 0..POOL {
         let ep_obj = ENDPOINT_OBJECT[entry].load(Ordering::Acquire);
         if ep_obj != 0 && OBJECTS.owner(ep_obj - 1) == Some(pd) {
-            let obj = ep_obj - 1;
-            OBJECTS.destroy(obj);
-            POOL_OF[obj as usize % MAX_OBJECTS].store(0, Ordering::Release);
-            ENDPOINTS[entry].close(|rel| {
-                let task = match rel { Released::Receiver(t) => t, Released::Caller(s) => s.task };
-                if task != 0 && pd_of(task) != pd {
-                    complete(task, [status, 0, 0, 0, 0, 0], false);
-                    woken += 1;
-                }
-            });
+            OBJECTS.destroy(ep_obj - 1);
+            POOL_OF[(ep_obj - 1) as usize % MAX_OBJECTS].store(0, Ordering::Release);
+            ENDPOINTS[entry].close(|rel| wake_foreign(match rel { Released::Receiver(t) => t, Released::Caller(s) => s.task }));
             ENDPOINT_OBJECT[entry].store(0, Ordering::Release);
         } else {
-            if let Some(w) = ENDPOINTS[entry].waiter() {
-                if w != 0 && pd_of(w) == pd { let _ = ENDPOINTS[entry].cancel_recv(w); }
-            }
+            if let Some(w) = ENDPOINTS[entry].waiter().filter(|&w| w != 0 && pd_of(w) == pd) { let _ = ENDPOINTS[entry].cancel_recv(w); }
             let _ = ENDPOINTS[entry].cancel_send_if(|s| s.task != 0 && pd_of(s.task) == pd);
         }
-
         let n_obj = NOTIFICATION_OBJECT[entry].load(Ordering::Acquire);
         if n_obj != 0 && OBJECTS.owner(n_obj - 1) == Some(pd) {
-            let obj = n_obj - 1;
-            OBJECTS.destroy(obj);
-            POOL_OF[obj as usize % MAX_OBJECTS].store(0, Ordering::Release);
-            if let Some(t) = NOTIFICATIONS[entry].waiter() {
-                if NOTIFICATIONS[entry].cancel_wait(t) && t != 0 && pd_of(t) != pd {
-                    complete(t, [status, 0, 0, 0, 0, 0], false);
-                    woken += 1;
-                }
-            }
+            OBJECTS.destroy(n_obj - 1);
+            POOL_OF[(n_obj - 1) as usize % MAX_OBJECTS].store(0, Ordering::Release);
+            if let Some(t) = NOTIFICATIONS[entry].waiter().filter(|&t| NOTIFICATIONS[entry].cancel_wait(t)) { wake_foreign(t); }
             NOTIFICATIONS[entry].poll();
             NOTIFICATION_OBJECT[entry].store(0, Ordering::Release);
-        } else if let Some(w) = NOTIFICATIONS[entry].waiter() {
-            if w != 0 && pd_of(w) == pd { let _ = NOTIFICATIONS[entry].cancel_wait(w); }
+        } else if let Some(w) = NOTIFICATIONS[entry].waiter().filter(|&w| w != 0 && pd_of(w) == pd) {
+            let _ = NOTIFICATIONS[entry].cancel_wait(w);
         }
     }
     OBJECTS.end_incarnation(pd);

@@ -3,28 +3,16 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-pub const INVALID: u64 = 1;
-pub const RETRY: u64 = 2;
-pub const DENIED: u64 = 3;
-pub const EXHAUSTED: u64 = 4;
+pub const INVALID: u64 = 1; pub const RETRY: u64 = 2; pub const DENIED: u64 = 3; pub const EXHAUSTED: u64 = 4;
 
-/// Only non-present user data accesses in the lower canonical range are
-/// eligible. Protection, PKU, reserved-bit and instruction-fetch faults fail closed.
 pub fn eligible_user_fault(address: u64, error: u64, cs: u64) -> bool {
     cs & 3 == 3 && address != 0 && address < (1u64 << 47) && matches!(error, 4 | 6)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FaultRecord {
-    pub token: u64,
-    pub target_pd: u32,
-    pub pager_pd: u32,
-    pub task_id: u32,
-    pub fault_addr: u64,
-    pub page_addr: u64,
-    pub error_code: u64,
-    pub saved_rip: u64,
-    pub saved_frame: u64,
+    pub token: u64, pub target_pd: u32, pub pager_pd: u32, pub task_id: u32,
+    pub fault_addr: u64, pub page_addr: u64, pub error_code: u64, pub saved_rip: u64, pub saved_frame: u64,
 }
 
 pub struct TokenIssuer { last: AtomicU64 }
@@ -90,97 +78,53 @@ impl FaultSlot {
     }
 
     pub fn publish(&self, token: u64) -> Result<(), u64> {
-        self.with(|state| match state.active {
-            Active::Prepared(record) if record.token == token => { state.active = Active::Pending(record); Ok(()) }
-            _ => Err(INVALID),
-        })
+        self.with(|s| match s.active { Active::Prepared(r) if r.token == token => { s.active = Active::Pending(r); Ok(()) } _ => Err(INVALID) })
     }
-
     pub fn cancel_prepared(&self, token: u64) -> Result<(), u64> {
-        self.with(|state| match state.active {
-            Active::Prepared(record) if record.token == token => { state.active = Active::Idle; Ok(()) }
-            _ => Err(INVALID),
-        })
+        self.with(|s| match s.active { Active::Prepared(r) if r.token == token => { s.active = Active::Idle; Ok(()) } _ => Err(INVALID) })
     }
-
     pub fn query(&self, pager: u32, token: u64) -> Result<FaultRecord, u64> {
-        self.with(|state| match state.active {
-            Active::Pending(record) => Self::matches(record, pager, token),
-            Active::Prepared(record) | Active::Claimed(record) => { Self::matches(record, pager, token)?; Err(RETRY) }
+        self.with(|s| match s.active {
+            Active::Pending(r) => Self::matches(r, pager, token),
+            Active::Prepared(r) | Active::Claimed(r) => { Self::matches(r, pager, token)?; Err(RETRY) }
             Active::Idle => Err(INVALID),
         })
     }
-
     pub fn claim(&self, pager: u32, token: u64) -> Result<FaultRecord, u64> {
-        self.with(|state| match state.active {
-            Active::Pending(record) => {
-                let record = Self::matches(record, pager, token)?;
-                state.active = Active::Claimed(record);
-                Ok(record)
-            }
-            Active::Prepared(record) | Active::Claimed(record) => { Self::matches(record, pager, token)?; Err(RETRY) }
+        self.with(|s| match s.active {
+            Active::Pending(r) => { let r = Self::matches(r, pager, token)?; s.active = Active::Claimed(r); Ok(r) }
+            Active::Prepared(r) | Active::Claimed(r) => { Self::matches(r, pager, token)?; Err(RETRY) }
             Active::Idle => Err(INVALID),
         })
     }
-
-    /// Only after proving no mapping effect may a claimed request be retried.
     pub fn rollback(&self, pager: u32, token: u64) -> Result<(), u64> {
-        self.with(|state| match state.active {
-            Active::Claimed(record) => {
-                let record = Self::matches(record, pager, token)?;
-                state.active = Active::Pending(record); Ok(())
-            }
+        self.with(|s| match s.active {
+            Active::Claimed(r) => { let r = Self::matches(r, pager, token)?; s.active = Active::Pending(r); Ok(()) }
             _ => Err(INVALID),
         })
     }
-
-    /// Returns Some once, None for the exact latest completion retry. Caller
-    /// must retire this metadata before exposing the saved task as runnable.
     pub fn complete(&self, pager: u32, token: u64) -> Result<Option<FaultRecord>, u64> {
-        self.with(|state| {
-            if let Some(old) = state.completed {
-                if old.token == token { Self::matches(old, pager, token)?; return Ok(None); }
-            }
-            match state.active {
-                Active::Claimed(record) => {
-                    let record = Self::matches(record, pager, token)?;
-                    state.completed = Some(record);
-                    state.active = Active::Idle;
-                    Ok(Some(record))
-                }
+        self.with(|s| {
+            if let Some(old) = s.completed { if old.token == token { Self::matches(old, pager, token)?; return Ok(None); } }
+            match s.active {
+                Active::Claimed(r) => { let r = Self::matches(r, pager, token)?; s.completed = Some(r); s.active = Active::Idle; Ok(Some(r)) }
                 _ => Err(INVALID),
             }
         })
     }
-
-    /// # Safety
-    /// The registered main task is terminal Dead with no CPU/stack owner and
-    /// every other task sharing its demand region is inactive. The pager has
-    /// validated all leaf identities before beginning irreversible cleanup.
     pub unsafe fn retire_exited(&self, target: u32, pager: u32, task: u32) -> Result<(), u64> {
-        self.with(|state| {
-            let valid = |record: FaultRecord| record.target_pd == target
-                && record.pager_pd == pager && record.task_id == task;
-            match state.active {
-                Active::Prepared(record) | Active::Pending(record) | Active::Claimed(record)
-                    if !valid(record) => return Err(DENIED),
-                _ => {}
-            }
-            if state.completed.is_some_and(|record| !valid(record)) { return Err(DENIED); }
-            state.active = Active::Idle;
-            state.completed = None;
-            state.retired = true;
+        self.with(|s| {
+            let valid = |r: FaultRecord| r.target_pd == target && r.pager_pd == pager && r.task_id == task;
+            match s.active { Active::Prepared(r) | Active::Pending(r) | Active::Claimed(r) if !valid(r) => return Err(DENIED), _ => {} }
+            if s.completed.is_some_and(|r| !valid(r)) { return Err(DENIED); }
+            (s.active, s.completed, s.retired) = (Active::Idle, None, true);
             Ok(())
         })
     }
-
     pub fn reject(&self, pager: u32, token: u64) -> Result<FaultRecord, u64> {
-        self.with(|state| match state.active {
-            Active::Pending(record) => {
-                let record = Self::matches(record, pager, token)?;
-                state.active = Active::Idle; Ok(record)
-            }
-            Active::Prepared(record) | Active::Claimed(record) => { Self::matches(record, pager, token)?; Err(RETRY) }
+        self.with(|s| match s.active {
+            Active::Pending(r) => { let r = Self::matches(r, pager, token)?; s.active = Active::Idle; Ok(r) }
+            Active::Prepared(r) | Active::Claimed(r) => { Self::matches(r, pager, token)?; Err(RETRY) }
             Active::Idle => Err(INVALID),
         })
     }

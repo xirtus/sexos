@@ -95,42 +95,20 @@ fn copy_tail(log: &Log, out: &mut [u8]) -> usize {
 
 // ── The boot screen ────────────────────────────────────────────────────────────
 
-const MAX_COLS: usize = 320;
-const MAX_ROWS: usize = 160;
-// SexOS colours (sex_pdx::brand): warm charcoal, the lips in rose-gold.
-const BOOT_BG: u32 = 0x1a1718;
-const BOOT_FG: u32 = 0xd8d0ce;
-const BAR_BG: u32 = sex_pdx::brand::CHARCOAL;
-const BAR_FG: u32 = 0xffffff;
-const BAR_DIM: u32 = 0xe2a084;
-/// Text rows the header (the lips and the title) takes.
+const MAX_COLS: usize = 320; const MAX_ROWS: usize = 160;
+const BOOT_BG: u32 = 0x1a1718; const BOOT_FG: u32 = 0xd8d0ce;
+const BAR_BG: u32 = sex_pdx::brand::CHARCOAL; const BAR_FG: u32 = 0xffffff; const BAR_DIM: u32 = 0xe2a084;
 const HEADER_ROWS: usize = 4;
-const NOTE_BG: u32 = 0x5a3a10;
-const STOP_BG: u32 = 0x4a0c14;
-const STOP_FG: u32 = 0xffffff;
-const STOP_DIM: u32 = 0xe8c0c4;
+const NOTE_BG: u32 = 0x5a3a10; const STOP_BG: u32 = 0x4a0c14; const STOP_FG: u32 = 0xffffff; const STOP_DIM: u32 = 0xe8c0c4;
 
 struct Screen {
-    fb: Option<Fb>,
-    scale: u32,
-    cols: usize,
-    rows: usize,
-    /// First screen row of the scrolling log; rows above it stay put.
-    top: usize,
-    row: usize,
-    col: usize,
-    cells: [u8; MAX_COLS * MAX_ROWS],
-    /// TSC before which the log is not drawn again (see `write`).
-    next_draw: u64,
-    /// Text not yet on the screen.
-    dirty: bool,
+    fb: Option<Fb>, scale: u32, cols: usize, rows: usize, top: usize, row: usize, col: usize,
+    cells: [u8; MAX_COLS * MAX_ROWS], next_draw: u64, dirty: bool,
 }
 static SCREEN: Mutex<Screen> = Mutex::new(Screen {
     fb: None, scale: 1, cols: 0, rows: 0, top: 1, row: 0, col: 0, cells: [b' '; MAX_COLS * MAX_ROWS], next_draw: 0, dirty: false,
 });
-/// True while the kernel draws its log on the framebuffer.
 static SHOWING: AtomicBool = AtomicBool::new(false);
-/// Set once, by the first core to stop the machine.
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
 impl Screen {
@@ -138,20 +116,14 @@ impl Screen {
     fn cell_h(&self) -> u32 { 9 * self.scale }
     fn draw_row(&self, fb: &Fb, row: usize, fg: u32, bg: u32) {
         let y = 4 + row as u32 * self.cell_h();
-        for col in 0..self.cols {
-            fb.cell(4 + col as u32 * self.cell_w(), y, self.scale, self.cells[row * MAX_COLS + col], fg, bg);
-        }
+        for col in 0..self.cols { fb.cell(4 + col as u32 * self.cell_w(), y, self.scale, self.cells[row * MAX_COLS + col], fg, bg); }
     }
     fn put_row_text(&mut self, row: usize, text: &[u8]) {
-        for col in 0..self.cols {
-            self.cells[row * MAX_COLS + col] = *text.get(col).unwrap_or(&b' ');
-        }
+        for col in 0..self.cols { self.cells[row * MAX_COLS + col] = *text.get(col).unwrap_or(&b' '); }
     }
     fn newline(&mut self) {
-        self.col = 0;
-        self.row += 1;
+        self.col = 0; self.row += 1;
         if self.row < self.rows { return; }
-        // Keep the newer half.
         let keep = (self.rows - self.top) / 2;
         for r in self.top..self.rows {
             for c in 0..self.cols {
@@ -161,22 +133,14 @@ impl Screen {
         }
         self.row = self.top + keep;
     }
-    /// Lines only change the text; `redraw` puts it on the screen.
     fn byte(&mut self, b: u8) {
         match b {
             b'\n' => self.newline(),
             b'\r' => self.col = 0,
-            _ => {
-                if self.col >= self.cols { self.newline(); }
-                self.cells[self.row * MAX_COLS + self.col] = b;
-                self.col += 1;
-            }
+            _ => { if self.col >= self.cols { self.newline(); } self.cells[self.row * MAX_COLS + self.col] = b; self.col += 1; }
         }
     }
-    /// Row by row, background and text together, so the screen never shows blank.
-    fn redraw(&self, fb: &Fb) {
-        for r in self.top..self.rows { self.draw_row(fb, r, BOOT_FG, BOOT_BG); }
-    }
+    fn redraw(&self, fb: &Fb) { for r in self.top..self.rows { self.draw_row(fb, r, BOOT_FG, BOOT_BG); } }
 }
 
 /// Text size from the screen's height: about 45 rows on any screen, never smaller than 1x.
