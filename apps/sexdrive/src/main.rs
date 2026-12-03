@@ -27,6 +27,10 @@ mod identify;
 mod ioq;
 #[allow(dead_code)]
 mod health;
+#[allow(dead_code)]
+mod io_uring_sched;
+#[allow(dead_code)]
+mod wear_level_trim;
 use dma_transfer::DmaTransfer;
 use sex_pdx::dma_pool::{DmaLease, DmaRegionPool};
 use sex_pdx::memory_region::{RegionView, QUERY_VIEW, READ, WRITE, DMA_ADDRESS};
