@@ -44,7 +44,7 @@ mod vram_alloc;
 mod vram_memlist;
 #[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy"))]
 mod vtd_guard;
-#[cfg(feature = "diagnostic-gsp-reload")]
+#[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-copy-gsp-unload"))]
 mod reload;
 #[cfg(all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-gsp-reload")))]
 mod sysmem_copy;
@@ -104,6 +104,21 @@ fn reject_unimplemented_requests() {
     while let Some(m) = sex_pdx::pdx_try_listen_raw(0) {
         reply_or_reject(m);
     }
+}
+
+#[cfg(feature = "diagnostic-copy-gsp-unload")]
+fn observe_sor_bank(bar: &mut Bar0, phase: &str) {
+    let intr_before = bar.read(0x120058);
+    let caps = bar.read(0x610060);
+    let count = bar.read(0x610074);
+    for id in 0..4u32 {
+        let assembly = bar.read(0x680300 + id * 0x20);
+        let armed = bar.read(0x688300 + id * 0x20);
+        log!("[nvidia.copy.sor_observe] phase={} id={} assembly={:#010x} armed={:#010x} caps={:#010x} count={:#010x}",
+            phase, id, assembly, armed, caps, count);
+    }
+    log!("[nvidia.copy.sor_observe] phase={} privring_before={:#010x} privring_after={:#010x}",
+        phase, intr_before, bar.read(0x120058));
 }
 
 fn reply_or_reject(message: sex_pdx::PdxMessage) {
@@ -455,7 +470,7 @@ pub extern "C" fn _start() -> ! {
 
     // Enable Memory Space decode and Bus Master BEFORE touching BAR0: firmware
     // on Optimus laptops often leaves the dGPU with Memory Decode off.
-    #[cfg(feature = "diagnostic-gsp-reload")]
+    #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-copy-gsp-unload"))]
     let baseline = reload::initial_vtd();
     iommu_snapshot("before_command");
     match sex_pdx::device_command(n::SLOT, c::NIC_BITS as u64, 0) {
@@ -471,6 +486,27 @@ pub extern "C" fn _start() -> ! {
     let Some(chip) = Chip::decode(boot0).filter(|c| c.gsp_boot_supported()) else {
         log!("[nvidia.gsp.failed] step=chip reason=unsupported boot0={:#010x}", boot0); park()
     };
+    #[cfg(feature = "diagnostic-copy-elf-swap")]
+    if chip.chipset == 0x174 {
+        // The x17's FB-size register returned 0xbadf5108 for roughly one
+        // second after the physically verified FLR. A replacement ELF starts
+        // at that boundary, so wait before calculating its GSP VRAM layout.
+        let began = sex_pdx::get_ticks();
+        let mut ready = false;
+        for checkpoint in [0, 128, 1024, 5000] {
+            while sex_pdx::get_ticks().saturating_sub(began) < checkpoint {
+                let _ = sex_pdx::sys_wait_self_ticks(64);
+            }
+            let fb = bar0.read(sex_gpu_nv::regs::PFB_VIDMEM_SIZE_MB);
+            let workspace = bar0.read(sex_gpu_nv::regs::PDISP_VGA_WORKSPACE_BASE);
+            log!("[nvidia.swap.fb_wait] ms={} fb_mib={:#010x} workspace={:#010x}",
+                sex_pdx::get_ticks().saturating_sub(began), fb, workspace);
+            if fb == 0x2000 && workspace == 1 { ready = true; break; }
+        }
+        if !ready { log!("[nvidia.swap.image] stopped reason=fb_control_not_ready"); park() }
+    }
+    #[cfg(feature = "diagnostic-copy-gsp-unload")]
+    if chip.chipset == 0x174 { observe_sor_bank(&mut bar0, "pre_gsp"); }
 
     // Firmware: the pack BOOT loaded, each file checked against its pin.
     let Some(pack_view) = region(n::SLOT_FIRMWARE, QUERY_VIEW | READ) else {
@@ -492,7 +528,7 @@ pub extern "C" fn _start() -> ! {
     };
     // Size the pool for both signed Booters, then disallow fallback unloading
     // of firmware this diagnostic invocation did not start.
-    #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-vram-alloc"))]
+    #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-vram-alloc", feature = "diagnostic-copy-gsp-unload"))]
     let f = Firmware { booter_unload: None, ..f };
 
     // Memory: the DMA pool, cut into the boot's buffers.
@@ -506,7 +542,7 @@ pub extern "C" fn _start() -> ! {
         Err(e) => { log!("[nvidia.gsp.failed] step=dma reason={:?} pool={} need={}", e, pool.length, sizes.total()); park() }
     };
     #[cfg(feature = "diagnostic-ga104-flush-page")]
-    let (_flush_dma, flush_readback, runtime_dma) = if chip.chipset == 0x174 {
+    let (mut flush_dma, flush_readback, runtime_dma) = if chip.chipset == 0x174 {
         use sex_gpu_nv::flush_page::{self, PAGE_BYTES};
         let iommu = sex_pdx::dma_lend::info();
         let wpr2 = bar0.read(sex_gpu_nv::regs::PFB_WPR2_ADDR_HI);
@@ -561,6 +597,8 @@ pub extern "C" fn _start() -> ! {
     boot_clock.finish();
     let report = match result {
         Ok(r) => {
+            #[cfg(feature = "diagnostic-copy-gsp-unload")]
+            if chip.chipset == 0x174 { observe_sor_bank(&mut bar0, "after_gsp"); }
             log!("[nvidia.gsp.ready] chipset={:#x} vram_mib={} wpr2_lo={:#x} wpr2_hi={:#x} events={} ms={}", r.chipset, r.fb_size >> 20,
                 r.wpr2_lo, r.wpr2_hi, r.events, sex_pdx::get_ticks() - started);
             r
@@ -593,6 +631,21 @@ pub extern "C" fn _start() -> ! {
     }
     #[cfg(all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-sysmem-sweep"), not(feature = "diagnostic-gsp-reload")))]
     {
+        #[cfg(feature = "diagnostic-copy-elf-swap")]
+        let boot_epoch = match n::current_epoch(n::SLOT) {
+            Ok(epoch @ 1..=3) => epoch,
+            other => { log!("[nvidia.swap.image] stopped reason=epoch_query result={:?}", other); park() }
+        };
+        #[cfg(feature = "diagnostic-copy-elf-swap")]
+        log!("[nvidia.swap.image] variant={} epoch={} rm_ready={} pool=retained",
+            if cfg!(feature = "diagnostic-copy-elf-swap-b") { "B" } else { "A" },
+            boot_epoch, session.is_some() as u8);
+        #[cfg(feature = "diagnostic-copy-elf-swap")]
+        let mut copy = match sysmem_copy::Sweep::new_for_firmware_epoch(runtime_dma, boot_epoch) {
+            Ok(copy) => copy,
+            Err(e) => { log!("[nvidia.swap.image] stopped reason={:?}", e); park() }
+        };
+        #[cfg(not(feature = "diagnostic-copy-elf-swap"))]
         let mut copy = sysmem_copy::Sweep::new(runtime_dma);
         if let Some((mut session, info)) = session {
             let result = sysmem_copy::run(
@@ -602,7 +655,178 @@ pub extern "C" fn _start() -> ! {
                 framebuffer_disjoint.ok(),
             );
             match result {
-                Ok(()) => log!("{} complete pool=retained vas=attached", sysmem_copy::LABEL),
+                Ok(()) => {
+                    #[cfg(feature = "diagnostic-copy-crash-after-fence")]
+                    {
+                        // Both CE fences and guard bytes are verified, but VAS,
+                        // RM registration, GSP, and DMA backing are still live.
+                        // Exercise the kernel's ungraceful PD53 containment.
+                        log!("[nvidia.crash_probe] phase=after_copy passes=2 reset_verified=0 pool=retained");
+                        sex_pdx::task_finish(0xfd);
+                    }
+                    #[cfg(feature = "diagnostic-copy-retire-vas")]
+                    match copy.request_retirement(&mut session, &mut bar0, bars) {
+                        Ok(()) => {
+                            log!("[nvidia.copy.retire] complete vas=closed registration=identified pool=retained reset_verified=0");
+                            #[cfg(feature = "diagnostic-copy-gsp-unload")]
+                            {
+                                if framebuffer_disjoint != Ok(true)
+                                    || cfg.system.boot_console.is_none_or(|console| console.bytes() != 0)
+                                    || chip.chipset != 0x174 || report.boot_fault_seen || report.unloaded_wpr2
+                                {
+                                    log!("[nvidia.copy.unload] stopped reason=unqualified_boot_display_or_firmware pool=retained");
+                                    park()
+                                }
+                                let (Some(unload), Ok(bios)) =
+                                    (booter_unload, Vbios::parse(&vbios[..report.vbios_len])) else {
+                                        log!("[nvidia.copy.unload] stopped reason=missing_authenticated_unload_or_vbios pool=retained");
+                                        park()
+                                    };
+                                let old_flush = boot_log.flush_page.as_ref().map(|(_, word)| *word);
+                                match reload::unload(session, &mut bar0, chip, baseline, &bios, unload) {
+                                    Ok(clock) => {
+                                        let regs = sex_gpu_nv::flush_page::Registers::read(&mut bar0);
+                                        if let Err(e) = clock.check() {
+                                            log!("[nvidia.copy.unload] stopped postflight={:?} pool=retained", e);
+                                        } else {
+                                            log!("[nvidia.copy.unload] complete old_flush={:?} flush_low={:#x} flush_high={:#x} pool=retained flr=0 reset_verified=0",
+                                                old_flush, regs.low, regs.high);
+                                            #[cfg(feature = "diagnostic-copy-kernel-bar0-post-unload")]
+                                            {
+                                                match sex_pdx::device_command(n::SLOT, 0, c::BUS_MASTER as u64) {
+                                                    Ok(reply) if reply.after & c::BUS_MASTER == 0 => {
+                                                        log!("[nvidia.copy.kernel_bar0] bus_master=off before={:#x} after={:#x}", reply.before, reply.after);
+                                                        log!("[nvidia.copy.kernel_bar0] receipt={:?}", n::post_unload_bar0(n::SLOT));
+                                                        #[cfg(feature = "diagnostic-copy-kernel-flr-pci")]
+                                                        {
+                                                            match n::flr_begin(n::SLOT) {
+                                                                Ok(begin) => {
+                                                                    log!("[nvidia.copy.kernel_flr] begin={:?} pool=retained reset_verified=0", begin);
+                                                                    let started = sex_pdx::get_ticks();
+                                                                    for _ in 0..1024 {
+                                                                        if sex_pdx::get_ticks().saturating_sub(started) >= 110 { break; }
+                                                                        let _ = sex_pdx::sys_wait_self_ticks(64);
+                                                                    }
+                                                                    if sex_pdx::get_ticks().saturating_sub(started) >= 100 {
+                                                                        let pci_after = n::flr_pci_after(n::SLOT);
+                                                                        log!("[nvidia.copy.kernel_flr] pci_after={:?} pool=retained reset_verified=0", pci_after);
+                                                                        if pci_after.is_ok() {
+                                                                            let restored = n::flr_restore_bars(n::SLOT);
+                                                                            log!("[nvidia.copy.kernel_flr] restore={:?} pool=retained reset_verified=0", restored);
+                                                                            #[cfg(feature = "diagnostic-copy-kernel-vtd-reattach")]
+                                                                            if restored.is_ok() {
+                                                                                let reattached = n::flr_vtd_reattach(n::SLOT);
+                                                                                log!("[nvidia.copy.kernel_flr] reattach={:?} pool=retained reset_verified=0", reattached);
+                                                                                #[cfg(feature = "diagnostic-copy-elf-swap")]
+                                                                                if reattached.is_ok() {
+                                                                                    log!("[nvidia.swap.ready] variant={} old_epoch={} next_epoch={} state=flr_vtd_reattached pool=retained",
+                                                                                        if cfg!(feature = "diagnostic-copy-elf-swap-b") { "B" } else { "A" },
+                                                                                        boot_epoch, boot_epoch + 1);
+                                                                                    park();
+                                                                                }
+                                                                                #[cfg(feature = "diagnostic-copy-fresh-gsp-after-flr")]
+                                                                                if reattached.is_ok() {
+                                                                                    let epoch = n::fresh_epoch(n::SLOT);
+                                                                                    log!("[nvidia.copy.kernel_flr] fresh_epoch={:?}", epoch);
+                                                                                    if epoch == Ok([2, 7, bus, n::DMA_BYTES]) {
+                                                                                        if !matches!(sex_pdx::device_command(n::SLOT, c::BUS_MASTER as u64, 0),
+                                                                                            Ok(reply) if reply.after & c::BUS_MASTER != 0)
+                                                                                        {
+                                                                                            log!("[nvidia.fresh_epoch] stopped reason=bus_master_enable");
+                                                                                            park();
+                                                                                        }
+                                                                                        let expected_fb_mib = (report.fb_size >> 20) as u32;
+                                                                                        let expected_workspace = report.vga_workspace_raw.unwrap_or(u32::MAX);
+                                                                                        let wait_start = sex_pdx::get_ticks();
+                                                                                        let mut ready = false;
+                                                                                        for checkpoint in [0, 100, 1000, 5000] {
+                                                                                            for _ in 0..1024 {
+                                                                                                if sex_pdx::get_ticks().saturating_sub(wait_start) >= checkpoint { break; }
+                                                                                                let _ = sex_pdx::sys_wait_self_ticks(64);
+                                                                                            }
+                                                                                            if sex_pdx::get_ticks().saturating_sub(wait_start) < checkpoint { break; }
+                                                                                            let fb = bar0.read(sex_gpu_nv::regs::PFB_VIDMEM_SIZE_MB);
+                                                                                            let workspace = bar0.read(sex_gpu_nv::regs::PDISP_VGA_WORKSPACE_BASE);
+                                                                                            log!("[nvidia.fresh_epoch.fb_wait] ms={} fb_mib={:#010x} expected={} workspace={:#010x} expected_workspace={:#010x}",
+                                                                                                sex_pdx::get_ticks().saturating_sub(wait_start), fb, expected_fb_mib, workspace, expected_workspace);
+                                                                                            if fb == expected_fb_mib && workspace == expected_workspace {
+                                                                                                ready = true;
+                                                                                                break;
+                                                                                            }
+                                                                                        }
+                                                                                        if !ready {
+                                                                                            log!("[nvidia.fresh_epoch] stopped reason=fb_control_not_ready");
+                                                                                            let _ = sex_pdx::device_command(n::SLOT, 0, c::BUS_MASTER as u64);
+                                                                                            park();
+                                                                                        }
+                                                                                        let Some(page) = flush_dma.as_mut() else {
+                                                                                            log!("[nvidia.fresh_epoch] stopped reason=missing_flush_page");
+                                                                                            park();
+                                                                                        };
+                                                                                        if let Err(regs) = sex_gpu_nv::flush_page::verify_reset(&mut bar0) {
+                                                                                            log!("[nvidia.fresh_epoch] stopped reason=stale_flush regs={:?}", regs);
+                                                                                            park();
+                                                                                        }
+                                                                                        let (fresh_word, before, after) = match sex_gpu_nv::flush_page::publish(&mut bar0, page) {
+                                                                                            Ok(v) => v,
+                                                                                            Err(e) => { log!("[nvidia.fresh_epoch] stopped reason=flush_publish error={:?}", e); park() }
+                                                                                        };
+                                                                                        log!("[nvidia.fresh_epoch] flush before={:?} after={:?} word={:#x}", before, after, fresh_word);
+                                                                                        let mut fresh_log = BootLog::new(sex_pdx::get_ticks());
+                                                                                        fresh_log.flush_page = Some((Bar0 { base: bar0.base, length: bar0.length }, fresh_word));
+                                                                                        let fresh = match boot::boot(&mut bar0, &mut Tsc, &cfg, &f, vbios, &mut mem, &mut fresh_log) {
+                                                                                            Ok(r) if !r.boot_fault_seen && !r.unloaded_wpr2 && r.init_done => r,
+                                                                                            result => {
+                                                                                                log!("[nvidia.fresh_epoch] stopped reason=boot result={:?}", result);
+                                                                                                let _ = sex_pdx::device_command(n::SLOT, 0, c::BUS_MASTER as u64);
+                                                                                                park()
+                                                                                            }
+                                                                                        };
+                                                                                        let ready = rm_bringup(&mut bar0, &mut Tsc, &mut mem, &fresh, chip, framebuffer_disjoint.ok());
+                                                                                        log!("[nvidia.fresh_epoch] gsp_ready=1 rm_ready={} chipset={:#x} epoch=2 pool=retained",
+                                                                                            ready.is_some() as u8, fresh.chipset);
+                                                                                        #[cfg(feature = "diagnostic-copy-second-epoch")]
+                                                                                        {
+                                                                                            let Some((mut fresh_session, fresh_info)) = ready else { park(); };
+                                                                                            let tail = match copy.into_unused_tail_after_reset() {
+                                                                                                Ok(t) => t,
+                                                                                                Err(e) => { log!("[nvidia.fresh_epoch.copy] stopped reason={:?}", e); park() }
+                                                                                            };
+                                                                                            let mut fresh_copy = sysmem_copy::Sweep::new_after_reset(tail);
+                                                                                            match sysmem_copy::run_second_epoch(&mut fresh_copy,
+                                                                                                &mut fresh_session, &mut bar0, &fresh, chip, &fresh_info,
+                                                                                                id.vendor, id.product, bars, framebuffer_disjoint.ok()) {
+                                                                                                Ok(()) => log!("[nvidia.fresh_epoch.copy] complete epoch=2 passes=2 seeds=[0x39,0xe2] pool=retained"),
+                                                                                                Err(e) => log!("[nvidia.fresh_epoch.copy] stopped epoch=2 reason={:?} pool=retained", e),
+                                                                                            }
+                                                                                        }
+                                                                                        park();
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    } else {
+                                                                        log!("[nvidia.copy.kernel_flr] wait_timeout pool=retained reset_verified=0");
+                                                                    }
+                                                                }
+                                                                Err(reason) => log!("[nvidia.copy.kernel_flr] stopped reason={} pool=retained reset_verified=0", reason),
+                                                            }
+                                                        }
+                                                    }
+                                                    other => log!("[nvidia.copy.kernel_bar0] stopped reason=bus_master_not_cleared result={:?}", other),
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Err(e) => log!("[nvidia.copy.unload] stopped reason={:?} pool=retained reset_verified=0", e),
+                                }
+                            }
+                        }
+                        Err(e) => log!("[nvidia.copy.retire] stopped reason={:?} pool=retained reset_verified=0", e),
+                    }
+                    #[cfg(not(feature = "diagnostic-copy-retire-vas"))]
+                    log!("{} complete pool=retained vas=attached", sysmem_copy::LABEL);
+                }
                 Err(e) => log!("{} stopped reason={:?} pool=retained", sysmem_copy::LABEL, e),
             }
         } else {

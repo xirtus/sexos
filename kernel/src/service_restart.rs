@@ -48,6 +48,23 @@ static LOOP: [AtomicU32; SERVICES] = [const { AtomicU32::new(0) }; SERVICES];
 static LAST_RESTART: [core::sync::atomic::AtomicU64; SERVICES] = [const { core::sync::atomic::AtomicU64::new(0) }; SERVICES];
 // The GPU service stays in custody after a failed run, even after closing IPC.
 static GPU_QUARANTINED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+// Quarantine is published as soon as the old GPU task dies; containment may
+// need another poll to wait for its workers before touching PCI or the IOMMU.
+static GPU_CONTAINMENT_DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+// Published only after the containment observations finish. A later ACPI
+// request must independently recheck PCI and VT-d before changing power.
+static GPU_POWER_CUT_READY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The ACPI recovery diagnostic may cut power only after the crashed GPU PD
+/// has finished mandatory containment. This does not retire its DMA pool.
+pub(crate) fn gpu_crash_power_cut_ready() -> bool {
+    cfg!(feature = "diagnostic-gpu-elf-swap")
+        && GPU_QUARANTINED.load(Ordering::Acquire)
+        && GPU_CONTAINMENT_DONE.load(Ordering::Acquire)
+        && GPU_POWER_CUT_READY.load(Ordering::Acquire)
+        && down(GPU_PD)
+        && crate::program_workers::all_dead(GPU_PD)
+}
 static GAVE_UP: [core::sync::atomic::AtomicBool; SERVICES] = [const { core::sync::atomic::AtomicBool::new(false) }; SERVICES];
 /// The tick a dead service's device reset settles; 0 while it is not being reset.
 static RESET_AT: [core::sync::atomic::AtomicU64; SERVICES] = [const { core::sync::atomic::AtomicU64::new(0) }; SERVICES];
@@ -290,8 +307,8 @@ pub fn poll() -> bool {
 }
 #[derive(Clone, Copy)]
 struct SwapPage { leaf: u64, pte: u64, pristine: u64 }
-struct PendingSwap { pd: u32, entry: u64, count: usize, pages: [SwapPage; MAX_PAGES] }
-static PENDING: Mutex<PendingSwap> = Mutex::new(PendingSwap { pd: 0, entry: 0, count: 0, pages: [SwapPage { leaf: 0, pte: 0, pristine: 0 }; MAX_PAGES] });
+struct PendingSwap { pd: u32, entry: u64, count: usize, gpu_epoch: u64, pages: [SwapPage; MAX_PAGES] }
+static PENDING: Mutex<PendingSwap> = Mutex::new(PendingSwap { pd: 0, entry: 0, count: 0, gpu_epoch: 0, pages: [SwapPage { leaf: 0, pte: 0, pristine: 0 }; MAX_PAGES] });
 static PENDING_PD: AtomicU32 = AtomicU32::new(0);
 
 /// Stage a validated, relocated, PKU-scanned PIE ELF for restartable server `target_pd` and end it cleanly.
@@ -299,8 +316,16 @@ pub fn replace_image(target_pd: u32, elf: &[u8]) -> Result<u64, u64> {
     use sex_pdx::crash_log as w;
     let err = |r: &str, c: u64| { crate::serial_println!("[service.hotswap.err] pd={} reason={}", target_pd, r); Err(c) };
     let Some(index) = SERVICE_IDS.iter().position(|id| target_pd != 0 && id.load(Ordering::Acquire) == target_pd) else { return err("not_restartable", w::NOT_FOUND) };
-    if target_pd == GPU_PD { return err("gpu_reset_unverified", w::DENIED); }
     let Some(domain) = crate::ipc::DOMAIN_REGISTRY.get(target_pd) else { return err("no_domain", w::NOT_FOUND) };
+    let gpu_epoch = if target_pd == GPU_PD {
+        if GPU_QUARANTINED.load(Ordering::Acquire) || down(target_pd) {
+            return err("gpu_quarantined", w::DENIED);
+        }
+        let Some(epoch) = crate::pci_command::nvidia_swap_stage_ready(domain) else {
+            return err("gpu_reset_unverified", w::DENIED);
+        };
+        epoch
+    } else { 0 };
     let (pkey, base) = (domain.pku_key, code_base(target_pd as u8));
     let Ok(parsed) = crate::program_image::parse(elf, SLOT_BYTES) else { return err("bad_elf", w::INVALID) };
     let (mut image_pages, mut writable_pages) = (0usize, 0usize);
@@ -354,7 +379,8 @@ pub fn replace_image(target_pd: u32, elf: &[u8]) -> Result<u64, u64> {
         pending.pages[count] = SwapPage { leaf, pte: ptes[idx], pristine: pristines[idx] }; count += 1;
     }
     let entry = base + parsed.entry;
-    (pending.entry, pending.count, pending.pd) = (entry, count, target_pd); PENDING_PD.store(target_pd, Ordering::Release); drop(pending);
+    (pending.entry, pending.count, pending.pd, pending.gpu_epoch) = (entry, count, target_pd, gpu_epoch);
+    PENDING_PD.store(target_pd, Ordering::Release); drop(pending);
     GAVE_UP[index].store(false, Ordering::Release); LOOP[index].store(0, Ordering::Release); request_end(target_pd);
     crate::serial_println!("[service.hotswap.ok] pd={} entry={:#x} bytes={}", target_pd, entry, elf.len());
     Ok(entry)
@@ -438,43 +464,131 @@ fn poll_one(index: usize) -> bool {
     }
     if state.phase != crate::scheduler::task_ownership::Phase::Dead || state.owner_core.is_some() { return true; }
     if s.pd == GPU_PD {
-        if GPU_QUARANTINED.load(Ordering::Relaxed) { return false; }
-        if !down(s.pd) { close_run(s.pd, sex_pdx::endpoint::E_CLOSED); }
+        if GPU_CONTAINMENT_DONE.load(Ordering::Acquire) { return false; }
+        let staged = PENDING_PD.load(Ordering::Acquire) == GPU_PD
+            && !GPU_QUARANTINED.load(Ordering::Acquire);
+        if !staged && !GPU_QUARANTINED.swap(true, Ordering::AcqRel) {
+            crate::serial_println!("[service.restart.quarantined] pd={} reason=gpu_reset_unverified", s.pd);
+        }
+        if !down(s.pd) {
+            close_run(s.pd, if staged { sex_pdx::endpoint::E_RESTARTED } else { sex_pdx::endpoint::E_CLOSED });
+        }
         if !crate::program_workers::all_dead(s.pd) { return true; }
+        if staged {
+            let Some(mut swap) = PENDING.try_lock() else { return true };
+            if swap.pd == GPU_PD && swap.gpu_epoch != 0 {
+                match crate::pci_command::nvidia_admit_swap_epoch(pd) {
+                    Ok(epoch) if epoch == swap.gpu_epoch => {
+                        apply_swap(&mut s, pd, &swap);
+                        swap.pd = 0;
+                        swap.gpu_epoch = 0;
+                        PENDING_PD.store(0, Ordering::Release);
+                        drop(swap);
+                        for page in s.pages[..s.count].iter().filter(|p| p.pristine != 0) {
+                            crate::boot_memory::copy_frame(page.pristine, page.frame);
+                        }
+                        let (dropped, _) = pd.inbox.clear();
+                        FROZEN.fetch_and(!(1 << s.pd), Ordering::AcqRel);
+                        INBOX_AT[s.pd as usize].store(now, Ordering::Relaxed);
+                        HOLDING[s.pd as usize].store(false, Ordering::Relaxed);
+                        QUEUED_SINCE[s.pd as usize].store(0, Ordering::Relaxed);
+                        let count = RESTARTS[index].fetch_add(1, Ordering::Relaxed) + 1;
+                        let id = unsafe { (*main).id };
+                        unsafe { (*main).rearm(id, s.entry, s.stack_top, pd); }
+                        LAST_RESTART[index].store(now, Ordering::Relaxed);
+                        let admitted = crate::scheduler::SCHEDULERS[0].activate_task(main);
+                        if !admitted {
+                            GPU_QUARANTINED.store(true, Ordering::Release);
+                            crate::serial_println!("[service.hotswap.gpu] stopped=activation_denied epoch={} pool=quarantined", epoch);
+                            return false;
+                        }
+                        DOWN.fetch_and(!(1 << s.pd), Ordering::AcqRel);
+                        crate::serial_println!(
+                            "[service.hotswap.gpu] pd={} epoch={} task={} restarts={} pages={} dropped_messages={} admitted={} pool=retained",
+                            s.pd, epoch, id, count, s.count, dropped, admitted as u8,
+                        );
+                        crate::crash_log::service(s.pd, count, false);
+                        return false;
+                    }
+                    Ok(epoch) => {
+                        crate::serial_println!(
+                            "[service.hotswap.gpu] stopped=epoch_mismatch staged={} observed={} pool=quarantined",
+                            swap.gpu_epoch, epoch,
+                        );
+                    }
+                    Err(reason) => {
+                        crate::serial_println!(
+                            "[service.hotswap.gpu] stopped={} epoch={} pool=quarantined",
+                            reason, swap.gpu_epoch,
+                        );
+                    }
+                }
+            }
+        }
+        // Only the first poller performs containment and observations. A
+        // failed staged admission also reaches here and must be contained.
+        GPU_QUARANTINED.store(true, Ordering::Release);
+        if GPU_CONTAINMENT_DONE.swap(true, Ordering::AcqRel) { return false; }
         // Clearing Bus Master is containment. Keep the DMA mappings and
         // backing owned until a GPU-specific retirement or reset proves safety.
         crate::pci_command::quiesce(pd);
+        let epoch = (RESTARTS[index].load(Ordering::Acquire) as u64).saturating_add(1);
+        let mut power_cut_ready = false;
         match crate::pci_command::observe_gpu_quiesce(pd) {
             Ok(r) => {
                 crate::serial_println!(
-                    "[service.restart.gpu_containment] pd={} bdf={:02x}:{:02x}.{} command={:#06x} pending={} contained={} bar0={:#x} bar1={:#x} bar3={:#x} reset_verified=0",
-                    s.pd, r.bus, r.device, r.function,
+                    "[service.restart.gpu_containment] pd={} epoch={} bdf={:02x}:{:02x}.{} command={:#06x} pending={} contained={} bar0={:#x} bar1={:#x} bar3={:#x} reset_verified=0",
+                    s.pd, epoch, r.bus, r.device, r.function,
                     r.config_command, r.transaction_pending as u8, r.contained as u8,
                     r.bar0, r.bar1, r.bar3,
                 );
+                let sibling_quiet = match crate::pci_command::observe_gpu_sibling(pd) {
+                    Ok((sb, sd, sf, sr)) => {
+                        crate::serial_println!(
+                            "[service.restart.gpu_sibling] pd={} epoch={} gpu_bdf={:02x}:{:02x}.{} bdf={:02x}:{:02x}.{} id={:#010x} command={:#06x} mem={} bm={} pm={:?} pcie_cap={:?} pending={:?} bar0={:#x} reset_verified=0",
+                            s.pd, epoch, r.bus, r.device, r.function, sb, sd, sf,
+                            sr.pci_id, sr.command, sr.mem_decode as u8, sr.bus_master as u8,
+                            sr.pm, sr.pcie_cap, sr.transactions_pending, sr.bar0,
+                        );
+                        (sb, sd, sf) == (r.bus, r.device, 1)
+                            && !sr.bus_master && sr.transactions_pending == Some(false)
+                    }
+                    Err(reason) => {
+                        crate::serial_println!(
+                            "[service.restart.gpu_sibling] pd={} epoch={} gpu_bdf={:02x}:{:02x}.{} unavailable={} reset_verified=0",
+                            s.pd, epoch, r.bus, r.device, r.function, reason,
+                        );
+                        false
+                    }
+                };
                 let bdf = sex_iommu::Bdf::new(r.bus, r.device, r.function);
                 match crate::iommu::observe_gpu_dma_custody(bdf) {
                     Ok(dma) => { crate::serial_println!(
-                        "[service.restart.gpu_dma_custody] pd={} did={} requesters={} pool={:#x}+{:#x} intact={} loans={} stuck={} faults={} page_zero={} overflows={} pending={} pool_quarantined=1 reset_verified=0",
-                        s.pd, dma.did, dma.requester_count, dma.pool_base, dma.pool_bytes,
+                        "[service.restart.gpu_dma_custody] pd={} epoch={} did={} requesters={} pool={:#x}+{:#x} intact={} loans={} stuck={} faults={} page_zero={} overflows={} pending={} pool_quarantined=1 reset_verified=0",
+                        s.pd, epoch, dma.did, dma.requester_count, dma.pool_base, dma.pool_bytes,
                         dma.pool_intact as u8, dma.loans, dma.stuck_pages, dma.faults,
                         dma.page_zero_reads, dma.overflows, dma.pending_fault as u8,
-                    ); }
+                    );
+                        power_cut_ready = r.contained && !r.transaction_pending && sibling_quiet
+                            && dma.requester_count == 1 && dma.pool_intact && dma.loans == 0
+                            && dma.stuck_pages == 0 && dma.faults == 0
+                            && dma.page_zero_reads == 0 && dma.overflows == 0 && !dma.pending_fault;
+                    }
                     Err(reason) => { crate::serial_println!(
-                        "[service.restart.gpu_dma_custody] pd={} unavailable={} pool_quarantined=1 reset_verified=0",
-                        s.pd, reason,
+                        "[service.restart.gpu_dma_custody] pd={} epoch={} unavailable={} pool_quarantined=1 reset_verified=0",
+                        s.pd, epoch, reason,
                     ); }
                 }
             }
             Err(reason) => {
                 crate::serial_println!(
-                    "[service.restart.gpu_containment] pd={} unavailable={} reset_verified=0",
-                    s.pd, reason,
+                    "[service.restart.gpu_containment] pd={} epoch={} unavailable={} reset_verified=0",
+                    s.pd, epoch, reason,
                 );
             }
         }
-        GPU_QUARANTINED.store(true, Ordering::Relaxed);
-        crate::serial_println!("[service.restart.quarantined] pd={} reason=gpu_reset_unverified", s.pd);
+        GPU_POWER_CUT_READY.store(power_cut_ready, Ordering::Release);
+        crate::serial_println!("[service.restart.gpu_power_cut] pd={} epoch={} ready={} pool_quarantined=1", s.pd, epoch, power_cut_ready as u8);
         return false;
     }
     if now.saturating_sub(LAST_RESTART[index].load(Ordering::Relaxed)) > CRASH_LOOP_TICKS { LOOP[index].store(0, Ordering::Relaxed); }

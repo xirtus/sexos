@@ -14,6 +14,7 @@ import tempfile
 GPU = "servers/sexgpu-nv"
 KERNEL = "sexos-kernel"
 SPINDLE = "apps/spindle"
+ACPI = "servers/sexacpi"
 
 
 def verify_gpu_elf(path):
@@ -36,13 +37,20 @@ def verify_kernel_elf(path):
     if entry < higher_half or phentsize < 56 or phnum == 0 or phoff + phentsize * phnum > len(data):
         raise ValueError("kernel ELF must have a higher-half entry and complete program headers")
     loads = 0
+    page_flags = {}
     for index in range(phnum):
         offset = phoff + index * phentsize
-        p_type, _flags, _file_offset, vaddr, _paddr, _file_size, mem_size, _align = struct.unpack_from("<IIQQQQQQ", data, offset)
+        p_type, flags, _file_offset, vaddr, _paddr, _file_size, mem_size, _align = struct.unpack_from("<IIQQQQQQ", data, offset)
         if p_type == 1:
             loads += 1
             if vaddr < higher_half or mem_size == 0:
                 raise ValueError("kernel ELF has a lower-half or empty load segment")
+            first_page = vaddr >> 12
+            last_page = (vaddr + mem_size - 1) >> 12
+            for page in range(first_page, last_page + 1):
+                previous = page_flags.setdefault(page, flags)
+                if previous != flags:
+                    raise ValueError("kernel ELF has load segments with different permissions sharing a page")
     if loads == 0:
         raise ValueError("kernel ELF has no load segments")
 
@@ -73,7 +81,7 @@ def verify(base, candidate, receipt):
     if not isinstance(receipt, dict):
         raise ValueError("invalid overlay receipt")
     modules = receipt.get("modules")
-    if not isinstance(modules, dict) or GPU not in modules or modules.keys() - {GPU, KERNEL, SPINDLE}:
+    if not isinstance(modules, dict) or GPU not in modules or modules.keys() - {GPU, KERNEL, SPINDLE, ACPI}:
         raise ValueError("invalid overlay module inventory")
     if receipt.get("parent_sha256") != sha256(base):
         raise ValueError("parent boot image does not match the overlay receipt")
@@ -133,12 +141,15 @@ def main():
     parser.add_argument("--gpu", type=Path, required=True, help="rebuilt sexgpu-nv ELF")
     parser.add_argument("--kernel", type=Path, help="rebuilt kernel when test changes require it")
     parser.add_argument("--spindle", type=Path, help="rebuilt boot Spindle when test changes require it")
+    parser.add_argument("--sexacpi", type=Path, help="rebuilt ACPI service when testing GPU power custody")
     args = parser.parse_args()
     modules = {GPU: args.gpu}
     if args.kernel is not None:
         modules[KERNEL] = args.kernel
     if args.spindle is not None:
         modules[SPINDLE] = args.spindle
+    if args.sexacpi is not None:
+        modules[ACPI] = args.sexacpi
     try:
         print(json.dumps(compose(args.base, args.base_sha256, args.output, modules), indent=2))
     except (OSError, ValueError) as error:

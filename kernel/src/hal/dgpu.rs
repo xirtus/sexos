@@ -118,7 +118,12 @@ struct Off {
     /// Each function's configuration header (0x04..0x40), restored after power returns.
     saved: Vec<(Bdf, [u32; 16])>,
     port_saved: Option<[u32; 16]>,
+    /// Active NVIDIA lease at boot: never park without crash containment.
+    recovery_only: bool,
     cold: bool,
+    /// Count only verified transitions where ACPI switched off a resource and
+    /// the GPU's PCI configuration no longer answered.
+    cold_generation: u64,
     on: bool,
 }
 static OFF: spin::Mutex<Vec<Off>> = spin::Mutex::new(Vec::new());
@@ -179,9 +184,7 @@ pub fn init(nvidia_driven: bool) {
             bus = up.bus;
         }
         if chain.is_empty() { serial_println!("[gpu.power] at={} action=keep reason=integrated", gpu); continue; }
-        if nvidia_driven && d.vendor == 0x10DE {
-            serial_println!("[gpu.power] at={} name=\"{}\" action=keep reason=driver service=sexgpu-nv", gpu, name); continue;
-        }
+        let recovery_only = nvidia_driven && d.vendor == 0x10DE;
         if crate::safe_start() { serial_println!("[gpu.power] at={} action=keep reason=safe_start", gpu); continue; }
         let port = *chain.last().unwrap();
         if let Some(pa) = fb.filter(|pa| bridge_forwards(port, *pa)) {
@@ -189,7 +192,12 @@ pub fn init(nvidia_driven: bool) {
         }
         let port_alone = (0..32u8).all(|dev| dev == gpu.dev || !exists(Bdf { bus: gpu.bus, dev, func: 0 }));
         let mut off = Off { gpu, vendor: d.vendor, device: d.device, chain, port, port_alone, port_d3: false,
-            saved: Vec::new(), port_saved: None, cold: false, on: true };
+            saved: Vec::new(), port_saved: None, recovery_only, cold: false, cold_generation: 0, on: true };
+        if recovery_only {
+            serial_println!("[gpu.power] at={} name=\"{}\" action=keep reason=driver service=sexgpu-nv recovery_enrolled=1", gpu, name);
+            OFF.lock().push(off);
+            continue;
+        }
         if !prepare(&mut off) {
             serial_println!("[gpu.power] at={} action=off ok=0 reason=function_set_changed", gpu);
             continue;
@@ -322,6 +330,28 @@ fn power_on(o: &mut Off) -> bool {
 
 fn pack(b: Bdf) -> u64 { w::bdf(b.bus, b.dev, b.func) as u64 }
 
+fn quarantined_gpu_dma_quiet() -> bool {
+    let Ok(dma) = crate::iommu::observe_gpu_dma_custody(sex_iommu::Bdf::new(1, 0, 0)) else { return false };
+    dma.requester_count == 1 && dma.pool_intact && dma.loans == 0 && dma.stuck_pages == 0
+        && dma.faults == 0 && dma.page_zero_reads == 0 && dma.overflows == 0 && !dma.pending_fault
+}
+
+fn crash_power_cut_qualified(o: &Off) -> bool {
+    use sex_pdx::nvidia_gpu::GPU_PD;
+    if !o.recovery_only || (o.gpu.bus, o.gpu.dev, o.gpu.func, o.vendor, o.device)
+        != (1, 0, 0, 0x10de, 0x24dd)
+        || !o.port_alone || !crate::service_restart::gpu_crash_power_cut_ready()
+    { return false; }
+    let Some(pd) = crate::ipc::DOMAIN_REGISTRY.get(GPU_PD) else { return false };
+    let Ok(gpu) = crate::pci_command::observe_gpu_quiesce(pd) else { return false };
+    if !gpu.contained || gpu.transaction_pending
+        || (gpu.bus, gpu.device, gpu.function) != (1, 0, 0)
+    { return false; }
+    let Ok((1, 0, 1, sibling)) = crate::pci_command::observe_gpu_sibling(pd) else { return false };
+    if sibling.bus_master || sibling.transactions_pending != Some(false) { return false; }
+    quarantined_gpu_dma_quiet()
+}
+
 /// `FW_DGPU`, for the ACPI service (FIRMWARE right).
 pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
     let (op, index) = (arg & 0xFF, (arg >> 8) as usize);
@@ -331,7 +361,7 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
         w::DGPU_INFO => {
             let mut words = [0u64; 2];
             for (i, b) in o.chain.iter().take(8).enumerate() { words[i / 4] |= pack(*b) << ((i % 4) * 16); }
-            [w::OK, pack(o.gpu) | (o.port_alone as u64) << 16 | (o.chain.len().min(8) as u64) << 20 | (o.vendor as u64) << 32,
+            [w::OK, pack(o.gpu) | (o.port_alone as u64) << 16 | (o.recovery_only as u64) << 17 | (o.chain.len().min(8) as u64) << 20 | (o.vendor as u64) << 32,
              words[0], words[1], o.device as u64]
         }
         w::DGPU_PORT_D3 if o.port_alone && !o.on => {
@@ -341,12 +371,51 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
             o.port_d3 = true;
             [w::OK, 0, 0, 0, 0]
         }
-        w::DGPU_DONE => { o.cold = arg2 > 0 && arg3 != 0; [w::OK, 0, 0, 0, 0] }
-        w::DGPU_RESTORE if !o.on => {
+        w::DGPU_DONE => {
+            // A hidden VGA function does not prove that the whole device lost
+            // power. Keep the cold generation tied to every saved function,
+            // including the x17's NVIDIA HDA sibling.
+            let group_gone = !o.saved.is_empty()
+                && o.saved.iter().all(|(f, _)| rd(*f, 0) as u16 == u16::MAX);
+            let confirmed = !o.on && arg2 > 0 && arg3 != 0 && group_gone;
+            if confirmed && !o.cold { o.cold_generation = o.cold_generation.saturating_add(1); }
+            o.cold = confirmed;
+            [w::OK, confirmed as u64, o.cold_generation, group_gone as u64, o.saved.len() as u64]
+        }
+        w::DGPU_RECOVERY_WAKE_READY if o.recovery_only && !o.on && o.cold
+            && o.cold_generation > 0 && crate::service_restart::gpu_crash_power_cut_ready()
+            && !o.saved.is_empty()
+            && o.saved.iter().all(|(f, _)| rd(*f, 0) as u16 == u16::MAX)
+            && quarantined_gpu_dma_quiet() => {
+            [w::OK, 1, o.cold_generation, o.saved.len() as u64, 0]
+        }
+        w::DGPU_RESTORE if !o.on && (!o.recovery_only
+            || (o.cold && o.cold_generation > 0 && crate::service_restart::gpu_crash_power_cut_ready()
+                && quarantined_gpu_dma_quiet())) => {
             let on = power_on(o);
+            if on && o.recovery_only && cfg!(feature = "diagnostic-gpu-elf-swap") {
+                // The explicit cold-wake diagnostic is past quarantine and
+                // verified physical power loss. Observe reset state without
+                // granting an epoch or changing the old DMA custody.
+                match crate::gpu_bar0_boot_adapter::observe_runtime_bar0_after_containment(
+                    o.gpu.bus, o.gpu.dev, o.gpu.func,
+                ) {
+                    Ok(s) => {
+                        serial_println!(
+                            "[gpu.recovery.bar0] boot0={:#010x} wpr2_lo={:#010x} wpr2_hi={:#010x} riscv_cpuctl={:#010x} flush_low={:#010x} flush_high={:#010x} reset_verified=0 quarantine_changed=0",
+                            s.boot0, s.wpr2_lo, s.wpr2_hi, s.gsp_riscv_cpuctl, s.flush_low, s.flush_high,
+                        );
+                    }
+                    Err(reason) => {
+                        serial_println!(
+                            "[gpu.recovery.bar0] unavailable={} reset_verified=0 quarantine_changed=0", reason,
+                        );
+                    }
+                }
+            }
             [w::OK, on as u64, on as u64, 0, 0]
         }
-        w::DGPU_PREPARE if o.on && prepare(o) => [w::OK, 0, 0, 0, 0],
+        w::DGPU_PREPARE if o.on && (!o.recovery_only || crash_power_cut_qualified(o)) && prepare(o) => [w::OK, 0, 0, 0, 0],
         _ => [w::INVALID, 0, 0, 0, 0],
     }
 }

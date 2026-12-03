@@ -219,7 +219,11 @@ impl<'m, 'a> Session<'m, 'a> {
                                    vbios: &crate::vbios::Vbios, unload: &[u8]) -> Result<(), Error> {
         for object in [SUBDEVICE, DEVICE, CLIENT] {
             if self.first_fault().is_some() { return Err(Error::Gsp("fault before driver close")); }
-            self.free(m, c, CLIENT, object)?;
+            match self.free_receipt(m, c, CLIENT, object)? {
+                FreeReply::Object { client, object: got } if (client, got) == (CLIENT, object) => {}
+                FreeReply::Object { .. } => return Err(Error::Gsp("unexpected RM_FREE object on driver close")),
+                FreeReply::HeaderOnly => return Err(Error::Gsp("uncertain header-only RM_FREE on driver close")),
+            }
         }
         self.driver_exit_and_unload(m, c, vbios, unload)
     }

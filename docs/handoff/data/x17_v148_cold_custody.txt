@@ -1,0 +1,20 @@
+Source: session-20261203-002306.log (selected lines from boot and live Tether session)
+
+[gpu.power] at=01:00.0 name="GeForce RTX 3070 Laptop" action=off state=d3hot acpi=pending
+[files.update.healthy] slot=A trial=None version=148 default_entry=1 ok=1
+[gpu.power.custody] at=01:00.0 status=0x0 cold=1 generation=1
+[gpu.power] at=01:00.0 name="GeForce RTX 3070 Laptop" action=off state=d3cold gpu_node=\_SB_.PC00.PEG1.PEGP port=00:01.0 port_node=\_SB_.PC00.PEG1 resources_off=1 config_gone=1 steps: \_SB_.PC00.PEG1.PEGP._PS3 \_SB_.PC00.PEG1._PS3 \_SB_.PC00.PEG1.PG00._OFF sta=0
+[gpu.power.custody] at=01:00.0 status=0x0 cold=1 generation=1
+spindle> gpu nvidia on
+spindle> gpu nvidia status
+[sexacpi.gpu] at=01:00.0 name="GeForce RTX 3070 Laptop" action=on ok=1 restored=1 answers=1
+[gpu.power] at=01:00.0 action=on ok=1 cold=1 waited_ms=0
+spindle> gpu nvidia off
+spindle> gpu nvidia status
+[sexacpi.gpu] at=01:00.0 name="GeForce RTX 3070 Laptop" action=off ok=1 answers=0 by=desktop
+[gpu.power] at=01:00.0 name="GeForce RTX 3070 Laptop" action=off state=d3cold
+[gpu.power.custody] at=01:00.0 status=0x0 cold=1 generation=1
+[gpu.power.custody] at=01:00.0 status=0x0 cold=1 generation=2
+spindle> gpu nvidia off
+[gpu.power.custody] at=01:00.0 status=0x0 cold=1 generation=1
+[gpu.power.custody] at=01:00.0 status=0x0 cold=1 generation=2

@@ -181,8 +181,13 @@ impl ExternalVas {
         unsafe { self.detach(s, m, c) }?;
         self.state = State::Uncertain;
         let free = s.free_receipt(m, c, CLIENT, self.handle)?;
-        self.state = State::Closed;
-        Ok(TeardownReceipt { vaspace: self.handle, free })
+        match free {
+            rm::FreeReply::Object { client: CLIENT, object } if object == self.handle => {
+                self.state = State::Closed;
+                Ok(TeardownReceipt { vaspace: self.handle, free })
+            }
+            _ => Err(Error::Gsp("VAS FREE missing correlated object receipt")),
+        }
     }
 
     fn update(

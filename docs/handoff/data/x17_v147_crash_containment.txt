@@ -1,0 +1,14 @@
+Source: session-20261203-001537.log
+Source SHA-256: 4077c0cb6967df4e62e0ae2d44481c56eb6cfe1ae8ba4c17e92fe7aeadc4c91a
+
+[nvidia.copy.vram] fence gp_get=1 gp_put=1 value=0x1 bytes=64 guards=verified
+[nvidia.copy.vram] terminal_sys_fence value=0x2
+[nvidia.copy.vram] pass_complete pass=0 chid=0 seed=0xb7 bytes=64
+[nvidia.copy.vram] fence gp_get=1 gp_put=1 value=0x3 bytes=3968 guards=verified
+[nvidia.copy.vram] terminal_sys_fence value=0x4
+[nvidia.copy.vram] pass_complete pass=1 chid=8 seed=0x48 bytes=3968
+[nvidia.crash_probe] phase=after_copy passes=2 reset_verified=0 pool=retained
+[service.restart.quarantined] pd=53 reason=gpu_reset_unverified
+[service.restart.gpu_containment] pd=53 epoch=1 bdf=01:00.0 command=0x0402 pending=0 contained=1 bar0=0x83000000 bar1=0x6000000000 bar3=0x6200000000 reset_verified=0
+[service.restart.gpu_sibling] pd=53 epoch=1 gpu_bdf=01:00.0 bdf=01:00.1 id=0x228b10de command=0x0000 mem=0 bm=0 pm=Present { cap: 96, pmcsr: 8, d_state: 0 } pcie_cap=Some(120) pending=Some(false) bar0=0x84080000 reset_verified=0
+[service.restart.gpu_dma_custody] pd=53 epoch=1 did=7 requesters=1 pool=0x50000000+0x4000000 intact=1 loans=0 stuck=0 faults=0 page_zero=0 overflows=0 pending=0 pool_quarantined=1 reset_verified=0

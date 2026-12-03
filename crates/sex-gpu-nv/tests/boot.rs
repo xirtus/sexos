@@ -229,27 +229,30 @@ impl Sim {
         assert_eq!((self.reg(a2 + F::BROM_ENGIDMASK), self.reg(a2 + F::BROM_CURR_UCODE_ID)), (1, 3));
         let sign = self.reg(a2 + F::BROM_PARAADDR0) as usize;
         assert!(self.sec2.dmem[sign..sign + SIG].iter().all(|&b| b == 0xb0), "Booter signature for fuse 1");
-        // Booter gets GspFwWprMeta's address in the mailboxes (or 0 for booter_unload).
+        // Booter gets GspFwWprMeta's address in the mailboxes (or 0xff/0xff for non-SR booter_unload).
         let meta_bus = self.reg(regs::SEC2_BASE + F::MAILBOX0) as u64 | (self.reg(regs::SEC2_BASE + F::MAILBOX1) as u64) << 32;
         if meta_bus == 0x0000_00ff_0000_00ff {
-            assert_eq!(self.notes.last().map(String::as_str), Some("fwsec sb"));
-            self.notes.push("driver exit booter unload".into());
             self.regs.insert(regs::SEC2_BASE + F::MAILBOX0, 0);
-            if !self.fail_booter {
-                self.regs.insert(regs::PFB_WPR2_ADDR_HI, 0);
-                self.shm = 0; // This firmware incarnation no longer handles doorbells.
+            if self.notes.last().map(String::as_str) == Some("fwsec sb") {
+                self.notes.push("driver exit booter unload".into());
+                if !self.fail_booter {
+                    self.regs.insert(regs::PFB_WPR2_ADDR_HI, 0);
+                    self.shm = 0; // This firmware incarnation no longer handles doorbells.
+                    if self.fail_step == 120 {
+                        // Simulate silent-zero PCIe link drop right as WPR2 reads 0.
+                        self.regs.insert(regs::PMC_BOOT_0, 0);
+                    } else if self.fail_step == 121 {
+                        // Simulate GSP RISC-V still reporting ACTIVE despite WPR2 == 0.
+                        self.regs.insert(regs::GSP_BASE + F::ADDR2 + F::RISCV_CPUCTL, F::RISCV_CPUCTL_ACTIVE);
+                    }
+                }
+            } else {
+                if !self.fail_booter {
+                    self.regs.insert(regs::PFB_WPR2_ADDR_LO, 0);
+                    self.regs.insert(regs::PFB_WPR2_ADDR_HI, 0);
+                    self.notes.push("booter_unload cleared wpr2".into());
+                }
             }
-            return;
-        }
-        if meta_bus == 0 {
-            if self.fail_booter {
-                self.regs.insert(regs::SEC2_BASE + F::MAILBOX0, 0);
-                return; // leave PFB_WPR2_ADDR_HI set to simulate stuck WPR2
-            }
-            self.regs.insert(regs::PFB_WPR2_ADDR_LO, 0);
-            self.regs.insert(regs::PFB_WPR2_ADDR_HI, 0);
-            self.regs.insert(regs::SEC2_BASE + F::MAILBOX0, 0);
-            self.notes.push("booter_unload cleared wpr2".into());
             return;
         }
         let meta = self.bus(meta_bus, 256).to_vec();
@@ -870,6 +873,11 @@ impl Sim {
                     self.gsp_send(function, &body);
                     return;
                 }
+                if object == rm::DEVICE && self.fail_step == 122 {
+                    // Simulate uncertain header-only RM_FREE reply during close_device_and_unload.
+                    self.gsp_send(function, &[]);
+                    return;
+                }
                 if self.fail_step == 102 && object == rm::SUBDEVICE {
                     self.gsp_send(rpc::EV_MMU_FAULT_QUEUED,&[]);
                 }
@@ -883,6 +891,15 @@ impl Sim {
                     }
                     (223, 0x0040_c001) => return,
                     (224, 0x0040_c001) => self.gsp_send(rpc::EV_MMU_FAULT_QUEUED, &[]),
+                    (225, 0x8200_c001) => body.clear(),
+                    (226, 0x8200_c001) => w32(&mut body, 8, 0x8200_c002),
+                    (227, 0x8200_c001) => {
+                        w32(&mut body, 12, 0x35);
+                        self.gsp_send(function, &body);
+                        return;
+                    }
+                    (228, 0x8200_c001) => return,
+                    (229, 0x8200_c001) => self.gsp_send(rpc::EV_MMU_FAULT_QUEUED, &[]),
                     (104, 0x7777) | (105, 0xf1f0000a) | (203 | 208 | 216, 0x0073_0000) => {
                         w32(&mut body, 12, 0x35);
                         self.gsp_send(function, &body);
@@ -979,7 +996,7 @@ impl Mmio for Sim {
             return if i + 4 <= self.rom.len() { r32(&self.rom, i) } else { 0xffff_ffff };
         }
         match a {
-            regs::PMC_BOOT_0 => 0x174000a1,
+            regs::PMC_BOOT_0 => self.regs.get(&regs::PMC_BOOT_0).copied().unwrap_or(0x174000a1),
             regs::PFB_VIDMEM_SIZE_MB => 8192,
             0x824148 => 1,              // SEC2 ucode 3 fuse
             0x8241c0 => self.fwsec_fuse, // GSP ucode 1 fuse
@@ -1028,8 +1045,10 @@ impl Mmio for Sim {
                 }
             }
             Some((b, F::ENGINE_RESET)) if v & 1 != 0 => {
-                // A reset clears the BROM setup and the halted bit.
-                for r in [F::ADDR2 + F::BROM_MOD_SEL, F::CPUCTL] { self.regs.remove(&(b + r)); }
+                // A reset clears the BROM setup, halted bit, and RISC-V active bit.
+                for r in [F::ADDR2 + F::BROM_MOD_SEL, F::CPUCTL, F::ADDR2 + F::RISCV_CPUCTL] {
+                    self.regs.remove(&(b + r));
+                }
             }
             _ => {}
         }
@@ -1832,9 +1851,7 @@ fn external_vas_teardown_checks_unset_before_free_and_never_retries() {
                     vaspace: handle,
                     free: rm::FreeReply::Object { client: rm::CLIENT, object: handle },
                 })),
-                109 => assert_eq!(reply, Ok(TeardownReceipt {
-                    vaspace: handle, free: rm::FreeReply::HeaderOnly,
-                })),
+                109 => assert_eq!(reply, Err(Error::Gsp("VAS FREE missing correlated object receipt"))),
                 107 => assert_eq!(reply, Err(Error::Rm { what: 0x801814, status: 0x35 })),
                 110 => assert_eq!(reply, Err(Error::Rm { what: rm::FN_FREE, status: 0x35 })),
                 _ => assert!(reply.is_err()),
@@ -2097,7 +2114,7 @@ fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
 
 #[test]
 fn runs_two_coherent_vram_round_trips_in_one_epoch() {
-    use sex_gpu_nv::{copy_dma::{CopyPayload, Verification, MAX_COPY_BYTES}, copy_probe, display_vram::DisplayVram, memory_list::{self, RegisteredCopyVram}};
+    use sex_gpu_nv::{copy_dma::{CopyPayload, Verification, MAX_COPY_BYTES}, copy_probe, display_vram::DisplayVram, memory_list::{self, FreeState, RegisteredCopyVram}};
 
     for case in [0, 1, 2, 113] {
         let (result, _, _, _) = run_with_tail(0, false, Some(0), |sim, clock, memory, report, tail| {
@@ -2127,6 +2144,7 @@ fn runs_two_coherent_vram_round_trips_in_one_epoch() {
             let mut host = unsafe { sex_gpu_nv::channel::HostCopyChannels::new() };
             let mut tail = tail;
             let mut previous = vec![0; 64];
+            let mut retired = Vec::new();
             for (pass, (seed, bytes)) in [(0xb7, 64), (0x48, MAX_COPY_BYTES)].into_iter().enumerate() {
                 let base = tail.bus;
                 sim.copy_dma = Some(base);
@@ -2177,11 +2195,12 @@ fn runs_two_coherent_vram_round_trips_in_one_epoch() {
                 assert_eq!(probe.completion(&mut session, sim, clock), Ok(Verification::GuardChanged));
                 sim.bus_mut(guard, 1)[0] ^= 1;
                 assert_eq!(probe.completion(&mut session, sim, clock), Ok(Verification::Complete));
-                let retired = unsafe { probe.request_completed_retirement(&mut session, sim, clock) }.unwrap();
-                assert!(matches!(retired.channel_close.channel, rm::FreeReply::Object { object, .. }
+                let closed = unsafe { probe.request_completed_retirement(&mut session, sim, clock) }.unwrap();
+                assert!(matches!(closed.channel_close.channel, rm::FreeReply::Object { object, .. }
                     if object == 0xf1f00000 + u32::from(chid)));
                 assert!(sim.objects.contains(&(0x90fe0002, 0x90f1)));
                 assert_eq!(sim.bus(base + 0x1040, bytes), &copied);
+                retired.push(closed);
                 previous = copied;
                 tail = unused;
             }
@@ -2195,6 +2214,25 @@ fn runs_two_coherent_vram_round_trips_in_one_epoch() {
             }
             assert!(sim.objects.contains(&(memory_list::COPY_HANDLE, memory_list::CLASS)));
             assert!(!sim.free_requests.contains(&memory_list::COPY_HANDLE));
+            if case == 0 {
+                // The two channel closures and verified copies precede both
+                // VAS UNSET/FREE requests; only then can class-0x82 be freed.
+                for (pass, token) in retired.iter_mut().enumerate() {
+                    let receipt = unsafe { token.request_vas_teardown(&mut session, sim, clock) }.unwrap();
+                    assert_eq!(receipt.vaspace, 0x90fe0002 + pass as u32);
+                    assert_eq!(receipt.free, rm::FreeReply::Object {
+                        client: rm::CLIENT, object: receipt.vaspace,
+                    });
+                }
+                let free = unsafe {
+                    registration.request_free_after_vas_retirement(&mut session, sim, clock)
+                }.unwrap();
+                assert_eq!(free, rm::FreeReply::Object {
+                    client: rm::CLIENT, object: memory_list::COPY_HANDLE,
+                });
+                assert_eq!(registration.free_state(), FreeState::Identified);
+                assert_eq!(&sim.free_requests[4..], &[0x90fe0002, 0x90fe0003, memory_list::COPY_HANDLE]);
+            }
         });
         result.unwrap();
     }
@@ -2470,6 +2508,45 @@ fn retires_never_bound_vram_only_on_an_identified_free_and_never_retries() {
             assert!(unsafe { owner.allocate(&mut session, sim, clock, fb) }.is_err());
             assert_eq!(sim.calls.len(), calls);
             assert_eq!(sim.free_requests, [handle]);
+        });
+        result.unwrap();
+    }
+}
+
+#[test]
+fn registered_copy_vram_free_is_one_shot_and_never_releases_host_extent() {
+    use sex_gpu_nv::{display_vram::DisplayVram, memory_list::{FreeState, RegisteredCopyVram}};
+
+    for fail_step in [0, 225, 226, 227, 228, 229] {
+        let (result, _, _, _) = run_with_tail(0, false, Some(0), |sim, clock, memory, report, _| {
+            let mut session = rm::Session::new(memory, report.cmdq_seq, report.app_version);
+            session.open_device(sim, clock).unwrap();
+            let mut owner = DisplayVram::default();
+            let reservation = reserve_mock_copy_vram(&mut owner, &mut session, sim, clock, &report);
+            let (mut registration, _) = unsafe {
+                RegisteredCopyVram::register(&mut session, sim, clock, reservation)
+            }.unwrap();
+            let extent = registration.extent();
+            assert_eq!(registration.free_state(), FreeState::Registered);
+            sim.fail_step = fail_step;
+            // No VAS or channel was created in this case, so the registration
+            // has no GPU reference when FREE is requested.
+            let result = unsafe {
+                registration.request_free_after_vas_retirement(&mut session, sim, clock)
+            };
+            assert_eq!(result.is_ok(), fail_step == 0);
+            assert_eq!(registration.free_state(), if fail_step == 0 {
+                FreeState::Identified
+            } else {
+                FreeState::Uncertain
+            }, "fail_step={fail_step}");
+            assert_eq!(registration.extent(), extent);
+            assert!(registration.reserve_page().is_err());
+            let calls = sim.calls.len();
+            assert!(unsafe {
+                registration.request_free_after_vas_retirement(&mut session, sim, clock)
+            }.is_err());
+            assert_eq!(sim.calls.len(), calls);
         });
         result.unwrap();
     }
@@ -2963,6 +3040,44 @@ fn sole_idle_client_restarts_on_same_pool_only_after_complete_unload() {
         });
         first.unwrap();
     }
+}
+
+#[test]
+fn native_exit_rejects_silent_zero_boot0_and_active_riscv_with_zero_wpr2() {
+    for (fail_step, expected) in [
+        (120, Error::Gsp("PMC_BOOT_0 mismatch during WPR2 unload postflight")),
+        (121, Error::Gsp("GSP RISC-V still active after unload")),
+    ] {
+        let (boot, _, _, _) = run_then(0, false, true, |sim, clock, mem, report| {
+            let session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+            sim.exit_reply = Some((0, 0x8000_0000));
+            sim.fail_step = fail_step;
+            let image = sim.rom.clone();
+            let bios = sex_gpu_nv::vbios::Vbios::parse(&image).unwrap();
+            let result = session.driver_exit_and_unload(sim, clock, &bios, &booter());
+            assert_eq!(result, Err(expected));
+            assert_eq!(sim.reg(regs::PFB_WPR2_ADDR_HI), 0);
+        });
+        boot.unwrap();
+    }
+}
+
+#[test]
+fn close_device_and_unload_rejects_header_only_free() {
+    let (boot, _, _, _) = run_then(0, false, true, |sim, clock, mem, report| {
+        let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+        session.open_device(sim, clock).unwrap();
+        let start = sim.free_requests.len();
+        sim.fail_step = 122; // HeaderOnly empty reply on DEVICE FREE
+        sim.exit_reply = Some((0, 0x8000_0000));
+        let image = sim.rom.clone();
+        let bios = sex_gpu_nv::vbios::Vbios::parse(&image).unwrap();
+        let result = session.close_device_and_unload(sim, clock, &bios, &booter());
+        assert_eq!(result, Err(Error::Gsp("uncertain header-only RM_FREE on driver close")));
+        assert_eq!(&sim.free_requests[start..], &[rm::SUBDEVICE, rm::DEVICE]);
+        assert!(!sim.calls.contains(&rpc::FN_UNLOADING_GUEST_DRIVER));
+    });
+    boot.unwrap();
 }
 
 #[test]

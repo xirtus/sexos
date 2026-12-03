@@ -1,0 +1,7 @@
+# x17 v144 distinct CE2 fence generations
+
+Signed v144 (`15611e42a1b8ce80ed818d65fdb875d9c0af81df873f779d0e783af735325019`) overlaid only the `sexgpu-nv` ELF on the physically accepted v143 image. The 26 other boot files were unchanged. The GPU ELF was x86-64 ET_DYN with PIC/PIE, SHA-256 `3301f538b6f2b6997610acd4b22c99e9286662979c36e7b57001bfcad70b1ea1`. The signed index verified and the normal slot-A boot reported version 144 healthy.
+
+The one-time NVIDIA boot completed two CE2 VRAM round trips in each of two GSP epochs. Copy and terminal fence values were `1/2`, `3/4`, `5/6`, and `7/8` in pass order. The second-epoch ownership receipt reported two verified passes, seeds `0x39,0xe2`, lengths 64 and 3968 bytes, two MSI deliveries, two retired channels, and the disjoint DMA suffix `0x52589000..0x525ab000`. Per-pass readback showed `GP_GET=GP_PUT=1`, verified destination bytes and guards, idle CHRAM, non-immediate STOP, and identified copy-object and channel FREE replies. `hw iommu.fault` returned zero lines; the pre-copy and second-epoch VT-d baselines reported zero faults and overflows.
+
+The [filtered physical log](data/x17_v144_epoch_fences/hardware.txt) has SHA-256 `22c540d5a4e3107b04ba19795a271ddd873e9154d29f9b5f4ec8a76c70c7d261`. This proves fence payload separation across two same-boot firmware epochs in the **same ELF**. It does not yet prove a PD 53 ELF A → B → A swap or powered HDMI output.

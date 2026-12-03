@@ -1,0 +1,8 @@
+[nvidia.copy.retire] phase=pre_vas bus_master=1 pending=0
+[nvidia.copy.retire] phase=vas pass=0 handle=0x90fe0002 free=Object { client: 3251634177, object: 2432565250 } pool=retained
+[nvidia.copy.retire] phase=after_vas bus_master=1 pending=0
+[nvidia.copy.retire] phase=vas pass=1 handle=0x90fe0003 free=Object { client: 3251634177, object: 2432565251 } pool=retained
+[nvidia.copy.retire] phase=after_vas bus_master=1 pending=0
+[nvidia.copy.retire] phase=after_registration bus_master=1 pending=0
+[nvidia.copy.retire] phase=registration handle=0x8200c001 free=Object { client: 3251634177, object: 2181087233 } pool=retained
+[nvidia.copy.retire] complete vas=closed registration=identified pool=retained reset_verified=0

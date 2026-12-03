@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Explicit diagnostic build only. No external client is ever accepted by
-//! this sole BOOT-leased loader. Its first RM tree has no channels or mappings.
+//! this sole BOOT-leased loader. A copy diagnostic may invoke unload only
+//! after its channels and mappings have returned identified retirement replies.
 use super::{park, reject_unimplemented_requests, vtd_guard::{self, check_events, GuardClock},
     Bar0, Chip, Session, Vbios};
 use sex_gpu_nv::{boot::{self, Step}, rpc, Error};
@@ -53,7 +54,20 @@ pub(super) fn unload(
         LABEL, heads.present, heads.sleep, heads.snooze, heads.awake, active);
     let active = active?;
     check_events(&mut session, bar, &mut clock)?;
+    // Keep the raw BAR0 ambiguity separate from RM's saved crossbar map.
+    // Neither observation alone authorizes display teardown.
+    #[cfg(feature = "diagnostic-copy-gsp-unload")]
+    let routes = session.inspect_sor_routes(bar, &mut clock, heads.present)?;
+    #[cfg(feature = "diagnostic-copy-gsp-unload")]
+    {
+        log!("{} sor_routes active={:?} saved={:?}", LABEL, routes.active, routes.saved);
+        check_events(&mut session, bar, &mut clock)?;
+    }
+    let mut raw_sors = [0; 4];
+    let mut seen_sors = [false; 4];
     let sors = heads.armed_sors_observed(bar, |id, word| {
+        raw_sors[id] = word;
+        seen_sors[id] = true;
         log!("{} raw_armed_sor id={} word={:#010x}", LABEL, id, word);
     });
     if heads.sleep != heads.present || heads.snooze != 0 || heads.awake != 0
@@ -61,6 +75,38 @@ pub(super) fn unload(
     {
         return Err(Error::Gsp("active display or non-sleeping head"));
     }
+    #[cfg(feature = "diagnostic-copy-gsp-unload-rm-zero-map")]
+    {
+        // R535 Nouveau unloads without consulting the armed BAR0 bank. On
+        // this x17 that bank has impossible owner bits even before GSP boot.
+        // Accept an opaque bank only for a stable repeat sample and an RM map
+        // with no active routes. Never accept an all-ones MMIO read.
+        if routes.active.iter().any(Option::is_some)
+            || !routes.saved.as_ref().is_ok_and(|map| map.entries.iter().all(|&(display, _)| display == 0))
+            || seen_sors != [true; 4]
+            || raw_sors.iter().any(|&word| word == u32::MAX)
+        {
+            return Err(Error::Gsp("RM SOR map or BAR0 is not idle for unload"));
+        }
+        let mut repeat = [0; 4];
+        let mut seen_repeat = [false; 4];
+        let second = heads.armed_sors_observed(bar, |id, word| {
+            repeat[id] = word;
+            seen_repeat[id] = true;
+        });
+        if seen_repeat != [true; 4] || second.is_err() != sors.is_err() || repeat != raw_sors {
+            return Err(Error::Gsp("unstable armed SOR readback before unload"));
+        }
+        match (sors, second) {
+            (Ok(sors), Ok(_)) if sors.control.iter().all(|&word| word as u8 == 0) => {}
+            (Err(Error::Gsp("invalid GA104 armed SOR owner mask")),
+             Err(Error::Gsp("invalid GA104 armed SOR owner mask"))) => {
+                log!("{} opaque_armed_sor accepted_by_zero_rm_map=1", LABEL);
+            }
+            _ => return Err(Error::Gsp("armed SOR not qualified for unload")),
+        }
+    }
+    #[cfg(not(feature = "diagnostic-copy-gsp-unload-rm-zero-map"))]
     if sors?.control.iter().any(|&word| word as u8 != 0) {
         return Err(Error::Gsp("armed SOR in use"));
     }

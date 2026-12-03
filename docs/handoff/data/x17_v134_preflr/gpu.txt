@@ -1,0 +1,11 @@
+[boot.gpu.bar0_window] ok=1 bdf=01:00.0 id=0x24dd10de bar0=0x83000000 ia32_pat=0x0000010500070406 pat3=0x00 pages=[0x83000000,0x83100000,0x83111000,0x831fa000] vas=[0x40000862b000,0x40000862c000,0x40000862d000,0x40000862e000] mmio_read=0 flr=0 quarantine_changed=0
+[nvidia.copy.vram] pass_complete pass=0 chid=0 seed=0xb7 bytes=64
+[nvidia.copy.vram] pass_complete pass=1 chid=8 seed=0x48 bytes=3968
+[nvidia.copy.retire] complete vas=closed registration=identified pool=retained reset_verified=0
+[nvidia.copy.unload] complete old_flush=Some(5396064) flush_low=0x525660 flush_high=0x0 pool=retained flr=0 reset_verified=0
+[nvidia.copy.kernel_bar0] bus_master=off before=0x406 after=0x402
+[nvidia.kernel_bar0.post_unload] pd=53 boot0=0xb74000a1 wpr2_hi=0x00000000 riscv_cpuctl=0x00000010 flush_low=0x00525660 flush_high=0x00000000 reset_verified=0 pool_reusable=0
+[nvidia.kernel_preflr.gpu] pd=53 bdf=01:00.0 command=0x0402 pending=0 contained=1 bars=[0x83000000,0x6000000000,0x6200000000] reset_verified=0
+[nvidia.kernel_preflr.sibling] pd=53 bdf=01:00.1 id=0x228b10de command=0x0000 pm=Present { cap: 96, pmcsr: 8, d_state: 0 } pending=Some(false) bar0=0x84080000 reset_verified=0
+[nvidia.kernel_preflr.dma] pd=53 did=7 requesters=1 pool=0x50000000+0x4000000 intact=1 loans=0 stuck=0 faults=0 zero=0 overflows=0 pending=0 reset_verified=0
+[nvidia.copy.kernel_bar0] receipt=Ok(PostUnloadBar0 { boot0: 3074424993, wpr2_hi: 0, gsp_riscv_cpuctl: 16, flush_low: 5396064 })

@@ -1,0 +1,8 @@
+[nvidia.irq.ce2_msi] phase=unmasked pass=0 slot=16 vectors=1 intake=exclusive_boot_probe
+[nvidia.irq.ce2_msi] phase=delivered pass=0 fence=pending pci_masked=1
+[nvidia.irq.ce2_msi] phase=ce2_ack pass=0 vector=7 fence=verified offgroup=untouched
+[nvidia.irq.ce2_msi] phase=post_cleanup pass=0 top=0x0 leaf0=0x0 off4=0x8000000 off5=0x1ee off6=0x4 falcon=0x40 pci_pending=0x0
+[nvidia.irq.ce2_msi] phase=unmasked pass=1 slot=16 vectors=1 intake=exclusive_boot_probe
+[nvidia.irq.ce2_msi] phase=delivered pass=1 fence=pending pci_masked=1
+[nvidia.irq.ce2_msi] phase=ce2_ack pass=1 vector=7 fence=verified offgroup=untouched
+[nvidia.irq.ce2_msi] phase=post_cleanup pass=1 top=0x0 leaf0=0x0 off4=0x8000000 off5=0x1ee off6=0x4 falcon=0x40 pci_pending=0x0

@@ -265,6 +265,24 @@ pub const QUERY_BOOT_CONSOLE: u64 = 4;
 pub const QUERY_BOOT_FRAMEBUFFERS_DISJOINT: u64 = 5;
 /// Read PCIe state for the held NVIDIA GPU without changing its configuration.
 pub const QUERY_PCIE_STATUS: u64 = 6;
+/// Read-only kernel BAR0 receipt after the caller has disabled GPU Bus Master.
+/// Default-off kernel diagnostic; no reset, DMA release, or reuse authority.
+pub const QUERY_BAR0_POST_UNLOAD: u64 = 7;
+/// Opt-in x17 diagnostic. Starts one guarded function-level reset; the old DMA
+/// pool stays mapped and reserved. The companion query only reads PCI config.
+pub const QUERY_FLR_BEGIN: u64 = 8;
+pub const QUERY_FLR_PCI_AFTER: u64 = 9;
+/// Restore only the pre-FLR BAR values and Memory decode after the PCI receipt.
+/// Bus Master stays off and DMA remains reserved.
+pub const QUERY_FLR_RESTORE_BARS: u64 = 10;
+/// Restore the original VT-d requester context after a proven detach.
+/// PCI Bus Master and DMA reuse remain disabled.
+pub const QUERY_FLR_VTD_REATTACH: u64 = 11;
+/// Grant one fresh firmware epoch to the same PD after full reset and VT-d proof.
+pub const QUERY_FRESH_EPOCH: u64 = 12;
+/// Read the current admitted firmware generation for distinct copy fences.
+/// A reset in progress has no active generation and returns an error.
+pub const QUERY_CURRENT_EPOCH: u64 = 13;
 pub const MAX_BOOT_FRAMEBUFFERS: usize = 64;
 
 /// What [`bars`] reports.
@@ -327,6 +345,56 @@ pub fn pcie_status(slot: u64) -> Result<PcieStatus, u64> {
         device_status: device_status.try_into().map_err(|_| IO)?,
         command: command.try_into().map_err(|_| IO)?,
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PostUnloadBar0 {
+    pub boot0: u32,
+    pub wpr2_hi: u32,
+    pub gsp_riscv_cpuctl: u32,
+    pub flush_low: u32,
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn post_unload_bar0(slot: u64) -> Result<PostUnloadBar0, u64> {
+    let [boot0, wpr2_hi, gsp_riscv_cpuctl, flush_low] = query(slot, QUERY_BAR0_POST_UNLOAD)?;
+    Ok(PostUnloadBar0 {
+        boot0: boot0.try_into().map_err(|_| crate::pci_command::IO)?,
+        wpr2_hi: wpr2_hi.try_into().map_err(|_| crate::pci_command::IO)?,
+        gsp_riscv_cpuctl: gsp_riscv_cpuctl.try_into().map_err(|_| crate::pci_command::IO)?,
+        flush_low: flush_low.try_into().map_err(|_| crate::pci_command::IO)?,
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn flr_begin(slot: u64) -> Result<[u64; 4], u64> {
+    query(slot, QUERY_FLR_BEGIN)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn flr_pci_after(slot: u64) -> Result<[u64; 4], u64> {
+    query(slot, QUERY_FLR_PCI_AFTER)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn flr_restore_bars(slot: u64) -> Result<[u64; 4], u64> {
+    query(slot, QUERY_FLR_RESTORE_BARS)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn flr_vtd_reattach(slot: u64) -> Result<[u64; 4], u64> {
+    query(slot, QUERY_FLR_VTD_REATTACH)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn fresh_epoch(slot: u64) -> Result<[u64; 4], u64> {
+    query(slot, QUERY_FRESH_EPOCH)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn current_epoch(slot: u64) -> Result<u64, u64> {
+    let [epoch, _, _, _] = query(slot, QUERY_CURRENT_EPOCH)?;
+    if epoch == 0 { Err(crate::pci_command::IO) } else { Ok(epoch) }
 }
 
 fn decode_console(bars: Bars, words: [u64; 4]) -> Result<(u64, Option<ConsoleGeometry>), u64> {

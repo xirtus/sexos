@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The opt-in C7B5 copy diagnostic keeps the entire BOOT DMA pool pinned.
 use sex_gpu_nv::{boot::{self, Report}, channel::HostCopyChannels, chip::Chip,
-    copy_dma::{Verification, COPY_BYTES}, copy_probe::{self, CoherentConfig},
+    copy_dma::{Verification, COPY_BYTES}, copy_probe::{self, CoherentConfig, Retired},
     fifo::CopyRoute, rm::{self, Session, StaticInfo}, Dma, Error, Mmio};
 use sex_pdx::{device, dma_lend::VtdFaultCounts, nvidia_gpu as n, serial_record as log};
 
@@ -64,6 +64,8 @@ const EPOCH_PASSES: u16 = 4;
 
 #[cfg(feature = "diagnostic-vram-roundtrip")]
 const VRAM_SEEDS: [u8; 2] = [0xb7, 0x48];
+#[cfg(feature = "diagnostic-copy-second-epoch")]
+const SECOND_EPOCH_SEEDS: [u8; 2] = [0x39, 0xe2];
 #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
 const IRQ_PASS: u16 = 0;
 #[cfg(all(feature = "diagnostic-ce2-irq-source", not(feature = "diagnostic-ce2-irq-masked-arm")))]
@@ -82,11 +84,17 @@ pub(super) enum BatchOutcome {
 
 pub(super) struct Sweep<'dma> {
     tail: Option<Dma<'dma>>,
+    fence_epoch: u16,
+    // Keep the VAS and all per-channel backing reachable after STOP/FREE.
+    // This is still not permission to free either before qualified teardown.
+    retired: [Option<Retired<'dma>>; EPOCH_PASSES as usize],
     host: HostCopyChannels,
     next: u16,
     baseline: Option<VtdFaultCounts>,
     #[cfg(feature = "diagnostic-vram-roundtrip")]
     vram: DisplayVram,
+    #[cfg(feature = "diagnostic-vram-roundtrip")]
+    registration: Option<RegisteredCopyVram>,
     #[cfg(feature = "diagnostic-vram-roundtrip")]
     framebuffer_disjoint: Option<bool>,
 }
@@ -95,16 +103,118 @@ impl<'dma> Sweep<'dma> {
     /// Construct once, before any channel allocations in the exclusive GPU epoch.
     pub(super) fn new(tail: Dma<'dma>) -> Self {
         Self {
-            tail: Some(tail), host: unsafe { HostCopyChannels::new() }, next: 0, baseline: None,
+            tail: Some(tail), fence_epoch: 0, retired: core::array::from_fn(|_| None),
+            host: unsafe { HostCopyChannels::new() }, next: 0, baseline: None,
             #[cfg(feature = "diagnostic-vram-roundtrip")]
             vram: DisplayVram::default(),
+            #[cfg(feature = "diagnostic-vram-roundtrip")]
+            registration: None,
             #[cfg(feature = "diagnostic-vram-roundtrip")]
             framebuffer_disjoint: None,
         }
     }
 
+    #[cfg(feature = "diagnostic-copy-second-epoch")]
+    pub(super) fn new_after_reset(tail: Dma<'dma>) -> Self {
+        let mut sweep = Self::new(tail);
+        sweep.fence_epoch = 1;
+        sweep
+    }
+
+    #[cfg(feature = "diagnostic-copy-elf-swap")]
+    pub(super) fn new_for_firmware_epoch(tail: Dma<'dma>, epoch: u64) -> Result<Self, Error> {
+        if !(1..=3).contains(&epoch) {
+            return Err(Error::Gsp("ELF swap copy requires firmware epoch 1..3"));
+        }
+        let mut sweep = Self::new(tail);
+        sweep.fence_epoch = (epoch - 1) as u16;
+        Ok(sweep)
+    }
+
     pub(super) fn can_run_batch(&self) -> bool {
         self.tail.is_some() && self.next + BATCH_PASSES <= EPOCH_PASSES
+    }
+
+    /// Consume the retired first-generation host owner after the kernel has
+    /// proven FLR, BAR0, VT-d detach/reattach and a new same-PD epoch token.
+    /// The unused DMA suffix is disjoint from every first-generation fence.
+    #[cfg(feature = "diagnostic-copy-second-epoch")]
+    pub(super) fn into_unused_tail_after_reset(mut self) -> Result<Dma<'dma>, Error> {
+        if self.next != 2 || self.retired[..2].iter().any(Option::is_none)
+            || self.registration.is_none()
+        { return Err(Error::Gsp("first copy epoch not fully retired")); }
+        self.tail.take().ok_or(Error::Gsp("missing unused DMA suffix after reset"))
+    }
+
+    /// One-shot cooperative VAS and class-0x82 RM teardown experiment after
+    /// both verified CE2 copies. Does not free host backing, unload GSP, reset
+    /// the GPU or grant a new epoch. An uncertain reply stops further requests.
+    #[cfg(feature = "diagnostic-copy-retire-vas")]
+    pub(super) fn request_retirement(
+        &mut self, session: &mut Session<'_, '_>, bar0: &mut Bar0, bars: n::Bars,
+    ) -> Result<(), Error> {
+        if self.next != 2 || self.retired[0].is_none() || self.retired[1].is_none()
+            || self.retired[2..].iter().any(Option::is_some)
+            || self.registration.is_none() || n::bars(n::SLOT) != Ok(bars)
+        {
+            return Err(Error::Gsp("copy retirement lacks exact two-pass ownership"));
+        }
+        for retired in self.retired[..2].iter().flatten() {
+            if !matches!(retired.channel_close.copy_object, rm::FreeReply::Object { .. })
+                || !matches!(retired.channel_close.channel, rm::FreeReply::Object { .. })
+            {
+                return Err(Error::Gsp("copy retirement lacks identified channel FREE receipts"));
+            }
+        }
+        let baseline = self.baseline.ok_or(Error::Gsp("copy retirement lacks VT-d baseline"))?;
+        if baseline.drained != 0 || baseline.page_zero_reads != 0 || baseline.unit_overflows != Some(0) {
+            return Err(Error::Gsp("copy retirement requires zero VT-d fault baseline"));
+        }
+        let mut clock = GuardClock(baseline, LABEL);
+        let check_pcie = |phase: &str| -> Result<(), Error> {
+            if n::bars(n::SLOT) != Ok(bars) {
+                return Err(Error::Gsp("copy retirement PCI BARs changed"));
+            }
+            let status = n::pcie_status(n::SLOT)
+                .map_err(|_| Error::Gsp("copy retirement PCIe status unavailable"))?;
+            log!("[nvidia.copy.retire] phase={} bus_master={} pending={}", phase,
+                status.bus_master_enabled() as u8, status.transaction_pending() as u8);
+            if status.command & sex_pdx::pci_command::MEMORY == 0
+                || !status.bus_master_enabled() || status.transaction_pending()
+            {
+                return Err(Error::Gsp("copy retirement PCIe state changed"));
+            }
+            Ok(())
+        };
+        check_events(session, bar0, &mut clock)?;
+        check_pcie("pre_vas")?;
+        for pass in 0..2 {
+            let retired = self.retired[pass].as_mut().unwrap();
+            // SAFETY: the sole diagnostic epoch has verified each private
+            // GPFIFO GET/PUT, both fences and bytes; STOP, CHRAM idle and both
+            // identified object FREE replies preceded a quiet event/PCI window.
+            // All DMA and VRAM backing remains pinned on every outcome.
+            let receipt = unsafe { retired.request_vas_teardown(session, bar0, &mut clock) }?;
+            log!("[nvidia.copy.retire] phase=vas pass={} handle={:#x} free={:?} pool=retained",
+                pass, receipt.vaspace, receipt.free);
+            let start = sex_pdx::get_ticks();
+            loop {
+                check_events(session, bar0, &mut clock)?;
+                if sex_pdx::get_ticks().wrapping_sub(start) >= QUIET_MS { break; }
+                clock.pause()?;
+            }
+            check_pcie("after_vas")?;
+        }
+        let registration = self.registration.as_mut().unwrap();
+        // SAFETY: both VAS teardowns had identified replies, each channel was
+        // closed and idle, no new work can enter this one-shot path, and the
+        // bounded post-VAS windows found no PCI or VT-d change.
+        let free = unsafe { registration.request_free_after_vas_retirement(session, bar0, &mut clock) }?;
+        check_events(session, bar0, &mut clock)?;
+        check_pcie("after_registration")?;
+        log!("[nvidia.copy.retire] phase=registration handle={:#x} free={:?} pool=retained",
+            memory_list::COPY_HANDLE, free);
+        Ok(())
     }
 
     pub(super) fn run_batch(
@@ -236,7 +346,7 @@ impl<'dma> Sweep<'dma> {
         };
 
         #[cfg(feature = "diagnostic-vram-roundtrip")]
-        let mut registration = {
+        {
             if route.index != 2 || route.runlist != 1 || self.next != 0
                 || n::bars(n::SLOT) != Ok(bars)
             {
@@ -248,7 +358,9 @@ impl<'dma> Sweep<'dma> {
                 return Err(Error::Gsp("masked CE2 arm requires exactly one fresh copy pass"));
             }
             #[cfg(feature = "diagnostic-ce2-irq-msi-repeat")]
-            if payloads != VRAM_SEEDS {
+            if payloads != VRAM_SEEDS
+                && !(cfg!(feature = "diagnostic-copy-second-epoch")
+                    && payloads == [0x39, 0xe2]) {
                 return Err(Error::Gsp("repeated CE2 MSI requires exactly two fresh copy passes"));
             }
             #[cfg(not(feature = "diagnostic-ce2-irq-masked-arm"))]
@@ -268,10 +380,12 @@ impl<'dma> Sweep<'dma> {
             // Nothing frees either after mapping, including preparation failure.
             let (registered, reply) =
                 unsafe { RegisteredCopyVram::register(session, bar0, &mut clock, reservation) }?;
+            // Retain the registration token even if a later event or copy
+            // phase fails. The DisplayVram owner holds the physical extent.
+            self.registration = Some(registered);
             check_events(session, bar0, &mut clock)?;
             log!("{} registered handle={:#x} reply={:?}", LABEL, memory_list::COPY_HANDLE, reply);
-            registered
-        };
+        }
 
         self.baseline = Some(baseline);
         for &payload_seed in payloads {
@@ -280,10 +394,14 @@ impl<'dma> Sweep<'dma> {
             let mut arm_attempted = false;
             #[cfg(feature = "diagnostic-ce2-irq-msi")]
             let mut msi_attempted = false;
+            #[cfg(feature = "diagnostic-vram-roundtrip")]
+            let page = self.registration.as_mut()
+                .ok_or(Error::Gsp("missing retained copy VRAM registration"))?
+                .reserve_page()?;
             let pass = run_pass(session, bar0, &mut clock, chip, &route, &mut self.host,
-                self.next, method_bytes, tail, payload_seed,
+                self.next, self.fence_epoch, method_bytes, tail, payload_seed,
                 #[cfg(feature = "diagnostic-vram-roundtrip")]
-                registration.reserve_page()?,
+                page,
                 #[cfg(feature = "diagnostic-ce2-irq-source")]
                 &irq_route,
                 #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
@@ -303,6 +421,12 @@ impl<'dma> Sweep<'dma> {
                 #[cfg(not(feature = "diagnostic-ce2-irq-group0-arm"))]
                 irq_route.quiesce_masked_once(bar0);
             }
+            // On success, retain the VAS token before any later IRQ or quiet
+            // check can fail. The BOOT pool remains pinned on every error.
+            let pass = pass.map(|(unused, retired)| {
+                self.retired[self.next as usize] = Some(retired);
+                unused
+            });
             #[cfg(feature = "diagnostic-ce2-irq-msi")]
             msi_close?;
             #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
@@ -324,7 +448,21 @@ impl<'dma> Sweep<'dma> {
                     }
                 }
             }
-            tail = pass?;
+            let unused = pass?;
+            let stop = sex_pdx::get_ticks();
+            loop {
+                check_events(session, bar0, &mut clock)?;
+                if sex_pdx::get_ticks().wrapping_sub(stop) >= QUIET_MS { break; }
+                clock.pause()?;
+            }
+            report_pcie("after_quiet");
+            #[cfg(feature = "diagnostic-vram-roundtrip")]
+            log!("{} pass_complete pass={} chid={} seed={:#x} bytes={}",
+                LABEL, self.next, self.next * 8, payload_seed,
+                if cfg!(feature = "diagnostic-vram-roundtrip-long") && self.next == 1 {
+                    sex_gpu_nv::copy_dma::MAX_COPY_BYTES
+                } else { COPY_BYTES });
+            tail = unused;
             self.next += 1;
             #[cfg(feature = "diagnostic-sysmem-sweep")]
             copy_status::pass_completed();
@@ -361,9 +499,34 @@ pub(super) fn run(
     }
 }
 
+/// Two fresh CE2 passes with data values distinct from the first generation.
+#[cfg(feature = "diagnostic-copy-second-epoch")]
+pub(super) fn run_second_epoch(
+    sweep: &mut Sweep<'_>, session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    report: &Report, chip: Chip, info: &StaticInfo,
+    vendor: u16, product: u16, bars: n::Bars, framebuffer_disjoint: Option<bool>,
+) -> Result<(), Error> {
+    sweep.framebuffer_disjoint = framebuffer_disjoint;
+    let start_bus = sweep.tail.as_ref().ok_or(Error::Gsp("missing second-epoch DMA suffix"))?.bus;
+    match sweep.run_payloads(session, bar0, report, chip, info, vendor, product, bars,
+        &SECOND_EPOCH_SEEDS, Some(2))? {
+        BatchOutcome::Complete => {
+            let end_bus = sweep.tail.as_ref().ok_or(Error::Gsp("missing post-copy DMA suffix"))?.bus;
+            if sweep.next != 2 || sweep.fence_epoch != 1
+                || sweep.retired[..2].iter().any(Option::is_none)
+                || sweep.registration.is_none() || start_bus >= end_bus
+            { return Err(Error::Gsp("second-epoch ownership receipt incomplete")); }
+            log!("[nvidia.fresh_epoch.copy.receipt] passes=2 seeds=[0x39,0xe2] bytes=[64,3968] verified_fences=[5,6,7,8] msi_deliveries=2 retired_channels=2 dma_start={:#x} dma_end={:#x} disjoint_suffix=1",
+                start_bus, end_bus);
+            Ok(())
+        }
+        BatchOutcome::UnsupportedEngine => Err(Error::Gsp("second-epoch CE2 unavailable")),
+    }
+}
+
 fn run_pass<'dma>(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
-    chip: Chip, route: &CopyRoute, host: &mut HostCopyChannels, ordinal: u16, method_bytes: u32,
+    chip: Chip, route: &CopyRoute, host: &mut HostCopyChannels, ordinal: u16, fence_epoch: u16, method_bytes: u32,
     tail: Dma<'dma>, seed: u8,
     #[cfg(feature = "diagnostic-vram-roundtrip")] page: RegisteredCopyPage,
     #[cfg(feature = "diagnostic-ce2-irq-source")]
@@ -372,7 +535,7 @@ fn run_pass<'dma>(
     arm_attempted: &mut bool,
     #[cfg(feature = "diagnostic-ce2-irq-msi")]
     msi_attempted: &mut bool,
-) -> Result<Dma<'dma>, Error> {
+) -> Result<(Dma<'dma>, Retired<'dma>), Error> {
     #[cfg(feature = "diagnostic-ce2-irq-group0-arm")]
     let mut group0_baseline = None;
     #[cfg(feature = "diagnostic-sysmem-sweep")]
@@ -422,7 +585,7 @@ fn run_pass<'dma>(
     #[cfg(feature = "diagnostic-ce2-irq-msi-repeat")]
     {
         // Each pass owns a fresh zeroed fence page and a distinct payload pair.
-        let (copy, terminal) = copy_probe::diagnostic_fence_tokens(ordinal)
+        let (copy, terminal) = copy_probe::diagnostic_fence_tokens(fence_epoch, ordinal)
             .ok_or(Error::Gsp("CE2 MSI pass exceeds fence sequence"))?;
         prepared.set_fence_tokens(copy, terminal)?;
         log!("[nvidia.irq.ce2_repeat] phase=fence_tokens pass={} copy={:#x} terminal={:#x}",
@@ -665,7 +828,7 @@ fn run_pass<'dma>(
         }
     }
     let (copy_fence_token, terminal_fence_token) = if cfg!(feature = "diagnostic-ce2-irq-msi-repeat") {
-        copy_probe::diagnostic_fence_tokens(ordinal)
+        copy_probe::diagnostic_fence_tokens(fence_epoch, ordinal)
             .ok_or(Error::Gsp("CE2 MSI pass exceeds fence sequence"))?
     } else { (copy_probe::FENCE_TOKEN, copy_probe::TERMINAL_FENCE_TOKEN) };
     log!("{} fence gp_get=1 gp_put=1 value={:#x} bytes={} guards=verified",
@@ -696,18 +859,9 @@ fn run_pass<'dma>(
     log!("{} stop cmd=0xa06f0112 b_immediate=0 ack=ok copy_free={:?} channel_free={:?}",
         LABEL, object(retired.channel_close.copy_object), object(retired.channel_close.channel));
 
-    // The STOP/FREE receipt is not proof of a drained PCIe fabric. Leave
-    // VAS, USERD, PDB and all DMA memory held even on success.
-    let stop = sex_pdx::get_ticks();
-    loop {
-        check_events(session, bar0, clock)?;
-        if sex_pdx::get_ticks().wrapping_sub(stop) >= QUIET_MS { break; }
-        clock.pause()?;
-    }
-    report_pcie("after_quiet");
-    #[cfg(feature = "diagnostic-vram-roundtrip")]
-    log!("{} pass_complete pass={} chid={} seed={:#x} bytes={}", LABEL, ordinal, chid, seed, bytes);
-    Ok(unused)
+    // The caller installs this token into the generation owner before any
+    // later quiet or IRQ check. STOP/FREE alone does not prove PCI drain.
+    Ok((unused, retired))
 }
 
 fn report_pcie(phase: &str) {
