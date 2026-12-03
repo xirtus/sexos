@@ -262,6 +262,7 @@ pub enum LeaseError {
     AlreadyConsumed,
     Revoked,
     Expired,
+    SessionLocked,
 }
 
 /// Declarative zero-trust capability profile for one application.
@@ -582,6 +583,33 @@ impl ProfileRegistry {
 
     pub fn lease_count(&self) -> usize {
         self.leases.len()
+    }
+
+    /// Inspect all tracked device leases (active and historical).
+    pub fn leases(&self) -> &[DeviceLease] {
+        &self.leases
+    }
+
+    /// Count currently active (unrevoked, unconsumed, unexpired) device leases at `now_secs`.
+    pub fn active_lease_count(&self, now_secs: u64) -> usize {
+        self.leases.iter().filter(|l| l.is_active(now_secs)).count()
+    }
+
+    /// Immediately revoke all active leases whose `device` is in `devices` at `now_secs`.
+    /// Returns the list of newly revoked leases for audit logging.
+    pub fn revoke_active_leases_for_devices(
+        &mut self,
+        devices: &[DeviceKind],
+        now_secs: u64,
+    ) -> Vec<DeviceLease> {
+        let mut revoked = Vec::new();
+        for lease in &mut self.leases {
+            if lease.is_active(now_secs) && devices.contains(&lease.device) {
+                lease.revoked = true;
+                revoked.push(*lease);
+            }
+        }
+        revoked
     }
 }
 

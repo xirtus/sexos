@@ -11,6 +11,7 @@ extern crate alloc;
 pub mod app_profiles;
 pub mod audit_ring;
 pub mod diary_codec;
+pub mod live_enforcer;
 pub mod protocol;
 pub mod schedule;
 pub mod service;
@@ -28,6 +29,9 @@ pub use audit_ring::{
 pub use diary_codec::{
     decode_jsonl, decode_jsonl_batch, encode_jsonl, encode_jsonl_batch, format_human_line,
     DiaryCodecError,
+};
+pub use live_enforcer::{
+    CollarEnforcer, SecurityPostureSummary, AUDIT_RING_CAPACITY, LOCK_REVOKED_DEVICES,
 };
 pub use protocol::{
     decode_reply, encode_reply, ConsentCard, ConsentDecision, ConsentRequestId, ConsentStatus,

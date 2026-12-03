@@ -7,16 +7,11 @@
 #![no_main]
 extern crate alloc;
 
-#[allow(dead_code)]
-mod app_profiles;
-#[allow(dead_code)]
-mod audit_ring;
-
 use collar::{
-    encode_reply, CollarService, ConsentDecision, ConsentRequestId, ConsentStatus, DenyReason,
-    MemoryDiary, ReplyStatus, OP_COLLAR_CHECK, OP_COLLAR_CONSENT_DECIDE, OP_COLLAR_CONSENT_POLL,
-    OP_COLLAR_DIARY_COUNT, OP_COLLAR_RELOAD_RULES, OP_COLLAR_REQUEST, OP_COLLAR_REVOKE,
-    OP_COLLAR_SESSION_LOCK, OP_COLLAR_SESSION_UNLOCK, SILK_SHELL_PD,
+    encode_reply, CollarEnforcer, CollarService, ConsentDecision, ConsentRequestId, ConsentStatus,
+    DenyReason, MemoryDiary, ReplyStatus, OP_COLLAR_CHECK, OP_COLLAR_CONSENT_DECIDE,
+    OP_COLLAR_CONSENT_POLL, OP_COLLAR_DIARY_COUNT, OP_COLLAR_RELOAD_RULES, OP_COLLAR_REQUEST,
+    OP_COLLAR_REVOKE, OP_COLLAR_SESSION_LOCK, OP_COLLAR_SESSION_UNLOCK, SILK_SHELL_PD,
 };
 use sex_collar::Right;
 use sex_pdx::{pdx_listen_raw, pdx_reply, serial_record, sys_yield};
@@ -25,6 +20,7 @@ const HEAP_BYTES: usize = 64 * 1024;
 #[repr(align(4096))]
 struct HeapBytes(#[allow(dead_code)] [u8; HEAP_BYTES]);
 static mut HEAP: HeapBytes = HeapBytes([0; HEAP_BYTES]);
+static mut ENFORCER: CollarEnforcer = CollarEnforcer::new();
 
 #[global_allocator]
 static ALLOCATOR: linked_list_allocator::LockedHeap = linked_list_allocator::LockedHeap::empty();
@@ -46,7 +42,14 @@ pub extern "C" fn _start() -> ! {
     }
     serial_record!("[collar.init.start]");
     let mut service = CollarService::new(MemoryDiary::with_limit(512));
-    serial_record!("[collar.ready] rules=0");
+    // Single-threaded Ring-3 server: take exclusive handle to the static enforcer
+    // so the 256-entry audit ring lives in BSS rather than on the Ring-3 stack.
+    let enforcer = unsafe { &mut *core::ptr::addr_of_mut!(ENFORCER) };
+    let posture = enforcer.posture_summary(0);
+    serial_record!(
+        "[collar.ready] rules=0 audit_chain_ok={}",
+        posture.audit_chain_intact
+    );
 
     loop {
         let msg = pdx_listen_raw(0);
@@ -58,6 +61,7 @@ pub extern "C" fn _start() -> ! {
                 sex_pdx::app_lifecycle::ExitNotice::decode(msg.type_id, msg.caller_pd as u64, args)
             {
                 let revoked = service.revoke_pd(notice.target_pd, now);
+                let _ = enforcer.prune_profile(notice.target_pd, now);
                 serial_record!(
                     "[collar.app.cleanup] target={} revoked={}",
                     notice.target_pd,
@@ -214,9 +218,14 @@ pub extern "C" fn _start() -> ! {
                     })
                 } else {
                     let revoked = service.on_session_lock(now);
-                    serial_record!("[collar.session.lock] revoked={}", revoked);
+                    let leases_revoked = enforcer.revoke_on_lock(now);
+                    serial_record!(
+                        "[collar.session.lock] revoked={} leases_revoked={}",
+                        revoked,
+                        leases_revoked
+                    );
                     encode_reply(ReplyStatus::Ok {
-                        count: revoked as u64,
+                        count: (revoked + leases_revoked) as u64,
                     })
                 }
             }
@@ -227,6 +236,7 @@ pub extern "C" fn _start() -> ! {
                     })
                 } else {
                     service.on_session_unlock(now);
+                    enforcer.on_unlock();
                     serial_record!("[collar.session.unlock]");
                     encode_reply(ReplyStatus::Ok { count: 1 })
                 }
