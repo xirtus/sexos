@@ -1,0 +1,8 @@
+<MPD type="static" mediaPresentationDuration="PT1H30M0S">
+  <Period id="0">
+    <AdaptationSet mimeType="video/mp4">
+      <Representation id="1080p" bandwidth="6000000" width="1920" height="1080" codecs="avc1.640028"/>
+      <Representation id="720p" bandwidth="2500000" width="1280" height="720" codecs="avc1.64001f"/>
+    </AdaptationSet>
+  </Period>
+</MPD>
