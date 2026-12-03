@@ -1,0 +1,61 @@
+[nvidia.fb_flush] phase=init_done low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.iommu] phase=init_done did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.gr.preflight] phase=class_list c56f=1 c797=1 count=58
+[nvidia.gr.preflight] phase=vtd domain=7 drained=0 zero=0 overflow=Some(0)
+[nvidia.gr.preflight] phase=route index=0 descriptor=0xd334df00 runlist=0 base=0xc00000 channels=2048 chram=0xc20000 pbdma=[Some(262144), Some(264192)]
+[nvidia.gr.preflight] phase=context_info engine=0 entries=9 total_bytes=11780608
+[nvidia.gr.preflight] phase=capability context=unpromoted object=unallocated fence=unmapped
+[nvidia.gr.golden] phase=reserve kgr_bytes=13598720 host_base=0x2080000 host_bytes=0x1f0860000
+[nvidia.gr.golden] phase=buffer id=0 phys=0x2080000 bytes=1310720 alignment=65536
+[nvidia.gr.golden] phase=buffer id=2 phys=0x21c0000 bytes=20480 alignment=4096
+[nvidia.gr.golden] phase=buffer id=3 phys=0x21c5000 bytes=12288 alignment=4096
+[nvidia.gr.golden] phase=buffer id=4 phys=0x21d0000 bytes=131072 alignment=65536
+[nvidia.gr.golden] phase=buffer id=5 phys=0x3000000 bytes=10485760 alignment=16777216
+[nvidia.gr.golden] phase=buffer id=6 phys=0x21f0000 bytes=524288 alignment=65536
+[nvidia.gr.golden] phase=buffer id=9 phys=0x2270000 bytes=65536 alignment=65536
+[nvidia.gr.golden] phase=buffer id=10 phys=0x2280000 bytes=524288 alignment=65536
+[nvidia.gr.golden] phase=buffer id=11 phys=0x2300000 bytes=524288 alignment=65536
+[nvidia.gr.golden] phase=pramin_zero verified=1
+[nvidia.gr.golden] phase=vas attached=1 root=0x525ea000
+[nvidia.gr.golden] phase=channel_reply bytes=392 expected=392 status=Some(0) params=Some(360) changes=2 captured=2
+[nvidia.gr.golden] phase=channel_reply_diff offset=0x84 request=0x0 reply=0x1
+[nvidia.gr.golden] phase=channel_reply_diff offset=0xf0 request=0x0 reply=0xc9f00000
+[nvidia.gr.golden] phase=channel allocated=1 handle=0xf1f00000 submission=none
+[nvidia.gr.golden] phase=promotion_target client=0xc1d00001 subdevice=0x5d1d0000 channel=0xf1f00000
+[nvidia.gr.golden] phase=promotion_request bytes=560 rows=35 control=0x2080012b
+[nvidia.gr.golden] phase=promotion_request_row offset=0x00 data=[01, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 01, 00, d0, c1]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x10 data=[00, 00, f0, f1, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x20 data=[00, 00, 00, 00, 00, 00, 00, 00, 09, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x30 data=[00, 00, 08, 02, 00, 00, 00, 00, 00, 00, 00, 02, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x40 data=[00, 30, 13, 00, 00, 00, 00, 00, 04, 00, 00, 00, 00, 00, 01, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x50 data=[00, 00, 1c, 02, 00, 00, 00, 00, 00, 00, 14, 02, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x60 data=[00, 50, 00, 00, 00, 00, 00, 00, 04, 00, 00, 00, 02, 00, 01, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x70 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 50, 14, 02, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x80 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 03, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x90 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 15, 02, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0xa0 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 04, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0xb0 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 03, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0xc0 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 05, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0xd0 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, a0, 03, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0xe0 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 06, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0xf0 data=[00, 00, 27, 02, 00, 00, 00, 00, 00, 00, a8, 03, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x100 data=[00, 00, 01, 00, 00, 00, 00, 00, 04, 00, 00, 00, 09, 00, 01, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x110 data=[00, 00, 28, 02, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x120 data=[00, 00, 08, 00, 00, 00, 00, 00, 04, 00, 00, 00, 0a, 00, 01, 01]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x130 data=[00, 00, 30, 02, 00, 00, 00, 00, 00, 00, a9, 03, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x140 data=[00, 00, 08, 00, 00, 00, 00, 00, 04, 00, 00, 00, 0b, 00, 01, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x150 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x160 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x170 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x180 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x190 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x1a0 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x1b0 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x1c0 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x1d0 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x1e0 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x1f0 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x200 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x210 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] phase=promotion_request_row offset=0x220 data=[00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00, 00]
+[nvidia.gr.golden] stopped reason=Rm { what: 545259819, status: 31 } backing=retained submission=none
