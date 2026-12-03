@@ -1,0 +1,6 @@
+SEXWEB-SESSION 1
+ACTIVE	999
+NEXT_IDS	1	1
+GROUP	1	gray	0	Grey\rName\
+TAB	1	42	0	https://dangling.example/	Dangling Group Ref
+CLOSED	2	0	99	-5	https://closed.example/	Closed With Missing Group

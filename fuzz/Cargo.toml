@@ -356,4 +356,10 @@ path = "fuzz_targets/fuzz_bookmarks_color.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_session_subtitles"
+path = "fuzz_targets/fuzz_session_subtitles.rs"
+test = false
+doc = false
+
 
