@@ -477,11 +477,36 @@ impl App {
         if text.is_empty() || self.busy() { return; }
         let id = match self.current { Some(id) => id, None => self.new_chat() };
         self.composer.clear();
+        let prompt_text = if let Some(cmd) = parse_slash_command(&text) {
+            let exported_md = self.entry(id).map(|e| export_chat_markdown(&e.chat));
+            match dispatch_slash_command(&cmd, exported_md.as_deref()) {
+                SlashAction::ClearChat => {
+                    if let Some(e) = self.entry(id) {
+                        e.chat.messages.clear();
+                        e.unsaved = true;
+                        e.touched = platform::now();
+                        e.keep();
+                    }
+                    self.status = "Cleared conversation history.".into();
+                    return;
+                }
+                SlashAction::ExportMarkdown { filename, markdown } => {
+                    match std::fs::write(&filename, &markdown) {
+                        Ok(()) => self.status = format!("Exported chat to {filename} ({} bytes).", markdown.len()),
+                        Err(err) => self.status = format!("Couldn't export to {filename}: {err}"),
+                    }
+                    return;
+                }
+                SlashAction::Prompt(expanded) => expanded,
+            }
+        } else {
+            text
+        };
         let e = self.entry(id).unwrap();
-        let mut m = Message::new(Role::User, &text);
+        let mut m = Message::new(Role::User, &prompt_text);
         m.at = platform::now();
         e.chat.messages.push(m);
-        self.checkpoints.entry(id).or_default().begin(&text, platform::now());
+        self.checkpoints.entry(id).or_default().begin(&prompt_text, platform::now());
         let e = self.entry(id).unwrap();
         e.unsaved = true;
         e.touched = platform::now();
@@ -2140,6 +2165,176 @@ fn server_url(typed: &str) -> String {
 /// A tool server's token (Kaleidoscope's comes from pairing).
 fn mcp_key(s: &store::McpServer) -> String { s.key.clone() }
 
+// ---------------------------------------------------------------------------
+// Structured slash-command parser, autocomplete hints & dispatcher
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlashKind {
+    Explain,
+    Fix,
+    Summarize,
+    Run,
+    Clear,
+    Export,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlashSpec {
+    pub kind: SlashKind,
+    pub name: &'static str,
+    pub usage: &'static str,
+    pub description: &'static str,
+}
+
+pub const SLASH_COMMANDS: [SlashSpec; 6] = [
+    SlashSpec {
+        kind: SlashKind::Explain,
+        name: "/explain",
+        usage: "/explain <code or topic>",
+        description: "Explain code, errors, or concepts step by step",
+    },
+    SlashSpec {
+        kind: SlashKind::Fix,
+        name: "/fix",
+        usage: "/fix <code or bug>",
+        description: "Diagnose and propose a targeted fix",
+    },
+    SlashSpec {
+        kind: SlashKind::Summarize,
+        name: "/summarize",
+        usage: "/summarize [text]",
+        description: "Summarize the provided text or recent messages",
+    },
+    SlashSpec {
+        kind: SlashKind::Run,
+        name: "/run",
+        usage: "/run <command>",
+        description: "Run a Spindle/Qlue command with consent and report output",
+    },
+    SlashSpec {
+        kind: SlashKind::Clear,
+        name: "/clear",
+        usage: "/clear",
+        description: "Clear the current conversation history",
+    },
+    SlashSpec {
+        kind: SlashKind::Export,
+        name: "/export",
+        usage: "/export [file.md]",
+        description: "Export the current conversation as Markdown",
+    },
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlashCommand {
+    pub kind: SlashKind,
+    pub args: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SlashAction {
+    Prompt(String),
+    ClearChat,
+    ExportMarkdown { filename: String, markdown: String },
+}
+
+/// Parses a structured slash command if `input` starts with a known `/command`.
+pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
+    let trimmed = input.trim();
+    if !trimmed.starts_with('/') {
+        return None;
+    }
+    let (head, rest) = match trimmed.find(char::is_whitespace) {
+        Some(i) => (&trimmed[..i], trimmed[i..].trim()),
+        None => (trimmed, ""),
+    };
+    let spec = SLASH_COMMANDS
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case(head))?;
+    Some(SlashCommand {
+        kind: spec.kind,
+        args: rest.to_string(),
+    })
+}
+
+/// Returns slash-command autocomplete hints for the current composer text.
+/// Active only when the composer starts with `/` and has no whitespace yet.
+pub fn slash_autocomplete(composer: &str) -> Vec<&'static SlashSpec> {
+    let trimmed = composer.trim_start();
+    if !trimmed.starts_with('/') || trimmed.contains(char::is_whitespace) {
+        return Vec::new();
+    }
+    let needle = trimmed.to_ascii_lowercase();
+    SLASH_COMMANDS
+        .iter()
+        .filter(|s| s.name.starts_with(&needle))
+        .collect()
+}
+
+/// Formats a Vegavis `Chat` as a portable Markdown transcript.
+pub fn export_chat_markdown(chat: &Chat) -> String {
+    let mut out = String::new();
+    let title = if chat.title.is_empty() { "Vegavis Conversation" } else { &chat.title };
+    out.push_str(&format!("# {title}\n\n"));
+    for m in &chat.messages {
+        let speaker = match m.role {
+            Role::User => "User",
+            Role::Assistant => "Vegavis",
+            Role::System => "System",
+            Role::Tool => "Tool",
+        };
+        out.push_str(&format!("## {speaker}\n\n{}\n\n", m.content.trim()));
+    }
+    out
+}
+
+/// Dispatches a parsed slash command into a concrete Vegavis action.
+pub fn dispatch_slash_command(cmd: &SlashCommand, chat_markdown: Option<&str>) -> SlashAction {
+    match cmd.kind {
+        SlashKind::Explain => {
+            if cmd.args.is_empty() {
+                SlashAction::Prompt("Explain the previous response clearly and concisely.".into())
+            } else {
+                SlashAction::Prompt(format!("Explain the following clearly and concisely:\n\n{}", cmd.args))
+            }
+        }
+        SlashKind::Fix => {
+            if cmd.args.is_empty() {
+                SlashAction::Prompt("Find and fix any issues in the code above.".into())
+            } else {
+                SlashAction::Prompt(format!("Identify and fix any bugs or issues in the following:\n\n{}", cmd.args))
+            }
+        }
+        SlashKind::Summarize => {
+            if cmd.args.is_empty() {
+                SlashAction::Prompt("Summarize this conversation into concise bullet points.".into())
+            } else {
+                SlashAction::Prompt(format!("Summarize the key points concisely:\n\n{}", cmd.args))
+            }
+        }
+        SlashKind::Run => {
+            if cmd.args.is_empty() {
+                SlashAction::Prompt("Tell me what command you would like me to run.".into())
+            } else {
+                SlashAction::Prompt(format!("Run the following command using the shell tool and report the result:\n\n```sh\n{}\n```", cmd.args))
+            }
+        }
+        SlashKind::Clear => SlashAction::ClearChat,
+        SlashKind::Export => {
+            let filename = if cmd.args.is_empty() {
+                "vegavis-export.md".into()
+            } else if cmd.args.ends_with(".md") {
+                cmd.args.clone()
+            } else {
+                format!("{}.md", cmd.args)
+            };
+            let markdown = chat_markdown.unwrap_or("# Vegavis Conversation\n").to_string();
+            SlashAction::ExportMarkdown { filename, markdown }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2155,5 +2350,50 @@ mod tests {
         assert_eq!(super::server_url(" 192.168.1.177:11434 "), "http://192.168.1.177:11434/v1");
         assert_eq!(super::server_url("https://api.example.com/v1/"), "https://api.example.com/v1");
         assert_eq!(super::server_url("mac.local:1234/api/v1"), "http://mac.local:1234/api/v1");
+    }
+
+    #[test]
+    fn slash_command_parser_autocomplete_and_dispatcher() {
+        use super::{dispatch_slash_command, parse_slash_command, slash_autocomplete, SlashAction, SlashKind};
+
+        assert_eq!(slash_autocomplete("/").len(), 6);
+        let ex: Vec<&str> = slash_autocomplete("/ex").into_iter().map(|s| s.name).collect();
+        assert_eq!(ex, vec!["/explain", "/export"]);
+        assert!(slash_autocomplete("/explain something").is_empty());
+        assert!(slash_autocomplete("hello").is_empty());
+
+        let c = parse_slash_command("/explain fn foo() {}").unwrap();
+        assert_eq!(c.kind, SlashKind::Explain);
+        assert_eq!(c.args, "fn foo() {}");
+        match dispatch_slash_command(&c, None) {
+            SlashAction::Prompt(p) => assert!(p.contains("Explain") && p.contains("fn foo() {}")),
+            other => panic!("expected Prompt, got {:?}", other),
+        }
+
+        let fix = parse_slash_command("/FIX off-by-one").unwrap();
+        assert_eq!(fix.kind, SlashKind::Fix);
+        assert!(matches!(dispatch_slash_command(&fix, None), SlashAction::Prompt(p) if p.contains("off-by-one")));
+
+        let sum = parse_slash_command("/summarize").unwrap();
+        assert_eq!(sum.kind, SlashKind::Summarize);
+        assert!(matches!(dispatch_slash_command(&sum, None), SlashAction::Prompt(p) if p.contains("Summarize")));
+
+        let run = parse_slash_command("/run ls -la").unwrap();
+        assert_eq!(run.kind, SlashKind::Run);
+        assert!(matches!(dispatch_slash_command(&run, None), SlashAction::Prompt(p) if p.contains("ls -la")));
+
+        let clr = parse_slash_command("/clear").unwrap();
+        assert_eq!(dispatch_slash_command(&clr, None), SlashAction::ClearChat);
+
+        let exp = parse_slash_command("/export notes").unwrap();
+        assert_eq!(
+            dispatch_slash_command(&exp, Some("# Chat\n")),
+            SlashAction::ExportMarkdown {
+                filename: "notes.md".into(),
+                markdown: "# Chat\n".into(),
+            }
+        );
+
+        assert!(parse_slash_command("/unknown cmd").is_none());
     }
 }
