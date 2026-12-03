@@ -82,6 +82,7 @@ pub mod ipc;
 #[cfg(target_arch = "x86_64")]
 pub mod ipc_ring;
 pub mod ipc_v2;
+pub mod zc_ring;
 #[cfg(target_arch = "x86_64")]
 pub mod gdt;
 #[cfg(target_arch = "x86_64")]
