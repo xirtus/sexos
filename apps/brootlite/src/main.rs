@@ -23,6 +23,7 @@ mod poster_cache;
 mod provider;
 mod stremio;
 mod swarm;
+mod watchlist;
 
 use alloc::format;
 use alloc::string::{String, ToString};
