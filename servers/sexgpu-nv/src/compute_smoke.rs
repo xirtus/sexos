@@ -5,7 +5,7 @@
 use sex_gpu_nv::{boot::Report, channel::HostCopyChannels, chip::Chip,
     compute_channel::GrChannel, compute_probe::Windows,
     copy_vm::{self, Mapping}, external_vas::ExternalVas,
-    fifo::GrRoute, pte::{Access, Aperture}, rm::{self, Session, StaticInfo},
+    fifo::GrRoute, gr_context, pte::{Access, Aperture}, rm::{self, Session, StaticInfo},
     tlb, Clock, Dma, Error, Mmio};
 use sex_pdx::serial_record as log;
 
@@ -62,6 +62,9 @@ fn admit(session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report,
         info.internal_client, info.internal_subdevice)?;
     let context_bytes = context_info.len();
     if context_bytes != 1600 { return Err(Error::Gsp("short R535 GR context inventory")); }
+    let requirements = gr_context::parse(context_info, route.index as u8)?;
+    log!("{} context=required total_bytes={} gr={} buffers={}", LABEL,
+        requirements.total_bytes, requirements.engine, gr_context::CONTEXT_COUNT);
     check_events(session, bar0, &mut clock)?;
     // A nonzero CHRAM state vetoes our one private fixed channel ID. The
     // reservation is held for this entire GPU epoch, even on RM failure.
