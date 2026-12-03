@@ -124,13 +124,20 @@ impl ScanoutPlan {
         } else {
             (&self.owner_update, &[], &self.core_update)
         };
-        let owner_update = owner.len() * METHOD_BYTES;
+        // C67D PUT accepts complete 16-byte DMA blocks. The x17 read back
+        // PUT=12 after writing 14 and fetched only the first six packets;
+        // the UPDATE packet was left behind. NVC67D_DMA_DATA_NOP is zero.
+        let align_put = |bytes: usize| (bytes + 15) & !15;
+        let owner_bytes = owner.len() * METHOD_BYTES;
+        let owner_update = align_put(owner_bytes);
         let route_end = owner_update + route.len() * METHOD_BYTES;
         let core_setup = route_end + self.core_setup.len() * METHOD_BYTES;
         let window_setup = self.window_setup.len() * METHOD_BYTES;
         let window_armed = window_setup + arm_window.len() * METHOD_BYTES;
-        let core_update = core_setup + update_core.len() * METHOD_BYTES;
-        let window_update = window_armed + self.window_update.len() * METHOD_BYTES;
+        let core_data_end = core_setup + update_core.len() * METHOD_BYTES;
+        let window_data_end = window_armed + self.window_update.len() * METHOD_BYTES;
+        let core_update = align_put(core_data_end);
+        let window_update = align_put(window_data_end);
         for (need, have) in [(core_update, core.len()), (window_update, window.len())] {
             if have < need { return Err(Error::BufferTooSmall { need, have }); }
         }
@@ -142,12 +149,15 @@ impl ScanoutPlan {
             }
         };
         write(core, owner);
+        core[owner_bytes..owner_update].fill(0);
         write(&mut core[owner_update..], route);
         write(&mut core[route_end..], &self.core_setup);
         write(&mut core[core_setup..], update_core);
+        core[core_data_end..core_update].fill(0);
         write(window, &self.window_setup);
         write(&mut window[window_setup..], arm_window);
         write(&mut window[window_armed..], &self.window_update);
+        window[window_data_end..window_update].fill(0);
         Ok(ScanoutPuts { owner_update: (owner_update / 4) as u32, window_update: (window_update / 4) as u32,
                          core_update: (core_update / 4) as u32 })
     }

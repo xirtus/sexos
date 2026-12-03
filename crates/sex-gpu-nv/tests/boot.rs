@@ -1624,14 +1624,15 @@ fn queries_display_common_over_the_rm_queues() {
         assert_eq!(core_page, [0xa5; 256]);
         assert_eq!(window_page, [0xa5; 256]);
         let puts = plan.encode(&mut core_page, &mut window_page).unwrap();
-        assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (8, 40, 38));
+        assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (8, 40, 40));
         let bytes = |methods: &[Method]| words(methods).into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
         assert_eq!(&core_page[..32], bytes(&plan.owner_update));
         assert_eq!(&core_page[32..128], bytes(&plan.core_setup));
         assert_eq!(&core_page[128..152], bytes(&plan.core_update));
         assert_eq!(&window_page[..136], bytes(&plan.window_setup));
         assert_eq!(&window_page[136..160], bytes(&plan.window_update));
-        assert_eq!(&core_page[152..], &[0xa5; 104]);
+        assert_eq!(&core_page[152..160], &[0; 8]);
+        assert_eq!(&core_page[160..], &[0xa5; 96]);
         for invalid in [LinearImage { context: 0, ..image }, LinearImage { offset: 1, ..image },
                 LinearImage { offset: 1 << 40, ..image }, LinearImage { offset: (1 << 40) - 256, ..image }, LinearImage { allocation_bytes: 256, ..image },
                 LinearImage { pitch_bytes: 7681, ..image }, LinearImage { pitch_bytes: 8192 * 64, ..image }] {
@@ -2725,7 +2726,7 @@ fn opens_display_root_and_channels_and_retains_partial_failure() {
                 sim.regs.insert(0x692004, 1);
                 assert_eq!(channels.stage_scanout(sim, &plan), Err(Error::Gsp("display DMA channel has nonzero PUT or GET")));
                 sim.regs.insert(0x692004, 0);
-                assert_eq!(channels.stage_scanout(sim, &plan).unwrap().core_update, 38);
+                assert_eq!(channels.stage_scanout(sim, &plan).unwrap().core_update, 40);
                 assert_eq!(channels.stage(), ChannelStage::Staged);
                 assert!(channels.stage_scanout(sim, &plan).is_err());
             }
@@ -2863,7 +2864,7 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                                    Err(Error::Gsp("HDMI route has a different scanout mode")));
                     }
                     let puts = plan.encode_hdmi(&mut core, &mut window, &route).unwrap();
-                    assert_eq!((puts.owner_update, puts.core_update), (8, 42));
+                    assert_eq!((puts.owner_update, puts.core_update), (8, 44));
                     assert_eq!((r32(&core, 32), r32(&core, 36)), (0x42420, 8));
                     assert_eq!((r32(&core, 40), r32(&core, 44)), (0x40320, 0x202));
                     let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
@@ -2871,7 +2872,9 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     unsafe { channels.open(&mut session, sim, time, &info) }.unwrap();
                     assert!(channels.stage_notified_hdmi(sim, &plan, &route, 0).is_err());
                     let notified = plan.encode_notified_hdmi(&mut core, &mut window, &route, 0x123).unwrap();
-                    assert_eq!((notified.owner_update, notified.window_update, notified.core_update), (14, 44, 52));
+                    assert_eq!((notified.owner_update, notified.window_update, notified.core_update), (16, 44, 56));
+                    assert_eq!(&core[56..64], &[0; 8]);
+                    assert_eq!(&core[216..224], &[0; 8]);
                     if fallback {
                         // Linux DRM CTA VIC 4 timing packed by Nouveau's headc57d_mode.
                         let expected = [
@@ -2881,13 +2884,13 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                             0x42430, 0x1114, 0x4244c, 0x02d00500, 0x42458, 0x02d00500,
                             0x42404, 0xfc000040,
                         ];
-                        assert_eq!(expected, std::array::from_fn(|i| r32(&core, 72 + 4 * i)));
+                        assert_eq!(expected, std::array::from_fn(|i| r32(&core, 80 + 4 * i)));
                         assert_eq!((r32(&window, 8), r32(&window, 12)), (0x40224, 0x02d00500));
                         assert_eq!((r32(&window, 32), r32(&window, 36)), (0x40230, 80));
                     }
                     assert_eq!((r32(&core, 0), r32(&core, 4)), (0x40208, 0x123));
                     assert_eq!((r32(&core, 32), r32(&core, 36)), (0x4021c, 0));
-                    assert_eq!((r32(&core, 184), r32(&core, 188)), (0x4021c, 4));
+                    assert_eq!((r32(&core, 192), r32(&core, 196)), (0x4021c, 4));
                     assert_eq!((r32(&window, 136), r32(&window, 140)), (0x4021c, 0x123));
                     assert_eq!((r32(&window, 144), r32(&window, 148)), (0x40220, 0xe0));
                     assert_eq!(channels.stage_notified_hdmi(sim, &plan, &route, 0x123), Ok(notified));
@@ -2898,13 +2901,13 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     if fail == 0 {
                         let completed = result.unwrap();
                         assert_eq!(channels.stage(), ChannelStage::Completed);
-                        assert_eq!(commit.writes, [(0x680000, 14), (0x692000, 44), (0x680000, 52)]);
+                        assert_eq!(commit.writes, [(0x680000, 16), (0x692000, 44), (0x680000, 56)]);
                         unsafe { completed.send_avi(&mut session, &mut commit, time, false, false) }.unwrap();
                         assert_eq!(commit.sim.lifecycle.last(), Some(&0x730288));
                     } else {
                         assert_eq!(result, Err(Error::Gsp("display notifier timeout")));
                         assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
-                        assert_eq!(commit.writes, [(0x680000, 14)]);
+                        assert_eq!(commit.writes, [(0x680000, 16)]);
                     }
                 } else {
                     assert!(matches!(configured, Err(Error::Rm { what: 0x730293, status: 0x56 })));
@@ -2936,10 +2939,10 @@ impl Mmio for DisplayCommit<'_> {
         let window = core + 0xe0;
         assert_eq!(self.sim.reg(core), 0, "reset core before each update");
         match self.writes.as_slice() {
-            [(0x680000, 14)] if !self.withhold_owner => { self.sim.regs.insert(core, 0x80000000); }
-            [(0x680000, 14)] => {}
+            [(0x680000, 16)] if !self.withhold_owner => { self.sim.regs.insert(core, 0x80000000); }
+            [(0x680000, 16)] => {}
             [_, (0x692000, 44)] => assert_eq!(self.sim.reg(window), 0),
-            [_, _, (0x680000, 52)] => {
+            [_, _, (0x680000, 56)] => {
                 if !self.withhold_window { self.sim.regs.insert(window, 0x40000000); }
                 self.sim.regs.insert(core, 0x80000000);
             }
@@ -3219,7 +3222,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                     assert_eq!(prepared.channels.stage(), ChannelStage::Open);
                 } else {
                     let puts = staged.unwrap();
-                    assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (14, 44, 52));
+                    assert_eq!((puts.owner_update, puts.window_update, puts.core_update), (16, 44, 56));
                     assert_eq!(prepared.channels.stage(), ChannelStage::Staged);
                     let sync_addr = owner.sync_page().unwrap().extent().addr as u32;
                     let mut commit = DisplayCommit {
@@ -3245,7 +3248,7 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                     } else {
                         ChannelStage::Completed
                     });
-                    let puts = [(0x680000, 14), (0x692000, 44), (0x680000, 52)];
+                    let puts = [(0x680000, 16), (0x692000, 44), (0x680000, 56)];
                     assert_eq!(commit.writes, puts[..if fail == 44 { 1 } else { 3 }]);
                     assert_eq!(commit.sim.lifecycle.contains(&0x730288), matches!(fail, 0 | 47));
 
