@@ -172,6 +172,8 @@ mod a11y_filter;
 mod monitors;
 #[allow(dead_code)]
 mod capture;
+#[allow(dead_code)]
+mod scene_graph;
 mod desktop_widgets;
 mod decor_lut;
 mod decor;
