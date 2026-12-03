@@ -33,13 +33,21 @@ struct Task {
     state: TaskOwnership,
     wait_deadline: self_wait::Deadline,
 }
+/// A record's domain: what its run was owed and owed others lives in its inbox, which
+/// a reaped record clears. The double counts what is left.
 struct Pd {
-    reply_credits: Credits,
+    inbox: Inbox,
 }
-struct Credits(Mutex<Vec<u32>>);
-impl Credits {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<u32>> {
-        self.0.lock().unwrap()
+struct Inbox(Mutex<Vec<u32>>);
+impl Inbox {
+    fn held() -> Self {
+        Self(Mutex::new(vec![1]))
+    }
+    fn clear(&self) -> (usize, usize) {
+        (std::mem::take(&mut *self.0.lock().unwrap()).len(), 0)
+    }
+    fn is_empty(&self) -> bool {
+        self.0.lock().unwrap().is_empty()
     }
 }
 struct Record {
@@ -95,7 +103,7 @@ proptest! {
             if kind>=2 {assert!(task.state.begin_switch_out(0));}
             if kind==3 {unsafe {task.state.release_after_stack_switch(0);}}
             task.wait_deadline.arm(0,5);
-            let mut pd=Box::new(Pd{reply_credits:Credits(Mutex::new(vec![1]))});
+            let mut pd=Box::new(Pd{inbox:Inbox::held()});
             rows.push(Record{state:State::Live,killed:false,task:&mut *task,pd:&mut *pd,pages:1});
             tasks.push(task);
             domains.push(pd);
@@ -130,7 +138,7 @@ proptest! {
             let freed=kinds[i]==3;
             prop_assert_eq!(row.state==State::Free,freed);
             prop_assert_eq!(row.pages==0,freed);
-            prop_assert_eq!(domains[i].reply_credits.lock().is_empty(),freed);
+            prop_assert_eq!(domains[i].inbox.is_empty(),freed);
             prop_assert_eq!(row.killed,force && !freed);
         }
         ROWS.with(|base|base.set(std::ptr::null_mut()));
@@ -152,7 +160,7 @@ fn reap_racing_final_stack_departure() {
         task.state.exit();
         assert!(task.state.begin_switch_out(0));
         let mut pd = Pd {
-            reply_credits: Credits(Mutex::new(vec![1])),
+            inbox: Inbox::held(),
         };
         let mut row = Record {
             state: State::Live,
@@ -186,7 +194,7 @@ fn reap_racing_final_stack_departure() {
         assert_eq!(row.state, State::Free);
         assert_eq!(ENDED.load(Ordering::Relaxed), 1);
         assert_eq!(TENANT.load(Ordering::Relaxed), 0);
-        assert!(pd.reply_credits.lock().is_empty());
+        assert!(pd.inbox.is_empty());
         ROWS.with(|base| base.set(std::ptr::null_mut()));
     });
 }

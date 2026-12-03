@@ -2795,7 +2795,7 @@ fn glass_panels(w:usize,h:usize,scene:&scene::SceneSnapshot)->frost::Shown{
     if state.visible()&&!state.grid{add(frost::Panel::Switcher,sex_pdx::window_switcher::Layout::new(w,h,state.count as usize,scale).map(|l|l.panel));}
     add(frost::Panel::WindowMenu,window_menu::glass_rect(w,h,scale));
     add(frost::Panel::SilkBarMenu,silkbar_menus::glass_rect(w,h,scale));
-    add(frost::Panel::Spotlight,spotlight::glass_rect(w,h,bar,scale));
+    add(frost::Panel::Spotlight,spotlight::glass_rect(w,h,bar,scale).or_else(||spotlight::center_glass_rect(w,h,bar,scale)));
     add(frost::Panel::MetaHub,meta_hub::glass_rect(w,h,bar,scale));
     add(frost::Panel::BgApps,bg_apps::glass_rect(&scene.bar,w,h,scale,bar));
     shown
@@ -2929,6 +2929,7 @@ fn raster_batch(target:&frame_output::Target<'_>,scene: &scene::SceneSnapshot,pl
         silkbar_menus::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize,scene);
         bg_apps::draw(fb,w,h,total,&scene.bar,scene.metrics.scale(),scene.metrics.bar()as usize);
         spotlight::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
+        spotlight::draw_center(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
         meta_hub::draw(fb,w,h,total,scene.metrics.scale(),scene.metrics.bar()as usize);
         draw_screenshot_ui(fb,w,h,total,scene);
         draw_screen_share(fb,w,h,total,scene);
@@ -5654,6 +5655,9 @@ pub extern "C" fn _start() -> ! {
                 }
                 sex_pdx::spotlight::OP_SPOTLIGHT_QUERY => { if spotlight::receive_query(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
                 sex_pdx::spotlight::OP_SPOTLIGHT => { if spotlight::receive(msg.caller_pd, msg.arg0) { needs_full_redraw = true; } }
+                sex_pdx::spotlight::OP_SPOTLIGHT_ROW => { if spotlight::receive_row(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
+                sex_pdx::spotlight::notify_center::OP_NOTIFY_CENTER => { if spotlight::receive_center(msg.caller_pd, msg.arg0) { needs_full_redraw = true; } }
+                sex_pdx::spotlight::notify_center::OP_NOTIFY_CENTER_ROW => { if spotlight::receive_card(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
                 sex_pdx::meta_hub::OP_META_HUB => { if meta_hub::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
                 sex_pdx::program_tray::OP_TRAY_VIEW => { if program_tray::receive(msg.caller_pd, msg.arg0, msg.arg1, msg.arg2) { needs_full_redraw = true; } }
                 sex_pdx::window_motion::OP_MOTION => {
@@ -5714,8 +5718,13 @@ pub extern "C" fn _start() -> ! {
                     }
                 }
                 sex_pdx::app_lifecycle::OP_APP_TITLE => {
-                    // Only the program row that owns this surface may name it.
-                    if app_catalog::by_surface(msg.caller_pd, msg.arg0).is_some_and(|row| row.app == app_catalog::App::Program && row.shell_surface.is_none()) {
+                    // Only the program row that owns this surface may name it. The Shell
+                    // (window manager) may give a program's window its program's name
+                    // until the program names it itself, so it never reads "Program".
+                    let wm_pd = DISPLAY_WM_PD.load(core::sync::atomic::Ordering::Acquire);
+                    let by_wm = wm_pd != 0 && msg.caller_pd == wm_pd && program_title(msg.arg0).is_none()
+                        && app_catalog::INCARNATIONS.iter().any(|row| row.app == app_catalog::App::Program && row.shell_surface.is_none() && row.surface == msg.arg0);
+                    if by_wm || app_catalog::by_surface(msg.caller_pd, msg.arg0).is_some_and(|row| row.app == app_catalog::App::Program && row.shell_surface.is_none()) {
                         let mut bytes = [0u8; 16];
                         bytes[..8].copy_from_slice(&msg.arg1.to_le_bytes());
                         bytes[8..].copy_from_slice(&msg.arg2.to_le_bytes());
@@ -6756,6 +6765,7 @@ pub extern "C" fn _start() -> ! {
         let paced = !animating || pacer.due(motion_now);
         if slide_active && paced { needs_surface_redraw = true; }
         if slide_settled { needs_full_redraw = true; }
+        if noir_spaces::expire_overview(motion_now) { needs_full_redraw = true; }
         let motion_damage = motion.span().filter(|_| paced).map(|(l, t, r, b)| {
             let pad = 16;
             damage::Rect { x: (l - pad).max(0) as usize, y: (t - pad).max(0) as usize, right: (r + pad).max(0) as usize, bottom: (b + pad).max(0) as usize }

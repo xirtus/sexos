@@ -6,7 +6,7 @@ here is linked into the kernel and no kernel line changes.
 
 | Structure | proptest model | loom | Kani |
 |---|---|---|---|
-| `kernel/src/ipc/reply_credit.rs` | `model_reply_credit.rs` (vs a map, incl. full table) | n/a (under a mutex) | 3 proofs, symbolic caller ids |
+| `kernel/src/ipc_v2/inbox.rs` (a domain's mailbox and the answers it owes) | `model_inbox.rs` (post, settle, refund, answer, take, restart tell, clear vs queues and a map, incl. a full caller table) | n/a (under its lock; threads in `tests/ipc_v2_inbox.rs`) | 2 proofs, symbolic caller ids |
 | `kernel/src/scheduler_queue.rs` | `model_scheduler_queue.rs` (vs bounded FIFO, N=2/4/64, threads) | 3 models | FIFO proof, N=2 |
 | `kernel/src/ipc_ring.rs` | `model_ipc_ring.rs` (vs bounded FIFO, N=1/2/3/256, MPSC threads) | 3 models | FIFO proof, N=2 |
 | `kernel/src/capability_table.rs` (authority v2) | `model_capability_table.rs` (3 domains: create, derive, install, revoke slot/object, destroy, reply caps, incarnation end vs a reference) | 3 models (seqlock slot, racing installs, racing create/revoke), 4 slots | `derive_only_narrows`, `next_generation_moves_and_skips_zero` |
@@ -68,13 +68,12 @@ dead for derive and send (`revoked_grant`).
 
 ## Findings
 
-- **Reply table entries outlive their counts.** A caller keeps its slot in a callee's
-  `ReplyCredits` after its count reaches zero, until `clear` (callee restart or
-  retirement). So a callee can be owed by at most `REPLY_CALLERS` (128) distinct
-  callers per incarnation, ever. That is safe while the boot registry holds fewer
-  callers than 128; past that, new callers get `ERR_SERVICE_NOT_READY` until the
-  callee restarts. Pinned by `answered_callers_keep_their_entries_until_clear`;
-  the IPC v2 reply caps (plan phase 2) replace this table.
+- **Reply table entries outlived their counts (fixed by the inbox, K1e).** In the old
+  `ReplyCredits` a caller kept its slot after its count reached zero, until the callee
+  restarted, so a callee could be owed by at most 128 distinct callers per
+  incarnation, ever. The inbox (`ipc_v2/inbox.rs`) gives an entry that owes nothing
+  to the next caller, so the limit is 128 callers owed an answer at once. Pinned by
+  `an_answered_callers_entry_is_free_for_the_next_caller` (tests/ipc_v2_inbox.rs).
 
 - **Generations wrap after 2^32 - 1 bumps.** An object generation (and a domain
   incarnation) is a u32 that skips 0, so a capability revoked 4 billion revocations

@@ -295,4 +295,8 @@ PINS = (
 
     ('timed', 'kernel/src/syscalls/mod.rs', 'fn-v1:dcfd9075428ef7e5f81f7f1b7bf46be288047256915f7d60347ddded728251d6'),  # driver restart: inbox watch + hang probe in syscall entry, 2026-11-19
 
+    ('timed', 'kernel/src/interrupts.rs', 'fn-v1:3c77320462a436bde81705e61c9d8087000f124f05d2bd26e3a465c9fd6362cb'),  # device interrupts reach a domain through its inbox (post, then the same unpark); no wait change (K1e part 1), 2026-11-30
+
+    ('timed', 'kernel/src/syscalls/mod.rs', 'fn-v1:896ca2b606569dc76f51e9b72cf640ea3c21910a2a8b347d1a45d3678d01fdeb'),  # syscalls 0/28/29/53/100/101 read and post through the domain's inbox; the wait predicate is inbox.waiting(), same arm/park order (K1e part 1), 2026-11-30
+
 )

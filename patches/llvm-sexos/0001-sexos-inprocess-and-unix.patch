@@ -1,0 +1,183 @@
+diff --git a/clang/lib/Driver/Driver.cpp b/clang/lib/Driver/Driver.cpp
+index eb3f9cbea..e16a7290c 100644
+--- a/clang/lib/Driver/Driver.cpp
++++ b/clang/lib/Driver/Driver.cpp
+@@ -5347,7 +5347,11 @@ void Driver::BuildJobs(Compilation &C) const {
+ 
+   // If we have more than one job, then disable integrated-cc1 for now. Do this
+   // also when we need to report process execution statistics.
++#if defined(__sexos__)
++  if (CCPrintProcessStats)
++#else
+   if (C.getJobs().size() > 1 || CCPrintProcessStats)
++#endif
+     for (auto &J : C.getJobs())
+       J.InProcess = false;
+ 
+diff --git a/clang/tools/driver/driver.cpp b/clang/tools/driver/driver.cpp
+index 490136961..2ca96cde3 100644
+--- a/clang/tools/driver/driver.cpp
++++ b/clang/tools/driver/driver.cpp
+@@ -212,6 +212,7 @@ static int ExecuteCC1Tool(SmallVectorImpl<const char *> &ArgV,
+   // are currently global, and they might have been used previously by the
+   // driver.
+   llvm::cl::ResetAllOptionOccurrences();
++  llvm::remove_fatal_error_handler();
+ 
+   llvm::BumpPtrAllocator A;
+   llvm::cl::ExpansionContext ECtx(A, llvm::cl::TokenizeGNUCommandLine,
+diff --git a/libcxx/include/__config b/libcxx/include/__config
+index f72f091d2..b87406067 100644
+--- a/libcxx/include/__config
++++ b/libcxx/include/__config
+@@ -140,7 +140,7 @@
+ #  if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) ||                     \
+       defined(__DragonFly__)
+ #    define _LIBCPP_USING_ARC4_RANDOM
+-#  elif defined(__wasi__) || defined(__EMSCRIPTEN__)
++#  elif defined(__wasi__) || defined(__EMSCRIPTEN__) || defined(__sexos__)
+ #    define _LIBCPP_USING_GETENTROPY
+ #  elif defined(__Fuchsia__)
+ #    define _LIBCPP_USING_FUCHSIA_CPRNG
+diff --git a/libcxx/src/random.cpp b/libcxx/src/random.cpp
+index 79815aadc..4f948379d 100644
+--- a/libcxx/src/random.cpp
++++ b/libcxx/src/random.cpp
+@@ -24,6 +24,7 @@
+ 
+ #if defined(_LIBCPP_USING_GETENTROPY)
+ #  include <sys/random.h>
++#  include <unistd.h>
+ #elif defined(_LIBCPP_USING_DEV_RANDOM)
+ #  include <fcntl.h>
+ #  include <unistd.h>
+diff --git a/llvm/include/llvm/ADT/bit.h b/llvm/include/llvm/ADT/bit.h
+index 5971b7504..67b4a481a 100644
+--- a/llvm/include/llvm/ADT/bit.h
++++ b/llvm/include/llvm/ADT/bit.h
+@@ -30,7 +30,8 @@
+ 
+ #if defined(__linux__) || defined(__GNU__) || defined(__HAIKU__) ||            \
+     defined(__Fuchsia__) || defined(__EMSCRIPTEN__) || defined(__NetBSD__) ||  \
+-    defined(__OpenBSD__) || defined(__DragonFly__) || defined(__managarm__)
++    defined(__OpenBSD__) || defined(__DragonFly__) || defined(__managarm__) || \
++    defined(__sexos__)
+ #include <endian.h>
+ #elif defined(_AIX)
+ #include <sys/machine.h>
+diff --git a/llvm/lib/Support/Path.cpp b/llvm/lib/Support/Path.cpp
+index 1e2d53196..27dab96ac 100644
+--- a/llvm/lib/Support/Path.cpp
++++ b/llvm/lib/Support/Path.cpp
+@@ -347,6 +347,10 @@ ptrdiff_t reverse_iterator::operator-(const reverse_iterator &RHS) const {
+ }
+ 
+ StringRef root_path(StringRef path, Style style) {
++#if defined(__sexos__)
++  if (path.starts_with("@/"))
++    return path.substr(0, 2);
++#endif
+   const_iterator b = begin(path, style), pos = b, e = end(path);
+   if (b != e) {
+     bool has_net =
+@@ -372,6 +376,10 @@ StringRef root_path(StringRef path, Style style) {
+ }
+ 
+ StringRef root_name(StringRef path, Style style) {
++#if defined(__sexos__)
++  if (path.starts_with("@/"))
++    return path.substr(0, 1);
++#endif
+   const_iterator b = begin(path, style), e = end(path);
+   if (b != e) {
+     bool has_net =
+@@ -389,6 +397,10 @@ StringRef root_name(StringRef path, Style style) {
+ }
+ 
+ StringRef root_directory(StringRef path, Style style) {
++#if defined(__sexos__)
++  if (path.starts_with("@/"))
++    return path.substr(1, 1);
++#endif
+   const_iterator b = begin(path, style), pos = b, e = end(path);
+   if (b != e) {
+     bool has_net =
+@@ -682,6 +694,10 @@ bool is_absolute(const Twine &path, Style style) {
+ bool is_absolute_gnu(const Twine &path, Style style) {
+   SmallString<128> path_storage;
+   StringRef p = path.toStringRef(path_storage);
++#if defined(__sexos__)
++  if (p.starts_with("@/"))
++    return true;
++#endif
+ 
+   // Handle '/' which is absolute for both Windows and POSIX systems.
+   // Handle '\\' on Windows.
+diff --git a/llvm/lib/Support/Unix/Path.inc b/llvm/lib/Support/Unix/Path.inc
+index fc71ca46d..822075503 100644
+--- a/llvm/lib/Support/Unix/Path.inc
++++ b/llvm/lib/Support/Unix/Path.inc
+@@ -326,6 +326,11 @@ std::string getMainExecutable(const char *argv0, void *MainAddr) {
+       return std::string(real_path);
+     break; // Found entry, but realpath failed.
+   }
++#elif defined(__sexos__)
++  (void)MainAddr;
++  if (argv0 && argv0[0])
++    return std::string(argv0);
++  return "/bin/clang";
+ #elif defined(HAVE_DLOPEN)
+   // Use dladdr to get executable path if available.
+   Dl_info DLInfo;
+@@ -517,6 +522,10 @@ static bool is_local_impl(struct STATVFS &Vfs) {
+ #elif defined(__EMSCRIPTEN__)
+   // Emscripten doesn't currently support remote filesystem mounts.
+   return true;
++#elif defined(__sexos__)
++  // SexOS capabilities do not expose filesystem mount locality.
++  (void)Vfs;
++  return false;
+ #elif defined(__HAIKU__)
+   // Haiku doesn't expose this information.
+   return false;
+@@ -1538,6 +1547,10 @@ static const char *getEnvTempDir() {
+ }
+ 
+ static const char *getDefaultTempDir(bool ErasedOnReboot) {
++#if defined(__sexos__)
++  (void)ErasedOnReboot;
++  return ".";
++#endif
+ #ifdef P_tmpdir
+   if ((bool)P_tmpdir)
+     return P_tmpdir;
+diff --git a/llvm/lib/Support/Unix/Program.inc b/llvm/lib/Support/Unix/Program.inc
+index 489ca03b3..058089fb6 100644
+--- a/llvm/lib/Support/Unix/Program.inc
++++ b/llvm/lib/Support/Unix/Program.inc
+@@ -256,6 +256,17 @@ static bool Execute(ProcessInfo &PI, StringRef Program,
+   }
+ #endif // HAVE_POSIX_SPAWN
+ 
++#if defined(__sexos__)
++  (void)Redirects;
++  (void)MemoryLimit;
++  (void)DetachProcess;
++  (void)Argv;
++  (void)Envp;
++  (void)Program;
++  (void)PI;
++  MakeErrMsg(ErrMsg, "fork/exec are not supported on SexOS; use posix_spawn");
++  return false;
++#else
+   // Create a child process.
+   int child = fork();
+   switch (child) {
+@@ -329,6 +340,7 @@ static bool Execute(ProcessInfo &PI, StringRef Program,
+   PI.Process = child;
+ 
+   return true;
++#endif
+ }
+ 
+ namespace llvm {

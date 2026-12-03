@@ -647,19 +647,10 @@ pub fn begin(kind: u64, why: &str) -> bool {
     STATE.store(1, Ordering::Release);
     let what = if kind == w::RESTART { "restart" } else { "off" };
     let files = FLUSHER.load(Ordering::Acquire);
-    let told = files != 0 && crate::ipc::DOMAIN_REGISTRY.get(files).map_or(false, |pd| {
-        let msg = crate::ipc::messages::MessageType::IpcCall { func_id: w::OP_PREPARE, arg0: kind, arg1: 0, arg2: 0, caller_pd: 0, caller_task: 0 };
-        let ok = unsafe { (*pd.message_ring).enqueue(msg) }.is_ok();
-        if ok { crate::scheduler::unpark_thread(pd.main_task.load(Ordering::Acquire)); }
-        ok
-    });
+    let tell = |id: u32| id != 0 && crate::ipc::DOMAIN_REGISTRY.get(id).is_some_and(|pd| crate::ipc::notify(pd, w::OP_PREPARE, [kind, 0, 0]));
+    let told = tell(files);
     let firmware = FIRMWARE_PD.load(Ordering::Acquire);
-    let pts = firmware != 0 && crate::ipc::DOMAIN_REGISTRY.get(firmware).map_or(false, |pd| {
-        let msg = crate::ipc::messages::MessageType::IpcCall { func_id: w::OP_PREPARE, arg0: kind, arg1: 0, arg2: 0, caller_pd: 0, caller_task: 0 };
-        let ok = unsafe { (*pd.message_ring).enqueue(msg) }.is_ok();
-        if ok { crate::scheduler::unpark_thread(pd.main_task.load(Ordering::Acquire)); }
-        ok
-    });
+    let pts = tell(firmware);
     serial_println!("[acpi.power.begin] kind={} by={} files={} told={} firmware_told={}", what, why, files, told as u8, pts as u8);
     if !told { FLUSHED.store(2, Ordering::Release); }
     true
@@ -780,10 +771,7 @@ static LAST_MIC_MUTE: AtomicU8 = AtomicU8::new(0);
 fn wake_desktop() {
     let pd = DESKTOP_PD.load(Ordering::Acquire);
     if pd == 0 { return; }
-    if let Some(d) = crate::ipc::DOMAIN_REGISTRY.get(pd) {
-        let msg = crate::ipc::messages::MessageType::IpcCall { func_id: w::OP_EVENT, arg0: 0, arg1: 0, arg2: 0, caller_pd: 0, caller_task: 0 };
-        if unsafe { (*d.message_ring).enqueue(msg) }.is_ok() { crate::scheduler::unpark_thread(d.main_task.load(Ordering::Acquire)); }
-    }
+    if let Some(d) = crate::ipc::DOMAIN_REGISTRY.get(pd) { crate::ipc::notify(d, w::OP_EVENT, [0; 3]); }
 }
 fn control(caller: u32, word: u64) -> [u64; 5] {
     let value = (word >> 8) as u8;

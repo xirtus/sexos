@@ -28,7 +28,9 @@ fn wire_round_trip_and_invalid_rejection() {
     // Hidden word decodes to closed state.
     assert_eq!(SpotlightState::decode(0, 0, 0, 0), Some(SpotlightState::closed()));
     // Reserved upper bits rejected.
-    assert_eq!(SpotlightState::decode(w0 | (1 << 50), q0, q1, q2), None);
+    assert_eq!(SpotlightState::decode(w0 | (1 << 58), q0, q1, q2), None);
+    // A selected result row past the listed rows is rejected.
+    assert_eq!(SpotlightState::decode((w0 & !(0xFFFF << 40)) | (2 << 40) | (3 << 48), q0, q1, q2), None);
     // Query length > QUERY_MAX rejected.
     let bad_qlen = (w0 & !(0xFF << 24)) | (40u64 << 24);
     assert_eq!(SpotlightState::decode(bad_qlen, q0, q1, q2), None);
@@ -103,6 +105,11 @@ fn live_search_filtering_and_backspace() {
 fn every_catalog_app_maps_to_real_sex_icons_app_icon() {
     let icons_txt = include_str!("../assets/icons/icons.txt");
     for app in &CATALOG {
+        // Command tiles (power, windows, battery) deliberately draw their monogram badge.
+        if matches!(app.target, LaunchTarget::Command(_)) {
+            assert!(app.icon.is_empty() && app.monogram.len() == 2 && app.category == Category::System, "{}", app.id);
+            continue;
+        }
         let found = icons_txt.lines().any(|line| {
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("app ") {
@@ -254,8 +261,9 @@ fn spotlight_hotkeys_super_space_super_d_and_alt_space() {
     let plain = wm::Mods { shift: false, ctrl: false };
     let shift = wm::Mods { shift: true, ctrl: false };
     assert_eq!(wm::binding(wm::code::SPACE, plain), Some(wm::WmAction::CycleLayout));
-    assert_eq!(wm::binding(wm::code::D, plain), Some(wm::WmAction::Spotlight));
-    assert_eq!(wm::binding(wm::code::D, shift), Some(wm::WmAction::Launcher));
+    // Super+D is the one launcher (Spotlight + Control Hub); Super+Shift+D the classic palette.
+    assert_eq!(wm::binding(wm::code::D, plain), Some(wm::WmAction::Launcher));
+    assert_eq!(wm::binding(wm::code::D, shift), Some(wm::WmAction::CommandPalette));
     assert_eq!(wm::binding(wm::code::SPACE, shift), Some(wm::WmAction::ToggleFloating));
 
     let mut k = desktop_keys::Keys::new();
@@ -308,7 +316,8 @@ fn human_aliases_and_keyword_priority_rank_exact_tile_first() {
     assert_eq!(resolve_program_alias("calc"), "abacus");
     assert_eq!(resolve_program_alias("calculator"), "abacus");
     assert_eq!(resolve_program_alias("ai"), "tailor");
-    assert_eq!(resolve_program_alias("assistant"), "tailor");
+    assert_eq!(resolve_program_alias("assistant"), "vegavis");
+    assert_eq!(resolve_program_alias("llm"), "vegavis");
     assert_eq!(resolve_program_alias("claude"), "tailor");
     assert_eq!(resolve_program_alias("codex"), "tailor");
     assert_eq!(resolve_program_alias("bridge"), "tether");
@@ -333,5 +342,93 @@ fn human_aliases_and_keyword_priority_rank_exact_tile_first() {
         let (order, n) = filter_catalog(Category::All, query);
         assert!(n >= 1, "expected match for {}", query);
         assert_eq!(CATALOG[order[0]].id, expected_id, "query={}", query);
+    }
+}
+
+#[test]
+fn palette_commands_are_searchable_in_spotlight() {
+    for (query, name) in [("shut", "Shut Down"), ("reboot", "Reboot"), ("restart", "Reboot"), ("sleep", "Sleep"), ("restore", "Restore Minimized"), ("overview", "Desktop Overview"), ("80", "Battery Stop at 80%")] {
+        let (order, n) = filter_catalog(Category::All, query);
+        assert!(n >= 1, "{query}");
+        assert_eq!(CATALOG[order[0]].target, LaunchTarget::Command(name), "{query}");
+    }
+    // The default grid stays apps: commands come after every app in the catalog.
+    let (order, n) = filter_catalog(Category::All, "");
+    assert!(order[..n.min(GRID_COLS * GRID_ROWS)].iter().all(|&i| !matches!(CATALOG[i].target, LaunchTarget::Command(_))));
+    // Enter on a command tile hands the Shell its palette name.
+    let mut ctrl = Controller::new();
+    ctrl.open();
+    for c in [0x1F, 0x23, 0x16, 0x14] { ctrl.handle_key(c, 1, false, false); } // "shut"
+    assert_eq!(ctrl.handle_key(0x1C, 1, false, false), KeyOutcome::Launch(LaunchTarget::Command("Shut Down")));
+}
+
+#[test]
+fn search_results_take_rows_under_one_line_of_tiles() {
+    let mut ctrl = Controller::new();
+    ctrl.open();
+    for c in [0x14u8, 0x12, 0x13, 0x32] { ctrl.handle_key(c, 1, false, false); } // "term"
+    assert_eq!(ctrl.tile_cap(), GRID_COLS * GRID_ROWS);
+    assert!(ctrl.set_results(3));
+    assert_eq!(ctrl.tile_cap(), GRID_COLS);
+    // Down moves from the tiles into the results, then along them; Up walks back.
+    assert_eq!(ctrl.handle_key(0x50, 1, false, false), KeyOutcome::Redraw);
+    assert_eq!(ctrl.state().result_sel, Some(0));
+    assert_eq!(ctrl.handle_key(0x50, 1, false, false), KeyOutcome::Redraw);
+    assert_eq!(ctrl.handle_key(0x50, 1, false, false), KeyOutcome::Redraw);
+    assert_eq!(ctrl.handle_key(0x50, 1, false, false), KeyOutcome::Consumed);
+    assert_eq!(ctrl.state().result_sel, Some(2));
+    assert_eq!(ctrl.handle_key(0x0F, 1, false, false), KeyOutcome::ResultTab(2));
+    let (w0, _, _) = ctrl.wire();
+    let (q0, q1, q2) = ctrl.wire_query();
+    assert_eq!(SpotlightState::decode(w0, q0, q1, q2), Some(ctrl.state()));
+    for _ in 0..3 { ctrl.handle_key(0x48, 1, false, false); }
+    assert_eq!(ctrl.state().result_sel, None);
+    // Typing again hands the selection back to the tiles.
+    ctrl.handle_key(0x50, 1, false, false);
+    ctrl.handle_key(0x1F, 1, false, false);
+    assert_eq!(ctrl.state().result_sel, None);
+    // Enter on a row is the Shell's to carry out.
+    ctrl.handle_key(0x0E, 1, false, false); // back to "term"
+    ctrl.set_results(2);
+    ctrl.handle_key(0x50, 1, false, false);
+    assert_eq!(ctrl.handle_key(0x1C, 1, false, false), KeyOutcome::Result(0));
+    assert!(!ctrl.is_open());
+    // With no app matching, the first result is selected straight away.
+    ctrl.open();
+    for c in [0x10u8, 0x10, 0x10, 0x10, 0x10] { ctrl.handle_key(c, 1, false, false); } // "qqqqq"
+    ctrl.set_results(1);
+    assert_eq!(ctrl.state().result_sel, Some(0));
+    assert_eq!(ctrl.handle_key(0x1C, 1, false, false), KeyOutcome::Result(0));
+}
+
+#[test]
+fn result_row_parts_round_trip() {
+    let text = b"Screenshot-3.png in /Pictures!";
+    for part in 0..2u8 {
+        let (a0, a1, a2) = row_part(4, 1, part, text);
+        let (row, field, p, len, bytes) = decode_row_part(a0, a1, a2).unwrap();
+        assert_eq!((row, field, p as u8, len), (4, 1, part, text.len()));
+        let start = part as usize * 16;
+        let end = (start + 16).min(text.len());
+        assert_eq!(&bytes[..end - start], &text[start..end]);
+    }
+    assert_eq!(decode_row_part(5, 0, 0), None);
+    assert_eq!(decode_row_part(0 | (40 << 8), 0, 0), None);
+}
+
+#[test]
+fn notify_center_wire_and_layout() {
+    use notify_center::*;
+    let st = State { open: true, count: 3, selected: 2, total: 9 };
+    assert_eq!(State::decode(st.wire()), Some(st));
+    assert_eq!(State::decode(0), Some(State::CLOSED));
+    assert_eq!(State::decode(1 | 3 << 8 | 3 << 16 | 9 << 24), None);
+    assert_eq!(State::decode(st.wire() | 1 << 45), None);
+    let empty = State { open: true, count: 0, selected: 0, total: 0 };
+    assert_eq!(State::decode(empty.wire()), Some(empty));
+    for &(w, h, s) in &[(1280usize, 800usize, 1u32), (2560, 1600, 2), (3840, 2160, 3)] {
+        let l = Layout::new(w, h, 28 * s as usize, s).unwrap();
+        assert!(l.panel.0 + l.panel.2 <= w && l.panel.1 + l.panel.3 <= h);
+        for r in l.rows { assert!(r.1 >= l.header.1 + l.header.3 && r.1 + r.3 <= l.footer.1); }
     }
 }
