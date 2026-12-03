@@ -77,6 +77,7 @@ mod layout_plugin_glue;
 mod theme_glue;
 mod spaces_mgr;
 mod overview;
+mod desktop_hub;
 mod space_slide_glue;
 mod proofs_desktop;
 #[allow(unused_imports)]
