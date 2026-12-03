@@ -82,8 +82,14 @@ fn run_once<'a>(
     // in GoldenContext through the final park, including RPC errors. In the
     // local-root variant, every VRAM table page is read-back verified first.
     #[cfg(feature = "diagnostic-gr-golden-local-root")]
-    let root = unsafe { golden.stage_and_attach_local(session, bar0, &mut clock,
-        0xf1e0_0000, tables, 0x0200_0000) }?;
+    let root = {
+        let mut trace = sex_gpu_nv::gr_golden::LocalRootTrace::default();
+        let result = unsafe { golden.stage_and_attach_local(session, bar0, &mut clock,
+            0xf1e0_0000, tables, 0x0200_0000, &mut trace) };
+        log!("{} phase=vas_local_stage stage={} pages_verified={} extent={:?} root={:?}",
+            LABEL, trace.stage, trace.pages_verified, trace.extent, trace.root);
+        result?
+    };
     #[cfg(not(feature = "diagnostic-gr-golden-local-root"))]
     let root = unsafe { golden.stage_and_attach(session, bar0, &mut clock,
         0xf1e0_0000, tables, 0x0200_0000) }?;

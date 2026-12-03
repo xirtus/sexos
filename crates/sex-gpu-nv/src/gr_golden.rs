@@ -104,6 +104,22 @@ pub struct GoldenMappingPlan {
     pub end_va: u64,
 }
 
+/// Current or last completed step of the optional local-root diagnostic. A
+/// failed page write reports how many earlier pages passed PRAMIN readback.
+#[derive(Clone, Copy, Debug)]
+pub struct LocalRootTrace {
+    pub stage: &'static str,
+    pub pages_verified: usize,
+    pub extent: Option<Range>,
+    pub root: Option<u64>,
+}
+
+impl Default for LocalRootTrace {
+    fn default() -> Self {
+        Self { stage: "start", pages_verified: 0, extent: None, root: None }
+    }
+}
+
 /// All golden GR context VRAM stays reserved in the shared `DisplayVram`
 /// allocator even if this value is dropped. Keep the allocator itself alive
 /// until an independently verified reset, including on partial construction.
@@ -261,7 +277,8 @@ impl<'a> GoldenContext<'a> {
     /// No other GPU client may reference these pages until attach succeeds.
     pub unsafe fn stage_and_attach_local(&mut self, session: &mut Session<'_, '_>,
         mmio: &mut impl Mmio, clock: &mut impl Clock, handle: u32,
-        tables: Dma<'static>, start_va: u64) -> Result<u64, Error> {
+        tables: Dma<'static>, start_va: u64, trace: &mut LocalRootTrace) -> Result<u64, Error> {
+        *trace = LocalRootTrace::default();
         if self.state != State::Reserved || self.zero_state != ZeroState::Verified
             || self.tables.is_some() || self.vas.is_some() || self.local_tables.is_some() {
             return Err(Error::Gsp("golden GR local VAS already attempted"));
@@ -274,22 +291,32 @@ impl<'a> GoldenContext<'a> {
         self.tables = Some(tables);
         self.local_tables = Some(self.epoch.reserve_gr_context(required as u64, 4096)?);
         let local = self.local_tables.as_ref().unwrap().extent();
+        trace.stage = "reserved";
+        trace.extent = Some(local);
         let local_range = local.addr..local.end();
         let plan = self.mapping_plan(start_va)?;
         let image = &mut self.tables.as_mut().unwrap().cpu[..required];
         let root = gr_vm::stage_local_image(image, local_range.clone(), &plan.spans)?;
+        trace.stage = "image";
+        trace.root = Some(root);
         for offset in (0..required).step_by(4096) {
             let page: &[u8; 4096] = image[offset..offset + 4096].try_into()
                 .map_err(|_| Error::Gsp("invalid golden GR table page"))?;
+            trace.stage = "pramin";
             unsafe { pramin::stage_page(mmio, local_range.clone(),
                 local.addr + offset as u64, page) }?;
+            trace.pages_verified += 1;
         }
+        trace.stage = "verified";
         let vas = unsafe { ExternalVas::new(handle, root..root + 4096) }
             .ok_or(Error::Gsp("invalid local golden GR VAS root"))?;
         self.vas = Some(vas);
         self.vas.as_mut().unwrap().allocate(session, mmio, clock)?;
+        trace.stage = "vas_allocated";
         unsafe { self.vas.as_mut().unwrap().attach(session, mmio, clock) }?;
+        trace.stage = "vas_attached";
         unsafe { tlb::invalidate_new(mmio, clock, root, tlb::Aperture::LocalVram) }?;
+        trace.stage = "tlb_invalidated";
         self.mapping = Some(plan);
         self.state = State::Attached;
         Ok(root)
