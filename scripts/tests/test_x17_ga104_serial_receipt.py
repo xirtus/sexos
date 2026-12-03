@@ -107,7 +107,8 @@ def serial(version, status=0, pd1_word=0, main_size=0x41000):
             struct.pack_into("<QQQIHBB", packet, 48 + i * 32,
                              phys if init else 0, 0 if nonmapped else va,
                              size if init else 0, 4 if init else 0, ident, init, nonmapped)
-            va += allocation
+            if not nonmapped:
+                va += allocation
             phys += allocation
         zero = lines.index("phase=golden_zero verified=1 pre_vas=1")
         lines[zero - 1:zero - 1] = contexts
@@ -216,6 +217,21 @@ class ReceiptTests(unittest.TestCase):
             changed = log.replace("\n".join(emitted), "\n".join(rows(prefix, mutated)))
             with self.subTest(offset=offset, bad=bad):
                 self.stop("inconsistent_receipt", changed, 181)
+
+    def test_nonmapped_id10_does_not_advance_golden_va(self):
+        log = serial(181)
+        self.assertIn("phase=mapping id=9 va=0x2055000", log)
+        self.assertIn("phase=mapping id=11 va=0x2056000", log)
+        self.assertIn("promotion_parameters_sha256", receipt.Receipt(log).verify(181))
+
+        prefix = receipt.FRESH + "phase=promotion_request_row "
+        emitted = [line for line in log.splitlines() if line.startswith(prefix)]
+        packet = bytearray(receipt.atomic_rows([(i, line.removeprefix(prefix)) for i, line in enumerate(emitted)],
+                                               "fixture", 35))
+        struct.pack_into("<Q", packet, 48 + 8 * 32 + 8, 0x2057000)
+        shifted = log.replace("\n".join(emitted), "\n".join(rows(prefix, packet)))
+        shifted = shifted.replace("phase=mapping id=11 va=0x2056000", "phase=mapping id=11 va=0x2057000")
+        self.stop("inconsistent_receipt", shifted, 181)
 
     def test_promotion_main_size_and_physical_exclusions(self):
         log = serial(181)

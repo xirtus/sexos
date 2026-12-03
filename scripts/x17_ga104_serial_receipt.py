@@ -331,10 +331,13 @@ class Receipt:
             require(match and i > self.cursor, "inconsistent_receipt", f"incorrect golden mapping at line {i}")
             va, phys, length = (int(word, 16) for word in match.groups())
             _, allocation, alignment = self.contexts[ident]
-            require(previous_end <= va < va + length <= 1 << 28
+            expected_va = (previous_end + alignment - 1) & -alignment
+            require(va == expected_va, "inconsistent_receipt",
+                    f"golden mapping VA differs from the allocation plan at line {i}")
+            require(va < va + length <= 1 << 28
                     and host <= phys < phys + length <= host_end
                     and length == allocation <= MAX_MAPPED_SPAN
-                    and (va | phys) & (alignment - 1) == 0
+                    and phys & (alignment - 1) == 0
                     and not overlaps(phys, phys + length, physical_ranges),
                     "inconsistent_receipt", f"misaligned, overlapping or out-of-range mapping at line {i}")
             physical_ranges.append((phys, phys + length))

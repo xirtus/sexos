@@ -36,7 +36,9 @@ promotion parameter capture with the matching client, channel and entry
 count. It checks the logged KGR sizes, including page-rounded MAIN sizing,
 against the initialized parameter sizes and mapped reservations. Mapped
 ranges must stay within the 8,192-page limit and remain physically
-disjoint from one another and from the local page tables. The full stage
+disjoint from one another and from the local page tables. The GPU VA of
+each mapped range must equal the prior end rounded up to its required
+alignment. Nonmapped ID 10 consumes no GPU VA. The full stage
 also requires a correlated promotion receipt and the identified C797 RM_FREE
 reply for the fresh client and object.
 
