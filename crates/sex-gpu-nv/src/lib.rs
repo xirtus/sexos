@@ -60,6 +60,7 @@ pub mod fifo;
 pub mod fw;
 pub mod gr_context;
 pub mod gr_channel_context;
+pub mod gr_child_dma;
 pub mod gr_golden;
 pub mod gr_vm;
 pub mod graphics_probe;
