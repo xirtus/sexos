@@ -75,10 +75,10 @@ def verify(control, dispatch):
             or result["control"]["uname"] != result["dispatch"]["uname"]
             or result["control"]["command"] != result["dispatch"]["command"]
             or result["control"]["shader_sha256"] != result["dispatch"]["shader_sha256"]):
-        raise ValueError("compute phases do not share one pinned workload and driver stack")
+        raise ValueError("compute phases disagree on supplied file hashes or uname")
     return {"control": {k: v for k, v in result["control"].items() if k not in ("uname", "command")},
             "dispatch": {k: v for k, v in result["dispatch"].items() if k not in ("uname", "command")},
-            "same_pinned_stack": True}
+            "matching_supplied_files_and_uname": True}
 
 
 def main():

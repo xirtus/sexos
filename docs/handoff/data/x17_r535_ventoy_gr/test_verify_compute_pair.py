@@ -52,7 +52,7 @@ class ComputePairTest(unittest.TestCase):
 
     def test_accepts_exact_pair_with_full_page_readback_and_join(self):
         result = verify(self.control, self.dispatch)
-        self.assertTrue(result["same_pinned_stack"])
+        self.assertTrue(result["matching_supplied_files_and_uname"])
         self.assertEqual(len(result["control"]["dispatches"]), 0)
         self.assertEqual(len(result["dispatch"]["dispatches"]), 1)
 
@@ -75,9 +75,13 @@ class ComputePairTest(unittest.TestCase):
 
     def test_rejects_changed_module_and_unpinned_shader(self):
         (self.dispatch / "module.sha256").write_text(f"{'b' * 64}  module.ko\n")
-        with self.assertRaisesRegex(ValueError, "do not share one pinned workload"):
+        with self.assertRaisesRegex(ValueError, "supplied file hashes or uname"):
             verify(self.control, self.dispatch)
         (self.dispatch / "module.sha256").write_text(f"{'a' * 64}  module.ko\n")
+        (self.dispatch / "uname.txt").write_text("Linux x17 different-build\n")
+        with self.assertRaisesRegex(ValueError, "supplied file hashes or uname"):
+            verify(self.control, self.dispatch)
+        (self.dispatch / "uname.txt").write_text("Linux x17 6.13.8 #1\n")
         (self.dispatch / "shader_used.spv").write_bytes(b"bad shader")
         with self.assertRaisesRegex(ValueError, "shader bytes"):
             verify(self.control, self.dispatch)
