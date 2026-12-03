@@ -83,6 +83,19 @@ class FixtureTests(unittest.TestCase):
                         "-Werror", "-pthread", "-I", str(HERE), str(source),
                         str(HERE / "nvk_oracle_capture.c"), "-o", str(self.binary)], check=True)
 
+    def test_compute_phase_requires_pinned_stack_before_arming(self):
+        output = self.root / "compute"
+        env = dict(os.environ, NVK_ORACLE_WORKLOAD="compute",
+                   NVK_ORACLE_SHADER_PATH=str(HERE / "workloads" / "compute_add_one.spv"))
+        for key in ("NVK_ORACLE_ICD_PATH", "NVK_ORACLE_MANIFEST_PATH",
+                    "NVK_ORACLE_MODULE_PATH", "NVK_ORACLE_GSP_PATH"):
+            env.pop(key, None)
+        run = subprocess.run([str(HERE / "run_phase.sh"), str(output),
+                              str(self.binary)], env=env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn("requires ICD, manifest, Nouveau module and GSP paths", run.stderr)
+        self.assertFalse(output.exists())
+
     def run_fixture(self, mode, opt_in=True):
         capture = self.root / "capture.bin"
         env = os.environ.copy()
