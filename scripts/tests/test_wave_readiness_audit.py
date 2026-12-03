@@ -331,6 +331,42 @@ class HandoffLedgerAuditTests(unittest.TestCase):
             self.assertEqual(res_warn["status"], "warn")
             self.assertEqual(res_warn["recent_count"], 0)
 
+    def test_multi_digit_wave_classification_w10_through_w19(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_synthetic_repo(root)
+            for wave_num in range(10, 20):
+                _write(
+                    root / f"docs/handoff/ledger/2026-12-02-w{wave_num}-l1-feature.md",
+                    f"# 2026-12-02 Wave {wave_num} Lane 1 — Feature\n\n- **Branch**: `next-wave/w{wave_num}-l1`\n",
+                )
+            _write(
+                root / "docs/handoff/ledger/2026-12-02-w23-l9-future.md",
+                "# 2026-12-02 Wave 23 Lane 9 — Future\n\n- **Branch**: `next-wave/w23-l9`\n",
+            )
+            _write(
+                root / "docs/handoff/ledger/2026-12-02-notes.md",
+                "# Misc Notes\n",
+            )
+
+            res = wra.audit_handoff_ledger(root)
+            self.assertEqual(res["status"], "green")
+            self.assertEqual(res["recent_count"], 15)
+            self.assertEqual(res["waves"]["wave1"], 1)
+            self.assertEqual(res["waves"]["wave2"], 1)
+            self.assertEqual(res["waves"]["wave3"], 1)
+            for wave_num in range(10, 20):
+                self.assertEqual(res["waves"][f"wave{wave_num}"], 1)
+            self.assertEqual(res["waves"]["wave23"], 1)
+            self.assertEqual(res["waves"]["other"], 1)
+            # Ensure wave keys are sorted in natural numeric order with 'other' last
+            self.assertEqual(
+                list(res["waves"].keys()),
+                ["wave1", "wave2", "wave3"]
+                + [f"wave{n}" for n in range(10, 20)]
+                + ["wave23", "other"],
+            )
+
 
 class CoreTestsAndCLITests(unittest.TestCase):
     def test_core_tests_skipped_pass_and_fail(self):

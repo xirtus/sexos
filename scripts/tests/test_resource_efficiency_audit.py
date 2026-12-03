@@ -221,9 +221,77 @@ class TestStaticFontAssetAudit(unittest.TestCase):
             self.assertEqual(len(res["bundled_font_cargo_flags"]), 1)
             self.assertEqual(res["bundled_font_cargo_flags"][0]["features"], ["default_fonts"])
             self.assertEqual(res["sex_font_consumers"], ["alpha", "beta", "gamma"])
+            self.assertEqual(res["shared_font_pool_clients"], [])
             self.assertEqual(res["sex_font_static_bytes"], 1000)
             # 1000 direct + (3 - 1) * 1000 duplicated sex-font = 3000 bytes
             self.assertEqual(res["estimated_shared_font_pool_savings_bytes"], 3000)
+            self.assertEqual(res["estimated_shared_font_pool_saved_bytes"], 0)
+
+    def test_shared_font_pool_default_features_false_is_green(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1 MiB static font in crates/sex-font
+            one_mib = 1024 * 1024
+            _write_bytes(root / "assets/fonts/Geist.ttf", b"F" * one_mib)
+            _write(
+                root / "crates/sex-font/src/lib.rs",
+                'static GEIST: &[u8] = include_bytes!("../../../assets/fonts/Geist.ttf");\n',
+            )
+
+            # Three apps migrated to SharedFontPool (default-features = false, no bundled-fonts)
+            _write(
+                root / "apps/jot/Cargo.toml",
+                '[package]\nname = "jot"\n[dependencies]\n'
+                'sex-font = { path = "../../crates/sex-font", default-features = false }\n',
+            )
+            _write(root / "apps/jot/src/main.rs", "fn main() {}\n")
+
+            _write(
+                root / "apps/filigree/Cargo.toml",
+                '[package]\nname = "filigree"\n[dependencies]\n'
+                'sex-font = { path = "../../crates/sex-font", default-features = false, features = ["inspect"] }\n',
+            )
+            _write(root / "apps/filigree/src/main.rs", "fn main() {}\n")
+
+            _write(
+                root / "apps/files/Cargo.toml",
+                '[package]\nname = "files"\n[dependencies.sex-font]\n'
+                'path = "../../crates/sex-font"\ndefault-features = false\n',
+            )
+            _write(root / "apps/files/src/main.rs", "fn main() {}\n")
+
+            # Single remaining static consumer (<= 1 is allowed -> still GREEN)
+            _write(
+                root / "apps/bootstrap/Cargo.toml",
+                '[package]\nname = "bootstrap"\n[dependencies]\n'
+                'sex-font = { path = "../../crates/sex-font" }\n',
+            )
+            _write(root / "apps/bootstrap/src/main.rs", "fn main() {}\n")
+
+            res = audit.audit_static_font_assets(root)
+            self.assertEqual(res["status"], "green")
+            self.assertEqual(res["sex_font_consumers"], ["bootstrap"])
+            self.assertEqual(res["shared_font_pool_clients"], ["files", "filigree", "jot"])
+            self.assertEqual(res["estimated_shared_font_pool_savings_bytes"], 0)
+            self.assertEqual(res["estimated_shared_font_pool_saved_bytes"], 3 * one_mib)
+            self.assertIn("3 app(s) migrated to SharedFontPool", res["summary"])
+            self.assertIn("default-features = false", res["summary"])
+            self.assertIn("3.0 MiB saved", res["summary"])
+
+            # Adding a second static consumer or re-enabling bundled-fonts flips back to WARN
+            _write(
+                root / "apps/legacy/Cargo.toml",
+                '[package]\nname = "legacy"\n[dependencies]\n'
+                'sex-font = { path = "../../crates/sex-font", default-features = false, features = ["bundled-fonts"] }\n',
+            )
+            _write(root / "apps/legacy/src/main.rs", "fn main() {}\n")
+
+            res_warn = audit.audit_static_font_assets(root)
+            self.assertEqual(res_warn["status"], "warn")
+            self.assertEqual(res_warn["sex_font_consumers"], ["bootstrap", "legacy"])
+            self.assertEqual(res_warn["shared_font_pool_clients"], ["files", "filigree", "jot"])
+            self.assertEqual(len(res_warn["bundled_font_cargo_flags"]), 1)
+            self.assertEqual(res_warn["bundled_font_cargo_flags"][0]["app"], "legacy")
 
 
 class TestCliAndRendering(unittest.TestCase):
