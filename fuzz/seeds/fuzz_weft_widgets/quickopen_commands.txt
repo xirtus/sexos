@@ -1,0 +1,6 @@
+>save
+tokyo-night
+rose-pine
+split_view.rs
+Keyboard Shortcuts
+Ctrl+Shift+P
