@@ -10,7 +10,9 @@
 extern crate alloc;
 
 pub mod css;
+pub mod css_modern;
 pub mod dom;
+pub mod grid;
 pub mod invalidation;
 mod query;
 pub mod layout;
@@ -18,6 +20,16 @@ pub mod parse;
 pub mod style;
 pub mod url;
 
+pub use css_modern::{
+    eval_cubic_bezier, eval_keyframes, DomRect, IntersectionEntry, IntersectionObserver,
+    KeyframeStop, KeyframeValue, Keyframes, ResizeBox, ResizeObserver, ResizeObserverEntry,
+    StepPosition, TimingFunction, Transform, TransformOp, VarScope,
+};
+pub use grid::{
+    expand_template, layout_grid, parse_track_list, repeat, repeat_list, AutoFlow, GridContainer,
+    GridItem, GridLayout, GridLine, GridPlacement, PlacedItem, ResolvedTrack, TrackSize,
+    TrackTemplate,
+};
 pub use invalidation::{classify_style_change, InvalidationKind, LayoutInvalidation};
 pub use layout::{render, FontKey, Host, Item, Link, Page};
 
