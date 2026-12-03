@@ -29,6 +29,8 @@ const GOLDEN_VA: u64 = 0x0200_0000;
 #[repr(align(8))]
 struct Staging([u8; IMAGE_BYTES]);
 static mut STAGING: Staging = Staging([0; IMAGE_BYTES]);
+#[cfg(feature = "diagnostic-gr-golden-fresh-promotion")]
+static mut ZERO_PAGE: [u8; PAGE] = [0; PAGE];
 
 pub(super) fn probe(
     session: &mut Session<'_, '_>,
@@ -43,7 +45,7 @@ pub(super) fn probe(
 ) -> ! {
     let mut owner = DisplayVram::default();
     let mut clock = Tsc;
-    let (tables, _golden, image) = prepare(
+    let (tables, golden, image) = prepare(
         session,
         bar0,
         &mut clock,
@@ -160,11 +162,83 @@ pub(super) fn probe(
         Err(error) => stopped("post_events", error),
     }
     graphics_smoke::clean_vtd().unwrap_or_else(|error| stopped("post_vtd", error));
-    log!(
-        "{} complete capture=verified backing=retained submission=none",
-        LABEL
-    );
-    park()
+    #[cfg(feature = "diagnostic-gr-golden-fresh-promotion")]
+    {
+        let mut golden = golden;
+        promote_fresh(&mut golden, &tree, &vas, session, bar0, &mut clock)
+            .unwrap_or_else(|error| stopped("golden_promotion", error));
+        log!("{} complete context=promoted c797=initialized backing=retained submission=none", LABEL);
+        core::hint::black_box((&tables, &golden, &image, &tree, &vas));
+        park()
+    }
+    #[cfg(not(feature = "diagnostic-gr-golden-fresh-promotion"))]
+    {
+        log!("{} complete capture=verified backing=retained submission=none", LABEL);
+        core::hint::black_box((&tables, &golden, &image, &tree, &vas));
+        park()
+    }
+}
+
+#[cfg(feature = "diagnostic-gr-golden-fresh-promotion")]
+fn promote_fresh(
+    golden: &mut GoldenContext<'_>,
+    tree: &RmTree,
+    vas: &R535Vas<'_>,
+    session: &mut Session<'_, '_>,
+    bar0: &mut Bar0,
+    clock: &mut Tsc,
+) -> Result<(), Error> {
+    // KGR and channel backing were zeroed before the R535 VAS handoff.
+    let mapped = golden.mapping_plan(GOLDEN_VA)?.mapped_va;
+    unsafe { golden.accept_fresh_vas(tree, vas, GOLDEN_VA) }?;
+    log!("{} phase=golden_vas admitted=1 client={:#x} vas={:#x} retained=1",
+        LABEL, rm_tree::FRESH_CLIENT, r535_vas::VAS_HANDLE);
+
+    let channel = 0xf1f0_0000;
+    let mut allocation = None;
+    let allocated = unsafe { golden.allocate_channel_fresh(tree, session, bar0,
+        clock, channel, &mut allocation) };
+    if let Some(record) = allocation {
+        log!("{} phase=golden_channel_reply bytes={} expected={} status={:?} params={:?} changes={} captured={}",
+            LABEL, record.reply_len, record.expected_len, record.reply_status,
+            record.reply_param_bytes, record.changed_words, record.captured_changes);
+        for change in record.changed.into_iter().flatten() {
+            log!("{} phase=golden_channel_reply_diff offset={:#x} request={:#x} reply={:#x}",
+                LABEL, change.offset, change.requested, change.returned);
+        }
+    }
+    allocated?;
+    if session.poll_events(bar0, clock, 16)? == 16 || session.first_fault().is_some() {
+        return Err(Error::Gsp("GSP fault or saturated events after fresh golden channel allocation"));
+    }
+    graphics_smoke::clean_vtd()?;
+    log!("{} phase=golden_channel client={:#x} handle={:#x} allocated=1 scheduled=0 submission=none",
+        LABEL, rm_tree::FRESH_CLIENT, channel);
+
+    let mut request = None;
+    let promoted = unsafe { golden.promote_fresh(tree, session, bar0, clock,
+        channel, mapped, &mut request) };
+    if let Some(bytes) = request {
+        log!("{} phase=promotion_request bytes={} rows={} control={:#x}",
+            LABEL, bytes.len(), bytes.len() / 16, gr_context::PROMOTE_CTX);
+        for (index, row) in bytes.chunks_exact(16).enumerate() {
+            log!("{} phase=promotion_request_row offset={:#04x} data={:02x?}",
+                LABEL, index * 16, row);
+        }
+    }
+    let receipt = promoted?;
+    graphics_smoke::clean_vtd()?;
+    log!("{} phase=golden_promoted client={:#x} channel={:#x} entries={} submission=none",
+        LABEL, receipt.client(), receipt.channel(), receipt.entries());
+    let free = unsafe { golden.initialize_object_fresh(tree, session, bar0,
+        clock, channel, 0xf1f0_0001) }?;
+    graphics_smoke::clean_vtd()?;
+    if golden.lease().is_none() {
+        return Err(Error::Gsp("fresh golden GR lease not ready"));
+    }
+    log!("{} phase=c797_initialized client={:#x} free={:?} submission=none",
+        LABEL, rm_tree::FRESH_CLIENT, free);
+    Ok(())
 }
 
 fn prepare<'a>(
@@ -208,6 +282,8 @@ fn prepare<'a>(
         unsafe { HostVramEpoch::establish(owner, info, report, framebuffer_disjoint, heads, &[]) }?;
     let tables = epoch.reserve_gr_context(IMAGE_BYTES as u64, PAGE as u64)?;
     let golden = GoldenContext::reserve(epoch, plan)?;
+    #[cfg(feature = "diagnostic-gr-golden-fresh-promotion")]
+    let mut golden = golden;
     let local = tables.extent();
     let mapping = golden.mapping_plan(GOLDEN_VA)?;
     let backing = golden.channel_backing();
@@ -224,6 +300,15 @@ fn prepare<'a>(
         return Err(Error::Gsp(
             "fresh golden reservation outside qualified host VRAM",
         ));
+    }
+    #[cfg(feature = "diagnostic-gr-golden-fresh-promotion")]
+    {
+        // This happens before the fresh RM tree and VAS are published. No
+        // firmware client or channel can reference the KGR extents yet.
+        let scratch = unsafe { &mut *core::ptr::addr_of_mut!(ZERO_PAGE) };
+        unsafe { golden.stage_initial_memory(bar0, scratch) }?;
+        graphics_smoke::clean_vtd()?;
+        log!("{} phase=golden_zero verified=1 pre_vas=1", LABEL);
     }
     log!("{} phase=custody epoch=1 pci={:04x}:{:04x} bdf={:02x}:{:02x}.{} host={:#x}+{:#x} selector_base={:#x} table_slot={}",
         LABEL, vendor, product, bars.bus, bars.devfn >> 3, bars.devfn & 7,
