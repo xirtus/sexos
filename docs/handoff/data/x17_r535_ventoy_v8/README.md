@@ -75,3 +75,13 @@ from separate boots or capture windows. Module and firmware identity still
 come from the verified hardware receipt.
 
 No ISO was built or staged and no x17 command was sent by this branch.
+
+## Startup recorder capacity
+
+The committed v6 `control.bin` contains 28 selected ROOT/DEVICE/SUBDEVICE/
+VAS/C56F allocation pairs. Their complete selected record headers and RPC
+payloads occupy 10,400 bytes. If the next startup has the same selected
+allocation volume as v6, adding it to v8's 16,970-byte `boot.bin` projects
+27,370 bytes, leaving 38,166 bytes below the 64 KiB recorder bound. This is
+only a planning estimate: require the new boot's actual used, dropped and
+truncated counters and reject any lossy result.
