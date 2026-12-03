@@ -21,7 +21,9 @@ pub mod project;
 #[cfg(feature = "sexos")]
 pub mod project_io;
 pub mod sampler_slicer;
+pub mod smpte_sync;
 pub mod spectral_fft;
+pub mod stem_exchange;
 pub mod stem_freeze;
 pub mod step;
 pub mod studio_rack_ui;
