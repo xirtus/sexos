@@ -4012,6 +4012,7 @@ dependencies = [
  "gaze-codecs",
  "gridcraft-engine",
  "libfuzzer-sys",
+ "libm",
  "miniz_oxide 0.9.1",
  "moan",
  "polyamour",

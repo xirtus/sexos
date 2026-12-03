@@ -66,6 +66,9 @@ name: Kernel models and nightly fuzzing
       - 'crates/sex-kms/**'
       - 'crates/sex-uvc/**'
       - 'crates/sex-print/**'
+      - 'crates/gemini-client/**'
+      - 'crates/sex-speech/**'
+      - 'crates/sex-voice/**'
       - 'servers/collar/**'
       - 'servers/sexacpi/**'
       - 'servers/sexdisplay/**'
@@ -75,7 +78,9 @@ name: Kernel models and nightly fuzzing
       - 'servers/silk-shell/src/palette_engine.rs'
       - 'servers/silk-shell/src/collar_policy.rs'
       - 'apps/brootlite/**'
+      - 'apps/files/**'
       - 'apps/play/**'
+      - 'apps/vegavis/**'
       - 'apps/settings/src/grants.rs'
       - 'apps/settings/src/model.rs'
       - 'apps/splicy/**'
@@ -139,6 +144,9 @@ name: Kernel models and nightly fuzzing
       - 'crates/sex-kms/**'
       - 'crates/sex-uvc/**'
       - 'crates/sex-print/**'
+      - 'crates/gemini-client/**'
+      - 'crates/sex-speech/**'
+      - 'crates/sex-voice/**'
       - 'servers/collar/**'
       - 'servers/sexacpi/**'
       - 'servers/sexdisplay/**'
@@ -148,7 +156,9 @@ name: Kernel models and nightly fuzzing
       - 'servers/silk-shell/src/palette_engine.rs'
       - 'servers/silk-shell/src/collar_policy.rs'
       - 'apps/brootlite/**'
+      - 'apps/files/**'
       - 'apps/play/**'
+      - 'apps/vegavis/**'
       - 'apps/settings/src/grants.rs'
       - 'apps/settings/src/model.rs'
       - 'apps/splicy/**'
@@ -351,7 +361,7 @@ jobs:
       with:
         workspaces: fuzz
         shared-key: network-parser-fuzz
-    - name: Check all network, air-facing, and Wave 2–25 parser fuzz targets
+    - name: Check all network, air-facing, and Wave 2–26 parser fuzz targets
       working-directory: fuzz
       run: |
         cargo check --locked \
@@ -380,7 +390,8 @@ jobs:
           --bin fuzz_collar_enforcer_acpi --bin fuzz_brootlite_qupid_cinema \
           --bin fuzz_webaudio_canvas_gl --bin fuzz_splicy_polyamour_studio \
           --bin fuzz_es2022_dom_mv3 --bin fuzz_av1_opus_sse_glb \
-          --bin fuzz_wifi_tbt_kms_edid --bin fuzz_fde_uvc_ipp_ctap2
+          --bin fuzz_wifi_tbt_kms_edid --bin fuzz_fde_uvc_ipp_ctap2 \
+          --bin fuzz_local_ai_gguf_llm --bin fuzz_speech_tts_ai_guard
     - name: Service crash-recovery & watchdog matrix
       run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
     - name: UI naming & zero-sudo guardrails
@@ -389,7 +400,7 @@ jobs:
       run: python3 -m unittest scripts/tests/test_license_and_bridge_guardrails.py
     - name: Install cargo-fuzz
       run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
-    - name: Run time-capped fuzz smoke across network, air, and Wave 2–25 parsers
+    - name: Run time-capped fuzz smoke across network, air, and Wave 2–26 parsers
       working-directory: fuzz
       run: |
         set -euo pipefail
@@ -418,7 +429,8 @@ jobs:
           fuzz_collar_enforcer_acpi fuzz_brootlite_qupid_cinema \
           fuzz_webaudio_canvas_gl fuzz_splicy_polyamour_studio \
           fuzz_es2022_dom_mv3 fuzz_av1_opus_sse_glb \
-          fuzz_wifi_tbt_kms_edid fuzz_fde_uvc_ipp_ctap2; do
+          fuzz_wifi_tbt_kms_edid fuzz_fde_uvc_ipp_ctap2 \
+          fuzz_local_ai_gguf_llm fuzz_speech_tts_ai_guard; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \
