@@ -23,6 +23,7 @@ pub mod node;
 pub mod param;
 pub mod quantum_graph;
 pub mod spatial_panner;
+pub mod voice_aec_jitter;
 
 use alloc::rc::{Rc, Weak};
 use alloc::string::String;
@@ -41,6 +42,11 @@ pub use quantum_graph::{
 };
 pub use spatial_panner::{
     AudioListener, DistanceModel, OrthonormalBasis, PannerNode, PanningModel, SpatialAngles, Vec3,
+};
+pub use voice_aec_jitter::{
+    AdaptiveJitterBuffer, AudioPacket, JitterBufferConfig, JitterBufferStats, NlmsAecConfig,
+    NlmsEchoCanceller, NoiseSuppressor, NoiseSuppressorConfig, PlayoutFrame, PushOutcome,
+    VadConfig, VadDecision, VoiceActivityDetector,
 };
 
 pub const QUANTUM: usize = 128;
