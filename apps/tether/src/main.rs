@@ -14,6 +14,8 @@
 
 extern crate alloc;
 mod ui;
+#[allow(dead_code)]
+pub mod x9_proto;
 
 use alloc::format;
 use alloc::string::String;
