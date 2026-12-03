@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+import re
 import contextlib
 import hashlib
 import io
@@ -83,7 +84,7 @@ def serial(version, status=0, pd1_word=0, main_size=0x41000):
             vtd,
             f"phase=golden_channel client=0xc1d00002 handle=0xf1f00000 allocated=1 {schedule} submission=none",
         ]
-    if version in (181, 183, 184, 185, 186, 187):
+    if version in receipt.GOLDEN_PROMOTION:
         packet = bytearray(560)
         struct.pack_into("<5I", packet, 0, 1, 0, 0, client, 0xf1f00000)
         struct.pack_into("<I", packet, 40, 9)
@@ -124,8 +125,8 @@ def serial(version, status=0, pd1_word=0, main_size=0x41000):
             vtd,
             "phase=c797_initialized client=0xc1d00002 free=Object { client: 3251634178, object: 4059037697 } submission=none",
         ]
-    lines.append(receipt.TERMINALS[181 if version in (183, 184, 185, 186, 187) else version])
-    if version in (183, 184, 185, 186, 187):
+    lines.append(receipt.TERMINALS[181 if version in receipt.CHILD_VERSIONS else version])
+    if version in receipt.CHILD_VERSIONS:
         lines.insert(3, ARCHIVED_ROUTE)
         lines += child_lines(version)
     return f"{DRIVER_EPOCH}\n{BOOT_SAMPLE}\n" + "".join(
@@ -189,10 +190,14 @@ def child_lines(version):
                         "object=0xbeff00c0 chram_before=0x00000002",
                         "phase=c7c0_reply client=0xc1d00003 channel=0xf1f00020 object=0xbeff00c0 "
                         "class=0xc7c0 status=0 params=0 body=32 echo=exact correlated=1",
-                        "complete client=0xc1d00003 vas=0x90f10000 channel=0xf1f00020 object=0xbeff00c0 "
-                        "runlist=0 chid=32 chram_after=0x00000002 c7c0=allocated quiet_ms=250 "
-                        "backing=retained submission=none",
                     ))
+                    owner = "client=0xc1d00003 vas=0x90f10000 channel=0xf1f00020 object=0xbeff00c0 runlist=0 chid=32"
+                    if version == 187:
+                        lines.append(receipt.C7C0 + f"complete {owner} chram_after=0x00000002 "
+                                     "c7c0=allocated quiet_ms=250 backing=retained submission=none")
+                    else:
+                        lines.append(receipt.USERD + f"complete {owner} chram=0x00000002 "
+                                     "gp_get=511 gp_put=0 token_rpc=none backing=retained submission=none")
     return lines
 
 
@@ -450,7 +455,7 @@ class ReceiptTests(unittest.TestCase):
     def test_child_requires_post_kgr_vtd_sample_before_zero(self):
         sample = receipt.VT_D + "domain=7 drained=0 zero=0 overflow=Some(0)\n"
         zero = receipt.FRESH + "phase=golden_zero verified=1 pre_vas=1\n"
-        for version in (183, 184, 185, 186, 187):
+        for version in receipt.CHILD_VERSIONS:
             with self.subTest(version=version):
                 log = serial(version)
                 self.assertIn(sample + zero, log)
@@ -564,11 +569,53 @@ class ReceiptTests(unittest.TestCase):
         self.stop("incomplete_log", log + "[nvidia.compute.child]\tphase=control_published", 187)
         self.stop("vtd_fault", log + receipt.C7C0 + "vtd_changed did=7->7 drained=0->1 zero=0->1 pfo=Some(0)->Some(0)\n", 187)
 
+    def test_userd_observation_retains_hardware_uncertainty(self):
+        result = receipt.Receipt(serial(188)).verify(188)["child"]
+        self.assertEqual(result["userd"], {"gp_get": 511, "gp_put": 0, "token_rpc": "none"})
+        self.assertEqual(result["terminal_chram"], "0x00000002")
+        self.assertEqual(result["submission"], "none")
+        for key in ("scheduling", "installed_pdb", "execution"):
+            self.assertEqual(result[key], "unverified")
+
+    def test_userd_rejects_mismatches_and_out_of_range_observations(self):
+        log = serial(188)
+        terminal = next(line for line in log.splitlines() if line.startswith(receipt.USERD))
+        for field, value in (("client", "0xc1d00002"), ("vas", "0x90f10001"), ("channel", "0xf1f00021"),
+                             ("object", "0xbeff00c1"), ("runlist", "1"), ("chid", "33"),
+                             ("token_rpc", "attempted"), ("backing", "released"), ("submission", "done"),
+                             ("gp_get", "-1"), ("gp_put", "42949672960")):
+            with self.subTest(field=field, value=value):
+                changed = re.sub(rf"{field}=\S+", f"{field}={value}", terminal)
+                self.stop("incomplete_log", log.replace(terminal, changed), 188)
+        for old, new in (("gp_get=511", "gp_get=512"), ("gp_put=0", "gp_put=4294967295"),
+                         ("chram=0x00000002", "chram=0xffffffff")):
+            with self.subTest(new=new):
+                self.stop("inconsistent_receipt", log.replace(terminal, terminal.replace(old, new)), 188)
+
+    def test_userd_rejects_scope_order_and_trailing_failures(self):
+        log = serial(188)
+        terminal = next(line for line in log.splitlines() if line.startswith(receipt.USERD))
+        reply = next(line for line in log.splitlines() if line.startswith(receipt.C7C0 + "phase=c7c0_reply "))
+        prior_terminal = next(line for line in serial(187).splitlines() if line.startswith(receipt.C7C0 + "complete "))
+        self.stop("inconsistent_receipt", log.replace(f"{reply}\n{terminal}", f"{terminal}\n{reply}"), 188)
+        for version, raw, tail, reason in (
+            (188, log, terminal, "inconsistent_receipt"),
+            (188, log, prior_terminal, "inconsistent_receipt"),
+            (187, serial(187), terminal, "inconsistent_receipt"),
+            (188, log, receipt.USERD.rstrip(), "incomplete_log"),
+            (188, log, receipt.USERD.rstrip() + "\tcomplete", "incomplete_log"),
+            (188, log, receipt.USERD + "stopped phase=observe_userd reason=DriverUnavailable", "driver_stopped"),
+            (188, log, receipt.USERD + "vtd_changed did=7->7 drained=0->1 zero=0->1 pfo=Some(0)->Some(0)", "vtd_fault"),
+        ):
+            with self.subTest(tail=tail):
+                self.stop(reason, raw + tail, version)
+        self.stop("rm_status_31", log.replace(reply, reply.replace("status=0", "status=31")), 188)
+
     def test_child_stops_at_terminal_pd53_token_and_conflicting_copy(self):
         copy_tag = "[nvidia.copy.same_channel]"
         copy_payload = ("phase=verified pass=1 chid=8 packet=1 gp_get=1 gp_put=1 "
                         "copy=0x1 terminal=0x2 seed=0x39 bytes=64 guards=verified")
-        for version in (183, 184, 185, 186, 187):
+        for version in receipt.CHILD_VERSIONS:
             log = serial(version)
             with self.subTest(version=version):
                 self.stop("driver_stopped", log + "[crash.record] seq=99 kind=1 pd=53", version)
@@ -586,7 +633,7 @@ class ReceiptTests(unittest.TestCase):
         vram = next(line for line in archive if line.startswith("[nvidia.copy.vram] fence "))
         preflight = next(line for line in archive if line.startswith("[nvidia.copy.vram_preflight] "))
         sysmem = "[nvidia.copy.sysmem] fence gp_get=1 gp_put=1 value=0x41 bytes=4096 guards=verified"
-        for version in (183, 184, 185, 186, 187):
+        for version in receipt.CHILD_VERSIONS:
             log = serial(version)
             for fence in (vram, sysmem):
                 with self.subTest(version=version, fence=fence):
@@ -666,6 +713,9 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(cli(179, 182, 181, 183, 184, 185, 187)[1]["stages"][-1]["reason"], "prerequisite_missing_or_stopped")
             self.assertEqual(cli(179, 182, 181, 183, 184, 186)[1]["stages"][-1]["reason"], "prerequisite_missing_or_stopped")
             self.assertEqual(cli(179, 182, 181, 183, 185)[1]["stages"][-1]["reason"], "prerequisite_missing_or_stopped")
+            self.assertTrue(cli(*receipt.IMAGES)[1]["complete_userd_chain"])
+            self.assertEqual(cli(179, 182, 181, 183, 184, 185, 186, 188)[1]["stages"][-1]["reason"],
+                             "prerequisite_missing_or_stopped")
             self.assertEqual(cli(179, 182, 181)[1]["complete_chain"], True)
             self.assertEqual(cli(179, 182, 181, 183)[1]["complete_chain"], False)
             self.assertEqual(cli(179)[1]["complete_chain"], False)

@@ -6,8 +6,8 @@ v182 (golden C56F allocation only), and v181 (golden promotion and C797
 initialization), in that order. After those pass, the checker also accepts
 v183 (ordinary child C56F allocation only), v184 (ordinary child BIND
 only), v185 (ordinary child SCHEDULE only), v186 (ordinary child
-PROMOTE_CTX only), and v187 (ordinary child C7C0 allocation only), in
-that order.
+PROMOTE_CTX only), v187 (ordinary child C7C0 allocation only), and
+v188 (ordinary child USERD/CHRAM observation), in that order.
 Keep each boot's original serial file,
 its corresponding signed release bundle and the independent record of
 which image booted. Python 3.11 or later is required.
@@ -22,16 +22,18 @@ python3 scripts/x17_ga104_serial_receipt.py \
   --v185 /path/to/v185/sexos-boot.img /path/to/v185.serial \
   --v186 /path/to/v186/sexos-boot.img /path/to/v186.serial \
   --v187 /path/to/v187/sexos-boot.img /path/to/v187.serial \
+  --v188 /path/to/v188/sexos-boot.img /path/to/v188.serial \
   > /path/to/ga104-receipt-result.json
 ```
 
 For an incremental check, supply only the available prefix of that chain.
 Exit 0 means every supplied stage passed. `complete_chain` covers the
 golden three-stage chain by default, extends through v184 when v183
-or v184 is requested, and extends through v185, v186, or v187 when requested.
+or v184 is requested, and extends through v185, v186, v187, or v188 when requested.
 `complete_golden_chain`, `complete_child_chain`,
-`complete_schedule_chain`, `complete_promotion_chain`, and `complete_c7c0_chain` identify the
-completed sequences. Exit 1
+`complete_schedule_chain`, `complete_promotion_chain`,
+`complete_c7c0_chain`, and `complete_userd_chain` identify the completed
+sequences. Exit 1
 returns a JSON stop reason and stops the dependent stages. Successful
 stages report the pinned source commit, image and original serial SHA-256
 values, the terminal line, and the raw control-body hashes.
@@ -107,6 +109,19 @@ runlist and CHID, report a 250 ms quiet window, and record
 receipt. Hardware PDB installation, scheduling, GPFIFO execution and
 compute results remain unverified.
 
+Signed v188 is pinned to `9a31f3d6e` and requires the complete physical
+v187 chain first. In its own serial, it repeats the C7C0 attempt and
+correlated reply, then emits exactly one `fresh_userd` terminal after the
+driver's 250 ms quiet check. That terminal identifies the same client,
+VAS, channel, C7C0 object, runlist and CHID, with a readable 32-bit raw
+CHRAM word, raw USERD GET and PUT, and
+`token_rpc=none backing=retained submission=none`. The observer reads
+raw 32-bit indices. The parser conservatively qualifies GET and PUT
+against the pinned 512-entry ring, allowing values from 0 through 511
+independently. The terminal provides driver-reported evidence of the
+quiet check. CHRAM and USERD reads are sequential observations.
+Hardware PDB installation, scheduling, and execution remain unverified.
+
 The parser flags missing or truncated records, wrong image or epoch, RM
 status 31, GSP failures, VT-d faults and PD53 crash or quarantine.
 It checks the available DMA-onset fault fields even when ancillary fields
@@ -134,5 +149,5 @@ truncated capture cannot fill in unobserved records.
 The test suite includes synthetic complete and negative cases, a
 byte-for-byte comparison with the archived R535 v6 control frame, and
 the archived v159 status-31 and GR0 route records, and an archived VT-d
-fault. The eight staged QEMU fallback logs have no native GA104 receipt
+fault. The nine staged QEMU fallback logs have no native GA104 receipt
 and stop as incomplete. Complete native receipts remain pending.

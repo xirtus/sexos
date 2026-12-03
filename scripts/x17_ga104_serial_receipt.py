@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Check consecutive x17 v179, v182, v181 and v183–v187 serial receipts."""
+"""Check consecutive x17 v179, v182, v181 and v183–v188 serial receipts."""
 
 import argparse
 import hashlib
@@ -18,6 +18,7 @@ IMAGES = {
     185: "f832c469a227662d94fede7a564bf00b796f948cecef439a2cda655712ec8f27",
     186: "b67204fd6a8380b0dedf8bd2471ac11279fc268947f7bcdfd1cd9e872bc54bcf",
     187: "12bde252fcb9953c4d3a68e0d7784d5952339b0d6c76b9d6f410e5b1283f75ca",
+    188: "3de80d87406e09bc6091c877d88d6edd0b5826f6775852fda329a4b2252907fd",
 }
 SOURCES = {
     179: "0c67dae6fe74f00bdbb6387c77a378ff917e4d29",
@@ -28,6 +29,7 @@ SOURCES = {
     185: "1784cfd557a517a8eed18a43e36a11267711ff80",
     186: "a0fd2938ded675cba76c0ebb4fba4221b111e110",
     187: "b855bea462fac61e6cc16da2e5dbd95bfe289587",
+    188: "9a31f3d6e638e43646f4217f12465b98799fc7e3",
 }
 CLIENT, DEVICE, SUBDEVICE = 0xC1D00002, 0xDE1D0000, 0x5D1D0000
 VAS, CHANNEL, OBJECT = 0x90F10000, 0xF1F00000, 0xF1F00001
@@ -41,6 +43,7 @@ BIND = "[nvidia.compute.fresh_bind] "
 SCHEDULE = "[nvidia.compute.fresh_schedule] "
 CHILD_PROMOTE = "[nvidia.compute.fresh_promote] "
 C7C0 = "[nvidia.compute.fresh_c7c0] "
+USERD = "[nvidia.compute.fresh_userd] "
 CONFLICTING_DIAGNOSTICS = (
     "[nvidia.compute.child] ", "[nvidia.compute.admission] ", "[nvidia.graphics.child] ",
     # vram_preflight is a read-only RM inventory marker present in all staged ELFs.
@@ -48,7 +51,7 @@ CONFLICTING_DIAGNOSTICS = (
     "[nvidia.copy.same_channel] ", "[nvidia.copy.sor_observe] ", "[nvidia.copy.sweep] ",
     "[nvidia.copy.sysmem] ", "[nvidia.copy.unload] ", "[nvidia.copy.vram] ",
 )
-RECEIPT_PREFIXES = (FRESH, CHILD, BIND, SCHEDULE, CHILD_PROMOTE, C7C0)
+RECEIPT_PREFIXES = (FRESH, CHILD, BIND, SCHEDULE, CHILD_PROMOTE, C7C0, USERD)
 PREFLIGHT = "[nvidia.gr.preflight] "
 VT_D = PREFLIGHT + "phase=vtd "
 BOOT_VT_D = "[nvidia.gsp.vtd_sample] "
@@ -85,7 +88,7 @@ TERMINALS = {
     182: "complete channel=0xf1f00000 c56f=allocated pdb=unverified context=unpromoted c797=unallocated backing=retained submission=none",
     181: "complete context=promoted c797=initialized backing=retained submission=none",
 }
-CHILD_VERSIONS = (183, 184, 185, 186, 187)
+CHILD_VERSIONS = (183, 184, 185, 186, 187, 188)
 CHANNEL_SCHEDULE = dict.fromkeys((182, *CHILD_VERSIONS), "schedule_rpc=none") | {181: "scheduled=0"}
 GOLDEN_PROMOTION = (181, *CHILD_VERSIONS)
 PROMOTION_ENTRIES = ((0, 1), (4, 0), (2, 1), (3, 0), (5, 0), (6, 0), (9, 1), (10, 1), (11, 1))
@@ -146,6 +149,8 @@ class Receipt:
                                   if line.startswith(CHILD_PROMOTE)]
         self.c7c0_records = [(i, line[len(C7C0):]) for i, line in enumerate(lines, 1)
                              if line.startswith(C7C0)]
+        self.userd_records = [(i, line[len(USERD):]) for i, line in enumerate(lines, 1)
+                              if line.startswith(USERD)]
         route_prefix = PREFLIGHT + "phase=route "
         self.routes = [(i, line[len(route_prefix):]) for i, line in enumerate(lines, 1)
                        if line.startswith(route_prefix)]
@@ -583,12 +588,13 @@ class Receipt:
                             records=self.promotion_records,
                         )
                     else:
-                        final, before_c7c0 = self.c7c0(runlist, chram)
+                        final, before_c7c0 = self.c7c0(version, runlist, chram)
         require(len(self.child_records) == 5 + changes + (version == 183)
-                and len(self.bind_records) == {183: 0, 184: 3, 185: 2, 186: 2, 187: 2}[version]
-                and len(self.schedule_records) == {183: 0, 184: 0, 185: 3, 186: 2, 187: 2}[version]
-                and len(self.promotion_records) == {183: 0, 184: 0, 185: 0, 186: 3, 187: 2}[version]
-                and len(self.c7c0_records) == (3 if version == 187 else 0),
+                and len(self.bind_records) == {183: 0, 184: 3, 185: 2, 186: 2, 187: 2, 188: 2}[version]
+                and len(self.schedule_records) == {183: 0, 184: 0, 185: 3, 186: 2, 187: 2, 188: 2}[version]
+                and len(self.promotion_records) == {183: 0, 184: 0, 185: 0, 186: 3, 187: 2, 188: 2}[version]
+                and len(self.c7c0_records) == {187: 3, 188: 2}.get(version, 0)
+                and len(self.userd_records) == (version == 188),
                 "inconsistent_receipt", "unexpected child lifecycle records")
         require(int(qualified[1], 16) != 0xffffffff and int(final[1], 16) != 0xffffffff,
                 "inconsistent_receipt", "child CHRAM observation is unreadable")
@@ -606,9 +612,13 @@ class Receipt:
             evidence.update(subdevice=f"{SUBDEVICE:#x}", promotion_rpc="acknowledged",
                             promotion_quiet_ms=250, promotion_entries=8,
                             pre_promotion_chram=f"0x{before_promotion}")
-        if version == 187:
+        if version >= 187:
             evidence.update(c7c0_rpc="allocated", c7c0_object=f"{C7C0_OBJECT:#x}", c7c0_quiet_ms=250,
                             pre_c7c0_chram=f"0x{before_c7c0}", submission="none")
+        if version == 188:
+            gp_get, gp_put = int(final[2]), int(final[3])
+            require(max(gp_get, gp_put) < 512, "inconsistent_receipt", "USERD indices exceed the pinned ring size")
+            evidence["userd"] = {"gp_get": gp_get, "gp_put": gp_put, "token_rpc": "none"}
         return evidence
 
     def schedule(self, owner, runlist, chram):
@@ -631,7 +641,7 @@ class Receipt:
         require(int(before[1], 16) != 0xffffffff, "inconsistent_receipt", "pre-promotion CHRAM observation is unreadable")
         return before[1]
 
-    def c7c0(self, runlist, chram):
+    def c7c0(self, version, runlist, chram):
         client = f"client={CHILD_CLIENT:#x}"
         object_handle = f"channel={CHILD_CHANNEL:#x} object={C7C0_OBJECT:#x}"
         owner = f"{client} vas={VAS:#x} {object_handle}"
@@ -639,11 +649,19 @@ class Receipt:
         self.take("phase=c7c0_reply ",
                   f"{client} {object_handle} class=0xc7c0 status=0 params=0 body=32 echo=exact correlated=1",
                   records=self.c7c0_records)
-        terminal = self.take(
-            "complete ", rf"{owner} runlist={runlist} chid={CHILD_CHID} chram_after={chram} "
-            r"c7c0=allocated quiet_ms=250 backing=retained submission=none",
-            records=self.c7c0_records,
-        )
+        slot = f"{owner} runlist={runlist} chid={CHILD_CHID}"
+        if version == 187:
+            terminal = self.take(
+                "complete ", rf"{slot} chram_after={chram} "
+                r"c7c0=allocated quiet_ms=250 backing=retained submission=none",
+                records=self.c7c0_records,
+            )
+        else:
+            terminal = self.take(
+                "complete ", rf"{slot} chram={chram} gp_get=([0-9]{{1,10}}) gp_put=([0-9]{{1,10}}) "
+                r"token_rpc=none backing=retained submission=none",
+                records=self.userd_records,
+            )
         require(int(before[1], 16) != 0xffffffff, "inconsistent_receipt", "pre-C7C0 CHRAM observation is unreadable")
         return terminal, before[1]
 
@@ -672,7 +690,7 @@ class Receipt:
             evidence["child"] = self.child(version)
         else:
             require(not self.child_records and not self.bind_records and not self.schedule_records
-                    and not self.promotion_records and not self.c7c0_records,
+                    and not self.promotion_records and not self.c7c0_records and not self.userd_records,
                     "inconsistent_receipt", "child records before the child diagnostic stage")
         return dict(evidence, terminal_line=self.cursor, scheduling="unverified", installed_pdb="unverified")
 
@@ -720,14 +738,15 @@ def main():
     child_chain = len(results) >= 5 and all(item["status"] == "pass" for item in results[:5])
     schedule_chain = len(results) >= 6 and all(item["status"] == "pass" for item in results[:6])
     promotion_chain = len(results) >= 7 and all(item["status"] == "pass" for item in results[:7])
-    c7c0_chain = passed and len(results) == len(IMAGES)
+    c7c0_chain = len(results) >= 8 and all(item["status"] == "pass" for item in results[:8])
+    userd_chain = passed and len(results) == len(IMAGES)
     extended = args.v183 is not None or args.v184 is not None
     report = {"status": "pass" if passed else "stop",
-              "complete_chain": (c7c0_chain if args.v187 is not None else promotion_chain if args.v186 is not None else
+              "complete_chain": (userd_chain if args.v188 is not None else c7c0_chain if args.v187 is not None else promotion_chain if args.v186 is not None else
                                  schedule_chain if args.v185 is not None else child_chain if extended else golden_chain),
               "complete_golden_chain": golden_chain, "complete_child_chain": child_chain,
               "complete_schedule_chain": schedule_chain, "complete_promotion_chain": promotion_chain,
-              "complete_c7c0_chain": c7c0_chain,
+              "complete_c7c0_chain": c7c0_chain, "complete_userd_chain": userd_chain,
               "stages": results}
     if not results:
         report["reason"] = "no_receipts"
