@@ -17,6 +17,7 @@ use alloc::{
 use core::{fmt, str::FromStr};
 
 pub const RULES_PATH: &str = "/system/collar/rules";
+pub const DIARY_PATH: &str = "/system/collar/diary";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Right {
@@ -33,6 +34,19 @@ pub enum Right {
 }
 
 impl Right {
+    pub const ALL: [Self; 10] = [
+        Self::Graft,
+        Self::Update,
+        Self::Power,
+        Self::Network,
+        Self::Disks,
+        Self::People,
+        Self::Devices,
+        Self::Clock,
+        Self::Tether,
+        Self::Diary,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Graft => "graft",
@@ -45,6 +59,54 @@ impl Right {
             Self::Clock => "clock",
             Self::Tether => "tether",
             Self::Diary => "diary",
+        }
+    }
+
+    /// Stable non-zero wire code (1..=10) for PDX IPC messages.
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Graft => 1,
+            Self::Update => 2,
+            Self::Power => 3,
+            Self::Network => 4,
+            Self::Disks => 5,
+            Self::People => 6,
+            Self::Devices => 7,
+            Self::Clock => 8,
+            Self::Tether => 9,
+            Self::Diary => 10,
+        }
+    }
+
+    pub const fn from_u8(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::Graft),
+            2 => Some(Self::Update),
+            3 => Some(Self::Power),
+            4 => Some(Self::Network),
+            5 => Some(Self::Disks),
+            6 => Some(Self::People),
+            7 => Some(Self::Devices),
+            8 => Some(Self::Clock),
+            9 => Some(Self::Tether),
+            10 => Some(Self::Diary),
+            _ => None,
+        }
+    }
+
+    /// Human-readable label for Silk Shell's consent card, following SexOS terminology.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Graft => "graft or prune software",
+            Self::Update => "hotswap or system update",
+            Self::Power => "power or Reboot machine",
+            Self::Network => "network access",
+            Self::Disks => "disk and volume access",
+            Self::People => "people and accounts",
+            Self::Devices => "hardware device lease",
+            Self::Clock => "system clock adjustment",
+            Self::Tether => "tethered host link",
+            Self::Diary => "read Collar diary",
         }
     }
 }
@@ -90,7 +152,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Permit => "permit",
             Self::Deny => "deny",
@@ -119,8 +181,18 @@ pub struct RuleError {
     pub kind: ParseErrorKind,
 }
 
+/// Returns true if `s` is a valid single-token Collar target (non-empty ASCII,
+/// no control characters, no whitespace, and no `*` wildcard).
+pub fn is_valid_target(s: &str) -> bool {
+    !s.is_empty()
+        && s.is_ascii()
+        && !s
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'*')
+}
+
 fn valid_token(s: &str) -> bool {
-    !s.is_empty() && s.is_ascii() && !s.bytes().any(|b| b.is_ascii_control() || b == b'*')
+    is_valid_target(s)
 }
 
 /// Parse the whole file atomically. A malformed line rejects all rules.
@@ -342,5 +414,24 @@ mod tests {
             DiaryRecord::decode("v1\t9\tpermit\tdiary\tZZ\t42\t100\t41"),
             Err(DiaryError::Hex)
         );
+    }
+
+    #[test]
+    fn right_wire_codes_and_target_validation() {
+        for right in Right::ALL {
+            let code = right.to_u8();
+            assert_ne!(code, 0);
+            assert_eq!(Right::from_u8(code), Some(right));
+            assert_eq!(right.as_str().parse::<Right>(), Ok(right));
+            assert!(!right.label().is_empty());
+        }
+        assert_eq!(Right::from_u8(0), None);
+        assert_eq!(Right::from_u8(11), None);
+        assert!(is_valid_target("/apps/patchwork"));
+        assert!(!is_valid_target(""));
+        assert!(!is_valid_target("*"));
+        assert!(!is_valid_target("/apps/*"));
+        assert!(!is_valid_target("has space"));
+        assert!(!is_valid_target("has\nnewline"));
     }
 }

@@ -214,7 +214,9 @@ fn master_gain() -> u32 {
 /// A program's stream; `frac` is where between two of its frames the next output
 /// falls when it is not at 48 kHz (1/65536 of a frame).
 /// `start`: the tick the stream (re)opened, until its first take; 0 after.
-struct Stream { ring: ring::Ring, active: bool, pd: u32, frac: u32, start: u64 }
+/// `last_sample`: last mixed stereo sample, used for a short de-click fade-out
+/// if the stream underflows mid-period.
+struct Stream { ring: ring::Ring, active: bool, pd: u32, frac: u32, start: u64, last_sample: [i32; 2] }
 
 /// A stream that has just opened waits this long (ms) for a whole period before
 /// Bell plays what part it has: a program's first write is often a fraction of a
@@ -364,9 +366,12 @@ const LISTEN_AHEAD: usize = 4;
 /// The period the microphone handed back last, kept off the service's small stack.
 static mut HEARD: [u8; PERIOD_BYTES] = [0; PERIOD_BYTES];
 
-/// Direct PCM FIFO for `OP_BELL_PCM` (64 KiB = 16,384 stereo 48 kHz frames ≈ 341 ms).
+/// Direct lock-free SPSC PCM ring for `OP_BELL_PCM` (64 KiB = 16,384 stereo 48 kHz frames ≈ 341 ms).
 const PCM_RING_FRAMES: usize = 16_384;
-static mut PCM_RING: [[i16; 2]; PCM_RING_FRAMES] = [[0; 2]; PCM_RING_FRAMES];
+static PCM_RING: crate::dsp::PcmRing<PCM_RING_FRAMES> = crate::dsp::PcmRing::new();
+/// Static zeroed period handed to the sound card when Bluetooth owns the mix,
+/// avoiding an 8 KiB stack copy on every period in `pump()`.
+static SILENCE_PERIOD: [u8; PERIOD_BYTES] = [0; PERIOD_BYTES];
 
 struct Player {
     card: Card,
@@ -376,8 +381,6 @@ struct Player {
     len: usize,
     done: u32,     // frames of the current note already rendered
     phase: u32,    // 0..2^32 is one cycle
-    pcm_head: usize,
-    pcm_len: usize,
     tokens: [u16; IN_FLIGHT],
     first: usize,
     flying: usize,
@@ -419,7 +422,7 @@ impl Player {
     /// so a stream that is behind waits for a whole period instead of playing in
     /// crumbs between silences.
     fn render(&mut self, slot: usize, hold: bool) -> bool {
-        if self.len == 0 && self.pcm_len == 0 && !self.streaming() { return false; }
+        if self.len == 0 && PCM_RING.is_empty() && !self.streaming() { return false; }
         let mix = mix();
         *mix = [[0; 2]; PERIOD_FRAMES];
         let master = master_gain();
@@ -438,16 +441,9 @@ impl Player {
             }
             mix[frame] = [s as i32, s as i32];
         }
-        if self.pcm_len > 0 && (!hold || self.pcm_len >= PERIOD_FRAMES) {
-            let pcm_ring = unsafe { &*core::ptr::addr_of!(PCM_RING) };
-            let pcm_n = self.pcm_len.min(PERIOD_FRAMES);
-            for frame in 0..pcm_n {
-                let [l, r] = pcm_ring[self.pcm_head];
-                self.pcm_head = (self.pcm_head + 1) % PCM_RING_FRAMES;
-                mix[frame][0] += (l as i64 * master as i64 >> 16) as i32;
-                mix[frame][1] += (r as i64 * master as i64 >> 16) as i32;
-            }
-            self.pcm_len -= pcm_n;
+        let pcm_avail = PCM_RING.len();
+        if pcm_avail > 0 && (!hold || pcm_avail >= PERIOD_FRAMES) {
+            let _ = PCM_RING.mix_into(mix, PERIOD_FRAMES, master as i64);
         }
         for (i, entry) in self.streams.iter_mut().enumerate() {
             self.took[slot][i] = 0;
@@ -486,35 +482,52 @@ impl Player {
             let frames = r.frames();
             let read = |f: usize| unsafe { core::ptr::read_volatile(frames.add(((taken + f as u64) % ring::FRAMES) as usize)) };
             // Frames of the program's taken, and frames of the mix made.
-            let (used, made) = if rate == crate::resample::OUT_RATE {
+            let (used, made, last) = if rate == crate::resample::OUT_RATE {
+                let mut last = [0i32; 2];
                 for (f, out) in mix.iter_mut().enumerate().take(n) {
                     let [l, rr] = read(f);
-                    out[0] += (l as i64 * gain >> 16) as i32;
-                    out[1] += (rr as i64 * gain >> 16) as i32;
+                    let sl = (l as i64 * gain >> 16) as i32;
+                    let sr = (rr as i64 * gain >> 16) as i32;
+                    out[0] += sl;
+                    out[1] += sr;
+                    last = [sl, sr];
                 }
-                (n, n)
+                (n, n, last)
             } else {
                 let made = crate::resample::outputs(have, st.frac, step, PERIOD_FRAMES);
                 let (used, frac) = crate::resample::mix_into(&mut mix[..], made, have, st.frac, step, gain, read);
                 st.frac = frac;
+                let last = if made > 0 && used > 0 {
+                    let [l, rr] = read(used - 1);
+                    [(l as i64 * gain >> 16) as i32, (rr as i64 * gain >> 16) as i32]
+                } else {
+                    [0, 0]
+                };
                 // A closed stream's last frame has no next to blend with: it is done.
-                if made == 0 && r.load(ring::OPEN) == 0 { st.frac = 0; (have, 0) } else { (used, made) }
+                if made == 0 && r.load(ring::OPEN) == 0 { st.frac = 0; (have, 0, [0, 0]) } else { (used, made, last) }
             };
+            if made > 0 {
+                st.last_sample = last;
+            }
+            if made < PERIOD_FRAMES && (st.last_sample[0] != 0 || st.last_sample[1] != 0) {
+                st.last_sample = crate::dsp::fade_out_underrun(
+                    mix,
+                    made,
+                    st.last_sample,
+                    crate::dsp::DECLICK_FRAMES,
+                );
+            }
             r.store(ring::TAKEN, taken + used as u64);
             self.took[slot][i] = used as u16;
             if made == 0 && r.load(ring::OPEN) == 0 {
                 st.active = false;
+                st.last_sample = [0, 0];
                 // The next run may be a program built before the doorbell.
                 r.store(ring::DOORBELL, 0);
                 sex_pdx::serial_record!("[bell.sound.stream.closed] row={} taken={}", i, taken);
             }
         }
-        for (frame, [l, r]) in mix.iter().enumerate() {
-            let (l, r) = ((*l).clamp(-32768, 32767) as i16, (*r).clamp(-32768, 32767) as i16);
-            let at = frame * FRAME_BYTES;
-            self.period[at..at + 2].copy_from_slice(&l.to_le_bytes());
-            self.period[at + 2..at + 4].copy_from_slice(&r.to_le_bytes());
-        }
+        crate::dsp::pack_limited_s16le(mix, &mut self.period);
         true
     }
 
@@ -632,28 +645,47 @@ impl Player {
         while self.flying < IN_FLIGHT && self.card.room() {
             let slot = (self.first + self.flying) % IN_FLIGHT;
             let notes = self.len > 0;
-            let pcm_before = self.pcm_len;
+            let pcm_before = PCM_RING.len();
             if !self.render(slot, self.flying >= MIN_AHEAD) { break; }
-            let pcm_used = pcm_before != self.pcm_len;
+            let pcm_used = pcm_before != PCM_RING.len();
             // A stream that is open but has nothing queued yet (it is starting, or
             // its program is busy) gets a few periods of silence, not the whole
             // window: what it writes next then plays within ~130 ms instead of
             // after half a second of silence already handed to the card.
             if !notes && !pcm_used && self.took[slot].iter().all(|&n| n == 0) && self.flying >= MIN_AHEAD { break; }
-            let mut period = self.period;
             // A Bluetooth headset is up: the mix goes to Cufflinks, the card plays
-            // silence (and keeps the clock).
+            // a static silence period (zero 8 KiB stack copy).
+            let mut bt_sink = false;
             if let Some(bt) = bt_ring() {
                 let on = bt.sink();
                 if on != bt_was_on() {
                     unsafe { *core::ptr::addr_of_mut!(BT_ON) = on };
                     sex_pdx::serial_record!("[bell.bt.sink] on={} sinks={} dropped={}", on as u8, bt.sinks(), bt.dropped());
                 }
-                if on { bt.push_bytes(&period); period = [0; PERIOD_BYTES]; }
+                if on {
+                    bt.push_bytes(&self.period);
+                    bt_sink = true;
+                }
             }
-            match self.card.submit(&period) {
+            let to_submit = if bt_sink { &SILENCE_PERIOD } else { &self.period };
+            match self.card.submit(to_submit) {
                 Ok(token) => { self.tokens[(self.first + self.flying) % IN_FLIGHT] = token; self.flying += 1; }
-                Err(_) => { self.len = 0; break; }
+                Err(reason) => {
+                    // Credit already-taken frames to PLAYED so client stream clocks never stall.
+                    for (i, st) in self.streams.iter().enumerate() {
+                        let n = self.took[slot][i];
+                        if let (Some(st), true) = (st, n > 0) {
+                            if !crate::restricted::denied(st.pd) {
+                                st.ring.store(ring::PLAYED, st.ring.load(ring::PLAYED) + n as u64);
+                            }
+                        }
+                        self.took[slot][i] = 0;
+                    }
+                    if reason != "usb_full" && reason != "ring_full" {
+                        self.len = 0;
+                    }
+                    break;
+                }
             }
         }
         if !self.started && self.flying > 0 {
@@ -699,7 +731,7 @@ pub fn init() {
 
 fn player_with(card: Card) -> Player {
     Player { card, started: false, notes: [Note { hz: 0, frames: 0, volume: 0 }; NOTES],
-        head: 0, len: 0, done: 0, phase: 0, pcm_head: 0, pcm_len: 0, tokens: [0; IN_FLIGHT], first: 0, flying: 0,
+        head: 0, len: 0, done: 0, phase: 0, tokens: [0; IN_FLIGHT], first: 0, flying: 0,
         period: [0; PERIOD_BYTES], played: 0, streams: [None; STREAMS], took: [[0; STREAMS]; IN_FLIGHT], hearing: false, asked: 0, heard: 0, mic_usb: false }
 }
 
@@ -849,27 +881,20 @@ pub fn tone(hz: u64, ms: u64, volume: u64) -> bool {
 pub fn chime() -> bool { tone(1319, 90, 30) && tone(1760, 140, 30) }
 
 /// Push 6 stereo 48 kHz i16 PCM frames packed in 3 u64 words (`OP_BELL_PCM`).
-/// Returns true if all 6 frames fit in Bell's direct PCM FIFO.
+/// Returns true if all 6 frames fit in Bell's lock-free direct PCM ring.
 pub fn push_pcm(words: [u64; 3]) -> bool {
     usb_check();
     let Some(p) = player() else { return false };
     let frames = sex_pdx::wav::unpack_pcm6(words);
-    let ring = unsafe { &mut *core::ptr::addr_of_mut!(PCM_RING) };
-    let room = PCM_RING_FRAMES - p.pcm_len;
-    let take = frames.len().min(room);
-    for &f in &frames[..take] {
-        let tail = (p.pcm_head + p.pcm_len) % PCM_RING_FRAMES;
-        ring[tail] = f;
-        p.pcm_len += 1;
-    }
-    if p.pcm_len >= PERIOD_FRAMES && (!p.started || p.flying < IN_FLIGHT) {
+    let take = PCM_RING.push(&frames);
+    if PCM_RING.len() >= PERIOD_FRAMES && (!p.started || p.flying < IN_FLIGHT) {
         p.pump();
     }
     take == frames.len()
 }
 
 /// Notes still to play, direct PCM queued, streams playing, or periods still with the device.
-pub fn busy() -> bool { player().is_some_and(|p| p.len > 0 || p.pcm_len > 0 || p.flying > 0 || p.streaming() || p.hearing || p.asked > 0) }
+pub fn busy() -> bool { player().is_some_and(|p| p.len > 0 || !PCM_RING.is_empty() || p.flying > 0 || p.streaming() || p.hearing || p.asked > 0) }
 
 /// A program row says its ring has sound: play it from where Bell last took.
 /// False when there's no card or the caller has no ring.
@@ -896,7 +921,7 @@ fn ring_of(p: &mut Player, caller: u32) -> Option<usize> {
     let k = ring::index_of(caller).filter(|k| *k < STREAMS)?;
     if p.streams[k].is_none() {
         match sex_pdx::sound_ring_bell(k) {
-            Ok(r) => p.streams[k] = Some(Stream { ring: r, active: false, pd: caller, frac: 0, start: 0 }),
+            Ok(r) => p.streams[k] = Some(Stream { ring: r, active: false, pd: caller, frac: 0, start: 0, last_sample: [0, 0] }),
             Err(e) => { sex_pdx::serial_record!("[bell.sound.stream.denied] row={} err={}", k, e); return None; }
         }
     }

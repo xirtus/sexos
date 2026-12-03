@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Ring-3 Collar rights service entrypoint.
+//!
+//! Listens on PDX for grant requests, checks, revocations, Silk Shell consent
+//! card polls/decisions, and task exit cleanup notices.
+#![no_std]
+#![no_main]
+extern crate alloc;
+
+use collar::{
+    encode_reply, CollarService, ConsentDecision, ConsentRequestId, ConsentStatus, DenyReason,
+    MemoryDiary, ReplyStatus, OP_COLLAR_CHECK, OP_COLLAR_CONSENT_DECIDE, OP_COLLAR_CONSENT_POLL,
+    OP_COLLAR_DIARY_COUNT, OP_COLLAR_REQUEST, OP_COLLAR_REVOKE,
+};
+use sex_collar::Right;
+use sex_pdx::{pdx_listen_raw, pdx_reply, serial_record, sys_yield};
+
+const HEAP_BYTES: usize = 64 * 1024;
+#[repr(align(4096))]
+struct HeapBytes(#[allow(dead_code)] [u8; HEAP_BYTES]);
+static mut HEAP: HeapBytes = HeapBytes([0; HEAP_BYTES]);
+
+#[global_allocator]
+static ALLOCATOR: linked_list_allocator::LockedHeap = linked_list_allocator::LockedHeap::empty();
+
+/// Convert a compact 8-byte ASCII target token packed into a u64 into a `&str`.
+fn unpack_target<'a>(word: u64, buf: &'a mut [u8; 8]) -> &'a str {
+    let bytes = word.to_le_bytes();
+    let len = bytes.iter().position(|&b| b == 0).unwrap_or(8);
+    buf[..len].copy_from_slice(&bytes[..len]);
+    core::str::from_utf8(&buf[..len]).unwrap_or("")
+}
+
+#[no_mangle]
+pub extern "C" fn _start() -> ! {
+    unsafe {
+        ALLOCATOR
+            .lock()
+            .init(core::ptr::addr_of_mut!(HEAP) as *mut u8, HEAP_BYTES);
+    }
+    serial_record!("[collar.init.start]");
+    let mut service = CollarService::new(MemoryDiary::with_limit(512));
+    serial_record!("[collar.ready] rules=0");
+
+    loop {
+        let msg = pdx_listen_raw(0);
+        let now = sex_pdx::get_ticks() / 1000;
+
+        if msg.type_id == sex_pdx::app_lifecycle::OP_APP_EXIT {
+            let args = [msg.arg0, msg.arg1, msg.arg2];
+            if let Ok(notice) =
+                sex_pdx::app_lifecycle::ExitNotice::decode(msg.type_id, msg.caller_pd as u64, args)
+            {
+                let revoked = service.revoke_pd(notice.target_pd, now);
+                serial_record!(
+                    "[collar.app.cleanup] target={} revoked={}",
+                    notice.target_pd,
+                    revoked
+                );
+            }
+            continue;
+        }
+
+        let reply = match msg.type_id {
+            // arg0: (right_code: u8) | (ttl_secs << 8)
+            // arg1: run_id (u64)
+            // arg2: compact ASCII target token (up to 8 bytes)
+            OP_COLLAR_REQUEST => {
+                let right_code = (msg.arg0 & 0xFF) as u8;
+                let ttl_secs = msg.arg0 >> 8;
+                let run = msg.arg1;
+                let mut buf = [0u8; 8];
+                let target = unpack_target(msg.arg2, &mut buf);
+                match Right::from_u8(right_code) {
+                    None => encode_reply(ReplyStatus::Denied {
+                        reason: DenyReason::InvalidRight,
+                    }),
+                    Some(right) => {
+                        let actor = alloc::format!("pd:{}", msg.caller_pd);
+                        match service.request_grant(
+                            msg.caller_pd,
+                            &actor,
+                            right,
+                            target,
+                            run,
+                            ttl_secs,
+                            now,
+                        ) {
+                            ConsentStatus::Granted(g) => {
+                                serial_record!(
+                                    "[collar.grant] pd={} right={} run={} until={}",
+                                    msg.caller_pd,
+                                    right.as_str(),
+                                    run,
+                                    g.expires_at
+                                );
+                                encode_reply(ReplyStatus::Granted {
+                                    expires_at: g.expires_at,
+                                })
+                            }
+                            ConsentStatus::Pending(id) => {
+                                serial_record!(
+                                    "[collar.consent.pending] id={} pd={} right={} run={}",
+                                    id.0,
+                                    msg.caller_pd,
+                                    right.as_str(),
+                                    run
+                                );
+                                encode_reply(ReplyStatus::Pending { request_id: id.0 })
+                            }
+                            ConsentStatus::Denied(reason) => {
+                                serial_record!(
+                                    "[collar.deny] pd={} right={} run={} reason={}",
+                                    msg.caller_pd,
+                                    right.as_str(),
+                                    run,
+                                    reason.as_str()
+                                );
+                                encode_reply(ReplyStatus::Denied { reason })
+                            }
+                        }
+                    }
+                }
+            }
+            // arg0: right_code (u8), arg1: run_id, arg2: packed target
+            OP_COLLAR_CHECK => {
+                let right_code = (msg.arg0 & 0xFF) as u8;
+                let run = msg.arg1;
+                let mut buf = [0u8; 8];
+                let target = unpack_target(msg.arg2, &mut buf);
+                match Right::from_u8(right_code) {
+                    Some(right) if service.check_grant(msg.caller_pd, right, target, run, now) => {
+                        encode_reply(ReplyStatus::Ok { count: 1 })
+                    }
+                    Some(_) => encode_reply(ReplyStatus::Denied {
+                        reason: DenyReason::RuleDenied,
+                    }),
+                    None => encode_reply(ReplyStatus::Denied {
+                        reason: DenyReason::InvalidRight,
+                    }),
+                }
+            }
+            // arg0: run_id (0 = revoke all for caller_pd)
+            OP_COLLAR_REVOKE => {
+                let removed = if msg.arg0 == 0 {
+                    service.revoke_pd(msg.caller_pd, now)
+                } else {
+                    service.revoke_run(msg.caller_pd, msg.arg0, now)
+                };
+                encode_reply(ReplyStatus::Ok {
+                    count: removed as u64,
+                })
+            }
+            // Silk Shell polls pending consent count (returns count in ReplyStatus::Ok).
+            OP_COLLAR_CONSENT_POLL => match service.poll_pending_consents(msg.caller_pd, now) {
+                Ok(cards) => encode_reply(ReplyStatus::Ok {
+                    count: cards.len() as u64,
+                }),
+                Err(reason) => encode_reply(ReplyStatus::Denied { reason }),
+            },
+            // arg0: consent_request_id, arg1: 0 = deny, >0 = approve with ttl_secs
+            OP_COLLAR_CONSENT_DECIDE => {
+                let id = ConsentRequestId(msg.arg0);
+                let decision = if msg.arg1 == 0 {
+                    ConsentDecision::Deny
+                } else {
+                    ConsentDecision::Approve { ttl_secs: msg.arg1 }
+                };
+                match service.decide_consent(msg.caller_pd, "silk-shell", id, decision, now) {
+                    Ok(ConsentStatus::Granted(g)) => encode_reply(ReplyStatus::Granted {
+                        expires_at: g.expires_at,
+                    }),
+                    Ok(ConsentStatus::Denied(reason)) => {
+                        encode_reply(ReplyStatus::Denied { reason })
+                    }
+                    Ok(ConsentStatus::Pending(pid)) => {
+                        encode_reply(ReplyStatus::Pending { request_id: pid.0 })
+                    }
+                    Err(reason) => encode_reply(ReplyStatus::Denied { reason }),
+                }
+            }
+            OP_COLLAR_DIARY_COUNT => encode_reply(ReplyStatus::Ok {
+                count: service.diary_count(),
+            }),
+            _ => continue,
+        };
+
+        let _ = pdx_reply(msg.caller_pd, reply);
+    }
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    serial_record!("[collar.fatal] {}", info);
+    loop {
+        sys_yield();
+    }
+}
