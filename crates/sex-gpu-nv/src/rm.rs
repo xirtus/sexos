@@ -52,6 +52,58 @@ pub const CTRL_GPFIFO_GET_WORK_SUBMIT_TOKEN: u32 = 0xc36f_0108;
 /// Messages are awaited this many times 10 us (nouveau allows seconds per RPC).
 pub const DEFAULT_POLLS: u32 = 200_000;
 
+/// Bounded, read-only snapshot of an R535 C56F allocation reply. Offsets in
+/// `changed` are relative to `NV_CHANNEL_ALLOC_PARAMS`, not the RPC header.
+/// A successful status does not imply that the returned parameters echo the
+/// request; this record lets hardware runs establish the actual reply shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrAllocWordChange {
+    pub offset: u16,
+    pub requested: u32,
+    pub returned: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrAllocTelemetry {
+    pub reply_len: usize,
+    pub expected_len: usize,
+    pub reply_status: Option<u32>,
+    pub reply_param_bytes: Option<u32>,
+    pub changed_words: u16,
+    pub captured_changes: u8,
+    pub changed: [Option<GrAllocWordChange>; 12],
+}
+
+impl GrAllocTelemetry {
+    fn capture(request: &[u8], reply: &[u8]) -> Self {
+        let mut record = Self {
+            reply_len: reply.len(), expected_len: request.len(),
+            reply_status: rd32(reply, 16), reply_param_bytes: rd32(reply, 20),
+            changed_words: 0, captured_changes: 0, changed: [None; 12],
+        };
+        // Only complete returned words are comparable. A short reply is
+        // reported by reply_len, not misrepresented as changed zero words.
+        let available = reply.len().saturating_sub(ALLOC_HDR)
+            .min(request.len().saturating_sub(ALLOC_HDR)) / 4;
+        for index in 0..available {
+            let offset = ALLOC_HDR + index * 4;
+            let expected = rd32(request, offset).unwrap();
+            let returned = rd32(reply, offset).unwrap();
+            if expected != returned {
+                record.changed_words += 1;
+                let captured = usize::from(record.captured_changes);
+                if captured < record.changed.len() {
+                    record.changed[captured] = Some(GrAllocWordChange {
+                        offset: (index * 4) as u16, requested: expected, returned,
+                    });
+                    record.captured_changes += 1;
+                }
+            }
+        }
+        record
+    }
+}
+
 /// First fault notice consumed while this session waited for replies. Its
 /// absence gives no ordering guarantee against a pending or future GPU event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -312,6 +364,21 @@ impl<'m, 'a> Session<'m, 'a> {
     pub unsafe fn alloc_gr_channel(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
                                    handle: u32, engine: u32,
                                    params: &[u8; crate::channel::PARAM_BYTES]) -> Result<(), Error> {
+        let mut telemetry = None;
+        // SAFETY: the caller retains exactly the same DMA and VAS leases.
+        unsafe { self.alloc_gr_channel_observed(m, c, handle, engine, params, &mut telemetry) }
+    }
+
+    /// As `alloc_gr_channel`, also captures a bounded copy of the reply before
+    /// any validation error. It issues no additional RPC or MMIO access.
+    ///
+    /// # Safety
+    /// The caller must satisfy `alloc_gr_channel`'s ownership contract.
+    pub unsafe fn alloc_gr_channel_observed(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                                   handle: u32, engine: u32,
+                                   params: &[u8; crate::channel::PARAM_BYTES],
+                                   telemetry: &mut Option<GrAllocTelemetry>) -> Result<(), Error> {
+        *telemetry = None;
         use crate::channel::{CLASS, PARAM_BYTES};
         let flags = rd32(params, 20).ok_or(Error::Gsp("missing GR channel flags"))?;
         let channel_id = (((flags >> 12) & 0x1ff) << 3) | ((flags >> 8) & 7);
@@ -323,6 +390,7 @@ impl<'m, 'a> Session<'m, 'a> {
         let mut req = [0; ALLOC_HDR + PARAM_BYTES];
         alloc_request(&mut req, CLIENT, DEVICE, handle, CLASS, params);
         let r = self.call(m, c, FN_GSP_RM_ALLOC, &req)?;
+        *telemetry = Some(GrAllocTelemetry::capture(&req, r));
         if r.len() < ALLOC_HDR || rd32(r, 0) != Some(CLIENT) || rd32(r, 4) != Some(DEVICE)
             || rd32(r, 8) != Some(handle) || rd32(r, 12) != Some(CLASS) {
             return Err(Error::Gsp("unexpected GR channel allocation reply"));
@@ -623,6 +691,52 @@ mod class_tests {
         let mut params = [0; CLASS_LIST_PARAMS];
         wr32(&mut params, 0, (MAX_DEVICE_CLASSES + 1) as u32);
         assert_eq!(DeviceClasses::parse(&params).unwrap_err(), Error::Gsp("invalid RM class count"));
+    }
+}
+
+#[cfg(test)]
+mod gr_alloc_telemetry_tests {
+    use super::*;
+
+    #[test]
+    fn reports_exact_length_and_bounded_parameter_differences() {
+        let mut request = [0u8; ALLOC_HDR + crate::channel::PARAM_BYTES];
+        alloc_request(&mut request, CLIENT, DEVICE, 0xf1f0_0000,
+            crate::channel::CLASS, &[0; crate::channel::PARAM_BYTES]);
+        let mut reply = request;
+        wr32(&mut reply, 16, 0);
+        wr32(&mut reply, ALLOC_HDR + 20, 0x1234);
+        wr32(&mut reply, ALLOC_HDR + 128, 0x5678);
+        let record = GrAllocTelemetry::capture(&request, &reply);
+        assert_eq!(record.reply_len, request.len());
+        assert_eq!(record.reply_param_bytes, Some(crate::channel::PARAM_BYTES as u32));
+        assert_eq!(record.changed_words, 2);
+        assert_eq!(record.changed[0].unwrap(), GrAllocWordChange {
+            offset: 20, requested: 0, returned: 0x1234,
+        });
+        assert_eq!(record.changed[1].unwrap().offset, 128);
+    }
+
+    #[test]
+    fn short_reply_does_not_read_absent_words() {
+        let request = [0u8; ALLOC_HDR + crate::channel::PARAM_BYTES];
+        let record = GrAllocTelemetry::capture(&request, &request[..ALLOC_HDR + 2]);
+        assert_eq!(record.reply_len, ALLOC_HDR + 2);
+        assert_eq!(record.changed_words, 0);
+        assert_eq!(record.captured_changes, 0);
+    }
+
+    #[test]
+    fn caps_logged_changes_without_losing_total_count() {
+        let request = [0u8; ALLOC_HDR + crate::channel::PARAM_BYTES];
+        let mut reply = request;
+        for index in 0..20 {
+            wr32(&mut reply, ALLOC_HDR + index * 4, (index + 1) as u32);
+        }
+        let record = GrAllocTelemetry::capture(&request, &reply);
+        assert_eq!(record.changed_words, 20);
+        assert_eq!(record.captured_changes, 12);
+        assert_eq!(record.changed[11].unwrap().offset, 44);
     }
 }
 

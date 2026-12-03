@@ -139,7 +139,20 @@ fn admit(session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report,
         // This flag is deliberately separate: C56F allocation does not
         // establish GR context promotion, schedule, or compute readiness.
         let handle = 0xf1f00000 | u32::from(CHID);
-        unsafe { session.alloc_gr_channel(bar0, &mut clock, handle, 1 + route.index, &params) }?;
+        let mut reply = None;
+        let allocation = unsafe { session.alloc_gr_channel_observed(
+            bar0, &mut clock, handle, 1 + route.index, &params, &mut reply,
+        ) };
+        if let Some(record) = reply {
+            log!("{} stage=gr_alloc_reply bytes={} expected={} status={:?} param_bytes={:?} changed_words={} captured={}",
+                LABEL, record.reply_len, record.expected_len, record.reply_status,
+                record.reply_param_bytes, record.changed_words, record.captured_changes);
+            for change in record.changed.iter().flatten() {
+                log!("{} stage=gr_alloc_reply_word offset={:#x} request={:#010x} reply={:#010x}",
+                    LABEL, change.offset, change.requested, change.returned);
+            }
+        }
+        allocation?;
         check_events(session, bar0, &mut clock)?;
         log!("{} stage=gr_channel_allocated handle={:#x} scheduled=0 context_promoted=0 pool=retained",
             LABEL, handle);
