@@ -38,6 +38,40 @@ pub struct ContextRequirements {
     pub total_bytes: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromotionKind { Golden, Channel }
+
+impl ContextRequirements {
+    /// Check the exact Nouveau R535 GR context set before encoding the RM
+    /// control. Physical and GPU-VA ownership still belongs to the caller.
+    pub fn validate_promotion(&self, kind: PromotionKind,
+        entries: &[PromoteEntry]) -> Result<(), Error>
+    {
+        let count = match kind { PromotionKind::Golden => CONTEXT_COUNT,
+            PromotionKind::Channel => CONTEXT_COUNT - 1 };
+        if entries.len() != count {
+            return Err(Error::Gsp("incomplete R535 GR context promotion set"));
+        }
+        for (required, supplied) in self.buffers[..count].iter().zip(entries) {
+            let allocate = kind == PromotionKind::Golden || !required.global;
+            let initialize = allocate && required.initialize;
+            let nonmapped = kind == PromotionKind::Golden && required.promote_id == 10;
+            let va_align = 1u64 << required.align_shift;
+            let pa_align = 1u64 << required.page_shift;
+            if supplied.id != required.promote_id || supplied.initialize != initialize
+                || supplied.nonmapped != nonmapped
+                || !nonmapped && supplied.gpu_virtual % va_align != 0
+                || initialize && (supplied.gpu_physical % pa_align != 0
+                    || supplied.bytes != required.bytes)
+                || !initialize && (supplied.gpu_physical != 0 || supplied.bytes != 0)
+            {
+                return Err(Error::Gsp("R535 GR context promotion differs from KGR plan"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// One caller-owned buffer described to R535 `GPU_PROMOTE_CTX`. The caller
 /// must keep its physical allocation and GPU VA mapping pinned through a
 /// verified channel teardown/reset; this codec does not confer ownership.
@@ -200,5 +234,38 @@ mod tests {
         assert_eq!(p[78..80], [1, 0]);
         assert!(encode_promotion(1, 2, &[mapped, mapped]).is_err());
         assert!(encode_promotion(1, 2, &[PromoteEntry { gpu_virtual: 0, ..mapped }]).is_err());
+    }
+
+    #[test]
+    fn promotion_gate_requires_exact_golden_and_channel_sets() {
+        let req = parse(&reply(), 0).unwrap();
+        let mut golden = [PromoteEntry { gpu_physical: 0, gpu_virtual: 0,
+            bytes: 0, physical_attr: 0, id: 0, initialize: false,
+            nonmapped: false }; CONTEXT_COUNT];
+        for (i, r) in req.buffers.iter().enumerate() {
+            let init = r.initialize;
+            let nonmapped = r.promote_id == 10;
+            golden[i] = PromoteEntry { gpu_physical: init.then_some(0x5000_0000).unwrap_or(0),
+                gpu_virtual: if nonmapped { 0 } else { 0x0040_0000 },
+                bytes: if init { r.bytes } else { 0 },
+                physical_attr: if init { 4 } else { 0 }, id: r.promote_id,
+                initialize: init, nonmapped };
+        }
+        assert!(req.validate_promotion(PromotionKind::Golden, &golden).is_ok());
+        assert!(req.validate_promotion(PromotionKind::Channel, &golden).is_err());
+        let mut channel: [PromoteEntry; 8] = golden[..8].try_into().unwrap();
+        for (entry, required) in channel.iter_mut().zip(&req.buffers) {
+            if required.global {
+                entry.gpu_physical = 0;
+                entry.bytes = 0;
+                entry.physical_attr = 0;
+                entry.initialize = false;
+                entry.nonmapped = false;
+                entry.gpu_virtual = 0x0040_0000;
+            }
+        }
+        assert!(req.validate_promotion(PromotionKind::Channel, &channel).is_ok());
+        channel[0].bytes -= 1;
+        assert!(req.validate_promotion(PromotionKind::Channel, &channel).is_err());
     }
 }

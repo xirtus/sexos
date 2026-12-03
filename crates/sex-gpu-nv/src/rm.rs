@@ -302,6 +302,42 @@ impl<'m, 'a> Session<'m, 'a> {
         }
     }
 
+    /// Allocate a GR C56F after its page-table and channel backing were staged.
+    /// This does not bind, schedule, promote a GR context, or submit work.
+    ///
+    /// # Safety
+    /// The caller must own the attached VAS, exclusive channel ID, initialized
+    /// ring/instance/USERD/method backing, and all GPU mappings. Preserve every
+    /// lease through an uncertain reply and until verified teardown/reset.
+    pub unsafe fn alloc_gr_channel(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                                   handle: u32, engine: u32,
+                                   params: &[u8; crate::channel::PARAM_BYTES]) -> Result<(), Error> {
+        use crate::channel::{CLASS, PARAM_BYTES};
+        let flags = rd32(params, 20).ok_or(Error::Gsp("missing GR channel flags"))?;
+        let channel_id = (((flags >> 12) & 0x1ff) << 3) | ((flags >> 8) & 7);
+        if !(1..=8).contains(&engine) || rd32(params, 128) != Some(engine)
+            || handle != (0xf1f00000 | channel_id)
+        {
+            return Err(Error::Gsp("invalid GR channel allocation identity"));
+        }
+        let mut req = [0; ALLOC_HDR + PARAM_BYTES];
+        alloc_request(&mut req, CLIENT, DEVICE, handle, CLASS, params);
+        let r = self.call(m, c, FN_GSP_RM_ALLOC, &req)?;
+        if r.len() < ALLOC_HDR || rd32(r, 0) != Some(CLIENT) || rd32(r, 4) != Some(DEVICE)
+            || rd32(r, 8) != Some(handle) || rd32(r, 12) != Some(CLASS) {
+            return Err(Error::Gsp("unexpected GR channel allocation reply"));
+        }
+        match rd32(r, 16) {
+            Some(0) if r.len() == ALLOC_HDR || r.len() == req.len()
+                && rd32(r, 20) == Some(PARAM_BYTES as u32)
+                && r[ALLOC_HDR + 8..ALLOC_HDR + 32] == req[ALLOC_HDR + 8..ALLOC_HDR + 32]
+                && r[ALLOC_HDR + 128..ALLOC_HDR + 240] == req[ALLOC_HDR + 128..ALLOC_HDR + 240] => Ok(()),
+            Some(0) => Err(Error::Gsp("unexpected GR channel backing reply")),
+            Some(status) => Err(Error::Rm { what: CLASS, status }),
+            None => Err(Error::Gsp("missing GR channel allocation status")),
+        }
+    }
+
     /// Run an RM control on `object`; returns the control's parameters as GSP-RM
     /// filled them in.
     pub fn control(&mut self, m: &mut impl Mmio, c: &mut impl Clock, client: u32, object: u32, cmd: u32, params: &[u8]) -> Result<&[u8], Error> {
@@ -310,6 +346,29 @@ impl<'m, 'a> Session<'m, 'a> {
         if n > req.len() { return Err(Error::BufferTooSmall { need: n, have: req.len() }); }
         req[CONTROL_HDR..n].copy_from_slice(params);
         self.control_frame(m, c, client, object, cmd, &mut req[..n])
+    }
+
+    /// R535 internal GR context-buffer inventory. The public 512-byte
+    /// control helper cannot carry the fixed 8 × 25 × 8-byte payload.
+    /// This is a read-only query; allocation/promotion is separate.
+    pub fn gr_context_info(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                           client: u32, subdevice: u32) -> Result<&[u8], Error> {
+        const CMD: u32 = 0x20800a32;
+        const PARAMS: usize = 8 * 25 * 8;
+        let mut frame = [0u8; CONTROL_HDR + PARAMS];
+        control_header(&mut frame, client, subdevice, CMD, PARAMS);
+        let reply = self.call(m, c, FN_GSP_RM_CONTROL, &frame)?;
+        if rd32(reply, 0) != Some(client) || rd32(reply, 4) != Some(subdevice)
+            || rd32(reply, 8) != Some(CMD) {
+            return Err(Error::Gsp("uncorrelated R535 GR context inventory"));
+        }
+        match rd32(reply, 12) {
+            Some(0) if rd32(reply, 16) == Some(PARAMS as u32)
+                && reply.len() == frame.len() => Ok(&reply[CONTROL_HDR..]),
+            Some(0) => Err(Error::Gsp("invalid R535 GR context inventory size")),
+            Some(status) => Err(Error::Rm { what: CMD, status }),
+            None => Err(Error::Gsp("missing R535 GR context status")),
+        }
     }
 
     /// Submit a frame whose caller initialized the parameter area. Large controls
