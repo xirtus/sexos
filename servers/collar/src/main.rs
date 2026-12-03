@@ -8,10 +8,12 @@
 extern crate alloc;
 
 use collar::{
-    encode_reply, CollarEnforcer, CollarService, ConsentDecision, ConsentRequestId, ConsentStatus,
-    DenyReason, MemoryDiary, ReplyStatus, OP_COLLAR_CHECK, OP_COLLAR_CONSENT_DECIDE,
-    OP_COLLAR_CONSENT_POLL, OP_COLLAR_DIARY_COUNT, OP_COLLAR_RELOAD_RULES, OP_COLLAR_REQUEST,
-    OP_COLLAR_REVOKE, OP_COLLAR_SESSION_LOCK, OP_COLLAR_SESSION_UNLOCK, SILK_SHELL_PD,
+    encode_reply, AgentActionKind, AiAgentGuard, CollarEnforcer, CollarService, ConsentDecision,
+    ConsentRequestId, ConsentStatus, DenyReason, GuardDecision, MemoryDiary, ReplyStatus,
+    TaintLevel, OP_COLLAR_AGENT_CHECK, OP_COLLAR_AGENT_CONSENT, OP_COLLAR_AGENT_ROLLBACK,
+    OP_COLLAR_AGENT_TAINT, OP_COLLAR_CHECK, OP_COLLAR_CONSENT_DECIDE, OP_COLLAR_CONSENT_POLL,
+    OP_COLLAR_DIARY_COUNT, OP_COLLAR_RELOAD_RULES, OP_COLLAR_REQUEST, OP_COLLAR_REVOKE,
+    OP_COLLAR_SESSION_LOCK, OP_COLLAR_SESSION_UNLOCK, SILK_SHELL_PD,
 };
 use sex_collar::Right;
 use sex_pdx::{pdx_listen_raw, pdx_reply, serial_record, sys_yield};
@@ -21,6 +23,7 @@ const HEAP_BYTES: usize = 64 * 1024;
 struct HeapBytes(#[allow(dead_code)] [u8; HEAP_BYTES]);
 static mut HEAP: HeapBytes = HeapBytes([0; HEAP_BYTES]);
 static mut ENFORCER: CollarEnforcer = CollarEnforcer::new();
+static mut AGENT_GUARD: AiAgentGuard = AiAgentGuard::new();
 
 #[global_allocator]
 static ALLOCATOR: linked_list_allocator::LockedHeap = linked_list_allocator::LockedHeap::empty();
@@ -42,13 +45,16 @@ pub extern "C" fn _start() -> ! {
     }
     serial_record!("[collar.init.start]");
     let mut service = CollarService::new(MemoryDiary::with_limit(512));
-    // Single-threaded Ring-3 server: take exclusive handle to the static enforcer
-    // so the 256-entry audit ring lives in BSS rather than on the Ring-3 stack.
+    // Single-threaded Ring-3 server: take exclusive handles to the static
+    // enforcer and AI-agent firewall so they live in BSS rather than on the stack.
     let enforcer = unsafe { &mut *core::ptr::addr_of_mut!(ENFORCER) };
+    let agent_guard = unsafe { &mut *core::ptr::addr_of_mut!(AGENT_GUARD) };
     let posture = enforcer.posture_summary(0);
+    let agent_posture = agent_guard.posture(0);
     serial_record!(
-        "[collar.ready] rules=0 audit_chain_ok={}",
-        posture.audit_chain_intact
+        "[collar.ready] rules=0 audit_chain_ok={} ai_guard_sessions={}",
+        posture.audit_chain_intact,
+        agent_posture.active_sessions
     );
 
     loop {
@@ -62,10 +68,12 @@ pub extern "C" fn _start() -> ! {
             {
                 let revoked = service.revoke_pd(notice.target_pd, now);
                 let _ = enforcer.prune_profile(notice.target_pd, now);
+                let pruned_sessions = agent_guard.prune_pd_sessions(notice.target_pd);
                 serial_record!(
-                    "[collar.app.cleanup] target={} revoked={}",
+                    "[collar.app.cleanup] target={} revoked={} ai_sessions_pruned={}",
                     notice.target_pd,
-                    revoked
+                    revoked,
+                    pruned_sessions
                 );
             }
             continue;
@@ -219,13 +227,15 @@ pub extern "C" fn _start() -> ! {
                 } else {
                     let revoked = service.on_session_lock(now);
                     let leases_revoked = enforcer.revoke_on_lock(now);
+                    let ai_overrides_revoked = agent_guard.on_session_lock(now);
                     serial_record!(
-                        "[collar.session.lock] revoked={} leases_revoked={}",
+                        "[collar.session.lock] revoked={} leases_revoked={} ai_overrides_revoked={}",
                         revoked,
-                        leases_revoked
+                        leases_revoked,
+                        ai_overrides_revoked
                     );
                     encode_reply(ReplyStatus::Ok {
-                        count: (revoked + leases_revoked) as u64,
+                        count: (revoked + leases_revoked + ai_overrides_revoked) as u64,
                     })
                 }
             }
@@ -239,6 +249,119 @@ pub extern "C" fn _start() -> ! {
                     enforcer.on_unlock();
                     serial_record!("[collar.session.unlock]");
                     encode_reply(ReplyStatus::Ok { count: 1 })
+                }
+            }
+            // arg0: taint_level (u8), arg1: session_id (0 => ensure caller_pd session), arg2: packed source
+            OP_COLLAR_AGENT_TAINT => {
+                let mut buf = [0u8; 8];
+                let source = unpack_target(msg.arg2, &mut buf);
+                match TaintLevel::from_u8((msg.arg0 & 0xFF) as u8) {
+                    None => encode_reply(ReplyStatus::Denied {
+                        reason: DenyReason::InvalidTarget,
+                    }),
+                    Some(level) => {
+                        let sid = if msg.arg1 != 0 {
+                            msg.arg1
+                        } else {
+                            agent_guard.ensure_pd_session(msg.caller_pd, now)
+                        };
+                        match agent_guard.record_taint(sid, level, source) {
+                            Some(new_taint) => encode_reply(ReplyStatus::Ok {
+                                count: new_taint.as_u8() as u64,
+                            }),
+                            None => encode_reply(ReplyStatus::Denied {
+                                reason: DenyReason::NotFound,
+                            }),
+                        }
+                    }
+                }
+            }
+            // arg0: action_kind (u8), arg1: session_id (0 => ensure caller_pd session), arg2: packed target
+            OP_COLLAR_AGENT_CHECK => {
+                let mut buf = [0u8; 8];
+                let target = unpack_target(msg.arg2, &mut buf);
+                match AgentActionKind::from_u8((msg.arg0 & 0xFF) as u8) {
+                    None => encode_reply(ReplyStatus::Denied {
+                        reason: DenyReason::InvalidRight,
+                    }),
+                    Some(action) => {
+                        let sid = if msg.arg1 != 0 {
+                            msg.arg1
+                        } else {
+                            agent_guard.ensure_pd_session(msg.caller_pd, now)
+                        };
+                        match agent_guard.evaluate_action(sid, action, target, now) {
+                            GuardDecision::Allow => encode_reply(ReplyStatus::Ok { count: 1 }),
+                            GuardDecision::RequireConsentCard => {
+                                encode_reply(ReplyStatus::Pending { request_id: sid })
+                            }
+                            GuardDecision::DenyTaintExfiltration => {
+                                encode_reply(ReplyStatus::Denied {
+                                    reason: DenyReason::RuleDenied,
+                                })
+                            }
+                            GuardDecision::DenyBudgetExhausted => {
+                                encode_reply(ReplyStatus::Denied {
+                                    reason: DenyReason::RateLimited,
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            // Silk Shell grants explicit one-shot human consent override:
+            // arg0: (action_kind: u8) | (ttl_secs << 8), arg1: session_id, arg2: packed target
+            OP_COLLAR_AGENT_CONSENT => {
+                let action_code = (msg.arg0 & 0xFF) as u8;
+                let ttl_secs = msg.arg0 >> 8;
+                let mut buf = [0u8; 8];
+                let target = unpack_target(msg.arg2, &mut buf);
+                match AgentActionKind::from_u8(action_code) {
+                    None => encode_reply(ReplyStatus::Denied {
+                        reason: DenyReason::InvalidRight,
+                    }),
+                    Some(action) => match agent_guard.grant_human_consent(
+                        msg.caller_pd,
+                        msg.arg1,
+                        action,
+                        target,
+                        ttl_secs,
+                        now,
+                    ) {
+                        Ok(id) => encode_reply(ReplyStatus::Granted { expires_at: id }),
+                        Err(collar::ConsentError::UnauthorizedApprover) => {
+                            encode_reply(ReplyStatus::Denied {
+                                reason: DenyReason::UnauthorizedApprover,
+                            })
+                        }
+                        Err(collar::ConsentError::ZeroTtl) => encode_reply(ReplyStatus::Denied {
+                            reason: DenyReason::ZeroTtl,
+                        }),
+                        Err(collar::ConsentError::EmptyTarget) => {
+                            encode_reply(ReplyStatus::Denied {
+                                reason: DenyReason::InvalidTarget,
+                            })
+                        }
+                        Err(collar::ConsentError::UnknownSession) => {
+                            encode_reply(ReplyStatus::Denied {
+                                reason: DenyReason::NotFound,
+                            })
+                        }
+                    },
+                }
+            }
+            // Silk Shell or owning session triggers 1-click reverse-order undo rollback.
+            // arg0: session_id
+            OP_COLLAR_AGENT_ROLLBACK => {
+                if msg.caller_pd != SILK_SHELL_PD {
+                    encode_reply(ReplyStatus::Denied {
+                        reason: DenyReason::UnauthorizedApprover,
+                    })
+                } else {
+                    let rolled = agent_guard.rollback_session(msg.arg0);
+                    encode_reply(ReplyStatus::Ok {
+                        count: rolled.len() as u64,
+                    })
                 }
             }
             _ => continue,
