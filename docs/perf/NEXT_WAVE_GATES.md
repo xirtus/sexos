@@ -4,25 +4,26 @@
 
 - **Overall Gate:** **PASS**
 - **Mode:** `full`
-- **Git:** `next-wave/integrated` @ `580ca596a`
-- **Generated:** `2026-12-03T04:38:02Z`
-- **Suites:** `13` passed, `0` failed, `0` skipped, `0` missing (total `13`)
-- **Tests:** `162` / `162` passed (`0` failures, `0` errors, `0` skipped) in `33506.0 ms`
+- **Git:** `next-wave/integrated` @ `a10c46af8`
+- **Generated:** `2026-12-03T04:47:33Z`
+- **Suites:** `14` passed, `0` failed, `0` skipped, `0` missing (total `14`)
+- **Tests:** `177` / `177` passed (`0` failures, `0` errors, `0` skipped) in `33709.3 ms`
 
 ## Suite Results
 
 | Suite | Category | Status | Tests | Duration (ms) | Notes |
 | --- | --- | --- | ---: | ---: | --- |
-| `kernel-guardrails` | guardrail | **PASS** | 7 | 193.7 |  |
-| `dependency-identity` | guardrail | **PASS** | 9 | 145.1 |  |
-| `self-wait-source` | proof | **PASS** | 16 | 3468.8 | slow |
-| `self-wait-log` | proof | **PASS** | 13 | 50.2 |  |
-| `runtime-proof` | proof | **PASS** | 41 | 28219.9 | slow |
-| `scoreboard` | perf | **PASS** | 17 | 76.3 |  |
-| `binary-budget` | perf | **PASS** | 8 | 47.9 |  |
-| `x17-proof` | hardware | **PASS** | 6 | 44.7 |  |
-| `crash-recovery` | resilience | **PASS** | 16 | 40.5 |  |
-| `readiness-audit` | readiness | **PASS** | 9 | 574.1 |  |
-| `ui-naming` | assurance | **PASS** | 6 | 118.7 |  |
-| `trend-tracker` | perf | **PASS** | 11 | 131.5 |  |
-| `license-bridge` | assurance | **PASS** | 3 | 394.7 |  |
+| `kernel-guardrails` | guardrail | **PASS** | 7 | 198.0 |  |
+| `dependency-identity` | guardrail | **PASS** | 9 | 136.4 |  |
+| `self-wait-source` | proof | **PASS** | 16 | 3303.2 | slow |
+| `self-wait-log` | proof | **PASS** | 13 | 52.8 |  |
+| `runtime-proof` | proof | **PASS** | 41 | 28278.3 | slow |
+| `scoreboard` | perf | **PASS** | 17 | 75.2 |  |
+| `binary-budget` | perf | **PASS** | 8 | 48.5 |  |
+| `x17-proof` | hardware | **PASS** | 6 | 45.6 |  |
+| `crash-recovery` | resilience | **PASS** | 16 | 40.2 |  |
+| `readiness-audit` | readiness | **PASS** | 9 | 568.9 |  |
+| `ui-naming` | assurance | **PASS** | 6 | 106.2 |  |
+| `trend-tracker` | perf | **PASS** | 11 | 123.7 |  |
+| `license-bridge` | assurance | **PASS** | 3 | 392.0 |  |
+| `gate-runner-self` | assurance | **PASS** | 15 | 340.1 |  |

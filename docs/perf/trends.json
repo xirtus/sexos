@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-03T04:37:28Z",
+  "updated_at": "2026-12-03T04:46:59Z",
   "waves": [
     {
       "wave_id": "baseline",
@@ -240,6 +240,47 @@
       "tests": {
         "test_file_count": 174,
         "test_method_count": 1595
+      },
+      "kvm": {
+        "headline_measured": 0,
+        "headline_total": 15,
+        "tcg_baselines": 8,
+        "metrics": {}
+      }
+    },
+    {
+      "wave_id": "wave-6",
+      "label": "Wave 6",
+      "git_rev": "a10c46af8",
+      "git_branch": "next-wave/integrated",
+      "timestamp": "2026-12-03T04:46:59Z",
+      "commit_subject": "Merge Wave 6: next-wave/w6-l10-fuzz-w6",
+      "kernel": {
+        "non_blank_lines": 24504,
+        "budget": 24700,
+        "headroom_lines": 196,
+        "utilization_pct": 99.21,
+        "rust_file_count": 132
+      },
+      "desktop_ui": {
+        "sexdisplay_alpha_over_1080p_ms": 0.51,
+        "sexdisplay_glass_blur_1080p_ms": 4.29,
+        "sex_vt_full_frame_160x48_ms": 1.52,
+        "vellum_pdf_1080p_render_ms": 20.0,
+        "swar_elf_scan_mb_s": 6253.2
+      },
+      "fuzz": {
+        "target_count": 48,
+        "seeded_target_count": 48,
+        "total_seed_files": 114
+      },
+      "handoff": {
+        "total_ledger_files": 409,
+        "recent_wave_ledgers": 60
+      },
+      "tests": {
+        "test_file_count": 174,
+        "test_method_count": 1598
       },
       "kvm": {
         "headline_measured": 0,
