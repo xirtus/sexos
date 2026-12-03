@@ -25,11 +25,13 @@ PIXEL_BYTES, PAGE_BYTES = 64, 4096
 RGBA8 = 0xd5
 GOB_WIDTH_BYTES, GOB_HEIGHT = 64, 8
 TARGET_BYTES = GOB_WIDTH_BYTES * GOB_HEIGHT
+READBACK_WITNESS = struct.Struct("<8s3Q")
 WORKLOAD = Path(__file__).resolve().parent / "nvk_producer" / "workloads"
 
 
-def phase_output(directory, draw):
-    names = {"initial.bin": PAGE_BYTES, "readback.bin": PAGE_BYTES, "pixels.bin": PIXEL_BYTES}
+def phase_output(directory, draw, copy):
+    names = {"initial.bin": PAGE_BYTES, "readback.bin": PAGE_BYTES, "pixels.bin": PIXEL_BYTES,
+             "readback-witness.bin": READBACK_WITNESS.size + PAGE_BYTES}
     raw = {name: bounded_read(directory / name, limit) for name, limit in names.items()}
     hashes = {name: sha256(data).hexdigest() for name, data in raw.items()}
     digest_file = "".join(f"{digest}  {name}\n" for name, digest in hashes.items()).encode()
@@ -42,13 +44,29 @@ def phase_output(directory, draw):
     pixels = color * (WIDTH * HEIGHT)
     if raw["initial.bin"] != initial or raw["readback.bin"] != pixels + initial[PIXEL_BYTES:] or raw["pixels.bin"] != pixels:
         raise ValueError("graphics readback differs from the expected pixels or host buffer guards")
+    witness = raw["readback-witness.bin"]
+    if len(witness) != READBACK_WITNESS.size + PAGE_BYTES:
+        raise ValueError("graphics readback witness has the wrong length")
+    magic, va, offset, size = READBACK_WITNESS.unpack_from(witness)
+    if magic != b"NVKRDB1\0" or va == 0 or offset != 0 or size != PAGE_BYTES:
+        raise ValueError("invalid graphics readback address witness")
+    if witness[READBACK_WITNESS.size:] != raw["readback.bin"]:
+        raise ValueError("address witness bytes differ from the exported CPU readback")
+    gem = copy["destination_gem"]
+    if va != copy["destination_va"] or gem["offset"] != offset:
+        raise ValueError("copy destination differs from the workload readback VA or GEM offset")
     for stage in ("vertex", "fragment"):
         original = (WORKLOAD / f"offscreen_triangle.{stage[:4]}.spv").read_bytes()
         used = bounded_read(directory / f"{stage}_used.spv", len(original))
         if used != original:
             raise ValueError(f"graphics {stage} SPIR-V differs from the workload asset")
         hashes[f"{stage}_used.spv"] = sha256(used).hexdigest()
-    return hashes
+    binding = {
+        "device_va": va, "bytes": size, "gem": gem,
+        "witness_sha256": hashes["readback-witness.bin"],
+        "source": "Vulkan workload address and sole producer-time synchronous VM_BIND",
+    }
+    return hashes, binding
 
 
 def check_settings(regs, expected, message):
@@ -131,6 +149,7 @@ def verify_commands(records, joins, draw):
     joined = {row["producer_exec"]: row for row in joins}
     maps = producer.Mappings()
     requests = defaultdict(list)
+    bind_flags, bind_history = {}, []
     targets, macros, resources = {}, {}, {}
     classes = {}
     registers = defaultdict(dict)
@@ -143,11 +162,15 @@ def verify_commands(records, joins, draw):
 
     for row, raw in records:
         kind = row["kind"]
-        if kind == "bind_op":
+        if kind == "bind":
+            bind_flags[row["seq"]] = row["flags"]
+        elif kind == "bind_op":
             requests[row["batch"]].append(row)
         elif kind == "bind_result":
+            flags = bind_flags.pop(row["batch"])
             for op in requests.pop(row["batch"], []):
                 maps.change(op)
+                bind_history.append((op, flags))
         elif kind == "target":
             targets[row["va"]] = row
         elif kind == "mme" and row["class"] == C797:
@@ -264,12 +287,20 @@ def verify_commands(records, joins, draw):
                             raise ValueError("graphics copy source binding changed")
                         dest = address(regs, 0x0408, 0x1ffff)
                         output = maps.resolve(dest, PAGE_BYTES)
+                        def overlaps_readback(op):
+                            return op["va"] < dest + PAGE_BYTES and dest < op["va"] + op["bytes"]
+
+                        overlapping = [(op["seq"], flags) for op, flags in bind_history
+                                       if overlaps_readback(op)]
+                        pending_overlap = any(overlaps_readback(op)
+                                              for ops in requests.values() for op in ops)
+                        if pending_overlap or overlapping != [(output["bind_op_seq"], 0)]:
+                            raise ValueError("readback VA lacks a sole unchanged synchronous producer VM_BIND")
                         if output["handle"] == target["gem"]["handle"]:
                             raise ValueError("graphics copy destination aliases the target GEM")
                         copies.append(dict(location, source_va=source, destination_va=dest,
                                            destination_gem=output, preceding_wait=wait[channel],
-                                           observed_copy_class=copy_class,
-                                           host_readback_identity_verified=False))
+                                           observed_copy_class=copy_class))
     if len(clears) != 1 or len(copies) != 1 or len(draws) != int(draw):
         raise ValueError("graphics phase lacks the expected clear, draw count or copy")
     return {"clear": clears[0], "draw": draws[0] if draw else None, "copy_candidate": copies[0]}
@@ -279,8 +310,10 @@ def verify_pair(control, draw):
     result = {}
     for name, phase in (("control", control), ("draw", draw)):
         records, joins, hashes = read_phase(phase)
-        result[name] = dict(verify_commands(records, joins, name == "draw"),
-                            input_sha256=hashes, workload_output_sha256=phase_output(phase, name == "draw"))
+        commands = verify_commands(records, joins, name == "draw")
+        output_hashes, binding = phase_output(phase, name == "draw", commands["copy_candidate"])
+        result[name] = dict(commands, input_sha256=hashes, workload_output_sha256=output_hashes,
+                            host_readback_binding=binding)
     for stream in ("producer", "exec", "ring"):
         if result["control"]["input_sha256"][stream] == result["draw"]["input_sha256"][stream]:
             raise ValueError(f"graphics control and draw phases reuse the same {stream} snapshot")

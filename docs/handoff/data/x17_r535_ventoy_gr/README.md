@@ -164,8 +164,13 @@ of host readback, including the bytes outside the 64-byte pixel range.
 
 This comparison does not emulate MME or disassemble shader instructions.
 It observes producer-time GEM bindings and a copy-family method stream.
-The workload does not export its host readback VA or GEM handle, so the
-copy destination and the readback files remain independent observations.
+The pinned nonsparse workload queries the Vulkan device address of the
+same buffer used for the copy and binds and maps its backing at offset
+zero. Its post-fence `readback-witness.bin` contains that address and
+the exact 4 KiB CPU snapshot. The verifier joins it to the copy
+destination and one unchanged synchronous producer VM_BIND for the
+full page. This identifies the GEM from producer-time records. It does
+not read the host mmap's native GEM handle or check kernel PTEs.
 The paired verifier rejects reuse of either raw kernel snapshot across the
 fresh arms. Establish capture provenance separately.
 It does not identify the physical copy engine, prove raw VRAM padding
@@ -174,7 +179,9 @@ the integrity of the capture's origin. The fixtures are synthetic.
 A physical capture still needs the workload, same-phase kernel records,
 and qualified RM, fence, and fault receipts. [Pinned NVK clear and MME](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_clear.c)
 · [NVK draw and target state](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_draw.c)
-· [NVK image-to-buffer copy](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_copy.c).
+· [NVK image-to-buffer copy](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_copy.c)
+· [NVK buffer binding and device address](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_buffer.c)
+· [NVK host memory mapping](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_device_memory.c).
 
 ## Next physical capture gate
 

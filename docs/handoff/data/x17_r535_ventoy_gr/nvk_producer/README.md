@@ -148,8 +148,15 @@ pixel bytes to a host-visible 4 KiB readback page, fence, and check the full
 page including guard bytes. `--no-draw` leaves all 16 pixels blue
 (`00 00 ff ff`); the draw phase emits one fullscreen triangle from
 `gl_VertexIndex` and expects every pixel red (`ff 00 00 ff`). The probe
-saves `pixels.bin` (exactly 64 bytes), `initial.bin` and `readback.bin`.
-The runner hashes them and rejects a missing or short pixel file. The probe
+saves `pixels.bin` (exactly 64 bytes), `initial.bin`, `readback.bin`
+and `readback-witness.bin`. The Vulkan 1.1 workload enables
+`VK_KHR_buffer_device_address` and queries the exact readback buffer's VA.
+The witness contains the 8-byte magic `NVKRDB1\0`, the little-endian
+64-bit buffer VA, memory offset and byte count, followed by the one
+4,096-byte CPU snapshot used to write the other readback files. The
+runner hashes all four files and rejects missing graphics evidence.
+The paired verifier requires the witness VA and offset to match the copy
+destination's unchanged producer-time GEM binding. The probe
 also saves `vertex_used.spv` and `fragment_used.spv` from the bytes passed
 to Vulkan; the runner requires both to match its pinned copies. The
 source-pinned shader identities are:

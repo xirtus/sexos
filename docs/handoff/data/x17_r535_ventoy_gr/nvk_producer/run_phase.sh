@@ -99,17 +99,23 @@ cat "$ring_data" > "$out/ring.bin"
     exit 1
 }
 (cd "$out" && sha256sum producer.bin exec.bin ring.bin > raw.sha256)
-if [ -e "$out/initial.bin" ] || [ -e "$out/readback.bin" ]; then
+if [ "${NVK_ORACLE_WORKLOAD:-generic}" = graphics ] ||
+    [ -e "$out/initial.bin" ] || [ -e "$out/readback.bin" ]; then
     [ -s "$out/initial.bin" ] && [ -s "$out/readback.bin" ] || {
         echo "incomplete workload readback in $out" >&2
         exit 1
     }
-    if [ -e "$out/pixels.bin" ]; then
-        [ "$(wc -c < "$out/pixels.bin")" -eq 64 ] || {
+    if [ "${NVK_ORACLE_WORKLOAD:-generic}" = graphics ] || [ -e "$out/pixels.bin" ]; then
+        [ -s "$out/pixels.bin" ] && [ "$(wc -c < "$out/pixels.bin")" -eq 64 ] || {
             echo "graphics pixel readback is not 64 bytes in $out" >&2
             exit 1
         }
-        (cd "$out" && sha256sum initial.bin readback.bin pixels.bin > workload.sha256)
+        [ -s "$out/readback-witness.bin" ] &&
+            [ "$(wc -c < "$out/readback-witness.bin")" -eq 4128 ] || {
+            echo "graphics readback VA witness is missing or malformed in $out" >&2
+            exit 1
+        }
+        (cd "$out" && sha256sum initial.bin readback.bin pixels.bin readback-witness.bin > workload.sha256)
     else
         (cd "$out" && sha256sum initial.bin readback.bin > workload.sha256)
     fi

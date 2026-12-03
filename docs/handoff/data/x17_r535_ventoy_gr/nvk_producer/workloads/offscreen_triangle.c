@@ -12,6 +12,7 @@
 #define WIDTH 4u
 #define HEIGHT 4u
 #define PIXEL_BYTES (WIDTH * HEIGHT * 4u)
+#define READBACK_WITNESS_HEADER_BYTES 32u
 
 #define VK_CHECK(call) do { \
     VkResult result_ = (call); \
@@ -31,6 +32,13 @@ static void write_file(const char *dir, const char *name, const void *data, size
     if (!file || fwrite(data, 1, len, file) != len || fclose(file) != 0) {
         fprintf(stderr, "cannot write %s\n", path);
         exit(2);
+    }
+}
+
+static void store_le64(uint8_t *output, uint64_t value) {
+    for (size_t i = 0; i < 8; ++i) {
+        output[i] = (uint8_t)value;
+        value >>= 8;
     }
 }
 
@@ -154,10 +162,21 @@ int main(int argc, char **argv) {
     float priority = 1.0f;
     VkDeviceQueueCreateInfo queue_info = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority };
+    const char *extensions[] = { VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME };
+    VkPhysicalDeviceBufferDeviceAddressFeaturesKHR address_feature = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR,
+        .bufferDeviceAddress = VK_TRUE };
     VkDeviceCreateInfo device_info = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info };
+        .pNext = &address_feature, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info,
+        .enabledExtensionCount = 1, .ppEnabledExtensionNames = extensions };
     VkDevice device;
     VK_CHECK(vkCreateDevice(physical, &device_info, NULL, &device));
+    PFN_vkGetBufferDeviceAddressKHR get_buffer_address =
+        (PFN_vkGetBufferDeviceAddressKHR)vkGetDeviceProcAddr(device, "vkGetBufferDeviceAddressKHR");
+    if (!get_buffer_address) {
+        fprintf(stderr, "vkGetBufferDeviceAddressKHR unavailable\n");
+        return 2;
+    }
     VkQueue queue;
     vkGetDeviceQueue(device, family, 0, &queue);
 
@@ -193,7 +212,8 @@ int main(int argc, char **argv) {
     VkImageView view;
     VK_CHECK(vkCreateImageView(device, &view_info, NULL, &view));
     VkBufferCreateInfo buffer_info = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .size = PAGE_BYTES, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .size = PAGE_BYTES, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_KHR,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
     VkBuffer readback;
     VK_CHECK(vkCreateBuffer(device, &buffer_info, NULL, &readback));
@@ -201,13 +221,23 @@ int main(int argc, char **argv) {
     vkGetBufferMemoryRequirements(device, readback, &buffer_req);
     uint32_t buffer_type = memory_type(&memory_props, buffer_req.memoryTypeBits,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VkMemoryAllocateFlagsInfo buffer_alloc_flags = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
+        .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT_KHR };
     VkMemoryAllocateInfo buffer_alloc = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = buffer_req.size, .memoryTypeIndex = buffer_type };
+        .pNext = &buffer_alloc_flags, .allocationSize = buffer_req.size, .memoryTypeIndex = buffer_type };
     VkDeviceMemory buffer_memory;
     VK_CHECK(vkAllocateMemory(device, &buffer_alloc, NULL, &buffer_memory));
-    VK_CHECK(vkBindBufferMemory(device, readback, buffer_memory, 0));
+    const VkDeviceSize readback_memory_offset = 0;
+    VK_CHECK(vkBindBufferMemory(device, readback, buffer_memory, readback_memory_offset));
+    const VkBufferDeviceAddressInfoKHR address_info = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO_KHR, .buffer = readback };
+    const VkDeviceAddress readback_va = get_buffer_address(device, &address_info);
+    if (!readback_va) {
+        fprintf(stderr, "readback buffer has no device address\n");
+        return 2;
+    }
     void *mapped;
-    VK_CHECK(vkMapMemory(device, buffer_memory, 0, VK_WHOLE_SIZE, 0, &mapped));
+    VK_CHECK(vkMapMemory(device, buffer_memory, readback_memory_offset, VK_WHOLE_SIZE, 0, &mapped));
     memcpy(mapped, initial, PAGE_BYTES);
     int coherent = (memory_props.memoryTypes[buffer_type].propertyFlags &
                     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
@@ -342,10 +372,17 @@ int main(int argc, char **argv) {
     VK_CHECK(vkQueueSubmit(queue, 1, &submit, fence));
     VK_CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_C(10000000000)));
     if (!coherent) VK_CHECK(vkInvalidateMappedMemoryRanges(device, 1, &range));
-    write_file(output_dir, "readback.bin", mapped, PAGE_BYTES);
-    write_file(output_dir, "pixels.bin", mapped, PIXEL_BYTES);
+    uint8_t witness[READBACK_WITNESS_HEADER_BYTES + PAGE_BYTES] = "NVKRDB1";
+    store_le64(witness + 8, readback_va);
+    store_le64(witness + 16, readback_memory_offset);
+    store_le64(witness + 24, PAGE_BYTES);
+    uint8_t *observed = witness + READBACK_WITNESS_HEADER_BYTES;
+    memcpy(observed, mapped, PAGE_BYTES);
+    write_file(output_dir, "readback-witness.bin", witness, sizeof(witness));
+    write_file(output_dir, "readback.bin", observed, PAGE_BYTES);
+    write_file(output_dir, "pixels.bin", observed, PIXEL_BYTES);
     size_t bad = 0;
-    while (bad < PAGE_BYTES && ((const uint8_t *)mapped)[bad] == expected[bad]) ++bad;
+    while (bad < PAGE_BYTES && observed[bad] == expected[bad]) ++bad;
     printf("draw=%d clear=0000ffff fragment=ff0000ff fence=0 full_page_match=%s",
            draw, bad == PAGE_BYTES ? "yes" : "no");
     if (bad != PAGE_BYTES) printf(" first_bad_byte=%zu", bad);

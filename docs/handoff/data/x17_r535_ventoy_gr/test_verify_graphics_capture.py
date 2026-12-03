@@ -7,7 +7,7 @@ import unittest
 
 from nvk_producer.decode import HEADER, KINDS, MAGIC
 from test_extract_exec import RING_HEADER, RING_RECORD, event, ring_snapshot, snapshot
-from verify_graphics_capture import WORKLOAD, verify_pair
+from verify_graphics_capture import READBACK_WITNESS, WORKLOAD, verify_pair
 
 
 TARGET = 0x401000
@@ -39,10 +39,24 @@ def phase(directory, draw, **fault):
         producer.extend(payload)
         return seq
 
-    bind = record("bind", 7, 2)
+    bind = record("bind", 7, 2, 0, 0, int(fault.get("async_host", False)))
     record("bind_op", bind, 0, 0, 0, 21, TARGET, fault.get("target_bytes", 4096), 0)
-    record("bind_op", bind, 1, 0, 0, 22, HOST, 0x5000, 0)
+    record("bind_op", bind, 1, 0, 0, 22, HOST, 0x5000, fault.get("host_bo_offset", 0))
     record("bind_result", bind, 0)
+    if fault.get("short_host_mapping"):
+        bind = record("bind", 7, 2)
+        record("bind_op", bind, 0, 1, 0, 0, HOST, 4096, 0)
+        record("bind_op", bind, 1, 0, 0, 22, HOST, 4095, 0)
+        record("bind_result", bind, 0)
+    if fault.get("replace_host_mapping"):
+        bind = record("bind", 7, 1)
+        record("bind_op", bind, 0, 0, 0, 43, HOST, 4096, 0)
+        record("bind_result", bind, 0)
+    if fault.get("partial_host_unbind"):
+        bind = record("bind", 7, 2)
+        record("bind_op", bind, 0, 1, 0, 0, HOST + 2048, 2048, 0)
+        record("bind_op", bind, 1, 0, 0, 22, HOST, 4096, 0)
+        record("bind_result", bind, 0)
     if fault.get("shader_alias"):
         bind = record("bind", 7, 1)
         record("bind_op", bind, 0, 0, 0, 22, FRAG, 4096, VERT - HOST)
@@ -105,9 +119,15 @@ def phase(directory, draw, **fault):
     events, ring = [], []
     for index, payload in enumerate((upload, prepare, copy)):
         va = PUSH + index * 0x400
+        pending = None
+        if index == 2 and fault.get("pending_host_rebind"):
+            pending = record("bind", 7, 1)
+            record("bind_op", pending, 0, 0, 0, 43, HOST, 4096, 0)
         batch = record("exec", 7, 24, 1)
         record("push", batch, 0, va, len(payload), 0, payload=payload)
         record("exec_result", batch, 0)
+        if pending is not None:
+            record("bind_result", pending, 0)
         if index == 0 and fault.get("late_mme"):
             for row in macro_rows:
                 record_macro(*row)
@@ -145,8 +165,19 @@ def phase(directory, draw, **fault):
     readback = bytearray(pixels + initial[64:])
     if "bad_readback" in fault:
         readback[fault["bad_readback"]] ^= 1
-    write_receipt("workload.sha256", {"initial.bin": initial, "readback.bin": readback,
-                                     "pixels.bin": pixels})
+    witness = READBACK_WITNESS.pack(
+        fault.get("bad_magic", b"NVKRDB1\0"), fault.get("witness_va", HOST),
+        fault.get("witness_offset", 0), fault.get("witness_bytes", 4096),
+    ) + readback
+    if fault.get("short_witness"):
+        witness = witness[:-1]
+    if fault.get("bad_witness_page"):
+        witness = witness[:-1] + bytes([witness[-1] ^ 1])
+    outputs = {"initial.bin": initial, "readback.bin": readback, "pixels.bin": pixels,
+               "readback-witness.bin": witness}
+    if fault.get("omit_witness"):
+        del outputs["readback-witness.bin"]
+    write_receipt("workload.sha256", outputs)
     for label in ("vertex", "fragment"):
         data = (WORKLOAD / f"offscreen_triangle.{label[:4]}.spv").read_bytes()
         if fault.get("shader") == label:
@@ -176,8 +207,13 @@ class GraphicsCaptureTest(unittest.TestCase):
         self.assertIsNone(report["draw"]["copy_candidate"]["observed_copy_class"])
         explicit = self.verify(copy_class=0xc7b5)["draw"]["copy_candidate"]
         self.assertEqual(explicit["observed_copy_class"], 0xc7b5)
-        redirected = self.verify(dest=HOST + 1024)["draw"]["copy_candidate"]
-        self.assertFalse(redirected["host_readback_identity_verified"])
+        binding = report["draw"]["host_readback_binding"]
+        self.assertEqual(binding["device_va"], HOST)
+        self.assertEqual(binding["bytes"], 4096)
+        self.assertEqual(binding["gem"]["handle"], 22)
+        self.assertEqual(binding["gem"]["offset"], 0)
+        self.assertEqual(binding["witness_sha256"],
+                         report["draw"]["workload_output_sha256"]["readback-witness.bin"])
         for kind, color in [("control", "0000ffff"), ("draw", "ff0000ff")]:
             self.assertEqual(report[kind]["workload_output_sha256"]["pixels.bin"],
                              sha256(bytes.fromhex(color) * 16).hexdigest())
@@ -215,6 +251,28 @@ class GraphicsCaptureTest(unittest.TestCase):
                                  (draw / f"{duplicate}.bin").read_bytes())
                 with self.assertRaisesRegex(ValueError, f"reuse the same {duplicate} snapshot"):
                     verify_pair(control, draw)
+
+    def test_rejects_detached_or_malformed_host_readback_witness(self):
+        for bad, reason in [
+            ({"dest": HOST + 1024}, "differs from the workload readback VA"),
+            ({"witness_va": HOST + 1024}, "differs from the workload readback VA"),
+            ({"host_bo_offset": 4096}, "differs from the workload readback VA or GEM offset"),
+            ({"short_host_mapping": True}, "has no single active GEM mapping"),
+            ({"replace_host_mapping": True}, "lacks a sole unchanged synchronous"),
+            ({"partial_host_unbind": True}, "lacks a sole unchanged synchronous"),
+            ({"async_host": True}, "lacks a sole unchanged synchronous"),
+            ({"pending_host_rebind": True}, "lacks a sole unchanged synchronous"),
+            ({"witness_va": 0}, "invalid graphics readback address"),
+            ({"witness_offset": 4096}, "invalid graphics readback address"),
+            ({"witness_bytes": 64}, "invalid graphics readback address"),
+            ({"bad_magic": b"NOTRDB1\0"}, "invalid graphics readback address"),
+            ({"short_witness": True}, "witness has the wrong length"),
+            ({"bad_witness_page": True}, "witness bytes differ"),
+        ]:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, reason):
+                self.verify(**bad)
+        with self.assertRaises(FileNotFoundError):
+            self.verify(omit_witness=True)
 
     def test_rejects_wrong_pixel_guard_and_compiled_input(self):
         for bad, reason in [
