@@ -669,6 +669,50 @@ class ReceiptTests(unittest.TestCase):
         lines[start:start + 6] = [receipt.TOKEN + row for row in token_body("reply", reply)]
         self.stop("rm_status_31", "\n".join(lines), 189)
 
+    def test_v189_distinguishes_hex_debug_status_and_validates_exposed_errors(self):
+        log = serial(189)
+        owner = next(line.split("phase=owner ", 1)[1] for line in log.splitlines()
+                     if line.startswith(receipt.TOKEN + "phase=owner "))
+        prefix = log.split(receipt.TOKEN, 1)[0]
+        records = token_lines(owner, None)
+        body_pos = next(i for i, line in enumerate(records) if "phase=token_body side=reply " in line)
+
+        def error_log(reply, debug, stop):
+            body = [receipt.TOKEN + row for row in token_body("reply", reply)]
+            changed = records[:body_pos] + body + [
+                receipt.TOKEN + f"phase=token_result result=Err({debug})",
+                records[-2],
+                receipt.TOKEN + f"stopped phase=token_rpc reason={stop} backing=retained submission=none",
+            ]
+            return prefix + "\n".join(changed)
+
+        reply = struct.pack("<7I", 0xc1d00003, 0xf1f00020, 0xc36f0108, 49, 4, 0, 0)
+        self.stop("token_rpc_failed", error_log(reply, "Rm { what: c36f0108, status: 31 }",
+                                                f"Rm {{ what: {0xc36f0108}, status: 49 }}"), 189)
+        self.stop("inconsistent_receipt", error_log(None, 'Gsp("bogus")', "QueueFull"), 189)
+        malformed = 'Gsp("work submit token: unexpected RM_CONTROL reply")'
+        self.stop("token_rpc_failed", error_log(b"", malformed, malformed), 189)
+        self.stop("inconsistent_receipt", error_log(b"", "QueueFull", "QueueFull"), 189)
+        vtd = 'Gsp("Intel VT-d drained fault classification unavailable")'
+        with self.assertRaises(receipt.Stop) as outcome:
+            receipt.Receipt(error_log(None, vtd, vtd)).verify(189)
+        self.assertEqual(outcome.exception.reason, "vtd_fault")
+        self.assertEqual(outcome.exception.evidence["stopped_reason"], vtd)
+        self.assertEqual(len(outcome.exception.evidence["request_sha256"]), 64)
+
+    def test_v189_rejects_reset_and_legacy_diagnostic_through_eof(self):
+        raw = serial(189)
+        for tag, payload, reason in (
+            ("[nvidia.kernel_flr.vtd_reattach]",
+             "ok=1 pd=53 did=7 unit=0 context_present=1 iotlb_invalidated=1 bus_master=0 pool_reusable=0",
+             "wrong_gpu_epoch"),
+            ("[nvidia.gr.golden]", "phase=vas attached=1 root=0x525ea000", "inconsistent_receipt"),
+        ):
+            with self.subTest(tag=tag):
+                self.stop(reason, raw + f"{tag} {payload}", 189)
+                self.stop("incomplete_log", raw + tag, 189)
+                self.stop("incomplete_log", raw + f"{tag}\t{payload}", 189)
+
     def test_v189_rejects_malformed_contradictory_and_faulting_evidence(self):
         log = serial(189)
         for old, new, reason in (

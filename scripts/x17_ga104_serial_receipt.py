@@ -73,6 +73,9 @@ LEGACY_GOLDEN = "[nvidia.gr.golden] "
 EPOCH_CHANGE = (
     "[nvidia.kernel_fresh_epoch] ", "[nvidia.swap.image] ", "[service.hotswap.gpu] ",
     "[service.restart.gpu_containment] ", "[nvidia.kernel_flr.begin] ",
+    "[nvidia.kernel_flr.pci_after] ", "[nvidia.kernel_flr.restore] ",
+    "[nvidia.kernel_flr.bar0_postflight] ", "[nvidia.kernel_flr.vtd_detach] ",
+    "[nvidia.kernel_flr.vtd_reattach] ",
 )
 MONITORED_TAGS = frozenset(prefix.rstrip() for prefix in (
     *RECEIPT_PREFIXES, *CONFLICTING_DIAGNOSTICS, PREFLIGHT, BOOT_VT_D, DRIVER_EPOCH, DMA_ONSET,
@@ -175,6 +178,7 @@ class Receipt:
 
     def check_stops(self, lines):
         domains = set()
+        legacy_golden = None
         for i, line in enumerate(lines, 1):
             where = f"line {i}"
             before, closing, tail = line.lstrip().partition("]")
@@ -182,7 +186,10 @@ class Receipt:
             if tag in MONITORED_TAGS:
                 require(line.startswith(tag + " ") and len(tail) > 1 and not tail[1].isspace(),
                         "incomplete_log", f"missing payload or invalid separator for {tag} at {where}")
-            if line.startswith((LEGACY_GOLDEN, *GSP_FAILURE, *RECEIPT_PREFIXES)) and (
+            if line.startswith(LEGACY_GOLDEN):
+                legacy_golden = where
+            # Rust's lower-hex Debug result is correlated with the raw RM reply below.
+            if not line.startswith(TOKEN) and line.startswith((LEGACY_GOLDEN, *GSP_FAILURE, *RECEIPT_PREFIXES)) and (
                 re.search(r"\bstatus:\s*31\b|\bstatus=(?:Some\(31\)|31\b)", line)
             ):
                 raise Stop("rm_status_31", where)
@@ -251,6 +258,7 @@ class Receipt:
             ):
                 raise Stop("unsupported_scheduling_or_pdb_claim", where)
 
+        require(legacy_golden is None, "inconsistent_receipt", f"legacy golden diagnostic at {legacy_golden}")
         require(len(domains) <= 1, "wrong_gpu_epoch", "VT-d domain changed within capture")
         boots = sum(line.startswith("X86Hal: Initializing foundation (BSP)") for line in lines)
         require(boots <= 1 and len(self.gsp_ready) <= 1,
@@ -737,14 +745,45 @@ class Receipt:
         if result.startswith("Err("):
             require(not valid, "inconsistent_receipt", "token error contradicts successful reply")
             terminal = take("stopped phase=token_rpc ", r"reason=(.+) backing=retained submission=none")
-            if status is not None and status != 0:
-                require(result == f"Err(Rm {{ what: c36f0108, status: {status:x} }})"
-                        and terminal[1] == f"Rm {{ what: {0xc36f0108}, status: {status} }}",
-                        "inconsistent_receipt", "token error does not match RM status")
-            require(len(self.token_records) == count + 1, "inconsistent_receipt", "unexpected token records")
             reason = "token_transport_uncertain" if reply_bytes is None else "token_rpc_failed"
+            stopped_error = terminal[1]
+            if status is not None and status != 0:
+                expected_debug = f"Rm {{ what: c36f0108, status: {status:x} }}"
+                expected_stop = f"Rm {{ what: {0xc36f0108}, status: {status} }}"
+            elif reply is not None:
+                description = ("unexpected RM_CONTROL reply" if reply[:12] != request[:12]
+                               else "bad parameter length")
+                expected_debug = expected_stop = f'Gsp("work submit token: {description}")'
+            elif reply_bytes is None:
+                rpc = re.fullmatch(r"Rpc \{ function: 76, status: ([1-9][0-9]{0,9}) \}", stopped_error)
+                if rpc:
+                    outer_status = int(rpc[1])
+                    require(outer_status < 2**32, "inconsistent_receipt", "invalid outer RPC status")
+                    expected_debug = f"Rpc {{ function: 4c, status: {outer_status:x} }}"
+                else:
+                    require(stopped_error == "QueueFull" or re.fullmatch(r'Gsp\(".+"\)', stopped_error),
+                            "inconsistent_receipt", "unexpected absent-body token error")
+                    expected_debug = stopped_error
+                expected_stop = stopped_error
+                if stopped_error == 'Gsp("Intel VT-d drained fault classification unavailable")':
+                    reason = "vtd_fault"
+            else:
+                rm = re.fullmatch(rf"Rm \{{ what: {0xc36f0108}, status: ([1-9][0-9]{{0,9}}) \}}", stopped_error)
+                if rm:
+                    observed_status = int(rm[1])
+                    require(observed_status < 2**32, "inconsistent_receipt", "invalid oversized RM status")
+                    expected_debug = f"Rm {{ what: c36f0108, status: {observed_status:x} }}"
+                else:
+                    require(stopped_error in ('Gsp("work submit token: unexpected RM_CONTROL reply")',
+                                              'Gsp("work submit token: bad parameter length")'),
+                            "inconsistent_receipt", "unexpected oversized-body token error")
+                    expected_debug = stopped_error
+                expected_stop = stopped_error
+            require(stopped_error == expected_stop and result == f"Err({expected_debug})",
+                    "inconsistent_receipt", "token result and stopped reason contradict the trace")
+            require(len(self.token_records) == count + 1, "inconsistent_receipt", "unexpected token records")
             raise Stop(reason, "driver parked after token RPC error",
-                       dict(evidence, result=result))
+                       dict(evidence, result=result, stopped_reason=stopped_error))
         require(valid, "inconsistent_receipt", "missing or uncorrelated successful token reply")
         token = struct.unpack_from("<I", reply, 24)[0]
         require(result == f"Ok({token:x})", "inconsistent_receipt", "result does not match raw RM token")
