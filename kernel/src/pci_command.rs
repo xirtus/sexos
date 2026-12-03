@@ -530,10 +530,7 @@ fn nvidia_admit_epoch(pd: &ProtectionDomain, slot: u64, elf_swap: bool) -> [u64;
     };
     let read = |f, at| unsafe { crate::hal::pci::pci_config_read(1, 0, f, at) };
     if read(0, 0) != crate::gpu_flr_policy::X17_GPU_PCI_ID
-        || read(1, 0) != crate::gpu_flr_policy::X17_HDA_PCI_ID
         || read(0, 4) as u16 & 0x6 != 0x2
-        || read(1, 4) as u16 & 0x4 != 0
-        || read(1, 0x10) & !0xf != saved.sibling_bar0
         || [read(0, 0x10), read(0, 0x14), read(0, 0x18), read(0, 0x1c), read(0, 0x20)] != saved.bars_raw
     { return [w::IO, 0, 0, 0, 0]; }
     let Ok(bar0) = crate::gpu_bar0_boot_adapter::observe_runtime_bar0_after_containment(1, 0, 0)
@@ -550,6 +547,19 @@ fn nvidia_admit_epoch(pd: &ProtectionDomain, slot: u64, elf_swap: bool) -> [u64;
         || dma.stuck_pages != 0 || dma.faults != 0 || dma.page_zero_reads != 0
         || dma.overflows != 0 || dma.pending_fault
     { return [w::IO, 0, 0, 0, 0]; }
+    // The earlier FLR preflight's HDA receipt does not cover the next
+    // owner's admission after VT-d reattachment and worker shutdown.
+    let Ok((1, 0, 1, sibling)) = observe_gpu_sibling(pd) else {
+        crate::serial_println!("[nvidia.kernel_fresh_epoch] stopped=sibling_pci_unavailable pool_reusable=0");
+        return [w::IO, 0, 0, 0, 0];
+    };
+    if !sibling.quiet_in_d0() || sibling.bar0 != u64::from(saved.sibling_bar0) {
+        crate::serial_println!(
+            "[nvidia.kernel_fresh_epoch] stopped=sibling_pci_unqualified pm={:?} pending={:?} bus_master={} bar0={:#x} pool_reusable=0",
+            sibling.pm, sibling.transactions_pending, sibling.bus_master as u8, sibling.bar0,
+        );
+        return [w::IO, 0, 0, 0, 0];
+    }
     let (vector, vectors) = match crate::device_irq::rearm_x17_gpu_msi_masked() {
         Ok(v) => v,
         Err(reason) => {

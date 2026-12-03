@@ -64,6 +64,13 @@ pub(crate) struct SiblingPciReceipt {
     pub(crate) bar0: u64,
 }
 
+impl SiblingPciReceipt {
+    pub(crate) fn quiet_in_d0(&self) -> bool {
+        !self.bus_master && self.transactions_pending == Some(false)
+            && matches!(self.pm, PmState::Present { d_state: 0, .. })
+    }
+}
+
 fn find_cap(target_id: u8, read: &mut impl FnMut(u8) -> u32) -> Result<Option<u8>, SiblingError> {
     let status = read(0x04);
     if status == u32::MAX {
@@ -247,6 +254,26 @@ mod tests {
         })
         .unwrap();
         assert_eq!(r_unreadable.pm, PmState::Unreadable { cap: 0x60 });
+    }
+
+    #[test]
+    fn fresh_epoch_requires_d0_disabled_bus_master_and_observed_clear_pending() {
+        let clean = read_sibling_pci(X17_HDA_ID, fake_hda).unwrap();
+        assert!(clean.quiet_in_d0());
+        for (offset, value) in [
+            (0x64, 0x000b), // D3hot
+            (0x64, u32::MAX), // Unreadable PMCSR
+            (0x80, u32::from(PCIE_DEVSTA_TRPND) << 16),
+            (0x78, 0), // Missing PCIe capability
+            (0x04, fake_hda(0x04) | u32::from(PCI_COMMAND_BUS_MASTER)),
+        ] {
+            let receipt = read_sibling_pci(X17_HDA_ID, |at| {
+                if at == offset { value } else { fake_hda(at) }
+            }).unwrap();
+            assert_eq!(receipt.pci_id, clean.pci_id);
+            assert_eq!(receipt.bar0, clean.bar0);
+            assert!(!receipt.quiet_in_d0(), "config offset {offset:#x}");
+        }
     }
 
     #[test]
