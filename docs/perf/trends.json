@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-03T04:58:18Z",
+  "updated_at": "2026-12-03T05:11:37Z",
   "waves": [
     {
       "wave_id": "baseline",
@@ -322,6 +322,47 @@
       "tests": {
         "test_file_count": 175,
         "test_method_count": 1609
+      },
+      "kvm": {
+        "headline_measured": 0,
+        "headline_total": 15,
+        "tcg_baselines": 8,
+        "metrics": {}
+      }
+    },
+    {
+      "wave_id": "wave-8",
+      "label": "Wave 8",
+      "git_rev": "f0723025b",
+      "git_branch": "next-wave/integrated",
+      "timestamp": "2026-12-03T05:11:37Z",
+      "commit_subject": "fix(sex-web): avoid UTF-8 char-boundary panic in yt_compat::starts_with_ignore_ascii_case",
+      "kernel": {
+        "non_blank_lines": 24262,
+        "budget": 24700,
+        "headroom_lines": 438,
+        "utilization_pct": 98.23,
+        "rust_file_count": 133
+      },
+      "desktop_ui": {
+        "sexdisplay_alpha_over_1080p_ms": 0.51,
+        "sexdisplay_glass_blur_1080p_ms": 4.29,
+        "sex_vt_full_frame_160x48_ms": 1.52,
+        "vellum_pdf_1080p_render_ms": 20.0,
+        "swar_elf_scan_mb_s": 6253.2
+      },
+      "fuzz": {
+        "target_count": 50,
+        "seeded_target_count": 50,
+        "total_seed_files": 123
+      },
+      "handoff": {
+        "total_ledger_files": 429,
+        "recent_wave_ledgers": 80
+      },
+      "tests": {
+        "test_file_count": 175,
+        "test_method_count": 1612
       },
       "kvm": {
         "headline_measured": 0,
