@@ -8,5 +8,9 @@ the exact golden RM client identity, frees root `0xc1d00002`, requires a
 correlated reply, a 250 ms quiet window, zero CHRAM, no GSP events, and no
 VT-d faults. It retains global GR buffers, GSP, and the shared DMA pool.
 
-The x86-64 no-std check and PIC/PIE release build passed. Physical result is
-pending.
+The x86-64 no-std check and PIC/PIE release build passed. The GPU ELF SHA-256
+is `1bf1381ebe19578def6df2907a46621d29564fa4cab9755d5877e450405c5ff7`.
+Only `servers/sexgpu-nv` differs from accepted v204; 26 other boot files are
+unchanged. Signed v205 image SHA-256 is
+`11d04670e80e3f01d82aaf5c6649314fe1e817432deba678b1bc7f4fc2867e2f`.
+`sexos-release verify` accepted version 205. Physical result is pending.
