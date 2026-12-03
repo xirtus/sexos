@@ -1,0 +1,8 @@
+[nvidia.copy.vram] pass_complete pass=0 chid=0 seed=0xb7 bytes=64
+[nvidia.copy.vram] pass_complete pass=1 chid=8 seed=0x48 bytes=3968
+[nvidia.crash_probe] phase=after_copy passes=2 reset_verified=0 pool=retained
+[service.restart.gpu_dma_custody] pd=53 epoch=1 did=7 requesters=1 pool=0x50000000+0x4000000 intact=1 loans=0 stuck=0 faults=0 page_zero=0 overflows=0 pending=0 pool_quarantined=1 reset_verified=0
+[gpu.power.custody] at=01:00.0 status=0x0 cold=1 generation=1 group_gone=1 functions=2
+[gpu.recovery.bar0] boot0=0xb74000a1 wpr2_lo=0x00000000 wpr2_hi=0x00000e00 riscv_cpuctl=0x00000010
+  flush_low=0x00000000 flush_high=0x00000000 reset_verified=0 quarantine_changed=0
+[gpu.power.custody] at=01:00.0 status=0x0 cold=1 generation=2 group_gone=1 functions=2
