@@ -48,9 +48,20 @@ def entries(params: bytes) -> list[dict]:
     return result
 
 
-def compare(log: str, raw: bytes, pair_index: int) -> dict:
+def compare(log: str, raw: bytes, pair_index: int | None, golden: bool = False) -> dict:
     sexos = sexos_params(log)
     oracle = decode(raw)
+    if golden:
+        indices = [i for i, pair in enumerate(oracle['pairs'])
+                   if pair['kind'] == 'golden' and
+                   pair['reply']['control_status'] == 0 and
+                   pair['reply']['rpc_outer_status'] == 0 and
+                   pair['reply']['rpc_private_status'] == 0]
+        if not indices:
+            raise ValueError('no successful Linux golden promotion pair')
+        pair_index = indices[0]
+    if pair_index is None or pair_index < 0:
+        raise ValueError('Linux pair index required')
     if pair_index >= len(oracle['pairs']):
         raise ValueError('Linux pair index out of range')
     linux = bytes.fromhex(oracle['pairs'][pair_index]['request']['params_hex'])
@@ -59,24 +70,47 @@ def compare(log: str, raw: bytes, pair_index: int) -> dict:
         before, after = struct.unpack_from('<I', linux, offset)[0], struct.unpack_from('<I', sexos, offset)[0]
         if before != after:
             header_diffs.append(dict(offset=offset, linux=before, sexos=after))
+    linux_entries, sexos_entries = entries(linux), entries(sexos)
+    linux_by_id = {entry['id']: entry for entry in linux_entries}
+    sexos_by_id = {entry['id']: entry for entry in sexos_entries}
+    entry_diffs = []
+    for buffer_id in sorted(linux_by_id.keys() & sexos_by_id.keys()):
+        left, right = linux_by_id[buffer_id], sexos_by_id[buffer_id]
+        changed = {field: {'linux': left[field], 'sexos': right[field]}
+                   for field in ('index', 'gpu_physical', 'gpu_va', 'bytes',
+                                 'physical_attr', 'initialize', 'nonmapped')
+                   if left[field] != right[field]}
+        if changed:
+            entry_diffs.append({'id': buffer_id, 'changed': changed})
     return dict(linux_snapshot_sha256=oracle['snapshot_sha256'],
+                linux_pair_index=pair_index,
+                linux_pair_kind=oracle['pairs'][pair_index]['kind'],
+                linux_reply_control_status=oracle['pairs'][pair_index]['reply']['control_status'],
                 linux_request_record_offset=oracle['pairs'][pair_index]['request']['record_offset'],
                 linux_params_sha256=hashlib.sha256(linux).hexdigest(),
                 sexos_params_sha256=hashlib.sha256(sexos).hexdigest(),
                 header_diffs=header_diffs,
-                linux_entries=entries(linux), sexos_entries=entries(sexos),
-                linux_entry_ids=[e['id'] for e in entries(linux)],
-                sexos_entry_ids=[e['id'] for e in entries(sexos)])
+                linux_entries=linux_entries, sexos_entries=sexos_entries,
+                linux_entry_ids=[e['id'] for e in linux_entries],
+                sexos_entry_ids=[e['id'] for e in sexos_entries],
+                linux_only_ids=sorted(linux_by_id.keys() - sexos_by_id.keys()),
+                sexos_only_ids=sorted(sexos_by_id.keys() - linux_by_id.keys()),
+                entry_diffs=entry_diffs)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('sexos_log', type=Path)
     parser.add_argument('linux_snapshot', type=Path)
-    parser.add_argument('--pair-index', type=int, default=0)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--pair-index', type=int, default=None)
+    selection.add_argument('--golden', action='store_true',
+                           help='select the first successful nine-entry Linux promotion')
     args = parser.parse_args()
     print(json.dumps(compare(args.sexos_log.read_bytes().decode('utf-8', 'replace'),
-                             args.linux_snapshot.read_bytes(), args.pair_index), indent=2))
+                             args.linux_snapshot.read_bytes(),
+                             0 if args.pair_index is None and not args.golden else args.pair_index,
+                             args.golden), indent=2))
 
 
 if __name__ == '__main__':

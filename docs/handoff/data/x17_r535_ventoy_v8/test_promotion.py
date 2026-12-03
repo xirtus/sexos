@@ -78,6 +78,11 @@ class PromotionTest(unittest.TestCase):
         self.assertEqual(comparison.sexos_params('\n'.join(rows)), payload)
         with self.assertRaisesRegex(ValueError, 'missing'):
             comparison.sexos_params('\n'.join(rows[:5] + rows[6:]))
+        result = comparison.compare('\n'.join(rows), RAW.read_bytes(), 0)
+        self.assertEqual(result['entry_diffs'], [])
+        self.assertEqual(result['linux_pair_kind'], 'other')
+        with self.assertRaisesRegex(ValueError, 'no successful Linux golden'):
+            comparison.compare('\n'.join(rows), RAW.read_bytes(), None, golden=True)
 
 
 if __name__ == '__main__':

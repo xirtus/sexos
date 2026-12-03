@@ -37,4 +37,6 @@ Use a **copy** of the accepted v7r3 Artix 6.13.8 build tree and ISO staging area
 
 After the x17 boot, verify both manifests from a read-only Ventoy mount and run `extract_promotion.py` against the exported startup `boot.bin` and phase `rpc.bin`. Compare the successful golden request/reply bytes and normalized entry order with the SexOS v159 request dump. A missing golden pair, nonzero loss, nonzero RM status, or unmatched module/firmware identity leaves the oracle incomplete; it does not justify changing SexOS's promotion fields.
 
+For a captured golden pair, run `compare_sexos_log.py SEXOS_V160_LOG LINUX_BOOT_BIN --golden`. It selects the first nine-entry reply with zero control and RPC status, reports matching buffer IDs with per-field differences, and fails if no successful golden pair exists. Physical addresses and GPU VAs are expected to differ between operating systems; compare their ranges and mapping rules separately before treating an address difference as a defect.
+
 No ISO was built or staged and no x17 command was sent by this branch.
