@@ -101,6 +101,7 @@ pub struct Engine {
     aliases: BTreeMap<String, String>,
     abbrs: BTreeMap<String, String>,
     help_cache: BTreeMap<String, Vec<HelpFlag>>,
+    ai_skills: crate::ai_skills::SkillRegistry,
     dir_stack: DirStack,
     pending: Option<Box<Exec>>,
     last_exit: i32,
@@ -126,6 +127,7 @@ impl Engine {
             aliases: ergonomics::default_aliases(),
             abbrs: BTreeMap::new(),
             help_cache: BTreeMap::new(),
+            ai_skills: crate::ai_skills::SkillRegistry::with_builtins(),
             dir_stack: DirStack::new(),
             pending: None,
             last_exit: 0,
@@ -165,6 +167,18 @@ impl Engine {
     pub fn set_last_exit(&mut self, code: i32) { self.last_exit = code; }
     pub fn dir_stack(&self) -> &DirStack { &self.dir_stack }
     pub fn dir_stack_mut(&mut self) -> &mut DirStack { &mut self.dir_stack }
+    pub fn ai_skills(&self) -> &crate::ai_skills::SkillRegistry { &self.ai_skills }
+    pub fn ai_skills_mut(&mut self) -> &mut crate::ai_skills::SkillRegistry { &mut self.ai_skills }
+    /// Resolves a `/skill-name [args]` (or `/skill <name> [args]`) line against the engine's
+    /// registered Markdown AI skills, interpolating `{{args}}`, `{{cwd}}`, and `{{last_output}}`.
+    pub fn invoke_skill(
+        &self,
+        line: &str,
+        host: &dyn Host,
+        last_output: &str,
+    ) -> Option<crate::ai_skills::SkillInvocation> {
+        self.ai_skills.invoke(line, &host.cwd(), last_output)
+    }
     pub fn expand_aliases(&self, line: &str) -> String { ergonomics::expand_aliases(line, &self.aliases) }
 
     /// Loads `spindle.rc` startup configuration lines (`alias`, `abbr`, `let`, `export`,

@@ -127,6 +127,10 @@ pub struct App {
     speaker: Option<platform::Speaker>,
     voice_state: String,
     spoken: Option<u64>,
+    /// OS-wide Markdown AI skills registry (built-in starters + `skills/*.md`).
+    pub skill_registry: crate::skills::SkillRegistry,
+    /// Active Collar capability grants used by `ModelRouter` to gate skills and remote models.
+    pub collar_grant: crate::skills::CollarGrant,
 }
 
 fn palette(ctx: &egui::Context) -> Palette {
@@ -145,6 +149,13 @@ impl App {
         let settings = Settings::load();
         let entries = store::library();
         let current = entries.first().filter(|e| e.chat.messages.is_empty()).map(|e| e.id);
+        let mut skill_registry = crate::skills::SkillRegistry::with_starters();
+        skill_registry.load_dir(std::path::Path::new("skills"));
+        let collar_grant = if network {
+            crate::skills::CollarGrant::with_network()
+        } else {
+            crate::skills::CollarGrant::local_default()
+        };
         let mut app = App {
             settings, draft_settings: None, entries, current, composer: String::new(), search: String::new(),
             focus_search: false, focus_composer: true, worker: if network { Some(Worker::start()) } else { None },
@@ -153,6 +164,7 @@ impl App {
             provider_models: Vec::new(), provider_state: Vec::new(), last_pick: None,
             mcp_tools: Vec::new(), warmed: String::new(), mcp_state: Vec::new(), tool_running: Vec::new(), helpers_cancel: Arc::new(AtomicBool::new(false)),
             status: String::new(), last_usage: None, stick_to_bottom: true, editing: None, soul_editor: None, routines: store::routines(), draft_secrets: None, hub: Default::default(), personas: store::personas(), draft_personas: None, fleet: Ok(Vec::new()), pairing: String::new(), mic: None, speaker: None, voice_state: String::new(), spoken: None,
+            skill_registry, collar_grant,
         };
         app.refresh_models();
         app.refresh_providers();
@@ -471,6 +483,33 @@ impl App {
     #[cfg(not(target_os = "hermit"))]
     pub fn sample_pairing(&self) -> &str { &self.pairing }
 
+    /// Builds a [`crate::skills::ModelRouter`] reflecting the current Zebra server and providers.
+    pub fn model_router(&self) -> crate::skills::ModelRouter {
+        let endpoint = if self.server.is_empty() {
+            self.settings.endpoint.clone()
+        } else {
+            self.server.clone()
+        };
+        let local_model = if !self.settings.model.is_empty() {
+            self.settings.model.clone()
+        } else {
+            self.models.first().map(|m| m.id.clone()).unwrap_or_default()
+        };
+        let local_available = !self.models.is_empty() || !self.server.is_empty();
+        crate::skills::ModelRouter::new(
+            endpoint,
+            local_model,
+            local_available,
+            self.settings.providers.clone(),
+        )
+    }
+
+    /// Autocomplete hints for registered Markdown skills matching the composer prefix.
+    #[allow(dead_code)]
+    pub fn skill_autocomplete(&self, composer: &str) -> Vec<&crate::skills::MarkdownSkill> {
+        self.skill_registry.autocomplete(composer)
+    }
+
     /// Sends the composer's text as the next question.
     pub fn send(&mut self) {
         let text = self.composer.trim().to_string();
@@ -499,6 +538,39 @@ impl App {
                 }
                 SlashAction::Prompt(expanded) => expanded,
             }
+        } else if let Some((skill, args)) = self.skill_registry.match_invocation(&text) {
+            let skill = skill.clone();
+            let args = args.to_string();
+            let router = self.model_router();
+            let decision = router.route(&skill, &self.collar_grant);
+            match decision {
+                crate::skills::RouteDecision::Denied { reason, .. } => {
+                    self.status = reason;
+                    return;
+                }
+                crate::skills::RouteDecision::LocalZebra { model, reason, .. } => {
+                    if let Some(e) = self.entry(id) {
+                        e.chat.provider.clear();
+                        if !model.is_empty() && model != "zebra-local" {
+                            e.chat.model = model;
+                        }
+                    }
+                    self.status = reason;
+                }
+                crate::skills::RouteDecision::RemoteProvider { provider_name, model, reason, .. } => {
+                    if let Some(e) = self.entry(id) {
+                        e.chat.provider = provider_name;
+                        e.chat.model = model;
+                    }
+                    self.status = reason;
+                }
+            }
+            let cwd = self
+                .entry(id)
+                .map(|e| e.chat.project.clone())
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| ".".into());
+            skill.render_prompt(&args, &cwd, "")
         } else {
             text
         };
