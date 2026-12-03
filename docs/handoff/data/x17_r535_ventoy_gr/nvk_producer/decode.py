@@ -156,8 +156,42 @@ def validate(records):
     return fd
 
 
+def match_ring(jobs, report):
+    ring = report.get("ring_join")
+    if not isinstance(ring, dict) or not isinstance(ring.get("matches"), list):
+        raise ValueError("kernel EXEC report lacks a GPFIFO ring join")
+    expected = {
+        (job["seq"], push["index"]): (job, push)
+        for job in jobs for push in job["pushes"]
+    }
+    matched = {}
+    used_records = set()
+    for match in ring["matches"]:
+        key = match["seq"], match["push_index"]
+        index = match["ring_record"]
+        if key in matched or index in used_records:
+            raise ValueError("GPFIFO ring match reused a descriptor or record")
+        if key not in expected or type(index) is not int or index < 0:
+            raise ValueError("unexpected GPFIFO ring match")
+        job, push = expected[key]
+        if (
+            match["chid"] != job["channel"]
+            or match["runlist"] != job["submit"]["index"]
+            or match["push_va"] != push["va"]
+            or match["push_bytes"] != push["length"]
+            or push["flags"] & ~1
+            or match["no_prefetch"] is not bool(push["flags"] & 1)
+        ):
+            raise ValueError("GPFIFO ring match differs from copied EXEC descriptor")
+        matched[key] = index
+        used_records.add(index)
+    if matched.keys() != expected.keys():
+        raise ValueError("GPFIFO ring join is missing a copied EXEC descriptor")
+    return matched
+
+
 def join_kernel(records, report):
-    """Join lossless nonempty EXEC streams per channel in submission order."""
+    """Join ordered producer, copied EXEC, and published GPFIFO descriptors."""
     if report.get("format") != "r535-exec-v1" or report.get("dropped") != 0:
         raise ValueError("expected an independently decoded, lossless kernel EXEC report")
     producer = {}
@@ -175,8 +209,13 @@ def join_kernel(records, report):
 
     pchannels = by_channel(producer.items())
     jobs = [job for job in report["jobs"] if job["push_count"]]
-    if any(job["return"]["status"] or job["run_end"]["status"] for job in jobs):
+    if (any(job["push_count"] != len(job["pushes"]) for job in jobs)
+        or len({job["seq"] for job in jobs}) != len(jobs)):
+        raise ValueError("kernel EXEC report has incomplete or duplicate descriptor batches")
+    if any(job["return"]["status"] or job["submit"]["status"] or job["run_end"]["status"]
+           for job in jobs):
         raise ValueError("kernel EXEC reported unsuccessful work")
+    copies = match_ring(jobs, report)
     kchannels = by_channel((job["seq"], (job["channel"], job["pushes"])) for job in jobs)
     if pchannels.keys() != kchannels.keys():
         raise ValueError("producer and kernel EXEC channels differ")
@@ -189,7 +228,8 @@ def join_kernel(records, report):
             signature = [(p["index"], p["va"], p["bytes"], p["flags"]) for p in pushes]
             if signature != [(p["index"], p["va"], p["length"], p["flags"]) for p in descriptors]:
                 raise ValueError(f"producer EXEC {submit} differs from kernel EXEC {sequence}")
-            joined.append({"channel": channel, "producer_exec": submit, "kernel_exec": sequence})
+            joined.append({"channel": channel, "producer_exec": submit, "kernel_exec": sequence,
+                           "ring_records": [copies[sequence, d["index"]] for d in descriptors]})
     return joined
 
 
