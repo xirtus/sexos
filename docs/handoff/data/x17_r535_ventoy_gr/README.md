@@ -128,6 +128,9 @@ attest GPU fetch, uncaptured writes, or shader execution. [Pinned NVK direct
 dispatch](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_dispatch.c)
 and [NAK QMD encoding](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/compiler/nak/qmd.rs).
 
+VM_BIND replay stops after one million accumulated interval scans, so a
+bounded but pathological producer file cannot force quadratic analysis.
+
 ## Next physical capture gate
 
 On the same x17 GA104M and pinned Nouveau 6.13.8, firmware 535.113.01, and

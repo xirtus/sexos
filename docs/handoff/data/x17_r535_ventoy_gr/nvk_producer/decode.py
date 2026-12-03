@@ -11,6 +11,7 @@ import tempfile
 
 MAGIC = b"NVKORA1\0"
 LIMIT = 64 * 1024 * 1024
+MAPPING_SCAN_LIMIT = 1_000_000
 HEADER = struct.Struct("<11Q")
 KINDS = (
     "", "exec", "push", "exec_result", "bind", "bind_op", "bind_result",
@@ -78,12 +79,16 @@ def read_records(raw):
 class Mappings:
     def __init__(self):
         self.ranges = []
+        self.scan_work = 0
 
     def change(self, op):
         start = op["va"]
         end = start + op["bytes"]
         if not op["bytes"] or end > (1 << 64) or op["op"] not in (0, 1):
             raise ValueError("invalid VM_BIND operation")
+        self.scan_work += len(self.ranges)
+        if self.scan_work > MAPPING_SCAN_LIMIT:
+            raise ValueError("VM_BIND replay exceeds mapping scan work limit")
         ranges = []
         for lo, hi, gem, off, flags, seq in self.ranges:
             if hi <= start or lo >= end:

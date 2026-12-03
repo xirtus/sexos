@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 
-from decode import export, join_kernel, read_records, validate
+from decode import MAPPING_SCAN_LIMIT, Mappings, export, join_kernel, read_records, validate
 from prepare_mesa import EDITS, HERE, NVK, prepare
 sys.path.insert(0, str(HERE.parent))
 from test_extract_exec import event, ring_snapshot, snapshot
@@ -57,6 +57,18 @@ int main(int argc, char **argv)
    return 0;
 }
 '''
+
+
+class MappingBoundTests(unittest.TestCase):
+    def test_disjoint_binds_stop_before_quadratic_replay(self):
+        mappings = Mappings()
+        index = 0
+        with self.assertRaisesRegex(ValueError, "mapping scan work limit"):
+            while index < MAPPING_SCAN_LIMIT:
+                mappings.change({"va": index * 4096, "bytes": 4096, "op": 0,
+                                 "bo": index + 1, "bo_offset": 0, "flags": 0, "seq": index})
+                index += 1
+        self.assertLess(index, 1500)
 
 
 class FixtureTests(unittest.TestCase):
