@@ -1,0 +1,56 @@
+# x17 R535 ordinary GR channel lifecycle
+
+The x17 v6 run used GA104 `10de:24dd`, Nouveau 6.13.8 and the pinned
+R535.113.01 firmware package. Both 27,336-byte windows contain 202
+records with zero dropped or truncated records. [Build and capture provenance](data/x17_r535_ventoy_v6/HARDWARE_RESULT_2026_12_02.md)
+
+| Raw snapshot | SHA-256 |
+| --- | --- |
+| [control.bin](data/x17_r535_ventoy_v6/hardware_x17_deec2a70/v6-deec2a70-ba4d-4695-bf34-422a8c510a64/control.bin) | `01754f9626643a7b0576b815c07a64ab757554ea7cf07081c3fd91ce1ec8c381` |
+| [copy.bin](data/x17_r535_ventoy_v6/hardware_x17_deec2a70/v6-deec2a70-ba4d-4695-bf34-422a8c510a64/copy.bin) | `dd848af04003e74b2774872ef471f5a5c2b7aadc7ee2027de11f00345948e78a` |
+
+The table lists request/reply *record* offsets from the start of either
+snapshot. Each RPC body begins 56 bytes into its record. The two files
+contain the same three sequence shapes at the same offsets. Each reply has
+zero outer result, zero outer private result and zero RM status.
+
+| Child client / C56F handle | C56F ALLOC | BIND | SCHEDULE | PROMOTE_CTX | C7C0 ALLOC / child object |
+| --- | --- | --- | --- | --- | --- |
+| `c1d00003 / f1f00010` | `15d8 / 1798` | `1958 / 19ac` | `1a00 / 1a52` | `1b64 / 1de4` | `2274 / 22cc`, `beff00c0` |
+| `c1d00006 / f1f00010` | `3a04 / 3bc4` | `3d84 / 3dd8` | `3e2c / 3e7e` | `3f90 / 4210` | `46a0 / 46f8`, `beff00c0` |
+| `c1d00006 / f1f00018` | `503c / 51fc` | `53bc / 5410` | `5464 / 54b6` | `55c8 / 5848` | `5b78 / 5bd0`, `bf0700c0` |
+
+- Function 103 C56F ALLOC has 360 parameter bytes in each direction and
+  targets device `de1d0000` under the row's client.
+- Function 76 BIND `a06f0104` targets the row's C56F handle. Its four
+  parameter bytes are `01 00 00 00` in both directions (GR0 engine 1).
+- Function 76 SCHEDULE `a06f0103` targets the same handle. Its two
+  parameter bytes are `01 00` in both directions (enable, skip-submit).
+- Function 76 PROMOTE_CTX `2080012b` targets subdevice `5d1d0000` under
+  the row's client. The 560-byte parameters name the same client and
+  C56F handle at offsets 12 and 16, with entry count 8 at offset 40.
+- Function 103 C7C0 ALLOC uses the same client, C56F handle as parent,
+  and the listed child object handle. It has no parameters and a 32-byte
+  RM body in both directions.
+
+To locate or verify the records, use the envelope layouts from the
+committed analyzer. Decode function 76 command/status/size at body offsets
+8/12/16 and parameters at 24. Decode function 103 client/parent/object,
+class/status/size at 0/4/8/12/16/20. [Snapshot analyzer](data/x17_r535_ventoy_v6/hardware_x17_deec2a70/analyze_rpc_windows.py)
+
+At SexOS `fa9db69f9`, `bind_gr_channel_for` already encodes four bytes
+and checks the client, handle, command, status and reply length.
+`schedule_gr_channel` and its tests use an eight-byte body and require
+an eight-byte reply. The v6 two-byte exchange remains the wire mismatch.
+Nouveau allocates and binds the ordinary channel, enables scheduling,
+then promotes the GR channel before the class constructor allocates the
+C7C0 object. [Nouveau FIFO sequence](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/fifo/r535.c#L162-L191) · [Nouveau GR promotion and object constructor](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/gr/r535.c)
+
+Direct C7C0 allocation after C56F alone remains unqualified. The missing
+receipt is a fresh GA104 R535 capture from before C56F ALLOC through a
+same-client, same-parent C7C0 ALLOC reply with no intervening BIND,
+SCHEDULE, child PROMOTE_CTX or GPFIFO publication. Include the full C56F
+flags and before/after CHRAM observations to establish unscheduled state,
+along with complete raw frames, hashes, zero trace loss and clean RM/VT-d
+observations. The v6 series supports a separate BIND-only stop after a
+successful physical child-allocation receipt.
