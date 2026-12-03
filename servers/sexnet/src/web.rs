@@ -21,6 +21,9 @@ pub mod portal;
 #[allow(dead_code)]
 #[path = "lan_drop.rs"]
 pub mod lan_drop;
+#[allow(dead_code)]
+#[path = "vpn_policy.rs"]
+pub mod vpn_policy;
 
 // Room for a name's A and AAAA questions and both their answers at once.
 static mut DNS_RX: [u8; 2048] = [0; 2048];
