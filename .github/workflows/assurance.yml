@@ -54,6 +54,7 @@ name: Kernel models and nightly fuzzing
       - 'crates/spindle-shell/**'
       - 'crates/sex-web/**'
       - 'crates/sex-font/**'
+      - 'crates/sex-gl/**'
       - 'crates/weft/**'
       - 'servers/collar/**'
       - 'servers/silk-shell/src/palette_engine.rs'
@@ -61,6 +62,7 @@ name: Kernel models and nightly fuzzing
       - 'apps/settings/src/grants.rs'
       - 'apps/settings/src/model.rs'
       - 'apps/splicy/**'
+      - 'apps/polyamour/**'
       - 'apps/fuzz/**'
       - 'docs/BRIDGE_LEDGER.md'
       - 'docs/DESIGN_GUARDRAILS.md'
@@ -105,6 +107,7 @@ name: Kernel models and nightly fuzzing
       - 'crates/spindle-shell/**'
       - 'crates/sex-web/**'
       - 'crates/sex-font/**'
+      - 'crates/sex-gl/**'
       - 'crates/weft/**'
       - 'servers/collar/**'
       - 'servers/silk-shell/src/palette_engine.rs'
@@ -112,6 +115,7 @@ name: Kernel models and nightly fuzzing
       - 'apps/settings/src/grants.rs'
       - 'apps/settings/src/model.rs'
       - 'apps/splicy/**'
+      - 'apps/polyamour/**'
       - 'docs/BRIDGE_LEDGER.md'
       - 'docs/DESIGN_GUARDRAILS.md'
       - 'scripts/tests/test_license_and_bridge_guardrails.py'
@@ -307,7 +311,7 @@ jobs:
       with:
         workspaces: fuzz
         shared-key: network-parser-fuzz
-    - name: Check all network, air-facing, and Wave 2–9 parser fuzz targets
+    - name: Check all network, air-facing, and Wave 2–10 parser fuzz targets
       working-directory: fuzz
       run: |
         cargo check --locked \
@@ -319,7 +323,8 @@ jobs:
           --bin fuzz_web_blocker --bin fuzz_splicy_proxy \
           --bin fuzz_reader_downloads --bin fuzz_weft_widgets \
           --bin fuzz_bookmarks_color --bin fuzz_session_subtitles \
-          --bin fuzz_yt_mse --bin fuzz_web_pipeline
+          --bin fuzz_yt_mse --bin fuzz_web_pipeline \
+          --bin fuzz_splicy_scarlet --bin fuzz_gltf_pbr
     - name: Service crash-recovery & watchdog matrix
       run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
     - name: UI naming & zero-sudo guardrails
@@ -328,7 +333,7 @@ jobs:
       run: python3 -m unittest scripts/tests/test_license_and_bridge_guardrails.py
     - name: Install cargo-fuzz
       run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
-    - name: Run time-capped fuzz smoke across network, air, and Wave 2–9 parsers
+    - name: Run time-capped fuzz smoke across network, air, and Wave 2–10 parsers
       working-directory: fuzz
       run: |
         set -euo pipefail
@@ -340,7 +345,8 @@ jobs:
           fuzz_collar_rules fuzz_html_css fuzz_vt_escape fuzz_dns_wire \
           fuzz_spindle_shell fuzz_web_cache fuzz_web_blocker fuzz_splicy_proxy \
           fuzz_reader_downloads fuzz_weft_widgets fuzz_bookmarks_color \
-          fuzz_session_subtitles fuzz_yt_mse fuzz_web_pipeline; do
+          fuzz_session_subtitles fuzz_yt_mse fuzz_web_pipeline \
+          fuzz_splicy_scarlet fuzz_gltf_pbr; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \
