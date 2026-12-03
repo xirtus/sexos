@@ -164,6 +164,25 @@ pub fn gr_channel_ready(state: u32) -> Result<bool, Error> {
     Ok(state & BUSY == 0)
 }
 
+/// After an exact fence write, require no active execution or fault bits.
+/// NEXT and ON_PBDMA/ON_ENG only describe residency; they may remain set
+/// after the packet completes. This is not a teardown or DMA-unmap proof.
+pub fn gr_channel_fence_quiet(state: u32) -> Result<bool, Error> {
+    // NVIDIA R535 GA100 dev_runlist.h: ENABLE=1, BUSY=3, FAULTED=4/5,
+    // PENDING=8, CTX_RELOAD=9, PBDMA_BUSY=10, ENG_BUSY=11,
+    // ACQUIRE_FAIL=12. NEXT=2 and ON_PBDMA/ON_ENG=6/7 are residency.
+    const ENABLE: u32 = 1 << 1;
+    const FAULT: u32 = (1 << 4) | (1 << 5) | (1 << 12);
+    const ACTIVE: u32 = (1 << 3) | (0xf << 8);
+    if state & FAULT != 0 {
+        return Err(Error::Gsp("GR control channel fault in CHRAM"));
+    }
+    if state & ENABLE == 0 {
+        return Err(Error::Gsp("GR control channel disabled in CHRAM"));
+    }
+    Ok(state & ACTIVE == 0)
+}
+
 fn ga104_geometry(base: u32, mmio: &mut impl Mmio, chip: Chip) -> Result<RunlistGeometry, Error> {
         if chip.chipset != 0x174 || base == 0 || base & 3 != 0 || base > BAR0_END - 0x18 {
             return Err(Error::Gsp("invalid GA104 runlist base"));
@@ -250,6 +269,21 @@ impl<'a> DevicePage<'a> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gr_fenced_channel_may_stay_resident_but_not_active() {
+        assert_eq!(gr_channel_fence_quiet(0xc6), Ok(true));
+        assert_eq!(gr_channel_fence_quiet(0x2), Ok(true));
+        for bit in [3, 8, 9, 10, 11] {
+            assert_eq!(gr_channel_fence_quiet(0xc6 | (1 << bit)), Ok(false));
+        }
+        for bit in [4, 5, 12] {
+            assert_eq!(gr_channel_fence_quiet(0xc6 | (1 << bit)),
+                Err(Error::Gsp("GR control channel fault in CHRAM")));
+        }
+        assert_eq!(gr_channel_fence_quiet(0xc4),
+            Err(Error::Gsp("GR control channel disabled in CHRAM")));
+    }
+
     #[test]
     fn gr_chram_requires_enable_and_distinguishes_busy_from_fault() {
         for state in [0, 1] {

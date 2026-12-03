@@ -11,6 +11,9 @@ from pathlib import Path
 
 IMAGES = {
     179: "0379e327d103a127fb0ffffdbd99fa1933760117b13b14e3f31c69789d6d8966",
+    # The v182 C56F-only image was also signed as v180 so the OTA ladder can
+    # run it before v181 without violating SexOS's monotonic version check.
+    180: "ef7b1a4a3bb1be3853be83159fcf54feef9bd95bca2dc214d4a3091723bf20ef",
     182: "ef7b1a4a3bb1be3853be83159fcf54feef9bd95bca2dc214d4a3091723bf20ef",
     181: "b37ea2217c255a4a1b14a46c3276276ab64a443356dbdbdb1f1fcaab8946cf5d",
     183: "95c2893cd5d643371ca21745c99d613c3aa8397f690b47e40d3a45bf3199ac53",
@@ -26,6 +29,7 @@ IMAGES = {
 }
 SOURCES = {
     179: "0c67dae6fe74f00bdbb6387c77a378ff917e4d29",
+    180: "1bf6e4c77a7bd733ef9507e051e5084863c7808a",
     182: "1bf6e4c77a7bd733ef9507e051e5084863c7808a",
     181: "89c8f5e70a49316e93d0e1b4cbdf4c5b19018829",
     183: "99b6c7c42dc1f4a96a9443ca060dcb07a2febe29",
@@ -131,6 +135,7 @@ ROW = r"\[([0-9a-f]{2}(?:, [0-9a-f]{2})*)\]"
 
 TERMINALS = {
     179: "complete capture=verified backing=retained submission=none",
+    180: "complete channel=0xf1f00000 c56f=allocated pdb=unverified context=unpromoted c797=unallocated backing=retained submission=none",
     182: "complete channel=0xf1f00000 c56f=allocated pdb=unverified context=unpromoted c797=unallocated backing=retained submission=none",
     181: "complete context=promoted c797=initialized backing=retained submission=none",
 }
@@ -139,7 +144,7 @@ COMPUTE_CHAIN = (*TOKEN_CHAIN, 191)
 GRAPHICS_CHAIN = (*COMPUTE_CHAIN[:7], 190)
 GRAPHICS_CONTROL_CHAIN = (*GRAPHICS_CHAIN, 192)
 CHILD_VERSIONS = (*COMPUTE_CHAIN[3:], 190, 192)
-CHANNEL_SCHEDULE = dict.fromkeys((182, *CHILD_VERSIONS), "schedule_rpc=none") | {181: "scheduled=0"}
+CHANNEL_SCHEDULE = dict.fromkeys((180, 182, *CHILD_VERSIONS), "schedule_rpc=none") | {181: "scheduled=0"}
 GOLDEN_PROMOTION = (181, *CHILD_VERSIONS)
 PROMOTION_ENTRIES = ((0, 1), (4, 0), (2, 1), (3, 0), (5, 0), (6, 0), (9, 1), (10, 1), (11, 1))
 KGR_SOURCES = (0x00, 0x0D, 0x10, 0x11, 0x13, 0x14, 0x17, 0x18, 0x18)
@@ -1126,20 +1131,23 @@ def main():
     for version in IMAGES:
         parser.add_argument(f"--v{version}", nargs=2, type=Path, metavar=("IMAGE", "SERIAL"))
     args = parser.parse_args()
+    if args.v180 is not None and args.v182 is not None:
+        parser.error("--v180 and --v182 are the same C56F image; supply one physical run")
     results, prior_logs, passed_versions = [], set(), set()
     for version in IMAGES:
         pair = getattr(args, f"v{version}")
         if pair is None:
             continue
         chain = GRAPHICS_CONTROL_CHAIN if version in (190, 192) else COMPUTE_CHAIN
-        if not passed_versions.issuperset(chain[:chain.index(version)]):
+        canonical_version = 182 if version == 180 else version
+        if not passed_versions.issuperset(chain[:chain.index(canonical_version)]):
             results.append({"version": version, "image": str(pair[0]), "serial": str(pair[1]),
                             "status": "stop", "reason": "prerequisite_missing_or_stopped"})
             continue
         result = check(version, *pair, prior_logs)
         results.append(result)
         if result["status"] == "pass":
-            passed_versions.add(version)
+            passed_versions.add(canonical_version)
     passed = bool(results) and all(item["status"] == "pass" for item in results)
     golden_chain = passed_versions.issuperset(COMPUTE_CHAIN[:3])
     child_chain = passed_versions.issuperset(COMPUTE_CHAIN[:5])

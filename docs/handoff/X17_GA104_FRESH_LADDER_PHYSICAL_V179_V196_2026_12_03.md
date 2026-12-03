@@ -1,0 +1,29 @@
+# x17 GA104 fresh ladder: physical results through v196
+
+The x17 ran signed, monotonic SexOS builds in separate fresh GPU epochs on
+December 3, 2026. The RTX 3070 Mobile (`10de:24dd`) uses R535 GSP-RM. Raw
+Tether sessions, hashes, and receipt outputs are archived in the **private**
+`xirtus/sexosdotfiles` repository at commit `e2ca042`, directory
+`sexos/evidence/x17-ga104/2026-12-03-fresh-ladder/`. Keep raw logs private:
+they contain local network and monitor identification data.
+
+| Build | Physical result |
+| --- | --- |
+| v179–v181 | Fresh VAS reserved-PDE exchange, C56F allocation, and C797 context promotion passed. v180 is the v182 C56F image re-signed as version 180 to keep OTA monotonic. |
+| v183–v190 | Ordinary C56F allocation, BIND, SCHEDULE, context promotion, C7C0 allocation, USERD observation, token control, and C797 allocation passed as separate gated probes. These runs submitted no command stream. |
+| v191–v192 | C7C0 32-byte control and C797 40-byte no-op were published, but the old strict CHRAM idle predicate timed out. DMA backing was retained. |
+| v193 | Read-only timeout telemetry showed `GP_GET=GP_PUT=1`, the exact C7C0 fence `0xc7c00001`, unchanged guard `0x513ba710`, and CHRAM `0x000000c6`. PBDMA reported no interrupt or fault. The GPU had fetched and completed the control packet; the software completion predicate misread residency bits as active work. |
+| v195 | With the post-fence predicate corrected, C7C0 control completed physically: `get=put=1`, exact fence and guard, CHRAM `0xc6`, 250 ms clean observation, terminal `submission=control_fenced`. This is shader-free compute channel execution, not a shader dispatch. |
+| v194, v196 | With a powered HDMI sink, HPD and RM connection were asserted on path 3, connector 2, pin 27, display `0x1000`. Two stable 384-byte R535 EDID replies contained a valid 256-byte EDID plus zero padding. v196 parsed 21 modes, preferred 3840×2160 and selected 1080p60. No display channel or scanout was submitted. SOR owner readback still needs a reliable decode. |
+
+The GA100 R535 `dev_runlist.h` defines CHRAM bit 1 as ENABLE, bit 2 as NEXT,
+and bits 6–7 as ON_PBDMA/ON_ENG. Those residency bits can remain set after a
+fenced packet. The post-fence check therefore requires ENABLE, the exact
+fence and GPFIFO indices, no fault or active execution bits, and a quiet
+window. It is **not** a channel teardown or DMA unmap proof. Preserve
+in-flight backing until a separate stop/reset retirement barrier is proven.
+
+Next physical gates: repeat the C797 shader-free control using the corrected
+completion check; obtain a joined Linux shader/QMD/EXEC/ring/output oracle
+before a first C7C0 shader dispatch; and decode SOR ownership before writing
+HDMI scanout state. The powered HDMI probe established detection only.

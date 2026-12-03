@@ -965,7 +965,7 @@ fn wait_fresh_control(
             .unwrap_or_else(|error| stop_control(label, "control_fence", error, true));
         let chram = route.ga104_channel_state(bar0, chip, CHID)
             .unwrap_or_else(|error| stop_control(label, "control_chram", error, true));
-        let idle = sex_gpu_nv::fifo::gr_channel_ready(chram)
+        let idle = sex_gpu_nv::fifo::gr_channel_fence_quiet(chram)
             .unwrap_or_else(|error| stop_control(label, "control_chram", error, true));
         let now = sex_pdx::get_ticks();
         if now.wrapping_sub(started) >= 1_000 {
@@ -988,6 +988,10 @@ fn wait_fresh_control(
                                 bar0.read(base + 0x15c), bar0.read(base + 0x108),
                                 bar0.read(base + 0x148)
                             );
+                            if chram & (1 << 6) != 0 {
+                                log!("{} phase=control_timeout_pbdma_indices slot={} hw_get={:#010x} hw_put={:#010x}",
+                                    label, slot, bar0.read(base + 0x14), bar0.read(base));
+                            }
                         }
                     }
                 }
