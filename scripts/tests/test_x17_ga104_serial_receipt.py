@@ -184,6 +184,16 @@ def child_lines(version):
                                  "channel=0xf1f00020 entries=8 runlist=0 chid=32 chram_after=0x00000002 "
                                  "child_promotion=acknowledged c7c0=unallocated quiet_ms=250 "
                                  "backing=retained submission=none")
+                elif version == 190:
+                    lines.extend(receipt.C797 + line for line in (
+                        "phase=c797_attempt client=0xc1d00003 vas=0x90f10000 channel=0xf1f00020 "
+                        "object=0xbeff003d chram_before=0x00000002",
+                        "phase=c797_reply client=0xc1d00003 channel=0xf1f00020 object=0xbeff003d "
+                        "class=0xc797 status=0 params=0 body=32 echo=exact correlated=1",
+                        "complete client=0xc1d00003 vas=0x90f10000 channel=0xf1f00020 object=0xbeff003d "
+                        "runlist=0 chid=32 chram_after=0x00000003 c797=allocated quiet_ms=250 "
+                        "backing=retained submission=none",
+                    ))
                 else:
                     lines.extend(receipt.C7C0 + line for line in (
                         "phase=c7c0_attempt client=0xc1d00003 vas=0x90f10000 channel=0xf1f00020 "
@@ -774,6 +784,57 @@ class ReceiptTests(unittest.TestCase):
         self.stop("inconsistent_receipt", log + terminal, 189)
         self.stop("incomplete_log", log.removesuffix(terminal + "\n"), 189)
 
+    def test_v190_exact_allocation_receipt_and_uncertainty(self):
+        child = receipt.Receipt(serial(190)).verify(190)["child"]
+        self.assertEqual(child["c797_rpc"], "allocated")
+        self.assertEqual(child["c797_object"], "0xbeff003d")
+        self.assertEqual(child["c797_quiet_ms"], 250)
+        self.assertEqual(child["pre_c797_chram"], "0x00000002")
+        self.assertEqual(child["terminal_chram"], "0x00000003")
+        self.assertEqual(child["backing"], "retained")
+        self.assertEqual(child["submission"], "none")
+        self.assertNotIn("c7c0_rpc", child)
+        for key in ("installed_pdb", "scheduling", "execution"):
+            self.assertEqual(child[key], "unverified")
+
+    def test_v190_rejects_wrong_owner_reply_route_and_order(self):
+        log = serial(190)
+        attempt, reply, terminal = [line for line in log.splitlines() if line.startswith(receipt.C797)]
+        for base, old, new in (
+            (attempt, "vas=0x90f10000", "vas=0x90f10001"),
+            (reply, "client=0xc1d00003", "client=0xc1d00001"),
+            (reply, "channel=0xf1f00020", "channel=0xf1f00021"),
+            (reply, "object=0xbeff003d", "object=0xbeff003e"),
+            (reply, "class=0xc797", "class=0xc7c0"),
+            (reply, "body=32", "body=31"),
+            (reply, "params=0", "params=4"),
+            (reply, "echo=exact", "echo=partial"),
+            (reply, "correlated=1", "correlated=0"),
+            (terminal, "runlist=0", "runlist=1"),
+            (terminal, "chid=32", "chid=33"),
+            (terminal, "quiet_ms=250", "quiet_ms=249"),
+            (terminal, "backing=retained", "backing=released"),
+            (terminal, "submission=none", "submission=published"),
+        ):
+            with self.subTest(old=old):
+                self.stop("incomplete_log", log.replace(base, base.replace(old, new)), 190)
+        self.stop("rm_status_31", log.replace(reply, reply.replace("status=0", "status=31")), 190)
+        self.stop("inconsistent_receipt", log.replace(f"{attempt}\n{reply}", f"{reply}\n{attempt}"), 190)
+        self.stop("inconsistent_receipt", log.replace("chram_after=0x00000003", "chram_after=0xffffffff"), 190)
+        self.stop("incomplete_log", log.removesuffix(terminal + "\n"), 190)
+
+    def test_v190_stops_on_compute_siblings_faults_and_eof(self):
+        log = serial(190)
+        for prefix in (receipt.C7C0, receipt.USERD, receipt.TOKEN, "[nvidia.compute.fresh_control] "):
+            with self.subTest(prefix=prefix):
+                self.stop("inconsistent_receipt", log + prefix + "phase=control_published put=1", 190)
+                self.stop("incomplete_log", log + prefix.rstrip(), 190)
+        self.stop("incomplete_log", log + receipt.C797.rstrip() + "\tcomplete", 190)
+        self.stop("inconsistent_receipt", log + log.splitlines()[-1], 190)
+        self.stop("gsp_failure", log + "[nvidia.gsp.failed] error=Timeout", 190)
+        self.stop("vtd_fault", log + receipt.C797 + "vtd_changed did=7->7 drained=0->1 zero=0->1", 190)
+        self.stop("driver_stopped", log + "[service.hung] pd=53 held_ticks=123 queued=1", 190)
+
     def test_c797_allocation_conflicts_with_compute_ladder_receipts(self):
         tag = "[nvidia.graphics.fresh_c797]"
         for version in (186, 187):
@@ -903,6 +964,22 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(cli(179, 182, 181, 183, 185)[1]["stages"][-1]["reason"], "prerequisite_missing_or_stopped")
             self.assertTrue(cli(*receipt.IMAGES)[1]["complete_userd_chain"])
             self.assertTrue(cli(*receipt.IMAGES)[1]["complete_token_chain"])
+            self.assertTrue(cli(*receipt.IMAGES)[1]["complete_graphics_c797_chain"])
+            status, graphics = cli(*receipt.GRAPHICS_CHAIN)
+            self.assertEqual(status, 0)
+            self.assertTrue(graphics["complete_chain"])
+            self.assertTrue(graphics["complete_graphics_c797_chain"])
+            self.assertFalse(graphics["complete_token_chain"])
+            status, missing = cli(*receipt.GRAPHICS_CHAIN[:6], 190)
+            self.assertEqual(status, 1)
+            self.assertEqual(missing["stages"][-1]["reason"], "prerequisite_missing_or_stopped")
+            paths[187][1].write_text("incomplete")
+            status, split = cli(*receipt.IMAGES)
+            self.assertEqual(status, 1)
+            self.assertFalse(split["complete_chain"])
+            self.assertTrue(split["complete_graphics_c797_chain"])
+            self.assertFalse(split["complete_token_chain"])
+            paths[187][1].write_text(serial(187))
             self.assertEqual(cli(179, 182, 181, 183, 184, 185, 186, 187, 189)[1]["stages"][-1]["reason"],
                              "prerequisite_missing_or_stopped")
             self.assertEqual(cli(179, 182, 181, 183, 184, 185, 186, 188)[1]["stages"][-1]["reason"],

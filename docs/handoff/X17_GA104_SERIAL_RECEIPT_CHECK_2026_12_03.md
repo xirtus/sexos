@@ -8,7 +8,9 @@ v183 (ordinary child C56F allocation only), v184 (ordinary child BIND
 only), v185 (ordinary child SCHEDULE only), v186 (ordinary child
 PROMOTE_CTX only), v187 (ordinary child C7C0 allocation only), and
 v188 (ordinary child USERD/CHRAM observation), and v189 (no-submit token
-RPC), in that order.
+RPC), in that order. The graphics branch follows the same prerequisite
+sequence through v186 and then checks v190 (ordinary child C797 allocation
+only). It can be checked independently of v187–v189.
 Keep each boot's original serial file,
 its corresponding signed release bundle and the independent record of
 which image booted. Python 3.11 or later is required.
@@ -28,14 +30,21 @@ python3 scripts/x17_ga104_serial_receipt.py \
   > /path/to/ga104-receipt-result.json
 ```
 
+To check the graphics branch, supply the same arguments through `--v186`
+and add `--v190 IMAGE SERIAL`. The checker can process both branches in
+one invocation. A failure after v186 on one branch does not block the
+other branch's receipt. The overall status still reports any supplied
+failure.
+
 For an incremental check, supply only the available prefix of that chain.
 Exit 0 means every supplied stage passed. `complete_chain` covers the
 golden three-stage chain by default, extends through v184 when v183
 or v184 is requested, and extends through v185, v186, v187, v188, or v189 when requested.
 `complete_golden_chain`, `complete_child_chain`,
 `complete_schedule_chain`, `complete_promotion_chain`,
-`complete_c7c0_chain`, `complete_userd_chain`, and `complete_token_chain` identify the completed
-sequences. Exit 1
+`complete_c7c0_chain`, `complete_userd_chain`, and `complete_token_chain` identify the completed compute and shared sequences. `complete_graphics_c797_chain`
+reports the independent v186-to-v190 branch with its full prerequisites.
+When v190 is supplied, `complete_chain` also requires that branch. Exit 1
 returns a JSON stop reason and stops the dependent stages. Successful
 stages report the pinned source commit, image and original serial SHA-256
 values, the terminal line, and the raw control-body hashes.
@@ -138,6 +147,18 @@ digest and the available post-state evidence. Request rows alone do not
 prove transport enqueue. Doorbell notification, installed PDB, hardware
 scheduling, execution, and retirement remain unverified.
 
+Signed v190 is pinned to `5095ddc23` and requires the complete physical
+chain through v186. Its own serial repeats golden and ordinary child
+promotion, then joins the C797 attempt, reply and retained terminal to
+the same child client, VAS, channel and object `0xbeff003d`. The pinned
+driver checks an exact 32-byte RM ALLOC reply with zero status and
+parameters. The checker validates the serial acknowledgment of that
+check. It verifies the terminal's route, CHID and reported 250 ms quiet
+period, with `backing=retained submission=none`. CHRAM samples are raw
+observations. C7C0, USERD, token and control publication records are
+incompatible with this checkpoint. Hardware PDB installation,
+scheduling, execution and retirement remain unverified.
+
 The parser flags missing or truncated records, wrong image or epoch, RM
 status 31, GSP failures, VT-d faults and PD53 crash or quarantine.
 It checks the available DMA-onset fault fields even when ancillary fields
@@ -169,5 +190,5 @@ truncated capture cannot fill in unobserved records.
 The test suite includes synthetic complete and negative cases, a
 byte-for-byte comparison with the archived R535 v6 control frame, and
 the archived v159 status-31 and GR0 route records, and an archived VT-d
-fault. The ten staged QEMU fallback logs have no native GA104 receipt
+fault. The eleven staged QEMU fallback logs have no native GA104 receipt
 and stop as incomplete. Complete native receipts remain pending.
