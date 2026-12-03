@@ -1,5 +1,9 @@
 # x17 v177 and v178 Falcon polling guard diagnostics
 
+v179 and v180 supersede v177 and v178 for physical testing. The earlier
+signed bundles and their identities below remain available. Use the
+[current sequencer guard handoff](X17_GA104_SEQUENCER_GUARD_IMAGES_V179_V180_2026_12_03.md).
+
 The bundles are staged under `/tmp/sexos-handoff-20261130`. v177 supersedes
 v175 for fresh-VAS raw-control testing. v178 supersedes v176 for the
 crash-survivor baseline. The signed v169–v176 bundles remain available.
