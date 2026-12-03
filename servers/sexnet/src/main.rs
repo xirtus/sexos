@@ -22,6 +22,7 @@ mod realtek;
 mod virtio_net;
 mod arp;
 mod jobs;
+mod dns_cache;
 mod dns_jobs;
 mod clock_sync;
 mod entropy;
@@ -5520,8 +5521,33 @@ pub extern "C" fn _start() -> ! {
             }}
             if let Some(driver)=ethernet.as_mut().filter(|_|!wifi_transport) {
                 let before=driver.phase();
+                let now_tick=sex_pdx::get_ticks();
+                // Fast batched RX drain when Running: pull up to 16 frames per wakeup with
+                // a single refill/tail update and zero intermediate Frame copies on virtio-net.
+                if before==ethernet::Phase::Running {
+                    // Reclaim TX completions first without popping RX yet.
+                    if let Some(ethernet::Event::Transmitted{sequence,index,length,hash})=driver.advance_with_receive(now_tick,false) {
+                        progressed=true;
+                        if sequence<=64||sequence.is_power_of_two(){sex_pdx::serial_record!("[sexnet.ether.tx.done] sequence={} index={} length={} hash={:#x}",sequence,index,length,hash);}
+                    }
+                    if let Some(engine)=transport.as_mut() {
+                        let mut silent_irq=false;
+                        let drained=driver.drain_rx_batch(now_tick,16,|sequence,index,bytes|{
+                            if !engine.can_receive(){return false;}
+                            if net_irq.received()==irq_wait::Verdict::Silent{
+                                let _=sex_pdx::device::irq_mask(sex_pdx::SLOT_NIC,0);
+                                silent_irq=true;
+                                sex_pdx::serial_record!("[sexnet.irq.silent] missed={} wakes=0 polling=1",irq_wait::SILENT_LIMIT);
+                            }
+                            if sequence<=64||sequence.is_power_of_two(){sex_pdx::serial_record!("[sexnet.ether.rx] sequence={} index={} length={} hash={:#x}",sequence,index,bytes.len(),ethernet::fingerprint(bytes));}
+                            engine.submit_frame(bytes).is_ok()
+                        });
+                        if drained>0{progressed=true;}
+                        if silent_irq{driver.disarm_interrupts();}
+                    }
+                } else {
                 let receive=transport.as_ref().is_none_or(|engine|engine.can_receive());
-                let event=driver.advance_with_receive(sex_pdx::get_ticks(),receive);progressed|=event.is_some();
+                let event=driver.advance_with_receive(now_tick,receive);progressed|=event.is_some();
                 if driver.phase()!=before {
                     sex_pdx::serial_record!("[sexnet.ether.phase] from={:?} to={:?} failure={:?}",before,driver.phase(),driver.failure());
                     if driver.phase()==ethernet::Phase::Running {
@@ -5555,6 +5581,7 @@ pub extern "C" fn _start() -> ! {
                         if driver.dropped()<=64||driver.dropped().is_power_of_two(){sex_pdx::serial_record!("[sexnet.ether.rx.drop] index={} length={} status={} errors={} total={}",index,length,status,errors,driver.dropped());}
                     },None=>{},
                 }
+                }
                 if let Some(engine)=transport.as_mut(){
                     let before=engine.state();let stats=engine.statistics();let failure=engine.failure();
                     engine.advance(sex_pdx::get_ticks());let after=engine.statistics();
@@ -5585,10 +5612,20 @@ pub extern "C" fn _start() -> ! {
                 }
                 if pending_packet.as_ref().is_some_and(|f|!packet_owned_live(f,&outbound,&dns,network_config.as_ref())){pending_packet=None;}
                 let transport_healthy=transport.as_ref().is_some_and(|engine|engine.failure().is_none());
-                if transport_healthy&&driver.phase()==ethernet::Phase::Running&&!driver.busy(){
-                    if let Some(packet)=pending_packet.take(){
-                        match driver.send(&packet.bytes[..packet.length],sex_pdx::get_ticks()){
-                            Ok((sequence,index,length,hash))=>{progressed=true;
+                if transport_healthy&&driver.phase()==ethernet::Phase::Running {
+                    // Batched TX submission: drain up to 16 egress frames per wakeup with a
+                    // single virtio-net TX doorbell flush at the end of the batch.
+                    let mut tx_batch=0usize;
+                    while tx_batch<16 && !driver.busy() {
+                        if pending_packet.is_none() {
+                            if let Some(engine)=transport.as_mut() {
+                                pending_packet=engine.take_frame();
+                                if pending_packet.as_ref().is_some_and(|f|!packet_owned_live(f,&outbound,&dns,network_config.as_ref())){pending_packet=None;}
+                            }
+                        }
+                        let Some(packet)=pending_packet.take() else { break };
+                        match driver.send_deferred(&packet.bytes[..packet.length],sex_pdx::get_ticks()){
+                            Ok((sequence,index,length,hash))=>{progressed=true;tx_batch+=1;
                                 let sampled=sequence<=64||sequence.is_power_of_two();
                                 if sampled{sex_pdx::serial_record!("[sexnet.ether.tx.submit] sequence={} index={} length={} hash={:#x}",sequence,index,length,hash);}
                                 if let Some(ticket)=network_config.as_ref().and_then(|c|packet.dns_ticket(c)){
@@ -5600,9 +5637,10 @@ pub extern "C" fn _start() -> ! {
                                     last_job_egress=last_job_egress.max(ticket);
                                 }
                             },
-                            Err(error)=>sex_pdx::serial_record!("[sexnet.ether.send.failed] error={:?} retry=0",error),
+                            Err(error)=>{sex_pdx::serial_record!("[sexnet.ether.send.failed] error={:?} retry=0",error);break;}
                         }
                     }
+                    driver.flush_tx();
                 }
                 polling=driver.active();
                 if !polling{pending_packet=None;if let Some(engine)=transport.as_mut(){engine.stop(sex_net::Error::Stopped);}}

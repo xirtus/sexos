@@ -589,10 +589,27 @@ impl ReadAheadTracker {
         hint_ahead: usize,
         max_ahead: usize,
     ) -> usize {
+        self.observe_miss_at(first, first, count, hint_ahead, max_ahead)
+    }
+
+    /// Like [`observe_miss`], but also checks `miss_first` (the start of the uncached
+    /// tail run) when a multi-block read had a cached prefix. This prevents partial-hit
+    /// sequential reads from resetting the stream's adaptive read-ahead window.
+    pub fn observe_miss_at(
+        &mut self,
+        first: u64,
+        miss_first: u64,
+        count: u64,
+        hint_ahead: usize,
+        max_ahead: usize,
+    ) -> usize {
         self.tick = self.tick.saturating_add(1);
         let next = first.saturating_add(count);
 
-        if let Some(idx) = self.find_matching(first) {
+        let matched = self
+            .find_matching(first)
+            .or_else(|| if miss_first != first { self.find_matching(miss_first) } else { None });
+        if let Some(idx) = matched {
             let s = &mut self.streams[idx];
             s.streak = s.streak.saturating_add(1);
             s.window = if s.window == 0 {
@@ -709,7 +726,7 @@ where
                 .min(usize::MAX as u64) as usize;
             let room_in_cache = (cache.capacity() / 2).max(1);
             let max_ahead = room_in_buf.min(room_on_disk).min(room_in_cache);
-            tracker.observe_miss(first, count as u64, hint_ahead, max_ahead)
+            tracker.observe_miss_at(first, run_first, count as u64, hint_ahead, max_ahead)
         } else {
             0
         };
@@ -752,4 +769,445 @@ where
     }
 
     Ok(outcome)
+}
+
+/// Base write-coalescing capacity when `sexfiles`'s service arena grew (16 blocks = 64 KiB).
+pub const WRITE_COALESCE_BASE_BLOCKS: usize = 16;
+
+/// Medium write-coalescing capacity when grown heap exceeds 16 MiB (32 blocks = 128 KiB).
+pub const WRITE_COALESCE_MID_BLOCKS: usize = 32;
+
+/// High write-coalescing capacity when grown heap exceeds 64 MiB (64 blocks = 256 KiB,
+/// matching `sexdrive`'s 64-SQE NVMe batch pipelining).
+pub const WRITE_COALESCE_HIGH_BLOCKS: usize = 64;
+
+/// Computes a safe write-coalescing buffer capacity (in 4 KiB blocks) for the given heap snapshot.
+///
+/// - Under any memory pressure (`pressure > 0`) or on an ungrown 128 KiB fixed heap,
+///   returns `0` (immediate write-through pass-through, 0 heap bytes).
+/// - When the service arena grew, scales `16 -> 32 -> 64` blocks (`64 -> 128 -> 256 KiB`)
+///   so contiguous writes batch into single multi-block `BLOCK_WRITE` RPCs.
+pub const fn write_coalesce_budget(budget: HeapBudget) -> usize {
+    if budget.pressure > 0 || !budget.arena_grown || budget.heap_total_bytes <= FIXED_HEAP_BYTES {
+        return 0;
+    }
+    if budget.heap_total_bytes >= 64 * 1024 * 1024 {
+        WRITE_COALESCE_HIGH_BLOCKS
+    } else if budget.heap_total_bytes >= 16 * 1024 * 1024 {
+        WRITE_COALESCE_MID_BLOCKS
+    } else {
+        WRITE_COALESCE_BASE_BLOCKS
+    }
+}
+
+/// Diagnostic counters for [`WriteCoalescer`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WriteCoalesceStats {
+    pub writes_buffered: u64,
+    pub writes_overwritten: u64,
+    pub flushes: u64,
+    pub blocks_flushed: u64,
+    pub passthrough_writes: u64,
+    pub capacity: usize,
+    pub pending: usize,
+}
+
+/// Contiguous write-back coalescer that merges sequential and overlapping block writes
+/// into larger multi-block `BLOCK_WRITE` runs so `sexdrive` pipelines them across its
+/// 64-entry NVMe submission queue instead of stalling 1 block per RPC.
+///
+/// Durability contract: callers must call [`WriteCoalescer::flush`] before `BLOCK_SYNC`
+/// / `flush_for_power`, and [`WriteCoalescer::flush_if_overlapping`] before raw device
+/// reads or out-of-band writes that bypass the page cache.
+pub struct WriteCoalescer {
+    data: Vec<[u8; BLOCK_SIZE]>,
+    cap: usize,
+    first_block: u64,
+    len: usize,
+    stats: WriteCoalesceStats,
+}
+
+impl WriteCoalescer {
+    /// Creates an empty pass-through coalescer (capacity 0, 0 heap bytes).
+    pub const fn empty() -> Self {
+        Self {
+            data: Vec::new(),
+            cap: 0,
+            first_block: 0,
+            len: 0,
+            stats: WriteCoalesceStats {
+                writes_buffered: 0,
+                writes_overwritten: 0,
+                flushes: 0,
+                blocks_flushed: 0,
+                passthrough_writes: 0,
+                capacity: 0,
+                pending: 0,
+            },
+        }
+    }
+
+    /// Fallibly allocates a coalescer holding up to `capacity` contiguous blocks.
+    pub fn try_new(capacity: usize) -> Option<Self> {
+        if capacity == 0 {
+            return Some(Self::empty());
+        }
+        let mut data: Vec<[u8; BLOCK_SIZE]> = Vec::new();
+        data.try_reserve_exact(capacity).ok()?;
+        data.resize(capacity, [0u8; BLOCK_SIZE]);
+        Some(Self {
+            data,
+            cap: capacity,
+            first_block: 0,
+            len: 0,
+            stats: WriteCoalesceStats {
+                capacity,
+                ..WriteCoalesceStats::default()
+            },
+        })
+    }
+
+    /// Allocates a coalescer sized safely to `budget`, falling back gracefully on OOM.
+    pub fn new_for_budget(budget: HeapBudget) -> Self {
+        let target = write_coalesce_budget(budget);
+        if target == 0 {
+            return Self::empty();
+        }
+        if let Some(c) = Self::try_new(target) {
+            return c;
+        }
+        for &tier in &[WRITE_COALESCE_MID_BLOCKS, WRITE_COALESCE_BASE_BLOCKS] {
+            if tier < target {
+                if let Some(c) = Self::try_new(tier) {
+                    return c;
+                }
+            }
+        }
+        Self::empty()
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn capacity(&self) -> usize {
+        self.cap
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn pending_blocks(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn stats(&self) -> WriteCoalesceStats {
+        WriteCoalesceStats {
+            capacity: self.cap,
+            pending: self.len,
+            ..self.stats
+        }
+    }
+
+    /// Returns `true` if `[first, first + count)` overlaps the currently buffered dirty run.
+    #[inline]
+    pub fn overlaps(&self, first: u64, count: u64) -> bool {
+        if self.len == 0 || count == 0 {
+            return false;
+        }
+        let pending_end = self.first_block.saturating_add(self.len as u64);
+        let req_end = first.saturating_add(count);
+        first < pending_end && req_end > self.first_block
+    }
+
+    /// Flushes all pending dirty blocks to `write_device` in a single contiguous call.
+    pub fn flush<F>(&mut self, mut write_device: F) -> Result<(), ()>
+    where
+        F: FnMut(u64, &[u8]) -> Result<(), ()>,
+    {
+        if self.len == 0 {
+            return Ok(());
+        }
+        let byte_len = self.len * BLOCK_SIZE;
+        // SAFETY: `[u8; BLOCK_SIZE]` has alignment 1 and no padding, so `&self.data[..self.len]`
+        // is guaranteed to be `byte_len` contiguous initialized bytes.
+        let bytes = unsafe { core::slice::from_raw_parts(self.data.as_ptr().cast::<u8>(), byte_len) };
+        write_device(self.first_block, bytes)?;
+        self.stats.flushes = self.stats.flushes.saturating_add(1);
+        self.stats.blocks_flushed = self.stats.blocks_flushed.saturating_add(self.len as u64);
+        self.len = 0;
+        Ok(())
+    }
+
+    /// Flushes pending dirty blocks if `[first, first + count)` overlaps them.
+    pub fn flush_if_overlapping<F>(
+        &mut self,
+        first: u64,
+        count: u64,
+        write_device: F,
+    ) -> Result<(), ()>
+    where
+        F: FnMut(u64, &[u8]) -> Result<(), ()>,
+    {
+        if self.overlaps(first, count) {
+            self.flush(write_device)?;
+        }
+        Ok(())
+    }
+
+    /// Buffers or coalesces a contiguous write `[first, first + data.len() / BLOCK_SIZE)`.
+    /// Flushes to `write_device` when a write is non-contiguous, fills the buffer up to
+    /// `min(self.cap, max_device_blocks)`, or exceeds the coalescer's capacity.
+    pub fn write_run<F>(
+        &mut self,
+        first: u64,
+        data: &[u8],
+        max_device_blocks: usize,
+        mut write_device: F,
+    ) -> Result<(), ()>
+    where
+        F: FnMut(u64, &[u8]) -> Result<(), ()>,
+    {
+        if data.is_empty() || data.len() % BLOCK_SIZE != 0 {
+            return Err(());
+        }
+        let blocks = data.len() / BLOCK_SIZE;
+        let eff_cap = self.cap.min(max_device_blocks);
+
+        // Pass-through if coalescer disabled or write exceeds effective capacity.
+        if eff_cap == 0 || blocks > eff_cap {
+            if self.len > 0 {
+                self.flush(&mut write_device)?;
+            }
+            write_device(first, data)?;
+            self.stats.passthrough_writes = self.stats.passthrough_writes.saturating_add(1);
+            return Ok(());
+        }
+
+        if self.len > 0 {
+            let pending_end = self.first_block.saturating_add(self.len as u64);
+            // Coalesce if `first` starts inside or immediately after the buffered run
+            // and the merged run still fits within `eff_cap`.
+            if first >= self.first_block && first <= pending_end {
+                let rel = (first - self.first_block) as usize;
+                let new_len = rel.saturating_add(blocks);
+                if new_len <= eff_cap {
+                    for i in 0..blocks {
+                        let dst_idx = rel + i;
+                        let chunk: &[u8; BLOCK_SIZE] = data[i * BLOCK_SIZE..(i + 1) * BLOCK_SIZE]
+                            .try_into()
+                            .map_err(|_| ())?;
+                        self.data[dst_idx].copy_from_slice(chunk);
+                        if dst_idx < self.len {
+                            self.stats.writes_overwritten =
+                                self.stats.writes_overwritten.saturating_add(1);
+                        } else {
+                            self.stats.writes_buffered =
+                                self.stats.writes_buffered.saturating_add(1);
+                        }
+                    }
+                    self.len = self.len.max(new_len);
+                    if self.len == eff_cap {
+                        self.flush(&mut write_device)?;
+                    }
+                    return Ok(());
+                }
+            }
+            // Non-contiguous or overflow: flush the existing run first.
+            self.flush(&mut write_device)?;
+        }
+
+        // Buffer is now empty and `blocks <= eff_cap`.
+        // If this single write already fills `eff_cap`, issue it directly without copying.
+        if blocks == eff_cap {
+            write_device(first, data)?;
+            self.stats.flushes = self.stats.flushes.saturating_add(1);
+            self.stats.blocks_flushed = self.stats.blocks_flushed.saturating_add(blocks as u64);
+            return Ok(());
+        }
+
+        for i in 0..blocks {
+            let chunk: &[u8; BLOCK_SIZE] = data[i * BLOCK_SIZE..(i + 1) * BLOCK_SIZE]
+                .try_into()
+                .map_err(|_| ())?;
+            self.data[i].copy_from_slice(chunk);
+        }
+        self.first_block = first;
+        self.len = blocks;
+        self.stats.writes_buffered = self.stats.writes_buffered.saturating_add(blocks as u64);
+        Ok(())
+    }
+
+    /// Discards any pending dirty blocks without writing (e.g. on remount/reset).
+    pub fn discard(&mut self) {
+        self.len = 0;
+        self.first_block = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    extern crate alloc;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    fn make_block(seed: u64, tag: u8) -> [u8; BLOCK_SIZE] {
+        let mut b = [0u8; BLOCK_SIZE];
+        for (i, byte) in b.iter_mut().enumerate() {
+            *byte = ((seed as usize).wrapping_mul(17).wrapping_add(i).wrapping_add(tag as usize)) as u8;
+        }
+        b
+    }
+
+    #[test]
+    fn write_coalescer_batches_contiguous_and_deduplicates_overwrites() {
+        let mut wc = WriteCoalescer::try_new(64).expect("64-block coalescer");
+        let mut device_writes: Vec<(u64, usize, u8)> = Vec::new();
+
+        // 16 sequential single-block writes coalesce into 0 device calls until flush.
+        for blk in 100..116u64 {
+            let data = make_block(blk, 1);
+            wc.write_run(blk, &data, 64, |first, bytes| {
+                device_writes.push((first, bytes.len() / BLOCK_SIZE, bytes[0]));
+                Ok(())
+            })
+            .expect("coalesce");
+        }
+        assert!(device_writes.is_empty());
+        assert_eq!(wc.pending_blocks(), 16);
+
+        // Overwrite block 100 in-place (must deduplicate, not flush).
+        let updated = make_block(100, 99);
+        wc.write_run(100, &updated, 64, |first, bytes| {
+            device_writes.push((first, bytes.len() / BLOCK_SIZE, bytes[0]));
+            Ok(())
+        })
+        .expect("overwrite");
+        assert!(device_writes.is_empty());
+        assert_eq!(wc.pending_blocks(), 16);
+        assert_eq!(wc.stats().writes_overwritten, 1);
+
+        // Explicit flush emits ONE 16-block batched write with updated block 100 data.
+        wc.flush(|first, bytes| {
+            device_writes.push((first, bytes.len() / BLOCK_SIZE, bytes[0]));
+            Ok(())
+        })
+        .expect("flush");
+        assert_eq!(device_writes.len(), 1);
+        assert_eq!(device_writes[0], (100, 16, updated[0]));
+        assert!(wc.is_empty());
+    }
+
+    #[test]
+    fn write_coalescer_flushes_on_full_run_gap_and_overlap() {
+        let mut wc = WriteCoalescer::try_new(8).expect("8-block coalescer");
+        let mut calls: Vec<(u64, usize)> = Vec::new();
+
+        // Writing 8 contiguous single blocks triggers exactly 1 automatic 8-block flush.
+        for blk in 0..8u64 {
+            let data = make_block(blk, 2);
+            wc.write_run(blk, &data, 8, |first, bytes| {
+                calls.push((first, bytes.len() / BLOCK_SIZE));
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(calls, vec![(0, 8)]);
+        assert!(wc.is_empty());
+
+        // Buffer blocks 20..22, then non-contiguous write at 50 flushes 20..22 first.
+        for blk in [20u64, 21, 50] {
+            let data = make_block(blk, 3);
+            wc.write_run(blk, &data, 8, |first, bytes| {
+                calls.push((first, bytes.len() / BLOCK_SIZE));
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(calls, vec![(0, 8), (20, 2)]);
+        assert_eq!(wc.pending_blocks(), 1);
+
+        // Overlapping read at [49..52) flushes block 50; non-overlapping [0..10) does not.
+        assert!(!wc.overlaps(0, 10));
+        assert!(wc.overlaps(49, 3));
+        wc.flush_if_overlapping(49, 3, |first, bytes| {
+            calls.push((first, bytes.len() / BLOCK_SIZE));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(calls, vec![(0, 8), (20, 2), (50, 1)]);
+        assert!(wc.is_empty());
+    }
+
+    #[test]
+    fn write_coalesce_budget_respects_tight_heap_and_pressure() {
+        let tight = HeapBudget {
+            heap_total_bytes: FIXED_HEAP_BYTES,
+            heap_free_bytes: 96 * 1024,
+            arena_grown: false,
+            pressure: 0,
+        };
+        assert_eq!(write_coalesce_budget(tight), 0);
+
+        let pressured = HeapBudget {
+            heap_total_bytes: 128 * 1024 * 1024,
+            heap_free_bytes: 64 * 1024 * 1024,
+            arena_grown: true,
+            pressure: 1,
+        };
+        assert_eq!(write_coalesce_budget(pressured), 0);
+
+        let grown_high = HeapBudget {
+            heap_total_bytes: 64 * 1024 * 1024,
+            heap_free_bytes: 32 * 1024 * 1024,
+            arena_grown: true,
+            pressure: 0,
+        };
+        assert_eq!(write_coalesce_budget(grown_high), WRITE_COALESCE_HIGH_BLOCKS);
+        let mut wc = WriteCoalescer::new_for_budget(grown_high);
+        assert_eq!(wc.capacity(), WRITE_COALESCE_HIGH_BLOCKS);
+        wc.discard();
+        assert!(wc.is_empty());
+    }
+
+    #[test]
+    fn partial_hit_multiblock_read_preserves_readahead_stream() {
+        let mut cache = PageCache::try_new(128).expect("cache");
+        let mut tracker = ReadAheadTracker::new();
+        let mut staging = vec![0u8; 64 * BLOCK_SIZE];
+        let mut out = vec![0u8; 4 * BLOCK_SIZE];
+        let mut fetches: Vec<(u64, usize)> = Vec::new();
+
+        // Prime sequential stream at 0..4, then 4..8 (triggers INITIAL_AHEAD_WINDOW=4, prefetching 8..12).
+        for start in [0u64, 4] {
+            read_cached_run(&mut cache, &mut tracker, 1000, start, &mut out, &mut staging, true, 0, |b, n, buf| {
+                fetches.push((b, n));
+                for k in 0..n {
+                    buf[k * BLOCK_SIZE..(k + 1) * BLOCK_SIZE].copy_from_slice(&make_block(b + k as u64, 5));
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(fetches, vec![(0, 4), (4, 4 + INITIAL_AHEAD_WINDOW)]);
+
+        // Now issue a larger 8-block read [8..16): 8..12 hit from prefetch, 12..16 miss.
+        // `observe_miss_at` must match the stream at miss_first=12 and double window to 8!
+        let mut big_out = vec![0u8; 8 * BLOCK_SIZE];
+        let outcome = read_cached_run(&mut cache, &mut tracker, 1000, 8, &mut big_out, &mut staging, true, 0, |b, n, buf| {
+            fetches.push((b, n));
+            for k in 0..n {
+                buf[k * BLOCK_SIZE..(k + 1) * BLOCK_SIZE].copy_from_slice(&make_block(b + k as u64, 5));
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(outcome.readahead_hit_bytes, 4 * BLOCK_SIZE);
+        assert_eq!(fetches[2], (12, 4 + INITIAL_AHEAD_WINDOW * 2));
+    }
 }

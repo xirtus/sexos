@@ -133,8 +133,9 @@ pub fn flush_for_power() -> bool {
         }
         _ => true,
     };
+    let coalesced_flushed = ahead::flush_writes().is_ok();
     // Flushes and notifies the drive of the power loss (NVMe CC.SHN) in one call.
-    committed && DiskFs::diskfs_block_shutdown() == 0
+    committed && coalesced_flushed && DiskFs::diskfs_block_shutdown() == 0
 }
 enum State { Untried, Absent, Ready(Fs<'static, Disk>) }
 
@@ -162,39 +163,45 @@ static mut HEAP_GROWN: bool = false;
 /// [`crate::page_cache::PageCache::new_for_budget`] so it never starves Files' 128 KiB
 /// fixed ELF heap or tight QEMU `program_frames`.
 pub(crate) mod ahead {
+    use crate::backends::diskfs::DiskFs;
     use crate::page_cache::{
         read_cached_run, CacheStats, HeapBudget, PageCache, ReadAheadTracker, ReadOutcome,
-        BLOCK_SIZE,
+        WriteCoalescer, BLOCK_SIZE,
     };
-    use sex_pdx::fs as w;
+    use sex_pdx::{fs as w, SLOT_BUF_LEND};
 
     static mut PAGE_CACHE: Option<PageCache> = None;
+    static mut WRITE_COALESCER: Option<WriteCoalescer> = None;
     static mut TRACKER: ReadAheadTracker = ReadAheadTracker::new();
     static mut SERVED: u64 = 0;
+
+    fn current_budget() -> HeapBudget {
+        let usage = sex_rt::heap_usage();
+        let arena_grown = unsafe { super::HEAP_GROWN };
+        let pressure = sex_pdx::program_memory::pressure();
+        HeapBudget {
+            heap_total_bytes: usage.total,
+            heap_free_bytes: usage.free,
+            arena_grown,
+            pressure,
+        }
+    }
 
     fn ensure_cache() -> &'static mut PageCache {
         unsafe {
             let slot = &mut *core::ptr::addr_of_mut!(PAGE_CACHE);
             if slot.is_none() {
-                let usage = sex_rt::heap_usage();
-                let arena_grown = super::HEAP_GROWN;
-                let pressure = sex_pdx::program_memory::pressure();
-                let budget = HeapBudget {
-                    heap_total_bytes: usage.total,
-                    heap_free_bytes: usage.free,
-                    arena_grown,
-                    pressure,
-                };
+                let budget = current_budget();
                 let cache = PageCache::new_for_budget(budget);
                 let cap = cache.capacity();
                 sex_pdx::serial_record!(
                     "[files.page_cache.init] capacity_blocks={} bytes={} arena_grown={} heap_total={} heap_free={} pressure={}",
                     cap,
                     cap * BLOCK_SIZE,
-                    arena_grown as u8,
-                    usage.total,
-                    usage.free,
-                    pressure
+                    budget.arena_grown as u8,
+                    budget.heap_total_bytes,
+                    budget.heap_free_bytes,
+                    budget.pressure
                 );
                 *slot = Some(cache);
             }
@@ -202,15 +209,130 @@ pub(crate) mod ahead {
         }
     }
 
-    /// Drops all cached data blocks and stream trackers (e.g. on remount).
+    fn ensure_coalescer() -> &'static mut WriteCoalescer {
+        unsafe {
+            let slot = &mut *core::ptr::addr_of_mut!(WRITE_COALESCER);
+            if slot.is_none() {
+                let budget = current_budget();
+                let coalescer = WriteCoalescer::new_for_budget(budget);
+                let cap = coalescer.capacity();
+                sex_pdx::serial_record!(
+                    "[files.write_coalesce.init] capacity_blocks={} bytes={} arena_grown={}",
+                    cap,
+                    cap * BLOCK_SIZE,
+                    budget.arena_grown as u8
+                );
+                *slot = Some(coalescer);
+            }
+            slot.as_mut().unwrap()
+        }
+    }
+
+    /// Drops all cached data blocks, pending coalesced writes, and stream trackers (e.g. on remount).
     /// Never triggers lazy allocation if the cache has not been initialized yet.
     pub fn forget() {
         unsafe {
             if let Some(cache) = (*core::ptr::addr_of_mut!(PAGE_CACHE)).as_mut() {
                 cache.clear();
             }
+            if let Some(coalescer) = (*core::ptr::addr_of_mut!(WRITE_COALESCER)).as_mut() {
+                coalescer.discard();
+            }
             (*core::ptr::addr_of_mut!(TRACKER)).reset();
         }
+    }
+
+    /// Flushes all pending coalesced writes to `sexdrive` using the shared block buffer.
+    pub fn flush_writes() -> Result<(), ()> {
+        unsafe {
+            let Some(coalescer) = (*core::ptr::addr_of_mut!(WRITE_COALESCER)).as_mut() else {
+                return Ok(());
+            };
+            if coalescer.is_empty() {
+                return Ok(());
+            }
+            let buf = super::Disk::buffer()?;
+            coalescer.flush(|blk, bytes| {
+                if bytes.len() > buf.len() {
+                    return Err(());
+                }
+                buf[..bytes.len()].copy_from_slice(bytes);
+                if DiskFs::diskfs_block_write_raw(
+                    super::Disk::offset(blk),
+                    bytes.len() as u64,
+                    SLOT_BUF_LEND,
+                ) != 0
+                {
+                    Err(())
+                } else {
+                    Ok(())
+                }
+            })
+        }
+    }
+
+    /// Flushes pending coalesced writes if `[first, first + count)` overlaps them,
+    /// using the caller's `staging` slice (no aliasing of `SLOT_BUF_LEND`).
+    pub fn flush_overlapping_blocks_with(
+        first: u64,
+        count: u64,
+        staging: &mut [u8],
+    ) -> Result<(), ()> {
+        unsafe {
+            let Some(coalescer) = (*core::ptr::addr_of_mut!(WRITE_COALESCER)).as_mut() else {
+                return Ok(());
+            };
+            if !coalescer.overlaps(first, count) {
+                return Ok(());
+            }
+            coalescer.flush_if_overlapping(first, count, |blk, bytes| {
+                if bytes.len() > staging.len() {
+                    return Err(());
+                }
+                staging[..bytes.len()].copy_from_slice(bytes);
+                if DiskFs::diskfs_block_write_raw(
+                    super::Disk::offset(blk),
+                    bytes.len() as u64,
+                    SLOT_BUF_LEND,
+                ) != 0
+                {
+                    Err(())
+                } else {
+                    Ok(())
+                }
+            })
+        }
+    }
+
+    /// Coalesces a contiguous `sexfs` block write and updates `PageCache` in-place
+    /// (if already initialized) so read-after-write hits the cache with zero disk I/O.
+    pub fn write_blocks(first: u64, data: &[u8], staging: &mut [u8]) -> Result<(), ()> {
+        if data.is_empty() || data.len() % BLOCK_SIZE != 0 || data.len() > staging.len() {
+            return Err(());
+        }
+        unsafe {
+            if let Some(cache) = (*core::ptr::addr_of_mut!(PAGE_CACHE)).as_mut() {
+                cache.write_through(first, data);
+            }
+        }
+        let max_device_blocks = staging.len() / BLOCK_SIZE;
+        let coalescer = ensure_coalescer();
+        coalescer.write_run(first, data, max_device_blocks, |blk, bytes| {
+            if bytes.len() > staging.len() {
+                return Err(());
+            }
+            staging[..bytes.len()].copy_from_slice(bytes);
+            if DiskFs::diskfs_block_write_raw(
+                super::Disk::offset(blk),
+                bytes.len() as u64,
+                SLOT_BUF_LEND,
+            ) != 0
+            {
+                Err(())
+            } else {
+                Ok(())
+            }
+        })
     }
 
     /// Coherently invalidates cached data blocks overlapping `[offset, offset + size)`
@@ -315,6 +437,7 @@ impl Device for Disk {
     fn read_run(&mut self, first: u64, out: &mut [u8]) -> Result<(), ()> {
         let buf = Self::buffer()?;
         if out.is_empty() || out.len() % BLOCK != 0 || out.len() > buf.len() { return Err(()); }
+        ahead::flush_overlapping_blocks_with(first, (out.len() / BLOCK) as u64, buf)?;
         if DiskFs::diskfs_block_read(Self::offset(first), out.len() as u64, SLOT_BUF_LEND) != 0 { return Err(()); }
         out.copy_from_slice(&buf[..out.len()]);
         Ok(())
@@ -325,7 +448,8 @@ impl Device for Disk {
     fn read_data_run(&mut self, first: u64, out: &mut [u8]) -> Result<(), ()> {
         let buf = Self::buffer()?;
         if out.is_empty() || out.len() % BLOCK != 0 || out.len() > buf.len() { return Err(()); }
-        let outcome = ahead::read_blocks(self.blocks, first, out, buf, true, 0, |blk, n, _staging| {
+        let outcome = ahead::read_blocks(self.blocks, first, out, buf, true, 0, |blk, n, staging| {
+            ahead::flush_overlapping_blocks_with(blk, n as u64, staging)?;
             if DiskFs::diskfs_block_read(Self::offset(blk), (n * BLOCK) as u64, SLOT_BUF_LEND) != 0 {
                 Err(())
             } else {
@@ -347,7 +471,8 @@ impl Device for Disk {
             buf,
             true,
             ahead_hint,
-            |blk, n, _staging| {
+            |blk, n, staging| {
+                ahead::flush_overlapping_blocks_with(blk, n as u64, staging)?;
                 if DiskFs::diskfs_block_read(Self::offset(blk), (n * BLOCK) as u64, SLOT_BUF_LEND) != 0 {
                     Err(())
                 } else {
@@ -360,13 +485,10 @@ impl Device for Disk {
     }
     fn write_run(&mut self, first: u64, data: &[u8]) -> Result<(), ()> {
         let buf = Self::buffer()?;
-        if data.is_empty() || data.len() % BLOCK != 0 || data.len() > buf.len() { return Err(()); }
-        buf[..data.len()].copy_from_slice(data);
-        // diskfs_block_write coherently invalidates overlapping cached blocks before writing.
-        if DiskFs::diskfs_block_write(Self::offset(first), data.len() as u64, SLOT_BUF_LEND) != 0 { return Err(()); }
-        Ok(())
+        ahead::write_blocks(first, data, buf)
     }
     fn flush(&mut self) -> Result<(), ()> {
+        ahead::flush_writes()?;
         if DiskFs::diskfs_block_sync() == 0 { Ok(()) } else { Err(()) }
     }
 }

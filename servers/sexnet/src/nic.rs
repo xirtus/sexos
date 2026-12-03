@@ -107,8 +107,8 @@ impl crate::ethernet::Hardware for Live {
     }
     fn load64(&mut self,offset:u32)->u64{assert!(offset%8==0);unsafe{(self.dma_pointer(offset,8)as *const u64).read_volatile()}}
     fn store64(&mut self,offset:u32,value:u64){assert!(offset%8==0);unsafe{(self.dma_pointer(offset,8)as *mut u64).write_volatile(value);}}
-    fn load_bytes(&mut self,offset:u32,out:&mut[u8]){let pointer=self.dma_pointer(offset,out.len());for(i,byte)in out.iter_mut().enumerate(){*byte=unsafe{pointer.add(i).read_volatile()};}}
-    fn store_bytes(&mut self,offset:u32,bytes:&[u8]){let pointer=self.dma_pointer(offset,bytes.len());for(i,byte)in bytes.iter().enumerate(){unsafe{pointer.add(i).write_volatile(*byte);}}}
+    fn load_bytes(&mut self,offset:u32,out:&mut[u8]){let pointer=self.dma_pointer(offset,out.len());unsafe{core::ptr::copy_nonoverlapping(pointer,out.as_mut_ptr(),out.len());}}
+    fn store_bytes(&mut self,offset:u32,bytes:&[u8]){let pointer=self.dma_pointer(offset,bytes.len());unsafe{core::ptr::copy_nonoverlapping(bytes.as_ptr(),pointer,bytes.len());}}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
