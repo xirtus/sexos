@@ -6,6 +6,9 @@
 //! This module only validates caller-owned ranges and encodes the QMD/method
 //! stream. The owner must keep all backing pinned through a verified fence or
 //! an independently confirmed GPU reset before publishing a GPFIFO entry.
+//!
+//! TODO(x17): Join the raw bytes emitted by the Linux producer to the same EXEC
+//! and its GPFIFO readback before treating this draft as a hardware oracle.
 
 use core::ops::Range;
 use sex_satin::{push::{self, ComputeSetup, Push}, qmd::{self, Launch, Qmd}};

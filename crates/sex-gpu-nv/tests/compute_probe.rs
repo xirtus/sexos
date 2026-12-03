@@ -87,3 +87,128 @@ fn gpfifo_length_matches_the_x17_r535_byte_encoding() {
     assert_eq!(push::try_gp_entry(va, 9), Some((0x243f_u64 << 32) | 0xfffa_0000));
     assert_eq!(push::try_gp_entry(va, 29), Some((0x743f_u64 << 32) | 0xfffa_0000));
 }
+
+#[test]
+fn qmd_encoding_rejects_values_outside_field_bounds() {
+    let mut launch = qmd::Launch {
+        program: (1 << 49) - 256,
+        regs: 511,
+        local_size: [1024, 1, 1],
+        groups: [u32::MAX, u16::MAX.into(), u16::MAX.into()],
+        shared_bytes: qmd::MAX_SHARED,
+        barriers: 31,
+        root: (1 << 49) - 256,
+        root_bytes: 131_056,
+        release: Some(((1 << 40) - 4, u32::MAX)),
+    };
+    let encoded = qmd::build(&launch).unwrap();
+    assert_eq!(encoded.get(qmd::REGISTER_COUNT_V), 511);
+    assert_eq!(encoded.get(qmd::BARRIER_COUNT), 31);
+    assert_eq!(encoded.get(qmd::cb_size_shifted4(0)), 8191);
+    assert_eq!(encoded.get(qmd::PROGRAM_ADDRESS_UPPER), 0x1ffff);
+    assert_eq!(encoded.get(qmd::RELEASE0_ADDRESS_UPPER), 0xff);
+
+    launch.root_bytes += 1;
+    assert_eq!(qmd::build(&launch), Err(qmd::Error::Overflow("CONSTANT_BUFFER_SIZE_SHIFTED4")));
+    launch.root_bytes = u32::MAX;
+    assert_eq!(qmd::build(&launch), Err(qmd::Error::Overflow("CONSTANT_BUFFER_SIZE_SHIFTED4")));
+    launch.root_bytes = 131_056;
+    launch.local_size = [u32::MAX; 3];
+    assert_eq!(qmd::build(&launch), Err(qmd::Error::Overflow("CTA_THREAD_DIMENSION")));
+}
+
+#[test]
+fn compute_methods_reject_out_of_field_values_before_writing() {
+    let mut words = [0u32; 64];
+    let mut p = push::Push::new(&mut words);
+    let mut setup = push::ComputeSetup {
+        local_memory: (1 << 49) - 1,
+        local_memory_bytes: 4096,
+        local_per_sm: (1 << 40) - 1,
+        max_sm_count: 512,
+    };
+    assert_eq!(push::compute_setup(&mut p, &setup),
+               Err(push::Error::FieldOutOfRange("MAX_SM_COUNT")));
+    setup.max_sm_count = 511;
+    setup.local_per_sm = 1 << 40;
+    assert_eq!(push::compute_setup(&mut p, &setup),
+               Err(push::Error::FieldOutOfRange("SHADER_LOCAL_MEMORY_NON_THROTTLED_SIZE")));
+    setup.local_per_sm -= 1;
+    setup.local_memory = 1 << 49;
+    assert_eq!(push::compute_setup(&mut p, &setup),
+               Err(push::Error::FieldOutOfRange("SHADER_LOCAL_MEMORY_ADDRESS")));
+    assert_eq!(push::dispatch(&mut p, 1 << 40),
+               Err(push::Error::FieldOutOfRange("QMD_ADDRESS_SHIFTED8")));
+    assert_eq!(push::dispatch(&mut p, 257),
+               Err(push::Error::FieldOutOfRange("QMD_ADDRESS_SHIFTED8")));
+    assert!(p.is_empty());
+
+    setup.local_memory -= 1;
+    push::compute_setup(&mut p, &setup).unwrap();
+    push::dispatch(&mut p, (1 << 40) - 256).unwrap();
+    assert_eq!(p.words()[p.len() - 3], u32::MAX);
+}
+
+#[test]
+#[ignore = "requires Python 3 for the checked-in offline decoder"]
+fn draft_round_trips_through_x17_offline_command_decoder() {
+    use std::{io::Write, path::Path, process::{Command, Stdio}};
+
+    let mut w = windows();
+    let high = 0x3f_0000_0000;
+    w.program = high + w.program.start..high + w.program.end;
+    w.qmd = high + w.qmd.start..high + w.qmd.end;
+    w.fence = high + w.fence.start..high + w.fence.end;
+    let draft = draft(&[0xc56f, 0xc7c0], &w, grid()).unwrap();
+    let decoder_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/handoff/data/x17_r535_ventoy_gr");
+    let mut decoder = Command::new("python3")
+        .args(["-B", "-c", r#"
+import sys
+from decode_commands import decode_push, decode_qmd
+
+data = sys.stdin.buffer.read()
+qmd_bytes, push_bytes = data[:256], data[256:]
+qmd = decode_qmd(qmd_bytes)
+assert qmd["complete"] and qmd["version"] == [3, 0], qmd
+fields = qmd["fields"]
+for name, value in {
+    "PROGRAM_ADDRESS_LOWER": 0x100000,
+    "PROGRAM_ADDRESS_UPPER": 0x3f,
+    "CTA_THREAD_DIMENSION0": 32, "CTA_RASTER_WIDTH": 2,
+    "REGISTER_COUNT_V": 16,
+    "RELEASE0_ADDRESS_LOWER": 0x160000, "RELEASE0_ADDRESS_UPPER": 0x3f,
+    "RELEASE0_ENABLE": 1, "RELEASE0_PAYLOAD_LOWER": 7,
+}.items():
+    assert fields[name] == value, (name, fields[name])
+cb = qmd["constant_buffers"][0]
+assert cb["CONSTANT_BUFFER_VALID"] == 1, cb
+assert cb["CONSTANT_BUFFER_ADDR_LOWER"] == 0x110000, cb
+assert cb["CONSTANT_BUFFER_SIZE_SHIFTED4"] == 16, cb
+for version_byte, version in [(0x23, [2, 3]), (0x31, [3, 1])]:
+    altered = bytearray(qmd_bytes)
+    altered[72] = version_byte  # QMD_MAJOR_VERSION:QMD_VERSION at 583:576.
+    assert decode_qmd(altered) == {"complete": False, "version": version, "fields": {}}
+
+push = decode_push(push_bytes)
+assert push["complete"], push
+assert [(p["mode"], p["subchannel"]) for p in push["packets"]] == [("INC", 1)] * 8
+assert [(p["method"], p["arguments"]) for p in push["packets"]] == [
+    (0x0000, [0xC7C0]), (0x02A0, [0, 0xFE000000]),
+    (0x07B0, [0, 0xFF000000]), (0x0790, [0, 0x130000]),
+    (0x02E4, [0, 256, 4]), (0x1698, [0x1011]),
+    (0x02B4, [0x3f001200]), (0x02C0, [3]),
+], push
+"#])
+        .current_dir(decoder_dir)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = decoder.stdin.take().unwrap();
+    input.write_all(&draft.qmd().bytes()).unwrap();
+    for word in draft.packet() {
+        input.write_all(&word.to_le_bytes()).unwrap();
+    }
+    drop(input);
+    assert!(decoder.wait().unwrap().success());
+}

@@ -69,6 +69,7 @@ pub fn header(sec_op: u32, subc: u32, method: u32, count: u32) -> u32 {
 pub enum Error {
     Full,
     TooManyArgs,
+    FieldOutOfRange(&'static str),
 }
 
 /// A push buffer being written into caller memory (no allocation).
@@ -158,6 +159,17 @@ pub const SHARED_WINDOW: u64 = 0xfe00_0000;
 pub const LOCAL_WINDOW: u64 = 0xff00_0000;
 
 pub fn compute_setup(p: &mut Push, s: &ComputeSetup) -> Result<(), Error> {
+    // clc7c0.h: ADDRESS_UPPER is 17 bits, SIZE_UPPER is 8 bits,
+    // and MAX_SM_COUNT is 9 bits.
+    if s.local_memory >= 1 << 49 {
+        return Err(Error::FieldOutOfRange("SHADER_LOCAL_MEMORY_ADDRESS"));
+    }
+    if s.local_per_sm >= 1 << 40 {
+        return Err(Error::FieldOutOfRange("SHADER_LOCAL_MEMORY_NON_THROTTLED_SIZE"));
+    }
+    if s.max_sm_count >= 1 << 9 {
+        return Err(Error::FieldOutOfRange("MAX_SM_COUNT"));
+    }
     p.inc(SUBC_COMPUTE, method::SET_OBJECT, &[AMPERE_COMPUTE_B])?;
     p.inc(SUBC_COMPUTE, method::SET_SHADER_SHARED_MEMORY_WINDOW_A, &[(SHARED_WINDOW >> 32) as u32, SHARED_WINDOW as u32])?;
     p.inc(SUBC_COMPUTE, method::SET_SHADER_LOCAL_MEMORY_WINDOW_A, &[(LOCAL_WINDOW >> 32) as u32, LOCAL_WINDOW as u32])?;
@@ -173,7 +185,10 @@ pub fn compute_setup(p: &mut Push, s: &ComputeSetup) -> Result<(), Error> {
 
 /// Launch the grid whose QMD is at `qmd` (256-byte aligned).
 pub fn dispatch(p: &mut Push, qmd: u64) -> Result<(), Error> {
-    debug_assert!(qmd % 256 == 0);
+    // clc7c0.h: SEND_PCAS_A.QMD_ADDRESS_SHIFTED8 is a 32-bit field.
+    if qmd % 256 != 0 || qmd >= 1 << 40 {
+        return Err(Error::FieldOutOfRange("QMD_ADDRESS_SHIFTED8"));
+    }
     p.inc(SUBC_COMPUTE, method::INVALIDATE_SHADER_CACHES_NO_WFI, &[INVALIDATE_NO_WFI_ALL])?;
     p.inc(SUBC_COMPUTE, method::SEND_PCAS_A, &[(qmd >> 8) as u32])?;
     p.inc(SUBC_COMPUTE, method::SEND_SIGNALING_PCAS2_B, &[PCAS_ACTION_INVALIDATE_COPY_SCHEDULE])

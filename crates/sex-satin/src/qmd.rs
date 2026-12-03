@@ -181,8 +181,8 @@ pub fn build(l: &Launch) -> Result<Qmd, Error> {
     if l.shared_bytes > MAX_SHARED {
         return Err(Error::Overflow("SHARED_MEMORY_SIZE"));
     }
-    let threads = l.local_size[0] as u64 * l.local_size[1] as u64 * l.local_size[2] as u64;
-    if threads == 0 || threads > 1024 {
+    let threads = l.local_size.iter().try_fold(1u64, |n, &d| n.checked_mul(u64::from(d)));
+    if !matches!(threads, Some(1..=1024)) {
         return Err(Error::Overflow("CTA_THREAD_DIMENSION"));
     }
     let mut q = Qmd::default();
@@ -214,7 +214,7 @@ pub fn build(l: &Launch) -> Result<Qmd, Error> {
     q.set(cb_valid(0), 1)?;
     q.set(cb_addr_lower(0), l.root & 0xffff_ffff)?;
     q.set(cb_addr_upper(0), l.root >> 32)?;
-    q.set(cb_size_shifted4(0), ((l.root_bytes + 15) >> 4) as u64)?;
+    q.set(cb_size_shifted4(0), u64::from(l.root_bytes.div_ceil(16)))?;
     q.set(PROGRAM_ADDRESS_LOWER, l.program & 0xffff_ffff)?;
     q.set(PROGRAM_ADDRESS_UPPER, l.program >> 32)?;
     q.set(SASS_VERSION, 0x86)?;
