@@ -7,7 +7,9 @@
 
 extern crate alloc;
 
+mod debug_adapter;
 mod editor_ops;
+mod git_blame;
 mod lsp_bridge;
 mod noir;
 mod outline_symbols;
