@@ -50,3 +50,38 @@ not a proven x17 driver. Before use, verify its SHA-256 and run `ldd` there:
 the CI rootfs uses current Void glibc, libdrm, and Vulkan packages, which may
 not match x17's installed versions. Do not infer successful NVK enumeration
 or GPU execution from this build artifact.
+
+## Combined ICD loader smoke
+
+The [native x86-64 smoke run](https://github.com/xirtus/sexos/actions/runs/47133497294)
+for [PR #1030](https://github.com/xirtus/sexos/pull/1030) passed in 3m34s
+at PR head `bc9f0f0b746e6e3eae68b810254c54bd46352b94`. GitHub checked out
+synthetic merge commit `01b60d382a649cb59ce3fc548ee8689c35fb76d4`.
+The C smoke source SHA-256 was
+`aec2d1f2a262010b1219bd0e344f43f86116fc993204d5aad82bd05c00a648ab`.
+The runner's `/dev/dri` contained `card0`, but the combined NVK ICD
+enumerated **zero** physical devices.
+
+```text
+ICD RTLD_NOW=PASS interface=7
+ICD vkCreateInstance=0
+ICD vkEnumeratePhysicalDevices=0 count=0
+loader vkCreateInstance=0
+loader vkEnumeratePhysicalDevices=-3 count=0
+```
+
+The ICD was selected through an absolute-path `VK_DRIVER_FILES` manifest.
+The direct ICD and Vulkan loader paths were checked separately; the loader's
+`-3` is `VK_ERROR_INITIALIZATION_FAILED` with no usable physical device.
+The smoke had a 30-second timeout with a 5-second kill grace and a strict
+nonzero exit on any unexpected result. The linked and stripped ICD hashes
+matched the earlier successful runs.
+
+| Smoke-run artifact | SHA-256 |
+| --- | --- |
+| `icd-smoke.txt` (100-line cap) | `8efee9f8c4fed1cb71d49b139d5b142634068bba8a4e8213cfab582e4f749415` |
+| `summary.txt` | `41ed0ca0c934e2692cd218a8618e006390707b237d7a17623351430e11d17f28` |
+| `build.log.gz` | `3c78f185c7b518f9ae52957b616c37a17d6b588fe5f4903e10049cbdb039a720` |
+
+This proves loader and ICD behavior only on the CI runner. It does not prove
+x17 ABI compatibility, GA104 enumeration, command execution, or output.
