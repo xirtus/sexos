@@ -189,6 +189,8 @@ mod frost;
 mod pacing;
 #[allow(dead_code)]
 mod frame_pace;
+#[allow(dead_code)]
+mod frame_pipeline;
 mod damage;
 mod simd_blit;
 mod spring;
