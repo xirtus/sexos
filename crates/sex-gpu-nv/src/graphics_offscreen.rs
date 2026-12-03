@@ -176,6 +176,10 @@ impl GraphicsObjectReceipt {
                 status: rd(16),
             });
         }
+        // The fresh ordinary child requires the complete parameterless v6 echo.
+        if client == crate::rm_tree::CHILD_CLIENT && reply != request {
+            return Err(Error::Gsp("fresh C797 allocation reply differs from request"));
+        }
         Ok(Self { client, channel, object })
     }
 }
@@ -321,6 +325,47 @@ mod tests {
         reply[8] = 1;
         assert!(GraphicsObjectReceipt::acknowledge(&req, &reply).is_err());
         assert!(GraphicsObjectReceipt::acknowledge(&req, &req[..31]).is_err());
+    }
+
+    #[test]
+    fn ordinary_c797_allocations_match_both_v6_windows() {
+        macro_rules! snapshot {
+            ($name:literal) => {
+                include_bytes!(concat!(
+                    "../../../docs/handoff/data/x17_r535_ventoy_v6/hardware_x17_deec2a70/",
+                    "v6-deec2a70-ba4d-4695-bf34-422a8c510a64/", $name
+                ))
+            };
+        }
+        let pairs = [
+            (0x2114, 0x216c, crate::rm_tree::CHILD_CLIENT, 0xf1f0_0010, 0xbeff_003d),
+            (0x4540, 0x4598, 0xc1d0_0006, 0xf1f0_0010, 0xbeff_003d),
+            (0x5ac8, 0x5b20, 0xc1d0_0006, 0xf1f0_0018, 0xbf07_003d),
+        ];
+        for capture in [snapshot!("control.bin"), snapshot!("copy.bin")] {
+            for (req_at, reply_at, client, channel, object) in pairs {
+                let body = |at| &capture[at + 56..at + 56 + rm::ALLOC_HDR];
+                let mut request = [0; rm::ALLOC_HDR];
+                rm::alloc_request(&mut request, client, channel, object, AMPERE_B, &[]);
+                assert_eq!(body(req_at), request);
+                assert_eq!(body(reply_at), request);
+                assert_eq!(&capture[reply_at + 40..reply_at + 48], &[0; 8]);
+                assert_eq!(GraphicsObjectReceipt::acknowledge(&request, body(reply_at)),
+                    Ok(GraphicsObjectReceipt { client, channel, object }));
+            }
+        }
+        let (_, _, client, _, object) = pairs[0];
+        let mut request = [0; rm::ALLOC_HDR];
+        rm::alloc_request(&mut request, client, 0xf1f0_0020, object, AMPERE_B, &[]);
+        for at in [24, 28] {
+            let mut reply = request;
+            reply[at] = 1;
+            assert!(GraphicsObjectReceipt::acknowledge(&request, &reply).is_err());
+        }
+        request[..4].copy_from_slice(&rm::CLIENT.to_le_bytes());
+        let mut boot_reply = request;
+        boot_reply[28] = 1;
+        assert!(GraphicsObjectReceipt::acknowledge(&request, &boot_reply).is_ok());
     }
 
     #[test]

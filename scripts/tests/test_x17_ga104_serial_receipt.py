@@ -774,6 +774,13 @@ class ReceiptTests(unittest.TestCase):
         self.stop("inconsistent_receipt", log + terminal, 189)
         self.stop("incomplete_log", log.removesuffix(terminal + "\n"), 189)
 
+    def test_c797_allocation_conflicts_with_compute_ladder_receipts(self):
+        tag = "[nvidia.graphics.fresh_c797]"
+        for version in (186, 187):
+            log = serial(version)
+            self.stop("inconsistent_receipt", log + tag + " phase=c797_attempt client=0xc1d00003", version)
+            self.stop("incomplete_log", log + tag, version)
+
     def test_userd_rejects_conflicting_token_diagnostic_through_eof(self):
         log = serial(188)
         tag = "[nvidia.compute.fresh_token]"

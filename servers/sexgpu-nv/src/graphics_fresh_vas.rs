@@ -485,12 +485,48 @@ fn probe_compute_child(
                 );
                 wait_child_quiet(session, bar0, &mut clock)
                     .unwrap_or_else(|error| stop(PROMOTE, "post_promotion_quiet", error));
-                #[cfg(not(feature = "diagnostic-compute-gr-fresh-c7c0"))]
+                #[cfg(not(any(
+                    feature = "diagnostic-compute-gr-fresh-c7c0",
+                    feature = "diagnostic-graphics-gr-fresh-c797",
+                )))]
                 log!(
                     "{} complete client={:#x} vas={:#x} channel={:#x} entries={} runlist={} chid={} chram_after={:#010x} child_promotion=acknowledged c7c0=unallocated quiet_ms={} backing=retained submission=none",
                     PROMOTE, receipt.client(), r535_vas::VAS_HANDLE, receipt.channel(),
                     receipt.entries(), route.runlist, CHID, bar0.read(chram), vtd_guard::QUIET_MS
                 );
+                #[cfg(feature = "diagnostic-graphics-gr-fresh-c797")]
+                {
+                    use sex_gpu_nv::graphics_offscreen::GraphicsObjectReceipt;
+
+                    const C797: &str = "[nvidia.graphics.fresh_c797]";
+                    const OBJECT: u32 = 0xbeff_003d;
+                    let promoted = owner.promoted_identity().unwrap_or_else(|| stop(
+                        C797, "promotion_identity", Error::Gsp("fresh GR child promotion missing"),
+                    ));
+                    log!(
+                        "{} phase=c797_attempt client={:#x} vas={:#x} channel={:#x} object={:#x} chram_before={:#010x}",
+                        C797, scheduled.client(), r535_vas::VAS_HANDLE, scheduled.channel(),
+                        OBJECT, bar0.read(chram)
+                    );
+                    check_events(session, bar0, &mut clock)
+                        .unwrap_or_else(|error| stop(C797, "pre_c797_events", error));
+                    // SAFETY: the scheduled and promoted receipts name the same live
+                    // child. This diagnostic retains its RM and DMA ownership through park.
+                    let object = unsafe { GraphicsObjectReceipt::allocate(
+                        session, bar0, &mut clock, promoted, scheduled, OBJECT
+                    ) }.unwrap_or_else(|error| stop(C797, "c797_alloc", error));
+                    log!(
+                        "{} phase=c797_reply client={:#x} channel={:#x} object={:#x} class=0xc797 status=0 params=0 body=32 echo=exact correlated=1",
+                        C797, object.client(), object.channel(), object.object()
+                    );
+                    wait_child_quiet(session, bar0, &mut clock)
+                        .unwrap_or_else(|error| stop(C797, "post_c797_quiet", error));
+                    log!(
+                        "{} complete client={:#x} vas={:#x} channel={:#x} object={:#x} runlist={} chid={} chram_after={:#010x} c797=allocated quiet_ms={} backing=retained submission=none",
+                        C797, object.client(), r535_vas::VAS_HANDLE, object.channel(),
+                        object.object(), route.runlist, CHID, bar0.read(chram), vtd_guard::QUIET_MS
+                    );
+                }
                 #[cfg(feature = "diagnostic-compute-gr-fresh-c7c0")]
                 {
                     const C7C0: &str = "[nvidia.compute.fresh_c7c0]";

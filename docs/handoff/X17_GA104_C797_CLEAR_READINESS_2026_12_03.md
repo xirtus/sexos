@@ -83,6 +83,27 @@ offline one-word semaphore tail is a comparison reference.
    check with clean RM and VT-d observations. Retain backing on timeout
    or ambiguity until verified retirement or reset.
 
+## Fresh C797 allocation checkpoint
+
+Require the successful physical v186 PROMOTE_CTX-only receipt before
+running the default-off `diagnostic-graphics-gr-fresh-c797` in a new
+GPU epoch. This build repeats the fresh golden and ordinary sequence
+through the post-promotion quiet wait. It sends one parameterless
+function-103 C797 allocation on the retained scheduled and promoted
+child, with the captured object handle `0xbeff003d`. The fresh reply
+must echo the complete 32-byte RM body with zero status and parameters.
+The C7C0 feature is compile-time exclusive with this checkpoint.
+
+Join `[nvidia.graphics.fresh_c797] phase=c797_attempt` and
+`phase=c797_reply` on the same client, channel and object. Require
+`class=0xc797 status=0 params=0 body=32 echo=exact correlated=1` and the
+terminal `c797=allocated quiet_ms=250 backing=retained submission=none`.
+CHRAM fields record before and after observations. The C797 stage parks
+on success or failure with the object, channel, VAS and backing retained.
+It performs no token query, GPFIFO publication or channel doorbell.
+The acknowledgment establishes object allocation. Physical execution
+requires the separate no-op fence stage.
+
 ## HDMI is a separate scanout gate
 
 A 4×4 offscreen result supplies render evidence. Visible output needs a

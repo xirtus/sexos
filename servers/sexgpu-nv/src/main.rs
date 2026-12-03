@@ -57,6 +57,9 @@ compile_error!("diagnostic-gr-golden-fresh-vas requires a standalone GA104 VAS c
 ))]
 compile_error!("fresh golden C56F-only and promotion diagnostics are mutually exclusive");
 
+#[cfg(all(feature = "diagnostic-graphics-gr-fresh-c797", feature = "diagnostic-compute-gr-fresh-c7c0"))]
+compile_error!("fresh C797 and C7C0 allocation diagnostics are mutually exclusive");
+
 extern crate alloc;
 mod hdmi_probe;
 #[cfg(feature = "diagnostic-compute-admission")]
