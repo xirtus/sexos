@@ -35,9 +35,10 @@ pub struct GraphicsFencePacket {
 }
 
 impl GraphicsFencePacket {
-    /// The caller must have allocated `AMPERE_B` on this channel using
-    /// `0xc797` as its RM object handle, as the existing CE2 path does for
-    /// its own class. `classes` is the R535 device class list. The ranges
+    /// The caller must have allocated an `AMPERE_B` object on this channel.
+    /// `SET_OBJECT` names the class (`0xc797`), while the RM allocation handle
+    /// may differ; the existing CE2 path uses a separate RM handle too.
+    /// `classes` is the R535 device class list. The ranges
     /// are already-mapped GPU VAs, not CPU pointers.
     pub fn prepare(classes: &[u32], push_va: u64, push_map: Range<u64>,
                    fence_va: u64, fence_map: Range<u64>, token: u32) -> Result<Self, Error> {
