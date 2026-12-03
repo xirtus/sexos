@@ -38,6 +38,8 @@
 extern crate alloc;
 
 mod audio;
+mod hid_multipoint;
+mod le_audio_lc3;
 mod pairing;
 mod reconnect;
 mod remote;
@@ -337,6 +339,8 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
     let mut buttons = remote::Remote::new();
     let mut mic = voice::Voice::new();
     let mut reconnect = reconnect::ReconnectManager::new();
+    let mut le_audio = le_audio_lc3::LeAudioManager::new();
+    let mut multipoint = hid_multipoint::MultipointArbiter::new();
     ring.set_sco_wanted(0);
     // Whether the headset applies the master volume itself, as last told to Bell.
     let mut headset_volume = false;
@@ -498,6 +502,7 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                     if desk.snap.find(&listed.0).is_none() { desk.put(listed.0, u::OTHER, None, None, le); }
                     desk.set(&listed.0, u::CONNECTED, true);
                     reconnect.on_connected(listed.0, now);
+                    multipoint.on_host_connected(listed.0, handle, now);
                 }
                 Note::ConnectFailed { addr, status } => {
                     log!("[cufflinks.connect.failed] addr={} status={:#04x}", addr, status);
@@ -512,10 +517,14 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                     mic.gone(ring, handle);
                     remote_gone(ring, &mut hid, &mut buttons, handle);
                     quiet.retain(|q| q.0 != handle);
+                    if let Some(slot) = multipoint.slot_for_handle(handle) {
+                        let _ = multipoint.on_host_disconnected(slot, now);
+                    }
                     if let Some(at) = links.iter().position(|l| l.0 == handle) {
                         let a = links.remove(at).1;
                         desk.set(&a.0, u::CONNECTED | u::IN_USE | u::PAIRING, false);
                         reconnect.on_disconnect(a.0, now);
+                        le_audio.drop_peer_cis(&a.0);
                         if requests.done(&a.0) { desk.outcome(a.0, false, reason); }
                     }
                     if pending.is_some_and(|p| p.handle == handle) { pending = None; desk.settle(); }
@@ -605,11 +614,25 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                     desk.set(&listed.0, u::CONNECTED | u::IN_USE, true);
                     reconnect.register_paired(listed.0, reconnect::DeviceClass::AudioHeadphones, true, now);
                 }
-                Note::AudioStreaming { handle } => { log!("[cufflinks.audio.streaming] handle={:#06x}", handle); sound.streaming(handle); }
-                Note::AudioSuspended { handle } => log!("[cufflinks.audio.suspended] handle={:#06x}", handle),
+                Note::AudioStreaming { handle } => {
+                    log!("[cufflinks.audio.streaming] handle={:#06x}", handle);
+                    sound.streaming(handle);
+                    if let Some(slot) = multipoint.slot_for_handle(handle) {
+                        let _ = multipoint.on_audio_activity(slot, hid_multipoint::AudioActivity::MediaPlaying, now);
+                    }
+                }
+                Note::AudioSuspended { handle } => {
+                    log!("[cufflinks.audio.suspended] handle={:#06x}", handle);
+                    if let Some(slot) = multipoint.slot_for_handle(handle) {
+                        let _ = multipoint.on_audio_activity(slot, hid_multipoint::AudioActivity::Idle, now);
+                    }
+                }
                 Note::AudioClosed { handle } => {
                     log!("[cufflinks.audio.closed] handle={:#06x}", handle);
                     sound.gone(handle);
+                    if let Some(slot) = multipoint.slot_for_handle(handle) {
+                        let _ = multipoint.on_audio_activity(slot, hid_multipoint::AudioActivity::Idle, now);
+                    }
                     if let Some(a) = links.iter().find(|l| l.0 == handle).map(|l| l.1) { desk.set(&a.0, u::IN_USE, false); }
                 }
                 Note::AudioFailed { handle, code } => {
@@ -641,8 +664,17 @@ fn run_host(ring: &Shared, generation: u32, packet: &mut [u8], desk: &mut ui::De
                 Note::VoiceOpen { handle, sco, air_mode } => {
                     log!("[cufflinks.voice.open] handle={:#06x} sco={:#06x} air_mode={}", handle, sco, air_mode);
                     mic.open(ring, handle, sco, now);
+                    if let Some(slot) = multipoint.slot_for_handle(handle) {
+                        let _ = multipoint.on_audio_activity(slot, hid_multipoint::AudioActivity::VoiceCallActive, now);
+                    }
                 }
-                Note::VoiceClosed { handle } => { log!("[cufflinks.voice.closed] handle={:#06x}", handle); mic.closed(ring, handle); }
+                Note::VoiceClosed { handle } => {
+                    log!("[cufflinks.voice.closed] handle={:#06x}", handle);
+                    mic.closed(ring, handle);
+                    if let Some(slot) = multipoint.slot_for_handle(handle) {
+                        let _ = multipoint.on_audio_activity(slot, hid_multipoint::AudioActivity::Idle, now);
+                    }
+                }
                 Note::VoiceFailed { handle, code } => log!("[cufflinks.voice.failed] handle={:#06x} code={:#06x}", handle, code),
                 Note::VoiceButton { handle, button } => log!("[cufflinks.voice.button] handle={:#06x} button={:?}", handle, button),
                 Note::VoiceGain { handle, mic: is_mic, gain } => log!("[cufflinks.voice.gain] handle={:#06x} mic={} gain={}", handle, is_mic as u8, gain),
