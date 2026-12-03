@@ -40,7 +40,9 @@ use sex_vt::render::{cell_for_height, Cache, Faces, Family, Glide, Painter};
 use sex_vt::{Parser, Screen};
 mod shell_host;
 use spindle_panes::{Divider, PaneId, Rect, Split, Tabs, Toward};
-use spindle_shell::editor::{self, KillRing, UndoStack};
+use spindle_shell::editor::{
+    self, EditMode, KillRing, UndoStack, ViAction, ViEditor, ViState, CONTINUATION_PROMPT,
+};
 use spindle_shell::ergonomics::SHELL_EXTRA_CMDS;
 use spindle_shell::history::{self, Filter, Hit, History};
 use spindle_shell::shell_ui;
@@ -52,6 +54,9 @@ const GREET: &[u8] = include_bytes!("../../../crates/sex-wasm/tests/greet.wasm")
 const MODULE_MAX: usize = 8 << 20;
 /// Spindle's settings, in its folder.
 const CONFIG: &[u8] = b"spindle.conf";
+/// Spindle's startup shell configuration (`alias`, `abbr`, `let`, `set edit-mode = vi`).
+const RC_FILE: &[u8] = b"spindle.rc";
+const RC_READ_MAX: usize = 256 * 1024;
 /// Every command run in any Spindle pane (see `spindle_shell::history`).
 const HISTORY_FILE: &[u8] = b"spindle.history";
 /// Records kept (the file is compacted at a quarter more).
@@ -241,6 +246,7 @@ struct Pane {
     rev_search: Option<RevSearchDrawer>,
     kill_ring: KillRing,
     undo_stack: UndoStack,
+    vi: ViEditor,
     /// Consecutive kill direction for kill-ring coalescing: 0 none, 1 forward, 2 backward.
     last_kill: u8,
     tui: Option<ActiveTui>,
@@ -287,11 +293,24 @@ impl Pane {
         let painter = painter(cw, ch);
         let (width, height) = (width.max(32), height.max(32));
         let (cols, rows) = painter.grid(width, height);
+        let mut engine = spindle_shell::Engine::new();
+        let mut cwd = Vec::new();
+        if let Ok(rc_bytes) = read_all_direct(RC_FILE, RC_READ_MAX) {
+            let rc_text = String::from_utf8_lossy(&rc_bytes);
+            let mut host = shell_host::TermHost { cwd: &mut cwd, slot: 0 };
+            let report = engine.load_rc(&rc_text, &mut host);
+            sex_pdx::serial_record!(
+                "[spindle.rc.loaded] applied={} errors={}",
+                report.applied,
+                report.errors.len()
+            );
+        }
+        let vi = ViEditor::new(engine.edit_mode);
         Pane {
             screen: Screen::new(cols, rows), parser: Parser::new(), painter, width, height, buf: vec![0; width * height], cell_h, closed: false,
-            cwd: Vec::new(), line: Vec::new(), at: 0, history: recent_history(), recall: None, recall_prefix: Vec::new(),
-            complete_menu: None, rev_search: None, kill_ring: KillRing::new(), undo_stack: UndoStack::new(), last_kill: 0, tui: None, last_cmd_ms: None, last_exit: 0, session: new_session(), running: None, whorl: None,
-            job: None, drag: None, focused_drawn: false, osc_title: None, osc_cwd: None, progress: None, mode: Mode::Normal, prompt_at: (0, 0), slot: 0, engine: spindle_shell::Engine::new(), shell_wait: None, last_click: (0, usize::MAX, usize::MAX), after_cr: false, glide: Glide::default(),
+            cwd, line: Vec::new(), at: 0, history: recent_history(), recall: None, recall_prefix: Vec::new(),
+            complete_menu: None, rev_search: None, kill_ring: KillRing::new(), undo_stack: UndoStack::new(), vi, last_kill: 0, tui: None, last_cmd_ms: None, last_exit: 0, session: new_session(), running: None, whorl: None,
+            job: None, drag: None, focused_drawn: false, osc_title: None, osc_cwd: None, progress: None, mode: Mode::Normal, prompt_at: (0, 0), slot: 0, engine, shell_wait: None, last_click: (0, usize::MAX, usize::MAX), after_cr: false, glide: Glide::default(),
         }
     }
     /// Program output: lone newlines become CR LF, as a terminal's output processing does.
@@ -506,7 +525,8 @@ impl Pane {
 
     // ---- The command line ----
 
-    /// Powerlevel10k-inspired header row emitted above the editable `╰─ ~/cwd > ` prompt.
+    /// Powerlevel10k-inspired header row emitted above the editable `╰─ ~/cwd > ` prompt,
+    /// with S11 right-aligned execution duration and exit badge.
     fn say_prompt_header(&mut self) {
         let cols = self.screen.cols();
         if cols < 24 { return; }
@@ -519,32 +539,36 @@ impl Pane {
                 .count()
         };
         let cwd = core::str::from_utf8(&self.cwd).unwrap_or("?");
-        let status = if self.last_exit == 0 {
-            "\x1b[1;38;2;16;185;129m✓\x1b[0m"
-        } else {
-            "\x1b[1;38;2;244;63;94m✗\x1b[0m"
-        };
-        let dur = match self.last_cmd_ms {
-            Some(ms) if ms >= 5 => format!(" \x1b[38;2;245;158;11m{}\x1b[0m", history::human_duration(ms)),
-            _ => String::new(),
-        };
         let job_badge = if jobs_n > 0 { format!(" \x1b[38;2;192;132;252m⚙{}\x1b[0m", jobs_n) } else { String::new() };
+        let job_plain_w = if jobs_n > 0 { 2 + format!("{}", jobs_n).len() } else { 0 };
+        // Visible width of "╭─ ● sexos │ ~/{cwd}" + job_badge
+        let left_w = 15 + spindle_shell::width::str_width(cwd) + job_plain_w;
+        let right = editor::format_right_prompt(self.last_cmd_ms, self.last_exit, cols, left_w, true);
         let hdr = format!(
-            "\x1b[38;2;100;116;139m╭─ \x1b[1;38;2;244;63;94m● sexos\x1b[38;2;100;116;139m │ \x1b[1;38;2;96;165;250m~/{}\x1b[38;2;100;116;139m │ {}{}{}\x1b[0m\r\n",
-            cwd, status, dur, job_badge
+            "\x1b[38;2;100;116;139m╭─ \x1b[1;38;2;244;63;94m● sexos\x1b[38;2;100;116;139m │ \x1b[1;38;2;96;165;250m~/{}\x1b[0m{}{}\r\n",
+            cwd, job_badge, right
         );
         self.say(&hdr);
     }
 
     fn prompt(&self) -> String {
         let cwd = core::str::from_utf8(&self.cwd).unwrap_or("?");
-        format!("\x1b[38;2;100;116;139m╰─ \x1b[1;38;2;96;165;250m~/{}\x1b[0m \x1b[1;38;2;16;185;129m>\x1b[0m ", cwd)
+        let vi_badge = if self.vi.mode == EditMode::Vi {
+            match self.vi.state {
+                ViState::Insert => "\x1b[1;38;2;16;185;129m[I]\x1b[0m ",
+                ViState::Normal => "\x1b[1;38;2;245;158;11m[N]\x1b[0m ",
+            }
+        } else {
+            ""
+        };
+        format!("\x1b[38;2;100;116;139m╰─ {}\x1b[1;38;2;96;165;250m~/{}\x1b[0m \x1b[1;38;2;16;185;129m>\x1b[0m ", vi_badge, cwd)
     }
 
     fn prompt_cell_len(&self) -> usize {
         let cwd = core::str::from_utf8(&self.cwd).unwrap_or("?");
-        // "╰─ ~/" (5) + cwd + " > " (3)
-        8 + spindle_shell::width::str_width(cwd)
+        let vi_w = if self.vi.mode == EditMode::Vi { 4 } else { 0 };
+        // "╰─ " (3) + vi_w + "~/" (2) + cwd + " > " (3)
+        8 + vi_w + spindle_shell::width::str_width(cwd)
     }
 
     fn search_history(&self, query: &str, filter: Filter) -> Vec<Hit> {
@@ -618,13 +642,21 @@ impl Pane {
 
         let (abs, col) = self.prompt_at;
         let row = abs.saturating_sub(self.screen.history_len());
-        self.say(&format!("\x1b[{};{}H\x1b[J{}{}{}{}", row + 1, col + 1, p, line, ghost_ansi, drawer));
+        let cont_styled = format!("\r\n\x1b[38;2;100;116;139m{}\x1b[0m", CONTINUATION_PROMPT);
+        let rendered_line = line.replace('\n', &cont_styled);
+        self.say(&format!("\x1b[{};{}H\x1b[J{}{}{}{}", row + 1, col + 1, p, rendered_line, ghost_ansi, drawer));
 
         // Position cursor on `self.at`, re-reading `history_len()` in case a bottom drawer scrolled.
         let row = abs.saturating_sub(self.screen.history_len());
-        let cursor_str = String::from_utf8_lossy(&self.line[..self.at.min(self.line.len())]);
-        let off = col + self.prompt_cell_len() + spindle_shell::width::str_width(&cursor_str);
-        let (r, c) = ((row + off / cols).min(self.screen.rows().saturating_sub(1)), off % cols);
+        let full_str = String::from_utf8_lossy(&self.line);
+        let (dr, c) = editor::cursor_row_col(
+            &full_str,
+            self.at.min(self.line.len()),
+            col + self.prompt_cell_len(),
+            spindle_shell::width::str_width(CONTINUATION_PROMPT),
+            cols,
+        );
+        let r = (row + dr).min(self.screen.rows().saturating_sub(1));
         self.say(&format!("\x1b[{};{}H", r + 1, c + 1));
     }
 
@@ -641,6 +673,7 @@ impl Pane {
         self.undo_stack.clear();
         self.kill_ring.break_yank();
         self.last_kill = 0;
+        self.vi.set_mode(self.engine.edit_mode);
         self.say("\x1b]133;A\x07");
         self.say_prompt_header();
         let p = self.prompt();
@@ -1349,11 +1382,19 @@ impl Pane {
         self.undo_stack.clear();
         self.kill_ring.break_yank();
         self.last_kill = 0;
-        let p = self.prompt();
         let line = self.coloured_line();
         let (abs, col) = self.prompt_at;
         let row = abs.saturating_sub(self.screen.history_len());
-        self.say(&format!("\x1b[{};{}H\x1b[J{}{}", row + 1, col + 1, p, line));
+        if self.engine.transient_prompt {
+            let transient_row = row.saturating_sub(1);
+            let collapsed = editor::format_transient_prompt(&line, true);
+            self.say(&format!("\x1b[{};1H\x1b[J{}", transient_row + 1, collapsed));
+        } else {
+            let p = self.prompt();
+            let cont_styled = format!("\r\n\x1b[38;2;100;116;139m{}\x1b[0m", CONTINUATION_PROMPT);
+            let rendered_line = line.replace('\n', &cont_styled);
+            self.say(&format!("\x1b[{};{}H\x1b[J{}{}", row + 1, col + 1, p, rendered_line));
+        }
     }
 
     fn handle_tui_key(&mut self, key: sex_pdx::app_key::Key) {
@@ -1520,10 +1561,109 @@ impl Pane {
             return;
         }
 
+        // Alt+Enter (S10): insert a literal newline into the multi-line command buffer.
+        if alt && key.code == 0x1C {
+            if let Ok(mut s) = String::from_utf8(self.line.clone()) {
+                self.record_undo();
+                let mut cur = self.at;
+                editor::insert_newline(&mut s, &mut cur);
+                self.line = s.into_bytes();
+                self.at = cur;
+                self.recall = None;
+                self.kill_ring.break_yank();
+                self.last_kill = 0;
+                self.redraw_line();
+            }
+            return;
+        }
+
+        // S9: Vi mode (`Esc` enters Normal mode; Normal-mode motions/operators/undo/paste).
+        if self.vi.mode == EditMode::Vi {
+            if key.code == 0x01 && !control && !alt {
+                if let Ok(s) = core::str::from_utf8(&self.line) {
+                    let mut cur = self.at;
+                    if self.vi.handle_escape(s, &mut cur) == ViAction::Redraw {
+                        self.at = cur;
+                        self.kill_ring.break_yank();
+                        self.last_kill = 0;
+                        self.redraw_line();
+                    }
+                }
+                return;
+            }
+            if self.vi.state == ViState::Normal && !control && !alt {
+                if let Some(ch) = sex_app::text(key) {
+                    if let Ok(mut s) = String::from_utf8(self.line.clone()) {
+                        let mut cur = self.at;
+                        let action = self.vi.handle_char(
+                            ch,
+                            &mut s,
+                            &mut cur,
+                            &mut self.kill_ring,
+                            &mut self.undo_stack,
+                        );
+                        match action {
+                            ViAction::Redraw => {
+                                self.line = s.into_bytes();
+                                self.at = cur.min(self.line.len());
+                                self.recall = None;
+                                self.last_kill = 0;
+                                self.redraw_line();
+                                return;
+                            }
+                            ViAction::HistoryPrev | ViAction::HistoryNext => {
+                                let up = action == ViAction::HistoryPrev;
+                                self.kill_ring.break_yank();
+                                self.last_kill = 0;
+                                if !self.history.is_empty() {
+                                    if self.recall.is_none() && up {
+                                        self.recall_prefix = self.line.clone();
+                                    }
+                                    let prefix = String::from_utf8_lossy(&self.recall_prefix).into_owned();
+                                    let hist = self.history_strings();
+                                    if let Some(next) = shell_ui::history_search_prefix(&hist, &prefix, self.recall, up) {
+                                        self.recall = next;
+                                        self.line = match next {
+                                            Some(idx) => self.history[idx].clone(),
+                                            None => self.recall_prefix.clone(),
+                                        };
+                                        self.at = self.line.len().saturating_sub(1);
+                                        self.redraw_line();
+                                    }
+                                }
+                                return;
+                            }
+                            ViAction::None => return,
+                            ViAction::Submit | ViAction::PassThrough => {}
+                        }
+                    }
+                }
+            }
+        }
+
         let nav = sex_app::nav(key);
         let text_ch = if control || alt { None } else { sex_app::text(key) };
         match (control, key.code, nav, text_ch) {
             (_, 0x1C, ..) => {
+                // S10: auto-continue onto a new line when quotes/brackets/pipes are unbalanced.
+                if self.vi.state != ViState::Normal {
+                    if let Ok(s) = core::str::from_utf8(&self.line) {
+                        if editor::needs_continuation(s) {
+                            let mut buf = String::from(s);
+                            let mut cur = self.at;
+                            self.record_undo();
+                            editor::insert_newline(&mut buf, &mut cur);
+                            self.line = buf.into_bytes();
+                            self.at = cur;
+                            self.recall = None;
+                            self.kill_ring.break_yank();
+                            self.last_kill = 0;
+                            self.redraw_line();
+                            return;
+                        }
+                    }
+                }
+                let _ = self.vi.handle_enter();
                 // Expand abbreviation at end-of-line on Enter before executing.
                 if self.at == self.line.len() {
                     if let Ok(s) = core::str::from_utf8(&self.line) {
