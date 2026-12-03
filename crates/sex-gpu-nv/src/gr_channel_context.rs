@@ -132,6 +132,7 @@ struct FreshChannelVas {
     device: u32,
     subdevice: u32,
     handle: u32,
+    root: u64,
     pending_bind_engine: Option<u32>,
     allocated_route: Option<GrRoute>,
 }
@@ -277,6 +278,8 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         if client != rm_tree::CHILD_CLIENT || client != vas_client {
             return Err(Error::Gsp("fresh GR channel VAS owner mismatch"));
         }
+        let root = vas.attached_root()
+            .ok_or(Error::Gsp("fresh GR channel VAS root missing"))?;
         let base = command_base(&command_dma, command)?;
         let reserved = vas.reserved_interval();
         if gr_golden::overlaps_reserved(command, reserved.clone())
@@ -298,7 +301,7 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         self.command_base = Some(base);
         self.backing = Some(backing);
         self.fresh_vas = Some(FreshChannelVas {
-            client, device, subdevice, handle, pending_bind_engine: None, allocated_route: None,
+            client, device, subdevice, handle, root, pending_bind_engine: None, allocated_route: None,
         });
         self.state = State::Attached;
         Ok(())
@@ -445,10 +448,18 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
     /// any submission capability or writing to its backing.
     pub fn observe_fresh_compute_userd(&self, reservation: &HostChannelReservation,
         route: &GrRoute, object: rm::ComputeObjectReceipt) -> Result<(u32, u32), Error> {
+        self.require_fresh_compute_owner(reservation, route, object)?;
+        let backing = self.channel_backing()
+            .ok_or(Error::Gsp("fresh GR observation lacks channel backing"))?;
+        copy_userd::coherent_indices(backing.userd(), copy_userd::coherent_slot(reservation.id))
+    }
+
+    fn require_fresh_compute_owner(&self, reservation: &HostChannelReservation,
+        route: &GrRoute, object: rm::ComputeObjectReceipt) -> Result<&FreshChannelVas, Error> {
         let vas = self.fresh_vas.as_ref()
-            .ok_or(Error::Gsp("fresh GR observation lacks VAS"))?;
+            .ok_or(Error::Gsp("fresh GR control lacks VAS"))?;
         let promoted = self.admitted
-            .ok_or(Error::Gsp("fresh GR observation lacks promotion"))?;
+            .ok_or(Error::Gsp("fresh GR control lacks promotion"))?;
         let channel = 0xf1f0_0000 | u32::from(reservation.id);
         if self.state != State::Promoted || self.control_attempted
             || vas.allocated_route.as_ref() != Some(route)
@@ -457,11 +468,32 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
             || object.channel() != channel || promoted.client() != vas.client
             || object.client() != vas.client
         {
-            return Err(Error::Gsp("uncorrelated fresh GR USERD observation"));
+            return Err(Error::Gsp("uncorrelated fresh GR control owner"));
         }
-        let backing = self.channel_backing()
-            .ok_or(Error::Gsp("fresh GR observation lacks channel backing"))?;
-        copy_userd::coherent_indices(backing.userd(), copy_userd::coherent_slot(reservation.id))
+        Ok(vas)
+    }
+
+    /// Publish one shader-free C7C0 control on this retained fresh R535 VAS.
+    ///
+    /// # Safety
+    /// `vas` is the original admitted VAS in the same live session as
+    /// `object` and its successful token reply. Retain that VAS, RM tree,
+    /// reservation, owner, DMA and all VRAM through verified reset or
+    /// retirement, including after any uncertain publication.
+    pub unsafe fn submit_fresh_compute_control(&mut self, mmio: &mut impl Mmio,
+        chip: crate::chip::Chip, vas: &R535Vas<'_>, reservation: &HostChannelReservation,
+        route: &GrRoute, object: rm::ComputeObjectReceipt, rm_token: u32,
+    ) -> Result<ComputeControl<'_>, Error> {
+        let identity = self.require_fresh_compute_owner(reservation, route, object)?;
+        if vas.attached_identity() != Some((identity.client, identity.handle))
+            || vas.attached_root() != Some(identity.root)
+        {
+            return Err(Error::Gsp("fresh GR control VAS differs from allocated channel"));
+        }
+        self.control_attempted = true;
+        let token = control_doorbell(reservation, route, object.channel(), Ok(rm_token))?;
+        unsafe { self.publish_admitted_control(mmio, chip, reservation, route,
+            token, ControlKind::Compute) }
     }
 
     /// Publish the single no-dispatch C7C0 control using the retained
@@ -527,6 +559,13 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         }
         self.control_attempted = true;
         let token = control_doorbell(reservation, route, channel, rm_token)?;
+        unsafe { self.publish_admitted_control(mmio, chip, reservation, route, token, kind) }
+    }
+
+    unsafe fn publish_admitted_control(
+        &mut self, mmio: &mut impl Mmio, chip: crate::chip::Chip,
+        reservation: &HostChannelReservation, route: &GrRoute, token: u32, kind: ControlKind,
+    ) -> Result<GrControl<'_>, Error> {
         if !route.ga104_channel_ready(mmio, chip, reservation.id)? {
             return Err(Error::Gsp("GR control channel became busy before publication"));
         }

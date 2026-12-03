@@ -653,10 +653,66 @@ fn probe_compute_child(
                             {
                                 stop(TOKEN, "after_state", Error::Gsp("GR state changed after token query"));
                             }
+                            #[cfg(not(feature = "diagnostic-compute-gr-fresh-control"))]
                             log!(
                                 "{} complete rm_token={:#010x} pf_candidate={:#010x} quiet_ms={} backing=retained submission=none",
                                 TOKEN, token, pf_candidate, vtd_guard::QUIET_MS
                             );
+                            #[cfg(feature = "diagnostic-compute-gr-fresh-control")]
+                            {
+                                const CONTROL: &str = "[nvidia.compute.fresh_control]";
+                                log!(
+                                    "{} phase=control_attempt channel={:#x} runlist={} chid={} token={:#010x}",
+                                    CONTROL, object.channel(), route.runlist, CHID, pf_candidate
+                                );
+                                check_events(session, bar0, &mut clock)
+                                    .unwrap_or_else(|error| stop(CONTROL, "pre_control_events", error));
+                                // SAFETY: the fresh VAS, admitted object, token and
+                                // host reservation still refer to this child. All
+                                // owners remain live through the terminal park.
+                                let control = unsafe { owner.submit_fresh_compute_control(
+                                    bar0, chip, &vas, &reservation, &route, object, token
+                                ) }.unwrap_or_else(|error| stop(CONTROL, "publication", error));
+                                let started = sex_pdx::get_ticks();
+                                log!(
+                                    "{} phase=control_published slot=0 entry={:#018x} bytes=32 put=1 shader_dispatches=0",
+                                    CONTROL, control.ring_entry()
+                                );
+                                let mut quiet_since = None;
+                                loop {
+                                    check_events(session, bar0, &mut clock)
+                                        .unwrap_or_else(|error| stop(CONTROL, "control_events", error));
+                                    let completed = control.completed(bar0)
+                                        .unwrap_or_else(|error| stop(CONTROL, "control_fence", error));
+                                    let idle = route.ga104_channel_ready(bar0, chip, CHID)
+                                        .unwrap_or_else(|error| stop(CONTROL, "control_chram", error));
+                                    let now = sex_pdx::get_ticks();
+                                    if now.wrapping_sub(started) >= 1_000 {
+                                        stop(CONTROL, "control_wait", Error::Gsp("fresh C7C0 control completion timeout"));
+                                    }
+                                    if completed && idle {
+                                        let since = *quiet_since.get_or_insert(now);
+                                        if now.wrapping_sub(since) >= vtd_guard::QUIET_MS {
+                                            log!(
+                                                "{} phase=control_fenced get=1 put=1 fence={:#x} guard={:#x} quiet_ms={}",
+                                                CONTROL, control.fence_token(),
+                                                sex_gpu_nv::gr_compute_control::CONTROL_FENCE_GUARD,
+                                                vtd_guard::QUIET_MS
+                                            );
+                                            log!(
+                                                "{} complete c7c0=allocated shader_dispatches=0 backing=retained submission=control_fenced",
+                                                CONTROL
+                                            );
+                                            core::hint::black_box(&control);
+                                            break;
+                                        }
+                                    } else {
+                                        quiet_since = None;
+                                    }
+                                    clock.pause()
+                                        .unwrap_or_else(|error| stop(CONTROL, "control_wait", error));
+                                }
+                            }
                         }
                     }
                 }

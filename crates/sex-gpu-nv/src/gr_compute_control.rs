@@ -28,7 +28,7 @@ impl ControlKind {
         }
     }
 }
-const GUARD: u32 = 0x513b_a710;
+pub const CONTROL_FENCE_GUARD: u32 = 0x513b_a710;
 
 pub type ComputeControl<'a> = GrControl<'a>;
 
@@ -64,6 +64,12 @@ impl<'a> GrControl<'a> {
         self.token
     }
 
+    /// Observe the staged slot zero.
+    pub fn ring_entry(&self) -> u64 {
+        u64::from(read_word(&self.command, RING))
+            | (u64::from(read_word(&self.command, RING + 4)) << 32)
+    }
+
     /// Return true only when the FIFO consumed the entry and this GR
     /// packet released the exact payload into its private fence word.
     pub fn completed(&self, mmio: &mut impl Mmio) -> Result<bool, Error> {
@@ -72,7 +78,7 @@ impl<'a> GrControl<'a> {
         if payload == self.token {
             fence(Ordering::Acquire);
         }
-        if (payload != 0 && payload != self.token) || read_word(&self.command, FENCE + 4) != GUARD {
+        if (payload != 0 && payload != self.token) || read_word(&self.command, FENCE + 4) != CONTROL_FENCE_GUARD {
             return Err(Error::Gsp("unexpected GR control fence contents"));
         }
         Ok(consumed && payload == self.token)
@@ -129,7 +135,7 @@ fn stage(command: &mut Dma<'_>, base: u64, kind: ControlKind) -> Result<(), Erro
     {
         bytes.copy_from_slice(&word.to_le_bytes());
     }
-    command.cpu[FENCE + 4..FENCE + 8].copy_from_slice(&GUARD.to_le_bytes());
+    command.cpu[FENCE + 4..FENCE + 8].copy_from_slice(&CONTROL_FENCE_GUARD.to_le_bytes());
     command.cpu[RING..RING + 8].copy_from_slice(&entry.to_le_bytes());
     fence(Ordering::SeqCst);
     Ok(())
@@ -189,7 +195,7 @@ mod tests {
         assert_eq!(read_word(&dma, RING), 0x0060_5000);
         assert_eq!(read_word(&dma, RING + 4), 8 << 10);
         assert_eq!(read_word(&dma, FENCE), 0);
-        assert_eq!(read_word(&dma, FENCE + 4), GUARD);
+        assert_eq!(read_word(&dma, FENCE + 4), CONTROL_FENCE_GUARD);
         assert!(stage(&mut dma, 0x0060_0000, ControlKind::Compute).is_err());
     }
 
@@ -299,10 +305,14 @@ mod tests {
         }
         .unwrap();
         assert_eq!(io.bell, Some((0xbb0090, 32)));
+        assert_eq!(control.ring_entry(), 0x0000_2000_0060_5000);
+        assert_eq!(read_word(&control.command, FENCE + 4), CONTROL_FENCE_GUARD);
+        assert_eq!(control.userd.snapshot_indices(&mut io), Ok((0, 1)));
         assert_eq!(control.completed(&mut io), Ok(false));
         write_word(control.command.cpu.as_mut_ptr(), FENCE, COMPUTE_TOKEN);
         assert_eq!(control.completed(&mut io), Ok(false));
         control.userd.simulate_coherent_get(1);
+        assert_eq!(control.userd.snapshot_indices(&mut io), Ok((1, 1)));
         assert_eq!(control.completed(&mut io), Ok(true));
         write_word(control.command.cpu.as_mut_ptr(), FENCE, COMPUTE_TOKEN ^ 1);
         assert!(control.completed(&mut io).is_err());

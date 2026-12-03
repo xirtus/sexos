@@ -173,3 +173,38 @@ zero or equal to the PF candidate, enabled idle CHRAM and GET=PUT=0 in both
 samples, then a 250 ms clean RM/VT-d window and the terminal
 `backing=retained submission=none`. These observations leave actual
 doorbell notification, engine execution and completion unverified.
+
+## Fresh-child shader-free control draft
+
+The default-off `diagnostic-compute-gr-fresh-control` feature extends the
+verified token exchange with a single no-dispatch packet. **Require the
+physical v189 pass before signing or deploying the control.** The draft
+reuses the legacy eight-dword packet and makes no shader or QMD submission.
+The current x17 evidence includes no physical fresh-child publication.
+
+The fresh path checks the original retained VAS client, handle and handoff
+root, the C56F allocation route and CHID, the promoted channel and the
+C7C0 object before publication. The fresh VAS maps the owned coherent
+command pages. Page 5 contains the push, page 6 the fence and guard, and page
+7 the C56F ring from the acknowledged allocation. The retained USERD
+slot requires an initial GET=PUT=0. The same-boot correlated token must
+equal the PF route-derived candidate or be zero, as in the v189 gate.
+The zero-token PF route rule comes from Nouveau source and the earlier
+CE2 receipt. Fresh GR notification still requires its own physical proof.
+
+The eight-dword push selects C7C0 with the **class ID** and engine ID zero,
+invalidates the scheduler cache, and performs a flushed one-word semaphore
+release. Exact packet, GPFIFO length and guard bytes are pinned by the
+host control fixture. Mesa 25.0.3 `nvk_cmd_dispatch.c` establishes the
+class selector and scheduler invalidate behavior. R535 defines the
+semaphore fields. [Mesa source archive](https://archive.mesa3d.org/mesa-25.0.3.tar.xz) ·
+[NVIDIA R535 C7C0 methods](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/sdk/nvidia/inc/class/clc7c0.h) ·
+[Nouveau PF token](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/fifo/r535.c#L43-L48)
+
+Require `phase=control_published` with slot 0, the actual ring word,
+32-byte length, PUT=1 and zero shader dispatches. Then require GET=PUT=1,
+fence `0xc7c00001`, guard `0x513ba710`, and enabled, idle CHRAM through
+a clean 250 ms RM/VT-d window within one second of publication. A bounded
+failure parks with the R535 VAS, RM tree, USERD, command and context backing
+retained. A publication error can leave a live PUT or pending doorbell.
+Keep the token-only feature as an independent parked boundary.
