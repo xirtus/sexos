@@ -25,6 +25,9 @@
 #   WILD_WORK_DIR       external build checkout (default: ${TMPDIR:-/tmp}/sexos-wild-work)
 #   WILD_REPO           upstream git URL
 #   WILD_COMMIT         pinned commit SHA
+#   WILD_NEED_SOURCE=1  also leave the patched checkout in WILD_WORK_DIR when the
+#                       linker itself is cached (the native SexOS build of wild
+#                       compiles libwild from it and takes its Cargo.lock)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -57,13 +60,17 @@ EOF
   chmod 0755 "$OUT/bin/ld.wild"
 }
 
-if [[ -x "$OUT/bin/wild" ]] \
-  && [[ "$(cat "$OUT/source-pin" 2>/dev/null || true)" == "$EXPECTED_PIN" ]] \
-  && "$OUT/bin/wild" --version >/dev/null 2>&1; then
+cached() {
+  [[ -x "$OUT/bin/wild" ]] \
+    && [[ "$(cat "$OUT/source-pin" 2>/dev/null || true)" == "$EXPECTED_PIN" ]] \
+    && "$OUT/bin/wild" --version >/dev/null 2>&1
+}
+finish_cached() {
   write_wrappers
   echo "[wild] cached at $OUT/bin/ld.wild ($("$OUT/bin/wild" --version))"
   exit 0
-fi
+}
+if cached && [[ "${WILD_NEED_SOURCE:-0}" != 1 ]]; then finish_cached; fi
 
 mkdir -p "$WORK"
 if [[ ! -d "$WORK/.git" ]]; then
@@ -84,6 +91,7 @@ for patch in "$PATCH_DIR"/*.patch; do
   echo "[wild] applying $(basename "$patch")"
   git -C "$WORK" apply "$patch"
 done
+if cached; then finish_cached; fi
 
 Toolchain="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml" | head -n1)"
 if [[ -n "$Toolchain" ]]; then
