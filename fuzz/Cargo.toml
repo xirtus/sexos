@@ -500,5 +500,17 @@ path = "fuzz_targets/fuzz_web_autofill_shields.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_sexdisplay_compositor"
+path = "fuzz_targets/fuzz_sexdisplay_compositor.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_sexnet_pipeline"
+path = "fuzz_targets/fuzz_sexnet_pipeline.rs"
+test = false
+doc = false
+
 
 
