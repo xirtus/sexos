@@ -672,32 +672,32 @@ fn probe_compute_child(
                                 // owners remain live through the terminal park.
                                 let control = unsafe { owner.submit_fresh_compute_control(
                                     bar0, chip, &vas, &reservation, &route, object, token
-                                ) }.unwrap_or_else(|error| stop(CONTROL, "publication", error));
+                                ) }.unwrap_or_else(|error| stop_control(CONTROL, "publication", error, false));
                                 let started = sex_pdx::get_ticks();
                                 log!(
-                                    "{} phase=control_published slot=0 entry={:#018x} bytes=32 put=1 shader_dispatches=0",
+                                    "{} phase=control_published slot=0 entry={:#018x} push_bytes=32 put=1 shader_dispatches=0",
                                     CONTROL, control.ring_entry()
                                 );
                                 let mut quiet_since = None;
                                 loop {
                                     check_events(session, bar0, &mut clock)
-                                        .unwrap_or_else(|error| stop(CONTROL, "control_events", error));
-                                    let completed = control.completed(bar0)
-                                        .unwrap_or_else(|error| stop(CONTROL, "control_fence", error));
+                                        .unwrap_or_else(|error| stop_control(CONTROL, "control_events", error, true));
+                                    let sample = control.sample(bar0)
+                                        .unwrap_or_else(|error| stop_control(CONTROL, "control_fence", error, true));
                                     let idle = route.ga104_channel_ready(bar0, chip, CHID)
-                                        .unwrap_or_else(|error| stop(CONTROL, "control_chram", error));
+                                        .unwrap_or_else(|error| stop_control(CONTROL, "control_chram", error, true));
                                     let now = sex_pdx::get_ticks();
                                     if now.wrapping_sub(started) >= 1_000 {
-                                        stop(CONTROL, "control_wait", Error::Gsp("fresh C7C0 control completion timeout"));
+                                        stop_control(CONTROL, "control_wait",
+                                            Error::Gsp("fresh C7C0 control completion timeout"), true);
                                     }
-                                    if completed && idle {
+                                    if sample.completed && idle {
                                         let since = *quiet_since.get_or_insert(now);
                                         if now.wrapping_sub(since) >= vtd_guard::QUIET_MS {
                                             log!(
-                                                "{} phase=control_fenced get=1 put=1 fence={:#x} guard={:#x} quiet_ms={}",
-                                                CONTROL, control.fence_token(),
-                                                sex_gpu_nv::gr_compute_control::CONTROL_FENCE_GUARD,
-                                                vtd_guard::QUIET_MS
+                                                "{} phase=control_fenced get={} put={} fence={:#x} guard={:#x} quiet_ms={}",
+                                                CONTROL, sample.gp_get, sample.gp_put,
+                                                sample.fence, sample.guard, vtd_guard::QUIET_MS
                                             );
                                             log!(
                                                 "{} complete c7c0=allocated shader_dispatches=0 backing=retained submission=control_fenced",
@@ -710,7 +710,7 @@ fn probe_compute_child(
                                         quiet_since = None;
                                     }
                                     clock.pause()
-                                        .unwrap_or_else(|error| stop(CONTROL, "control_wait", error));
+                                        .unwrap_or_else(|error| stop_control(CONTROL, "control_wait", error, true));
                                 }
                             }
                         }
@@ -885,6 +885,18 @@ fn stop(label: &str, phase: &str, error: Error) -> ! {
         label,
         phase,
         error
+    );
+    park()
+}
+
+
+#[cfg(feature = "diagnostic-compute-gr-fresh-control")]
+fn stop_control(label: &str, phase: &str, error: Error, published: bool) -> ! {
+    let submission = if published { "control_published" } else { "uncertain" };
+    log!("{} phase=control_error reason={:?}", label, error);
+    log!(
+        "{} stopped phase={} backing=retained submission={}",
+        label, phase, submission
     );
     park()
 }

@@ -137,6 +137,12 @@ struct FreshChannelVas {
     allocated_route: Option<GrRoute>,
 }
 
+impl FreshChannelVas {
+    fn matches_handoff(&self, identity: Option<(u32, u32)>, root: Option<u64>) -> bool {
+        identity == Some((self.client, self.handle)) && root == Some(self.root)
+    }
+}
+
 impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
     pub fn reserve(golden: &'golden mut GoldenContext<'epoch>,
         requirements: ContextRequirements, start_va: u64) -> Result<Self, Error> {
@@ -485,9 +491,7 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         route: &GrRoute, object: rm::ComputeObjectReceipt, rm_token: u32,
     ) -> Result<ComputeControl<'_>, Error> {
         let identity = self.require_fresh_compute_owner(reservation, route, object)?;
-        if vas.attached_identity() != Some((identity.client, identity.handle))
-            || vas.attached_root() != Some(identity.root)
-        {
+        if !identity.matches_handoff(vas.attached_identity(), vas.attached_root()) {
             return Err(Error::Gsp("fresh GR control VAS differs from allocated channel"));
         }
         self.control_attempted = true;
@@ -681,6 +685,23 @@ fn command_base(owned: &Dma<'_>, command: &[MappedExtent; 8]) -> Result<u64, Err
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_control_vas_handoff_requires_the_original_client_handle_and_root() {
+        let vas = FreshChannelVas {
+            client: rm_tree::CHILD_CLIENT, device: rm_tree::FRESH_DEVICE,
+            subdevice: rm_tree::FRESH_SUBDEVICE, handle: crate::r535_vas::VAS_HANDLE,
+            root: 0x0900_0000, pending_bind_engine: None, allocated_route: None,
+        };
+        let identity = Some((vas.client, vas.handle));
+        let root = Some(vas.root);
+        assert!(vas.matches_handoff(identity, root));
+        assert!(!vas.matches_handoff(identity, Some(vas.root + 4096)));
+        assert!(!vas.matches_handoff(Some((rm::CLIENT, vas.handle)), root));
+        assert!(!vas.matches_handoff(Some((vas.client, vas.handle + 1)), root));
+        assert!(!vas.matches_handoff(identity, None));
+        assert!(!vas.matches_handoff(None, root));
+    }
 
     #[test]
     fn c7c0_doorbell_accepts_zero_only_for_the_reserved_route_and_channel() {

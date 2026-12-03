@@ -38,6 +38,16 @@ pub struct GrControl<'a> {
     userd: CopyUserd<'a>,
 }
 
+/// Raw values from one validated control poll.
+#[derive(Debug, PartialEq, Eq)]
+pub struct GrControlSample {
+    pub gp_get: u32,
+    pub gp_put: u32,
+    pub fence: u32,
+    pub guard: u32,
+    pub completed: bool,
+}
+
 impl<'a> GrControl<'a> {
     /// The caller owns the live GR command mapping and has authenticated
     /// the class-specific RM object, CHID, USERD slot and doorbell before entering.
@@ -73,15 +83,24 @@ impl<'a> GrControl<'a> {
     /// Return true only when the FIFO consumed the entry and this GR
     /// packet released the exact payload into its private fence word.
     pub fn completed(&self, mmio: &mut impl Mmio) -> Result<bool, Error> {
-        let consumed = self.userd.consumed_at(mmio, 1)?;
+        Ok(self.sample(mmio)?.completed)
+    }
+
+    /// Collect the raw values used to decide completion in this poll.
+    pub fn sample(&self, mmio: &mut impl Mmio) -> Result<GrControlSample, Error> {
+        let (gp_get, gp_put) = self.userd.indices_at(mmio, 1)?;
         let payload = read_word(&self.command, FENCE);
         if payload == self.token {
             fence(Ordering::Acquire);
         }
-        if (payload != 0 && payload != self.token) || read_word(&self.command, FENCE + 4) != CONTROL_FENCE_GUARD {
+        let guard = read_word(&self.command, FENCE + 4);
+        if (payload != 0 && payload != self.token) || guard != CONTROL_FENCE_GUARD {
             return Err(Error::Gsp("unexpected GR control fence contents"));
         }
-        Ok(consumed && payload == self.token)
+        Ok(GrControlSample {
+            gp_get, gp_put, fence: payload, guard,
+            completed: gp_get == gp_put && payload == self.token,
+        })
     }
 }
 
@@ -313,7 +332,10 @@ mod tests {
         assert_eq!(control.completed(&mut io), Ok(false));
         control.userd.simulate_coherent_get(1);
         assert_eq!(control.userd.snapshot_indices(&mut io), Ok((1, 1)));
-        assert_eq!(control.completed(&mut io), Ok(true));
+        assert_eq!(control.sample(&mut io), Ok(GrControlSample {
+            gp_get: 1, gp_put: 1, fence: COMPUTE_TOKEN, guard: CONTROL_FENCE_GUARD,
+            completed: true,
+        }));
         write_word(control.command.cpu.as_mut_ptr(), FENCE, COMPUTE_TOKEN ^ 1);
         assert!(control.completed(&mut io).is_err());
         write_word(control.command.cpu.as_mut_ptr(), FENCE, COMPUTE_TOKEN);
@@ -332,7 +354,7 @@ mod tests {
         let mut command = Dma::new(&mut command.0, 0x5100_0000);
         let mut userd = Dma::new(&mut userd.0, 0x5200_0000);
         let slot = unsafe { CopyUserd::borrow_coherent(&mut userd, 32, 32) }.unwrap();
-        assert!(unsafe {
+        let error = unsafe {
             ComputeControl::publish(
                 &mut io,
                 &mut command,
@@ -341,10 +363,13 @@ mod tests {
                 ControlKind::Compute,
             )
         }
-        .is_err());
+        .err();
+        assert_eq!(error, Some(Error::Gsp("GA104 became unreachable during copy publication")));
         assert_eq!(io.bell, Some((0xbb0090, 32)));
+        assert_eq!(read_word(&userd, 0x88), 0);
         assert_eq!(read_word(&userd, 0x8c), 1);
         assert_eq!(read_word(&command, RING), 0x0060_5000);
         assert_eq!(read_word(&command, FENCE), 0);
+        assert_eq!(read_word(&command, FENCE + 4), CONTROL_FENCE_GUARD);
     }
 }

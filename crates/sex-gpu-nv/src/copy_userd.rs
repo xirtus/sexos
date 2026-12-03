@@ -139,13 +139,19 @@ impl<'a> CopyUserd<'a> {
     /// separately from the CE's data fence. This diagnostic publishes at
     /// most two entries, so an index ahead of PUT cannot be a wrapped GET.
     pub(crate) fn consumed_at(&self, mmio: &mut impl Mmio, expected_put: u32) -> Result<bool, Error> {
+        let (get, put) = self.indices_at(mmio, expected_put)?;
+        Ok(get == put)
+    }
+
+    pub(crate) fn indices_at(&self, mmio: &mut impl Mmio, expected_put: u32)
+        -> Result<(u32, u32), Error> {
         let (get, put) = self.indices(mmio)?;
         if expected_put >= RING_ENTRIES || put != expected_put || get >= RING_ENTRIES
             || get > expected_put
         {
             return Err(Error::Gsp("unexpected copy FIFO indices"));
         }
-        Ok(get == put)
+        Ok((get, put))
     }
 
     /// Publish the ring index, verify the coherent readback, then ring the

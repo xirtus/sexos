@@ -780,6 +780,17 @@ class ReceiptTests(unittest.TestCase):
             log = serial(version)
             self.stop("inconsistent_receipt", log + tag + " phase=c797_attempt client=0xc1d00003", version)
             self.stop("incomplete_log", log + tag, version)
+    def test_v189_rejects_fresh_control_records_after_terminal(self):
+        log = serial(189)
+        tag = "[nvidia.compute.fresh_control]"
+        for record in (
+            "phase=control_attempt channel=0xf1f00020 runlist=0 chid=32 token=0x00000020",
+            "phase=control_published slot=0 entry=0x0000200000605000 push_bytes=32 put=1 shader_dispatches=0",
+            "stopped phase=publication backing=retained submission=uncertain",
+        ):
+            with self.subTest(record=record):
+                self.stop("inconsistent_receipt", log + tag + " " + record, 189)
+        self.stop("incomplete_log", log + tag, 189)
 
     def test_userd_rejects_conflicting_token_diagnostic_through_eof(self):
         log = serial(188)
