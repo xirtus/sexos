@@ -70,6 +70,7 @@ moan = { path = "../apps/moan", default-features = false }
 polyamour = { path = "../apps/polyamour" }
 sex-gl = { path = "../crates/sex-gl" }
 sex-canvas = { path = "../crates/sex-canvas" }
+sex-codecs = { path = "../crates/sex-codecs", default-features = false, features = ["std"] }
 sex-js = { path = "../crates/sex-js" }
 sex-wasm = { path = "../crates/sex-wasm" }
 weft = { path = "../crates/weft" }
@@ -509,6 +510,18 @@ doc = false
 [[bin]]
 name = "fuzz_sexnet_pipeline"
 path = "fuzz_targets/fuzz_sexnet_pipeline.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_js_fastvm_esm"
+path = "fuzz_targets/fuzz_js_fastvm_esm.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_web_fetch_ws_fmp4"
+path = "fuzz_targets/fuzz_web_fetch_ws_fmp4.rs"
 test = false
 doc = false
 

@@ -1,0 +1,6 @@
+import { a, b as c } from './b.js';
+import * as ns from '@app/util.js';
+export { a as alpha } from './b.js';
+export * from 'pkg';
+export const val = 42;
+export default val;
