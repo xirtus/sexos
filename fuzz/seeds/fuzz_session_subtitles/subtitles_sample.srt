@@ -1,0 +1,12 @@
+1
+00:00:01,250 --> 00:00:03,500
+Hello, Splicy!
+Second line of dialogue.
+
+2
+00:00:03,000 --> 00:00:04,000
+Overlapping cue with very fast reading speed 1234567890!
+
+3
+01:02:03,004 --> 01:02:05,999
+Third cue after an hour.

@@ -1,0 +1,14 @@
+WEBVTT - Splicy Demo Track
+
+NOTE
+Ignored comment block
+
+STYLE
+::cue { color: white; }
+
+intro
+00:01.500 --> 00:04.000 align:start position:10%
+Welcome to <i>Splicy</i> subtitles.
+
+00:00:03.500 --> 00:00:06.250 line:80%
+Overlapping second cue.
