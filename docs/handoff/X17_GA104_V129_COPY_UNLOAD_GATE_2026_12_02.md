@@ -1,0 +1,9 @@
+# x17 v129 copy-to-GSP-unload gate
+
+Signed v129 (`cb4d19a1a8b1f807c11f4828eacd630cd042a09174dd34ca4e42580ecc5cb60b`) was accepted in slot B. The one-time NVIDIA boot completed both CE2 VRAM round trips (64 and 3968 bytes), both MSI vector-7 acknowledgements, and the same identified VAS and class-`0x82` retirement replies as v128. The preboot and postcopy RTX VT-d samples matched with zero drained faults and zero unit overflows.
+
+The opt-in `diagnostic-copy-gsp-unload` path stopped **before** RM device/client FREE, `DRIVER_EXIT`, FWSEC-SB, or booter_unload. RM reported all four heads sleeping and no active displays. However, read-only armed SOR words were `fc426088`, `7e11b38e`, `b40d23e0`, and `0c198de6`; their low-byte owner masks contain bits outside the verified four-head inventory. `HeadModes::armed_sors_observed` therefore returned `invalid GA104 armed SOR owner mask`. This pattern also appears in older x17 receipts (for example v104), so treating it as a transient or overriding the check is unjustified. [Nouveau's GV100 SOR state decoder](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/disp/gv100.c) reads the same armed bank and interprets the low byte as the head mask; that source does not establish why these GA104 readbacks are invalid after GSP initialization.
+
+The DMA pool and VRAM reservation stayed pinned. GSP unload, WPR2 teardown, FLR, requester invalidation, and same-boot PD 53 replacement remain unproven and disabled. A subsequent restart reached the normal v129 profile with a healthy files.update receipt. Next work is read-only source/hardware comparison of the SOR bank and display ownership, followed by a revised preflight only if an independent observation explains the invalid words. HDMI output awaits a powered monitor.
+
+Filtered GPU receipts and source-session hashes: `data/x17_v129_copy_unload/`. The complete Tether session remains local.
