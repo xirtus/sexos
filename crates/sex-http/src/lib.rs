@@ -9,8 +9,10 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 mod codec;
+pub mod conn_coalesce;
 pub mod h2;
 pub mod h2_h3_mux;
 pub mod h3;
+pub mod hpack_dynamic;
 pub use codec::*;
 pub use h2_h3_mux::*;
