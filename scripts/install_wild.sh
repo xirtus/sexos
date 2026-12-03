@@ -25,7 +25,9 @@
 #   WILD_WORK_DIR       external build checkout (default: ${TMPDIR:-/tmp}/sexos-wild-work)
 #   WILD_REPO           upstream git URL
 #   WILD_COMMIT         pinned commit SHA
-#   WILD_NEED_SOURCE=1  also check out the patched sources when the binary is cached
+#   WILD_NEED_SOURCE=1  also leave the patched checkout in WILD_WORK_DIR when the
+#                       linker itself is cached (the native SexOS build of wild
+#                       compiles libwild from it and takes its Cargo.lock)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -58,43 +60,38 @@ EOF
   chmod 0755 "$OUT/bin/ld.wild"
 }
 
-checkout_source() {
-  mkdir -p "$WORK"
-  if [[ ! -d "$WORK/.git" ]]; then
-    rm -rf "$WORK"
-    git init -q "$WORK"
-    git -C "$WORK" remote add origin "$WILD_REPO"
-  fi
-
-  if ! git -C "$WORK" cat-file -e "${WILD_COMMIT}^{commit}" 2>/dev/null; then
-    git -C "$WORK" fetch -q --depth=1 origin "$WILD_COMMIT"
-  fi
-  git -C "$WORK" checkout -q --force --detach "$WILD_COMMIT"
-  git -C "$WORK" reset -q --hard "$WILD_COMMIT"
-  git -C "$WORK" clean -fdq
-
-  for patch in "$PATCH_DIR"/*.patch; do
-    [[ -f "$patch" ]] || continue
-    echo "[wild] applying $(basename "$patch")"
-    git -C "$WORK" apply "$patch"
-  done
+cached() {
+  [[ -x "$OUT/bin/wild" ]] \
+    && [[ "$(cat "$OUT/source-pin" 2>/dev/null || true)" == "$EXPECTED_PIN" ]] \
+    && "$OUT/bin/wild" --version >/dev/null 2>&1
 }
-
-if [[ -x "$OUT/bin/wild" ]] \
-  && [[ "$(cat "$OUT/source-pin" 2>/dev/null || true)" == "$EXPECTED_PIN" ]] \
-  && "$OUT/bin/wild" --version >/dev/null 2>&1; then
+finish_cached() {
   write_wrappers
-  # Callers that build against the patched sources (selfbuild/build_wild_sexos.sh
-  # uses $WORK/libwild and $WORK/Cargo.lock) still need the checkout when the
-  # binary comes from a cache on a fresh runner.
-  if [[ "${WILD_NEED_SOURCE:-0}" == "1" ]]; then
-    checkout_source
-  fi
   echo "[wild] cached at $OUT/bin/ld.wild ($("$OUT/bin/wild" --version))"
   exit 0
+}
+if cached && [[ "${WILD_NEED_SOURCE:-0}" != 1 ]]; then finish_cached; fi
+
+mkdir -p "$WORK"
+if [[ ! -d "$WORK/.git" ]]; then
+  rm -rf "$WORK"
+  git init -q "$WORK"
+  git -C "$WORK" remote add origin "$WILD_REPO"
 fi
 
-checkout_source
+if ! git -C "$WORK" cat-file -e "${WILD_COMMIT}^{commit}" 2>/dev/null; then
+  git -C "$WORK" fetch -q --depth=1 origin "$WILD_COMMIT"
+fi
+git -C "$WORK" checkout -q --force --detach "$WILD_COMMIT"
+git -C "$WORK" reset -q --hard "$WILD_COMMIT"
+git -C "$WORK" clean -fdq
+
+for patch in "$PATCH_DIR"/*.patch; do
+  [[ -f "$patch" ]] || continue
+  echo "[wild] applying $(basename "$patch")"
+  git -C "$WORK" apply "$patch"
+done
+if cached; then finish_cached; fi
 
 Toolchain="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$ROOT/rust-toolchain.toml" | head -n1)"
 if [[ -n "$Toolchain" ]]; then
