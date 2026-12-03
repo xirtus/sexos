@@ -26,9 +26,11 @@ mod places;
 mod quicklook;
 mod rename;
 mod search;
+mod spotlight_recall;
 mod tag_index;
 mod thumbs;
 mod usage;
+mod vector_index;
 
 use alloc::format;
 use alloc::string::String;
