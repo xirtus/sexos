@@ -1077,7 +1077,7 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     if s.len() < prefix.len() {
         return None;
     }
-    if s[..prefix.len()].eq_ignore_ascii_case(prefix) {
+    if s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes()) {
         Some(&s[prefix.len()..])
     } else {
         None
@@ -1089,7 +1089,7 @@ fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
         return None;
     }
     let split = s.len() - suffix.len();
-    if s[split..].eq_ignore_ascii_case(suffix) {
+    if s.as_bytes()[split..].eq_ignore_ascii_case(suffix.as_bytes()) {
         Some(&s[..split])
     } else {
         None
@@ -1160,7 +1160,10 @@ fn split_top_level_keyword<'a>(s: &'a str, kw: &str) -> Vec<&'a str> {
             i += 1;
             continue;
         }
-        if depth == 0 && i + kw_len <= bytes.len() && s[i..i + kw_len].eq_ignore_ascii_case(kw) {
+        if depth == 0
+            && i + kw_len <= bytes.len()
+            && bytes[i..i + kw_len].eq_ignore_ascii_case(kw.as_bytes())
+        {
             let before_ok = i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b')';
             let after_ok = i + kw_len == bytes.len()
                 || bytes[i + kw_len].is_ascii_whitespace()

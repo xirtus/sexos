@@ -1014,9 +1014,19 @@ impl FoveationGrid {
 
         // Interpolate radii from full-screen (level = 0) down to configured radii (level = 1).
         let max_r = 1.0_f32;
-        let inner_r = max_r + (self.config.inner_radius.clamp(0.01, 1.0) - max_r) * level;
+        let raw_inner = if self.config.inner_radius.is_nan() {
+            0.25
+        } else {
+            self.config.inner_radius
+        };
+        let inner_r = max_r + (raw_inner.clamp(0.01, 1.0) - max_r) * level;
+        let raw_mid = if self.config.mid_radius.is_nan() {
+            0.42
+        } else {
+            self.config.mid_radius
+        };
         let mid_r = max_r
-            + (self.config.mid_radius.clamp(inner_r, 1.0) - max_r) * level;
+            + (raw_mid.clamp(inner_r, 1.0) - max_r) * level;
         let [cx, cy] = [
             clamp01(self.config.gaze_center[0]),
             clamp01(self.config.gaze_center[1]),

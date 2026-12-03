@@ -452,5 +452,17 @@ path = "fuzz_targets/fuzz_moan_spectral_reverb.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_js_regexp_promise"
+path = "fuzz_targets/fuzz_js_regexp_promise.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_css_container_xr"
+path = "fuzz_targets/fuzz_css_container_xr.rs"
+test = false
+doc = false
+
 
 
