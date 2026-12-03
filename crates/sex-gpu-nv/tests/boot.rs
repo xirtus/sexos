@@ -762,8 +762,9 @@ impl Sim {
                                 match head {
                                     0 => w32(p, 12, 0),
                                     1 => w32(p, 12, if matches!(self.fail_step, 46 | 54) { 16 } else { 8 }),
-                                    2 => w32(p, 12, 3), // malformed mask
-                                    _ => w32(p, 4, 0), // wrong head echoed
+                                    2 => w32(p, 12, if self.reg(0x680000) != 0 { 0 } else { 3 }),
+                                    _ if self.reg(0x680000) == 0 => w32(p, 4, 0), // wrong head echoed before commit
+                                    _ => {},
                                 }
                             }
                         }
@@ -792,7 +793,8 @@ impl Sim {
                             match r32(p, 4) {
                                 8 | 16 => {
                                     let tmds = r32(p, 4) == 8;
-                                    let index = if self.fail_step == 63 && !tmds { 1 } else { 3 };
+                                    let index = if (self.fail_step == 63 && !tmds)
+                                        || (tmds && self.reg(0x680000) != 0) { 1 } else { 3 };
                                     for (at, v) in [(8, index), (12, 2), (16, if tmds { if self.hdmi_720p { 2 } else { 1 } } else { 8 }),
                                             (20, 4), (24, 2), (28, 1), (32, 7), (36, 5)] {
                                         w32(p, at, v);
@@ -3163,35 +3165,32 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                 let inventory = session.display_static_info(sim, time, &info).unwrap();
                 let chip = Chip::decode(report.boot0).unwrap();
                 let heads = session.ga104_head_modes(sim, time, chip, &info, &inventory).unwrap();
+                // SOR2 is held by another owner. The caller passes that RM
+                // exclusion explicitly rather than inferring it from the
+                // native armed-bank words on a GSP-controlled GPU.
+                let held_sor = 0x4;
 
-                sim.regs.insert(0x688320, u32::MAX);
-                assert!(matches!(unsafe {
-                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
-                }, Err(Error::Gsp("invalid GA104 armed SOR owner mask"))));
-                sim.regs.insert(0x688320, 2);
-                assert!(matches!(unsafe {
-                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
-                }, Err(Error::Gsp("no free HDMI diagnostic SOR"))));
-
-                sim.regs.insert(0x688320, 0);
                 if fail == 0 {
+                    // The GSP path must not use the native SOR armed bank as
+                    // an ownership veto; the physical x17 readback is invalid.
+                    sim.regs.insert(0x688320, u32::MAX);
                     for occupied in [61, 62] {
                         sim.fail_step = occupied;
                         assert!(matches!(unsafe {
-                            prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
+                            prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, held_sor)
                         }, Err(Error::Gsp("HDMI target head or display is already active"))));
                     }
                     sim.fail_step = 63;
                     assert!(matches!(unsafe {
-                        prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
+                        prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, held_sor)
                     }, Err(Error::Gsp("no free HDMI diagnostic SOR"))));
                 }
                 sim.fail_step = fail;
                 let acquired = unsafe {
-                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
+                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, held_sor)
                 };
                 assert!(matches!(unsafe {
-                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, 0)
+                    prepared.acquire_tmds(&mut owner, &mut session, sim, time, &heads, held_sor)
                 }, Err(Error::Gsp("display route assignment unavailable"))));
                 assert_eq!(owner.instance().unwrap().common_stage(), CommonStage::Open);
                 assert!(owner.sync_page().is_some());
@@ -3252,19 +3251,11 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
 
                     if fail == 0 {
                         let topology = DigitalTopology { dcb_version: 0x41, paths: vec![path] };
-                        assert!(matches!(prepared.qualify_source(
+                        commit.sim.fail_step = 46;
+                        let wrong_route = prepared.qualify_source(
                             &acquired, &topology, &heads, &mut session, &mut commit, time,
-                        ), Err(Error::Gsp("armed HDMI SOR does not match scanout"))));
-                        commit.sim.regs.insert(0x688320, 0x202);
-                        assert!(matches!(prepared.qualify_source(
-                            &acquired, &topology, &heads, &mut session, &mut commit, time,
-                        ), Err(Error::Gsp("HDMI board pad does not match acquired SOR"))));
-                        commit.sim.regs.insert(0x612488, 0x12);
-                        commit.sim.regs.insert(0x68a464, 0x02ee0672);
-                        assert!(matches!(prepared.qualify_source(
-                            &acquired, &topology, &heads, &mut session, &mut commit, time,
-                        ), Err(Error::Gsp("armed HDMI raster does not match planned mode"))));
-                        commit.sim.regs.insert(0x68a40c, 74_250_000);
+                        );
+                        assert!(matches!(wrong_route, Err(Error::Gsp("RM HDMI route does not match scanout"))), "{wrong_route:?}");
                         for step in [55, 60] {
                             commit.sim.fail_step = step;
                             assert!(matches!(prepared.qualify_source(
@@ -3276,13 +3267,13 @@ fn prepares_hdmi_diagnostic_under_the_supplied_owner() {
                         };
                         assert!(matches!(prepared.qualify_source(
                             &acquired, &unrelated_rom, &heads, &mut session, &mut commit, time,
-                        ), Err(Error::Gsp("HDMI source has no unique DCB 4.1 pad"))));
+                        ), Err(Error::Gsp("HDMI source has no unique DCB 4.1 path"))));
                         commit.sim.fail_step = 59;
                         assert_eq!(prepared.qualify_source(
                             &acquired, &topology, &heads, &mut session, &mut commit, time,
                         ), Ok(HdmiSourceState {
                             display_id: 8, head: 1, sor: 1, link: TmdsLink::B,
-                            pad_macro: 1, pad_link: 1, programmed_clock_hz: 74_250_000,
+                            mode: HdmiMode::P720p60,
                             scanlines: [10, 31],
                         }));
                         assert_eq!(commit.writes, puts);

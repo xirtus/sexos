@@ -25,6 +25,10 @@ observed mode and vblank; advanced link features follow a working scanout.
 [Linux 7.4 DRM pull](https://lkml.rescloud.iu.edu/2610.2/14993.html)
 · [Nouveau R535 display source](https://github.com/torvalds/linux/blob/v7.4-rc4/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/disp.c).
 
+The [GSP SOR authority audit](X17_GA104_GSP_HDMI_SOR_AUTHORITY_2026_12_03.md)
+records why the native `0x688300` armed-bank readback is not a route gate
+for the GA104 R535 path, and the source-aligned offline correction.
+
 ## Source and receipt limits
 
 - Nouveau 6.13.8 with R535.113.01 uses `SYSTEM_GET_CONNECT_STATE` and

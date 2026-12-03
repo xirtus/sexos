@@ -198,16 +198,14 @@ pub struct PreparedHdmi {
     sync_extent: Range,
 }
 
-/// One source-side observation of a running GA104 HDMI path.
+/// RM route and advancing raster observed after a GA104 HDMI commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HdmiSourceState {
     pub display_id: u32,
     pub head: u8,
     pub sor: u8,
     pub link: TmdsLink,
-    pub pad_macro: u8,
-    pub pad_link: u8,
-    pub programmed_clock_hz: u32,
+    pub mode: HdmiMode,
     pub scanlines: [u32; 2],
 }
 
@@ -323,11 +321,11 @@ impl PreparedHdmi {
         Ok(())
     }
 
-    /// Correlate the prepared connector's DCB 4.1 pad with the armed SOR,
-    /// configured raster and advancing RM scanline. The caller supplies
-    /// current GA104 inventory and the original topology from this GPU.
-    /// These sequential source observations do not measure the line clock
-    /// or the sink's electrical lock.
+    /// Correlate the committed output with RM's active route and saved SOR
+    /// map, then require an advancing RM scanline. The GA102 GSP display
+    /// path does not use the native GV100 SOR armed-bank readback.
+    /// These sequential observations do not measure the line clock or the
+    /// sink's electrical lock; visible output is a separate physical gate.
     pub fn qualify_source(
         &self,
         acquired: &AcquiredHdmi,
@@ -348,41 +346,31 @@ impl PreparedHdmi {
             || !matches!(self.path.link_mask, 1 | 2)
             || (self.path.assignment_mask == 8 && self.path.link_mask == 2)
         {
-            return Err(Error::Gsp("HDMI source has no unique DCB 4.1 pad"));
+            return Err(Error::Gsp("HDMI source has no unique DCB 4.1 path"));
         }
         let sor = acquired.sor();
-        let armed = heads.armed_sors(m)?;
-        // Nouveau GA102 selects gv100_sor_state for the armed SOR bank.
-        let control = armed.control[usize::from(sor)];
-        if armed.present & (1 << sor) == 0
-            || control as u8 != 1 << self.head
-            || (control >> 8) & 0xf != self.link as u32
+        if heads.sor_inventory(m)? & (1 << sor) == 0 {
+            return Err(Error::Gsp("RM HDMI SOR is absent from hardware inventory"));
+        }
+        let routes = session.active_outputs(m, c, heads.present)?;
+        let route = routes[usize::from(self.head)]
+            .ok_or(Error::Gsp("RM HDMI route is not active on target head"))?;
+        if route.display != self.display_id
+            || route.resource.resource_type != 2
+            || route.resource.index != u32::from(sor)
+            || route.resource.dcb_index != u32::from(self.path.dcb_index)
+            || TmdsLink::hdmi(route.resource)? != self.link
         {
-            return Err(Error::Gsp("armed HDMI SOR does not match scanout"));
+            return Err(Error::Gsp("RM HDMI route does not match scanout"));
+        }
+        let saved = session.saved_sor_map(m, c)?;
+        if saved.panel_reserved & (1 << sor) != 0
+            || saved.entries[usize::from(sor)] != (self.display_id, 1)
+        {
+            return Err(Error::Gsp("RM HDMI SOR map does not match scanout"));
         }
 
-        // GA102 selects gm200_sor_route_get. The DCB 4.1 pad's register
-        // reports one-based SOR index in bits 3:0 and SOR sublink in bit 4.
-        let pad_macro = self.path.assignment_mask.trailing_zeros() as u8;
-        let pad_link = self.path.link_mask.trailing_zeros() as u8;
-        let pad = m.read(0x612308 + u32::from(pad_macro) * 0x100 + u32::from(pad_link) * 0x80);
-        let expected_pad = (u32::from(self.link == TmdsLink::B) << 4) | (u32::from(sor) + 1);
-        if pad == u32::MAX || pad & 0x1f != expected_pad {
-            return Err(Error::Gsp("HDMI board pad does not match acquired SOR"));
-        }
-
-        // GA102's gv100_head_state reads raster totals and nominal pixel
-        // frequency from the armed bank, not a physical clock counter.
         let timing = self.mode.timing();
-        let head_offset = u32::from(self.head) * 0x400;
-        let totals = m.read(0x68a064 + head_offset);
-        let programmed_clock_hz = m.read(0x68a00c + head_offset);
-        if totals != (u32::from(timing.vtotal) << 16 | u32::from(timing.htotal))
-            || programmed_clock_hz != timing.clock_khz * 1000
-        {
-            return Err(Error::Gsp("armed HDMI raster does not match planned mode"));
-        }
-
         let first = session.active_scanline(m, c, self.head, self.display_id)?;
         c.delay_us(100);
         let second = session.active_scanline(m, c, self.head, self.display_id)?;
@@ -404,9 +392,7 @@ impl PreparedHdmi {
             head: self.head,
             sor,
             link: self.link,
-            pad_macro,
-            pad_link,
-            programmed_clock_hz,
+            mode: self.mode,
             scanlines,
         })
     }
@@ -460,10 +446,14 @@ impl PreparedHdmi {
         if heads.present != self.present_heads || excluded & !0xf != 0 {
             return Err(Error::Gsp("invalid HDMI diagnostic SOR inventory"));
         }
-        let armed = heads.armed_sors(m)?;
+        // GA102's GSP display vtable has no native gv100_sor_state hook.
+        // Its 0x688300 words can be stale/uninterpretable even with no RM
+        // route. Use the verified hardware presence mask and RM's own active
+        // and saved SOR state when acquiring this external output.
+        let present_sors = heads.sor_inventory(m)?;
         // GET_ACTIVE with the client filter clear includes firmware routes.
         // First video enable has no prior stream to mute or replace.
-        let mut unavailable = excluded | (!armed.present & 0xf);
+        let mut unavailable = excluded | (!present_sors & 0xf);
         let outputs = session.active_outputs(m, c, heads.present)?;
         for (head, output) in outputs.iter().enumerate() {
             let Some(output) = output else { continue };
@@ -471,15 +461,10 @@ impl PreparedHdmi {
                 return Err(Error::Gsp("HDMI target head or display is already active"));
             }
             let resource = output.resource;
-            if resource.resource_type != 2 || resource.index >= 4 || armed.present & (1 << resource.index) == 0 {
+            if resource.resource_type != 2 || resource.index >= 4 || present_sors & (1 << resource.index) == 0 {
                 return Err(Error::Gsp("cannot exclude RM's active output resource"));
             }
             unavailable |= 1 << resource.index;
-        }
-        for (id, &control) in armed.control.iter().enumerate() {
-            if armed.present & (1 << id) != 0 && control as u8 != 0 {
-                unavailable |= 1 << id;
-            }
         }
         let saved = session.saved_sor_map(m, c)?;
         unavailable |= saved.panel_reserved;
