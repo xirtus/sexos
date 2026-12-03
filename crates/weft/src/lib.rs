@@ -20,6 +20,8 @@ pub mod a11y;
 mod build;
 #[forbid(unsafe_code)]
 pub mod coach;
+#[forbid(unsafe_code)]
+pub mod command_bar;
 pub mod dnd;
 mod draw;
 pub mod edit;
@@ -44,6 +46,10 @@ pub mod virtual_list;
 pub mod widget;
 
 pub use coach::{Coach, CoachControls, CoachStep};
+pub use command_bar::{
+    CommandBar, CommandBarCategory, CommandBarEntry, CommandBarLayout, CommandBarOutcome,
+    CommandBarPayload, CommandBarRow,
+};
 pub use dnd::{
     DragOutcome, DragPayload, DragSession, DragState, DropTarget, QuickOpen, QuickOpenAction,
     QuickOpenItem, QuickOpenKind, QuickOpenMatch, DRAG_THRESHOLD_PX,
