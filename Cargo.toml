@@ -256,6 +256,7 @@ members = [
     "crates/tether-proto",
     "tools/tether-bridge",
     "apps/tether",
+    "crates/gemini-client",
 ]
 [workspace.package]
 license = "GPL-3.0-only"

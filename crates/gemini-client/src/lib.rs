@@ -4,6 +4,9 @@ extern crate alloc;
 use alloc::vec::Vec;
 use alloc::string::String;
 
+pub mod kv_cache_flash;
+pub mod local_transformer;
+
 pub struct GeminiClient;
 
 impl GeminiClient {

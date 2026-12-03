@@ -3249,6 +3249,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gemini-client"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.1",
+ "libm",
+ "serde",
+ "spin",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
