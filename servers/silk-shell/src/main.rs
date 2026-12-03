@@ -66,6 +66,7 @@ mod hot_corners;
 mod hot_corners_glue;
 mod program_notify;
 mod startup;
+mod boot_policy;
 mod boot_windows;
 mod shortcuts;
 mod shortcuts_glue;
