@@ -28,11 +28,20 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 pub mod path_fast;
+pub mod svg_raster;
+pub mod text_canvas;
 
 pub use path_fast::{
     fill_path, fill_polygons, flatten_cubic, flatten_quadratic, Affine2D, Canvas2DFast, FastPath,
     FillMode, GradientLut, GradientStopFast, LinearGradientFast, PaintSource, PathVerb, Point2D,
     RadialGradientFast, Spread, TransformStack, DEFAULT_FLATNESS_TOLERANCE, DEFAULT_LUT_SIZE,
+};
+pub use svg_raster::{
+    arc_to_cubics, parse_svg_path_d, rasterize_svg_path, rasterize_svg_path_into, SvgPathError,
+};
+pub use text_canvas::{
+    blit_coverage_glyph, compute_text_anchor, compute_text_anchor_with_direction, fill_text,
+    measure_text, GlyphCoverage, TextAlign, TextAnchor, TextBaseline, TextDirection, TextMetrics,
 };
 
 pub use tiny_skia;

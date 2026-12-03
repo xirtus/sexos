@@ -941,7 +941,7 @@ struct Edge {
 /// Composites premultiplied `src` scaled by `cov` (`0..=255`) over
 /// premultiplied `dst` (both SexOS `0xAARRGGBB`).
 #[inline]
-fn blend_premul_over(dst: u32, src: u32, cov: u32) -> u32 {
+pub(crate) fn blend_premul_over(dst: u32, src: u32, cov: u32) -> u32 {
     if cov == 0 || src == 0 {
         return dst;
     }
@@ -1208,8 +1208,23 @@ impl<'a> Canvas2DFast<'a> {
     }
 
     #[inline]
+    pub fn tolerance(&self) -> f32 {
+        self.tolerance
+    }
+
+    #[inline]
     pub fn set_tolerance(&mut self, tolerance: f32) {
         self.tolerance = tolerance.max(1.0e-3);
+    }
+
+    #[inline]
+    pub fn pixels(&self) -> &[u32] {
+        &self.buf[..self.width * self.height]
+    }
+
+    #[inline]
+    pub fn pixels_mut(&mut self) -> &mut [u32] {
+        &mut self.buf[..self.width * self.height]
     }
 
     #[inline]
