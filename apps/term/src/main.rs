@@ -40,6 +40,7 @@ use sex_vt::render::{cell_for_height, Cache, Faces, Family, Glide, Painter};
 use sex_vt::{Parser, Screen};
 mod shell_host;
 use spindle_panes::{Divider, PaneId, Rect, Split, Tabs, Toward};
+use spindle_shell::editor::{self, KillRing, UndoStack};
 use spindle_shell::ergonomics::SHELL_EXTRA_CMDS;
 use spindle_shell::history::{self, Filter, Hit, History};
 use spindle_shell::shell_ui;
@@ -189,7 +190,7 @@ mod whorl_table;
 struct ShellWait { capture: bool, output: Vec<u8>, line: String }
 
 /// Commands of the terminal itself, before the shell: they draw on its screen or close it.
-const OWN: &[&[u8]] = &[b"theme", b"help", b"clear", b"history", b"colors", b"vtcheck", b"snapshot", b"exit", b"write", b"cat", b"attach"];
+const OWN: &[&[u8]] = &[b"theme", b"help", b"clear", b"history", b"colors", b"vtcheck", b"snapshot", b"exit", b"write", b"cat", b"attach", b"z"];
 
 /// A way of reading the scrollback that takes the keys for a while.
 enum Mode {
@@ -238,6 +239,10 @@ struct Pane {
     recall_prefix: Vec<u8>,
     complete_menu: Option<CompletionDrawer>,
     rev_search: Option<RevSearchDrawer>,
+    kill_ring: KillRing,
+    undo_stack: UndoStack,
+    /// Consecutive kill direction for kill-ring coalescing: 0 none, 1 forward, 2 backward.
+    last_kill: u8,
     tui: Option<ActiveTui>,
     last_cmd_ms: Option<u64>,
     last_exit: i32,
@@ -285,7 +290,7 @@ impl Pane {
         Pane {
             screen: Screen::new(cols, rows), parser: Parser::new(), painter, width, height, buf: vec![0; width * height], cell_h, closed: false,
             cwd: Vec::new(), line: Vec::new(), at: 0, history: recent_history(), recall: None, recall_prefix: Vec::new(),
-            complete_menu: None, rev_search: None, tui: None, last_cmd_ms: None, last_exit: 0, session: new_session(), running: None, whorl: None,
+            complete_menu: None, rev_search: None, kill_ring: KillRing::new(), undo_stack: UndoStack::new(), last_kill: 0, tui: None, last_cmd_ms: None, last_exit: 0, session: new_session(), running: None, whorl: None,
             job: None, drag: None, focused_drawn: false, osc_title: None, osc_cwd: None, progress: None, mode: Mode::Normal, prompt_at: (0, 0), slot: 0, engine: spindle_shell::Engine::new(), shell_wait: None, last_click: (0, usize::MAX, usize::MAX), after_cr: false, glide: Glide::default(),
         }
     }
@@ -601,6 +606,12 @@ impl Pane {
             shell_ui::format_completion_menu(&menu.hits, menu.selected, cols, rows_left.min(8), true).0
         } else if let Some(rs) = &self.rev_search {
             history::format_search(&rs.query, rs.filter, &rs.matches, history_store(), rs.selected, cols, rows_left.min(10), civil_ms(), true).0
+        } else if let Ok(text) = core::str::from_utf8(&self.line) {
+            if let Some(diag) = editor::check_syntax(text) {
+                editor::format_syntax_preview(&diag, text, cols, true).0
+            } else {
+                String::new()
+            }
         } else {
             String::new()
         };
@@ -627,6 +638,9 @@ impl Pane {
         self.recall_prefix.clear();
         self.complete_menu = None;
         self.rev_search = None;
+        self.undo_stack.clear();
+        self.kill_ring.break_yank();
+        self.last_kill = 0;
         self.say("\x1b]133;A\x07");
         self.say_prompt_header();
         let p = self.prompt();
@@ -791,13 +805,41 @@ impl Pane {
             b"pwd" => { let p = format!("/{}\n", core::str::from_utf8(&self.cwd).unwrap_or("?")); self.say(&p); }
             b"echo" => { let t = args.join(&b' '); self.out(&t); self.say("\n"); }
             b"history" if args.first() == Some(&&b"stats"[..]) => {
-                let h = history_store();
-                let mut out = format!("\x1b[1m{} commands\x1b[0m in history (spindle.history)\n", h.len());
-                for s in h.stats(10) {
-                    let fail = if s.failed > 0 { format!("  \x1b[38;2;244;63;94m{} failed\x1b[0m", s.failed) } else { String::new() };
-                    out.push_str(&format!("{:6}  {}{}\n", s.runs, s.command, fail));
-                }
+                let out = history::format_stats(history_store(), 10, true);
                 self.say(&out);
+            }
+            b"z" => {
+                let h = history_store();
+                let now = civil_ms();
+                if args.is_empty() {
+                    self.cwd.clear();
+                } else if matches!(args.first().copied(), Some(b"-l" | b"--list")) {
+                    let dirs = h.frecency_dirs(now);
+                    if dirs.is_empty() {
+                        self.say("z: no folders in history yet\n");
+                    } else {
+                        let mut out = String::new();
+                        for d in dirs.iter().take(15) {
+                            out.push_str(&format!("{:6}  \x1b[38;2;100;116;139m({}×)\x1b[0m  /{}\n", d.score, d.visits, d.path));
+                        }
+                        self.say(&out);
+                    }
+                } else {
+                    let terms: Vec<&str> = args.iter().filter_map(|a| core::str::from_utf8(a).ok()).collect();
+                    let cur = core::str::from_utf8(&self.cwd).unwrap_or("");
+                    let mut jumped = false;
+                    for cand in h.jump_candidates(&terms, cur, now) {
+                        if files::stat(window, cand.path.as_bytes()).is_ok_and(|st| st.dir) {
+                            self.cwd = cand.path.into_bytes();
+                            jumped = true;
+                            break;
+                        }
+                    }
+                    if !jumped {
+                        self.say("z: no matching folder in history\n");
+                        self.last_exit = 1;
+                    }
+                }
             }
             b"history" => {
                 let h = history_store();
@@ -1304,6 +1346,9 @@ impl Pane {
     fn redraw_line_clean(&mut self) {
         self.complete_menu = None;
         self.rev_search = None;
+        self.undo_stack.clear();
+        self.kill_ring.break_yank();
+        self.last_kill = 0;
         let p = self.prompt();
         let line = self.coloured_line();
         let (abs, col) = self.prompt_at;
@@ -1443,14 +1488,33 @@ impl Pane {
             }
         }
 
+        // Alt+Y (`yank-pop`): cycle older kill-ring entries after Ctrl+Y.
+        if alt && key.code == 0x15 {
+            if let Ok(mut s) = String::from_utf8(self.line.clone()) {
+                let mut cur = self.at;
+                if self.kill_ring.yank_pop(&mut s, &mut cur) {
+                    self.record_undo();
+                    self.line = s.into_bytes();
+                    self.at = cur;
+                    self.recall = None;
+                    self.last_kill = 0;
+                    self.redraw_line();
+                }
+            }
+            return;
+        }
         // Alt+Right / Alt+F (`forward-word` + word-wise autosuggestion accept).
         if alt && (sex_app::nav(key) == Some(Nav::Right) || key.code == 0x21) {
+            self.kill_ring.break_yank();
+            self.last_kill = 0;
             self.accept_word_or_move();
             self.redraw_line();
             return;
         }
         // Alt+Left / Alt+B (`backward-word`).
         if alt && (sex_app::nav(key) == Some(Nav::Left) || key.code == 0x30) {
+            self.kill_ring.break_yank();
+            self.last_kill = 0;
             self.at = prev_word_boundary(&self.line, self.at);
             self.redraw_line();
             return;
@@ -1460,6 +1524,15 @@ impl Pane {
         let text_ch = if control || alt { None } else { sex_app::text(key) };
         match (control, key.code, nav, text_ch) {
             (_, 0x1C, ..) => {
+                // Expand abbreviation at end-of-line on Enter before executing.
+                if self.at == self.line.len() {
+                    if let Ok(s) = core::str::from_utf8(&self.line) {
+                        if let Some((expanded, new_at)) = self.engine.expand_abbr_at_cursor(s, self.at) {
+                            self.line = expanded.into_bytes();
+                            self.at = new_at;
+                        }
+                    }
+                }
                 self.redraw_line_clean();
                 let line = core::mem::take(&mut self.line);
                 self.say("\r\n\x1b]133;C\x07");
@@ -1485,6 +1558,8 @@ impl Pane {
             (true, 0x20, ..) if self.line.is_empty() => { sex_pdx::serial_record!("[term.pane.closed] how=ctrl-d"); self.closed = true; return; }
             // Ctrl+R: fuzzy reverse history search TUI.
             (true, 0x13, ..) => {
+                self.kill_ring.break_yank();
+                self.last_kill = 0;
                 let query = String::from_utf8_lossy(&self.line).into_owned();
                 let matches = self.search_history(&query, Filter::All);
                 self.rev_search = Some(RevSearchDrawer {
@@ -1499,43 +1574,114 @@ impl Pane {
                 return;
             }
             // Ctrl+F: accept next word of ghost autosuggestion, else forward one char.
-            (true, 0x21, ..) => self.accept_word_or_move(),
+            (true, 0x21, ..) => { self.kill_ring.break_yank(); self.last_kill = 0; self.accept_word_or_move(); }
             // Ctrl+B: backward one char.
-            (true, 0x30, ..) => self.at = prev_char_boundary(&self.line, self.at),
+            (true, 0x30, ..) => { self.kill_ring.break_yank(); self.last_kill = 0; self.at = prev_char_boundary(&self.line, self.at); }
             // Ctrl+A / Home.
-            (true, 0x1E, ..) | (_, _, Some(Nav::Home), _) => self.at = 0,
+            (true, 0x1E, ..) | (_, _, Some(Nav::Home), _) => { self.kill_ring.break_yank(); self.last_kill = 0; self.at = 0; }
             // Ctrl+E: accept full ghost at EOL, else move to EOL.
             (true, 0x12, ..) => {
+                self.kill_ring.break_yank();
+                self.last_kill = 0;
                 if self.at == self.line.len() {
                     if let Some(g) = self.current_ghost() {
+                        self.record_undo();
                         self.line.extend_from_slice(g.as_bytes());
                     }
                 }
                 self.at = self.line.len();
             }
-            (_, _, Some(Nav::End), _) => self.at = self.line.len(),
-            (true, 0x16, ..) => { self.line.drain(..self.at); self.at = 0; self.recall = None; }
-            (true, 0x25, ..) => { self.line.truncate(self.at); self.recall = None; }
-            // Ctrl+W: backward kill word.
+            (_, _, Some(Nav::End), _) => { self.kill_ring.break_yank(); self.last_kill = 0; self.at = self.line.len(); }
+            // Ctrl+U: kill to start of line (into kill ring).
+            (true, 0x16, ..) => {
+                if self.at > 0 {
+                    self.record_undo();
+                    let killed: Vec<u8> = self.line.drain(..self.at).collect();
+                    self.kill_ring.push_prepend(&String::from_utf8_lossy(&killed), self.last_kill == 2);
+                    self.at = 0;
+                    self.recall = None;
+                    self.last_kill = 2;
+                }
+            }
+            // Ctrl+K: kill to end of line (into kill ring).
+            (true, 0x25, ..) => {
+                if self.at < self.line.len() {
+                    self.record_undo();
+                    let killed: Vec<u8> = self.line.drain(self.at..).collect();
+                    self.kill_ring.push(&String::from_utf8_lossy(&killed), self.last_kill == 1);
+                    self.recall = None;
+                    self.last_kill = 1;
+                }
+            }
+            // Ctrl+W: backward kill word (into kill ring).
             (true, 0x11, ..) => {
                 let start = prev_word_boundary(&self.line, self.at);
-                self.line.drain(start..self.at);
-                self.at = start;
-                self.recall = None;
+                if start < self.at {
+                    self.record_undo();
+                    let killed: Vec<u8> = self.line.drain(start..self.at).collect();
+                    self.kill_ring.push_prepend(&String::from_utf8_lossy(&killed), self.last_kill == 2);
+                    self.at = start;
+                    self.recall = None;
+                    self.last_kill = 2;
+                }
+            }
+            // Ctrl+Y: yank from kill ring.
+            (true, 0x15, ..) => {
+                if let Ok(mut s) = String::from_utf8(self.line.clone()) {
+                    let mut cur = self.at;
+                    if self.kill_ring.yank(&mut s, &mut cur) {
+                        self.record_undo();
+                        self.line = s.into_bytes();
+                        self.at = cur;
+                        self.recall = None;
+                        self.last_kill = 0;
+                    }
+                }
+            }
+            // Ctrl+Z or Ctrl+_: undo last line edit.
+            (true, 0x2C, ..) | (true, 0x0C, ..) if key.code == 0x2C || key.shift => {
+                let cur_line = String::from_utf8_lossy(&self.line).into_owned();
+                if let Some((prev_line, prev_at)) = self.undo_stack.undo(&cur_line, self.at) {
+                    self.line = prev_line.into_bytes();
+                    self.at = prev_at.min(self.line.len());
+                    self.recall = None;
+                    self.kill_ring.break_yank();
+                    self.last_kill = 0;
+                }
+            }
+            // Ctrl+T: transpose characters.
+            (true, 0x14, ..) => {
+                if let Ok(mut s) = String::from_utf8(self.line.clone()) {
+                    let mut cur = self.at;
+                    if editor::transpose_chars(&mut s, &mut cur) {
+                        self.record_undo();
+                        self.line = s.into_bytes();
+                        self.at = cur;
+                        self.recall = None;
+                        self.kill_ring.break_yank();
+                        self.last_kill = 0;
+                    }
+                }
             }
             (_, 0x0E, ..) => {
                 if self.at > 0 {
+                    self.record_undo();
                     let prev = prev_char_boundary(&self.line, self.at);
                     self.line.drain(prev..self.at);
                     self.at = prev;
                     self.recall = None;
+                    self.kill_ring.break_yank();
+                    self.last_kill = 0;
                 }
             }
-            (_, 0x0F, ..) => self.complete(window),
-            (_, _, Some(Nav::Left), _) => self.at = prev_char_boundary(&self.line, self.at),
+            (_, 0x0F, ..) => { self.kill_ring.break_yank(); self.last_kill = 0; self.complete(window); }
+            (_, _, Some(Nav::Left), _) => { self.kill_ring.break_yank(); self.last_kill = 0; self.at = prev_char_boundary(&self.line, self.at); }
             (_, _, Some(Nav::Right), _) => {
+                self.kill_ring.break_yank();
+                self.last_kill = 0;
                 if self.at == self.line.len() {
                     if let Some(g) = self.current_ghost() {
+                        self.record_undo();
                         self.line.extend_from_slice(g.as_bytes());
                         self.at = self.line.len();
                     }
@@ -1545,12 +1691,17 @@ impl Pane {
             }
             (_, _, Some(Nav::Delete), _) => {
                 if self.at < self.line.len() {
+                    self.record_undo();
                     let next = next_char_boundary(&self.line, self.at);
                     self.line.drain(self.at..next);
                     self.recall = None;
+                    self.kill_ring.break_yank();
+                    self.last_kill = 0;
                 }
             }
             (_, _, Some(dir @ (Nav::Up | Nav::Down)), _) => {
+                self.kill_ring.break_yank();
+                self.last_kill = 0;
                 if self.history.is_empty() { return; }
                 let up = dir == Nav::Up;
                 if self.recall.is_none() && up {
@@ -1570,6 +1721,17 @@ impl Pane {
                 }
             }
             (false, _, None, Some(c)) => {
+                self.record_undo();
+                self.kill_ring.break_yank();
+                self.last_kill = 0;
+                if c == ' ' {
+                    if let Ok(s) = core::str::from_utf8(&self.line) {
+                        if let Some((expanded, new_at)) = self.engine.expand_abbr_at_cursor(s, self.at) {
+                            self.line = expanded.into_bytes();
+                            self.at = new_at;
+                        }
+                    }
+                }
                 let mut utf8 = [0u8; 4];
                 let bytes = c.encode_utf8(&mut utf8).as_bytes();
                 for (i, &b) in bytes.iter().enumerate() {
@@ -1581,6 +1743,11 @@ impl Pane {
             _ => return,
         }
         self.redraw_line();
+    }
+
+    fn record_undo(&mut self) {
+        let s = String::from_utf8_lossy(&self.line);
+        self.undo_stack.record(&s, self.at);
     }
 
     fn accept_word_or_move(&mut self) {
