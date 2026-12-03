@@ -1,0 +1,303 @@
+{
+  "schema_version": "1.0.0",
+  "image_name": "sexos-1.0.0-rc1-uefi-live.img",
+  "release_version": "1.0.0-rc1",
+  "deterministic": true,
+  "reproducible_policy": {
+    "uuid_derivation": "UUIDv5(SEXOS_ISO_UUID_NAMESPACE, deterministic-label)",
+    "timestamps": "omitted-for-bit-reproducibility",
+    "checksum_algorithm": "SHA-256"
+  },
+  "canonical_ui_lifecycle": {
+    "install_verb": "graft",
+    "remove_verb": "prune",
+    "upgrade_verb": "hotswap",
+    "power_cycle_verb": "Reboot",
+    "summary": "Boot Live USB to test SexOS, graft to disk for A/B hotswap slots, prune unwanted packages via Collar-scoped rights, and Reboot cleanly."
+  },
+  "gpt": {
+    "scheme": "GPT",
+    "disk_guid": "a43a58c3-3e6d-545b-8158-7e0b2b3c2312",
+    "sector_size_bytes": 512,
+    "alignment_mib": 1,
+    "alignment_sectors": 2048,
+    "first_usable_lba": 2048,
+    "last_usable_lba": 27789311,
+    "backup_gpt_lba": 27791359,
+    "total_sectors": 27791360,
+    "total_bytes": 14229176320,
+    "total_mib": 13570,
+    "partitions": [
+      {
+        "index": 1,
+        "label": "SEXOS-ESP",
+        "role": "uefi-system-partition",
+        "type_guid": "c12a7328-f81f-11d2-ba4b-00a0c93ec93b",
+        "filesystem": "FAT32",
+        "size_mib": 256,
+        "bootable": true,
+        "read_only": false,
+        "verified": true,
+        "ephemeral": false,
+        "expandable": false,
+        "slot": null,
+        "encryption": null,
+        "flags": [
+          "esp",
+          "bootable"
+        ],
+        "description": "FAT32 UEFI System Partition hosting Limine loader, menu, and trust anchor.",
+        "uuid": "b7899079-b164-5968-9e87-203579bd43c7",
+        "size_bytes": 268435456,
+        "start_lba": 2048,
+        "end_lba": 526335,
+        "sector_count": 524288
+      },
+      {
+        "index": 2,
+        "label": "SEXOS-SLOT-A",
+        "role": "hotswap-primary-root",
+        "type_guid": "9b91c936-d5fc-4508-a51f-2a5f03d9db88",
+        "filesystem": "sexfs-ro",
+        "size_mib": 4096,
+        "bootable": false,
+        "read_only": true,
+        "verified": true,
+        "ephemeral": false,
+        "expandable": false,
+        "slot": "A",
+        "encryption": null,
+        "flags": [
+          "read-only",
+          "verified",
+          "hotswap-slot-a"
+        ],
+        "description": "A/B hotswap primary root image (4 GiB read-only verified).",
+        "uuid": "772518e8-0d29-534d-9c25-f3eb3c7670ae",
+        "size_bytes": 4294967296,
+        "start_lba": 526336,
+        "end_lba": 8914943,
+        "sector_count": 8388608
+      },
+      {
+        "index": 3,
+        "label": "SEXOS-SLOT-B",
+        "role": "hotswap-standby-root",
+        "type_guid": "9b91c936-d5fc-4508-a51f-2a5f03d9db88",
+        "filesystem": "sexfs-ro",
+        "size_mib": 4096,
+        "bootable": false,
+        "read_only": true,
+        "verified": true,
+        "ephemeral": false,
+        "expandable": false,
+        "slot": "B",
+        "encryption": null,
+        "flags": [
+          "read-only",
+          "verified",
+          "hotswap-slot-b",
+          "rollback"
+        ],
+        "description": "A/B hotswap standby and rollback root image (4 GiB parity with Slot A).",
+        "uuid": "099ee5cb-b40c-540d-9720-ac49e2cb898b",
+        "size_bytes": 4294967296,
+        "start_lba": 8914944,
+        "end_lba": 17303551,
+        "sector_count": 8388608
+      },
+      {
+        "index": 4,
+        "label": "SEXOS-LIVE-OVERLAY",
+        "role": "live-ephemeral-overlay",
+        "type_guid": "c4de67a4-ed02-466c-9ad5-3f38c3c476d6",
+        "filesystem": "sexfs-overlay",
+        "size_mib": 1024,
+        "bootable": false,
+        "read_only": false,
+        "verified": false,
+        "ephemeral": true,
+        "expandable": false,
+        "slot": null,
+        "encryption": null,
+        "flags": [
+          "ephemeral",
+          "live-overlay"
+        ],
+        "description": "Ephemeral 1 GiB try-before-install overlay for live USB sessions.",
+        "uuid": "f365a7e6-eef4-5f93-af58-6b1beb37be3d",
+        "size_bytes": 1073741824,
+        "start_lba": 17303552,
+        "end_lba": 19400703,
+        "sector_count": 2097152
+      },
+      {
+        "index": 5,
+        "label": "SEXOS-VAULT",
+        "role": "fde-user-data",
+        "type_guid": "c4de67a4-ed02-466c-9ad5-3f38c3c476d6",
+        "filesystem": "sexvault-fde",
+        "size_mib": 4096,
+        "bootable": false,
+        "read_only": false,
+        "verified": false,
+        "ephemeral": false,
+        "expandable": true,
+        "slot": null,
+        "encryption": {
+          "scheme": "FDE",
+          "kdf": "Argon2id",
+          "cipher": "XChaCha20-Poly1305"
+        },
+        "flags": [
+          "fde",
+          "argon2id",
+          "expandable"
+        ],
+        "description": "FDE Argon2id user data partition; expands to fill target disk on graft.",
+        "uuid": "67709cec-8fbe-53ae-a01d-bd5709b9cae3",
+        "size_bytes": 4294967296,
+        "start_lba": 19400704,
+        "end_lba": 27789311,
+        "sector_count": 8388608
+      }
+    ]
+  },
+  "uefi_boot_menu": {
+    "bootloader": "Limine UEFI",
+    "menu_path": "/EFI/BOOT/LIMINE.CFG",
+    "loader_path": "/EFI/SEXOS/BOOTX64.EFI",
+    "fallback_loader_path": "/EFI/BOOT/BOOTX64.EFI",
+    "menu_marker": "# SexOS boot menu",
+    "timeout_seconds": 5,
+    "entries": [
+      {
+        "id": "live-try",
+        "title": "SexOS 1.0 Live (Try Before Install)",
+        "protocol": "limine",
+        "target_partition": "SEXOS-SLOT-A",
+        "target_uuid": "772518e8-0d29-534d-9c25-f3eb3c7670ae",
+        "overlay_partition": "SEXOS-LIVE-OVERLAY",
+        "overlay_uuid": "f365a7e6-eef4-5f93-af58-6b1beb37be3d",
+        "kernel_path": "guid://772518e8-0d29-534d-9c25-f3eb3c7670ae/sexos-kernel",
+        "cmdline": "mode=live slot=A overlay=ephemeral",
+        "default": true,
+        "description": "Boot verified Slot A with ephemeral 1 GiB overlay; no disk writes until you graft."
+      },
+      {
+        "id": "install-to-disk",
+        "title": "SexOS 1.0 Install to Disk",
+        "protocol": "limine",
+        "target_partition": "SEXOS-SLOT-A",
+        "target_uuid": "772518e8-0d29-534d-9c25-f3eb3c7670ae",
+        "overlay_partition": "SEXOS-LIVE-OVERLAY",
+        "overlay_uuid": "f365a7e6-eef4-5f93-af58-6b1beb37be3d",
+        "kernel_path": "guid://772518e8-0d29-534d-9c25-f3eb3c7670ae/sexos-kernel",
+        "cmdline": "mode=graft slot=A overlay=ephemeral",
+        "default": false,
+        "description": "Launch the SexOS disk graft workflow to partition, copy A/B slots, and expand SEXOS-VAULT."
+      },
+      {
+        "id": "hotswap-slot-a",
+        "title": "SexOS 1.0 Hotswap Slot A",
+        "protocol": "limine",
+        "target_partition": "SEXOS-SLOT-A",
+        "target_uuid": "772518e8-0d29-534d-9c25-f3eb3c7670ae",
+        "overlay_partition": null,
+        "overlay_uuid": null,
+        "kernel_path": "guid://772518e8-0d29-534d-9c25-f3eb3c7670ae/sexos-kernel",
+        "cmdline": "mode=installed slot=A hotswap=primary",
+        "default": false,
+        "description": "Boot primary read-only verified A/B hotswap Slot A."
+      },
+      {
+        "id": "hotswap-slot-b",
+        "title": "SexOS 1.0 Hotswap Slot B (Rollback)",
+        "protocol": "limine",
+        "target_partition": "SEXOS-SLOT-B",
+        "target_uuid": "099ee5cb-b40c-540d-9720-ac49e2cb898b",
+        "overlay_partition": null,
+        "overlay_uuid": null,
+        "kernel_path": "guid://099ee5cb-b40c-540d-9720-ac49e2cb898b/sexos-kernel",
+        "cmdline": "mode=installed slot=B hotswap=rollback",
+        "default": false,
+        "description": "Boot standby A/B hotswap Slot B for instant rollback after Reboot."
+      },
+      {
+        "id": "safe-recovery",
+        "title": "SexOS 1.0 Safe Recovery",
+        "protocol": "limine",
+        "target_partition": "SEXOS-SLOT-A",
+        "target_uuid": "772518e8-0d29-534d-9c25-f3eb3c7670ae",
+        "overlay_partition": null,
+        "overlay_uuid": null,
+        "kernel_path": "guid://772518e8-0d29-534d-9c25-f3eb3c7670ae/sexos-kernel",
+        "cmdline": "mode=recovery safe iommu=off",
+        "default": false,
+        "description": "Conservative hardware recovery entry (safe start, IOMMU off) to repair, prune, or Reboot."
+      }
+    ]
+  },
+  "boot_assets": [
+    {
+      "path": "BOOTX64.EFI",
+      "role": "uefi-x86_64-loader",
+      "esp_target": "/EFI/BOOT/BOOTX64.EFI",
+      "size_bytes": 237568,
+      "sha256": "e9071610898f6a40be55e0aa60226b2a31ba763daf494ab29affc0ceae17bb54"
+    },
+    {
+      "path": "BOOTAA64.EFI",
+      "role": "uefi-aarch64-loader",
+      "esp_target": "/EFI/BOOT/BOOTAA64.EFI",
+      "size_bytes": 217088,
+      "sha256": "fa587f35d0f2333cba30c99a2c5c9788f6c4d374de609322f990b8fb99d51456"
+    },
+    {
+      "path": "limine.cfg",
+      "role": "limine-boot-config-template",
+      "esp_target": "/EFI/BOOT/LIMINE.CFG",
+      "size_bytes": 10085,
+      "sha256": "061393c3a672cae86995b4e5b13ccd7fbdd3015841d5985a7ec48a8d22abf5eb"
+    },
+    {
+      "path": "limine-bios.sys",
+      "role": "limine-fallback-stage",
+      "esp_target": "/EFI/SEXOS/LIMINE-BIOS.SYS",
+      "size_bytes": 204772,
+      "sha256": "66f02e013fe044f3a954cb72474c29796f6541d990019c23269068100044f556"
+    },
+    {
+      "path": "keys/release.pub",
+      "role": "ed25519-trust-anchor",
+      "esp_target": "/EFI/SEXOS/RELEASE.PUB",
+      "size_bytes": 102,
+      "sha256": "49b4a336ffbd1ffbb3415db60472d20411e209195d8ae14c5b04cbda5f5df1b0"
+    },
+    {
+      "path": "sexos_build_spec.toml",
+      "role": "build-specification",
+      "esp_target": "/EFI/SEXOS/BUILD_SPEC.TOML",
+      "size_bytes": 37396,
+      "sha256": "9e0afff43dcad044e7db75105479967c22b84601c711b310a7dbfdb9937fd3ae"
+    },
+    {
+      "path": "sexos_contract.toml",
+      "role": "runtime-contract",
+      "esp_target": "/EFI/SEXOS/CONTRACT.TOML",
+      "size_bytes": 26884,
+      "sha256": "093f260760273d6f40a0bab6330ea7f9d95f744a4d8a7464fb92241e10740df4"
+    }
+  ],
+  "signature": {
+    "algorithm": "Ed25519",
+    "trust_anchor_path": "keys/release.pub",
+    "public_key_hex": "5cb46e5ceac5cd1e85ccea2c2f740c3709da3b500e241959353525f51a3bd13d",
+    "public_key_sha256": "e16c04ed5cb8943e2f6ac444524c29c58759d304b694ebc6ce4c928f5529c5fd",
+    "signed_payload_field": "manifest_sha256",
+    "signature_format": "ed25519-detached-hex-128",
+    "detached_signature_path": "docs/perf/LIVE_ISO_MANIFEST.json.sig",
+    "release_signing_status": "offline-release-key-required"
+  },
+  "manifest_sha256": "6d6e2560a4351fc624eb53d0ab3e9751bf7e17eaadc8feffc45c80cc5943f4ec"
+}
