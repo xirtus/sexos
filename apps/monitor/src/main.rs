@@ -19,6 +19,8 @@
 #![no_std]
 #![no_main]
 
+mod sparkline;
+
 use sex_app::{files, nav, typed, Event, Nav, Window};
 use sex_mesh::canvas::{mix, Canvas, Glyphs, CELL_H, CELL_W};
 use sex_mesh::chart::{self, Area, Style};
@@ -30,6 +32,7 @@ use sex_pdx::fs::runs;
 use sex_pdx::system_stats as stats;
 use sex_pdx::mesh_stats as mesh;
 use sex_theme::candy_ui::{button_text_color, ButtonState, ButtonStyle, CandyPalette};
+use sparkline::{BarCoord, MetricKind, SparkRing, TelemetryDeck, DEFAULT_SAMPLES};
 
 const MAX: usize = 96;
 const PERIOD_MS: u64 = 1000;
@@ -80,6 +83,7 @@ struct Mesh {
     memory: History<SPAN>,
     calls: History<SPAN>,
     disk: History<SPAN>,
+    telemetry: TelemetryDeck<DEFAULT_SAMPLES>,
     /// Files' last answer about program runs; `false` once Files refused us.
     runs: [u8; RUNS_BYTES],
     runs_len: usize,
@@ -93,6 +97,7 @@ struct Mesh {
 static mut MESH: Mesh = Mesh {
     tab: Tab::Processes, top: 0, chosen: None, hovered: None, pressed: None, prev: Sample::empty(), now: Sample::empty(),
     cpu: History::new(), cores: [const { History::new() }; CORES], memory: History::new(), calls: History::new(), disk: History::new(),
+    telemetry: TelemetryDeck::new(),
     runs: [0; RUNS_BYTES], runs_len: 0, runs_ok: true, runs_seen: 0, status: Line::new(),
     grants: [const { Line::new() }; GRANT_LINES], grant_count: 0,
 };
@@ -173,14 +178,25 @@ impl Mesh {
         let span = s.tsc.saturating_sub(p.tsc);
         let busy = history::busy_permille(s.idle.saturating_sub(p.idle), span, s.cores);
         self.cpu.push(busy);
+        self.telemetry.push(MetricKind::CpuTotal, busy);
         let cores = (s.cores as usize).min(CORES);
-        for i in 0..if s.per_core { cores } else { 0 } { self.cores[i].push(history::busy_permille(s.core_idle[i].saturating_sub(p.core_idle[i]), span, 1)); }
+        for i in 0..if s.per_core { cores } else { 0 } {
+            let cb = history::busy_permille(s.core_idle[i].saturating_sub(p.core_idle[i]), span, 1);
+            self.cores[i].push(cb);
+            self.telemetry.push(MetricKind::CpuCore(i), cb);
+        }
         let memory = s.memory.map_or(0, |m| history::permille(m.lent_pages, m.limit_pages));
         self.memory.push(memory);
+        self.telemetry.push(MetricKind::RamPressure, memory);
         let calls: u64 = s.rows[..s.count].iter().map(|r| r.rate).sum();
         self.calls.push(calls.min(u32::MAX as u64) as u32);
         let disk: u64 = s.rows[..s.count].iter().map(|r| r.read_rate).sum();
         self.disk.push(disk.min(u32::MAX as u64) as u32);
+        let est_iops = disk.saturating_add(4095) / 4096;
+        self.telemetry.push(MetricKind::NvmeIops, est_iops.min(u32::MAX as u64) as u32);
+        let cpu_st = self.telemetry.cpu_total.stats();
+        let ram_st = self.telemetry.ram_pressure.stats();
+        let iops_st = self.telemetry.nvme_iops.stats();
         let first = s.rows[..s.count].first().copied().unwrap_or_default();
         sex_pdx::serial_record!("[monitor.sample] rows={} busy_tenths={} top_pd={} top_tenths={} top_task={} free_pages={}", s.count, busy, first.pd, first.tenths, first.task, s.free_pages);
         for r in s.rows[..s.count].iter().take(4) {
@@ -192,6 +208,8 @@ impl Mesh {
         }
         sex_pdx::serial_record!("[monitor.graph] cores={} points={} cpu_permille={} core0_permille={} memory_permille={} calls_per_s={} disk_bytes_per_s={}",
             s.cores, self.cpu.len(), busy, self.cores[0].latest().unwrap_or(0), memory, calls, disk);
+        sex_pdx::serial_record!("[monitor.spark] cpu_avg={} cpu_p95={} cpu_trend={} ram_p95={} iops_p95={}",
+            cpu_st.avg, cpu_st.p95, cpu_st.trend.ascii() as char, ram_st.p95, iops_st.p95);
         self.log_runs();
     }
 
@@ -414,6 +432,18 @@ impl Mesh {
         c.text(g, PAD, bar + 2, &left.as_bytes()[..left.len().min(room)], PAL.text_dim);
     }
 
+    fn draw_spark_bars(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, ring: &SparkRing<DEFAULT_SAMPLES>, ceiling: Option<u32>, color: u32) {
+        if w < 12 || h < 6 || ring.is_empty() { return; }
+        let mut bars = [BarCoord::default(); DEFAULT_SAMPLES];
+        let n = ring.plot_bars(x, y, w, h, ceiling, &mut bars);
+        c.fill(x, y, w, h, PAL.well);
+        for b in &bars[..n] {
+            if b.h > 0 {
+                c.fill(b.x, b.y, b.w, b.h, color);
+            }
+        }
+    }
+
     fn graph<const N: usize>(c: &mut Canvas, g: &mut Glyphs, area: Area, title: &[u8], h: &History<N>, top: u32, color: u32) -> usize {
         c.candy_panel(area.x, area.y, area.w, area.h, 8, &PAL);
         c.text(g, area.x + 8, area.y + 4, title, PAL.text);
@@ -432,11 +462,18 @@ impl Mesh {
         let top_h = hh * 11 / 20;
         let cores = (self.now.cores as usize).clamp(1, CORES);
         // The whole CPU on the left, each core on the right.
-        let mut t: Line<64> = Line::new();
-        t.put(b"CPU ").tenths(self.cpu.latest().unwrap_or(0) as u64).put(b"  ").num(self.now.cores, 1).put(b" cores");
+        let cpu_st = self.telemetry.cpu_total.stats();
+        let mut t: Line<80> = Line::new();
+        t.put(b"CPU ").tenths(self.cpu.latest().unwrap_or(0) as u64)
+            .put(b" ").put(&[cpu_st.trend.ascii()])
+            .put(b" p95 ").tenths(cpu_st.p95 as u64)
+            .put(b"  ").num(self.now.cores, 1).put(b"c");
         let split = cores > 1 && self.now.per_core;
         let left_w = if split { ww / 2 - PAD / 2 } else { ww };
         Self::graph(c, g, Area { x: x0, y: y0, w: left_w, h: top_h }, t.as_bytes(), &self.cpu, 1000, CPU);
+        if left_w > 280 {
+            Self::draw_spark_bars(c, x0 + left_w - 72, y0 + 4, 64, CELL_H as i32 - 2, &self.telemetry.cpu_total, Some(1000), CPU);
+        }
         if split {
             let cols = (1..=cores).find(|k| k * k >= cores).unwrap_or(1) as i32;
             let rows = ((cores as i32) + cols - 1) / cols;
@@ -451,9 +488,10 @@ impl Mesh {
         }
         // Memory, system calls and file reads below.
         let (by, bh, bw) = (y0 + top_h + PAD, hh - top_h - PAD, (ww - 2 * PAD) / 3);
+        let ram_st = self.telemetry.ram_pressure.stats();
         let mut t: Line<64> = Line::new();
         match self.now.memory {
-            Some(m) => { t.put(b"Program memory").pages(m.lent_pages); }
+            Some(m) => { t.put(b"Memory").pages(m.lent_pages).put(b" p95 ").tenths(ram_st.p95 as u64); }
             None => { t.put(b"Program memory -"); }
         }
         Self::graph(c, g, Area { x: x0, y: by, w: bw, h: bh }, t.as_bytes(), &self.memory, 1000, MEMORY);
