@@ -18,6 +18,8 @@ BOOT_SAMPLE = ("[nvidia.gsp.vtd_sample] phase=prelude point=enter boot_us=0 phas
                "did=7 drained=0 zero=0 other=0 overflows=Some(0)")
 DRIVER_EPOCH = "[nvidia.driver.epoch] pd=53 epoch=Ok(1)"
 DATA = Path(__file__).resolve().parents[2] / "docs/handoff/data"
+ARCHIVED_ROUTE = next(line for line in (DATA / "x17_v159_gr_promotion.txt").read_text().splitlines()
+                      if line.startswith("[nvidia.gr.preflight] phase=route "))
 
 
 def rows(prefix, data):
@@ -72,7 +74,7 @@ def serial(version, status=0, pd1_word=0, main_size=0x41000):
     if version != 179:
         before_custody = lines.index(custody)
         lines[before_custody:before_custody] = [vtd, "phase=golden_zero verified=1 pre_vas=1"]
-        schedule = "schedule_rpc=none" if version == 182 else "scheduled=0"
+        schedule = "scheduled=0" if version == 181 else "schedule_rpc=none"
         lines += [
             "phase=golden_vas admitted=1 client=0xc1d00002 vas=0x90f10000 retained=1",
             "phase=golden_channel_reply bytes=392 expected=392 status=Some(0) params=Some(360) changes=2 captured=2",
@@ -81,7 +83,7 @@ def serial(version, status=0, pd1_word=0, main_size=0x41000):
             vtd,
             f"phase=golden_channel client=0xc1d00002 handle=0xf1f00000 allocated=1 {schedule} submission=none",
         ]
-    if version == 181:
+    if version in (181, 183, 184):
         packet = bytearray(560)
         struct.pack_into("<5I", packet, 0, 1, 0, 0, client, 0xf1f00000)
         struct.pack_into("<I", packet, 40, 9)
@@ -122,13 +124,42 @@ def serial(version, status=0, pd1_word=0, main_size=0x41000):
             vtd,
             "phase=c797_initialized client=0xc1d00002 free=Object { client: 3251634178, object: 4059037697 } submission=none",
         ]
-    lines.append(receipt.TERMINALS[version])
+    lines.append(receipt.TERMINALS[181 if version in (183, 184) else version])
+    if version in (183, 184):
+        lines.insert(3, ARCHIVED_ROUTE)
+        lines += child_lines(version)
     return f"{DRIVER_EPOCH}\n{BOOT_SAMPLE}\n" + "".join(
         (receipt.VT_D + "domain=7 drained=0 zero=0 overflow=Some(0)" if line == vtd else
          receipt.PREFLIGHT + "phase=class_list c56f=1 c797=1 count=58" if line == "CLASS" else
          "[nvidia.gsp.ready] chipset=0x174 vram_mib=8192 wpr2_lo=0x1 wpr2_hi=0x2 events=0 ms=1" if line == "GSP" else
-         line if line.startswith("[nvidia.gr.ctx] ") else receipt.FRESH + line) + "\n" for line in lines
+         line if line.startswith("[") else receipt.FRESH + line) + "\n" for line in lines
     )
+
+
+def child_lines(version):
+    allocated = "client=0xc1d00003 vas=0x90f10000 channel=0xf1f00020 runlist=0 chid=32"
+    lines = [receipt.CHILD + line for line in (
+        "phase=private_zero verified=1 main_patch=2",
+        "phase=rm_tree client=0xc1d00003 correlated=1",
+        "phase=vas_verified client=0xc1d00003 vas=0x90f10000 root=0x2683000 pages=132 reserved_word=0x0000000000000000",
+        "phase=c56f_attempt client=0xc1d00003 parent=0xde1d0000 vas=0x90f10000 "
+        "channel=0xf1f00020 runlist=0 chid=32 method_bytes=5120",
+        "phase=c56f_reply bytes=392 status=Some(0) params=Some(360) changes=2",
+        "phase=c56f_reply_word at=0x84 request=0x0 reply=0x1",
+        "phase=c56f_reply_word at=0xf0 request=0x0 reply=0xc9f00000",
+    )]
+    if version == 183:
+        lines.append(receipt.CHILD + f"complete {allocated} chram=0x00000002 "
+                     "c56f=allocated pdb=unverified c7c0=unallocated quiet_ms=250 backing=retained submission=none")
+    else:
+        lines.extend(receipt.BIND + line for line in (
+            f"phase=c56f_qualified {allocated} chram=0x00000002 quiet_ms=250",
+            "phase=bind_reply client=0xc1d00003 channel=0xf1f00020 engine=1 "
+            "command=0xa06f0104 status=0 params=4 correlated=1",
+            "complete client=0xc1d00003 channel=0xf1f00020 engine=1 chram=0x00000002 "
+            "c56f=bound schedule_rpc=none child_promotion=none c7c0=unallocated quiet_ms=250 backing=retained submission=none",
+        ))
+    return lines
 
 
 class ReceiptTests(unittest.TestCase):
@@ -300,6 +331,58 @@ class ReceiptTests(unittest.TestCase):
         self.stop("unsupported_scheduling_or_pdb_claim", serial(181).replace("scheduled=0", "scheduled=1"), 181)
         self.stop("inconsistent_receipt", serial(182).replace("offset=0xf0 request=", "offset=0xf4 request="), 182)
 
+    def test_child_allocation_and_bind_exact_markers(self):
+        for version in (183, 184):
+            with self.subTest(version=version):
+                result = receipt.Receipt(serial(version)).verify(version)["child"]
+                self.assertEqual(result["allocation_quiet_ms"], 250)
+                self.assertEqual(result["bind_quiet_ms"], 250 if version == 184 else None)
+                self.assertEqual(result["client"], "0xc1d00003")
+                self.assertEqual(result["channel"], "0xf1f00020")
+                self.assertEqual(result["runlist"], 0)
+                for property_ in ("installed_pdb", "execution", "scheduling"):
+                    self.assertEqual(result[property_], "unverified")
+        self.stop("inconsistent_receipt", serial(181) + "\n".join(child_lines(183)), 181)
+        self.stop("incomplete_log", serial(183), 184)
+
+    def test_child_diagnostics_reject_scope_and_quiet_mismatches(self):
+        v184 = serial(184)
+        for before, after in (
+            ("parent=0xde1d0000", "parent=0x5d1d0000"),
+            ("runlist=0 chid=32", "runlist=1 chid=32"),
+            ("runlist=0 chid=32", "runlist=0 chid=31"),
+            ("channel=0xf1f00020 engine=1", "channel=0xf1f00020 engine=2"),
+            ("command=0xa06f0104 status=0 params=4", "command=0xa06f0104 status=0 params=8"),
+            ("quiet_ms=250", "quiet_ms=249"),
+        ):
+            with self.subTest(after=after):
+                self.stop("incomplete_log", v184.replace(before, after, 1), 184)
+        for before, after in (
+            ("root=0x2683000 pages=132", "root=0x2383000 pages=132"),
+            ("at=0xf0 request=", "at=0xf4 request="),
+            ("method_bytes=5120", "method_bytes=65537"),
+            ("chram=0x00000002", "chram=0xffffffff"),
+        ):
+            with self.subTest(after=after):
+                self.stop("inconsistent_receipt", v184.replace(before, after, 1), 184)
+        reply = next(line for line in v184.splitlines() if "phase=bind_reply " in line)
+        qualified = next(line for line in v184.splitlines() if "phase=c56f_qualified " in line)
+        self.stop("inconsistent_receipt", v184.replace(f"{qualified}\n{reply}", f"{reply}\n{qualified}"), 184)
+        self.stop("incomplete_log", v184[:v184.rindex(receipt.BIND + "complete ")], 184)
+
+    def test_child_stops_on_faults_and_claims(self):
+        v183, v184 = serial(183), serial(184)
+        self.stop("rm_status_31", v183.replace("status=Some(0) params=Some(360) changes=2",
+                                              "status=Some(31) params=Some(360) changes=2"), 183)
+        self.stop("rm_status_31", v184.replace("command=0xa06f0104 status=0", "command=0xa06f0104 status=31"), 184)
+        self.stop("wrong_gpu_epoch", v184.replace("epoch=Ok(1)", "epoch=Ok(2)"), 184)
+        self.stop("vtd_fault", v184 + receipt.CHILD + "vtd_changed did=7->7 drained=0->1 zero=0->1 pfo=Some(0)->Some(0)\n", 184)
+        self.stop("gsp_failure", v184 + receipt.BIND + 'stopped phase=post_bind_quiet reason=Gsp("RM fault or event backlog during GPU diagnostic") backing=retained submission=none\n', 184)
+        self.stop("unsupported_scheduling_or_pdb_claim", v184.replace("schedule_rpc=none child_promotion", "schedule_rpc=sent child_promotion"), 184)
+        faults = (DATA / "x17_v105_vtd_fault/iommu.txt").read_text().splitlines()
+        fault = next(line for line in faults if line.startswith("[iommu.fault.window] device=01:00.0 "))
+        self.stop("vtd_fault", v183 + fault + "\n", 183)
+
     def test_machine_readable_cli_and_preserved_inputs(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -319,7 +402,9 @@ class ReceiptTests(unittest.TestCase):
                 with patch.object(sys, "argv", arguments), patch.object(receipt, "IMAGES", hashes), contextlib.redirect_stdout(sink):
                     status = receipt.main()
                 return status, json.loads(sink.getvalue())
+            self.assertEqual(cli(179, 182, 181, 183, 184)[1]["complete_chain"], True)
             self.assertEqual(cli(179, 182, 181)[1]["complete_chain"], True)
+            self.assertEqual(cli(179, 182, 181, 183)[1]["complete_chain"], False)
             self.assertEqual(cli(179)[1]["complete_chain"], False)
             self.assertEqual(cli(179, 181)[1]["stages"][-1]["reason"], "prerequisite_missing_or_stopped")
             self.assertEqual(paths[179][1].read_text(), serial(179))

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Check one or more consecutive x17 v179, v182, v181 serial receipts."""
+"""Check consecutive x17 v179, v182, v181, v183 and v184 serial receipts."""
 
 import argparse
 import hashlib
@@ -13,11 +13,24 @@ IMAGES = {
     179: "0379e327d103a127fb0ffffdbd99fa1933760117b13b14e3f31c69789d6d8966",
     182: "ef7b1a4a3bb1be3853be83159fcf54feef9bd95bca2dc214d4a3091723bf20ef",
     181: "b37ea2217c255a4a1b14a46c3276276ab64a443356dbdbdb1f1fcaab8946cf5d",
+    183: "95c2893cd5d643371ca21745c99d613c3aa8397f690b47e40d3a45bf3199ac53",
+    184: "b0db77aa1b9e7a7559cd4eb2cc9b1e343b5785bd5f1206bb7891cea354d9b320",
+}
+SOURCES = {
+    179: "0c67dae6fe74f00bdbb6387c77a378ff917e4d29",
+    182: "1bf6e4c77a7bd733ef9507e051e5084863c7808a",
+    181: "89c8f5e70a49316e93d0e1b4cbdf4c5b19018829",
+    183: "99b6c7c42dc1f4a96a9443ca060dcb07a2febe29",
+    184: "99b6c7c42dc1f4a96a9443ca060dcb07a2febe29",
 }
 CLIENT, DEVICE, SUBDEVICE = 0xC1D00002, 0xDE1D0000, 0x5D1D0000
 VAS, CHANNEL, OBJECT = 0x90F10000, 0xF1F00000, 0xF1F00001
+CHILD_CLIENT, CHILD_CHID = 0xC1D00003, 32
+CHILD_CHANNEL = CHANNEL | CHILD_CHID
 COMMAND, PROMOTE = 0x90F10106, 0x2080012B
 FRESH = "[nvidia.gr.fresh_vas] "
+CHILD = "[nvidia.compute.fresh_c56f] "
+BIND = "[nvidia.compute.fresh_bind] "
 PREFLIGHT = "[nvidia.gr.preflight] "
 VT_D = PREFLIGHT + "phase=vtd "
 BOOT_VT_D = "[nvidia.gsp.vtd_sample] "
@@ -35,7 +48,9 @@ TERMINALS = {
     182: "complete channel=0xf1f00000 c56f=allocated pdb=unverified context=unpromoted c797=unallocated backing=retained submission=none",
     181: "complete context=promoted c797=initialized backing=retained submission=none",
 }
-CHANNEL_SCHEDULE = {182: "schedule_rpc=none", 181: "scheduled=0"}
+CHANNEL_SCHEDULE = {182: "schedule_rpc=none", 181: "scheduled=0", 183: "schedule_rpc=none", 184: "schedule_rpc=none"}
+GOLDEN_PROMOTION = (181, 183, 184)
+CHILD_VERSIONS = (183, 184)
 PROMOTION_ENTRIES = ((0, 1), (4, 0), (2, 1), (3, 0), (5, 0), (6, 0), (9, 1), (10, 1), (11, 1))
 KGR_SOURCES = (0x00, 0x0D, 0x10, 0x11, 0x13, 0x14, 0x17, 0x18, 0x18)
 PAGE_BYTES = 4096
@@ -82,6 +97,13 @@ class Receipt:
         lines = text.splitlines()
         self.records = [(i, line[len(FRESH):]) for i, line in enumerate(lines, 1)
                         if line.startswith(FRESH)]
+        self.child_records = [(i, line[len(CHILD):]) for i, line in enumerate(lines, 1)
+                              if line.startswith(CHILD)]
+        self.bind_records = [(i, line[len(BIND):]) for i, line in enumerate(lines, 1)
+                             if line.startswith(BIND)]
+        route_prefix = PREFLIGHT + "phase=route "
+        self.routes = [(i, line[len(route_prefix):]) for i, line in enumerate(lines, 1)
+                       if line.startswith(route_prefix)]
         self.classes = [(i, line) for i, line in enumerate(lines, 1)
                         if line.startswith(PREFLIGHT + "phase=class_list ")]
         self.gsp_ready = [(i, line) for i, line in enumerate(lines, 1)
@@ -100,8 +122,8 @@ class Receipt:
         domains = set()
         for i, line in enumerate(lines, 1):
             where = f"line {i}"
-            if line.startswith(("[nvidia.gr.", "[nvidia.rm.failed]")) and (
-                re.search(r"\bstatus:\s*31\b|\bstatus=Some\(31\)", line)
+            if line.startswith(("[nvidia.gr.", "[nvidia.rm.failed]", CHILD, BIND)) and (
+                re.search(r"\bstatus:\s*31\b|\bstatus=(?:Some\(31\)|31\b)", line)
             ):
                 raise Stop("rm_status_31", where)
             if line.startswith("[iommu.fault.overflow] ") or (
@@ -149,19 +171,21 @@ class Receipt:
             if line.startswith(("[nvidia.gsp.failed] ", "[nvidia.rm.failed] ",
                                 "[nvidia.rm.events] first_fault=", "[nvidia.rm.events] stopped")):
                 raise Stop("gsp_failure", where)
-            if line.startswith(FRESH + "stopped "):
+            if line.startswith((CHILD + "vtd ", CHILD + "vtd_changed ", BIND + "vtd ", BIND + "vtd_changed ")):
+                raise Stop("vtd_fault", where)
+            if line.startswith(tuple(prefix + "stopped " for prefix in (FRESH, CHILD, BIND))):
                 if "x17_gpu_epoch_one_required" in line:
                     raise Stop("wrong_gpu_epoch", where)
                 if re.search(r"\bVT-d\b|phase=\S*vtd\b", line):
                     raise Stop("vtd_failure", where)
-                if re.search(r"GSP fault|event drain|saturated events|Timeout", line):
+                if re.search(r"(?:GSP|RM) fault|event (?:drain|backlog)|saturated events|Timeout", line):
                     raise Stop("gsp_failure", where)
                 raise Stop("driver_stopped", where)
             if line.startswith(("[nvidia.kernel_fresh_epoch] ", "[nvidia.swap.image] ",
                                 "[service.hotswap.gpu] ", "[service.restart.gpu_containment] ",
                                 "[nvidia.kernel_flr.begin] ")):
                 raise Stop("wrong_gpu_epoch", where)
-            if line.startswith(FRESH) and re.search(
+            if line.startswith((FRESH, CHILD, BIND)) and re.search(
                 r"\b(?:scheduled=(?!0(?:\s|$))\S+|schedule_rpc=(?!none(?:\s|$))\S+|"
                 r"pdb=(?!unverified(?:\s|$))\S+|pdb_verified=1)\b", line
             ):
@@ -172,8 +196,9 @@ class Receipt:
         require(boots <= 1 and len(self.gsp_ready) <= 1,
                 "wrong_gpu_epoch", "multiple kernel boots or GSP ready records in capture")
 
-    def take(self, prefix, pattern):
-        records = [(i, record) for i, record in self.records if record.startswith(prefix)]
+    def take(self, prefix, pattern, *, records=None):
+        records = self.records if records is None else records
+        records = [(i, record) for i, record in records if record.startswith(prefix)]
         require(records, "incomplete_log", f"missing {prefix}")
         reason = "wrong_gpu_epoch" if prefix == "phase=custody " else "inconsistent_receipt"
         require(len(records) == 1 and records[0][0] > self.cursor, reason,
@@ -224,7 +249,7 @@ class Receipt:
         else:
             require(sum(line < sample < zero_line for sample, _ in self.vtd) >= 2,
                     "incomplete_log", "expected preflight and pre-zero VT-d samples before golden_zero")
-        if version == 181:
+        if version in GOLDEN_PROMOTION:
             self.contexts = self.read_context_sizes(line, zero_line)
             self.mappings = self.read_mappings(host, host_end)
         custody = self.cursor
@@ -248,7 +273,7 @@ class Receipt:
             and host <= tables < tables + size <= host_end and tables % 4096 == 0,
             "inconsistent_receipt", "unexpected VAS table plan",
         )
-        if version == 181:
+        if version in GOLDEN_PROMOTION:
             self.table_range = (tables, tables + size)
             require(not any(overlaps(phys, phys + length, [self.table_range])
                             for _, phys, length in self.mappings.values()),
@@ -392,6 +417,7 @@ class Receipt:
                 require(va == 0 and phys % alignment == 0 and phys + allocation <= host_end
                         and not overlaps(phys, phys + allocation, [self.table_range, *mapped_ranges]),
                         "inconsistent_receipt", "invalid or overlapping nonmapped promotion backing")
+                self.nonmapped_range = (phys, phys + allocation)
             else:
                 mapped_va, mapped_phys, mapped_size = self.mappings[ident]
                 require(va == mapped_va and (not init or (phys == mapped_phys and size <= mapped_size)),
@@ -406,6 +432,85 @@ class Receipt:
         self.clean_between(promoted)
         return hashlib.sha256(packet).hexdigest()
 
+    def child(self, version):
+        require(len(self.routes) == 1, "incomplete_log", "expected one GR0 route preflight record")
+        route_line, route = self.routes[0]
+        chram = r"0x([0-9a-f]{8})"
+        geometry = re.fullmatch(
+            rf"index=0 descriptor={HEX} runlist=(\d+) base={HEX} channels=(\d+) chram={HEX} pbdma=\[.*\]", route
+        )
+        require(geometry and self.gsp_ready[0][0] < route_line < self.records[0][0]
+                and int(geometry[2]) < 128 and int(geometry[4]) > CHILD_CHID,
+                "inconsistent_receipt", "invalid GR0 runlist or CHID preflight")
+        runlist = int(geometry[2])
+        self.take("phase=private_zero ", r"verified=1 main_patch=2", records=self.child_records)
+        self.take("phase=rm_tree ", f"client={CHILD_CLIENT:#x} correlated=1", records=self.child_records)
+        owner = f"client={CHILD_CLIENT:#x} vas={VAS:#x}"
+        allocated = f"{owner} channel={CHILD_CHANNEL:#x} runlist={runlist} chid={CHILD_CHID}"
+        vas = self.take("phase=vas_verified ", rf"{owner} root={HEX} pages=132 reserved_word=0x([0-9a-f]{{16}})",
+                        records=self.child_records)
+        root = int(vas[1], 16)
+        tables = root - 131 * PAGE_BYTES
+        ranges = [(phys, phys + length) for _, phys, length in self.mappings.values()]
+        host, host_end = self.host_aperture
+        require(host <= tables < root + PAGE_BYTES <= host_end and root % PAGE_BYTES == 0
+                and not overlaps(tables, root + PAGE_BYTES, [self.table_range, self.nonmapped_range, *ranges]),
+                "inconsistent_receipt", "child table extent disagrees with retained golden custody")
+        attempt = self.take(
+            "phase=c56f_attempt ",
+            rf"client={CHILD_CLIENT:#x} parent={DEVICE:#x} vas={VAS:#x} channel={CHILD_CHANNEL:#x} "
+            rf"runlist={runlist} chid={CHILD_CHID} method_bytes=(\d+)",
+            records=self.child_records,
+        )
+        require(0 < int(attempt[1]) <= 65536, "inconsistent_receipt", "invalid child method buffer size")
+        reply = self.take("phase=c56f_reply ",
+                          r"bytes=392 status=Some\(0\) params=Some\(360\) changes=(\d+)",
+                          records=self.child_records)
+        changes = int(reply[1])
+        words = [(line, record) for line, record in self.child_records if record.startswith("phase=c56f_reply_word ")]
+        require(len(words) == changes <= 2, "incomplete_log", "expected complete child allocation differences")
+        previous_offset = -1
+        for line, record in words:
+            match = re.fullmatch(rf"phase=c56f_reply_word at={HEX} request={HEX} reply={HEX}", record)
+            require(match, "incomplete_log", f"malformed child allocation difference at line {line}")
+            offset, request, echoed = (int(word, 16) for word in match.groups())
+            require(line > self.cursor and previous_offset < offset and offset in (0x84, 0xf0)
+                    and request != echoed and max(request, echoed) < 1 << 32,
+                    "inconsistent_receipt", f"invalid child allocation difference at line {line}")
+            self.cursor, previous_offset = line, offset
+
+        if version == 183:
+            final = self.take(
+                "complete ", rf"{allocated} chram={chram} c56f=allocated pdb=unverified "
+                r"c7c0=unallocated quiet_ms=250 backing=retained submission=none",
+                records=self.child_records,
+            )
+            require(not self.bind_records, "inconsistent_receipt", "BIND records in the allocation-only image")
+            qualified = final
+        else:
+            qualified = self.take("phase=c56f_qualified ", rf"{allocated} chram={chram} quiet_ms=250",
+                                  records=self.bind_records)
+            bound = f"client={CHILD_CLIENT:#x} channel={CHILD_CHANNEL:#x} engine=1"
+            self.take("phase=bind_reply ", f"{bound} command=0xa06f0104 status=0 params=4 correlated=1",
+                      records=self.bind_records)
+            final = self.take(
+                "complete ", rf"{bound} chram={chram} c56f=bound schedule_rpc=none child_promotion=none "
+                r"c7c0=unallocated quiet_ms=250 backing=retained submission=none",
+                records=self.bind_records,
+            )
+        require(len(self.child_records) == 5 + changes + (version == 183)
+                and (version == 183 or len(self.bind_records) == 3),
+                "inconsistent_receipt", "unexpected child or BIND records")
+        require(int(qualified[1], 16) != 0xffffffff and int(final[1], 16) != 0xffffffff,
+                "inconsistent_receipt", "child CHRAM observation is unreadable")
+        return {"client": f"{CHILD_CLIENT:#x}", "parent": f"{DEVICE:#x}", "vas": f"{VAS:#x}",
+                "channel": f"{CHILD_CHANNEL:#x}", "chid": CHILD_CHID, "runlist": runlist,
+                "root": f"{root:#x}", "reserved_pd1_word": f"0x{vas[2]}",
+                "allocation_chram": f"0x{qualified[1]}", "terminal_chram": f"0x{final[1]}",
+                "allocation_quiet_ms": 250, "bind_quiet_ms": 250 if version == 184 else None,
+                "quiet_evidence": "driver_reported", "installed_pdb": "unverified",
+                "scheduling": "unverified", "execution": "unverified"}
+
     def verify(self, version):
         zero_line = None
         if version != 179:
@@ -418,19 +523,26 @@ class Receipt:
             self.clean_between(post_vas)
         else:
             self.c56f(version, post_vas)
-            if version == 181:
+            if version in GOLDEN_PROMOTION:
                 evidence["promotion_parameters_sha256"] = self.promotion()
-            self.take("complete ", re.escape(TERMINALS[version].removeprefix("complete ")))
+            terminal = TERMINALS[181 if version in CHILD_VERSIONS else version]
+            self.take("complete ", re.escape(terminal.removeprefix("complete ")))
         forbidden = ("phase=golden_zero ", "phase=golden_vas ", "phase=golden_channel") if version == 179 else ()
-        if version != 181:
+        if version not in GOLDEN_PROMOTION:
             forbidden += ("phase=promotion_request", "phase=golden_promoted ", "phase=c797_initialized ")
         require(not any(i > self.cursor or record.startswith(forbidden) for i, record in self.records),
                 "inconsistent_receipt", "unexpected stage or records after terminal marker")
+        if version in CHILD_VERSIONS:
+            evidence["child"] = self.child(version)
+        else:
+            require(not self.child_records and not self.bind_records,
+                    "inconsistent_receipt", "child records before the child diagnostic stage")
         return dict(evidence, terminal_line=self.cursor, scheduling="unverified", installed_pdb="unverified")
 
 
 def check(version, image, log, prior_logs):
-    result = {"version": version, "image": str(image), "serial": str(log), "status": "stop"}
+    result = {"version": version, "source_commit": SOURCES[version], "image": str(image),
+              "serial": str(log), "status": "stop"}
     try:
         raw = log.read_bytes()
         result["serial_sha256"] = sha = hashlib.sha256(raw).hexdigest()
@@ -467,8 +579,12 @@ def main():
             continue
         results.append(check(version, *pair, prior_logs))
     passed = bool(results) and all(item["status"] == "pass" for item in results)
-    report = {"status": "pass" if passed else "stop", "complete_chain": passed and len(results) == len(IMAGES),
-              "stages": results}
+    golden_chain = len(results) >= 3 and all(item["status"] == "pass" for item in results[:3])
+    child_chain = passed and len(results) == len(IMAGES)
+    extended = any(getattr(args, f"v{version}") is not None for version in CHILD_VERSIONS)
+    report = {"status": "pass" if passed else "stop",
+              "complete_chain": child_chain if extended else golden_chain,
+              "complete_golden_chain": golden_chain, "complete_child_chain": child_chain, "stages": results}
     if not results:
         report["reason"] = "no_receipts"
     print(json.dumps(report, indent=2))

@@ -2,8 +2,10 @@
 
 Use the [host checker](../../scripts/x17_ga104_serial_receipt.py) on
 unfiltered serial from separate x17 boots of signed v179 (fresh VAS),
-v182 (C56F allocation only), and v181 (golden promotion and C797
-initialization), in that order. Keep each boot's original serial file,
+v182 (golden C56F allocation only), and v181 (golden promotion and C797
+initialization), in that order. After those pass, the checker also accepts
+v183 (ordinary child C56F allocation only) followed by v184 (ordinary
+child BIND only). Keep each boot's original serial file,
 its corresponding signed release bundle and the independent record of
 which image booted. Python 3.11 or later is required.
 
@@ -12,14 +14,19 @@ python3 scripts/x17_ga104_serial_receipt.py \
   --v179 /path/to/v179/sexos-boot.img /path/to/v179.serial \
   --v182 /path/to/v182/sexos-boot.img /path/to/v182.serial \
   --v181 /path/to/v181/sexos-boot.img /path/to/v181.serial \
+  --v183 /path/to/v183/sexos-boot.img /path/to/v183.serial \
+  --v184 /path/to/v184/sexos-boot.img /path/to/v184.serial \
   > /path/to/ga104-receipt-result.json
 ```
 
 For an incremental check, supply only the available prefix of that chain.
-Exit 0 means every supplied stage passed. `complete_chain` is true only
-when all three passed. Exit 1 returns a JSON stop reason and stops the
-dependent stages. Successful stages report the image and original serial
-SHA-256 values, the terminal line, and the raw control-body hashes.
+Exit 0 means every supplied stage passed. `complete_chain` covers the
+golden three-stage chain when no child stage was requested and covers
+all five stages otherwise. The separate `complete_golden_chain` and
+`complete_child_chain` fields identify the completed sequence. Exit 1
+returns a JSON stop reason and stops the dependent stages. Successful
+stages report the pinned source commit, image and original serial SHA-256
+values, the terminal line, and the raw control-body hashes.
 Verification reads the image and serial files without modifying them.
 
 The checker pins the signed image digests and joins the ordered serial
@@ -42,6 +49,19 @@ alignment. Nonmapped ID 10 consumes no GPU VA. The full stage
 also requires a correlated promotion receipt and the identified C797 RM_FREE
 reply for the fresh client and object.
 
+Both child images are pinned to source `99b6c7c42`. Each repeats the
+complete golden path before starting the child. The checker joins
+child MAIN/PATCH zeroing, correlated RM tree, verified 132-page VAS
+and retained table range, C56F allocation telemetry, GR0 runlist and
+CHID, and the image-specific terminal. For v184 it also requires the
+first quiet qualification, a correlated four-byte BIND reply for GR0
+engine 1 on the same child channel, then the second quiet interval in
+the bound terminal. The child receipts summarize the driver's successful
+RM-event and same-domain VT-d quiet checks. The image does not export
+per-poll counters or the full child RM bodies. The JSON reports the quiet
+intervals as driver-reported, along with raw CHRAM. Installed child PDB,
+hardware scheduling and compute execution remain unverified.
+
 The parser flags missing or truncated records, wrong image or epoch, RM
 status 31, GSP failures, VT-d faults and PD53 crash or quarantine.
 It checks the available DMA-onset fault fields even when ancillary fields
@@ -63,6 +83,6 @@ truncated capture cannot fill in unobserved records.
 
 The test suite includes synthetic complete and negative cases, a
 byte-for-byte comparison with the archived R535 v6 control frame, and
-the archived v159 status-31 witness. The staged v179/v182/v181 QEMU fallback
-logs have no native GA104 receipt and stop as incomplete. A complete
-native pass from any of the three signed images remains pending.
+the archived v159 status-31 and GR0 route records, and an archived VT-d
+fault. The five staged QEMU fallback logs have no native GA104 receipt
+and stop as incomplete. Complete native receipts remain pending.
