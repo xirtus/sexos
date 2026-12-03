@@ -205,12 +205,17 @@ Require `phase=control_published` with slot 0, the actual eight-byte
 GPFIFO entry, `push_bytes=32`, PUT=1 and zero shader dispatches. Then require
 GET=PUT=1, fence `0xc7c00001`, guard `0x513ba710`, and enabled, idle CHRAM
 through a clean 250 ms RM/VT-d window before the one-second poll deadline.
-The terminal fence receipt logs the raw values from the same poll that
-qualified completion. Synchronous event handling can extend wall time.
+The terminal fence receipt logs the raw USERD, fence, guard and CHRAM
+values from the same poll that qualified completion. Synchronous event
+handling can extend wall time.
 
 A failure before an attempt records `submission=none`. An error from the
 publication call can leave a live PUT or pending doorbell and records
-`submission=uncertain`. Once publication returns a control receipt, any
-later stop records `submission=control_published`. All three outcomes
-park with the R535 VAS, RM tree, USERD, command and context backing
-retained. Keep the token-only feature as an independent parked boundary.
+`submission=uncertain`. After publication returns a control receipt,
+controlled stops record `submission=control_published`. During a nested
+GSP CPU-sequencer delay, the VT-d guard can park directly with
+`[nvidia.compute.fresh_c56f] stopped waiting_for_rm` and `pool=retained`.
+Use the preceding `phase=control_published` to establish publication for
+that alternate fault terminal. Every stop retains the R535 VAS, RM tree,
+USERD, command and context backing. Keep the token-only feature as an
+independent parked boundary.

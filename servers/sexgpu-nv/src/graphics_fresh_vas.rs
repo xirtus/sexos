@@ -684,7 +684,9 @@ fn probe_compute_child(
                                         .unwrap_or_else(|error| stop_control(CONTROL, "control_events", error, true));
                                     let sample = control.sample(bar0)
                                         .unwrap_or_else(|error| stop_control(CONTROL, "control_fence", error, true));
-                                    let idle = route.ga104_channel_ready(bar0, chip, CHID)
+                                    let chram_sample = route.ga104_channel_state(bar0, chip, CHID)
+                                        .unwrap_or_else(|error| stop_control(CONTROL, "control_chram", error, true));
+                                    let idle = sex_gpu_nv::fifo::gr_channel_ready(chram_sample)
                                         .unwrap_or_else(|error| stop_control(CONTROL, "control_chram", error, true));
                                     let now = sex_pdx::get_ticks();
                                     if now.wrapping_sub(started) >= 1_000 {
@@ -695,9 +697,10 @@ fn probe_compute_child(
                                         let since = *quiet_since.get_or_insert(now);
                                         if now.wrapping_sub(since) >= vtd_guard::QUIET_MS {
                                             log!(
-                                                "{} phase=control_fenced get={} put={} fence={:#x} guard={:#x} quiet_ms={}",
+                                                "{} phase=control_fenced get={} put={} fence={:#x} guard={:#x} chram={:#010x} quiet_ms={}",
                                                 CONTROL, sample.gp_get, sample.gp_put,
-                                                sample.fence, sample.guard, vtd_guard::QUIET_MS
+                                                sample.fence, sample.guard, chram_sample,
+                                                vtd_guard::QUIET_MS
                                             );
                                             log!(
                                                 "{} complete c7c0=allocated shader_dispatches=0 backing=retained submission=control_fenced",

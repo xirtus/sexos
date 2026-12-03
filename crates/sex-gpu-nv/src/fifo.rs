@@ -131,11 +131,15 @@ impl CopyRoute {
 }
 
 impl GrRoute {
+    /// Read this GR route's CHRAM slot using the live runlist geometry.
+    pub fn ga104_channel_state(&self, mmio: &mut impl Mmio, chip: Chip, channel: u16) -> Result<u32, Error> {
+        self.ga104_geometry(mmio, chip)?.channel_state(mmio, channel)
+    }
+
     /// Require this GR route's own slot to be enabled and fault-free.
     /// A false result means the enabled channel is still busy.
     pub fn ga104_channel_ready(&self, mmio: &mut impl Mmio, chip: Chip, channel: u16) -> Result<bool, Error> {
-        let state = self.ga104_geometry(mmio, chip)?.channel_state(mmio, channel)?;
-        gr_channel_ready(state)
+        gr_channel_ready(self.ga104_channel_state(mmio, chip, channel)?)
     }
 
     /// Read-only route geometry. This does not reserve or schedule a channel.
@@ -261,6 +265,39 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn gr_chram_samples_the_reserved_slot_once_and_rejects_unreadable_state() {
+        struct Chram { state: u32, reads: u8 }
+
+        impl Mmio for Chram {
+            fn read(&mut self, offset: u32) -> u32 {
+                match offset {
+                    0x904004 => 0x91400b,
+                    0x904010 => 0x80041000,
+                    0x904014 => 0,
+                    0x914080 => {
+                        self.reads += 1;
+                        self.state
+                    }
+                    _ => panic!("unexpected MMIO read"),
+                }
+            }
+
+            fn write(&mut self, _: u32, _: u32) { panic!("CHRAM observation cannot write"); }
+        }
+
+        let chip = Chip::decode(0xb74000a1).unwrap();
+        let route = GrRoute { index: 0, descriptor: 0x70, runlist: 0, runlist_base: 0x904000 };
+        let mut io = Chram { state: 0x2, reads: 0 };
+        let sample = route.ga104_channel_state(&mut io, chip, 32).unwrap();
+        assert_eq!((sample, gr_channel_ready(sample), io.reads), (0x2, Ok(true), 1));
+        assert!(route.ga104_channel_state(&mut io, chip, 2048).is_err());
+        assert_eq!(io.reads, 1);
+        io.state = u32::MAX;
+        assert!(route.ga104_channel_state(&mut io, chip, 32).is_err());
+        assert_eq!(io.reads, 2);
+    }
 
     #[test]
     fn r535_device_page_separates_gr_and_ce_routes() {
