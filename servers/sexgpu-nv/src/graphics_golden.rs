@@ -83,7 +83,19 @@ fn run_once<'a>(
     let root = unsafe { golden.stage_and_attach(session, bar0, &mut clock,
         0xf1e0_0000, tables, 0x0200_0000) }?;
     log!("{} phase=vas attached=1 root={:#x}", LABEL, root);
-    unsafe { golden.allocate_channel(session, bar0, &mut clock, 0xf1f0_0000) }?;
+    let mut allocation = None;
+    let allocated = unsafe { golden.allocate_channel(session, bar0, &mut clock,
+        0xf1f0_0000, &mut allocation) };
+    if let Some(record) = allocation {
+        log!("{} phase=channel_reply bytes={} expected={} status={:?} params={:?} changes={} captured={}",
+            LABEL, record.reply_len, record.expected_len, record.reply_status,
+            record.reply_param_bytes, record.changed_words, record.captured_changes);
+        for change in record.changed.into_iter().flatten() {
+            log!("{} phase=channel_reply_diff offset={:#x} request={:#x} reply={:#x}",
+                LABEL, change.offset, change.requested, change.returned);
+        }
+    }
+    allocated?;
     log!("{} phase=channel allocated=1 handle={:#x} submission=none", LABEL, 0xf1f0_0000u32);
     let mapped = golden.mapping_plan(0x0200_0000)?.mapped_va;
     let receipt = unsafe { golden.promote(session, bar0, &mut clock,
