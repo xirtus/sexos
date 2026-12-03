@@ -82,7 +82,8 @@ pub fn encode(plan: Plan<'_>) -> Result<Frame, Error> {
         || plan.reserved.start % PAGE_COVERAGE != 0
         || plan.reserved.end <= plan.reserved.start
         || plan.reserved.end > 1 << 40
-        || plan.reserved.end % PAGE_COVERAGE != 0 {
+        || plan.reserved.end % PAGE_COVERAGE != 0
+        || plan.reserved.end - plan.reserved.start != PAGE_COVERAGE {
         return Err(Error::Gsp("invalid reserved PDE VAS/range"));
     }
     const SHIFTS: [u8; 3] = [47, 38, 29];
@@ -171,6 +172,8 @@ mod tests {
         levels[1].page_shift = 38;
         assert!(encode(Plan { client: 0xc1d0_0002, vas: 0x90f1_0000,
             reserved: 0x1_0000_0001..0x1_2000_0000, levels: &levels }).is_err());
+        assert!(encode(Plan { client: 0xc1d0_0002, vas: 0x90f1_0000,
+            reserved: 0x1_0000_0000..0x1_4000_0000, levels: &levels }).is_err());
     }
 
     #[test]
