@@ -589,8 +589,10 @@ mod tests {
     use std::vec;
 
     use super::*;
+    #[cfg(feature = "bundled-fonts")]
     use crate::{GEIST_MONO, GEIST_SANS, GEIST_SANS_BOLD, JETBRAINS_MONO};
 
+    #[cfg(feature = "bundled-fonts")]
     #[test]
     fn pack_validate_and_lookup_real_fonts() {
         let specs = [

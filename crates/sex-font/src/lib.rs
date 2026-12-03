@@ -40,27 +40,47 @@ pub use ttf_parser::GlyphId;
 use raster::{div_round, Raster, FX};
 use ttf_parser::{Face, OutlineBuilder};
 
+/// `true` when the 25 static `include_bytes!` font blobs are compiled into this crate;
+/// `false` in `shared-pool-only` mode (`default-features = false`).
+pub const HAS_BUNDLED_FONTS: bool = cfg!(feature = "bundled-fonts");
+
 /// Geist Mono and Geist Sans by Vercel, SIL Open Font License 1.1 (assets/fonts/geist/OFL.txt).
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_MONO: &[u8] = include_bytes!("../../../assets/fonts/geist/GeistMono-Regular.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_SANS: &[u8] = include_bytes!("../../../assets/fonts/geist/Geist-Regular.ttf");
 /// Medium (500) and SemiBold (600) faces for warm UI body text and crisp macOS-style UI chrome.
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_SANS_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/geist/Geist-Medium.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_SANS_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/geist/Geist-SemiBold.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_MONO_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/geist/GeistMono-Medium.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_MONO_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/geist/GeistMono-SemiBold.ttf");
 /// The bold and italic faces of both. A program pays only for the faces it names:
 /// the linker drops the rest.
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_SANS_BOLD: &[u8] = include_bytes!("../../../assets/fonts/geist/Geist-Bold.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_SANS_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/geist/Geist-Italic.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_SANS_BOLD_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/geist/Geist-BoldItalic.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_MONO_BOLD: &[u8] = include_bytes!("../../../assets/fonts/geist/GeistMono-Bold.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_MONO_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/geist/GeistMono-Italic.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static GEIST_MONO_BOLD_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/geist/GeistMono-BoldItalic.ttf");
 /// JetBrains Mono, SIL Open Font License 1.1 (assets/fonts/jetbrains/OFL.txt): Spindle's
 /// other terminal font, the one with coding ligatures.
+#[cfg(feature = "bundled-fonts")]
 pub static JETBRAINS_MONO: &[u8] = include_bytes!("../../../assets/fonts/jetbrains/JetBrainsMono-Regular.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static JETBRAINS_MONO_BOLD: &[u8] = include_bytes!("../../../assets/fonts/jetbrains/JetBrainsMono-Bold.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static JETBRAINS_MONO_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/jetbrains/JetBrainsMono-Italic.ttf");
+#[cfg(feature = "bundled-fonts")]
 pub static JETBRAINS_MONO_BOLD_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/jetbrains/JetBrainsMono-BoldItalic.ttf");
 
 /// Typographic weight of a face (`OS/2` weight class).
@@ -140,6 +160,7 @@ impl Style {
 }
 
 /// The Geist file for a face: Sans or Mono (`mono`) in `style`.
+#[cfg(feature = "bundled-fonts")]
 pub fn geist(mono: bool, style: Style) -> &'static [u8] {
     match (mono, style.bold, style.italic) {
         (false, false, false) => GEIST_SANS,
@@ -154,6 +175,7 @@ pub fn geist(mono: bool, style: Style) -> &'static [u8] {
 }
 
 /// The Geist file for a face: Sans or Mono (`mono`) in [`Weight`] and `italic`.
+#[cfg(feature = "bundled-fonts")]
 pub fn geist_weight(mono: bool, weight: Weight, italic: bool) -> &'static [u8] {
     match (mono, weight, italic) {
         (false, Weight::Regular, false) => GEIST_SANS,
