@@ -20,6 +20,7 @@ pub mod api;
 pub mod fft;
 pub mod node;
 pub mod param;
+pub mod quantum_graph;
 
 use alloc::rc::{Rc, Weak};
 use alloc::string::String;
@@ -28,6 +29,10 @@ use alloc::vec::Vec;
 
 pub use node::{Kind, Node};
 pub use param::Param;
+pub use quantum_graph::{
+    BiquadMode, BiquadNode, DspChain, DspNode, DynamicsCompressorNode, GainNode, PanInputMode,
+    RenderQuantum, StereoPannerNode, RENDER_QUANTUM_FRAMES,
+};
 
 pub const QUANTUM: usize = 128;
 pub type Block = [i32; QUANTUM];
