@@ -11,6 +11,7 @@ use crate::{display_vram::{GrVramReservation, HostVramEpoch},
     external_vas::ExternalVas, gr_vm::{self, MappedExtent},
     gr_context::{self, ContextRequirements, PromoteEntry, PromotionKind},
     layout::Range, pte::{Access, Aperture}, pramin,
+    r535_vas::R535Vas, rm_tree::RmTree,
     rm::{self, GrAllocTelemetry, GrPromotionReceipt, Session}, tlb, wr32, wr64,
     Clock, Dma, Error, Mmio};
 
@@ -131,12 +132,16 @@ pub struct GoldenContext<'a> {
     local_tables: Option<GrVramReservation>,
     tables: Option<Dma<'static>>,
     vas: Option<ExternalVas>,
+    fresh_vas: Option<FreshVasIdentity>,
     mapping: Option<GoldenMappingPlan>,
     zero_state: ZeroState,
     channel: Option<u32>,
     state: State,
     receipt: Option<GrPromotionReceipt>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FreshVasIdentity { client: u32, device: u32, subdevice: u32, vas: u32 }
 
 impl<'a> GoldenContext<'a> {
     pub fn reserve(mut epoch: HostVramEpoch<'a>, plan: GoldenPlan) -> Result<Self, Error> {
@@ -152,7 +157,7 @@ impl<'a> GoldenContext<'a> {
         // USERD and method-buffer backing for its privileged golden C56F.
         let channel_backing = epoch.reserve_gr_context(GOLDEN_CHANNEL_BYTES, 4096)?;
         Ok(Self { epoch, plan, buffers, channel_backing, local_tables: None,
-            tables: None, vas: None, mapping: None,
+            tables: None, vas: None, fresh_vas: None, mapping: None,
             zero_state: ZeroState::Unstaged, channel: None,
             state: State::Reserved, receipt: None })
     }
@@ -332,12 +337,41 @@ impl<'a> GoldenContext<'a> {
             .then(|| self.vas.as_ref()).flatten()
     }
 
+    /// Admit a separately staged, fresh-client R535 VAS. This changes only
+    /// the host owner's state; the caller already performed the GSP handoff.
+    /// The VAS owner, RM tree, table image and all VRAM reservations must stay
+    /// retained for this entire GPU epoch, including an uncertain GR reply.
+    ///
+    /// # Safety
+    /// The R535 VAS's reserved directories and every `mapping_plan(start_va)`
+    /// span were staged in owned local VRAM, read back, and mapped privileged
+    /// with the stated access before its correlated control reply. No other
+    /// client may change those pages while this golden channel is live.
+    pub unsafe fn accept_fresh_vas(&mut self, tree: &RmTree, vas: &R535Vas<'_>,
+        start_va: u64) -> Result<(), Error> {
+        if self.state != State::Reserved || self.zero_state != ZeroState::Verified
+            || self.vas.is_some() || self.fresh_vas.is_some() || self.tables.is_some() {
+            return Err(Error::Gsp("golden GR fresh VAS already attempted"));
+        }
+        let (client, device, subdevice) = tree.identity()
+            .ok_or(Error::Gsp("golden GR fresh RM tree not ready"))?;
+        if vas.attached_identity() != Some((client, crate::r535_vas::VAS_HANDLE)) {
+            return Err(Error::Gsp("golden GR fresh VAS not correlated"));
+        }
+        let mapping = self.mapping_plan(start_va)?;
+        self.fresh_vas = Some(FreshVasIdentity { client, device, subdevice,
+            vas: crate::r535_vas::VAS_HANDLE });
+        self.mapping = Some(mapping);
+        self.state = State::Attached;
+        Ok(())
+    }
+
     /// Exact Nouveau R535 golden C56F allocation layout: no GPFIFO VA,
     /// 512 entries, privileged/admin, local instance and method backing.
     pub fn channel_params(&self) -> Result<[u8; crate::channel::PARAM_BYTES], Error> {
-        let vas = self.attached_vas()
+        let vas = self.fresh_vas.map(|identity| identity.vas).or_else(|| self.attached_vas()
             .and_then(ExternalVas::attached_handle)
-            .ok_or(Error::Gsp("golden GR VAS is not attached"))?;
+        ).ok_or(Error::Gsp("golden GR VAS is not attached"))?;
         encode_golden_channel_params(vas, self.channel_backing.extent())
     }
 
@@ -350,13 +384,38 @@ impl<'a> GoldenContext<'a> {
     pub unsafe fn allocate_channel(&mut self, session: &mut Session<'_, '_>,
         mmio: &mut impl Mmio, clock: &mut impl Clock,
         channel: u32, telemetry: &mut Option<GrAllocTelemetry>) -> Result<(), Error> {
-        if self.state != State::Attached || channel != 0xf1f0_0000 {
+        if self.state != State::Attached || self.fresh_vas.is_some()
+            || channel != 0xf1f0_0000 {
             return Err(Error::Gsp("invalid golden GR channel allocation state/handle"));
         }
         let params = self.channel_params()?;
         self.state = State::ChannelUncertain;
         unsafe { session.alloc_gr_channel_observed(mmio, clock,
             channel, 1, &params, telemetry) }?;
+        self.channel = Some(channel);
+        self.state = State::ChannelAllocated;
+        Ok(())
+    }
+
+    /// Allocate the golden C56F under the same fresh client/device that owns
+    /// the admitted R535 VAS. No channel work is submitted.
+    ///
+    /// # Safety
+    /// The fresh tree, VAS, context pages, channel backing and verified table
+    /// image remain retained through any ambiguous reply or GPU reset.
+    pub unsafe fn allocate_channel_fresh(&mut self, tree: &RmTree,
+        session: &mut Session<'_, '_>, mmio: &mut impl Mmio, clock: &mut impl Clock,
+        channel: u32, telemetry: &mut Option<GrAllocTelemetry>) -> Result<(), Error> {
+        let identity = self.fresh_vas
+            .ok_or(Error::Gsp("golden GR fresh VAS not admitted"))?;
+        if self.state != State::Attached || channel != 0xf1f0_0000
+            || tree.identity() != Some((identity.client, identity.device, identity.subdevice)) {
+            return Err(Error::Gsp("invalid fresh golden GR channel identity"));
+        }
+        let params = self.channel_params()?;
+        self.state = State::ChannelUncertain;
+        unsafe { session.alloc_gr_channel_for(mmio, clock, identity.client,
+            identity.device, channel, 1, &params, telemetry) }?;
         self.channel = Some(channel);
         self.state = State::ChannelAllocated;
         Ok(())
@@ -388,9 +447,40 @@ impl<'a> GoldenContext<'a> {
         subdevice: u32, channel: u32, mapped_va: [Option<u64>; N],
         request_trace: &mut Option<[u8; gr_context::PROMOTE_BYTES]>,
     ) -> Result<GrPromotionReceipt, Error> {
+        if self.fresh_vas.is_some() || client != rm::CLIENT || subdevice != rm::SUBDEVICE {
+            return Err(Error::Gsp("golden GR boot promotion identity mismatch"));
+        }
+        unsafe { self.promote_inner(session, mmio, clock, client, subdevice,
+            channel, mapped_va, request_trace, false) }
+    }
+
+    /// Promote under the fresh VMM's subdevice and client after its C56F
+    /// allocation. This retains every context extent after a rejected reply.
+    ///
+    /// # Safety
+    /// The supplied tree owns this channel and VAS, and the exact privileged
+    /// mappings in `mapped_va` remain live until verified retirement/reset.
+    pub unsafe fn promote_fresh(&mut self, tree: &RmTree,
+        session: &mut Session<'_, '_>, mmio: &mut impl Mmio, clock: &mut impl Clock,
+        channel: u32, mapped_va: [Option<u64>; N],
+        request_trace: &mut Option<[u8; gr_context::PROMOTE_BYTES]>,
+    ) -> Result<GrPromotionReceipt, Error> {
+        let identity = self.fresh_vas
+            .ok_or(Error::Gsp("golden GR fresh VAS not admitted"))?;
+        if tree.identity() != Some((identity.client, identity.device, identity.subdevice)) {
+            return Err(Error::Gsp("golden GR fresh promotion tree mismatch"));
+        }
+        unsafe { self.promote_inner(session, mmio, clock, identity.client,
+            identity.subdevice, channel, mapped_va, request_trace, true) }
+    }
+
+    unsafe fn promote_inner(&mut self, session: &mut Session<'_, '_>,
+        mmio: &mut impl Mmio, clock: &mut impl Clock, client: u32,
+        subdevice: u32, channel: u32, mapped_va: [Option<u64>; N],
+        request_trace: &mut Option<[u8; gr_context::PROMOTE_BYTES]>, fresh: bool,
+    ) -> Result<GrPromotionReceipt, Error> {
         *request_trace = None;
         if self.state != State::ChannelAllocated || self.channel != Some(channel)
-            || client != rm::CLIENT || subdevice != rm::SUBDEVICE
             || self.mapping.as_ref().is_none_or(|plan| plan.mapped_va != mapped_va) {
             return Err(Error::Gsp("golden GR promotion already attempted or wrong client"));
         }
@@ -419,8 +509,13 @@ impl<'a> GoldenContext<'a> {
         // This is a host-side copy only; no additional GPU operation occurs.
         *request_trace = Some(params);
         self.state = State::PromotionUncertain;
-        let receipt = unsafe { session.promote_gr_context(mmio, clock,
-            client, subdevice, &params) }?;
+        let receipt = if fresh {
+            unsafe { session.promote_gr_context_for(mmio, clock,
+                client, subdevice, &params) }
+        } else {
+            unsafe { session.promote_gr_context(mmio, clock,
+                client, subdevice, &params) }
+        }?;
         if receipt.client() != client || receipt.channel() != channel
             || receipt.entries() != N as u32
         {
@@ -445,7 +540,7 @@ impl<'a> GoldenContext<'a> {
     pub unsafe fn initialize_object(&mut self, session: &mut Session<'_, '_>,
         mmio: &mut impl Mmio, clock: &mut impl Clock, channel: u32,
         object: u32) -> Result<rm::FreeReply, Error> {
-        if self.state != State::Promoted
+        if self.fresh_vas.is_some() || self.state != State::Promoted
             || self.receipt.is_none_or(|receipt| receipt.channel() != channel)
         {
             return Err(Error::Gsp("golden GR class before promotion"));
@@ -454,6 +549,33 @@ impl<'a> GoldenContext<'a> {
         let free = unsafe { session.initialize_golden_gr_object(mmio, clock, channel, object) }?;
         if session.poll_events(mmio, clock, 16)? == 16 || session.first_fault().is_some() {
             return Err(Error::Gsp("GSP fault or saturated events after golden class init"));
+        }
+        self.state = State::Ready;
+        Ok(free)
+    }
+
+    /// Trigger and close the temporary C797 object on the fresh golden
+    /// channel. The golden channel and its VAS stay retained.
+    ///
+    /// # Safety
+    /// The supplied tree still owns the correlated promoted channel, and all
+    /// its backing and mappings remain pinned through either RM result.
+    pub unsafe fn initialize_object_fresh(&mut self, tree: &RmTree,
+        session: &mut Session<'_, '_>, mmio: &mut impl Mmio, clock: &mut impl Clock,
+        channel: u32, object: u32) -> Result<rm::FreeReply, Error> {
+        let identity = self.fresh_vas
+            .ok_or(Error::Gsp("golden GR fresh VAS not admitted"))?;
+        if tree.identity() != Some((identity.client, identity.device, identity.subdevice))
+            || self.state != State::Promoted
+            || self.receipt.is_none_or(|receipt| receipt.client() != identity.client
+                || receipt.channel() != channel) {
+            return Err(Error::Gsp("fresh golden GR class before correlated promotion"));
+        }
+        self.state = State::InitUncertain;
+        let free = unsafe { session.initialize_golden_gr_object_for(mmio, clock,
+            identity.client, channel, object) }?;
+        if session.poll_events(mmio, clock, 16)? == 16 || session.first_fault().is_some() {
+            return Err(Error::Gsp("GSP fault or saturated events after fresh golden class init"));
         }
         self.state = State::Ready;
         Ok(free)
