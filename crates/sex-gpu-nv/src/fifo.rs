@@ -151,10 +151,10 @@ fn gr_channel_ready(state: u32) -> Result<bool, Error> {
     const FAULT: u32 = (1 << 4) | (1 << 5) | (1 << 12);
     const BUSY: u32 = (1 << 2) | (1 << 3) | (1 << 6) | (1 << 7) | (0xf << 8);
     if state & FAULT != 0 {
-        return Err(Error::Gsp("C7C0 control channel fault in CHRAM"));
+        return Err(Error::Gsp("GR control channel fault in CHRAM"));
     }
     if state & ENABLE == 0 {
-        return Err(Error::Gsp("C7C0 control channel disabled in CHRAM"));
+        return Err(Error::Gsp("GR control channel disabled in CHRAM"));
     }
     Ok(state & BUSY == 0)
 }
@@ -248,14 +248,14 @@ mod tests {
     #[test]
     fn gr_chram_requires_enable_and_distinguishes_busy_from_fault() {
         for state in [0, 1] {
-            assert_eq!(gr_channel_ready(state), Err(Error::Gsp("C7C0 control channel disabled in CHRAM")));
+            assert_eq!(gr_channel_ready(state), Err(Error::Gsp("GR control channel disabled in CHRAM")));
         }
         assert_eq!(gr_channel_ready(0x2), Ok(true));
         for bit in [2, 3, 6, 7, 8, 9, 10, 11] {
             assert_eq!(gr_channel_ready(0x2 | (1 << bit)), Ok(false));
         }
         for bit in [4, 5, 12] {
-            assert_eq!(gr_channel_ready(0x2 | (1 << bit)), Err(Error::Gsp("C7C0 control channel fault in CHRAM")));
+            assert_eq!(gr_channel_ready(0x2 | (1 << bit)), Err(Error::Gsp("GR control channel fault in CHRAM")));
         }
     }
 

@@ -5,7 +5,8 @@
 use crate::{channel::{HostChannelReservation, PARAM_BYTES},
     compute_channel::GrChannel, compute_probe::Windows,
     copy_vm::Mapping, display_vram::GrVramReservation, external_vas::ExternalVas,
-    gr_child_dma::ChannelBacking, gr_compute_control::ComputeControl,
+    gr_child_dma::ChannelBacking, gr_compute_control::{ComputeControl, ControlKind, GrControl},
+    graphics_offscreen::GraphicsObjectReceipt,
     copy_userd::CopyUserd,
     gr_context::{self, ContextRequirements, PromoteEntry, PromotionKind},
     gr_golden::{self, GoldenContext, GoldenLease, GoldenPlan, PromotedGrChannel}, gr_vm::{self, MappedExtent},
@@ -118,6 +119,7 @@ pub struct ChannelContextOwner<'golden, 'epoch, 'dma> {
     vas: Option<ExternalVas>,
     fresh_vas: Option<FreshChannelVas>,
     allocated_channel: Option<u32>,
+    boot_control_route: Option<(GrRoute, u16)>,
     state: State,
     private_zeroed: bool,
     receipt: Option<GrPromotionReceipt>,
@@ -150,7 +152,8 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         let plan = ChannelPlan::build(&requirements, &extents, start_va)?;
         Ok(Self { _golden: lease, _private: [main, patch], plan,
             command: None, command_base: None, tables: None, backing: None,
-            vas: None, fresh_vas: None, allocated_channel: None, state: State::Reserved,
+            vas: None, fresh_vas: None, allocated_channel: None,
+            boot_control_route: None, state: State::Reserved,
             private_zeroed: false,
             receipt: None, admitted: None, control_attempted: false })
     }
@@ -292,6 +295,37 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         Ok(())
     }
 
+    /// Allocate a boot-client C56F and record its route and CHID for control.
+    ///
+    /// # Safety
+    /// The host reservation, this owner's VAS and all backing must remain
+    /// pinned through verified retirement or reset, including on error.
+    pub unsafe fn allocate_channel(
+        &mut self,
+        session: &mut Session<'_, '_>,
+        mmio: &mut impl Mmio,
+        clock: &mut impl Clock,
+        reservation: &HostChannelReservation,
+        route: &GrRoute,
+        telemetry: &mut Option<rm::GrAllocTelemetry>,
+    ) -> Result<u32, Error> {
+        if self.state != State::Attached || self.vas.is_none() || self.allocated_channel.is_some() {
+            return Err(Error::Gsp("boot-client GR allocation lacks an attached VAS"));
+        }
+        let params = self.prepare_c56f(reservation, route)?;
+        let channel = 0xf1f0_0000 | u32::from(reservation.id);
+        self.state = State::Uncertain;
+        unsafe {
+            session.alloc_gr_channel_observed(
+                mmio, clock, channel, reservation.engine, &params, telemetry,
+            )?;
+        }
+        self.allocated_channel = Some(channel);
+        self.boot_control_route = Some((*route, reservation.id));
+        self.state = State::Attached;
+        Ok(channel)
+    }
+
     /// Allocate the C56F under the same retained client/device as its VAS.
     ///
     /// # Safety
@@ -380,21 +414,66 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
     pub unsafe fn submit_compute_control(&mut self, mmio: &mut impl Mmio,
         chip: crate::chip::Chip, reservation: &HostChannelReservation, route: &GrRoute,
         object: rm::ComputeObjectReceipt, rm_token: Result<u32, Error>) -> Result<ComputeControl<'_>, Error> {
+        unsafe {
+            self.submit_control(mmio, chip, reservation, route, object.client(), object.channel(),
+                rm_token, ControlKind::Compute)
+        }
+    }
+
+    /// Publish one C797 no-op and one-word release on the admitted child.
+    ///
+    /// # Safety
+    /// The object must come from `GraphicsObjectReceipt::allocate` on this
+    /// live RM session, and the RM token must come from the object's channel.
+    /// Retain the owner and reservation until verified retirement or reset,
+    /// including after a publication error.
+    pub unsafe fn submit_graphics_control(
+        &mut self,
+        mmio: &mut impl Mmio,
+        chip: crate::chip::Chip,
+        reservation: &HostChannelReservation,
+        route: &GrRoute,
+        object: GraphicsObjectReceipt,
+        rm_token: Result<u32, Error>,
+    ) -> Result<GrControl<'_>, Error> {
+        if self.allocated_channel != Some(object.channel())
+            || self.boot_control_route != Some((*route, reservation.id))
+        {
+            return Err(Error::Gsp("C797 submission differs from allocated GR channel"));
+        }
+        unsafe {
+            self.submit_control(mmio, chip, reservation, route, object.client(), object.channel(),
+                rm_token, ControlKind::Graphics)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn submit_control(
+        &mut self,
+        mmio: &mut impl Mmio,
+        chip: crate::chip::Chip,
+        reservation: &HostChannelReservation,
+        route: &GrRoute,
+        client: u32,
+        channel: u32,
+        rm_token: Result<u32, Error>,
+        kind: ControlKind,
+    ) -> Result<GrControl<'_>, Error> {
         let identity = self.admitted.ok_or(Error::Gsp("GR child has no promotion receipt"))?;
         if self.control_attempted || self.state != State::Promoted || self.vas.is_none()
-            || object.client() != identity.client() || object.channel() != identity.channel() {
-            return Err(Error::Gsp("uncorrelated or repeated C7C0 control submission"));
+            || client != identity.client() || channel != identity.channel() {
+            return Err(Error::Gsp("uncorrelated or repeated GR control submission"));
         }
-        let token = control_doorbell(reservation, route, object.channel(), rm_token)?;
         self.control_attempted = true;
+        let token = control_doorbell(reservation, route, channel, rm_token)?;
         if !route.ga104_channel_ready(mmio, chip, reservation.id)? {
-            return Err(Error::Gsp("C7C0 control channel became busy before publication"));
+            return Err(Error::Gsp("GR control channel became busy before publication"));
         }
         let base = self.command_base.ok_or(Error::Gsp("missing GR command VA"))?;
         let command = self.command.as_mut().ok_or(Error::Gsp("missing GR command DMA"))?;
         let backing = self.backing.as_mut().ok_or(Error::Gsp("missing GR channel backing"))?;
         let userd = unsafe { CopyUserd::borrow_coherent(backing.userd_mut(), reservation.id, token)? };
-        unsafe { ComputeControl::publish(mmio, command, userd, base) }
+        unsafe { GrControl::publish(mmio, command, userd, base, kind) }
     }
 
     pub fn promotion_receipt(&self) -> Option<GrPromotionReceipt> { self.receipt }
@@ -415,6 +494,9 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
                 (vas.client, vas.subdevice)
             }
             Some(_) => return Err(Error::Gsp("fresh GR channel allocation not correlated")),
+            None if self.allocated_channel.is_some_and(|channel| channel != scheduled.channel()) => {
+                return Err(Error::Gsp("boot-client GR channel allocation not correlated"));
+            }
             None => (rm::CLIENT, rm::SUBDEVICE),
         };
         let channel = scheduled.channel();
@@ -452,7 +534,7 @@ fn control_doorbell(reservation: &HostChannelReservation, route: &GrRoute, chann
     if reservation.engine != 1 || reservation.gr_route.as_ref() != Some(route)
         || route.index != 0 || route.runlist >= 128 || chid == 0
         || channel != (0xf1f0_0000 | chid) {
-        return Err(Error::Gsp("uncorrelated C7C0 doorbell route or channel"));
+        return Err(Error::Gsp("uncorrelated GR doorbell route or channel"));
     }
     // NVIDIA 535.113.01 kfifoGenerateWorkSubmitToken_GA100 leaves the
     // returned token zero on the GSP PF path. x17 v98 saw that reply.
@@ -460,7 +542,7 @@ fn control_doorbell(reservation: &HostChannelReservation, route: &GrRoute, chann
     // token from the runlist and CHID, which x17 v99 verified on CE2.
     let token = (route.runlist << 16) | chid;
     if rm_token != 0 && rm_token != token {
-        return Err(Error::Gsp("C7C0 RM token conflicts with the reserved route"));
+        return Err(Error::Gsp("GR RM token conflicts with the reserved route"));
     }
     Ok(token)
 }

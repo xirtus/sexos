@@ -37,6 +37,13 @@ compile_error!("diagnostic-compute-admission requires an exclusive fresh GPU epo
 #[cfg(all(feature = "diagnostic-compute-admission", not(feature = "diagnostic-ga104-flush-page")))]
 compile_error!("diagnostic-compute-admission requires the GA104 flush page");
 
+#[cfg(all(feature = "diagnostic-graphics-gr-control", any(
+    feature = "diagnostic-compute-gr-control",
+    feature = "diagnostic-gsp-empty-start",
+    feature = "diagnostic-hdmi-rm-inventory",
+)))]
+compile_error!("diagnostic-graphics-gr-control requires an exclusive fresh C797 diagnostic");
+
 #[cfg(all(feature = "diagnostic-gr-golden-fresh-vas", any(
     feature = "diagnostic-gr-golden",
     feature = "diagnostic-gsp-empty-start",

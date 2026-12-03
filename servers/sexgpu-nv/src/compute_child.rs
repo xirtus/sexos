@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Opt-in R535 child GR admission after golden C797 initialization.
-//! A separate opt-in feature enables one no-dispatch C7C0 submission.
+//! Separate opt-in features select one C7C0 or C797 control submission.
 
 use sex_gpu_nv::{
     boot::Report, channel::HostCopyChannels, chip::Chip,
@@ -9,18 +9,29 @@ use sex_gpu_nv::{
     gr_vm::MappedExtent, pte::{Access, Aperture}, rm::{self, Session, StaticInfo},
     Dma, Error, Mmio,
 };
+#[cfg(feature = "diagnostic-graphics-gr-control")]
+use sex_gpu_nv::{graphics_offscreen::GraphicsObjectReceipt, graphics_probe::AMPERE_B};
 use sex_pdx::serial_record as log;
 
 use super::{park, vtd_guard::{self, check_events, GuardClock}, Bar0};
 
+#[cfg(not(feature = "diagnostic-graphics-gr-control"))]
 const LABEL: &str = "[nvidia.compute.child]";
+#[cfg(feature = "diagnostic-graphics-gr-control")]
+const LABEL: &str = "[nvidia.graphics.child]";
 const CHID: u16 = 32;
 const VAS: u32 = 0xf1e0_0020;
 const COMMAND_VA: u64 = 0x0060_0000;
 const CONTEXT_VA: u64 = 0x0200_0000;
-const CHANNEL: u32 = 0xf1f0_0020;
+#[cfg(not(feature = "diagnostic-graphics-gr-control"))]
 const OBJECT: u32 = 0xc7c0_0020;
-#[cfg(feature = "diagnostic-compute-gr-control")]
+#[cfg(feature = "diagnostic-graphics-gr-control")]
+const OBJECT: u32 = 0xc797_0020;
+#[cfg(not(feature = "diagnostic-graphics-gr-control"))]
+const CLASS: u32 = 0xc7c0;
+#[cfg(feature = "diagnostic-graphics-gr-control")]
+const CLASS: u32 = AMPERE_B;
+#[cfg(any(feature = "diagnostic-compute-gr-control", feature = "diagnostic-graphics-gr-control"))]
 const CONTROL_IDLE_WAIT_MS: u64 = 250;
 static mut ZERO_PAGE: [u8; 4096] = [0; 4096];
 
@@ -48,7 +59,10 @@ pub(super) fn probe<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
     let result = run(session, bar0, report, chip, info, golden, requirements,
         tail, &mut channels, &mut retained);
     match result {
+        #[cfg(not(feature = "diagnostic-graphics-gr-control"))]
         Ok(submission) => log!("{} complete c7c0=allocated submission={} backing=retained", LABEL, submission),
+        #[cfg(feature = "diagnostic-graphics-gr-control")]
+        Ok(submission) => log!("{} complete c797=allocated submission={} backing=retained", LABEL, submission),
         Err(error) => log!("{} stopped reason={:?} backing=retained", LABEL, error),
     }
     park()
@@ -62,7 +76,7 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
 ) -> Result<&'static str, Error> {
     if chip.chipset != 0x174 || report.chipset != chip.chipset || !report.init_done
         || report.boot_fault_seen || report.unloaded_wpr2 || golden.lease().is_none() {
-        return Err(Error::Gsp("unqualified golden GR compute epoch"));
+        return Err(Error::Gsp("unqualified golden GR child epoch"));
     }
     let baseline = vtd_guard::establish_baseline(session, bar0, LABEL)?;
     if baseline.drained != 0 || baseline.page_zero_reads != 0
@@ -71,8 +85,8 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
     }
     let mut clock = GuardClock(baseline, LABEL);
     let classes = session.device_classes(bar0, &mut clock, rm::CLIENT, rm::DEVICE)?;
-    if !classes.entries().contains(&0xc56f) || !classes.entries().contains(&0xc7c0) {
-        return Err(Error::Gsp("GA104 C56F/C7C0 class unavailable"));
+    if !classes.entries().contains(&0xc56f) || !classes.entries().contains(&CLASS) {
+        return Err(Error::Gsp("GA104 C56F or GR control class unavailable"));
     }
     let mut base = 0;
     let mut selected = None;
@@ -111,10 +125,10 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
         child.command, child.tables, child.channel, &spans) }?;
     check_events(session, bar0, &mut clock)?;
     log!("{} phase=vas attached=1 root={:#x} method_bytes={}", LABEL, root, method_bytes);
-    let params = owner.prepare_c56f(&reservation, &route)?;
     let mut reply = None;
-    let allocation = unsafe { session.alloc_gr_channel_observed(bar0, &mut clock,
-        CHANNEL, 1, &params, &mut reply) };
+    let allocation = unsafe {
+        owner.allocate_channel(session, bar0, &mut clock, &reservation, &route, &mut reply)
+    };
     if let Some(record) = reply {
         log!("{} phase=c56f_reply bytes={} status={:?} params={:?} changes={}",
             LABEL, record.reply_len, record.reply_status,
@@ -124,9 +138,9 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
                 LABEL, change.offset, change.requested, change.returned);
         }
     }
-    allocation?;
+    let channel = allocation?;
     check_events(session, bar0, &mut clock)?;
-    let bound = unsafe { session.bind_gr_channel(bar0, &mut clock, CHANNEL, 1) }?;
+    let bound = unsafe { session.bind_gr_channel(bar0, &mut clock, channel, 1) }?;
     check_events(session, bar0, &mut clock)?;
     log!("{} phase=bound channel={:#x} engine={}", LABEL, bound.channel(), bound.engine());
     let scheduled = unsafe { session.schedule_gr_channel(bar0, &mut clock, bound) }?;
@@ -138,19 +152,28 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
         promotion.channel(), promotion.entries());
     let promoted = owner.promoted_identity()
         .ok_or(Error::Gsp("GR promotion admission missing"))?;
+    #[cfg(not(feature = "diagnostic-graphics-gr-control"))]
     let object = unsafe { session.alloc_compute_object(bar0, &mut clock,
         scheduled, promoted, OBJECT) }?;
+    #[cfg(feature = "diagnostic-graphics-gr-control")]
+    let object = unsafe {
+        GraphicsObjectReceipt::allocate(session, bar0, &mut clock, promoted, scheduled, OBJECT)
+    }?;
     check_events(session, bar0, &mut clock)?;
+    #[cfg(not(feature = "diagnostic-graphics-gr-control"))]
     log!("{} phase=c7c0_allocated channel={:#x} object={:#x} publish=0", LABEL,
         object.channel(), object.object());
-    #[cfg(feature = "diagnostic-compute-gr-control")]
+    #[cfg(feature = "diagnostic-graphics-gr-control")]
+    log!("{} phase=c797_allocated channel={:#x} object={:#x} publish=0", LABEL,
+        object.channel(), object.object());
+    #[cfg(any(feature = "diagnostic-compute-gr-control", feature = "diagnostic-graphics-gr-control"))]
     {
         let ready_started = sex_pdx::get_ticks();
         loop {
             check_events(session, bar0, &mut clock)?;
             let idle = route.ga104_channel_ready(bar0, chip, CHID)?;
             if sex_pdx::get_ticks().wrapping_sub(ready_started) >= CONTROL_IDLE_WAIT_MS {
-                return Err(Error::Gsp("C7C0 control channel did not reach idle before publication"));
+                return Err(Error::Gsp("GR control channel did not reach idle before publication"));
             }
             if idle {
                 break;
@@ -163,7 +186,12 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
                 Ok(token)
             });
         log!("{} phase=control_attempt runlist={} chid={} rm_token={:x?}", LABEL, route.runlist, CHID, rm_token);
+        #[cfg(not(feature = "diagnostic-graphics-gr-control"))]
         let control = unsafe { owner.submit_compute_control(bar0, chip, &reservation, &route, object, rm_token) }?;
+        #[cfg(feature = "diagnostic-graphics-gr-control")]
+        let control = unsafe {
+            owner.submit_graphics_control(bar0, chip, &reservation, &route, object, rm_token)
+        }?;
         log!("{} phase=control_published prior_get=0 prior_put=0 prior_fence=0 put=1 shader_dispatches=0", LABEL);
         let started = sex_pdx::get_ticks();
         let mut quiet_since = None;
@@ -173,7 +201,7 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
             let idle = route.ga104_channel_ready(bar0, chip, CHID)?;
             let now = sex_pdx::get_ticks();
             if now.wrapping_sub(started) >= 1_000 {
-                return Err(Error::Gsp("C7C0 control completion timeout"));
+                return Err(Error::Gsp("GR control completion timeout"));
             }
             if completed && idle {
                 let since = *quiet_since.get_or_insert(now);
@@ -188,6 +216,6 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
             clock.pause()?;
         }
     }
-    #[cfg(not(feature = "diagnostic-compute-gr-control"))]
+    #[cfg(not(any(feature = "diagnostic-compute-gr-control", feature = "diagnostic-graphics-gr-control")))]
     Ok("none")
 }

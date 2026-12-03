@@ -9,6 +9,10 @@
 //!
 //! Method offsets and semaphore bitfields: NVIDIA 535.113.01 `clc797.h`
 //! (`AMPERE_B`, `SET_OBJECT`, `NO_OPERATION`, and `REPORT_SEMAPHORE_*`).
+//! Mesa 25.0.3 NVK uses 3D subchannel zero and binds the class with engine
+//! ID zero in `nvk_push_draw_state_init`. Its event code uses the legacy
+//! one-word report semaphore release. For the newer semaphore methods
+//! below, the offsets and fields come from the C797 header.
 
 use core::ops::Range;
 use sex_satin::push::{self, Push};
@@ -42,8 +46,17 @@ impl GraphicsFencePacket {
     /// are already-mapped GPU VAs, not CPU pointers.
     pub fn prepare(classes: &[u32], push_va: u64, push_map: Range<u64>,
                    fence_va: u64, fence_map: Range<u64>, token: u32) -> Result<Self, Error> {
-        if !classes.contains(&AMPERE_B) || token == 0 {
-            return Err(Error::Gsp("GR class or fence token unavailable"));
+        if !classes.contains(&AMPERE_B) {
+            return Err(Error::Gsp("GR class unavailable"));
+        }
+        Self::encode(push_va, push_map, fence_va, fence_map, token)
+    }
+
+    pub(crate) fn encode(
+        push_va: u64, push_map: Range<u64>, fence_va: u64, fence_map: Range<u64>, token: u32,
+    ) -> Result<Self, Error> {
+        if token == 0 {
+            return Err(Error::Gsp("GR fence token unavailable"));
         }
         if push_va & 3 != 0 || fence_va & 3 != 0
             || !contains(&push_map, push_va, PACKET_BYTES as u64)
@@ -62,7 +75,7 @@ impl GraphicsFencePacket {
             .map_err(|_| Error::Gsp("GR packet overflow"))?;
         // clc797.h: payload lower/upper, address lower/upper, execute are
         // consecutive methods. Execute: RELEASE, report NONE, one-word
-        // structure, flush enabled (FLUSH_DISABLE=0).
+        // structure, both flushes enabled (bits 18 and 19 clear).
         packet.inc(SUBC_3D, SET_REPORT_SEMAPHORE_PAYLOAD_LOWER,
                    &[token, 0, fence_va as u32, (fence_va >> 32) as u32, ONE_WORD_RELEASE])
             .map_err(|_| Error::Gsp("GR packet overflow"))?;
