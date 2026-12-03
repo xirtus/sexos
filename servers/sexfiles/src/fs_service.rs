@@ -112,11 +112,66 @@ fn client_cache(index: usize) -> Option<&'static [u8]> {
     if *slot == u64::MAX { return None; }
     Some(unsafe { core::slice::from_raw_parts((*slot as usize + w::CACHE_AT) as *const u8, w::CACHE_BYTES) })
 }
+static mut DENTRY_CACHE: crate::dentry_cache::DentryCache = crate::dentry_cache::DentryCache::new();
+
+#[inline]
+fn dentry_cache() -> &'static mut crate::dentry_cache::DentryCache {
+    unsafe { &mut *core::ptr::addr_of_mut!(DENTRY_CACHE) }
+}
+
+/// Resolves `path` on the system filesystem via the O(1) VFS dentry cache,
+/// falling back to `fs.open(path)` on miss and caching both positive and
+/// negative (`NotFound`) outcomes.
+fn open_cached(fs: &mut Fs<'static, Disk>, path: &[u8]) -> Result<sexfs::Stat, Error> {
+    use crate::dentry_cache::{DentryEntry, DentryKind, DentryLookup};
+    match dentry_cache().lookup(path) {
+        Some(DentryLookup::Hit(e)) => {
+            return Ok(sexfs::Stat {
+                id: e.inode,
+                kind: if e.kind == DentryKind::Dir { Kind::Dir } else { Kind::File },
+                size: e.size,
+                mtime: e.mtime,
+            });
+        }
+        Some(DentryLookup::Negative) => return Err(Error::NotFound),
+        None => {}
+    }
+    match fs.open(path) {
+        Ok(st) => {
+            let (kind, mode) = if st.kind == Kind::Dir {
+                (DentryKind::Dir, 0o755)
+            } else {
+                (DentryKind::File, 0o644)
+            };
+            dentry_cache().insert_positive(
+                path,
+                DentryEntry {
+                    inode: st.id,
+                    kind,
+                    size: st.size,
+                    mode,
+                    mtime: st.mtime,
+                },
+            );
+            Ok(st)
+        }
+        Err(Error::NotFound) => {
+            dentry_cache().insert_negative(path);
+            Err(Error::NotFound)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Clears what clients were told about `file` (a file id), or about
 /// everything, before the change can be seen. Only Files' own answers are touched,
 /// never a client's data.
 fn forget_stats(file: Option<u64>) {
     static mut CLEARED: u64 = 0;
+    match file {
+        Some(id) => dentry_cache().invalidate_inode(id),
+        None => dentry_cache().clear(),
+    }
     for index in 0..w::PROGRAM_INDEX_BASE + PROGRAM_ROWS {
         if let Some(cache) = client_cache(index) {
             let n = w::stat_cache::forget(cache, file) as u64;
@@ -1494,7 +1549,26 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
     match r.kind {
         w::STAT | w::LIST | w::READ | w::STATFS | w::SYNC | w::PREPARE => {}
         // By file id, so every spelling of the path (`a//b`, `a/b/`) is cleared.
-        w::WRITE | w::TRUNCATE | w::CREATE | w::MKDIR => { if let Ok(st) = fs.open(path) { forget_stats(Some(st.id)); } }
+        w::WRITE | w::TRUNCATE => {
+            let id = match dentry_cache().lookup(path) {
+                Some(crate::dentry_cache::DentryLookup::Hit(e)) => Some(e.inode),
+                _ => fs.open(path).ok().map(|st| st.id),
+            };
+            dentry_cache().on_write(path, id);
+            if let Some(id) = id { forget_stats(Some(id)); }
+        }
+        w::CREATE => {
+            dentry_cache().on_create(path);
+            if let Ok(st) = fs.open(path) { forget_stats(Some(st.id)); }
+        }
+        w::MKDIR => {
+            dentry_cache().on_mkdir(path);
+            if let Ok(st) = fs.open(path) { forget_stats(Some(st.id)); }
+        }
+        w::REMOVE => {
+            dentry_cache().on_unlink(path);
+            forget_stats(None);
+        }
         _ => forget_stats(None),
     }
     // Other systems' volumes, under /media.
@@ -1545,6 +1619,9 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
         let Some(owner) = current_ticket_owner(caller) else { return w::reply(r.seq, w::DENIED, 0); };
         Some(owner)
     } else { None };
+    if let Some((a, b)) = rename_halves {
+        dentry_cache().on_rename(a, b);
+    }
     let result = run(fs, r, path, data, owner);
     if r.kind == w::STAT && result.is_ok() {
         let word = |i: usize| u64::from_le_bytes(data[i * 8..i * 8 + 8].try_into().unwrap());
@@ -1710,6 +1787,43 @@ fn run(fs: &mut Fs<'static, Disk>, r: w::Request, path: &[u8], data: &mut [u8], 
         unsafe { core::ptr::write_volatile(8 as *mut u8, 1) };
     }
     if r.kind == w::PREPARE { return prepare(fs, r, path, data, owner); }
+    // O(1) VFS dentry cache fast paths for the main system filesystem.
+    match r.kind {
+        w::STAT => {
+            let st = open_cached(fs, path)?;
+            data[..8].copy_from_slice(&((st.kind == Kind::Dir) as u64).to_le_bytes());
+            data[8..16].copy_from_slice(&st.size.to_le_bytes());
+            data[16..24].copy_from_slice(&st.mtime.to_le_bytes());
+            data[24..32].copy_from_slice(&st.id.to_le_bytes());
+            return Ok(32);
+        }
+        w::READ => {
+            let st = open_cached(fs, path)?;
+            let own = unsafe { &mut *core::ptr::addr_of_mut!(OWN) };
+            let want = (r.length as usize).min(data.len()).min(own.len());
+            let n = fs.read(st.id, r.offset, &mut own[..want])?;
+            data[..n].copy_from_slice(&own[..n]);
+            return Ok(n as u32);
+        }
+        w::LIST => {
+            let id = open_cached(fs, path)?.id;
+            let (mut cursor, mut used, mut name) = (r.offset, w::LIST_HEAD, [0u8; sexfs::NAME_MAX]);
+            let mut next = 0;
+            while let Some((len, kind, child, after)) = fs.read_dir(id, cursor, &mut name)? {
+                if used + w::ENTRY_HEAD + len > 4000 { next = cursor; break; }
+                let size = if kind == Kind::File { fs.stat(child).map(|st| st.size).unwrap_or(0) } else { 0 };
+                data[used] = (kind == Kind::Dir) as u8;
+                data[used + 1] = len as u8;
+                data[used + 2..used + 10].copy_from_slice(&size.to_le_bytes());
+                data[used + w::ENTRY_HEAD..used + w::ENTRY_HEAD + len].copy_from_slice(&name[..len]);
+                used += w::ENTRY_HEAD + len;
+                cursor = after;
+            }
+            data[..8].copy_from_slice(&next.to_le_bytes());
+            return Ok(used as u32);
+        }
+        _ => {}
+    }
     run_on(fs, r, path, data)
 }
 /// The requests every SexOS filesystem answers alike: the system disk's, and home's.
