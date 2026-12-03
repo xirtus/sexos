@@ -10,6 +10,9 @@ Single-command live-repo audit that aggregates:
   5. Handoff ledger count & recent wave milestones (`docs/handoff/ledger/2026-12-02-*.md`)
   6. Core guardrail & recovery test status (optional `--run-tests` flag)
   7. Resource & architecture efficiency summary (optional `docs/perf/EFFICIENCY_REPORT.md`)
+  8. Formal verification proofs (`tests/formal_*.rs` + `docs/perf/FORMAL_PROOFS.md`)
+  9. Release benchmarks (`tests/bench_*.rs` + optional `docs/perf/BENCHMARKS_W29.md`)
+ 10. Live-ISO & ELF baselines (`docs/perf/LIVE_ISO_MANIFEST.json` + `docs/perf/elf_baselines_w29.json`)
 
 Outputs both machine-readable JSON (`--json-out`) and a crisp executive
 Markdown dashboard (`--markdown-out`, e.g. `docs/perf/RELEASE_READINESS.md`).
@@ -501,10 +504,12 @@ def audit_fuzz_inventory(root: Path) -> Dict[str, Any]:
 
 def _classify_ledger_wave(filename: str) -> str:
     stem = Path(filename).stem
-    wave_match = re.search(r"-w(\d+)(?:-|$)", stem, re.IGNORECASE)
+    wave_match = re.search(r"-(?:w|wave)(\d+)(?:[-_]|$)", stem, re.IGNORECASE)
     if wave_match:
-        return f"wave{int(wave_match.group(1))}"
-    if re.search(r"-l\d+(?:-|$)", stem, re.IGNORECASE):
+        wave_num = int(wave_match.group(1))
+        if wave_num >= 1:
+            return f"wave{wave_num}"
+    if re.search(r"-l\d+(?:[-_]|$)", stem, re.IGNORECASE):
         return "wave1"
     return "other"
 
@@ -798,13 +803,339 @@ def audit_efficiency(root: Path) -> Dict[str, Any]:
     }
 
 
+def _safe_int(value: str) -> Optional[int]:
+    cleaned = _strip_md_emphasis(value).replace(",", "").strip()
+    if cleaned.isdigit():
+        return int(cleaned)
+    return None
+
+
+def audit_formal_proofs(root: Path) -> Dict[str, Any]:
+    """Scan tests/formal_*.rs and parse docs/perf/FORMAL_PROOFS.md if present."""
+    tests_dir = root / "tests"
+    suite_files = (
+        sorted(p.relative_to(root).as_posix() for p in tests_dir.glob("formal_*.rs") if p.is_file())
+        if tests_dir.is_dir()
+        else []
+    )
+    suite_file_count = len(suite_files)
+    report_path = root / "docs/perf/FORMAL_PROOFS.md"
+    report_exists = report_path.is_file()
+
+    if not report_exists:
+        if suite_file_count == 0:
+            return {
+                "status": "skipped",
+                "report_exists": False,
+                "report_gate": None,
+                "generated_at": None,
+                "suite_file_count": 0,
+                "suite_files": [],
+                "suites_total": 0,
+                "suites_passed": 0,
+                "suites_failed": 0,
+                "proofs_passed": None,
+                "proofs_failed": None,
+                "proofs_ignored": None,
+                "suites": [],
+                "summary": "No formal proof suites or docs/perf/FORMAL_PROOFS.md present (optional)",
+            }
+        return {
+            "status": "warn",
+            "report_exists": False,
+            "report_gate": "pending",
+            "generated_at": None,
+            "suite_file_count": suite_file_count,
+            "suite_files": suite_files,
+            "suites_total": suite_file_count,
+            "suites_passed": 0,
+            "suites_failed": 0,
+            "proofs_passed": None,
+            "proofs_failed": None,
+            "proofs_ignored": None,
+            "suites": [],
+            "summary": (
+                f"{suite_file_count} formal suite(s) under tests/formal_*.rs; "
+                "docs/perf/FORMAL_PROOFS.md pending"
+            ),
+        }
+
+    text = report_path.read_text(encoding="utf-8", errors="replace")
+
+    gate_match = re.search(r"Overall\s+(?:Gate|Status):\*{0,2}\s*\*\*([A-Z]+)\*\*", text)
+    report_gate = gate_match.group(1).lower() if gate_match else None
+
+    gen_match = re.search(r"Generated:\*{0,2}\s*`?([^`\n]+)`?", text)
+    generated_at = gen_match.group(1).strip() if gen_match else None
+
+    suites_section = _extract_section(text, "Suite Results")
+    suite_rows = _parse_markdown_table(suites_section)
+    suites: List[Dict[str, Any]] = []
+    for row in suite_rows:
+        suite_name = _strip_md_emphasis(row.get("Suite", ""))
+        if not suite_name:
+            continue
+        suites.append(
+            {
+                "suite": suite_name,
+                "runner": _strip_md_emphasis(row.get("Runner", "")),
+                "source": _strip_md_emphasis(row.get("Source", "")),
+                "status": _strip_md_emphasis(row.get("Status", "")).upper(),
+                "passed": _safe_int(row.get("Passed", "")),
+                "failed": _safe_int(row.get("Failed", "")),
+                "ignored": _safe_int(row.get("Ignored", "")),
+                "duration_s": _strip_md_emphasis(row.get("Duration (s)", "")),
+            }
+        )
+
+    suites_line = re.search(
+        r"Suites:\*{0,2}\s*`?(\d+)`?\s*/\s*`?(\d+)`?\s*passed(?:\s*\(`?(\d+)`?\s*failed\))?",
+        text,
+    )
+    if suites_line:
+        suites_passed = int(suites_line.group(1))
+        suites_total = int(suites_line.group(2))
+        suites_failed = int(suites_line.group(3)) if suites_line.group(3) is not None else max(0, suites_total - suites_passed)
+    elif suites:
+        suites_total = len(suites)
+        suites_passed = sum(1 for s in suites if s["status"] == "PASS")
+        suites_failed = sum(1 for s in suites if s["status"] != "PASS")
+    else:
+        suites_total = suite_file_count
+        suites_passed = 0
+        suites_failed = 0
+
+    proofs_line = re.search(
+        r"Proofs:\*{0,2}\s*`?(\d+)`?\s*passed,\s*`?(\d+)`?\s*failed,\s*`?(\d+)`?\s*ignored",
+        text,
+    )
+    if proofs_line:
+        proofs_passed: Optional[int] = int(proofs_line.group(1))
+        proofs_failed: Optional[int] = int(proofs_line.group(2))
+        proofs_ignored: Optional[int] = int(proofs_line.group(3))
+    elif suites and all(s["passed"] is not None for s in suites):
+        proofs_passed = sum(s["passed"] or 0 for s in suites)
+        proofs_failed = sum(s["failed"] or 0 for s in suites)
+        proofs_ignored = sum(s["ignored"] or 0 for s in suites)
+    else:
+        proofs_passed = None
+        proofs_failed = None
+        proofs_ignored = None
+
+    if report_gate == "fail" or suites_failed > 0 or (proofs_failed is not None and proofs_failed > 0):
+        status = "fail"
+    elif report_gate == "warn":
+        status = "warn"
+    elif report_gate in ("pass", "green") or (suites_total > 0 and suites_failed == 0):
+        status = "green"
+    else:
+        status = "warn"
+
+    summary_parts = [f"{suites_passed}/{suites_total} proof suites PASS" if suites_failed == 0 else f"{suites_passed}/{suites_total} proof suites passed ({suites_failed} failed)"]
+    if proofs_passed is not None:
+        summary_parts.append(f"{proofs_passed} proofs passed, {proofs_failed or 0} failed")
+    summary_parts.append(f"{suite_file_count} top-level tests/formal_*.rs suites")
+    summary = "; ".join(summary_parts)
+
+    return {
+        "status": status,
+        "report_exists": True,
+        "report_gate": report_gate,
+        "generated_at": generated_at,
+        "suite_file_count": suite_file_count,
+        "suite_files": suite_files,
+        "suites_total": suites_total,
+        "suites_passed": suites_passed,
+        "suites_failed": suites_failed,
+        "proofs_passed": proofs_passed,
+        "proofs_failed": proofs_failed,
+        "proofs_ignored": proofs_ignored,
+        "suites": suites,
+        "summary": summary,
+    }
+
+
+def audit_release_benchmarks(root: Path) -> Dict[str, Any]:
+    """Scan tests/bench_*.rs and parse optional docs/perf/BENCHMARKS_W29.md."""
+    tests_dir = root / "tests"
+    suite_files = (
+        sorted(p.relative_to(root).as_posix() for p in tests_dir.glob("bench_*.rs") if p.is_file())
+        if tests_dir.is_dir()
+        else []
+    )
+    suite_count = len(suite_files)
+    report_path = root / "docs/perf/BENCHMARKS_W29.md"
+    report_exists = report_path.is_file()
+
+    if not report_exists:
+        if suite_count == 0:
+            return {
+                "status": "skipped",
+                "report_exists": False,
+                "report_status": "pending",
+                "suite_count": 0,
+                "suite_files": [],
+                "measured_count": 0,
+                "failed_count": 0,
+                "benchmarks": [],
+                "summary": "No benchmark suites or docs/perf/BENCHMARKS_W29.md present (optional)",
+            }
+        return {
+            "status": "green",
+            "report_exists": False,
+            "report_status": "pending",
+            "suite_count": suite_count,
+            "suite_files": suite_files,
+            "measured_count": 0,
+            "failed_count": 0,
+            "benchmarks": [],
+            "summary": (
+                f"{suite_count} benchmark suite(s) under tests/bench_*.rs "
+                "(docs/perf/BENCHMARKS_W29.md pending)"
+            ),
+        }
+
+    text = report_path.read_text(encoding="utf-8", errors="replace")
+    status_match = re.search(r"Overall\s+(?:Status|Gate):\*{0,2}\s*\*\*([A-Z]+)\*\*", text)
+    report_status = status_match.group(1).lower() if status_match else "present"
+
+    rows = _parse_markdown_table(text)
+    benchmarks: List[Dict[str, str]] = []
+    failed_count = 0
+    for row in rows:
+        name = _strip_md_emphasis(
+            row.get("Benchmark") or row.get("Suite") or row.get("Metric") or next(iter(row.values()), "")
+        )
+        row_status = _strip_md_emphasis(row.get("Status", "")).upper()
+        result_val = _strip_md_emphasis(
+            row.get("Result") or row.get("Measured") or row.get("Throughput") or row.get("Latency") or ""
+        )
+        if not name:
+            continue
+        benchmarks.append({"name": name, "result": result_val, "status": row_status or "PRESENT"})
+        if any(tok in row_status.lower() for tok in ("fail", "regression", "over")):
+            failed_count += 1
+
+    if report_status == "fail" or failed_count > 0:
+        status = "fail"
+    elif report_status == "warn":
+        status = "warn"
+    else:
+        status = "green"
+
+    summary = f"BENCHMARKS_W29.md present ({len(benchmarks)} benchmark row(s), {failed_count} failed); {suite_count} tests/bench_*.rs suite(s)"
+
+    return {
+        "status": status,
+        "report_exists": True,
+        "report_status": report_status,
+        "suite_count": suite_count,
+        "suite_files": suite_files,
+        "measured_count": len(benchmarks),
+        "failed_count": failed_count,
+        "benchmarks": benchmarks,
+        "summary": summary,
+    }
+
+
+def _inspect_json_artifact(path: Path) -> Dict[str, Any]:
+    if not path.is_file():
+        return {
+            "state": "pending",
+            "exists": False,
+            "valid_json": None,
+            "size_bytes": 0,
+            "entry_count": None,
+            "schema_version": None,
+            "error": None,
+        }
+    size_bytes = path.stat().st_size
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {
+            "state": "invalid",
+            "exists": True,
+            "valid_json": False,
+            "size_bytes": size_bytes,
+            "entry_count": None,
+            "schema_version": None,
+            "error": str(exc),
+        }
+
+    entry_count: Optional[int] = None
+    schema_version: Any = None
+    if isinstance(data, dict):
+        schema_version = data.get("schema_version")
+        for key in ("binaries", "artifacts", "entries", "files", "elfs"):
+            val = data.get(key)
+            if isinstance(val, (dict, list)):
+                entry_count = len(val)
+                break
+        if entry_count is None:
+            entry_count = len(data)
+    elif isinstance(data, list):
+        entry_count = len(data)
+
+    return {
+        "state": "present",
+        "exists": True,
+        "valid_json": True,
+        "size_bytes": size_bytes,
+        "entry_count": entry_count,
+        "schema_version": schema_version,
+        "error": None,
+    }
+
+
+def audit_rc_artifacts(root: Path) -> Dict[str, Any]:
+    """Check docs/perf/LIVE_ISO_MANIFEST.json and docs/perf/elf_baselines_w29.json."""
+    iso_rel = "docs/perf/LIVE_ISO_MANIFEST.json"
+    elf_rel = "docs/perf/elf_baselines_w29.json"
+
+    iso_info = _inspect_json_artifact(root / iso_rel)
+    elf_info = _inspect_json_artifact(root / elf_rel)
+    iso_info["path"] = iso_rel
+    elf_info["path"] = elf_rel
+
+    states = [iso_info["state"], elf_info["state"]]
+    present_count = sum(1 for st in states if st == "present")
+    pending_count = sum(1 for st in states if st == "pending")
+    invalid_count = sum(1 for st in states if st == "invalid")
+
+    if invalid_count > 0:
+        status = "fail"
+    elif present_count == 2:
+        status = "green"
+    elif present_count > 0:
+        status = "warn"
+    else:
+        status = "skipped"
+
+    summary = (
+        f"LIVE_ISO_MANIFEST.json: {iso_info['state']}; "
+        f"elf_baselines_w29.json: {elf_info['state']} "
+        f"({present_count}/2 present)"
+    )
+
+    return {
+        "status": status,
+        "present_count": present_count,
+        "pending_count": pending_count,
+        "invalid_count": invalid_count,
+        "live_iso_manifest": iso_info,
+        "elf_baselines": elf_info,
+        "summary": summary,
+    }
+
+
 def collect_readiness_report(
     root: Path,
     run_tests: bool = False,
     ledger_prefix: str = DEFAULT_LEDGER_PREFIX,
     test_modules: Sequence[str] = CORE_TEST_MODULES,
 ) -> Dict[str, Any]:
-    """Run all 7 readiness audits and assemble the unified report payload."""
+    """Run all 10 readiness audits and assemble the unified report payload."""
     root = root.resolve()
     git_meta = _git_metadata(root)
 
@@ -815,6 +1146,9 @@ def collect_readiness_report(
     ledger = audit_handoff_ledger(root, ledger_prefix=ledger_prefix)
     tests = audit_core_tests(root, run_tests=run_tests, test_modules=test_modules)
     efficiency = audit_efficiency(root)
+    formal_proofs = audit_formal_proofs(root)
+    release_benchmarks = audit_release_benchmarks(root)
+    rc_artifacts = audit_rc_artifacts(root)
 
     sections = {
         "kernel_line_budget": kernel,
@@ -824,6 +1158,9 @@ def collect_readiness_report(
         "handoff_ledger": ledger,
         "core_tests": tests,
         "efficiency": efficiency,
+        "formal_proofs": formal_proofs,
+        "release_benchmarks": release_benchmarks,
+        "rc_artifacts": rc_artifacts,
     }
 
     overall = rollup_status([sec["status"] for sec in sections.values()])
@@ -860,6 +1197,9 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     ledger = sections["handoff_ledger"]
     tests = sections["core_tests"]
     efficiency = sections.get("efficiency")
+    formal_proofs = sections.get("formal_proofs")
+    release_benchmarks = sections.get("release_benchmarks")
+    rc_artifacts = sections.get("rc_artifacts")
     counts = report["status_counts"]
 
     overall = _badge(report["overall_status"])
@@ -888,6 +1228,18 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     if efficiency is not None:
         lines.append(
             f"| 7. Resource & Architecture Efficiency | **{_badge(efficiency['status'])}** | {efficiency['summary']} |"
+        )
+    if formal_proofs is not None:
+        lines.append(
+            f"| 8. Formal Verification Proofs | **{_badge(formal_proofs['status'])}** | {formal_proofs['summary']} |"
+        )
+    if release_benchmarks is not None:
+        lines.append(
+            f"| 9. Release Benchmarks | **{_badge(release_benchmarks['status'])}** | {release_benchmarks['summary']} |"
+        )
+    if rc_artifacts is not None:
+        lines.append(
+            f"| 10. Live-ISO & ELF Baselines | **{_badge(rc_artifacts['status'])}** | {rc_artifacts['summary']} |"
         )
     lines.extend([
         "",
@@ -1035,6 +1387,103 @@ def render_markdown(report: Mapping[str, Any]) -> str:
                     lines.append(f"| {p['pillar']} | **{_badge(p['status'])}** | {p['finding']} |")
         else:
             lines.append("- **Report:** `docs/perf/EFFICIENCY_REPORT.md` not present (optional)")
+
+    if formal_proofs is not None:
+        lines.extend(
+            [
+                "",
+                "---",
+                "",
+                "## 8. Formal Verification Proofs",
+                "",
+                f"- **Status:** **{_badge(formal_proofs['status'])}**",
+                f"- **Summary:** {formal_proofs['summary']}",
+                f"- **Top-level suites (`tests/formal_*.rs`):** `{formal_proofs['suite_file_count']}`",
+            ]
+        )
+        if formal_proofs.get("report_exists"):
+            lines.append("- **Full report:** [`docs/perf/FORMAL_PROOFS.md`](./FORMAL_PROOFS.md)")
+            if formal_proofs.get("generated_at"):
+                lines.append(f"- **Generated:** `{formal_proofs['generated_at']}`")
+            if formal_proofs.get("suites"):
+                lines.extend(
+                    [
+                        "",
+                        "| Suite | Source | Status | Passed | Failed | Ignored | Duration (s) |",
+                        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: |",
+                    ]
+                )
+                for s in formal_proofs["suites"]:
+                    passed_s = str(s["passed"]) if s["passed"] is not None else "—"
+                    failed_s = str(s["failed"]) if s["failed"] is not None else "—"
+                    ignored_s = str(s["ignored"]) if s["ignored"] is not None else "—"
+                    dur_s = s["duration_s"] or "—"
+                    lines.append(
+                        f"| `{s['suite']}` | `{s['source']}` | **{s['status']}** | {passed_s} | {failed_s} | {ignored_s} | {dur_s} |"
+                    )
+        elif formal_proofs.get("suite_files"):
+            suite_list = ", ".join(f"`{p}`" for p in formal_proofs["suite_files"])
+            lines.append(f"- **Discovered suites:** {suite_list}")
+            lines.append("- **Report:** `docs/perf/FORMAL_PROOFS.md` pending")
+        else:
+            lines.append("- **Report:** `docs/perf/FORMAL_PROOFS.md` not present (optional)")
+
+    if release_benchmarks is not None:
+        lines.extend(
+            [
+                "",
+                "---",
+                "",
+                "## 9. Release Benchmarks",
+                "",
+                f"- **Status:** **{_badge(release_benchmarks['status'])}**",
+                f"- **Summary:** {release_benchmarks['summary']}",
+                f"- **Benchmark suites (`tests/bench_*.rs`):** `{release_benchmarks['suite_count']}`",
+            ]
+        )
+        if release_benchmarks.get("suite_files"):
+            bench_list = ", ".join(f"`{p}`" for p in release_benchmarks["suite_files"])
+            lines.append(f"- **Discovered suites:** {bench_list}")
+        if release_benchmarks.get("report_exists"):
+            lines.append("- **Full report:** [`docs/perf/BENCHMARKS_W29.md`](./BENCHMARKS_W29.md)")
+            if release_benchmarks.get("benchmarks"):
+                lines.extend(
+                    [
+                        "",
+                        "| Benchmark | Result | Status |",
+                        "| :--- | :---: | :---: |",
+                    ]
+                )
+                for b in release_benchmarks["benchmarks"]:
+                    res_val = b["result"] or "—"
+                    lines.append(f"| {b['name']} | {res_val} | **{b['status']}** |")
+        else:
+            lines.append("- **Report:** `docs/perf/BENCHMARKS_W29.md` pending")
+
+    if rc_artifacts is not None:
+        iso_info = rc_artifacts["live_iso_manifest"]
+        elf_info = rc_artifacts["elf_baselines"]
+        lines.extend(
+            [
+                "",
+                "---",
+                "",
+                "## 10. Live-ISO & ELF Baselines",
+                "",
+                f"- **Status:** **{_badge(rc_artifacts['status'])}**",
+                f"- **Summary:** {rc_artifacts['summary']}",
+                "",
+                "| RC Artifact | State | Entries | Size (B) | Notes |",
+                "| :--- | :---: | :---: | :---: | :--- |",
+            ]
+        )
+        for item in (iso_info, elf_info):
+            entries_str = str(item["entry_count"]) if item.get("entry_count") is not None else "—"
+            size_str = f"{item['size_bytes']:,}" if item.get("exists") else "—"
+            notes = item["error"] if item.get("error") else ("valid JSON" if item.get("valid_json") else "pending generation")
+            lines.append(
+                f"| `{item['path']}` | **{item['state'].upper()}** | {entries_str} | {size_str} | {notes} |"
+            )
 
     lines.extend(
         [
