@@ -54,6 +54,22 @@ impl<'a> CopyUserd<'a> {
         Ok(Self { backing: Backing::Coherent { page, slot }, token, uncertain: false })
     }
 
+    /// Borrow the coherent USERD page of an already admitted channel.
+    ///
+    /// # Safety
+    /// The caller correlates the slot and token to that exact live channel
+    /// and retains the page and its mapping independently of this borrow.
+    pub(crate) unsafe fn borrow_coherent(
+        page: &'a mut Dma<'_>, chid: u16, token: u32,
+    ) -> Result<Self, Error> {
+        if page.len() != 4096 || page.cpu.as_ptr().align_offset(4) != 0 {
+            return Err(Error::Gsp("invalid coherent USERD page"));
+        }
+        let slot = usize::from(chid % 8) * USERD_BYTES as usize;
+        let page = ManuallyDrop::new(Dma::new(page.cpu, page.bus));
+        Ok(Self { backing: Backing::Coherent { page, slot }, token, uncertain: false })
+    }
+
     fn indices(&self, mmio: &mut impl Mmio) -> Result<(u32, u32), Error> {
         if self.uncertain { return Err(Error::Gsp("copy notification is uncertain")); }
         match &self.backing {
@@ -69,6 +85,15 @@ impl<'a> CopyUserd<'a> {
                 Ok((read(GP_GET), read(GP_PUT)))
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_coherent_get(&mut self, get: u32) {
+        let Backing::Coherent { page, slot } = &mut self.backing else {
+            panic!("expected coherent USERD");
+        };
+        let ptr = unsafe { page.cpu.as_mut_ptr().add(*slot + GP_GET as usize).cast::<u32>() };
+        unsafe { ptr.write_volatile(get.to_le()) };
     }
 
     pub(crate) fn snapshot_indices(&self, mmio: &mut impl Mmio) -> Result<(u32, u32), Error> {

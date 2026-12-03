@@ -74,6 +74,25 @@ impl Draft {
     pub fn fence_token(&self) -> u32 { self.fence_token }
 }
 
+/// The distinct C7C0 no-dispatch control. The class bind and scheduler
+/// invalidate follow NVK 25.0.3. The tail is the C7C0 semaphore release
+/// from NVIDIA 535.113.01, with a one-word flushed write.
+pub(crate) fn control_packet(
+    fence: u64, token: u32,
+) -> Result<[u32; 8], Error> {
+    if fence == 0 || fence % 4 != 0 || fence >= GPU_VA_LIMIT || token == 0 {
+        return Err(Error::InvalidRange("control fence"));
+    }
+    let mut words = [0; 8];
+    let mut push = Push::new(&mut words);
+    push.inc(push::SUBC_COMPUTE, push::method::SET_OBJECT, &[COMPUTE_CLASS])
+        .map_err(Error::Push)?;
+    push.immd(push::SUBC_COMPUTE, push::method::INVALIDATE_SKED_CACHES, 0)
+        .map_err(Error::Push)?;
+    push::release_semaphore(&mut push, fence, token).map_err(Error::Push)?;
+    Ok(words)
+}
+
 fn bounded(name: &'static str, range: &Range<u64>, align: u64, minimum: u64) -> Result<(), Error> {
     if range.start == 0 || range.start % align != 0 || range.end <= range.start
         || range.end > GPU_VA_LIMIT || range.end - range.start < minimum

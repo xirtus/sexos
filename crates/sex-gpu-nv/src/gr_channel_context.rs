@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 //! Per-channel R535 GR context ownership and promotion preparation.
-//! No channel schedule, class object, GPFIFO publication, or retirement here.
+//! The owner retains its mappings throughout the one-shot compute control.
 
 use crate::{channel::{HostChannelReservation, PARAM_BYTES},
     compute_channel::GrChannel, compute_probe::Windows,
     copy_vm::Mapping, display_vram::GrVramReservation, external_vas::ExternalVas,
-    gr_child_dma::ChannelBacking,
+    gr_child_dma::ChannelBacking, gr_compute_control::ComputeControl,
+    copy_userd::CopyUserd,
     gr_context::{self, ContextRequirements, PromoteEntry, PromotionKind},
     gr_golden::{self, GoldenContext, GoldenLease, GoldenPlan, PromotedGrChannel}, gr_vm::{self, MappedExtent},
     fifo::GrRoute, layout, pramin, pte::{Access, Aperture}, rm::{self, GrPromotionReceipt, GrScheduleReceipt, Session},
@@ -121,6 +122,7 @@ pub struct ChannelContextOwner<'golden, 'epoch, 'dma> {
     private_zeroed: bool,
     receipt: Option<GrPromotionReceipt>,
     admitted: Option<PromotedGrChannel>,
+    control_attempted: bool,
 }
 
 struct FreshChannelVas { client: u32, device: u32, subdevice: u32, handle: u32 }
@@ -150,7 +152,7 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
             command: None, command_base: None, tables: None, backing: None,
             vas: None, fresh_vas: None, allocated_channel: None, state: State::Reserved,
             private_zeroed: false,
-            receipt: None, admitted: None })
+            receipt: None, admitted: None, control_attempted: false })
     }
 
     pub fn plan(&self) -> &ChannelPlan { &self.plan }
@@ -365,6 +367,36 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
             method_dma: backing.method_range(),
             reported_method_bytes: backing.method_bytes(),
         }.encode_for_vas(vas, reservation, route, &mappings, &windows)
+    }
+
+    /// Publish the single no-dispatch C7C0 control using the retained
+    /// coherent VAS, command pages and USERD. Never retry this owner.
+    ///
+    /// # Safety
+    /// The caller provided this reservation and route to the acknowledged
+    /// C56F allocation and queried the RM token on its live channel.
+    /// Retain this owner and the host reservation through verified retirement
+    /// or reset, even if publication returns an error.
+    pub unsafe fn submit_compute_control(&mut self, mmio: &mut impl Mmio,
+        reservation: &HostChannelReservation, route: &GrRoute,
+        object: rm::ComputeObjectReceipt, token: u32) -> Result<ComputeControl<'_>, Error> {
+        let identity = self.admitted.ok_or(Error::Gsp("GR child has no promotion receipt"))?;
+        let chid = u32::from(reservation.id);
+        // Nouveau v6.13 r535_chan_doorbell_handle; require RM corroboration.
+        if self.control_attempted || self.state != State::Promoted || self.vas.is_none()
+            || reservation.engine != 1 || route.index != 0
+            || route.runlist >= 128 || chid == 0
+            || object.client() != identity.client() || object.channel() != identity.channel()
+            || object.channel() != (0xf1f0_0000 | chid)
+            || token != ((route.runlist << 16) | chid) {
+            return Err(Error::Gsp("uncorrelated or repeated C7C0 control submission"));
+        }
+        self.control_attempted = true;
+        let base = self.command_base.ok_or(Error::Gsp("missing GR command VA"))?;
+        let command = self.command.as_mut().ok_or(Error::Gsp("missing GR command DMA"))?;
+        let backing = self.backing.as_mut().ok_or(Error::Gsp("missing GR channel backing"))?;
+        let userd = unsafe { CopyUserd::borrow_coherent(backing.userd_mut(), reservation.id, token)? };
+        unsafe { ComputeControl::publish(mmio, command, userd, base) }
     }
 
     pub fn promotion_receipt(&self) -> Option<GrPromotionReceipt> { self.receipt }

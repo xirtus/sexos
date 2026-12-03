@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Opt-in R535 child GR admission after golden C797 initialization.
-//! No GPFIFO entry, USERD PUT, or shader packet is published here.
+//! A separate opt-in feature enables one no-dispatch C7C0 submission.
 
 use sex_gpu_nv::{
     boot::Report, channel::HostCopyChannels, chip::Chip,
@@ -46,8 +46,8 @@ pub(super) fn probe<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
     let result = run(session, bar0, report, chip, info, golden, requirements,
         tail, &mut channels, &mut retained);
     match result {
-        Ok(()) => log!("{} complete c7c0=allocated submission=none backing=retained", LABEL),
-        Err(error) => log!("{} stopped reason={:?} submission=none backing=retained", LABEL, error),
+        Ok(submission) => log!("{} complete c7c0=allocated submission={} backing=retained", LABEL, submission),
+        Err(error) => log!("{} stopped reason={:?} backing=retained", LABEL, error),
     }
     park()
 }
@@ -57,7 +57,7 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
     golden: &'g mut GoldenContext<'epoch>, requirements: ContextRequirements,
     tail: Dma<'static>, channels: &mut HostCopyChannels,
     retained: &mut Option<ChannelContextOwner<'g, 'epoch, 'static>>,
-) -> Result<(), Error> {
+) -> Result<&'static str, Error> {
     if chip.chipset != 0x174 || report.chipset != chip.chipset || !report.init_done
         || report.boot_fault_seen || report.unloaded_wpr2 || golden.lease().is_none() {
         return Err(Error::Gsp("unqualified golden GR compute epoch"));
@@ -141,5 +141,49 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
     check_events(session, bar0, &mut clock)?;
     log!("{} phase=c7c0_allocated channel={:#x} object={:#x} publish=0", LABEL,
         object.channel(), object.object());
-    Ok(())
+    #[cfg(feature = "diagnostic-compute-gr-control")]
+    {
+        let token = session.channel_work_submit_token(bar0, &mut clock, object.client(), object.channel())?;
+        check_events(session, bar0, &mut clock)?;
+        check_channel(bar0, chip, &route)?;
+        log!("{} phase=control_attempt runlist={} chid={} token={:#x}", LABEL, route.runlist, CHID, token);
+        let control = unsafe { owner.submit_compute_control(bar0, &reservation, &route, object, token) }?;
+        log!("{} phase=control_published prior_get=0 prior_put=0 prior_fence=0 put=1 shader_dispatches=0", LABEL);
+        let started = sex_pdx::get_ticks();
+        let mut quiet_since = None;
+        loop {
+            check_events(session, bar0, &mut clock)?;
+            let completed = control.completed(bar0)?;
+            let idle = check_channel(bar0, chip, &route)?;
+            let now = sex_pdx::get_ticks();
+            if now.wrapping_sub(started) >= 1_000 {
+                return Err(Error::Gsp("C7C0 control completion timeout"));
+            }
+            if completed && idle {
+                let since = *quiet_since.get_or_insert(now);
+                if now.wrapping_sub(since) >= vtd_guard::QUIET_MS {
+                    log!("{} phase=control_fenced get=1 put=1 fence={:#x} fault_free=1 quiet_ms={}",
+                        LABEL, control.fence_token(), vtd_guard::QUIET_MS);
+                    return Ok("control_fenced");
+                }
+            } else {
+                quiet_since = None;
+            }
+            clock.pause()?;
+        }
+    }
+    #[cfg(not(feature = "diagnostic-compute-gr-control"))]
+    Ok("none")
+}
+
+#[cfg(feature = "diagnostic-compute-gr-control")]
+fn check_channel(bar0: &mut Bar0, chip: Chip, route: &sex_gpu_nv::fifo::GrRoute) -> Result<bool, Error> {
+    // R535 dev_runlist.h CHRAM flags, as used by the copy runlist guard.
+    const FAULT: u32 = (1 << 4) | (1 << 5) | (1 << 12);
+    const BUSY: u32 = (1 << 2) | (1 << 3) | (1 << 6) | (1 << 7) | (0xf << 8);
+    let state = route.ga104_channel_state(bar0, chip, CHID)?;
+    if state & FAULT != 0 {
+        return Err(Error::Gsp("C7C0 control channel fault in CHRAM"));
+    }
+    Ok(state & BUSY == 0)
 }

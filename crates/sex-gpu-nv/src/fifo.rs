@@ -47,6 +47,21 @@ pub struct RunlistGeometry {
     pub pbdma: [Option<u32>; 2],
 }
 
+impl RunlistGeometry {
+    fn channel_state(&self, mmio: &mut impl Mmio, channel: u16) -> Result<u32, Error> {
+        let channel = u32::from(channel);
+        if channel >= self.channels {
+            return Err(Error::Gsp("GA104 channel outside runlist"));
+        }
+        // R535 dev_runlist.h: NV_CHRAM_CHANNEL(i) is one word per channel.
+        let state = mmio.read(self.channel_ram + channel * 4);
+        if state == u32::MAX {
+            return Err(Error::Gsp("unreadable GA104 channel state"));
+        }
+        Ok(state)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PbdmaReadback {
     pub base: u32,
@@ -91,16 +106,7 @@ impl CopyRoute {
     /// own the channel, so this sample cannot authorize using the ID.
     pub fn ga104_channel_state(&self, mmio: &mut impl Mmio, chip: Chip, channel: u16) -> Result<u32, Error> {
         let geometry = self.ga104_geometry(mmio, chip)?;
-        let channel = u32::from(channel);
-        if channel >= geometry.channels {
-            return Err(Error::Gsp("GA104 channel outside runlist"));
-        }
-        // R535 dev_runlist.h: NV_CHRAM_CHANNEL(i) is one word per channel.
-        let state = mmio.read(geometry.channel_ram + channel * 4);
-        if state == u32::MAX {
-            return Err(Error::Gsp("unreadable GA104 channel state"));
-        }
-        Ok(state)
+        geometry.channel_state(mmio, channel)
     }
 
     /// A local runlist observation. A clear result leaves PCIe DMA and
@@ -125,6 +131,11 @@ impl CopyRoute {
 }
 
 impl GrRoute {
+    /// Sample this GR route's own CHRAM slot without modifying scheduling.
+    pub fn ga104_channel_state(&self, mmio: &mut impl Mmio, chip: Chip, channel: u16) -> Result<u32, Error> {
+        self.ga104_geometry(mmio, chip)?.channel_state(mmio, channel)
+    }
+
     /// Read-only route geometry. This does not reserve or schedule a channel.
     pub fn ga104_geometry(&self, mmio: &mut impl Mmio, chip: Chip) -> Result<RunlistGeometry, Error> {
         ga104_geometry(self.runlist_base, mmio, chip)

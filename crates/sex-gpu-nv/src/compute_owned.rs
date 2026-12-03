@@ -14,11 +14,13 @@ use crate::{compute_probe::Windows, gr_channel_context::ChannelContextOwner,
     gr_vm::MappedExtent, pte::{Access, Aperture}, rm::{ComputeObjectReceipt, GrScheduleReceipt},
     Dma, Error};
 
-const PAGE: usize = 4096;
+pub(crate) const PAGE: usize = 4096;
 pub const COMMAND_BYTES: usize = 8 * PAGE;
 const INPUT_OFFSET: usize = PAGE + 0x300;
 const OUTPUT_OFFSET: usize = 4 * PAGE;
-const FENCE_OFFSET: usize = 6 * PAGE;
+pub(crate) const PUSH_OFFSET: usize = 5 * PAGE;
+pub(crate) const FENCE_OFFSET: usize = 6 * PAGE;
+pub(crate) const RING_OFFSET: usize = 7 * PAGE;
 const OUTPUT_SENTINEL: u32 = 0xdead_beef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +50,8 @@ impl<'a> ComputePages<'a> {
             || input.wrapping_add(1) == OUTPUT_SENTINEL {
             return Err(Error::Gsp("compute pages already prepared or invalid fence"));
         }
-        let page = |index| self.base_va + (index * PAGE) as u64;
+        let va = |offset| self.base_va + offset as u64;
+        let page = |index| va(index * PAGE);
         let mut root = Root::default();
         root.set_groups([1, 1, 1]);
         root.set_buffer(0, page(1) + 0x300, 4)
@@ -68,8 +71,8 @@ impl<'a> ComputePages<'a> {
         let windows = Windows {
             program: page(0)..page(1), root: page(1)..page(2),
             qmd: page(2)..page(3), scratch: page(3)..page(4),
-            output: page(4)..page(5), push: page(5)..page(6),
-            fence: page(6)..page(7),
+            output: page(4)..page(5), push: va(PUSH_OFFSET)..va(FENCE_OFFSET),
+            fence: va(FENCE_OFFSET)..va(RING_OFFSET),
         };
         let spans = core::array::from_fn(|index| {
             let physical = self.dma.bus + (index * PAGE) as u64;
@@ -81,7 +84,7 @@ impl<'a> ComputePages<'a> {
         });
         Ok(PreparedPlan { bus: self.dma.bus,
             cpu_address: self.dma.cpu.as_ptr() as usize, windows,
-            ring: page(7)..page(8), spans, input_va: page(1) + 0x300,
+            ring: va(RING_OFFSET)..va(COMMAND_BYTES), spans, input_va: page(1) + 0x300,
             input, expected: input.wrapping_add(1), token })
     }
 
