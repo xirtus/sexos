@@ -5,6 +5,7 @@ extern crate alloc;
 pub mod ariel_ui;
 pub mod audio_graph;
 pub mod automation_fx;
+pub mod conv_reverb;
 pub mod europarack_ui;
 pub mod lv2_catalog;
 pub mod meter_history;
@@ -18,6 +19,7 @@ pub mod project;
 #[cfg(feature = "sexos")]
 pub mod project_io;
 pub mod sampler_slicer;
+pub mod spectral_fft;
 pub mod stem_freeze;
 pub mod step;
 pub mod studio_rack_ui;
