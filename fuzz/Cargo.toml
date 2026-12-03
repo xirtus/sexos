@@ -63,6 +63,8 @@ sex-wifi = { path = "../crates/sex-wifi" }
 sex-collar = { path = "../crates/sex-collar" }
 sex-vt = { path = "../crates/sex-vt", default-features = false }
 sex-net = { path = "../crates/sex-net" }
+spindle-shell = { path = "../crates/spindle-shell" }
+sex-web = { path = "../crates/sex-web" }
 
 [[bin]]
 name = "fuzz_archive"
@@ -307,6 +309,18 @@ doc = false
 [[bin]]
 name = "fuzz_dns_wire"
 path = "fuzz_targets/fuzz_dns_wire.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_spindle_shell"
+path = "fuzz_targets/fuzz_spindle_shell.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_web_cache"
+path = "fuzz_targets/fuzz_web_cache.rs"
 test = false
 doc = false
 

@@ -1,0 +1,3 @@
+open notes.json | get items | where done == false and size >= 1KiB | select title due | to csv > out.csv
+let x = [1 2 3]; $x | math sum
+ls | where name =~ "^foo" |

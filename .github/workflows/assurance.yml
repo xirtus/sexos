@@ -51,9 +51,18 @@ name: Kernel models and nightly fuzzing
       - 'crates/sex-html/**'
       - 'crates/sex-vt/**'
       - 'crates/sex-net/**'
+      - 'crates/spindle-shell/**'
+      - 'crates/sex-web/**'
+      - 'crates/weft/src/theme.rs'
+      - 'servers/collar/**'
+      - 'servers/silk-shell/src/palette_engine.rs'
+      - 'servers/silk-shell/src/collar_policy.rs'
+      - 'apps/settings/src/grants.rs'
+      - 'apps/settings/src/model.rs'
       - 'apps/fuzz/**'
       - 'scripts/isolation_matrix_gate.py'
       - 'scripts/tests/test_service_recovery_matrix.py'
+      - 'scripts/tests/test_ui_naming_guardrails.py'
       - '.github/workflows/assurance.yml'
   push:
     branches: [master]
@@ -88,7 +97,16 @@ name: Kernel models and nightly fuzzing
       - 'crates/sex-html/**'
       - 'crates/sex-vt/**'
       - 'crates/sex-net/**'
+      - 'crates/spindle-shell/**'
+      - 'crates/sex-web/**'
+      - 'crates/weft/src/theme.rs'
+      - 'servers/collar/**'
+      - 'servers/silk-shell/src/palette_engine.rs'
+      - 'servers/silk-shell/src/collar_policy.rs'
+      - 'apps/settings/src/grants.rs'
+      - 'apps/settings/src/model.rs'
       - 'scripts/tests/test_service_recovery_matrix.py'
+      - 'scripts/tests/test_ui_naming_guardrails.py'
   schedule:
     - cron: '15 3 * * *'
   workflow_dispatch:
@@ -279,7 +297,7 @@ jobs:
       with:
         workspaces: fuzz
         shared-key: network-parser-fuzz
-    - name: Check all network, air-facing, and Wave 2 parser fuzz targets
+    - name: Check all network, air-facing, Wave 2, and Wave 3 parser fuzz targets
       working-directory: fuzz
       run: |
         cargo check --locked \
@@ -287,12 +305,14 @@ jobs:
           --bin fuzz_sdp --bin fuzz_ice --bin fuzz_wg --bin fuzz_ssh \
           --bin fuzz_dav --bin fuzz_wifi_protocol --bin fuzz_bt_profiles \
           --bin fuzz_collar_rules --bin fuzz_html_css --bin fuzz_vt_escape \
-          --bin fuzz_dns_wire
+          --bin fuzz_dns_wire --bin fuzz_spindle_shell --bin fuzz_web_cache
     - name: Service crash-recovery & watchdog matrix
       run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
+    - name: UI naming & zero-sudo guardrails
+      run: python3 -m unittest scripts/tests/test_ui_naming_guardrails.py
     - name: Install cargo-fuzz
       run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
-    - name: Run time-capped fuzz smoke across network, air, and Wave 2 parsers
+    - name: Run time-capped fuzz smoke across network, air, Wave 2, and Wave 3 parsers
       working-directory: fuzz
       run: |
         set -euo pipefail
@@ -301,7 +321,8 @@ jobs:
         for target in \
           fuzz_tls fuzz_dtls fuzz_srtp fuzz_rtp fuzz_sdp fuzz_ice \
           fuzz_wg fuzz_ssh fuzz_dav fuzz_wifi_protocol fuzz_bt_profiles \
-          fuzz_collar_rules fuzz_html_css fuzz_vt_escape fuzz_dns_wire; do
+          fuzz_collar_rules fuzz_html_css fuzz_vt_escape fuzz_dns_wire \
+          fuzz_spindle_shell fuzz_web_cache; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \
