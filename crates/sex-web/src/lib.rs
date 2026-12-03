@@ -18,6 +18,7 @@ use sex_font::{Font, GlyphId};
 use sex_html::layout::{Bullet, FontKey, Host, Item, Page};
 pub use sex_html;
 
+pub mod autofill_passkey;
 pub mod blocker;
 pub mod bookmarks;
 pub mod cache;
@@ -39,6 +40,7 @@ pub mod mse;
 pub mod mse_buffer;
 pub mod page_pipeline;
 pub mod pku_tab_sandbox;
+pub mod privacy_shields;
 pub mod pwa_manifest;
 pub mod reader;
 pub mod selftest;
@@ -154,6 +156,17 @@ pub use chrome::{
     ContextMenu, ContextMenuItem, PermissionPrompt, Slot, TabGroup, TabHit, TabStripState, ToolbarHit, ToolbarLayout,
     BAR, BOOKMARKS_H, CONTEXT_MENU_ROW, CONTEXT_MENU_SEP, CONTEXT_MENU_W, GROUP_COLOURS, SIDE,
     SIDE_ROW, SUGGESTION_ROW, TOP_BAR_H,
+};
+pub use autofill_passkey::{
+    has_non_ascii_host, has_punycode_label, AutofillCandidate, AutofillController, AutofillError,
+    AutofillFillOutcome, AutofillFillRequest, AutofillPolicy, AutofillStats, CandidateKind,
+    CandidateQueryResult, FormFieldDescriptor, FormFieldKind, PasswordCredential, PhishingWarning,
+};
+pub use privacy_shields::{
+    etld_plus_one, BouncePurgeEntry, FingerprintGuard, FingerprintSurface, PrivacyShields,
+    RedirectHop, ShieldConfig, ShieldLevel, ShieldRequestDecision, ShieldStats,
+    DEFAULT_BOUNCE_GRACE_MS, DEFAULT_CNAME_TRACKER_RULES, SEC_GPC_HEADER_NAME,
+    SEC_GPC_HEADER_VALUE,
 };
 pub use sex_image::Image;
 
