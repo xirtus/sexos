@@ -1,8 +1,8 @@
 # x17 GA104 HDMI readiness
 
-HDMI is ready for a powered-sink inventory run. Native SexOS HDMI scanout
-remains unverified. Source reviewed at `f5e5d0a9c` on the GA104 integration
-branch. The monitor run remains deferred.
+The powered-sink inventory ran in v194 and v196. Native SexOS HDMI scanout
+remains unverified. This document retains the earlier detached and source
+baseline, then records the powered result and next display gate.
 
 ## Physical evidence
 
@@ -11,6 +11,19 @@ branch. The monitor run remains deferred.
 | [v110 detached HDMI](X17_GA104_V110_HDMI_DETACHED_2026_12_01.md) | On x17 GA104M `10de:24dd`, R535 initialized with clean sampled VT-d counters. VBIOS path 3, connector 2 and HPD pin 27 correlated with RM display `0x1000`, TMDS link A. HPD register `0x2126c` read `0x00005000`, deasserted. RM reported disconnected and skipped EDID. |
 | [v130 SOR timing](X17_GA104_V130_SOR_TIMING_2026_12_02.md) | All four assembly and armed words were unchanged between pre-GSP and post-init samples. All four armed low bytes contained bits outside the head mask `0xf`. PRIVRING was zero at the sampled points. The values existed before GSP init and their interpretation under GSP-RM remains open. |
 | [v131–v132 headless display RM and unload](X17_GA104_V132_COPY_GSP_UNLOAD_2026_12_02.md) | RM returned no active routes, four zero saved display masks and a panel-reserved mask of `0x2`. v132 verified all heads asleep and completed graceful unload after copy with backing retained using the opt-in zero-map path. The default armed-bank gate stayed fail-closed. |
+| [v194 and v196 powered HDMI](X17_GA104_FRESH_LADDER_PHYSICAL_V179_V201_2026_12_03.md) | HPD and RM connection were asserted for path 3, connector 2, pin 27, display `0x1000`. Two stable 384-byte replies contained a valid 256-byte EDID and zero padding. v196 parsed 21 modes, preferred 3840×2160 and selected 1080p60. No display channel or scanout was submitted. |
+
+## Linux 7.4 relevance
+
+Linux 7.4's shared EDID parsing for HDMI 2.1 ALLM/VRR and SCDC state
+reporting can inform later SexOS sink capability and link diagnostics. Its
+AMDGPU FRL, FreeSync, VRR and ALLM enablement is AMD display hardware code,
+not a GA104 R535 modeset recipe. The immediate reference remains Nouveau's
+R535 `DFP_ASSIGN_SOR`, HDMI enable, and display channel sequence. The first
+SexOS target is a visible 1080p60 test pattern on the powered monitor, with
+observed mode and vblank; advanced link features follow a working scanout.
+[Linux 7.4 DRM pull](https://lkml.rescloud.iu.edu/2610.2/14993.html)
+· [Nouveau R535 display source](https://github.com/torvalds/linux/blob/v7.4-rc4/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/disp.c).
 
 ## Source and receipt limits
 
@@ -50,9 +63,8 @@ and raw SOR banks in detached and active windows. The active window is
 the positive control for the SOR armed-bank interpretation.
 [Exact register and RM capture map](X17_GA104_V130_SOR_TIMING_2026_12_02.md#read-only-linux-capture-request).
 
-In a fresh SexOS GPU epoch, use the existing default-off
-`diagnostic-hdmi-rm-inventory` build and capture a powered connected case
-and a plug/unplug or replug transition. Require the same unambiguous
+The v194/v196 fresh SexOS GPU epochs captured a powered connected case.
+For the remaining replug transition require the same unambiguous
 DCB/RM route, asserted HPD and RM connection, matching complete EDID
 reads, connected state after EDID, DFP HDMI capability and allowance,
 and a sink-advertised selected mode. Retain the active/saved route and
