@@ -15,6 +15,7 @@ extern crate alloc;
 
 mod actions;
 mod archive;
+mod batch_rename;
 mod compare;
 mod diskimg;
 mod dupes;
@@ -25,6 +26,7 @@ mod places;
 mod quicklook;
 mod rename;
 mod search;
+mod tag_index;
 mod thumbs;
 mod usage;
 
