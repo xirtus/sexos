@@ -24,6 +24,8 @@ pub mod remote_audio;
 pub mod render_offload;
 #[allow(dead_code)]
 pub mod fabric_session;
+#[allow(dead_code)]
+pub mod continuity_dnd;
 
 use alloc::format;
 use alloc::string::String;
