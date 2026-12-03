@@ -199,6 +199,8 @@ fn run_once(
             LABEL, prepared.plan.mode(), acquired.sor());
         if let Err(error) = unsafe { prepared.publish_staged(owner, session, bar0, &mut clock,
             false, monitor.edid.hdmi_forum.is_some()) } {
+            log!("{} phase=publish_owner_kick sample={:08x?} block_after={:#010x}",
+                LABEL, prepared.channels.owner_kick(), bar0.read(0x611408));
             if let Some(sync) = owner.sync_page() {
                 match unsafe { sync.core_words(bar0) } {
                     Ok(words) => log!("{} phase=publish_core_notifier words={:08x?}", LABEL, words),

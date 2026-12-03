@@ -109,6 +109,7 @@ pub struct DisplayChannels {
     stage: ChannelStage,
     window: u8,
     notified: Option<(crate::scanout::ScanoutPuts, u8, u32, crate::scanout::HdmiMode)>,
+    owner_kick: Option<[u32; 4]>,
 }
 
 impl DisplayChannels {
@@ -147,12 +148,17 @@ impl DisplayChannels {
             stage: ChannelStage::Reserved,
             window,
             notified: None,
+            owner_kick: None,
         })
     }
 
     pub fn stage(&self) -> ChannelStage {
         self.stage
     }
+
+    /// GET, FE channel state, block status and core exception sampled
+    /// immediately after the first notified owner PUT.
+    pub fn owner_kick(&self) -> Option<[u32; 4]> { self.owner_kick }
 
     /// # Safety
     /// The caller owns the exclusive GA104 display epoch, the three fixed
@@ -303,6 +309,8 @@ impl DisplayChannels {
         wait_get(m, c, CORE_USER, puts.core_init)?;
         unsafe { sync.reset(m, Record::Core) }?;
         advance(m, CORE_USER, puts.core_init, puts.owner_update)?;
+        self.owner_kick = Some([m.read(CORE_USER + 4), m.read(0x610630),
+                                m.read(0x611408), m.read(0x611020)]);
         unsafe { wait_commit(m, c, sync, None) }?;
 
         let window = Record::Window { id: self.window, alternate: false };
