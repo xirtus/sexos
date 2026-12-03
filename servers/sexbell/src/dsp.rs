@@ -10,7 +10,19 @@
 //!   dry mid-period so underruns do not produce audible clicks/crackles.
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
+
+/// Unity gain in Q15 fixed-point (`32768 == 1.0`).
+pub const Q15_UNITY: u16 = 32_768;
+
+/// Number of samples over which per-stream gain changes ramp linearly to prevent
+/// audible zipper noise (64 samples ≈ 1.33 ms at 48 kHz).
+pub const GAIN_RAMP_SAMPLES: usize = 64;
+
+/// Peak/RMS meter decay numerator per period (`224 / 256 == 0.875`).
+pub const METER_DECAY_NUM: u32 = 224;
+/// Peak/RMS meter decay denominator.
+pub const METER_DECAY_DEN: u32 = 256;
 
 /// Threshold (~-1.16 dBFS) below which `soft_limit` is a bit-exact pass-through.
 pub const LIMITER_KNEE: i32 = 28_672;
@@ -192,6 +204,244 @@ impl<const N: usize> PcmRing<N> {
     }
 }
 
+/// Integer square root (`floor(sqrt(v))`), `no_std`-friendly for RMS metering.
+#[inline]
+pub fn isqrt_u64(v: u64) -> u64 {
+    if v < 2 {
+        return v;
+    }
+    let mut x = v;
+    let mut y = (x + 1) / 2;
+    while y < x {
+        x = y;
+        y = (x + v / x) / 2;
+    }
+    x
+}
+
+/// Lock-free per-stream peak and RMS level meter with exponential decay.
+///
+/// Audio mixing writes updated levels each period; SilkBar's audio popover reads
+/// `peak()` and `rms()` without locks or allocations.
+pub struct StreamMeter {
+    peak: AtomicU16,
+    rms: AtomicU16,
+}
+
+impl StreamMeter {
+    pub const fn new() -> Self {
+        Self {
+            peak: AtomicU16::new(0),
+            rms: AtomicU16::new(0),
+        }
+    }
+
+    #[inline]
+    pub fn peak(&self) -> u16 {
+        self.peak.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn rms(&self) -> u16 {
+        self.rms.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn reset(&self) {
+        self.peak.store(0, Ordering::Relaxed);
+        self.rms.store(0, Ordering::Relaxed);
+    }
+
+    /// Update peak and RMS meters with a new period measurement, applying smooth
+    /// exponential decay when the new level is lower than the held level.
+    #[inline]
+    pub fn observe_period(&self, period_peak: u16, period_rms: u16) {
+        let prev_peak = self.peak.load(Ordering::Relaxed) as u32;
+        let decayed_peak = ((prev_peak * METER_DECAY_NUM) / METER_DECAY_DEN) as u16;
+        let next_peak = period_peak.min(32_767).max(decayed_peak);
+        self.peak.store(next_peak, Ordering::Relaxed);
+
+        let prev_rms = self.rms.load(Ordering::Relaxed) as u32;
+        let decayed_rms = ((prev_rms * METER_DECAY_NUM) / METER_DECAY_DEN) as u16;
+        let next_rms = period_rms.min(32_767).max(decayed_rms);
+        self.rms.store(next_rms, Ordering::Relaxed);
+    }
+
+    /// Convenience helper: compute period peak & RMS from stereo `i32` samples
+    /// and update the meter atomically.
+    pub fn observe_stereo_i32(&self, samples: &[[i32; 2]]) {
+        if samples.is_empty() {
+            self.observe_period(0, 0);
+            return;
+        }
+        let mut peak: u32 = 0;
+        let mut sum_sq: u64 = 0;
+        for &[l, r] in samples {
+            let al = l.unsigned_abs().min(32_767);
+            let ar = r.unsigned_abs().min(32_767);
+            peak = peak.max(al).max(ar);
+            sum_sq = sum_sq.saturating_add((al as u64) * (al as u64) + (ar as u64) * (ar as u64));
+        }
+        let mean_sq = sum_sq / (samples.len() as u64 * 2);
+        let rms = isqrt_u64(mean_sq).min(32_767) as u16;
+        self.observe_period(peak as u16, rms);
+    }
+}
+
+/// Per-stream Q15 gain (`0..=32768`) with 64-sample linear ramp (no zipper noise),
+/// per-stream mute, and lock-free peak/RMS level metering.
+pub struct StreamMixerChannel {
+    target_gain_q15: AtomicU16,
+    muted: AtomicBool,
+    current_gain_q15: u32,
+    ramp_start_q15: u32,
+    ramp_target_q15: u32,
+    ramp_pos: usize,
+    meter: StreamMeter,
+}
+
+impl StreamMixerChannel {
+    pub const fn new() -> Self {
+        Self {
+            target_gain_q15: AtomicU16::new(Q15_UNITY),
+            muted: AtomicBool::new(false),
+            current_gain_q15: Q15_UNITY as u32,
+            ramp_start_q15: Q15_UNITY as u32,
+            ramp_target_q15: Q15_UNITY as u32,
+            ramp_pos: GAIN_RAMP_SAMPLES,
+            meter: StreamMeter::new(),
+        }
+    }
+
+    /// Set target per-stream Q15 gain (`0..=32768`). Clamped to `Q15_UNITY`.
+    #[inline]
+    pub fn set_gain_q15(&self, gain_q15: u16) {
+        self.target_gain_q15
+            .store(gain_q15.min(Q15_UNITY), Ordering::Relaxed);
+    }
+
+    /// Set target per-stream volume from a 0..=100 percentage.
+    #[inline]
+    pub fn set_volume_percent(&self, percent: u8) {
+        let p = percent.min(100) as u32;
+        let q15 = ((p * Q15_UNITY as u32 + 50) / 100).min(Q15_UNITY as u32) as u16;
+        self.set_gain_q15(q15);
+    }
+
+    #[inline]
+    pub fn gain_q15(&self) -> u16 {
+        self.target_gain_q15.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn is_muted(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn meter(&self) -> &StreamMeter {
+        &self.meter
+    }
+
+    #[inline]
+    pub fn peak(&self) -> u16 {
+        self.meter.peak()
+    }
+
+    #[inline]
+    pub fn rms(&self) -> u16 {
+        self.meter.rms()
+    }
+
+    /// Effective Q15 target gain accounting for mute (`0` when muted).
+    #[inline]
+    pub fn effective_target_q15(&self) -> u16 {
+        if self.muted.load(Ordering::Relaxed) {
+            0
+        } else {
+            self.target_gain_q15.load(Ordering::Relaxed).min(Q15_UNITY)
+        }
+    }
+
+    /// Current smoothed Q15 gain value (audio-thread state).
+    #[inline]
+    pub fn current_gain_q15(&self) -> u16 {
+        self.current_gain_q15 as u16
+    }
+
+    /// Advance the 64-sample linear gain ramp by one sample and return the
+    /// smoothed Q15 gain (`0..=32768`).
+    #[inline]
+    pub fn next_gain_q15(&mut self) -> u32 {
+        let target = self.effective_target_q15() as u32;
+        if target != self.ramp_target_q15 {
+            self.ramp_start_q15 = self.current_gain_q15;
+            self.ramp_target_q15 = target;
+            self.ramp_pos = 0;
+        }
+        if self.ramp_pos < GAIN_RAMP_SAMPLES {
+            self.ramp_pos += 1;
+            let start = self.ramp_start_q15 as i64;
+            let end = self.ramp_target_q15 as i64;
+            let num = (end - start) * self.ramp_pos as i64;
+            self.current_gain_q15 = (start + num / GAIN_RAMP_SAMPLES as i64) as u32;
+        } else {
+            self.current_gain_q15 = target;
+        }
+        self.current_gain_q15
+    }
+
+    /// Mix `src` stereo S16 frames into `mix`, applying per-sample ramped Q15
+    /// gain and `master_q16` (1/65536), while updating the lock-free peak/RMS meter.
+    /// Returns `(frames_mixed, last_mixed_sample)`.
+    pub fn mix_s16_into(
+        &mut self,
+        src: &[[i16; 2]],
+        mix: &mut [[i32; 2]],
+        master_q16: i64,
+    ) -> (usize, [i32; 2]) {
+        let n = src.len().min(mix.len());
+        let mut peak: u32 = 0;
+        let mut sum_sq: u64 = 0;
+        let mut last = [0i32; 2];
+        for i in 0..n {
+            let g15 = self.next_gain_q15() as i64;
+            let [l, r] = src[i];
+            let sl = (((l as i64 * g15) >> 15) * master_q16 >> 16) as i32;
+            let sr = (((r as i64 * g15) >> 15) * master_q16 >> 16) as i32;
+            mix[i][0] += sl;
+            mix[i][1] += sr;
+            last = [sl, sr];
+            let al = sl.unsigned_abs().min(32_767);
+            let ar = sr.unsigned_abs().min(32_767);
+            peak = peak.max(al).max(ar);
+            sum_sq = sum_sq.saturating_add((al as u64) * (al as u64) + (ar as u64) * (ar as u64));
+        }
+        if n > 0 {
+            let rms = isqrt_u64(sum_sq / (n as u64 * 2)).min(32_767) as u16;
+            self.meter.observe_period(peak as u16, rms);
+        } else {
+            self.meter.observe_period(0, 0);
+        }
+        (n, last)
+    }
+
+    /// Reset ramp and meter state when a stream closes or retires.
+    pub fn reset_stream_state(&mut self) {
+        let target = self.effective_target_q15() as u32;
+        self.current_gain_q15 = target;
+        self.ramp_start_q15 = target;
+        self.ramp_target_q15 = target;
+        self.ramp_pos = GAIN_RAMP_SAMPLES;
+        self.meter.reset();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,5 +521,93 @@ mod tests {
         assert_eq!(i16::from_le_bytes([out[2], out[3]]), -1000);
         assert_eq!(i16::from_le_bytes([out[4], out[5]]), soft_limit(65_534));
         assert_eq!(i16::from_le_bytes([out[6], out[7]]), soft_limit(-65_536));
+    }
+
+    #[test]
+    fn stream_gain_ramps_smoothly_over_64_samples_without_zipper_noise() {
+        let mut ch = StreamMixerChannel::new();
+        assert_eq!(ch.current_gain_q15(), Q15_UNITY);
+
+        // Drop target gain from unity (32768) to 0 (silence).
+        ch.set_gain_q15(0);
+        let mut prev = Q15_UNITY as i32;
+        for step in 1..=GAIN_RAMP_SAMPLES {
+            let g = ch.next_gain_q15() as i32;
+            let delta = prev - g;
+            // Exact step per sample is 32768 / 64 = 512 (no abrupt jump).
+            assert_eq!(delta, 512, "unexpected jump at step {step}: {prev} -> {g}");
+            prev = g;
+        }
+        assert_eq!(ch.current_gain_q15(), 0);
+        // Subsequent samples hold at 0.
+        assert_eq!(ch.next_gain_q15(), 0);
+
+        // Ramp back up to 50% (16384).
+        ch.set_volume_percent(50);
+        assert_eq!(ch.gain_q15(), 16_384);
+        let mut prev = 0i32;
+        for _ in 0..GAIN_RAMP_SAMPLES {
+            let g = ch.next_gain_q15() as i32;
+            assert!(g >= prev && g - prev <= 256);
+            prev = g;
+        }
+        assert_eq!(ch.current_gain_q15(), 16_384);
+    }
+
+    #[test]
+    fn stream_mute_ramps_to_zero_and_restores_previous_gain_on_unmute() {
+        let mut ch = StreamMixerChannel::new();
+        ch.set_gain_q15(24_576); // 0.75
+        for _ in 0..GAIN_RAMP_SAMPLES {
+            ch.next_gain_q15();
+        }
+        assert_eq!(ch.current_gain_q15(), 24_576);
+
+        // Muting ramps smoothly to 0 while preserving stored target gain.
+        ch.set_muted(true);
+        assert!(ch.is_muted());
+        assert_eq!(ch.gain_q15(), 24_576);
+        assert_eq!(ch.effective_target_q15(), 0);
+
+        let src = [[20_000i16, -20_000]; 96];
+        let mut mix = [[0i32; 2]; 96];
+        let (n, last) = ch.mix_s16_into(&src, &mut mix, 65_536);
+        assert_eq!(n, 96);
+        // First sample is near 0.75 * 20000, sample 63..95 are silent.
+        assert!(mix[0][0] > 14_000);
+        assert_eq!(mix[63], [0, 0]);
+        assert_eq!(last, [0, 0]);
+
+        // Unmuting restores smoothly back to 24_576.
+        ch.set_muted(false);
+        for _ in 0..GAIN_RAMP_SAMPLES {
+            ch.next_gain_q15();
+        }
+        assert_eq!(ch.current_gain_q15(), 24_576);
+    }
+
+    #[test]
+    fn stream_meter_tracks_peak_rms_and_decays_exponentially() {
+        let mut ch = StreamMixerChannel::new();
+        // Constant DC-like square wave at ±10000 -> peak == 10000, rms == 10000.
+        let src = [[10_000i16, -10_000]; 64];
+        let mut mix = [[0i32; 2]; 64];
+        ch.mix_s16_into(&src, &mut mix, 65_536);
+        assert_eq!(ch.peak(), 10_000);
+        assert_eq!(ch.rms(), 10_000);
+
+        // Feed silence periods -> peak & rms decay smoothly by 224/256 per period.
+        let silence = [[0i16; 2]; 64];
+        let mut prev_peak = ch.peak();
+        let mut prev_rms = ch.rms();
+        for _ in 0..10 {
+            let mut m = [[0i32; 2]; 64];
+            ch.mix_s16_into(&silence, &mut m, 65_536);
+            assert!(ch.peak() < prev_peak);
+            assert!(ch.rms() < prev_rms);
+            prev_peak = ch.peak();
+            prev_rms = ch.rms();
+        }
+        assert!(ch.peak() > 0 && ch.peak() < 3_500);
     }
 }

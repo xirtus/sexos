@@ -10,7 +10,8 @@ extern crate alloc;
 use collar::{
     encode_reply, CollarService, ConsentDecision, ConsentRequestId, ConsentStatus, DenyReason,
     MemoryDiary, ReplyStatus, OP_COLLAR_CHECK, OP_COLLAR_CONSENT_DECIDE, OP_COLLAR_CONSENT_POLL,
-    OP_COLLAR_DIARY_COUNT, OP_COLLAR_REQUEST, OP_COLLAR_REVOKE,
+    OP_COLLAR_DIARY_COUNT, OP_COLLAR_RELOAD_RULES, OP_COLLAR_REQUEST, OP_COLLAR_REVOKE,
+    SILK_SHELL_PD,
 };
 use sex_collar::Right;
 use sex_pdx::{pdx_listen_raw, pdx_reply, serial_record, sys_yield};
@@ -140,16 +141,35 @@ pub extern "C" fn _start() -> ! {
                     }),
                 }
             }
-            // arg0: run_id (0 = revoke all for caller_pd)
+            // arg0: run_id (if != 0, revoke (caller_pd, run))
+            // arg1: grant_id (when arg0 == 0 && arg1 != 0, revoke single grant_id)
+            // arg2: requester_pd (when caller_pd == SILK_SHELL_PD && arg0 == 0 && arg1 == 0 && arg2 != 0)
+            // all 0: revoke all for caller_pd
             OP_COLLAR_REVOKE => {
-                let removed = if msg.arg0 == 0 {
-                    service.revoke_pd(msg.caller_pd, now)
-                } else {
+                let removed = if msg.arg0 != 0 {
                     service.revoke_run(msg.caller_pd, msg.arg0, now)
+                } else if msg.arg1 != 0 {
+                    service.revoke_grant(msg.arg1, now) as usize
+                } else if msg.caller_pd == SILK_SHELL_PD && msg.arg2 != 0 {
+                    service.revoke_requester_pd(msg.arg2 as u32, now)
+                } else {
+                    service.revoke_requester_pd(msg.caller_pd, now)
                 };
                 encode_reply(ReplyStatus::Ok {
                     count: removed as u64,
                 })
+            }
+            // Silk Shell queries current `/system/collar/rules` generation or triggers empty check.
+            OP_COLLAR_RELOAD_RULES => {
+                if msg.caller_pd != SILK_SHELL_PD {
+                    encode_reply(ReplyStatus::Denied {
+                        reason: DenyReason::UnauthorizedApprover,
+                    })
+                } else {
+                    encode_reply(ReplyStatus::Ok {
+                        count: service.rules_generation(),
+                    })
+                }
             }
             // Silk Shell polls pending consent count (returns count in ReplyStatus::Ok).
             OP_COLLAR_CONSENT_POLL => match service.poll_pending_consents(msg.caller_pd, now) {

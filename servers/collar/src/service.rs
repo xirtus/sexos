@@ -90,6 +90,22 @@ impl MemoryDiary {
     pub fn decoded_records(&self) -> Result<Vec<DiaryRecord>, sex_collar::DiaryError> {
         self.lines.iter().map(|l| DiaryRecord::decode(l)).collect()
     }
+
+    /// Export all recorded audit entries as newline-delimited JSONL for Tatami's
+    /// Collar Diary viewer.
+    pub fn export_jsonl(&self) -> Result<String, sex_collar::DiaryError> {
+        let records = self.decoded_records()?;
+        Ok(crate::diary_codec::encode_jsonl_batch(&records))
+    }
+
+    /// Render human-readable audit lines for Tatami's Collar Diary viewer.
+    pub fn export_human_lines(&self) -> Result<Vec<String>, sex_collar::DiaryError> {
+        let records = self.decoded_records()?;
+        Ok(records
+            .iter()
+            .map(crate::diary_codec::format_human_line)
+            .collect())
+    }
 }
 
 impl DiarySink for MemoryDiary {
@@ -116,9 +132,20 @@ pub struct ActiveGrant {
     pub grant: Grant,
 }
 
+/// Receipt returned by a successful atomic `/system/collar/rules` hot-reload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReloadReceipt {
+    pub generation: u64,
+    pub rules_loaded: usize,
+    pub revoked_grants: usize,
+    pub reloaded_at: u64,
+}
+
 /// Pure Collar rights engine.
 pub struct CollarService<D: DiarySink> {
     rules: Vec<Rule>,
+    rules_generation: u64,
+    last_reload_at: u64,
     active_grants: Vec<ActiveGrant>,
     pending_consents: Vec<ConsentCard>,
     diary: D,
@@ -136,6 +163,8 @@ impl<D: DiarySink> CollarService<D> {
     pub fn with_shell_pd(diary: D, silk_shell_pd: u32) -> Self {
         Self {
             rules: Vec::new(),
+            rules_generation: 0,
+            last_reload_at: 0,
             active_grants: Vec::new(),
             pending_consents: Vec::new(),
             diary,
@@ -162,6 +191,14 @@ impl<D: DiarySink> CollarService<D> {
         &self.rules
     }
 
+    pub fn rules_generation(&self) -> u64 {
+        self.rules_generation
+    }
+
+    pub fn last_reload_at(&self) -> u64 {
+        self.last_reload_at
+    }
+
     pub fn active_grants(&self) -> &[ActiveGrant] {
         &self.active_grants
     }
@@ -172,7 +209,62 @@ impl<D: DiarySink> CollarService<D> {
         let parsed = parse_rules(rules_text)?;
         let count = parsed.len();
         self.rules = parsed;
+        self.rules_generation = self.rules_generation.saturating_add(1);
         Ok(count)
+    }
+
+    /// Atomic `/system/collar/rules` hot-reload with rollback on parse error.
+    ///
+    /// - If `rules_text` fails to parse on any line, returns `Err(RuleError)` and
+    ///   leaves the existing rules, generation, and active grants untouched.
+    /// - On success, swaps the new rules in atomically, increments `rules_generation`,
+    ///   and immediately revokes any active grants now contradicted by a `deny` rule.
+    pub fn hot_reload_rules(
+        &mut self,
+        rules_text: &str,
+        now: u64,
+    ) -> Result<ReloadReceipt, RuleError> {
+        let parsed = parse_rules(rules_text)?;
+        let rules_loaded = parsed.len();
+        self.rules = parsed;
+        self.rules_generation = self.rules_generation.saturating_add(1);
+        self.last_reload_at = now;
+
+        // Immediately prune active grants that violate a newly loaded `deny` rule.
+        let mut revoked_grants = Vec::new();
+        let rules_ref = &self.rules;
+        self.active_grants.retain(|g| {
+            let denied = rules_ref.iter().any(|r| {
+                r.effect == Effect::Deny
+                    && r.grant
+                        .matches(g.grant.right, &g.grant.target, g.grant.run, now)
+            });
+            if denied {
+                revoked_grants.push(g.grant.clone());
+                false
+            } else {
+                true
+            }
+        });
+        let revoked_count = revoked_grants.len();
+        for g in revoked_grants {
+            let _ = self.log_diary(
+                now,
+                Effect::Deny,
+                g.right,
+                &g.target,
+                g.run,
+                now,
+                "collar:hot_reload_deny",
+            );
+        }
+
+        Ok(ReloadReceipt {
+            generation: self.rules_generation,
+            rules_loaded,
+            revoked_grants: revoked_count,
+            reloaded_at: now,
+        })
     }
 
     /// Remove expired grants and expired pending consent cards at `now`.
@@ -492,6 +584,33 @@ impl<D: DiarySink> CollarService<D> {
             );
         }
         removed
+    }
+
+    /// Revoke a single active grant by its unique `grant_id`.
+    /// Returns `true` if a matching grant was found and revoked.
+    pub fn revoke_grant(&mut self, grant_id: u64, now: u64) -> bool {
+        if grant_id == 0 {
+            return false;
+        }
+        let Some(pos) = self.active_grants.iter().position(|g| g.grant_id == grant_id) else {
+            return false;
+        };
+        let removed = self.active_grants.remove(pos);
+        let _ = self.log_diary(
+            now,
+            Effect::Deny,
+            removed.grant.right,
+            &removed.grant.target,
+            removed.grant.run,
+            now,
+            "collar:revoke_grant",
+        );
+        true
+    }
+
+    /// Revoke all active grants and pending consents for a given `requester_pd`.
+    pub fn revoke_requester_pd(&mut self, requester_pd: u32, now: u64) -> usize {
+        self.revoke_pd(requester_pd, now)
     }
 
     fn rule_denies(&self, right: Right, target: &str, run: u64, now: u64) -> bool {
@@ -878,5 +997,164 @@ deny graft target /apps/untrusted run 7 until 1000
             assert_eq!(decode_reply(word), Some(status));
         }
         assert_eq!(decode_reply(0), None);
+    }
+
+    #[test]
+    fn hot_reload_rules_rolls_back_on_error_and_prunes_denied_grants_on_success() {
+        let mut svc = CollarService::new(MemoryDiary::new());
+        let initial = "\
+permit graft target /apps/patchwork run 10 until 1000
+permit network target https://pkg.sexos.org run 11 until 1000
+";
+        let r1 = svc.hot_reload_rules(initial, 100).unwrap();
+        assert_eq!(
+            r1,
+            ReloadReceipt {
+                generation: 1,
+                rules_loaded: 2,
+                revoked_grants: 0,
+                reloaded_at: 100,
+            }
+        );
+
+        assert!(matches!(
+            svc.request_grant(20, "patchwork", Right::Graft, "/apps/patchwork", 10, 200, 110),
+            ConsentStatus::Granted(_)
+        ));
+        assert!(matches!(
+            svc.request_grant(21, "kaleidoscope", Right::Network, "https://pkg.sexos.org", 11, 200, 110),
+            ConsentStatus::Granted(_)
+        ));
+        assert_eq!(svc.active_grants().len(), 2);
+
+        // Malformed rules file (syntax error on line 2) must roll back completely.
+        let bad = "\
+permit graft target /apps/patchwork run 10 until 1000
+permit bogus_right target /apps/x run 1 until 500
+";
+        assert!(svc.hot_reload_rules(bad, 120).is_err());
+        assert_eq!(svc.rules_generation(), 1);
+        assert_eq!(svc.last_reload_at(), 100);
+        assert_eq!(svc.rules().len(), 2);
+        assert_eq!(svc.active_grants().len(), 2);
+        assert!(svc.check_grant(20, Right::Graft, "/apps/patchwork", 10, 125));
+
+        // Valid hot-reload adding an explicit deny for network revokes only that grant.
+        let updated = "\
+permit graft target /apps/patchwork run 10 until 1000
+deny network target https://pkg.sexos.org run 11 until 1000
+";
+        let r2 = svc.hot_reload_rules(updated, 130).unwrap();
+        assert_eq!(r2.generation, 2);
+        assert_eq!(r2.rules_loaded, 2);
+        assert_eq!(r2.revoked_grants, 1);
+        assert_eq!(svc.active_grants().len(), 1);
+        assert!(svc.check_grant(20, Right::Graft, "/apps/patchwork", 10, 131));
+        assert!(!svc.check_grant(21, Right::Network, "https://pkg.sexos.org", 11, 131));
+    }
+
+    #[test]
+    fn revoke_by_grant_id_and_requester_pd_audits_and_isolates_grants() {
+        let mut svc = CollarService::new(MemoryDiary::new());
+        svc.reload_rules(
+            "permit graft target /apps/a run 1 until 1000\n\
+             permit graft target /apps/b run 2 until 1000\n\
+             permit power target machine run 3 until 1000\n",
+        )
+        .unwrap();
+
+        assert!(matches!(
+            svc.request_grant(30, "patchwork", Right::Graft, "/apps/a", 1, 100, 10),
+            ConsentStatus::Granted(_)
+        ));
+        assert!(matches!(
+            svc.request_grant(30, "patchwork", Right::Graft, "/apps/b", 2, 100, 10),
+            ConsentStatus::Granted(_)
+        ));
+        assert!(matches!(
+            svc.request_grant(31, "spindle", Right::Power, "machine", 3, 100, 10),
+            ConsentStatus::Granted(_)
+        ));
+
+        let id_a = svc
+            .active_grants()
+            .iter()
+            .find(|g| g.grant.target == "/apps/a")
+            .unwrap()
+            .grant_id;
+        assert!(svc.revoke_grant(id_a, 20));
+        // Double revoke of same grant_id returns false.
+        assert!(!svc.revoke_grant(id_a, 21));
+        assert!(!svc.check_grant(30, Right::Graft, "/apps/a", 1, 22));
+        // Sibling grant on same PD stays active.
+        assert!(svc.check_grant(30, Right::Graft, "/apps/b", 2, 22));
+        // Other PD's grant stays active.
+        assert!(svc.check_grant(31, Right::Power, "machine", 3, 22));
+
+        // Revoke remaining grants for requester_pd=30.
+        assert_eq!(svc.revoke_requester_pd(30, 30), 1);
+        assert!(!svc.check_grant(30, Right::Graft, "/apps/b", 2, 31));
+        assert!(svc.check_grant(31, Right::Power, "machine", 3, 31));
+    }
+
+    #[test]
+    fn compact_jsonl_diary_codec_round_trips_and_formats_for_tatami() {
+        use crate::diary_codec::{
+            decode_jsonl, decode_jsonl_batch, encode_jsonl, format_human_line, DiaryCodecError,
+        };
+
+        let mut svc = CollarService::new(MemoryDiary::new());
+        svc.reload_rules(
+            "permit graft target /apps/patchwork run 10 until 500\n\
+             deny power target machine run 11 until 500\n",
+        )
+        .unwrap();
+        let _ = svc.request_grant(20, "patchwork", Right::Graft, "/apps/patchwork", 10, 120, 100);
+        let _ = svc.request_grant(21, "spindle", Right::Power, "machine", 11, 60, 105);
+
+        let original = svc.diary().decoded_records().unwrap();
+        assert_eq!(original.len(), 2);
+
+        // Single-record JSONL round-trip.
+        let line0 = encode_jsonl(&original[0]);
+        assert!(line0.starts_with("{\"at\":100,"));
+        assert!(line0.contains("\"right\":\"graft\""));
+        assert_eq!(decode_jsonl(&line0), Ok(original[0].clone()));
+
+        // Batch JSONL export and parse round-trip.
+        let jsonl = svc.diary().export_jsonl().unwrap();
+        let parsed = decode_jsonl_batch(&jsonl).unwrap();
+        assert_eq!(parsed, original);
+
+        // Human-readable Tatami lines use SexOS terminology ("graft", "Reboot").
+        let human = svc.diary().export_human_lines().unwrap();
+        assert_eq!(human.len(), 2);
+        assert!(human[0].contains("PERMIT") && human[0].contains("graft"));
+        assert!(human[1].contains("DENY") && human[1].contains("Reboot"));
+        let _ = format_human_line(&original[0]);
+
+        // Escaped quotes & backslashes round-trip cleanly.
+        let escaped_rec = DiaryRecord {
+            at: 999,
+            effect: Effect::Deny,
+            right: Right::Update,
+            target: "/sys/hotswap\"v2\\a".to_string(),
+            run: 77,
+            expires_at: 1200,
+            actor: "silk-shell:person".to_string(),
+        };
+        let enc = encode_jsonl(&escaped_rec);
+        assert_eq!(decode_jsonl(&enc), Ok(escaped_rec));
+
+        // Malformed lines fail closed.
+        assert_eq!(decode_jsonl(""), Err(DiaryCodecError::MalformedJson));
+        assert_eq!(
+            decode_jsonl("{\"at\":1,\"effect\":\"maybe\",\"right\":\"graft\",\"target\":\"/a\",\"run\":1,\"until\":2,\"actor\":\"x\"}"),
+            Err(DiaryCodecError::InvalidEffect)
+        );
+        assert_eq!(
+            decode_jsonl("{\"at\":1,\"effect\":\"permit\",\"right\":\"graft\",\"run\":1,\"until\":2,\"actor\":\"x\"}"),
+            Err(DiaryCodecError::MissingField("target"))
+        );
     }
 }
