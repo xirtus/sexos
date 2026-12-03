@@ -578,6 +578,12 @@ impl Session<'_, '_> {
         {
             return Err(Error::Gsp("HDMI EDID changed between reads"));
         }
+        // GET_EDID_V2 may return a cached reply after a hot-unplug. The
+        // R535 connection control is read-only; sample it again before
+        // admitting the byte-stable sink to mode preparation.
+        if !self.display_connected(m, c, id)? {
+            return Ok(None);
+        }
         Ok(Some(first))
     }
 

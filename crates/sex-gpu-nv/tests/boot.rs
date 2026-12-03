@@ -415,7 +415,7 @@ impl Sim {
                         w64(&mut body, rm::ALLOC_HDR + 88, 0x7fff);
                         0
                     }
-                    0x73 if self.display_instance.is_some() || matches!(self.fail_step, 201..=209 | 213..=219 | 225) => {
+                    0x73 if self.display_instance.is_some() || matches!(self.fail_step, 201..=209 | 213..=219 | 225 | 226) => {
                         assert_eq!((client, parent, object), (rm::CLIENT, rm::DEVICE, 0x0073_0000));
                         assert_eq!(body.len(), rm::ALLOC_HDR);
                         0
@@ -805,7 +805,7 @@ impl Sim {
                                         w32(p, 8, 2);
                                     }
                                 }
-                                0x8000_0000 if matches!(self.fail_step, 201..=205 | 218 | 225) => {
+                                0x8000_0000 if matches!(self.fail_step, 201..=205 | 218 | 225 | 226) => {
                                     w32(p, 36, if self.fail_step == 202 { 5 } else { 6 });
                                     w32(p, 12, 2);
                                     w32(p, 16, 1);
@@ -835,7 +835,10 @@ impl Sim {
                         0x730122 => {
                             assert_eq!(p.len(), 16);
                             assert_eq!((r32(p, 0), r32(p, 4), r32(p, 12)), (0, 0, 0));
-                            let connected = if self.fail_step == 205 { 0 } else { r32(p, 8) & 8 };
+                            let connected = if self.fail_step == 205
+                                || (self.fail_step == 226 && self.edid_reads >= 2) {
+                                0
+                            } else { r32(p, 8) & 8 };
                             w32(p, 8, connected);
                             if self.fail_step == 206 { w32(p, 0, 1); }
                             if self.fail_step == 207 { w32(p, 8, connected | 16); }
@@ -1375,7 +1378,7 @@ fn reads_paginated_copy_routes_and_method_buffer_size() {
 fn hdmi_route_without_gpio_uses_temporary_read_only_inventory() {
     use sex_gpu_nv::{dcb::DigitalPath, hdmi_diagnostic::HdmiInventory, scanout::HdmiMode};
 
-    for step in [0, 201, 202, 203, 204, 205, 218, 225] {
+    for step in [0, 201, 202, 203, 204, 205, 218, 225, 226] {
         let (boot, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
             let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
             session.open_device(sim, time).unwrap();
@@ -1409,6 +1412,8 @@ fn hdmi_route_without_gpio_uses_temporary_read_only_inventory() {
                 205 => assert!(result.unwrap().is_none()),
                 218 => assert!(matches!(result, Err(Error::Gsp("DFP info reply for different display")))),
                 225 => assert!(matches!(result, Err(Error::Gsp("HDMI EDID changed between reads")))),
+                226 => assert!(matches!(result,
+                    Err(Error::Gsp("HDMI monitor disconnected during EDID read")))),
                 201 | 204 => {
                     let monitor = result.unwrap().unwrap();
                     assert_eq!((monitor.display_id, monitor.connector.index, monitor.edid.vendor_str()), (8, 3, "DEL"));
@@ -1421,7 +1426,7 @@ fn hdmi_route_without_gpio_uses_temporary_read_only_inventory() {
                 _ => unreachable!(),
             }
             assert!(sim.display_instance.is_none());
-            assert_eq!(sim.edid_reads, if matches!(step, 201 | 203 | 204 | 225) { 2 } else { 0 });
+            assert_eq!(sim.edid_reads, if matches!(step, 201 | 203 | 204 | 225 | 226) { 2 } else { 0 });
             assert!(sim.lifecycle.is_empty());
             assert_eq!(sim.free_requests, if step == 0 { vec![] } else { vec![0x0073_0000] });
             assert_eq!(sim.objects.contains(&(0x0073_0000, 0x73)), step == 203);
