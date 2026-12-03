@@ -46,3 +46,20 @@ The v194 raw evidence is
 `/Users/xmacbookm5/Projects/Sex/sexwork/tether/logs/session-20261203-120928.log`.
 The prior v194 image and receipt are under
 `/tmp/sexos-handoff-20261130/x17-v194-hdmi-powered-inventory`.
+
+## Staged release
+
+| Pin | Value |
+| --- | --- |
+| Source code commit | `39cbed730c3761261ff21a1e44372a24893ce224` |
+| Parent v194 image SHA-256 | `e66528ed8f44a0a51223e90746f5c06d89f586152fedb19806f2ad8349665e66` |
+| Signed v196 image SHA-256 | `dd491cf27dd902579303ce596c0ff5ac8f2318a4271d07be387763ff2223712f` |
+| GPU ELF SHA-256 | `c09b68e115e2d3a992890ec55ec607a4fd80fcec4b9660c16ddbfd20302da94d` |
+| Staged bundle | `/tmp/sexos-handoff-20261130/x17-v196-hdmi-sor-after-edid` |
+
+The release signature and eight-file manifest verify. The FAT overlay changed
+only `servers/sexgpu-nv`; 26 boot files are unchanged, and extracting the GPU
+ELF from the image reproduced its SHA-256. Host tests passed 58 boot and 3
+HDMI cases. A 35-second QEMU UEFI/TCG fallback boot reached three display
+heartbeats with no panic. QEMU has no GA104 or HDMI sink, so physical HDMI
+behavior remains untested. No x17 deployment or reboot has been performed.
