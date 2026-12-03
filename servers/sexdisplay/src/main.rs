@@ -6684,6 +6684,10 @@ pub extern "C" fn _start() -> ! {
                         }
                     }
                 }
+                // The Shell's old window snapshot (OP_DISPLAY_SET_SNAPSHOT), still sent on every
+                // key and focus change: Display places windows from surface messages, so it is
+                // dropped without the unknown-opcode line that used to log once per key.
+                0x15 if msg.caller_pd == sex_pdx::uiir::SHELL_PD => continue,
                 _ => {
                     serial_println!("[pdx.opcode.unknown] display type_id={:#x} caller={}", msg.type_id, msg.caller_pd);
                     // Ignore unrelated messages and continue draining.
