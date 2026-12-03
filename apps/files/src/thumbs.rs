@@ -17,7 +17,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use sex_app::files::{self, Entry};
 use sex_app::Window;
-use sex_font::Font;
+use sex_font::{Font, FontPoolClient, Weight};
 
 use crate::{at, join};
 
@@ -435,7 +435,8 @@ impl Thumbs {
 
     fn font(&mut self) -> Option<&Font<'static>> {
         if self.font.is_none() {
-            self.font = Font::new(sex_font::GEIST_SANS);
+            let pool = FontPoolClient::unmapped();
+            self.font = pool.resolve_font_pool_only("Geist Sans", Weight::Regular, false);
             self.acc = vec![0; sex_font::raster::scratch_len(GLYPH_W, GLYPH_H)];
             self.cover = vec![0; GLYPH_W * GLYPH_H];
         }

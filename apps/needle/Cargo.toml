@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 sex-print = { path = "../../crates/sex-print" }
-sex-font = { path = "../../crates/sex-font" }
+sex-font = { path = "../../crates/sex-font", default-features = false }
 sex-image = { path = "../../crates/sex-image" }
 
 # The SexOS standard library; on the build host Needle also runs as a plain program

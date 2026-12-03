@@ -2,7 +2,7 @@
 //! macOS Bluetooth & Nearby Device Pairing Noir pixel drawing helpers (`sex-font` + `sex-theme`).
 
 use sex_font::raster::{scratch_len, FX};
-use sex_font::Font;
+use sex_font::{Font, FontPoolClient, Weight};
 use sex_theme::candy_ui::fill_rounded_rect;
 
 #[derive(Clone, Copy)]
@@ -22,10 +22,22 @@ pub struct Fonts {
 
 impl Fonts {
     pub fn new() -> Self {
+        let pool = FontPoolClient::unmapped();
+        Self::with_pool(&pool)
+    }
+
+    pub fn with_pool(pool: &FontPoolClient<'static>) -> Self {
+        let sans = pool.resolve_font_pool_only("Geist Sans", Weight::Regular, false);
+        let bold = pool
+            .resolve_best_pool_only("Geist Sans", Weight::Bold, false)
+            .and_then(|f| f.as_font());
+        let mono = pool
+            .resolve_font_pool_only("Geist Mono", Weight::Regular, false)
+            .or_else(|| pool.resolve_font_pool_only("Geist Sans", Weight::Regular, false));
         Self {
-            sans: Font::new(sex_font::GEIST_SANS),
-            bold: Font::new(sex_font::GEIST_SANS_BOLD).or_else(|| Font::new(sex_font::GEIST_SANS)),
-            mono: Font::new(sex_font::GEIST_MONO).or_else(|| Font::new(sex_font::GEIST_SANS)),
+            sans,
+            bold,
+            mono,
             acc: Vec::new(),
             glyph: Vec::new(),
         }

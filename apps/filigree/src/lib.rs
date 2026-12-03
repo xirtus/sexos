@@ -52,36 +52,48 @@ pub fn noir_theme() -> Theme {
 /// Default editable pangram shown in the Families & Waterfall tab.
 pub const DEFAULT_SAMPLE_TEXT: &str = "Pack my box with five dozen liquor jugs";
 
-/// Embedded SexOS system font assets seeded into Filigree on startup.
-pub const EMBEDDED_FONTS: &[(&str, &[u8])] = &[
-    ("/system/fonts/Geist-Regular.ttf", sex_font::GEIST_SANS),
-    ("/system/fonts/Geist-Bold.ttf", sex_font::GEIST_SANS_BOLD),
-    ("/system/fonts/Geist-Italic.ttf", sex_font::GEIST_SANS_ITALIC),
-    ("/system/fonts/Geist-BoldItalic.ttf", sex_font::GEIST_SANS_BOLD_ITALIC),
-    ("/system/fonts/GeistMono-Regular.ttf", sex_font::GEIST_MONO),
-    ("/system/fonts/GeistMono-Bold.ttf", sex_font::GEIST_MONO_BOLD),
-    ("/system/fonts/GeistMono-Italic.ttf", sex_font::GEIST_MONO_ITALIC),
-    ("/system/fonts/GeistMono-BoldItalic.ttf", sex_font::GEIST_MONO_BOLD_ITALIC),
-    ("/system/fonts/JetBrainsMono-Regular.ttf", sex_font::JETBRAINS_MONO),
-    ("/system/fonts/JetBrainsMono-Bold.ttf", sex_font::JETBRAINS_MONO_BOLD),
-    ("/system/fonts/JetBrainsMono-Italic.ttf", sex_font::JETBRAINS_MONO_ITALIC),
-    ("/system/fonts/JetBrainsMono-BoldItalic.ttf", sex_font::JETBRAINS_MONO_BOLD_ITALIC),
-    ("/system/fonts/NotoSansMono-Regular.ttf", sex_font::fallback::NOTO_MONO),
-    ("/system/fonts/NotoSansArabic-Regular.ttf", sex_font::fallback::NOTO_ARABIC),
-    ("/system/fonts/NotoSansHebrew-Regular.ttf", sex_font::fallback::NOTO_HEBREW),
-    ("/system/fonts/NotoSansThai-Regular.ttf", sex_font::fallback::NOTO_THAI),
+/// System font descriptors resolved from a [`sex_font::SharedFontPool`] on startup.
+pub const SYSTEM_FONT_SPECS: &[(&str, &str, sex_font::Weight, bool)] = &[
+    ("/system/fonts/Geist-Regular.ttf", "Geist Sans", sex_font::Weight::Regular, false),
+    ("/system/fonts/Geist-Bold.ttf", "Geist Sans", sex_font::Weight::Bold, false),
+    ("/system/fonts/Geist-Italic.ttf", "Geist Sans", sex_font::Weight::Regular, true),
+    ("/system/fonts/Geist-BoldItalic.ttf", "Geist Sans", sex_font::Weight::Bold, true),
+    ("/system/fonts/GeistMono-Regular.ttf", "Geist Mono", sex_font::Weight::Regular, false),
+    ("/system/fonts/GeistMono-Bold.ttf", "Geist Mono", sex_font::Weight::Bold, false),
+    ("/system/fonts/GeistMono-Italic.ttf", "Geist Mono", sex_font::Weight::Regular, true),
+    ("/system/fonts/GeistMono-BoldItalic.ttf", "Geist Mono", sex_font::Weight::Bold, true),
+    ("/system/fonts/JetBrainsMono-Regular.ttf", "JetBrains Mono", sex_font::Weight::Regular, false),
+    ("/system/fonts/JetBrainsMono-Bold.ttf", "JetBrains Mono", sex_font::Weight::Bold, false),
+    ("/system/fonts/JetBrainsMono-Italic.ttf", "JetBrains Mono", sex_font::Weight::Regular, true),
+    ("/system/fonts/JetBrainsMono-BoldItalic.ttf", "JetBrains Mono", sex_font::Weight::Bold, true),
+    ("/system/fonts/NotoSansMono-Regular.ttf", "Noto Sans Mono", sex_font::Weight::Regular, false),
+    ("/system/fonts/NotoSansArabic-Regular.ttf", "Noto Sans Arabic", sex_font::Weight::Regular, false),
+    ("/system/fonts/NotoSansHebrew-Regular.ttf", "Noto Sans Hebrew", sex_font::Weight::Regular, false),
+    ("/system/fonts/NotoSansThai-Regular.ttf", "Noto Sans Thai", sex_font::Weight::Regular, false),
 ];
 
-/// Build a [`FontCatalog`] and path->bytes map seeded with SexOS's embedded fonts.
-pub fn seeded_catalog() -> (FontCatalog, BTreeMap<String, &'static [u8]>) {
+/// Build a [`FontCatalog`] and path->bytes map seeded zero-copy from a mapped
+/// [`sex_font::FontPoolClient`].
+pub fn seeded_catalog_from_pool(
+    pool: &sex_font::FontPoolClient<'static>,
+) -> (FontCatalog, BTreeMap<String, &'static [u8]>) {
     let mut catalog = FontCatalog::new();
     let mut blobs = BTreeMap::new();
-    for &(path, bytes) in EMBEDDED_FONTS {
-        if catalog.add_from_bytes(path, 0, bytes).is_some() {
-            blobs.insert(String::from(path), bytes);
+    for &(path, family, weight, italic) in SYSTEM_FONT_SPECS {
+        if let Some(face) = pool.resolve_pool_only(family, weight, italic) {
+            if catalog.add_from_bytes(path, 0, face.bytes).is_some() {
+                blobs.insert(String::from(path), face.bytes);
+            }
         }
     }
     (catalog, blobs)
+}
+
+/// Build a [`FontCatalog`] and path->bytes map seeded from the runtime
+/// [`sex_font::SharedFontPool`] (empty when no pool is mapped yet).
+pub fn seeded_catalog() -> (FontCatalog, BTreeMap<String, &'static [u8]>) {
+    let pool = sex_font::FontPoolClient::unmapped();
+    seeded_catalog_from_pool(&pool)
 }
 
 /// Top-level tabs in Filigree.
