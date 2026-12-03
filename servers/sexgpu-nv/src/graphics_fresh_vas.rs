@@ -687,6 +687,32 @@ fn probe_compute_child(
                                     log!("{} complete identified={} chram={:#010x} get={} put={} fence={:#x} guard={:#x} backing=retained root_free=none",
                                         VAS_FREE, identified as u8, chram, sample.gp_get,
                                         sample.gp_put, sample.fence, sample.guard);
+                                    #[cfg(feature = "diagnostic-graphics-gr-fresh-free-root")]
+                                    {
+                                        const ROOT_FREE: &str = "[nvidia.graphics.fresh_root_free]";
+                                        if !identified || chram != 0 || !sample.completed
+                                            || tree.identity().map(|identity| identity.0) != Some(object.client())
+                                        {
+                                            stop_control(ROOT_FREE, "pre_root_free", Error::Gsp("fresh GR VAS free is not qualified for root FREE"), true);
+                                        }
+                                        log!("{} phase=attempt client={:#x} root={:#x} backing=retained",
+                                            ROOT_FREE, object.client(), object.client());
+                                        let freed = session.free_receipt(bar0, &mut clock, object.client(), object.client())
+                                            .unwrap_or_else(|error| stop_control(ROOT_FREE, "rm_free", error, true));
+                                        let identified = matches!(freed,
+                                            sex_gpu_nv::rm::FreeReply::Object { client, object: handle }
+                                            if client == object.client() && handle == object.client());
+                                        log!("{} phase=ack identified={} backing=retained", ROOT_FREE, identified as u8);
+                                        wait_child_quiet(session, bar0, &mut clock)
+                                            .unwrap_or_else(|error| stop_control(ROOT_FREE, "post_free_quiet", error, true));
+                                        let chram = route.ga104_channel_state(bar0, chip, CHID)
+                                            .unwrap_or_else(|error| stop_control(ROOT_FREE, "post_free_chram", error, true));
+                                        let sample = control.sample(bar0)
+                                            .unwrap_or_else(|error| stop_control(ROOT_FREE, "post_free_fence", error, true));
+                                        log!("{} complete identified={} chram={:#010x} get={} put={} fence={:#x} guard={:#x} backing=retained",
+                                            ROOT_FREE, identified as u8, chram, sample.gp_get,
+                                            sample.gp_put, sample.fence, sample.guard);
+                                    }
                                 }
                             }
                         }
