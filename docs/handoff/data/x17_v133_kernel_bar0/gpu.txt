@@ -1,0 +1,25 @@
+[boot.gpu.bar0_window] ok=1 bdf=01:00.0 id=0x24dd10de bar0=0x83000000 ia32_pat=0x0000010500070406 pat3=0x00 pages=[0x83000000,0x83100000,0x83111000,0x831fa000] vas=[0x40000862b000,0x40000862c000,0x40000862d000,0x40000862e000] mmio_read=0 flr=0 quarantine_changed=0
+[nvidia.irq.ce2_msi] phase=ce2_ack pass=0 vector=7 fence=verified offgroup=untouched
+[nvidia.copy.vram] pass_complete pass=0 chid=0 seed=0xb7 bytes=64
+[nvidia.irq.ce2_msi] phase=ce2_ack pass=1 vector=7 fence=verified offgroup=untouched
+[nvidia.copy.vram] pass_complete pass=1 chid=8 seed=0x48 bytes=3968
+[nvidia.copy.retire] phase=pre_vas bus_master=1 pending=0
+[nvidia.copy.retire] phase=vas pass=0 handle=0x90fe0002 free=Object { client: 3251634177, object: 2432565250 } pool=retained
+[nvidia.copy.retire] phase=after_vas bus_master=1 pending=0
+[nvidia.copy.retire] phase=vas pass=1 handle=0x90fe0003 free=Object { client: 3251634177, object: 2432565251 } pool=retained
+[nvidia.copy.retire] phase=after_vas bus_master=1 pending=0
+[nvidia.copy.retire] phase=after_registration bus_master=1 pending=0
+[nvidia.copy.retire] phase=registration handle=0x8200c001 free=Object { client: 3251634177, object: 2181087233 } pool=retained
+[nvidia.copy.retire] complete vas=closed registration=identified pool=retained reset_verified=0
+[nvidia.reload] observation_vtd initial=Ok(VtdFaultCounts { domain: 7, drained: 0, page_zero_reads: 0, unit_overflows: Some(0) }) current=VtdFaultCounts { domain: 7, drained: 0, page_zero_reads: 0, unit_overflows: Some(0) }
+[nvidia.reload] display present=0xf sleep=0xf snooze=0x0 awake=0x0 active_with_cleanup=Ok([None, None, None, None])
+[nvidia.reload] sor_routes active=[None, None, None, None] saved=Ok(SorMap { entries: [(0, 0), (0, 0), (0, 0), (0, 0)], panel_reserved: 2 })
+[nvidia.reload] raw_armed_sor id=0 word=0xfc426088
+[nvidia.reload] raw_armed_sor id=1 word=0xfe11a3ae
+[nvidia.reload] raw_armed_sor id=2 word=0xb40d23ea
+[nvidia.reload] raw_armed_sor id=3 word=0x0c998de6
+[nvidia.reload] opaque_armed_sor accepted_by_zero_rm_map=1
+[nvidia.copy.unload] complete old_flush=Some(5396064) flush_low=0x525660 flush_high=0x0 pool=retained flr=0 reset_verified=0
+[nvidia.copy.kernel_bar0] bus_master=off before=0x406 after=0x402
+[nvidia.kernel_bar0.post_unload] pd=53 boot0=0xb74000a1 wpr2_hi=0x00000000 riscv_cpuctl=0x00000010 flush_low=0x00525660 flush_high=0x00000000 reset_verified=0 pool_reusable=0
+[nvidia.copy.kernel_bar0] receipt=Ok(PostUnloadBar0 { boot0: 3074424993, wpr2_hi: 0, gsp_riscv_cpuctl: 16, flush_low: 5396064 })
