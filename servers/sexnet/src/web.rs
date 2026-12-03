@@ -11,16 +11,26 @@ use sex_tls::Failure;
 
 extern crate alloc;
 use alloc::vec::Vec;
+
+#[path = "loopback.rs"]
+pub mod loopback;
+
 // Room for a name's A and AAAA questions and both their answers at once.
 static mut DNS_RX: [u8; 2048] = [0; 2048];
 static mut DNS_TX: [u8; 1024] = [0; 1024];
 static mut DNS_RX_META: [sex_net::DnsMetadata; 4] = [sex_net::DnsMetadata::EMPTY; 4];
 static mut DNS_TX_META: [sex_net::DnsMetadata; 4] = [sex_net::DnsMetadata::EMPTY; 4];
 static mut L1_DNS_CACHE: crate::dns_cache::DnsCache = crate::dns_cache::DnsCache::new();
+static mut LOOPBACK: loopback::LoopbackTable = loopback::LoopbackTable::new();
 
 #[inline]
 fn l1_dns_cache() -> &'static mut crate::dns_cache::DnsCache {
     unsafe { &mut *core::ptr::addr_of_mut!(L1_DNS_CACHE) }
+}
+
+#[inline]
+fn loopback_table() -> &'static mut loopback::LoopbackTable {
+    unsafe { &mut *core::ptr::addr_of_mut!(LOOPBACK) }
 }
 const _: () = assert!(sex_net::PROGRAM_PORT_MAX == w::PROGRAM_PORT_MAX);
 
@@ -55,10 +65,34 @@ struct SecureResolve {
 /// One flow of the service: who holds it (and under which of their own numbers) and,
 /// when encrypted, its TLS session and the wire bytes still to send. `listening` is the
 /// port a listening flow listens on.
-struct Slot { owner: Option<(Identity, u8)>, listening: u16, tls: Option<Session>, told: bool, out: [u8; 1400], out_at: usize, out_len: usize }
+struct Slot {
+    owner: Option<(Identity, u8)>,
+    listening: u16,
+    loopback: Option<loopback::LoopbackHandle>,
+    remote: Option<loopback::PoolKey>,
+    pooled: bool,
+    tls: Option<Session>,
+    told: bool,
+    out: [u8; 1400],
+    out_at: usize,
+    out_len: usize,
+}
 impl Slot {
     /// A slot for a new flow. Its TLS session, when it has one, sizes its own queues.
-    fn new() -> Option<Slot> { Some(Slot { owner: None, listening: 0, tls: None, told: false, out: [0; 1400], out_at: 0, out_len: 0 }) }
+    fn new() -> Option<Slot> {
+        Some(Slot {
+            owner: None,
+            listening: 0,
+            loopback: None,
+            remote: None,
+            pooled: false,
+            tls: None,
+            told: false,
+            out: [0; 1400],
+            out_at: 0,
+            out_len: 0,
+        })
+    }
     /// Moves encrypted bytes between flow `i` and its session.
     fn pump(&mut self, i: usize, engine: &mut Engine<'static>) {
         let Some(tls) = self.tls.as_mut() else { return };
@@ -66,15 +100,33 @@ impl Slot {
             let mut chunk = [0u8; 1400];
             let room = tls.wire_room().min(chunk.len());
             let mut drained = false;
-            if room > 0 {
-                match engine.open_receive(i, &mut chunk[..room]) { Ok(0) | Err(_) => drained = true, Ok(n) => tls.offer_wire(&chunk[..n]) }
-            }
-            // Closed only once the flow holds nothing more for the session.
-            if drained && matches!(engine.open_state(i), OpenState::PeerClosed | OpenState::Closed) { tls.peer_closed(); }
-            tls.poll();
-            if self.out_at == self.out_len { self.out_len = tls.take_wire(&mut self.out); self.out_at = 0; }
-            if self.out_at < self.out_len {
-                if let Ok(n) = engine.open_send(i, &self.out[self.out_at..self.out_len]) { self.out_at += n; }
+            if let Some(lb) = self.loopback {
+                let table = loopback_table();
+                if room > 0 {
+                    match table.recv(lb, &mut chunk[..room]) {
+                        Ok(0) | Err(_) => drained = true,
+                        Ok(n) => tls.offer_wire(&chunk[..n]),
+                    }
+                }
+                if drained && matches!(table.state(lb), loopback::LoopbackState::PeerClosed | loopback::LoopbackState::Closed) {
+                    tls.peer_closed();
+                }
+                tls.poll();
+                if self.out_at == self.out_len { self.out_len = tls.take_wire(&mut self.out); self.out_at = 0; }
+                if self.out_at < self.out_len {
+                    if let Ok(n) = table.send(lb, &self.out[self.out_at..self.out_len]) { self.out_at += n; }
+                }
+            } else {
+                if room > 0 {
+                    match engine.open_receive(i, &mut chunk[..room]) { Ok(0) | Err(_) => drained = true, Ok(n) => tls.offer_wire(&chunk[..n]) }
+                }
+                // Closed only once the flow holds nothing more for the session.
+                if drained && matches!(engine.open_state(i), OpenState::PeerClosed | OpenState::Closed) { tls.peer_closed(); }
+                tls.poll();
+                if self.out_at == self.out_len { self.out_len = tls.take_wire(&mut self.out); self.out_at = 0; }
+                if self.out_at < self.out_len {
+                    if let Ok(n) = engine.open_send(i, &self.out[self.out_at..self.out_len]) { self.out_at += n; }
+                }
             }
         }
         // What the site agreed to, once per session: the version, suite and key exchange.
@@ -88,8 +140,16 @@ impl Slot {
         }
     }
     fn free(&mut self, i: usize, engine: Option<&mut Engine<'static>>) {
+        if self.listening != 0 {
+            loopback_table().unlisten(self.listening, i);
+        }
+        if let Some(lb) = self.loopback.take() {
+            loopback_table().close(lb);
+        }
         self.owner = None;
         self.listening = 0;
+        self.remote = None;
+        self.pooled = false;
         self.tls = None;
         self.out_at = 0; self.out_len = 0;
         if let Some(e) = engine { e.open_close(i); }
@@ -106,6 +166,7 @@ pub struct Service {
     secure_resolve: Option<SecureResolve>,
     secure_dns_seq: u16,
     tls_cache: Option<ClientCache>,
+    keepalive: loopback::KeepAlivePool,
     attached: bool,
     announced: bool,
     announced6: bool,
@@ -160,6 +221,7 @@ impl Service {
             secure_resolve: None,
             secure_dns_seq: 1,
             tls_cache: None,
+            keepalive: loopback::KeepAlivePool::new(),
             attached: false,
             announced: false,
             announced6: false,
@@ -176,10 +238,16 @@ impl Service {
     /// A free flow for a new connection or listener (not `except`): one the stack is done
     /// with first, so a connection still finishing is left to finish; then a new one.
     fn free_slot(&mut self, engine: &mut Engine<'static>, except: Option<usize>) -> Option<usize> {
-        let free = |i: usize, s: &Slot| s.owner.is_none() && Some(i) != except;
+        let free = |i: usize, s: &Slot| s.owner.is_none() && !s.pooled && Some(i) != except;
         self.slots.iter().enumerate().position(|(i, s)| free(i, s) && engine.open_idle(i))
             .or_else(|| self.grow(engine))
             .or_else(|| self.slots.iter().enumerate().position(|(i, s)| free(i, s)))
+            .or_else(|| {
+                let idx = self.slots.iter().enumerate().position(|(i, s)| s.pooled && Some(i) != except)?;
+                self.keepalive.remove_flow(idx);
+                self.slots[idx].free(idx, Some(engine));
+                Some(idx)
+            })
     }
     /// One more UDP socket.
     fn grow_sockets(&mut self, engine: &mut Engine<'static>) -> Option<usize> {
@@ -210,6 +278,7 @@ impl Service {
         let tls_cache = self.tls_cache.take();
         time.reset();
         l1_dns_cache().clear();
+        loopback_table().clear();
         *self = Self::new();
         self.bound = bound;
         self.time = time;
@@ -318,7 +387,25 @@ impl Service {
     }
     /// Moves encrypted bytes between the flows and their sessions, each turn of the service.
     pub fn pump(&mut self, engine: &mut Engine<'static>) {
-        for (i, slot) in self.slots.iter_mut().enumerate() { slot.pump(i, engine); }
+        let now = sex_pdx::get_ticks();
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            slot.pump(i, engine);
+            if slot.pooled {
+                let dead = engine.open_state(i) != OpenState::Open
+                    || slot.tls.as_ref().is_some_and(|t| t.drained() || t.stage() != Stage::Ready);
+                if dead {
+                    self.keepalive.remove_flow(i);
+                    slot.free(i, Some(engine));
+                }
+            }
+        }
+        let mut expired = [0usize; 8];
+        let n = self.keepalive.evict_expired(now, &mut expired);
+        for &idx in &expired[..n] {
+            if let Some(slot) = self.slots.get_mut(idx) {
+                slot.free(idx, Some(engine));
+            }
+        }
         self.pump_secure_resolve(engine);
         if self.attached {
             let sockets = &mut self.sockets;
@@ -634,6 +721,27 @@ impl Service {
                 let mut name = [0u8; 253];
                 name[..len].copy_from_slice(&region[..len]);
                 let Ok(host) = core::str::from_utf8(&name[..len]) else { return w::reply(seq, w::INVALID, 0) };
+                // HTTP/1.1 keep-alive pool fast-path: reuse a warm Stage::Ready TLS connection
+                // for the same (addr, port, SNI) without a fresh TLS handshake.
+                let tls_key = self.slots[i].remote.map(|k| k.with_tls(&name[..len]));
+                if !offer_h2 {
+                    if let Some(key) = tls_key {
+                        while let Some(pooled_i) = self.keepalive.acquire(&key, now) {
+                            let alive = engine.open_state(pooled_i) == OpenState::Open
+                                && self.slots[pooled_i]
+                                    .tls
+                                    .as_ref()
+                                    .is_some_and(|t| t.stage() == Stage::Ready && !t.drained());
+                            if alive {
+                                self.slots[pooled_i].owner = Some((who, number));
+                                self.slots[pooled_i].pooled = false;
+                                self.slots[i].free(i, Some(engine));
+                                return w::reply(seq, w::OK, 0);
+                            }
+                            self.slots[pooled_i].free(pooled_i, Some(engine));
+                        }
+                    }
+                }
                 let Some((mut seed, seconds)) = Self::seed_and_time() else { return w::reply(seq, w::FAILED, 0) };
                 let alpn: &[&[u8]] = if offer_h2 { &[b"h2", b"http/1.1"] } else { &[b"http/1.1"] };
                 let started = {
@@ -643,6 +751,7 @@ impl Service {
                 let slot = &mut self.slots[i];
                 slot.tls = None;
                 slot.out_at = 0; slot.out_len = 0;
+                if let Some(key) = tls_key { slot.remote = Some(key); }
                 match started {
                     Ok(session) => { slot.tls = Some(session); slot.told = false; self.tls_used = true; w::reply(seq, w::OK, 0) }
                     Err(_) => w::reply(seq, w::FAILED, 0),
@@ -679,9 +788,27 @@ impl Service {
                 let port = if kind == w::CONNECT { value as u16 } else { u16::try_from(value).unwrap_or(0) };
                 let slot = &mut self.slots[i];
                 slot.tls = None;
+                slot.remote = None;
+                slot.pooled = false;
+                if let Some(lb) = slot.loopback.take() { loopback_table().close(lb); }
                 slot.out_at = 0; slot.out_len = 0;
                 let Some(to) = to.filter(|_| port != 0) else { slot.free(i, Some(engine)); return w::reply(seq, w::INVALID, 0) };
+                // Zero-NIC loopback fast-path for 127.0.0.0/8 and ::1 streams.
+                let is_lb = match to {
+                    Address::V4(ip) => loopback::is_loopback_v4(ip),
+                    Address::V6(ip) => loopback::is_loopback_v6(ip),
+                };
+                if is_lb && loopback_table().has_listener(port) {
+                    if let Some(handle) = loopback_table().connect(port, matches!(to, Address::V6(_))) {
+                        slot.loopback = Some(handle);
+                        return w::reply(seq, w::OK, 0);
+                    }
+                }
                 match engine.open_connect(i, to, port) { Ok(()) => {
+                    slot.remote = Some(match to {
+                        Address::V4(ip) => loopback::PoolKey::v4(ip, port, false, 0),
+                        Address::V6(ip) => loopback::PoolKey::v6(ip, port, false, 0),
+                    });
                     // Spindle's flows (the tether) may idle for minutes between commands.
                     if index < spindles.len() { engine.open_keep_alive(i, true); }
                     w::reply(seq, w::OK, 0)
@@ -690,10 +817,17 @@ impl Service {
             w::LISTEN => {
                 let slot = &mut self.slots[i];
                 slot.tls = None;
+                slot.remote = None;
+                slot.pooled = false;
+                if let Some(lb) = slot.loopback.take() { loopback_table().close(lb); }
                 slot.out_at = 0; slot.out_len = 0;
                 let port = u16::try_from(value).unwrap_or(0);
                 match engine.open_listen(i, port) {
-                    Ok(()) => { slot.listening = port; w::reply(seq, w::OK, 0) }
+                    Ok(()) => {
+                        slot.listening = port;
+                        let _ = loopback_table().listen(port, i);
+                        w::reply(seq, w::OK, 0)
+                    }
                     Err(e) => { slot.free(i, Some(engine)); w::reply(seq, if e == sex_net::Error::Busy { w::IN_USE } else { w::FAILED }, 0) }
                 }
             }
@@ -701,6 +835,30 @@ impl Service {
                 let port = self.slots[i].listening;
                 let Ok(new) = u8::try_from(value) else { return w::reply(seq, w::INVALID, 0) };
                 if port == 0 || new >= w::CLIENT_FLOWS || self.slots.iter().any(|s| s.owner == Some((who, new))) { return w::reply(seq, w::INVALID, 0); }
+                // Check zero-NIC loopback accept queue first.
+                if loopback_table().has_pending(port, i) {
+                    let Some(j) = self.free_slot(engine, Some(i)) else { return w::reply(seq, w::BUSY, 0) };
+                    if let Some((handle, ipv6, peer_port)) = loopback_table().accept(port, i) {
+                        let s = &mut self.slots[j];
+                        s.owner = Some((who, new));
+                        s.listening = 0;
+                        s.loopback = Some(handle);
+                        s.remote = None;
+                        s.pooled = false;
+                        s.tls = None;
+                        s.out_at = 0; s.out_len = 0;
+                        let peer_addr = if ipv6 {
+                            let mut a = [0u8; 16];
+                            a[15] = 1;
+                            Address::V6(a)
+                        } else {
+                            Address::V4([127, 0, 0, 1])
+                        };
+                        put(region, peer_addr);
+                        region[17..19].copy_from_slice(&peer_port.to_be_bytes());
+                        return w::reply(seq, w::OK, 0);
+                    }
+                }
                 if !engine.open_connected(i) { return w::reply(seq, w::WAIT, 0); }
                 // The connection keeps its flow under the new number; another flow takes
                 // over listening under the old one.
@@ -708,6 +866,7 @@ impl Service {
                 if engine.open_listen(j, port).is_err() { return w::reply(seq, w::FAILED, 0); }
                 self.slots[j].owner = Some((who, number)); self.slots[j].listening = port;
                 self.slots[i].owner = Some((who, new)); self.slots[i].listening = 0;
+                loopback_table().transfer_listener(port, i, j);
                 if let Some((a, p)) = engine.open_peer(i) { put(region, a); region[17..19].copy_from_slice(&p.to_be_bytes()); }
                 // A server may think for minutes before it answers (Zebra writing a reply),
                 // and its client sends nothing meanwhile: keep-alives keep the 30 s
@@ -715,10 +874,22 @@ impl Service {
                 engine.open_keep_alive(i, true);
                 w::reply(seq, w::OK, 0)
             }
-            w::SHUTDOWN => { engine.open_shutdown(i); w::reply(seq, w::OK, 0) }
+            w::SHUTDOWN => {
+                if let Some(lb) = self.slots[i].loopback { loopback_table().shutdown(lb); }
+                else { engine.open_shutdown(i); }
+                w::reply(seq, w::OK, 0)
+            }
             w::STATE if self.slots[i].tls.is_some() => {
                 let drained = self.slots[i].tls.as_ref().is_some_and(|t| t.drained());
                 w::reply(seq, w::OK, if drained { w::STATE_PEER_CLOSED } else { w::STATE_OPEN })
+            }
+            w::STATE if self.slots[i].loopback.is_some() => {
+                let state = match loopback_table().state(self.slots[i].loopback.unwrap()) {
+                    loopback::LoopbackState::Open => w::STATE_OPEN,
+                    loopback::LoopbackState::PeerClosed => w::STATE_PEER_CLOSED,
+                    loopback::LoopbackState::Closed => w::STATE_CLOSED,
+                };
+                w::reply(seq, w::OK, state)
             }
             w::STATE => {
                 let state = match engine.open_state(i) {
@@ -729,6 +900,14 @@ impl Service {
             }
             w::SEND => {
                 let len = (value as usize).min(w::REGION_BYTES);
+                if self.slots[i].tls.is_none() {
+                    if let Some(lb) = self.slots[i].loopback {
+                        return match loopback_table().send(lb, &region[..len]) {
+                            Ok(n) => w::reply(seq, w::OK, n as u32),
+                            Err(_) => w::reply(seq, w::FAILED, 0),
+                        };
+                    }
+                }
                 let mut own = [0u8; 1024];
                 let take = len.min(own.len());
                 own[..take].copy_from_slice(&region[..take]);
@@ -743,9 +922,35 @@ impl Service {
             w::RECEIVE => {
                 let len = (value as usize).min(w::REGION_BYTES);
                 if let Some(tls) = self.slots[i].tls.as_mut() { return w::reply(seq, w::OK, tls.receive(&mut region[..len]) as u32); }
+                if let Some(lb) = self.slots[i].loopback {
+                    return match loopback_table().recv(lb, &mut region[..len]) {
+                        Ok(n) => w::reply(seq, w::OK, n as u32),
+                        Err(_) => w::reply(seq, w::FAILED, 0),
+                    };
+                }
                 match engine.open_receive(i, &mut region[..len]) { Ok(n) => w::reply(seq, w::OK, n as u32), Err(_) => w::reply(seq, w::FAILED, 0) }
             }
-            w::CLOSE => { self.slots[i].free(i, Some(engine)); w::reply(seq, w::OK, 0) }
+            w::CLOSE => {
+                let park_key = if self.slots[i].loopback.is_none()
+                    && self.slots[i].listening == 0
+                    && engine.open_state(i) == OpenState::Open
+                    && self.slots[i].tls.as_ref().is_some_and(|t| t.stage() == Stage::Ready && !t.drained())
+                {
+                    self.slots[i].remote.filter(|k| k.tls)
+                } else {
+                    None
+                };
+                if let Some(key) = park_key {
+                    self.slots[i].owner = None;
+                    self.slots[i].pooled = true;
+                    if let Some(evicted) = self.keepalive.park(i, key, now) {
+                        self.slots[evicted].free(evicted, Some(engine));
+                    }
+                    return w::reply(seq, w::OK, 0);
+                }
+                self.slots[i].free(i, Some(engine));
+                w::reply(seq, w::OK, 0)
+            }
             _ => w::reply(seq, w::INVALID, 0),
         }
     }
