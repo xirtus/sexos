@@ -4,7 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use sex_font::raster::{scratch_len, FX};
-use sex_font::Font;
+use sex_font::{Font, FontPoolClient, Weight};
 use sex_image::Image;
 use sex_theme::candy_ui::fill_rounded_rect;
 
@@ -180,9 +180,16 @@ pub struct TextPainter {
 
 impl TextPainter {
     pub fn new() -> Self {
+        Self::from_shared_pool(None)
+    }
+
+    /// Binds an optional mapped `SXFP` v1 [`sex_font::SharedFontPool`] region and
+    /// resolves Geist Sans Regular + Bold zero-copy without statically embedded blobs.
+    pub fn from_shared_pool(pool_bytes: Option<&'static [u8]>) -> Self {
+        let pool = FontPoolClient::try_bind_bytes(pool_bytes);
         Self {
-            regular: Font::new(sex_font::GEIST_SANS),
-            bold: Font::new(sex_font::GEIST_SANS_BOLD),
+            regular: pool.resolve_font_pool_only("Geist Sans", Weight::Regular, false),
+            bold: pool.resolve_font_pool_only("Geist Sans", Weight::Bold, false),
             acc: Vec::new(),
             glyph: Vec::new(),
         }
