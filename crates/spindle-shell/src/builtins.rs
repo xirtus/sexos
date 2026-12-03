@@ -66,6 +66,9 @@ pub(crate) fn run(ctx: &mut Ctx, call: &Call, input: Value) -> Result<Value, She
         }
         "fetch" => Ok(Value::String(ergonomics::render_fetch(ctx.host, ctx.theme, ctx.font, "Qlue", ctx.color, ctx.cols))),
         "cd" => cd(ctx, &a, &input),
+        "pushd" => pushd(ctx, &a, &input),
+        "popd" => popd(ctx, &a),
+        "dirs" => dirs(ctx, &a),
         "pwd" => Ok(Value::String(ctx.host.cwd())),
         "mkdir" => {
             for (p, span) in a.paths(ctx, &input, 1)? {
@@ -110,6 +113,7 @@ pub(crate) fn run(ctx: &mut Ctx, call: &Call, input: Value) -> Result<Value, She
             ctx.host.kill_job(id).map_err(|e| ShellError::at(format!("can't stop job {}: {}", id, e), span, e))?;
             Ok(Value::Nothing)
         }
+        "bg" => bg(ctx, &a, &input),
         "fg" => Err(ShellError::at("`fg` must be a command of its own", call.head_span, "not inside ( ) or a pipeline")),
         "date now" => Ok(Value::Date(ctx.host.now())),
         "where" => where_(ctx, &a, input),
@@ -411,13 +415,108 @@ fn cd(ctx: &mut Ctx, a: &Args, input: &Value) -> Result<Value, ShellError> {
         Some((v, span)) => (text_arg(&v, span)?, span),
         None => (ctx.host.home(), a.call.head_span),
     };
-    let full = abs(ctx, &target);
+    let is_prev = target == "-";
+    let full = if is_prev {
+        match ctx.dir_stack.prev_dir() {
+            Some(prev) => prev.to_string(),
+            None => return Err(ShellError::at("no previous folder", span, "run `cd <folder>` first")),
+        }
+    } else {
+        abs(ctx, &target)
+    };
     let st = ctx.host.stat(&full).map_err(|e| host_err("can't go to", &target, span, e))?;
     if st.kind != EntryKind::Dir && full != "/" {
         return Err(ShellError::at(format!("`{}` is not a folder", target), span, "a file"));
     }
+    let old = ctx.host.cwd();
     ctx.host.set_cwd(&full).map_err(|e| host_err("can't go to", &target, span, e))?;
-    Ok(Value::Nothing)
+    ctx.dir_stack.record_cd(old);
+    if is_prev {
+        Ok(Value::String(full))
+    } else {
+        Ok(Value::Nothing)
+    }
+}
+
+fn pushd(ctx: &mut Ctx, a: &Args, input: &Value) -> Result<Value, ShellError> {
+    let old = ctx.host.cwd();
+    let (target, span, swapped) = match a.optional(ctx, input, 0)? {
+        Some((v, span)) => (text_arg(&v, span)?, span, false),
+        None => match ctx.dir_stack.pop(old.clone()) {
+            Some(prev) => (prev, a.call.head_span, true),
+            None => {
+                return Err(ShellError::at(
+                    "`pushd` needs a folder",
+                    a.call.head_span,
+                    "directory stack is empty",
+                )
+                .help("usage: pushd <folder>"));
+            }
+        },
+    };
+    let full = abs(ctx, &target);
+    let st = match ctx.host.stat(&full) {
+        Ok(st) => st,
+        Err(e) => {
+            if swapped { ctx.dir_stack.push(target.clone()); }
+            return Err(host_err("can't go to", &target, span, e));
+        }
+    };
+    if st.kind != EntryKind::Dir && full != "/" {
+        if swapped { ctx.dir_stack.push(target.clone()); }
+        return Err(ShellError::at(format!("`{}` is not a folder", target), span, "a file"));
+    }
+    ctx.host.set_cwd(&full).map_err(|e| host_err("can't go to", &target, span, e))?;
+    ctx.dir_stack.push(old);
+    Ok(Value::List(ctx.dir_stack.entries(&full).into_iter().map(Value::String).collect()))
+}
+
+fn popd(ctx: &mut Ctx, a: &Args) -> Result<Value, ShellError> {
+    let current = ctx.host.cwd();
+    let Some(target) = ctx.dir_stack.pop(current) else {
+        return Err(ShellError::at(
+            "directory stack is empty",
+            a.call.head_span,
+            "use `pushd <folder>` first",
+        ));
+    };
+    let st = ctx.host.stat(&target).map_err(|e| host_err("can't go to", &target, a.call.head_span, e))?;
+    if st.kind != EntryKind::Dir && target != "/" {
+        return Err(ShellError::at(format!("`{}` is not a folder", target), a.call.head_span, "a file"));
+    }
+    ctx.host.set_cwd(&target).map_err(|e| host_err("can't go to", &target, a.call.head_span, e))?;
+    Ok(Value::List(ctx.dir_stack.entries(&target).into_iter().map(Value::String).collect()))
+}
+
+fn dirs(ctx: &mut Ctx, a: &Args) -> Result<Value, ShellError> {
+    if a.has("clear") {
+        ctx.dir_stack.clear();
+    }
+    let cwd = ctx.host.cwd();
+    Ok(Value::List(ctx.dir_stack.entries(&cwd).into_iter().map(Value::String).collect()))
+}
+
+fn bg(ctx: &mut Ctx, a: &Args, input: &Value) -> Result<Value, ShellError> {
+    let jobs = ctx.host.jobs();
+    let (id, span) = match a.optional(ctx, input, 0)? {
+        Some((v, span)) => (job_id(&v, span)?, span),
+        None => {
+            let picked = jobs
+                .iter()
+                .rev()
+                .find(|j| matches!(j.state, crate::host::JobState::Stopped))
+                .or_else(|| jobs.iter().rev().find(|j| matches!(j.state, crate::host::JobState::Running)));
+            match picked {
+                Some(j) => (j.id, a.call.head_span),
+                None => return Err(ShellError::at("there are no background jobs", a.call.head_span, "see `jobs`")),
+            }
+        }
+    };
+    let cmd = jobs.iter().find(|j| j.id == id).map(|j| j.command.clone()).unwrap_or_default();
+    ctx.host
+        .job_background(id)
+        .map_err(|e| ShellError::at(format!("can't resume job {} in the background: {}", id, e), span, e))?;
+    Ok(Value::String(format!("[{}] {} &", id, cmd)))
 }
 
 fn rm(ctx: &mut Ctx, a: &Args, input: &Value) -> Result<Value, ShellError> {

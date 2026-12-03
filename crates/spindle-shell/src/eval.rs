@@ -17,6 +17,7 @@ use crate::value::{no_column, Record, Value};
 pub(crate) struct Ctx<'a> {
     pub vars: &'a BTreeMap<String, Value>,
     pub host: &'a mut dyn Host,
+    pub dir_stack: &'a mut crate::jobs::DirStack,
     pub cols: usize,
     pub color: bool,
     pub theme: &'a str,
