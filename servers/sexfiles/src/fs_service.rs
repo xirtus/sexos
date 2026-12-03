@@ -113,10 +113,16 @@ fn client_cache(index: usize) -> Option<&'static [u8]> {
     Some(unsafe { core::slice::from_raw_parts((*slot as usize + w::CACHE_AT) as *const u8, w::CACHE_BYTES) })
 }
 static mut DENTRY_CACHE: crate::dentry_cache::DentryCache = crate::dentry_cache::DentryCache::new();
+static mut DIR_CACHE: crate::dir_cache::DirCache = crate::dir_cache::DirCache::new();
 
 #[inline]
 fn dentry_cache() -> &'static mut crate::dentry_cache::DentryCache {
     unsafe { &mut *core::ptr::addr_of_mut!(DENTRY_CACHE) }
+}
+
+#[inline]
+fn dir_cache() -> &'static mut crate::dir_cache::DirCache {
+    unsafe { &mut *core::ptr::addr_of_mut!(DIR_CACHE) }
 }
 
 /// Resolves `path` on the system filesystem via the O(1) VFS dentry cache,
@@ -170,7 +176,10 @@ fn forget_stats(file: Option<u64>) {
     static mut CLEARED: u64 = 0;
     match file {
         Some(id) => dentry_cache().invalidate_inode(id),
-        None => dentry_cache().clear(),
+        None => {
+            dentry_cache().clear();
+            dir_cache().clear();
+        }
     }
     for index in 0..w::PROGRAM_INDEX_BASE + PROGRAM_ROWS {
         if let Some(cache) = client_cache(index) {
@@ -1555,18 +1564,22 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
                 _ => fs.open(path).ok().map(|st| st.id),
             };
             dentry_cache().on_write(path, id);
+            dir_cache().on_write(path);
             if let Some(id) = id { forget_stats(Some(id)); }
         }
         w::CREATE => {
             dentry_cache().on_create(path);
+            dir_cache().on_create(path);
             if let Ok(st) = fs.open(path) { forget_stats(Some(st.id)); }
         }
         w::MKDIR => {
             dentry_cache().on_mkdir(path);
+            dir_cache().on_mkdir(path);
             if let Ok(st) = fs.open(path) { forget_stats(Some(st.id)); }
         }
         w::REMOVE => {
             dentry_cache().on_unlink(path);
+            dir_cache().on_remove(path);
             forget_stats(None);
         }
         _ => forget_stats(None),
@@ -1621,6 +1634,7 @@ fn handle_request(index: usize, program: Option<usize>, caller: u32, r: w::Reque
     } else { None };
     if let Some((a, b)) = rename_halves {
         dentry_cache().on_rename(a, b);
+        dir_cache().on_rename(a, b);
     }
     let result = run(fs, r, path, data, owner);
     if r.kind == w::STAT && result.is_ok() {
@@ -1806,6 +1820,9 @@ fn run(fs: &mut Fs<'static, Disk>, r: w::Request, path: &[u8], data: &mut [u8], 
             return Ok(n as u32);
         }
         w::LIST => {
+            if let Some(used) = dir_cache().lookup(path, r.offset, data) {
+                return Ok(used as u32);
+            }
             let id = open_cached(fs, path)?.id;
             let (mut cursor, mut used, mut name) = (r.offset, w::LIST_HEAD, [0u8; sexfs::NAME_MAX]);
             let mut next = 0;
@@ -1820,6 +1837,7 @@ fn run(fs: &mut Fs<'static, Disk>, r: w::Request, path: &[u8], data: &mut [u8], 
                 cursor = after;
             }
             data[..8].copy_from_slice(&next.to_le_bytes());
+            dir_cache().insert(path, r.offset, &data[..used]);
             return Ok(used as u32);
         }
         _ => {}

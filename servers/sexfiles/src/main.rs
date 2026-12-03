@@ -27,6 +27,7 @@ mod restricted_load;
 mod restricted_data;
 mod fs_service;
 mod dentry_cache;
+mod dir_cache;
 mod page_cache;
 #[allow(dead_code)]
 mod ipc_v2;

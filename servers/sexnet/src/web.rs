@@ -14,6 +14,8 @@ use alloc::vec::Vec;
 
 #[path = "loopback.rs"]
 pub mod loopback;
+#[path = "tcp_autotune.rs"]
+pub mod tcp_autotune;
 
 // Room for a name's A and AAAA questions and both their answers at once.
 static mut DNS_RX: [u8; 2048] = [0; 2048];
@@ -76,6 +78,8 @@ struct Slot {
     out: [u8; 1400],
     out_at: usize,
     out_len: usize,
+    autotune: tcp_autotune::TcpAutotune,
+    telemetry: tcp_autotune::FlowTelemetry,
 }
 impl Slot {
     /// A slot for a new flow. Its TLS session, when it has one, sizes its own queues.
@@ -91,6 +95,8 @@ impl Slot {
             out: [0; 1400],
             out_at: 0,
             out_len: 0,
+            autotune: tcp_autotune::TcpAutotune::new(),
+            telemetry: tcp_autotune::FlowTelemetry::new(),
         })
     }
     /// Moves encrypted bytes between flow `i` and its session.
@@ -152,6 +158,8 @@ impl Slot {
         self.pooled = false;
         self.tls = None;
         self.out_at = 0; self.out_len = 0;
+        self.autotune.reset();
+        self.telemetry.reset();
         if let Some(e) = engine { e.open_close(i); }
     }
 }
@@ -285,6 +293,55 @@ impl Service {
         self.tls_cache = tls_cache;
     }
     pub fn busy(&self) -> bool { self.slots.iter().any(|s| s.tls.is_some()) || self.secure_resolve.is_some() }
+
+    #[inline]
+    fn memory_pressure(&self) -> tcp_autotune::MemoryPressure {
+        let active = self.slots.iter().filter(|s| s.owner.is_some() || s.pooled).count();
+        if active >= MAX_FLOWS * 3 / 4 {
+            tcp_autotune::MemoryPressure::High
+        } else if active >= MAX_FLOWS / 2 {
+            tcp_autotune::MemoryPressure::Moderate
+        } else {
+            tcp_autotune::MemoryPressure::None
+        }
+    }
+
+    /// Returns per-flow telemetry (RTT µs, TX/RX bytes, instantaneous Mbps,
+    /// autotuned receive window) for Monitor / Tatami observability.
+    #[allow(dead_code)]
+    pub fn flow_telemetry(&self, slot: usize) -> Option<tcp_autotune::FlowTelemetrySnapshot> {
+        let s = self.slots.get(slot)?;
+        if s.owner.is_none() && !s.pooled {
+            return None;
+        }
+        Some(s.telemetry.snapshot(&s.autotune))
+    }
+
+    /// Returns aggregate network flow telemetry across all active flows.
+    #[allow(dead_code)]
+    pub fn aggregate_telemetry(&self) -> tcp_autotune::NetTelemetrySummary {
+        let mut summary = tcp_autotune::NetTelemetrySummary::default();
+        let mut rtt_sum: u64 = 0;
+        for s in &self.slots {
+            if s.owner.is_none() && !s.pooled {
+                continue;
+            }
+            let snap = s.telemetry.snapshot(&s.autotune);
+            summary.active_flows = summary.active_flows.saturating_add(1);
+            summary.total_tx_bytes = summary.total_tx_bytes.saturating_add(snap.tx_bytes);
+            summary.total_rx_bytes = summary.total_rx_bytes.saturating_add(snap.rx_bytes);
+            summary.total_rx_mbps_x100 = summary.total_rx_mbps_x100.saturating_add(snap.rx_mbps_x100);
+            summary.total_tx_mbps_x100 = summary.total_tx_mbps_x100.saturating_add(snap.tx_mbps_x100);
+            rtt_sum = rtt_sum.saturating_add(snap.rtt_us as u64);
+            if snap.rcv_win > summary.max_rcv_win {
+                summary.max_rcv_win = snap.rcv_win;
+            }
+        }
+        if summary.active_flows > 0 {
+            summary.avg_rtt_us = (rtt_sum / summary.active_flows as u64) as u32;
+        }
+        summary
+    }
     fn pump_secure_resolve(&mut self, engine: &mut Engine<'static>) {
         let Some(mut sr) = self.secure_resolve.take() else { return };
         let flow = sr.flow;
@@ -388,8 +445,16 @@ impl Service {
     /// Moves encrypted bytes between the flows and their sessions, each turn of the service.
     pub fn pump(&mut self, engine: &mut Engine<'static>) {
         let now = sex_pdx::get_ticks();
+        let now_us = now.saturating_mul(1000);
+        let pressure = self.memory_pressure();
         for (i, slot) in self.slots.iter_mut().enumerate() {
             slot.pump(i, engine);
+            if slot.owner.is_some() && slot.listening == 0 {
+                if slot.loopback.is_none() && engine.open_state(i) == OpenState::Open {
+                    slot.telemetry.mark_connected(now_us, &mut slot.autotune);
+                }
+                slot.telemetry.tick(now_us, &mut slot.autotune, pressure);
+            }
             if slot.pooled {
                 let dead = engine.open_state(i) != OpenState::Open
                     || slot.tls.as_ref().is_some_and(|t| t.drained() || t.stage() != Stage::Ready);
@@ -792,6 +857,9 @@ impl Service {
                 slot.pooled = false;
                 if let Some(lb) = slot.loopback.take() { loopback_table().close(lb); }
                 slot.out_at = 0; slot.out_len = 0;
+                slot.autotune.reset();
+                slot.telemetry.reset();
+                let now_us = now.saturating_mul(1000);
                 let Some(to) = to.filter(|_| port != 0) else { slot.free(i, Some(engine)); return w::reply(seq, w::INVALID, 0) };
                 // Zero-NIC loopback fast-path for 127.0.0.0/8 and ::1 streams.
                 let is_lb = match to {
@@ -801,10 +869,12 @@ impl Service {
                 if is_lb && loopback_table().has_listener(port) {
                     if let Some(handle) = loopback_table().connect(port, matches!(to, Address::V6(_))) {
                         slot.loopback = Some(handle);
+                        slot.autotune.record_rtt_us(tcp_autotune::MIN_RTT_US);
                         return w::reply(seq, w::OK, 0);
                     }
                 }
                 match engine.open_connect(i, to, port) { Ok(()) => {
+                    slot.telemetry.mark_connect_start(now_us);
                     slot.remote = Some(match to {
                         Address::V4(ip) => loopback::PoolKey::v4(ip, port, false, 0),
                         Address::V6(ip) => loopback::PoolKey::v6(ip, port, false, 0),
@@ -892,7 +962,12 @@ impl Service {
                 w::reply(seq, w::OK, state)
             }
             w::STATE => {
-                let state = match engine.open_state(i) {
+                let open_state = engine.open_state(i);
+                if open_state == OpenState::Open {
+                    let slot = &mut self.slots[i];
+                    slot.telemetry.mark_connected(now.saturating_mul(1000), &mut slot.autotune);
+                }
+                let state = match open_state {
                     OpenState::Opening => w::STATE_OPENING, OpenState::Open => w::STATE_OPEN,
                     OpenState::PeerClosed => w::STATE_PEER_CLOSED, OpenState::Closed => w::STATE_CLOSED,
                 };
@@ -900,10 +975,14 @@ impl Service {
             }
             w::SEND => {
                 let len = (value as usize).min(w::REGION_BYTES);
+                let now_us = now.saturating_mul(1000);
                 if self.slots[i].tls.is_none() {
                     if let Some(lb) = self.slots[i].loopback {
                         return match loopback_table().send(lb, &region[..len]) {
-                            Ok(n) => w::reply(seq, w::OK, n as u32),
+                            Ok(n) => {
+                                self.slots[i].telemetry.record_tx(n, now_us);
+                                w::reply(seq, w::OK, n as u32)
+                            }
                             Err(_) => w::reply(seq, w::FAILED, 0),
                         };
                     }
@@ -915,20 +994,46 @@ impl Service {
                     // A session whose task has ended takes nothing more (a kept connection
                     // the site closed): fail, so the caller starts over on a new one.
                     if !matches!(tls.stage(), Stage::Handshake | Stage::Ready) { return w::reply(seq, w::FAILED, 0); }
-                    return w::reply(seq, w::OK, tls.send(&own[..take]) as u32);
+                    let n = tls.send(&own[..take]);
+                    self.slots[i].telemetry.record_tx(n, now_us);
+                    return w::reply(seq, w::OK, n as u32);
                 }
-                match engine.open_send(i, &own[..take]) { Ok(n) => w::reply(seq, w::OK, n as u32), Err(_) => w::reply(seq, w::FAILED, 0) }
+                match engine.open_send(i, &own[..take]) {
+                    Ok(n) => {
+                        self.slots[i].telemetry.record_tx(n, now_us);
+                        w::reply(seq, w::OK, n as u32)
+                    }
+                    Err(_) => w::reply(seq, w::FAILED, 0),
+                }
             }
             w::RECEIVE => {
                 let len = (value as usize).min(w::REGION_BYTES);
-                if let Some(tls) = self.slots[i].tls.as_mut() { return w::reply(seq, w::OK, tls.receive(&mut region[..len]) as u32); }
+                let now_us = now.saturating_mul(1000);
+                let pressure = self.memory_pressure();
+                if self.slots[i].tls.is_some() {
+                    let n = self.slots[i].tls.as_mut().unwrap().receive(&mut region[..len]);
+                    let slot = &mut self.slots[i];
+                    slot.telemetry.record_rx(n, now_us, &mut slot.autotune, pressure);
+                    return w::reply(seq, w::OK, n as u32);
+                }
                 if let Some(lb) = self.slots[i].loopback {
                     return match loopback_table().recv(lb, &mut region[..len]) {
-                        Ok(n) => w::reply(seq, w::OK, n as u32),
+                        Ok(n) => {
+                            let slot = &mut self.slots[i];
+                            slot.telemetry.record_rx(n, now_us, &mut slot.autotune, pressure);
+                            w::reply(seq, w::OK, n as u32)
+                        }
                         Err(_) => w::reply(seq, w::FAILED, 0),
                     };
                 }
-                match engine.open_receive(i, &mut region[..len]) { Ok(n) => w::reply(seq, w::OK, n as u32), Err(_) => w::reply(seq, w::FAILED, 0) }
+                match engine.open_receive(i, &mut region[..len]) {
+                    Ok(n) => {
+                        let slot = &mut self.slots[i];
+                        slot.telemetry.record_rx(n, now_us, &mut slot.autotune, pressure);
+                        w::reply(seq, w::OK, n as u32)
+                    }
+                    Err(_) => w::reply(seq, w::FAILED, 0),
+                }
             }
             w::CLOSE => {
                 let park_key = if self.slots[i].loopback.is_none()
