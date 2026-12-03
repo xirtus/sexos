@@ -60,6 +60,9 @@ sex-wg = { path = "../crates/sex-wg" }
 sex-ssh = { path = "../crates/sex-ssh" }
 sex-dav = { path = "../crates/sex-dav" }
 sex-wifi = { path = "../crates/sex-wifi" }
+sex-collar = { path = "../crates/sex-collar" }
+sex-vt = { path = "../crates/sex-vt", default-features = false }
+sex-net = { path = "../crates/sex-net" }
 
 [[bin]]
 name = "fuzz_archive"
@@ -286,6 +289,24 @@ doc = false
 [[bin]]
 name = "fuzz_bt_profiles"
 path = "fuzz_targets/fuzz_bt_profiles.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_collar_rules"
+path = "fuzz_targets/fuzz_collar_rules.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_vt_escape"
+path = "fuzz_targets/fuzz_vt_escape.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_dns_wire"
+path = "fuzz_targets/fuzz_dns_wire.rs"
 test = false
 doc = false
 
