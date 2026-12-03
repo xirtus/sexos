@@ -18,9 +18,14 @@ pub mod compositor;
 pub mod media;
 pub mod view;
 pub mod vu;
+pub mod waveform;
 pub mod words;
 
 pub use cache::{CacheConfig, CachedFrame, FrameCache};
+pub use waveform::{
+    PeakBucket, PeakMipLevel, WaveformCacheConfig, WaveformMipmap, WaveformPeakCache,
+    DEFAULT_BASE_BUCKET_SAMPLES, MAX_MIP_LEVELS,
+};
 pub use compositor::{
     composite_cpu, fit_anamorphic_rect, sample_ken_burns_q16, BlendMode, CompositeOutput,
     LayerInput, LayerTransform, QualityMode,
