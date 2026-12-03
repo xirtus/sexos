@@ -19,7 +19,11 @@ use alloc::string::String;
 pub mod a11y;
 mod build;
 #[forbid(unsafe_code)]
+pub mod chart_widget;
+#[forbid(unsafe_code)]
 pub mod coach;
+#[forbid(unsafe_code)]
+pub mod code_editor;
 #[forbid(unsafe_code)]
 pub mod command_bar;
 pub mod dnd;
@@ -45,7 +49,17 @@ mod ui;
 pub mod virtual_list;
 pub mod widget;
 
+pub use chart_widget::{
+    compute_nice_scale, AxisBounds, AxisTick, BarRect, ChartLayout, ChartSeries, ChartWidget,
+    Crosshair, DataPoint, HitPoint, LegendItem, LegendLayout, LegendPosition, SeriesGeometry,
+    SeriesKind,
+};
 pub use coach::{Coach, CoachControls, CoachStep};
+pub use code_editor::{
+    tokenize, BracketKind, BracketMatch, CodeEditorModel, Cursor, GutterMetrics, IndentConfig,
+    Language, PieceTable, TokenKind, TokenSpan, DEFAULT_COALESCE_WINDOW_MS,
+    DEFAULT_MAX_UNDO_HISTORY,
+};
 pub use command_bar::{
     CommandBar, CommandBarCategory, CommandBarEntry, CommandBarLayout, CommandBarOutcome,
     CommandBarPayload, CommandBarRow,
