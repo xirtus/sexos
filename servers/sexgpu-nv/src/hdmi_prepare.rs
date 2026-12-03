@@ -259,8 +259,12 @@ fn run_once(
 
         log!("{} phase=publish attempt=1 mode={:?} sor={} plain_tmds=1",
             LABEL, prepared.plan.mode(), acquired.sor());
-        if let Err(error) = unsafe { prepared.publish_staged(owner, session, bar0, &mut clock,
-            false, monitor.edid.hdmi_forum.is_some()) } {
+        let published = unsafe { prepared.publish_staged_observed(owner, session, bar0, &mut clock,
+            false, monitor.edid.hdmi_forum.is_some(),
+            cfg!(feature = "diagnostic-hdmi-owner-fe-trace")) };
+        log!("{} phase=publish_owner_fe_trace enabled={} readback={:08x?}", LABEL,
+            cfg!(feature = "diagnostic-hdmi-owner-fe-trace"), prepared.channels.owner_fe_trace());
+        if let Err(error) = published {
             log!("{} phase=publish_owner_kick sample={:08x?} block_after={:#010x}",
                 LABEL, prepared.channels.owner_kick(), bar0.read(0x611408));
             if let Some(sync) = owner.sync_page() {

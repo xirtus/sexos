@@ -89,3 +89,12 @@ exception/argument/error, and display error event. A pending-notifier sighting
 would direct attention to VRAM writeback; its absence would call for checking
 UPDATE acceptance and display state. This sampler does not alter the packet,
 ownership, or timeout retention rules.
+
+The separate `diagnostic-hdmi-owner-fe-trace` feature enables the same FE
+sampler for the full HDMI path's **first owner UPDATE**. The existing core
+init, route/head setup, all-window owner packet, notifier wait, and
+window/core completion gate remain unchanged. Its first FE sample is taken
+immediately after the owner PUT; the summary is retained and logged even if
+the owner notifier times out. This compares the first real modeset with the
+isolated notifier-only trial without publishing window or final core work
+after an unconfirmed owner UPDATE.

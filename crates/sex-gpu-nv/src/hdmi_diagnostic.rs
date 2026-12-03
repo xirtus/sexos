@@ -446,11 +446,29 @@ impl PreparedHdmi {
         rgb_quant_selectable: bool,
         hdmi2_sink: bool,
     ) -> Result<(), Error> {
+        unsafe { self.publish_staged_observed(owner, session, m, c,
+            rgb_quant_selectable, hdmi2_sink, false) }
+    }
+
+    /// As `publish_staged`, optionally capture FE transitions for only the
+    /// first owner UPDATE. Submission and notifier gates are identical.
+    /// # Safety
+    /// The same exclusive route and pinned-backing requirements apply.
+    pub unsafe fn publish_staged_observed(
+        &mut self,
+        owner: &DisplayVram,
+        session: &mut Session<'_, '_>,
+        m: &mut impl Mmio,
+        c: &mut impl Clock,
+        rgb_quant_selectable: bool,
+        hdmi2_sink: bool,
+        trace_owner: bool,
+    ) -> Result<(), Error> {
         let sync = owner
             .sync_page()
             .filter(|sync| sync.extent() == self.sync_extent)
             .ok_or(Error::Gsp("HDMI diagnostic sync page does not match owner"))?;
-        let completed = unsafe { self.channels.commit_notified_hdmi(m, c, sync) }?;
+        let completed = unsafe { self.channels.commit_notified_hdmi_with_trace(m, c, sync, trace_owner) }?;
         unsafe { completed.send_avi(session, m, c, rgb_quant_selectable, hdmi2_sink) }
     }
 

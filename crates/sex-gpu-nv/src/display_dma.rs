@@ -114,6 +114,7 @@ pub struct DisplayChannels {
     isolated_init: Option<CoreInitReadback>,
     isolated_init_idle: Option<CoreInitReadback>,
     isolated_fe_trace: Option<FeTrace>,
+    owner_fe_trace: Option<FeTrace>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +204,7 @@ impl DisplayChannels {
             isolated_init: None,
             isolated_init_idle: None,
             isolated_fe_trace: None,
+            owner_fe_trace: None,
         })
     }
 
@@ -221,6 +223,8 @@ impl DisplayChannels {
     pub fn isolated_init_idle(&self) -> Option<CoreInitReadback> { self.isolated_init_idle }
 
     pub fn isolated_fe_trace(&self) -> Option<FeTrace> { self.isolated_fe_trace }
+
+    pub fn owner_fe_trace(&self) -> Option<FeTrace> { self.owner_fe_trace }
 
     /// # Safety
     /// The caller owns the exclusive GA104 display epoch, the three fixed
@@ -436,24 +440,7 @@ impl DisplayChannels {
         }
         advance(m, CORE_USER, 52, 64)?;
         if trace_fe {
-            use crate::display_notifier::Status;
-            let mut trace = FeTrace::default();
-            // Catch short FE stages immediately after PUT, then sample once
-            // per existing notifier poll. Fixed storage and bounded reads.
-            for _ in 0..256 { trace.observe(m.read(0x610630)); }
-            let mut result = Err(Error::Gsp("display notifier timeout"));
-            for _ in 0..20_000 {
-                trace.observe(m.read(0x610630));
-                match unsafe { sync.status(m, Record::Core) } {
-                    Ok(Status::Finished) => { result = Ok(()); break; }
-                    Ok(_) => {},
-                    Err(error) => { result = Err(error); break; }
-                }
-                c.delay_us(100);
-            }
-            trace.get = m.read(CORE_USER + 4);
-            trace.exception = [m.read(0x611020), m.read(0x611024), m.read(0x611028)];
-            trace.event_error = m.read(0x611848);
+            let (result, trace) = unsafe { wait_commit_traced(m, c, sync, None) };
             self.isolated_fe_trace = Some(trace);
             result?;
         } else {
@@ -525,6 +512,17 @@ impl DisplayChannels {
         &mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
         sync: &crate::display_notifier::SyncPage,
     ) -> Result<crate::display::CompletedHdmi, Error> {
+        unsafe { self.commit_notified_hdmi_with_trace(m, c, sync, false) }
+    }
+
+    /// As `commit_notified_hdmi`, optionally sample FE around the owner
+    /// UPDATE without changing its packet or notifier completion gate.
+    /// # Safety
+    /// The same exclusive display epoch and pinned backing requirements apply.
+    pub unsafe fn commit_notified_hdmi_with_trace(
+        &mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
+        sync: &crate::display_notifier::SyncPage, trace_owner: bool,
+    ) -> Result<crate::display::CompletedHdmi, Error> {
         use crate::display_notifier::Record;
         if self.stage != ChannelStage::Staged {
             return Err(Error::Gsp("display commit is not staged"));
@@ -539,9 +537,16 @@ impl DisplayChannels {
         wait_get(m, c, CORE_USER, puts.core_init)?;
         unsafe { sync.reset(m, Record::Core) }?;
         advance(m, CORE_USER, puts.core_init, puts.owner_update)?;
-        self.owner_kick = Some([m.read(CORE_USER + 4), m.read(0x610630),
+        let first_fe = if trace_owner { Some(m.read(0x610630)) } else { None };
+        self.owner_kick = Some([m.read(CORE_USER + 4), first_fe.unwrap_or_else(|| m.read(0x610630)),
                                 m.read(0x611408), m.read(0x611020)]);
-        unsafe { wait_commit(m, c, sync, None) }?;
+        if trace_owner {
+            let (result, trace) = unsafe { wait_commit_traced(m, c, sync, first_fe) };
+            self.owner_fe_trace = Some(trace);
+            result?;
+        } else {
+            unsafe { wait_commit(m, c, sync, None) }?;
+        }
 
         let window = Record::Window { id: self.window, alternate: false };
         unsafe { sync.reset(m, Record::Core) }?;
@@ -552,6 +557,32 @@ impl DisplayChannels {
         self.stage = ChannelStage::Completed;
         Ok(crate::display::CompletedHdmi { head, display, mode })
     }
+}
+
+/// Sample FE at the first core PUT and each existing notifier poll. Retain
+/// the summary even if the notifier or PRAMIN read fails.
+unsafe fn wait_commit_traced(
+    m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
+    sync: &crate::display_notifier::SyncPage, first_fe: Option<u32>,
+) -> (Result<(), Error>, FeTrace) {
+    use crate::display_notifier::{Record, Status};
+    let mut trace = FeTrace::default();
+    if let Some(fe) = first_fe { trace.observe(fe); }
+    for _ in 0..256 { trace.observe(m.read(0x610630)); }
+    let mut result = Err(Error::Gsp("display notifier timeout"));
+    for _ in 0..20_000 {
+        trace.observe(m.read(0x610630));
+        match unsafe { sync.status(m, Record::Core) } {
+            Ok(Status::Finished) => { result = Ok(()); break; }
+            Ok(_) => {},
+            Err(error) => { result = Err(error); break; }
+        }
+        c.delay_us(100);
+    }
+    trace.get = m.read(CORE_USER + 4);
+    trace.exception = [m.read(0x611020), m.read(0x611024), m.read(0x611028)];
+    trace.event_error = m.read(0x611848);
+    (result, trace)
 }
 
 fn wait_get(m: &mut impl crate::Mmio, c: &mut impl crate::Clock, base: u32, target: u32) -> Result<(), Error> {

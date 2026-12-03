@@ -3048,7 +3048,8 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                     assert_eq!(channels.stage_notified_hdmi(sim, &plan, &route, 0x123), Ok(notified));
                     let sync = owner.sync_page().unwrap();
                     let mut commit = DisplayCommit { sim, sync_addr, withhold_owner: fail == 44, withhold_window: false, writes: Vec::new() };
-                    let result = unsafe { channels.commit_notified_hdmi(&mut commit, time, sync) };
+                    let result = unsafe { channels.commit_notified_hdmi_with_trace(
+                        &mut commit, time, sync, fail == 44) };
                     assert!(unsafe { channels.commit_notified_hdmi(&mut commit, time, sync) }.is_err());
                     if fail == 0 {
                         let completed = result.unwrap();
@@ -3060,6 +3061,14 @@ fn assigns_and_configures_an_external_tmds_route_once() {
                         assert_eq!(result, Err(Error::Gsp("display notifier timeout")));
                         assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
                         assert_eq!(commit.writes, [(0x680000, 52), (0x680000, 108)]);
+                        if fail == 44 {
+                            let trace = channels.owner_fe_trace().expect("owner FE trace retained");
+                            assert_eq!(trace.get, 108);
+                            assert!(trace.samples >= 257);
+                            assert!(!trace.notifier_write_pending_seen);
+                        } else {
+                            assert_eq!(channels.owner_fe_trace(), None);
+                        }
                     }
                 } else {
                     assert!(matches!(configured, Err(Error::Rm { what: 0x730293, status: 0x56 })));
