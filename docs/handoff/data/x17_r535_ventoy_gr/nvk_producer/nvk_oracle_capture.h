@@ -25,7 +25,14 @@ enum nvk_oracle_kind {
    NVK_ORACLE_BUFFER_COPY,
    NVK_ORACLE_MEMORY_BIND,
    NVK_ORACLE_MAPPED_READBACK,
+   NVK_ORACLE_TARGET_OWNER,
+   NVK_ORACLE_TARGET_RAW,
+   NVK_ORACLE_TARGET_RAW_UNAVAILABLE,
 };
+
+struct nvkmd_mem;
+void nvk_oracle_target_bind(struct nvkmd_mem *mem, uint64_t va, uint64_t offset);
+void nvk_oracle_target_retire(struct nvkmd_mem *mem);
 
 uint64_t nvk_oracle_record(enum nvk_oracle_kind kind, const void *data,
                            size_t size, const uint64_t fields[8]);

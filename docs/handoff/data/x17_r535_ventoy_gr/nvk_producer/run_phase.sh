@@ -151,8 +151,13 @@ if [ -e "$out/vertex.spv" ] || [ -e "$out/fragment.spv" ]; then
 fi
 python3 "$script_dir/../extract_exec.py" "$out/exec.bin" \
     --ring "$out/ring.bin" > "$out/kernel-exec.json"
-python3 "$script_dir/decode.py" "$out/producer.bin" "$out/producer-export" \
-    --kernel-exec-json "$out/kernel-exec.json"
+if [ "${NVK_ORACLE_WORKLOAD:-generic}" = graphics ]; then
+    python3 "$script_dir/decode.py" "$out/producer.bin" "$out/producer-export" \
+        --kernel-exec-json "$out/kernel-exec.json" --require-target-raw
+else
+    python3 "$script_dir/decode.py" "$out/producer.bin" "$out/producer-export" \
+        --kernel-exec-json "$out/kernel-exec.json"
+fi
 
 if [ "$workload_status" -ne 0 ]; then
     echo "workload exited $workload_status; raw capture preserved in $out" >&2

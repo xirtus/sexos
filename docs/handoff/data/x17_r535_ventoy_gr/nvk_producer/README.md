@@ -155,6 +155,18 @@ The witness contains the 8-byte magic `NVKRDB1\0`, the little-endian
 64-bit buffer VA, memory offset and byte count, followed by the one
 4,096-byte CPU snapshot used to write the other readback files. The
 runner hashes all four files and rejects missing graphics evidence.
+For graphics phases, the instrumented Mesa also records the exact 4×4
+image's BO handle, VA and memory offset at image bind. It attempts a
+read-only CPU map of that same BO both before rendering and when the
+allocation is freed after the workload's fence/readback. The runner
+requires both 4 KiB snapshots. The paired verifier matches their BO to
+the target's VM_BIND, checks the tiled color rows, and requires bytes
+after the 512-byte GOB to match the pre-render page. A denied map is
+recorded as unavailable and the graphics phase fails closed. This
+does not change the Vulkan memory type, Nouveau BO flags or GPU
+commands, but the CPU map may affect BAR mapping state and timing.
+Keep a separate unmapped command capture as a control. Retain raw
+pre-render VRAM pages locally with checksums rather than publishing them.
 The paired verifier requires the witness VA and offset to match the copy
 destination's unchanged producer-time GEM binding. The probe
 also saves `vertex_used.spv` and `fragment_used.spv` from the bytes passed
@@ -188,14 +200,16 @@ VK_DRIVER_FILES=/absolute/path/to/nouveau_icd.json \
 ```
 
 The Mac host compiled the C probe and both shaders but did not run them on
-GA104. The optimal-tiled Linux target is a command-stream oracle; compare
+GA104. The new target-map hook passed source-pin and host fixture checks,
+but has not been built in the x17 Linux environment or proven to map
+non-host-visible VRAM. The optimal-tiled Linux target is a command-stream oracle; compare
 its layout metadata before applying its color-target methods to SexOS's
-separate linear clear reference. The 64-byte pixel readback alone cannot
-prove the target's raw VRAM row pitch or tiling.
+separate linear clear reference. The converted 64-byte pixel readback
+does not prove the raw target page.
 
 ```sh
 python3 ../extract_exec.py exec.bin --ring ring.bin > kernel-exec.json
-python3 decode.py producer.bin producer-export --kernel-exec-json kernel-exec.json
+python3 decode.py producer.bin producer-export --kernel-exec-json kernel-exec.json --require-target-raw
 (cd producer-export && sha256sum -c SHA256SUMS)
 ```
 
