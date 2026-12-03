@@ -110,6 +110,17 @@ pub struct DisplayChannels {
     window: u8,
     notified: Option<(crate::scanout::ScanoutPuts, u8, u32, crate::scanout::HdmiMode)>,
     owner_kick: Option<[u32; 4]>,
+    isolated_arm: Option<CoreArmReadback>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoreArmReadback {
+    pub get: u32,
+    pub context: u32,
+    pub notifier_control: u32,
+    pub fe: u32,
+    pub exception: [u32; 3],
+    pub notifier: [u32; 4],
 }
 
 impl DisplayChannels {
@@ -149,6 +160,7 @@ impl DisplayChannels {
             window,
             notified: None,
             owner_kick: None,
+            isolated_arm: None,
         })
     }
 
@@ -159,6 +171,8 @@ impl DisplayChannels {
     /// GET, FE channel state, block status and core exception sampled
     /// immediately after the first notified owner PUT.
     pub fn owner_kick(&self) -> Option<[u32; 4]> { self.owner_kick }
+
+    pub fn isolated_arm(&self) -> Option<CoreArmReadback> { self.isolated_arm }
 
     /// # Safety
     /// The caller owns the exclusive GA104 display epoch, the three fixed
@@ -261,7 +275,7 @@ impl DisplayChannels {
     /// `sync` must be the VRAM context bound to `handle` in the instance RAMHT.
     pub unsafe fn probe_core_notifier(
         &mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
-        sync: &crate::display_notifier::SyncPage, handle: u32,
+        sync: &crate::display_notifier::SyncPage, handle: u32, split_arm: bool,
     ) -> Result<(), Error> {
         use crate::display_notifier::{self as notifier, Record};
         if self.stage != ChannelStage::Open {
@@ -282,7 +296,25 @@ impl DisplayChannels {
         // Six method/data pairs occupy 12 dwords, already 16-byte aligned.
         unsafe { sync.reset(m, Record::Core) }?;
         self.stage = ChannelStage::CommitUnconfirmed;
-        advance(m, CORE_USER, 0, 12)?;
+        if split_arm {
+            // Two methods exactly fill one 16-byte display DMA block.
+            advance(m, CORE_USER, 0, 4)?;
+            let drained = wait_get(m, c, CORE_USER, 4);
+            self.isolated_arm = Some(CoreArmReadback {
+                get: m.read(CORE_USER + 4),
+                context: m.read(CORE_USER + 0x208),
+                notifier_control: m.read(CORE_USER + 0x20c),
+                fe: m.read(0x610630),
+                exception: [m.read(0x611020), m.read(0x611024), m.read(0x611028)],
+                notifier: unsafe { sync.core_words(m) }?,
+            });
+            // Keep the tail parked if the first block never drains, but
+            // retain its readback so the failed fetch remains diagnosable.
+            drained?;
+            advance(m, CORE_USER, 4, 12)?;
+        } else {
+            advance(m, CORE_USER, 0, 12)?;
+        }
         unsafe { wait_commit(m, c, sync, None) }?;
         wait_get(m, c, CORE_USER, 12)?;
         self.stage = ChannelStage::Completed;

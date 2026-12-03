@@ -2805,6 +2805,7 @@ fn stages_scanout_ramht_after_registration_and_keeps_failed_bindings_unpublished
 #[test]
 fn isolated_core_notifier_timeout_never_opens_or_kicks_a_window() {
     use sex_gpu_nv::{display_dma::{ChannelStage, DisplayChannels}, display_vram::DisplayVram};
+    for (split, drain) in [(false, true), (true, true), (true, false)] {
     let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
         let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
         let info = session.static_info(sim, time).unwrap();
@@ -2821,15 +2822,41 @@ fn isolated_core_notifier_timeout_never_opens_or_kicks_a_window() {
         let mut channels = DisplayChannels::reserve(&mut owner, 2, 4, page(0x8000), page(0x9000)).unwrap();
         unsafe { channels.open_core_only(&mut session, sim, time, &info) }.unwrap();
         let sync = owner.sync_page().unwrap();
-        assert_eq!(unsafe { channels.probe_core_notifier(sim, time, sync, 0x123) },
-                   Err(Error::Gsp("display notifier timeout")));
+        let mut mmio = SplitArm { sim, drain, writes: Vec::new() };
+        assert_eq!(unsafe { channels.probe_core_notifier(&mut mmio, time, sync, 0x123, split) },
+                   Err(Error::Gsp(if split && !drain {
+                       "display DMA initialization GET timeout"
+                   } else { "display notifier timeout" })));
+        if split {
+            let arm = channels.isolated_arm().expect("first block readback");
+            assert_eq!(arm.get, if drain { 4 } else { 0 });
+            assert_eq!(arm.notifier, [0; 4]);
+            assert_eq!(mmio.writes, if drain { &[4, 12][..] } else { &[4][..] });
+        } else {
+            assert_eq!(channels.isolated_arm(), None);
+            assert_eq!(mmio.writes, [12]);
+        }
         assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
-        assert_eq!(sim.reg(0x680000), 12);
-        assert_eq!(sim.reg(0x690000 + 2 * 0x1000), 0);
+        assert_eq!(mmio.sim.reg(0x680000), if split && !drain { 4 } else { 12 });
+        assert_eq!(mmio.sim.reg(0x690000 + 2 * 0x1000), 0);
         drop(channels);
         assert!(DisplayChannels::reserve(&mut owner, 2, 4, page(0xa000), page(0xb000)).is_err());
     });
     result.unwrap();
+    }
+}
+
+struct SplitArm<'a> { sim: &'a mut Sim, drain: bool, writes: Vec<u32> }
+
+impl Mmio for SplitArm<'_> {
+    fn read(&mut self, address: u32) -> u32 { self.sim.read(address) }
+    fn write(&mut self, address: u32, value: u32) {
+        self.sim.write(address, value);
+        if address == 0x680000 {
+            self.writes.push(value);
+            if self.drain { self.sim.regs.insert(0x680004, value); }
+        }
+    }
 }
 
 #[test]

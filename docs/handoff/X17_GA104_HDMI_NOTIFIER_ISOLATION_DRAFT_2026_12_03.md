@@ -40,3 +40,17 @@ defines the notifier and UPDATE methods; [Nouveau v6.13
 emits the same notified zero-interlock UPDATE, and
 [`r535_dmac_bind`](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/disp/r535.c#L146-L152)
 encodes the channel's RAMHT context.
+
+## Split-arm follow-up after v219
+
+Opt in with `diagnostic-hdmi-notifier-split-arm`. This implies the isolated
+core-only trial. The first PUT is four dwords: context handle and notifier
+arm. After waiting for GET=4, it records the core user-aperture context and
+notifier-control registers (`0x680208`, `0x68020c`), FE state, exception
+triplet, and four sync words. This readback is also retained if GET times out;
+in that case the remaining methods are not submitted. If GET=4, the second
+PUT is 12 dwords with zero interlocks, UPDATE, and disarm. Existing final
+readbacks and retention rules apply. A first block readback showing GET=4 and
+the expected context/arm values distinguishes context execution from a later
+UPDATE/notifier failure. The user-aperture readback semantics require hardware
+confirmation; no software test treats them as proof of RM binding.
