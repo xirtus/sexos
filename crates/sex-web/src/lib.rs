@@ -23,9 +23,11 @@ pub mod bookmarks;
 pub mod cache;
 pub mod canvas;
 pub mod chrome;
+pub mod devtools;
 pub mod downloads;
 pub mod find_in_page;
 pub mod reader_mode;
+pub mod service_worker;
 pub mod smooth_scroll;
 pub mod svg;
 pub mod tab_suspend;
@@ -86,6 +88,19 @@ pub use pku_tab_sandbox::{
     DEFAULT_TOTAL_SANDBOX_QUOTA_BYTES, PKRU_AD_BIT, PKRU_DENY_ALL, PKRU_READ_ONLY,
     PKRU_READ_WRITE, PKRU_WD_BIT, PKU_KEY_CHROME, PKU_KEY_FIRST_ORIGIN, PKU_KEY_LAST_ORIGIN,
     PKU_KEY_SHARED_RO, PKU_ORIGIN_KEY_COUNT,
+};
+pub use devtools::{
+    BoxModel, BoxRect, ConsoleEntry, ConsoleLevel, ConsoleRing, DevTools, DomBoxInspector,
+    EdgeInsets, FlameProfiler, FlameSlice, Hotspot, NetworkEntry, NetworkSummary,
+    NetworkWaterfall, ResourceKind, DEFAULT_CONSOLE_CAPACITY, DEFAULT_FLAME_CAPACITY,
+    DEFAULT_NETWORK_CAPACITY, OVERLAY_BORDER_COLOR, OVERLAY_CONTENT_COLOR, OVERLAY_MARGIN_COLOR,
+    OVERLAY_PADDING_COLOR,
+};
+pub use service_worker::{
+    fetch_with_strategy, normalize_cache_key, normalize_scope, CacheBucket, CacheStorage,
+    CachedResponse, FetchError, FetchOutcome, FetchSource, FetchStrategy, RouteRule,
+    ServiceWorkerEngine, ServiceWorkerRegistration, ServiceWorkerRegistry, SwError, SwState,
+    SwStats, DEFAULT_SW_CACHE_NAME,
 };
 pub use chrome::{
     bookmark_hit_at, bookmark_pills, build_context_menu, chrome_height, context_menu_contains,
