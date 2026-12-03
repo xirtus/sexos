@@ -157,9 +157,10 @@ nvkmd_nouveau_exec_ctx_destroy""", """   NVK_ORACLE(CHANNEL, NULL, 0, ctx->ws_de
         insert_after("   const union nvk_buffer_descriptor desc = ssbo_desc(addr_range);\n   write_desc(set, binding, elem, &desc, sizeof(desc));\n", """   const struct nvk_descriptor_set_binding_layout *layout =
       &set->layout->binding[binding];
    const uint64_t desc_va = set->addr + layout->offset + elem * layout->stride;
-   NVK_ORACLE(SSBO, &desc, sizeof(desc), set->addr, desc_va,
-              addr_range.addr, addr_range.range, (uintptr_t)buffer,
-              binding, elem);
+   if (buffer != NULL && addr_range.range != 0)
+      NVK_ORACLE(SSBO, &desc, sizeof(desc), set->addr, desc_va,
+                 addr_range.addr, addr_range.range, (uintptr_t)buffer,
+                 binding, elem);
 """),
     ],
     "nvk_cmd_copy.c": [
