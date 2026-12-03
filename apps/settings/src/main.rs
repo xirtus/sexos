@@ -16,6 +16,7 @@ mod candy_gui;
 mod facts;
 mod grants;
 mod model;
+mod os_migrator;
 mod profile_sync;
 mod setup;
 mod updates;

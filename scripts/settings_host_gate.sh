@@ -29,6 +29,9 @@ rustc --edition 2021 --test -A dead_code apps/settings/src/profile_sync.rs -o "$
 # OS-wide accessibility configuration model and clamping/validation.
 rustc --edition 2021 --test -A dead_code apps/settings/src/a11y_settings.rs -o "$out/settings-a11y"
 "$out/settings-a11y" -q
+# Tatami 1-Click Switcher Importer (Omarchy/Hyprland, Alacritty/Ghostty, bookmarks, git/SSH).
+rustc --edition 2021 --test -D warnings apps/settings/src/os_migrator.rs -o "$out/settings-os-migrator"
+"$out/settings-os-migrator" -q
 rustc --edition 2021 --test -A dead_code --extern sex_config="$out/libsex_config.rlib" tests/shortcuts.rs -o "$out/shortcuts"
 "$out/shortcuts" -q
 rustc --edition 2021 --test -A dead_code tests/screen_state.rs -o "$out/screen-state" && "$out/screen-state" -q
