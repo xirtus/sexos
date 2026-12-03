@@ -607,6 +607,29 @@ fn probe_compute_child(
                         wait_fresh_control(CONTROL, session, bar0, &mut clock, &control,
                             started, chip, &route);
                         log!("{} complete c797=allocated shader_dispatches=0 backing=retained submission=control_fenced", CONTROL);
+                        #[cfg(feature = "diagnostic-graphics-gr-fresh-stop")]
+                        {
+                            const STOP: &str = "[nvidia.graphics.fresh_stop]";
+                            check_events(session, bar0, &mut clock)
+                                .unwrap_or_else(|error| stop_control(STOP, "pre_stop_events", error, true));
+                            let before = route.ga104_channel_state(bar0, chip, CHID)
+                                .unwrap_or_else(|error| stop_control(STOP, "pre_stop_chram", error, true));
+                            log!("{} phase=attempt client={:#x} channel={:#x} command=0xa06f0112 b_immediate=0 chram_before={:#010x} backing=retained",
+                                STOP, object.client(), object.channel(), before);
+                            stop_fresh_gr_channel(session, bar0, &mut clock, object.client(), object.channel())
+                                .unwrap_or_else(|error| stop_control(STOP, "stop_rpc", error, true));
+                            log!("{} phase=ack client={:#x} channel={:#x} command=0xa06f0112 status=0 params=1 echo=exact backing=retained",
+                                STOP, object.client(), object.channel());
+                            wait_child_quiet(session, bar0, &mut clock)
+                                .unwrap_or_else(|error| stop_control(STOP, "post_stop_quiet", error, true));
+                            let after = route.ga104_channel_state(bar0, chip, CHID)
+                                .unwrap_or_else(|error| stop_control(STOP, "post_stop_chram", error, true));
+                            let sample = control.sample(bar0)
+                                .unwrap_or_else(|error| stop_control(STOP, "post_stop_fence", error, true));
+                            log!("{} complete chram_before={:#010x} chram_after={:#010x} get={} put={} fence={:#x} guard={:#x} quiet_ms={} backing=retained object_free=none channel_free=none",
+                                STOP, before, after, sample.gp_get, sample.gp_put, sample.fence,
+                                sample.guard, vtd_guard::QUIET_MS);
+                        }
                         core::hint::black_box(&control);
                     }
                 }
@@ -1014,6 +1037,33 @@ fn wait_fresh_control(
         clock.pause()
             .unwrap_or_else(|error| stop_control(label, "control_wait", error, true));
     }
+}
+
+/// Mirror the R535 completed-channel STOP control used by CE2. An ACK alone
+/// never releases the fresh GR channel's DMA or RM object backing.
+#[cfg(feature = "diagnostic-graphics-gr-fresh-stop")]
+fn stop_fresh_gr_channel(
+    session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    clock: &mut super::vtd_guard::GuardClock, client: u32, channel: u32,
+) -> Result<(), Error> {
+    use sex_gpu_nv::rm;
+    const STOP_CHANNEL: u32 = 0xa06f_0112;
+    let mut request = [0u8; rm::CONTROL_HDR + 1];
+    rm::control_request(&mut request, client, channel, STOP_CHANNEL, &[0]);
+    let reply = session.call(bar0, clock, rm::FN_GSP_RM_CONTROL, &request)?;
+    if reply.len() != request.len() || reply.get(..12) != Some(&request[..12])
+        || reply.get(16..) != Some(&request[16..])
+    {
+        return Err(Error::Gsp("uncorrelated fresh GR STOP_CHANNEL reply"));
+    }
+    let status = u32::from_le_bytes(reply[12..16].try_into().unwrap());
+    if status != 0 {
+        return Err(Error::Rm { what: STOP_CHANNEL, status });
+    }
+    if session.first_fault().is_some() {
+        return Err(Error::Gsp("GSP fault during fresh GR channel stop"));
+    }
+    Ok(())
 }
 
 #[cfg(any(
