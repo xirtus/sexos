@@ -68,6 +68,7 @@ sex-web = { path = "../crates/sex-web" }
 splicy = { path = "../apps/splicy", default-features = false }
 polyamour = { path = "../apps/polyamour" }
 sex-gl = { path = "../crates/sex-gl" }
+sex-wasm = { path = "../crates/sex-wasm" }
 weft = { path = "../crates/weft" }
 
 [[bin]]
@@ -385,6 +386,18 @@ doc = false
 [[bin]]
 name = "fuzz_gltf_pbr"
 path = "fuzz_targets/fuzz_gltf_pbr.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_h2_h3_mux"
+path = "fuzz_targets/fuzz_h2_h3_mux.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_wasm_webgpu"
+path = "fuzz_targets/fuzz_wasm_webgpu.rs"
 test = false
 doc = false
 
