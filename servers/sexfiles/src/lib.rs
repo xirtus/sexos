@@ -29,6 +29,7 @@ pub mod extent_btree;
 pub mod snapshot;
 pub mod snapshot_diff;
 pub mod quota_guard;
+pub mod io_pipeline;
 pub mod scrub;
 pub mod search_index;
 pub mod trash;
