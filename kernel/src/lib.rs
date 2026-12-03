@@ -20,6 +20,7 @@ pub mod cpu_account;
 pub mod mesh_stats;
 #[cfg(target_arch = "x86_64")]
 pub mod memory;
+pub mod memory_pressure;
 #[cfg(target_arch = "x86_64")]
 pub mod hal;
 #[cfg(target_arch = "x86_64")]
