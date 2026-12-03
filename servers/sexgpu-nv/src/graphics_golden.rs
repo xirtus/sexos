@@ -98,8 +98,12 @@ fn run_once<'a>(
     allocated?;
     log!("{} phase=channel allocated=1 handle={:#x} submission=none", LABEL, 0xf1f0_0000u32);
     let mapped = golden.mapping_plan(0x0200_0000)?.mapped_va;
+    // KGR inventory is an internal-client query. Promotion targets the
+    // subdevice owned by this golden VAS/channel's client, as in Nouveau.
+    log!("{} phase=promotion_target client={:#x} subdevice={:#x} channel={:#x}",
+        LABEL, rm::CLIENT, rm::SUBDEVICE, 0xf1f0_0000u32);
     let receipt = unsafe { golden.promote(session, bar0, &mut clock,
-        rm::CLIENT, info.internal_subdevice, 0xf1f0_0000, mapped) }?;
+        rm::CLIENT, rm::SUBDEVICE, 0xf1f0_0000, mapped) }?;
     log!("{} phase=promotion client={:#x} channel={:#x} entries={}",
         LABEL, receipt.client(), receipt.channel(), receipt.entries());
     let free = unsafe { golden.initialize_object(session, bar0, &mut clock,

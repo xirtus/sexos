@@ -471,7 +471,7 @@ impl<'m, 'a> Session<'m, 'a> {
         use crate::gr_context::{PROMOTE_BYTES, PROMOTE_CTX};
         let channel = rd32(params, 16).ok_or(Error::Gsp("missing GR promotion channel"))?;
         let count = rd32(params, 40).ok_or(Error::Gsp("missing GR promotion entries"))?;
-        if client == 0 || subdevice == 0 || rd32(params, 0) != Some(1)
+        if client != CLIENT || subdevice != SUBDEVICE || rd32(params, 0) != Some(1)
             || rd32(params, 12) != Some(client) || channel == 0
             || !(1..=16).contains(&count)
         {
