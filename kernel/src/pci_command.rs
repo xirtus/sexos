@@ -133,6 +133,14 @@ fn nvidia_post_unload_bar0(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
                     "[nvidia.kernel_preflr.dma] pd={} unavailable={} reset_verified=0", pd.id, reason,
                 ); }
             }
+            match nvidia_qualify_pre_flr(pd, s) {
+                Ok(()) => { crate::serial_println!(
+                    "[nvidia.kernel_preflr.policy] pd={} eligible=1 flr=0 reset_verified=0 pool_reusable=0", pd.id,
+                ); }
+                Err(reason) => { crate::serial_println!(
+                    "[nvidia.kernel_preflr.policy] pd={} eligible=0 reason={} flr=0 reset_verified=0 pool_reusable=0", pd.id, reason,
+                ); }
+            }
             [0, s.boot0.into(), s.wpr2_hi.into(), s.gsp_riscv_cpuctl.into(), s.flush_low.into()]
         }
         Err(reason) => {
@@ -143,6 +151,75 @@ fn nvidia_post_unload_bar0(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
             [w::IO, 0, 0, 0, 0]
         }
     }
+}
+
+/// Bind the pure x17 FLR precondition model to kernel-owned, read-only facts.
+/// This never writes config space or releases any DMA backing.
+fn nvidia_qualify_pre_flr(
+    pd: &ProtectionDomain,
+    bar0: crate::gpu_bar0_window::RuntimeBar0Observation,
+) -> Result<(), &'static str> {
+    use crate::gpu_flr_policy as p;
+    use crate::gpu_sibling_receipt::PmState;
+    use crate::pci_flr_receipt::{pcie_capability, read_flr, read_ga104_bars};
+    let bdf = sex_iommu::Bdf::new(1, 0, 0);
+    let dma = crate::iommu::observe_gpu_dma_custody(bdf)?;
+    if dma.requester_count != 1 || !dma.pool_intact || dma.loans != 0 || dma.stuck_pages != 0
+        || dma.faults != 0 || dma.page_zero_reads != 0 || dma.overflows != 0 || dma.pending_fault
+    {
+        return Err("gpu_dma_not_quiet_for_flr");
+    }
+    let guard = crate::gpu_bar0_boot_adapter::read_fn0_runtime_guard(1, 0, 0)
+        .map_err(|e| e.reason())?;
+    let read_gpu = |offset| unsafe { crate::hal::pci::pci_config_read(1, 0, 0, offset) };
+    let flr = read_flr(p::X17_GPU_PCI_ID, pcie_capability(read_gpu), read_gpu)
+        .map_err(|e| e.reason())?;
+    let bars = read_ga104_bars(p::X17_GPU_PCI_ID, read_gpu).map_err(|e| e.reason())?;
+    let (_, _, _, sibling) = observe_gpu_sibling(pd)?;
+
+    let mut owner = None;
+    for id in 1..crate::ipc::MAX_DOMAINS as u32 {
+        let Some(domain) = crate::ipc::DOMAIN_REGISTRY.get(id) else { continue };
+        for slot in 1..=1024u32 {
+            let Some(CapabilityData::Pci(device)) = domain.find_capability(slot).map(|cap| cap.data) else { continue };
+            if (device.bus, device.dev, device.func) != (1, 0, 1) { continue; }
+            if owner.replace(id).is_some() { return Err("duplicate_gpu_sibling_lease"); }
+        }
+    }
+    let owner = match owner {
+        None => p::SiblingOwner::Unleased,
+        Some(id) if id == p::GPU_PD => p::SiblingOwner::QuiescedGpuPd,
+        Some(id) => p::SiblingOwner::ForeignPd(id),
+    };
+    let sibling_pmcsr = match sibling.pm {
+        PmState::Present { pmcsr, .. } => Some(pmcsr),
+        _ => None,
+    };
+    let pre = p::PreFlrSnapshot {
+        gsp_unloaded: bar0.boot0 == 0xb740_00a1 && bar0.wpr2_hi == 0
+            && bar0.gsp_riscv_cpuctl & (1 << 7) == 0 && bar0.flush_low != 0,
+        gpu: p::GpuFunctionState {
+            bdf: guard.bdf,
+            pci_id: guard.pci_id,
+            owner_pd: pd.id,
+            config_command: guard.config_command,
+            devcap: flr.device_capabilities,
+            transactions_pending: guard.transactions_pending,
+            pmcsr: guard.pmcsr,
+            bars: [bars.bar0, bars.bar1, bars.bar3],
+        },
+        sibling: p::SiblingAudioState {
+            bdf: p::X17_HDA_BDF,
+            pci_id: sibling.pci_id,
+            owner,
+            config_command: sibling.command,
+            transactions_pending: sibling.transactions_pending.ok_or("sibling_pending_unknown")?,
+            pmcsr: sibling_pmcsr,
+            bar0: sibling.bar0,
+        },
+    };
+    p::qualify_pre_flr(pre).map_err(|e| e.reason())?;
+    Ok(())
 }
 
 fn display_registers(pd:&ProtectionDomain,raw:u64)->Option<(u32,u16,u16)>{use sex_pdx::display_frames as df;let max=match raw{df::INTEL_SLOT=>df::INTEL_REGISTERS,df::AMD_SLOT=>df::AMD_REGISTERS,_=>return None};let slot=crate::capability_slot::decode_capability_slot(raw)?;let CapabilityData::Pci(d)=pd.find_capability(slot)?.data else {return None;};let v=d.bar0_view?;

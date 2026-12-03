@@ -138,7 +138,7 @@ fn find_pci_cap_readonly(
 }
 
 #[allow(dead_code)]
-fn read_fn0_runtime_guard(bus: u8, dev: u8, func: u8) -> Result<RuntimePciGuard, Bar0WindowError> {
+pub(crate) fn read_fn0_runtime_guard(bus: u8, dev: u8, func: u8) -> Result<RuntimePciGuard, Bar0WindowError> {
     let mut read = |offset: u8| unsafe { crate::hal::pci::pci_config_read(bus, dev, func, offset) };
     let pci_id = read(0x00);
     let cmd_status = read(0x04);
