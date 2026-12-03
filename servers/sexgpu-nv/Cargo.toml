@@ -37,3 +37,4 @@ diagnostic-copy-kernel-bar0-post-unload = ["diagnostic-copy-gsp-unload-rm-zero-m
 diagnostic-copy-kernel-flr-pci = ["diagnostic-copy-kernel-bar0-post-unload"]
 diagnostic-copy-kernel-vtd-detach = ["diagnostic-copy-kernel-flr-pci"]
 diagnostic-copy-kernel-vtd-reattach = ["diagnostic-copy-kernel-vtd-detach"]
+diagnostic-copy-fresh-gsp-after-flr = ["diagnostic-copy-kernel-vtd-reattach"]

@@ -15,6 +15,8 @@ struct NvidiaFlrAttempt {
     restored: bool,
     vtd_detached: bool,
     vtd_reattach_attempted: bool,
+    vtd_reattached: bool,
+    fresh_epoch_granted: bool,
 }
 
 // A diagnostic FLR may start only once per boot. Even a failed post-read keeps
@@ -86,6 +88,9 @@ pub fn identity(pd:&ProtectionDomain,slot:u64,a:u64,b:u64,c:u64,d:u64)->[u64;5] 
     }
     if a == sex_pdx::nvidia_gpu::QUERY_FLR_VTD_REATTACH && b | c | d == 0 {
         return nvidia_flr_vtd_reattach(pd, slot);
+    }
+    if a == sex_pdx::nvidia_gpu::QUERY_FRESH_EPOCH && b | c | d == 0 {
+        return nvidia_fresh_epoch(pd, slot);
     }
     if a|b|c|d!=0{return fail;}
     let Some((slot,vendor,product))=held(pd,slot,0,0).map(|(s,u)|(s,u.grant().vendor_id,u.grant().device_id)).or_else(||display_registers(pd,slot))else{return fail;};
@@ -226,6 +231,7 @@ fn nvidia_flr_begin(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
         sibling_bar0: plan.pre_sibling_bar0 as u32,
         pci_observed: false, restored: false,
         vtd_detached: false, vtd_reattach_attempted: false,
+        vtd_reattached: false, fresh_epoch_granted: false,
     });
     drop(attempt);
     // Device Control low half only: upper Device Status RW1C half is zero.
@@ -428,6 +434,9 @@ fn nvidia_flr_vtd_reattach(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
     let bdf = sex_iommu::Bdf::new(1, 0, 0);
     match crate::iommu::reattach_x17_gpu_requester_after_reset(bdf) {
         Ok((did, unit)) => {
+            if let Some(ref mut state) = *NVIDIA_FLR_ATTEMPT.lock() {
+                state.vtd_reattached = true;
+            }
             crate::serial_println!(
                 "[nvidia.kernel_flr.vtd_reattach] ok=1 pd={} did={} unit={} context_present=1 iotlb_invalidated=1 bus_master=0 pool_reusable=0",
                 pd.id, did, unit,
@@ -441,6 +450,56 @@ fn nvidia_flr_vtd_reattach(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
             [w::IO, 0, 0, 0, 0]
         }
     }
+}
+
+/// Single-use kernel admission for a same-PD fresh firmware epoch. This does
+/// not authorize ELF replacement or a second PD owner.
+fn nvidia_fresh_epoch(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
+    use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
+    if !cfg!(feature = "diagnostic-gpu-fresh-epoch") || pd.id != GPU_PD || slot != SLOT {
+        return [w::DENIED, 0, 0, 0, 0];
+    }
+    let Some((_, _, device)) = held_device(pd, slot, 0, 0) else {
+        return [w::DENIED, 0, 0, 0, 0];
+    };
+    if (device.bus, device.dev, device.func, device.vendor_id, device.device_id)
+        != (1, 0, 0, 0x10de, 0x24dd) { return [w::DENIED, 0, 0, 0, 0]; }
+    let saved = match *NVIDIA_FLR_ATTEMPT.lock() {
+        Some(a) if a.restored && a.vtd_detached && a.vtd_reattached
+            && !a.fresh_epoch_granted => a,
+        _ => return [w::DENIED, 0, 0, 0, 0],
+    };
+    let read = |f, at| unsafe { crate::hal::pci::pci_config_read(1, 0, f, at) };
+    if read(0, 0) != crate::gpu_flr_policy::X17_GPU_PCI_ID
+        || read(1, 0) != crate::gpu_flr_policy::X17_HDA_PCI_ID
+        || read(0, 4) as u16 & 0x6 != 0x2
+        || read(1, 4) as u16 & 0x4 != 0
+        || read(1, 0x10) & !0xf != saved.sibling_bar0
+        || [read(0, 0x10), read(0, 0x14), read(0, 0x18), read(0, 0x1c), read(0, 0x20)] != saved.bars_raw
+    { return [w::IO, 0, 0, 0, 0]; }
+    let Ok(bar0) = crate::gpu_bar0_boot_adapter::observe_runtime_bar0_after_containment(1, 0, 0)
+    else { return [w::IO, 0, 0, 0, 0]; };
+    if bar0.boot0 != saved.boot0 || bar0.wpr2_hi != 0
+        || bar0.gsp_riscv_cpuctl & (1 << 7) != 0
+        || bar0.flush_low != 0 || bar0.flush_high != 0
+    { return [w::IO, 0, 0, 0, 0]; }
+    let bdf = sex_iommu::Bdf::new(1, 0, 0);
+    let Ok(dma) = crate::iommu::observe_gpu_dma_custody(bdf) else {
+        return [w::IO, 0, 0, 0, 0];
+    };
+    if dma.requester_count != 1 || !dma.pool_intact || dma.loans != 0
+        || dma.stuck_pages != 0 || dma.faults != 0 || dma.page_zero_reads != 0
+        || dma.overflows != 0 || dma.pending_fault
+    { return [w::IO, 0, 0, 0, 0]; }
+    let mut attempt = NVIDIA_FLR_ATTEMPT.lock();
+    let Some(ref mut a) = *attempt else { return [w::DENIED, 0, 0, 0, 0]; };
+    if a.fresh_epoch_granted || !a.vtd_reattached { return [w::DENIED, 0, 0, 0, 0]; }
+    a.fresh_epoch_granted = true;
+    crate::serial_println!(
+        "[nvidia.kernel_fresh_epoch] pd={} epoch=2 did={} boot0={:#010x} flush_low=0 flush_high=0 bus_master=0 pool_reusable=1 same_pd_only=1 elf_swap=0",
+        pd.id, dma.did, bar0.boot0,
+    );
+    [0, 2, u64::from(dma.did), dma.pool_base, dma.pool_bytes]
 }
 
 /// Bind the pure x17 FLR precondition model to kernel-owned, read-only facts.

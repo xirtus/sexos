@@ -280,7 +280,14 @@ pub fn boot(m: &mut impl Mmio, c: &mut impl Clock, cfg: &Config, f: &Firmware, v
     if !chip.gsp_boot_supported() { return Err(Failed { step: Step::Chip, error: Error::UnsupportedChip(boot0) }); }
     r.boot0 = boot0;
     r.chipset = chip.chipset;
-    r.fb_size = (m.read(regs::PFB_VIDMEM_SIZE_MB) as u64) << 20;
+    let fb_mib = m.read(regs::PFB_VIDMEM_SIZE_MB);
+    // A function reset can leave BAR0 partly readable while FB control
+    // registers return a poison value (observed 0xbadf5108 on x17 v140).
+    // Reject it before computing VRAM addresses or running FWSEC-FRTS.
+    if !(1024..=131_072).contains(&fb_mib) {
+        return Err(Failed { step: Step::Chip, error: Error::Gsp("invalid framebuffer size register") });
+    }
+    r.fb_size = (u64::from(fb_mib)) << 20;
     let wpr2_hi = m.read(regs::PFB_WPR2_ADDR_HI);
     if wpr2_hi != 0 {
         match f.booter_unload {

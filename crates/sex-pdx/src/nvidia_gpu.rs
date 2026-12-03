@@ -278,6 +278,8 @@ pub const QUERY_FLR_RESTORE_BARS: u64 = 10;
 /// Restore the original VT-d requester context after a proven detach.
 /// PCI Bus Master and DMA reuse remain disabled.
 pub const QUERY_FLR_VTD_REATTACH: u64 = 11;
+/// Grant one fresh firmware epoch to the same PD after full reset and VT-d proof.
+pub const QUERY_FRESH_EPOCH: u64 = 12;
 pub const MAX_BOOT_FRAMEBUFFERS: usize = 64;
 
 /// What [`bars`] reports.
@@ -379,6 +381,11 @@ pub fn flr_restore_bars(slot: u64) -> Result<[u64; 4], u64> {
 #[cfg(target_arch = "x86_64")]
 pub fn flr_vtd_reattach(slot: u64) -> Result<[u64; 4], u64> {
     query(slot, QUERY_FLR_VTD_REATTACH)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn fresh_epoch(slot: u64) -> Result<[u64; 4], u64> {
+    query(slot, QUERY_FRESH_EPOCH)
 }
 
 fn decode_console(bars: Bars, words: [u64; 4]) -> Result<(u64, Option<ConsoleGeometry>), u64> {

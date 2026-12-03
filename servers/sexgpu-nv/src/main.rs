@@ -523,7 +523,7 @@ pub extern "C" fn _start() -> ! {
         Err(e) => { log!("[nvidia.gsp.failed] step=dma reason={:?} pool={} need={}", e, pool.length, sizes.total()); park() }
     };
     #[cfg(feature = "diagnostic-ga104-flush-page")]
-    let (_flush_dma, flush_readback, runtime_dma) = if chip.chipset == 0x174 {
+    let (mut flush_dma, flush_readback, runtime_dma) = if chip.chipset == 0x174 {
         use sex_gpu_nv::flush_page::{self, PAGE_BYTES};
         let iommu = sex_pdx::dma_lend::info();
         let wpr2 = bar0.read(sex_gpu_nv::regs::PFB_WPR2_ADDR_HI);
@@ -673,7 +673,72 @@ pub extern "C" fn _start() -> ! {
                                                                             log!("[nvidia.copy.kernel_flr] restore={:?} pool=retained reset_verified=0", restored);
                                                                             #[cfg(feature = "diagnostic-copy-kernel-vtd-reattach")]
                                                                             if restored.is_ok() {
-                                                                                log!("[nvidia.copy.kernel_flr] reattach={:?} pool=retained reset_verified=0", n::flr_vtd_reattach(n::SLOT));
+                                                                                let reattached = n::flr_vtd_reattach(n::SLOT);
+                                                                                log!("[nvidia.copy.kernel_flr] reattach={:?} pool=retained reset_verified=0", reattached);
+                                                                                #[cfg(feature = "diagnostic-copy-fresh-gsp-after-flr")]
+                                                                                if reattached.is_ok() {
+                                                                                    let epoch = n::fresh_epoch(n::SLOT);
+                                                                                    log!("[nvidia.copy.kernel_flr] fresh_epoch={:?}", epoch);
+                                                                                    if epoch == Ok([2, 7, bus, n::DMA_BYTES]) {
+                                                                                        if !matches!(sex_pdx::device_command(n::SLOT, c::BUS_MASTER as u64, 0),
+                                                                                            Ok(reply) if reply.after & c::BUS_MASTER != 0)
+                                                                                        {
+                                                                                            log!("[nvidia.fresh_epoch] stopped reason=bus_master_enable");
+                                                                                            park();
+                                                                                        }
+                                                                                        let expected_fb_mib = (report.fb_size >> 20) as u32;
+                                                                                        let expected_workspace = report.vga_workspace_raw.unwrap_or(u32::MAX);
+                                                                                        let wait_start = sex_pdx::get_ticks();
+                                                                                        let mut ready = false;
+                                                                                        for checkpoint in [0, 100, 1000, 5000] {
+                                                                                            for _ in 0..1024 {
+                                                                                                if sex_pdx::get_ticks().saturating_sub(wait_start) >= checkpoint { break; }
+                                                                                                let _ = sex_pdx::sys_wait_self_ticks(64);
+                                                                                            }
+                                                                                            if sex_pdx::get_ticks().saturating_sub(wait_start) < checkpoint { break; }
+                                                                                            let fb = bar0.read(sex_gpu_nv::regs::PFB_VIDMEM_SIZE_MB);
+                                                                                            let workspace = bar0.read(sex_gpu_nv::regs::PDISP_VGA_WORKSPACE_BASE);
+                                                                                            log!("[nvidia.fresh_epoch.fb_wait] ms={} fb_mib={:#010x} expected={} workspace={:#010x} expected_workspace={:#010x}",
+                                                                                                sex_pdx::get_ticks().saturating_sub(wait_start), fb, expected_fb_mib, workspace, expected_workspace);
+                                                                                            if fb == expected_fb_mib && workspace == expected_workspace {
+                                                                                                ready = true;
+                                                                                                break;
+                                                                                            }
+                                                                                        }
+                                                                                        if !ready {
+                                                                                            log!("[nvidia.fresh_epoch] stopped reason=fb_control_not_ready");
+                                                                                            let _ = sex_pdx::device_command(n::SLOT, 0, c::BUS_MASTER as u64);
+                                                                                            park();
+                                                                                        }
+                                                                                        let Some(page) = flush_dma.as_mut() else {
+                                                                                            log!("[nvidia.fresh_epoch] stopped reason=missing_flush_page");
+                                                                                            park();
+                                                                                        };
+                                                                                        if let Err(regs) = sex_gpu_nv::flush_page::verify_reset(&mut bar0) {
+                                                                                            log!("[nvidia.fresh_epoch] stopped reason=stale_flush regs={:?}", regs);
+                                                                                            park();
+                                                                                        }
+                                                                                        let (fresh_word, before, after) = match sex_gpu_nv::flush_page::publish(&mut bar0, page) {
+                                                                                            Ok(v) => v,
+                                                                                            Err(e) => { log!("[nvidia.fresh_epoch] stopped reason=flush_publish error={:?}", e); park() }
+                                                                                        };
+                                                                                        log!("[nvidia.fresh_epoch] flush before={:?} after={:?} word={:#x}", before, after, fresh_word);
+                                                                                        let mut fresh_log = BootLog::new(sex_pdx::get_ticks());
+                                                                                        fresh_log.flush_page = Some((Bar0 { base: bar0.base, length: bar0.length }, fresh_word));
+                                                                                        let fresh = match boot::boot(&mut bar0, &mut Tsc, &cfg, &f, vbios, &mut mem, &mut fresh_log) {
+                                                                                            Ok(r) if !r.boot_fault_seen && !r.unloaded_wpr2 && r.init_done => r,
+                                                                                            result => {
+                                                                                                log!("[nvidia.fresh_epoch] stopped reason=boot result={:?}", result);
+                                                                                                let _ = sex_pdx::device_command(n::SLOT, 0, c::BUS_MASTER as u64);
+                                                                                                park()
+                                                                                            }
+                                                                                        };
+                                                                                        let ready = rm_bringup(&mut bar0, &mut Tsc, &mut mem, &fresh, chip, framebuffer_disjoint.ok());
+                                                                                        log!("[nvidia.fresh_epoch] gsp_ready=1 rm_ready={} chipset={:#x} epoch=2 pool=retained",
+                                                                                            ready.is_some() as u8, fresh.chipset);
+                                                                                        park();
+                                                                                    }
+                                                                                }
                                                                             }
                                                                         }
                                                                     } else {
