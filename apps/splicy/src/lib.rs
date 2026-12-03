@@ -18,6 +18,7 @@ pub mod color_grade;
 pub mod compositor;
 pub mod media;
 pub mod proxy;
+pub mod render_dag;
 pub mod subtitles;
 pub mod view;
 pub mod vu;
@@ -30,6 +31,11 @@ pub use proxy::{
     align_macroblock_16, compute_proxy_dimensions, estimate_bitrate_bps, estimate_storage_bytes,
     ConformMode, ConformedFrame, FrameRate, FrameRateConformer, MediaSource, ProxyClipPlan,
     ProxyCodec, ProxyPlanner, ProxyScale, ProxyStatus, RenderPurpose, MACROBLOCK_ALIGN,
+};
+pub use render_dag::{
+    hash_effect_stack, hash_frame_key, schedule_horizontal_tiles, FrameDescriptor,
+    FrameDisposition, FrameKey, RenderCacheConfig, RenderFrameCache, RenderPlan, RenderedFrame,
+    TileJob,
 };
 pub use waveform::{
     PeakBucket, PeakMipLevel, WaveformCacheConfig, WaveformMipmap, WaveformPeakCache,

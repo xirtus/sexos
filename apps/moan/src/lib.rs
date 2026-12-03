@@ -3,6 +3,7 @@
 #![no_std]
 extern crate alloc;
 pub mod ariel_ui;
+pub mod audio_graph;
 pub mod europarack_ui;
 pub mod lv2_catalog;
 pub mod meter_history;
