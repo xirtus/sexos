@@ -5,7 +5,8 @@
 //! receipt is not proof that GR was scheduled or executed.
 
 use sex_gpu_nv::{boot::{self, Report}, chip::{self, Chip},
-    fifo::GrRoute, graphics_probe::AMPERE_B, rm::{self, Session, StaticInfo}, Error, Mmio};
+    fifo::GrRoute, gr_context, graphics_probe::AMPERE_B,
+    rm::{self, Session, StaticInfo}, Error, Mmio};
 use sex_pdx::{device, dma_lend, nvidia_gpu as n, serial_record as log};
 
 use super::{Bar0, Tsc};
@@ -63,10 +64,20 @@ pub(super) fn preflight(
     log!("[nvidia.gr.preflight] phase=route index={} descriptor={:#x} runlist={} base={:#x} channels={} chram={:#x} pbdma={:?}",
         route.index, route.descriptor, route.runlist, route.runlist_base,
         geometry.channels, geometry.channel_ram, geometry.pbdma);
+    let contexts = gr_context::parse(session.gr_context_info(bar0, &mut Tsc,
+        info.internal_client, info.internal_subdevice)?, route.index as u8)?;
+    log!("[nvidia.gr.preflight] phase=context_info engine={} entries={} total_bytes={}",
+        contexts.engine, contexts.buffers.len(), contexts.total_bytes);
+    for buffer in contexts.buffers {
+        log!("[nvidia.gr.ctx] source={} id={} bytes={} page={} align={} global={} init={} ro={}",
+            buffer.source_engine_id, buffer.promote_id, buffer.bytes,
+            buffer.page_shift, buffer.align_shift, buffer.global as u8,
+            buffer.initialize as u8, buffer.read_only as u8);
+    }
     // The route is a live capability, not permission to reuse Linux's v7r3
     // CHID or to assume a GR object is bound. A publish-capable diagnostic
     // still needs private DMA/USERD/VAS, a new channel, and a fence owner.
-    log!("[nvidia.gr.preflight] phase=capability object=unallocated fence=unmapped");
+    log!("[nvidia.gr.preflight] phase=capability context=unpromoted object=unallocated fence=unmapped");
     let events = session.poll_events(bar0, &mut Tsc, 16)?;
     if events == 16 || session.first_fault().is_some() {
         return Err(Error::Gsp("GR preflight found a GSP fault or saturated event drain"));
