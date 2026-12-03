@@ -18,6 +18,7 @@ pub mod color_grade;
 pub mod compositor;
 pub mod media;
 pub mod proxy;
+pub mod subtitles;
 pub mod view;
 pub mod vu;
 pub mod waveform;
@@ -37,6 +38,10 @@ pub use waveform::{
 pub use compositor::{
     composite_cpu, fit_anamorphic_rect, sample_ken_burns_q16, BlendMode, CompositeOutput,
     LayerInput, LayerTransform, QualityMode,
+};
+pub use subtitles::{
+    format_srt_timecode, format_vtt_timecode, parse_timecode, QaIssue, QaIssueKind, SubtitleCue,
+    SubtitleError, SubtitleTrack, DEFAULT_MAX_CPS,
 };
 pub use view::LayoutMode;
 pub use vu::{TrackMeter, VuStrip, VU_STRIP_H};
