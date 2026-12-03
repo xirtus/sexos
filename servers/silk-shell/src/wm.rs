@@ -172,6 +172,12 @@ pub enum WmAction {
     CycleWindowTint,
     /// Super+Shift+T: quickly switch between Light and Dark desktop modes.
     ToggleThemeMode,
+    /// Super+Shift+Return: promote focused window to master (or toggle master with top of stack).
+    SwapMaster,
+    /// Super+Ctrl+Up/Down/J/K: snap focused window to half of the work area.
+    SnapHalf(Dir),
+    /// Super+Shift+O: toggle Omarchy smart gaps (zero outer gap on single window).
+    ToggleSmartGaps,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -198,6 +204,8 @@ pub fn binding(key: u8, m: Mods) -> Option<WmAction> {
         return match key {
             code::RIGHT | code::L => Some(WmAction::NextWorkspace),
             code::LEFT | code::H => Some(WmAction::PrevWorkspace),
+            code::UP | code::UP_USB | code::K => Some(WmAction::SnapHalf(Dir::Up)),
+            code::DOWN | code::DOWN_USB | code::J => Some(WmAction::SnapHalf(Dir::Down)),
             code::SPACE => Some(WmAction::KeyboardLayout),
             code::W => Some(WmAction::CloseWindow),
             _ => None,
@@ -216,7 +224,8 @@ pub fn binding(key: u8, m: Mods) -> Option<WmAction> {
     Some(match (key, m.shift) {
         (code::TAB, false) => WmAction::NextWorkspace,
         (code::TAB, true) => WmAction::PrevWorkspace,
-        (code::ENTER, _) => WmAction::Terminal,
+        (code::ENTER, false) => WmAction::Terminal,
+        (code::ENTER, true) => WmAction::SwapMaster,
         (code::D, false) => WmAction::Launcher,
         (code::D, true) => WmAction::CommandPalette,
         (code::Q, _) => WmAction::Close,
@@ -245,6 +254,7 @@ pub fn binding(key: u8, m: Mods) -> Option<WmAction> {
         (code::T, false) => WmAction::ToggleDwindle,
         (code::T, true) => WmAction::ToggleThemeMode,
         (code::C, true) => WmAction::CycleWindowTint,
+        (0x18, true) => WmAction::ToggleSmartGaps, // O
         _ => return None,
     })
 }

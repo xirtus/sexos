@@ -188,6 +188,9 @@ pub(crate) enum Command {
     ChargeStandard = 20,
     ChargeAdaptive = 21,
     ChargeLimit = 22,
+    LockSession = 23,
+    ToggleTheme = 24,
+    OpenGraft = 25,
 }
 
 /// Static display info for each command in the palette.
@@ -197,7 +200,7 @@ pub(crate) struct CommandDef {
 }
 
 /// Daily-driver commands available in the command palette.
-pub(crate) const COMMAND_LIST: [CommandDef; 23] = [
+pub(crate) const COMMAND_LIST: [CommandDef; 26] = [
     CommandDef { command: Command::FocusSpindle, name: "Open Spindle" },
     CommandDef { command: Command::FocusQuil, name: "Open Quil" },
     CommandDef { command: Command::FocusLinen, name: "Open Linen" },
@@ -221,6 +224,9 @@ pub(crate) const COMMAND_LIST: [CommandDef; 23] = [
     CommandDef { command: Command::ChargeStandard, name: "Battery Full Charge" },
     CommandDef { command: Command::ChargeAdaptive, name: "Battery Adaptive Charge" },
     CommandDef { command: Command::ChargeLimit, name: "Battery Stop at 80%" },
+    CommandDef { command: Command::LockSession, name: "Lock" },
+    CommandDef { command: Command::ToggleTheme, name: "Theme" },
+    CommandDef { command: Command::OpenGraft, name: "Graft" },
 ];
 
 /// Whether the command palette overlay is currently open.
@@ -229,6 +235,8 @@ pub(crate) static mut COMMAND_PALETTE_OPEN: bool = false;
 pub(crate) static mut COMMAND_PALETTE_SELECTED: u8 = 0;
 /// What the user has typed into the open launcher; empty shows every row.
 pub(crate) static mut PALETTE_QUERY: launcher_search::Query = launcher_search::Query::new();
+/// Recency tracker for MRU-boosted fuzzy command ranking.
+pub(crate) static mut PALETTE_MRU: palette_engine::MruTracker<64> = palette_engine::MruTracker::new();
 /// Words a launcher row is also found by, so "terminal" finds Spindle.
 pub(crate) fn command_words(cmd: Command) -> &'static str {
     match cmd {
@@ -255,16 +263,24 @@ pub(crate) fn command_words(cmd: Command) -> &'static str {
         Command::ChargeStandard => "battery charging charge mode standard full 100",
         Command::ChargeAdaptive => "battery charging charge mode adaptive health",
         Command::ChargeLimit => "battery charging charge limit threshold health 80",
+        Command::LockSession => "lock screen session security sleep",
+        Command::ToggleTheme => "theme dark light mode appearance candy",
+        Command::OpenGraft => "graft patchwork package software store prune",
     }
 }
-/// COMMAND_LIST indexes that match the query, best first.
+/// COMMAND_LIST indexes that match the query, best first (fuzzy + word-boundary + prefix + MRU).
 pub(crate) unsafe fn palette_order() -> ([usize; COMMAND_LIST.len()], usize) {
     let mut rows = [("", ""); COMMAND_LIST.len()];
     for (row, item) in rows.iter_mut().zip(COMMAND_LIST.iter()) {
         *row = (launcher_row_title(item.command, item.name), command_words(item.command));
     }
     let mut order = [0usize; COMMAND_LIST.len()];
-    let n = launcher_search::rank(PALETTE_QUERY.as_str(), &rows, &mut order);
+    let n = palette_engine::rank_items(
+        PALETTE_QUERY.as_str(),
+        &rows,
+        &*core::ptr::addr_of!(PALETTE_MRU),
+        &mut order,
+    );
     (order, n)
 }
 /// Type-to-search keys while the launcher is open: letters, digits, space and
@@ -277,6 +293,11 @@ pub(crate) unsafe fn palette_search_intercept(scancode: u8) -> bool {
     // Voyeur's rows show once a search begins: Enter runs a command row through
     // the launcher's own path below and carries out any other result itself.
     if scancode==0x1C && !PALETTE_QUERY.is_empty() && !APP_MODIFIERS.key(scancode).control {
+        if let Some(calc) = palette_engine::eval_palette_query(PALETTE_QUERY.as_str()) {
+            sex_pdx::serial_record!("[shell.palette.calc] query={} result={}", PALETTE_QUERY.as_str(), calc.as_str());
+            toggle_command_palette();
+            return true;
+        }
         match voyeur::enter() {voyeur::Enter::Command(i)=>COMMAND_PALETTE_SELECTED=i,voyeur::Enter::Done=>{toggle_command_palette();return true;},voyeur::Enter::NotShowing=>{}}
     }
     if scancode==0x1C && !PALETTE_QUERY.is_empty() && palette_order().1==0 {return true;}

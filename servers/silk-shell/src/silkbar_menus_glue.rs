@@ -219,7 +219,7 @@ pub unsafe fn handle_top_bar_click(px: i32, py: i32) -> bool {
     true
 }
 
-unsafe fn launch_named_program(name: &str, network: bool) -> bool {
+pub(crate) unsafe fn launch_named_program(name: &str, network: bool) -> bool {
     let Some(packed) = sex_pdx::program_store::pack_name(name.as_bytes()) else {
         return false;
     };
