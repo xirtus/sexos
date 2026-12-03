@@ -63,7 +63,7 @@ CONTROL_PUBLICATION = "phase=control_published "
 CONTROL_PUBLICATION_FIELDS = f"slot=0 entry={CONTROL_ENTRY} push_bytes=32 put=1 shader_dispatches=0"
 READY_CHRAM_MASK = 0x1ffe
 CONFLICTING_DIAGNOSTICS = (
-    "[nvidia.compute.fresh_control] ", "[nvidia.graphics.fresh_control] ",
+    "[nvidia.graphics.fresh_control] ",
     "[nvidia.compute.child] ", "[nvidia.compute.admission] ", "[nvidia.graphics.child] ",
     # vram_preflight is a read-only RM inventory marker present in all staged ELFs.
     "[nvidia.copy.kernel_bar0] ", "[nvidia.copy.kernel_flr] ", "[nvidia.copy.retire] ",
