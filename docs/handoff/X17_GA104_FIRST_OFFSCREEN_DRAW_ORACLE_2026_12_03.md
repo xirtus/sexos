@@ -64,6 +64,12 @@ that same layout. The four 16-byte pixel rows begin at byte offsets 0, 128,
 256, and 384 within the target page. The verifier compares every pixel with
 the selected nonzero endpoint color and produces the packed 64-byte result.
 
+The exact fenced comparison accepts an initially zero or distinct sentinel
+fence, requires the nonzero completion token, and rejects changes to any
+zero-staged row padding or page-tail byte. The pixel-only packing helper
+remains separate. A physical target page readback and its initial state are
+still required before this offline comparison can support a hardware claim.
+
 The C797 header defines the register fields. Mesa's linear attachment path
 establishes the pitch units and alignment, its NIL table establishes the
 color format, and its clear MME emits the decoded `CLEAR_SURFACE` payload.

@@ -23,6 +23,13 @@ the source does not provide a known-output GA104 SASS image or its code header
 and register/shared-memory metadata. Publishing its draft would guess at a
 critical execution prerequisite.
 
+The offline draft now models NVK 25.0.3's 32 KiB-aligned scratch stride per
+TPC and requires backing for `stride × TPC count`; it emits NVK's separate
+`MAX_SM_COUNT=0xff` method value. The generic QMD builder also checks that
+the complete 16-byte-rounded CB0 fetch stays within its 49-bit address
+space. These are source/host corrections only. The one-page scratch carve
+cannot back the nonzero-scratch draft, and no shader or dispatch is enabled.
+
 ## Missing-field map for one 1×1×1 dispatch
 
 1. **Executable and metadata:** exact program bytes and code header produced
