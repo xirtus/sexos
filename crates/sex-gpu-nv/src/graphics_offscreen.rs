@@ -16,7 +16,7 @@ use crate::{
     rm::{self, GrScheduleReceipt, Session},
     Clock, Dma, Error, Mmio,
 };
-use core::ops::Range;
+use core::{ops::Range, sync::atomic::{fence, Ordering}};
 
 const PAGE: u64 = 4096;
 pub const PIXELS: usize = 4 * 4;
@@ -211,6 +211,9 @@ impl<'a> OffscreenFence<'a> {
         if !private_dma_pages(push.bus, push.len(), fence.bus, fence.len()) {
             return Err(Error::Gsp("offscreen push/fence DMA not private pages"));
         }
+        if fence.cpu.as_ptr().align_offset(core::mem::align_of::<u32>()) != 0 {
+            return Err(Error::Gsp("offscreen fence CPU word is unaligned"));
+        }
         valid_page_va(push_va)?;
         valid_page_va(fence_va)?;
         let target_va = target.gpu_va();
@@ -257,7 +260,9 @@ impl<'a> OffscreenFence<'a> {
         self.fence.bus
     }
     pub fn fence_word(&self) -> u32 {
-        u32::from_le_bytes(self.fence.cpu[..4].try_into().unwrap())
+        let value = unsafe { core::ptr::read_volatile(self.fence.cpu.as_ptr().cast::<u32>()) };
+        fence(Ordering::Acquire);
+        u32::from_le(value)
     }
 }
 
@@ -268,8 +273,8 @@ fn private_dma_pages(push: u64, push_len: usize, fence: u64, fence_len: usize) -
         && fence % PAGE == 0
         && push_len == PAGE as usize
         && fence_len == PAGE as usize
-        && push.checked_add(PAGE).is_some()
-        && fence.checked_add(PAGE).is_some()
+        && push.checked_add(PAGE).is_some_and(|end| end <= 1 << 47)
+        && fence.checked_add(PAGE).is_some_and(|end| end <= 1 << 47)
         && !(push < fence + PAGE && fence < push + PAGE)
 }
 
