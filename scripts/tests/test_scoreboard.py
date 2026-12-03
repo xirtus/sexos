@@ -292,5 +292,76 @@ class LinuxHarnessContractTests(unittest.TestCase):
             self.assertIn(marker, bench_c)
 
 
+class DesktopUIScoreboardV2Tests(unittest.TestCase):
+    def test_seeded_wave1_desktop_metrics_and_markdown(self):
+        doc = sb.build_scoreboard()
+        self.assertEqual(doc["metadata"]["schema_version"], 2)
+        desktop = doc["desktop_metrics"]
+        self.assertEqual(len(desktop), len(sb.DESKTOP_METRICS))
+        self.assertAlmostEqual(desktop["sexdisplay_alpha_over_1080p_ms"]["value"], 0.51)
+        self.assertAlmostEqual(desktop["sexdisplay_glass_blur_1080p_ms"]["value"], 4.29)
+        self.assertAlmostEqual(desktop["sex_vt_full_frame_160x48_ms"]["value"], 1.52)
+        self.assertAlmostEqual(desktop["vellum_pdf_1080p_render_ms"]["value"], 20.0)
+        self.assertAlmostEqual(desktop["swar_elf_scan_mb_s"]["value"], 6253.2)
+        for spec in sb.DESKTOP_METRICS:
+            self.assertEqual(desktop[spec.id]["budget_status"], "PASS")
+
+        md = sb.render_markdown(doc)
+        self.assertIn("Desktop UI & Interactive Responsiveness Metrics (Wave 1/2)", md)
+        self.assertIn("5/5` within Wave 2 budget", md)
+        self.assertIn("0.51", md)
+        self.assertIn("4.29", md)
+        self.assertIn("1.52", md)
+        self.assertIn("6,253.2", md)
+
+    def test_desktop_budget_and_regression_detection(self):
+        alpha = sb.DESKTOP_METRIC_BY_ID["sexdisplay_alpha_over_1080p_ms"]
+        swar = sb.DESKTOP_METRIC_BY_ID["swar_elf_scan_mb_s"]
+        self.assertEqual(sb.evaluate_desktop_budget(alpha, 3.9), "PASS")
+        self.assertEqual(sb.evaluate_desktop_budget(alpha, 4.5), "OVER_BUDGET")
+        self.assertEqual(sb.evaluate_desktop_budget(swar, 2500.0), "PASS")
+        self.assertEqual(sb.evaluate_desktop_budget(swar, 1500.0), "OVER_BUDGET")
+
+        base = sb.build_scoreboard()["desktop_metrics"]
+        cur = sb.build_scoreboard(desktop_overrides={
+            "sex_vt_full_frame_160x48_ms": 2.00,   # +31.6% slower -> REGRESSION
+            "swar_elf_scan_mb_s": 5000.0,          # -20.0% slower -> REGRESSION
+            "sexdisplay_alpha_over_1080p_ms": 0.40,  # -21.6% faster -> IMPROVED
+        })["desktop_metrics"]
+
+        passed, findings = sb.detect_desktop_regressions(cur, base, threshold_pct=10.0)
+        self.assertFalse(passed)
+        by_id = {f["metric"]: f for f in findings}
+        self.assertEqual(by_id["sex_vt_full_frame_160x48_ms"]["status"], "REGRESSION")
+        self.assertEqual(by_id["swar_elf_scan_mb_s"]["status"], "REGRESSION")
+        self.assertEqual(by_id["sexdisplay_alpha_over_1080p_ms"]["status"], "IMPROVED")
+        self.assertEqual(by_id["vellum_pdf_1080p_render_ms"]["status"], "OK")
+
+    def test_cli_desktop_json_override_and_regression_gate(self):
+        with tempfile.TemporaryDirectory(prefix="sexos-sb-v2-") as tmp:
+            root = Path(tmp)
+            base_json = root / "base.json"
+            cur_json = root / "cur.json"
+            override_json = root / "desktop.json"
+            md_out = root / "SCOREBOARD.md"
+
+            rc0 = sb.main(["--seed-baseline", "--json-out", str(base_json)])
+            self.assertEqual(rc0, 0)
+
+            override_json.write_text(json.dumps({
+                "sexdisplay_glass_blur_1080p_ms": 9.5,  # > 8.0 ms budget and > +10% regression
+            }))
+            rc1 = sb.main([
+                "--desktop-json", str(override_json),
+                "--json-out", str(cur_json),
+                "--markdown-out", str(md_out),
+                "--compare-baseline", str(base_json),
+                "--threshold-pct", "10",
+                "--fail-on-regression",
+            ])
+            self.assertEqual(rc1, 1)
+            self.assertIn("**OVER BUDGET**", md_out.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -112,6 +112,102 @@ CLIMAX_SUBSYSTEMS_BASELINE: List[Dict[str, Any]] = [
 ]
 
 
+@dataclass(frozen=True)
+class DesktopMetricSpec:
+    id: str
+    component: str
+    label: str
+    unit: str
+    direction: str  # "lower" or "higher"
+    budget: float
+    regression_threshold_pct: float = 10.0
+
+
+DESKTOP_METRICS: Tuple[DesktopMetricSpec, ...] = (
+    DesktopMetricSpec(
+        "sexdisplay_alpha_over_1080p_ms",
+        "sexdisplay",
+        "1080p SIMD alpha-over frame time",
+        "ms",
+        "lower",
+        budget=4.0,
+    ),
+    DesktopMetricSpec(
+        "sexdisplay_glass_blur_1080p_ms",
+        "sexdisplay",
+        "1080p SIMD glass-blur frame time",
+        "ms",
+        "lower",
+        budget=8.0,
+    ),
+    DesktopMetricSpec(
+        "sex_vt_full_frame_160x48_ms",
+        "sex-vt",
+        "sex-vt 160x48 full-frame render",
+        "ms",
+        "lower",
+        budget=8.0,
+    ),
+    DesktopMetricSpec(
+        "vellum_pdf_1080p_render_ms",
+        "vellum (apps/pdf)",
+        "Vellum 1080p PDF page render",
+        "ms",
+        "lower",
+        budget=50.0,
+    ),
+    DesktopMetricSpec(
+        "swar_elf_scan_mb_s",
+        "sex-pdx",
+        "SWAR ELF opcode scan throughput",
+        "MB/s",
+        "higher",
+        budget=2000.0,
+    ),
+)
+
+DESKTOP_METRIC_BY_ID: Dict[str, DesktopMetricSpec] = {m.id: m for m in DESKTOP_METRICS}
+
+# Verified Wave 1 host release microbenchmark measurements (Apple Silicon M5, rustc -O).
+VERIFIED_WAVE1_DESKTOP_METRICS: Dict[str, Dict[str, Any]] = {
+    "sexdisplay_alpha_over_1080p_ms": {
+        "value": 0.51,
+        "baseline_scalar": 1.32,
+        "speedup": "2.56x vs scalar",
+        "source": "docs/handoff/ledger/2026-12-02-l3-sexdisplay-simd.md",
+        "note": "1920x1080 src_over_premul (10.28 ms / 20 frames; scalar 26.34 ms)",
+    },
+    "sexdisplay_glass_blur_1080p_ms": {
+        "value": 4.29,
+        "baseline_scalar": 8.02,
+        "speedup": "1.87x vs scalar",
+        "source": "docs/handoff/ledger/2026-12-02-l3-sexdisplay-simd.md",
+        "note": "2-pass 1080p H+V box_line r=12 (9.92 ms / 5,000 x 1920px lines; scalar 18.56 ms)",
+    },
+    "sex_vt_full_frame_160x48_ms": {
+        "value": 1.52,
+        "baseline_scalar": None,
+        "speedup": "1.70 ms w/ ligatures",
+        "source": "docs/handoff/ledger/2026-12-02-l6-toolkit-spindle.md",
+        "note": "160x48 zero-alloc Painter::draw release bench (gate < 8 ms)",
+    },
+    "vellum_pdf_1080p_render_ms": {
+        "value": 20.0,
+        "baseline_scalar": None,
+        "speedup": "< 50 ms budget",
+        "source": "docs/handoff/ledger/2026-12-02-l8-office-ai-suite.md",
+        "note": "1920x2484 warm-cache render; full 24-test release suite completes in ~20 ms",
+    },
+    "swar_elf_scan_mb_s": {
+        "value": 6253.2,
+        "baseline_scalar": 982.3,
+        "speedup": "6.37x vs byte scan",
+        "source": "docs/handoff/ledger/2026-12-02-l1-kernel-pass2.md",
+        "note": "16 MiB executable image in 2,683 us (byte-by-byte 17,080 us)",
+    },
+}
+
+
 def parse_bench_serial(text: str) -> Dict[str, Any]:
     """Parse `[bench]` and `[bench.metric]` lines from SexOS or Linux serial logs."""
     out: Dict[str, Any] = {}
@@ -329,25 +425,94 @@ def detect_regressions(
     return passed, findings
 
 
+def evaluate_desktop_budget(spec: DesktopMetricSpec, value: Optional[float]) -> str:
+    """Evaluate a desktop UI / responsiveness metric against its target budget."""
+    if value is None:
+        return "PENDING"
+    if spec.direction == "lower":
+        return "PASS" if float(value) <= spec.budget else "OVER_BUDGET"
+    return "PASS" if float(value) >= spec.budget else "OVER_BUDGET"
+
+
+def detect_desktop_regressions(
+    current_desktop: Mapping[str, Mapping[str, Any]],
+    baseline_desktop: Mapping[str, Mapping[str, Any]],
+    threshold_pct: float = 10.0,
+) -> Tuple[bool, List[Dict[str, Any]]]:
+    """Compare current desktop UI metrics against a baseline and flag regressions."""
+    passed = True
+    findings: List[Dict[str, Any]] = []
+    for spec in DESKTOP_METRICS:
+        cur_entry = current_desktop.get(spec.id, {})
+        base_entry = baseline_desktop.get(spec.id, {})
+        cur_val = cur_entry.get("value") if isinstance(cur_entry, Mapping) else cur_entry
+        base_val = base_entry.get("value") if isinstance(base_entry, Mapping) else base_entry
+
+        if cur_val is None or base_val is None or base_val == 0:
+            findings.append({
+                "metric": spec.id,
+                "label": spec.label,
+                "baseline": base_val,
+                "current": cur_val,
+                "delta_pct": None,
+                "direction": spec.direction,
+                "status": "PENDING",
+            })
+            continue
+
+        cur_f = float(cur_val)
+        base_f = float(base_val)
+        if spec.direction == "lower":
+            degradation_pct = ((cur_f - base_f) / base_f) * 100.0
+        else:
+            degradation_pct = ((base_f - cur_f) / base_f) * 100.0
+
+        limit = threshold_pct if threshold_pct is not None else spec.regression_threshold_pct
+        if degradation_pct > limit:
+            status = "REGRESSION"
+            passed = False
+        elif degradation_pct < -limit:
+            status = "IMPROVED"
+        else:
+            status = "OK"
+
+        findings.append({
+            "metric": spec.id,
+            "label": spec.label,
+            "baseline": base_val,
+            "current": cur_val,
+            "delta_pct": round(degradation_pct, 2),
+            "direction": spec.direction,
+            "status": status,
+        })
+    return passed, findings
+
+
 def build_scoreboard(
     sexos_kvm: Optional[Mapping[str, Mapping[str, Any]]] = None,
     linux_kvm: Optional[Mapping[str, Mapping[str, Any]]] = None,
     climax_kvm: Optional[Mapping[str, float]] = None,
     metadata: Optional[Mapping[str, Any]] = None,
+    desktop_overrides: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Assemble the canonical structured JSON scoreboard."""
+    """Assemble the canonical structured JSON scoreboard (v2)."""
     sexos_kvm = sexos_kvm or {}
     linux_kvm = linux_kvm or {}
     climax_kvm = climax_kvm or {}
+    desktop_overrides = desktop_overrides or {}
 
     meta = {
-        "schema_version": 1,
+        "schema_version": 2,
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "kvm_cpu": "host",
         "aggregation": "median-of-3",
         "baseline_sources": [
             "docs/PERFORMANCE_REPORT_2026_11_14.md",
             "docs/CLIMAX_VS_LINUX_2026_11_14.md",
+            "docs/handoff/ledger/2026-12-02-l1-kernel-pass2.md",
+            "docs/handoff/ledger/2026-12-02-l3-sexdisplay-simd.md",
+            "docs/handoff/ledger/2026-12-02-l6-toolkit-spindle.md",
+            "docs/handoff/ledger/2026-12-02-l8-office-ai-suite.md",
         ],
     }
     if metadata:
@@ -383,9 +548,43 @@ def build_scoreboard(
             },
         }
 
+    desktop_out: Dict[str, Dict[str, Any]] = {}
+    for dspec in DESKTOP_METRICS:
+        seed = VERIFIED_WAVE1_DESKTOP_METRICS.get(dspec.id, {})
+        override = desktop_overrides.get(dspec.id)
+        if isinstance(override, Mapping):
+            val = override.get("value", seed.get("value"))
+            note = override.get("note", seed.get("note", ""))
+            speedup = override.get("speedup", seed.get("speedup", "—"))
+            source = override.get("source", seed.get("source", ""))
+        elif isinstance(override, (int, float)):
+            val = float(override)
+            note = seed.get("note", "")
+            speedup = seed.get("speedup", "—")
+            source = seed.get("source", "")
+        else:
+            val = seed.get("value")
+            note = seed.get("note", "")
+            speedup = seed.get("speedup", "—")
+            source = seed.get("source", "")
+
+        desktop_out[dspec.id] = {
+            "component": dspec.component,
+            "label": dspec.label,
+            "unit": dspec.unit,
+            "direction": dspec.direction,
+            "value": val,
+            "budget": dspec.budget,
+            "budget_status": evaluate_desktop_budget(dspec, val),
+            "speedup": speedup,
+            "source": source,
+            "note": note,
+        }
+
     return {
         "metadata": meta,
         "metrics": metrics_out,
+        "desktop_metrics": desktop_out,
         "climax_subsystems": CLIMAX_SUBSYSTEMS_BASELINE,
     }
 
@@ -419,26 +618,48 @@ def _fmt_tcg_baseline(spec: MetricSpec, base: Mapping[str, Any]) -> str:
     return f"{s:,.1f} {spec.unit}"
 
 
+def _fmt_desktop_val(val: Optional[float], unit: str) -> str:
+    if val is None:
+        return "—"
+    if unit == "MB/s":
+        return f"**{val:,.1f}** {unit}"
+    return f"**{val:,.2f}** {unit}"
+
+
+def _fmt_desktop_budget(spec: DesktopMetricSpec) -> str:
+    op = "<=" if spec.direction == "lower" else ">="
+    if spec.unit == "MB/s":
+        return f"{op} {spec.budget:,.0f} {spec.unit}"
+    return f"{op} {spec.budget:.1f} {spec.unit}"
+
+
 def render_markdown(scoreboard: Mapping[str, Any]) -> str:
-    """Render the standing SexOS-vs-Linux KVM Scoreboard as GitHub-Flavored Markdown."""
+    """Render the standing SexOS-vs-Linux KVM Scoreboard (v2) as GitHub-Flavored Markdown."""
     meta = scoreboard.get("metadata", {})
     metrics = scoreboard.get("metrics", {})
+    desktop_metrics = scoreboard.get("desktop_metrics", {})
     climax_rows = scoreboard.get("climax_subsystems", CLIMAX_SUBSYSTEMS_BASELINE)
 
     measured_count = sum(1 for m in metrics.values() if m.get("kvm_status") == "measured")
     total_count = len(HEADLINE_METRICS)
+    desktop_pass_count = sum(
+        1 for d in desktop_metrics.values() if d.get("budget_status") == "PASS"
+    )
+    desktop_total = len(DESKTOP_METRICS)
 
     lines: List[str] = [
-        "# SexOS vs Linux — Standing KVM Performance Scoreboard",
+        "# SexOS vs Linux — Standing KVM Performance Scoreboard (v2)",
         "",
         "> **Machine-generated by [`scripts/sexos_vs_linux_scoreboard.py`](../../scripts/sexos_vs_linux_scoreboard.py).**",
-        "> Aggregates **median-of-3** runs on identical QEMU KVM hardware (`-accel kvm -cpu host`, `q35`, NVMe) for both **SexOS** and **Ubuntu Linux**.",
+        "> Aggregates **median-of-3** runs on identical QEMU KVM hardware (`-accel kvm -cpu host`, `q35`, NVMe) for both **SexOS** and **Ubuntu Linux**, plus Wave 1/2 Desktop UI & Interactive Responsiveness budgets.",
         "",
         "## Environment & Methodology",
         "",
         f"- **KVM CPU Model:** `-cpu {meta.get('kvm_cpu', 'host')}` (hardware-accelerated x86_64 KVM CI lane)",
         f"- **Aggregation:** `{meta.get('aggregation', 'median-of-3')}` (`scripts/bench_median.py`)",
         f"- **KVM Coverage:** `{measured_count}/{total_count}` headline rows measured on KVM (`{total_count - measured_count}` {PENDING_MARKER})",
+        f"- **Desktop UI & Interactive Budgets:** `{desktop_pass_count}/{desktop_total}` within Wave 2 budget",
+        "- **Binary Size Budgets:** Tracked via [`scripts/binary_size_budget.py`](../../scripts/binary_size_budget.py) against [`docs/perf/binary_budgets.json`](./binary_budgets.json)",
         "- **Verified TCG Baselines:** [`docs/PERFORMANCE_REPORT_2026_11_14.md`](../PERFORMANCE_REPORT_2026_11_14.md) and [`docs/CLIMAX_VS_LINUX_2026_11_14.md`](../CLIMAX_VS_LINUX_2026_11_14.md) (Apple Silicon TCG; kept in a separate column so TCG numbers are never mixed with KVM `-cpu host` cycles)",
         "",
         "---",
@@ -472,6 +693,30 @@ def render_markdown(scoreboard: Mapping[str, Any]) -> str:
         "- **App launch to first frame:** `jot` cold launch (`1,368.4 ms` total = `1,131.4 ms` ELF fetch/load + `237.0 ms` init-to-frame; range across 15 apps: `1,279.0 ms` `flash` to `4,664.6 ms` `assuit`).",
         "- **Boot to desktop:** Cold boot from QEMU start to `[linen.fast_paint] sid=200 ... reason=remote_ready` (`6,244.9 ms` median of 3).",
         "- **Climax compute/cache ratios:** Geometric mean across identical `#![no_std]` `climax-core` Rust kernels (`-C opt-level=3 -C codegen-units=1`, bit-exact checksums verified).",
+        "",
+        "---",
+        "",
+        "## Desktop UI & Interactive Responsiveness Metrics (Wave 1/2)",
+        "",
+        "| Component | Metric | Unit | Better | Measured (Wave 1/2) | Budget | Status | Speedup / Notes |",
+        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |",
+    ])
+
+    for dspec in DESKTOP_METRICS:
+        drow = desktop_metrics.get(dspec.id, {})
+        val = drow.get("value")
+        better = "Lower" if dspec.direction == "lower" else "Higher"
+        bstatus = drow.get("budget_status", evaluate_desktop_budget(dspec, val))
+        bstatus_md = "**OVER BUDGET**" if bstatus == "OVER_BUDGET" else ("PASS" if bstatus == "PASS" else "*pending*")
+        speedup = drow.get("speedup", "—")
+        note = drow.get("note", "")
+        note_col = f"{speedup} ({note})" if note else speedup
+        lines.append(
+            f"| `{dspec.component}` | {dspec.label} | `{dspec.unit}` | {better} | "
+            f"{_fmt_desktop_val(val, dspec.unit)} | {_fmt_desktop_budget(dspec)} | {bstatus_md} | {note_col} |"
+        )
+
+    lines.extend([
         "",
         "---",
         "",
@@ -568,6 +813,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--seed-baseline", action="store_true", help="Emit scoreboard seeded with verified TCG baselines and pending KVM markers")
     parser.add_argument("--sexos-dir", type=Path, help="Directory of SexOS KVM run outputs (<config>-<n>/bench.json)")
     parser.add_argument("--linux-dir", type=Path, help="Directory of Linux KVM run outputs (<config>-<n>/bench.json)")
+    parser.add_argument("--desktop-json", type=Path, help="Optional JSON overriding desktop UI & interactive responsiveness metrics")
     parser.add_argument("--input-json", type=Path, help="Load an existing scoreboard JSON instead of scanning directories")
     parser.add_argument("--json-out", type=Path, help="Write structured scoreboard JSON to this path")
     parser.add_argument("--markdown-out", type=Path, help="Write Markdown scoreboard to this path (e.g. docs/perf/SCOREBOARD.md)")
@@ -604,7 +850,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     else:
         sexos_data = _ingest_os_dir(args.sexos_dir, "sexos") if args.sexos_dir else {}
         linux_data = _ingest_os_dir(args.linux_dir, "linux") if args.linux_dir else {}
-        scoreboard = build_scoreboard(sexos_kvm=sexos_data, linux_kvm=linux_data)
+        desktop_overrides: Dict[str, Any] = {}
+        if args.sexos_dir and (args.sexos_dir / "desktop-metrics.json").exists():
+            desktop_overrides.update(json.loads((args.sexos_dir / "desktop-metrics.json").read_text()))
+        if args.desktop_json:
+            desktop_overrides.update(json.loads(args.desktop_json.read_text()))
+        scoreboard = build_scoreboard(
+            sexos_kvm=sexos_data,
+            linux_kvm=linux_data,
+            desktop_overrides=desktop_overrides,
+        )
 
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
@@ -621,13 +876,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             base_doc.get("metrics", {}),
             threshold_pct=args.threshold_pct,
         )
-        for f in findings:
+        d_passed, d_findings = detect_desktop_regressions(
+            scoreboard.get("desktop_metrics", {}),
+            base_doc.get("desktop_metrics", {}),
+            threshold_pct=args.threshold_pct,
+        )
+        for f in findings + d_findings:
             if f["status"] != "PENDING":
                 print(
-                    f"[scoreboard.check] {f['status']:10s} {f['metric']:24s} "
+                    f"[scoreboard.check] {f['status']:10s} {f['metric']:32s} "
                     f"baseline={f['baseline']} current={f['current']} delta={f['delta_pct']:+.2f}%"
                 )
-        if args.fail_on_regression and not passed:
+        if args.fail_on_regression and not (passed and d_passed):
             return 1
 
     if not args.json_out and not args.markdown_out and not args.compare_baseline:
