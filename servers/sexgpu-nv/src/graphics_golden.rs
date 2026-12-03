@@ -76,7 +76,11 @@ fn run_once<'a>(
     if runtime_dma.bus % 4096 != 0 || runtime_dma.len() < required {
         return Err(Error::Gsp("insufficient private golden GR table DMA"));
     }
-    let (table_bytes, _unused) = runtime_dma.cpu.split_at_mut(required);
+    let (table_bytes, unused) = runtime_dma.cpu.split_at_mut(required);
+    #[cfg(feature = "diagnostic-compute-gr-child")]
+    let child_dma = Dma::new(unused, runtime_dma.bus + required as u64);
+    #[cfg(not(feature = "diagnostic-compute-gr-child"))]
+    let _ = unused;
     let tables = Dma::new(table_bytes, runtime_dma.bus);
     // SAFETY: fresh mapped extents and the private table image remain pinned
     // in GoldenContext through the final park, including RPC errors. In the
@@ -138,5 +142,9 @@ fn run_once<'a>(
         0xf1f0_0000, 0xf1f0_0001) }?;
     if golden.lease().is_none() { return Err(Error::Gsp("golden GR lease not ready")); }
     log!("{} phase=c797 initialized=1 free={:?} submission=none", LABEL, free);
+    #[cfg(feature = "diagnostic-compute-gr-child")]
+    super::compute_child::probe(session, bar0, report, chip, info, golden,
+        requirements, child_dma);
+    #[cfg(not(feature = "diagnostic-compute-gr-child"))]
     Ok(())
 }
