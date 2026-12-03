@@ -25,7 +25,7 @@ def rows(prefix, data):
             for i in range(0, len(data), 16)]
 
 
-def serial(version, status=0, pd1_word=0):
+def serial(version, status=0, pd1_word=0, main_size=0x41000):
     # These match the staged source's transport representation and frame layout.
     tables, pd1, pd2, root = 0x2300000, 0x2381000, 0x2382000, 0x2383000
     client, vas = 0xc1d00002, 0x90f10000
@@ -85,17 +85,34 @@ def serial(version, status=0, pd1_word=0):
         packet = bytearray(560)
         struct.pack_into("<5I", packet, 0, 1, 0, 0, client, 0xf1f00000)
         struct.pack_into("<I", packet, 40, 9)
+        mappings, contexts = [], []
+        va, phys = 0x2000000, 0x2400000
         for i, ident in enumerate((0, 4, 2, 3, 5, 6, 9, 10, 11)):
             nonmapped = ident == 10
             init = ident in (0, 2, 9, 10, 11)
-            va, phys = 0x2000000 + i * 4096, 0x2400000 + i * 4096
+            source = (0x00, 0x0D, 0x10, 0x11, 0x13, 0x14, 0x17, 0x18, 0x18)[i]
+            size = main_size if ident == 0 else 4096
+            page_shift = 21 if size >= 1 << 21 else 16 if size >= 1 << 16 else 12
+            page = 1 << page_shift
+            allocation = (size + page - 1) & -page
+            contexts.append(
+                f"[nvidia.gr.ctx] source={source} id={ident} bytes={size} page={page_shift} align={page_shift} "
+                f"global={int(ident not in (0, 2))} init={int(init)} ro={int(ident in (10, 11))}"
+            )
             if not nonmapped:
                 access = "ReadOnly" if ident == 11 else "ReadWrite"
-                lines.insert(lines.index(custody) + 1 + i - int(ident == 11),
-                             f"phase=mapping id={ident} va={va:#x} phys={phys:#x} bytes=0x1000 privileged=1 access={access}")
+                mappings.append(
+                    f"phase=mapping id={ident} va={va:#x} phys={phys:#x} bytes={allocation:#x} privileged=1 access={access}"
+                )
             struct.pack_into("<QQQIHBB", packet, 48 + i * 32,
                              phys if init else 0, 0 if nonmapped else va,
-                             4096 if init else 0, 4 if init else 0, ident, init, nonmapped)
+                             size if init else 0, 4 if init else 0, ident, init, nonmapped)
+            va += allocation
+            phys += allocation
+        zero = lines.index("phase=golden_zero verified=1 pre_vas=1")
+        lines[zero - 1:zero - 1] = contexts
+        after_custody = lines.index(custody) + 1
+        lines[after_custody:after_custody] = mappings
         lines += [
             "phase=promotion_request bytes=560 rows=35 control=0x2080012b",
             *rows("phase=promotion_request_row ", packet),
@@ -109,7 +126,7 @@ def serial(version, status=0, pd1_word=0):
         (receipt.VT_D + "domain=7 drained=0 zero=0 overflow=Some(0)" if line == vtd else
          receipt.PREFLIGHT + "phase=class_list c56f=1 c797=1 count=58" if line == "CLASS" else
          "[nvidia.gsp.ready] chipset=0x174 vram_mib=8192 wpr2_lo=0x1 wpr2_hi=0x2 events=0 ms=1" if line == "GSP" else
-         receipt.FRESH + line) + "\n" for line in lines
+         line if line.startswith("[nvidia.gr.ctx] ") else receipt.FRESH + line) + "\n" for line in lines
     )
 
 
@@ -192,12 +209,28 @@ class ReceiptTests(unittest.TestCase):
         emitted = [line for line in log.splitlines() if line.startswith(prefix)]
         packet = bytearray(receipt.atomic_rows([(i, line.removeprefix(prefix)) for i, line in enumerate(emitted)],
                                                "fixture", 35))
-        for offset, bad in ((48, 1), (56, 1 << 40), (56 + 32, 0x02000000), (48, 0x2500000)):
+        for offset, bad in ((48, 1), (56, 1 << 40), (56 + 32, 0x02000000), (48, 0x2500000),
+                            (64, 0x42000), (48 + 7 * 32, 0x2400000)):
             mutated = bytearray(packet)
             struct.pack_into("<Q", mutated, offset, bad)
             changed = log.replace("\n".join(emitted), "\n".join(rows(prefix, mutated)))
             with self.subTest(offset=offset, bad=bad):
                 self.stop("inconsistent_receipt", changed, 181)
+
+    def test_promotion_main_size_and_physical_exclusions(self):
+        log = serial(181)
+        for bad in ("0x2400000", "0x2300000"):
+            with self.subTest(aliased_range=bad):
+                # ID 4 is uninitialized and has phys=0 in the raw packet.
+                # Its actual VRAM ownership is visible in the mapping log.
+                changed = log.replace("id=4 va=0x2050000 phys=0x2450000",
+                                      f"id=4 va=0x2050000 phys={bad}")
+                self.stop("inconsistent_receipt", changed, 181)
+        for invalid_main in (0x1000, 0x41001, 0x2001000):
+            with self.subTest(invalid_main=invalid_main):
+                self.stop("inconsistent_receipt", serial(181, main_size=invalid_main), 181)
+        self.stop("incomplete_log", "".join(line for line in log.splitlines(keepends=True)
+                                          if not line.startswith("[nvidia.gr.ctx] source=0 id=0 ")), 181)
 
     def test_archived_dma_fault_crash_and_quarantine(self):
         log = serial(179)

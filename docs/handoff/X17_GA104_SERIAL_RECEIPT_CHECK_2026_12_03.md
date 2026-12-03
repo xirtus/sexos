@@ -33,8 +33,11 @@ observed value. Zero can pass. v182 and v181 also require the correlated
 C56F allocation telemetry and approved changed-word offsets. v182
 requires its allocation-only park record. v181 requires the full 560-byte
 promotion parameter capture with the matching client, channel and entry
-count, entries consistent with the logged golden mapping ranges, a
-correlated promotion receipt and the identified C797 RM_FREE
+count. It checks the logged KGR sizes, including page-rounded MAIN sizing,
+against the initialized parameter sizes and mapped reservations. Mapped
+ranges must stay within the 8,192-page limit and remain physically
+disjoint from one another and from the local page tables. The full stage
+also requires a correlated promotion receipt and the identified C797 RM_FREE
 reply for the fresh client and object.
 
 The parser flags missing or truncated records, wrong image or epoch, RM

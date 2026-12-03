@@ -37,6 +37,9 @@ TERMINALS = {
 }
 CHANNEL_SCHEDULE = {182: "schedule_rpc=none", 181: "scheduled=0"}
 PROMOTION_ENTRIES = ((0, 1), (4, 0), (2, 1), (3, 0), (5, 0), (6, 0), (9, 1), (10, 1), (11, 1))
+KGR_SOURCES = (0x00, 0x0D, 0x10, 0x11, 0x13, 0x14, 0x17, 0x18, 0x18)
+PAGE_BYTES = 4096
+MAX_MAPPED_SPAN = 8192 * PAGE_BYTES
 
 
 class Stop(Exception):
@@ -70,6 +73,10 @@ def reserved_pde_frame(start, end, levels):
     return header + levels + bytes(72)
 
 
+def overlaps(start, end, ranges):
+    return any(start < prior_end and prior_start < end for prior_start, prior_end in ranges)
+
+
 class Receipt:
     def __init__(self, text):
         lines = text.splitlines()
@@ -81,6 +88,8 @@ class Receipt:
                           if line.startswith("[nvidia.gsp.ready] ")]
         self.driver_epoch = [(i, line) for i, line in enumerate(lines, 1)
                              if line.startswith(DRIVER_EPOCH)]
+        self.kgr = [(i, line.removeprefix("[nvidia.gr.ctx] ")) for i, line in enumerate(lines, 1)
+                    if line.startswith("[nvidia.gr.ctx] ")]
         self.boot_samples = []
         self.vtd = [(i, line[len(VT_D):]) for i, line in enumerate(lines, 1)
                     if line.startswith(VT_D)]
@@ -216,6 +225,7 @@ class Receipt:
             require(sum(line < sample < zero_line for sample, _ in self.vtd) >= 2,
                     "incomplete_log", "expected preflight and pre-zero VT-d samples before golden_zero")
         if version == 181:
+            self.contexts = self.read_context_sizes(line, zero_line)
             self.mappings = self.read_mappings(host, host_end)
         custody = self.cursor
         tree = self.take("phase=rm_tree ", rf"client={HEX} device={HEX} subdevice={HEX} state=Ready reply=Ok\(\(\)\)")
@@ -238,6 +248,11 @@ class Receipt:
             and host <= tables < tables + size <= host_end and tables % 4096 == 0,
             "inconsistent_receipt", "unexpected VAS table plan",
         )
+        if version == 181:
+            self.table_range = (tables, tables + size)
+            require(not any(overlaps(phys, phys + length, [self.table_range])
+                            for _, phys, length in self.mappings.values()),
+                    "inconsistent_receipt", "golden mapping overlaps the local page tables")
         levels = [(i, body.removeprefix("phase=vas_level ")) for i, body in self.records
                   if body.startswith("phase=vas_level ")]
         expected = [(root, 0x20, 47), (pd2, 0x1000, 38), (pd1, 0x1000, 29)]
@@ -278,23 +293,51 @@ class Receipt:
         require(len(data) == 32, "incomplete_log", "expected a 32-byte root record")
         return data
 
+    def read_context_sizes(self, preflight_line, zero_line):
+        require(len(self.kgr) == len(PROMOTION_ENTRIES), "incomplete_log", "expected nine KGR context records")
+        contexts = {}
+        previous = preflight_line
+        for (ident, init), source, (line, record) in zip(PROMOTION_ENTRIES, KGR_SOURCES, self.kgr):
+            shared, read_only = int(ident not in (0, 2)), int(ident in (10, 11))
+            match = re.fullmatch(rf"source={source} id={ident} bytes=(\d+) page=(\d+) align=(\d+) "
+                                 rf"global={shared} init={init} ro={read_only}", record)
+            require(match and previous < line < zero_line,
+                    "inconsistent_receipt", f"incorrect KGR context at line {line}")
+            size, page_shift, align_shift = map(int, match.groups())
+            expected_page = 21 if size >= 1 << 21 else 16 if size >= 1 << 16 else 12
+            expected_align = (size - 1).bit_length() if ident == 5 else expected_page
+            require(0 < size <= 1 << 30 and page_shift == expected_page and align_shift == expected_align
+                    and align_shift >= page_shift
+                    and (ident != 0 or (size >= 0x41000 and size % PAGE_BYTES == 0)),
+                    "inconsistent_receipt", f"invalid KGR size or alignment for ID {ident}")
+            page = 1 << page_shift
+            allocation = (size + page - 1) & -page
+            contexts[ident] = (size, allocation, 1 << align_shift)
+            previous = line
+        require(contexts[10] == contexts[11], "inconsistent_receipt", "KGR privilege-map sizes differ")
+        return contexts
+
     def read_mappings(self, host, host_end):
         ids = [ident for ident, _ in PROMOTION_ENTRIES if ident != 10]
         records = [(i, body.removeprefix("phase=mapping ")) for i, body in self.records
                    if body.startswith("phase=mapping ")]
         require(len(records) == len(ids), "incomplete_log", "expected eight golden mapping records")
         mappings = {}
-        previous_end = 0x02000000
+        previous_end, physical_ranges = 0x02000000, []
         for ident, (i, record) in zip(ids, records):
             access = "ReadOnly" if ident == 11 else "ReadWrite"
             match = re.fullmatch(rf"id={ident} va={HEX} phys={HEX} bytes={HEX} privileged=1 access={access}",
                                  record)
             require(match and i > self.cursor, "inconsistent_receipt", f"incorrect golden mapping at line {i}")
             va, phys, length = (int(word, 16) for word in match.groups())
+            _, allocation, alignment = self.contexts[ident]
             require(previous_end <= va < va + length <= 1 << 28
                     and host <= phys < phys + length <= host_end
-                    and (va | phys | length) & 4095 == 0,
+                    and length == allocation <= MAX_MAPPED_SPAN
+                    and (va | phys) & (alignment - 1) == 0
+                    and not overlaps(phys, phys + length, physical_ranges),
                     "inconsistent_receipt", f"misaligned, overlapping or out-of-range mapping at line {i}")
+            physical_ranges.append((phys, phys + length))
             previous_end, self.cursor = va + length, i
             mappings[ident] = (va, phys, length)
         return mappings
@@ -338,8 +381,14 @@ class Receipt:
                     and (host <= phys < phys + size <= host_end and phys % 4096 == 0 and attr == 4
                          if init else phys == size == attr == 0),
                     "inconsistent_receipt", "invalid promotion parameter entry")
+            context_size, allocation, alignment = self.contexts[ident]
+            require(not init or size == context_size, "inconsistent_receipt",
+                    f"promotion initialization size for ID {ident} differs from KGR")
             if nonmapped:
-                require(va == 0, "inconsistent_receipt", "nonmapped promotion entry specifies a VA")
+                mapped_ranges = [(start, start + length) for _, start, length in self.mappings.values()]
+                require(va == 0 and phys % alignment == 0 and phys + allocation <= host_end
+                        and not overlaps(phys, phys + allocation, [self.table_range, *mapped_ranges]),
+                        "inconsistent_receipt", "invalid or overlapping nonmapped promotion backing")
             else:
                 mapped_va, mapped_phys, mapped_size = self.mappings[ident]
                 require(va == mapped_va and (not init or (phys == mapped_phys and size <= mapped_size)),
