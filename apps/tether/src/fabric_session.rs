@@ -46,19 +46,19 @@ use crate::x9_proto::{
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "x9_proto.rs"]
-mod x9_proto;
+pub mod x9_proto;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "remote_display.rs"]
-mod remote_display;
+pub mod remote_display;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "remote_audio.rs"]
-mod remote_audio;
+pub mod remote_audio;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "render_offload.rs"]
-mod render_offload;
+pub mod render_offload;
 
 #[cfg(test)]
 use remote_audio::{
@@ -1818,7 +1818,7 @@ const _: () = assert!(OFFLOAD_HEARTBEAT_LEN == 20);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render_offload::{sha256, DigestAlgorithm, RenderEngine};
+    use super::render_offload::{sha256, DigestAlgorithm, RenderEngine};
     use alloc::string::String;
 
     fn make_session_pair(
