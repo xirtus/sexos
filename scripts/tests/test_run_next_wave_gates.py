@@ -21,7 +21,7 @@ import run_next_wave_gates as gates  # noqa: E402
 class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
     def test_discover_live_repo_suites_all_exist(self) -> None:
         discovered = gates.discover_suites(ROOT)
-        self.assertEqual(len(discovered), 16, "Expected 16 registered core gate suites")
+        self.assertEqual(len(discovered), 17, "Expected 17 registered core gate suites")
         self.assertEqual(len(discovered), len(gates.DEFAULT_SUITES))
         missing = [suite.suite_id for suite, exists in discovered if not exists]
         self.assertEqual(missing, [], f"Registered suites missing on disk: {missing}")
@@ -40,6 +40,7 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
         self.assertIn("license-bridge", ids)
         self.assertIn("resource-efficiency", ids)
         self.assertIn("competitive-matrix", ids)
+        self.assertIn("arch-invariants", ids)
         self.assertIn("gate-runner-self", ids)
 
         eff_suite = next(s for s, _ in discovered if s.suite_id == "resource-efficiency")
@@ -51,6 +52,11 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
         self.assertFalse(matrix_suite.slow)
         self.assertEqual(matrix_suite.category, "matrix")
         self.assertEqual(matrix_suite.path, "scripts/tests/test_competitive_matrix.py")
+
+        arch_suite = next(s for s, _ in discovered if s.suite_id == "arch-invariants")
+        self.assertFalse(arch_suite.slow)
+        self.assertEqual(arch_suite.category, "invariants")
+        self.assertEqual(arch_suite.path, "scripts/tests/test_wave22_architecture_invariants.py")
 
         self_suite = next(s for s, _ in discovered if s.suite_id == "gate-runner-self")
         self.assertFalse(self_suite.slow)
@@ -70,8 +76,9 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
         self.assertNotIn("self-wait-source", run_ids)
         self.assertIn("resource-efficiency", run_ids)
         self.assertIn("competitive-matrix", run_ids)
+        self.assertIn("arch-invariants", run_ids)
         self.assertIn("gate-runner-self", run_ids)
-        self.assertEqual(len(to_run), 14)
+        self.assertEqual(len(to_run), 15)
         self.assertEqual(len(skipped), 2)
         self.assertTrue(all(not s.slow for s in to_run))
         self.assertTrue(all(s.slow for s, _ in skipped))
@@ -119,6 +126,14 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
             selected_suites=["matrix"],
         )
         self.assertEqual([s.suite_id for s in to_run_matrix], ["competitive-matrix"])
+
+        # Invariants category selector
+        to_run_inv, _ = gates.filter_suites(
+            gates.DEFAULT_SUITES,
+            fast=False,
+            selected_suites=["invariants"],
+        )
+        self.assertEqual([s.suite_id for s in to_run_inv], ["arch-invariants"])
 
         # Filename selector combined with --fast
         to_run_file, skipped_file = gates.filter_suites(
