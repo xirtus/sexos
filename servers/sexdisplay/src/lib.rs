@@ -2,6 +2,7 @@
 extern crate alloc;
 
 pub mod a11y_filter;
+pub mod capture;
 pub mod color_temp;
 pub mod damage;
 pub mod decor_lut;
