@@ -177,7 +177,8 @@ fn run_once(
         log!("{} phase=isolated_core begin route=not_acquired sor=not_configured window=not_open scanout=not_submitted", LABEL);
         let outcome = if cfg!(feature = "diagnostic-hdmi-notifier-core-init") {
             unsafe { prepared.probe_core_init_notifier(owner, session, bar0, &mut clock, info,
-                cfg!(feature = "diagnostic-hdmi-notifier-core-idle")) }
+                cfg!(feature = "diagnostic-hdmi-notifier-core-idle"),
+                cfg!(feature = "diagnostic-hdmi-notifier-fe-trace")) }
         } else {
             unsafe { prepared.probe_isolated_core_notifier(owner, session, bar0, &mut clock,
                 info, cfg!(feature = "diagnostic-hdmi-notifier-split-arm")) }
@@ -186,6 +187,8 @@ fn run_once(
             cfg!(feature = "diagnostic-hdmi-notifier-core-init"), prepared.channels.isolated_init());
         log!("{} phase=isolated_core_init_idle enabled={} readback={:08x?}", LABEL,
             cfg!(feature = "diagnostic-hdmi-notifier-core-idle"), prepared.channels.isolated_init_idle());
+        log!("{} phase=isolated_core_fe_trace enabled={} readback={:08x?}", LABEL,
+            cfg!(feature = "diagnostic-hdmi-notifier-fe-trace"), prepared.channels.isolated_fe_trace());
         log!("{} phase=isolated_core_arm split={} readback={:08x?}", LABEL,
             cfg!(feature = "diagnostic-hdmi-notifier-split-arm"), prepared.channels.isolated_arm());
         let core_put = bar0.read(0x680000);

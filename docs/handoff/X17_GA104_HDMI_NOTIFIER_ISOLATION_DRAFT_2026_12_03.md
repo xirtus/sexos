@@ -78,3 +78,14 @@ backing and leaves the UPDATE unsubmitted. The GA102 FE specification also
 defines `WAIT_FOR_UPD` as a stage-1 state; if that is the stable post-init
 state, an idle timeout establishes that this gate was too strict, not that
 the channel failed. See [NVIDIA GA102 FE channel status](https://github.com/NVIDIA/open-gpu-doc/blob/master/manuals/ampere/ga102/dev_display_withoffset.ref.txt#L421-L470).
+
+After v222 showed the FE did reach idle before the still-unfinished notifier
+UPDATE, `diagnostic-hdmi-notifier-fe-trace` adds a bounded read-only sampler.
+It takes 256 immediate FE samples after PUT=64, then one sample per notifier
+poll for up to two seconds. Its fixed-size summary records first/last FE,
+transition count, observed stage-1/stage-2/channel-state masks, and whether
+bit 27 (`STATUS_NOTIF_WRITE_PENDING`) appeared. It also records final GET,
+exception/argument/error, and display error event. A pending-notifier sighting
+would direct attention to VRAM writeback; its absence would call for checking
+UPDATE acceptance and display state. This sampler does not alter the packet,
+ownership, or timeout retention rules.

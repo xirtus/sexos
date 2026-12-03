@@ -113,6 +113,7 @@ pub struct DisplayChannels {
     isolated_arm: Option<CoreArmReadback>,
     isolated_init: Option<CoreInitReadback>,
     isolated_init_idle: Option<CoreInitReadback>,
+    isolated_fe_trace: Option<FeTrace>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +132,34 @@ pub struct CoreInitReadback {
     pub fe: u32,
     pub exception: [u32; 3],
     pub notifier: [u32; 4],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FeTrace {
+    pub first: u32,
+    pub last: u32,
+    pub samples: u32,
+    pub transitions: u32,
+    pub notifier_write_pending_seen: bool,
+    pub stage1_seen: u16,
+    pub stage2_seen: u16,
+    pub channel_state_seen: u32,
+    pub get: u32,
+    pub exception: [u32; 3],
+    pub event_error: u32,
+}
+
+impl FeTrace {
+    fn observe(&mut self, fe: u32) {
+        if self.samples == 0 { self.first = fe; }
+        else if self.last != fe { self.transitions += 1; }
+        self.last = fe;
+        self.samples += 1;
+        self.notifier_write_pending_seen |= fe & (1 << 27) != 0;
+        self.stage1_seen |= 1 << (fe & 0xf);
+        self.stage2_seen |= 1 << ((fe >> 4) & 0xf);
+        self.channel_state_seen |= 1 << ((fe >> 16) & 0x1f);
+    }
 }
 
 impl DisplayChannels {
@@ -173,6 +202,7 @@ impl DisplayChannels {
             isolated_arm: None,
             isolated_init: None,
             isolated_init_idle: None,
+            isolated_fe_trace: None,
         })
     }
 
@@ -189,6 +219,8 @@ impl DisplayChannels {
     pub fn isolated_init(&self) -> Option<CoreInitReadback> { self.isolated_init }
 
     pub fn isolated_init_idle(&self) -> Option<CoreInitReadback> { self.isolated_init_idle }
+
+    pub fn isolated_fe_trace(&self) -> Option<FeTrace> { self.isolated_fe_trace }
 
     /// # Safety
     /// The caller owns the exclusive GA104 display epoch, the three fixed
@@ -345,7 +377,7 @@ impl DisplayChannels {
     /// sync context and DMA pages pinned through completion or reset.
     pub unsafe fn probe_core_init_notifier(
         &mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
-        sync: &crate::display_notifier::SyncPage, handle: u32, wait_idle: bool,
+        sync: &crate::display_notifier::SyncPage, handle: u32, wait_idle: bool, trace_fe: bool,
     ) -> Result<(), Error> {
         use crate::display_notifier::{self as notifier, Record};
         if self.stage != ChannelStage::Open {
@@ -403,7 +435,30 @@ impl DisplayChannels {
             if !idle { return Err(Error::Gsp("display core init FE idle timeout")); }
         }
         advance(m, CORE_USER, 52, 64)?;
-        unsafe { wait_commit(m, c, sync, None) }?;
+        if trace_fe {
+            use crate::display_notifier::Status;
+            let mut trace = FeTrace::default();
+            // Catch short FE stages immediately after PUT, then sample once
+            // per existing notifier poll. Fixed storage and bounded reads.
+            for _ in 0..256 { trace.observe(m.read(0x610630)); }
+            let mut result = Err(Error::Gsp("display notifier timeout"));
+            for _ in 0..20_000 {
+                trace.observe(m.read(0x610630));
+                match unsafe { sync.status(m, Record::Core) } {
+                    Ok(Status::Finished) => { result = Ok(()); break; }
+                    Ok(_) => {},
+                    Err(error) => { result = Err(error); break; }
+                }
+                c.delay_us(100);
+            }
+            trace.get = m.read(CORE_USER + 4);
+            trace.exception = [m.read(0x611020), m.read(0x611024), m.read(0x611028)];
+            trace.event_error = m.read(0x611848);
+            self.isolated_fe_trace = Some(trace);
+            result?;
+        } else {
+            unsafe { wait_commit(m, c, sync, None) }?;
+        }
         wait_get(m, c, CORE_USER, 64)?;
         self.stage = ChannelStage::Completed;
         Ok(())

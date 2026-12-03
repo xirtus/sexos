@@ -2822,7 +2822,7 @@ fn isolated_core_notifier_timeout_never_opens_or_kicks_a_window() {
         let mut channels = DisplayChannels::reserve(&mut owner, 2, 4, page(0x8000), page(0x9000)).unwrap();
         unsafe { channels.open_core_only(&mut session, sim, time, &info) }.unwrap();
         let sync = owner.sync_page().unwrap();
-        let mut mmio = SplitArm { sim, drain, fe_override: None, writes: Vec::new() };
+        let mut mmio = SplitArm { sim, drain, fe_override: None, fe_pending_once: false, writes: Vec::new() };
         assert_eq!(unsafe { channels.probe_core_notifier(&mut mmio, time, sync, 0x123, split) },
                    Err(Error::Gsp(if split && !drain {
                        "display DMA initialization GET timeout"
@@ -2846,11 +2846,15 @@ fn isolated_core_notifier_timeout_never_opens_or_kicks_a_window() {
     }
 }
 
-struct SplitArm<'a> { sim: &'a mut Sim, drain: bool, fe_override: Option<u32>, writes: Vec<u32> }
+struct SplitArm<'a> { sim: &'a mut Sim, drain: bool, fe_override: Option<u32>, fe_pending_once: bool, writes: Vec<u32> }
 
 impl Mmio for SplitArm<'_> {
     fn read(&mut self, address: u32) -> u32 {
         if address == 0x610630 {
+            if self.fe_pending_once && self.writes.last() == Some(&64) {
+                self.fe_pending_once = false;
+                return 0x280b0000;
+            }
             if let Some(fe) = self.fe_override { return fe; }
         }
         self.sim.read(address)
@@ -2883,8 +2887,8 @@ fn isolated_full_core_init_drains_before_notifier_update_without_window() {
         let mut channels = DisplayChannels::reserve(&mut owner, 2, 4, page(0x8000), page(0x9000)).unwrap();
         unsafe { channels.open_core_only(&mut session, sim, time, &info) }.unwrap();
         let sync = owner.sync_page().unwrap();
-        let mut mmio = SplitArm { sim, drain: true, fe_override: None, writes: Vec::new() };
-        assert_eq!(unsafe { channels.probe_core_init_notifier(&mut mmio, time, sync, 0x123, false) },
+        let mut mmio = SplitArm { sim, drain: true, fe_override: None, fe_pending_once: false, writes: Vec::new() };
+        assert_eq!(unsafe { channels.probe_core_init_notifier(&mut mmio, time, sync, 0x123, false, false) },
                    Err(Error::Gsp("display notifier timeout")));
         assert_eq!(channels.isolated_init().unwrap().get, 52);
         assert_eq!(mmio.writes, [52, 64]);
@@ -2918,11 +2922,20 @@ fn core_init_waits_for_fe_idle_before_publishing_update() {
             unsafe { channels.open_core_only(&mut session, sim, time, &info) }.unwrap();
             let sync = owner.sync_page().unwrap();
             let fe = if idle { 0x200b0000 } else { 0xa20c0005 };
-            let mut mmio = SplitArm { sim, drain: true, fe_override: Some(fe), writes: Vec::new() };
-            assert_eq!(unsafe { channels.probe_core_init_notifier(&mut mmio, time, sync, 0x123, true) },
+            let mut mmio = SplitArm { sim, drain: true, fe_override: Some(fe), fe_pending_once: idle, writes: Vec::new() };
+            assert_eq!(unsafe { channels.probe_core_init_notifier(&mut mmio, time, sync, 0x123, true, idle) },
                 Err(Error::Gsp(if idle { "display notifier timeout" } else { "display core init FE idle timeout" })));
             assert_eq!(channels.isolated_init().unwrap().get, 52);
             assert_eq!(channels.isolated_init_idle().unwrap().fe, fe);
+            if idle {
+                let trace = channels.isolated_fe_trace().unwrap();
+                assert!(trace.notifier_write_pending_seen);
+                assert!(trace.transitions >= 1);
+                assert_eq!(trace.first, 0x280b0000);
+                assert_eq!(trace.last, 0x200b0000);
+            } else {
+                assert_eq!(channels.isolated_fe_trace(), None);
+            }
             assert_eq!(mmio.writes, if idle { &[52, 64][..] } else { &[52][..] });
             assert_eq!(mmio.sim.reg(0x690000 + 2 * 0x1000), 0);
             assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
