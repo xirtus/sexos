@@ -17,6 +17,12 @@ they contain local network and monitor identification data.
 | v194, v196 | With a powered HDMI sink, HPD and RM connection were asserted on path 3, connector 2, pin 27, display `0x1000`. Two stable 384-byte R535 EDID replies contained a valid 256-byte EDID plus zero padding. v196 parsed 21 modes, preferred 3840×2160 and selected 1080p60. No display channel or scanout was submitted. SOR owner readback still needs a reliable decode. |
 | v197 | C797 40-byte shader-free no-op physically completed: `get=put=1`, fence `0xc7970001`, unchanged guard `0x513ba710`, CHRAM `0xc6`, and 250 ms clean observation. The signed image SHA-256 is `6611b2957e03c36060d76e2a748b493362f070075e9ce77d1e84981bdaa8fc09`. No shader or scanout was submitted. |
 
+The pinned serial verifier passes the full v179, v180, v181, v183–v186,
+v190, v197 graphics chain on the original x17 logs. Its v197 terminal rule
+accepts resident CHRAM `0xc6` only with the exact fence and GET/PUT evidence;
+it still rejects disabled, active, and faulted CHRAM states. The older v192
+rule remains strict, preserving the original failed-run classification.
+
 The GA100 R535 `dev_runlist.h` defines CHRAM bit 1 as ENABLE, bit 2 as NEXT,
 and bits 6–7 as ON_PBDMA/ON_ENG. Those residency bits can remain set after a
 fenced packet. The post-fence check therefore requires ENABLE, the exact

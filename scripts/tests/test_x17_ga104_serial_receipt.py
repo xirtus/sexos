@@ -184,7 +184,7 @@ def child_lines(version):
                                  "channel=0xf1f00020 entries=8 runlist=0 chid=32 chram_after=0x00000002 "
                                  "child_promotion=acknowledged c7c0=unallocated quiet_ms=250 "
                                  "backing=retained submission=none")
-                elif version in (190, 192):
+                elif version in (190, 192, 197):
                     lines.extend(receipt.C797 + line for line in (
                         "phase=c797_attempt client=0xc1d00003 vas=0x90f10000 channel=0xf1f00020 "
                         "object=0xbeff003d chram_before=0x00000002",
@@ -202,7 +202,8 @@ def child_lines(version):
                         lines.extend(receipt.GRAPHICS_CONTROL + record for record in (
                             "phase=control_attempt channel=0xf1f00020 runlist=0 chid=32 token=0x00000020",
                             "phase=control_published slot=0 entry=0x0000280000605000 push_bytes=40 put=1 shader_dispatches=0",
-                            "phase=control_fenced get=1 put=1 fence=0xc7970001 guard=0x513ba710 chram=0x00000002 quiet_ms=250",
+                            "phase=control_fenced get=1 put=1 fence=0xc7970001 guard=0x513ba710 "
+                            f"chram={'0x000000c6' if version == 197 else '0x00000002'} quiet_ms=250",
                             "complete c797=allocated shader_dispatches=0 backing=retained submission=control_fenced",
                         ))
                 else:
@@ -981,6 +982,22 @@ class ReceiptTests(unittest.TestCase):
         self.stop("incomplete_log", log.replace("fence=0xc7970001", "fence=0xc7c00001"), 192)
         self.stop("inconsistent_receipt", log.replace(f"{fenced}\n{terminal}", f"{terminal}\n{fenced}"), 192)
         self.stop("inconsistent_receipt", log + receipt.CONTROL + "phase=control_attempt foo=1", 192)
+
+    def test_v197_fenced_residency_and_active_fault_rejection(self):
+        log = serial(197)
+        control = receipt.Receipt(log).verify(197)["child"]["control"]
+        self.assertEqual((control["submission"], control["chram"]),
+                         ("control_fenced", "0x000000c6"))
+        self.stop("inconsistent_receipt", log.replace("chram=0x000000c6", "chram=0x000000c4"), 197)
+        for bit in (3, 4, 5, 8, 9, 10, 11, 12):
+            with self.subTest(bit=bit):
+                word = 0xc6 | (1 << bit)
+                self.stop("inconsistent_receipt",
+                          log.replace("chram=0x000000c6", f"chram={word:#010x}"), 197)
+        # The old v192 rule retains its original strict classification.
+        self.stop("inconsistent_receipt", serial(192).replace(
+            "chram=0x00000002 quiet_ms=250",
+            "chram=0x000000c6 quiet_ms=250"), 192)
 
     def test_v192_correlated_conflict_and_transport_park(self):
         log = serial(192)

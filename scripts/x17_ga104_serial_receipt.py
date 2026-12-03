@@ -26,6 +26,7 @@ IMAGES = {
     190: "e16bb587884f316b29b2786555527a31c2657b0cd96eff4f05c5b7617bf0ae73",
     191: "71647fdc75129713ad468667db6215e1a7c5ea49443e3b3ac5298497dae30d1a",
     192: "7858f540ba04fae68c246b7a2563d43d313397b06806ea16da030ae34774ccc4",
+    197: "6611b2957e03c36060d76e2a748b493362f070075e9ce77d1e84981bdaa8fc09",
 }
 SOURCES = {
     179: "0c67dae6fe74f00bdbb6387c77a378ff917e4d29",
@@ -42,6 +43,7 @@ SOURCES = {
     190: "5095ddc23715872506b098540334cee05bad218c",
     191: "0ff32888ce50a4277740b248fe0ec125343b2cf6",
     192: "da2be0c78d3a521bf9dbc88d6a306dee6ca4f384",
+    197: "a2de9081b",
 }
 CLIENT, DEVICE, SUBDEVICE = 0xC1D00002, 0xDE1D0000, 0x5D1D0000
 VAS, CHANNEL, OBJECT = 0x90F10000, 0xF1F00000, 0xF1F00001
@@ -70,6 +72,7 @@ CONTROL_PUBLICATION = "phase=control_published "
 CONTROL_STAGES = {
     191: (CONTROL, CONTROL_ENTRY, 32, "c7c0", "0xc7c00001"),
     192: (GRAPHICS_CONTROL, "0x0000280000605000", 40, "c797", "0xc7970001"),
+    197: (GRAPHICS_CONTROL, "0x0000280000605000", 40, "c797", "0xc7970001"),
 }
 
 
@@ -143,7 +146,8 @@ TOKEN_CHAIN = (179, 182, 181, 183, 184, 185, 186, 187, 188, 189)
 COMPUTE_CHAIN = (*TOKEN_CHAIN, 191)
 GRAPHICS_CHAIN = (*COMPUTE_CHAIN[:7], 190)
 GRAPHICS_CONTROL_CHAIN = (*GRAPHICS_CHAIN, 192)
-CHILD_VERSIONS = (*COMPUTE_CHAIN[3:], 190, 192)
+GRAPHICS_CONTROL_V197_CHAIN = (*GRAPHICS_CHAIN, 197)
+CHILD_VERSIONS = (*COMPUTE_CHAIN[3:], 190, 192, 197)
 CHANNEL_SCHEDULE = dict.fromkeys((180, 182, *CHILD_VERSIONS), "schedule_rpc=none") | {181: "scheduled=0"}
 GOLDEN_PROMOTION = (181, *CHILD_VERSIONS)
 PROMOTION_ENTRIES = ((0, 1), (4, 0), (2, 1), (3, 0), (5, 0), (6, 0), (9, 1), (10, 1), (11, 1))
@@ -682,18 +686,18 @@ class Receipt:
                             r"c7c0=unallocated quiet_ms=250 backing=retained submission=none",
                             records=self.promotion_records,
                         )
-                    elif version in (190, 192):
+                    elif version in (190, 192, 197):
                         final, before_c797 = self.c797(version, runlist, chram)
                     else:
                         final, before_c7c0 = self.c7c0(version, runlist, chram)
         guard_records = len(self.guard_parks) + len(self.control_vtd_changes) if version in CONTROL_STAGES else 0
         require(len(self.child_records) == 5 + changes + (version == 183) + guard_records
-                and len(self.bind_records) == {183: 0, 184: 3, 185: 2, 186: 2, 187: 2, 188: 2, 189: 2, 190: 2, 191: 2, 192: 2}[version]
-                and len(self.schedule_records) == {183: 0, 184: 0, 185: 3, 186: 2, 187: 2, 188: 2, 189: 2, 190: 2, 191: 2, 192: 2}[version]
-                and len(self.promotion_records) == {183: 0, 184: 0, 185: 0, 186: 3, 187: 2, 188: 2, 189: 2, 190: 2, 191: 2, 192: 2}[version]
+                and len(self.bind_records) == {183: 0, 184: 3, 185: 2, 186: 2, 187: 2, 188: 2, 189: 2, 190: 2, 191: 2, 192: 2, 197: 2}[version]
+                and len(self.schedule_records) == {183: 0, 184: 0, 185: 3, 186: 2, 187: 2, 188: 2, 189: 2, 190: 2, 191: 2, 192: 2, 197: 2}[version]
+                and len(self.promotion_records) == {183: 0, 184: 0, 185: 0, 186: 3, 187: 2, 188: 2, 189: 2, 190: 2, 191: 2, 192: 2, 197: 2}[version]
                 and len(self.c7c0_records) == {187: 3, 188: 2, 189: 2, 191: 2}.get(version, 0)
                 and len(self.userd_records) == (version == 188)
-                and len(self.c797_records) == {190: 3, 192: 2}.get(version, 0),
+                and len(self.c797_records) == {190: 3, 192: 2, 197: 2}.get(version, 0),
                 "inconsistent_receipt", "unexpected child lifecycle records")
         require(int(qualified[1], 16) != 0xffffffff and (final is None or int(final[1], 16) != 0xffffffff),
                 "inconsistent_receipt", "child CHRAM observation is unreadable")
@@ -718,10 +722,10 @@ class Receipt:
             gp_get, gp_put = int(final[2]), int(final[3])
             require(max(gp_get, gp_put) < 512, "inconsistent_receipt", "USERD indices exceed the pinned ring size")
             evidence["userd"] = {"gp_get": gp_get, "gp_put": gp_put, "token_rpc": "none"}
-        if version in (190, 192):
+        if version in (190, 192, 197):
             evidence.update(c797_rpc="allocated", c797_object=f"{C797_OBJECT:#x}", c797_quiet_ms=250,
                             pre_c797_chram=f"0x{before_c797}", backing="retained", submission="none")
-        if version == 192:
+        if version in (192, 197):
             self.token_records = [row for row in self.graphics_records if not row[1].startswith(GRAPHICS_CONTROL_PHASES)]
             self.control_records = [row for row in self.graphics_records if row[1].startswith(GRAPHICS_CONTROL_PHASES)]
         if version in (189, *CONTROL_STAGES):
@@ -825,7 +829,7 @@ class Receipt:
         def take(prefix, pattern):
             return self.take(prefix, pattern, records=self.token_records)
 
-        graphics = version == 192
+        graphics = version in (192, 197)
         object_handle = C797_OBJECT if graphics else C7C0_OBJECT
         if graphics and self.guard_parks and not self.control_records and (
             not self.token_records or self.token_records[-1][0] < self.guard_parks[0][0]
@@ -1031,7 +1035,7 @@ class Receipt:
             require(len(self.control_records) == 3 + has_publication, "inconsistent_receipt",
                     "unexpected records at retained control stop")
             reason = ("control_timeout" if stopped[1] == "control_wait" and
-                      error == ('Gsp("fresh GR control completion timeout")' if version == 192
+                      error == ('Gsp("fresh GR control completion timeout")' if version in (192, 197)
                                 else 'Gsp("fresh C7C0 control completion timeout")') else "control_fault")
             raise Stop(reason, f"control stopped at {stopped[1]}",
                        dict(evidence, backing="retained", stopped_reason=error), evidence_key="control")
@@ -1039,8 +1043,15 @@ class Receipt:
         require(has_publication, "incomplete_log", "missing control publication")
         fenced = take("phase=control_fenced ",
                       rf"get=1 put=1 fence={fence} guard=0x513ba710 chram={chram} quiet_ms=250")
-        require(int(fenced[1], 16) & READY_CHRAM_MASK == 2,
-                "inconsistent_receipt", "terminal control CHRAM is not enabled and idle")
+        state = int(fenced[1], 16)
+        if version == 197:
+            # GA100 CHRAM NEXT/ON_PBDMA/ON_ENG are residency, not activity.
+            # An exact fence and GET=PUT=1 precede this check.
+            require(state & 0x2 and not state & ((1 << 3) | (0xf << 8) | (1 << 4) | (1 << 5) | (1 << 12)),
+                    "inconsistent_receipt", "terminal control CHRAM is disabled, active or faulted")
+        else:
+            require(state & READY_CHRAM_MASK == 2,
+                    "inconsistent_receipt", "terminal control CHRAM is not enabled and idle")
         take("complete ", f"{object_name}=allocated shader_dispatches=0 backing=retained submission=control_fenced")
         require(len(self.control_records) == 4, "inconsistent_receipt", "unexpected control lifecycle records")
         return dict(evidence, submission="control_fenced", backing="retained", shader_dispatches=0,
@@ -1072,7 +1083,7 @@ class Receipt:
             raise
 
     def verify_sequence(self, version):
-        require(version in (190, 192) or not self.c797_records, "inconsistent_receipt", "conflicting C797 diagnostic")
+        require(version in (190, 192, 197) or not self.c797_records, "inconsistent_receipt", "conflicting C797 diagnostic")
         require(version in (189, 191) or not self.token_records, "inconsistent_receipt", "conflicting token diagnostic")
         zero_line = None
         if version != 179:
@@ -1138,7 +1149,8 @@ def main():
         pair = getattr(args, f"v{version}")
         if pair is None:
             continue
-        chain = GRAPHICS_CONTROL_CHAIN if version in (190, 192) else COMPUTE_CHAIN
+        chain = (GRAPHICS_CONTROL_V197_CHAIN if version == 197 else
+                 GRAPHICS_CONTROL_CHAIN if version in (190, 192) else COMPUTE_CHAIN)
         canonical_version = 182 if version == 180 else version
         if not passed_versions.issuperset(chain[:chain.index(canonical_version)]):
             results.append({"version": version, "image": str(pair[0]), "serial": str(pair[1]),
@@ -1158,7 +1170,8 @@ def main():
     token_chain = passed_versions.issuperset(TOKEN_CHAIN)
     control_chain = passed_versions.issuperset(COMPUTE_CHAIN)
     graphics_chain = passed_versions.issuperset(GRAPHICS_CHAIN)
-    graphics_control_chain = passed_versions.issuperset(GRAPHICS_CONTROL_CHAIN)
+    graphics_control_chain = (passed_versions.issuperset(GRAPHICS_CONTROL_CHAIN) or
+                              passed_versions.issuperset(GRAPHICS_CONTROL_V197_CHAIN))
     extended = args.v183 is not None or args.v184 is not None
     compute_complete = (
         control_chain if args.v191 is not None else token_chain if args.v189 is not None else
@@ -1168,7 +1181,7 @@ def main():
     )
     report = {"status": "pass" if passed else "stop",
               "complete_chain": compute_complete and (args.v190 is None or graphics_chain)
-              and (args.v192 is None or graphics_control_chain),
+              and ((args.v192 is None and args.v197 is None) or graphics_control_chain),
               "complete_golden_chain": golden_chain, "complete_child_chain": child_chain,
               "complete_schedule_chain": schedule_chain, "complete_promotion_chain": promotion_chain,
               "complete_c7c0_chain": c7c0_chain, "complete_userd_chain": userd_chain,
