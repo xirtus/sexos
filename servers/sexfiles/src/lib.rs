@@ -22,6 +22,8 @@ mod fs_service;
 pub mod dentry_cache;
 pub mod dir_cache;
 pub mod page_cache;
+pub mod compress;
+pub mod crypto_extent;
 pub mod snapshot;
 pub mod scrub;
 pub mod search_index;
