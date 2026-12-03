@@ -24,6 +24,7 @@ PINS = (
     ('timed', 'servers/sexnet/src/main.rs', 'd0e0605f6f7c5afae22e9615ead0fc89f36ebc90c62a58dd931a82cf009e2d52'),  # 16-slot web_replies queue for multi-flow concurrency (receive loop & two-tick envelope unchanged; Gemini #827), 2026-11-26
 
     ('timed', 'servers/sexnet/src/main.rs', 'bb01fc073f1faf0939a889d9fee79017578f1798a4d00c447a9d411520dec1c6'),  # Wi-Fi: burst of frames into the stack per turn, all TX out each turn, receive pacing counters (receive loop waits and two-tick envelope unchanged; #970), 2026-11-30
+    ('timed', 'servers/sexnet/src/main.rs', '548118e9055f1a358dfcbb0f303a48b54b03aa959dadf058a4333f5e819e639e'),  # Wi-Fi: burst of frames into the stack per turn, all TX out each turn (receive loop waits and two-tick envelope unchanged; #970), 2026-11-30
 
     ('timed', 'crates/sex-pdx/src/lib.rs', 'wait-v1:1d542707990dbc6e22a06b6637ebe2f7e85716630fa91796e33dfadb97c1251b'),  # OP_BELL_PCM constant added (wait wrappers unchanged; Gemini #827), 2026-11-26
 
@@ -294,5 +295,9 @@ PINS = (
 
 
     ('timed', 'kernel/src/syscalls/mod.rs', 'fn-v1:dcfd9075428ef7e5f81f7f1b7bf46be288047256915f7d60347ddded728251d6'),  # driver restart: inbox watch + hang probe in syscall entry, 2026-11-19
+
+    ('timed', 'kernel/src/interrupts.rs', 'fn-v1:3c77320462a436bde81705e61c9d8087000f124f05d2bd26e3a465c9fd6362cb'),  # device interrupts reach a domain through its inbox (post, then the same unpark); no wait change (K1e part 1), 2026-11-30
+
+    ('timed', 'kernel/src/syscalls/mod.rs', 'fn-v1:896ca2b606569dc76f51e9b72cf640ea3c21910a2a8b347d1a45d3678d01fdeb'),  # syscalls 0/28/29/53/100/101 read and post through the domain's inbox; the wait predicate is inbox.waiting(), same arm/park order (K1e part 1), 2026-11-30
 
 )

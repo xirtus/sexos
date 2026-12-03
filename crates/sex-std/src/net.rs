@@ -44,6 +44,18 @@ struct State {
 
 pub(crate) struct Sock { family: i32, kind: i32, state: Mutex<State> }
 
+/// Closing a connection is graceful, as `close` is on every other system: the FIN goes
+/// after what is still queued, so the peer reads all of it. Letting the flow go without
+/// one resets it, and the end of a reply that had not left yet was lost (Zebra's
+/// streams cut short on the x17).
+impl Drop for State {
+    fn drop(&mut self) {
+        if self.role == Role::Stream && !self.write_shut {
+            if let Some(s) = self.socket.as_ref() { let _ = s.shutdown(); }
+        }
+    }
+}
+
 impl Sock {
     fn state(&self) -> std::sync::MutexGuard<'_, State> { self.state.lock().unwrap_or_else(|e| e.into_inner()) }
 }

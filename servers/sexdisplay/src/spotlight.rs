@@ -6,8 +6,8 @@
 //! using the shared `sex_pdx::spotlight::Layout` so pointer clicks match drawn pixels.
 
 use sex_pdx::spotlight::{
-    self, CATALOG, Category, FOOTER_HINTS, Layout, PLACEHOLDER, Rect, SpotlightState, eval_calc,
-    filter_catalog,
+    self, CATALOG, Category, FOOTER_HINTS, FOOTER_RESULTS, Layout, PLACEHOLDER, RESULT_ROWS, ROW_TEXT,
+    Rect, SpotlightState, eval_calc, filter_catalog,
 };
 use sex_theme::{noir as nr, Mode};
 use crate::desk_theme::{current as desk, resolved_accent, resolved_fill_and_ink};
@@ -116,6 +116,66 @@ fn blit_icon(
 }
 
 static mut QUERY_WORDS: (u64, u64, u64) = (0, 0, 0);
+/// Search result rows from Shell: (title, subtitle, badge) bytes and lengths.
+static mut ROW_TEXTS: [[[u8; ROW_TEXT]; 3]; RESULT_ROWS] = [[[0; ROW_TEXT]; 3]; RESULT_ROWS];
+static mut ROW_LENS: [[u8; 3]; RESULT_ROWS] = [[0; 3]; RESULT_ROWS];
+
+/// Handle `OP_SPOTLIGHT_ROW` from Shell: one part of one result row's text.
+pub fn receive_row(caller: u32, a0: u64, a1: u64, a2: u64) -> bool {
+    if caller != SHELL_PD {
+        return false;
+    }
+    let Some((row, field, part, len, bytes)) = spotlight::decode_row_part(a0, a1, a2) else {
+        return false;
+    };
+    unsafe {
+        let start = part * 16;
+        let end = (start + 16).min(ROW_TEXT);
+        ROW_TEXTS[row][field][start..end].copy_from_slice(&bytes[..end - start]);
+        ROW_LENS[row][field] = len as u8;
+        STATE.open && (STATE.results as usize) > row
+    }
+}
+
+fn row_text(row: usize, field: usize) -> &'static [u8] {
+    unsafe {
+        let t = &*core::ptr::addr_of!(ROW_TEXTS[row][field]);
+        &t[..(ROW_LENS[row][field] as usize).min(ROW_TEXT)]
+    }
+}
+
+/// Raycast-style result rows under the best app tiles: badge, title, subtitle.
+fn draw_results(fb: *mut u32, w: usize, h: usize, total: usize, l: &Layout, st: &SpotlightState, p: &Palette) {
+    let sc = l.scale;
+    let s = sc as usize;
+    let line_h = super::glyphs::UI_H * s;
+    let area = l.results_area();
+    fill(fb, w, h, total, (area.0, area.1.saturating_sub(5 * s), area.2, s), p.divider);
+    for i in 0..(st.results as usize).min(RESULT_ROWS) {
+        let Some(r) = l.result_rect(i) else { break };
+        let selected = st.result_sel == Some(i as u8);
+        if selected {
+            fill_rounded(fb, w, h, total, r, 10 * s, p.tile_sel);
+            stroke_rounded(fb, w, h, total, r, 10 * s, 2 * s, p.accent);
+        }
+        // Rounded badge with the result's kind.
+        let bsz = r.3.saturating_sub(12 * s).min(36 * s);
+        let bx = r.0 + 10 * s;
+        let by = r.1 + r.3.saturating_sub(bsz) / 2;
+        fill_rounded(fb, w, h, total, (bx, by, bsz, bsz), 9 * s, if selected { p.pill_active } else { p.pill_bg });
+        let badge = row_text(i, 2);
+        let bw = super::glyphs::ui_width(badge, sc).unwrap_or(0);
+        draw_text(fb, w, h, total, badge, bx + bsz.saturating_sub(bw) / 2, by + bsz.saturating_sub(line_h) / 2,
+            if selected { p.on_active } else { p.ink }, sc, bsz);
+        // Title over a dimmer subtitle.
+        let tx = bx + bsz + 12 * s;
+        let tw = (r.0 + r.2).saturating_sub(tx + 10 * s);
+        let two = 2 * line_h + 2 * s;
+        let ty = r.1 + r.3.saturating_sub(two) / 2;
+        draw_text(fb, w, h, total, row_text(i, 0), tx, ty, p.ink, sc, tw);
+        draw_body_text(fb, w, h, total, row_text(i, 1), tx, ty + line_h + 2 * s, p.subtext, sc, tw);
+    }
+}
 static mut STATE: SpotlightState = SpotlightState::closed();
 
 /// Handle `OP_SPOTLIGHT_QUERY` from Shell (24 ASCII query bytes).
@@ -541,8 +601,14 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
 
     // 4. App Icon Grid (5 columns x 4 rows)
     let (order, count) = filter_catalog(st.category, st.query.as_str());
-    let shown = count.min(spotlight::GRID_COLS * spotlight::GRID_ROWS);
-    if shown == 0 {
+    let cap = if st.results > 0 { spotlight::GRID_COLS } else { spotlight::GRID_COLS * spotlight::GRID_ROWS };
+    let shown = count.min(cap);
+    if st.results > 0 {
+        draw_results(fb, w, h, total, &l, &st, &p);
+    }
+    if shown == 0 && st.results > 0 {
+        // Only result rows match: they have the whole list.
+    } else if shown == 0 {
         let msg: &[u8] = if calc.is_some() {
             b"Calculator result ready above"
         } else if quick_cmd.is_some() {
@@ -557,7 +623,7 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
         let ty = l.grid_area.1 + l.grid_area.3.saturating_sub(line_h) / 2;
         draw_body_text(fb, w, h, total, msg, tx, ty, p.subtext, sc, l.grid_area.2);
     } else {
-        let sel_idx = (st.selected as usize).min(shown - 1);
+        let sel_idx = if st.result_sel.is_some() { usize::MAX } else { (st.selected as usize).min(shown - 1) };
         for i in 0..shown {
             let Some(tr) = l.tile_rect(i) else { break };
             let cat_idx = order[i];
@@ -624,9 +690,137 @@ pub fn draw(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usi
     // 5. Footer Shortcut Bar: "Arrows Select   Enter Open   Tab Filter   Esc Close"
     let ft = l.footer;
     fill(fb, w, h, total, (ft.0, ft.1, ft.2, s), p.divider);
-    let hints = FOOTER_HINTS.as_bytes();
+    let hints = if st.results > 0 { FOOTER_RESULTS.as_bytes() } else { FOOTER_HINTS.as_bytes() };
     let hw = super::glyphs::ui_body_width(hints, sc).unwrap_or(0);
     let hx = ft.0 + ft.2.saturating_sub(hw.min(ft.2)) / 2;
     let hy = ft.1 + ft.3.saturating_sub(line_h) / 2;
     draw_body_text(fb, w, h, total, hints, hx, hy, p.subtext, sc, ft.2);
+}
+
+// ── Notification Center (Super+N, bell chip) ───────────────────────────────
+use sex_pdx::spotlight::notify_center as nc;
+
+static mut CENTER: nc::State = nc::State::CLOSED;
+static mut CARD_TEXTS: [[[u8; ROW_TEXT]; 3]; nc::ROWS] = [[[0; ROW_TEXT]; 3]; nc::ROWS];
+static mut CARD_LENS: [[u8; 3]; nc::ROWS] = [[0; 3]; nc::ROWS];
+
+/// Handle `OP_NOTIFY_CENTER` from Shell.
+pub fn receive_center(caller: u32, w: u64) -> bool {
+    if caller != SHELL_PD {
+        return false;
+    }
+    let Some(next) = nc::State::decode(w) else { return false };
+    unsafe {
+        if CENTER == next {
+            return false;
+        }
+        CENTER = next;
+    }
+    sex_pdx::serial_record!("[display.notify_center] open={} count={} sel={} total={}", next.open as u8, next.count, next.selected, next.total);
+    true
+}
+
+/// Handle `OP_NOTIFY_CENTER_ROW` from Shell: one part of one card's text.
+pub fn receive_card(caller: u32, a0: u64, a1: u64, a2: u64) -> bool {
+    if caller != SHELL_PD {
+        return false;
+    }
+    let Some((row, field, part, len, bytes)) = spotlight::decode_row_part(a0, a1, a2) else { return false };
+    unsafe {
+        let start = part * 16;
+        let end = (start + 16).min(ROW_TEXT);
+        CARD_TEXTS[row][field][start..end].copy_from_slice(&bytes[..end - start]);
+        CARD_LENS[row][field] = len as u8;
+        CENTER.open && (CENTER.count as usize) > row
+    }
+}
+
+fn card_text(row: usize, field: usize) -> &'static [u8] {
+    unsafe {
+        let t = &*core::ptr::addr_of!(CARD_TEXTS[row][field]);
+        &t[..(CARD_LENS[row][field] as usize).min(ROW_TEXT)]
+    }
+}
+
+/// Frosted panel rectangle while the Notification Center is open.
+pub fn center_glass_rect(w: usize, h: usize, bar: usize, scale: u32) -> Option<Rect> {
+    if !unsafe { CENTER.open } {
+        return None;
+    }
+    nc::Layout::new(w, h, bar, scale).map(|l| l.panel)
+}
+
+/// Notification cards in the same frosted Noir style as Spotlight and the Control Hub.
+pub fn draw_center(fb: *mut u32, w: usize, h: usize, total: usize, scale: u32, bar: usize) {
+    let st = unsafe { CENTER };
+    if !st.open {
+        return;
+    }
+    let Some(l) = nc::Layout::new(w, h, bar, scale) else { return };
+    let sc = l.scale;
+    let s = sc as usize;
+    let p = palette();
+    let line_h = super::glyphs::UI_H * s;
+    let inner = crate::frost::inside(l.panel, s);
+    crate::frost::glass_or(fb, w, h, total, crate::frost::Panel::Spotlight, inner, sc, bar, p.bg);
+    if desk().mode != Mode::HighContrast {
+        tint_glass(fb, w, h, total, inner, p.bg, if desk().mode == Mode::Dark { 104 } else { 84 });
+        tint_glass(fb, w, h, total, (inner.0, inner.1, inner.2, s), p.specular, if desk().mode == Mode::Dark { 34 } else { 80 });
+    }
+    crate::frost::rim(fb, w, h, total, l.panel, s, p.rim);
+
+    // Header: title and a count pill.
+    let hd = l.header;
+    let ty = hd.1 + hd.3.saturating_sub(line_h) / 2;
+    draw_text(fb, w, h, total, nc::TITLE.as_bytes(), hd.0 + 4 * s, ty, p.ink, sc, hd.2 / 2);
+    if st.total > 0 {
+        let mut buf = [0u8; 8];
+        let mut n = 0;
+        let mut v = st.total;
+        let mut digits = [0u8; 5];
+        let mut dn = 0;
+        loop { digits[dn] = b'0' + (v % 10) as u8; dn += 1; v /= 10; if v == 0 { break; } }
+        while dn > 0 { dn -= 1; buf[n] = digits[dn]; n += 1; }
+        let tw = super::glyphs::ui_width(&buf[..n], sc).unwrap_or(0);
+        let pw = tw + 16 * s;
+        let ph = line_h + 8 * s;
+        let px = hd.0 + hd.2.saturating_sub(pw);
+        let py = hd.1 + hd.3.saturating_sub(ph) / 2;
+        fill_rounded(fb, w, h, total, (px, py, pw, ph), ph / 2, p.pill_active);
+        draw_text(fb, w, h, total, &buf[..n], px + 8 * s, py + 4 * s, p.on_active, sc, tw + 2 * s);
+    }
+    fill(fb, w, h, total, (hd.0, hd.1 + hd.3 - s, hd.2, s), p.divider);
+
+    if st.count == 0 {
+        let msg = nc::EMPTY.as_bytes();
+        let mw = super::glyphs::ui_body_width(msg, sc).unwrap_or(0);
+        let area_top = l.rows[0].1;
+        let area_h = l.footer.1.saturating_sub(area_top);
+        draw_body_text(fb, w, h, total, msg, hd.0 + hd.2.saturating_sub(mw) / 2, area_top + area_h.saturating_sub(line_h) / 2, p.subtext, sc, hd.2);
+    }
+    for i in 0..(st.count as usize).min(nc::ROWS) {
+        let r = l.rows[i];
+        let selected = i == st.selected as usize;
+        fill_rounded(fb, w, h, total, r, 12 * s, if selected { p.tile_sel } else { p.tile_bg });
+        stroke_rounded(fb, w, h, total, r, 12 * s, if selected { 2 * s } else { s }, if selected { p.accent } else { p.divider });
+        let bsz = (36 * s).min(r.3.saturating_sub(16 * s));
+        let bx = r.0 + 12 * s;
+        let by = r.1 + r.3.saturating_sub(bsz) / 2;
+        fill_rounded(fb, w, h, total, (bx, by, bsz, bsz), bsz / 2, p.pill_active);
+        let badge = card_text(i, 2);
+        let bw = super::glyphs::ui_width(badge, sc).unwrap_or(0);
+        draw_text(fb, w, h, total, badge, bx + bsz.saturating_sub(bw) / 2, by + bsz.saturating_sub(line_h) / 2, p.on_active, sc, bsz);
+        let tx = bx + bsz + 12 * s;
+        let tw = (r.0 + r.2).saturating_sub(tx + 12 * s);
+        let two = 2 * line_h + 4 * s;
+        let ty = r.1 + r.3.saturating_sub(two) / 2;
+        draw_text(fb, w, h, total, card_text(i, 0), tx, ty, p.ink, sc, tw);
+        draw_body_text(fb, w, h, total, card_text(i, 1), tx, ty + line_h + 4 * s, p.subtext, sc, tw);
+    }
+
+    let ft = l.footer;
+    fill(fb, w, h, total, (ft.0, ft.1, ft.2, s), p.divider);
+    let hints = nc::FOOTER.as_bytes();
+    let hw = super::glyphs::ui_body_width(hints, sc).unwrap_or(0);
+    draw_body_text(fb, w, h, total, hints, ft.0 + ft.2.saturating_sub(hw.min(ft.2)) / 2, ft.1 + ft.3.saturating_sub(line_h) / 2, p.subtext, sc, ft.2);
 }
