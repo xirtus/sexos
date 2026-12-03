@@ -516,6 +516,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap-sys"
+version = "0.5.0"
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -544,6 +548,10 @@ name = "color_quant"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
+name = "com-scrape-types"
+version = "0.1.1"
 
 [[package]]
 name = "combine"
@@ -2190,6 +2198,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "moan"
+version = "0.1.0"
+dependencies = [
+ "moan-core",
+ "moan-export",
+ "moan-gen",
+ "moan-modular",
+ "moan-plugin",
+ "serenade-core",
+ "sex-voice",
+ "sha2 0.10.9",
+ "taffy",
+ "weft",
+]
+
+[[package]]
+name = "moan-core"
+version = "0.1.0"
+
+[[package]]
+name = "moan-export"
+version = "0.1.0"
+dependencies = [
+ "sex-libc",
+ "sex-pdx",
+]
+
+[[package]]
+name = "moan-gen"
+version = "0.1.0"
+dependencies = [
+ "moan-core",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "moan-modular"
+version = "0.1.0"
+dependencies = [
+ "moan-core",
+]
+
+[[package]]
+name = "moan-plugin"
+version = "0.1.0"
+dependencies = [
+ "clap-sys",
+ "libm",
+ "sha2 0.10.9",
+ "vst3",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3513,6 +3574,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "serenade-core"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "sex-3d"
 version = "0.1.0"
 dependencies = [
@@ -3703,6 +3771,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-libc"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "sex-app",
+ "sex-pdx",
+]
+
+[[package]]
 name = "sex-mail"
 version = "0.1.0"
 
@@ -3848,6 +3925,10 @@ name = "sex-trust-config"
 version = "0.1.0"
 
 [[package]]
+name = "sex-voice"
+version = "0.1.0"
+
+[[package]]
 name = "sex-volumes"
 version = "0.1.0"
 
@@ -3924,6 +4005,7 @@ dependencies = [
  "gridcraft-engine",
  "libfuzzer-sys",
  "miniz_oxide 0.9.1",
+ "moan",
  "polyamour",
  "serde_json",
  "sex-archive",
@@ -4699,6 +4781,13 @@ name = "volatile"
 version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "442887c63f2c839b346c192d047a7c87e73d0689c9157b00b53dcc27dd5ea793"
+
+[[package]]
+name = "vst3"
+version = "0.3.0"
+dependencies = [
+ "com-scrape-types",
+]
 
 [[package]]
 name = "vte"

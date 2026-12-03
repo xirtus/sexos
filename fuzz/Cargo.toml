@@ -66,6 +66,7 @@ sex-net = { path = "../crates/sex-net" }
 spindle-shell = { path = "../crates/spindle-shell" }
 sex-web = { path = "../crates/sex-web" }
 splicy = { path = "../apps/splicy", default-features = false }
+moan = { path = "../apps/moan", default-features = false }
 polyamour = { path = "../apps/polyamour" }
 sex-gl = { path = "../crates/sex-gl" }
 sex-canvas = { path = "../crates/sex-canvas" }
@@ -436,6 +437,18 @@ doc = false
 [[bin]]
 name = "fuzz_weft_editor_chart"
 path = "fuzz_targets/fuzz_weft_editor_chart.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_splicy_track_dub"
+path = "fuzz_targets/fuzz_splicy_track_dub.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_moan_spectral_reverb"
+path = "fuzz_targets/fuzz_moan_spectral_reverb.rs"
 test = false
 doc = false
 
