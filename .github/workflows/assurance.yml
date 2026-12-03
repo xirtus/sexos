@@ -137,12 +137,12 @@ jobs:
     timeout-minutes: 90
     steps:
     - uses: actions/checkout@v4
-    # Pull requests prove the quick harnesses (seconds); nightly proves all of them
-    # (the inbox and reply proofs take minutes each).
+    # Pull requests prove the quick harnesses (under a minute each); nightly proves all
+    # of them (the key scan and custody proofs take minutes each).
     - uses: model-checking/kani-github-action@v1
       with:
         working-directory: fuzz/models
-        args: ${{ env.DEEP == 'true' && '--output-format terse' || '--output-format terse --harness run_queue_is_a_bounded_fifo --harness ipc_ring_is_a_bounded_fifo --harness an_answer_needs_a_call --harness derive_only_narrows --harness next_generation_moves_and_skips_zero --harness a_deadline_fires_once_and_only_when_due' }}
+        args: ${{ env.DEEP == 'true' && '--output-format terse' || '--output-format terse --harness run_queue_is_a_bounded_fifo --harness ipc_ring_is_a_bounded_fifo --harness an_answer_needs_a_call --harness one_call_one_answer_to_that_caller --harness derive_only_narrows --harness next_generation_moves_and_skips_zero --harness a_deadline_fires_once_and_only_when_due' }}
 
   isolation:
     name: Cross-domain isolation matrix
