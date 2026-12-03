@@ -33,6 +33,11 @@ pub mod mse;
 pub mod reader;
 pub mod selftest;
 pub mod session;
+pub mod session_tabs;
+pub use session_tabs::{
+    decode_session, encode_session, ClosedTab, GroupColor, GroupId, SessionDecodeError,
+    SessionTab, SessionTabError, TabGroup as SessionTabGroup, TabId, TabSession, MAX_CLOSED,
+};
 pub use blocker::{
     extract_host, fnv1a_domain, fnv1a_lower_bytes, BlockDecision, BlockStats, DomainBlocker,
     DEFAULT_TRACKER_RULES,
