@@ -13,6 +13,7 @@ mod md;
 mod net;
 mod platform;
 mod qlue;
+pub(crate) mod skills;
 pub(crate) mod store;
 
 #[cfg(target_os = "hermit")]

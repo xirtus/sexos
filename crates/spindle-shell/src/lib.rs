@@ -83,6 +83,7 @@
 
 extern crate alloc;
 
+pub mod ai_skills;
 pub mod ast;
 mod builtins;
 mod complete;
@@ -113,6 +114,7 @@ pub mod width;
 use alloc::vec::Vec;
 use core::ops::Range;
 
+pub use ai_skills::{AiSkill, SkillContext, SkillInvocation, SkillParseError, SkillRegistry};
 pub use complete::{help_flags_to_completions, parse_help_flags, Completion, CompletionKind, HelpFlag};
 pub use engine::{Engine, ExternalRequest, ExternalResult, Output, RcReport, Step};
 pub use error::{ShellError, Span};
