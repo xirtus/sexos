@@ -17,21 +17,30 @@
 extern crate alloc;
 
 pub mod api;
+pub mod audio_worklet;
 pub mod fft;
 pub mod node;
 pub mod param;
 pub mod quantum_graph;
+pub mod spatial_panner;
 
 use alloc::rc::{Rc, Weak};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+pub use audio_worklet::{
+    AnalyserNode, AudioParam, AudioWorkletNode, AudioWorkletProcessor, AutomationRate, MessagePort,
+    SpscQueue, WorkletContext, WorkletMessage,
+};
 pub use node::{Kind, Node};
 pub use param::Param;
 pub use quantum_graph::{
     BiquadMode, BiquadNode, DspChain, DspNode, DynamicsCompressorNode, GainNode, PanInputMode,
     RenderQuantum, StereoPannerNode, RENDER_QUANTUM_FRAMES,
+};
+pub use spatial_panner::{
+    AudioListener, DistanceModel, OrthonormalBasis, PannerNode, PanningModel, SpatialAngles, Vec3,
 };
 
 pub const QUANTUM: usize = 128;
