@@ -1,0 +1,5 @@
+id: 42
+event: tick
+retry: 1500
+data: hello world
+

@@ -562,6 +562,18 @@ path = "fuzz_targets/fuzz_splicy_polyamour_studio.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_es2022_dom_mv3"
+path = "fuzz_targets/fuzz_es2022_dom_mv3.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_av1_opus_sse_glb"
+path = "fuzz_targets/fuzz_av1_opus_sse_glb.rs"
+test = false
+doc = false
+
 
 
 
