@@ -132,7 +132,14 @@ impl ScanoutPlan {
                 initial[at + 2] = Method(0x1010 + offset, 0x0011_7fff);
             }
             notified_init = initial;
-            notified_owner = [self.owner_update[0], arm, cursor, windows, update, disarm];
+            // corec37d_wndw_owner assigns all eight windows in one update,
+            // including the windows outside this first visible scanout.
+            let mut assignments = [Method(0, 0); 13];
+            for i in 0..8 {
+                assignments[i] = Method(0x1000 + (i as u32) * 0x80, (i / 2) as u32);
+            }
+            assignments[8..13].copy_from_slice(&[arm, cursor, windows, update, disarm]);
+            notified_owner = assignments;
             window_arm = notifier::window_arm(handle, self.window, false)?;
             notified_core = notifier::core_update(1 << self.window);
             (&notified_init, &notified_owner, &window_arm, &notified_core)
