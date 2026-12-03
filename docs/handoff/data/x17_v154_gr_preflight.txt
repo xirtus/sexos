@@ -1,0 +1,10 @@
+[nvidia.fb_flush] phase=published bus=0x52566000 did=7 before_low=0x00000000 before_high=0x00000000 low=0x00525660 high=0x00000000
+[nvidia.fb_flush] phase=riscv low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.fb_flush] phase=booter low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.fb_flush] phase=init_done low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.gr.preflight] phase=class_list c56f=1 c797=1 count=58
+[nvidia.gr.preflight] phase=vtd domain=7 drained=0 zero=0 overflow=Some(0)
+[nvidia.gr.preflight] phase=route index=0 descriptor=0xd334df00 runlist=0 base=0xc00000 channels=2048 chram=0xc20000 pbdma=[Some(262144), Some(264192)]
+[nvidia.gr.preflight] phase=context_info engine=0 entries=9 total_bytes=11780608
+[nvidia.gr.preflight] phase=capability context=unpromoted object=unallocated fence=unmapped
+[nvidia.gr.preflight] complete mode=read_only submission=none
