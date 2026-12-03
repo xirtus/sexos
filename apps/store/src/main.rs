@@ -11,6 +11,7 @@
 #![no_std]
 #![no_main]
 
+mod graft_resolver;
 mod noir_ui;
 
 extern crate alloc;
