@@ -306,15 +306,29 @@ fn report_hdmi_monitor(
     match result {
         Ok(Some(monitor)) => {
             let edid = &monitor.edid;
-            log!("[nvidia.display.hdmi_edid] path={} connector={} hpd={:?} display={:#x} bytes={} fnv64={:016x} stable=1 vendor={} product={:#06x} name={:?} extensions={} modes={} preferred={:?} selected={:?} max_tmds_khz={:?} dfp_flags={:#010x} dfp_flags2={:#010x} hdmi_capable={} hdmi_allowed={}",
-                path.dcb_index, monitor.connector.index, hpd, monitor.display_id, monitor.edid_bytes, monitor.edid_fingerprint, edid.vendor_str(), edid.product,
-                edid.name, edid.extensions, edid.modes.len(), edid.preferred(), monitor.mode, edid.max_tmds_clock_khz,
-                monitor.dfp.flags, monitor.dfp.flags2, monitor.dfp.hdmi_capable() as u8, monitor.dfp.hdmi_allowed() as u8);
+            let canonical_bytes = (usize::from(edid.extensions) + 1) * 128;
+            log!("[nvidia.display.hdmi_edid] path={} connector={} hpd={:?} display={:#x} bytes={} canonical_bytes={} fnv64={:016x} stable_reads=2 vendor={} product={:#06x} name={:?} extensions={}",
+                path.dcb_index, monitor.connector.index, hpd, monitor.display_id,
+                monitor.edid_bytes, canonical_bytes, monitor.edid_fingerprint,
+                edid.vendor_str(), edid.product, edid.name, edid.extensions);
+            if let Some(preferred) = edid.preferred() {
+                log!("[nvidia.display.hdmi_mode] path={} display={:#x} modes={} preferred={}x{} clock_khz={} selected={:?} max_tmds_khz={:?}",
+                    path.dcb_index, monitor.display_id, edid.modes.len(), preferred.hdisplay,
+                    preferred.vdisplay, preferred.clock_khz, monitor.mode, edid.max_tmds_clock_khz);
+            } else {
+                log!("[nvidia.display.hdmi_mode] path={} display={:#x} modes={} preferred=none selected={:?} max_tmds_khz={:?}",
+                    path.dcb_index, monitor.display_id, edid.modes.len(), monitor.mode, edid.max_tmds_clock_khz);
+            }
+            log!("[nvidia.display.hdmi_dfp] path={} display={:#x} flags={:#010x} flags2={:#010x} hdmi_capable={} hdmi_allowed={}",
+                path.dcb_index, monitor.display_id, monitor.dfp.flags, monitor.dfp.flags2,
+                monitor.dfp.hdmi_capable() as u8, monitor.dfp.hdmi_allowed() as u8);
             #[cfg(feature = "diagnostic-hdmi-rm-inventory")]
             for (index, row) in monitor.edid_raw.chunks(16).enumerate() {
                 log!("[nvidia.display.hdmi_edid_raw] path={} connector={} display={:#x} offset={:#x} data={:02x?}",
                     path.dcb_index, monitor.connector.index, monitor.display_id, index * 16, row);
             }
+            #[cfg(feature = "diagnostic-hdmi-rm-inventory")]
+            report_connected_sor_banks(bar0, path.dcb_index, monitor.display_id);
             false
         }
         Ok(None) => {
@@ -333,6 +347,23 @@ fn report_hdmi_monitor(
                 | sex_gpu_nv::Error::Gsp("HDMI monitor disconnected during EDID read"))
         }
     }
+}
+
+#[cfg(feature = "diagnostic-hdmi-rm-inventory")]
+fn report_connected_sor_banks(bar0: &mut Bar0, path: u8, display: u32) {
+    // Nouveau's GA102 native display path reads these SOR assembly/armed
+    // banks. Under GSP-RM they are observations only: the earlier x17
+    // samples failed the owner-mask decode, so this grants no SOR ownership.
+    let intr_before = bar0.read(0x120058);
+    for id in 0..4u32 {
+        let assembly_reg = 0x680300 + id * 0x20;
+        let armed_reg = 0x688300 + id * 0x20;
+        log!("[nvidia.display.hdmi_sor_raw] point=after_edid path={} display={:#x} sor={} assembly={:#010x} armed={:#010x}",
+            path, display, id, bar0.read(assembly_reg), bar0.read(armed_reg));
+    }
+    let intr_after = bar0.read(0x120058);
+    log!("[nvidia.display.hdmi_sor_raw] point=after_edid path={} display={:#x} privring_intr_before={:#010x} privring_intr_after={:#010x}",
+        path, display, intr_before, intr_after);
 }
 
 // ── Time: the TSC, measured against the kernel's millisecond tick ───────────
