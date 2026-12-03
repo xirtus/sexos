@@ -11,6 +11,13 @@ pub mod glsl;
 pub mod gpu;
 pub mod program;
 pub mod raster;
+pub mod webgl2_ext;
+
+pub use webgl2_ext::{
+    CubeFace, CubeMapTexture, FilterMode, InstanceAttribOffset, InstancedDrawCall,
+    InstancedDrawKind, MipLevel, MipTexture, Std140Layout, Std140Type, UboBinding,
+    UboBindingTable, UboError, VertexArrayObject, VertexArrayTable, VertexAttribBinding, WrapMode,
+};
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
