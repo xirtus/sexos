@@ -1,0 +1,16 @@
+loaded /drm_kms_helper.ko
+loaded /backlight.ko
+loaded /drm_display_helper.ko
+loaded /ttm.ko
+loaded /drm_exec.ko
+loaded /drm_gpuvm.ko
+loaded /i2c-algo-bit.ko
+loaded /gpu-sched.ko
+loaded /firmware_class.ko
+loaded /drm_ttm_helper.ko
+loaded /nouveau.ko
+/sys/kernel/debug/nouveau_r535_exec_v1 has 48 bytes; magic R535EXEC
+epoch 1
+/sys/kernel/debug/nouveau_r535_gpfifo_v7 has 28 bytes; magic R535GPF7
+epoch 1
+GA104 recorder smoke PASS
