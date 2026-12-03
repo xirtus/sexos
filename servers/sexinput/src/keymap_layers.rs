@@ -8,6 +8,13 @@
 //! Designed to run both inside `servers/sexinput` on `x86_64-sex.json` and
 //! standalone under `rustc --edition=2021 --test` on the host.
 
+#[path = "chord_engine.rs"]
+#[allow(dead_code)]
+pub mod chord_engine;
+#[path = "pointer_accel.rs"]
+#[allow(dead_code)]
+pub mod pointer_accel;
+
 /// Maximum number of configurable keymap layers (0 = base, 1..7 = overlays).
 pub const MAX_LAYERS: usize = 8;
 
