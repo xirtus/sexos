@@ -98,8 +98,10 @@ pub unsafe fn forward_page_fault(fault_addr: u64, error_code: u64, pd_id: u64) -
             result => { result?; break; }
         }
     }
-    crate::serial_println!("[paging.fault.pending] target={} task={} token={} page={:#x} rip={:#x}",
-        pd.id, (*task).id, token, record.page_addr, record.saved_rip);
+    if !denim || crate::denim::logged(1) {
+        crate::serial_println!("[paging.fault.pending] target={} task={} token={} page={:#x} rip={:#x}",
+            pd.id, (*task).id, token, record.page_addr, record.saved_rip);
+    }
     Ok(token)
 }
 
@@ -142,8 +144,10 @@ pub fn complete_fault(target_pd: u32, pager_pd: u32, token: u64) -> Result<(), u
     let Some(record) = (unsafe { (*task).fault.complete(pager_pd, token)? }) else { return Ok(()); };
     assert!(validate_record(task, target_pd, record).is_ok(), "COMMITTED_FAULT_TASK_IDENTITY_CHANGED");
     let resumed = unsafe { crate::scheduler::resume_resolved_fault(task) };
-    crate::serial_println!("[paging.fault.completed] target={} task={} token={} resume={} saved_rip={:#x}",
-        target_pd, record.task_id, token, resumed as u8, record.saved_rip);
+    if pager_pd != sex_pdx::denim::DENIM_PD || crate::denim::logged(2) {
+        crate::serial_println!("[paging.fault.completed] target={} task={} token={} resume={} saved_rip={:#x}",
+            target_pd, record.task_id, token, resumed as u8, record.saved_rip);
+    }
     Ok(())
 }
 
