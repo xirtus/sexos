@@ -111,8 +111,9 @@ impl ClearState {
     /// The caller supplies the effective C797 methods from a single capture
     /// interval, with fence observations before publication and after ordered
     /// completion, and the physical target bytes from that same interval.
-    /// This comparison grants no publication, synchronization or retirement
-    /// authority.
+    /// The target must have been staged to zero. Check that its row padding
+    /// and page tail are still zero after the clear. This comparison grants
+    /// no publication, synchronization or retirement authority.
     pub fn verify_fenced_readback(
         &self,
         fence_va: u64,
@@ -121,12 +122,19 @@ impl ClearState {
         fence_words: [u32; 2],
         target: &[u8; PAGE as usize],
     ) -> Result<[u8; PIXEL_BYTES], Error> {
-        if fence_words[0] == 0
-            || fence_words[0] == token
+        if fence_words[0] == token
             || fence_words[1] != token
             || methods != self.completion_methods(fence_va, token)?
         {
             return Err(Error::Gsp("incomplete offscreen clear capture"));
+        }
+        let (rows, tail) = target.split_at(HEIGHT * PITCH_BYTES);
+        if rows
+            .chunks_exact(PITCH_BYTES)
+            .any(|row| row[ROW_BYTES..].iter().any(|&byte| byte != 0))
+            || tail.iter().any(|&byte| byte != 0)
+        {
+            return Err(Error::Gsp("offscreen clear changed target guard bytes"));
         }
         self.verify_readback(target)
     }
@@ -254,11 +262,13 @@ mod tests {
         let compare = |methods: &[(u32, u32)], words| {
             state.verify_fenced_readback(fence_va, token, methods, words, &page)
         };
-        assert_eq!(
-            compare(&methods, [0xfeed, token]).unwrap(),
-            [255, 0, 0, 255].repeat(WIDTH * HEIGHT).as_slice()
-        );
-        for fence_words in [[0, token], [token, token], [0xfeed, 0xfeed]] {
+        for before in [0, 0xfeed] {
+            assert_eq!(
+                compare(&methods, [before, token]).unwrap(),
+                [255, 0, 0, 255].repeat(WIDTH * HEIGHT).as_slice()
+            );
+        }
+        for fence_words in [[0, 0], [token, token], [0xfeed, 0xfeed]] {
             assert!(compare(&methods, fence_words).is_err());
         }
         assert!(compare(&methods[1..], [0xfeed, token]).is_err());
@@ -270,6 +280,20 @@ mod tests {
         assert!(compare(&no_rop_flush, [0xfeed, token]).is_err());
         assert!(state.completion_methods(PAGE, token).is_err());
         assert!(state.completion_methods(fence_va, 0).is_err());
+        for offset in [
+            ROW_BYTES,
+            (HEIGHT - 1) * PITCH_BYTES + ROW_BYTES,
+            HEIGHT * PITCH_BYTES,
+            PAGE as usize - 1,
+        ] {
+            let mut corrupted = page;
+            corrupted[offset] = 1;
+            assert!(state.verify_readback(&corrupted).is_ok());
+            assert_eq!(
+                state.verify_fenced_readback(fence_va, token, &methods, [0, token], &corrupted),
+                Err(Error::Gsp("offscreen clear changed target guard bytes"))
+            );
+        }
     }
 
     #[test]
