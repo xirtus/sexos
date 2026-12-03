@@ -25,6 +25,7 @@ mod captions;
 mod encode_proof;
 mod kodi;
 mod library;
+mod queue_sync;
 mod thumb;
 
 use alloc::boxed::Box;
