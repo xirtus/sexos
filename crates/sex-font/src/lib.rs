@@ -11,7 +11,11 @@
 // allocation-free; `glyph_atlas`, `shaper_fast`, and `inspect` use `alloc`.
 extern crate alloc;
 
+#[forbid(unsafe_code)]
+pub mod bidi_layout;
 pub mod cache;
+#[forbid(unsafe_code)]
+pub mod emoji_color_table;
 pub mod fallback;
 #[forbid(unsafe_code)]
 pub mod glyph_atlas;
@@ -28,6 +32,15 @@ pub mod shaper_fast;
 #[forbid(unsafe_code)]
 pub mod shared_pool;
 
+pub use bidi_layout::{
+    classify_char, mirror_bracket, resolve_base_level, resolve_bidi_runs, visual_reorder_text,
+    BaseDirection, BidiClass, BidiRun,
+};
+pub use emoji_color_table::{
+    blend_src_over, composite_color_layers, ColorLayer, ColorTableError, ColrTable, CpalTable,
+    EmojiCluster, EmojiClusterKind, EmojiPresentation, EmojiSequenceResolver, ResolvedColorLayer,
+    Rgba8, PALETTE_FOREGROUND,
+};
 pub use glyph_atlas::{AtlasError, AtlasKey, AtlasRegion, AtlasTelemetry, GlyphAtlas};
 #[cfg(feature = "inspect")]
 pub use inspect::{
