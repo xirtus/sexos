@@ -65,8 +65,9 @@ int main(int argc, char **argv)
     result = vkEnumeratePhysicalDevices(instance, &loader_count, NULL);
     printf("loader vkEnumeratePhysicalDevices=%d count=%u\n", result, loader_count);
     vkDestroyInstance(instance, NULL);
-    /* Void's loader reports no valid GPU as initialization failure. */
-    if (result != VK_ERROR_INITIALIZATION_FAILED || loader_count != 0)
+    /* Loader versions may report zero devices with either result. */
+    if ((result != VK_ERROR_INITIALIZATION_FAILED && result != VK_SUCCESS) ||
+        loader_count != 0)
         return 1;
 
     dlclose(icd);
