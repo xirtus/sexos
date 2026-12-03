@@ -415,4 +415,16 @@ path = "fuzz_targets/fuzz_splicy_timeline.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_webrtc_webauthn"
+path = "fuzz_targets/fuzz_webrtc_webauthn.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_html_a11y_tree"
+path = "fuzz_targets/fuzz_html_a11y_tree.rs"
+test = false
+doc = false
+
 
