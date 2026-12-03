@@ -71,10 +71,11 @@ class PromotionTest(unittest.TestCase):
         self.assertIn(gsp_patch.MARKER, updated)
         self.assertIn('0x90f10106', updated)
         self.assertIn('case 0x90f1:', updated)
+        self.assertIn('rpc->function == 10)', updated)
         with self.assertRaisesRegex(ValueError, 'already present'):
             gsp_patch.apply(updated)
         self.assertIn(decoder_patch.NEW, decoder_patch.apply(decoder_patch.OLD))
-        self.assertIn('72, 73, 76, 103', decoder_patch.NEW)
+        self.assertIn('10, 72, 73, 76, 103', decoder_patch.NEW)
 
     def test_real_v6_rm_object_tree_pairs_are_lossless_and_correlated(self):
         raw = bytearray(RAW.read_bytes())
@@ -89,6 +90,22 @@ class PromotionTest(unittest.TestCase):
         raw = bytearray(RAW.read_bytes())
         struct.pack_into('<I', raw, 16, 1)
         with self.assertRaisesRegex(ValueError, 'lossy'):
+            alloc.decode(raw)
+
+    def test_real_v6_free_pairs_include_exact_successful_vas_teardown(self):
+        raw = bytearray(RAW.read_bytes())
+        report = alloc.decode(raw)
+        self.assertEqual(len(report['free_pairs']), 42)
+        pair = report['free_pairs'][0]
+        self.assertEqual([pair[side]['record_offset'] for side in ('request', 'reply')],
+                         [1688, 1760])
+        for record in pair.values():
+            self.assertEqual((record['client'], record['parent'], record['object'], record['status']),
+                             (0xc1d00002, 0, 0x90f10000, 0))
+        self.assertEqual(pair['reply']['rpc_outer_status'], 0)
+        self.assertEqual(pair['reply']['rpc_private_status'], 0)
+        struct.pack_into('<I', raw, 1760 + alloc.RECORD.size + alloc.RPC.size + 8, 0)
+        with self.assertRaisesRegex(ValueError, 'unpaired FREE reply'):
             alloc.decode(raw)
 
     def test_real_v6_vas_roots_are_lossless_and_local_video(self):

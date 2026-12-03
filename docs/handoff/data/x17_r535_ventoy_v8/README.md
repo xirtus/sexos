@@ -26,7 +26,7 @@ python3 docs/handoff/data/x17_r535_ventoy_v8/compare_sexos_log.py \
 
 ## Why a new boot hook is scoped
 
-v7r3 arms its 64 KiB GSP RPC recorder **after** the v5 startup export, when the test application starts. Nouveau's golden GR context may be promoted during driver initialization, before that arm. Re-running unchanged v7r3 could repeat only the already captured child exchanges. `patch_gsp_promotion.py` adds an unarmed filter for GSP RM control function 76, commands `0x2080012b` and `0x90f10106`, plus class-filtered function 103 allocations (`0x0`, `0x80`, `0x2080`, `0x90f1`, `0xc56f`) to the pinned v5+v6 Nouveau GSP capture implementation. It retains its 8 KiB per-record and 64 KiB total bounds, records requests and replies before any worker reset, and changes no RPC contents. `patch_v5_decoder.py` extends the startup decoder's function allowlist. `auto-v8-promotion.sh` preserves the v7r3 Ventoy identity/export/manifest loop, runs only a baseline and a push-dump/GPFIFO no-copy phase, and extracts both control types. It reports `CAPTURE_INCOMPLETE` if either pair is missing or lossy. Even with both pairs present it reports `golden_vas_correlation_pending_review` until a human links the exact golden VAS object tree to its promotion; an unrelated successful startup VAS control is insufficient. The original binary remains in each exported manifest.
+v7r3 arms its 64 KiB GSP RPC recorder **after** the v5 startup export, when the test application starts. Nouveau's golden GR context may be promoted during driver initialization, before that arm. Re-running unchanged v7r3 could repeat only the already captured child exchanges. `patch_gsp_promotion.py` adds an unarmed filter for GSP RM control function 76, commands `0x2080012b` and `0x90f10106`, all function 10 FREE requests and replies, and class-filtered function 103 allocations (`0x0`, `0x80`, `0x2080`, `0x90f1`, `0xc56f`) to the pinned v5+v6 Nouveau GSP capture implementation. It retains its 8 KiB per-record and 64 KiB total bounds, records requests and replies before any worker reset, and changes no RPC contents. `patch_v5_decoder.py` extends the startup decoder's function allowlist. `auto-v8-promotion.sh` preserves the v7r3 Ventoy identity/export/manifest loop, runs only a baseline and a push-dump/GPFIFO no-copy phase, and extracts both control types. It reports `CAPTURE_INCOMPLETE` if either pair is missing or lossy. Even with both pairs present it reports `golden_vas_correlation_pending_review` until a human links the exact golden VAS object tree to its promotion; an unrelated successful startup VAS control is insufficient. The original binary remains in each exported manifest.
 
 ## Void build handoff
 
@@ -44,7 +44,7 @@ For a captured golden pair, run `compare_sexos_log.py SEXOS_V160_LOG LINUX_BOOT_
 
 ## Offline golden VAS correlation
 
-Run the correlator on a verified raw snapshot with the ALLOC, reserved-PDE and
+Run the correlator on a verified raw snapshot with the ALLOC, FREE, reserved-PDE and
 PROMOTE_CTX exchanges in one record stream.
 
 ```sh
@@ -67,12 +67,48 @@ SHA-256, full matched RPC records and all decoded candidates.
 
 Exit code 0 means one golden promotion has one complete captured chain. Exit
 code 1 means ambiguous or incomplete and still emits JSON. Exit code 2
-indicates invalid, lossy, unpaired or unreadable input. Repeated controls
-sharing the referenced client and VAS remain ambiguous without a captured
-generation edge. The v8 startup filter omits FREE RPCs, so the correlator
-also leaves repeated allocation handles unresolved. It never joins handles
-from separate boots or capture windows. Module and firmware identity still
-come from the verified hardware receipt.
+indicates invalid, lossy, unpaired or unreadable input. The report lists
+retired allocation and FREE offsets beside the live chain. A FREE boundary
+requires a matching client and object, zero payload and RPC reply status, and
+the complete exchange between two allocations. A prior PDE pair can be
+excluded only if both records fall between the earlier VAS allocation reply
+and FREE request. Repeated PDE controls within the live VAS generation remain
+ambiguous. Missing or overlapping lifecycle evidence leaves the correlation
+unresolved. Module and firmware identity come from the verified hardware
+receipt for the same boot.
+
+### R535 FREE ABI and lifecycle
+
+Function 10 is FREE in the [R535 RPC enum](https://github.com/gregkh/linux/blob/v6.13.8/drivers/gpu/drm/nouveau/include/nvrm/535.113.01/nvidia/kernel/inc/vgpu/rpc_global_enums.h).
+Its [RPC wrapper](https://github.com/gregkh/linux/blob/v6.13.8/drivers/gpu/drm/nouveau/include/nvrm/535.113.01/nvidia/generated/g_rpc-structures.h)
+contains a [16-byte NVOS00 parameter struct](https://github.com/gregkh/linux/blob/v6.13.8/drivers/gpu/drm/nouveau/include/nvrm/535.113.01/nvidia/generated/g_sdk-structures.h).
+The four little-endian words are `hRoot` (client), `hObjectParent` (zero
+in Nouveau), `hObjectOld` (object), and `status`. The committed v6 raw
+capture shows that both directions carry those fields after the 32-byte
+RPC header. Nouveau sends FREE synchronously even though its wrapper
+does not use the reply payload. [Nouveau R535 GSP implementation](https://github.com/gregkh/linux/blob/v6.13.8/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c)
+
+Golden GR construction promotes its VMM, copies the reserved PDEs, allocates
+and promotes the channel, then frees the channel before releasing the VMM.
+VMM teardown frees the VAS, subdevice, device and client root. The client
+destructor sends its FREE before returning the numeric client ID to the
+allocator. The correlator requires direct FREE evidence for reused handles.
+[Nouveau golden GR path](https://github.com/gregkh/linux/blob/v6.13.8/drivers/gpu/drm/nouveau/nvkm/engine/gr/r535.c)
+[Nouveau VMM teardown](https://github.com/gregkh/linux/blob/v6.13.8/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmm.c)
+[Nouveau R535 GSP implementation](https://github.com/gregkh/linux/blob/v6.13.8/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c)
+
+### Next physical gate
+
+Use the rebuilt module with both selected ALLOC and all FREE capture enabled.
+On the next authorized x17 boot, verify the new module and pinned firmware
+identity, verify both export manifests, and run the correlator on the
+startup `boot.bin` recorded before arming the phase capture. Require zero
+dropped and truncated records and exit 0 with one successful nine-entry
+golden promotion, an explicit C56F-to-VAS edge and a single successful
+reserved-PDE exchange in that VAS generation. Every earlier same-handle PDE
+exchange must have its own captured ALLOC/FREE boundaries. A second root
+inside the same live VAS generation leaves the oracle ambiguous even with
+FREE capture.
 
 No ISO was built or staged and no x17 command was sent by this branch.
 
@@ -80,8 +116,9 @@ No ISO was built or staged and no x17 command was sent by this branch.
 
 The committed v6 `control.bin` contains 28 selected ROOT/DEVICE/SUBDEVICE/
 VAS/C56F allocation pairs. Their complete selected record headers and RPC
-payloads occupy 10,400 bytes. If the next startup has the same selected
-allocation volume as v6, adding it to v8's 16,970-byte `boot.bin` projects
-27,370 bytes, leaving 38,166 bytes below the 64 KiB recorder bound. This is
-only a planning estimate: require the new boot's actual used, dropped and
-truncated counters and reject any lossy result.
+payloads occupy 10,400 bytes. The same capture contains 42 FREE pairs,
+each 144 bytes including both record headers. Adding the resulting 6,048
+FREE bytes and the selected allocations to v8's 16,970-byte startup
+`boot.bin` projects 33,418 bytes, leaving 32,118 bytes below the 64 KiB
+bound. The v6 measurement is an armed application window, so the next gate
+uses the startup capture's actual byte count and loss counters.

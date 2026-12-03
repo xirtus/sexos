@@ -5,7 +5,7 @@ Run on Void's *copy* of the pinned 6.13.8 Artix tree after v5 and v6 patches.
 The golden GR context is promoted during Nouveau initialization, before the
 v7r3 worker can arm its general RPC window. This filter records function
 76/control 0x2080012b (GR promotion) and 0x90f10106 (VAS reserved PDE roots),
-plus class-filtered function 103 allocations for the golden VMM object tree,
+function 10 frees and class-filtered function 103 allocations,
 while disarmed; the existing armed behavior is unchanged.
 """
 import argparse
@@ -22,10 +22,10 @@ r535_boot_rpc(u32 fn)
 NEW_FILTER = OLD_FILTER
 RPC_STRUCT_ANCHOR = "\t\tu32 cpuRmGfid;\n\t};\n\tu8  data[];\n};\n"
 PROMOTE_HELPER = '''
-/* R535 GSP_RM_CONTROL=76 and GSP_RM_ALLOC=103. Capture the golden
- * promotion, VAS root and classes in their RM object tree.
+/* R535 FREE=10, GSP_RM_CONTROL=76 and GSP_RM_ALLOC=103. Capture the golden
+ * promotion, VAS root and lifecycle of their RM object tree.
  * Keep the v5/v6 8 KiB per-record and 64 KiB total bounds. This check adds no
- * MMIO reads and does not change the control's timing or return value.
+ * MMIO reads and leaves the RPC contents and return value intact.
  */
 static bool
 r535_boot_promote_rpc(const struct nvfw_gsp_rpc *rpc, u32 size)
@@ -33,6 +33,9 @@ r535_boot_promote_rpc(const struct nvfw_gsp_rpc *rpc, u32 size)
 \tconst u8 *payload = (const u8 *)rpc + sizeof(*rpc);
 \t__le32 field;
 
+\t/* FREE has no class field. Keep all request/reply records. */
+\tif (rpc->function == 10)
+\t\treturn true;
 \tif (rpc->function == 103) {
 \t\tif (size < sizeof(*rpc) + 16)
 \t\t\treturn false;

@@ -39,6 +39,37 @@ def fixture(*, before_channel=(), remove=(), move_pde=False, vas_handle=None):
     return HEAD.pack(b'R535V5\0\0', 65536 - HEAD.size, len(payload), 0, 0) + payload
 
 
+def reused_fixture(*, omit_free=False, fail_free=False, overlap=False):
+    # Both VAS generations and explicit frees come from the start of v6.
+    # Attach the synthetic golden channel/promotion to the reused client.
+    real = RAW.read_bytes()
+    topology = bytearray(real[HEAD.size:3928])
+    free_req = 1688 - HEAD.size
+    free_reply = 1760 - HEAD.size
+    record_bytes = RECORD.size + RPC.size + correlation.extract_alloc.FREE.size
+    if omit_free:
+        del topology[free_req:free_reply + record_bytes]
+    if fail_free:
+        struct.pack_into('<I', topology, free_reply + RECORD.size + RPC.size + 12, 1)
+    if overlap:
+        reply_bytes = topology[free_reply:free_reply + record_bytes]
+        del topology[free_reply:free_reply + record_bytes]
+        next_alloc_reply = 3264 - HEAD.size - record_bytes
+        topology[next_alloc_reply:next_alloc_reply] = reply_bytes
+
+    records = bytearray(fixture()[1688:])
+    offset = 0
+    while offset < len(records):
+        _, _, function, _, captured = RECORD.unpack_from(records, offset)
+        payload = offset + RECORD.size + RPC.size
+        struct.pack_into('<I', records, payload, 0xc1d00002)
+        if function == 76:
+            struct.pack_into('<I', records, payload + CONTROL.size + 12, 0xc1d00002)
+        offset += RECORD.size + captured
+    payload = topology + records
+    return HEAD.pack(b'R535V5\0\0', 65536 - HEAD.size, len(payload), 0, 0) + payload
+
+
 class CorrelationTest(unittest.TestCase):
     def test_complete_chain_uses_exact_handles_and_preserves_wire_records(self):
         raw = fixture()
@@ -95,6 +126,27 @@ class CorrelationTest(unittest.TestCase):
             correlation.correlate(lossy)
         with self.assertRaisesRegex(ValueError, 'unpaired RM_ALLOC'):
             correlation.correlate(fixture(remove=(6040,)))
+
+    def test_completed_free_distinguishes_two_vas_generations_and_client_reuse(self):
+        raw = reused_fixture()
+        report = correlation.correlate(raw)
+        self.assertEqual(report['status'], 'correlated')
+        golden, = report['golden']
+        self.assertEqual(golden['links']['client_root'], [2264, 2460])
+        self.assertEqual(golden['links']['reserved_pde'], [3400, 3664])
+        self.assertEqual(golden['retired_allocations']['vas'], [
+            {'allocation': [888, 1024], 'free': [1688, 1760]},
+        ])
+        for offset in (1688, 1760):
+            exact = bytes.fromhex(report['record_hex_by_offset'][offset])
+            self.assertEqual(exact, raw[offset:offset + 72])
+
+    def test_missing_failed_or_overlapping_free_cannot_retire_a_vas(self):
+        for variant in ('omit_free', 'fail_free', 'overlap'):
+            with self.subTest(variant=variant):
+                report = correlation.correlate(reused_fixture(**{variant: True}))
+                self.assertEqual(report['status'], 'ambiguous')
+                self.assertNotIn('links', report['golden'][0])
 
     def test_real_v6_window_with_child_only_is_incomplete(self):
         result = correlation.correlate(RAW.read_bytes())
