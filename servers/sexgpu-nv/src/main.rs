@@ -863,7 +863,7 @@ pub extern "C" fn _start() -> ! {
     }
     #[cfg(all(feature = "diagnostic-sysmem-copy", feature = "diagnostic-gsp-reload"))]
     log!("[nvidia.copy.sysmem] unavailable reason=conflicting_reload_diagnostic");
-    #[cfg(all(not(feature = "diagnostic-vram-alloc"), not(feature = "diagnostic-vram-memlist"), any(not(feature = "diagnostic-sysmem-copy"), feature = "diagnostic-gsp-reload")))]
+    #[cfg(all(not(feature = "diagnostic-gr-preflight"), not(feature = "diagnostic-vram-alloc"), not(feature = "diagnostic-vram-memlist"), any(not(feature = "diagnostic-sysmem-copy"), feature = "diagnostic-gsp-reload")))]
     {
         let mut hotplug = report_board_routes(&vbios[..report.vbios_len], chip, &mut bar0);
         iommu_snapshot("after_rm");
