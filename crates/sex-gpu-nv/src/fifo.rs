@@ -12,6 +12,8 @@ pub(crate) const DEVICE_TABLE_BYTES: usize = HEADER + DEVICE_TABLE_ENTRIES as us
 // R535 gpu_engine_type.h and g_kernel_fifo_nvoc.h.
 const FIRST_COPY_ENGINE: u32 = 9;
 const LAST_COPY_ENGINE: u32 = 18;
+const FIRST_GR_ENGINE: u32 = 1;
+const LAST_GR_ENGINE: u32 = 8;
 const ENGINE_DESCRIPTOR: usize = 0;
 const RM_ENGINE_TYPE: usize = 2;
 const RUNLIST: usize = 3;
@@ -19,6 +21,16 @@ const RUNLIST_PRI_BASE: usize = 11;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct CopyRoute {
+    pub index: u32,
+    pub descriptor: u32,
+    pub runlist: u32,
+    pub runlist_base: u32,
+}
+
+/// An RM GR engine route advertised by this GPU's live FIFO device table.
+/// The route index is relative to RM_ENGINE_TYPE_GR0, not a channel ID.
+#[derive(Debug, PartialEq, Eq)]
+pub struct GrRoute {
     pub index: u32,
     pub descriptor: u32,
     pub runlist: u32,
@@ -108,7 +120,18 @@ impl CopyRoute {
     /// Read GA104's runlist channel geometry and the enabled PBDMA slots.
     /// These are register locations and capacity, not free channel IDs.
     pub fn ga104_geometry(&self, mmio: &mut impl Mmio, chip: Chip) -> Result<RunlistGeometry, Error> {
-        let base = self.runlist_base;
+        ga104_geometry(self.runlist_base, mmio, chip)
+    }
+}
+
+impl GrRoute {
+    /// Read-only route geometry. This does not reserve or schedule a channel.
+    pub fn ga104_geometry(&self, mmio: &mut impl Mmio, chip: Chip) -> Result<RunlistGeometry, Error> {
+        ga104_geometry(self.runlist_base, mmio, chip)
+    }
+}
+
+fn ga104_geometry(base: u32, mmio: &mut impl Mmio, chip: Chip) -> Result<RunlistGeometry, Error> {
         if chip.chipset != 0x174 || base == 0 || base & 3 != 0 || base > BAR0_END - 0x18 {
             return Err(Error::Gsp("invalid GA104 runlist base"));
         }
@@ -138,7 +161,6 @@ impl CopyRoute {
             return Err(Error::Gsp("invalid GA104 runlist PBDMA slots"));
         }
         Ok(RunlistGeometry { channels, channel_ram, pbdma })
-    }
 }
 
 pub struct DevicePage<'a> {
@@ -177,5 +199,42 @@ impl<'a> DevicePage<'a> {
                 runlist_base: field(RUNLIST_PRI_BASE),
             })
         })
+    }
+
+    pub fn gr_routes(&self) -> impl Iterator<Item = GrRoute> + '_ {
+        self.entries.chunks_exact(ENTRY).filter_map(|entry| {
+            let field = |index| rd32(entry, index * 4).unwrap();
+            let engine = field(RM_ENGINE_TYPE);
+            (FIRST_GR_ENGINE..=LAST_GR_ENGINE).contains(&engine).then(|| GrRoute {
+                index: engine - FIRST_GR_ENGINE,
+                descriptor: field(ENGINE_DESCRIPTOR),
+                runlist: field(RUNLIST),
+                runlist_base: field(RUNLIST_PRI_BASE),
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn r535_device_page_separates_gr_and_ce_routes() {
+        let mut bytes = [0u8; DEVICE_TABLE_BYTES];
+        bytes[4..8].copy_from_slice(&3u32.to_le_bytes());
+        for (slot, engine) in [1u32, 8, 11].into_iter().enumerate() {
+            let start = HEADER + slot * ENTRY;
+            bytes[start..start + 4].copy_from_slice(&(0x70 + slot as u32).to_le_bytes());
+            bytes[start + 8..start + 12].copy_from_slice(&engine.to_le_bytes());
+            bytes[start + 12..start + 16].copy_from_slice(&(slot as u32).to_le_bytes());
+            bytes[start + 44..start + 48].copy_from_slice(&(0x904000 + slot as u32 * 0x400).to_le_bytes());
+        }
+        let page = DevicePage::parse(&bytes, 0).unwrap();
+        let mut gr = page.gr_routes();
+        assert_eq!(gr.next(), Some(GrRoute { index: 0, descriptor: 0x70, runlist: 0, runlist_base: 0x904000 }));
+        assert_eq!(gr.next(), Some(GrRoute { index: 7, descriptor: 0x71, runlist: 1, runlist_base: 0x904400 }));
+        assert_eq!(gr.next(), None);
+        assert_eq!(page.copy_routes().next().unwrap().index, 2);
     }
 }
