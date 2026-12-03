@@ -22,11 +22,13 @@ pub mod color_grade;
 pub mod compositor;
 pub mod dub_lipsync;
 pub mod editorial;
+pub mod export_presets;
 pub mod keyframe_curves;
 pub mod media;
 pub mod motion_import;
 pub mod motion_track;
 pub mod optical_retime;
+pub mod project_health;
 pub mod proxy;
 pub mod render_dag;
 pub mod shorts;
@@ -62,6 +64,19 @@ pub use editorial::{
     PaneRect, RemoteEditOp, SampledGraphicState, SplitLayoutKind, SplitScreenLayout,
     TitleKeyframe, X9EditDeltaPacket, X9PacketError, YouTubeChapterError, SXP9_MAGIC,
     SXP9_VERSION, YOUTUBE_MIN_CHAPTER_GAP_MS,
+};
+pub use export_presets::{
+    estimate_output_file_size, format_bytes_human, validate_youtube_chapters, AudioCodec,
+    ChapterValidationError, ColorTransfer, ContainerFormat, DeliveryLoudness, DeliveryPreset,
+    ExportSpec, ExportSpecError, FileSizeEstimate, Resolution, ValidatedYouTubeChapters,
+    VideoCodec, DELIVERY_LOUDNESS_BROADCAST_LUFS, DELIVERY_LOUDNESS_PODCAST_LUFS,
+    DELIVERY_LOUDNESS_YOUTUBE_LUFS, DELIVERY_TRUE_PEAK_CEILING_DBTP, YOUTUBE_MIN_CHAPTER_COUNT,
+};
+pub use project_health::{
+    AutoFixAction, ClipEffectStatus, HealthClip, HealthIssue, HealthIssueKind, HealthReport,
+    HealthStatus, HealthTrack, IssueSeverity, ProjectHealthChecker, ProjectHealthConfig,
+    ProjectMediaAsset, ProjectSnapshot, DEFAULT_BLACK_FLASH_MAX_FRAMES,
+    DEFAULT_BLACK_FLASH_MIN_FRAMES, HEALTH_TRUE_PEAK_CEILING_DBTP,
 };
 pub use shorts::{
     extract_top_shorts, CropRect, ReframeConfig, ShortCandidate, ShortsConfig, SmartReframer,
