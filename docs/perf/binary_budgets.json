@@ -107,6 +107,38 @@
       "max_total_bytes": 4194304,
       "notes": "Wallpaper and fast-paint desktop background surface"
     },
+    "sexdrive": {
+      "category": "server",
+      "paths": [
+        "target/x86_64-sex/release/sexdrive"
+      ],
+      "max_total_bytes": 2097152,
+      "notes": "Block and storage driver host server"
+    },
+    "sexacpi": {
+      "category": "server",
+      "paths": [
+        "target/x86_64-sex/release/sexacpi"
+      ],
+      "max_total_bytes": 2097152,
+      "notes": "ACPI power governor, thermal, fan-curve, and laptop daemon"
+    },
+    "sexusb": {
+      "category": "server",
+      "paths": [
+        "target/x86_64-sex/release/sexusb"
+      ],
+      "max_total_bytes": 4194304,
+      "notes": "USB/xHCI/HID/UVC/Bluetooth host stack server"
+    },
+    "sexstore": {
+      "category": "server",
+      "paths": [
+        "target/x86_64-sex/release/sexstore"
+      ],
+      "max_total_bytes": 4194304,
+      "notes": "Package store and OTA repository broker server"
+    },
     "term": {
       "category": "app",
       "paths": [
@@ -178,6 +210,90 @@
       ],
       "max_total_bytes": 2097152,
       "notes": "Climax compute & cache benchmark suite"
+    },
+    "kaleidoscope": {
+      "category": "app",
+      "paths": [
+        "target/x86_64-sex-app/release/kaleidoscope",
+        "target/x86_64-sex/release/kaleidoscope"
+      ],
+      "max_rodata_bytes": 4194304,
+      "max_total_bytes": 16777216,
+      "notes": "Kaleidoscope native web browser (post-Wave-19 font-dedup ceiling; no static font embed)"
+    },
+    "splicy": {
+      "category": "app",
+      "paths": [
+        "target/splicy/x86_64-sex-app/release/splicy",
+        "target/x86_64-sex-app/release/splicy",
+        "target/x86_64-sex/release/splicy"
+      ],
+      "max_rodata_bytes": 4194304,
+      "max_total_bytes": 16777216,
+      "notes": "Splicy transcript-driven native video editor & studio pipeline (post-Wave-19 font-dedup ceiling)"
+    },
+    "polyamour": {
+      "category": "app",
+      "paths": [
+        "target/x86_64-sex-std/release/polyamour",
+        "target/x86_64-sex-app/release/polyamour",
+        "target/x86_64-sex/release/polyamour"
+      ],
+      "max_rodata_bytes": 4194304,
+      "max_total_bytes": 16777216,
+      "notes": "Polyamour native 3D modeling/rendering suite & studio pipeline (post-Wave-19 font-dedup ceiling)"
+    },
+    "moan": {
+      "category": "app",
+      "paths": [
+        "target/x86_64-sex-app/release/moan",
+        "target/x86_64-sex/release/moan"
+      ],
+      "max_rodata_bytes": 3145728,
+      "max_total_bytes": 12582912,
+      "notes": "Moan native DAW & modular audio studio pipeline (post-Wave-19 font-dedup ceiling)"
+    },
+    "play": {
+      "category": "app",
+      "paths": [
+        "target/x86_64-sex-app/release/qupid",
+        "target/x86_64-sex-app/release/play",
+        "target/x86_64-sex/release/qupid",
+        "target/x86_64-sex/release/play"
+      ],
+      "max_rodata_bytes": 2097152,
+      "max_total_bytes": 8388608,
+      "notes": "Play/Qupid media player & cinema receiver (SharedFontPool client; post-Wave-19 font-dedup ceiling)"
+    },
+    "brootlite": {
+      "category": "app",
+      "paths": [
+        "target/x86_64-sex-app/release/brootlite",
+        "target/x86_64-sex/release/brootlite"
+      ],
+      "max_rodata_bytes": 2097152,
+      "max_total_bytes": 8388608,
+      "notes": "BrootLite Stremio v3 / Swarm / Kodi discovery & cinema pipeline (SharedFontPool client; post-Wave-19 font-dedup ceiling)"
+    },
+    "tether": {
+      "category": "app",
+      "paths": [
+        "target/x86_64-sex-app/release/tether",
+        "target/x86_64-sex/release/tether"
+      ],
+      "max_rodata_bytes": 1572864,
+      "max_total_bytes": 6291456,
+      "notes": "Tether Antigravity ACP & multiplexed remote machine GUI (SharedFontPool client; post-Wave-19 font-dedup ceiling)"
+    },
+    "store": {
+      "category": "app",
+      "paths": [
+        "target/x86_64-sex-app/release/store",
+        "target/x86_64-sex/release/store"
+      ],
+      "max_rodata_bytes": 1572864,
+      "max_total_bytes": 6291456,
+      "notes": "SexOS package & app store GUI (SharedFontPool client; post-Wave-19 font-dedup ceiling)"
     }
   }
 }
