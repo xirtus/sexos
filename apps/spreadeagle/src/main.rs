@@ -19,6 +19,8 @@
 #![cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod book;
 mod ods;
+mod pivot_table;
+mod solver_engine;
 mod view_polish;
 #[cfg(target_os = "hermit")]
 mod ui;
