@@ -290,8 +290,8 @@ pub fn poll() -> bool {
 }
 #[derive(Clone, Copy)]
 struct SwapPage { leaf: u64, pte: u64, pristine: u64 }
-struct PendingSwap { pd: u32, entry: u64, count: usize, pages: [SwapPage; MAX_PAGES] }
-static PENDING: Mutex<PendingSwap> = Mutex::new(PendingSwap { pd: 0, entry: 0, count: 0, pages: [SwapPage { leaf: 0, pte: 0, pristine: 0 }; MAX_PAGES] });
+struct PendingSwap { pd: u32, entry: u64, count: usize, gpu_epoch: u64, pages: [SwapPage; MAX_PAGES] }
+static PENDING: Mutex<PendingSwap> = Mutex::new(PendingSwap { pd: 0, entry: 0, count: 0, gpu_epoch: 0, pages: [SwapPage { leaf: 0, pte: 0, pristine: 0 }; MAX_PAGES] });
 static PENDING_PD: AtomicU32 = AtomicU32::new(0);
 
 /// Stage a validated, relocated, PKU-scanned PIE ELF for restartable server `target_pd` and end it cleanly.
@@ -299,8 +299,16 @@ pub fn replace_image(target_pd: u32, elf: &[u8]) -> Result<u64, u64> {
     use sex_pdx::crash_log as w;
     let err = |r: &str, c: u64| { crate::serial_println!("[service.hotswap.err] pd={} reason={}", target_pd, r); Err(c) };
     let Some(index) = SERVICE_IDS.iter().position(|id| target_pd != 0 && id.load(Ordering::Acquire) == target_pd) else { return err("not_restartable", w::NOT_FOUND) };
-    if target_pd == GPU_PD { return err("gpu_reset_unverified", w::DENIED); }
     let Some(domain) = crate::ipc::DOMAIN_REGISTRY.get(target_pd) else { return err("no_domain", w::NOT_FOUND) };
+    let gpu_epoch = if target_pd == GPU_PD {
+        if GPU_QUARANTINED.load(Ordering::Acquire) || down(target_pd) {
+            return err("gpu_quarantined", w::DENIED);
+        }
+        let Some(epoch) = crate::pci_command::nvidia_swap_stage_ready(domain) else {
+            return err("gpu_reset_unverified", w::DENIED);
+        };
+        epoch
+    } else { 0 };
     let (pkey, base) = (domain.pku_key, code_base(target_pd as u8));
     let Ok(parsed) = crate::program_image::parse(elf, SLOT_BYTES) else { return err("bad_elf", w::INVALID) };
     let (mut image_pages, mut writable_pages) = (0usize, 0usize);
@@ -354,7 +362,8 @@ pub fn replace_image(target_pd: u32, elf: &[u8]) -> Result<u64, u64> {
         pending.pages[count] = SwapPage { leaf, pte: ptes[idx], pristine: pristines[idx] }; count += 1;
     }
     let entry = base + parsed.entry;
-    (pending.entry, pending.count, pending.pd) = (entry, count, target_pd); PENDING_PD.store(target_pd, Ordering::Release); drop(pending);
+    (pending.entry, pending.count, pending.pd, pending.gpu_epoch) = (entry, count, target_pd, gpu_epoch);
+    PENDING_PD.store(target_pd, Ordering::Release); drop(pending);
     GAVE_UP[index].store(false, Ordering::Release); LOOP[index].store(0, Ordering::Release); request_end(target_pd);
     crate::serial_println!("[service.hotswap.ok] pd={} entry={:#x} bytes={}", target_pd, entry, elf.len());
     Ok(entry)
@@ -439,8 +448,62 @@ fn poll_one(index: usize) -> bool {
     if state.phase != crate::scheduler::task_ownership::Phase::Dead || state.owner_core.is_some() { return true; }
     if s.pd == GPU_PD {
         if GPU_QUARANTINED.load(Ordering::Acquire) { return false; }
-        if !down(s.pd) { close_run(s.pd, sex_pdx::endpoint::E_CLOSED); }
+        let staged = PENDING_PD.load(Ordering::Acquire) == GPU_PD;
+        if !down(s.pd) {
+            close_run(s.pd, if staged { sex_pdx::endpoint::E_RESTARTED } else { sex_pdx::endpoint::E_CLOSED });
+        }
         if !crate::program_workers::all_dead(s.pd) { return true; }
+        if staged {
+            let Some(mut swap) = PENDING.try_lock() else { return true };
+            if swap.pd == GPU_PD && swap.gpu_epoch != 0 {
+                match crate::pci_command::nvidia_admit_swap_epoch(pd) {
+                    Ok(epoch) if epoch == swap.gpu_epoch => {
+                        apply_swap(&mut s, pd, &swap);
+                        swap.pd = 0;
+                        swap.gpu_epoch = 0;
+                        PENDING_PD.store(0, Ordering::Release);
+                        drop(swap);
+                        for page in s.pages[..s.count].iter().filter(|p| p.pristine != 0) {
+                            crate::boot_memory::copy_frame(page.pristine, page.frame);
+                        }
+                        let (dropped, _) = pd.inbox.clear();
+                        FROZEN.fetch_and(!(1 << s.pd), Ordering::AcqRel);
+                        INBOX_AT[s.pd as usize].store(now, Ordering::Relaxed);
+                        HOLDING[s.pd as usize].store(false, Ordering::Relaxed);
+                        QUEUED_SINCE[s.pd as usize].store(0, Ordering::Relaxed);
+                        let count = RESTARTS[index].fetch_add(1, Ordering::Relaxed) + 1;
+                        let id = unsafe { (*main).id };
+                        unsafe { (*main).rearm(id, s.entry, s.stack_top, pd); }
+                        LAST_RESTART[index].store(now, Ordering::Relaxed);
+                        let admitted = crate::scheduler::SCHEDULERS[0].activate_task(main);
+                        if !admitted {
+                            GPU_QUARANTINED.store(true, Ordering::Release);
+                            crate::serial_println!("[service.hotswap.gpu] stopped=activation_denied epoch={} pool=quarantined", epoch);
+                            return false;
+                        }
+                        DOWN.fetch_and(!(1 << s.pd), Ordering::AcqRel);
+                        crate::serial_println!(
+                            "[service.hotswap.gpu] pd={} epoch={} task={} restarts={} pages={} dropped_messages={} admitted={} pool=retained",
+                            s.pd, epoch, id, count, s.count, dropped, admitted as u8,
+                        );
+                        crate::crash_log::service(s.pd, count, false);
+                        return false;
+                    }
+                    Ok(epoch) => {
+                        crate::serial_println!(
+                            "[service.hotswap.gpu] stopped=epoch_mismatch staged={} observed={} pool=quarantined",
+                            swap.gpu_epoch, epoch,
+                        );
+                    }
+                    Err(reason) => {
+                        crate::serial_println!(
+                            "[service.hotswap.gpu] stopped={} epoch={} pool=quarantined",
+                            reason, swap.gpu_epoch,
+                        );
+                    }
+                }
+            }
+        }
         // Latch quarantine before touching PCI or IOMMU diagnostics: an
         // unresponsive device must not delay the state that forbids a new GPU
         // epoch. Only the first poller performs containment and observations.

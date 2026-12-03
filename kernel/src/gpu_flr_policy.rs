@@ -39,6 +39,17 @@ pub(crate) const PCI_COMMAND_BUS_MASTER: u16 = 0x0004;
 pub(crate) const PCIE_DEVCAP_FLR: u32 = 1 << 28;
 pub(crate) const PCI_PMCSR_STATE_MASK: u16 = 0x0003; // 0 = D0
 
+/// The first qualified reset creates firmware epoch 2. A subsequent reset may
+/// start only after the preceding epoch was admitted; an incomplete attempt
+/// remains quarantined. Never wrap an epoch counter into an older receipt.
+pub(crate) fn next_firmware_epoch(previous: Option<(u64, bool)>) -> Option<u64> {
+    match previous {
+        None => Some(2),
+        Some((epoch, true)) => epoch.checked_add(1),
+        Some((_, false)) => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SiblingOwner {
     /// Unleased (current x17 state: skipped by `devmgr.rs:80-83` `display_audio`).
@@ -422,5 +433,13 @@ mod tests {
                 observed: 0x8500_0000,
             })
         );
+    }
+
+    #[test]
+    fn failed_reset_cannot_open_a_new_firmware_generation() {
+        assert_eq!(next_firmware_epoch(None), Some(2));
+        assert_eq!(next_firmware_epoch(Some((2, false))), None);
+        assert_eq!(next_firmware_epoch(Some((2, true))), Some(3));
+        assert_eq!(next_firmware_epoch(Some((u64::MAX, true))), None);
     }
 }

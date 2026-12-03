@@ -280,6 +280,9 @@ pub const QUERY_FLR_RESTORE_BARS: u64 = 10;
 pub const QUERY_FLR_VTD_REATTACH: u64 = 11;
 /// Grant one fresh firmware epoch to the same PD after full reset and VT-d proof.
 pub const QUERY_FRESH_EPOCH: u64 = 12;
+/// Read the current admitted firmware generation for distinct copy fences.
+/// A reset in progress has no active generation and returns an error.
+pub const QUERY_CURRENT_EPOCH: u64 = 13;
 pub const MAX_BOOT_FRAMEBUFFERS: usize = 64;
 
 /// What [`bars`] reports.
@@ -386,6 +389,12 @@ pub fn flr_vtd_reattach(slot: u64) -> Result<[u64; 4], u64> {
 #[cfg(target_arch = "x86_64")]
 pub fn fresh_epoch(slot: u64) -> Result<[u64; 4], u64> {
     query(slot, QUERY_FRESH_EPOCH)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn current_epoch(slot: u64) -> Result<u64, u64> {
+    let [epoch, _, _, _] = query(slot, QUERY_CURRENT_EPOCH)?;
+    if epoch == 0 { Err(crate::pci_command::IO) } else { Ok(epoch) }
 }
 
 fn decode_console(bars: Bars, words: [u64; 4]) -> Result<(u64, Option<ConsoleGeometry>), u64> {

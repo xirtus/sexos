@@ -121,6 +121,16 @@ impl<'dma> Sweep<'dma> {
         sweep
     }
 
+    #[cfg(feature = "diagnostic-copy-elf-swap")]
+    pub(super) fn new_for_firmware_epoch(tail: Dma<'dma>, epoch: u64) -> Result<Self, Error> {
+        if !(1..=3).contains(&epoch) {
+            return Err(Error::Gsp("ELF swap copy requires firmware epoch 1..3"));
+        }
+        let mut sweep = Self::new(tail);
+        sweep.fence_epoch = (epoch - 1) as u16;
+        Ok(sweep)
+    }
+
     pub(super) fn can_run_batch(&self) -> bool {
         self.tail.is_some() && self.next + BATCH_PASSES <= EPOCH_PASSES
     }

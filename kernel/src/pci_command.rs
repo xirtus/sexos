@@ -5,6 +5,7 @@ use sex_pdx::{pci_command as w,memory_region as m};
 
 #[derive(Clone, Copy)]
 struct NvidiaFlrAttempt {
+    epoch: u64,
     started: u64,
     old_flush_low: u32,
     boot0: u32,
@@ -19,8 +20,9 @@ struct NvidiaFlrAttempt {
     fresh_epoch_granted: bool,
 }
 
-// A diagnostic FLR may start only once per boot. Even a failed post-read keeps
-// the old DMA generation quarantined and refuses a second reset attempt.
+// An incomplete attempt keeps the old DMA generation quarantined. The opt-in
+// ELF swap diagnostic can start a later attempt only after the preceding reset
+// was admitted and a fresh unload passes the full live preflight again.
 static NVIDIA_FLR_ATTEMPT: spin::Mutex<Option<NvidiaFlrAttempt>> = spin::Mutex::new(None);
 
 fn held(pd:&ProtectionDomain,slot:u64,set:u64,clear:u64)->Option<(u32,w::Update)> {
@@ -91,6 +93,9 @@ pub fn identity(pd:&ProtectionDomain,slot:u64,a:u64,b:u64,c:u64,d:u64)->[u64;5] 
     }
     if a == sex_pdx::nvidia_gpu::QUERY_FRESH_EPOCH && b | c | d == 0 {
         return nvidia_fresh_epoch(pd, slot);
+    }
+    if a == sex_pdx::nvidia_gpu::QUERY_CURRENT_EPOCH && b | c | d == 0 {
+        return nvidia_current_epoch(pd, slot);
     }
     if a|b|c|d!=0{return fail;}
     let Some((slot,vendor,product))=held(pd,slot,0,0).map(|(s,u)|(s,u.grant().vendor_id,u.grant().device_id)).or_else(||display_registers(pd,slot))else{return fail;};
@@ -201,7 +206,11 @@ fn nvidia_flr_begin(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
     if (device.bus, device.dev, device.func, device.vendor_id, device.device_id)
         != (1, 0, 0, 0x10de, 0x24dd) { return deny; }
     let mut attempt = NVIDIA_FLR_ATTEMPT.lock();
-    if attempt.is_some() { return [w::DENIED, 0, 0, 0, 0]; }
+    let prior = attempt.as_ref().map(|a| (a.epoch, a.fresh_epoch_granted));
+    if prior.is_some() && !cfg!(feature = "diagnostic-gpu-elf-swap") {
+        return deny;
+    }
+    let Some(epoch) = crate::gpu_flr_policy::next_firmware_epoch(prior) else { return deny; };
     let Ok(bar0) = crate::gpu_bar0_boot_adapter::observe_runtime_bar0_after_containment(1, 0, 0)
     else { return [w::IO, 0, 0, 0, 0]; };
     let plan = match nvidia_qualify_pre_flr(pd, bar0) {
@@ -226,7 +235,7 @@ fn nvidia_flr_begin(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
     let at = status.capability + 8;
     let started = crate::interrupts::TICKS.load(Ordering::Acquire);
     *attempt = Some(NvidiaFlrAttempt {
-        started, old_flush_low: bar0.flush_low, boot0: bar0.boot0,
+        epoch, started, old_flush_low: bar0.flush_low, boot0: bar0.boot0,
         bars: plan.pre_gpu_bars, bars_raw,
         sibling_bar0: plan.pre_sibling_bar0 as u32,
         pci_observed: false, restored: false,
@@ -237,8 +246,8 @@ fn nvidia_flr_begin(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
     // Device Control low half only: upper Device Status RW1C half is zero.
     unsafe { crate::hal::pci::pci_config_write(1, 0, 0, at, write); }
     crate::serial_println!(
-        "[nvidia.kernel_flr.begin] pd={} bdf=01:00.0 devctl_at={:#x} tick={} old_flush_low={:#x} flr=1 reset_verified=0 pool_reusable=0",
-        pd.id, at, started, bar0.flush_low,
+        "[nvidia.kernel_flr.begin] pd={} epoch={} bdf=01:00.0 devctl_at={:#x} tick={} old_flush_low={:#x} flr=1 reset_verified=0 pool_reusable=0",
+        pd.id, epoch, at, started, bar0.flush_low,
     );
     [0, started, u64::from(bar0.flush_low), u64::from(at), 0]
 }
@@ -455,8 +464,48 @@ fn nvidia_flr_vtd_reattach(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
 /// Single-use kernel admission for a same-PD fresh firmware epoch. This does
 /// not authorize ELF replacement or a second PD owner.
 fn nvidia_fresh_epoch(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
+    nvidia_admit_epoch(pd, slot, false)
+}
+
+fn nvidia_current_epoch(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
     use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
-    if !cfg!(feature = "diagnostic-gpu-fresh-epoch") || pd.id != GPU_PD || slot != SLOT {
+    if !cfg!(feature = "diagnostic-gpu-elf-swap") || pd.id != GPU_PD || slot != SLOT
+        || held_device(pd, slot, 0, 0).is_none() {
+        return [w::DENIED, 0, 0, 0, 0];
+    }
+    match *NVIDIA_FLR_ATTEMPT.lock() {
+        None => [0, 1, 0, 0, 0],
+        Some(a) if a.fresh_epoch_granted => [0, a.epoch, 0, 0, 0],
+        Some(_) => [w::IO, 0, 0, 0, 0],
+    }
+}
+
+/// The live driver has completed the reset sequence and is still running.
+/// This is only a staging hint; admission rechecks every hardware fact after
+/// the old task and all its workers have stopped.
+pub(crate) fn nvidia_swap_stage_ready(pd: &ProtectionDomain) -> Option<u64> {
+    if !cfg!(feature = "diagnostic-gpu-elf-swap") || pd.id != sex_pdx::nvidia_gpu::GPU_PD {
+        return None;
+    }
+    match *NVIDIA_FLR_ATTEMPT.lock() {
+        Some(a) if a.restored && a.vtd_detached && a.vtd_reattached
+            && !a.fresh_epoch_granted => Some(a.epoch),
+        _ => None,
+    }
+}
+
+/// Called only by the PD 53 restart path after a staged image exists and all
+/// old workers have exited. The returned epoch is bound to this one reset.
+pub(crate) fn nvidia_admit_swap_epoch(pd: &ProtectionDomain) -> Result<u64, &'static str> {
+    let [status, epoch, _, _, _] = nvidia_admit_epoch(pd, sex_pdx::nvidia_gpu::SLOT, true);
+    if status == 0 { Ok(epoch) } else { Err("gpu_reset_postflight_failed") }
+}
+
+fn nvidia_admit_epoch(pd: &ProtectionDomain, slot: u64, elf_swap: bool) -> [u64; 5] {
+    use sex_pdx::nvidia_gpu::{GPU_PD, SLOT};
+    if !cfg!(feature = "diagnostic-gpu-fresh-epoch")
+        || (elf_swap && !cfg!(feature = "diagnostic-gpu-elf-swap"))
+        || pd.id != GPU_PD || slot != SLOT {
         return [w::DENIED, 0, 0, 0, 0];
     }
     let Some((_, _, device)) = held_device(pd, slot, 0, 0) else {
@@ -507,10 +556,10 @@ fn nvidia_fresh_epoch(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
     if a.fresh_epoch_granted || !a.vtd_reattached { return [w::DENIED, 0, 0, 0, 0]; }
     a.fresh_epoch_granted = true;
     crate::serial_println!(
-        "[nvidia.kernel_fresh_epoch] pd={} epoch=2 did={} boot0={:#010x} flush_low=0 flush_high=0 bus_master=0 pool_reusable=1 same_pd_only=1 elf_swap=0",
-        pd.id, dma.did, bar0.boot0,
+        "[nvidia.kernel_fresh_epoch] pd={} epoch={} did={} boot0={:#010x} flush_low=0 flush_high=0 bus_master=0 pool_reusable=1 same_pd_only={} elf_swap={}",
+        pd.id, a.epoch, dma.did, bar0.boot0, (!elf_swap) as u8, elf_swap as u8,
     );
-    [0, 2, u64::from(dma.did), dma.pool_base, dma.pool_bytes]
+    [0, a.epoch, u64::from(dma.did), dma.pool_base, dma.pool_bytes]
 }
 
 /// Bind the pure x17 FLR precondition model to kernel-owned, read-only facts.

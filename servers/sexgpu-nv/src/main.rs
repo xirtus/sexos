@@ -486,6 +486,25 @@ pub extern "C" fn _start() -> ! {
     let Some(chip) = Chip::decode(boot0).filter(|c| c.gsp_boot_supported()) else {
         log!("[nvidia.gsp.failed] step=chip reason=unsupported boot0={:#010x}", boot0); park()
     };
+    #[cfg(feature = "diagnostic-copy-elf-swap")]
+    if chip.chipset == 0x174 {
+        // The x17's FB-size register returned 0xbadf5108 for roughly one
+        // second after the physically verified FLR. A replacement ELF starts
+        // at that boundary, so wait before calculating its GSP VRAM layout.
+        let began = sex_pdx::get_ticks();
+        let mut ready = false;
+        for checkpoint in [0, 128, 1024, 5000] {
+            while sex_pdx::get_ticks().saturating_sub(began) < checkpoint {
+                let _ = sex_pdx::sys_wait_self_ticks(64);
+            }
+            let fb = bar0.read(sex_gpu_nv::regs::PFB_VIDMEM_SIZE_MB);
+            let workspace = bar0.read(sex_gpu_nv::regs::PDISP_VGA_WORKSPACE_BASE);
+            log!("[nvidia.swap.fb_wait] ms={} fb_mib={:#010x} workspace={:#010x}",
+                sex_pdx::get_ticks().saturating_sub(began), fb, workspace);
+            if fb == 0x2000 && workspace == 1 { ready = true; break; }
+        }
+        if !ready { log!("[nvidia.swap.image] stopped reason=fb_control_not_ready"); park() }
+    }
     #[cfg(feature = "diagnostic-copy-gsp-unload")]
     if chip.chipset == 0x174 { observe_sor_bank(&mut bar0, "pre_gsp"); }
 
@@ -612,6 +631,21 @@ pub extern "C" fn _start() -> ! {
     }
     #[cfg(all(feature = "diagnostic-sysmem-copy", not(feature = "diagnostic-sysmem-sweep"), not(feature = "diagnostic-gsp-reload")))]
     {
+        #[cfg(feature = "diagnostic-copy-elf-swap")]
+        let boot_epoch = match n::current_epoch(n::SLOT) {
+            Ok(epoch @ 1..=3) => epoch,
+            other => { log!("[nvidia.swap.image] stopped reason=epoch_query result={:?}", other); park() }
+        };
+        #[cfg(feature = "diagnostic-copy-elf-swap")]
+        log!("[nvidia.swap.image] variant={} epoch={} rm_ready={} pool=retained",
+            if cfg!(feature = "diagnostic-copy-elf-swap-b") { "B" } else { "A" },
+            boot_epoch, session.is_some() as u8);
+        #[cfg(feature = "diagnostic-copy-elf-swap")]
+        let mut copy = match sysmem_copy::Sweep::new_for_firmware_epoch(runtime_dma, boot_epoch) {
+            Ok(copy) => copy,
+            Err(e) => { log!("[nvidia.swap.image] stopped reason={:?}", e); park() }
+        };
+        #[cfg(not(feature = "diagnostic-copy-elf-swap"))]
         let mut copy = sysmem_copy::Sweep::new(runtime_dma);
         if let Some((mut session, info)) = session {
             let result = sysmem_copy::run(
@@ -675,6 +709,13 @@ pub extern "C" fn _start() -> ! {
                                                                             if restored.is_ok() {
                                                                                 let reattached = n::flr_vtd_reattach(n::SLOT);
                                                                                 log!("[nvidia.copy.kernel_flr] reattach={:?} pool=retained reset_verified=0", reattached);
+                                                                                #[cfg(feature = "diagnostic-copy-elf-swap")]
+                                                                                if reattached.is_ok() {
+                                                                                    log!("[nvidia.swap.ready] variant={} old_epoch={} next_epoch={} state=flr_vtd_reattached pool=retained",
+                                                                                        if cfg!(feature = "diagnostic-copy-elf-swap-b") { "B" } else { "A" },
+                                                                                        boot_epoch, boot_epoch + 1);
+                                                                                    park();
+                                                                                }
                                                                                 #[cfg(feature = "diagnostic-copy-fresh-gsp-after-flr")]
                                                                                 if reattached.is_ok() {
                                                                                     let epoch = n::fresh_epoch(n::SLOT);
