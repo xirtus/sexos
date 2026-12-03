@@ -58,7 +58,9 @@ child MAIN/PATCH zeroing, correlated RM tree, verified 132-page VAS
 and retained table range, C56F allocation telemetry, GR0 runlist and
 CHID, and the image-specific terminal. The GR0 route must follow the
 class and clean VT-d preflight and carry the source-qualified BAR,
-CHRAM, channel count and PBDMA geometry. C56F allocation differences at
+CHRAM, channel count and PBDMA geometry. The route precedes the KGR
+context records. A second clean VT-d checkpoint follows those records
+and precedes the golden zeroing receipt. C56F allocation differences at
 the two permitted offsets must show the request bytes as zero. For v184 it also requires the
 first quiet qualification, a correlated four-byte BIND reply for GR0
 engine 1 on the same child channel, then the second quiet interval in
@@ -86,7 +88,8 @@ and the installed RAMIN/PDB unverified. Signed v181 at `89c8f5e70` emits
 at `1bf6e4c77` emits `schedule_rpc=none`.
 A positive hardware scheduling or PDB assertion on a fresh diagnostic record is
 a stop. A coherent sequence does not qualify a new GPU epoch, channel
-execution, or DMA retirement.
+execution, or DMA retirement. Conflicting child diagnostic records and
+diagnostic tags with missing payloads stop the check through EOF.
 
 The pinned image digest checks the supplied file. It does not attest
 which image the target actually booted or cryptographically link a raw

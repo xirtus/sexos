@@ -34,7 +34,11 @@ FRESH = "[nvidia.gr.fresh_vas] "
 CHILD = "[nvidia.compute.fresh_c56f] "
 BIND = "[nvidia.compute.fresh_bind] "
 SCHEDULE = "[nvidia.compute.fresh_schedule] "
-OTHER_CHILD = ("[nvidia.compute.child] ", "[nvidia.graphics.child] ", "[nvidia.compute.fresh_promote] ")
+OTHER_CHILD = (
+    "[nvidia.compute.child] ", "[nvidia.compute.admission] ", "[nvidia.graphics.child] ",
+    "[nvidia.compute.fresh_promote] ", "[nvidia.compute.fresh_c7c0] ",
+)
+DIAGNOSTIC_TAGS = frozenset(prefix.rstrip() for prefix in (FRESH, CHILD, BIND, SCHEDULE, *OTHER_CHILD))
 PREFLIGHT = "[nvidia.gr.preflight] "
 VT_D = PREFLIGHT + "phase=vtd "
 BOOT_VT_D = "[nvidia.gsp.vtd_sample] "
@@ -130,6 +134,8 @@ class Receipt:
         domains = set()
         for i, line in enumerate(lines, 1):
             where = f"line {i}"
+            if line.rstrip() in DIAGNOSTIC_TAGS:
+                raise Stop("incomplete_log", f"diagnostic tag without payload at {where}")
             if line.startswith(("[nvidia.gr.", "[nvidia.rm.failed]", CHILD, BIND, SCHEDULE)) and (
                 re.search(r"\bstatus:\s*31\b|\bstatus=(?:Some\(31\)|31\b)", line)
             ):
@@ -450,7 +456,8 @@ class Receipt:
         route_line, route = self.routes[0]
         class_line = self.classes[0][0]
         require(any(class_line < sample < route_line for sample, _ in self.vtd)
-                and self.gsp_ready[0][0] < class_line < route_line < self.kgr[0][0] < self.records[0][0],
+                and self.gsp_ready[0][0] < class_line < route_line < self.kgr[0][0]
+                and any(self.kgr[-1][0] < sample < self.records[0][0] for sample, _ in self.vtd),
                 "inconsistent_receipt", "GR0 route is out of class, VT-d or custody order")
         geometry = re.fullmatch(
             rf"index=0 descriptor={HEX} runlist=(\d+) base={HEX} channels=(\d+) chram={HEX} "

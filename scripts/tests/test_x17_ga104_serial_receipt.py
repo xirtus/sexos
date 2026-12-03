@@ -416,7 +416,22 @@ class ReceiptTests(unittest.TestCase):
         out_of_order = log.replace("\n".join(schedule_lines), "\n".join([schedule_lines[1], schedule_lines[0], schedule_lines[2]]))
         self.stop("inconsistent_receipt", out_of_order, 185)
         self.stop("inconsistent_receipt", log + "[nvidia.compute.fresh_promote] phase=promotion_attempt\n", 185)
+        self.stop("inconsistent_receipt", log + "[nvidia.compute.fresh_c7c0] complete c7c0=allocated submission=none\n", 185)
+        self.stop("incomplete_log", log + "[nvidia.compute.fresh_promote]", 185)
+        self.stop("incomplete_log", log + "[nvidia.compute.fresh_schedule]  ", 185)
+        self.stop("inconsistent_receipt", log + "[nvidia.compute.admission] complete submission=none\n", 185)
+        self.stop("incomplete_log", log + "[nvidia.compute.admission]", 185)
         self.stop("gsp_failure", log + receipt.SCHEDULE + 'stopped phase=post_schedule_quiet reason=Gsp("RM fault or event backlog during GPU diagnostic") backing=retained submission=none\n', 185)
+
+    def test_child_requires_post_kgr_vtd_sample_before_zero(self):
+        sample = receipt.VT_D + "domain=7 drained=0 zero=0 overflow=Some(0)\n"
+        zero = receipt.FRESH + "phase=golden_zero verified=1 pre_vas=1\n"
+        for version in (183, 184, 185):
+            with self.subTest(version=version):
+                log = serial(version)
+                self.assertIn(sample + zero, log)
+                moved = log.replace(sample + zero, zero).replace(ARCHIVED_ROUTE, sample + ARCHIVED_ROUTE)
+                self.stop("inconsistent_receipt", moved, version)
 
     def test_child_route_geometry_and_preflight_order(self):
         log = serial(184)
