@@ -443,7 +443,7 @@ class Receipt:
         route_line, route = self.routes[0]
         class_line = self.classes[0][0]
         require(any(class_line < sample < route_line for sample, _ in self.vtd)
-                and self.gsp_ready[0][0] < class_line < route_line < self.records[0][0],
+                and self.gsp_ready[0][0] < class_line < route_line < self.kgr[0][0] < self.records[0][0],
                 "inconsistent_receipt", "GR0 route is out of class, VT-d or custody order")
         geometry = re.fullmatch(
             rf"index=0 descriptor={HEX} runlist=(\d+) base={HEX} channels=(\d+) chram={HEX} "

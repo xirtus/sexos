@@ -402,6 +402,8 @@ class ReceiptTests(unittest.TestCase):
         without_route = log.replace(ARCHIVED_ROUTE + "\n", "")
         for prefix in (receipt.PREFLIGHT + "phase=class_list", receipt.VT_D):
             self.stop("inconsistent_receipt", without_route.replace(prefix, ARCHIVED_ROUTE + "\n" + prefix, 1), 184)
+        late_route = without_route.replace(receipt.FRESH + "phase=golden_zero", ARCHIVED_ROUTE + "\n" + receipt.FRESH + "phase=golden_zero", 1)
+        self.stop("inconsistent_receipt", late_route, 184)
         self.assertEqual(receipt.Receipt(log.replace("runlist=0", "runlist=128")).verify(184)["child"]["runlist"], 128)
 
     def test_reject_nonzero_c56f_requests_and_conflicting_tail(self):
