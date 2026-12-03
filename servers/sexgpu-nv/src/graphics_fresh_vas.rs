@@ -108,8 +108,10 @@ pub(super) fn probe(
         vas.stage_with_pre_control(session, bar0, &mut clock, |bar0| {
             log!("{} phase=vas_alloc status=0 correlated=1", LABEL);
             image.verify_before_control(|address, page| read(bar0, &image, address, page))?;
-            log!("{} phase=before_control pages_verified={} root={:#x} root_bytes={:02x?} pd1_slot={} pd1_word={:#018x}",
-                LABEL, gr_vm::TABLE_PAGES, root.physical, root_bytes, pd1_slot, 0u64);
+            log!("{} phase=before_control pages_verified={} root={:#x} pd1_slot={} pd1_word={:#018x}",
+                LABEL, gr_vm::TABLE_PAGES, root.physical, pd1_slot, 0u64);
+            log!("{} phase=before_control_root root={:#x} root_bytes={:02x?}",
+                LABEL, root.physical, root_bytes);
             Ok(())
         })
     };
@@ -127,8 +129,10 @@ pub(super) fn probe(
     let word = image
         .capture_after_control(|address, page| read(bar0, &image, address, page))
         .unwrap_or_else(|error| stopped("after_control", error));
-    log!("{} phase=after_control pages_verified={} root={:#x} root_bytes={:02x?} pd1_slot={} pd1_word={:#018x} changed={} submission=none",
-        LABEL, gr_vm::TABLE_PAGES, root.physical, root_bytes, pd1_slot, word, (word != 0) as u8);
+    log!("{} phase=after_control pages_verified={} root={:#x} pd1_slot={} pd1_word={:#018x} changed={} submission=none",
+        LABEL, gr_vm::TABLE_PAGES, root.physical, pd1_slot, word, (word != 0) as u8);
+    log!("{} phase=after_control_root root={:#x} root_bytes={:02x?}",
+        LABEL, root.physical, root_bytes);
     match session.poll_events(bar0, &mut clock, 16) {
         Ok(count) if count < 16 && session.first_fault().is_none() => {}
         Ok(_) => stopped(
