@@ -584,6 +584,7 @@ pub struct AudioDecoder {
     needs_keyframe: bool,
     decode_queue: VecDeque<EncodedAudioChunk>,
     ready_audio: VecDeque<AudioData>,
+    opus_timing: Option<crate::opus_frame_decode::OpusTimingCalculator>,
 }
 
 impl Default for AudioDecoder {
@@ -601,6 +602,7 @@ impl AudioDecoder {
             needs_keyframe: true,
             decode_queue: VecDeque::new(),
             ready_audio: VecDeque::new(),
+            opus_timing: None,
         }
     }
 
@@ -641,9 +643,28 @@ impl AudioDecoder {
             return Err(WebCodecsError::InvalidState);
         }
         validate_audio_config(&config)?;
+
+        let opus_timing = if is_opus_codec(&config.codec) {
+            let pre_skip = match config.description.as_deref() {
+                Some(desc) if desc.starts_with(b"OpusHead") => {
+                    let head = crate::opus_frame_decode::parse_opus_head(desc)
+                        .map_err(|_| WebCodecsError::InvalidConfig("invalid OpusHead description"))?;
+                    head.pre_skip
+                }
+                _ => 0,
+            };
+            Some(crate::opus_frame_decode::OpusTimingCalculator::new(
+                pre_skip,
+                config.sample_rate,
+            ))
+        } else {
+            None
+        };
+
         self.decode_queue.clear();
         self.ready_audio.clear();
         self.config = Some(config);
+        self.opus_timing = opus_timing;
         self.state = CodecState::Configured;
         self.needs_keyframe = true;
         Ok(())
@@ -679,11 +700,23 @@ impl AudioDecoder {
             return Ok(self.ready_audio.pop_front());
         };
         let cfg = self.config.as_ref().ok_or(WebCodecsError::InvalidState)?;
-        let channels = usize::from(cfg.number_of_channels.max(1));
-        let number_of_frames = chunk.data.len() / (channels * 2);
+        let (number_of_frames, duration_us) = if let Some(ref mut timing) = self.opus_timing {
+            let pkt = crate::opus_frame_decode::parse_opus_packet(&chunk.data)
+                .map_err(|_| WebCodecsError::DecodeError("malformed Opus packet"))?;
+            let frame_timing = timing
+                .advance_packet(&pkt)
+                .map_err(|_| WebCodecsError::DecodeError("Opus timing overflow"))?;
+            (
+                frame_timing.emitted_pcm_frames,
+                chunk.duration_us.or(Some(frame_timing.duration_us)),
+            )
+        } else {
+            let channels = usize::from(cfg.number_of_channels.max(1));
+            (chunk.data.len() / (channels * 2), chunk.duration_us)
+        };
         let audio = AudioData {
             timestamp_us: chunk.timestamp_us,
-            duration_us: chunk.duration_us,
+            duration_us,
             sample_rate: cfg.sample_rate,
             number_of_channels: cfg.number_of_channels,
             number_of_frames,
@@ -721,6 +754,7 @@ impl AudioDecoder {
         self.decode_queue.clear();
         self.ready_audio.clear();
         self.config = None;
+        self.opus_timing = None;
         self.state = CodecState::Unconfigured;
         self.needs_keyframe = true;
         Ok(())
@@ -731,9 +765,15 @@ impl AudioDecoder {
         self.decode_queue.clear();
         self.ready_audio.clear();
         self.config = None;
+        self.opus_timing = None;
         self.state = CodecState::Closed;
         self.needs_keyframe = true;
     }
+}
+
+fn is_opus_codec(codec: &str) -> bool {
+    let prefix = codec.split('.').next().unwrap_or("");
+    matches!(prefix, "opus" | "Opus")
 }
 
 fn validate_audio_config(cfg: &AudioDecoderConfig) -> Result<(), WebCodecsError> {
