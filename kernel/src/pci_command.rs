@@ -233,6 +233,9 @@ fn nvidia_flr_begin(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
         || ((u64::from(bars_raw[4]) << 32) | u64::from(bars_raw[3] & !0xf)) != plan.pre_gpu_bars[2]
     { return [w::IO, 0, 0, 0, 0]; }
     let at = status.capability + 8;
+    // Device Control low half only: upper Device Status RW1C half is zero.
+    // Publish the attempt with a post-write tick while holding its lock.
+    unsafe { crate::hal::pci::pci_config_write(1, 0, 0, at, write); }
     let started = crate::interrupts::TICKS.load(Ordering::Acquire);
     *attempt = Some(NvidiaFlrAttempt {
         epoch, started, old_flush_low: bar0.flush_low, boot0: bar0.boot0,
@@ -243,8 +246,6 @@ fn nvidia_flr_begin(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
         vtd_reattached: false, fresh_epoch_granted: false,
     });
     drop(attempt);
-    // Device Control low half only: upper Device Status RW1C half is zero.
-    unsafe { crate::hal::pci::pci_config_write(1, 0, 0, at, write); }
     crate::serial_println!(
         "[nvidia.kernel_flr.begin] pd={} epoch={} bdf=01:00.0 devctl_at={:#x} tick={} old_flush_low={:#x} flr=1 reset_verified=0 pool_reusable=0",
         pd.id, epoch, at, started, bar0.flush_low,
@@ -260,9 +261,13 @@ fn nvidia_flr_pci_after(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
     if !cfg!(feature = "diagnostic-gpu-flr-pci") || pd.id != GPU_PD || slot != SLOT {
         return [w::DENIED, 0, 0, 0, 0];
     }
-    let Some(a) = *NVIDIA_FLR_ATTEMPT.lock() else { return [w::DENIED, 0, 0, 0, 0]; };
+    // Keep the attempt stable through the PCI reads and receipt publication.
+    let mut attempt = NVIDIA_FLR_ATTEMPT.lock();
+    let Some(a) = attempt.as_mut() else { return [w::DENIED, 0, 0, 0, 0]; };
     let elapsed = crate::interrupts::TICKS.load(Ordering::Acquire).saturating_sub(a.started);
-    if elapsed < 100 { return [w::IO, elapsed, 0, 0, 0]; }
+    if !crate::gpu_flr_policy::flr_settled(elapsed, crate::apic::TICK_US) {
+        return [w::IO, elapsed, 0, 0, 0];
+    }
     let read = |f, at| unsafe { crate::hal::pci::pci_config_read(1, 0, f, at) };
     let gpu_id = read(0, 0);
     let sibling_id = read(1, 0);
@@ -274,22 +279,27 @@ fn nvidia_flr_pci_after(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
     let gpu_bar3 = read(0, 0x1c);
     let gpu_bar3_hi = read(0, 0x20);
     let sibling_bar0 = read(1, 0x10);
+    let valid = gpu_id == crate::gpu_flr_policy::X17_GPU_PCI_ID
+        && sibling_id == crate::gpu_flr_policy::X17_HDA_PCI_ID
+        && gpu_command as u16 & 0x6 == 0
+        && sibling_command as u16 & 0x4 == 0
+        && sibling_bar0 & !0xf == a.sibling_bar0
+        && [gpu_bar0, gpu_bar1, gpu_bar1_hi, gpu_bar3, gpu_bar3_hi]
+            == [0, a.bars_raw[1] & 0xf, 0, a.bars_raw[3] & 0xf, 0];
+    let old_flush_low = a.old_flush_low;
+    if valid {
+        a.pci_observed = true;
+    }
+    drop(attempt);
     crate::serial_println!(
         "[nvidia.kernel_flr.pci_after] pd={} elapsed={} gpu_id={:#010x} sibling_id={:#010x} gpu_command={:#010x} sibling_command={:#010x} gpu_bars_raw=[{:#010x},{:#010x},{:#010x},{:#010x},{:#010x}] sibling_bar0_raw={:#010x} old_flush_low={:#x} reset_verified=0 pool_reusable=0",
         pd.id, elapsed, gpu_id, sibling_id, gpu_command, sibling_command,
         gpu_bar0, gpu_bar1, gpu_bar1_hi, gpu_bar3, gpu_bar3_hi,
-        sibling_bar0, a.old_flush_low,
+        sibling_bar0, old_flush_low,
     );
-    if gpu_id != crate::gpu_flr_policy::X17_GPU_PCI_ID
-        || sibling_id != crate::gpu_flr_policy::X17_HDA_PCI_ID
-        || gpu_command as u16 & 0x6 != 0
-        || sibling_command as u16 & 0x4 != 0
-        || sibling_bar0 & !0xf != a.sibling_bar0
-        || [gpu_bar0, gpu_bar1, gpu_bar1_hi, gpu_bar3, gpu_bar3_hi] != [0, a.bars_raw[1] & 0xf, 0, a.bars_raw[3] & 0xf, 0]
-    {
+    if !valid {
         return [w::IO, elapsed, u64::from(gpu_id), u64::from(sibling_id), 0];
     }
-    if let Some(ref mut state) = *NVIDIA_FLR_ATTEMPT.lock() { state.pci_observed = true; }
     [0, elapsed, u64::from(gpu_command), u64::from(sibling_command), u64::from(gpu_bar0)]
 }
 
