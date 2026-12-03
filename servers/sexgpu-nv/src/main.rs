@@ -30,9 +30,15 @@ compile_error!("diagnostic-vram-alloc requires an allocation-only GPU build");
 compile_error!("diagnostic-vram-memlist requires a standalone fresh GPU build");
 #[cfg(all(feature = "diagnostic-vram-roundtrip", any(feature = "diagnostic-sysmem-sweep", feature = "diagnostic-gsp-reload")))]
 compile_error!("diagnostic-vram-roundtrip requires one fresh copy generation");
+#[cfg(all(feature = "diagnostic-compute-admission", any(feature = "diagnostic-sysmem-copy", feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-alloc", feature = "diagnostic-gsp-reload")))]
+compile_error!("diagnostic-compute-admission requires an exclusive fresh GPU epoch");
+#[cfg(all(feature = "diagnostic-compute-admission", not(feature = "diagnostic-ga104-flush-page")))]
+compile_error!("diagnostic-compute-admission requires the GA104 flush page");
 
 extern crate alloc;
 mod hdmi_probe;
+#[cfg(feature = "diagnostic-compute-admission")]
+mod compute_smoke;
 #[cfg(feature = "diagnostic-vram-roundtrip")]
 mod copy_preflight;
 mod inventory;
@@ -42,7 +48,7 @@ mod boot_vtd;
 mod vram_alloc;
 #[cfg(any(feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-roundtrip"))]
 mod vram_memlist;
-#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy"))]
+#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission"))]
 mod vtd_guard;
 #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-copy-gsp-unload"))]
 mod reload;
@@ -613,6 +619,15 @@ pub extern "C" fn _start() -> ! {
     };
     report_firmware_log_puts(&mem, "init_done");
     let session = rm_bringup(&mut bar0, &mut Tsc, &mut mem, &report, chip, framebuffer_disjoint.ok());
+    #[cfg(feature = "diagnostic-compute-admission")]
+    {
+        if let Some((mut session, info)) = session {
+            compute_smoke::serve(&mut session, &mut bar0, &report, chip, &info,
+                runtime_dma, flush_dma);
+        }
+        log!("[nvidia.compute.admission] unavailable reason=rm_bringup_failed");
+        park()
+    }
     #[cfg(feature = "diagnostic-vram-memlist")]
     {
         if let Some((mut session, info)) = session {
@@ -983,9 +998,10 @@ fn rm_bringup<'m, 'dma>(
     match s.device_classes(bar0, clock, rm::CLIENT, rm::DEVICE) {
         Ok(classes) => {
             let entries = classes.entries();
-            log!("[nvidia.rm.classes] count={} c56f={} c561={} c6b5={} c7b5={}",
+            log!("[nvidia.rm.classes] count={} c56f={} c561={} c6b5={} c7b5={} c7c0={}",
                 entries.len(), entries.contains(&0xc56f) as u8, entries.contains(&0xc561) as u8,
-                entries.contains(&0xc6b5) as u8, entries.contains(&0xc7b5) as u8);
+                entries.contains(&0xc6b5) as u8, entries.contains(&0xc7b5) as u8,
+                entries.contains(&sex_gpu_nv::compute_probe::COMPUTE_CLASS) as u8);
         }
         Err(e) => log!("[nvidia.rm.classes] unavailable reason={:?}", e),
     }

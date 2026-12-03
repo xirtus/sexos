@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+//! Host-side GA104 compute admission and packet draft.
+//!
+//! R535's class-list control and the x17 v6 trace establish that C7C0 can be
+//! allocated. They do not prove a GR channel, QMD execution or output bytes.
+//! This module only validates caller-owned ranges and encodes the QMD/method
+//! stream. The owner must keep all backing pinned through a verified fence or
+//! an independently confirmed GPU reset before publishing a GPFIFO entry.
+
+use core::ops::Range;
+use sex_satin::{push::{self, ComputeSetup, Push}, qmd::{self, Launch, Qmd}};
+
+pub const CHANNEL_CLASS: u32 = push::AMPERE_CHANNEL_GPFIFO_A;
+pub const COMPUTE_CLASS: u32 = push::AMPERE_COMPUTE_B;
+pub const PACKET_WORDS: usize = 64;
+const GPU_VA_LIMIT: u64 = 1 << 40;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    MissingChannelClass,
+    MissingComputeClass,
+    InvalidRange(&'static str),
+    Overlap,
+    InvalidLaunch,
+    Qmd(qmd::Error),
+    Push(push::Error),
+}
+
+/// GPU VAs that a future exclusive GR channel must map. The program, root,
+/// QMD, scratch, output, push buffer and fence cannot alias one another. CPU owners
+/// of these ranges are intentionally outside this pure encoder.
+#[derive(Clone, Debug)]
+pub struct Windows {
+    pub program: Range<u64>,
+    pub root: Range<u64>,
+    pub qmd: Range<u64>,
+    pub scratch: Range<u64>,
+    pub output: Range<u64>,
+    pub push: Range<u64>,
+    pub fence: Range<u64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Grid {
+    pub registers: u32,
+    pub local_size: [u32; 3],
+    pub groups: [u32; 3],
+    pub shared_bytes: u32,
+    pub barriers: u32,
+    pub root_bytes: u32,
+    pub scratch_per_sm: u64,
+    pub sm_count: u32,
+    /// A private, initially zero completion word receives this exact value.
+    pub fence_token: u32,
+}
+
+/// Prepublication bytes. `gp_fifo_entry` is only an encoding; no ring/USERD
+/// write, doorbell, or lifetime retirement happens in this module.
+pub struct Draft {
+    qmd: Qmd,
+    packet: [u32; PACKET_WORDS],
+    words: usize,
+    gp_fifo_entry: u64,
+    fence_token: u32,
+}
+
+impl Draft {
+    pub fn qmd(&self) -> &Qmd { &self.qmd }
+    pub fn packet(&self) -> &[u32] { &self.packet[..self.words] }
+    pub fn gp_fifo_entry(&self) -> u64 { self.gp_fifo_entry }
+    pub fn fence_token(&self) -> u32 { self.fence_token }
+}
+
+fn bounded(name: &'static str, range: &Range<u64>, align: u64, minimum: u64) -> Result<(), Error> {
+    if range.start == 0 || range.start % align != 0 || range.end <= range.start
+        || range.end > GPU_VA_LIMIT || range.end - range.start < minimum
+    { return Err(Error::InvalidRange(name)); }
+    Ok(())
+}
+
+fn disjoint(w: &Windows) -> bool {
+    let all = [&w.program, &w.root, &w.qmd, &w.scratch, &w.output, &w.push, &w.fence];
+    for (i, a) in all.iter().enumerate() {
+        if all.iter().skip(i + 1).any(|b| a.start < b.end && b.start < a.end) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Draft one C7C0 launch only after the live R535 device class list contains
+/// both classes. A GR engine route and RM object allocation are still separate
+/// hardware admissions; callers must not interpret this as a runnable channel.
+pub fn draft(classes: &[u32], w: &Windows, g: Grid) -> Result<Draft, Error> {
+    if !classes.contains(&CHANNEL_CLASS) { return Err(Error::MissingChannelClass); }
+    if !classes.contains(&COMPUTE_CLASS) { return Err(Error::MissingComputeClass); }
+    bounded("program", &w.program, 256, 256)?;
+    bounded("root", &w.root, 256, 16)?;
+    bounded("qmd", &w.qmd, 256, qmd::QMD_BYTES as u64)?;
+    bounded("scratch", &w.scratch, 4096, 4096)?;
+    bounded("output", &w.output, 4096, 4096)?;
+    bounded("push", &w.push, 4, (PACKET_WORDS * 4) as u64)?;
+    bounded("fence", &w.fence, 4, 4)?;
+    if !disjoint(w) { return Err(Error::Overlap); }
+    let threads = g.local_size.iter().try_fold(1u64, |n, &d| n.checked_mul(u64::from(d)));
+    let scratch_needed = g.scratch_per_sm.checked_mul(u64::from(g.sm_count));
+    if g.fence_token == 0 || g.registers == 0 || g.registers > 511
+        || g.local_size.contains(&0) || g.groups.contains(&0)
+        || !matches!(threads, Some(1..=1024))
+        || g.sm_count == 0 || g.scratch_per_sm == 0
+        || scratch_needed.is_none_or(|n| n > w.scratch.end - w.scratch.start)
+        || g.barriers > 31 || g.root_bytes == 0 || g.root_bytes > 131_056
+        || ((u64::from(g.root_bytes) + 15) & !15) > w.root.end - w.root.start
+    { return Err(Error::InvalidLaunch); }
+    let qmd = qmd::build(&Launch {
+        program: w.program.start,
+        regs: g.registers,
+        local_size: g.local_size,
+        groups: g.groups,
+        shared_bytes: g.shared_bytes,
+        barriers: g.barriers,
+        root: w.root.start,
+        root_bytes: g.root_bytes,
+        release: Some((w.fence.start, g.fence_token)),
+    }).map_err(Error::Qmd)?;
+    let mut packet = [0u32; PACKET_WORDS];
+    let mut push = Push::new(&mut packet);
+    push::compute_setup(&mut push, &ComputeSetup {
+        local_memory: w.scratch.start,
+        local_memory_bytes: w.scratch.end - w.scratch.start,
+        local_per_sm: g.scratch_per_sm,
+        max_sm_count: g.sm_count,
+    }).map_err(Error::Push)?;
+    push::dispatch(&mut push, w.qmd.start).map_err(Error::Push)?;
+    let words = push.len();
+    let gp_fifo_entry = push::try_gp_entry(w.push.start, words as u32)
+        .ok_or(Error::InvalidRange("push entry"))?;
+    Ok(Draft { qmd, packet, words, gp_fifo_entry, fence_token: g.fence_token })
+}
