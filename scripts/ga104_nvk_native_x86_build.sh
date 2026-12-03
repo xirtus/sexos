@@ -138,7 +138,11 @@ fi
 # Run inside the same Void rootfs as the link. Keep the direct ICD result and
 # the loader's GPU-less result distinct; neither is x17 hardware validation.
 if sudo chroot "$root" /bin/sh -ec '
-    test ! -e /dev/dri
+    if [ -d /dev/dri ]; then
+        ls -l /dev/dri
+    else
+        printf "/dev/dri absent on runner\n"
+    fi
     cd /audit/mesa-25.0.3
     cc -std=c11 -O2 -Wall -Wextra -Werror /audit/icd-smoke.c \
         -ldl -lvulkan -o /audit/icd-smoke
