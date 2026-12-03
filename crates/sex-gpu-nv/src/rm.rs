@@ -493,7 +493,7 @@ impl<'m, 'a> Session<'m, 'a> {
         let mut frame = [0u8; CONTROL_HDR + 4];
         control_request(&mut frame, client, channel, CTRL_GPFIFO_BIND, &params);
         let reply = self.call(m, c, FN_GSP_RM_CONTROL, &frame)?;
-        channel_control_ack(reply, client, channel, CTRL_GPFIFO_BIND, 4)?;
+        bind_ack(reply, client, channel, params)?;
         Ok(GrBindReceipt { client, channel, engine })
     }
 
@@ -970,8 +970,12 @@ mod gr_channel_control_tests {
         assert_eq!(rd32(&bind, 8), Some(0xa06f_0104));
         assert_eq!(rd32(&bind, 16), Some(4));
         assert_eq!(rd32(&bind, CONTROL_HDR), Some(1));
-        assert!(channel_control_ack(&bind, CLIENT, 0xf1f0_0008,
-            CTRL_GPFIFO_BIND, 4).is_ok());
+        assert!(bind_ack(&bind, CLIENT, 0xf1f0_0008, 1u32.to_le_bytes()).is_ok());
+
+        let mut wrong_engine = bind;
+        wr32(&mut wrong_engine, CONTROL_HDR, 2);
+        assert_eq!(bind_ack(&wrong_engine, CLIENT, 0xf1f0_0008, 1u32.to_le_bytes()),
+            Err(Error::Gsp("GR BIND reply engine differs from request")));
 
         let mut schedule = [0u8; CONTROL_HDR + 8];
         let mut params = [0u8; 8];
@@ -1112,6 +1116,14 @@ fn channel_control_ack(reply: &[u8], client: u32, channel: u32,
         Some(status) => Err(Error::Rm { what: command, status }),
         None => Err(Error::Gsp("missing GR channel control status")),
     }
+}
+
+fn bind_ack(reply: &[u8], client: u32, channel: u32, engine: [u8; 4]) -> Result<(), Error> {
+    channel_control_ack(reply, client, channel, CTRL_GPFIFO_BIND, engine.len())?;
+    if reply[CONTROL_HDR..] != engine {
+        return Err(Error::Gsp("GR BIND reply engine differs from request"));
+    }
+    Ok(())
 }
 
 fn compute_object_ack(request: &[u8; ALLOC_HDR], reply: &[u8]) -> Result<(), Error> {

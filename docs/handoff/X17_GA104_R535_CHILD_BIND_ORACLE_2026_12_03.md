@@ -64,7 +64,8 @@ diagnostic in a new verified GPU epoch. The BIND build repeats every
 earlier gate, including the fresh golden initialization and child ALLOC,
 and requires a clean 250 ms observation before and after BIND. Its owner
 uses the same acknowledged child client, channel and engine and consumes
-the bind attempt before the RPC. Any uncertain outcome parks with the
+the bind attempt before the RPC. A correlated reply echoes the exact
+four engine bytes. Any uncertain outcome parks with the
 DMA and VRAM retained.
 
 Require `phase=c56f_qualified`, followed by `phase=bind_reply` with
