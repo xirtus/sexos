@@ -70,6 +70,7 @@ moan = { path = "../apps/moan", default-features = false }
 polyamour = { path = "../apps/polyamour" }
 sex-gl = { path = "../crates/sex-gl" }
 sex-canvas = { path = "../crates/sex-canvas" }
+sex-webaudio = { path = "../crates/sex-webaudio" }
 sex-codecs = { path = "../crates/sex-codecs", default-features = false, features = ["std"] }
 sex-js = { path = "../crates/sex-js" }
 sex-wasm = { path = "../crates/sex-wasm" }
@@ -546,6 +547,18 @@ doc = false
 [[bin]]
 name = "fuzz_brootlite_qupid_cinema"
 path = "fuzz_targets/fuzz_brootlite_qupid_cinema.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_webaudio_canvas_gl"
+path = "fuzz_targets/fuzz_webaudio_canvas_gl.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_splicy_polyamour_studio"
+path = "fuzz_targets/fuzz_splicy_polyamour_studio.rs"
 test = false
 doc = false
 
