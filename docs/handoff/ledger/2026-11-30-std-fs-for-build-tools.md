@@ -51,3 +51,14 @@ still open, locks on /media volumes by id.
   files are not followed. Host test `locks_follow_a_rename` (sexfs host gate).
 - C `utimensat` with a folder descriptor other than `AT_FDCWD` and a relative path
   answers `ENOTSUP` instead of touching the same name in the working folder.
+
+## Lock check moved (2026-12-03)
+
+The lock-across-programs check is now in apps/stdspawn (`scripts/process_gate.py`,
+35 checks), with `stdhello lockhold` as the other side in a shared folder. stdhello
+itself starts no program again (30 checks): `scripts/program_rows_full_gate.py` runs
+it in every program row at once, where a helper had no row to start in.
+
+Also: `scripts/install_wild.sh` makes its source checkout on a cache hit when asked
+(`WILD_NEED_SOURCE=1`); `scripts/selfbuild/build_wild_sexos.sh` needs the checkout's
+Cargo.lock and failed on CI machines that restored the linker from cache.

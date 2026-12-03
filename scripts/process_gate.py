@@ -76,7 +76,7 @@ def main():
  try:
   g['wait'](r'\[app.private.retired\] target=41 ',0,120)
   runs=[]
-  s,r=scored('run stdspawn',r'\[stdspawn\.(ok|fail)\] passed=(\d+)/(\d+)\n',34)
+  s,r=scored('run stdspawn',r'\[stdspawn\.(ok|fail)\] passed=(\d+)/(\d+)\n',35)
   log=t()[s:]
   # Files held the pipe runs' streams and handed the working folder on as a grant.
   assert re.search(r'\[files\.pipe\.attached\] starter_row=\d+ slot=\d+ target=\d+ task=\d+ stdio=0x',log),'Files attached no pipe run'

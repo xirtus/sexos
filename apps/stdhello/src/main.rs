@@ -227,26 +227,8 @@ fn main() {
         Ok(kept_out && again && shared && upgraded && b.try_lock().is_ok())
     })();
     check("File::lock, try_lock and unlock", locks.is_ok_and(|ok| ok));
-    // Another program's lock keeps this one out, and ends when that program does.
-    let other = (|| -> std::io::Result<String> {
-        let mut child = std::process::Command::new("stdhello").args(["lockhold", "stdhello-tree/copy.txt", "stdhello-tree/held.mark"]).spawn()?;
-        let began = Instant::now();
-        while !std::fs::exists("stdhello-tree/held.mark")? && began.elapsed() < Duration::from_secs(120) { std::thread::sleep(Duration::from_millis(20)); }
-        let marked = began.elapsed();
-        let f = std::fs::File::open("stdhello-tree/copy.txt")?;
-        let mark = std::fs::read("stdhello-tree/held.mark");
-        // The holder is still running (it waits for the release mark): kept out.
-        let tried = f.try_lock();
-        let kept_out = mark.as_ref().is_ok_and(|m| m == b"held") && matches!(tried, Err(std::fs::TryLockError::WouldBlock));
-        std::fs::write("stdhello-tree/held.mark.release", "go")?;
-        // Waits here until the holder ends (it never unlocks).
-        f.lock()?;
-        let waited = began.elapsed();
-        let ended = child.wait()?;
-        Ok(if kept_out && ended.success() { "ok".into() } else { format!("mark={:?} after {marked:?} try_lock={tried:?} locked after {waited:?} child={ended:?}", mark.map(|m| String::from_utf8_lossy(&m).into_owned())) })
-    })();
-    if !other.as_ref().is_ok_and(|r| r == "ok") { println!("lock across programs: {other:?}"); sex_std::record(&format!("[stdhello.detail] lock across programs: {other:?}")); }
-    check("a lock across programs", other.is_ok_and(|r| r == "ok"));
+    // A lock across programs is proved by apps/stdspawn (this program's `lockhold` is the
+    // other side): this run starts nothing, so it fits when every program row is in use.
     check("remove_dir_all", std::fs::remove_dir_all("stdhello-tree").is_ok() && std::fs::metadata("stdhello-tree").is_err());
     // Files as memory, through the memmap2 API (crates/sex-memmap2 over sex_std::mmap):
     // how rustc reads a crate's metadata and a linker its inputs and its output.

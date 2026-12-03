@@ -296,6 +296,29 @@ fn main() {
     check("a folder shared with children", seen == ["<NotFound>", "together", "below", "further"] && [&apart, &together, &below, &further].iter().all(|r| r.as_ref().is_ok_and(|s| s.success())),
           format!("{seen:?} {apart:?} {together:?} {below:?} {further:?}"));
 
+    // A file lock across programs (`File::lock`): another program's lock keeps this one
+    // out, and ends when that program does. `stdhello lockhold FILE MARK` takes the lock,
+    // names MARK by a rename, waits for MARK.release, and ends without unlocking.
+    let locked = (|| -> std::io::Result<String> {
+        std::fs::write("shared/lock.txt", "locked")?;
+        let mut child = Command::new("stdhello").args(["lockhold", "shared/lock.txt", "shared/held.mark"]).share_folder(true).spawn()?;
+        let began = Instant::now();
+        while !std::fs::exists("shared/held.mark")? && began.elapsed() < Duration::from_secs(120) { std::thread::sleep(Duration::from_millis(20)); }
+        let marked = began.elapsed();
+        let f = std::fs::File::open("shared/lock.txt")?;
+        let mark = std::fs::read("shared/held.mark");
+        // The holder is still running (it waits for the release mark): kept out.
+        let tried = f.try_lock();
+        let kept_out = mark.as_ref().is_ok_and(|m| m == b"held") && matches!(tried, Err(std::fs::TryLockError::WouldBlock));
+        std::fs::write("shared/held.mark.release", "go")?;
+        // Waits here until the holder ends (it never unlocks).
+        f.lock()?;
+        let waited = began.elapsed();
+        let ended = child.wait()?;
+        Ok(if kept_out && ended.success() { "ok".into() } else { format!("mark={:?} after {marked:?} try_lock={tried:?} locked after {waited:?} child={ended:?}", mark.map(|m| String::from_utf8_lossy(&m).into_owned())) })
+    })();
+    check("a file lock across programs", locked.as_ref().is_ok_and(|r| r == "ok"), format!("{locked:?}"));
+
     // More children at once than there are pipe slots or program rows: the starts wait
     // for room, as a parallel build's do.
     let began = Instant::now();
