@@ -43,6 +43,7 @@ pub mod settings;
 pub mod theme;
 pub mod transform;
 pub mod ui;
+pub mod uv_unwrap;
 pub mod uvedit;
 
 #[cfg(target_arch = "x86_64")]
