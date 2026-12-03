@@ -686,7 +686,7 @@ fn probe_compute_child(
                                         .unwrap_or_else(|error| stop_control(CONTROL, "control_fence", error, true));
                                     let chram_sample = route.ga104_channel_state(bar0, chip, CHID)
                                         .unwrap_or_else(|error| stop_control(CONTROL, "control_chram", error, true));
-                                    let idle = sex_gpu_nv::fifo::gr_channel_ready(chram_sample)
+                                    let idle = sex_gpu_nv::fifo::gr_channel_fence_quiet(chram_sample)
                                         .unwrap_or_else(|error| stop_control(CONTROL, "control_chram", error, true));
                                     let now = sex_pdx::get_ticks();
                                     if now.wrapping_sub(started) >= 1_000 {
