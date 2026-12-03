@@ -11,7 +11,7 @@ use collar::{
     encode_reply, CollarService, ConsentDecision, ConsentRequestId, ConsentStatus, DenyReason,
     MemoryDiary, ReplyStatus, OP_COLLAR_CHECK, OP_COLLAR_CONSENT_DECIDE, OP_COLLAR_CONSENT_POLL,
     OP_COLLAR_DIARY_COUNT, OP_COLLAR_RELOAD_RULES, OP_COLLAR_REQUEST, OP_COLLAR_REVOKE,
-    SILK_SHELL_PD,
+    OP_COLLAR_SESSION_LOCK, OP_COLLAR_SESSION_UNLOCK, SILK_SHELL_PD,
 };
 use sex_collar::Right;
 use sex_pdx::{pdx_listen_raw, pdx_reply, serial_record, sys_yield};
@@ -202,6 +202,30 @@ pub extern "C" fn _start() -> ! {
             OP_COLLAR_DIARY_COUNT => encode_reply(ReplyStatus::Ok {
                 count: service.diary_count(),
             }),
+            OP_COLLAR_SESSION_LOCK => {
+                if msg.caller_pd != SILK_SHELL_PD {
+                    encode_reply(ReplyStatus::Denied {
+                        reason: DenyReason::UnauthorizedApprover,
+                    })
+                } else {
+                    let revoked = service.on_session_lock(now);
+                    serial_record!("[collar.session.lock] revoked={}", revoked);
+                    encode_reply(ReplyStatus::Ok {
+                        count: revoked as u64,
+                    })
+                }
+            }
+            OP_COLLAR_SESSION_UNLOCK => {
+                if msg.caller_pd != SILK_SHELL_PD {
+                    encode_reply(ReplyStatus::Denied {
+                        reason: DenyReason::UnauthorizedApprover,
+                    })
+                } else {
+                    service.on_session_unlock(now);
+                    serial_record!("[collar.session.unlock]");
+                    encode_reply(ReplyStatus::Ok { count: 1 })
+                }
+            }
             _ => continue,
         };
 

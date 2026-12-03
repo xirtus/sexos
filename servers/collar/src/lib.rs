@@ -10,6 +10,7 @@ extern crate alloc;
 
 pub mod diary_codec;
 pub mod protocol;
+pub mod schedule;
 pub mod service;
 
 pub use diary_codec::{
@@ -20,6 +21,11 @@ pub use protocol::{
     decode_reply, encode_reply, ConsentCard, ConsentDecision, ConsentRequestId, ConsentStatus,
     DenyReason, ReplyStatus, OP_COLLAR_CHECK, OP_COLLAR_CONSENT_DECIDE, OP_COLLAR_CONSENT_POLL,
     OP_COLLAR_DIARY_COUNT, OP_COLLAR_RELOAD_RULES, OP_COLLAR_REQUEST, OP_COLLAR_REVOKE,
+    OP_COLLAR_SESSION_LOCK, OP_COLLAR_SESSION_UNLOCK,
+};
+pub use schedule::{
+    GrantGuard, GuardDenial, TimeWindow, DEFAULT_MAX_GRANTS_PER_WINDOW, DEFAULT_RATE_WINDOW_SECS,
+    MAX_TRACKED_PDS, MINUTES_PER_DAY, SECS_PER_DAY,
 };
 pub use service::{
     ActiveGrant, CollarService, DiarySink, DiaryWriteError, MemoryDiary, ReloadReceipt,

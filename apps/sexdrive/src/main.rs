@@ -25,6 +25,8 @@ mod apst;
 mod gate_ping;
 mod identify;
 mod ioq;
+#[allow(dead_code)]
+mod health;
 use dma_transfer::DmaTransfer;
 use sex_pdx::dma_pool::{DmaLease, DmaRegionPool};
 use sex_pdx::memory_region::{RegionView, QUERY_VIEW, READ, WRITE, DMA_ADDRESS};
