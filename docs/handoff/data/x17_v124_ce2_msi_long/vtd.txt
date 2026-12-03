@@ -1,0 +1,33 @@
+[nvidia.iommu] phase=before_command did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.fb_flush] phase=published bus=0x52566000 did=7 before_low=0x00000000 before_high=0x00000000 low=0x00525660 high=0x00000000
+[nvidia.gsp.vtd_sample] phase=prelude point=enter boot_us=0 phase_us=0 did=7 drained=0 zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=prepare point=enter boot_us=112723 phase_us=0 did=7 drained=0 zero=0 other=0 overflows=Some(0)
+[nvidia.iommu] phase=prepare did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=fwsec_frts point=enter boot_us=117840 phase_us=0 did=7 drained=0 zero=0 other=0 overflows=Some(0)
+[nvidia.iommu] phase=fwsec_frts did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_riscv point=enter boot_us=341999 phase_us=0 did=7 drained=0 zero=0 other=0 overflows=Some(0)
+[nvidia.fb_flush] phase=riscv low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.gsp.vtd_sample] phase=sec2_load point=enter boot_us=342231 phase_us=0 did=7 drained=0 zero=0 other=0 overflows=Some(0)
+[nvidia.fb_flush] phase=booter low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.iommu] phase=booter did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=enter boot_us=500035 phase_us=0 did=7 drained=0 zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.dma_onset] ms=499 event=None seq=None did=7 drained=0 zero=0 queues=Ok([2, 0, 0, 0]) log_put=[Some(0), Some(0), Some(0)]
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=752358 phase_us=252322 did=7 drained=0 zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=1005666 phase_us=505631 did=7 drained=0 zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=1258710 phase_us=758675 did=7 drained=0 zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=1511117 phase_us=1011082 did=7 drained=0 zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.dma_onset] ms=1593 event=Some(4098) seq=Some(0) did=7 drained=0 zero=0 queues=Ok([2, 2, 2, 2]) log_put=[Some(103), Some(0), Some(220)]
+[nvidia.gsp.vtd_sample] phase=cpu_sequencer point=enter boot_us=1595789 phase_us=0 did=7 drained=0 zero=0 other=0 overflows=Some(0)
+[nvidia.iommu] phase=before_sequencer did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.iommu] phase=after_sequencer did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=1765087 phase_us=161110 did=7 drained=0 zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.dma_onset] ms=1862 event=Some(4123) seq=Some(0) did=7 drained=0 zero=0 queues=Ok([2, 2, 3, 3]) log_put=[Some(103), Some(0), Some(264)]
+[nvidia.gsp.dma_onset] ms=1865 event=Some(4108) seq=Some(0) did=7 drained=0 zero=0 queues=Ok([2, 2, 4, 4]) log_put=[Some(103), Some(0), Some(264)]
+[nvidia.gsp.dma_onset] ms=1866 event=Some(4108) seq=Some(0) did=7 drained=0 zero=0 queues=Ok([2, 2, 5, 5]) log_put=[Some(103), Some(0), Some(264)]
+[nvidia.gsp.vtd_sample] phase=gsp_init point=wait boot_us=2018050 phase_us=414073 did=7 drained=0 zero=0 other=0 overflows=Some(0)
+[nvidia.gsp.dma_onset] ms=2019 event=Some(4097) seq=Some(0) did=7 drained=0 zero=0 queues=Ok([2, 2, 6, 6]) log_put=[Some(295), Some(2), Some(321)]
+[nvidia.fb_flush] phase=init_done low=0x00525660 high=0x00000000 expected=0x00525660 ok=1
+[nvidia.iommu] phase=init_done did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.iommu] phase=rm_static did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.iommu] phase=rm_device did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
+[nvidia.iommu] phase=rm_display did=7 drained_faults=0 page_zero_reads=0 other_faults=0 unit_overflows=Some(0)
