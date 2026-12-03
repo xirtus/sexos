@@ -12,11 +12,22 @@ pub mod gpu;
 pub mod program;
 pub mod raster;
 pub mod webgl2_ext;
+pub mod webgpu_compute;
 
 pub use webgl2_ext::{
     CubeFace, CubeMapTexture, FilterMode, InstanceAttribOffset, InstancedDrawCall,
     InstancedDrawKind, MipLevel, MipTexture, Std140Layout, Std140Type, UboBinding,
     UboBindingTable, UboError, VertexArrayObject, VertexArrayTable, VertexAttribBinding, WrapMode,
+};
+pub use webgpu_compute::{
+    execute_render_bundles, BarrierTracker, BindGroup, BindGroupEntry, BindGroupLayout,
+    BindGroupLayoutEntry, BindingResource, BindingType, BufferAccess, BufferUsage, ComputePass,
+    ComputePassSummary, ComputePipeline, DispatchRecord, HazardKind, IndexFormat, MemoryBarrier,
+    RenderBundle, RenderBundleCommand, RenderBundleDescriptor, RenderBundleEncoder,
+    RenderBundleSink, ShaderStage, ShaderStageFlags, TextureFormat, WebGpuError, WorkgroupAxis,
+    MAX_BINDINGS_PER_GROUP, MAX_BIND_GROUPS, MAX_COMPUTE_WORKGROUPS_PER_DIMENSION,
+    MAX_STORAGE_BUFFER_BINDING_SIZE, MAX_UNIFORM_BUFFER_BINDING_SIZE, MAX_VERTEX_BUFFERS,
+    MIN_STORAGE_BUFFER_OFFSET_ALIGNMENT, MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
 };
 
 use alloc::collections::BTreeMap;
