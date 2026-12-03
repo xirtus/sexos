@@ -22,6 +22,7 @@ pub mod edit_ops;
 pub mod gpencil;
 pub mod editors;
 pub mod filebrowser;
+pub mod history_checkpoint;
 pub mod input;
 pub mod nodetree;
 pub mod omatools;
