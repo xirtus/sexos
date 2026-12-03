@@ -216,7 +216,13 @@ impl Backlight {
 }
 
 /// Drains brightness requests the desktop queued through the kernel.
-pub fn controls(aml: &Aml, light: &mut Backlight, awcc: &mut Option<crate::wmi::Awcc>, charge: &mut Option<crate::wmi::Charging>) -> bool {
+pub fn controls(
+    aml: &Aml,
+    light: &mut Backlight,
+    awcc: &mut Option<crate::wmi::Awcc>,
+    charge: &mut Option<crate::wmi::Charging>,
+    power_engine: &mut crate::power_profile::PowerProfileEngine,
+) -> bool {
     let mut any = false;
     for _ in 0..8 {
         let r = w::call4(w::FW_CONTROL, 0, 0, 0);
@@ -231,7 +237,14 @@ pub fn controls(aml: &Aml, light: &mut Backlight, awcc: &mut Option<crate::wmi::
                 Some(c) => c.set(aml, value),
                 None => serial_println!("[sexacpi.charge.set] value={} supported=0", value),
             },
-            w::CTL_PROFILE => if let (Some(a), Some(p)) = (awcc.as_mut(), sex_laptop::profile::Profile::from_u8(value)) { a.follow(aml, p) },
+            w::CTL_PROFILE => {
+                if let Some(pp) = crate::power_profile::PowerProfile::from_u8(value) {
+                    power_engine.set_user_profile(pp);
+                }
+                if let (Some(a), Some(p)) = (awcc.as_mut(), sex_laptop::profile::Profile::from_u8(value)) {
+                    a.follow(aml, p);
+                }
+            }
             w::CTL_THERMAL_PROFILE => {
                 use sex_laptop::awcc::Kind;
                 let k = match value {
@@ -320,7 +333,13 @@ fn integers(o: &Option<WrappedObject>) -> Option<Vec<Option<u64>>> {
 static BAT_DIAG_LOGGED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static LID_DIAG_LOGGED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-pub fn read(aml: &Aml, d: &Devices, light: &Backlight, awcc: Option<&crate::wmi::Awcc>) -> w::Sensors {
+pub fn read(
+    aml: &Aml,
+    d: &Devices,
+    light: &Backlight,
+    awcc: &mut Option<crate::wmi::Awcc>,
+    power_engine: &mut crate::power_profile::PowerProfileEngine,
+) -> w::Sensors {
     let mut s = w::Sensors::default();
     let mut raws = Vec::new();
     for b in d.batteries.iter() {
@@ -346,12 +365,56 @@ pub fn read(aml: &Aml, d: &Devices, light: &Backlight, awcc: Option<&crate::wmi:
         }
     }
     if let Some(ac) = d.ac.first() { s.on_ac = eval_int(aml, ac, "_PSR").map(|v| v != 0); }
+    let mut total_remaining = 0u64;
+    let mut total_full = 0u64;
+    let mut total_rate = 0u64;
+    let mut rate_known = !raws.is_empty();
+    let mut discharging = false;
+    for b in &raws {
+        let cap = if b.last_full != battery::UNKNOWN && b.last_full != 0 {
+            b.last_full
+        } else if b.design != battery::UNKNOWN && b.design != 0 {
+            b.design
+        } else {
+            continue;
+        };
+        if b.remaining == battery::UNKNOWN { continue; }
+        total_remaining = total_remaining.saturating_add(b.remaining.min(cap));
+        total_full = total_full.saturating_add(cap);
+        if b.rate == battery::UNKNOWN { rate_known = false; } else { total_rate = total_rate.saturating_add(b.rate); }
+    }
     if let Some(r) = battery::combine(&raws) {
         s.battery_percent = Some(r.percent);
         s.charging = r.charging;
+        discharging = r.discharging;
         s.battery_minutes = r.minutes;
         s.battery_health = r.health;
         s.battery_critical = battery::must_shut_down(&r, s.on_ac);
+    }
+    let decision = power_engine.update(crate::power_profile::PowerSample {
+        on_ac: s.on_ac,
+        battery_percent: s.battery_percent,
+        charging: s.charging,
+        discharging,
+        rate_mw: if rate_known { total_rate } else { crate::power_profile::RATE_UNKNOWN },
+        remaining_mwh: total_remaining,
+        full_mwh: total_full,
+    });
+    if let Some(smooth_min) = decision.minutes_remaining.or(decision.time_to_full_min) {
+        s.battery_minutes = Some(smooth_min);
+    }
+    if decision.profile_changed {
+        serial_println!(
+            "[sexacpi.profile] profile={} dim_s={} tickless={} low_bat={} rate_mw={}",
+            decision.active_profile.name(),
+            decision.policy.dim_timeout_secs,
+            decision.policy.aggressive_tickless as u8,
+            decision.low_battery_forced as u8,
+            decision.smoothed_rate_mw.unwrap_or(0),
+        );
+        if let (Some(a), Some(p)) = (awcc.as_mut(), sex_laptop::profile::Profile::from_u8(decision.active_profile.as_u8())) {
+            a.follow(aml, p);
+        }
     }
     if let Some(lid) = d.lids.first() {
         let lid_res = crate::eval_result(aml, lid, "_LID", Vec::new());
@@ -373,7 +436,7 @@ pub fn read(aml: &Aml, d: &Devices, light: &Backlight, awcc: Option<&crate::wmi:
     }
     // The fan controller's own sensors (CPU, GPU) are often hotter than any ACPI zone.
     // They raise the reading only: the critical trip stays the firmware's `_CRT`.
-    if let Some(t) = awcc.and_then(|a| a.last.hottest_decikelvin()) {
+    if let Some(t) = awcc.as_ref().and_then(|a| a.last.hottest_decikelvin()) {
         if s.hottest_decikelvin.map_or(true, |h| t > h) { s.hottest_decikelvin = Some(t); }
     }
     s.brightness = light.current;

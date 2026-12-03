@@ -3,6 +3,8 @@
 extern crate alloc;
 mod paging_probe;
 mod dsp;
+#[allow(dead_code)]
+mod routing;
 mod sound;
 mod restricted;
 mod resample;
