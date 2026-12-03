@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "default_regression_threshold_pct": 5.0,
+  "categories": {
+    "kernel": {
+      "default_max_total_bytes": 4194304
+    },
+    "server": {
+      "default_max_total_bytes": 12582912
+    },
+    "app": {
+      "default_max_total_bytes": 16777216
+    }
+  },
+  "binaries": {
+    "sex-kernel": {
+      "category": "kernel",
+      "paths": [
+        "target/x86_64-sex/release/sex-kernel",
+        "target/x86_64-unknown-none/release/sex-kernel"
+      ],
+      "max_text_bytes": 1048576,
+      "max_rodata_bytes": 262144,
+      "max_data_bytes": 2097152,
+      "max_total_bytes": 3670016,
+      "baseline_total_bytes": 2402216,
+      "notes": "Monolithic kernel core (verified release ELF: .text 758,408 B, .rodata 158,632 B, .data 1,485,176 B)"
+    },
+    "sexdisplay": {
+      "category": "server",
+      "paths": [
+        "target/x86_64-sex/release/sexdisplay"
+      ],
+      "max_text_bytes": 3145728,
+      "max_total_bytes": 10485760,
+      "notes": "Compositor server with SSE2/AVX2/NEON SIMD blits and glass blur"
+    },
+    "sexfiles": {
+      "category": "server",
+      "paths": [
+        "target/x86_64-sex/release/sexfiles"
+      ],
+      "max_total_bytes": 4194304,
+      "notes": "Filesystem and storage VFS server"
+    },
+    "sexnet": {
+      "category": "server",
+      "paths": [
+        "target/x86_64-sex/release/sexnet"
+      ],
+      "max_total_bytes": 4194304,
+      "notes": "Networking stack server (virtio-net, batched RX/TX, DNS cache)"
+    },
+    "sexinput": {
+      "category": "server",
+      "paths": [
+        "target/x86_64-sex/release/sexinput"
+      ],
+      "max_total_bytes": 2097152,
+      "notes": "HID/keyboard/pointer input server"
+    },
+    "sexbell": {
+      "category": "server",
+      "paths": [
+        "target/x86_64-sex/release/sexbell"
+      ],
+      "max_total_bytes": 2097152,
+      "notes": "Notification and alert daemon"
+    },
+    "sext": {
+      "category": "server",
+      "paths": [
+        "target/x86_64-sex/release/sext"
+      ],
+      "max_total_bytes": 2097152,
+      "notes": "Terminal multiplexer / PTY server"
+    },
+    "collar": {
+      "category": "server",
+      "paths": [
+        "target/x86_64-sex/release/collar"
+      ],
+      "max_total_bytes": 2097152,
+      "notes": "Capability and policy broker"
+    },
+    "silk-shell": {
+      "category": "server",
+      "paths": [
+        "target/x86_64-sex/release/silk-shell"
+      ],
+      "max_total_bytes": 6291456,
+      "notes": "Desktop shell and window chrome coordinator"
+    },
+    "silkbar": {
+      "category": "server",
+      "paths": [
+        "target/x86_64-sex/release/silkbar"
+      ],
+      "max_total_bytes": 4194304,
+      "notes": "Top bar, clock, and tray surface"
+    },
+    "linen": {
+      "category": "server",
+      "paths": [
+        "target/x86_64-sex/release/linen"
+      ],
+      "max_total_bytes": 4194304,
+      "notes": "Wallpaper and fast-paint desktop background surface"
+    },
+    "term": {
+      "category": "app",
+      "paths": [
+        "target/x86_64-sex-app/release/term",
+        "target/x86_64-sex/release/term"
+      ],
+      "max_total_bytes": 6291456,
+      "notes": "Spindle terminal emulator (sex-vt + sex-font)"
+    },
+    "jot": {
+      "category": "app",
+      "paths": [
+        "target/x86_64-sex-app/release/jot",
+        "target/x86_64-sex/release/jot"
+      ],
+      "max_total_bytes": 4194304,
+      "notes": "Lightweight notes/text editor"
+    },
+    "files": {
+      "category": "app",
+      "paths": [
+        "target/x86_64-sex-app/release/files",
+        "target/x86_64-sex/release/files"
+      ],
+      "max_total_bytes": 6291456,
+      "notes": "File manager app"
+    },
+    "settings": {
+      "category": "app",
+      "paths": [
+        "target/x86_64-sex-app/release/settings",
+        "target/x86_64-sex/release/settings"
+      ],
+      "max_total_bytes": 6291456,
+      "notes": "System settings app"
+    },
+    "pdf": {
+      "category": "app",
+      "paths": [
+        "target/x86_64-sex-std/release/pdf",
+        "target/x86_64-sex/release/pdf"
+      ],
+      "max_total_bytes": 16777216,
+      "notes": "Vellum PDF viewer and annotator"
+    },
+    "spreadeagle": {
+      "category": "app",
+      "paths": [
+        "target/x86_64-sex-std/release/spreadeagle",
+        "target/x86_64-sex/release/spreadeagle"
+      ],
+      "max_total_bytes": 16777216,
+      "notes": "Spreadeagle spreadsheet suite"
+    },
+    "bench": {
+      "category": "app",
+      "paths": [
+        "target/x86_64-sex/release/bench",
+        "target/x86_64-sex-app/release/bench"
+      ],
+      "max_total_bytes": 2097152,
+      "notes": "In-guest microbenchmark runner"
+    },
+    "climax": {
+      "category": "app",
+      "paths": [
+        "target/x86_64-sex/release/climax",
+        "target/x86_64-sex-app/release/climax"
+      ],
+      "max_total_bytes": 2097152,
+      "notes": "Climax compute & cache benchmark suite"
+    }
+  }
+}
