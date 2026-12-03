@@ -983,9 +983,10 @@ fn rm_bringup<'m, 'dma>(
     match s.device_classes(bar0, clock, rm::CLIENT, rm::DEVICE) {
         Ok(classes) => {
             let entries = classes.entries();
-            log!("[nvidia.rm.classes] count={} c56f={} c561={} c6b5={} c7b5={}",
+            log!("[nvidia.rm.classes] count={} c56f={} c561={} c6b5={} c7b5={} c7c0={}",
                 entries.len(), entries.contains(&0xc56f) as u8, entries.contains(&0xc561) as u8,
-                entries.contains(&0xc6b5) as u8, entries.contains(&0xc7b5) as u8);
+                entries.contains(&0xc6b5) as u8, entries.contains(&0xc7b5) as u8,
+                entries.contains(&sex_gpu_nv::compute_probe::COMPUTE_CLASS) as u8);
         }
         Err(e) => log!("[nvidia.rm.classes] unavailable reason={:?}", e),
     }
