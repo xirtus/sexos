@@ -16,6 +16,12 @@ extern crate alloc;
 mod ui;
 #[allow(dead_code)]
 pub mod x9_proto;
+#[allow(dead_code)]
+pub mod remote_display;
+#[allow(dead_code)]
+pub mod remote_audio;
+#[allow(dead_code)]
+pub mod render_offload;
 
 use alloc::format;
 use alloc::string::String;
