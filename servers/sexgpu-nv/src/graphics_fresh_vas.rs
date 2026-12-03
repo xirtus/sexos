@@ -629,6 +629,39 @@ fn probe_compute_child(
                             log!("{} complete chram_before={:#010x} chram_after={:#010x} get={} put={} fence={:#x} guard={:#x} quiet_ms={} backing=retained object_free=none channel_free=none",
                                 STOP, before, after, sample.gp_get, sample.gp_put, sample.fence,
                                 sample.guard, vtd_guard::QUIET_MS);
+                            #[cfg(feature = "diagnostic-graphics-gr-fresh-close")]
+                            {
+                                const CLOSE: &str = "[nvidia.graphics.fresh_close]";
+                                if after != 0 || !sample.completed {
+                                    stop_control(CLOSE, "pre_close_state", Error::Gsp("fresh GR channel did not stop cleanly"), true);
+                                }
+                                log!("{} phase=object_attempt client={:#x} object={:#x} backing=retained",
+                                    CLOSE, object.client(), object.object());
+                                let object_free = session.free_receipt(bar0, &mut clock, object.client(), object.object())
+                                    .unwrap_or_else(|error| stop_control(CLOSE, "object_free", error, true));
+                                let object_identified = matches!(object_free,
+                                    sex_gpu_nv::rm::FreeReply::Object { client, object: handle }
+                                    if client == object.client() && handle == object.object());
+                                check_events(session, bar0, &mut clock)
+                                    .unwrap_or_else(|error| stop_control(CLOSE, "object_events", error, true));
+                                log!("{} phase=object_ack identified={} backing=retained", CLOSE, object_identified as u8);
+                                log!("{} phase=channel_attempt client={:#x} channel={:#x} backing=retained",
+                                    CLOSE, object.client(), object.channel());
+                                let channel_free = session.free_receipt(bar0, &mut clock, object.client(), object.channel())
+                                    .unwrap_or_else(|error| stop_control(CLOSE, "channel_free", error, true));
+                                let channel_identified = matches!(channel_free,
+                                    sex_gpu_nv::rm::FreeReply::Object { client, object: handle }
+                                    if client == object.client() && handle == object.channel());
+                                wait_child_quiet(session, bar0, &mut clock)
+                                    .unwrap_or_else(|error| stop_control(CLOSE, "post_close_quiet", error, true));
+                                let chram = route.ga104_channel_state(bar0, chip, CHID)
+                                    .unwrap_or_else(|error| stop_control(CLOSE, "post_close_chram", error, true));
+                                let sample = control.sample(bar0)
+                                    .unwrap_or_else(|error| stop_control(CLOSE, "post_close_fence", error, true));
+                                log!("{} complete object_id={} channel_id={} chram={:#010x} get={} put={} fence={:#x} guard={:#x} backing=retained",
+                                    CLOSE, object_identified as u8, channel_identified as u8, chram, sample.gp_get,
+                                    sample.gp_put, sample.fence, sample.guard);
+                            }
                         }
                         core::hint::black_box(&control);
                     }
