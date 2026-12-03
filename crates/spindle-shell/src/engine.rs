@@ -16,6 +16,7 @@ use crate::ergonomics;
 use crate::error::{ShellError, Span};
 use crate::eval::{self, Ctx};
 use crate::host::{Host, JobId};
+use crate::jobs::DirStack;
 use crate::parser;
 use crate::path;
 use crate::render;
@@ -100,6 +101,7 @@ pub struct Engine {
     aliases: BTreeMap<String, String>,
     abbrs: BTreeMap<String, String>,
     help_cache: BTreeMap<String, Vec<HelpFlag>>,
+    dir_stack: DirStack,
     pending: Option<Box<Exec>>,
     last_exit: i32,
     /// Active line-editing mode (`emacs` or `vi`, S9/S13).
@@ -124,6 +126,7 @@ impl Engine {
             aliases: ergonomics::default_aliases(),
             abbrs: BTreeMap::new(),
             help_cache: BTreeMap::new(),
+            dir_stack: DirStack::new(),
             pending: None,
             last_exit: 0,
             edit_mode: EditMode::Emacs,
@@ -160,6 +163,8 @@ impl Engine {
     }
     pub fn last_exit(&self) -> i32 { self.last_exit }
     pub fn set_last_exit(&mut self, code: i32) { self.last_exit = code; }
+    pub fn dir_stack(&self) -> &DirStack { &self.dir_stack }
+    pub fn dir_stack_mut(&mut self) -> &mut DirStack { &mut self.dir_stack }
     pub fn expand_aliases(&self, line: &str) -> String { ergonomics::expand_aliases(line, &self.aliases) }
 
     /// Loads `spindle.rc` startup configuration lines (`alias`, `abbr`, `let`, `export`,
@@ -323,6 +328,7 @@ impl Engine {
             let mut ctx = Ctx {
                 vars: &self.vars,
                 host,
+                dir_stack: &mut self.dir_stack,
                 cols,
                 color: self.color,
                 theme: &self.theme_name,
@@ -575,14 +581,14 @@ impl Engine {
                 let el = &pipeline.elements[exec.elem];
                 let result = match el {
                     Element::Expr(e) => {
-                        let mut ctx = Ctx { vars: &self.vars, host, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
+                        let mut ctx = Ctx { vars: &self.vars, host, dir_stack: &mut self.dir_stack, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
                         let r = eval::eval(&mut ctx, e, &input, None);
                         if r.is_ok() { self.last_exit = 0; }
                         r
                     }
                     Element::Call(c) if c.builtin.is_some() && !c.forced_external && c.name == "fg" => {
                         let id = {
-                            let mut ctx = Ctx { vars: &self.vars, host, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
+                            let mut ctx = Ctx { vars: &self.vars, host, dir_stack: &mut self.dir_stack, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
                             match c.args.first() {
                                 Some(crate::ast::Arg::Positional(e)) => match eval::eval(&mut ctx, e, &input, None) {
                                     Ok(Value::Int(i)) if i >= 0 => Ok(i as JobId),
@@ -608,7 +614,7 @@ impl Engine {
                         return Step::WaitJob { print, job: id, capture };
                     }
                     Element::Call(c) if c.builtin.is_some() && !c.forced_external => {
-                        let mut ctx = Ctx { vars: &self.vars, host, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
+                        let mut ctx = Ctx { vars: &self.vars, host, dir_stack: &mut self.dir_stack, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
                         let r = builtins::run(&mut ctx, c, input);
                         if r.is_ok() { self.last_exit = 0; }
                         r
@@ -621,7 +627,7 @@ impl Engine {
                                 let err = unknown_command(&c.name, c.head_span, host);
                                 return self.fail(exec, err);
                             }
-                            let mut ctx = Ctx { vars: &self.vars, host, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
+                            let mut ctx = Ctx { vars: &self.vars, host, dir_stack: &mut self.dir_stack, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
                             let mut args = Vec::new();
                             for a in &c.args {
                                 match a {
@@ -677,7 +683,7 @@ impl Engine {
                 exec.out.push_str(&format!("[{}] {}\n", id, name));
                 exec.last_value = value;
             } else if let Some(r) = &pipeline.redirect {
-                let mut ctx = Ctx { vars: &self.vars, host, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
+                let mut ctx = Ctx { vars: &self.vars, host, dir_stack: &mut self.dir_stack, cols: exec.cols, color: self.color, theme: &self.theme_name, font: &self.font_name };
                 let target = match eval::eval(&mut ctx, &r.path, &Value::Nothing, None) {
                     Ok(Value::String(s)) => s,
                     Ok(v @ (Value::Int(_) | Value::Float(_))) => v.to_text(),

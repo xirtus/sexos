@@ -20,6 +20,7 @@ pub mod a11y;
 mod build;
 #[forbid(unsafe_code)]
 pub mod coach;
+pub mod dnd;
 mod draw;
 pub mod edit;
 mod events;
@@ -32,14 +33,20 @@ mod overlays;
 pub mod paint;
 #[cfg(feature = "sexos")]
 pub mod sexos;
+pub mod split_view;
 pub mod text;
 pub mod theme;
 mod ui;
 pub mod widget;
 
 pub use coach::{Coach, CoachControls, CoachStep};
+pub use dnd::{
+    DragOutcome, DragPayload, DragSession, DragState, DropTarget, QuickOpen, QuickOpenAction,
+    QuickOpenItem, QuickOpenKind, QuickOpenMatch, DRAG_THRESHOLD_PX,
+};
 pub use geom::{Point, Rect};
 pub use sex_font::Style as FontStyle;
+pub use split_view::{SplitAxis, SplitEvent, SplitLayout, SplitPane, SplitView};
 pub use text::Face;
 pub use i18n::{Arg, Strings};
 pub use input::{Button, Event, Key, Pointer, PointerKind, Shortcut};

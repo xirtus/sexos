@@ -95,6 +95,7 @@ pub mod formats;
 pub mod highlight;
 pub mod history;
 pub mod host;
+pub mod jobs;
 pub mod lexer;
 pub mod mem_host;
 pub mod parser;
@@ -117,6 +118,7 @@ pub use engine::{Engine, ExternalRequest, ExternalResult, Output, RcReport, Step
 pub use error::{ShellError, Span};
 pub use highlight::Style;
 pub use host::{DirEntry, EntryKind, Host, JobId, JobInfo, JobState, ProcessInfo};
+pub use jobs::{DirStack, JobTable};
 pub use mem_host::MemHost;
 pub use value::{PathMember, Record, Value};
 
