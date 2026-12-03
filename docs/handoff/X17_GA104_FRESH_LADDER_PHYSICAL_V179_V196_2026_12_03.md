@@ -1,4 +1,4 @@
-# x17 GA104 fresh ladder: physical results through v196
+# x17 GA104 fresh ladder: physical results through v197
 
 The x17 ran signed, monotonic SexOS builds in separate fresh GPU epochs on
 December 3, 2026. The RTX 3070 Mobile (`10de:24dd`) uses R535 GSP-RM. Raw
@@ -15,6 +15,7 @@ they contain local network and monitor identification data.
 | v193 | Read-only timeout telemetry showed `GP_GET=GP_PUT=1`, the exact C7C0 fence `0xc7c00001`, unchanged guard `0x513ba710`, and CHRAM `0x000000c6`. PBDMA reported no interrupt or fault. The GPU had fetched and completed the control packet; the software completion predicate misread residency bits as active work. |
 | v195 | With the post-fence predicate corrected, C7C0 control completed physically: `get=put=1`, exact fence and guard, CHRAM `0xc6`, 250 ms clean observation, terminal `submission=control_fenced`. This is shader-free compute channel execution, not a shader dispatch. |
 | v194, v196 | With a powered HDMI sink, HPD and RM connection were asserted on path 3, connector 2, pin 27, display `0x1000`. Two stable 384-byte R535 EDID replies contained a valid 256-byte EDID plus zero padding. v196 parsed 21 modes, preferred 3840×2160 and selected 1080p60. No display channel or scanout was submitted. SOR owner readback still needs a reliable decode. |
+| v197 | C797 40-byte shader-free no-op physically completed: `get=put=1`, fence `0xc7970001`, unchanged guard `0x513ba710`, CHRAM `0xc6`, and 250 ms clean observation. The signed image SHA-256 is `6611b2957e03c36060d76e2a748b493362f070075e9ce77d1e84981bdaa8fc09`. No shader or scanout was submitted. |
 
 The GA100 R535 `dev_runlist.h` defines CHRAM bit 1 as ENABLE, bit 2 as NEXT,
 and bits 6–7 as ON_PBDMA/ON_ENG. Those residency bits can remain set after a
@@ -23,7 +24,6 @@ fence and GPFIFO indices, no fault or active execution bits, and a quiet
 window. It is **not** a channel teardown or DMA unmap proof. Preserve
 in-flight backing until a separate stop/reset retirement barrier is proven.
 
-Next physical gates: repeat the C797 shader-free control using the corrected
-completion check; obtain a joined Linux shader/QMD/EXEC/ring/output oracle
+Next physical gates: obtain a joined Linux shader/QMD/EXEC/ring/output oracle
 before a first C7C0 shader dispatch; and decode SOR ownership before writing
 HDMI scanout state. The powered HDMI probe established detection only.
