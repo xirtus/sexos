@@ -4,6 +4,7 @@
 extern crate alloc;
 pub mod ariel_ui;
 pub mod audio_graph;
+pub mod automation_fx;
 pub mod europarack_ui;
 pub mod lv2_catalog;
 pub mod meter_history;
@@ -17,6 +18,7 @@ pub mod project;
 pub mod project_io;
 pub mod step;
 pub mod studio_rack_ui;
+pub mod synth_engine;
 pub mod track_colors;
 pub mod waveform;
 pub mod voice;
