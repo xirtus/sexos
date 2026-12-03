@@ -1,0 +1,26 @@
+# x17 GA104 golden GR channel observation: signed v202
+
+Signed v201 physically completed the shader-free C797 packet, stopped its
+ordinary child C56F, and received identified `FREE` replies for the child
+object, channel, VAS, and root. The shared DMA pool and the separately owned
+golden GR client remained pinned. The [v201 receipt](X17_GA104_FRESH_LADDER_PHYSICAL_V179_V201_2026_12_03.md)
+does not report the golden channel's CHRAM state after child teardown.
+
+The default-off `diagnostic-graphics-gr-fresh-golden-observe` feature repeats
+the v201 ladder with fail-closed reply and postflight checks. It then reads
+the pre-reserved golden GR0 CHID 0 through the discovered runlist geometry,
+checks GSP events and VT-d faults, and logs one `golden_observe` receipt. It
+does not stop or free that channel, unload GSP, reset the GPU, or release DMA.
+
+The x86-64 no-std check and PIC/PIE release build passed. The GPU ELF SHA-256
+is `fc64549d94b4b5b132ff894dd45f0b27759287de2087c8ec2313d92ccb6f0f4c`.
+The image overlays only `servers/sexgpu-nv` on the physically accepted signed
+v201 image; 26 other boot files are unchanged. The signed v202 image SHA-256
+is `a1e9f80164fdb04fff2c241b074fb0135208844757f1ccdb8c619ca64bb8a56a`.
+`sexos-release verify` accepted version 202. Physical x17 observation is
+pending; the image is staged at
+`/tmp/sexos-handoff-20261130/x17-v202-graphics-golden-observe`.
+
+If the golden CHRAM read is unavailable or anomalous, retain all backing and
+stop. A clean read is only a map for a later, separately gated golden-channel
+retirement test.

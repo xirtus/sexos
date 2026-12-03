@@ -200,7 +200,8 @@ pub(super) fn probe(
         log!("{} complete channel={:#x} c56f=allocated pdb=unverified context=unpromoted c797=unallocated backing=retained submission=none", LABEL, channel);
         core::hint::black_box((&tables, &golden, &image, &tree, &vas, &golden_reservation));
         #[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
-        probe_compute_child(session, bar0, chip, info, &mut golden, runtime_dma, &mut channels);
+        probe_compute_child(session, bar0, chip, info, &mut golden, runtime_dma, &mut channels,
+            &_route, channel);
         #[cfg(not(feature = "diagnostic-compute-gr-fresh-c56f"))]
         {
             core::hint::black_box(&channels);
@@ -305,6 +306,8 @@ fn probe_compute_child(
     golden: &mut GoldenContext<'_>,
     tail: Dma<'static>,
     channels: &mut HostCopyChannels,
+    _golden_route: &GrRoute,
+    _golden_channel: u32,
 ) -> ! {
     use super::{
         compute_child::{command_spans, log_allocation_reply, reserve_route, CHID, CONTEXT_VA},
@@ -731,6 +734,22 @@ fn probe_compute_child(
                                         log!("{} complete identified={} chram={:#010x} get={} put={} fence={:#x} guard={:#x} backing=retained",
                                             ROOT_FREE, identified as u8, chram, sample.gp_get,
                                             sample.gp_put, sample.fence, sample.guard);
+                                        #[cfg(feature = "diagnostic-graphics-gr-fresh-golden-observe")]
+                                        {
+                                            const GOLDEN: &str = "[nvidia.graphics.golden_observe]";
+                                            if _golden_channel != 0xf1f0_0000 {
+                                                stop_control(GOLDEN, "owner", Error::Gsp("fresh golden GR owner changed"), true);
+                                            }
+                                            let chram = _golden_route.ga104_channel_state(bar0, chip, 0)
+                                                .unwrap_or_else(|error| stop_control(GOLDEN, "chram", error, true));
+                                            check_events(session, bar0, &mut clock)
+                                                .unwrap_or_else(|error| stop_control(GOLDEN, "events", error, true));
+                                            graphics_smoke::clean_vtd()
+                                                .unwrap_or_else(|error| stop_control(GOLDEN, "vtd", error, true));
+                                            log!("{} complete client={:#x} channel={:#x} runlist={} chid=0 chram={:#010x} lease=ready submission=none backing=retained",
+                                                GOLDEN, rm_tree::FRESH_CLIENT, _golden_channel,
+                                                _golden_route.runlist, chram);
+                                        }
                                     }
                                 }
                             }
