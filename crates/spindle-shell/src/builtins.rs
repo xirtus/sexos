@@ -187,9 +187,29 @@ pub(crate) fn run(ctx: &mut Ctx, call: &Call, input: Value) -> Result<Value, She
             v
         }),
         "to json" | "to-json" => Ok(Value::String(formats::to_json(&input, if a.has("raw") { 0 } else { 2 }))),
-        "to csv" | "to tsv" => formats::to_csv(&input, if call.name == "to csv" { ',' } else { '\t' }).map(Value::String).map_err(|e| ShellError::at(e, call.head_span, "")),
+        "to csv" | "to-csv" | "to tsv" => {
+            let sep = if call.name == "to tsv" {
+                '\t'
+            } else {
+                match a.flag_value(ctx, &input, "separator")? {
+                    Some((Value::String(s), span)) => {
+                        let mut c = s.chars();
+                        match (c.next(), c.next()) {
+                            (Some(ch), None) => ch,
+                            _ => return Err(ShellError::at("the separator must be one character", span, "")),
+                        }
+                    }
+                    Some((_, span)) => return Err(ShellError::at("the separator must be one character", span, "")),
+                    None => ',',
+                }
+            };
+            formats::to_csv(&input, sep).map(Value::String).map_err(|e| ShellError::at(e, call.head_span, ""))
+        }
+        "to md-table" | "to-md-table" => {
+            formats::to_md_table(&input).map(Value::String).map_err(|e| ShellError::at(e, call.head_span, ""))
+        }
         "to text" => Ok(Value::String(input.to_text())),
-        "from json" | "from csv" | "from tsv" | "from toml" => {
+        "from json" | "from csv" | "from-csv" | "from tsv" | "from toml" => {
             let text = text_input(call, &input)?;
             let parsed = match call.name.as_str() {
                 "from json" => formats::from_json(&text),
