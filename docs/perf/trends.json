@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-03T19:40:47Z",
+  "updated_at": "2026-12-03T19:58:13Z",
   "waves": [
     {
       "wave_id": "baseline",
@@ -1056,6 +1056,47 @@
       "handoff": {
         "total_ledger_files": 599,
         "recent_wave_ledgers": 250
+      },
+      "tests": {
+        "test_file_count": 177,
+        "test_method_count": 1627
+      },
+      "kvm": {
+        "headline_measured": 0,
+        "headline_total": 15,
+        "tcg_baselines": 8,
+        "metrics": {}
+      }
+    },
+    {
+      "wave_id": "wave-26",
+      "label": "wave-26",
+      "git_rev": "2ebdc3ed5",
+      "git_branch": "next-wave/integrated",
+      "timestamp": "2026-12-03T19:58:13Z",
+      "commit_subject": "merge(wave-26): integrate next-wave/w26-l10-fuzz-hw-w25",
+      "kernel": {
+        "non_blank_lines": 23455,
+        "budget": 24700,
+        "headroom_lines": 1245,
+        "utilization_pct": 94.96,
+        "rust_file_count": 135
+      },
+      "desktop_ui": {
+        "sexdisplay_alpha_over_1080p_ms": 0.51,
+        "sexdisplay_glass_blur_1080p_ms": 4.29,
+        "sex_vt_full_frame_160x48_ms": 1.52,
+        "vellum_pdf_1080p_render_ms": 20.0,
+        "swar_elf_scan_mb_s": 6253.2
+      },
+      "fuzz": {
+        "target_count": 85,
+        "seeded_target_count": 85,
+        "total_seed_files": 262
+      },
+      "handoff": {
+        "total_ledger_files": 609,
+        "recent_wave_ledgers": 260
       },
       "tests": {
         "test_file_count": 177,
