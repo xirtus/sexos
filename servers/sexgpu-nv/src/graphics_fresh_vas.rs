@@ -430,11 +430,38 @@ fn probe_compute_child(
         );
         wait_child_quiet(session, bar0, &mut clock)
             .unwrap_or_else(|error| stop(BIND, "post_bind_quiet", error));
+        #[cfg(not(feature = "diagnostic-compute-gr-fresh-schedule"))]
         log!(
             "{} complete client={:#x} channel={:#x} engine={} chram={:#010x} c56f=bound schedule_rpc=none child_promotion=none c7c0=unallocated quiet_ms={} backing=retained submission=none",
             BIND, bound.client(), bound.channel(), bound.engine(), bar0.read(chram),
             vtd_guard::QUIET_MS
         );
+        #[cfg(feature = "diagnostic-compute-gr-fresh-schedule")]
+        {
+            const SCHEDULE: &str = "[nvidia.compute.fresh_schedule]";
+            log!(
+                "{} phase=schedule_attempt client={:#x} channel={:#x} engine={} runlist={} chid={} chram_before={:#010x}",
+                SCHEDULE, bound.client(), bound.channel(), bound.engine(), route.runlist, CHID,
+                bar0.read(chram)
+            );
+            check_events(session, bar0, &mut clock)
+                .unwrap_or_else(|error| stop(SCHEDULE, "pre_schedule_events", error));
+            // SAFETY: the bind receipt came from this retained child owner and
+            // session. Every backing lease stays live through the final park.
+            let scheduled = unsafe { session.schedule_gr_channel(bar0, &mut clock, bound) }
+                .unwrap_or_else(|error| stop(SCHEDULE, "schedule", error));
+            log!(
+                "{} phase=schedule_reply client={:#x} channel={:#x} engine={} command=0xa06f0103 status=0 params=2 echo=0100 correlated=1",
+                SCHEDULE, scheduled.client(), scheduled.channel(), scheduled.engine()
+            );
+            wait_child_quiet(session, bar0, &mut clock)
+                .unwrap_or_else(|error| stop(SCHEDULE, "post_schedule_quiet", error));
+            log!(
+                "{} complete client={:#x} channel={:#x} engine={} runlist={} chid={} chram_after={:#010x} schedule_rpc=acknowledged child_promotion=none c7c0=unallocated quiet_ms={} backing=retained submission=none",
+                SCHEDULE, scheduled.client(), scheduled.channel(), scheduled.engine(),
+                route.runlist, CHID, bar0.read(chram), vtd_guard::QUIET_MS
+            );
+        }
     }
     core::hint::black_box((&owner, &tree, &vas, &tables, &image, &channels, &reservation));
     park()

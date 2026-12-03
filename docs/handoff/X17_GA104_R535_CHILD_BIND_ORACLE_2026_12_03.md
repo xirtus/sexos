@@ -77,3 +77,25 @@ channel. The terminal `[nvidia.compute.fresh_bind]` receipt records
 `c56f=bound schedule_rpc=none child_promotion=none c7c0=unallocated` and
 `submission=none`. It records raw CHRAM and makes no hardware scheduling
 or PDB claim.
+
+## SexOS SCHEDULE-only checkpoint
+
+Require the successful physical v184 BIND receipt before using
+`diagnostic-compute-gr-fresh-schedule` in a fresh GPU epoch. This
+default-off build repeats the golden setup, child C56F allocation and
+BIND, including their fault checks and quiet periods. It sends a single
+two-byte SCHEDULE request on the same retained child after the BIND quiet
+period and an RM/VT-d check. [v184 physical receipt criteria](X17_GA104_FRESH_COMPUTE_C56F_BIND_V183_V184_2026_12_03.md)
+
+Require `phase=schedule_attempt`, followed by `phase=schedule_reply`
+with `command=0xa06f0103 status=0 params=2 echo=0100 correlated=1` on the
+same child. The terminal `[nvidia.compute.fresh_schedule]` receipt requires
+250 ms of clean RM events and VT-d counters and records
+`schedule_rpc=acknowledged child_promotion=none c7c0=unallocated`,
+`backing=retained` and `submission=none`. Every outcome parks with the
+original DMA, VRAM, VAS and RM ownership retained. The checkpoint sends
+no child PROMOTE_CTX or C7C0 ALLOC and publishes no GPFIFO entry or
+doorbell. The raw CHRAM values record the slot before and after SCHEDULE
+without establishing its prior hardware scheduling state or any GPU
+execution. The v183 C56F-only and v184 BIND-only build options still stop
+at their original boundaries.
