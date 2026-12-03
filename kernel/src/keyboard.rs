@@ -4,33 +4,18 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// True if i8042 PS/2 controller probed successfully and keyboard was initialized.
 static KEYBOARD_READY: AtomicBool = AtomicBool::new(false);
 
-/// Probe i8042 controller at port 0x64 before attempting init.
-/// Reads status port; 0xFF on absent hardware indicates no controller.
-fn probe_i8042() -> bool {
-    let mut status: Port<u8> = Port::new(0x64);
-    let s = unsafe { status.read() };
-    if s == 0xFF {
-        return false;
-    }
-    true
-}
+fn probe_i8042() -> bool { status() != 0xFF }
 
-/// Status bits of port 0x64.
 const OUTPUT_FULL: u8 = 1 << 0;
 const INPUT_FULL: u8 = 1 << 1;
 const AUX_DATA: u8 = 1 << 5;
-/// Spins while waiting on the controller: real embedded controllers (laptop keyboards)
-/// take tens of microseconds per byte, where QEMU's answer is instant.
 const SPINS: u32 = 200_000;
 
 fn status() -> u8 { unsafe { Port::<u8>::new(0x64).read() } }
-
-/// Waits until the controller can take a byte.
 fn wait_write() -> bool {
     for _ in 0..SPINS { if status() & INPUT_FULL == 0 { return true; } core::hint::spin_loop(); }
     false
 }
-/// Waits for a byte from the controller.
 fn wait_read() -> Option<u8> {
     for _ in 0..SPINS {
         if status() & OUTPUT_FULL != 0 { return Some(unsafe { Port::<u8>::new(0x60).read() }); }
@@ -38,54 +23,35 @@ fn wait_read() -> Option<u8> {
     }
     None
 }
-/// Drops whatever the firmware left in the output buffer: a byte left there keeps the
-/// IRQ1 line high, so no later key makes an edge and the keyboard looks dead.
 fn flush() -> u32 {
     let mut n = 0;
     while status() & OUTPUT_FULL != 0 && n < 64 { unsafe { Port::<u8>::new(0x60).read(); } n += 1; }
     n
 }
-fn command(byte: u8) -> bool {
+fn write_port(port: u16, byte: u8) -> bool {
     if !wait_write() { return false; }
-    unsafe { Port::<u8>::new(0x64).write(byte); }
+    unsafe { Port::<u8>::new(port).write(byte); }
     true
 }
-fn data(byte: u8) -> bool {
-    if !wait_write() { return false; }
-    unsafe { Port::<u8>::new(0x60).write(byte); }
-    true
-}
+fn command(byte: u8) -> bool { write_port(0x64, byte) }
+fn data(byte: u8) -> bool { write_port(0x60, byte) }
 
-/// IRQ1 is routed before this runs, and its handler drains port 0x60 while the keyboard
-/// is not ready: with interrupts on, it would take the controller's answers (the
-/// configuration byte, the ACK) and init would time out. Run with interrupts off.
-pub fn init() {
-    x86_64::instructions::interrupts::without_interrupts(init_locked)
-}
+pub fn init() { x86_64::instructions::interrupts::without_interrupts(init_locked) }
 
 fn init_locked() {
-    if !probe_i8042() {
-        crate::serial_println!("[kernel.ps2] present=0 reason=status_ff");
-        return;
-    }
+    if !probe_i8042() { crate::serial_println!("[kernel.ps2] present=0 reason=status_ff"); return; }
     let flushed = flush();
-    // Read the configuration byte, waiting for the answer.
-    let config = if command(0x20) { wait_read() } else { None };
-    let Some(mut config) = config.filter(|c| *c != 0xFF) else {
+    let Some(mut config) = (if command(0x20) { wait_read() } else { None }).filter(|c| *c != 0xFF) else {
         crate::serial_println!("[kernel.ps2] present=0 reason=no_config flushed={}", flushed);
         return;
     };
     let before = config;
-    // Enable IRQ1 (bit 0) and translation (bit 6); clear "keyboard disabled" (bit 4).
-    config |= 0x41;
-    config &= !0x10;
+    config = (config | 0x41) & !0x10;
     let wrote = command(0x60) && data(config);
     let enabled = command(0xAE);
-    // Enable scanning and take its ACK (0xFA) here rather than leaving it to IRQ1.
     let ack = if data(0xF4) { wait_read() } else { None };
     let late = flush();
-    crate::serial_println!(
-        "[kernel.ps2] present=1 config={:#04x}->{:#04x} wrote={} enabled={} ack={:#04x} flushed={} late={}",
+    crate::serial_println!("[kernel.ps2] present=1 config={:#04x}->{:#04x} wrote={} enabled={} ack={:#04x} flushed={} late={}",
         before, config, wrote as u8, enabled as u8, ack.unwrap_or(0), flushed, late);
     KEYBOARD_READY.store(true, Ordering::Release);
 }

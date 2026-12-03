@@ -7,35 +7,22 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// True if COM1 at 0x3F8 probed successfully.
 static SERIAL_PRESENT: AtomicBool = AtomicBool::new(false);
 
-/// Probe COM1 (0x3F8) for existence before full init.
-/// Writes to the scratch register (offset 7) and reads back.
-/// If the port doesn't exist or is non-responsive, returns false.
+/// Probe COM1 (0x3F8) via scratch register (offset 7).
 fn probe_com1() -> bool {
-    use x86_64::instructions::port::Port;
-    let mut scratch: Port<u8> = Port::new(0x3F8 + 7);
-    let probe_val: u8 = 0x5A;
-    unsafe { scratch.write(probe_val); }
-    let readback = unsafe { scratch.read() };
-    readback == probe_val
+    let mut scratch: x86_64::instructions::port::Port<u8> = x86_64::instructions::port::Port::new(0x3F8 + 7);
+    unsafe { scratch.write(0x5A); scratch.read() == 0x5A }
 }
 
 lazy_static! {
-    pub static ref SERIAL1: Spinlock<Option<SerialPort>> = {
-        if probe_com1() {
-            let mut serial_port = unsafe { SerialPort::new(0x3F8) };
-            serial_port.init();
-            SERIAL_PRESENT.store(true, Ordering::Release);
-            Spinlock::new(Some(serial_port))
-        } else {
-            Spinlock::new(None)
-        }
-    };
+    pub static ref SERIAL1: Spinlock<Option<SerialPort>> = Spinlock::new(if probe_com1() {
+        let mut p = unsafe { SerialPort::new(0x3F8) };
+        p.init();
+        SERIAL_PRESENT.store(true, Ordering::Release);
+        Some(p)
+    } else { None });
 }
 
-/// Check if serial port was successfully probed and initialized.
-pub fn is_serial_present() -> bool {
-    SERIAL_PRESENT.load(Ordering::Acquire)
-}
+pub fn is_serial_present() -> bool { SERIAL_PRESENT.load(Ordering::Acquire) }
 
 /// Writes to the serial port and to the kernel's log (and its screen, while it has one).
 /// Serial bytes collect in a small buffer and go out a FIFO's worth per string write:

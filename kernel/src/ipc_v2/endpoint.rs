@@ -22,88 +22,38 @@ const NO_WAITER: u64 = 0;
 const CLOSED: u64 = u64::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CallKind {
-    /// Expects an answer: the receiver gets a one-shot reply capability.
-    Call,
-    /// One-way: nothing comes back.
-    Send,
-}
+pub enum CallKind { Call, Send }
 
 /// Who is calling, as the receiver learns it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sender {
-    pub task: TaskId,
-    /// Minted into the caller's endpoint capability; the server's view of who calls.
-    pub badge: u64,
-    /// The caller's incarnation generation at call time; a reply to a caller whose
-    /// generation moved on (it died) is refused.
-    pub generation: u32,
-    pub kind: CallKind,
-}
+pub struct Sender { pub task: TaskId, pub badge: u64, pub generation: u32, pub kind: CallKind }
 
 impl Sender {
     const NONE: Self = Self { task: 0, badge: 0, generation: 0, kind: CallKind::Send };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SendOutcome {
-    /// The receiver was waiting and is now the caller's to switch to.
-    Rendezvous { receiver: TaskId },
-    /// No receiver waiting: the caller is queued and should block.
-    Queued,
-    /// Queue full: the caller should yield and try again.
-    Full,
-    Closed,
-}
+pub enum SendOutcome { Rendezvous { receiver: TaskId }, Queued, Full, Closed }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecvOutcome {
-    /// A queued caller, now dequeued: copy its message and wake it (Send) or keep
-    /// it blocked for the reply (Call).
-    Message(Sender),
-    /// Nothing queued: the receiver is now the endpoint's waiter and should block.
-    Parked,
-    /// Another thread is already waiting; an endpoint has one receiver at a time.
-    Busy,
-    Closed,
-}
+pub enum RecvOutcome { Message(Sender), Parked, Busy, Closed }
 
 /// A task released by [`Endpoint::close`], to be woken with an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Released {
-    Receiver(TaskId),
-    Caller(Sender),
-}
+pub enum Released { Receiver(TaskId), Caller(Sender) }
 
-struct Queue {
-    items: [Sender; QUEUE_DEPTH],
-    head: usize,
-    len: usize,
-}
+struct Queue { items: [Sender; QUEUE_DEPTH], head: usize, len: usize }
 
-pub struct Endpoint {
-    waiter: AtomicU64,
-    lock: AtomicBool,
-    queue: UnsafeCell<Queue>,
-}
-
-// The queue is only touched with `lock` held; `waiter` is atomic.
+pub struct Endpoint { waiter: AtomicU64, lock: AtomicBool, queue: UnsafeCell<Queue> }
 unsafe impl Sync for Endpoint {}
 
 struct Guard<'a>(&'a Endpoint);
-
-impl Drop for Guard<'_> {
-    fn drop(&mut self) { self.0.lock.store(false, Ordering::Release); }
-}
-
+impl Drop for Guard<'_> { fn drop(&mut self) { self.0.lock.store(false, Ordering::Release); } }
 impl Guard<'_> {
     #[allow(clippy::mut_from_ref)]
     fn queue(&self) -> &mut Queue { unsafe { &mut *self.0.queue.get() } }
 }
-
-impl Default for Endpoint {
-    fn default() -> Self { Self::new() }
-}
+impl Default for Endpoint { fn default() -> Self { Self::new() } }
 
 impl Endpoint {
     pub const fn new() -> Self {
@@ -150,9 +100,7 @@ impl Endpoint {
             Ok(None) => {}
         }
         let queue = guard.queue();
-        if queue.len == QUEUE_DEPTH {
-            return SendOutcome::Full;
-        }
+        if queue.len == QUEUE_DEPTH { return SendOutcome::Full; }
         queue.items[(queue.head + queue.len) % QUEUE_DEPTH] = sender;
         queue.len += 1;
         SendOutcome::Queued
@@ -163,9 +111,7 @@ impl Endpoint {
         debug_assert!(receiver < CLOSED - 1);
         let guard = self.lock();
         let waiter = self.waiter.load(Ordering::Acquire);
-        if waiter == CLOSED {
-            return RecvOutcome::Closed;
-        }
+        if waiter == CLOSED { return RecvOutcome::Closed; }
         let queue = guard.queue();
         if queue.len > 0 {
             let sender = queue.items[queue.head];
@@ -173,22 +119,14 @@ impl Endpoint {
             queue.len -= 1;
             return RecvOutcome::Message(sender);
         }
-        if waiter == receiver + 1 {
-            return RecvOutcome::Parked; // still the waiter (woken spuriously, asking again)
-        }
-        if waiter != NO_WAITER {
-            return RecvOutcome::Busy;
-        }
+        if waiter == receiver + 1 { return RecvOutcome::Parked; }
+        if waiter != NO_WAITER { return RecvOutcome::Busy; }
         self.waiter.store(receiver + 1, Ordering::Release);
         RecvOutcome::Parked
     }
 
-    /// The parked receiver stops waiting (timeout or exit). False means a caller
-    /// already took it, so a message is on its way and the receiver must take it.
     pub fn cancel_recv(&self, receiver: TaskId) -> bool {
-        self.waiter
-            .compare_exchange(receiver + 1, NO_WAITER, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+        self.waiter.compare_exchange(receiver + 1, NO_WAITER, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
 
     /// A queued caller leaves (it died or gave up). Keeps the others in order.
