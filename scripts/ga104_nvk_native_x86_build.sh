@@ -37,6 +37,12 @@ finish() {
         else
             printf 'stripped_icd_sha256=UNAVAILABLE\n'
         fi
+        if [[ -f "$log_dir/icd-smoke.txt" ]]; then
+            printf 'icd_smoke_log_sha256='
+            sha256sum "$log_dir/icd-smoke.txt" | cut -d' ' -f1
+        else
+            printf 'icd_smoke_log_sha256=UNAVAILABLE\n'
+        fi
         printf '\nLast 80 build log lines:\n'
         tail -n 80 "$log" 2>/dev/null || true
     } > "$log_dir/summary.txt"
@@ -61,6 +67,7 @@ command -v curl >/dev/null
 command -v sha256sum >/dev/null
 command -v xz >/dev/null
 command -v strip >/dev/null
+command -v timeout >/dev/null
 
 run curl --fail --location --retry 3 --silent --show-error \
     https://repo-default.voidlinux.org/live/current/void-x86_64-ROOTFS-20250202.tar.xz \
@@ -78,6 +85,7 @@ run sudo tar -xJf "$scratch/void-rootfs.tar.xz" -C "$root"
 sudo cp /etc/resolv.conf "$root/etc/resolv.conf"
 sudo mkdir -p "$root/audit/producer" "$root/audit/mesa-25.0.3"
 sudo cp -a "$producer/." "$root/audit/producer/"
+sudo cp "$repo_root/scripts/ga104_nvk_icd_smoke.c" "$root/audit/icd-smoke.c"
 run sudo tar -xJf "$scratch/mesa.tar.xz" -C "$root/audit" \
     --no-same-owner
 run sudo mount --bind /dev "$root/dev"
@@ -127,3 +135,29 @@ if (( $(stat -c %s "$stripped") > 64 * 1024 * 1024 )); then
     printf 'Stripped ICD exceeds 64 MiB artifact cap; omitting it.\n' >> "$log"
     sudo rm -- "$stripped"
 fi
+
+# Run inside the same Void rootfs as the link. Keep the direct ICD result and
+# the loader's GPU-less result distinct; neither is x17 hardware validation.
+if timeout --signal=TERM --kill-after=5s 30s sudo chroot "$root" /bin/sh -ec '
+    if [ -d /dev/dri ]; then
+        ls -l /dev/dri
+    else
+        printf "/dev/dri absent on runner\n"
+    fi
+    cd /audit/mesa-25.0.3
+    cc -std=c11 -O2 -Wall -Wextra -Werror /audit/icd-smoke.c \
+        -ldl -lvulkan -o /audit/icd-smoke
+    cat > /audit/nouveau-icd.json <<EOF
+{"file_format_version":"1.0.0","ICD":{"library_path":"/audit/mesa-25.0.3/build/src/nouveau/vulkan/libvulkan_nouveau.so","api_version":"1.3.0"}}
+EOF
+    export VK_DRIVER_FILES=/audit/nouveau-icd.json
+    /audit/icd-smoke /audit/mesa-25.0.3/build/src/nouveau/vulkan/libvulkan_nouveau.so
+' > "$scratch/icd-smoke.log" 2>&1; then
+    smoke_status=0
+else
+    smoke_status=$?
+fi
+tail -n 100 "$scratch/icd-smoke.log" > "$log_dir/icd-smoke.txt"
+cat "$log_dir/icd-smoke.txt" >> "$log"
+printf 'icd_smoke_exit=%s\n' "$smoke_status" >> "$log"
+(( smoke_status == 0 ))
