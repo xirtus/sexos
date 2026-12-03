@@ -51,6 +51,19 @@ triplet, and four sync words. This readback is also retained if GET times out;
 in that case the remaining methods are not submitted. If GET=4, the second
 PUT is 12 dwords with zero interlocks, UPDATE, and disarm. Existing final
 readbacks and retention rules apply. A first block readback showing GET=4 and
-the expected context/arm values distinguishes context execution from a later
-UPDATE/notifier failure. The user-aperture readback semantics require hardware
-confirmation; no software test treats them as proof of RM binding.
+the expected FE state distinguishes pushbuffer fetch from a later
+UPDATE/notifier failure. The `0x680208/0x68020c` user-aperture reads are **not**
+documented method-state readbacks; their zero values in v220 do not prove
+that context or notifier arm methods were ignored. NVIDIA's GA102 display
+register guide documents PUT/GET at `0x680000/0x680004`, while the `0x208/0x20c`
+offsets in `clc67d.h` are C67D pushbuffer method IDs.
+
+The follow-up feature `diagnostic-hdmi-notifier-core-init` uses the same
+25-method core initialization as the full HDMI path: notifier context and all
+eight windows' format/usage bounds. It sends that block with PUT=52, waits
+for GET=52, and records FE, exception, and sync words even if GET stalls.
+Only after GET=52 does it publish the separate zero-interlock notified UPDATE
+and disarm with PUT=64. It does not submit owner, route, SOR, window-channel,
+or scanout methods. It retains the owner, instance, sync, and coherent pages
+on timeout. This isolates the core initialization that Nouveau performs
+before its first notified UPDATE from the later HDMI ownership sequence.

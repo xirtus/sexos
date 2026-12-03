@@ -111,6 +111,7 @@ pub struct DisplayChannels {
     notified: Option<(crate::scanout::ScanoutPuts, u8, u32, crate::scanout::HdmiMode)>,
     owner_kick: Option<[u32; 4]>,
     isolated_arm: Option<CoreArmReadback>,
+    isolated_init: Option<CoreInitReadback>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +119,14 @@ pub struct CoreArmReadback {
     pub get: u32,
     pub context: u32,
     pub notifier_control: u32,
+    pub fe: u32,
+    pub exception: [u32; 3],
+    pub notifier: [u32; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoreInitReadback {
+    pub get: u32,
     pub fe: u32,
     pub exception: [u32; 3],
     pub notifier: [u32; 4],
@@ -161,6 +170,7 @@ impl DisplayChannels {
             notified: None,
             owner_kick: None,
             isolated_arm: None,
+            isolated_init: None,
         })
     }
 
@@ -173,6 +183,8 @@ impl DisplayChannels {
     pub fn owner_kick(&self) -> Option<[u32; 4]> { self.owner_kick }
 
     pub fn isolated_arm(&self) -> Option<CoreArmReadback> { self.isolated_arm }
+
+    pub fn isolated_init(&self) -> Option<CoreInitReadback> { self.isolated_init }
 
     /// # Safety
     /// The caller owns the exclusive GA104 display epoch, the three fixed
@@ -317,6 +329,56 @@ impl DisplayChannels {
         }
         unsafe { wait_commit(m, c, sync, None) }?;
         wait_get(m, c, CORE_USER, 12)?;
+        self.stage = ChannelStage::Completed;
+        Ok(())
+    }
+
+    /// Run the exact core initialization used by the full HDMI packet, then
+    /// a separate notified zero-interlock UPDATE. No owner, output, SOR,
+    /// window, or scanout methods are submitted.
+    /// # Safety
+    /// The caller owns an exclusive fresh display epoch and keeps the VRAM
+    /// sync context and DMA pages pinned through completion or reset.
+    pub unsafe fn probe_core_init_notifier(
+        &mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
+        sync: &crate::display_notifier::SyncPage, handle: u32,
+    ) -> Result<(), Error> {
+        use crate::display_notifier::{self as notifier, Record};
+        if self.stage != ChannelStage::Open {
+            return Err(Error::Gsp("isolated core channel is not open"));
+        }
+        if m.read(CORE_USER) != 0 || m.read(CORE_USER + 4) != 0 {
+            return Err(Error::Gsp("isolated core channel is not fresh"));
+        }
+        let initial = crate::scanout::notified_core_init(handle)?;
+        let [arm, cursor, windows, update, disarm] = notifier::core_update(0);
+        let page = &mut self.pages[0].cpu;
+        page.fill(0);
+        for (bytes, method) in page.chunks_exact_mut(8).zip(initial) {
+            let [opcode, data] = method.packet();
+            wr32(bytes, 0, opcode);
+            wr32(bytes, 4, data);
+        }
+        for (bytes, method) in page[52 * 4..].chunks_exact_mut(8)
+            .zip([arm, cursor, windows, update, disarm]) {
+            let [opcode, data] = method.packet();
+            wr32(bytes, 0, opcode);
+            wr32(bytes, 4, data);
+        }
+        unsafe { sync.reset(m, Record::Core) }?;
+        self.stage = ChannelStage::CommitUnconfirmed;
+        advance(m, CORE_USER, 0, 52)?;
+        let drained = wait_get(m, c, CORE_USER, 52);
+        self.isolated_init = Some(CoreInitReadback {
+            get: m.read(CORE_USER + 4),
+            fe: m.read(0x610630),
+            exception: [m.read(0x611020), m.read(0x611024), m.read(0x611028)],
+            notifier: unsafe { sync.core_words(m) }?,
+        });
+        drained?;
+        advance(m, CORE_USER, 52, 64)?;
+        unsafe { wait_commit(m, c, sync, None) }?;
+        wait_get(m, c, CORE_USER, 64)?;
         self.stage = ChannelStage::Completed;
         Ok(())
     }

@@ -175,8 +175,14 @@ fn run_once(
     #[cfg(feature = "diagnostic-hdmi-notifier-isolation")]
     {
         log!("{} phase=isolated_core begin route=not_acquired sor=not_configured window=not_open scanout=not_submitted", LABEL);
-        let outcome = unsafe { prepared.probe_isolated_core_notifier(owner, session, bar0, &mut clock,
-            info, cfg!(feature = "diagnostic-hdmi-notifier-split-arm")) };
+        let outcome = if cfg!(feature = "diagnostic-hdmi-notifier-core-init") {
+            unsafe { prepared.probe_core_init_notifier(owner, session, bar0, &mut clock, info) }
+        } else {
+            unsafe { prepared.probe_isolated_core_notifier(owner, session, bar0, &mut clock,
+                info, cfg!(feature = "diagnostic-hdmi-notifier-split-arm")) }
+        };
+        log!("{} phase=isolated_core_init enabled={} readback={:08x?}", LABEL,
+            cfg!(feature = "diagnostic-hdmi-notifier-core-init"), prepared.channels.isolated_init());
         log!("{} phase=isolated_core_arm split={} readback={:08x?}", LABEL,
             cfg!(feature = "diagnostic-hdmi-notifier-split-arm"), prepared.channels.isolated_arm());
         let core_put = bar0.read(0x680000);

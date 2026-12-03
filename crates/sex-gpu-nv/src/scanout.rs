@@ -77,6 +77,20 @@ pub struct ScanoutPuts {
     pub core_update: u32,
 }
 
+/// Nouveau's C57D core initialization before its first owner update.
+pub(crate) fn notified_core_init(handle: u32) -> Result<[Method; 25], Error> {
+    let mut initial = [Method(0, 0); 25];
+    initial[0] = crate::display_notifier::core_context(handle)?;
+    for i in 0..8 {
+        let at = 1 + i * 3;
+        let offset = (i as u32) * 0x80;
+        initial[at] = Method(0x1004 + offset, 0x0f);
+        initial[at + 1] = Method(0x1008 + offset, 0);
+        initial[at + 2] = Method(0x1010 + offset, 0x0011_7fff);
+    }
+    Ok(initial)
+}
+
 impl ScanoutPlan {
     pub fn mode(&self) -> HdmiMode { self.mode }
 
@@ -123,16 +137,7 @@ impl ScanoutPlan {
             // Match Nouveau corec57d_init before assigning the first owner.
             // Every window needs its format and usage bounds in the core
             // stream, including windows we do not yet scan out from.
-            let mut initial = [Method(0, 0); 25];
-            initial[0] = notifier::core_context(handle)?;
-            for i in 0..8 {
-                let at = 1 + i * 3;
-                let offset = (i as u32) * 0x80;
-                initial[at] = Method(0x1004 + offset, 0x0f);
-                initial[at + 1] = Method(0x1008 + offset, 0);
-                initial[at + 2] = Method(0x1010 + offset, 0x0011_7fff);
-            }
-            notified_init = initial;
+            notified_init = notified_core_init(handle)?;
             // corec37d_wndw_owner assigns all eight windows in one update,
             // including the windows outside this first visible scanout.
             let mut assignments = [Method(0, 0); 13];

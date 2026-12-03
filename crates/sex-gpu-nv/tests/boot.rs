@@ -2860,6 +2860,39 @@ impl Mmio for SplitArm<'_> {
 }
 
 #[test]
+fn isolated_full_core_init_drains_before_notifier_update_without_window() {
+    use sex_gpu_nv::{display_dma::{ChannelStage, DisplayChannels}, display_vram::DisplayVram};
+    let (result, _, _, _) = run_then(0, false, true, |sim, time, mem, report| {
+        let mut session = rm::Session::new(mem, report.cmdq_seq, report.app_version);
+        let info = session.static_info(sim, time).unwrap();
+        session.open_device(sim, time).unwrap();
+        let mut owner = DisplayVram::default();
+        let limit = report.layout.non_wpr_heap.addr;
+        owner.reserve_instance(&info, limit, Some(&[])).unwrap();
+        owner.reserve_linear_scanout(&info, limit, Some(&[]), 1920, 1080).unwrap();
+        owner.reserve_sync_page(&info, limit, Some(&[])).unwrap();
+        unsafe { owner.register_and_open_common(&mut session, sim, time, &info) }.unwrap();
+        sim.copy_dma = Some(0);
+        unsafe { owner.bind_scanout_and_sync(sim, &mut [0; 4096], 2, 0xbeef, 0x123) }.unwrap();
+        let page = |bus| Dma::new(Box::leak(Box::new([0; 4096])), bus);
+        let mut channels = DisplayChannels::reserve(&mut owner, 2, 4, page(0x8000), page(0x9000)).unwrap();
+        unsafe { channels.open_core_only(&mut session, sim, time, &info) }.unwrap();
+        let sync = owner.sync_page().unwrap();
+        let mut mmio = SplitArm { sim, drain: true, writes: Vec::new() };
+        assert_eq!(unsafe { channels.probe_core_init_notifier(&mut mmio, time, sync, 0x123) },
+                   Err(Error::Gsp("display notifier timeout")));
+        assert_eq!(channels.isolated_init().unwrap().get, 52);
+        assert_eq!(mmio.writes, [52, 64]);
+        assert_eq!(mmio.sim.reg(0x680004), 64);
+        assert_eq!(mmio.sim.reg(0x690000 + 2 * 0x1000), 0);
+        assert_eq!(channels.stage(), ChannelStage::CommitUnconfirmed);
+        drop(channels);
+        assert!(DisplayChannels::reserve(&mut owner, 2, 4, page(0xa000), page(0xb000)).is_err());
+    });
+    result.unwrap();
+}
+
+#[test]
 fn assigns_and_configures_an_external_tmds_route_once() {
     use sex_gpu_nv::{display_dma::{ChannelStage, DisplayChannels}, display_vram::DisplayVram,
                      hdmi::SinkCaps, scanout::{plan_hdmi, select_hdmi_mode, HdmiMode}};
