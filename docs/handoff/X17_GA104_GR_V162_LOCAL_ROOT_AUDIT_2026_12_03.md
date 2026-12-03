@@ -3,6 +3,10 @@
 SexOS v162 attached a coherent-system root and submitted a 560-byte golden
 `GPU_PROMOTE_CTX` request. R535 returned status 31. The request SHA-256 matches
 v160 (`21d85f4c21108ddb295ecd70fd09f2c0890ce992f977e442005c197aba6acce5`).
+The request also used the wrong KGR PAGEPOOL source (`0x12` rather than `0x0d`)
+and emitted `[0,2,3,4,5,6,9,10,11]`, whereas Nouveau's source order and the
+working v6 child trace place PAGEPOOL before PATCH (`[0,4,2,3,...]`). This is a
+proven input mismatch, though it has not yet been shown to cause status 31.
 The optional local-VRAM root diagnostic has **not** run on the x17. It stages
 132 VRAM table pages, verifies each through PRAMIN, attaches the root, then
 issues the unchanged promotion request. This isolates root aperture and

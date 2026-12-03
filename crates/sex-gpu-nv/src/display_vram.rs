@@ -623,7 +623,7 @@ mod gr_context_tests {
     }
 
     #[test]
-    fn v154_golden_contexts_fit_x17_reported_host_vram_region() {
+    fn modeled_golden_contexts_fit_x17_reported_host_vram_region() {
         // x17 R535 host region from the v104/v110 static FB receipts, used
         // with the nine v154 KGR buffer sizes. This tests physical placement,
         // not inherited-allocation custody or a real GPU reservation.
@@ -637,8 +637,8 @@ mod gr_context_tests {
         let info = StaticInfo::parse(&raw).unwrap();
         let mut kgr = [0u8; crate::gr_context::QUERY_BYTES];
         for (source, bytes) in [
-            (0x00usize, 995_328u32), (0x10, 20_480), (0x11, 12_288),
-            (0x12, 131_072), (0x13, 8_720_896), (0x14, 524_288),
+            (0x00usize, 995_328u32), (0x0d, 131_072), (0x10, 20_480),
+            (0x11, 12_288), (0x13, 8_720_896), (0x14, 524_288),
             (0x17, 65_536), (0x18, 524_288),
         ] {
             kgr[source * 8..source * 8 + 4].copy_from_slice(&bytes.to_le_bytes());

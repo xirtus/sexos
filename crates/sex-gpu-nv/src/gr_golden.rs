@@ -514,18 +514,20 @@ mod tests {
 
     fn requirements() -> ContextRequirements {
         let mut raw = [0u8; gr_context::QUERY_BYTES];
-        for source in [0x00, 0x10, 0x11, 0x12, 0x13, 0x14, 0x17, 0x18] {
+        for source in [0x00, 0x0d, 0x10, 0x11, 0x13, 0x14, 0x17, 0x18] {
             let at = source * 8;
             raw[at..at + 4].copy_from_slice(&0x1100u32.to_le_bytes());
         }
         gr_context::parse(&raw, 0).unwrap()
     }
 
-    pub(crate) fn v154_requirements() -> ContextRequirements {
-        // x17 v154 read-only R535 KGR receipt, Dec 3 2026.
+    pub(crate) fn modeled_requirements() -> ContextRequirements {
+        // Synthetic sizing based on the v154 decoded receipt. The v154
+        // parser mislabeled source 0x12 as PAGEPOOL; source 0x0d's live size
+        // needs a fresh raw KGR query before these sizes are hardware claims.
         let live = [
-            (0x00usize, 995_328u32), (0x10, 20_480),
-            (0x11, 12_288), (0x12, 131_072),
+            (0x00usize, 995_328u32), (0x0d, 131_072),
+            (0x10, 20_480), (0x11, 12_288),
             (0x13, 8_720_896), (0x14, 524_288),
             (0x17, 65_536), (0x18, 524_288),
         ];
@@ -542,7 +544,8 @@ mod tests {
         assert_eq!(plan.slots[0].reserve_bytes, 0x42000);
         assert_eq!(plan.slots[1].reserve_bytes, 0x2000);
         assert_eq!(plan.slots[4].alignment, 0x2000);
-        assert!(plan.slots[2].global);
+        assert!(plan.slots[1].global);
+        assert!(!plan.slots[2].global);
         assert!(!plan.slots[0].global);
         assert_eq!(plan.slots[8].id, 11);
         assert_eq!(plan.total_reserve_bytes,
@@ -551,7 +554,7 @@ mod tests {
 
     #[test]
     fn v154_kgr_requires_sixteen_mib_attribute_alignment() {
-        let requirements = v154_requirements();
+        let requirements = modeled_requirements();
         assert_eq!(requirements.total_bytes, 11_780_608);
         let plan = GoldenPlan::from_kgr(requirements).unwrap();
         assert_eq!(plan.slots[4].id, 5);

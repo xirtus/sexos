@@ -141,9 +141,9 @@ pub fn encode_promotion(client: u32, channel: u32, entries: &[PromoteEntry])
 // Promote IDs are NV2080_CTRL_GPU_PROMOTE_CTX_BUFFER_ID_*.
 const SELECTED: [(u8, u16, bool, bool, bool); 8] = [
     (0x00, 0, false, true, false), // MAIN
+    (0x0d, 4, true, false, false), // PAGEPOOL (not PAGEPOOL_GLOBAL at 0x12)
     (0x10, 2, false, true, false), // PATCH
     (0x11, 3, true, false, false), // BUFFER_BUNDLE_CB
-    (0x12, 4, true, false, false), // PAGEPOOL
     (0x13, 5, true, false, false), // ATTRIBUTE_CB
     (0x14, 6, true, false, false), // RTV_CB_GLOBAL
     (0x17, 9, true, true, false), // FECS_EVENT
@@ -205,10 +205,19 @@ mod tests {
 
     #[test]
     fn decodes_r535_gr0_layout_and_nouveau_context_set() {
-        let requirements = parse(&reply(), 0).unwrap();
+        let mut raw = reply();
+        // PAGEPOOL_GLOBAL (0x12) is a different KGR source and must not
+        // replace PAGEPOOL (0x0d), even if both report nonzero sizes.
+        raw[0x12 * 8..0x12 * 8 + 4].copy_from_slice(&0x4000u32.to_le_bytes());
+        let requirements = parse(&raw, 0).unwrap();
         assert_eq!(QUERY_BYTES, 1600);
         assert_eq!(requirements.buffers[0].bytes, 0x42000);
-        assert_eq!(requirements.buffers[1].promote_id, 2);
+        assert_eq!(requirements.buffers[1].promote_id, 4);
+        assert_eq!(requirements.buffers[1].source_engine_id, 0x0d);
+        assert_eq!(requirements.buffers[1].bytes, 0x1100);
+        assert_eq!(requirements.buffers[2].promote_id, 2);
+        assert_eq!(requirements.buffers.map(|buffer| buffer.promote_id),
+            [0, 4, 2, 3, 5, 6, 9, 10, 11]);
         assert_eq!(requirements.buffers[7].promote_id, 10);
         assert_eq!(requirements.buffers[8].promote_id, 11);
         assert_eq!(requirements.buffers[8].source_engine_id, 0x18);

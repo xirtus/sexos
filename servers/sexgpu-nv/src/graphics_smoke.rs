@@ -64,8 +64,21 @@ pub(super) fn preflight(
     log!("[nvidia.gr.preflight] phase=route index={} descriptor={:#x} runlist={} base={:#x} channels={} chram={:#x} pbdma={:?}",
         route.index, route.descriptor, route.runlist, route.runlist_base,
         geometry.channels, geometry.channel_ram, geometry.pbdma);
-    let contexts = gr_context::parse(session.gr_context_info(bar0, &mut Tsc,
-        info.internal_client, info.internal_subdevice)?, route.index as u8)?;
+    let raw = session.gr_context_info(bar0, &mut Tsc,
+        info.internal_client, info.internal_subdevice)?;
+    if raw.len() != gr_context::QUERY_BYTES {
+        return Err(Error::Gsp("invalid R535 GR context info reply"));
+    }
+    // The v154 parser mislabeled 0x12 PAGEPOOL_GLOBAL as 0x0d PAGEPOOL.
+    // Record both unparsed source slots before applying any GR plan.
+    for source in [0x0dusize, 0x12] {
+        let at = (route.index as usize * gr_context::ENGINE_IDS + source) * 8;
+        let size = u32::from_le_bytes(raw[at..at + 4].try_into().unwrap());
+        let alignment = u32::from_le_bytes(raw[at + 4..at + 8].try_into().unwrap());
+        log!("[nvidia.gr.preflight] phase=kgr_raw source={:#x} size={} alignment={}",
+            source, size, alignment);
+    }
+    let contexts = gr_context::parse(raw, route.index as u8)?;
     log!("[nvidia.gr.preflight] phase=context_info engine={} entries={} total_bytes={}",
         contexts.engine, contexts.buffers.len(), contexts.total_bytes);
     for buffer in contexts.buffers {

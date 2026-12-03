@@ -12,6 +12,8 @@ use crate::{channel::{HostChannelReservation, PARAM_BYTES},
     tlb, Clock, Dma, Error, Mmio};
 
 const PRIVATE: usize = 2;
+const MAIN_INDEX: usize = 0;
+const PATCH_INDEX: usize = 2;
 const CHANNEL_CONTEXTS: usize = gr_context::CONTEXT_COUNT - 1;
 const REGION_END: u64 = (gr_vm::MAX_WINDOWS as u64) << 21;
 const MAX_PRIVATE_ZERO_PAGES: u64 = 1024;
@@ -54,10 +56,11 @@ impl ChannelPlan {
             nonmapped: false }; CHANNEL_CONTEXTS];
         for (index, ((required, extent), slot)) in requirements.buffers[..CHANNEL_CONTEXTS]
             .iter().zip(extents).zip(spans.iter_mut()).enumerate() {
-            let private = index < PRIVATE;
+            let private = !required.global;
             let physical_end = extent.addr.checked_add(extent.size)
                 .ok_or(Error::Gsp("GR context physical extent overflow"))?;
-            if private == required.global || extent.addr == 0 || extent.addr % 4096 != 0
+            if private != matches!(index, MAIN_INDEX | PATCH_INDEX)
+                || extent.addr == 0 || extent.addr % 4096 != 0
                 || extent.size == 0 || extent.size % 4096 != 0
                 || extent.size < required.bytes || physical_end > 1 << 37
                 || extents[..index].iter().any(|prior| {
@@ -125,15 +128,16 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
             return Err(Error::Gsp("child GR context does not match golden KGR receipt"));
         }
         let layout = GoldenPlan::from_kgr(requirements)?;
-        let main = golden.reserve_child_buffer(layout.slots[0].reserve_bytes,
-            layout.slots[0].alignment)?;
-        let patch = golden.reserve_child_buffer(layout.slots[1].reserve_bytes,
-            layout.slots[1].alignment)?;
+        let main = golden.reserve_child_buffer(layout.slots[MAIN_INDEX].reserve_bytes,
+            layout.slots[MAIN_INDEX].alignment)?;
+        let patch = golden.reserve_child_buffer(layout.slots[PATCH_INDEX].reserve_bytes,
+            layout.slots[PATCH_INDEX].alignment)?;
         let lease = golden.lease().ok_or(Error::Gsp("golden GR context not initialized"))?;
         let mut extents = [layout::Range::default(); CHANNEL_CONTEXTS];
-        extents[0] = main.extent();
-        extents[1] = patch.extent();
-        for (index, required) in requirements.buffers[..CHANNEL_CONTEXTS].iter().enumerate().skip(PRIVATE) {
+        extents[MAIN_INDEX] = main.extent();
+        extents[PATCH_INDEX] = patch.extent();
+        for (index, required) in requirements.buffers[..CHANNEL_CONTEXTS].iter().enumerate() {
+            if !required.global { continue; }
             extents[index] = lease.global(required.promote_id)
                 .ok_or(Error::Gsp("golden global GR buffer missing"))?;
         }
@@ -316,7 +320,7 @@ mod tests {
 
     fn requirements() -> ContextRequirements {
         let mut raw = [0u8; gr_context::QUERY_BYTES];
-        for source in [0x00, 0x10, 0x11, 0x12, 0x13, 0x14, 0x17, 0x18] {
+        for source in [0x00, 0x0d, 0x10, 0x11, 0x13, 0x14, 0x17, 0x18] {
             let at = source * 8;
             raw[at..at + 4].copy_from_slice(&0x1100u32.to_le_bytes());
         }
@@ -343,8 +347,9 @@ mod tests {
         });
         let plan = ChannelPlan::build(&requirements, &extents, 0x0200_0000).unwrap();
         assert_eq!(plan.promotion[0].gpu_physical, extents[0].addr);
-        assert_eq!(plan.promotion[1].gpu_physical, extents[1].addr);
-        for index in 2..CHANNEL_CONTEXTS {
+        assert_eq!(plan.promotion[2].gpu_physical, extents[2].addr);
+        for index in 1..CHANNEL_CONTEXTS {
+            if index == PATCH_INDEX { continue; }
             assert_eq!(plan.promotion[index].gpu_physical, 0);
             assert_eq!(plan.spans[index].backing.start, extents[index].addr);
             assert_ne!(plan.promotion[index].gpu_virtual, 0);
@@ -370,10 +375,10 @@ mod tests {
     }
 
     #[test]
-    fn v154_x17_kgr_sizes_stage_command_and_child_context_together() {
+    fn modeled_kgr_sizes_stage_command_and_child_context_together() {
         let mut raw = [0u8; gr_context::QUERY_BYTES];
-        for (source, bytes) in [(0x00usize, 995_328u32), (0x10, 20_480),
-            (0x11, 12_288), (0x12, 131_072), (0x13, 8_720_896),
+        for (source, bytes) in [(0x00usize, 995_328u32), (0x0d, 131_072),
+            (0x10, 20_480), (0x11, 12_288), (0x13, 8_720_896),
             (0x14, 524_288), (0x17, 65_536), (0x18, 524_288)] {
             raw[source * 8..source * 8 + 4].copy_from_slice(&bytes.to_le_bytes());
         }
