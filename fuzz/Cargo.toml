@@ -464,5 +464,17 @@ path = "fuzz_targets/fuzz_css_container_xr.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_gc_intern_sched"
+path = "fuzz_targets/fuzz_gc_intern_sched.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_hpack_wasm_opt"
+path = "fuzz_targets/fuzz_hpack_wasm_opt.rs"
+test = false
+doc = false
+
 
 

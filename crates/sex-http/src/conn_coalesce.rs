@@ -164,6 +164,9 @@ pub fn san_matches_host(san: &str, host: &str) -> bool {
             return false;
         }
         let split_at = host.len() - suffix.len();
+        if !host.is_char_boundary(split_at) {
+            return false;
+        }
         let (prefix_with_dot, host_suffix) = host.split_at(split_at);
         if !host_suffix.eq_ignore_ascii_case(suffix) {
             return false;
