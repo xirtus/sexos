@@ -105,19 +105,48 @@ class FixtureTests(unittest.TestCase):
             "format": "r535-exec-v1", "dropped": 0,
             "jobs": [{"seq": 41, "channel": 24, "push_count": 1,
                       "return": {"status": 0}, "run_end": {"status": 0},
+                      "submit": {"status": 0, "index": 1},
                       "pushes": [{"index": 0, "va": 0x400000, "length": 8, "flags": 0}]}],
+            "ring_join": {
+                "unmatched_ring_records": 2,
+                "matches": [{"seq": 41, "push_index": 0, "ring_record": 2,
+                             "chid": 24, "runlist": 1, "push_va": 0x400000,
+                             "push_bytes": 8, "no_prefetch": False}],
+            },
         }
         kernel = self.root / "exec.json"
         kernel.write_text(json.dumps(report))
         output = self.root / "joined"
         manifest = export(capture, output, kernel)
         self.assertEqual(manifest["kernel_join"],
-                         [{"channel": 24, "producer_exec": 11, "kernel_exec": 41}])
-        (descriptor,) = report["jobs"][0]["pushes"]
+                         [{"channel": 24, "producer_exec": 11, "kernel_exec": 41,
+                           "ring_records": [2]}])
+        ring = report.pop("ring_join")
+        with self.assertRaisesRegex(ValueError, "lacks a GPFIFO ring join"):
+            join_kernel(read_records(capture.read_bytes()), report)
+        report["ring_join"] = ring
+        matches = ring["matches"]
+        (match,) = matches
+        for bad, reason in [
+            ([], "missing a copied EXEC descriptor"),
+            ([match, match], "reused a descriptor or record"),
+            ([dict(match, push_index=1)], "unexpected GPFIFO ring match"),
+            ([dict(match, runlist=0)], "differs from copied EXEC descriptor"),
+        ]:
+            ring["matches"] = bad
+            with self.assertRaisesRegex(ValueError, reason):
+                join_kernel(read_records(capture.read_bytes()), report)
+        ring["matches"] = matches
+        (job,) = report["jobs"]
+        job["push_count"] = 2
+        with self.assertRaisesRegex(ValueError, "incomplete or duplicate descriptor batches"):
+            join_kernel(read_records(capture.read_bytes()), report)
+        job["push_count"] = 1
+        (descriptor,) = job["pushes"]
         for field, bad in [("va", 0x400004), ("length", 12), ("flags", 1), ("index", 1)]:
             original = descriptor[field]
             descriptor[field] = bad
-            with self.assertRaisesRegex(ValueError, "differs from kernel"):
+            with self.assertRaisesRegex(ValueError, "differs from|unexpected|missing"):
                 join_kernel(read_records(capture.read_bytes()), report)
             descriptor[field] = original
         report["dropped"] = 1

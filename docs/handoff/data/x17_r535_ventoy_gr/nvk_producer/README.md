@@ -24,9 +24,22 @@ Preserve archive, patcher, built ICD and module digests alongside the
 per-phase capture. The host fixture compiles the actual capture backend
 with C11, pthreads, and warnings-as-errors. It exercises packet payload
 and hashes, GEM joins, kernel joins, missing or indirect data, malformed
-streams, oversize rejection, and the default-off path. Applying to pinned
-Mesa preimages and compiling the standalone backend does not establish that
-the complete Linux ICD builds or that it enumerates GA104.
+streams, oversize rejection, and the default-off path.
+
+The complete headless ICD built on Debian 13 ARM64 with GCC 14.2.0,
+Rust 1.85.1, Meson 1.7.0, bindgen 0.71.1, and libdrm 2.4.124.
+Ninja compiled and linked all 858 steps with the patched sources. The
+result was an AArch64 ELF shared library. It loaded with `RTLD_NOW`
+and negotiated ICD interface version 5. GA104 enumeration and the
+x86-64 capture-image build remain physical or target-specific gates.
+
+```sh
+meson setup build --buildtype=debug \
+  -Dvulkan-drivers=nouveau -Dgallium-drivers=[] -Dplatforms=[] \
+  -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=disabled \
+  -Dlibunwind=disabled -Dvalgrind=disabled
+ninja -C build src/nouveau/vulkan/libvulkan_nouveau.so
+```
 
 ## Producer records
 
@@ -82,8 +95,10 @@ python3 decode.py producer.bin producer-export --kernel-exec-json kernel-exec.js
 The join requires matching per-channel nonempty EXEC order and identical
 descriptor indices, GPU VAs, byte lengths and flags. It rejects dropped
 kernel EXEC records, foreign nonempty submissions, mismatched order and
-counts, and unsuccessful EXEC or job execution. Empty EXEC synchronization
-requests are retained as evidence but do not participate in the descriptor
+counts, and unsuccessful EXEC or job execution. Require one GPFIFO match
+per copied descriptor, with no duplicate descriptor or ring record.
+Unmatched kernel-generated fence entries may remain in the ring snapshot.
+Empty EXEC synchronization requests are retained as evidence but do not participate in the descriptor
 join. Producer sequence numbers and kernel ioctl sequences are independent.
 The kernel extractor independently resolves eligible GPFIFO insertions
 within each job's run bracket. Host timestamps and channel creation order
