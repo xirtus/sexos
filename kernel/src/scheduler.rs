@@ -51,6 +51,8 @@ pub mod task_exit;
 pub mod self_wait;
 #[path = "scheduler_deadline.rs"]
 pub mod deadline;
+#[path = "scheduler_balance.rs"]
+pub mod balance;
 #[path = "scheduler_pair.rs"]
 pub mod pair;
 pub use pair::wake_answer;
