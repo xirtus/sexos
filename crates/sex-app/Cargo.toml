@@ -7,6 +7,9 @@ edition = "2021"
 # The SDK's #[global_allocator]. A program that brings its own turns this off.
 default = ["heap"]
 heap = []
+# Opt-in to statically bundled Geist/Noto/emoji font blobs via `sex-font/bundled-fonts`.
+# Off by default so apps using `FontPoolClient` / `SharedFontPool` do not pull blobs transitively.
+bundled-fonts = ["sex-font/bundled-fonts"]
 
 [dependencies]
 zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
@@ -15,7 +18,7 @@ sex-theme = { path = "../sex-theme" }
 sex-fetch = { path = "../sex-fetch" }
 sex-spell = { path = "../sex-spell" }
 sex-textedit = { path = "../sex-textedit" }
-sex-font = { path = "../sex-font" }
+sex-font = { path = "../sex-font", default-features = false }
 sex-config = { path = "../sex-config" }
 # The program's heap allocator (MIT, no_std). Its memory comes from the kernel's
 # per-run program window: see sex_app::heap.

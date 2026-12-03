@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use sex_config::Config;
 use sex_font::gamma::blend;
 use sex_font::raster::{scratch_len, FX};
-use sex_font::{Font, Render, Synthetic};
+use sex_font::{Font, FontPoolClient, Render, Synthetic, Weight};
 use sex_pdx::app_key::Key as AppKey;
 use sex_pdx::app_pointer::{Kind as PKind, Pointer, CONTROL, SHIFT};
 pub use sex_spell::TextMode;
@@ -155,7 +155,7 @@ pub struct RichTextInput {
 
 impl RichTextInput {
     pub fn new(text: &str, mode: TextMode) -> Self {
-        Self {
+        let mut this = Self {
             editor: RichEditor::from_str(text, mode),
             placeholder: String::new(),
             max_bytes: 4096,
@@ -176,10 +176,35 @@ impl RichTextInput {
             menu_item_rects: Vec::new(),
             menu_hover: None,
             clipboard_known: true,
-            font_sans: Font::new(sex_font::GEIST_SANS),
-            font_mono: Font::new(sex_font::GEIST_MONO),
+            font_sans: None,
+            font_mono: None,
             acc: Vec::new(),
             glyph: Vec::new(),
+        };
+        this.bind_font_pool(None);
+        this
+    }
+
+    /// Binds a mapped [`sex_font::SharedFontPool`] (via [`FontPoolClient`]) so this
+    /// text field resolves Geist Sans / Geist Mono zero-copy without bundled blobs.
+    pub fn with_font_pool(mut self, pool_bytes: Option<&'static [u8]>) -> Self {
+        self.bind_font_pool(pool_bytes);
+        self
+    }
+
+    /// Re-resolves Geist Sans and Geist Mono from a mapped [`sex_font::SharedFontPool`]
+    /// (falling back to bundled fonts when the `bundled-fonts` feature is enabled).
+    pub fn bind_font_pool(&mut self, pool_bytes: Option<&'static [u8]>) {
+        let client = FontPoolClient::try_bind_bytes(pool_bytes);
+        #[cfg(feature = "bundled-fonts")]
+        {
+            self.font_sans = client.resolve_font("Geist Sans", Weight::Regular, false, sex_font::GEIST_SANS);
+            self.font_mono = client.resolve_font("Geist Mono", Weight::Regular, false, sex_font::GEIST_MONO);
+        }
+        #[cfg(not(feature = "bundled-fonts"))]
+        {
+            self.font_sans = client.resolve_font_pool_only("Geist Sans", Weight::Regular, false);
+            self.font_mono = client.resolve_font_pool_only("Geist Mono", Weight::Regular, false);
         }
     }
 
@@ -742,12 +767,12 @@ impl RichTextInput {
         text: &str,
         color: u32,
     ) {
-        let font_data = if self.editor.mode == TextMode::Code || self.editor.mode == TextMode::Terminal {
-            sex_font::GEIST_MONO
+        let font = if self.editor.mode == TextMode::Code || self.editor.mode == TextMode::Terminal {
+            self.font_mono.as_ref().or(self.font_sans.as_ref())
         } else {
-            sex_font::GEIST_SANS
+            self.font_sans.as_ref()
         };
-        let Some(font) = Font::new(font_data) else { return };
+        let Some(font) = font else { return };
         let px_size = self.font_px.max(10) as usize;
         let size = (px_size * 64) as u32;
         let asc = font.ascender(size);
