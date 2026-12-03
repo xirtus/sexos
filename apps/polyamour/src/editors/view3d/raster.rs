@@ -63,6 +63,9 @@ impl EditView {
     fn tri(&mut self, a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), face: u32) {
         let r = self.rect;
         let (w, h) = (r.w, r.h);
+        if w <= 0 || h <= 0 {
+            return;
+        }
         let (ax, ay) = (a.0 - r.x as f32, a.1 - r.y as f32);
         let (bx, by) = (b.0 - r.x as f32, b.1 - r.y as f32);
         let (cx, cy) = (c.0 - r.x as f32, c.1 - r.y as f32);
@@ -78,23 +81,47 @@ impl EditView {
             return;
         }
         let inv = 1.0 / area;
+        // Incremental barycentric stepping: w0(px, py) and w1(px, py) are affine in (px, py),
+        // so stepping across a scanline costs 3 additions instead of two 2D cross products.
+        let dw0_dx = (by - cy) * inv;
+        let dw0_dy = (cx - bx) * inv;
+        let dw1_dx = (cy - ay) * inv;
+        let dw1_dy = (ax - cx) * inv;
+        let dz_dw0 = a.2 - c.2;
+        let dz_dw1 = b.2 - c.2;
+        let dz_dx = dw0_dx * dz_dw0 + dw1_dx * dz_dw1;
+        let px0 = x0 as f32 + 0.5;
+        let py0 = y0 as f32 + 0.5;
+        let mut w0_row = ((bx - px0) * (cy - py0) - (cx - px0) * (by - py0)) * inv;
+        let mut w1_row = ((cx - px0) * (ay - py0) - (ax - px0) * (cy - py0)) * inv;
+        let w_usize = w as usize;
+        const EPS: f32 = -1e-4;
         for y in y0..=y1 {
-            let py = y as f32 + 0.5;
-            for x in x0..=x1 {
-                let px = x as f32 + 0.5;
-                let w0 = ((bx - px) * (cy - py) - (cx - px) * (by - py)) * inv;
-                let w1 = ((cx - px) * (ay - py) - (ax - px) * (cy - py)) * inv;
+            let row = y as usize * w_usize;
+            let depth_row = &mut self.depth[row..row + w_usize];
+            let face_row = &mut self.face[row..row + w_usize];
+            let mut w0 = w0_row;
+            let mut w1 = w1_row;
+            let mut z = c.2 + w0 * dz_dw0 + w1 * dz_dw1;
+            let mut entered = false;
+            for x in x0 as usize..=x1 as usize {
                 let w2 = 1.0 - w0 - w1;
-                if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
-                    continue;
+                if w0 >= EPS && w1 >= EPS && w2 >= EPS {
+                    entered = true;
+                    if z > depth_row[x] {
+                        depth_row[x] = z;
+                        face_row[x] = face;
+                    }
+                } else if entered {
+                    // Triangle scanlines are convex: once we exit, no further pixel on this row is inside.
+                    break;
                 }
-                let z = w0 * a.2 + w1 * b.2 + w2 * c.2;
-                let i = y as usize * w as usize + x as usize;
-                if z > self.depth[i] {
-                    self.depth[i] = z;
-                    self.face[i] = face;
-                }
+                w0 += dw0_dx;
+                w1 += dw1_dx;
+                z += dz_dx;
             }
+            w0_row += dw0_dy;
+            w1_row += dw1_dy;
         }
     }
 
@@ -142,15 +169,18 @@ impl EditView {
         match d.select_mode {
             SelectMode::Vertex => {
                 let mut best: Option<(f32, u32)> = None;
+                const MAX_D2: f32 = 20.0 * 20.0;
                 for (i, s) in self.screen.iter().enumerate() {
                     let Some((sx, sy, _)) = *s else { continue };
+                    let (dx, dy) = (sx - fx, sy - fy);
+                    let d2 = dx * dx + dy * dy;
+                    if d2 >= MAX_D2 || best.is_some_and(|b| d2 >= b.0) {
+                        continue;
+                    }
                     if hidden.contains(&(i as u32)) || !self.vert_visible(i as u32, xray) {
                         continue;
                     }
-                    let dist = (sx - fx).hypot(sy - fy);
-                    if dist < 20.0 && best.is_none_or(|b| dist < b.0) {
-                        best = Some((dist, i as u32));
-                    }
+                    best = Some((d2, i as u32));
                 }
                 best.map(|b| Elem::Vert(b.1))
             }
@@ -183,15 +213,18 @@ impl EditView {
                     }
                 }
                 let mut best: Option<(f32, u32)> = None;
+                const MAX_D2: f32 = 15.0 * 15.0;
                 for (i, c) in self.center_screen.iter().enumerate() {
                     let Some((sx, sy, sz)) = *c else { continue };
+                    let (dx, dy) = (sx - fx, sy - fy);
+                    let d2 = dx * dx + dy * dy;
+                    if d2 >= MAX_D2 || best.is_some_and(|b| d2 >= b.0) {
+                        continue;
+                    }
                     if self.hidden_face[i] || !(xray || self.visible(sx, sy, sz)) {
                         continue;
                     }
-                    let dist = (sx - fx).hypot(sy - fy);
-                    if dist < 15.0 && best.is_none_or(|b| dist < b.0) {
-                        best = Some((dist, i as u32));
-                    }
+                    best = Some((d2, i as u32));
                 }
                 best.map(|b| Elem::Face(b.1))
             }
@@ -234,5 +267,73 @@ impl EditView {
             }
         }
         best.map(|b| b.1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_view(w: i32, h: i32) -> EditView {
+        EditView {
+            rect: Rect { x: 0, y: 0, w, h },
+            depth: vec![f32::NEG_INFINITY; (w * h) as usize],
+            face: vec![u32::MAX; (w * h) as usize],
+            world: Vec::new(),
+            screen: Vec::new(),
+            edges: Vec::new(),
+            centers: Vec::new(),
+            center_screen: Vec::new(),
+            hidden_face: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn incremental_tri_rasterizer_matches_direct_barycentric_reference() {
+        let (w, h) = (64, 64);
+        let mut ev = empty_view(w, h);
+        // Overlapping front/back triangles covering both CW and CCW winding.
+        let tris = [
+            ((5.2, 6.3, 0.2), (55.7, 12.1, 0.4), (24.4, 58.8, 0.6), 1u32),
+            ((12.0, 48.0, 0.7), (52.5, 44.2, 0.5), (30.1, 10.4, 0.3), 2u32),
+        ];
+        for &(a, b, c, f) in &tris {
+            ev.tri(a, b, c, f);
+        }
+
+        // Direct per-pixel reference implementation.
+        let mut ref_depth = vec![f32::NEG_INFINITY; (w * h) as usize];
+        let mut ref_face = vec![u32::MAX; (w * h) as usize];
+        for &(a, b, c, f) in &tris {
+            let area = (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1);
+            let inv = 1.0 / area;
+            for y in 0..h {
+                let py = y as f32 + 0.5;
+                for x in 0..w {
+                    let px = x as f32 + 0.5;
+                    let w0 = ((b.0 - px) * (c.1 - py) - (c.0 - px) * (b.1 - py)) * inv;
+                    let w1 = ((c.0 - px) * (a.1 - py) - (a.0 - px) * (c.1 - py)) * inv;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                        continue;
+                    }
+                    let z = w0 * a.2 + w1 * b.2 + w2 * c.2;
+                    let i = (y * w + x) as usize;
+                    if z > ref_depth[i] {
+                        ref_depth[i] = z;
+                        ref_face[i] = f;
+                    }
+                }
+            }
+        }
+
+        assert_eq!(ev.face, ref_face, "face buffer mismatch vs reference");
+        for i in 0..(w * h) as usize {
+            if ref_depth[i].is_finite() {
+                assert!((ev.depth[i] - ref_depth[i]).abs() < 1e-5, "depth mismatch at {i}");
+            } else {
+                assert!(!ev.depth[i].is_finite());
+            }
+        }
     }
 }

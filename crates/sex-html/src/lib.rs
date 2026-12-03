@@ -73,7 +73,7 @@ pub fn styles_at(dom: &Dom, extra_css: &[&str], width: i32, height: i32, now_ms:
     for &id in &order {
         if !matches!(dom.nodes[id].kind, Kind::Element { .. }) { continue; }
         let parent = dom.nodes[id].parent.and_then(|p| out[p].as_ref()).unwrap_or(&root);
-        let s = style::compute(dom, &cascade, id, &parent.clone(), root_font, (width, height));
+        let s = style::compute(dom, &cascade, id, parent, root_font, (width, height));
         if dom.tag(id) == Some("html") { root_font = s.font_size; }
         out[id] = Some(s);
     }
