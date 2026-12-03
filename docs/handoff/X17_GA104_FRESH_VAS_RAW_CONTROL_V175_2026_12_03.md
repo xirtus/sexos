@@ -98,8 +98,11 @@ the full raw serial, signed image identity, and VT-d fault counters.
    rows, and an oversized reply retains the observed length. Neither
    satisfies the complete exchange gate.
 3. Require `phase=copy_reserved_pdes status=0 correlated=1`, then
-   `phase=after_control` with the 132-page verification, same root and
-   slot identity, a changed nonzero PD1 word, and `submission=none`.
+   `phase=after_control` with the 132-page verification, the same root
+   and slot identity, the raw PD1 word, unchanged bytes outside that
+   slot, and `submission=none`. A zero PD1 word (`changed=0`) is
+   compatible with successful R535 backing adoption because this request
+   disables entry copying and updates to non-root parent entries.
    Retain the after-root raw bytes and clean post-control GSP/VT-d
    receipts. The passing terminal record is
    `complete capture=verified backing=retained submission=none`.
