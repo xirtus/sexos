@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+//! R535 GR context requirements, decoded before any GR channel submission.
+//!
+//! The KGR query has 8 GR engines and 25 `(size, alignment)` pairs per engine.
+//! Nouveau v6.13 `nvkm/engine/gr/r535.c` maps eight entries and duplicates
+//! PRIV_ACCESS_MAP for the unrestricted context, then calls PROMOTE_CTX.
+//! This module parses requirements only; it grants no VRAM or DMA ownership.
+
+use crate::Error;
+
+pub const KGR_GET_CONTEXT_BUFFERS_INFO: u32 = 0x2080_0a32;
+pub const PROMOTE_CTX: u32 = 0x2080_012b;
+pub const ENGINES: usize = 8;
+pub const ENGINE_IDS: usize = 25;
+pub const QUERY_BYTES: usize = ENGINES * ENGINE_IDS * 8;
+pub const CONTEXT_COUNT: usize = 9;
+pub const PROMOTE_MAX_ENTRIES: usize = 16;
+pub const PROMOTE_BYTES: usize = 48 + PROMOTE_MAX_ENTRIES * 32;
+const MAIN_EXTRA: u64 = 64 * 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextBuffer {
+    pub source_engine_id: u8,
+    pub promote_id: u16,
+    pub bytes: u64,
+    pub reported_alignment: u32,
+    pub page_shift: u8,
+    pub align_shift: u8,
+    pub global: bool,
+    pub initialize: bool,
+    pub read_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextRequirements {
+    pub engine: u8,
+    pub buffers: [ContextBuffer; CONTEXT_COUNT],
+    pub total_bytes: u64,
+}
+
+/// One caller-owned buffer described to R535 `GPU_PROMOTE_CTX`. The caller
+/// must keep its physical allocation and GPU VA mapping pinned through a
+/// verified channel teardown/reset; this codec does not confer ownership.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PromoteEntry {
+    pub gpu_physical: u64,
+    pub gpu_virtual: u64,
+    pub bytes: u64,
+    pub physical_attr: u32,
+    pub id: u16,
+    pub initialize: bool,
+    pub nonmapped: bool,
+}
+
+/// Encode the exact R535 `NV2080_CTRL_GPU_PROMOTE_CTX_PARAMS` layout. Nouveau
+/// sets engineType=GR, hChanClient and hObject; all other header fields are
+/// zero. A successful encoding is not an RM or GPU completion receipt.
+pub fn encode_promotion(client: u32, channel: u32, entries: &[PromoteEntry])
+    -> Result<[u8; PROMOTE_BYTES], Error>
+{
+    if client == 0 || channel == 0 || entries.is_empty() || entries.len() > PROMOTE_MAX_ENTRIES {
+        return Err(Error::Gsp("invalid GR context promotion identity/count"));
+    }
+    let mut out = [0u8; PROMOTE_BYTES];
+    out[0..4].copy_from_slice(&1u32.to_le_bytes()); // engineType=GR0
+    out[12..16].copy_from_slice(&client.to_le_bytes()); // hChanClient
+    out[16..20].copy_from_slice(&channel.to_le_bytes()); // hObject
+    out[40..44].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+    let mut seen = 0u16;
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.id > 12 || seen & (1 << entry.id) != 0
+            || entry.nonmapped && entry.gpu_virtual != 0
+            || !entry.nonmapped && (entry.gpu_virtual == 0 || entry.gpu_virtual & 4095 != 0)
+            || entry.initialize && (entry.gpu_physical == 0 || entry.bytes == 0
+                || entry.physical_attr != 4)
+            || !entry.initialize && (entry.gpu_physical != 0 || entry.bytes != 0
+                || entry.physical_attr != 0)
+        {
+            return Err(Error::Gsp("invalid R535 GR context promotion entry"));
+        }
+        seen |= 1 << entry.id;
+        let at = 48 + index * 32;
+        out[at..at + 8].copy_from_slice(&entry.gpu_physical.to_le_bytes());
+        out[at + 8..at + 16].copy_from_slice(&entry.gpu_virtual.to_le_bytes());
+        out[at + 16..at + 24].copy_from_slice(&entry.bytes.to_le_bytes());
+        out[at + 24..at + 28].copy_from_slice(&entry.physical_attr.to_le_bytes());
+        out[at + 28..at + 30].copy_from_slice(&entry.id.to_le_bytes());
+        out[at + 30] = entry.initialize as u8;
+        out[at + 31] = entry.nonmapped as u8;
+    }
+    Ok(out)
+}
+
+// Source indices are NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_*.
+// Promote IDs are NV2080_CTRL_GPU_PROMOTE_CTX_BUFFER_ID_*.
+const SELECTED: [(u8, u16, bool, bool, bool); 8] = [
+    (0x00, 0, false, true, false), // MAIN
+    (0x10, 2, false, true, false), // PATCH
+    (0x11, 3, true, false, false), // BUFFER_BUNDLE_CB
+    (0x12, 4, true, false, false), // PAGEPOOL
+    (0x13, 5, true, false, false), // ATTRIBUTE_CB
+    (0x14, 6, true, false, false), // RTV_CB_GLOBAL
+    (0x17, 9, true, true, false), // FECS_EVENT
+    (0x18, 10, true, true, true), // PRIV_ACCESS_MAP
+];
+
+/// Parse one GR engine's context requirements. A successful parse is not a
+/// golden-context receipt and cannot authorize `0xc797` publication.
+pub fn parse(reply: &[u8], engine: u8) -> Result<ContextRequirements, Error> {
+    if reply.len() != QUERY_BYTES || usize::from(engine) >= ENGINES {
+        return Err(Error::Gsp("invalid R535 GR context info reply"));
+    }
+    let mut buffers = [ContextBuffer { source_engine_id: 0, promote_id: 0,
+        bytes: 0, reported_alignment: 0, page_shift: 0, align_shift: 0,
+        global: false, initialize: false, read_only: false }; CONTEXT_COUNT];
+    let mut total_bytes = 0u64;
+    for (position, &(source, promote, global, initialize, read_only)) in SELECTED.iter().enumerate() {
+        let at = (usize::from(engine) * ENGINE_IDS + usize::from(source)) * 8;
+        let size = u32::from_le_bytes(reply[at..at + 4].try_into().unwrap());
+        let reported_alignment = u32::from_le_bytes(reply[at + 4..at + 8].try_into().unwrap());
+        if size == 0 || size > 1 << 30 {
+            return Err(Error::Gsp("R535 GR context buffer size unavailable or excessive"));
+        }
+        let page_shift = if size >= 1 << 21 { 21 } else if size >= 1 << 16 { 16 } else { 12 };
+        let align_shift = if promote == 5 {
+            // Nouveau uses order_base_2(size) for ATTRIBUTE_CB.
+            32 - (size - 1).leading_zeros() as u8
+        } else { page_shift };
+        let bytes = if promote == 0 {
+            ((u64::from(size) + 4095) & !4095).checked_add(MAIN_EXTRA)
+                .ok_or(Error::Gsp("GR main context size overflow"))?
+        } else { u64::from(size) };
+        total_bytes = total_bytes.checked_add(bytes)
+            .ok_or(Error::Gsp("GR context total size overflow"))?;
+        buffers[position] = ContextBuffer { source_engine_id: source, promote_id: promote,
+            bytes, reported_alignment, page_shift, align_shift,
+            global, initialize, read_only };
+    }
+    // Nouveau duplicates PRIV_ACCESS_MAP for UNRESTRICTED_PRIV_ACCESS_MAP.
+    buffers[8] = ContextBuffer { promote_id: 11, ..buffers[7] };
+    total_bytes = total_bytes.checked_add(buffers[8].bytes)
+        .ok_or(Error::Gsp("GR context total size overflow"))?;
+    Ok(ContextRequirements { engine, buffers, total_bytes })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply() -> [u8; QUERY_BYTES] {
+        let mut bytes = [0; QUERY_BYTES];
+        for &(source, _, _, _, _) in &SELECTED {
+            let at = usize::from(source) * 8;
+            bytes[at..at + 4].copy_from_slice(&0x1100u32.to_le_bytes());
+            bytes[at + 4..at + 8].copy_from_slice(&0x1000u32.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn decodes_r535_gr0_layout_and_nouveau_context_set() {
+        let requirements = parse(&reply(), 0).unwrap();
+        assert_eq!(QUERY_BYTES, 1600);
+        assert_eq!(requirements.buffers[0].bytes, 0x42000);
+        assert_eq!(requirements.buffers[1].promote_id, 2);
+        assert_eq!(requirements.buffers[7].promote_id, 10);
+        assert_eq!(requirements.buffers[8].promote_id, 11);
+        assert_eq!(requirements.buffers[8].source_engine_id, 0x18);
+        assert_eq!(requirements.buffers[4].align_shift, 13);
+        assert!(requirements.buffers[7].read_only);
+        assert_eq!(requirements.total_bytes, 0x42000 + 8 * 0x1100);
+    }
+
+    #[test]
+    fn rejects_missing_or_oversized_contexts() {
+        assert!(parse(&reply()[..QUERY_BYTES - 1], 0).is_err());
+        assert!(parse(&reply(), 8).is_err());
+        let mut empty = reply();
+        empty[0..4].fill(0);
+        assert!(parse(&empty, 0).is_err());
+        let mut huge = reply();
+        huge[0..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse(&huge, 0).is_err());
+    }
+
+    #[test]
+    fn promotion_codec_matches_r535_c_offsets_and_rejects_aliases() {
+        let mapped = PromoteEntry { gpu_physical: 0x5000_0000,
+            gpu_virtual: 0x0040_0000, bytes: 4096, physical_attr: 4,
+            id: 0, initialize: true, nonmapped: false };
+        let p = encode_promotion(0xcaf0_0001, 0xf1f0_0000, &[mapped]).unwrap();
+        assert_eq!(PROMOTE_BYTES, 560);
+        assert_eq!(u32::from_le_bytes(p[0..4].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(p[12..16].try_into().unwrap()), 0xcaf0_0001);
+        assert_eq!(u32::from_le_bytes(p[16..20].try_into().unwrap()), 0xf1f0_0000);
+        assert_eq!(u32::from_le_bytes(p[40..44].try_into().unwrap()), 1);
+        assert_eq!(u64::from_le_bytes(p[48..56].try_into().unwrap()), 0x5000_0000);
+        assert_eq!(u64::from_le_bytes(p[56..64].try_into().unwrap()), 0x0040_0000);
+        assert_eq!(u16::from_le_bytes(p[76..78].try_into().unwrap()), 0);
+        assert_eq!(p[78..80], [1, 0]);
+        assert!(encode_promotion(1, 2, &[mapped, mapped]).is_err());
+        assert!(encode_promotion(1, 2, &[PromoteEntry { gpu_virtual: 0, ..mapped }]).is_err());
+    }
+}
