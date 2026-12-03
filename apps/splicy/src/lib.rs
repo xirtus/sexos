@@ -20,9 +20,11 @@ pub mod brand_style;
 pub mod cache;
 pub mod color_grade;
 pub mod compositor;
+pub mod dub_lipsync;
 pub mod editorial;
 pub mod keyframe_curves;
 pub mod media;
+pub mod motion_track;
 pub mod proxy;
 pub mod render_dag;
 pub mod shorts;
@@ -100,6 +102,16 @@ pub use timeline_edit::{
     LayoutRect, LinkGroupId, MagneticTimeline, Modifiers, ShortcutDecoder, ThreeColumnConfig,
     ThreeColumnLayout, TimelineClip, TimelineEditError, TimelineTrack, TrackId, TrimMode,
     TrimOutcome, WorkspacePane,
+};
+pub use motion_track::{
+    compute_stabilization_offsets, parabolic_peak_offset, rgba8_to_luma, smooth_track_path,
+    LumaFrame, PinAttachment, PlanarTracker, SmoothingMode, StabilizationOffset, TrackBox,
+    TrackError, TrackPoint, TrackStatus, TrackerConfig,
+};
+pub use dub_lipsync::{
+    align_dub_segment, map_phoneme_to_viseme, AlignedSegment, CoarticulationConfig, DubError,
+    DubProject, DubSegment, DubSubtitleCue, DubTrack, PhonemeEvent, VisemeCurve, VisemeId,
+    VisemeSample, MAX_TEMPO_RATIO, MIN_TEMPO_RATIO, VISEME_COUNT,
 };
 pub use view::LayoutMode;
 pub use vu::{TrackMeter, VuStrip, VU_STRIP_H};
