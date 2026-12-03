@@ -74,8 +74,8 @@ The QEMU result covers the default framebuffer fallback.
 ## Physical pass gate
 
 Preserve the Void R535 export. Require the physical v179 → v182 → v181 →
-v183 → v184 → v185 receipts before v186. Once hardware testing is
-authorized, use a fresh GPU epoch, retain signed image identity and
+v183 → v184 → v185 receipts before v186. When the x17 is back in SexOS,
+use a fresh GPU epoch, retain signed image identity and
 full raw serial, and preserve the RM-event and VT-d evidence.
 
 1. Require the repeated golden and ordinary child C56F/BIND/SCHEDULE
