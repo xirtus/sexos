@@ -72,6 +72,7 @@ impl ChannelPlan {
                 backing: extent.addr..physical_end,
                 aperture: Aperture::LocalVideo,
                 access: if required.read_only { Access::ReadOnly } else { Access::ReadWrite },
+                privileged: true,
             });
         }
         requirements.validate_promotion(PromotionKind::Channel, &promotion)?;
@@ -336,7 +337,7 @@ mod tests {
             let bus = 0x5100_0000 + index as u64 * 4096;
             MappedExtent { gpu_va: 0x0060_0000 + index as u64 * 4096,
                 backing: bus..bus + 4096, aperture: Aperture::CoherentSystem,
-                access: Access::ReadWrite }
+                access: Access::ReadWrite, privileged: false }
         });
         let all: [MappedExtent; 16] = core::array::from_fn(|index| {
             if index < 8 { commands[index].clone() }
