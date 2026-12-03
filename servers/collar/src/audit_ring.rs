@@ -301,7 +301,6 @@ impl<const N: usize> AuditRing<N> {
         Ok(())
     }
 
-    #[cfg(test)]
     fn slot_index(&self, logical_index: usize) -> Option<usize> {
         if logical_index >= self.len || N == 0 {
             return None;
@@ -310,21 +309,27 @@ impl<const N: usize> AuditRing<N> {
         Some((oldest + logical_index) % N)
     }
 
-    #[cfg(test)]
-    pub(crate) fn entry_mut_unchecked(&mut self, logical_index: usize) -> Option<&mut AuditEntry> {
+    /// Return a mutable reference to the raw slot at `logical_index` without
+    /// updating the hash chain. Strictly for tamper-detection proofs and tests.
+    #[doc(hidden)]
+    pub fn entry_mut_unchecked(&mut self, logical_index: usize) -> Option<&mut AuditEntry> {
         let idx = self.slot_index(logical_index)?;
         Some(&mut self.slots[idx])
     }
 
-    #[cfg(test)]
-    pub(crate) fn swap_entries_unchecked(&mut self, a: usize, b: usize) {
+    /// Swap two raw ring slots without updating the hash chain. Strictly for
+    /// tamper-detection proofs and tests.
+    #[doc(hidden)]
+    pub fn swap_entries_unchecked(&mut self, a: usize, b: usize) {
         if let (Some(ia), Some(ib)) = (self.slot_index(a), self.slot_index(b)) {
             self.slots.swap(ia, ib);
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn drop_latest_unchecked(&mut self) {
+    /// Silently drop the newest slot without updating `next_seq` or `tail_hash`.
+    /// Strictly for tamper-detection proofs and tests.
+    #[doc(hidden)]
+    pub fn drop_latest_unchecked(&mut self) {
         if self.len > 0 {
             self.len -= 1;
             self.write_pos = (self.write_pos + N - 1) % N;
