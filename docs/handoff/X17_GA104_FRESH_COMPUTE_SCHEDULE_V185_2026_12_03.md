@@ -74,7 +74,7 @@ verified again afterward. All 297 host GPU tests passed.
 
 Require the ordered physical v179 → v182 → v181 → v183 → v184 passes
 before v185. Preserve the Void R535 export and use a separate qualified
-GPU epoch for v185 once hardware testing is authorized. Retain signed
+GPU epoch for v185 when x17 is back in SexOS. Retain signed
 image identity, full raw serial and VT-d counters.
 
 1. Require the repeated golden initialization and same-epoch child C56F
