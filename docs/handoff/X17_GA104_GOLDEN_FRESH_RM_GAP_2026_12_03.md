@@ -19,6 +19,45 @@ directory pages and privileged context mappings; a successful RM control
 reply alone cannot prove them. Do not enable this lane based only on host
 tests or the accepted v6 child-VAS fixture.
 
+## Bounded local hierarchy and physical receipt
+
+`gr_vm::stage_r535_local_image` constructs the three-level variant for the
+accepted v6 child interval `[0x100000000, 0x120000000)`. NVIDIA R535 defines
+this same default server interval. All private mappings share the PD1
+instance reached through root entry 0 and PD2 entry 0. They occupy a
+separate 512 MiB region within the first 256 GiB of VA. The three RPC descriptors name the root, PD2 and PD1. The image links
+the root and PD2 to their owned children and leaves PD1 entry 8 zero before
+handoff. The private PD0 and small-page tables are part of the same retained
+VRAM reservation. The child mapping plan supplies its coherent command pages explicitly and
+uses privileged local leaves for context mappings.
+[NVIDIA R535 reserved VA constants](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/nvidia/generated/g_gpu_vaspace_nvoc.h#L88-L89),
+[Nouveau R535 VMM promotion](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/r535.c#L56-L85),
+[Nouveau GP100 directory encodings](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmmgp100.c#L219-L248).
+
+R535 walks the supplied levels bottom-up. It adopts each physical backing
+with entry copying and non-root parent PDE updates disabled. Its root
+replacement updates PDB. This requires the host's upper links to exist at
+handoff. The server-owned slot can subsequently be populated by RM.
+[NVIDIA R535 control implementation](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/nvidia/src/kernel/mem_mgr/gpu_vaspace.c#L4402-L4517),
+[NVIDIA R535 walker replacement](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/nvidia/src/libraries/mmu/mmu_walk_migrate.c#L33-L153).
+
+A physical receipt must bind one fresh GPU epoch and the RM client, device,
+subdevice and VAS identities to the owned table range, the mapped span plan,
+and the complete request/reply. Before the control, compare every byte of
+those pinned VRAM pages with `verify_before_control`. After a correlated
+reply, `capture_after_control` checks the same owned pages and records PD1
+entry 8 as an opaque little-endian word. It detects unexpected changes in
+every private entry and grants no authority to follow the server word or
+access server backing. Retain physical ownership and quarantine any
+ambiguous control or readback result.
+
+Before either `accept_fresh_vas` path is exercised on hardware, capture this
+receipt from a live fresh golden VAS and corroborate the actual C56F/PDB
+binding and accepted level count with the golden oracle. The v6 child's
+correlated RPC validates the interval and wire shape only. Host-generated
+images and simulated readback do not establish GSP adoption, visibility to
+the GR engine, or the golden promotion result.
+
 ## The existing path and the source path
 
 | Step | SexOS today | Nouveau R535 source |

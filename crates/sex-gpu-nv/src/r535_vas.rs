@@ -7,7 +7,7 @@
 //! pages; no allocator, PRAMIN write or page-table walk is hidden here.
 
 use core::ops::Range;
-use crate::{display_vram::GrVramReservation, reserved_pdes::{self, Level},
+use crate::{display_vram::GrVramReservation, gr_vm::R535LocalImage, reserved_pdes::{self, Level},
     rm::{self, Session}, rm_tree::RmTree, Clock, Error, Mmio};
 
 /// Nouveau's per-VMM VAS object handle, scoped below the fresh client.
@@ -64,6 +64,22 @@ pub struct R535Vas<'a> {
 }
 
 impl<'a> R535Vas<'a> {
+    /// Bind the three generated descriptors to the reservation covering
+    /// the entire hierarchy, including the lower directories and tables.
+    /// The caller still verifies VRAM readback before attempting `stage`.
+    pub fn from_local_image(
+        tree: &'a RmTree,
+        reservation: &'a GrVramReservation,
+        image: &R535LocalImage<'_>,
+    ) -> Result<Self, Error> {
+        let extent = reservation.extent();
+        if image.local_extent() != (extent.addr..extent.end()) {
+            return Err(Error::Gsp("R535 local GR image outside its reservation"));
+        }
+        let [root, pd2, pd1] = image.levels().map(|level| Directory::new(reservation, level));
+        Self::new(tree, image.reserved_interval(), root?, pd2?, Some(pd1?))
+    }
+
     pub fn new(tree: &'a RmTree, reserved: Range<u64>,
         first: Directory<'a>, second: Directory<'a>, third: Option<Directory<'a>>,
     ) -> Result<Self, Error> {
