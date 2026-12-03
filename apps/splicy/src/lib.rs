@@ -34,6 +34,7 @@ pub mod render_dag;
 pub mod shorts;
 pub mod smart_ingest;
 pub mod stem_roundtrip;
+pub mod studio_pipeline;
 pub mod subtitles;
 pub mod timeline_edit;
 pub mod view;
@@ -160,6 +161,12 @@ pub use motion_import::{
     SxmgTextSlot, TextSlotOverride, ZDepthCompositeOp, ZDepthCompositeStats, ZDepthMode,
     SXMG_FLAG_HAS_Z_BUFFER, SXMG_FLAG_LOWER_THIRD_PRESET, SXMG_FLAG_PREMULTIPLIED_ALPHA,
     SXMG_MAGIC, SXMG_VERSION,
+};
+pub use studio_pipeline::{
+    ClipRetimeBinding, DeliveryRequest, DeliveryTarget, ExecutionBackend, ExportedStemBundle,
+    IngestAssetOutcome, LocalRenderSummary, PlaceAndTrimRequest, PlacedClipOutcome,
+    SplicyStudioSession, StudioAsset, StudioExportPlan, StudioPipelineError, X9OffloadManifest,
+    X9RenderChunk, MAX_LOCAL_PLAN_FRAMES,
 };
 pub use view::LayoutMode;
 pub use vu::{TrackMeter, VuStrip, VU_STRIP_H};
