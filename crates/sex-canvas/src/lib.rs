@@ -27,10 +27,20 @@ extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec;
 
+pub mod canvas_filters;
+pub mod offscreen_canvas;
 pub mod path_fast;
 pub mod svg_raster;
 pub mod text_canvas;
 
+pub use canvas_filters::{
+    apply_css_filter, apply_filter_chain, gaussian_blur, parse_css_filter_list, CanvasFilter,
+    ColorMatrix, FilterParseError,
+};
+pub use offscreen_canvas::{
+    composite_buffer, composite_pixel, GlobalCompositeOperation, ImageBitmap, OffscreenCanvas,
+    OffscreenCanvasError,
+};
 pub use path_fast::{
     fill_path, fill_polygons, flatten_cubic, flatten_quadratic, Affine2D, Canvas2DFast, FastPath,
     FillMode, GradientLut, GradientStopFast, LinearGradientFast, PaintSource, PathVerb, Point2D,
