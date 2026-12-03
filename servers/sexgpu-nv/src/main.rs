@@ -51,6 +51,12 @@ compile_error!("diagnostic-graphics-gr-control requires an exclusive fresh C797 
 )))]
 compile_error!("diagnostic-gr-golden-fresh-vas requires a standalone GA104 VAS capture");
 
+#[cfg(all(
+    feature = "diagnostic-gr-golden-fresh-c56f",
+    feature = "diagnostic-gr-golden-fresh-promotion"
+))]
+compile_error!("fresh golden C56F-only and promotion diagnostics are mutually exclusive");
+
 extern crate alloc;
 mod hdmi_probe;
 #[cfg(feature = "diagnostic-compute-admission")]

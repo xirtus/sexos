@@ -27,6 +27,7 @@ diagnostic-gr-preflight = ["diagnostic-ga104-flush-page", "diagnostic-boot-vtd-s
 diagnostic-gr-golden = ["diagnostic-gr-preflight"]
 diagnostic-gr-golden-fresh-vas = ["diagnostic-gr-preflight"]
 diagnostic-gr-golden-fresh-promotion = ["diagnostic-gr-golden-fresh-vas"]
+diagnostic-gr-golden-fresh-c56f = ["diagnostic-gr-golden-fresh-vas"]
 diagnostic-compute-gr-child = ["diagnostic-gr-golden"]
 diagnostic-compute-gr-control = ["diagnostic-compute-gr-child"]
 diagnostic-graphics-gr-control = ["diagnostic-compute-gr-child"]

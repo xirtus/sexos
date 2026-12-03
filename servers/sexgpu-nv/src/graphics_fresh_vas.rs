@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! One-shot x17 R535 reserved-PDE handoff and physical table capture.
+//! One-shot x17 R535 VAS handoff with optional golden channel admission.
 
 use sex_gpu_nv::{
     boot::Report,
@@ -29,7 +29,10 @@ const GOLDEN_VA: u64 = 0x0200_0000;
 #[repr(align(8))]
 struct Staging([u8; IMAGE_BYTES]);
 static mut STAGING: Staging = Staging([0; IMAGE_BYTES]);
-#[cfg(feature = "diagnostic-gr-golden-fresh-promotion")]
+#[cfg(any(
+    feature = "diagnostic-gr-golden-fresh-c56f",
+    feature = "diagnostic-gr-golden-fresh-promotion"
+))]
 static mut ZERO_PAGE: [u8; PAGE] = [0; PAGE];
 
 pub(super) fn probe(
@@ -162,16 +165,30 @@ pub(super) fn probe(
         Err(error) => stopped("post_events", error),
     }
     graphics_smoke::clean_vtd().unwrap_or_else(|error| stopped("post_vtd", error));
-    #[cfg(feature = "diagnostic-gr-golden-fresh-promotion")]
+    #[cfg(any(
+        feature = "diagnostic-gr-golden-fresh-c56f",
+        feature = "diagnostic-gr-golden-fresh-promotion"
+    ))]
     {
         let mut golden = golden;
-        promote_fresh(&mut golden, &tree, &vas, session, bar0, &mut clock)
-            .unwrap_or_else(|error| stopped("golden_promotion", error));
-        log!("{} complete context=promoted c797=initialized backing=retained submission=none", LABEL);
+        let channel = allocate_fresh(&mut golden, &tree, &vas, session, bar0, &mut clock)
+            .unwrap_or_else(|error| stopped("golden_c56f", error));
+        #[cfg(feature = "diagnostic-gr-golden-fresh-promotion")]
+        {
+            promote_fresh(&mut golden, &tree, session, bar0, &mut clock, channel)
+                .unwrap_or_else(|error| stopped("golden_promotion", error));
+            log!("{} complete context=promoted c797=initialized backing=retained submission=none", LABEL);
+        }
+        // RM's correlated allocation reply does not expose installed RAMIN/PDB.
+        #[cfg(feature = "diagnostic-gr-golden-fresh-c56f")]
+        log!("{} complete channel={:#x} c56f=allocated pdb=unverified context=unpromoted c797=unallocated backing=retained submission=none", LABEL, channel);
         core::hint::black_box((&tables, &golden, &image, &tree, &vas));
         park()
     }
-    #[cfg(not(feature = "diagnostic-gr-golden-fresh-promotion"))]
+    #[cfg(not(any(
+        feature = "diagnostic-gr-golden-fresh-c56f",
+        feature = "diagnostic-gr-golden-fresh-promotion"
+    )))]
     {
         log!("{} complete capture=verified backing=retained submission=none", LABEL);
         core::hint::black_box((&tables, &golden, &image, &tree, &vas));
@@ -179,17 +196,19 @@ pub(super) fn probe(
     }
 }
 
-#[cfg(feature = "diagnostic-gr-golden-fresh-promotion")]
-fn promote_fresh(
+#[cfg(any(
+    feature = "diagnostic-gr-golden-fresh-c56f",
+    feature = "diagnostic-gr-golden-fresh-promotion"
+))]
+fn allocate_fresh(
     golden: &mut GoldenContext<'_>,
     tree: &RmTree,
     vas: &R535Vas<'_>,
     session: &mut Session<'_, '_>,
     bar0: &mut Bar0,
     clock: &mut Tsc,
-) -> Result<(), Error> {
+) -> Result<u32, Error> {
     // KGR and channel backing were zeroed before the R535 VAS handoff.
-    let mapped = golden.mapping_plan(GOLDEN_VA)?.mapped_va;
     unsafe { golden.accept_fresh_vas(tree, vas, GOLDEN_VA) }?;
     log!("{} phase=golden_vas admitted=1 client={:#x} vas={:#x} retained=1",
         LABEL, rm_tree::FRESH_CLIENT, r535_vas::VAS_HANDLE);
@@ -212,9 +231,22 @@ fn promote_fresh(
         return Err(Error::Gsp("GSP fault or saturated events after fresh golden channel allocation"));
     }
     graphics_smoke::clean_vtd()?;
-    log!("{} phase=golden_channel client={:#x} handle={:#x} allocated=1 scheduled=0 submission=none",
+    log!("{} phase=golden_channel client={:#x} handle={:#x} allocated=1 schedule_rpc=none submission=none",
         LABEL, rm_tree::FRESH_CLIENT, channel);
 
+    Ok(channel)
+}
+
+#[cfg(feature = "diagnostic-gr-golden-fresh-promotion")]
+fn promote_fresh(
+    golden: &mut GoldenContext<'_>,
+    tree: &RmTree,
+    session: &mut Session<'_, '_>,
+    bar0: &mut Bar0,
+    clock: &mut Tsc,
+    channel: u32,
+) -> Result<(), Error> {
+    let mapped = golden.mapping_plan(GOLDEN_VA)?.mapped_va;
     let mut request = None;
     let promoted = unsafe { golden.promote_fresh(tree, session, bar0, clock,
         channel, mapped, &mut request) };
@@ -282,7 +314,10 @@ fn prepare<'a>(
         unsafe { HostVramEpoch::establish(owner, info, report, framebuffer_disjoint, heads, &[]) }?;
     let tables = epoch.reserve_gr_context(IMAGE_BYTES as u64, PAGE as u64)?;
     let golden = GoldenContext::reserve(epoch, plan)?;
-    #[cfg(feature = "diagnostic-gr-golden-fresh-promotion")]
+    #[cfg(any(
+        feature = "diagnostic-gr-golden-fresh-c56f",
+        feature = "diagnostic-gr-golden-fresh-promotion"
+    ))]
     let mut golden = golden;
     let local = tables.extent();
     let mapping = golden.mapping_plan(GOLDEN_VA)?;
@@ -301,7 +336,10 @@ fn prepare<'a>(
             "fresh golden reservation outside qualified host VRAM",
         ));
     }
-    #[cfg(feature = "diagnostic-gr-golden-fresh-promotion")]
+    #[cfg(any(
+        feature = "diagnostic-gr-golden-fresh-c56f",
+        feature = "diagnostic-gr-golden-fresh-promotion"
+    ))]
     {
         // This happens before the fresh RM tree and VAS are published. No
         // firmware client or channel can reference the KGR extents yet.
