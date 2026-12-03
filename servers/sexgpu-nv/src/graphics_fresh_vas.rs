@@ -645,6 +645,9 @@ fn probe_compute_child(
                                 check_events(session, bar0, &mut clock)
                                     .unwrap_or_else(|error| stop_control(CLOSE, "object_events", error, true));
                                 log!("{} phase=object_ack identified={} backing=retained", CLOSE, object_identified as u8);
+                                if !object_identified {
+                                    stop_control(CLOSE, "object_identity", Error::Gsp("fresh GR object FREE reply did not identify its handle"), true);
+                                }
                                 log!("{} phase=channel_attempt client={:#x} channel={:#x} backing=retained",
                                     CLOSE, object.client(), object.channel());
                                 let channel_free = session.free_receipt(bar0, &mut clock, object.client(), object.channel())
@@ -652,6 +655,9 @@ fn probe_compute_child(
                                 let channel_identified = matches!(channel_free,
                                     sex_gpu_nv::rm::FreeReply::Object { client, object: handle }
                                     if client == object.client() && handle == object.channel());
+                                if !channel_identified {
+                                    stop_control(CLOSE, "channel_identity", Error::Gsp("fresh GR channel FREE reply did not identify its handle"), true);
+                                }
                                 wait_child_quiet(session, bar0, &mut clock)
                                     .unwrap_or_else(|error| stop_control(CLOSE, "post_close_quiet", error, true));
                                 let chram = route.ga104_channel_state(bar0, chip, CHID)
@@ -678,6 +684,9 @@ fn probe_compute_child(
                                         sex_gpu_nv::rm::FreeReply::Object { client, object: handle }
                                         if client == object.client() && handle == r535_vas::VAS_HANDLE);
                                     log!("{} phase=ack identified={} backing=retained", VAS_FREE, identified as u8);
+                                    if !identified {
+                                        stop_control(VAS_FREE, "vas_identity", Error::Gsp("fresh GR VAS FREE reply did not identify its handle"), true);
+                                    }
                                     wait_child_quiet(session, bar0, &mut clock)
                                         .unwrap_or_else(|error| stop_control(VAS_FREE, "post_free_quiet", error, true));
                                     let chram = route.ga104_channel_state(bar0, chip, CHID)
@@ -703,12 +712,22 @@ fn probe_compute_child(
                                             sex_gpu_nv::rm::FreeReply::Object { client, object: handle }
                                             if client == object.client() && handle == object.client());
                                         log!("{} phase=ack identified={} backing=retained", ROOT_FREE, identified as u8);
+                                        if !identified {
+                                            stop_control(ROOT_FREE, "root_identity", Error::Gsp("fresh GR root FREE reply did not identify its handle"), true);
+                                        }
                                         wait_child_quiet(session, bar0, &mut clock)
                                             .unwrap_or_else(|error| stop_control(ROOT_FREE, "post_free_quiet", error, true));
                                         let chram = route.ga104_channel_state(bar0, chip, CHID)
                                             .unwrap_or_else(|error| stop_control(ROOT_FREE, "post_free_chram", error, true));
                                         let sample = control.sample(bar0)
                                             .unwrap_or_else(|error| stop_control(ROOT_FREE, "post_free_fence", error, true));
+                                        if chram != 0 || !sample.completed {
+                                            stop_control(ROOT_FREE, "post_free_state", Error::Gsp("fresh GR root FREE left channel or fence active"), true);
+                                        }
+                                        check_events(session, bar0, &mut clock)
+                                            .unwrap_or_else(|error| stop_control(ROOT_FREE, "post_free_events", error, true));
+                                        graphics_smoke::clean_vtd()
+                                            .unwrap_or_else(|error| stop_control(ROOT_FREE, "post_free_vtd", error, true));
                                         log!("{} complete identified={} chram={:#010x} get={} put={} fence={:#x} guard={:#x} backing=retained",
                                             ROOT_FREE, identified as u8, chram, sample.gp_get,
                                             sample.gp_put, sample.fence, sample.guard);
