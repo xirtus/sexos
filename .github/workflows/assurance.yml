@@ -411,7 +411,8 @@ jobs:
           --bin fuzz_wasi_crossdress_mig --bin fuzz_pkg_ssh_archive_vt \
           --bin fuzz_liquid_glass_oobe_dnd --bin fuzz_color_subd_wavetable_pdf \
           --bin fuzz_kaleidoscope_js_dom --bin fuzz_kaleidoscope_http_media \
-          --bin fuzz_es2024_stdlib_crypto --bin fuzz_wasm_jit_workers_loop
+          --bin fuzz_es2024_stdlib_crypto --bin fuzz_wasm_jit_workers_loop \
+          --bin fuzz_html5_flex_stacking_css4 --bin fuzz_editing_observers_woff2_a11y
     - name: Service crash-recovery & watchdog matrix
       run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
     - name: UI naming & zero-sudo guardrails
@@ -454,7 +455,8 @@ jobs:
           fuzz_wasi_crossdress_mig fuzz_pkg_ssh_archive_vt \
           fuzz_liquid_glass_oobe_dnd fuzz_color_subd_wavetable_pdf \
           fuzz_kaleidoscope_js_dom fuzz_kaleidoscope_http_media \
-          fuzz_es2024_stdlib_crypto fuzz_wasm_jit_workers_loop; do
+          fuzz_es2024_stdlib_crypto fuzz_wasm_jit_workers_loop \
+          fuzz_html5_flex_stacking_css4 fuzz_editing_observers_woff2_a11y; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \
