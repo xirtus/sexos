@@ -14,6 +14,7 @@ mod linen_async;
 mod desktop_content;
 mod linen_text_delivery;
 mod launcher;
+mod clipboard_history;
 mod clipboard;
 mod autofill;
 use autofill as autofill_broker;
@@ -26,6 +27,7 @@ mod wait_observer;
 mod app_input;
 mod wm;
 mod tiling;
+mod scratchpad;
 mod launcher_search;
 mod palette_engine;
 mod voyeur;
@@ -75,6 +77,7 @@ use proofs_desktop::*;
 mod linen_quil_model;
 #[allow(unused_imports)]
 use linen_quil_model::*;
+mod collar_card;
 mod collar_policy;
 #[allow(unused_imports)]
 use collar_policy::*;

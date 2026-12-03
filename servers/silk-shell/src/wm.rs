@@ -178,6 +178,8 @@ pub enum WmAction {
     SnapHalf(Dir),
     /// Super+Shift+O: toggle Omarchy smart gaps (zero outer gap on single window).
     ToggleSmartGaps,
+    /// Toggle a named scratchpad slot (0 = Spindle dropdown, 1 = Vegavis).
+    NamedScratchpad(u8),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -208,6 +210,8 @@ pub fn binding(key: u8, m: Mods) -> Option<WmAction> {
             code::DOWN | code::DOWN_USB | code::J => Some(WmAction::SnapHalf(Dir::Down)),
             code::SPACE => Some(WmAction::KeyboardLayout),
             code::W => Some(WmAction::CloseWindow),
+            code::GRAVE => Some(WmAction::NamedScratchpad(0)),
+            code::A => Some(WmAction::NamedScratchpad(1)),
             _ => None,
         };
     }
@@ -262,6 +266,20 @@ pub fn binding(key: u8, m: Mods) -> Option<WmAction> {
 /// Actions that keep firing while their key is held.
 pub fn repeats(a: WmAction) -> bool {
     matches!(a, WmAction::GrowMaster | WmAction::ShrinkMaster | WmAction::Focus(_))
+}
+
+/// Named scratchpad chord lookup matching `scratchpad::ScratchpadManager::with_defaults`:
+/// - `Super+Grave` -> slot 0 (centered dropdown Spindle)
+/// - `Super+Shift+A` -> slot 1 (centered Vegavis)
+pub const fn scratchpad_chord(key: u8, m: Mods) -> Option<u8> {
+    if m.ctrl {
+        return None;
+    }
+    match (key, m.shift) {
+        (code::GRAVE, false) => Some(0),
+        (code::A, true) => Some(1),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
