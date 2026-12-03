@@ -145,14 +145,17 @@ impl RegisteredCopyVram {
         // Mark uncertain before submitting: a timeout must not permit replay.
         self.free_state = FreeState::Uncertain;
         let reply = session.free_receipt(mmio, clock, rm::CLIENT, COPY_HANDLE)?;
-        if matches!(reply, FreeReply::Object { client: rm::CLIENT, object: COPY_HANDLE }) {
-            self.free_state = FreeState::Identified;
-        }
         if session.first_fault().is_some() {
             self.free_state = FreeState::Uncertain;
             return Err(Error::Gsp("RM fault during VRAM copy registration FREE"));
         }
-        Ok(reply)
+        match reply {
+            FreeReply::Object { client: rm::CLIENT, object: COPY_HANDLE } => {
+                self.free_state = FreeState::Identified;
+                Ok(reply)
+            }
+            _ => Err(Error::Gsp("copy VRAM registration FREE missing correlated object receipt")),
+        }
     }
 }
 

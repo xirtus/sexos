@@ -1851,9 +1851,7 @@ fn external_vas_teardown_checks_unset_before_free_and_never_retries() {
                     vaspace: handle,
                     free: rm::FreeReply::Object { client: rm::CLIENT, object: handle },
                 })),
-                109 => assert_eq!(reply, Ok(TeardownReceipt {
-                    vaspace: handle, free: rm::FreeReply::HeaderOnly,
-                })),
+                109 => assert_eq!(reply, Err(Error::Gsp("VAS FREE missing correlated object receipt"))),
                 107 => assert_eq!(reply, Err(Error::Rm { what: 0x801814, status: 0x35 })),
                 110 => assert_eq!(reply, Err(Error::Rm { what: rm::FN_FREE, status: 0x35 })),
                 _ => assert!(reply.is_err()),
@@ -2515,7 +2513,7 @@ fn registered_copy_vram_free_is_one_shot_and_never_releases_host_extent() {
             let result = unsafe {
                 registration.request_free_after_vas_retirement(&mut session, sim, clock)
             };
-            assert_eq!(result.is_ok(), fail_step == 0 || fail_step == 225);
+            assert_eq!(result.is_ok(), fail_step == 0);
             assert_eq!(registration.free_state(), if fail_step == 0 {
                 FreeState::Identified
             } else {
