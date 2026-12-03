@@ -26,5 +26,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ga104-nvk-native-x86-build
-          path: ${{ runner.temp }}/ga104-nvk-build/
+          path: |
+            ${{ runner.temp }}/ga104-nvk-build/summary.txt
+            ${{ runner.temp }}/ga104-nvk-build/build.log.gz
+            ${{ runner.temp }}/ga104-nvk-build/libvulkan_nouveau.stripped.so
           if-no-files-found: error
+          retention-days: 3

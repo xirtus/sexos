@@ -29,6 +29,14 @@ finish() {
         else
             printf 'linked_icd_sha256=UNBUILT\n'
         fi
+        if [[ -f "$log_dir/libvulkan_nouveau.stripped.so" ]]; then
+            printf 'stripped_icd_sha256='
+            sha256sum "$log_dir/libvulkan_nouveau.stripped.so" | cut -d' ' -f1
+            printf 'stripped_icd_size_bytes=%s\n' \
+                "$(stat -c %s "$log_dir/libvulkan_nouveau.stripped.so")"
+        else
+            printf 'stripped_icd_sha256=UNAVAILABLE\n'
+        fi
         printf '\nLast 80 build log lines:\n'
         tail -n 80 "$log" 2>/dev/null || true
     } > "$log_dir/summary.txt"
@@ -52,6 +60,7 @@ run() {
 command -v curl >/dev/null
 command -v sha256sum >/dev/null
 command -v xz >/dev/null
+command -v strip >/dev/null
 
 run curl --fail --location --retry 3 --silent --show-error \
     https://repo-default.voidlinux.org/live/current/void-x86_64-ROOTFS-20250202.tar.xz \
@@ -107,3 +116,14 @@ run sudo chroot "$root" /bin/sh -ec '
     ldd build/src/nouveau/vulkan/libvulkan_nouveau.so
     sha256sum build/src/nouveau/vulkan/libvulkan_nouveau.so
 '
+
+# Optional short-lived transfer artifact for Void. Keep the unstripped build
+# hash above as the compile receipt; x17 ABI and loader checks remain separate.
+lib="$root/audit/mesa-25.0.3/build/src/nouveau/vulkan/libvulkan_nouveau.so"
+stripped="$log_dir/libvulkan_nouveau.stripped.so"
+run sudo install -m 0644 "$lib" "$stripped"
+run sudo strip --strip-unneeded "$stripped"
+if (( $(stat -c %s "$stripped") > 64 * 1024 * 1024 )); then
+    printf 'Stripped ICD exceeds 64 MiB artifact cap; omitting it.\n' >> "$log"
+    sudo rm -- "$stripped"
+fi
