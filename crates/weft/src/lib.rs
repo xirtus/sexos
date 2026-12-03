@@ -37,6 +37,7 @@ pub mod split_view;
 pub mod text;
 pub mod theme;
 mod ui;
+pub mod virtual_list;
 pub mod widget;
 
 pub use coach::{Coach, CoachControls, CoachStep};
@@ -57,6 +58,11 @@ pub use overlays::{
 };
 pub use theme::{Color, Density, Mode, Theme, ThemePreset};
 pub use ui::{DialogId, Ui};
+pub use virtual_list::{
+    CellValue, ColumnType, DataTableModel, HeaderCellRect, SortKey, SortOrder,
+    StickyHeaderGeometry, TableColumn, VirtualList, VisibleWindow, DEFAULT_HEADER_HEIGHT,
+    DEFAULT_OVERSCAN, MIN_ROW_HEIGHT,
+};
 pub use widget::{Align, ButtonStyle, Column, Fill, Id, Layout, ListModel, Rows, Selection, Tab, TextStyle};
 
 /// Something the person did that the program may want to act on.
