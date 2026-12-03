@@ -16,11 +16,13 @@ pub mod container_queries;
 pub mod css;
 pub mod css_modern;
 pub mod dom;
+pub mod event_dispatch;
 pub mod grid;
 pub mod invalidation;
 mod query;
 pub mod layout;
 pub mod parse;
+pub mod shadow_dom;
 pub mod style;
 pub mod url;
 
@@ -48,6 +50,10 @@ pub use css_modern::{
     KeyframeStop, KeyframeValue, Keyframes, ResizeBox, ResizeObserver, ResizeObserverEntry,
     StepPosition, TimingFunction, Transform, TransformOp, VarScope,
 };
+pub use event_dispatch::{
+    build_propagation_path, composed_path_for_listener, retarget, DispatchResult, DomEvent,
+    EventDispatcher, EventPhase, ListenerId, ListenerOptions, PropagationStep,
+};
 pub use grid::{
     expand_template, layout_grid, parse_track_list, repeat, repeat_list, AutoFlow, GridContainer,
     GridItem, GridLayout, GridLine, GridPlacement, PlacedItem, ResolvedTrack, TrackSize,
@@ -55,6 +61,13 @@ pub use grid::{
 };
 pub use invalidation::{classify_style_change, InvalidationKind, LayoutInvalidation};
 pub use layout::{render, FontKey, Host, Item, Link, Page};
+pub use shadow_dom::{
+    can_style_match, flatten_composed_tree, flatten_composed_tree_detailed,
+    is_valid_custom_element_name, is_valid_shadow_host_tag, parse_scoping_selector, ComposedNode,
+    CustomElementDef, CustomElementError, CustomElementState, CustomElementsRegistry,
+    LifecycleReaction, ScopingSelector, ShadowDom, ShadowError, ShadowRoot, ShadowRootInit,
+    ShadowRootMode, SlotAssignment, SlotAssignmentMode,
+};
 
 use alloc::vec::Vec;
 use dom::{Dom, Kind};
