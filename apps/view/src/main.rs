@@ -16,7 +16,9 @@
 
 extern crate alloc;
 
+mod batch_export;
 mod canvas;
+mod color_hist;
 mod studio;
 mod thumb;
 mod transforms;
