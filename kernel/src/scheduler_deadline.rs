@@ -17,6 +17,9 @@ pub const WINDOW_TICKS: u64 = 10;
 /// Periods a task may ask for, in microseconds.
 pub const PERIOD_MIN_US: u64 = 500;
 pub const PERIOD_MAX_US: u64 = 100_000;
+/// Default deadline period (60 Hz frame) donated when an interactive caller
+/// without its own deadline period invokes a system service.
+pub const INTERACTIVE_DONATION_US: u64 = 16_667;
 
 /// The waiting deadline tasks of one core. Any core publishes; only the owner takes.
 pub struct DeadlineSet<T> {
@@ -113,4 +116,33 @@ pub fn default_period_us(pd: u64) -> u64 {
 /// A period asked for through syscall 104, clamped; 0 leaves the class.
 pub fn clamp_period_us(us: u64) -> u64 {
     if us == 0 { 0 } else { us.clamp(PERIOD_MIN_US, PERIOD_MAX_US) }
+}
+
+/// Effective deadline period in microseconds: the tighter of `own` and `donated` (0 = none).
+#[inline]
+pub const fn effective_period_us(own: u64, donated: u64) -> u64 {
+    if own == 0 { donated } else if donated == 0 || own <= donated { own } else { donated }
+}
+
+/// Per-task deadline state: own period plus any tighter period donated by an IPC caller.
+pub struct TaskDeadline { own: AtomicU64, donated: AtomicU64 }
+
+impl TaskDeadline {
+    pub const fn new(own_us: u64) -> Self { Self { own: AtomicU64::new(own_us), donated: AtomicU64::new(0) } }
+    #[inline] pub fn set_own(&self, us: u64) { self.own.store(clamp_period_us(us), Ordering::Relaxed); }
+    #[inline] pub fn own(&self) -> u64 { self.own.load(Ordering::Relaxed) }
+    #[inline] pub fn donated(&self) -> u64 { self.donated.load(Ordering::Acquire) }
+    #[inline] pub fn effective(&self) -> u64 { effective_period_us(self.own(), self.donated()) }
+    /// Temporarily donates `caller_us` if non-zero and tighter than any active donation.
+    pub fn donate(&self, caller_us: u64) -> bool {
+        if caller_us == 0 { return false; }
+        let period = clamp_period_us(caller_us);
+        loop {
+            let cur = self.donated.load(Ordering::Acquire);
+            if cur != 0 && period >= cur { return false; }
+            if self.donated.compare_exchange_weak(cur, period, Ordering::AcqRel, Ordering::Acquire).is_ok() { return true; }
+        }
+    }
+    /// Clears any donated deadline (on IPC reply or voluntary yield), restoring `own`.
+    #[inline] pub fn clear_donated(&self) -> u64 { self.donated.swap(0, Ordering::AcqRel) }
 }

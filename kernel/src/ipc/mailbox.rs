@@ -43,6 +43,7 @@ pub fn reply(target: u32, value: u64) -> bool {
     // No room: the answer is still owed, and the sender may try again.
     if !pd.inbox.answer([1, me.id as u64, value, 0, 0, task as u64]) { me.inbox.refund(target); return false; }
     me.inbox.sent(target);
+    crate::scheduler::clear_donated_deadline();
     // An answer: the caller runs next on its own core, here or on another (K3a),
     // and a caller that keeps calling a partner elsewhere moves (K3c).
     let main = pd.main_task.load(Ordering::Acquire);

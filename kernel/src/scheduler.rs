@@ -108,8 +108,8 @@ pub struct Task {
     /// It sleeps in syscall 102/103: its first inbox event goes into its registers
     /// when it next runs (`ipc::recv::deliver`).
     pub(crate) deliver: AtomicBool,
-    /// Deadline class (`deadline`): each wake is due within this many microseconds; 0: none.
-    pub deadline_us: AtomicU64,
+    /// Deadline class (`deadline`): own period and any IPC-donated tighter period (us).
+    pub deadline: deadline::TaskDeadline,
     /// IPC v2 endpoint/notification state (`ipc_v2::syscall`).
     pub(crate) ipc_v2: crate::ipc_v2::syscall::TaskIpc,
 }
@@ -206,7 +206,7 @@ impl Task {
             woken_at: AtomicU64::new(0),
             deliver: AtomicBool::new(false),
             ipc_v2: crate::ipc_v2::syscall::TaskIpc::new(),
-            deadline_us: AtomicU64::new(deadline::default_period_us(pd.id as u64)),
+            deadline: deadline::TaskDeadline::new(deadline::default_period_us(pd.id as u64)),
         }
     }
 }
@@ -368,7 +368,8 @@ fn note_latency(task: &Task) {
 /// Logs the latency counters; the timekeeper calls it every couple of seconds.
 pub fn report_latency() {
     let donated = DONATIONS.load(Ordering::Relaxed);
-    if donated != 0 { serial_println!("[sched.donation] wakes={}", donated); }
+    let dl_donated = DEADLINE_DONATIONS.load(Ordering::Relaxed);
+    if donated != 0 || dl_donated != 0 { serial_println!("[sched.donation] wakes={} deadline={}", donated, dl_donated); }
     for class in [CLASS_INTERACTIVE, CLASS_NORMAL] {
         let [count, total, worst] = &LATENCY[class];
         let n = count.load(Ordering::Relaxed);
@@ -578,7 +579,7 @@ impl Scheduler {
         note_latency(unsafe { &*next_task });
         crate::cpu_account::switch(self.core_id, Some(unsafe { (*next_task).context.pd_id as u32 }));
         self.budget.switched(crate::interrupts::TICKS.load(Ordering::Relaxed), unsafe { core::arch::x86_64::_rdtsc() },
-            unsafe { (*next_task).deadline_us.load(Ordering::Relaxed) } != 0);
+            unsafe { (*next_task).deadline.effective() } != 0);
         // A concrete next task has exclusive dispatch custody. Outgoing custody
         // remains SwitchingOut until the assembly's post-stack-release callback.
         let old_task = self.current_task.load(Ordering::Acquire);
@@ -721,7 +722,8 @@ impl Scheduler {
         // it takes that core's handoff slot and the core is asked to switch now.
         let handoff = self.handoff_armed.swap(false, Ordering::Relaxed);
         let (mut urgent, mut due, mut partner) = (false, false, false);
-        let period = unsafe { (*task).deadline_us.load(Ordering::Relaxed) };
+        if !woken && !sliced { unsafe { (*task).deadline.clear_donated(); } }
+        let period = unsafe { (*task).deadline.effective() };
         let pd_id = unsafe { (*task).context.pd_id as u32 };
         let admitted = unsafe { (*task).state.try_admit(|| {
             let now = core::arch::x86_64::_rdtsc();
@@ -1115,7 +1117,7 @@ pub unsafe fn wait_for_local_resume_or_switch(sched: &Scheduler) -> *const TaskC
             log_wake_event("local_resume", current);
             crate::ipc::recv::deliver(current);
             crate::cpu_account::switch(sched.core_id, Some((*current).context.pd_id as u32));
-            sched.budget.switched(crate::interrupts::TICKS.load(Ordering::Relaxed), core::arch::x86_64::_rdtsc(), (*current).deadline_us.load(Ordering::Relaxed) != 0);
+            sched.budget.switched(crate::interrupts::TICKS.load(Ordering::Relaxed), core::arch::x86_64::_rdtsc(), (*current).deadline.effective() != 0);
             finish_last_runnable_proof(current);
             return &(*current).context;
         }
@@ -1162,7 +1164,7 @@ pub fn sched_syscall(op: u64, arg: u64) -> u64 {
     if task.is_null() { return u64::MAX; }
     match op {
         1 => {
-            unsafe { (*task).deadline_us.store(deadline::clamp_period_us(arg), Ordering::Relaxed) };
+            unsafe { (*task).deadline.set_own(arg) };
             0
         }
         2 => {
@@ -1308,9 +1310,40 @@ pub fn park_current_thread() {
     }
 }
 
+/// Temporarily donates `caller_deadline_us` to `server_task` if tighter than its active
+/// donation. Only system services (not program records or user apps) receive donations.
+pub fn donate_deadline(server_task: *mut Task, caller_deadline_us: u64) -> bool {
+    if server_task.is_null() || caller_deadline_us == 0 { return false; }
+    let server = unsafe { (*server_task).context.pd_id };
+    if crate::program_records::is_record(server) || sex_pdx::app_catalog::by_target(server as u32).is_some() {
+        return false;
+    }
+    let donated = unsafe { (*server_task).deadline.donate(caller_deadline_us) };
+    if donated { DEADLINE_DONATIONS.fetch_add(1, Ordering::Relaxed); }
+    donated
+}
+
+/// Donates `caller`'s effective deadline (or `INTERACTIVE_DONATION_US` if interactive)
+/// to `server_task` for the duration of an IPC call.
+pub fn donate_deadline_from(caller: *mut Task, server_task: *mut Task) -> bool {
+    if caller.is_null() || server_task.is_null() { return false; }
+    let eff = unsafe { (*caller).deadline.effective() };
+    let period = if eff != 0 { eff } else if class_of(unsafe { (*caller).context.pd_id }) == CLASS_INTERACTIVE {
+        deadline::INTERACTIVE_DONATION_US
+    } else { 0 };
+    donate_deadline(server_task, period)
+}
+
+/// Clears any IPC-donated deadline on the current core's running task (on reply/yield).
+pub fn clear_donated_deadline() {
+    let sched = &SCHEDULERS[crate::core_local::CoreLocal::get().core_id as usize];
+    let current = sched.current_task.load(Ordering::Acquire);
+    if !current.is_null() { unsafe { (*current).deadline.clear_donated(); } }
+}
+
 /// `unpark_thread` for the server of a call just published. When the caller is
-/// interactive and the server is a service (not an app or a record), the server is
-/// admitted with the interactive class for this wake.
+/// interactive or deadline-class and the server is a service (not an app or a record),
+/// the server inherits the caller's class and tighter deadline for this call.
 pub fn unpark_for_call(task_ptr: *mut Task) {
     if task_ptr.is_null() { return; }
     let sched = &SCHEDULERS[crate::core_local::CoreLocal::get().core_id as usize];
@@ -1319,12 +1352,15 @@ pub fn unpark_for_call(task_ptr: *mut Task) {
     let donate = !caller.is_null() && class_of(unsafe { (*caller).context.pd_id }) == CLASS_INTERACTIVE
         && class_of(server) != CLASS_INTERACTIVE && !crate::program_records::is_record(server)
         && sex_pdx::app_catalog::by_target(server as u32).is_none();
+    donate_deadline_from(caller, task_ptr);
     if donate { sched.donating.store(true, Ordering::Relaxed); DONATIONS.fetch_add(1, Ordering::Relaxed); }
     unpark_thread(task_ptr);
     if donate { sched.donating.store(false, Ordering::Relaxed); }
 }
 /// Wakes admitted with a caller's interactive class (`unpark_for_call`).
 pub static DONATIONS: AtomicU64 = AtomicU64::new(0);
+/// IPC calls that donated a tighter deadline to a system service.
+pub static DEADLINE_DONATIONS: AtomicU64 = AtomicU64::new(0);
 
 pub fn unpark_thread(task_ptr: *mut Task) {
     if task_ptr.is_null() { return; }
