@@ -19,6 +19,8 @@ pub mod fallback;
 pub mod inspect;
 pub mod gamma;
 mod gamma_tables;
+#[forbid(unsafe_code)]
+pub mod pool_client;
 pub mod raster;
 #[forbid(unsafe_code)]
 pub mod shared_pool;
@@ -28,6 +30,7 @@ pub use inspect::{
     font_collection_count, inspect_font, FontClass, FontMetadata, Panose, ScriptRange,
     UnicodeCoverage,
 };
+pub use pool_client::{FontPoolClient, PoolStats, ResolveSource, ResolvedFace};
 pub use shared_pool::{
     family_hash, fnv1a_64, pack_pool, required_pool_size, FontEntry, FontEntryIter, FontSpec,
     PoolError, PoolHeader, SharedFontPool, FAMILY_GEIST_MONO, FAMILY_GEIST_SANS,
