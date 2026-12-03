@@ -143,14 +143,10 @@ fn new_record(kind: Kind, pd: u32) -> Record {
     r
 }
 
-/// A service or program faulted and the kernel ended it.
 pub fn fault(pd: u32, vector: u64, rip: u64, addr: u64, error: u64, what: &str) {
     let kind = if (1..=15).contains(&pd) { Kind::ServiceFault } else { Kind::ProgramFault };
     let mut r = new_record(kind, pd);
-    r.vector = vector as u32;
-    r.rip = rip;
-    r.addr = addr;
-    r.error = error;
+    (r.vector, r.rip, r.addr, r.error) = (vector as u32, rip, addr, error);
     let mut m: crate::console::Text<160> = crate::console::Text::new();
     let _ = write!(m, "{} faulted: {} at {:#x}", wire::domain_name(pd), what, rip);
     if vector == 14 { let _ = write!(m, " touching {:#x}", addr); }
@@ -159,27 +155,20 @@ pub fn fault(pd: u32, vector: u64, rip: u64, addr: u64, error: u64, what: &str) 
     crate::serial_println!("[crash.record] seq={} kind={} pd={} vector={} rip={:#x}", r.seq, kind as u8, pd, vector, rip);
 }
 
-/// A service was started again, or given up on.
 pub fn service(pd: u32, restarts: u32, gave_up: bool) {
     let mut r = new_record(if gave_up { Kind::ServiceGaveUp } else { Kind::ServiceRestart }, pd);
     let mut m: crate::console::Text<160> = crate::console::Text::new();
-    if gave_up { let _ = write!(m, "{} kept ending ({} restarts) and was left down", wire::domain_name(pd), restarts); }
-    else { let _ = write!(m, "{} started again (restart {})", wire::domain_name(pd), restarts); }
+    let _ = if gave_up { write!(m, "{} kept ending ({} restarts) and was left down", wire::domain_name(pd), restarts) }
+        else { write!(m, "{} started again (restart {})", wire::domain_name(pd), restarts) };
     r.push_message(m.as_bytes());
     push(&r);
     crate::serial_println!("[crash.record] seq={} kind={} pd={} restarts={}", r.seq, r.kind as u8, pd, restarts);
 }
 
-/// From the stop path, other cores halted: keep the stop where the next start finds it.
-/// Takes no lock that a halted core could hold.
 pub fn kernel_stop(message: &[u8], core: u32, pd: u32, tail: &[u8; TAIL_BYTES]) {
     let mut r = Record::empty(Kind::KernelStop);
-    r.boot = boot_id();
     unsafe { RING.force_unlock(); }
-    r.seq = RING.lock().next_seq;
-    r.pd = pd;
-    r.vector = core;
-    r.uptime_ms = uptime_ms();
+    (r.boot, r.seq, r.pd, r.vector, r.uptime_ms) = (boot_id(), RING.lock().next_seq, pd, core, uptime_ms());
     r.set_name("kernel");
     r.push_message(message);
     push(&r);
@@ -292,33 +281,17 @@ pub fn syscall(regs: &mut crate::interrupts::SyscallRegs) -> u64 {
             let state=match holder.and_then(|pd|crate::service_restart::peer_state(pd,arg)){Ok(s)=>s,Err(e)=>return e};
             regs.rsi=state.epoch;regs.rdx=state.life as u64;wire::OK
         }
-        wire::OP_LOG_HEAD => {
-            // The boot log's first part, for a PC with no serial port: whoever may read
-            // crash records may read it too.
+        wire::OP_LOG_HEAD | wire::OP_LOG_TAIL => {
             if !may_read(caller) { return wire::DENIED; }
             if !crate::syscalls::validate_user_bytes(buf, wire::LOG_CHUNK, true) { return wire::INVALID; }
             let mut chunk = [0u8; wire::LOG_CHUNK];
-            let (n, total) = crate::console::log_head(arg as usize, &mut chunk);
+            let (n, total) = if op == wire::OP_LOG_HEAD { crate::console::log_head(arg as usize, &mut chunk) }
+                else { crate::console::log_at(arg as usize, &mut chunk) };
             crate::smap::user(|| unsafe { core::ptr::copy_nonoverlapping(chunk.as_ptr(), buf as *mut u8, n) });
-            regs.rsi = n as u64;
-            regs.rdx = total as u64;
+            regs.rsi = n as u64; regs.rdx = total as u64;
             wire::OK
         }
-        wire::OP_LOG_TAIL => {
-            // The newest part of the log (the head stops at its size): for lines logged
-            // after it filled, such as a Wi-Fi join on a PC with no serial port.
-            if !may_read(caller) { return wire::DENIED; }
-            if !crate::syscalls::validate_user_bytes(buf, wire::LOG_CHUNK, true) { return wire::INVALID; }
-            let mut chunk = [0u8; wire::LOG_CHUNK];
-            let (n, written) = crate::console::log_at(arg as usize, &mut chunk);
-            crate::smap::user(|| unsafe { core::ptr::copy_nonoverlapping(chunk.as_ptr(), buf as *mut u8, n) });
-            regs.rsi = n as u64;
-            regs.rdx = written as u64;
-            wire::OK
-        }
-        wire::OP_KEEP => {
-            if crate::service_restart::keep(caller, arg, buf) { wire::OK } else { wire::INVALID }
-        }
+        wire::OP_KEEP => if crate::service_restart::keep(caller, arg, buf) { wire::OK } else { wire::INVALID },
         wire::OP_PROBE_FAULT => {
             if option_env!("SEXOS_CRASH_PROBE").is_none() || !is_spindle(caller) { return wire::DENIED; }
             if arg == 0 {

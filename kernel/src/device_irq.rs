@@ -128,28 +128,11 @@ fn line_call(pd: u32, op: u64, index: u64, arg: u64) -> u64 {
 
 #[derive(Clone, Copy)]
 struct Record {
-    pd: u32,
-    lease: Lease,
-    /// Index of the device's first vector in `ROUTE`.
-    vector: usize,
-    /// Kernel-only mapping of the MSI-X table (Mode::MsiX).
-    table: u64,
-    /// MSI capability offset, its 64-bit flag and per-vector masking (Mode::Msi).
-    msi: u8,
-    msi_wide: bool,
-    msi_masking: bool,
-    /// MSI-X capability offset and the first vector (`vector`), to program it again after a reset.
-    msix: u8,
-    ecam: u64,
-    /// BOOT's config words (`SAVED`), the PCIe capability offset (0: none) and its
-    /// device control words, put back after a function-level reset.
-    saved: [u32; 9],
-    pcie: u8,
-    devctl: [u32; 2],
+    pd: u32, lease: Lease, vector: usize, table: u64,
+    msi: u8, msi_wide: bool, msi_masking: bool, msix: u8, ecam: u64,
+    saved: [u32; 9], pcie: u8, devctl: [u32; 2],
 }
-/// Command/status, cache line, BAR0..5, interrupt line: what a function reset clears.
 const SAVED: [u8; 9] = [0x04, 0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x3C];
-
 static RECORDS: spin::Mutex<[Option<Record>; MAX_LEASES]> = spin::Mutex::new([None; MAX_LEASES]);
 
 fn byte(dev: &crate::hal::pci::PciDevice, at: u8) -> u8 { (dev.read_u32(at & !3) >> ((at & 3) * 8)) as u8 }
@@ -284,9 +267,9 @@ fn find(pd: u32, slot: u64) -> Option<Record> {
     RECORDS.lock().iter().flatten().find(|r| r.pd == pd && r.lease.slot == slot).copied()
 }
 
-fn config(l: &Lease) -> crate::hal::pci::PciDevice {
+fn pci_dev(l: &Lease, ecam: u64) -> crate::hal::pci::PciDevice {
     crate::hal::pci::PciDevice { bus: l.bus, dev: l.dev, func: l.func, vendor_id: l.vendor, device_id: l.device,
-        class_id: (l.class >> 16) as u8, subclass_id: (l.class >> 8) as u8, prog_if: l.class as u8, ecam: 0 }
+        class_id: (l.class >> 16) as u8, subclass_id: (l.class >> 8) as u8, prog_if: l.class as u8, ecam }
 }
 
 /// Points vector `index` at local APIC `apic`. Only entries that name our own vector
@@ -299,13 +282,12 @@ fn aim(record: &Record, index: u64, apic: u32) -> bool {
             let entry = (record.table + index * 16) as *mut u32;
             if entry.add(2).read_volatile() != ours { return false; }
             let masked = entry.add(3).read_volatile();
-            // Masked while the address changes, so no message goes out half-written.
             entry.add(3).write_volatile(masked | 1);
             entry.write_volatile(address(apic));
             entry.add(3).write_volatile(masked);
         },
         Mode::Msi => {
-            let dev = config(&record.lease);
+            let dev = pci_dev(&record.lease, 0);
             let data_at = if record.msi_wide { record.msi + 12 } else { record.msi + 8 };
             if dev.read_u32(data_at) & 0xffff != ours { return false; }
             dev.write_u32(record.msi + 4, address(apic));
@@ -317,18 +299,15 @@ fn aim(record: &Record, index: u64, apic: u32) -> bool {
 
 fn set_mask(record: &Record, index: u64, masked: bool) -> bool {
     if index >= record.lease.vectors as u64 { return false; }
-    let l = &record.lease;
-    match l.mode {
+    match record.lease.mode {
         Mode::MsiX => unsafe { ((record.table + index * 16 + 12) as *mut u32).write_volatile(masked as u32); },
         Mode::Msi => {
-            let dev = config(l);
-            let cap = record.msi;
+            let (dev, cap) = (pci_dev(&record.lease, 0), record.msi);
             if record.msi_masking {
                 let at = if record.msi_wide { cap + 16 } else { cap + 12 };
                 let bits = dev.read_u32(at);
                 dev.write_u32(at, if masked { bits | 1 } else { bits & !1 });
             } else {
-                // No per-vector mask: the enable bit is the mask, and INTx goes off with it.
                 let control = dev.read_u32(cap);
                 dev.write_u32(cap, if masked { control & !(1 << 16) } else { control | 1 << 16 });
                 if !masked { dev.write_u32(0x04, (dev.read_u32(0x04) & 0xffff) | INTX_DISABLE); }
@@ -339,11 +318,7 @@ fn set_mask(record: &Record, index: u64, masked: bool) -> bool {
     true
 }
 
-fn device(r: &Record) -> crate::hal::pci::PciDevice {
-    let l = &r.lease;
-    crate::hal::pci::PciDevice { bus: l.bus, dev: l.dev, func: l.func, vendor_id: l.vendor, device_id: l.device,
-        class_id: (l.class >> 16) as u8, subclass_id: (l.class >> 8) as u8, prog_if: l.class as u8, ecam: r.ecam }
-}
+fn device(r: &Record) -> crate::hal::pci::PciDevice { pci_dev(&r.lease, r.ecam) }
 
 /// BOOT, as a restartable service is captured: remember how each of its devices is set up.
 pub fn snapshot(pd: u32) {

@@ -4,16 +4,10 @@ use core::sync::atomic::Ordering;
 
 #[derive(Debug, Clone, Copy)]
 pub struct PciDevice {
-    pub bus: u8,
-    pub dev: u8,
-    pub func: u8,
-    pub vendor_id: u16,
-    pub device_id: u16,
-    pub class_id: u8,
-    pub subclass_id: u8,
-    pub prog_if: u8,
-    /// 0: reached through the legacy config ports. Otherwise the kernel address
-    /// of this function's 4 KiB ECAM page (a device behind Intel VMD).
+    pub bus: u8, pub dev: u8, pub func: u8,
+    pub vendor_id: u16, pub device_id: u16,
+    pub class_id: u8, pub subclass_id: u8, pub prog_if: u8,
+    /// 0: legacy config ports; otherwise kernel address of 4 KiB ECAM page (behind VMD).
     pub ecam: u64,
 }
 
@@ -91,20 +85,17 @@ impl PciDevice {
                 if wide && (b, d, f, i) != (self.bus, self.dev, self.func, index) {
                     let base = (lo & !15) as u64 | (unsafe { pci_config_read(b, d, f, 0x14 + i * 4) } as u64) << 32;
                     if base >= 1 << 32 {
-                        // Size it the way `probe_boot_bar` does: no decode while probing.
                         let cmd = unsafe { pci_config_read(b, d, f, 0x04) } & 0xffff;
-                        unsafe {
+                        let m = unsafe {
                             pci_config_write(b, d, f, 0x04, cmd & !7);
                             pci_config_write(b, d, f, 0x10 + i * 4, u32::MAX);
                             pci_config_write(b, d, f, 0x14 + i * 4, u32::MAX);
-                        }
-                        let m = ((unsafe { pci_config_read(b, d, f, 0x14 + i * 4) } as u64) << 32)
-                            | (unsafe { pci_config_read(b, d, f, 0x10 + i * 4) } & !15) as u64;
-                        unsafe {
+                            let m = ((pci_config_read(b, d, f, 0x14 + i * 4) as u64) << 32) | (pci_config_read(b, d, f, 0x10 + i * 4) & !15) as u64;
                             pci_config_write(b, d, f, 0x10 + i * 4, lo);
                             pci_config_write(b, d, f, 0x14 + i * 4, (base >> 32) as u32);
                             pci_config_write(b, d, f, 0x04, cmd);
-                        }
+                            m
+                        };
                         top = top.max(base.saturating_add((!m).wrapping_add(1)));
                     }
                 }
@@ -142,65 +133,39 @@ impl PciDevice {
     }
 
     pub fn read_u32(&self, offset: u8) -> u32 {
-        if self.ecam != 0 {
-            return unsafe { core::ptr::read_volatile((self.ecam + (offset as u64 & 0xFC)) as *const u32) };
-        }
-        unsafe { pci_config_read(self.bus, self.dev, self.func, offset) }
+        if self.ecam != 0 { unsafe { core::ptr::read_volatile((self.ecam + (offset as u64 & 0xFC)) as *const u32) } }
+        else { unsafe { pci_config_read(self.bus, self.dev, self.func, offset) } }
     }
-
     pub fn write_u32(&self, offset: u8, value: u32) {
-        if self.ecam != 0 {
-            return unsafe { core::ptr::write_volatile((self.ecam + (offset as u64 & 0xFC)) as *mut u32, value) };
-        }
-        unsafe { pci_config_write(self.bus, self.dev, self.func, offset, value) }
+        if self.ecam != 0 { unsafe { core::ptr::write_volatile((self.ecam + (offset as u64 & 0xFC)) as *mut u32, value) } }
+        else { unsafe { pci_config_write(self.bus, self.dev, self.func, offset, value) } }
     }
-
     pub fn get_bar(&self, index: u8) -> u64 {
-        let offset = 0x10 + (index * 4);
+        let offset = 0x10 + index * 4;
         let bar = self.read_u32(offset);
-        if bar & 0x1 != 0 {
-            (bar & 0xFFFF_FFFC) as u64
-        } else {
-            let type_bits = (bar >> 1) & 0x3;
-            if type_bits == 0x2 { // 64-bit
-                let bar_high = self.read_u32(offset + 4);
-                ((bar_high as u64) << 32) | (bar as u64 & 0xFFFF_FFF0)
-            } else {
-                (bar & 0xFFFF_FFF0) as u64
-            }
-        }
+        if bar & 1 != 0 { (bar & 0xFFFF_FFFC) as u64 }
+        else if (bar >> 1) & 3 == 2 { ((self.read_u32(offset + 4) as u64) << 32) | (bar as u64 & 0xFFFF_FFF0) }
+        else { (bar & 0xFFFF_FFF0) as u64 }
     }
 }
 
 static PCI_CONFIG_LOCK: spin::Mutex<()> = spin::Mutex::new(());
-
-fn config_address(bus:u8,slot:u8,func:u8,offset:u8)->u32 {
-    ((bus as u32)<<16)|((slot as u32)<<11)|((func as u32)<<8)|(offset as u32&0xfc)|0x8000_0000
+fn config_address(bus: u8, slot: u8, func: u8, offset: u8) -> u32 {
+    ((bus as u32) << 16) | ((slot as u32) << 11) | ((func as u32) << 8) | (offset as u32 & 0xfc) | 0x8000_0000
 }
-
-fn config_locked<R>(operation:impl FnOnce()->R)->R {
-    x86_64::instructions::interrupts::without_interrupts(|| {
-        let _guard=PCI_CONFIG_LOCK.lock();operation()
-    })
+fn config_locked<R>(op: impl FnOnce() -> R) -> R {
+    x86_64::instructions::interrupts::without_interrupts(|| { let _g = PCI_CONFIG_LOCK.lock(); op() })
 }
-
-unsafe fn config_read_unlocked(bus:u8,slot:u8,func:u8,offset:u8)->u32 {
-    x86_64::instructions::port::Port::new(0xCF8).write(config_address(bus,slot,func,offset));
+unsafe fn config_read_unlocked(bus: u8, slot: u8, func: u8, offset: u8) -> u32 {
+    x86_64::instructions::port::Port::new(0xCF8).write(config_address(bus, slot, func, offset));
     x86_64::instructions::port::Port::new(0xCFC).read()
 }
-
-unsafe fn config_write_unlocked(bus:u8,slot:u8,func:u8,offset:u8,value:u32) {
-    x86_64::instructions::port::Port::new(0xCF8).write(config_address(bus,slot,func,offset));
+unsafe fn config_write_unlocked(bus: u8, slot: u8, func: u8, offset: u8, value: u32) {
+    x86_64::instructions::port::Port::new(0xCF8).write(config_address(bus, slot, func, offset));
     x86_64::instructions::port::Port::new(0xCFC).write(value);
 }
-
-pub unsafe fn pci_config_read(bus:u8,slot:u8,func:u8,offset:u8)->u32 {
-    config_locked(||config_read_unlocked(bus,slot,func,offset))
-}
-
-pub unsafe fn pci_config_write(bus:u8,slot:u8,func:u8,offset:u8,value:u32) {
-    config_locked(||config_write_unlocked(bus,slot,func,offset,value))
-}
+pub unsafe fn pci_config_read(bus: u8, slot: u8, func: u8, offset: u8) -> u32 { config_locked(|| config_read_unlocked(bus, slot, func, offset)) }
+pub unsafe fn pci_config_write(bus: u8, slot: u8, func: u8, offset: u8, value: u32) { config_locked(|| config_write_unlocked(bus, slot, func, offset, value)) }
 
 /// Capability authorization precedes this bounded mechanism. One config lock
 /// covers identity/read/optional16-bit command write/readback. Status at+6 is
@@ -265,37 +230,20 @@ pub fn enumerate_bus() -> Vec<PciDevice> {
     let mut devices = Vec::new();
     for (bus, slot, func, id) in present_functions() {
         let class_rev = unsafe { pci_config_read(bus, slot, func, 8) };
-        devices.push(PciDevice {
-            bus,
-            dev: slot,
-            func,
-            vendor_id: id as u16,
-            device_id: (id >> 16) as u16,
-            class_id: (class_rev >> 24) as u8,
-            subclass_id: (class_rev >> 16) as u8,
-            prog_if: (class_rev >> 8) as u8,
-            ecam: 0,
-        });
+        devices.push(PciDevice { bus, dev: slot, func, vendor_id: id as u16, device_id: (id >> 16) as u16,
+            class_id: (class_rev >> 24) as u8, subclass_id: (class_rev >> 16) as u8, prog_if: (class_rev >> 8) as u8, ecam: 0 });
     }
-    
-    // Log discovery for XPS 17 target
     for dev in &devices {
         match (dev.vendor_id, dev.device_id) {
             (0x8086, 0x9a60) => { serial_println!("HAL: Detected Intel Iris Xe (XPS 17)"); }
             (0x144d, _) => { serial_println!("HAL: Detected Samsung NVMe (XPS 17)"); }
             _ => {}
         }
-        // Network Controller (class 0x02) detection — e1000, virtio-net, etc.
-        // Marker only: no BAR mapping, no IRQ routing, no driver attach.
         if dev.class_id == 0x02 {
-            // Discovery only. The BOOT-assigned SexNet domain owns the controller; the kernel
-            // never programs NIC registers, rings or frames (DESIGN_GUARDRAILS: no protocol
-            // stacks in the kernel).
             serial_println!("[pci.net.device] vendor=0x{:04X} device=0x{:04X} class=0x02 subclass=0x{:02X} prog_if=0x{:02X} ok=1 reason=network_controller_detected",
                 dev.vendor_id, dev.device_id, dev.subclass_id, dev.prog_if);
             serial_println!("[pci.net.passive] vendor=0x{:04X} device=0x{:04X} config_writes=0 mmio=0 rings=0 dma=0 packets=0 owner=boot_assigned_sexnet ok=1",
-                dev.vendor_id,dev.device_id);
-            continue;
+                dev.vendor_id, dev.device_id);
         }
     }
 

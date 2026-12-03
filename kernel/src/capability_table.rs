@@ -22,94 +22,43 @@ use core::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::capability::{Capability, CapabilityData};
 
-/// Rights bits carried by every v2 object capability. A derived capability
-/// holds a subset of its parent's rights.
 pub mod rights {
-    pub const READ: u32 = 1 << 0;
-    pub const WRITE: u32 = 1 << 1;
-    /// May derive and grant a capability with a subset of these rights.
-    pub const GRANT: u32 = 1 << 2;
-    /// Endpoint: may Call it. Notification: may signal it.
-    pub const CALL: u32 = 1 << 3;
-    /// Endpoint: may receive on it. Notification: may wait on it.
-    pub const RECEIVE: u32 = 1 << 4;
+    pub const READ: u32 = 1 << 0; pub const WRITE: u32 = 1 << 1;
+    pub const GRANT: u32 = 1 << 2; pub const CALL: u32 = 1 << 3; pub const RECEIVE: u32 = 1 << 4;
     pub const ALL: u32 = READ | WRITE | GRANT | CALL | RECEIVE;
 }
 
-/// A v2 kernel-object capability: which object, which generation of it, what
-/// the holder may do and the badge the kernel delivers with each use. Valid
-/// only while `generation` equals the object's live generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ObjectCap {
-    pub object: u32,
-    pub generation: u32,
-    pub rights: u32,
-    pub badge: u64,
-}
+pub struct ObjectCap { pub object: u32, pub generation: u32, pub rights: u32, pub badge: u64 }
 
-/// Why a derivation or install was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MintError {
-    /// No such slot, or the slot holds no object capability.
-    NotHeld,
-    /// The source lacks GRANT, or asked for rights it does not hold.
-    Rights,
-    /// The source is badged and the derivation tried to change the badge.
-    Badge,
-    /// The source's object generation is no longer live.
-    Stale,
-    /// The destination table has no free slot.
-    Full,
-}
+pub enum MintError { NotHeld, Rights, Badge, Stale, Full }
 
 impl ObjectCap {
-    /// A child of `self` with `rights` narrowed and, for an unbadged parent
-    /// only, a fresh `badge`. A badged parent can only pass its own badge on,
-    /// so a server can tell its clients apart and a client cannot pose as
-    /// another. Deriving never widens rights and never revives a dead object.
     pub fn derive(&self, rights: u32, badge: u64) -> Result<ObjectCap, MintError> {
-        if self.rights & rights::GRANT == 0 || rights & !self.rights != 0 {
-            return Err(MintError::Rights);
-        }
-        if self.badge != 0 && badge != self.badge {
-            return Err(MintError::Badge);
-        }
+        if self.rights & rights::GRANT == 0 || rights & !self.rights != 0 { return Err(MintError::Rights); }
+        if self.badge != 0 && badge != self.badge { return Err(MintError::Badge); }
         Ok(ObjectCap { rights, badge, ..*self })
     }
-
-    pub fn allows(&self, needed: u32) -> bool {
-        self.rights & needed == needed
-    }
+    pub fn allows(&self, needed: u32) -> bool { self.rights & needed == needed }
 }
 
-// ---------------------------------------------------------------------------
-// Object and incarnation generations.
-
-/// Kernel objects (endpoints, notifications) that capabilities can name.
 pub const MAX_OBJECTS: usize = 4096;
-/// Domain ids whose incarnations are counted (matches ipc::MAX_DOMAINS).
 pub const MAX_INCARNATIONS: usize = 1024;
 const FREE: u32 = u32::MAX;
 
-/// The live generation of every kernel object and of every domain's current
-/// incarnation. Generation 0 is never live, so a zeroed capability is dead.
-/// The words are kernel-written only and readable without a lock, so a
-/// server can check a reply's liveness with one load.
 pub struct Generations {
     object_generation: [AtomicU32; MAX_OBJECTS],
     object_owner: [AtomicU32; MAX_OBJECTS],
     incarnation: [AtomicU32; MAX_INCARNATIONS],
 }
-
 pub static OBJECTS: Generations = Generations::new();
 
 impl Generations {
     pub const fn new() -> Self {
-        Self {
-            object_generation: [const { AtomicU32::new(1) }; MAX_OBJECTS],
+        Self { object_generation: [const { AtomicU32::new(1) }; MAX_OBJECTS],
             object_owner: [const { AtomicU32::new(FREE) }; MAX_OBJECTS],
-            incarnation: [const { AtomicU32::new(1) }; MAX_INCARNATIONS],
-        }
+            incarnation: [const { AtomicU32::new(1) }; MAX_INCARNATIONS] }
     }
 
     /// Allocate an object owned by domain `owner`. Returns the root
@@ -236,19 +185,10 @@ const TAG_MASK: u64 = 0xff;
 /// The high half of `head` is a write sequence: odd while a writer owns it.
 const SEQ_ONE: u64 = 1 << 32;
 
-/// One inline 32-byte slot: `head` = sequence << 32 | tag. For an object
-/// capability `a` = generation << 32 | object, `b` = rights, `c` = badge; for
-/// a BOOT record `a` is the record's address.
 #[repr(C, align(32))]
-struct Slot {
-    head: AtomicU64,
-    a: AtomicU64,
-    b: AtomicU64,
-    c: AtomicU64,
-}
+struct Slot { head: AtomicU64, a: AtomicU64, b: AtomicU64, c: AtomicU64 }
 
 impl Slot {
-    /// Seqlock read: a consistent (tag, a, b, c), or None when empty.
     fn read(&self) -> Option<(u64, u64, u64, u64)> {
         loop {
             let head = self.head.load(Ordering::Acquire);
@@ -259,127 +199,72 @@ impl Slot {
             if self.head.load(Ordering::Relaxed) == head { return Some((head & TAG_MASK, a, b, c)); }
         }
     }
-
-    /// Own the slot for writing if `accept(tag)`; returns the head to publish
-    /// from. Writers to one slot are serialised by this CAS.
     fn lock(&self, accept: impl Fn(u64) -> bool) -> Option<u64> {
         loop {
             let head = self.head.load(Ordering::Acquire);
             if head & SEQ_ONE != 0 { core::hint::spin_loop(); continue; }
             if !accept(head & TAG_MASK) { return None; }
             if self.head.compare_exchange_weak(head, head.wrapping_add(SEQ_ONE), Ordering::AcqRel, Ordering::Relaxed).is_ok() {
-                // Seqlock writer: the odd head is ordered before the data stores.
                 fence(Ordering::Release);
                 return Some(head.wrapping_add(SEQ_ONE));
             }
         }
     }
-
     fn publish(&self, locked: u64, tag: u64, a: u64, b: u64, c: u64) {
-        self.a.store(a, Ordering::Relaxed);
-        self.b.store(b, Ordering::Relaxed);
-        self.c.store(c, Ordering::Relaxed);
+        self.a.store(a, Ordering::Relaxed); self.b.store(b, Ordering::Relaxed); self.c.store(c, Ordering::Relaxed);
         self.head.store((locked.wrapping_add(SEQ_ONE) & !TAG_MASK) | tag, Ordering::Release);
     }
 }
 
-/// A lock-free capability table of 1,024 inline slots (32 KiB).
 #[repr(align(4096))]
-pub struct CapabilityTable {
-    slots: [Slot; SLOT_COUNT],
-    next_slot: AtomicU32,
-    sealed: AtomicBool,
-}
+pub struct CapabilityTable { slots: [Slot; SLOT_COUNT], next_slot: AtomicU32, sealed: AtomicBool }
 
 impl CapabilityTable {
-    /// A new empty table straight on the heap. All-zero bytes are an empty,
-    /// unsealed table, so the 32 KiB never pass through a kernel stack.
     pub fn new_boxed() -> *mut Self {
         let layout = core::alloc::Layout::new::<Self>();
         let table = unsafe { alloc::alloc::alloc_zeroed(layout) } as *mut Self;
         if table.is_null() { alloc::alloc::handle_alloc_error(layout); }
         table
     }
-
-    pub fn seal(&self) {
-        self.sealed.store(true, Ordering::SeqCst);
-    }
-
-    pub fn is_sealed(&self) -> bool {
-        self.sealed.load(Ordering::Acquire)
-    }
-
+    pub fn seal(&self) { self.sealed.store(true, Ordering::SeqCst); }
+    pub fn is_sealed(&self) -> bool { self.sealed.load(Ordering::Acquire) }
     fn slot(&self, id: u32) -> Option<&Slot> {
         if id == 0 || id as usize > SLOT_COUNT { return None; }
         Some(&self.slots[spec_clamp((id as usize).wrapping_sub(1), SLOT_COUNT)])
     }
-
-    /// BOOT only: place `data` in the next slot (wrapping, as before).
     pub fn insert(&self, data: CapabilityData) -> u32 {
-        if self.is_sealed() {
-            panic!("CAP: Attempted to insert capability into sealed table");
-        }
+        assert!(!self.is_sealed(), "CAP: Attempted to insert capability into sealed table");
         let id = self.next_slot.fetch_add(1, Ordering::SeqCst) % SLOT_COUNT as u32 + 1;
         self.store(id, data);
         id
     }
-
-    /// BOOT only: leave the next slot empty, keeping later slot numbers.
     pub fn skip(&self) {
-        if self.is_sealed() {
-            panic!("CAP: Attempted to skip a slot in a sealed table");
-        }
+        assert!(!self.is_sealed(), "CAP: Attempted to skip a slot in a sealed table");
         self.next_slot.fetch_add(1, Ordering::SeqCst);
     }
-
-    /// BOOT only: place `data` in slot `id`, replacing what was there.
     pub fn insert_at(&self, id: u32, data: CapabilityData) {
-        if self.is_sealed() {
-            panic!("CAP: Attempted to insert_at into sealed table");
-        }
+        assert!(!self.is_sealed(), "CAP: Attempted to insert_at into sealed table");
         if self.slot(id).is_some() { self.store(id, data); }
     }
-
     fn store(&self, id: u32, data: CapabilityData) {
         let Some(slot) = self.slot(id) else { return };
         let locked = slot.lock(|_| true).expect("accepts any tag");
         match data.object_tag() {
             Some((tag, cap)) => slot.publish(locked, tag as u64, Self::pack(&cap), cap.rights as u64, cap.badge),
             None => {
-                // One immutable record per BOOT grant. A replaced or revoked
-                // record is retained, never freed, so a racing copy is safe.
                 let record = alloc::boxed::Box::leak(alloc::boxed::Box::new(Capability { id, data }));
                 slot.publish(locked, TAG_RECORD, record as *const Capability as u64, 0, 0);
             }
         }
     }
-
-    fn pack(cap: &ObjectCap) -> u64 {
-        (cap.generation as u64) << 32 | cap.object as u64
-    }
-
-    fn unpack(a: u64, b: u64, c: u64) -> ObjectCap {
-        ObjectCap { object: a as u32, generation: (a >> 32) as u32, rights: b as u32, badge: c }
-    }
-
+    fn pack(cap: &ObjectCap) -> u64 { (cap.generation as u64) << 32 | cap.object as u64 }
+    fn unpack(a: u64, b: u64, c: u64) -> ObjectCap { ObjectCap { object: a as u32, generation: (a >> 32) as u32, rights: b as u32, badge: c } }
     fn decode(id: u32, tag: u64, a: u64, b: u64, c: u64) -> Option<Capability> {
-        if tag == TAG_RECORD {
-            return Some(unsafe { *(a as *const Capability) });
-        }
+        if tag == TAG_RECORD { return Some(unsafe { *(a as *const Capability) }); }
         CapabilityData::from_object_tag(tag as u8, Self::unpack(a, b, c)).map(|data| Capability { id, data })
     }
-
-    pub fn find(&self, id: u32) -> Option<Capability> {
-        let (tag, a, b, c) = self.slot(id)?.read()?;
-        Self::decode(id, tag, a, b, c)
-    }
-
-    /// The object capability in slot `id`, whatever its kind. Liveness is the
-    /// caller's check (`OBJECTS.live`), made at the moment of use.
-    pub fn object(&self, id: u32) -> Option<ObjectCap> {
-        let (tag, a, b, c) = self.slot(id)?.read()?;
-        (tag > TAG_RECORD).then(|| Self::unpack(a, b, c))
-    }
+    pub fn find(&self, id: u32) -> Option<Capability> { let (tag, a, b, c) = self.slot(id)?.read()?; Self::decode(id, tag, a, b, c) }
+    pub fn object(&self, id: u32) -> Option<ObjectCap> { let (tag, a, b, c) = self.slot(id)?.read()?; (tag > TAG_RECORD).then(|| Self::unpack(a, b, c)) }
 
     /// Derive a capability from the live object capability in slot `id`
     /// (see `ObjectCap::derive`), ready to `install` in a receiving table.

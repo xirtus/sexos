@@ -86,51 +86,29 @@ unsafe impl FrameAllocator<Size4KiB> for BootInfoFrameAllocator {
     }
 }
 
-pub struct GlobalVas {
-    pub mapper: OffsetPageTable<'static>,
-    pub frame_allocator: BootInfoFrameAllocator,
-}
+pub struct GlobalVas { pub mapper: OffsetPageTable<'static>, pub frame_allocator: BootInfoFrameAllocator }
 
 impl GlobalVas {
+    fn map_range(&mut self, va: VirtAddr, size: u64, flags: PageTableFlags, pkey: u8, err: &'static str, mut next_frame: impl FnMut(&mut BootInfoFrameAllocator) -> Result<PhysFrame, &'static str>) -> Result<(), &'static str> {
+        use x86_64::structures::paging::{Mapper, Page};
+        let range = Page::range_inclusive(Page::<Size4KiB>::containing_address(va), Page::<Size4KiB>::containing_address(va + size - 1u64));
+        for page in range {
+            let frame = next_frame(&mut self.frame_allocator)?;
+            unsafe { self.mapper.map_to(page, frame, flags, &mut self.frame_allocator).map_err(|_| err)?.flush(); pku::tag_virtual_address(page.start_address().as_u64(), pkey); }
+        }
+        crate::views::mapped(va.as_u64(), size);
+        Ok(())
+    }
     pub fn map_pku_range(&mut self, va: VirtAddr, size: u64, flags: PageTableFlags, pkey: u8) -> Result<(), &'static str> {
-        let start_page = x86_64::structures::paging::Page::<Size4KiB>::containing_address(va);
-        let end_page = x86_64::structures::paging::Page::<Size4KiB>::containing_address(va + size - 1u64);
-
-        for page in x86_64::structures::paging::Page::range_inclusive(start_page, end_page) {
-            let frame = self.frame_allocator.allocate_frame().ok_or("Out of memory")?;
-            unsafe {
-                use x86_64::structures::paging::Mapper;
-                self.mapper.map_to(page, frame, flags, &mut self.frame_allocator)
-                    .map_err(|_| "Mapping failed")?.flush();
-                pku::tag_virtual_address(page.start_address().as_u64(), pkey);
-            }
-        }
-        crate::views::mapped(va.as_u64(), size);
-        Ok(())
+        self.map_range(va, size, flags, pkey, "Mapping failed", |fa| fa.allocate_frame().ok_or("Out of memory"))
     }
-
     pub fn map_physical_range(&mut self, va: VirtAddr, pa: u64, size: u64, flags: PageTableFlags, pkey: u8) -> Result<(), &'static str> {
-        use x86_64::structures::paging::{Page, Mapper};
-        let start_page = Page::<Size4KiB>::containing_address(va);
-        let end_page   = Page::<Size4KiB>::containing_address(va + size - 1u64);
         let mut phys = pa & !0xFFF;
-        for page in Page::range_inclusive(start_page, end_page) {
-            let frame = PhysFrame::containing_address(PhysAddr::new(phys));
-            unsafe {
-                self.mapper.map_to(page, frame, flags, &mut self.frame_allocator)
-                    .map_err(|_| "FB map failed")?.flush();
-                pku::tag_virtual_address(page.start_address().as_u64(), pkey);
-            }
-            phys += 4096;
-        }
-        crate::views::mapped(va.as_u64(), size);
-        Ok(())
+        self.map_range(va, size, flags, pkey, "FB map failed", |_| { let f = PhysFrame::containing_address(PhysAddr::new(phys)); phys += 4096; Ok(f) })
     }
 }
 
-lazy_static! {
-    pub static ref GLOBAL_VAS: Mutex<Option<GlobalVas>> = Mutex::new(None);
-}
+lazy_static! { pub static ref GLOBAL_VAS: Mutex<Option<GlobalVas>> = Mutex::new(None); }
 
 pub fn init(memmap: &'static limine::request::MemmapResponse, hhdm_offset: u64) {
     crate::serial_println!("allocator.init.begin");
@@ -230,31 +208,21 @@ pub fn init(memmap: &'static limine::request::MemmapResponse, hhdm_offset: u64) 
 }
 
 pub unsafe fn active_level_4_table(physical_memory_offset: VirtAddr) -> &'static mut PageTable {
-    use x86_64::registers::control::Cr3;
-    let (level_4_table_frame, _) = Cr3::read();
-    let phys = level_4_table_frame.start_address();
-    let virt = physical_memory_offset + phys.as_u64();
-    let page_table_ptr: *mut PageTable = virt.as_mut_ptr();
-    &mut *page_table_ptr
+    let (frame, _) = x86_64::registers::control::Cr3::read();
+    &mut *((physical_memory_offset + frame.start_address().as_u64()).as_mut_ptr())
 }
 
 pub fn read_pte_flags(va: VirtAddr) -> Result<u64, &'static str> {
     let hhdm = crate::HHDM_REQUEST.response().ok_or("HHDM missing")?.offset;
-    let pml4 = (x86_64::registers::control::Cr3::read().0.start_address().as_u64() + hhdm) as *const u64;
-    let idx = |shift: u32| ((va.as_u64() >> shift) & 0x1ff) as usize;
-    unsafe {
-        let pml4e = *pml4.add(idx(39));
-        if (pml4e & 1) == 0 { return Err("pml4e not present"); }
-        let pdpte = *(((pml4e & 0x000f_ffff_ffff_f000) + hhdm) as *const u64).add(idx(30));
-        if (pdpte & 1) == 0 { return Err("pdpte not present"); }
-        if (pdpte & (1 << 7)) != 0 { return Ok(pdpte); }
-        let pde = *(((pdpte & 0x000f_ffff_ffff_f000) + hhdm) as *const u64).add(idx(21));
-        if (pde & 1) == 0 { return Err("pde not present"); }
-        if (pde & (1 << 7)) != 0 { return Ok(pde); }
-        let pte = *(((pde & 0x000f_ffff_ffff_f000) + hhdm) as *const u64).add(idx(12));
-        if (pte & 1) == 0 { return Err("pte not present"); }
-        // User and write hold only where every level grants them, as the CPU sees it:
-        // a closed span (`program_tenancy`) leaves its leaves set.
-        Ok(pte & (pml4e & pdpte & pde | !0b110))
+    let mut table = x86_64::registers::control::Cr3::read().0.start_address().as_u64();
+    let mut upper = !0u64;
+    for (shift, msg) in [(39u32, "pml4e not present"), (30, "pdpte not present"), (21, "pde not present"), (12, "pte not present")] {
+        let e = unsafe { *((table + hhdm) as *const u64).add(((va.as_u64() >> shift) & 0x1ff) as usize) };
+        if e & 1 == 0 { return Err(msg); }
+        if shift == 12 { return Ok(e & (upper | !0b110)); }
+        if shift != 39 && (e & (1 << 7)) != 0 { return Ok(e); }
+        upper &= e;
+        table = e & 0x000f_ffff_ffff_f000;
     }
+    unreachable!()
 }

@@ -2,75 +2,35 @@ use crate::memory::manager::GlobalVas;
 use x86_64::{VirtAddr, structures::paging::PageTableFlags};
 use crate::{serial_println, boot_trace};
 
-/// Minimal ELF64 Header structure.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct ElfHeader {
-    pub magic: [u8; 4],
-    pub class: u8,
-    pub data: u8,
-    pub version: u8,
-    pub osabi: u8,
-    pub abiversion: u8,
-    pub pad: [u8; 7],
-    pub elf_type: u16,
-    pub machine: u16,
-    pub version2: u32,
-    pub entry: u64,
-    pub phoff: u64,
-    pub shoff: u64,
-    pub flags: u32,
-    pub ehsize: u16,
-    pub phentsize: u16,
-    pub phnum: u16,
-    pub shentsize: u16,
-    pub shnum: u16,
-    pub shstrndx: u16,
+    pub magic: [u8; 4], pub class: u8, pub data: u8, pub version: u8, pub osabi: u8, pub abiversion: u8,
+    pub pad: [u8; 7], pub elf_type: u16, pub machine: u16, pub version2: u32,
+    pub entry: u64, pub phoff: u64, pub shoff: u64, pub flags: u32,
+    pub ehsize: u16, pub phentsize: u16, pub phnum: u16, pub shentsize: u16, pub shnum: u16, pub shstrndx: u16,
 }
 
-/// Minimal ELF64 Program Header structure.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct ProgramHeader {
-    pub p_type: u32,
-    pub p_flags: u32,
-    pub p_offset: u64,
-    pub p_vaddr: u64,
-    pub p_paddr: u64,
-    pub p_filesz: u64,
-    pub p_memsz: u64,
-    pub p_align: u64,
+    pub p_type: u32, pub p_flags: u32, pub p_offset: u64, pub p_vaddr: u64,
+    pub p_paddr: u64, pub p_filesz: u64, pub p_memsz: u64, pub p_align: u64,
 }
 
-pub const PT_LOAD: u32 = 1;
-pub const PT_DYNAMIC: u32 = 2;
-pub const PF_X: u32 = 1;
-pub const PF_W: u32 = 2;
-pub const PF_R: u32 = 4;
+pub const PT_LOAD: u32 = 1; pub const PT_DYNAMIC: u32 = 2;
+pub const PF_X: u32 = 1; pub const PF_W: u32 = 2; pub const PF_R: u32 = 4;
 
-/// ELF64 Dynamic Entry structure.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub struct DynamicEntry {
-    pub d_tag: u64,
-    pub d_val: u64,
-}
+pub struct DynamicEntry { pub d_tag: u64, pub d_val: u64 }
 
-// Dynamic tags relevant to relocation
-const DT_NULL: u64 = 0;
-const DT_RELA: u64 = 7;
-const DT_RELASZ: u64 = 8;
-const DT_RELAENT: u64 = 9;
-const DT_RELACOUNT: u64 = 0x6ffffff9;
+const DT_NULL: u64 = 0; const DT_RELA: u64 = 7; const DT_RELASZ: u64 = 8;
+const DT_RELAENT: u64 = 9; const DT_RELACOUNT: u64 = 0x6ffffff9;
 
-/// ELF64 RELA relocation entry.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub struct RelaEntry {
-    pub r_offset: u64,   // Location to apply relocation (virtual address)
-    pub r_info: u64,     // Type and symbol index
-    pub r_addend: i64,   // Constant addend
-}
+pub struct RelaEntry { pub r_offset: u64, pub r_info: u64, pub r_addend: i64 }
 
 const R_X86_64_RELATIVE: u64 = 8;
 

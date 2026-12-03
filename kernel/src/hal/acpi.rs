@@ -68,17 +68,35 @@ fn pci_write(address: PciAddress, offset: u16, bytes: u8, value: u32) {
 pub(crate) fn stall_us(us: u64) { for _ in 0..us { unsafe { Port::<u8>::new(0x80).write(0) } } }
 
 
+unsafe fn io_rw(port: u16, bytes: u8, write: Option<u64>) -> u64 {
+    match (bytes, write) {
+        (1, None) => Port::<u8>::new(port).read() as u64,
+        (2, None) => Port::<u16>::new(port).read() as u64,
+        (_, None) => Port::<u32>::new(port).read() as u64,
+        (1, Some(v)) => { Port::<u8>::new(port).write(v as u8); 0 }
+        (2, Some(v)) => { Port::<u16>::new(port).write(v as u16); 0 }
+        (_, Some(v)) => { Port::<u32>::new(port).write(v as u32); 0 }
+    }
+}
+unsafe fn mmio_rw(addr: usize, bytes: u8, write: Option<u64>) -> u64 {
+    match (bytes, write) {
+        (1, None) => phys::<u8>(addr).read_volatile() as u64,
+        (2, None) => phys::<u16>(addr).read_volatile() as u64,
+        (4, None) => phys::<u32>(addr).read_volatile() as u64,
+        (_, None) => phys::<u64>(addr).read_volatile(),
+        (1, Some(v)) => { phys::<u8>(addr).write_volatile(v as u8); 0 }
+        (2, Some(v)) => { phys::<u16>(addr).write_volatile(v as u16); 0 }
+        (4, Some(v)) => { phys::<u32>(addr).write_volatile(v as u32); 0 }
+        (_, Some(v)) => { phys::<u64>(addr).write_volatile(v); 0 }
+    }
+}
+
 impl acpi::Handler for Hw {
     unsafe fn map_physical_region<T>(&self, physical_address: usize, size: usize) -> PhysicalMapping<Self, T> {
-        PhysicalMapping {
-            physical_start: physical_address,
-            virtual_start: NonNull::new(phys::<T>(physical_address)).unwrap(),
-            region_length: size,
-            mapped_length: size,
-            handler: *self,
-        }
+        PhysicalMapping { physical_start: physical_address, virtual_start: NonNull::new(phys::<T>(physical_address)).unwrap(),
+            region_length: size, mapped_length: size, handler: *self }
     }
-    fn unmap_physical_region<T>(_region: &PhysicalMapping<Self, T>) {}
+    fn unmap_physical_region<T>(_: &PhysicalMapping<Self, T>) {}
     fn read_u8(&self, a: usize) -> u8 { unsafe { phys::<u8>(a).read_volatile() } }
     fn read_u16(&self, a: usize) -> u16 { unsafe { phys::<u16>(a).read_volatile() } }
     fn read_u32(&self, a: usize) -> u32 { unsafe { phys::<u32>(a).read_volatile() } }
@@ -102,8 +120,7 @@ impl acpi::Handler for Hw {
     fn nanos_since_boot(&self) -> u64 { crate::interrupts::TICKS.load(Ordering::Relaxed).saturating_mul(1_000_000) }
     fn stall(&self, us: u64) { stall_us(us.min(100_000)) }
     fn sleep(&self, ms: u64) { stall_us(ms.min(2_000) * 1000) }
-    // Table parsing only. acpi 6.1.1 needs its "aml" feature to build with "alloc", so these
-    // exist, but the kernel never constructs an interpreter: sexacpi runs AML in ring 3.
+    // Table parsing only; sexacpi runs AML in ring 3.
     fn create_mutex(&self) -> Handle { Handle(0) }
     fn acquire(&self, _: Handle, _: u16) -> Result<(), acpi::aml::AmlError> { Ok(()) }
     fn release(&self, _: Handle) {}
@@ -111,41 +128,24 @@ impl acpi::Handler for Hw {
 
 // ── Generic address registers ───────────────────────────────────────────────
 
-fn gas_bits(g: &GenericAddress) -> u8 {
-    match g.access_size { 1 => 8, 2 => 16, 3 => 32, 4 => 64, _ => match g.bit_width { 0..=8 => 8, 9..=16 => 16, 17..=32 => 32, _ => 64 } }
+fn gas_bytes(g: &GenericAddress) -> u8 {
+    match g.access_size { 1 => 1, 2 => 2, 3 => 4, 4 => 8, _ => match g.bit_width { 0..=8 => 1, 9..=16 => 2, 17..=32 => 4, _ => 8 } }
 }
-fn gas_read(g: &GenericAddress) -> Option<u64> {
+fn gas_access(g: &GenericAddress, write: Option<u64>) -> Option<u64> {
     if g.address == 0 { return None; }
-    let bits = gas_bits(g);
-    Some(unsafe {
-        match g.address_space {
-            AddressSpace::SystemIo => match bits { 8 => Port::<u8>::new(g.address as u16).read() as u64, 16 => Port::<u16>::new(g.address as u16).read() as u64, _ => Port::<u32>::new(g.address as u16).read() as u64 },
-            AddressSpace::SystemMemory => match bits { 8 => phys::<u8>(g.address as usize).read_volatile() as u64, 16 => phys::<u16>(g.address as usize).read_volatile() as u64, 32 => phys::<u32>(g.address as usize).read_volatile() as u64, _ => phys::<u64>(g.address as usize).read_volatile() },
-            AddressSpace::PciConfigSpace => {
-                let a = PciAddress::new(0, 0, (g.address >> 32) as u8, (g.address >> 16) as u8);
-                pci_read(a, g.address as u16, (bits / 8).min(4)) as u64
-            }
-            _ => return None,
+    let bytes = gas_bytes(g);
+    Some(unsafe { match g.address_space {
+        AddressSpace::SystemIo => io_rw(g.address as u16, bytes, write),
+        AddressSpace::SystemMemory => mmio_rw(g.address as usize, bytes, write),
+        AddressSpace::PciConfigSpace => {
+            let a = PciAddress::new(0, 0, (g.address >> 32) as u8, (g.address >> 16) as u8);
+            match write { Some(v) => { pci_write(a, g.address as u16, bytes.min(4), v as u32); 0 } None => pci_read(a, g.address as u16, bytes.min(4)) as u64 }
         }
-    })
+        _ => return None,
+    } })
 }
-fn gas_write(g: &GenericAddress, v: u64) -> bool {
-    if g.address == 0 { return false; }
-    let bits = gas_bits(g);
-    unsafe {
-        match g.address_space {
-            AddressSpace::SystemIo => match bits { 8 => Port::<u8>::new(g.address as u16).write(v as u8), 16 => Port::<u16>::new(g.address as u16).write(v as u16), _ => Port::<u32>::new(g.address as u16).write(v as u32) },
-            AddressSpace::SystemMemory => match bits { 8 => phys::<u8>(g.address as usize).write_volatile(v as u8), 16 => phys::<u16>(g.address as usize).write_volatile(v as u16), 32 => phys::<u32>(g.address as usize).write_volatile(v as u32), _ => phys::<u64>(g.address as usize).write_volatile(v) },
-            AddressSpace::PciConfigSpace => {
-                let a = PciAddress::new(0, 0, (g.address >> 32) as u8, (g.address >> 16) as u8);
-                pci_write(a, g.address as u16, (bits / 8).min(4), v as u32);
-            }
-            _ => return false,
-        }
-    }
-    true
-}
-/// A sub-register of a block: `bytes` wide at `offset`.
+fn gas_read(g: &GenericAddress) -> Option<u64> { gas_access(g, None) }
+fn gas_write(g: &GenericAddress, v: u64) -> bool { gas_access(g, Some(v)).is_some() }
 fn gas_part(g: &GenericAddress, offset: u64, bytes: u8) -> GenericAddress {
     GenericAddress { address_space: g.address_space, bit_width: bytes * 8, bit_offset: 0, access_size: match bytes { 1 => 1, 2 => 2, _ => 3 }, address: g.address + offset }
 }
@@ -159,28 +159,15 @@ fn gas_label(g: &Option<GenericAddress>) -> (&'static str, u64) {
 // ── What the tables say ────────────────────────────────────────────────────
 
 struct Fixed {
-    pm1a_evt: Option<GenericAddress>,
-    pm1b_evt: Option<GenericAddress>,
-    /// Bytes in each half (status, enable) of a PM1 event block.
-    pm1_half: u8,
-    pm1a_cnt: Option<GenericAddress>,
-    pm1b_cnt: Option<GenericAddress>,
-    sleep_cnt: Option<GenericAddress>,
-    reset: Option<(GenericAddress, u8)>,
-    gpe: [(Option<GenericAddress>, u8); 2],
-    sci: u16,
-    hw_reduced: bool,
-    power_button_fixed: bool,
+    pm1a_evt: Option<GenericAddress>, pm1b_evt: Option<GenericAddress>, pm1_half: u8,
+    pm1a_cnt: Option<GenericAddress>, pm1b_cnt: Option<GenericAddress>, sleep_cnt: Option<GenericAddress>,
+    reset: Option<(GenericAddress, u8)>, gpe: [(Option<GenericAddress>, u8); 2],
+    sci: u16, hw_reduced: bool, power_button_fixed: bool,
 }
 static FIXED: spin::Once<Fixed> = spin::Once::new();
-/// SLP_TYPa / SLP_TYPb for S5: from the DSDT bytes, or as the ACPI service read `\_S5`.
 static S5: AtomicU32 = AtomicU32::new(u32::MAX);
 static INFO: spin::Mutex<w::Info> = spin::Mutex::new(w::Info { flags: 0, idle_state: 1, idle_latency_us: 1, batteries: 0, lids: 0, thermal_zones: 0, i2c_hid: 0 });
-
-const PM1_PWRBTN: u64 = 1 << 8;
-const PM1_WAK: u64 = 1 << 15;
-const PM1_SCI_EN: u64 = 1;
-const PM1_SLP_EN: u64 = 1 << 13;
+const PM1_PWRBTN: u64 = 1 << 8; const PM1_WAK: u64 = 1 << 15; const PM1_SCI_EN: u64 = 1; const PM1_SLP_EN: u64 = 1 << 13;
 
 fn pm1_status_read(f: &Fixed) -> u64 {
     let mut v = 0;
@@ -302,37 +289,14 @@ fn fw_io(arg: u64, value: u64) -> [u64; 5] {
     let (port, write) = (arg as u16, (arg >> 24) & 1 != 0);
     let Some(width) = width_ok((arg >> 16) & 0xFF).filter(|w| *w <= 4) else { return [w::INVALID, 0, 0, 0, 0] };
     if w::port_reserved(port, width) { return [w::DENIED, 0, 0, 0, 0]; }
-    let v = unsafe {
-        match (width, write) {
-            (1, false) => Port::<u8>::new(port).read() as u64,
-            (2, false) => Port::<u16>::new(port).read() as u64,
-            (4, false) => Port::<u32>::new(port).read() as u64,
-            (1, true) => { Port::<u8>::new(port).write(value as u8); 0 }
-            (2, true) => { Port::<u16>::new(port).write(value as u16); 0 }
-            _ => { Port::<u32>::new(port).write(value as u32); 0 }
-        }
-    };
-    [w::OK, v, 0, 0, 0]
+    [w::OK, unsafe { io_rw(port, width, write.then_some(value)) }, 0, 0, 0]
 }
 fn fw_mem(address: u64, mode: u64, value: u64) -> [u64; 5] {
     let write = (mode >> 8) & 1 != 0;
     let Some(width) = width_ok(mode & 0xFF) else { return [w::INVALID, 0, 0, 0, 0] };
     if address % width as u64 != 0 { return [w::INVALID, 0, 0, 0, 0]; }
     if memory_refused(address, width as u64, write) || !mapped(address) || !mapped(address + width as u64 - 1) { return [w::DENIED, 0, 0, 0, 0]; }
-    let a = address as usize;
-    let v = unsafe {
-        match (width, write) {
-            (1, false) => phys::<u8>(a).read_volatile() as u64,
-            (2, false) => phys::<u16>(a).read_volatile() as u64,
-            (4, false) => phys::<u32>(a).read_volatile() as u64,
-            (8, false) => phys::<u64>(a).read_volatile(),
-            (1, true) => { phys::<u8>(a).write_volatile(value as u8); 0 }
-            (2, true) => { phys::<u16>(a).write_volatile(value as u16); 0 }
-            (4, true) => { phys::<u32>(a).write_volatile(value as u32); 0 }
-            _ => { phys::<u64>(a).write_volatile(value); 0 }
-        }
-    };
-    [w::OK, v, 0, 0, 0]
+    [w::OK, unsafe { mmio_rw(address as usize, width, write.then_some(value)) }, 0, 0, 0]
 }
 fn fw_pci(arg: u64, mode: u64, value: u64) -> [u64; 5] {
     let write = (mode >> 8) & 1 != 0;
@@ -702,15 +666,10 @@ pub fn power_off() -> ! {
         if let Some(g) = &f.sleep_cnt {
             gas_write(g, (a << 2) | (1 << 5));
         } else {
-            for (g, typ) in [(f.pm1a_cnt, a), (f.pm1b_cnt, b)] {
-                let Some(g) = g else { continue };
-                let v = gas_read(&g).unwrap_or(0) & !(7 << 10 | PM1_SLP_EN);
-                gas_write(&g, v | typ << 10);
-            }
-            for (g, typ) in [(f.pm1a_cnt, a), (f.pm1b_cnt, b)] {
-                let Some(g) = g else { continue };
-                let v = gas_read(&g).unwrap_or(0) & !(7 << 10 | PM1_SLP_EN);
-                gas_write(&g, v | typ << 10 | PM1_SLP_EN);
+            for extra in [0, PM1_SLP_EN] {
+                for (g, typ) in [(f.pm1a_cnt, a), (f.pm1b_cnt, b)] {
+                    if let Some(g) = g { gas_write(&g, (gas_read(&g).unwrap_or(0) & !(7 << 10 | PM1_SLP_EN)) | typ << 10 | extra); }
+                }
             }
         }
         stall_us(200_000);
