@@ -106,6 +106,21 @@ fn reject_unimplemented_requests() {
     }
 }
 
+#[cfg(feature = "diagnostic-copy-gsp-unload")]
+fn observe_sor_bank(bar: &mut Bar0, phase: &str) {
+    let intr_before = bar.read(0x120058);
+    let caps = bar.read(0x610060);
+    let count = bar.read(0x610074);
+    for id in 0..4u32 {
+        let assembly = bar.read(0x680300 + id * 0x20);
+        let armed = bar.read(0x688300 + id * 0x20);
+        log!("[nvidia.copy.sor_observe] phase={} id={} assembly={:#010x} armed={:#010x} caps={:#010x} count={:#010x}",
+            phase, id, assembly, armed, caps, count);
+    }
+    log!("[nvidia.copy.sor_observe] phase={} privring_before={:#010x} privring_after={:#010x}",
+        phase, intr_before, bar.read(0x120058));
+}
+
 fn reply_or_reject(message: sex_pdx::PdxMessage) {
     #[cfg(all(feature = "diagnostic-sysmem-sweep", not(feature = "diagnostic-gsp-reload")))]
     if copy_status::reply(message) { return; }
@@ -471,6 +486,8 @@ pub extern "C" fn _start() -> ! {
     let Some(chip) = Chip::decode(boot0).filter(|c| c.gsp_boot_supported()) else {
         log!("[nvidia.gsp.failed] step=chip reason=unsupported boot0={:#010x}", boot0); park()
     };
+    #[cfg(feature = "diagnostic-copy-gsp-unload")]
+    if chip.chipset == 0x174 { observe_sor_bank(&mut bar0, "pre_gsp"); }
 
     // Firmware: the pack BOOT loaded, each file checked against its pin.
     let Some(pack_view) = region(n::SLOT_FIRMWARE, QUERY_VIEW | READ) else {
@@ -561,6 +578,8 @@ pub extern "C" fn _start() -> ! {
     boot_clock.finish();
     let report = match result {
         Ok(r) => {
+            #[cfg(feature = "diagnostic-copy-gsp-unload")]
+            if chip.chipset == 0x174 { observe_sor_bank(&mut bar0, "after_gsp"); }
             log!("[nvidia.gsp.ready] chipset={:#x} vram_mib={} wpr2_lo={:#x} wpr2_hi={:#x} events={} ms={}", r.chipset, r.fb_size >> 20,
                 r.wpr2_lo, r.wpr2_hi, r.events, sex_pdx::get_ticks() - started);
             r
