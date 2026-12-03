@@ -18,7 +18,9 @@ pub mod capture;
 pub mod recorder;
 pub mod code_cache;
 pub mod document;
+pub mod shape_ic;
 pub mod storage;
+pub mod typed_array_fast;
 pub mod webgl;
 #[cfg(sexjs_native)]
 mod native;
@@ -26,6 +28,8 @@ pub use document::{ClassicScript, Document, FetchAsk, WsAsk};
 pub use capture::{Capture, CaptureAsk, Decision};
 pub use recorder::Recorders;
 pub use code_cache::CodeCache;
+pub use shape_ic::{PropertyIc, ShapeId, ShapeTable, SlotIdx, SlotObject};
+pub use typed_array_fast::{TypedArrayError, TypedArrayKind, TypedSlice, TypedSliceMut};
 
 use alloc::{format, string::String, vec::Vec};
 use wasmi::{Caller, Config, Engine, Extern, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc};
