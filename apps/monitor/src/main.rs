@@ -19,6 +19,10 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+mod flame_sampler;
+mod live_telemetry;
 mod sparkline;
 
 use sex_app::{files, nav, typed, Event, Nav, Window};
