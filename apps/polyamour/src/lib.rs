@@ -12,6 +12,7 @@
 //! drive the whole window with synthetic input and read back its pixels.
 pub mod anim;
 pub mod app;
+pub mod armature;
 pub mod bvh;
 pub mod compositing;
 #[cfg(not(target_os = "hermit"))]
@@ -20,6 +21,7 @@ pub mod doc;
 pub mod draw;
 pub mod edit;
 pub mod edit_ops;
+pub mod gltf_io;
 pub mod gpencil;
 pub mod editors;
 pub mod filebrowser;
@@ -28,6 +30,7 @@ pub mod input;
 pub mod modifiers;
 pub mod nodetree;
 pub mod omatools;
+pub mod pbr;
 pub mod persist;
 pub mod python;
 pub mod physics;
