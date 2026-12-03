@@ -203,8 +203,31 @@ fn router() -> &'static mut crate::routing::AudioRouter {
     unsafe { &mut *core::ptr::addr_of_mut!(ROUTER) }
 }
 
+/// Zero-heap Q14 fixed-point 3-band master EQ & stereo balance processor.
+/// Defaults to `Flat` (zero-cost bypass fast-path).
+static mut MASTER_EQ: crate::eq::ThreeBandEq = crate::eq::ThreeBandEq::new();
+fn master_eq() -> &'static mut crate::eq::ThreeBandEq {
+    unsafe { &mut *core::ptr::addr_of_mut!(MASTER_EQ) }
+}
+
+#[allow(dead_code)]
+pub fn set_eq(s: crate::eq::EqSettings) {
+    master_eq().set_settings(s);
+}
+
+#[allow(dead_code)]
+pub fn apply_eq_preset(preset: crate::eq::EqPreset) {
+    master_eq().apply_preset(preset);
+}
+
+#[allow(dead_code)]
+pub fn eq_settings() -> crate::eq::EqSettings {
+    master_eq().settings()
+}
+
 fn apply_route_change(change: crate::routing::RouteChange) {
     if change.changed {
+        master_eq().reset_state();
         let m = settings();
         m.master = change.volume;
         m.muted = change.muted;
@@ -681,6 +704,7 @@ impl Player {
         if router().fade_pending() || router().fade_frames_remaining() > 0 {
             router().apply_fade_in(mix);
         }
+        master_eq().process_i32_stereo(mix);
         crate::dsp::pack_limited_s16le(mix, &mut self.period);
         true
     }

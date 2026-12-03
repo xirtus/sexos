@@ -16,6 +16,9 @@
 //! second while a finger is down, ~20 when idle.
 #[path = "gestures.rs"]
 pub mod gestures;
+#[path = "keymap_layers.rs"]
+#[allow(dead_code)]
+pub mod keymap_layers;
 
 use sex_hid_touch::gesture::{Config, Event, Recognizer, Tuning};
 use sex_hid_touch::i2c_hid::{self, HidDescriptor};
