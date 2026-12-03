@@ -587,6 +587,21 @@ impl Session<'_, '_> {
         Ok(Some(first))
     }
 
+    /// Recheck a prepared HDMI sink immediately before publishing its first
+    /// display update. The stable read includes a post-EDID connection query.
+    /// A fingerprint is an epoch comparison only, not sink authentication.
+    pub fn verify_tmds_snapshot(
+        &mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32,
+        expected_bytes: usize, expected_fingerprint: u64,
+    ) -> Result<(), Error> {
+        let current = self.stable_tmds_edid(m, c, id)?
+            .ok_or(Error::Gsp("HDMI EDID lost before display update"))?;
+        if current.bytes != expected_bytes || current.fingerprint != expected_fingerprint {
+            return Err(Error::Gsp("HDMI EDID changed before display update"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn read_tmds_edid_snapshot(&mut self, m: &mut impl Mmio, c: &mut impl Clock, id: u32)
         -> Result<TmdsEdidSnapshot, Error>
     {

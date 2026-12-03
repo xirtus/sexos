@@ -6,7 +6,8 @@ use sex_gpu_nv::{
     boot::{self, Report}, chip::{Chip, GA104_LAPTOP_IDS},
     display_dma::ChannelStage,
     display_vram::{observe_headless_copy_pool, DisplayVram, HostVramEpoch},
-    hdmi_diagnostic::{HdmiDiagnostic, HdmiInventory, PreparedHdmi}, rm::{Session, StaticInfo},
+    hdmi_diagnostic::{AcquiredHdmi, HdmiDiagnostic, HdmiInventory, PreparedHdmi},
+    hdmi::SinkCaps, rm::{Session, StaticInfo},
     vbios::Vbios, Dma, Error, Mmio,
 };
 use sex_pdx::{device, nvidia_gpu as n, pci_command::Identity, serial_record as log};
@@ -14,28 +15,36 @@ use super::{vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
 
 const LABEL: &str = "[nvidia.hdmi.prepare]";
 
+struct ProbeState {
+    prepared: PreparedHdmi,
+    acquired: Option<AcquiredHdmi>,
+}
+
 pub(super) fn probe(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip,
     info: &StaticInfo, id: Identity, bars: n::Bars, framebuffer_disjoint: Option<bool>,
     rom: &[u8], runtime_dma: Dma<'static>,
 ) -> ! {
     let mut owner = DisplayVram::default();
-    let prepared = match run_once(session, bar0, report, chip, info, id, bars,
+    let state = match run_once(session, bar0, report, chip, info, id, bars,
         framebuffer_disjoint, rom, runtime_dma, &mut owner)
     {
-        Ok(prepared) => {
+        Ok(state) => {
+            #[cfg(not(feature = "diagnostic-hdmi-scanout"))]
             log!("{} complete stage=prepared sor=unassigned update=not_submitted vram=retained dma=retained", LABEL);
-            Some(prepared)
+            #[cfg(feature = "diagnostic-hdmi-scanout")]
+            log!("{} complete stage=scanout_committed source=qualified vram=retained dma=retained", LABEL);
+            Some(state)
         }
         Err(error) => {
-            log!("{} stopped reason={:?} sor=unassigned update=not_submitted vram=retained dma=retained", LABEL, error);
+            log!("{} stopped reason={:?} stage=see_phase_receipts vram=retained dma=retained", LABEL, error);
             None
         }
     };
     // GSP and display objects can retain the instance, scanout and DMA pages
     // after any partial RPC failure. The BOOT lease keeps them mapped here.
     loop {
-        core::hint::black_box((&owner, &prepared));
+        core::hint::black_box((&owner, &state));
         super::reject_unimplemented_requests();
         sex_pdx::sys_wait_self();
     }
@@ -45,7 +54,7 @@ fn run_once(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report, chip: Chip,
     info: &StaticInfo, id: Identity, bars: n::Bars, framebuffer_disjoint: Option<bool>,
     rom: &[u8], runtime_dma: Dma<'static>, owner: &mut DisplayVram,
-) -> Result<PreparedHdmi, Error> {
+) -> Result<ProbeState, Error> {
     let lease = device::at_slot(n::SLOT).ok_or(Error::Gsp("missing NVIDIA BOOT PCI lease"))?;
     if id.vendor != 0x10de || !GA104_LAPTOP_IDS.contains(&id.product)
         || lease.vendor != id.vendor || lease.device != id.product || lease.class >> 16 != 3
@@ -142,7 +151,7 @@ fn run_once(
     // SAFETY: fresh exclusive GPU/host VRAM epoch qualified above, and both
     // coherent pages are within the BOOT-pinned, IOMMU-mapped runtime pool.
     // `owner` stays live through the diverging probe/park path on all results.
-    let prepared = unsafe { request.prepare(owner, session, bar0, &mut clock,
+    let mut prepared = unsafe { request.prepare(owner, session, bar0, &mut clock,
         info, &mut scratch, core_page, window_page) }?;
     if prepared.channels.stage() != ChannelStage::Reserved {
         return Err(Error::Gsp("HDMI channels not retained after preparation"));
@@ -156,5 +165,51 @@ fn run_once(
     log!("{} prepared mode={:?} instance={:#x} core_dma={:#x} window_dma={:#x} channels={:?}",
         LABEL, prepared.plan.mode(), owner.instance().unwrap().address(), bus, bus + 4096,
         prepared.channels.stage());
-    Ok(prepared)
+
+    #[cfg(feature = "diagnostic-hdmi-scanout")]
+    {
+        if prepared.plan.mode().timing().clock_khz > 340_000 {
+            return Err(Error::Gsp("first HDMI scanout requires plain TMDS clock"));
+        }
+        // The first mode uses plain, unscrambled TMDS. The sink may advertise
+        // SCDC/FRL, but those optional link paths are outside this trial.
+        let plain_tmds = SinkCaps { scdc: false, scrambling: false, scramble_low_rates: false };
+        log!("{} phase=acquire attempt=1 excluded=0x0 panel_reserved=rm_inventory",
+            LABEL);
+        let mut acquired = unsafe {
+            prepared.acquire_tmds(owner, session, bar0, &mut clock, &heads, 0)
+        }?;
+        check_events(session, bar0, &mut clock)?;
+        log!("{} phase=acquire complete sor={} link={:?}", LABEL,
+            acquired.sor(), acquired.link());
+
+        log!("{} phase=stage_channels attempt=1", LABEL);
+        let puts = unsafe {
+            prepared.stage_acquired(&mut acquired, session, bar0, &mut clock, info, plain_tmds)
+        }?;
+        check_events(session, bar0, &mut clock)?;
+        log!("{} phase=stage_channels complete puts={:?} channels={:?}", LABEL,
+            (puts.owner_update, puts.window_update, puts.core_update), prepared.channels.stage());
+
+        session.verify_tmds_snapshot(bar0, &mut clock, monitor.display_id,
+            monitor.edid_bytes, monitor.edid_fingerprint)?;
+        check_events(session, bar0, &mut clock)?;
+
+        log!("{} phase=publish attempt=1 mode={:?} sor={} plain_tmds=1",
+            LABEL, prepared.plan.mode(), acquired.sor());
+        unsafe { prepared.publish_staged(owner, session, bar0, &mut clock,
+            false, monitor.edid.hdmi_forum.is_some()) }?;
+        check_events(session, bar0, &mut clock)?;
+        log!("{} phase=publish complete channels={:?}", LABEL, prepared.channels.stage());
+
+        let post_heads = session.ga104_head_modes(bar0, &mut clock, chip, info, &display)?;
+        let source = prepared.qualify_source(&acquired, &topology, &post_heads,
+            session, bar0, &mut clock)?;
+        check_events(session, bar0, &mut clock)?;
+        log!("{} phase=source complete display={:#x} head={} sor={} mode={:?} scanlines={:?}",
+            LABEL, source.display_id, source.head, source.sor, source.mode, source.scanlines);
+        return Ok(ProbeState { prepared, acquired: Some(acquired) });
+    }
+    #[cfg(not(feature = "diagnostic-hdmi-scanout"))]
+    Ok(ProbeState { prepared, acquired: None })
 }

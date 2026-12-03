@@ -425,7 +425,7 @@ impl PreparedHdmi {
 
     /// Apply the R535 SOR allocation used by Nouveau for a first video mode.
     /// Refuse an active target head or a display active on another head.
-    /// Protect armed, unavailable and RM-reserved SORs.
+    /// Protect unavailable, caller-held and RM-reserved SORs.
     ///
     /// # Safety
     /// Retain the exclusive, quiescent epoch from prepare, including the

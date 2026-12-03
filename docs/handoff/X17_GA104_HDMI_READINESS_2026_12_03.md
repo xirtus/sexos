@@ -91,7 +91,7 @@ on the physical monitor with the observed mode and vblank, then verify
 retirement and repeat after replug. These are separate from sink
 detection and from the v132 headless unload result.
 
-An opt-in `diagnostic-hdmi-prepare` server path now checks the original GPU
+An opt-in `diagnostic-hdmi-prepare` server path checks the original GPU
 and service epoch, BOOT PCI lease, complete boot framebuffer disjointness,
 sleeping heads, R535 firmware partition, local PRAMIN aperture, stable powered
 sink, selected mode, two BOOT-mapped DMA pages, and quiet RM/VT-d counters.
@@ -100,6 +100,10 @@ establishes one retained host VRAM owner and supplies an empty inherited list
 under that narrow condition. It then registers display instance memory,
 stages color bars in private scanout VRAM and reserves C67D/C67E pushbuffer
 pages. It retains owner and channel state through service park. This path
-does not acquire a SOR, open display DMA channels, or publish an update. A
-physical run is needed to validate the ownership and staging receipts before
-enabling those later operations. [Opt-in preparation](../../servers/sexgpu-nv/src/hdmi_prepare.rs).
+does not acquire a SOR, open display DMA channels, or publish an update. Signed
+v207 passed this path on x17 with 1080p60 color bars staged in VRAM and both
+coherent pages retained; the powered monitor remained blank. The next opt-in
+`diagnostic-hdmi-scanout` path attempts SOR assignment, C67D/C67E opening,
+notified commit, and RM source qualification in one fresh GPU epoch.
+[v207 hardware receipt](X17_GA104_V207_HDMI_PREPARE_BUILD_2026_12_03.md)
+· [Opt-in preparation](../../servers/sexgpu-nv/src/hdmi_prepare.rs).
