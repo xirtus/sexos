@@ -1,0 +1,102 @@
+# NVK 25.0.3 bounded producer capture
+
+v7r3 captured NVK's decoded copy text and a copy-specific GPFIFO length
+change on GA104. A separate producer hook supplies the raw bytes at the
+same EXEC call as each descriptor. It uses NVK's native Nouveau backend.
+It needs neither the v7r2 `LD_PRELOAD` interposer nor a loader change.
+
+## Apply and test
+
+Use a disposable Mesa 25.0.3 source tree. The patcher checks SHA-256
+preimages and unique anchors for every touched file before writing. The
+release archive tested here has SHA-256
+`5ff426ed6ce0588fd96d18975bdff451ae2ab2fe98b5d1528842ee71ec66711b`.
+Run the checks from this directory.
+
+```sh
+python3 prepare_mesa.py --check /path/to/mesa-25.0.3
+MESA_25_0_3_SOURCE=/path/to/mesa-25.0.3 python3 -m unittest -v test_producer
+python3 prepare_mesa.py /path/to/copied/mesa-25.0.3
+```
+
+Apply after unpacking and before the pinned NVK package's Meson build.
+Preserve archive, patcher, built ICD and module digests alongside the
+per-phase capture. The host fixture compiles the actual capture backend
+with C11, pthreads, and warnings-as-errors. It exercises packet payload
+and hashes, GEM joins, kernel joins, missing or indirect data, malformed
+streams, oversize rejection, and the default-off path. Applying to pinned
+Mesa preimages and compiling the standalone backend does not establish that
+the complete Linux ICD builds or that it enumerates GA104.
+
+## Producer records
+
+Opt in with `NVK_ORACLE_CAPTURE=/absolute/path/producer.bin` for the
+single fresh workload process. The file must be new and is created with
+mode 0600. Without that variable the recorder writes no files. The
+recording has a 64 MiB and 65,536-record limit including its footer.
+Write errors or budget exhaustion exit 125 without a complete receipt.
+All header integers and raw GPU words are little-endian. The export checks
+record numbering, lengths, complete request/response pairs, and the footer,
+then hashes every blob and the complete stream.
+
+- **EXEC** records the actual channel, descriptor count, ordered VA, byte
+  length and flags, and the ioctl result. Direct command-buffer chunks,
+  queue-init chunks, and upload queue pushes carry their original
+  CPU-mapped bytes. The descriptor and bytes are written before
+  `drmCommandWriteRead(..., DRM_NOUVEAU_EXEC, ...)`. A GPU-generated push
+  without a CPU mapping is recorded as a missing payload and fails export.
+- **Resources** retain QMD and root-descriptor bytes, shader instruction
+  bytes and entry VA, graphics headers, shader data, and register, barrier,
+  shared and scratch sizes where supplied by NVK. The tested compute path
+  should use direct dispatch so the recorded QMD is not rewritten by an MME.
+  MME uploads retain each raw macro with its ID and instruction RAM offset.
+  Target records identify the selected linear or tiled shadow, color
+  format, extent, pitch, layers, and compression flag.
+- **VM_BIND** records synchronous and batched map/unmap requests, ioctl
+  results, and accepted VA-to-GEM handle, offset, and kind. The manifest
+  includes the bind-operation sequence used to resolve each resource.
+  An accepted asynchronous bind is not proof of completion or a GPU PTE
+  readback. Physical bus addresses and GEM lifetime beyond the observed
+  bind/unbind stream need independent evidence.
+
+References: [Mesa 25.0.3 release archive](https://archive.mesa3d.org/mesa-25.0.3.tar.xz),
+[NVK Nouveau EXEC backend](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_ctx.c),
+[NVK direct QMD upload](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_cmd_dispatch.c),
+[NVK shader upload](https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-25.0.3/src/nouveau/vulkan/nvk_shader.c).
+
+## Same-phase join and hardware gate
+
+Start a clean process with one render fd for each independently armed
+phase. Arm the [Nouveau EXEC and GPFIFO recorders](../README.md) before
+starting it so setup and workload both fit in the same capture window.
+Wait for its fence, full readback and exit before freezing the kernel
+recorders. Save the process exit status, workload input/output, and all raw
+binary evidence under one phase identity.
+
+```sh
+python3 ../extract_exec.py exec.bin --ring ring.bin > kernel-exec.json
+python3 decode.py producer.bin producer-export --kernel-exec-json kernel-exec.json
+(cd producer-export && sha256sum -c SHA256SUMS)
+```
+
+The join requires matching per-channel nonempty EXEC order and identical
+descriptor indices, GPU VAs, byte lengths and flags. It rejects dropped
+kernel EXEC records, foreign nonempty submissions, mismatched order and
+counts, and unsuccessful EXEC or job execution. Empty EXEC synchronization
+requests are retained as evidence but do not participate in the descriptor
+join. Producer sequence numbers and kernel ioctl sequences are independent.
+The kernel extractor independently resolves eligible GPFIFO insertions
+within each job's run bracket. Host timestamps and channel creation order
+alone cannot establish those matches. Allow no other GPU clients in the
+window. If setup exhausts either recorder, the attempt is incomplete.
+
+Use a no-dispatch control and one direct 1×1×1 compute dispatch with a
+known nonzero input and exact output/fence. For C797, keep an explicit
+4×4 clear control and a separate equivalent clear plus one deterministic
+triangle. Verify the observed target really uses the intended mapping
+and layout. Export SPIR-V, input buffers and readback bytes from the
+workload, and decode the raw push and captured MME before attributing
+the result to C7C0 or C797. The recorder does not collect application
+SPIR-V, arbitrary CBUF contents, physical PTEs, RM object allocation,
+or hardware fault/IRQ/engine evidence. Preserve those independently
+alongside the fixture receipt.
