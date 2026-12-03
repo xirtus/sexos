@@ -111,6 +111,34 @@ class CompetitiveMatrixTests(unittest.TestCase):
         self.assertIn("CI fuzz bins", text)
         self.assertIn("unified gate suites", text)
 
+    def test_live_kernel_green_and_fonts_green_rendering(self) -> None:
+        report = cm.generate_report(REPO_ROOT)
+        m = report.metrics
+        self.assertEqual(m.kernel_status, "GREEN")
+        self.assertLessEqual(m.kernel_non_blank_lines, 24700)
+        self.assertGreater(m.kernel_headroom_lines, 0)
+
+        self.assertEqual(m.shared_font_pool_status, "GREEN")
+        self.assertGreaterEqual(m.shared_font_pool_clients, 28)
+        self.assertEqual(m.shared_font_pool_app_count, m.shared_font_pool_clients)
+        self.assertEqual(m.shared_font_direct_embeds, 0)
+        self.assertEqual(m.shared_font_static_consumers, 0)
+        self.assertGreater(m.shared_font_pool_savings_mib, 200.0)
+
+        self.assertGreaterEqual(m.gate_suite_count, 17)
+        self.assertGreaterEqual(m.ci_fuzz_bin_count, 51)
+        self.assertGreaterEqual(m.formal_invariant_suite_count, 8)
+
+        md = cm.render_markdown(report)
+        self.assertIn("Kernel=GREEN", md)
+        self.assertIn("Fonts=GREEN", md)
+        self.assertIn(f"{m.shared_font_pool_clients} shared-pool clients", md)
+        self.assertIn("`0` direct embeds", md)
+        self.assertIn("`0` static `sex-font`", md)
+        self.assertNotIn("targeting **~236.45 MiB**", md)
+        self.assertIn(f"{m.gate_suite_count} unified gate suites", md)
+        self.assertIn(f"{m.formal_invariant_suite_count} formal invariant proof suites", md)
+
 
 if __name__ == "__main__":
     unittest.main()
