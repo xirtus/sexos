@@ -14,6 +14,7 @@ pub mod raster;
 pub mod threejs_materials;
 pub mod webgl2_ext;
 pub mod webgpu_compute;
+pub mod webxr_stereo;
 
 pub use threejs_materials::{
     aces_filmic_tone_map, brdf_blinn_phong, brdf_ggx, d_ggx, distance_attenuation,
@@ -40,6 +41,15 @@ pub use webgpu_compute::{
     MAX_BINDINGS_PER_GROUP, MAX_BIND_GROUPS, MAX_COMPUTE_WORKGROUPS_PER_DIMENSION,
     MAX_STORAGE_BUFFER_BINDING_SIZE, MAX_UNIFORM_BUFFER_BINDING_SIZE, MAX_VERTEX_BUFFERS,
     MIN_STORAGE_BUFFER_OFFSET_ALIGNMENT, MIN_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
+};
+pub use webxr_stereo::{
+    quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_rotate_vec3, quat_slerp,
+    xr_mat4_mul, xr_mat4_mul_vec4, FoveationConfig, FoveationGrid, FoveationTier, ProjectionZMode,
+    XrEye, XrFov, XrFrame, XrGamepadButton, XrGamepadState, XrHandJoint, XrHandPose, XrHandedness,
+    XrInputEvent, XrInputEventKind, XrInputSource, XrInputTracker, XrJointPose, XrReferenceSpace,
+    XrRenderState, XrRigidTransform, XrSession, XrSessionMode, XrTargetRayMode, XrView,
+    XrViewerPose, XrViewport, XrVisibilityState, DEFAULT_DEPTH_FAR, DEFAULT_DEPTH_NEAR,
+    DEFAULT_FLOOR_HEIGHT_METERS, DEFAULT_IPD_METERS, XR_HAND_JOINT_COUNT,
 };
 
 use alloc::collections::BTreeMap;
