@@ -8,6 +8,7 @@
 #![no_std]
 extern crate alloc;
 
+pub mod ai_agent_guard;
 pub mod app_profiles;
 pub mod audit_ring;
 pub mod diary_codec;
@@ -16,6 +17,14 @@ pub mod protocol;
 pub mod schedule;
 pub mod service;
 
+pub use ai_agent_guard::{
+    ActionUndoJournal, AgentActionKind, AgentGuardPosture, AgentSession, AiAgentGuard,
+    ConsentError, GuardDecision, HumanConsentOverride, SessionBudget, TaintLevel,
+    UndoJournalEntry, UndoOperation, DEFAULT_AGENT_RATE_WINDOW_SECS,
+    DEFAULT_MAX_ACTIONS_PER_WINDOW, DEFAULT_MAX_SESSION_ACTIONS, DEFAULT_MAX_SESSION_EGRESS,
+    DEFAULT_MAX_SESSION_WRITES, MAX_AGENT_CONSENT_TTL_SECS, OP_COLLAR_AGENT_CHECK,
+    OP_COLLAR_AGENT_CONSENT, OP_COLLAR_AGENT_ROLLBACK, OP_COLLAR_AGENT_TAINT,
+};
 pub use app_profiles::{
     normalize_domain, normalize_path, AccessDecision, AccessDenyReason, AppProfile, DeviceKind,
     DeviceLease, DevicePolicy, DomainPattern, FsAccess, FsOp, FsRule, LeaseError, NetRule,
