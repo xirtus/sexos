@@ -4693,6 +4693,7 @@ dependencies = [
  "sex-pdx",
  "sex-time",
  "sex-tls",
+ "sex-web",
  "silkclient",
  "spin",
 ]

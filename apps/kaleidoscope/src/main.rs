@@ -29,6 +29,10 @@ mod asset_presentation;
 #[path="../../../servers/silk-shell/src/linen_text_delivery.rs"]
 mod text_delivery;
 mod browser_command;
+#[allow(dead_code)]
+mod browser_session;
+#[allow(dead_code)]
+mod cinema_bridge;
 mod html_text;
 mod regex;
 mod fmath;
