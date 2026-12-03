@@ -6,6 +6,7 @@
 #![no_std]
 extern crate alloc;
 
+pub mod canvas_gl_bridge;
 pub mod exec;
 pub mod glsl;
 pub mod gpu;
@@ -15,6 +16,13 @@ pub mod threejs_materials;
 pub mod webgl2_ext;
 pub mod webgpu_compute;
 pub mod webxr_stereo;
+
+pub use canvas_gl_bridge::{
+    Canvas3dAttributes, Canvas3dContext, Canvas3dError, Canvas3dStats, CanvasContextKind,
+    CanvasLifecycleEvent, ContextLossReason, ContextLossState, DisplaySurfaceView, Rgba8Swapchain,
+    ThreeJsMesh, ThreeJsPassParams, ThreeJsPassReport, ThreeJsVertex, WebGpuDispatchReport,
+    WebXrStereoReport,
+};
 
 pub use threejs_materials::{
     aces_filmic_tone_map, brdf_blinn_phong, brdf_ggx, d_ggx, distance_attenuation,
