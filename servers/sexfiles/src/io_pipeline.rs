@@ -26,23 +26,23 @@ use crate::{compress, crypto_extent, extent_btree, quota_guard, readahead};
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "compress.rs"]
-mod compress;
+pub mod compress;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "crypto_extent.rs"]
-mod crypto_extent;
+pub mod crypto_extent;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "extent_btree.rs"]
-mod extent_btree;
+pub mod extent_btree;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "quota_guard.rs"]
-mod quota_guard;
+pub mod quota_guard;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "readahead.rs"]
-mod readahead;
+pub mod readahead;
 
 use compress::{BlockMode, CompressConfig, CompressError};
 use crypto_extent::{CryptoError, ExtentContext, KEY_LEN, TAG_LEN};
