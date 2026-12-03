@@ -84,7 +84,7 @@ run sudo chroot "$root" /bin/sh -ec '
     xbps-install -Sy -y -R https://repo-default.voidlinux.org/current \
         base-devel meson ninja pkg-config python3 python3-Mako python3-yaml \
         bison flex rust rust-bindgen cbindgen clang libdrm-devel \
-        libpciaccess-devel eudev-libudev-devel zlib-devel zstd-devel \
+        libpciaccess-devel eudev-libudev-devel zlib-devel libzstd-devel \
         expat-devel glslang-devel SPIRV-Tools-devel vulkan-headers \
         vulkan-loader-devel libelf-devel file
     cc --version | head -n 1
