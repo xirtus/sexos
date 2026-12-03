@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 [workspace]
 
+[workspace.package]
+license = "GPL-3.0-only"
+
 [package]
 name = "sexos-fuzz"
 version = "0.1.0"
@@ -47,6 +50,16 @@ batik-core = { path = "../crates/batik-core" }
 sex-bt = { path = "../crates/sex-bt" }
 sex-hid-touch = { path = "../crates/sex-hid-touch" }
 sex-torrent = { path = "../crates/sex-torrent" }
+sex-tls = { path = "../crates/sex-tls", features = ["open-web"] }
+sex-dtls = { path = "../crates/sex-dtls" }
+sex-srtp = { path = "../crates/sex-srtp" }
+sex-rtp = { path = "../crates/sex-rtp" }
+sex-sdp = { path = "../crates/sex-sdp" }
+sex-ice = { path = "../crates/sex-ice" }
+sex-wg = { path = "../crates/sex-wg" }
+sex-ssh = { path = "../crates/sex-ssh" }
+sex-dav = { path = "../crates/sex-dav" }
+sex-wifi = { path = "../crates/sex-wifi" }
 
 [[bin]]
 name = "fuzz_archive"
@@ -207,6 +220,72 @@ doc = false
 [[bin]]
 name = "fuzz_swingers_rpc"
 path = "fuzz_targets/fuzz_swingers_rpc.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_tls"
+path = "fuzz_targets/fuzz_tls.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_dtls"
+path = "fuzz_targets/fuzz_dtls.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_srtp"
+path = "fuzz_targets/fuzz_srtp.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_rtp"
+path = "fuzz_targets/fuzz_rtp.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_sdp"
+path = "fuzz_targets/fuzz_sdp.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_ice"
+path = "fuzz_targets/fuzz_ice.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_wg"
+path = "fuzz_targets/fuzz_wg.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_ssh"
+path = "fuzz_targets/fuzz_ssh.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_dav"
+path = "fuzz_targets/fuzz_dav.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_wifi_protocol"
+path = "fuzz_targets/fuzz_wifi_protocol.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_bt_profiles"
+path = "fuzz_targets/fuzz_bt_profiles.rs"
 test = false
 doc = false
 

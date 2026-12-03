@@ -32,6 +32,21 @@ name: Kernel models and nightly fuzzing
       - 'kernel/src/interrupts.rs'
       - 'tests/model_*.rs'
       - 'fuzz/models/**'
+      - 'fuzz/Cargo.toml'
+      - 'fuzz/Cargo.lock'
+      - 'fuzz/fuzz_targets/**'
+      - 'fuzz/seeds/**'
+      - 'crates/sex-tls/**'
+      - 'crates/sex-dtls/**'
+      - 'crates/sex-srtp/**'
+      - 'crates/sex-rtp/**'
+      - 'crates/sex-sdp/**'
+      - 'crates/sex-ice/**'
+      - 'crates/sex-wg/**'
+      - 'crates/sex-ssh/**'
+      - 'crates/sex-dav/**'
+      - 'crates/sex-wifi/**'
+      - 'crates/sex-bt/**'
       - 'apps/fuzz/**'
       - 'scripts/isolation_matrix_gate.py'
       - '.github/workflows/assurance.yml'
@@ -49,6 +64,21 @@ name: Kernel models and nightly fuzzing
       - 'kernel/src/interrupts.rs'
       - 'tests/model_*.rs'
       - 'fuzz/models/**'
+      - 'fuzz/Cargo.toml'
+      - 'fuzz/Cargo.lock'
+      - 'fuzz/fuzz_targets/**'
+      - 'fuzz/seeds/**'
+      - 'crates/sex-tls/**'
+      - 'crates/sex-dtls/**'
+      - 'crates/sex-srtp/**'
+      - 'crates/sex-rtp/**'
+      - 'crates/sex-sdp/**'
+      - 'crates/sex-ice/**'
+      - 'crates/sex-wg/**'
+      - 'crates/sex-ssh/**'
+      - 'crates/sex-dav/**'
+      - 'crates/sex-wifi/**'
+      - 'crates/sex-bt/**'
   schedule:
     - cron: '15 3 * * *'
   workflow_dispatch:
@@ -218,5 +248,56 @@ jobs:
           ${{ runner.temp }}/sexos-fuzz-nightly/*.log
           ${{ runner.temp }}/sexos-fuzz-nightly/*.ppm
           ${{ runner.temp }}/fuzz-result.txt
+        if-no-files-found: ignore
+        retention-days: 30
+
+  network-parser-fuzz:
+    name: Network & air-facing parser fuzzing (time-capped)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rust toolchain cache
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.rustup/toolchains
+          ~/.rustup/update-hashes
+          ~/.rustup/settings.toml
+        key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: fuzz
+        shared-key: network-parser-fuzz
+    - name: Check all network & air-facing fuzz targets
+      working-directory: fuzz
+      run: |
+        cargo check --locked \
+          --bin fuzz_tls --bin fuzz_dtls --bin fuzz_srtp --bin fuzz_rtp \
+          --bin fuzz_sdp --bin fuzz_ice --bin fuzz_wg --bin fuzz_ssh \
+          --bin fuzz_dav --bin fuzz_wifi_protocol --bin fuzz_bt_profiles
+    - name: Install cargo-fuzz
+      run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
+    - name: Run time-capped fuzz smoke across network & air parsers
+      working-directory: fuzz
+      run: |
+        set -euo pipefail
+        if [ "$DEEP" = true ]; then BUDGET=120; else BUDGET=15; fi
+        echo "Network parser fuzz budget: ${BUDGET}s per target" | tee -a "$GITHUB_STEP_SUMMARY"
+        for target in \
+          fuzz_tls fuzz_dtls fuzz_srtp fuzz_rtp fuzz_sdp fuzz_ice \
+          fuzz_wg fuzz_ssh fuzz_dav fuzz_wifi_protocol fuzz_bt_profiles; do
+          echo "::group::fuzz $target (${BUDGET}s)"
+          mkdir -p "corpus/$target"
+          cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \
+            -max_total_time="$BUDGET" -max_len=4096 -rss_limit_mb=2048
+          echo "::endgroup::"
+        done
+    - name: Preserve parser fuzz crashes
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: network-parser-fuzz-${{ github.run_id }}
+        path: fuzz/artifacts/
         if-no-files-found: ignore
         retention-days: 30
