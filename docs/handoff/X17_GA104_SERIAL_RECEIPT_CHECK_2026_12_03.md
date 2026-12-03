@@ -8,7 +8,7 @@ v183 (ordinary child C56F allocation only), v184 (ordinary child BIND
 only), v185 (ordinary child SCHEDULE only), v186 (ordinary child
 PROMOTE_CTX only), v187 (ordinary child C7C0 allocation only), and
 v188 (ordinary child USERD/CHRAM observation), and v189 (no-submit token
-RPC), in that order. The graphics branch follows the same prerequisite
+RPC), and v191 (shader-free C7C0 control), in that order. The graphics branch follows the same prerequisite
 sequence through v186 and then checks v190 (ordinary child C797 allocation
 only). It can be checked independently of v187–v189.
 Keep each boot's original serial file,
@@ -27,6 +27,7 @@ python3 scripts/x17_ga104_serial_receipt.py \
   --v187 /path/to/v187/sexos-boot.img /path/to/v187.serial \
   --v188 /path/to/v188/sexos-boot.img /path/to/v188.serial \
   --v189 /path/to/v189/sexos-boot.img /path/to/v189.serial \
+  --v191 /path/to/v191/sexos-boot.img /path/to/v191.serial \
   > /path/to/ga104-receipt-result.json
 ```
 
@@ -39,10 +40,11 @@ failure.
 For an incremental check, supply only the available prefix of that chain.
 Exit 0 means every supplied stage passed. `complete_chain` covers the
 golden three-stage chain by default, extends through v184 when v183
-or v184 is requested, and extends through v185, v186, v187, v188, or v189 when requested.
+or v184 is requested, and extends through v185, v186, v187, v188, v189, or v191 when requested.
 `complete_golden_chain`, `complete_child_chain`,
 `complete_schedule_chain`, `complete_promotion_chain`,
-`complete_c7c0_chain`, `complete_userd_chain`, and `complete_token_chain` identify the completed compute and shared sequences. `complete_graphics_c797_chain`
+`complete_c7c0_chain`, `complete_userd_chain`, and `complete_token_chain` identify the completed compute and shared sequences. `complete_compute_control_chain`
+requires a passing v191 receipt and the full compute chain through v189. `complete_graphics_c797_chain`
 reports the independent v186-to-v190 branch with its full prerequisites.
 When v190 is supplied, `complete_chain` also requires that branch. Exit 1
 returns a JSON stop reason and stops the dependent stages. Successful
@@ -159,6 +161,23 @@ observations. C7C0, USERD, token and control publication records are
 incompatible with this checkpoint. Hardware PDB installation,
 scheduling, execution and retirement remain unverified.
 
+Signed v191 is pinned to `0ff32888c` and requires the complete physical
+compute chain through v189. Its own receipt repeats the token exchange
+and empty, idle precondition before the control attempt. The attempt
+must name the same child channel, GR0 runlist, CHID and PF candidate.
+The publication marker must report the exact slot-zero 8-byte GPFIFO
+entry `0x0000200000605000` for the 32-byte push. The terminal sample
+requires GET=PUT=1, fence `0xc7c00001`, guard `0x513ba710`, enabled and
+idle CHRAM, and the driver's 250 ms quiet observation. The retained
+completion reports `shader_dispatches=0 submission=control_fenced`.
+
+A stop during publication preserves uncertain submission. A later
+fault, timeout or nested GuardClock park preserves the previously
+reported publication. For a global fault or incomplete sequence, the
+JSON flags observed serial markers separately from a verified control
+sequence. Every such outcome stops the stage. Shader execution and
+retirement remain unverified.
+
 The parser flags missing or truncated records, wrong image or epoch, RM
 status 31, GSP failures, VT-d faults and PD53 crash or quarantine.
 It checks the available DMA-onset fault fields even when ancillary fields
@@ -190,5 +209,5 @@ truncated capture cannot fill in unobserved records.
 The test suite includes synthetic complete and negative cases, a
 byte-for-byte comparison with the archived R535 v6 control frame, and
 the archived v159 status-31 and GR0 route records, and an archived VT-d
-fault. The eleven staged QEMU fallback logs have no native GA104 receipt
+fault. The twelve staged QEMU fallback logs have no native GA104 receipt
 and stop as incomplete. Complete native receipts remain pending.

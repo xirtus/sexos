@@ -209,7 +209,15 @@ def child_lines(version):
                         lines.append(receipt.USERD + f"complete {owner} chram=0x00000002 "
                                      "gp_get=511 gp_put=0 token_rpc=none backing=retained submission=none")
                     else:
-                        lines.extend(token_lines(owner))
+                        token = token_lines(owner)
+                        lines.extend(token[:-1] if version == 191 else token)
+                        if version == 191:
+                            lines.extend(receipt.CONTROL + record for record in (
+                                "phase=control_attempt channel=0xf1f00020 runlist=0 chid=32 token=0x00000020",
+                                "phase=control_published slot=0 entry=0x0000200000605000 push_bytes=32 put=1 shader_dispatches=0",
+                                "phase=control_fenced get=1 put=1 fence=0xc7c00001 guard=0x513ba710 chram=0x00000002 quiet_ms=250",
+                                "complete c7c0=allocated shader_dispatches=0 backing=retained submission=control_fenced",
+                            ))
     return lines
 
 
@@ -799,6 +807,83 @@ class ReceiptTests(unittest.TestCase):
             shared = receipt.PREFLIGHT + "phase=context_info engine=1 entries=8 total_bytes=4096"
             self.assertIn("terminal_line", receipt.Receipt(log + shared).verify(version))
 
+    def test_v191_source_form_control_completion(self):
+        child = receipt.Receipt(serial(191)).verify(191)["child"]
+        control = child["control"]
+        self.assertEqual(child["submission"], "control_fenced")
+        self.assertEqual(control["entry"], "0x0000200000605000")
+        self.assertEqual((control["entry_bytes"], control["push_bytes"]), (8, 32))
+        self.assertEqual((control["gp_get"], control["gp_put"]), (1, 1))
+        self.assertEqual(control["fence"], "0xc7c00001")
+        self.assertEqual(control["guard"], "0x513ba710")
+        self.assertEqual(control["quiet_ms"], 250)
+        self.assertEqual(control["shader_dispatches"], 0)
+        self.assertEqual(child["execution"], "unverified")
+
+    def test_v191_control_rejects_mutated_success_and_conflicts(self):
+        log = serial(191)
+        for old, new, reason in (
+            ("token=0x00000020", "token=0x00000021", "incomplete_log"),
+            ("entry=0x0000200000605000", "entry=0x0000200000605004", "incomplete_log"),
+            ("entry=0x0000200000605000", "entry=0x0000080000605000", "incomplete_log"),
+            ("push_bytes=32", "push_bytes=8", "incomplete_log"),
+            ("phase=control_fenced get=1", "phase=control_fenced get=0", "incomplete_log"),
+            ("get=1 put=1 fence=", "get=1 put=0 fence=", "incomplete_log"),
+            ("fence=0xc7c00001", "fence=0xc7970001", "incomplete_log"),
+            ("guard=0x513ba710", "guard=0x513ba711", "incomplete_log"),
+            ("chram=0x00000002 quiet_ms=250", "chram=0x00000006 quiet_ms=250", "inconsistent_receipt"),
+            ("chram=0x00000002 quiet_ms=250", "chram=0x00000002 quiet_ms=249", "incomplete_log"),
+            ("submission=control_fenced", "submission=control_published", "incomplete_log"),
+        ):
+            with self.subTest(old=old, new=new):
+                self.assertIn(old, log)
+                self.stop(reason, log.replace(old, new), 191)
+        attempt, published, fenced, terminal = [line for line in log.splitlines() if line.startswith(receipt.CONTROL)]
+        self.stop("inconsistent_receipt", log.replace(f"{published}\n{fenced}", f"{fenced}\n{published}"), 191)
+        self.stop("incomplete_log", log.removesuffix(terminal + "\n"), 191)
+        self.stop("inconsistent_receipt", log + terminal, 191)
+        self.stop("incomplete_log", log + receipt.CONTROL.rstrip(), 191)
+        self.stop("inconsistent_receipt", log + receipt.C797 + "phase=c797_attempt client=0xc1d00003", 191)
+        self.stop("inconsistent_receipt", log + receipt.TOKEN + "complete rm_token=0x00000020 "
+                  "pf_candidate=0x00000020 quiet_ms=250 backing=retained submission=none", 191)
+        self.stop("inconsistent_receipt", serial(190) + attempt, 190)
+
+    def test_v191_preserves_uncertain_and_published_failure_custody(self):
+        log = serial(191)
+        attempt, published, _, _ = [line for line in log.splitlines() if line.startswith(receipt.CONTROL)]
+        after_attempt = log.split(attempt)[0] + attempt + "\n"
+        after_publication = after_attempt + published + "\n"
+        for prefix, tail, reason, submission in (
+            (after_attempt, receipt.CONTROL + 'stopped phase=pre_control_events reason=Gsp("RM fault or event backlog during GPU diagnostic") backing=retained submission=none',
+             "control_fault", "none"),
+            (after_attempt, receipt.CONTROL + 'phase=control_error reason=Gsp("GA104 became unreachable during copy publication")\n' +
+             receipt.CONTROL + "stopped phase=publication backing=retained submission=uncertain",
+             "control_fault", "uncertain"),
+            (after_publication, receipt.CONTROL + 'phase=control_error reason=Gsp("unexpected GR control fence contents")\n' +
+             receipt.CONTROL + "stopped phase=control_fence backing=retained submission=control_published",
+             "control_fault", "control_published"),
+            (after_publication, receipt.CONTROL + 'phase=control_error reason=Gsp("fresh C7C0 control completion timeout")\n' +
+             receipt.CONTROL + "stopped phase=control_wait backing=retained submission=control_published",
+             "control_timeout", "control_published"),
+            (after_publication, receipt.CHILD + 'stopped waiting_for_rm reason=Gsp("Intel VT-d drained fault classification unavailable") pool=retained',
+             "vtd_fault", "control_published"),
+            (after_publication, receipt.CHILD + "vtd_changed did=7->7 drained=0->1 zero=0->1",
+             "vtd_fault", "control_published"),
+            (after_publication, "[nvidia.gsp.failed] reason=Timeout", "gsp_failure", "control_published"),
+        ):
+            with self.subTest(reason=reason, tail=tail):
+                with self.assertRaises(receipt.Stop) as outcome:
+                    receipt.Receipt(prefix + tail).verify(191)
+                error = outcome.exception
+                self.assertEqual(error.reason, reason)
+                self.assertEqual(error.evidence_key, "control")
+                self.assertEqual(error.evidence["submission"], submission)
+                if "retained" in tail:
+                    self.assertEqual(error.evidence["backing"], "retained")
+        wrong_stop = receipt.CONTROL + 'phase=control_error reason=Gsp("fault")\n' + receipt.CONTROL + (
+            "stopped phase=publication backing=retained submission=uncertain")
+        self.stop("incomplete_log", after_publication + wrong_stop, 191)
+
     def test_v190_exact_allocation_receipt_and_uncertainty(self):
         child = receipt.Receipt(serial(190)).verify(190)["child"]
         self.assertEqual(child["c797_rpc"], "allocated")
@@ -980,6 +1065,19 @@ class ReceiptTests(unittest.TestCase):
             self.assertTrue(cli(*receipt.IMAGES)[1]["complete_userd_chain"])
             self.assertTrue(cli(*receipt.IMAGES)[1]["complete_token_chain"])
             self.assertTrue(cli(*receipt.IMAGES)[1]["complete_graphics_c797_chain"])
+            status, compute = cli(*receipt.COMPUTE_CHAIN)
+            self.assertEqual(status, 0)
+            self.assertTrue(compute["complete_chain"])
+            self.assertTrue(compute["complete_compute_control_chain"])
+            self.assertFalse(compute["complete_graphics_c797_chain"])
+            status, missing_control = cli(*receipt.TOKEN_CHAIN[:-1], 191)
+            self.assertEqual(status, 1)
+            self.assertEqual(missing_control["stages"][-1]["reason"], "prerequisite_missing_or_stopped")
+            paths[190][1].write_text("incomplete")
+            status, graphics_stop = cli(*receipt.IMAGES)
+            self.assertEqual(status, 1)
+            self.assertTrue(graphics_stop["complete_compute_control_chain"])
+            paths[190][1].write_text(serial(190))
             status, graphics = cli(*receipt.GRAPHICS_CHAIN)
             self.assertEqual(status, 0)
             self.assertTrue(graphics["complete_chain"])
