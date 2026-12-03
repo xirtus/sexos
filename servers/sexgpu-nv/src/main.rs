@@ -666,7 +666,11 @@ pub extern "C" fn _start() -> ! {
                                                                         let _ = sex_pdx::sys_wait_self_ticks(64);
                                                                     }
                                                                     if sex_pdx::get_ticks().saturating_sub(started) >= 100 {
-                                                                        log!("[nvidia.copy.kernel_flr] pci_after={:?} pool=retained reset_verified=0", n::flr_pci_after(n::SLOT));
+                                                                        let pci_after = n::flr_pci_after(n::SLOT);
+                                                                        log!("[nvidia.copy.kernel_flr] pci_after={:?} pool=retained reset_verified=0", pci_after);
+                                                                        if pci_after.is_ok() {
+                                                                            log!("[nvidia.copy.kernel_flr] restore={:?} pool=retained reset_verified=0", n::flr_restore_bars(n::SLOT));
+                                                                        }
                                                                     } else {
                                                                         log!("[nvidia.copy.kernel_flr] wait_timeout pool=retained reset_verified=0");
                                                                     }
