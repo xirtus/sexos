@@ -24,6 +24,25 @@ python3 docs/handoff/data/x17_r535_ventoy_v8/compare_sexos_log.py \
   > /tmp/x17-v160-v6-promotion-comparison.json
 ```
 
+## Offline v175 reserved-PDE comparison
+
+Use an explicit zero-based VAS pair from `extract_vas.py` on the same
+lossless snapshot.
+
+```sh
+python3 docs/handoff/data/x17_r535_ventoy_v8/compare_reserved_pdes.py \
+  /path/to/sexos-v175.log /path/to/linux-boot.bin --pair-index 0
+```
+
+The comparator requires the two complete 208-byte SexOS control frames and
+a successful Linux exchange. It reports exact parameter-byte offsets and
+a normalized comparison for both request and reply. The normalized layout
+retains the selector form, range size and alignment, level count, level
+sizes, apertures, shifts and padding. Handles, absolute VAs and level
+physical addresses are reported separately. A comparison exits successfully
+even when bytes differ. Invalid or incomplete evidence exits with status 2.
+Golden ownership still requires the separate allocation correlation below.
+
 ## Why a new boot hook is scoped
 
 v7r3 arms its 64 KiB GSP RPC recorder **after** the v5 startup export, when the test application starts. Nouveau's golden GR context may be promoted during driver initialization, before that arm. Re-running unchanged v7r3 could repeat only the already captured child exchanges. `patch_gsp_promotion.py` adds an unarmed filter for GSP RM control function 76, commands `0x2080012b` and `0x90f10106`, all function 10 FREE requests and replies, and class-filtered function 103 allocations (`0x0`, `0x80`, `0x2080`, `0x90f1`, `0xc56f`) to the pinned v5+v6 Nouveau GSP capture implementation. It retains its 8 KiB per-record and 64 KiB total bounds, records requests and replies before any worker reset, and changes no RPC contents. `patch_v5_decoder.py` extends the startup decoder's function allowlist. `auto-v8-promotion.sh` preserves the v7r3 Ventoy identity/export/manifest loop, runs only a baseline and a push-dump/GPFIFO no-copy phase, and extracts both control types. It reports `CAPTURE_INCOMPLETE` if either pair is missing or lossy. Even with both pairs present it reports `golden_vas_correlation_pending_review` until a human links the exact golden VAS object tree to its promotion; an unrelated successful startup VAS control is insufficient. The original binary remains in each exported manifest.
