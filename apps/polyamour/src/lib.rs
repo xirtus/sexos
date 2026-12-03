@@ -25,6 +25,7 @@ pub mod editors;
 pub mod filebrowser;
 pub mod history_checkpoint;
 pub mod input;
+pub mod modifiers;
 pub mod nodetree;
 pub mod omatools;
 pub mod persist;

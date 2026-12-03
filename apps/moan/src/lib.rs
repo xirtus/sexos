@@ -7,6 +7,7 @@ pub mod audio_graph;
 pub mod europarack_ui;
 pub mod lv2_catalog;
 pub mod meter_history;
+pub mod midi_ops;
 pub mod muse_ui;
 pub mod piano;
 pub mod plugin_pixels;
