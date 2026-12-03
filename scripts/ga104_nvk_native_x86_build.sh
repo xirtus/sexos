@@ -174,7 +174,7 @@ if timeout --signal=TERM --kill-after=5s 30s sudo chroot "$root" /bin/sh -ec '
     cd /audit/mesa-25.0.3
     cc -std=gnu11 -O2 -Wall -Wextra \
         -DUTIL_ARCH_LITTLE_ENDIAN=1 -DUTIL_ARCH_BIG_ENDIAN=0 \
-        -Iinclude -Isrc -Isrc/compiler -Isrc/compiler/nir -Isrc/nouveau/compiler \
+        -Iinclude -Isrc -Isrc/c11 -Isrc/compiler -Isrc/compiler/nir -Isrc/nouveau/compiler \
         -Isrc/nouveau/headers -Ibuild/src -Ibuild/src/compiler \
         -Ibuild/src/compiler/nir -Ibuild/src/nouveau/compiler \
         /audit/qmd-oracle.c -ldl -o /audit/qmd-oracle
