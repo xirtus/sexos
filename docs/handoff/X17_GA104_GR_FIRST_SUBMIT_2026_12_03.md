@@ -2,6 +2,8 @@
 
 This branch adds `graphics_probe::GraphicsFencePacket`, a host-tested, `no_std` R535 AMPERE_B (`0xc797`) packet builder. It emits a class bind on subchannel 0, one 3D no-op, and a one-word semaphore release. It validates the R535 device class list and disjoint mapped push/fence VA ranges, and returns the exact 8-byte GPFIFO entry. It does not allocate a channel, submit to hardware, draw a triangle, or implement Vulkan.
 
+The default-off `diagnostic-gr-preflight` server feature boots a fresh GA104/R535 GPU session, verifies the PCI lease and GSP identity, checks the `0xc56f` and `0xc797` class list, and queries GR0 from the live R535 FIFO device table. It validates and logs that runlist's channel RAM and PBDMA geometry. It then parks without allocating a channel or touching GPFIFO, USERD, or a doorbell. The route is a capability receipt, not a submission receipt. This is the safe first x17 diagnostic build once the current crash-recovery work is settled; no x17 run has occurred on this branch.
+
 The x17 [v7r3 Linux/NVK capture](data/x17_r535_ventoy_v7/HARDWARE_RESULT_A8966226_2026_12_03.md) proves the CPU-side GPFIFO encoding on this machine: the same push VA has 36-byte control and 116-byte copy entries, encoded as byte length shifted by 8 in dword 1. The copy producer dump has two `NVC1B5_LAUNCH_DMA` decodes, while R535 allocates the Ampere copy object `0xc7b5`; the decoder name is not its allocated class. The capture has no 3D draw stream or proof that physical GR ran. Runlist and CHID values are allocation-dependent, so the Linux values 0/24 are not SexOS requirements.
 
 ## First SexOS hardware gate
