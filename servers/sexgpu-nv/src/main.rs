@@ -736,6 +736,21 @@ pub extern "C" fn _start() -> ! {
                                                                                         let ready = rm_bringup(&mut bar0, &mut Tsc, &mut mem, &fresh, chip, framebuffer_disjoint.ok());
                                                                                         log!("[nvidia.fresh_epoch] gsp_ready=1 rm_ready={} chipset={:#x} epoch=2 pool=retained",
                                                                                             ready.is_some() as u8, fresh.chipset);
+                                                                                        #[cfg(feature = "diagnostic-copy-second-epoch")]
+                                                                                        {
+                                                                                            let Some((mut fresh_session, fresh_info)) = ready else { park(); };
+                                                                                            let tail = match copy.into_unused_tail_after_reset() {
+                                                                                                Ok(t) => t,
+                                                                                                Err(e) => { log!("[nvidia.fresh_epoch.copy] stopped reason={:?}", e); park() }
+                                                                                            };
+                                                                                            let mut fresh_copy = sysmem_copy::Sweep::new(tail);
+                                                                                            match sysmem_copy::run_second_epoch(&mut fresh_copy,
+                                                                                                &mut fresh_session, &mut bar0, &fresh, chip, &fresh_info,
+                                                                                                id.vendor, id.product, bars, framebuffer_disjoint.ok()) {
+                                                                                                Ok(()) => log!("[nvidia.fresh_epoch.copy] complete epoch=2 passes=2 seeds=[0x39,0xe2] pool=retained"),
+                                                                                                Err(e) => log!("[nvidia.fresh_epoch.copy] stopped epoch=2 reason={:?} pool=retained", e),
+                                                                                            }
+                                                                                        }
                                                                                         park();
                                                                                     }
                                                                                 }

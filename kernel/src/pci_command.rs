@@ -491,6 +491,17 @@ fn nvidia_fresh_epoch(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
         || dma.stuck_pages != 0 || dma.faults != 0 || dma.page_zero_reads != 0
         || dma.overflows != 0 || dma.pending_fault
     { return [w::IO, 0, 0, 0, 0]; }
+    let (vector, vectors) = match crate::device_irq::rearm_x17_gpu_msi_masked() {
+        Ok(v) => v,
+        Err(reason) => {
+            crate::serial_println!("[nvidia.kernel_fresh_epoch] stopped=msi_rearm reason={} pool_reusable=0", reason);
+            return [w::IO, 0, 0, 0, 0];
+        }
+    };
+    crate::serial_println!(
+        "[nvidia.kernel_fresh_epoch.msi] pd={} vector={} vectors={} masked=1 bus_master=0",
+        pd.id, vector, vectors,
+    );
     let mut attempt = NVIDIA_FLR_ATTEMPT.lock();
     let Some(ref mut a) = *attempt else { return [w::DENIED, 0, 0, 0, 0]; };
     if a.fresh_epoch_granted || !a.vtd_reattached { return [w::DENIED, 0, 0, 0, 0]; }

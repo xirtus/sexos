@@ -64,6 +64,8 @@ const EPOCH_PASSES: u16 = 4;
 
 #[cfg(feature = "diagnostic-vram-roundtrip")]
 const VRAM_SEEDS: [u8; 2] = [0xb7, 0x48];
+#[cfg(feature = "diagnostic-copy-second-epoch")]
+const SECOND_EPOCH_SEEDS: [u8; 2] = [0x39, 0xe2];
 #[cfg(feature = "diagnostic-ce2-irq-masked-arm")]
 const IRQ_PASS: u16 = 0;
 #[cfg(all(feature = "diagnostic-ce2-irq-source", not(feature = "diagnostic-ce2-irq-masked-arm")))]
@@ -113,6 +115,17 @@ impl<'dma> Sweep<'dma> {
 
     pub(super) fn can_run_batch(&self) -> bool {
         self.tail.is_some() && self.next + BATCH_PASSES <= EPOCH_PASSES
+    }
+
+    /// Consume the retired first-generation host owner after the kernel has
+    /// proven FLR, BAR0, VT-d detach/reattach and a new same-PD epoch token.
+    /// The unused DMA suffix is disjoint from every first-generation fence.
+    #[cfg(feature = "diagnostic-copy-second-epoch")]
+    pub(super) fn into_unused_tail_after_reset(mut self) -> Result<Dma<'dma>, Error> {
+        if self.next != 2 || self.retired[..2].iter().any(Option::is_none)
+            || self.registration.is_none()
+        { return Err(Error::Gsp("first copy epoch not fully retired")); }
+        self.tail.take().ok_or(Error::Gsp("missing unused DMA suffix after reset"))
     }
 
     /// One-shot cooperative VAS and class-0x82 RM teardown experiment after
@@ -327,7 +340,9 @@ impl<'dma> Sweep<'dma> {
                 return Err(Error::Gsp("masked CE2 arm requires exactly one fresh copy pass"));
             }
             #[cfg(feature = "diagnostic-ce2-irq-msi-repeat")]
-            if payloads != VRAM_SEEDS {
+            if payloads != VRAM_SEEDS
+                && !(cfg!(feature = "diagnostic-copy-second-epoch")
+                    && payloads == [0x39, 0xe2]) {
                 return Err(Error::Gsp("repeated CE2 MSI requires exactly two fresh copy passes"));
             }
             #[cfg(not(feature = "diagnostic-ce2-irq-masked-arm"))]
@@ -463,6 +478,30 @@ pub(super) fn run(
     match sweep.run_payloads(session, bar0, report, chip, info, vendor, product, bars, payloads, engine)? {
         BatchOutcome::Complete => Ok(()),
         BatchOutcome::UnsupportedEngine => Err(Error::Gsp("verified VRAM copy engine unavailable")),
+    }
+}
+
+/// Two fresh CE2 passes with data values distinct from the first generation.
+#[cfg(feature = "diagnostic-copy-second-epoch")]
+pub(super) fn run_second_epoch(
+    sweep: &mut Sweep<'_>, session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    report: &Report, chip: Chip, info: &StaticInfo,
+    vendor: u16, product: u16, bars: n::Bars, framebuffer_disjoint: Option<bool>,
+) -> Result<(), Error> {
+    sweep.framebuffer_disjoint = framebuffer_disjoint;
+    let start_bus = sweep.tail.as_ref().ok_or(Error::Gsp("missing second-epoch DMA suffix"))?.bus;
+    match sweep.run_payloads(session, bar0, report, chip, info, vendor, product, bars,
+        &SECOND_EPOCH_SEEDS, Some(2))? {
+        BatchOutcome::Complete => {
+            let end_bus = sweep.tail.as_ref().ok_or(Error::Gsp("missing post-copy DMA suffix"))?.bus;
+            if sweep.next != 2 || sweep.retired[..2].iter().any(Option::is_none)
+                || sweep.registration.is_none() || start_bus >= end_bus
+            { return Err(Error::Gsp("second-epoch ownership receipt incomplete")); }
+            log!("[nvidia.fresh_epoch.copy.receipt] passes=2 seeds=[0x39,0xe2] bytes=[64,3968] verified_fences=[1,2,3,4] msi_deliveries=2 retired_channels=2 dma_start={:#x} dma_end={:#x} disjoint_suffix=1",
+                start_bus, end_bus);
+            Ok(())
+        }
+        BatchOutcome::UnsupportedEngine => Err(Error::Gsp("second-epoch CE2 unavailable")),
     }
 }
 
