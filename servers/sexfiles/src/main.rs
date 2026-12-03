@@ -34,6 +34,10 @@ mod compress;
 #[allow(dead_code)]
 mod crypto_extent;
 #[allow(dead_code)]
+mod readahead;
+#[allow(dead_code)]
+mod extent_btree;
+#[allow(dead_code)]
 mod snapshot;
 #[allow(dead_code)]
 mod scrub;
