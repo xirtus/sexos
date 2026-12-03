@@ -136,15 +136,21 @@ default-off `diagnostic-compute-gr-fresh-token` feature. It repeats the
 fresh-child lifecycle through C7C0 allocation and its clean quiet period.
 It then checks RM/VT-d, confirms GET=PUT=0 and enabled, idle, fault-free
 CHRAM on the same retained VAS/channel/object/route, and attempts one
-`c36f0108` control. R535 may generate internal token state. The checkpoint
-never writes the GPFIFO ring, USERD PUT or the doorbell, and retains all
-backing through the final park.
+`c36f0108` control. R535 may generate internal token state. The driver
+submission path writes no GPFIFO ring, USERD PUT or doorbell and retains
+all backing through the final park. GSP CPU-sequencer events can independently
+write BAR0 during RM transport or event draining.
 
 Preserve the `[nvidia.compute.fresh_token]` owner and initial state records,
 the exact 28-byte prepared RM request, the returned RM body and separate
-`token_result`, and the immediate post-RPC CHRAM and USERD sample.
-Both direct serial and Spindle receive the same bounded rows. For each
-body, `token_body` gives the byte count, row count and completeness.
+`token_result`, and the USERD and CHRAM samples taken immediately after
+the RPC returns, before printing those records. Use direct serial or an
+explicitly filtered UI or full crash-log capture that includes
+`[nvidia.compute.*]`. Ordinary Spindle `hw` echo omits those tags,
+`hw TEXT` does not emit a serial echo, and `hw save` exports only the
+newest whole-log tail. Confirm the exported log contains the full
+attempt. For each body, `token_body` gives the byte count, row count
+and completeness.
 Reconstruct `token_body_row` records in contiguous offset order and verify
 the SHA-256 in `token_body_sha`. The digest also distinguishes a complete
 empty RM body from a missing one. The transport validates its
@@ -154,9 +160,12 @@ larger than the bounded 28-byte capture. A prepared request marker alone
 does not prove enqueue. A correlated status-zero reply provides the raw
 token, and the separately logged PF candidate uses the reserved runlist
 and CHID. The runlist bound follows PF doorbell bits 22:16. Zero is
-preserved as zero. A conflicting nonzero token emits `phase=token_conflict`
-after the successful RPC result and parks the epoch. Changed queue state,
-malformed reply, timeout and faults also park the epoch.
+preserved as zero. After a correlated success, a conflicting nonzero
+token emits `phase=token_conflict` with both numeric values and still
+collects the bounded post-RPC RM/VT-d quiet window. A clean window ends
+at `phase=token_conflict_park`. A fault or uncertain transport parks on
+the applicable error path, with no additional draining after an
+uncertain RPC return. Changed queue state also parks the epoch.
 [NVIDIA GA100 PF doorbell register](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/inc/swref/published/ampere/ga100/dev_ctrl.h#L24-L25)
 
 Require the same child identity, exact 28-byte correlated RM reply, token

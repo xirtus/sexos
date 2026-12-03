@@ -575,30 +575,42 @@ fn probe_compute_child(
                             let result = session.channel_work_submit_token_observed(
                                 bar0, &mut clock, &mut trace
                             );
+                            // Sample immediately after the RPC, before serial
+                            // output delays either read. Preserve the trace even
+                            // if the USERD observation itself fails.
+                            let userd_after = owner.observe_fresh_compute_userd(
+                                &reservation, &route, object
+                            );
+                            let chram_after = bar0.read(chram);
                             log!("{} phase=token_reply layer=rm_body", TOKEN);
                             super::token_serial::body(
                                 TOKEN, "reply", trace.reply_len(), trace.reply(),
                                 sex_pdx::write_serial_record
                             );
                             log!("{} phase=token_result result={:x?}", TOKEN, result);
-                            let (get_after, put_after) = owner.observe_fresh_compute_userd(
-                                &reservation, &route, object
-                            ).unwrap_or_else(|error| stop(TOKEN, "after_userd", error));
-                            let chram_after = bar0.read(chram);
+                            let (get_after, put_after) = userd_after
+                                .unwrap_or_else(|error| stop(TOKEN, "after_userd", error));
                             log!(
                                 "{} phase=after chram={:#010x} gp_get={} gp_put={}",
                                 TOKEN, chram_after, get_after, put_after
                             );
                             let token = result.unwrap_or_else(|error| stop(TOKEN, "token_rpc", error));
-                            if token != 0 && token != pf_candidate {
+                            let conflict = token != 0 && token != pf_candidate;
+                            if conflict {
                                 log!(
-                                    "{} phase=token_conflict rm_token={:#010x} pf_candidate={:#010x} backing=retained submission=none",
+                                    "{} phase=token_conflict rm_token={:#010x} pf_candidate={:#010x}",
                                     TOKEN, token, pf_candidate
                                 );
-                                park();
                             }
                             wait_child_quiet(session, bar0, &mut clock)
                                 .unwrap_or_else(|error| stop(TOKEN, "post_token_quiet", error));
+                            if conflict {
+                                log!(
+                                    "{} phase=token_conflict_park quiet_ms={} backing=retained submission=none",
+                                    TOKEN, vtd_guard::QUIET_MS
+                                );
+                                park();
+                            }
                             if (get_after, put_after) != (0, 0)
                                 || !sex_gpu_nv::fifo::gr_channel_ready(chram_after)
                                     .unwrap_or_else(|error| stop(TOKEN, "after_chram", error))
