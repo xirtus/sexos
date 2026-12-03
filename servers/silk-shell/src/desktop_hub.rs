@@ -54,6 +54,8 @@ pub mod command_palette;
 pub mod quick_settings;
 #[path = "shell_router.rs"]
 pub mod shell_router;
+#[path = "semantic_spotlight.rs"]
+pub mod semantic_spotlight;
 
 #[cfg(not(test))]
 use crate::{
@@ -81,6 +83,10 @@ pub use quick_settings::{
     StatusPillSummary,
 };
 pub use scratchpad::{ScratchpadAction, ScratchpadManager};
+pub use semantic_spotlight::{
+    NlIntent, ParsedIntent, SemanticSpotlight, SpotlightExecution, SpotlightHit, SpotlightSource,
+    parse_nl_intent, trigram_cosine_permille,
+};
 pub use shell_router::{
     CollarConsentState, CollarDecision, CollarDeferReason, CollarPromptEntry, MonitorProfile,
     ShellEffect, ShellEvent, ShellEventRouter, SystemIpcCommand,
@@ -239,6 +245,7 @@ pub struct DesktopHub {
     pub monitor_workspaces: MonitorWorkspaceManager,
     pub command_palette: CommandPalette,
     pub quick_settings: QuickSettingsCenter,
+    pub spotlight: SemanticSpotlight,
     clipboard_overlay_open: bool,
     work_area: scratchpad::Rect,
     screen_rect: session_restore::Rect,
@@ -270,6 +277,7 @@ impl DesktopHub {
             monitor_workspaces,
             command_palette: CommandPalette::new(),
             quick_settings: QuickSettingsCenter::new(),
+            spotlight: SemanticSpotlight::new(),
             clipboard_overlay_open: false,
             work_area: scratchpad::Rect::new(0, 0, w, h),
             screen_rect: session_restore::Rect::new(0, 0, w, h),
@@ -504,6 +512,76 @@ impl DesktopHub {
                 self.dispatch_desktop_chord(DesktopChord::SuperD, now_ms)
             }
             _ => HubAction::None,
+        }
+    }
+
+    /// Synchronize live desktop windows/workspaces into `command_palette` and run a
+    /// blended lexical + semantic + natural-language Spotlight search.
+    pub fn spotlight_search(&mut self, query: &str, now_ms: u64) -> Vec<SpotlightHit> {
+        self.sync_command_palette();
+        self.spotlight.search(&self.command_palette, query, now_ms)
+    }
+
+    /// Execute a parsed natural-language `NlIntent` against `DesktopHub`, enforcing
+    /// lock-screen fencing and Collar-safe confirmation gating for destructive/system intents.
+    pub fn execute_spotlight_intent(
+        &mut self,
+        intent: &NlIntent,
+        collar_confirmed: bool,
+        now_ms: u64,
+    ) -> SpotlightExecution {
+        if self.lock.is_locked() {
+            return SpotlightExecution::BlockedLocked;
+        }
+
+        if intent.requires_collar_confirmation() {
+            let verb = intent.collar_verb().unwrap_or("graft");
+            if !collar_confirmed {
+                return SpotlightExecution::ConfirmationRequired {
+                    verb,
+                    intent: intent.clone(),
+                };
+            }
+            return SpotlightExecution::SystemActionConfirmed {
+                verb,
+                intent: intent.clone(),
+            };
+        }
+
+        match intent {
+            NlIntent::MuteMic => {
+                if !self.quick_settings.is_mic_muted() {
+                    self.quick_settings.toggle_mic_mute();
+                }
+                SpotlightExecution::Applied(HubAction::None)
+            }
+            NlIntent::SetVolume(vol) => {
+                self.quick_settings.set_slider(QuickSlider::Volume, *vol);
+                SpotlightExecution::Applied(HubAction::None)
+            }
+            NlIntent::ToggleDnd => {
+                let act = self.dispatch_desktop_chord(DesktopChord::SuperD, now_ms);
+                SpotlightExecution::Applied(act)
+            }
+            NlIntent::ToggleNightShift => {
+                self.quick_settings.toggle_tile(QuickTile::NightShift);
+                SpotlightExecution::Applied(HubAction::None)
+            }
+            NlIntent::SwitchPowerProfile(profile) => {
+                self.quick_settings.set_power_profile(*profile);
+                SpotlightExecution::Applied(HubAction::None)
+            }
+            NlIntent::LockScreen => {
+                let act = self.dispatch_desktop_chord(DesktopChord::SuperL, now_ms);
+                SpotlightExecution::Applied(act)
+            }
+            NlIntent::FindFiles(query) => {
+                SpotlightExecution::FileSearchDispatched(query.clone())
+            }
+            NlIntent::GraftPackage(_)
+            | NlIntent::PrunePackage(_)
+            | NlIntent::HotswapSystem
+            | NlIntent::RebootSystem => unreachable!(),
         }
     }
 
