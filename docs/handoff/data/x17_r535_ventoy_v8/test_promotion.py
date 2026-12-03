@@ -35,6 +35,7 @@ class PromotionTest(unittest.TestCase):
         for pair in result['pairs']:
             self.assertEqual(pair['reply']['control_status'], 0)
             self.assertEqual(pair['request']['entry_count'], 8)
+            self.assertEqual(pair['request']['params_hex'], pair['reply']['params_hex'])
             self.assertEqual([e['id'] for e in pair['request']['entries']],
                              [0, 4, 2, 3, 5, 6, 9, 10])
             self.assertEqual(len(pair['request']['params_hex']), 1120)
@@ -45,6 +46,14 @@ class PromotionTest(unittest.TestCase):
             extract.decode(raw, require_golden=True)
         struct.pack_into('<I', raw, 16, 1)  # dropped counter
         with self.assertRaisesRegex(ValueError, 'lossy'):
+            extract.decode(raw)
+
+    def test_successful_reply_must_echo_exact_promotion_parameters(self):
+        raw = bytearray(RAW.read_bytes())
+        reply_param = (7652 + extract.RECORD.size + extract.RPC.size +
+                       extract.CONTROL.size)
+        raw[reply_param + 48] ^= 1  # first entry physical address
+        with self.assertRaisesRegex(ValueError, 'changed request'):
             extract.decode(raw)
 
     def test_failed_nine_entry_reply_is_not_a_golden_success(self):

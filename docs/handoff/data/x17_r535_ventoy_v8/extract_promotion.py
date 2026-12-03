@@ -81,6 +81,13 @@ def decode(raw: bytes, require_golden: bool = False) -> dict:
             if len(matches) != 1:
                 raise ValueError(f'unpaired or ambiguous PROMOTE_CTX reply at {start}')
             request = pending.pop(matches[0])
+            if record['monotonic_ns'] < request['monotonic_ns']:
+                raise ValueError(f'PROMOTE_CTX reply precedes request at {start}')
+            if status == 0 and outer_status == 0 and private == 0 and (
+                record['entry_count'] != request['entry_count'] or
+                record['params_hex'] != request['params_hex']
+            ):
+                raise ValueError(f'successful PROMOTE_CTX reply changed request at {start}')
             pairs.append({'kind': 'golden' if request['entry_count'] == 9 else 'other',
                           'request': request, 'reply': record})
     if pending:
