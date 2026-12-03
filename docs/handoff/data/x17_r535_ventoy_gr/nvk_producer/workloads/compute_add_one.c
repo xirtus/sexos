@@ -106,6 +106,7 @@ int main(int argc, char **argv) {
     const char *output_dir = getenv("X17_ORACLE_OUTPUT");
     size_t shader_size;
     void *shader_bytes = read_spirv(argv[1], &shader_size);
+    write_file(output_dir, "shader_used.spv", shader_bytes, shader_size);
     uint8_t initial[PAGE_BYTES], expected[PAGE_BYTES];
     for (size_t i = 0; i < PAGE_BYTES; ++i) initial[i] = (uint8_t)(0x5a ^ (i * 131u));
     uint32_t input = INPUT_VALUE, sentinel = OUTPUT_SENTINEL;

@@ -123,6 +123,51 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual((output / "workload.exit").read_text().strip(), "0")
         self.assertEqual((self.root / "nouveau_r535_exec_arm_v1").read_text().strip(), "0")
         self.assertEqual((self.root / "nouveau_r535_gpfifo_arm_v7").read_text().strip(), "0")
+        wrapper = self.root / "fixture_with_readback.py"
+        wrapper.write_text("""import os, pathlib, subprocess, sys
+out = pathlib.Path(os.environ['X17_ORACLE_OUTPUT'])
+out.joinpath('initial.bin').write_bytes(bytes(4096))
+out.joinpath('readback.bin').write_bytes(bytes(4096))
+out.joinpath('pixels.bin').write_bytes(bytes(63 if os.environ.get('BAD_PIXELS') else 64))
+vertex = pathlib.Path(os.environ['NVK_ORACLE_VERTEX_SHADER']).read_bytes()
+if os.environ.get('BAD_SHADER'):
+    vertex = vertex[:-1] + bytes([vertex[-1] ^ 1])
+out.joinpath('vertex_used.spv').write_bytes(vertex)
+out.joinpath('fragment_used.spv').write_bytes(pathlib.Path(os.environ['NVK_ORACLE_FRAGMENT_SHADER']).read_bytes())
+subprocess.run([sys.argv[1], 'ok'], check=True)
+""")
+        shader_dir = HERE / "workloads"
+        graphics = self.root / "phase_graphics"
+        graphics_env = dict(env,
+            NVK_ORACLE_WORKLOAD="graphics",
+            NVK_ORACLE_VERTEX_SHADER=str(shader_dir / "offscreen_triangle.vert.spv"),
+            NVK_ORACLE_FRAGMENT_SHADER=str(shader_dir / "offscreen_triangle.frag.spv"))
+        run = subprocess.run([str(runner), str(graphics), sys.executable,
+                              str(wrapper), str(self.binary)], env=graphics_env,
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("pixels.bin", (graphics / "workload.sha256").read_text())
+        self.assertIn("vertex.spv", (graphics / "shader.sha256").read_text())
+        self.assertIn("fragment.spv", (graphics / "shader.sha256").read_text())
+        self.assertIn("vertex_used.spv", (graphics / "used_shader.sha256").read_text())
+        short = self.root / "phase_short_pixels"
+        run = subprocess.run([str(runner), str(short), sys.executable,
+                              str(wrapper), str(self.binary)],
+                             env=dict(graphics_env, BAD_PIXELS="1"),
+                             capture_output=True, text=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("not 64 bytes", run.stderr)
+        self.assertTrue((short / "producer.bin").exists())
+        self.assertFalse((short / "producer-export").exists())
+        altered = self.root / "phase_altered_shader"
+        run = subprocess.run([str(runner), str(altered), sys.executable,
+                              str(wrapper), str(self.binary)],
+                             env=dict(graphics_env, BAD_SHADER="1"),
+                             capture_output=True, text=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("shader used differs", run.stderr)
+        self.assertTrue((altered / "producer.bin").exists())
+        self.assertFalse((altered / "producer-export").exists())
         failed = self.root / "phase_failed"
         run = subprocess.run([str(runner), str(failed), str(self.binary), "ioctl-fail"],
                              env=env, capture_output=True, text=True)

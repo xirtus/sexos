@@ -14,6 +14,19 @@ out=$1
 shift
 [ ! -e "$out" ] || { echo "output already exists: $out" >&2; exit 2; }
 case "$out" in /*) ;; *) echo 'output path must be absolute' >&2; exit 2;; esac
+case "${NVK_ORACLE_WORKLOAD:-generic}" in
+    compute)
+        [ -n "${NVK_ORACLE_SHADER_PATH:-}" ] || {
+            echo 'compute capture requires NVK_ORACLE_SHADER_PATH' >&2; exit 2;
+        } ;;
+    graphics)
+        [ -n "${NVK_ORACLE_VERTEX_SHADER:-}" ] &&
+            [ -n "${NVK_ORACLE_FRAGMENT_SHADER:-}" ] || {
+                echo 'graphics capture requires both shader paths' >&2; exit 2;
+            } ;;
+    generic) ;;
+    *) echo 'NVK_ORACLE_WORKLOAD must be compute, graphics or generic' >&2; exit 2;;
+esac
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 debugfs=${NVK_ORACLE_DEBUGFS:-/sys/kernel/debug}
@@ -40,12 +53,29 @@ trap 'exit 143' TERM
 
 uname -a > "$out/uname.txt"
 printf '%s\n' "$@" > "$out/command.argv"
+if [ -f "$1" ]; then
+    sha256sum "$1" > "$out/workload_binary.sha256"
+fi
 if [ -n "${NVK_ORACLE_ICD_PATH:-}" ]; then
     sha256sum "$NVK_ORACLE_ICD_PATH" > "$out/icd.sha256"
+fi
+if [ -n "${NVK_ORACLE_MANIFEST_PATH:-}" ]; then
+    cp "$NVK_ORACLE_MANIFEST_PATH" "$out/icd_manifest.json"
+    (cd "$out" && sha256sum icd_manifest.json > icd_manifest.sha256)
 fi
 if [ -n "${NVK_ORACLE_SHADER_PATH:-}" ]; then
     cp "$NVK_ORACLE_SHADER_PATH" "$out/shader.spv"
     (cd "$out" && sha256sum shader.spv > shader.sha256)
+fi
+if [ -n "${NVK_ORACLE_VERTEX_SHADER:-}${NVK_ORACLE_FRAGMENT_SHADER:-}" ]; then
+    [ -n "${NVK_ORACLE_VERTEX_SHADER:-}" ] &&
+        [ -n "${NVK_ORACLE_FRAGMENT_SHADER:-}" ] || {
+            echo 'both graphics shader paths are required' >&2
+            exit 2
+        }
+    cp "$NVK_ORACLE_VERTEX_SHADER" "$out/vertex.spv"
+    cp "$NVK_ORACLE_FRAGMENT_SHADER" "$out/fragment.spv"
+    (cd "$out" && sha256sum vertex.spv fragment.spv > shader.sha256)
 fi
 
 # Arm before process creation so channel setup and workload share one window.
@@ -74,7 +104,31 @@ if [ -e "$out/initial.bin" ] || [ -e "$out/readback.bin" ]; then
         echo "incomplete workload readback in $out" >&2
         exit 1
     }
-    (cd "$out" && sha256sum initial.bin readback.bin > workload.sha256)
+    if [ -e "$out/pixels.bin" ]; then
+        [ "$(wc -c < "$out/pixels.bin")" -eq 64 ] || {
+            echo "graphics pixel readback is not 64 bytes in $out" >&2
+            exit 1
+        }
+        (cd "$out" && sha256sum initial.bin readback.bin pixels.bin > workload.sha256)
+    else
+        (cd "$out" && sha256sum initial.bin readback.bin > workload.sha256)
+    fi
+fi
+if [ -e "$out/shader.spv" ]; then
+    [ -s "$out/shader_used.spv" ] && cmp -s "$out/shader.spv" "$out/shader_used.spv" || {
+        echo "compute shader used differs from pinned input in $out" >&2
+        exit 1
+    }
+    (cd "$out" && sha256sum shader_used.spv > used_shader.sha256)
+fi
+if [ -e "$out/vertex.spv" ] || [ -e "$out/fragment.spv" ]; then
+    [ -s "$out/vertex_used.spv" ] && [ -s "$out/fragment_used.spv" ] &&
+        cmp -s "$out/vertex.spv" "$out/vertex_used.spv" &&
+        cmp -s "$out/fragment.spv" "$out/fragment_used.spv" || {
+        echo "graphics shader used differs from pinned inputs in $out" >&2
+        exit 1
+    }
+    (cd "$out" && sha256sum vertex_used.spv fragment_used.spv > used_shader.sha256)
 fi
 python3 "$script_dir/../extract_exec.py" "$out/exec.bin" \
     --ring "$out/ring.bin" > "$out/kernel-exec.json"
