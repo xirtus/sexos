@@ -67,3 +67,14 @@ and disarm with PUT=64. It does not submit owner, route, SOR, window-channel,
 or scanout methods. It retains the owner, instance, sync, and coherent pages
 on timeout. This isolates the core initialization that Nouveau performs
 before its first notified UPDATE from the later HDMI ownership sequence.
+
+The v221 GET=52 snapshot showed FE `0xa20c0005`: stage 1 was
+`CTX_DMA_LOOKUP` and channel state was `BUSY` even though GET had drained.
+The opt-in `diagnostic-hdmi-notifier-core-idle` trial waits up to two seconds
+for stage 1/2 idle, channel state idle, and no method FIFO/read/notifier
+pending bits after GET=52. It records a second FE/exception/GET/notifier
+snapshot and sends PUT=64 only if that gate passes. A timeout retains the
+backing and leaves the UPDATE unsubmitted. The GA102 FE specification also
+defines `WAIT_FOR_UPD` as a stage-1 state; if that is the stable post-init
+state, an idle timeout establishes that this gate was too strict, not that
+the channel failed. See [NVIDIA GA102 FE channel status](https://github.com/NVIDIA/open-gpu-doc/blob/master/manuals/ampere/ga102/dev_display_withoffset.ref.txt#L421-L470).

@@ -112,6 +112,7 @@ pub struct DisplayChannels {
     owner_kick: Option<[u32; 4]>,
     isolated_arm: Option<CoreArmReadback>,
     isolated_init: Option<CoreInitReadback>,
+    isolated_init_idle: Option<CoreInitReadback>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +172,7 @@ impl DisplayChannels {
             owner_kick: None,
             isolated_arm: None,
             isolated_init: None,
+            isolated_init_idle: None,
         })
     }
 
@@ -185,6 +187,8 @@ impl DisplayChannels {
     pub fn isolated_arm(&self) -> Option<CoreArmReadback> { self.isolated_arm }
 
     pub fn isolated_init(&self) -> Option<CoreInitReadback> { self.isolated_init }
+
+    pub fn isolated_init_idle(&self) -> Option<CoreInitReadback> { self.isolated_init_idle }
 
     /// # Safety
     /// The caller owns the exclusive GA104 display epoch, the three fixed
@@ -341,7 +345,7 @@ impl DisplayChannels {
     /// sync context and DMA pages pinned through completion or reset.
     pub unsafe fn probe_core_init_notifier(
         &mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
-        sync: &crate::display_notifier::SyncPage, handle: u32,
+        sync: &crate::display_notifier::SyncPage, handle: u32, wait_idle: bool,
     ) -> Result<(), Error> {
         use crate::display_notifier::{self as notifier, Record};
         if self.stage != ChannelStage::Open {
@@ -376,6 +380,28 @@ impl DisplayChannels {
             notifier: unsafe { sync.core_words(m) }?,
         });
         drained?;
+        if wait_idle {
+            // GET only proves the FE fetched the methods. On GA102 the FE
+            // stage and channel-state fields distinguish an in-flight
+            // context lookup from completed core initialization.
+            let mut idle = false;
+            for _ in 0..20_000 {
+                let fe = m.read(0x610630);
+                if fe & 0xff == 0 && (fe >> 16) & 0x1f == 0xb
+                    && fe & (0x7 << 25) == 0 {
+                    idle = true;
+                    break;
+                }
+                c.delay_us(100);
+            }
+            self.isolated_init_idle = Some(CoreInitReadback {
+                get: m.read(CORE_USER + 4),
+                fe: m.read(0x610630),
+                exception: [m.read(0x611020), m.read(0x611024), m.read(0x611028)],
+                notifier: unsafe { sync.core_words(m) }?,
+            });
+            if !idle { return Err(Error::Gsp("display core init FE idle timeout")); }
+        }
         advance(m, CORE_USER, 52, 64)?;
         unsafe { wait_commit(m, c, sync, None) }?;
         wait_get(m, c, CORE_USER, 64)?;

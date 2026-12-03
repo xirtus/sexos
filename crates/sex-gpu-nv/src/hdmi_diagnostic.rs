@@ -296,13 +296,13 @@ impl PreparedHdmi {
     /// GPU teardown or reset, including after any timeout.
     pub unsafe fn probe_core_init_notifier(
         &mut self, owner: &DisplayVram, session: &mut Session<'_, '_>,
-        m: &mut impl Mmio, c: &mut impl Clock, info: &StaticInfo,
+        m: &mut impl Mmio, c: &mut impl Clock, info: &StaticInfo, wait_idle: bool,
     ) -> Result<(), Error> {
         let sync = owner.sync_page()
             .filter(|sync| sync.extent() == self.sync_extent)
             .ok_or(Error::Gsp("isolated notifier sync context does not match owner"))?;
         unsafe { self.channels.open_core_only(session, m, c, info) }?;
-        unsafe { self.channels.probe_core_init_notifier(m, c, sync, self.sync_handle) }
+        unsafe { self.channels.probe_core_init_notifier(m, c, sync, self.sync_handle, wait_idle) }
     }
 
     /// Open the reserved channel pair, configure the acquired HDMI route, and
