@@ -145,11 +145,45 @@ def uploaded_macro(macro, uploads, packets, ram, metadata):
             "sha256": sha256(data).hexdigest()}
 
 
+def validate_readback_mapping(records, copy, exec_batch):
+    dest = copy["destination_va"]
+    output = copy["destination_gem"]
+    batches, results, overlapping = {}, {}, []
+    exec_result = None
+    last_exec = 0
+    for row, _ in records:
+        kind = row["kind"]
+        if kind == "bind":
+            batches[row["seq"]] = row
+        elif kind == "bind_result":
+            results[row["batch"]] = row["seq"]
+        elif kind == "bind_op" and row["va"] < dest + PAGE_BYTES and dest < row["va"] + row["bytes"]:
+            overlapping.append(row)
+        elif kind == "exec" and row["channel"] == copy["channel"]:
+            last_exec = row["seq"]
+        elif kind == "exec_result" and row["batch"] == exec_batch:
+            exec_result = row["seq"]
+
+    initial, *later = overlapping
+    batch = batches[initial["batch"]]
+    if (initial["seq"] != output["bind_op_seq"] or initial["flags"]
+            or batch["flags"] or batch["waits"] or batch["signals"]
+            or results[initial["batch"]] >= copy["producer_push"]):
+        raise ValueError("readback VA lacks a sole unchanged synchronous producer VM_BIND")
+    for op in later:
+        batch = batches[op["batch"]]
+        if (len(later) != 1 or exec_result is None
+                or last_exec != exec_batch or batch["seq"] <= exec_result
+                or op["op"] != 1 or op["bo"] or op["bo_offset"] or op["flags"]
+                or batch["flags"] or batch["waits"] or batch["signals"]
+                or (op["va"], op["bytes"]) != (initial["va"], initial["bytes"])):
+            raise ValueError("readback VA lacks a sole unchanged synchronous producer VM_BIND")
+
+
 def verify_commands(records, joins, draw):
     joined = {row["producer_exec"]: row for row in joins}
     maps = producer.Mappings()
     requests = defaultdict(list)
-    bind_flags, bind_history = {}, []
     targets, macros, resources = {}, {}, {}
     classes = {}
     registers = defaultdict(dict)
@@ -162,15 +196,11 @@ def verify_commands(records, joins, draw):
 
     for row, raw in records:
         kind = row["kind"]
-        if kind == "bind":
-            bind_flags[row["seq"]] = row["flags"]
-        elif kind == "bind_op":
+        if kind == "bind_op":
             requests[row["batch"]].append(row)
         elif kind == "bind_result":
-            flags = bind_flags.pop(row["batch"])
             for op in requests.pop(row["batch"], []):
                 maps.change(op)
-                bind_history.append((op, flags))
         elif kind == "target":
             targets[row["va"]] = row
         elif kind == "mme" and row["class"] == C797:
@@ -287,20 +317,13 @@ def verify_commands(records, joins, draw):
                             raise ValueError("graphics copy source binding changed")
                         dest = address(regs, 0x0408, 0x1ffff)
                         output = maps.resolve(dest, PAGE_BYTES)
-                        def overlaps_readback(op):
-                            return op["va"] < dest + PAGE_BYTES and dest < op["va"] + op["bytes"]
-
-                        overlapping = [(op["seq"], flags) for op, flags in bind_history
-                                       if overlaps_readback(op)]
-                        pending_overlap = any(overlaps_readback(op)
-                                              for ops in requests.values() for op in ops)
-                        if pending_overlap or overlapping != [(output["bind_op_seq"], 0)]:
-                            raise ValueError("readback VA lacks a sole unchanged synchronous producer VM_BIND")
                         if output["handle"] == target["gem"]["handle"]:
                             raise ValueError("graphics copy destination aliases the target GEM")
-                        copies.append(dict(location, source_va=source, destination_va=dest,
-                                           destination_gem=output, preceding_wait=wait[channel],
-                                           observed_copy_class=copy_class))
+                        copy = dict(location, source_va=source, destination_va=dest,
+                                    destination_gem=output, preceding_wait=wait[channel],
+                                    observed_copy_class=copy_class)
+                        validate_readback_mapping(records, copy, row["batch"])
+                        copies.append(copy)
     if len(clears) != 1 or len(copies) != 1 or len(draws) != int(draw):
         raise ValueError("graphics phase lacks the expected clear, draw count or copy")
     return {"clear": clears[0], "draw": draws[0] if draw else None, "copy_candidate": copies[0]}

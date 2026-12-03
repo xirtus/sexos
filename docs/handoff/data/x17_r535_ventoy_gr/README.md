@@ -169,7 +169,11 @@ same buffer used for the copy and binds and maps its backing at offset
 zero. Its post-fence `readback-witness.bin` contains that address and
 the exact 4 KiB CPU snapshot. The verifier joins it to the copy
 destination and one unchanged synchronous producer VM_BIND for the
-full page. This identifies the GEM from producer-time records. It does
+full page. The only permitted overlapping change is the exact terminal
+UNMAP after the copy EXEC result. The pinned workload waits for its fence
+and reads the page before freeing the allocation. The producer trace
+does not independently timestamp that fence wait or CPU read. This
+identifies the GEM from producer-time records. It does
 not read the host mmap's native GEM handle or check kernel PTEs.
 The paired verifier rejects reuse of either raw kernel snapshot across the
 fresh arms. Establish capture provenance separately.

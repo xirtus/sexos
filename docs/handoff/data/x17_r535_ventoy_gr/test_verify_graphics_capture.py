@@ -39,9 +39,11 @@ def phase(directory, draw, **fault):
         producer.extend(payload)
         return seq
 
-    bind = record("bind", 7, 2, 0, 0, int(fault.get("async_host", False)))
+    bind = record("bind", 7, 2, fault.get("host_waits", 0), fault.get("host_signals", 0),
+                  int(fault.get("async_host", False)))
     record("bind_op", bind, 0, 0, 0, 21, TARGET, fault.get("target_bytes", 4096), 0)
-    record("bind_op", bind, 1, 0, 0, 22, HOST, 0x5000, fault.get("host_bo_offset", 0))
+    record("bind_op", bind, 1, 0, fault.get("host_map_flags", 0), 22, HOST, 0x5000,
+           fault.get("host_bo_offset", 0))
     record("bind_result", bind, 0)
     if fault.get("short_host_mapping"):
         bind = record("bind", 7, 2)
@@ -116,6 +118,15 @@ def phase(directory, draw, **fault):
     else:
         copy += packet(0x0300, [0x306], mode=4, subc=4)
 
+    def late_host_bind(action):
+        if action:
+            batch = record("bind", 7, 1)
+            if action == "unmap":
+                record("bind_op", batch, 0, 1, 0, 0, HOST, 0x5000, 0)
+            else:
+                record("bind_op", batch, 0, 0, 0, 43, HOST, 4096, 0)
+            record("bind_result", batch, 0)
+
     events, ring = [], []
     for index, payload in enumerate((upload, prepare, copy)):
         va = PUSH + index * 0x400
@@ -125,7 +136,11 @@ def phase(directory, draw, **fault):
             record("bind_op", pending, 0, 0, 0, 43, HOST, 4096, 0)
         batch = record("exec", 7, 24, 1)
         record("push", batch, 0, va, len(payload), 0, payload=payload)
+        if index == 2:
+            late_host_bind(fault.get("before_copy_result"))
         record("exec_result", batch, 0)
+        if index == 2:
+            late_host_bind(fault.get("after_copy_result"))
         if pending is not None:
             record("bind_result", pending, 0)
         if index == 0 and fault.get("late_mme"):
@@ -262,6 +277,12 @@ class GraphicsCaptureTest(unittest.TestCase):
             ({"partial_host_unbind": True}, "lacks a sole unchanged synchronous"),
             ({"async_host": True}, "lacks a sole unchanged synchronous"),
             ({"pending_host_rebind": True}, "lacks a sole unchanged synchronous"),
+            ({"before_copy_result": "replace"}, "lacks a sole unchanged synchronous"),
+            ({"after_copy_result": "replace"}, "lacks a sole unchanged synchronous"),
+            ({"before_copy_result": "unmap"}, "lacks a sole unchanged synchronous"),
+            ({"host_map_flags": 1 << 8}, "lacks a sole unchanged synchronous"),
+            ({"host_waits": 1}, "lacks a sole unchanged synchronous"),
+            ({"host_signals": 1}, "lacks a sole unchanged synchronous"),
             ({"witness_va": 0}, "invalid graphics readback address"),
             ({"witness_offset": 4096}, "invalid graphics readback address"),
             ({"witness_bytes": 64}, "invalid graphics readback address"),
@@ -273,6 +294,9 @@ class GraphicsCaptureTest(unittest.TestCase):
                 self.verify(**bad)
         with self.assertRaises(FileNotFoundError):
             self.verify(omit_witness=True)
+
+    def test_accepts_exact_terminal_readback_unmap(self):
+        self.verify(after_copy_result="unmap")
 
     def test_rejects_wrong_pixel_guard_and_compiled_input(self):
         for bad, reason in [
