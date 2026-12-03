@@ -1,5 +1,9 @@
 # x17 GA104 integration diagnostic images
 
+The current fresh compute images and physical prerequisite order are in the
+[fresh compute ladder](X17_GA104_FRESH_COMPUTE_LADDER_2026_12_03.md).
+The images below are historical.
+
 Three signed diagnostic bundles are staged under `/tmp/sexos-handoff-20261130`.
 The physical x17 remains in Void for the R535 oracle. All checks below ran
 locally. Physical GA104 evidence is pending for each candidate.

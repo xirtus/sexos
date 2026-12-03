@@ -1,7 +1,11 @@
 # x17 GA104 staged diagnostic images — 2026-12-03
 
+The current fresh compute images and physical prerequisite order are in the
+[fresh compute ladder](X17_GA104_FRESH_COMPUTE_LADDER_2026_12_03.md).
+The images below are historical.
+
 v166, v167 and v168 are retained for provenance. The rebuilt signed v169,
-v170 and v171 images are the current candidates; see
+v170 and v171 images superseded them; see
 [integration images](X17_GA104_INTEGRATION_IMAGES_2026_12_03.md).
 
 These signed images are staged locally and have **not** run on the x17. QEMU
