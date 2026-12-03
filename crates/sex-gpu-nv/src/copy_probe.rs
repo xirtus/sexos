@@ -573,9 +573,15 @@ impl<M: Mmio> Channel for Port<'_, '_, M> {
         let at = index as usize * 8;
         self.ring_page[at..at + 8].copy_from_slice(&entry.to_le_bytes());
     }
-    fn read_userd(&self, offset: usize) -> u32 {
+    fn read_userd(&mut self, offset: usize) -> Result<u32, sex_satin::ring::Error> {
         assert_eq!(offset, USERD_GP_GET);
-        0
+        match self.userd.get(self.io) {
+            Ok(get) => Ok(get),
+            Err(error) => {
+                self.error = Some(error);
+                Err(sex_satin::ring::Error::ReadFailed)
+            }
+        }
     }
     fn write_userd(&mut self, offset: usize, value: u32) {
         assert_eq!(offset, USERD_GP_PUT);

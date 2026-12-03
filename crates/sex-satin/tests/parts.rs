@@ -168,7 +168,7 @@ fn checked_copy_packet_submission() {
     impl Channel for Recorder {
         fn write_entry(&mut self, slot: u32, entry: u64) { self.0.push(Event::Entry(slot, entry)); }
         fn write_userd(&mut self, offset: usize, value: u32) { self.0.push(Event::Put(offset, value)); }
-        fn read_userd(&self, _: usize) -> u32 { 0 }
+        fn read_userd(&mut self, _: usize) -> Result<u32, ring::Error> { Ok(0) }
         fn barrier(&mut self) { self.0.push(Event::Barrier); }
         fn doorbell(&mut self, token: u32) { self.0.push(Event::Doorbell(token)); }
     }
@@ -186,4 +186,34 @@ fn checked_copy_packet_submission() {
     ring.submit_push(&mut ch, limit - 52, packet.len() as u32).unwrap();
     assert_eq!(ch.0, [Event::Entry(0, 0x0000_34ff_ffff_ffcc), Event::Barrier,
         Event::Put(ring::USERD_GP_PUT, 1), Event::Barrier, Event::Doorbell(0x77)]);
+}
+
+#[test]
+fn unreadable_or_invalid_gp_get_never_reuses_a_ring_slot() {
+    use sex_satin::ring::{Channel, Error, Ring};
+
+    struct Recorder {
+        get: Result<u32, Error>,
+        writes: usize,
+        doorbells: usize,
+    }
+    impl Channel for Recorder {
+        fn write_entry(&mut self, _: u32, _: u64) { self.writes += 1; }
+        fn write_userd(&mut self, _: usize, _: u32) {}
+        fn read_userd(&mut self, _: usize) -> Result<u32, Error> { self.get }
+        fn barrier(&mut self) {}
+        fn doorbell(&mut self, _: u32) { self.doorbells += 1; }
+    }
+
+    let mut ring = Ring::new(2, 7).unwrap();
+    let mut channel = Recorder { get: Ok(0), writes: 0, doorbells: 0 };
+    ring.submit(&mut channel, &[0]).unwrap();
+    for read in [Err(Error::ReadFailed), Ok(2)] {
+        channel.get = read;
+        assert_eq!(ring.submit(&mut channel, &[0]), Err(Error::ReadFailed));
+        assert_eq!((ring.put(), channel.writes, channel.doorbells), (1, 1, 1));
+    }
+    channel.get = Ok(1);
+    ring.submit(&mut channel, &[0]).unwrap();
+    assert_eq!((ring.put(), channel.writes, channel.doorbells), (0, 2, 2));
 }

@@ -547,8 +547,8 @@ impl Channel for SimChannel {
     fn write_userd(&mut self, offset: usize, v: u32) {
         self.userd[offset / 4] = v;
     }
-    fn read_userd(&self, offset: usize) -> u32 {
-        self.userd[offset / 4]
+    fn read_userd(&mut self, offset: usize) -> Result<u32, ring::Error> {
+        Ok(self.userd[offset / 4])
     }
     fn doorbell(&mut self, token: u32) {
         assert_eq!(token, 0x77);
@@ -717,8 +717,8 @@ fn ring_wraps_and_backs_off() {
         fn write_userd(&mut self, o: usize, v: u32) {
             self.0[o / 4] = v
         }
-        fn read_userd(&self, o: usize) -> u32 {
-            self.0[o / 4]
+        fn read_userd(&mut self, o: usize) -> Result<u32, ring::Error> {
+            Ok(self.0[o / 4])
         }
         fn doorbell(&mut self, _: u32) {}
     }

@@ -61,8 +61,8 @@ impl Drop for Mock {
 impl Channel for Mock {
     fn write_entry(&mut self, _: u32, entry: u64) { self.entry = Some(entry); }
     fn write_userd(&mut self, _: usize, _: u32) {}
-    fn read_userd(&self, _: usize) -> u32 {
-        0
+    fn read_userd(&mut self, _: usize) -> Result<u32, sex_satin::ring::Error> {
+        Ok(0)
     }
     fn doorbell(&mut self, _: u32) {}
     fn notify(&mut self, _: u32) -> bool {
