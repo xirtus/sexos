@@ -128,3 +128,31 @@ fence completion to the one-entry no-dispatch control.
 [R535 GA100 token generator](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/nvidia/src/kernel/gpu/fifo/arch/ampere/kernel_fifo_ga100.c#L171-L256) ·
 [Nouveau R535 PF token](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/engine/fifo/r535.c#L43-L48) ·
 [CE2 hardware receipt](X17_GA104_DOORBELL_V100_2026_12_01.md)
+
+## Fresh no-submit token RPC checkpoint
+
+Require a successful physical v188 observation before deploying the separate
+default-off `diagnostic-compute-gr-fresh-token` feature. It repeats the
+fresh-child lifecycle through C7C0 allocation and its clean quiet period.
+It then checks RM/VT-d, confirms GET=PUT=0 and enabled, idle, fault-free
+CHRAM on the same retained VAS/channel/object/route, and attempts one
+`c36f0108` control. R535 may generate internal token state. The checkpoint
+never writes the GPFIFO ring, USERD PUT or the doorbell, and retains all
+backing through the final park.
+
+Preserve `[nvidia.compute.fresh_token]` records for the initial state, the
+exact 28-byte prepared RM request body, the returned RM body and result, and
+the immediate post-RPC CHRAM and USERD sample. The transport validates its
+own envelope and can return an error without exposing an RM body. The
+diagnostic records the observed body length and omits bytes for bodies
+larger than the bounded 28-byte capture. A prepared request marker alone
+does not prove enqueue. A correlated status-zero reply provides the raw
+token, and the separately logged PF candidate uses the reserved runlist
+and CHID. Zero is preserved as zero. A conflicting nonzero token, changed
+queue state, malformed reply, timeout or fault parks the epoch.
+
+Require the same child identity, exact 28-byte correlated RM reply, token
+zero or equal to the PF candidate, enabled idle CHRAM and GET=PUT=0 in both
+samples, then a 250 ms clean RM/VT-d window and the terminal
+`backing=retained submission=none`. These observations leave actual
+doorbell notification, engine execution and completion unverified.

@@ -53,6 +53,40 @@ pub const CTRL_GPFIFO_BIND: u32 = 0xa06f_0104;
 pub const CTRL_GPFIFO_SCHEDULE: u32 = 0xa06f_0103;
 const GR_SCHEDULE_ENABLE: [u8; 2] = [1, 0]; // bEnable, bSkipSubmit
 
+const WORK_SUBMIT_TOKEN_BODY_BYTES: usize = CONTROL_HDR + 4;
+
+/// One bounded RM_CONTROL body exchange. The transport handles its outer
+/// envelope separately and may return an error without exposing a body.
+pub struct WorkSubmitTokenTrace {
+    request: [u8; WORK_SUBMIT_TOKEN_BODY_BYTES],
+    reply: [u8; WORK_SUBMIT_TOKEN_BODY_BYTES],
+    reply_len: Option<usize>,
+}
+
+impl WorkSubmitTokenTrace {
+    pub fn new(client: u32, channel: u32) -> Self {
+        Self {
+            request: work_submit_token_request(client, channel),
+            reply: [0; WORK_SUBMIT_TOKEN_BODY_BYTES],
+            reply_len: None,
+        }
+    }
+
+    pub fn request(&self) -> &[u8; WORK_SUBMIT_TOKEN_BODY_BYTES] { &self.request }
+    pub fn reply_len(&self) -> Option<usize> { self.reply_len }
+
+    pub fn reply(&self) -> Option<&[u8]> {
+        self.reply_len.filter(|&len| len <= self.reply.len()).map(|len| &self.reply[..len])
+    }
+
+    fn observe_reply(&mut self, reply: &[u8]) {
+        self.reply_len = Some(reply.len());
+        if reply.len() <= self.reply.len() {
+            self.reply[..reply.len()].copy_from_slice(reply);
+        }
+    }
+}
+
 /// Messages are awaited this many times 10 us (nouveau allows seconds per RPC).
 pub const DEFAULT_POLLS: u32 = 200_000;
 
@@ -710,24 +744,24 @@ impl<'m, 'a> Session<'m, 'a> {
         }
     }
 
-    /// Request the existing channel's doorbell token without changing its schedule.
-    /// This control does not establish ownership of its USERD or any DMA buffer.
+    /// Request a work-submit token on the existing channel. R535 may generate
+    /// internal token state. This control establishes no USERD or DMA ownership.
     pub fn channel_work_submit_token(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
                                      client: u32, channel: u32) -> Result<u32, Error> {
-        let cmd = CTRL_GPFIFO_GET_WORK_SUBMIT_TOKEN;
-        let mut req = [0; CONTROL_HDR + 4];
-        control_request(&mut req, client, channel, cmd, &[0; 4]);
-        let reply = self.call(m, c, FN_GSP_RM_CONTROL, &req)?;
-        if rd32(reply, 0) != Some(client) || rd32(reply, 4) != Some(channel)
-            || rd32(reply, 8) != Some(cmd) {
-            return Err(Error::Gsp("work submit token: unexpected RM_CONTROL reply"));
-        }
-        match rd32(reply, 12) {
-            Some(0) if rd32(reply, 16) == Some(4) && reply.len() == CONTROL_HDR + 4 =>
-                rd32(reply, CONTROL_HDR).ok_or(Error::Gsp("work submit token: missing token")),
-            Some(status) if status != 0 => Err(Error::Rm { what: cmd, status }),
-            _ => Err(Error::Gsp("work submit token: bad parameter length")),
-        }
+        let request = work_submit_token_request(client, channel);
+        let reply = self.call(m, c, FN_GSP_RM_CONTROL, &request)?;
+        work_submit_token_ack(&request, reply)
+    }
+
+    /// Issue the same token control and retain the exact RM body before
+    /// applying reply checks. A transport failure may leave no body available.
+    /// Displaying the request does not prove the transport enqueued it.
+    pub fn channel_work_submit_token_observed(&mut self, m: &mut impl Mmio,
+        c: &mut impl Clock, trace: &mut WorkSubmitTokenTrace) -> Result<u32, Error> {
+        trace.reply_len = None;
+        let reply = self.call(m, c, FN_GSP_RM_CONTROL, &trace.request)?;
+        trace.observe_reply(reply);
+        work_submit_token_ack(&trace.request, reply)
     }
 
     /// Free an RM object (and everything under it).
@@ -1107,6 +1141,37 @@ mod gr_channel_control_tests {
     }
 
     #[test]
+    fn work_token_trace_preserves_bodies_and_rejects_wrong_identity() {
+        let mut trace = WorkSubmitTokenTrace::new(crate::rm_tree::CHILD_CLIENT, 0xf1f0_0020);
+        let mut reply = *trace.request();
+        assert_eq!(reply, [
+            0x03, 0x00, 0xd0, 0xc1, 0x20, 0x00, 0xf0, 0xf1,
+            0x08, 0x01, 0x6f, 0xc3, 0, 0, 0, 0,
+            4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+        assert_eq!(trace.reply_len(), None);
+        assert_eq!(work_submit_token_ack(trace.request(), &reply), Ok(0));
+        wr32(&mut reply, CONTROL_HDR, 0x20);
+        trace.observe_reply(&reply);
+        assert_eq!(trace.reply(), Some(reply.as_slice()));
+        assert_eq!(work_submit_token_ack(trace.request(), &reply), Ok(0x20));
+        for at in [0, 4, 8, 16] {
+            let mut malformed = reply;
+            malformed[at] ^= 1;
+            assert!(work_submit_token_ack(trace.request(), &malformed).is_err());
+        }
+        assert!(work_submit_token_ack(trace.request(), &reply[..27]).is_err());
+        wr32(&mut reply, 12, 0x1f);
+        trace.observe_reply(&reply);
+        assert_eq!(trace.reply(), Some(reply.as_slice()));
+        assert_eq!(work_submit_token_ack(trace.request(), &reply),
+            Err(Error::Rm { what: CTRL_GPFIFO_GET_WORK_SUBMIT_TOKEN, status: 0x1f }));
+        trace.observe_reply(&[0; WORK_SUBMIT_TOKEN_BODY_BYTES + 1]);
+        assert_eq!(trace.reply_len(), Some(WORK_SUBMIT_TOKEN_BODY_BYTES + 1));
+        assert_eq!(trace.reply(), None);
+    }
+
+    #[test]
     fn c7c0_requires_exact_parent_object_and_zero_parameter_reply() {
         let scheduled = GrScheduleReceipt {
             client: crate::rm_tree::CHILD_CLIENT, channel: 0xf1f0_0010, engine: 1,
@@ -1229,6 +1294,26 @@ fn bind_ack(reply: &[u8], client: u32, channel: u32, engine: [u8; 4]) -> Result<
         return Err(Error::Gsp("GR BIND reply engine differs from request"));
     }
     Ok(())
+}
+
+fn work_submit_token_request(client: u32, channel: u32) -> [u8; WORK_SUBMIT_TOKEN_BODY_BYTES] {
+    let mut req = [0; WORK_SUBMIT_TOKEN_BODY_BYTES];
+    control_request(&mut req, client, channel, CTRL_GPFIFO_GET_WORK_SUBMIT_TOKEN, &[0; 4]);
+    req
+}
+
+fn work_submit_token_ack(request: &[u8; WORK_SUBMIT_TOKEN_BODY_BYTES],
+    reply: &[u8]) -> Result<u32, Error> {
+    let cmd = CTRL_GPFIFO_GET_WORK_SUBMIT_TOKEN;
+    if reply.get(..12) != Some(&request[..12]) {
+        return Err(Error::Gsp("work submit token: unexpected RM_CONTROL reply"));
+    }
+    match rd32(reply, 12) {
+        Some(0) if rd32(reply, 16) == Some(4) && reply.len() == request.len() =>
+            rd32(reply, CONTROL_HDR).ok_or(Error::Gsp("work submit token: missing token")),
+        Some(status) if status != 0 => Err(Error::Rm { what: cmd, status }),
+        _ => Err(Error::Gsp("work submit token: bad parameter length")),
+    }
 }
 
 fn gr_promotion_ack(request: &[u8; CONTROL_HDR + crate::gr_context::PROMOTE_BYTES],

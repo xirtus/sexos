@@ -144,7 +144,8 @@ impl GrRoute {
     }
 }
 
-fn gr_channel_ready(state: u32) -> Result<bool, Error> {
+/// Interpret one raw GR CHRAM sample without reading or writing MMIO.
+pub fn gr_channel_ready(state: u32) -> Result<bool, Error> {
     // NVIDIA 535.113.01 kernel-open/nvidia-uvm/hwref/ampere/ga100/dev_runlist.h:
     // ENABLE is bit 1. Bit 0 is the write-only WRITE_CONTROL field.
     const ENABLE: u32 = 1 << 1;
