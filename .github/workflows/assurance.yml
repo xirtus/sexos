@@ -65,6 +65,7 @@ name: Kernel models and nightly fuzzing
       - 'servers/sexdisplay/**'
       - 'servers/sexfiles/**'
       - 'servers/sexnet/**'
+      - 'servers/sexusb/**'
       - 'servers/silk-shell/src/palette_engine.rs'
       - 'servers/silk-shell/src/collar_policy.rs'
       - 'apps/settings/src/grants.rs'
@@ -72,6 +73,8 @@ name: Kernel models and nightly fuzzing
       - 'apps/splicy/**'
       - 'apps/moan/**'
       - 'apps/polyamour/**'
+      - 'apps/store/**'
+      - 'apps/tether/**'
       - 'apps/fuzz/**'
       - 'docs/BRIDGE_LEDGER.md'
       - 'docs/DESIGN_GUARDRAILS.md'
@@ -127,6 +130,7 @@ name: Kernel models and nightly fuzzing
       - 'servers/sexdisplay/**'
       - 'servers/sexfiles/**'
       - 'servers/sexnet/**'
+      - 'servers/sexusb/**'
       - 'servers/silk-shell/src/palette_engine.rs'
       - 'servers/silk-shell/src/collar_policy.rs'
       - 'apps/settings/src/grants.rs'
@@ -134,6 +138,8 @@ name: Kernel models and nightly fuzzing
       - 'apps/splicy/**'
       - 'apps/moan/**'
       - 'apps/polyamour/**'
+      - 'apps/store/**'
+      - 'apps/tether/**'
       - 'docs/BRIDGE_LEDGER.md'
       - 'docs/DESIGN_GUARDRAILS.md'
       - 'scripts/tests/test_license_and_bridge_guardrails.py'
@@ -329,7 +335,7 @@ jobs:
       with:
         workspaces: fuzz
         shared-key: network-parser-fuzz
-    - name: Check all network, air-facing, and Wave 2–21 parser fuzz targets
+    - name: Check all network, air-facing, and Wave 2–22 parser fuzz targets
       working-directory: fuzz
       run: |
         cargo check --locked \
@@ -353,7 +359,8 @@ jobs:
           --bin fuzz_interop_bridges --bin fuzz_sexfont_atlas_shaper \
           --bin fuzz_sexfiles_compress_aead --bin fuzz_web_autofill_shields \
           --bin fuzz_sexdisplay_compositor --bin fuzz_sexnet_pipeline \
-          --bin fuzz_js_fastvm_esm --bin fuzz_web_fetch_ws_fmp4
+          --bin fuzz_js_fastvm_esm --bin fuzz_web_fetch_ws_fmp4 \
+          --bin fuzz_x9_fabric_tether --bin fuzz_store_delta_usb_hid
     - name: Service crash-recovery & watchdog matrix
       run: python3 -m unittest scripts/tests/test_service_recovery_matrix.py
     - name: UI naming & zero-sudo guardrails
@@ -362,7 +369,7 @@ jobs:
       run: python3 -m unittest scripts/tests/test_license_and_bridge_guardrails.py
     - name: Install cargo-fuzz
       run: command -v cargo-fuzz || cargo install cargo-fuzz --locked
-    - name: Run time-capped fuzz smoke across network, air, and Wave 2–21 parsers
+    - name: Run time-capped fuzz smoke across network, air, and Wave 2–22 parsers
       working-directory: fuzz
       run: |
         set -euo pipefail
@@ -386,7 +393,8 @@ jobs:
           fuzz_interop_bridges fuzz_sexfont_atlas_shaper \
           fuzz_sexfiles_compress_aead fuzz_web_autofill_shields \
           fuzz_sexdisplay_compositor fuzz_sexnet_pipeline \
-          fuzz_js_fastvm_esm fuzz_web_fetch_ws_fmp4; do
+          fuzz_js_fastvm_esm fuzz_web_fetch_ws_fmp4 \
+          fuzz_x9_fabric_tether fuzz_store_delta_usb_hid; do
           echo "::group::fuzz $target (${BUDGET}s)"
           mkdir -p "corpus/$target"
           cargo fuzz run --fuzz-dir . "$target" "corpus/$target" "seeds/$target" -- \

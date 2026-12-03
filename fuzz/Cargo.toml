@@ -525,5 +525,18 @@ path = "fuzz_targets/fuzz_web_fetch_ws_fmp4.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_x9_fabric_tether"
+path = "fuzz_targets/fuzz_x9_fabric_tether.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_store_delta_usb_hid"
+path = "fuzz_targets/fuzz_store_delta_usb_hid.rs"
+test = false
+doc = false
+
+
 
 
