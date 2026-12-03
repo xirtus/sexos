@@ -14,6 +14,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import x17_ga104_serial_receipt as receipt
 
 
+BOOT_SAMPLE = ("[nvidia.gsp.vtd_sample] phase=prelude point=enter boot_us=0 phase_us=0 "
+               "did=7 drained=0 zero=0 other=0 overflows=Some(0)")
+DRIVER_EPOCH = "[nvidia.driver.epoch] pd=53 epoch=Ok(1)"
+DATA = Path(__file__).resolve().parents[2] / "docs/handoff/data"
+
+
 def rows(prefix, data):
     return [f"{prefix}offset={i:#04x} data=[{', '.join(f'{b:02x}' for b in data[i:i+16])}]"
             for i in range(0, len(data), 16)]
@@ -33,12 +39,14 @@ def serial(version, status=0, pd1_word=0):
     reply = bytearray(raw)
     struct.pack_into("<I", reply, 12, status)
     vtd = "VT-D"
-    root_bytes = "[02, " + ", ".join(["00"] * 31) + "]"
+    root_bytes = "[" + ", ".join(f"{byte:02x}" for byte in struct.pack("<4Q", (pd2 >> 4) | 2, 0, 0, 0)) + "]"
+    custody = ("phase=custody epoch=1 pci=10de:24dd bdf=01:00.0 "
+               "host=0x2080000+0x1f0860000 selector_base=0x0 table_slot=0")
     lines = [
         "GSP",
         "CLASS",
         vtd,
-        "phase=custody epoch=1 pci=10de:24dd bdf=01:00.0 host=0x2080000+0x1f0860000 selector_base=0x0 table_slot=0",
+        custody,
         vtd,
         "phase=rm_tree client=0xc1d00002 device=0xde1d0000 subdevice=0x5d1d0000 state=Ready reply=Ok(())",
         "phase=rm_tree_receipt root_status=0 device_status=0 subdevice_status=0 correlated=1",
@@ -62,7 +70,8 @@ def serial(version, status=0, pd1_word=0):
         vtd,
     ]
     if version != 179:
-        lines[3:3] = [vtd, "phase=golden_zero verified=1 pre_vas=1"]
+        before_custody = lines.index(custody)
+        lines[before_custody:before_custody] = [vtd, "phase=golden_zero verified=1 pre_vas=1"]
         schedule = "schedule_rpc=none" if version == 182 else "scheduled=0"
         lines += [
             "phase=golden_vas admitted=1 client=0xc1d00002 vas=0x90f10000 retained=1",
@@ -79,9 +88,13 @@ def serial(version, status=0, pd1_word=0):
         for i, ident in enumerate((0, 4, 2, 3, 5, 6, 9, 10, 11)):
             nonmapped = ident == 10
             init = ident in (0, 2, 9, 10, 11)
+            va, phys = 0x2000000 + i * 4096, 0x2400000 + i * 4096
+            if not nonmapped:
+                access = "ReadOnly" if ident == 11 else "ReadWrite"
+                lines.insert(lines.index(custody) + 1 + i - int(ident == 11),
+                             f"phase=mapping id={ident} va={va:#x} phys={phys:#x} bytes=0x1000 privileged=1 access={access}")
             struct.pack_into("<QQQIHBB", packet, 48 + i * 32,
-                             0x2400000 + i * 4096 if init else 0,
-                             0 if nonmapped else 0x2000000 + i * 4096,
+                             phys if init else 0, 0 if nonmapped else va,
                              4096 if init else 0, 4 if init else 0, ident, init, nonmapped)
         lines += [
             "phase=promotion_request bytes=560 rows=35 control=0x2080012b",
@@ -92,7 +105,7 @@ def serial(version, status=0, pd1_word=0):
             "phase=c797_initialized client=0xc1d00002 free=Object { client: 3251634178, object: 4059037697 } submission=none",
         ]
     lines.append(receipt.TERMINALS[version])
-    return "".join(
+    return f"{DRIVER_EPOCH}\n{BOOT_SAMPLE}\n" + "".join(
         (receipt.VT_D + "domain=7 drained=0 zero=0 overflow=Some(0)" if line == vtd else
          receipt.PREFLIGHT + "phase=class_list c56f=1 c797=1 count=58" if line == "CLASS" else
          "[nvidia.gsp.ready] chipset=0x174 vram_mib=8192 wpr2_lo=0x1 wpr2_hi=0x2 events=0 ms=1" if line == "GSP" else
@@ -142,6 +155,65 @@ class ReceiptTests(unittest.TestCase):
         after = next(line for line in log.splitlines(keepends=True) if "phase=after_control_root " in line)
         self.stop("inconsistent_receipt", log.replace(after, after.replace("[02,", "[01,", 1)), 181)
         self.stop("incomplete_log", log.replace(after, after[:-8] + "...]\n"), 181)
+        zero = "[" + ", ".join(["00"] * 32) + "]"
+        original = after.split("root_bytes=")[1].strip()
+        self.stop("inconsistent_receipt", log.replace(original, zero), 181)
+        # Both before and after dumps can match each other and still disagree with the plan.
+        self.stop("inconsistent_receipt", log.replace(original, original.replace("[02,", "[01,", 1)), 181)
+
+    def test_driver_epoch_receipt_and_boot_vtd(self):
+        log = serial(179)
+        self.stop("wrong_gpu_epoch", log.replace("epoch=Ok(1)", "epoch=Ok(2)"))
+        self.stop("wrong_gpu_epoch", log.replace(DRIVER_EPOCH, DRIVER_EPOCH + "\n" + DRIVER_EPOCH))
+        self.stop("incomplete_log", log.replace(DRIVER_EPOCH + "\n", ""))
+        self.stop("wrong_gpu_epoch", log.replace(DRIVER_EPOCH + "\n", "") + DRIVER_EPOCH)
+        self.stop("incomplete_log", log.replace(BOOT_SAMPLE + "\n", ""))
+        self.stop("vtd_unavailable", log.replace(BOOT_SAMPLE, BOOT_SAMPLE.split("did=")[0] + "status=1"))
+        self.stop("wrong_gpu_epoch", log.replace("point=enter boot_us=0 phase_us=0 did=7",
+                                                   "point=enter boot_us=0 phase_us=0 did=8"))
+        for field in ("drained", "zero", "other", "overflows"):
+            bad = BOOT_SAMPLE.replace(f"{field}=0", f"{field}=1") if field != "overflows" else (
+                BOOT_SAMPLE.replace("Some(0)", "Some(1)")
+            )
+            with self.subTest(field=field):
+                self.stop("vtd_fault", log.replace(BOOT_SAMPLE, bad))
+        self.assertEqual(receipt.Receipt(log.replace("point=enter", "point=leave")).verify(179)["gpu_epoch"], 1)
+
+    def test_host_aperture_and_vas_only_marker(self):
+        log = serial(179)
+        self.stop("inconsistent_receipt", log.replace("host=0x2080000+0x1f0860000", "host=0x0+0x0"))
+        self.stop("inconsistent_receipt", log.replace("host=0x2080000+0x1f0860000", "host=0x2300000+0x83000"))
+        marker = receipt.FRESH + "phase=golden_zero verified=1 pre_vas=1\n"
+        self.stop("inconsistent_receipt", log.replace(receipt.FRESH + "phase=custody", marker + receipt.FRESH + "phase=custody"))
+
+    def test_promotion_backing_and_mapped_address_correlation(self):
+        log = serial(181)
+        prefix = receipt.FRESH + "phase=promotion_request_row "
+        emitted = [line for line in log.splitlines() if line.startswith(prefix)]
+        packet = bytearray(receipt.atomic_rows([(i, line.removeprefix(prefix)) for i, line in enumerate(emitted)],
+                                               "fixture", 35))
+        for offset, bad in ((48, 1), (56, 1 << 40), (56 + 32, 0x02000000), (48, 0x2500000)):
+            mutated = bytearray(packet)
+            struct.pack_into("<Q", mutated, offset, bad)
+            changed = log.replace("\n".join(emitted), "\n".join(rows(prefix, mutated)))
+            with self.subTest(offset=offset, bad=bad):
+                self.stop("inconsistent_receipt", changed, 181)
+
+    def test_archived_dma_fault_crash_and_quarantine(self):
+        log = serial(179)
+        prior = (DATA / "x17_v105_vtd_fault/nvidia.txt").read_text().splitlines()
+        clean = next(line for line in prior if line.startswith(receipt.DMA_ONSET) and "drained=0 zero=0" in line)
+        self.assertEqual(receipt.Receipt(log + clean.split(" queues=")[0]).verify(179)["gpu_epoch"], 1)
+        dma = next(line for line in prior if line.startswith(receipt.DMA_ONSET) and "drained=1 zero=1" in line)
+        self.stop("vtd_fault", log + dma.split(" queues=")[0] + "\n")
+        for event in (4100, 4101):
+            self.stop("gsp_failure", log + dma.replace("event=None", f"event=Some({event})").split(" did=")[0] + "\n")
+        records = (DATA / "x17_v106_epoch2/crash.txt").read_text().splitlines()
+        for record in records[1:3]:
+            self.stop("driver_stopped", log + record + "\n")
+        prior = (DATA / "x17_v149_crash_power_cut.txt").read_text().splitlines()
+        quarantine = next(line for line in prior if line.startswith("[service.restart.quarantined] "))
+        self.stop("driver_stopped", log + quarantine + "\n")
 
     def test_missing_duplicate_and_truncated_rows(self):
         good = serial(179)

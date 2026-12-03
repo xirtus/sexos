@@ -24,18 +24,23 @@ Verification reads the image and serial files without modifying them.
 
 The checker pins the signed image digests and joins the ordered serial
 records within each boot. It requires the source's first-epoch x17
-identity, a single native GA104 GSP ready record, clean VT-d checkpoints
-on the same domain, the complete echoed reserved-PDE request and reply,
-and matching before/after root bytes. The PD1 slot is reported as the
+identity and a single PD53 epoch-one record before native GA104 GSP ready.
+The boot and later VT-d checkpoints must remain clean on the same domain.
+The VAS table range must fit inside the logged host VRAM aperture, both
+32-byte root dumps must encode the planned PD2 pointer, and the complete
+reserved-PDE reply must echo the request. The PD1 slot is reported as the
 observed value. Zero can pass. v182 and v181 also require the correlated
 C56F allocation telemetry and approved changed-word offsets. v182
 requires its allocation-only park record. v181 requires the full 560-byte
 promotion parameter capture with the matching client, channel and entry
-count, a correlated promotion receipt and the identified C797 RM_FREE
+count, entries consistent with the logged golden mapping ranges, a
+correlated promotion receipt and the identified C797 RM_FREE
 reply for the fresh client and object.
 
 The parser flags missing or truncated records, wrong image or epoch, RM
-status 31, GSP failures and VT-d faults separately. It keeps scheduling
+status 31, GSP failures, VT-d faults and PD53 crash or quarantine.
+It checks the available DMA-onset fault fields even when ancillary fields
+are cut off. It keeps scheduling
 and the installed RAMIN/PDB unverified. Signed v181 at `89c8f5e70` emits
 `scheduled=0` for the path with zero explicit schedule RPCs. Signed v182
 at `1bf6e4c77` emits `schedule_rpc=none`.

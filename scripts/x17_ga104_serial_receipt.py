@@ -20,6 +20,13 @@ COMMAND, PROMOTE = 0x90F10106, 0x2080012B
 FRESH = "[nvidia.gr.fresh_vas] "
 PREFLIGHT = "[nvidia.gr.preflight] "
 VT_D = PREFLIGHT + "phase=vtd "
+BOOT_VT_D = "[nvidia.gsp.vtd_sample] "
+DRIVER_EPOCH = "[nvidia.driver.epoch] "
+DMA_ONSET = "[nvidia.gsp.dma_onset] "
+BOOT_VT_D_SAMPLE = re.compile(
+    r"phase=\w+ point=(?:enter|leave|wait|return) boot_us=\d+ phase_us=\d+ "
+    r"(?:did=(\d+) drained=(\d+) zero=(\d+) other=(\d+) overflows=(None|Some\(\d+\))|status=(\d+))"
+)
 HEX = r"0x([0-9a-f]+)"
 ROW = r"\[([0-9a-f]{2}(?:, [0-9a-f]{2})*)\]"
 
@@ -72,12 +79,16 @@ class Receipt:
                         if line.startswith(PREFLIGHT + "phase=class_list ")]
         self.gsp_ready = [(i, line) for i, line in enumerate(lines, 1)
                           if line.startswith("[nvidia.gsp.ready] ")]
+        self.driver_epoch = [(i, line) for i, line in enumerate(lines, 1)
+                             if line.startswith(DRIVER_EPOCH)]
+        self.boot_samples = []
         self.vtd = [(i, line[len(VT_D):]) for i, line in enumerate(lines, 1)
                     if line.startswith(VT_D)]
         self.cursor = 0
         self.check_stops(lines)
 
     def check_stops(self, lines):
+        domains = set()
         for i, line in enumerate(lines, 1):
             where = f"line {i}"
             if line.startswith(("[nvidia.gr.", "[nvidia.rm.failed]")) and (
@@ -98,11 +109,34 @@ class Receipt:
                         "vtd_unavailable", where)
                 require(int(match[2]) == int(match[3]) == 0 and match[4] == "Some(0)",
                         "vtd_fault", where)
+                domains.add(int(match[1]))
+            if line.startswith(BOOT_VT_D):
+                boot = BOOT_VT_D_SAMPLE.fullmatch(line[len(BOOT_VT_D):])
+                require(boot, "incomplete_log", f"malformed boot VT-d sample at {where}")
+                require(boot[6] is None and boot[5] != "None" and int(boot[1]) > 0,
+                        "vtd_unavailable", where)
+                require(int(boot[2]) == int(boot[3]) == int(boot[4]) == 0 and boot[5] == "Some(0)",
+                        "vtd_fault", where)
+                domains.add(int(boot[1]))
+                self.boot_samples.append(i)
+            if line.startswith(DMA_ONSET):
+                require(not re.search(r"\bevent=Some\((?:4100|4101)\)", line), "gsp_failure", where)
+                dma = re.search(r"\bdid=(\d+) drained=(\d+) zero=(\d+)(?=\s|$)", line)
+                require(dma, "incomplete_log", f"missing DMA-onset counters at {where}")
+                require(int(dma[2]) == int(dma[3]) == 0, "vtd_fault", where)
+                require(int(dma[1]) > 0, "vtd_unavailable", where)
+                domains.add(int(dma[1]))
+            if (line.startswith("[crash.record] ") and re.search(r"\bpd=53 (?:vector|restarts)=", line)
+                or line.startswith("[service.restart.quarantined] pd=53 ")):
+                raise Stop("driver_stopped", f"PD53 crash or quarantine at {where}")
             if line.startswith("[nvidia.iommu] ") and re.search(
                 r"\b(?:drained_faults|page_zero_reads|other_faults)=[1-9]\d*\b|"
                 r"\bunit_overflows=Some\([1-9]\d*\)", line
             ):
                 raise Stop("vtd_fault", where)
+            if line.startswith("[nvidia.iommu] ") and (did := re.search(r"\bdid=(\d+)\b", line)):
+                require(int(did[1]) > 0, "vtd_unavailable", where)
+                domains.add(int(did[1]))
             if line.startswith(("[nvidia.gsp.failed] ", "[nvidia.rm.failed] ",
                                 "[nvidia.rm.events] first_fault=", "[nvidia.rm.events] stopped")):
                 raise Stop("gsp_failure", where)
@@ -124,7 +158,6 @@ class Receipt:
             ):
                 raise Stop("unsupported_scheduling_or_pdb_claim", where)
 
-        domains = {int(record.split()[0].split("=")[1]) for _, record in self.vtd}
         require(len(domains) <= 1, "wrong_gpu_epoch", "VT-d domain changed within capture")
         boots = sum(line.startswith("X86Hal: Initializing foundation (BSP)") for line in lines)
         require(boots <= 1 and len(self.gsp_ready) <= 1,
@@ -152,16 +185,27 @@ class Receipt:
         require(any(before < i < self.cursor for i, _ in self.vtd), "incomplete_log",
                 f"missing clean VT-d sample between lines {before} and {self.cursor}")
 
-    def vas(self, zero_line):
+    def vas(self, version, zero_line):
         epoch = self.take("phase=custody ",
-                          r"epoch=(\d+) pci=([0-9a-f]{4}:[0-9a-f]{4}) bdf=([0-9a-f:.]+) "
-                          r"host=0x[0-9a-f]+\+0x[0-9a-f]+ selector_base=0x[0-9a-f]+ table_slot=\d+")
-        require(epoch.groups() == ("1", "10de:24dd", "01:00.0"), "wrong_gpu_epoch",
+                          rf"epoch=(\d+) pci=([0-9a-f]{{4}}:[0-9a-f]{{4}}) bdf=([0-9a-f:.]+) "
+                          rf"host={HEX}\+{HEX} selector_base=0x[0-9a-f]+ table_slot=\d+")
+        require(epoch.groups()[:3] == ("1", "10de:24dd", "01:00.0"), "wrong_gpu_epoch",
                 "expected x17 GA104 and first GPU epoch")
+        host, host_size = (int(value, 16) for value in epoch.groups()[3:])
+        host_end = host + host_size
+        require(0 < host < host_end <= 1 << 37, "inconsistent_receipt", "invalid host VRAM aperture")
+        self.host_aperture = (host, host_end)
         require(len(self.classes) == 1, "incomplete_log", "expected one C56F/C797 class preflight record")
         line, classes = self.classes[0]
         require(self.gsp_ready, "incomplete_log", "missing native GA104 GSP ready record")
         ready_line, ready = self.gsp_ready[0]
+        require(self.driver_epoch, "incomplete_log", "missing driver epoch record")
+        require(len(self.driver_epoch) == 1 and self.driver_epoch[0][0] < ready_line
+                and self.driver_epoch[0][1] == DRIVER_EPOCH + "pd=53 epoch=Ok(1)",
+                "wrong_gpu_epoch", "expected one PD53 epoch-one receipt before GSP ready")
+        require(self.boot_samples, "incomplete_log", "missing boot VT-d samples")
+        require(self.driver_epoch[0][0] < self.boot_samples[0] <= self.boot_samples[-1] < ready_line,
+                "wrong_gpu_epoch", "boot VT-d samples outside the first GSP boot")
         require(ready_line < line and ready.startswith("[nvidia.gsp.ready] chipset=0x174 "),
                 "wrong_gpu_epoch", "unexpected GSP identity or ready order")
         require(re.fullmatch(re.escape(PREFLIGHT) + r"phase=class_list c56f=1 c797=1 count=[1-9]\d*", classes),
@@ -171,6 +215,8 @@ class Receipt:
         else:
             require(sum(line < sample < zero_line for sample, _ in self.vtd) >= 2,
                     "incomplete_log", "expected preflight and pre-zero VT-d samples before golden_zero")
+        if version == 181:
+            self.mappings = self.read_mappings(host, host_end)
         custody = self.cursor
         tree = self.take("phase=rm_tree ", rf"client={HEX} device={HEX} subdevice={HEX} state=Ready reply=Ok\(\(\)\)")
         require(tuple(int(word, 16) for word in tree.groups()) == (CLIENT, DEVICE, SUBDEVICE),
@@ -189,7 +235,7 @@ class Receipt:
             == (CLIENT, VAS, COMMAND, 132 * 4096, 0x100000000, 0x120000000,
                 tables + 131 * 4096, tables + 130 * 4096, tables + 129 * 4096,
                 tables + 129 * 4096 + 64)
-            and 0 < tables < (1 << 37) - size and tables % 4096 == 0,
+            and host <= tables < tables + size <= host_end and tables % 4096 == 0,
             "inconsistent_receipt", "unexpected VAS table plan",
         )
         levels = [(i, body.removeprefix("phase=vas_level ")) for i, body in self.records
@@ -203,7 +249,9 @@ class Receipt:
         self.take("phase=vas_alloc ", r"status=0 correlated=1")
         prefix = f"pages_verified=132 root={root:#x} pd1_slot=8 pd1_word="
         self.take("phase=before_control ", prefix + "0x0000000000000000")
-        before = self.root("phase=before_control_root ", root)
+        expected_root = struct.pack("<4Q", (pd2 >> 4) | 2, 0, 0, 0)
+        require(self.root("phase=before_control_root ", root) == expected_root,
+                "inconsistent_receipt", "before-control root does not match the planned PD2 pointer")
         self.take("phase=control_raw side=request ", r"bytes=208 rows=13 complete=1")
         request = self.rows("phase=control_raw_row side=request ", 13)
         self.take("phase=control_raw side=reply ", r"bytes=Some\(208\) complete=1")
@@ -218,8 +266,8 @@ class Receipt:
         raw = self.take("phase=after_control ", prefix + r"0x([0-9a-f]{16}) changed=([01]) submission=none")
         require(int(raw[2]) == int(int(raw[1], 16) != 0), "inconsistent_receipt",
                 "PD1 changed flag disagrees with raw slot")
-        require(self.root("phase=after_control_root ", root) == before, "inconsistent_receipt",
-                "logged root bytes changed outside the PD1 slot")
+        require(self.root("phase=after_control_root ", root) == expected_root,
+                "inconsistent_receipt", "after-control root does not match the planned PD2 pointer")
         return {"gpu_epoch": 1, "pd1_word": f"0x{raw[1]}",
                 "control_request_sha256": hashlib.sha256(request).hexdigest(),
                 "control_reply_sha256": hashlib.sha256(reply).hexdigest()}
@@ -229,6 +277,27 @@ class Receipt:
         data = bytes.fromhex(match[1].replace(", ", " "))
         require(len(data) == 32, "incomplete_log", "expected a 32-byte root record")
         return data
+
+    def read_mappings(self, host, host_end):
+        ids = [ident for ident, _ in PROMOTION_ENTRIES if ident != 10]
+        records = [(i, body.removeprefix("phase=mapping ")) for i, body in self.records
+                   if body.startswith("phase=mapping ")]
+        require(len(records) == len(ids), "incomplete_log", "expected eight golden mapping records")
+        mappings = {}
+        previous_end = 0x02000000
+        for ident, (i, record) in zip(ids, records):
+            access = "ReadOnly" if ident == 11 else "ReadWrite"
+            match = re.fullmatch(rf"id={ident} va={HEX} phys={HEX} bytes={HEX} privileged=1 access={access}",
+                                 record)
+            require(match and i > self.cursor, "inconsistent_receipt", f"incorrect golden mapping at line {i}")
+            va, phys, length = (int(word, 16) for word in match.groups())
+            require(previous_end <= va < va + length <= 1 << 28
+                    and host <= phys < phys + length <= host_end
+                    and (va | phys | length) & 4095 == 0,
+                    "inconsistent_receipt", f"misaligned, overlapping or out-of-range mapping at line {i}")
+            previous_end, self.cursor = va + length, i
+            mappings[ident] = (va, phys, length)
+        return mappings
 
     def c56f(self, version, post_vas):
         self.take("phase=golden_vas ", f"admitted=1 client={CLIENT:#x} vas={VAS:#x} retained=1")
@@ -262,11 +331,19 @@ class Receipt:
         require(packet[:48] == expected_header and packet[48 + 9 * 32:] == bytes(7 * 32),
                 "inconsistent_receipt", "promotion parameter identity, entry count, or padding mismatch")
         entries = struct.iter_unpack("<QQQIHBB", packet[48:48 + 9 * 32])
+        host, host_end = self.host_aperture
         for (phys, va, size, attr, ident, init, nonmapped), expected in zip(entries, PROMOTION_ENTRIES):
             require((ident, init) == expected
-                    and nonmapped == (ident == 10) and (va == 0 if nonmapped else va > 0 and va % 4096 == 0)
-                    and (phys > 0 and size > 0 and attr == 4 if init else phys == size == attr == 0),
+                    and nonmapped == (ident == 10)
+                    and (host <= phys < phys + size <= host_end and phys % 4096 == 0 and attr == 4
+                         if init else phys == size == attr == 0),
                     "inconsistent_receipt", "invalid promotion parameter entry")
+            if nonmapped:
+                require(va == 0, "inconsistent_receipt", "nonmapped promotion entry specifies a VA")
+            else:
+                mapped_va, mapped_phys, mapped_size = self.mappings[ident]
+                require(va == mapped_va and (not init or (phys == mapped_phys and size <= mapped_size)),
+                        "inconsistent_receipt", "promotion entry disagrees with golden mapping")
         sent = self.cursor
         self.take("phase=golden_promoted ", f"client={CLIENT:#x} channel={CHANNEL:#x} entries=9 submission=none")
         self.clean_between(sent)
@@ -282,7 +359,7 @@ class Receipt:
         if version != 179:
             self.take("phase=golden_zero ", r"verified=1 pre_vas=1")
             zero_line = self.cursor
-        evidence = self.vas(zero_line)
+        evidence = self.vas(version, zero_line)
         post_vas = self.cursor
         if version == 179:
             self.take("complete ", re.escape(TERMINALS[179].removeprefix("complete ")))
@@ -292,7 +369,7 @@ class Receipt:
             if version == 181:
                 evidence["promotion_parameters_sha256"] = self.promotion()
             self.take("complete ", re.escape(TERMINALS[version].removeprefix("complete ")))
-        forbidden = ("phase=golden_vas ", "phase=golden_channel") if version == 179 else ()
+        forbidden = ("phase=golden_zero ", "phase=golden_vas ", "phase=golden_channel") if version == 179 else ()
         if version != 181:
             forbidden += ("phase=promotion_request", "phase=golden_promoted ", "phase=c797_initialized ")
         require(not any(i > self.cursor or record.startswith(forbidden) for i, record in self.records),
