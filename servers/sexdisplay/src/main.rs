@@ -160,6 +160,12 @@ mod bitmap_transaction;
 mod bitmap_stores;
 mod fill_damage;
 mod wallpaper_mark;
+#[allow(dead_code)]
+mod wallpaper_cache;
+#[allow(dead_code)]
+mod color_temp;
+#[allow(dead_code)]
+mod a11y_filter;
 mod desktop_widgets;
 mod decor_lut;
 mod decor;
