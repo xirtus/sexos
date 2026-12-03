@@ -161,6 +161,7 @@ mod bitmap_stores;
 mod fill_damage;
 mod wallpaper_mark;
 mod desktop_widgets;
+mod decor_lut;
 mod decor;
 mod desk_theme;
 mod chrome_candy;
@@ -172,6 +173,7 @@ mod frost;
 mod pacing;
 mod damage;
 mod simd_blit;
+mod spring;
 mod compositor;
 use compositor::{
     alpha_blend_xrgb_over_xrgb, draw_atlas_cards_pass, draw_atlas_frame_previews_pass,
@@ -2643,8 +2645,13 @@ fn publish_frame(fb:*mut u32,w:usize,h:usize,frame:frame_output::Publication<'_>
         let row=&pixels[y*w..(y+1)*w];
         let (first,end)=match previous{
             Some(old)=>{let old=&old[y*w..(y+1)*w];
+                #[cfg(not(test))]
+                let Some((first,end))=crate::simd_blit::find_changed_span(row,old)else{continue};
+                #[cfg(test)]
+                let (first,end)={
                 let Some(first)=(0..w).find(|&x|row[x]!=old[x])else{continue};
-                (first,(first..w).rev().find(|&x|row[x]!=old[x]).unwrap_or(first)+1)}
+                (first,(first..w).rev().find(|&x|row[x]!=old[x]).unwrap_or(first)+1)};
+                (first,end)}
             None=>(0,w)};
         let out=unsafe{fb.add(y*pitch)};
         if mode!=sex_pdx::screen_state::NORMAL{
@@ -2694,9 +2701,14 @@ fn write_access_view(fb:*mut u32,w:usize,h:usize,pitch:usize,pixels:&[u32],night
         let (first,end)=match previous{
             Some(old) if zoom==av::ZOOM_ONE=>{
                 // A filter alone is per pixel: only the spans that changed.
+                #[cfg(not(test))]
+                let Some((first,end))=crate::simd_blit::find_changed_span(&pixels[y*w..(y+1)*w],&old[y*w..(y+1)*w]) else{continue};
+                #[cfg(test)]
+                let (first,end)={
                 let pairs=||pixels[y*w..(y+1)*w].iter().zip(&old[y*w..(y+1)*w]);
                 let Some(first)=pairs().position(|(a,b)|a!=b) else{continue};
-                (first,w-pairs().rev().position(|(a,b)|a!=b).unwrap_or(0))}
+                (first,w-pairs().rev().position(|(a,b)|a!=b).unwrap_or(0))};
+                (first,end)}
             _=>(0,w)};
         av::row(pixels,w,h,y,&view,filter,line);
         let out=unsafe{fb.add(y*pitch)};

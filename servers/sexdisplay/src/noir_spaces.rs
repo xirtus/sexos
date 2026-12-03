@@ -2,8 +2,9 @@
 //! Obsidian / macOS Noir Space Sliding, Snapshot Cache, Frosted Noir Snap Preview,
 //! Mission Control 5-Space Strip, and SilkBar Quick-Layout Icon Painter.
 
+use crate::spring::{Spring1D, SpringConfig, SpringRect};
 use sex_pdx::space_slide::{
-    eval_slide_offset_px, quick_layout_rects, MissionControlLayout, OverviewSpacesState,
+    quick_layout_rects, MissionControlLayout, OverviewSpacesState,
     QuickLayoutBtn, SlideCommand, SnapPreviewState, SnapZone, DESKTOP_SPACE_COUNT,
 };
 use sex_theme::{candy_lavender as cl, Mode};
@@ -15,10 +16,14 @@ const SNAP_H: usize = 125;
 const SPACE_CAP: usize = 9;
 
 static mut SLIDE_CMD: SlideCommand = SlideCommand::IDLE;
+static mut SLIDE_SPRING: Spring1D = Spring1D::new(0, SpringConfig::SPACE_SLIDE);
+static mut SLIDE_SPRING_LAST_MS: u64 = 0;
 static mut PREV_SLIDING: bool = false;
 static mut PENDING_CAPTURE_SPACE: Option<u8> = None;
 
 static mut SNAP_PREVIEW: SnapPreviewState = SnapPreviewState::HIDDEN;
+static mut SNAP_SPRING: SpringRect = SpringRect::new(0, 0, 0, 0, SpringConfig::DOCK_HOVER);
+static mut SNAP_SPRING_LAST_MS: u64 = 0;
 static mut OVERVIEW_SPACES: OverviewSpacesState = OverviewSpacesState::EMPTY;
 static mut OVERVIEW_ACTIVE: bool = false;
 /// When the Shell last said the strip is open. The Shell repeats that every second while it
@@ -100,6 +105,18 @@ pub fn receive_slide(caller_pd: u32, a0: u64, a1: u64, a2: u64) -> (bool, Option
             *core::ptr::addr_of_mut!(PENDING_CAPTURE_SPACE) = capture;
         }
         *core::ptr::addr_of_mut!(SLIDE_CMD) = cmd;
+        let spring = &mut *core::ptr::addr_of_mut!(SLIDE_SPRING);
+        if cmd.dragging || !cmd.animations_on || cmd.duration_ms == 0 {
+            let q12 = if cmd.dragging { cmd.offset_q12 } else { cmd.target_q12 };
+            spring.snap(q12);
+        } else if spring.is_settled() {
+            spring.start(cmd.offset_q12, cmd.target_q12, 0);
+        } else {
+            // Preserve momentum on mid-flight retargeting.
+            spring.set_target(cmd.target_q12);
+        }
+        *core::ptr::addr_of_mut!(SLIDE_SPRING_LAST_MS) =
+            if cmd.start_tick_ms != 0 { cmd.start_tick_ms } else { sex_pdx::get_ticks() };
     }
     (true, capture)
 }
@@ -116,6 +133,15 @@ pub fn receive_snap_preview(caller_pd: u32, a0: u64, a1: u64, a2: u64) -> bool {
         let cur = &mut *core::ptr::addr_of_mut!(SNAP_PREVIEW);
         if *cur == next {
             return false;
+        }
+        let spring = &mut *core::ptr::addr_of_mut!(SNAP_SPRING);
+        if next.zone == SnapZone::None || next.w == 0 || next.h == 0 {
+            spring.snap(0, 0, 0, 0);
+        } else if cur.zone == SnapZone::None || cur.w == 0 || cur.h == 0 {
+            spring.snap(next.x as i32, next.y as i32, next.w as i32, next.h as i32);
+        } else {
+            spring.set_target(next.x as i32, next.y as i32, next.w as i32, next.h as i32);
+            *core::ptr::addr_of_mut!(SNAP_SPRING_LAST_MS) = sex_pdx::get_ticks();
         }
         *cur = next;
     }
@@ -146,16 +172,57 @@ pub fn receive_overview_spaces(caller_pd: u32, a0: u64, a1: u64, a2: u64) -> boo
     true
 }
 
-/// True while a non-drag spring slide animation is actively ticking at `now_ms`.
+/// Evaluates the Space slide horizontal offset in pixels using the critically-damped
+/// `SLIDE_SPRING`, advancing up to `now_ms` idempotently.
+fn eval_spring_slide_offset_px(cmd: &SlideCommand, w: usize, now_ms: u64) -> (i32, bool) {
+    if w == 0 {
+        return (0, false);
+    }
+    if cmd.dragging {
+        return (((cmd.offset_q12 as i64) * (w as i64) / 4096) as i32, false);
+    }
+    if !cmd.animations_on || cmd.duration_ms == 0 {
+        return (((cmd.target_q12 as i64) * (w as i64) / 4096) as i32, false);
+    }
+    unsafe {
+        let spring = &mut *core::ptr::addr_of_mut!(SLIDE_SPRING);
+        let last = &mut *core::ptr::addr_of_mut!(SLIDE_SPRING_LAST_MS);
+        if now_ms > *last {
+            let dt = now_ms.saturating_sub(*last).min(u32::MAX as u64) as u32;
+            *last = now_ms;
+            spring.step_ms(dt);
+        }
+        let cur_q12 = spring.pos_px();
+        let active = !spring.is_settled();
+        (((cur_q12 as i64) * (w as i64) / 4096) as i32, active)
+    }
+}
+
+/// True while a non-drag spring slide or snap-preview glide is actively ticking at `now_ms`.
 /// When `cmd.dragging` is true, Display repaints synchronously on each incoming
 /// `OP_SPACE_SLIDE` delta instead of spinning while fingers rest stationary.
 pub fn is_sliding(w: usize, now_ms: u64) -> bool {
+    let snap_active = unsafe {
+        let st = *core::ptr::addr_of!(SNAP_PREVIEW);
+        if st.zone != SnapZone::None && st.w != 0 && st.h != 0 {
+            let spring = &mut *core::ptr::addr_of_mut!(SNAP_SPRING);
+            let last = &mut *core::ptr::addr_of_mut!(SNAP_SPRING_LAST_MS);
+            if now_ms > *last {
+                let dt = now_ms.saturating_sub(*last).min(u32::MAX as u64) as u32;
+                *last = now_ms;
+                spring.step_ms(dt);
+            }
+            !spring.is_settled()
+        } else {
+            false
+        }
+    };
     let cmd = unsafe { *core::ptr::addr_of!(SLIDE_CMD) };
     if cmd.dragging {
-        return false;
+        return snap_active;
     }
-    let (_, active) = eval_slide_offset_px(&cmd, w, now_ms);
-    active
+    let (_, active) = eval_spring_slide_offset_px(&cmd, w, now_ms);
+    active || snap_active
 }
 
 /// True when `is_sliding` should keep driving 60Hz pacer ticks and reports if just settled.
@@ -232,7 +299,7 @@ pub fn apply_slide_to_fb(
         return;
     }
     let cmd = unsafe { *core::ptr::addr_of!(SLIDE_CMD) };
-    let (offset_px, active) = eval_slide_offset_px(&cmd, w, now_ms);
+    let (offset_px, active) = eval_spring_slide_offset_px(&cmd, w, now_ms);
     if offset_px == 0 {
         if !active && !cmd.dragging {
             // Also refresh snapshot thumbnail of active Space periodically when idle on transition completion.
@@ -318,13 +385,25 @@ pub fn draw_snap_preview(
     if st.zone == SnapZone::None || st.w == 0 || st.h == 0 || total_pixels < w * h {
         return;
     }
+    let (sx, sy, sw, sh) = unsafe {
+        let now_ms = sex_pdx::get_ticks();
+        let spring = &mut *core::ptr::addr_of_mut!(SNAP_SPRING);
+        let last = &mut *core::ptr::addr_of_mut!(SNAP_SPRING_LAST_MS);
+        if now_ms > *last {
+            let dt = now_ms.saturating_sub(*last).min(u32::MAX as u64) as u32;
+            *last = now_ms;
+            spring.step_ms(dt);
+        }
+        let (rx, ry, rw, rh) = spring.rect_px();
+        (rx.max(0) as usize, ry.max(0) as usize, rw.max(0) as usize, rh.max(0) as usize)
+    };
     let s = scene.metrics.scale().clamp(1, 3) as usize;
     let bar = scene.metrics.bar() as usize;
     let margin = 6 * s;
-    let x0 = (st.x as usize).saturating_add(margin).min(w);
-    let y0 = (st.y as usize).max(bar).saturating_add(margin).min(h);
-    let x1 = ((st.x as usize) + (st.w as usize)).saturating_sub(margin).min(w);
-    let y1 = ((st.y as usize) + (st.h as usize)).saturating_sub(margin).min(h);
+    let x0 = sx.saturating_add(margin).min(w);
+    let y0 = sy.max(bar).saturating_add(margin).min(h);
+    let x1 = sx.saturating_add(sw).saturating_sub(margin).min(w);
+    let y1 = sy.saturating_add(sh).saturating_sub(margin).min(h);
     if x1 <= x0 + 8 * s || y1 <= y0 + 8 * s {
         return;
     }
