@@ -18,6 +18,7 @@ extern crate std;
 extern crate alloc;
 
 pub mod animation;
+pub mod av1_obu_parser;
 pub mod avif;
 pub mod error;
 pub mod format;
@@ -27,6 +28,7 @@ pub mod image;
 pub mod isobmff;
 pub mod limits;
 pub mod mp4_fmp4_demux;
+pub mod opus_frame_decode;
 pub mod webcodecs_api;
 pub mod webp;
 
