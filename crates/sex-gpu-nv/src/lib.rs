@@ -82,6 +82,7 @@ pub mod regs;
 pub mod retirement_gate;
 pub mod rm;
 pub mod rm_tree;
+pub mod reserved_pdes;
 pub mod rm_vram;
 pub mod rpc;
 pub mod scanout;
