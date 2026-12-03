@@ -26,6 +26,8 @@ pub mod chrome;
 pub mod devtools;
 pub mod downloads;
 pub mod find_in_page;
+pub mod frame_scheduler;
+pub mod memory_compactor;
 pub mod reader_mode;
 pub mod service_worker;
 pub mod smooth_scroll;
@@ -84,6 +86,17 @@ pub use reader_mode::{
 pub use smooth_scroll::{SmoothScroll, SmoothScrollConfig};
 pub use tab_suspend::{
     SuspendDecision, SuspendReason, TabRecord, TabState, TabSuspendConfig, TabSuspender,
+};
+pub use frame_scheduler::{
+    clamp_refresh_hz, frame_period_us_for_hz, FramePhase, FrameReport, FrameScheduler,
+    FrameTelemetry, IdleCallback, IdleCallbackId, IdleDeadline, IdleDispatchOutcome,
+    InputEventKind, PendingInput, PhaseBudgetWeights, PhaseBudgets, PhaseTimings, RafCallback,
+    RafId, DEFAULT_REFRESH_HZ, MAX_REFRESH_HZ, MIN_REFRESH_HZ,
+};
+pub use memory_compactor::{
+    CompactionReport, CompactorConfig, CompactorStats, EvictionAction, EvictionAuditEntry,
+    EvictionTier, MemoryPressure, TabLifecycle, TabMemoryCompactor, TabMemoryProfile,
+    DEFAULT_MAX_AUDIT_ENTRIES,
 };
 pub use pku_tab_sandbox::{
     pkru_allows_read, pkru_allows_write, pkru_for_chrome, pkru_for_origin_key, pkru_with_key,
