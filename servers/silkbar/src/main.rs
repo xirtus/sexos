@@ -11,6 +11,7 @@ use silkbar_model::{
 use sex_pdx::{OP_BELL_LIST, OP_BELL_SUBSCRIBE, SLOT_BELL};
 mod civil_clock;
 mod idle_wake;
+mod status_pills;
 
 const BELL_DELIVERY_PROOF_ENABLED: bool = option_env!("SEXOS_BELL_DELIVERY_PROOF").is_some();
 const CLOCK_FORCE_STALL_PROOF_ENABLED: bool =
