@@ -11,7 +11,7 @@ use crate::{display_vram::{GrVramReservation, HostVramEpoch},
     external_vas::ExternalVas, gr_vm::{self, MappedExtent},
     gr_context::{self, ContextRequirements, PromoteEntry, PromotionKind},
     layout::Range, pte::{Access, Aperture}, pramin,
-    rm::{self, GrPromotionReceipt, Session}, tlb, wr32, wr64,
+    rm::{self, GrAllocTelemetry, GrPromotionReceipt, Session}, tlb, wr32, wr64,
     Clock, Dma, Error, Mmio};
 
 const N: usize = gr_context::CONTEXT_COUNT;
@@ -271,13 +271,14 @@ impl<'a> GoldenContext<'a> {
     /// channel handle and initialized local backing as `stage_and_attach`.
     pub unsafe fn allocate_channel(&mut self, session: &mut Session<'_, '_>,
         mmio: &mut impl Mmio, clock: &mut impl Clock,
-        channel: u32) -> Result<(), Error> {
+        channel: u32, telemetry: &mut Option<GrAllocTelemetry>) -> Result<(), Error> {
         if self.state != State::Attached || channel != 0xf1f0_0000 {
             return Err(Error::Gsp("invalid golden GR channel allocation state/handle"));
         }
         let params = self.channel_params()?;
         self.state = State::ChannelUncertain;
-        unsafe { session.alloc_gr_channel(mmio, clock, channel, 1, &params) }?;
+        unsafe { session.alloc_gr_channel_observed(mmio, clock,
+            channel, 1, &params, telemetry) }?;
         self.channel = Some(channel);
         self.state = State::ChannelAllocated;
         Ok(())
