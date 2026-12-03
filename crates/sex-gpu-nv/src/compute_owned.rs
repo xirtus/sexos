@@ -29,6 +29,7 @@ pub struct ComputePages<'a> { dma: Dma<'a>, base_va: u64, phase: Phase }
 impl<'a> ComputePages<'a> {
     pub fn new(dma: Dma<'a>, base_va: u64) -> Result<Self, Error> {
         if dma.bus == 0 || dma.bus % PAGE as u64 != 0 || dma.len() != COMMAND_BYTES
+            || dma.cpu.as_ptr().align_offset(core::mem::align_of::<u32>()) != 0
             || !dma.bus.checked_add(COMMAND_BYTES as u64)
                 .is_some_and(|end| end <= 1 << 47)
             || base_va == 0 || base_va % (1 << 21) != 0
@@ -43,7 +44,8 @@ impl<'a> ComputePages<'a> {
     /// hardware execution remains unavailable until its exact GA104 program,
     /// QMD and push bytes are validated against a dispatch oracle.
     pub fn prepare(&mut self, input: u32, token: u32) -> Result<PreparedPlan, Error> {
-        if self.phase != Phase::New || token == 0 || token == OUTPUT_SENTINEL {
+        if self.phase != Phase::New || token == 0 || token == OUTPUT_SENTINEL
+            || input.wrapping_add(1) == OUTPUT_SENTINEL {
             return Err(Error::Gsp("compute pages already prepared or invalid fence"));
         }
         let page = |index| self.base_va + (index * PAGE) as u64;
@@ -77,7 +79,8 @@ impl<'a> ComputePages<'a> {
                     Access::ReadWrite } else { Access::ReadOnly },
                 privileged: false }
         });
-        Ok(PreparedPlan { bus: self.dma.bus, windows,
+        Ok(PreparedPlan { bus: self.dma.bus,
+            cpu_address: self.dma.cpu.as_ptr() as usize, windows,
             ring: page(7)..page(8), spans, input_va: page(1) + 0x300,
             input, expected: input.wrapping_add(1), token })
     }
@@ -94,6 +97,7 @@ impl<'a> ComputePages<'a> {
 
 pub struct PreparedPlan {
     bus: u64,
+    cpu_address: usize,
     windows: Windows,
     ring: Range<u64>,
     spans: [MappedExtent; 8],
@@ -116,12 +120,16 @@ impl PreparedPlan {
     /// fence is insufficient without the exact output word. Any mismatch or
     /// timeout leaves all channel and DMA ownership with the caller.
     pub fn observe(&self, dma: &Dma<'_>) -> Result<Observation, Error> {
-        if dma.bus != self.bus || dma.len() != COMMAND_BYTES {
+        if dma.bus != self.bus || dma.len() != COMMAND_BYTES
+            || dma.cpu.as_ptr() as usize != self.cpu_address {
             return Err(Error::Gsp("compute readback uses a different DMA lease"));
         }
-        let read = |offset| u32::from_le_bytes(core::array::from_fn(|index| unsafe {
-            core::ptr::read_volatile(dma.cpu.as_ptr().add(offset + index))
-        }));
+        // `new` required an aligned CPU view, so each fence/output word is
+        // observed with one volatile 32-bit load instead of four torn bytes.
+        let read = |offset| unsafe {
+            u32::from_le(core::ptr::read_volatile(
+                dma.cpu.as_ptr().add(offset).cast::<u32>()))
+        };
         let completed = read(FENCE_OFFSET);
         if completed == 0 { return Ok(Observation::Pending); }
         if completed != self.token { return Ok(Observation::Mismatch); }
@@ -201,6 +209,8 @@ mod tests {
         assert_eq!(plan.observe(&dma), Ok(Observation::Complete));
         dma.cpu[OUTPUT_OFFSET..OUTPUT_OFFSET + 4].copy_from_slice(&9u32.to_le_bytes());
         assert_eq!(plan.observe(&dma), Ok(Observation::Mismatch));
+        let mut alias = [0u8; COMMAND_BYTES];
+        assert!(plan.observe(&Dma::new(&mut alias, 0x5100_0000)).is_err());
     }
 
     #[test]
@@ -211,5 +221,9 @@ mod tests {
         let mut bytes = [0xa5u8; COMMAND_BYTES];
         assert!(ComputePages::new(Dma::new(&mut bytes, 0x5100_0001), 0x0060_0000).is_err());
         assert!(bytes.iter().all(|&value| value == 0xa5));
+        let mut owner = ComputePages::new(Dma::new(&mut bytes, 0x5100_0000),
+            0x0060_0000).unwrap();
+        assert!(owner.prepare(OUTPUT_SENTINEL.wrapping_sub(1), 42).is_err());
+        assert!(owner.dma.cpu.iter().all(|&value| value == 0xa5));
     }
 }
