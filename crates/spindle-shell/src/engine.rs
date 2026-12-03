@@ -83,10 +83,11 @@ struct Exec {
     last_value: Value,
 }
 
-/// Spindle's shell. Keeps variables and aliases between lines.
+/// Spindle's shell. Keeps variables, aliases, and abbreviations between lines.
 pub struct Engine {
     vars: BTreeMap<String, Value>,
     aliases: BTreeMap<String, String>,
+    abbrs: BTreeMap<String, String>,
     pending: Option<Box<Exec>>,
     last_exit: i32,
     /// Active terminal visual theme & font metadata (for `fetch`).
@@ -105,6 +106,7 @@ impl Engine {
         Engine {
             vars: BTreeMap::new(),
             aliases: ergonomics::default_aliases(),
+            abbrs: BTreeMap::new(),
             pending: None,
             last_exit: 0,
             theme_name: String::from("noir"),
@@ -121,6 +123,12 @@ impl Engine {
     pub fn aliases(&self) -> &BTreeMap<String, String> { &self.aliases }
     pub fn set_alias(&mut self, name: &str, target: &str) { self.aliases.insert(name.to_string(), target.to_string()); }
     pub fn remove_alias(&mut self, name: &str) -> bool { self.aliases.remove(name).is_some() }
+    pub fn abbrs(&self) -> &BTreeMap<String, String> { &self.abbrs }
+    pub fn set_abbr(&mut self, name: &str, expansion: &str) { self.abbrs.insert(name.to_string(), expansion.to_string()); }
+    pub fn remove_abbr(&mut self, name: &str) -> bool { self.abbrs.remove(name).is_some() }
+    pub fn expand_abbr_at_cursor(&self, line: &str, cursor: usize) -> Option<(String, usize)> {
+        crate::editor::expand_abbr_at_cursor(line, cursor, &self.abbrs)
+    }
     pub fn last_exit(&self) -> i32 { self.last_exit }
     pub fn set_last_exit(&mut self, code: i32) { self.last_exit = code; }
     pub fn expand_aliases(&self, line: &str) -> String { ergonomics::expand_aliases(line, &self.aliases) }
@@ -218,7 +226,7 @@ impl Engine {
             return None;
         }
         let name = c.name.as_str();
-        if !matches!(name, "alias" | "unalias" | "export" | "which") {
+        if !matches!(name, "alias" | "unalias" | "abbr" | "unabbr" | "export" | "which") {
             return None;
         }
         let mut raw_args: Vec<String> = Vec::new();
@@ -278,6 +286,60 @@ impl Engine {
                 }
                 for key in &raw_args {
                     self.aliases.remove(key.as_str());
+                }
+                self.last_exit = 0;
+                Some(Ok(Value::Nothing))
+            }
+            "abbr" => {
+                if raw_args.is_empty() {
+                    let mut text = String::new();
+                    for (k, v) in &self.abbrs {
+                        if self.color {
+                            text.push_str(&format!("\x1b[1;38;2;34;211;238m{}\x1b[0m = \x1b[38;2;245;158;11m'{}'\x1b[0m\n", k, v));
+                        } else {
+                            text.push_str(&format!("{} = '{}'\n", k, v));
+                        }
+                    }
+                    self.last_exit = 0;
+                    Some(Ok(Value::String(text)))
+                } else if matches!(raw_args[0].as_str(), "--erase" | "-e" | "--e") {
+                    if raw_args.len() < 2 {
+                        return Some(Err(ShellError::at("`abbr --erase` needs a name", c.head_span, "usage: abbr -e NAME...")));
+                    }
+                    for key in &raw_args[1..] {
+                        self.abbrs.remove(key.as_str());
+                    }
+                    self.last_exit = 0;
+                    Some(Ok(Value::Nothing))
+                } else if let Some((k, v)) = split_kv_args(&raw_args) {
+                    if k.is_empty() {
+                        return Some(Err(ShellError::at("abbreviation name can't be empty", c.span, "expected NAME = EXPANSION")));
+                    }
+                    self.abbrs.insert(k, v);
+                    self.last_exit = 0;
+                    Some(Ok(Value::Nothing))
+                } else if raw_args.len() >= 2 {
+                    let k = raw_args[0].clone();
+                    let v = raw_args[1..].join(" ");
+                    self.abbrs.insert(k, v);
+                    self.last_exit = 0;
+                    Some(Ok(Value::Nothing))
+                } else {
+                    let key = &raw_args[0];
+                    if let Some(v) = self.abbrs.get(key) {
+                        self.last_exit = 0;
+                        Some(Ok(Value::String(format!("{} = '{}'", key, v))))
+                    } else {
+                        Some(Err(ShellError::at(format!("no abbreviation named `{}`", key), c.span, "not defined")))
+                    }
+                }
+            }
+            "unabbr" => {
+                if raw_args.is_empty() {
+                    return Some(Err(ShellError::at("`unabbr` needs a name", c.head_span, "usage: unabbr NAME")));
+                }
+                for key in &raw_args {
+                    self.abbrs.remove(key.as_str());
                 }
                 self.last_exit = 0;
                 Some(Ok(Value::Nothing))

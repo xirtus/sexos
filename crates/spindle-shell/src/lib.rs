@@ -86,6 +86,7 @@ extern crate alloc;
 pub mod ast;
 mod builtins;
 mod complete;
+pub mod editor;
 pub mod engine;
 pub mod ergonomics;
 pub mod error;
