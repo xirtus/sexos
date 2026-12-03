@@ -321,7 +321,7 @@ pub fn render(m: &Model, out: &mut [u8]) -> usize {
     }
     if m.on_privacy() {
         w.put("\n  Programs: Left takes a grant away, Right gives it. A change applies from the program's next run.\n");
-        if m.extra_rows == 0 { w.put("  No installed program asks for anything.\n"); }
+        if m.extra_rows == 0 { w.put("  No grafted program asks for anything.\n"); }
         for (r, line) in m.extra[..m.extra_len].split(|b| *b == b'\n').take(m.extra_rows).enumerate() {
             let chosen = m.extra_row() == Some(r);
             w.put(if chosen { "> " } else { "  " });
@@ -499,7 +499,7 @@ mod tests {
         assert!(m.on_privacy());
         let mut buf = [0u8; 4096];
         let n = render(&m, &mut buf);
-        assert!(core::str::from_utf8(&buf[..n]).unwrap().contains("No installed program asks for anything."));
+        assert!(core::str::from_utf8(&buf[..n]).unwrap().contains("No grafted program asks for anything."));
         m.set_extra(b"chello  network  allowed\nchello  microphone  not asked yet\n", 2);
         // Two settings (first-run answers), then two program rows.
         assert_eq!(m.selected().unwrap().id, id::FIRST_RUN_NETWORK);

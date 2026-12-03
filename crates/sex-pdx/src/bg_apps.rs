@@ -83,7 +83,7 @@ impl AppKind {
             Self::Browser => "Browser",
             Self::Settings => "Settings",
             Self::Files => "Files",
-            Self::SexShop => "SexShop",
+            Self::SexShop => "Patchwork",
             Self::Generic => "Program",
         }
     }
@@ -99,7 +99,7 @@ impl AppKind {
             Self::Browser => "Br",
             Self::Settings => "St",
             Self::Files => "Fl",
-            Self::SexShop => "Sh",
+            Self::SexShop => "Pw",
             Self::Generic => "Ap",
         }
     }
@@ -132,7 +132,7 @@ impl AppKind {
             Self::Browser => ["Bring Browser Here", "Active Tabs Status"],
             Self::Settings => ["Open System Settings", "Show Preferences Status"],
             Self::Files => ["Open Files Window", "Background Sync Status"],
-            Self::SexShop => ["Open App Store", "Store Status"],
+            Self::SexShop => ["Open Patchwork", "Patchwork Status"],
             Self::Quil => ["Bring Editor Here", "Document Status"],
             Self::Generic => ["Focus & Bring to Space", "Background Task Status"],
         }
@@ -199,7 +199,7 @@ pub fn classify_name(name: &[u8]) -> AppKind {
     if contains_ignore_ascii_case(name, b"setting") || contains_ignore_ascii_case(name, b"tatami") {
         return AppKind::Settings;
     }
-    if contains_ignore_ascii_case(name, b"sexshop") {
+    if contains_ignore_ascii_case(name, b"sexshop") || contains_ignore_ascii_case(name, b"patchwork") {
         return AppKind::SexShop;
     }
     if contains_ignore_ascii_case(name, b"browser") || contains_ignore_ascii_case(name, b"kaleidoscope") {

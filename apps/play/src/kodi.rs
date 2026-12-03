@@ -71,7 +71,7 @@ fn why(e: &Error) -> String {
         Error::NotRepository(id) => format!("{id} is an addon, not a repository"),
         Error::Checksum(url) => format!("Download does not match its checksum ({url})"),
         Error::Index(w) => format!("Cannot read the repository's list: {w}"),
-        Error::Plan(p) => format!("Cannot install: {p:?}"),
+        Error::Plan(p) => format!("Cannot graft: {p:?}"),
         Error::NoZip(id) => format!("{id} is not offered as a zip"),
         Error::Store(w) => format!("Cannot save: {w}"),
     }
@@ -98,7 +98,7 @@ pub fn run(window: &mut Window, words: &[&[u8]]) -> ! {
                 Err(e) => { sex_pdx::serial_record!("[qupid.kodi.failed] {:?}", e); status = why(&e); }
             }
         }
-        b"--install" => {
+        b"--graft" | b"--install" => {
             refresh(window, &mut m, &mut net);
             install(window, &mut m, &mut net, &mut store, arg(1), &mut status);
         }
@@ -120,11 +120,11 @@ pub fn run(window: &mut Window, words: &[&[u8]]) -> ! {
         text.push('\n');
         let top = chosen.saturating_sub(8);
         for (k, (id, name, version)) in list.iter().enumerate().skip(top).take(18) {
-            let have = match m.version_of(id) { Some(v) if v == version => "  installed", Some(_) => "  update", None => "" };
+            let have = match m.version_of(id) { Some(v) if v == version => "  grafted", Some(_) => "  update", None => "" };
             text.push_str(&format!("\n{} {}  {}{}", if k == chosen { "*" } else { " " }, name, version, have));
         }
         if list.is_empty() { text.push_str("\nNo plugins yet. Add a repository: run +net qupid --add-repo URL"); }
-        text.push_str("\n\nUp/Down choose  Enter install  R reload  F11 close");
+        text.push_str("\n\nUp/Down choose  Enter graft  R reload  F11 close");
         window.show(text.as_bytes());
         match window.next() {
             Event::Close => sex_pdx::task_finish(0),
@@ -160,7 +160,7 @@ fn install(window: &mut Window, m: &mut Manager, net: &mut WebNet, store: &mut O
         Ok(done) => {
             let names: Vec<String> = done.iter().map(|(i, v)| format!("{i} {v}")).collect();
             sex_pdx::serial_record!("[qupid.kodi.installed] id={} addons={} list={}", id, done.len(), names.join(","));
-            *status = if done.is_empty() { format!("{id} is already installed.") } else { format!("Installed {}.", names.join(", ")) };
+            *status = if done.is_empty() { format!("{id} is already grafted.") } else { format!("Grafted {}.", names.join(", ")) };
         }
         Err(e) => { sex_pdx::serial_record!("[qupid.kodi.failed] {:?}", e); *status = why(&e); }
     }

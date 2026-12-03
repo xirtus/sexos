@@ -73,11 +73,7 @@ pub fn pressure() -> u64 {
         // out-of-memory policy), so wake it as a message would.
         if level == CRITICAL {
             if let Some(shell) = crate::ipc::DOMAIN_REGISTRY.get(sex_pdx::uiir::SHELL_PD) {
-                let msg = crate::ipc::messages::MessageType::IpcCall { func_id: sex_pdx::program_memory::OP_PRESSURE,
-                    arg0: level, arg1: free, arg2: 0, caller_pd: 0, caller_task: 0 };
-                if unsafe { (*shell.message_ring).enqueue(msg) }.is_ok() {
-                    crate::scheduler::unpark_thread(shell.main_task.load(Ordering::Acquire));
-                }
+                crate::ipc::notify(shell, sex_pdx::program_memory::OP_PRESSURE, [level, free, 0]);
             }
         }
     }

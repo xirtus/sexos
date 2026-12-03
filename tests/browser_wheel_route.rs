@@ -102,7 +102,7 @@ unsafe fn pdx_call(route:u64,opcode:u64,a:u64,b:u64,c:u64)->(u64,u64){SENT.push(
 unsafe fn program_pointer_wheel(_steps:i8)->bool{false}
 fn is_pointer_move(word:u64)->bool{matches!(app_pointer::Pointer::decode(word,0,app_pointer::CLASS),Some(app_pointer::Pointer{kind:app_pointer::Kind::Move,..}))}
 /// The session lock sees HID events first; this route test runs unlocked.
-mod lock { pub fn input(_: u64, _: u8, _: u64) -> bool { false } }
+mod lock { pub fn input(_: u64, _: u64, _: u64) -> bool { false } }
 unsafe fn clip_touched(_: clipboard::Subject) {}
 include!(env!("BROWSER_WHEEL_PRODUCTION"));
 fn browser()->Participant{Participant::from_catalog(lifecycle_abi::CatalogInfo{target_pd:15,task_id:15,surface_id:300,coordinator_pd:3}).unwrap()}

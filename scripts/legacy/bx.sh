@@ -8,4 +8,4 @@ echo "🛠️  Building SexOS Native..."
 ./scripts/entrypoint_build.sh
 
 echo "✅ Build Success. Launching Patched QEMU..."
-./qemuX.sh "$@"
+./scripts/legacy/qemuX.sh "$@"

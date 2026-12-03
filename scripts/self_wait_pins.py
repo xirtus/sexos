@@ -12,7 +12,7 @@ place; to retire a pin, delete its line. Order within a kind does not matter.
       a reviewed whole kernel Rust tree digest, kept as a review receipt
 """
 PINS = (
-    ('timed', 'kernel/src/interrupts.rs', 'fn-v1:8d5b02d3fba011edebe02dde73d681c4c26296ef9d0e7c0a6b17a9a87ef0fa47'),  # pixel pages commit on first touch beside service stacks (no wait change), 2026-11-30
+    ('timed', 'kernel/src/interrupts.rs', 'fn-v1:040dfefd9ff3163af5a35fbc10384f844f220b78b354636c1ff80c869ab91cd6'),  # pixel pages commit on first touch beside service stacks, merged with K1e part 1 (no wait change), 2026-12-03
 
     ('timed', 'kernel/src/program_workers.rs', 'fn-v1:caee19c8fe550e0069e4dd0ab87f9263f730edc13c31b467011edd7c3ed9c2be'),  # thread pointer set also updates the per-core FS base cache (no wait change; Gemini #699), 2026-11-26
     ('timed', 'kernel/src/interrupts.rs', 'fn-v1:ed226ed78e3660e073a3dfd8862b6d71bd407826d686cbd19d4f1fb7c268fe62'),  # syscall entry reads PKRU once; GP report reads the per-core IRET snapshot (no wait change; Gemini #699), 2026-11-26
@@ -293,5 +293,9 @@ PINS = (
 
 
     ('timed', 'kernel/src/syscalls/mod.rs', 'fn-v1:dcfd9075428ef7e5f81f7f1b7bf46be288047256915f7d60347ddded728251d6'),  # driver restart: inbox watch + hang probe in syscall entry, 2026-11-19
+
+    ('timed', 'kernel/src/interrupts.rs', 'fn-v1:3c77320462a436bde81705e61c9d8087000f124f05d2bd26e3a465c9fd6362cb'),  # device interrupts reach a domain through its inbox (post, then the same unpark); no wait change (K1e part 1), 2026-11-30
+
+    ('timed', 'kernel/src/syscalls/mod.rs', 'fn-v1:896ca2b606569dc76f51e9b72cf640ea3c21910a2a8b347d1a45d3678d01fdeb'),  # syscalls 0/28/29/53/100/101 read and post through the domain's inbox; the wait predicate is inbox.waiting(), same arm/park order (K1e part 1), 2026-11-30
 
 )

@@ -77,6 +77,7 @@ mod backends {
 }
 mod console_relay {
     pub const SLOTS: usize = 8;
+    pub const GRANT_TOKEN: &[u8] = b"+launch";
     pub fn not_started(_: usize) {}
 }
 mod fs_service {

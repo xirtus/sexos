@@ -36,7 +36,7 @@ pub const NIGHT_NAMES: [&str; 4] = ["Off", "Warm", "Amber", "Deep"];
 /// Quick-launch dock action count and labels.
 pub const QUICK_LAUNCH_COUNT: usize = 6;
 pub const QUICK_LAUNCH_LABELS: [&str; QUICK_LAUNCH_COUNT] = [
-    "Spindle", "Settings", "SexShop", "Wi-Fi", "Lock", "Snip",
+    "Spindle", "Settings", "Patchwork", "Wi-Fi", "Lock", "Snip",
 ];
 
 /// Screen rectangle `(x, y, width, height)` in device pixels.
@@ -109,6 +109,8 @@ pub enum HitTarget {
     QuickLaunch3 = 22,
     QuickLaunch4 = 23,
     QuickLaunch5 = 24,
+    /// Sun/moon button on the Accent tile: flips Light and Dark.
+    BtnTheme = 25,
 }
 
 impl HitTarget {
@@ -138,6 +140,7 @@ impl HitTarget {
             22 => Self::QuickLaunch3,
             23 => Self::QuickLaunch4,
             24 => Self::QuickLaunch5,
+            25 => Self::BtnTheme,
             _ => Self::Outside,
         }
     }
@@ -390,7 +393,7 @@ impl Receiver {
                 let bars = ((arg0 >> 27) & 0x7) as u8;
                 let space = ((arg0 >> 38) & 0x7) as u8;
                 let hover = ((arg0 >> 42) & 0x3F) as u8;
-                if bright > 100 || vol > 100 || mic > 100 || bars > 4 || space > 4 || hover > 24 {
+                if bright > 100 || vol > 100 || mic > 100 || bars > 4 || space > 4 || hover > 25 {
                     return None;
                 }
                 self.current.visible = true;
@@ -431,6 +434,7 @@ pub struct Layout {
     pub tiles: [Rect; 6],
     pub tile_wifi_expand: Rect,
     pub tile_dnd_toggle: Rect,
+    pub btn_theme: Rect,
     pub btn_lock: Rect,
     pub btn_shot: Rect,
     pub slider_brightness: Rect,
@@ -488,9 +492,19 @@ impl Layout {
 
         let mut panel: Option<Rect> = None;
 
+        // 0. Beside Spotlight: one panel. Flush against its right edge, same top and
+        // height, so the two read as a single launcher (Andreas, x17 test 48: two
+        // windows of different shapes looked disjointed).
+        if mode == MODE_SPOTLIGHT && aw > 0 && ah >= min_h && ay >= top_min && ay + ah <= bot_max {
+            let x = ax + aw;
+            if right_max > x && right_max - x >= min_w {
+                panel = Some((x, ay, (right_max - x).min(pref_w), ah));
+            }
+        }
+
         // 1. Preferred side-by-side: cleanly to the RIGHT of Command Palette / Spotlight.
         let right_x = ax.saturating_add(aw).saturating_add(gap);
-        if right_max > right_x && right_max - right_x >= min_w && avail_h >= min_h {
+        if panel.is_none() && right_max > right_x && right_max - right_x >= min_w && avail_h >= min_h {
             let pw = (right_max - right_x).min(pref_w);
             let ph = avail_h.min(pref_h);
             let py = pick_y(ph);
@@ -548,7 +562,8 @@ impl Layout {
         let dock_h = if ph < 380 * s { 40 * s } else { 48 * s };
         let fixed_sum = pad_y * 2 + hdr_h + gap_y * 6 + tile_gap * 2 + slider_h * 2 + media_h + dock_h;
         let rem_for_tiles = ph.saturating_sub(fixed_sum);
-        let tile_h = (rem_for_tiles / 3).clamp(36 * s, 54 * s);
+        // Taller tiles when docked to Spotlight's full height, so the column has no empty foot.
+        let tile_h = (rem_for_tiles / 3).clamp(36 * s, 76 * s);
 
         let mut cy = py + pad_y;
         let header = (inner_x, cy, inner_w, hdr_h);
@@ -607,6 +622,11 @@ impl Layout {
             )
         };
 
+        // Light/Dark button on the right of the Accent tile (sun in Dark, moon in Light).
+        let at = tiles[4];
+        let tsz = (26 * s).min(at.3.saturating_sub(8 * s)).min(at.2 / 3);
+        let btn_theme = (at.0 + at.2.saturating_sub(tsz + 6 * s), at.1 + at.3.saturating_sub(tsz) / 2, tsz, tsz);
+
         cy += tile_h * 3 + tile_gap * 2 + gap_y;
 
         // Display Brightness Pill Slider.
@@ -655,6 +675,7 @@ impl Layout {
             tiles,
             tile_wifi_expand,
             tile_dnd_toggle,
+            btn_theme,
             btn_lock,
             btn_shot,
             slider_brightness,
@@ -684,6 +705,9 @@ impl Layout {
         }
         if rect_contains(self.tile_wifi_expand, ux, uy) {
             return HitTarget::TileWifiExpand;
+        }
+        if rect_contains(self.btn_theme, ux, uy) {
+            return HitTarget::BtnTheme;
         }
         if rect_contains(self.tiles[0], ux, uy) {
             return HitTarget::TileWifi;

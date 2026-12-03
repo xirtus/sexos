@@ -477,7 +477,7 @@ impl Painter {
     pub fn lips(&mut self, x: i32, y: i32, width: u32, background: u32) {
         if !matches!(&self.lips, Some((w, b, _)) if *w == width && *b == background) {
             let mut pts = Vec::new();
-            sex_pdx::brand::draw(width, sex_pdx::brand::Tone::Bright, |_, _| background, |dx, dy, c| pts.push((dx, dy, c)));
+            crate::brand::draw(width, crate::brand::Tone::Bright, |_, _| background, |dx, dy, c| pts.push((dx, dy, c)));
             self.lips = Some((width, background, pts));
         }
         let clip = self.clip;

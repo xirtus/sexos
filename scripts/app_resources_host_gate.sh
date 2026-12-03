@@ -15,7 +15,7 @@ runtime=s[s.index('pub fn status('):]
 for forbidden in ('allocate_va(', 'GLOBAL_ALLOCATOR', 'map_to(', 'map_physical_range(', 'write_bytes(', 'grant_capability(', 'free_pages('):
     assert forbidden not in runtime, forbidden
 retire=runtime[runtime.index('pub fn retire('):runtime.index('pub fn poll_exit_notifications(')]
-assert retire.index('dead(app)?') < retire.index('target_cleanup_complete(') < retire.index('retire_private_pages(') < retire.index('app.retired=true')
+assert retire.index('dead(app)') < retire.index('target_cleanup_complete(') < retire.index('retire_private_pages(') < retire.index('app.retired=true')
 elf=Path('kernel/src/elf.rs').read_text()
 assert '.update_flags(page, PageTableFlags::from_bits_retain(crate::app_resource_state::final_elf_flags(final_flags.bits(), pku_key)))' in elf
 PY

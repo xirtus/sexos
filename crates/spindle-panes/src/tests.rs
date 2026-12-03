@@ -157,3 +157,11 @@ fn config_defaults_to_noir_and_parses_opacity() {
     let bad = config::parse("opacity = 2.0\n");
     assert_eq!(bad.problems.len(), 1);
 }
+
+#[test]
+fn config_splash_on_by_default_and_turns_off() {
+    assert!(config::Config::default().splash);
+    assert!(!config::parse("splash = off\n").splash);
+    assert!(config::parse("splash = On\n").splash);
+    assert_eq!(config::parse("splash = maybe\n").problems.len(), 1);
+}

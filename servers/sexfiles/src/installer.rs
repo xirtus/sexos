@@ -70,14 +70,14 @@ pub(crate) fn why(e: Error) -> &'static str {
     match e {
         Error::NoSpace => "Not enough free space. SexOS needs 1.5 GiB that no partition uses; shrink another system's partition first (in that system's own disk tool).",
         Error::Exists => "Something is in the way: SexOS is already on this disk, or another boot menu (limine.cfg) would hide SexOS's.",
-        Error::Unsupported => "This disk's layout isn't one SexOS installs beside: it needs a GPT disk (every UEFI PC with Windows 8 or later, or a current Linux).",
+        Error::Unsupported => "This disk's layout isn't one SexOS grafts beside: it needs a GPT disk (every UEFI PC with Windows 8 or later, or a current Linux).",
         Error::Corrupt => "The disk's partition table or EFI system partition is damaged. Nothing was written.",
-        Error::Io => "A disk error stopped the install.",
+        Error::Io => "A disk error stopped the graft.",
         Error::Invalid => "The store must be at least 1 GiB.",
         Error::NotFound => "The boot image lacks Limine or its menu.",
         Error::BadSignature => "The update is not signed by this system's release key, or its image is not the one the signature covers.",
         Error::Older => "The update is not newer than the running system.",
-        Error::Pending => "An update already waits for a restart. Restart to try it, then update again.",
+        Error::Pending => "An update already waits for a reboot. Reboot to try it, then update again.",
     }
 }
 
@@ -194,9 +194,9 @@ fn list_report(disk: &mut RawDisk, raw: bool) -> String {
                     .max()
                     .unwrap_or(0);
                 if big_free > 0 {
-                    text.push_str(&format!("Largest free space: {} (usable with `install`)\n", fmt_size(big_free)));
+                    text.push_str(&format!("Largest free space: {} (usable with `graft`)\n", fmt_size(big_free)));
                 }
-                text.push_str("To preview replacing one partition: install replace <N>\n");
+                text.push_str("To preview replacing one partition: graft replace <N>\n");
             }
         }
         Err(e) => {
@@ -230,7 +230,7 @@ pub fn run(fs: Option<&mut Fs<'static, crate::fs_service::Disk>>, image: &[u8], 
     let layout = sex_disk::probe::classify(&mut disk);
     let mode = if replace {
         if arg == 0 || arg > 1024 {
-            text.push_str("Not installed. Partition number must be >= 1 (run `install parts` to list partitions).\n");
+            text.push_str("Not grafted. Partition number must be >= 1 (run `graft parts` to list partitions).\n");
             return finish(text, out);
         }
         Mode::ReplacePartition((arg - 1) as usize)
@@ -244,11 +244,11 @@ pub fn run(fs: Option<&mut Fs<'static, crate::fs_service::Disk>>, image: &[u8], 
         Ok(p) => p,
         Err(e) => {
             sex_pdx::serial_record!("[files.install.refused] error={:?} layout={:?} replace={}", e, layout, replace as u8);
-            text.push_str("Not installed. ");
+            text.push_str("Not grafted. ");
             if replace {
                 match e {
-                    Error::Invalid => text.push_str("That partition is protected (EFI System Partition or Microsoft Reserved) and cannot be replaced."),
-                    Error::NotFound => text.push_str(&format!("Partition #{} was not found on this disk. Run `install parts` to see valid numbers.", arg)),
+                    Error::Invalid => text.push_str("That partition is protected (EFI System Partition, Microsoft Reserved, or SexOS's own system or store) and cannot be replaced."),
+                    Error::NotFound => text.push_str(&format!("Partition #{} was not found on this disk. Run `graft parts` to see valid numbers.", arg)),
                     Error::NoSpace => text.push_str("That partition is smaller than 1.5 GiB (SexOS needs 256 MiB Slot A + 256 MiB Slot B + at least 1 GiB Store)."),
                     _ => text.push_str(why(e)),
                 }
@@ -264,9 +264,9 @@ pub fn run(fs: Option<&mut Fs<'static, crate::fs_service::Disk>>, image: &[u8], 
     sex_pdx::serial_record!("[files.install.plan] whole={} esp_new={} store_sectors={} others={} replace={}", plan.new_table as u8, plan.new_esp as u8, plan.store.sectors, plan.others.len(), replace as u8);
     if !go {
         if replace {
-            text.push_str(&format!("Nothing written yet. To install: install replace {} go\n", arg));
+            text.push_str(&format!("Nothing written yet. To graft: graft replace {} go\n", arg));
         } else {
-            text.push_str("Nothing written yet. To install: install go");
+            text.push_str("Nothing written yet. To graft: graft go");
             if arg != 0 { text.push_str(&format!(" {}", arg / 1024)); }
             text.push('\n');
         }
@@ -294,14 +294,14 @@ pub fn run(fs: Option<&mut Fs<'static, crate::fs_service::Disk>>, image: &[u8], 
             if let Some((count, bytes)) = seed_store_programs(&mut disk, plan.store.first, plan.store.sectors) {
                 text.push_str(&format!("Seeded {} programs ({} MiB) into /bin for offline boot.\n", count, bytes >> 20));
             }
-            text.push_str("Installed. Restart and pick SexOS in the boot menu.\n");
+            text.push_str("Installed. Reboot and pick SexOS in the boot menu.\n");
             if !plan.fallback_free {
                 text.push_str("This PC's firmware starts the other system by default: choose \\EFI\\SEXOS\\BOOTX64.EFI once in its boot menu or setup (often F12, F8 or Esc at power on) and make it first.\n");
             }
         }
         Err(e) => {
             sex_pdx::serial_record!("[files.install.failed] error={:?}", e);
-            text.push_str("Install stopped. "); text.push_str(why(e));
+            text.push_str("Graft stopped. "); text.push_str(why(e));
             text.push_str(" Unless the disk could not confirm its last writes, the partition table was not changed, so every system starts as before.\n");
         }
     }

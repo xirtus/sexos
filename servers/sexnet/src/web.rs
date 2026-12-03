@@ -678,6 +678,10 @@ impl Service {
                 self.slots[j].owner = Some((who, number)); self.slots[j].listening = port;
                 self.slots[i].owner = Some((who, new)); self.slots[i].listening = 0;
                 if let Some((a, p)) = engine.open_peer(i) { put(region, a); region[17..19].copy_from_slice(&p.to_be_bytes()); }
+                // A server may think for minutes before it answers (Zebra writing a reply),
+                // and its client sends nothing meanwhile: keep-alives keep the 30 s
+                // silence timeout for peers that are really gone.
+                engine.open_keep_alive(i, true);
                 w::reply(seq, w::OK, 0)
             }
             w::SHUTDOWN => { engine.open_shutdown(i); w::reply(seq, w::OK, 0) }

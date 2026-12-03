@@ -26,7 +26,7 @@ pub const SETTINGS: &[SettingPage] = &[
     SettingPage { name: "Privacy", keywords: "collar permissions security" },
     SettingPage { name: "Users", keywords: "accounts login password" },
     SettingPage { name: "Storage", keywords: "disks drives space sexdrive" },
-    SettingPage { name: "Updates", keywords: "upgrade packages sexshop" },
+    SettingPage { name: "Updates", keywords: "upgrade packages patchwork sexshop graft" },
     SettingPage { name: "Default Apps", keywords: "open with associations" },
     SettingPage { name: "Workspaces", keywords: "atlas desktops virtual" },
     SettingPage { name: "About This Computer", keywords: "system version hardware info" },

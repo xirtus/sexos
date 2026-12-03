@@ -24,8 +24,7 @@ parts.append(re.findall(r'^fn scancode_to_ascii\b.*?^}',app,re.M|re.S)[0])
 Path(sys.argv[2]+'.spindle').write_text('\n'.join(parts))
 k=(r/'kernel/src/app_resources.rs').read_text();a=k[k.index('pub fn activation('):k.index('pub fn ack(')]
 assert a.index('g.authorize(')<a.index('if new.activated')<a.index('restore_reserved_pages(')<a.index('new.activated=true')<a.index('activate_task(main)')
-for path in ['kernel/src/ipc.rs','kernel/src/ipc/router.rs']:
-    assert 'app_resources::accepts_ipc(' in (r/path).read_text()
+assert 'app_resources::accepts_ipc(' in (r/'kernel/src/ipc/mailbox.rs').read_text()
 assert 'app_resources::activation_permitted(' in (r/'kernel/src/scheduler.rs').read_text()
 assert 'load_elf(elf_path, pd_id, layout, domain_id)' in (r/'kernel/src/pd/create.rs').read_text()
 # Creation, resource registration and predecessor bindings consume the same
