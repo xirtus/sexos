@@ -5,7 +5,8 @@ unfiltered serial from separate x17 boots of signed v179 (fresh VAS),
 v182 (golden C56F allocation only), and v181 (golden promotion and C797
 initialization), in that order. After those pass, the checker also accepts
 v183 (ordinary child C56F allocation only), v184 (ordinary child BIND
-only), and v185 (ordinary child SCHEDULE only), in that order.
+only), v185 (ordinary child SCHEDULE only), and v186 (ordinary child
+PROMOTE_CTX only), in that order.
 Keep each boot's original serial file,
 its corresponding signed release bundle and the independent record of
 which image booted. Python 3.11 or later is required.
@@ -18,15 +19,17 @@ python3 scripts/x17_ga104_serial_receipt.py \
   --v183 /path/to/v183/sexos-boot.img /path/to/v183.serial \
   --v184 /path/to/v184/sexos-boot.img /path/to/v184.serial \
   --v185 /path/to/v185/sexos-boot.img /path/to/v185.serial \
+  --v186 /path/to/v186/sexos-boot.img /path/to/v186.serial \
   > /path/to/ga104-receipt-result.json
 ```
 
 For an incremental check, supply only the available prefix of that chain.
 Exit 0 means every supplied stage passed. `complete_chain` covers the
 golden three-stage chain by default, extends through v184 when v183
-or v184 is requested, and extends through v185 when it is requested.
-`complete_golden_chain`, `complete_child_chain`, and
-`complete_schedule_chain` identify the completed sequences. Exit 1
+or v184 is requested, and extends through v185 or v186 when requested.
+`complete_golden_chain`, `complete_child_chain`,
+`complete_schedule_chain`, and `complete_promotion_chain` identify the
+completed sequences. Exit 1
 returns a JSON stop reason and stops the dependent stages. Successful
 stages report the pinned source commit, image and original serial SHA-256
 values, the terminal line, and the raw control-body hashes.
@@ -79,6 +82,17 @@ CHID, and must have a correlated reply for `0xa06f0103` with a two-byte
 `0100` echo. The final marker reports a further 250 ms quiet interval,
 acknowledged SCHEDULE, and retained backing.
 
+Signed v186 is pinned to `a0fd2938d` and requires a complete physical v185
+capture first. In its own serial, the repeated SCHEDULE acknowledgment must
+precede one ordinary promotion attempt, with the original child client,
+subdevice, VAS and channel. Require the correlated `0x2080012b` status-zero
+reply with `params=560 entries=8 echo=exact`, then the driver-reported
+250 ms checkpoint and retained terminal on the same child runlist and
+CHID. The exact-echo marker reports a check performed inside the driver.
+The serial does not include the raw ordinary promotion frame. Installed
+PDB, hardware scheduling and execution remain unverified, including when
+the promotion RPC is acknowledged.
+
 The parser flags missing or truncated records, wrong image or epoch, RM
 status 31, GSP failures, VT-d faults and PD53 crash or quarantine.
 It checks the available DMA-onset fault fields even when ancillary fields
@@ -102,5 +116,5 @@ truncated capture cannot fill in unobserved records.
 The test suite includes synthetic complete and negative cases, a
 byte-for-byte comparison with the archived R535 v6 control frame, and
 the archived v159 status-31 and GR0 route records, and an archived VT-d
-fault. The six staged QEMU fallback logs have no native GA104 receipt
+fault. The seven staged QEMU fallback logs have no native GA104 receipt
 and stop as incomplete. Complete native receipts remain pending.
