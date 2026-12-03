@@ -642,10 +642,10 @@ fn gpu_off(aml: &Aml, g: &Gpu) -> (Option<AmlName>, Option<AmlName>, bool) {
 
 /// A GPU the kernel parked at boot, with the ACPI nodes its power-off used, so it can be
 /// turned back on (and off again) at run time.
-pub(crate) struct Parked { g: Gpu, gpu_node: Option<AmlName>, port_node: Option<AmlName>, on: bool }
+pub(crate) struct Parked { g: Gpu, gpu_node: Option<AmlName>, port_node: Option<AmlName>, on: bool, recovery_only: bool }
 
-/// Every discrete GPU the kernel parked: firmware power off (and, for the gate's test
-/// GPU, back on and off again).
+/// GPUs in the kernel power list. Boot-parked GPUs go through firmware power
+/// off here; an actively leased NVIDIA GPU is enrolled but left untouched.
 fn power_off_gpus(aml: &Aml) -> Vec<Parked> {
     let mut parked = Vec::new();
     for index in 0..16 {
@@ -655,8 +655,15 @@ fn power_off_gpus(aml: &Aml) -> Vec<Parked> {
         if len == 0 { continue; }
         let chain = (0..len.min(8)).map(|i| unpack(info[2 + i / 4] >> ((i % 4) * 16) & 0xFFFF)).collect();
         let g = Gpu { index, gpu: unpack(info[1] & 0xFFFF), label: w::gpu_product((info[1] >> 32) as u16, info[4] as u16), chain, port_alone: (info[1] >> 16) & 1 != 0 };
+        if (info[1] >> 17) & 1 != 0 {
+            // The NVIDIA entry owns this GPU at boot. Keep the ACPI handle
+            // available for a later, kernel-qualified crash power cut only.
+            serial_println!("[gpu.power] at={} action=keep reason=driver recovery_enrolled=1", g.gpu);
+            parked.push(Parked { g, gpu_node: None, port_node: None, on: true, recovery_only: true });
+            continue;
+        }
         let (gpu_node, port_node, gate) = gpu_off(aml, &g);
-        let mut p = Parked { g, gpu_node, port_node, on: false };
+        let mut p = Parked { g, gpu_node, port_node, on: false, recovery_only: false };
         if gate && gpu_on(aml, &mut p, "gate", 0) { gpu_park(aml, &mut p, "gate", 0); }
         parked.push(p);
     }
@@ -665,6 +672,10 @@ fn power_off_gpus(aml: &Aml) -> Vec<Parked> {
 
 /// Power back on: firmware `_ON` (port first), then the kernel restores the headers.
 fn gpu_on(aml: &Aml, p: &mut Parked, why: &str, request: u64) -> bool {
+    if p.recovery_only {
+        serial_println!("[sexacpi.gpu] at={} action=on ok=0 reason=recovery_cut_one_way by={} request={}", p.g.gpu, why, request);
+        return false;
+    }
     if p.on { serial_println!("[sexacpi.gpu] at={} action=on ok=1 already=1 by={} request={}", p.g.gpu, why, request); return true; }
     bounded(|| {
         if let Some(n) = &p.port_node { acpi_on(aml, n); }

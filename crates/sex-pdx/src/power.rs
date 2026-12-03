@@ -52,9 +52,10 @@ pub const FW_INVENTORY: u64 = 20;
 pub const FW_IDLE: u64 = 21;
 /// `FW_SENSORS`: arg, arg2, arg3 = words 1..=3 of `Sensors::encode`.
 pub const FW_SENSORS: u64 = 22;
-/// `FW_DGPU`: the discrete GPUs the kernel parked in D3hot at boot, for the ACPI half of
-/// D3cold. arg = sub-op | index << 8 (index into the kernel's own list; never a free BDF).
-/// `DGPU_INFO` -> [OK, gpu bdf | port_alone << 16 | chain_len << 20 | vendor << 32,
+/// `FW_DGPU`: discrete GPUs owned by the kernel's power path. An active NVIDIA
+/// GPU is enrolled for a crash-only power cut and remains on at boot.
+/// arg = sub-op | index << 8 (index into the kernel's own list; never a free BDF).
+/// `DGPU_INFO` -> [OK, gpu bdf | port_alone << 16 | recovery_only << 17 | chain_len << 20 | vendor << 32,
 ///   chain bdfs 0..4 (16 bits each, root port first), chain bdfs 4..8, device id].
 /// `DGPU_PORT_D3`: the root port above it to D3hot (only when the GPU is all behind it).
 /// `DGPU_DONE`: arg2 = resources turned off, arg3 = 1 if GPU PCI config vanished;
