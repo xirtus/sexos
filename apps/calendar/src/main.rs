@@ -23,9 +23,11 @@
 
 extern crate alloc;
 
+pub mod caldav_sync;
 mod dav;
 mod draw;
 pub mod rrule;
+pub mod smart_schedule;
 mod views;
 
 use alloc::format;
