@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Allow R535 control 76 in the existing v5 startup JSON decoder.
+"""Allow R535 control 76 and allocation 103 in the v5 startup JSON decoder.
 
 The raw v5 snapshot already stores and bounds the whole RPC. This extends
 only the decoder's allowlist; the original startup/event checks remain intact.
@@ -9,8 +9,8 @@ from pathlib import Path
 
 OLD = '''expected_kind = 1 if kind == 1 else (2 if function in (72, 73) else 3)
             if wire_fn != function or function not in (72, 73, 4097, 4098) or kind != expected_kind:'''
-NEW = '''expected_kind = 1 if kind == 1 else (2 if function in (72, 73, 76) else 3)
-            if wire_fn != function or function not in (72, 73, 76, 4097, 4098) or kind != expected_kind:'''
+NEW = '''expected_kind = 1 if kind == 1 else (2 if function in (72, 73, 76, 103) else 3)
+            if wire_fn != function or function not in (72, 73, 76, 103, 4097, 4098) or kind != expected_kind:'''
 
 
 def apply(source: str) -> str:

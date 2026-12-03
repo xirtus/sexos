@@ -23,6 +23,7 @@ gsp_patch = module('patch_gsp_promotion')
 decoder_patch = module('patch_v5_decoder')
 comparison = module('compare_sexos_log')
 vas = module('extract_vas')
+alloc = module('extract_alloc')
 
 
 class PromotionTest(unittest.TestCase):
@@ -69,9 +70,26 @@ class PromotionTest(unittest.TestCase):
         updated = gsp_patch.apply(old)
         self.assertIn(gsp_patch.MARKER, updated)
         self.assertIn('0x90f10106', updated)
+        self.assertIn('case 0x90f1:', updated)
         with self.assertRaisesRegex(ValueError, 'already present'):
             gsp_patch.apply(updated)
         self.assertIn(decoder_patch.NEW, decoder_patch.apply(decoder_patch.OLD))
+        self.assertIn('72, 73, 76, 103', decoder_patch.NEW)
+
+    def test_real_v6_rm_object_tree_pairs_are_lossless_and_correlated(self):
+        raw = bytearray(RAW.read_bytes())
+        result = alloc.decode(raw)
+        self.assertEqual(result['classes'],
+                         {'root': 6, 'device': 6, 'subdevice': 6, 'vas': 6, 'c56f': 4})
+        self.assertEqual(result['successful_pairs'], 28)
+        first_reply = result['pairs'][0]['reply']['record_offset']
+        struct.pack_into('<I', raw, first_reply + alloc.RECORD.size + 24, 0xffffffff)
+        with self.assertRaisesRegex(ValueError, 'unpaired'):
+            alloc.decode(raw)
+        raw = bytearray(RAW.read_bytes())
+        struct.pack_into('<I', raw, 16, 1)
+        with self.assertRaisesRegex(ValueError, 'lossy'):
+            alloc.decode(raw)
 
     def test_real_v6_vas_roots_are_lossless_and_local_video(self):
         result = vas.decode(RAW.read_bytes())

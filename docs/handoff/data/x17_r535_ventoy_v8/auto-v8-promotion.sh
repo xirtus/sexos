@@ -80,6 +80,8 @@ if [[ -r $startup/boot.bin ]]; then
     > "$out/startup-promotion.json" 2> "$out/startup-promotion-error.txt" || true
   python3 /opt/x17/v8/extract_vas.py "$startup/boot.bin" \
     > "$out/startup-vas.json" 2> "$out/startup-vas-error.txt" || true
+  python3 /opt/x17/v8/extract_alloc.py "$startup/boot.bin" \
+    > "$out/startup-alloc.json" 2> "$out/startup-alloc-error.txt" || true
 fi
 
 {
@@ -96,6 +98,7 @@ fi
   echo "gpfifo_decoder_sha256=$(sha256sum /opt/x17/v7/decode_gpfifo.py | cut -d' ' -f1)"
   echo "promotion_extractor_sha256=$(sha256sum /opt/x17/v8/extract_promotion.py | cut -d' ' -f1)"
   echo "vas_extractor_sha256=$(sha256sum /opt/x17/v8/extract_vas.py | cut -d' ' -f1)"
+  echo "alloc_extractor_sha256=$(sha256sum /opt/x17/v8/extract_alloc.py | cut -d' ' -f1)"
   echo "module_expected_sha256=$(cat /opt/x17/v8/module.sha256 2>/dev/null)"
   echo "nvk_package_sha256=$(sha256sum /opt/x17/vulkan-nouveau-25.0.3.pkg.tar.zst | cut -d' ' -f1)"
   echo "nouveau_module_sha256=$(sha256sum "$(modinfo -F filename nouveau)" | cut -d' ' -f1)"
@@ -187,6 +190,7 @@ printf 'render_node_ready=%s\ncopy_arm_present=%s\ngpfifo_arm_present=%s\n' "$re
 tools_ready=no
 if [[ -r /opt/x17/v7/bound_stream.py && -r /opt/x17/v7/decode_gpfifo.py &&
       -r /opt/x17/v8/extract_promotion.py && -r /opt/x17/v8/extract_vas.py &&
+      -r /opt/x17/v8/extract_alloc.py &&
       -s /opt/x17/v8/module.sha256 &&
       -x /opt/x17/v6/device-local-roundtrip &&
       $(sha256sum /opt/x17/v7/bound_stream.py | cut -d' ' -f1) == 2ef722113e61a71821d1c20246e9812cb5d7926304eb5a5da9dfc5d99af200c3 &&
