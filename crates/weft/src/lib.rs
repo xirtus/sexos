@@ -17,6 +17,8 @@ extern crate alloc;
 use alloc::string::String;
 
 pub mod a11y;
+#[forbid(unsafe_code)]
+pub mod arena_layout;
 mod build;
 #[forbid(unsafe_code)]
 pub mod chart_widget;
@@ -43,12 +45,18 @@ pub mod paint;
 #[cfg(feature = "sexos")]
 pub mod sexos;
 pub mod split_view;
+#[forbid(unsafe_code)]
+pub mod spring_anim;
 pub mod text;
 pub mod theme;
 mod ui;
 pub mod virtual_list;
 pub mod widget;
 
+pub use arena_layout::{
+    AlignItems, ArenaNodeId, EdgeInsets, FlexDirection, JustifyContent, LayoutArena, LayoutNode,
+    LayoutStyle, SolveStats,
+};
 pub use chart_widget::{
     compute_nice_scale, AxisBounds, AxisTick, BarRect, ChartLayout, ChartSeries, ChartWidget,
     Crosshair, DataPoint, HitPoint, LegendItem, LegendLayout, LegendPosition, SeriesGeometry,
@@ -71,6 +79,9 @@ pub use dnd::{
 pub use geom::{Point, Rect};
 pub use sex_font::Style as FontStyle;
 pub use split_view::{SplitAxis, SplitEvent, SplitLayout, SplitPane, SplitView};
+pub use spring_anim::{
+    MotionCurve, SpringAnimator, SpringConfig, DEFAULT_POSITION_EPSILON, DEFAULT_VELOCITY_EPSILON,
+};
 pub use text::Face;
 pub use i18n::{Arg, Strings};
 pub use input::{Button, Event, Key, Pointer, PointerKind, Shortcut};
