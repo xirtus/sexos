@@ -94,12 +94,13 @@ pub static COMMANDS: &[Signature] = &[
     sig("select", "<column>...", "Keep only these columns", "filters", &[], S::Atoms, K::Column, true),
     sig("reject", "<column>...", "Drop these columns", "filters", &[], S::Atoms, K::Column, true),
     sig("get", "<cell path>", "Take a column, row or field: get name, get 0.name", "filters", &[], S::Atoms, K::Column, true),
-    sig("sort-by", "<column>...", "Sort rows by columns (or a list by its values)", "filters", &[f("reverse", Some('r'), false, "largest first"), f("ignore-case", Some('i'), false, "sort text without regard to case")], S::Atoms, K::Column, true),
+    sig("sort-by", "<column>...", "Sort rows by columns (or a list by its values)", "filters", &[f("reverse", Some('r'), false, "largest first"), f("desc", Some('d'), false, "sort descending (largest first)"), f("ignore-case", Some('i'), false, "sort text without regard to case")], S::Atoms, K::Column, true),
     sig("first", "[n]", "The first row, or the first n rows", "filters", &[], S::Atoms, K::None, true),
     sig("last", "[n]", "The last row, or the last n rows", "filters", &[], S::Atoms, K::None, true),
     sig("skip", "<n>", "Leave out the first n rows", "filters", &[], S::Atoms, K::None, true),
     sig("take", "<n>", "Keep the first n rows", "filters", &[], S::Atoms, K::None, true),
     sig("length", "", "How many rows or items", "filters", &[], S::Atoms, K::None, true),
+    sig("count", "", "Count rows, items, or record fields", "filters", &[], S::Atoms, K::None, true),
     sig("reverse", "", "Reverse the order of rows", "filters", &[], S::Atoms, K::None, true),
     sig("uniq", "", "Drop repeated rows", "filters", &[], S::Atoms, K::None, true),
     sig("group-by", "<column>", "Group rows into a record by a column's value", "filters", &[], S::Atoms, K::Column, true),
@@ -124,6 +125,7 @@ pub static COMMANDS: &[Signature] = &[
     sig("lines", "", "Split text into a list of lines", "strings", &[], S::Atoms, K::None, true),
     // Formats.
     sig("to json", "", "Structured data as JSON text", "formats", &[f("raw", Some('r'), false, "on one line, without indentation")], S::Atoms, K::None, true),
+    sig("to-json", "", "Structured data as JSON text", "formats", &[f("raw", Some('r'), false, "on one line, without indentation")], S::Atoms, K::None, true),
     sig("to csv", "", "A table as comma-separated text", "formats", &[], S::Atoms, K::None, true),
     sig("to tsv", "", "A table as tab-separated text", "formats", &[], S::Atoms, K::None, true),
     sig("to text", "", "Anything as plain text", "formats", &[], S::Atoms, K::None, true),
@@ -142,7 +144,7 @@ pub static COMMANDS: &[Signature] = &[
 pub const NAMESPACES: &[&str] = &["math", "str", "split", "to", "from", "date"];
 
 /// Words with meaning of their own in conditions and statements.
-pub const KEYWORDS: &[&str] = &["let", "and", "or", "xor", "not", "in", "not-in", "mod", "starts-with", "ends-with", "true", "false", "null"];
+pub const KEYWORDS: &[&str] = &["let", "and", "or", "xor", "not", "contains", "in", "not-in", "mod", "starts-with", "ends-with", "true", "false", "null"];
 
 pub fn lookup(name: &str) -> Option<&'static Signature> {
     COMMANDS.iter().find(|s| s.name == name)

@@ -199,7 +199,7 @@ fn help_lists_and_explains() {
     assert!(rows.len() > 50);
     assert_eq!(val("help | where command == where | get description.0"), s("Keep the rows where the condition holds: where size > 1mb and name =~ rs"));
     assert_eq!(val("help math | get command"), strs(&["math sum", "math avg", "math min", "math max"]));
-    assert_eq!(ok("help sort-by"), "Sort rows by columns (or a list by its values)\n\nUsage:\n  sort-by <column>...\n\nFlags:\n  -r, --reverse      largest first\n  -i, --ignore-case  sort text without regard to case\n");
+    assert_eq!(ok("help sort-by"), "Sort rows by columns (or a list by its values)\n\nUsage:\n  sort-by <column>...\n\nFlags:\n  -r, --reverse      largest first\n  -d, --desc         sort descending (largest first)\n  -i, --ignore-case  sort text without regard to case\n");
     assert!(err("help sortby").contains("did you mean `sort-by`?"));
 }
 
