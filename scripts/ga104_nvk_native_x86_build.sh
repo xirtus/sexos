@@ -32,13 +32,11 @@ finish() {
         printf '\nLast 80 build log lines:\n'
         tail -n 80 "$log" 2>/dev/null || true
     } > "$log_dir/summary.txt"
-    if [[ -f "$log" ]]; then gzip -c "$log" > "$log_dir/build.log.gz"; fi
+    if [[ -f "$log" ]]; then tail -n 2000 "$log" | gzip -c > "$log_dir/build.log.gz"; fi
     if (( mounted_proc )); then sudo umount "$root/proc"; fi
     if (( mounted_dev )); then sudo umount "$root/dev"; fi
-    case "$scratch" in
-        "$scratch_parent"/ga104-nvk-x86.*) rm -rf -- "$scratch" ;;
-        *) printf 'Refusing unsafe scratch cleanup: %s\n' "$scratch" >&2 ;;
-    esac
+    # GitHub destroys RUNNER_TEMP with the ephemeral VM after the job.
+    # Keep cleanup to unmounting; no recursive filesystem deletion here.
     exit "$rc"
 }
 trap finish EXIT
