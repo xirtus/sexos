@@ -400,20 +400,41 @@ impl<'m, 'a> Session<'m, 'a> {
                                    handle: u32, engine: u32,
                                    params: &[u8; crate::channel::PARAM_BYTES],
                                    telemetry: &mut Option<GrAllocTelemetry>) -> Result<(), Error> {
+        // Preserve the boot-client diagnostic while the fresh-VMM path is
+        // staged separately. Both paths share the same wire validation.
+        unsafe { self.alloc_gr_channel_for(m, c, CLIENT, DEVICE, handle, engine,
+            params, telemetry) }
+    }
+
+    /// Allocate a GR C56F below the supplied, retained RM client/device.
+    /// This is the fresh-VMM variant of `alloc_gr_channel_observed`; it does
+    /// not bind, schedule, promote or publish any GPU work.
+    ///
+    /// # Safety
+    /// `client` and `device` are a correlated, live RM tree in this session;
+    /// the caller owns the attached VAS named by `params`, the exclusive
+    /// channel ID and initialized backing. Retain all leases after any
+    /// uncertain reply until channel teardown or GPU reset is verified.
+    pub unsafe fn alloc_gr_channel_for(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+                                   client: u32, device: u32, handle: u32, engine: u32,
+                                   params: &[u8; crate::channel::PARAM_BYTES],
+                                   telemetry: &mut Option<GrAllocTelemetry>) -> Result<(), Error> {
         *telemetry = None;
         use crate::channel::{CLASS, PARAM_BYTES};
         let flags = rd32(params, 20).ok_or(Error::Gsp("missing GR channel flags"))?;
         let channel_id = (((flags >> 12) & 0x1ff) << 3) | ((flags >> 8) & 7);
-        if !(1..=8).contains(&engine) || rd32(params, 128) != Some(engine)
+        if client == 0 || device == 0 || client == device || handle == client
+            || handle == device || !(1..=8).contains(&engine)
+            || rd32(params, 128) != Some(engine)
             || handle != (0xf1f00000 | channel_id)
         {
             return Err(Error::Gsp("invalid GR channel allocation identity"));
         }
         let mut req = [0; ALLOC_HDR + PARAM_BYTES];
-        alloc_request(&mut req, CLIENT, DEVICE, handle, CLASS, params);
+        alloc_request(&mut req, client, device, handle, CLASS, params);
         let r = self.call(m, c, FN_GSP_RM_ALLOC, &req)?;
         *telemetry = Some(GrAllocTelemetry::capture(&req, r));
-        if r.len() < ALLOC_HDR || rd32(r, 0) != Some(CLIENT) || rd32(r, 4) != Some(DEVICE)
+        if r.len() < ALLOC_HDR || rd32(r, 0) != Some(client) || rd32(r, 4) != Some(device)
             || rd32(r, 8) != Some(handle) || rd32(r, 12) != Some(CLASS) {
             return Err(Error::Gsp("unexpected GR channel allocation reply"));
         }
@@ -533,10 +554,29 @@ impl<'m, 'a> Session<'m, 'a> {
         client: u32, subdevice: u32,
         params: &[u8; crate::gr_context::PROMOTE_BYTES],
     ) -> Result<GrPromotionReceipt, Error> {
+        if client != CLIENT || subdevice != SUBDEVICE {
+            return Err(Error::Gsp("invalid boot GR promotion identity"));
+        }
+        unsafe { self.promote_gr_context_for(m, c, client, subdevice, params) }
+    }
+
+    /// Promote a context below the supplied retained RM client/subdevice.
+    /// A successful reply admits only this context; it does not prove GPU
+    /// execution or permit retiring its physical mappings.
+    ///
+    /// # Safety
+    /// The client/subdevice are a correlated live tree in this session; the
+    /// caller retains that tree, channel, VAS, mappings and VRAM through an
+    /// uncertain reply until teardown or reset is independently verified.
+    pub unsafe fn promote_gr_context_for(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+        client: u32, subdevice: u32,
+        params: &[u8; crate::gr_context::PROMOTE_BYTES],
+    ) -> Result<GrPromotionReceipt, Error> {
         use crate::gr_context::{PROMOTE_BYTES, PROMOTE_CTX};
         let channel = rd32(params, 16).ok_or(Error::Gsp("missing GR promotion channel"))?;
         let count = rd32(params, 40).ok_or(Error::Gsp("missing GR promotion entries"))?;
-        if client != CLIENT || subdevice != SUBDEVICE || rd32(params, 0) != Some(1)
+        if client == 0 || subdevice == 0 || client == subdevice
+            || rd32(params, 0) != Some(1)
             || rd32(params, 12) != Some(client) || channel == 0
             || !(1..=16).contains(&count)
         {
@@ -571,12 +611,26 @@ impl<'m, 'a> Session<'m, 'a> {
     pub unsafe fn initialize_golden_gr_object(&mut self, m: &mut impl Mmio,
         c: &mut impl Clock, channel: u32, object: u32,
     ) -> Result<FreeReply, Error> {
+        unsafe { self.initialize_golden_gr_object_for(m, c, CLIENT, channel, object) }
+    }
+
+    /// Allocate and close the temporary C797 object under a retained client.
+    /// The channel, context buffers and VAS stay pinned on every outcome.
+    ///
+    /// # Safety
+    /// `client` owns a correlated promoted golden channel in this session.
+    /// The caller keeps the full RM tree, channel and all mappings alive until
+    /// verified retirement or reset, including after an ambiguous reply.
+    pub unsafe fn initialize_golden_gr_object_for(&mut self, m: &mut impl Mmio,
+        c: &mut impl Clock, client: u32, channel: u32, object: u32,
+    ) -> Result<FreeReply, Error> {
         const CLASS: u32 = crate::graphics_probe::AMPERE_B;
-        if channel == 0 || object == 0 || [CLIENT, DEVICE, SUBDEVICE, channel].contains(&object) {
+        if client == 0 || channel == 0 || object == 0
+            || [client, DEVICE, SUBDEVICE, channel].contains(&object) {
             return Err(Error::Gsp("invalid golden GR class object identity"));
         }
         let mut req = [0u8; ALLOC_HDR];
-        alloc_request(&mut req, CLIENT, channel, object, CLASS, &[]);
+        alloc_request(&mut req, client, channel, object, CLASS, &[]);
         let reply = self.call(m, c, FN_GSP_RM_ALLOC, &req)?;
         if reply.len() != ALLOC_HDR || reply[..16] != req[..16]
             || rd32(reply, 20) != Some(0)
@@ -588,8 +642,9 @@ impl<'m, 'a> Session<'m, 'a> {
             Some(status) => return Err(Error::Rm { what: CLASS, status }),
             None => return Err(Error::Gsp("missing golden GR class allocation status")),
         }
-        let free = self.free_receipt(m, c, CLIENT, object)?;
-        if !matches!(free, FreeReply::Object { client: CLIENT, object: reply } if reply == object) {
+        let free = self.free_receipt(m, c, client, object)?;
+        if !matches!(free, FreeReply::Object { client: reply_client, object: reply }
+            if reply_client == client && reply == object) {
             return Err(Error::Gsp("uncorrelated golden GR class close reply"));
         }
         Ok(free)
