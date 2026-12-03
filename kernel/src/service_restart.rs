@@ -54,6 +54,17 @@ static GPU_CONTAINMENT_DONE: core::sync::atomic::AtomicBool = core::sync::atomic
 // Published only after the containment observations finish. A later ACPI
 // request must independently recheck PCI and VT-d before changing power.
 static GPU_POWER_CUT_READY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+// Kernel-owned identity of the contained PD53 run. Never minted by a recovery
+// service or inferred from a user-visible log line.
+static GPU_CRASH_NONCE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static GPU_CRASH_EPOCH: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn gpu_crash_containment_receipt() -> Option<(u64, u64)> {
+    if !gpu_crash_power_cut_ready() { return None; }
+    let nonce = GPU_CRASH_NONCE.load(Ordering::Acquire);
+    let epoch = GPU_CRASH_EPOCH.load(Ordering::Acquire);
+    (nonce != 0 && epoch != 0).then_some((nonce, epoch))
+}
 
 /// The ACPI recovery diagnostic may cut power only after the crashed GPU PD
 /// has finished mandatory containment. This does not retire its DMA pool.
@@ -586,6 +597,10 @@ fn poll_one(index: usize) -> bool {
                     s.pd, epoch, reason,
                 );
             }
+        }
+        if power_cut_ready {
+            GPU_CRASH_EPOCH.store(epoch, Ordering::Release);
+            GPU_CRASH_NONCE.fetch_add(1, Ordering::AcqRel);
         }
         GPU_POWER_CUT_READY.store(power_cut_ready, Ordering::Release);
         crate::serial_println!("[service.restart.gpu_power_cut] pd={} epoch={} ready={} pool_quarantined=1", s.pd, epoch, power_cut_ready as u8);
