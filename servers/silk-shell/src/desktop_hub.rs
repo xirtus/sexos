@@ -44,6 +44,11 @@ pub mod lock_screen;
 #[path = "session_restore.rs"]
 pub mod session_restore;
 
+#[path = "window_rules.rs"]
+pub mod window_rules;
+#[path = "monitor_workspaces.rs"]
+pub mod monitor_workspaces;
+
 #[cfg(not(test))]
 use crate::{
     clipboard_history, lock_screen, notifications, overview, scratchpad, session_restore,
@@ -55,6 +60,10 @@ use alloc::vec::Vec;
 
 pub use clipboard_history::ClipboardHistory;
 pub use lock_screen::{LockPhase, LockScreenState, UnlockOutcome};
+pub use monitor_workspaces::{
+    DisconnectReport, MonitorError, MonitorId, MonitorInfo, MonitorRect,
+    MonitorWorkspaceManager, ReconnectReport, WindowId, WorkspaceBinding, WorkspaceId,
+};
 pub use notifications::{DndMode, NotificationCenter, Urgency};
 pub use overview::{OverviewAction, OverviewConfig, OverviewKey, OverviewLayout, OverviewWindow, SpaceInfo};
 pub use scratchpad::{ScratchpadAction, ScratchpadManager};
@@ -63,6 +72,9 @@ pub use session_restore::{
 };
 pub use spaces_mgr::{SpaceError, SpacesManager};
 pub use switcher::{SwitcherAction, SwitcherWindow, WindowSwitcher};
+pub use window_rules::{
+    MatchPattern, MatchSpec, PlacementMode, RuleAction, RuleEngine, WindowActions, WindowRule,
+};
 
 /// High-level desktop keyboard chords routed by `DesktopHub::dispatch_desktop_chord`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +207,8 @@ pub struct DesktopHub {
     pub clipboard: ClipboardHistory,
     pub scratchpads: ScratchpadManager,
     pub lock: LockScreenState,
+    pub window_rules: RuleEngine,
+    pub monitor_workspaces: MonitorWorkspaceManager,
     clipboard_overlay_open: bool,
     work_area: scratchpad::Rect,
     screen_rect: session_restore::Rect,
@@ -207,20 +221,69 @@ impl DesktopHub {
     pub fn new(screen_w: u32, screen_h: u32, now_ms: u64) -> Self {
         let w = screen_w.max(1);
         let h = screen_h.max(1);
+        let spaces = SpacesManager::new();
+        let mut monitor_workspaces =
+            MonitorWorkspaceManager::with_primary(0, "primary", MonitorRect::new(0, 0, w, h));
+        for idx in 0..spaces.len() {
+            let name = spaces.get(idx).map(|s| s.name()).unwrap_or("Space");
+            let _ = monitor_workspaces.bind_workspace(idx as u8, name, 0);
+        }
         Self {
             notifications: NotificationCenter::new(),
             switcher: WindowSwitcher::new(),
-            spaces: SpacesManager::new(),
+            spaces,
             overview: OverviewLayout::new(OverviewConfig::default_for_screen(w, h)),
             clipboard: ClipboardHistory::new(),
             scratchpads: ScratchpadManager::with_defaults(),
             lock: LockScreenState::new(now_ms),
+            window_rules: RuleEngine::new(),
+            monitor_workspaces,
             clipboard_overlay_open: false,
             work_area: scratchpad::Rect::new(0, 0, w, h),
             screen_rect: session_restore::Rect::new(0, 0, w, h),
             windows: Vec::new(),
             next_restored_window_id: 1_000,
         }
+    }
+
+    /// Evaluate declarative window rules against `win` and apply placement, workspace,
+    /// preferred size, and centering directives in place.
+    pub fn apply_window_rules(&self, win: &mut DesktopWindow) -> WindowActions {
+        let actions = self.window_rules.evaluate(&win.app_name, &win.title);
+        if let Some(ws) = actions.pin_workspace {
+            let max_space = self.spaces.len().saturating_sub(1) as u8;
+            win.space = ws.min(max_space);
+        }
+        if let Some((pw, ph)) = actions.preferred_size {
+            if pw > 0 {
+                win.width = pw as u32;
+            }
+            if ph > 0 {
+                win.height = ph as u32;
+            }
+        }
+        match actions.placement {
+            Some(PlacementMode::Float) => {
+                let w = win.width.clamp(1, self.screen_rect.w.max(1));
+                let h = win.height.clamp(1, self.screen_rect.h.max(1));
+                let (x, y) = if actions.center_on_monitor {
+                    (
+                        self.screen_rect.x + ((self.screen_rect.w.saturating_sub(w)) / 2) as i32,
+                        self.screen_rect.y + ((self.screen_rect.h.saturating_sub(h)) / 2) as i32,
+                    )
+                } else if let Some(prev) = win.floating_rect {
+                    (prev.x, prev.y)
+                } else {
+                    (self.screen_rect.x, self.screen_rect.y)
+                };
+                win.floating_rect = Some(session_restore::Rect::new(x, y, w, h));
+            }
+            Some(PlacementMode::Tile) => {
+                win.floating_rect = None;
+            }
+            None => {}
+        }
+        actions
     }
 
     #[inline]
@@ -992,5 +1055,50 @@ mod tests {
         let mut tampered = encoded;
         tampered.push_str("WIN evil 0 T 0\n");
         assert!(restored_hub.restore_session_from_str(&tampered).is_err());
+    }
+
+    #[test]
+    fn desktop_hub_applies_window_rules_and_tracks_multi_monitor_hotplug() {
+        let mut hub = DesktopHub::new(1920, 1080, 1_000);
+        hub.window_rules.add_rule(
+            WindowRule::new(0, "float-spindle-prefs", MatchSpec::app_exact("Spindle"))
+                .with_priority(10)
+                .with_actions(&[
+                    RuleAction::Float,
+                    RuleAction::PreferredSize(800, 600),
+                    RuleAction::CenterOnMonitor,
+                    RuleAction::PinWorkspace(2),
+                    RuleAction::FocusStealGuard,
+                ]),
+        );
+
+        let mut win = DesktopWindow::tiled(201, 1, "Spindle", "Preferences", 0, 1200, 800);
+        let actions = hub.apply_window_rules(&mut win);
+        assert!(actions.is_floating());
+        assert!(actions.blocks_focus_steal());
+        assert_eq!(win.space, 2);
+        assert_eq!(
+            win.floating_rect,
+            Some(session_restore::Rect::new(560, 240, 800, 600))
+        );
+
+        // Connect external monitor, bind workspace 5, attach window, disconnect & reconnect.
+        hub.monitor_workspaces
+            .connect_monitor(1, "DP-1", MonitorRect::new(1920, 0, 2560, 1440), false)
+            .unwrap();
+        hub.monitor_workspaces.bind_workspace(5, "External", 1).unwrap();
+        hub.monitor_workspaces.attach_window(201, 5).unwrap();
+        assert_eq!(hub.monitor_workspaces.window_monitor(201), Some(1));
+
+        let disc = hub.monitor_workspaces.disconnect_monitor(1).unwrap();
+        assert_eq!(disc.fallback_monitor, 0);
+        assert_eq!(hub.monitor_workspaces.window_monitor(201), Some(0));
+
+        let rec = hub
+            .monitor_workspaces
+            .connect_monitor(1, "DP-1", MonitorRect::new(1920, 0, 2560, 1440), false)
+            .unwrap();
+        assert_eq!(rec.restored_workspaces, alloc::vec![5]);
+        assert_eq!(hub.monitor_workspaces.window_monitor(201), Some(1));
     }
 }
