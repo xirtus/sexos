@@ -12,6 +12,8 @@ pub const OP_COLLAR_CONSENT_POLL: u64 = 0xC3;
 pub const OP_COLLAR_CONSENT_DECIDE: u64 = 0xC4;
 pub const OP_COLLAR_RELOAD_RULES: u64 = 0xC5;
 pub const OP_COLLAR_DIARY_COUNT: u64 = 0xC6;
+pub const OP_COLLAR_SESSION_LOCK: u64 = 0xC7;
+pub const OP_COLLAR_SESSION_UNLOCK: u64 = 0xC8;
 
 /// Monotonic identifier for a pending Silk Shell consent prompt (0 is reserved).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -67,6 +69,9 @@ pub enum DenyReason {
     ZeroTtl = 10,
     GrantsFull = 11,
     DiaryFailure = 12,
+    RateLimited = 13,
+    OutsideTimeWindow = 14,
+    SessionLocked = 15,
 }
 
 impl DenyReason {
@@ -88,6 +93,9 @@ impl DenyReason {
             10 => Some(Self::ZeroTtl),
             11 => Some(Self::GrantsFull),
             12 => Some(Self::DiaryFailure),
+            13 => Some(Self::RateLimited),
+            14 => Some(Self::OutsideTimeWindow),
+            15 => Some(Self::SessionLocked),
             _ => None,
         }
     }
@@ -106,6 +114,9 @@ impl DenyReason {
             Self::ZeroTtl => "zero_ttl",
             Self::GrantsFull => "grants_full",
             Self::DiaryFailure => "diary_failure",
+            Self::RateLimited => "rate_limited",
+            Self::OutsideTimeWindow => "outside_time_window",
+            Self::SessionLocked => "session_locked",
         }
     }
 }

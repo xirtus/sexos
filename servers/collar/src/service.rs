@@ -17,6 +17,7 @@ use sex_collar::{
 use crate::protocol::{
     ConsentCard, ConsentDecision, ConsentRequestId, ConsentStatus, DenyReason,
 };
+use crate::schedule::GrantGuard;
 
 /// Domain ID of Silk Shell, the sole authority permitted to poll and decide
 /// interactive consent cards on behalf of the person at the console.
@@ -153,6 +154,7 @@ pub struct CollarService<D: DiarySink> {
     next_consent_id: u64,
     next_grant_id: u64,
     diary_count: u64,
+    grant_guard: GrantGuard,
 }
 
 impl<D: DiarySink> CollarService<D> {
@@ -172,7 +174,20 @@ impl<D: DiarySink> CollarService<D> {
             next_consent_id: 1,
             next_grant_id: 1,
             diary_count: 0,
+            grant_guard: GrantGuard::default(),
         }
+    }
+
+    pub fn grant_guard(&self) -> &GrantGuard {
+        &self.grant_guard
+    }
+
+    pub fn grant_guard_mut(&mut self) -> &mut GrantGuard {
+        &mut self.grant_guard
+    }
+
+    pub fn is_session_locked(&self) -> bool {
+        self.grant_guard.is_session_locked()
     }
 
     pub fn diary(&self) -> &D {
@@ -336,6 +351,12 @@ impl<D: DiarySink> CollarService<D> {
             return ConsentStatus::Denied(DenyReason::RuleDenied);
         }
 
+        // 1b. Enforce session lock, time-of-day policy window, and per-PD rate limit.
+        if let Err(denial) = self.grant_guard.check(caller_pd, now) {
+            let _ = self.log_diary(now, Effect::Deny, right, target, run, now, actor);
+            return ConsentStatus::Denied(denial.into_deny_reason());
+        }
+
         if let Some(rule_expiry) = self.rule_permit_expiry(right, target, run, now) {
             let expires_at = requested_expiry.min(rule_expiry);
             if expires_at <= now {
@@ -465,6 +486,18 @@ impl<D: DiarySink> CollarService<D> {
                 Ok(ConsentStatus::Denied(DenyReason::UserDenied))
             }
             ConsentDecision::Approve { ttl_secs } => {
+                if let Err(denial) = self.grant_guard.check(card.caller_pd, now) {
+                    let _ = self.log_diary(
+                        now,
+                        Effect::Deny,
+                        card.right,
+                        &card.target,
+                        card.run,
+                        now,
+                        approver_actor,
+                    );
+                    return Ok(ConsentStatus::Denied(denial.into_deny_reason()));
+                }
                 if ttl_secs == 0 {
                     let _ = self.log_diary(
                         now,
@@ -613,6 +646,50 @@ impl<D: DiarySink> CollarService<D> {
         self.revoke_pd(requester_pd, now)
     }
 
+    /// Automatically revoke all active elevated grants and pending consent cards
+    /// when the user locks the screen, recording diary audit entries for each
+    /// revoked item and blocking new grants until `on_session_unlock`.
+    ///
+    /// Returns the number of active grants revoked.
+    pub fn on_session_lock(&mut self, now: u64) -> usize {
+        self.grant_guard.on_session_lock(now);
+
+        let revoked_grants: Vec<ActiveGrant> = self.active_grants.drain(..).collect();
+        let cancelled_consents: Vec<ConsentCard> = self.pending_consents.drain(..).collect();
+        let revoked_count = revoked_grants.len();
+
+        for g in revoked_grants {
+            let _ = self.log_diary(
+                now,
+                Effect::Deny,
+                g.grant.right,
+                &g.grant.target,
+                g.grant.run,
+                now,
+                "collar:session_lock",
+            );
+        }
+        for c in cancelled_consents {
+            let _ = self.log_diary(
+                now,
+                Effect::Deny,
+                c.right,
+                &c.target,
+                c.run,
+                now,
+                "collar:session_lock",
+            );
+        }
+
+        revoked_count
+    }
+
+    /// Clear the session-lock gate once the user unlocks the screen.
+    /// Previously revoked grants stay revoked and must be re-requested.
+    pub fn on_session_unlock(&mut self, now: u64) {
+        self.grant_guard.on_session_unlock(now);
+    }
+
     fn rule_denies(&self, right: Right, target: &str, run: u64, now: u64) -> bool {
         self.rules
             .iter()
@@ -652,6 +729,7 @@ impl<D: DiarySink> CollarService<D> {
                 return ConsentStatus::Denied(DenyReason::DiaryFailure);
             }
             self.active_grants[idx].grant.expires_at = expires_at;
+            self.grant_guard.record_grant(caller_pd, now);
             return ConsentStatus::Granted(self.active_grants[idx].grant.clone());
         }
 
@@ -680,6 +758,7 @@ impl<D: DiarySink> CollarService<D> {
             caller_pd,
             grant: grant.clone(),
         });
+        self.grant_guard.record_grant(caller_pd, now);
         ConsentStatus::Granted(grant)
     }
 
@@ -1156,5 +1235,140 @@ deny network target https://pkg.sexos.org run 11 until 1000
             decode_jsonl("{\"at\":1,\"effect\":\"permit\",\"right\":\"graft\",\"run\":1,\"until\":2,\"actor\":\"x\"}"),
             Err(DiaryCodecError::MissingField("target"))
         );
+    }
+
+    #[test]
+    fn per_pd_sliding_window_rate_limit_blocks_grant_flood_and_recovers() {
+        let mut svc = CollarService::new(MemoryDiary::new());
+        svc.grant_guard_mut().set_rate_limit(2, 60);
+        svc.reload_rules(
+            "permit graft target /apps/a run 1 until 1000\n\
+             permit graft target /apps/b run 2 until 1000\n\
+             permit graft target /apps/c run 3 until 1000\n\
+             permit graft target /apps/d run 4 until 1000\n",
+        )
+        .unwrap();
+
+        // First two grants for PD 20 succeed at t=100 and t=120.
+        assert!(matches!(
+            svc.request_grant(20, "patchwork", Right::Graft, "/apps/a", 1, 60, 100),
+            ConsentStatus::Granted(_)
+        ));
+        assert!(matches!(
+            svc.request_grant(20, "patchwork", Right::Graft, "/apps/b", 2, 60, 120),
+            ConsentStatus::Granted(_)
+        ));
+
+        // Third grant for PD 20 within the 60s sliding window is rate-limited.
+        assert_eq!(
+            svc.request_grant(20, "patchwork", Right::Graft, "/apps/c", 3, 60, 159),
+            ConsentStatus::Denied(DenyReason::RateLimited)
+        );
+
+        // Separate PD 21 has its own independent bucket and succeeds.
+        assert!(matches!(
+            svc.request_grant(21, "spindle", Right::Graft, "/apps/c", 3, 60, 159),
+            ConsentStatus::Granted(_)
+        ));
+
+        // At t=160, the t=100 grant expires from the 60s sliding window -> PD 20 can mint again.
+        assert!(matches!(
+            svc.request_grant(20, "patchwork", Right::Graft, "/apps/d", 4, 60, 160),
+            ConsentStatus::Granted(_)
+        ));
+
+        // Diary recorded the rate-limit denial.
+        let records = svc.diary().decoded_records().unwrap();
+        assert_eq!(
+            records.iter().filter(|r| r.effect == Effect::Deny).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn time_window_policy_blocks_outside_hours_and_permits_inside() {
+        use crate::schedule::TimeWindow;
+
+        let mut svc = CollarService::new(MemoryDiary::new());
+        // Restrict elevated grants to 09:00..17:00 UTC.
+        svc.grant_guard_mut()
+            .set_time_window(TimeWindow::from_hm(9, 0, 17, 0));
+        svc.reload_rules("permit power target machine run 1 until 100000\n")
+            .unwrap();
+
+        // 08:30 (30_600s) -> outside policy window.
+        assert_eq!(
+            svc.request_grant(30, "spindle", Right::Power, "machine", 1, 60, 8 * 3600 + 30 * 60),
+            ConsentStatus::Denied(DenyReason::OutsideTimeWindow)
+        );
+        // 17:00 (61_200s) -> end_min is exclusive, outside policy window.
+        assert_eq!(
+            svc.request_grant(30, "spindle", Right::Power, "machine", 1, 60, 17 * 3600),
+            ConsentStatus::Denied(DenyReason::OutsideTimeWindow)
+        );
+        // 10:15 (36_900s) -> inside policy window, granted.
+        assert!(matches!(
+            svc.request_grant(30, "spindle", Right::Power, "machine", 1, 60, 10 * 3600 + 15 * 60),
+            ConsentStatus::Granted(_)
+        ));
+    }
+
+    #[test]
+    fn on_session_lock_revokes_all_active_grants_and_writes_diary_audit_records() {
+        let mut svc = CollarService::new(MemoryDiary::new());
+        svc.reload_rules(
+            "permit graft target /apps/patchwork run 10 until 2000\n\
+             permit disks target /disk/nvme0n1 run 11 until 2000\n",
+        )
+        .unwrap();
+
+        // Mint two active elevated grants across two different PDs, plus one pending consent card.
+        assert!(matches!(
+            svc.request_grant(20, "patchwork", Right::Graft, "/apps/patchwork", 10, 300, 100),
+            ConsentStatus::Granted(_)
+        ));
+        assert!(matches!(
+            svc.request_grant(21, "bdsm", Right::Disks, "/disk/nvme0n1", 11, 300, 105),
+            ConsentStatus::Granted(_)
+        ));
+        assert!(matches!(
+            svc.request_grant(22, "spindle", Right::Power, "machine", 12, 120, 110),
+            ConsentStatus::Pending(_)
+        ));
+        assert_eq!(svc.active_grants().len(), 2);
+
+        // User locks the screen at t=200 -> all active grants & pending prompts revoked.
+        let revoked = svc.on_session_lock(200);
+        assert_eq!(revoked, 2);
+        assert!(svc.is_session_locked());
+        assert!(svc.active_grants().is_empty());
+        assert!(!svc.check_grant(20, Right::Graft, "/apps/patchwork", 10, 201));
+        assert!(!svc.check_grant(21, Right::Disks, "/disk/nvme0n1", 11, 201));
+        assert!(svc.poll_pending_consents(SILK_SHELL_PD, 201).unwrap().is_empty());
+
+        // While locked, new grant requests are denied with SessionLocked.
+        assert_eq!(
+            svc.request_grant(20, "patchwork", Right::Graft, "/apps/patchwork", 10, 60, 205),
+            ConsentStatus::Denied(DenyReason::SessionLocked)
+        );
+
+        // Verify diary audit records include "collar:session_lock" denials for every revoked item.
+        let records = svc.diary().decoded_records().unwrap();
+        let lock_audits: Vec<_> = records
+            .iter()
+            .filter(|r| r.actor == "collar:session_lock" && r.effect == Effect::Deny && r.at == 200)
+            .collect();
+        // 2 revoked active grants + 1 cancelled pending consent card = 3 lock audit entries.
+        assert_eq!(lock_audits.len(), 3);
+
+        // After unlock, previously revoked grants stay revoked until re-requested,
+        // and new requests succeed again.
+        svc.on_session_unlock(250);
+        assert!(!svc.is_session_locked());
+        assert!(!svc.check_grant(20, Right::Graft, "/apps/patchwork", 10, 251));
+        assert!(matches!(
+            svc.request_grant(20, "patchwork", Right::Graft, "/apps/patchwork", 10, 60, 252),
+            ConsentStatus::Granted(_)
+        ));
     }
 }
