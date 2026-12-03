@@ -23,6 +23,7 @@ pub const HEIGHT: usize = 4;
 pub const ROW_BYTES: usize = WIDTH * 4;
 pub const PITCH_BYTES: usize = 128;
 pub const PIXEL_BYTES: usize = ROW_BYTES * HEIGHT;
+pub const FERMI8_GOB_BYTES: usize = 64 * 8;
 const CLEAR_TARGET_ZERO_RGBA: (u32, u32) = (0x19d0, 0x3c);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,6 +155,81 @@ impl ClearState {
                 return Err(Error::Gsp("offscreen clear pixel mismatch"));
             }
             output.copy_from_slice(input);
+        }
+        Ok(packed)
+    }
+}
+
+/// Comparison model for NVK 25.0.3's optimal-tiled 4x4 RGBA8 attachment.
+///
+/// This is intentionally distinct from `ClearState`'s pitch-linear target.
+/// Mesa NIL selects one Fermi8 64x8 GOB for this one-mip image; NVK writes
+/// width=16 (dwords), array pitch=128 (dwords), and memory layout=0.
+/// It is not a complete C797 initialization or an executable clear packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TiledClearState(ClearState);
+
+impl TiledClearState {
+    pub fn validate(gpu_va: u64, format: u32, memory: u32, pitch: u32,
+        height: u32, rgba: [bool; 4]) -> Result<Self, Error> {
+        valid_page_va(gpu_va)?;
+        if format != RGBA8_UNORM || memory != 0 || pitch != 64 || height != HEIGHT as u32 {
+            return Err(Error::Gsp("unsupported tiled offscreen clear layout"));
+        }
+        if rgba == [false; 4] {
+            return Err(Error::Gsp("offscreen clear color matches zero staging"));
+        }
+        Ok(Self(ClearState { gpu_va, rgba }))
+    }
+
+    /// Effective C797 state values to compare with a producer/EXEC/ring join.
+    /// The clear method remains MME-emitted, not a direct push instruction.
+    pub fn methods(&self) -> [(u32, u32); 22] {
+        let mut methods = self.0.methods();
+        methods[2].1 = 16; // SET_COLOR_TARGET_WIDTH, GOB width in dwords
+        methods[5].1 = 0;  // SET_COLOR_TARGET_MEMORY, block-linear
+        methods[7].1 = 128; // SET_COLOR_TARGET_ARRAY_PITCH, 512 bytes in dwords
+        methods
+    }
+
+    /// A raw target page alone is not a completion witness. Require the
+    /// source-backed clear/wait/release tail and a distinct before/after
+    /// semaphore before interpreting its pixels.
+    pub fn verify_fenced_readback(&self, fence_va: u64, token: u32,
+        methods: &[(u32, u32)], fence_words: [u32; 2],
+        target: &[u8; PAGE as usize]) -> Result<[u8; PIXEL_BYTES], Error> {
+        if fence_words[0] == token || fence_words[1] != token
+            || methods != self.0.completion_methods(fence_va, token)? {
+            return Err(Error::Gsp("incomplete tiled offscreen clear capture"));
+        }
+        self.verify_readback(target)
+    }
+
+    /// Decode a raw PRAMIN page after a separately proven render fence.
+    /// The entire 512-byte GOB belongs to the image; only writes beyond it
+    /// violate the page guard. Unused texels need an actual GPU reference
+    /// before their unchanged state can be required.
+    /// Mesa 25.0.3 `src/nouveau/nil/copy.rs` gives the Fermi8 bit interleave
+    /// x5 y2 y1 x4 y0 x3 x2 x1 x0 for byte coordinates within one GOB.
+    pub fn verify_readback(&self, target: &[u8; PAGE as usize])
+        -> Result<[u8; PIXEL_BYTES], Error> {
+        let pixel = self.0.rgba.map(|on| if on { 255 } else { 0 });
+        let mut packed = [0; PIXEL_BYTES];
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                for component in 0..4 {
+                    let xb = x * 4 + component;
+                    let at = (xb & 15) | ((y & 1) << 4) | ((xb & 16) << 1)
+                        | ((y & 2) << 5) | ((xb & 32) << 3);
+                    if target[at] != pixel[component] {
+                        return Err(Error::Gsp("tiled offscreen clear pixel mismatch"));
+                    }
+                    packed[(y * WIDTH + x) * 4 + component] = target[at];
+                }
+            }
+        }
+        if target[FERMI8_GOB_BYTES..].iter().any(|byte| *byte != 0) {
+            return Err(Error::Gsp("tiled offscreen clear changed guard bytes"));
         }
         Ok(packed)
     }
@@ -312,5 +388,63 @@ mod tests {
         );
         page[(HEIGHT - 1) * PITCH_BYTES + ROW_BYTES - 1] = 0;
         assert!(state.verify_readback(&page).is_err());
+    }
+
+    #[test]
+    fn optimal_tiled_state_matches_nvk_target_fields_without_aliasing_linear() {
+        let tiled = TiledClearState::validate(PAGE, RGBA8_UNORM, 0, 64, 4,
+            [false, false, true, true]).unwrap();
+        let methods = tiled.methods();
+        assert_eq!(&methods[..10], &[
+            (0x0800, 0), (0x0804, PAGE as u32), (0x0808, 16), (0x080c, 4),
+            (0x0810, RGBA8_UNORM), (0x0814, 0), (0x0818, 1),
+            (0x081c, 128), (0x0820, 0), (0x19e0, 0),
+        ]);
+        assert_ne!(methods, state(PAGE).methods());
+        for (format, layout, pitch, height) in [
+            (0xcf, 0, 64, 4), (RGBA8_UNORM, PITCH_LAYOUT, 64, 4),
+            (RGBA8_UNORM, 0, 128, 4), (RGBA8_UNORM, 0, 64, 8),
+        ] {
+            assert!(TiledClearState::validate(PAGE, format, layout, pitch,
+                height, [false, false, true, true]).is_err());
+        }
+    }
+
+    #[test]
+    fn fermi8_gob_readback_checks_pixels_and_page_guard() {
+        let tiled = TiledClearState::validate(PAGE, RGBA8_UNORM, 0, 64, 4,
+            [false, false, true, true]).unwrap();
+        let mut page = [0; PAGE as usize];
+        // Mesa NIL's 64x8 Fermi8 interleave places each 16-byte row at
+        // 0x00, 0x10, 0x40 and 0x50 for this 4x4 RGBA8 image.
+        for at in [0, 0x10, 0x40, 0x50] {
+            for pixel in page[at..at + ROW_BYTES].chunks_exact_mut(4) {
+                pixel.copy_from_slice(&[0, 0, 255, 255]);
+            }
+        }
+        assert_eq!(tiled.verify_readback(&page).unwrap(),
+            [0, 0, 255, 255].repeat(16).as_slice());
+        let fence_va = 2 * PAGE;
+        let token = 7;
+        let completion = tiled.0.completion_methods(fence_va, token).unwrap();
+        assert_eq!(tiled.verify_fenced_readback(fence_va, token, &completion,
+            [0, token], &page).unwrap(), [0, 0, 255, 255].repeat(16).as_slice());
+        assert_eq!(tiled.verify_fenced_readback(fence_va, token, &completion,
+            [token, token], &page),
+            Err(Error::Gsp("incomplete tiled offscreen clear capture")));
+        for at in [FERMI8_GOB_BYTES, PAGE as usize - 1] {
+            let mut corrupt = page;
+            corrupt[at] = 1;
+            assert_eq!(tiled.verify_readback(&corrupt),
+                Err(Error::Gsp("tiled offscreen clear changed guard bytes")));
+        }
+        for at in [0x20, 0x60, FERMI8_GOB_BYTES - 1] {
+            let mut changed = page;
+            changed[at] = 1;
+            assert!(tiled.verify_readback(&changed).is_ok());
+        }
+        page[0x50 + 2] = 0;
+        assert_eq!(tiled.verify_readback(&page),
+            Err(Error::Gsp("tiled offscreen clear pixel mismatch")));
     }
 }
