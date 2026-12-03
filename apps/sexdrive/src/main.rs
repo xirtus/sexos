@@ -31,6 +31,8 @@ mod health;
 mod io_uring_sched;
 #[allow(dead_code)]
 mod wear_level_trim;
+#[allow(dead_code)]
+mod nvme_pipeline;
 use dma_transfer::DmaTransfer;
 use sex_pdx::dma_pool::{DmaLease, DmaRegionPool};
 use sex_pdx::memory_region::{RegionView, QUERY_VIEW, READ, WRITE, DMA_ADDRESS};
