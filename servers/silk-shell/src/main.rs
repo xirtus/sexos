@@ -25,7 +25,9 @@ mod restricted_routes;
 mod wait_observer;
 mod app_input;
 mod wm;
+mod tiling;
 mod launcher_search;
+mod palette_engine;
 mod voyeur;
 mod session;
 mod config_watch;
@@ -2948,7 +2950,7 @@ unsafe fn tile_active_scene_frames() {
     tiles = ordered;
     let tiling = wm_tiling();
     let mut rects = [wm::Rect::default(); MAX_FRAMES];
-    wm::tile(&tiling, wm_work_area(), &mut rects[..count]);
+    wm_tile_rects(&tiling, wm_work_area(), &mut rects[..count]);
     layouts_glue::tile(&tiling, &order[..count], &mut rects[..count]);
     layout_plugin_glue::tile(&tiling, &order[..count], &mut rects[..count]);
     static mut WM_LAYOUT_RECORD_BUDGET: u32 = 256;

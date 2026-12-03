@@ -887,7 +887,8 @@ pub(crate) unsafe fn maybe_run_palette_rejects_app_open_batch_proof() {
     for idx in 0..COMMAND_LIST.len() {
         // The proof opens and closes apps; it never turns the machine off.
         if matches!(COMMAND_LIST[idx].command, Command::ShutDown | Command::Restart | Command::BrightnessUp | Command::BrightnessDown
-            | Command::PowerSaver | Command::PowerBalanced | Command::PowerPerformance | Command::Sleep | Command::ChargeStandard | Command::ChargeAdaptive | Command::ChargeLimit) {
+            | Command::PowerSaver | Command::PowerBalanced | Command::PowerPerformance | Command::Sleep | Command::ChargeStandard | Command::ChargeAdaptive | Command::ChargeLimit
+            | Command::LockSession | Command::ToggleTheme | Command::OpenGraft) {
             skipped = skipped.saturating_add(1);
             continue;
         }
@@ -969,7 +970,8 @@ pub(crate) unsafe fn maybe_run_palette_rejects_app_open_batch_proof() {
                 palette_batch_emit_app_focus("Program",0,ok,if ok{"ok"}else{"open_or_focus_reject"});
             }
             Command::ZoomToggle | Command::MinimizeFocused | Command::ShutDown | Command::Restart | Command::BrightnessUp | Command::BrightnessDown
-            | Command::PowerSaver | Command::PowerBalanced | Command::PowerPerformance | Command::Sleep | Command::ChargeStandard | Command::ChargeAdaptive | Command::ChargeLimit => {}
+            | Command::PowerSaver | Command::PowerBalanced | Command::PowerPerformance | Command::Sleep | Command::ChargeStandard | Command::ChargeAdaptive | Command::ChargeLimit
+            | Command::LockSession | Command::ToggleTheme | Command::OpenGraft => {}
         }
 
         if ok { passed = passed.saturating_add(1); } else { rejected = rejected.saturating_add(1); }

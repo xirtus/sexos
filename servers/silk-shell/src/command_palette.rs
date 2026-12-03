@@ -66,6 +66,9 @@ pub(crate) fn command_kind_color(cmd: Command) -> u32 {
         Command::ShutDown | Command::Restart => 0x00603030,
         Command::BrightnessUp | Command::BrightnessDown => 0x00605820,
         Command::PowerSaver | Command::PowerBalanced | Command::PowerPerformance | Command::Sleep | Command::ChargeStandard | Command::ChargeAdaptive | Command::ChargeLimit => 0x00305830,
+        Command::LockSession => 0x00503858,
+        Command::ToggleTheme => 0x00483868,
+        Command::OpenGraft => 0x00285850,
     }
 }
 
@@ -93,6 +96,9 @@ pub(crate) fn command_palette_selected_accent() -> u32 {
             Command::ShutDown | Command::Restart => 0x00F38BA8,
             Command::BrightnessUp | Command::BrightnessDown => 0x00F9E2AF,
             Command::PowerSaver | Command::PowerBalanced | Command::PowerPerformance | Command::Sleep | Command::ChargeStandard | Command::ChargeAdaptive | Command::ChargeLimit => 0x00A6E3A1,
+            Command::LockSession => 0x00CBA6F7,
+            Command::ToggleTheme => 0x00F5C2E7,
+            Command::OpenGraft => 0x0094E2D5,
         }
     }
 }
@@ -128,6 +134,9 @@ pub(crate) unsafe fn palette_render_list() {
             Command::MinimizeFocused=>"HIDE CURRENT WINDOW",
             Command::ShutDown=>"SAVE FILES, POWER OFF",
             Command::Restart=>"SAVE FILES, START AGAIN",
+            Command::LockSession=>"LOCK SESSION",
+            Command::ToggleTheme=>"SWITCH LIGHT / DARK THEME",
+            Command::OpenGraft=>"GRAFT / PRUNE PACKAGES (PATCHWORK)",
             Command::BrightnessUp|Command::BrightnessDown|Command::PowerSaver|Command::PowerBalanced|Command::PowerPerformance|Command::Sleep|Command::ChargeStandard|Command::ChargeAdaptive|Command::ChargeLimit=>status,
             _=>status,
         };
@@ -151,11 +160,22 @@ pub(crate) unsafe fn palette_render_list() {
         serial_println!("[shell.palette.item] idx={} action={} available={} status={} reason={}",i,item.name,available as u8,status,reason);
     }
     // Type-to-search: only matching rows, best first, under the query.
+    // Inline calculator (`=2+2*8`, `=(100-20)/4`, `0xff`) evaluates live at row 0.
+    let calc_hit = palette_engine::eval_palette_query(PALETTE_QUERY.as_str());
     let (order,matches)=palette_order();
     let mut shown=[launcher::Row{name:"",status:""};COMMAND_LIST.len()];
-    for (slot,&index) in shown.iter_mut().zip(order[..matches].iter()) {*slot=rows[index];}
-    let selected=order[..matches].iter().position(|&i|i==COMMAND_PALETTE_SELECTED as usize).unwrap_or(0);
-    let (matches,selected)=voyeur::rows(&rows,&mut shown).unwrap_or((matches,selected));
+    let (matches, selected) = if let Some(ref calc) = calc_hit {
+        shown[0] = launcher::Row { name: calc.as_str(), status: "CALCULATOR  ENTER ACCEPT" };
+        let keep = matches.min(COMMAND_LIST.len().saturating_sub(1));
+        for (slot, &index) in shown[1..1 + keep].iter_mut().zip(order[..keep].iter()) {
+            *slot = rows[index];
+        }
+        (1 + keep, 0usize)
+    } else {
+        for (slot,&index) in shown.iter_mut().zip(order[..matches].iter()) {*slot=rows[index];}
+        let selected=order[..matches].iter().position(|&i|i==COMMAND_PALETTE_SELECTED as usize).unwrap_or(0);
+        voyeur::rows(&rows,&mut shown).unwrap_or((matches,selected))
+    };
     let mut head=[0u8;40];let mut head_len=0;
     for &b in b"SEARCH: ".iter().chain(PALETTE_QUERY.as_str().as_bytes()).chain(b"_") {head[head_len]=b;head_len+=1;}
     let none=[launcher::Row{name:"No match",status:"BACKSPACE TO EDIT"}];
@@ -1282,6 +1302,15 @@ pub(crate) fn palette_item_status(cmd: Command) -> (bool, &'static str, &'static
         Command::MinimizeFocused => {
             (true, "ready", "proven_safe")
         }
+        Command::LockSession => {
+            (true, "LOCK SESSION", "session_lock_ready")
+        }
+        Command::ToggleTheme => {
+            (true, "TOGGLE THEME", "theme_ready")
+        }
+        Command::OpenGraft => {
+            (true, "PATCHWORK", "graft_ready")
+        }
     }
 }
 
@@ -1302,6 +1331,7 @@ pub(crate) unsafe fn palette_execute_selected() -> bool {
         return false;
     }
     sex_pdx::serial_record!("[command_palette.execute] cmd={} name={}", cmd as u8, COMMAND_LIST[idx].name);
+    PALETTE_MRU.record(idx);
     voyeur::launched(idx);
 
     // Route to existing SurfaceAction handler paths.
@@ -1416,6 +1446,15 @@ pub(crate) unsafe fn palette_execute_selected() -> bool {
         }
         Command::MinimizeFocused => {
             access_handle_keyboard_action(SurfaceAction::AccessActivate)
+        }
+        Command::LockSession => {
+            lock::lock()
+        }
+        Command::ToggleTheme => {
+            toggle_theme_mode()
+        }
+        Command::OpenGraft => {
+            silkbar_menus_glue::launch_named_program("sexshop", true)
         }
     };
     sex_pdx::serial_record!("[shell.palette.exec] idx={} action={} ok={} reason={}",

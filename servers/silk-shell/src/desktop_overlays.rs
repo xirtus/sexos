@@ -9,8 +9,99 @@ use crate::*;
 // shell's frames, scenes and focus.
 pub(crate) static mut WM_CHORDS: wm::Chords = wm::Chords::with(shortcuts_glue::binding);
 pub(crate) static mut WM_TILING: [wm::Tiling; ATLAS_MAX_SCENES] = [wm::Tiling::DEFAULT; ATLAS_MAX_SCENES];
+pub(crate) static mut WM_SMART_GAPS: bool = true;
 pub(crate) static mut WM_ORDER: wm::Order<MAX_FRAMES> = wm::Order::new();
 pub(crate) static mut WM_SCENE_FOCUS: [u64; ATLAS_MAX_SCENES] = [0; ATLAS_MAX_SCENES];
+
+#[inline]
+fn to_tiling_dir(d: wm::Dir) -> tiling::Dir {
+    match d {
+        wm::Dir::Left => tiling::Dir::Left,
+        wm::Dir::Right => tiling::Dir::Right,
+        wm::Dir::Up => tiling::Dir::Up,
+        wm::Dir::Down => tiling::Dir::Down,
+    }
+}
+
+#[inline]
+fn to_tiling_layout(l: wm::Layout) -> tiling::LayoutKind {
+    match l {
+        wm::Layout::MasterStack => tiling::LayoutKind::MasterStack,
+        wm::Layout::Dwindle => tiling::LayoutKind::Dwindle,
+        wm::Layout::Monocle => tiling::LayoutKind::Monocle,
+        wm::Layout::Grid => tiling::LayoutKind::Grid,
+    }
+}
+
+/// Computes tiled window rectangles using the Omarchy `tiling.rs` engine
+/// (Master-Stack, Dwindle, Monocle, Grid + configurable smart gaps).
+pub(crate) unsafe fn wm_tile_rects(t: &wm::Tiling, area: wm::Rect, out: &mut [wm::Rect]) {
+    let cfg = tiling::TilingConfig {
+        layout: to_tiling_layout(t.layout),
+        master_pct: t.master_pct,
+        gaps: tiling::GapConfig {
+            inner: t.gap_inner,
+            outer: t.gap_outer,
+            smart_gaps: WM_SMART_GAPS,
+        },
+    };
+    let mut tmp = [tiling::Rect::default(); MAX_FRAMES];
+    let n = out.len().min(MAX_FRAMES);
+    tiling::tile_windows(
+        &cfg,
+        tiling::Rect::new(area.x, area.y, area.w, area.h),
+        &mut tmp[..n],
+    );
+    for i in 0..n {
+        out[i] = wm::Rect::new(tmp[i].x, tmp[i].y, tmp[i].w, tmp[i].h);
+    }
+}
+
+/// Promotes the focused tiled frame to the master slot (or toggles master with
+/// the top stack window if already master) using `tiling::swap_with_master`.
+pub(crate) unsafe fn wm_swap_master() -> bool {
+    let Some(current) = selected_frame_id() else { return false };
+    let mut frames = [(0u32, 0u64, wm::Rect::default()); MAX_FRAMES];
+    let n = wm_visible_frames(&mut frames, true);
+    if n < 2 { return false; }
+    let mut order = [0u32; MAX_FRAMES];
+    for i in 0..n { order[i] = frames[i].0; }
+    WM_ORDER.sort(&mut order[..n]);
+    let Some(pos) = order[..n].iter().position(|&f| f == current) else { return false };
+    let prev_master = order[0];
+    let prev_second = order[1];
+    if tiling::swap_with_master(&mut order[..n], pos).is_none() { return false; }
+    let (a, b) = if pos == 0 { (prev_master, prev_second) } else { (prev_master, current) };
+    if WM_ORDER.swap(a, b) {
+        layouts_glue::swapped(a, b);
+        tile_active_scene_frames();
+        true
+    } else {
+        false
+    }
+}
+
+/// Snaps the focused window to a half/quarter/maximize/center zone via `tiling::snap_rect`.
+pub(crate) unsafe fn wm_snap_focused(zone: tiling::SnapZone) -> bool {
+    let Some(fid) = selected_frame_id() else { return false };
+    let Some(sid) = active_surface_for_frame(fid) else { return false };
+    if frame_is_zoomed(fid) { toggle_zoom_frame(fid); }
+    set_frame_floating(fid, true);
+    let t = wm_tiling();
+    let area = wm_work_area();
+    let r = tiling::snap_rect(
+        zone,
+        tiling::Rect::new(area.x, area.y, area.w, area.h),
+        tiling::GapConfig {
+            inner: t.gap_inner,
+            outer: t.gap_outer,
+            smart_gaps: WM_SMART_GAPS,
+        },
+    );
+    apply_window_geometry(sid, r.x, r.y, r.w, r.h);
+    tile_active_scene_frames();
+    true
+}
 /// After a workspace switch: the window last focused there, else the first one.
 pub(crate) unsafe fn wm_restore_scene_focus() {
     // The remembered window wins over the fallback the scene switch picked.
@@ -50,9 +141,9 @@ pub(crate) unsafe fn wm_neighbour(dir: wm::Dir, tiled_only: bool) -> Option<(u32
     let mut frames = [(0u32, 0u64, wm::Rect::default()); MAX_FRAMES];
     let n = wm_visible_frames(&mut frames, tiled_only);
     let from = frames[..n].iter().position(|f| f.0 == current)?;
-    let mut rects = [wm::Rect::default(); MAX_FRAMES];
-    for i in 0..n { rects[i] = frames[i].2; }
-    let to = wm::neighbour(&rects[..n], from, dir)?;
+    let mut rects = [tiling::Rect::default(); MAX_FRAMES];
+    for i in 0..n { rects[i] = tiling::Rect::new(frames[i].2.x, frames[i].2.y, frames[i].2.w, frames[i].2.h); }
+    let to = tiling::focus_direction(&rects[..n], from, to_tiling_dir(dir))?;
     Some((current, frames[to].0, frames[to].1))
 }
 /// The frame Super+S shows and hides.
@@ -171,6 +262,9 @@ pub(crate) unsafe fn wm_action(action: wm::WmAction) -> bool {
         A::Group | A::Ungroup | A::NextTab | A::ToggleDwindle => layouts_glue::action(action),
         A::CycleWindowTint => cycle_focused_window_tint(),
         A::ToggleThemeMode => toggle_theme_mode(),
+        A::SwapMaster => wm_swap_master(),
+        A::SnapHalf(dir) => wm_snap_focused(tiling::SnapZone::from_dir(to_tiling_dir(dir))),
+        A::ToggleSmartGaps => { WM_SMART_GAPS = !WM_SMART_GAPS; tile_active_scene_frames(); true }
     };
     sex_pdx::serial_record!("[shell.wm.action] action={:?} done={} scene={}->{} focus={}->{} layout={}",
         action, done as u8, before.0, ACTIVE_SCENE_IDX, before.1, FOCUSED_SURFACE_ID, wm_tiling().layout.name());
