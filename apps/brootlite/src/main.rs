@@ -17,6 +17,7 @@
 
 extern crate alloc;
 
+mod catalog_rank;
 mod draw;
 mod poster_cache;
 mod provider;
@@ -359,13 +360,22 @@ impl App {
             self.posters.fetch_one(window, &item.poster);
         }
 
-        let (streams, status) = fetch_streams(
+        let (mut streams, status) = fetch_streams(
             window,
             &self.pack,
             &item.media_type,
             &item.id,
             &item.name,
         );
+        crate::catalog_rank::StreamRanker::new().rank_in_place(&mut streams, |s| {
+            crate::catalog_rank::StreamCandidate::from_metadata(
+                s.display_title(),
+                &s.resolution,
+                s.seeders,
+                s.is_direct,
+                s.is_external,
+            )
+        });
         if let Some(d) = self.detail.as_mut() {
             d.streams = streams;
             d.stream_status = status;
