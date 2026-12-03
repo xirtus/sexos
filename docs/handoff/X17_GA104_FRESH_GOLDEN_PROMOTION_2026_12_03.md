@@ -72,3 +72,36 @@ the GPU selected. The full promotion feature still has no park boundary
 between successful channel allocation and promotion. Serial output is
 insufficient to reconstruct complete raw C56F, promotion reply, or C797
 allocation bodies.
+
+## Ordinary C56F stop after fresh promotion
+
+The default-off `diagnostic-compute-gr-fresh-c56f` feature uses the same
+fresh golden setup and continues only after successful promotion, temporary
+C797 initialization and FREE, and clean fault checks in the same boot.
+It confirms that R535 advertises C56F and C7C0, reserves GR0 CHID 32, and
+checks that its CHRAM slot is empty. It then stages a separate ordinary
+VMM under child RM client `0xc1d00003`. The child borrows the golden
+global extents and has separate MAIN/PATCH, command and channel DMA, and
+local-VRAM directories. It uses the ordinary FIFO method buffer size
+queried at runtime. The pinned source and captures for these choices are
+in the [fresh RM tree audit](X17_GA104_GOLDEN_FRESH_RM_GAP_2026_12_03.md)
+and the [compute admission handoff](X17_GA104_COMPUTE_ADMISSION_2026_12_03.md).
+
+The service verifies all 132 child table pages before handing them to
+`COPY_SERVER_RESERVED_PDES`. It verifies them again after the correlated
+reply, allowing only the server-owned PD1 word to change. After a second
+empty-slot check, it sends one ordinary C56F ALLOC under the child device.
+The terminal `[nvidia.compute.fresh_c56f]` receipt requires correlated
+allocation and 250 ms of clean RM events and VT-d counters. It records the
+child client, VAS and channel handles, requested runlist and CHID, and
+post-allocation raw CHRAM word. `pdb=unverified c7c0=unallocated
+submission=none` defines the stop point. There are no child BIND,
+SCHEDULE, PROMOTE_CTX, or C7C0 ALLOC RPCs and no GPFIFO publication.
+Every error parks with the GPU epoch and its backing retained.
+
+Require a successful physical fresh golden promotion receipt before using
+this build for child validation. A correlated ordinary allocation and a
+raw CHRAM value leave the installed RAMIN/PDB and actual channel execution
+unproven. The host constructibility check uses the modeled x17 KGR sizes
+with both coherent command leaves and privileged local context leaves
+under the reserved-PDE hierarchy.

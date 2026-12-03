@@ -3,27 +3,33 @@
 //! Separate opt-in features select one C7C0 or C797 control submission.
 
 use sex_gpu_nv::{
-    boot::Report, channel::HostCopyChannels, chip::Chip,
-    gr_channel_context::ChannelContextOwner, gr_child_dma::ChildDma,
-    gr_context::ContextRequirements, gr_golden::GoldenContext,
-    gr_vm::MappedExtent, pte::{Access, Aperture}, rm::{self, Session, StaticInfo},
-    Dma, Error, Mmio,
+    channel::{HostChannelReservation, HostCopyChannels},
+    chip::Chip, fifo::GrRoute, gr_vm::MappedExtent, pte::{Access, Aperture},
+    rm::{self, Session, StaticInfo}, Clock, Dma, Error, Mmio,
+};
+#[cfg(feature = "diagnostic-compute-gr-child")]
+use sex_gpu_nv::{
+    boot::Report, gr_channel_context::ChannelContextOwner,
+    gr_child_dma::ChildDma, gr_context::ContextRequirements, gr_golden::GoldenContext,
 };
 #[cfg(feature = "diagnostic-graphics-gr-control")]
 use sex_gpu_nv::{graphics_offscreen::GraphicsObjectReceipt, graphics_probe::AMPERE_B};
 use sex_pdx::serial_record as log;
 
-use super::{park, vtd_guard::{self, check_events, GuardClock}, Bar0};
+use super::Bar0;
+#[cfg(feature = "diagnostic-compute-gr-child")]
+use super::{park, vtd_guard::{self, check_events, GuardClock}};
 
-#[cfg(not(feature = "diagnostic-graphics-gr-control"))]
+#[cfg(all(feature = "diagnostic-compute-gr-child", not(feature = "diagnostic-graphics-gr-control")))]
 const LABEL: &str = "[nvidia.compute.child]";
 #[cfg(feature = "diagnostic-graphics-gr-control")]
 const LABEL: &str = "[nvidia.graphics.child]";
-const CHID: u16 = 32;
+pub(super) const CHID: u16 = 32;
+#[cfg(feature = "diagnostic-compute-gr-child")]
 const VAS: u32 = 0xf1e0_0020;
 const COMMAND_VA: u64 = 0x0060_0000;
-const CONTEXT_VA: u64 = 0x0200_0000;
-#[cfg(not(feature = "diagnostic-graphics-gr-control"))]
+pub(super) const CONTEXT_VA: u64 = 0x0200_0000;
+#[cfg(all(feature = "diagnostic-compute-gr-child", not(feature = "diagnostic-graphics-gr-control")))]
 const OBJECT: u32 = 0xc7c0_0020;
 #[cfg(feature = "diagnostic-graphics-gr-control")]
 const OBJECT: u32 = 0xc797_0020;
@@ -33,9 +39,10 @@ const CLASS: u32 = 0xc7c0;
 const CLASS: u32 = AMPERE_B;
 #[cfg(any(feature = "diagnostic-compute-gr-control", feature = "diagnostic-graphics-gr-control"))]
 const CONTROL_IDLE_WAIT_MS: u64 = 250;
+#[cfg(feature = "diagnostic-compute-gr-child")]
 static mut ZERO_PAGE: [u8; 4096] = [0; 4096];
 
-fn command_spans(dma: &Dma<'_>) -> Result<[MappedExtent; 8], Error> {
+pub(super) fn command_spans(dma: &Dma<'_>) -> Result<[MappedExtent; 8], Error> {
     if dma.bus == 0 || dma.bus % 4096 != 0 || dma.len() != 8 * 4096 {
         return Err(Error::Gsp("invalid private GR command DMA"));
     }
@@ -48,50 +55,18 @@ fn command_spans(dma: &Dma<'_>) -> Result<[MappedExtent; 8], Error> {
     }))
 }
 
-/// This function never returns, so the child owner and host channel
-/// reservation remain live even when an RM transaction fails.
-pub(super) fn probe<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
-    report: &Report, chip: Chip, info: &StaticInfo,
-    golden: &'g mut GoldenContext<'epoch>, requirements: ContextRequirements,
-    tail: Dma<'static>) -> ! {
-    let mut channels = unsafe { HostCopyChannels::new() };
-    let mut retained: Option<ChannelContextOwner<'g, 'epoch, 'static>> = None;
-    let result = run(session, bar0, report, chip, info, golden, requirements,
-        tail, &mut channels, &mut retained);
-    match result {
-        #[cfg(not(feature = "diagnostic-graphics-gr-control"))]
-        Ok(submission) => log!("{} complete c7c0=allocated submission={} backing=retained", LABEL, submission),
-        #[cfg(feature = "diagnostic-graphics-gr-control")]
-        Ok(submission) => log!("{} complete c797=allocated submission={} backing=retained", LABEL, submission),
-        Err(error) => log!("{} stopped reason={:?} backing=retained", LABEL, error),
-    }
-    park()
-}
-
-fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
-    report: &Report, chip: Chip, info: &StaticInfo,
-    golden: &'g mut GoldenContext<'epoch>, requirements: ContextRequirements,
-    tail: Dma<'static>, channels: &mut HostCopyChannels,
-    retained: &mut Option<ChannelContextOwner<'g, 'epoch, 'static>>,
-) -> Result<&'static str, Error> {
-    if chip.chipset != 0x174 || report.chipset != chip.chipset || !report.init_done
-        || report.boot_fault_seen || report.unloaded_wpr2 || golden.lease().is_none() {
-        return Err(Error::Gsp("unqualified golden GR child epoch"));
-    }
-    let baseline = vtd_guard::establish_baseline(session, bar0, LABEL)?;
-    if baseline.drained != 0 || baseline.page_zero_reads != 0
-        || baseline.unit_overflows != Some(0) {
-        return Err(Error::Gsp("GR child requires zero VT-d faults"));
-    }
-    let mut clock = GuardClock(baseline, LABEL);
-    let classes = session.device_classes(bar0, &mut clock, rm::CLIENT, rm::DEVICE)?;
+pub(super) fn reserve_route(
+    session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut impl Clock,
+    chip: Chip, info: &StaticInfo, channels: &mut HostCopyChannels,
+) -> Result<(GrRoute, HostChannelReservation), Error> {
+    let classes = session.device_classes(bar0, clock, rm::CLIENT, rm::DEVICE)?;
     if !classes.entries().contains(&0xc56f) || !classes.entries().contains(&CLASS) {
         return Err(Error::Gsp("GA104 C56F or GR control class unavailable"));
     }
     let mut base = 0;
     let mut selected = None;
     loop {
-        let page = session.fifo_devices(bar0, &mut clock, info, base)?;
+        let page = session.fifo_devices(bar0, clock, info, base)?;
         for route in page.gr_routes() {
             if route.ga104_geometry(bar0, chip).is_ok() {
                 if selected.is_some() {
@@ -110,7 +85,60 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
         || bar0.read(geometry.channel_ram + u32::from(CHID) * 4) != 0 {
         return Err(Error::Gsp("private GR CHRAM slot occupied"));
     }
-    let reservation = channels.reserve_gr(bar0, chip, &route, CHID)?;
+    Ok((route, channels.reserve_gr(bar0, chip, &route, CHID)?))
+}
+
+pub(super) fn log_allocation_reply(label: &str, reply: Option<rm::GrAllocTelemetry>) {
+    if let Some(record) = reply {
+        log!("{} phase=c56f_reply bytes={} status={:?} params={:?} changes={}",
+            label, record.reply_len, record.reply_status,
+            record.reply_param_bytes, record.changed_words);
+        for change in record.changed.into_iter().flatten() {
+            log!("{} phase=c56f_reply_word at={:#x} request={:#x} reply={:#x}",
+                label, change.offset, change.requested, change.returned);
+        }
+    }
+}
+
+/// This function never returns, so the child owner and host channel
+/// reservation remain live even when an RM transaction fails.
+#[cfg(feature = "diagnostic-compute-gr-child")]
+pub(super) fn probe<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    report: &Report, chip: Chip, info: &StaticInfo,
+    golden: &'g mut GoldenContext<'epoch>, requirements: ContextRequirements,
+    tail: Dma<'static>) -> ! {
+    let mut channels = unsafe { HostCopyChannels::new() };
+    let mut retained: Option<ChannelContextOwner<'g, 'epoch, 'static>> = None;
+    let result = run(session, bar0, report, chip, info, golden, requirements,
+        tail, &mut channels, &mut retained);
+    match result {
+        #[cfg(not(feature = "diagnostic-graphics-gr-control"))]
+        Ok(submission) => log!("{} complete c7c0=allocated submission={} backing=retained", LABEL, submission),
+        #[cfg(feature = "diagnostic-graphics-gr-control")]
+        Ok(submission) => log!("{} complete c797=allocated submission={} backing=retained", LABEL, submission),
+        Err(error) => log!("{} stopped reason={:?} backing=retained", LABEL, error),
+    }
+    park()
+}
+
+#[cfg(feature = "diagnostic-compute-gr-child")]
+fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
+    report: &Report, chip: Chip, info: &StaticInfo,
+    golden: &'g mut GoldenContext<'epoch>, requirements: ContextRequirements,
+    tail: Dma<'static>, channels: &mut HostCopyChannels,
+    retained: &mut Option<ChannelContextOwner<'g, 'epoch, 'static>>,
+) -> Result<&'static str, Error> {
+    if chip.chipset != 0x174 || report.chipset != chip.chipset || !report.init_done
+        || report.boot_fault_seen || report.unloaded_wpr2 || golden.lease().is_none() {
+        return Err(Error::Gsp("unqualified golden GR child epoch"));
+    }
+    let baseline = vtd_guard::establish_baseline(session, bar0, LABEL)?;
+    if baseline.drained != 0 || baseline.page_zero_reads != 0
+        || baseline.unit_overflows != Some(0) {
+        return Err(Error::Gsp("GR child requires zero VT-d faults"));
+    }
+    let mut clock = GuardClock(baseline, LABEL);
+    let (route, reservation) = reserve_route(session, bar0, &mut clock, chip, info, channels)?;
     let method_bytes = session.copy_fault_method_buffer_size(bar0, &mut clock, info)?;
     // Nouveau's ordinary R535 FIFO channels use this shared CE fault-method
     // size. The privileged golden channel separately uses 0x5000 VRAM bytes.
@@ -129,15 +157,7 @@ fn run<'g, 'epoch>(session: &mut Session<'_, '_>, bar0: &mut Bar0,
     let allocation = unsafe {
         owner.allocate_channel(session, bar0, &mut clock, &reservation, &route, &mut reply)
     };
-    if let Some(record) = reply {
-        log!("{} phase=c56f_reply bytes={} status={:?} params={:?} changes={}",
-            LABEL, record.reply_len, record.reply_status,
-            record.reply_param_bytes, record.changed_words);
-        for change in record.changed.into_iter().flatten() {
-            log!("{} phase=c56f_reply_word at={:#x} request={:#x} reply={:#x}",
-                LABEL, change.offset, change.requested, change.returned);
-        }
-    }
+    log_allocation_reply(LABEL, reply);
     let channel = allocation?;
     check_events(session, bar0, &mut clock)?;
     let bound = unsafe { session.bind_gr_channel(bar0, &mut clock, channel, 1) }?;

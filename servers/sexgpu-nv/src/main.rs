@@ -70,7 +70,10 @@ mod graphics_smoke;
 mod graphics_golden;
 #[cfg(feature = "diagnostic-gr-golden-fresh-vas")]
 mod graphics_fresh_vas;
-#[cfg(feature = "diagnostic-compute-gr-child")]
+#[cfg(any(
+    feature = "diagnostic-compute-gr-child",
+    feature = "diagnostic-compute-gr-fresh-c56f",
+))]
 mod compute_child;
 #[cfg(feature = "diagnostic-boot-vtd-samples")]
 mod boot_vtd;
@@ -78,7 +81,7 @@ mod boot_vtd;
 mod vram_alloc;
 #[cfg(any(feature = "diagnostic-vram-memlist", feature = "diagnostic-vram-roundtrip"))]
 mod vram_memlist;
-#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission", feature = "diagnostic-compute-gr-child"))]
+#[cfg(any(feature = "diagnostic-vram-alloc", feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload", feature = "diagnostic-sysmem-copy", feature = "diagnostic-compute-admission", feature = "diagnostic-compute-gr-child", feature = "diagnostic-compute-gr-fresh-c56f"))]
 mod vtd_guard;
 #[cfg(any(feature = "diagnostic-gsp-reload", feature = "diagnostic-copy-gsp-unload"))]
 mod reload;
@@ -679,7 +682,9 @@ pub extern "C" fn _start() -> ! {
     {
         if let Some((mut session, info)) = session {
             graphics_fresh_vas::probe(&mut session, &mut bar0, &report, chip,
-                &info, id.vendor, id.product, bars, framebuffer_disjoint.ok());
+                &info, id.vendor, id.product, bars, framebuffer_disjoint.ok(),
+                #[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
+                runtime_dma);
         }
         log!("[nvidia.gr.fresh_vas] unavailable reason=rm_bringup_failed submission=none");
         park()

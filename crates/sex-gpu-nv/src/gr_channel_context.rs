@@ -691,5 +691,11 @@ mod tests {
         assert_eq!(root, 0x5200_0000 + ((gr_vm::TABLE_PAGES - 1) * 4096) as u64);
         assert_ne!(u64::from_le_bytes(dma.cpu[4 * 4096..4 * 4096 + 8]
             .try_into().unwrap()), 0); // target's own 2 MiB leaf table
+        let local_base = 0x0800_0000;
+        let local = local_base..local_base + (gr_vm::TABLE_PAGES * 4096) as u64;
+        let local_image = gr_vm::stage_r535_local_image(&mut tables, local.clone(), &all)
+            .unwrap();
+        assert_eq!(local_image.levels()[0].physical, local.end - 4096);
+
     }
 }

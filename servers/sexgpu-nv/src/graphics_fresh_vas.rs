@@ -17,6 +17,11 @@ use sex_gpu_nv::{
     rm_tree::{self, RmTree},
     Error,
 };
+#[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
+use sex_gpu_nv::{
+    channel::HostCopyChannels, gr_channel_context::ChannelContextOwner,
+    gr_child_dma::ChildDma, Dma, Mmio,
+};
 use sex_pdx::{nvidia_gpu as n, serial_record as log};
 
 use super::{graphics_smoke, park, Bar0, Tsc};
@@ -45,6 +50,7 @@ pub(super) fn probe(
     product: u16,
     bars: n::Bars,
     framebuffer_disjoint: Option<bool>,
+    #[cfg(feature = "diagnostic-compute-gr-fresh-c56f")] runtime_dma: Dma<'static>,
 ) -> ! {
     let mut owner = DisplayVram::default();
     let mut clock = Tsc;
@@ -183,6 +189,9 @@ pub(super) fn probe(
         #[cfg(feature = "diagnostic-gr-golden-fresh-c56f")]
         log!("{} complete channel={:#x} c56f=allocated pdb=unverified context=unpromoted c797=unallocated backing=retained submission=none", LABEL, channel);
         core::hint::black_box((&tables, &golden, &image, &tree, &vas));
+        #[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
+        probe_compute_child(session, bar0, chip, info, &mut golden, runtime_dma);
+        #[cfg(not(feature = "diagnostic-compute-gr-fresh-c56f"))]
         park()
     }
     #[cfg(not(any(
@@ -271,6 +280,132 @@ fn promote_fresh(
     log!("{} phase=c797_initialized client={:#x} free={:?} submission=none",
         LABEL, rm_tree::FRESH_CLIENT, free);
     Ok(())
+}
+
+#[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
+fn probe_compute_child(
+    session: &mut Session<'_, '_>,
+    bar0: &mut Bar0,
+    chip: Chip,
+    info: &StaticInfo,
+    golden: &mut GoldenContext<'_>,
+    tail: Dma<'static>,
+) -> ! {
+    use super::{
+        compute_child::{command_spans, log_allocation_reply, reserve_route, CHID, CONTEXT_VA},
+        vtd_guard::{self, check_events, GuardClock},
+    };
+    const CHILD: &str = "[nvidia.compute.fresh_c56f]";
+
+    let baseline = vtd_guard::establish_baseline(session, bar0, CHILD)
+        .unwrap_or_else(|error| stop(CHILD, "baseline", error));
+    if baseline.drained != 0 || baseline.page_zero_reads != 0
+        || baseline.unit_overflows != Some(0)
+    {
+        stop(CHILD, "baseline", Error::Gsp("fresh GR child requires zero VT-d faults"));
+    }
+    let mut clock = GuardClock(baseline, CHILD);
+    let mut channels = unsafe { HostCopyChannels::new() };
+    let (route, reservation) = reserve_route(session, bar0, &mut clock, chip, info, &mut channels)
+        .unwrap_or_else(|error| stop(CHILD, "route", error));
+    let geometry = route.ga104_geometry(bar0, chip)
+        .unwrap_or_else(|error| stop(CHILD, "geometry", error));
+    let chram = geometry.channel_ram + u32::from(CHID) * 4;
+    let method_bytes = session.copy_fault_method_buffer_size(bar0, &mut clock, info)
+        .unwrap_or_else(|error| stop(CHILD, "method_bytes", error));
+
+    let (dma, _unused) = ChildDma::reserve(tail, method_bytes)
+        .unwrap_or_else(|error| stop(CHILD, "dma", error));
+    let commands = command_spans(&dma.command)
+        .unwrap_or_else(|error| stop(CHILD, "command_spans", error));
+    let tables = golden.reserve_child_buffer(IMAGE_BYTES as u64, PAGE as u64)
+        .unwrap_or_else(|error| stop(CHILD, "tables", error));
+    let requirements = golden.plan().requirements;
+    let mut owner = ChannelContextOwner::reserve(golden, requirements, CONTEXT_VA)
+        .unwrap_or_else(|error| stop(CHILD, "context", error));
+    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(ZERO_PAGE) };
+    // This diagnostic holds the sole PRAMIN authority. Nothing can walk the
+    // child mappings until the new VAS is published.
+    unsafe { owner.stage_private_memory(bar0, scratch) }
+        .unwrap_or_else(|error| stop(CHILD, "private_zero", error));
+    log!("{} phase=private_zero verified=1 main_patch=2", CHILD);
+
+    let extent = tables.extent();
+    let context = &owner.plan().spans;
+    let spans: [_; 16] = core::array::from_fn(|index| {
+        if index < commands.len() {
+            commands[index].clone()
+        } else {
+            context[index - commands.len()].clone()
+        }
+    });
+    // Reuse the otherwise unused DMA table slice as a CPU comparison image.
+    // Only the local VRAM directory addresses are passed to RM.
+    let image = gr_vm::stage_r535_local_image(dma.tables.cpu, extent.addr..extent.end(), &spans)
+        .unwrap_or_else(|error| stop(CHILD, "table_image", error));
+    stage_pages(bar0, &image).unwrap_or_else(|error| stop(CHILD, "table_write", error));
+
+    check_events(session, bar0, &mut clock)
+        .unwrap_or_else(|error| stop(CHILD, "pre_tree_events", error));
+    let mut tree = RmTree::claim_child().unwrap_or_else(|error| stop(CHILD, "claim_tree", error));
+    tree.open(session, bar0, &mut clock)
+        .unwrap_or_else(|error| stop(CHILD, "rm_tree", error));
+    let client = rm_tree::CHILD_CLIENT;
+    log!("{} phase=rm_tree client={:#x} correlated=1", CHILD, client);
+
+    let mut vas = R535Vas::from_local_image(&tree, &tables, &image)
+        .unwrap_or_else(|error| stop(CHILD, "vas_create", error));
+    // Keep the tree, local directories and mapped backing through park even on
+    // incomplete replies. The pre-control callback verifies each physical page.
+    unsafe {
+        vas.stage_with_pre_control(session, bar0, &mut clock, |bar0| {
+            image.verify_before_control(|address, page| read(bar0, &image, address, page))
+        })
+    }
+    .unwrap_or_else(|error| stop(CHILD, "vas_stage", error));
+    let reserved_word = image.capture_after_control(|address, page| read(bar0, &image, address, page))
+        .unwrap_or_else(|error| stop(CHILD, "vas_readback", error));
+    check_events(session, bar0, &mut clock)
+        .unwrap_or_else(|error| stop(CHILD, "post_vas_events", error));
+    log!(
+        "{} phase=vas_verified client={:#x} vas={:#x} root={:#x} pages={} reserved_word={:#018x}",
+        CHILD, client, r535_vas::VAS_HANDLE, image.levels()[0].physical,
+        gr_vm::TABLE_PAGES, reserved_word
+    );
+
+    unsafe { owner.accept_fresh_vas(&tree, &vas, dma.command, dma.channel, &commands) }
+        .unwrap_or_else(|error| stop(CHILD, "vas_admit", error));
+    if bar0.read(chram) != 0 {
+        stop(CHILD, "pre_c56f", Error::Gsp("private GR CHRAM slot changed"));
+    }
+    let channel = 0xf1f0_0000 | u32::from(CHID);
+    log!(
+        "{} phase=c56f_attempt client={:#x} parent={:#x} vas={:#x} channel={:#x} runlist={} chid={} method_bytes={}",
+        CHILD, client, rm_tree::FRESH_DEVICE, r535_vas::VAS_HANDLE, channel,
+        route.runlist, CHID, method_bytes
+    );
+    let mut reply = None;
+    let allocated = unsafe {
+        owner.allocate_channel_fresh(session, bar0, &mut clock, &reservation, &route, &mut reply)
+    };
+    log_allocation_reply(CHILD, reply);
+    allocated.unwrap_or_else(|error| stop(CHILD, "c56f_alloc", error));
+    let started = sex_pdx::get_ticks();
+    loop {
+        check_events(session, bar0, &mut clock)
+            .unwrap_or_else(|error| stop(CHILD, "post_c56f_events", error));
+        if sex_pdx::get_ticks().wrapping_sub(started) >= vtd_guard::QUIET_MS {
+            break;
+        }
+        clock.pause().unwrap_or_else(|error| stop(CHILD, "post_c56f_wait", error));
+    }
+    log!(
+        "{} complete client={:#x} vas={:#x} channel={:#x} runlist={} chid={} chram={:#010x} c56f=allocated pdb=unverified c7c0=unallocated quiet_ms={} backing=retained submission=none",
+        CHILD, client, r535_vas::VAS_HANDLE, channel, route.runlist, CHID, bar0.read(chram),
+        vtd_guard::QUIET_MS
+    );
+    core::hint::black_box((&owner, &tree, &vas, &tables, &image, &channels, &reservation));
+    park()
 }
 
 fn prepare<'a>(
@@ -374,19 +509,25 @@ fn prepare<'a>(
     // the service epoch. This CPU staging image is never passed to the GPU.
     let scratch = unsafe { &mut (*core::ptr::addr_of_mut!(STAGING)).0 };
     let image = gr_vm::stage_r535_local_image(scratch, local.addr..local.end(), &mapping.spans)?;
+    stage_pages(bar0, &image)?;
+    Ok((tables, golden, image))
+}
+
+fn stage_pages(bar0: &mut Bar0, image: &R535LocalImage<'_>) -> Result<(), Error> {
+    let local = image.local_extent();
     for (index, page) in image.bytes().chunks_exact(PAGE).enumerate() {
         // SAFETY: these table pages are exclusive, unpublished and within
         // the qualified local PRAMIN aperture. No other path uses the selector.
         unsafe {
             pramin::stage_page(
                 bar0,
-                image.local_extent(),
-                local.addr + (index * PAGE) as u64,
+                local.clone(),
+                local.start + (index * PAGE) as u64,
                 page.try_into().unwrap(),
             )
         }?;
     }
-    Ok((tables, golden, image))
+    Ok(())
 }
 
 fn read(
@@ -401,9 +542,13 @@ fn read(
 }
 
 fn stopped(phase: &str, error: Error) -> ! {
+    stop(LABEL, phase, error)
+}
+
+fn stop(label: &str, phase: &str, error: Error) -> ! {
     log!(
         "{} stopped phase={} reason={:?} backing=retained submission=none",
-        LABEL,
+        label,
         phase,
         error
     );
