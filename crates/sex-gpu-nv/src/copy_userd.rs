@@ -101,10 +101,13 @@ impl<'a> CopyUserd<'a> {
     }
 
     /// GP_GET reaching the published index records FIFO consumption
-    /// separately from the CE's data fence.
+    /// separately from the CE's data fence. This diagnostic publishes at
+    /// most two entries, so an index ahead of PUT cannot be a wrapped GET.
     pub(crate) fn consumed_at(&self, mmio: &mut impl Mmio, expected_put: u32) -> Result<bool, Error> {
         let (get, put) = self.indices(mmio)?;
-        if expected_put >= RING_ENTRIES || put != expected_put || get >= RING_ENTRIES {
+        if expected_put >= RING_ENTRIES || put != expected_put || get >= RING_ENTRIES
+            || get > expected_put
+        {
             return Err(Error::Gsp("unexpected copy FIFO indices"));
         }
         Ok(get == put)

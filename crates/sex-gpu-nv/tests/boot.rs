@@ -2366,7 +2366,7 @@ fn copy_probe_requires_consumed_fifo_entry_even_with_matching_fence_and_bytes() 
             sim.regs.insert(0x1806488, get);
             sim.regs.insert(0x180648c, put);
             assert_eq!(probe.completion(&mut session, sim, time),
-                       Err(Error::Gsp("unexpected one-shot copy FIFO indices")));
+                       Err(Error::Gsp("unexpected copy FIFO indices")));
         }
         sim.regs.insert(0x1806488, 1);
         sim.regs.insert(0x180648c, 1);
