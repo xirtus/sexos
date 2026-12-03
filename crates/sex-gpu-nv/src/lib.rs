@@ -158,13 +158,14 @@ pub enum Error {
     Rm { what: u32, status: u32 },
 }
 
-/// Poll until `reg & mask == want`. `budget` counts reads, `step_us` is the
-/// pause between them, so a dead device can never hang the caller.
+/// Poll until a readable BAR0 sample satisfies `reg & mask == want`.
+/// An all-ones read can come from a missing function. Keep polling within
+/// the same read budget instead of treating set status bits as completion.
 pub fn wait_for(m: &mut impl Mmio, c: &mut impl Clock, reg: u32, mask: u32, want: u32, budget: u32, step_us: u32) -> Result<u32, Error> {
     let mut last = 0;
     for i in 0..budget.max(1) {
         last = m.read(reg);
-        if last & mask == want { return Ok(last); }
+        if last != u32::MAX && last & mask == want { return Ok(last); }
         if i + 1 < budget { c.delay_us(step_us); }
     }
     Err(Error::Timeout { reg, last })
