@@ -6,8 +6,45 @@ license = "GPL-3.0-only"
 description = "Runtime TrueType glyph rendering for SexOS: any size, anti-aliased, integer-only raster"
 
 [features]
+default = ["bundled-fonts"]
+# Embed the 25 static Geist, JetBrains Mono, Noto fallback, and emoji blobs (~9.17 MiB).
+# Disable with `default-features = false` (`shared-pool-only` mode) so processes resolve
+# fonts zero-copy through `SharedFontPool` / `FontPoolClient` without duplicating blobs.
+bundled-fonts = []
 # OpenType metadata inspector (allocates; used by Filigree).
 inspect = []
+
+[[test]]
+name = "fallback"
+required-features = ["bundled-fonts"]
+
+[[test]]
+name = "render"
+required-features = ["bundled-fonts"]
+
+[[test]]
+name = "styles"
+required-features = ["bundled-fonts"]
+
+[[example]]
+name = "captions"
+required-features = ["bundled-fonts"]
+
+[[example]]
+name = "cells"
+required-features = ["bundled-fonts"]
+
+[[example]]
+name = "fallback_strip"
+required-features = ["bundled-fonts"]
+
+[[example]]
+name = "text_quality"
+required-features = ["bundled-fonts"]
+
+[[example]]
+name = "ui_labels"
+required-features = ["bundled-fonts"]
 
 [dependencies]
 # MIT/Apache-2.0, zero-allocation, no_std. `no-std-float` supplies the few float
