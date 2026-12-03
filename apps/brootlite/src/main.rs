@@ -19,6 +19,7 @@ extern crate alloc;
 
 mod addon_sandbox;
 mod catalog_rank;
+mod cinema_pipeline;
 mod draw;
 mod poster_cache;
 mod provider;
