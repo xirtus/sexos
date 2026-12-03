@@ -43,6 +43,8 @@ struct nak_qmd_info {
 _Static_assert(offsetof(struct nak_shader_info, cs) == 20, "NAK compute prefix");
 _Static_assert(offsetof(struct nak_qmd_info, cbufs) == 32, "NAK QMD cbufs");
 _Static_assert(sizeof(struct nak_qmd_info) == 160, "NAK QMD info size");
+_Static_assert(offsetof(struct nv_device_info, cls_compute) == 0x6a,
+               "Mesa packed device-info ABI");
 
 enum { MESA_SHADER_COMPUTE = 5 };
 
