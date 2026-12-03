@@ -30,8 +30,10 @@ pub mod downloads;
 pub mod fetch_streams;
 pub mod find_in_page;
 pub mod frame_scheduler;
+pub mod history_clipboard;
 pub mod media_session;
 pub mod memory_compactor;
+pub mod mv3_extensions;
 pub mod reader_mode;
 pub mod service_worker;
 pub mod smooth_scroll;
@@ -185,6 +187,18 @@ pub use websocket_client::{
     CLOSE_MANDATORY_EXTENSION, CLOSE_MESSAGE_TOO_BIG, CLOSE_NORMAL, CLOSE_POLICY_VIOLATION,
     CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_DATA, DEFAULT_MAX_MESSAGE_BYTES,
     MAX_CONTROL_PAYLOAD_BYTES, WS_GUID,
+};
+pub use mv3_extensions::{
+    is_privileged_scheme, is_privileged_url, CollarExtensionGrant, ContentScriptSpec, DnrAction,
+    DnrEvaluation, DnrRequest, DnrResourceType, DnrRule, ExtensionError, ExtensionManifest,
+    ExtensionRegistry, ExtensionStats, HeaderModification, HeaderOperation, HostPermission,
+    PatternHost, PatternScheme, RunAt, ScheduledContentScript, PRIVILEGED_SCHEMES,
+};
+pub use history_clipboard::{
+    percent_decode_form, percent_encode_form, ClipboardAccessKind, ClipboardApi, ClipboardContext,
+    ClipboardError, ClipboardLease, ClipboardStats, HistoryError, HistoryStack, PopStateEvent,
+    ScrollRestoration, SessionHistoryEntry, UrlSearchParams, DEFAULT_MAX_CLIPBOARD_BYTES,
+    DEFAULT_MAX_HISTORY_ENTRIES,
 };
 pub use sex_image::Image;
 
