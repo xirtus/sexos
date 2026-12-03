@@ -119,6 +119,9 @@ struct Off {
     saved: Vec<(Bdf, [u32; 16])>,
     port_saved: Option<[u32; 16]>,
     cold: bool,
+    /// Count only verified transitions where ACPI switched off a resource and
+    /// the GPU's PCI configuration no longer answered.
+    cold_generation: u64,
     on: bool,
 }
 static OFF: spin::Mutex<Vec<Off>> = spin::Mutex::new(Vec::new());
@@ -189,7 +192,7 @@ pub fn init(nvidia_driven: bool) {
         }
         let port_alone = (0..32u8).all(|dev| dev == gpu.dev || !exists(Bdf { bus: gpu.bus, dev, func: 0 }));
         let mut off = Off { gpu, vendor: d.vendor, device: d.device, chain, port, port_alone, port_d3: false,
-            saved: Vec::new(), port_saved: None, cold: false, on: true };
+            saved: Vec::new(), port_saved: None, cold: false, cold_generation: 0, on: true };
         if !prepare(&mut off) {
             serial_println!("[gpu.power] at={} action=off ok=0 reason=function_set_changed", gpu);
             continue;
@@ -341,7 +344,12 @@ pub fn firmware_op(arg: u64, arg2: u64, arg3: u64) -> [u64; 5] {
             o.port_d3 = true;
             [w::OK, 0, 0, 0, 0]
         }
-        w::DGPU_DONE => { o.cold = arg2 > 0 && arg3 != 0; [w::OK, 0, 0, 0, 0] }
+        w::DGPU_DONE => {
+            let confirmed = !o.on && arg2 > 0 && arg3 != 0 && rd(o.gpu, 0) as u16 == u16::MAX;
+            if confirmed && !o.cold { o.cold_generation = o.cold_generation.saturating_add(1); }
+            o.cold = confirmed;
+            [w::OK, confirmed as u64, o.cold_generation, 0, 0]
+        }
         w::DGPU_RESTORE if !o.on => {
             let on = power_on(o);
             [w::OK, on as u64, on as u64, 0, 0]

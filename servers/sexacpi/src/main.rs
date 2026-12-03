@@ -620,8 +620,13 @@ fn gpu_off(aml: &Aml, g: &Gpu) -> (Option<AmlName>, Option<AmlName>, bool) {
         serial_println!("[gpu.power] at={} name=\"{}\" action=off state=d3hot acpi=no_node resources_off=0", g.gpu, g.label);
         return (None, None, false);
     };
-    let _ = dgpu(w::DGPU_DONE, g.index, off as u64, 1);
     let gone = !answers(g.gpu);
+    // Report cold custody only after both the ACPI resources were switched
+    // off and PCI configuration stopped answering. A requested power cut is
+    // insufficient evidence for releasing a prior GPU DMA generation.
+    let receipt = dgpu(w::DGPU_DONE, g.index, off as u64, gone as u64);
+    serial_println!("[gpu.power.custody] at={} status={:#x} cold={} generation={}",
+        g.gpu, receipt[0], receipt[1], receipt[2]);
     // A dedicated bridge in D3hot can hide the endpoint even when its
     // power-resource method failed. Keep that observation distinct from cold.
     let state = match (gone, off > 0) {
