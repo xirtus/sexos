@@ -12,6 +12,7 @@ pub mod frame_pace;
 pub mod frame_pipeline;
 pub mod glass;
 pub mod hdr_gamut;
+pub mod live_compositor;
 pub mod monitors;
 pub mod scene_graph;
 pub mod simd_blit;
