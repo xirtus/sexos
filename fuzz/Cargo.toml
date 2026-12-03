@@ -624,6 +624,18 @@ path = "fuzz_targets/fuzz_color_subd_wavetable_pdf.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_kaleidoscope_js_dom"
+path = "fuzz_targets/fuzz_kaleidoscope_js_dom.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_kaleidoscope_http_media"
+path = "fuzz_targets/fuzz_kaleidoscope_http_media.rs"
+test = false
+doc = false
+
 
 
 
