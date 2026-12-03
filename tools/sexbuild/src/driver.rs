@@ -108,11 +108,10 @@ pub const ABI_INPUTS: &[&str] = &[
     "kernel/src/app_resources.rs",
     "kernel/src/app_catalog_state.rs",
     "kernel/src/fault_transaction.rs",
-    "kernel/src/ipc/messages.rs",
     "kernel/src/ipc.rs",
-    "kernel/src/ipc/reply_credit.rs",
     "kernel/src/ipc/sender.rs",
-    "kernel/src/ipc/router.rs",
+    "kernel/src/ipc/mailbox.rs",
+    "kernel/src/ipc_v2/inbox.rs",
     "kernel/src/vmx.rs",
     "kernel/src/svm.rs",
     "crates/sex-pdx/src/vm.rs",
@@ -824,6 +823,25 @@ fn run_recorder_prep(root: &Path, extra_base_env: &[(&str, &str)]) -> Result<(),
 mod tests {
     use super::*;
     use crate::json::parse_str_unique;
+
+    /// The shell build (`scripts/entrypoint_build.sh`) and this builder pin the same
+    /// ABI inputs, and each one is a file: a kernel file renamed in one list only once
+    /// passed every change-scoped run and failed the nightly image build.
+    #[test]
+    fn abi_inputs_are_the_shell_builds_and_exist() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let shell = fs::read_to_string(root.join("scripts/entrypoint_build.sh")).unwrap();
+        let list = shell.split("\nABI_INPUTS=(\n").nth(1).expect("ABI_INPUTS=( in the shell build");
+        let list = list.split("\n)").next().unwrap();
+        let mut shell: Vec<&str> = list.split_whitespace().collect();
+        let mut ours: Vec<&str> = ABI_INPUTS.to_vec();
+        shell.sort_unstable();
+        ours.sort_unstable();
+        assert_eq!(ours, shell);
+        for rel in ABI_INPUTS {
+            assert!(root.join(rel).is_file(), "ABI input {rel} is not a file");
+        }
+    }
 
     #[test]
     fn trace_preserves_literal_escaped_empty_and_missing_flags_and_linker_hook() {

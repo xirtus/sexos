@@ -23,15 +23,31 @@ pub fn directory_sectors(first: &[u8]) -> Option<usize> {
     match count { 0 => Some(1), n if n <= MAX_DIRECTORY_SECTORS => Some(n), _ => None }
 }
 pub const NAME_BYTES: usize = 16;
-/// One program's largest file. 64 MiB: Gestalt, with VectorCraft's engine, is over 32.
+/// One program's largest file on the smallest machine. 64 MiB: Gestalt, with VectorCraft's
+/// engine, is over 32.
 pub const IMAGE_BYTES: usize = 64 * 1024 * 1024;
+/// One program's largest file on any machine. A compiler with its code generator linked in
+/// (rustc with LLVM, clang) is several hundred MiB.
+pub const IMAGE_BYTES_MAX: usize = 1024 * 1024 * 1024;
+/// How large BOOT makes the region Files reads a program file into, from the memory free at
+/// BOOT: a sixteenth of it rounded down to a power of two (the frame allocator hands out
+/// whole powers of two), never under `IMAGE_BYTES` nor over `IMAGE_BYTES_MAX`. A 4 GiB
+/// machine gets 128 MiB, 16 GiB gets 512 MiB, 32 GiB and up 1 GiB. BOOT halves it when no
+/// free block that large is left. The region's own length (`memory_region_info`) is the
+/// limit a load checks.
+pub const fn image_bytes(free: u64) -> usize {
+    let share = free / 16;
+    if share <= IMAGE_BYTES as u64 { return IMAGE_BYTES; }
+    if share >= IMAGE_BYTES_MAX as u64 { return IMAGE_BYTES_MAX; }
+    1usize << share.ilog2()
+}
 /// The most address space a program row's arena spans: one run's image first, then the
 /// memory it asks for while it runs (`program_memory`). Frames are lent per page as the
 /// run asks, from memory every program shares, and page tables are made as pages are first
 /// used, so an unused arena costs nothing.
 /// The kernel sizes each arena at BOOT to what the machine can hold, up to this.
 pub const WINDOW_BYTES: usize = 256 * 1024 * 1024 * 1024;
-const _: () = assert!(IMAGE_BYTES <= WINDOW_BYTES && WINDOW_BYTES % 4096 == 0);
+const _: () = assert!(IMAGE_BYTES.is_power_of_two() && IMAGE_BYTES_MAX.is_power_of_two() && IMAGE_BYTES <= IMAGE_BYTES_MAX && IMAGE_BYTES_MAX <= WINDOW_BYTES && IMAGE_BYTES_MAX <= u32::MAX as usize && WINDOW_BYTES % 4096 == 0);
 pub const IMAGE_SLOT_FILES: u64 = 100;
 pub const IMAGE_REGION_ID: u32 = 0x4000;
 /// Shell's route to Files, for this protocol alone.
@@ -75,7 +91,7 @@ pub const NOT_ALLOWED: u32 = 9;
 pub fn refusal(code: u64) -> &'static [u8] {
     match code as u32 {
         NOT_FOUND => b"No program by that name.",
-        TOO_LARGE => b"That program is over the 64 MiB limit.",
+        TOO_LARGE => b"That program is too large for this machine's memory.",
         IO => b"The disk failed while reading the program.",
         CORRUPT => b"The program file is damaged.",
         NOT_A_PROGRAM => b"That file is not a program SexOS can run.",

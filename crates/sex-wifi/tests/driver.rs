@@ -132,7 +132,7 @@ fn context_info_tables_point_at_the_sections() {
     let image = fw.image();
     const BASE: u64 = 0x1_2340_0000;
     for family in [devices::Family::Gen22000, devices::Family::Ax210] {
-        let layout = context::Layout::plan(family, &image, 1234, 1 << 20).unwrap();
+        let layout = context::Layout::plan(family, &image, 1234, 2 << 20).unwrap();
         assert!(context::Layout::plan(family, &image, 1234, 4096).is_err());
         let mut mem = Memory(vec![0xcc; layout.end as usize]);
         layout.write(&mut mem, BASE, &image, fw.iml.unwrap(), 0x420, false);
@@ -209,7 +209,7 @@ fn power_up_reaches_firmware_start_then_alive() {
     let fw = ucode::Firmware::parse(&file).unwrap();
     let image = fw.image();
     let chip_info = devices::identify(0x2725, 0x1674, 0x420, 0).unwrap();
-    let layout = context::Layout::plan(chip_info.family, &image, 1234, 1 << 20).unwrap();
+    let layout = context::Layout::plan(chip_info.family, &image, 1234, 2 << 20).unwrap();
     let mut hw = Chip::new();
     let base = 0x8000_0000u64;
     let mut boot = csr::Boot::new(chip_info, 0);
@@ -251,7 +251,7 @@ fn power_up_stops_on_radio_switch_and_on_silence() {
     let fw = ucode::Firmware::parse(&file).unwrap();
     let image = fw.image();
     let info = devices::identify(0x2723, 0, 0x340, 0).unwrap();
-    let layout = context::Layout::plan(info.family, &image, 0, 1 << 20).unwrap();
+    let layout = context::Layout::plan(info.family, &image, 0, 2 << 20).unwrap();
     // Radio killed by the hardware switch.
     let mut hw = Chip::new();
     hw.regs.insert(csr::GP_CNTRL, 0);
@@ -545,31 +545,31 @@ fn receive_ring_posts_pages_and_recycles_them_on_both_families() {
     let image = fw.image();
     const BASE: u64 = 0x2_0000_0000;
     for family in [devices::Family::Gen22000, devices::Family::Ax210] {
-        let layout = context::Layout::plan(family, &image, 1234, 1 << 20).unwrap();
+        let layout = context::Layout::plan(family, &image, 1234, 4 << 20).unwrap();
         assert_eq!(layout.rx_buffers.len, context::RX_BUFFERS as u64 * 4096);
-        assert!(layout.rx_buffers.offset >= layout.paging[0].offset + 4096 && layout.end <= 1 << 20);
-        let mut m = Memory(vec![0; 1 << 20]);
+        assert!(layout.rx_buffers.offset >= layout.paging[0].offset + 4096 && layout.end <= 4 << 20);
+        let mut m = Memory(vec![0; 4 << 20]);
         layout.write(&mut m, BASE, &image, &[0xee; 1234], 0x420, false);
         let mut ring = rx::Rx::new(family);
         ring.fill(&mut m, &layout, BASE);
-        assert_eq!(ring.write_index(), 64);
+        assert_eq!(ring.write_index(), context::RX_BUFFERS as u32);
         assert!(ring.next(&m, &layout).is_none(), "nothing closed yet");
         let mut hw = Chip::new();
         ring.kick(&mut hw);
-        assert!(hw.writes.contains(&(rx::RFH_Q0_FRBDCB_WIDX_TRG, 64)));
+        assert!(hw.writes.contains(&(rx::RFH_Q0_FRBDCB_WIDX_TRG, context::RX_BUFFERS as u32)));
         // Two notifications: pages 0 and 1, in order.
         firmware_delivers(&mut m, &layout, family, BASE, 0, &alive_packet(true));
         firmware_delivers(&mut m, &layout, family, BASE, 1, &alive_packet(true));
         assert_eq!(ring.next(&m, &layout), Some(Ok(0)));
         assert_eq!(ring.next(&m, &layout), Some(Ok(1)));
         assert_eq!(ring.next(&m, &layout), None);
-        // Page 0 goes back at entry 64, pointing at the same memory.
+        // Page 0 goes back at entry RX_BUFFERS, pointing at the same memory.
         ring.post(&mut m, &layout, BASE, 0);
         let page0 = BASE + rx::Rx::buffer(&layout, 0).offset;
         if family == devices::Family::Ax210 {
-            assert_eq!(u64_at(&m.0, layout.rx_free.offset + 64 * 16 + 8), page0);
+            assert_eq!(u64_at(&m.0, layout.rx_free.offset + context::RX_BUFFERS as u64 * 16 + 8), page0);
         } else {
-            assert_eq!(u64_at(&m.0, layout.rx_free.offset + 64 * 8), page0);
+            assert_eq!(u64_at(&m.0, layout.rx_free.offset + context::RX_BUFFERS as u64 * 8), page0);
         }
         // A used entry naming a page that was never posted is refused.
         let u = if family == devices::Family::Ax210 { layout.rx_used.offset as usize + 2 * 32 + 4 } else { layout.rx_used.offset as usize + 2 * 4 };
@@ -587,8 +587,8 @@ fn bringup_reaches_alive_through_the_receive_ring() {
     for (ok, want) in [(true, csr::Step::Alive), (false, csr::Step::Failed(csr::Failure::AliveTimeout))] {
         let chip = devices::identify(0x2725, 0x1674, 0x420, 0).unwrap();
         let base = 0x8000_0000u64;
-        let mut m = Memory(vec![0; 1 << 20]);
-        let mut b = bringup::Bringup::prepare(chip, &fw, &mut m, base, 1 << 20, 0x420, 0).unwrap();
+        let mut m = Memory(vec![0; 2 << 20]);
+        let mut b = bringup::Bringup::prepare(chip, &fw, &mut m, base, 2 << 20, 0x420, 0).unwrap();
         // The image loader went into the region, and the free ring is full.
         assert_eq!(m.0[b.layout.iml.offset as usize], 0xee);
         let mut hw = Chip::new();
@@ -599,7 +599,7 @@ fn bringup_reaches_alive_through_the_receive_ring() {
             if !b.advance(&mut hw, &mut m, t) { break; }
             if started_at.is_none() && hw.prph_writes.contains(&(csr::UREG_CPU_INIT_RUN + 0x30_0000, 1)) {
                 // The free ring index was written before the CPU was started.
-                let kick = hw.writes.iter().position(|w| *w == (rx::RFH_Q0_FRBDCB_WIDX_TRG, 64)).expect("free ring kicked");
+                let kick = hw.writes.iter().position(|w| *w == (rx::RFH_Q0_FRBDCB_WIDX_TRG, context::RX_BUFFERS as u32)).expect("free ring kicked");
                 let start = hw.writes.iter().position(|w| w.0 == csr::PRPH_WDAT && w.1 == 1).unwrap();
                 assert!(kick < start, "free ring visible before CPU start");
                 started_at = Some(hw.now);
@@ -615,11 +615,11 @@ fn bringup_reaches_alive_through_the_receive_ring() {
         let alive = b.alive.expect("ALIVE parsed");
         assert_eq!((alive.ok, alive.lmac_major), (ok, 83));
         assert_eq!(b.notifications, 1);
-        assert_eq!(b.rx.write, 65, "page recycled");
+        assert_eq!(b.rx.write as usize, context::RX_BUFFERS + 1, "page recycled");
         // The ALIVE interrupt published the free ring again after the CPU start (iwx_intr).
         assert_eq!(b.boot.alive_interrupts, 1);
         let start = hw.writes.iter().position(|w| w.0 == csr::PRPH_WDAT && w.1 == 1).unwrap();
-        assert!(hw.writes[start..].iter().any(|w| *w == (rx::RFH_Q0_FRBDCB_WIDX_TRG, 64)), "free ring republished on ALIVE");
+        assert!(hw.writes[start..].iter().any(|w| *w == (rx::RFH_Q0_FRBDCB_WIDX_TRG, context::RX_BUFFERS as u32)), "free ring republished on ALIVE");
     }
 }
 

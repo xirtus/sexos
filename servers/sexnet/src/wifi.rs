@@ -135,13 +135,30 @@ impl Saved { fn ssid(&self) -> &[u8] { &self.ssid[..self.ssid_len] } }
 /// Tries to rejoin before giving up (until the next `wifi join`): about three minutes.
 const MAX_ATTEMPTS: u8 = 10;
 /// Ticks (ms) between tries: 1 s, doubling, at most 30 s.
+/// Joins of a saved network that try its 5 GHz access point first; later tries go
+/// by signal alone, so a 5 GHz radio that will not take us cannot keep us off the air.
+const FIVE_GHZ_TRIES: u8 = 2;
+/// Weakest 5 GHz signal still preferred over 2.4 GHz, and the bonus it gets. A 5 GHz
+/// channel is 40-80 MHz wide against 2.4 GHz's 20 and far less crowded: at -76 dBm
+/// it still carries several times what 2.4 GHz does at -63 (wpa_supplicant and
+/// macOS make the same trade).
+const FIVE_GHZ_FLOOR: i32 = -80;
+const FIVE_GHZ_BONUS: i32 = 15;
+fn channel_of(channel: u8, heard_on: u8) -> u8 { if channel != 0 { channel } else { heard_on } }
+/// How much a join to this access point is worth, for choosing between the ones
+/// that share a network name: the signal, plus the 5 GHz bonus.
+fn preference(rssi: i32, channel: u8, five_first: bool) -> i32 {
+    let rssi = rssi.clamp(-128, 0);
+    if five_first && channel > 14 && rssi >= FIVE_GHZ_FLOOR { rssi + FIVE_GHZ_BONUS } else { rssi }
+}
 fn pause(attempt: u8) -> u64 { (1000u64 << attempt.saturating_sub(1).min(5)).min(30_000) }
 /// A software reset takes effect within milliseconds (`iwx_sw_reset` waits 5 ms).
 const SETTLE_TICKS: u64 = 10;
 
 /// Received Ethernet frames held for the IP stack, oldest first: the air delivers
-/// a burst at a time, the stack takes one frame per turn. Full means dropped.
-const RX_FRAMES: usize = 32;
+/// a burst at a time (up to the chip's 256 receive pages between two polls), the
+/// stack takes a burst per turn. Full means dropped, which TCP reads as congestion.
+const RX_FRAMES: usize = 256;
 /// The chip's .ucode, inflated from the firmware pack (the largest is 1.75 MB).
 static mut FIRMWARE: [u8; 2 << 20] = [0; 2 << 20];
 /// Stage X2: frames one block-ack session holds until the gap before them fills.
@@ -449,8 +466,11 @@ impl Wifi {
     fn join_saved(&mut self, now_ticks: u64) {
         self.want_join = false;
         let Some(saved) = self.saved else { return };
+        let five_first = self.attempts < FIVE_GHZ_TRIES;
         let best = self.scan.as_ref().and_then(|sc| sc.networks().enumerate()
-            .filter(|(_, n)| n.bss.ssid() == saved.ssid()).max_by_key(|(_, n)| n.rssi).map(|(k, _)| k as u64));
+            // A network saved with a passphrase never rejoins an open AP of its name.
+            .filter(|(_, n)| n.bss.ssid() == saved.ssid() && (saved.password_len == 0 || n.bss.security != ieee80211::Security::Open))
+            .max_by_key(|(_, n)| preference(n.rssi as i32, channel_of(n.bss.channel, n.heard_on), five_first)).map(|(k, _)| k as u64));
         let Some(index) = best else {
             sex_pdx::serial_record!("[wifi.rejoin] ssid=\"{}\" heard=0 attempt={}", core::str::from_utf8(saved.ssid()).unwrap_or("?"), self.attempts);
             self.why.set(format_args!("not heard in the scan (try {})", self.attempts + 1));
@@ -760,6 +780,16 @@ impl Wifi {
     /// restart when it is on another network or a join failed.
     fn request_join(&mut self, index: u64, now_ticks: u64) -> bool {
         if !self.enabled { return false; }
+        // The same network on another access point or band (one router's 2.4 and
+        // 5 GHz radios share a name): join the one that will carry the most.
+        // Only under the same security as the one chosen: a same-name open AP must
+        // never stand in for a secured one.
+        let index = self.scan.as_ref().and_then(|sc| {
+            let chosen = sc.networks().nth(index as usize)?;
+            let (ssid, security) = (chosen.bss.ssid(), chosen.bss.security);
+            sc.networks().enumerate().filter(|(_, n)| n.bss.ssid() == ssid && n.bss.security == security)
+                .max_by_key(|(_, n)| preference(n.rssi as i32, channel_of(n.bss.channel, n.heard_on), true)).map(|(k, _)| k as u64)
+        }).unwrap_or(index);
         let Some(n) = self.scan.as_ref().and_then(|sc| sc.networks().nth(index as usize)) else { return false };
         if n.bss.security != ieee80211::Security::Open && self.password_len == 0 { return false; }
         if n.bss.security == ieee80211::Security::Unsupported { return false; }
@@ -894,10 +924,10 @@ impl Wifi {
             }
         }
     }
-    /// Reads the air into the receive queue, then offers the oldest queued frame to
-    /// `submit` (the IP stack, which takes one frame per turn); it leaves the queue
-    /// when `submit` takes it. Returns whether a frame was taken. Logs a link loss.
-    pub fn link_receive(&mut self, submit: impl FnOnce(&[u8]) -> bool) -> bool {
+    /// Reads the air into the receive queue, then offers queued frames, oldest
+    /// first, to `submit` (the IP stack) until it refuses one; each leaves the queue
+    /// when taken. Returns whether a frame was taken. Logs a link loss.
+    pub fn link_receive(&mut self, mut submit: impl FnMut(&[u8]) -> bool) -> bool {
         let (Some(l), Some(i)) = (self.link.as_mut(), self.init.as_mut()) else { return false };
         let before = (l.received, l.dropped);
         let keys = (l.rekey_messages, l.rekeyed);
@@ -969,14 +999,17 @@ impl Wifi {
         if l.received != before.0 && (l.received <= 16 || l.received.is_power_of_two()) {
             sex_pdx::serial_record!("[wifi.link.rx] frames={} dropped={} last_drop={:?} overflow={}", l.received, l.dropped, l.last_drop, q.overflow);
         }
-        if q.count == 0 { return false; }
-        let at = q.head;
-        // SAFETY: as above.
-        let frame = unsafe { &(&*core::ptr::addr_of!(LINK_RX))[at][..q.len[at] as usize] };
-        if !submit(frame) { return false; }
-        q.head = (q.head + 1) % RX_FRAMES;
-        q.count -= 1;
-        true
+        let mut took = false;
+        while q.count > 0 {
+            let at = q.head;
+            // SAFETY: as above.
+            let frame = unsafe { &(&*core::ptr::addr_of!(LINK_RX))[at][..q.len[at] as usize] };
+            if !submit(frame) { break; }
+            q.head = (q.head + 1) % RX_FRAMES;
+            q.count -= 1;
+            took = true;
+        }
+        took
     }
 
     /// Whether network `index` of the last scan is secured and no passphrase was given.
