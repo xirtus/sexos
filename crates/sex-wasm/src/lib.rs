@@ -46,6 +46,9 @@ use wasmi::{
 pub mod sexos;
 pub mod frame_fx;
 pub mod layout;
+pub mod simd_threads;
+
+pub use simd_threads::{AtomicError, AtomicWaitTable, V128, WaitBegin, WaitResult, WaitToken};
 
 pub mod abi {
     use super::Event;
