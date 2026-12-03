@@ -29,6 +29,7 @@ pub mod i18n;
 pub mod icons;
 pub mod input;
 pub mod menu;
+pub mod nav_chrome;
 mod overlays;
 pub mod paint;
 #[cfg(feature = "sexos")]
@@ -52,6 +53,12 @@ pub use text::Face;
 pub use i18n::{Arg, Strings};
 pub use input::{Button, Event, Key, Pointer, PointerKind, Shortcut};
 pub use menu::{Command, Commands, Menu, MenuItem};
+pub use nav_chrome::{
+    measure_items, parse_path_segments, place_in_viewport, place_submenu_in_viewport,
+    BreadcrumbBar, BreadcrumbClick, BreadcrumbItem, BreadcrumbLayout, BreadcrumbMetrics,
+    BreadcrumbSegment, ContextMenu, ContextMenuAction, ContextMenuItem, MenuMetrics,
+    MenuPlacement,
+};
 pub use overlays::{
     CheatsheetLayout, CheatsheetRow, CheatsheetSection, ShortcutBinding, ShortcutCategory,
     ShortcutRegistry, ToastEntry, ToastLevel, ToastQueue,
