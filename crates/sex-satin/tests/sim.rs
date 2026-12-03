@@ -609,7 +609,7 @@ impl Ctx {
         let scratch = self.vram.alloc(1 << 16, 1 << 16).unwrap();
         let mut words = vec![0u32; 16384];
         let mut p = Push::new(&mut words);
-        push::compute_setup(&mut p, &push::ComputeSetup { local_memory: scratch, local_memory_bytes: 1 << 16, local_per_sm: 0, max_sm_count: 46 }).unwrap();
+        push::compute_setup(&mut p, &push::ComputeSetup { local_memory: scratch, local_memory_bytes: 1 << 16, local_per_tpc: 0, max_sm_count: 46 }).unwrap();
         dispatch::upload_program(&mut p, program, k).unwrap();
         let point = self.fence.advance();
         dispatch::record(&mut p, k, root, Slots { program, root: root_va, qmd: qmd_va }, groups, None).unwrap();

@@ -149,8 +149,8 @@ pub fn try_gp_entry(addr: u64, words: u32) -> Option<u64> {
 pub struct ComputeSetup {
     pub local_memory: u64,
     pub local_memory_bytes: u64,
-    /// Bytes of scratch per thread per SM (`SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_*`).
-    pub local_per_sm: u64,
+    /// Shader local-memory stride in bytes per TPC (NVK queue state).
+    pub local_per_tpc: u64,
     pub max_sm_count: u32,
 }
 
@@ -165,7 +165,7 @@ pub fn compute_setup(p: &mut Push, s: &ComputeSetup) -> Result<(), Error> {
     if s.local_memory >= 1 << 49 {
         return Err(Error::FieldOutOfRange("SHADER_LOCAL_MEMORY_ADDRESS"));
     }
-    if s.local_per_sm >= 1 << 40 {
+    if s.local_per_tpc >= 1 << 40 {
         return Err(Error::FieldOutOfRange("SHADER_LOCAL_MEMORY_NON_THROTTLED_SIZE"));
     }
     if s.max_sm_count >= 1 << 9 {
@@ -178,7 +178,7 @@ pub fn compute_setup(p: &mut Push, s: &ComputeSetup) -> Result<(), Error> {
     p.inc(
         SUBC_COMPUTE,
         method::SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A,
-        &[(s.local_per_sm >> 32) as u32, s.local_per_sm as u32, s.max_sm_count],
+        &[(s.local_per_tpc >> 32) as u32, s.local_per_tpc as u32, s.max_sm_count],
     )?;
     let _ = s.local_memory_bytes;
     Ok(())
