@@ -969,6 +969,30 @@ fn wait_fresh_control(
             .unwrap_or_else(|error| stop_control(label, "control_chram", error, true));
         let now = sex_pdx::get_ticks();
         if now.wrapping_sub(started) >= 1_000 {
+            // Keep the first failed submission's fetch evidence before park.
+            // These reads do not acknowledge interrupts or alter the channel.
+            log!(
+                "{} phase=control_timeout get={} put={} fence={:#x} guard={:#x} chram={:#010x} idle={} entry={:#018x}",
+                label, sample.gp_get, sample.gp_put, sample.fence, sample.guard,
+                chram, idle as u8, control.ring_entry()
+            );
+            match route.ga104_geometry(bar0, chip) {
+                Ok(geometry) => {
+                    log!("{} phase=control_timeout_runlist runlist={} base={:#x} channel_ram={:#x} pbdma={:?}",
+                        label, route.runlist, route.runlist_base, geometry.channel_ram, geometry.pbdma);
+                    for (slot, base) in geometry.pbdma.into_iter().enumerate() {
+                        if let Some(base) = base {
+                            log!(
+                                "{} phase=control_timeout_pbdma slot={} base={:#x} status={:#010x} sched={:#010x} intr0={:#010x} intr1={:#010x}",
+                                label, slot, base, bar0.read(base + 0x100),
+                                bar0.read(base + 0x15c), bar0.read(base + 0x108),
+                                bar0.read(base + 0x148)
+                            );
+                        }
+                    }
+                }
+                Err(error) => log!("{} phase=control_timeout_runlist error={:?}", label, error),
+            }
             stop_control(label, "control_wait", Error::Gsp("fresh GR control completion timeout"), true);
         }
         if sample.completed && idle {
