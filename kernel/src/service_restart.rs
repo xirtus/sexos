@@ -438,9 +438,14 @@ fn poll_one(index: usize) -> bool {
     }
     if state.phase != crate::scheduler::task_ownership::Phase::Dead || state.owner_core.is_some() { return true; }
     if s.pd == GPU_PD {
-        if GPU_QUARANTINED.load(Ordering::Relaxed) { return false; }
+        if GPU_QUARANTINED.load(Ordering::Acquire) { return false; }
         if !down(s.pd) { close_run(s.pd, sex_pdx::endpoint::E_CLOSED); }
         if !crate::program_workers::all_dead(s.pd) { return true; }
+        // Latch quarantine before touching PCI or IOMMU diagnostics: an
+        // unresponsive device must not delay the state that forbids a new GPU
+        // epoch. Only the first poller performs containment and observations.
+        if GPU_QUARANTINED.swap(true, Ordering::AcqRel) { return false; }
+        crate::serial_println!("[service.restart.quarantined] pd={} reason=gpu_reset_unverified", s.pd);
         // Clearing Bus Master is containment. Keep the DMA mappings and
         // backing owned until a GPU-specific retirement or reset proves safety.
         crate::pci_command::quiesce(pd);
@@ -490,8 +495,6 @@ fn poll_one(index: usize) -> bool {
                 );
             }
         }
-        GPU_QUARANTINED.store(true, Ordering::Relaxed);
-        crate::serial_println!("[service.restart.quarantined] pd={} reason=gpu_reset_unverified", s.pd);
         return false;
     }
     if now.saturating_sub(LAST_RESTART[index].load(Ordering::Relaxed)) > CRASH_LOOP_TICKS { LOOP[index].store(0, Ordering::Relaxed); }
