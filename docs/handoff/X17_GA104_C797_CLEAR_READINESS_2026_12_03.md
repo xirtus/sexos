@@ -140,17 +140,26 @@ execution receipt remain pending.
 · [NVIDIA R535 PF GSP token](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/nvidia/src/kernel/gpu/fifo/arch/ampere/kernel_fifo_ga100.c#L171-L256)
 · [x17 doorbell receipts](X17_GA104_DOORBELL_V100_2026_12_01.md).
 
-The `[nvidia.graphics.fresh_control]` receipt must show one publication
-with `put=1`, then `get=1 put=1 fence=0xc7970001 guard=0x513ba710`,
-enabled idle CHRAM and a 250 ms clean completion interval within the
-1,000 ms bound. The terminal is `submission=control_fenced`. Stops
-before publication report `submission=none` at the C797 stop site. A
+Capture direct serial or the full Tether boot log. If retrieving records
+from Spindle, use `hw all` or explicit filters for `nvidia.graphics.fresh_control`
+and the prerequisite and fault records, then verify the complete sequence.
+The ordinary `hw` hardware filter omits the graphics control tag.
+[Spindle log filtering](../../apps/spindle/src/hw_command.rs).
+
+The `[nvidia.graphics.fresh_control]` receipt must show `phase=control_attempt`
+followed by one `phase=control_published` with `put=1`, then
+`get=1 put=1 fence=0xc7970001 guard=0x513ba710`, enabled idle CHRAM and
+a 250 ms clean completion interval. At each sample the polling loop
+checks a deadline 1,000 ms after publication. The terminal is
+`submission=control_fenced`. An attempt without a publication or stop
+marker leaves publication uncertain. Stops before publication report
+`submission=none` at the C797 stop site. A
 publication-call error reports `submission=uncertain`. The completion
 loop reports `submission=control_published` on a returned error. A
 nested GuardClock stop can instead emit `[nvidia.compute.fresh_c56f]
 stopped waiting_for_rm` with `pool=retained`, including after publication.
-Use its preceding publication marker to interpret custody. Every outcome
-parks with backing retained. The first matched hardware fence would
+Use its preceding attempt and publication markers to interpret custody.
+Every outcome parks with backing retained. The first matched hardware fence would
 qualify this C797 no-op control. A render clear needs its own capture and
 physical pixel receipt.
 

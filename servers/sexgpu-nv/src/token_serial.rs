@@ -29,6 +29,16 @@ pub(super) fn state(
     }
 }
 
+pub(super) fn control_attempt(
+    label: &str, channel: u32, runlist: u32, chid: u16, token: u32,
+    emit: impl FnOnce(Arguments<'_>),
+) {
+    emit(format_args!(
+        "{} phase=control_attempt channel={:#x} runlist={} chid={} token={:#010x}",
+        label, channel, runlist, chid, token
+    ));
+}
+
 pub(super) fn body(
     label: &str, side: &str, reported_bytes: Option<usize>, bytes: Option<&[u8]>,
     mut emit: impl FnMut(Arguments<'_>),
@@ -82,6 +92,17 @@ mod tests {
         assert!(lines[0].ends_with("bytes=28 rows=4 complete=1"));
         assert!(lines[4].ends_with("at=24 data=[ff, ff, ff, ff]"));
         assert!(lines[5].ends_with(&format!("{:x}", Sha256::digest(bytes))));
+    }
+
+    #[test]
+    fn graphics_publication_attempt_record_fits_worst_case_values() {
+        control_attempt(GRAPHICS, u32::MAX, u32::MAX, u16::MAX, u32::MAX, |args| {
+            let record = args.to_string();
+            assert!(record.len() < 158);
+            assert_eq!(record, format!(
+                "{GRAPHICS} phase=control_attempt channel=0xffffffff runlist=4294967295 chid=65535 token=0xffffffff"
+            ));
+        });
     }
 
     #[test]

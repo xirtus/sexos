@@ -590,6 +590,10 @@ fn probe_compute_child(
                         {
                             stop(CONTROL, "post_token_state", Error::Gsp("fresh C797 state changed after token query"));
                         }
+                        super::token_serial::control_attempt(
+                            CONTROL, object.channel(), route.runlist, CHID, pf_candidate,
+                            sex_pdx::write_serial_record
+                        );
                         // SAFETY: the C797 receipt and token identify this same retained
                         // fresh VAS and reservation. Every backing lease survives park.
                         let control = unsafe { owner.submit_fresh_graphics_control(
@@ -739,9 +743,9 @@ fn probe_compute_child(
                             #[cfg(feature = "diagnostic-compute-gr-fresh-control")]
                             {
                                 const CONTROL: &str = "[nvidia.compute.fresh_control]";
-                                log!(
-                                    "{} phase=control_attempt channel={:#x} runlist={} chid={} token={:#010x}",
-                                    CONTROL, object.channel(), route.runlist, CHID, pf_candidate
+                                super::token_serial::control_attempt(
+                                    CONTROL, object.channel(), route.runlist, CHID, pf_candidate,
+                                    sex_pdx::write_serial_record
                                 );
                                 check_events(session, bar0, &mut clock)
                                     .unwrap_or_else(|error| stop(CONTROL, "pre_control_events", error));
