@@ -67,6 +67,7 @@ command -v curl >/dev/null
 command -v sha256sum >/dev/null
 command -v xz >/dev/null
 command -v strip >/dev/null
+command -v timeout >/dev/null
 
 run curl --fail --location --retry 3 --silent --show-error \
     https://repo-default.voidlinux.org/live/current/void-x86_64-ROOTFS-20250202.tar.xz \
@@ -137,7 +138,7 @@ fi
 
 # Run inside the same Void rootfs as the link. Keep the direct ICD result and
 # the loader's GPU-less result distinct; neither is x17 hardware validation.
-if sudo chroot "$root" /bin/sh -ec '
+if timeout --signal=TERM --kill-after=5s 30s sudo chroot "$root" /bin/sh -ec '
     if [ -d /dev/dri ]; then
         ls -l /dev/dri
     else
