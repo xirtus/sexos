@@ -208,11 +208,7 @@ pub fn poll() {
     let added = ADDED.load(Ordering::Acquire);
     if added == NOTIFIED_SEQ.load(Ordering::Relaxed) { return; }
     let Some(pd) = crate::ipc::DOMAIN_REGISTRY.get(FILES_PD) else { return };
-    let msg = crate::ipc::messages::MessageType::IpcCall { func_id: wire::OP_NOTICE, arg0: added as u64, arg1: 0, arg2: 0, caller_pd: 0, caller_task: 0 };
-    if unsafe { (*pd.message_ring).enqueue(msg) }.is_ok() {
-        NOTIFIED_SEQ.store(added, Ordering::Relaxed);
-        crate::scheduler::unpark_thread(pd.main_task.load(Ordering::Acquire));
-    }
+    if crate::ipc::notify(pd, wire::OP_NOTICE, [added as u64, 0, 0]) { NOTIFIED_SEQ.store(added, Ordering::Relaxed); }
 }
 
 // ── SYS_CRASH_LOG ──────────────────────────────────────────────────────────────
