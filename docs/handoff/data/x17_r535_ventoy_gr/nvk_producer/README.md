@@ -86,6 +86,18 @@ Wait for its fence, full readback and exit before freezing the kernel
 recorders. Save the process exit status, workload input/output, and all raw
 binary evidence under one phase identity.
 
+On the Void/Artix capture boot, the root-only `run_phase.sh` can arm, run,
+freeze, save and validate one already-built workload. It requires an absolute
+new output directory, both mounted debugfs recorder files, and the patched
+NVK ICD selected by the workload. The workload itself must wait for its GPU
+fence and save its full readback before exit. The runner preserves raw files
+when validation fails, never reboots, and never replaces an existing output.
+
+```sh
+NVK_ORACLE_ICD_PATH=/absolute/path/to/libvulkan_nouveau.so \
+  ./run_phase.sh /absolute/new/phase-dir /absolute/path/to/workload arg1
+```
+
 ```sh
 python3 ../extract_exec.py exec.bin --ring ring.bin > kernel-exec.json
 python3 decode.py producer.bin producer-export --kernel-exec-json kernel-exec.json

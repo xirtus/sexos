@@ -1,0 +1,76 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Capture one already-built NVK workload. This script never reboots or changes a GPU driver.
+set -eu
+umask 077
+
+usage() {
+    echo "usage: $0 NEW_OUTPUT_DIR WORKLOAD [ARG ...]" >&2
+    exit 2
+}
+
+[ "$#" -ge 2 ] || usage
+out=$1
+shift
+[ ! -e "$out" ] || { echo "output already exists: $out" >&2; exit 2; }
+case "$out" in /*) ;; *) echo 'output path must be absolute' >&2; exit 2;; esac
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+debugfs=${NVK_ORACLE_DEBUGFS:-/sys/kernel/debug}
+exec_arm=$debugfs/nouveau_r535_exec_arm_v1
+ring_arm=$debugfs/nouveau_r535_gpfifo_arm_v7
+exec_data=$debugfs/nouveau_r535_exec_v1
+ring_data=$debugfs/nouveau_r535_gpfifo_v7
+for file in "$exec_arm" "$ring_arm" "$exec_data" "$ring_data"; do
+    [ -e "$file" ] || { echo "missing capture file: $file" >&2; exit 2; }
+done
+
+mkdir "$out"
+armed=0
+freeze() {
+    if [ "$armed" -eq 1 ]; then
+        printf '0\n' > "$ring_arm" || :
+        printf '0\n' > "$exec_arm" || :
+        armed=0
+    fi
+}
+trap 'freeze' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+uname -a > "$out/uname.txt"
+printf '%s\n' "$@" > "$out/command.argv"
+if [ -n "${NVK_ORACLE_ICD_PATH:-}" ]; then
+    sha256sum "$NVK_ORACLE_ICD_PATH" > "$out/icd.sha256"
+fi
+
+# Arm before process creation so channel setup and workload share one window.
+armed=1
+printf '1\n' > "$exec_arm"
+printf '1\n' > "$ring_arm"
+set +e
+NVK_ORACLE_CAPTURE="$out/producer.bin" "$@" > "$out/workload.stdout" 2> "$out/workload.stderr"
+workload_status=$?
+set -e
+printf '%s\n' "$workload_status" > "$out/workload.exit"
+freeze
+
+# Read frozen snapshots. The workload must wait for its fence and full readback
+# before exiting; a successful process exit alone is not GPU proof.
+cat "$exec_data" > "$out/exec.bin"
+cat "$ring_data" > "$out/ring.bin"
+[ -s "$out/producer.bin" ] || {
+    echo "producer capture missing; raw kernel snapshots retained in $out" >&2
+    exit 1
+}
+(cd "$out" && sha256sum producer.bin exec.bin ring.bin > raw.sha256)
+python3 "$script_dir/../extract_exec.py" "$out/exec.bin" \
+    --ring "$out/ring.bin" > "$out/kernel-exec.json"
+python3 "$script_dir/decode.py" "$out/producer.bin" "$out/producer-export" \
+    --kernel-exec-json "$out/kernel-exec.json"
+
+if [ "$workload_status" -ne 0 ]; then
+    echo "workload exited $workload_status; raw capture preserved in $out" >&2
+    exit "$workload_status"
+fi
+echo "complete capture: $out"

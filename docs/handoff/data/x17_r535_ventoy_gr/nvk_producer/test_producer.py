@@ -7,11 +7,14 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from decode import export, join_kernel, read_records, validate
 from prepare_mesa import EDITS, HERE, NVK, prepare
+sys.path.insert(0, str(HERE.parent))
+from test_extract_exec import event, ring_snapshot, snapshot
 
 
 C_FIXTURE = r'''
@@ -97,6 +100,37 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual(digest, hashlib.sha256((output / name).read_bytes()).hexdigest())
         with self.assertRaisesRegex(ValueError, "refusing"):
             export(capture, output)
+
+    @unittest.skipUnless(shutil.which("sha256sum"), "phase runner needs GNU sha256sum")
+    def test_phase_runner_freezes_and_joins_all_three_streams(self):
+        for name in ("nouveau_r535_exec_arm_v1", "nouveau_r535_gpfifo_arm_v7"):
+            (self.root / name).touch()
+        rows = [event(1, 41, 1, index=1), event(2, 41, 2, index=1),
+                event(3, 41, 3, va=0x400000, length=8),
+                event(4, 41, 4, index=3), event(5, 41, 6, index=3),
+                event(7, 41, 7, index=3), event(8, 41, 5)]
+        (self.root / "nouveau_r535_exec_v1").write_bytes(snapshot(rows))
+        (self.root / "nouveau_r535_gpfifo_v7").write_bytes(
+            ring_snapshot([(6, 0x400000, 8, 0, 1)]))
+        env = dict(os.environ, NVK_ORACLE_DEBUGFS=str(self.root))
+        runner = HERE / "run_phase.sh"
+        output = self.root / "phase"
+        run = subprocess.run([str(runner), str(output), str(self.binary), "ok"],
+                             env=env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        manifest = json.loads((output / "producer-export/manifest.json").read_text())
+        self.assertEqual(manifest["kernel_join"][0]["ring_records"], [0])
+        self.assertEqual((output / "workload.exit").read_text().strip(), "0")
+        self.assertEqual((self.root / "nouveau_r535_exec_arm_v1").read_text().strip(), "0")
+        self.assertEqual((self.root / "nouveau_r535_gpfifo_arm_v7").read_text().strip(), "0")
+        failed = self.root / "phase_failed"
+        run = subprocess.run([str(runner), str(failed), str(self.binary), "ioctl-fail"],
+                             env=env, capture_output=True, text=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertTrue((failed / "producer.bin").exists())
+        self.assertFalse((failed / "producer-export").exists())
+        self.assertEqual((self.root / "nouveau_r535_exec_arm_v1").read_text().strip(), "0")
+        self.assertEqual((self.root / "nouveau_r535_gpfifo_arm_v7").read_text().strip(), "0")
 
     def test_join_requires_same_kernel_channel_order_length_and_flags(self):
         capture, result = self.run_fixture("ok")
