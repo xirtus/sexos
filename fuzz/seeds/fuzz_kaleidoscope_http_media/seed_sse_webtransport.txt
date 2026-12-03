@@ -1,0 +1,6 @@
+: keepalive
+id: 42
+event: update
+retry: 1500
+data: {"kaleidoscope":true}
+
