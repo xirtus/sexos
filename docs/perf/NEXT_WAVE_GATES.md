@@ -4,29 +4,29 @@
 
 - **Overall Gate:** **PASS**
 - **Mode:** `fast`
-- **Git:** `next-wave/integrated` @ `8665d108d`
-- **Generated:** `2026-12-03T19:25:32Z`
+- **Git:** `next-wave/integrated` @ `dc907207a`
+- **Generated:** `2026-12-03T19:40:51Z`
 - **Suites:** `15` passed, `0` failed, `2` skipped, `0` missing (total `17`)
-- **Tests:** `149` / `149` passed (`0` failures, `0` errors, `0` skipped) in `3423.4 ms`
+- **Tests:** `149` / `149` passed (`0` failures, `0` errors, `0` skipped) in `3790.8 ms`
 
 ## Suite Results
 
 | Suite | Category | Status | Tests | Duration (ms) | Notes |
 | --- | --- | --- | ---: | ---: | --- |
-| `kernel-guardrails` | guardrail | **PASS** | 7 | 407.9 |  |
-| `dependency-identity` | guardrail | **PASS** | 9 | 158.1 |  |
+| `kernel-guardrails` | guardrail | **PASS** | 7 | 419.3 |  |
+| `dependency-identity` | guardrail | **PASS** | 9 | 165.7 |  |
 | `self-wait-source` | proof | **SKIPPED** | - | - | slow suite skipped under --fast |
-| `self-wait-log` | proof | **PASS** | 13 | 50.4 |  |
+| `self-wait-log` | proof | **PASS** | 13 | 58.9 |  |
 | `runtime-proof` | proof | **SKIPPED** | - | - | slow suite skipped under --fast |
-| `scoreboard` | perf | **PASS** | 17 | 77.5 |  |
-| `binary-budget` | perf | **PASS** | 9 | 52.9 |  |
-| `x17-proof` | hardware | **PASS** | 6 | 45.4 |  |
-| `crash-recovery` | resilience | **PASS** | 16 | 38.4 |  |
-| `readiness-audit` | readiness | **PASS** | 13 | 620.4 |  |
-| `ui-naming` | assurance | **PASS** | 6 | 120.2 |  |
-| `trend-tracker` | perf | **PASS** | 11 | 125.3 |  |
-| `license-bridge` | assurance | **PASS** | 3 | 168.2 |  |
-| `resource-efficiency` | efficiency | **PASS** | 12 | 258.9 |  |
-| `competitive-matrix` | matrix | **PASS** | 7 | 699.4 |  |
-| `arch-invariants` | invariants | **PASS** | 5 | 210.2 |  |
-| `gate-runner-self` | assurance | **PASS** | 15 | 390.2 |  |
+| `scoreboard` | perf | **PASS** | 17 | 101.8 |  |
+| `binary-budget` | perf | **PASS** | 9 | 57.6 |  |
+| `x17-proof` | hardware | **PASS** | 6 | 55.9 |  |
+| `crash-recovery` | resilience | **PASS** | 16 | 53.9 |  |
+| `readiness-audit` | readiness | **PASS** | 13 | 748.8 |  |
+| `ui-naming` | assurance | **PASS** | 6 | 156.3 |  |
+| `trend-tracker` | perf | **PASS** | 11 | 161.9 |  |
+| `license-bridge` | assurance | **PASS** | 3 | 184.0 |  |
+| `resource-efficiency` | efficiency | **PASS** | 12 | 271.8 |  |
+| `competitive-matrix` | matrix | **PASS** | 7 | 779.8 |  |
+| `arch-invariants` | invariants | **PASS** | 5 | 226.7 |  |
+| `gate-runner-self` | assurance | **PASS** | 15 | 348.6 |  |
