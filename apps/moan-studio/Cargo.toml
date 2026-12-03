@@ -18,3 +18,5 @@ moan-modular = { path = "../../crates/moan-modular" }
 
 [target.'cfg(target_os = "hermit")'.dependencies]
 sex-app = { path = "../../crates/sex-app" }
+sex-pdx = { path = "../../crates/sex-pdx" }
+sex-std = { path = "../../crates/sex-std" }

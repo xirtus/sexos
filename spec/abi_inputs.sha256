@@ -134,7 +134,7 @@ a947e57a405316312fe334d17fdfdb2d3e6b59e708b4d61f416a4db6275ee4cb  kernel/src/app
 
 99e2089130ccb63dec906a478946d6c18939b21c2554895e49fb6789033c1ada  kernel/src/app_resource_state.rs
 
-b1b1dfda0016755aa8d4c868e93daf13d5598d550082798a87998810a6c4eeed  kernel/src/app_resources.rs
+a1ea50bd67e79b18ae7d66a53995220c456777c746fc9188d3d2abd08bd6bff7  kernel/src/app_resources.rs
 
 f6246b2ba9d3c3aa8354736e5a1f51f9b55972b078efa2008a9e3d0e259125b3  kernel/src/boot_display_state.rs
 
@@ -144,7 +144,7 @@ dbd0ac70b7075539f202897ae7dcd89c11450553f4d5f82fd12ed7e6f93c837a  kernel/src/boo
 
 07e1a4d79cd121594f04d44c9ed15edd5b12873dca4304389591531401156ff7  kernel/src/boot_network_state.rs
 
-d10f1bcb2033fa27f9918b938a5996aa50cfb3896e8cdb78ed501ac14be94a90  kernel/src/capability.rs
+5496bb930c2e5589a40d3081b8b644e6e764bdec965379d922e641b0744a3227  kernel/src/capability.rs
 
 0c62bb2bd29f503742475183301cb41ad7da26308dac26ae638e44f8d9d9f6b4  kernel/src/capability_slot.rs
 
@@ -152,7 +152,7 @@ df66047e0c1003533553fe4e898692d023d3f0908ce7ee70aa989d71e6c47cc1  kernel/src/cap
 
 ddda6ecb6219bb1cdad31c61a5401719eaecee79c8e3e218b44034ca45a2cc8f  kernel/src/clock_source.rs
 
-415518cac7ef63046bc083c68e3763c12105c8e227c69cf4316f255c10fe83f2  kernel/src/crash_log.rs
+b3993601fc9b62fcd055f08843a88614bd349b021eea21852a34058033a006f5  kernel/src/crash_log.rs
 
 3d4409ab3f2238999dbad3988e56cb19e66cd3fae1d78de035617ca4d0cfafe0  kernel/src/entropy_source.rs
 
@@ -160,29 +160,27 @@ e8be235ab6c6e1142a06a206737934a9812d100aa9762ee875ebab12fb41980d  kernel/src/fau
 
 cf020f742459f6862a152fbed48da11da00a0b3a12c95e2f755c84ff6441be74  kernel/src/history_recovery.rs
 
-5268d90e88045a9f7394d0c4171a812addce4da88c3958f108e705712398b238  kernel/src/interrupts.rs
+def8962c8279e4a700c52e1a770d76cd260a85b24d08c660c62e20e923233f8e  kernel/src/interrupts.rs
 
-8e81a2358674b9a9ed2ed7764e70b572f37b1e2c7399e1008b50dd92a5924bc1  kernel/src/ipc.rs
+f25562e67603fc36890b49da80e63df399abc735214e9c6486594cd49f06b536  kernel/src/ipc.rs
 
-077db06d370b776b2b3f5144dc7601b2bfa554de4054e250549a679a35642152  kernel/src/ipc/messages.rs
-
-f9df579f9f9edad2a2c527d907e5d29b761d3eb821785ef683c2d03caa06370a  kernel/src/ipc/reply_credit.rs
-
-c2902cb411fea45d3557140f5cd5a667e7521a0ca5a37427368f34c4f48ec552  kernel/src/ipc/router.rs
+036ac0d5c775aae1a1e4c07feaeb0235b3ce0e5b8d270e3d20abc358ffb1e3d9  kernel/src/ipc/mailbox.rs
 
 cae67c2ff9adc1e53c84114f80246865f1b7dd70b6a2718098d45738ed846fda  kernel/src/ipc/sender.rs
 
 90a8d17a6bcefec6e6de8cf0644e179e807903fc379a8189b2baca9ed4b0ffaa  kernel/src/ipc_ring.rs
 
+6709e3958f23e9bbbdf68afb680ce6d0200effcdf3777e06ce1eb29fb2b5683b  kernel/src/ipc_v2/inbox.rs
+
 61c23d34744793d69bcfde0d6e0b4044a2867134754204cd58759ee5ab37164b  kernel/src/paging_state.rs
 
 7248e9c252909256fcb3706892f226b048ece543a8edaf5ec928c0e603dc5f97  kernel/src/pci_command.rs
 
-9a9dadf92c1db404242b5aed6b4ccf1077e6e45181ae029f4adafcc17c01719e  kernel/src/service_restart.rs
+5224d3114b65cd81ba91b5917109012024086fff128e1dc21bba50c2aa44c099  kernel/src/service_restart.rs
 
 bdd336b802c5971b861cdefee87c4f5c4764d457516fdc8b97f2df7aa6158cb6  kernel/src/svm.rs
 
-d01451bc6b3886b29da610881199a9d7bc618ed67be2530d8cf29979061896e4  kernel/src/syscalls/mod.rs
+5688e1aa6249b86730784e3851959d4d254f3eabed6b2d947b0d6d0b5ec1c0e5  kernel/src/syscalls/mod.rs
 
 d96aa774f2c9ddf72f5fca8c9aa31e6127d182038f9bff826faa5e55ef8083eb  kernel/src/trust_source.rs
 

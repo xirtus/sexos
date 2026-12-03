@@ -481,7 +481,7 @@ fn run_install_action(window: &mut Window, gui: &mut GuiState, m: &mut Model, go
             gui.install.set_report(&out[..n]);
             gui.install.plan_ready = !go;
             sex_pdx::serial_record!("[settings.install.run] go={} part={} bytes={}", go as u8, offset, n);
-            m.say(if go { "Install completed. Restart to boot SexOS." } else { "Dry-run plan ready. Nothing written yet." });
+            m.say(if go { "Install completed. Reboot to boot SexOS." } else { "Dry-run plan ready. Nothing written yet." });
         }
         Err(e) => {
             gui.install.set_report(b"Graft request was refused by Files.");

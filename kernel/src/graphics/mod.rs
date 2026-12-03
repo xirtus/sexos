@@ -1,4 +1,3 @@
-pub mod handoff;
 pub mod gpu_lease;
 
 use limine::framebuffer::Framebuffer;

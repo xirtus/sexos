@@ -6,7 +6,6 @@
 //! Denim names a window: a page of its own grown memory, found here by its leaf, so
 //! the kernel copies through the direct map and Denim never maps a program's page.
 use sex_pdx::denim as d;
-use core::sync::atomic::Ordering;
 
 // RECALL travels inside the kernel only; it must never pass for a status programs read.
 const _: () = {
@@ -37,10 +36,7 @@ pub fn holds(target: u32, va: u64) -> bool {
 
 fn post(func_id: u64, target: u32, page: u64, token: u64) -> Result<(), u64> {
     let denim = crate::ipc::DOMAIN_REGISTRY.get(d::DENIM_PD).ok_or(d::DENIED)?;
-    let msg = crate::ipc::messages::MessageType::IpcCall { func_id, arg0: target as u64, arg1: page, arg2: token, caller_pd: 0, caller_task: 0 };
-    unsafe { (*denim.message_ring).enqueue(msg) }.map_err(|_| d::RETRY)?;
-    crate::scheduler::unpark_thread(denim.main_task.load(Ordering::Acquire));
-    Ok(())
+    if crate::ipc::notify(denim, func_id, [target as u64, page, token]) { Ok(()) } else { Err(d::RETRY) }
 }
 /// A run's main task touched a page Denim holds; it is parked under `token`.
 pub fn notify(target: u32, page: u64, token: u64) -> Result<(), u64> { post(d::OP_FAULT, target, page, token) }

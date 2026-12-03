@@ -5,63 +5,36 @@
 //! (model_loom_queues.rs).
 //! Run: cd fuzz/models && cargo kani
 use crate::ipc_ring::RingBuffer;
-use crate::reply_credit::{Grant, ReplyCredits, REPLY_CALLERS, REPLY_CREDIT_CAPACITY};
+use crate::inbox::Inbox;
 use crate::scheduler_queue::{BoundedQueue, PushError};
 
-// unwind(130): the reply table probes up to REPLY_CALLERS (128) entries per lookup.
+// unwind(130): the inbox looks at up to CALLERS (128) entries per lookup.
 
-/// No domain id, valid or not, can spend a reply on a fresh table.
+/// No domain id can spend an answer on a fresh inbox.
 #[kani::proof]
 #[kani::unwind(130)]
 #[kani::solver(cadical)]
-fn reply_needs_an_invocation() {
-    let mut credits = ReplyCredits::new();
+fn an_answer_needs_a_call() {
+    let inbox = Inbox::new();
     let target: u32 = kani::any();
-    assert!(!credits.holds(target));
-    assert!(!credits.consume(target));
+    assert!(!inbox.settle(target));
 }
 
-/// One grant permits exactly one reply, to that caller only; invalid callers are
-/// refused and change nothing.
+/// One accepted call permits exactly one answer, to that caller only; the kernel's
+/// own events (caller 0) and refused calls permit none.
 #[kani::proof]
 #[kani::unwind(130)]
 #[kani::solver(cadical)]
-fn one_grant_one_reply_to_that_caller() {
-    let mut credits = ReplyCredits::new();
+fn one_call_one_answer_to_that_caller() {
+    let inbox = Inbox::new();
     let caller: u32 = kani::any();
     let other: u32 = kani::any();
-    let granted = credits.grant(caller);
-    let valid = caller != 0 && (caller as usize) < REPLY_CREDIT_CAPACITY;
-    assert_eq!(granted == Grant::Added, valid);
-    if other != caller { assert!(!credits.holds(other)); assert!(!credits.consume(other)); }
-    assert_eq!(credits.consume(caller), valid);
-    assert!(!credits.consume(caller));
-    assert_eq!(credits.outstanding(), 0);
-}
-
-/// Two callers that collide on a probe chain keep separate counts, and withdraw
-/// undoes exactly one reservation.
-#[kani::proof]
-#[kani::unwind(130)]
-#[kani::solver(cadical)]
-fn colliding_callers_stay_separate_and_withdraw_is_exact() {
-    let mut credits = ReplyCredits::new();
-    // Any caller id whose home slot is 5 or the last slot (127, so the probe wraps
-    // to slot 0). A fully symbolic id did not finish in 40 minutes; with the home
-    // slot fixed the solver only reasons about the id's upper bits.
-    let home: u32 = if kani::any() { 5 } else { REPLY_CALLERS as u32 - 1 };
-    let j: u32 = kani::any();
-    kani::assume(j < (REPLY_CREDIT_CAPACITY / REPLY_CALLERS) as u32 - 1);
-    let a = home + j * REPLY_CALLERS as u32;
-    let b = a + REPLY_CALLERS as u32; // same home slot as a, still a valid caller
-    assert_eq!(credits.grant(a), Grant::Added);
-    assert_eq!(credits.grant(b), Grant::Added);
-    assert_eq!(credits.grant(b), Grant::Added);
-    credits.withdraw(b);
-    assert!(credits.consume(b));
-    assert!(!credits.consume(b));
-    assert!(credits.consume(a));
-    assert!(!credits.holds(a) && !credits.holds(b));
+    let open: bool = kani::any();
+    let accepted = inbox.post([2, caller as u64, 0, 0, 0, 0], caller, || open);
+    assert_eq!(accepted, open);
+    if other != caller { assert!(!inbox.settle(other)); }
+    assert_eq!(inbox.settle(caller), open && caller != 0);
+    assert!(!inbox.settle(caller));
 }
 
 /// Run queue, N=2: any 5-step sequence of push/steal behaves as a bounded FIFO,

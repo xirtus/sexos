@@ -93,11 +93,10 @@ ABI_INPUTS=(
   kernel/src/app_resources.rs
   kernel/src/app_catalog_state.rs
   kernel/src/fault_transaction.rs
-  kernel/src/ipc/messages.rs
   kernel/src/ipc.rs
-  kernel/src/ipc/reply_credit.rs
   kernel/src/ipc/sender.rs
-  kernel/src/ipc/router.rs
+  kernel/src/ipc/mailbox.rs
+  kernel/src/ipc_v2/inbox.rs
   kernel/src/vmx.rs
   kernel/src/svm.rs
   crates/sex-pdx/src/vm.rs

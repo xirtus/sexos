@@ -6,15 +6,13 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use ipc::messages::MessageType;
-
 #[allow(dead_code)]
 #[path = "../kernel/src/self_wait.rs"]
 mod self_wait;
 
 #[allow(dead_code)]
-#[path = "../kernel/src/ipc_ring.rs"]
-mod ipc_ring;
+#[path = "../kernel/src/ipc_v2/inbox.rs"]
+mod inbox;
 
 include!(concat!(env!("OUT_DIR"), "/interrupt_timer.rs"));
 include!(concat!(env!("OUT_DIR"), "/register_irq_route.rs"));
@@ -70,25 +68,18 @@ mod core_local {
 }
 
 mod ipc {
-    use super::{ipc_ring::RingBuffer, scheduler::Task, MessageType};
+    use super::{inbox::Inbox, scheduler::Task};
     use std::{ptr, sync::atomic::AtomicPtr};
-
-    pub mod messages {
-        #[derive(Debug, PartialEq, Eq)]
-        pub enum MessageType {
-            HardwareInterrupt { vector: u8, data: u64 },
-        }
-    }
 
     pub struct Domain {
         pub main_task: AtomicPtr<Task>,
-        pub message_ring: &'static RingBuffer<MessageType, 1>,
+        pub inbox: &'static Inbox,
     }
 
-    static MESSAGE_RING: RingBuffer<MessageType, 1> = RingBuffer::new();
+    static INBOX: Inbox = Inbox::new();
     pub static DOMAIN: Domain = Domain {
         main_task: AtomicPtr::new(ptr::null_mut()),
-        message_ring: &MESSAGE_RING,
+        inbox: &INBOX,
     };
 
     pub const DOMAIN_ID: u32 = 31;
@@ -236,7 +227,9 @@ fn irq_and_input_wakes_resolve_only_the_configured_main_task() {
     use Event::{Eoi, Wake};
 
     const VECTOR: u8 = 0x28;
-    let ring = DOMAIN.message_ring;
+    // A routed vector as its listener takes it: kind 0xFF from domain 1.
+    const ROUTED: [u64; 6] = [0xFF, 1, 0, 0, 0, 0];
+    let inbox = DOMAIN.inbox;
     let task = Box::leak(Box::new(scheduler::Task::new(21)));
 
     route_interrupt(VECTOR);
@@ -244,19 +237,14 @@ fn irq_and_input_wakes_resolve_only_the_configured_main_task() {
     register_irq_route(VECTOR, DOMAIN_ID + 1);
     route_interrupt(VECTOR);
     assert_eq!(take_events(), [Eoi]);
-    assert_eq!(ring.dequeue(), None);
+    assert_eq!(inbox.take(), None);
 
-    // A registered domain can receive a message before it has any main task.
+    // A registered domain can receive an event before it has any main task.
     register_irq_route(VECTOR, DOMAIN_ID);
     route_interrupt(VECTOR);
     assert_eq!(take_events(), [Eoi]);
-    assert_eq!(
-        ring.dequeue(),
-        Some(MessageType::HardwareInterrupt {
-            vector: VECTOR,
-            data: 0
-        })
-    );
+    assert_eq!(inbox.take(), Some(ROUTED));
+    assert_eq!(inbox.take(), None);
 
     DOMAIN.main_task.store(task, Ordering::Release);
     assert_eq!(task.wait_deadline.arm(0, 1), Some(1));
@@ -264,19 +252,21 @@ fn irq_and_input_wakes_resolve_only_the_configured_main_task() {
     assert_eq!(take_events(), [Wake(21), Eoi]);
     assert_eq!(task.wait_deadline.take_due(1), None);
 
-    // A full ring retains the earlier message and still wakes the receiver.
+    assert_eq!(inbox.take(), Some(ROUTED));
+
+    // A full inbox keeps the earlier events, takes no more, and the receiver still wakes.
+    const EARLIER: [u64; 6] = [9, 0, 0, 0, 0, 0];
+    for _ in 0..inbox::MESSAGES {
+        assert!(inbox.post(EARLIER, 0, || true));
+    }
     const NEXT_VECTOR: u8 = VECTOR + 1;
     register_irq_route(NEXT_VECTOR, DOMAIN_ID);
     route_interrupt(NEXT_VECTOR);
     assert_eq!(take_events(), [Wake(21), Eoi]);
-    assert_eq!(
-        ring.dequeue(),
-        Some(MessageType::HardwareInterrupt {
-            vector: VECTOR,
-            data: 0
-        })
-    );
-    assert_eq!(ring.dequeue(), None);
+    for _ in 0..inbox::MESSAGES {
+        assert_eq!(inbox.take(), Some(EARLIER));
+    }
+    assert_eq!(inbox.take(), None);
 
     wake_input_listener();
     assert!(take_events().is_empty());
@@ -288,5 +278,5 @@ fn irq_and_input_wakes_resolve_only_the_configured_main_task() {
     wake_input_listener();
     assert_eq!(take_events(), [Wake(21)]);
     assert_eq!(task.wait_deadline.take_due(1), None);
-    assert_eq!(ring.dequeue(), None);
+    assert_eq!(inbox.take(), None);
 }

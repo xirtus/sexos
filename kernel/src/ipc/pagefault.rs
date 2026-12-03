@@ -1,4 +1,3 @@
-use crate::ipc::safe_pdx_call;
 use crate::scheduler::{Task, SCHEDULERS};
 use crate::scheduler::fault_transaction::{TokenIssuer, INVALID, RETRY, DENIED};
 pub use crate::scheduler::fault_transaction::FaultRecord;
@@ -81,7 +80,7 @@ pub unsafe fn forward_page_fault(fault_addr: u64, error_code: u64, pd_id: u64) -
     }
     let [arg0, arg1, arg2] = notice.args();
     let sent = if denim { crate::denim::notify(pd.id, record.page_addr, token) }
-        else { safe_pdx_call(sex_pdx::SLOT_SEXT as u32, OP_FAULT_NOTICE, arg0, arg1, arg2).map(|_| ()) };
+        else { crate::ipc::call(sex_pdx::SLOT_SEXT as u32, OP_FAULT_NOTICE, arg0, arg1, arg2).map(|_| ()) };
     if let Err(error) = sent {
         loop {
             match (*task).fault.cancel_prepared(token) {

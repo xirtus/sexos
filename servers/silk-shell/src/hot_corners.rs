@@ -39,7 +39,9 @@ impl Corner {
 }
 
 /// Pixels the pointer must move away from every corner before one fires again.
-pub const REARM: i32 = 8;
+/// 32, not 8: a trackpad finger resting by the corner wobbles a few pixels and must
+/// not fire it again and again (x17, 2026-11-29).
+pub const REARM: i32 = 32;
 
 /// The corner whose pixel the pointer is on.
 pub fn at(x: i32, y: i32, w: i32, h: i32) -> Option<Corner> {
@@ -53,18 +55,36 @@ pub fn distance(x: i32, y: i32, w: i32, h: i32) -> i32 {
     CORNERS.iter().map(|c| { let (cx, cy) = c.point(w, h); (x - cx).abs().max((y - cy).abs()) }).min().unwrap_or(i32::MAX)
 }
 
-pub struct Tracker { armed: bool }
+/// Milliseconds the pointer must rest in a corner before it fires, so reaching
+/// for something at the screen's edge (the SilkBar logo, a menu) does not.
+pub const DWELL_MS: u64 = 300;
+
+pub struct Tracker { armed: bool, since: Option<u64> }
 
 impl Tracker {
     /// Disarmed until the pointer is first seen away from the corners.
-    pub const fn new() -> Self { Tracker { armed: false } }
+    pub const fn new() -> Self { Tracker { armed: false, since: None } }
     pub fn armed(&self) -> bool { self.armed }
-    /// The pointer is at `x`,`y` on a `w`×`h` screen; `held`: a button is down
-    /// or something holds the pointer. The corner that fires now, if one does.
-    pub fn update(&mut self, x: i32, y: i32, w: i32, h: i32, held: bool) -> Option<Corner> {
-        if distance(x, y, w, h) >= REARM { self.armed = true; return None; }
-        let corner = at(x, y, w, h)?;
-        if !core::mem::replace(&mut self.armed, false) || held { return None; }
+    /// Milliseconds until a corner the pointer rests in fires, if one is counting down:
+    /// a still pointer sends no input, so the Shell must wake by itself to see it.
+    /// Corners are off for now (the session is locked): no dwell is running.
+    pub fn pause(&mut self) { self.since = None; }
+    pub fn pending_ms(&self, now_ms: u64) -> Option<u64> {
+        self.since.map(|t| DWELL_MS.saturating_sub(now_ms.saturating_sub(t)).max(1))
+    }
+    /// The pointer is at `x`,`y` on a `w`×`h` screen at `now_ms`; `held`: a button
+    /// is down or something holds the pointer. The corner that fires now, if one
+    /// does. A press while in the corner (a click meant for what is there) or a
+    /// drag into it disarms it until the pointer leaves.
+    pub fn update(&mut self, x: i32, y: i32, w: i32, h: i32, held: bool, now_ms: u64) -> Option<Corner> {
+        if distance(x, y, w, h) >= REARM { self.armed = true; self.since = None; return None; }
+        let Some(corner) = at(x, y, w, h) else { self.since = None; return None };
+        if !self.armed { return None; }
+        if held { self.armed = false; self.since = None; return None; }
+        let since = *self.since.get_or_insert(now_ms);
+        if now_ms.saturating_sub(since) < DWELL_MS { return None; }
+        self.armed = false;
+        self.since = None;
         Some(corner)
     }
 }
