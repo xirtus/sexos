@@ -9,6 +9,7 @@ Single-command live-repo audit that aggregates:
   4. Fuzz target & seed inventory (`fuzz/Cargo.toml` + `fuzz/seeds/`)
   5. Handoff ledger count & recent wave milestones (`docs/handoff/ledger/2026-12-02-*.md`)
   6. Core guardrail & recovery test status (optional `--run-tests` flag)
+  7. Resource & architecture efficiency summary (optional `docs/perf/EFFICIENCY_REPORT.md`)
 
 Outputs both machine-readable JSON (`--json-out`) and a crisp executive
 Markdown dashboard (`--markdown-out`, e.g. `docs/perf/RELEASE_READINESS.md`).
@@ -687,13 +688,115 @@ def audit_core_tests(
     }
 
 
+def audit_efficiency(root: Path) -> Dict[str, Any]:
+    """Parse optional docs/perf/EFFICIENCY_REPORT.md if present."""
+    report_path = root / "docs/perf/EFFICIENCY_REPORT.md"
+    if not report_path.is_file():
+        return {
+            "status": "skipped",
+            "report_exists": False,
+            "report_status": None,
+            "generated_info": None,
+            "pillars": [],
+            "monolith_count": None,
+            "watchlist_count": None,
+            "static_sex_font_apps": None,
+            "shared_font_pool_savings": None,
+            "summary": "docs/perf/EFFICIENCY_REPORT.md not present (optional)",
+        }
+
+    text = report_path.read_text(encoding="utf-8", errors="replace")
+
+    status_match = re.search(r"Overall Status:\*{0,2}\s*\*\*([A-Z]+)\*\*", text)
+    report_status = status_match.group(1).lower() if status_match else None
+
+    gen_match = re.search(r"Git / Generated:\*\*\s*([^\n]+)", text)
+    generated_info = gen_match.group(1).strip() if gen_match else None
+
+    exec_section = _extract_section(text, "Executive Summary")
+    exec_rows = _parse_markdown_table(exec_section)
+    pillars: List[Dict[str, str]] = []
+    for row in exec_rows:
+        pillar_name = _strip_md_emphasis(row.get("Audit Pillar", ""))
+        pillar_status = _strip_md_emphasis(row.get("Status", "")).lower()
+        finding = _strip_md_emphasis(row.get("Headline Finding", ""))
+        if pillar_name:
+            pillars.append(
+                {
+                    "pillar": pillar_name,
+                    "status": pillar_status or "warn",
+                    "finding": finding,
+                }
+            )
+
+    if report_status in ("green", "warn", "fail"):
+        status = report_status
+    elif pillars:
+        status = rollup_status([p["status"] for p in pillars])
+    else:
+        status = "warn"
+
+    monolith_match = re.search(r"(\d+)\s+monoliths?\s*>", text)
+    watchlist_match = re.search(r"(\d+)\s+watchlist\s+file", text)
+    monolith_count = int(monolith_match.group(1)) if monolith_match else None
+    watchlist_count = int(watchlist_match.group(1)) if watchlist_match else None
+
+    font_apps_match = re.search(
+        r"Apps Linking Static `sex-font` Crate:\*\*\s*`(\d+)`|(\d+)\s+app\(s\)\s+linking\s+static\s+sex-font",
+        text,
+    )
+    static_sex_font_apps: Optional[int] = None
+    if font_apps_match:
+        raw_apps = font_apps_match.group(1) or font_apps_match.group(2)
+        if raw_apps is not None:
+            static_sex_font_apps = int(raw_apps)
+
+    savings_match = re.search(
+        r"Estimated `SharedFontPool` Deduplication Opportunity:\*\*\s*\*\*([^*]+)\*\*",
+        text,
+    )
+    if savings_match:
+        shared_font_pool_savings: Optional[str] = savings_match.group(1).strip()
+    else:
+        fallback_savings = re.search(r"(~?[0-9.]+ [KMGT]iB)\s+SharedFontPool", text)
+        shared_font_pool_savings = fallback_savings.group(1).strip() if fallback_savings else None
+
+    if pillars:
+        pillar_counts: List[str] = []
+        for label in ("green", "warn", "fail"):
+            cnt = sum(1 for p in pillars if p["status"] == label)
+            if cnt:
+                pillar_counts.append(f"{cnt} {label.upper()}")
+        summary_parts = [f"{len(pillars)} pillars ({', '.join(pillar_counts) or status.upper()})"]
+        if monolith_count is not None and watchlist_count is not None:
+            summary_parts.append(f"{monolith_count} monoliths, {watchlist_count} watchlist")
+        if shared_font_pool_savings:
+            summary_parts.append(f"{shared_font_pool_savings} SharedFontPool opportunity")
+        summary = "; ".join(summary_parts)
+    else:
+        summary = f"EFFICIENCY_REPORT.md present (status={status.upper()})"
+
+    return {
+        "status": status,
+        "report_exists": True,
+        "report_status": report_status,
+        "generated_info": generated_info,
+        "pillars": pillars,
+        "monolith_count": monolith_count,
+        "watchlist_count": watchlist_count,
+        "static_sex_font_apps": static_sex_font_apps,
+        "shared_font_pool_savings": shared_font_pool_savings,
+        "summary": summary,
+    }
+
+
 def collect_readiness_report(
     root: Path,
     run_tests: bool = False,
     ledger_prefix: str = DEFAULT_LEDGER_PREFIX,
     test_modules: Sequence[str] = CORE_TEST_MODULES,
 ) -> Dict[str, Any]:
-    """Run all 6 readiness audits and assemble the unified report payload."""
+    """Run all 7 readiness audits and assemble the unified report payload."""
     root = root.resolve()
     git_meta = _git_metadata(root)
 
@@ -703,6 +806,7 @@ def collect_readiness_report(
     fuzz = audit_fuzz_inventory(root)
     ledger = audit_handoff_ledger(root, ledger_prefix=ledger_prefix)
     tests = audit_core_tests(root, run_tests=run_tests, test_modules=test_modules)
+    efficiency = audit_efficiency(root)
 
     sections = {
         "kernel_line_budget": kernel,
@@ -711,6 +815,7 @@ def collect_readiness_report(
         "fuzz_inventory": fuzz,
         "handoff_ledger": ledger,
         "core_tests": tests,
+        "efficiency": efficiency,
     }
 
     overall = rollup_status([sec["status"] for sec in sections.values()])
@@ -746,6 +851,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     fuzz = sections["fuzz_inventory"]
     ledger = sections["handoff_ledger"]
     tests = sections["core_tests"]
+    efficiency = sections.get("efficiency")
     counts = report["status_counts"]
 
     overall = _badge(report["overall_status"])
@@ -770,6 +876,12 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         f"| 4. Fuzz Targets & Seed Corpus | **{_badge(fuzz['status'])}** | {fuzz['summary']} |",
         f"| 5. Handoff Ledger & Wave Milestones | **{_badge(ledger['status'])}** | {ledger['summary']} |",
         f"| 6. Core Guardrail & Recovery Tests | **{_badge(tests['status'])}** | {tests['summary']} |",
+    ]
+    if efficiency is not None:
+        lines.append(
+            f"| 7. Resource & Architecture Efficiency | **{_badge(efficiency['status'])}** | {efficiency['summary']} |"
+        )
+    lines.extend([
         "",
         "---",
         "",
@@ -791,7 +903,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         f"- **Desktop UI Budgets:** `{scoreboard['desktop_ui']['passed']}/{scoreboard['desktop_ui']['total']}` PASS",
         "- **Full report:** [`docs/perf/SCOREBOARD.md`](./SCOREBOARD.md)",
         "",
-    ]
+    ])
 
     if scoreboard["desktop_ui"]["metrics"]:
         lines.extend(
@@ -886,6 +998,35 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         ran_str = str(res["tests_run"]) if res["tests_run"] is not None else "—"
         dur_str = f"{res['duration_s']:.3f}s" if res["duration_s"] is not None else "—"
         lines.append(f"| `{res['module']}` | {exists_str} | **{_badge(res['status'])}** | {ran_str} | {dur_str} |")
+
+    if efficiency is not None:
+        lines.extend(
+            [
+                "",
+                "---",
+                "",
+                "## 7. Resource & Architecture Efficiency",
+                "",
+                f"- **Status:** **{_badge(efficiency['status'])}**",
+                f"- **Summary:** {efficiency['summary']}",
+            ]
+        )
+        if efficiency.get("report_exists"):
+            lines.append("- **Full report:** [`docs/perf/EFFICIENCY_REPORT.md`](./EFFICIENCY_REPORT.md)")
+            if efficiency.get("generated_info"):
+                lines.append(f"- **Snapshot:** {efficiency['generated_info']}")
+            if efficiency.get("pillars"):
+                lines.extend(
+                    [
+                        "",
+                        "| Audit Pillar | Status | Headline Finding |",
+                        "| :--- | :---: | :--- |",
+                    ]
+                )
+                for p in efficiency["pillars"]:
+                    lines.append(f"| {p['pillar']} | **{_badge(p['status'])}** | {p['finding']} |")
+        else:
+            lines.append("- **Report:** `docs/perf/EFFICIENCY_REPORT.md` not present (optional)")
 
     lines.extend(
         [

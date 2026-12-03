@@ -21,7 +21,7 @@ import run_next_wave_gates as gates  # noqa: E402
 class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
     def test_discover_live_repo_suites_all_exist(self) -> None:
         discovered = gates.discover_suites(ROOT)
-        self.assertEqual(len(discovered), 14, "Expected 14 registered core gate suites")
+        self.assertEqual(len(discovered), 15, "Expected 15 registered core gate suites")
         self.assertEqual(len(discovered), len(gates.DEFAULT_SUITES))
         missing = [suite.suite_id for suite, exists in discovered if not exists]
         self.assertEqual(missing, [], f"Registered suites missing on disk: {missing}")
@@ -38,7 +38,13 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
         self.assertIn("ui-naming", ids)
         self.assertIn("trend-tracker", ids)
         self.assertIn("license-bridge", ids)
+        self.assertIn("resource-efficiency", ids)
         self.assertIn("gate-runner-self", ids)
+
+        eff_suite = next(s for s, _ in discovered if s.suite_id == "resource-efficiency")
+        self.assertFalse(eff_suite.slow)
+        self.assertEqual(eff_suite.category, "efficiency")
+        self.assertEqual(eff_suite.path, "scripts/tests/test_resource_efficiency_audit.py")
 
         self_suite = next(s for s, _ in discovered if s.suite_id == "gate-runner-self")
         self.assertFalse(self_suite.slow)
@@ -56,8 +62,9 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
 
         self.assertIn("self-wait-source", skipped_ids)
         self.assertNotIn("self-wait-source", run_ids)
+        self.assertIn("resource-efficiency", run_ids)
         self.assertIn("gate-runner-self", run_ids)
-        self.assertEqual(len(to_run), 12)
+        self.assertEqual(len(to_run), 13)
         self.assertEqual(len(skipped), 2)
         self.assertTrue(all(not s.slow for s in to_run))
         self.assertTrue(all(s.slow for s, _ in skipped))
@@ -89,6 +96,14 @@ class TestSuiteDiscoveryAndFiltering(unittest.TestCase):
             [s.suite_id for s in to_run_cat],
             ["kernel-guardrails", "dependency-identity"],
         )
+
+        # Efficiency category selector
+        to_run_eff, _ = gates.filter_suites(
+            gates.DEFAULT_SUITES,
+            fast=False,
+            selected_suites=["efficiency"],
+        )
+        self.assertEqual([s.suite_id for s in to_run_eff], ["resource-efficiency"])
 
         # Filename selector combined with --fast
         to_run_file, skipped_file = gates.filter_suites(
