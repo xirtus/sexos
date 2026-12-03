@@ -749,6 +749,36 @@ fn probe_compute_child(
                                             log!("{} complete client={:#x} channel={:#x} runlist={} chid=0 chram={:#010x} lease=ready submission=none backing=retained",
                                                 GOLDEN, rm_tree::FRESH_CLIENT, _golden_channel,
                                                 _golden_route.runlist, chram);
+                                            #[cfg(feature = "diagnostic-graphics-gr-fresh-golden-free")]
+                                            {
+                                                const FREE: &str = "[nvidia.graphics.golden_free]";
+                                                if chram != 0 {
+                                                    stop_control(FREE, "pre_free_chram", Error::Gsp("golden GR channel is resident before FREE"), true);
+                                                }
+                                                log!("{} phase=attempt client={:#x} channel={:#x} chram=0 submission=none backing=retained",
+                                                    FREE, rm_tree::FRESH_CLIENT, _golden_channel);
+                                                let reply = session.free_receipt(bar0, &mut clock,
+                                                    rm_tree::FRESH_CLIENT, _golden_channel)
+                                                    .unwrap_or_else(|error| stop_control(FREE, "rm_free", error, true));
+                                                if !matches!(reply, sex_gpu_nv::rm::FreeReply::Object { client, object }
+                                                    if client == rm_tree::FRESH_CLIENT && object == _golden_channel)
+                                                {
+                                                    stop_control(FREE, "identity", Error::Gsp("golden GR channel FREE reply did not identify its handle"), true);
+                                                }
+                                                wait_child_quiet(session, bar0, &mut clock)
+                                                    .unwrap_or_else(|error| stop_control(FREE, "post_free_quiet", error, true));
+                                                let after = _golden_route.ga104_channel_state(bar0, chip, 0)
+                                                    .unwrap_or_else(|error| stop_control(FREE, "post_free_chram", error, true));
+                                                if after != 0 {
+                                                    stop_control(FREE, "post_free_state", Error::Gsp("golden GR channel remained resident after FREE"), true);
+                                                }
+                                                check_events(session, bar0, &mut clock)
+                                                    .unwrap_or_else(|error| stop_control(FREE, "post_free_events", error, true));
+                                                graphics_smoke::clean_vtd()
+                                                    .unwrap_or_else(|error| stop_control(FREE, "post_free_vtd", error, true));
+                                                log!("{} complete client={:#x} channel={:#x} identified=1 chram={:#010x} backing=retained vas_free=none",
+                                                    FREE, rm_tree::FRESH_CLIENT, _golden_channel, after);
+                                            }
                                         }
                                     }
                                 }
