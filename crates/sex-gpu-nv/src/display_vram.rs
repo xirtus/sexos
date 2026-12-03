@@ -621,4 +621,47 @@ mod gr_context_tests {
         assert!(owner.reserve_gr_context_extent(&info, info.fb_length,
             Some(&[]), None, 0, 0x1000).is_err());
     }
+
+    #[test]
+    fn v154_golden_contexts_fit_x17_reported_host_vram_region() {
+        // x17 R535 host region from the v104/v110 static FB receipts, used
+        // with the nine v154 KGR buffer sizes. This tests physical placement,
+        // not inherited-allocation custody or a real GPU reservation.
+        let mut raw = [0u8; crate::rm::STATIC_INFO_SIZE];
+        raw[840..844].copy_from_slice(&1u32.to_le_bytes());
+        raw[848..856].copy_from_slice(&0x0208_0000u64.to_le_bytes());
+        raw[856..864].copy_from_slice(&0x1f28d_ffffu64.to_le_bytes());
+        raw[848 + 28] = 1;
+        raw[848 + 29] = 1;
+        raw[1752..1760].copy_from_slice(&0x2_0000_0000u64.to_le_bytes());
+        let info = StaticInfo::parse(&raw).unwrap();
+        let mut kgr = [0u8; crate::gr_context::QUERY_BYTES];
+        for (source, bytes) in [
+            (0x00usize, 995_328u32), (0x10, 20_480), (0x11, 12_288),
+            (0x12, 131_072), (0x13, 8_720_896), (0x14, 524_288),
+            (0x17, 65_536), (0x18, 524_288),
+        ] {
+            kgr[source * 8..source * 8 + 4].copy_from_slice(&bytes.to_le_bytes());
+        }
+        let plan = crate::gr_golden::GoldenPlan::from_kgr(
+            crate::gr_context::parse(&kgr, 0).unwrap()).unwrap();
+        let mut owner = DisplayVram::default();
+        let mut placed = [Range::default(); crate::gr_context::CONTEXT_COUNT];
+        for (index, slot) in plan.slots.iter().enumerate() {
+            let reservation = owner.reserve_gr_context_extent(&info, 0x1f28e_0000,
+                Some(&[]), None, slot.reserve_bytes, slot.alignment).unwrap();
+            placed[index] = reservation.extent();
+            assert_eq!(placed[index].addr % slot.alignment, 0);
+            assert!(placed[index].end() <= 0x1f28e_0000);
+        }
+        assert_eq!(placed[4].addr % (16 * 1024 * 1024), 0);
+        for (index, a) in placed.iter().enumerate() {
+            assert!(placed.iter().skip(index + 1).all(|b|
+                a.end() <= b.addr || b.end() <= a.addr));
+        }
+        let golden_channel = owner.reserve_gr_context_extent(&info, 0x1f28e_0000,
+            Some(&[]), None, 0x12000, 4096).unwrap();
+        assert!(placed.iter().all(|r| r.end() <= golden_channel.extent().addr
+            || golden_channel.extent().end() <= r.addr));
+    }
 }
