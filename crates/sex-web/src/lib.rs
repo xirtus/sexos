@@ -19,6 +19,7 @@ use sex_html::layout::{Bullet, FontKey, Host, Item, Page};
 pub use sex_html;
 
 pub mod blocker;
+pub mod bookmarks;
 pub mod cache;
 pub mod canvas;
 pub mod chrome;
@@ -35,6 +36,11 @@ pub mod session;
 pub use blocker::{
     extract_host, fnv1a_domain, fnv1a_lower_bytes, BlockDecision, BlockStats, DomainBlocker,
     DEFAULT_TRACKER_RULES,
+};
+pub use bookmarks::{
+    compute_frecency, normalize_url_key, recency_weight, Bookmark, BookmarkError, BookmarkFolder,
+    BookmarkId, BookmarkStore as BookmarkLibrary, FolderId, HistoryEntry, OmniboxIndex,
+    OmniboxSource, OmniboxSuggestion, ROOT_FOLDER_ID,
 };
 pub use downloads::{
     sanitize_filename, DigestStatus, DownloadError, DownloadId, DownloadItem, DownloadManager,

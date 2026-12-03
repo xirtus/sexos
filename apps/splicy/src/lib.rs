@@ -14,6 +14,7 @@
 extern crate alloc;
 
 pub mod cache;
+pub mod color_grade;
 pub mod compositor;
 pub mod media;
 pub mod proxy;
@@ -23,6 +24,7 @@ pub mod waveform;
 pub mod words;
 
 pub use cache::{CacheConfig, CachedFrame, FrameCache};
+pub use color_grade::{ClippingTelemetry, ColorGrade, GradeLut1D, RgbHistogram};
 pub use proxy::{
     align_macroblock_16, compute_proxy_dimensions, estimate_bitrate_bps, estimate_storage_bytes,
     ConformMode, ConformedFrame, FrameRate, FrameRateConformer, MediaSource, ProxyClipPlan,
