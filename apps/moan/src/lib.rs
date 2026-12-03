@@ -16,9 +16,11 @@ pub mod plugins;
 pub mod project;
 #[cfg(feature = "sexos")]
 pub mod project_io;
+pub mod stem_freeze;
 pub mod step;
 pub mod studio_rack_ui;
 pub mod synth_engine;
+pub mod time_stretch;
 pub mod track_colors;
 pub mod waveform;
 pub mod voice;
