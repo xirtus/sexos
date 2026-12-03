@@ -559,7 +559,16 @@ pub extern "C" fn _start() -> ! {
     let (mut flush_dma, flush_readback, runtime_dma) = if chip.chipset == 0x174 {
         use sex_gpu_nv::flush_page::{self, PAGE_BYTES};
         let iommu = sex_pdx::dma_lend::info();
-        let wpr2 = bar0.read(sex_gpu_nv::regs::PFB_WPR2_ADDR_HI);
+        let preboot_wpr2 = match sex_gpu_nv::wpr2_readback::observe_stable(&mut bar0, chip.boot0) {
+            Ok(pair) => pair,
+            Err(e) => {
+                log!("[nvidia.wpr2.preboot] unavailable={:?} pool=retained", e);
+                park();
+            }
+        };
+        log!("[nvidia.wpr2.preboot] boot0={:#010x} wpr2_lo={:#010x} wpr2_hi={:#010x} reset_verified=0 pool=retained",
+            chip.boot0, preboot_wpr2.lo, preboot_wpr2.hi);
+        let wpr2 = preboot_wpr2.hi;
         if !iommu.active || iommu.domain == 0 || iommu.pages_lent != 0 || wpr2 != 0
             || runtime_dma.len() < PAGE_BYTES
         {
