@@ -18,6 +18,8 @@ pub struct MappedExtent {
     pub backing: Range<u64>,
     pub aperture: Aperture,
     pub access: Access,
+    /// Nouveau R535 maps promoted GR context buffers with `.priv = 1`.
+    pub privileged: bool,
 }
 
 impl MappedExtent {
@@ -26,6 +28,12 @@ impl MappedExtent {
         (self.gpu_va % PAGE == 0 && self.backing.start % PAGE == 0
             && bytes != 0 && bytes % PAGE == 0).then_some(bytes / PAGE)
     }
+}
+
+fn leaf(span: &MappedExtent, physical: u64) -> Option<u64> {
+    if span.privileged && span.aperture != Aperture::LocalVideo { return None; }
+    let encoded = pte::copy_leaf(span.aperture, span.backing.clone(), physical, span.access)?;
+    Some(encoded | (u64::from(span.privileged) << 5))
 }
 
 /// Stage the private table image and return its coherent root IOVA. Span
@@ -55,8 +63,8 @@ pub unsafe fn stage_coherent(tables: &mut Dma<'_>, spans: &[MappedExtent]) -> Re
         let pages = span.pages().ok_or(invalid)?;
         let end = span.gpu_va.checked_add(pages * PAGE).ok_or(invalid)?;
         if span.gpu_va < base || end > base + REGION || pages > 8192
-            || pte::copy_leaf(span.aperture, span.backing.clone(), span.backing.start, span.access).is_none()
-            || pte::copy_leaf(span.aperture, span.backing.clone(), span.backing.end - PAGE, span.access).is_none()
+            || leaf(span, span.backing.start).is_none()
+            || leaf(span, span.backing.end - PAGE).is_none()
             || span.aperture == Aperture::CoherentSystem
                 && span.backing.start < owned.end && owned.start < span.backing.end
             || spans[..i].iter().any(|prior| {
@@ -98,9 +106,8 @@ pub unsafe fn stage_coherent(tables: &mut Dma<'_>, spans: &[MappedExtent]) -> Re
             let table = ((va - base) / WINDOW) as usize;
             let slot = ((va % WINDOW) / PAGE) as usize;
             let physical = span.backing.start + offset;
-            let leaf = pte::copy_leaf(span.aperture, span.backing.clone(), physical, span.access)
-                .ok_or(invalid)?;
-            wr64(tables.cpu, table * PAGE as usize + slot * 8, leaf);
+            let encoded = leaf(span, physical).ok_or(invalid)?;
+            wr64(tables.cpu, table * PAGE as usize + slot * 8, encoded);
         }
     }
     let pd0 = pde::table_pointer(owned.clone(), tables.bus + pd0_index as u64 * PAGE,
@@ -131,9 +138,9 @@ mod tests {
         let mut dma = Dma::new(&mut bytes, 0x5000_0000);
         let spans = [
             MappedExtent { gpu_va: 0x0060_0000, backing: 0x5100_0000..0x5100_1000,
-                aperture: Aperture::CoherentSystem, access: Access::ReadOnly },
+                aperture: Aperture::CoherentSystem, access: Access::ReadOnly, privileged: false },
             MappedExtent { gpu_va: 0x0200_0000, backing: 0x0200_0000..0x0220_1000,
-                aperture: Aperture::LocalVideo, access: Access::ReadWrite },
+                aperture: Aperture::LocalVideo, access: Access::ReadWrite, privileged: true },
         ];
         let root = unsafe { stage_coherent(&mut dma, &spans) }.unwrap();
         assert_eq!(root, 0x5000_0000 + ((TABLE_PAGES - 1) * PAGE as usize) as u64);
@@ -142,10 +149,11 @@ mod tests {
         assert_ne!(word(dma.cpu, 17 * PAGE as usize), 0); // context crossing 2 MiB
         assert_eq!(word(dma.cpu, 16 * PAGE as usize),
             pte::copy_leaf(Aperture::LocalVideo, 0x0200_0000..0x0220_1000,
-                0x0200_0000, Access::ReadWrite).unwrap());
+                0x0200_0000, Access::ReadWrite).unwrap() | (1 << 5));
         assert_eq!(word(dma.cpu, 17 * PAGE as usize),
             pte::copy_leaf(Aperture::LocalVideo, 0x0200_0000..0x0220_1000,
-                0x0220_0000, Access::ReadWrite).unwrap());
+                0x0220_0000, Access::ReadWrite).unwrap() | (1 << 5));
+        assert_eq!(word(dma.cpu, 3 * PAGE as usize) & (1 << 5), 0);
         let pd0 = MAX_WINDOWS * PAGE as usize;
         for index in [3, 16, 17] {
             assert_ne!(word(dma.cpu, pd0 + index * 16 + 8), 0);
@@ -158,12 +166,23 @@ mod tests {
         let mut dma = Dma::new(&mut bytes, 0x5000_0000);
         let first = MappedExtent { gpu_va: 0x0060_0000,
             backing: 0x5100_0000..0x5100_1000,
-            aperture: Aperture::CoherentSystem, access: Access::ReadWrite };
+            aperture: Aperture::CoherentSystem, access: Access::ReadWrite, privileged: false };
         assert!(unsafe { stage_coherent(&mut dma, &[first.clone(), first.clone()]) }.is_err());
         assert!(unsafe { stage_coherent(&mut dma, &[first.clone(),
             MappedExtent { gpu_va: 0x0200_0000, ..first.clone() }]) }.is_err());
         assert!(unsafe { stage_coherent(&mut dma, &[first.clone(),
             MappedExtent { gpu_va: 0x1000_0000, backing: 0x0200_0000..0x0200_1000,
                 aperture: Aperture::LocalVideo, ..first }]) }.is_err());
+    }
+
+    #[test]
+    fn privileged_context_requires_local_video_aperture() {
+        let mut bytes = [0u8; TABLE_PAGES * PAGE as usize];
+        let mut dma = Dma::new(&mut bytes, 0x5000_0000);
+        let span = MappedExtent { gpu_va: 0x0200_0000,
+            backing: 0x5100_0000..0x5100_1000,
+            aperture: Aperture::CoherentSystem,
+            access: Access::ReadWrite, privileged: true };
+        assert!(unsafe { stage_coherent(&mut dma, &[span]) }.is_err());
     }
 }
