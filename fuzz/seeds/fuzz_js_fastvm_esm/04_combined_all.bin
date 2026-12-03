@@ -1,0 +1,1 @@
+*import def from './a.js'; export default def; <div id='x'></div>

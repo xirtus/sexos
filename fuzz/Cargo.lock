@@ -3634,6 +3634,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-codecs"
+version = "0.1.0"
+dependencies = [
+ "image-webp 0.2.4",
+ "sex-image",
+]
+
+[[package]]
 name = "sex-collar"
 version = "0.1.0"
 
@@ -4011,6 +4019,7 @@ dependencies = [
  "sex-archive",
  "sex-bt",
  "sex-canvas",
+ "sex-codecs",
  "sex-collar",
  "sex-dav",
  "sex-dtls",
