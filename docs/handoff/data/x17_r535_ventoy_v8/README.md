@@ -1,0 +1,31 @@
+# x17 R535 golden GR promotion oracle, v8 draft
+
+## Existing bytes first
+
+The committed v6 capture already contains **three complete, successful** `GPU_PROMOTE_CTX` (`0x2080012b`) request/reply pairs in both its no-copy and copy windows. `control.bin` has 202 records, zero dropped/truncated. `extract_promotion.py` reads the original binary, validates the framing, pairs replies, and emits each complete 560-byte parameter block plus a field view. Run it before another x17 boot:
+
+```sh
+python3 docs/handoff/data/x17_r535_ventoy_v8/extract_promotion.py \
+  docs/handoff/data/x17_r535_ventoy_v6/hardware_x17_deec2a70/v6-deec2a70-ba4d-4695-bf34-422a8c510a64/control.bin \
+  > /tmp/x17-v6-promote-control.json
+```
+
+The three v6 control requests occur at raw record offsets `7012`, `16272`, and `21960` (replies `7652`, `16912`, `22600`). They are **ordinary child contexts** with `entryCount=8`, not Nouveau's nine-entry golden context. Each reply has status zero. Their entry IDs on the wire are `[0,4,2,3,5,6,9,10]`; this differs from the current SexOS golden staging order and must be compared against the exact patched Artix source before attributing v159 status 31 to order. The trace proves the 32-byte entry wire layout and a working child promotion on this exact GA104/R535 stack. It does not show the early golden exchange or establish a GPU PTE privilege bit.
+
+## Why a new boot hook is scoped
+
+v7r3 arms its 64 KiB GSP RPC recorder **after** the v5 startup export, when the test application starts. Nouveau's golden GR context may be promoted during driver initialization, before that arm. Re-running unchanged v7r3 could repeat only the already captured child exchanges. `patch_gsp_promotion.py` adds an unarmed filter for exactly GSP RM control function 76, command `0x2080012b`, to the pinned v5+v6 Nouveau GSP capture implementation. It retains its 8 KiB per-record and 64 KiB total bounds, records request and reply before any worker reset, and changes no RPC contents. `patch_v5_decoder.py` extends the startup decoder's function allowlist. `auto-v8-promotion.sh` preserves the v7r3 Ventoy identity/export/manifest loop, runs only a baseline and a push-dump/GPFIFO no-copy phase, extracts every promotion snapshot, and reports `CAPTURE_INCOMPLETE` unless a complete nine-entry golden pair survives with zero loss. The original binary remains in each exported manifest.
+
+## Void build handoff
+
+Use a **copy** of the accepted v7r3 Artix 6.13.8 build tree and ISO staging area. Preserve the pinned R535 firmware, Mesa 25.0.3 NVK package and v7r3 probe. Do not overwrite the accepted v5/v6/v7r3 images. On Void:
+
+1. Check the accepted v7r3 ISO and module hashes against [its hardware receipt](../x17_r535_ventoy_v7/HARDWARE_RESULT_A8966226_2026_12_03.md). Verify the source tree already contains the v5 capture and v6 arm, then run `patch_gsp_promotion.py --check PATH/TO/nvkm/subdev/gsp/r535.c` and apply it to the copied source. It rejects missing or repeated anchors.
+2. Rebuild the complete Nouveau module with the pinned Artix toolchain and matching vermagic. Replace it in both live overlay and early initramfs as v7r3 did. Write the module's SHA-256 (one hex digest) to `/opt/x17/v8/module.sha256` in the new ISO staging tree.
+3. Copy `extract_promotion.py` and `auto-v8-promotion.sh` to `/opt/x17/v8/`; set the worker executable. Copy the accepted v7r3 provenance to `/opt/x17/v8/build-provenance.txt` and append the v8 source/module/worker hashes and exact module build command. Patch **only the copied** `/opt/x17/v5/decode.py` with `patch_v5_decoder.py`; retain its startup validation.
+4. Use a distinct v8 boot entry that runs `/opt/x17/v8/auto-v8-promotion.sh` and enables `nouveau.r535_boot_capture=1` and `nouveau.r535_gpfifo_capture=1`. Build a uniquely named ISO preserving v7r3 hybrid GRUB/EFI metadata. Rehearse the no-GA104 `SKIP` path, export, SHA256SUMS verification and auto-reboot in UEFI QEMU with only a disposable Ventoy-shaped USB image. The VM cannot prove golden capture.
+5. Stage only on the **external** Ventoy USB identified by PARTUUID `a1f12885-01`, UUID `4E21-0000`, label `Ventoy`, exFAT and USB parent. Hash the staged ISO after writing and after read-only remount. Keep the internal SexOS partitions unmounted. Report the exact ISO path/SHA-256, module SHA-256/vermagic, QEMU receipt and GRUB entry before the physical run.
+
+After the x17 boot, verify both manifests from a read-only Ventoy mount and run `extract_promotion.py` against the exported startup `boot.bin` and phase `rpc.bin`. Compare the successful golden request/reply bytes and normalized entry order with the SexOS v159 request dump. A missing golden pair, nonzero loss, nonzero RM status, or unmatched module/firmware identity leaves the oracle incomplete; it does not justify changing SexOS's promotion fields.
+
+No ISO was built or staged and no x17 command was sent by this branch.
