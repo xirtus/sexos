@@ -32,6 +32,7 @@ pub mod tab_suspend;
 pub mod mse;
 pub mod mse_buffer;
 pub mod page_pipeline;
+pub mod pku_tab_sandbox;
 pub mod reader;
 pub mod selftest;
 pub mod session;
@@ -77,6 +78,14 @@ pub use reader_mode::{
 pub use smooth_scroll::{SmoothScroll, SmoothScrollConfig};
 pub use tab_suspend::{
     SuspendDecision, SuspendReason, TabRecord, TabState, TabSuspendConfig, TabSuspender,
+};
+pub use pku_tab_sandbox::{
+    pkru_allows_read, pkru_allows_write, pkru_for_chrome, pkru_for_origin_key, pkru_with_key,
+    AccessKind, EvictedOrigin, PkuKeySlot, PkuTabSandbox, QuotaEnforcementReport, SandboxConfig,
+    SandboxError, SandboxStats, SiteOrigin, SwitchResult, DEFAULT_ORIGIN_QUOTA_BYTES,
+    DEFAULT_TOTAL_SANDBOX_QUOTA_BYTES, PKRU_AD_BIT, PKRU_DENY_ALL, PKRU_READ_ONLY,
+    PKRU_READ_WRITE, PKRU_WD_BIT, PKU_KEY_CHROME, PKU_KEY_FIRST_ORIGIN, PKU_KEY_LAST_ORIGIN,
+    PKU_KEY_SHARED_RO, PKU_ORIGIN_KEY_COUNT,
 };
 pub use chrome::{
     bookmark_hit_at, bookmark_pills, build_context_menu, chrome_height, context_menu_contains,
