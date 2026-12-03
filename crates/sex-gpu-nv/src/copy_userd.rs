@@ -100,12 +100,12 @@ impl<'a> CopyUserd<'a> {
         Ok(())
     }
 
-    /// GP_GET reaching the only published index records FIFO consumption
+    /// GP_GET reaching the published index records FIFO consumption
     /// separately from the CE's data fence.
-    pub(crate) fn consumed_one(&self, mmio: &mut impl Mmio) -> Result<bool, Error> {
+    pub(crate) fn consumed_at(&self, mmio: &mut impl Mmio, expected_put: u32) -> Result<bool, Error> {
         let (get, put) = self.indices(mmio)?;
-        if put != 1 || get > 1 {
-            return Err(Error::Gsp("unexpected one-shot copy FIFO indices"));
+        if expected_put >= RING_ENTRIES || put != expected_put || get >= RING_ENTRIES {
+            return Err(Error::Gsp("unexpected copy FIFO indices"));
         }
         Ok(get == put)
     }
