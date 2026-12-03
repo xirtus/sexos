@@ -16,7 +16,7 @@ WORK="${WILD_WORK_DIR:-${TMPDIR:-/tmp}/sexos-wild-work}"
 GUEST_CRATE="${WILD_GUEST_CRATE_DIR:-${TMPDIR:-/tmp}/sexos-wild-guest-crate}"
 GUEST_TARGET="${WILD_GUEST_TARGET_DIR:-${TMPDIR:-/tmp}/sexos-wild-guest-target}"
 
-WILD_WORK_DIR="$WORK" bash "$ROOT/scripts/install_wild.sh"
+WILD_NEED_SOURCE=1 WILD_WORK_DIR="$WORK" bash "$ROOT/scripts/install_wild.sh"
 HOST_WILD="$ROOT/target/wild/bin/ld.wild"
 
 rm -rf "$GUEST_CRATE"
