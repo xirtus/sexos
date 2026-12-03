@@ -274,6 +274,21 @@ impl AcquiredHdmi {
 }
 
 impl PreparedHdmi {
+    /// Exercise only the C67D notifier path before any SOR or scanout work.
+    /// # Safety
+    /// Keep this prepared owner and both BOOT-mapped DMA pages alive after
+    /// success or timeout until a confirmed GPU teardown or reset.
+    pub unsafe fn probe_isolated_core_notifier(
+        &mut self, owner: &DisplayVram, session: &mut Session<'_, '_>,
+        m: &mut impl Mmio, c: &mut impl Clock, info: &StaticInfo,
+    ) -> Result<(), Error> {
+        let sync = owner.sync_page()
+            .filter(|sync| sync.extent() == self.sync_extent)
+            .ok_or(Error::Gsp("isolated notifier sync context does not match owner"))?;
+        unsafe { self.channels.open_core_only(session, m, c, info) }?;
+        unsafe { self.channels.probe_core_notifier(m, c, sync, self.sync_handle) }
+    }
+
     /// Open the reserved channel pair, configure the acquired HDMI route, and
     /// write the notified scanout packets into their coherent pushbuffers.
     ///

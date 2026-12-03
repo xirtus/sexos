@@ -7,11 +7,15 @@ use sex_gpu_nv::{
     display_dma::ChannelStage,
     display_vram::{observe_headless_copy_pool, DisplayVram, HostVramEpoch},
     hdmi_diagnostic::{AcquiredHdmi, HdmiDiagnostic, HdmiInventory, PreparedHdmi},
-    hdmi::SinkCaps, rm::{Session, StaticInfo},
+    rm::{Session, StaticInfo},
     vbios::Vbios, Dma, Error, Mmio,
 };
 use sex_pdx::{device, nvidia_gpu as n, pci_command::Identity, serial_record as log};
 use super::{vtd_guard::{self, check_events, GuardClock, QUIET_MS}, Bar0};
+#[cfg(feature = "diagnostic-hdmi-scanout")]
+use sex_gpu_nv::hdmi::SinkCaps;
+#[cfg(feature = "diagnostic-hdmi-notifier-isolation")]
+use sex_gpu_nv::pramin;
 
 const LABEL: &str = "[nvidia.hdmi.prepare]";
 
@@ -30,7 +34,9 @@ pub(super) fn probe(
         framebuffer_disjoint, rom, runtime_dma, &mut owner)
     {
         Ok(state) => {
-            #[cfg(not(feature = "diagnostic-hdmi-scanout"))]
+            #[cfg(feature = "diagnostic-hdmi-notifier-isolation")]
+            log!("{} finished stage=isolated_core_trial result=see_phase_receipt scanout=not_submitted vram=retained dma=retained", LABEL);
+            #[cfg(all(not(feature = "diagnostic-hdmi-scanout"), not(feature = "diagnostic-hdmi-notifier-isolation")))]
             log!("{} complete stage=prepared sor=unassigned update=not_submitted vram=retained dma=retained", LABEL);
             #[cfg(feature = "diagnostic-hdmi-scanout")]
             log!("{} complete stage=scanout_committed source=qualified vram=retained dma=retained", LABEL);
@@ -166,6 +172,47 @@ fn run_once(
         LABEL, prepared.plan.mode(), owner.instance().unwrap().address(), bus, bus + 4096,
         prepared.channels.stage());
 
+    #[cfg(feature = "diagnostic-hdmi-notifier-isolation")]
+    {
+        log!("{} phase=isolated_core begin route=not_acquired sor=not_configured window=not_open scanout=not_submitted", LABEL);
+        let outcome = unsafe { prepared.probe_isolated_core_notifier(owner, session, bar0, &mut clock, info) };
+        let core_put = bar0.read(0x680000);
+        let core_get = bar0.read(0x680004);
+        let fe = bar0.read(0x610630);
+        let exception = [bar0.read(0x611020), bar0.read(0x611024), bar0.read(0x611028)];
+        let blocks = bar0.read(0x611408);
+        let supervisor = [bar0.read(0x6107a8), bar0.read(0x6107ac)];
+        let event_error = bar0.read(0x611848);
+        let notifier = owner.sync_page().map(|sync| unsafe { sync.core_words(bar0) });
+        log!("{} phase=isolated_core outcome={:?} stage={:?} put={} get={} fe={:#010x} exception={:08x?} blocks={:#010x} supervisor={:08x?} event_error={:#010x} notifier={:?} vtd_fault={}",
+            LABEL, outcome, prepared.channels.stage(), core_put, core_get, fe,
+            exception, blocks, supervisor, event_error, notifier,
+            session.first_fault().is_some());
+
+        // Inspect the binding only after the core method stream has drained.
+        // Read only the pinned instance's RAMHT entry and sync descriptor.
+        if core_put == core_get && fe & 0xf == 0 && (fe >> 16) & 0x1f == 0xb {
+            if let Some(instance) = owner.instance() {
+                let base = instance.address();
+                let owned = base..base + sex_gpu_nv::display_vram::INSTANCE_SIZE;
+                let binding = (|| {
+                    unsafe { pramin::read_page(bar0, owned.clone(), base, &mut scratch) }?;
+                    let entry = [0x918usize, 0x91c].map(|at| u32::from_le_bytes(
+                        scratch[at..at + 4].try_into().unwrap()));
+                    unsafe { pramin::read_page(bar0, owned, base + 0x2000, &mut scratch) }?;
+                    let descriptor = [0usize, 4, 8, 12, 16].map(|at| u32::from_le_bytes(
+                        scratch[0x20 + at..0x24 + at].try_into().unwrap()));
+                    Ok::<_, Error>((entry, descriptor))
+                })();
+                log!("{} phase=isolated_core_binding ramht_slot=0x123 descriptor_offset=0x2020 readback={:08x?}",
+                    LABEL, binding);
+            }
+        } else {
+            log!("{} phase=isolated_core_binding skipped=channel_not_idle vram=retained", LABEL);
+        }
+        return Ok(ProbeState { prepared, acquired: None });
+    }
+
     #[cfg(feature = "diagnostic-hdmi-scanout")]
     {
         if prepared.plan.mode().timing().clock_khz > 340_000 {
@@ -241,6 +288,6 @@ fn run_once(
             LABEL, source.display_id, source.head, source.sor, source.mode, source.scanlines);
         return Ok(ProbeState { prepared, acquired: Some(acquired) });
     }
-    #[cfg(not(feature = "diagnostic-hdmi-scanout"))]
+    #[cfg(all(not(feature = "diagnostic-hdmi-scanout"), not(feature = "diagnostic-hdmi-notifier-isolation")))]
     Ok(ProbeState { prepared, acquired: None })
 }

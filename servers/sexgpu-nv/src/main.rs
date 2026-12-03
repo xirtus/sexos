@@ -42,6 +42,8 @@ compile_error!("diagnostic-compute-admission requires the GA104 flush page");
     feature = "diagnostic-vram-memlist", feature = "diagnostic-gsp-reload",
 )))]
 compile_error!("diagnostic-hdmi-prepare requires its own fresh GA104 GPU epoch");
+#[cfg(all(feature = "diagnostic-hdmi-notifier-isolation", feature = "diagnostic-hdmi-scanout"))]
+compile_error!("isolated HDMI notifier trial cannot submit scanout");
 
 #[cfg(all(feature = "diagnostic-graphics-gr-control", any(
     feature = "diagnostic-compute-gr-control",

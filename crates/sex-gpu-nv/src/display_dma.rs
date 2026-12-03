@@ -172,6 +172,25 @@ impl DisplayChannels {
         c: &mut impl crate::Clock,
         info: &rm::StaticInfo,
     ) -> Result<(), Error> {
+        unsafe { self.open_count(s, m, c, info, 2) }
+    }
+
+    /// Open only C67D for an isolated notifier test. The reserved C67E page
+    /// stays pinned, but no window channel is registered or allocated.
+    /// # Safety
+    /// The caller retains the same exclusive GPU epoch and both DMA pages.
+    pub unsafe fn open_core_only(
+        &mut self,
+        s: &mut rm::Session<'_, '_>, m: &mut impl crate::Mmio,
+        c: &mut impl crate::Clock, info: &rm::StaticInfo,
+    ) -> Result<(), Error> {
+        unsafe { self.open_count(s, m, c, info, 1) }
+    }
+
+    unsafe fn open_count(
+        &mut self, s: &mut rm::Session<'_, '_>, m: &mut impl crate::Mmio,
+        c: &mut impl crate::Clock, info: &rm::StaticInfo, count: usize,
+    ) -> Result<(), Error> {
         if self.stage != ChannelStage::Reserved {
             return Err(Error::Gsp("display channel setup already attempted"));
         }
@@ -206,7 +225,7 @@ impl DisplayChannels {
                 ChannelStage::WindowRegistration,
                 ChannelStage::WindowAllocation,
             ),
-        ]) {
+        ]).take(count) {
             let mut ctl = [0; rm::CONTROL_HDR + 40];
             rm::control_request(
                 &mut ctl,
@@ -231,6 +250,42 @@ impl DisplayChannels {
             setup.check_alloc_reply(s.call(m, c, rm::FN_GSP_RM_ALLOC, &setup.alloc)?)?;
         }
         self.stage = ChannelStage::Open;
+        Ok(())
+    }
+
+    /// Submit a notifier-only core UPDATE with zero interlocks. No route,
+    /// head, owner, window method, or SOR operation is placed in either page.
+    /// The caller retains this object and both pages after a timeout.
+    /// # Safety
+    /// C67D must be the sole live display channel in this fresh GPU epoch;
+    /// `sync` must be the VRAM context bound to `handle` in the instance RAMHT.
+    pub unsafe fn probe_core_notifier(
+        &mut self, m: &mut impl crate::Mmio, c: &mut impl crate::Clock,
+        sync: &crate::display_notifier::SyncPage, handle: u32,
+    ) -> Result<(), Error> {
+        use crate::display_notifier::{self as notifier, Record};
+        if self.stage != ChannelStage::Open {
+            return Err(Error::Gsp("isolated core channel is not open"));
+        }
+        if m.read(CORE_USER) != 0 || m.read(CORE_USER + 4) != 0 {
+            return Err(Error::Gsp("isolated core channel is not fresh"));
+        }
+        let [arm, cursor, windows, update, disarm] = notifier::core_update(0);
+        let methods = [notifier::core_context(handle)?, arm, cursor, windows, update, disarm];
+        let page = &mut self.pages[0].cpu;
+        page.fill(0);
+        for (bytes, method) in page.chunks_exact_mut(8).zip(methods) {
+            let [opcode, data] = method.packet();
+            wr32(bytes, 0, opcode);
+            wr32(bytes, 4, data);
+        }
+        // Six method/data pairs occupy 12 dwords, already 16-byte aligned.
+        unsafe { sync.reset(m, Record::Core) }?;
+        self.stage = ChannelStage::CommitUnconfirmed;
+        advance(m, CORE_USER, 0, 12)?;
+        unsafe { wait_commit(m, c, sync, None) }?;
+        wait_get(m, c, CORE_USER, 12)?;
+        self.stage = ChannelStage::Completed;
         Ok(())
     }
 
