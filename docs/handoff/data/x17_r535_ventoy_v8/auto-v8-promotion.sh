@@ -56,7 +56,7 @@ fi
 boot_id=$(cat /proc/sys/kernel/random/boot_id)
 base="$target/x17-nouveau-535/captures"
 out="$base/v8-$boot_id"
-mkdir -p "$out" || finish 'v7 receipt directory failed'
+mkdir -p "$out" || finish 'v8 receipt directory failed'
 
 # The validated v5 exporter preserves startup before the debugfs buffer reset.
 gpu=absent
@@ -279,12 +279,11 @@ if [[ $? != 0 && $status == CAPTURE_PASS ]]; then
   status=CAPTURE_INCOMPLETE
   reason=startup_vas_root_missing_or_lossy
 fi
-# A successful startup VAS control may belong to an ordinary child VMM.
-# Correlate its client/object tree with the nine-entry golden promotion from
-# the raw records before treating this capture as a complete oracle.
+# A successful VAS control alone does not establish that its root belongs to
+# the golden promotion. Preserve raw handles for a bounded human correlation.
 if [[ $status == CAPTURE_PASS ]]; then
   status=CAPTURE_INCOMPLETE
-  reason=golden_vas_correlation_pending_review
+  reason=vas_golden_client_and_timing_correlation_pending_review
 fi
 printf 'status=%s\nreason=%s\n' "$status" "$reason" > "$out/result.txt"
 dmesg | tail -c 16777216 > "$out/dmesg-last16MiB.txt"
