@@ -147,9 +147,13 @@ and the installed RAMIN/PDB unverified. Signed v181 at `89c8f5e70` emits
 at `1bf6e4c77` emits `schedule_rpc=none`.
 A positive hardware scheduling or PDB assertion on a fresh diagnostic record is
 a stop. A coherent sequence does not qualify a new GPU epoch, channel
-execution, or DMA retirement. A PD53 crash or quarantine and conflicting
-GPU diagnostic records, including same-channel, sysmem and VRAM copy
-receipts, stop the check through EOF. The read-only VRAM preflight
+execution, or DMA retirement. PD53 crash, hung, stack overflow,
+quarantine, hotswap success, and restart records stop the check through
+EOF. A denied hotswap request such as `[service.hotswap.err] pd=53
+reason=gpu_reset_unverified` can appear in the capture. Service latency
+and memory telemetry can also appear. Conflicting GPU diagnostic
+records, including same-channel, sysmem and VRAM copy receipts, stop
+the check. The read-only VRAM preflight
 inventory can appear in the fresh-GR images. Monitored receipt and failure
 tags must have a payload after the source's single ASCII space. The checker
 ignores unrelated serial tags.

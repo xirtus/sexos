@@ -728,6 +728,15 @@ class ReceiptTests(unittest.TestCase):
             ("[service.restart.gpu_dma_custody]",
              "pd=53 epoch=1 unavailable=1 pool_quarantined=1 reset_verified=0", "wrong_gpu_epoch"),
             ("[service.restart.gpu_power_cut]", "pd=53 epoch=1 ready=0 pool_quarantined=1", "wrong_gpu_epoch"),
+            ("[service.hotswap.ok]", "pd=53 entry=0x401000 bytes=8192", "wrong_gpu_epoch"),
+            ("[service.restarted]", "pd=53 task=91 restarts=1 pages=4 dropped_messages=0 admitted=1",
+             "wrong_gpu_epoch"),
+            ("[service.restart.callers]", "pd=53 told=1", "wrong_gpu_epoch"),
+            ("[service.restart.callers.missed]", "pd=53 missed=1", "wrong_gpu_epoch"),
+            ("[service.hung]", "pd=53 held_ticks=123 queued=1", "driver_stopped"),
+            ("[service.stack.overflow]", "pd=53 addr=0x401000 rip=0x402000", "driver_stopped"),
+            ("[crash.probe.hang]", "pd=53", "driver_stopped"),
+            ("[crash.probe.service]", "pd=53 busy=1 hang=0", "driver_stopped"),
             ("[nvidia.gr.golden]", "phase=vas attached=1 root=0x525ea000", "inconsistent_receipt"),
         ):
             with self.subTest(tag=tag):
@@ -736,8 +745,13 @@ class ReceiptTests(unittest.TestCase):
                 self.stop("incomplete_log", raw + f"{tag}\t{payload}", 189)
 
         self.stop("wrong_gpu_epoch", raw + "[service.restart.gpu_power_cut] pd=53", 189)
-        self.assertIn("token", receipt.Receipt(raw + "[service.restart.gpu_power_cut] pd=530 epoch=1")
-                      .verify(189)["child"])
+        for tail in ("[service.restart.gpu_power_cut] pd=530 epoch=1",
+                     "[service.hung] pd=530 held_ticks=123 queued=1",
+                     "[service.hotswap.ok] pd=5 entry=0x401000 bytes=8192",
+                     "[service.hotswap.err] pd=53 reason=gpu_reset_unverified",
+                     "[service.slow] pd=53 held_ticks=123 queued=1 parked=1"):
+            with self.subTest(tail=tail):
+                self.assertIn("token", receipt.Receipt(raw + tail).verify(189)["child"])
 
     def test_v189_rejects_malformed_contradictory_and_faulting_evidence(self):
         log = serial(189)

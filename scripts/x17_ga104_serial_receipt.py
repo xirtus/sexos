@@ -65,8 +65,11 @@ KGR = "[nvidia.gr.ctx] "
 IOMMU = "[nvidia.iommu] "
 IOMMU_FAULT = ("[iommu.fault] ", "[iommu.fault.window] ", "[iommu.fault.unit_mismatch] ")
 IOMMU_OVERFLOW = "[iommu.fault.overflow] "
-CRASH = "[crash.record] "
-QUARANTINE = "[service.restart.quarantined] "
+PD53 = re.compile(r"(?:^|\s)pd=53(?=\s|$)")
+SERVICE_FAILURE = (
+    "[crash.record] ", "[crash.probe.hang] ", "[crash.probe.service] ",
+    "[service.hung] ", "[service.stack.overflow] ", "[service.restart.quarantined] ",
+)
 RM_EVENTS = "[nvidia.rm.events] "
 GSP_FAILURE = ("[nvidia.gsp.failed] ", "[nvidia.rm.failed] ")
 LEGACY_GOLDEN = "[nvidia.gr.golden] "
@@ -77,14 +80,16 @@ EPOCH_CHANGE = (
     "[nvidia.kernel_flr.bar0_postflight] ", "[nvidia.kernel_flr.vtd_detach] ",
     "[nvidia.kernel_flr.vtd_reattach] ",
 )
-GPU_RESTART = (
+SERVICE_EPOCH_CHANGE = (
+    "[service.hotswap.ok] ", "[service.restarted] ",
+    "[service.restart.callers] ", "[service.restart.callers.missed] ",
     "[service.restart.gpu_sibling] ", "[service.restart.gpu_dma_custody] ",
     "[service.restart.gpu_power_cut] ",
 )
 MONITORED_TAGS = frozenset(prefix.rstrip() for prefix in (
     *RECEIPT_PREFIXES, *CONFLICTING_DIAGNOSTICS, PREFLIGHT, BOOT_VT_D, DRIVER_EPOCH, DMA_ONSET,
-    GSP_READY, KGR, IOMMU, *IOMMU_FAULT, IOMMU_OVERFLOW, CRASH, QUARANTINE,
-    RM_EVENTS, *GSP_FAILURE, LEGACY_GOLDEN, *EPOCH_CHANGE, *GPU_RESTART,
+    GSP_READY, KGR, IOMMU, *IOMMU_FAULT, IOMMU_OVERFLOW, *SERVICE_FAILURE,
+    RM_EVENTS, *GSP_FAILURE, LEGACY_GOLDEN, *EPOCH_CHANGE, *SERVICE_EPOCH_CHANGE,
 ))
 BOOT_VT_D_SAMPLE = re.compile(
     r"phase=\w+ point=(?:enter|leave|wait|return) boot_us=\d+ phase_us=\d+ "
@@ -229,8 +234,8 @@ class Receipt:
                 require(int(dma[2]) == int(dma[3]) == 0, "vtd_fault", where)
                 require(int(dma[1]) > 0, "vtd_unavailable", where)
                 domains.add(int(dma[1]))
-            if line.startswith((CRASH, QUARANTINE)) and re.search(r"(?:^|\s)pd=53(?=\s|$)", line):
-                raise Stop("driver_stopped", f"PD53 crash or quarantine at {where}")
+            if line.startswith(SERVICE_FAILURE) and PD53.search(line):
+                raise Stop("driver_stopped", f"PD53 service failure at {where}")
             if line.startswith(IOMMU) and re.search(
                 r"\b(?:drained_faults|page_zero_reads|other_faults)=[1-9]\d*\b|"
                 r"\bunit_overflows=Some\([1-9]\d*\)", line
@@ -254,7 +259,7 @@ class Receipt:
                     raise Stop("gsp_failure", where)
                 raise Stop("driver_stopped", where)
             if line.startswith(EPOCH_CHANGE) or (
-                line.startswith(GPU_RESTART) and re.search(r"(?:^|\s)pd=53(?=\s|$)", line)
+                line.startswith(SERVICE_EPOCH_CHANGE) and PD53.search(line)
             ):
                 raise Stop("wrong_gpu_epoch", where)
             schedule_allowed = "acknowledged" if line.startswith(SCHEDULE + "complete ") else "none"
