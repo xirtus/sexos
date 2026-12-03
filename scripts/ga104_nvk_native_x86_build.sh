@@ -82,7 +82,7 @@ run sudo chroot "$root" /bin/sh -ec '
     # The 2025 rootfs package manager predates the current repository.
     xbps-install -Sy -y -R https://repo-default.voidlinux.org/current xbps
     xbps-install -Sy -y -R https://repo-default.voidlinux.org/current \
-        base-devel meson ninja pkg-config python3 python3-Mako python3-pyyaml \
+        base-devel meson ninja pkg-config python3 python3-Mako python3-yaml \
         bison flex rust rust-bindgen cbindgen clang libdrm-devel \
         libpciaccess-devel eudev-libudev-devel zlib-devel zstd-devel \
         expat-devel glslang-devel SPIRV-Tools-devel vulkan-headers \
