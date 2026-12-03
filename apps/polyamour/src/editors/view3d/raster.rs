@@ -8,6 +8,33 @@ use crate::doc::{Doc, Elem, SelectMode};
 use crate::draw::Rect;
 use sex_3d::Vec3;
 
+/// Face-winding cull mode in screen space (Y-down).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CullMode {
+    /// Rasterize both front and back faces (default for Edit Mode cages).
+    #[default]
+    None,
+    /// Cull clockwise-wound triangles in screen space (`area > 0`).
+    BackCw,
+    /// Cull counter-clockwise-wound triangles in screen space (`area < 0`).
+    BackCcw,
+}
+
+/// Per-pass triangle culling and rasterization counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RasterStats {
+    pub triangles_submitted: u64,
+    pub triangles_culled: u64,
+    pub triangles_drawn: u64,
+}
+
+/// Fast slice-fill clear for viewport colour and depth buffers.
+#[inline]
+pub fn clear_color_depth(color: &mut [u32], depth: &mut [f32], clear_color: u32, clear_depth: f32) {
+    color.fill(clear_color);
+    depth.fill(clear_depth);
+}
+
 pub struct EditView {
     pub rect: Rect,
     /// Depth key per pixel (larger is closer); -inf where empty.
@@ -23,10 +50,18 @@ pub struct EditView {
     pub centers: Vec<Vec3>,
     pub center_screen: Vec<Option<(f32, f32, f32)>>,
     pub hidden_face: Vec<bool>,
+    /// Active face culling mode used by [`Self::tri`].
+    pub cull_mode: CullMode,
+    /// Triangle submission, culling, and draw statistics from the last pass.
+    pub stats: RasterStats,
 }
 
 impl EditView {
     pub fn build(d: &Doc, proj: &Proj) -> Option<EditView> {
+        Self::build_with_cull(d, proj, CullMode::None)
+    }
+
+    pub fn build_with_cull(d: &Doc, proj: &Proj, cull_mode: CullMode) -> Option<EditView> {
         let (oi, mi) = crate::edit::active_mesh(d)?;
         let m = &d.scene.meshes[mi];
         let w = d.scene.world_matrix(oi);
@@ -47,6 +82,8 @@ impl EditView {
             centers,
             center_screen,
             hidden_face,
+            cull_mode,
+            stats: RasterStats::default(),
         };
         for t in m.triangulate() {
             if ev.hidden_face[t.face as usize] {
@@ -60,26 +97,75 @@ impl EditView {
         Some(ev)
     }
 
+    /// Fast slice-fill clear of depth, face-ID buffers, and render statistics.
+    pub fn clear(&mut self) {
+        self.depth.fill(f32::NEG_INFINITY);
+        self.face.fill(u32::MAX);
+        self.stats = RasterStats::default();
+    }
+
     fn tri(&mut self, a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32), face: u32) {
+        self.tri_with_cull(a, b, c, face, self.cull_mode);
+    }
+
+    pub fn tri_with_cull(
+        &mut self,
+        a: (f32, f32, f32),
+        b: (f32, f32, f32),
+        c: (f32, f32, f32),
+        face: u32,
+        cull: CullMode,
+    ) {
+        self.stats.triangles_submitted += 1;
         let r = self.rect;
         let (w, h) = (r.w, r.h);
         if w <= 0 || h <= 0 {
+            self.stats.triangles_culled += 1;
             return;
         }
         let (ax, ay) = (a.0 - r.x as f32, a.1 - r.y as f32);
         let (bx, by) = (b.0 - r.x as f32, b.1 - r.y as f32);
         let (cx, cy) = (c.0 - r.x as f32, c.1 - r.y as f32);
+        if !(ax.is_finite() && ay.is_finite() && bx.is_finite() && by.is_finite() && cx.is_finite() && cy.is_finite()) {
+            self.stats.triangles_culled += 1;
+            return;
+        }
+        // Screen-space frustum / AABB rejection before signed-area and edge setup.
+        let min_x = ax.min(bx).min(cx);
+        let max_x = ax.max(bx).max(cx);
+        let min_y = ay.min(by).min(cy);
+        let max_y = ay.max(by).max(cy);
+        if max_x < 0.0 || min_x >= w as f32 || max_y < 0.0 || min_y >= h as f32 {
+            self.stats.triangles_culled += 1;
+            return;
+        }
         let area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
         if area.abs() < 1e-9 {
+            self.stats.triangles_culled += 1;
             return;
         }
-        let x0 = ax.min(bx).min(cx).floor().max(0.0) as i32;
-        let x1 = ax.max(bx).max(cx).ceil().min(w as f32 - 1.0) as i32;
-        let y0 = ay.min(by).min(cy).floor().max(0.0) as i32;
-        let y1 = ay.max(by).max(cy).ceil().min(h as f32 - 1.0) as i32;
+        // Backface culling before reciprocal and incremental edge setup.
+        match cull {
+            CullMode::None => {}
+            CullMode::BackCw if area > 0.0 => {
+                self.stats.triangles_culled += 1;
+                return;
+            }
+            CullMode::BackCcw if area < 0.0 => {
+                self.stats.triangles_culled += 1;
+                return;
+            }
+            _ => {}
+        }
+        let x0 = min_x.floor().max(0.0) as i32;
+        let x1 = max_x.ceil().min(w as f32 - 1.0) as i32;
+        let y0 = min_y.floor().max(0.0) as i32;
+        let y1 = max_y.ceil().min(h as f32 - 1.0) as i32;
         if x1 < x0 || y1 < y0 {
+            self.stats.triangles_culled += 1;
             return;
         }
+        self.stats.triangles_drawn += 1;
         let inv = 1.0 / area;
         // Incremental barycentric stepping: w0(px, py) and w1(px, py) are affine in (px, py),
         // so stepping across a scanline costs 3 additions instead of two 2D cross products.
@@ -285,6 +371,8 @@ mod tests {
             centers: Vec::new(),
             center_screen: Vec::new(),
             hidden_face: Vec::new(),
+            cull_mode: CullMode::None,
+            stats: RasterStats::default(),
         }
     }
 
@@ -328,6 +416,9 @@ mod tests {
         }
 
         assert_eq!(ev.face, ref_face, "face buffer mismatch vs reference");
+        assert_eq!(ev.stats.triangles_submitted, 2);
+        assert_eq!(ev.stats.triangles_culled, 0);
+        assert_eq!(ev.stats.triangles_drawn, 2);
         for i in 0..(w * h) as usize {
             if ref_depth[i].is_finite() {
                 assert!((ev.depth[i] - ref_depth[i]).abs() < 1e-5, "depth mismatch at {i}");
@@ -335,5 +426,72 @@ mod tests {
                 assert!(!ev.depth[i].is_finite());
             }
         }
+    }
+
+    #[test]
+    fn backface_culling_and_frustum_aabb_rejection_update_stats_and_match_reference() {
+        let (w, h) = (64, 64);
+        // CW in Y-down screen space: area > 0
+        let cw_tri = ((10.0, 10.0, 0.5), (50.0, 12.0, 0.5), (25.0, 50.0, 0.5), 10u32);
+        // CCW in Y-down screen space: area < 0
+        let ccw_tri = ((10.0, 10.0, 0.8), (25.0, 50.0, 0.8), (50.0, 12.0, 0.8), 20u32);
+        // Off-screen frustum triangles (left, right, top, bottom)
+        let off_left = ((-30.0, 10.0, 0.5), (-5.0, 10.0, 0.5), (-15.0, 30.0, 0.5), 30u32);
+        let off_right = ((70.0, 10.0, 0.5), (95.0, 10.0, 0.5), (80.0, 30.0, 0.5), 31u32);
+        let off_top = ((10.0, -30.0, 0.5), (30.0, -10.0, 0.5), (20.0, -5.0, 0.5), 32u32);
+        let off_bottom = ((10.0, 70.0, 0.5), (30.0, 90.0, 0.5), (20.0, 80.0, 0.5), 33u32);
+        // Degenerate zero-area triangle
+        let degen = ((10.0, 10.0, 0.5), (20.0, 20.0, 0.5), (30.0, 30.0, 0.5), 34u32);
+
+        let all = [cw_tri, ccw_tri, off_left, off_right, off_top, off_bottom, degen];
+
+        // Cull CW backfaces -> only ccw_tri (face 20) should be drawn.
+        let mut ev_cw = empty_view(w, h);
+        ev_cw.cull_mode = CullMode::BackCw;
+        for &(a, b, c, f) in &all {
+            ev_cw.tri(a, b, c, f);
+        }
+        assert_eq!(ev_cw.stats.triangles_submitted, 7);
+        assert_eq!(ev_cw.stats.triangles_culled, 6);
+        assert_eq!(ev_cw.stats.triangles_drawn, 1);
+        assert!(ev_cw.face.contains(&20));
+        assert!(!ev_cw.face.contains(&10));
+
+        // Bit-exact match against drawing only ccw_tri with CullMode::None.
+        let mut ev_ref = empty_view(w, h);
+        ev_ref.tri(ccw_tri.0, ccw_tri.1, ccw_tri.2, ccw_tri.3);
+        assert_eq!(ev_cw.face, ev_ref.face);
+        assert_eq!(ev_cw.depth, ev_ref.depth);
+
+        // Cull CCW backfaces -> only cw_tri (face 10) should be drawn.
+        let mut ev_ccw = empty_view(w, h);
+        ev_ccw.cull_mode = CullMode::BackCcw;
+        for &(a, b, c, f) in &all {
+            ev_ccw.tri(a, b, c, f);
+        }
+        assert_eq!(ev_ccw.stats.triangles_submitted, 7);
+        assert_eq!(ev_ccw.stats.triangles_culled, 6);
+        assert_eq!(ev_ccw.stats.triangles_drawn, 1);
+        assert!(ev_ccw.face.contains(&10));
+        assert!(!ev_ccw.face.contains(&20));
+    }
+
+    #[test]
+    fn slice_fill_clear_resets_buffers_and_stats() {
+        let mut ev = empty_view(16, 16);
+        ev.tri((1.0, 1.0, 0.5), (14.0, 2.0, 0.5), (8.0, 14.0, 0.5), 7);
+        assert_eq!(ev.stats.triangles_drawn, 1);
+        assert!(ev.face.contains(&7));
+
+        ev.clear();
+        assert_eq!(ev.stats, RasterStats::default());
+        assert!(ev.face.iter().all(|&f| f == u32::MAX));
+        assert!(ev.depth.iter().all(|&d| d == f32::NEG_INFINITY));
+
+        let mut color = vec![0x1122_3344u32; 64];
+        let mut depth = vec![0.5f32; 64];
+        clear_color_depth(&mut color, &mut depth, 0xFF00_0000, f32::NEG_INFINITY);
+        assert!(color.iter().all(|&c| c == 0xFF00_0000));
+        assert!(depth.iter().all(|&d| d == f32::NEG_INFINITY));
     }
 }

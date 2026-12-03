@@ -21,11 +21,18 @@ pub use sex_html;
 pub mod cache;
 pub mod canvas;
 pub mod chrome;
+pub mod find_in_page;
+pub mod smooth_scroll;
 pub mod svg;
 pub mod mse;
 pub mod reader;
 pub mod selftest;
 pub mod session;
+pub use find_in_page::{
+    paint_find_highlights, FindMatch, FindState, ACTIVE_MATCH_BORDER, ACTIVE_MATCH_COLOR,
+    MATCH_HIGHLIGHT_COLOR,
+};
+pub use smooth_scroll::{SmoothScroll, SmoothScrollConfig};
 pub use chrome::{
     bookmark_hit_at, bookmark_pills, build_context_menu, chrome_height, context_menu_contains,
     context_menu_hit_at, context_menu_rect, default_bookmarks, encode_query, frame_with,
@@ -482,6 +489,21 @@ fn intersect_rect(a: [i32; 4], b: [i32; 4]) -> Option<[i32; 4]> {
 /// Paints `page` into `target`. `focus` outlines that link.
 pub fn paint(page: &Page, fonts: &mut Fonts, target: &mut Target, focus: Option<usize>) {
     let _ = paint_stats(page, fonts, target, focus);
+}
+
+/// Paints `page` into `target` and overlays any Find-in-Page match highlights.
+pub fn paint_with_find(
+    page: &Page,
+    fonts: &mut Fonts,
+    target: &mut Target,
+    focus: Option<usize>,
+    find: Option<&FindState>,
+) -> PaintStats {
+    let stats = paint_stats(page, fonts, target, focus);
+    if let Some(state) = find {
+        paint_find_highlights(state, target);
+    }
+    stats
 }
 
 /// Paints `page` into `target`, culling off-screen and outside-dirty-rect items, and

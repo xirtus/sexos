@@ -11,12 +11,14 @@ extern crate alloc;
 
 pub mod css;
 pub mod dom;
+pub mod invalidation;
 mod query;
 pub mod layout;
 pub mod parse;
 pub mod style;
 pub mod url;
 
+pub use invalidation::{classify_style_change, InvalidationKind, LayoutInvalidation};
 pub use layout::{render, FontKey, Host, Item, Link, Page};
 
 use alloc::vec::Vec;
