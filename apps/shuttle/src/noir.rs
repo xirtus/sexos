@@ -143,9 +143,14 @@ pub struct NoirPainter {
 
 impl NoirPainter {
     pub fn new() -> Self {
+        Self::with_font_pool(None)
+    }
+
+    pub fn with_font_pool(pool_bytes: Option<&'static [u8]>) -> Self {
+        let client = sex_font::FontPoolClient::try_bind_bytes(pool_bytes);
         Self {
-            sans: Font::new(sex_font::GEIST_SANS),
-            mono: Font::new(sex_font::GEIST_MONO),
+            sans: client.resolve_font_pool_only("Geist Sans", sex_font::Weight::Regular, false),
+            mono: client.resolve_font_pool_only("Geist Mono", sex_font::Weight::Regular, false),
             acc: vec![0; scratch_len(64, 64)],
             glyph: vec![0; 64 * 64],
         }

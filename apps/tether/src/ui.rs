@@ -116,8 +116,13 @@ pub struct TetherUi {
 
 impl TetherUi {
     pub fn new() -> Self {
+        Self::with_font_pool(None)
+    }
+
+    pub fn with_font_pool(pool_bytes: Option<&'static [u8]>) -> Self {
+        let client = sex_font::FontPoolClient::try_bind_bytes(pool_bytes);
         Self {
-            font: Font::new(sex_font::GEIST_SANS),
+            font: client.resolve_font_pool_only("Geist Sans", sex_font::Weight::Regular, false),
             acc: Vec::new(),
             glyph: Vec::new(),
             hits: Vec::new(),

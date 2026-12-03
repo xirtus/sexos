@@ -8,31 +8,52 @@ use egui::{
 };
 use std::sync::Arc;
 
-const GEIST_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/geist/Geist-Regular.ttf");
-const GEIST_MONO: &[u8] = include_bytes!("../../../assets/fonts/geist/GeistMono-Regular.ttf");
+fn load_runtime_font(paths: &[&str]) -> Option<Vec<u8>> {
+    for path in paths {
+        if let Ok(bytes) = std::fs::read(path) {
+            if !bytes.is_empty() {
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
 
-/// Install Geist (proportional) and GeistMono (monospace) as the primary egui fonts
-/// so Moan Studio matches macOS / Logic Noir typography cleanly.
+/// Install Geist (proportional) and GeistMono (monospace) from runtime system
+/// font paths when available, avoiding static `.ttf` `include_bytes!` embeds.
 pub fn install_geist_fonts(ctx: &egui::Context) {
+    let regular = load_runtime_font(&[
+        "/system/fonts/Geist-Regular.ttf",
+        "assets/fonts/geist/Geist-Regular.ttf",
+    ]);
+    let mono = load_runtime_font(&[
+        "/system/fonts/GeistMono-Regular.ttf",
+        "assets/fonts/geist/GeistMono-Regular.ttf",
+    ]);
+    if regular.is_none() && mono.is_none() {
+        return;
+    }
     let mut fonts = FontDefinitions::default();
-    fonts.font_data.insert(
-        "Geist".to_owned(),
-        Arc::new(FontData::from_static(GEIST_REGULAR)),
-    );
-    fonts.font_data.insert(
-        "GeistMono".to_owned(),
-        Arc::new(FontData::from_static(GEIST_MONO)),
-    );
-    fonts
-        .families
-        .entry(FontFamily::Proportional)
-        .or_default()
-        .insert(0, "Geist".to_owned());
-    fonts
-        .families
-        .entry(FontFamily::Monospace)
-        .or_default()
-        .insert(0, "GeistMono".to_owned());
+    if let Some(bytes) = regular {
+        fonts
+            .font_data
+            .insert("Geist".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "Geist".to_owned());
+    }
+    if let Some(bytes) = mono {
+        fonts
+            .font_data
+            .insert("GeistMono".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .insert(0, "GeistMono".to_owned());
+    }
     ctx.set_fonts(fonts);
 }
 

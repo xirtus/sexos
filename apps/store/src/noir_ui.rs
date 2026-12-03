@@ -85,10 +85,15 @@ pub struct Glyphs {
 
 impl Glyphs {
     pub fn new() -> Self {
+        Self::with_font_pool(None)
+    }
+
+    pub fn with_font_pool(pool_bytes: Option<&'static [u8]>) -> Self {
+        let client = sex_font::FontPoolClient::try_bind_bytes(pool_bytes);
         Self {
-            sans_reg: Font::new(sex_font::GEIST_SANS),
-            sans_bold: Font::new(sex_font::GEIST_SANS_BOLD),
-            mono: Font::new(sex_font::GEIST_MONO),
+            sans_reg: client.resolve_font_pool_only("Geist Sans", sex_font::Weight::Regular, false),
+            sans_bold: client.resolve_font_pool_only("Geist Sans", sex_font::Weight::Bold, false),
+            mono: client.resolve_font_pool_only("Geist Mono", sex_font::Weight::Regular, false),
             cache: GlyphCache::new(),
             acc: vec![0; scratch_len(MAX_GLYPH_W, MAX_GLYPH_H)],
             cover: vec![0; MAX_GLYPH_W * MAX_GLYPH_H],

@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 sex-egui = { path = "../../crates/sex-egui" }
-egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
+egui = { version = "0.37.0", default-features = false }
 # The core lives in its own repository (github.com/xirtus/Vegavis): chats, the streaming
 # OpenAI-compatible client, tools, the agent loop, chat files. no_std, no dependencies.
 vegavis-core = { git = "https://github.com/xirtus/Vegavis", rev = "de8e9d5969119e44b4fb1bf8e9b982fe7b65e2c8" }

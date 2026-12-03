@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use sex_font::raster::scratch_len;
-use sex_font::{Font, GEIST_MONO, GEIST_SANS};
+use sex_font::{FontPoolClient, Weight};
 use sex_image::Image;
 
 #[derive(Clone, Copy, Debug)]
@@ -61,6 +61,7 @@ struct CachedGlyph {
 }
 
 pub struct FontPainter {
+    font_pool: FontPoolClient<'static>,
     entries: Vec<Option<CachedGlyph>>,
     acc: Vec<i32>,
     out: Vec<u8>,
@@ -68,9 +69,14 @@ pub struct FontPainter {
 
 impl FontPainter {
     pub fn new() -> Self {
+        Self::with_font_pool(None)
+    }
+
+    pub fn with_font_pool(pool_bytes: Option<&'static [u8]>) -> Self {
         let mut entries = Vec::with_capacity(256);
         entries.resize(256, None);
         Self {
+            font_pool: FontPoolClient::try_bind_bytes(pool_bytes),
             entries,
             acc: vec![0i32; scratch_len(40, 40)],
             out: vec![0u8; 40 * 40],
@@ -88,8 +94,10 @@ impl FontPainter {
             }
         }
 
-        let font_bytes = if mono { GEIST_MONO } else { GEIST_SANS };
-        let font = Font::new(font_bytes)?;
+        let family = if mono { "Geist Mono" } else { "Geist Sans" };
+        let font = self
+            .font_pool
+            .resolve_font_pool_only(family, Weight::Regular, false)?;
         let glyph = font.glyph(scalar)?;
         let size_arg = (px as u32) * 64;
         let asc_256 = font.ascender(size_arg);

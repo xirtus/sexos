@@ -154,10 +154,19 @@ struct Fonts {
 
 impl Fonts {
     fn new() -> Self {
+        Self::with_font_pool(None)
+    }
+
+    fn with_font_pool(pool_bytes: Option<&'static [u8]>) -> Self {
+        let client = sex_font::FontPoolClient::try_bind_bytes(pool_bytes);
         Self {
-            sans: Font::new(sex_font::GEIST_SANS),
-            bold: Font::new(sex_font::GEIST_SANS_BOLD).or_else(|| Font::new(sex_font::GEIST_SANS)),
-            mono: Font::new(sex_font::GEIST_MONO).or_else(|| Font::new(sex_font::GEIST_SANS)),
+            sans: client.resolve_font_pool_only("Geist Sans", sex_font::Weight::Regular, false),
+            bold: client
+                .resolve_font_pool_only("Geist Sans", sex_font::Weight::Bold, false)
+                .or_else(|| client.resolve_font_pool_only("Geist Sans", sex_font::Weight::Regular, false)),
+            mono: client
+                .resolve_font_pool_only("Geist Mono", sex_font::Weight::Regular, false)
+                .or_else(|| client.resolve_font_pool_only("Geist Sans", sex_font::Weight::Regular, false)),
             acc: Vec::new(),
             glyph: Vec::new(),
         }
