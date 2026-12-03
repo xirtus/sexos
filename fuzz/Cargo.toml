@@ -427,4 +427,17 @@ path = "fuzz_targets/fuzz_html_a11y_tree.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_pwa_sxui"
+path = "fuzz_targets/fuzz_pwa_sxui.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_weft_editor_chart"
+path = "fuzz_targets/fuzz_weft_editor_chart.rs"
+test = false
+doc = false
+
+
 

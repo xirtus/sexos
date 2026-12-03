@@ -1,0 +1,16 @@
+// line comment
+/* nested /* block */ comment */
+pub fn calc(a: usize) -> f64 {
+    let raw = r#"hello "world" (not a bracket)"#;
+    let hex = 0xDEAD_BEEFu64;
+    let flt = 3.14159e-2f64;
+    let ch = '\n';
+    let arr = [1, 2, (3 + 4)];
+    return flt;
+}
+# toml comment
+title = """multi
+line"""
+enabled = true
+const js = `template ${1 + 2}`;
+{"null_val": null, "neg": -42.5, "ok": false}
