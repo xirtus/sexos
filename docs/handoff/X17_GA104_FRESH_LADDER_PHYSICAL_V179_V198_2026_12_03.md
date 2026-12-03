@@ -1,4 +1,4 @@
-# x17 GA104 fresh ladder: physical results through v197
+# x17 GA104 fresh ladder: physical results through v198
 
 The x17 ran signed, monotonic SexOS builds in separate fresh GPU epochs on
 December 3, 2026. The RTX 3070 Mobile (`10de:24dd`) uses R535 GSP-RM. Raw
@@ -16,6 +16,7 @@ they contain local network and monitor identification data.
 | v195 | With the post-fence predicate corrected, C7C0 control completed physically: `get=put=1`, exact fence and guard, CHRAM `0xc6`, 250 ms clean observation, terminal `submission=control_fenced`. This is shader-free compute channel execution, not a shader dispatch. |
 | v194, v196 | With a powered HDMI sink, HPD and RM connection were asserted on path 3, connector 2, pin 27, display `0x1000`. Two stable 384-byte R535 EDID replies contained a valid 256-byte EDID plus zero padding. v196 parsed 21 modes, preferred 3840×2160 and selected 1080p60. No display channel or scanout was submitted. SOR owner readback still needs a reliable decode. |
 | v197 | C797 40-byte shader-free no-op physically completed: `get=put=1`, fence `0xc7970001`, unchanged guard `0x513ba710`, CHRAM `0xc6`, and 250 ms clean observation. The signed image SHA-256 is `6611b2957e03c36060d76e2a748b493362f070075e9ce77d1e84981bdaa8fc09`. No shader or scanout was submitted. |
+| v198 | The same C797 control completed, then R535 `STOP_CHANNEL` (`0xa06f0112`, `bImmediate=0`) returned correlated status zero. CHRAM changed from `0xc6` to `0x0`; GET/PUT remained 1, the exact fence and guard held, and the 250 ms post-stop window was clean. Object, channel, and DMA backing were retained. Signed image SHA-256: `ea56889ef8fc68a3b9ca5876e8ed063e26d392c614ca8f9b575654cc981e5bed`. |
 
 The pinned serial verifier passes the full v179, v180, v181, v183–v186,
 v190, v197 graphics chain on the original x17 logs. Its v197 terminal rule
@@ -29,6 +30,10 @@ fenced packet. The post-fence check therefore requires ENABLE, the exact
 fence and GPFIFO indices, no fault or active execution bits, and a quiet
 window. It is **not** a channel teardown or DMA unmap proof. Preserve
 in-flight backing until a separate stop/reset retirement barrier is proven.
+The v198 STOP reply and cleared CHRAM advance that barrier but do not prove
+RM child objects were freed or that all GPU DMA has drained. The next stage
+must close C797 and C56F under the fresh client, then validate the same
+backing and fault window before any IOMMU unmap.
 
 Next physical gates: obtain a joined Linux shader/QMD/EXEC/ring/output oracle
 before a first C7C0 shader dispatch; and decode SOR ownership before writing
