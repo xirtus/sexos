@@ -199,11 +199,15 @@ impl<'a> SmokeDma<'a> {
 
     pub(crate) fn ring_entry_at(&self, index: u32) -> u64 {
         assert!((index as usize) < PAGE / size_of::<u64>());
+        // The CPU mapping is only guaranteed to be four-byte aligned.
+        // GPFIFO entries are two little-endian dwords and only the CPU writes them.
         let ptr = unsafe {
             self.data.cpu.as_ptr().add(Page::Ring.offset() + index as usize * size_of::<u64>())
-                .cast::<u64>()
+                .cast::<u32>()
         };
-        u64::from_le(unsafe { ptr.read_volatile() })
+        let low = u32::from_le(unsafe { ptr.read_volatile() });
+        let high = u32::from_le(unsafe { ptr.add(1).read_volatile() });
+        u64::from(low) | (u64::from(high) << 32)
     }
 
     /// # Safety
@@ -284,9 +288,13 @@ mod tests {
 
     #[test]
     fn completed_pages_rearm_with_new_seed_and_zero_fences() {
-        let mut arena = [0; 6 * PAGE];
+        #[repr(align(8))]
+        struct Arena([u8; 6 * PAGE + 4]);
+        let mut arena = Arena([0; 6 * PAGE + 4]);
+        let dma_bytes = &mut arena.0[4..];
+        assert_eq!(dma_bytes.as_ptr().align_offset(8), 4);
         let (mut dma, _) = SmokeDma::reserve_payload(
-            Dma::new(&mut arena, 0x5000_0000), PAGE as u32, 0x40_0000,
+            Dma::new(dma_bytes, 0x5000_0000), PAGE as u32, 0x40_0000,
             CopyPayload::seeded(0x35),
         ).unwrap();
         let source = unsafe { dma.page_mut(Page::Source) }[DATA_OFFSET..DATA_OFFSET + COPY_BYTES].to_vec();
