@@ -167,15 +167,16 @@ pub fn parse(reply: &[u8], engine: u8) -> Result<ContextRequirements, Error> {
         if size == 0 || size > 1 << 30 {
             return Err(Error::Gsp("R535 GR context buffer size unavailable or excessive"));
         }
-        let page_shift = if size >= 1 << 21 { 21 } else if size >= 1 << 16 { 16 } else { 12 };
+        let bytes = if promote == 0 {
+            // Nouveau r535_gr_oneinit adds per-subcontext headers before
+            // choosing the page size and alignment for MAIN.
+            ((u64::from(size) + 4095) & !4095) + MAIN_EXTRA
+        } else { u64::from(size) };
+        let page_shift = if bytes >= 1 << 21 { 21 } else if bytes >= 1 << 16 { 16 } else { 12 };
         let align_shift = if promote == 5 {
             // Nouveau uses order_base_2(size) for ATTRIBUTE_CB.
-            32 - (size - 1).leading_zeros() as u8
+            64 - (bytes - 1).leading_zeros() as u8
         } else { page_shift };
-        let bytes = if promote == 0 {
-            ((u64::from(size) + 4095) & !4095).checked_add(MAIN_EXTRA)
-                .ok_or(Error::Gsp("GR main context size overflow"))?
-        } else { u64::from(size) };
         total_bytes = total_bytes.checked_add(bytes)
             .ok_or(Error::Gsp("GR context total size overflow"))?;
         buffers[position] = ContextBuffer { source_engine_id: source, promote_id: promote,
@@ -224,6 +225,21 @@ mod tests {
         assert_eq!(requirements.buffers[4].align_shift, 13);
         assert!(requirements.buffers[7].read_only);
         assert_eq!(requirements.total_bytes, 0x42000 + 8 * 0x1100);
+    }
+
+    #[test]
+    fn main_page_size_uses_size_after_subcontext_headers() {
+        let mut raw = reply();
+        for (reported, bytes, shift) in [
+            (0x1100u32, 0x42000, 16),
+            (0x1bf000, 0x1ff000, 16),
+            (0x1bf001, 0x200000, 21),
+        ] {
+            raw[..4].copy_from_slice(&reported.to_le_bytes());
+            let main = parse(&raw, 0).unwrap().buffers[0];
+            assert_eq!((main.bytes, main.page_shift, main.align_shift),
+                (bytes, shift, shift));
+        }
     }
 
     #[test]

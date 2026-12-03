@@ -688,7 +688,9 @@ mod tests {
     #[test]
     fn golden_plan_rounds_each_buffer_and_preserves_global_split() {
         let plan = GoldenPlan::from_kgr(requirements()).unwrap();
-        assert_eq!(plan.slots[0].reserve_bytes, 0x42000);
+        assert_eq!(plan.slots[0].bytes, 0x42000);
+        assert_eq!(plan.slots[0].reserve_bytes, 0x50000);
+        assert_eq!(plan.slots[0].alignment, 0x10000);
         assert_eq!(plan.slots[1].reserve_bytes, 0x2000);
         assert_eq!(plan.slots[4].alignment, 0x2000);
         assert!(plan.slots[1].global);
