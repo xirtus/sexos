@@ -28,8 +28,13 @@ Host verification: `cargo test --locked -q -p sex-satin` passed all suites;
 with one pre-existing ignored test; the no-std x86-64 server check with
 `diagnostic-compute-gr-fresh-control` passed. No new x17 image was deployed.
 
-An additional native x86 CI gate now builds the pinned combined Mesa ICD,
-calls its exported `nak_fill_qmd` with the same fixed metadata as
-`sex-satin/examples/ga104_qmd_oracle.rs`, and byte-compares both 256-byte
-outputs. It publishes both bytes and a bounded diff on failure. This gate is
-pending its first CI result; it is a compiled-producer check without a GPU.
+The [native x86 CI run](https://github.com/xirtus/sexos/actions/runs/47194234501)
+built the pinned combined Mesa ICD, called its exported `nak_fill_qmd` with
+the same fixed metadata as `sex-satin/examples/ga104_qmd_oracle.rs`, and
+byte-compared both 256-byte outputs. `cmp` passed. Both files have SHA-256
+`d1f8423e014a63e2a5732a79b192aee3dc6affcf565a1522d6c0285b2cab100e`.
+The bridge asserts Mesa's packed `nv_device_info.cls_compute` offset `0x6a`,
+verified against the compiled function's instruction stream; this corrected
+an initial standalone C packing mismatch. The gate is a compiled-producer
+check without a GPU. Shader mapping, dispatch and completion on x17 remain
+unverified.
