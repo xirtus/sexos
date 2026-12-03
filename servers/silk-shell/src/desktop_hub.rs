@@ -48,6 +48,10 @@ pub mod session_restore;
 pub mod window_rules;
 #[path = "monitor_workspaces.rs"]
 pub mod monitor_workspaces;
+#[path = "universal_palette.rs"]
+pub mod command_palette;
+#[path = "quick_settings.rs"]
+pub mod quick_settings;
 
 #[cfg(not(test))]
 use crate::{
@@ -59,6 +63,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub use clipboard_history::ClipboardHistory;
+pub use command_palette::{
+    CommandPalette, PaletteAction, PaletteCategory, PaletteEntry, PaletteMatch, PaletteTrigger,
+    SystemActionKind,
+};
 pub use lock_screen::{LockPhase, LockScreenState, UnlockOutcome};
 pub use monitor_workspaces::{
     DisconnectReport, MonitorError, MonitorId, MonitorInfo, MonitorRect,
@@ -66,6 +74,10 @@ pub use monitor_workspaces::{
 };
 pub use notifications::{DndMode, NotificationCenter, Urgency};
 pub use overview::{OverviewAction, OverviewConfig, OverviewKey, OverviewLayout, OverviewWindow, SpaceInfo};
+pub use quick_settings::{
+    AudioOutputDevice, AudioOutputKind, PowerProfile, QuickSettingsCenter, QuickSlider, QuickTile,
+    StatusPillSummary,
+};
 pub use scratchpad::{ScratchpadAction, ScratchpadManager};
 pub use session_restore::{
     DecodeError, ScratchpadSnapshot, SessionSnapshot, WindowPlacement, WindowSnapshot,
@@ -103,6 +115,12 @@ pub enum DesktopChord {
     SuperD,
     /// `Super+<N>` — switch active Space to zero-based `space_idx`.
     SuperSpace(u8),
+    /// `Super+Space` — toggle the Universal Command Palette.
+    SuperSpacePalette,
+    /// `Super+K` — toggle the Universal Command Palette.
+    SuperK,
+    /// `Super+Q` — toggle the Quick Settings Control Center.
+    SuperQ,
 }
 
 /// Outcome returned by `DesktopHub::dispatch_desktop_chord` for Silk Shell to act upon.
@@ -129,6 +147,10 @@ pub enum HubAction {
     DndToggled { mode: DndMode },
     /// Active Space switched (`Super+<N>`).
     SpaceSwitched { index: usize },
+    /// Universal Command Palette toggled open or closed (`Super+Space` / `Super+K`).
+    CommandPalette { open: bool },
+    /// Quick Settings Control Center toggled open or closed (`Super+Q`).
+    QuickSettings { open: bool },
 }
 
 /// Lightweight desktop window descriptor synchronized across switcher, Spaces,
@@ -209,6 +231,8 @@ pub struct DesktopHub {
     pub lock: LockScreenState,
     pub window_rules: RuleEngine,
     pub monitor_workspaces: MonitorWorkspaceManager,
+    pub command_palette: CommandPalette,
+    pub quick_settings: QuickSettingsCenter,
     clipboard_overlay_open: bool,
     work_area: scratchpad::Rect,
     screen_rect: session_restore::Rect,
@@ -238,6 +262,8 @@ impl DesktopHub {
             lock: LockScreenState::new(now_ms),
             window_rules: RuleEngine::new(),
             monitor_workspaces,
+            command_palette: CommandPalette::new(),
+            quick_settings: QuickSettingsCenter::new(),
             clipboard_overlay_open: false,
             work_area: scratchpad::Rect::new(0, 0, w, h),
             screen_rect: session_restore::Rect::new(0, 0, w, h),
@@ -395,7 +421,8 @@ impl DesktopHub {
         }
     }
 
-    /// Dismiss all transient overlays (switcher, overview, clipboard history).
+    /// Dismiss all transient overlays (switcher, overview, clipboard history,
+    /// command palette, and quick settings).
     pub fn dismiss_transient_overlays(&mut self) {
         self.clipboard_overlay_open = false;
         if self.overview.is_active() {
@@ -403,6 +430,74 @@ impl DesktopHub {
         }
         if self.switcher.is_active() {
             self.switcher.cancel();
+        }
+        if self.command_palette.is_open() {
+            self.command_palette.close();
+        }
+        if self.quick_settings.is_open() {
+            self.quick_settings.close();
+        }
+    }
+
+    /// Synchronize live desktop windows and workspaces into `self.command_palette`.
+    pub fn sync_command_palette(&mut self) {
+        self.command_palette.clear_category(PaletteCategory::Window);
+        for win in &self.windows {
+            let id = alloc::format!("win:{}", win.id);
+            let sub = alloc::format!("{} — Space {}", win.app_name, win.space + 1);
+            self.command_palette.upsert_entry(
+                PaletteEntry::new(
+                    &id,
+                    PaletteCategory::Window,
+                    &win.title,
+                    &sub,
+                    PaletteAction::FocusWindow(win.id),
+                )
+                .with_keywords(&[&win.app_name]),
+            );
+        }
+
+        self.command_palette.clear_category(PaletteCategory::Workspace);
+        for idx in 0..self.spaces.len() {
+            if let Some(slot) = self.spaces.get(idx) {
+                let id = alloc::format!("ws:{}", idx);
+                let title = alloc::format!("Space {}: {}", idx + 1, slot.name());
+                let sub = alloc::format!("{} windows", slot.window_count);
+                self.command_palette.upsert_entry(
+                    PaletteEntry::new(
+                        &id,
+                        PaletteCategory::Workspace,
+                        &title,
+                        &sub,
+                        PaletteAction::SwitchWorkspace(idx as u8),
+                    )
+                    .with_keywords(&[slot.name()]),
+                );
+            }
+        }
+    }
+
+    /// Apply a `PaletteAction` to `DesktopHub` state where handled locally
+    /// (focus window, switch workspace, lock, or toggle DND).
+    pub fn apply_palette_action(&mut self, action: &PaletteAction, now_ms: u64) -> HubAction {
+        match action {
+            PaletteAction::FocusWindow(id) => {
+                if self.focus_window(*id) {
+                    HubAction::Switcher(SwitcherAction::Commit(*id))
+                } else {
+                    HubAction::None
+                }
+            }
+            PaletteAction::SwitchWorkspace(idx) => {
+                self.dispatch_desktop_chord(DesktopChord::SuperSpace(*idx), now_ms)
+            }
+            PaletteAction::System(SystemActionKind::Lock) => {
+                self.dispatch_desktop_chord(DesktopChord::SuperL, now_ms)
+            }
+            PaletteAction::System(SystemActionKind::ToggleDnd) => {
+                self.dispatch_desktop_chord(DesktopChord::SuperD, now_ms)
+            }
+            _ => HubAction::None,
         }
     }
 
@@ -476,7 +571,13 @@ impl DesktopHub {
                 }
             }
             DesktopChord::Escape => {
-                if self.switcher.is_active() {
+                if self.command_palette.is_open() {
+                    self.command_palette.close();
+                    HubAction::CommandPalette { open: false }
+                } else if self.quick_settings.is_open() {
+                    self.quick_settings.close();
+                    HubAction::QuickSettings { open: false }
+                } else if self.switcher.is_active() {
                     HubAction::Switcher(self.switcher.cancel())
                 } else if self.overview.is_active() {
                     self.overview.close();
@@ -573,6 +674,8 @@ impl DesktopHub {
                     DndMode::Manual | DndMode::Scheduled { .. } => DndMode::Off,
                 };
                 self.notifications.set_dnd(next_mode);
+                self.quick_settings
+                    .set_tile(QuickTile::DoNotDisturb, next_mode != DndMode::Off);
                 HubAction::DndToggled { mode: next_mode }
             }
             DesktopChord::SuperSpace(idx) => {
@@ -586,6 +689,38 @@ impl DesktopHub {
                 } else {
                     HubAction::None
                 }
+            }
+            DesktopChord::SuperSpacePalette => {
+                let opening = !self.command_palette.is_open();
+                if opening {
+                    self.dismiss_transient_overlays();
+                    self.sync_command_palette();
+                    self.command_palette.open(PaletteTrigger::SuperSpace);
+                } else {
+                    self.command_palette.close();
+                }
+                HubAction::CommandPalette { open: opening }
+            }
+            DesktopChord::SuperK => {
+                let opening = !self.command_palette.is_open();
+                if opening {
+                    self.dismiss_transient_overlays();
+                    self.sync_command_palette();
+                    self.command_palette.open(PaletteTrigger::SuperK);
+                } else {
+                    self.command_palette.close();
+                }
+                HubAction::CommandPalette { open: opening }
+            }
+            DesktopChord::SuperQ => {
+                let opening = !self.quick_settings.is_open();
+                if opening {
+                    self.dismiss_transient_overlays();
+                    self.quick_settings.open();
+                } else {
+                    self.quick_settings.close();
+                }
+                HubAction::QuickSettings { open: opening }
             }
         }
     }
@@ -1100,5 +1235,83 @@ mod tests {
             .unwrap();
         assert_eq!(rec.restored_workspaces, alloc::vec![5]);
         assert_eq!(hub.monitor_workspaces.window_monitor(201), Some(1));
+    }
+
+    #[test]
+    fn desktop_hub_command_palette_and_quick_settings_integration() {
+        let mut hub = DesktopHub::new(1920, 1080, 1_000);
+        hub.register_window(
+            DesktopWindow::tiled(501, 1, "Spindle", "Kernel Console", 0, 1280, 720),
+            true,
+        );
+        hub.register_window(
+            DesktopWindow::tiled(502, 2, "Quil", "Architecture Notes", 1, 1280, 720),
+            false,
+        );
+
+        // Super+Space opens the universal command palette and syncs windows/workspaces.
+        assert_eq!(
+            hub.dispatch_desktop_chord(DesktopChord::SuperSpacePalette, 1_100),
+            HubAction::CommandPalette { open: true }
+        );
+        assert!(hub.command_palette.is_open());
+        assert_eq!(
+            hub.command_palette.active_trigger(),
+            Some(PaletteTrigger::SuperSpace)
+        );
+
+        // Fuzzy search for "an" / "arch" finds "Architecture Notes" and focuses it on execute.
+        hub.command_palette.set_query("arch");
+        let action = hub
+            .command_palette
+            .execute_selected(1_200)
+            .expect("must match Architecture Notes");
+        assert_eq!(action, PaletteAction::FocusWindow(502));
+        assert!(!hub.command_palette.is_open());
+        assert_eq!(
+            hub.apply_palette_action(&action, 1_200),
+            HubAction::Switcher(SwitcherAction::Commit(502))
+        );
+        assert_eq!(hub.switcher.focused(), Some(502));
+
+        // Super+K opens palette; executing ToggleDnd syncs both NotificationCenter and QuickSettings.
+        assert_eq!(
+            hub.dispatch_desktop_chord(DesktopChord::SuperK, 1_300),
+            HubAction::CommandPalette { open: true }
+        );
+        hub.command_palette.set_query("dnd");
+        let dnd_action = hub
+            .command_palette
+            .execute_selected(1_350)
+            .expect("must match Toggle Do Not Disturb");
+        assert_eq!(dnd_action, PaletteAction::System(SystemActionKind::ToggleDnd));
+        assert_eq!(
+            hub.apply_palette_action(&dnd_action, 1_350),
+            HubAction::DndToggled {
+                mode: DndMode::Manual
+            }
+        );
+        assert!(hub.quick_settings.tile_enabled(QuickTile::DoNotDisturb));
+
+        // Super+Q opens Quick Settings; Airplane Mode + slider clamping update status pill.
+        assert_eq!(
+            hub.dispatch_desktop_chord(DesktopChord::SuperQ, 1_400),
+            HubAction::QuickSettings { open: true }
+        );
+        assert!(hub.quick_settings.is_open());
+        hub.quick_settings.set_tile(QuickTile::AirplaneMode, true);
+        hub.quick_settings.set_slider(QuickSlider::Volume, 150);
+        assert_eq!(hub.quick_settings.slider_value(QuickSlider::Volume), 100);
+        assert_eq!(
+            hub.quick_settings.status_pill().format_compact(),
+            "Air | Vol 100% | DND | Bal | Shield"
+        );
+
+        // Escape dismisses Quick Settings cleanly.
+        assert_eq!(
+            hub.dispatch_desktop_chord(DesktopChord::Escape, 1_500),
+            HubAction::QuickSettings { open: false }
+        );
+        assert!(!hub.quick_settings.is_open());
     }
 }
