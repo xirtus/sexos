@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Unified Formal Verification Proof Runner for SexOS.
 
-Executes all 8 Wave 22 formal verification proof suites (5 standalone `rustc`
+Executes all 9 formal verification proof suites (6 standalone `rustc`
 suites compiled into a temporary directory that is always cleaned up afterward,
 plus 3 `cargo test` integration suites), parses exact passed/failed/ignored
 counts and wall-clock durations, and emits optional Markdown and JSON reports.
 
-Exit code is 0 iff every selected suite (8/8 by default) compiles, executes,
+Exit code is 0 iff every selected suite (9/9 by default) compiles, executes,
 reports at least one passing proof, and has zero failures.
 """
 from __future__ import annotations
@@ -138,6 +138,18 @@ FORMAL_SUITES: Tuple[FormalSuite, ...] = (
             "formal_guard_elision",
         ),
         description="Peephole optimizer semantic equivalence, 4 GiB guard-page bounds-check elision soundness, and SIMD128/Atomics safety.",
+    ),
+    FormalSuite(
+        suite_id="w24-w28-invariants",
+        name="Wave 24-28 Security Boundaries",
+        source_path="tests/formal_w24_w28_invariants.rs",
+        runner="rustc",
+        description=(
+            "Wave 24-28 security boundaries (sex-archive Zip-Slip/Zip-Bomb, "
+            "sex-wasm WASI Preview 2 jail & Component Model linear handles, "
+            "sexfiles FDE PCR & MirrorPool bit-rot healing, collar AiAgentGuard "
+            "taint firewall, pdf_redact cryptographic zero-residue redaction)."
+        ),
     ),
 )
 
@@ -511,7 +523,7 @@ def build_json_payload(
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run all 8 SexOS Wave 22 formal verification proof suites."
+        description="Run all 9 SexOS formal verification proof suites."
     )
     parser.add_argument(
         "--root",
@@ -524,7 +536,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="append",
         dest="suites",
         default=[],
-        help="Run only the specified suite ID (repeatable). Default: all 8 suites.",
+        help="Run only the specified suite ID (repeatable). Default: all 9 suites.",
     )
     parser.add_argument(
         "--markdown-out",
@@ -571,7 +583,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 file=sys.stderr,
             )
             return 2
-        selected = tuple(suite_map[sid] for sid in args.suites)
+        selected = tuple(suite_map[sid] for sid in dict.fromkeys(args.suites))
     else:
         selected = FORMAL_SUITES
 
