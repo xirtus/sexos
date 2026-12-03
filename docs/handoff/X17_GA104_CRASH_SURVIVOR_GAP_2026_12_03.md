@@ -83,3 +83,28 @@ SexOS `crates/sex-gpu-nv/src/rm.rs:273-316`,
 `kernel/src/gpu_bar0_boot_adapter.rs:1-20`,
 `kernel/src/pci_command.rs:600-615`,
 and the v146-v152 hardware handoffs.
+
+## Cold-wake custody gate
+
+The opt-in observer now requires the x17 HDA sibling to report its exact
+identity, D0, Bus Master clear, and Transactions Pending clear before the
+GPU BAR0 read. It samples the sibling and old VT-d custody on both sides
+of the guarded BAR0 pair. A changed sibling snapshot or GPU DMA domain ID
+invalidates the receipt. The four-page supervisor window independently
+guards the GPU's own PCI configuration, BAR address and UC page mappings.
+A successful receipt still reports `reset_verified=0 dma_reusable=0`.
+
+GA102 Nouveau selects the R535 finalizer and a separate GSP engine reset
+callback. That local reset and the generic PCIe FLR routine establish no
+replacement owner for the crashed driver's GSP queues and firmware staging.
+The existing SexOS PRAMIN preflight is a VRAM observation, so it likewise
+provides no SEC2, writable BAR0 or VT-d authority. A signed x17 run must
+still establish the post-wake PCI and VT-d bracket and observe both WPR2
+bounds. Proceeding beyond observation requires an independently provisioned
+survivor and a supported method for establishing GSP and DMA engine
+quiescence when the old RM session cannot answer.
+
+[Nouveau GA102 dispatch](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/ga102.c#L141-L158)
+[Nouveau R535 finalizer](https://github.com/torvalds/linux/blob/v6.13/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/r535.c#L2335-L2388)
+[NVIDIA OpenRM SEC2 booter](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/nvidia/src/kernel/gpu/gsp/arch/turing/kernel_gsp_booter_tu102.c#L111-L152)
+[Linux PCIe FLR](https://github.com/torvalds/linux/blob/v6.13/drivers/pci/pci.c#L4259-L4290)
