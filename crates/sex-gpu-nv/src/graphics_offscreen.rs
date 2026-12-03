@@ -101,11 +101,15 @@ fn valid_page_va(va: u64) -> Result<(), Error> {
 /// A successful RM allocation still cannot prove a GR method executed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GraphicsObjectReceipt {
+    client: u32,
     channel: u32,
     object: u32,
 }
 
 impl GraphicsObjectReceipt {
+    pub fn client(self) -> u32 {
+        self.client
+    }
     pub fn channel(self) -> u32 {
         self.channel
     }
@@ -127,11 +131,7 @@ impl GraphicsObjectReceipt {
         scheduled: GrScheduleReceipt,
         object: u32,
     ) -> Result<Self, Error> {
-        if scheduled.channel() != promoted.channel()
-            || scheduled.engine() != 1
-            || object == 0
-            || [rm::CLIENT, rm::DEVICE, rm::SUBDEVICE, scheduled.channel()].contains(&object)
-        {
+        if !scheduled.matches_promoted(promoted) || !scheduled.valid_object_handle(object) {
             return Err(Error::Gsp(
                 "C797 object lacks scheduled promoted GR channel",
             ));
@@ -139,7 +139,7 @@ impl GraphicsObjectReceipt {
         let mut request = [0u8; rm::ALLOC_HDR];
         rm::alloc_request(
             &mut request,
-            rm::CLIENT,
+            scheduled.client(),
             scheduled.channel(),
             object,
             AMPERE_B,
@@ -162,9 +162,12 @@ impl GraphicsObjectReceipt {
         {
             return Err(Error::Gsp("uncorrelated C797 object allocation reply"));
         }
+        let client = rd(0);
         let channel = rd(4);
         let object = rd(8);
-        if channel == 0 || object == 0 || channel == object || object == rd(0) {
+        if client == 0 || channel == 0 || client == channel || object == 0
+            || channel == object || object == client
+        {
             return Err(Error::Gsp("invalid C797 object identity"));
         }
         if rd(16) != 0 {
@@ -173,7 +176,7 @@ impl GraphicsObjectReceipt {
                 status: rd(16),
             });
         }
-        Ok(Self { channel, object })
+        Ok(Self { client, channel, object })
     }
 }
 
@@ -202,8 +205,8 @@ impl<'a> OffscreenFence<'a> {
         object: GraphicsObjectReceipt,
         token: u32,
     ) -> Result<Self, Error> {
-        if promoted.channel() != scheduled.channel()
-            || scheduled.engine() != 1
+        if !scheduled.matches_promoted(promoted)
+            || object.client != scheduled.client()
             || object.channel != scheduled.channel()
         {
             return Err(Error::Gsp("offscreen GR channel admission mismatch"));
@@ -293,19 +296,19 @@ mod tests {
         let mut req = [0u8; rm::ALLOC_HDR];
         rm::alloc_request(
             &mut req,
-            rm::CLIENT,
+            crate::rm_tree::CHILD_CLIENT,
             0xf1f0_0020,
             0xc797_0020,
             AMPERE_B,
             &[],
         );
         let mut reply = req;
-        assert_eq!(
-            GraphicsObjectReceipt::acknowledge(&req, &reply)
-                .unwrap()
-                .channel(),
-            0xf1f0_0020
-        );
+        let ack = GraphicsObjectReceipt::acknowledge(&req, &reply).unwrap();
+        assert_eq!(ack.channel(), 0xf1f0_0020);
+        assert_eq!(ack.client(), crate::rm_tree::CHILD_CLIENT);
+        reply[..4].copy_from_slice(&rm::CLIENT.to_le_bytes());
+        assert!(GraphicsObjectReceipt::acknowledge(&req, &reply).is_err());
+        reply = req;
         reply[16..20].copy_from_slice(&31u32.to_le_bytes());
         assert_eq!(
             GraphicsObjectReceipt::acknowledge(&req, &reply),

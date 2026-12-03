@@ -7,9 +7,9 @@ use crate::{channel::{HostChannelReservation, PARAM_BYTES},
     copy_vm::Mapping, display_vram::GrVramReservation, external_vas::ExternalVas,
     gr_child_dma::ChannelBacking,
     gr_context::{self, ContextRequirements, PromoteEntry, PromotionKind},
-    gr_golden::{GoldenContext, GoldenLease, GoldenPlan, PromotedGrChannel}, gr_vm::{self, MappedExtent},
+    gr_golden::{self, GoldenContext, GoldenLease, GoldenPlan, PromotedGrChannel}, gr_vm::{self, MappedExtent},
     fifo::GrRoute, layout, pramin, pte::{Access, Aperture}, rm::{self, GrPromotionReceipt, GrScheduleReceipt, Session},
-    tlb, Clock, Dma, Error, Mmio};
+    r535_vas::R535Vas, rm_tree::{self, RmTree}, tlb, Clock, Dma, Error, Mmio};
 
 const PRIVATE: usize = 2;
 const MAIN_INDEX: usize = 0;
@@ -115,11 +115,15 @@ pub struct ChannelContextOwner<'golden, 'epoch, 'dma> {
     tables: Option<Dma<'dma>>,
     backing: Option<ChannelBacking<'dma>>,
     vas: Option<ExternalVas>,
+    fresh_vas: Option<FreshChannelVas>,
+    allocated_channel: Option<u32>,
     state: State,
     private_zeroed: bool,
     receipt: Option<GrPromotionReceipt>,
     admitted: Option<PromotedGrChannel>,
 }
+
+struct FreshChannelVas { client: u32, device: u32, subdevice: u32, handle: u32 }
 
 impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
     pub fn reserve(golden: &'golden mut GoldenContext<'epoch>,
@@ -144,7 +148,7 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         let plan = ChannelPlan::build(&requirements, &extents, start_va)?;
         Ok(Self { _golden: lease, _private: [main, patch], plan,
             command: None, command_base: None, tables: None, backing: None,
-            vas: None, state: State::Reserved,
+            vas: None, fresh_vas: None, allocated_channel: None, state: State::Reserved,
             private_zeroed: false,
             receipt: None, admitted: None })
     }
@@ -222,24 +226,7 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         self.command = Some(command_dma);
         self.tables = Some(tables);
         self.backing = Some(backing);
-        let owned = self.command.as_ref().unwrap();
-        let owned_end = owned.bus.checked_add(owned.len() as u64)
-            .ok_or(Error::Gsp("GR command DMA extent overflow"))?;
-        let command_base = command[0].gpu_va;
-        if owned.bus == 0 || owned.bus % 4096 != 0 || owned.len() < 8 * 4096
-            || command_base == 0 || command_base % (1 << 21) != 0
-            || command.iter().enumerate().any(|(index, span)| {
-                let physical = owned.bus + index as u64 * 4096;
-                span.gpu_va != command_base + index as u64 * 4096
-                    || span.backing != (physical..physical + 4096)
-                    || span.aperture != Aperture::CoherentSystem
-                    || span.access != if matches!(index, 3 | 4 | 6 | 7) {
-                        Access::ReadWrite } else { Access::ReadOnly }
-                    || span.backing.end > owned_end
-            }) {
-            return Err(Error::Gsp("GR command pages lack the retained DMA lease"));
-        }
-        self.command_base = Some(command_base);
+        self.command_base = Some(command_base(self.command.as_ref().unwrap(), command)?);
         let spans: [MappedExtent; 17] = core::array::from_fn(|index| {
             if index < 8 { command[index].clone() }
             else if index < 16 { self.plan.spans[index - 8].clone() }
@@ -255,6 +242,82 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         unsafe { tlb::invalidate_new(mmio, clock, root, tlb::Aperture::CoherentSystem) }?;
         self.state = State::Attached;
         Ok(root)
+    }
+
+    /// Admit an ordinary channel's separately staged local R535 VMM.
+    ///
+    /// # Safety
+    /// The caller verified the local page tables for every command and context
+    /// span in this exact attached VAS, with its specified access and privilege.
+    /// It retains the VAS, tree, directory image and any extra mappings until
+    /// verified retirement/reset, including an uncertain RM reply. The DMA
+    /// leases belong to this same GPU generation.
+    pub unsafe fn accept_fresh_vas(&mut self, tree: &RmTree, vas: &R535Vas<'_>,
+        command_dma: Dma<'dma>, backing: ChannelBacking<'dma>,
+        command: &[MappedExtent; 8]) -> Result<(), Error> {
+        if self.state != State::Reserved || !self.private_zeroed {
+            return Err(Error::Gsp("GR channel context already attempted"));
+        }
+        let (client, device, subdevice) = tree.identity()
+            .ok_or(Error::Gsp("fresh GR channel RM tree not ready"))?;
+        let (vas_client, handle) = vas.attached_identity()
+            .ok_or(Error::Gsp("fresh GR channel VAS not correlated"))?;
+        if client != rm_tree::CHILD_CLIENT || client != vas_client {
+            return Err(Error::Gsp("fresh GR channel VAS owner mismatch"));
+        }
+        let base = command_base(&command_dma, command)?;
+        let reserved = vas.reserved_interval();
+        if gr_golden::overlaps_reserved(command, reserved.clone())
+            || gr_golden::overlaps_reserved(&self.plan.spans, reserved)
+        {
+            return Err(Error::Gsp("GR channel mapping overlaps reserved R535 VAS"));
+        }
+        if self.plan.spans.iter().any(|span| span.gpu_va < base + 8 * 4096
+            && base < span.gpu_va + span.backing.end - span.backing.start)
+        {
+            return Err(Error::Gsp("GR channel command and context GPU pages overlap"));
+        }
+        for span in command {
+            if span.privileged {
+                return Err(Error::Gsp("GR channel command mapping is privileged"));
+            }
+        }
+        self.command = Some(command_dma);
+        self.command_base = Some(base);
+        self.backing = Some(backing);
+        self.fresh_vas = Some(FreshChannelVas { client, device, subdevice, handle });
+        self.state = State::Attached;
+        Ok(())
+    }
+
+    /// Allocate the C56F under the same retained client/device as its VAS.
+    ///
+    /// # Safety
+    /// The host reservation and all leases from `accept_fresh_vas` remain
+    /// exclusive and pinned through verified retirement/reset.
+    pub unsafe fn allocate_channel_fresh(&mut self, session: &mut Session<'_, '_>,
+        mmio: &mut impl Mmio, clock: &mut impl Clock, reservation: &HostChannelReservation,
+        route: &GrRoute, telemetry: &mut Option<rm::GrAllocTelemetry>) -> Result<(), Error> {
+        let identity = self.fresh_vas.as_ref()
+            .ok_or(Error::Gsp("fresh GR channel VAS not admitted"))?;
+        if self.state != State::Attached || self.allocated_channel.is_some() {
+            return Err(Error::Gsp("fresh GR channel allocation already attempted"));
+        }
+        let params = self.prepare_c56f(reservation, route)?;
+        let channel = 0xf1f0_0000 | u32::from(reservation.id);
+        self.state = State::Uncertain;
+        unsafe { session.alloc_gr_channel_for(mmio, clock, identity.client,
+            identity.device, channel, reservation.engine, &params, telemetry) }?;
+        self.allocated_channel = Some(channel);
+        self.state = State::Attached;
+        Ok(())
+    }
+
+    pub fn attached_vas_handle(&self) -> Option<u32> {
+        if !matches!(self.state, State::Attached | State::Promoted) { return None; }
+        self.fresh_vas.as_ref().map(|vas| vas.handle).or_else(|| {
+            self.attached_vas().and_then(ExternalVas::attached_handle)
+        })
     }
 
     pub fn attached_vas(&self) -> Option<&ExternalVas> {
@@ -276,7 +339,7 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
             .ok_or(Error::Gsp("GR command DMA not retained"))?;
         let backing = self.channel_backing()
             .ok_or(Error::Gsp("GR channel DMA not retained"))?;
-        let vas = self.attached_vas()
+        let vas = self.attached_vas_handle()
             .ok_or(Error::Gsp("GR child VAS not attached"))?;
         let command_base = self.command_base
             .ok_or(Error::Gsp("GR command VA not staged"))?;
@@ -301,7 +364,7 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
             instance: backing.instance_range(), userd_page: backing.userd_range(),
             method_dma: backing.method_range(),
             reported_method_bytes: backing.method_bytes(),
-        }.prepare(vas, reservation, route, &mappings, &windows)
+        }.encode_for_vas(vas, reservation, route, &mappings, &windows)
     }
 
     pub fn promotion_receipt(&self) -> Option<GrPromotionReceipt> { self.receipt }
@@ -317,28 +380,60 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
     pub unsafe fn promote(&mut self, session: &mut Session<'_, '_>,
         mmio: &mut impl Mmio, clock: &mut impl Clock,
         subdevice: u32, scheduled: GrScheduleReceipt) -> Result<GrPromotionReceipt, Error> {
+        let (client, expected_subdevice) = match self.fresh_vas.as_ref() {
+            Some(vas) if self.allocated_channel == Some(scheduled.channel()) => {
+                (vas.client, vas.subdevice)
+            }
+            Some(_) => return Err(Error::Gsp("fresh GR channel allocation not correlated")),
+            None => (rm::CLIENT, rm::SUBDEVICE),
+        };
         let channel = scheduled.channel();
         if self.state != State::Attached || channel == 0 || scheduled.engine() != 1
-            || subdevice != rm::SUBDEVICE {
+            || scheduled.client() != client || subdevice != expected_subdevice {
             return Err(Error::Gsp("GR channel VAS not ready for promotion"));
         }
-        let params = gr_context::encode_promotion(rm::CLIENT, channel, &self.plan.promotion)?;
+        let params = gr_context::encode_promotion(client, channel, &self.plan.promotion)?;
         self.state = State::Uncertain;
-        let receipt = unsafe { session.promote_gr_context(mmio, clock,
-            rm::CLIENT, subdevice, &params) }?;
-        if receipt.client() != rm::CLIENT || receipt.channel() != channel
+        let receipt = unsafe { session.promote_gr_context_for(mmio, clock,
+            client, subdevice, &params) }?;
+        if receipt.client() != client || receipt.channel() != channel
             || receipt.entries() != CHANNEL_CONTEXTS as u32 {
             return Err(Error::Gsp("uncorrelated child GR promotion receipt"));
         }
         if session.poll_events(mmio, clock, 64)? == 64 || session.first_fault().is_some() {
             return Err(Error::Gsp("GR promotion left a fault or event backlog"));
         }
-        let admitted = self._golden.admit_channel(receipt)?;
+        let admitted = if self.fresh_vas.is_some() {
+            self._golden.admit_channel_for(client, receipt)?
+        } else {
+            self._golden.admit_channel(receipt)?
+        };
         self.receipt = Some(receipt);
         self.admitted = Some(admitted);
         self.state = State::Promoted;
         Ok(receipt)
     }
+}
+
+fn command_base(owned: &Dma<'_>, command: &[MappedExtent; 8]) -> Result<u64, Error> {
+    let owned_end = owned.bus.checked_add(owned.len() as u64)
+        .ok_or(Error::Gsp("GR command DMA extent overflow"))?;
+    let command_base = command[0].gpu_va;
+    if owned.bus == 0 || owned.bus % 4096 != 0 || owned.len() < 8 * 4096
+        || command_base == 0 || command_base % (1 << 21) != 0
+        || command_base > (1u64 << 40) - 8 * 4096
+        || command.iter().enumerate().any(|(index, span)| {
+            let physical = owned.bus + index as u64 * 4096;
+            span.gpu_va != command_base + index as u64 * 4096
+                || span.backing != (physical..physical + 4096)
+                || span.aperture != Aperture::CoherentSystem
+                || span.access != if matches!(index, 3 | 4 | 6 | 7) {
+                    Access::ReadWrite } else { Access::ReadOnly }
+                || span.backing.end > owned_end
+        }) {
+        return Err(Error::Gsp("GR command pages lack the retained DMA lease"));
+    }
+    Ok(command_base)
 }
 
 #[cfg(test)]

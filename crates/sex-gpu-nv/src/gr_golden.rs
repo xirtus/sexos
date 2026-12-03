@@ -105,7 +105,7 @@ pub struct GoldenMappingPlan {
     pub end_va: u64,
 }
 
-fn overlaps_reserved(spans: &[MappedExtent], reserved: core::ops::Range<u64>) -> bool {
+pub(crate) fn overlaps_reserved(spans: &[MappedExtent], reserved: core::ops::Range<u64>) -> bool {
     spans.iter().any(|span| {
         let Some(end) = span.backing.end.checked_sub(span.backing.start)
             .and_then(|bytes| span.gpu_va.checked_add(bytes)) else { return true };
@@ -620,13 +620,22 @@ impl GoldenLease<'_, '_> {
     pub fn admit_channel(&self, child: GrPromotionReceipt)
         -> Result<PromotedGrChannel, Error>
     {
+        self.admit_channel_for(self.receipt().client(), child)
+    }
+
+    /// Admit a channel whose client was verified against its attached VMM.
+    pub(crate) fn admit_channel_for(&self, client: u32, child: GrPromotionReceipt)
+        -> Result<PromotedGrChannel, Error>
+    {
         let golden = self.receipt();
-        if child.client() != golden.client() || child.channel() == golden.channel()
+        if client == 0 || child.client() != client
+            || (client == golden.client() && child.channel() == golden.channel())
             || child.channel() == 0 || child.entries() != (N - 1) as u32
         {
             return Err(Error::Gsp("GR channel promotion does not match golden generation"));
         }
-        Ok(PromotedGrChannel { golden_channel: golden.channel(),
+        Ok(PromotedGrChannel { golden_client: golden.client(), golden_channel: golden.channel(),
+            client,
             channel: child.channel() })
     }
 }
@@ -634,9 +643,14 @@ impl GoldenLease<'_, '_> {
 /// Promotion identities only. The holder cannot publish commands with this
 /// token; context mappings, C797 object and channel scheduling remain separate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PromotedGrChannel { golden_channel: u32, channel: u32 }
+pub struct PromotedGrChannel {
+    golden_client: u32, golden_channel: u32,
+    client: u32, channel: u32,
+}
 
 impl PromotedGrChannel {
+    pub fn client(self) -> u32 { self.client }
+    pub fn golden_client(self) -> u32 { self.golden_client }
     pub fn channel(self) -> u32 { self.channel }
     pub fn golden_channel(self) -> u32 { self.golden_channel }
 }

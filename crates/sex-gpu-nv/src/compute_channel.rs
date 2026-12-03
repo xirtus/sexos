@@ -79,7 +79,7 @@ impl GrChannel {
         self.encode_for_vas(vas_handle, reservation, route, mappings, windows)
     }
 
-    fn encode_for_vas(
+    pub(crate) fn encode_for_vas(
         &self, vas_handle: u32, reservation: &HostChannelReservation,
         route: &GrRoute, mappings: &[Mapping], windows: &Windows,
     ) -> Result<[u8; PARAM_BYTES], Error> {

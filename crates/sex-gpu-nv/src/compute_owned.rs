@@ -159,11 +159,10 @@ impl<'a, 'golden, 'epoch, 'dma> Admission<'a, 'golden, 'epoch, 'dma> {
     ) -> Result<Self, Error> {
         let promoted = owner.promoted_identity()
             .ok_or(Error::Gsp("compute child lacks golden GR admission"))?;
-        if owner.promotion_receipt().is_none() || owner.attached_vas()
-            .and_then(|vas| vas.attached_handle()).is_none()
+        if owner.promotion_receipt().is_none() || owner.attached_vas_handle().is_none()
             || owner.channel_backing().is_none()
-            || scheduled.engine() != 1
-            || scheduled.channel() != promoted.channel()
+            || !scheduled.matches_promoted(promoted)
+            || object.client() != promoted.client()
             || object.channel() != promoted.channel() {
             return Err(Error::Gsp("compute C7C0 object lacks admitted GR channel"));
         }

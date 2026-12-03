@@ -475,16 +475,26 @@ impl<'m, 'a> Session<'m, 'a> {
     /// uncertain reply and until independently verified retirement/reset.
     pub unsafe fn bind_gr_channel(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
         channel: u32, engine: u32) -> Result<GrBindReceipt, Error> {
-        if !(1..=8).contains(&engine) || channel == 0 || channel == CLIENT
-            || channel == DEVICE || channel == SUBDEVICE {
+        unsafe { self.bind_gr_channel_for(m, c, CLIENT, channel, engine) }
+    }
+
+    /// Bind a C56F under its allocating RM client.
+    ///
+    /// # Safety
+    /// The safety requirements of `bind_gr_channel` apply to the retained
+    /// live C56F and backing under `client` in this session.
+    pub unsafe fn bind_gr_channel_for(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+        client: u32, channel: u32, engine: u32) -> Result<GrBindReceipt, Error> {
+        if !(1..=8).contains(&engine) || client == 0 || channel == 0
+            || [client, DEVICE, SUBDEVICE].contains(&channel) {
             return Err(Error::Gsp("invalid GR bind identity"));
         }
         let params = engine.to_le_bytes();
         let mut frame = [0u8; CONTROL_HDR + 4];
-        control_request(&mut frame, CLIENT, channel, CTRL_GPFIFO_BIND, &params);
+        control_request(&mut frame, client, channel, CTRL_GPFIFO_BIND, &params);
         let reply = self.call(m, c, FN_GSP_RM_CONTROL, &frame)?;
-        channel_control_ack(reply, CLIENT, channel, CTRL_GPFIFO_BIND, 4)?;
-        Ok(GrBindReceipt { channel, engine })
+        channel_control_ack(reply, client, channel, CTRL_GPFIFO_BIND, 4)?;
+        Ok(GrBindReceipt { client, channel, engine })
     }
 
     /// R535 ordinary GR channel SCHEDULE with `bEnable=1` and the default
@@ -499,10 +509,10 @@ impl<'m, 'a> Session<'m, 'a> {
         let mut frame = [0u8; CONTROL_HDR + 8];
         let mut params = [0u8; 8];
         wr32(&mut params, 0, 1); // bEnable
-        control_request(&mut frame, CLIENT, bound.channel, CTRL_GPFIFO_SCHEDULE, &params);
+        control_request(&mut frame, bound.client, bound.channel, CTRL_GPFIFO_SCHEDULE, &params);
         let reply = self.call(m, c, FN_GSP_RM_CONTROL, &frame)?;
-        channel_control_ack(reply, CLIENT, bound.channel, CTRL_GPFIFO_SCHEDULE, 8)?;
-        Ok(GrScheduleReceipt { channel: bound.channel, engine: bound.engine })
+        channel_control_ack(reply, bound.client, bound.channel, CTRL_GPFIFO_SCHEDULE, 8)?;
+        Ok(GrScheduleReceipt { client: bound.client, channel: bound.channel, engine: bound.engine })
     }
 
     /// Allocate C7C0 on a scheduled, promoted ordinary GR channel. A class
@@ -517,15 +527,14 @@ impl<'m, 'a> Session<'m, 'a> {
         promoted: crate::gr_golden::PromotedGrChannel,
         object: u32) -> Result<ComputeObjectReceipt, Error> {
         const CLASS: u32 = crate::compute_probe::COMPUTE_CLASS;
-        if scheduled.channel != promoted.channel() || scheduled.engine != 1
-            || object == 0 || [CLIENT, DEVICE, SUBDEVICE, scheduled.channel].contains(&object) {
+        if !scheduled.matches_promoted(promoted) || !scheduled.valid_object_handle(object) {
             return Err(Error::Gsp("compute object lacks scheduled promoted GR channel"));
         }
         let mut frame = [0u8; ALLOC_HDR];
-        alloc_request(&mut frame, CLIENT, scheduled.channel, object, CLASS, &[]);
+        alloc_request(&mut frame, scheduled.client, scheduled.channel, object, CLASS, &[]);
         let reply = self.call(m, c, FN_GSP_RM_ALLOC, &frame)?;
         compute_object_ack(&frame, reply)?;
-        Ok(ComputeObjectReceipt { channel: scheduled.channel, object })
+        Ok(ComputeObjectReceipt { client: scheduled.client, channel: scheduled.channel, object })
     }
 
     /// Run an RM control on `object`; returns the control's parameters as GSP-RM
@@ -980,12 +989,29 @@ mod gr_channel_control_tests {
     }
 
     #[test]
+    fn fresh_channel_controls_reject_a_boot_reply_with_the_same_handle() {
+        let client = crate::rm_tree::CHILD_CLIENT;
+        let channel = 0xf1f0_0008;
+        for (command, params) in [(CTRL_GPFIFO_BIND, 4), (CTRL_GPFIFO_SCHEDULE, 8)] {
+            let mut frame = [0; CONTROL_HDR + 8];
+            let reply = &mut frame[..CONTROL_HDR + params];
+            control_header(reply, client, channel, command, params);
+            assert!(channel_control_ack(reply, client, channel, command, params).is_ok());
+            wr32(reply, 0, CLIENT);
+            assert!(channel_control_ack(reply, client, channel, command, params).is_err());
+        }
+    }
+
+    #[test]
     fn c7c0_requires_exact_parent_object_and_zero_parameter_reply() {
         let mut request = [0u8; ALLOC_HDR];
-        alloc_request(&mut request, CLIENT, 0xf1f0_0008, 0xc7c0_0008,
+        alloc_request(&mut request, crate::rm_tree::CHILD_CLIENT, 0xf1f0_0008, 0xc7c0_0008,
             crate::compute_probe::COMPUTE_CLASS, &[]);
         assert_eq!(rd32(&request, 12), Some(0xc7c0));
         assert!(compute_object_ack(&request, &request).is_ok());
+        let mut wrong_client = request;
+        wr32(&mut wrong_client, 0, CLIENT);
+        assert!(compute_object_ack(&request, &wrong_client).is_err());
         let mut wrong_parent = request;
         wr32(&mut wrong_parent, 4, DEVICE);
         assert!(compute_object_ack(&request, &wrong_parent).is_err());
@@ -1010,21 +1036,33 @@ pub enum FreeReply {
 /// Correlated RM acknowledgments only. Neither grants permission to publish
 /// a GPFIFO entry or retire a backing lease.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GrBindReceipt { channel: u32, engine: u32 }
+pub struct GrBindReceipt { client: u32, channel: u32, engine: u32 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GrScheduleReceipt { channel: u32, engine: u32 }
+pub struct GrScheduleReceipt { client: u32, channel: u32, engine: u32 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ComputeObjectReceipt { channel: u32, object: u32 }
+pub struct ComputeObjectReceipt { client: u32, channel: u32, object: u32 }
 
 impl GrBindReceipt {
+    pub fn client(self) -> u32 { self.client }
     pub fn channel(self) -> u32 { self.channel }
     pub fn engine(self) -> u32 { self.engine }
 }
 impl GrScheduleReceipt {
+    pub fn client(self) -> u32 { self.client }
     pub fn channel(self) -> u32 { self.channel }
     pub fn engine(self) -> u32 { self.engine }
+
+    pub(crate) fn matches_promoted(self, promoted: crate::gr_golden::PromotedGrChannel) -> bool {
+        self.engine == 1 && self.client == promoted.client() && self.channel == promoted.channel()
+    }
+
+    pub(crate) fn valid_object_handle(self, object: u32) -> bool {
+        ![0, self.client, DEVICE, SUBDEVICE, self.channel].contains(&object)
+            && (self.client != crate::rm_tree::CHILD_CLIENT || object != crate::r535_vas::VAS_HANDLE)
+    }
 }
 impl ComputeObjectReceipt {
+    pub fn client(self) -> u32 { self.client }
     pub fn channel(self) -> u32 { self.channel }
     pub fn object(self) -> u32 { self.object }
 }
