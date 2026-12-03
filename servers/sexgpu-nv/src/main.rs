@@ -743,7 +743,7 @@ pub extern "C" fn _start() -> ! {
                                                                                                 Ok(t) => t,
                                                                                                 Err(e) => { log!("[nvidia.fresh_epoch.copy] stopped reason={:?}", e); park() }
                                                                                             };
-                                                                                            let mut fresh_copy = sysmem_copy::Sweep::new(tail);
+                                                                                            let mut fresh_copy = sysmem_copy::Sweep::new_after_reset(tail);
                                                                                             match sysmem_copy::run_second_epoch(&mut fresh_copy,
                                                                                                 &mut fresh_session, &mut bar0, &fresh, chip, &fresh_info,
                                                                                                 id.vendor, id.product, bars, framebuffer_disjoint.ok()) {

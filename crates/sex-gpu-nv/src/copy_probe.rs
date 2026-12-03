@@ -12,11 +12,15 @@ use crate::{channel::{CopyChannel, HostChannelReservation}, channel_lifecycle::{
 const PAGE: u64 = PAGE_BYTES as u64;
 pub const FENCE_TOKEN: u32 = 1;
 pub const TERMINAL_FENCE_TOKEN: u32 = 2;
-/// Private payload pairs for the bounded two-pass interrupt diagnostic.
-pub const fn diagnostic_fence_tokens(pass: u16) -> Option<(u32, u32)> {
-    match pass {
-        0 => Some((1, 2)),
-        1 => Some((3, 4)),
+/// Distinct payload pairs for two passes in each of two firmware epochs.
+/// A stale first-epoch write cannot satisfy a second-epoch fence even if a
+/// future replacement accidentally reuses its DMA address.
+pub const fn diagnostic_fence_tokens(epoch: u16, pass: u16) -> Option<(u32, u32)> {
+    match (epoch, pass) {
+        (0, 0) => Some((1, 2)),
+        (0, 1) => Some((3, 4)),
+        (1, 0) => Some((5, 6)),
+        (1, 1) => Some((7, 8)),
         _ => None,
     }
 }
@@ -28,14 +32,18 @@ mod diagnostic_token_tests {
     use super::*;
 
     #[test]
-    fn two_pass_fence_tokens_are_distinct_and_bounded() {
-        let first = diagnostic_fence_tokens(0).unwrap();
-        let second = diagnostic_fence_tokens(1).unwrap();
+    fn firmware_epochs_use_distinct_fence_tokens() {
+        let first = diagnostic_fence_tokens(0, 0).unwrap();
+        let second = diagnostic_fence_tokens(0, 1).unwrap();
+        let third = diagnostic_fence_tokens(1, 0).unwrap();
+        let fourth = diagnostic_fence_tokens(1, 1).unwrap();
         assert_eq!(first, (FENCE_TOKEN, TERMINAL_FENCE_TOKEN));
         assert_eq!(second, (3, 4));
-        assert_ne!(first.0, second.0);
-        assert_ne!(first.1, second.1);
-        assert_eq!(diagnostic_fence_tokens(2), None);
+        assert_eq!(third, (5, 6));
+        assert_eq!(fourth, (7, 8));
+        assert_eq!(diagnostic_fence_tokens(0, 2), None);
+        assert_eq!(diagnostic_fence_tokens(1, 2), None);
+        assert_eq!(diagnostic_fence_tokens(2, 0), None);
     }
 }
 

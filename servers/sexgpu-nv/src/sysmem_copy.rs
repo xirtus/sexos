@@ -84,6 +84,7 @@ pub(super) enum BatchOutcome {
 
 pub(super) struct Sweep<'dma> {
     tail: Option<Dma<'dma>>,
+    fence_epoch: u16,
     // Keep the VAS and all per-channel backing reachable after STOP/FREE.
     // This is still not permission to free either before qualified teardown.
     retired: [Option<Retired<'dma>>; EPOCH_PASSES as usize],
@@ -102,7 +103,7 @@ impl<'dma> Sweep<'dma> {
     /// Construct once, before any channel allocations in the exclusive GPU epoch.
     pub(super) fn new(tail: Dma<'dma>) -> Self {
         Self {
-            tail: Some(tail), retired: core::array::from_fn(|_| None),
+            tail: Some(tail), fence_epoch: 0, retired: core::array::from_fn(|_| None),
             host: unsafe { HostCopyChannels::new() }, next: 0, baseline: None,
             #[cfg(feature = "diagnostic-vram-roundtrip")]
             vram: DisplayVram::default(),
@@ -111,6 +112,13 @@ impl<'dma> Sweep<'dma> {
             #[cfg(feature = "diagnostic-vram-roundtrip")]
             framebuffer_disjoint: None,
         }
+    }
+
+    #[cfg(feature = "diagnostic-copy-second-epoch")]
+    pub(super) fn new_after_reset(tail: Dma<'dma>) -> Self {
+        let mut sweep = Self::new(tail);
+        sweep.fence_epoch = 1;
+        sweep
     }
 
     pub(super) fn can_run_batch(&self) -> bool {
@@ -381,7 +389,7 @@ impl<'dma> Sweep<'dma> {
                 .ok_or(Error::Gsp("missing retained copy VRAM registration"))?
                 .reserve_page()?;
             let pass = run_pass(session, bar0, &mut clock, chip, &route, &mut self.host,
-                self.next, method_bytes, tail, payload_seed,
+                self.next, self.fence_epoch, method_bytes, tail, payload_seed,
                 #[cfg(feature = "diagnostic-vram-roundtrip")]
                 page,
                 #[cfg(feature = "diagnostic-ce2-irq-source")]
@@ -494,10 +502,11 @@ pub(super) fn run_second_epoch(
         &SECOND_EPOCH_SEEDS, Some(2))? {
         BatchOutcome::Complete => {
             let end_bus = sweep.tail.as_ref().ok_or(Error::Gsp("missing post-copy DMA suffix"))?.bus;
-            if sweep.next != 2 || sweep.retired[..2].iter().any(Option::is_none)
+            if sweep.next != 2 || sweep.fence_epoch != 1
+                || sweep.retired[..2].iter().any(Option::is_none)
                 || sweep.registration.is_none() || start_bus >= end_bus
             { return Err(Error::Gsp("second-epoch ownership receipt incomplete")); }
-            log!("[nvidia.fresh_epoch.copy.receipt] passes=2 seeds=[0x39,0xe2] bytes=[64,3968] verified_fences=[1,2,3,4] msi_deliveries=2 retired_channels=2 dma_start={:#x} dma_end={:#x} disjoint_suffix=1",
+            log!("[nvidia.fresh_epoch.copy.receipt] passes=2 seeds=[0x39,0xe2] bytes=[64,3968] verified_fences=[5,6,7,8] msi_deliveries=2 retired_channels=2 dma_start={:#x} dma_end={:#x} disjoint_suffix=1",
                 start_bus, end_bus);
             Ok(())
         }
@@ -507,7 +516,7 @@ pub(super) fn run_second_epoch(
 
 fn run_pass<'dma>(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, clock: &mut GuardClock,
-    chip: Chip, route: &CopyRoute, host: &mut HostCopyChannels, ordinal: u16, method_bytes: u32,
+    chip: Chip, route: &CopyRoute, host: &mut HostCopyChannels, ordinal: u16, fence_epoch: u16, method_bytes: u32,
     tail: Dma<'dma>, seed: u8,
     #[cfg(feature = "diagnostic-vram-roundtrip")] page: RegisteredCopyPage,
     #[cfg(feature = "diagnostic-ce2-irq-source")]
@@ -566,7 +575,7 @@ fn run_pass<'dma>(
     #[cfg(feature = "diagnostic-ce2-irq-msi-repeat")]
     {
         // Each pass owns a fresh zeroed fence page and a distinct payload pair.
-        let (copy, terminal) = copy_probe::diagnostic_fence_tokens(ordinal)
+        let (copy, terminal) = copy_probe::diagnostic_fence_tokens(fence_epoch, ordinal)
             .ok_or(Error::Gsp("CE2 MSI pass exceeds fence sequence"))?;
         prepared.set_fence_tokens(copy, terminal)?;
         log!("[nvidia.irq.ce2_repeat] phase=fence_tokens pass={} copy={:#x} terminal={:#x}",
@@ -809,7 +818,7 @@ fn run_pass<'dma>(
         }
     }
     let (copy_fence_token, terminal_fence_token) = if cfg!(feature = "diagnostic-ce2-irq-msi-repeat") {
-        copy_probe::diagnostic_fence_tokens(ordinal)
+        copy_probe::diagnostic_fence_tokens(fence_epoch, ordinal)
             .ok_or(Error::Gsp("CE2 MSI pass exceeds fence sequence"))?
     } else { (copy_probe::FENCE_TOKEN, copy_probe::TERMINAL_FENCE_TOKEN) };
     log!("{} fence gp_get=1 gp_put=1 value={:#x} bytes={} guards=verified",
