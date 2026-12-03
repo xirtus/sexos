@@ -126,8 +126,18 @@ pub(super) unsafe fn reserve(
     report: &Report, chip: Chip, info: &StaticInfo, framebuffer_disjoint: Option<bool>,
     owner: &mut DisplayVram,
 ) -> Result<CopyVramReservation, Error> {
-    if sex_pdx::crash_log::self_epoch() != Ok(1) {
-        return Err(Error::Gsp("boot VRAM reservation requires the initial driver epoch"));
+    let service_epoch = sex_pdx::crash_log::self_epoch()
+        .map_err(|_| Error::Gsp("missing VRAM allocator service epoch"))?;
+    #[cfg(feature = "diagnostic-copy-elf-swap")]
+    let gpu_epoch = sex_pdx::nvidia_gpu::current_epoch(sex_pdx::nvidia_gpu::SLOT)
+        .map_err(|_| Error::Gsp("missing reset-admitted GPU epoch"))?;
+    #[cfg(not(feature = "diagnostic-copy-elf-swap"))]
+    let gpu_epoch = 1;
+    // A replacement may establish a new host allocator only after the kernel
+    // admits its post-FLR GPU epoch. The service incarnation must match that
+    // admission, so a stale image cannot reclaim the previous VRAM range.
+    if service_epoch != gpu_epoch || gpu_epoch == 0 || gpu_epoch > 3 {
+        return Err(Error::Gsp("VRAM reservation requires the admitted driver epoch"));
     }
     let host_pool = qualify_boot_copy_pool(info, report)?;
     let display = session.display_static_info(bar0, clock, info)?;
@@ -150,7 +160,7 @@ pub(super) unsafe fn reserve(
     if extent.addr < host_pool.addr || extent.end() > host_pool.end() {
         return Err(Error::Gsp("copy reservation lies outside the boot VRAM host region"));
     }
-    log!("{} host_pool addr={:#x} bytes={:#x} bar_roots=reserved driver_epoch=1",
-        LABEL, host_pool.addr, host_pool.size);
+    log!("{} host_pool addr={:#x} bytes={:#x} bar_roots=reserved driver_epoch={}",
+        LABEL, host_pool.addr, host_pool.size, gpu_epoch);
     Ok(reservation)
 }
