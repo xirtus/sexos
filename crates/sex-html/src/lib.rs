@@ -11,6 +11,8 @@ extern crate alloc;
 
 pub mod a11y_tree;
 pub mod aria_roles;
+pub mod cascade_layers;
+pub mod container_queries;
 pub mod css;
 pub mod css_modern;
 pub mod dom;
@@ -31,6 +33,16 @@ pub use aria_roles::{
     resolve_role_in_dom, AriaLive, AriaProps, AriaRole, TriState,
 };
 
+pub use cascade_layers::{
+    parse_subgrid_template, CascadeEntry, LayerId, LayerTree, ParentGridAxis, ResolvedSubgridAxis,
+    Specificity, SubgridAxis, SubgridItemContribution, SubgridPlacement, SubgridTemplate,
+    SubgridTrackResolver,
+};
+pub use container_queries::{
+    parse_container_length, parse_container_names, CompareOp, ContainerCondition, ContainerContext,
+    ContainerQuery, ContainerQueryError, ContainerType, ContainerUnit, ContainmentRequirement,
+    Orientation, QueryValue, SizeDimension, SizeFeature, StyleQuery, WritingMode,
+};
 pub use css_modern::{
     eval_cubic_bezier, eval_keyframes, DomRect, IntersectionEntry, IntersectionObserver,
     KeyframeStop, KeyframeValue, Keyframes, ResizeBox, ResizeObserver, ResizeObserverEntry,
