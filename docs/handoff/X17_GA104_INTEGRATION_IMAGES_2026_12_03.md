@@ -27,8 +27,8 @@ survivor comparison. v166, v167 and v168 remain signed and retained.
 
 ## Build and local verification
 
-Run from the pinned worktree. The pinned Rust toolchain supplies the
-`x86_64-unknown-none` target.
+Run from a clean checkout of the pinned source commit. The pinned Rust
+toolchain supplies the `x86_64-unknown-none` target.
 
 ```sh
 RUSTFLAGS='-C link-arg=-Tkernel/linker.ld -C relocation-model=static' \

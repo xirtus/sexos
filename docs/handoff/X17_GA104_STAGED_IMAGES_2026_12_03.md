@@ -1,5 +1,9 @@
 # x17 GA104 staged diagnostic images — 2026-12-03
 
+v166, v167 and v168 are retained for provenance. The rebuilt signed v169,
+v170 and v171 images are the current candidates; see
+[integration images](X17_GA104_INTEGRATION_IMAGES_2026_12_03.md).
+
 These signed images are staged locally and have **not** run on the x17. QEMU
 proved the default firmware-framebuffer fallback, signature and ELF gates; it
 cannot validate the GA104 diagnostic paths. The x17 remains in Void for the
