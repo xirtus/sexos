@@ -27,7 +27,7 @@ pub enum Error {
 }
 
 /// GPU VAs that a future exclusive GR channel must map. The program, root,
-/// QMD, scratch, push buffer and fence cannot alias one another. CPU owners
+/// QMD, scratch, output, push buffer and fence cannot alias one another. CPU owners
 /// of these ranges are intentionally outside this pure encoder.
 #[derive(Clone, Debug)]
 pub struct Windows {
@@ -35,6 +35,7 @@ pub struct Windows {
     pub root: Range<u64>,
     pub qmd: Range<u64>,
     pub scratch: Range<u64>,
+    pub output: Range<u64>,
     pub push: Range<u64>,
     pub fence: Range<u64>,
 }
@@ -78,7 +79,7 @@ fn bounded(name: &'static str, range: &Range<u64>, align: u64, minimum: u64) -> 
 }
 
 fn disjoint(w: &Windows) -> bool {
-    let all = [&w.program, &w.root, &w.qmd, &w.scratch, &w.push, &w.fence];
+    let all = [&w.program, &w.root, &w.qmd, &w.scratch, &w.output, &w.push, &w.fence];
     for (i, a) in all.iter().enumerate() {
         if all.iter().skip(i + 1).any(|b| a.start < b.end && b.start < a.end) {
             return false;
@@ -97,6 +98,7 @@ pub fn draft(classes: &[u32], w: &Windows, g: Grid) -> Result<Draft, Error> {
     bounded("root", &w.root, 256, 16)?;
     bounded("qmd", &w.qmd, 256, qmd::QMD_BYTES as u64)?;
     bounded("scratch", &w.scratch, 4096, 4096)?;
+    bounded("output", &w.output, 4096, 4096)?;
     bounded("push", &w.push, 4, (PACKET_WORDS * 4) as u64)?;
     bounded("fence", &w.fence, 4, 4)?;
     if !disjoint(w) { return Err(Error::Overlap); }
