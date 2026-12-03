@@ -8,6 +8,7 @@ use sex_gpu_nv::{
         observe_headless_copy_pool, qualify_boot_copy_pool, DisplayVram, GrVramReservation,
         HostVramEpoch,
     },
+    fifo::GrRoute,
     gr_context,
     gr_golden::{GoldenContext, GoldenPlan},
     gr_vm::{self, R535LocalImage},
@@ -19,9 +20,13 @@ use sex_gpu_nv::{
 };
 #[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
 use sex_gpu_nv::{
-    channel::HostCopyChannels, gr_channel_context::ChannelContextOwner,
-    gr_child_dma::ChildDma, Dma, Mmio,
+    gr_channel_context::ChannelContextOwner, gr_child_dma::ChildDma, Dma, Mmio,
 };
+#[cfg(any(
+    feature = "diagnostic-gr-golden-fresh-c56f",
+    feature = "diagnostic-gr-golden-fresh-promotion",
+))]
+use sex_gpu_nv::channel::{HostChannelReservation, HostCopyChannels};
 use sex_pdx::{nvidia_gpu as n, serial_record as log};
 
 use super::{graphics_smoke, park, Bar0, Tsc};
@@ -54,7 +59,7 @@ pub(super) fn probe(
 ) -> ! {
     let mut owner = DisplayVram::default();
     let mut clock = Tsc;
-    let (tables, golden, image) = prepare(
+    let (tables, golden, image, _route) = prepare(
         session,
         bar0,
         &mut clock,
@@ -177,8 +182,13 @@ pub(super) fn probe(
     ))]
     {
         let mut golden = golden;
-        let channel = allocate_fresh(&mut golden, &tree, &vas, session, bar0, &mut clock)
-            .unwrap_or_else(|error| stopped("golden_c56f", error));
+        // SAFETY: standalone first-epoch preflight ran before any host channel
+        // ALLOC. The golden key and any child key share this one allocator.
+        let mut channels = unsafe { HostCopyChannels::new() };
+        let golden_reservation = channels.reserve_gr(bar0, chip, &_route, 0)
+            .unwrap_or_else(|error| stopped("golden_reservation", error));
+        let channel = allocate_fresh(&mut golden, &tree, &vas, session, bar0, &mut clock,
+            &golden_reservation).unwrap_or_else(|error| stopped("golden_c56f", error));
         #[cfg(feature = "diagnostic-gr-golden-fresh-promotion")]
         {
             promote_fresh(&mut golden, &tree, session, bar0, &mut clock, channel)
@@ -188,11 +198,14 @@ pub(super) fn probe(
         // RM's correlated allocation reply does not expose installed RAMIN/PDB.
         #[cfg(feature = "diagnostic-gr-golden-fresh-c56f")]
         log!("{} complete channel={:#x} c56f=allocated pdb=unverified context=unpromoted c797=unallocated backing=retained submission=none", LABEL, channel);
-        core::hint::black_box((&tables, &golden, &image, &tree, &vas));
+        core::hint::black_box((&tables, &golden, &image, &tree, &vas, &golden_reservation));
         #[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
-        probe_compute_child(session, bar0, chip, info, &mut golden, runtime_dma);
+        probe_compute_child(session, bar0, chip, info, &mut golden, runtime_dma, &mut channels);
         #[cfg(not(feature = "diagnostic-compute-gr-fresh-c56f"))]
-        park()
+        {
+            core::hint::black_box(&channels);
+            park()
+        }
     }
     #[cfg(not(any(
         feature = "diagnostic-gr-golden-fresh-c56f",
@@ -216,6 +229,7 @@ fn allocate_fresh(
     session: &mut Session<'_, '_>,
     bar0: &mut Bar0,
     clock: &mut Tsc,
+    reservation: &HostChannelReservation,
 ) -> Result<u32, Error> {
     // KGR and channel backing were zeroed before the R535 VAS handoff.
     unsafe { golden.accept_fresh_vas(tree, vas, GOLDEN_VA) }?;
@@ -225,7 +239,7 @@ fn allocate_fresh(
     let channel = 0xf1f0_0000;
     let mut allocation = None;
     let allocated = unsafe { golden.allocate_channel_fresh(tree, session, bar0,
-        clock, channel, &mut allocation) };
+        clock, channel, reservation, &mut allocation) };
     if let Some(record) = allocation {
         log!("{} phase=golden_channel_reply bytes={} expected={} status={:?} params={:?} changes={} captured={}",
             LABEL, record.reply_len, record.expected_len, record.reply_status,
@@ -290,6 +304,7 @@ fn probe_compute_child(
     info: &StaticInfo,
     golden: &mut GoldenContext<'_>,
     tail: Dma<'static>,
+    channels: &mut HostCopyChannels,
 ) -> ! {
     use super::{
         compute_child::{command_spans, log_allocation_reply, reserve_route, CHID, CONTEXT_VA},
@@ -305,8 +320,7 @@ fn probe_compute_child(
         stop(CHILD, "baseline", Error::Gsp("fresh GR child requires zero VT-d faults"));
     }
     let mut clock = GuardClock(baseline, CHILD);
-    let mut channels = unsafe { HostCopyChannels::new() };
-    let (route, reservation) = reserve_route(session, bar0, &mut clock, chip, info, &mut channels)
+    let (route, reservation) = reserve_route(session, bar0, &mut clock, chip, info, channels)
         .unwrap_or_else(|error| stop(CHILD, "route", error));
     let geometry = route.ga104_geometry(bar0, chip)
         .unwrap_or_else(|error| stop(CHILD, "geometry", error));
@@ -425,10 +439,11 @@ fn prepare<'a>(
         GrVramReservation,
         GoldenContext<'a>,
         R535LocalImage<'static>,
+        GrRoute,
     ),
     Error,
 > {
-    graphics_smoke::preflight(session, bar0, report, chip, info, vendor, product, bars)?;
+    let route = graphics_smoke::preflight(session, bar0, report, chip, info, vendor, product, bars)?;
     let host = qualify_boot_copy_pool(info, report)?;
     let display = session.display_static_info(bar0, clock, info)?;
     let heads = session.ga104_head_modes(bar0, clock, chip, info, &display)?;
@@ -510,7 +525,7 @@ fn prepare<'a>(
     let scratch = unsafe { &mut (*core::ptr::addr_of_mut!(STAGING)).0 };
     let image = gr_vm::stage_r535_local_image(scratch, local.addr..local.end(), &mapping.spans)?;
     stage_pages(bar0, &image)?;
-    Ok((tables, golden, image))
+    Ok((tables, golden, image, route))
 }
 
 fn stage_pages(bar0: &mut Bar0, image: &R535LocalImage<'_>) -> Result<(), Error> {

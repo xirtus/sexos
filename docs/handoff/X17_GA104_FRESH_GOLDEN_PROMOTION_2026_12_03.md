@@ -78,8 +78,12 @@ allocation bodies.
 The default-off `diagnostic-compute-gr-fresh-c56f` feature uses the same
 fresh golden setup and continues only after successful promotion, temporary
 C797 initialization and FREE, and clean fault checks in the same boot.
-It confirms that R535 advertises C56F and C7C0, reserves GR0 CHID 32, and
-checks that its CHRAM slot is empty. It then stages a separate ordinary
+The service checks for pending GSP faults and event saturation before
+C797 ALLOC and before FREE. One epoch-wide allocator reserves the fixed
+golden GR0 CHID 0 before golden ALLOC and holds its USERD key alongside
+the child's distinct key. The child path confirms that R535 advertises
+C56F and C7C0, reserves GR0 CHID 32, and checks that its CHRAM slot is
+empty. It then stages a separate ordinary
 VMM under child RM client `0xc1d00003`. The child borrows the golden
 global extents and has separate MAIN/PATCH, command and channel DMA, and
 local-VRAM directories. It uses the ordinary FIFO method buffer size
@@ -99,8 +103,8 @@ submission=none` defines the stop point. There are no child BIND,
 SCHEDULE, PROMOTE_CTX, or C7C0 ALLOC RPCs and no GPFIFO publication.
 Every error parks with the GPU epoch and its backing retained.
 
-Require a successful physical fresh golden promotion receipt before using
-this build for child validation. A correlated ordinary allocation and a
+Require a successful physical v181 fresh golden promotion receipt before
+using this build for child validation. A correlated ordinary allocation and a
 raw CHRAM value leave the installed RAMIN/PDB and actual channel execution
 unproven. The host constructibility check uses the modeled x17 KGR sizes
 with both coherent command leaves and privileged local context leaves

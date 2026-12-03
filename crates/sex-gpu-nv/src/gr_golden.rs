@@ -7,7 +7,7 @@
 //! buffers into each channel's *own* VAS. This owner retains its host VRAM
 //! allocator borrow and every reservation through uncertain RPC outcomes.
 
-use crate::{display_vram::{GrVramReservation, HostVramEpoch},
+use crate::{channel::HostChannelReservation, display_vram::{GrVramReservation, HostVramEpoch},
     external_vas::ExternalVas, gr_vm::{self, MappedExtent},
     gr_context::{self, ContextRequirements, PromoteEntry, PromotionKind},
     layout::Range, pte::{Access, Aperture}, pramin,
@@ -413,13 +413,18 @@ impl<'a> GoldenContext<'a> {
     ///
     /// # Safety
     /// The fresh tree, VAS, context pages, channel backing and verified table
-    /// image remain retained through any ambiguous reply or GPU reset.
+    /// image remain retained through any ambiguous reply or GPU reset. The
+    /// reservation comes from this GPU epoch's sole USERD-key allocator.
     pub unsafe fn allocate_channel_fresh(&mut self, tree: &RmTree,
         session: &mut Session<'_, '_>, mmio: &mut impl Mmio, clock: &mut impl Clock,
-        channel: u32, telemetry: &mut Option<GrAllocTelemetry>) -> Result<(), Error> {
+        channel: u32, reservation: &HostChannelReservation,
+        telemetry: &mut Option<GrAllocTelemetry>) -> Result<(), Error> {
         let identity = self.fresh_vas
             .ok_or(Error::Gsp("golden GR fresh VAS not admitted"))?;
+        // The fixed golden request encodes USERD page/index zero and GR0.
         if self.state != State::Attached || channel != 0xf1f0_0000
+            || reservation.id != 0 || reservation.engine != 1
+            || reservation.gr_route.is_none_or(|route| route.index != 0)
             || tree.identity() != Some((identity.client, identity.device, identity.subdevice)) {
             return Err(Error::Gsp("invalid fresh golden GR channel identity"));
         }

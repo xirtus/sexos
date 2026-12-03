@@ -658,6 +658,9 @@ impl<'m, 'a> Session<'m, 'a> {
             || [client, DEVICE, SUBDEVICE, channel].contains(&object) {
             return Err(Error::Gsp("invalid golden GR class object identity"));
         }
+        if self.poll_events(m, c, 16)? == 16 || self.first_fault().is_some() {
+            return Err(Error::Gsp("GSP fault or saturated events before golden class allocation"));
+        }
         let mut req = [0u8; ALLOC_HDR];
         alloc_request(&mut req, client, channel, object, CLASS, &[]);
         let reply = self.call(m, c, FN_GSP_RM_ALLOC, &req)?;
@@ -670,6 +673,9 @@ impl<'m, 'a> Session<'m, 'a> {
             Some(0) => {},
             Some(status) => return Err(Error::Rm { what: CLASS, status }),
             None => return Err(Error::Gsp("missing golden GR class allocation status")),
+        }
+        if self.poll_events(m, c, 16)? == 16 || self.first_fault().is_some() {
+            return Err(Error::Gsp("GSP fault or saturated events after golden class allocation"));
         }
         let free = self.free_receipt(m, c, client, object)?;
         if !matches!(free, FreeReply::Object { client: reply_client, object: reply }

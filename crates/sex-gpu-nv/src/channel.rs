@@ -218,6 +218,11 @@ mod tests {
         let mut host = unsafe { HostCopyChannels::new() };
         let gr = GrRoute { index: 0, descriptor: 0x70, runlist: 0, runlist_base: 0x904000 };
         let ce = CopyRoute { index: 2, descriptor: 0x72, runlist: 0, runlist_base: 0x904000 };
+        let golden = host.reserve_gr(&mut mmio, chip, &gr, 0).unwrap();
+        let child = host.reserve_gr(&mut mmio, chip, &gr, 32).unwrap();
+        assert_eq!((golden.id, child.id), (0, 32));
+        assert!(host.reserve(&mut mmio, chip, &ce, 1).is_err());
+        assert!(host.reserve(&mut mmio, chip, &ce, 33).is_err());
         let reserved = host.reserve_gr(&mut mmio, chip, &gr, 16).unwrap();
         assert_eq!(reserved.engine, 1);
         drop(reserved);

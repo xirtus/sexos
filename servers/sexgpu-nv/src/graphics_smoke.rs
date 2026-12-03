@@ -14,7 +14,7 @@ use super::{Bar0, Tsc};
 pub(super) fn preflight(
     session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report,
     chip: Chip, info: &StaticInfo, vendor: u16, product: u16, bars: n::Bars,
-) -> Result<(), Error> {
+) -> Result<GrRoute, Error> {
     let lease = device::at_slot(n::SLOT)
         .ok_or(Error::Gsp("missing NVIDIA BOOT PCI lease for GR preflight"))?;
     if vendor != 0x10de || !chip::GA104_LAPTOP_IDS.contains(&product)
@@ -87,7 +87,7 @@ pub(super) fn preflight(
     if events == 16 || session.first_fault().is_some() {
         return Err(Error::Gsp("GR preflight found a GSP fault or saturated event drain"));
     }
-    Ok(())
+    Ok(route)
 }
 
 pub(super) fn clean_vtd() -> Result<(), Error> {

@@ -695,7 +695,7 @@ pub extern "C" fn _start() -> ! {
     {
         if let Some((mut session, info)) = session {
             match graphics_smoke::preflight(&mut session, &mut bar0, &report, chip, &info, id.vendor, id.product, bars) {
-                Ok(()) => log!("[nvidia.gr.preflight] complete mode=read_only submission=none"),
+                Ok(_) => log!("[nvidia.gr.preflight] complete mode=read_only submission=none"),
                 Err(error) => log!("[nvidia.gr.preflight] stopped reason={:?} submission=none", error),
             }
         } else {
