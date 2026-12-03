@@ -47,7 +47,9 @@ mod decorations_glue;
 mod silkbar_menus_glue;
 mod wifi_popover_glue;
 mod spotlight_glue;
+mod notifications;
 mod notify_center_glue;
+mod switcher;
 mod meta_hub_glue;
 mod bg_apps_glue;
 mod tray_items;
@@ -70,6 +72,7 @@ mod weather_glue;
 mod layout_plugin;
 mod layout_plugin_glue;
 mod theme_glue;
+mod spaces_mgr;
 mod space_slide_glue;
 mod proofs_desktop;
 #[allow(unused_imports)]
