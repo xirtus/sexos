@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Check consecutive x17 v179, v182, v181 and v183–v186 serial receipts."""
+"""Check consecutive x17 v179, v182, v181 and v183–v187 serial receipts."""
 
 import argparse
 import hashlib
@@ -17,6 +17,7 @@ IMAGES = {
     184: "b0db77aa1b9e7a7559cd4eb2cc9b1e343b5785bd5f1206bb7891cea354d9b320",
     185: "f832c469a227662d94fede7a564bf00b796f948cecef439a2cda655712ec8f27",
     186: "b67204fd6a8380b0dedf8bd2471ac11279fc268947f7bcdfd1cd9e872bc54bcf",
+    187: "12bde252fcb9953c4d3a68e0d7784d5952339b0d6c76b9d6f410e5b1283f75ca",
 }
 SOURCES = {
     179: "0c67dae6fe74f00bdbb6387c77a378ff917e4d29",
@@ -26,22 +27,24 @@ SOURCES = {
     184: "99b6c7c42dc1f4a96a9443ca060dcb07a2febe29",
     185: "1784cfd557a517a8eed18a43e36a11267711ff80",
     186: "a0fd2938ded675cba76c0ebb4fba4221b111e110",
+    187: "b855bea462fac61e6cc16da2e5dbd95bfe289587",
 }
 CLIENT, DEVICE, SUBDEVICE = 0xC1D00002, 0xDE1D0000, 0x5D1D0000
 VAS, CHANNEL, OBJECT = 0x90F10000, 0xF1F00000, 0xF1F00001
 CHILD_CLIENT, CHILD_CHID = 0xC1D00003, 32
 CHILD_CHANNEL = CHANNEL | CHILD_CHID
+C7C0_OBJECT = 0xBEFF00C0
 COMMAND, PROMOTE = 0x90F10106, 0x2080012B
 FRESH = "[nvidia.gr.fresh_vas] "
 CHILD = "[nvidia.compute.fresh_c56f] "
 BIND = "[nvidia.compute.fresh_bind] "
 SCHEDULE = "[nvidia.compute.fresh_schedule] "
 CHILD_PROMOTE = "[nvidia.compute.fresh_promote] "
+C7C0 = "[nvidia.compute.fresh_c7c0] "
 OTHER_CHILD = (
     "[nvidia.compute.child] ", "[nvidia.compute.admission] ", "[nvidia.graphics.child] ",
-    "[nvidia.compute.fresh_c7c0] ",
 )
-RECEIPT_PREFIXES = (FRESH, CHILD, BIND, SCHEDULE, CHILD_PROMOTE)
+RECEIPT_PREFIXES = (FRESH, CHILD, BIND, SCHEDULE, CHILD_PROMOTE, C7C0)
 PREFLIGHT = "[nvidia.gr.preflight] "
 VT_D = PREFLIGHT + "phase=vtd "
 BOOT_VT_D = "[nvidia.gsp.vtd_sample] "
@@ -78,9 +81,9 @@ TERMINALS = {
     182: "complete channel=0xf1f00000 c56f=allocated pdb=unverified context=unpromoted c797=unallocated backing=retained submission=none",
     181: "complete context=promoted c797=initialized backing=retained submission=none",
 }
-CHANNEL_SCHEDULE = dict.fromkeys((182, 183, 184, 185, 186), "schedule_rpc=none") | {181: "scheduled=0"}
-GOLDEN_PROMOTION = (181, 183, 184, 185, 186)
-CHILD_VERSIONS = (183, 184, 185, 186)
+CHILD_VERSIONS = (183, 184, 185, 186, 187)
+CHANNEL_SCHEDULE = dict.fromkeys((182, *CHILD_VERSIONS), "schedule_rpc=none") | {181: "scheduled=0"}
+GOLDEN_PROMOTION = (181, *CHILD_VERSIONS)
 PROMOTION_ENTRIES = ((0, 1), (4, 0), (2, 1), (3, 0), (5, 0), (6, 0), (9, 1), (10, 1), (11, 1))
 KGR_SOURCES = (0x00, 0x0D, 0x10, 0x11, 0x13, 0x14, 0x17, 0x18, 0x18)
 PAGE_BYTES = 4096
@@ -137,6 +140,8 @@ class Receipt:
                                  if line.startswith(SCHEDULE)]
         self.promotion_records = [(i, line[len(CHILD_PROMOTE):]) for i, line in enumerate(lines, 1)
                                   if line.startswith(CHILD_PROMOTE)]
+        self.c7c0_records = [(i, line[len(C7C0):]) for i, line in enumerate(lines, 1)
+                             if line.startswith(C7C0)]
         route_prefix = PREFLIGHT + "phase=route "
         self.routes = [(i, line[len(route_prefix):]) for i, line in enumerate(lines, 1)
                        if line.startswith(route_prefix)]
@@ -566,12 +571,22 @@ class Receipt:
                         records=self.schedule_records,
                     )
                 else:
-                    final, before_promotion = self.child_promotion(runlist, chram)
+                    before_promotion = self.child_promotion(chram)
+                    if version == 186:
+                        final = self.take(
+                            "complete ", rf"{owner} channel={CHILD_CHANNEL:#x} entries=8 runlist={runlist} "
+                            rf"chid={CHILD_CHID} chram_after={chram} child_promotion=acknowledged "
+                            r"c7c0=unallocated quiet_ms=250 backing=retained submission=none",
+                            records=self.promotion_records,
+                        )
+                    else:
+                        final, before_c7c0 = self.c7c0(runlist, chram)
         require(len(self.child_records) == 5 + changes + (version == 183)
-                and len(self.bind_records) == {183: 0, 184: 3, 185: 2, 186: 2}[version]
-                and len(self.schedule_records) == {183: 0, 184: 0, 185: 3, 186: 2}[version]
-                and len(self.promotion_records) == (3 if version == 186 else 0),
-                "inconsistent_receipt", "unexpected child allocation, BIND, SCHEDULE, or promotion records")
+                and len(self.bind_records) == {183: 0, 184: 3, 185: 2, 186: 2, 187: 2}[version]
+                and len(self.schedule_records) == {183: 0, 184: 0, 185: 3, 186: 2, 187: 2}[version]
+                and len(self.promotion_records) == {183: 0, 184: 0, 185: 0, 186: 3, 187: 2}[version]
+                and len(self.c7c0_records) == (3 if version == 187 else 0),
+                "inconsistent_receipt", "unexpected child lifecycle records")
         require(int(qualified[1], 16) != 0xffffffff and int(final[1], 16) != 0xffffffff,
                 "inconsistent_receipt", "child CHRAM observation is unreadable")
         evidence = {"client": f"{CHILD_CLIENT:#x}", "parent": f"{DEVICE:#x}", "vas": f"{VAS:#x}",
@@ -581,13 +596,16 @@ class Receipt:
                 "allocation_quiet_ms": 250, "bind_quiet_ms": 250 if version != 183 else None,
                 "quiet_evidence": "driver_reported", "installed_pdb": "unverified",
                 "scheduling": "unverified", "execution": "unverified"}
-        if version in (185, 186):
+        if version >= 185:
             evidence.update(schedule_rpc="acknowledged", schedule_quiet_ms=250,
                             pre_schedule_chram=f"0x{before_schedule}")
-        if version == 186:
+        if version >= 186:
             evidence.update(subdevice=f"{SUBDEVICE:#x}", promotion_rpc="acknowledged",
                             promotion_quiet_ms=250, promotion_entries=8,
                             pre_promotion_chram=f"0x{before_promotion}")
+        if version == 187:
+            evidence.update(c7c0_rpc="allocated", c7c0_object=f"{C7C0_OBJECT:#x}", c7c0_quiet_ms=250,
+                            pre_c7c0_chram=f"0x{before_c7c0}", submission="none")
         return evidence
 
     def schedule(self, owner, runlist, chram):
@@ -599,7 +617,7 @@ class Receipt:
         require(int(before[1], 16) != 0xffffffff, "inconsistent_receipt", "pre-SCHEDULE CHRAM observation is unreadable")
         return before[1]
 
-    def child_promotion(self, runlist, chram):
+    def child_promotion(self, chram):
         owner = f"client={CHILD_CLIENT:#x} subdevice={SUBDEVICE:#x}"
         before = self.take("phase=promotion_attempt ",
                            rf"{owner} vas={VAS:#x} channel={CHILD_CHANNEL:#x} chram_before={chram}",
@@ -607,13 +625,23 @@ class Receipt:
         self.take("phase=promotion_reply ",
                   f"{owner} channel={CHILD_CHANNEL:#x} command={PROMOTE:#x} status=0 params=560 entries=8 echo=exact correlated=1",
                   records=self.promotion_records)
-        terminal = self.take(
-            "complete ", rf"client={CHILD_CLIENT:#x} vas={VAS:#x} channel={CHILD_CHANNEL:#x} entries=8 "
-            rf"runlist={runlist} chid={CHILD_CHID} chram_after={chram} child_promotion=acknowledged "
-            r"c7c0=unallocated quiet_ms=250 backing=retained submission=none",
-            records=self.promotion_records,
-        )
         require(int(before[1], 16) != 0xffffffff, "inconsistent_receipt", "pre-promotion CHRAM observation is unreadable")
+        return before[1]
+
+    def c7c0(self, runlist, chram):
+        client = f"client={CHILD_CLIENT:#x}"
+        object_handle = f"channel={CHILD_CHANNEL:#x} object={C7C0_OBJECT:#x}"
+        owner = f"{client} vas={VAS:#x} {object_handle}"
+        before = self.take("phase=c7c0_attempt ", rf"{owner} chram_before={chram}", records=self.c7c0_records)
+        self.take("phase=c7c0_reply ",
+                  f"{client} {object_handle} class=0xc7c0 status=0 params=0 body=32 echo=exact correlated=1",
+                  records=self.c7c0_records)
+        terminal = self.take(
+            "complete ", rf"{owner} runlist={runlist} chid={CHILD_CHID} chram_after={chram} "
+            r"c7c0=allocated quiet_ms=250 backing=retained submission=none",
+            records=self.c7c0_records,
+        )
+        require(int(before[1], 16) != 0xffffffff, "inconsistent_receipt", "pre-C7C0 CHRAM observation is unreadable")
         return terminal, before[1]
 
     def verify(self, version):
@@ -641,7 +669,7 @@ class Receipt:
             evidence["child"] = self.child(version)
         else:
             require(not self.child_records and not self.bind_records and not self.schedule_records
-                    and not self.promotion_records,
+                    and not self.promotion_records and not self.c7c0_records,
                     "inconsistent_receipt", "child records before the child diagnostic stage")
         return dict(evidence, terminal_line=self.cursor, scheduling="unverified", installed_pdb="unverified")
 
@@ -688,13 +716,15 @@ def main():
     golden_chain = len(results) >= 3 and all(item["status"] == "pass" for item in results[:3])
     child_chain = len(results) >= 5 and all(item["status"] == "pass" for item in results[:5])
     schedule_chain = len(results) >= 6 and all(item["status"] == "pass" for item in results[:6])
-    promotion_chain = passed and len(results) == len(IMAGES)
+    promotion_chain = len(results) >= 7 and all(item["status"] == "pass" for item in results[:7])
+    c7c0_chain = passed and len(results) == len(IMAGES)
     extended = args.v183 is not None or args.v184 is not None
     report = {"status": "pass" if passed else "stop",
-              "complete_chain": (promotion_chain if args.v186 is not None else
+              "complete_chain": (c7c0_chain if args.v187 is not None else promotion_chain if args.v186 is not None else
                                  schedule_chain if args.v185 is not None else child_chain if extended else golden_chain),
               "complete_golden_chain": golden_chain, "complete_child_chain": child_chain,
               "complete_schedule_chain": schedule_chain, "complete_promotion_chain": promotion_chain,
+              "complete_c7c0_chain": c7c0_chain,
               "stages": results}
     if not results:
         report["reason"] = "no_receipts"

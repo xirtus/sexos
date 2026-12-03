@@ -83,7 +83,7 @@ def serial(version, status=0, pd1_word=0, main_size=0x41000):
             vtd,
             f"phase=golden_channel client=0xc1d00002 handle=0xf1f00000 allocated=1 {schedule} submission=none",
         ]
-    if version in (181, 183, 184, 185, 186):
+    if version in (181, 183, 184, 185, 186, 187):
         packet = bytearray(560)
         struct.pack_into("<5I", packet, 0, 1, 0, 0, client, 0xf1f00000)
         struct.pack_into("<I", packet, 40, 9)
@@ -124,8 +124,8 @@ def serial(version, status=0, pd1_word=0, main_size=0x41000):
             vtd,
             "phase=c797_initialized client=0xc1d00002 free=Object { client: 3251634178, object: 4059037697 } submission=none",
         ]
-    lines.append(receipt.TERMINALS[181 if version in (183, 184, 185, 186) else version])
-    if version in (183, 184, 185, 186):
+    lines.append(receipt.TERMINALS[181 if version in (183, 184, 185, 186, 187) else version])
+    if version in (183, 184, 185, 186, 187):
         lines.insert(3, ARCHIVED_ROUTE)
         lines += child_lines(version)
     return f"{DRIVER_EPOCH}\n{BOOT_SAMPLE}\n" + "".join(
@@ -177,10 +177,22 @@ def child_lines(version):
                     "channel=0xf1f00020 chram_before=0x00000002",
                     "phase=promotion_reply client=0xc1d00003 subdevice=0x5d1d0000 channel=0xf1f00020 "
                     "command=0x2080012b status=0 params=560 entries=8 echo=exact correlated=1",
-                    "complete client=0xc1d00003 vas=0x90f10000 channel=0xf1f00020 entries=8 runlist=0 chid=32 "
-                    "chram_after=0x00000002 child_promotion=acknowledged c7c0=unallocated quiet_ms=250 "
-                    "backing=retained submission=none",
                 ))
+                if version == 186:
+                    lines.append(receipt.CHILD_PROMOTE + "complete client=0xc1d00003 vas=0x90f10000 "
+                                 "channel=0xf1f00020 entries=8 runlist=0 chid=32 chram_after=0x00000002 "
+                                 "child_promotion=acknowledged c7c0=unallocated quiet_ms=250 "
+                                 "backing=retained submission=none")
+                else:
+                    lines.extend(receipt.C7C0 + line for line in (
+                        "phase=c7c0_attempt client=0xc1d00003 vas=0x90f10000 channel=0xf1f00020 "
+                        "object=0xbeff00c0 chram_before=0x00000002",
+                        "phase=c7c0_reply client=0xc1d00003 channel=0xf1f00020 object=0xbeff00c0 "
+                        "class=0xc7c0 status=0 params=0 body=32 echo=exact correlated=1",
+                        "complete client=0xc1d00003 vas=0x90f10000 channel=0xf1f00020 object=0xbeff00c0 "
+                        "runlist=0 chid=32 chram_after=0x00000002 c7c0=allocated quiet_ms=250 "
+                        "backing=retained submission=none",
+                    ))
     return lines
 
 
@@ -438,7 +450,7 @@ class ReceiptTests(unittest.TestCase):
     def test_child_requires_post_kgr_vtd_sample_before_zero(self):
         sample = receipt.VT_D + "domain=7 drained=0 zero=0 overflow=Some(0)\n"
         zero = receipt.FRESH + "phase=golden_zero verified=1 pre_vas=1\n"
-        for version in (183, 184, 185, 186):
+        for version in (183, 184, 185, 186, 187):
             with self.subTest(version=version):
                 log = serial(version)
                 self.assertIn(sample + zero, log)
@@ -508,6 +520,50 @@ class ReceiptTests(unittest.TestCase):
                   + "vtd_changed did=7->7 drained=0->1 zero=0->1 pfo=Some(0)->Some(0)\n", 186)
         self.stop("inconsistent_receipt", log + terminal + "\n", 186)
 
+    def test_c7c0_requires_ordered_owner_reply_and_retained_no_submission(self):
+        log = serial(187)
+        result = receipt.Receipt(log).verify(187)["child"]
+        self.assertEqual(result["c7c0_rpc"], "allocated")
+        self.assertEqual(result["c7c0_object"], "0xbeff00c0")
+        self.assertEqual(result["c7c0_quiet_ms"], 250)
+        self.assertEqual(result["submission"], "none")
+        for field in ("installed_pdb", "scheduling", "execution"):
+            self.assertEqual(result[field], "unverified")
+
+        attempt, reply, terminal = [line for line in log.splitlines() if line.startswith(receipt.C7C0)]
+        self.stop("inconsistent_receipt", log.replace(f"{attempt}\n{reply}", f"{reply}\n{attempt}"), 187)
+        early = log.replace(attempt + "\n", "").replace(receipt.CHILD_PROMOTE + "phase=promotion_reply ",
+                                                         attempt + "\n" + receipt.CHILD_PROMOTE + "phase=promotion_reply ")
+        self.stop("inconsistent_receipt", early, 187)
+        for line, expected, changed in (
+            (attempt, "vas=0x90f10000", "vas=0x90f10001"),
+            (reply, "client=0xc1d00003", "client=0xc1d00002"),
+            (reply, "channel=0xf1f00020", "channel=0xf1f00000"),
+            (reply, "object=0xbeff00c0", "object=0xbeff00c1"),
+            (reply, "class=0xc7c0", "class=0xc797"),
+            (reply, "params=0 body=32", "params=4 body=36"),
+            (reply, "echo=exact", "echo=changed"),
+            (terminal, "runlist=0", "runlist=1"),
+            (terminal, "quiet_ms=250", "quiet_ms=249"),
+            (terminal, "backing=retained", "backing=released"),
+            (terminal, "submission=none", "submission=gpfifo"),
+        ):
+            with self.subTest(changed=changed):
+                self.stop("incomplete_log", log.replace(line, line.replace(expected, changed)), 187)
+        self.stop("rm_status_31", log.replace(reply, reply.replace("status=0", "status=31")), 187)
+        self.stop("inconsistent_receipt", log.replace(attempt, attempt.replace("chram_before=0x00000002", "chram_before=0xffffffff")), 187)
+
+    def test_c7c0_terminal_does_not_hide_conflicting_or_truncated_records(self):
+        log = serial(187)
+        for tail in (receipt.C7C0 + "phase=control_published put=1",
+                     "[nvidia.compute.child] phase=control_fenced get=1 put=1",
+                     receipt.CHILD_PROMOTE + "complete c7c0=unallocated submission=none"):
+            self.stop("inconsistent_receipt", log + tail + "\n", 187)
+        self.stop("incomplete_log", log + receipt.C7C0.rstrip(), 187)
+        self.stop("incomplete_log", log + "[nvidia.gsp.failed]", 187)
+        self.stop("incomplete_log", log + "[nvidia.compute.child]\tphase=control_published", 187)
+        self.stop("vtd_fault", log + receipt.C7C0 + "vtd_changed did=7->7 drained=0->1 zero=0->1 pfo=Some(0)->Some(0)\n", 187)
+
     def test_child_route_geometry_and_preflight_order(self):
         log = serial(184)
         for old, bad in (
@@ -567,6 +623,8 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(cli(179, 182, 181, 183, 184)[1]["complete_chain"], True)
             self.assertEqual(cli(179, 182, 181, 183, 184, 185)[1]["complete_schedule_chain"], True)
             self.assertEqual(cli(179, 182, 181, 183, 184, 185, 186)[1]["complete_promotion_chain"], True)
+            self.assertEqual(cli(179, 182, 181, 183, 184, 185, 186, 187)[1]["complete_c7c0_chain"], True)
+            self.assertEqual(cli(179, 182, 181, 183, 184, 185, 187)[1]["stages"][-1]["reason"], "prerequisite_missing_or_stopped")
             self.assertEqual(cli(179, 182, 181, 183, 184, 186)[1]["stages"][-1]["reason"], "prerequisite_missing_or_stopped")
             self.assertEqual(cli(179, 182, 181, 183, 185)[1]["stages"][-1]["reason"], "prerequisite_missing_or_stopped")
             self.assertEqual(cli(179, 182, 181)[1]["complete_chain"], True)
