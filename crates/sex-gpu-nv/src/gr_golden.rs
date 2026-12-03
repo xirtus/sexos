@@ -308,7 +308,9 @@ impl<'a> GoldenContext<'a> {
     pub unsafe fn promote(&mut self, session: &mut Session<'_, '_>,
         mmio: &mut impl Mmio, clock: &mut impl Clock, client: u32,
         subdevice: u32, channel: u32, mapped_va: [Option<u64>; N],
+        request_trace: &mut Option<[u8; gr_context::PROMOTE_BYTES]>,
     ) -> Result<GrPromotionReceipt, Error> {
+        *request_trace = None;
         if self.state != State::ChannelAllocated || self.channel != Some(channel)
             || client != rm::CLIENT || subdevice != rm::SUBDEVICE
             || self.mapping.as_ref().is_none_or(|plan| plan.mapped_va != mapped_va) {
@@ -335,6 +337,9 @@ impl<'a> GoldenContext<'a> {
         }
         self.plan.requirements.validate_promotion(PromotionKind::Golden, &entries)?;
         let params = gr_context::encode_promotion(client, channel, &entries)?;
+        // Preserve the exact 560-byte request through a rejected RM control.
+        // This is a host-side copy only; no additional GPU operation occurs.
+        *request_trace = Some(params);
         self.state = State::PromotionUncertain;
         let receipt = unsafe { session.promote_gr_context(mmio, clock,
             client, subdevice, &params) }?;

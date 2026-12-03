@@ -102,8 +102,19 @@ fn run_once<'a>(
     // subdevice owned by this golden VAS/channel's client, as in Nouveau.
     log!("{} phase=promotion_target client={:#x} subdevice={:#x} channel={:#x}",
         LABEL, rm::CLIENT, rm::SUBDEVICE, 0xf1f0_0000u32);
-    let receipt = unsafe { golden.promote(session, bar0, &mut clock,
-        rm::CLIENT, rm::SUBDEVICE, 0xf1f0_0000, mapped) }?;
+    let mut promotion_request = None;
+    let promoted = unsafe { golden.promote(session, bar0, &mut clock,
+        rm::CLIENT, rm::SUBDEVICE, 0xf1f0_0000, mapped,
+        &mut promotion_request) };
+    if let Some(request) = promotion_request {
+        log!("{} phase=promotion_request bytes={} rows={} control={:#x}", LABEL,
+            request.len(), request.len() / 16, gr_context::PROMOTE_CTX);
+        for (index, row) in request.chunks_exact(16).enumerate() {
+            log!("{} phase=promotion_request_row offset={:#04x} data={:02x?}",
+                LABEL, index * 16, row);
+        }
+    }
+    let receipt = promoted?;
     log!("{} phase=promotion client={:#x} channel={:#x} entries={}",
         LABEL, receipt.client(), receipt.channel(), receipt.entries());
     let free = unsafe { golden.initialize_object(session, bar0, &mut clock,
