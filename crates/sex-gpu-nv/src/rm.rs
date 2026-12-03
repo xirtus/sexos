@@ -126,6 +126,26 @@ fn gr_alloc_backing_reply_matches(request: &[u8], reply: &[u8]) -> bool {
     })
 }
 
+/// R535 ALLOC may return only a header or the complete in/out parameters.
+/// Neither form can admit an unrelated VAS object under a successful status.
+fn acknowledge_va_space_alloc(request: &[u8; ALLOC_HDR + 48], reply: &[u8])
+    -> Result<(), Error> {
+    if reply.len() < ALLOC_HDR || reply[..16] != request[..16] {
+        return Err(Error::Gsp("uncorrelated VA space allocation reply"));
+    }
+    match rd32(reply, 16) {
+        Some(0) => {},
+        Some(status) => return Err(Error::Rm { what: FERMI_VASPACE_A, status }),
+        None => return Err(Error::Gsp("missing VA space allocation status")),
+    }
+    let bytes = rd32(reply, 20).ok_or(Error::Gsp("missing VA space parameter size"))?;
+    if !(reply.len() == ALLOC_HDR && (bytes == 0 || bytes == 48)
+        || reply.len() == request.len() && bytes == 48) {
+        return Err(Error::Gsp("invalid VA space allocation reply length"));
+    }
+    Ok(())
+}
+
 /// First fault notice consumed while this session waited for replies. Its
 /// absence gives no ordering guarantee against a pending or future GPU event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -751,7 +771,10 @@ impl<'m, 'a> Session<'m, 'a> {
         }
         // NV_VASPACE_ALLOCATION_PARAMETERS (535.113.01 nvos.h), 48 bytes.
         // GPU_NEW index, no flags, default size and page size, no fixed VA range.
-        self.alloc(m, c, client, device, object, FERMI_VASPACE_A, &[0; 48])
+        let mut request = [0u8; ALLOC_HDR + 48];
+        alloc_request(&mut request, client, device, object, FERMI_VASPACE_A, &[0; 48]);
+        let reply = self.call(m, c, FN_GSP_RM_ALLOC, &request)?;
+        acknowledge_va_space_alloc(&request, reply)
     }
 
     /// The display engine as GSP-RM sees it (heads, windows), from its internal subdevice.
@@ -892,6 +915,31 @@ mod gr_alloc_telemetry_tests {
         assert_eq!(record.changed_words, 20);
         assert_eq!(record.captured_changes, 12);
         assert_eq!(record.changed[11].unwrap().offset, 44);
+    }
+}
+
+#[cfg(test)]
+mod vas_alloc_reply_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_correlated_r535_vas_allocation_forms() {
+        let mut request = [0u8; ALLOC_HDR + 48];
+        alloc_request(&mut request, 0xc1d0_0002, DEVICE, 0x90f1_0000,
+            FERMI_VASPACE_A, &[0; 48]);
+        let mut reply = request;
+        assert!(acknowledge_va_space_alloc(&request, &reply).is_ok());
+        assert!(acknowledge_va_space_alloc(&request, &reply[..ALLOC_HDR]).is_ok());
+        wr32(&mut reply, 8, 0x90f1_0001);
+        assert!(acknowledge_va_space_alloc(&request, &reply).is_err());
+        reply = request;
+        wr32(&mut reply, 16, 31);
+        assert!(matches!(acknowledge_va_space_alloc(&request, &reply),
+            Err(Error::Rm { status: 31, .. })));
+        reply = request;
+        wr32(&mut reply, 20, 47);
+        assert!(acknowledge_va_space_alloc(&request, &reply).is_err());
+        assert!(acknowledge_va_space_alloc(&request, &request[..ALLOC_HDR - 1]).is_err());
     }
 }
 
