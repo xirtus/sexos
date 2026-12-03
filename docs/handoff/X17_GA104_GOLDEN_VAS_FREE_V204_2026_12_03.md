@@ -18,4 +18,16 @@ is `f96cfa1cb80254d88033acc518a8cd4e01cfa6bbd825bfadd9781e87551fc9d8`.
 Only `servers/sexgpu-nv` differs from accepted v203; 26 other boot files are
 unchanged. Signed v204 image SHA-256 is
 `18c1f624258520a20de01e2eb51a4e9b7084b4e89ab59e415176768f60b813ca`.
-`sexos-release verify` accepted version 204. Physical result is pending.
+`sexos-release verify` accepted version 204. On the x17, slot B accepted
+version 204 and the one-time NVIDIA boot completed. The golden VAS `RM_FREE`
+reply identified client `0xc1d00002` and VAS `0x90f10000`; CHRAM remained
+`0x00000000` after the quiet window. The golden channel, child channel/VAS/root
+had already been freed in the prescribed order. The golden RM client, global
+GR buffers, GSP, and shared DMA pool remain retained. The NVIDIA preflight
+reported zero drained VT-d faults and no page-zero reads. This proves this
+specific clean retirement step, not a graphics draw or GPU reset.
+
+The raw x17 Tether log is archived privately in `xirtus/sexosdotfiles` commit
+`2181e30`, `sexos/evidence/x17-ga104/2026-12-03-fresh-ladder/v204-serial.log.gz`.
+Its uncompressed SHA-256 is
+`1401eb9b22c7f567732137d740fbebbfd4dcc8a5759f2e87a2ce12a9ea887a6d`.
