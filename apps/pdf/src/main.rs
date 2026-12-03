@@ -29,7 +29,11 @@ mod marks;
 mod thumb;
 // The pure parts, and those that need only hayro, build and are tested on the host too.
 #[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
+mod render;
+#[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod search;
+#[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
+mod select;
 #[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
 mod zoom;
 #[cfg_attr(not(target_os = "hermit"), allow(dead_code))]
