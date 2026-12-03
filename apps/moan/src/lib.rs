@@ -3,12 +3,14 @@
 #![no_std]
 extern crate alloc;
 pub mod ariel_ui;
+pub mod arpeggiator;
 pub mod audio_graph;
 pub mod automation_fx;
 pub mod conv_reverb;
 pub mod europarack_ui;
 pub mod lv2_catalog;
 pub mod meter_history;
+pub mod midi_humanize;
 pub mod midi_learn;
 pub mod midi_ops;
 pub mod muse_ui;
