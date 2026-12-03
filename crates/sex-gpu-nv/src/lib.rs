@@ -58,6 +58,7 @@ pub mod external_vas;
 pub mod falcon;
 pub mod fifo;
 pub mod fw;
+pub mod graphics_probe;
 pub mod head_state;
 pub mod hdmi;
 pub mod hdmi_diagnostic;

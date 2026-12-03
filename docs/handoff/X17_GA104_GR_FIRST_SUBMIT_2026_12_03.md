@@ -1,0 +1,18 @@
+# GA104 first offscreen graphics submission
+
+This branch adds `graphics_probe::GraphicsFencePacket`, a host-tested, `no_std` R535 AMPERE_B (`0xc797`) packet builder. It emits a class bind on subchannel 0, one 3D no-op, and a one-word semaphore release. It validates the R535 device class list and disjoint mapped push/fence VA ranges, and returns the exact 8-byte GPFIFO entry. It does not allocate a channel, submit to hardware, draw a triangle, or implement Vulkan.
+
+The x17 [v7r3 Linux/NVK capture](data/x17_r535_ventoy_v7/HARDWARE_RESULT_A8966226_2026_12_03.md) proves the CPU-side GPFIFO encoding on this machine: the same push VA has 36-byte control and 116-byte copy entries, encoded as byte length shifted by 8 in dword 1. The copy producer dump has two `NVC1B5_LAUNCH_DMA` decodes, while R535 allocates the Ampere copy object `0xc7b5`; the decoder name is not its allocated class. The capture has no 3D draw stream or proof that physical GR ran. Runlist and CHID values are allocation-dependent, so the Linux values 0/24 are not SexOS requirements.
+
+## First SexOS hardware gate
+
+1. Query the existing R535 device class list on the device and require `0xc797`. Allocate a GR channel/object in a fresh GPU epoch, recording its actual runlist, CHID, RM object handle, doorbell token, and method buffer size. The packet assumes the object handle is `0xc797`, matching the current CE2 class-as-handle convention; change the builder if the verified GR allocation uses another handle.
+2. Map separate push and coherent fence pages into that channel's VAS. Seed a nonzero sentinel in the fence; use a distinct, nonzero completion token. Keep both pages, the channel backing and the RM handles pinned until a matching fence or verified channel stop/free.
+3. Publish the 40-byte packet and GPFIFO entry with the CE2 ordering (packet → ring entry → USERD GP_PUT → doorbell). Capture GP_GET/GP_PUT, CHRAM, the raw entry, the fence before/after, GSP fault notices, and VT-d counters. A successful fence proves the 3D subchannel consumed the methods and completed its report semaphore; it does not prove rasterization. GP_GET alone proves only fetch.
+4. On timeout, do not retire mappings from the elapsed deadline alone. Stop/free the channel and confirm quiescence or retain the whole generation in quarantine. Do not advance to a draw on a dirty epoch.
+
+## Offscreen draw oracle, with no monitor
+
+The next Void R535 capture should compare **no draw** and **one deterministic tiny triangle** on a 32×32 RGBA target using the same queue family, fixed shaders and clear color. Submit/fence both, copy the image to host readback, compare all bytes and record hashes. Keep separate bounded windows for setup, no-draw and draw; require zero trace drops. Use the v7r3 `NVK_DEBUG` push dump and armed GPFIFO readback, then add a direct producer-to-EXEC descriptor VA/length join so the ring entry is linked to the actual 3D push. Capture `0xc797` class/object allocation, GR engine/runlist binding, `DRAW_VERTEX_ARRAY` methods, shader and target state, semaphore/fence, and any GSP/IRQ/fault events. `vkCmdClearColorImage` alone is not a sufficient GR oracle because it may run on a copy or compute path. Powered HDMI scanout is a separate test.
+
+Primary R535 method source: [NVIDIA `clc797.h`](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/535.113.01/src/common/sdk/nvidia/inc/class/clc797.h). Mesa's [NVK hardware docs](https://docs.mesa3d.org/drivers/nvk/hardware_docs.html) explain the push header forms, subchannel 0 for 3D, and fence/barrier behavior. The x17 v7r3 record remains the authority for its Linux command transport; SexOS must prove its own GR execution and data integrity.
