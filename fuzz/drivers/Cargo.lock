@@ -367,6 +367,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sex-bobbin"
+version = "0.1.0"
+
+[[package]]
 name = "sex-config"
 version = "0.1.0"
 
@@ -382,6 +386,7 @@ name = "sex-gpu-nv"
 version = "0.1.0"
 dependencies = [
  "sex-kms",
+ "sex-satin",
 ]
 
 [[package]]
@@ -438,6 +443,13 @@ name = "sex-pdx-model"
 version = "0.1.0"
 dependencies = [
  "sex-pdx",
+]
+
+[[package]]
+name = "sex-satin"
+version = "0.1.0"
+dependencies = [
+ "sex-bobbin",
 ]
 
 [[package]]
