@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use sex_app::{files, net, Event, Window};
 use sex_voice::{encode, decode, JobState, Message, Operation, Submit, MAX_FRAME};
 use sha2::{Digest, Sha256};
+use voice::ptt_router::{PttController, PttKeyEvent, PttState, VadConfig, VoiceIntentRouter};
 
 const DEFAULT_ENDPOINT: &[u8] = b"http://10.0.2.2:8875";
 const MAX_PROMPT: usize = 1024;
@@ -165,6 +166,8 @@ pub extern "C" fn _start() -> ! {
         .and_then(|n| sex_voice::bearer_token(&held[..n])).map(|t| t.to_vec());
     let prompt = unsafe { &mut *core::ptr::addr_of_mut!(PROMPT) };
     let (mut len, mut job_id, mut next_job) = (0usize, None, sex_pdx::get_ticks().max(1));
+    let mut ptt = PttController::new(VadConfig::default());
+    let router = VoiceIntentRouter::new();
     let mut state = String::from("Type a prompt, then generate.");
     display(&mut window, &endpoint, voice_id, &prompt[..len], &state);
     sex_pdx::serial_record!("[voice.ready] target={} task={} voice={} token={}", window.target, window.task, voice_id, token.is_some() as u8);
@@ -172,6 +175,18 @@ pub extern "C" fn _start() -> ! {
         if let Some(event) = window.next_within(500) {
             match event {
                 Event::Close => { sex_pdx::serial_record!("[voice.closed]"); window.close() }
+                Event::Key(key) if key.code == voice::ptt_router::SCANCODE_ESC && ptt.state() != PttState::Idle => {
+                    let _ = ptt.on_key(PttKeyEvent::CancelEsc);
+                    state = String::from("Push-to-Talk cancelled.");
+                }
+                Event::Key(key) if key.control && key.code == 0x13 && job_id.is_none() && len > 0 => {
+                    let text = core::str::from_utf8(&prompt[..len]).unwrap_or("");
+                    let id = next_job; next_job = next_job.wrapping_add(1).max(1);
+                    if let Some(cmd) = router.route(id, text) {
+                        sex_pdx::serial_record!("[voice.route] id={} target={} conf={}", cmd.utterance_id, cmd.target.label(), cmd.confidence_bps);
+                        state = format!("Routed to {}.", cmd.target.label());
+                    }
+                }
                 Event::Key(key) if key.control && key.code == 0x22 && job_id.is_none() && len > 0 => {
                     let text = core::str::from_utf8(&prompt[..len]).unwrap_or("");
                     let id = next_job; next_job = next_job.wrapping_add(1).max(1);
