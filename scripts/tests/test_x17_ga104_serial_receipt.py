@@ -611,6 +611,13 @@ class ReceiptTests(unittest.TestCase):
                 self.stop(reason, raw + tail, version)
         self.stop("rm_status_31", log.replace(reply, reply.replace("status=0", "status=31")), 188)
 
+    def test_userd_rejects_conflicting_token_diagnostic_through_eof(self):
+        log = serial(188)
+        tag = "[nvidia.compute.fresh_token]"
+        self.stop("inconsistent_receipt", log + tag + " phase=before client=0xc1d00003", 188)
+        self.stop("incomplete_log", log + tag, 188)
+        self.stop("incomplete_log", log + tag + "\tphase=before client=0xc1d00003", 188)
+
     def test_child_stops_at_terminal_pd53_token_and_conflicting_copy(self):
         copy_tag = "[nvidia.copy.same_channel]"
         copy_payload = ("phase=verified pass=1 chid=8 packet=1 gp_get=1 gp_put=1 "
