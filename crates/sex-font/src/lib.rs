@@ -31,6 +31,8 @@ pub mod raster;
 pub mod shaper_fast;
 #[forbid(unsafe_code)]
 pub mod shared_pool;
+#[forbid(unsafe_code)]
+pub mod webfont_woff2;
 
 pub use bidi_layout::{
     classify_char, mirror_bracket, resolve_base_level, resolve_bidi_runs, visual_reorder_text,
@@ -56,6 +58,13 @@ pub use shared_pool::{
     family_hash, fnv1a_64, pack_pool, required_pool_size, FontEntry, FontEntryIter, FontSpec,
     PoolError, PoolHeader, SharedFontPool, FAMILY_GEIST_MONO, FAMILY_GEIST_SANS,
     FAMILY_JETBRAINS_MONO,
+};
+pub use webfont_woff2::{
+    decode_255_uint16, decode_uint_base128, FontDisplay, FontDisplayAction, FontFaceParseError,
+    FontFaceRule, FontFormatHint, FontLoadState, FontSrc, FontStyle, FontWeightRange,
+    RegistryConfig, RegistryStats, SfntFlavor, UnicodeRange, WebFontError, WebFontId, WebFontMatch,
+    WebFontRegistry, WoffContainer, WoffError, WoffFormat, WoffTableEntry, MAX_SFNT_BYTES,
+    MAX_WOFF_TABLES, WOFF1_MAGIC, WOFF2_MAGIC,
 };
 pub use ttf_parser::GlyphId;
 use raster::{div_round, Raster, FX};
