@@ -143,11 +143,14 @@ python3 verify_graphics_capture.py /path/to/blue-control /path/to/red-draw
 The verifier computes the three-stream join from the binary inputs and
 the phase runner manifests. It requires the C797 class on graphics
 subchannel zero, the blue clear in both phases, and one three-vertex
-triangle macro in the draw phase. It matches the macro records to the
-actual instruction RAM upload words before the calls. The draw must
-reference the captured GA104 vertex and fragment headers and programs.
-Both phases must show the selected optimal-tiled 4×4 RGBA8 target,
-a render idle wait, and a same-channel blocklinear-to-pitch copy
+triangle macro in the draw phase. It matches each macro blob to the full
+instruction RAM packet emitted after the producer captured that blob.
+The replay also checks for later writes to those RAM words. The draw
+must reference the captured GA104 vertex and fragment headers and
+programs, with disjoint GEM byte ranges and no later captured overlap.
+Both phases must cover the complete 512-byte Fermi8 GOB of the pinned
+optimal-tiled 4×4 RGBA8 target, a render idle wait, and a same-channel
+blocklinear-to-pitch copy
 candidate targeting a separately mapped GEM object. A conflicting
 explicit copy subchannel bind is rejected. NVK's copy class may already
 be bound by Nouveau and absent from these pushes. The verifier
@@ -163,6 +166,8 @@ This comparison does not emulate MME or disassemble shader instructions.
 It observes producer-time GEM bindings and a copy-family method stream.
 The workload does not export its host readback VA or GEM handle, so the
 copy destination and the readback files remain independent observations.
+The paired verifier rejects reuse of either raw kernel snapshot across the
+fresh arms. Establish capture provenance separately.
 It does not identify the physical copy engine, prove raw VRAM padding
 stability, or independently attest GPU execution, fence signaling, or
 the integrity of the capture's origin. The fixtures are synthetic.

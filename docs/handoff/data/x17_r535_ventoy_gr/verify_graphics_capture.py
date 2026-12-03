@@ -11,7 +11,7 @@ import struct
 
 from decode_commands import decode_push
 from nvk_producer import decode as producer
-from verify_compute_capture import bounded_read, capture_bytes, read_phase
+from verify_compute_capture import bounded_read, capture_bytes, read_phase, verify_backing
 
 
 C797, C7B5 = 0xc797, 0xc7b5
@@ -23,6 +23,8 @@ DIRECT_DRAW_METHODS = {*range(0x268, 0x278, 4), 0xd74, 0xd78, 0x1214, 0x1218,
 WIDTH = HEIGHT = 4
 PIXEL_BYTES, PAGE_BYTES = 64, 4096
 RGBA8 = 0xd5
+GOB_WIDTH_BYTES, GOB_HEIGHT = 64, 8
+TARGET_BYTES = GOB_WIDTH_BYTES * GOB_HEIGHT
 WORKLOAD = Path(__file__).resolve().parent / "nvk_producer" / "workloads"
 
 
@@ -61,18 +63,18 @@ def verify_target(regs, targets, mappings):
                           target["height"], target["layers"]) != (0, RGBA8, WIDTH, HEIGHT, 1):
         raise ValueError("C797 color target does not match the captured 4x4 RGBA8 attachment")
     flags, pitch = target["layout_flags"], target["pitch"]
-    if flags & ~4 or pitch < 16 or pitch % 4:
+    # Mesa NIL clamps this one-mip 4x4 RGBA8 2D image to one Fermi8 GOB.
+    # The level extent is padded to 64 bytes by 8 rows before sizing.
+    if flags & ~4 or pitch != GOB_WIDTH_BYTES or va % TARGET_BYTES:
         raise ValueError("expected the optimal-tiled NVK target without a linear shadow")
-    mem = regs.get(0x0814)
-    if mem is None or mem & ~0x0ff0:
-        raise ValueError("C797 color target is not blocklinear 2D")
     check_settings(regs, {0x0808: pitch // 4, 0x080c: HEIGHT, 0x0810: RGBA8,
-                          0x0818: 1, 0x0820: 0, 0x19e0: bool(flags & 4),
+                          0x0814: 0, 0x0818: 1, 0x081c: TARGET_BYTES // 4,
+                          0x0820: 0, 0x19e0: bool(flags & 4),
                           0x0ff4: WIDTH << 16, 0x0ff8: HEIGHT << 16},
                    "C797 target methods differ from the producer attachment")
-    if mappings.resolve(va, 1) != target["gem"]:
+    if mappings.resolve(va, TARGET_BYTES) != target["gem"]:
         raise ValueError("captured C797 target GEM binding changed")
-    return target
+    return dict(target, minimum_tiled_backing_bytes=TARGET_BYTES)
 
 
 def address(regs, high_method, high_mask):
@@ -82,7 +84,7 @@ def address(regs, high_method, high_mask):
     return (high << 32) | low
 
 
-def verify_shaders(regs, resources, mappings):
+def verify_shaders(regs, resources, mappings, records):
     output = {}
     for label, kind, stage in (("vertex", 1, 0), ("fragment", 5, 4)):
         base = 0x2000 + kind * 64
@@ -102,20 +104,27 @@ def verify_shaders(regs, resources, mappings):
                 or header[0]["gem"]["offset"] + 128 != program[0]["gem"]["offset"]):
             raise ValueError(f"C797 {label} header and program GEM ranges are not adjacent")
         output[label] = {"header": capture_bytes(*header), "program": capture_bytes(*program)}
+    selected = (capture for shader in output.values() for capture in shader.values())
+    verify_backing(records, selected, "C797 shader")
     return output
 
 
-def uploaded_macro(macro, uploads, ram, metadata):
+def uploaded_macro(macro, uploads, packets, ram, metadata):
     start, location = uploads.get(macro, (None, None))
     recorded = metadata.get((macro, start))
-    if recorded is None:
+    packet = packets.get(start)
+    if recorded is None or packet is None:
         raise ValueError("C797 macro invocation lacks its recorded upload")
     row, data = recorded
+    instruction_ref, instruction_words = packet
     words = struct.unpack(f"<{len(data) // 4}I", data)
+    if row["seq"] >= instruction_ref["producer_push"] or words != instruction_words:
+        raise ValueError("C797 MME upload packet length, words or producer order differ")
     if start + len(words) > 8192 or any(ram.get(start + i) != word for i, word in enumerate(words)):
         raise ValueError("C797 uploaded MME words differ from producer macro bytes")
-    return {"id": macro, "instruction_ram_dword": start, "upload_ref": location,
-            "record": row["seq"], "sha256": sha256(data).hexdigest()}
+    return {"id": macro, "instruction_ram_dword": start, "start_table_ref": location,
+            "instruction_ref": instruction_ref, "record": row["seq"],
+            "sha256": sha256(data).hexdigest()}
 
 
 def verify_commands(records, joins, draw):
@@ -127,6 +136,7 @@ def verify_commands(records, joins, draw):
     registers = defaultdict(dict)
     starts = defaultdict(dict)
     instructions = defaultdict(dict)
+    instruction_packets = defaultdict(dict)
     start_slot, instruction_cursor = {}, {}
     clears, draws, copies = [], [], []
     wait = {}
@@ -161,11 +171,14 @@ def verify_commands(records, joins, draw):
                             "ring_record": batch["ring_records"][row["index"]]}
                 key = channel, subc
                 regs = registers[key]
-                if method == 0 and len(args) == 1:
+                if method == 0 and subc in (SUBC_3D, SUBC_COPY):
+                    if packet["mode"] != "INC" or len(args) != 1:
+                        raise ValueError("graphics or copy SET_OBJECT lacks the single INC form")
                     if key in classes and classes[key] != args[0]:
                         regs.clear()
                         starts[key].clear()
                         instructions[key].clear()
+                        instruction_packets[key].clear()
                         start_slot.pop(key, None)
                         instruction_cursor.pop(key, None)
                     classes[key] = args[0]
@@ -173,6 +186,8 @@ def verify_commands(records, joins, draw):
                         and classes.get(key) != C797):
                     raise ValueError("graphics oracle macro lacks the C797 class binding")
                 if subc == SUBC_3D and classes.get(key) == C797:
+                    if method == 0x0114 and packet["mode"] == "ONE_INC" and len(args) > 1:
+                        instruction_packets[key][args[0]] = location, tuple(args[1:])
                     if 0x3800 <= method < 0x4000 and (method - 0x3800) % 8 == 0:
                         macro = (method - 0x3800) // 8
                         if macro in OTHER_DRAW_MACROS:
@@ -183,7 +198,7 @@ def verify_commands(records, joins, draw):
                                 raise ValueError("C797 clear or draw macro arguments differ")
                             target = verify_target(regs, targets, maps)
                             operation = dict(location, target=target, target_memory=regs[0x0814], mme=uploaded_macro(
-                                macro, starts[key], instructions[key], macros))
+                                macro, starts[key], instruction_packets[key], instructions[key], macros))
                             if macro == CLEAR:
                                 if clears:
                                     raise ValueError("repeated C797 clear invocation")
@@ -197,7 +212,7 @@ def verify_commands(records, joins, draw):
                                     raise ValueError("C797 draw lacks the single preceding clear on its target")
                                 check_settings(regs, {0x340c: 4, 0x341c: 0},
                                                "C797 draw is not an ordinary triangle")
-                                operation["shaders"] = verify_shaders(regs, resources, maps)
+                                operation["shaders"] = verify_shaders(regs, resources, maps, records)
                                 draws.append(operation)
                             wait.pop(channel, None)
                     elif method == 0x0110 and args == [0] and (draws or clears):
@@ -224,6 +239,10 @@ def verify_commands(records, joins, draw):
                                 raise ValueError("C797 MME push exceeds instruction RAM bound")
                             instructions[key][position] = arg
                             instruction_cursor[key] = position + 1
+                    if subc == SUBC_COPY and at == 0x0300 and (
+                        method != at or packet["mode"] != "IMMEDIATE" or len(args) != 1
+                    ):
+                        raise ValueError("copy launch lacks the single immediate NVK form")
                     regs[at] = arg
                 if subc == SUBC_COPY and method == 0x0300 and clears:
                     target = clears[0]["target"]
@@ -241,7 +260,7 @@ def verify_commands(records, joins, draw):
                                               0x072c: target["pitch"], 0x0730: HEIGHT, 0x0734: 1,
                                               0x0738: 0, 0x0744: 0, 0x0748: 0},
                                        "graphics copy rectangle or pitch differs from the readback")
-                        if maps.resolve(source, 1) != target["gem"]:
+                        if maps.resolve(source, TARGET_BYTES) != target["gem"]:
                             raise ValueError("graphics copy source binding changed")
                         dest = address(regs, 0x0408, 0x1ffff)
                         output = maps.resolve(dest, PAGE_BYTES)
@@ -262,8 +281,9 @@ def verify_pair(control, draw):
         records, joins, hashes = read_phase(phase)
         result[name] = dict(verify_commands(records, joins, name == "draw"),
                             input_sha256=hashes, workload_output_sha256=phase_output(phase, name == "draw"))
-    if result["control"]["input_sha256"] == result["draw"]["input_sha256"]:
-        raise ValueError("graphics control and draw phases share the same raw streams")
+    for stream in ("producer", "exec", "ring"):
+        if result["control"]["input_sha256"][stream] == result["draw"]["input_sha256"][stream]:
+            raise ValueError(f"graphics control and draw phases reuse the same {stream} snapshot")
     return result
 
 
