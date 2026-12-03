@@ -368,4 +368,10 @@ path = "fuzz_targets/fuzz_yt_mse.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "fuzz_web_pipeline"
+path = "fuzz_targets/fuzz_web_pipeline.rs"
+test = false
+doc = false
+
 
