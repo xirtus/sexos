@@ -6,7 +6,7 @@
 
 use sex_gpu_nv::{boot::{self, Report}, chip::{self, Chip},
     fifo::GrRoute, graphics_probe::AMPERE_B, rm::{self, Session, StaticInfo}, Error, Mmio};
-use sex_pdx::{device, nvidia_gpu as n, serial_record as log};
+use sex_pdx::{device, dma_lend, nvidia_gpu as n, serial_record as log};
 
 use super::{Bar0, Tsc};
 
@@ -34,6 +34,15 @@ pub(super) fn preflight(
         entries.contains(&0xc56f) as u8, entries.contains(&AMPERE_B) as u8, entries.len());
     if !entries.contains(&0xc56f) || !entries.contains(&AMPERE_B) {
         return Err(Error::Gsp("R535 did not report both C56F and C797"));
+    }
+    let faults = dma_lend::drained_vtd_fault_counts()
+        .map_err(|_| Error::Gsp("GR preflight VT-d counters unavailable"))?;
+    log!("[nvidia.gr.preflight] phase=vtd domain={} drained={} zero={} overflow={:?}",
+        faults.domain, faults.drained, faults.page_zero_reads, faults.unit_overflows);
+    if faults.domain == 0 || faults.drained != 0 || faults.page_zero_reads != 0
+        || faults.unit_overflows != Some(0)
+    {
+        return Err(Error::Gsp("GR preflight requires clean VT-d domain"));
     }
     let mut selected: Option<GrRoute> = None;
     let mut base = 0;

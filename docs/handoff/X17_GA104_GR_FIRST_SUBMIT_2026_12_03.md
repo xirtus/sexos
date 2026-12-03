@@ -8,7 +8,7 @@ The x17 [v7r3 Linux/NVK capture](data/x17_r535_ventoy_v7/HARDWARE_RESULT_A896622
 
 ## First SexOS hardware gate
 
-1. Query the existing R535 device class list on the device and require `0xc797`. Allocate a GR channel/object in a fresh GPU epoch, recording its actual runlist, CHID, RM object handle, doorbell token, and method buffer size. The packet assumes the object handle is `0xc797`, matching the current CE2 class-as-handle convention; change the builder if the verified GR allocation uses another handle.
+1. Query the existing R535 device class list on the device and require `0xc797`. Allocate a GR channel/object in a fresh GPU epoch, recording its actual runlist, CHID, RM object handle, doorbell token, and method buffer size. The pushbuffer's `SET_OBJECT` uses the class ID `0xc797`; the RM allocation handle is separate, as in the existing CE2 path.
 2. Map separate push and coherent fence pages into that channel's VAS. Seed a nonzero sentinel in the fence; use a distinct, nonzero completion token. Keep both pages, the channel backing and the RM handles pinned until a matching fence or verified channel stop/free.
 3. Publish the 40-byte packet and GPFIFO entry with the CE2 ordering (packet → ring entry → USERD GP_PUT → doorbell). Capture GP_GET/GP_PUT, CHRAM, the raw entry, the fence before/after, GSP fault notices, and VT-d counters. A successful fence proves the 3D subchannel consumed the methods and completed its report semaphore; it does not prove rasterization. GP_GET alone proves only fetch.
 4. On timeout, do not retire mappings from the elapsed deadline alone. Stop/free the channel and confirm quiescence or retain the whole generation in quarantine. Do not advance to a draw on a dirty epoch.
