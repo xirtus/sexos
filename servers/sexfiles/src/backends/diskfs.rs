@@ -435,14 +435,10 @@ impl DiskFs {
         Ok((first_byte, reply))
     }
 
-    /// [sexfiles.diskfs.typed.call] [sexfiles.diskfs.typed.reply]
-    /// Typed block write: send BLOCK_WRITE command to sexdrive.
+    /// Raw typed block write without page-cache invalidation (used by `fs_service`'s
+    /// write-coalescer after it has already updated `PageCache` coherently).
     #[allow(dead_code)]
-    pub fn diskfs_block_write(offset: u64, size: u64, buffer_cap: u64) -> u64 {
-        // Coherently invalidate any page-cache blocks overlapping this write before
-        // submitting to sexdrive (covers fs_service, history, volumes, and bridge writes).
-        // No-op if the lazy page cache has not been allocated yet.
-        crate::fs_service::ahead::invalidate_byte_range(offset, size);
+    pub fn diskfs_block_write_raw(offset: u64, size: u64, buffer_cap: u64) -> u64 {
         if hot_log() { serial_println!(
             "[sexfiles.diskfs.typed.call] cmd=BLOCK_WRITE offset={:#x} size={} buf_cap={:#x}",
             offset, size, buffer_cap
@@ -453,6 +449,17 @@ impl DiskFs {
             reply
         ); }
         reply
+    }
+
+    /// [sexfiles.diskfs.typed.call] [sexfiles.diskfs.typed.reply]
+    /// Typed block write: send BLOCK_WRITE command to sexdrive.
+    #[allow(dead_code)]
+    pub fn diskfs_block_write(offset: u64, size: u64, buffer_cap: u64) -> u64 {
+        // Coherently invalidate any page-cache blocks overlapping this write before
+        // submitting to sexdrive (covers fs_service, history, volumes, and bridge writes).
+        // No-op if the lazy page cache has not been allocated yet.
+        crate::fs_service::ahead::invalidate_byte_range(offset, size);
+        Self::diskfs_block_write_raw(offset, size, buffer_cap)
     }
 
     /// Power off or restart: flush, then tell the drive it is about to lose power so it

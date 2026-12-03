@@ -424,6 +424,71 @@ impl<H:Hardware> Driver<H>{
         let errors=(word>>40)as u8;
         Some(Received{length:(word&0xffff)as usize,end:status&2!=0,whole:status&2!=0&&errors==0,status,errors})
     }
+    /// Drain up to `max_frames` completed RX descriptors in a single pass,
+    /// reusing one stack scratch buffer (no per-packet 1,514-byte zero-fill)
+    /// and updating the Intel RDT tail register once per batch.
+    pub fn drain_rx_batch<F>(&mut self, now: u64, max_frames: usize, mut on_frame: F) -> usize
+    where
+        F: FnMut(u64, u32, &[u8]) -> bool,
+    {
+        if self.phase != Phase::Running || max_frames == 0 {
+            return 0;
+        }
+        if now < self.last {
+            self.fail(Failure::Clock);
+            return 0;
+        }
+        self.last = now;
+        let mut scratch = [0u8; MAX_FRAME];
+        let mut drained = 0usize;
+        let mut last_returned: Option<u32> = None;
+        while drained < max_frames && self.phase == Phase::Running {
+            let index = self.rx;
+            let Some(Received { length, end, whole, .. }) = self.rx_status(index) else {
+                break;
+            };
+            let accept = !self.discard && whole && (14..=MAX_FRAME).contains(&length);
+            if accept {
+                self.hardware.load_bytes(RX_DATA + index * BUFFER, &mut scratch[..length]);
+                let Some(next_seq) = self.received.checked_add(1) else {
+                    self.fail(Failure::Sequence);
+                    break;
+                };
+                if !on_frame(next_seq, index, &scratch[..length]) {
+                    break;
+                }
+                self.received = next_seq;
+                drained += 1;
+            } else {
+                self.dropped = self.dropped.saturating_add(1);
+            }
+            self.discard = !end;
+            self.rx_return_deferred(index);
+            last_returned = Some(index);
+            self.rx = (index + 1) % RX_COUNT;
+        }
+        if let Some(last) = last_returned {
+            if !self.realtek() {
+                self.hardware.publish();
+                let tail = self.rdt();
+                self.hardware.write(tail, last);
+            }
+        }
+        drained
+    }
+    /// Give a consumed descriptor back to the chip without writing RDT yet (Intel).
+    fn rx_return_deferred(&mut self, index: u32) {
+        let address = self.layout.unwrap().rx(index);
+        if self.realtek() {
+            self.hardware.store64(index * 16 + 8, address);
+            self.hardware.publish();
+            self.hardware.store64(index * 16, rtl::rx_ready(index, RX_COUNT, BUFFER));
+            self.hardware.publish();
+            return;
+        }
+        self.hardware.store64(index * 16, address);
+        self.hardware.store64(index * 16 + 8, 0);
+    }
     /// Give a consumed descriptor back to the chip.
     fn rx_return(&mut self,index:u32){
         let address=self.layout.unwrap().rx(index);

@@ -16,6 +16,12 @@ static mut DNS_RX: [u8; 2048] = [0; 2048];
 static mut DNS_TX: [u8; 1024] = [0; 1024];
 static mut DNS_RX_META: [sex_net::DnsMetadata; 4] = [sex_net::DnsMetadata::EMPTY; 4];
 static mut DNS_TX_META: [sex_net::DnsMetadata; 4] = [sex_net::DnsMetadata::EMPTY; 4];
+static mut L1_DNS_CACHE: crate::dns_cache::DnsCache = crate::dns_cache::DnsCache::new();
+
+#[inline]
+fn l1_dns_cache() -> &'static mut crate::dns_cache::DnsCache {
+    unsafe { &mut *core::ptr::addr_of_mut!(L1_DNS_CACHE) }
+}
 const _: () = assert!(sex_net::PROGRAM_PORT_MAX == w::PROGRAM_PORT_MAX);
 
 /// Flows are made when a caller asks and none is free, and kept for the next caller.
@@ -203,6 +209,7 @@ impl Service {
         let mut time = core::mem::replace(&mut self.time, crate::clock_sync::Sync::new());
         let tls_cache = self.tls_cache.take();
         time.reset();
+        l1_dns_cache().clear();
         *self = Self::new();
         self.bound = bound;
         self.time = time;
@@ -268,6 +275,13 @@ impl Service {
                         match sr.lookup.receive(&buf[..n]) {
                             Ok(Some(answers)) => {
                                 let _ = engine.open_cache_store_secure(&sr.host[..sr.host_len], &sr.lookup, answers);
+                                l1_dns_cache().insert(
+                                    &sr.host[..sr.host_len],
+                                    sr.lookup.six(),
+                                    crate::dns_cache::CachedAnswers { v4: answers.v4, v6: answers.v6 },
+                                    crate::dns_cache::DEFAULT_POSITIVE_TTL_SECS,
+                                    sex_pdx::get_ticks(),
+                                );
                                 self.slots[flow].free(flow, Some(engine));
                                 sr.result = Some(Ok(answers));
                                 sr.phase = SecurePhase::Done;
@@ -275,6 +289,13 @@ impl Service {
                             Ok(None) => {}
                             Err(_) => {
                                 let _ = engine.open_cache_store(&sr.host[..sr.host_len], sr.lookup.six(), Answers { v4: None, v6: None }, sex_net::CACHE_NEGATIVE_TTL);
+                                l1_dns_cache().insert(
+                                    &sr.host[..sr.host_len],
+                                    sr.lookup.six(),
+                                    crate::dns_cache::CachedAnswers::NEGATIVE,
+                                    crate::dns_cache::DEFAULT_NEGATIVE_TTL_SECS,
+                                    sex_pdx::get_ticks(),
+                                );
                                 self.slots[flow].free(flow, Some(engine));
                                 sr.result = Some(Err(()));
                                 sr.phase = SecurePhase::Done;
@@ -479,10 +500,14 @@ impl Service {
             }
             w::DNS_STATS => {
                 let stats = engine.open_cache_stats();
-                region[0..8].copy_from_slice(&stats.hits.to_le_bytes());
-                region[8..16].copy_from_slice(&stats.misses.to_le_bytes());
-                region[16..24].copy_from_slice(&(stats.entries as u64).to_le_bytes());
-                w::reply(seq, w::OK, stats.entries as u32)
+                let l1 = l1_dns_cache().stats();
+                let hits = stats.hits.saturating_add(l1.hits);
+                let misses = stats.misses;
+                let entries = stats.entries.max(l1.entries);
+                region[0..8].copy_from_slice(&hits.to_le_bytes());
+                region[8..16].copy_from_slice(&misses.to_le_bytes());
+                region[16..24].copy_from_slice(&(entries as u64).to_le_bytes());
+                w::reply(seq, w::OK, entries as u32)
             }
             w::RESOLVE | w::RESOLVE_ALL => {
                 let mode = engine.open_dns_mode();
@@ -494,9 +519,31 @@ impl Service {
                     name[..len].copy_from_slice(&region[..len]);
                     // Test builds only: a name that makes the service fall over, to show it comes back.
                     if option_env!("SEXOS_NET_CRASH_PROBE").is_some() && &name[..len] == b"crash.invalid" { sex_pdx::serial_record!("[sexnet.crash.probe]"); unsafe { core::ptr::write_volatile(8 as *mut u8, 1) }; }
-                    // Answer cache hits immediately without contending for the single-flight resolver.
+                    // Answer L1 TTL cache hits immediately without contending for the single-flight resolver.
                     let six = kind == w::RESOLVE_ALL && engine.open_global6().is_some();
+                    if let Some(found) = l1_dns_cache().lookup(&name[..len], six, now) {
+                        if kind == w::RESOLVE_ALL {
+                            let mut n = 0;
+                            for a in [found.v6.map(Address::V6), found.v4.map(Address::V4)].into_iter().flatten() { put(&mut region[n * w::ADDRESS_BYTES..], a); n += 1; }
+                            return if n > 0 { w::reply(seq, w::OK, n as u32) } else { w::reply(seq, w::NO_NAME, 0) };
+                        }
+                        return match found.v4 {
+                            Some(a) => { region[..4].copy_from_slice(&a); w::reply(seq, w::OK, 0) }
+                            None => w::reply(seq, w::NO_NAME, 0),
+                        };
+                    }
                     if let Ok(Some(found)) = engine.open_cache_lookup(&name[..len], six) {
+                        l1_dns_cache().insert(
+                            &name[..len],
+                            six,
+                            crate::dns_cache::CachedAnswers { v4: found.v4, v6: found.v6 },
+                            if found.v4.is_none() && found.v6.is_none() {
+                                crate::dns_cache::DEFAULT_NEGATIVE_TTL_SECS
+                            } else {
+                                crate::dns_cache::DEFAULT_POSITIVE_TTL_SECS
+                            },
+                            now,
+                        );
                         if kind == w::RESOLVE_ALL {
                             let mut n = 0;
                             for a in [found.v6.map(Address::V6), found.v4.map(Address::V4)].into_iter().flatten() { put(&mut region[n * w::ADDRESS_BYTES..], a); n += 1; }
@@ -515,22 +562,6 @@ impl Service {
                     }
                     self.resolving = Some((who, now));
                     if mode != dns_secure::Mode::Plain {
-                        match engine.open_cache_lookup(&name[..len], six) {
-                            Ok(Some(found)) => {
-                                self.resolving = None;
-                                if kind == w::RESOLVE_ALL {
-                                    let mut n = 0;
-                                    for a in [found.v6.map(Address::V6), found.v4.map(Address::V4)].into_iter().flatten() { put(&mut region[n * w::ADDRESS_BYTES..], a); n += 1; }
-                                    return if n > 0 { w::reply(seq, w::OK, n as u32) } else { w::reply(seq, w::NO_NAME, 0) };
-                                }
-                                return match found.v4 {
-                                    Some(a) => { region[..4].copy_from_slice(&a); w::reply(seq, w::OK, 0) }
-                                    None => w::reply(seq, w::NO_NAME, 0),
-                                };
-                            }
-                            Ok(None) => {}
-                            Err(_) => { self.resolving = None; return w::reply(seq, w::NO_NAME, 0); }
-                        }
                         let Some(addr) = mode.address() else { self.resolving = None; return w::reply(seq, w::FAILED, 0); };
                         let Some(flow) = self.free_slot(engine, None) else { self.resolving = None; return w::reply(seq, w::BUSY, 0); };
                         self.secure_dns_seq = self.secure_dns_seq.wrapping_add(2) | 1;

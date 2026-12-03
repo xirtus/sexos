@@ -96,12 +96,27 @@ impl InFlight {
     pub fn len(&self) -> usize { self.used.count_ones() as usize }
     pub fn is_empty(&self) -> bool { self.used == 0 }
     pub fn limit(&self) -> usize { self.limit }
-    /// The lowest free slot below the limit.
+    /// The lowest free slot below the limit (O(1) trailing-zeros bit scan).
+    #[inline]
     pub fn free_slot(&self) -> Option<usize> {
-        (0..self.limit).find(|&slot| self.used & (1 << slot) == 0)
+        let slot = (!self.used).trailing_zeros() as usize;
+        (slot < self.limit).then_some(slot)
     }
+    /// Finds the in-flight slot carrying `cid`, scanning only occupied slots via bit-scan.
+    #[inline]
     pub fn find(&self, cid: u16) -> Option<usize> {
-        (0..self.limit).find(|&slot| self.used & (1 << slot) != 0 && self.cids[slot] == cid)
+        let mut bits = self.used;
+        while bits != 0 {
+            let slot = bits.trailing_zeros() as usize;
+            if slot >= self.limit {
+                break;
+            }
+            if self.cids[slot] == cid {
+                return Some(slot);
+            }
+            bits &= bits - 1;
+        }
+        None
     }
     /// Refuses a used slot, one past the limit, or a CID already in flight.
     pub fn insert(&mut self, slot: usize, cid: u16, piece: u32) -> bool {
@@ -199,4 +214,54 @@ impl Batch {
     pub fn errors(&self) -> u32 { self.errors }
     pub fn first_error(&self) -> Option<(u16, u32)> { self.first_error }
     pub fn submitted_pieces(&self) -> u32 { self.next }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inflight_bitscan_free_slot_and_find_across_all_32_slots() {
+        let mut f = InFlight::new(MAX_IN_FLIGHT);
+        for i in 0..MAX_IN_FLIGHT {
+            assert_eq!(f.free_slot(), Some(i));
+            assert!(f.insert(i, 1000 + i as u16, i as u32));
+        }
+        assert_eq!(f.free_slot(), None);
+        assert_eq!(f.len(), MAX_IN_FLIGHT);
+
+        // Release slots 17 and 5 out of order; lowest free slot must be 5.
+        assert_eq!(f.find(1017), Some(17));
+        assert_eq!(f.take(17), Some((1017, 17)));
+        assert_eq!(f.find(1017), None);
+        assert_eq!(f.take(5), Some((1005, 5)));
+        assert_eq!(f.free_slot(), Some(5));
+        assert!(f.insert(5, 2005, 99));
+        assert_eq!(f.find(2005), Some(5));
+        assert_eq!(f.free_slot(), Some(17));
+    }
+
+    #[test]
+    fn batch_pipelines_32_commands_on_64_entry_queue() {
+        let ring = Ring::idle(QUEUE_ENTRIES, 0, 0, 1);
+        let mut batch = Batch::new(ring, 48, MAX_IN_FLIGHT);
+        let mut submitted = 0usize;
+        while let Some((piece, slot)) = batch.next_submit() {
+            assert_eq!(piece as usize, submitted);
+            assert!(batch.submitted(slot, 100 + piece as u16).is_some());
+            submitted += 1;
+        }
+        assert_eq!(submitted, MAX_IN_FLIGHT);
+        assert_eq!(batch.most_in_flight, MAX_IN_FLIGHT);
+
+        // Complete in reverse order and confirm remaining 16 pieces submit cleanly.
+        for cid in (100u16..(100 + MAX_IN_FLIGHT as u16)).rev() {
+            let dw3 = (1u32 << 16) | u32::from(cid);
+            assert!(batch.complete(0, dw3).is_ok());
+        }
+        while let Some((piece, slot)) = batch.next_submit() {
+            assert!(batch.submitted(slot, 100 + piece as u16).is_some());
+        }
+        assert_eq!(batch.submitted_pieces(), 48);
+    }
 }

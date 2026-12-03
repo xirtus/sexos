@@ -68,6 +68,44 @@ impl<H:ethernet::Hardware> Link<H>{
     pub fn advance_with_receive(&mut self,now:u64,receive:bool)->Option<Event>{
         match self{Link::Pci(d)=>d.advance_with_receive(now,receive),Link::Virtio(v)=>v.advance_with_receive(now,receive),Link::Usb(u)=>u.advance(receive)}
     }
+    /// Drain up to `max_frames` RX packets in a single pass with batched refill/tail updates.
+    pub fn drain_rx_batch<F>(&mut self, now: u64, max_frames: usize, mut on_frame: F) -> usize
+    where
+        F: FnMut(u64, u32, &[u8]) -> bool,
+    {
+        match self {
+            Link::Pci(d) => d.drain_rx_batch(now, max_frames, on_frame),
+            Link::Virtio(v) => v.drain_rx_batch(max_frames, on_frame),
+            Link::Usb(u) => {
+                if !u.present() { u.phase = Phase::Quarantined; return 0; }
+                if u.phase != Phase::Running || max_frames == 0 { return 0; }
+                u.dropped = u.shared.rx_dropped() as u64;
+                let mut scratch = [0u8; ethernet::MAX_FRAME];
+                let mut drained = 0usize;
+                while drained < max_frames {
+                    let Some(len) = u.shared.rx_pop(&mut scratch) else { break };
+                    u.received += 1;
+                    drained += 1;
+                    if !on_frame(u.received, 0, &scratch[..len]) { break; }
+                }
+                drained
+            }
+        }
+    }
+    /// Stage a TX frame; call `flush_tx` after a batch to kick the doorbell once.
+    pub fn send_deferred(&mut self, packet: &[u8], now: u64) -> Result<(u64, u32, usize, u64), SendError> {
+        match self {
+            Link::Pci(d) => d.send(packet, now),
+            Link::Virtio(v) => v.send_deferred(packet),
+            Link::Usb(u) => u.send(packet),
+        }
+    }
+    pub fn flush_tx(&mut self) {
+        if let Link::Virtio(v) = self {
+            v.flush_tx();
+        }
+    }
+    #[allow(dead_code)]
     pub fn send(&mut self,packet:&[u8],now:u64)->Result<(u64,u32,usize,u64),SendError>{
         match self{Link::Pci(d)=>d.send(packet,now),Link::Virtio(v)=>v.send(packet),Link::Usb(u)=>u.send(packet)}
     }
