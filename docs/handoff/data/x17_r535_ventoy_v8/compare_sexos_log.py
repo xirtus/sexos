@@ -48,6 +48,34 @@ def entries(params: bytes) -> list[dict]:
     return result
 
 
+def structural_fields(params: bytes) -> dict:
+    """Fields whose values can be compared across independent GPU boots.
+
+    Handles and absolute GPU addresses are intentionally excluded.  The
+    relative VA offsets are reported separately because different allocators
+    may choose different placements without violating the R535 ABI.
+    """
+    decoded = entries(params)
+    return dict(engine_type=struct.unpack_from('<I', params, 0)[0],
+                window_bytes=struct.unpack_from('<Q', params, 32)[0],
+                entry_count=len(decoded),
+                reserved_dword=struct.unpack_from('<I', params, 44)[0],
+                entries=[{key: entry[key] for key in
+                         ('id', 'bytes', 'physical_attr', 'initialize', 'nonmapped')}
+                         for entry in decoded])
+
+
+def address_shape(params: bytes) -> dict:
+    """Alignment and relative placement observations, not validity claims."""
+    window_va = struct.unpack_from('<Q', params, 24)[0]
+    return dict(window_va_page_offset=window_va & 0xfff,
+                entries=[dict(id=entry['id'],
+                              physical_page_offset=entry['gpu_physical'] & 0xfff,
+                              va_page_offset=entry['gpu_va'] & 0xfff,
+                              va_from_window=entry['gpu_va'] - window_va)
+                         for entry in entries(params)])
+
+
 def compare(log: str, raw: bytes, pair_index: int | None, golden: bool = False) -> dict:
     sexos = sexos_params(log)
     oracle = decode(raw)
@@ -71,6 +99,7 @@ def compare(log: str, raw: bytes, pair_index: int | None, golden: bool = False) 
         if before != after:
             header_diffs.append(dict(offset=offset, linux=before, sexos=after))
     linux_entries, sexos_entries = entries(linux), entries(sexos)
+    linux_structural, sexos_structural = structural_fields(linux), structural_fields(sexos)
     linux_by_id = {entry['id']: entry for entry in linux_entries}
     sexos_by_id = {entry['id']: entry for entry in sexos_entries}
     entry_diffs = []
@@ -89,6 +118,11 @@ def compare(log: str, raw: bytes, pair_index: int | None, golden: bool = False) 
                 linux_request_record_offset=oracle['pairs'][pair_index]['request']['record_offset'],
                 linux_params_sha256=hashlib.sha256(linux).hexdigest(),
                 sexos_params_sha256=hashlib.sha256(sexos).hexdigest(),
+                structural_match=linux_structural == sexos_structural,
+                linux_structural=linux_structural,
+                sexos_structural=sexos_structural,
+                linux_address_shape=address_shape(linux),
+                sexos_address_shape=address_shape(sexos),
                 header_diffs=header_diffs,
                 linux_entries=linux_entries, sexos_entries=sexos_entries,
                 linux_entry_ids=[e['id'] for e in linux_entries],

@@ -136,6 +136,21 @@ class PromotionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no successful Linux golden'):
             comparison.compare('\n'.join(rows), RAW.read_bytes(), None, golden=True)
 
+    def test_structural_comparison_separates_relocation_from_abi_change(self):
+        first = extract.decode(RAW.read_bytes())['pairs'][0]['request']
+        linux = bytes.fromhex(first['params_hex'])
+        relocated = bytearray(linux)
+        struct.pack_into('<I', relocated, 4, 0xc1d00099)  # new RM client
+        struct.pack_into('<Q', relocated, 24, 0x20000000)  # new VAS base
+        struct.pack_into('<Q', relocated, 48, 0x12345000)  # new VRAM page
+        self.assertEqual(comparison.structural_fields(linux),
+                         comparison.structural_fields(relocated))
+        self.assertNotEqual(comparison.address_shape(linux),
+                            comparison.address_shape(relocated))
+        struct.pack_into('<Q', relocated, 48 + 16, 0x2000)  # changed MAIN size
+        self.assertNotEqual(comparison.structural_fields(linux),
+                            comparison.structural_fields(relocated))
+
 
 if __name__ == '__main__':
     unittest.main()
