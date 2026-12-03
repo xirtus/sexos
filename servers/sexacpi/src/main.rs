@@ -41,6 +41,8 @@ mod fadt_check;
 mod fan_curve;
 mod laptop;
 #[allow(dead_code)]
+mod power_governor;
+#[allow(dead_code)]
 mod power_profile;
 #[allow(dead_code)]
 mod sleep_state;
