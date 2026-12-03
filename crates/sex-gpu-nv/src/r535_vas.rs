@@ -131,16 +131,18 @@ impl<'a> R535Vas<'a> {
         run_steps(&mut self.phase, |step| match step {
             Step::Allocate => {
                 session.alloc_va_space(mmio, clock, client, device, VAS_HANDLE)?;
-                if session.first_fault().is_some() {
-                    return Err(Error::Gsp("GSP fault after VAS allocation"));
+                if session.poll_events(mmio, clock, 16)? == 16
+                    || session.first_fault().is_some() {
+                    return Err(Error::Gsp("GSP fault or saturated events after VAS allocation"));
                 }
                 Ok(())
             }
             Step::Control => {
                 let reply = session.call(mmio, clock, rm::FN_GSP_RM_CONTROL, frame.bytes())?;
                 frame.parse_reply(reply)?;
-                if session.first_fault().is_some() {
-                    return Err(Error::Gsp("GSP fault after reserved PDE control"));
+                if session.poll_events(mmio, clock, 16)? == 16
+                    || session.first_fault().is_some() {
+                    return Err(Error::Gsp("GSP fault or saturated events after reserved PDE control"));
                 }
                 Ok(())
             }
