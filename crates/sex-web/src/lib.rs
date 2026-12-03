@@ -39,6 +39,8 @@ pub mod reader;
 pub mod selftest;
 pub mod session;
 pub mod session_tabs;
+pub mod webauthn;
+pub mod webrtc;
 pub mod yt_compat;
 pub use page_pipeline::{
     select_yt_format_for_rung, DocumentOutcome, PagePipeline, PipelineStats, PreparedPage,
