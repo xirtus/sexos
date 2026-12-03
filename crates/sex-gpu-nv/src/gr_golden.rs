@@ -105,6 +105,14 @@ pub struct GoldenMappingPlan {
     pub end_va: u64,
 }
 
+fn overlaps_reserved(spans: &[MappedExtent], reserved: core::ops::Range<u64>) -> bool {
+    spans.iter().any(|span| {
+        let Some(end) = span.backing.end.checked_sub(span.backing.start)
+            .and_then(|bytes| span.gpu_va.checked_add(bytes)) else { return true };
+        span.gpu_va < reserved.end && reserved.start < end
+    })
+}
+
 /// Current or last completed step of the optional local-root diagnostic. A
 /// failed page write reports how many earlier pages passed PRAMIN readback.
 #[derive(Clone, Copy, Debug)]
@@ -359,6 +367,9 @@ impl<'a> GoldenContext<'a> {
             return Err(Error::Gsp("golden GR fresh VAS not correlated"));
         }
         let mapping = self.mapping_plan(start_va)?;
+        if overlaps_reserved(&mapping.spans, vas.reserved_interval()) {
+            return Err(Error::Gsp("golden GR mapping overlaps reserved R535 VAS"));
+        }
         self.fresh_vas = Some(FreshVasIdentity { client, device, subdevice,
             vas: crate::r535_vas::VAS_HANDLE });
         self.mapping = Some(mapping);
@@ -705,5 +716,16 @@ mod tests {
         assert_eq!(word(244), 0x15); // ADMIN, no notifier types
         assert!(encode_golden_channel_params(0, Range { addr: 0x1000_0000,
             size: GOLDEN_CHANNEL_BYTES }).is_err());
+    }
+
+    #[test]
+    fn fresh_context_mappings_cannot_reuse_reserved_server_va() {
+        let span = MappedExtent { gpu_va: 0x2000_0000,
+            backing: 0x1000_0000..0x1000_1000,
+            aperture: Aperture::LocalVideo, access: Access::ReadWrite,
+            privileged: true };
+        assert!(overlaps_reserved(&[span.clone()], 0x2000_0000..0x4000_0000));
+        assert!(overlaps_reserved(&[span.clone()], 0x1fff_f000..0x2000_0001));
+        assert!(!overlaps_reserved(&[span], 0x4000_0000..0x6000_0000));
     }
 }

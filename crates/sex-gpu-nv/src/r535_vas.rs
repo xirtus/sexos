@@ -84,6 +84,9 @@ impl<'a> R535Vas<'a> {
     }
 
     pub fn phase(&self) -> Phase { self.phase }
+    /// GPU VA interval reserved by R535 for the server PDE copy. Other
+    /// mappings in this VAS must be placed outside it.
+    pub fn reserved_interval(&self) -> Range<u64> { self.reserved.clone() }
     pub fn directory_slots(&self) -> [Option<usize>; 3] {
         self.directories.map(|entry| entry.map(|directory| directory.reservation_slot()))
     }
