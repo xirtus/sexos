@@ -127,7 +127,13 @@ pub struct ChannelContextOwner<'golden, 'epoch, 'dma> {
     control_attempted: bool,
 }
 
-struct FreshChannelVas { client: u32, device: u32, subdevice: u32, handle: u32 }
+struct FreshChannelVas {
+    client: u32,
+    device: u32,
+    subdevice: u32,
+    handle: u32,
+    pending_bind_engine: Option<u32>,
+}
 
 impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
     pub fn reserve(golden: &'golden mut GoldenContext<'epoch>,
@@ -290,7 +296,9 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         self.command = Some(command_dma);
         self.command_base = Some(base);
         self.backing = Some(backing);
-        self.fresh_vas = Some(FreshChannelVas { client, device, subdevice, handle });
+        self.fresh_vas = Some(FreshChannelVas {
+            client, device, subdevice, handle, pending_bind_engine: None,
+        });
         self.state = State::Attached;
         Ok(())
     }
@@ -345,8 +353,35 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
         unsafe { session.alloc_gr_channel_for(mmio, clock, identity.client,
             identity.device, channel, reservation.engine, &params, telemetry) }?;
         self.allocated_channel = Some(channel);
+        self.fresh_vas.as_mut().unwrap().pending_bind_engine = Some(reservation.engine);
         self.state = State::Attached;
         Ok(())
+    }
+
+    /// Bind the C56F under the same client and engine that acknowledged ALLOC.
+    /// This consumes the pending bind even when the transport is uncertain.
+    ///
+    /// # Safety
+    /// This session still owns the same GPU epoch and all leases from
+    /// `allocate_channel_fresh` remain pinned. The caller checks for faults
+    /// before BIND and retains the backing through any uncertain reply.
+    pub unsafe fn bind_channel_fresh(&mut self, session: &mut Session<'_, '_>,
+        mmio: &mut impl Mmio, clock: &mut impl Clock) -> Result<rm::GrBindReceipt, Error> {
+        if self.state != State::Attached || session.first_fault().is_some() {
+            return Err(Error::Gsp("fresh GR child not ready to bind"));
+        }
+        let channel = self.allocated_channel
+            .ok_or(Error::Gsp("fresh GR child allocation missing"))?;
+        let identity = self.fresh_vas.as_mut()
+            .ok_or(Error::Gsp("fresh GR child VAS missing"))?;
+        let engine = identity.pending_bind_engine.take()
+            .ok_or(Error::Gsp("fresh GR child bind already attempted"))?;
+        self.state = State::Uncertain;
+        let receipt = unsafe {
+            session.bind_gr_channel_for(mmio, clock, identity.client, channel, engine)
+        }?;
+        self.state = State::Attached;
+        Ok(receipt)
     }
 
     pub fn attached_vas_handle(&self) -> Option<u32> {

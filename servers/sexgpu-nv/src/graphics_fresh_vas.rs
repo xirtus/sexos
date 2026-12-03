@@ -404,22 +404,58 @@ fn probe_compute_child(
     };
     log_allocation_reply(CHILD, reply);
     allocated.unwrap_or_else(|error| stop(CHILD, "c56f_alloc", error));
-    let started = sex_pdx::get_ticks();
-    loop {
-        check_events(session, bar0, &mut clock)
-            .unwrap_or_else(|error| stop(CHILD, "post_c56f_events", error));
-        if sex_pdx::get_ticks().wrapping_sub(started) >= vtd_guard::QUIET_MS {
-            break;
-        }
-        clock.pause().unwrap_or_else(|error| stop(CHILD, "post_c56f_wait", error));
-    }
+    wait_child_quiet(session, bar0, &mut clock)
+        .unwrap_or_else(|error| stop(CHILD, "post_c56f_quiet", error));
+    #[cfg(not(feature = "diagnostic-compute-gr-fresh-bind"))]
     log!(
         "{} complete client={:#x} vas={:#x} channel={:#x} runlist={} chid={} chram={:#010x} c56f=allocated pdb=unverified c7c0=unallocated quiet_ms={} backing=retained submission=none",
         CHILD, client, r535_vas::VAS_HANDLE, channel, route.runlist, CHID, bar0.read(chram),
         vtd_guard::QUIET_MS
     );
+    #[cfg(feature = "diagnostic-compute-gr-fresh-bind")]
+    {
+        const BIND: &str = "[nvidia.compute.fresh_bind]";
+        log!(
+            "{} phase=c56f_qualified client={:#x} vas={:#x} channel={:#x} runlist={} chid={} chram={:#010x} quiet_ms={}",
+            BIND, client, r535_vas::VAS_HANDLE, channel, route.runlist, CHID, bar0.read(chram),
+            vtd_guard::QUIET_MS
+        );
+        check_events(session, bar0, &mut clock)
+            .unwrap_or_else(|error| stop(BIND, "pre_bind_events", error));
+        let bound = unsafe { owner.bind_channel_fresh(session, bar0, &mut clock) }
+            .unwrap_or_else(|error| stop(BIND, "bind", error));
+        log!(
+            "{} phase=bind_reply client={:#x} channel={:#x} engine={} command=0xa06f0104 status=0 params=4 correlated=1",
+            BIND, bound.client(), bound.channel(), bound.engine()
+        );
+        wait_child_quiet(session, bar0, &mut clock)
+            .unwrap_or_else(|error| stop(BIND, "post_bind_quiet", error));
+        log!(
+            "{} complete client={:#x} channel={:#x} engine={} chram={:#010x} c56f=bound schedule_rpc=none child_promotion=none c7c0=unallocated quiet_ms={} backing=retained submission=none",
+            BIND, bound.client(), bound.channel(), bound.engine(), bar0.read(chram),
+            vtd_guard::QUIET_MS
+        );
+    }
     core::hint::black_box((&owner, &tree, &vas, &tables, &image, &channels, &reservation));
     park()
+}
+
+#[cfg(feature = "diagnostic-compute-gr-fresh-c56f")]
+fn wait_child_quiet(
+    session: &mut Session<'_, '_>,
+    bar0: &mut Bar0,
+    clock: &mut super::vtd_guard::GuardClock,
+) -> Result<(), Error> {
+    use super::vtd_guard::{check_events, QUIET_MS};
+
+    let started = sex_pdx::get_ticks();
+    loop {
+        check_events(session, bar0, clock)?;
+        if sex_pdx::get_ticks().wrapping_sub(started) >= QUIET_MS {
+            return Ok(());
+        }
+        clock.pause()?;
+    }
 }
 
 fn prepare<'a>(

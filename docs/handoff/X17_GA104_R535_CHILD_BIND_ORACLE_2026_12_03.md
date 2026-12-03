@@ -54,3 +54,22 @@ flags and before/after CHRAM observations to establish unscheduled state,
 along with complete raw frames, hashes, zero trace loss and clean RM/VT-d
 observations. The v6 series supports a separate BIND-only stop after a
 successful physical child-allocation receipt.
+
+## SexOS BIND-only checkpoint
+
+`diagnostic-compute-gr-fresh-bind` is default-off and extends the fresh
+child C56F diagnostic. Require a successful physical run of the standalone
+`diagnostic-compute-gr-fresh-c56f` checkpoint before deploying a BIND
+diagnostic in a new verified GPU epoch. The BIND build repeats every
+earlier gate, including the fresh golden initialization and child ALLOC,
+and requires a clean 250 ms observation before and after BIND. Its owner
+uses the same acknowledged child client, channel and engine and consumes
+the bind attempt before the RPC. Any uncertain outcome parks with the
+DMA and VRAM retained.
+
+Require `phase=c56f_qualified`, followed by `phase=bind_reply` with
+`command=0xa06f0104 status=0 params=4 correlated=1` on the same client and
+channel. The terminal `[nvidia.compute.fresh_bind]` receipt records
+`c56f=bound schedule_rpc=none child_promotion=none c7c0=unallocated` and
+`submission=none`. It records raw CHRAM and makes no hardware scheduling
+or PDB claim.
