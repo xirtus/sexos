@@ -3,8 +3,9 @@
 The signed bundle is staged at
 `/tmp/sexos-handoff-20261130/x17-v185-compute-fresh-schedule`.
 v185 repeats the fresh golden and ordinary child C56F/BIND stages,
-then issues one child SCHEDULE and parks. The physical x17 remains in
-Void. Retain v184 as the separate physical BIND-only prerequisite.
+then issues one child SCHEDULE and parks. The x17 was in Void when
+this image was staged; no v185 hardware run was performed. Retain v184
+as the separate physical BIND-only prerequisite.
 
 ## Signed identities and build
 
