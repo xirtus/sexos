@@ -29,6 +29,8 @@ extern crate std;
 
 pub mod cell;
 pub mod clap;
+pub mod epoll_uring_shim;
+pub mod futex_signals;
 pub mod nt;
 pub mod pe;
 pub mod process;
