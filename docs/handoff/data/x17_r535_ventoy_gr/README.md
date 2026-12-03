@@ -133,14 +133,17 @@ bounded but pathological producer file cannot force quadratic analysis.
 
 ## Paired C7C0 control and dispatch witness
 
-For a future physical R535 capture, run `nvk_producer/run_phase.sh` twice on
-the same kernel, Nouveau module, GSP image, Mesa ICD and `compute_add_one`
-binary/SPIR-V: one `--no-dispatch` control and one 1×1×1 dispatch. Set
-`NVK_ORACLE_WORKLOAD=compute` and provide
+For a future physical R535 capture, run `nvk_producer/run_phase.sh` twice
+with one `--no-dispatch` control and one 1×1×1 dispatch. Use the same
+booted kernel, Nouveau module, GSP image, Mesa ICD and `compute_add_one`
+binary/SPIR-V. Set `NVK_ORACLE_WORKLOAD=compute` and provide
 `NVK_ORACLE_SHADER_PATH`, `NVK_ORACLE_ICD_PATH`,
 `NVK_ORACLE_MANIFEST_PATH`, `NVK_ORACLE_MODULE_PATH`, and
 `NVK_ORACLE_GSP_PATH` for both phases. The runner records SHA-256 for each
-identity and refuses a compute phase missing one. Preserve the original
+supplied file and refuses a compute phase missing one. The verifier only
+compares those file hashes and `uname -a`; it cannot establish that the
+running kernel binary or loaded module/GSP bytes match those files. Keep
+the boot-image identity and load receipts separately. Preserve the original
 phase directories; do not re-run into either path.
 
 Then, from this directory, run:
@@ -152,13 +155,16 @@ python3 verify_compute_pair.py /absolute/path/no-dispatch /absolute/path/dispatc
 
 The verifier requires both producer → copied EXEC → GPFIFO joins with zero
 record loss, an exact C7C0 control with no PCAS schedule, and exactly one
-direct C7C0 dispatch. It matches the committed SPIR-V bytes and phase
-identities and checks every byte of the deterministic 4 KiB initial and
-readback buffers: the control preserves the sentinel; the dispatch changes
-only the output word from `0xdecafbad` to `0xa5a55a5a`. This is stronger
+direct C7C0 dispatch. It matches the committed SPIR-V bytes, supplied-file
+hashes and `uname` strings and checks every byte of the deterministic
+4 KiB initial and readback buffers: the control preserves the sentinel;
+the dispatch changes only the output word from `0xdecafbad` to
+`0xa5a55a5a`. This is stronger
 than the process exit or a lone fence. The current compute producer records
 do not join the root descriptor's output VA to the workload's readback GEM;
-that association still needs a same-phase address witness. The pair also
+that association still needs a same-phase descriptor/VM_BIND and readback
+address witness. `compute_add_one` does not request buffer device address;
+enabling it would change this workload and its command trace. The pair also
 cannot attest an uncaptured device write, internal GSP state, or SexOS
 execution. Keep the raw files,
 phase manifests, and Linux fault/IRQ receipts alongside the JSON.
