@@ -211,8 +211,9 @@ fn run_once(
                 LABEL, bar0.read(0x611ec0), bar0.read(0x611854),
                 bar0.read(0x611020), bar0.read(0x611024), bar0.read(0x611028),
                 bar0.read(0x611c30));
-            log!("{} phase=publish_core_state channel={:#010x} pb_base_lo={:#010x} pb_base_hi={:#010x} pb_ctrl={:#010x} update={:#010x} context={:#010x} notify={:#010x} interlock={:#010x} owner={:#010x} head={:#010x}",
-                LABEL, bar0.read(0x6104e0), bar0.read(0x610b24),
+            log!("{} phase=publish_core_state channel={:#010x} fe_state={:#010x} instance_cfg={:#010x} instance_base={:#010x} pb_base_lo={:#010x} pb_base_hi={:#010x} pb_ctrl={:#010x} update={:#010x} context={:#010x} notify={:#010x} interlock={:#010x} owner={:#010x} head={:#010x}",
+                LABEL, bar0.read(0x6104e0), bar0.read(0x610630),
+                bar0.read(0x610010), bar0.read(0x610014), bar0.read(0x610b24),
                 bar0.read(0x610b20), bar0.read(0x610b28),
                 bar0.read(0x680200), bar0.read(0x680208),
                 bar0.read(0x68020c), bar0.read(0x68021c),
