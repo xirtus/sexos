@@ -13,7 +13,7 @@ pub fn harden_core() -> (bool, bool, &'static str, bool) {
     use core::arch::x86_64::__cpuid_count;
     use x86_64::registers::control::{Cr4, Cr4Flags};
     use x86_64::registers::model_specific::Msr;
-    let leaf7 = unsafe { __cpuid_count(7, 0) };
+    let leaf7 = __cpuid_count(7, 0);
     let (smep, umip) = (leaf7.ebx & (1 << 7) != 0, leaf7.ecx & (1 << 2) != 0);
     let mut cr4 = Cr4::read();
     if smep { cr4.insert(Cr4Flags::SUPERVISOR_MODE_EXECUTION_PROTECTION); }
@@ -21,15 +21,15 @@ pub fn harden_core() -> (bool, bool, &'static str, bool) {
     unsafe { Cr4::write(cr4); }
     // IA32_ARCH_CAPABILITIES: bit 0 RDCL_NO (no Meltdown, so no Meltdown-PK), bit 1 IBRS_ALL.
     let arch = if leaf7.edx & (1 << 29) != 0 { unsafe { Msr::new(0x10A).read() } } else { 0 };
-    let top = unsafe { __cpuid_count(0x8000_0000, 0) }.eax;
-    let amd = top >= 0x8000_0021 && unsafe { __cpuid_count(0x8000_0021, 0) }.eax & (1 << 8) != 0;
+    let top = __cpuid_count(0x8000_0000, 0).eax;
+    let amd = top >= 0x8000_0021 && __cpuid_count(0x8000_0021, 0).eax & (1 << 8) != 0;
     let ibrs = unsafe {
         if arch & 2 != 0 { let mut m = Msr::new(0x48); m.write(m.read() | 1); "enhanced" }
         else if amd { let mut m = Msr::new(0xC000_0080); m.write(m.read() | (1 << 21)); "auto" }
         else { "none" }
     };
     // IBPB: Intel CPUID.7:EDX[26], AMD CPUID.80000008:EBX[12] (audit S14).
-    let amd_ibpb = top >= 0x8000_0008 && unsafe { __cpuid_count(0x8000_0008, 0) }.ebx & (1 << 12) != 0;
+    let amd_ibpb = top >= 0x8000_0008 && __cpuid_count(0x8000_0008, 0).ebx & (1 << 12) != 0;
     if leaf7.edx & (1 << 26) != 0 || amd_ibpb { IBPB.store(true, Ordering::Relaxed); }
     (smep, umip, ibrs, arch & 1 != 0)
 }

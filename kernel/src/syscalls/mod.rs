@@ -1,6 +1,6 @@
 
 use crate::interrupts::SyscallRegs;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::Ordering;
 
 const RAW_PRINT_MAX: usize = 4096;
 
@@ -226,14 +226,12 @@ pub fn dispatch(regs: &mut SyscallRegs) -> u64 {
                         } else {
                             let mut copy = [0u8; RAW_PRINT_MAX];
                             crate::smap::user(|| unsafe { core::ptr::copy_nonoverlapping(ptr, copy.as_mut_ptr(), len) });
-                            unsafe {
-                                let slice = &copy[..len];
-                                // The kernel's own prints hold this lock, so whole lines stay whole.
-                                let _line = crate::serial::SERIAL1.lock();
-                                if crate::serial::is_serial_present() { crate::serial::write_string(slice); }
-                                // Services' own records are in the log the stop screen shows.
-                                crate::console::write(slice);
-                            }
+                            let slice = &copy[..len];
+                            // The kernel's own prints hold this lock, so whole lines stay whole.
+                            let _line = crate::serial::SERIAL1.lock();
+                            if crate::serial::is_serial_present() { crate::serial::write_string(slice); }
+                            // Services' own records are in the log the stop screen shows.
+                            crate::console::write(slice);
                             (0u64, 0u64)
                         }
                     }

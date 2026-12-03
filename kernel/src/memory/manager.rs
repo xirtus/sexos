@@ -155,32 +155,17 @@ pub fn init(memmap: &'static limine::request::MemmapResponse, hhdm_offset: u64) 
     let entries = memmap.entries();
     crate::serial_println!("allocator.memory_regions.count={}", entries.len());
 
-    // AP1 diagnostic: log all memory map entries
     for entry in entries.iter() {
         let kind = match entry.type_ {
-            0 => "usable",
-            1 => "reserved",
-            2 => "acpi_reclaimable",
-            3 => "acpi_nvs",
-            4 => "bad_memory",
-            5 => "bootloader_reclaimable",
-            6 => "kernel_and_modules",
-            7 => "framebuffer",
-            _ => "unknown",
+            0 => "usable", 1 => "reserved", 2 => "acpi_reclaimable", 3 => "acpi_nvs",
+            4 => "bad_memory", 5 => "bootloader_reclaimable", 6 => "kernel_and_modules",
+            7 => "framebuffer", _ => "unknown",
         };
-        crate::serial_println!("[kernel.mem.boot_frame.region] start={:#x} end={:#x} kind={}",
-            entry.base, entry.base + entry.length, kind);
+        crate::serial_println!("[kernel.mem.boot_frame.region] start={:#x} end={:#x} kind={}", entry.base, entry.base + entry.length, kind);
     }
 
     // Size metadata against highest *usable* physical address only.
-    // Including non-usable high regions can over-allocate metadata and prevent allocator bootstrap.
-    let mut max_usable_phys_addr = 0u64;
-    for entry in entries.iter().filter(|e| e.type_ == 0) {
-        let end = entry.base + entry.length;
-        if end > max_usable_phys_addr {
-            max_usable_phys_addr = end;
-        }
-    }
+    let max_usable_phys_addr = entries.iter().filter(|e| e.type_ == 0).map(|e| e.base + e.length).max().unwrap_or(0);
     let total_pages = (max_usable_phys_addr + 4095) / 4096;
     let metadata_bytes = total_pages * core::mem::size_of::<crate::memory::allocator::PageMetadata>() as u64;
     let metadata_pages = (metadata_bytes + 4095) / 4096;
@@ -253,51 +238,21 @@ pub unsafe fn active_level_4_table(physical_memory_offset: VirtAddr) -> &'static
     &mut *page_table_ptr
 }
 
-pub fn update_page_pkey(va: VirtAddr, pkey: u8) {
-    unsafe { pku::tag_virtual_address(va.as_u64(), pkey); }
-}
-
 pub fn read_pte_flags(va: VirtAddr) -> Result<u64, &'static str> {
-    use x86_64::registers::control::Cr3;
-    let hhdm = crate::HHDM_REQUEST
-        .response()
-        .ok_or("HHDM missing")?
-        .offset;
-
-    let (cr3_frame, _) = Cr3::read();
-    let pml4 = (cr3_frame.start_address().as_u64() + hhdm) as *const u64;
-
-    let pml4_i = ((va.as_u64() >> 39) & 0x1ff) as usize;
-    let pdpt_i = ((va.as_u64() >> 30) & 0x1ff) as usize;
-    let pd_i = ((va.as_u64() >> 21) & 0x1ff) as usize;
-    let pt_i = ((va.as_u64() >> 12) & 0x1ff) as usize;
-
+    let hhdm = crate::HHDM_REQUEST.response().ok_or("HHDM missing")?.offset;
+    let pml4 = (x86_64::registers::control::Cr3::read().0.start_address().as_u64() + hhdm) as *const u64;
+    let idx = |shift: u32| ((va.as_u64() >> shift) & 0x1ff) as usize;
     unsafe {
-        let pml4e = *pml4.add(pml4_i);
-        if (pml4e & 1) == 0 {
-            return Err("pml4e not present");
-        }
-        let pdpt = ((pml4e & 0x000f_ffff_ffff_f000) + hhdm) as *const u64;
-        let pdpte = *pdpt.add(pdpt_i);
-        if (pdpte & 1) == 0 {
-            return Err("pdpte not present");
-        }
-        if (pdpte & (1 << 7)) != 0 {
-            return Ok(pdpte);
-        }
-        let pd = ((pdpte & 0x000f_ffff_ffff_f000) + hhdm) as *const u64;
-        let pde = *pd.add(pd_i);
-        if (pde & 1) == 0 {
-            return Err("pde not present");
-        }
-        if (pde & (1 << 7)) != 0 {
-            return Ok(pde);
-        }
-        let pt = ((pde & 0x000f_ffff_ffff_f000) + hhdm) as *const u64;
-        let pte = *pt.add(pt_i);
-        if (pte & 1) == 0 {
-            return Err("pte not present");
-        }
+        let pml4e = *pml4.add(idx(39));
+        if (pml4e & 1) == 0 { return Err("pml4e not present"); }
+        let pdpte = *(((pml4e & 0x000f_ffff_ffff_f000) + hhdm) as *const u64).add(idx(30));
+        if (pdpte & 1) == 0 { return Err("pdpte not present"); }
+        if (pdpte & (1 << 7)) != 0 { return Ok(pdpte); }
+        let pde = *(((pdpte & 0x000f_ffff_ffff_f000) + hhdm) as *const u64).add(idx(21));
+        if (pde & 1) == 0 { return Err("pde not present"); }
+        if (pde & (1 << 7)) != 0 { return Ok(pde); }
+        let pte = *(((pde & 0x000f_ffff_ffff_f000) + hhdm) as *const u64).add(idx(12));
+        if (pte & 1) == 0 { return Err("pte not present"); }
         // User and write hold only where every level grants them, as the CPU sees it:
         // a closed span (`program_tenancy`) leaves its leaves set.
         Ok(pte & (pml4e & pdpte & pde | !0b110))

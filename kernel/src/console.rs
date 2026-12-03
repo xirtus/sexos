@@ -369,7 +369,7 @@ fn draw_stop(message: &[u8], core: u32, pd: u32, restart_in: u32) {
     fb.fill(0, 0, fb.width, fb.height, STOP_BG);
     let (cols, rows) = (s.cols, s.rows);
     let mut row = 0usize;
-    let mut line = |s: &mut Screen, row: &mut usize, text: &[u8], fg: u32| {
+    let line = |s: &mut Screen, row: &mut usize, text: &[u8], fg: u32| {
         // Long lines wrap at the screen's width.
         let mut rest = text;
         loop {

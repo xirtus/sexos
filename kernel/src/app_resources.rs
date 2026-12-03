@@ -47,7 +47,7 @@ const RUN_TASK_END:u32=0x8000_0000; // Above this are BOOT trampolines and progr
 static NEXT_RUN_TASK:AtomicU32=AtomicU32::new(0x4000_0000);
 // Reserve an id once; exhaustion remains permanent and never wraps to a boot id.
 fn next_run_task()->Result<u32,u64>{
-    NEXT_RUN_TASK.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|id|id.checked_add(1).filter(|next|id>=0x4000_0000&&*next<=RUN_TASK_END)).map_err(|_|DENIED)
+    NEXT_RUN_TASK.try_update(Ordering::Relaxed,Ordering::Relaxed,|id|id.checked_add(1).filter(|next|id>=0x4000_0000&&*next<=RUN_TASK_END)).map_err(|_|DENIED)
 }
 static APPS:Mutex<[App;MAX_APPS]>=Mutex::new([const{App::new()};MAX_APPS]);
 /// Syscalls run with interrupts off, so a holder on another core finishes soon.
@@ -646,7 +646,7 @@ pub fn code(pd:&ProtectionDomain,op:u64,va:u64,want:u64)->[u64;3]{
             let set=|v:u64|if op==c::SEAL{(v&!WRITABLE)&!NX}else{v|WRITABLE|NX};
             page.expected=set(page.expected);
             // Keep the present bit as it is: a shared row's page may be waiting its turn.
-            let _=leaf(page).fetch_update(Ordering::AcqRel,Ordering::Acquire,|v|(v!=0).then_some(set(v)));
+            let _=leaf(page).try_update(Ordering::AcqRel,Ordering::Acquire,|v|(v!=0).then_some(set(v)));
         }
         // Another core may still hold the writable translation; none may once this returns.
         crate::smp::tlb::flush_pages(want,app.pages[at..at+want].iter().map(|p|p.va));

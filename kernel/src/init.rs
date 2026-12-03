@@ -1,5 +1,4 @@
 use crate::serial_println;
-use x86_64::VirtAddr;
 
 pub static mut SEXDISPLAY_PD_ID: u32 = 0;
 const SLOT_USB_SEXINPUT: u64 = 9;
@@ -34,7 +33,7 @@ fn verify_browser_source_grants(holder:&crate::capability::ProtectionDomain,plan
     assert_eq!(entropy,expected.0,"BOOT_SOURCE_ENTROPY_READBACK");
     assert_eq!(clock,expected.1,"BOOT_SOURCE_CLOCK_READBACK");
     assert_eq!(trust,expected.2,"BOOT_SOURCE_TRUST_READBACK");
-    let available=unsafe{core::arch::x86_64::__cpuid(0).eax>=7&&core::arch::x86_64::__cpuid_count(7,0).ebx&(1<<18)!=0};
+    let available=core::arch::x86_64::__cpuid(0).eax>=7&&core::arch::x86_64::__cpuid_count(7,0).ebx&(1<<18)!=0;
     let ei=sex_pdx::entropy_source::Info::decode(sex_pdx::entropy_source::invoke(Some(&entropy),expected.0.holder,sex_pdx::entropy_source::INFO,[0;3],||available,||panic!("BOOT_INFO_SAMPLED_ENTROPY"))).expect("BOOT_SOURCE_ENTROPY_INFO");
     assert_eq!(ei,sex_pdx::entropy_source::Info{consumer:expected.0.consumer,available},"BOOT_SOURCE_ENTROPY_METADATA");
     let ci=sex_pdx::clock_source::Info::decode(sex_pdx::clock_source::invoke(Some(&clock),expected.1.holder,sex_pdx::clock_source::INFO,[0;3],||panic!("BOOT_INFO_SAMPLED_CLOCK"))).expect("BOOT_SOURCE_CLOCK_INFO");
@@ -63,7 +62,7 @@ fn grant_browser_successor_route(pd:&crate::capability::ProtectionDomain,slot:u6
 pub fn init() {
     crate::boot_cost::begin();
     // Advance boot phase to allow registry insertion
-    unsafe { crate::ipc::BOOT_CONTROLLER.advance(crate::ipc::BootPhase::RegistryBuild); }
+    crate::ipc::BOOT_CONTROLLER.advance(crate::ipc::BootPhase::RegistryBuild);
 
     // Phase 1.5: Populate PRIMARY_GPU_LEASE exactly once
     {
@@ -1218,11 +1217,9 @@ pub fn init() {
         }
     }
 
-    unsafe {
-        crate::ipc::BOOT_CONTROLLER.advance(crate::ipc::BootPhase::RegistryFrozen);
-        crate::ipc::BOOT_CONTROLLER.advance(crate::ipc::BootPhase::SchedulerArmed);
-        crate::ipc::BOOT_CONTROLLER.advance(crate::ipc::BootPhase::SchedulerRunning);
-    }
+    crate::ipc::BOOT_CONTROLLER.advance(crate::ipc::BootPhase::RegistryFrozen);
+    crate::ipc::BOOT_CONTROLLER.advance(crate::ipc::BootPhase::SchedulerArmed);
+    crate::ipc::BOOT_CONTROLLER.advance(crate::ipc::BootPhase::SchedulerRunning);
 
     crate::boot_cost::report();
     serial_println!("init: Ready for Scheduler.");
@@ -1231,40 +1228,6 @@ pub fn init() {
 fn pdx_spawn(name: &str, domain_id: u8) -> Result<u32, &'static str> {
     use crate::pd::create::create_protection_domain;
     create_protection_domain(name, None, domain_id)
-}
-
-pub unsafe fn jump_to_userland(pd_id: u32, entry: u64, pkru: u32, pku_key: u8) -> ! {
-    use crate::gdt;
-    let selectors = gdt::get_selectors();
-    
-    // User Code Segment (0x28) with RPL 3 = 0x2B
-    let user_cs = (selectors.user_cs.0 | 3) as u64;
-    // User Data Segment (0x20) with RPL 3 = 0x23
-    let user_ss = (selectors.user_ss.0 | 3) as u64;
-    
-    let rflags: u64 = 0x3202;
-    let stack_top = 0x_7000_0000_0000 + (pku_key as u64 * 0x100_0000) + (64 * 1024);
-
-    // crate::core_local::CoreLocal::get().set_pd(pd_id); // Deprecated, jump_to_userland is dead code
-
-    core::arch::asm!(
-        "xor eax, eax", "xor ecx, ecx", "xor edx, edx", "wrpkru", // God Mode
-        "push {ss}",
-        "push {rsp_val}",
-        "push {rflags}",
-        "push {cs}",
-        "push {rip}",
-        "mov eax, {target_pkru:e}", "xor ecx, ecx", "xor edx, edx", "wrpkru", // Isolation
-        "swapgs",
-        "iretq",
-        ss      = in(reg) user_ss,
-        rsp_val = in(reg) (stack_top & !0xFu64) - 64,
-        rflags  = in(reg) rflags,
-        cs      = in(reg) user_cs,
-        rip     = in(reg) entry,
-        target_pkru = in(reg) pkru,
-        options(noreturn)
-    );
 }
 
 /// Log the mode the firmware set, the monitor's size and the scale chosen, and

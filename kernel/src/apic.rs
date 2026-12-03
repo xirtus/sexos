@@ -1,7 +1,7 @@
 use acpi::{AcpiTables, PhysicalMapping, Handler};
 use acpi::platform::interrupt::InterruptModel;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use x86_64::VirtAddr;
 use crate::{apic_timer, serial_println};
 use alloc::vec::Vec;
@@ -270,10 +270,6 @@ unsafe fn write_icr(dest: Option<u32>, cmd: u32, bounded: bool) {
     }
     if let Some(id) = dest { lapic.offset(0x310 / 4).write_volatile(id << 24); }
     lapic.offset(0x300 / 4).write_volatile(cmd);
-}
-
-pub unsafe fn send_ipi(lapic_id: u8, vector: u8, delivery_mode: u32) {
-    write_icr(Some(lapic_id as u32), (delivery_mode << 8) | (vector as u32), false);
 }
 
 /// Initializes the LAPIC timer for pre-emptive scheduling (Vector 0x20): one tick a

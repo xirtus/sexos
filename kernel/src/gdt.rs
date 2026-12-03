@@ -21,7 +21,7 @@ lazy_static! {
         gdt.append(Descriptor::user_data_segment());     // index 4 → 0x20  SYSRET SS (user data)
         gdt.append(Descriptor::user_code_segment());     // index 5 → 0x28  SYSRET CS (user code 64-bit)
         // TSS takes indices 6+7 (two slots) → 0x30 / 0x38
-        gdt.append(unsafe { Descriptor::tss_segment(&TSS) });
+        gdt.append(unsafe { Descriptor::tss_segment(&*core::ptr::addr_of!(TSS)) });
 
         gdt
     };
@@ -61,7 +61,7 @@ pub fn get_selectors() -> Selectors {
 }
 
 pub fn debug_dump_user_selectors() {
-    let gdt = unsafe { &*GDT };
+    let gdt = &*GDT;
     let entries = gdt.entries();
     let user_data = entries.get(4).map(|e| e.raw()).unwrap_or(0);
     let user_code = entries.get(5).map(|e| e.raw()).unwrap_or(0);

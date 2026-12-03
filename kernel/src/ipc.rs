@@ -1,4 +1,4 @@
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 pub mod pagefault;
 pub mod sender;
@@ -18,47 +18,54 @@ pub enum BootPhase {
     ScanoutEnabled = 5,
 }
 
-pub struct BootController {
-    phase: BootPhase,
+impl BootPhase {
+    #[inline(always)]
+    fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Init,
+            1 => Self::RegistryBuild,
+            2 => Self::RegistryFrozen,
+            3 => Self::SchedulerArmed,
+            4 => Self::SchedulerRunning,
+            _ => Self::ScanoutEnabled,
+        }
+    }
 }
 
+pub struct BootController;
+
 impl BootController {
-    pub const fn new() -> Self {
-        Self { phase: BootPhase::Init }
-    }
+    pub const fn new() -> Self { Self }
 
     #[inline(always)]
     pub fn phase(&self) -> BootPhase {
-        self.phase
+        BootPhase::from_u8(BOOT_PHASE.load(Ordering::Acquire))
     }
 
     #[inline(always)]
-    pub fn advance(&mut self, next: BootPhase) {
+    pub fn advance(&self, next: BootPhase) {
         use BootPhase::*;
-
-        let valid = match (self.phase, next) {
+        let valid = matches!(
+            (self.phase(), next),
             (Init, RegistryBuild)
-            | (RegistryBuild, RegistryFrozen)
-            | (RegistryFrozen, SchedulerArmed)
-            | (SchedulerArmed, SchedulerRunning)
-            | (SchedulerRunning, ScanoutEnabled) => true,
-            _ => false,
-        };
-
+                | (RegistryBuild, RegistryFrozen)
+                | (RegistryFrozen, SchedulerArmed)
+                | (SchedulerArmed, SchedulerRunning)
+                | (SchedulerRunning, ScanoutEnabled)
+        );
         assert!(valid, "BOOT_PHASE_VIOLATION");
-        self.phase = next;
         BOOT_PHASE.store(next as u8, Ordering::SeqCst);
     }
 
     #[inline(always)]
     pub fn require(&self, min: BootPhase) {
-        assert!(self.phase as u8 >= min as u8, "BOOT_PHASE_GATED");
+        assert!(self.phase() as u8 >= min as u8, "BOOT_PHASE_GATED");
     }
 }
 
-pub static mut BOOT_CONTROLLER: BootController = BootController::new();
+pub static BOOT_CONTROLLER: BootController = BootController::new();
 
-pub static BOOT_PHASE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+pub static BOOT_PHASE: AtomicU8 = AtomicU8::new(0);
 
 /// Domain identities the registry can hold. Index zero is never a user caller.
 pub const MAX_DOMAINS: usize = 8192;
