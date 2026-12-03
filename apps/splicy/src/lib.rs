@@ -13,6 +13,7 @@
 
 extern crate alloc;
 
+pub mod audio_duck;
 pub mod cache;
 pub mod color_grade;
 pub mod compositor;
@@ -25,6 +26,11 @@ pub mod vu;
 pub mod waveform;
 pub mod words;
 
+pub use audio_duck::{
+    db_to_linear, linear_to_db, measure_integrated_lufs, measure_true_peak_dbtp,
+    normalize_to_lufs, stereo_rms, AutoDucker, AutoDuckerConfig, NormalizationResult,
+    DEFAULT_TRUE_PEAK_CEILING_DBTP, YOUTUBE_TARGET_LUFS,
+};
 pub use cache::{CacheConfig, CachedFrame, FrameCache};
 pub use color_grade::{ClippingTelemetry, ColorGrade, GradeLut1D, RgbHistogram};
 pub use proxy::{
