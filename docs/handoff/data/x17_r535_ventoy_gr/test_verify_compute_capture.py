@@ -26,7 +26,8 @@ def raw_qmd(program=PROGRAM, root=ROOT, size=256, grid=1, threads=1, gprs=8, ext
 
 def test_capture(directory, *, dispatch=True, qmd=None, pcas=None,
                  action=3, bind_class=0xc7c0, remap=False, bad_ring=False,
-                 alias=None, late_upload=False, sm=86, extra_methods=(), split=False):
+                 alias=None, late_upload=False, sm=86, extra_methods=(), split=False,
+                 witness_readback=None):
     producer_records = bytearray(MAGIC)
     seq = 0
 
@@ -42,6 +43,17 @@ def test_capture(directory, *, dispatch=True, qmd=None, pcas=None,
     producer_record("bind_op", bind, 0, 0, 0, 42, 0x400000, 0x4000, 0)
     producer_record("bind_result", bind, 0)
     producer_record("channel", 7, 24, 0xf, 0xc797, 0xc7c0)
+    if witness_readback is not None:
+        for gem, va in ((51, 0x410000), (52, 0x420000), (53, 0x430000)):
+            witness_bind = producer_record("bind", 7, 1)
+            producer_record("bind_op", witness_bind, 0, 0, 0, gem, va, 0x1000, 0)
+            producer_record("bind_result", witness_bind, 0)
+        producer_record("memory_bind", 0x111, 0xaaa, 0x410000, 0, 0x1000)
+        producer_record("memory_bind", 0x222, 0xbbb, 0x420000, 0, 0x1000)
+        producer_record("ssbo", 0x430000, 0x430000, 0x410000, 0x1000,
+                        0x111, 0, 0, payload=struct.pack("<QII", 0x410000, 0x1000, 0))
+        producer_record("buffer_copy", 0x420000, 0x410000, 0x1000,
+                        0x222, 0x111, 0, 0, 0x333)
     qmd_va, program_va = QMD, PROGRAM
     if alias is not None:
         # Use three page-aligned VAs to make the corresponding same-GEM
@@ -58,7 +70,12 @@ def test_capture(directory, *, dispatch=True, qmd=None, pcas=None,
 
     def upload():
         producer_record("program", program_va, 5, program_va, sm, 8, payload=bytes(64))
-        producer_record("root", ROOT, payload=bytes(256))
+        root = bytearray(256)
+        if witness_readback is not None:
+            struct.pack_into("<QII", root, 32, 0x430000, 16, 0)
+        producer_record("root", ROOT, 0x430000 if witness_readback is not None else 0,
+                        16 if witness_readback is not None else 0,
+                        32 if witness_readback is not None else 0, payload=root)
         producer_record("qmd", qmd_va, program_va, ROOT, 1, 1, 1, 0xc7c0,
                         payload=raw_qmd(program=program_va) if qmd is None else qmd)
         if remap:
@@ -68,6 +85,9 @@ def test_capture(directory, *, dispatch=True, qmd=None, pcas=None,
 
     if dispatch and not split:
         upload()
+    if witness_readback is not None:
+        producer_record("buffer_copy", 0x410000, 0x420000, 0x1000,
+                        0x111, 0x222, 0, 0, 0x333)
     pushes = [struct.pack("<II", 0x20012000, bind_class)]
     if extra_methods:
         pushes.append(struct.pack(f"<{len(extra_methods)}I", *extra_methods))
@@ -94,6 +114,9 @@ def test_capture(directory, *, dispatch=True, qmd=None, pcas=None,
         ring_rows.append((n + 5, va, len(payload) + 4 * bad_ring, 0, i))
     if late_upload:
         producer_record("shader_data", qmd_va + 4, 5, payload=bytes(8))
+    if witness_readback is not None:
+        producer_record("mapped_readback", 0xbbb, 0x1000,
+                        payload=witness_readback)
     producer_record("end", seq, len(producer_records))
     snapshots = {"producer.bin": producer_records, "exec.bin": snapshot(events),
                  "ring.bin": ring_snapshot(ring_rows)}

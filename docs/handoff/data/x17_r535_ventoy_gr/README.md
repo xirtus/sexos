@@ -160,13 +160,17 @@ hashes and `uname` strings and checks every byte of the deterministic
 4 KiB initial and readback buffers: the control preserves the sentinel;
 the dispatch changes only the output word from `0xdecafbad` to
 `0xa5a55a5a`. This is stronger
-than the process exit or a lone fence. The current compute producer records
-do not join the root descriptor's output VA to the workload's readback GEM;
-that association still needs a same-phase descriptor/VM_BIND and readback
-address witness. `compute_add_one` does not request buffer device address;
-enabling it would change this workload and its command trace. The pair also
-cannot attest an uncaptured device write, internal GSP state, or SexOS
-execution. Keep the raw files,
+than the process exit or a lone fence. The expanded pinned Mesa producer
+adds read-only SSBO descriptor, C7C0 root set-0, two buffer-copy endpoint,
+successful buffer-memory bind and 4 KiB staging-unmap records. The pair
+verifier requires the descriptor's raw VA/size, root set address, both
+copy endpoints and their VM_BIND GEMs, the staging memory handle, and the
+mapped bytes to agree with the workload's `readback.bin`. Rebuild the ICD
+with this patch; older captures correctly fail the new witness gate.
+`compute_add_one` itself remains unchanged and does not request buffer
+device address. This still cannot attest a GPU write beyond the recorded
+command and readback, loaded module/firmware bytes, internal GSP state, or
+SexOS execution. Keep the raw files,
 phase manifests, and Linux fault/IRQ receipts alongside the JSON.
 
 ## Byte-level C797 clear and triangle join
