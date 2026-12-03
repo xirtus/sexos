@@ -124,6 +124,19 @@ impl Published {
         if x >= g.width as i64 || y >= g.height as i64 { return None; }
         Some(self.pixels[y as usize * g.width as usize + x as usize])
     }
+    /// Contiguous source row slice when `scale == 1` and `local_y` is inside
+    /// the published bitmap. Returns `(bitmap_local_x, row_pixels)` so callers
+    /// can SIMD-blend the whole overlapping span at once.
+    pub fn row_slice_1x(&self, owner: u32, sid: u64, local_y: i64) -> Option<(i64, &[u32])> {
+        if !self.matches_surface(owner, sid) { return None; }
+        let g = self.geometry?;
+        if g.scale != 1 { return None; }
+        let ly = local_y.checked_sub(g.y as i64)?;
+        if ly < 0 || ly >= g.height as i64 { return None; }
+        let start = ly as usize * g.width as usize;
+        let end = start + g.width as usize;
+        Some((g.x as i64, &self.pixels[start..end]))
+    }
     /// Discard owned copied payload before reuse/releasing scene custody.
     /// No claim about compiler temporaries, registers, caches or physical RAM.
     pub fn scrub(&mut self) {

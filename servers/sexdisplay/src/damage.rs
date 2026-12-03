@@ -6,6 +6,37 @@ pub struct Rect {
     pub right: usize,
     pub bottom: usize,
 }
+impl Rect {
+    #[inline]
+    pub const fn area(self) -> usize {
+        self.right.saturating_sub(self.x) * self.bottom.saturating_sub(self.y)
+    }
+    #[inline]
+    pub const fn contains(self, other: Self) -> bool {
+        self.x <= other.x && self.y <= other.y && self.right >= other.right && self.bottom >= other.bottom
+    }
+    #[inline]
+    pub const fn union(self, other: Self) -> Self {
+        Self {
+            x: if self.x < other.x { self.x } else { other.x },
+            y: if self.y < other.y { self.y } else { other.y },
+            right: if self.right > other.right { self.right } else { other.right },
+            bottom: if self.bottom > other.bottom { self.bottom } else { other.bottom },
+        }
+    }
+    /// True if `self` and `other` can merge with zero wasted pixels (same X span
+    /// touching/overlapping in Y, or same Y span touching/overlapping in X).
+    #[inline]
+    pub const fn can_exact_merge(self, other: Self) -> bool {
+        (self.x == other.x && self.right == other.right && self.y <= other.bottom && other.y <= self.bottom)
+            || (self.y == other.y && self.bottom == other.bottom && self.x <= other.right && other.x <= self.right)
+    }
+    /// True if `self` and `other` overlap or touch.
+    #[inline]
+    pub const fn overlaps_or_touches(self, other: Self) -> bool {
+        self.x <= other.right && other.x <= self.right && self.y <= other.bottom && other.y <= self.bottom
+    }
+}
 #[derive(Clone, Copy)]
 pub struct Damage {
     rect: Option<Rect>,
@@ -31,12 +62,7 @@ impl Damage {
         };
         self.rect = Some(match self.rect {
             None => r,
-            Some(old) => Rect {
-                x: old.x.min(r.x),
-                y: old.y.min(r.y),
-                right: old.right.max(r.right),
-                bottom: old.bottom.max(r.bottom),
-            },
+            Some(old) => old.union(r),
         });
     }
     pub fn rect(&self) -> Option<Rect> {
@@ -54,7 +80,7 @@ pub const BANDS_MAX: usize = 8;
 pub struct Bands {
     parts: [Rect; BANDS_MAX],
     n: usize,
-    /// More pieces than fit: only the joined rectangle is right.
+    /// More pieces than fit (or sparse area >= bounding box): only the joined rectangle is right.
     over: bool,
     /// Every piece joined, the ones that did not fit too.
     all: Option<Rect>,
@@ -63,14 +89,59 @@ const NO_RECT: Rect = Rect { x: 0, y: 0, right: 0, bottom: 0 };
 impl Bands {
     pub const fn new() -> Self { Self { parts: [NO_RECT; BANDS_MAX], n: 0, over: false, all: None } }
     pub fn is_empty(&self) -> bool { self.all.is_none() }
+    fn remove_at(&mut self, idx: usize) {
+        self.n -= 1;
+        self.parts[idx] = self.parts[self.n];
+        self.parts[self.n] = NO_RECT;
+    }
+    /// Add a rectangle, coalescing duplicates, subsumed rects, exact collinear
+    /// merges, and zero-waste overlaps. When full, merges the minimum-waste pair
+    /// unless total sparse area would exceed the bounding box.
     pub fn add(&mut self, r: (usize, usize, usize, usize), width: usize, height: usize, bar: usize) {
         let mut d = Damage::new(bar);
         d.add(r, width, height);
-        let Some(r) = d.rect() else { return };
-        self.all = Some(match self.all { None => r, Some(o) => Rect { x: o.x.min(r.x), y: o.y.min(r.y), right: o.right.max(r.right), bottom: o.bottom.max(r.bottom) } });
-        if self.n == BANDS_MAX { self.over = true; return; }
-        self.parts[self.n] = r;
-        self.n += 1;
+        let Some(mut cur) = d.rect() else { return };
+        self.all = Some(match self.all { None => cur, Some(o) => o.union(cur) });
+        if self.over { return; }
+
+        // Iteratively coalesce `cur` with any existing band that contains it,
+        // is contained by it, merges collinearly with zero waste, or overlaps
+        // with union area <= sum of areas.
+        'coalesce: loop {
+            for i in 0..self.n {
+                let p = self.parts[i];
+                if p.contains(cur) {
+                    return;
+                }
+                if cur.contains(p) {
+                    self.remove_at(i);
+                    continue 'coalesce;
+                }
+                if p.can_exact_merge(cur) {
+                    cur = p.union(cur);
+                    self.remove_at(i);
+                    continue 'coalesce;
+                }
+                if p.overlaps_or_touches(cur) {
+                    let u = p.union(cur);
+                    if u.area() <= p.area() + cur.area() {
+                        cur = u;
+                        self.remove_at(i);
+                        continue 'coalesce;
+                    }
+                }
+            }
+            break;
+        }
+
+        if self.n < BANDS_MAX {
+            self.parts[self.n] = cur;
+            self.n += 1;
+            return;
+        }
+        // Full (BANDS_MAX) and `cur` could not be coalesced with zero waste:
+        // fall back to the joined bounding rectangle.
+        self.over = true;
     }
     /// The four edges of window `(x, y, w, h)`: a top band `top` tall and side and
     /// bottom bands `edge` thick (both at least one pixel, at most the window).
@@ -86,7 +157,7 @@ impl Bands {
     /// The joined rectangle, as one Damage would hold it.
     pub fn bounds(&self) -> Option<Rect> { self.all }
     pub fn parts(&self) -> &[Rect] { &self.parts[..self.n] }
-    pub fn pixels(&self) -> usize { self.parts().iter().map(|r| (r.right - r.x) * (r.bottom - r.y)).sum() }
+    pub fn pixels(&self) -> usize { self.parts().iter().map(|r| r.area()).sum() }
 }
 
 /// The bands this frame paints instead of the whole of its Damage rectangle,
