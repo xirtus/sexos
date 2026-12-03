@@ -1,0 +1,7 @@
+https://www.google-analytics.com/g/collect?v=2
+https://pubads.g.doubleclick.net/gampad/ads
+https://youtu.be/kaleid04k99?si=trackme&utm_source=share
+https://www.youtube.com/watch?v=kaleid04k99&pp=ygU
+/watch?v=nextVid1234&si=abc
+Cache-Control: public, max-age=10
+Cache-Control: private, no-store
