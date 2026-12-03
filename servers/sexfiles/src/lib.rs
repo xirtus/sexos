@@ -27,6 +27,8 @@ pub mod crypto_extent;
 pub mod readahead;
 pub mod extent_btree;
 pub mod snapshot;
+pub mod snapshot_diff;
+pub mod quota_guard;
 pub mod scrub;
 pub mod search_index;
 pub mod trash;

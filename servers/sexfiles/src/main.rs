@@ -40,6 +40,10 @@ mod extent_btree;
 #[allow(dead_code)]
 mod snapshot;
 #[allow(dead_code)]
+mod snapshot_diff;
+#[allow(dead_code)]
+mod quota_guard;
+#[allow(dead_code)]
 mod scrub;
 #[allow(dead_code)]
 mod search_index;
