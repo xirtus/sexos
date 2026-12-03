@@ -451,31 +451,12 @@ fn wait_10ms() {
     if per == 0 {
         if let Some(hz) = crate::apic::cpu_clocks().tsc_hz { TSC_PER_10MS.store(hz / 100, Ordering::Relaxed); return wait_10ms(); }
         let start = rdtsc();
-        per = if pit_10ms() { (rdtsc() - start).max(1) } else { 20_000_000 };
+        per = if crate::apic::pit_wait(10) { (rdtsc() - start).max(1) } else { 20_000_000 };
         TSC_PER_10MS.store(per, Ordering::Relaxed);
         return;
     }
     let start = rdtsc();
     while rdtsc().wrapping_sub(start) < per { core::hint::spin_loop(); }
-}
-fn pit_10ms() -> bool {
-    use x86_64::instructions::port::Port;
-    let mut cmd: Port<u8> = Port::new(0x43);
-    let mut ch2: Port<u8> = Port::new(0x42);
-    let mut gate: Port<u8> = Port::new(0x61);
-    let count: u16 = 11932;
-    unsafe {
-        let g = gate.read();
-        gate.write((g & !0x02) | 0x01);
-        cmd.write(0xB0);
-        ch2.write((count & 0xff) as u8);
-        ch2.write((count >> 8) as u8);
-        for _ in 0..50_000_000u64 {
-            if gate.read() & 0x20 != 0 { return true; }
-            core::hint::spin_loop();
-        }
-    }
-    false
 }
 
 /// Holds the boot screen still so a person can read it.

@@ -21,22 +21,11 @@ pub struct PciCapData { pub bus: u8, pub dev: u8, pub func: u8, pub vendor_id: u
     pub window: (u32, u32),
 }
 
-pub struct DisplayHardwareLease {
-    pub domain: u16,
-    pub bus: u8,
-    pub dev: u8,
-    pub func: u8,
-    pub vendor_id: u16,
-    pub device_id: u16,
-}
+pub struct DisplayHardwareLease { pub domain: u16, pub bus: u8, pub dev: u8, pub func: u8, pub vendor_id: u16, pub device_id: u16 }
 
 impl core::fmt::Debug for DisplayHardwareLease {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("DisplayHardwareLease")
-            .field("bus", &self.bus)
-            .field("dev", &self.dev)
-            .field("vendor", &self.vendor_id)
-            .finish()
+        f.debug_struct("DisplayHardwareLease").field("bus", &self.bus).field("dev", &self.dev).field("vendor", &self.vendor_id).finish()
     }
 }
 
@@ -73,17 +62,11 @@ pub enum CapabilityData {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Capability {
-    pub id: u32,
-    pub data: CapabilityData,
-}
+pub struct Capability { pub id: u32, pub data: CapabilityData }
 
 impl CapabilityData {
-    /// Slot tag of the one-shot reply kind (tags 0 and 1 are the table's).
     pub const REPLY_TAG: u8 = 4;
 
-    /// The inline form of an object capability: its table tag and fields.
-    /// Every other kind is a BOOT record and returns None.
     pub fn object_tag(&self) -> Option<(u8, ObjectCap)> {
         match *self {
             CapabilityData::Endpoint(cap) => Some((2, cap)),
@@ -106,34 +89,18 @@ impl CapabilityData {
 }
 
 pub use crate::capability_table::CapabilityTable;
-
 use crate::ipc_v2::inbox::Inbox;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
-pub enum PkruValue {
-    /// God Mode: All PKEYs accessible (Access and Write).
-    GodMode = 0x0000_0000,
-    /// Secure Default: All PKEYs blocked except PKEY 0 (Kernel).
-    SecureDefault = 0xFFFF_FFFC,
-}
+pub enum PkruValue { GodMode = 0x0000_0000, SecureDefault = 0xFFFF_FFFC }
 
 impl PkruValue {
-    /// Computes the standard PKRU mask for a Protection Domain.
-    /// Opens PKEY 0 (Kernel) and the target pkey.
-    /// Shared regions use separately mapped aliases tagged with each holder's key.
+    /// Opens PKEY 0 (Kernel), target `pkey` (RW), and the gate frame key (R) if free.
     pub fn for_domain(pkey: u8) -> u32 {
-        let mut mask: u32 = 0xFFFF_FFFF;
-        // Open PKEY 0 (Default/Kernel)
-        mask &= !0b11;
-        
-        // Open target PKEY (Self) as RW
-        if pkey < 16 {
-            mask &= !(0b11 << (pkey * 2));
-        }
-        // The PKU gate frame key: readable by every domain, writable only in a stub.
+        let mut mask: u32 = 0xFFFF_FFFF & !0b11;
+        if pkey < 16 { mask &= !(0b11 << (pkey * 2)); }
         if crate::gate::KEY_FREE { mask &= !(0b01 << (crate::gate::FRAME_KEY * 2)); }
-
         mask
     }
 }

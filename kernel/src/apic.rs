@@ -103,29 +103,19 @@ pub unsafe fn send_eoi() {
 pub fn init_apic(rsdp_addr: u64, physical_memory_offset: VirtAddr) {
     unsafe {
         use x86_64::instructions::port::Port;
-        let mut pic1_data: Port<u8> = Port::new(0x21);
-        let mut pic2_data: Port<u8> = Port::new(0xA1);
-        pic1_data.write(0xFF);
-        pic2_data.write(0xFF);
+        Port::<u8>::new(0x21).write(0xFF);
+        Port::<u8>::new(0xA1).write(0xFF);
     }
-
     let handler = SexAcpiHandler { physical_memory_offset };
     let tables = unsafe { AcpiTables::from_rsdp(handler, rsdp_addr as usize).expect("ACPI: Failed to parse tables") };
-
     let platform = acpi::platform::AcpiPlatform::new(tables, handler).expect("ACPI: Failed to get platform info");
 
-    // Discover PCI Configuration Regions (MCFG)
     if let Some(mcfg) = platform.tables.find_table::<acpi::sdt::mcfg::Mcfg>() {
         let mut regions = PCI_REGIONS.lock();
-        for region in mcfg.entries() {
+        for r in mcfg.entries() {
             serial_println!("APIC: Found PCI Region (Segment {}, Bus {}-{}, Phys {:#x})",
-                {region.pci_segment_group}, {region.bus_number_start}, {region.bus_number_end}, {region.base_address});
-            regions.push(SexPciRegion {
-                segment: region.pci_segment_group,
-                bus_start: region.bus_number_start,
-                bus_end: region.bus_number_end,
-                phys_addr: region.base_address as usize,
-            });
+                {r.pci_segment_group}, {r.bus_number_start}, {r.bus_number_end}, {r.base_address});
+            regions.push(SexPciRegion { segment: r.pci_segment_group, bus_start: r.bus_number_start, bus_end: r.bus_number_end, phys_addr: r.base_address as usize });
         }
     } else {
         serial_println!("APIC: Warning: MCFG table not found or failed to parse. PCIe may not work.");
@@ -133,123 +123,69 @@ pub fn init_apic(rsdp_addr: u64, physical_memory_offset: VirtAddr) {
 
     if let InterruptModel::Apic(apic_info) = platform.interrupt_model {
         let lapic_virt = physical_memory_offset + apic_info.local_apic_address;
-        LAPIC_ADDR.store(lapic_virt.as_u64(), core::sync::atomic::Ordering::Release);
+        LAPIC_ADDR.store(lapic_virt.as_u64(), Ordering::Release);
         serial_println!("APIC: Found LAPIC at {:#x}", apic_info.local_apic_address);
-        
-        unsafe {
-            init_local_apic(lapic_virt);
-        }
+        unsafe { init_local_apic(lapic_virt); }
 
         let mut io_apics = IO_APICS.lock();
-        for io_apic in apic_info.io_apics.iter() {
-            serial_println!("APIC: Found I/O APIC {} at {:#x}", io_apic.id, io_apic.address);
-            io_apics.push(IoApicInfo {
-                id: io_apic.id,
-                address: io_apic.address,
-                global_system_interrupt_base: io_apic.global_system_interrupt_base,
-            });
+        for io in apic_info.io_apics.iter() {
+            serial_println!("APIC: Found I/O APIC {} at {:#x}", io.id, io.address);
+            io_apics.push(IoApicInfo { id: io.id, address: io.address, global_system_interrupt_base: io.global_system_interrupt_base });
         }
-
-        // Store MADT Interrupt Source Overrides for correct polarity/trigger.
         {
             let mut iso_map = ISO_OVERRIDES.lock();
             for iso in apic_info.interrupt_source_overrides.iter() {
                 let gsi = iso.global_system_interrupt;
                 if (gsi as usize) < 256 {
-                    let active_low = matches!(iso.polarity,
-                        acpi::platform::interrupt::Polarity::ActiveLow);
-                    let level = matches!(iso.trigger_mode,
-                        acpi::platform::interrupt::TriggerMode::Level);
-                    iso_map[gsi as usize] = Some(IsoOverride {
-                        isa_source: iso.isa_source,
-                        gsi,
-                        active_low,
-                        level_triggered: level,
-                    });
-                    serial_println!("APIC: ISO GSI {} <- ISA {} (active_low={}, level={})",
-                        gsi, iso.isa_source, active_low, level);
+                    let active_low = matches!(iso.polarity, acpi::platform::interrupt::Polarity::ActiveLow);
+                    let level = matches!(iso.trigger_mode, acpi::platform::interrupt::TriggerMode::Level);
+                    iso_map[gsi as usize] = Some(IsoOverride { isa_source: iso.isa_source, gsi, active_low, level_triggered: level });
+                    serial_println!("APIC: ISO GSI {} <- ISA {} (active_low={}, level={})", gsi, iso.isa_source, active_low, level);
                 }
             }
         }
-
         let mut processors = PROCESSORS.lock();
-        if let Some(proc_info) = platform.processor_info {
-            for proc in proc_info.application_processors.iter() {
-                processors.push(ProcessorInfo {
-                    id: proc.processor_uid,
-                    local_apic_id: proc.local_apic_id as u8,
-                    is_bsp: false,
-                });
+        if let Some(p) = platform.processor_info {
+            for ap in p.application_processors.iter() {
+                processors.push(ProcessorInfo { id: ap.processor_uid, local_apic_id: ap.local_apic_id as u8, is_bsp: false });
             }
-            processors.push(ProcessorInfo {
-                id: proc_info.boot_processor.processor_uid,
-                local_apic_id: proc_info.boot_processor.local_apic_id as u8,
-                is_bsp: true,
-            });
+            processors.push(ProcessorInfo { id: p.boot_processor.processor_uid, local_apic_id: p.boot_processor.local_apic_id as u8, is_bsp: true });
         }
     }
 }
 
 unsafe fn init_local_apic(_lapic_virt: VirtAddr) {
-    let ecx = core::arch::x86_64::__cpuid(1).ecx;
-    if crate::apic_timer::x2apic_supported(ecx) {
+    if apic_timer::x2apic_supported(core::arch::x86_64::__cpuid(1).ecx) {
         enable_x2apic_on_core();
-        X2APIC_ENABLED.store(true, core::sync::atomic::Ordering::Release);
+        X2APIC_ENABLED.store(true, Ordering::Release);
     }
-    write_lapic(0x080 / 4, crate::apic_timer::X2APIC_TPR, 0);
-    let svr = read_lapic(0x0F0 / 4, crate::apic_timer::X2APIC_SVR);
-    write_lapic(0x0F0 / 4, crate::apic_timer::X2APIC_SVR, svr | 0x100 | 0xFF);
+    write_lapic(0x080 / 4, apic_timer::X2APIC_TPR, 0);
+    let svr = read_lapic(0x0F0 / 4, apic_timer::X2APIC_SVR);
+    write_lapic(0x0F0 / 4, apic_timer::X2APIC_SVR, svr | 0x100 | 0xFF);
 }
 
 /// Maps an IRQ to a vector on a specific I/O APIC.
 pub unsafe fn map_irq(irq: u8, vector: u8, dest_lapic_id: u8, physical_memory_offset: VirtAddr) {
     let io_apics = IO_APICS.lock();
-    
-    // Find the correct I/O APIC based on the Global System Interrupt (GSI) base
-    // An ISA IRQ (0-15) sits on the GSI a MADT source override names, else on its own number.
     let gsi = if irq < 16 {
         ISO_OVERRIDES.lock().iter().flatten().find(|o| o.isa_source == irq).map_or(irq as u32, |o| o.gsi)
     } else { irq as u32 };
     let io_apic = io_apics.iter()
         .find(|io| gsi >= io.global_system_interrupt_base && gsi < io.global_system_interrupt_base + 24)
-        .or_else(|| io_apics.first()) // Fallback to first
-        .expect("APIC: No suitable I/O APIC found");
+        .or_else(|| io_apics.first()).expect("APIC: No suitable I/O APIC found");
 
-    let io_apic_virt = physical_memory_offset + io_apic.address as u64;
-    let io_apic_ptr = io_apic_virt.as_u64() as *mut u32;
-
-    let reg_sel = io_apic_ptr;
-    let reg_win = io_apic_ptr.offset(0x10 / 4);
-
-    // Redirection table entry for this IRQ (starts at 0x10, 2 registers per IRQ)
-    let relative_irq = gsi - io_apic.global_system_interrupt_base;
-    let low_index = 0x10 + relative_irq * 2;
-    let high_index = low_index + 1;
-
-    // Construct low 32-bit RTE: apply ISO override for polarity (bit 13) and trigger (bit 15).
+    let reg_sel = (physical_memory_offset + io_apic.address as u64).as_u64() as *mut u32;
+    let reg_win = reg_sel.offset(0x10 / 4);
+    let low_index = 0x10 + (gsi - io_apic.global_system_interrupt_base) * 2;
     let mut low_val = vector as u32;
-    {
-        let iso_map = ISO_OVERRIDES.lock();
-        if (gsi as usize) < 256 {
-            if let Some(ref iso) = iso_map[gsi as usize] {
-                if iso.active_low {
-                    low_val |= 1 << 13; // INT_POL = active-low
-                }
-                if iso.level_triggered {
-                    low_val |= 1 << 15; // TRIGGER_MODE = level
-                }
-            }
-        }
+    if let Some(ref iso) = ISO_OVERRIDES.lock().get(gsi as usize).and_then(|o| *o) {
+        if iso.active_low { low_val |= 1 << 13; }
+        if iso.level_triggered { low_val |= 1 << 15; }
     }
-
-    // Write low part: vector, delivery mode (000 = fixed), dest mode (0 = physical)
     reg_sel.write_volatile(low_index);
     reg_win.write_volatile(low_val);
-
-    // Write high part: destination (LAPIC ID)
-    reg_sel.write_volatile(high_index);
+    reg_sel.write_volatile(low_index + 1);
     reg_win.write_volatile((dest_lapic_id as u32) << 24);
-    
     serial_println!("APIC: Mapped GSI {} (IOAPIC {}) to Vector {} (Dest LAPIC {}, low={:#x})",
         gsi, io_apic.id, vector, dest_lapic_id, low_val);
 }
@@ -392,7 +328,7 @@ unsafe fn lapic_counts_over(wait: impl FnOnce() -> bool) -> Option<(u32, u64)> {
 }
 
 /// `ms` milliseconds by PIT channel 2 (one-shot); false if its output never went high.
-fn pit_wait(ms: u64) -> bool {
+pub(crate) fn pit_wait(ms: u64) -> bool {
     use x86_64::instructions::port::Port;
     const PIT_FREQ: u64 = 1_193_182;
     let count = ((PIT_FREQ * ms) / 1000).min(65535) as u16;

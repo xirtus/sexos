@@ -15,39 +15,19 @@ use super::TaskId;
 const NO_WAITER: u64 = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SignalOutcome {
-    /// Bits recorded; nobody was waiting.
-    Pending,
-    /// Bits recorded and this waiter must be woken.
-    Wake(TaskId),
-}
+pub enum SignalOutcome { Pending, Wake(TaskId) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WaitOutcome {
-    /// These bits were pending and are now cleared.
-    Ready(u64),
-    /// Nothing pending: the task is the waiter and should block.
-    Parked,
-    /// Another thread already waits on this notification.
-    Busy,
-}
+pub enum WaitOutcome { Ready(u64), Parked, Busy }
 
-pub struct Notification {
-    word: AtomicU64,
-    waiter: AtomicU64,
-}
-
-impl Default for Notification {
-    fn default() -> Self { Self::new() }
-}
+pub struct Notification { word: AtomicU64, waiter: AtomicU64 }
+impl Default for Notification { fn default() -> Self { Self::new() } }
 
 impl Notification {
     pub const fn new() -> Self { Self { word: AtomicU64::new(0), waiter: AtomicU64::new(NO_WAITER) } }
 
     pub fn signal(&self, bits: u64) -> SignalOutcome {
-        if bits == 0 {
-            return SignalOutcome::Pending;
-        }
+        if bits == 0 { return SignalOutcome::Pending; }
         self.word.fetch_or(bits, Ordering::AcqRel);
         match self.waiter.swap(NO_WAITER, Ordering::AcqRel) {
             NO_WAITER => SignalOutcome::Pending,
@@ -59,61 +39,33 @@ impl Notification {
     pub fn wait(&self, task: TaskId) -> WaitOutcome {
         debug_assert!(task < u64::MAX);
         let bits = self.word.swap(0, Ordering::AcqRel);
-        if bits != 0 {
-            return WaitOutcome::Ready(bits);
-        }
+        if bits != 0 { return WaitOutcome::Ready(bits); }
         match self.waiter.compare_exchange(NO_WAITER, task + 1, Ordering::AcqRel, Ordering::Acquire) {
-            // Already the waiter (woken spuriously, waiting again): stay parked.
             Ok(_) => {}
             Err(w) if w == task + 1 => {}
             Err(_) => return WaitOutcome::Busy,
         }
-        // A signal between the swap and the park saw no waiter: take its bits now.
         let late = self.word.swap(0, Ordering::AcqRel);
-        if late == 0 {
-            return WaitOutcome::Parked;
-        }
-        // Either we unpark ourselves, or the signaler already took us and its wake
-        // will be spurious. The bits are ours in both cases.
+        if late == 0 { return WaitOutcome::Parked; }
         let _ = self.waiter.compare_exchange(task + 1, NO_WAITER, Ordering::AcqRel, Ordering::Acquire);
         WaitOutcome::Ready(late)
     }
 
-    /// Takes the pending bits without waiting (zero when none).
     pub fn poll(&self) -> u64 { self.word.swap(0, Ordering::AcqRel) }
-
-    /// The waiter stops waiting. False means a signal already claimed it.
     pub fn cancel_wait(&self, task: TaskId) -> bool {
         self.waiter.compare_exchange(task + 1, NO_WAITER, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
-
     pub fn waiter(&self) -> Option<TaskId> {
-        match self.waiter.load(Ordering::Acquire) {
-            NO_WAITER => None,
-            w => Some(w - 1),
-        }
+        match self.waiter.load(Ordering::Acquire) { NO_WAITER => None, w => Some(w - 1) }
     }
-
     pub fn pending(&self) -> u64 { self.word.load(Ordering::Acquire) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BindError {
-    BadLine,
-    BadBit,
-    /// The line already signals some notification.
-    Bound,
-}
+pub enum BindError { BadLine, BadBit, Bound }
 
-/// Device interrupt line -> (notification id, bit). One word per line, so the
-/// interrupt handler finds its target with one load.
-pub struct IrqRoutes<const LINES: usize> {
-    routes: [AtomicU64; LINES],
-}
-
-impl<const LINES: usize> Default for IrqRoutes<LINES> {
-    fn default() -> Self { Self::new() }
-}
+pub struct IrqRoutes<const LINES: usize> { routes: [AtomicU64; LINES] }
+impl<const LINES: usize> Default for IrqRoutes<LINES> { fn default() -> Self { Self::new() } }
 
 impl<const LINES: usize> IrqRoutes<LINES> {
     #[allow(clippy::declare_interior_mutable_const)]
