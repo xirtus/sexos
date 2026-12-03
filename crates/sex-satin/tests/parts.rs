@@ -125,7 +125,7 @@ fn copy_engine_linear_packet_and_fence() {
         0x2003_8090, 0x56, 0x3000, 7, // SET_SEMAPHORE_A, B, PAYLOAD
         0x2004_8100, 0x12, 0x1000, 0x34, 0x2000, // OFFSET_IN and OFFSET_OUT
         0x2001_8106, 64, // LINE_LENGTH_IN
-        0x2001_80c0, 0x18e, // LAUNCH_DMA
+        0x2001_80c0, 0x0400_018e, // LAUNCH_DMA
     ]);
     let limit = 1 << 49;
     assert!(push::copy_linear(limit - 64, 0, 64, 64, 1).is_some());

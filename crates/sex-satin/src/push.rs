@@ -216,7 +216,9 @@ const CE_FLUSH_ENABLE: u32 = 1 << 2;
 const CE_RELEASE_ONE_WORD: u32 = 1 << 3;
 const CE_INTERRUPT_NON_BLOCKING: u32 = 2 << 5;
 const CE_DISABLE_PLC: u32 = 1 << 26;
-const CE_COPY_WITH_FLUSH: u32 = 2 | CE_FLUSH_ENABLE | (1 << 7) | (1 << 8);
+// R535 UVM uvm_hal_volta_ce_memcopy applies the class PLC mode to each launch.
+// uvm_hal_ampere_ce_plc_mode_c7b5 sets LAUNCH_DMA.DISABLE_PLC (bit 26).
+const CE_COPY_WITH_FLUSH: u32 = 2 | CE_FLUSH_ENABLE | (1 << 7) | (1 << 8) | CE_DISABLE_PLC;
 
 /// Encode the terminal AMPERE_DMA_COPY_B tracking semaphore used by NVIDIA R535 UVM.
 /// Append it after the copy methods on the same bound copy subchannel. The caller

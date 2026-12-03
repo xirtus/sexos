@@ -43,7 +43,7 @@ unsafe impl RoundtripMappings for Pins {
         assert_eq!((words[2], words[4]), (0x1000, 0x5000));
         assert_eq!((words[15], words[17]), (0x5000, 0x2000));
         assert_eq!((words[6], words[19]), (64, 64));
-        assert_eq!((words[8], words[21]), (0x186, 0x18e));
+        assert_eq!((words[8], words[21]), (0x0400_0186, 0x0400_018e));
         self.payload.set(words[12]);
     }
 }
