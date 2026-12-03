@@ -1,0 +1,33 @@
+[nvidia.boot_framebuffers] gpu_apertures_disjoint=Ok(true)
+[nvidia.boot_console] frames_checked=1 console_bytes=0 inventory=complete aperture=none
+[nvidia.copy.sor_observe] phase=pre_gsp id=0 assembly=0xe50832e4 armed=0xfc426088 caps=0x00000f0f count=0x00800404
+[nvidia.copy.sor_observe] phase=pre_gsp id=1 assembly=0x8e95aba6 armed=0x7e11a3ae caps=0x00000f0f count=0x00800404
+[nvidia.copy.sor_observe] phase=pre_gsp id=2 assembly=0xd2a8634f armed=0xb40d23ea caps=0x00000f0f count=0x00800404
+[nvidia.copy.sor_observe] phase=pre_gsp id=3 assembly=0xd56ea83d armed=0x0c198de6 caps=0x00000f0f count=0x00800404
+[nvidia.copy.sor_observe] phase=pre_gsp privring_before=0x00000000 privring_after=0x00000000
+[nvidia.copy.sor_observe] phase=after_gsp id=0 assembly=0xe50832e4 armed=0xfc426088 caps=0x00000f0f count=0x00800404
+[nvidia.copy.sor_observe] phase=after_gsp id=1 assembly=0x8e95aba6 armed=0x7e11a3ae caps=0x00000f0f count=0x00800404
+[nvidia.copy.sor_observe] phase=after_gsp id=2 assembly=0xd2a8634f armed=0xb40d23ea caps=0x00000f0f count=0x00800404
+[nvidia.copy.sor_observe] phase=after_gsp id=3 assembly=0xd56ea83d armed=0x0c198de6 caps=0x00000f0f count=0x00800404
+[nvidia.copy.sor_observe] phase=after_gsp privring_before=0x00000000 privring_after=0x00000000
+[nvidia.irq.ce2_msi] phase=ce2_ack pass=0 vector=7 fence=verified offgroup=untouched
+[nvidia.copy.vram] pass_complete pass=0 chid=0 seed=0xb7 bytes=64
+[nvidia.irq.ce2_msi] phase=ce2_ack pass=1 vector=7 fence=verified offgroup=untouched
+[nvidia.copy.vram] pass_complete pass=1 chid=8 seed=0x48 bytes=3968
+[nvidia.copy.retire] phase=pre_vas bus_master=1 pending=0
+[nvidia.copy.retire] phase=vas pass=0 handle=0x90fe0002 free=Object { client: 3251634177, object: 2432565250 } pool=retained
+[nvidia.copy.retire] phase=after_vas bus_master=1 pending=0
+[nvidia.copy.retire] phase=vas pass=1 handle=0x90fe0003 free=Object { client: 3251634177, object: 2432565251 } pool=retained
+[nvidia.copy.retire] phase=after_vas bus_master=1 pending=0
+[nvidia.copy.retire] phase=after_registration bus_master=1 pending=0
+[nvidia.copy.retire] phase=registration handle=0x8200c001 free=Object { client: 3251634177, object: 2181087233 } pool=retained
+[nvidia.copy.retire] complete vas=closed registration=identified pool=retained reset_verified=0
+[nvidia.reload] observation_vtd initial=Ok(VtdFaultCounts { domain: 7, drained: 0, page_zero_reads: 0, unit_overflows: Some(0) }) current=VtdFaultCounts { domain: 7, drained: 0, page_zero_reads: 0, unit_overflows: Some(0) }
+[nvidia.reload] display present=0xf sleep=0xf snooze=0x0 awake=0x0 active_with_cleanup=Ok([None, None, None, None])
+[nvidia.reload] sor_routes active=[None, None, None, None] saved=Ok(SorMap { entries: [(0, 0), (0, 0), (0, 0), (0, 0)], panel_reserved: 2 })
+[nvidia.reload] raw_armed_sor id=0 word=0xfc426088
+[nvidia.reload] raw_armed_sor id=1 word=0x7e11a3ae
+[nvidia.reload] raw_armed_sor id=2 word=0xb40d23ea
+[nvidia.reload] raw_armed_sor id=3 word=0x0c198de6
+[nvidia.reload] opaque_armed_sor accepted_by_zero_rm_map=1
+[nvidia.copy.unload] complete old_flush=Some(5396064) flush_low=0x525660 flush_high=0x0 pool=retained flr=0 reset_verified=0
