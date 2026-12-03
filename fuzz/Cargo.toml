@@ -65,6 +65,7 @@ sex-vt = { path = "../crates/sex-vt", default-features = false }
 sex-net = { path = "../crates/sex-net" }
 spindle-shell = { path = "../crates/spindle-shell" }
 sex-web = { path = "../crates/sex-web" }
+splicy = { path = "../apps/splicy", default-features = false }
 
 [[bin]]
 name = "fuzz_archive"
@@ -321,6 +322,18 @@ doc = false
 [[bin]]
 name = "fuzz_web_cache"
 path = "fuzz_targets/fuzz_web_cache.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_web_blocker"
+path = "fuzz_targets/fuzz_web_blocker.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_splicy_proxy"
+path = "fuzz_targets/fuzz_splicy_proxy.rs"
 test = false
 doc = false
 

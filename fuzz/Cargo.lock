@@ -2832,6 +2832,13 @@ name = "sex-net-config"
 version = "0.1.0"
 
 [[package]]
+name = "sex-office"
+version = "0.1.0"
+dependencies = [
+ "sex-font",
+]
+
+[[package]]
 name = "sex-pdx"
 version = "0.1.0"
 dependencies = [
@@ -2863,6 +2870,10 @@ dependencies = [
 
 [[package]]
 name = "sex-spell"
+version = "0.1.0"
+
+[[package]]
+name = "sex-splice"
 version = "0.1.0"
 
 [[package]]
@@ -3038,6 +3049,7 @@ dependencies = [
  "sex-wg",
  "sex-wifi",
  "spindle-shell",
+ "splicy",
  "vellum-edit",
  "wordcraft-engine",
 ]
@@ -3203,6 +3215,14 @@ checksum = "d91ed6c858b01f942cd56b37a94b3e0a1798290327d1236e4d9cf4eaca44d29d"
 dependencies = [
  "base64ct",
  "der",
+]
+
+[[package]]
+name = "splicy"
+version = "0.1.0"
+dependencies = [
+ "sex-office",
+ "sex-splice",
 ]
 
 [[package]]
