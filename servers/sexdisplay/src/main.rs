@@ -181,6 +181,8 @@ mod damage_regions;
 #[allow(dead_code)]
 mod cursor_plane;
 #[allow(dead_code)]
+mod live_compositor;
+#[allow(dead_code)]
 mod monitors;
 #[allow(dead_code)]
 mod capture;
