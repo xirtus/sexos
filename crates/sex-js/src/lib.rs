@@ -17,7 +17,9 @@ pub mod baseline;
 pub mod capture;
 pub mod recorder;
 pub mod code_cache;
+pub mod collections_proxy;
 pub mod document;
+pub mod es2022_compiler;
 pub mod es_modules;
 pub mod fast_vm;
 pub mod generational_gc;
@@ -35,6 +37,16 @@ pub use document::{ClassicScript, Document, FetchAsk, WsAsk};
 pub use capture::{Capture, CaptureAsk, Decision};
 pub use recorder::Recorders;
 pub use code_cache::CodeCache;
+pub use collections_proxy::{
+    same_value_zero, DateTimeParts, DateTimeStyle, IntlDateTimeFormat, IntlNumberFormat, JsMap,
+    JsProxy, JsSet, JsWeakMap, NumberStyle, ProxyError, ProxyHandler, ProxyTarget, Reflect,
+    RevokeHandle,
+};
+pub use es2022_compiler::{
+    execute_chunk_with_exceptions, ClassDescriptor, CompileError, CompiledChunk, Es2022Compiler,
+    ExceptionHandler, ExecOutcome, GeneratorResult, GeneratorState, GeneratorStatus, ThrowSite,
+    UpvalueDesc, YieldSite,
+};
 pub use es_modules::{
     BindingValue, ExportBinding, ExportKind, ImportKind, ImportMap, ImportSpec, LiveBindingStore,
     ModuleError, ModuleGraph, ModuleId, ModuleRecord, ResolvedBinding,
