@@ -16,6 +16,7 @@ diagnostic-gpu-bar0-boot-window = []
 # Opt-in PD 53 read-only BAR0 receipt after cooperative GSP unload and BM off.
 diagnostic-gpu-bar0-post-unload = ["diagnostic-gpu-bar0-boot-window"]
 diagnostic-gpu-flr-pci = ["diagnostic-gpu-bar0-post-unload"]
+diagnostic-gpu-vtd-detach = ["diagnostic-gpu-flr-pci"]
 
 # ── x86_64 reference binary (src/main.rs, auto-discovered) ─────────────────
 # ── AArch64 Phase-2 image (entry + PL011 serial only) ──────────────────────

@@ -1084,6 +1084,76 @@ pub fn observe_gpu_dma_custody(bdf: Bdf) -> Result<GpuDmaCustodyReceipt, &'stati
     })
 }
 
+/// After a separately proven GA104 FLR and BAR0 postflight, invalidate the
+/// GPU requester's VT-d context and IOTLB. The BOOT DMA pool and its page
+/// tables stay allocated: no new driver generation is admitted here.
+pub(crate) fn detach_x17_gpu_requester_after_reset(
+    bdf: Bdf,
+) -> Result<crate::gpu_iommu_detach::GpuDetachReceipt, &'static str> {
+    use crate::gpu_iommu_detach as model;
+    use core::cell::RefCell;
+    if (bdf.bus, bdf.dev, bdf.func) != (1, 0, 0) { return Err("wrong_gpu_requester"); }
+    let custody = observe_gpu_dma_custody(bdf)?;
+    if !custody.pool_intact || custody.requester_count != 1 || custody.loans != 0
+        || custody.stuck_pages != 0 || custody.faults != 0
+        || custody.page_zero_reads != 0 || custody.overflows != 0 || custody.pending_fault
+    { return Err("gpu_dma_custody_not_quiet"); }
+    let mut guard = STATE.lock();
+    let s = guard.as_mut().ok_or("iommu_unavailable")?;
+    if s.vendor != Vendor::Intel { return Err("x17_vtd_only"); }
+    let domains: Vec<_> = s.domains.iter().map(|d| model::DomainEntry { pd: d.pd, did: d.did }).collect();
+    let devices: Vec<_> = s.devices.iter().map(|d| model::RequesterEntry {
+        bdf: d.bdf.sid(), pd: d.pd, unit: d.unit,
+    }).collect();
+    let units: Vec<_> = s.units.iter().enumerate().map(|(index, u)| model::UnitStatus {
+        unit: index,
+        enabled: u.enabled,
+        faults: s.domains.iter().find(|d| d.did == custody.did).map_or(u64::MAX, |d| d.faults),
+        overflows: u.vtd_fault_overflows,
+        pending_fault: u.r32(vtd::FSTS) & (vtd::FSTS_PPF | vtd::FSTS_PFO) != 0,
+    }).collect();
+    let cell = RefCell::new(s);
+    model::detach_gpu_requesters(
+        model::GPU_PD, bdf.sid(), true, &domains, &devices, &units,
+        |raw, unit, did| {
+            if raw != bdf.sid() || did != custody.did {
+                return model::DetachOutcome::Rejected;
+            }
+            let mut borrow = cell.borrow_mut();
+            let s: &mut State = &mut borrow;
+            if unit >= s.units.len() || !s.units[unit].enabled {
+                return model::DetachOutcome::Rejected;
+            }
+            let levels = s.levels;
+            let (units, frames) = (&mut s.units, &mut s.frames);
+            if !units[unit].attach(frames, bdf, None, levels) {
+                return model::DetachOutcome::TimedOut;
+            }
+            let Hw::Vtd { contexts, .. } = &units[unit].hw else {
+                return model::DetachOutcome::Rejected;
+            };
+            let table = contexts[bdf.bus as usize];
+            let at = bdf.devfn() as usize * 2;
+            if table == 0 || frames.read(table, at) != 0 || frames.read(table, at + 1) != 0 {
+                return model::DetachOutcome::Rejected;
+            }
+            model::DetachOutcome::Confirmed
+        },
+        |unit| {
+            let borrow = cell.borrow();
+            let s: &State = &borrow;
+            let u = s.units.get(unit)?;
+            Some(model::UnitStatus {
+                unit,
+                enabled: u.enabled,
+                faults: s.domains.iter().find(|d| d.did == custody.did)?.faults,
+                overflows: u.vtd_fault_overflows,
+                pending_fault: u.r32(vtd::FSTS) & (vtd::FSTS_PPF | vtd::FSTS_PFO) != 0,
+            })
+        },
+    ).map_err(|e| e.reason())
+}
+
 /// For the self-test: run `f` with the unit translating `bdf`, its frames and a fresh domain id.
 pub(crate) fn with_unit<R>(bdf: Bdf, f: impl FnOnce(&mut TestAccess) -> R) -> Option<R> {
     let mut guard = STATE.lock();

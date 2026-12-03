@@ -371,6 +371,18 @@ fn nvidia_flr_restore_bars(pd: &ProtectionDomain, slot: u64) -> [u64; 5] {
                 "[nvidia.kernel_flr.bar0_postflight] ok=1 boot0={:#010x} wpr2_hi={:#010x} riscv_cpuctl={:#010x} flush_low={:#010x} flush_high={:#010x} reset_verified=0 pool_reusable=0",
                 s.boot0, s.wpr2_hi, s.gsp_riscv_cpuctl, s.flush_low, s.flush_high,
             );
+            if cfg!(feature = "diagnostic-gpu-vtd-detach") {
+                let bdf = sex_iommu::Bdf::new(1, 0, 0);
+                match crate::iommu::detach_x17_gpu_requester_after_reset(bdf) {
+                    Ok(r) => { crate::serial_println!(
+                        "[nvidia.kernel_flr.vtd_detach] ok=1 pd={} did={} requesters={} pool_preserved={} context_invalidated=1 iotlb_invalidated=1 pool_reusable=0",
+                        r.pd, r.did, r.count, r.pool_preserved as u8,
+                    ); }
+                    Err(reason) => { crate::serial_println!(
+                        "[nvidia.kernel_flr.vtd_detach] ok=0 reason={} pool_reusable=0", reason,
+                    ); }
+                }
+            }
             [0, u64::from(s.boot0), u64::from(s.wpr2_hi), u64::from(s.flush_low), u64::from(s.flush_high)]
         }
         Err(e) => {
