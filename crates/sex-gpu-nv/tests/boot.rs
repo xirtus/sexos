@@ -2114,7 +2114,7 @@ fn runs_the_private_vram_copy_probe_from_r535_boot_through_its_fence() {
 
 #[test]
 fn runs_two_coherent_vram_round_trips_in_one_epoch() {
-    use sex_gpu_nv::{copy_dma::{CopyPayload, Verification, MAX_COPY_BYTES}, copy_probe, display_vram::DisplayVram, memory_list::{self, RegisteredCopyVram}};
+    use sex_gpu_nv::{copy_dma::{CopyPayload, Verification, MAX_COPY_BYTES}, copy_probe, display_vram::DisplayVram, memory_list::{self, FreeState, RegisteredCopyVram}};
 
     for case in [0, 1, 2, 113] {
         let (result, _, _, _) = run_with_tail(0, false, Some(0), |sim, clock, memory, report, tail| {
@@ -2144,6 +2144,7 @@ fn runs_two_coherent_vram_round_trips_in_one_epoch() {
             let mut host = unsafe { sex_gpu_nv::channel::HostCopyChannels::new() };
             let mut tail = tail;
             let mut previous = vec![0; 64];
+            let mut retired = Vec::new();
             for (pass, (seed, bytes)) in [(0xb7, 64), (0x48, MAX_COPY_BYTES)].into_iter().enumerate() {
                 let base = tail.bus;
                 sim.copy_dma = Some(base);
@@ -2194,11 +2195,12 @@ fn runs_two_coherent_vram_round_trips_in_one_epoch() {
                 assert_eq!(probe.completion(&mut session, sim, clock), Ok(Verification::GuardChanged));
                 sim.bus_mut(guard, 1)[0] ^= 1;
                 assert_eq!(probe.completion(&mut session, sim, clock), Ok(Verification::Complete));
-                let retired = unsafe { probe.request_completed_retirement(&mut session, sim, clock) }.unwrap();
-                assert!(matches!(retired.channel_close.channel, rm::FreeReply::Object { object, .. }
+                let closed = unsafe { probe.request_completed_retirement(&mut session, sim, clock) }.unwrap();
+                assert!(matches!(closed.channel_close.channel, rm::FreeReply::Object { object, .. }
                     if object == 0xf1f00000 + u32::from(chid)));
                 assert!(sim.objects.contains(&(0x90fe0002, 0x90f1)));
                 assert_eq!(sim.bus(base + 0x1040, bytes), &copied);
+                retired.push(closed);
                 previous = copied;
                 tail = unused;
             }
@@ -2212,6 +2214,25 @@ fn runs_two_coherent_vram_round_trips_in_one_epoch() {
             }
             assert!(sim.objects.contains(&(memory_list::COPY_HANDLE, memory_list::CLASS)));
             assert!(!sim.free_requests.contains(&memory_list::COPY_HANDLE));
+            if case == 0 {
+                // The two channel closures and verified copies precede both
+                // VAS UNSET/FREE requests; only then can class-0x82 be freed.
+                for (pass, token) in retired.iter_mut().enumerate() {
+                    let receipt = unsafe { token.request_vas_teardown(&mut session, sim, clock) }.unwrap();
+                    assert_eq!(receipt.vaspace, 0x90fe0002 + pass as u32);
+                    assert_eq!(receipt.free, rm::FreeReply::Object {
+                        client: rm::CLIENT, object: receipt.vaspace,
+                    });
+                }
+                let free = unsafe {
+                    registration.request_free_after_vas_retirement(&mut session, sim, clock)
+                }.unwrap();
+                assert_eq!(free, rm::FreeReply::Object {
+                    client: rm::CLIENT, object: memory_list::COPY_HANDLE,
+                });
+                assert_eq!(registration.free_state(), FreeState::Identified);
+                assert_eq!(&sim.free_requests[4..], &[0x90fe0002, 0x90fe0003, memory_list::COPY_HANDLE]);
+            }
         });
         result.unwrap();
     }

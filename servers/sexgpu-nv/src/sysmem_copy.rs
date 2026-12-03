@@ -115,6 +115,77 @@ impl<'dma> Sweep<'dma> {
         self.tail.is_some() && self.next + BATCH_PASSES <= EPOCH_PASSES
     }
 
+    /// One-shot cooperative VAS and class-0x82 RM teardown experiment after
+    /// both verified CE2 copies. Does not free host backing, unload GSP, reset
+    /// the GPU or grant a new epoch. An uncertain reply stops further requests.
+    #[cfg(feature = "diagnostic-copy-retire-vas")]
+    pub(super) fn request_retirement(
+        &mut self, session: &mut Session<'_, '_>, bar0: &mut Bar0, bars: n::Bars,
+    ) -> Result<(), Error> {
+        if self.next != 2 || self.retired[0].is_none() || self.retired[1].is_none()
+            || self.retired[2..].iter().any(Option::is_some)
+            || self.registration.is_none() || n::bars(n::SLOT) != Ok(bars)
+        {
+            return Err(Error::Gsp("copy retirement lacks exact two-pass ownership"));
+        }
+        for retired in self.retired[..2].iter().flatten() {
+            if !matches!(retired.channel_close.copy_object, rm::FreeReply::Object { .. })
+                || !matches!(retired.channel_close.channel, rm::FreeReply::Object { .. })
+            {
+                return Err(Error::Gsp("copy retirement lacks identified channel FREE receipts"));
+            }
+        }
+        let baseline = self.baseline.ok_or(Error::Gsp("copy retirement lacks VT-d baseline"))?;
+        if baseline.drained != 0 || baseline.page_zero_reads != 0 || baseline.unit_overflows != Some(0) {
+            return Err(Error::Gsp("copy retirement requires zero VT-d fault baseline"));
+        }
+        let mut clock = GuardClock(baseline, LABEL);
+        let check_pcie = |phase: &str| -> Result<(), Error> {
+            if n::bars(n::SLOT) != Ok(bars) {
+                return Err(Error::Gsp("copy retirement PCI BARs changed"));
+            }
+            let status = n::pcie_status(n::SLOT)
+                .map_err(|_| Error::Gsp("copy retirement PCIe status unavailable"))?;
+            log!("[nvidia.copy.retire] phase={} bus_master={} pending={}", phase,
+                status.bus_master_enabled() as u8, status.transaction_pending() as u8);
+            if status.command & sex_pdx::pci_command::MEMORY == 0
+                || !status.bus_master_enabled() || status.transaction_pending()
+            {
+                return Err(Error::Gsp("copy retirement PCIe state changed"));
+            }
+            Ok(())
+        };
+        check_events(session, bar0, &mut clock)?;
+        check_pcie("pre_vas")?;
+        for pass in 0..2 {
+            let retired = self.retired[pass].as_mut().unwrap();
+            // SAFETY: the sole diagnostic epoch has verified each private
+            // GPFIFO GET/PUT, both fences and bytes; STOP, CHRAM idle and both
+            // identified object FREE replies preceded a quiet event/PCI window.
+            // All DMA and VRAM backing remains pinned on every outcome.
+            let receipt = unsafe { retired.request_vas_teardown(session, bar0, &mut clock) }?;
+            log!("[nvidia.copy.retire] phase=vas pass={} handle={:#x} free={:?} pool=retained",
+                pass, receipt.vaspace, receipt.free);
+            let start = sex_pdx::get_ticks();
+            loop {
+                check_events(session, bar0, &mut clock)?;
+                if sex_pdx::get_ticks().wrapping_sub(start) >= QUIET_MS { break; }
+                clock.pause()?;
+            }
+            check_pcie("after_vas")?;
+        }
+        let registration = self.registration.as_mut().unwrap();
+        // SAFETY: both VAS teardowns had identified replies, each channel was
+        // closed and idle, no new work can enter this one-shot path, and the
+        // bounded post-VAS windows found no PCI or VT-d change.
+        let free = unsafe { registration.request_free_after_vas_retirement(session, bar0, &mut clock) }?;
+        check_events(session, bar0, &mut clock)?;
+        check_pcie("after_registration")?;
+        log!("[nvidia.copy.retire] phase=registration handle={:#x} free={:?} pool=retained",
+            memory_list::COPY_HANDLE, free);
+        Ok(())
+    }
+
     pub(super) fn run_batch(
         &mut self, session: &mut Session<'_, '_>, bar0: &mut Bar0, report: &Report,
         chip: Chip, info: &StaticInfo, vendor: u16, product: u16, bars: n::Bars, request: n::SweepRequest,

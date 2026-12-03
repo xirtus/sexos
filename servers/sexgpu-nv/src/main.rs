@@ -602,7 +602,15 @@ pub extern "C" fn _start() -> ! {
                 framebuffer_disjoint.ok(),
             );
             match result {
-                Ok(()) => log!("{} complete pool=retained vas=attached", sysmem_copy::LABEL),
+                Ok(()) => {
+                    #[cfg(feature = "diagnostic-copy-retire-vas")]
+                    match copy.request_retirement(&mut session, &mut bar0, bars) {
+                        Ok(()) => log!("[nvidia.copy.retire] complete vas=closed registration=identified pool=retained reset_verified=0"),
+                        Err(e) => log!("[nvidia.copy.retire] stopped reason={:?} pool=retained reset_verified=0", e),
+                    }
+                    #[cfg(not(feature = "diagnostic-copy-retire-vas"))]
+                    log!("{} complete pool=retained vas=attached", sysmem_copy::LABEL);
+                }
                 Err(e) => log!("{} stopped reason={:?} pool=retained", sysmem_copy::LABEL, e),
             }
         } else {
