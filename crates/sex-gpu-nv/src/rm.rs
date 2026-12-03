@@ -48,6 +48,9 @@ const CLASS_LIST_PARAMS: usize = 4 + MAX_DEVICE_CLASSES * 4;
 
 /// NVIDIA 535.113.01 ctrlc36f.h: one opaque NvU32 on an already-allocated channel.
 pub const CTRL_GPFIFO_GET_WORK_SUBMIT_TOKEN: u32 = 0xc36f_0108;
+/// R535 `ctrla06fgpfifo.h`: channel BIND and runlist SCHEDULE controls.
+pub const CTRL_GPFIFO_BIND: u32 = 0xa06f_0104;
+pub const CTRL_GPFIFO_SCHEDULE: u32 = 0xa06f_0103;
 
 /// Messages are awaited this many times 10 us (nouveau allows seconds per RPC).
 pub const DEFAULT_POLLS: u32 = 200_000;
@@ -422,6 +425,68 @@ impl<'m, 'a> Session<'m, 'a> {
         }
     }
 
+    /// R535 ordinary GR channel BIND. Nouveau performs this after C56F ALLOC
+    /// and before SCHEDULE or context promotion. No GPFIFO is published.
+    ///
+    /// # Safety
+    /// `channel` is a successfully allocated, exclusively owned C56F on
+    /// `engine`; its VAS, USERD and all DMA backing remain pinned through any
+    /// uncertain reply and until independently verified retirement/reset.
+    pub unsafe fn bind_gr_channel(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+        channel: u32, engine: u32) -> Result<GrBindReceipt, Error> {
+        if !(1..=8).contains(&engine) || channel == 0 || channel == CLIENT
+            || channel == DEVICE || channel == SUBDEVICE {
+            return Err(Error::Gsp("invalid GR bind identity"));
+        }
+        let params = engine.to_le_bytes();
+        let mut frame = [0u8; CONTROL_HDR + 4];
+        control_request(&mut frame, CLIENT, channel, CTRL_GPFIFO_BIND, &params);
+        let reply = self.call(m, c, FN_GSP_RM_CONTROL, &frame)?;
+        channel_control_ack(reply, CLIENT, channel, CTRL_GPFIFO_BIND, 4)?;
+        Ok(GrBindReceipt { channel, engine })
+    }
+
+    /// R535 ordinary GR channel SCHEDULE with `bEnable=1` and the default
+    /// `bSkipSubmit=0`, as in Nouveau. This does not submit any user GPFIFO.
+    ///
+    /// # Safety
+    /// The channel and its backing are still owned and pinned in the same RM
+    /// generation as `bound`. On any error, do not reuse backing without a
+    /// verified channel retirement or GPU reset.
+    pub unsafe fn schedule_gr_channel(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+        bound: GrBindReceipt) -> Result<GrScheduleReceipt, Error> {
+        let mut frame = [0u8; CONTROL_HDR + 8];
+        let mut params = [0u8; 8];
+        wr32(&mut params, 0, 1); // bEnable
+        control_request(&mut frame, CLIENT, bound.channel, CTRL_GPFIFO_SCHEDULE, &params);
+        let reply = self.call(m, c, FN_GSP_RM_CONTROL, &frame)?;
+        channel_control_ack(reply, CLIENT, bound.channel, CTRL_GPFIFO_SCHEDULE, 8)?;
+        Ok(GrScheduleReceipt { channel: bound.channel, engine: bound.engine })
+    }
+
+    /// Allocate C7C0 on a scheduled, promoted ordinary GR channel. A class
+    /// object is not evidence of QMD execution; no command is submitted here.
+    ///
+    /// # Safety
+    /// `scheduled` and `promoted` refer to the same live RM generation and
+    /// all context, command, USERD and VAS backing remain pinned. Preserve
+    /// every lease after any ambiguous allocation reply.
+    pub unsafe fn alloc_compute_object(&mut self, m: &mut impl Mmio, c: &mut impl Clock,
+        scheduled: GrScheduleReceipt,
+        promoted: crate::gr_golden::PromotedGrChannel,
+        object: u32) -> Result<ComputeObjectReceipt, Error> {
+        const CLASS: u32 = crate::compute_probe::COMPUTE_CLASS;
+        if scheduled.channel != promoted.channel() || scheduled.engine != 1
+            || object == 0 || [CLIENT, DEVICE, SUBDEVICE, scheduled.channel].contains(&object) {
+            return Err(Error::Gsp("compute object lacks scheduled promoted GR channel"));
+        }
+        let mut frame = [0u8; ALLOC_HDR];
+        alloc_request(&mut frame, CLIENT, scheduled.channel, object, CLASS, &[]);
+        let reply = self.call(m, c, FN_GSP_RM_ALLOC, &frame)?;
+        compute_object_ack(&frame, reply)?;
+        Ok(ComputeObjectReceipt { channel: scheduled.channel, object })
+    }
+
     /// Run an RM control on `object`; returns the control's parameters as GSP-RM
     /// filled them in.
     pub fn control(&mut self, m: &mut impl Mmio, c: &mut impl Clock, client: u32, object: u32, cmd: u32, params: &[u8]) -> Result<&[u8], Error> {
@@ -775,12 +840,90 @@ mod gr_alloc_telemetry_tests {
     }
 }
 
+#[cfg(test)]
+mod gr_channel_control_tests {
+    use super::*;
+
+    #[test]
+    fn r535_bind_and_schedule_control_layouts() {
+        let mut bind = [0u8; CONTROL_HDR + 4];
+        control_request(&mut bind, CLIENT, 0xf1f0_0008, CTRL_GPFIFO_BIND,
+            &1u32.to_le_bytes());
+        assert_eq!(rd32(&bind, 8), Some(0xa06f_0104));
+        assert_eq!(rd32(&bind, 16), Some(4));
+        assert_eq!(rd32(&bind, CONTROL_HDR), Some(1));
+        assert!(channel_control_ack(&bind, CLIENT, 0xf1f0_0008,
+            CTRL_GPFIFO_BIND, 4).is_ok());
+
+        let mut schedule = [0u8; CONTROL_HDR + 8];
+        let mut params = [0u8; 8];
+        wr32(&mut params, 0, 1);
+        control_request(&mut schedule, CLIENT, 0xf1f0_0008,
+            CTRL_GPFIFO_SCHEDULE, &params);
+        assert_eq!(rd32(&schedule, 8), Some(0xa06f_0103));
+        assert_eq!(rd32(&schedule, 16), Some(8));
+        assert_eq!(rd32(&schedule, CONTROL_HDR), Some(1));
+        assert_eq!(rd32(&schedule, CONTROL_HDR + 4), Some(0));
+        assert!(channel_control_ack(&schedule, CLIENT, 0xf1f0_0008,
+            CTRL_GPFIFO_SCHEDULE, 8).is_ok());
+        assert!(channel_control_ack(&schedule, CLIENT, 0xf1f0_0000,
+            CTRL_GPFIFO_SCHEDULE, 8).is_err());
+        assert!(channel_control_ack(&schedule[..CONTROL_HDR], CLIENT, 0xf1f0_0008,
+            CTRL_GPFIFO_SCHEDULE, 8).is_err());
+        wr32(&mut schedule, 12, 0x1f);
+        assert_eq!(channel_control_ack(&schedule, CLIENT, 0xf1f0_0008,
+            CTRL_GPFIFO_SCHEDULE, 8),
+            Err(Error::Rm { what: CTRL_GPFIFO_SCHEDULE, status: 0x1f }));
+    }
+
+    #[test]
+    fn c7c0_requires_exact_parent_object_and_zero_parameter_reply() {
+        let mut request = [0u8; ALLOC_HDR];
+        alloc_request(&mut request, CLIENT, 0xf1f0_0008, 0xc7c0_0008,
+            crate::compute_probe::COMPUTE_CLASS, &[]);
+        assert_eq!(rd32(&request, 12), Some(0xc7c0));
+        assert!(compute_object_ack(&request, &request).is_ok());
+        let mut wrong_parent = request;
+        wr32(&mut wrong_parent, 4, DEVICE);
+        assert!(compute_object_ack(&request, &wrong_parent).is_err());
+        let mut wrong_size = request;
+        wr32(&mut wrong_size, 20, 4);
+        assert!(compute_object_ack(&request, &wrong_size).is_err());
+        let mut failure = request;
+        wr32(&mut failure, 16, 0x1f);
+        assert_eq!(compute_object_ack(&request, &failure),
+            Err(Error::Rm { what: 0xc7c0, status: 0x1f }));
+    }
+}
+
 /// Transport evidence from RM_FREE. Callers must retain backing after an
 /// uncertain transaction and independently establish channel quiescence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FreeReply {
     HeaderOnly,
     Object { client: u32, object: u32 },
+}
+
+/// Correlated RM acknowledgments only. Neither grants permission to publish
+/// a GPFIFO entry or retire a backing lease.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrBindReceipt { channel: u32, engine: u32 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrScheduleReceipt { channel: u32, engine: u32 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComputeObjectReceipt { channel: u32, object: u32 }
+
+impl GrBindReceipt {
+    pub fn channel(self) -> u32 { self.channel }
+    pub fn engine(self) -> u32 { self.engine }
+}
+impl GrScheduleReceipt {
+    pub fn channel(self) -> u32 { self.channel }
+    pub fn engine(self) -> u32 { self.engine }
+}
+impl ComputeObjectReceipt {
+    pub fn channel(self) -> u32 { self.channel }
+    pub fn object(self) -> u32 { self.object }
 }
 
 /// Correlated R535 GR context promotion control reply. All physical and GPU
@@ -807,6 +950,34 @@ pub fn alloc_request(out: &mut [u8], client: u32, parent: u32, object: u32, clas
     wr32(out, 12, class);
     wr32(out, 20, params.len() as u32);
     out[ALLOC_HDR..ALLOC_HDR + params.len()].copy_from_slice(params);
+}
+
+fn channel_control_ack(reply: &[u8], client: u32, channel: u32,
+    command: u32, param_bytes: usize) -> Result<(), Error> {
+    if reply.len() < CONTROL_HDR || rd32(reply, 0) != Some(client)
+        || rd32(reply, 4) != Some(channel) || rd32(reply, 8) != Some(command) {
+        return Err(Error::Gsp("uncorrelated GR channel control reply"));
+    }
+    match rd32(reply, 12) {
+        Some(0) if reply.len() == CONTROL_HDR + param_bytes
+            && rd32(reply, 16) == Some(param_bytes as u32) => Ok(()),
+        Some(0) => Err(Error::Gsp("unexpected GR channel control reply length")),
+        Some(status) => Err(Error::Rm { what: command, status }),
+        None => Err(Error::Gsp("missing GR channel control status")),
+    }
+}
+
+fn compute_object_ack(request: &[u8; ALLOC_HDR], reply: &[u8]) -> Result<(), Error> {
+    let class = crate::compute_probe::COMPUTE_CLASS;
+    if reply.len() != ALLOC_HDR || reply[..16] != request[..16]
+        || rd32(reply, 20) != Some(0) {
+        return Err(Error::Gsp("uncorrelated C7C0 allocation reply"));
+    }
+    match rd32(reply, 16) {
+        Some(0) => Ok(()),
+        Some(status) => Err(Error::Rm { what: class, status }),
+        None => Err(Error::Gsp("missing C7C0 allocation status")),
+    }
 }
 
 /// `rpc_gsp_rm_control_v03_00` + params.

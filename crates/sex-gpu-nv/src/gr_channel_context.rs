@@ -8,7 +8,7 @@ use crate::{channel::{HostChannelReservation, PARAM_BYTES},
     gr_child_dma::ChannelBacking,
     gr_context::{self, ContextRequirements, PromoteEntry, PromotionKind},
     gr_golden::{GoldenContext, GoldenLease, GoldenPlan, PromotedGrChannel}, gr_vm::{self, MappedExtent},
-    fifo::GrRoute, layout, pte::{Access, Aperture}, rm::{self, GrPromotionReceipt, Session},
+    fifo::GrRoute, layout, pte::{Access, Aperture}, rm::{self, GrPromotionReceipt, GrScheduleReceipt, Session},
     tlb, Clock, Dma, Error, Mmio};
 
 const PRIVATE: usize = 2;
@@ -231,17 +231,19 @@ impl<'golden, 'epoch, 'dma> ChannelContextOwner<'golden, 'epoch, 'dma> {
     pub fn promotion_receipt(&self) -> Option<GrPromotionReceipt> { self.receipt }
     pub fn promoted_identity(&self) -> Option<PromotedGrChannel> { self.admitted }
 
-    /// Requires a previously acknowledged C56F allocation bound to this
-    /// attached VAS. A promotion receipt still does not establish execution.
+    /// Requires a previously acknowledged C56F allocation, BIND and SCHEDULE
+    /// on this attached VAS. A promotion receipt still does not establish execution.
     ///
     /// # Safety
-    /// The caller has correlated the live C56F channel to this VAS and kept
-    /// the command backing pinned. Retain all leases after any uncertain RPC
+    /// `scheduled` came from this live channel in the same RM generation and
+    /// the caller kept command backing pinned. Retain leases after any uncertain RPC
     /// until the channel is independently idle/retired or the GPU is reset.
     pub unsafe fn promote(&mut self, session: &mut Session<'_, '_>,
         mmio: &mut impl Mmio, clock: &mut impl Clock,
-        subdevice: u32, channel: u32) -> Result<GrPromotionReceipt, Error> {
-        if self.state != State::Attached || channel == 0 {
+        subdevice: u32, scheduled: GrScheduleReceipt) -> Result<GrPromotionReceipt, Error> {
+        let channel = scheduled.channel();
+        if self.state != State::Attached || channel == 0 || scheduled.engine() != 1
+            || subdevice != rm::SUBDEVICE {
             return Err(Error::Gsp("GR channel VAS not ready for promotion"));
         }
         let params = gr_context::encode_promotion(rm::CLIENT, channel, &self.plan.promotion)?;
