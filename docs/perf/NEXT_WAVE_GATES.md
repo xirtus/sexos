@@ -4,27 +4,27 @@
 
 - **Overall Gate:** **PASS**
 - **Mode:** `full`
-- **Git:** `next-wave/integrated` @ `f0723025b`
-- **Generated:** `2026-12-03T05:12:12Z`
+- **Git:** `next-wave/integrated` @ `c3c8af2b8`
+- **Generated:** `2026-12-03T05:33:21Z`
 - **Suites:** `15` passed, `0` failed, `0` skipped, `0` missing (total `15`)
-- **Tests:** `191` / `191` passed (`0` failures, `0` errors, `0` skipped) in `34657.3 ms`
+- **Tests:** `191` / `191` passed (`0` failures, `0` errors, `0` skipped) in `33823.1 ms`
 
 ## Suite Results
 
 | Suite | Category | Status | Tests | Duration (ms) | Notes |
 | --- | --- | --- | ---: | ---: | --- |
-| `kernel-guardrails` | guardrail | **PASS** | 7 | 188.6 |  |
-| `dependency-identity` | guardrail | **PASS** | 9 | 146.5 |  |
-| `self-wait-source` | proof | **PASS** | 16 | 3228.1 | slow |
-| `self-wait-log` | proof | **PASS** | 13 | 48.1 |  |
-| `runtime-proof` | proof | **PASS** | 41 | 28255.8 | slow |
-| `scoreboard` | perf | **PASS** | 17 | 78.3 |  |
-| `binary-budget` | perf | **PASS** | 8 | 48.2 |  |
-| `x17-proof` | hardware | **PASS** | 6 | 44.3 |  |
-| `crash-recovery` | resilience | **PASS** | 16 | 39.9 |  |
-| `readiness-audit` | readiness | **PASS** | 12 | 826.3 |  |
-| `ui-naming` | assurance | **PASS** | 6 | 125.0 |  |
-| `trend-tracker` | perf | **PASS** | 11 | 145.0 |  |
-| `license-bridge` | assurance | **PASS** | 3 | 552.5 |  |
-| `resource-efficiency` | efficiency | **PASS** | 11 | 333.6 |  |
-| `gate-runner-self` | assurance | **PASS** | 15 | 597.0 |  |
+| `kernel-guardrails` | guardrail | **PASS** | 7 | 185.2 |  |
+| `dependency-identity` | guardrail | **PASS** | 9 | 137.2 |  |
+| `self-wait-source` | proof | **PASS** | 16 | 3128.4 | slow |
+| `self-wait-log` | proof | **PASS** | 13 | 47.5 |  |
+| `runtime-proof` | proof | **PASS** | 41 | 28364.8 | slow |
+| `scoreboard` | perf | **PASS** | 17 | 74.4 |  |
+| `binary-budget` | perf | **PASS** | 8 | 54.2 |  |
+| `x17-proof` | hardware | **PASS** | 6 | 46.6 |  |
+| `crash-recovery` | resilience | **PASS** | 16 | 39.3 |  |
+| `readiness-audit` | readiness | **PASS** | 12 | 575.1 |  |
+| `ui-naming` | assurance | **PASS** | 6 | 108.5 |  |
+| `trend-tracker` | perf | **PASS** | 11 | 125.0 |  |
+| `license-bridge` | assurance | **PASS** | 3 | 394.7 |  |
+| `resource-efficiency` | efficiency | **PASS** | 11 | 222.7 |  |
+| `gate-runner-self` | assurance | **PASS** | 15 | 319.6 |  |
