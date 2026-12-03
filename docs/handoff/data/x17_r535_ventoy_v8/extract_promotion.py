@@ -75,9 +75,10 @@ def decode(raw: bytes, require_golden: bool = False) -> dict:
         if kind == 1:
             pending.append(record)
         else:
-            key = (client, obj, record['channel_client'], record['channel'])
+            key = (seq, client, obj, record['channel_client'], record['channel'])
             matches = [i for i, req in enumerate(pending)
-                       if (req['client'], req['subdevice'], req['channel_client'], req['channel']) == key]
+                       if (req['rpc_sequence'], req['client'], req['subdevice'],
+                           req['channel_client'], req['channel']) == key]
             if len(matches) != 1:
                 raise ValueError(f'unpaired or ambiguous PROMOTE_CTX reply at {start}')
             request = pending.pop(matches[0])

@@ -38,8 +38,40 @@ Use a **copy** of the accepted v7r3 Artix 6.13.8 build tree and ISO staging area
 4. Use a distinct v8 boot entry that runs `/opt/x17/v8/auto-v8-promotion.sh` and enables `nouveau.r535_boot_capture=1` and `nouveau.r535_gpfifo_capture=1`. Build a uniquely named ISO preserving v7r3 hybrid GRUB/EFI metadata. Rehearse the no-GA104 `SKIP` path, export, SHA256SUMS verification and auto-reboot in UEFI QEMU with only a disposable Ventoy-shaped USB image. The VM cannot prove golden capture.
 5. Stage only on the **external** Ventoy USB identified by PARTUUID `a1f12885-01`, UUID `4E21-0000`, label `Ventoy`, exFAT and USB parent. Hash the staged ISO after writing and after read-only remount. Keep the internal SexOS partitions unmounted. Report the exact ISO path/SHA-256, module SHA-256/vermagic, QEMU receipt and GRUB entry before the physical run.
 
-After the x17 boot, verify both manifests from a read-only Ventoy mount and run `extract_promotion.py`, `extract_vas.py`, and `extract_alloc.py` against the exported startup `boot.bin` and phase `rpc.bin`. Compare the successful golden request/reply bytes and normalized entry order with the SexOS v162 request dump, whose 560-byte parameters still hash to `21d85f4c21108ddb295ecd70fd09f2c0890ce992f977e442005c197aba6acce5`. Correlate the golden VAS root and allocation tree by client, object handle, sequence, and timing, then compare their apertures and parent relationships against SexOS. A missing golden pair or startup VAS root, nonzero loss, nonzero RM status, unmatched module/firmware identity, or an unproven golden/VAS client-and-timing join leaves the oracle incomplete; it does not justify changing SexOS promotion fields.
+After the x17 boot, verify both manifests from a read-only Ventoy mount and run `extract_promotion.py`, `extract_vas.py`, and `extract_alloc.py` against the exported startup `boot.bin` and phase `rpc.bin`. Compare the successful golden request/reply bytes and normalized entry order with the SexOS v162 request dump, whose 560-byte parameters still hash to `21d85f4c21108ddb295ecd70fd09f2c0890ce992f977e442005c197aba6acce5`. Use the offline correlation command below to establish the golden VAS root and allocation tree, then compare their apertures and parent relationships against SexOS. A missing golden pair or startup VAS root, nonzero loss, nonzero RM status, unmatched module/firmware identity, or an unproven golden/VAS allocation chain leaves the oracle incomplete; it does not justify changing SexOS promotion fields.
 
 For a captured golden pair, run `compare_sexos_log.py SEXOS_V160_LOG LINUX_BOOT_BIN --golden`. It selects the first nine-entry reply with zero control and RPC status, reports matching buffer IDs with per-field differences, and fails if no successful golden pair exists. Physical addresses and GPU VAs are expected to differ between operating systems; compare their ranges and mapping rules separately before treating an address difference as a defect.
+
+## Offline golden VAS correlation
+
+Run the correlator on a verified raw snapshot with the ALLOC, reserved-PDE and
+PROMOTE_CTX exchanges in one record stream.
+
+```sh
+python3 docs/handoff/data/x17_r535_ventoy_v8/correlate_alloc.py /path/to/boot.bin \
+  > /tmp/x17-golden-alloc-correlation.json
+python3 -m unittest discover -s docs/handoff/data/x17_r535_ventoy_v8 -p 'test_*.py'
+```
+
+The tool pairs each RPC within its function and walks from the promotion's
+client, subdevice and channel to the channel's explicit R535 C56F
+`hVASpace` field at parameter offset `0x1c`. It checks the client root,
+device, subdevice and VAS allocation parents, and verifies ordering with raw
+record offsets. Nouveau allocates the VAS, copies its reserved PDEs, allocates
+the golden C56F and then promotes that channel. The tool uses the
+[Nouveau golden GR path](https://github.com/gregkh/linux/blob/v6.13.8/drivers/gpu/drm/nouveau/nvkm/engine/gr/r535.c),
+[Nouveau VAS promotion](https://github.com/gregkh/linux/blob/v6.13.8/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/r535.c)
+and [R535 channel allocation ABI](https://github.com/gregkh/linux/blob/v6.13.8/drivers/gpu/drm/nouveau/include/nvrm/535.113.01/common/sdk/nvidia/inc/alloc/alloc_channel.h).
+The report includes hashes of these reference sources, the input snapshot
+SHA-256, full matched RPC records and all decoded candidates.
+
+Exit code 0 means one golden promotion has one complete captured chain. Exit
+code 1 means ambiguous or incomplete and still emits JSON. Exit code 2
+indicates invalid, lossy, unpaired or unreadable input. Repeated controls
+sharing the referenced client and VAS remain ambiguous without a captured
+generation edge. The v8 startup filter omits FREE RPCs, so the correlator
+also leaves repeated allocation handles unresolved. It never joins handles
+from separate boots or capture windows. Module and firmware identity still
+come from the verified hardware receipt.
 
 No ISO was built or staged and no x17 command was sent by this branch.

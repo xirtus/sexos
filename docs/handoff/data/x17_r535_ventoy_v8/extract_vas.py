@@ -42,7 +42,7 @@ def decode(raw: bytes) -> dict:
             continue
         if len(data) < RPC.size + CONTROL.size:
             raise ValueError(f'short RM control at {start}')
-        length, wire_fn = struct.unpack_from('<II', data, 8)
+        _, _, length, wire_fn, outer, private, sequence, _ = RPC.unpack_from(data)
         if wire_fn != 76 or length != original or captured != original:
             raise ValueError(f'uncorrelated RM control at {start}')
         client, obj, command, status, n, _ = CONTROL.unpack_from(data, RPC.size)
@@ -61,8 +61,8 @@ def decode(raw: bytes) -> dict:
                            'aperture': aperture, 'page_shift': shift})
         record = {'record_offset': start, 'monotonic_ns': ns,
                   'client': client, 'vas': obj, 'control_status': status,
-                  'rpc_outer_status': struct.unpack_from('<I', data, 16)[0],
-                  'rpc_private_status': struct.unpack_from('<I', data, 20)[0],
+                  'rpc_outer_status': outer, 'rpc_private_status': private,
+                  'rpc_sequence': sequence,
                   'subdevice': subdevice, 'subdevice_id': subdevice_id,
                   'page_size': page_size, 'va_lo': va_lo, 'va_hi': va_hi,
                   'levels': levels, 'params_sha256': hashlib.sha256(params).hexdigest(),
@@ -70,9 +70,9 @@ def decode(raw: bytes) -> dict:
         if kind == 1:
             pending.append(record)
         else:
-            key = (client, obj, va_lo, va_hi)
+            key = (sequence, client, obj, va_lo, va_hi)
             matches = [i for i, req in enumerate(pending)
-                       if (req['client'], req['vas'], req['va_lo'], req['va_hi']) == key]
+                       if (req['rpc_sequence'], req['client'], req['vas'], req['va_lo'], req['va_hi']) == key]
             if len(matches) != 1:
                 raise ValueError(f'unpaired or ambiguous VAS reply at {start}')
             pairs.append({'request': pending.pop(matches[0]), 'reply': record})

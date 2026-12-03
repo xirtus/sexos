@@ -14,7 +14,7 @@ CLASSES = {0x0: 'root', 0x80: 'device', 0x2080: 'subdevice',
 ALLOC = struct.Struct('<8I')
 
 
-def decode(raw: bytes) -> dict:
+def decode(raw: bytes, *, all_classes: bool = False) -> dict:
     if not HEAD.size <= len(raw) <= 65536:
         raise ValueError('invalid snapshot length')
     magic, capacity, used, dropped, truncated = HEAD.unpack_from(raw)
@@ -45,14 +45,14 @@ def decode(raw: bytes) -> dict:
         client, parent, obj, cls, status, param_bytes, reserved0, reserved1 = ALLOC.unpack_from(data, RPC.size)
         if len(data) != RPC.size + ALLOC.size + param_bytes:
             raise ValueError(f'bad RM_ALLOC parameter size at {start}')
-        if cls not in CLASSES:
+        if cls not in CLASSES and not all_classes:
             continue
         params = data[RPC.size + ALLOC.size:]
         record = {'record_offset': start, 'monotonic_ns': ns, 'rpc_sequence': sequence,
                   'rpc_version': version, 'rpc_signature': signature,
                   'rpc_outer_status': outer, 'rpc_private_status': private,
                   'client': client, 'parent': parent, 'object': obj,
-                  'class': cls, 'class_name': CLASSES[cls], 'status': status,
+                  'class': cls, 'class_name': CLASSES.get(cls, f'0x{cls:x}'), 'status': status,
                   'param_bytes': param_bytes, 'reserved': [reserved0, reserved1],
                   'params_sha256': hashlib.sha256(params).hexdigest(),
                   'params_hex': params.hex()}
