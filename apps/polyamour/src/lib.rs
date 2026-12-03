@@ -15,6 +15,7 @@ pub mod app;
 pub mod armature;
 pub mod bvh;
 pub mod compositing;
+pub mod denoise_atrous;
 #[cfg(not(target_os = "hermit"))]
 pub mod desktop;
 pub mod doc;
@@ -31,6 +32,7 @@ pub mod input;
 pub mod modifiers;
 pub mod nodetree;
 pub mod omatools;
+pub mod path_tracer;
 pub mod pbd_physics;
 pub mod pbr;
 pub mod persist;
